@@ -51,6 +51,7 @@ function plate(overrides: Partial<TestPlate> = {}): TestPlate {
       channelCycleContext: null,
       bathFluid: null,
       poolFromCycle: false,
+      jetRequested: false,
     },
     expectedMeshName: 'old-hint.stl',
     meshImport: defaultMeshImportSettings(),
@@ -330,5 +331,39 @@ describe('planDesignAdoption', () => {
     expect(cleared.appPatch.plate.transientRaw).toBeUndefined();
     expect(cleared.appPatch.plate.maxTotalCells).toBeUndefined();
     expect(cleared.appPatch.plate.maxSolidCells).toBeUndefined();
+  });
+
+  it('E12beta (D-E12-3): the jet array is load-authoritative BOTH ways (adopts, and clears a stale one)', () => {
+    const authored = {
+      jets: 36,
+      nozzleDiameter: 2e-3,
+      pitch: 10e-3,
+      standoff: 8e-3,
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+      drive: 'nozzleVelocity' as const,
+      nozzleVelocity: 1,
+      volumetricFlow: 1e-5,
+    };
+    // A design that CARRIES an array installs it.
+    const adopted = planDesignAdoption(
+      design({
+        plate: {
+          values: { floodVaporH: 0, jet: authored },
+          channels: { present: false },
+          meshImport: { present: false },
+          meshName: null,
+        },
+      }),
+      { ambient: { T: 295, relHumidity: 0.4 }, plate: plate() },
+    );
+    expect(adopted.appPatch.plate.jet).toEqual(authored);
+
+    // A design WITHOUT one clears the session's array — it must never ride onto a different
+    // plate, where its footprint means something else entirely (the ihsBlock rule).
+    const cleared = planDesignAdoption(design(), {
+      ambient: { T: 295, relHumidity: 0.4 },
+      plate: plate({ jet: authored }),
+    });
+    expect(cleared.appPatch.plate.jet).toBeUndefined();
   });
 });

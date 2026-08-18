@@ -1,5 +1,6 @@
 /** Pure design-file validation helpers. No Zustand, worker, UI, or geometry dependencies. */
 import type { IhsBlockSpec, LoadMap, PlateMaterial, WettedMode } from '../engine/types';
+import type { PlateJetUI } from './plateInput';
 
 export const MIN_DESIGN_VERSION = 1;
 export const CURRENT_DESIGN_VERSION = 5;
@@ -20,6 +21,8 @@ export interface PersistedPlatePatch {
   maxTotalCells: number;
   /** D-V4-7: solid-cell cap override — a modeled optional (absent ⇒ engine default 600k). */
   maxSolidCells: number;
+  /** E12β (D-E12-3): the `plate.jet` array — a modeled optional (absent ⇒ no jet, byte-identical). */
+  jet: PlateJetUI;
 }
 
 /** Match native DesignFile: missing/non-numeric is legacy v1; numeric tokens truncate. */
@@ -73,6 +76,51 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
   }
 
   return { ...rawLoad, sources } as unknown as LoadMap;
+}
+
+/**
+ * E12β (D-E12-3): parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed
+ * stays absent" rule). Finite/positive SHAPE only — jets ≥ 1, nozzleDiameter/pitch > 0,
+ * standoff ≥ 0, a finite target with positive extents, and EXACTLY ONE positive finite drive
+ * (both/neither is the engine's spec error, and adopting it would author a design the solve is
+ * guaranteed to refuse). Envelope semantics — the transfer bands, the hard drops, the cap and the
+ * floor — are NOT checked here: they are the engine's, and they reach the user as its warnings.
+ * Mirror of native `parseJetConfig` (app_state.cpp), predicate for predicate.
+ */
+function sanitizeJetConfig(value: unknown): PlateJetUI | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const j = value as Record<string, unknown>;
+  const finitePos = (v: unknown): v is number => finiteNumber(v) && v > 0;
+  if (!finiteNumber(j.jets) || j.jets < 1) return null;
+  if (!finitePos(j.nozzleDiameter)) return null;
+  if (!finitePos(j.pitch)) return null;
+  if (!finiteNumber(j.standoff) || j.standoff < 0) return null;
+  if (j.target === null || typeof j.target !== 'object' || Array.isArray(j.target)) return null;
+  const t = j.target as Record<string, unknown>;
+  if (!finiteNumber(t.x) || !finiteNumber(t.y) || !finiteNumber(t.w) || !finiteNumber(t.d)) {
+    return null;
+  }
+  if (!(t.w > 0) || !(t.d > 0)) return null;
+  const hasVel = finitePos(j.nozzleVelocity);
+  const hasFlow = finitePos(j.volumetricFlow);
+  if (hasVel === hasFlow) return null; // both or neither ⇒ the D-E12-5 drive XOR is violated
+
+  const jet: PlateJetUI = {
+    jets: Math.trunc(j.jets),
+    nozzleDiameter: j.nozzleDiameter,
+    pitch: j.pitch,
+    standoff: j.standoff,
+    target: { x: t.x, y: t.y, w: t.w, d: t.d },
+    drive: hasVel ? 'nozzleVelocity' : 'volumetricFlow',
+    // The unselected drive keeps its UI default so a toggle in the panel has a value to show; only
+    // the SELECTED one is authored, lowered and re-serialized.
+    nozzleVelocity: hasVel ? (j.nozzleVelocity as number) : 1.0,
+    volumetricFlow: hasFlow ? (j.volumetricFlow as number) : 1e-5,
+  };
+  // The escape hatch rides present-IFF-authored and is carried FAITHFULLY (the engine owns the
+  // cap/floor and says so in its own warning); a malformed value drops just this key.
+  if (finitePos(j.chfMultiplier)) jet.chfMultiplier = j.chfMultiplier;
+  return jet;
 }
 
 /**
@@ -165,6 +213,14 @@ export function sanitizePersistedPlate(
   // else absent ⇒ the engine default 600k). Preserved as-authored even above the web UI clamp (2M).
   if (finiteNumber(plate.maxSolidCells) && plate.maxSolidCells >= 1) {
     patch.maxSolidCells = Math.floor(plate.maxSolidCells);
+  }
+
+  // E12β (D-E12-3): the jet array is a MODELED plate-section field (it does not ride raw) — a
+  // present, well-shaped block is adopted; anything malformed stays absent from the patch, which
+  // is byte-identical to no jet at all.
+  if ('jet' in plate) {
+    const jet = sanitizeJetConfig(plate.jet);
+    if (jet !== null) patch.jet = jet;
   }
 
   return patch;

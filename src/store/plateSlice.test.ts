@@ -140,6 +140,7 @@ const previousProvenance: PlateResultPresentationProvenance = {
   channelCycleContext: { loopId: 'previous-loop', loopQevap: 77, txvSuperheat: 4 },
   bathFluid: null,
   poolFromCycle: false,
+  jetRequested: false,
 };
 
 function solvedCycle(loopId: string, Qevap: number): SystemResult {
@@ -285,6 +286,7 @@ describe('plateSlice run lifecycle', () => {
       channelCycleContext: null,
       bathFluid: null,
       poolFromCycle: false,
+      jetRequested: false,
     });
     const solvedSources = harness.get().plate.resultPresentationProvenance?.loadSources;
     harness.get().setPlate({ load: { sources: [] } });
@@ -327,6 +329,7 @@ describe('plateSlice run lifecycle', () => {
       channelCycleContext: null,
       bathFluid: null,
       poolFromCycle: false,
+      jetRequested: false,
     });
     expect(harness.get().plate.running).toBe(false);
     expect(harness.get().plate.progress).toBeNull();
@@ -452,6 +455,7 @@ describe('plateSlice run lifecycle', () => {
       },
       bathFluid: null,
       poolFromCycle: false, // channels run — never a pool solve (0.4.2 review MAJOR-1)
+      jetRequested: false,
     });
 
     harness.get().setPlate({

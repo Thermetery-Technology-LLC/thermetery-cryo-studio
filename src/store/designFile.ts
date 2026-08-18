@@ -403,6 +403,28 @@ function serializeChannelsSection(channels: PlateChannelsUI): Record<string, unk
   return base;
 }
 
+/**
+ * E12β (D-E12-3): the `plate.jet` block in the CANONICAL INPUT DUMP's key order (jets,
+ * nozzleDiameter, pitch, standoff, target{x,y,w,d}, the drive, chfMultiplier?) — the order the
+ * native writer emits (app_state.cpp jetToOjson) and the order plate_cli_json dumps, so a design
+ * block and a canonical input read identically. The drive is EXCLUSIVE: exactly the selected one
+ * is written, because writing both is the spec error that drops the credit (D-E12-5) — the writer
+ * must never manufacture the other half.
+ */
+function serializeJetSection(jet: NonNullable<PlateInputState['jet']>): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    jets: jet.jets,
+    nozzleDiameter: jet.nozzleDiameter,
+    pitch: jet.pitch,
+    standoff: jet.standoff,
+    target: { x: jet.target.x, y: jet.target.y, w: jet.target.w, d: jet.target.d },
+  };
+  if (jet.drive === 'volumetricFlow') out.volumetricFlow = jet.volumetricFlow;
+  else out.nozzleVelocity = jet.nozzleVelocity;
+  if (jet.chfMultiplier !== undefined) out.chfMultiplier = jet.chfMultiplier;
+  return out;
+}
+
 export function parseDesignFile(json: string): ParseDesignResult {
   try {
     const data = JSON.parse(json, (key, value: unknown) =>
@@ -506,6 +528,8 @@ export interface DesignSavePlate {
   wettedMode: PlateInputState['wettedMode'];
   floodLevel: number;
   floodVaporH: number;
+  /** E12β (D-E12-3): the pool's jet array; present-IFF-authored (absent ⇒ byte-identical). */
+  jet?: PlateInputState['jet'];
   voxelSize: number;
   load: PlateInputState['load'];
   /** E8/α (D-E8-8): meshed-IHS slab; present-IFF-set (absent ⇒ byte-identical, no slab). */
@@ -550,6 +574,12 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
         floodLevel: snapshot.plate.floodLevel,
         floodVaporH:
           snapshot.plate.floodVaporH > 0 ? snapshot.plate.floodVaporH : undefined,
+        // E12β (D-E12-3): the jet block sits with the OTHER pool keys (right after floodVaporH,
+        // before voxelSize) rather than in the trailing optional-object run — a reader looking for
+        // the pool configuration finds level, vapor-space h and the jet array together. This is
+        // the native writer's key position. `undefined` is dropped by JSON.stringify ⇒ every
+        // pre-E12β design stays byte-identical.
+        jet: snapshot.plate.jet ? serializeJetSection(snapshot.plate.jet) : undefined,
         voxelSize: snapshot.plate.voxelSize,
         load: snapshot.plate.load,
         // E8/α (D-E8-8): present-IFF a slab is set — absent keeps pre-E8 designs byte-identical.

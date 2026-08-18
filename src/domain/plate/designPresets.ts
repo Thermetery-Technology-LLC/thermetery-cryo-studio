@@ -11,7 +11,11 @@
  * defaults the Plate Lab UI seeds; the closures/correlations live in the engine.
  */
 import { classifyVoidsSealed, labelComponents } from '../../engine/plate/channels/label';
-import { generateBathPotMesh, generateWaterblockMesh } from '../../engine/plate/sample';
+import {
+  generateBathPotMesh,
+  generateSamplePlate,
+  generateWaterblockMesh,
+} from '../../engine/plate/sample';
 import { VOID_INTERNAL, VOID_OUTSIDE, voxelize } from '../../engine/plate/voxelize';
 import type {
   BathFamily,
@@ -21,6 +25,7 @@ import type {
   TriangleMesh,
   WettedMode,
 } from '../../engine/types';
+import type { PlateJetUI } from '../../store/plateInput';
 
 /** The persisted channels-UI bath keys a bath preset seeds (mirror of PlateChannelsUI bath keys). */
 export interface PlateDesignPresetBath {
@@ -72,6 +77,30 @@ export interface PlateDesignPreset {
   bath?: PlateDesignPresetBath;
   /** Present for the single-phase waterblock (E7β). */
   channels?: PlateDesignPresetChannels;
+  /**
+   * E12β: present for the FLOODED-POOL arm — the manual pool source keys the store seeds onto the
+   * channels UI (`source: 'manual'` + refrigerant + pressure, which is what
+   * selectEffectiveFloodedSpec re-derives the runtime FloodedPoolSpec from) plus the two
+   * plate-section level keys. Manual, not fromCycle, so a pool preset is SELF-CONTAINED: a
+   * cycle-sourced pool cannot resolve until a builder graph has been compiled and solved, and a
+   * preset that silently solves nothing is not a demo.
+   */
+  pool?: PlateDesignPresetPool;
+  /**
+   * E12β (D-E12-3): the preset's jet array, seeded onto `plate.jet` UNCONDITIONALLY at load (the
+   * ihsBlock/transient authoritative-preset discipline — a jet-less preset CLEARS a previously
+   * loaded array rather than letting it ride onto a different plate). The type is the store's own
+   * `PlateJetUI`; the import is type-only, so no runtime edge is added from domain to store.
+   */
+  jet?: PlateJetUI;
+}
+
+/** The pool keys a flooded-pool preset seeds (E12β; mirror of the native PlateDesignPreset arm). */
+export interface PlateDesignPresetPool {
+  refrigerant: string;
+  pressure: number; // Pa
+  floodLevel: number; // fraction of the solid z-extent, 0..1
+  floodVaporH: number; // W/(m²·K); 0 = adiabatic vapor space
 }
 
 /**
@@ -103,6 +132,17 @@ export function bathPotSeal(px: number, py: number, pz: number, wall: number): P
 }
 
 const COPPER: PlateMaterial = { name: 'Copper', k: 390 };
+
+/**
+ * E12β: the sample-plate mesh name the flooded-pool presets carry. It is the SENTINEL the native
+ * standalone lowering rebuilds geometry from (`cryo::plate::kSampleMeshName`, design_lower.hpp) and
+ * the literal MeshPanel already stamps on a generated sample plate — so a design saved from these
+ * presets stays solvable on the legacy CLI as well as in either app.
+ */
+const SAMPLE_PLATE_MESH_NAME = 'Sample cold plate (procedural)';
+
+/** The centred 12 × 24 mm 14900K die at 253 W (PL2/MTP) — identical in both pool presets. */
+const POOL_DIE_14900K = { x: 0.024, y: 0.018, w: 0.012, d: 0.024, power: 253, label: 'die' };
 
 // LN2 pot: 40×40×24 mm, 6 mm walls/floor, 12×12 mm die on the exterior base (the α-golden pot).
 const LN2_PX = 0.04;
@@ -352,6 +392,71 @@ export const plateDesignPresets: PlateDesignPreset[] = [
       inletPressure: 8e6,
       inlet: WB_INLET,
       outlet: WB_OUTLET,
+    },
+  },
+  // ---------------------------------------------------------------------------------------------
+  // E12β FLOODED-POOL pair (the jet UI arc's shipped demo; mirror of the native
+  // cryo::app::plateDesignPresets entries, id for id and value for value). Both entries are the
+  // SAME rig — the procedural 60 × 60 × 8 mm sample cold plate flooded with R404A at 1.2 bar (the
+  // pool state of the three shipped E12 jet goldens: Tsat 231.249 K, ρf/ρg ≈ 201, Zuber CHF
+  // ≈ 238.5 kW/m²) under a CENTRED 12 × 24 mm die at 253 W (a 14900K package at its PL2/MTP) — and
+  // differ in exactly one field: the jet array. That is the point: loading one after the other
+  // shows what the jet credit is worth on an otherwise identical design.
+  // ---------------------------------------------------------------------------------------------
+  {
+    id: 'thermetery-2hp-404a-14900k',
+    name: '2hp single-stage 404A + 14900K die',
+    description:
+      'The procedural 60 × 60 × 8 mm copper cold plate flooded with R404A at 1.2 bar (≈ −42 °C) — ' +
+      'the suction-side pool a 2 HP single-stage R404A machine holds (Builder demo "Thermetery ' +
+      '2 HP single-stage"; switch the pool source to From cycle to let the solved loop set it) — ' +
+      'with a centred 12 × 24 mm die dissipating 253 W.',
+    meshName: SAMPLE_PLATE_MESH_NAME,
+    buildMesh: () => generateSamplePlate(),
+    material: COPPER,
+    wettedMode: 'floodedPool',
+    load: { sources: [POOL_DIE_14900K] },
+    pool: { refrigerant: 'R404A', pressure: 1.2e5, floodLevel: 0.5, floodVaporH: 40 },
+  },
+  {
+    // The jet variant. Geometry is deliberately A-2 WELL-POSED on the FULL TOP FACE (E12 review
+    // A-2, jetChf.ts): the footprint covers the whole 60 × 60 mm plate — the demo-safe choice,
+    // because on a symmetric rig with a CENTRED die the peak submerged-face flux is attained on
+    // several faces at once and a proper sub-rect can leave the peak family untouched, crediting
+    // nothing (E3 reconnaissance F-1: five of six candidate footprints were measured no-ops) — and
+    // the array TILES that footprint EXACTLY: N·pitch² = 36 · (10 mm)² = 3.6e-3 m² == target.w·d,
+    // so the cell-consistency transfer (A-2(iii)) is silent at a mismatch of 0, the 6 × 6 shape
+    // spans (6−1)·10 = 50 mm ≤ 60 mm so the array FITS (A-2(ii)), and D_n / pitch / N / A_r /
+    // H·D_n⁻¹ / U_n all sit inside the fitted database. H = 8 mm is inside the 6.2·D_n = 12.4 mm
+    // potential core ⇒ f_arr = 1 exactly (no standoff derate). What is NOT in band — and cannot be,
+    // at this product's pool pressures — is ρf/ρg ≈ 201 vs the fitted 28.7–96, so the standing
+    // density-ratio transfer disclosure fires on this preset by design, alongside the
+    // unconditional confined→unconfined configuration transfer (A-1). Both are correct, expected,
+    // and are the reason the preset exists in a product that refuses to hide them.
+    id: 'thermetery-2hp-404a-14900k-jet',
+    name: '2hp single-stage 404A + 14900K die (jet array)',
+    description:
+      'The same 253 W 14900K die on the same R404A pool, with a 36-nozzle submerged jet array ' +
+      '(2 mm nozzles on a 10 mm pitch, 8 mm standoff, 1 m/s) aimed at the whole top face. The jet ' +
+      'raises the CHF CEILING inside its footprint — it does not change the boiling closure at ' +
+      'design load — so the plate carries the same die further from dryout. The credit is a ' +
+      'correlation transfer and says so in its own warnings.',
+    meshName: SAMPLE_PLATE_MESH_NAME,
+    buildMesh: () => generateSamplePlate(),
+    material: COPPER,
+    wettedMode: 'floodedPool',
+    load: { sources: [POOL_DIE_14900K] },
+    pool: { refrigerant: 'R404A', pressure: 1.2e5, floodLevel: 0.5, floodVaporH: 40 },
+    jet: {
+      jets: 36,
+      nozzleDiameter: 2e-3,
+      pitch: 10e-3,
+      standoff: 8e-3,
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 }, // the full 60 × 60 mm top face
+      drive: 'nozzleVelocity',
+      nozzleVelocity: 1.0,
+      // The unselected drive keeps the UI default; only `nozzleVelocity` is lowered/persisted.
+      volumetricFlow: 1e-5,
     },
   },
 ];

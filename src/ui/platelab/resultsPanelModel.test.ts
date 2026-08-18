@@ -42,6 +42,7 @@ function provenance(
     channelCycleContext: null,
     bathFluid: null,
     poolFromCycle: false,
+    jetRequested: false,
     ...patch,
   };
 }

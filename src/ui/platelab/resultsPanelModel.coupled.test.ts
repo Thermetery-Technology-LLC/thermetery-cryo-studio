@@ -137,6 +137,7 @@ function fromCycleProvenance(input: PlateSimInput): PlateResultPresentationProve
     channelCycleContext: null,
     bathFluid: null,
     poolFromCycle: true,
+    jetRequested: false,
   };
 }
 
@@ -288,6 +289,7 @@ describe('coupled two-stage / forward-honesty presentation (D-V6-2/D-V6-3/D-V6-5
     const notFromCycle = presentPlateResults(r, false, {
       ...fromCycleProvenance(input),
       poolFromCycle: false,
+      jetRequested: false,
     });
     if (notFromCycle.kind !== 'ready') throw new Error('expected ready');
     expect(notFromCycle.forwardLoop).toBeNull();

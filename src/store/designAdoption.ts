@@ -48,6 +48,11 @@ export function planDesignAdoption<TPlate extends PlateMeshTransitionState>(
   withPersistedValues.maxTotalCells = design.plate.values.maxTotalCells;
   // D-V4-7: maxSolidCells is a MODELED optional too — same clear-stale rule (load authoritative).
   withPersistedValues.maxSolidCells = design.plate.values.maxSolidCells;
+  // E12β (D-E12-3): the jet array is a MODELED optional as well, and the clear-stale rule matters
+  // here as much as it does for the slab — a design without a jet block must not inherit the
+  // previous session's array onto a different plate, where its footprint means something else
+  // entirely (or nothing at all). Load is authoritative both ways.
+  withPersistedValues.jet = design.plate.values.jet;
   // E9/α (D-E9-7): the opaque transient block rides through a load→save so a native → web → native
   // trip is content-preserving. Load-authoritative both ways (absent CLEARS a stale block), the
   // ihsBlock rule — it is a sibling of `values` on ParsedPlateSection, not a modeled patch field.

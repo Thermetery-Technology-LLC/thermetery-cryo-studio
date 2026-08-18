@@ -41,6 +41,13 @@ export interface PlateResultPresentationProvenance {
    * — and channels.source defaults to 'fromCycle' — so a bath solve is always false here.
    */
   poolFromCycle: boolean;
+  /**
+   * E12β (D-E12-3): true IFF the pool spec this solve ran with CARRIED a jet array. The readout
+   * needs the INPUT-side fact, the D-V4-8 `poolFromCycle` way: a result alone cannot tell "no jet
+   * authored" from "jet authored and DROPPED" (both leave the credit unapplied), and the dropped
+   * case is precisely the one a reader must not miss.
+   */
+  jetRequested: boolean;
 }
 
 /** Session/derivation fields layered around the solve-facing PlateInputState. */

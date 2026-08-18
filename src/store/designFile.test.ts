@@ -521,6 +521,151 @@ describe('parseDesignFile persisted-section presence', () => {
     }
   });
 
+  // ------------------------------------------------------------------------------------------
+  // E12beta (D-E12-3): the `plate.jet` block. The web twin of the native `plate.jet` section —
+  // same key name, same key ORDER, same minimal-validation rules — so a design authored in either
+  // product opens in the other with the same array.
+  // ------------------------------------------------------------------------------------------
+
+  it('E12beta: the jet block round-trips, in the canonical key order, between the pool keys', () => {
+    const base = saveSnapshot();
+    const snap = saveSnapshot({
+      plate: {
+        ...base.plate,
+        wettedMode: 'floodedPool',
+        floodVaporH: 40,
+        jet: {
+          jets: 36,
+          nozzleDiameter: 2e-3,
+          pitch: 10e-3,
+          standoff: 8e-3,
+          target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+          drive: 'nozzleVelocity',
+          nozzleVelocity: 1,
+          volumetricFlow: 1e-5,
+        },
+      },
+    });
+    const json = serializeDesignFile(snap);
+    // KEY ORDER: the canonical input dump's order, and the block sits with the other pool keys
+    // (after floodVaporH, before voxelSize) — the native writer's position.
+    const keys = Object.keys(
+      (JSON.parse(json) as { plate: { jet: Record<string, unknown> } }).plate.jet,
+    );
+    expect(keys).toEqual([
+      'jets',
+      'nozzleDiameter',
+      'pitch',
+      'standoff',
+      'target',
+      'nozzleVelocity',
+    ]);
+    expect(json.indexOf('"floodVaporH"')).toBeLessThan(json.indexOf('"jet"'));
+    expect(json.indexOf('"jet"')).toBeLessThan(json.indexOf('"voxelSize"'));
+
+    // ROUND-TRIP: author → save → reload → identical array (the UNSELECTED drive number is not
+    // persisted, so it comes back as the UI default — that is the drive XOR, not a loss).
+    const design = parsed(json);
+    expect(design.plate.values.jet).toEqual({
+      jets: 36,
+      nozzleDiameter: 2e-3,
+      pitch: 10e-3,
+      standoff: 8e-3,
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+      drive: 'nozzleVelocity',
+      nozzleVelocity: 1,
+      volumetricFlow: 1e-5,
+    });
+    // save → load → save is byte-identical (adoption spreads values back).
+    const rebuilt = { ...snap, plate: { ...snap.plate, ...design.plate.values } };
+    expect(serializeDesignFile(rebuilt)).toBe(json);
+  });
+
+  it('E12beta: the drive is EXCLUSIVE on the wire and the escape hatch rides present-IFF-authored', () => {
+    const base = saveSnapshot();
+    const byFlow = serializeDesignFile(
+      saveSnapshot({
+        plate: {
+          ...base.plate,
+          jet: {
+            jets: 4,
+            nozzleDiameter: 1e-3,
+            pitch: 5e-3,
+            standoff: 4e-3,
+            target: { x: 0, y: 0, w: 0.02, d: 0.02 },
+            drive: 'volumetricFlow',
+            nozzleVelocity: 1,
+            volumetricFlow: 2.5e-5,
+            chfMultiplier: 2.25,
+          },
+        },
+      }),
+    );
+    const wire = (JSON.parse(byFlow) as { plate: { jet: Record<string, unknown> } }).plate.jet;
+    expect(wire.volumetricFlow).toBe(2.5e-5);
+    expect('nozzleVelocity' in wire).toBe(false);
+    expect(byFlow.includes('"nozzleVelocity"')).toBe(false);
+    const back = parsed(byFlow).plate.values.jet!;
+    expect(back.drive).toBe('volumetricFlow');
+    expect(back.volumetricFlow).toBe(2.5e-5);
+    expect(back.chfMultiplier).toBe(2.25);
+    // Absent hatch ⇒ absent key ⇒ absent field (the correlation path).
+    const plain = parsed(
+      serializeDesignFile(
+        saveSnapshot({
+          plate: {
+            ...base.plate,
+            jet: {
+              jets: 4,
+              nozzleDiameter: 1e-3,
+              pitch: 5e-3,
+              standoff: 4e-3,
+              target: { x: 0, y: 0, w: 0.02, d: 0.02 },
+              drive: 'nozzleVelocity',
+              nozzleVelocity: 1,
+              volumetricFlow: 1e-5,
+            },
+          },
+        }),
+      ),
+    ).plate.values.jet!;
+    expect('chfMultiplier' in plain).toBe(false);
+  });
+
+  it('E12beta BACK-COMPAT: no authored array ⇒ no key emitted (pre-E12beta designs byte-identical)', () => {
+    const json = serializeDesignFile(saveSnapshot());
+    expect(json.includes('"jet"')).toBe(false);
+    expect('jet' in parsed(json).plate.values).toBe(false);
+  });
+
+  it('E12beta: a MALFORMED jet block stays absent (the ihsBlock/transient rule), never partly adopted', () => {
+    const ok = {
+      jets: 9,
+      nozzleDiameter: 1e-3,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+      nozzleVelocity: 1,
+    };
+    const bad: Record<string, unknown>[] = [
+      { ...ok, jets: 0 }, // N < 1
+      { ...ok, nozzleDiameter: 0 }, // non-positive diameter
+      { ...ok, pitch: -1 }, // non-positive pitch
+      { ...ok, standoff: -1e-3 }, // negative standoff
+      { ...ok, target: { x: 0, y: 0, w: 0, d: 0.06 } }, // zero-extent footprint
+      { ...ok, volumetricFlow: 1e-5 }, // BOTH drives ⇒ the D-E12-5 XOR is violated
+      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // NEITHER
+      { ...ok, nozzleDiameter: Number.NaN }, // non-finite
+    ];
+    for (const jet of bad) {
+      expect('jet' in parsed(designJson({ plate: { jet } })).plate.values).toBe(false);
+    }
+    // A malformed ESCAPE HATCH drops just that key — the array itself still loads.
+    const hatch = parsed(designJson({ plate: { jet: { ...ok, chfMultiplier: -1 } } })).plate.values.jet!;
+    expect(hatch.jets).toBe(9);
+    expect('chfMultiplier' in hatch).toBe(false);
+  });
+
   it('D-V4-2: absent maxTotalCells ⇒ no key emitted (pre-V4 designs stay byte-identical)', () => {
     const json = serializeDesignFile(saveSnapshot());
     expect(json.includes('maxTotalCells')).toBe(false);
