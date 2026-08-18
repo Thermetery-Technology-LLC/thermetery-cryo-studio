@@ -619,6 +619,60 @@ export interface BathResult {
 }
 
 /**
+ * E12 (D-E12-1): the jet-impingement target region — a rect on the plate in plate-local
+ * METERS (mesh-bbox-min origin), the SAME convention as HeatSourceRect / IhsBlockSpec. Carried
+ * as a nested member rather than flattened onto FloodedJetSpec so `d` (rect depth) can never be
+ * confused with the nozzle diameter. Native twin: cryo::FloodedJetTarget (core types.hpp).
+ */
+export interface FloodedJetTarget {
+  /** min-corner x, m (plate-local). */
+  x: number;
+  /** min-corner y, m. */
+  y: number;
+  /** width (x extent), m. */
+  w: number;
+  /** depth (y extent), m. */
+  d: number;
+}
+
+/**
+ * E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
+ * flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
+ * target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
+ * closure does NOT. Absent ⇒ byte-identical to the pre-E12 flooded path (the byte-frozen
+ * guarantee, D-E12-3). RUNTIME-ONLY, like its owner FloodedPoolSpec. Native twin:
+ * cryo::FloodedJetSpec (core types.hpp) — field names and semantics are identical, so a fixture's
+ * `input.flooded.jet` block parses into both engines unchanged.
+ *
+ * Drive is `nozzleVelocity` XOR `volumetricFlow` (the array total; per-jet exit velocity is
+ * Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than
+ * guessing — the clamp-and-warn rule of record (D-E12-5).
+ */
+export interface FloodedJetSpec {
+  /** Jet count N in the array (≥ 1). */
+  jets: number;
+  /** Nozzle exit diameter d, m. */
+  nozzleDiameter: number;
+  /** Nozzle-exit velocity Un, m/s. XOR volumetricFlow. */
+  nozzleVelocity?: number;
+  /** ARRAY-TOTAL volumetric flow, m³/s. XOR nozzleVelocity. */
+  volumetricFlow?: number;
+  /** Centre-to-centre jet pitch, m (square array cell). */
+  pitch: number;
+  /** Nozzle-exit-to-plate standoff H, m. */
+  standoff: number;
+  /** Footprint the credit applies inside (plate-local, m). */
+  target: FloodedJetTarget;
+  /**
+   * D-E12-6 LABELED escape hatch: an explicit user multiplier that BYPASSES the correlation
+   * (and every envelope test on the correlation inputs) but keeps the SAME cap and the same
+   * jetChfApplied labeling. Mutually exclusive with the correlation path by precedence — when
+   * present the correlation is never evaluated. Absent ⇒ the correlation path.
+   */
+  chfMultiplier?: number;
+}
+
+/**
  * floodedPool pool conditions (E4/P2). Runtime-only — never a design-file section; the
  * store assembles it from the same source keys the channels UI persists.
  */
@@ -641,6 +695,13 @@ export interface FloodedPoolSpec {
     /** Loop mass flow, kg/s — sets the characteristic quality for the Zivi void term. */
     mdotTotal: number;
   };
+  /**
+   * E12 (D-E12-3): OPT-IN jet-impingement effective-CHF spec. Present ⇒ the flooded post-solve
+   * peak walk divides the local face flux by a clamped multiplier inside the target footprint.
+   * Declared LAST (the native twin's arity-stability rule for its positional brace-init
+   * literals). Absent ⇒ BYTE-IDENTICAL to the pre-E12 flooded path.
+   */
+  jet?: FloodedJetSpec;
 }
 
 /**

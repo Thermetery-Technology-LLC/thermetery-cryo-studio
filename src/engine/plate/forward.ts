@@ -564,7 +564,16 @@ export function runPlateSimForward(
     // D-V4-8: stash the accepted solve's CHF feasibility for the solve-for orchestrator (NON-enumerable
     // ⇒ never serialized; the M1 flooded goldens carry no `flooded` field and stay byte-frozen).
     if (diagnostics) {
-      diagnostics.floodedChf = { evaluable: outcome.chfEvaluable, ratio: outcome.chfRatio };
+      // E12: the jet diagnostics ride the SAME stash, next to chfEvaluable — `chfRatio` is now
+      // the EFFECTIVE-CHF ratio (jet-multiplied inside the footprint), which is exactly what
+      // makes the solve-for CHF-margin resolution exit inherit the jet ceiling with zero change.
+      diagnostics.floodedChf = {
+        evaluable: outcome.chfEvaluable,
+        ratio: outcome.chfRatio,
+        jetApplied: outcome.jetChfApplied,
+        jetMultiplier: outcome.jetChfMultiplier,
+        jetCapped: outcome.jetChfCapped,
+      };
     }
     // E8/γ (D-E8γ-3, review engine MAJOR-1): flooded now supports a meshed slab. Flooded carries
     // no base provenance of its own, so an active slab CREATES the standalone e8-ihs block (the

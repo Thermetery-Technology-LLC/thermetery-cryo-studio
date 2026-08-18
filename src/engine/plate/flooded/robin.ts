@@ -21,6 +21,7 @@
  *
  * Units: strict SI (m, K, W/(m²·K)).
  */
+import type { FloodedJetTarget } from '../../types';
 import type { RobinFace } from '../fdm';
 
 export interface FloodedRobinArgs {
@@ -76,6 +77,45 @@ export function classifySubmerged(
     if (zc <= zLevel) sub[i] = 1;
   }
   return sub;
+}
+
+/**
+ * E12 (D-E12-1) JET FOOTPRINT STAMPING: per-wetted-face membership in the jet target region.
+ * 1 iff the face's owning cell COLUMN (i, j) lies inside the rect, using the EXACT same
+ * eps-inclusive cell-centre rule findLoadedCells applies to heat-source rects
+ * (eps = 1e-9·dx; i in [ceil((x−eps)/dx − 0.5), floor((x+w+eps)/dx − 0.5)], same in j, clamped
+ * to the grid) — so a jet aimed at a die's rect covers exactly the columns that die loads.
+ * Parallel to `wetted`, like classifySubmerged. Purely geometric: the z extent is irrelevant
+ * (submergence is classifySubmerged's job, and the two masks compose at the seam).
+ *
+ * Native twin: cryo::plate::classifyJetFootprint (plate/src/flooded.{hpp,cpp}).
+ */
+export function classifyJetFootprint(
+  nx: number,
+  ny: number,
+  dx: number,
+  wetted: number[],
+  target: FloodedJetTarget,
+): Uint8Array {
+  const mask = new Uint8Array(wetted.length);
+  const eps = 1e-9 * dx;
+  let i0 = Math.ceil((target.x - eps) / dx - 0.5);
+  let i1 = Math.floor((target.x + target.w + eps) / dx - 0.5);
+  let j0 = Math.ceil((target.y - eps) / dx - 0.5);
+  let j1 = Math.floor((target.y + target.d + eps) / dx - 0.5);
+  if (i0 < 0) i0 = 0;
+  if (j0 < 0) j0 = 0;
+  if (i1 > nx - 1) i1 = nx - 1;
+  if (j1 > ny - 1) j1 = ny - 1;
+  if (i0 > i1 || j0 > j1) return mask; // rect off the grid ⇒ nothing stamped (all zeros)
+  const nxny = nx * ny;
+  for (let f = 0; f < wetted.length; f++) {
+    const col = wetted[f] % nxny; // c >= 0 ⇒ the in-layer column index
+    const i = col % nx;
+    const j = Math.floor(col / nx);
+    if (i >= i0 && i <= i1 && j >= j0 && j <= j1) mask[f] = 1;
+  }
+  return mask;
 }
 
 /** Build the flooded-pool Robin set for one conduction solve (rules in the module header). */

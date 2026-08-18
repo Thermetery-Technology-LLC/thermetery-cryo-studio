@@ -92,8 +92,9 @@ import type { ConductionSolution, NeumannSource, RobinFace } from '../fdm';
 import { solveConduction } from '../fdm';
 import type { BoundaryFaces, VoxelGrid } from '../voxelize';
 import { cooperPoolH, zuberCHF } from '../channels/correlations';
+import { isJetChfHardDrop, jetChfMultiplier, type JetChfResult } from '../channels/jetChf';
 import { makeSatInterp } from '../channels/satTable';
-import { buildFloodedRobin, classifySubmerged, floodedZLevel } from './robin';
+import { buildFloodedRobin, classifyJetFootprint, classifySubmerged, floodedZLevel } from './robin';
 import {
   buildFreeVolumeProfile,
   characteristicQuality,
@@ -113,6 +114,10 @@ import {
   floodedOuterNotConverged,
   floodedOvercharged,
   floodLevelClamped,
+  jetChfCapped,
+  jetChfDropped,
+  jetChfOverride,
+  jetChfTransfer,
 } from './warnings';
 
 /**
@@ -236,6 +241,18 @@ export type FloodedOutcome =
        */
       chfRatio: number;
       chfEvaluable: boolean;
+      /**
+       * E12 (D-E12-1) jet diagnostics for the accepted solve, carried NEXT TO chfEvaluable and
+       * stashed alongside it (forward.ts → ForwardPlateDiagnostics.floodedChf).
+       * `jetChfApplied` is the HARD-DROP-class flag (false ⇒ no credit granted, chfRatio is
+       * against the plain Zuber ceiling everywhere and every byte matches the pre-E12 path).
+       * `jetChfMultiplier` is the applied multiplier — exactly 1 when not applied — and
+       * `jetChfCapped` records that the 3.0 cap bound, so the printed claim can be "capped at
+       * 3.0x Zuber" rather than a correlation value the model did not use.
+       */
+      jetChfApplied: boolean;
+      jetChfMultiplier: number;
+      jetChfCapped: boolean;
     }
   | { ok: false; error: string; warnings: SimWarning[] };
 
@@ -274,6 +291,14 @@ type CoreOutcome =
        * a bogus bound. Distinguishes "evaluable, ratio 0" from "unavailable" (both carry chfRatio 0).
        */
       chfEvaluable: boolean;
+      /**
+       * E12: the jet diagnostics for THIS solve (see FloodedOutcome). Level-independent by
+       * construction — the multiplier is resolved once per run — but carried per-core so the
+       * charge loop's accepted-iterate selection propagates them exactly like chfRatio.
+       */
+      jetApplied: boolean;
+      jetMultiplier: number;
+      jetCapped: boolean;
       /** True ⇒ the bootstrap conduction solve hard-failed (sol.ok is false). */
       hardFailed: boolean;
     };
@@ -337,6 +362,53 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
 
   const wetted = faces.wetted;
   const nFaces = wetted.length;
+
+  // --- E12 (D-E12-1/3): the jet-impingement effective-CHF multiplier + its footprint ------------
+  // Resolved ONCE per run: the multiplier depends only on the jet spec and the pool saturation
+  // state, neither of which varies with the liquid level, and the footprint is pure geometry.
+  // ABSENT SPEC ⇒ every value below stays at its identity (mask null, multiplier 1, applied
+  // false, no warnings), and the seam's per-face divisor is exactly qCHF — bit-for-bit the
+  // pre-E12 path. That is the byte-frozen guarantee, and it is structural, not incidental.
+  let jet: JetChfResult = {
+    multiplier: 1,
+    applied: false,
+    capped: false,
+    nozzleVelocity: 0,
+    evaluatedVelocity: 0,
+    arrivalFraction: 0,
+    arrivalVelocity: 0,
+    rawMultiplier: 0,
+    reasons: [],
+  };
+  let jetFace: Uint8Array | null = null;
+  const jetWarnings: SimWarning[] = [];
+  if (flooded.jet) {
+    jet = jetChfMultiplier(flooded.jet, { rhoF: sat.rhoF, rhoG: sat.rhoG, hfg: sat.hfg, sigma: sat.sigma });
+    // Warning surface (D-E12-5/6): hard-drop reasons are collected into ONE dropped warning
+    // naming the first (they are mutually exclusive by construction — the resolver returns at
+    // the first one); transfer reasons are collected into ONE transfer warning listing all of
+    // them; cap and override get their own advisory rows.
+    let transfer = '';
+    for (const r of jet.reasons) {
+      if (isJetChfHardDrop(r)) {
+        jetWarnings.push(jetChfDropped(r));
+      } else if (r === 'override') {
+        jetWarnings.push(jetChfOverride(jet.multiplier));
+      } else if (r === 'capped') {
+        // On the override path there is no correlation value to quote; report the override's own
+        // pre-clamp request instead so the message never invents a correlation result.
+        jetWarnings.push(jetChfCapped(jet.rawMultiplier > 0 ? jet.rawMultiplier : (flooded.jet.chfMultiplier ?? 0)));
+      } else {
+        if (transfer !== '') transfer += ', ';
+        transfer += r;
+      }
+    }
+    if (transfer !== '') jetWarnings.push(jetChfTransfer(transfer));
+    if (jet.applied) jetFace = classifyJetFootprint(nx, ny, dx, wetted, flooded.jet.target);
+  }
+  // The per-face divisor scale. `applied` false ⇒ 1.0 exactly ⇒ q/1.0 === q in IEEE-754, so the
+  // walk below is byte-identical to the pre-E12 walk on every jet-absent run.
+  const jetM = jet.applied ? jet.multiplier : 1;
 
   // v0.7 cross-solve warm start. The length check is the whole geometry guard: a field from a
   // different grid is silently ignored (a wrong-length field cannot be sampled at all, and a
@@ -418,6 +490,11 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
         Q: 0,
         chfRatio: 0,
         chfEvaluable: false, // D-V4-8: nothing submerged ⇒ no pool-boiling CHF bound to enforce
+        // E12: the vapor-only path runs NO CHF check at all, so it stays silent about the jet
+        // too — identities only (mirror of the native early return).
+        jetApplied: false,
+        jetMultiplier: 1,
+        jetCapped: false,
         hardFailed: !sol.ok,
       };
     }
@@ -427,6 +504,11 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     if (pr < COOPER_PR_LO || pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI) {
       coreWarnings.push(cooperRange());
     }
+
+    // E12: the jet warnings ride the SAME emission point as cooperRange — once per solve that
+    // actually runs the pool closure, never on the vapor-only path above (no CHF check runs
+    // there), so the charge loop's keep-only-the-accepted-iterate rule applies to them unchanged.
+    for (const jw of jetWarnings) coreWarnings.push(jw);
 
     // --- one evaluation of G (w = null ⇒ bootstrap at uniform flux) --------------
     let prevT: Float64Array | undefined;
@@ -478,7 +560,8 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
      *  solution to the caller's post-processing (ok stays false there; floodedPool never falls back
      *  to another mode). Checked on the FIRST evaluation of whichever bootstrap ran. */
     const hardFailOutcome = (ev: Evaluation): CoreOutcome => ({
-      kind: 'ok', sol: ev.sol, robin: ev.robin, warnings: coreWarnings, Q: ev.Q, chfRatio: 0, chfEvaluable: false, hardFailed: true,
+      kind: 'ok', sol: ev.sol, robin: ev.robin, warnings: coreWarnings, Q: ev.Q, chfRatio: 0, chfEvaluable: false,
+      jetApplied: jet.applied, jetMultiplier: jetM, jetCapped: jet.capped, hardFailed: true,
     });
     /**
      * Is a sampled warm wall field USABLE as a Picard bootstrap? ONE predicate, two conditions, both
@@ -613,8 +696,18 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     progress(90, 'final conduction solve');
     const solF = solve(accepted.robin, Math.min(FINAL_TOL, input.tolerance ?? FINAL_TOL), accepted.sol.T);
 
-    // --- post-solve diagnostics: peak pool flux vs Zuber CHF ------------------------
-    let peakQpp = 0;
+    // --- post-solve diagnostics: peak pool flux vs the EFFECTIVE CHF ceiling ---------
+    // E12 (D-E12-1) THE ONE SEAM. Each submerged face is ratioed against ITS OWN ceiling —
+    // M_face·qCHF, with M_face the jet multiplier inside the jet footprint and 1 outside — which
+    // is algebraically the peak of (qpp_i / M_face) over one qCHF, the form used here so the
+    // jet-absent path keeps the pre-E12 expression exactly. With no jet, M_face is 1.0 for every
+    // face, `peakEffQpp` takes the identical branch sequence `peakQpp` did, and `chfRatio` below
+    // is bit-for-bit the pre-E12 value.
+    //
+    // NOTE what is NOT here: no feedback into `accepted.h` (the Cooper closure is untouched,
+    // D-E12-2), no second scalar (chfRatio remains THE stashed value every downstream consumer
+    // reads), and no change to QFinal — the jet moves a CEILING, never a duty.
+    let peakEffQpp = 0;
     let QFinal = 0;
     for (let i = 0; i < nFaces; i++) {
       if (sub[i] !== 1) continue;
@@ -622,19 +715,27 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       if (!Number.isFinite(Tc)) continue;
       const qpp = accepted.h[i] * (Tc - Tsat);
       QFinal += qpp * faceArea;
-      if (qpp > peakQpp) peakQpp = qpp;
+      const mFace = jetFace !== null && jetFace[i] === 1 ? jetM : 1;
+      const effQpp = mFace === 1 ? qpp : qpp / mFace;
+      if (effQpp > peakEffQpp) peakEffQpp = effQpp;
     }
     const qCHF = zuberCHF(sat.rhoF, sat.rhoG, sat.hfg, sat.sigma);
     let chfRatio = 0;
     // D-V4-8: qCHF finite & positive ⇒ the Zuber-CHF bound is enforceable (solve-for's feasibility
     // test); the all-invalid-σ case (qCHF non-finite) leaves it UNenforceable and chfRatio at 0.
+    // E12 composes with this rather than around it: an inevaluable bound stays inevaluable, and
+    // the jet resolver independently withdraws its credit when the Zuber ceiling is unavailable,
+    // so there is no state where a jet-scaled bogus bound could be enforced.
     const chfEvaluable = Number.isFinite(qCHF) && qCHF > 0;
     if (chfEvaluable) {
-      chfRatio = peakQpp / qCHF;
+      chfRatio = peakEffQpp / qCHF;
       if (chfRatio >= CHF_WARN_RATIO) coreWarnings.push(floodedChfMargin(chfRatio));
     }
 
-    return { kind: 'ok', sol: solF, robin: accepted.robin, warnings: coreWarnings, Q: QFinal, chfRatio, chfEvaluable, hardFailed: false };
+    return {
+      kind: 'ok', sol: solF, robin: accepted.robin, warnings: coreWarnings, Q: QFinal, chfRatio, chfEvaluable,
+      jetApplied: jet.applied, jetMultiplier: jetM, jetCapped: jet.capped, hardFailed: false,
+    };
   };
 
   // --- E4/P3 M2: level-from-charge quasi-static outer loop --------------------------
@@ -693,7 +794,11 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
         // level is not silently dropped when the solve also hard-fails.
         pushEdge(cur.edge);
         warnings.push(...core.warnings);
-        return { ok: true, sol: core.sol, robin: core.robin, Tsat, warnings, chfRatio: core.chfRatio, chfEvaluable: core.chfEvaluable };
+        return {
+          ok: true, sol: core.sol, robin: core.robin, Tsat, warnings,
+          chfRatio: core.chfRatio, chfEvaluable: core.chfEvaluable,
+          jetChfApplied: core.jetApplied, jetChfMultiplier: core.jetMultiplier, jetChfCapped: core.jetCapped,
+        };
       }
 
       const alphaNext = alphaAt(core.Q);
@@ -731,7 +836,11 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       outerIterations: iter,
       converged,
     };
-    return { ok: true, sol: acc.core.sol, robin: acc.core.robin, Tsat, warnings, charge, chfRatio: acc.core.chfRatio, chfEvaluable: acc.core.chfEvaluable };
+    return {
+      ok: true, sol: acc.core.sol, robin: acc.core.robin, Tsat, warnings, charge,
+      chfRatio: acc.core.chfRatio, chfEvaluable: acc.core.chfEvaluable,
+      jetChfApplied: acc.core.jetApplied, jetChfMultiplier: acc.core.jetMultiplier, jetChfCapped: acc.core.jetCapped,
+    };
   }
 
   // --- M1: user-set level (P2 behavior, byte-stable) ---------------------------------
@@ -748,5 +857,9 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
   if (core.kind === 'error') {
     return { ok: false, error: core.error, warnings };
   }
-  return { ok: true, sol: core.sol, robin: core.robin, Tsat, warnings, chfRatio: core.chfRatio, chfEvaluable: core.chfEvaluable };
+  return {
+    ok: true, sol: core.sol, robin: core.robin, Tsat, warnings,
+    chfRatio: core.chfRatio, chfEvaluable: core.chfEvaluable,
+    jetChfApplied: core.jetApplied, jetChfMultiplier: core.jetMultiplier, jetChfCapped: core.jetCapped,
+  };
 }

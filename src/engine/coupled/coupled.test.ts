@@ -286,6 +286,122 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
     expect(pct / 100).toBeLessThanOrEqual(1);
   }, 300_000);
+
+  // E12 (D-E12-7) — THE COUPLED HALF OF THE COMPOSITION-INVARIANT PIN, and the carry-through gate
+  // for all three sites where a cycle-derived pool spec becomes a candidate's spec.
+  //
+  // The coupled controller reads the SAME stashed chfRatio the plate-local one does
+  // (measureBurnout ← ForwardPlateDiagnostics.floodedChf), so a jet-raised ceiling must reach it
+  // with ZERO change to coupled/solveFor.ts — no second constant, no new branch, no edit to the
+  // CHF-resolution exit. Run on the SAME generous-R290 CHF-bound rig as the case above so the two
+  // are directly comparable. Native twin: coupled_test (n2).
+  //
+  // floodedFromLoop REBUILDS the pool spec from the solved cold loop, so without carryJetSpec the
+  // coupled path would silently DROP a jet the user asked for while the plate-local controller
+  // kept it. The three sites are exercised separately here (each is mutation-verified on its own):
+  //   site 1 runCoupledForward — the plain forward run;
+  //   site 2 probePlate (coupled/solveFor.ts) — the stage-2 search probe, i.e. the inheritance;
+  //   site 3 forwardAt — the finish replay and the solve-for fallbacks (reached via BAD_SOURCE).
+  it('E12: a jet-enabled coupled solve-for inherits the effective ceiling, and all three carry sites keep the jet', { timeout: 600_000 }, () => {
+    const r290Spec: SystemSpec = {
+      kind: 'single',
+      loops: [
+        {
+          id: 'loop-r290',
+          refrigerant: 'R290',
+          compressor: { displacement: 1.6e-5, speed: 48.33, etaVolumetric: 0.85, etaVolSlope: 0.02, etaIsentropic: 0.65, heatLossFraction: 0.1 },
+          condenser: { UA: 250, mediumInletT: 298.15, mediumFlowCapacity: 800, subcooling: 3 },
+          evaporator: { mode: 'imposedLoad', Q: 300 },
+          expansion: { kind: 'txv', superheat: 6 },
+        },
+      ],
+    };
+    // In-envelope array; only the R290 pool's density ratio is off-database (a transfer warning,
+    // not a drop). Standoff 4 mm ⇒ inside the 6.2·D_n potential core ⇒ f_arr = 1. The whole
+    // submerged surface is inside the footprint, so the ceiling rises everywhere.
+    const jet = {
+      jets: 9,
+      nozzleDiameter: 1e-3,
+      nozzleVelocity: 1.0,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      target: { x: 0, y: 0, w: 0.02, d: 0.02 },
+    };
+    const rigInput = (withJet: boolean, solveFor: PlateSimInput['solveFor']): PlateSimInput => ({
+      mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+      voxelSize: 1e-3,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 0,
+      Tcoolant: NaN,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.8,
+      floodVaporH: 40,
+      flooded: withJet
+        ? { refrigerant: 'R290', pressure: 100000, jet } // seed — overridden per candidate
+        : { refrigerant: 'R290', pressure: 100000 },
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 20, label: 'die', contactResistance: 20 }] },
+      solveFor,
+    });
+    const solveFor = { label: 'die', maxJunctionTemp: 358.15 };
+
+    // --- site 2 + the inheritance claim -------------------------------------------------------
+    const rBase = runCoupledPlateSim({ input: rigInput(false, solveFor), cycleSpec: r290Spec }, props);
+    const r = runCoupledPlateSim({ input: rigInput(true, solveFor), cycleSpec: r290Spec }, props);
+    const sBase = rBase.solveForResult!;
+    const s = r.solveForResult!;
+    expect(sBase.converged).toBe(true);
+    expect(s.converged).toBe(true);
+    // The binding must STAY 'chf' — the jet raised the CHF bound, it did not hand the binding to
+    // the junction or the loop (either of which would silently change what the number means).
+    expect(s.bindingConstraint).toBe('chf');
+    expect(sBase.bindingConstraint).toBe('chf');
+    // Allowable power RISES. Realized: 105.9375 W jet-absent → 337.2970796084618 W under the jet
+    // (3.18x), the coupled analogue of the plate-local rig's 2.2x — larger because each candidate
+    // re-solves its own pool pressure, so the ceiling and the cycle move together.
+    expect(sBase.allowablePower!).toBeCloseTo(105.9375, 6);
+    expect(s.allowablePower!).toBeGreaterThan(3.0 * sBase.allowablePower!);
+    expect(s.allowablePower!).toBeLessThan(3.35 * sBase.allowablePower!);
+    expect(s.solves).toBe(14); // realized probe count (13 jet-absent — the search moved, not the exit)
+    // THE inheritance pin: the landing's own stashed chfRatio sits in the SAME resolution band the
+    // jet-absent path lands in — now measured against the EFFECTIVE ceiling, by an exit that has
+    // never heard of jets. Read the same way the case above does: severity 'warning' (not
+    // critical) proves ratio < 1, and the message's own percentage proves ratio > 1 − band.
+    const margin = r.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
+    expect(margin?.severity).toBe('warning');
+    const pct = Number(/peak pool flux is ([\d.]+)% of Zuber CHF/.exec(margin!.message)?.[1]);
+    expect(Number.isFinite(pct)).toBe(true);
+    expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+    expect(pct / 100).toBeLessThanOrEqual(1);
+    // The credit really was live inside the search (site 2 carried it): the transfer disclosure
+    // fires on the landing solve, and the jet-absent rig is silent.
+    expect(r.warnings.map((w) => w.code)).toContain('JET_CHF_TRANSFER');
+    expect(rBase.warnings.map((w) => w.code)).not.toContain('JET_CHF_TRANSFER');
+
+    // --- site 1: the plain coupled-FORWARD run ------------------------------------------------
+    const rf = runCoupledPlateSim({ input: rigInput(true, undefined), cycleSpec: r290Spec }, props);
+    const rfCodes = rf.warnings.map((w) => w.code);
+    expect(rfCodes).toContain('JET_CHF_TRANSFER');
+    // Realized: on the R290 pool at the AUTHORED 20 W load's solved evaporating pressure this
+    // array's correlation value is 3.59x, so the applied multiplier is EXACTLY the 3.0 cap. That
+    // is the "the cap is load-bearing, not a safety belt" claim showing up on a real coupled rig
+    // rather than only in the unit suite — the printed ceiling here is the cap, not the
+    // correlation's own answer, and the message says so.
+    expect(rfCodes).toContain('JET_CHF_CAPPED');
+    expect(rf.warnings.find((w) => w.code === 'JET_CHF_CAPPED')!.message).toBe(
+      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.59x) - the ceiling claim ' +
+        'is the cap, not the correlation value.',
+    );
+
+    // --- site 3: forwardAt, reached through the SOLVEFOR_BAD_SOURCE fallback ------------------
+    const rb = runCoupledPlateSim(
+      { input: rigInput(true, { label: 'nosuchdie', maxJunctionTemp: 358.15 }), cycleSpec: r290Spec },
+      props,
+    );
+    const rbCodes = rb.warnings.map((w) => w.code);
+    expect(rbCodes).toContain('SOLVEFOR_BAD_SOURCE'); // the fallback path was actually taken
+    expect(rbCodes).toContain('JET_CHF_TRANSFER');
+    expect(rbCodes).toContain('JET_CHF_CAPPED');
+  });
 });
 
 // A generous single-stage R134a loop (never pins) — shared by the sole-source single-stage case.

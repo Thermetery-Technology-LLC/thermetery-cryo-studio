@@ -26,7 +26,7 @@ import { COLD_LOOP_INDEX, SECANT_GUARD_FRACTION, STAGE2_TJ_RESOLUTION_K } from '
 import { cycleFeasible, loopCapacity, turndownFloorOf } from './feasibility';
 import { attachLoopReadout, forwardAt, mergeCuratedCycleWarnings } from './forward';
 import { makeSeedPool, resolveReference } from './pool';
-import { floodedFromLoop } from './poolMapping';
+import { carryJetSpec, floodedFromLoop } from './poolMapping';
 import { stampCoupledProvenance } from './provenance';
 import type { CoupledPlateArgs, RunCache } from './types';
 
@@ -119,7 +119,10 @@ export function runCoupledSolveFor(
     flooded: FloodedPoolSpec,
     table: SatTable | null,
   ): { Tj: number; over: boolean; chfRatio: number } => {
-    const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded, solveFor: undefined };
+    // E12 carry site 3 of 3 (the stage-2 probe): the per-candidate pool spec is rebuilt from the
+    // solved cold loop, so the user's jet block has to be re-attached or the coupled controller
+    // would search against a ceiling the plate-local one does not have.
+    const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded: carryJetSpec(flooded, input), solveFor: undefined };
     probeField = warmField;
     if (warmField !== undefined) cand.warmStart = { T: warmField };
     const diagnostics: ForwardPlateDiagnostics = {};

@@ -12,8 +12,13 @@
  *    This is a THRESHOLD CHECK, not a dryout prediction — the message says so.
  *  - COOPER_RANGE: Cooper (1984) fitted envelope pr in [0.001, 0.9],
  *    M in [2, 200] g/mol; outside it the pool-boiling h is extrapolated.
+ *  - JET_CHF_* (E12): the jet-impingement effective-CHF two-class envelope —
+ *    DROPPED withdraws the credit (warning), TRANSFER/CAPPED/OVERRIDE are
+ *    advisories on an APPLIED credit (info). Registry rows and the emission
+ *    rules are documented at the factories at the bottom of this file.
  */
 import type { SimWarning } from '../../types';
+import { JET_CHF_MULTIPLIER_CAP } from '../channels/jetChf';
 
 /** Every warning code this module can emit — kept in exact sync with the factories below. */
 export const FLOODED_WARNING_CODES = {
@@ -29,6 +34,11 @@ export const FLOODED_WARNING_CODES = {
   FLOODED_OVERCHARGED: 'FLOODED_OVERCHARGED',
   FLOODED_VOLUME_MISMATCH: 'FLOODED_VOLUME_MISMATCH',
   FLOODED_LEVEL_NOT_CONVERGED: 'FLOODED_LEVEL_NOT_CONVERGED',
+  // E12 jet-impingement effective CHF (D-E12-5/6) — the two-class envelope semantics.
+  JET_CHF_DROPPED: 'JET_CHF_DROPPED',
+  JET_CHF_TRANSFER: 'JET_CHF_TRANSFER',
+  JET_CHF_CAPPED: 'JET_CHF_CAPPED',
+  JET_CHF_OVERRIDE: 'JET_CHF_OVERRIDE',
 } as const;
 
 /** The requested flood level fell outside [0, 1] and was clamped. */
@@ -192,5 +202,68 @@ export function cooperRange(): SimWarning {
     code: FLOODED_WARNING_CODES.COOPER_RANGE,
     severity: 'info',
     message: 'pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated',
+  };
+}
+
+// --- E12 jet-impingement effective CHF (D-E12-5/6). Emitted once per accepted solve, exactly
+// where cooperRange is (so the charge loop's keep-the-accepted-iterate rule applies unchanged),
+// and never on the vapor-only path where no CHF check runs at all.
+//
+// The severities are the REGISTRY rows the native warnings_registry.cpp pins:
+//   JET_CHF_DROPPED  'warning' — a requested feature did not apply;
+//   JET_CHF_TRANSFER 'info'    — the COOPER_RANGE precedent for "outside the fitted envelope";
+//   JET_CHF_CAPPED   'info', JET_CHF_OVERRIDE 'info' — advisories on an APPLIED credit.
+// The MESSAGES are deliberately plain ASCII and byte-identical to the native factories
+// (cryo::plate::jetChf{Dropped,Transfer,Capped,Override}, plate/src/flooded.cpp): the parity
+// lane compares warning messages verbatim. Do not reword. --------------------------------------
+
+/**
+ * HARD-DROP class: the requested jet credit was WITHDRAWN and the ceiling is the plain Zuber
+ * value everywhere. `reason` is the JetChfReason spelling (channels/jetChf.ts).
+ */
+export function jetChfDropped(reason: string): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.JET_CHF_DROPPED,
+    severity: 'warning',
+    message:
+      `jet CHF: no jet credit applied (${reason}) - the effective ceiling stays at the Zuber ` +
+      `value everywhere.`,
+  };
+}
+
+/**
+ * TRANSFER-WARN class: the credit IS applied, but the evaluation sits outside the fitted
+ * database, so the jet-informed ceiling carries the correlation-transfer uncertainty. NEVER
+ * silenceable — for this product's pool pressures the density-ratio term always fires.
+ */
+export function jetChfTransfer(reasons: string): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.JET_CHF_TRANSFER,
+    severity: 'info',
+    message:
+      `jet CHF: correlation transfer outside the fitted database (${reasons}) - the jet-informed ` +
+      `ceiling carries +/-30-50% uncertainty.`,
+  };
+}
+
+/** The 3.0 cap bound: the reported ceiling is THE CAP, not the correlation value (`raw`). */
+export function jetChfCapped(raw: number): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.JET_CHF_CAPPED,
+    severity: 'info',
+    message:
+      `jet CHF: multiplier clamped to the ${JET_CHF_MULTIPLIER_CAP.toFixed(2)}x cap (correlation ` +
+      `gave ${raw.toFixed(2)}x) - the ceiling claim is the cap, not the correlation value.`,
+  };
+}
+
+/** The labeled chfMultiplier escape hatch is in force (the correlation was not evaluated). */
+export function jetChfOverride(multiplier: number): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.JET_CHF_OVERRIDE,
+    severity: 'info',
+    message:
+      `jet CHF: explicit chfMultiplier override ${multiplier.toFixed(2)}x in force - the ` +
+      `correlation was not evaluated.`,
   };
 }

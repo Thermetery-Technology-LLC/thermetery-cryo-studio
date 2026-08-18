@@ -1,0 +1,338 @@
+/**
+ * E12 seam gate: the jet-impingement effective-CHF multiplier applied FACE-LOCALLY inside the jet
+ * footprint at exactly one place in the flooded post-solve peak walk (flooded/index.ts), driven
+ * end-to-end through runPlateSimForward.
+ *
+ * NATIVE TWIN: native/libs/plate/tests/jet_seam_test.cpp — same rig (the flooded_test box at
+ * 60 W on the synthetic TESTFLUID pool), same realized multipliers, same seven groups.
+ *
+ * What this file exists to pin, beyond "a number changed":
+ *   * FOOTPRINT EQUIVALENCE — classifyJetFootprint stamps EXACTLY the columns findLoadedCells
+ *     stamps for the same rect, compared against the real placement function rather than
+ *     against a re-derivation of its arithmetic.
+ *   * FACE LOCALITY — a footprint that misses the peak face leaves chfRatio BIT-IDENTICAL.
+ *   * COOPER UNTOUCHED (D-E12-2) — an APPLIED jet leaves the whole temperature field and Tmax
+ *     bit-identical; only the ceiling moves. This is the pin that would catch a multiplier that
+ *     leaked into the Robin build or the Picard closure.
+ *   * DROP SEMANTICS — a hard-dropped credit is bit-identical to no jet at all, everywhere.
+ *   * chfEvaluable COMPOSITION (D-V4-8) — an unenforceable Zuber bound stays unenforceable and
+ *     takes the jet credit down with it, rather than scaling a bogus number.
+ *   * The exact ratio arithmetic — chfRatio scales by 1/M when the peak is inside the footprint.
+ *
+ * Doctrine: realized-value pins, mutation-verified. The synthetic TESTFLUID pool (the same one
+ * flooded.test.ts and solveFor.test.ts use; rhoF 1200, rhoG 10, hfg 2e5, sigma 0.01, Zuber
+ * 272336.1436905426 W/m2) makes every number here reproducible by hand.
+ */
+import { describe, expect, it } from 'vitest';
+import type { FloodedJetSpec, FloodedJetTarget, PlateSimInput, SatTable } from '../../types';
+import { type ForwardPlateDiagnostics, runPlateSimForward } from '../index';
+import { makeBoxMesh } from '../sample';
+import { findLoadedCells, type VoxelGrid } from '../voxelize';
+import { classifyJetFootprint } from './robin';
+
+const TSAT = 250;
+const POOL_P = 3e5;
+/**
+ * Realized: the jet multiplier for the reference array on the TESTFLUID pool at U_n = 1 m/s
+ * (D_n 1 mm, pitch 5 mm, N 9, H 4 mm ⇒ f_arr = 1, no cap).
+ */
+const M_AT_1MS = 2.4960946942231366;
+/** Same array at 2 m/s: the raw correlation gives 3.4003250524289594 and the cap binds. */
+const M_RAW_AT_2MS = 3.4003250524289594;
+
+function syntheticTable(overrides?: Partial<SatTable>): SatTable {
+  const n = 16;
+  const P = new Float64Array(n);
+  const pLo = 5e4;
+  const pHi = 5e5;
+  for (let i = 0; i < n; i++) P[i] = Math.exp(Math.log(pLo) + ((Math.log(pHi) - Math.log(pLo)) * i) / (n - 1));
+  const c = (v: number) => {
+    const a = new Float64Array(n);
+    a.fill(v);
+    return a;
+  };
+  return {
+    fluid: 'TESTFLUID',
+    Pcrit: 4e6,
+    Tcrit: 374,
+    molarMass: 0.102,
+    P,
+    Tbubble: c(TSAT),
+    Tdew: c(TSAT),
+    hF: c(200_000),
+    hG: c(400_000),
+    rhoF: c(1200),
+    rhoG: c(10),
+    muF: c(2e-4),
+    muG: c(1e-5),
+    kF: c(0.09),
+    kG: c(0.012),
+    cpF: c(1400),
+    cpG: c(900),
+    sigma: c(0.01),
+    ...overrides,
+  };
+}
+
+/** The flooded/solveFor box: a 10x10 mm die centred on a 20x20x10 mm block, submerged to half. */
+function boxInput(): PlateSimInput {
+  return {
+    mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+    voxelSize: 1e-3,
+    material: { name: 'copper', k: 390 },
+    hCoolant: 0,
+    Tcoolant: Number.NaN,
+    wettedMode: 'floodedPool',
+    floodLevel: 0.5,
+    floodVaporH: 40,
+    flooded: { refrigerant: 'TESTFLUID', pressure: POOL_P },
+    load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 60, label: 'die' }] },
+  };
+}
+
+/**
+ * The reference in-envelope array (only the pool's density ratio is off-database, which is a
+ * transfer warning, not a drop), aimed at `target`.
+ */
+function jetSpec(un: number, target: FloodedJetTarget): FloodedJetSpec {
+  return { jets: 9, nozzleDiameter: 1e-3, nozzleVelocity: un, pitch: 5e-3, standoff: 4e-3, target };
+}
+
+/** The whole plate footprint / a 4x4 mm corner far from the die / the die's own rect. */
+const WHOLE_PLATE: FloodedJetTarget = { x: 0, y: 0, w: 0.02, d: 0.02 };
+const CORNER: FloodedJetTarget = { x: 0, y: 0, w: 0.004, d: 0.004 };
+const DIE_RECT: FloodedJetTarget = { x: 0.005, y: 0.005, w: 0.01, d: 0.01 };
+
+interface Run {
+  result: ReturnType<typeof runPlateSimForward>;
+  chf: NonNullable<ForwardPlateDiagnostics['floodedChf']>;
+}
+
+/** One forward solve, returning the result together with its stashed CHF diagnostics. */
+function run(input: PlateSimInput, table: SatTable = syntheticTable()): Run {
+  const diagnostics: ForwardPlateDiagnostics = {};
+  const result = runPlateSimForward(input, undefined, table, null, null, diagnostics);
+  expect(diagnostics.floodedChf, 'the flooded CHF stash is present on every flooded forward').toBeDefined();
+  return { result, chf: diagnostics.floodedChf! };
+}
+
+function withJet(jet: FloodedJetSpec): PlateSimInput {
+  const input = boxInput();
+  input.flooded = { ...input.flooded!, jet };
+  return input;
+}
+
+const hasCode = (r: Run, code: string): boolean => r.result.warnings.some((w) => w.code === code);
+const messageOf = (r: Run, code: string): string =>
+  r.result.warnings.find((w) => w.code === code)?.message ?? '(absent)';
+const fieldsEqual = (a: Run, b: Run): boolean =>
+  a.result.T.length === b.result.T.length && Array.from(a.result.T).every((v, i) => Object.is(v, b.result.T[i]));
+
+function expectRel(actual: number, expected: number, rel = 1e-12): void {
+  expect(Number.isFinite(actual)).toBe(true);
+  expect(Math.abs(actual - expected) / Math.max(Math.abs(expected), 1e-300)).toBeLessThanOrEqual(rel);
+}
+
+describe('E12 jet footprint stamping', () => {
+  // The claim in robin.ts is that "aim the jet at the die's rect" covers exactly the columns that
+  // die loads. It is checked against the REAL findLoadedCells, not a re-derivation of its
+  // arithmetic — a copied-but-drifted formula would pass the latter and fail this.
+  it('stamps exactly the findLoadedCells columns, on every layer of each column', () => {
+    const nx = 8;
+    const ny = 8;
+    const nz = 3;
+    const dx = 1e-3;
+    const grid: VoxelGrid = {
+      nx,
+      ny,
+      nz,
+      dx,
+      origin: [0, 0, 0],
+      solid: new Uint8Array(nx * ny * nz).fill(1),
+    };
+    // A synthetic face list covering every cell, so the mask has to discriminate by column alone.
+    const wetted: number[] = [];
+    for (let c = 0; c < nx * ny * nz; c++) wetted.push(c);
+
+    const rects: { what: string; rect: FloodedJetTarget; expectedColumns: number }[] = [
+      { what: 'die-shaped 3x3 columns', rect: { x: 0.002, y: 0.002, w: 0.003, d: 0.003 }, expectedColumns: 9 },
+      { what: 'single column', rect: { x: 0.002, y: 0.002, w: 0.001, d: 0.001 }, expectedColumns: 1 },
+      { what: 'whole grid', rect: { x: 0, y: 0, w: 0.008, d: 0.008 }, expectedColumns: 64 },
+      // Corners landing EXACTLY on cell centres (x/dx - 0.5 integral) — the only shape where the
+      // eps-inclusive rule differs from an eps-exclusive one, on BOTH edges at once. Without this
+      // case an inclusive/exclusive drift is invisible (mutation-verified).
+      { what: 'cell-centre-aligned corners', rect: { x: 0.0025, y: 0.0025, w: 0.003, d: 0.003 }, expectedColumns: 16 },
+      { what: 'off-grid', rect: { x: 0.02, y: 0.02, w: 0.002, d: 0.002 }, expectedColumns: 0 },
+    ];
+    for (const { what, rect, expectedColumns } of rects) {
+      const mask = classifyJetFootprint(nx, ny, dx, wetted, rect);
+      const loaded = findLoadedCells(grid, { ...rect, power: 0 });
+      const maskCols = new Set<number>();
+      for (let f = 0; f < wetted.length; f++) if (mask[f] === 1) maskCols.add(wetted[f] % (nx * ny));
+      const loadCols = new Set<number>(loaded.map((c) => c % (nx * ny)));
+      expect([...maskCols].sort((a, b) => a - b), what).toEqual([...loadCols].sort((a, b) => a - b));
+      expect(maskCols.size, what).toBe(expectedColumns);
+      // Every LAYER of a member column is stamped — the mask is purely lateral (submergence is
+      // classifySubmerged's job, and the two masks compose at the seam).
+      let stamped = 0;
+      for (let f = 0; f < wetted.length; f++) stamped += mask[f];
+      expect(stamped, what).toBe(expectedColumns * nz);
+    }
+  });
+});
+
+describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
+  it('scales chfRatio by exactly 1/M and touches NOTHING else', { timeout: 120_000 }, () => {
+    const base = run(boxInput());
+    expect(base.result.ok).toBe(true);
+    expect(base.chf.evaluable).toBe(true);
+    expect(base.chf.jetApplied).toBe(false);
+    expect(base.chf.jetMultiplier).toBe(1);
+    const ratio0 = base.chf.ratio;
+    // Rig sanity band (NOT a physics pin — the incumbent base ratio is already gated by
+    // flooded.test.ts/solveFor.test.ts): 60 W on this box lands at ~0.628 of the Zuber ceiling,
+    // i.e. meaningfully loaded but below CHF, which is where a ceiling change is worth measuring.
+    expect(ratio0).toBeGreaterThan(0.62);
+    expect(ratio0).toBeLessThan(0.64);
+
+    const jet = run(withJet(jetSpec(1.0, WHOLE_PLATE)));
+    expect(jet.result.ok).toBe(true);
+    expect(jet.chf.jetApplied).toBe(true);
+    expectRel(jet.chf.jetMultiplier, M_AT_1MS);
+    expect(jet.chf.jetCapped).toBe(false);
+    // THE seam arithmetic: every submerged face is inside the footprint, so the peak face's own
+    // ceiling is M*qCHF and the ratio scales by exactly 1/M.
+    expectRel(jet.chf.ratio, ratio0 / M_AT_1MS);
+
+    // D-E12-2, THE pin that catches a multiplier leaking into the closure: the temperature field
+    // and every thermal readout are BIT-IDENTICAL. The jet moves a ceiling, not a solve.
+    expect(fieldsEqual(jet, base)).toBe(true);
+    expect(Object.is(jet.result.Tmax, base.result.Tmax)).toBe(true);
+    expect(Object.is(jet.result.TbaseAvg, base.result.TbaseAvg)).toBe(true);
+    expect(Object.is(jet.result.Rjc, base.result.Rjc)).toBe(true);
+    expect(Object.is(jet.result.totalPower, base.result.totalPower)).toBe(true);
+    // The transfer disclosure fires (this pool's rhoF/rhoG is 120, off-database) and no drop did.
+    expect(hasCode(jet, 'JET_CHF_TRANSFER'), messageOf(jet, 'JET_CHF_TRANSFER')).toBe(true);
+    expect(messageOf(jet, 'JET_CHF_TRANSFER')).toBe(
+      'jet CHF: correlation transfer outside the fitted database (densityRatioTransfer) - the ' +
+        'jet-informed ceiling carries +/-30-50% uncertainty.',
+    );
+    expect(hasCode(jet, 'JET_CHF_DROPPED')).toBe(false);
+  });
+
+  it('FACE LOCALITY: a footprint that misses the peak leaves chfRatio BIT-IDENTICAL', { timeout: 120_000 }, () => {
+    const base = run(boxInput());
+    const ratio0 = base.chf.ratio;
+
+    const corner = run(withJet(jetSpec(1.0, CORNER)));
+    expect(corner.result.ok).toBe(true);
+    // The credit WAS granted — it just landed where the peak is not. `jetApplied` reports the
+    // credit, not whether it happened to move the reported scalar.
+    expect(corner.chf.jetApplied).toBe(true);
+    expectRel(corner.chf.jetMultiplier, M_AT_1MS);
+    expect(Object.is(corner.chf.ratio, ratio0)).toBe(true);
+
+    // A PARTIAL footprint that leaves any near-peak face uncovered changes NOTHING, because
+    // chfRatio is a MAX over faces and an uncovered face keeps its 1x ceiling. Half the plate on a
+    // symmetric rig leaves the mirror-image peak on the +y wall uncovered, so the reported ceiling
+    // is still set by that face. This is the honest semantics of a region-local credit, and it is
+    // pinned rather than left as a comment.
+    const half = run(withJet(jetSpec(1.0, { x: 0, y: 0, w: 0.02, d: 0.01 })));
+    expect(half.chf.jetApplied).toBe(true);
+    expect(Object.is(half.chf.ratio, ratio0)).toBe(true);
+
+    // A footprint aimed at the DIE's own rect also changes nothing here — and for an instructive
+    // reason worth recording: floodedPool wets allExceptBase, so the submerged faces live on the
+    // PERIMETER columns (i or j at the grid edge) and on the top layer, while the die rect covers
+    // interior columns 5..14. A bottom-die rect therefore stamps no submerged face at all. Aiming a
+    // jet "at the die" is not the same as aiming it at the faces the pool boils on.
+    const die = run(withJet(jetSpec(1.0, DIE_RECT)));
+    expect(Object.is(die.chf.ratio, ratio0)).toBe(true);
+  });
+
+  it('DROP semantics: the 30 mm pool gate reproduces the no-jet run bit-for-bit', { timeout: 120_000 }, () => {
+    const base = run(boxInput());
+    const dead = { ...jetSpec(1.0, WHOLE_PLATE), standoff: 30e-3 };
+    const r = run(withJet(dead));
+    expect(r.result.ok).toBe(true);
+    expect(r.chf.jetApplied).toBe(false);
+    expect(r.chf.jetMultiplier).toBe(1);
+    expect(Object.is(r.chf.ratio, base.chf.ratio)).toBe(true);
+    expect(fieldsEqual(r, base)).toBe(true);
+    expect(hasCode(r, 'JET_CHF_DROPPED')).toBe(true);
+    expect(messageOf(r, 'JET_CHF_DROPPED')).toBe(
+      'jet CHF: no jet credit applied (standoffPoolLimit) - the effective ceiling stays at the ' +
+        'Zuber value everywhere.',
+    );
+    expect(r.result.warnings.find((w) => w.code === 'JET_CHF_DROPPED')?.severity).toBe('warning');
+    // A withdrawn credit must not also advertise a transfer or a cap.
+    expect(hasCode(r, 'JET_CHF_TRANSFER')).toBe(false);
+    expect(hasCode(r, 'JET_CHF_CAPPED')).toBe(false);
+  });
+
+  it('chfEvaluable COMPOSITION (D-V4-8): no sigma ⇒ no bound AND no jet credit', { timeout: 120_000 }, () => {
+    const noSigma = syntheticTable();
+    noSigma.sigma.fill(Number.NaN); // Zuber CHF → non-finite
+
+    const base = run(boxInput(), noSigma);
+    expect(base.result.ok).toBe(true);
+    expect(base.chf.evaluable).toBe(false);
+    expect(base.chf.ratio).toBe(0);
+
+    const r = run(withJet(jetSpec(1.0, WHOLE_PLATE)), noSigma);
+    expect(r.result.ok).toBe(true);
+    // An unenforceable bound stays unenforceable AND takes the jet credit with it — there is no
+    // state in which a jet-scaled bogus ceiling could be enforced.
+    expect(r.chf.evaluable).toBe(false);
+    expect(r.chf.ratio).toBe(0);
+    expect(r.chf.jetApplied).toBe(false);
+    expect(r.chf.jetMultiplier).toBe(1);
+    expect(hasCode(r, 'JET_CHF_DROPPED')).toBe(true);
+    expect(messageOf(r, 'JET_CHF_DROPPED')).toContain('zuberUnavailable');
+    expect(fieldsEqual(r, base)).toBe(true);
+  });
+
+  it('the cap and the escape hatch, through the seam', { timeout: 120_000 }, () => {
+    const base = run(boxInput());
+    const ratio0 = base.chf.ratio;
+
+    // Cap: at 2 m/s the raw correlation gives 3.4003250524289594 and the 3.0 cap binds.
+    const capped = run(withJet(jetSpec(2.0, WHOLE_PLATE)));
+    expect(capped.chf.jetCapped).toBe(true);
+    expect(capped.chf.jetMultiplier).toBe(3.0);
+    expectRel(capped.chf.ratio, ratio0 / 3.0);
+    expect(hasCode(capped, 'JET_CHF_CAPPED')).toBe(true);
+    // The message must quote BOTH the cap and the correlation value it replaced, so a reader can
+    // never mistake the printed ceiling for the correlation's own answer.
+    const capMsg = messageOf(capped, 'JET_CHF_CAPPED');
+    expect(capMsg).toContain('3.00x cap');
+    expect(capMsg).toContain('3.40x');
+    expect(capMsg).toBe(
+      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.40x) - the ceiling claim ' +
+        'is the cap, not the correlation value.',
+    );
+    expect(M_RAW_AT_2MS.toFixed(2)).toBe('3.40'); // the realized raw value the message quotes
+
+    // Escape hatch: the labeled override, through the same seam.
+    const over = run(withJet({ ...jetSpec(1.0, WHOLE_PLATE), chfMultiplier: 2.0 }));
+    expect(over.chf.jetApplied).toBe(true);
+    expect(over.chf.jetMultiplier).toBe(2.0);
+    expectRel(over.chf.ratio, ratio0 / 2.0);
+    expect(hasCode(over, 'JET_CHF_OVERRIDE')).toBe(true);
+    expect(messageOf(over, 'JET_CHF_OVERRIDE')).toBe(
+      'jet CHF: explicit chfMultiplier override 2.00x in force - the correlation was not evaluated.',
+    );
+    // The correlation was bypassed, so no transfer disclosure is manufactured for it.
+    expect(hasCode(over, 'JET_CHF_TRANSFER')).toBe(false);
+    expect(fieldsEqual(over, base)).toBe(true);
+  });
+
+  it('an off-plate footprint grants a credit that lands nowhere', { timeout: 120_000 }, () => {
+    const base = run(boxInput());
+    const off = run(withJet(jetSpec(1.0, { x: 0.5, y: 0.5, w: 0.01, d: 0.01 })));
+    expect(off.result.ok).toBe(true);
+    // The spec is valid, so the credit is applied (it just stamps no face).
+    expect(off.chf.jetApplied).toBe(true);
+    expect(Object.is(off.chf.ratio, base.chf.ratio)).toBe(true);
+  });
+});

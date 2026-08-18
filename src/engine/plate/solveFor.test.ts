@@ -631,6 +631,97 @@ describe('E5γ solveFor — mode spot checks', () => {
     expect(junctionOf(hot, 'die')).toBeLessThan(limit); // junction alone would still allow it
   });
 
+  // E12 (D-E12-7): THE COMPOSITION-INVARIANT PIN, web half. A jet-enabled CHF-bound solve-for must
+  // inherit the effective ceiling with ZERO change to solveFor.ts — no second constant, no new
+  // branch, no edit to the exit. The invariant that buys this is the one committed in
+  // docs/PLAN-v2.md Amendment 2026-08-17: the resolution constant is expressed RELATIVE to the CHF
+  // denominator (a chfRatio band), and the exit consumes the SAME stashed chfRatio that
+  // measureBurnout decides `over` from. Under a jet that stash is already the EFFECTIVE-CHF ratio,
+  // so verdict and exit rescale together.
+  //
+  // Verified BY TEST, never by edit — three realized claims (the native twin, solvefor_test's
+  // testFloodedJetChfInheritance, pins the identical three on the identical rig):
+  //   (1) allowable power RISES (the ceiling really moved, and in the right direction);
+  //   (2) the binding constraint STAYS 'chf' (the jet raised the CHF bound, it did not hand the
+  //       binding over to the junction limit — which would silently change what the number means);
+  //   (3) the landing's own stashed chfRatio sits in (1 − SOLVEFOR_CHF_RESOLUTION_REL, 1) — the
+  //       SAME band the jet-absent rig lands in, now measured against the EFFECTIVE ceiling. That
+  //       is the exit doing its job on a denominator it has never heard of.
+  it('flooded pool (E12): a jet-enabled CHF-bound solve-for INHERITS the effective ceiling', { timeout: 240_000 }, () => {
+    const base: PlateSimInput = {
+      mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+      voxelSize: 1e-3,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 0,
+      Tcoolant: NaN,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.5,
+      floodVaporH: 40,
+      flooded: { refrigerant: 'TESTFLUID', pressure: 3e5 },
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100, label: 'die', contactResistance: 20 }] },
+    };
+    const limit = 1250; // as in the CHF-binding case above: the junction cannot bind
+    // The whole submerged surface is inside the footprint, so the ceiling rises everywhere: the
+    // reference array on the TESTFLUID pool at 1 m/s gives M = 2.4960946942231366.
+    const jet = {
+      jets: 9,
+      nozzleDiameter: 1e-3,
+      nozzleVelocity: 1.0,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      target: { x: 0, y: 0, w: 0.02, d: 0.02 },
+    };
+
+    const noJet = structuredClone(base);
+    noJet.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const rBase = runPlateSim(noJet, undefined, syntheticTable());
+    expect(rBase.solveForResult!.converged).toBe(true);
+    const pBase = rBase.solveForResult!.allowablePower!;
+
+    const jetIn = structuredClone(base);
+    jetIn.solveFor = { label: 'die', maxJunctionTemp: limit };
+    jetIn.flooded!.jet = jet;
+    const r = runPlateSim(jetIn, undefined, syntheticTable());
+    const sfr = r.solveForResult!;
+    expect(sfr.converged).toBe(true);
+    // (2) binding stays 'chf'.
+    expect(sfr.bindingConstraint).toBe('chf');
+    // (1) allowable power rises. Realized band, not a bare `>`: the crossing moves as
+    // M^(1/slope) with the measured dln(ratio)/dln(P) slope ~1.09-1.13, so M = 2.496 buys
+    // roughly 2.2-2.3x. A band this tight fails if the multiplier is silently 1, if it is applied
+    // twice, or if the cap leaked in.
+    expect(sfr.allowablePower!).toBeGreaterThan(1.9 * pBase);
+    expect(sfr.allowablePower!).toBeLessThan(2.7 * pBase);
+    // The junction is still honestly below the limit — the rise is a CHF story, not a Tj story.
+    expect(sfr.achievedJunctionTemp!).toBeLessThan(limit);
+
+    // (3) THE INHERITANCE PIN: the landing sits in the SAME resolution band, against the effective
+    // ceiling, read from the SAME stash the verdicts used.
+    {
+      const atLanding = structuredClone(jetIn);
+      atLanding.solveFor = undefined;
+      atLanding.load.sources[0].power = sfr.allowablePower!;
+      const diagnostics: ForwardPlateDiagnostics = {};
+      runPlateSimForward(atLanding, undefined, syntheticTable(), null, null, diagnostics);
+      const chf = diagnostics.floodedChf!;
+      expect(chf.evaluable).toBe(true);
+      expect(chf.ratio).toBeLessThan(1);
+      expect(chf.ratio).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+      // The stash reports WHY the ceiling moved, so a reader is never left guessing.
+      expect(chf.jetApplied).toBe(true);
+      expect(Math.abs(chf.jetMultiplier - 2.4960946942231366)).toBeLessThan(1e-12);
+    }
+
+    // A DROPPED jet credit must leave the whole search bit-identical to the jet-absent rig — the
+    // drop semantics reaching all the way through the controller.
+    const deadIn = structuredClone(base);
+    deadIn.solveFor = { label: 'die', maxJunctionTemp: limit };
+    deadIn.flooded!.jet = { ...jet, standoff: 30e-3 }; // the Katto & Kunihiro pool-boiling gate
+    const rDead = runPlateSim(deadIn, undefined, syntheticTable());
+    expect(rDead.solveForResult!.allowablePower!).toBe(pBase);
+    expect(rDead.solveForResult!.solves).toBe(rBase.solveForResult!.solves);
+  });
+
   it('flooded pool (E4): σ unavailable ⇒ SOLVEFOR_BURNOUT_UNBOUNDED + Tj-only "junction" binding', { timeout: 240_000 }, () => {
     // D-V4-8: when qCHF cannot be evaluated (all-invalid σ — the γ-review residual), the burnout
     // bound is NOT silently dropped: solve-for warns and falls back to the junction limit only.
