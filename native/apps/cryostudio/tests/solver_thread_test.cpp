@@ -548,6 +548,100 @@ void checkShowcasePresetAppPaths() {
   check(noCritical(sco2.warnings), "app-path sco2-block: no critical warning");
 }
 
+// E12β — the flooded-pool PAIR through the REAL native app path, and the arc's realized-value
+// pins. The two presets are the same rig modulo the jet array, so every number below is stated as
+// a COUNTERFACTUAL between them rather than as a lone constant: that is what makes the pins fail
+// when the credit stops firing rather than merely when it drifts (the #52 lesson).
+//
+// Realized at voxel 2 mm (measured 2026-08-18; the multiplier is mesh-independent — the identical
+// M comes out at 1 mm, where the ratios are 1.6131610958566296 / 0.8311358013189917):
+//   jet-less : peak pool flux = 163.87 % of Zuber CHF   → FLOODED_CHF_MARGIN, CRITICAL
+//   jet      : peak pool flux =  84.43 % of the ceiling → FLOODED_CHF_MARGIN, warning
+//   applied M = 1.9409115734114488 (uncapped, unfloored, f_arr = 1) ⇒ the ceiling is 1.94 × Zuber
+// The correlation value is independently reproducible from Eq. (9) at this pool state
+// (ρf 1295.176, ρg 6.4316, hfg 198534.1, σ 1.3531e-2, Zuber 238540.07 W/m²) — see u1b-progress.md.
+void checkPoolPresetAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  std::optional<cryo::PlateSimInput> plainIn;
+  std::optional<cryo::PlateSimInput> jetIn;
+  const cryo::PlateSimResult plain =
+      runPresetAppPath(*props, "thermetery-2hp-404a-14900k", 0.002, plainIn);
+  const cryo::PlateSimResult jet =
+      runPresetAppPath(*props, "thermetery-2hp-404a-14900k-jet", 0.002, jetIn);
+
+  check(plainIn.has_value() && plainIn->flooded.has_value() &&
+            plainIn->flooded->refrigerant == "R404A" && plainIn->flooded->pressure == 1.2e5 &&
+            !plainIn->flooded->jet.has_value(),
+        "2hp/404A pool preset assembles an R404A pool with NO jet");
+  check(jetIn.has_value() && jetIn->flooded.has_value() && jetIn->flooded->jet.has_value() &&
+            jetIn->flooded->jet->jets == 36 && jetIn->flooded->jet->nozzleVelocity.has_value(),
+        "the jet variant assembles the SAME pool carrying the 36-nozzle array");
+  check(plain.ok && jet.ok, "app-path: both pool presets solve");
+  check(noCritical(jet.warnings), "app-path jet preset: no critical warning");
+
+  // THE JET MOVES THE CEILING, NOT THE CLOSURE (D-E12-2). The temperature field is BIT-identical
+  // between the two solves — if a future edit ever let the jet touch the Robin build or the Cooper
+  // closure, this is the pin that catches it.
+  check(plain.Tmax == jet.Tmax && plain.TbaseAvg == jet.TbaseAvg && plain.Rjc == jet.Rjc,
+        "app-path: the jet leaves Tmax/TbaseAvg/Rjc BIT-identical (ceiling, not closure)");
+
+  check(plain.solveForFloodedChf.has_value() && jet.solveForFloodedChf.has_value(),
+        "app-path: both pool solves stash the flooded-CHF readout");
+  if (!plain.solveForFloodedChf.has_value() || !jet.solveForFloodedChf.has_value()) return;
+  const auto& plainChf = *plain.solveForFloodedChf;
+  const auto& jetChf = *jet.solveForFloodedChf;
+
+  check(plainChf.evaluable && !plainChf.jetApplied && plainChf.jetMultiplier == 1.0,
+        "app-path jet-less: the ceiling is plain Zuber (no credit)");
+  check(jetChf.evaluable && jetChf.jetApplied && !jetChf.jetCapped && !jetChf.jetFloored,
+        "app-path jet: the credit is APPLIED, and is the correlation's own value (not the cap, "
+        "not the floor)");
+  // The realized multiplier, pinned to the digit.
+  check(jetChf.jetMultiplier == 1.9409115734114488,
+        "app-path jet: realized M == 1.9409115734114488");
+  // The realized margins, and the ARITHMETIC that ties them: the jet run's ratio is the jet-less
+  // ratio divided by the applied multiplier, i.e. the divisor really was M × Zuber. A no-op credit
+  // (or a credit stamped on the wrong faces) breaks this identity, not just the constants.
+  check(plainChf.ratio == 1.6387305255768061 && jetChf.ratio == 0.8443097295238891,
+        "app-path: realized CHF ratios 163.87 % (jet-less) → 84.43 % (jet)");
+  check(std::abs(plainChf.ratio / jetChf.jetMultiplier - jetChf.ratio) < 1e-12,
+        "app-path: the jet ratio IS the jet-less ratio over the applied multiplier");
+  check(plainChf.ratio > 1.0 && jetChf.ratio < 1.0,
+        "app-path: the demo's point — the same 253 W die crosses from over the plain Zuber "
+        "ceiling to under the jet-informed one");
+
+  // The disclosure surface. The two standing transfers (confined→unconfined configuration, and
+  // ρf/ρg ≈ 201 vs the fitted 28.7–96) fire on this preset BY DESIGN; the clamp warnings do not,
+  // because this geometry is inside every band the clamps guard.
+  check(hasCode(jet.warnings, "JET_CHF_TRANSFER") && !hasCode(plain.warnings, "JET_CHF_TRANSFER"),
+        "app-path: the jet preset discloses its correlation transfer; the jet-less one has "
+        "nothing to disclose");
+  check(!hasCode(jet.warnings, "JET_CHF_CAPPED") && !hasCode(jet.warnings, "JET_CHF_FLOORED") &&
+            !hasCode(jet.warnings, "JET_CHF_DROPPED"),
+        "app-path jet: no cap, no floor, no drop");
+  check(hasCode(plain.warnings, "FLOODED_CHF_MARGIN") &&
+            hasCode(jet.warnings, "FLOODED_CHF_MARGIN"),
+        "app-path: both solves carry the flooded CHF margin row");
+  bool plainMarginCritical = false;
+  bool jetMarginCritical = false;
+  bool jetMarginNamesCeiling = false;
+  for (const cryo::SimWarning& w : plain.warnings)
+    if (w.code == "FLOODED_CHF_MARGIN" && w.severity == cryo::WarningSeverity::Critical)
+      plainMarginCritical = true;
+  for (const cryo::SimWarning& w : jet.warnings) {
+    if (w.code == "FLOODED_CHF_MARGIN") {
+      if (w.severity == cryo::WarningSeverity::Critical) jetMarginCritical = true;
+      jetMarginNamesCeiling =
+          w.message.find("1.94x Zuber inside the footprint") != std::string::npos;
+    }
+  }
+  check(plainMarginCritical && !jetMarginCritical,
+        "app-path: the margin row is CRITICAL without the jet and drops below critical with it");
+  check(jetMarginNamesCeiling,
+        "app-path: the margin row states the ceiling as a MULTIPLE of Zuber (the honesty grammar: "
+        "Zuber itself is never published as a number)");
+}
+
 // E8β — the meshed Threadripper LOAD preset through the REAL native app path (applyPreset →
 // plate state (sources + ihsBlock) → plateInput → preparePlateRun → simulatePlate), the seam the
 // loadmap editor drives. The slab must reach the engine input, decorate the solve with the meshed
@@ -938,6 +1032,7 @@ int main() {
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
   checkSolveForAppPath();       // E5γ — session solveFor threads through the real app path
   checkShowcasePresetAppPaths(); // E7 — the four mode-showcase presets, app path
+  checkPoolPresetAppPath();     // E12β — the flooded-pool pair + the arc's realized jet values
   checkIhsAppPath();            // E8β — the meshed Threadripper preset through the app path
   checkCoupledMailbox();        // v0.5 — the coupled solve-for-power mailbox (submitPlateCoupled)
 #endif

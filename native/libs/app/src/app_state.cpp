@@ -21,6 +21,7 @@
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
+#include "cryo/plate/design_lower.hpp"    // kSampleMeshName (the E12β pool presets' sentinel mesh)
 #include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
 #include "cryo/plate/stl.hpp"       // rotateMesh90/translateMesh/splitComponents (deriveImportedMesh)
 #include "cryo/plate/voxelize.hpp"  // voxelize (F10 load-path void-classification guard)
@@ -1088,6 +1089,69 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
     sco2.chInlet = PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}};
     sco2.chOutlet = PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
     v.push_back(sco2);
+
+    // ---------------------------------------------------------------------------------------
+    // E12β FLOODED-POOL pair (the jet UI arc's shipped demo; mirror of designPresets.ts). Both
+    // entries are the SAME rig — the procedural 60 × 60 × 8 mm sample cold plate flooded with
+    // R404A at 1.2 bar (the pool state of the three shipped E12 jet goldens: Tsat 231.249 K,
+    // ρf/ρg ≈ 201, Zuber CHF ≈ 238.5 kW/m²) under a CENTRED 12 × 24 mm die at 253 W (a 14900K
+    // package at its PL2/MTP) — and differ in exactly one field: the jet array. That is the point:
+    // loading one after the other shows what the jet credit is worth on an otherwise identical
+    // design. The mesh is the kSampleMeshName sentinel, the one geometry the standalone lowering
+    // rebuilds by itself, so these designs stay solvable on the legacy CLI too.
+    const HeatSourceRect k14900kDie{0.024, 0.018, 0.012, 0.024, 253, "die"};
+
+    PlateDesignPreset pool;
+    pool.id = "thermetery-2hp-404a-14900k";
+    pool.name = "2hp single-stage 404A + 14900K die";
+    pool.description =
+        "The procedural 60 × 60 × 8 mm copper cold plate flooded with R404A at 1.2 bar (≈ −42 °C) "
+        "— the suction-side pool a 2 HP single-stage R404A machine holds (Builder demo "
+        "\"Thermetery 2 HP single-stage\"; switch the pool source to From cycle to let the solved "
+        "loop set it) — with a centred 12 × 24 mm die dissipating 253 W.";
+    pool.meshName = cryo::plate::kSampleMeshName;
+    pool.material = PlateMaterial{"Copper", 390};
+    pool.wettedMode = WettedMode::FloodedPool;
+    pool.load.sources = {k14900kDie};
+    pool.poolRefrigerant = "R404A";
+    pool.poolPressure = 1.2e5;
+    pool.floodLevel = 0.5;
+    pool.floodVaporH = 40;
+    v.push_back(pool);
+
+    // The jet variant. Geometry is deliberately A-2 WELL-POSED on the FULL TOP FACE (E12 review
+    // A-2, jetChf.hpp): the footprint covers the whole 60 × 60 mm plate — the demo-safe choice,
+    // because on a symmetric rig with a CENTRED die the peak submerged-face flux is attained on
+    // several faces at once and a proper sub-rect can leave the peak family untouched, crediting
+    // nothing (E3 reconnaissance F-1) — and the array TILES that footprint EXACTLY:
+    // N·pitch² = 36 · (10 mm)² = 3.6e-3 m² == target.w·target.d, so the cell-consistency transfer
+    // (A-2(iii)) is silent at a mismatch of 0, the 6 × 6 shape spans (6−1)·10 = 50 mm ≤ 60 mm so
+    // the array FITS (A-2(ii)), and D_n / pitch / N / A_r / H·D_n⁻¹ / U_n all sit inside the fitted
+    // database. H = 8 mm is inside the 6.2·D_n = 12.4 mm potential core ⇒ f_arr = 1 exactly (no
+    // standoff derate). What is NOT in band — and cannot be, at this product's pool pressures — is
+    // ρf/ρg ≈ 201 vs the fitted 28.7–96, so the standing density-ratio transfer disclosure fires
+    // on this preset by design, alongside the unconditional confined→unconfined configuration
+    // transfer (A-1). Both are correct, expected, and are the reason the preset exists in a
+    // product that refuses to hide them.
+    PlateDesignPreset poolJet = pool;
+    poolJet.id = "thermetery-2hp-404a-14900k-jet";
+    poolJet.name = "2hp single-stage 404A + 14900K die (jet array)";
+    poolJet.description =
+        "The same 253 W 14900K die on the same R404A pool, with a 36-nozzle submerged jet array "
+        "(2 mm nozzles on a 10 mm pitch, 8 mm standoff, 1 m/s) aimed at the whole top face. The "
+        "jet raises the CHF CEILING inside its footprint — it does not change the boiling closure "
+        "at design load — so the plate carries the same die further from dryout. The credit is a "
+        "correlation transfer and says so in its own warnings.";
+    PlateJetUI jet;
+    jet.jets = 36;
+    jet.nozzleDiameter = 2e-3;
+    jet.pitch = 10e-3;
+    jet.standoff = 8e-3;
+    jet.target = cryo::FloodedJetTarget{0.0, 0.0, 0.06, 0.06};  // the full 60 × 60 mm top face
+    jet.drive = JetDrive::Velocity;
+    jet.nozzleVelocity = 1.0;
+    poolJet.jet = jet;
+    v.push_back(poolJet);
     return v;
   }();
   return presets;
@@ -1141,8 +1205,13 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   }
   if (!preset) return;
   // A bath preset builds a pot + seeds the bath keys; a waterblock preset (E7β) builds the single-
-  // channel slab + seeds the single-phase channel keys + ports. Mirror of loadPlateDesignPreset.
-  if (preset->wettedMode == WettedMode::Bath) {
+  // channel slab + seeds the single-phase channel keys + ports; a flooded-pool preset (E12β)
+  // rebuilds the PROCEDURAL SAMPLE PLATE under its sentinel name + seeds the pool source keys and
+  // the optional jet array. Mirror of loadPlateDesignPreset.
+  if (preset->wettedMode == WettedMode::FloodedPool) {
+    setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateSamplePlate()),
+                 preset->meshName);
+  } else if (preset->wettedMode == WettedMode::Bath) {
     setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateBathPotMesh(
                      preset->px, preset->py, preset->pz, preset->wall, preset->floor)),
                  preset->meshName);
@@ -1170,7 +1239,21 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   // two lines are the same resets `loadDesign` already does at :1778-1779.
   plate.transient = std::nullopt;
   plate.transientProfiles.clear();
-  if (preset->wettedMode == WettedMode::Bath) {
+  // E12β (D-E12-3), the SAME unconditional-seed discipline, and it matters here as much as it does
+  // for the slab: the jet array is pool GEOMETRY belonging to the preset's rig, so a jet-less
+  // preset must CLEAR the previously loaded preset's array rather than let it ride through onto a
+  // different plate (where its footprint means something else entirely, or nothing at all).
+  plate.jet = preset->jet;
+  if (preset->wettedMode == WettedMode::FloodedPool) {
+    // The pool source reuses the channels source keys (effectiveFloodedSpec / design_lower):
+    // MANUAL + refrigerant + pressure, so the preset resolves a pool with no builder graph and no
+    // cycle solve. floodLevel/floodVaporH are plate-section fields, not channels-UI ones.
+    plate.channels.source = ChannelsSource::Manual;
+    plate.channels.refrigerantManual = preset->poolRefrigerant;
+    plate.channels.inletPressureManual = preset->poolPressure;
+    plate.floodLevel = preset->floodLevel;
+    plate.floodVaporH = preset->floodVaporH;
+  } else if (preset->wettedMode == WettedMode::Bath) {
     plate.channels.bathFamily = preset->bathFamily;
     plate.channels.bathFluid = preset->bathFluid;
     plate.channels.bathPressure = preset->bathPressure;
@@ -1201,7 +1284,15 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   // LOUDLY with a failed result rather than silently seeding a wrong/empty wetted set the solve
   // would then run on. The bath's own BATH_NO_INTERIOR_VOID is a solve-time backstop; this is the
   // load-time guard. Mirror of the web loadPlateDesignPreset guard (verbatim error string).
-  if (plate.mesh && !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
+  //
+  // E12β: a FLOODED-POOL preset is EXEMPT, and not by convenience — the invariant is about a
+  // SEALED coolant cavity (a pot's interior, a waterblock's bored channel), and a pool preset has
+  // none: its coolant is the pool OUTSIDE the solid, so its wetted set is exterior faces. The
+  // sample plate's five bores are enclosed voids that carry no pool at all, so the "exactly one
+  // cavity" test would fail on a rig that is perfectly correct. Its geometry is also not
+  // parametric (the frozen procedural sample), so there is no generator to regress.
+  if (preset->wettedMode != WettedMode::FloodedPool && plate.mesh &&
+      !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
     constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
     auto r = std::make_shared<PlateSimResult>();
     r->ok = false;

@@ -357,7 +357,10 @@ struct PlateLabState {
 /// LN2 pot reproduces the α-golden seal exactly.
 PortRegion bathPotSeal(double px, double py, double pz, double wall);
 
-/// A parametric design preset: a procedural pot mesh + the plate config + channels-UI bath keys.
+/// A parametric design preset: a procedural mesh + the plate config + the channels-UI keys of the
+/// preset's wetted mode. `wettedMode` is the discriminant — Bath reads the pot params + bath keys,
+/// InternalChannels the waterblock params + channel keys, FloodedPool (E12β) the pool keys and the
+/// optional jet array (its geometry is the procedural SAMPLE PLATE, not a parametric generator).
 struct PlateDesignPreset {
   std::string id;
   std::string name;
@@ -384,6 +387,20 @@ struct PlateDesignPreset {
   ChannelPhase chPhase{ChannelPhase::SinglePhase};
   double chInletTemperature{300}, chMdot{0}, chInletPressure{2e5};
   PortRegion chInlet{PortBox{}}, chOutlet{PortBox{}};
+  // E12β FLOODED POOL (the third wettedMode arm): populated when wettedMode == FloodedPool. The
+  // geometry is NOT procedural here — a pool preset names the PROCEDURAL SAMPLE PLATE
+  // (cryo::plate::kSampleMeshName / generateSamplePlate), the one mesh the standalone lowering
+  // rebuilds by itself, so a saved pool design stays solvable on the legacy CLI. The pool source
+  // is seeded MANUAL (refrigerant + pressure below) so the preset is self-contained: a fromCycle
+  // pool would need a solved builder graph before it could resolve at all.
+  std::string poolRefrigerant;      ///< channels.refrigerantManual for the pool source.
+  double poolPressure{0};           ///< channels.inletPressureManual, Pa (pool saturation state).
+  double floodLevel{0.5};           ///< Liquid level as a fraction of the solid z-extent, 0..1.
+  double floodVaporH{0};            ///< Vapor-space Robin h above the level, W/(m²·K); 0 = adiabatic.
+  /// E12β (D-E12-3) the OPT-IN jet array a pool preset ships. Seeded UNCONDITIONALLY by
+  /// loadPlateDesignPreset (the ihsBlock/transient authoritative-preset discipline), so loading a
+  /// jet-less preset CLEARS a previously loaded preset's array instead of letting it ride through.
+  std::optional<PlateJetUI> jet;
 };
 
 /// The shipped design presets (LN2 pot + dry-ice pot). Registry order mirrors the web.
