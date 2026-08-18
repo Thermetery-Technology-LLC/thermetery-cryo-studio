@@ -6,6 +6,24 @@
  * Bump on any coupled-path numeric change (feasibility oracle, PIN_TOL, loop readout) and
  * regenerate the coupled goldens in the same commit. Native twin: cryo::coupled::COUPLED_ENGINE_VERSION.
  *
+ * (NO BUMP) E12 jet-impingement effective-CHF, tier 1 (2026-08-18, feat/jet-chf-tier1) —
+ * deliberately NOT a version event, recorded so the jet arc is a decision in this ledger rather
+ * than a gap. Bump-on-numeric-change is the rule, and nothing coupled that was previously
+ * expressible changed: `FloodedJetSpec` is opt-in, absent from every pre-E12 input, and with it
+ * absent the flooded peak walk keeps every value's identity (q/1.0 is exact in IEEE-754). The
+ * coupled surface added is carryJetSpec — it re-attaches a USER-AUTHORED jet spec at the three
+ * sites where a cycle-derived pool spec becomes a candidate's spec, and re-attaches nothing when
+ * there is nothing to re-attach. Bumping anyway would be actively harmful here: this constant sits
+ * inside caseRunner's provenanceVersionBumped gate, so a cosmetic bump would force the five
+ * committed coupled goldens to regenerate for a change that moved none of their numerics —
+ * breaking the byte discipline the bump would be advertising. Evidence: the 12-leg jet-absent
+ * dump-SHA matrix (incl. cp-loop / cp-jn / cp-chf) byte-identical vs main@d260749, and
+ * goldens:check byte-matching all 43 pre-E12 fixtures — validation/reports/jet-chf-tier1-5dda2d6.txt.
+ * THE NEXT BUMP: the first change that MOVES an already-shipped jet-enabled population — a
+ * correlation retune, a cap change, or an F1-driven retune of SOLVEFOR_CHF_RESOLUTION_REL — takes
+ * coupled-0.10.0 / native-0.4.0 (MINOR, the coupled-0.9.0 "landings MOVE" precedent) and
+ * regenerates the three E12 fixtures with it.
+ *
  * coupled-0.9.0 — CHF-MARGIN RESOLUTION EXIT on the stage-2 bracket (2026-08-17, both engines —
  * the plate-local controller's twin; constant + derivation at SOLVEFOR_CHF_RESOLUTION_REL,
  * src/engine/plate/solveFor.ts; native twin cryo::plate::kSolveForChfResolutionRel). A

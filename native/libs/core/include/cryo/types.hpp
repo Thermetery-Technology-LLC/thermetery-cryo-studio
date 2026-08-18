@@ -211,6 +211,22 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // D-V4-1 no-isolatable-owning-version precedent) — solves 17 → 11 there, landing
 // 367.041015625 → 365.625 W. Frozen: junction-bound (armed) brackets, σ-unavailable
 // (inevaluable ratio ⇒ NaN guard), all non-pool paths, the affine path, the cold replay.
+// (NO BUMP) E12 jet-impingement effective-CHF, tier 1 (2026-08-18, feat/jet-chf-tier1) —
+// deliberately NOT a version event, recorded here because a reader looking for the jet arc in the
+// ledger must find the reason rather than a gap. This ledger is a MOVEMENT ledger, not a feature
+// ledger: FloodedJetSpec is OPT-IN and absent from every pre-E12 input, and with it absent the
+// flooded peak walk keeps every value's identity (q/1.0 is exact in IEEE-754), so no
+// previously-expressible input's output moves and no fixture regenerates. Proved, not asserted:
+// the 12-leg jet-absent dump-SHA matrix is byte-identical vs main@d260749 in both engines' shared
+// native population, and goldens:check byte-matches all 43 pre-E12 fixtures
+// (validation/reports/jet-chf-tier1-5dda2d6.txt, D5). COUPLED_ENGINE_VERSION is held at
+// coupled-0.9.0 for the same reason AND a stronger one — it sits inside the web caseRunner
+// provenance gate, so a cosmetic bump would force the five committed coupled goldens to
+// regenerate, violating the very byte discipline the bump would be advertising. THE NEXT BUMP:
+// the first change that MOVES an already-shipped jet-enabled population — a correlation retune, a
+// cap change, or an F1-driven retune of kSolveForChfResolutionRel — takes native-0.4.0 /
+// coupled-0.10.0 (MINOR, the native-0.3.0 "landings MOVE" precedent) and regenerates the three
+// E12 fixtures with it.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
