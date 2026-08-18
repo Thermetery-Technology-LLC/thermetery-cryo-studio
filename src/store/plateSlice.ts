@@ -288,6 +288,7 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
         // did not reach the runtime spec (a non-pool mode, an unresolved pool source) never asked
         // the solve for anything, so the readout must not claim it did.
         jetRequested: input.flooded?.jet !== undefined,
+        jetOverride: input.flooded?.jet?.chfMultiplier ?? null,
       } as const;
       const started = startEngineJob(state.engineCoordinator, 'plate');
       if (!started) return;

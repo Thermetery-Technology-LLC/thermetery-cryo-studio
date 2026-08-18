@@ -11,12 +11,40 @@ copy has a single place to read from.
 
 - **Jet impingement can now raise the CHF ceiling of a flooded pool, opt-in, inside the jet
   footprint only (E12 tier 1, BOTH builds — web and native; no engine-version bump, see below).**
-  **This is an ENGINE-API capability in this release: there is no authoring surface for it yet.**
-  A caller of the plate/coupled engine API can attach a jet array to a flooded-pool spec
-  (`flooded.jet`: jet count, nozzle diameter, pitch, standoff, target rect, and either nozzle
-  velocity or array-total volumetric flow). No design-file key, no UI control and no CLI input
-  reads one — wiring an authoring surface is a follow-up lane, not part of this release. Where the
-  jets land, the reported peak-flux-to-CHF margin is measured against a **jet-informed ceiling**
+  **You can author one from the UI of either app, and save it in a design file** (E12β — the
+  authoring surface that the first cut of this entry said did not exist yet; it ships in the same
+  release). A jet array is a **jet group in the flooded-pool section** of the Plate sim panel in
+  BOTH apps — Cryo Studio (desktop) and the browser builder: an enable toggle, the seven spec
+  fields (jet count, nozzle diameter, the exclusive drive — nozzle-exit velocity **or** array-total
+  volumetric flow — pitch, standoff, and the target footprint x/y/w/d with a "Cover the plate
+  footprint" button), and, under Advanced, the labeled multiplier override, which is described as
+  what it is: an override that **bypasses the correlation entirely** (the cap and the floor still
+  bind). Enabling seeds a reference array whose footprint COVERS the plate, because a footprint
+  that misses the peak-flux face buys nothing and a first impression should not be a silent no-op.
+  Beside the CHF-margin readout, a **Jet CHF** section states the effective ceiling as a multiple
+  of Zuber and the credit's state — *applied* / *applied, capped* / *applied, floored* / *not
+  applied* — and when the clamp binds it says **"capped at 3.00× Zuber"**, i.e. the cap, never the
+  value that was clamped. The array persists as a `plate.jet` design-file block (same key, same key
+  order in both apps, and it sits with the other pool keys), so a design authored in one app opens
+  with the same array in the other; a design with no block is byte-identical to before and CLEARS a
+  stale array rather than letting it ride onto a different plate. Two **design presets** ship the
+  demo in both apps — *2hp single-stage 404A + 14900K die* and *2hp single-stage 404A + 14900K die
+  (jet array)*: the same 60 × 60 × 8 mm plate in an R404A pool at 1.2 bar with a centred 12 × 24 mm
+  die at 253 W, differing in exactly one thing. Loading one after the other moves that die from
+  **163.87 % of the plain Zuber ceiling (critical)** to **84.43 % of the jet-informed one** at an
+  applied multiplier of 1.94×, with the temperature field, Tmax and Rjc bit-for-bit unchanged —
+  measured identically on both engines. The jet preset also fires the standing correlation-transfer
+  disclosure every time, by design: at this product's pool pressures that transfer is permanent,
+  and a preset that looked clean would be lying. The engine API is unchanged and still accepts a
+  jet array directly (`flooded.jet`: jet count, nozzle diameter, pitch, standoff, target rect, and
+  either nozzle velocity or array-total volumetric flow); the desktop CLI lowering now carries the
+  saved block too, so a jet design solves as authored there rather than silently solving jet-free.
+  One difference worth knowing between the two apps: the desktop readout prints the correlation's
+  multiplier as a number, while the browser build keeps that value as an engine-internal diagnostic
+  and states the ceiling as "above 1.00× Zuber" unless the clamp, the floor or an authored override
+  fixes it — the CHF-margin warning quotes the multiplier in both builds whenever the margin check
+  fires.
+  Where the jets land, the reported peak-flux-to-CHF margin is measured against a **jet-informed ceiling**
   instead of the plain flat-plate Zuber value — on the reference rig that lifts the CHF-limited
   allowable power from 114 W to 239 W at 1 m/s (×2.09), and on a coupled rig from 96 W to 243 W
   (×2.53), with the binding constraint still reported as `chf`. **Runs without a jet block are

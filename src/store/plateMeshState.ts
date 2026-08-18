@@ -48,6 +48,13 @@ export interface PlateResultPresentationProvenance {
    * case is precisely the one a reader must not miss.
    */
   jetRequested: boolean;
+  /**
+   * E12β (D-E12-6): the chfMultiplier the accepted run's array AUTHORED, or null on the
+   * correlation path. On an override that neither the cap nor the floor bound, this value IS the
+   * effective ceiling multiple by definition, so the readout can state it without asking the
+   * engine for a number it does not publish.
+   */
+  jetOverride: number | null;
 }
 
 /** Session/derivation fields layered around the solve-facing PlateInputState. */

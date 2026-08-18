@@ -90,6 +90,7 @@ const solvedProvenance: PlateResultPresentationProvenance = {
   bathFluid: null,
   poolFromCycle: false,
   jetRequested: false,
+  jetOverride: null,
 };
 
 interface TestPlateState extends PlateMeshTransitionState {

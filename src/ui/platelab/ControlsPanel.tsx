@@ -5,7 +5,7 @@
  */
 import { selectWorkerStatus, useAppStore } from '../../store/appStore';
 import type { PlateChannelsUI } from '../../store/appStore';
-import { solveForSourceLabels } from '../../store/plateInput';
+import { solveForSourceLabels, type PlateJetDrive, type PlateJetUI } from '../../store/plateInput';
 import { fmt, fmtT, fromBar, fromC, fromCm3, fromMm, toBar, toC, toCm3, toGs, toMm } from '../units';
 import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/materialPresets';
 import ChannelsCard from './ChannelsCard';
@@ -16,8 +16,11 @@ import {
   WETTED_HELP,
   WETTED_SELECT_OPTIONS,
   bathPressureFloorNote,
+  defaultJetUi,
   defaultPouredValue,
   estimateGridCells,
+  jetFootprintNote,
+  plateFootprintTarget,
   formatCellMemory,
   formatGridCells,
   fromGs,
@@ -42,6 +45,27 @@ function patchCurrentChannels(patch: Partial<PlateChannelsUI>): void {
   const channels = reducePlateChannelsPatch(state.plate.channels, patch);
   if (channels) state.setPlate({ channels });
 }
+
+/**
+ * E12β: merge one edit into the authored jet array. A no-op when no array is enabled — the group
+ * only renders inside the `plate.jet` branch, so this is the same read-the-current-snapshot
+ * discipline the channels patcher uses, not a second enable path. `chfMultiplier: undefined` in
+ * the patch CLEARS the escape hatch (the key is present, so the spread overwrites it).
+ */
+function patchCurrentJet(patch: Partial<PlateJetUI>): void {
+  const state = useAppStore.getState();
+  const jet = state.plate.jet;
+  if (!jet) return;
+  state.setPlate({ jet: { ...jet, ...patch } });
+}
+
+/** The target-rect fields, in the spec's own order (plate-local mm). */
+const JET_TARGET_FIELDS: readonly (readonly ['x' | 'y' | 'w' | 'd', string])[] = [
+  ['x', 'x'],
+  ['y', 'y'],
+  ['w', 'w'],
+  ['d', 'd'],
+];
 
 // E5γ: toggling the solve-for block ON defaults the designated source to the first labeled
 // heat source when none is chosen (or the chosen label no longer exists), so a one-click enable
@@ -273,6 +297,203 @@ export default function ControlsPanel() {
             Pool refrigerant + pressure come from the Channels source fields (manual or from
             cycle).
           </p>
+
+          {/* E12β jet impingement (D-E12-1..6) — the OPT-IN array over the pool. Absent ⇒ no
+              design key, no runtime spec, the byte-frozen jet-absent solve. Every field here is
+              authoring only: the engine owns the envelope (transfer bands, hard drops, the cap and
+              the floor) and states its verdict in the JET_CHF_* warnings + the Jet CHF readout. */}
+          <div className="pl-field">
+            <label className="pl-check">
+              <input
+                type="checkbox"
+                checked={plate.jet !== undefined}
+                onChange={(e) =>
+                  setPlate({
+                    jet: e.currentTarget.checked ? defaultJetUi(plate.meshBounds) : undefined,
+                  })
+                }
+              />
+              <span>Jet impingement</span>
+            </label>
+            <p className="hint">
+              Raise the CHF ceiling inside a target footprint with an impinging jet array (the pool
+              boiling closure itself does not change).
+            </p>
+          </div>
+
+          {plate.jet ? (
+            <>
+              <div className="pl-field">
+                <label htmlFor="pl-jet-n">Jet count</label>
+                <NumberField
+                  value={plate.jet.jets}
+                  digits={0}
+                  min={1}
+                  step={1}
+                  ariaLabel="Jet count"
+                  onCommit={(n) => patchCurrentJet({ jets: n })}
+                />
+                <p className="hint">N nozzles in the array.</p>
+              </div>
+
+              <div className="pl-field">
+                <label htmlFor="pl-jet-d">Nozzle diameter</label>
+                <NumberField
+                  value={toMm(plate.jet.nozzleDiameter)}
+                  digits={3}
+                  min={0.001}
+                  step={0.1}
+                  suffix="mm"
+                  ariaLabel="Nozzle diameter"
+                  onCommit={(mm) => patchCurrentJet({ nozzleDiameter: fromMm(mm) })}
+                />
+              </div>
+
+              {/* The drive is EXCLUSIVE (D-E12-5): the state keeps both numbers so a toggle loses
+                  nothing, but exactly one is lowered and exactly one is persisted. */}
+              <div className="pl-field">
+                <label htmlFor="pl-jet-drive">Drive</label>
+                <select
+                  id="pl-jet-drive"
+                  value={plate.jet.drive}
+                  onChange={(e) =>
+                    patchCurrentJet({ drive: e.currentTarget.value as PlateJetDrive })
+                  }
+                >
+                  <option value="nozzleVelocity">Nozzle-exit velocity</option>
+                  <option value="volumetricFlow">Volumetric flow (array total)</option>
+                </select>
+                {plate.jet.drive === 'volumetricFlow' ? (
+                  <>
+                    <NumberField
+                      value={toCm3(plate.jet.volumetricFlow)}
+                      digits={2}
+                      min={0.001}
+                      step={1}
+                      suffix="cm³/s"
+                      ariaLabel="Jet volumetric flow"
+                      onCommit={(cm3) => patchCurrentJet({ volumetricFlow: fromCm3(cm3) })}
+                    />
+                    <p className="hint">
+                      Array TOTAL; per-jet exit velocity is Q/(N·π·d²/4).
+                    </p>
+                  </>
+                ) : (
+                  <NumberField
+                    value={plate.jet.nozzleVelocity}
+                    digits={3}
+                    min={0.001}
+                    step={0.1}
+                    suffix="m/s"
+                    ariaLabel="Jet nozzle velocity"
+                    onCommit={(u) => patchCurrentJet({ nozzleVelocity: u })}
+                  />
+                )}
+              </div>
+
+              <div className="pl-field">
+                <label htmlFor="pl-jet-pitch">Pitch</label>
+                <NumberField
+                  value={toMm(plate.jet.pitch)}
+                  digits={2}
+                  min={0.001}
+                  step={0.5}
+                  suffix="mm"
+                  ariaLabel="Jet pitch"
+                  onCommit={(mm) => patchCurrentJet({ pitch: fromMm(mm) })}
+                />
+                <p className="hint">Centre-to-centre spacing of the square array cell.</p>
+              </div>
+
+              <div className="pl-field">
+                <label htmlFor="pl-jet-standoff">Standoff</label>
+                <NumberField
+                  value={toMm(plate.jet.standoff)}
+                  digits={2}
+                  min={0}
+                  step={0.5}
+                  suffix="mm"
+                  ariaLabel="Jet standoff"
+                  onCommit={(mm) => patchCurrentJet({ standoff: fromMm(mm) })}
+                />
+                <p className="hint">Nozzle exit to plate surface.</p>
+              </div>
+
+              {/* Target footprint (plate-local, the HeatSourceRect convention) — x/y/w/d in mm. */}
+              <div className="pl-field">
+                <label>Target footprint</label>
+                {JET_TARGET_FIELDS.map(([key, label]) => (
+                  <NumberField
+                    key={key}
+                    value={toMm(plate.jet!.target[key])}
+                    digits={2}
+                    step={1}
+                    suffix="mm"
+                    ariaLabel={`Jet target ${label}`}
+                    onCommit={(mm) =>
+                      patchCurrentJet({
+                        target: { ...plate.jet!.target, [key]: fromMm(mm) },
+                      })
+                    }
+                  />
+                ))}
+                <button
+                  type="button"
+                  onClick={() => patchCurrentJet({ target: plateFootprintTarget(plate.meshBounds) })}
+                >
+                  Cover the plate footprint
+                </button>
+                {jetFootprintNote(plate.jet.target, plate.meshBounds) ? (
+                  <p className="warn-text">
+                    {jetFootprintNote(plate.jet.target, plate.meshBounds)}
+                  </p>
+                ) : null}
+              </div>
+
+              {/* D-E12-6 escape hatch — LABELED as what it is. It bypasses the correlation
+                  entirely (and every envelope test on its inputs); the cap and the floor still
+                  apply, and the engine says so in its own JET_CHF_OVERRIDE / _CAPPED / _FLOORED
+                  warning. */}
+              <div className="pl-field">
+                <label className="pl-check">
+                  <input
+                    type="checkbox"
+                    checked={plate.jet.chfMultiplier !== undefined}
+                    onChange={(e) =>
+                      patchCurrentJet({ chfMultiplier: e.currentTarget.checked ? 1.0 : undefined })
+                    }
+                  />
+                  <span>Advanced: override the multiplier</span>
+                </label>
+                <p className="hint">
+                  Bypass the correlation and impose a multiplier directly — the correlation is then
+                  never evaluated.
+                </p>
+                {plate.jet.chfMultiplier !== undefined ? (
+                  <>
+                    <NumberField
+                      value={plate.jet.chfMultiplier}
+                      digits={3}
+                      min={0.001}
+                      step={0.1}
+                      suffix="×"
+                      ariaLabel="Jet CHF multiplier override"
+                      title="an authored ceiling multiplier, not a correlation result; the cap and the floor still bind"
+                      onCommit={(m) => patchCurrentJet({ chfMultiplier: m })}
+                    />
+                    <p className="hint">
+                      Override in force — the jet correlation is not evaluated.
+                    </p>
+                  </>
+                ) : null}
+              </div>
+
+              <p className="hint">
+                Raises the CHF ceiling inside the footprint only; faces outside it keep the plain
+                Zuber ceiling. Threshold check with a jet-informed ceiling.
+              </p>
+            </>
+          ) : null}
         </>
       ) : null}
 

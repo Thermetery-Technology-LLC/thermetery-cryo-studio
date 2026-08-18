@@ -52,6 +52,7 @@ function plate(overrides: Partial<TestPlate> = {}): TestPlate {
       bathFluid: null,
       poolFromCycle: false,
       jetRequested: false,
+      jetOverride: null,
     },
     expectedMeshName: 'old-hint.stl',
     meshImport: defaultMeshImportSettings(),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PortRegion, TriangleMesh } from '../../engine/types';
-import { defaultPlateChannelsUI } from '../../store/plateInput';
+import { defaultPlateChannelsUI, defaultPlateJetUI } from '../../store/plateInput';
 import type { MeshImportSettings } from '../../store/plateMeshState';
 import {
   BATH_SELECTIONS,
@@ -10,6 +10,9 @@ import {
   WETTED_SELECT_OPTIONS,
   bathPressureFloorNote,
   channelsCardPresentation,
+  defaultJetUi,
+  jetFootprintNote,
+  plateFootprintTarget,
   WEB_MAX_SOLID_CELLS_CLAMP,
   WEB_MAX_TOTAL_CELLS_CLAMP,
   defaultPouredValue,
@@ -469,5 +472,43 @@ describe('E7β/ε Plate-Lab control additions', () => {
     expect(bathPressureFloorNote('Water', 5000)).toBeNull();
     // An unregistered fluid has no floor recorded ⇒ no advisory.
     expect(bathPressureFloorNote('Nonesuch', 1)).toBeNull();
+  });
+});
+// -----------------------------------------------------------------------------------------------
+// E12beta jet footprint policy. Mirror of the native plate_panel_model helpers (U1, b5edda3): the
+// enable seed COVERS the plate, and the only advisories are geometry the UI can see for itself.
+// -----------------------------------------------------------------------------------------------
+describe('E12beta jet footprint policy', () => {
+  const BOUNDS: [[number, number, number], [number, number, number]] = [
+    [0, 0, 0],
+    [0.06, 0.06, 0.008],
+  ];
+
+  it('the covering target is {0, 0, W, D}; with no bounds nothing is invented', () => {
+    expect(plateFootprintTarget(BOUNDS)).toEqual({ x: 0, y: 0, w: 0.06, d: 0.06 });
+    expect(plateFootprintTarget(null)).toEqual({ x: 0, y: 0, w: 0, d: 0 });
+  });
+
+  it('the enable seed is the reference array over the WHOLE plate footprint', () => {
+    const seeded = defaultJetUi(BOUNDS);
+    // The array itself is defaultPlateJetUI()'s (single source of truth) ...
+    expect({ ...seeded, target: undefined }).toEqual({ ...defaultPlateJetUI(), target: undefined });
+    // ... and only the footprint is filled in — a seed that silently buys nothing would be the
+    // worst possible first impression (E3 finding F-1: five of six sub-rects were no-ops).
+    expect(seeded.target).toEqual({ x: 0, y: 0, w: 0.06, d: 0.06 });
+    expect(defaultJetUi(null).target).toEqual({ x: 0, y: 0, w: 0, d: 0 });
+  });
+
+  it('advises on a zero-extent footprint and on overhang, and stays SILENT on an interior sub-rect', () => {
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0, d: 0.06 }, BOUNDS)).toContain('no extent');
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0.06, d: 0 }, BOUNDS)).toContain('no extent');
+    expect(jetFootprintNote({ x: 0.03, y: 0, w: 0.04, d: 0.06 }, BOUNDS)).toContain('past the plate');
+    expect(jetFootprintNote({ x: -0.001, y: 0, w: 0.05, d: 0.06 }, BOUNDS)).toContain('past the plate');
+    // An interior sub-rect is a LEGAL choice — the engine, not this layer, judges the array.
+    expect(jetFootprintNote({ x: 0.01, y: 0.01, w: 0.02, d: 0.02 }, BOUNDS)).toBeNull();
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0.06, d: 0.06 }, BOUNDS)).toBeNull();
+    // With no geometry there is nothing to compare against (but zero extent still advises).
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0.06, d: 0.06 }, null)).toBeNull();
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0, d: 0 }, null)).toContain('no extent');
   });
 });
