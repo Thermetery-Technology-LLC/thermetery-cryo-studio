@@ -673,13 +673,26 @@ void testFloodedChfBinding() {
   const cryo::PlateSimResult hot = cp::simulatePlate(hotter, table);
   ct::check(severityOf(hot, "FLOODED_CHF_MARGIN") == "critical", tag + ": hotter power burns out");
   ct::check(junctionOf(hot, "die") < limit, tag + ": junction alone would still allow it");
-  // R1/C4 freeze pin: a CHF-bound bracket must keep the EXACT pre-C4 pure-midpoint sequence
-  // (every infeasible upper endpoint is `over` ⇒ the value-informed branch never arms). The count
-  // is pure bracket arithmetic: t0 + th(100 W, over) + ceil(log2(100 / max(1e-4·100, 1e-4)))
-  // = 14 halvings + the verification = 17. A drop means the guard leaked the Illinois/Tj-exit
-  // policy onto a burnout-signal bracket; a rise means probes regressed.
-  ct::check(s.solves == 17, tag + ": CHF-bound tail byte-frozen (solves == 17)",
+  // CHF-resolution exit pin (2026-08-17, both engines; was the R1/C4 freeze pin solves == 17):
+  // the pure-midpoint sequence on [0, 100] now terminates when the bracket's chfRatio span drops
+  // inside kSolveForChfResolutionRel — realized after 8 tail probes on this rig, so
+  // t0 + th(100 W, over) + 8 + the verification = 11 (17 pre-exit — the exit is the drop's
+  // one cause; the probe POLICY is still midpoint, pinned by the mixed rig below). A drop means
+  // the Illinois/Tj-exit policy leaked onto a burnout-signal bracket (or the band widened); a
+  // rise means the exit regressed toward the width() grind.
+  ct::check(s.solves == 11, tag + ": CHF-bound tail exits on the resolution band (solves == 11)",
             "solves=" + std::to_string(s.solves));
+  // The landing's own chfRatio sits INSIDE the band below the crossing: over(hi) ⇒ ratio(hi) ≥ 1
+  // and the exit ⇒ ratio(hi) − ratio(lo) < band, so ratio(landing) ∈ (1 − band, 1) — the "same
+  // operating point within the closure's margin resolution" invariant, read from the SAME stash
+  // the verdicts used (r.solveForFloodedChf).
+  ct::check(r.solveForFloodedChf.has_value() && r.solveForFloodedChf->evaluable &&
+                r.solveForFloodedChf->ratio < 1.0 &&
+                r.solveForFloodedChf->ratio > 1.0 - cp::kSolveForChfResolutionRel,
+            tag + ": landing chfRatio inside (1 - band, 1)",
+            r.solveForFloodedChf.has_value()
+                ? "ratio=" + std::to_string(r.solveForFloodedChf->ratio)
+                : "ratio=absent");
 
   // R1 remediation — the MIXED-BRACKET exclusion pin (adversarial review: deleting the
   // hiProbe.over exclusions from nextProbe/tjResolved passed the whole suite, because this rig's
@@ -687,9 +700,10 @@ void testFloodedChfBinding() {
   // deletion). A limit BETWEEN the CHF landing's Tj and Tj(100 W) makes the very first bracket
   // endpoint over ∧ Tj > Tlimit — the mixed case the exclusions exist for. With them, Tj is
   // ignored on `over` endpoints and the search runs the IDENTICAL pure-midpoint sequence as the
-  // 1250 K rig (same probes, bit-equal landing, 17 solves, 'chf'). Without them, the secant arms
+  // 1250 K rig (same probes, bit-equal landing, same count, 'chf' — and the CHF-resolution exit,
+  // being Tj-blind by construction, fires at the identical probe). Without them, the secant arms
   // on the wrong signal and/or the Tj-resolution exit fires near the CHF boundary — sequence,
-  // count, and (via classify) even the binding can move. Realized: solves 17, landing bit-equal.
+  // count, and (via classify) even the binding can move. Realized: solves 11, landing bit-equal.
   {
     const cryo::PlateSimResult fwd100 = cp::simulatePlate(floodedInput(100), table);
     const double Lmixed = 0.5 * (*s.achievedJunctionTemp + junctionOf(fwd100, "die"));
@@ -703,8 +717,8 @@ void testFloodedChfBinding() {
                     *rm.solveForResult->bindingConstraint == "chf",
                 tag + ": mixed-bracket binding stays chf (over-exclusion holds)",
                 rm.solveForResult->bindingConstraint.value_or("(none)"));
-      ct::check(rm.solveForResult->solves == 17,
-                tag + ": mixed-bracket sequence frozen (solves == 17)",
+      ct::check(rm.solveForResult->solves == 11,
+                tag + ": mixed-bracket sequence identical (solves == 11)",
                 "solves=" + std::to_string(rm.solveForResult->solves));
       ct::check(rm.solveForResult->allowablePower.has_value() &&
                     *rm.solveForResult->allowablePower == *s.allowablePower,

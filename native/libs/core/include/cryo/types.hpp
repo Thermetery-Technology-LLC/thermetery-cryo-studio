@@ -101,6 +101,18 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// coupled goldens' diffs show, and is the recorded byte-identity proof. Paths with no probe behind
 /// them (the infeasible-at-zero finish(0)) and every notConverged/bad-source path replay as before.
 ///
+/// coupled-0.9.0 — CHF-MARGIN RESOLUTION EXIT on the stage-2 bracket (2026-08-17, both engines —
+/// the plate-local controller's twin; constant + derivation in cryo/plate/solve_for.hpp,
+/// kSolveForChfResolutionRel = 5e-3). A burnout-signal (`over`) bracket — the population the
+/// v0.7-amendment-1 Tj exit deliberately refuses — terminates once the span of the stashed
+/// chfRatio across it is inside the flooded closure's own margin resolution, landing `lo`
+/// CONVERGED. MINOR bump: CHF-bound stage-2 landings MOVE (fewer probes, a landing conservative
+/// by up to the band). NO committed coupled golden exercises a multi-probe CHF bracket (the five
+/// land loop×4 / junction×1), so the five fixtures regenerate with provenance-strings-only diffs
+/// — the recorded byte-identity proof that loop- and junction-bound coupled solve-for is frozen;
+/// the movement evidence lives in the native ctest CHF rigs (geometric-tightening solves 18 → 13)
+/// and the canonical-dump SHA matrix's cp-chf leg.
+///
 /// coupled-0.8.1 — R1/C3 (2026-08-15): CERTIFIED-CEILING stage-2 bracket + floor-probe demotion.
 /// The infeasible ceiling probe (cCeil) now seeds the bracket's upper endpoint directly — the
 /// doubling phase, whose `hi = xDes` paths RE-RAN the ceiling's designated power under a different
@@ -129,7 +141,7 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// last two change how many evaluations each solve costs, so FOUR of the five shift result bytes on the
 /// coupled path only — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate
 /// seams are byte-identical when their optional inputs are absent).
-inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.8.1";
+inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 // native-0.1.1 — the GPU conduction engine's Chebyshev–Jacobi preconditioner (2026-08-13,
 // CG_KERNELS.md Chebyshev section). GPU-only: the CPU engine and every golden are untouched;
@@ -186,7 +198,20 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.8.1";
 // enabling piece for the recorded pool-warm-start follow-up (R2 scoped pool probes cold for want
 // of exactly this). NATIVE-ONLY: the web plate controller keeps its pure midpoint (2026-08-04
 // open-core policy). No goldens regenerate.
-inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.2.0";
+// native-0.3.0 — CHF-MARGIN RESOLUTION EXIT on the plate-local flooded solve-for tail
+// (2026-08-17, BOTH ENGINES — the prerequisite recorded by the pool warm-start negative result,
+// validation/reports/pool-warmstart-negative-b780640.txt). A burnout-signal (`over`) bracket —
+// the population the R1/C4 Tj exit deliberately refuses — now terminates once the span of the
+// stashed chfRatio across the bracket is inside kSolveForChfResolutionRel = 5e-3 (solve_for.hpp
+// carries the measured + analytic derivation), landing `lo` CONVERGED. Probe policy stays pure
+// midpoint on those brackets (no CHF-margin interpolation). MINOR bump: CHF-bound solve-for
+// landings MOVE (fewer probes; a landing conservative by up to the band — chfRatio(landing) in
+// (1 − band, 1)). This is an OUTPUT-MOVING change on the gated flooded solve-for path, so it
+// lands in BOTH engines and plate-flooded-solvefor-chf-r1150 REGENERATED (delete+missing, the
+// D-V4-1 no-isolatable-owning-version precedent) — solves 17 → 11 there, landing
+// 367.041015625 → 365.625 W. Frozen: junction-bound (armed) brackets, σ-unavailable
+// (inevaluable ratio ⇒ NaN guard), all non-pool paths, the affine path, the cold replay.
+inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
 ///   P1 = max(Pe − ΔP_suc − evapDP, SUCTION_P1_FLOOR · Pe)

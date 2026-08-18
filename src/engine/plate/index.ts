@@ -6,6 +6,7 @@
  */
 export { assertNever, runPlateSimForward } from './forward';
 export {
+  SOLVEFOR_CHF_RESOLUTION_REL,
   SOLVEFOR_DEFAULT_HI_W,
   SOLVEFOR_INTERVAL_ABS_W,
   SOLVEFOR_INTERVAL_REL,

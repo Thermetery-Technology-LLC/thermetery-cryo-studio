@@ -6,6 +6,17 @@
  * Bump on any coupled-path numeric change (feasibility oracle, PIN_TOL, loop readout) and
  * regenerate the coupled goldens in the same commit. Native twin: cryo::coupled::COUPLED_ENGINE_VERSION.
  *
+ * coupled-0.9.0 — CHF-MARGIN RESOLUTION EXIT on the stage-2 bracket (2026-08-17, both engines —
+ * the plate-local controller's twin; constant + derivation at SOLVEFOR_CHF_RESOLUTION_REL,
+ * src/engine/plate/solveFor.ts; native twin cryo::plate::kSolveForChfResolutionRel). A
+ * burnout-signal (`over`) bracket — the population the Tj-resolution exit deliberately refuses —
+ * terminates once the span of the stashed chfRatio across it is inside the flooded closure's own
+ * margin resolution (5e-3, relative to the CHF denominator), landing `lo` CONVERGED. MINOR bump:
+ * CHF-bound stage-2 landings MOVE (fewer probes, a landing conservative by up to the band). NO
+ * committed coupled golden exercises a multi-probe CHF bracket (the five land loop×4 /
+ * junction×1), so the five fixtures regenerate with provenance-strings-only diffs — the recorded
+ * byte-identity proof that loop- and junction-bound coupled solve-for is frozen.
+ *
  * coupled-0.8.0 — R1/C2 (2026-08-15): finish()'s verification solve is served from the ACCEPTED
  * probe when it replays that probe — which, since the 0.7.2 remediation bound verification to the
  * accepted probe's input warm field, it does byte-identically BY CONSTRUCTION (same designated
@@ -71,4 +82,4 @@
  * shifts none) — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate seams are
  * byte-identical when their optional inputs are absent).
  */
-export const COUPLED_ENGINE_VERSION = 'coupled-0.8.1';
+export const COUPLED_ENGINE_VERSION = 'coupled-0.9.0';

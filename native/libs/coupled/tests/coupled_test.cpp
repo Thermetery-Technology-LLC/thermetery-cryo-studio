@@ -323,7 +323,7 @@ int main() {
     }
     ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"), "coupled cascade: SOLVEFOR_LOOP_LIMITED");
     ct::check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value() &&
-                  *r.provenance->coupledEngineVersion == "coupled-0.8.1",
+                  *r.provenance->coupledEngineVersion == "coupled-0.9.0",
               "coupled cascade: coupledEngineVersion stamped");
   }
 
@@ -704,7 +704,11 @@ int main() {
       ct::check(s.allowablePower.has_value() && *s.allowablePower > 20.0,
                 "coupled tightening: allowable above the authored 20 W",
                 std::to_string(s.allowablePower.value_or(-1)));
-      ct::check(s.solves == 18, "coupled tightening: solves == 18 (doubling + midpoint, replayed finish)",
+      // CHF-resolution exit (2026-08-17, coupled-0.9.0): the midpoint tail on the tightened
+      // CHF-over bracket now terminates once the bracket's stashed-chfRatio span is inside
+      // kSolveForChfResolutionRel — 5 tail probes fewer on this rig (18 pre-exit, one cause).
+      ct::check(s.solves == 13,
+                "coupled tightening: solves == 13 (doubling + midpoint + CHF-resolution exit)",
                 std::to_string(s.solves));
       // The arming condition, proved not assumed: a coupled FORWARD at the loop capacity must
       // burn out (critical FLOODED_CHF_MARGIN) — the ceiling probe was CHF-over.

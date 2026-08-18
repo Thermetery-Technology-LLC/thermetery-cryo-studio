@@ -732,15 +732,24 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   };
 
   // A stage-2 candidate: the cycle result at Q_total AND — IFF the loop was feasible — the plate probe.
+  // `chfRatio` is the SAME stashed ratio the `over` verdict was decided from (measureBurnout's
+  // stash; NaN when the loop was infeasible or the bound inevaluable) — the CHF-resolution exit's
+  // signal (chfResolved below).
   struct Candidate {
     bool loopFeasible{false};
     double Tj{0};  // NaN when the loop was infeasible (no plate solve)
     bool over{false};
+    double chfRatio{std::numeric_limits<double>::quiet_NaN()};
     cryo::SystemResult cyc;
+  };
+  struct PlateProbe {
+    double Tj{0};
+    bool over{false};
+    double chfRatio{std::numeric_limits<double>::quiet_NaN()};
   };
   int plateSolves = 0;
   const auto probePlate = [&](double Qdes, const cryo::FloodedPoolSpec& flooded,
-                              const std::optional<cryo::SatTable>& tableOpt) -> std::pair<double, bool> {
+                              const std::optional<cryo::SatTable>& tableOpt) -> PlateProbe {
     // Snapshot before keepWarm mutates warmField to this probe's OUTPUT.
     probeField = warmField;
     cryo::PlateSimInput cand = cryo::plate::withDesignatedPower(input, index, Qdes);
@@ -760,18 +769,19 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     // R1/C2: retain the full probe result for the finish() replay cache (evaluate() composes the
     // snapshot with its cycle result). Moved, not copied — `pr` was previously discarded here.
     lastProbe = ProbeSnapshot{Qdes, std::move(pr), cryo::SystemResult{}};
-    return {Tj, b.over};
+    return {Tj, b.over, b.chfRatio};
   };
   const auto evaluate = [&](double Qdes) -> Candidate {
     const double Qtotal = Qdes + sumOthers;
     const cryo::SystemResult cyc = solveCycleAt(Qtotal);
     if (cycleFeasible(cyc, props)) {
       const cryo::FloodedPoolSpec flooded = floodedFromLoop(cyc.loops[kColdLoopIndex], commandedChargeKg);
-      const std::pair<double, bool> tp = probePlate(Qdes, flooded, run.table(flooded));
+      const PlateProbe tp = probePlate(Qdes, flooded, run.table(flooded));
       if (lastProbe.has_value()) lastProbe->cyc = cyc;  // R1/C2: complete the snapshot
-      return {true, tp.first, tp.second, cyc};
+      return {true, tp.Tj, tp.over, tp.chfRatio, cyc};
     }
-    return {false, std::numeric_limits<double>::quiet_NaN(), false, cyc};
+    return {false, std::numeric_limits<double>::quiet_NaN(), false,
+            std::numeric_limits<double>::quiet_NaN(), cyc};
   };
 
   // feasible(Q_des) = loopFeasible ∧ (Tj ≤ L) ∧ !over. (R1/C3: the STRICT bracketing predicate
@@ -966,17 +976,22 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
    * still issued only after an actual infeasible floor probe, still classified from that probe,
    * still landed at loDes — and finish() still replays that probe (the C2 cache binds on it).
    *
-   * The hybrid-secant loop below is UNTOUCHED (width() exit, Tj-resolution exit, guard band,
+   * The hybrid-secant loop below keeps the C3 shape (width() exit, Tj-resolution exit, guard band,
    * kSolveForMaxBisections cap, feasible-side landing). On a junction-bound bracket the secant is
    * insensitive to the wider initial span (near-affine Tj — see nextProbe); on a CHF-bound bracket
-   * the loop bisects [lo, hi] with a probe count comparable to the old doubling+bisection tail.
+   * the loop bisects [lo, hi] by midpoint — since 2026-08-17 terminated by the CHF-margin
+   * resolution exit (chfResolved below) once the bracket's chfRatio span is inside the closure's
+   * own margin resolution, instead of grinding to the 1e-4-relative width() floor.
    * `loTj` tracks the junction temperature AT `lo` for the secant and follows every lo update,
-   * exactly as before.
+   * exactly as before (`loRatio` rides the same updates for chfResolved).
    */
   double hi = xDes;
   Candidate hiC = cCeil;
   double lo = std::numeric_limits<double>::quiet_NaN();
   double loTj = std::numeric_limits<double>::quiet_NaN();
+  // CHF-resolution exit: the stashed chfRatio AT `lo` (NaN when unknown/inevaluable). Follows
+  // every lo update, exactly like loTj.
+  double loRatio = std::numeric_limits<double>::quiet_NaN();
   bool haveLo = false;
   const double loDes = std::max(0.0, tf - sumOthers);
   const double p0 = std::min(rect.power > 0 ? rect.power : cryo::plate::kSolveForDefaultHiW, xDes);
@@ -989,6 +1004,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
       lastProbe.reset();  // fail-safe: a hypothetical re-bind must MISS, never hit a moved-from
       lo = p0;
       loTj = c0.Tj;
+      loRatio = c0.chfRatio;
       haveLo = true;
     } else {
       hi = p0;
@@ -1011,6 +1027,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     }
     lo = loDes;
     loTj = cLo.Tj;
+    loRatio = cLo.chfRatio;
   }
   /**
    * R1/C3 refinement (measured): a CHF-OVER ceiling gives the secant no usable signal — Tj is not
@@ -1034,6 +1051,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
       lastProbe.reset();  // fail-safe: a hypothetical re-bind must MISS, never hit a moved-from
       lo = next;
       loTj = cd.Tj;
+      loRatio = cd.chfRatio;
     } else {
       hi = next;
       hiC = cd;
@@ -1103,7 +1121,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
    * GUARDED to junction-bound brackets only — both endpoints finite AND hi infeasible ON THE JUNCTION
    * (hiTj > Tlimit). A CHF-bound or loop-bound upper endpoint carries a Tj that is not the binding
    * signal (it can even be far BELOW the limit), so its Tj span says nothing about how resolved the
-   * answer is; those brackets keep the pure width() rule exactly as before.
+   * answer is; loop-bound brackets keep the pure width() rule, and CHF-bound brackets carry a
+   * resolution exit of their own on THEIR signal (chfResolved below, 2026-08-17).
    *
    * This is a CONVERGED exit, not a give-up: the landing is unchanged (`lo`, the feasible side, which
    * satisfies cycle feasibility ∧ Tj ≤ Tlimit ∧ !over), and `classify(hiC)` necessarily reads
@@ -1120,6 +1139,26 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     if (!std::isfinite(loTj) || !std::isfinite(hiTj)) return false;
     if (!(hiTj > Tlimit)) return false;  // CHF/loop-bound upper endpoint: Tj is not the signal
     return hiTj - loTj < kStage2TjResolutionK;
+  };
+  /**
+   * The CHF-MARGIN RESOLUTION EXIT (2026-08-17, both engines — the plate-local controller's twin,
+   * simulate.cpp chfResolved; constant + derivation in cryo/plate/solve_for.hpp): the population
+   * tjResolved refuses — a burnout-signal (`over`) upper endpoint — terminates once the span of
+   * the STASHED chfRatio across the bracket is inside kSolveForChfResolutionRel. The ratios are
+   * the same values the `over` verdicts were decided from (measureBurnout's stash, carried on the
+   * Candidate), so over(hi) ⇒ ratio(hi) ≥ 1 and feasible lo ⇒ ratio(lo) < 1: the landing's ratio
+   * sits in (1 − band, 1) — the same operating point as far as the closure resolves its CHF
+   * margin, where the pre-exit width() rule ground the C3-tightened bracket down by midpoint
+   * steps against ~1e-3-relative closure noise (the pool warm-start negative result's mechanism,
+   * which the coupled cross-candidate warm start feeds on every probe). Loop-infeasible and
+   * inevaluable endpoints carry NaN and fall through to the width() rule. CONVERGED landing at
+   * `lo`, exactly the tjResolved semantics; classify(hiC) reads 'chf' under the guard unless the
+   * final hi is junction-over too (unchanged classification rule).
+   */
+  const auto chfResolved = [&]() -> bool {
+    if (!hiC.over) return false;
+    if (!(std::isfinite(loRatio) && std::isfinite(hiC.chfRatio))) return false;
+    return hiC.chfRatio - loRatio < cryo::plate::kSolveForChfResolutionRel;
   };
   /**
    * Recorded, accepted (v0.7.2 / Lane C): stage-2 SPECULATIVE OVERLAP — precomputing candidate k+1's
@@ -1150,7 +1189,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
    * searches that are independent by construction, both producing a single number from a pure
    * predicate. Revisit only with a design that keeps the speculative lane's output out of the result.
    */
-  while (hi - lo > width() && !tjResolved() && iter < cryo::plate::kSolveForMaxBisections) {
+  while (hi - lo > width() && !tjResolved() && !chfResolved() &&
+         iter < cryo::plate::kSolveForMaxBisections) {
     const double mid = nextProbe();
     const Candidate tm = evaluate(mid);
     if (plateDegenerate(tm)) return notConverged("the probe at " + fmt3(mid) + " W is not finite");
@@ -1160,13 +1200,14 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
       lastProbe.reset();  // fail-safe: a hypothetical re-bind must MISS (empty), never hit a moved-from
       lo = mid;
       loTj = tm.Tj;
+      loRatio = tm.chfRatio;
     } else {
       hi = mid;
       hiC = tm;
     }
     iter++;
   }
-  if (hi - lo > width() && !tjResolved()) {
+  if (hi - lo > width() && !tjResolved() && !chfResolved()) {
     return finish(lo, false,
                   W("SOLVEFOR_NOT_CONVERGED", cryo::WarningSeverity::Warning,
                     "solveFor(\"" + label +
@@ -1175,8 +1216,9 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
                   classify(hiC), capacity, tf);
   }
   // P* = lo, the FEASIBLE side: the returned solve satisfies the cycle feasibility, the junction limit,
-  // and the pool CHF bound — reached either because the POWER bracket closed (width()) or because the
-  // Tj span closed (tjResolved, v0.7 amendment 1). The plate (junction/chf) binds below the loop ceiling.
+  // and the pool CHF bound — reached because the POWER bracket closed (width()), the Tj span closed
+  // (tjResolved, v0.7 amendment 1), or the chfRatio span closed inside the closure's own CHF-margin
+  // resolution (chfResolved, 2026-08-17 both engines). The plate binds below the loop ceiling.
   return finish(lo, true, std::nullopt, classify(hiC), capacity, tf);
 }
 

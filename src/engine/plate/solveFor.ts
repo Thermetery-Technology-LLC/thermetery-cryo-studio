@@ -40,6 +40,33 @@ export const SOLVEFOR_INTERVAL_REL = 1e-4;
 export const SOLVEFOR_INTERVAL_ABS_W = 1e-4;
 export const SOLVEFOR_MAX_BISECTIONS = 40;
 
+/**
+ * CHF-margin resolution (2026-08-17), RELATIVE TO THE CHF DENOMINATOR — a chfRatio band, never
+ * an absolute flux: a burnout-signal (`over`) bracket terminates once ratio(hi) − ratio(lo) is
+ * inside this band, landing `lo` (the feasible side) CONVERGED. The exit consumes the SAME
+ * stashed chfRatio that measureBurnout decides `over` from (FloodedChfDiagnostics — burnout.ts),
+ * so a future effective-CHF multiplier rescales the verdict and the exit together (the
+ * composition invariant of record — docs/PLAN-v2.md, Amendment 2026-08-17). Derivation
+ * (measured on the two committed CHF rigs; the closure's wall tolerance W_TOL_K = 0.05 K):
+ *   - analytic permission via the Cooper slope q″ = (K·ΔT)^(1/0.33): ∂ln q″ =
+ *     (1/0.33)·∂ΔT/ΔT ⇒ the Picard acceptance tolerance permits up to 9.1e-3 (synthetic rig,
+ *     ΔT_wall 16.62 K) / 1.62e-2 (r1150 rig, ΔT_wall 9.33 K) relative flux uncertainty — an
+ *     upper bound the band must stay BELOW;
+ *   - measured warm-start displacement (the quantity the exit absorbs): ~1.2e-3 end-to-end —
+ *     the sizing note of record (the b780640 report: the constant "must come out at or above
+ *     that displacement") — up to 4.2e-3 over the adversarial single-hop warm-seed envelope;
+ *   - frozen at 5e-3: above every measurement (19 % headroom), 0.55× the tightest analytic
+ *     permission. Native twin: cryo::plate::kSolveForChfResolutionRel (solve_for.hpp carries
+ *     the full derivation record, the gate-amendment rationale, and the knife-edge note).
+ * SCOPE OF THE MEASURED HEADROOM (per-rig-family): established at ΔT_wall 9.3–16.6 K. The
+ * analytic permission scales as 1/ΔT_wall, so the "band ≤ permission" ordering inverts for a
+ * family with ΔT_wall ≳ 30 K — degradation is graceful (an earlier, coarser, still
+ * feasible-side landing; the width() rule still bounds every bracket), never an invalid
+ * landing. Re-measure the envelope when a new family shifts the operating superheat (e.g. a
+ * jet-impingement effective-CHF multiplier).
+ */
+export const SOLVEFOR_CHF_RESOLUTION_REL = 5e-3;
+
 /** Clone the input with the designated rect's power replaced (all other rects shared).
  *  Exported (D-V5-1) — the coupled module builds each candidate plate input with it. */
 export function withDesignatedPower(input: PlateSimInput, index: number, power: number): PlateSimInput {
@@ -176,8 +203,10 @@ export function runPlateSim(
 
   let solves = 0;
   /** A probe's junction objective + its pool-burnout state (`over` ⇒ burnt out; `evaluable` ⇒ the
-   *  burnout bound could be computed). Non-pool probes are `{ over: false, evaluable: true }`. */
-  const probe = (power: number): { Tj: number; over: boolean; evaluable: boolean; result: PlateSimResult } => {
+   *  burnout bound could be computed; `chfRatio` = the SAME stashed ratio the `over` verdict was
+   *  decided from, NaN off the flooded-CHF path — the CHF-resolution exit's signal). Non-pool
+   *  probes are `{ over: false, evaluable: true, chfRatio: NaN }`. */
+  const probe = (power: number): { Tj: number; over: boolean; evaluable: boolean; chfRatio: number; result: PlateSimResult } => {
     const diagnostics: ForwardPlateDiagnostics = {};
     const result = runPlateSimForward(
       withDesignatedPower(input, index, power),
@@ -191,9 +220,9 @@ export function runPlateSim(
     const Tj = measureJunction(result, rect);
     const b =
       poolKind === undefined
-        ? { over: false, evaluable: true }
+        ? { over: false, evaluable: true, chfRatio: NaN }
         : measureBurnout(result, input, poolKind, diagnostics);
-    return { Tj, over: b.over, evaluable: b.evaluable, result };
+    return { Tj, over: b.over, evaluable: b.evaluable, chfRatio: b.chfRatio, result };
   };
   // feasible(P) = (Tj ≤ L) ∧ (below burnout). Bracketing keeps the strict Tj<L / bisection the ≤L
   // boundary the pre-V4.2 Tj-only paths used, AND-ing `!over`, so every non-pool (over===false) path
@@ -323,6 +352,9 @@ export function runPlateSim(
 
   let lo = 0; // invariant once loFeasible: feasible(lo) (Tj ≤ Tlimit ∧ below burnout)
   let loFeasible = zeroKnown; // zeroKnown ⇒ Tj(0) ≤ Tlimit ∧ (0 W never burns out) — feasible
+  // CHF-resolution exit: the stashed chfRatio AT `lo` (NaN off the flooded-CHF path / when
+  // inevaluable). Follows every lo update.
+  let loRatio = t0.chfRatio;
   // Review NOTE-3 (γ adversarial review): the initial bracket is clamped to the cap so the
   // 1e6 W invariant holds even when the authored power exceeds it (and the cap-reached
   // NOT_CONVERGED message stays accurate — it reports the cap, never the authored power).
@@ -332,6 +364,7 @@ export function runPlateSim(
   while (bracketFeasible(th) && hi < SOLVEFOR_POWER_CAP_W) {
     lo = hi;
     loFeasible = true;
+    loRatio = th.chfRatio;
     hi = Math.min(hi * 2, SOLVEFOR_POWER_CAP_W);
     th = probe(hi);
     if (!Number.isFinite(th.Tj)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
@@ -354,18 +387,33 @@ export function runPlateSim(
     );
   }
   // Bracketed: feasible(lo) and infeasible(hi). Retain the infeasible upper probe for the
-  // bindingConstraint classification (no extra solve). Pure interval bisection; termination SOLELY
-  // on the interval width (count-stable across engines — no function-value early exit).
-  let hiProbe: { Tj: number; over: boolean } = th;
+  // bindingConstraint classification (no extra solve). Pure interval bisection — midpoint
+  // probes, no interpolation. Termination: the interval width, OR (2026-08-17, both engines)
+  // the CHF-MARGIN RESOLUTION EXIT — on a burnout-signal (`over`) bracket, once the span of the
+  // stashed chfRatio across the bracket is inside SOLVEFOR_CHF_RESOLUTION_REL both endpoints are
+  // the same operating point as far as the flooded closure resolves its CHF margin, and `lo`
+  // (the feasible side) is the honest CONVERGED landing — further probing would bisect the
+  // closure's own noise (the pool warm-start negative result's mechanism). The ratios are the
+  // SAME stashed values the `over` verdicts were decided from, so over(hi) ⇒ ratio(hi) ≥ 1 and
+  // feasible lo ⇒ ratio(lo) < 1: the landing's ratio sits in (1 − band, 1). An inevaluable
+  // endpoint (NaN — the SOLVEFOR_BURNOUT_UNBOUNDED degeneracy) falls through to the width()
+  // rule. Native twin: chfResolved in simulate.cpp (identical guards, identical constant).
+  let hiProbe: { Tj: number; over: boolean; chfRatio: number } = th;
   let iter = 0;
   const width = (): number => Math.max(SOLVEFOR_INTERVAL_REL * hi, SOLVEFOR_INTERVAL_ABS_W);
-  while (hi - lo > width() && iter < SOLVEFOR_MAX_BISECTIONS) {
+  const chfResolved = (): boolean => {
+    if (poolKind !== 'chf' || !hiProbe.over) return false;
+    if (!Number.isFinite(loRatio) || !Number.isFinite(hiProbe.chfRatio)) return false;
+    return hiProbe.chfRatio - loRatio < SOLVEFOR_CHF_RESOLUTION_REL;
+  };
+  while (hi - lo > width() && !chfResolved() && iter < SOLVEFOR_MAX_BISECTIONS) {
     const mid = 0.5 * (lo + hi);
     const tm = probe(mid);
     if (!Number.isFinite(tm.Tj)) return notConverged(`the probe at ${mid.toFixed(3)} W is not finite`);
     if (tm.Tj <= Tlimit && !tm.over) {
       lo = mid;
       loFeasible = true;
+      loRatio = tm.chfRatio;
     } else {
       hi = mid;
       hiProbe = tm;
@@ -390,9 +438,10 @@ export function runPlateSim(
       classify(hiProbe),
     );
   }
-  if (hi - lo > width()) {
+  if (hi - lo > width() && !chfResolved()) {
     // Unreachable with the fixed policy (<= 34 halvings from the 1e6 W cap to the 1e-4 W
-    // floor) — kept as a hard determinism guard.
+    // floor) — kept as a hard determinism guard. Guarded by !chfResolved() too (the coupled
+    // tjResolved pattern): a resolution-exit landing is CONVERGED, not a give-up.
     return finish(
       lo,
       false,
@@ -404,7 +453,9 @@ export function runPlateSim(
       classify(hiProbe),
     );
   }
-  // P* = lo, the FEASIBLE side: the returned solve satisfies BOTH the limit and the burnout bound.
+  // P* = lo, the FEASIBLE side: the returned solve satisfies BOTH the limit and the burnout bound —
+  // reached because the POWER bracket closed (width()) or because the chfRatio span closed inside
+  // the closure's own CHF-margin resolution (chfResolved).
   return finish(lo, true, undefined, classify(hiProbe));
 }
 
