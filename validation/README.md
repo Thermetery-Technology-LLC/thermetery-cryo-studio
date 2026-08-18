@@ -38,9 +38,9 @@ pairs are byte-frozen across their addition):
 
 | caseId | kind | what it proves |
 |---|---|---|
-| `plate-flooded-jet-solvefor-chf-r404a` | plate | jet-enabled CHF-bound solve-for: the effective ceiling is inherited by the CHF-margin resolution exit with no edit to it (allowable 114.453125 → 247.65625 W, binding stays `chf`) |
-| `plate-flooded-jet-capped-r404a` | plate | the same rig forward at 2 m/s where the 3.0 clamp BINDS — `JET_CHF_CAPPED` records that the printed ceiling is the cap, not the correlation's 3.73× |
-| `coupled-singlestage-r290-jet-chf` | coupled | `carryJetSpec` end-to-end: the jet survives `floodedFromLoop`'s per-candidate rebuild at all three sites (allowable 96.09375 → 252.5 W, binding stays `chf`) |
+| `plate-flooded-jet-solvefor-chf-r404a` | plate | jet-enabled CHF-bound solve-for: the effective ceiling is inherited by the CHF-margin resolution exit with no edit to it (allowable 114.453125 → 239.0625 W, binding stays `chf`) |
+| `plate-flooded-jet-capped-r404a` | plate | the same rig forward at 2 m/s where the 3.0 clamp BINDS — `JET_CHF_CAPPED` records that the printed ceiling is the cap, not the correlation's 3.57× |
+| `coupled-singlestage-r290-jet-chf` | coupled | `carryJetSpec` end-to-end: the jet survives `floodedFromLoop`'s per-candidate rebuild at all three sites (allowable 96.09375 → 243.125 W, binding stays `chf`) |
 
 ### Foundational cases (15)
 

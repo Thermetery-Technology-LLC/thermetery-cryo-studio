@@ -1050,11 +1050,18 @@ into the boiling closure) with the one upgrade the jet-boiling literature actual
   `M_eff = 1 + (M_raw − 1)·f_arr` that is **an ENGINEERING CLOSURE from no paper** — labelled as
   such in the code, the kickoff doc and the evidence artifact, because the velocity derate alone
   still hands out 1.42–1.93× at H = 30 mm where Katto & Kunihiro observed plain pool boiling —
-  plus a hard 30 mm gate at that anchor. Out-of-envelope is clamp-and-warn in TWO classes that
+  plus a hard gate at that anchor, `min(30 mm, 25·D_n)` (the absolute observation and its
+  dimensionless reading, whichever bites first; the `min()` arm was added by the 2026-08-18 review
+  remediation, review A-7, and is labelled an engineering composition at the constant). Out-of-envelope is clamp-and-warn in TWO classes that
   must not be collapsed: HARD-DROP (`jetChfApplied` false, credit withdrawn) for the pool gate,
   the arrival-velocity floor, malformed input and an unavailable Zuber bound (composing with the
   `chfEvaluable` guard, D-V4-8); TRANSFER-WARN (credit applies, warning fires, never silenceable)
-  for evaluations outside the fitted database. Note for the record: this product's pools sit at
+  for evaluations outside the fitted database — including, as of the review remediation, a
+  STANDING `configurationTransfer` (review A-1: all 320 fitted points are CONFINED jets and this
+  product's jet is UNCONFINED in an open pool, which the literature identifies as the lower-CHF
+  configuration, so the transfer is optimistic-direction and unquantified) and a
+  `cellConsistencyTransfer` / `footprintSpan` pair that close the over-determined
+  (N, pitch, target) spec (review A-2). Note for the record: this product's pools sit at
   ρf/ρg 161–295 against a database topping out near 96, so the density-ratio transfer warning
   fires on essentially every jet-enabled run. That is correct and the band will not be tuned to
   silence it. Fins: no credit, no penalty — the flat-plate epistemic status and the "fin-tip

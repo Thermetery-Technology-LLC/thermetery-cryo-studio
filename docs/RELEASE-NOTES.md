@@ -11,12 +11,15 @@ copy has a single place to read from.
 
 - **Jet impingement can now raise the CHF ceiling of a flooded pool, opt-in, inside the jet
   footprint only (E12 tier 1, BOTH builds — web and native; no engine-version bump, see below).**
-  A flooded-pool design can declare a jet array (`flooded.jet`: jet count, nozzle diameter, pitch,
-  standoff, target rect, and either nozzle velocity or array-total volumetric flow). Where the jets
-  land, the reported peak-flux-to-CHF margin is measured against a **jet-informed ceiling** instead
-  of the plain flat-plate Zuber value — on the reference rig that lifts the CHF-limited allowable
-  power from 114 W to 248 W at 1 m/s (×2.16), and a coupled From-cycle design from 96 W to 253 W
-  (×2.63), with the binding constraint still reported as `chf`. **Designs without a jet block are
+  **This is an ENGINE-API capability in this release: there is no authoring surface for it yet.**
+  A caller of the plate/coupled engine API can attach a jet array to a flooded-pool spec
+  (`flooded.jet`: jet count, nozzle diameter, pitch, standoff, target rect, and either nozzle
+  velocity or array-total volumetric flow). No design-file key, no UI control and no CLI input
+  reads one — wiring an authoring surface is a follow-up lane, not part of this release. Where the
+  jets land, the reported peak-flux-to-CHF margin is measured against a **jet-informed ceiling**
+  instead of the plain flat-plate Zuber value — on the reference rig that lifts the CHF-limited
+  allowable power from 114 W to 239 W at 1 m/s (×2.09), and on a coupled rig from 96 W to 243 W
+  (×2.53), with the binding constraint still reported as `chf`. **Runs without a jet block are
   byte-identical to before** — every existing golden case and every jet-absent population is
   unchanged, proven leg by leg against the previous release point.
   What moves and what does not: the jet raises a **ceiling**, never a duty and never the
@@ -24,16 +27,22 @@ copy has a single place to read from.
   bit-for-bit what they were — only the margin percentage and any CHF-limited solve-for answer
   change. The credit is **clamped at 3.0×** and the clamp is real machinery, not a safety belt:
   above roughly 2 m/s it binds on essentially every geometry, and when it does the result says so
-  (`jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.73x) — the ceiling claim is
-  the cap, not the correlation value`). The credit **dies with standoff**: it fades as the nozzle
-  is pulled back and is withdrawn entirely at 30 mm, where the literature says a submerged jet
-  behaves like plain pool boiling. Out-of-envelope inputs **clamp and warn, never extrapolate**;
+  (`jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.57x) — the ceiling claim is
+  the cap, not the correlation value`). Symmetrically, a weak array whose correlation value falls
+  BELOW 1.0 is **floored at 1.0 and says so** — a jet never lowers the ceiling. The credit **dies
+  with standoff**: it fades as the nozzle is pulled back and is withdrawn entirely at
+  min(30 mm, 25 nozzle diameters), where the literature says a submerged jet behaves like plain
+  pool boiling. Out-of-envelope inputs **clamp and warn, never extrapolate**;
   at this product's pool pressures the correlation is being transferred about 2–3× outside its
   fitted liquid-to-vapour density ratio, so a jet-enabled run carries a standing `±30–50 %`
-  uncertainty disclosure on the ceiling. Two limits worth knowing before authoring a design: the
+  uncertainty disclosure on the ceiling — and a standing **configuration** disclosure besides: the
+  correlation is fitted entirely on CONFINED jets, this product's jet is unconfined in an open
+  pool, and the literature identifies confined jets as the highest-CHF configuration, so the
+  transfer is in the optimistic direction and is not quantified. Three limits worth knowing: the
   target rect must **cover the face that actually carries the peak flux** or the credit is a
-  measurable no-op, and **fins get no credit and no penalty** — a finned plate is still treated as
-  flat here. The printed claim stays a threshold check with a jet-informed ceiling, not a burnout
+  measurable no-op; the array must **fit inside that rect**, or the credit is withdrawn outright
+  rather than evaluated on a geometry that does not exist; and **fins get no credit and no
+  penalty** — a finned plate is still treated as flat here. The printed claim stays a threshold check with a jet-informed ceiling, not a burnout
   prediction. Correlation of record: Devahdhanush & Mudawar, *Int. J. Heat Mass Transfer* 169
   (2021) 120857, Eq. (9) (MAE 16.7 %); full provenance, the byte-freeze matrix and the
   solve-for-band re-measure are in

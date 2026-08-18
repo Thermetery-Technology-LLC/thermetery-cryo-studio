@@ -15,8 +15,12 @@
  * sites where a cycle-derived pool spec becomes a candidate's spec, and re-attaches nothing when
  * there is nothing to re-attach. Bumping anyway would be actively harmful here: this constant sits
  * inside caseRunner's provenanceVersionBumped gate, so a cosmetic bump would force the five
- * committed coupled goldens to regenerate for a change that moved none of their numerics —
- * breaking the byte discipline the bump would be advertising. Evidence: the 12-leg jet-absent
+ * committed coupled goldens to regenerate for a change that moved none of their numerics — the
+ * opposite of what a bump is for. (Wording corrected on review: the coupled-0.9.0 entry directly
+ * above frames the SAME provenance-strings-only regeneration of the SAME five fixtures as "the
+ * recorded byte-identity proof", so calling it a VIOLATION here contradicts the precedent this
+ * ledger sets. The decision stands on its own terms — a movement ledger should not record a
+ * movement that did not happen — and the byte cost is a reason not to pay it, not a violation.) Evidence: the 12-leg jet-absent
  * dump-SHA matrix (incl. cp-loop / cp-jn / cp-chf) byte-identical vs main@d260749, and
  * goldens:check byte-matching all 43 pre-E12 fixtures — validation/reports/jet-chf-tier1-5dda2d6.txt.
  * THE NEXT BUMP: the first change that MOVES an already-shipped jet-enabled population — a

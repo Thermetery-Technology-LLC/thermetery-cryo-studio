@@ -115,6 +115,13 @@ inline constexpr int kSolveForMaxBisectionsValueInformed = 79;
 ///     the width() rule still bounds every bracket), never an invalid landing. Re-measure the
 ///     envelope when a new family shifts the operating superheat materially — e.g. the
 ///     jet-impingement effective-CHF multiplier (the PLAN-v2 2026-08-17 invariant).
+///   * THIRD RIG, measured 2026-08-18 (the jet arc's own F1 re-measure — recorded here because
+///     this is where a reader looks, not only in the artifact): a dT_wall 20.11 K family. Its
+///     adversarial single-hop worst case measured 5.433e-3 relative, ABOVE this band — but in a
+///     quantity this family NEVER REALIZES (the warm-hop seed distance that produces it does not
+///     occur in the search), while its REALIZED crossing displacement stays in-band. NO RETUNE:
+///     the constant is unchanged and the breach is escalated, not absorbed. Full measurement and
+///     the escalation record: validation/reports/jet-chf-tier1-<sha>.txt, section F1.
 inline constexpr double kSolveForChfResolutionRel = 5e-3;
 
 // D-V4-8: pool-boiling FEASIBILITY for solve-for-power. A candidate power is infeasible when the

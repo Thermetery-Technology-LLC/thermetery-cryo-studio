@@ -121,7 +121,8 @@ with the D-V4-8 `chfEvaluable` guard — an unenforceable bound gets no jet cred
 
 **TRANSFER-WARN** — the credit applies AND a warning fires, because the evaluation sits outside
 the fitted database. Covers ρf/ρg, nozzle diameter, jet-cell side, area ratio, jet count, and
-H/D_n outside their fitted bands, plus the velocity-ceiling clamp. **This warning is not
+H/D_n outside their fitted bands, plus the velocity-ceiling clamp, plus (added on review) the
+**cell-consistency** check and the **standing configuration transfer** below. **This warning is not
 silenceable and its bands are not to be tuned.** In particular: the correlation's database tops
 out at ρf/ρg ≈ 96, while this product's R-134a/R-404A pools at 0.9–1.5 bar sit at **161–295**.
 The density-ratio transfer warning therefore fires on essentially every real jet-enabled run.
@@ -134,6 +135,64 @@ The velocity **ceiling** is a clamp, not a drop: `U_n` above the fitted 10.08 m/
 the envelope edge before evaluation (never extrapolated upward) and warns. The velocity **floor**
 is a hard drop, tested on the ARRIVAL velocity — a fast jet that has decayed below the floor by
 the time it reaches the plate has nothing left to credit.
+
+### THE STANDING CONFIGURATION TRANSFER — confined fit, unconfined product (added on review, A-1)
+
+The six numeric predicates above all ask "is this NUMBER inside the fitted band?". None of them
+asks the question that turns out to matter most: **is this the same KIND of jet?** It is not.
+
+Every one of the 320 fitted datapoints is a **confined** jet — the correlation paper's own title
+says so, and in that apparatus `H` is the confinement-channel height between nozzle plate and
+heater, a fixed rig dimension (4.724 mm for R-134a, 2.03 mm for FC-72), not a free standoff. The
+shipped product is an **unconfined submerged jet in an open pool**: `FloodedJetSpec` has only a
+`standoff`, there is no confinement plate, and the whole standoff derate exists precisely because
+the jet decays into open liquid. The companion review states, verbatim, that *"confined jets
+typically give the highest CHF values"* — so this transfer is in the **optimistic direction for a
+ceiling**, and its magnitude is nowhere quantified in this model.
+
+It therefore gets a STANDING transfer-warn, `configurationTransfer`, that fires on **every applied
+correlation credit**, in-envelope or not. No geometry can silence it; the only configuration that
+would is one this product does not have. (The escape hatch bypasses it with the rest of the
+correlation path — nothing was transferred there.) Note the knock-on: the `H/D_n` band is a band of
+CONFINEMENT-CHANNEL heights being reused as a check on an OPEN-POOL standoff. That reuse is the
+best dimensionless proxy available and it stays, but it is not a confinement check and the code no
+longer describes it as one.
+
+### THE SPEC IS OVER-DETERMINED — and both remaining questions are now answered (review A-2)
+
+The correlation needs two independent geometry inputs (cell size and nozzle size). The schema
+accepts **three** — `jets`, `pitch`, and the `target` rect — and nothing forced them to describe
+one array. Two consequences, both closed:
+
+* **A_r is evaluated on the CREDITED surface.** The paper gives `A_r = N·A_n/A_s`, "the same as"
+  `A_n/A_c` — the two coincide only when the array's cells TILE the heated surface, which is
+  identically true of every rig in the database (their `L_c = L_h/√N`) and was not guaranteed
+  here. The implemented `A_r` is the left-hand form on `target.w·target.d`, because that is the
+  surface the credit is stamped on. `L_c = pitch` still supplies the cell diagonal.
+* **An array that does not FIT its footprint is a HARD DROP** (`footprintSpan`), and one whose
+  cells and credited area disagree beyond a derived tolerance gets a transfer-warn
+  (`cellConsistencyTransfer`). The array shape is stated once and deterministically: nearest-square
+  factorization, degenerating to a 1-D line for a prime count.
+
+### THE FLOOR IS THE SECOND LOAD-BEARING CLAMP (review A-4)
+
+Over a strictly in-envelope sweep at this product's pool state, MORE THAN HALF the sampled
+geometries have `M_raw < 1` — a coarse, slow array genuinely predicts less than Zuber. The floor
+holds the multiplier at exactly 1.0, which is right (a saturated open pool always retains the
+pool-boiling path), but it is a CLAMP and the same honesty rule that governs the cap governs it.
+It now carries the cap's full machinery: a `floored` flag, a `Floored` reason and a
+`JET_CHF_FLOORED` info warning naming the sub-unity value. The resulting third state — applied,
+multiplier exactly 1.0 — is NOT a hard drop and is not collapsed into one.
+
+### THE POOL GATE IS DIMENSIONALLY GUARDED (review A-7)
+
+The gate is `min(30 mm, 25·D_n)`, an engineering composition labelled as such: Katto & Kunihiro's
+nozzles put their absolute 30 mm observation at `H/D_n ≈ 19–42`, so the ≳25-diameter rule is the
+dimensionless reading of the same sentence, and the effective gate is whichever bites first. This
+closes the sub-mm hole (a 0.1 mm nozzle is long dead at 20 mm). It does NOT close the symmetric
+hole above mm scale — at `D_n = 5 mm` the absolute arm still binds and the multiplier still cliffs
+from a capped 3.0 to 1.0 at 30 mm — and that residue is recorded in the constant's comment rather
+than papered over.
 
 ## The cap is load-bearing machinery, not a safety belt
 

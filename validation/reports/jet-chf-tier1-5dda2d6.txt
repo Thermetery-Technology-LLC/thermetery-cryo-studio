@@ -9,6 +9,12 @@
 #          6614e1f (web twin: schema, correlation, seam, warnings)
 #          5dda2d6 (fixtures: 3 jet goldens both engines + the cross-engine gates, 43 -> 46)
 #          + the evidence commit carrying this file.
+#          + the R1 REVIEW-REMEDIATION commits (2026-08-18): engine/tests, re-authored fixtures
+#            and goldens, and these documentation corrections. Corrections land IN PLACE in the
+#            body below, per the #52 amend-don't-delete protocol, with the audit trail in REVIEW
+#            DISCLOSURE. Where a correction moved a MEASURED number, the number is either replaced
+#            with the re-measured value or the section is marked SUPERSEDED and handed to the
+#            evidence-refresh pass — never left standing as if still true.
 # Box: TITAN RTX host, w64devkit GCC (D:/cryo-toolchain), preset dev-w64devkit-full, CPU rigs
 # throughout. Every rig in this file is a small cache-resident CPU solve (the largest is ~29k
 # cells; the jet rigs are 1200), so the box's DRAM-derate caveat — no >1M-cell byte-identity
@@ -23,7 +29,13 @@
 #   * Opt-in FloodedJetSpec on the flooded pool (N, D_n, velocity XOR volumetric flow, pitch,
 #     standoff, target rect) plus a LABELED chfMultiplier escape hatch, mutually exclusive with
 #     the correlation path and clamped the same. cryo::FloodedJetSpec (core types.hpp) /
-#     src/engine/types.ts. Runtime-only, like its owner; no design-file section.
+#     src/engine/types.ts. RUNTIME-ONLY — and, corrected on review (B-3), MORE runtime-only than
+#     its owner FloodedPoolSpec: that one is at least assembled by the lowering layers from
+#     design-file `channels.*` keys (design_lower.cpp) and by the web store's selector, whereas NO
+#     design-file key, UI selector or CLI reader authors a `jet` block anywhere. The only producers
+#     today are the ENGINE API and the two golden-fixture readers. A design-file / UI authoring
+#     surface is a recorded FOLLOW-UP LANE and was never in this arc's scope; the release notes now
+#     say so instead of describing a design that "can declare" a jet array.
 #   * A CLAMPED multiplier (cap 3.0) applied FACE-LOCALLY inside the jet footprint at EXACTLY ONE
 #     SEAM — the flooded post-solve peak-submerged-face walk, per-face divisor M_face·qCHF inside
 #     the footprint and qCHF outside (native/libs/plate/src/flooded.cpp;
@@ -33,12 +45,21 @@
 #     the Cooper 1984 prefactor (verified structurally, D3 below). Pinned, not asserted: under an
 #     APPLIED jet the T field, Tmax, TbaseAvg, Rjc and totalPower are BIT-IDENTICAL to the
 #     jet-absent solve at the same power (plate::jet_seam / flooded/jetSeam.test.ts).
-#   * MANDATORY standoff arrival-velocity derate, with the credit dying to pool boiling at 30 mm.
+#   * MANDATORY standoff arrival-velocity derate, with the credit dying to pool boiling at
+#     min(30 mm, 25·D_n) — the absolute Katto & Kunihiro observation and its dimensionless reading,
+#     whichever bites first (the min() added on review, A-7; the known residue above mm scale is
+#     recorded at the constant).
 #   * Out-of-envelope: CLAMP-AND-WARN, never extrapolate. Two classes — a hard-drop class that
 #     withdraws the credit (multiplier exactly 1, jetChfApplied false, JET_CHF_DROPPED at
 #     severity warning) and a transfer-warn class that applies the credit AND discloses
-#     (JET_CHF_TRANSFER / JET_CHF_CAPPED / JET_CHF_OVERRIDE at severity info). Composes with the
-#     existing chfEvaluable guard (D-V4-8): an unavailable Zuber ceiling is a hard-drop reason.
+#     (JET_CHF_TRANSFER / JET_CHF_CAPPED / JET_CHF_FLOORED / JET_CHF_OVERRIDE at severity info).
+#     Composes with the existing chfEvaluable guard (D-V4-8): an unavailable Zuber ceiling is a
+#     hard-drop reason. ADDED ON REVIEW: a `footprintSpan` hard-drop (A-2 — an array that cannot be
+#     laid out inside the rect the credit is stamped on is withdrawn, not evaluated on a geometry
+#     that does not exist), a `cellConsistencyTransfer` warn (A-2), the STANDING
+#     `configurationTransfer` warn (A-1), and JET_CHF_FLOORED (A-4 — the sub-unity clamp gets the
+#     cap's disclosure machinery, because it binds over MORE of the declared envelope than the cap
+#     does).
 #   * Fins: NO CREDIT, NO PENALTY — the flat-plate epistemic status and the "fin-tip dryout risk"
 #     wording are untouched.
 #   * Printed claim of record: "threshold check with a jet-informed ceiling (correlation
@@ -90,7 +111,16 @@
 #     committed citation in this arc names 120857 as primary.
 #   FORM AS IMPLEMENTED (saturated pool, both Jakob brackets exactly 1):
 #     q"_CHF,jet = C1 · rho_g · h_fg · U · We^-1^C2 · (rho_f/rho_g)^(2/3) · A_r^C3 · N^C5
-#     We^-1 = sigma / (rho_f · U^2 · (sqrt(2)·L_c - D_n)),  A_r = (pi/4)(D_n/p)^2,  L_c = pitch
+#     We^-1 = sigma / (rho_f · U^2 · (sqrt(2)·L_c - D_n)),  A_r = N·A_n/A_s,  L_c = pitch
+#     A_r CORRECTED ON REVIEW (A-2). The paper gives the identity "A_r = N·A_n/A_s, which is the
+#     same as ... A_n/A_c". The two forms coincide only when the array's N cells TILE the heated
+#     surface — identically true of every rig in the database (their L_c = L_h/sqrt(N) gives
+#     N·L_c^2 = A_s) and NOT guaranteed by this schema, which accepts N, pitch and the target rect
+#     independently. The implemented A_r is now the LEFT-HAND form evaluated on the CREDITED
+#     surface target.w·target.d, because that is the surface the credit is stamped on. L_c = pitch
+#     still supplies the cell diagonal. On the shipped fixtures as first authored the two forms
+#     differed by 2.40x (0.03142 vs 0.01309), i.e. ~25 % on M through A_r^0.259 — the same order as
+#     the density-ratio transfer this section spends a block quantifying.
 #     C1 = 0.270, C2 = 0.277, C3 = 0.259, C5 = -0.109; the density-ratio exponent is FIXED at 2/3
 #     (Mudawar & Wadsworth, IJHMT 34 (1991) 1465), not fitted. Every constant appears identically
 #     in TWO independently typeset primary documents.
@@ -100,6 +130,32 @@
 #     — (rho_f/rho_g)^(2/3), a We^-1 power, an (A_n/A_c) power, a small negative N power and the
 #     sqrt(2)·L_c diagonal length scale — with exponents 0.19 / 0.23 / -0.03 bracketing D&M's
 #     0.277 / 0.259 / -0.109, from a different lab and a different database.
+#
+#   *** THE CONFIGURATION TRANSFER: CONFINED FIT -> UNCONFINED PRODUCT (review A-1) ***
+#     ADDED ON REVIEW, and it belongs FIRST because it is the largest extrapolation in the model
+#     and the original record did not name it at all (grepping the module headers, the kickoff doc
+#     and this file for "unconfined" / "open pool" returned zero hits).
+#     Every one of the 320 fitted datapoints is a CONFINED jet — 120857's own title says so, and in
+#     that apparatus H is the CONFINEMENT-CHANNEL HEIGHT between nozzle plate and heater, a fixed
+#     rig dimension (Table 3: 4.724 mm for R-134a, 2.03 mm for FC-72), not a free standoff. The
+#     shipped product is an UNCONFINED SUBMERGED JET IN AN OPEN POOL: FloodedJetSpec carries only a
+#     `standoff`, there is no confinement plate, and the entire standoff derate below exists
+#     precisely because the jet decays into open liquid.
+#     DIRECTION: OPTIMISTIC, for a ceiling. [120893] §2.1 p. 4, verbatim: "Amongst the three
+#     commonly used types of jet impingement (free-surface, submerged, and confined), confined jets
+#     typically give the highest CHF values." MAGNITUDE: NOT QUANTIFIED anywhere in this model.
+#     DISCLOSURE: a STANDING transfer-warn reason, `configurationTransfer`, fires on EVERY applied
+#     correlation credit — in-envelope or not, at any geometry, on both engines. It is not
+#     silenceable and no band can be widened to remove it; the only configuration that would is one
+#     this product does not have. (The escape hatch bypasses it with the rest of the correlation
+#     path: nothing was transferred there.)
+#     KNOCK-ON, also corrected: the H/D_n envelope band is a band of CONFINEMENT-CHANNEL heights
+#     being reused as a check on an OPEN-POOL standoff. It is the closest dimensionless proxy
+#     available and it stays, but `StandoffRatioTransfer`'s doc comment no longer calls the
+#     product's standoff "the confinement geometry" — it says which quantity it actually is.
+#     WORTH KNOWING about the shipped rigs: all three jet goldens sit at standoff 4 mm inside the
+#     6.2·D_n potential core, so f_arr = 1 exactly and NEITHER the arrival derate NOR the excess
+#     fade offsets this transfer on them. The credit is transferred at full strength.
 #
 #   *** THE TRANSFER CAVEAT (the honest headline, and why it is survivable) ***
 #     The fitted database tops out at rho_f/rho_g ~ 96 (FC-72 @ 124 kPa; R-134a spans 28.7-40.9).
@@ -117,6 +173,33 @@
 #     Disclosed uncertainty on the printed ceiling: +/-30-50 %, and the warning says so verbatim —
 #     "jet CHF: correlation transfer outside the fitted database (...) - the jet-informed ceiling
 #     carries +/-30-50% uncertainty."
+#
+#   *** THE COMPOSED DERATE DOES NOT REPRODUCE THE FITTED DATABASE (review A-3) ***
+#     kJetStandoffRatioMax = 11.81 declares H/D_n up to 11.81 fully in-database (no warning). But
+#     f_arr = 6.2/(H/D_n), so at that exact declared edge f_arr = 0.525 — a 47.5 % velocity derate
+#     AND a 47.5 % excess fade, applied SILENTLY to a configuration the model itself calls
+#     in-database. 11.81 is not hypothetical: it is 4.724/0.40, the R-134a database's own H with
+#     its smallest nozzle. Measured on the in-database pool state (R-134a @ 6.7 bar), U_n = 2 m/s,
+#     over the R-134a leg of Table 3 with each array on its own tiling footprint:
+#       D_n = 0.79 mm (H/D_n 5.98): f_arr = 1, M = 1.5871551192650517 — the derate is INERT here,
+#         and this is exactly where the single "clean in-database" pin sat.
+#       D_n = 2.06 mm (H/D_n 2.29): f_arr = 1, M = 2.6960390584143292 — also inert.
+#       D_n = 0.40 mm (H/D_n 11.81): f_arr = 0.525, Eq. (9) itself gives 0.82904276812138089, and
+#         the COMPOSED model floors to exactly 1.0 — i.e. up to ~32 % under-prediction of the
+#         correlation's own fitted database at the H/D_n edge.
+#     The under-prediction is in the CONSERVATIVE direction for a ceiling, which is why this is
+#     disclosed rather than fixed. Root cause worth recording: this is the configuration transfer
+#     wearing a different hat — Albertson's free-jet decay is being applied across a distance that,
+#     in the fitted database, is a confinement gap where the authors report H is inert. All three
+#     rows are now pinned in both unit suites so the property cannot drift unnoticed.
+#
+#   *** ENVELOPE BANDS — INDEPENDENT RE-DERIVATION (review A-5) ***
+#     Re-derived from Table 3 by the review, against the coded constants: L_c 1.4100-25.4000 mm
+#     (coded exact); A_r max 0.186270 (coded 0.186, conservative); H/D_n 0.98544-11.8100 (coded
+#     0.99/11.81, conservative/exact); rho_f/rho_g 28.745-96.374 by CoolProp 8.0.0 (coded
+#     28.7/96.0, conservative). ONE band rounded the wrong way: A_r min derived 1.94779e-4 against
+#     a coded 1.9e-4, i.e. a hair PERMISSIVE. Corrected to 1.95e-4. Every band now rounds toward
+#     warning more, never less.
 #
 #   *** STANDOFF DERATE — ENGINEERING CLOSURE DISCLOSURE ***
 #     There is NO fitted f(H) in the jet-CHF literature to borrow; the review's own authors close
@@ -170,11 +253,32 @@
 # dx 3 mm => 20x20x3 = 1200 cells, cache-resident), floodedPool R404A @ 1.2 bar, floodLevel 0.5,
 # floodVaporH 40, a 20x20 mm die pushed against the x = 0 wall (x in [3, 23] mm),
 # contactResistance 20, solveFor die maxJunctionTemp 600 so CHF binds and never the junction.
-# Jet array N = 9, D_n = 1 mm, pitch 5 mm, standoff 4 mm (INSIDE the 6.2·D_n potential core, so
-# f_arr = 1 exactly — this rig isolates the correlation and the cap, and deliberately does NOT
-# exercise the standoff derate, which is the unit suite's job). Footprint = the 9 x 60 mm band on
-# the x = 0 wall. Web engine (the wasm-cpu oracle), win32/node24. MEDIANS OF 3 — every repeat was
-# BIT-IDENTICAL, so the median IS every sample.
+# Jet array RE-AUTHORED ON REVIEW (A-2 — the original N = 9 at a 5 mm pitch spans 10 mm
+# centre-to-centre into a 9 mm-wide band and is now correctly HARD-DROPPED as unrealizable):
+# N = 7 nozzles of D_n = 2 mm in a 1x7 line at an 8.5 mm pitch, standoff 4 mm. Why this one:
+#   * it FITS — 1x7 under the documented nearest-square-factorization shape rule (7 is prime, so
+#     the rule degenerates to the 1-D line), span 0 x 51 mm inside the 9 x 60 mm band;
+#   * its cells TILE the band to within 6.8 % (505.75 mm^2 of cells over a 540 mm^2 footprint), so
+#     `cellConsistencyTransfer` stays silent and A_r is the identity form;
+#   * every envelope band is satisfied — D_n 2 mm in [0.40, 2.06], pitch 8.5 mm in [1.41, 25.4],
+#     N = 7 in [1, 36], A_r 0.0407 in [1.95e-4, 0.186], H/D_n 2.0 in [0.99, 11.81];
+#   * standoff 4 mm is INSIDE the 6.2·D_n = 12.4 mm potential core, so f_arr = 1 exactly — this rig
+#     isolates the correlation and the cap and deliberately does NOT exercise the standoff derate,
+#     which is the unit suite's job.
+# Footprint UNCHANGED: the 9 x 60 mm band on the x = 0 wall, so E3's asymmetric-load construction
+# (and the centred-die trap it avoids) is untouched. Web engine (the wasm-cpu oracle),
+# win32/node24. MEDIANS OF 3 — every repeat was BIT-IDENTICAL, so the median IS every sample.
+#
+# PEAK-FACE COVERAGE, RE-VERIFIED WITH A NEW TEST (the old one no longer exists). E3 proved the
+# band contains the peak-flux face by showing band and WHOLE-PLATE targets give the same allowable
+# power. Under A-2 that test is gone: A_r is evaluated on the credited surface, so a whole-plate
+# target is a weaker credit by construction (3600 mm^2 vs 540 mm^2 => 163.671875 W vs 239.0625 W).
+# The replacement is direct and stronger — if the peak face is inside the footprint the seam
+# divides it by M, so the margin ratio must fall by EXACTLY M. Measured, forward 200 W, U_n = 1 m/s
+# (M = 2.617080218626472): jet-absent 207.53 % -> band 79.30 %, ratio 2.61702, agreeing with M to
+# the resolution of the messages' own 2-decimal percentages. The mirrored FAR-WALL control (the
+# x = 51 mm band) reads 207.53 %, unchanged, with a bit-identical T field. Both directions, one
+# rig: the band contains the peak family and the mirrored band does not.
 #
 # Pool state (CoolProp, 'eos' column mode): Tbubble 230.521437 K / Tdew 231.249192 K (R404A is
 # zeotropic — 0.7278 K of glide), rhoF 1295.1755, rhoG 6.431609, hfg 198534.13 J/kg,
@@ -183,34 +287,59 @@
 #
 #   U_n [m/s]     allowable [W]   uplift   binding  solves  landing   Tj [K]    applied M
 #   (jet absent)  114.453125      1.000x   chf      12      99.63 %   263.6956  -
-#   0.5           194.921875      1.703x   chf      12      99.96 %   278.6812  2.0079653742148746
-#   1.0           247.65625       2.164x   chf      12      99.93 %   287.9915  2.7353669643041076
+#   0.5           188.28125       1.645x   chf      12      99.87 %   277.4864  1.9211339937643626
+#   1.0           239.0625        2.089x   chf      12      99.82 %   286.4933  2.617080218626472
 #   2.0           265.625         2.321x   chf      12      99.65 %   291.1039  3.0 == THE CAP
-#                                              (the correlation asked for 3.7262756248134314)
+#                                              (the correlation asked for 3.565138555122597)
 #
-#   READING. The uplift is SUBLINEAR in the multiplier and SATURATES: M goes 2.01 -> 2.74 -> 3.00
-#   (x1.49) while allowable goes x1.70 -> x2.16 -> x2.32 (x1.36). Two physical reasons, both worth
+#   READING. The uplift is SUBLINEAR in the multiplier and SATURATES: M goes 1.92 -> 2.62 -> 3.00
+#   (x1.56) while allowable goes x1.65 -> x2.09 -> x2.32 (x1.41). Two physical reasons, both worth
 #   stating to a user: the die's own spreading resistance and the vapor-side / unfootprinted faces
 #   do not move at all, and above ~2 m/s the CEILING ITSELF stops moving because the clamp binds.
-#   At U_n = 2 m/s on this rig the printed ceiling IS the cap — the correlation asked for 3.73x.
+#   At U_n = 2 m/s on this rig the printed ceiling IS the cap — the correlation asked for 3.57x.
 #
 #   CROSS-ENGINE CORROBORATION OF THIS TABLE (not a re-quote — an independent re-solve). The table
-#   above was measured on the WEB engine through caseRunner.buildExpected. The F1 program below
-#   re-solves the same three powers on the NATIVE library engine and returns the same landing
-#   ratios to every printed digit — 0.996257050784 (99.63 %), 0.999322180769 (99.93 %),
-#   0.996511324376 (99.65 %) — and the same applied multiplier 2.7353669643041076 at 1 m/s and the
-#   same capped 3.0 at 2 m/s. Two engines, two harnesses, one answer.
+#   above was measured on the WEB engine through caseRunner.buildExpected; the native library
+#   engine re-solves the same rig through the F1 program below. SUPERSEDED-PENDING-REFRESH: the
+#   native re-solve and its printed landing ratios were measured on the PREVIOUS array and are
+#   restated by the evidence-refresh pass at the remediated tree, together with the F1 tables and
+#   the D5 matrix. Nothing about the CLAIM changed — two engines, two harnesses, one answer — only
+#   the numbers it is made on.
 #
 #   COUPLED (the committed golden coupled-singlestage-r290-jet-chf, samplePlate + a generous
 #   single-stage R290 chiller, pool re-solved per candidate):
-#     96.09375 W jet-absent -> 252.5 W at U_n = 1 m/s = x2.628, binding stays chf, solves 14 == 14,
-#     landing 99.97 %. LARGER than the plate-local x2.164 because each candidate re-solves its own
-#     pool pressure, so the ceiling and the cycle move together (83.0 kPa jet vs 45.3 kPa absent).
-#     Cross-engine on this fixture is EXACT: allowable native 252.500000 == web 252.500000,
-#     solves 14 == 14, poolPressure 83005.188 == 83005.188.
+#     96.09375 W jet-absent -> 243.125 W at U_n = 1 m/s = x2.530, binding stays chf, solves
+#     14 == 14, landing 99.92 %, applied M 2.87 (UNCAPPED on this pool). LARGER than the
+#     plate-local x2.089 because each candidate re-solves its own pool pressure, so the ceiling and
+#     the cycle move together (80.7 kPa jet vs 45.3 kPa absent).
 #
 # ---------------------------------------------------------------------------------------------
-# D5 — DUMP-SHA MATRIX (14 legs, CPU, cryostudio::canonicalPlateResultJson, scratch harness;
+#   *** SCOPE OF THE CROSS-ENGINE RATIO CRITERION (review C-5 — carried here from E3's commit
+#     message, which is not where a future reader looks for a gate's scope) ***
+#     The 2026-08-17/18 gate amendments gate a CHF-bound landing in the RATIO metric. Stated
+#     precisely, and this is a real limit rather than a caveat: the ratio criterion certifies "this
+#     landing sits at the same operating point RELATIVE TO WHATEVER CEILING THIS ENGINE COMPUTED",
+#     NOT that the two engines computed the same ceiling. E3's MU2 mutation demonstrated it — with
+#     the native coupled fixture's jet parse disabled, the ratio criterion did NOT fail, because
+#     the native jet-absent landing has its own in-band chfRatio too. What DID fail were the six
+#     CONTINUOUS gates (achievedJunctionTemp, poolPressure, poolTemp, Tmax, Rjc) and the warning
+#     multiset. The gate SET is non-vacuous; no single gate in it is sufficient. Both check sites
+#     now carry this sentence in-line, and the review added a MESSAGE-TEXT comparison on
+#     jet-enabled flooded fixtures (C-2) so that a cross-engine disagreement about the CEILING'S
+#     VALUE — which the code-only multiset cannot see, as a native cap moved 3.0 -> 3.7 proved by
+#     leaving both golden gates green — turns the native gate red.
+#
+# ---------------------------------------------------------------------------------------------
+# D5 — DUMP-SHA MATRIX. SUPERSEDED-PENDING-REFRESH for the TWO JET LEGS ONLY (jet-pl, jet-cp):
+#   their inputs were re-authored by the A-2 remediation, so their SHAs necessarily move and are
+#   re-measured at the remediated tree by the evidence-refresh pass. The TWELVE JET-ABSENT LEGS
+#   are the byte-freeze claim and are NOT superseded: this remediation touches no jet-absent output
+#   byte (the FLOODED_CHF_MARGIN jet-absent sentence is byte-identical by construction, every new
+#   stash field is never-serialized, and no jet-absent expected file is modified — verified with
+#   `git diff --diff-filter=M d260749..HEAD -- validation/golden/expected`, which is EMPTY). The
+#   refresh pass re-runs all 14 regardless, since the matrix is this file's load-bearing evidence.
+#
+#   (14 legs, CPU, cryostudio::canonicalPlateResultJson, scratch harness;
 #   ref = main@d260749 SOURCES REBUILT IN-TREE in the same tree and toolchain, the #52 protocol:
 #   `git checkout d260749 -- native`, build, dump, `git checkout HEAD -- native`, tree verified
 #   clean). SHA-256 of the canonical whole-result JSON per leg. The 12 frozen legs are the #52
@@ -267,7 +396,17 @@
 #   EMPTY across the entire arc.
 #
 # ---------------------------------------------------------------------------------------------
-# F1 — ENVELOPE RE-MEASURE (the committed obligation in BOTH constant headers:
+# F1 — ENVELOPE RE-MEASURE. SUPERSEDED-PENDING-REFRESH FOR ITS NUMBERS: every table below was
+#   measured on the PREVIOUS jet array, which the A-2 remediation re-authored, so all three F1
+#   quantities are re-measured at the remediated tree by the evidence-refresh pass (same three
+#   quantities, same protocol; a band exceedance there is a STOP-and-escalate, not an absorb). The
+#   WORDING corrections from the review (B-7, B-8, B-10) are applied in place below so the
+#   re-measure inherits corrected prose rather than repeating the errors. Two claims here do NOT
+#   depend on the array and stand as written: the structural bound dT_wall(jet) <= 3^0.33 ·
+#   dT_wall(jet-absent) (it uses the CAP, not the realized multiplier), and the jet-ABSENT
+#   escalation below (a jet-absent population, byte-frozen against main@d260749).
+#
+#   (the committed obligation in BOTH constant headers:
 #   native/libs/plate/include/cryo/plate/solve_for.hpp and src/engine/plate/solveFor.ts —
 #   "the envelope must be re-measured when a family shifts the operating superheat (jet arc)").
 #
@@ -304,7 +443,9 @@
 #
 #     THE F1 CAVEAT'S OWN PREDICTION, CHECKED: it said "a 3x ceiling means ~1.4x superheat".
 #     Confirmed — and the mechanism it named is exact, not approximate: measured
-#     28.8956 / 20.1069 = 1.43711 against the analytic 3^0.33 = 1.43701, agreeing to four digits.
+#     28.8956 / 20.1069 = 1.43711 against the analytic 3^0.33 = 1.4369778 (corrected on review,
+#     B-8 — this file previously printed 1.43701, wrong in the fifth digit; nothing derived from it
+#     moves, the two derived numbers below are computed correctly), agreeing to four digits.
 #     dT_wall really does track the ceiling as q^0.33 through the Cooper inversion, which is what
 #     makes the structural bound below a bound rather than an observation.
 #
@@ -312,9 +453,12 @@
 #     CHF-bound landing scales as (M·q_Zuber)^0.33, and M is CLAMPED AT 3.0, so for ANY rig
 #         dT_wall(jet, CHF-bound landing) <= 3^0.33 · dT_wall(jet-absent CHF-bound landing)
 #                                        =  1.4370 · dT_wall(jet-absent).
-#     The band's inversion point is 30.303 K, so the jet family of a rig stays on the
-#     non-inverted side iff that rig's JET-ABSENT CHF-bound superheat is below
-#     30.303 / 1.4370 = 21.09 K. This rig is at 20.107 K — inside, with 4.7 % to spare. The 3.0
+#     The band's inversion point is 30.303 K, so a rig whose JET-ABSENT CHF-bound superheat is
+#     below 30.303 / 1.4370 = 21.09 K is GUARANTEED to keep its whole jet family on the
+#     non-inverted side. Corrected on review (B-10): that is a SUFFICIENT condition, not an
+#     equivalence — the bound is built on the 3.0 CAP, so a rig above 21.09 K whose realized M is
+#     less than 3 can still be non-inverted; it simply is not guaranteed by this argument. This rig
+#     is at 20.107 K — inside the sufficient condition, with 4.7 % to spare. The 3.0
 #     cap is therefore doing double duty: it limits the physics claim (D3) AND it bounds the
 #     superheat excursion that F1 cares about. A future cap increase is an F1 event.
 #
@@ -361,9 +505,15 @@
 #
 #   *** VERDICT: 5e-3 STILL BOUNDS THE JET FAMILY, WITH HEADROOM. NO RETUNE. ***
 #     Empirical side: the band is 1.60x the worst adversarial single hop (1.72x on the cap-bound
-#     member) and 3.10x the end-to-end crossing displacement in ratio units. Both jet members are
-#     BETTER than the #52 measured envelope, whose worst single hop was 4.20e-3 (r1150) and whose
-#     end-to-end crossing displacement was ~1.2e-3 relative.
+#     member) and 3.10x the end-to-end crossing displacement in ratio units. Split into its two
+#     quantities, because the original single sentence bundled them and only one of them is
+#     actually better (corrected on review, B-7):
+#       SINGLE HOP — both jet members are clearly BETTER than #52's measured envelope: 3.12e-3 and
+#         2.90e-3 against #52's worst of 4.20e-3 (r1150).
+#       END-TO-END CROSSING DISPLACEMENT — COMPARABLE, not better: 1.261193e-03 (U_n = 1) and
+#         1.173296e-03 (U_n = 2) against #52's quoted ~1.2e-3, i.e. the U_n = 1 member is very
+#         slightly WORSE. It is far inside the band either way, and the NO-RETUNE verdict is
+#         unchanged; the claim is narrowed to what was measured.
 #     Analytic side: the band remains BELOW the tightest permission (5e-3 < 5.243533e-3), so the
 #     ordering #52 froze is preserved — with the honest qualification in (i) that the margin has
 #     gone from 0.55x to 0.954x and that the 3.0 cap is what holds it.
@@ -413,7 +563,20 @@
 #   artifact as the claims they examine, per the c7c7c83 / 2dd4b36 precedent (the file keeps its
 #   name and grows a remediation addendum rather than being replaced).
 #
-#   TO BE FILLED BY THE REVIEW-REMEDIATION COMMIT:
+#   STATUS AS OF 2026-08-18: the review HAS happened — three adversarial Opus lenses (physics and
+#   correlation fidelity; seam, composition and byte discipline; test vacuousness) — and the
+#   orchestrator adjudicated every finding. The REMEDIATION EXECUTOR (R1) has landed the engine
+#   changes, the re-authored fixtures and regenerated goldens, and the documentation corrections
+#   that appear IN PLACE throughout the body above, each marked with the finding id that produced
+#   it. What is NOT yet here, and is the EVIDENCE-REFRESH pass's job, is (a) this section's own
+#   contents — reviewers, finding counts, convergences between lenses, and the adjudication's
+#   dispositions — and (b) the re-measures the corrections invalidated: the D4 native cross-engine
+#   re-solve, the D5 matrix (all 14 legs; the 2 jet legs necessarily move, the 12 jet-absent legs
+#   must not), and the whole of F1 on the re-authored array. Every section whose NUMBERS the
+#   remediation superseded is marked SUPERSEDED-PENDING-REFRESH at its head, so nothing below
+#   stands as if still true.
+#
+#   TO BE FILLED BY THE EVIDENCE-REFRESH COMMIT:
 #     * reviewers, model tier, and the number of lenses;
 #     * every finding, its disposition (upheld / corrected / rejected-with-reason), and the commit
 #       that carries each correction;
@@ -434,8 +597,19 @@
 #        edit made on one rig's evidence.
 #     4. scripts/export-web-core.mjs and its two cut-*.md assets still pin caseCount 43 and a
 #        stale EXPECTED_TEST_FILES list. That lane (#51 web open-sourcing prep) is FROZEN pending
-#        the user and was already out of sync before this arc touched anything; it needs ONE
-#        re-baseline pass when it unfreezes, not a half-fix here.
+#        the user; it needs ONE re-baseline pass when it unfreezes, not a half-fix here.
+#        CAUSATION CORRECTED ON REVIEW (B-2 — the original sentence said this drift "was already
+#        out of sync before this arc touched anything", and that is FALSE for both pins it names).
+#        At d260749 BOTH were exactly in sync: validation/golden/cases and .../expected/wasm-cpu
+#        held 43 files each against the exporter's `caseCount !== 43 || expectedCount !== 43`, and
+#        EXPECTED_TEST_FILES (125 entries) was an exact match for the test inventory once the
+#        exporter's own four exclusions are applied — zero unexpected, zero missing. THIS ARC broke
+#        both: it moved the fixture count 43 -> 46 and added two exported test files
+#        (src/engine/plate/channels/jetChf.test.ts and src/engine/plate/flooded/jetSeam.test.ts)
+#        that sit under exported roots, are not excluded, and are not in the pin. The branch is
+#        still legitimately green — nothing in package.json's gate chain invokes the exporter — but
+#        whoever unfreezes #51 must know to look HERE, which is what the original sentence would
+#        have prevented. The re-baseline pass remains the fix; it now has the right cause.
 #
 # ---------------------------------------------------------------------------------------------
 # KNOWN LIMITS (the grammar this model is allowed to speak in)
@@ -456,8 +630,17 @@
 #   left the ratio at 79.87 % — byte-identically the jet-absent value. A jet golden authored the
 #   obvious way would have been a NO-OP that still looked jet-shaped. Both directions are pinned:
 #   the shipped fixtures use an asymmetric load so the peak family is unique and the 9 mm wall
-#   band demonstrably CONTAINS it (identical answer to a whole-plate target), and a far-corner control
-#   footprint reproduces the jet-absent solve BIT-for-BIT. Aim the footprint at the wetted region
+#   band demonstrably CONTAINS it, and a mirrored FAR-WALL control footprint reproduces the
+#   jet-absent solve BIT-FOR-BIT APART FROM THE JET TRANSFER WARNING (qualified on review, B-13:
+#   the far-wall run legitimately emits JET_CHF_TRANSFER, so the pin substitutes the warning list
+#   before the canonical-JSON comparison — the identity claim is "everything except warnings", and
+#   the preceding assertion on that warning is what makes the substitution honest).
+#   HOW COVERAGE IS DEMONSTRATED CHANGED (review A-2): "identical answer to a whole-plate target"
+#   is no longer available, because A_r is evaluated on the credited surface and a whole-plate
+#   target is therefore a weaker credit by construction. The replacement is stronger and direct —
+#   the band's margin ratio falls by EXACTLY the applied multiplier (measured 2.61702 against
+#   M = 2.61708 at U_n = 1 m/s), which can only happen if the peak face is inside the footprint,
+#   while the mirrored band moves it not at all. Aim the footprint at the wetted region
 #   that actually carries the peak flux — note also that floodedPool wets allExceptBase, so a
 #   footprint over a bottom-die rect stamps no submerged face at all.
 #
@@ -470,7 +653,28 @@
 #   fitted density ratio at +/-30-50 % disclosed uncertainty and says so on every run; NOT A
 #   BURNOUT PREDICTION because a 3.0x ceiling on a threshold check is still a threshold check.
 #   When the cap binds, the claim narrows further: the printed ceiling is the cap, not the
-#   correlation value, and the message says which.
+#   correlation value, and the message says which. Symmetrically (review A-4), when the FLOOR
+#   binds the printed ceiling is the plain Zuber value and JET_CHF_FLOORED says so — the two
+#   clamps now get identical treatment.
+#
+#   THE PRINTED MARGIN SENTENCE NAMES ITS OWN DENOMINATOR (corrected on review, B-1/C-1). Until
+#   this remediation FLOODED_CHF_MARGIN said "% of Zuber CHF" while its denominator was the
+#   jet-multiplied ceiling — the capped golden byte-froze "92.22 % of Zuber CHF" for a rig sitting
+#   at 276.67 % of the plain pool limit, re-creating in the DANGEROUS direction the exact
+#   misreading that opened this epic (a "-4.9 degC landing at 143 % of Zuber CHF" that looked like
+#   an implicitly raised ceiling). The sentence is now jet-conditional: with an applied credit it
+#   names the jet-informed ceiling and quotes the multiplier; with none — including a DROPPED or
+#   floored credit — it is byte-identical to the pre-E12 text, which is what keeps the nine
+#   committed jet-absent margin goldens and the twelve jet-absent SHA legs frozen.
+#
+#   THE ARRAY MUST FIT THE FOOTPRINT (review A-2). (N, pitch, target) is over-determined: the
+#   correlation needs a cell size and a nozzle size, and the schema takes three numbers that can
+#   disagree. If the nozzle centres cannot be laid out inside the target rect under the documented
+#   nearest-square array shape, the credit is WITHDRAWN (`footprintSpan`) rather than evaluated on
+#   a geometry that does not exist; if they fit but the array's tiled area and the credited area
+#   disagree beyond a tolerance derived from the correlation's own 16.66 % MAE,
+#   `cellConsistencyTransfer` says so and the credit survives. Both are new; neither existed when
+#   the three shipped fixtures were authored, and all three encoded an array that fails the first.
 #
 # ---------------------------------------------------------------------------------------------
 # VERSION LEDGER — NO BUMP, and that is the ledger's own answer.
@@ -481,10 +685,14 @@
 #   in them names the previously-expressible inputs whose output MOVES and the fixtures that
 #   regenerate. This arc moves nothing that existed — FloodedJetSpec is opt-in and absent from
 #   every pre-E12 input, and the jet-absent path is bit-identical (D5, and q/1.0 is exact in
-#   IEEE-754 at the seam). Bumping COUPLED_ENGINE_VERSION would moreover VIOLATE the byte
-#   discipline it is meant to serve: it sits inside the web caseRunner provenance gate, so a bump
-#   forces the five committed coupled goldens to regenerate for a change that moved none of their
-#   numerics. Recorded for the next arc: the first change that MOVES an already-shipped
+#   IEEE-754 at the seam). Bumping COUPLED_ENGINE_VERSION would moreover COST bytes for nothing:
+#   it sits inside the web caseRunner provenance gate, so a bump forces the five committed coupled
+#   goldens to regenerate for a change that moved none of their numerics. (Framing corrected on
+#   review, B-12: this file previously called that a VIOLATION of the byte discipline, which
+#   contradicts the ledger entry directly above it — the coupled-0.9.0 entry frames the SAME
+#   provenance-strings-only regeneration of the SAME five fixtures as "the recorded byte-identity
+#   proof". The DECISION is unchanged and stands on its own terms: a movement ledger should not
+#   record a movement that did not happen.) Recorded for the next arc: the first change that MOVES an already-shipped
 #   jet-enabled population — a correlation retune, a cap change, or an F1-driven retune of
 #   kSolveForChfResolutionRel — takes native-0.4.0 / coupled-0.10.0 (MINOR, the #52 "landings
 #   MOVE" precedent) and regenerates these three fixtures with it.
