@@ -868,6 +868,42 @@ struct FloodedChargeResult {
   bool converged{true};      ///< False ⇒ FLOODED_LEVEL_NOT_CONVERGED, best iterate.
 };
 
+/// E12 (D-E12-1): the jet-impingement target region — a rect on the plate in plate-local
+/// METERS (mesh-bbox-min origin), the SAME convention as HeatSourceRect / IhsBlockSpec. Carried
+/// as a nested member rather than flattened onto FloodedJetSpec so `d` (rect depth) can never be
+/// confused with the nozzle diameter.
+struct FloodedJetTarget {
+  double x{0};  ///< min-corner x, m (plate-local).
+  double y{0};  ///< min-corner y, m.
+  double w{0};  ///< width (x extent), m.
+  double d{0};  ///< depth (y extent), m.
+};
+
+/// E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
+/// flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
+/// target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
+/// closure does NOT. Absent ⇒ byte-identical to the pre-E12 flooded path (the byte-frozen
+/// guarantee, D-E12-3). RUNTIME-ONLY, like its owner FloodedPoolSpec (mirror of the web
+/// FloodedJetSpec in src/engine/types.ts).
+///
+/// Drive is `nozzleVelocity` XOR `volumetricFlow` (the array total; per-jet exit velocity is
+/// Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than
+/// guessing — the clamp-and-warn rule of record (D-E12-5).
+struct FloodedJetSpec {
+  int jets{1};                 ///< Jet count N in the array (≥ 1).
+  double nozzleDiameter{0};    ///< Nozzle exit diameter d, m.
+  std::optional<double> nozzleVelocity;  ///< Nozzle-exit velocity Un, m/s. XOR volumetricFlow.
+  std::optional<double> volumetricFlow;  ///< ARRAY-TOTAL volumetric flow, m³/s. XOR nozzleVelocity.
+  double pitch{0};             ///< Centre-to-centre jet pitch, m (square array cell).
+  double standoff{0};          ///< Nozzle-exit-to-plate standoff H, m.
+  FloodedJetTarget target;     ///< Footprint the credit applies inside (plate-local, m).
+  /// D-E12-6 LABELED escape hatch: an explicit user multiplier that BYPASSES the correlation
+  /// (and every envelope test on the correlation inputs) but keeps the SAME cap and the same
+  /// jetChfApplied labeling. Mutually exclusive with the correlation path by precedence — when
+  /// present the correlation is never evaluated. Absent ⇒ the correlation path.
+  std::optional<double> chfMultiplier;
+};
+
 /// floodedPool pool conditions (E4/P2). RUNTIME-ONLY — never a design-file section; the
 /// app/lowering layers assemble it from the channels source keys (mirror of the web
 /// FloodedPoolSpec in src/engine/types.ts).

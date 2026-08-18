@@ -43,19 +43,30 @@ extend to subcooled feed — which does not apply, since the flooded pool sits a
   inside the footprint and 1 outside). `BurnoutState.chfRatio` stays THE single scalar
   downstream; nothing else in either engine learns about jets.
 - **Cooper `h(q″)` is untouched** (the FDNB velocity-insensitivity result above).
-- Primary correlation: **Devahdhanush & Mudawar (2021)**, confined/submerged refrigerant jet
-  arrays — the closest published configuration to a flooded plate with directed feed; ~17 % MAE
-  in-envelope, treated as **±30–50 % transferred** to this product's parameter space.
-  Enhancement lands ≈1.3–3× Zuber at 0.5–5 m/s, scaling ≈`Un^0.31–0.47`, decaying with per-jet
-  cell size.
+- Primary correlation, **sourced and verified against primary full text**:
+  **V.S. Devahdhanush & I. Mudawar, "Critical Heat Flux of Confined Round Single Jet and Jet
+  Array Impingement Boiling", Int. J. Heat Mass Transfer 169 (2021) 120857, Eq. (9)** — confined
+  round single-jet / jet-array CHF, the closest published configuration to a flooded plate with
+  directed feed. **MAE 16.66 %, RMSE 22.02 %, R² 0.991** over 320 R-134a + FC-72 points; treated
+  as **±30–50 % transferred** to this product's parameter space. Every constant was verified
+  against a second, independently typeset document — the companion review, IJHMT 169 (2021)
+  120893, Table 4. *(Citation hygiene: 120893 is the REVIEW; the correlation itself is in the
+  companion 120857. Cite 120857 as primary, 120893 as corroboration.)* Scaling comes out at
+  exactly `U^0.446` and `p^−0.795`, both inside the shapes the evaluation reported.
+- **A saturated pool means zero new property plumbing.** ΔT_sub,in = 0 collapses both of Eq. (9)'s
+  Jakob brackets to exactly 1, so the correlation consumes ρf, ρg, hfg, σ — the identical four
+  arguments already passed to `zuberCHF` at this very seam. No new `SatTable` column, no worker
+  change, no property-side schema change.
 - **Mandatory standoff arrival-velocity derate.** A submerged jet ~30 mm off the plate behaves
   like plain pool boiling; the credit must die with standoff, and the die-to-1.0 limit is a
-  pinned test, not a comment.
-- **Out of envelope: clamp-and-warn, never extrapolate.** House patterns reused verbatim: a
+  pinned test, not a comment. See "The standoff derate" below — it is the one part of this model
+  that is not lifted from a correlation.
+- **Out of envelope: clamp-and-warn, never extrapolate**, with TWO classes that must not be
+  collapsed (see "Envelope semantics" below). House patterns reused verbatim: a
   `cooperRange`-style range warning, plus a **`jetChfApplied`** evaluable-style flag that DROPS
   the credit (multiplier → 1) rather than enforce a bogus bound. It composes with the existing
   `chfEvaluable` guard (D-V4-8) — inevaluable CHF still means "unenforceable", never "enforced
-  at a jet-scaled bogus number".
+  at a jet-scaled bogus number", and an inevaluable Zuber bound gets no jet credit either.
 - **Fins: no credit, no penalty.** The literature says jets and fins stack, but only
   geometry-specifically; the check keeps its current flat-plate epistemic status and its
   "fin-tip dryout risk" wording.
@@ -77,9 +88,12 @@ extend to subcooled feed — which does not apply, since the flooded pool sits a
   `src/channels/correlations.cpp`, with the web twin under `src/engine/plate/`), with the
   multiplier math isolated in ONE function so provenance, envelope, and the sourced form can be
   audited and swapped in one place.
-- **D-E12-5 Clamp-and-warn is the only out-of-envelope behavior.** Cap 3.0; every out-of-range
-  input yields multiplier 1.0 + `applied = false` + a warning carrying the reason. The
-  correlation is NEVER evaluated outside its fitted envelope.
+- **D-E12-5 Clamp-and-warn is the only out-of-envelope behavior, in TWO classes that must not be
+  collapsed.** Cap 3.0. A **hard-drop** yields multiplier 1.0 + `applied = false` + a warning; a
+  **transfer-warn** applies the credit AND warns, because the evaluation sits outside the fitted
+  database and carries ±30–50 % transfer uncertainty. `jetChfApplied = false` means the hard-drop
+  class ONLY. The correlation is never extrapolated upward in velocity — the fitted ceiling
+  clamps the velocity at the envelope edge before evaluation. See "Envelope semantics" below.
 - **D-E12-6 The escape hatch is labeled, not silent.** `chfMultiplier` bypasses the correlation
   but keeps the same cap and the same `jetChfApplied` labeling, and is mutually exclusive with
   the correlation path. A user override must be visible in the diagnostics, never mistakable for
@@ -97,6 +111,71 @@ extend to subcooled feed — which does not apply, since the flooded pool sits a
   amendment in `flooded_coolprop_test.cpp` `runFloodedCase`: the returned solve's own stashed
   `chfRatio` in `(1 − band, 1)` — which under a jet is already the EFFECTIVE-CHF ratio. Non-CHF
   gates stay verbatim.
+
+## Envelope semantics (two classes, never collapsed)
+
+**HARD-DROP** — multiplier exactly 1.0, `jetChfApplied = false`, warning. Reserved for: standoff
+at/beyond the 30 mm pool-boiling gate; arrival velocity below the fitted floor (0.125 m/s);
+malformed spec or degenerate correlation geometry; and an unavailable Zuber ceiling (composing
+with the D-V4-8 `chfEvaluable` guard — an unenforceable bound gets no jet credit either).
+
+**TRANSFER-WARN** — the credit applies AND a warning fires, because the evaluation sits outside
+the fitted database. Covers ρf/ρg, nozzle diameter, jet-cell side, area ratio, jet count, and
+H/D_n outside their fitted bands, plus the velocity-ceiling clamp. **This warning is not
+silenceable and its bands are not to be tuned.** In particular: the correlation's database tops
+out at ρf/ρg ≈ 96, while this product's R-134a/R-404A pools at 0.9–1.5 bar sit at **161–295**.
+The density-ratio transfer warning therefore fires on essentially every real jet-enabled run.
+That is CORRECT and by design — it is a genuine ~2–3× extrapolation. The reassuring part, and
+the reason the "clamped multiplier on Zuber" framing is the right one, is that in RATIO form the
+property dependence collapses to `ρg^(−1/6)·ρf^0.140·σ^0.027`, so the extrapolation costs only
+about +25–45 % on M rather than a factor on an absolute flux.
+
+The velocity **ceiling** is a clamp, not a drop: `U_n` above the fitted 10.08 m/s is clamped to
+the envelope edge before evaluation (never extrapolated upward) and warns. The velocity **floor**
+is a hard drop, tested on the ARRIVAL velocity — a fast jet that has decayed below the floor by
+the time it reaches the plate has nothing left to credit.
+
+## The cap is load-bearing machinery, not a safety belt
+
+Unclamped, Eq. (9) reaches **3.3–8.2× Zuber at 5 m/s** across every geometry sampled, and already
+binds at 2 m/s on this product's reference array. The 3.0 cap therefore fires in NORMAL
+OPERATION. Two consequences, both obligations rather than notes: (1) when the cap binds, the
+result carries its own distinct flag and warning, and (2) the printed claim must say **"capped at
+3.0× Zuber"** — never the raw correlation value. This also corrects the delivered evaluation's
+"≈1.3–3× at 0.5–5 m/s": that band is defensible only as a POST-derate, POST-clamp statement (at a
+realistic 10 mm standoff the effective multiplier does span ≈1.43–3.00 over 0.5–5 m/s). Said of
+the bare correlation, the upper end is wrong.
+
+## The standoff derate — and the one invented element in the whole model
+
+There is **no fitted `f(H)` anywhere in the jet-CHF literature**. Eq. (9) has no H term at all
+(the authors: "jet height, by itself, does not affect CHF"), and confined-jet studies find H
+nearly inert inside the confinement range. What the literature does give is a MECHANISM —
+arrival-velocity loss by momentum diffusion into the surrounding pool (Robidou et al., stated
+explicitly, and corroborated by their deep-pool result) — and ONE hard anchor: **Katto &
+Kunihiro**, submerged jets, D_n 0.71–1.60 mm, U_n < 3 m/s, found the jet effect "essentially
+lost … and the system behaved like pool boiling" at **H = 30 mm**. The derate is therefore
+CONSTRUCTED, and the construction is disclosed rather than dressed up:
+
+1. **Arrival velocity — VERIFIED.** Albertson, Dai, Jensen & Rouse (1950): potential core
+   6.2·D_n, then centreline decay `U_c/U_0 = 6.2·D_n/H`. So `f_arr = min(1, 6.2·D_n/H)` and the
+   correlation is evaluated at `U_arr = U_n·f_arr`. (Six later studies bracket the decay constant
+   at 5.42–6.22; 6.2 is Albertson's own value, makes the piecewise law continuous with no extra
+   constant, and is the least-derating end.)
+2. **Excess fade — ENGINEERING CLOSURE, from no paper.** `M_eff = 1 + (M_raw − 1)·f_arr`. It
+   exists because the arrival-velocity derate ALONE fails the anchor: at H = 30 mm a velocity-only
+   derate still hands out **M = 1.42 at 1 m/s and 1.93 at 2 m/s**, squarely inside the range where
+   pool boiling was actually observed. Its defences are (i) beyond the potential core the jet
+   half-width grows linearly, so arriving momentum spreads over an area growing like x² and a
+   1/H coverage weight is the *mild* single-power version of that, and (ii) it is the weakest
+   weight that satisfies the anchor over the range Katto & Kunihiro actually tested — with it,
+   M_eff at H = 30 mm and U_n < 3 m/s is 1.01–1.27. The fully-sourced alternative (velocity derate
+   plus the hard gate, nothing else) exists and is physically worse. **This closure is kept,
+   LABELLED as a closure in the code, in this doc, and in the evidence artifact, and pinned by
+   test.** It is the single element of this epic a reviewer should push hardest on.
+3. **Hard pool-boiling gate.** The composed fade approaches 1 asymptotically but never reaches
+   it, so `H ≥ 30 mm` drops the credit outright. The OBSERVATION is verified primary text;
+   turning it into a discrete cut-off is this model's choice, and it is recorded as such.
 
 ## Composition invariant (committed — PLAN-v2 Amendment 2026-08-17)
 
@@ -233,9 +312,24 @@ repo's amend-don't-delete discipline.
   `native/libs/plate/src/channels/correlations.cpp` (`zuberCHF`, `cooperPoolH`);
   `native/libs/plate/src/solve_for.cpp` (`measureBurnout` — the stash consumer);
   `native/libs/core/src/warnings_registry.cpp` (the code→severity table).
-- Literature of record: Devahdhanush & Mudawar (2021) confined/submerged refrigerant jet arrays
-  (primary); Buchanan & Shedd (confined refrigerant jet arrays, Cooper-embedding CHF
-  correlation); Monde (jet-array CHF); Ma & Bergles (submerged R-113 jets, chip-scale heaters);
-  Wolf, Incropera & Viskanta (jet-impingement boiling synthesis — the FDNB
-  velocity-insensitivity result); Zuber (1959) (the incumbent flat-plate hydrodynamic limit);
-  Cooper (1984) (the pool-boiling `h` this epic leaves alone).
+- Literature of record:
+  - **PRIMARY** — V.S. Devahdhanush, I. Mudawar, *"Critical Heat Flux of Confined Round Single Jet
+    and Jet Array Impingement Boiling"*, **Int. J. Heat Mass Transfer 169 (2021) 120857**, Eq. (9)
+    + Tables 3 and 5 (envelope and regression statistics).
+  - **CORROBORATION** — the companion review, V.S. Devahdhanush, I. Mudawar, *"Review of Critical
+    Heat Flux (CHF) in Jet Impingement Boiling"*, **IJHMT 169 (2021) 120893**, Table 4 (restates
+    Eq. (9) from independent typesetting) and Table 2 (comparative envelopes). *Note: 120893 is
+    the review, not the source of the correlation.*
+  - **Standoff** — Albertson, Dai, Jensen & Rouse, *"Diffusion of Submerged Jets"*, Trans. ASCE
+    115 (1950) 639–697 (potential core 6.2·d, centreline decay); Katto & Kunihiro (the H = 30 mm
+    pool-boiling anchor, quoted in 120893 §2.7); Robidou et al. (the momentum-loss mechanism).
+  - **Form corroboration** — Copeland (1996) and Johns & Mudawar (1996), confined arrays with the
+    same `(ρf/ρg)^(2/3)·We⁻¹^a·A_r^b·N^−c` skeleton and bracketing exponents (different labs,
+    different databases); Buchanan & Shedd, ASME J. Heat Transfer 135(11) (2013) 111017 —
+    confined refrigerant jet arrays whose CHF correlation is Cooper's 1984 prefactor cubed
+    (VERIFIED structurally: `−0.4343 ln p_r ≡ −log10 p_r`, the 55, the −0.55, the `M^−0.5`).
+  - **Context** — Monde / Katto & Yokoya / Estes & Mudawar (free-surface families, cross-check
+    only — not our configuration); Ma & Bergles (submerged R-113 jets, chip-scale heaters);
+    Wolf, Incropera & Viskanta (the FDNB velocity-insensitivity synthesis); Zuber (1959) (the
+    incumbent flat-plate hydrodynamic limit); Cooper (1984) (the pool-boiling `h` this epic
+    leaves alone).

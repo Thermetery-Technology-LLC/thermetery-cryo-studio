@@ -1027,20 +1027,37 @@ into the boiling closure) with the one upgrade the jet-boiling literature actual
   velocity-insensitive (Wolf–Incropera–Viskanta; Ma & Bergles; Monde; and Buchanan & Shedd's
   confined refrigerant jet arrays, whose CHF correlation embeds the very Cooper prefactor this
   engine uses). A submerged jet does not move the boiling curve at design load — it extends its
-  ceiling. Primary correlation: **Devahdhanush & Mudawar (2021)** (confined/submerged
-  refrigerant jet arrays; ~17 % MAE in-envelope, treated as ±30–50 % transferred), landing
-  ≈1.3–3× Zuber at 0.5–5 m/s.
+  ceiling. Primary correlation, verified against primary full text: **V.S. Devahdhanush &
+  I. Mudawar, "Critical Heat Flux of Confined Round Single Jet and Jet Array Impingement
+  Boiling", Int. J. Heat Mass Transfer 169 (2021) 120857, Eq. (9)** — MAE 16.66 %, R² 0.991 over
+  320 R-134a + FC-72 points, treated as ±30–50 % transferred; every constant cross-checked
+  against the companion review (IJHMT 169 (2021) 120893, Table 4 — the review restates Eq. (9),
+  it is not its source). A saturated pool collapses both Jakob brackets to 1, so the correlation
+  consumes exactly the four properties `zuberCHF` already takes — zero new property plumbing.
+  RECORDED CORRECTION to the delivered evaluation's "≈1.3–3× at 0.5–5 m/s": that band holds only
+  POST-derate and POST-clamp. Unclamped, Eq. (9) reaches **3.3–8.2× at 5 m/s**, so the 3.0 cap is
+  load-bearing machinery that fires in normal operation — the printed claim at high velocity is
+  "capped at 3.0× Zuber", never the raw correlation value, and the cap-bound case carries its own
+  flag.
 - **Exactly one seam, face-local.** An opt-in `FloodedJetSpec` (N, nozzle Ø, velocity-or-flow,
   pitch, standoff, target region, plus a labeled `chfMultiplier` escape hatch) produces a
   clamped multiplier (cap 3.0) applied as a per-face effective-CHF divisor inside the jet
   footprint at the flooded post-solve peak walk. `chfRatio` stays THE single stashed scalar;
   everything downstream — the solve-for `over` binding in both controllers, the warnings, the UI
   rows, the transient march's frozen-pool diagnostic — inherits it with zero code change.
-- **Honesty machinery, not a new claim.** Mandatory standoff arrival-velocity derate (a jet
-  ~30 mm off the plate must decay to plain pool boiling); out-of-envelope is clamp-and-warn,
-  never extrapolate — a `cooperRange`-style warning plus a `jetChfApplied` flag that DROPS the
-  credit rather than enforce a bogus bound, composing with the existing `chfEvaluable` guard
-  (D-V4-8). Fins: no credit, no penalty — the flat-plate epistemic status and the "fin-tip
+- **Honesty machinery, not a new claim.** Mandatory standoff derate: Albertson (1950) arrival
+  velocity `U_arr = U_n·min(1, 6.2·D_n/H)` (VERIFIED), composed with an excess fade
+  `M_eff = 1 + (M_raw − 1)·f_arr` that is **an ENGINEERING CLOSURE from no paper** — labelled as
+  such in the code, the kickoff doc and the evidence artifact, because the velocity derate alone
+  still hands out 1.42–1.93× at H = 30 mm where Katto & Kunihiro observed plain pool boiling —
+  plus a hard 30 mm gate at that anchor. Out-of-envelope is clamp-and-warn in TWO classes that
+  must not be collapsed: HARD-DROP (`jetChfApplied` false, credit withdrawn) for the pool gate,
+  the arrival-velocity floor, malformed input and an unavailable Zuber bound (composing with the
+  `chfEvaluable` guard, D-V4-8); TRANSFER-WARN (credit applies, warning fires, never silenceable)
+  for evaluations outside the fitted database. Note for the record: this product's pools sit at
+  ρf/ρg 161–295 against a database topping out near 96, so the density-ratio transfer warning
+  fires on essentially every jet-enabled run. That is correct and the band will not be tuned to
+  silence it. Fins: no credit, no penalty — the flat-plate epistemic status and the "fin-tip
   dryout risk" wording stand. The printed claim stays *"threshold check with a jet-informed
   ceiling (correlation transfer), not a burnout prediction."*
 - **Tier 2 REJECTED** (jet `h` in the single-phase region): at design load the plate is in FDNB
