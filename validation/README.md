@@ -27,11 +27,20 @@ generated or byte-gated by TypeScript.
 files carry large per-voxel arrays and are reviewed through the regeneration
 workflow below, not line-by-line.
 
-## System golden coverage (43 cases)
+## System golden coverage (46 cases)
 
-The enforced system suite contains **43** fixture pairs. The 15 foundational cases are listed
-below; subsequent E5, E7, E8, v0.4–v0.6, and E9 cases are included in the same suite and protected
-by the count guard in `src/engine/validation/goldens.test.ts`.
+The enforced system suite contains **46** fixture pairs. The 15 foundational cases are listed
+below; subsequent E5, E7, E8, v0.4–v0.6, E9, and E12 cases are included in the same suite and
+protected by the count guard in `src/engine/validation/goldens.test.ts`.
+
+The three E12 cases are the jet-impingement effective-CHF trio (all ADDITIVE — the 43 pre-E12
+pairs are byte-frozen across their addition):
+
+| caseId | kind | what it proves |
+|---|---|---|
+| `plate-flooded-jet-solvefor-chf-r404a` | plate | jet-enabled CHF-bound solve-for: the effective ceiling is inherited by the CHF-margin resolution exit with no edit to it (allowable 114.453125 → 247.65625 W, binding stays `chf`) |
+| `plate-flooded-jet-capped-r404a` | plate | the same rig forward at 2 m/s where the 3.0 clamp BINDS — `JET_CHF_CAPPED` records that the printed ceiling is the cap, not the correlation's 3.73× |
+| `coupled-singlestage-r290-jet-chf` | coupled | `carryJetSpec` end-to-end: the jet survives `floodedFromLoop`'s per-candidate rebuild at all three sites (allowable 96.09375 → 252.5 W, binding stays `chf`) |
 
 ### Foundational cases (15)
 

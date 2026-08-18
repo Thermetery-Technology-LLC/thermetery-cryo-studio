@@ -36,6 +36,7 @@
 
 #include "cryo/coupled/coupled.hpp"
 #include "cryo/plate/sample.hpp"  // generateSamplePlate
+#include "cryo/plate/solve_for.hpp"  // kSolveForChfResolutionRel (the CHF-bound landing-band gate)
 #include "cryo/props.hpp"         // makeCoolPropBackend
 #include "cryo/types.hpp"
 #include "golden.hpp"             // cryo::testing loaders + comparators
@@ -73,6 +74,25 @@ cryo::PlateSimInput buildPlateInput(const json& in) {
   cryo::FloodedPoolSpec fl;  // per-candidate SEED (overridden from the re-solved cold loop).
   fl.refrigerant = in.at("flooded").at("refrigerant").get<std::string>();
   fl.pressure = in.at("flooded").at("pressure").get<double>();
+  // E12 (D-E12-3/7): the opt-in jet block, read exactly as the plate fixture reader does
+  // (flooded_coolprop_test buildInput). It is the ONE part of the seed spec that must survive
+  // floodedFromLoop's rebuild — carryJetSpec re-attaches it at all three candidate sites — so a
+  // coupled fixture carrying it is the end-to-end gate for that carry-through.
+  if (in.at("flooded").contains("jet")) {
+    const json& jt = in.at("flooded").at("jet");
+    cryo::FloodedJetSpec js;
+    js.jets = jt.at("jets").get<int>();
+    js.nozzleDiameter = jt.at("nozzleDiameter").get<double>();
+    js.pitch = jt.at("pitch").get<double>();
+    js.standoff = jt.at("standoff").get<double>();
+    const json& tg = jt.at("target");
+    js.target = cryo::FloodedJetTarget{tg.at("x").get<double>(), tg.at("y").get<double>(),
+                                       tg.at("w").get<double>(), tg.at("d").get<double>()};
+    if (jt.contains("nozzleVelocity")) js.nozzleVelocity = jt.at("nozzleVelocity").get<double>();
+    if (jt.contains("volumetricFlow")) js.volumetricFlow = jt.at("volumetricFlow").get<double>();
+    if (jt.contains("chfMultiplier")) js.chfMultiplier = jt.at("chfMultiplier").get<double>();
+    fl.jet = js;
+  }
   input.flooded = std::move(fl);
   for (const json& src : in.at("load").at("sources")) {
     cryo::HeatSourceRect r;
@@ -169,8 +189,35 @@ void runCoupledCase(const std::string& caseId) {
             caseId + " sf bindingConstraint (exact)",
             s.bindingConstraint.value_or("(none)"));
 
-  // allowablePower rel (covers the allowable-0 edge: max(1,|e|) denom ⇒ absolute there).
-  if (e.contains("allowablePower")) {
+  // allowablePower — RATIO METRIC on a CHF-bound landing, rel-equality otherwise.
+  //
+  // GATE AMENDMENT (2026-08-18, E12; the deliberate-amendment protocol, and a verbatim carry of
+  // the 2026-08-17 amendment already recorded at the plate gate — flooded_coolprop_test.cpp
+  // runFloodedCase, rationale in validation/reports/chf-resolution-exit-2dd4b36.txt §A). The
+  // coupled stage-2 bracket runs the SAME CHF-margin resolution exit (coupled-0.9.0), so on a
+  // CHF-bound landing the power-equality criterion is BIMODAL here for exactly the same reason:
+  // both engines run the identical doubling + midpoint sequence and exit at the identical probe
+  // (rel 0), or one cross-engine verdict flip displaces the landing a FULL exit quantum — never a
+  // graded tolerance, so allowableRelTol = 5e-4 stops performing graded duty on this class. The
+  // ratio criterion is the exit's own "same operating point" invariant, read from the same stashed
+  // chfRatio the `over` verdicts were decided from (PlateSimResult::solveForFloodedChf), and it
+  // stays graded. Under a jet that stash is ALREADY the effective-CHF ratio (the multiplier moved
+  // the denominator, not the metric), which is why the jet fixture needs no new constant and no
+  // new branch. The five pre-E12 coupled fixtures land loop x4 / junction x1 — NONE is CHF-bound —
+  // so this branch is new coverage, not a re-gating of anything committed: their power gate is
+  // untouched, byte-for-byte. Every other gate (binding, solves, Tj, Tmax, Rjc, loop readout,
+  // warnings) is unchanged for both classes.
+  const bool chfBound =
+      e.contains("bindingConstraint") && e.at("bindingConstraint").get<std::string>() == "chf";
+  if (e.contains("allowablePower") && chfBound) {
+    ct::check(r.solveForFloodedChf.has_value() && r.solveForFloodedChf->evaluable &&
+                  r.solveForFloodedChf->ratio < 1.0 &&
+                  r.solveForFloodedChf->ratio > 1.0 - cp::kSolveForChfResolutionRel,
+              caseId + " sf landing chfRatio inside (1 - band, 1) [gate amendment 2026-08-18]",
+              r.solveForFloodedChf.has_value()
+                  ? "native ratio=" + std::to_string(r.solveForFloodedChf->ratio)
+                  : "native ratio=absent");
+  } else if (e.contains("allowablePower")) {
     ct::check(s.allowablePower.has_value() &&
                   relOk(*s.allowablePower, e.at("allowablePower").get<double>(), allowableRelTol),
               caseId + " sf allowablePower rel",

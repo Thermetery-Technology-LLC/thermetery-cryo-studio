@@ -337,6 +337,13 @@ int main() {
     else if (caseId == "plate-flooded-charge") runFloodedCase(caseId, true);
     else if (caseId == "plate-e8-flooded-ihs-r1150") runFloodedCase(caseId, false);  // E8/γ (D-E8γ-5)
     else if (caseId == "plate-flooded-solvefor-chf-r1150") runFloodedCase(caseId, false);  // D-V4-8
+    // E12 (D-E12-8): the jet-impingement effective-CHF pair on one R404A rig. The solve-for case
+    // rides the RATIO-METRIC criterion above — under a jet the stashed chfRatio IS the
+    // effective-CHF ratio, so the 2026-08-17 amendment gates the jet landing with no edit. The
+    // capped case is a plain forward (no solveFor), so it exercises the presence rule's other
+    // branch while its warning multiset carries JET_CHF_CAPPED — the "ceiling = cap" witness.
+    else if (caseId == "plate-flooded-jet-solvefor-chf-r404a") runFloodedCase(caseId, false);
+    else if (caseId == "plate-flooded-jet-capped-r404a") runFloodedCase(caseId, false);
     else ct::check(false, "flooded owner does not recognize case " + caseId);
   }
 

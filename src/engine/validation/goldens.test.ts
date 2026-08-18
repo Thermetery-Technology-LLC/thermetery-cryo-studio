@@ -32,6 +32,7 @@ import {
   type GoldenCase,
 } from './caseRunner';
 import { canonicalStringify, firstJsonDiff } from './goldens';
+import { SOLVEFOR_CHF_RESOLUTION_REL } from '../plate/solveFor';
 import {
   checkCycleParity,
   checkPlateParity,
@@ -68,10 +69,13 @@ const caseFiles = readdirSync(CASES_DIR)
   .filter((f) => !DEFERRED_CASE_IDS.has(loadCase(f).caseId));
 
 describe('validation ledger — golden byte-gate', () => {
-  it('the 43 committed cases are all present', () => {
+  it('the 46 committed cases are all present', () => {
     // An explicit count makes a deleted case fail closed. Keep this number in sync only as part
     // of a reviewed fixture add/remove change; validation/README.md is the coverage inventory.
-    expect(caseFiles.length).toBe(43);
+    // 43 -> 46 with the E12 jet-impingement effective-CHF trio (D-E12-8): two plate-flooded
+    // jet cases (an uncapped CHF-bound solve-for and its cap-bound forward variant) and the
+    // coupled carry-through case. The 43 pre-E12 fixtures are byte-frozen across that add.
+    expect(caseFiles.length).toBe(46);
   });
 
   // A coupled solve-for re-solves the whole cycle AND rebuilds a 128-knot EOS SatTable for every
@@ -170,5 +174,145 @@ describe('validation ledger — golden byte-gate', () => {
       },
     );
   }
+});
+
+// =============================================================================================
+// E12 (D-E12-8) — FIRING PINS for the three jet-impingement fixtures.
+//
+// WHY THIS BLOCK EXISTS. The byte-gate above already freezes every digit of these fixtures, but a
+// byte gate cannot tell "the jet credit stopped firing" from "a number moved": strip the seam and
+// the fixture simply regenerates to the jet-absent bytes, and the failure reads as anonymous
+// drift. That is the #52 review's disease — a gate that passes for the wrong reason. Each pin
+// below is therefore a NAMED, REALIZED-VALUE claim about the committed fixture, and each is
+// stated against a COUNTERFACTUAL solved here (the same case with the jet block stripped, or with
+// the footprint moved off the peak-flux face) so it cannot be satisfied by a no-op credit.
+//
+// The counterfactuals also carry the two facts the fixtures were designed around and that a
+// reader cannot recover from the bytes:
+//   * NON-VACUITY — the credit really moves the answer on THIS rig (uplift x2.16 plate,
+//     x2.63 coupled), so the fixture is not a jet-shaped decoration on a jet-absent number;
+//   * FACE LOCALITY — the same array aimed at the far corner reproduces the jet-absent result
+//     BIT-for-BIT, which is what "the ceiling rises only inside the footprint" means for a
+//     whole-plate artifact. (floodedPool wets allExceptBase and this rig's die sits against the
+//     x = 0 wall, so the peak submerged-face family lives on that wall — the authored 9 mm band
+//     covers it; the corner does not.)
+// =============================================================================================
+describe('validation ledger — E12 jet fixtures actually fire', () => {
+  /** Deep-copy a committed case so a counterfactual edit cannot leak into the byte-gate above. */
+  const clone = (g: GoldenCase): GoldenCase => JSON.parse(JSON.stringify(g)) as GoldenCase;
+
+  type JetBearing = { flooded?: { jet?: { target?: unknown; nozzleVelocity?: number } } };
+  /** The `flooded` block of a case, plate or coupled — the ONE place the jet spec is authored. */
+  const floodedOf = (g: GoldenCase): JetBearing['flooded'] => {
+    const input = g.input as { flooded?: JetBearing['flooded']; plate?: JetBearing };
+    return input.plate ? input.plate.flooded : input.flooded;
+  };
+  const stripJet = (g: GoldenCase): GoldenCase => {
+    const c = clone(g);
+    delete floodedOf(c)!.jet;
+    return c;
+  };
+  /** Aim the SAME array at the far corner — a submerged region that is not the peak-flux family. */
+  const aimAtCorner = (g: GoldenCase): GoldenCase => {
+    const c = clone(g);
+    floodedOf(c)!.jet!.target = { x: 0.048, y: 0.048, w: 0.012, d: 0.012 };
+    return c;
+  };
+
+  const sfOf = (r: unknown) => (r as PlateSimResult).solveForResult!;
+  const codesOf = (r: unknown) => (r as PlateSimResult).warnings.map((w) => w.code);
+  const marginPct = (r: unknown): number => {
+    const w = (r as PlateSimResult).warnings.find((x) => x.code === 'FLOODED_CHF_MARGIN');
+    return Number(/peak pool flux is ([\d.]+)% of Zuber CHF/.exec(w!.message)?.[1]);
+  };
+
+  const jetSolveFor = loadCase('plate-flooded-jet-solvefor-chf-r404a.json');
+  const jetCapped = loadCase('plate-flooded-jet-capped-r404a.json');
+  const jetCoupled = loadCase('coupled-singlestage-r290-jet-chf.json');
+
+  it('plate-flooded-jet-solvefor-chf-r404a: the credit is live in the search and lands in-band', { timeout: 120_000 }, () => {
+    const withJet = solveCase(jetSolveFor, props).result;
+    const noJet = solveCase(stripJet(jetSolveFor), props).result;
+    const s = sfOf(withJet);
+    const b = sfOf(noJet);
+
+    // Binding STAYS 'chf' — the jet raised the CHF bound, it did not hand the answer to the
+    // junction limit (which would silently change what allowablePower means).
+    expect(b.bindingConstraint).toBe('chf');
+    expect(s.bindingConstraint).toBe('chf');
+    expect(s.converged).toBe(true);
+    // Realized landings on this rig. The uplift (x2.164) is the fixture's whole reason to exist.
+    expect(b.allowablePower).toBe(114.453125);
+    expect(s.allowablePower).toBe(247.65625);
+    // Probe counts, realized and pinned (the #52 lesson): the exit fires on BOTH runs and the
+    // jet did not change how the bracket is walked, only where it lands.
+    expect(b.solves).toBe(12);
+    expect(s.solves).toBe(12);
+    // THE composition-invariant claim, on a committed fixture: the landing's own stashed chfRatio
+    // — now the EFFECTIVE-CHF ratio — sits in the exit's band, measured by an exit that has never
+    // heard of jets and was not edited by this arc.
+    for (const pct of [marginPct(noJet), marginPct(withJet)]) {
+      expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+      expect(pct / 100).toBeLessThanOrEqual(1);
+    }
+    // The credit was APPLIED (transfer disclosure fires) and UNCAPPED — this fixture's ceiling is
+    // the correlation's own answer, which is what makes the capped fixture below a real variant.
+    expect(codesOf(withJet)).toContain('JET_CHF_TRANSFER');
+    expect(codesOf(withJet)).not.toContain('JET_CHF_CAPPED');
+    expect(codesOf(withJet)).not.toContain('JET_CHF_DROPPED');
+    expect(codesOf(noJet)).not.toContain('JET_CHF_TRANSFER');
+
+    // FACE LOCALITY: the same array aimed at the far corner reproduces the jet-absent solve
+    // BIT-for-BIT — the credit exists, applies, warns, and changes nothing off its footprint.
+    const corner = solveCase(aimAtCorner(jetSolveFor), props).result;
+    expect(codesOf(corner)).toContain('JET_CHF_TRANSFER');
+    expect(canonicalStringify(corner, 0)).toBe(
+      canonicalStringify({ ...(noJet as object), warnings: (corner as PlateSimResult).warnings }, 0),
+    );
+    expect(sfOf(corner).allowablePower).toBe(b.allowablePower);
+  });
+
+  it('plate-flooded-jet-capped-r404a: the printed ceiling IS the 3.0 cap, not the correlation', { timeout: 120_000 }, () => {
+    const withJet = solveCase(jetCapped, props).result;
+    const noJet = solveCase(stripJet(jetCapped), props).result;
+    // The cap is load-bearing physics-limiting machinery here, not a safety belt: the correlation
+    // asked for 3.73x at 2 m/s and the applied multiplier is EXACTLY 3.00x. The message says so,
+    // verbatim, and it is byte-frozen in the fixture.
+    expect(codesOf(withJet)).toContain('JET_CHF_CAPPED');
+    expect((withJet as PlateSimResult).warnings.find((w) => w.code === 'JET_CHF_CAPPED')!.message).toBe(
+      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.73x) - the ceiling claim ' +
+        'is the cap, not the correlation value.',
+    );
+    // And the ceiling the peak walk actually divided by is that cap: the jet-absent peak ratio is
+    // 3.00x the jet-enabled one on the same field (the walk's own arithmetic, read back out of
+    // the two FLOODED_CHF_MARGIN percentages). A forward case, so no exit quantum is involved.
+    expect(marginPct(noJet) / marginPct(withJet)).toBeCloseTo(3.0, 3);
+    // Presence rule's other branch: this fixture authors no solveFor, so no solve-for readout.
+    expect((withJet as PlateSimResult).solveForResult).toBeUndefined();
+  });
+
+  it('coupled-singlestage-r290-jet-chf: carryJetSpec keeps the jet through every candidate rebuild', { timeout: 600_000 }, () => {
+    const withJet = solveCase(jetCoupled, props).result;
+    const noJet = solveCase(stripJet(jetCoupled), props).result;
+    const s = sfOf(withJet);
+    const b = sfOf(noJet);
+    expect(b.bindingConstraint).toBe('chf');
+    expect(s.bindingConstraint).toBe('chf');
+    expect(s.converged).toBe(true);
+    // floodedFromLoop REBUILDS the pool spec from the re-solved cold loop at every candidate, so
+    // without carryJetSpec this number would be the jet-absent one — the credit would be silently
+    // dropped by the coupled path while the plate-local path kept it. Realized uplift x2.628.
+    expect(b.allowablePower).toBe(96.09375);
+    expect(s.allowablePower).toBe(252.5);
+    expect(b.solves).toBe(14);
+    expect(s.solves).toBe(14);
+    expect(codesOf(withJet)).toContain('JET_CHF_TRANSFER');
+    expect(codesOf(noJet)).not.toContain('JET_CHF_TRANSFER');
+    // Same band claim as the plate fixture, through the coupled controller's own exit.
+    for (const pct of [marginPct(noJet), marginPct(withJet)]) {
+      expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+      expect(pct / 100).toBeLessThanOrEqual(1);
+    }
+  });
 });
 

@@ -215,6 +215,19 @@ the constant is a user decision, not an executor's.
 - Version tags follow the repo ledger precedent (native-0.3.0 / coupled-0.9.0 were #52). If no
   existing bytes move, existing fixtures need no provenance touch; new fixtures carry the new
   tag.
+  - **RESOLVED at commit 5 (the fixtures commit): NO bump. The tag the ledger implies next is
+    the CURRENT one.** These constants are *movement* ledgers, not feature ledgers — every entry
+    in `native/libs/core/include/cryo/types.hpp` and `src/engine/coupled/version.ts` names the
+    inputs whose output MOVES and the fixtures that regenerate. This epic moves nothing that
+    existed: `FloodedJetSpec` is opt-in and absent from every pre-E12 input, and the jet-absent
+    path is bit-identical. Bumping `COUPLED_ENGINE_VERSION` would additionally *violate* the rule
+    above it — it sits inside the web `caseRunner` provenance gate, so a bump forces the five
+    committed coupled goldens to regenerate (provenance-strings-only, but a byte move) for a
+    change that moved none of their numerics. The three E12 fixtures are therefore authored
+    against `native-0.3.0` / `coupled-0.9.0` / `cycle-2.2.1` / `e1-0.2.0`. The FIRST change that
+    moves an already-shipped jet-enabled population — a correlation retune, a cap change, or an
+    F1-driven retune of `kSolveForChfResolutionRel` — takes **native-0.4.0 / coupled-0.10.0**
+    (MINOR, the #52 "landings MOVE" precedent) and regenerates these three fixtures with it.
 - The dev box's DRAM instability record stands: all rigs here are cache-resident CPU rigs and
   stay that way; no >1M-cell byte-identity claims.
 
@@ -250,7 +263,17 @@ solve-for inheritance (plate + coupled); warning severities; web-twin parity.
 ### γ — fixtures (commit 5)
 
 - [O] Jet-enabled golden case(s) on both engines via the sanctioned missing-file path + a
-  ratio-metric cross-engine parity fixture (D-E12-10).
+  ratio-metric cross-engine parity fixture (D-E12-10). LANDED — three cases, 43 → 46:
+  `plate-flooded-jet-solvefor-chf-r404a` (CHF-bound solve-for, uncapped correlation ceiling,
+  the ratio-metric parity fixture), `plate-flooded-jet-capped-r404a` (the same rig forward where
+  the 3.0 clamp binds), `coupled-singlestage-r290-jet-chf` (`carryJetSpec` end-to-end).
+  RIG NOTE, recorded because it is a trap and not an implementation detail: floodedPool wets
+  `allExceptBase`, so at `floodLevel` 0.5 the submerged faces are perimeter side faces only, and
+  a CENTRED die ties the peak-flux face across four symmetric perimeter faces — under which
+  EVERY proper sub-rect footprint is a measured no-op. The fixtures push the die against the
+  x = 0 wall so the peak family is unique, and the committed pins carry both directions (the
+  wall band moves the answer; the same array aimed at the far corner is bit-identical to
+  jet-absent).
 - Gate: `goldens:check` — 43 existing byte-matched, new cases additive.
 
 ### δ — evidence + close (commits 6–7)
