@@ -23,13 +23,17 @@ export interface FloodedChfDiagnostics {
    * E12 flooded diagnostics, carried NEXT TO `evaluable` (never serialized, like the rest of
    * this side channel). `jetApplied` is the HARD-DROP-class flag: false ⇒ no jet credit was
    * granted and `ratio` is against the plain Zuber ceiling everywhere. `jetMultiplier` is the
-   * applied multiplier (exactly 1 when not applied) and `jetCapped` records that the 3.0 cap
-   * bound, so a reader can state "capped at 3.0x Zuber" rather than quoting a correlation value
-   * the model did not use. Native twin: PlateSimResult::SolveForFloodedChf (core types.hpp).
+   * applied multiplier (exactly 1 when not applied); `jetCapped` records that the 3.0 cap bound
+   * and `jetFloored` that the sub-unity floor bound, so a reader can state "capped at 3.0x Zuber"
+   * / "floored at 1.0x" rather than quoting a correlation value the model did not use.
+   * NEVER SERIALIZED (this whole side channel is non-enumerable and absent from every golden
+   * expected file), so a jet-absent byte cannot move when a field is added here.
+   * Native twin: PlateSimResult::SolveForFloodedChf (core types.hpp).
    */
   jetApplied: boolean;
   jetMultiplier: number;
   jetCapped: boolean;
+  jetFloored: boolean;
 }
 
 export interface ForwardPlateDiagnostics {

@@ -28,10 +28,15 @@
 import { describe, expect, it } from 'vitest';
 import type { FloodedJetSpec } from '../../types';
 import {
+  JET_CELL_MISMATCH_TOLERANCE,
   JET_CHF_MULTIPLIER_CAP,
+  JET_STANDOFF_POOL_LIMIT_M,
+  JET_VELOCITY_FLOOR,
   isJetChfHardDrop,
+  jetArrayShape,
   jetChfMultiplier,
   jetChfRawMultiplier,
+  jetStandoffPoolLimit,
   type JetChfResult,
   type JetChfSat,
 } from './jetChf';
@@ -51,7 +56,17 @@ const inDatabaseSat = (): JetChfSat => ({ rhoF: 1205.8, rhoG: 32.58, hfg: 177600
 /**
  * The reference array of the sourcing spec's sanity tables: 3x3 of 1 mm nozzles on a 5 mm pitch,
  * 4 mm standoff (H/D_n = 4 — inside the 6.2·D_n potential core, so arrival == nozzle velocity),
- * aimed at a 10x10 mm footprint.
+ * aimed at a **15x15 mm** footprint.
+ *
+ * THE FOOTPRINT IS PART OF THE ARRAY NOW (review A-2). A_r is evaluated as N·A_n/A_s on the
+ * credited surface, so the target rect is a correlation input, not decoration. 15x15 mm is the
+ * array's OWN tiled area (3·5 mm square), which makes this spec REALIZABLE on three counts at
+ * once: the 10 mm centre-to-centre span fits, the cells tile the rect exactly (mismatch 0), and
+ * — because N·pitch² === A_s — the new A_r equals the old A_n/pitch² BIT-FOR-BIT. That last
+ * property is why every realized value below is unchanged from the pre-remediation suite: the
+ * numbers did not move, the geometry stopped lying. (The 10x10 mm footprint this spec used
+ * before was NOT realizable: a 3x3 array on a 5 mm pitch spans 10 mm centre-to-centre while its
+ * nine cells tile 225 mm² over a 100 mm² rect, a 2.25x mismatch.)
  */
 function refSpec(un = 1.0): FloodedJetSpec {
   return {
@@ -60,8 +75,18 @@ function refSpec(un = 1.0): FloodedJetSpec {
     nozzleVelocity: un,
     pitch: 5e-3,
     standoff: 4e-3,
-    target: { x: 0.005, y: 0.005, w: 0.01, d: 0.01 },
+    target: { x: 0.005, y: 0.005, w: 0.015, d: 0.015 },
   };
+}
+
+/**
+ * The footprint a square-tiling array of `jets` nozzles at `pitch` occupies — the rect that makes
+ * (N, pitch, target) describe ONE array. Used by every geometry below that varies the array, so no
+ * test silently re-introduces the defect A-2 found.
+ */
+function tilingTarget(jets: number, pitch: number): FloodedJetSpec['target'] {
+  const sh = jetArrayShape(jets);
+  return { x: 0, y: 0, w: sh.rows * pitch, d: sh.cols * pitch };
 }
 
 /** Realized-value assertion at a fixed RELATIVE tolerance (never a bare inequality). */
@@ -84,6 +109,12 @@ const REALIZED_H10_U05 = 1.4344838369677504; // H 10 mm, U_n 0.5
 const REALIZED_H15_U2 = 1.675423071470445; // H 15 mm, U_n 2
 const REALIZED_CEILING_RAW = 8.036081260641414; // raw at the clamped 10.08 m/s
 const REALIZED_IN_DATABASE = 1.5871551192650517; // in-db state, D&M 3x3 Large, U_n 2
+// A-3: the SAME in-database jet height (H = 4.724 mm, the R-134a rig's own) at the database's
+// other two nozzle diameters. These are the rows the single clean pin was missing.
+const REALIZED_IN_DB_D040_RAW = 0.82904276812138089; // D_n 0.40 mm -> f_arr 0.525
+const REALIZED_IN_DB_D206 = 2.6960390584143292; // D_n 2.06 mm -> f_arr 1
+// A-4: the in-envelope floor pin (D_n 0.40 mm / pitch 20 mm / N 9 / U_n 0.125 m/s / H 2 mm).
+const REALIZED_FLOOR_RAW = 0.22559147852996736;
 
 describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
   // --- 1. the anchor value ---------------------------------------------------------------------
@@ -101,20 +132,154 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     expect(r.reasons, reasonsOf(r)).toContain('densityRatioTransfer');
     // ...and the transfer warning is NOT a hard drop (the credit survives it).
     expect(isJetChfHardDrop('densityRatioTransfer')).toBe(false);
+    // A-1: the STANDING configuration transfer. The correlation is fitted on CONFINED jets and
+    // this product is an unconfined open-pool jet, which [P2] §2.1 calls the LOWER-CHF
+    // configuration — an optimistic-direction transfer that no geometry can remove.
+    expect(r.reasons, reasonsOf(r)).toContain('configurationTransfer');
+    expect(isJetChfHardDrop('configurationTransfer')).toBe(false);
+    expect(r.reasons[0], reasonsOf(r)).toBe('configurationTransfer');
+    expect(r.floored).toBe(false);
+  });
+
+  // --- 1b. the configuration transfer is STANDING, not conditional ------------------------------
+  // A-1's whole point is that this disclosure cannot be engineered away. Pin it on the ONE geometry
+  // that is otherwise completely in-envelope: if some future band-widening silences every other
+  // reason, this must still fire.
+  it('configuration transfer: fires ALONE on a fully in-database credit, and never on the override path', () => {
+    const s = refSpec(2.0);
+    s.nozzleDiameter = 0.79e-3;
+    s.pitch = 8.47e-3;
+    s.standoff = 4.724e-3;
+    s.target = tilingTarget(9, 8.47e-3);
+    const r = jetChfMultiplier(s, inDatabaseSat());
+    expect(r.applied).toBe(true);
+    expect(r.reasons, reasonsOf(r)).toEqual(['configurationTransfer']);
+    // ...and it is bypassed on the escape-hatch path, where no correlation value was transferred.
+    const ro = jetChfMultiplier({ ...s, chfMultiplier: 2.0 }, inDatabaseSat());
+    expect(ro.reasons, reasonsOf(ro)).not.toContain('configurationTransfer');
+  });
+
+  // --- 1c. A-2(ii) the array-shape assumption, pinned -------------------------------------------
+  // The shape rule is the one assumption the span gate rests on, so it is pinned directly rather
+  // than inferred from which specs happen to drop. Every array the D&M database used is square and
+  // must come back square; primes must degenerate to the 1-D line.
+  it('array shape: nearest-square factorization, primes degenerate to the 1-D line', () => {
+    const rows: [number, number, number][] = [
+      [1, 1, 1], [2, 1, 2], [4, 2, 2], [7, 1, 7], [9, 3, 3],
+      [12, 3, 4], [16, 4, 4], [36, 6, 6], [100, 10, 10],
+    ];
+    for (const [jets, r, c] of rows) {
+      const sh = jetArrayShape(jets);
+      expect(sh, `N = ${jets}`).toEqual({ rows: r, cols: c });
+      expect(sh.rows * sh.cols, `N = ${jets}`).toBe(jets);
+      expect(sh.rows, `N = ${jets}`).toBeLessThanOrEqual(sh.cols);
+    }
+  });
+
+  // --- 1d. A-2(ii) the SPAN gate ----------------------------------------------------------------
+  it('span gate: an array that cannot be laid out inside its footprint is a HARD DROP', () => {
+    const sat = designSat();
+    // The reference array spans (3-1)·5 = 10 mm; a 10.00 mm rect fits and a 9.99 mm rect does not.
+    const fits = refSpec(1.0);
+    fits.target = { x: 0, y: 0, w: 10e-3, d: 15e-3 };
+    expect(jetChfMultiplier(fits, sat).applied).toBe(true);
+    const tooSmall = refSpec(1.0);
+    tooSmall.target = { x: 0, y: 0, w: 9.99e-3, d: 15e-3 };
+    const rt = jetChfMultiplier(tooSmall, sat);
+    expect(rt.applied, reasonsOf(rt)).toBe(false);
+    expect(rt.multiplier).toBe(1.0);
+    expect(rt.reasons, reasonsOf(rt)).toContain('footprintSpan');
+    expect(isJetChfHardDrop('footprintSpan')).toBe(true);
+    // ORIENTATION-AGNOSTIC: the longer array count takes the longer side of the rect.
+    const line = refSpec(1.0);
+    line.jets = 7; // 1x7 -> span 0 x 30 mm at a 5 mm pitch
+    line.target = { x: 0, y: 0, w: 2e-3, d: 30e-3 };
+    expect(jetChfMultiplier(line, sat).applied).toBe(true);
+    line.target = { x: 0, y: 0, w: 30e-3, d: 2e-3 };
+    expect(jetChfMultiplier(line, sat).applied).toBe(true);
+    line.target = { x: 0, y: 0, w: 29e-3, d: 2e-3 };
+    expect(jetChfMultiplier(line, sat).reasons).toContain('footprintSpan');
+    // THE CONCRETE DEFECT A-2 FOUND: the three shipped jet goldens' ORIGINAL array — a 3x3 at a
+    // 5 mm pitch aimed at the 9 x 60 mm wall band. It must hard-drop.
+    const oldFixture = refSpec(1.0);
+    oldFixture.target = { x: 0, y: 0, w: 9e-3, d: 60e-3 };
+    expect(jetChfMultiplier(oldFixture, sat).reasons).toContain('footprintSpan');
+  });
+
+  // --- 1e. A-2(iii) the cell-consistency warn ---------------------------------------------------
+  it('cell consistency: the MAE-derived tolerance bites, and the paper rigs sit at zero', () => {
+    const sat = designSat();
+    // The reference array tiles 225 mm²; the tolerance 0.81 puts the trip point at 407.25 mm².
+    // 15 x 27 mm (405 mm², mismatch 0.800) is silent; 15 x 28 mm (420 mm², 0.867) fires.
+    const inTol = refSpec(1.0);
+    inTol.target = { x: 0, y: 0, w: 15e-3, d: 27e-3 };
+    const ri = jetChfMultiplier(inTol, sat);
+    expect(ri.applied).toBe(true);
+    expect(ri.reasons, reasonsOf(ri)).not.toContain('cellConsistencyTransfer');
+    const outTol = refSpec(1.0);
+    outTol.target = { x: 0, y: 0, w: 15e-3, d: 28e-3 };
+    const ro = jetChfMultiplier(outTol, sat);
+    expect(ro.applied).toBe(true);
+    expect(ro.reasons, reasonsOf(ro)).toContain('cellConsistencyTransfer');
+    expect(isJetChfHardDrop('cellConsistencyTransfer')).toBe(false);
+    expect(JET_CELL_MISMATCH_TOLERANCE).toBe(0.81);
+    // D&M define L_c = L_h/sqrt(N), so N·L_c² === A_s identically — evaluated on the 3x3 Large
+    // rig rather than asserted.
+    const paper = refSpec(2.0);
+    paper.nozzleDiameter = 0.79e-3;
+    paper.pitch = 8.47e-3;
+    paper.standoff = 4.724e-3;
+    paper.target = tilingTarget(9, 8.47e-3);
+    expect(jetChfMultiplier(paper, inDatabaseSat()).reasons).not.toContain('cellConsistencyTransfer');
   });
 
   // --- 2. the module can produce a CLEAN credit ------------------------------------------------
   // If every real run warns, a hardcoded-on warning would be indistinguishable from a working
   // envelope test. This pin evaluates a fully in-database configuration and demands silence.
-  it('in-database: a fully in-envelope configuration gets a credit with NO warnings', () => {
+  it('in-database: a fully in-envelope configuration gets a credit with no NUMERIC warning', () => {
     const s = refSpec(2.0);
     s.nozzleDiameter = 0.79e-3; // a database nozzle
     s.pitch = 8.47e-3; // the D&M "3x3 Large" jet cell
     s.standoff = 4.724e-3; // the database jet height (H/D_n = 5.98)
+    s.target = tilingTarget(9, 8.47e-3); // the rig's own 25.41 mm heater (A-2: A_s is an input)
     const r = jetChfMultiplier(s, inDatabaseSat());
     expect(r.applied, reasonsOf(r)).toBe(true);
-    expect(r.reasons, reasonsOf(r)).toEqual([]);
+    // The ONLY reason that may fire here is the standing configuration transfer, which is a
+    // property of the product and not of this geometry (A-1). Every NUMERIC envelope test passes.
+    expect(r.reasons, reasonsOf(r)).toEqual(['configurationTransfer']);
     expectRel(r.multiplier, REALIZED_IN_DATABASE);
+  });
+
+  // --- 2b. A-3: the composed derate does NOT reproduce the fitted database ----------------------
+  // The pin above sits at the one database nozzle where the derate is inert (6.2 · 0.79 =
+  // 4.898 mm > H = 4.724 mm, so f_arr = 1). At the database's OTHER two nozzles, at that same
+  // database H: D_n = 2.06 mm keeps f_arr = 1, while D_n = 0.40 mm gets a 47.5 % velocity derate
+  // AND a 47.5 % excess fade — applied silently to a configuration the model itself declares
+  // in-database (H/D_n = 4.724/0.40 = 11.81 IS JET_STANDOFF_RATIO_MAX, the R-134a rig's own
+  // corner). There Eq. (9) gives 0.829 and the composed model FLOORS to 1.0: the shipped
+  // composition under-predicts its own fitted database by up to ~32 % at the H/D_n edge. That is
+  // the CONSERVATIVE direction for a ceiling, which is why it is disclosed rather than fixed.
+  it('in-database: the composed derate fires INSIDE the database and under-predicts it', () => {
+    const base = refSpec(2.0);
+    base.pitch = 8.47e-3;
+    base.standoff = 4.724e-3;
+    base.target = tilingTarget(9, 8.47e-3);
+
+    const big = { ...base, nozzleDiameter: 2.06e-3 };
+    const rb = jetChfMultiplier(big, inDatabaseSat());
+    expectRel(rb.arrivalFraction, 1.0);
+    expectRel(rb.multiplier, REALIZED_IN_DB_D206);
+
+    const small = { ...base, nozzleDiameter: 0.4e-3 };
+    const rs = jetChfMultiplier(small, inDatabaseSat());
+    // The model DECLARES this configuration in-database...
+    expect(rs.reasons, reasonsOf(rs)).not.toContain('standoffRatioTransfer');
+    // ...and derates it by half anyway.
+    expectRel(rs.arrivalFraction, (6.2 * 0.4) / 4.724);
+    expectRel(rs.rawMultiplier, REALIZED_IN_DB_D040_RAW);
+    expect(rs.applied).toBe(true);
+    expect(rs.floored).toBe(true);
+    expect(rs.multiplier).toBe(1.0);
   });
 
   // --- 3. the velocity exponent (U^0.446, exact) -----------------------------------------------
@@ -123,8 +288,9 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
   // re-baselines the absolute values.
   it('velocity exponent: M(U 2)/M(U 0.5) == 4^0.446 == 1 - 2·C2', () => {
     const sat = designSat();
-    const m2 = jetChfRawMultiplier(2.0, 1e-3, 5e-3, 9, sat);
-    const m05 = jetChfRawMultiplier(0.5, 1e-3, 5e-3, 9, sat);
+    // A_s = the reference array's own tiling footprint (A-2): 3·5 mm square.
+    const m2 = jetChfRawMultiplier(2.0, 1e-3, 5e-3, 9, 225e-6, sat);
+    const m05 = jetChfRawMultiplier(0.5, 1e-3, 5e-3, 9, 225e-6, sat);
     expectRel(m2, REALIZED_REF_U2);
     expectRel(m05, REALIZED_REF_U05);
     expectRel(m2 / m05, Math.pow(4, 0.446), 1e-9);
@@ -136,8 +302,12 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
   // is not exactly proportional to p — the asymptote is for reasoning, not for gating).
   it('cell size: M(p 10)/M(p 5) == 0.5638458960708483 (the credit decays with cell size)', () => {
     const sat = designSat();
-    const m5 = jetChfRawMultiplier(1.0, 1e-3, 5e-3, 9, sat);
-    const m10 = jetChfRawMultiplier(1.0, 1e-3, 10e-3, 9, sat);
+    // A-2: the two arrays are compared on THEIR OWN tiling footprints (3·5 mm and 3·10 mm square),
+    // which is what "the same array at a coarser pitch" physically means — a coarser array covers
+    // more surface. Holding A_s fixed while stretching the pitch would compare a realizable array
+    // with an unrealizable one and would silently drop the A_r decay out of the comparison.
+    const m5 = jetChfRawMultiplier(1.0, 1e-3, 5e-3, 9, 225e-6, sat);
+    const m10 = jetChfRawMultiplier(1.0, 1e-3, 10e-3, 9, 900e-6, sat);
     expectRel(m10, REALIZED_PITCH10_U1);
     expectRel(m10 / m5, REALIZED_PITCH_RATIO);
   });
@@ -184,10 +354,14 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
   });
 
   // --- 6. the Katto & Kunihiro pool-boiling gate (H >= 30 mm) -----------------------------------
-  it('pool limit: H = 30 mm drops the credit to EXACTLY 1.0, and the gate is what does it', () => {
+  it('pool limit: min(30 mm, 25·D_n) drops the credit to EXACTLY 1.0, and the gate is what does it', () => {
     const sat = designSat();
+    // A-7: the gate is min(30 mm, 25·D_n). At the reference D_n = 1 mm the DIMENSIONLESS arm binds
+    // first, at 25 mm; at D_n = 5 mm the absolute observed 30 mm binds.
+    expect(jetStandoffPoolLimit(1e-3)).toBe(25e-3);
+    expect(jetStandoffPoolLimit(5e-3)).toBe(30e-3);
     const dead = refSpec(2.0);
-    dead.standoff = 30e-3;
+    dead.standoff = 25e-3;
     const rd = jetChfMultiplier(dead, sat);
     expect(rd.applied, reasonsOf(rd)).toBe(false);
     expect(rd.multiplier).toBe(1.0); // bit-equal to no-jet
@@ -196,13 +370,23 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     // The gate BITES: just inside it a real credit survives, so the drop above is the rule firing
     // rather than the correlation having quietly decayed to nothing on its own.
     const alive = refSpec(2.0);
-    alive.standoff = 29.9e-3;
+    alive.standoff = 24.9e-3;
     const ra = jetChfMultiplier(alive, sat);
     expect(ra.applied).toBe(true);
     expect(ra.multiplier).toBeGreaterThan(1.15);
     // ...and the surviving credit is small, which is the whole point of the excess fade: a
     // velocity-only derate would hand out ~1.93 here.
     expect(ra.multiplier).toBeLessThan(1.3);
+    // The dimensionless arm on a nozzle where it CHANGES the answer: at D_n = 0.5 mm the gate moves
+    // to 12.5 mm, so a 12.5 mm standoff the old absolute-30 mm rule would have credited is now
+    // correctly called pool boiling. Both sides pinned so the arm cannot be no-op'd.
+    const fine = refSpec(2.0);
+    fine.nozzleDiameter = 0.5e-3;
+    fine.standoff = 12.4e-3;
+    expect(jetChfMultiplier(fine, sat).applied).toBe(true);
+    fine.standoff = 12.5e-3;
+    expect(jetChfMultiplier(fine, sat).reasons).toContain('standoffPoolLimit');
+    expect(12.5e-3).toBeLessThan(JET_STANDOFF_POOL_LIMIT_M);
   });
 
   // --- 7. the cap is LOAD-BEARING --------------------------------------------------------------
@@ -210,7 +394,7 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     const sat = designSat();
     // The raw value is pinned so the test records how far the cap had to reach: a cap test whose
     // raw value never exceeds the cap is vacuous.
-    const raw = jetChfRawMultiplier(5.0, 1e-3, 5e-3, 9, sat);
+    const raw = jetChfRawMultiplier(5.0, 1e-3, 5e-3, 9, 225e-6, sat);
     expectRel(raw, REALIZED_REF_U5_RAW);
     const r = jetChfMultiplier(refSpec(5.0), sat);
     expect(r.applied, reasonsOf(r)).toBe(true);
@@ -233,17 +417,41 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     expectRel(r2.rawMultiplier, REALIZED_REF_U2);
   });
 
-  // --- 7b. NO PENALTY: a jet never lowers the ceiling -------------------------------------------
-  // At a coarse enough array Eq. (9) predicts LESS than Zuber (raw 0.529 at pitch 40 mm). The floor
-  // must hold the multiplier at exactly 1.0 with the credit still declared applied — a jet is never
-  // allowed to make the plate look worse than no jet at all.
-  it('no penalty: a sub-unity correlation value is floored to EXACTLY 1.0, still applied', () => {
-    const coarse = refSpec(1.0);
-    coarse.pitch = 40e-3;
-    const r = jetChfMultiplier(coarse, designSat());
-    expectRel(r.rawMultiplier, 0.5288677717391322);
+  // --- 7b. THE FLOOR IS THE SECOND LOAD-BEARING CLAMP (review A-4) -------------------------------
+  // At a coarse, slow array Eq. (9) predicts LESS than Zuber. The floor must hold the multiplier at
+  // exactly 1.0 with the credit still declared applied — a jet is never allowed to make the plate
+  // look worse than no jet at all — AND it must say so, exactly as the cap does.
+  //
+  // THE GEOMETRY IS STRICTLY IN-ENVELOPE, deliberately. The previous pin used pitch 40 mm, outside
+  // JET_PITCH_MAX = 25.4 mm, which made the floor read as a pathological guard. It is not: over a
+  // strictly in-envelope sweep at this design pool state more than half the sampled geometries land
+  // here (see the contract sweep's realized floored count), a LARGER share of the declared envelope
+  // than the cap covers.
+  it('floor: a sub-unity correlation value is floored to EXACTLY 1.0, flagged, and still applied', () => {
+    const weakButLegal = refSpec(0.125); // the fitted velocity FLOOR
+    weakButLegal.nozzleDiameter = 0.4e-3; // a database nozzle
+    weakButLegal.pitch = 20e-3; // inside JET_PITCH_MAX = 25.4 mm
+    weakButLegal.standoff = 2e-3; // inside 6.2·D_n = 2.48 mm -> f_arr = 1
+    weakButLegal.target = tilingTarget(9, 20e-3); // its own 60 x 60 mm tiling footprint
+    const r = jetChfMultiplier(weakButLegal, designSat());
+    // Every numeric band is satisfied: the ONLY reasons allowed alongside the floor are the two
+    // standing ones (configuration transfer + this product's permanent density-ratio transfer).
+    expect(r.reasons.slice().sort(), reasonsOf(r)).toEqual(
+      ['configurationTransfer', 'densityRatioTransfer', 'floored'].sort(),
+    );
+    expectRel(r.arrivalVelocity, JET_VELOCITY_FLOOR);
+    expectRel(r.rawMultiplier, REALIZED_FLOOR_RAW);
     expect(r.applied).toBe(true);
     expect(r.multiplier).toBe(1.0);
+    // The cap's machinery, mirrored — this is what A-4 asked for and a bare clamp would fail.
+    expect(r.floored).toBe(true);
+    expect(isJetChfHardDrop('floored')).toBe(false);
+    // `floored` DISCRIMINATES rather than being always-on, and never coexists with `capped`.
+    const r1 = jetChfMultiplier(refSpec(1.0), designSat());
+    expect(r1.floored).toBe(false);
+    const rc = jetChfMultiplier(refSpec(5.0), designSat());
+    expect(rc.capped).toBe(true);
+    expect(rc.floored).toBe(false);
   });
 
   // --- 8. the velocity ceiling CLAMPS (never extrapolates upward) -------------------------------
@@ -263,20 +471,22 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
   // --- 9. the arrival-velocity floor HARD-DROPS -------------------------------------------------
   it('arrival floor: a jet that dies before the plate is dropped, and the floor bites', () => {
     const sat = designSat();
-    // U_n 0.5 m/s at H = 25 mm ⇒ f_arr = 0.248 ⇒ U_arr = 0.124 m/s, just under the 0.125 floor.
-    const faint = refSpec(0.5);
-    faint.standoff = 25e-3;
+    // U_n 0.4 m/s at H = 20 mm ⇒ f_arr = 0.31 ⇒ U_arr = 0.124 m/s, just under the 0.125 floor —
+    // and H = 20 mm is strictly INSIDE the D_n-aware pool gate (25 mm at D_n = 1 mm, A-7), so this
+    // pin exercises the arrival floor and not the gate above it.
+    const faint = refSpec(0.4);
+    faint.standoff = 20e-3;
     const r = jetChfMultiplier(faint, sat);
     expect(r.applied, reasonsOf(r)).toBe(false);
     expect(r.multiplier).toBe(1.0);
     expect(r.reasons).toEqual(['arrivalVelocityFloor']); // the drop is reported ALONE, no noise
     expectRel(r.arrivalVelocity, 0.124);
     // The floor BITES: a hair more nozzle velocity and the credit survives.
-    const justAlive = refSpec(0.51);
-    justAlive.standoff = 25e-3;
+    const justAlive = refSpec(0.41);
+    justAlive.standoff = 20e-3;
     const ra = jetChfMultiplier(justAlive, sat);
     expect(ra.applied).toBe(true);
-    expectRel(ra.arrivalVelocity, 0.12648);
+    expectRel(ra.arrivalVelocity, 0.1271);
   });
 
   // --- 10. the labeled escape hatch (D-E12-6) ---------------------------------------------------
@@ -307,12 +517,16 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     expect(rh.capped).toBe(true);
     expect(rh.reasons).toEqual(['override', 'capped']);
 
-    // No penalty: an override below 1 is floored, but it is still a user-declared jet.
+    // No penalty: an override below 1 is floored, but it is still a user-declared jet — and the
+    // floor reports itself here exactly as it does on the correlation path (A-4).
     const weak = refSpec(1.0);
     weak.chfMultiplier = 0.8;
     const rw = jetChfMultiplier(weak, sat);
     expect(rw.applied).toBe(true);
     expect(rw.multiplier).toBe(1.0);
+    expect(rw.floored).toBe(true);
+    expect(rw.reasons, reasonsOf(rw)).toEqual(['override', 'floored']);
+    expect(rw.rawMultiplier).toBe(0); // still never evaluated the correlation
 
     // A nonsense override is a spec error, not a floor.
     const bad = refSpec(1.0);
@@ -349,12 +563,15 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
   it('transfer-warn: every band crossing warns and the credit SURVIVES', () => {
     const sat = designSat();
     const cases: { what: string; spec: FloodedJetSpec; reason: string }[] = [];
+    // EVERY spec below carries its own tiling footprint (A-2): a transfer-warn case must exercise
+    // the band it names, not trip the span hard-drop on the way in.
     {
       // nozzle outside the fitted set (0.40-2.06 mm)
       const s = refSpec(1.0);
       s.nozzleDiameter = 3e-3;
       s.pitch = 12e-3;
       s.standoff = 12e-3;
+      s.target = tilingTarget(9, 12e-3);
       cases.push({ what: 'nozzle diameter', spec: s, reason: 'nozzleDiameterTransfer' });
     }
     {
@@ -362,18 +579,21 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
       const s = refSpec(1.0);
       s.nozzleDiameter = 0.4e-3;
       s.pitch = 1.2e-3;
+      s.target = tilingTarget(9, 1.2e-3);
       cases.push({ what: 'pitch', spec: s, reason: 'pitchTransfer' });
     }
     {
       // area ratio above the fitted ceiling (0.186)
       const s = refSpec(1.0);
       s.pitch = 2e-3;
+      s.target = tilingTarget(9, 2e-3);
       cases.push({ what: 'area ratio', spec: s, reason: 'areaRatioTransfer' });
     }
     {
       // jet count past the fitted 36
       const s = refSpec(1.0);
       s.jets = 100;
+      s.target = tilingTarget(100, 5e-3);
       cases.push({ what: 'jet count', spec: s, reason: 'jetCountTransfer' });
     }
     {
@@ -382,7 +602,18 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
       s.nozzleDiameter = 0.79e-3;
       s.pitch = 8.47e-3;
       s.standoff = 4.724e-3;
+      s.target = tilingTarget(9, 8.47e-3);
       cases.push({ what: 'density ratio', spec: s, reason: 'densityRatioTransfer' });
+    }
+    {
+      // A-2(iii): the array fits but its cells and the credited surface disagree in area
+      const s = refSpec(1.0);
+      s.target = { x: 0, y: 0, w: 15e-3, d: 28e-3 };
+      cases.push({ what: 'cell consistency', spec: s, reason: 'cellConsistencyTransfer' });
+    }
+    {
+      // A-1: the standing configuration transfer, in the same class-membership loop as the rest
+      cases.push({ what: 'configuration', spec: refSpec(1.0), reason: 'configurationTransfer' });
     }
     for (const c of cases) {
       const r = jetChfMultiplier(c.spec, sat);
@@ -420,6 +651,12 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
       s.jets = 0;
       cases.push({ what: 'jet count zero', spec: s, sat, reason: 'specInvalid' });
     }
+    {
+      // A-2(ii): the array cannot be laid out inside the surface the credit is stamped on
+      const s = refSpec(1.0);
+      s.target = { x: 0, y: 0, w: 6e-3, d: 6e-3 }; // 3x3 at 5 mm spans 10 mm
+      cases.push({ what: 'footprint span', spec: s, sat, reason: 'footprintSpan' });
+    }
     for (const c of cases) {
       const r = jetChfMultiplier(c.spec, c.sat);
       expect(r.applied, `${c.what}: ${reasonsOf(r)}`).toBe(false);
@@ -445,6 +682,9 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     const standoffs = [1e-4, 0.5e-3, 4e-3, 12e-3, 29.999e-3, 30e-3, 0.2];
     let applied = 0;
     let dropped = 0;
+    let capped = 0;
+    let floored = 0;
+    let total = 0;
     for (const v of velocities)
       for (const d of diameters)
         for (const p of pitches)
@@ -454,6 +694,7 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
             s.pitch = p;
             s.standoff = h;
             const r = jetChfMultiplier(s, sat);
+            total++;
             const tag = `U=${v} D=${d} p=${p} H=${h}`;
             expect(Number.isFinite(r.multiplier), tag).toBe(true);
             expect(r.multiplier, tag).toBeGreaterThanOrEqual(1.0);
@@ -462,12 +703,22 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
             // applied === false ⇔ a hard-drop reason is present.
             expect(r.reasons.some(isJetChfHardDrop), tag).toBe(!r.applied);
             if (r.capped) expect(r.multiplier, tag).toBe(3.0);
+            if (r.floored) expect(r.multiplier, tag).toBe(1.0);
+            expect(r.capped && r.floored, tag).toBe(false);
             if (r.applied) applied++;
             else dropped++;
+            if (r.capped) capped++;
+            if (r.floored) floored++;
           }
-    // Both arms exercised — a sweep that only ever drops proves nothing about the applied arm.
-    expect(applied).toBeGreaterThanOrEqual(40);
-    expect(dropped).toBeGreaterThanOrEqual(40);
+    // REALIZED COUNTS, not `>= 40` (review C-7 / the house doctrine): these four numbers pin the
+    // SHAPE of the grid the invariants were checked on, so a change that silently stops exercising
+    // an arm (all-dropped, no cap, no floor) turns this red instead of staying green. They are the
+    // native twin's numbers too (jet_chf_test.cpp contractSweep).
+    expect(total).toBe(1890);
+    expect(applied).toBe(200);
+    expect(dropped).toBe(1690);
+    expect(capped).toBe(136);
+    expect(floored).toBe(18);
   });
 
   // --- 15. determinism ---------------------------------------------------------------------------

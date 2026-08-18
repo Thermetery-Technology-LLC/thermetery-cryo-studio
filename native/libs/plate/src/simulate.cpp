@@ -239,7 +239,7 @@ cryo::PlateSimResult simulatePlateForward(
     // solve-for CHF-margin resolution exit inherit the jet ceiling with zero code change.
     result.solveForFloodedChf = cryo::PlateSimResult::SolveForFloodedChf{
         outcome.chfEvaluable, outcome.chfRatio, outcome.jetChfApplied, outcome.jetChfMultiplier,
-        outcome.jetChfCapped};
+        outcome.jetChfCapped, outcome.jetChfFloored};
     // E8/γ (D-E8γ-3, review engine MAJOR-1): flooded now supports a meshed slab. Flooded carries no
     // base provenance of its own, so an active slab CREATES the standalone e8-ihs block (the E0-base
     // shape) — present-IFF-ihsBlock-active on this path too. Absent ⇒ byte-identical. Mirror of index.ts.

@@ -281,7 +281,13 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     // proves ratio < 1, and the message's own percentage proves ratio > 1 − band.
     const margin = r.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
     expect(margin?.severity).toBe('warning');
-    const pct = Number(/peak pool flux is ([\d.]+)% of Zuber CHF/.exec(margin!.message)?.[1]);
+    // B-1/C-1: under an APPLIED credit the sentence names the jet-informed ceiling, so the
+    // percentage is read out of that arm. Both arms are matched here rather than assuming one.
+    const pct = Number(
+      /peak pool flux is ([\d.]+)% of (?:Zuber CHF|the jet-informed CHF ceiling)/.exec(
+        margin!.message,
+      )?.[1],
+    );
     expect(Number.isFinite(pct)).toBe(true);
     expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
     expect(pct / 100).toBeLessThanOrEqual(1);
@@ -316,11 +322,13 @@ describe('coupled solve-for-power (D-V5-6)', () => {
         },
       ],
     };
-    // In-envelope array; only the R290 pool's density ratio is off-database (a transfer warning,
-    // not a drop). Standoff 4 mm ⇒ inside the 6.2·D_n potential core ⇒ f_arr = 1. The whole
-    // submerged surface is inside the footprint, so the ceiling rises everywhere.
+    // In-envelope array; only the R290 pool's density ratio and the standing confined→unconfined
+    // configuration transfer are off-database (both transfer warnings, not drops). Standoff 4 mm ⇒
+    // inside the 6.2·D_n potential core ⇒ f_arr = 1. The whole submerged surface is inside the
+    // footprint, so the ceiling rises everywhere. A-2: the 4x4 array at a 5 mm pitch TILES the
+    // 20x20 mm target exactly, so the spec is realizable (span 15 mm ≤ 20 mm, mismatch 0).
     const jet = {
-      jets: 9,
+      jets: 16,
       nozzleDiameter: 1e-3,
       nozzleVelocity: 1.0,
       pitch: 5e-3,
@@ -355,20 +363,28 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     // the junction or the loop (either of which would silently change what the number means).
     expect(s.bindingConstraint).toBe('chf');
     expect(sBase.bindingConstraint).toBe('chf');
-    // Allowable power RISES. Realized: 105.9375 W jet-absent → 337.2970796084618 W under the jet
-    // (3.18x), the coupled analogue of the plate-local rig's 2.2x — larger because each candidate
-    // re-solves its own pool pressure, so the ceiling and the cycle move together.
+    // Allowable power RISES. Realized: 105.9375 W jet-absent → 317.5 W under the jet (2.997x),
+    // the coupled analogue of the plate-local rig's 2.1x — larger because each candidate re-solves
+    // its own pool pressure, so the ceiling and the cycle move together. A BAND rather than an
+    // equality because #52 documented an exit-quantum verdict flip on CHF-bound landings; the same
+    // band is pinned by the native twin (coupled_test.cpp, review C-4).
     expect(sBase.allowablePower!).toBeCloseTo(105.9375, 6);
-    expect(s.allowablePower!).toBeGreaterThan(3.0 * sBase.allowablePower!);
-    expect(s.allowablePower!).toBeLessThan(3.35 * sBase.allowablePower!);
-    expect(s.solves).toBe(14); // realized probe count (13 jet-absent — the search moved, not the exit)
+    expect(s.allowablePower!).toBeGreaterThan(2.9 * sBase.allowablePower!);
+    expect(s.allowablePower!).toBeLessThan(3.1 * sBase.allowablePower!);
+    expect(s.solves).toBe(13); // realized probe count (13 jet-absent too — the search moved, not the exit)
     // THE inheritance pin: the landing's own stashed chfRatio sits in the SAME resolution band the
     // jet-absent path lands in — now measured against the EFFECTIVE ceiling, by an exit that has
     // never heard of jets. Read the same way the case above does: severity 'warning' (not
     // critical) proves ratio < 1, and the message's own percentage proves ratio > 1 − band.
     const margin = r.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
     expect(margin?.severity).toBe('warning');
-    const pct = Number(/peak pool flux is ([\d.]+)% of Zuber CHF/.exec(margin!.message)?.[1]);
+    // B-1/C-1: under an APPLIED credit the sentence names the jet-informed ceiling, so the
+    // percentage is read out of that arm. Both arms are matched here rather than assuming one.
+    const pct = Number(
+      /peak pool flux is ([\d.]+)% of (?:Zuber CHF|the jet-informed CHF ceiling)/.exec(
+        margin!.message,
+      )?.[1],
+    );
     expect(Number.isFinite(pct)).toBe(true);
     expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
     expect(pct / 100).toBeLessThanOrEqual(1);
@@ -382,13 +398,13 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     const rfCodes = rf.warnings.map((w) => w.code);
     expect(rfCodes).toContain('JET_CHF_TRANSFER');
     // Realized: on the R290 pool at the AUTHORED 20 W load's solved evaporating pressure this
-    // array's correlation value is 3.59x, so the applied multiplier is EXACTLY the 3.0 cap. That
+    // array's correlation value is 3.37x, so the applied multiplier is EXACTLY the 3.0 cap. That
     // is the "the cap is load-bearing, not a safety belt" claim showing up on a real coupled rig
     // rather than only in the unit suite — the printed ceiling here is the cap, not the
     // correlation's own answer, and the message says so.
     expect(rfCodes).toContain('JET_CHF_CAPPED');
     expect(rf.warnings.find((w) => w.code === 'JET_CHF_CAPPED')!.message).toBe(
-      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.59x) - the ceiling claim ' +
+      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.37x) - the ceiling claim ' +
         'is the cap, not the correlation value.',
     );
 

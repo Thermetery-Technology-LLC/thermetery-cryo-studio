@@ -13,9 +13,9 @@
  *  - COOPER_RANGE: Cooper (1984) fitted envelope pr in [0.001, 0.9],
  *    M in [2, 200] g/mol; outside it the pool-boiling h is extrapolated.
  *  - JET_CHF_* (E12): the jet-impingement effective-CHF two-class envelope —
- *    DROPPED withdraws the credit (warning), TRANSFER/CAPPED/OVERRIDE are
- *    advisories on an APPLIED credit (info). Registry rows and the emission
- *    rules are documented at the factories at the bottom of this file.
+ *    DROPPED withdraws the credit (warning), TRANSFER/CAPPED/FLOORED/OVERRIDE
+ *    are advisories on an APPLIED credit (info). Registry rows and the
+ *    emission rules are documented at the factories at the bottom of this file.
  */
 import type { SimWarning } from '../../types';
 import { JET_CHF_MULTIPLIER_CAP } from '../channels/jetChf';
@@ -38,6 +38,7 @@ export const FLOODED_WARNING_CODES = {
   JET_CHF_DROPPED: 'JET_CHF_DROPPED',
   JET_CHF_TRANSFER: 'JET_CHF_TRANSFER',
   JET_CHF_CAPPED: 'JET_CHF_CAPPED',
+  JET_CHF_FLOORED: 'JET_CHF_FLOORED',
   JET_CHF_OVERRIDE: 'JET_CHF_OVERRIDE',
 } as const;
 
@@ -117,15 +118,42 @@ export function floodedSourceMissing(): SimWarning {
 }
 
 /**
- * Peak submerged-face pool flux vs Zuber (1959) flat-plate CHF. 'warning' at
+ * Peak submerged-face pool flux vs the EFFECTIVE CHF ceiling. 'warning' at
  * ratio >= 0.7, 'critical' at ratio >= 1.0 (severity picked from the ratio).
+ *
+ * E12 review B-1/C-1: the DENOMINATOR is the effective ceiling, so the sentence
+ * has to name it. `jetApplied` false ⇒ the message is BYTE-IDENTICAL to the
+ * pre-E12 one ("% of Zuber CHF"), which is what keeps every jet-absent golden
+ * and every jet-absent SHA-matrix leg frozen. `jetApplied` true ⇒ it names the
+ * jet-informed ceiling and quotes `multiplier` — because on a capped jet run
+ * the old sentence understated the fraction of the PLAIN pool limit by the full
+ * multiplier (92.22 % printed where the rig sat at 276.7 % of Zuber).
  */
-export function floodedChfMargin(ratio: number): SimWarning {
+export function floodedChfMargin(
+  ratio: number,
+  jetApplied: boolean,
+  multiplier: number,
+): SimWarning {
   const severity = ratio >= 1.0 ? 'critical' : 'warning';
+  // JET-ABSENT ARM: BYTE-FROZEN. Do not reword, do not reformat, do not "unify"
+  // with the arm below — 9 committed jet-absent goldens carry it verbatim.
+  if (!jetApplied)
+    return {
+      code: FLOODED_WARNING_CODES.FLOODED_CHF_MARGIN,
+      severity,
+      message: `peak pool flux is ${(ratio * 100).toFixed(2)}% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)`,
+    };
+  // JET ARM: the denominator is the effective ceiling, so it is named and the
+  // multiplier is quoted. "up to ... inside the footprint" because the ceiling
+  // is FACE-LOCAL — faces outside the footprint keep their plain Zuber ceiling,
+  // and the ratio is a max over all of them.
   return {
     code: FLOODED_WARNING_CODES.FLOODED_CHF_MARGIN,
     severity,
-    message: `peak pool flux is ${(ratio * 100).toFixed(2)}% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)`,
+    message:
+      `peak pool flux is ${(ratio * 100).toFixed(2)}% of the jet-informed CHF ceiling ` +
+      `(up to ${multiplier.toFixed(2)}x Zuber inside the footprint) — fin-tip dryout risk ` +
+      `(threshold check, not a prediction)`,
   };
 }
 
@@ -212,7 +240,9 @@ export function cooperRange(): SimWarning {
 // The severities are the REGISTRY rows the native warnings_registry.cpp pins:
 //   JET_CHF_DROPPED  'warning' — a requested feature did not apply;
 //   JET_CHF_TRANSFER 'info'    — the COOPER_RANGE precedent for "outside the fitted envelope";
-//   JET_CHF_CAPPED   'info', JET_CHF_OVERRIDE 'info' — advisories on an APPLIED credit.
+//   JET_CHF_CAPPED / JET_CHF_FLOORED / JET_CHF_OVERRIDE 'info' — advisories on an APPLIED credit.
+//   FLOORED is the cap's mirror (review A-4): the sub-unity clamp is load-bearing over more of
+//   the declared envelope than the cap is, and gets the same disclosure row.
 // The MESSAGES are deliberately plain ASCII and byte-identical to the native factories
 // (cryo::plate::jetChf{Dropped,Transfer,Capped,Override}, plate/src/flooded.cpp): the parity
 // lane compares warning messages verbatim. Do not reword. --------------------------------------
@@ -246,7 +276,8 @@ export function jetChfTransfer(reasons: string): SimWarning {
   };
 }
 
-/** The 3.0 cap bound: the reported ceiling is THE CAP, not the correlation value (`raw`). */
+/** The 3.0 cap bound on the CORRELATION path: the reported ceiling is THE CAP, not the
+ *  correlation value (`raw`). */
 export function jetChfCapped(raw: number): SimWarning {
   return {
     code: FLOODED_WARNING_CODES.JET_CHF_CAPPED,
@@ -257,13 +288,52 @@ export function jetChfCapped(raw: number): SimWarning {
   };
 }
 
-/** The labeled chfMultiplier escape hatch is in force (the correlation was not evaluated). */
-export function jetChfOverride(multiplier: number): SimWarning {
+/** The 3.0 cap bound on the OVERRIDE path (review C-3): a distinct sentence, because the old one
+ *  said "correlation gave 7.00x" about a number the user authored and the correlation never
+ *  produced. `authored` is the user's own pre-clamp chfMultiplier. */
+export function jetChfOverrideCapped(authored: number): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.JET_CHF_CAPPED,
+    severity: 'info',
+    message:
+      `jet CHF: explicit chfMultiplier override ${authored.toFixed(2)}x clamped to the ` +
+      `${JET_CHF_MULTIPLIER_CAP.toFixed(2)}x cap - the ceiling claim is the cap, not the ` +
+      `authored value.`,
+  };
+}
+
+/** The sub-unity FLOOR bound on the CORRELATION path (review A-4): Eq. (9) asked for less than
+ *  1.0 and the ceiling was held at the plain Zuber value inside the footprint. `raw` is that
+ *  sub-unity value — the exact mirror of jetChfCapped's disclosure. */
+export function jetChfFloored(raw: number): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.JET_CHF_FLOORED,
+    severity: 'info',
+    message:
+      `jet CHF: multiplier floored to 1.00x (correlation gave ${raw.toFixed(2)}x, below 1) - a ` +
+      `jet never lowers the ceiling, so the claim is the plain Zuber value.`,
+  };
+}
+
+/** The sub-unity FLOOR bound on the OVERRIDE path — same split as jetChfOverrideCapped. */
+export function jetChfOverrideFloored(authored: number): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.JET_CHF_FLOORED,
+    severity: 'info',
+    message:
+      `jet CHF: explicit chfMultiplier override ${authored.toFixed(2)}x floored to 1.00x - a jet ` +
+      `never lowers the ceiling, so the claim is the plain Zuber value.`,
+  };
+}
+
+/** The labeled chfMultiplier escape hatch is in force (the correlation was not evaluated).
+ *  `authored` is the user's own value, NOT the clamped one (review C-3). */
+export function jetChfOverride(authored: number): SimWarning {
   return {
     code: FLOODED_WARNING_CODES.JET_CHF_OVERRIDE,
     severity: 'info',
     message:
-      `jet CHF: explicit chfMultiplier override ${multiplier.toFixed(2)}x in force - the ` +
+      `jet CHF: explicit chfMultiplier override ${authored.toFixed(2)}x in force - the ` +
       `correlation was not evaluated.`,
   };
 }

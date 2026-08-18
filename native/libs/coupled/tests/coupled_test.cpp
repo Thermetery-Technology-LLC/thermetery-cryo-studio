@@ -740,10 +740,12 @@ int main() {
     cryo::coupled::CoupledPlateArgs args;
     args.input = boxFloodedInput(20, "die", 358.15);
     // The whole submerged surface is inside the footprint, so the ceiling rises everywhere.
-    // In-envelope array; only the R290 pool's density ratio is off-database (a transfer warning,
-    // not a drop). Standoff 4 mm ⇒ inside the 6.2·D_n potential core ⇒ f_arr = 1.
+    // In-envelope array; only the R290 pool's density ratio and the standing confined→unconfined
+    // configuration transfer are off-database (both transfer warnings, not drops). Standoff 4 mm
+    // ⇒ inside the 6.2·D_n potential core ⇒ f_arr = 1. A-2: the 4x4 array at a 5 mm pitch TILES
+    // the 20x20 mm target exactly, so the spec is realizable (span 15 mm ≤ 20 mm, mismatch 0).
     cryo::FloodedJetSpec jet;
-    jet.jets = 9;
+    jet.jets = 16;
     jet.nozzleDiameter = 1e-3;
     jet.nozzleVelocity = 1.0;
     jet.pitch = 5e-3;
@@ -765,8 +767,15 @@ int main() {
       ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "chf",
                 "coupled jet inheritance: bindingConstraint stays 'chf'",
                 s.bindingConstraint.value_or("(none)"));
-      ct::check(pJet > pBase * 1.2,
-                "coupled jet inheritance: allowable power RISES under the jet ceiling",
+      // C-4: a REALIZED BAND, not a bare threshold. `> 1.2x` survived a multiplier wrong by more
+      // than a factor of two, which is exactly the vacuity the house doctrine forbids ("every pin
+      // is a realized-value pin ... never > 0 or != 1"). This is now THE SAME BAND its web twin
+      // pins on the identical rig (coupled.test.ts: 105.9375 W -> 317.5 W, 2.997x), so the two
+      // engines are held to one realized uplift instead of two different claims. A band rather
+      // than an equality because #52 documented an exit-quantum verdict flip on CHF-bound landings.
+      ct::check(pJet > 2.90 * pBase && pJet < 3.10 * pBase,
+                "coupled jet inheritance: allowable power rises into the realized band under the "
+                "jet ceiling",
                 "base=" + std::to_string(pBase) + " jet=" + std::to_string(pJet));
       // THE inheritance pin: the landing's own stashed chfRatio sits in the SAME resolution band
       // the jet-absent path lands in — now measured against the EFFECTIVE ceiling, by an exit

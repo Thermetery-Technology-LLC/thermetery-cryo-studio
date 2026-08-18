@@ -765,7 +765,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     probeField = warmField;
     cryo::PlateSimInput cand = cryo::plate::withDesignatedPower(input, index, Qdes);
     cand.flooded = flooded;
-  carryJetSpec(cand.flooded, input);
+    carryJetSpec(cand.flooded, input);
     cand.solveFor = std::nullopt;
     // v0.7 item 4: hand the previous candidate's field to this one. Consecutive candidates differ by a
     // few percent of load on the same grid, so the sampled wall field replaces the flooded solver's

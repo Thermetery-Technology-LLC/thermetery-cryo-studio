@@ -103,6 +103,7 @@ constexpr const char* FLOODED_LEVEL_NOT_CONVERGED = "FLOODED_LEVEL_NOT_CONVERGED
 constexpr const char* JET_CHF_DROPPED = "JET_CHF_DROPPED";
 constexpr const char* JET_CHF_TRANSFER = "JET_CHF_TRANSFER";
 constexpr const char* JET_CHF_CAPPED = "JET_CHF_CAPPED";
+constexpr const char* JET_CHF_FLOORED = "JET_CHF_FLOORED";
 constexpr const char* JET_CHF_OVERRIDE = "JET_CHF_OVERRIDE";
 
 // JS Number.prototype.toFixed(digits): "NaN"/"Infinity" spellings. V8 rounds the EXACT
@@ -291,12 +292,24 @@ SimWarning floodedSourceMissing() {
           "cycle first"};
 }
 
-SimWarning floodedChfMargin(double ratio) {
+SimWarning floodedChfMargin(double ratio, bool jetApplied, double multiplier) {
   const WarningSeverity severity =
       ratio >= 1.0 ? WarningSeverity::Critical : WarningSeverity::Warning;
+  // JET-ABSENT ARM: BYTE-FROZEN. Do not reword, do not reformat, do not "unify" with the arm
+  // below — 9 committed jet-absent goldens and 12 SHA-matrix legs carry this string verbatim.
+  if (!jetApplied)
+    return {FLOODED_CHF_MARGIN, severity,
+            "peak pool flux is " + toFixed(ratio * 100, 2) +
+                "% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)"};
+  // JET ARM (review B-1/C-1): the denominator is the effective ceiling, so it is named and the
+  // multiplier is quoted. "up to ... inside the footprint" because the ceiling is FACE-LOCAL —
+  // faces outside the footprint keep their plain Zuber ceiling, and the ratio is a max over all
+  // of them.
   return {FLOODED_CHF_MARGIN, severity,
           "peak pool flux is " + toFixed(ratio * 100, 2) +
-              "% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)"};
+              "% of the jet-informed CHF ceiling (up to " + toFixed(multiplier, 2) +
+              "x Zuber inside the footprint) — fin-tip dryout risk (threshold check, not a "
+              "prediction)"};
 }
 
 SimWarning cooperRange() {
@@ -355,9 +368,30 @@ SimWarning jetChfCapped(double raw) {
               "x) - the ceiling claim is the cap, not the correlation value."};
 }
 
-SimWarning jetChfOverride(double multiplier) {
+SimWarning jetChfOverrideCapped(double authored) {
+  return {JET_CHF_CAPPED, WarningSeverity::Info,
+          "jet CHF: explicit chfMultiplier override " + toFixed(authored, 2) + "x clamped to the " +
+              toFixed(kJetChfMultiplierCap, 2) +
+              "x cap - the ceiling claim is the cap, not the authored value."};
+}
+
+SimWarning jetChfFloored(double raw) {
+  return {JET_CHF_FLOORED, WarningSeverity::Info,
+          "jet CHF: multiplier floored to 1.00x (correlation gave " + toFixed(raw, 2) +
+              "x, below 1) - a jet never lowers the ceiling, so the claim is the plain Zuber "
+              "value."};
+}
+
+SimWarning jetChfOverrideFloored(double authored) {
+  return {JET_CHF_FLOORED, WarningSeverity::Info,
+          "jet CHF: explicit chfMultiplier override " + toFixed(authored, 2) +
+              "x floored to 1.00x - a jet never lowers the ceiling, so the claim is the plain "
+              "Zuber value."};
+}
+
+SimWarning jetChfOverride(double authored) {
   return {JET_CHF_OVERRIDE, WarningSeverity::Info,
-          "jet CHF: explicit chfMultiplier override " + toFixed(multiplier, 2) +
+          "jet CHF: explicit chfMultiplier override " + toFixed(authored, 2) +
               "x in force - the correlation was not evaluated."};
 }
 
@@ -458,19 +492,30 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     // Warning surface (D-E12-5/6): hard-drop reasons are collected into ONE dropped warning
     // naming the first (they are mutually exclusive by construction — the resolver returns at
     // the first one); transfer reasons are collected into ONE transfer warning listing all of
-    // them; cap and override get their own advisory rows.
+    // them; cap, floor and override get their own advisory rows.
+    //
+    // OVERRIDE vs CORRELATION (review C-3). On the override path there is no correlation value at
+    // all, so the clamp and the floor must quote the USER'S OWN authored number and must not use
+    // the word "correlation": jetChfOverrideCapped / the authored `chfMultiplier` do exactly that.
+    // The previous code did the opposite of what its comment claimed — it fed the authored value
+    // into a "correlation gave Nx" sentence, which is the one thing the comment said to avoid.
+    const std::optional<double>& authored = input.flooded->jet->chfMultiplier;
     std::string transfer;
     for (JetChfReason r : jet.reasons) {
       if (isJetChfHardDrop(r)) {
         jetWarnings.push_back(jetChfDropped(toString(r)));
       } else if (r == JetChfReason::Override) {
-        jetWarnings.push_back(jetChfOverride(jet.multiplier));
+        jetWarnings.push_back(jetChfOverride(authored.value_or(0.0)));
       } else if (r == JetChfReason::Capped) {
-        // On the override path there is no correlation value to quote; report the override's own
-        // pre-clamp request instead so the message never invents a correlation result.
-        jetWarnings.push_back(jetChfCapped(jet.rawMultiplier > 0
-                                               ? jet.rawMultiplier
-                                               : input.flooded->jet->chfMultiplier.value_or(0.0)));
+        if (authored.has_value())
+          jetWarnings.push_back(jetChfOverrideCapped(*authored));
+        else
+          jetWarnings.push_back(jetChfCapped(jet.rawMultiplier));
+      } else if (r == JetChfReason::Floored) {
+        if (authored.has_value())
+          jetWarnings.push_back(jetChfOverrideFloored(*authored));
+        else
+          jetWarnings.push_back(jetChfFloored(jet.rawMultiplier));
       } else {
         if (!transfer.empty()) transfer += ", ";
         transfer += toString(r);
@@ -539,6 +584,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     bool jetChfApplied{false};
     double jetChfMultiplier{1};
     bool jetChfCapped{false};
+    bool jetChfFloored{false};
     /// True ⇒ the bootstrap conduction solve hard-failed (sol.ok is false).
     bool hardFailed{false};
   };
@@ -624,6 +670,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     core.jetChfApplied = jet.applied;
     core.jetChfMultiplier = jetM;
     core.jetChfCapped = jet.capped;
+    core.jetChfFloored = jet.floored;
 
     // --- one evaluation of G (w == nullptr ⇒ bootstrap at uniform flux) -------------------------
     std::vector<double> prevT;  // empty ⇒ undefined (constant-guess warm start)
@@ -851,7 +898,8 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     const bool chfEvaluable = std::isfinite(qCHF) && qCHF > 0;
     if (chfEvaluable) {
       chfRatio = peakEffQpp / qCHF;
-      if (chfRatio >= CHF_WARN_RATIO) core.warnings.push_back(floodedChfMargin(chfRatio));
+      if (chfRatio >= CHF_WARN_RATIO)
+        core.warnings.push_back(floodedChfMargin(chfRatio, jet.applied, jetM));
     }
 
     core.sol = std::move(solF);
@@ -947,6 +995,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
         out.jetChfApplied = core.jetChfApplied;
         out.jetChfMultiplier = core.jetChfMultiplier;
         out.jetChfCapped = core.jetChfCapped;
+        out.jetChfFloored = core.jetChfFloored;
         return out;
       }
 
@@ -998,6 +1047,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     out.jetChfApplied = acc.core.jetChfApplied;
     out.jetChfMultiplier = acc.core.jetChfMultiplier;
     out.jetChfCapped = acc.core.jetChfCapped;
+    out.jetChfFloored = acc.core.jetChfFloored;
     return out;
   }
 
@@ -1030,6 +1080,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
   out.jetChfApplied = core.jetChfApplied;
   out.jetChfMultiplier = core.jetChfMultiplier;
   out.jetChfCapped = core.jetChfCapped;
+  out.jetChfFloored = core.jetChfFloored;
   return out;
 }
 

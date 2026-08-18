@@ -879,7 +879,12 @@ struct FloodedChargeResult {
   double swellFraction{0};   ///< Void (swell) fraction of the liquid column, 0..1.
   double liquidMassKg{0};    ///< Liquid inventory below the level, kg.
   double vaporMassKg{0};     ///< Vapor-space inventory above the level, kg.
-  double chfRatio{0};        ///< Peak pool flux / Zuber CHF at the converged state.
+  /// Peak pool flux / EFFECTIVE CHF at the converged state — i.e. the FLOODED_CHF_MARGIN ratio.
+  /// Under E12 the denominator is the jet-multiplied ceiling inside the jet footprint and the
+  /// plain Zuber value outside it; with no jet spec it is Zuber CHF exactly, as before. This is a
+  /// SERIALIZED M2 output, and it is the second carrier of the effective ratio alongside the
+  /// (never-serialized) SolveForFloodedChf stash — review B-4/MINOR-4.
+  double chfRatio{0};
   int outerIterations{0};    ///< Outer quasi-static iterations consumed (cap 6).
   bool converged{true};      ///< False ⇒ FLOODED_LEVEL_NOT_CONVERGED, best iterate.
 };
@@ -899,8 +904,14 @@ struct FloodedJetTarget {
 /// flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
 /// target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
 /// closure does NOT. Absent ⇒ byte-identical to the pre-E12 flooded path (the byte-frozen
-/// guarantee, D-E12-3). RUNTIME-ONLY, like its owner FloodedPoolSpec (mirror of the web
-/// FloodedJetSpec in src/engine/types.ts).
+/// guarantee, D-E12-3). Mirror of the web FloodedJetSpec in src/engine/types.ts.
+///
+/// RUNTIME-ONLY — and, as of this arc, MORE runtime-only than its owner FloodedPoolSpec (review
+/// B-3): FloodedPoolSpec is at least assembled by the lowering layers from design-file
+/// `channels.*` keys (design_lower.cpp), whereas NO design-file key, UI selector or CLI reader
+/// authors a `jet` block anywhere. The only producers today are the engine API and the two
+/// golden-fixture readers. A design-file / UI authoring surface is a recorded follow-up lane and
+/// is NOT part of this arc.
 ///
 /// Drive is `nozzleVelocity` XOR `volumetricFlow` (the array total; per-jet exit velocity is
 /// Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than
@@ -1260,12 +1271,15 @@ struct PlateSimResult {
     /// E12 flooded diagnostics, carried NEXT TO `evaluable` (never serialized, like the rest of
     /// this stash). `jetApplied` is the HARD-DROP-class flag: false ⇒ no jet credit was granted
     /// and `ratio` is against the plain Zuber ceiling everywhere. `jetMultiplier` is the applied
-    /// multiplier (exactly 1 when not applied) and `jetCapped` records that the 3.0 cap bound,
-    /// so a reader can state "capped at 3.0x Zuber" rather than quoting a correlation value the
-    /// model did not use.
+    /// multiplier (exactly 1 when not applied); `jetCapped` records that the 3.0 cap bound and
+    /// `jetFloored` that the sub-unity floor bound, so a reader can state "capped at 3.0x Zuber"
+    /// / "floored at 1.0x" rather than quoting a correlation value the model did not use.
+    /// NEVER SERIALIZED (this whole stash is absent from canonicalPlateResultJson and from the
+    /// golden expected files), so a jet-absent byte cannot move when a field is added here.
     bool jetApplied{false};
     double jetMultiplier{1};
     bool jetCapped{false};
+    bool jetFloored{false};
   };
   std::optional<SolveForFloodedChf> solveForFloodedChf;
 };

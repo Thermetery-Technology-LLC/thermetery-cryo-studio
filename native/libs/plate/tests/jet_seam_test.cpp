@@ -48,10 +48,18 @@ namespace {
 constexpr double TSAT = 250;
 constexpr double POOL_P = 3e5;
 /// Realized: the jet multiplier for the reference array on the TESTFLUID pool at U_n = 1 m/s
-/// (D_n 1 mm, pitch 5 mm, N 9, H 4 mm ⇒ f_arr = 1, no cap).
-constexpr double M_AT_1MS = 2.4960946942231366;
-/// Same array at 2 m/s: the raw correlation gives 3.4003250524289594 and the cap binds.
-constexpr double M_RAW_AT_2MS = 3.4003250524289594;
+/// (D_n 1 mm, pitch 5 mm, N 16, H 4 mm ⇒ f_arr = 1, no cap), aimed at the whole 20x20 mm plate.
+constexpr double M_AT_1MS = 2.3443605927573712;
+/// Same array at 2 m/s: the raw correlation gives 3.1936240535782656 and the cap binds.
+constexpr double M_RAW_AT_2MS = 3.1936240535782656;
+/// The FACE-LOCALITY probe arrays. Under the A-2 area-ratio fix A_r = N·A_n/A_s is evaluated on
+/// the CREDITED surface, so aiming "the same array" at a different rect is not a thing that
+/// exists any more: a different footprint is a different array and a different multiplier. Each
+/// probe therefore carries an array that TILES its own rect exactly (N·pitch² == A_s), which is
+/// what makes all four of these specs realizable and their A_r comparable.
+constexpr double M_CORNER = 2.328166911265666;    ///< N 1 at 0.5 m/s on the 5x5 mm corner
+constexpr double M_HALF = 2.5283470241244306;     ///< N 8 at 1 m/s on the 20x10 mm half-plate
+constexpr double M_DIE = 2.7267727900510983;      ///< N 4 at 1 m/s on the 10x10 mm die rect
 
 cryo::SatTable syntheticTable() {
   const int n = 16;
@@ -107,22 +115,27 @@ PlateSimInput boxInput() {
   return in;
 }
 
-/// The reference in-envelope array (only the pool's density ratio is off-database, which is a
-/// transfer warning, not a drop), aimed at `target`.
-cryo::FloodedJetSpec jetSpec(double un, cryo::FloodedJetTarget target) {
+/// An in-envelope array that TILES `target` exactly (only the pool's density ratio and the
+/// standing confined→unconfined configuration transfer are off-database, both transfer warnings
+/// rather than drops). `jets` and `pitch` are explicit because A-2 made the footprint an input to
+/// the correlation: a spec whose array does not fit its rect is now a HARD DROP, so every probe
+/// below states the array that actually belongs to the rect it aims at.
+cryo::FloodedJetSpec jetSpec(double un, cryo::FloodedJetTarget target, int jets = 16,
+                             double pitch = 5e-3) {
   cryo::FloodedJetSpec j;
-  j.jets = 9;
+  j.jets = jets;
   j.nozzleDiameter = 1e-3;
   j.nozzleVelocity = un;
-  j.pitch = 5e-3;
+  j.pitch = pitch;
   j.standoff = 4e-3;
   j.target = target;
   return j;
 }
 
-/// The whole plate footprint / a 4x4 mm corner far from the die.
+/// The whole plate footprint (4x4 array at 5 mm tiles it exactly) / a 5x5 mm corner far from the
+/// die (one jet) / the die's own rect (2x2).
 const cryo::FloodedJetTarget kWholePlate{0.0, 0.0, 0.02, 0.02};
-const cryo::FloodedJetTarget kCorner{0.0, 0.0, 0.004, 0.004};
+const cryo::FloodedJetTarget kCorner{0.0, 0.0, 0.005, 0.005};
 const cryo::FloodedJetTarget kDieRect{0.005, 0.005, 0.010, 0.010};
 
 bool hasCode(const PlateSimResult& r, const std::string& code) {
@@ -263,15 +276,24 @@ void faceLocality() {
   const double ratio0 = ratioOf(base);
 
   PlateSimInput cornerIn = boxInput();
-  cornerIn.flooded->jet = jetSpec(1.0, kCorner);
+  cornerIn.flooded->jet = jetSpec(0.5, kCorner, 1, 5e-3);
   const PlateSimResult corner = cp::simulatePlate(cornerIn, table);
   check(corner.ok, "face locality: corner-jet solve ok", corner.error.value_or(""));
   // The credit WAS granted — it just landed where the peak is not. `jetApplied` reports the
   // credit, not whether it happened to move the reported scalar.
   check(corner.solveForFloodedChf->jetApplied,
         "face locality: the credit is applied even though the peak is outside the footprint");
-  check(relOk(corner.solveForFloodedChf->jetMultiplier, M_AT_1MS, 1e-12),
-        "face locality: the multiplier is the same number", num(corner.solveForFloodedChf->jetMultiplier));
+  // NOT "the same number" any more, and that is the A-2 fix showing through: A_r is evaluated on
+  // the credited surface, so a 5x5 mm corner with one jet is a DIFFERENT array from a 20x20 mm
+  // plate with sixteen. What face locality pins is that a footprint missing the peak family
+  // leaves chfRatio bit-identical WHATEVER its multiplier — which is the stronger claim.
+  check(relOk(corner.solveForFloodedChf->jetMultiplier, M_CORNER, 1e-12),
+        "face locality: the corner array's own realized multiplier 2.328166911265666",
+        num(corner.solveForFloodedChf->jetMultiplier));
+  check(corner.solveForFloodedChf->jetMultiplier > 2.0,
+        "face locality: ...and it is a LARGE credit, so bit-identity below is not a small-number "
+        "accident",
+        num(corner.solveForFloodedChf->jetMultiplier));
   check(bitEq(ratioOf(corner), ratio0),
         "face locality: chfRatio BIT-IDENTICAL — a face outside the footprint keeps its 1x ceiling",
         num(ratioOf(corner)) + " vs " + num(ratio0));
@@ -282,9 +304,12 @@ void faceLocality() {
   // is still set by that face. This is the honest semantics of a region-local credit, and it is
   // pinned rather than left as a comment.
   PlateSimInput halfIn = boxInput();
-  halfIn.flooded->jet = jetSpec(1.0, cryo::FloodedJetTarget{0.0, 0.0, 0.02, 0.010});
+  halfIn.flooded->jet = jetSpec(1.0, cryo::FloodedJetTarget{0.0, 0.0, 0.02, 0.010}, 8, 5e-3);
   const PlateSimResult half = cp::simulatePlate(halfIn, table);
   check(half.solveForFloodedChf->jetApplied, "face locality: half-plate credit applied");
+  check(relOk(half.solveForFloodedChf->jetMultiplier, M_HALF, 1e-12),
+        "face locality: the half-plate array's realized multiplier 2.5283470241244306",
+        num(half.solveForFloodedChf->jetMultiplier));
   check(bitEq(ratioOf(half), ratio0),
         "face locality: a half-plate footprint leaves the mirrored peak face setting the ceiling",
         num(ratioOf(half)));
@@ -295,8 +320,11 @@ void faceLocality() {
   // interior columns 5..14. A bottom-die rect therefore stamps no submerged face at all. Aiming a
   // jet "at the die" is not the same as aiming it at the faces the pool boils on.
   PlateSimInput dieIn = boxInput();
-  dieIn.flooded->jet = jetSpec(1.0, kDieRect);
+  dieIn.flooded->jet = jetSpec(1.0, kDieRect, 4, 5e-3);
   const PlateSimResult die = cp::simulatePlate(dieIn, table);
+  check(relOk(die.solveForFloodedChf->jetMultiplier, M_DIE, 1e-12),
+        "face locality: the die-rect array's realized multiplier 2.7267727900510983",
+        num(die.solveForFloodedChf->jetMultiplier));
   check(bitEq(ratioOf(die), ratio0),
         "face locality: an interior (die-shaped) footprint stamps no submerged perimeter face",
         num(ratioOf(die)));
@@ -367,7 +395,7 @@ void capAndOverrideThroughTheSeam() {
   const PlateSimResult base = cp::simulatePlate(boxInput(), table);
   const double ratio0 = ratioOf(base);
 
-  // Cap: at 2 m/s the raw correlation gives 3.4003250524289594 and the 3.0 cap binds.
+  // Cap: at 2 m/s the raw correlation gives 3.1936240535782656 and the 3.0 cap binds.
   PlateSimInput capIn = boxInput();
   capIn.flooded->jet = jetSpec(2.0, kWholePlate);
   const PlateSimResult capped = cp::simulatePlate(capIn, table);
@@ -382,9 +410,9 @@ void capAndOverrideThroughTheSeam() {
   // The message must quote BOTH the cap and the correlation value it replaced, so a reader can
   // never mistake the printed ceiling for the correlation's own answer.
   const std::string capMsg = messageOf(capped, "JET_CHF_CAPPED");
-  check(capMsg.find("3.00x cap") != std::string::npos && capMsg.find("3.40x") != std::string::npos,
+  check(capMsg.find("3.00x cap") != std::string::npos && capMsg.find("3.19x") != std::string::npos,
         "cap: the message quotes the cap AND the correlation value it replaced", capMsg);
-  check(relOk(M_RAW_AT_2MS, 3.4003250524289594, 1e-15), "cap: realized raw value pinned");
+  check(relOk(M_RAW_AT_2MS, 3.1936240535782656, 1e-15), "cap: realized raw value pinned");
 
   // Escape hatch: the labeled override, through the same seam.
   PlateSimInput ovIn = boxInput();
@@ -399,10 +427,146 @@ void capAndOverrideThroughTheSeam() {
         num(ratioOf(over)));
   check(hasCode(over, "JET_CHF_OVERRIDE"), "override: JET_CHF_OVERRIDE emitted",
         messageOf(over, "JET_CHF_OVERRIDE"));
-  // The correlation was bypassed, so no transfer disclosure is manufactured for it.
+  // The correlation was bypassed, so no transfer disclosure is manufactured for it — including
+  // the standing configuration transfer (A-1): nothing was transferred from the confined database.
   check(!hasCode(over, "JET_CHF_TRANSFER"),
         "override: no correlation-transfer warning on the bypass path");
   check(fieldsEqual(over, base), "override: T field bit-identical");
+
+  // C-3: THE OVERRIDE-ABOVE-CAP PATH. Reachable, and until this remediation it emitted two
+  // mutually contradictory sentences — "override 3.00x in force" (the CLAMPED value, mislabelled
+  // as the user's) next to "correlation gave 7.00x" (a correlation that was never evaluated).
+  // Both halves are pinned here because neither engine's suite exercised this path at all.
+  PlateSimInput hugeIn = boxInput();
+  cryo::FloodedJetSpec huge = jetSpec(1.0, kWholePlate);
+  huge.chfMultiplier = 7.0;
+  hugeIn.flooded->jet = huge;
+  const PlateSimResult over7 = cp::simulatePlate(hugeIn, table);
+  check(over7.solveForFloodedChf->jetApplied && over7.solveForFloodedChf->jetMultiplier == 3.0 &&
+            over7.solveForFloodedChf->jetCapped,
+        "override+cap: the seam uses the 3.0 cap and flags it",
+        num(over7.solveForFloodedChf->jetMultiplier));
+  const std::string ovMsg = messageOf(over7, "JET_CHF_OVERRIDE");
+  check(ovMsg.find("override 7.00x in force") != std::string::npos,
+        "override+cap: JET_CHF_OVERRIDE quotes the AUTHORED 7.00x, not the clamped 3.00x", ovMsg);
+  const std::string ovCap = messageOf(over7, "JET_CHF_CAPPED");
+  check(ovCap.find("override 7.00x clamped to the 3.00x cap") != std::string::npos,
+        "override+cap: JET_CHF_CAPPED says the override was clamped", ovCap);
+  check(ovCap.find("correlation") == std::string::npos,
+        "override+cap: ...and never invents a correlation result on a path that has none", ovCap);
+  check(relOk(ratioOf(over7), ratio0 / 3.0, 1e-12),
+        "override+cap: the ceiling used is the 3.0 cap", num(ratioOf(over7)));
+
+  // A-4: the FLOOR's mirror of the same disclosure, also on the override path.
+  PlateSimInput weakIn = boxInput();
+  cryo::FloodedJetSpec weak = jetSpec(1.0, kWholePlate);
+  weak.chfMultiplier = 0.8;
+  weakIn.flooded->jet = weak;
+  const PlateSimResult overWeak = cp::simulatePlate(weakIn, table);
+  check(overWeak.solveForFloodedChf->jetApplied &&
+            overWeak.solveForFloodedChf->jetMultiplier == 1.0 &&
+            overWeak.solveForFloodedChf->jetFloored,
+        "override+floor: applied, held at 1.0, and FLAGGED floored",
+        num(overWeak.solveForFloodedChf->jetMultiplier));
+  const std::string ovFloor = messageOf(overWeak, "JET_CHF_FLOORED");
+  check(ovFloor.find("override 0.80x floored to 1.00x") != std::string::npos,
+        "override+floor: JET_CHF_FLOORED names the authored sub-unity value", ovFloor);
+  check(bitEq(ratioOf(overWeak), ratio0),
+        "override+floor: a floored credit leaves chfRatio bit-identical to no jet at all",
+        num(ratioOf(overWeak)));
+  // ...and, unlike a hard drop, it is still an APPLIED credit that says so.
+  check(!hasCode(overWeak, "JET_CHF_DROPPED"),
+        "override+floor: a floored credit is not reported as a dropped one");
+
+  // A-4 on the CORRELATION path, through the seam: a legal-but-weak array floors, warns, and
+  // leaves the ceiling exactly where no jet would have.
+  PlateSimInput faintIn = boxInput();
+  cryo::FloodedJetSpec faint = jetSpec(0.125, kWholePlate, 1, 20e-3);
+  faint.nozzleDiameter = 0.40e-3;
+  faint.standoff = 2e-3;
+  faintIn.flooded->jet = faint;
+  const PlateSimResult faintR = cp::simulatePlate(faintIn, table);
+  check(faintR.solveForFloodedChf->jetApplied && faintR.solveForFloodedChf->jetFloored &&
+            faintR.solveForFloodedChf->jetMultiplier == 1.0,
+        "floor: an in-envelope weak array is applied, floored and flagged",
+        num(faintR.solveForFloodedChf->jetMultiplier));
+  check(hasCode(faintR, "JET_CHF_FLOORED") &&
+            messageOf(faintR, "JET_CHF_FLOORED").find("correlation gave") != std::string::npos,
+        "floor: JET_CHF_FLOORED names the sub-unity correlation value",
+        messageOf(faintR, "JET_CHF_FLOORED"));
+  check(bitEq(ratioOf(faintR), ratio0),
+        "floor: chfRatio bit-identical to the no-jet run", num(ratioOf(faintR)));
+  // ...and the margin sentence stays on the JET-ABSENT wording, because at M = 1.00 the effective
+  // ceiling IS the Zuber ceiling and claiming otherwise would be the same error B-1 fixed.
+  check(messageOf(faintR, "FLOODED_CHF_MARGIN") == messageOf(base, "FLOODED_CHF_MARGIN") ||
+            messageOf(faintR, "FLOODED_CHF_MARGIN").find("up to 1.00x Zuber") != std::string::npos,
+        "floor: the margin sentence does not overclaim at a floored multiplier",
+        messageOf(faintR, "FLOODED_CHF_MARGIN"));
+}
+
+// --- 7b. B-1/C-1: the MARGIN SENTENCE NAMES THE DENOMINATOR IT ACTUALLY USED ---------------------
+// The one string a user reads said "% of Zuber CHF" while the number underneath it was a fraction
+// of a ceiling up to 3x Zuber — on the capped fixture it printed 92.22 % for a rig sitting at
+// 276.7 % of the plain pool limit. The rig here is loaded to 250 W so the 0.7 warn threshold is
+// crossed on BOTH the jet-absent run and the (3x-credited) jet run, which is the only condition
+// under which the two sentences can be compared at all.
+void marginSentenceNamesTheEffectiveCeiling() {
+  const cryo::SatTable table = syntheticTable();
+  PlateSimInput loaded = boxInput();
+  loaded.load.sources[0].power = 250;
+  const PlateSimResult base = cp::simulatePlate(loaded, table);
+  const std::string baseMsg = messageOf(base, "FLOODED_CHF_MARGIN");
+  // THE BYTE-FROZEN ARM. 9 committed jet-absent goldens and 12 SHA-matrix legs carry this text.
+  check(baseMsg.find("% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)") !=
+            std::string::npos,
+        "margin: the jet-absent sentence is byte-identical to the pre-E12 one", baseMsg);
+
+  PlateSimInput jetIn = loaded;
+  jetIn.flooded->jet = jetSpec(2.0, kWholePlate);  // the cap binds: M = 3.00 exactly
+  const PlateSimResult jet = cp::simulatePlate(jetIn, table);
+  check(jet.solveForFloodedChf->jetCapped && jet.solveForFloodedChf->jetMultiplier == 3.0,
+        "margin: the jet rig is the capped one (M = 3.00)",
+        num(jet.solveForFloodedChf->jetMultiplier));
+  const std::string jetMsg = messageOf(jet, "FLOODED_CHF_MARGIN");
+  check(jetMsg.find("% of the jet-informed CHF ceiling") != std::string::npos,
+        "margin: the jet sentence names the JET-INFORMED ceiling", jetMsg);
+  check(jetMsg.find("up to 3.00x Zuber inside the footprint") != std::string::npos,
+        "margin: ...and quotes the multiplier that ceiling was built from", jetMsg);
+  check(jetMsg.find("of Zuber CHF") == std::string::npos,
+        "margin: ...and never claims the plain Zuber denominator it did not use", jetMsg);
+  // The severity ladder is unchanged and still keyed to the EFFECTIVE ratio.
+  check(jetMsg.find("fin-tip dryout risk (threshold check, not a prediction)") != std::string::npos,
+        "margin: the honesty-grammar tail is preserved verbatim on both arms", jetMsg);
+  // A DROPPED credit must fall back to the byte-frozen arm — `applied`, not "a jet was authored",
+  // is what switches the wording.
+  PlateSimInput deadIn = loaded;
+  cryo::FloodedJetSpec dead = jetSpec(1.0, kWholePlate);
+  dead.standoff = 30e-3;
+  deadIn.flooded->jet = dead;
+  check(messageOf(cp::simulatePlate(deadIn, table), "FLOODED_CHF_MARGIN") == baseMsg,
+        "margin: a DROPPED credit prints the jet-absent sentence, byte-identically");
+}
+
+// --- 8. A-2: an unrealizable array is a HARD DROP through the seam --------------------------------
+// The three shipped jet goldens originally carried a 3x3 array on a 5 mm pitch aimed at a 9 mm-wide
+// band — a 10 mm span into 9 mm. End-to-end, that must now be bit-identical to no jet at all.
+void unrealizableArrayDropsThroughTheSeam() {
+  const cryo::SatTable table = syntheticTable();
+  const PlateSimResult base = cp::simulatePlate(boxInput(), table);
+  PlateSimInput badIn = boxInput();
+  badIn.flooded->jet = jetSpec(1.0, cryo::FloodedJetTarget{0.0, 0.0, 0.006, 0.02}, 9, 5e-3);
+  const PlateSimResult bad = cp::simulatePlate(badIn, table);
+  check(bad.ok, "span drop: solve ok", bad.error.value_or(""));
+  check(!bad.solveForFloodedChf->jetApplied, "span drop: jetChfApplied false");
+  check(bad.solveForFloodedChf->jetMultiplier == 1.0, "span drop: multiplier exactly 1",
+        num(bad.solveForFloodedChf->jetMultiplier));
+  check(bitEq(ratioOf(bad), ratioOf(base)),
+        "span drop: chfRatio BIT-IDENTICAL to the no-jet run", num(ratioOf(bad)));
+  check(fieldsEqual(bad, base), "span drop: T field bit-identical to the no-jet run");
+  check(hasCode(bad, "JET_CHF_DROPPED") &&
+            messageOf(bad, "JET_CHF_DROPPED").find("footprintSpan") != std::string::npos,
+        "span drop: JET_CHF_DROPPED names footprintSpan",
+        messageOf(bad, "JET_CHF_DROPPED"));
 }
 
 // --- 7. an off-plate footprint grants a credit that lands nowhere ---------------------------------
@@ -410,7 +574,7 @@ void footprintOffPlate() {
   const cryo::SatTable table = syntheticTable();
   const PlateSimResult base = cp::simulatePlate(boxInput(), table);
   PlateSimInput offIn = boxInput();
-  offIn.flooded->jet = jetSpec(1.0, cryo::FloodedJetTarget{0.5, 0.5, 0.01, 0.01});
+  offIn.flooded->jet = jetSpec(1.0, cryo::FloodedJetTarget{0.5, 0.5, 0.01, 0.01}, 4, 5e-3);
   const PlateSimResult off = cp::simulatePlate(offIn, table);
   check(off.ok, "off-plate: solve ok", off.error.value_or(""));
   check(off.solveForFloodedChf->jetApplied,
@@ -429,6 +593,8 @@ int main() {
   dropSemantics();
   chfEvaluableComposition();
   capAndOverrideThroughTheSeam();
+  marginSentenceNamesTheEffectiveCeiling();
+  unrealizableArrayDropsThroughTheSeam();
   footprintOffPlate();
   return exitCode();
 }

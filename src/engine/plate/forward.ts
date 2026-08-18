@@ -573,6 +573,7 @@ export function runPlateSimForward(
         jetApplied: outcome.jetChfApplied,
         jetMultiplier: outcome.jetChfMultiplier,
         jetCapped: outcome.jetChfCapped,
+        jetFloored: outcome.jetChfFloored,
       };
     }
     // E8/γ (D-E8γ-3, review engine MAJOR-1): flooded now supports a meshed slab. Flooded carries

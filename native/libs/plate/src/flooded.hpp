@@ -185,12 +185,14 @@ struct FloodedOutcome {
   /// stashed alongside it on PlateSimResult::solveForFloodedChf. `jetChfApplied` is the
   /// HARD-DROP-class flag (false ⇒ no credit granted, chfRatio is against the plain Zuber
   /// ceiling everywhere and every byte matches the pre-E12 path). `jetChfMultiplier` is the
-  /// applied multiplier — exactly 1 when not applied — and `jetChfCapped` records that the 3.0
-  /// cap bound, so the printed claim can be "capped at 3.0x Zuber" rather than a correlation
-  /// value the model did not use.
+  /// applied multiplier — exactly 1 when not applied; `jetChfCapped` records that the 3.0 cap
+  /// bound and `jetChfFloored` that the sub-unity floor bound, so the printed claim can be
+  /// "capped at 3.0x Zuber" / "floored at 1.0x" rather than a correlation value the model did
+  /// not use.
   bool jetChfApplied{false};
   double jetChfMultiplier{1};
   bool jetChfCapped{false};
+  bool jetChfFloored{false};
   /// Set iff !ok — there is no solution to post-process (the caller returns an error result;
   /// floodedPool NEVER falls back to another wetted mode).
   std::string error;
@@ -223,7 +225,14 @@ cryo::SimWarning floodedSourceMissing();
 /// Peak submerged-face pool flux vs Zuber (1959) flat-plate CHF: 'warning' at ratio >= 0.7,
 /// 'critical' at ratio >= 1.0 (severity picked from the ratio). Threshold check, not a
 /// dryout prediction — the message says so.
-cryo::SimWarning floodedChfMargin(double ratio);
+///
+/// E12 review B-1/C-1: the DENOMINATOR is the EFFECTIVE ceiling, so the sentence has to name it.
+/// `jetApplied` false ⇒ the message is BYTE-IDENTICAL to the pre-E12 one ("% of Zuber CHF"), which
+/// is what keeps every jet-absent golden and every jet-absent SHA-matrix leg frozen. `jetApplied`
+/// true ⇒ it names the jet-informed ceiling and quotes `multiplier` — because on a capped jet run
+/// the old sentence understated the fraction of the PLAIN pool limit by the full multiplier
+/// (92.22 % printed where the rig sat at 276.7 % of Zuber).
+cryo::SimWarning floodedChfMargin(double ratio, bool jetApplied, double multiplier);
 /// Pool state outside the Cooper (1984) fitted envelope (pr in [0.001, 0.9], M in [2, 200]
 /// g/mol) — the pool-boiling h is extrapolated. Emitted once per solve.
 cryo::SimWarning cooperRange();
@@ -251,12 +260,26 @@ cryo::SimWarning floodedLevelNotConverged(int iterations, double deltaLevel);
 /// value everywhere. `reason` is the JetChfReason spelling (jetChf.hpp toString).
 cryo::SimWarning jetChfDropped(const std::string& reason);
 /// TRANSFER-WARN class: the credit IS applied, but the evaluation sits outside the fitted
-/// database, so the jet-informed ceiling carries the correlation-transfer uncertainty. NEVER
-/// silenceable — for this product's pool pressures the density-ratio term always fires.
+/// database (or, for configurationTransfer, outside the fitted CONFIGURATION), so the
+/// jet-informed ceiling carries the correlation-transfer uncertainty. NEVER silenceable — the
+/// confined→unconfined configurationTransfer fires on every applied correlation credit, and for
+/// this product's pool pressures the density-ratio term always fires too.
 cryo::SimWarning jetChfTransfer(const std::string& reasons);
-/// The 3.0 cap bound: the reported ceiling is THE CAP, not the correlation value (`raw`).
+/// The 3.0 cap bound on the CORRELATION path: the reported ceiling is THE CAP, not the
+/// correlation value (`raw`).
 cryo::SimWarning jetChfCapped(double raw);
+/// The 3.0 cap bound on the OVERRIDE path (review C-3): a distinct sentence, because the old one
+/// said "correlation gave 7.00x" about a number the user authored and the correlation never
+/// produced. `authored` is the user's own pre-clamp chfMultiplier.
+cryo::SimWarning jetChfOverrideCapped(double authored);
+/// The sub-unity FLOOR bound on the CORRELATION path (review A-4): Eq. (9) asked for less than
+/// 1.0 and the ceiling was held at the plain Zuber value inside the footprint. `raw` is that
+/// sub-unity value — the exact mirror of jetChfCapped's disclosure.
+cryo::SimWarning jetChfFloored(double raw);
+/// The sub-unity FLOOR bound on the OVERRIDE path — same split as jetChfOverrideCapped.
+cryo::SimWarning jetChfOverrideFloored(double authored);
 /// The labeled chfMultiplier escape hatch is in force (the correlation was not evaluated).
-cryo::SimWarning jetChfOverride(double multiplier);
+/// `authored` is the user's own value, NOT the clamped one (review C-3).
+cryo::SimWarning jetChfOverride(double authored);
 
 }  // namespace cryo::plate

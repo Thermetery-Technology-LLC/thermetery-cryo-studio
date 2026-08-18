@@ -116,7 +116,10 @@ import {
   floodLevelClamped,
   jetChfCapped,
   jetChfDropped,
+  jetChfFloored,
   jetChfOverride,
+  jetChfOverrideCapped,
+  jetChfOverrideFloored,
   jetChfTransfer,
 } from './warnings';
 
@@ -253,6 +256,7 @@ export type FloodedOutcome =
       jetChfApplied: boolean;
       jetChfMultiplier: number;
       jetChfCapped: boolean;
+      jetChfFloored: boolean;
     }
   | { ok: false; error: string; warnings: SimWarning[] };
 
@@ -299,6 +303,7 @@ type CoreOutcome =
       jetApplied: boolean;
       jetMultiplier: number;
       jetCapped: boolean;
+      jetFloored: boolean;
       /** True ⇒ the bootstrap conduction solve hard-failed (sol.ok is false). */
       hardFailed: boolean;
     };
@@ -373,6 +378,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     multiplier: 1,
     applied: false,
     capped: false,
+    floored: false,
     nozzleVelocity: 0,
     evaluatedVelocity: 0,
     arrivalFraction: 0,
@@ -387,17 +393,30 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     // Warning surface (D-E12-5/6): hard-drop reasons are collected into ONE dropped warning
     // naming the first (they are mutually exclusive by construction — the resolver returns at
     // the first one); transfer reasons are collected into ONE transfer warning listing all of
-    // them; cap and override get their own advisory rows.
+    // them; cap, floor and override get their own advisory rows.
+    //
+    // OVERRIDE vs CORRELATION (review C-3). On the override path there is no correlation value at
+    // all, so the clamp and the floor must quote the USER'S OWN authored number and must not use
+    // the word "correlation": jetChfOverrideCapped / jetChfOverrideFloored do exactly that. The
+    // previous code did the opposite of what its comment claimed — it fed the authored value into
+    // a "correlation gave Nx" sentence, which is the one thing the comment said to avoid.
+    const authored = flooded.jet.chfMultiplier;
     let transfer = '';
     for (const r of jet.reasons) {
       if (isJetChfHardDrop(r)) {
         jetWarnings.push(jetChfDropped(r));
       } else if (r === 'override') {
-        jetWarnings.push(jetChfOverride(jet.multiplier));
+        jetWarnings.push(jetChfOverride(authored ?? 0));
       } else if (r === 'capped') {
-        // On the override path there is no correlation value to quote; report the override's own
-        // pre-clamp request instead so the message never invents a correlation result.
-        jetWarnings.push(jetChfCapped(jet.rawMultiplier > 0 ? jet.rawMultiplier : (flooded.jet.chfMultiplier ?? 0)));
+        jetWarnings.push(
+          authored !== undefined ? jetChfOverrideCapped(authored) : jetChfCapped(jet.rawMultiplier),
+        );
+      } else if (r === 'floored') {
+        jetWarnings.push(
+          authored !== undefined
+            ? jetChfOverrideFloored(authored)
+            : jetChfFloored(jet.rawMultiplier),
+        );
       } else {
         if (transfer !== '') transfer += ', ';
         transfer += r;
@@ -495,6 +514,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
         jetApplied: false,
         jetMultiplier: 1,
         jetCapped: false,
+        jetFloored: false,
         hardFailed: !sol.ok,
       };
     }
@@ -561,7 +581,8 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
      *  to another mode). Checked on the FIRST evaluation of whichever bootstrap ran. */
     const hardFailOutcome = (ev: Evaluation): CoreOutcome => ({
       kind: 'ok', sol: ev.sol, robin: ev.robin, warnings: coreWarnings, Q: ev.Q, chfRatio: 0, chfEvaluable: false,
-      jetApplied: jet.applied, jetMultiplier: jetM, jetCapped: jet.capped, hardFailed: true,
+      jetApplied: jet.applied, jetMultiplier: jetM, jetCapped: jet.capped,
+      jetFloored: jet.floored, hardFailed: true,
     });
     /**
      * Is a sampled warm wall field USABLE as a Picard bootstrap? ONE predicate, two conditions, both
@@ -729,12 +750,14 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     const chfEvaluable = Number.isFinite(qCHF) && qCHF > 0;
     if (chfEvaluable) {
       chfRatio = peakEffQpp / qCHF;
-      if (chfRatio >= CHF_WARN_RATIO) coreWarnings.push(floodedChfMargin(chfRatio));
+      if (chfRatio >= CHF_WARN_RATIO)
+        coreWarnings.push(floodedChfMargin(chfRatio, jet.applied, jetM));
     }
 
     return {
       kind: 'ok', sol: solF, robin: accepted.robin, warnings: coreWarnings, Q: QFinal, chfRatio, chfEvaluable,
-      jetApplied: jet.applied, jetMultiplier: jetM, jetCapped: jet.capped, hardFailed: false,
+      jetApplied: jet.applied, jetMultiplier: jetM, jetCapped: jet.capped,
+      jetFloored: jet.floored, hardFailed: false,
     };
   };
 
@@ -797,7 +820,8 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
         return {
           ok: true, sol: core.sol, robin: core.robin, Tsat, warnings,
           chfRatio: core.chfRatio, chfEvaluable: core.chfEvaluable,
-          jetChfApplied: core.jetApplied, jetChfMultiplier: core.jetMultiplier, jetChfCapped: core.jetCapped,
+          jetChfApplied: core.jetApplied, jetChfMultiplier: core.jetMultiplier,
+          jetChfCapped: core.jetCapped, jetChfFloored: core.jetFloored,
         };
       }
 
@@ -839,7 +863,8 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     return {
       ok: true, sol: acc.core.sol, robin: acc.core.robin, Tsat, warnings, charge,
       chfRatio: acc.core.chfRatio, chfEvaluable: acc.core.chfEvaluable,
-      jetChfApplied: acc.core.jetApplied, jetChfMultiplier: acc.core.jetMultiplier, jetChfCapped: acc.core.jetCapped,
+      jetChfApplied: acc.core.jetApplied, jetChfMultiplier: acc.core.jetMultiplier,
+      jetChfCapped: acc.core.jetCapped, jetChfFloored: acc.core.jetFloored,
     };
   }
 
@@ -860,6 +885,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
   return {
     ok: true, sol: core.sol, robin: core.robin, Tsat, warnings,
     chfRatio: core.chfRatio, chfEvaluable: core.chfEvaluable,
-    jetChfApplied: core.jetApplied, jetChfMultiplier: core.jetMultiplier, jetChfCapped: core.jetCapped,
+    jetChfApplied: core.jetApplied, jetChfMultiplier: core.jetMultiplier,
+    jetChfCapped: core.jetCapped, jetChfFloored: core.jetFloored,
   };
 }

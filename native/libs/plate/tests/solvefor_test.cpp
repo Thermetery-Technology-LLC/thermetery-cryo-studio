@@ -755,11 +755,13 @@ void testFloodedJetChfInheritance() {
   const double pBase = rBase.solveForResult->allowablePower.value_or(0.0);
 
   // The whole submerged surface is inside the footprint, so the ceiling rises everywhere: the
-  // reference array on the TESTFLUID pool at 1 m/s gives M = 2.4960946942231366.
+  // reference array on the TESTFLUID pool at 1 m/s gives M = 2.3443605927573712.
+  // A-2: the 4x4 array at a 5 mm pitch TILES the 20x20 mm target exactly (16·25 mm² = 400 mm²),
+  // so the spec is realizable — its 15 mm span fits, and A_r = N·A_n/A_s is the identity form.
   cryo::PlateSimInput jetIn = floodedInput(100);
   jetIn.solveFor = cryo::SolveForSpec{"die", limit};
   cryo::FloodedJetSpec jet;
-  jet.jets = 9;
+  jet.jets = 16;
   jet.nozzleDiameter = 1e-3;
   jet.nozzleVelocity = 1.0;
   jet.pitch = 5e-3;
@@ -778,11 +780,11 @@ void testFloodedJetChfInheritance() {
             tag + ": bindingConstraint stays 'chf' under a jet",
             s.bindingConstraint.value_or("(none)"));
   // (1) allowable power rises. Realized band, not a bare `>`: the crossing moves as
-  // M^(1/slope) with the measured dln(ratio)/dln(P) slope ~1.09-1.13, so M = 2.496 buys
-  // roughly 2.2-2.3x. A band this tight fails if the multiplier is silently 1, if it is applied
+  // M^(1/slope) with the measured dln(ratio)/dln(P) slope ~1.09-1.13, so M = 2.344 buys
+  // roughly 2.1-2.2x. A band this tight fails if the multiplier is silently 1, if it is applied
   // twice, or if the cap leaked in.
   ct::check(pJet > 1.9 * pBase && pJet < 2.7 * pBase,
-            tag + ": allowable power rises ~2.2x under the jet ceiling",
+            tag + ": allowable power rises ~2.1x under the jet ceiling",
             "base=" + std::to_string(pBase) + " jet=" + std::to_string(pJet));
   // The junction is still honestly below the limit — the rise is a CHF story, not a Tj story.
   ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp < limit,
@@ -798,8 +800,8 @@ void testFloodedJetChfInheritance() {
                 : "ratio=absent");
   // The stash reports WHY the ceiling moved, so a reader is never left guessing.
   ct::check(r.solveForFloodedChf->jetApplied &&
-                std::abs(r.solveForFloodedChf->jetMultiplier - 2.4960946942231366) < 1e-12,
-            tag + ": the stash carries the applied multiplier 2.4960946942231366",
+                std::abs(r.solveForFloodedChf->jetMultiplier - 2.3443605927573712) < 1e-12,
+            tag + ": the stash carries the applied multiplier 2.3443605927573712",
             std::to_string(r.solveForFloodedChf->jetMultiplier));
 
   // A DROPPED jet credit must leave the whole search bit-identical to the jet-absent rig — the

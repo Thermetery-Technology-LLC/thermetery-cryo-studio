@@ -16,6 +16,7 @@
 // ============================================================================================
 #include "cryo/plate/channels/jetChf.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include "cryo/plate/channels/correlations.hpp"  // zuberCHF — the incumbent ceiling, untouched
@@ -62,6 +63,23 @@ double arrivalFractionOf(double nozzleDiameter, double standoff) {
 
 }  // namespace
 
+double jetStandoffPoolLimit(double nozzleDiameter) {
+  return std::min(kJetStandoffPoolLimitM, kJetStandoffPoolLimitDiameters * nozzleDiameter);
+}
+
+// A-2(ii). Nearest-square factorization: walk DOWN from floor(sqrt(N)) to the first divisor. The
+// loop is bounded by sqrt(N) and terminates at 1, which divides every N — so a prime falls
+// straight through to the 1-D line 1xN, which is the documented rule and not an accident.
+JetArrayShape jetArrayShape(int jets) {
+  if (jets < 1) return JetArrayShape{1, 1};
+  int rows = static_cast<int>(std::sqrt(static_cast<double>(jets)));
+  if (rows < 1) rows = 1;
+  // sqrt() rounding guard: never let the seed claim rows*rows > jets.
+  while (rows > 1 && rows * rows > jets) --rows;
+  while (rows > 1 && jets % rows != 0) --rows;
+  return JetArrayShape{rows, jets / rows};
+}
+
 bool isJetChfHardDrop(JetChfReason r) {
   switch (r) {
     case JetChfReason::SpecInvalid:
@@ -69,17 +87,21 @@ bool isJetChfHardDrop(JetChfReason r) {
     case JetChfReason::StandoffPoolLimit:
     case JetChfReason::ArrivalVelocityFloor:
     case JetChfReason::GeometryDegenerate:
+    case JetChfReason::FootprintSpan:
     case JetChfReason::ZuberUnavailable:
       return true;
     case JetChfReason::Override:
     case JetChfReason::Capped:
+    case JetChfReason::Floored:
     case JetChfReason::VelocityCeilingClamped:
+    case JetChfReason::ConfigurationTransfer:
     case JetChfReason::DensityRatioTransfer:
     case JetChfReason::NozzleDiameterTransfer:
     case JetChfReason::PitchTransfer:
     case JetChfReason::AreaRatioTransfer:
     case JetChfReason::JetCountTransfer:
     case JetChfReason::StandoffRatioTransfer:
+    case JetChfReason::CellConsistencyTransfer:
       return false;
   }
   return false;  // unreachable: the switch is exhaustive (-Werror=switch guards it)
@@ -97,14 +119,20 @@ const char* toString(JetChfReason r) {
       return "arrivalVelocityFloor";
     case JetChfReason::GeometryDegenerate:
       return "geometryDegenerate";
+    case JetChfReason::FootprintSpan:
+      return "footprintSpan";
     case JetChfReason::ZuberUnavailable:
       return "zuberUnavailable";
     case JetChfReason::Override:
       return "override";
     case JetChfReason::Capped:
       return "capped";
+    case JetChfReason::Floored:
+      return "floored";
     case JetChfReason::VelocityCeilingClamped:
       return "velocityCeilingClamped";
+    case JetChfReason::ConfigurationTransfer:
+      return "configurationTransfer";
     case JetChfReason::DensityRatioTransfer:
       return "densityRatioTransfer";
     case JetChfReason::NozzleDiameterTransfer:
@@ -117,6 +145,8 @@ const char* toString(JetChfReason r) {
       return "jetCountTransfer";
     case JetChfReason::StandoffRatioTransfer:
       return "standoffRatioTransfer";
+    case JetChfReason::CellConsistencyTransfer:
+      return "cellConsistencyTransfer";
   }
   return "unknown";  // unreachable: the switch is exhaustive
 }
@@ -129,7 +159,8 @@ const char* toString(JetChfReason r) {
 //   q"_jet = C1 · ρg · hfg · U · [σ/(ρf·U²·(√2·L_c − D_n))]^C2 · (ρf/ρg)^(2/3) · A_r^C3 · N^C5
 //
 // with both Jakob brackets identically 1 because ΔT_sub,in = 0 in a saturated pool. A_r is the
-// jet-cell area ratio A_n/A_c = (π/4)(D_n/pitch)², which the authors state is exactly N·A_n/A_s;
+// authors' own A_r = N·A_n/A_s, evaluated on the CREDITED surface `footprintArea` — see the
+// banner's A_r note for why the alternative A_n/A_c reading is not usable on this schema.
 // √2·L_c is the diagonal of the unit jet cell — CHF is expected at the cell's farthest corners,
 // which is where the characteristic length comes from.
 //
@@ -138,9 +169,9 @@ const char* toString(JetChfReason r) {
 // property dependence collapses to ρg^(−1/6)·ρf^0.140·σ^0.027).
 // --------------------------------------------------------------------------------------------
 double jetChfRawMultiplier(double arrivalVelocity, double nozzleDiameter, double pitch, int jets,
-                           const JetChfSat& sat) {
+                           double footprintArea, const JetChfSat& sat) {
   const double nozzleArea = 0.25 * PI * nozzleDiameter * nozzleDiameter;
-  const double areaRatio = nozzleArea / (pitch * pitch);
+  const double areaRatio = static_cast<double>(jets) * nozzleArea / footprintArea;
   const double charLength = std::sqrt(2.0) * pitch - nozzleDiameter;
   const double weberInv =
       sat.sigma / (sat.rhoF * arrivalVelocity * arrivalVelocity * charLength);
@@ -167,10 +198,13 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
     out.reasons.push_back(JetChfReason::TargetRange);
     return out;  // multiplier 1.0, applied false
   }
+  const double footprintArea = spec.target.w * spec.target.d;
 
   // D-E12-6 LABELED ESCAPE HATCH. Mutually exclusive with the correlation BY PRECEDENCE: when
   // present, no correlation input is read, no derate runs and no envelope test fires — but the
-  // cap and the no-penalty floor still bind, and the override is always reported.
+  // cap and the no-penalty floor still bind (BOTH now reported, A-4), and the override is always
+  // reported. No ConfigurationTransfer either: nothing was transferred from the confined database
+  // on this path, because the correlation was never evaluated.
   if (spec.chfMultiplier.has_value()) {
     const double m = *spec.chfMultiplier;
     if (!std::isfinite(m) || m <= 0) {
@@ -182,8 +216,12 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
       out.multiplier = kJetChfMultiplierCap;
       out.capped = true;
       out.reasons.push_back(JetChfReason::Capped);
+    } else if (m < 1.0) {
+      out.multiplier = 1.0;  // no penalty: a jet never lowers the ceiling
+      out.floored = true;
+      out.reasons.push_back(JetChfReason::Floored);
     } else {
-      out.multiplier = m < 1.0 ? 1.0 : m;  // no penalty: a jet never lowers the ceiling
+      out.multiplier = m;
     }
     out.applied = true;
     return out;
@@ -205,8 +243,9 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
 
   // --- HARD GATE: the Katto & Kunihiro pool-boiling standoff -------------------------------------
   // Checked before anything else physical: beyond it the answer is "this is pool boiling", and no
-  // amount of velocity or geometry changes that.
-  if (spec.standoff >= kJetStandoffPoolLimitM) {
+  // amount of velocity or geometry changes that. A-7: the gate is min(30 mm, 25·D_n) — the
+  // absolute observation and its dimensionless reading, whichever bites first.
+  if (spec.standoff >= jetStandoffPoolLimit(dn)) {
     out.reasons.push_back(JetChfReason::StandoffPoolLimit);
     return out;
   }
@@ -228,10 +267,25 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
 
   // --- correlation geometry admissibility --------------------------------------------------------
   const double nozzleArea = 0.25 * PI * dn * dn;
-  const double areaRatio = nozzleArea / (spec.pitch * spec.pitch);
+  const double areaRatio = static_cast<double>(spec.jets) * nozzleArea / footprintArea;
   const double charLength = std::sqrt(2.0) * spec.pitch - dn;
   if (!(charLength > 0) || !(areaRatio < 1.0)) {
     out.reasons.push_back(JetChfReason::GeometryDegenerate);
+    return out;
+  }
+
+  // --- A-2(ii) HARD GATE: does the array FIT the surface the credit is stamped on? ---------------
+  // (N, pitch, target) is over-determined and the schema does not make them agree. Centre-to-centre
+  // spans under the documented nearest-square array shape, orientation-agnostic (the longer count
+  // takes the longer side of the rect). If the nozzles cannot be laid out inside the footprint at
+  // all, the three numbers do not describe one array and evaluating Eq. (9) on them would be
+  // inventing a geometry — so the credit is WITHDRAWN rather than derated.
+  const JetArrayShape shape = jetArrayShape(spec.jets);
+  const double spanShort = static_cast<double>(shape.rows - 1) * spec.pitch;
+  const double spanLong = static_cast<double>(shape.cols - 1) * spec.pitch;
+  if (spanShort > std::min(spec.target.w, spec.target.d) ||
+      spanLong > std::max(spec.target.w, spec.target.d)) {
+    out.reasons.push_back(JetChfReason::FootprintSpan);
     return out;
   }
 
@@ -262,6 +316,12 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   }
 
   // --- TRANSFER-WARN envelope tests (credit still applies; NEVER silenceable) --------------------
+  // A-1 first, and unconditionally: the confined→unconfined configuration transfer is a property
+  // of the PRODUCT, not of any number in this spec, so it fires on every applied correlation
+  // credit whether or not the run is otherwise in-envelope. (It is pushed here rather than at the
+  // end so that a non-finite raw value below, which replaces `reasons` wholesale, still cannot
+  // leave a withdrawn credit advertising a transfer.)
+  out.reasons.push_back(JetChfReason::ConfigurationTransfer);
   const double densityRatio = sat.rhoF / sat.rhoG;
   if (densityRatio < kJetDensityRatioMin || densityRatio > kJetDensityRatioMax)
     out.reasons.push_back(JetChfReason::DensityRatioTransfer);
@@ -276,9 +336,16 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   const double standoffRatio = spec.standoff / dn;
   if (standoffRatio < kJetStandoffRatioMin || standoffRatio > kJetStandoffRatioMax)
     out.reasons.push_back(JetChfReason::StandoffRatioTransfer);
+  // A-2(iii): the array fits (the span gate passed) but its own cells and the credited surface
+  // may still disagree in AREA. Direction-free symmetric ratio; see kJetCellMismatchTolerance.
+  const double cellArea = static_cast<double>(spec.jets) * spec.pitch * spec.pitch;
+  const double cellMismatch =
+      std::max(cellArea / footprintArea, footprintArea / cellArea) - 1.0;
+  if (!(cellMismatch <= kJetCellMismatchTolerance))
+    out.reasons.push_back(JetChfReason::CellConsistencyTransfer);
 
   // --- evaluate, fade, clamp ---------------------------------------------------------------------
-  const double raw = jetChfRawMultiplier(uArr, dn, spec.pitch, spec.jets, sat);
+  const double raw = jetChfRawMultiplier(uArr, dn, spec.pitch, spec.jets, footprintArea, sat);
   if (!std::isfinite(raw)) {
     // Defence in depth: an in-envelope non-finite is a correlation bug, and the honest response is
     // still to withdraw the credit rather than propagate a poisoned ceiling.
@@ -300,8 +367,14 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
     out.multiplier = kJetChfMultiplierCap;
     out.capped = true;
     out.reasons.push_back(JetChfReason::Capped);
+  } else if (faded < 1.0) {
+    // A-4: the FLOOR, with the cap's machinery. `applied` stays true — the credit was granted and
+    // evaluated; it just bought nothing, and saying so is the point.
+    out.multiplier = 1.0;
+    out.floored = true;
+    out.reasons.push_back(JetChfReason::Floored);
   } else {
-    out.multiplier = faded < 1.0 ? 1.0 : faded;  // no penalty: a jet never lowers the ceiling
+    out.multiplier = faded;
   }
   out.applied = true;
   return out;

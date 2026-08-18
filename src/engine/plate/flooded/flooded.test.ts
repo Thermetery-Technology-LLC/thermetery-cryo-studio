@@ -538,6 +538,50 @@ describe('level-from-charge inverse via runPlateSim — E4/P3 M2', () => {
     expect(b.Tmax).toBe(a.Tmax);
     expect(Array.from(b.T)).toEqual(Array.from(a.T));
   });
+
+  // E12 review B-4 / MINOR-4. `FloodedChargeResult.chfRatio` is a SERIALIZED M2 output and it is
+  // the SECOND carrier of the effective-CHF ratio, next to the (never-serialized)
+  // FloodedChfDiagnostics side channel that the arc documented. No fixture combines `jet` with
+  // `chargeInverse`, so nothing on disk exercised the combination at all — this is that pin.
+  //
+  // The escape hatch is used deliberately: it fixes M at exactly 2.0 with no correlation, no
+  // envelope band and no footprint arithmetic in the way, so the claim under test is purely "the
+  // serialized ratio is the EFFECTIVE one". A whole-domain target guarantees the peak face is
+  // inside the footprint whatever the fin mesh's extent.
+  it('E12: a jet + chargeInverse run serializes the EFFECTIVE chfRatio, and moves nothing else', { timeout: 120_000 }, () => {
+    const commanded = EXTERNAL_KG + 5.5e-4;
+    const base = runPlateSim(chargeInput(commanded, 100), () => {}, syntheticTable());
+    const jetIn = chargeInput(commanded, 100);
+    jetIn.flooded = {
+      ...jetIn.flooded!,
+      jet: {
+        jets: 1,
+        nozzleDiameter: 1e-3,
+        nozzleVelocity: 1.0,
+        pitch: 5e-3,
+        standoff: 4e-3,
+        target: { x: 0, y: 0, w: 1, d: 1 },
+        chfMultiplier: 2.0,
+      },
+    };
+    const jet = runPlateSim(jetIn, () => {}, syntheticTable());
+    expect(jet.ok).toBe(true);
+    const b = base.flooded!;
+    const j = jet.flooded!;
+    // D-E12-2: the jet moves a CEILING, never a duty — so the whole level/charge solve, which is
+    // driven by the duty, is bit-identical.
+    expect(j.levelFraction).toBe(b.levelFraction);
+    expect(j.levelHeightM).toBe(b.levelHeightM);
+    expect(j.swellFraction).toBe(b.swellFraction);
+    expect(j.liquidMassKg).toBe(b.liquidMassKg);
+    expect(j.vaporMassKg).toBe(b.vaporMassKg);
+    expect(j.outerIterations).toBe(b.outerIterations);
+    expect(Array.from(jet.T)).toEqual(Array.from(base.T));
+    // ...and the ONE number that moves is the ratio, by exactly 1/M.
+    expect(b.chfRatio).toBeGreaterThan(0);
+    expect(Math.abs(j.chfRatio - b.chfRatio / 2.0) / (b.chfRatio / 2.0)).toBeLessThanOrEqual(1e-12);
+    expect(jet.warnings.map((w) => w.code)).toContain('JET_CHF_OVERRIDE');
+  });
 });
 
 // ---------------------------------------------------------------------------

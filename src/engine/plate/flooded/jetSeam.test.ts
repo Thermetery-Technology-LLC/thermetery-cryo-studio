@@ -36,9 +36,20 @@ const POOL_P = 3e5;
  * Realized: the jet multiplier for the reference array on the TESTFLUID pool at U_n = 1 m/s
  * (D_n 1 mm, pitch 5 mm, N 9, H 4 mm ⇒ f_arr = 1, no cap).
  */
-const M_AT_1MS = 2.4960946942231366;
+const M_AT_1MS = 2.3443605927573712;
 /** Same array at 2 m/s: the raw correlation gives 3.4003250524289594 and the cap binds. */
-const M_RAW_AT_2MS = 3.4003250524289594;
+const M_RAW_AT_2MS = 3.1936240535782656;
+/**
+ * The FACE-LOCALITY probe arrays. Under the A-2 area-ratio fix A_r = N·A_n/A_s is evaluated on the
+ * CREDITED surface, so aiming "the same array" at a different rect is not a thing that exists any
+ * more: a different footprint is a different array and a different multiplier. Each probe
+ * therefore carries an array that TILES its own rect exactly (N·pitch² === A_s), which is what
+ * makes all four of these specs realizable and their A_r comparable.
+ * Native twin: jet_seam_test.cpp M_CORNER / M_HALF / M_DIE.
+ */
+const M_CORNER = 2.328166911265666; // N 1 at 0.5 m/s on the 5x5 mm corner
+const M_HALF = 2.5283470241244306; // N 8 at 1 m/s on the 20x10 mm half-plate
+const M_DIE = 2.7267727900510983; // N 4 at 1 m/s on the 10x10 mm die rect
 
 function syntheticTable(overrides?: Partial<SatTable>): SatTable {
   const n = 16;
@@ -94,13 +105,13 @@ function boxInput(): PlateSimInput {
  * The reference in-envelope array (only the pool's density ratio is off-database, which is a
  * transfer warning, not a drop), aimed at `target`.
  */
-function jetSpec(un: number, target: FloodedJetTarget): FloodedJetSpec {
-  return { jets: 9, nozzleDiameter: 1e-3, nozzleVelocity: un, pitch: 5e-3, standoff: 4e-3, target };
+function jetSpec(un: number, target: FloodedJetTarget, jets = 16, pitch = 5e-3): FloodedJetSpec {
+  return { jets, nozzleDiameter: 1e-3, nozzleVelocity: un, pitch, standoff: 4e-3, target };
 }
 
 /** The whole plate footprint / a 4x4 mm corner far from the die / the die's own rect. */
 const WHOLE_PLATE: FloodedJetTarget = { x: 0, y: 0, w: 0.02, d: 0.02 };
-const CORNER: FloodedJetTarget = { x: 0, y: 0, w: 0.004, d: 0.004 };
+const CORNER: FloodedJetTarget = { x: 0, y: 0, w: 0.005, d: 0.005 };
 const DIE_RECT: FloodedJetTarget = { x: 0.005, y: 0.005, w: 0.01, d: 0.01 };
 
 interface Run {
@@ -116,8 +127,8 @@ function run(input: PlateSimInput, table: SatTable = syntheticTable()): Run {
   return { result, chf: diagnostics.floodedChf! };
 }
 
-function withJet(jet: FloodedJetSpec): PlateSimInput {
-  const input = boxInput();
+function withJet(jet: FloodedJetSpec, base?: PlateSimInput): PlateSimInput {
+  const input = base ? structuredClone(base) : boxInput();
   input.flooded = { ...input.flooded!, jet };
   return input;
 }
@@ -211,11 +222,13 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     expect(Object.is(jet.result.TbaseAvg, base.result.TbaseAvg)).toBe(true);
     expect(Object.is(jet.result.Rjc, base.result.Rjc)).toBe(true);
     expect(Object.is(jet.result.totalPower, base.result.totalPower)).toBe(true);
-    // The transfer disclosure fires (this pool's rhoF/rhoG is 120, off-database) and no drop did.
+    // The transfer disclosure fires (this pool's rhoF/rhoG is 120, off-database; and the standing
+    // confined→unconfined configuration transfer fires on EVERY applied correlation credit) and no
+    // drop did. The message text is byte-pinned against the native twin.
     expect(hasCode(jet, 'JET_CHF_TRANSFER'), messageOf(jet, 'JET_CHF_TRANSFER')).toBe(true);
     expect(messageOf(jet, 'JET_CHF_TRANSFER')).toBe(
-      'jet CHF: correlation transfer outside the fitted database (densityRatioTransfer) - the ' +
-        'jet-informed ceiling carries +/-30-50% uncertainty.',
+      'jet CHF: correlation transfer outside the fitted database (configurationTransfer, ' +
+        'densityRatioTransfer) - the jet-informed ceiling carries +/-30-50% uncertainty.',
     );
     expect(hasCode(jet, 'JET_CHF_DROPPED')).toBe(false);
   });
@@ -224,12 +237,17 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     const base = run(boxInput());
     const ratio0 = base.chf.ratio;
 
-    const corner = run(withJet(jetSpec(1.0, CORNER)));
+    const corner = run(withJet(jetSpec(0.5, CORNER, 1, 5e-3)));
     expect(corner.result.ok).toBe(true);
     // The credit WAS granted — it just landed where the peak is not. `jetApplied` reports the
     // credit, not whether it happened to move the reported scalar.
     expect(corner.chf.jetApplied).toBe(true);
-    expectRel(corner.chf.jetMultiplier, M_AT_1MS);
+    // NOT "the same number" any more, and that is the A-2 fix showing through: A_r is evaluated on
+    // the credited surface, so a 5x5 mm corner with one jet is a DIFFERENT array from a 20x20 mm
+    // plate with sixteen. What face locality pins is that a footprint missing the peak family
+    // leaves chfRatio bit-identical WHATEVER its multiplier — the stronger claim.
+    expectRel(corner.chf.jetMultiplier, M_CORNER);
+    expect(corner.chf.jetMultiplier).toBeGreaterThan(2.0); // not a small-number accident
     expect(Object.is(corner.chf.ratio, ratio0)).toBe(true);
 
     // A PARTIAL footprint that leaves any near-peak face uncovered changes NOTHING, because
@@ -237,8 +255,9 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     // symmetric rig leaves the mirror-image peak on the +y wall uncovered, so the reported ceiling
     // is still set by that face. This is the honest semantics of a region-local credit, and it is
     // pinned rather than left as a comment.
-    const half = run(withJet(jetSpec(1.0, { x: 0, y: 0, w: 0.02, d: 0.01 })));
+    const half = run(withJet(jetSpec(1.0, { x: 0, y: 0, w: 0.02, d: 0.01 }, 8, 5e-3)));
     expect(half.chf.jetApplied).toBe(true);
+    expectRel(half.chf.jetMultiplier, M_HALF);
     expect(Object.is(half.chf.ratio, ratio0)).toBe(true);
 
     // A footprint aimed at the DIE's own rect also changes nothing here — and for an instructive
@@ -246,13 +265,32 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     // PERIMETER columns (i or j at the grid edge) and on the top layer, while the die rect covers
     // interior columns 5..14. A bottom-die rect therefore stamps no submerged face at all. Aiming a
     // jet "at the die" is not the same as aiming it at the faces the pool boils on.
-    const die = run(withJet(jetSpec(1.0, DIE_RECT)));
+    const die = run(withJet(jetSpec(1.0, DIE_RECT, 4, 5e-3)));
+    expectRel(die.chf.jetMultiplier, M_DIE);
     expect(Object.is(die.chf.ratio, ratio0)).toBe(true);
+  });
+
+  // A-2(ii) through the seam: the three shipped jet goldens originally carried a 3x3 array on a
+  // 5 mm pitch aimed at a 9 mm-wide band — a 10 mm span into 9 mm. End-to-end, an array that
+  // cannot be laid out inside its own footprint must be bit-identical to no jet at all.
+  it('A-2: an array that does not FIT its footprint is a hard drop, bit-for-bit', { timeout: 120_000 }, () => {
+    const base = run(boxInput());
+    const bad = run(withJet(jetSpec(1.0, { x: 0, y: 0, w: 0.006, d: 0.02 }, 9, 5e-3)));
+    expect(bad.result.ok).toBe(true);
+    expect(bad.chf.jetApplied).toBe(false);
+    expect(bad.chf.jetMultiplier).toBe(1);
+    expect(Object.is(bad.chf.ratio, base.chf.ratio)).toBe(true);
+    expect(fieldsEqual(bad, base)).toBe(true);
+    expect(hasCode(bad, 'JET_CHF_DROPPED')).toBe(true);
+    expect(messageOf(bad, 'JET_CHF_DROPPED')).toBe(
+      'jet CHF: no jet credit applied (footprintSpan) - the effective ceiling stays at the ' +
+        'Zuber value everywhere.',
+    );
   });
 
   it('DROP semantics: the 30 mm pool gate reproduces the no-jet run bit-for-bit', { timeout: 120_000 }, () => {
     const base = run(boxInput());
-    const dead = { ...jetSpec(1.0, WHOLE_PLATE), standoff: 30e-3 };
+    const dead = { ...jetSpec(1.0, WHOLE_PLATE), standoff: 30e-3 }; // past min(30 mm, 25·D_n)
     const r = run(withJet(dead));
     expect(r.result.ok).toBe(true);
     expect(r.chf.jetApplied).toBe(false);
@@ -296,7 +334,7 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     const base = run(boxInput());
     const ratio0 = base.chf.ratio;
 
-    // Cap: at 2 m/s the raw correlation gives 3.4003250524289594 and the 3.0 cap binds.
+    // Cap: at 2 m/s the raw correlation gives 3.1936240535782656 and the 3.0 cap binds.
     const capped = run(withJet(jetSpec(2.0, WHOLE_PLATE)));
     expect(capped.chf.jetCapped).toBe(true);
     expect(capped.chf.jetMultiplier).toBe(3.0);
@@ -306,12 +344,12 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     // never mistake the printed ceiling for the correlation's own answer.
     const capMsg = messageOf(capped, 'JET_CHF_CAPPED');
     expect(capMsg).toContain('3.00x cap');
-    expect(capMsg).toContain('3.40x');
+    expect(capMsg).toContain('3.19x');
     expect(capMsg).toBe(
-      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.40x) - the ceiling claim ' +
+      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.19x) - the ceiling claim ' +
         'is the cap, not the correlation value.',
     );
-    expect(M_RAW_AT_2MS.toFixed(2)).toBe('3.40'); // the realized raw value the message quotes
+    expect(M_RAW_AT_2MS.toFixed(2)).toBe('3.19'); // the realized raw value the message quotes
 
     // Escape hatch: the labeled override, through the same seam.
     const over = run(withJet({ ...jetSpec(1.0, WHOLE_PLATE), chfMultiplier: 2.0 }));
@@ -322,14 +360,90 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     expect(messageOf(over, 'JET_CHF_OVERRIDE')).toBe(
       'jet CHF: explicit chfMultiplier override 2.00x in force - the correlation was not evaluated.',
     );
-    // The correlation was bypassed, so no transfer disclosure is manufactured for it.
+    // The correlation was bypassed, so no transfer disclosure is manufactured for it — including
+    // the standing configuration transfer (A-1): nothing was transferred from the confined database.
     expect(hasCode(over, 'JET_CHF_TRANSFER')).toBe(false);
     expect(fieldsEqual(over, base)).toBe(true);
+
+    // C-3: THE OVERRIDE-ABOVE-CAP PATH. Reachable, and until this remediation it emitted two
+    // mutually contradictory sentences — "override 3.00x in force" (the CLAMPED value, mislabelled
+    // as the user's) next to "correlation gave 7.00x" (a correlation that was never evaluated).
+    // Neither engine's suite exercised this path at all.
+    const over7 = run(withJet({ ...jetSpec(1.0, WHOLE_PLATE), chfMultiplier: 7.0 }));
+    expect(over7.chf.jetApplied).toBe(true);
+    expect(over7.chf.jetMultiplier).toBe(3.0);
+    expect(over7.chf.jetCapped).toBe(true);
+    expect(messageOf(over7, 'JET_CHF_OVERRIDE')).toBe(
+      'jet CHF: explicit chfMultiplier override 7.00x in force - the correlation was not evaluated.',
+    );
+    expect(messageOf(over7, 'JET_CHF_CAPPED')).toBe(
+      'jet CHF: explicit chfMultiplier override 7.00x clamped to the 3.00x cap - the ceiling ' +
+        'claim is the cap, not the authored value.',
+    );
+    expect(messageOf(over7, 'JET_CHF_CAPPED')).not.toContain('correlation');
+    expectRel(over7.chf.ratio, ratio0 / 3.0);
+
+    // A-4: the FLOOR's mirror of the same disclosure, on the override path...
+    const overWeak = run(withJet({ ...jetSpec(1.0, WHOLE_PLATE), chfMultiplier: 0.8 }));
+    expect(overWeak.chf.jetApplied).toBe(true);
+    expect(overWeak.chf.jetMultiplier).toBe(1.0);
+    expect(overWeak.chf.jetFloored).toBe(true);
+    expect(messageOf(overWeak, 'JET_CHF_FLOORED')).toBe(
+      'jet CHF: explicit chfMultiplier override 0.80x floored to 1.00x - a jet never lowers the ' +
+        'ceiling, so the claim is the plain Zuber value.',
+    );
+    expect(Object.is(overWeak.chf.ratio, ratio0)).toBe(true);
+    expect(hasCode(overWeak, 'JET_CHF_DROPPED')).toBe(false); // floored is APPLIED, not dropped
+
+    // ...and on the CORRELATION path, where a legal-but-weak array floors, warns, and leaves the
+    // ceiling exactly where no jet would have.
+    const faint = run(
+      withJet({
+        ...jetSpec(0.125, WHOLE_PLATE, 1, 20e-3),
+        nozzleDiameter: 0.4e-3,
+        standoff: 2e-3,
+      }),
+    );
+    expect(faint.chf.jetApplied).toBe(true);
+    expect(faint.chf.jetFloored).toBe(true);
+    expect(faint.chf.jetMultiplier).toBe(1.0);
+    expect(messageOf(faint, 'JET_CHF_FLOORED')).toContain('correlation gave');
+    expect(Object.is(faint.chf.ratio, ratio0)).toBe(true);
+  });
+
+  // B-1/C-1: THE MARGIN SENTENCE NAMES THE DENOMINATOR IT ACTUALLY USED. The one string a user
+  // reads said "% of Zuber CHF" while the number underneath it was a fraction of a ceiling up to
+  // 3x Zuber — on the capped golden it printed 92.22 % for a rig sitting at 276.7 % of the plain
+  // pool limit. The rig here is loaded to 250 W so the 0.7 warn threshold is crossed on BOTH the
+  // jet-absent run and the (3x-credited) jet run, the only condition under which the two sentences
+  // can be compared at all.
+  it('FLOODED_CHF_MARGIN names the effective ceiling under a jet, and is byte-frozen without one', { timeout: 120_000 }, () => {
+    const loaded = boxInput();
+    loaded.load.sources[0].power = 250;
+    const base = run(loaded);
+    const baseMsg = messageOf(base, 'FLOODED_CHF_MARGIN');
+    // THE BYTE-FROZEN ARM. 9 committed jet-absent goldens carry this text.
+    expect(baseMsg).toContain(
+      '% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)',
+    );
+
+    const jet = run(withJet(jetSpec(2.0, WHOLE_PLATE), loaded)); // the cap binds: M = 3.00
+    expect(jet.chf.jetCapped).toBe(true);
+    expect(jet.chf.jetMultiplier).toBe(3.0);
+    const jetMsg = messageOf(jet, 'FLOODED_CHF_MARGIN');
+    expect(jetMsg).toContain('% of the jet-informed CHF ceiling');
+    expect(jetMsg).toContain('up to 3.00x Zuber inside the footprint');
+    expect(jetMsg).not.toContain('of Zuber CHF');
+    expect(jetMsg).toContain('fin-tip dryout risk (threshold check, not a prediction)');
+    // A DROPPED credit falls back to the byte-frozen arm — `applied`, not "a jet was authored",
+    // is what switches the wording.
+    const dead = run(withJet({ ...jetSpec(1.0, WHOLE_PLATE), standoff: 30e-3 }, loaded));
+    expect(messageOf(dead, 'FLOODED_CHF_MARGIN')).toBe(baseMsg);
   });
 
   it('an off-plate footprint grants a credit that lands nowhere', { timeout: 120_000 }, () => {
     const base = run(boxInput());
-    const off = run(withJet(jetSpec(1.0, { x: 0.5, y: 0.5, w: 0.01, d: 0.01 })));
+    const off = run(withJet(jetSpec(1.0, { x: 0.5, y: 0.5, w: 0.01, d: 0.01 }, 4, 5e-3)));
     expect(off.result.ok).toBe(true);
     // The spec is valid, so the credit is applied (it just stamps no face).
     expect(off.chf.jetApplied).toBe(true);
