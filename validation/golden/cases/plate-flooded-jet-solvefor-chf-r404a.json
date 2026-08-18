@@ -33,9 +33,9 @@
       "refrigerant": "R404A",
       "pressure": 120000,
       "jet": {
-        "jets": 9,
-        "nozzleDiameter": 0.001,
-        "pitch": 0.005,
+        "jets": 7,
+        "nozzleDiameter": 0.002,
+        "pitch": 0.0085,
         "standoff": 0.004,
         "nozzleVelocity": 1,
         "target": { "x": 0, "y": 0, "w": 0.009, "d": 0.06 }

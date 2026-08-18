@@ -207,6 +207,14 @@ void runCoupledCase(const std::string& caseId) {
   // so this branch is new coverage, not a re-gating of anything committed: their power gate is
   // untouched, byte-for-byte. Every other gate (binding, solves, Tj, Tmax, Rjc, loop readout,
   // warnings) is unchanged for both classes.
+  // SCOPE OF THE RATIO CRITERION (E12 review C-5, and it is a real limit, not a caveat): the
+  // band certifies "this landing sits at the same operating point RELATIVE TO WHATEVER CEILING
+  // THIS ENGINE COMPUTED" — NOT that the two engines computed the same ceiling. A jet-absent
+  // native landing has its own in-band chfRatio too, which is why disabling the native jet parse
+  // did NOT fail this criterion during E3's mutation run. Cross-engine ceiling agreement is
+  // carried by the CONTINUOUS gates (achieved Tj, pool pressure/temp, Tmax, Rjc) and by the
+  // warning multiset — all six of which DID fire under that mutant. The gate SET is non-vacuous;
+  // no single gate here is sufficient.
   const bool chfBound =
       e.contains("bindingConstraint") && e.at("bindingConstraint").get<std::string>() == "chf";
   if (e.contains("allowablePower") && chfBound) {
@@ -217,6 +225,31 @@ void runCoupledCase(const std::string& caseId) {
               r.solveForFloodedChf.has_value()
                   ? "native ratio=" + std::to_string(r.solveForFloodedChf->ratio)
                   : "native ratio=absent");
+    // E12 review B-9: a LOOSE ABSOLUTE POWER BOUND alongside the ratio criterion. The amendment
+    // above dropped the cross-engine power comparison ENTIRELY on this branch, for good reason
+    // (#52's bimodality: the power criterion observes 0 or a full exit quantum, never a graded
+    // tolerance). But "no graded gate" is not the same as "no gate": a change that displaced the
+    // native landing by several quanta — a gross drift, not a verdict flip — would pass unseen.
+    //
+    // This bound is deliberately COARSE and is NOT a parity gate. The exit quantum in POWER units
+    // is band/slope * P, with band = kSolveForChfResolutionRel and the measured
+    // dln(ratio)/dln(P) slope 1.280939 from the arc's own envelope table (band/slope = 3.90e-3,
+    // validation/reports/chf-resolution-exit-2dd4b36.txt). 1.5 quanta admits the one-quantum
+    // verdict flip the amendment exists to tolerate, with margin, and nothing more. If this ever
+    // fires, read it as "the landing moved a lot", not as a parity failure.
+    constexpr double kMeasuredRatioPowerSlope = 1.280939;
+    constexpr double kExitQuantaAllowed = 1.5;
+    const double expectedP = e.at("allowablePower").get<double>();
+    const double quantumW =
+        (cp::kSolveForChfResolutionRel / kMeasuredRatioPowerSlope) * std::abs(expectedP);
+    ct::check(s.allowablePower.has_value() &&
+                  std::abs(*s.allowablePower - expectedP) <= kExitQuantaAllowed * quantumW,
+              caseId + " sf allowablePower within 1.5 exit quanta [gross-drift catch, review B-9]",
+              s.allowablePower.has_value()
+                  ? "native=" + std::to_string(*s.allowablePower) +
+                        " web=" + std::to_string(expectedP) +
+                        " quantum=" + std::to_string(quantumW)
+                  : "native=absent");
   } else if (e.contains("allowablePower")) {
     ct::check(s.allowablePower.has_value() &&
                   relOk(*s.allowablePower, e.at("allowablePower").get<double>(), allowableRelTol),
