@@ -132,6 +132,54 @@ struct PlateChannelsUI {
   std::optional<PortRegion> bathSeal;
 };
 
+/// E12β jet drive discriminant — the UI half of the engine's `nozzleVelocity` XOR
+/// `volumetricFlow` rule (D-E12-5). The state holds BOTH numbers so toggling the drive does not
+/// destroy the other one; only the selected drive is lowered AND persisted, so the design file and
+/// the runtime spec always carry exactly one (supplying both is the spec error that DROPS the
+/// credit — the UI must never manufacture that).
+enum class JetDrive : uint8_t { Velocity, VolumetricFlow };
+
+inline constexpr const char* toString(JetDrive d) {
+  switch (d) {
+    case JetDrive::Velocity: return "nozzleVelocity";
+    case JetDrive::VolumetricFlow: return "volumetricFlow";
+  }
+  return "nozzleVelocity";
+}
+
+/// E12β (D-E12-1..6) jet-impingement UI state — the AUTHORING surface for the RUNTIME-ONLY
+/// cryo::FloodedJetSpec. Present ⇒ effectiveFloodedSpec() attaches a jet spec to the pool;
+/// absent ⇒ NOT ONE BYTE of change (no design key, no input field, the pre-E12 flooded path).
+///
+/// PERSISTED as the app-owned `plate.jet` design-file block (E12β/2), read straight off the
+/// document like `plate.transient` / `plate.meshImport`: cryo_core's DesignFile::PlateView does not
+/// model it and cryo::plate::lowerDesign does not consume it (see the recorded CLI-lowering
+/// deferral in the commit message). Load-authoritative — a design without the block CLEARS a stale
+/// session jet, the ihsBlock/transient rule.
+///
+/// Defaults are E1's reference array (N = 9, d = 1 mm, pitch 5 mm, H = 4 mm — inside the 6.2·d
+/// potential core, so no standoff derate) at 1 m/s. `target` defaults to a ZERO rect: the enable
+/// action seeds it from the mesh footprint, because a zero-extent footprint stamps no face and the
+/// engine would (correctly) drop the credit.
+///
+/// VALIDATION IS MINIMAL BY CONTRACT: positivity/finiteness at the load boundary only. The
+/// two-class envelope semantics (transfer disclosure, hard drops, the cap and the floor) live in
+/// the engine and reach the user as ITS warnings — this layer never duplicates or pre-empts them.
+struct PlateJetUI {
+  int jets{9};                    ///< Jet count N in the array (≥ 1).
+  double nozzleDiameter{1e-3};    ///< Nozzle exit diameter d, m.
+  double pitch{5e-3};             ///< Centre-to-centre jet pitch, m (square array cell).
+  double standoff{4e-3};          ///< Nozzle-exit-to-plate standoff H, m.
+  cryo::FloodedJetTarget target{};  ///< Footprint the credit applies inside (plate-local, m).
+  JetDrive drive{JetDrive::Velocity};
+  double nozzleVelocity{1.0};     ///< Nozzle-exit velocity Un, m/s (drive == Velocity).
+  double volumetricFlow{1e-5};    ///< ARRAY-TOTAL volumetric flow, m³/s (drive == VolumetricFlow).
+  /// D-E12-6 LABELED escape hatch: an explicit multiplier that BYPASSES the correlation (and every
+  /// envelope test on its inputs) while keeping the same cap/floor and the same applied labeling.
+  /// nullopt ⇒ the correlation path.
+  std::optional<double> chfMultiplier;
+};
+
 struct PlateProgress {
   std::optional<double> pct;  ///< nullopt = indeterminate (web pct: null)
   std::string note;
@@ -224,6 +272,12 @@ struct PlateResultPresentationProvenance {
   /// channels.source defaults to FromCycle — so a bath solve is always false here. Mirror of
   /// plateMeshState.ts poolFromCycle.
   bool poolFromCycle{false};
+  /// E12β: true IFF the accepted run's pool spec CARRIED a jet array (input.flooded->jet). The
+  /// input-side fact the result cannot supply: `solveForFloodedChf.jetApplied == false` means
+  /// "no credit", which is the same value for "no jet authored" and "jet authored but DROPPED".
+  /// The readout must tell those apart, so the presenter keys on this the way the solve-for
+  /// advisory keys on `poolFromCycle` (D-V4-8). False on every jet-less run ⇒ no readout at all.
+  bool jetRequested{false};
 };
 
 struct PlateLabState {
@@ -255,6 +309,11 @@ struct PlateLabState {
   /// floodedPool vapor-side Robin h above the level, W/(m²·K); 0 = adiabatic (design v5
   /// amendment, E4/P2). Serialized iff > 0 — the canonical form of 0 is an ABSENT key.
   double floodVaporH{0.0};
+  /// E12β (D-E12-3) jet-impingement array on the pool. A PERSISTED plate-section field
+  /// (`plate.jet`), lowered onto FloodedPoolSpec::jet by effectiveFloodedSpec() in floodedPool
+  /// mode. Absent ⇒ no key, no runtime jet ⇒ byte-identical to a pre-E12 design AND to the
+  /// byte-frozen jet-absent solve. Load-authoritative (a design without the block CLEARS it).
+  std::optional<PlateJetUI> jet;
   /// E5γ solve-for-power UI session state (runtime-only; never serialized).
   SolveForUiState solveFor;
   /// E8/α (D-E8-1/8) meshed-IHS slab. A PERSISTED plate-section field (unlike the runtime-only

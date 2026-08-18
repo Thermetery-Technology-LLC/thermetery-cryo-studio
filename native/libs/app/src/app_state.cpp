@@ -289,6 +289,75 @@ std::vector<PlateSourcePowerProfile> parseSourceProfiles(const ojson& plateObj) 
   return out;
 }
 
+// E12β (D-E12-3 authoring surface): the `plate.jet` block -> ordered_json in the CANONICAL INPUT
+// DUMP's key order (plate_cli_json.cpp: jets, nozzleDiameter, pitch, standoff, target{x,y,w,d},
+// the drive, chfMultiplier?) so a design block and the canonical input read identically. The drive
+// is EXCLUSIVE: exactly the selected one is written — writing both is the spec error that drops
+// the credit (D-E12-5), so the writer must never manufacture the other half.
+ojson jetToOjson(const PlateJetUI& j) {
+  ojson t = ojson::object();
+  t["x"] = j.target.x;
+  t["y"] = j.target.y;
+  t["w"] = j.target.w;
+  t["d"] = j.target.d;
+  ojson jj = ojson::object();
+  jj["jets"] = j.jets;
+  jj["nozzleDiameter"] = j.nozzleDiameter;
+  jj["pitch"] = j.pitch;
+  jj["standoff"] = j.standoff;
+  jj["target"] = std::move(t);
+  if (j.drive == JetDrive::VolumetricFlow) jj["volumetricFlow"] = j.volumetricFlow;
+  else jj["nozzleVelocity"] = j.nozzleVelocity;
+  if (j.chfMultiplier.has_value()) jj["chfMultiplier"] = *j.chfMultiplier;
+  return jj;
+}
+
+// E12β: parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed stays absent"
+// rule). Finite/positive shape only — jets >= 1, nozzleDiameter/pitch > 0, standoff >= 0, a finite
+// target with positive extents, and EXACTLY ONE positive finite drive (both/neither is the engine's
+// spec error, and adopting it would author a design the solve is guaranteed to refuse). Envelope
+// semantics — the transfer bands, the hard drops, the cap and the floor — are NOT checked here:
+// they are the engine's, and they reach the user as its warnings.
+std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
+  auto finiteNum = [](const ojson& v) { return v.is_number() && std::isfinite(v.get<double>()); };
+  auto finitePos = [&](const ojson& v) { return finiteNum(v) && v.get<double>() > 0.0; };
+  if (!j.is_object()) return std::nullopt;
+  if (!j.contains("jets") || !j["jets"].is_number() || j["jets"].get<double>() < 1) return std::nullopt;
+  if (!j.contains("nozzleDiameter") || !finitePos(j["nozzleDiameter"])) return std::nullopt;
+  if (!j.contains("pitch") || !finitePos(j["pitch"])) return std::nullopt;
+  if (!j.contains("standoff") || !finiteNum(j["standoff"]) || j["standoff"].get<double>() < 0)
+    return std::nullopt;
+  if (!j.contains("target") || !j["target"].is_object()) return std::nullopt;
+  const ojson& t = j["target"];
+  for (const char* key : {"x", "y", "w", "d"}) {
+    if (!t.contains(key) || !finiteNum(t[key])) return std::nullopt;
+  }
+  if (!(t["w"].get<double>() > 0) || !(t["d"].get<double>() > 0)) return std::nullopt;
+  const bool hasVel = j.contains("nozzleVelocity") && finitePos(j["nozzleVelocity"]);
+  const bool hasFlow = j.contains("volumetricFlow") && finitePos(j["volumetricFlow"]);
+  if (hasVel == hasFlow) return std::nullopt;  // both or neither ⇒ the drive XOR is violated
+
+  PlateJetUI out;
+  out.jets = static_cast<int>(j["jets"].get<double>());
+  out.nozzleDiameter = j["nozzleDiameter"].get<double>();
+  out.pitch = j["pitch"].get<double>();
+  out.standoff = j["standoff"].get<double>();
+  out.target = cryo::FloodedJetTarget{t["x"].get<double>(), t["y"].get<double>(),
+                                      t["w"].get<double>(), t["d"].get<double>()};
+  if (hasVel) {
+    out.drive = JetDrive::Velocity;
+    out.nozzleVelocity = j["nozzleVelocity"].get<double>();
+  } else {
+    out.drive = JetDrive::VolumetricFlow;
+    out.volumetricFlow = j["volumetricFlow"].get<double>();
+  }
+  // The escape hatch rides present-IFF-authored and is carried FAITHFULLY (the engine owns the
+  // cap/floor and says so in its own warning); a malformed value drops just this key.
+  if (j.contains("chfMultiplier") && finitePos(j["chfMultiplier"]))
+    out.chfMultiplier = j["chfMultiplier"].get<double>();
+  return out;
+}
+
 ojson plateSectionToOjson(const PlateLabState& p) {
   ojson j = ojson::object();
   ojson mat = ojson::object();
@@ -306,6 +375,11 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   j["wettedMode"] = std::string(toString(p.wettedMode));
   j["floodLevel"] = p.floodLevel;
   if (p.floodVaporH > 0) j["floodVaporH"] = p.floodVaporH;  // v5 amendment (E4/P2)
+  // E12β (D-E12-3): the jet block sits with the OTHER pool keys (right after floodVaporH, before
+  // voxelSize) rather than in the trailing optional-object run — a reader looking for the pool
+  // configuration finds level, vapor-space h and the jet array together. Present-IFF-set: absent
+  // emits NO key, so every pre-E12β design is byte-identical.
+  if (p.jet.has_value()) j["jet"] = jetToOjson(*p.jet);
   j["voxelSize"] = p.voxelSize;
   j["load"] = loadMapToOjson(p.load);
   // E9/α (D-E9-7): per-source power profiles ride each LABELED load source's `powerProfile`,
@@ -444,6 +518,24 @@ std::array<std::array<double, 3>, 2> meshBoundsOf(const TriangleMesh& mesh) {
     }
   }
   return {mn, mx};
+}
+
+// E12β (D-E12-3): lower the persisted jet UI state onto the RUNTIME FloodedJetSpec. Values are
+// carried VERBATIM — the engine owns every validation and the whole two-class envelope, and its
+// warnings are the user-facing verdict (this layer must not pre-empt them). The drive lowers
+// EXCLUSIVE (exactly one of nozzleVelocity / volumetricFlow), which is the D-E12-5 XOR.
+std::optional<cryo::FloodedJetSpec> lowerJetUi(const std::optional<PlateJetUI>& jet) {
+  if (!jet.has_value()) return std::nullopt;
+  cryo::FloodedJetSpec spec;
+  spec.jets = jet->jets;
+  spec.nozzleDiameter = jet->nozzleDiameter;
+  spec.pitch = jet->pitch;
+  spec.standoff = jet->standoff;
+  spec.target = jet->target;
+  if (jet->drive == JetDrive::VolumetricFlow) spec.volumetricFlow = jet->volumetricFlow;
+  else spec.nozzleVelocity = jet->nozzleVelocity;
+  spec.chfMultiplier = jet->chfMultiplier;
+  return spec;
 }
 
 // The refrigerant on the first compressor node in graph order (effectiveChannelSpec manual
@@ -1291,6 +1383,11 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
   provenance.poolFromCycle = plate.wettedMode == WettedMode::FloodedPool &&
                              input->flooded.has_value() &&
                              plate.channels.source == ChannelsSource::FromCycle;
+  // E12β: did THIS run's pool spec carry a jet array? Captured from the submitted input (not from
+  // the live store, which the user may edit while the solve runs) — the result's stash reports
+  // whether credit was GRANTED, never whether one was ASKED for, and the readout needs both.
+  provenance.jetRequested =
+      input->flooded.has_value() && input->flooded->jet.has_value();
   activePlatePresentationProvenance_ = std::move(provenance);
   PlateRunRequest req{std::move(*input), started->token, std::nullopt, std::nullopt};
   // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is
@@ -1536,7 +1633,12 @@ std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
     // isfinite mirrors the web Number.isFinite gate (parity: +inf must NOT resolve a spec).
     if (refrigerant.has_value() && !refrigerant->empty() &&
         std::isfinite(ui.inletPressureManual) && ui.inletPressureManual > 0) {
-      return FloodedPoolSpec{*refrigerant, ui.inletPressureManual, std::nullopt};
+      FloodedPoolSpec spec{*refrigerant, ui.inletPressureManual, std::nullopt};
+      // E12β (D-E12-3): the OPT-IN jet array rides both source branches — it is pool GEOMETRY, not
+      // pool state, so it is independent of where the refrigerant/pressure came from. Absent ⇒ the
+      // byte-identical pre-E12 pool spec.
+      spec.jet = lowerJetUi(plate.jet);
+      return spec;
     }
     return std::nullopt;
   }
@@ -1544,6 +1646,7 @@ std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
   if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) return std::nullopt;
   const LoopResult& loop = cycleResult->loops[0];
   FloodedPoolSpec spec{loop.refrigerant, loop.Pe, std::nullopt};
+  spec.jet = lowerJetUi(plate.jet);  // E12β (D-E12-3), see the manual branch above
   // E4/P3 M2: level-from-charge inverse — fromCycle ONLY (a manual pool source never
   // attaches it; there is no cycle inventory to subtract). Present iff THE COMPRESSOR
   // OF loops[0] carries a commanded charge (grams, > 0) AND the solved loop carries
@@ -1777,12 +1880,17 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // design_lower never model cryo::plate config, and cryo_core cannot include cryo_plate). Both are
   // load-authoritative (a design without them CLEARS stale session state). The typed config is
   // lowered to cryo::plate::TransientInput at the cryostudio seam (transient_cli / the view-model).
+  // E12β (D-E12-3): `plate.jet` is app-layer state on the SAME app seam — cryo_core's PlateView
+  // does not model it and cryo::plate::lowerDesign does not consume it (recorded deferral). Load
+  // is authoritative both ways: a design without the block CLEARS a stale session jet.
   plate.transient = std::nullopt;
   plate.transientProfiles.clear();
+  plate.jet = std::nullopt;
   if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object()) {
     const auto& pobj = df->document()["plate"];
     if (pobj.contains("transient")) plate.transient = parseTransientConfig(pobj["transient"]);
     plate.transientProfiles = parseSourceProfiles(pobj);
+    if (pobj.contains("jet")) plate.jet = parseJetConfig(pobj["jet"]);
   }
 
   // meshImport: v5 (E4/P1) — sanitized field-by-field like the web sanitizeMeshImport

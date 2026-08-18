@@ -1493,6 +1493,178 @@ void runPlatePhases() {
               !s7.plate.transient->gammaTauPulldownS.has_value(),
           "E9gamma (D-E9gamma-6): an explicit-disabled gamma block parses to OFF (knobs dropped)");
   }
+  // E12beta (D-E12-3): the `plate.jet` authoring surface — serialize -> load -> identical spec,
+  // absent-section back-compat (no key, and a jet-less design CLEARS a stale session jet), the
+  // drive XOR on both sides of the file, and the lowering onto FloodedPoolSpec::jet. This closes
+  // E1's recorded gap ("no design-file key, UI selector or CLI reader authors a jet block").
+  {
+    AppState s;
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = "R404A";
+    s.plate.channels.inletPressureManual = 120000;
+    PlateJetUI jet;                 // E1's reference array: N9 / d 1 mm / pitch 5 mm / H 4 mm
+    jet.jets = 9;
+    jet.nozzleDiameter = 1e-3;
+    jet.pitch = 5e-3;
+    jet.standoff = 4e-3;
+    jet.target = FloodedJetTarget{0.003, 0.0, 0.02, 0.06};
+    jet.drive = JetDrive::Velocity;
+    jet.nozzleVelocity = 1.5;
+    s.plate.jet = jet;
+
+    const std::string withJ = s.serializeDesign();
+    // Writer-side presence, by name: byte-idempotence compares two writer-produced strings and is
+    // blind to a writer-side omission (the R-19 lesson from the transient block above).
+    check(withJ.find("\"jet\"") != std::string::npos &&
+              withJ.find("\"nozzleDiameter\"") != std::string::npos &&
+              withJ.find("\"standoff\"") != std::string::npos &&
+              withJ.find("\"target\"") != std::string::npos,
+          "E12beta (D-E12-3): serializeDesign emits the jet block when set");
+    check(withJ.find("\"jet\"") > withJ.find("\"wettedMode\"") &&
+              withJ.find("\"jet\"") < withJ.find("\"voxelSize\""),
+          "E12beta (D-E12-3): the jet block lands with the pool keys (after floodVaporH, "
+          "before voxelSize)");
+    // The DRIVE XOR, written: exactly one of the two keys exists in the file. Both is the engine's
+    // spec error that DROPS the credit, so a design must never carry both.
+    check(withJ.find("\"nozzleVelocity\"") != std::string::npos &&
+              withJ.find("\"volumetricFlow\"") == std::string::npos,
+          "E12beta (D-E12-5): the file carries exactly the selected drive key");
+
+    AppState s2;
+    const auto rJ = s2.loadDesign(withJ);
+    check(rJ.ok && s2.plate.jet.has_value() && s2.plate.jet->jets == 9 &&
+              s2.plate.jet->nozzleDiameter == 1e-3 && s2.plate.jet->pitch == 5e-3 &&
+              s2.plate.jet->standoff == 4e-3 && s2.plate.jet->target.x == 0.003 &&
+              s2.plate.jet->target.y == 0.0 && s2.plate.jet->target.w == 0.02 &&
+              s2.plate.jet->target.d == 0.06 && s2.plate.jet->drive == JetDrive::Velocity &&
+              s2.plate.jet->nozzleVelocity == 1.5 && !s2.plate.jet->chfMultiplier.has_value(),
+          "E12beta (D-E12-3): the jet block round-trips field-for-field through load");
+    check(s2.serializeDesign() == withJ,
+          "E12beta (D-E12-3): a jet-bearing design save is byte-idempotent");
+
+    // ---- lowering: the persisted state reaches the RUNTIME pool spec, verbatim ----
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s2.setPlateMesh(mesh, std::string("pool.stl"));
+    const std::optional<FloodedPoolSpec> lowered = s2.effectiveFloodedSpec();
+    check(lowered.has_value() && lowered->jet.has_value() && lowered->jet->jets == 9 &&
+              lowered->jet->nozzleDiameter == 1e-3 && lowered->jet->pitch == 5e-3 &&
+              lowered->jet->standoff == 4e-3 && lowered->jet->target.w == 0.02 &&
+              lowered->jet->target.d == 0.06 &&
+              lowered->jet->nozzleVelocity == std::optional<double>(1.5) &&
+              !lowered->jet->volumetricFlow.has_value() &&
+              !lowered->jet->chfMultiplier.has_value(),
+          "E12beta (D-E12-3): effectiveFloodedSpec lowers the jet onto FloodedPoolSpec::jet "
+          "(drive EXCLUSIVE)");
+    // The jet is pool GEOMETRY, not pool state: it must not leak outside floodedPool mode.
+    s2.plate.wettedMode = WettedMode::AllExceptBase;
+    check(!s2.effectiveFloodedSpec().has_value(),
+          "E12beta: no pool spec (and so no jet) outside floodedPool mode");
+    s2.plate.wettedMode = WettedMode::FloodedPool;
+    // And the run provenance records that a jet was ASKED for — the fact the RESULT cannot supply
+    // (jetApplied == false reads the same for "no jet" and "jet dropped"). Built by the REAL
+    // beginRunPlate path, never hand-injected (the D-V4-8 review lesson).
+    s2.engineReady({});
+    auto reqJ = s2.beginRunPlate();
+    check(reqJ.has_value() && reqJ->input.flooded.has_value() &&
+              reqJ->input.flooded->jet.has_value(),
+          "E12beta: beginRunPlate submits the jet-bearing pool spec");
+    auto okJ = std::make_shared<PlateSimResult>();
+    okJ->ok = true;
+    check(s2.finishRunPlate(reqJ->token, okJ), "E12beta: finishRunPlate accepts the jet run");
+    check(s2.plate.resultPresentationProvenance.has_value() &&
+              s2.plate.resultPresentationProvenance->jetRequested,
+          "E12beta: jetRequested SET for a jet-bearing run");
+
+    // ---- volumetric-flow drive: the OTHER key, and only it ----
+    AppState s3;
+    s3.plate.wettedMode = WettedMode::FloodedPool;
+    PlateJetUI qJet = jet;
+    qJet.drive = JetDrive::VolumetricFlow;
+    qJet.volumetricFlow = 7.5e-6;
+    qJet.chfMultiplier = 2.25;  // the LABELED escape hatch rides present-IFF-authored
+    s3.plate.jet = qJet;
+    const std::string withQ = s3.serializeDesign();
+    check(withQ.find("\"volumetricFlow\"") != std::string::npos &&
+              withQ.find("\"nozzleVelocity\"") == std::string::npos &&
+              withQ.find("\"chfMultiplier\"") != std::string::npos,
+          "E12beta (D-E12-5/6): the flow drive and the escape hatch serialize (velocity absent)");
+    AppState s4;
+    check(s4.loadDesign(withQ).ok && s4.plate.jet.has_value() &&
+              s4.plate.jet->drive == JetDrive::VolumetricFlow &&
+              s4.plate.jet->volumetricFlow == 7.5e-6 &&
+              s4.plate.jet->chfMultiplier == std::optional<double>(2.25),
+          "E12beta (D-E12-5/6): the flow drive + override round-trip");
+    // Switching the drive on a LOADED document must ERASE the stale key, not leave both behind.
+    s4.plate.jet->drive = JetDrive::Velocity;
+    s4.plate.jet->nozzleVelocity = 2.0;
+    const std::string switched = s4.serializeDesign();
+    check(switched.find("\"nozzleVelocity\"") != std::string::npos &&
+              switched.find("\"volumetricFlow\"") == std::string::npos,
+          "E12beta (D-E12-5): switching the drive erases the stale drive key from the document");
+
+    // ---- absent-section back-compat ----
+    AppState s5;
+    s5.plate.wettedMode = WettedMode::FloodedPool;
+    const std::string noJ = s5.serializeDesign();
+    check(noJ.find("\"jet\"") == std::string::npos,
+          "E12beta (D-E12-3): an absent jet emits NO key (pre-E12beta designs byte-identical)");
+    s4.loadDesign(noJ);  // s4 held a jet; a jet-less design must CLEAR it (load-authoritative)
+    check(!s4.plate.jet.has_value(),
+          "E12beta (D-E12-3): loading a design without a jet block clears a stale session jet");
+    s5.plate.channels.source = ChannelsSource::Manual;
+    s5.plate.channels.refrigerantManual = "R404A";
+    s5.plate.channels.inletPressureManual = 120000;
+    const std::optional<FloodedPoolSpec> bare = s5.effectiveFloodedSpec();
+    check(bare.has_value() && !bare->jet.has_value(),
+          "E12beta (D-E12-3): a jet-less pool spec carries NO jet (the byte-frozen path)");
+
+    // ---- malformed blocks stay ABSENT (the ihsBlock rule); minimal, shape-only validation ----
+    const std::string head =
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],"plate":{"jet":)";
+    const std::string tail = R"(}})";
+    const std::string good =
+        R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+        R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})";
+    {
+      AppState g;
+      check(g.loadDesign(head + good + tail).ok && g.plate.jet.has_value(),
+            "E12beta: the control (well-formed hand-authored block) parses");
+    }
+    struct BadCase { const char* json; const char* why; };
+    const BadCase bad[] = {
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,"volumetricFlow":1e-5})",
+         "both drives (the D-E12-5 spec error)"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06}})", "neither drive"},
+        {R"({"jets":0,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "jets < 1"},
+        {R"({"jets":9,"nozzleDiameter":0,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "nozzleDiameter <= 0"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":-1,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "standoff < 0"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0,"d":0.06},"nozzleVelocity":1})", "zero-extent target"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,"nozzleVelocity":1})",
+         "no target"},
+    };
+    for (const BadCase& c : bad) {
+      AppState b;
+      const auto rb = b.loadDesign(head + c.json + tail);
+      check(rb.ok && !b.plate.jet.has_value(),
+            std::string("E12beta: a malformed jet block stays absent — ") + c.why);
+    }
+    // A malformed ESCAPE HATCH drops only that key — the array itself is still authored.
+    AppState m;
+    check(m.loadDesign(head +
+                       R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+                       R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,)"
+                       R"("chfMultiplier":0})" + tail).ok &&
+              m.plate.jet.has_value() && !m.plate.jet->chfMultiplier.has_value(),
+          "E12beta (D-E12-6): a malformed chfMultiplier drops only the override");
+  }
   // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,
   // then later UI/graph edits cannot rewrite the accepted result's presentation context.
   {
