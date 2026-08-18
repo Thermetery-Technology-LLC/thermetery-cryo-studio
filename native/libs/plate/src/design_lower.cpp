@@ -20,6 +20,74 @@ constexpr double kDefaultHCoolant = 6000.0;      // W/(m²·K)
 constexpr double kDefaultTcoolantK = 253.15;     // K (-20 °C), the TcoolantManual default
 constexpr double kDefaultVoxelSize = 1e-3;       // m
 
+// E12β — carry the APP-OWNED `plate.jet` design block onto the pool spec (the carryJetSpec
+// pattern the coupled forward/probe seams already use for the runtime spec).
+//
+// WHY THIS READS THE RAW DOCUMENT. `plate.jet` is an app-layer persisted key, like `plate.transient`
+// and `plate.meshImport`: cryo_core's DesignFile::PlateView does not model it, and DesignFile::open()
+// reads the plate object CONST, so the key survives parse → save untouched and is available here
+// through document(). Modelling it in PlateView would be a core schema change; reading it here is
+// not.
+//
+// WHY IT MUST BE CARRIED AT ALL. Without this, a design that AUTHORS a jet lowers jet-ABSENT on
+// every legacy-CLI path (--solve-async / --dump-field / --dump-3d / --check-input-vs-lower) and
+// silently solves a DIFFERENT physical problem than the same file opened in the app — the exact
+// silent-feature-loss class the ihsBlock and cell-cap carries were added to close (see the
+// input.ihsBlock / maxSolidCells notes below, same failure, same fix). Absent block ⇒ nothing
+// attached ⇒ jet-absent lowering is byte-identical to before this existed.
+//
+// The validation is the MINIMAL shape check, field-for-field the same rule as the app-side reader
+// (cryo::app::parseJetConfig): finite/positive shape, a positive-extent target, and EXACTLY ONE
+// positive drive — both or neither is the D-E12-5 spec error that would DROP the credit, and
+// adopting it would lower an input the solve is guaranteed to refuse. Malformed ⇒ ABSENT (the
+// ihsBlock/transient "malformed stays absent" rule). Envelope semantics — the transfer bands, the
+// hard drops, the cap and the floor — are the engine's and reach the user as its warnings; nothing
+// here duplicates or pre-empts them. The two readers are pinned EQUAL (valid and malformed) by
+// cryostudio::design_lower_jet, which compares the canonical inputs the two paths assemble.
+std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& doc) {
+  if (!doc.is_object() || !doc.contains("plate") || !doc["plate"].is_object()) return std::nullopt;
+  const nlohmann::ordered_json& plate = doc["plate"];
+  if (!plate.contains("jet")) return std::nullopt;
+  const nlohmann::ordered_json& j = plate["jet"];
+  auto finiteNum = [](const nlohmann::ordered_json& v) {
+    return v.is_number() && std::isfinite(v.get<double>());
+  };
+  auto finitePos = [&](const nlohmann::ordered_json& v) {
+    return finiteNum(v) && v.get<double>() > 0.0;
+  };
+  if (!j.is_object()) return std::nullopt;
+  if (!j.contains("jets") || !j["jets"].is_number() || j["jets"].get<double>() < 1)
+    return std::nullopt;
+  if (!j.contains("nozzleDiameter") || !finitePos(j["nozzleDiameter"])) return std::nullopt;
+  if (!j.contains("pitch") || !finitePos(j["pitch"])) return std::nullopt;
+  if (!j.contains("standoff") || !finiteNum(j["standoff"]) || j["standoff"].get<double>() < 0)
+    return std::nullopt;
+  if (!j.contains("target") || !j["target"].is_object()) return std::nullopt;
+  const nlohmann::ordered_json& t = j["target"];
+  for (const char* key : {"x", "y", "w", "d"}) {
+    if (!t.contains(key) || !finiteNum(t[key])) return std::nullopt;
+  }
+  if (!(t["w"].get<double>() > 0) || !(t["d"].get<double>() > 0)) return std::nullopt;
+  const bool hasVel = j.contains("nozzleVelocity") && finitePos(j["nozzleVelocity"]);
+  const bool hasFlow = j.contains("volumetricFlow") && finitePos(j["volumetricFlow"]);
+  if (hasVel == hasFlow) return std::nullopt;  // both or neither ⇒ the drive XOR is violated
+
+  cryo::FloodedJetSpec spec;
+  spec.jets = static_cast<int>(j["jets"].get<double>());
+  spec.nozzleDiameter = j["nozzleDiameter"].get<double>();
+  spec.pitch = j["pitch"].get<double>();
+  spec.standoff = j["standoff"].get<double>();
+  spec.target = cryo::FloodedJetTarget{t["x"].get<double>(), t["y"].get<double>(),
+                                       t["w"].get<double>(), t["d"].get<double>()};
+  if (hasVel) spec.nozzleVelocity = j["nozzleVelocity"].get<double>();
+  else spec.volumetricFlow = j["volumetricFlow"].get<double>();
+  // The labeled escape hatch rides present-IFF-authored and is carried FAITHFULLY (the engine owns
+  // the cap and the floor and says so in its own warning); a malformed value drops just this key.
+  if (j.contains("chfMultiplier") && finitePos(j["chfMultiplier"]))
+    spec.chfMultiplier = j["chfMultiplier"].get<double>();
+  return spec;
+}
+
 }  // namespace
 
 DesignLowerResult lowerDesign(const cryo::DesignFile& design,
@@ -193,6 +261,11 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
       }
       if (ui.inletPressureManual > 0) {
         input.flooded = FloodedPoolSpec{*ui.refrigerantManual, ui.inletPressureManual, std::nullopt};
+        // E12β (D-E12-3): the OPT-IN jet array, carried verbatim off the app-owned `plate.jet`
+        // block — the same value AppState::effectiveFloodedSpec() lowers, so a saved jet design
+        // solves the same problem on the CLI as it does in the app. Absent ⇒ the byte-identical
+        // pre-E12 pool spec. See carryJetSpec above.
+        input.flooded->jet = carryJetSpec(design.document());
         out.needsSatTable = true;
       }
       // else: pressure non-positive ⇒ effectiveFloodedSpec returns null on the web too; the
