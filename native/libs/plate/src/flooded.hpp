@@ -112,6 +112,17 @@ std::vector<uint8_t> classifySubmerged(int64_t nx, int64_t ny, double dx,
 /// Build the flooded-pool Robin set for one conduction solve (rules in the module header).
 std::vector<cryo::conduction::RobinFace> buildFloodedRobin(const FloodedRobinArgs& args);
 
+/// E12 (D-E12-1) JET FOOTPRINT STAMPING: per-wetted-face membership in the jet target region.
+/// 1 iff the face's owning cell COLUMN (i, j) lies inside the rect, using the EXACT same
+/// eps-inclusive cell-centre rule findLoadedCells applies to heat-source rects
+/// (eps = 1e-9·dx; i in [ceil((x−eps)/dx − 0.5), floor((x+w+eps)/dx − 0.5)], same in j, clamped
+/// to the grid) — so a jet aimed at a die's rect covers exactly the columns that die loads.
+/// Parallel to `wetted`, like classifySubmerged. Purely geometric: the z extent is irrelevant
+/// (submergence is classifySubmerged's job, and the two masks compose at the seam).
+std::vector<uint8_t> classifyJetFootprint(int64_t nx, int64_t ny, double dx,
+                                          const std::vector<int64_t>& wetted,
+                                          const cryo::FloodedJetTarget& target);
+
 // --------------------------------------------------------------------------------------------
 // index.ts — runFloodedPool
 // --------------------------------------------------------------------------------------------
@@ -170,6 +181,16 @@ struct FloodedOutcome {
   /// test. Valid iff ok (mirror of the web FloodedOutcome chfRatio/chfEvaluable, flooded/index.ts).
   double chfRatio{0};
   bool chfEvaluable{false};
+  /// E12 (D-E12-1) jet diagnostics for the accepted solve, carried NEXT TO chfEvaluable and
+  /// stashed alongside it on PlateSimResult::solveForFloodedChf. `jetChfApplied` is the
+  /// HARD-DROP-class flag (false ⇒ no credit granted, chfRatio is against the plain Zuber
+  /// ceiling everywhere and every byte matches the pre-E12 path). `jetChfMultiplier` is the
+  /// applied multiplier — exactly 1 when not applied — and `jetChfCapped` records that the 3.0
+  /// cap bound, so the printed claim can be "capped at 3.0x Zuber" rather than a correlation
+  /// value the model did not use.
+  bool jetChfApplied{false};
+  double jetChfMultiplier{1};
+  bool jetChfCapped{false};
   /// Set iff !ok — there is no solution to post-process (the caller returns an error result;
   /// floodedPool NEVER falls back to another wetted mode).
   std::string error;
@@ -221,5 +242,21 @@ cryo::SimWarning floodedVolumeMismatch();
 /// E4/P3 M2: the quasi-static outer loop (level → P2 flooded solve → duty → void → level)
 /// hit its iteration cap. The reported level is the best iterate (smallest Δlevel).
 cryo::SimWarning floodedLevelNotConverged(int iterations, double deltaLevel);
+
+// --- E12 jet-impingement effective CHF (D-E12-5/6). Emitted once per accepted solve, exactly
+// where cooperRange is (so the charge loop's keep-the-accepted-iterate rule applies unchanged),
+// and never on the vapor-only path where no CHF check runs at all. -------------------------
+
+/// HARD-DROP class: the requested jet credit was WITHDRAWN and the ceiling is the plain Zuber
+/// value everywhere. `reason` is the JetChfReason spelling (jetChf.hpp toString).
+cryo::SimWarning jetChfDropped(const std::string& reason);
+/// TRANSFER-WARN class: the credit IS applied, but the evaluation sits outside the fitted
+/// database, so the jet-informed ceiling carries the correlation-transfer uncertainty. NEVER
+/// silenceable — for this product's pool pressures the density-ratio term always fires.
+cryo::SimWarning jetChfTransfer(const std::string& reasons);
+/// The 3.0 cap bound: the reported ceiling is THE CAP, not the correlation value (`raw`).
+cryo::SimWarning jetChfCapped(double raw);
+/// The labeled chfMultiplier escape hatch is in force (the correlation was not evaluated).
+cryo::SimWarning jetChfOverride(double multiplier);
 
 }  // namespace cryo::plate

@@ -122,7 +122,7 @@ if(CRYO_BUILD_TESTS)
       stl voxelize label geodesic
       satTable correlations jet_chf wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design presets
-      robin flooded flooded_golden level
+      robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()

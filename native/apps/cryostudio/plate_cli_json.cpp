@@ -33,6 +33,24 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
                                    {"externalInventoryKg", inverse.externalInventoryKg},
                                    {"mdotTotal", inverse.mdotTotal}};
     }
+    // E12 (D-E12-3): the opt-in jet block. Present-IFF-set — a jet-less dump emits NO key, so
+    // every pre-E12 dump stays byte-identical. The drive is nozzleVelocity XOR volumetricFlow,
+    // and only the one that is set is written (the reader treats "both" as a spec error, so a
+    // canonical dump must never manufacture the other half).
+    if (input.flooded->jet.has_value()) {
+      const cryo::FloodedJetSpec& j = *input.flooded->jet;
+      nlohmann::json jet{{"jets", j.jets},
+                         {"nozzleDiameter", j.nozzleDiameter},
+                         {"pitch", j.pitch},
+                         {"standoff", j.standoff},
+                         {"target",
+                          {{"x", j.target.x}, {"y", j.target.y}, {"w", j.target.w},
+                           {"d", j.target.d}}}};
+      if (j.nozzleVelocity.has_value()) jet["nozzleVelocity"] = *j.nozzleVelocity;
+      if (j.volumetricFlow.has_value()) jet["volumetricFlow"] = *j.volumetricFlow;
+      if (j.chfMultiplier.has_value()) jet["chfMultiplier"] = *j.chfMultiplier;
+      flooded["jet"] = std::move(jet);
+    }
     json["flooded"] = std::move(flooded);
   } else {
     json["flooded"] = nullptr;

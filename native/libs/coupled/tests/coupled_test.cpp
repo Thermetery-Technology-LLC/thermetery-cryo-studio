@@ -26,6 +26,7 @@
 #include "cryo/cycle/cycle.hpp"             // solveSystem (the v0.6 steady anchor)
 #include "cryo/plate/sample.hpp"            // generateSamplePlate (the β march rig)
 #include "cryo/plate/simulate.hpp"          // simulatePlate (the α steady field anchor)
+#include "cryo/plate/solve_for.hpp"         // kSolveForChfResolutionRel (E12 inheritance band)
 #include "cryo/plate/stl.hpp"  // parseSTL / scaleMesh / rotateMesh90 / splitComponents
 #include "cryo/plate/transient.hpp"         // runTransient + PoolDynamics (the β march)
 #include "cryo/props.hpp"      // makeCoolPropBackend
@@ -722,6 +723,103 @@ int main() {
                   "coupled tightening: the ceiling IS CHF-over (forward at capacity burns out)");
       }
     }
+  }
+
+  // (n2) E12 (D-E12-7) — THE COUPLED HALF OF THE COMPOSITION-INVARIANT PIN. The coupled
+  // controller reads the SAME stashed chfRatio the plate-local one does (measureBurnout →
+  // PlateSimResult::solveForFloodedChf), so a jet-raised ceiling must reach it with ZERO change
+  // to coupled.cpp — no second constant, no new branch, no edit to the CHF-resolution exit. This
+  // is the "one coupled-path inheritance check" the arc requires, on the same CHF-bound
+  // geometric-tightening rig as (n) so the two are directly comparable.
+  {
+    cryo::coupled::CoupledPlateArgs base;
+    base.input = boxFloodedInput(20, "die", 358.15);
+    base.cycleSpec = r290ChillerSpec();
+    const cryo::PlateSimResult rBase = cryo::coupled::runCoupledPlate(base, *props);
+
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = boxFloodedInput(20, "die", 358.15);
+    // The whole submerged surface is inside the footprint, so the ceiling rises everywhere.
+    // In-envelope array; only the R290 pool's density ratio is off-database (a transfer warning,
+    // not a drop). Standoff 4 mm ⇒ inside the 6.2·D_n potential core ⇒ f_arr = 1.
+    cryo::FloodedJetSpec jet;
+    jet.jets = 9;
+    jet.nozzleDiameter = 1e-3;
+    jet.nozzleVelocity = 1.0;
+    jet.pitch = 5e-3;
+    jet.standoff = 4e-3;
+    jet.target = cryo::FloodedJetTarget{0.0, 0.0, 0.02, 0.02};
+    args.input.flooded->jet = jet;
+    args.cycleSpec = r290ChillerSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+
+    ct::check(rBase.solveForResult.has_value() && r.solveForResult.has_value(),
+              "coupled jet inheritance: both rigs returned a solve-for result");
+    if (rBase.solveForResult.has_value() && r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      const double pBase = rBase.solveForResult->allowablePower.value_or(0.0);
+      const double pJet = s.allowablePower.value_or(0.0);
+      ct::check(s.converged, "coupled jet inheritance: converged");
+      // The binding must STAY 'chf' — the jet raised the CHF bound, it did not hand the binding
+      // to the junction or the loop (either of which would silently change what the number means).
+      ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "chf",
+                "coupled jet inheritance: bindingConstraint stays 'chf'",
+                s.bindingConstraint.value_or("(none)"));
+      ct::check(pJet > pBase * 1.2,
+                "coupled jet inheritance: allowable power RISES under the jet ceiling",
+                "base=" + std::to_string(pBase) + " jet=" + std::to_string(pJet));
+      // THE inheritance pin: the landing's own stashed chfRatio sits in the SAME resolution band
+      // the jet-absent path lands in — now measured against the EFFECTIVE ceiling, by an exit
+      // that has never heard of jets.
+      ct::check(r.solveForFloodedChf.has_value() && r.solveForFloodedChf->evaluable &&
+                    r.solveForFloodedChf->ratio < 1.0 &&
+                    r.solveForFloodedChf->ratio >
+                        1.0 - cryo::plate::kSolveForChfResolutionRel,
+                "coupled jet inheritance: landing chfRatio in (1 - band, 1) vs the EFFECTIVE ceiling",
+                r.solveForFloodedChf.has_value()
+                    ? "ratio=" + std::to_string(r.solveForFloodedChf->ratio)
+                    : "ratio=absent");
+      ct::check(r.solveForFloodedChf.has_value() && r.solveForFloodedChf->jetApplied,
+                "coupled jet inheritance: the stash reports the jet credit as applied");
+    }
+
+    // The coupled module rebuilds the pool spec from the solved loop at THREE places (the
+    // solve-for probe, the search's forward evaluation, and the plain coupled-forward run), and
+    // every one of them has to carry the user's jet across. The solve-for pins above exercise the
+    // probe path; these two exercise the other two, so a carry-through that is dropped at any
+    // single site cannot ship green (each site was mutation-verified separately).
+    cryo::coupled::CoupledPlateArgs fwd;
+    fwd.input = boxFloodedInput(20, "die", 358.15);
+    fwd.input.solveFor = std::nullopt;  // plain coupled FORWARD run
+    fwd.input.flooded->jet = jet;
+    fwd.cycleSpec = r290ChillerSpec();
+    const cryo::PlateSimResult rf = cryo::coupled::runCoupledPlate(fwd, *props);
+    ct::check(rf.solveForFloodedChf.has_value() && rf.solveForFloodedChf->jetApplied,
+              "coupled jet carry-through: the FORWARD path keeps the jet spec");
+    // Realized: on the R290 pool at its solved evaporating pressure this array's correlation
+    // value exceeds the cap, so the applied multiplier is EXACTLY the 3.0 cap and the distinct
+    // capped flag is set. That is the "the cap is load-bearing, not a safety belt" claim showing
+    // up on a real coupled rig rather than only in the unit suite — the printed ceiling here is
+    // the cap, not the correlation's own answer.
+    ct::check(rf.solveForFloodedChf.has_value() && rf.solveForFloodedChf->jetMultiplier == 3.0 &&
+                  rf.solveForFloodedChf->jetCapped,
+              "coupled jet carry-through: the cap binds on the R290 pool (multiplier == 3.0)",
+              std::to_string(rf.solveForFloodedChf.has_value()
+                                 ? rf.solveForFloodedChf->jetMultiplier
+                                 : -1.0));
+
+    // The THIRD candidate-build site is `forwardAt`, which serves the finish replay and the two
+    // solve-for fallbacks. A bad-label solve-for takes the SOLVEFOR_BAD_SOURCE fallback — a plain
+    // forward at the authored powers built through forwardAt — and must still honour the jet.
+    cryo::coupled::CoupledPlateArgs bad;
+    bad.input = boxFloodedInput(20, "nosuchdie", 358.15);
+    bad.input.flooded->jet = jet;
+    bad.cycleSpec = r290ChillerSpec();
+    const cryo::PlateSimResult rb = cryo::coupled::runCoupledPlate(bad, *props);
+    ct::check(hasCriticalWarning(rb, "SOLVEFOR_BAD_SOURCE"),
+              "coupled jet carry-through: the bad-label fallback path was actually taken");
+    ct::check(rb.solveForFloodedChf.has_value() && rb.solveForFloodedChf->jetApplied,
+              "coupled jet carry-through: forwardAt (fallback/finish replay) keeps the jet spec");
   }
 
   // (j) D-V6-3 coupled-FORWARD overload (8 kW, solveFor OFF): the cascade cannot absorb it ⇒ REFUSE

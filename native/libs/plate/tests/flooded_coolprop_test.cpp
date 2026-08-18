@@ -65,6 +65,23 @@ cryo::PlateSimInput buildInput(const json& in) {
                                                   ci.at("externalInventoryKg").get<double>(),
                                                   ci.at("mdotTotal").get<double>()};
   }
+  if (in.at("flooded").contains("jet")) {  // E12 (D-E12-3): opt-in jet-impingement CHF block
+    const json& jt = in.at("flooded").at("jet");
+    cryo::FloodedJetSpec js;
+    js.jets = jt.at("jets").get<int>();
+    js.nozzleDiameter = jt.at("nozzleDiameter").get<double>();
+    js.pitch = jt.at("pitch").get<double>();
+    js.standoff = jt.at("standoff").get<double>();
+    const json& tg = jt.at("target");
+    js.target = cryo::FloodedJetTarget{tg.at("x").get<double>(), tg.at("y").get<double>(),
+                                       tg.at("w").get<double>(), tg.at("d").get<double>()};
+    // Drive: nozzleVelocity XOR volumetricFlow — both/neither is a spec error the resolver
+    // reports, so the reader carries whatever the fixture declared without normalizing it.
+    if (jt.contains("nozzleVelocity")) js.nozzleVelocity = jt.at("nozzleVelocity").get<double>();
+    if (jt.contains("volumetricFlow")) js.volumetricFlow = jt.at("volumetricFlow").get<double>();
+    if (jt.contains("chfMultiplier")) js.chfMultiplier = jt.at("chfMultiplier").get<double>();
+    fl.jet = js;
+  }
   input.flooded = std::move(fl);
   for (const json& src : in.at("load").at("sources")) {
     cryo::HeatSourceRect r;

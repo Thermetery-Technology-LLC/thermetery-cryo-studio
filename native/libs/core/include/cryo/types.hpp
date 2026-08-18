@@ -911,6 +911,11 @@ struct FloodedPoolSpec {
   std::string refrigerant;  ///< CoolProp fluid name of the pool refrigerant.
   double pressure{0};       ///< Pool (evaporating) pressure, Pa.
   std::optional<FloodedChargeInverse> chargeInverse;  ///< E4/P3 M2; absent ⇒ M1.
+  /// E12 (D-E12-3): OPT-IN jet-impingement effective-CHF spec. Present ⇒ the flooded post-solve
+  /// peak walk divides the local face flux by a clamped multiplier inside the target footprint.
+  /// Declared AFTER chargeInverse with an `{}` default — the E5α arity-stability rule for
+  /// positional brace-init literals. Absent ⇒ BYTE-IDENTICAL to the pre-E12 flooded path.
+  std::optional<FloodedJetSpec> jet{};
 };
 
 /// E5γ (D-E5-6) solve-for-power designation. `label` must match exactly one HeatSourceRect.
@@ -1230,7 +1235,21 @@ struct PlateSimResult {
   /// the frozen M1 flooded goldens stay byte-identical. Absent on non-flooded paths.
   struct SolveForFloodedChf {
     bool evaluable{false};  ///< qCHF finite & positive AND a face submerged ⇒ the CHF bound holds.
-    double ratio{0};        ///< Peak submerged-face flux / Zuber CHF (0 when not evaluable).
+    /// Peak submerged-face flux / EFFECTIVE CHF (0 when not evaluable). Under E12 the denominator
+    /// is the jet-multiplied ceiling inside the footprint and the plain Zuber value outside, so
+    /// this stays THE single scalar every downstream consumer reads — and the solve-for
+    /// CHF-margin resolution exit inherits the jet ceiling with no code change (the composition
+    /// invariant, docs/PLAN-v2.md Amendment 2026-08-17).
+    double ratio{0};
+    /// E12 flooded diagnostics, carried NEXT TO `evaluable` (never serialized, like the rest of
+    /// this stash). `jetApplied` is the HARD-DROP-class flag: false ⇒ no jet credit was granted
+    /// and `ratio` is against the plain Zuber ceiling everywhere. `jetMultiplier` is the applied
+    /// multiplier (exactly 1 when not applied) and `jetCapped` records that the 3.0 cap bound,
+    /// so a reader can state "capped at 3.0x Zuber" rather than quoting a correlation value the
+    /// model did not use.
+    bool jetApplied{false};
+    double jetMultiplier{1};
+    bool jetCapped{false};
   };
   std::optional<SolveForFloodedChf> solveForFloodedChf;
 };
