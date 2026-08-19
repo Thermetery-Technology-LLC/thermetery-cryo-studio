@@ -680,6 +680,93 @@ void driveResolution() {
         "drive: no drive ⇒ SpecInvalid", reasonsOf(rn));
 }
 
+// --- 11b. E12γ (R1): the FROM-CYCLE drive, and the plate module's backstop against it -------------
+// The plate lib never learns what a cycle is. Its ONE new piece of knowledge is that `fromCycle` is
+// a drive it cannot resolve, so a spec still carrying it was never coupled to a cycle — and the
+// honest answer is to withdraw the credit and SAY WHY, not to invent a flow.
+void fromCycleBackstop() {
+  const JetChfSat sat = designSat();
+
+  // (a) THE BACKSTOP. fromCycle alone, reaching the plate module unresolved.
+  cryo::FloodedJetSpec cyc = refSpec(1.0);
+  cyc.nozzleVelocity.reset();
+  cyc.fromCycle = true;
+  const JetChfResult r = cp::jetChfMultiplier(cyc, sat);
+  check(!r.applied, "fromCycle: unresolved ⇒ credit WITHDRAWN (applied false)", reasonsOf(r));
+  check(r.multiplier == 1.0,
+        "fromCycle: multiplier EXACTLY 1.0 — bit-equal to the no-jet ceiling", num(r.multiplier));
+  check(hasReason(r, JetChfReason::FromCycleUnresolved),
+        "fromCycle: reason is fromCycleUnresolved, not the generic specInvalid", reasonsOf(r));
+  check(!hasReason(r, JetChfReason::SpecInvalid),
+        "fromCycle: specInvalid is NOT also reported (one answer, the specific one)", reasonsOf(r));
+  check(cp::isJetChfHardDrop(JetChfReason::FromCycleUnresolved),
+        "fromCycle: classified HARD-DROP, not transfer-warn");
+  check(std::string(cp::toString(JetChfReason::FromCycleUnresolved)) == "fromCycleUnresolved",
+        "fromCycle: the machine-readable spelling the JET_CHF_DROPPED warning quotes",
+        cp::toString(JetChfReason::FromCycleUnresolved));
+  // The unresolved drive reports NO velocity — there was none to report.
+  check(r.nozzleVelocity == 0.0 && r.arrivalVelocity == 0.0 && r.rawMultiplier == 0.0,
+        "fromCycle: no velocity or correlation value is invented", num(r.nozzleVelocity));
+
+  // (b) TWO DRIVES is a DIFFERENT failure and gets a different answer. `fromCycle` alongside an
+  // authored drive is ambiguous — nothing anywhere says which wins — so it is plain specInvalid,
+  // and reporting fromCycleUnresolved there would send the user hunting for a missing cycle when
+  // the actual defect is in the spec they wrote.
+  cryo::FloodedJetSpec cycAndVel = refSpec(1.0);  // nozzleVelocity still set
+  cycAndVel.fromCycle = true;
+  const JetChfResult rv = cp::jetChfMultiplier(cycAndVel, sat);
+  check(!rv.applied && hasReason(rv, JetChfReason::SpecInvalid) &&
+            !hasReason(rv, JetChfReason::FromCycleUnresolved),
+        "fromCycle+velocity: two drives ⇒ specInvalid (the velocity does NOT silently win)",
+        reasonsOf(rv));
+  cryo::FloodedJetSpec cycAndFlow = refSpec(1.0);
+  cycAndFlow.nozzleVelocity.reset();
+  cycAndFlow.volumetricFlow = 1e-5;
+  cycAndFlow.fromCycle = true;
+  const JetChfResult rf = cp::jetChfMultiplier(cycAndFlow, sat);
+  check(!rf.applied && hasReason(rf, JetChfReason::SpecInvalid) &&
+            !hasReason(rf, JetChfReason::FromCycleUnresolved),
+        "fromCycle+flow: two drives ⇒ specInvalid (the flow does NOT silently win)",
+        reasonsOf(rf));
+
+  // (c) R3 COMPOSITION, stated as a counterfactual on the SAME spec. Once the coupled layer has
+  // rewritten the drive, what remains is the ORDINARY flow-driven path — no new envelope
+  // machinery, no new constant, and the realized multiplier is the suite's own anchor value to
+  // 1e-12. This is the pin that would fail if resolution were given a private evaluation path.
+  const double area = 0.25 * 3.14159265358979323846 * 1e-3 * 1e-3;
+  cryo::FloodedJetSpec resolved = cyc;  // the same authored array
+  resolved.fromCycle = false;           // …as the coupled layer leaves it
+  resolved.volumetricFlow = 9.0 * area * 1.0;
+  const JetChfResult rr = cp::jetChfMultiplier(resolved, sat);
+  check(rr.applied && relOk(rr.multiplier, REALIZED_REF_U1, REL),
+        "fromCycle: the RESOLVED spec takes the ordinary flow path to the anchor 2.8674834655182933",
+        num(rr.multiplier));
+  check(relOk(rr.nozzleVelocity, 1.0, REL),
+        "fromCycle: the resolved flow reads back as U_n = 1.0 m/s", num(rr.nozzleVelocity));
+
+  // (d) circulationRatio is INERT in this module — it is a resolution input, consumed entirely by
+  // the coupled layer, and the plate lib must not develop an opinion about it. Setting it on an
+  // otherwise-ordinary velocity-driven spec must not move one bit of the answer.
+  cryo::FloodedJetSpec withCr = refSpec(1.0);
+  withCr.circulationRatio = 4.0;
+  const JetChfResult rc = cp::jetChfMultiplier(withCr, sat);
+  check(rc.applied && rc.multiplier == cp::jetChfMultiplier(refSpec(1.0), sat).multiplier,
+        "fromCycle: circulationRatio is inert in the plate module (bit-identical multiplier)",
+        num(rc.multiplier));
+
+  // (e) PRECEDENCE, unchanged: the labeled escape hatch bypasses the correlation, and the drive is
+  // the correlation's input — so an override still wins over an unresolved from-cycle drive. The
+  // user asked for a specific multiplier and no flow is needed to honour it. Recorded as a pin
+  // rather than left implicit, because it is the one place `fromCycle` does NOT drop.
+  cryo::FloodedJetSpec cycOverride = cyc;
+  cycOverride.chfMultiplier = 2.5;
+  const JetChfResult ro = cp::jetChfMultiplier(cycOverride, sat);
+  check(ro.applied && ro.multiplier == 2.5 && hasReason(ro, JetChfReason::Override) &&
+            !hasReason(ro, JetChfReason::FromCycleUnresolved),
+        "fromCycle: the labeled escape hatch outranks the unresolved drive (2.50x applied)",
+        num(ro.multiplier));
+}
+
 // --- 12. the transfer-warn class fires without withdrawing the credit ------------------------------
 void transferWarnClass() {
   const JetChfSat sat = designSat();
@@ -899,6 +986,7 @@ int main() {
   arrivalFloorDrop();
   escapeHatch();
   driveResolution();
+  fromCycleBackstop();
   transferWarnClass();
   hardDropClass();
   contractSweep();

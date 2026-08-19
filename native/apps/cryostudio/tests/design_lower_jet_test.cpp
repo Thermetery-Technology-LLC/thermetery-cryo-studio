@@ -214,6 +214,26 @@ void assertMalformedBlocksStayAbsent() {
       {"missing target",
        R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,"nozzleVelocity":1})"},
       {"not an object", R"("nope")"},
+      // E12γ rows that BOTH readers reject, so they belong in the parity table. Each one leaves the
+      // block with NO usable drive: the lowering reader refuses the malformed circulationRatio (and
+      // therefore the whole block), while the app reader — which does not model the from-cycle
+      // drive yet (R7) — sees neither nozzleVelocity nor volumetricFlow and refuses on the XOR.
+      // Same verdict, and it stays the same verdict once R7 teaches the app reader the drive.
+      {"fromCycle + CR above 10",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"fromCycle":true,"circulationRatio":20})"},
+      {"fromCycle + CR below 1",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"fromCycle":true,"circulationRatio":0.5})"},
+      {"fromCycle + non-numeric CR",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"fromCycle":true,"circulationRatio":"lots"})"},
+      {"fromCycle false is not a drive",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"fromCycle":false})"},
+      {"fromCycle non-boolean is not a drive",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"fromCycle":"yes"})"},
   };
   cryo::app::AppState base;
   configurePool(base);
@@ -251,6 +271,154 @@ void assertMalformedBlocksStayAbsent() {
   }
 }
 
+// (4) E12γ — THE FROM-CYCLE DRIVE ON THE LOWERING READER.
+//
+// WHY THIS IS ITS OWN FUNCTION, AND NOT ROWS IN (3). Every case here is one the two readers do NOT
+// yet agree on, and pretending otherwise is exactly the vacuity this file exists to prevent. The
+// from-cycle drive is the ENGINE half of E12γ (rulings R1-R3): the lowering reader learns it now
+// because the legacy CLI is where an unresolved from-cycle spec must reach the engine and hard-drop
+// VISIBLY (JET_CHF_DROPPED / fromCycleUnresolved) instead of vanishing. The app-side reader
+// (cryo::app::parseJetConfig) and the authoring surface are R7 and land with the UI half; until
+// they do, the app leaves a from-cycle block absent while this path carries it. That divergence is
+// stated here rather than hidden by a weaker assertion, and these pins are the ones that will fail
+// loudly if R7 lands a reader that disagrees on the RULES (range, XOR) rather than merely on
+// whether it knows the drive at all.
+// Lower a design whose `plate.jet` block is the from-cycle base with `tail` spliced in before the
+// closing brace, writing the lowered input into `out`. Returns false when the design failed to
+// re-open or lower at all (a louder failure than a refused jet block, and reported as one).
+bool lowerFromCycleJet(const std::string& baseBytes, const std::string& tail,
+                       const std::string& label, cryo::plate::DesignLowerResult& out) {
+  std::string patch =
+      R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+          "target":{"x":0,"y":0,"w":0.06,"d":0.06},"fromCycle":true)" +
+      tail + "}";
+  nlohmann::ordered_json doc = nlohmann::ordered_json::parse(baseBytes);
+  doc["plate"]["jet"] = nlohmann::ordered_json::parse(patch);
+  const std::string bytes = doc.dump(2);
+  cryo::DesignFile design;
+  const cryo::DesignOpenResult opened = design.open(bytes);
+  check(opened.ok, "fromCycle/" + label + ": design re-opens", opened.error);
+  if (!opened.ok) return false;
+  out = cryo::plate::lowerDesign(design);
+  check(out.ok, "fromCycle/" + label + ": design lowers", out.error);
+  return out.ok;
+}
+
+void assertFromCycleLowersOnTheCliPath() {
+  cryo::app::AppState base;
+  configurePool(base);
+  const std::string baseBytes = base.serializeDesign();
+
+  // The lowered jet spec for one tail, or nullopt when the reader refused the block.
+  auto lowerWith = [&](const std::string& tail,
+                       const std::string& label) -> std::optional<cryo::FloodedJetSpec> {
+    cryo::plate::DesignLowerResult lowered;
+    if (!lowerFromCycleJet(baseBytes, tail, label, lowered)) return std::nullopt;
+    if (!lowered.input.flooded.has_value() || !lowered.input.flooded->jet.has_value())
+      return std::nullopt;
+    return *lowered.input.flooded->jet;
+  };
+
+  // (a) The bare drive: carried, with NEITHER authored drive invented alongside it, and no CR.
+  const std::optional<cryo::FloodedJetSpec> bare = lowerWith("", "bare");
+  check(bare.has_value(), "fromCycle/bare: the block is CARRIED (the CLI must see the drive)");
+  if (bare.has_value()) {
+    check(bare->fromCycle, "fromCycle/bare: the drive flag lowers true");
+    check(!bare->nozzleVelocity.has_value() && !bare->volumetricFlow.has_value(),
+          "fromCycle/bare: no authored drive is manufactured alongside it");
+    check(!bare->circulationRatio.has_value(),
+          "fromCycle/bare: absent circulationRatio stays ABSENT (the 1.0 floor is the resolver's, "
+          "not a value written into the spec)");
+    check(bare->jets == 36 && bare->nozzleDiameter == 2e-3 && bare->pitch == 10e-3 &&
+              bare->standoff == 8e-3,
+          "fromCycle/bare: the rest of the array is carried VERBATIM");
+  }
+
+  // (b) circulationRatio at both ends of the closed range [1, 10], and just inside — realized
+  // values, so a reader that silently clamped or defaulted would fail here rather than pass.
+  struct CrCase {
+    const char* tail;
+    double expect;
+    const char* what;
+  };
+  const std::vector<CrCase> crOk = {{R"(,"circulationRatio":1)", 1.0, "CR at the 1.0 floor"},
+                                    {R"(,"circulationRatio":3.5)", 3.5, "CR 3.5"},
+                                    {R"(,"circulationRatio":10)", 10.0, "CR at the 10.0 ceiling"}};
+  for (const CrCase& c : crOk) {
+    const std::optional<cryo::FloodedJetSpec> s = lowerWith(c.tail, c.what);
+    check(s.has_value() && s->fromCycle && s->circulationRatio.has_value() &&
+              *s->circulationRatio == c.expect,
+          std::string("fromCycle/") + c.what + ": lowers VERBATIM (never clamped, never defaulted)");
+  }
+
+  // (c) The rejections this reader owns alone. Out-of-range CR is MALFORMED for the whole block,
+  // not a dropped key like chfMultiplier: the engine never sees CR (resolution is the coupled
+  // layer's), so there is no downstream guard behind this one — a wrong CR is a wrong FLOW.
+  struct BadCase {
+    const char* tail;
+    const char* what;
+  };
+  const std::vector<BadCase> bad = {
+      {R"(,"circulationRatio":10.0001)", "CR just past the ceiling"},
+      {R"(,"circulationRatio":0.999)", "CR just under the floor"},
+      {R"(,"circulationRatio":0)", "CR zero"},
+      {R"(,"circulationRatio":-2)", "CR negative"},
+      {R"(,"nozzleVelocity":1)", "fromCycle + velocity (two drives)"},
+      {R"(,"volumetricFlow":0.0001)", "fromCycle + flow (two drives)"},
+      {R"(,"nozzleVelocity":1,"volumetricFlow":0.0001)", "all three drives"},
+  };
+  for (const BadCase& c : bad) {
+    check(!lowerWith(c.tail, c.what).has_value(),
+          std::string("fromCycle/") + c.what + ": the block stays ABSENT (never a refused spec)");
+  }
+
+  // (d) circulationRatio WITHOUT the from-cycle drive is refused too — on a velocity-driven block
+  // it can only ever be a misunderstanding, and silently ignoring it would let a user believe they
+  // had scaled a flow they had not.
+  {
+    nlohmann::ordered_json doc = nlohmann::ordered_json::parse(baseBytes);
+    doc["plate"]["jet"] = nlohmann::ordered_json::parse(
+        R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+            "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1,"circulationRatio":2})");
+    cryo::DesignFile design;
+    const cryo::DesignOpenResult opened = design.open(doc.dump(2));
+    check(opened.ok, "fromCycle/CR-on-velocity: design re-opens", opened.error);
+    if (opened.ok) {
+      const cryo::plate::DesignLowerResult lowered = cryo::plate::lowerDesign(design);
+      check(lowered.ok && lowered.input.flooded.has_value() &&
+                !lowered.input.flooded->jet.has_value(),
+            "fromCycle/CR-on-velocity: circulationRatio on a NON-from-cycle drive is malformed");
+    }
+  }
+
+  // (e) THE CANONICAL DUMP carries the drive, so --check-input-vs-lower can still see it. A dump
+  // that silently omitted `fromCycle` would make a from-cycle input and a drive-less one compare
+  // EQUAL — the false-MATCH class the ihsBlock note in plate_cli_json.cpp records.
+  cryo::plate::DesignLowerResult forDump;
+  if (lowerFromCycleJet(baseBytes, R"(,"circulationRatio":2.5)", "dump", forDump) &&
+      forDump.input.flooded.has_value() && forDump.input.flooded->jet.has_value()) {
+    cryo::PlateSimInput& in = forDump.input;
+    const nlohmann::json dumped = cryostudio::canonicalPlateInputJson(in);
+    const nlohmann::json& jt = dumped["flooded"]["jet"];
+    check(jt.contains("fromCycle") && jt["fromCycle"].get<bool>() == true,
+          "fromCycle/dump: the canonical input dump carries `fromCycle`");
+    check(jt.contains("circulationRatio") && jt["circulationRatio"].get<double>() == 2.5,
+          "fromCycle/dump: …and the realized circulationRatio 2.5");
+    check(!jt.contains("nozzleVelocity") && !jt.contains("volumetricFlow"),
+          "fromCycle/dump: no authored drive key is emitted alongside it");
+    // Present-IFF-ENGAGED: a velocity-driven spec emits NO fromCycle key at all, which is what
+    // keeps every pre-E12γ dump byte-identical.
+    cryo::PlateSimInput vel = in;
+    vel.flooded->jet->fromCycle = false;
+    vel.flooded->jet->circulationRatio.reset();
+    vel.flooded->jet->nozzleVelocity = 1.0;
+    const nlohmann::json velDump = cryostudio::canonicalPlateInputJson(vel);
+    check(!velDump["flooded"]["jet"].contains("fromCycle") &&
+              !velDump["flooded"]["jet"].contains("circulationRatio"),
+          "fromCycle/dump: a velocity-driven spec emits NEITHER key (pre-E12γ bytes)");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -258,6 +426,7 @@ int main() {
   assertJetCarried();
   assertFlowDriveAndOverrideCarried();
   assertMalformedBlocksStayAbsent();
+  assertFromCycleLowersOnTheCliPath();
   if (failures == 0) std::printf("design_lower_jet: OK\n");
   return failures == 0 ? 0 : 1;
 }

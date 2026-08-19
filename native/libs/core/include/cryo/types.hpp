@@ -922,14 +922,41 @@ struct FloodedJetTarget {
 ///   - the engine API and the golden-fixture readers, as before.
 /// Absent block ⇒ absent spec ⇒ the byte-identical pre-E12 flooded path, unchanged.
 ///
-/// Drive is `nozzleVelocity` XOR `volumetricFlow` (the array total; per-jet exit velocity is
-/// Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than
-/// guessing — the clamp-and-warn rule of record (D-E12-5).
+/// Drive is `nozzleVelocity` XOR `volumetricFlow` XOR `fromCycle` (E12γ) — the array total; the
+/// per-jet exit velocity is Q/(N·π·d²/4). Supplying two of the three, or none, is a spec error
+/// that DROPS the credit rather than guessing — the clamp-and-warn rule of record (D-E12-5).
 struct FloodedJetSpec {
   int jets{1};                 ///< Jet count N in the array (≥ 1).
   double nozzleDiameter{0};    ///< Nozzle exit diameter d, m.
-  std::optional<double> nozzleVelocity;  ///< Nozzle-exit velocity Un, m/s. XOR volumetricFlow.
-  std::optional<double> volumetricFlow;  ///< ARRAY-TOTAL volumetric flow, m³/s. XOR nozzleVelocity.
+  std::optional<double> nozzleVelocity;  ///< Nozzle-exit velocity Un, m/s. XOR the other drives.
+  std::optional<double> volumetricFlow;  ///< ARRAY-TOTAL volumetric flow, m³/s. XOR the others.
+  /// E12γ (R1) THE THIRD DRIVE. True ⇒ the array-total volumetric flow is not authored at all: it
+  /// is RESOLVED FROM THE SOLVED COLD LOOP, in the COUPLED layer, before the plate solve ever sees
+  /// this spec —
+  ///
+  ///     volumetricFlow = mdot_cycle · (1 − x_in) · circulationRatio / ρf(P_pool)
+  ///
+  /// with mdot_cycle the solved cycle mass flow (LoopResult::massFlow) and x_in the
+  /// EVAPORATOR-INLET (post-expansion) vapour quality (LoopResult::statePoints, id "4"). The
+  /// (1 − x_in) factor is the recorded modeling choice — LIQUID-ONLY CREDIT: flash gas does not
+  /// pass through liquid nozzles, so only the liquid fraction of the circulated mass is credited
+  /// as jet flow. It is conservative in the ceiling's direction.
+  ///
+  /// LAYERING (R1): the plate lib NEVER learns about cycles. The coupled carryJetSpec sites
+  /// REWRITE this drive into a concrete `volumetricFlow` and clear `fromCycle`, so everything
+  /// downstream of resolution is the ordinary flow-driven path (R3: no new envelope machinery).
+  /// A spec that reaches jetChfMultiplier with `fromCycle` still set was never resolved — a
+  /// plate-local or manual-pool run, including the legacy-CLI design_lower path — and is a
+  /// HARD-DROP (JetChfReason::FromCycleUnresolved), never a silent guess at a flow.
+  bool fromCycle{false};
+  /// E12γ (R1) recirculation multiplier on the resolved flow, dimensionless. Absent ⇒ 1.0, the
+  /// CONSERVATIVE FLOOR (a direct-fed jet passes the cycle's own liquid throughput exactly once).
+  /// Recirculating flooded systems run a pump loop at several times the evaporated flow, and this
+  /// is the labeled escape hatch for them. Valid range [1, 10]; outside it is MALFORMED at parse
+  /// in every reader — never clamped, because a CR the user did not mean is a wrong flow, not an
+  /// out-of-envelope one. Meaningful ONLY with `fromCycle`; the two authored drives carry their
+  /// own array total already.
+  std::optional<double> circulationRatio;
   double pitch{0};             ///< Centre-to-centre jet pitch, m (square array cell).
   double standoff{0};          ///< Nozzle-exit-to-plate standoff H, m.
   FloodedJetTarget target;     ///< Footprint the credit applies inside (plate-local, m).

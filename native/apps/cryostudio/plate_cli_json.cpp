@@ -48,6 +48,13 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
                            {"d", j.target.d}}}};
       if (j.nozzleVelocity.has_value()) jet["nozzleVelocity"] = *j.nozzleVelocity;
       if (j.volumetricFlow.has_value()) jet["volumetricFlow"] = *j.volumetricFlow;
+      // E12γ: the third drive. Present-IFF-ENGAGED (`false` emits no key), so every velocity- and
+      // flow-driven dump — and every pre-E12γ dump — is byte-identical. Note what a `fromCycle`
+      // dump means: this is the canonical INPUT, so it is the spec AS AUTHORED. The coupled layer
+      // rewrites the drive to a concrete `volumetricFlow` before the plate solve, and a dump taken
+      // after that rewrite correctly shows the resolved flow rather than the flag.
+      if (j.fromCycle) jet["fromCycle"] = true;
+      if (j.circulationRatio.has_value()) jet["circulationRatio"] = *j.circulationRatio;
       if (j.chfMultiplier.has_value()) jet["chfMultiplier"] = *j.chfMultiplier;
       flooded["jet"] = std::move(jet);
     }

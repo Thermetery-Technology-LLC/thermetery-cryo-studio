@@ -87,9 +87,10 @@
 // TWO-CLASS ENVELOPE SEMANTICS (the precise meaning of "clamp-and-warn, never extrapolate")
 //
 //   HARD-DROP  → multiplier exactly 1.0, `applied` FALSE, warning. Reserved for: the 30 mm pool
-//                gate; arrival velocity below the fitted floor; malformed spec/geometry; and an
+//                gate; arrival velocity below the fitted floor; malformed spec/geometry; an
 //                unavailable Zuber ceiling (composing with the D-V4-8 chfEvaluable guard — an
-//                inevaluable bound gets no jet credit either).
+//                inevaluable bound gets no jet credit either); and (E12γ) a FROM-CYCLE drive that
+//                reached this module unresolved, which is a drive with no flow behind it.
 //   TRANSFER-WARN → the credit IS applied and a warning fires anyway, because the evaluation sits
 //                outside the fitted database and the result carries ±30–50 % transfer
 //                uncertainty. NEVER silenceable, NEVER tuned away. Note in particular that
@@ -300,7 +301,8 @@ JetArrayShape jetArrayShape(int jets);
 enum class JetChfReason : uint8_t {
   // ---- HARD-DROP: multiplier 1.0, applied = false ----
   /// Spec malformed: N < 1, non-finite/non-positive geometry, or the drive is not exactly one of
-  /// nozzleVelocity XOR volumetricFlow.
+  /// nozzleVelocity XOR volumetricFlow (E12γ: `fromCycle` is the third arm of that XOR, but an
+  /// UNRESOLVED one reports FromCycleUnresolved instead — a more specific answer to "why").
   SpecInvalid = 0,
   /// The target footprint rect is degenerate — a credit with nothing to apply to.
   TargetRange,
@@ -318,6 +320,13 @@ enum class JetChfReason : uint8_t {
   /// The incumbent Zuber ceiling is unavailable (non-finite / non-positive) — composes with the
   /// D-V4-8 chfEvaluable guard: an unenforceable bound gets no jet credit either.
   ZuberUnavailable,
+  /// E12γ (R1): the spec asked for the FROM-CYCLE drive and arrived here still asking. Resolution
+  /// happens in the COUPLED layer (mdot·(1−x_in)·CR/ρf, at the carryJetSpec sites), so a spec that
+  /// still carries `fromCycle` was never coupled to a cycle at all — a plate-local run, a manual
+  /// pool, or the legacy-CLI design_lower path. There is NO flow to evaluate and no honest way to
+  /// invent one, so the credit is WITHDRAWN. This is the plate module's ONLY new knowledge of the
+  /// feature: it never learns what a cycle is, only that this drive is not one it can resolve.
+  FromCycleUnresolved,
 
   // ---- TRANSFER-WARN / advisory: credit APPLIED ----
   /// The labeled escape hatch was used (correlation bypassed; cap and floor still enforced).
@@ -400,9 +409,19 @@ struct JetChfResult {
   /// (0 when the correlation was not evaluated). Kept so evidence artifacts and diagnostics can
   /// state how far the cap had to reach.
   double rawMultiplier{0};
-  /// Every reason that fired, in evaluation order. Empty ⇒ a clean in-envelope correlation
-  /// credit (which, for this product's pool pressures, effectively never happens — the
-  /// density-ratio transfer always fires). Deterministic: no set/hash ordering.
+  /// Every reason that fired, in evaluation order. Deterministic: no set/hash ordering.
+  ///
+  /// EMPTY IS NOW UNREACHABLE ON THE CORRELATION PATH, and this comment used to say otherwise.
+  /// It read "empty ⇒ a clean in-envelope correlation credit (which … effectively never happens —
+  /// the density-ratio transfer always fires)", which was true when it was written and stopped
+  /// being true when the E12 review added ConfigurationTransfer: that reason is a property of the
+  /// PRODUCT (confined fit → unconfined open-pool jet), not of any number in the spec, and is
+  /// pushed UNCONDITIONALLY on every applied correlation credit (jetChf.cpp, the A-1 push). So the
+  /// vector is non-empty on every correlation credit as a matter of STRUCTURE, not of this
+  /// product's pool pressures happening to sit off-database. Empty therefore means exactly one
+  /// thing: the escape-hatch path was not taken, the correlation was not evaluated, and no
+  /// hard-drop fired — i.e. nothing ran. (The escape hatch always pushes Override; every hard-drop
+  /// path pushes its own reason.)
   std::vector<JetChfReason> reasons;
 };
 

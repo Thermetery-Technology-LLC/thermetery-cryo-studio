@@ -29,9 +29,18 @@ namespace {
 /// the two places it is used (nozzle area for the drive resolution and for A_r).
 constexpr double PI = 3.14159265358979323846;
 
-/// Resolve the nozzle-exit velocity from the drive pair. Returns a negative sentinel when the
-/// drive is not exactly one of nozzleVelocity XOR volumetricFlow, or when the resolved value is
-/// not finite and positive — the caller turns that into SpecInvalid (never a guess).
+/// Resolve the nozzle-exit velocity from the drive. Returns a negative sentinel when the drive is
+/// not exactly one of nozzleVelocity XOR volumetricFlow XOR fromCycle, when the selected drive is
+/// `fromCycle` (which this module cannot resolve — see below), or when the resolved value is not
+/// finite and positive. The caller turns that into a reason (never a guess).
+///
+/// E12γ (R1): `fromCycle` is the THIRD arm of the XOR and is the one arm this module can never
+/// satisfy — resolution reads the solved cycle and therefore lives in the coupled layer, which
+/// rewrites the drive to a concrete `volumetricFlow` before the plate solve consumes the spec. So
+/// a spec still carrying it is refused OUTRIGHT here, and refused FIRST: whether it is the only
+/// drive (the FromCycleUnresolved backstop) or one of two (ambiguous — nothing anywhere says
+/// which wins), the answer is the same, and an authored drive must never be able to stand in for
+/// an unresolved one just because it happens to be present.
 ///
 /// The conversion U_n = Q/(N·π·D_n²/4) is exact and pinned: N and D_n enter the correlation
 /// again downstream, so a sloppy conversion would double-count them. (Devahdhanush & Mudawar's
@@ -40,6 +49,7 @@ constexpr double PI = 3.14159265358979323846;
 double resolveDrive(const cryo::FloodedJetSpec& spec) {
   const bool haveU = spec.nozzleVelocity.has_value();
   const bool haveQ = spec.volumetricFlow.has_value();
+  if (spec.fromCycle) return -1.0;  // the one arm this module cannot resolve — refused first
   if (haveU == haveQ) return -1.0;  // both or neither: a spec error, not a default
   if (haveU) {
     const double u = *spec.nozzleVelocity;
@@ -89,6 +99,7 @@ bool isJetChfHardDrop(JetChfReason r) {
     case JetChfReason::GeometryDegenerate:
     case JetChfReason::FootprintSpan:
     case JetChfReason::ZuberUnavailable:
+    case JetChfReason::FromCycleUnresolved:
       return true;
     case JetChfReason::Override:
     case JetChfReason::Capped:
@@ -123,6 +134,8 @@ const char* toString(JetChfReason r) {
       return "footprintSpan";
     case JetChfReason::ZuberUnavailable:
       return "zuberUnavailable";
+    case JetChfReason::FromCycleUnresolved:
+      return "fromCycleUnresolved";
     case JetChfReason::Override:
       return "override";
     case JetChfReason::Capped:
@@ -236,7 +249,17 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   }
   const double un = resolveDrive(spec);
   if (!(un > 0)) {
-    out.reasons.push_back(JetChfReason::SpecInvalid);
+    // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means the user authored a perfectly
+    // good drive and this run had no cycle to read it from — a plate-local solve, a manual pool,
+    // or the legacy-CLI design_lower path — so the resolution the coupled layer performs never
+    // happened. Report THAT rather than the generic "malformed": the two states have different
+    // causes and different fixes, and a user told "spec invalid" about a spec they authored
+    // correctly would go looking in the wrong place. `fromCycle` set ALONGSIDE another drive is a
+    // different failure — an ambiguous drive — and stays SpecInvalid.
+    const bool fromCycleAlone = spec.fromCycle && !spec.nozzleVelocity.has_value() &&
+                                !spec.volumetricFlow.has_value();
+    out.reasons.push_back(fromCycleAlone ? JetChfReason::FromCycleUnresolved
+                                         : JetChfReason::SpecInvalid);
     return out;
   }
   out.nozzleVelocity = un;

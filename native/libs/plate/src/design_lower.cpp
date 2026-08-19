@@ -36,14 +36,22 @@ constexpr double kDefaultVoxelSize = 1e-3;       // m
 // input.ihsBlock / maxSolidCells notes below, same failure, same fix). Absent block ⇒ nothing
 // attached ⇒ jet-absent lowering is byte-identical to before this existed.
 //
-// The validation is the MINIMAL shape check, field-for-field the same rule as the app-side reader
-// (cryo::app::parseJetConfig): finite/positive shape, a positive-extent target, and EXACTLY ONE
-// positive drive — both or neither is the D-E12-5 spec error that would DROP the credit, and
-// adopting it would lower an input the solve is guaranteed to refuse. Malformed ⇒ ABSENT (the
-// ihsBlock/transient "malformed stays absent" rule). Envelope semantics — the transfer bands, the
-// hard drops, the cap and the floor — are the engine's and reach the user as its warnings; nothing
-// here duplicates or pre-empts them. The two readers are pinned EQUAL (valid and malformed) by
-// cryostudio::design_lower_jet, which compares the canonical inputs the two paths assemble.
+// The validation is the MINIMAL shape check: finite/positive shape, a positive-extent target, and
+// EXACTLY ONE drive — none, or two of the three, is the D-E12-5 spec error that would DROP the
+// credit, and adopting it would lower an input the solve is guaranteed to refuse. Malformed ⇒
+// ABSENT (the ihsBlock/transient "malformed stays absent" rule). Envelope semantics — the transfer
+// bands, the hard drops, the cap and the floor — are the engine's and reach the user as its
+// warnings; nothing here duplicates or pre-empts them.
+//
+// READER PARITY, and where it currently stands (E12γ). This reader and the app-side
+// cryo::app::parseJetConfig are pinned EQUAL (valid and malformed) by cryostudio::design_lower_jet,
+// which compares the canonical inputs the two paths assemble. The E12γ from-cycle drive is
+// implemented HERE first, because the engine half of the arc (R1–R3) is what makes the drive mean
+// anything; the app-side reader and the authoring surface are R7 and land with the UI half. Until
+// they do, a hand-authored `fromCycle` design lowers WITH its jet on this path (and hard-drops
+// visibly, which is the designed behaviour) while the app's own reader does not yet recognise the
+// drive and leaves the block absent. The parity table below is therefore extended only with rows
+// BOTH readers already reject; the from-cycle rows are pinned against this reader alone and say so.
 std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& doc) {
   if (!doc.is_object() || !doc.contains("plate") || !doc["plate"].is_object()) return std::nullopt;
   const nlohmann::ordered_json& plate = doc["plate"];
@@ -70,7 +78,28 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   if (!(t["w"].get<double>() > 0) || !(t["d"].get<double>() > 0)) return std::nullopt;
   const bool hasVel = j.contains("nozzleVelocity") && finitePos(j["nozzleVelocity"]);
   const bool hasFlow = j.contains("volumetricFlow") && finitePos(j["volumetricFlow"]);
-  if (hasVel == hasFlow) return std::nullopt;  // both or neither ⇒ the drive XOR is violated
+  // E12γ (R1): the drive is a THREE-way XOR. `fromCycle` counts as a drive here even though this
+  // path can never resolve it — a design lowered for the legacy CLI runs plate-local, where the
+  // engine's FromCycleUnresolved hard-drop is the honest answer AND the visible one (a
+  // JET_CHF_DROPPED warning naming the reason). That is exactly why the block is carried rather
+  // than dropped: dropping it here would restore the silent-feature-loss this reader exists to
+  // close. Only a literal `true` engages the drive — any other JSON value is not a drive.
+  const bool hasCycle =
+      j.contains("fromCycle") && j["fromCycle"].is_boolean() && j["fromCycle"].get<bool>();
+  if (static_cast<int>(hasVel) + static_cast<int>(hasFlow) + static_cast<int>(hasCycle) != 1)
+    return std::nullopt;  // two of three, or none ⇒ the drive XOR is violated
+  // circulationRatio rides the from-cycle drive only. Out of [1, 10] — or present with a
+  // non-from-cycle drive, where it would silently do nothing — is MALFORMED for the whole block,
+  // NOT a dropped key like chfMultiplier: a CR the user did not mean resolves a WRONG FLOW, and a
+  // wrong flow is a wrong ceiling. The engine never sees CR at all (resolution is the coupled
+  // layer's), so there is no downstream guard to fall back on — this reader is the guard.
+  std::optional<double> circulationRatio;
+  if (j.contains("circulationRatio")) {
+    if (!hasCycle || !finiteNum(j["circulationRatio"])) return std::nullopt;
+    const double cr = j["circulationRatio"].get<double>();
+    if (!(cr >= 1.0) || !(cr <= 10.0)) return std::nullopt;
+    circulationRatio = cr;
+  }
 
   cryo::FloodedJetSpec spec;
   spec.jets = static_cast<int>(j["jets"].get<double>());
@@ -80,7 +109,9 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   spec.target = cryo::FloodedJetTarget{t["x"].get<double>(), t["y"].get<double>(),
                                        t["w"].get<double>(), t["d"].get<double>()};
   if (hasVel) spec.nozzleVelocity = j["nozzleVelocity"].get<double>();
-  else spec.volumetricFlow = j["volumetricFlow"].get<double>();
+  else if (hasFlow) spec.volumetricFlow = j["volumetricFlow"].get<double>();
+  else spec.fromCycle = true;
+  spec.circulationRatio = circulationRatio;
   // The labeled escape hatch rides present-IFF-authored and is carried FAITHFULLY (the engine owns
   // the cap and the floor and says so in its own warning); a malformed value drops just this key.
   if (j.contains("chfMultiplier") && finitePos(j["chfMultiplier"]))
