@@ -671,7 +671,9 @@ describe('E12beta pool presets — app-path solve (real CoolProp): the demo, and
     expect(jetMargin?.message).toContain('84.43% of the jet-informed CHF ceiling');
     expect(jetMargin?.message).toContain('up to 1.94x Zuber inside the footprint');
 
-    // D-E12-2: the jet moves the CEILING, not the closure — the field does not move by one bit.
+    // D-E12-2: the jet moves the CEILING, not the closure. What is MEASURED is the four closure
+    // scalars, bit-for-bit; the field arrays are not compared (review UB-5 — do not claim a
+    // byte-identity nobody ran).
     expect(jet.Tmax).toBe(plain.Tmax);
     expect(jet.TbaseAvg).toBe(plain.TbaseAvg);
     expect(jet.Rjc).toBe(plain.Rjc);

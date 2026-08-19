@@ -134,7 +134,13 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::EndCombo();
   }
   ImGui::PopID();
-  hintText("Procedural pot designs seed the mesh, bath cooling mode, and interior cavity seal.");
+  // Twin of MeshPanel.tsx's hint, byte-for-byte. It has to name all THREE preset families now
+  // (E12β review A4): the E7δ pots, the E7β waterblocks, and the flooded pools, which seed a
+  // manual pool source, the level keys and — for the jet variant — a whole jet array.
+  hintText("Design presets rebuild the mesh and seed their cooling mode: a pot's bath keys and "
+           "interior cavity seal, a waterblock's channel keys and ports, or a flooded pool's "
+           "source, liquid level and jet array. Each load is authoritative — the previously "
+           "loaded design's IHS lid, transient profiles and jet array are cleared, not carried.");
 
   // The STL import error renders AFTER the preset combo, matching MeshPanel.tsx's
   // [buttons] → [Load design preset] → [error] order (ui F3).

@@ -579,9 +579,11 @@ void checkPoolPresetAppPath() {
   check(plain.ok && jet.ok, "app-path: both pool presets solve");
   check(noCritical(jet.warnings), "app-path jet preset: no critical warning");
 
-  // THE JET MOVES THE CEILING, NOT THE CLOSURE (D-E12-2). The temperature field is BIT-identical
-  // between the two solves — if a future edit ever let the jet touch the Robin build or the Cooper
-  // closure, this is the pin that catches it.
+  // THE JET MOVES THE CEILING, NOT THE CLOSURE (D-E12-2). What is MEASURED here is the three
+  // closure SCALARS — Tmax, TbaseAvg and Rjc — bit-identical between the two solves. The field
+  // arrays themselves are not compared (review UB-5: this box's DRAM record is reason enough not
+  // to claim a byte-identity nobody ran), but a jet that touched the Robin build or the Cooper
+  // closure could not leave all three of these unmoved, so this is the pin that catches it.
   check(plain.Tmax == jet.Tmax && plain.TbaseAvg == jet.TbaseAvg && plain.Rjc == jet.Rjc,
         "app-path: the jet leaves Tmax/TbaseAvg/Rjc BIT-identical (ceiling, not closure)");
 

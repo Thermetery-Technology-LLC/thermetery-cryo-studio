@@ -22,9 +22,13 @@ copy has a single place to read from.
   bind). Enabling seeds a reference array whose footprint COVERS the plate, because a footprint
   that misses the peak-flux face buys nothing and a first impression should not be a silent no-op.
   Beside the CHF-margin readout, a **Jet CHF** section states the effective ceiling as a multiple
-  of Zuber and the credit's state — *applied* / *applied, capped* / *applied, floored* / *not
-  applied* — and when the clamp binds it says **"capped at 3.00× Zuber"**, i.e. the cap, never the
-  value that was clamped. The array persists as a `plate.jet` design-file block (same key, same key
+  of Zuber and the credit's state — one of five arms in both apps: *applied* / *applied, capped* /
+  *applied, floored* / *applied, authored override* / *not applied* — and when the clamp binds it
+  says **"capped at 3.00× Zuber"**, i.e. the cap, never the value that was clamped (and it says
+  whose value that was: the correlation's, or the multiplier you authored). A run that granted no
+  credit reads *not applied* and claims nothing: if the engine named a reason the readout points at
+  it, and if the solve never ran a CHF check at all — an empty or vapor-only pool — it says that
+  instead of inventing one. The array persists as a `plate.jet` design-file block (same key, same key
   order in both apps, and it sits with the other pool keys), so a design authored in one app opens
   with the same array in the other; a design with no block is byte-identical to before and CLEARS a
   stale array rather than letting it ride onto a different plate. Two **design presets** ship the
@@ -32,8 +36,13 @@ copy has a single place to read from.
   (jet array)*: the same 60 × 60 × 8 mm plate in an R404A pool at 1.2 bar with a centred 12 × 24 mm
   die at 253 W, differing in exactly one thing. Loading one after the other moves that die from
   **163.87 % of the plain Zuber ceiling (critical)** to **84.43 % of the jet-informed one** at an
-  applied multiplier of 1.94×, with the temperature field, Tmax and Rjc bit-for-bit unchanged —
-  measured identically on both engines. The jet preset also fires the standing correlation-transfer
+  applied multiplier of 1.94×, with **Tmax, the mean base temperature and Rjc bit-for-bit
+  unchanged** (the three closure scalars both products pin; the temperature field itself is not
+  compared array-by-array, so we do not claim it is). Both engines reproduce the same demo, at the
+  grain each can observe: the desktop pins the realized multiplier to all 17 digits, the browser
+  build reads it back from the printed CHF-margin warning ("up to 1.94x Zuber inside the
+  footprint") — three significant digits — along with the percentages and the severity flip. The
+  jet preset also fires the standing correlation-transfer
   disclosure every time, by design: at this product's pool pressures that transfer is permanent,
   and a preset that looked clean would be lying. The engine API is unchanged and still accepts a
   jet array directly (`flooded.jet`: jet count, nozzle diameter, pitch, standoff, target rect, and
@@ -51,9 +60,9 @@ copy has a single place to read from.
   byte-identical to before** — every existing golden case and every jet-absent population is
   unchanged, proven leg by leg against the previous release point.
   What moves and what does not: the jet raises a **ceiling**, never a duty and never the
-  boiling closure, so at the same power the temperature field, Tmax, base temperature and Rjc are
-  bit-for-bit what they were — only the margin percentage and any CHF-limited solve-for answer
-  change. The credit is **clamped at 3.0×** and the clamp is real machinery, not a safety belt:
+  boiling closure, so at the same power **Tmax, the base temperature and Rjc are bit-for-bit what
+  they were** (the pinned scalars) and the temperature field is structurally untouched — only the
+  margin percentage and any CHF-limited solve-for answer change. The credit is **clamped at 3.0×** and the clamp is real machinery, not a safety belt:
   above roughly 2 m/s it binds on essentially every geometry, and when it does the result says so
   (`jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.57x) — the ceiling claim is
   the cap, not the correlation value`). Symmetrically, a weak array whose correlation value falls

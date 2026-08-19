@@ -647,15 +647,20 @@ describe('parseDesignFile persisted-section presence', () => {
       target: { x: 0, y: 0, w: 0.06, d: 0.06 },
       nozzleVelocity: 1,
     };
+    // The SAME seven cases the two native readers' tables run (app_state_test.cpp's
+    // parseJetConfig table and design_lower_jet_test.cpp's two-reader-equality table), so a
+    // one-sided edit to any of the three readers shows up as a table that no longer matches —
+    // plus two web-only cases the native tables get for free from C++'s typing (review A8).
     const bad: Record<string, unknown>[] = [
-      { ...ok, jets: 0 }, // N < 1
-      { ...ok, nozzleDiameter: 0 }, // non-positive diameter
-      { ...ok, pitch: -1 }, // non-positive pitch
-      { ...ok, standoff: -1e-3 }, // negative standoff
-      { ...ok, target: { x: 0, y: 0, w: 0, d: 0.06 } }, // zero-extent footprint
-      { ...ok, volumetricFlow: 1e-5 }, // BOTH drives ⇒ the D-E12-5 XOR is violated
-      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // NEITHER
-      { ...ok, nozzleDiameter: Number.NaN }, // non-finite
+      { ...ok, volumetricFlow: 1e-5 }, // 1/7 BOTH drives ⇒ the D-E12-5 XOR is violated
+      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // 2/7 NEITHER
+      { ...ok, jets: 0 }, // 3/7 N < 1
+      { ...ok, nozzleDiameter: 0 }, // 4/7 non-positive diameter
+      { ...ok, standoff: -1e-3 }, // 5/7 negative standoff
+      { ...ok, target: { x: 0, y: 0, w: 0, d: 0.06 } }, // 6/7 zero-extent footprint
+      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, nozzleVelocity: 1 }, // 7/7 NO target
+      { ...ok, pitch: -1 }, // web-only: non-positive pitch
+      { ...ok, nozzleDiameter: Number.NaN }, // web-only: non-finite
     ];
     for (const jet of bad) {
       expect('jet' in parsed(designJson({ plate: { jet } })).plate.values).toBe(false);

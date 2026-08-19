@@ -148,8 +148,16 @@ export default function MeshPanel() {
             </option>
           ))}
         </select>
+        {/* Twin of geometry_panel.cpp's hint, byte-for-byte. It has to name all THREE preset
+            families now (E12beta review A4): the E7delta pots, the E7beta waterblocks, and the
+            flooded pools, which seed a manual pool source, the level keys and — for the jet
+            variant — a whole jet array. */}
         <p className="hint">
-          Procedural pot designs seed the mesh, bath cooling mode, and interior cavity seal.
+          Design presets rebuild the mesh and seed their cooling mode: a pot&apos;s bath keys and
+          interior cavity seal, a waterblock&apos;s channel keys and ports, or a flooded
+          pool&apos;s source, liquid level and jet array. Each load is authoritative — the
+          previously loaded design&apos;s IHS lid, transient profiles and jet array are cleared,
+          not carried.
         </p>
       </div>
       <input
