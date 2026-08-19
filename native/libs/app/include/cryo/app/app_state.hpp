@@ -278,6 +278,13 @@ struct PlateResultPresentationProvenance {
   /// The readout must tell those apart, so the presenter keys on this the way the solve-for
   /// advisory keys on `poolFromCycle` (D-V4-8). False on every jet-less run ⇒ no readout at all.
   bool jetRequested{false};
+  /// E12β (review A2/A5): the chfMultiplier the accepted run AUTHORED, absent when it ran the
+  /// correlation. The stash reports the multiplier the solve USED and whether the cap or the floor
+  /// bound it, never WHOSE number was clamped — and describing a clamped authored override as "the
+  /// correlation asked for more" is the exact C-3 misattribution the engine's own
+  /// jetChfOverrideCapped / jetChfOverrideFloored split exists to kill. Mirror of
+  /// plateMeshState.ts `jetOverride`.
+  std::optional<double> jetOverride;
 };
 
 struct PlateLabState {

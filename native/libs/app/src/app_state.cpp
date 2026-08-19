@@ -1479,6 +1479,10 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
   // whether credit was GRANTED, never whether one was ASKED for, and the readout needs both.
   provenance.jetRequested =
       input->flooded.has_value() && input->flooded->jet.has_value();
+  // ... and did it author the ESCAPE HATCH? Same capture rule, same reason: the readout has to
+  // attribute a clamped ceiling to the right author (review A2), and the stash cannot say.
+  provenance.jetOverride = provenance.jetRequested ? input->flooded->jet->chfMultiplier
+                                                   : std::nullopt;
   activePlatePresentationProvenance_ = std::move(provenance);
   PlateRunRequest req{std::move(*input), started->token, std::nullopt, std::nullopt};
   // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is

@@ -16,45 +16,10 @@
 namespace cryostudio::ui {
 namespace {
 
-// Number.prototype.toFixed rounds the exact binary value half-away-from-zero on magnitude,
-// unlike printf's half-even tie rule. This is the app-lane copy of the independently pinned
-// flooded-warning formatter algorithm; Plate UI must not depend on an engine implementation.
-std::string jsToFixed(double value, int digits) {
-  assert(digits >= 0 && digits <= 100);
-  if (std::fabs(value) >= 1e21) return cryo::app::jsNumberString(value);
-
-  char wide[512];
-  std::snprintf(wide, sizeof(wide), "%.*f", digits + 20, std::fabs(value));
-  const std::string expansion = wide;
-  const std::size_t dot = expansion.find('.');
-  bool tie = dot != std::string::npos &&
-             dot + static_cast<std::size_t>(digits) + 1 < expansion.size() &&
-             expansion[dot + static_cast<std::size_t>(digits) + 1] == '5';
-  for (std::size_t i = dot + static_cast<std::size_t>(digits) + 2;
-       tie && i < expansion.size(); ++i) {
-    tie = expansion[i] == '0';
-  }
-  if (!tie) {
-    char rounded[256];
-    std::snprintf(rounded, sizeof(rounded), "%.*f", digits, value);
-    return std::string(rounded);
-  }
-
-  std::string rounded =
-      digits > 0 ? expansion.substr(0, dot + 1 + static_cast<std::size_t>(digits))
-                 : expansion.substr(0, dot);
-  int i = static_cast<int>(rounded.size()) - 1;
-  for (; i >= 0; --i) {
-    if (rounded[static_cast<std::size_t>(i)] == '.') continue;
-    if (rounded[static_cast<std::size_t>(i)] != '9') {
-      ++rounded[static_cast<std::size_t>(i)];
-      break;
-    }
-    rounded[static_cast<std::size_t>(i)] = '0';
-  }
-  if (i < 0) rounded.insert(rounded.begin(), '1');
-  return (value < 0.0 ? "-" : "") + rounded;
-}
+// Number.prototype.toFixed lives in cryo::app::jsToFixed (units.cpp) — it was file-local here
+// until E12β needed the same byte-exact `.toFixed(2)` for the jet-CHF ceiling strings, and two
+// copies of a rounding algorithm are two chances to drift.
+using cryo::app::jsToFixed;
 
 std::optional<double> parseFloatPrefix(std::string_view raw) {
   std::size_t begin = 0;

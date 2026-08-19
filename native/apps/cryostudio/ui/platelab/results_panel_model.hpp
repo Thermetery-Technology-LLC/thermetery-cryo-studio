@@ -62,8 +62,10 @@ struct PlateFloodedView {
 /// flooded run is byte-unchanged, and a DROPPED credit still shows (jetApplied alone cannot tell
 /// "no jet" from "jet refused"). Two facts, no more: the EFFECTIVE CEILING as a multiple of Zuber
 /// — the only honest form available, since no result field publishes the Zuber value itself — and
-/// the applied / not-applied / capped / floored state. The engine's JET_CHF_* warnings carry the
-/// REASONS; this section never restates or pre-empts them.
+/// the credit's state, one of FIVE arms (review A5, twinned with resultsPanelModel.ts):
+/// applied / applied, capped / applied, floored / applied, authored override / not applied.
+/// The engine's JET_CHF_* warnings carry the REASONS; this section never restates or pre-empts
+/// them, and never points at a warning that did not fire (review A3/UB-2).
 struct PlateJetChfView {
   std::vector<PlateResultRow> rows;
   std::optional<std::string> hint;

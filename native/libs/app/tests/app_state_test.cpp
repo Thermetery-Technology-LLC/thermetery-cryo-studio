@@ -1576,6 +1576,20 @@ void runPlatePhases() {
     check(s2.plate.resultPresentationProvenance.has_value() &&
               s2.plate.resultPresentationProvenance->jetRequested,
           "E12beta: jetRequested SET for a jet-bearing run");
+    // ... and this run ran the CORRELATION (no authored chfMultiplier), so the readout must not be
+    // able to blame an override for a clamp (review A2).
+    check(!s2.plate.resultPresentationProvenance->jetOverride.has_value(),
+          "E12beta (A2): no jetOverride on a correlation run");
+    // The escape hatch, through the same REAL path: the authored number reaches the provenance.
+    s2.plate.jet->chfMultiplier = 7.0;
+    auto reqO = s2.beginRunPlate();
+    check(reqO.has_value(), "E12beta: beginRunPlate submits the override-bearing pool spec");
+    auto okO = std::make_shared<PlateSimResult>();
+    okO->ok = true;
+    check(s2.finishRunPlate(reqO->token, okO), "E12beta: finishRunPlate accepts the override run");
+    check(s2.plate.resultPresentationProvenance.has_value() &&
+              s2.plate.resultPresentationProvenance->jetOverride == std::optional<double>(7.0),
+          "E12beta (A2): the AUTHORED chfMultiplier reaches the result provenance");
 
     // ---- volumetric-flow drive: the OTHER key, and only it ----
     AppState s3;

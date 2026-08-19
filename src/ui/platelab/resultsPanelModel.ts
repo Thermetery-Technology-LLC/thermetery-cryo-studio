@@ -708,10 +708,29 @@ function forwardLoopPresentation(
  * live on `ForwardPlateDiagnostics.floodedChf` (plate/burnout.ts), a non-enumerable side channel
  * created and consumed inside the engine and never attached to the result — and publishing them
  * would be an engine change, which this arc does not make. What the result DOES carry is the
- * engine's own warnings, and those are a faithful proxy for the state: `applied === false` holds
- * exactly when a hard-drop reason fired, and a hard-drop reason emits JET_CHF_DROPPED
- * (flooded/index.ts); CAPPED / FLOORED / OVERRIDE are emitted on exactly their own conditions.
- * So the STATE is exact. The correlation's multiplier VALUE is the one thing unavailable here —
+ * engine's own warnings.
+ *
+ * THE STATE CONTRACT (review A1 / UB-1 — this used to be derived the other way round, and the
+ * other way round was WRONG). `applied` is derived POSITIVELY, from the two codes that an applied
+ * credit always emits:
+ *
+ *     applied  ⟺  JET_CHF_TRANSFER present  ∨  JET_CHF_OVERRIDE present
+ *
+ * because `jetChfMultiplier` has exactly two applied exits and each one leaves a mark: the
+ * override path pushes 'override' (jetChf.ts:616) and the correlation path pushes
+ * 'configurationTransfer' UNCONDITIONALLY (jetChf.ts:740 — "a property of the PRODUCT, not of any
+ * number in this spec") before it can reach `applied = true`; flooded/index.ts turns those into
+ * JET_CHF_OVERRIDE and one JET_CHF_TRANSFER. Deriving it NEGATIVELY ("not applied ⟺
+ * JET_CHF_DROPPED") looked equivalent and is not: the VAPOR-ONLY solve (no submerged face —
+ * an authored level of 0 %, or a From-cycle charge too small to make one) returns before the jet
+ * warnings are merged into the outcome (flooded/index.ts:494-531), so it publishes NO JET_CHF_*
+ * code whatsoever — even when the resolver hard-dropped the jet. Under the old derivation that
+ * silence read as "applied", i.e. the readout claimed a credit on a run where the engine ran no
+ * CHF check at all and its own diagnostic says applied === false (the native app says "not
+ * applied" on the same rig). Under this one the same silence lands in the not-applied arm, whose
+ * copy says why it cannot name a reason instead of naming a warning that never fired.
+ *
+ * The correlation's multiplier VALUE is the one thing unavailable here —
  * the cap (a constant), the floor (1.00) and an authored override (the user's own number, carried
  * on the run provenance) cover every case where a number can be stated honestly; on the plain
  * applied path the readout says the ceiling is above 1.00x rather than inventing a figure, and
@@ -731,15 +750,22 @@ function jetChfPresentation(
   let state: string;
   let stateTone: PlateResultTone = 'ok';
   let ceilingTip: string;
-  if (has(FLOODED_WARNING_CODES.JET_CHF_DROPPED)) {
-    // HARD-DROP class: the multiplier is exactly 1.0 and the ceiling is the plain Zuber value on
-    // EVERY face. Never claim a credit that was refused.
+  const applied =
+    has(FLOODED_WARNING_CODES.JET_CHF_TRANSFER) || has(FLOODED_WARNING_CODES.JET_CHF_OVERRIDE);
+  if (!applied) {
+    // NO CREDIT. The multiplier is exactly 1.0 and the ceiling is the plain Zuber value on EVERY
+    // face. Never claim a credit that was refused — and never point at a warning that did not
+    // fire: a hard drop NAMES its reason, a vapor-only solve has no reason to name because it
+    // never ran the check.
     ceiling = `1.00${zuber} (no credit)`;
     state = 'not applied';
     stateTone = 'warning';
-    ceilingTip =
-      'no jet credit was granted — the effective ceiling is the plain Zuber value everywhere; ' +
-      'the JET_CHF_DROPPED warning names the reason';
+    ceilingTip = has(FLOODED_WARNING_CODES.JET_CHF_DROPPED)
+      ? 'no jet credit was granted — the effective ceiling is the plain Zuber value everywhere; ' +
+        'the JET_CHF_DROPPED warning names the reason'
+      : 'no jet credit was granted, and this solve ran no CHF check at all (no submerged face — ' +
+        'an empty or vapor-only pool), so the engine states no jet reason either; the ceiling is ' +
+        'the plain Zuber value everywhere';
   } else if (has(FLOODED_WARNING_CODES.JET_CHF_CAPPED)) {
     // The cap is load-bearing machinery that fires in normal operation: the honest claim is the
     // CAP, not the value it clamped (the arc's honesty rule, jetChf.ts).
@@ -756,8 +782,10 @@ function jetChfPresentation(
     ceilingTip =
       'the multiplier came out below 1 and was floored — a jet never lowers the ceiling, so the ' +
       'claim is the plain Zuber value';
-  } else if (provenance.jetOverride !== null) {
+  } else if (has(FLOODED_WARNING_CODES.JET_CHF_OVERRIDE) && provenance.jetOverride !== null) {
     // An override that neither the cap nor the floor bound IS the ceiling multiple, by definition.
+    // Keyed on the engine's OWN code, not on the authored input alone: the input says what was
+    // asked for, the code says what the solve actually used.
     ceiling = `${provenance.jetOverride.toFixed(2)}${zuber}`;
     state = 'applied, authored override';
     ceilingTip =
