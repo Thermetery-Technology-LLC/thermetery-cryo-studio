@@ -585,21 +585,31 @@ int main() {
           "E12beta: an INTERIOR sub-rect is legal here — the envelope is the engine's, not the UI's");
   }
 
-  // E12γ (R7) the from-cycle drive's AUTHORING GATE. The selector may offer "From cycle" only
-  // while the pool source is cycle-linked, which is the one condition under which the run routes
-  // through runCoupledPlate — the only place the drive is ever resolved. This is the pure policy
-  // behind the combo entry, so the enable/disable rule is testable without ImGui.
+  // E12γ (R7, corrected by the E12γ review — lens 4 finding 1) the from-cycle drive's AUTHORING
+  // GATE. The selector may offer "From cycle" only while the run would actually route through
+  // runCoupledPlate — the only place the drive is ever resolved. The gate carries the two
+  // conjuncts of beginRunPlate's routing predicate a panel can answer at authoring time (a
+  // cycle-linked source AND a resolved pool spec); the third (compileGraph still yields a spec)
+  // keys the ADVISORY instead. Pure policy, so the rules are testable without ImGui.
   {
     using cryostudio::ui::jetFromCycleAvailability;
     using cryostudio::ui::jetFromCycleDriveNote;
-    const auto linked = jetFromCycleAvailability(true);
-    const auto manual = jetFromCycleAvailability(false);
-    check(linked.enabled, "E12gamma: a cycle-linked pool ENABLES the from-cycle drive");
+    const auto linked = jetFromCycleAvailability(true, true);
+    const auto unsolved = jetFromCycleAvailability(true, false);
+    const auto manual = jetFromCycleAvailability(false, true);
+    check(linked.enabled, "E12gamma: a cycle-linked pool with a RESOLVED spec ENABLES the drive");
     check(!manual.enabled, "E12gamma: a manual pool DISABLES it");
-    // Both tooltips are present and both state the two modeling choices — a reader who cannot pick
-    // the option still deserves to know what it would have done (the honesty grammar).
-    for (const auto& a : {linked, manual}) {
-      check(!a.tooltip.empty(), "E12gamma: the drive tooltip is present in BOTH states");
+    check(!jetFromCycleAvailability(false, false).enabled,
+          "E12gamma: …and so does a manual pool with nothing resolved");
+    // The state the pre-review gate got wrong: cycle-linked, but no loop ever solved, so
+    // effectiveFloodedSpec() is nullopt and beginRunPlate's coupled branch is not taken.
+    check(!unsolved.enabled,
+          "E12gamma: a cycle-linked pool whose loop is UNSOLVED also disables it (the routing "
+          "predicate's second conjunct, missing from the original gate)");
+    // Every tooltip is present and states the two modeling choices — a reader who cannot pick the
+    // option still deserves to know what it would have done (the honesty grammar).
+    for (const auto& a : {linked, unsolved, manual}) {
+      check(!a.tooltip.empty(), "E12gamma: the drive tooltip is present in EVERY state");
       check(a.tooltip.find("LIQUID fraction only") != std::string::npos,
             "E12gamma: …and states the LIQUID-ONLY credit");
       check(a.tooltip.find("floor of 1") != std::string::npos,
@@ -608,26 +618,45 @@ int main() {
                 a.tooltip.find("ρf(P_pool)") != std::string::npos,
             "E12gamma: …and names the resolution's own quantities");
     }
-    check(manual.tooltip != linked.tooltip,
-          "E12gamma: the disabled tooltip says WHY, so it cannot be the enabled one");
+    check(manual.tooltip != linked.tooltip && unsolved.tooltip != linked.tooltip &&
+              unsolved.tooltip != manual.tooltip,
+          "E12gamma: each disabled tooltip says a DIFFERENT why — three distinct sentences");
     check(manual.tooltip.find("no solved loop") != std::string::npos,
-          "E12gamma: the disabled tooltip names the missing solved loop, not just 'unavailable'");
+          "E12gamma: the manual-pool tooltip names the missing solved loop, not 'unavailable'");
+    check(unsolved.tooltip.find("has not been solved yet") != std::string::npos,
+          "E12gamma: the unsolved-loop tooltip names the missing SOLVE, not the missing link");
 
-    // The advisory for the one combination the selector cannot prevent: a design that already
-    // carries the drive, opened against a manual pool.
-    check(jetFromCycleDriveNote(cryo::app::JetDrive::FromCycle, false).has_value(),
-          "E12gamma: a from-cycle jet on a MANUAL pool draws the pre-solve advisory");
-    check(jetFromCycleDriveNote(cryo::app::JetDrive::FromCycle, false)
-              ->find("fromCycleUnresolved") != std::string::npos,
-          "E12gamma: …naming the engine reason the solve will report, not a UI paraphrase");
-    check(!jetFromCycleDriveNote(cryo::app::JetDrive::FromCycle, true).has_value(),
-          "E12gamma: no advisory once the pool IS cycle-linked");
-    check(!jetFromCycleDriveNote(cryo::app::JetDrive::Velocity, false).has_value() &&
-              !jetFromCycleDriveNote(cryo::app::JetDrive::VolumetricFlow, false).has_value(),
+    // The advisories for the combinations the selector cannot prevent — a design that already
+    // carries the drive, opened into each of them.
+    const auto onManual = jetFromCycleDriveNote(cryo::app::JetDrive::FromCycle, false, true, false);
+    const auto onUnsolved =
+        jetFromCycleDriveNote(cryo::app::JetDrive::FromCycle, true, false, false);
+    // The RESIDUAL conjunct the gate cannot carry: the loop WAS solved, the graph changed since,
+    // and the run recompiles it. cycleResult survives incremental graph edits, so the pool spec
+    // still resolves while compileGraph may not — the mismatch state lens 4 constructed, which
+    // drew no advisory at all before this fix.
+    const auto onStale = jetFromCycleDriveNote(cryo::app::JetDrive::FromCycle, true, true, true);
+    check(onManual.has_value() && onUnsolved.has_value() && onStale.has_value(),
+          "E12gamma: a from-cycle jet draws the pre-solve advisory in ALL THREE unresolved states");
+    for (const auto& note : {onManual, onUnsolved, onStale}) {
+      check(note->find("fromCycleUnresolved") != std::string::npos,
+            "E12gamma: …each naming the engine reason the solve will report, not a UI paraphrase");
+    }
+    check(*onManual != *onUnsolved && *onManual != *onStale && *onUnsolved != *onStale,
+          "E12gamma: …and each naming its OWN cause (three distinct sentences)");
+    check(!jetFromCycleDriveNote(cryo::app::JetDrive::FromCycle, true, true, false).has_value(),
+          "E12gamma: silent once the run will genuinely resolve");
+    check(!jetFromCycleDriveNote(cryo::app::JetDrive::Velocity, false, false, true).has_value() &&
+              !jetFromCycleDriveNote(cryo::app::JetDrive::VolumetricFlow, false, false, true)
+                   .has_value(),
           "E12gamma: the other two drives never draw it (a manual pool is normal for them)");
 
-    // The UI clamp and the design readers must quote the SAME range — the constants are shared so
-    // a one-sided widening cannot happen, and this pins the values themselves.
+    // The UI clamp and the design readers must quote the SAME range. NOTE (review lens 4 §5): the
+    // shared constants are NOT the mechanism — native/libs/plate/src/design_lower.cpp:98, one of
+    // the three readers, hardcodes `!(cr >= 1.0) || !(cr <= 10.0)` because R1 forbids a plate->app
+    // include, so it cannot see kJetCirculationRatio{Min,Max} at all. What actually protects the
+    // range is THIS value pin plus the readers' shared parity table, whose endpoint rows pin 1 and
+    // 10 as ACCEPTED on every reader.
     check(cryo::app::kJetCirculationRatioMin == 1.0 && cryo::app::kJetCirculationRatioMax == 10.0,
           "E12gamma: the circulation-ratio field's clamp is the readers' closed range [1, 10]");
   }

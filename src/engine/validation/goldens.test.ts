@@ -393,6 +393,22 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     return c;
   };
 
+  // E12γ review, lens 3 finding F4: the two byte-identity pins below used to substitute the
+  // counterfactual's WHOLE `warnings` array into the reference before comparing, which erases
+  // every message difference on both sides — not only the disclosure. The claim being made ("the
+  // only difference is the JET_FLOW_FROM_CYCLE disclosure") is therefore stated here the way the
+  // arc's own strongest idiom states it (coupled.test.ts (iii)): the non-warning canonical JSON
+  // compared with warnings emptied on BOTH sides, plus the warnings compared as
+  // code|severity|message MULTISETS with only the disclosure row filtered out.
+  const warnTriples = (r: unknown): string[] =>
+    (r as PlateSimResult).warnings.map((w) => `${w.code}|${w.severity}|${w.message}`).sort();
+  const warnTriplesNoDisclosure = (r: unknown): string[] =>
+    warnTriples(r).filter((t) => !t.startsWith('JET_FLOW_FROM_CYCLE|'));
+  const disclosureCount = (r: unknown): number =>
+    warnTriples(r).length - warnTriplesNoDisclosure(r).length;
+  const withoutWarnings = (r: unknown): string =>
+    canonicalStringify({ ...(r as object), warnings: [] }, 0);
+
   it(
     'coupled-singlestage-r290-jet-fromcycle-chf: the drive resolves from the solved loop, and only the drive',
     { timeout: 900_000 },
@@ -432,13 +448,29 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
         disclosure.message,
       )!;
       const [mdot, xIn, cr, rhoF] = printed.slice(1, 5).map(Number);
+      const qMsg = Number(/jet flow from cycle: ([\d.e+-]+) m3\/s/.exec(disclosure.message)![1]);
+      const unMsg = Number(/nozzle velocity ([\d.e+-]+) m\/s/.exec(disclosure.message)![1]);
       // Closure is asserted RELATIVE and at the precision the message actually prints: the four
       // inputs are rounded to six significant figures, so the identity can only close to a few
       // parts in 10^6 no matter how exact the engine's arithmetic is. Realized: 1.71e-6.
       const closed = (mdot * (1 - xIn) * cr) / rhoF;
-      expect(Math.abs(closed - 5.81736e-7) / 5.81736e-7).toBeLessThan(5e-6);
-      // ...and U_n = Q/(N*A_n) on the array the fixture authors (5 nozzles of 0.4 mm).
-      expect(5.81736e-7 / (5 * 0.25 * Math.PI * 0.0004 ** 2)).toBeCloseTo(0.9259, 4);
+      expect(Math.abs(closed - qMsg) / qMsg).toBeLessThan(5e-6);
+      // ...and U_n = Q/(N*A_n) on the array THE FIXTURE AUTHORS — N and d read off the case file,
+      // Q and U_n read off the message. (E12γ review, lens 3 finding F3: this line used to be
+      // `5.81736e-7 / (5 * 0.25 * Math.PI * 0.0004 ** 2)` compared against a literal 0.9259 —
+      // every operand a literal, so it could not fail for any change to the engine, to the
+      // resolution, or to the fixture's own array, while its comment claimed to check exactly
+      // those. The fixture's array is also pinned by value here, so reading it off the case cannot
+      // make the check pass by both sides moving together.)
+      const fixtureJet = floodedOf(jetFromCycle)!.jet as {
+        jets: number;
+        nozzleDiameter: number;
+      };
+      expect([fixtureJet.jets, fixtureJet.nozzleDiameter]).toEqual([5, 0.0004]);
+      const unHand = qMsg / (fixtureJet.jets * 0.25 * Math.PI * fixtureJet.nozzleDiameter ** 2);
+      // Both sides are printed values (Q at six significant figures, U_n at four), so the
+      // agreement is at printing precision, not at machine precision.
+      expect(Math.abs(unHand - unMsg) / unMsg).toBeLessThan(1e-3);
 
       // The credit was APPLIED, UNCAPPED and UNFLOORED — this rig's ceiling is the correlation's
       // own answer (1.70x), so the fixture is a live correlation case, not a clamp case.
@@ -457,32 +489,72 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
       }
 
       // THE CENTRAL CLAIM: the fixed-velocity twin at the RESOLVED U_n is bit-for-bit the same
-      // solve. The only legitimate difference is the disclosure warning itself, which is
-      // substituted before the canonical comparison — and the assertions above are what make that
-      // substitution honest (the twin must NOT carry a JET_FLOW_FROM_CYCLE of its own).
+      // solve, and the ONLY difference anywhere is the disclosure warning.
+      //
+      // Note on what this does and does not prove (E12γ review, lens 1 finding F7): the bit
+      // identity follows STRUCTURALLY from D-E12-2 — the multiplier is applied only to the peak
+      // effective flux and never feeds back into the temperature field — plus M monotone in U_n
+      // and U_n monotone in P, which together force every `over` verdict, hence the whole
+      // bisection ladder, to coincide. So this is a theorem the pin REGRESSES rather than a
+      // coincidence it discovers: break the resolution and the from-cycle landing moves while the
+      // hard-coded twin velocity does not, and this goes red. That regression value is the reason
+      // it stays.
       const twin = solveCase(asFixedVelocity(jetFromCycle, 0.9258620346021083), props).result;
-      expect(codesOf(twin)).not.toContain('JET_FLOW_FROM_CYCLE');
       expect(codesOf(twin)).toContain('JET_CHF_TRANSFER');
-      expect(canonicalStringify(twin, 0)).toBe(
-        canonicalStringify(
-          { ...(withJet as object), warnings: (twin as PlateSimResult).warnings },
-          0,
-        ),
-      );
+      // Exactly one disclosure on the from-cycle arm and none on the twin — the cardinality that
+      // makes the filtered comparison below honest.
+      expect(disclosureCount(withJet)).toBe(1);
+      expect(disclosureCount(twin)).toBe(0);
+      // (i) everything OUTSIDE the warning list is byte-identical…
+      expect(withoutWarnings(twin)).toBe(withoutWarnings(withJet));
+      // (ii) …and the warning lists agree as code|severity|message multisets once — and ONLY once
+      // — the disclosure row is removed. The old form substituted the twin's whole `warnings`
+      // array into the reference, which also erased every OTHER message difference: a
+      // FLOODED_CHF_MARGIN sentence quoting a different multiplier on the two arms would have
+      // passed it while the sentence above claimed the opposite.
+      expect(warnTriplesNoDisclosure(twin)).toEqual(warnTriplesNoDisclosure(withJet));
 
       // FACE LOCALITY: move the SAME array 6 mm inboard and the landing collapses onto the
       // jet-absent bytes, even though the credit is still applied and still discloses a resolved
       // flow. "The ceiling rises only inside the footprint", stated where it bites.
       const inboard = solveCase(aimInboard(jetFromCycle), props).result;
       expect(codesOf(inboard)).toContain('JET_CHF_TRANSFER');
-      expect(codesOf(inboard)).toContain('JET_FLOW_FROM_CYCLE');
       expect(sfOf(inboard).allowablePower).toBe(b.allowablePower);
-      expect(canonicalStringify(inboard, 0)).toBe(
-        canonicalStringify(
-          { ...(noJet as object), warnings: (inboard as PlateSimResult).warnings },
-          0,
-        ),
-      );
+      // Same two-part comparison as the twin, same reason (lens 3 finding F4) — and here the
+      // stronger form immediately EARNS itself. The old whole-`warnings`-array substitution let
+      // this control be described as "the landing collapses onto the jet-absent bytes … the only
+      // difference is the disclosure". Compared properly, the two lists differ in THREE rows, and
+      // all three are legitimate:
+      //   * JET_FLOW_FROM_CYCLE — the disclosure; the credit resolved, it just did not reach the
+      //     binding face;
+      //   * JET_CHF_TRANSFER    — same reason: the credit fired and says where it stands;
+      //   * FLOODED_CHF_MARGIN  — the SAME percentage with a different provenance clause
+      //     ("the jet-informed CHF ceiling (up to 1.44x Zuber inside the footprint)" vs "Zuber
+      //     CHF"), which is the readout being honest about which ceiling the 99.90 % is measured
+      //     against, not a moved number.
+      // Everything else — and the whole numeric result — is byte-identical. Stating it this way
+      // makes the pin and the claim the same statement.
+      expect(disclosureCount(inboard)).toBe(1);
+      expect(disclosureCount(noJet)).toBe(0);
+      expect(withoutWarnings(inboard)).toBe(withoutWarnings(noJet));
+      const shared = (rows: string[]): string[] =>
+        rows.filter((t) => !t.startsWith('JET_') && !t.startsWith('FLOODED_CHF_MARGIN|'));
+      expect(shared(warnTriples(inboard))).toEqual(shared(warnTriples(noJet)));
+      // The two jet rows are the inboard arm's alone (sorted: TRANSFER before FLOW_FROM_CYCLE).
+      expect(
+        warnTriples(inboard)
+          .filter((t) => t.startsWith('JET_'))
+          .map((t) => t.split('|')[0]),
+      ).toEqual(['JET_CHF_TRANSFER', 'JET_FLOW_FROM_CYCLE']);
+      expect(warnTriples(noJet).filter((t) => t.startsWith('JET_'))).toEqual([]);
+      // …and the CHF-margin row carries the same realized percentage on both arms, differing only
+      // in which ceiling it attributes that percentage to.
+      const marginRow = (r: unknown): string =>
+        warnTriples(r).find((t) => t.startsWith('FLOODED_CHF_MARGIN|'))!;
+      expect(marginRow(inboard)).toContain('99.90%');
+      expect(marginRow(noJet)).toContain('99.90%');
+      expect(marginRow(inboard)).toContain('jet-informed CHF ceiling');
+      expect(marginRow(noJet)).toContain('Zuber CHF');
     },
   );
 });

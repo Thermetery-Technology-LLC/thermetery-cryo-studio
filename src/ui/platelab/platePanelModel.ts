@@ -593,46 +593,108 @@ export interface JetFromCycleAvailability {
 }
 
 /**
- * E12γ (R7): the from-cycle drive's authoring gate. `poolFromCycleSource` is the panel's one input
- * — `plate.channels.source === 'fromCycle'` inside the floodedPool branch, the SAME predicate that
- * routes the run through `runCoupledPlateSim`, and the coupled layer is the only place the drive is
- * ever resolved.
+ * E12γ (R7, corrected by the E12γ review — lens 4 finding 1): the from-cycle drive's authoring
+ * gate. The run resolves the drive only inside `runCoupledPlateSim`, and `runPlate` routes there on
+ * a THREE-conjunct predicate (plateSlice.ts): the pool source is cycle-linked, `input.flooded`
+ * RESOLVED (which on this source branch means a solved `loops[0]`), and `compileGraph` yields a
+ * spec at submit time.
  *
- * `tooltip` is present in BOTH states and states the modeling choice in one sentence (the liquid
+ * Two of those three are knowable while the panel is being authored and are what this gate tracks:
+ * `poolFromCycleSource` and `poolSpecResolved`. (`wettedMode === 'floodedPool'` is the fourth and
+ * is structural — the jet group renders only inside that branch.) The third — does the graph still
+ * compile RIGHT NOW — cannot be known at authoring time without compiling on every keystroke, so it
+ * is NOT a gate conjunct; it keys the advisory instead (`jetFromCycleDriveNote`, which takes the
+ * conservative `cycleGraphStale` signal the store already maintains). The engine's
+ * `fromCycleUnresolved` hard drop stays the backstop under all of it.
+ *
+ * The original R7 gate read `poolFromCycleSource` alone and its doc claimed to be "the SAME
+ * predicate that routes the run" — the review refuted that: a cycle-linked pool with no cycle ever
+ * solved offered the option, and a graph broken after a solve offered it with no advisory at all.
+ *
+ * `tooltip` is present in ALL states and states the modeling choice in one sentence (the liquid
  * fraction only; the circulation ratio's direct-fed floor of 1), because a reader who cannot pick
  * the option still deserves to know what it would have done. Mirror of the native
  * `cryostudio::ui::jetFromCycleAvailability` (plate_panel_model.cpp), copy for copy.
  */
-export function jetFromCycleAvailability(poolFromCycleSource: boolean): JetFromCycleAvailability {
-  return {
-    enabled: poolFromCycleSource,
-    tooltip: poolFromCycleSource
-      ? 'Resolves the array-total flow from the solved cycle as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
-        'the LIQUID fraction only, since flash gas does not pass the nozzles, with the circulation ' +
-        'ratio at its direct-fed floor of 1 unless you set one.'
-      : 'Needs a cycle-linked pool: the flow would be resolved as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
+export function jetFromCycleAvailability(
+  poolFromCycleSource: boolean,
+  poolSpecResolved: boolean,
+): JetFromCycleAvailability {
+  if (!poolFromCycleSource) {
+    return {
+      enabled: false,
+      tooltip:
+        'Needs a cycle-linked pool: the flow would be resolved as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
         'the LIQUID fraction only, at the direct-fed circulation-ratio floor of 1 — and a manual ' +
         'pool has no solved loop to read ṁ and x_in from.',
+    };
+  }
+  if (!poolSpecResolved) {
+    return {
+      enabled: false,
+      tooltip:
+        'Needs a SOLVED cycle: the flow would be resolved as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
+        'the LIQUID fraction only, at the direct-fed circulation-ratio floor of 1 — and this pool ' +
+        'is cycle-linked but its loop has not been solved yet, so there is no ṁ or x_in to read.',
+    };
+  }
+  return {
+    enabled: true,
+    tooltip:
+      'Resolves the array-total flow from the solved cycle as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
+      'the LIQUID fraction only, since flash gas does not pass the nozzles, with the circulation ' +
+      'ratio at its direct-fed floor of 1 unless you set one.',
   };
 }
 
 /**
- * E12γ (R7): the advisory for a design whose jet is already from-cycle driven while the pool source
- * is NOT cycle-linked — reachable by loading a hand-authored design or by switching the source
- * after authoring, and never by the selector (which disables the option). null in every other
- * combination. The engine's `fromCycleUnresolved` hard drop remains the backstop; this note says
- * the same thing BEFORE the solve rather than instead of it. Mirror of the native
- * `jetFromCycleDriveNote`.
+ * E12γ (R7, corrected by the E12γ review — lens 4 finding 1): the advisory for a design whose jet
+ * is already from-cycle driven while the run would NOT resolve it. Three reachable causes, one
+ * clause each, and every one of them names the engine's own reason so the pre-solve sentence and
+ * the post-solve warning agree:
+ *
+ *  1. the pool source is manual — a hand-authored design, or a source switched after authoring;
+ *  2. the source is cycle-linked but no loop has been solved yet — the state the gate used to
+ *     offer the option in;
+ *  3. the loop WAS solved and the graph has changed since — `cycleResult` survives incremental
+ *     graph edits by design, so `input.flooded` still resolves while `compileGraph` may no longer
+ *     produce a spec. This is the residual conjunct the gate cannot carry (see
+ *     `jetFromCycleAvailability`); `cycleGraphStale` is a deliberate over-approximation of it (an
+ *     edit that still compiles also raises it), which is the right direction for an ADVISORY and
+ *     the wrong one for an enable gate.
+ *
+ * null in every other combination. The engine's `fromCycleUnresolved` hard drop remains the
+ * backstop; this note says the same thing BEFORE the solve rather than instead of it. Mirror of the
+ * native `jetFromCycleDriveNote`.
  */
 export function jetFromCycleDriveNote(
   drive: PlateJetDrive,
   poolFromCycleSource: boolean,
+  poolSpecResolved: boolean,
+  cycleGraphStale: boolean,
 ): string | null {
-  if (drive !== 'fromCycle' || poolFromCycleSource) return null;
-  return (
-    'This jet is driven from the cycle, but the pool source is manual — there is no solved loop to ' +
-    'resolve the flow from, so the solve will refuse the credit (fromCycleUnresolved).'
-  );
+  if (drive !== 'fromCycle') return null;
+  if (!poolFromCycleSource) {
+    return (
+      'This jet is driven from the cycle, but the pool source is manual — there is no solved loop to ' +
+      'resolve the flow from, so the solve will refuse the credit (fromCycleUnresolved).'
+    );
+  }
+  if (!poolSpecResolved) {
+    return (
+      'This jet is driven from the cycle, but the linked loop has not been solved yet — there is no ' +
+      'solved loop to resolve the flow from, so the solve will refuse the credit ' +
+      '(fromCycleUnresolved). Solve the cycle first.'
+    );
+  }
+  if (cycleGraphStale) {
+    return (
+      'This jet is driven from the cycle, but the graph has changed since the loop was solved — the ' +
+      'run recompiles it, and if it no longer compiles the plate solves on its own and refuses the ' +
+      'credit (fromCycleUnresolved). Re-solve the cycle to be sure.'
+    );
+  }
+  return null;
 }
 
 /**

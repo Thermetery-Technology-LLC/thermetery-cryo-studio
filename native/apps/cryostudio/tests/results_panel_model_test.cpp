@@ -768,10 +768,17 @@ int main() {
     // JET_FLOW_FROM_CYCLE row carrying the realized numbers, and the presenter passes the warning
     // list through untouched to the panel that renders it. This pins that path end to end, because
     // "the readout needs no new arms" is only true while the warning actually arrives.
+    //
+    // E12γ review, lens 4 finding 3 == lens 2 §2.5: this pin used to carry the R2 spec's DRAFT
+    // wording ("… -> Un <u> m/s"), which no engine has ever emitted — no `array total`, no `rhoF`
+    // term, six digits where the emitters print `%.4g`, and no terminal period. The string below
+    // is the REALIZED one, byte-copied from coupled.cpp's own snprintf output on the committed
+    // fixture (and byte-identical to the web twin's, which resultsPanelModel.test.ts pins from the
+    // frozen golden).
     {
       const std::string kDisclosure =
-          "jet flow from cycle: 5.81736e-07 m3/s (mdot 0.000601163 kg/s, x_in 0.425001, CR 1.00) "
-          "-> Un 0.925862 m/s";
+          "jet flow from cycle: 5.81736e-07 m3/s array total (mdot 0.000601163 kg/s, x_in "
+          "0.425001, CR 1.00, rhoF 594.2 kg/m3) - nozzle velocity 0.9259 m/s.";
       cryo::PlateSimResult withDisclosure = jetResult;
       withDisclosure.solveForFloodedChf = cryo::PlateSimResult::SolveForFloodedChf{
           true, 0.9979, true, 1.7031714539737577, false, false};

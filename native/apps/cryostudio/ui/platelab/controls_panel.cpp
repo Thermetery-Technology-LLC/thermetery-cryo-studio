@@ -633,16 +633,21 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         // numbers so a toggle loses nothing, but exactly one drive is lowered and exactly one is
         // persisted.
         //
-        // E12γ (R7): "From cycle" is selectable ONLY while the pool source is cycle-linked — that
-        // is the one condition under which the run routes through runCoupledPlate, which is the
-        // only place the flow is ever resolved. On a manual pool the entry is DISABLED and its
-        // tooltip says what the drive would have done and why it cannot; a design that carries the
-        // drive anyway still loads, and gets the advisory below plus the engine's own hard drop.
+        // E12γ (R7, corrected by the E12γ review): "From cycle" is selectable only while the run
+        // would actually route through runCoupledPlate, which is the only place the flow is ever
+        // resolved. Two of that routing predicate's conjuncts are knowable here and BOTH gate the
+        // entry — the pool source is cycle-linked AND the pool spec resolved (which on this source
+        // branch means a solved loops[0]). The third, "compileGraph still yields a spec", cannot be
+        // answered per frame, so it keys the ADVISORY below instead (via cycleStale) rather than
+        // the gate. Disabled entries keep a tooltip saying what the drive would have done and why
+        // it cannot; a design that carries the drive anyway still loads, and gets the advisory plus
+        // the engine's own hard drop.
         mutedText("Drive");
         const bool poolFromCycleSource =
             plate.channels.source == cryo::app::ChannelsSource::FromCycle;
+        const bool poolSpecResolved = st.effectiveFloodedSpec().has_value();
         const cryostudio::ui::JetFromCycleAvailability fromCycleAvail =
-            cryostudio::ui::jetFromCycleAvailability(poolFromCycleSource);
+            cryostudio::ui::jetFromCycleAvailability(poolFromCycleSource, poolSpecResolved);
         ImGui::PushID("jet-drive");
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         const bool byFlow = jet.drive == cryo::app::JetDrive::VolumetricFlow;
@@ -674,11 +679,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
           ImGui::EndCombo();
         }
         ImGui::PopID();
-        if (byCycle) {
-          hintText(fromCycleAvail.tooltip.c_str());
-          if (auto note = cryostudio::ui::jetFromCycleDriveNote(jet.drive, poolFromCycleSource))
-            warnText(*note);
-        } else if (byFlow) {
+        if (byFlow) {
           mutedText("Volumetric flow");
           if (auto v = plateNumberField(ui, "Jet volumetric flow", cryo::app::toCm3(jet.volumetricFlow),
                                         2, 0.0, std::nullopt, "cm³/s", false, -1.0f,
@@ -686,7 +687,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
             jet.volumetricFlow = cryo::app::fromCm3(*v);
             inputChanged = true;
           }
-        } else {
+        } else if (!byCycle) {
           mutedText("Nozzle velocity");
           if (auto v = plateNumberField(ui, "Jet nozzle velocity", jet.nozzleVelocity, 3, 0.0,
                                         std::nullopt, "m/s")) {
@@ -694,6 +695,14 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
             inputChanged = true;
           }
         }
+        // The from-cycle copy rides an IN-PANEL hint as well as the combo tooltip, and it is drawn
+        // whenever the entry is DISABLED — not only when the drive is already from-cycle. Twin of
+        // ControlsPanel.tsx, where the `<option title>` is the unreliable surface on Windows
+        // (review lens 4 §5) and this hint is the one that always renders.
+        if (byCycle || !fromCycleAvail.enabled) hintText(fromCycleAvail.tooltip.c_str());
+        if (auto note = cryostudio::ui::jetFromCycleDriveNote(jet.drive, poolFromCycleSource,
+                                                             poolSpecResolved, st.cycleStale))
+          warnText(*note);
 
         mutedText("Pitch");
         if (auto v = plateNumberField(ui, "Jet pitch", cryo::app::toMm(jet.pitch), 2, 0.0,

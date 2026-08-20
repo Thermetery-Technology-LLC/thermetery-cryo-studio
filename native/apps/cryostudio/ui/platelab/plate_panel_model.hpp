@@ -259,12 +259,27 @@ std::optional<std::string> jetFootprintNote(
     const cryo::FloodedJetTarget& target,
     const std::optional<std::array<std::array<double, 3>, 2>>& bounds);
 
-/// E12γ (R7): can the "From cycle" drive be AUTHORED in this session, and what does the panel say
-/// about it either way. `poolFromCycleSource` is the panel's one input — `plate.channels.source ==
-/// FromCycle` inside the floodedPool branch, the SAME predicate that routes the run through
-/// runCoupledPlate, which is the only place the drive is ever resolved.
+/// E12γ (R7, corrected by the E12γ review — lens 4 finding 1): can the "From cycle" drive be
+/// AUTHORED in this session, and what does the panel say about it either way.
 ///
-/// `tooltip` is present in BOTH states and states the modeling choice in one sentence (liquid
+/// The run resolves the drive only inside runCoupledPlate, and beginRunPlate routes there on a
+/// THREE-conjunct predicate (app_state.cpp): the pool source is cycle-linked, the pool spec
+/// RESOLVED (effectiveFloodedSpec(), which on this source branch requires a solved loops[0]), and
+/// compileGraph yields a spec at submit time.
+///
+/// Two of those three are knowable while the panel is being authored and are what this gate tracks
+/// — `poolFromCycleSource` and `poolSpecResolved`. (`wettedMode == FloodedPool` is the fourth and
+/// is structural: the jet group renders only inside that branch.) The third — does the graph still
+/// compile RIGHT NOW — cannot be known at authoring time without compiling every frame, so it is
+/// NOT a gate conjunct; it keys the advisory instead (jetFromCycleDriveNote, via the conservative
+/// `cycleGraphStale` signal AppState already maintains). The engine's `fromCycleUnresolved` hard
+/// drop stays the backstop under all of it.
+///
+/// The original R7 gate read `poolFromCycleSource` alone and its doc claimed to be "the SAME
+/// predicate that routes the run" — the review refuted that: a cycle-linked pool with no cycle ever
+/// solved offered the option, and a graph broken after a solve offered it with no advisory at all.
+///
+/// `tooltip` is present in ALL states and states the modeling choice in one sentence (liquid
 /// fraction only; the circulation ratio's direct-fed floor of 1), because a reader who cannot pick
 /// the option still deserves to know what it would have done. Mirror of platePanelModel.ts
 /// jetFromCycleAvailability.
@@ -272,16 +287,29 @@ struct JetFromCycleAvailability {
   bool enabled{false};
   std::string tooltip;
 };
-JetFromCycleAvailability jetFromCycleAvailability(bool poolFromCycleSource);
+JetFromCycleAvailability jetFromCycleAvailability(bool poolFromCycleSource, bool poolSpecResolved);
 
-/// E12γ (R7): the advisory for a design whose jet is already from-cycle driven while the pool
-/// source is NOT cycle-linked — reachable by loading a hand-authored design or by switching the
-/// source after authoring, and never by the selector (which disables the option). nullopt in every
-/// other combination. The engine's `fromCycleUnresolved` hard drop remains the backstop; this note
-/// says the same thing BEFORE the solve rather than instead of it. Mirror of platePanelModel.ts
-/// jetFromCycleDriveNote.
+/// E12γ (R7, corrected by the E12γ review — lens 4 finding 1): the advisory for a design whose jet
+/// is already from-cycle driven while the run would NOT resolve it. Three reachable causes, one
+/// clause each, and every one names the engine's own reason so the pre-solve sentence and the
+/// post-solve warning agree:
+///
+///  1. the pool source is manual — a hand-authored design, or a source switched after authoring;
+///  2. the source is cycle-linked but no loop has been solved yet — the state the gate used to
+///     offer the option in;
+///  3. the loop WAS solved and the graph has changed since — cycleResult survives incremental graph
+///     edits by design, so effectiveFloodedSpec() still resolves while compileGraph may no longer
+///     produce a spec. This is the residual conjunct the gate cannot carry (see
+///     jetFromCycleAvailability); `cycleGraphStale` is a deliberate over-approximation of it (an
+///     edit that still compiles also raises it), which is the right direction for an ADVISORY and
+///     the wrong one for an enable gate.
+///
+/// nullopt in every other combination. The engine's `fromCycleUnresolved` hard drop remains the
+/// backstop; this note says the same thing BEFORE the solve rather than instead of it. Mirror of
+/// platePanelModel.ts jetFromCycleDriveNote.
 std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
-                                                bool poolFromCycleSource);
+                                                bool poolFromCycleSource, bool poolSpecResolved,
+                                                bool cycleGraphStale);
 
 /// E7γ default TEC datasheet seed (TEC1-12706 maxima @ Th_ref = 300 K, single module, 3 A drive) —
 /// the values LoadMapEditor seeds when a TEC is first toggled on. Byte-pinned twin of the web

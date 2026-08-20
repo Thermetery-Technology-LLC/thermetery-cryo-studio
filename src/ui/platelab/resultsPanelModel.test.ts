@@ -989,11 +989,20 @@ describe('E12beta jet-CHF readout', () => {
   // JET_FLOW_FROM_CYCLE row carrying the realized numbers, and the presenter passes the warning
   // list through untouched to the panel that renders it. "The readout needs no new arms" is only
   // true while that warning actually arrives, so the path is pinned end to end here.
-  // Twin of the native results_panel_model_test pin.
+  // Twin of the native results_panel_model_test pin — the SAME BYTES on both sides.
+  //
+  // E12γ review, lens 4 finding 3 == lens 2 §2.5: this pin used to carry the R2 spec's DRAFT
+  // wording ("… -> Un <u> m/s"), which no engine has ever emitted — no `array total`, no `rhoF`
+  // term, six digits where the emitters print `%.4g`, no terminal period, and a web-side number
+  // spelling (`5.81736e-7`, `6.01163e-4`) that `formatG` is built specifically not to produce.
+  // The string below is the REALIZED one, byte-copied from the byte-frozen golden
+  // validation/golden/expected/wasm-cpu/coupled-singlestage-r290-jet-fromcycle-chf.json (and
+  // identical to the native `%.6g/%.6g/%.6f/%.2f/%.6g/%.4g` snprintf twin — the two emitters'
+  // format sequences are themselves gated by the parity pin in src/engine/coupled/pool.test.ts).
   it('E12gamma (R2): the from-cycle disclosure reaches the warning list VERBATIM', () => {
     const disclosure =
-      'jet flow from cycle: 5.81736e-7 m3/s (mdot 6.01163e-4 kg/s, x_in 0.425001, CR 1.00) ' +
-      '-> Un 0.925862 m/s';
+      'jet flow from cycle: 5.81736e-07 m3/s array total (mdot 0.000601163 kg/s, x_in 0.425001, ' +
+      'CR 1.00, rhoF 594.2 kg/m3) - nozzle velocity 0.9259 m/s.';
     const warnings: SimWarning[] = [
       jetWarning('JET_CHF_TRANSFER'),
       { code: 'JET_FLOW_FROM_CYCLE', severity: 'info', message: disclosure },
