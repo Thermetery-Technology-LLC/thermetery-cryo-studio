@@ -1,0 +1,472 @@
+# FROM-CYCLE JET DRIVE (E12γ) — arc evidence. Branch feat/jet-from-cycle off feat/jet-ui @ b89c7b5
+# (the stacked train #53 jet-CHF tier 1 -> #54 jet UI -> this). The third domino of the
+# jet-impingement roadmap: #52's CHF-margin resolution exit
+# (validation/reports/chf-resolution-exit-2dd4b36.txt) built the composition invariant, E12
+# (validation/reports/jet-chf-tier1-5dda2d6.txt) spent it on an effective-CHF multiplier, E12β gave
+# that multiplier an authoring surface, and this arc gives the multiplier's DRIVE a source: the
+# solved cold loop itself.
+#
+# Commits:
+#   0529cb4  feat(plate/e12gamma): the from-cycle jet drive, and the plate module's refusal to
+#            guess at it — schema, the hard-drop backstop, the three readers, the plate pins.
+#   4e981b7  feat(coupled/e12gamma): the jet drive resolves from the solved loop, and says what it
+#            used — resolution at all three carryJetSpec sites, the R2 disclosure, the registry row.
+#   ffdd78b  feat(web/e12gamma): the web twin of the from-cycle jet drive — same resolution, same
+#            disclosure.
+#   978a9d6  test(e12gamma): the from-cycle drive, as a committed coupled fixture on both engines
+#            (46 -> 47).
+#   + the evidence commit carrying this file, the release-notes entry and the NO-BUMP ledger note.
+#
+# Box: TITAN RTX host, w64devkit GCC (D:/cryo-toolchain), preset dev-w64devkit-full, CPU rigs
+# throughout. Every rig in this file is a 1200-cell coupled solve, so the box's DRAM-derate caveat
+# — no >1M-cell byte-identity claims until the BIOS memory derate lands — is not engaged by
+# anything measured here.
+#
+# ---------------------------------------------------------------------------------------------
+# D1 — THE FEATURE, AND THE ONE FORMULA
+#
+#   A third jet drive mode, `fromCycle`, mutually exclusive with `nozzleVelocity` and
+#   `volumetricFlow`. Inside a COUPLED solve the array-total volumetric flow is not authored — it
+#   is resolved from the solved cold loop:
+#
+#       volumetricFlow = mdot_cycle * (1 - x_in) * circulationRatio / rhoF(P_pool)
+#
+#   mdot_cycle       the solved cycle mass flow (LoopResult::massFlow / massFlow).
+#   x_in             the EVAPORATOR-INLET, post-expansion vapour quality — statePoints id '4',
+#                    `quality(Pe, h4)`.
+#   circulationRatio optional, default 1.0, valid range [1, 10]; outside it is MALFORMED at parse.
+#   rhoF(P_pool)     the interpolated saturated-liquid density off the SAME SatTable the flooded
+#                    seam builds its Zuber ceiling from — zero new property plumbing.
+#
+#   The two modelling choices in that line, stated as choices:
+#
+#   * LIQUID-ONLY CREDIT. The (1 - x_in) factor discards the flash gas. A liquid nozzle fed from a
+#     two-phase evaporator inlet does not deliver its vapour fraction as liquid momentum, and the
+#     correlation of record is fitted on liquid jets. On this fixture's rig x_in = 0.425, so the
+#     choice DISCARDS 42.5 % of the circulating mass — it is the conservative direction and it is
+#     the single largest modelling lever in the formula. Recorded here so a future reviewer can
+#     find the decision rather than infer it from a multiplication.
+#   * CR = 1.0 IS A FLOOR, NOT A TYPICAL VALUE. Direct-fed (once-through) is the conservative
+#     reading and is the default. Recirculating flooded systems genuinely run CR > 1, and the
+#     labelled `circulationRatio` field is their escape hatch — with a [1, 10] range that refuses
+#     to let it become a free gain. Measured on this arc's rig: CR 2.5 lifts the resolved U_n to
+#     3.986 m/s and drives the correlation to 3.08x, where the 3.0 CAP binds and the landing is
+#     252.5 W. That is recorded and deliberately NOT committed: the E12 ledger already owns a
+#     cap-bound fixture, and this arc's fixture should exercise the correlation's own answer.
+#
+#   WHERE THE RESOLUTION LIVES (ruling R1, and it is a layering claim). The plate library never
+#   learns about cycles. Resolution happens in the COUPLED layer at the three carryJetSpec sites,
+#   which rewrite the drive from `fromCycle` to a resolved `volumetricFlow` before the plate solve
+#   consumes it. The plate module's only new knowledge is a REFUSAL: a from-cycle spec that reaches
+#   it unresolved — a plate-local run, a manual pool, the legacy-CLI lowering path — is a HARD DROP
+#   with reason `fromCycleUnresolved`, multiplier exactly 1, `jetChfApplied` false and a warning.
+#   The plate module does not guess at a cycle it cannot see.
+#
+#   WHAT THE USER SEES (ruling R2), with no result-schema change at all: an info-severity warning
+#   emitted at the resolution site, carrying every input the formula consumed. On this fixture:
+#
+#     jet flow from cycle: 5.81736e-07 m3/s array total (mdot 0.000601163 kg/s, x_in 0.425001,
+#     CR 1.00, rhoF 594.2 kg/m3) - nozzle velocity 0.9259 m/s.
+#
+#   COMPOSITION (ruling R3). After resolution the flow feeds the EXISTING drive path unchanged —
+#   the A-2 predicates, the arrival-velocity floor and ceiling, the 3.0 cap, the sub-unity floor,
+#   the standoff derate. No new envelope constant was added by this arc. The solve-for exit and the
+#   jetChf numeric core were UNTOUCHABLE by the arc's own charter and are untouched; `jetChf` gained
+#   exactly one reason enum member and one refusal branch.
+#
+# ---------------------------------------------------------------------------------------------
+# D2 — THE RIG, AND WHY THE ARRAY HAD TO CHANGE
+#
+#   The committed fixture `coupled-singlestage-r290-jet-fromcycle-chf` is
+#   `coupled-singlestage-r290-jet-chf` VERBATIM — same sample plate (60 x 60 x 9 mm copper, 3 mm
+#   voxels), same 20 x 20 mm die at 20 W with a 20 K/W contact, same R290 single-stage cycle, same
+#   solveFor(die, 358.15 K), same tolerance gates — with ONLY the jet block replaced. The delta
+#   between the two committed coupled jet fixtures is the drive and the array, and nothing else.
+#
+#   THE ARRAY COULD NOT STAY. U_n = Q/(N*A_n) with Q fixed BY THE CYCLE, so a from-cycle array is
+#   not free to be any size: E12's own array (N = 7, D_n 2 mm) resolves to 0.0165 m/s at this rig's
+#   jet-absent landing — 7.6x BELOW the 0.125 m/s arrival-velocity floor — and correctly hard-drops.
+#   That is not a quirk of one geometry. MEASURED (correlation-only fixed points over 7735 candidate
+#   geometries): on E12's 9 x 60 mm credited band there is NO nozzle diameter at which a from-cycle
+#   credit survives — at D_n <= 0.6 mm the multiplier FLOORS at 1.0, and from 0.79 mm up the arrival
+#   floor bites. The credited surface has to shrink with the flow, because the
+#   correlation reads the area ratio A_r = N*A_n/A_s and a cycle-limited flow cannot fill a large
+#   heater.
+#
+#   THE AUTHORED ARRAY: five 0.4 mm nozzles at a 6 mm pitch, 2 mm standoff, aimed at the 6 x 30 mm
+#   band on the x = 0 wall at y = 15 mm.
+#
+#     predicate                     value            band                    verdict
+#     nozzle diameter D_n           0.400 mm         0.40 .. 2.06 mm         in (at the floor)
+#     pitch                         6.00 mm          1.41 .. 25.4 mm         in
+#     standoff ratio H/D_n          5.00             0.99 .. 11.81           in (mid-band)
+#     area ratio A_r                3.4907e-3        1.95e-4 .. 0.186        in
+#     jet count N                   5                1 .. 36                 in
+#     array span (1x5 line)         24.0 mm          <= 30 mm (the long side) fits
+#     cell mismatch                 0.000000         <= 0.81                 EXACT tiling
+#     arrival velocity U_n          0.9259 m/s       >= 0.125 m/s            in, 7.4x the floor
+#
+#   The cell-tiling row is the one worth pausing on. Five 6 x 6 mm jet cells tile a 6 x 30 mm rect
+#   LITERALLY — not merely in area, which is all the predicate checks. E12's re-authored array sits
+#   at 0.068 on the same metric; this one sits at exactly zero, and it does so geometrically. That
+#   was a deliberate fixture-authoring choice: an equal-area 3 x 60 mm wall band with the SAME
+#   array was measured first and produces a BIT-IDENTICAL landing (same A_s, same binding-face
+#   family), so the 6 x 30 mm rect is the geometrically honest member of a measured equivalence
+#   class rather than a lucky pick.
+#
+#   Transfer disclosure: `configurationTransfer, densityRatioTransfer` — the SAME two-reason set
+#   the E12 coupled fixture carries. No new reason, no clamp: the credit is applied, UNCAPPED and
+#   UNFLOORED, so this fixture's ceiling is the correlation's own answer (1.7031714539737577x).
+#
+# ---------------------------------------------------------------------------------------------
+# D3 — THE RESOLUTION, VERIFIED AGAINST AN INDEPENDENT SOLVE
+#
+#   The disclosure's numbers are not taken on trust. An INDEPENDENT re-solve of the same cycle at
+#   the landing power — `solveSystem(withImposedLoad(cycleSpec, 151.25))`, assembled in a scratch
+#   harness that shares no state with the coupled controller — reproduces every input:
+#
+#     quantity        independent re-solve            disclosure (6 s.f.)   fixture readout
+#     mdot            6.011626650128522e-04 kg/s      0.000601163           —
+#     x_in (pt '4')   0.42500114611908235             0.425001              —
+#     Pe              58595.612428569686 Pa           —                     58595.612428569686 Pa
+#     rhoF (interp)   594.2002575494769 kg/m3         594.2                 —
+#     rhoF (direct)   594.2002575725948 kg/m3         —                     — (6-digit agreement)
+#     Q               5.817362732287364e-07 m3/s      5.81736e-07           —
+#     U_n             0.9258620346021083 m/s          0.9259                —
+#
+#   Pe from the independent re-solve is EXACTLY the fixture's committed `loop.poolPressure`, to the
+#   last bit. The identity Q = mdot(1 - x_in)*CR/rhoF also closes ON THE MESSAGE'S OWN PRINTED
+#   NUMBERS to 1.71e-6 relative — which is the closure the six-significant-figure printing permits,
+#   and is asserted at that precision (5e-6) in the committed test rather than at a tolerance the
+#   rounding could never meet.
+#
+# ---------------------------------------------------------------------------------------------
+# D4 — WHAT THE FEATURE BUYS, AND THE PROOF THAT IT CHANGES ONLY THE DRIVE
+#
+#   The headline triple, all three measured on the SAME rig through the SAME shared engine path the
+#   golden generator uses (caseRunner.buildExpected):
+#
+#     arm                                          allowable    solves   binding   M
+#     jet-absent (the counterfactual)               96.09375 W    14      chf       1.0
+#     from-cycle, CR 1.0 (THE FIXTURE)             151.25    W    12      chf       1.7031714539737577
+#     fixed-velocity twin at the resolved U_n      151.25    W    12      chf       1.7031714539737577
+#
+#     uplift over jet-absent                       x1.5740
+#     landing margin (from-cycle)                  99.79 % of the jet-informed ceiling
+#     landing margin (jet-absent)                  99.90 % of Zuber CHF
+#
+#   THE TWIN IS THE ARC'S CENTRAL CLAIM, STATED AS A MEASUREMENT. The third row is the same array
+#   on the same footprint with the drive swapped from `fromCycle` to a literal `nozzleVelocity` of
+#   0.9258620346021083 m/s — the velocity the first row RESOLVED. Its result is BIT-IDENTICAL to
+#   the fixture's: every voxel of the temperature field, Tmax, TbaseAvg, Rjc, the loop readout, the
+#   solve count, the whole canonical JSON. The only difference is the JET_FLOW_FROM_CYCLE
+#   disclosure, which the twin has no reason to emit. The resolution changes the DRIVE and nothing
+#   else.
+#
+#   That is not a tautology, and the trace in M1 below is why: the from-cycle drive RE-RESOLVES at
+#   every probe against that probe's own operating point, so the two runs walk the bracket with
+#   different per-probe velocities (0.1155 -> 0.9299 m/s on the from-cycle side, a fixed 0.92586 on
+#   the twin) and land on the same power anyway.
+#
+#   A ROUNDING CONTROL rides with it: the twin re-run at the velocity implied by the disclosure's
+#   PRINTED digits (0.9258615997450683, four parts in 10^7 away) is also bit-identical, so the
+#   published number is a faithful handle on the run and not a lossy readout.
+#
+#   FACE LOCALITY, stronger than E12's far-wall witness. Move the SAME array 6 mm inboard — the
+#   6 x 30 mm rect at x = 3 mm, still submerged, still credited — and the credit is APPLIED
+#   (M = 1.44x, as its own margin sentence reports) and DISCLOSED (a resolved flow of
+#   3.61983e-07 m3/s, U_n 0.5761 m/s) — and the landing collapses onto the jet-absent bytes
+#   EXACTLY: 96.09375 W, 14 solves, Tj 241.5638885843333 K, Pe 45253.25673359433 Pa.
+#   Credit granted, credit warned, credit buys nothing off the binding face. Both the twin and
+#   this control are committed pins.
+#
+# ---------------------------------------------------------------------------------------------
+# M1 — RULING R4: THE MONOTONICITY OBLIGATION. VERDICT: PASS, ONE CROSSING.
+#
+#   This arc's analogue of F1. Because the drive is resolved per probe, the multiplier M is
+#   OPERATING-POINT-DEPENDENT inside the solve-for bracket — a property no previous jet rig had —
+#   and the CHF-margin resolution exit assumes chfRatio is a usable monotone signal in P. The
+#   obligation was to measure that, on this rig, at EVERY probe, with a pre-registered stop rule:
+#   non-monotone or multi-crossing => STOP and escalate.
+#
+#   PROTOCOL. A scratch trace hook in the coupled controller's probe site
+#   (src/engine/coupled/solveFor.ts, backed up before and restored immediately after; `git status`
+#   verified clean on that file, and it is not in any commit of this arc) recording Qdes, the
+#   STASHED chfRatio the `over` verdict was decided from, the verdict, and the resolved U_n. Not a
+#   reconstruction of the bracket: the bracket itself.
+#
+#   FROM-CYCLE ARM — 12 probes, landing 151.25 W:
+#
+#     P [W]            chfRatio             d(chfRatio)     over   U_n [m/s]
+#        20.000000000  0.141169287876511          -         false  0.1155  <- credit HARD-DROPPED
+#        40.000000000  0.330626174269058  +1.89456886e-1    false  0.2336
+#        80.000000000  0.595604197527735  +2.64978023e-1    false  0.4763
+#       120.000000000  0.833998652528613  +2.38394455e-1    false  0.7263
+#       140.000000000  0.938225438283543  +1.04226786e-1    false  0.8536
+#       150.000000000  0.990146538865834  +5.19211006e-2    false  0.9178
+#       151.250000000  0.997931400994124  +7.78486213e-3    false  0.9259  <- LANDING
+#       151.875000000  1.000409940418542  +2.47853942e-3    TRUE   0.9299  <- the ONE crossing
+#       152.500000000  1.004672373790161  +4.26243337e-3    true   0.9339
+#       155.000000000  1.016156470679336  +1.14840969e-2    true   0.9500
+#       160.000000000  1.043608465064285  +2.74519944e-2    true   0.9824
+#     10017.187500000  132.630105562782148 +1.31586497e+2   true   —       <- the stage-1 ceiling probe
+#
+#     MONOTONE in P over every traced probe: YES (every difference strictly positive).
+#     BAND CROSSINGS of chfRatio = 1: EXACTLY ONE.
+#     Exit span at the landing: 1.000409940418542 - 0.997931400994124 = 2.4785e-3 < the 5e-3 band,
+#     and the landing ratio 0.997931400994124 sits in (1 - band, 1) as the exit promises.
+#
+#   JET-ABSENT ARM — 14 probes, landing 96.09375 W: same verdict, monotone, exactly one crossing
+#   (96.09375 W ratio 0.999010212567205 -> 96.25 W ratio 1.001860851034667, span 2.8506e-3).
+#
+#   THE FINDING THIS TRACE EXISTS TO CATCH, and it is a real one. The resolved U_n runs from
+#   0.1155 m/s to 0.9299 m/s across the bracket, so the bracket CROSSES THE ARRIVAL-VELOCITY FLOOR:
+#   at the 20 W probe the credit is hard-dropped (0.1155 < 0.125) and the probe's chfRatio is
+#   BIT-IDENTICAL to the jet-absent probe at the same power, 0.141169287876511 in both arms. From
+#   40 W up the credit is applied. So this bracket walks across a genuine DISCONTINUITY in the
+#   ceiling — a jump the search has no idea about — and chfRatio is monotone across it anyway.
+#   Why that is safe rather than lucky: switching the credit ON raises the denominator and can only
+#   PUSH chfRatio DOWN, so the only monotonicity hazard is a downward step at the switch-on power;
+#   here that power sits at ratio ~0.14, three orders of magnitude of margin below the band, and
+#   the flux gain over the same power interval dominates the ceiling gain by two orders. A rig that
+#   placed its floor crossing NEAR the band would be a different question, and this paragraph is
+#   the place a future arc should start from. RECORDED FOLLOW-UP, not a defect in what shipped.
+#
+# ---------------------------------------------------------------------------------------------
+# F1 — RULING R5: THE ENVELOPE RE-MEASURE ON THE FROM-CYCLE RIG. VERDICT: PASS, ALL THREE INSIDE.
+#
+#   The committed obligation in both constant headers
+#   (native/libs/plate/include/cryo/plate/solve_for.hpp, src/engine/plate/solveFor.ts): "the
+#   envelope must be re-measured when a family shifts the operating superheat". A from-cycle family
+#   is a new family — its multiplier moves with the load — so it is re-measured here.
+#
+#   PROTOCOL, and TWO DISCLOSED DEVIATIONS from E12's F1 program, both forced by the feature:
+#     * THE RIG IS COUPLED, not plate-local. A from-cycle drive has no meaning without a solved
+#       cycle, so every probe below is a full coupled forward — cycle re-solve, pool rebuild,
+#       per-probe drive resolution, plate forward — driven at the module API `forwardAt`, which is
+#       the very function the controller's own probe site calls. No controller source was touched
+#       and no engine file was edited for this measurement: the harness assembles the same call.
+#     * IT RUNS ON THE WEB ENGINE, which is this fixture's own oracle (the wasm-cpu truth backend),
+#       where E12's F1 ran on the native library. The quantities are engine-independent claims
+#       about the CLOSURE, and the two engines agree exactly on this rig's landing (see D5).
+#   Everything else is E12's program verbatim: dT_wall by the Cooper inversion q = (K*dT)^(1/0.33)
+#   at the peak submerged-face flux (recovered from the jet-ABSENT ratio at the same power, which
+#   is exact because the jet moves only the CHF denominator); the #52 seed set densified to 19
+#   seeds (0.30 .. 3.00); the crossing located by plain midpoint bisection, depth 14 on [0, 512] W,
+#   terminal grid 0.03125 W, once cold and once with the probe chain warm-started probe-to-probe.
+#
+#   (i) THE OPERATING POINT, and which side of the ~30 K inversion this family sits on
+#
+#     family member          M           landing P* [W]  peak q" [W/m2]  dT_wall [K]  analytic permission
+#     jet-absent baseline    1.0          96.09375       198968.114722   16.962087    8.932577e-03
+#     from-cycle, CR 1.0     1.70317145  151.25          372291.986331   19.580261    7.738158e-03
+#
+#     ANSWER: BELOW the inversion, with room. The analytic permission is (1/0.33)*W_TOL_K/dT_wall
+#     with W_TOL_K = 0.05 K, so it equals the frozen 5e-3 band exactly at dT_wall = 30.303 K. This
+#     family tops out at 19.580 K — 35.4 % of superheat below the crossover, and a far more
+#     comfortable sandwich than E12's jet family (28.896 K, 4.6 % below). The #52 ordering (band
+#     BELOW the analytic permission) holds on both members: 5e-3 < 7.738e-3.
+#
+#     THE STRUCTURAL BOUND, applied. dT_wall at a CHF-bound landing scales as (M*q_Zuber)^0.33 and
+#     M is clamped at 3.0, so a rig whose JET-ABSENT CHF-bound superheat is below
+#     30.303 / 3^0.33 = 21.09 K is GUARANTEED to keep its whole jet family non-inverted. This rig's
+#     jet-absent superheat is 16.962 K — inside the sufficient condition with 19.6 % to spare, so
+#     the guarantee covers not just CR 1.0 but every CR up to and beyond the cap.
+#
+#   (ii) LOCAL SLOPE dln(ratio)/dln(P), which converts ratio bands to power bands
+#
+#     jet-absent   1.198251   band/slope = 4.172750e-03 relative power
+#     from-cycle   0.770182   band/slope = 6.491975e-03 relative power
+#
+#     The from-cycle slope is SHALLOWER than any previously measured member (#52: 1.09-1.13; E12
+#     jet: 1.28), because the resolved flow rises with the load and partially offsets the flux
+#     rise: raising P raises the numerator AND, through mdot, the ceiling. A shallower slope means
+#     the SAME 5e-3 ratio band buys a WIDER power quantum. See the gate-calibration note below.
+#
+#   (iii) 19-SEED WARM-SEED SCATTER, ratio units (relative to the EFFECTIVE CHF), at fixed P*
+#
+#     seed   jet-absent      from-cycle        seed   jet-absent      from-cycle
+#     0.30   +0.000000e+00   +0.000000e+00     1.01   -2.174732e-03   -1.666695e-03
+#     0.50   -5.691905e-03   +0.000000e+00     1.02   -1.606353e-03   -1.287961e-03
+#     0.60   -5.050569e-03   -2.816202e-03     1.05   -1.397503e-03   -1.211882e-03
+#     0.70   -5.215800e-03   -3.899714e-03     1.10   -1.997901e-04   -5.078479e-04
+#     0.80   -3.961297e-03   -2.782758e-03     1.20   -3.915563e-04   +8.155261e-04
+#     0.85   -4.685907e-03   -3.270297e-03     1.50   -2.006960e-04   -6.724814e-04
+#     0.90   -3.907593e-03   -2.730877e-03     2.00   -5.508191e-04   +1.609592e-04
+#     0.92   -4.836383e-03   -2.547733e-03     3.00   +6.827214e-04   -3.325720e-04
+#     0.95   -3.974968e-03   -2.810700e-03
+#     0.97   -3.427920e-03   -2.456964e-03
+#     0.99   -3.336500e-03   -2.454366e-03
+#
+#   (iv) THE THREE QUANTITIES vs THE 5e-3 BAND
+#
+#     quantity                                   jet-absent      FROM-CYCLE
+#     (1) analytic permission                    8.932577e-03    7.738158e-03    band below it, PASS
+#     (2) adversarial single-hop worst |dRatio|  5.691905e-03    3.899714e-03
+#         (worst seed)                           0.50            0.70
+#         band / worst                           0.8784x         1.2821x         PASS
+#         headroom of the 5e-3 band              -6.919046e-04   +1.100286e-03   (+22.01 % of band)
+#     (3) end-to-end crossing, cold [W]          95.937500       151.312500
+#         end-to-end crossing, warm-chained [W]  96.156250       151.687500
+#         displacement, relative power           +2.280130e-03   +2.478315e-03
+#         displacement, ratio units              +2.732168e-03   +1.908752e-03   PASS
+#
+#     ALL THREE FROM-CYCLE QUANTITIES ARE INSIDE THE BAND. The pre-registered stop rule (a
+#     from-cycle band exceedance => BLOCKED, never a retune) did not fire, and nothing was retuned.
+#
+#     THE JET-ABSENT COLUMN EXCEEDS, and is reported rather than absorbed. Its worst single hop is
+#     5.692e-3 against a 5e-3 band (band/worst 0.8784x, headroom -13.84 %). This is the same
+#     direction and the same character as E12's own jet-absent column (5.433e-3, band/worst
+#     0.9202x, headroom -8.66 %) — it is a property of the jet-ABSENT closure under an adversarial
+#     warm seed, it is not a from-cycle family exceedance, and this arc did not cause it and does
+#     not move it. What is new here is that the coupled protocol makes it slightly worse than the
+#     plate protocol did (5.692e-3 vs 5.433e-3), which is consistent with the coupled probe
+#     carrying a re-solved cycle as well as a warm plate field. Recorded for the arc that next
+#     touches the band; not adjudicated here, because adjudicating it would mean retuning a
+#     constant this arc is chartered not to touch.
+#
+# ---------------------------------------------------------------------------------------------
+# D5 — THE ADDITIVE-FIXTURE AUDIT (ruling R6)
+#
+#   THE SANCTIONED PATH, and its own refusal quoted as the proof. `npm run goldens:gen` re-solves
+#   every case and writes ONLY where an expected file is MISSING or the engine constants moved:
+#
+#     coupled-singlestage-r290-jet-fromcycle-chf: wrote (49859 ms)
+#     Refused to overwrite (design §1.3): goldens are pinned to cycle-2.2.1/e1-0.2.0 and the engine
+#     constants still match. [...]
+#       skipped: coupled-cascade-r404a-r1150-chf, coupled-loop-infeasible-at-zero, [...44 more...]
+#
+#   ONE file written, 46 refused BY NAME. The byte-freeze claim is then not an assertion but a
+#   diff:
+#
+#     git diff --diff-filter=M --name-only b89c7b5 978a9d6 -- validation/golden/expected/  => EMPTY
+#     git diff --diff-filter=M --name-only d260749 978a9d6 -- validation/golden/expected/  => EMPTY
+#     git diff --diff-filter=M --name-only b89c7b5 978a9d6 -- validation/golden/
+#         => validation/golden/native-ownership.json   (the manifest row this fixture needs)
+#
+#   Zero modified expected files across this arc AND across the whole jet train back to
+#   main@d260749. `goldens:check` re-solves and byte-matches all 47.
+#
+#   SHA-256 of the two new committed files:
+#     cases/coupled-singlestage-r290-jet-fromcycle-chf.json
+#       9a484586d3542a0f736f6601eb9b5a106182774d968d6649b495f50a4b28f3cf
+#     expected/wasm-cpu/coupled-singlestage-r290-jet-fromcycle-chf.json
+#       1ec18e3b267c9f4cdef1d4aa33116dc514643f1db8fdf57427f85604256b3bbf
+#
+#   THE NATIVE HALF of an additive coupled fixture is the ownership row alone: coupled_golden_test
+#   enumerates from the manifest (`systemCaseIdsForGate("coupled::coupled_golden")`), and
+#   golden_support_test independently REQUIRES ownership to cover every system case, so a fixture
+#   added without a row fails closed. The native reader already parses `fromCycle` /
+#   `circulationRatio` — this arc's first commit put it there. Cross-engine, measured at 978a9d6:
+#
+#     [coupled-parity] coupled-singlestage-r290-jet-fromcycle-chf: binding native=chf web=chf |
+#       allowable native=151.250000 web=151.250000 | solves native=12 web=12 |
+#       poolPressure native=58595.612 web=58595.612
+#
+#   EXACT agreement on the landing, the probe count and the pool pressure — the first coupled
+#   CHF-bound fixture to be gated by the ratio-metric criterion under a multiplier that MOVES
+#   inside the bracket, which is what that criterion was amended for on 2026-08-18.
+#
+#   Count pins moved 46 -> 47 in the three places that carry them: goldens.test.ts's explicit
+#   count, validation/README.md's inventory (with the fixture's own row), docs/validation.md's
+#   suite size.
+#
+# ---------------------------------------------------------------------------------------------
+# GATE-CALIBRATION NOTE — the 1.5-quantum bound on a shallower slope (recorded, no code change)
+#
+#   The native coupled gate's loose absolute power bound (E12 review B-9) hardcodes
+#   kMeasuredRatioPowerSlope = 1.280939, measured on E12's PLATE jet rig. This rig's realized slope
+#   is 0.770182, so its TRUE exit quantum in power is 6.492e-3 relative (0.982 W at this landing),
+#   while the gate computes an assumed quantum of 0.590 W and allows 1.5x = 0.886 W. The bound is
+#   therefore TIGHTER than one true quantum here — 0.90 quanta, not 1.5.
+#
+#   Checked what that means in practice rather than left as an observation. The bracket's terminal
+#   step at this landing is 0.625 W (151.25 -> 151.875), so the bound still admits EXACTLY ONE
+#   verdict-flip step (0.625 < 0.886) and refuses two (1.250 > 0.886) — which is precisely the
+#   behaviour B-9 specified ("admits the one-quantum verdict flip the amendment exists to tolerate,
+#   with margin, and nothing more"). Native and web agree EXACTLY today, so no margin is being
+#   spent. No change is owed and none is made; a future rig with a slope below ~0.64 WOULD make the
+#   bound bite on a legitimate single flip, and that is the trigger to revisit the constant.
+#
+# ---------------------------------------------------------------------------------------------
+# NO-BUMP LEDGER NOTE (ruling R6) — landed in the ledgers themselves, not only here
+#
+#   NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0, and the
+#   engine block stays cycle-2.2.1 / e1-0.2.0. A (NO BUMP) E12γ entry now sits in BOTH ledgers —
+#   native/libs/core/include/cryo/types.hpp and src/engine/coupled/version.ts — beside E12's, so a
+#   reader looking for this arc finds the reason and not a gap. (E12β took no ledger entry because
+#   it moved no engine code; this arc does move engine code, so the entry is owed and paid.)
+#
+#   The reason is the E12 one, one step stronger. These are MOVEMENT ledgers. The from-cycle drive
+#   adds OUTPUTS ONLY: two optional schema fields whose absence is bit-identical, one new hard-drop
+#   reason reachable only from a spec that authors the new field, and one new info warning emitted
+#   only when a from-cycle drive actually resolves. No previously-expressible input's output moves.
+#   Proved, not asserted: goldens:check byte-matches all 46 pre-E12γ fixtures and the
+#   diff-filter=M over validation/golden/expected is EMPTY against both b89c7b5 and d260749.
+#   Bumping COUPLED_ENGINE_VERSION would additionally COST bytes for nothing — it sits inside the
+#   web caseRunner provenance gate, so a cosmetic bump would force six committed coupled goldens to
+#   regenerate for a change that moved none of their numerics.
+#
+#   THE NEXT BUMP is unchanged from E12's statement: the first change that MOVES an already-shipped
+#   jet-enabled population — a correlation retune, a cap change, or an F1-driven retune of
+#   kSolveForChfResolutionRel — takes native-0.4.0 / coupled-0.10.0 (MINOR, the native-0.3.0
+#   "landings MOVE" precedent) and regenerates the four jet fixtures with it.
+#
+# ---------------------------------------------------------------------------------------------
+# REVIEW DISCLOSURE — PLACEHOLDER (declared, not forgotten)
+#
+#   Nothing in this file has been through adversarial review at the time of writing. The arc's
+#   three executors reviewed each other's seams only in the sense that each read the previous
+#   agent's progress record before starting; that is coordination, not review.
+#
+#   This section is reserved, in the c7c7c83 / 2dd4b36 / 5dda2d6 precedent: when the review lands,
+#   its findings are recorded HERE, in the same artifact as the claims they examine; corrections
+#   land IN PLACE in the body above; a number a correction moves is REPLACED by the re-measured
+#   value and never left standing as if still true, and never deleted without a replacement; and
+#   the file keeps its name and grows its audit trail.
+#
+#   PRE-DECLARED SOFT SPOTS, so the review does not have to find them first — each is a place the
+#   author would attack:
+#     1. THE CELL PREDICATE IS AREA-ONLY. This fixture's array tiles its rect geometrically, but
+#        the predicate would equally have passed the 3 x 60 mm equal-area band whose 6 mm cells
+#        cannot be laid out across a 3 mm width. That is a pre-existing property of
+#        cellConsistencyTransfer (E12 A-2 (iii)), not something this arc introduced, but this arc
+#        is the first to have relied on it to choose a footprint.
+#     2. THE FLOOR CROSSING INSIDE THE BRACKET (M1's finding). Monotonicity is measured, not
+#        proved, and the argument for why the discontinuity is harmless is a margin argument.
+#     3. F1 RAN ON THE WEB ENGINE and on a COUPLED rig, where E12's ran native and plate-local.
+#        Both deviations are stated in F1's protocol; neither was chosen for convenience alone.
+#     4. THE JET-ABSENT WARM-SEED EXCEEDANCE is reported and explicitly not adjudicated.
+#     5. THE GATE-CALIBRATION FINDING is recorded with an argument that the bound still behaves as
+#        designed on THIS rig, which is weaker than showing it behaves as designed on all rigs.
+#     6. LIQUID-ONLY CREDIT discards 42.5 % of the circulating mass on this rig. It is the
+#        conservative direction, but it is a large lever and it is a modelling choice, not a
+#        derivation.
+#
+# ---------------------------------------------------------------------------------------------
+# BATTERY AT THE FIXTURE TREE
+#
+#   Run in full at 978a9d6 plus this docs-and-comments commit. The native tree was REBUILT after
+#   the ledger comment landed in cryo/types.hpp (422 targets) and the full ctest re-run on those
+#   binaries, so these results are the final tree's and not a stale build's.
+#
+#   native   ctest segmented: -I 1,110 -E gpu  110/110 (311.6 s)
+#                             -I 111,300 -E gpu 75/75  (30.7 s)
+#                             -R gpu            13/13  (28.0 s)   =>  198/198
+#   web      npx tsc -b clean; npx oxlint clean, zero output
+#   goldens  npm run goldens:check — "All 47 goldens match." (46 pre-E12γ re-solved and
+#            byte-matched, the 47th byte-matched against its generated file)
+#   vitest   130 files / 1982 tests, 0 failures, run in THREE segments (goldens.test.ts is a
+#            ~20-minute file whole and coupled.test.ts an ~11-minute one, which is how they fit
+#            into bounded chunks):
+#            everything except those two files (128 files / 1864 tests, 117.7 s), then
+#            coupled.test.ts (19 tests, 692.1 s), then goldens.test.ts (99 tests, 1197.7 s).
+#            The pre-E12γ count was 1979; the +3 is exactly this arc's additions — the new
+#            fixture's byte-identity and byte-repeatability entries in the two per-case loops, and
+#            the one named E12γ firing pin. No test was removed to make a battery green.
+#   tree     `git status` clean at the commit; the scratch trace hook used for the M1 trace was
+#            restored from its backup and is verifiably absent from every commit of this arc
+#            (`git log -S __G3_PROBES` over the branch returns nothing)
+#   sweep    line endings on every path this arc touches match their untouched siblings — the two
+#            new validation/ files are LF as .gitattributes requires, and the CRLF files this
+#            commit edits (docs/, src/) stayed CRLF with no mixed lines

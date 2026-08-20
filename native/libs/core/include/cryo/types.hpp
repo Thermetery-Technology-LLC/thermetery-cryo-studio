@@ -227,6 +227,26 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // cap change, or an F1-driven retune of kSolveForChfResolutionRel — takes native-0.4.0 /
 // coupled-0.10.0 (MINOR, the native-0.3.0 "landings MOVE" precedent) and regenerates the three
 // E12 fixtures with it.
+// (NO BUMP) E12γ FROM-CYCLE JET DRIVE (2026-08-19, feat/jet-from-cycle) — the same decision as
+// E12's directly above, recorded separately because this arc DOES touch engine code (the coupled
+// layer resolves the drive at all three carryJetSpec sites; the plate layer gained one refusal
+// branch) and so cannot be assumed to inherit E12's entry. Still not a version event: this is a
+// MOVEMENT ledger, and the from-cycle drive adds OUTPUTS ONLY. `FloodedJetSpec::fromCycle` and
+// `::circulationRatio` are new OPTIONAL fields on an already-opt-in spec — absent, the spec is
+// byte-identical to a pre-E12γ one and takes the identical path; the new hard-drop reason
+// `FromCycleUnresolved` is reachable only from a spec that authors the new field; and the new
+// JET_FLOW_FROM_CYCLE disclosure is emitted only when a from-cycle drive actually resolves. No
+// previously-expressible input's output moves. Proved, not asserted: goldens:check byte-matches
+// all 46 pre-E12γ fixtures and `git diff --diff-filter=M b89c7b5..978a9d6 --
+// validation/golden/expected` is EMPTY (empty against main@d260749 as well, so the whole jet train
+// has modified no expected byte). The 47th fixture,
+// coupled-singlestage-r290-jet-fromcycle-chf, is authored against these live tags and is gated
+// natively by coupled::coupled_golden at exact cross-engine agreement (allowable 151.250000 both,
+// solves 12 both). COUPLED_ENGINE_VERSION is held at coupled-0.9.0 for the same reason and the
+// same stronger one E12 gives — it sits inside the web caseRunner provenance gate, so a cosmetic
+// bump would force six committed coupled goldens to regenerate for a change that moved none of
+// their numerics. Evidence: validation/reports/jet-fromcycle-978a9d6.txt. THE NEXT BUMP is
+// unchanged from E12's statement above, and now regenerates FOUR jet fixtures rather than three.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):

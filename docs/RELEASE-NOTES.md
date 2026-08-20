@@ -9,6 +9,44 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **A jet array can now take its flow FROM THE CYCLE it is attached to, instead of you typing a
+  number (E12γ, BOTH builds — web and native; no engine-version bump, see below).** The jet drive
+  gains a third, mutually exclusive option beside nozzle-exit velocity and array-total volumetric
+  flow: **from cycle**. In a From-cycle (coupled) run the array's total liquid flow is resolved
+  from the loop the solve actually landed on —
+  `flow = mass flow × (1 − evaporator-inlet vapour quality) × circulation ratio ÷ saturated-liquid
+  density at the pool pressure` — so the nozzle velocity the CHF credit is computed from is the
+  velocity that loop can really deliver, and it **re-resolves at every probe of a solve-for
+  search**, because moving the load moves the mass flow. Only the liquid fraction is credited:
+  flash gas does not pass a liquid nozzle as liquid momentum, which on the reference rig discards
+  42.5 % of the circulating mass — the conservative direction, deliberately. **Circulation ratio**
+  defaults to **1.0** (direct-fed, the conservative floor) and is accepted only in **[1, 10]**, so
+  recirculating flooded systems can say so without it becoming a free gain. Nothing is hidden:
+  every run that resolves a flow this way emits an info line naming the numbers it used —
+  *"jet flow from cycle: 5.81736e-07 m3/s array total (mdot 0.000601163 kg/s, x_in 0.425001,
+  CR 1.00, rhoF 594.2 kg/m3) — nozzle velocity 0.9259 m/s"* — and no result field changed to carry
+  it. **From cycle only means something where there is a cycle**, and the engines say so instead of
+  guessing: a from-cycle drive that reaches the plate solver unresolved — a plate-only run, a
+  manual pool — **withdraws the credit outright** (multiplier 1.0, a `fromCycleUnresolved` reason
+  and a warning) rather than inventing a flow for a loop it cannot see. **This drive is not in
+  either app's jet panel yet, and not in the design-file readers those panels use** — the UI
+  selector arm, its manual-pool disabling, the circulation-ratio field and the design-file round
+  trip are a recorded follow-up; today the third drive is available through the engine API and the
+  desktop CLI's design lowering, and the E12β jet panel still offers exactly the two drives it
+  shipped with.
+  On the reference rig — the same 60 × 60 × 9 mm copper plate, 20 × 20 mm die and R290
+  single-stage loop the jet-CHF ledger case uses, with five 0.4 mm nozzles on a 6 × 30 mm wall band
+  — allowable power goes from **96.09 W with no jet to 151.25 W** (×1.574) at an applied multiplier
+  of **1.70×**, with the binding constraint still `chf`. **The resolution changes the drive and
+  nothing else**: the same array driven by a literal nozzle velocity equal to the resolved one
+  produces a bit-for-bit identical result, and that is a committed ledger pin, not a claim. Runs
+  with no jet block, and jet runs on the other two drives, are byte-identical to before. Full
+  evidence — the resolution verified against an independent cycle solve, the per-probe
+  monotonicity trace, and the solve-for band re-measure on this family — is in
+  [`validation/reports/jet-fromcycle-978a9d6.txt`](../validation/reports/jet-fromcycle-978a9d6.txt).
+  No engine-version bump is owed: the feature adds outputs only and moves nothing a saved design
+  could already express.
+
 - **Jet impingement can now raise the CHF ceiling of a flooded pool, opt-in, inside the jet
   footprint only (E12 tier 1, BOTH builds — web and native; no engine-version bump, see below).**
   **You can author one from the UI of either app, and save it in a design file** (E12β — the
