@@ -27,10 +27,10 @@ generated or byte-gated by TypeScript.
 files carry large per-voxel arrays and are reviewed through the regeneration
 workflow below, not line-by-line.
 
-## System golden coverage (46 cases)
+## System golden coverage (47 cases)
 
-The enforced system suite contains **46** fixture pairs. The 15 foundational cases are listed
-below; subsequent E5, E7, E8, v0.4–v0.6, E9, and E12 cases are included in the same suite and
+The enforced system suite contains **47** fixture pairs. The 15 foundational cases are listed
+below; subsequent E5, E7, E8, v0.4–v0.6, E9, E12 and E12γ cases are included in the same suite and
 protected by the count guard in `src/engine/validation/goldens.test.ts`.
 
 The three E12 cases are the jet-impingement effective-CHF trio (all ADDITIVE — the 43 pre-E12
@@ -41,6 +41,13 @@ pairs are byte-frozen across their addition):
 | `plate-flooded-jet-solvefor-chf-r404a` | plate | jet-enabled CHF-bound solve-for: the effective ceiling is inherited by the CHF-margin resolution exit with no edit to it (allowable 114.453125 → 239.0625 W, binding stays `chf`) |
 | `plate-flooded-jet-capped-r404a` | plate | the same rig forward at 2 m/s where the 3.0 clamp BINDS — `JET_CHF_CAPPED` records that the printed ceiling is the cap, not the correlation's 3.57× |
 | `coupled-singlestage-r290-jet-chf` | coupled | `carryJetSpec` end-to-end: the jet survives `floodedFromLoop`'s per-candidate rebuild at all three sites (allowable 96.09375 → 243.125 W, binding stays `chf`) |
+
+The one E12γ case is the from-cycle drive (ADDITIVE again — all 46 earlier pairs are byte-frozen
+across its addition; `git diff --diff-filter=M` over `validation/` is empty):
+
+| caseId | kind | what it proves |
+|---|---|---|
+| `coupled-singlestage-r290-jet-fromcycle-chf` | coupled | the `fromCycle` drive resolved from the SOLVED cold loop at every probe of a CHF-bound coupled bracket — `volumetricFlow = mdot·(1−x_in)·CR/ρ_f(P_pool)` — with the resolution disclosed by `JET_FLOW_FROM_CYCLE` and no result-schema change (allowable 96.09375 → 151.25 W, binding stays `chf`, M = 1.70×) |
 
 ### Foundational cases (15)
 
