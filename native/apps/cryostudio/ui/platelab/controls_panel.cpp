@@ -629,15 +629,30 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
           inputChanged = true;
         }
 
-        // The drive is EXCLUSIVE (D-E12-5): the state keeps both numbers so a toggle loses
-        // nothing, but exactly one is lowered and exactly one is persisted.
+        // The drive is EXCLUSIVE (D-E12-5, three-way since E12γ): the state keeps both authored
+        // numbers so a toggle loses nothing, but exactly one drive is lowered and exactly one is
+        // persisted.
+        //
+        // E12γ (R7): "From cycle" is selectable ONLY while the pool source is cycle-linked — that
+        // is the one condition under which the run routes through runCoupledPlate, which is the
+        // only place the flow is ever resolved. On a manual pool the entry is DISABLED and its
+        // tooltip says what the drive would have done and why it cannot; a design that carries the
+        // drive anyway still loads, and gets the advisory below plus the engine's own hard drop.
         mutedText("Drive");
+        const bool poolFromCycleSource =
+            plate.channels.source == cryo::app::ChannelsSource::FromCycle;
+        const cryostudio::ui::JetFromCycleAvailability fromCycleAvail =
+            cryostudio::ui::jetFromCycleAvailability(poolFromCycleSource);
         ImGui::PushID("jet-drive");
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         const bool byFlow = jet.drive == cryo::app::JetDrive::VolumetricFlow;
-        if (ImGui::BeginCombo("##c", byFlow ? "Volumetric flow (array total)"
-                                            : "Nozzle-exit velocity")) {
-          if (ImGui::Selectable("Nozzle-exit velocity", !byFlow) && byFlow) {
+        const bool byCycle = jet.drive == cryo::app::JetDrive::FromCycle;
+        const char* driveLabel = byFlow    ? "Volumetric flow (array total)"
+                                 : byCycle ? "From cycle"
+                                           : "Nozzle-exit velocity";
+        if (ImGui::BeginCombo("##c", driveLabel)) {
+          if (ImGui::Selectable("Nozzle-exit velocity", !byFlow && !byCycle) &&
+              (byFlow || byCycle)) {
             jet.drive = cryo::app::JetDrive::Velocity;
             inputChanged = true;
           }
@@ -645,10 +660,25 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
             jet.drive = cryo::app::JetDrive::VolumetricFlow;
             inputChanged = true;
           }
+          if (ImGui::Selectable("From cycle", byCycle,
+                                fromCycleAvail.enabled ? ImGuiSelectableFlags_None
+                                                       : ImGuiSelectableFlags_Disabled) &&
+              !byCycle) {
+            jet.drive = cryo::app::JetDrive::FromCycle;
+            inputChanged = true;
+          }
+          // The tooltip has to reach a DISABLED item too, so it is attached with the
+          // AllowWhenDisabled flag rather than the plain IsItemHovered() idiom.
+          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", fromCycleAvail.tooltip.c_str());
           ImGui::EndCombo();
         }
         ImGui::PopID();
-        if (byFlow) {
+        if (byCycle) {
+          hintText(fromCycleAvail.tooltip.c_str());
+          if (auto note = cryostudio::ui::jetFromCycleDriveNote(jet.drive, poolFromCycleSource))
+            warnText(*note);
+        } else if (byFlow) {
           mutedText("Volumetric flow");
           if (auto v = plateNumberField(ui, "Jet volumetric flow", cryo::app::toCm3(jet.volumetricFlow),
                                         2, 0.0, std::nullopt, "cm³/s", false, -1.0f,
@@ -713,6 +743,34 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         // (and every envelope test on its inputs); the cap and the floor still apply, and the
         // engine says so in its own JET_CHF_OVERRIDE / _CAPPED / _FLOORED warning.
         mutedText("Advanced");
+        // E12γ (R7): the circulation ratio rides the from-cycle drive ONLY — on any other drive
+        // there is no cycle flow to scale, and a stray CR is what the three design-file readers
+        // call malformed. Absent is not "1.0 written down": it is the absent key, and the
+        // resolver's own direct-fed floor of 1 applies.
+        if (byCycle) {
+          bool crOn = jet.circulationRatio.has_value();
+          if (checkboxLine("jet-cr", "set the circulation ratio", crOn,
+                           "Recirculating flooded systems pump more liquid past the plate than the "
+                           "cycle evaporates; leave it off for a direct-fed loop")) {
+            if (crOn) jet.circulationRatio = cryo::app::kJetCirculationRatioMin;
+            else jet.circulationRatio.reset();
+            inputChanged = true;
+          }
+          if (jet.circulationRatio.has_value()) {
+            if (auto v = plateNumberField(ui, "Jet circulation ratio", *jet.circulationRatio, 2,
+                                          cryo::app::kJetCirculationRatioMin,
+                                          cryo::app::kJetCirculationRatioMax, nullptr, false,
+                                          -1.0f,
+                                          "liquid pumped past the plate per unit evaporated; "
+                                          "outside [1, 10] the design file is refused")) {
+              jet.circulationRatio = *v;
+              inputChanged = true;
+            }
+          } else {
+            hintText("Circulation ratio 1 — the direct-fed floor the resolver applies when no "
+                     "ratio is authored.");
+          }
+        }
         bool overrideOn = jet.chfMultiplier.has_value();
         if (checkboxLine("jet-override", "override the multiplier", overrideOn,
                          "Bypass the correlation and impose a multiplier directly — the "

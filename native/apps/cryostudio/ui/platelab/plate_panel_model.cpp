@@ -538,4 +538,28 @@ std::optional<std::string> jetFootprintNote(
   return std::nullopt;
 }
 
+// --- E12γ from-cycle drive policy (pure; see the header for the contract) ----------------------
+
+JetFromCycleAvailability jetFromCycleAvailability(bool poolFromCycleSource) {
+  JetFromCycleAvailability out;
+  out.enabled = poolFromCycleSource;
+  out.tooltip =
+      poolFromCycleSource
+          ? "Resolves the array-total flow from the solved cycle as Q = ṁ(1 − x_in)·CR / "
+            "ρf(P_pool) — the LIQUID fraction only, since flash gas does not pass the nozzles, "
+            "with the circulation ratio at its direct-fed floor of 1 unless you set one."
+          : "Needs a cycle-linked pool: the flow would be resolved as Q = ṁ(1 − x_in)·CR / "
+            "ρf(P_pool) — the LIQUID fraction only, at the direct-fed circulation-ratio floor of "
+            "1 — and a manual pool has no solved loop to read ṁ and x_in from.";
+  return out;
+}
+
+std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
+                                                bool poolFromCycleSource) {
+  if (drive != cryo::app::JetDrive::FromCycle || poolFromCycleSource) return std::nullopt;
+  return std::string(
+      "This jet is driven from the cycle, but the pool source is manual — there is no solved loop "
+      "to resolve the flow from, so the solve will refuse the credit (fromCycleUnresolved).");
+}
+
 }  // namespace cryostudio::ui

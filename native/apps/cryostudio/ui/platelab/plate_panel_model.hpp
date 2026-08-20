@@ -259,6 +259,30 @@ std::optional<std::string> jetFootprintNote(
     const cryo::FloodedJetTarget& target,
     const std::optional<std::array<std::array<double, 3>, 2>>& bounds);
 
+/// E12γ (R7): can the "From cycle" drive be AUTHORED in this session, and what does the panel say
+/// about it either way. `poolFromCycleSource` is the panel's one input — `plate.channels.source ==
+/// FromCycle` inside the floodedPool branch, the SAME predicate that routes the run through
+/// runCoupledPlate, which is the only place the drive is ever resolved.
+///
+/// `tooltip` is present in BOTH states and states the modeling choice in one sentence (liquid
+/// fraction only; the circulation ratio's direct-fed floor of 1), because a reader who cannot pick
+/// the option still deserves to know what it would have done. Mirror of platePanelModel.ts
+/// jetFromCycleAvailability.
+struct JetFromCycleAvailability {
+  bool enabled{false};
+  std::string tooltip;
+};
+JetFromCycleAvailability jetFromCycleAvailability(bool poolFromCycleSource);
+
+/// E12γ (R7): the advisory for a design whose jet is already from-cycle driven while the pool
+/// source is NOT cycle-linked — reachable by loading a hand-authored design or by switching the
+/// source after authoring, and never by the selector (which disables the option). nullopt in every
+/// other combination. The engine's `fromCycleUnresolved` hard drop remains the backstop; this note
+/// says the same thing BEFORE the solve rather than instead of it. Mirror of platePanelModel.ts
+/// jetFromCycleDriveNote.
+std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
+                                                bool poolFromCycleSource);
+
 /// E7γ default TEC datasheet seed (TEC1-12706 maxima @ Th_ref = 300 K, single module, 3 A drive) —
 /// the values LoadMapEditor seeds when a TEC is first toggled on. Byte-pinned twin of the web
 /// src/domain/plate/tecDefaults.ts defaultTecStageSpec(); a cross-check test (plate_panel_model_test)

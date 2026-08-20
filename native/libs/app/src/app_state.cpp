@@ -292,9 +292,15 @@ std::vector<PlateSourcePowerProfile> parseSourceProfiles(const ojson& plateObj) 
 
 // E12β (D-E12-3 authoring surface): the `plate.jet` block -> ordered_json in the CANONICAL INPUT
 // DUMP's key order (plate_cli_json.cpp: jets, nozzleDiameter, pitch, standoff, target{x,y,w,d},
-// the drive, chfMultiplier?) so a design block and the canonical input read identically. The drive
-// is EXCLUSIVE: exactly the selected one is written — writing both is the spec error that drops
-// the credit (D-E12-5), so the writer must never manufacture the other half.
+// the drive, circulationRatio?, chfMultiplier?) so a design block and the canonical input read
+// identically. The drive is EXCLUSIVE: exactly the selected one is written — writing two is the
+// spec error that drops the credit (D-E12-5/E12γ R1), so the writer must never manufacture
+// another half.
+//
+// E12γ (R7): `fromCycle` is written present-IFF-ENGAGED (a `false` key is never emitted), which is
+// what keeps every velocity- and flow-driven design — and every pre-E12γ design — byte-identical.
+// `circulationRatio` rides that drive ONLY and is present-IFF-authored: absent is NOT 1.0 written
+// down, it is the absent key, and the resolver's own 1.0 floor then applies.
 ojson jetToOjson(const PlateJetUI& j) {
   ojson t = ojson::object();
   t["x"] = j.target.x;
@@ -308,17 +314,33 @@ ojson jetToOjson(const PlateJetUI& j) {
   jj["standoff"] = j.standoff;
   jj["target"] = std::move(t);
   if (j.drive == JetDrive::VolumetricFlow) jj["volumetricFlow"] = j.volumetricFlow;
+  else if (j.drive == JetDrive::FromCycle) jj["fromCycle"] = true;
   else jj["nozzleVelocity"] = j.nozzleVelocity;
+  if (j.drive == JetDrive::FromCycle && j.circulationRatio.has_value())
+    jj["circulationRatio"] = *j.circulationRatio;
   if (j.chfMultiplier.has_value()) jj["chfMultiplier"] = *j.chfMultiplier;
   return jj;
 }
 
 // E12β: parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed stays absent"
 // rule). Finite/positive shape only — jets >= 1, nozzleDiameter/pitch > 0, standoff >= 0, a finite
-// target with positive extents, and EXACTLY ONE positive finite drive (both/neither is the engine's
-// spec error, and adopting it would author a design the solve is guaranteed to refuse). Envelope
-// semantics — the transfer bands, the hard drops, the cap and the floor — are NOT checked here:
-// they are the engine's, and they reach the user as its warnings.
+// target with positive extents, and EXACTLY ONE drive (two, or none, is the engine's spec error,
+// and adopting it would author a design the solve is guaranteed to refuse). Envelope semantics —
+// the transfer bands, the hard drops, the cap and the floor — are NOT checked here: they are the
+// engine's, and they reach the user as its warnings.
+//
+// E12γ (R7): this reader is now the app-side TWIN of `cryo::plate::lowerDesign`'s `carryJetSpec`
+// (design_lower.cpp) and must stay predicate for predicate with it — cryostudio::design_lower_jet
+// pins the two EQUAL on the same bytes, valid and malformed. Two rules are E12γ's:
+//   * the drive is a THREE-way XOR, and only a literal `true` engages `fromCycle`;
+//   * `circulationRatio` rides the from-cycle drive alone, inside the closed range
+//     [kJetCirculationRatioMin, kJetCirculationRatioMax]. Out of range — or present with another
+//     drive, where it would silently do nothing — is MALFORMED for the WHOLE block, not a dropped
+//     key like chfMultiplier: the engine never sees CR (resolution is the coupled layer's), so
+//     there is no downstream guard behind this one, and a wrong CR is a wrong FLOW.
+// A from-cycle block is adopted here regardless of the session's pool source. The selector is what
+// stops a user AUTHORING one on a manual pool; a hand-authored design that does it anyway must
+// still load and then hard-drop VISIBLY in the engine (fromCycleUnresolved), not vanish at parse.
 std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   auto finiteNum = [](const ojson& v) { return v.is_number() && std::isfinite(v.get<double>()); };
   auto finitePos = [&](const ojson& v) { return finiteNum(v) && v.get<double>() > 0.0; };
@@ -336,7 +358,19 @@ std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   if (!(t["w"].get<double>() > 0) || !(t["d"].get<double>() > 0)) return std::nullopt;
   const bool hasVel = j.contains("nozzleVelocity") && finitePos(j["nozzleVelocity"]);
   const bool hasFlow = j.contains("volumetricFlow") && finitePos(j["volumetricFlow"]);
-  if (hasVel == hasFlow) return std::nullopt;  // both or neither ⇒ the drive XOR is violated
+  // E12γ (R1/R7): only a literal `true` engages the from-cycle drive — any other JSON value is not
+  // a drive at all, so `"fromCycle": false` on an otherwise drive-less block is "neither drive".
+  const bool hasCycle =
+      j.contains("fromCycle") && j["fromCycle"].is_boolean() && j["fromCycle"].get<bool>();
+  if (static_cast<int>(hasVel) + static_cast<int>(hasFlow) + static_cast<int>(hasCycle) != 1)
+    return std::nullopt;  // two of three, or none ⇒ the drive XOR is violated
+  std::optional<double> circulationRatio;
+  if (j.contains("circulationRatio")) {
+    if (!hasCycle || !finiteNum(j["circulationRatio"])) return std::nullopt;
+    const double cr = j["circulationRatio"].get<double>();
+    if (!(cr >= kJetCirculationRatioMin) || !(cr <= kJetCirculationRatioMax)) return std::nullopt;
+    circulationRatio = cr;
+  }
 
   PlateJetUI out;
   out.jets = static_cast<int>(j["jets"].get<double>());
@@ -348,10 +382,13 @@ std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   if (hasVel) {
     out.drive = JetDrive::Velocity;
     out.nozzleVelocity = j["nozzleVelocity"].get<double>();
-  } else {
+  } else if (hasFlow) {
     out.drive = JetDrive::VolumetricFlow;
     out.volumetricFlow = j["volumetricFlow"].get<double>();
+  } else {
+    out.drive = JetDrive::FromCycle;
   }
+  out.circulationRatio = circulationRatio;
   // The escape hatch rides present-IFF-authored and is carried FAITHFULLY (the engine owns the
   // cap/floor and says so in its own warning); a malformed value drops just this key.
   if (j.contains("chfMultiplier") && finitePos(j["chfMultiplier"]))
@@ -534,7 +571,11 @@ std::optional<cryo::FloodedJetSpec> lowerJetUi(const std::optional<PlateJetUI>& 
   spec.standoff = jet->standoff;
   spec.target = jet->target;
   if (jet->drive == JetDrive::VolumetricFlow) spec.volumetricFlow = jet->volumetricFlow;
+  else if (jet->drive == JetDrive::FromCycle) spec.fromCycle = true;
   else spec.nozzleVelocity = jet->nozzleVelocity;
+  // E12γ (R7): CR rides the from-cycle drive only — the same exclusivity the writer and the three
+  // readers enforce, so a stale CR left over from a drive toggle can never reach the resolver.
+  if (jet->drive == JetDrive::FromCycle) spec.circulationRatio = jet->circulationRatio;
   spec.chfMultiplier = jet->chfMultiplier;
   return spec;
 }

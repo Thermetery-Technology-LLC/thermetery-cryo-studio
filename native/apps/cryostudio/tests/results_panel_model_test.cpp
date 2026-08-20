@@ -762,6 +762,44 @@ int main() {
     auto v5 = cryostudio::ui::presentPlateResults(&jetResult, false, &jetProv);
     check(std::get<PlateResultsReadyView>(v5).jetChf->rows.size() == 2,
           "E12β: no margin row when the CHF bound is not evaluable");
+
+    // E12γ (R2/R7) THE DISCLOSURE'S VISIBILITY PATH. The from-cycle resolution is surfaced with NO
+    // result-schema change and NO new readout arm: the coupled layer pushes an INFO-severity
+    // JET_FLOW_FROM_CYCLE row carrying the realized numbers, and the presenter passes the warning
+    // list through untouched to the panel that renders it. This pins that path end to end, because
+    // "the readout needs no new arms" is only true while the warning actually arrives.
+    {
+      const std::string kDisclosure =
+          "jet flow from cycle: 5.81736e-07 m3/s (mdot 0.000601163 kg/s, x_in 0.425001, CR 1.00) "
+          "-> Un 0.925862 m/s";
+      cryo::PlateSimResult withDisclosure = jetResult;
+      withDisclosure.solveForFloodedChf = cryo::PlateSimResult::SolveForFloodedChf{
+          true, 0.9979, true, 1.7031714539737577, false, false};
+      withDisclosure.warnings = {
+          cryo::SimWarning{"JET_CHF_TRANSFER", cryo::WarningSeverity::Info,
+                           "correlation transfer outside the fitted database "
+                           "(configurationTransfer, densityRatioTransfer)"},
+          cryo::SimWarning{"JET_FLOW_FROM_CYCLE", cryo::WarningSeverity::Info, kDisclosure}};
+      cryo::app::PlateResultPresentationProvenance cycleProv = jetProv;
+      cycleProv.poolFromCycle = true;
+      const auto vCycle = cryostudio::ui::presentPlateResults(&withDisclosure, false, &cycleProv);
+      const auto& cycleReady = std::get<PlateResultsReadyView>(vCycle);
+      check(cycleReady.warnings.size() == 2 &&
+                cycleReady.warnings[1].code == "JET_FLOW_FROM_CYCLE" &&
+                cycleReady.warnings[1].severity == cryo::WarningSeverity::Info &&
+                cycleReady.warnings[1].message == kDisclosure,
+            "E12γ (R2): the from-cycle disclosure reaches the panel's warning list VERBATIM — "
+            "code, INFO severity, and the realized numbers, unfiltered and unreordered");
+      // …and the jet-CHF readout is EXACTLY what a fixed-drive run of the same solve would show:
+      // three rows, no fourth arm, nothing keyed on the drive.
+      check(cycleReady.jetChf.has_value() && cycleReady.jetChf->rows.size() == 3 &&
+                cycleReady.jetChf->rows[1].value == "applied",
+            "E12γ (R7): the readout gains NO arm for the third drive — the disclosure IS the "
+            "surface");
+      // The disclosure is INFO, so it must not be promoted into the critical banner.
+      check(cycleReady.criticalBanner.empty(),
+            "E12γ: an info-severity disclosure never rides the critical banner");
+    }
   }
 
   // E7δ bath readouts. LN2 pot: level/area/duty + boil-off / time-to-dry / CHF margin / superheat.
