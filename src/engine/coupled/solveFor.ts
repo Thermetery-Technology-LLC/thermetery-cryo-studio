@@ -1,6 +1,7 @@
 import type {
   BindingConstraint,
   FloodedPoolSpec,
+  LoopResult,
   PlateSimInput,
   PlateSimResult,
   SatTable,
@@ -118,15 +119,27 @@ export function runCoupledSolveFor(
     Qdes: number,
     flooded: FloodedPoolSpec,
     table: SatTable | null,
+    cold: LoopResult,
   ): { Tj: number; over: boolean; chfRatio: number } => {
     // E12 carry site 3 of 3 (the stage-2 probe): the per-candidate pool spec is rebuilt from the
     // solved cold loop, so the user's jet block has to be re-attached or the coupled controller
     // would search against a ceiling the plate-local one does not have.
-    const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded: carryJetSpec(flooded, input), solveFor: undefined };
+    // E12γ: every probe RE-RESOLVES a from-cycle drive against ITS OWN operating point. That is
+    // not redundancy — the search moves the load, which moves mdot and x_in, which moves the
+    // resolved flow, U_n and therefore the multiplier M. M is operating-point-dependent inside a
+    // coupled solve-for, and the composition invariant holds anyway because the exit consumes the
+    // SAME stashed chfRatio measureBurnout stashes at each probe (R3 — verified by pin, never by
+    // editing the exit).
+    const carried = carryJetSpec(flooded, input, cold, table);
+    const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded: carried.flooded, solveFor: undefined };
     probeField = warmField;
     if (warmField !== undefined) cand.warmStart = { T: warmField };
     const diagnostics: ForwardPlateDiagnostics = {};
     const pr = runPlateSimForward(cand, undefined, table, null, null, diagnostics);
+    // Pushed onto the PROBE's own result, before the snapshot below: when finish() serves the
+    // accepted probe from the R1/C2 replay cache, the returned result already carries exactly one
+    // disclosure — the one for the operating point it actually landed on.
+    if (carried.disclosure !== undefined) pr.warnings.push(carried.disclosure);
     plateSolves++;
     keepWarm(pr);
     // R1/C2: retain the full probe result + diagnostics for the finish() replay cache
@@ -153,7 +166,7 @@ export function runCoupledSolveFor(
     if (cycleFeasible(cyc, props)) {
       const loop = cyc.loops[COLD_LOOP_INDEX];
       const flooded = floodedFromLoop(loop, commandedChargeKg);
-      const { Tj, over, chfRatio } = probePlate(Qdes, flooded, run.table(flooded));
+      const { Tj, over, chfRatio } = probePlate(Qdes, flooded, run.table(flooded), loop);
       if (lastProbe !== undefined) lastProbe.cyc = cyc; // R1/C2: complete the snapshot
       return { loopFeasible: true, Tj, over, chfRatio, cyc };
     }

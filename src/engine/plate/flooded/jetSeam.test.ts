@@ -308,6 +308,46 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     expect(hasCode(r, 'JET_CHF_CAPPED')).toBe(false);
   });
 
+  // --- E12γ (R1): an UNRESOLVED from-cycle drive, through the real seam ------------------------
+  // A plate-LOCAL solve has no cycle, so a from-cycle drive can never be resolved here. The whole
+  // point of the backstop is that this failure is LOUD and SPECIFIC rather than a jet that quietly
+  // does nothing: the user asked for a credit, did not get one, and is told which of the two
+  // possible reasons applies. Pinned at the seam (not just in the unit suite) because the seam is
+  // what decides whether the ceiling actually moved.
+  // Native twin: jet_seam_test.cpp fromCycleUnresolvedThroughTheSeam().
+  it('E12γ: an unresolved fromCycle drive reproduces the no-jet run bit-for-bit, and says why', { timeout: 120_000 }, () => {
+    const base = run(boxInput());
+    const cyc: FloodedJetSpec = {
+      ...jetSpec(1.0, WHOLE_PLATE, 1, 20e-3),
+      nozzleVelocity: undefined,
+      fromCycle: true,
+      circulationRatio: 3.0, // carried, and just as unresolvable
+    };
+    const r = run(withJet(cyc));
+
+    expect(r.result.ok).toBe(true);
+    expect(r.chf.jetApplied).toBe(false); // the credit is WITHDRAWN
+    expect(r.chf.jetMultiplier).toBe(1);
+    // The strongest statement available: the ceiling did not move AT ALL. An unresolved drive that
+    // silently guessed a flow would move these bits.
+    expect(Object.is(r.chf.ratio, base.chf.ratio)).toBe(true);
+    expect(fieldsEqual(r, base)).toBe(true);
+    expect(hasCode(r, 'JET_CHF_DROPPED')).toBe(true);
+    // The message names fromCycleUnresolved — NOT the generic specInvalid — byte for byte, and the
+    // spelling inside the parentheses is the native toString(JetChfReason) spelling.
+    expect(messageOf(r, 'JET_CHF_DROPPED')).toBe(
+      'jet CHF: no jet credit applied (fromCycleUnresolved) - the effective ceiling stays at the ' +
+        'Zuber value everywhere.',
+    );
+    expect(messageOf(r, 'JET_CHF_DROPPED')).not.toContain('specInvalid');
+    expect(r.result.warnings.find((w) => w.code === 'JET_CHF_DROPPED')?.severity).toBe('warning');
+    expect(hasCode(r, 'JET_CHF_TRANSFER')).toBe(false);
+    expect(hasCode(r, 'JET_CHF_CAPPED')).toBe(false);
+    // The coupled layer's disclosure belongs to the coupled layer: a plate-local run must not
+    // pretend a resolution happened.
+    expect(hasCode(r, 'JET_FLOW_FROM_CYCLE')).toBe(false);
+  });
+
   it('chfEvaluable COMPOSITION (D-V4-8): no sigma ⇒ no bound AND no jet credit', { timeout: 120_000 }, () => {
     const noSigma = syntheticTable();
     noSigma.sigma.fill(Number.NaN); // Zuber CHF → non-finite

@@ -661,19 +661,61 @@ export interface FloodedJetTarget {
  * cryo::plate::lowerDesign's carryJetSpec for the standalone CLI path.
  * Absent block ⇒ absent spec ⇒ the byte-identical pre-E12 flooded path, unchanged.
  *
- * Drive is `nozzleVelocity` XOR `volumetricFlow` (the array total; per-jet exit velocity is
- * Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than
- * guessing — the clamp-and-warn rule of record (D-E12-5).
+ * Drive is `nozzleVelocity` XOR `volumetricFlow` XOR `fromCycle` (E12γ) — the array total; the
+ * per-jet exit velocity is Q/(N·π·d²/4). Supplying two of the three, or none, is a spec error
+ * that DROPS the credit rather than guessing — the clamp-and-warn rule of record (D-E12-5).
  */
 export interface FloodedJetSpec {
   /** Jet count N in the array (≥ 1). */
   jets: number;
   /** Nozzle exit diameter d, m. */
   nozzleDiameter: number;
-  /** Nozzle-exit velocity Un, m/s. XOR volumetricFlow. */
+  /** Nozzle-exit velocity Un, m/s. XOR the other drives. */
   nozzleVelocity?: number;
-  /** ARRAY-TOTAL volumetric flow, m³/s. XOR nozzleVelocity. */
+  /** ARRAY-TOTAL volumetric flow, m³/s. XOR the others. */
   volumetricFlow?: number;
+  /**
+   * E12γ (R1) THE THIRD DRIVE. True ⇒ the array-total volumetric flow is not authored at all: it
+   * is RESOLVED FROM THE SOLVED COLD LOOP, in the COUPLED layer, before the plate solve ever sees
+   * this spec —
+   *
+   *     volumetricFlow = mdot_cycle · (1 − x_in) · circulationRatio / ρf(P_pool)
+   *
+   * with mdot_cycle the solved cycle mass flow (`LoopResult.massFlow`) and x_in the
+   * EVAPORATOR-INLET (post-expansion) vapour quality (`LoopResult.statePoints`, id `'4'`). The
+   * (1 − x_in) factor is the recorded modeling choice — LIQUID-ONLY CREDIT: flash gas does not
+   * pass through liquid nozzles, so only the liquid fraction of the circulated mass is credited
+   * as jet flow. It is conservative in the ceiling's direction.
+   *
+   * LAYERING (R1): the plate engine NEVER learns about cycles. The coupled `carryJetSpec` sites
+   * REWRITE this drive into a concrete `volumetricFlow` and clear `fromCycle`, so everything
+   * downstream of resolution is the ordinary flow-driven path (R3: no new envelope machinery).
+   * A spec that reaches `jetChfMultiplier` with `fromCycle` still set was never resolved — a
+   * plate-local or manual-pool run — and is a HARD-DROP (`'fromCycleUnresolved'`), never a silent
+   * guess at a flow.
+   *
+   * Native twin `cryo::FloodedJetSpec::fromCycle` is a plain `bool{false}`; here the key is
+   * OPTIONAL, which is the same contract in JSON — absent ⇔ false ⇔ bit-identical to a pre-E12γ
+   * input, and the native canonical dump emits the key present-iff-engaged for exactly that
+   * reason.
+   */
+  fromCycle?: boolean;
+  /**
+   * E12γ (R1) recirculation multiplier on the resolved flow, dimensionless. Absent ⇒ 1.0, the
+   * CONSERVATIVE FLOOR (a direct-fed jet passes the cycle's own liquid throughput exactly once).
+   * Recirculating flooded systems run a pump loop at several times the evaporated flow, and this
+   * is the labeled escape hatch for them. Valid range [1, 10]; outside it is MALFORMED at parse
+   * in the DESIGN-FILE readers — never clamped, because a CR the user did not mean is a wrong
+   * flow, not an out-of-envelope one. Meaningful ONLY with `fromCycle`; the two authored drives
+   * carry their own array total already. The engine consumes it entirely at resolution (it is
+   * cleared from the rewritten spec), so it never reaches the correlation — which is why the
+   * READERS are the guard for the range and this engine only rejects a non-finite or non-positive
+   * value. On this side the range check lands with the authoring surface (ruling R7,
+   * `sanitizeJetConfig` in src/store/designValidation.ts, which is held in lockstep with the
+   * native app reader `cryo::app::parseJetConfig` and does not know this drive yet); the native
+   * CLI lowering already carries it.
+   */
+  circulationRatio?: number;
   /** Centre-to-centre jet pitch, m (square array cell). */
   pitch: number;
   /** Nozzle-exit-to-plate standoff H, m. */

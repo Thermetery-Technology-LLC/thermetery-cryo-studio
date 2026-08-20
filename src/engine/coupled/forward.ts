@@ -103,8 +103,13 @@ export function runCoupledForward(
   const table = run.table(flooded);
   // E12 carry site 1 of 3 (the plain coupled-FORWARD run): the rebuilt pool spec must keep the
   // user's jet block, which floodedFromLoop cannot know about.
-  const cand: PlateSimInput = { ...input, flooded: carryJetSpec(flooded, input), solveFor: undefined };
+  // E12γ: …and it is where a from-cycle drive is RESOLVED against this run's own solved loop.
+  const carried = carryJetSpec(flooded, input, cold, table);
+  const cand: PlateSimInput = { ...input, flooded: carried.flooded, solveFor: undefined };
   const result = runPlateSimForward(cand, onProgress, table, null, null);
+  // R2 disclosure, emitted before the curated cycle warnings merged below — the resolution
+  // happened before the solve, and the warning order says so.
+  if (carried.disclosure !== undefined) result.warnings.push(carried.disclosure);
   const forwardLoop: CoupledForwardLoop = {
     poolPressure: cold.Pe,
     poolTemp: cold.Te,
@@ -158,10 +163,14 @@ export function forwardAt(
   }
   const base = index !== undefined && Qdes !== undefined ? withDesignatedPower(input, index, Qdes) : input;
   // E12 carry site 2 of 3 (forwardAt — the finish replay and the two solve-for fallbacks).
-  const candFlooded = carryJetSpec(flooded, input);
+  // E12γ: resolvable ONLY on the loop branch — a seed-pool candidate has no solved cold loop, so a
+  // from-cycle drive stays unresolved there and the plate backstop reports it.
+  const carried = carryJetSpec(flooded, input, poolSource === 'loop' ? cold : undefined, table);
+  const candFlooded = carried.flooded;
   const cand: PlateSimInput = candFlooded ? { ...base, flooded: candFlooded, solveFor: undefined } : { ...base, solveFor: undefined };
   if (warmStart !== undefined) cand.warmStart = { T: warmStart };
   const diagnostics: ForwardPlateDiagnostics = {};
   const result = runPlateSimForward(cand, onProgress, table, null, null, diagnostics);
+  if (carried.disclosure !== undefined) result.warnings.push(carried.disclosure);
   return { result, cyc, poolSource, diagnostics };
 }

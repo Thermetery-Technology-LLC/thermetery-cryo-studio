@@ -52,3 +52,48 @@ export function formatCount(n: number): string {
   const grouped = groupInteger(intDigits);
   return negative ? `-${grouped}` : grouped;
 }
+
+/** Drop the trailing zeros of a fractional part, and the '.' if nothing survives it — the
+ *  no-'#'-flag behaviour of C's `%g`. Leaves integer-only strings alone. */
+function stripTrailingFractionZeros(s: string): string {
+  if (!s.includes('.')) return s;
+  return s.replace(/0+$/, '').replace(/\.$/, '');
+}
+
+/**
+ * C's `%.<precision>g`, exactly — for engine-authored strings that must byte-match a native
+ * `std::snprintf` twin.
+ *
+ * E12γ: `src/engine/coupled/poolMapping.ts` builds the JET_FLOW_FROM_CYCLE disclosure with the
+ * same conversions its native twin uses (`coupled.cpp`, `"...%.6g...%.4g..."`), and the two
+ * products' reports of the SAME resolved numbers have to read identically. Nothing in JS does
+ * this: `toPrecision` switches to exponential at a different threshold (exponent < −6 rather than
+ * C's < −4), keeps trailing zeros that `%g` drops, and writes a one-digit exponent (`e-8`) where C
+ * writes two (`e-08`).
+ *
+ * THE RULE, transcribed from C99 7.21.6.1: let P be the precision (0 ⇒ 1) and X the base-10
+ * exponent of the value rounded to P significant digits. If −4 ≤ X < P the conversion is `%f`
+ * with P−1−X fraction digits; otherwise it is `%e` with P−1 fraction digits and a ≥2-digit
+ * exponent. Either way the trailing zeros of the fraction are removed, and the '.' with them.
+ *
+ * TIE ROUNDING is the one thing that is not bit-for-bit guaranteed: ECMAScript rounds a decimal
+ * tie AWAY from zero, glibc rounds the exactly-representable tie to even. A tie requires the
+ * binary double to sit exactly on a decimal half-way point at the requested precision, which no
+ * solver-derived quantity here does; the pinned realized values are compared as NUMBERS on both
+ * sides (`±2 %` bands) and as TEXT only against this function's own contract.
+ */
+export function formatG(value: number, precision: number): string {
+  if (Number.isNaN(value)) return 'nan';
+  if (!Number.isFinite(value)) return value > 0 ? 'inf' : '-inf';
+  const p = precision < 1 ? 1 : Math.trunc(precision);
+  if (value === 0) return '0';
+  const e = value.toExponential(p - 1);
+  const at = e.indexOf('e');
+  const exponent = Number(e.slice(at + 1));
+  if (exponent < -4 || exponent >= p) {
+    const mantissa = stripTrailingFractionZeros(e.slice(0, at));
+    const sign = exponent < 0 ? '-' : '+';
+    return `${mantissa}e${sign}${String(Math.abs(exponent)).padStart(2, '0')}`;
+  }
+  return stripTrailingFractionZeros(value.toFixed(p - 1 - exponent));
+}

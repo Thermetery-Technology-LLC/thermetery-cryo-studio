@@ -93,9 +93,10 @@
  * TWO-CLASS ENVELOPE SEMANTICS (the precise meaning of "clamp-and-warn, never extrapolate")
  *
  *   HARD-DROP  → multiplier exactly 1.0, `applied` FALSE, warning. Reserved for: the 30 mm pool
- *                gate; arrival velocity below the fitted floor; malformed spec/geometry; and an
+ *                gate; arrival velocity below the fitted floor; malformed spec/geometry; an
  *                unavailable Zuber ceiling (composing with the D-V4-8 chfEvaluable guard — an
- *                inevaluable bound gets no jet credit either).
+ *                inevaluable bound gets no jet credit either); and (E12γ) a FROM-CYCLE drive that
+ *                reached this module unresolved, which is a drive with no flow behind it.
  *   TRANSFER-WARN → the credit IS applied and a warning fires anyway, because the evaluation sits
  *                outside the fitted database and the result carries ±30–50 % transfer
  *                uncertainty. NEVER silenceable, NEVER tuned away. Note in particular that
@@ -317,7 +318,8 @@ export const JET_DENSITY_RATIO_MAX = 96.0;
 export type JetChfReason =
   // ---- HARD-DROP: multiplier 1.0, applied = false ----
   /** Spec malformed: N < 1, non-finite/non-positive geometry, or the drive is not exactly one of
-   *  nozzleVelocity XOR volumetricFlow. */
+   *  nozzleVelocity XOR volumetricFlow (E12γ: `fromCycle` is the third arm of that XOR, but an
+   *  UNRESOLVED one reports 'fromCycleUnresolved' instead — a more specific answer to "why"). */
   | 'specInvalid'
   /** The target footprint rect is degenerate — a credit with nothing to apply to. */
   | 'targetRange'
@@ -335,6 +337,13 @@ export type JetChfReason =
   /** The incumbent Zuber ceiling is unavailable (non-finite / non-positive) — composes with the
    *  D-V4-8 chfEvaluable guard: an unenforceable bound gets no jet credit either. */
   | 'zuberUnavailable'
+  /** E12γ (R1): the spec asked for the FROM-CYCLE drive and arrived here still asking. Resolution
+   *  happens in the COUPLED layer (mdot·(1−x_in)·CR/ρf, at the carryJetSpec sites), so a spec that
+   *  still carries `fromCycle` was never coupled to a cycle at all — a plate-local run or a manual
+   *  pool. There is NO flow to evaluate and no honest way to invent one, so the credit is
+   *  WITHDRAWN. This is the plate engine's ONLY new knowledge of the feature: it never learns what
+   *  a cycle is, only that this drive is not one it can resolve. */
+  | 'fromCycleUnresolved'
   // ---- TRANSFER-WARN / advisory: credit APPLIED ----
   /** The labeled escape hatch was used (correlation bypassed; cap and floor still enforced). */
   | 'override'
@@ -385,6 +394,7 @@ const JET_CHF_HARD_DROP_REASONS: ReadonlySet<JetChfReason> = new Set<JetChfReaso
   'geometryDegenerate',
   'footprintSpan',
   'zuberUnavailable',
+  'fromCycleUnresolved',
 ]);
 
 /** True ⇒ this reason WITHDREW the credit (multiplier 1.0, applied false). */
@@ -479,9 +489,18 @@ export interface JetChfResult {
 const PI = Math.PI;
 
 /**
- * Resolve the nozzle-exit velocity from the drive pair. Returns a negative sentinel when the
- * drive is not exactly one of nozzleVelocity XOR volumetricFlow, or when the resolved value is
- * not finite and positive — the caller turns that into 'specInvalid' (never a guess).
+ * Resolve the nozzle-exit velocity from the drive. Returns a negative sentinel when the drive is
+ * not exactly one of nozzleVelocity XOR volumetricFlow XOR fromCycle, when the selected drive is
+ * `fromCycle` (which this module cannot resolve — see below), or when the resolved value is not
+ * finite and positive. The caller turns that into a reason (never a guess).
+ *
+ * E12γ (R1): `fromCycle` is the THIRD arm of the XOR and is the one arm this module can never
+ * satisfy — resolution reads the solved cycle and therefore lives in the coupled layer, which
+ * rewrites the drive to a concrete `volumetricFlow` before the plate solve consumes the spec. So
+ * a spec still carrying it is refused OUTRIGHT here, and refused FIRST: whether it is the only
+ * drive (the 'fromCycleUnresolved' backstop) or one of two (ambiguous — nothing anywhere says
+ * which wins), the answer is the same, and an authored drive must never be able to stand in for
+ * an unresolved one just because it happens to be present.
  *
  * The conversion U_n = Q/(N·π·D_n²/4) is exact and pinned: N and D_n enter the correlation
  * again downstream, so a sloppy conversion would double-count them. (Devahdhanush & Mudawar's
@@ -491,6 +510,7 @@ const PI = Math.PI;
 function resolveDrive(spec: FloodedJetSpec): number {
   const haveU = spec.nozzleVelocity !== undefined;
   const haveQ = spec.volumetricFlow !== undefined;
+  if (spec.fromCycle === true) return -1; // the one arm this module cannot resolve — refused first
   if (haveU === haveQ) return -1; // both or neither: a spec error, not a default
   if (haveU) {
     const u = spec.nozzleVelocity as number;
@@ -651,7 +671,18 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   }
   const un = resolveDrive(spec);
   if (!(un > 0)) {
-    out.reasons.push('specInvalid');
+    // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means the user authored a perfectly
+    // good drive and this run had no cycle to read it from — a plate-local solve or a manual pool
+    // — so the resolution the coupled layer performs never happened. Report THAT rather than the
+    // generic "malformed": the two states have different causes and different fixes, and a user
+    // told "spec invalid" about a spec they authored correctly would go looking in the wrong
+    // place. `fromCycle` set ALONGSIDE another drive is a different failure — an ambiguous drive —
+    // and stays 'specInvalid'.
+    const fromCycleAlone =
+      spec.fromCycle === true &&
+      spec.nozzleVelocity === undefined &&
+      spec.volumetricFlow === undefined;
+    out.reasons.push(fromCycleAlone ? 'fromCycleUnresolved' : 'specInvalid');
     return out;
   }
   out.nozzleVelocity = un;

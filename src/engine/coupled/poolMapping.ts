@@ -1,10 +1,23 @@
-import type { FloodedPoolSpec, LoopResult, PlateSimInput } from '../types';
+import type {
+  FloodedJetSpec,
+  FloodedPoolSpec,
+  LoopResult,
+  PlateSimInput,
+  SatTable,
+  SimWarning,
+  StatePoint,
+} from '../types';
+import { makeSatInterp } from '../plate/channels/satTable';
+import { formatG } from '../format';
 
 /**
  * Map a solved cold loop to the flooded-pool input used by coupled execution.
  *
- * This is deliberately dependency-light: no solver, properties, or saturation-table imports. That
- * keeps the optional-field contract directly testable without constructing a CoolProp-backed engine.
+ * This is deliberately dependency-light: no solver and no properties backend. That keeps the
+ * optional-field contract directly testable without constructing a CoolProp-backed engine. (E12γ
+ * added ONE import beyond that: `makeSatInterp`, the pure Fritsch–Carlson interpolator over an
+ * ALREADY-BUILT SatTable — no CoolProp call, no table construction, and nothing this module can
+ * fail on. `buildSatTable`, the part that does need properties, stays where it was.)
  */
 export function floodedFromLoop(loop: LoopResult, commandedChargeKg: number | undefined): FloodedPoolSpec {
   const flooded: FloodedPoolSpec = { refrigerant: loop.refrigerant, pressure: loop.Pe };
@@ -22,6 +35,137 @@ export function floodedFromLoop(loop: LoopResult, commandedChargeKg: number | un
 }
 
 /**
+ * E12γ (R2): the resolution disclosure's warning code. The native registry row
+ * (`warnings_registry.cpp`) pins it {Info} and names `coupled/index.ts` as this side's home — it
+ * is emitted here, inside that module, and re-exported from `index.ts` so the module's public
+ * face carries it exactly as the registry says.
+ */
+export const JET_FLOW_FROM_CYCLE = 'JET_FLOW_FROM_CYCLE';
+
+/**
+ * E12γ (R1): the evaporator-inlet (post-expansion) vapour quality of a solved loop lives on state
+ * point `'4'` of loopModel's decorated points. `null` ⇒ the flash could not be classified: see
+ * `resolveJetFromCycle` for why that is a REFUSAL to resolve and not an assumption of x = 0.
+ */
+function evaporatorInletPoint(loop: LoopResult): StatePoint | undefined {
+  return loop.statePoints.find((p) => p.id === '4');
+}
+
+/**
+ * E12γ (R1/R2) THE RESOLUTION. Rewrite a `fromCycle` jet drive into the concrete array-total
+ * volumetric flow the solved cold loop implies:
+ *
+ *     Q = mdot_cycle · (1 − x_in) · circulationRatio / ρf(P_pool)
+ *
+ * and return the R2 disclosure warning carrying the realized numbers. Returns undefined when there
+ * was nothing to resolve OR when resolution is refused — in the refusal case the drive is LEFT AS
+ * AUTHORED, which is not a silent failure: the plate engine's 'fromCycleUnresolved' backstop then
+ * drops the credit and says so (JET_CHF_DROPPED). That is the whole reason the backstop exists.
+ *
+ * WHERE THE THREE INPUTS COME FROM, exactly:
+ *   mdot  = `LoopResult.massFlow` — the cycle's own solved mass flow (the compressor mass balance).
+ *   x_in  = `LoopResult.statePoints['4'].quality` — the EVAPORATOR-INLET quality, i.e. after the
+ *           expansion device. NOT the outlet, and not a saturation assumption.
+ *   ρf    = the SatTable's saturated-liquid density at the pool pressure, read through the SAME
+ *           Fritsch–Carlson interpolator the flooded seam builds its Zuber ceiling from
+ *           (`makeSatInterp(...).at(P)`), off the table this run already built and cached at that
+ *           pressure. No new property plumbing and no new CoolProp call: resolving the drive must
+ *           not be able to disagree with the solve that consumes it.
+ *
+ * LIQUID-ONLY CREDIT is the recorded modeling choice (R1). Flash gas does not pass through liquid
+ * nozzles, so only the (1 − x_in) liquid fraction of the circulated mass is credited as jet flow.
+ * It is conservative in the ceiling's direction — a larger x_in buys a SMALLER credit — which is
+ * the direction an unvalidated choice should err in.
+ *
+ * AN ABSENT QUALITY IS A REFUSAL, NOT A ZERO. `quality` is null for three different reasons —
+ * subcooled liquid, superheated vapour, or a property failure — and this function cannot tell them
+ * apart. Reading it as x = 0 would credit the FULL mass flow as liquid, the largest flow and so the
+ * largest ceiling credit, on precisely the case that is least understood. At a real evaporator
+ * inlet the flash is always classifiable, so refusing costs nothing in normal operation and is
+ * honest when something is wrong.
+ *
+ * Native twin: `cryo::coupled::resolveJetFromCycle` (coupled.cpp). It takes the spec by reference
+ * because its candidate is an lvalue copy; here the caller hands over a spec it has already
+ * CLONED off the user's input, so mutating it is the same operation — and cloning is load-bearing
+ * on this side, because a shared object rewritten in place would freeze every later probe at the
+ * first probe's operating point.
+ */
+function resolveJetFromCycle(
+  jet: FloodedJetSpec,
+  poolPressure: number,
+  cold: LoopResult | undefined,
+  table: SatTable | null,
+): SimWarning | undefined {
+  if (jet.fromCycle !== true) return undefined; // an authored drive: nothing to resolve
+  // THE LABELED ESCAPE HATCH SUPPRESSES RESOLUTION. When `chfMultiplier` is in force the
+  // correlation is never evaluated and the drive is never read (jetChf.ts's precedence rule), so
+  // a flow resolved here would determine NOTHING — and disclosing a number that determined nothing
+  // is a report the product cannot stand behind. Skipping also makes `fromCycle` + override behave
+  // IDENTICALLY coupled and plate-local: the override wins in both, and neither invents a flow.
+  if (jet.chfMultiplier !== undefined) return undefined;
+  // No solved loop (the seed-pool fallback) or no table ⇒ refuse; the backstop reports it.
+  if (cold === undefined || table === null) return undefined;
+  const inlet = evaporatorInletPoint(cold);
+  if (inlet === undefined || inlet.quality === null) return undefined;
+  const mdot = cold.massFlow;
+  const xIn = inlet.quality;
+  const cr = jet.circulationRatio ?? 1.0;
+  if (
+    !Number.isFinite(mdot) ||
+    mdot <= 0 ||
+    !Number.isFinite(xIn) ||
+    xIn < 0 ||
+    xIn >= 1 ||
+    !Number.isFinite(cr) ||
+    cr <= 0
+  ) {
+    return undefined;
+  }
+  const rhoF = makeSatInterp(table).at(poolPressure).rhoF;
+  if (!Number.isFinite(rhoF) || rhoF <= 0) return undefined;
+  const flow = (mdot * (1.0 - xIn) * cr) / rhoF;
+  if (!Number.isFinite(flow) || flow <= 0) return undefined;
+
+  // THE REWRITE (R3). What remains is an ORDINARY flow-driven spec — indistinguishable from one the
+  // user authored, which is exactly the point: the A-2 predicates, the velocity floor and ceiling,
+  // the standoff derate, the cap and the floor all apply UNCHANGED, with no new envelope constant.
+  // circulationRatio is CLEARED because it has been consumed: the resolved flow already contains
+  // it, and leaving it would put the runtime spec in the state every design-file reader calls
+  // malformed (a CR riding a non-from-cycle drive). Its realized value is surfaced by the warning
+  // below, which is the designated surface for it (R2 — no result-schema change).
+  delete jet.fromCycle;
+  delete jet.circulationRatio;
+  jet.volumetricFlow = flow;
+
+  // R2: the numbers must be USER-VISIBLE, and the only surface that costs no schema change is a
+  // warning. Info severity — nothing went wrong; this is a disclosure of a derived quantity, the
+  // COOPER_RANGE/JET_CHF_TRANSFER precedent for "here is what was actually used". Un is quoted
+  // because it, not Q, is what the correlation is written in, and it is the number a reader can
+  // sanity-check against the fitted 0.125–10.08 m/s band. Plain ASCII and byte-identical to the
+  // native factory (coupled.cpp's snprintf) — `formatG` is `%g`, which is why it exists.
+  const nozzleArea = 0.25 * Math.PI * jet.nozzleDiameter * jet.nozzleDiameter;
+  const un = jet.jets > 0 && nozzleArea > 0 ? flow / (jet.jets * nozzleArea) : Number.NaN;
+  return {
+    code: JET_FLOW_FROM_CYCLE,
+    severity: 'info',
+    // x_in carries six decimals, not the two or three a reader needs: it is the one input a reader
+    // can CHECK the printed flow against (Q = mdot·(1−x)·CR/ρf), and at coarser precision that
+    // arithmetic stops closing.
+    message:
+      `jet flow from cycle: ${formatG(flow, 6)} m3/s array total (mdot ${formatG(mdot, 6)} kg/s, ` +
+      `x_in ${xIn.toFixed(6)}, CR ${cr.toFixed(2)}, rhoF ${formatG(rhoF, 6)} kg/m3) - ` +
+      `nozzle velocity ${formatG(un, 4)} m/s.`,
+  };
+}
+
+/** What a carry site got back: the spec to hand the plate solve, and the R2 disclosure (if the
+ *  drive was resolved) to append to THAT SOLVE'S result. */
+export interface CarriedJetSpec<T extends FloodedPoolSpec | undefined> {
+  flooded: T;
+  disclosure: SimWarning | undefined;
+}
+
+/**
  * E12 (D-E12-3): re-attach the user's jet block to a cycle-derived pool spec.
  *
  * The jet block is USER configuration, not cycle-derived. `floodedFromLoop` REBUILDS the pool
@@ -34,16 +178,39 @@ export function floodedFromLoop(loop: LoopResult, commandedChargeKg: number | un
  * coupled run is byte-identical to the pre-E12 path. Native twin: cryo::coupled::carryJetSpec
  * (coupled.cpp), which mutates in place because its candidate spec is an lvalue; here the
  * candidate is built by spread, so returning a new object is the same operation.
+ *
+ * E12γ (R1): this is ALSO the resolution seam for the from-cycle drive — the same three sites, for
+ * the same reason. `cold` is the solved cold loop the candidate's pool was rebuilt from, or
+ * undefined when the pool came from the seed cache instead (no solved loop ⇒ nothing to resolve
+ * from). The returned `disclosure` is appended by the caller to THAT SOLVE'S result — exactly once
+ * per returned result, since every returned result is produced by exactly one of these sites.
  */
-export function carryJetSpec(flooded: FloodedPoolSpec, input: PlateSimInput): FloodedPoolSpec;
+export function carryJetSpec(
+  flooded: FloodedPoolSpec,
+  input: PlateSimInput,
+  cold: LoopResult | undefined,
+  table: SatTable | null,
+): CarriedJetSpec<FloodedPoolSpec>;
 export function carryJetSpec(
   flooded: FloodedPoolSpec | undefined,
   input: PlateSimInput,
-): FloodedPoolSpec | undefined;
+  cold: LoopResult | undefined,
+  table: SatTable | null,
+): CarriedJetSpec<FloodedPoolSpec | undefined>;
 export function carryJetSpec(
   flooded: FloodedPoolSpec | undefined,
   input: PlateSimInput,
-): FloodedPoolSpec | undefined {
-  if (flooded === undefined || input.flooded?.jet === undefined) return flooded;
-  return { ...flooded, jet: input.flooded.jet };
+  cold: LoopResult | undefined,
+  table: SatTable | null,
+): CarriedJetSpec<FloodedPoolSpec | undefined> {
+  if (flooded === undefined || input.flooded?.jet === undefined) {
+    return { flooded, disclosure: undefined };
+  }
+  // The CLONE is not a style choice. The candidate spread below shares structure with the user's
+  // input, and resolution REWRITES the drive; mutating the shared block would rewrite the input
+  // itself, so the second probe would find `fromCycle` already cleared and silently reuse the
+  // first probe's flow at its own operating point. Native gets this free from value semantics.
+  const jet: FloodedJetSpec = { ...input.flooded.jet };
+  const disclosure = resolveJetFromCycle(jet, flooded.pressure, cold, table);
+  return { flooded: { ...flooded, jet }, disclosure };
 }
