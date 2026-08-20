@@ -143,6 +143,19 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"JET_CHF_FLOORED", {kInfo}, "plate/flooded/warnings.ts"},    // the 1.0 floor bound
       {"JET_CHF_OVERRIDE", {kInfo}, "plate/flooded/warnings.ts"},   // labeled chfMultiplier
 
+      // ---- E12γ (R1/R2) from-cycle jet drive: coupled/index.ts ----
+      // The resolution disclosure, and the ONLY surface the resolved numbers have — R2 requires
+      // them user-visible WITHOUT a result-schema change, and a warning is what costs nothing.
+      // INFO because nothing went wrong: this reports a DERIVED quantity actually used
+      // (mdot·(1−x_in)·CR/rhoF, and the U_n it implies), the COOPER_RANGE / JET_CHF_TRANSFER
+      // precedent for "here is what the solve really ran on". Cardinality: at most one per
+      // RETURNED result — each of the three coupled carryJetSpec sites appends it to its own
+      // solve's result, and every returned result comes from exactly one of them (finish()'s
+      // replay cache serves the accepted probe, which already carries its own). A run whose jet
+      // drive is NOT from-cycle, or whose resolution was refused, emits nothing here — the
+      // refusal surfaces as the plate's JET_CHF_DROPPED / fromCycleUnresolved instead.
+      {"JET_FLOW_FROM_CYCLE", {kInfo}, "coupled/index.ts"},
+
       // ---- E7α bath family (LN2 pot / dry-ice bath): plate/bath/warnings.ts ----
       // Code SET frozen at α.0 (D-E7-7). Severities pinned here; emission sites land across
       // α.0 (dispatch), α.1 (solve), α.2 (outputs/decoration).

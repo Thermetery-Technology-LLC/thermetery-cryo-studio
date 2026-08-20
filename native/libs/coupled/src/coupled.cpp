@@ -88,6 +88,7 @@
 #include "coupled_internal.hpp"       // E9/β: the mirrored internals, factored (pure code motion)
 #include "cryo/cycle/cycle.hpp"       // solveSystem
 #include "props_cache.hpp"            // makeCachedProps (libs/props/src — internal header)
+#include "cryo/plate/channels/satTable.hpp"  // E12γ: SatInterp — rhoF(P_pool) for the jet resolution
 #include "cryo/plate/simulate.hpp"    // simulatePlate (forward E4 solve when solveFor is nullopt)
 #include "cryo/plate/solve_for.hpp"   // measureJunction / measureBurnout / withDesignatedPower (D-V5-1)
 
@@ -202,13 +203,125 @@ cryo::FloodedPoolSpec floodedFromLoop(const cryo::LoopResult& loop,
   return flooded;
 }
 
+// E12γ (R1): the evaporator-inlet (post-expansion) vapour quality of a solved loop — state point
+// "4" of loopModel's decorated points. Absent ⇒ the flash could not be classified (CoolProp
+// returned outside [0,1], or threw): see resolveJetFromCycle for why that is a REFUSAL to resolve
+// and not an assumption of x = 0.
+const cryo::StatePoint* evaporatorInletPoint(const cryo::LoopResult& loop) {
+  for (const cryo::StatePoint& p : loop.statePoints)
+    if (p.id == "4") return &p;
+  return nullptr;
+}
+
+// E12γ (R1/R2) THE RESOLUTION. Rewrite a `fromCycle` jet drive into the concrete array-total
+// volumetric flow the solved cold loop implies:
+//
+//     Q = mdot_cycle · (1 − x_in) · circulationRatio / ρf(P_pool)
+//
+// and return the R2 disclosure warning carrying the realized numbers. Returns nullopt when there
+// was nothing to resolve OR when resolution is refused — in the refusal case the drive is LEFT AS
+// AUTHORED, which is not a silent failure: the plate module's FromCycleUnresolved backstop then
+// drops the credit and says so (JET_CHF_DROPPED). That is the whole reason the backstop exists.
+//
+// WHERE THE THREE INPUTS COME FROM, exactly:
+//   mdot  = LoopResult::massFlow — the cycle's own solved mass flow (the compressor mass balance).
+//   x_in  = LoopResult::statePoints["4"].quality — the EVAPORATOR-INLET quality, i.e. after the
+//           expansion device. NOT the outlet, and not a saturation assumption.
+//   ρf    = the SatTable's saturated-liquid density at the pool pressure, read through the SAME
+//           Fritsch–Carlson interpolator the flooded seam builds its Zuber ceiling from
+//           (flooded.cpp's `interp.at(P)`), off the table this run already built and cached at
+//           that pressure. No new property plumbing and no new CoolProp call: resolving the drive
+//           must not be able to disagree with the solve that consumes it.
+//
+// LIQUID-ONLY CREDIT is the recorded modeling choice (R1). Flash gas does not pass through liquid
+// nozzles, so only the (1 − x_in) liquid fraction of the circulated mass is credited as jet flow.
+// It is conservative in the ceiling's direction — a larger x_in buys a SMALLER credit — which is
+// the direction an unvalidated choice should err in.
+//
+// AN ABSENT QUALITY IS A REFUSAL, NOT A ZERO. `quality` is nullopt for three different reasons —
+// subcooled liquid, superheated vapour, or a property failure — and this function cannot tell them
+// apart. Reading it as x = 0 would credit the FULL mass flow as liquid, the largest flow and so the
+// largest ceiling credit, on precisely the case that is least understood. At a real evaporator
+// inlet the flash is always classifiable, so refusing costs nothing in normal operation and is
+// honest when something is wrong.
+std::optional<cryo::SimWarning> resolveJetFromCycle(cryo::FloodedJetSpec& jet, double poolPressure,
+                                                    const cryo::LoopResult* cold,
+                                                    const std::optional<cryo::SatTable>& table) {
+  if (!jet.fromCycle) return std::nullopt;  // an authored drive: nothing to resolve
+  // THE LABELED ESCAPE HATCH SUPPRESSES RESOLUTION. When `chfMultiplier` is in force the
+  // correlation is never evaluated and the drive is never read (jetChf.cpp's precedence rule), so
+  // a flow resolved here would determine NOTHING — and disclosing a number that determined nothing
+  // is a report the product cannot stand behind. Skipping also makes `fromCycle` + override behave
+  // IDENTICALLY coupled and plate-local: the override wins in both, and neither invents a flow.
+  if (jet.chfMultiplier.has_value()) return std::nullopt;
+  // No solved loop (the seed-pool fallback) or no table ⇒ refuse; the backstop reports it.
+  if (cold == nullptr || !table.has_value()) return std::nullopt;
+  const cryo::StatePoint* inlet = evaporatorInletPoint(*cold);
+  if (inlet == nullptr || !inlet->quality.has_value()) return std::nullopt;
+  const double mdot = cold->massFlow;
+  const double xIn = *inlet->quality;
+  const double cr = jet.circulationRatio.value_or(1.0);
+  if (!std::isfinite(mdot) || mdot <= 0 || !std::isfinite(xIn) || xIn < 0 || xIn >= 1 ||
+      !std::isfinite(cr) || cr <= 0) {
+    return std::nullopt;
+  }
+  cryo::plate::SatInterp interp(*table);
+  const double rhoF = interp.at(poolPressure).rhoF;
+  if (!std::isfinite(rhoF) || rhoF <= 0) return std::nullopt;
+  const double flow = mdot * (1.0 - xIn) * cr / rhoF;
+  if (!std::isfinite(flow) || flow <= 0) return std::nullopt;
+
+  // THE REWRITE (R3). What remains is an ORDINARY flow-driven spec — indistinguishable from one the
+  // user authored, which is exactly the point: the A-2 predicates, the velocity floor and ceiling,
+  // the standoff derate, the cap and the floor all apply UNCHANGED, with no new envelope constant.
+  // circulationRatio is CLEARED because it has been consumed: the resolved flow already contains
+  // it, and leaving it would put the runtime spec in the state every design-file reader calls
+  // malformed (a CR riding a non-from-cycle drive). Its realized value is surfaced by the warning
+  // below, which is the designated surface for it (R2 — no result-schema change).
+  jet.fromCycle = false;
+  jet.circulationRatio.reset();
+  jet.volumetricFlow = flow;
+
+  // R2: the numbers must be USER-VISIBLE, and the only surface that costs no schema change is a
+  // warning. Info severity — nothing went wrong; this is a disclosure of a derived quantity, the
+  // COOPER_RANGE/JET_CHF_TRANSFER precedent for "here is what was actually used". Un is quoted
+  // because it, not Q, is what the correlation is written in, and it is the number a reader can
+  // sanity-check against the fitted 0.125–10.08 m/s band. Plain ASCII, like the other jet messages
+  // (the web twin byte-copies them); the text is report-only and never a parity gate.
+  const double nozzleArea = 0.25 * 3.14159265358979323846 * jet.nozzleDiameter * jet.nozzleDiameter;
+  const double un = (jet.jets > 0 && nozzleArea > 0)
+                        ? flow / (static_cast<double>(jet.jets) * nozzleArea)
+                        : std::numeric_limits<double>::quiet_NaN();
+  char buf[320];
+  std::snprintf(buf, sizeof(buf),
+                // x_in carries six decimals, not the two or three a reader needs: it is the one
+                // input a reader can CHECK the printed flow against (Q = mdot·(1−x)·CR/ρf), and at
+                // coarser precision that arithmetic stops closing.
+                "jet flow from cycle: %.6g m3/s array total (mdot %.6g kg/s, x_in %.6f, CR %.2f, "
+                "rhoF %.6g kg/m3) - nozzle velocity %.4g m/s.",
+                flow, mdot, xIn, cr, rhoF, un);
+  return W("JET_FLOW_FROM_CYCLE", cryo::WarningSeverity::Info, std::string(buf));
+}
+
 // E12 (D-E12-3): the jet block is USER configuration, not cycle-derived. floodedFromLoop REBUILDS
 // the pool source from the solved cold loop (refrigerant + Pe + charge inverse), so a coupled run
 // would otherwise silently DROP a jet the user asked for — while the plate-local controller kept
 // it. Applied at every point a cycle-derived spec becomes a candidate's spec, so the two
 // controllers see the same feature set and the composition invariant holds on both.
-void carryJetSpec(std::optional<cryo::FloodedPoolSpec>& dst, const cryo::PlateSimInput& input) {
-  if (dst.has_value() && input.flooded.has_value()) dst->jet = input.flooded->jet;
+//
+// E12γ (R1): this is ALSO the resolution seam for the from-cycle drive — the same three sites, for
+// the same reason. `cold` is the solved cold loop the candidate's pool was rebuilt from, or nullptr
+// when the pool came from the seed cache instead (no solved loop ⇒ nothing to resolve from).
+// Returns the R2 disclosure warning, which the caller appends to THAT SOLVE'S result — exactly
+// once per returned result, since every returned result is produced by exactly one of these sites.
+std::optional<cryo::SimWarning> carryJetSpec(std::optional<cryo::FloodedPoolSpec>& dst,
+                                             const cryo::PlateSimInput& input,
+                                             const cryo::LoopResult* cold,
+                                             const std::optional<cryo::SatTable>& table) {
+  if (!dst.has_value() || !input.flooded.has_value()) return std::nullopt;
+  dst->jet = input.flooded->jet;
+  if (!dst->jet.has_value()) return std::nullopt;
+  return resolveJetFromCycle(*dst->jet, dst->pressure, cold, table);
 }
 
 // Build the SatTable at a pool pressure — [0.4·P, 1.6·P], 128, 'eos' (prepareFloodedRun). nullopt
@@ -533,10 +646,17 @@ ForwardOut forwardAt(const cryo::PlateSimInput& input, RunCache& run,
                                  ? cryo::plate::withDesignatedPower(input, *index, *Qdes)
                                  : input;
   cand.flooded = flooded;
-  carryJetSpec(cand.flooded, input);
+  // E12γ: resolvable ONLY on the loop branch — a seed-pool candidate has no solved cold loop, so a
+  // from-cycle drive stays unresolved there and the plate backstop reports it.
+  const std::optional<cryo::SimWarning> jetInfo = carryJetSpec(
+      cand.flooded, input,
+      poolSource == PoolSource::Loop ? &cyc.loops[kColdLoopIndex] : nullptr, tableOpt);
   cand.solveFor = std::nullopt;
   if (warmStart.has_value()) cand.warmStart = cryo::PlateWarmStart{*warmStart};
   cryo::PlateSimResult result = cryo::plate::simulatePlate(cand, tableOpt, backend, onProgress);
+  // R2 disclosure, emitted before the curated cycle warnings the callers merge — the resolution
+  // happened before the solve, and the warning order says so.
+  if (jetInfo.has_value()) result.warnings.push_back(*jetInfo);
   return {std::move(result), cyc, poolSource};
 }
 
@@ -610,9 +730,11 @@ cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, RunCache& 
   const std::optional<cryo::SatTable> table = run.table(flooded);
   cryo::PlateSimInput cand = input;
   cand.flooded = flooded;
-  carryJetSpec(cand.flooded, input);
+  const std::optional<cryo::SimWarning> jetInfo =
+      carryJetSpec(cand.flooded, input, &cold, table);
   cand.solveFor = std::nullopt;
   cryo::PlateSimResult result = cryo::plate::simulatePlate(cand, table, backend, onProgress);
+  if (jetInfo.has_value()) result.warnings.push_back(*jetInfo);
   cryo::CoupledForwardLoop fl;
   fl.poolPressure = cold.Pe;
   fl.poolTemp = cold.Te;
@@ -760,12 +882,19 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   };
   int plateSolves = 0;
   const auto probePlate = [&](double Qdes, const cryo::FloodedPoolSpec& flooded,
-                              const std::optional<cryo::SatTable>& tableOpt) -> PlateProbe {
+                              const std::optional<cryo::SatTable>& tableOpt,
+                              const cryo::LoopResult& cold) -> PlateProbe {
     // Snapshot before keepWarm mutates warmField to this probe's OUTPUT.
     probeField = warmField;
     cryo::PlateSimInput cand = cryo::plate::withDesignatedPower(input, index, Qdes);
     cand.flooded = flooded;
-    carryJetSpec(cand.flooded, input);
+    // E12γ: every probe re-resolves against ITS OWN operating point. That is not redundancy — the
+    // search moves the load, which moves mdot and x_in, which moves the resolved flow, U_n and
+    // therefore the multiplier M. M is operating-point-dependent inside a coupled solve-for, and
+    // the composition invariant holds anyway because the exit consumes the SAME stashed chfRatio
+    // measureBurnout stashes at each probe (R3 — verified by pin, never by editing the exit).
+    const std::optional<cryo::SimWarning> jetInfo =
+        carryJetSpec(cand.flooded, input, &cold, tableOpt);
     cand.solveFor = std::nullopt;
     // v0.7 item 4: hand the previous candidate's field to this one. Consecutive candidates differ by a
     // few percent of load on the same grid, so the sampled wall field replaces the flooded solver's
@@ -773,6 +902,10 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     // field then becomes the next one's guess. Convergence tests are untouched (types.hpp / flooded).
     if (warmField.has_value()) cand.warmStart = cryo::PlateWarmStart{*warmField};
     cryo::PlateSimResult pr = cryo::plate::simulatePlate(cand, tableOpt, backend);
+    // Pushed onto the PROBE's own result, before the snapshot below: when finish() serves the
+    // accepted probe from the R1/C2 replay cache, the returned result already carries exactly one
+    // disclosure — the one for the operating point it actually landed on.
+    if (jetInfo.has_value()) pr.warnings.push_back(*jetInfo);
     plateSolves++;
     keepWarm(pr);
     const double Tj = cryo::plate::measureJunction(pr, rect);
@@ -788,7 +921,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     const cryo::SystemResult cyc = solveCycleAt(Qtotal);
     if (cycleFeasible(cyc, props)) {
       const cryo::FloodedPoolSpec flooded = floodedFromLoop(cyc.loops[kColdLoopIndex], commandedChargeKg);
-      const PlateProbe tp = probePlate(Qdes, flooded, run.table(flooded));
+      const PlateProbe tp =
+          probePlate(Qdes, flooded, run.table(flooded), cyc.loops[kColdLoopIndex]);
       if (lastProbe.has_value()) lastProbe->cyc = cyc;  // R1/C2: complete the snapshot
       return {true, tp.Tj, tp.over, tp.chfRatio, cyc};
     }
