@@ -455,7 +455,10 @@ export const plateDesignPresets: PlateDesignPreset[] = [
       target: { x: 0, y: 0, w: 0.06, d: 0.06 }, // the full 60 × 60 mm top face
       drive: 'nozzleVelocity',
       nozzleVelocity: 1.0,
-      // The unselected drive keeps the UI default; only `nozzleVelocity` is lowered/persisted.
+      // The unselected drives keep their UI defaults; only `nozzleVelocity` is lowered/persisted.
+      // (E12γ made the drive three-way, so there are two unselected drives now — `volumetricFlow`
+      // here and `fromCycle`, which is a flag with no companion number. The sibling comment in
+      // designValidation.ts was pluralised in that arc and this one was missed.)
       volumetricFlow: 1e-5,
     },
   },

@@ -76,11 +76,27 @@ function stripTrailingFractionZeros(s: string): string {
  * with P−1−X fraction digits; otherwise it is `%e` with P−1 fraction digits and a ≥2-digit
  * exponent. Either way the trailing zeros of the fraction are removed, and the '.' with them.
  *
- * TIE ROUNDING is the one thing that is not bit-for-bit guaranteed: ECMAScript rounds a decimal
- * tie AWAY from zero, glibc rounds the exactly-representable tie to even. A tie requires the
- * binary double to sit exactly on a decimal half-way point at the requested precision, which no
- * solver-derived quantity here does; the pinned realized values are compared as NUMBERS on both
- * sides (`±2 %` bands) and as TEXT only against this function's own contract.
+ * TIE ROUNDING is one of two things that are not bit-for-bit guaranteed: ECMAScript rounds a
+ * decimal tie AWAY from zero, the C runtime rounds the exactly-representable tie to even. A tie
+ * requires the binary double to sit exactly on a decimal half-way point at the requested
+ * precision, which no solver-derived quantity here does; the pinned realized values are compared
+ * as NUMBERS on both sides (`±2 %` bands) and as TEXT only against this function's own contract.
+ *
+ * SIGNED ZERO is the other, and it is OUT OF CONTRACT rather than handled (E12γ review, lens 2
+ * §3.4): `value === 0` is true for `-0`, so `formatG(-0, p)` returns `'0'` where C prints `-0`.
+ * That divergence has no row in the differential table and is deliberately not fixed: all six
+ * quantities this function formats for the disclosure (Q, mdot, x_in, CR, rhoF, U_n) are strictly
+ * positive by construction, so the case is unreachable today. This is a narrowing of the claim,
+ * not a defect: `formatG` is C's `%g` on the DOMAIN IT IS USED ON, not on every double. Anyone
+ * reusing it outside that domain owes the `-0` row first.
+ *
+ * THE ORACLE IS NOT glibc, whatever the differential table's older comments said (E12γ review,
+ * lens 2 §3.3). The 83 rows were produced by w64devkit's mingw-w64 GCC against msvcrt's printf —
+ * there is no glibc on this box — and that is the STRONGER oracle, not a weaker one: the native
+ * twin `coupled.cpp` is built with the same toolchain, so `std::snprintf` there resolves to the
+ * very implementation that generated the table. (Two-digit exponents in the output confirm
+ * mingw's ANSI stdio is active rather than the legacy three-digit msvcrt form, so the table is
+ * also portable to real glibc.)
  */
 export function formatG(value: number, precision: number): string {
   if (Number.isNaN(value)) return 'nan';

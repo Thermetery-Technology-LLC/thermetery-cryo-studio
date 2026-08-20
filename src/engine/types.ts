@@ -711,10 +711,17 @@ export interface FloodedJetSpec {
    * carry their own array total already. The engine consumes it entirely at resolution (it is
    * cleared from the rewritten spec), so it never reaches the correlation — which is why the
    * READERS are the guard for the range and this engine only rejects a non-finite or non-positive
-   * value. All FOUR of them enforce it now (ruling R7 landed the last two): the native CLI
+   * value. All THREE of them enforce it now (ruling R7 landed the last two): the native CLI
    * lowering `carryJetSpec`, the native app reader `cryo::app::parseJetConfig`, and this side's
    * `sanitizeJetConfig` (src/store/designValidation.ts), which is held in lockstep with the app
-   * reader predicate for predicate.
+   * reader predicate for predicate. (E12γ review, lens 2 §2.7: this said "All FOUR" while naming
+   * three, and three is the count — one per non-test enforcement site.)
+   *
+   * So [1, 10] is a READER GUARANTEE, not an engine invariant (E12γ review, lens 1 finding F10):
+   * a caller on the coupled module's public API — which is exactly what the arc's own F1 harness
+   * is — can resolve at any positive CR and get a confident-looking `CR 100.00` disclosure. That
+   * is the chosen layering, stated here so it is not mistaken for an oversight; no engine-side
+   * range assert is owed.
    */
   circulationRatio?: number;
   /** Centre-to-centre jet pitch, m (square array cell). */

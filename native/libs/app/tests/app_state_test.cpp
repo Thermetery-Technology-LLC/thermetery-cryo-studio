@@ -1707,10 +1707,20 @@ void runPlatePhases() {
       check(g.loadDesign(head + good + tail).ok && g.plate.jet.has_value(),
             "E12beta: the control (well-formed hand-authored block) parses");
     }
-    // The SEVEN E12β rows the other two readers' tables run, in the same order and with the same
-    // numbering (design_lower_jet_test.cpp's parity table and designFile.test.ts's), then the
-    // E12γ from-cycle rows R7 added to all three at once. A one-sided edit to any reader shows up
-    // as a table that no longer matches its siblings.
+    // The SEVEN E12β rows, in the same order and with the same numbering as designFile.test.ts's
+    // table, then the NINE E12γ from-cycle rows. A one-sided edit to either reader shows up as a
+    // table that no longer matches its sibling.
+    //
+    // SCOPE, stated honestly (E12γ review, lens 2 §2.8): the positional correspondence is with
+    // designFile.test.ts ONLY. design_lower_jet_test.cpp's parity table is the third reader's and
+    // is deliberately NOT numbered against these two — it is UNNUMBERED, carries a different E12β
+    // membership (it has `not an object`, it has no `nozzleDiameter <= 0`) in a different order,
+    // and runs THIRTEEN E12γ rows rather than nine: it adds `CR above 10`, `CR below 1`,
+    // `CR zero` and `CR negative`, which are the lowering reader's own range rows. Its coverage
+    // is a strict superset, so nothing is missed; what is not true is that a reader can line the
+    // three tables up by index. The earlier wording here claimed all three shared "the same order
+    // and the same numbering", which would have sent a drift-hunting reader looking for a
+    // correspondence that does not exist.
     struct BadCase { const char* json; const char* why; };
     const BadCase bad[] = {
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"

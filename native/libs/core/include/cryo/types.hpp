@@ -978,6 +978,13 @@ struct FloodedJetSpec {
   /// in every reader — never clamped, because a CR the user did not mean is a wrong flow, not an
   /// out-of-envelope one. Meaningful ONLY with `fromCycle`; the two authored drives carry their
   /// own array total already.
+  ///
+  /// [1, 10] is a READER GUARANTEE, not an engine invariant (E12γ review, lens 1 finding F10).
+  /// The three design-file readers enforce it; the resolution site guards only `cr > 0`, so a
+  /// caller on the coupled module's public API — which is exactly what the arc's own F1 harness
+  /// is — can resolve at any positive CR and get a confident-looking `CR 100.00` disclosure. That
+  /// is the chosen layering, stated here so it is not mistaken for an oversight; no engine-side
+  /// range assert is owed.
   std::optional<double> circulationRatio;
   double pitch{0};             ///< Centre-to-centre jet pitch, m (square array cell).
   double standoff{0};          ///< Nozzle-exit-to-plate standoff H, m.

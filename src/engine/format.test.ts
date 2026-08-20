@@ -58,7 +58,14 @@ describe('formatCount', () => {
   });
 });
 
-// --- E12γ: formatG, pinned DIFFERENTIALLY against glibc's own printf ---------------------------
+// --- E12γ: formatG, pinned DIFFERENTIALLY against the native twin's own printf -----------------
+// E12γ review, lens 2 §3.3: this header used to call the reference "glibc's own printf". It is
+// not glibc — there is no glibc on this box. The rows were produced by w64devkit's mingw-w64 GCC
+// against msvcrt's printf, which is the SAME conversion `coupled.cpp`'s std::snprintf resolves to,
+// because the native twin is built with that toolchain. Naming it correctly makes the pin
+// stronger, not weaker: it is a pin against the actual twin rather than against a standard's
+// second implementation.
+//
 // Every row below was produced by running C's printf over that exact double
 // (scratchpad/g2-gfmt.c, `printf("%.17g|%.6g|%.4g")`) and freezing the output. That is the point:
 // formatG exists so the JET_FLOW_FROM_CYCLE disclosure reads identically in both products, and
@@ -157,7 +164,7 @@ const G_CASES: ReadonlyArray<readonly [number, string, string]> = [
 ];
 
 describe('formatG — C %g, for messages with a native snprintf twin', () => {
-  it('reproduces glibc printf on all 83 differential rows, at BOTH precisions', () => {
+  it('reproduces the native twin’s printf on all 83 differential rows, at BOTH precisions', () => {
     for (const [v, g6, g4] of G_CASES) {
       expect([v, formatG(v, 6)]).toStrictEqual([v, g6]);
       expect([v, formatG(v, 4)]).toStrictEqual([v, g4]);

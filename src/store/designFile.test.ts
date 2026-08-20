@@ -650,11 +650,19 @@ describe('parseDesignFile persisted-section presence', () => {
     // The same block on the E12γ third drive — the base every from-cycle row varies.
     const { nozzleVelocity: _drop, ...cycleBase } = ok;
     const cycleOk = { ...cycleBase, fromCycle: true };
-    // The SAME seven cases the two native readers' tables run (app_state_test.cpp's
-    // parseJetConfig table and design_lower_jet_test.cpp's two-reader-equality table), so a
-    // one-sided edit to any of the three readers shows up as a table that no longer matches —
-    // plus two web-only cases the native tables get for free from C++'s typing (review A8), and
-    // then the NINE E12γ from-cycle rows R7 added to all three readers at once.
+    // The SAME seven cases app_state_test.cpp's parseJetConfig table runs, in the same order and
+    // with the same numbering, so a one-sided edit to either reader shows up as a table that no
+    // longer matches — plus two web-only cases the native table gets for free from C++'s typing
+    // (review A8), and then the NINE E12γ from-cycle rows.
+    //
+    // SCOPE, stated honestly (E12γ review, lens 2 §2.8): the positional correspondence is with
+    // app_state_test.cpp ONLY. design_lower_jet_test.cpp's parity table is the third reader's and
+    // is deliberately NOT numbered against these two — UNNUMBERED, a different E12β membership in
+    // a different order, and THIRTEEN E12γ rows rather than nine (it adds the four CR-range rows
+    // that are the lowering reader's own). Its coverage is a strict superset, so nothing is
+    // missed; what is not true is that a reader can line the three tables up by index. The
+    // pre-E12γ wording claimed all three shared the numbering, and this arc extended that claim
+    // rather than correcting it.
     const bad: Record<string, unknown>[] = [
       { ...ok, volumetricFlow: 1e-5 }, // 1/7 BOTH drives ⇒ the D-E12-5 XOR is violated
       { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // 2/7 NEITHER
@@ -665,7 +673,7 @@ describe('parseDesignFile persisted-section presence', () => {
       { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, nozzleVelocity: 1 }, // 7/7 NO target
       { ...ok, pitch: -1 }, // web-only: non-positive pitch
       { ...ok, nozzleDiameter: Number.NaN }, // web-only: non-finite
-      // ---- E12γ (R7) from-cycle rows, numbered against the two native tables ----
+      // ---- E12γ (R7) from-cycle rows, numbered against app_state_test.cpp's table ----
       { ...ok, fromCycle: true }, // 1/9 fromCycle + velocity (two of three drives)
       { ...cycleOk, volumetricFlow: 1e-5 }, // 2/9 fromCycle + flow
       { ...cycleOk, nozzleVelocity: 1, volumetricFlow: 1e-5 }, // 3/9 all three drives

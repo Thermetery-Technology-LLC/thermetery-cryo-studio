@@ -24,23 +24,28 @@ copy has a single place to read from.
   recirculating flooded systems can say so without it becoming a free gain. Nothing is hidden:
   every run that resolves a flow this way emits an info line naming the numbers it used —
   *"jet flow from cycle: 5.81736e-07 m3/s array total (mdot 0.000601163 kg/s, x_in 0.425001,
-  CR 1.00, rhoF 594.2 kg/m3) — nozzle velocity 0.9259 m/s"* — and no result field changed to carry
+  CR 1.00, rhoF 594.2 kg/m3) - nozzle velocity 0.9259 m/s."* — and no result field changed to carry
   it. **From cycle only means something where there is a cycle**, and the engines say so instead of
   guessing: a from-cycle drive that reaches the plate solver unresolved — a plate-only run, a
   manual pool — **withdraws the credit outright** (multiplier 1.0, a `fromCycleUnresolved` reason
   and a warning) rather than inventing a flow for a loop it cannot see. **Both apps' jet panels
-  now offer the drive**: the Drive selector gains a *From cycle* entry that is selectable only
-  while the pool source is From cycle — on a manual pool it is greyed out and says why, in the same
-  sentence that states what it would have done (the liquid fraction only, at the direct-fed
-  circulation-ratio floor of 1), because a reader who cannot pick the option still deserves to know
-  what it does. **Circulation ratio** is an advanced field beside it, clamped to the same [1, 10]
-  the design-file readers enforce, and left unset it means the resolver's floor rather than a
-  number written into your file. A `fromCycle` jet **saves and re-opens** in both builds — switching
-  the drive away removes both of its keys, a design without them is byte-identical to a pre-E12γ
-  one, and a design that carries the drive against a manual pool still loads, draws an up-front
-  advisory naming `fromCycleUnresolved`, and then gets exactly that verdict from the engine. The
-  readout itself gained nothing: the info line above is the surface, and it renders in the ordinary
-  warning list on both products.
+  now offer the drive**: the Drive selector gains a *From cycle* entry that is selectable only when
+  the run would genuinely resolve it — the pool source is From cycle *and* its loop has actually
+  been solved. Otherwise it is greyed out and says why, in the same sentence that states what it
+  would have done (the liquid fraction only, at the direct-fed circulation-ratio floor of 1),
+  because a reader who cannot pick the option still deserves to know what it does; that sentence
+  now also renders as an in-panel hint rather than only as a hover tooltip, which Windows draws
+  with the OS select popup and does not reliably show. **Circulation ratio** is an advanced field
+  beside it, clamped to the same [1, 10] the design-file readers enforce, and left unset it means
+  the resolver's floor rather than a number written into your file. A `fromCycle` jet **saves and
+  re-opens** in both builds — switching the drive away removes both of its keys, and a design
+  without them is byte-identical to a pre-E12γ one. A design that carries the drive into a session
+  that cannot resolve it still loads and draws an up-front advisory naming `fromCycleUnresolved`,
+  and then gets exactly that verdict from the engine; there are **three** such sessions and each
+  gets its own sentence — a manual pool, a cycle-linked pool whose loop has not been solved, and a
+  graph edited since the last solve (the run recompiles it, and a graph that no longer compiles
+  falls back to the plate-local solve). The readout itself gained nothing: the info line above is
+  the surface, and it renders in the ordinary warning list on both products.
   On the reference rig — the same 60 × 60 × 9 mm copper plate, 20 × 20 mm die and R290
   single-stage loop the jet-CHF ledger case uses, with five 0.4 mm nozzles on a 6 × 30 mm wall band
   — allowable power goes from **96.09 W with no jet to 151.25 W** (×1.574) at an applied multiplier

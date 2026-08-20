@@ -699,7 +699,16 @@ export function jetFromCycleDriveNote(
 
 /**
  * E12γ (R7): the circulation-ratio field's clamp, re-exported from the store constants so the UI
- * widget, the design reader's rejection and the native `kJetCirculationRatioMin/Max` are one range.
+ * widget and this side's design reader share one range.
+ *
+ * WHAT ACTUALLY HOLDS THE RANGE TOGETHER (E12γ review, lens 4 §5). It is NOT "shared constants, so
+ * a one-sided widening cannot happen": `native/libs/plate/src/design_lower.cpp` — one of the three
+ * readers — HARDCODES `!(cr >= 1.0) || !(cr <= 10.0)`, because R1's layering forbids a plate->app
+ * include and it therefore cannot see `cryo::app::kJetCirculationRatioMin/Max` at all. The
+ * protection is real but it is made of two other things: the VALUE PIN in
+ * plate_panel_model_test.cpp / platePanelModel.test.ts (the constants equal 1 and 10 literally),
+ * and the readers' malformed-parity tables, whose endpoint rows pin CR = 1 and CR = 10 ACCEPTED
+ * and CR just outside REFUSED on every reader. A one-sided widening shows up there.
  */
 export const JET_CR_MIN = JET_CIRCULATION_RATIO_MIN;
 export const JET_CR_MAX = JET_CIRCULATION_RATIO_MAX;

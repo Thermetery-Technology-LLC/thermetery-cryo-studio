@@ -592,6 +592,9 @@ describe('E12gamma from-cycle drive gate', () => {
     expect(jetFromCycleDriveNote('volumetricFlow', false, false, true)).toBeNull();
   });
 
+  // NOTE (E12γ review, lens 4 §5): the shared constants are NOT the mechanism — design_lower.cpp
+  // hardcodes `!(cr >= 1.0) || !(cr <= 10.0)` because R1 forbids a plate->app include. THIS value
+  // pin plus the readers' endpoint rows are what actually stop a one-sided widening.
   it('the CR field clamp IS the readers closed range [1, 10]', () => {
     expect([JET_CR_MIN, JET_CR_MAX]).toEqual([
       JET_CIRCULATION_RATIO_MIN,
@@ -699,6 +702,14 @@ describe('E12gamma from-cycle drive gate', () => {
     );
   });
 
+  // SCOPE OF THIS GATE, recorded so its silence is not read as coverage (E12γ review, lens 4 §5):
+  // it covers the six from-cycle POLICY strings and nothing else. The circulation-ratio COPY is
+  // deliberately product-shaped and sits outside it — the native panel puts "Recirculating flooded
+  // systems pump more liquid past the plate than the cycle evaporates" in the checkbox tooltip and
+  // the floor sentence in the hint, while the web concatenates both into the unchecked hint and
+  // gives the checkbox no tooltip. Content-equivalent, idiomatic to each toolkit, and NOT
+  // byte-parallel; that is a choice, not drift, and this gate is not the thing that would catch it
+  // if it ever became drift.
   it('the honesty copy is BYTE-IDENTICAL to the native panel model (no one-sided edit)', () => {
     // Same normalization the bath string-parity gate uses: collapse whitespace runs and remove
     // adjacent-literal concatenation joins, so a JS `+` split and a C++ juxtaposition split of the
