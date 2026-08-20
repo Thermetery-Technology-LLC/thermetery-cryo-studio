@@ -983,4 +983,35 @@ describe('E12beta jet-CHF readout', () => {
     expect(view.jetChf!.rows.map((r) => r.label)).toEqual(['CHF ceiling', 'Jet credit']);
     expect(view.warnings.map((w) => w.code)).toEqual(['JET_CHF_TRANSFER', 'JET_CHF_CAPPED']);
   });
+
+  // E12γ (R2/R7) THE DISCLOSURE'S VISIBILITY PATH. The from-cycle resolution is surfaced with NO
+  // result-schema change and NO new readout arm: the coupled layer pushes an INFO-severity
+  // JET_FLOW_FROM_CYCLE row carrying the realized numbers, and the presenter passes the warning
+  // list through untouched to the panel that renders it. "The readout needs no new arms" is only
+  // true while that warning actually arrives, so the path is pinned end to end here.
+  // Twin of the native results_panel_model_test pin.
+  it('E12gamma (R2): the from-cycle disclosure reaches the warning list VERBATIM', () => {
+    const disclosure =
+      'jet flow from cycle: 5.81736e-7 m3/s (mdot 6.01163e-4 kg/s, x_in 0.425001, CR 1.00) ' +
+      '-> Un 0.925862 m/s';
+    const warnings: SimWarning[] = [
+      jetWarning('JET_CHF_TRANSFER'),
+      { code: 'JET_FLOW_FROM_CYCLE', severity: 'info', message: disclosure },
+    ];
+    const view = ready(
+      result({ warnings }),
+      provenance({ jetRequested: true, poolFromCycle: true }),
+    );
+    expect(view.warnings.map((w) => w.code)).toEqual([
+      'JET_CHF_TRANSFER',
+      'JET_FLOW_FROM_CYCLE',
+    ]);
+    expect(view.warnings[1].severity).toBe('info');
+    expect(view.warnings[1].message).toBe(disclosure);
+    // The readout gains NO arm for the third drive — the same two rows a fixed-drive run shows.
+    expect(view.jetChf!.rows.map((r) => r.label)).toEqual(['CHF ceiling', 'Jet credit']);
+    expect(namedRow(view.jetChf!.rows, 'Jet credit').value).toBe('applied');
+    // An info-severity disclosure never rides the critical banner.
+    expect(view.criticalBanner).toBeNull();
+  });
 });

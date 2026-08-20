@@ -646,9 +646,10 @@ export interface FloodedJetTarget {
  *
  * AUTHORED, since E12β, from the design file — the B-3 "no authoring surface anywhere" note this
  * comment used to carry is superseded. The design-file key is `plate.jet` (a block of jets,
- * nozzleDiameter, pitch, standoff, target{x,y,w,d}, nozzleVelocity XOR volumetricFlow, and the
- * optional chfMultiplier — the canonical input dump's key order, written between `floodVaporH`
- * and `voxelSize`). Its producers on this side:
+ * nozzleDiameter, pitch, standoff, target{x,y,w,d}, the drive — nozzleVelocity XOR volumetricFlow
+ * XOR fromCycle, three-way since E12γ R7 — the optional circulationRatio that rides the from-cycle
+ * drive, and the optional chfMultiplier: the canonical input dump's key order, written between
+ * `floodVaporH` and `voxelSize`). Its producers on this side:
  *   - the builder's jet group (src/ui/platelab/ControlsPanel.tsx) over the store's `PlateJetUI`,
  *     serialized by `serializeJetSection` (src/store/designFile.ts), sanitized on load by
  *     `sanitizeJetConfig` (src/store/designValidation.ts), and lowered onto this type by
@@ -710,10 +711,10 @@ export interface FloodedJetSpec {
    * carry their own array total already. The engine consumes it entirely at resolution (it is
    * cleared from the rewritten spec), so it never reaches the correlation — which is why the
    * READERS are the guard for the range and this engine only rejects a non-finite or non-positive
-   * value. On this side the range check lands with the authoring surface (ruling R7,
-   * `sanitizeJetConfig` in src/store/designValidation.ts, which is held in lockstep with the
-   * native app reader `cryo::app::parseJetConfig` and does not know this drive yet); the native
-   * CLI lowering already carries it.
+   * value. All FOUR of them enforce it now (ruling R7 landed the last two): the native CLI
+   * lowering `carryJetSpec`, the native app reader `cryo::app::parseJetConfig`, and this side's
+   * `sanitizeJetConfig` (src/store/designValidation.ts), which is held in lockstep with the app
+   * reader predicate for predicate.
    */
   circulationRatio?: number;
   /** Centre-to-centre jet pitch, m (square array cell). */

@@ -33,8 +33,11 @@ import {
 } from '../../domain/plate/materialPresets';
 import {
   defaultPlateJetUI,
+  JET_CIRCULATION_RATIO_MAX,
+  JET_CIRCULATION_RATIO_MIN,
   type PlateChannelsUI,
   type PlateInputState,
+  type PlateJetDrive,
   type PlateJetUI,
 } from '../../store/plateInput';
 import type { LoadFace, MeshImportSettings } from '../../store/plateMeshState';
@@ -582,3 +585,59 @@ export function jetFootprintNote(
   }
   return null;
 }
+
+/** E12γ (R7): whether the "From cycle" drive can be AUTHORED, and what the panel says either way. */
+export interface JetFromCycleAvailability {
+  enabled: boolean;
+  tooltip: string;
+}
+
+/**
+ * E12γ (R7): the from-cycle drive's authoring gate. `poolFromCycleSource` is the panel's one input
+ * — `plate.channels.source === 'fromCycle'` inside the floodedPool branch, the SAME predicate that
+ * routes the run through `runCoupledPlateSim`, and the coupled layer is the only place the drive is
+ * ever resolved.
+ *
+ * `tooltip` is present in BOTH states and states the modeling choice in one sentence (the liquid
+ * fraction only; the circulation ratio's direct-fed floor of 1), because a reader who cannot pick
+ * the option still deserves to know what it would have done. Mirror of the native
+ * `cryostudio::ui::jetFromCycleAvailability` (plate_panel_model.cpp), copy for copy.
+ */
+export function jetFromCycleAvailability(poolFromCycleSource: boolean): JetFromCycleAvailability {
+  return {
+    enabled: poolFromCycleSource,
+    tooltip: poolFromCycleSource
+      ? 'Resolves the array-total flow from the solved cycle as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
+        'the LIQUID fraction only, since flash gas does not pass the nozzles, with the circulation ' +
+        'ratio at its direct-fed floor of 1 unless you set one.'
+      : 'Needs a cycle-linked pool: the flow would be resolved as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
+        'the LIQUID fraction only, at the direct-fed circulation-ratio floor of 1 — and a manual ' +
+        'pool has no solved loop to read ṁ and x_in from.',
+  };
+}
+
+/**
+ * E12γ (R7): the advisory for a design whose jet is already from-cycle driven while the pool source
+ * is NOT cycle-linked — reachable by loading a hand-authored design or by switching the source
+ * after authoring, and never by the selector (which disables the option). null in every other
+ * combination. The engine's `fromCycleUnresolved` hard drop remains the backstop; this note says
+ * the same thing BEFORE the solve rather than instead of it. Mirror of the native
+ * `jetFromCycleDriveNote`.
+ */
+export function jetFromCycleDriveNote(
+  drive: PlateJetDrive,
+  poolFromCycleSource: boolean,
+): string | null {
+  if (drive !== 'fromCycle' || poolFromCycleSource) return null;
+  return (
+    'This jet is driven from the cycle, but the pool source is manual — there is no solved loop to ' +
+    'resolve the flow from, so the solve will refuse the credit (fromCycleUnresolved).'
+  );
+}
+
+/**
+ * E12γ (R7): the circulation-ratio field's clamp, re-exported from the store constants so the UI
+ * widget, the design reader's rejection and the native `kJetCirculationRatioMin/Max` are one range.
+ */
+export const JET_CR_MIN = JET_CIRCULATION_RATIO_MIN;
+export const JET_CR_MAX = JET_CIRCULATION_RATIO_MAX;

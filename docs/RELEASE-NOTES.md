@@ -28,12 +28,19 @@ copy has a single place to read from.
   it. **From cycle only means something where there is a cycle**, and the engines say so instead of
   guessing: a from-cycle drive that reaches the plate solver unresolved — a plate-only run, a
   manual pool — **withdraws the credit outright** (multiplier 1.0, a `fromCycleUnresolved` reason
-  and a warning) rather than inventing a flow for a loop it cannot see. **This drive is not in
-  either app's jet panel yet, and not in the design-file readers those panels use** — the UI
-  selector arm, its manual-pool disabling, the circulation-ratio field and the design-file round
-  trip are a recorded follow-up; today the third drive is available through the engine API and the
-  desktop CLI's design lowering, and the E12β jet panel still offers exactly the two drives it
-  shipped with.
+  and a warning) rather than inventing a flow for a loop it cannot see. **Both apps' jet panels
+  now offer the drive**: the Drive selector gains a *From cycle* entry that is selectable only
+  while the pool source is From cycle — on a manual pool it is greyed out and says why, in the same
+  sentence that states what it would have done (the liquid fraction only, at the direct-fed
+  circulation-ratio floor of 1), because a reader who cannot pick the option still deserves to know
+  what it does. **Circulation ratio** is an advanced field beside it, clamped to the same [1, 10]
+  the design-file readers enforce, and left unset it means the resolver's floor rather than a
+  number written into your file. A `fromCycle` jet **saves and re-opens** in both builds — switching
+  the drive away removes both of its keys, a design without them is byte-identical to a pre-E12γ
+  one, and a design that carries the drive against a manual pool still loads, draws an up-front
+  advisory naming `fromCycleUnresolved`, and then gets exactly that verdict from the engine. The
+  readout itself gained nothing: the info line above is the surface, and it renders in the ordinary
+  warning list on both products.
   On the reference rig — the same 60 × 60 × 9 mm copper plate, 20 × 20 mm die and R290
   single-stage loop the jet-CHF ledger case uses, with five 0.4 mm nozzles on a 6 × 30 mm wall band
   — allowable power goes from **96.09 W with no jet to 151.25 W** (×1.574) at an applied multiplier

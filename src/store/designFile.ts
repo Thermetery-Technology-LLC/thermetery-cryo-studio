@@ -405,11 +405,16 @@ function serializeChannelsSection(channels: PlateChannelsUI): Record<string, unk
 
 /**
  * E12β (D-E12-3): the `plate.jet` block in the CANONICAL INPUT DUMP's key order (jets,
- * nozzleDiameter, pitch, standoff, target{x,y,w,d}, the drive, chfMultiplier?) — the order the
- * native writer emits (app_state.cpp jetToOjson) and the order plate_cli_json dumps, so a design
- * block and a canonical input read identically. The drive is EXCLUSIVE: exactly the selected one
- * is written, because writing both is the spec error that drops the credit (D-E12-5) — the writer
- * must never manufacture the other half.
+ * nozzleDiameter, pitch, standoff, target{x,y,w,d}, the drive, circulationRatio?, chfMultiplier?)
+ * — the order the native writer emits (app_state.cpp jetToOjson) and the order plate_cli_json
+ * dumps, so a design block and a canonical input read identically. The drive is EXCLUSIVE: exactly
+ * the selected one is written, because writing two is the spec error that drops the credit
+ * (D-E12-5, three-way since E12γ) — the writer must never manufacture another half.
+ *
+ * E12γ (R7): `fromCycle` is written present-IFF-ENGAGED (never a `false` key), which is what keeps
+ * every velocity- and flow-driven design — and every pre-E12γ design — byte-identical.
+ * `circulationRatio` rides that drive alone and is present-IFF-authored, so switching the drive
+ * away removes BOTH keys rather than leaving a ratio behind that all three readers call malformed.
  */
 function serializeJetSection(jet: NonNullable<PlateInputState['jet']>): Record<string, unknown> {
   const out: Record<string, unknown> = {
@@ -420,7 +425,10 @@ function serializeJetSection(jet: NonNullable<PlateInputState['jet']>): Record<s
     target: { x: jet.target.x, y: jet.target.y, w: jet.target.w, d: jet.target.d },
   };
   if (jet.drive === 'volumetricFlow') out.volumetricFlow = jet.volumetricFlow;
+  else if (jet.drive === 'fromCycle') out.fromCycle = true;
   else out.nozzleVelocity = jet.nozzleVelocity;
+  if (jet.drive === 'fromCycle' && jet.circulationRatio !== undefined)
+    out.circulationRatio = jet.circulationRatio;
   if (jet.chfMultiplier !== undefined) out.chfMultiplier = jet.chfMultiplier;
   return out;
 }

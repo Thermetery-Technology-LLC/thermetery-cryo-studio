@@ -1,6 +1,10 @@
 /** Pure design-file validation helpers. No Zustand, worker, UI, or geometry dependencies. */
 import type { IhsBlockSpec, LoadMap, PlateMaterial, WettedMode } from '../engine/types';
-import type { PlateJetUI } from './plateInput';
+import {
+  JET_CIRCULATION_RATIO_MAX,
+  JET_CIRCULATION_RATIO_MIN,
+  type PlateJetUI,
+} from './plateInput';
 
 export const MIN_DESIGN_VERSION = 1;
 export const CURRENT_DESIGN_VERSION = 5;
@@ -81,11 +85,22 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
 /**
  * E12β (D-E12-3): parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed
  * stays absent" rule). Finite/positive SHAPE only — jets ≥ 1, nozzleDiameter/pitch > 0,
- * standoff ≥ 0, a finite target with positive extents, and EXACTLY ONE positive finite drive
- * (both/neither is the engine's spec error, and adopting it would author a design the solve is
- * guaranteed to refuse). Envelope semantics — the transfer bands, the hard drops, the cap and the
- * floor — are NOT checked here: they are the engine's, and they reach the user as its warnings.
+ * standoff ≥ 0, a finite target with positive extents, and EXACTLY ONE drive (two, or none, is the
+ * engine's spec error, and adopting it would author a design the solve is guaranteed to refuse).
+ * Envelope semantics — the transfer bands, the hard drops, the cap and the floor — are NOT checked
+ * here: they are the engine's, and they reach the user as its warnings.
  * Mirror of native `parseJetConfig` (app_state.cpp), predicate for predicate.
+ *
+ * E12γ (R7) adds two rules, in lockstep with both native readers:
+ *  - the drive is a THREE-way XOR, and only a literal `true` engages `fromCycle`;
+ *  - `circulationRatio` rides the from-cycle drive alone, inside the closed range
+ *    [JET_CIRCULATION_RATIO_MIN, JET_CIRCULATION_RATIO_MAX]. Out of range — or present with another
+ *    drive, where it would silently do nothing — is MALFORMED for the WHOLE block, not a dropped
+ *    key like `chfMultiplier`: the engine never sees CR (resolution is the coupled layer's), so
+ *    there is no downstream guard behind this one, and a wrong CR is a wrong FLOW.
+ * A from-cycle block is adopted regardless of the session's pool source. The selector is what stops
+ * a user AUTHORING one on a manual pool; a hand-authored design that does it anyway must still load
+ * and then hard-drop VISIBLY (`fromCycleUnresolved`), not vanish at parse.
  */
 function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -103,7 +118,19 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (!(t.w > 0) || !(t.d > 0)) return null;
   const hasVel = finitePos(j.nozzleVelocity);
   const hasFlow = finitePos(j.volumetricFlow);
-  if (hasVel === hasFlow) return null; // both or neither ⇒ the D-E12-5 drive XOR is violated
+  const hasCycle = j.fromCycle === true;
+  if (Number(hasVel) + Number(hasFlow) + Number(hasCycle) !== 1) return null; // the drive XOR
+  let circulationRatio: number | undefined;
+  if ('circulationRatio' in j) {
+    if (!hasCycle || !finiteNumber(j.circulationRatio)) return null;
+    if (
+      j.circulationRatio < JET_CIRCULATION_RATIO_MIN ||
+      j.circulationRatio > JET_CIRCULATION_RATIO_MAX
+    ) {
+      return null;
+    }
+    circulationRatio = j.circulationRatio;
+  }
 
   const jet: PlateJetUI = {
     jets: Math.trunc(j.jets),
@@ -111,12 +138,14 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
     pitch: j.pitch,
     standoff: j.standoff,
     target: { x: t.x, y: t.y, w: t.w, d: t.d },
-    drive: hasVel ? 'nozzleVelocity' : 'volumetricFlow',
-    // The unselected drive keeps its UI default so a toggle in the panel has a value to show; only
-    // the SELECTED one is authored, lowered and re-serialized.
+    drive: hasVel ? 'nozzleVelocity' : hasFlow ? 'volumetricFlow' : 'fromCycle',
+    // The unselected drives keep their UI defaults so a toggle in the panel has a value to show;
+    // only the SELECTED one is authored, lowered and re-serialized.
     nozzleVelocity: hasVel ? (j.nozzleVelocity as number) : 1.0,
     volumetricFlow: hasFlow ? (j.volumetricFlow as number) : 1e-5,
   };
+  // Present-IFF-authored: absent is the absent key, and the resolver's own 1.0 floor then applies.
+  if (circulationRatio !== undefined) jet.circulationRatio = circulationRatio;
   // The escape hatch rides present-IFF-authored and is carried FAITHFULLY (the engine owns the
   // cap/floor and says so in its own warning); a malformed value drops just this key.
   if (finitePos(j.chfMultiplier)) jet.chfMultiplier = j.chfMultiplier;

@@ -43,15 +43,13 @@ constexpr double kDefaultVoxelSize = 1e-3;       // m
 // bands, the hard drops, the cap and the floor — are the engine's and reach the user as its
 // warnings; nothing here duplicates or pre-empts them.
 //
-// READER PARITY, and where it currently stands (E12γ). This reader and the app-side
-// cryo::app::parseJetConfig are pinned EQUAL (valid and malformed) by cryostudio::design_lower_jet,
-// which compares the canonical inputs the two paths assemble. The E12γ from-cycle drive is
-// implemented HERE first, because the engine half of the arc (R1–R3) is what makes the drive mean
-// anything; the app-side reader and the authoring surface are R7 and land with the UI half. Until
-// they do, a hand-authored `fromCycle` design lowers WITH its jet on this path (and hard-drops
-// visibly, which is the designed behaviour) while the app's own reader does not yet recognise the
-// drive and leaves the block absent. The parity table below is therefore extended only with rows
-// BOTH readers already reject; the from-cycle rows are pinned against this reader alone and say so.
+// READER PARITY. This reader and the app-side cryo::app::parseJetConfig are pinned EQUAL (valid
+// and malformed) by cryostudio::design_lower_jet, which compares the canonical inputs the two
+// paths assemble. The E12γ from-cycle drive was implemented HERE first, because the engine half of
+// the arc (R1–R3) is what makes the drive mean anything, and for one arc step this reader knew a
+// drive the app's did not. Ruling R7 closed that: parseJetConfig now models the drive, the closed
+// CR range and the three-way exclusivity, so the from-cycle rows sit in the SHARED parity table
+// and the valid from-cycle cases are pinned on both readers at once.
 std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& doc) {
   if (!doc.is_object() || !doc.contains("plate") || !doc["plate"].is_object()) return std::nullopt;
   const nlohmann::ordered_json& plate = doc["plate"];

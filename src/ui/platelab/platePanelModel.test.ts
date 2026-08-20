@@ -1,6 +1,14 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { PortRegion, TriangleMesh } from '../../engine/types';
-import { defaultPlateChannelsUI, defaultPlateJetUI } from '../../store/plateInput';
+import {
+  defaultPlateChannelsUI,
+  defaultPlateJetUI,
+  JET_CIRCULATION_RATIO_MAX,
+  JET_CIRCULATION_RATIO_MIN,
+} from '../../store/plateInput';
 import type { MeshImportSettings } from '../../store/plateMeshState';
 import {
   BATH_SELECTIONS,
@@ -12,6 +20,10 @@ import {
   channelsCardPresentation,
   defaultJetUi,
   jetFootprintNote,
+  jetFromCycleAvailability,
+  jetFromCycleDriveNote,
+  JET_CR_MAX,
+  JET_CR_MIN,
   plateFootprintTarget,
   WEB_MAX_SOLID_CELLS_CLAMP,
   WEB_MAX_TOTAL_CELLS_CLAMP,
@@ -33,6 +45,8 @@ import {
   wettedSelectionValue,
   type PlateControlState,
 } from './platePanelModel';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 function meshImport(
   patch: Partial<MeshImportSettings> = {},
@@ -510,5 +524,105 @@ describe('E12beta jet footprint policy', () => {
     // With no geometry there is nothing to compare against (but zero extent still advises).
     expect(jetFootprintNote({ x: 0, y: 0, w: 0.06, d: 0.06 }, null)).toBeNull();
     expect(jetFootprintNote({ x: 0, y: 0, w: 0, d: 0 }, null)).toContain('no extent');
+  });
+});
+
+// E12γ (R7) the from-cycle drive's AUTHORING GATE. The selector may offer "From cycle" only while
+// the pool source is cycle-linked, which is the one condition under which the run routes through
+// runCoupledPlateSim — the only place the drive is ever resolved. This is the pure policy behind
+// the <option disabled>, so the enable/disable rule is testable without React.
+// Mirror of the native cryostudio::ui::jetFromCycleAvailability / jetFromCycleDriveNote pins.
+describe('E12gamma from-cycle drive gate', () => {
+  it('enables the drive only on a cycle-linked pool', () => {
+    expect(jetFromCycleAvailability(true).enabled).toBe(true);
+    expect(jetFromCycleAvailability(false).enabled).toBe(false);
+  });
+
+  it('states the modeling choices in BOTH states (the honesty grammar)', () => {
+    for (const a of [jetFromCycleAvailability(true), jetFromCycleAvailability(false)]) {
+      expect(a.tooltip.length).toBeGreaterThan(0);
+      // A reader who cannot pick the option still deserves to know what it would have done.
+      expect(a.tooltip).toContain('LIQUID fraction only');
+      expect(a.tooltip).toContain('floor of 1');
+      expect(a.tooltip).toContain('x_in');
+      expect(a.tooltip).toContain('ρf(P_pool)');
+    }
+    // The disabled copy says WHY, so it cannot be the enabled one.
+    expect(jetFromCycleAvailability(false).tooltip).not.toBe(jetFromCycleAvailability(true).tooltip);
+    expect(jetFromCycleAvailability(false).tooltip).toContain('no solved loop');
+  });
+
+  it('advises on the one combination the selector cannot prevent', () => {
+    // A hand-authored design, or a source switched after authoring.
+    expect(jetFromCycleDriveNote('fromCycle', false)).toContain('fromCycleUnresolved');
+    expect(jetFromCycleDriveNote('fromCycle', true)).toBeNull();
+    // The other two drives never draw it — a manual pool is entirely normal for them.
+    expect(jetFromCycleDriveNote('nozzleVelocity', false)).toBeNull();
+    expect(jetFromCycleDriveNote('volumetricFlow', false)).toBeNull();
+  });
+
+  it('the CR field clamp IS the readers closed range [1, 10]', () => {
+    expect([JET_CR_MIN, JET_CR_MAX]).toEqual([
+      JET_CIRCULATION_RATIO_MIN,
+      JET_CIRCULATION_RATIO_MAX,
+    ]);
+    expect([JET_CR_MIN, JET_CR_MAX]).toEqual([1, 10]);
+  });
+
+  // Neither product renders a panel in tests (no React renderer here, no ImGui harness natively),
+  // so a pure-policy pin alone cannot say the PANELS use it — a hardcoded `disabled={false}` or a
+  // Selectable that forgot the flag would pass everything above. These two read the panel sources
+  // the way the E7δ bath string-parity gate reads its twins, and pin the wiring and the copy.
+  it('BOTH panels drive the option from the policy, not from a hardcoded flag', () => {
+    const web = readFileSync(path.join(REPO_ROOT, 'src/ui/platelab/ControlsPanel.tsx'), 'utf8');
+    // The <option value="fromCycle"> is disabled by the policy's own `enabled`, and its title is
+    // the policy's own tooltip.
+    expect(web).toContain(
+      "disabled={!jetFromCycleAvailability(plate.channels.source === 'fromCycle').enabled}",
+    );
+    expect(web).toContain(
+      "title={jetFromCycleAvailability(plate.channels.source === 'fromCycle').tooltip}",
+    );
+    const native = readFileSync(
+      path.join(REPO_ROOT, 'native/apps/cryostudio/ui/platelab/controls_panel.cpp'),
+      'utf8',
+    );
+    expect(native).toContain('cryostudio::ui::jetFromCycleAvailability(poolFromCycleSource)');
+    // The ImGui entry is disabled by that same `enabled`, and the tooltip is reachable while the
+    // item is disabled (the plain IsItemHovered() idiom would silently never fire).
+    expect(native).toContain('fromCycleAvail.enabled ? ImGuiSelectableFlags_None');
+    expect(native).toContain('ImGuiHoveredFlags_AllowWhenDisabled');
+    // …and both read the SAME condition: the pool source, not some proxy for it.
+    expect(native).toContain(
+      'plate.channels.source == cryo::app::ChannelsSource::FromCycle');
+  });
+
+  it('the honesty copy is BYTE-IDENTICAL to the native panel model (no one-sided edit)', () => {
+    // Same normalization the bath string-parity gate uses: collapse whitespace runs and remove
+    // adjacent-literal concatenation joins, so a JS `+` split and a C++ juxtaposition split of the
+    // same sentence compare equal.
+    const norm = (text: string): string =>
+      text
+        .replace(/[ \t\r\n]+/g, ' ')
+        .split("' + '")
+        .join('')
+        .split('" "')
+        .join('');
+    const nativeModel = norm(
+      readFileSync(
+        path.join(REPO_ROOT, 'native/apps/cryostudio/ui/platelab/plate_panel_model.cpp'),
+        'utf8',
+      ),
+    );
+    for (const needle of [
+      jetFromCycleAvailability(true).tooltip,
+      jetFromCycleAvailability(false).tooltip,
+      jetFromCycleDriveNote('fromCycle', false)!,
+    ]) {
+      expect(
+        nativeModel.includes(needle.replace(/[ \t\r\n]+/g, ' ')),
+        `E12γ from-cycle copy missing from the native panel model (one-sided edit?): ${needle}`,
+      ).toBe(true);
+    }
   });
 });

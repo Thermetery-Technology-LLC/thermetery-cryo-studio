@@ -928,14 +928,16 @@ struct FloodedJetTarget {
 ///
 /// AUTHORED, since E12β, from the design file — the B-3 "no authoring surface anywhere" note this
 /// comment used to carry is superseded. The design-file key is `plate.jet` (a block of jets,
-/// nozzleDiameter, pitch, standoff, target{x,y,w,d}, nozzleVelocity XOR volumetricFlow, and the
-/// optional chfMultiplier — the canonical input dump's key order). It is an APP-OWNED plate-section
-/// key, like `plate.transient` and `plate.meshImport`: DesignFile::PlateView does not model it and
-/// DesignFile::open() reads the plate object const, so it survives parse → save untouched.
-/// Its producers:
+/// nozzleDiameter, pitch, standoff, target{x,y,w,d}, the drive — nozzleVelocity XOR volumetricFlow
+/// XOR fromCycle, three-way since E12γ R7 — the optional circulationRatio that rides the from-cycle
+/// drive, and the optional chfMultiplier: the canonical input dump's key order). It is an APP-OWNED
+/// plate-section key, like `plate.transient` and `plate.meshImport`: DesignFile::PlateView does not
+/// model it and DesignFile::open() reads the plate object const, so it survives parse → save
+/// untouched. Its producers:
 ///   - native authoring: the Plate-Lab jet group (cryostudio ui/platelab/controls_panel.cpp) over
 ///     cryo::app::PlateJetUI, serialized by cryo::app::plateSectionToOjson and lowered onto this
-///     type by AppState::effectiveFloodedSpec();
+///     type by AppState::effectiveFloodedSpec(); the from-cycle drive is offered there only while
+///     the pool source is cycle-linked (R7), which is the one routing that resolves it;
 ///   - native CLI/standalone: cryo::plate::lowerDesign's carryJetSpec, reading the same block, so
 ///     a saved jet design solves identically on both paths;
 ///   - the shipped `thermetery-2hp-404a-14900k-jet` design preset (cryo::app::plateDesignPresets);
