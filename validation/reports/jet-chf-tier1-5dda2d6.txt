@@ -3,6 +3,38 @@
 # was the CHF-margin resolution exit (validation/reports/chf-resolution-exit-2dd4b36.txt) —
 # this arc is the change that exit's composition invariant was written for.
 #
+# 2026-08-28 E12δ STALE-MARK PASS — READ THIS FIRST
+#
+#   The 2026-08-27 addendum below supersedes the historical wall-band claims with ONE sentence
+#   governing roughly 900 lines. That is not enough for a file that is cited BY SECTION from PR
+#   bodies and from PLAN-E12-kickoff: a reader who jumps to D4, D5 or F1 gets no local signal and
+#   reads a present-tense, self-certifying header. This pass adds the local signal, IN PLACE, at
+#   four places, following the from-cycle artifact's own supersession pattern:
+#       D4  — the "Rig:" sentence, the uplift ladder, the pool-state block and the native
+#             cross-engine re-solve table (all measured on the deleted wall-band rig);
+#       D4  — the "PEAK-FACE COVERAGE" paragraph, which describes a test 13c7a1a deleted;
+#       D5  — the two JET leg rows (stale SHAs; the counts are 13 and 15, not 12 and 14);
+#       F1  — the whole section, and with it the pre-registered envelope obligation quoted in both
+#             constant headers. This is the one with a safety consequence; the marker says why.
+#   Plus the "WHAT THIS REFRESH COMMIT RE-MEASURED" block, whose entire purpose is to certify
+#   freshness it no longer has.
+#
+#   NOTHING IS DELETED and no historical number is edited: every superseded value stays verbatim
+#   underneath its marker (#52 amend-don't-delete). Where a replacement number is already KNOWN it
+#   is stated in the marker; where it must be RE-MEASURED the marker carries an explicit D-PENDING
+#   slot naming stage D of the E12δ arc. No marker here claims a measurement that was not made.
+#
+#   The byte-freeze verdict is NOT affected and was independently re-verified at all three branch
+#   tips on 2026-08-27: `git diff --diff-filter=M d260749 <tip> -- validation/golden/expected` is
+#   empty at each, and `--diff-filter=D` is empty at each.
+#
+#   E12δ engine changes carried alongside this pass (feat/jet-chf-tier1, additive on 931216f):
+#     the jet-eligibility guard now tests footprint ∧ SUBMERGED rather than the footprint alone
+#     (#57 — a jet aimed at a dry top face used to report `applied`), and the footprint keeps only
+#     each column's SKYLINE +z face so an outside-connected bore floor is never credited (#56's
+#     exposure residual). Both are identities on every committed golden: 46/46 byte-identical, and
+#     a 47th partially-flooded case was ADDED through the sanctioned missing-file path.
+#
 # 2026-08-27 REVIEW REMEDIATION ADDENDUM — issues #56, #57 and #58
 #
 #   This addendum supersedes the historical sidewall/wall-band fixture claims and their measured
@@ -52,6 +84,13 @@
 #            number, the number is REPLACED with the re-measured value — never left standing as if
 #            still true, and never deleted without a replacement. No SUPERSEDED-PENDING-REFRESH
 #            marker remains in this file.
+#            [E12δ 2026-08-28: that last sentence was TRUE as written at 330f199 and is FALSE at
+#             the current tip. 13c7a1a re-authored the family again after it, so the 2026-08-28
+#             stale-mark pass at the head of this file adds five markers with explicit D-PENDING
+#             slots — D4 (twice), D5, F1, and the refresh-certification block. They are pending
+#             BECAUSE the re-measure is owed, not because a known number was withheld: every
+#             replacement value that is already known is stated at its marker. Read the head block
+#             first.]
 # Box: TITAN RTX host, w64devkit GCC (D:/cryo-toolchain), preset dev-w64devkit-full, CPU rigs
 # throughout. Every rig in this file is a small cache-resident CPU solve (the largest is ~29k
 # cells; the jet rigs are 1200), so the box's DRAM-derate caveat — no >1M-cell byte-identity
@@ -289,6 +328,23 @@
 # ---------------------------------------------------------------------------------------------
 # D4 — ALLOWABLE-POWER UPLIFT (what the model actually buys)
 #
+# *** SUPERSEDED 2026-08-28 BY 13c7a1a (E12δ stale-mark; RE-MEASURE PENDING — STAGE D) ***
+#   READ THIS BEFORE THE SECTION. Everything from the "Rig:" line to the end of the READING
+#   paragraph was measured on the WALL-BAND rig that 13c7a1a deleted: floodLevel 0.5, a die pushed
+#   against the x = 0 wall, a 9 x 60 mm band target, and an N = 7 / D_n 2 mm / 8.5 mm-pitch 1x7
+#   line. The shipped fixture is fully flooded (floodLevel 1) with a centred load, a centred
+#   30 x 30 mm target and N = 9 at a 10 mm pitch, and its jet-ABSENT landing moved
+#   114.453125 W -> 288.28125 W. The sentence "Rig: the committed golden
+#   plate-flooded-jet-solvefor-chf-r404a" is therefore NOT TRUE of the section below.
+#   The uplift ladder, the pool-state block and the native cross-engine re-solve table beneath it
+#   are all from the dead rig and none of them is reproducible on the shipped fixtures. They are
+#   RETAINED VERBATIM for audit history under the #52 amend-don't-delete protocol.
+#   D-PENDING: the re-measured ladder (jet-absent + 0.5 / 1.0 / 2.0 m/s allowable, uplift, binding,
+#   solves, landing %, Tj, applied M) and the re-measured native cross-engine re-solve land here
+#   in stage D of the E12δ arc, at which point this marker is replaced by the new numbers.
+#   The two claims that do NOT depend on the array — the seam's exact 1/M arithmetic and the
+#   cap's structural bound on the superheat excursion — are unaffected and still stand.
+#
 # Rig: the committed golden plate-flooded-jet-solvefor-chf-r404a — samplePlate (60x60x8 mm copper,
 # dx 3 mm => 20x20x3 = 1200 cells, cache-resident), floodedPool R404A @ 1.2 bar, floodLevel 0.5,
 # floodVaporH 40, a 20x20 mm die pushed against the x = 0 wall (x in [3, 23] mm),
@@ -309,6 +365,14 @@
 # (and the centred-die trap it avoids) is untouched. Web engine (the wasm-cpu oracle),
 # win32/node24. MEDIANS OF 3 — every repeat was BIT-IDENTICAL, so the median IS every sample.
 #
+# *** SUPERSEDED 2026-08-28 (E12δ stale-mark) — THE TEST THIS PARAGRAPH DESCRIBES WAS ITSELF
+#   DELETED. 13c7a1a replaced the mirrored FAR-WALL control below with an off-plate hard-drop
+#   assertion, which proves a different property (emptiness safety, not locality), so the
+#   "2.61702 against M = 2.61708" agreement and the 207.53 % far-wall reading are unreproducible
+#   at any tip after 13c7a1a. A golden-ledger locality control is RESTORED by the E12δ arc (a
+#   far-corner target that is APPLIED with a real multiplier and still leaves the landing and the
+#   canonical result identical to the jet-absent run); its realized numbers land in stage D.
+#   D-PENDING: the re-measured peak-face coverage figures for the shipped fixture. ***
 # PEAK-FACE COVERAGE, RE-VERIFIED WITH A NEW TEST (the old one no longer exists). E3 proved the
 # band contains the peak-flux face by showing band and WHOLE-PLATE targets give the same allowable
 # power. Under A-2 that test is gone: A_r is evaluated on the credited surface, so a whole-plate
@@ -433,6 +497,23 @@
 #   leg      tip(330f199)                                                      status
 #   jet-pl   1a056834884638c7ea0ba15c6dfbfb3314b75362bfce886fc7128bd01bedc781  MOVED-BY-REMEDIATION, solves 12
 #   jet-cp   e12afa4fb834692e137e59b2788b8795ee326815aa5955efd11722d118cb5822  MOVED-BY-REMEDIATION, solves 14
+#
+#   *** SUPERSEDED 2026-08-28 BY 13c7a1a (E12δ stale-mark; RE-MEASURE PENDING — STAGE D) ***
+#     The two jet rows immediately above are stale in BOTH columns. 13c7a1a re-authored the two
+#     jet legs' input again (fully flooded, centred load, centred 30 x 30 mm target, N = 9 at a
+#     10 mm pitch), so the tip SHAs 1a05683… / e12afa4… no longer describe any tip, and the probe
+#     counts are now 13 (jet-pl) and 15 (jet-cp) — the corrected values this file's own 2026-08-27
+#     addendum publishes and 595b5fd confirmed against the executable pin, 380 lines above.
+#     D-PENDING: the re-run jet-leg SHAs at the E12δ tip land here in stage D, alongside the
+#     corrected status column. The counts themselves are already known and are NOT pending:
+#
+#       leg      tip(E12δ)                                                         status
+#       jet-pl   D-PENDING (stage D)                                               solves 13
+#       jet-cp   D-PENDING (stage D)                                               solves 15
+#
+#     The TWELVE JET-ABSENT LEGS AND THE VERDICT BELOW ARE UNAFFECTED and were independently
+#     re-verified at all three branch tips on 2026-08-27: `git diff --diff-filter=M d260749 <tip>
+#     -- validation/golden/expected` is empty at each. The byte-freeze claim stands as written.
 #     WHY THEY MOVED — review finding A-2 (iv), and nothing else: the array these two legs feed the
 #     engine was RE-AUTHORED from the unrealizable N = 9 / 5 mm-pitch block (a 3x3 array spanning
 #     10 mm centre-to-centre into a 9 mm-wide band, which the new `footprintSpan` hard-drop now
@@ -473,6 +554,46 @@
 #
 # ---------------------------------------------------------------------------------------------
 # F1 — ENVELOPE RE-MEASURE, RE-RUN IN FULL ON THE RE-AUTHORED ARRAY AT THE REMEDIATED TREE.
+#
+# *** SUPERSEDED 2026-08-28 BY 13c7a1a (E12δ stale-mark; RE-MEASURE PENDING — STAGE D) ***
+#   READ THIS BEFORE THE SECTION. This header's own promise — "RE-RUN IN FULL ON THE RE-AUTHORED
+#   ARRAY" — refers to the 2026-08-18 re-authoring (A-2 (iv), N = 7 at an 8.5 mm pitch). 13c7a1a
+#   re-authored the family AGAIN, and this program was not re-run against it. The array below does
+#   not exist at any tip after 13c7a1a, and BOTH columns moved, not just the jet one: floodLevel
+#   went 0.5 -> 1, the die moved off the x = 0 wall to the centre, and the jet-absent landing moved
+#   114.453125 W -> 288.28125 W. The operating-point table (P*, peak q", dT_wall, permissions) and
+#   the whole 19-seed scatter matrix are therefore UNREPRODUCIBLE on the shipped fixtures.
+#
+#   WHY THIS ONE MATTERS MORE THAN THE OTHER STALE SECTIONS. F1 discharges a pre-registered
+#   obligation quoted verbatim in BOTH constant headers ("the envelope must be re-measured when a
+#   family shifts the operating superheat (jet arc)"), and its safety conclusion rests on a
+#   SUFFICIENT CONDITION whose input moved: a rig whose jet-absent CHF-bound superheat is below
+#   30.303 / 1.4370 = 21.09 K is guaranteed to keep its whole jet family on the non-inverted side.
+#   The measured margin was dT_wall = 20.107 K — 4.7 % of headroom — and dT_wall at a CHF-bound
+#   landing scales as q^0.33 through the Cooper inversion, so a jet-absent landing that moved by
+#   2.5x moves it directly. Nobody has re-measured it. Until stage D does, this section states an
+#   answer that is not known to be current, and the sentence above is the disclosure.
+#
+#   D-PENDING (stage D of the E12δ arc, verbatim protocol, on the SHIPPED floodLevel-1 rigs):
+#     (a) the jet-absent CHF-bound superheat against the 21.09 K sufficient bound — the safety
+#         question, and a STOP-and-escalate if it is exceeded;
+#     (b) the triple (analytic permission / 19-seed worst hop / crossing displacement) for the
+#         plate jet rig;
+#     (c) the operating-point table and the scatter matrix at the new operating point.
+#   Direction of risk, stated in advance so the re-measure cannot be read selectively: the applied
+#   multiplier FELL (2.617 -> the shipped fixture's value), and the arc's own second payout is that
+#   a jet COMPRESSES ratio-space scatter, so the hops should come out LARGER than the numbers
+#   below, i.e. toward the 5e-3 band rather than away from it.
+#
+#   WHAT STILL STANDS, unchanged and array-independent (both already flagged as such below):
+#     * the structural bound dT_wall(jet) <= 3^0.33 · dT_wall(jet-absent) — it uses the CAP, not
+#       the realized multiplier;
+#     * the jet-ABSENT escalation at the foot of this section, whose justification is that the
+#       breaching population is byte-frozen against main@d260749 — and the 12 jet-absent legs are
+#       still byte-identical (re-verified at all three branch tips, 2026-08-27).
+#   The numbers below are RETAINED VERBATIM for audit history under the #52 amend-don't-delete
+#   protocol.
+#
 #   Every number below is measured at 330f199 on the A-2 (iv) array (N = 7, D_n 2 mm, 8.5 mm pitch),
 #   by the same program and the same protocol that produced the pre-remediation tables. The
 #   pre-registered stop rule was honoured: a jet-family band exceedance would have been a
@@ -779,6 +900,27 @@
 #     every one applied, every one KILLED by a NAMED pin, every one restored with a green control.
 #
 #   *** WHAT THIS REFRESH COMMIT RE-MEASURED, AND WHAT IT FOUND ***
+#
+#     *** SUPERSEDED 2026-08-28 BY 13c7a1a (E12δ stale-mark; RE-MEASURE PENDING — STAGE D) ***
+#       This block certifies FRESHNESS at tree 330f199, which is two commits behind the branch tip.
+#       13c7a1a re-authored the jet family again (floodLevel 0.5 -> 1, centred load, centred
+#       30x30 mm target, N = 9 at a 10 mm pitch) and re-ran none of the three programs below, so
+#       all three certifications are stale AS CERTIFICATIONS — this is the single most misleading
+#       paragraph in the file precisely because certifying freshness is its whole purpose, and it
+#       is marked here rather than rewritten so the audit trail survives. Item by item:
+#         D4's native cross-engine re-solve — stale; see the D4 marker. D-PENDING: stage D.
+#         D5's 14-leg matrix — the 12 JET-ABSENT legs still hold and were independently re-verified
+#           at all three branch tips on 2026-08-27; the 2 JET legs' SHAs and probe counts are stale
+#           (13/15, not 12/14). See the D5 marker. D-PENDING: stage D.
+#         F1's three envelope quantities — stale, and this is the one with a safety consequence:
+#           the "STILL SITS INSIDE THE 5e-3 BAND WITH HEADROOM ... NO RETUNE" verdict below was
+#           reached on a rig that no longer exists, at a jet-absent landing that has since moved
+#           114.453125 W -> 288.28125 W. It is not known to be current. See the F1 marker for the
+#           sufficient condition, the 4.7 % margin it was measured with, and the direction of risk.
+#           D-PENDING: stage D, with the pre-registered STOP rule live.
+#       The jet-ABSENT escalation (open item 3) is unaffected: its justification is byte-freeze
+#       against main@d260749, and the 12 jet-absent legs are still byte-identical.
+#
 #     Three numbers in this file were measurements the remediation invalidated, and all three are
 #     re-made above at the remediated tree 330f199 rather than adjusted:
 #       D4's NATIVE cross-engine re-solve — re-run; native and web agree EXACTLY on all five

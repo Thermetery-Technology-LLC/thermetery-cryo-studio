@@ -381,6 +381,14 @@ int main() {
     // which is what makes a cross-engine cap disagreement visible natively.)
     else if (caseId == "plate-flooded-jet-solvefor-chf-r404a") runFloodedCase(caseId, false);
     else if (caseId == "plate-flooded-jet-capped-r404a") runFloodedCase(caseId, false);
+    // E12δ (#57): the same R404A rig at floodLevel 0.8, where every canonical +z face is above the
+    // liquid line. It is the ONE fixture in the population where the seam's footprint ∧ submerged
+    // composition is observable — the other three author floodLevel 1, whose all-ones submerged
+    // mask composes with anything. Cross-engine it is a strong case despite the withdrawn credit:
+    // the warning MULTISET must carry JET_CHF_DROPPED and no transfer/cap row, and the message-text
+    // comparison pins the reason verbatim, so a native engine that kept the credit (or dropped it
+    // for a different reason) fails here rather than agreeing by accident.
+    else if (caseId == "plate-flooded-jet-partialflood-r404a") runFloodedCase(caseId, false);
     else ct::check(false, "flooded owner does not recognize case " + caseId);
   }
 

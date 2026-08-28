@@ -103,6 +103,13 @@ struct FloodedRobinArgs {
 /// floodLevel 0 → bottom of the lowest solid layer, 1 → top of the highest solid layer.
 double floodedZLevel(int64_t kminSolid, int64_t kmaxSolid, double dx, double floodLevel);
 
+/// The authored level fraction clamped into [0, 1] (NaN ⇒ 0, the historical arm of `!(raw >= 0)`).
+/// Extracted verbatim from runFloodedPool's M1 arm (E12δ) so the level the jet-eligibility guard
+/// evaluates and the level the run actually solves at are ONE expression, with no second copy to
+/// drift. The FLOOD_LEVEL_CLAMPED warning stays at the M1 site — this is the value, not the
+/// disclosure. Web twin: clampFloodLevel (src/engine/plate/flooded/robin.ts).
+double clampFloodLevel(double raw);
+
 /// PINNED classification (see module header): per face i owning cell c, submerged (1) iff the
 /// cell-center z, zc = (k + 0.5)·dx with k = floor(c/(nx·ny)), satisfies zc <= zLevel
 /// (tie → liquid); else 0.
@@ -113,14 +120,26 @@ std::vector<uint8_t> classifySubmerged(int64_t nx, int64_t ny, double dx,
 std::vector<cryo::conduction::RobinFace> buildFloodedRobin(const FloodedRobinArgs& args);
 
 /// E12 (D-E12-1) JET FOOTPRINT STAMPING: per-wetted-face membership in the jet target region.
-/// 1 iff the face is canonical +z (`dir == 5`) AND its owning cell COLUMN (i, j) lies inside the
-/// rect, using the EXACT same eps-inclusive cell-centre rule findLoadedCells applies to heat-source
-/// rects
+/// 1 iff the face is canonical +z (`dir == 5`), its owning cell COLUMN (i, j) lies inside the
+/// rect, AND it is that column's SKYLINE face — the +z face of the topmost solid cell the column
+/// exposes. The rect rule is the EXACT same eps-inclusive cell-centre rule findLoadedCells applies
+/// to heat-source rects
 /// (eps = 1e-9·dx; i in [ceil((x−eps)/dx − 0.5), floor((x+w+eps)/dx − 0.5)], same in j, clamped
 /// to the grid) — so a jet aimed at a die's rect covers exactly the columns that die loads.
-/// `dir` and the returned mask are parallel to `wetted`, like classifySubmerged. Purely geometric:
-/// the z extent is irrelevant
-/// (submergence is classifySubmerged's job, and the two masks compose at the seam).
+///
+/// E12δ (#56 AC-2/AC-3) — WHY SKYLINE AND NOT ORIENTATION ALONE. `dir == 5` is necessary but not
+/// sufficient: the floor of an outside-connected bore or cross-drilled channel is a `+z` face too,
+/// it is wetted under AllExceptBase (classifyVoids marks a boundary-connected void OUTSIDE), and a
+/// jet impinging from above cannot reach it — the solid above it is in the way. Exposure is what
+/// `dir` cannot express, so the mask keeps, per column, the single `+z` face with the greatest
+/// layer index k and drops every one beneath it. A column exposes a second wetted `+z` face only
+/// where an OUTSIDE-connected void sits under solid; the reference plate's five channels are
+/// sealed (VOID_INTERNAL) and therefore not wetted at all in flooded mode, so this predicate is a
+/// measured IDENTITY on every committed golden (46/46 byte-identical across the change).
+///
+/// `dir` and the returned mask are parallel to `wetted`, like classifySubmerged. Still purely
+/// geometric with respect to the pool: submergence is classifySubmerged's job, and the two masks
+/// compose at the seam (and, since E12δ, at runFloodedPool's eligibility guard).
 std::vector<uint8_t> classifyJetFootprint(int64_t nx, int64_t ny, double dx,
                                            const std::vector<int64_t>& wetted,
                                            const std::vector<int64_t>& dir,
