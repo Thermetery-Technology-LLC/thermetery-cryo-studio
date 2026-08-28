@@ -95,6 +95,7 @@ export function classifyJetFootprint(
   ny: number,
   dx: number,
   wetted: number[],
+  dir: number[],
   target: FloodedJetTarget,
 ): Uint8Array {
   const mask = new Uint8Array(wetted.length);
@@ -109,7 +110,9 @@ export function classifyJetFootprint(
   if (j1 > ny - 1) j1 = ny - 1;
   if (i0 > i1 || j0 > j1) return mask; // rect off the grid ⇒ nothing stamped (all zeros)
   const nxny = nx * ny;
+  const JET_IMPINGED_FACE_DIR = 5; // canonical BoundaryFaces direction: outward +z
   for (let f = 0; f < wetted.length; f++) {
+    if (dir[f] !== JET_IMPINGED_FACE_DIR) continue;
     const col = wetted[f] % nxny; // c >= 0 ⇒ the in-layer column index
     const i = col % nx;
     const j = Math.floor(col / nx);

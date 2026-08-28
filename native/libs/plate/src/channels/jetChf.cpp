@@ -84,6 +84,7 @@ bool isJetChfHardDrop(JetChfReason r) {
   switch (r) {
     case JetChfReason::SpecInvalid:
     case JetChfReason::TargetRange:
+    case JetChfReason::TargetNoOverlap:
     case JetChfReason::StandoffPoolLimit:
     case JetChfReason::ArrivalVelocityFloor:
     case JetChfReason::GeometryDegenerate:
@@ -113,6 +114,8 @@ const char* toString(JetChfReason r) {
       return "specInvalid";
     case JetChfReason::TargetRange:
       return "targetRange";
+    case JetChfReason::TargetNoOverlap:
+      return "targetNoOverlap";
     case JetChfReason::StandoffPoolLimit:
       return "standoffPoolLimit";
     case JetChfReason::ArrivalVelocityFloor:
@@ -189,6 +192,14 @@ double jetChfRawMultiplier(double arrivalVelocity, double nozzleDiameter, double
 JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat& sat) {
   JetChfResult out;
 
+  // Jet count is a structural contract even on the labeled override path. Integrality and the
+  // signed-32-bit upper bound are inherent in the native field type; reject the remaining invalid
+  // state before either path can publish an applied credit.
+  if (spec.jets < 1) {
+    out.reasons.push_back(JetChfReason::SpecInvalid);
+    return out;
+  }
+
   // The footprint must exist on EVERY path, escape hatch included: a credit with nothing to apply
   // to is a spec error, not a silent no-op (it would otherwise read as "applied" in the
   // diagnostics while changing nothing).
@@ -229,7 +240,7 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
 
   // --- correlation path: spec well-formedness ---------------------------------------------------
   const double dn = spec.nozzleDiameter;
-  if (spec.jets < 1 || !std::isfinite(dn) || dn <= 0 || !std::isfinite(spec.pitch) ||
+  if (!std::isfinite(dn) || dn <= 0 || !std::isfinite(spec.pitch) ||
       spec.pitch <= 0 || !std::isfinite(spec.standoff) || spec.standoff <= 0) {
     out.reasons.push_back(JetChfReason::SpecInvalid);
     return out;

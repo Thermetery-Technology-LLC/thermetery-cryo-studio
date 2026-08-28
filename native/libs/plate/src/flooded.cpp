@@ -206,8 +206,9 @@ std::vector<uint8_t> classifySubmerged(int64_t nx, int64_t ny, double dx,
 // eps-INCLUSIVE ceil/floor on cell CENTRES, same grid clamp — so "aim the jet at the die's rect"
 // covers exactly the columns that die loads, with no off-by-one between the two stampings.
 std::vector<uint8_t> classifyJetFootprint(int64_t nx, int64_t ny, double dx,
-                                          const std::vector<int64_t>& wetted,
-                                          const cryo::FloodedJetTarget& target) {
+                                           const std::vector<int64_t>& wetted,
+                                           const std::vector<int64_t>& dir,
+                                           const cryo::FloodedJetTarget& target) {
   std::vector<uint8_t> mask(wetted.size(), 0);
   const double eps = 1e-9 * dx;
   int64_t i0 = static_cast<int64_t>(std::ceil((target.x - eps) / dx - 0.5));
@@ -220,7 +221,9 @@ std::vector<uint8_t> classifyJetFootprint(int64_t nx, int64_t ny, double dx,
   if (j1 > ny - 1) j1 = ny - 1;
   if (i0 > i1 || j0 > j1) return mask;  // rect off the grid ⇒ nothing stamped (all zeros)
   const int64_t nxny = nx * ny;
+  constexpr int64_t JET_IMPINGED_FACE_DIR = 5;  // canonical outward +z face direction
   for (std::size_t f = 0; f < wetted.size(); ++f) {
+    if (dir[f] != JET_IMPINGED_FACE_DIR) continue;
     const int64_t c = wetted[f];
     const int64_t col = c % nxny;  // c >= 0 ⇒ the in-layer column index
     const int64_t i = col % nx;
@@ -489,6 +492,23 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
   std::vector<SimWarning> jetWarnings;
   if (input.flooded->jet.has_value()) {
     jet = jetChfMultiplier(*input.flooded->jet, JetChfSat{sat.rhoF, sat.rhoG, sat.hfg, sat.sigma});
+    if (jet.applied) {
+      std::vector<uint8_t> candidate = classifyJetFootprint(
+          nx, ny, dx, wetted, faces.dir, input.flooded->jet->target);
+      const bool hasCreditedFace =
+          std::any_of(candidate.begin(), candidate.end(), [](uint8_t v) { return v == 1; });
+      if (hasCreditedFace) {
+        jetFace = std::move(candidate);
+      } else {
+        // Withdraw the credit before warning construction: no override/transfer/cap advisory may
+        // describe a ceiling that lands on no physical top-facing face.
+        jet.multiplier = 1.0;
+        jet.applied = false;
+        jet.capped = false;
+        jet.floored = false;
+        jet.reasons = {JetChfReason::TargetNoOverlap};
+      }
+    }
     // Warning surface (D-E12-5/6): hard-drop reasons are collected into ONE dropped warning
     // naming the first (they are mutually exclusive by construction — the resolver returns at
     // the first one); transfer reasons are collected into ONE transfer warning listing all of
@@ -522,7 +542,6 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
       }
     }
     if (!transfer.empty()) jetWarnings.push_back(jetChfTransfer(transfer));
-    if (jet.applied) jetFace = classifyJetFootprint(nx, ny, dx, wetted, input.flooded->jet->target);
   }
   // The per-face divisor scale. `applied` false ⇒ 1.0 exactly ⇒ q/1.0 == q in IEEE-754, so the
   // walk below is byte-identical to the pre-E12 walk on every jet-absent run.

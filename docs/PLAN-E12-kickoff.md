@@ -326,13 +326,13 @@ solve-for inheritance (plate + coupled); warning severities; web-twin parity.
   `plate-flooded-jet-solvefor-chf-r404a` (CHF-bound solve-for, uncapped correlation ceiling,
   the ratio-metric parity fixture), `plate-flooded-jet-capped-r404a` (the same rig forward where
   the 3.0 clamp binds), `coupled-singlestage-r290-jet-chf` (`carryJetSpec` end-to-end).
-  RIG NOTE, recorded because it is a trap and not an implementation detail: floodedPool wets
-  `allExceptBase`, so at `floodLevel` 0.5 the submerged faces are perimeter side faces only, and
-  a CENTRED die ties the peak-flux face across four symmetric perimeter faces — under which
-  EVERY proper sub-rect footprint is a measured no-op. The fixtures push the die against the
-  x = 0 wall so the peak family is unique, and the committed pins carry both directions (the
-  wall band moves the answer; the same array aimed at the far corner is bit-identical to
-  jet-absent).
+  RIG NOTE, amended by review issues #56–#58: jet credit is stamped only on canonical +z
+  (`BoundaryFaces.dir == 5`) wetted faces. The fixtures therefore use a fully submerged plate,
+  a centred load, and a realizable 3x3 array over a centred 30x30 mm top-surface target. A target
+  with no top-face cell-centre overlap is a hard drop (`targetNoOverlap`), not an applied no-op;
+  an edge target that includes the first cell centre remains credited. The committed pins carry
+  both directions: the centred top target moves the answer, while a wholly off-plate target is
+  bit-identical to jet-absent apart from the explicit dropped-warning disclosure.
 - Gate: `goldens:check` — 43 existing byte-matched, new cases additive.
 
 ### δ — evidence + close (commits 6–7)
@@ -352,8 +352,9 @@ the ceiling, and under fins there is no validated single-phase jet correlation a
 honest middle — a diagnostic line marking the flux below which Cooper overpredicts `h` under a
 jet — is recorded as a possible later nicety, not part of this epic.
 
-Also out of scope (recorded): any change to Cooper `h` or its envelope; orientation and
-fin-confinement CHF factors (both would make the check *stricter* — a separate, welcome epic);
+Also out of scope (recorded): any change to Cooper `h` or its envelope; non-normal jet
+orientation and fin-confinement CHF factors (both would make the check *stricter* — a separate,
+welcome epic; this tier now credits only the modeled normal impact on canonical +z faces);
 subcooled-feed credit (does not apply at saturation); transition-boiling / post-CHF modeling
 (deliberately out of scope repo-wide — unstable, hysteretic, unreliable correlations); any UI
 work beyond surfacing the new diagnostic and warnings.

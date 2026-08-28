@@ -304,6 +304,9 @@ enum class JetChfReason : uint8_t {
   SpecInvalid = 0,
   /// The target footprint rect is degenerate — a credit with nothing to apply to.
   TargetRange,
+  /// The valid target rect overlaps no top-facing boundary face, so no physical surface can
+  /// receive the authored credit.
+  TargetNoOverlap,
   /// H ≥ kJetStandoffPoolLimitM: the Katto & Kunihiro pool-boiling gate.
   StandoffPoolLimit,
   /// Arrival velocity below kJetVelocityFloor — the jet has died before reaching the plate.

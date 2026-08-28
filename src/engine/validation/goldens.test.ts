@@ -189,13 +189,10 @@ describe('validation ledger — golden byte-gate', () => {
 //
 // The counterfactuals also carry the two facts the fixtures were designed around and that a
 // reader cannot recover from the bytes:
-//   * NON-VACUITY — the credit really moves the answer on THIS rig (uplift x2.16 plate,
-//     x2.63 coupled), so the fixture is not a jet-shaped decoration on a jet-absent number;
-//   * FACE LOCALITY — the same array aimed at the far corner reproduces the jet-absent result
-//     BIT-for-BIT, which is what "the ceiling rises only inside the footprint" means for a
-//     whole-plate artifact. (floodedPool wets allExceptBase and this rig's die sits against the
-//     x = 0 wall, so the peak submerged-face family lives on that wall — the authored 9 mm band
-//     covers it; the corner does not.)
+//   * NON-VACUITY — the top-face credit really moves the answer on THIS rig (uplift x1.77 plate,
+//     x1.93 coupled), so the fixture is not a jet-shaped decoration on a jet-absent number;
+//   * EMPTY-OVERLAP SAFETY — moving the same valid array wholly off-plate hard-drops it and
+//     reproduces the jet-absent solve apart from the named dropped warning.
 // =============================================================================================
 describe('validation ledger — E12 jet fixtures actually fire', () => {
   /** Deep-copy a committed case so a counterfactual edit cannot leak into the byte-gate above. */
@@ -212,19 +209,10 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     delete floodedOf(c)!.jet;
     return c;
   };
-  /**
-   * Aim the SAME array at the MIRRORED far wall — the x = 60 mm perimeter band, a submerged
-   * region that is not the peak-flux family (the die is pushed against the x = 0 wall).
-   *
-   * It has to be the same SHAPE, not just a different place: under review A-2 the correlation's
-   * A_r = N·A_n/A_s is evaluated on the credited surface, so a 12x12 mm corner would be a
-   * different (and, with a 51 mm array span, an unrealizable) array. A 9 x 60 mm band on the
-   * opposite wall keeps every correlation input identical and moves ONLY where the credit lands,
-   * which is exactly what a face-locality witness has to hold fixed.
-   */
-  const aimAtFarWall = (g: GoldenCase): GoldenCase => {
+  /** Move the same 30x30 mm array just beyond the plate without changing any correlation input. */
+  const aimOutsidePlate = (g: GoldenCase): GoldenCase => {
     const c = clone(g);
-    floodedOf(c)!.jet!.target = { x: 0.051, y: 0, w: 0.009, d: 0.06 };
+    floodedOf(c)!.jet!.target = { x: 0.061, y: 0.015, w: 0.03, d: 0.03 };
     return c;
   };
 
@@ -260,16 +248,12 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     expect(b.bindingConstraint).toBe('chf');
     expect(s.bindingConstraint).toBe('chf');
     expect(s.converged).toBe(true);
-    // Realized landings on this rig. The uplift (x2.089) is the fixture's whole reason to exist.
-    // Re-authored under review A-2 — a 1x7 line of 2 mm nozzles at an 8.5 mm pitch, which FITS the
-    // 9 x 60 mm band (51 mm span) and whose cells tile it to within 6.8 %. The array it replaced
-    // (3x3 at a 5 mm pitch) spans 10 mm into a 9 mm band and is now correctly hard-dropped.
-    expect(b.allowablePower).toBe(114.453125);
-    expect(s.allowablePower).toBe(239.0625);
-    // Probe counts, realized and pinned (the #52 lesson): the exit fires on BOTH runs and the
-    // jet did not change how the bracket is walked, only where it lands.
+    // Realized landings on the fully submerged, centred 3x3 top-surface array.
+    expect(b.allowablePower).toBe(288.28125);
+    expect(s.allowablePower).toBe(510.9375);
+    // Probe counts, realized and pinned (the #52 lesson): the exit fires on both runs.
     expect(b.solves).toBe(12);
-    expect(s.solves).toBe(12);
+    expect(s.solves).toBe(13);
     // THE composition-invariant claim, on a committed fixture: the landing's own stashed chfRatio
     // — now the EFFECTIVE-CHF ratio — sits in the exit's band, measured by an exit that has never
     // heard of jets and was not edited by this arc.
@@ -284,44 +268,38 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     expect(codesOf(withJet)).not.toContain('JET_CHF_DROPPED');
     expect(codesOf(noJet)).not.toContain('JET_CHF_TRANSFER');
 
-    // FACE LOCALITY: the same array aimed at the mirrored far wall reproduces the jet-absent
-    // solve BIT-for-BIT — the credit exists, applies, warns, and changes nothing off its
-    // footprint. "BIT-for-BIT apart from the warning list": the far-wall run legitimately emits
-    // JET_CHF_TRANSFER, so the warnings are substituted before the canonical-JSON comparison and
-    // the preceding assertion is what makes that substitution honest.
-    const farWall = solveCase(aimAtFarWall(jetSolveFor), props).result;
-    expect(codesOf(farWall)).toContain('JET_CHF_TRANSFER');
-    expect(canonicalStringify(farWall, 0)).toBe(
-      canonicalStringify({ ...(noJet as object), warnings: (farWall as PlateSimResult).warnings }, 0),
+    // The same valid array moved wholly off-plate is withdrawn before diagnostics are published.
+    const outside = solveCase(aimOutsidePlate(jetSolveFor), props).result;
+    expect(codesOf(outside)).toContain('JET_CHF_DROPPED');
+    expect(codesOf(outside)).not.toContain('JET_CHF_TRANSFER');
+    expect(canonicalStringify(outside, 0)).toBe(
+      canonicalStringify({ ...(noJet as object), warnings: (outside as PlateSimResult).warnings }, 0),
     );
-    expect(sfOf(farWall).allowablePower).toBe(b.allowablePower);
-    // PEAK-FACE COVERAGE, stated as a pin rather than left to the fixture's provenance: the band
-    // DOES contain the peak-flux face, because the credit moved the landing at all — and the
-    // mirrored band does NOT, because it did not. Both directions, one rig.
-    expect(s.allowablePower!).toBeGreaterThan(2 * b.allowablePower!);
+    expect(sfOf(outside).allowablePower).toBe(b.allowablePower);
+    expect(s.allowablePower!).toBeGreaterThan(1.5 * b.allowablePower!);
   });
 
   it('plate-flooded-jet-capped-r404a: the printed ceiling IS the 3.0 cap, not the correlation', { timeout: 120_000 }, () => {
     const withJet = solveCase(jetCapped, props).result;
     const noJet = solveCase(stripJet(jetCapped), props).result;
     // The cap is load-bearing physics-limiting machinery here, not a safety belt: the correlation
-    // asked for 3.73x at 2 m/s and the applied multiplier is EXACTLY 3.00x. The message says so,
+    // asked for 3.08x at 2 m/s and the applied multiplier is EXACTLY 3.00x. The message says so,
     // verbatim, and it is byte-frozen in the fixture.
     expect(codesOf(withJet)).toContain('JET_CHF_CAPPED');
     expect((withJet as PlateSimResult).warnings.find((w) => w.code === 'JET_CHF_CAPPED')!.message).toBe(
-      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.57x) - the ceiling claim ' +
+      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.08x) - the ceiling claim ' +
         'is the cap, not the correlation value.',
     );
     // B-1/C-1: and the sentence a user actually reads names the ceiling it divided by. Before the
-    // remediation this fixture printed "92.22% of Zuber CHF" on a rig sitting at 276.67 % of the
+    // remediation this fixture would have described a cap-limited run as plain Zuber CHF.
     // plain pool limit — the same misreading that opened this epic, in the dangerous direction.
     expect((withJet as PlateSimResult).warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')!.message).toBe(
-      'peak pool flux is 92.22% of the jet-informed CHF ceiling (up to 3.00x Zuber inside the ' +
+      'peak pool flux is 93.98% of the jet-informed CHF ceiling (up to 3.00x Zuber inside the ' +
         'footprint) — fin-tip dryout risk (threshold check, not a prediction)',
     );
     // ...while the jet-absent counterfactual keeps the BYTE-FROZEN pre-E12 wording.
     expect((noJet as PlateSimResult).warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')!.message).toBe(
-      'peak pool flux is 276.67% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)',
+      'peak pool flux is 281.94% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)',
     );
     // And the ceiling the peak walk actually divided by is that cap: the jet-absent peak ratio is
     // 3.00x the jet-enabled one on the same field (the walk's own arithmetic, read back out of
@@ -341,11 +319,11 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     expect(s.converged).toBe(true);
     // floodedFromLoop REBUILDS the pool spec from the re-solved cold loop at every candidate, so
     // without carryJetSpec this number would be the jet-absent one — the credit would be silently
-    // dropped by the coupled path while the plate-local path kept it. Realized uplift x2.530.
-    expect(b.allowablePower).toBe(96.09375);
-    expect(s.allowablePower).toBe(243.125);
+    // dropped by the coupled path while the plate-local path kept it. Realized uplift x1.929.
+    expect(b.allowablePower).toBe(264.375);
+    expect(s.allowablePower).toBe(510);
     expect(b.solves).toBe(14);
-    expect(s.solves).toBe(14);
+    expect(s.solves).toBe(15);
     expect(codesOf(withJet)).toContain('JET_CHF_TRANSFER');
     expect(codesOf(noJet)).not.toContain('JET_CHF_TRANSFER');
     // Same band claim as the plate fixture, through the coupled controller's own exit.
@@ -355,4 +333,3 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     }
   });
 });
-

@@ -120,8 +120,9 @@ std::vector<cryo::conduction::RobinFace> buildFloodedRobin(const FloodedRobinArg
 /// Parallel to `wetted`, like classifySubmerged. Purely geometric: the z extent is irrelevant
 /// (submergence is classifySubmerged's job, and the two masks compose at the seam).
 std::vector<uint8_t> classifyJetFootprint(int64_t nx, int64_t ny, double dx,
-                                          const std::vector<int64_t>& wetted,
-                                          const cryo::FloodedJetTarget& target);
+                                           const std::vector<int64_t>& wetted,
+                                           const std::vector<int64_t>& dir,
+                                           const cryo::FloodedJetTarget& target);
 
 // --------------------------------------------------------------------------------------------
 // index.ts — runFloodedPool

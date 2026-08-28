@@ -636,6 +636,13 @@ export interface FloodedJetTarget {
 }
 
 /**
+ * Structural upper bound for an authored flooded-jet count. This is the shared signed 32-bit
+ * domain carried by the native engine; it is deliberately distinct from the correlation's fitted
+ * database ceiling (36), above which valid arrays merely receive a transfer warning.
+ */
+export const FLOODED_JET_COUNT_MAX = 2_147_483_647;
+
+/**
  * E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
  * flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
  * target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
@@ -656,7 +663,7 @@ export interface FloodedJetTarget {
  * guessing — the clamp-and-warn rule of record (D-E12-5).
  */
 export interface FloodedJetSpec {
-  /** Jet count N in the array (≥ 1). */
+  /** Integer jet count N in the array (1..FLOODED_JET_COUNT_MAX). */
   jets: number;
   /** Nozzle exit diameter d, m. */
   nozzleDiameter: number;

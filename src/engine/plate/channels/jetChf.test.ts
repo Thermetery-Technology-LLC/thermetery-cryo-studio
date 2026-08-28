@@ -26,7 +26,7 @@
  * indistinguishable from "the warning is hardcoded on".
  */
 import { describe, expect, it } from 'vitest';
-import type { FloodedJetSpec } from '../../types';
+import { FLOODED_JET_COUNT_MAX, type FloodedJetSpec } from '../../types';
 import {
   JET_CELL_MISMATCH_TOLERANCE,
   JET_CHF_MULTIPLIER_CAP,
@@ -621,6 +621,27 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
       expect(r.multiplier, c.what).toBeGreaterThan(1.0);
       expect(r.reasons, `${c.what}: ${reasonsOf(r)}`).toContain(c.reason);
       expect(isJetChfHardDrop(c.reason as never), c.what).toBe(false);
+    }
+  });
+
+  it('enforces the shared integral jet-count domain before correlation or override', () => {
+    const sat = designSat();
+    const invalid = [0, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY,
+      FLOODED_JET_COUNT_MAX + 1];
+    for (const jets of invalid) {
+      const spec = { ...refSpec(1.0), jets, chfMultiplier: 2 };
+      const r = jetChfMultiplier(spec, sat);
+      expect(r.applied, `N=${jets}`).toBe(false);
+      expect(r.multiplier, `N=${jets}`).toBe(1);
+      expect(r.reasons, `N=${jets}`).toEqual(['specInvalid']);
+    }
+
+    for (const jets of [1, FLOODED_JET_COUNT_MAX]) {
+      const spec = { ...refSpec(1.0), jets, chfMultiplier: 2 };
+      const r = jetChfMultiplier(spec, sat);
+      expect(r.applied, `N=${jets}`).toBe(true);
+      expect(r.multiplier, `N=${jets}`).toBe(2);
+      expect(r.reasons, `N=${jets}`).toEqual(['override']);
     }
   });
 

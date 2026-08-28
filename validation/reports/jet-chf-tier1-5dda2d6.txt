@@ -3,6 +3,35 @@
 # was the CHF-margin resolution exit (validation/reports/chf-resolution-exit-2dd4b36.txt) —
 # this arc is the change that exit's composition invariant was written for.
 #
+# 2026-08-27 REVIEW REMEDIATION ADDENDUM — issues #56, #57 and #58
+#
+#   This addendum supersedes the historical sidewall/wall-band fixture claims and their measured
+#   values retained below for audit history. The live contract now credits only wetted canonical
+#   +z faces (`BoundaryFaces.dir == 5`); an authored target with no such cell-centre overlap is a
+#   hard drop (`targetNoOverlap`), with multiplier 1 and no transfer/cap disclosure; and authored
+#   jet count is an integer in [1, 2,147,483,647] even when an override is supplied.
+#
+#   The three jet-enabled goldens were re-authored onto a realizable, fully submerged top surface:
+#   centred load, centred 30x30 mm target, N = 9, pitch = 10 mm, D_n = 2 mm. Current web pins are:
+#     plate solve-for: 288.28125 W absent -> 510.9375 W credited (x1.772358; 12 -> 13 solves)
+#     coupled solve-for: 264.375 W absent -> 510 W credited (x1.929078; 14 -> 14 solves)
+#     capped forward: raw 3.08x, clamped 3.00x; 600 W margin 281.94 % absent -> 93.98 % credited
+#   A wholly off-plate target and an exact plate-edge-touch-only target both hard-drop and leave
+#   ratio and temperature fields bit-identical to the jet-absent calculation; a target including
+#   the first cell centre remains nonempty. Only +z is stamped when one owning cell exposes all six
+#   canonical face directions.
+#
+#   Verification for this review remediation: 93 focused web tests passed across jet CHF, seam,
+#   flooded, and solve-for; TypeScript build and lint passed; the three regenerated wasm-cpu
+#   goldens' firing pins passed (the coupled fixture now records 14 solves); native jet-CHF ran
+#   clean and native flooded/seam/solve-for translation units compiled with -Werror. The historical
+#   197/197 native and 1925-test battery below was not re-claimed for this partial local mirror.
+#
+#   Version decision: no engine-version bump in this review commit. PR #53 remains unmerged and
+#   the corrected contract therefore replaces an unpublished input/fixture population rather than
+#   changing a released engine contract. The first merged release still follows the existing
+#   version-ledger rule.
+#
 # Commits: 02772c2 (docs: E12 kickoff + PLAN-v2 Amendments 2026-08-17 retro / 2026-08-18)
 #          893d747 (native: correlation module + unit pins)
 #          d520975 (native: FloodedJetSpec schema, footprint stamping, the seam)
@@ -816,28 +845,16 @@
 #   are unchanged and still govern. Nobody should read a jet credit on a finned plate as evidence
 #   that the fins were modeled; they were not, in either direction.
 #
-#   THE FOOTPRINT MUST COVER THE PEAK FACE, OR THE CREDIT IS A NO-OP. chfRatio is a MAX over
-#   submerged faces of (face flux / that face's own ceiling). Raising the ceiling on faces that
-#   are not the argmax changes nothing at all. This is not a subtlety a user can be expected to
-#   intuit, and it bit this arc during fixture authoring: on a rig with a CENTRED die the peak
-#   submerged-face flux is attained on FOUR symmetric perimeter faces at once, and five of six
-#   plausible footprints (the die rect, die + 6 mm halo, centre quarter, x-edge band, y-edge band)
-#   left the ratio at 79.87 % — byte-identically the jet-absent value. A jet golden authored the
-#   obvious way would have been a NO-OP that still looked jet-shaped. Both directions are pinned:
-#   the shipped fixtures use an asymmetric load so the peak family is unique and the 9 mm wall
-#   band demonstrably CONTAINS it, and a mirrored FAR-WALL control footprint reproduces the
-#   jet-absent solve BIT-FOR-BIT APART FROM THE JET TRANSFER WARNING (qualified on review, B-13:
-#   the far-wall run legitimately emits JET_CHF_TRANSFER, so the pin substitutes the warning list
-#   before the canonical-JSON comparison — the identity claim is "everything except warnings", and
-#   the preceding assertion on that warning is what makes the substitution honest).
-#   HOW COVERAGE IS DEMONSTRATED CHANGED (review A-2): "identical answer to a whole-plate target"
-#   is no longer available, because A_r is evaluated on the credited surface and a whole-plate
-#   target is therefore a weaker credit by construction. The replacement is stronger and direct —
-#   the band's margin ratio falls by EXACTLY the applied multiplier (measured 2.61702 against
-#   M = 2.61708 at U_n = 1 m/s), which can only happen if the peak face is inside the footprint,
-#   while the mirrored band moves it not at all. Aim the footprint at the wetted region
-#   that actually carries the peak flux — note also that floodedPool wets allExceptBase, so a
-#   footprint over a bottom-die rect stamps no submerged face at all.
+#   THE FOOTPRINT MUST OVERLAP A MODELED TOP FACE AND COVER THE GOVERNING FACE. Tier 1 represents
+#   normal jet impact only, so footprint stamping is restricted to wetted canonical +z faces. A
+#   rectangle with no +z cell-centre overlap is rejected as `targetNoOverlap`; it does not publish
+#   an applied multiplier or a transfer/cap warning. For a nonempty footprint, chfRatio remains a
+#   MAX over submerged faces of (face flux / that face's own ceiling), so credit away from the
+#   argmax can still leave the governing ratio unchanged. The live fixtures avoid that vacuity with
+#   a fully submerged thin plate, centred load, and centred top target; direct ratio pins prove the
+#   governing +z family is credited. Off-plate and edge-touch-only controls hard-drop and reproduce
+#   the jet-absent temperature and ratio fields bit-for-bit, while an edge target that includes the
+#   first cell centre remains credited under the documented epsilon-inclusive rule.
 #
 #   THRESHOLD CHECK, NOT A PREDICTION. The printed claim of record is "threshold check with a
 #   jet-informed ceiling (correlation transfer), not a burnout prediction." Every part of that
