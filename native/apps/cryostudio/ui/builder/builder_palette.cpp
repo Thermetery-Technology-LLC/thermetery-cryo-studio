@@ -13,15 +13,20 @@
 //     — matching what the CSS actually puts on screen, not the JSX source casing.
 //   - No small-caps/letter-spacing font variant is wired (same accepted gap as
 //     ui/results_view.cpp's cardTitle/sectionTitle) — color + case are the load-bearing match.
+//   - The embedded UI asset is regular DejaVu Sans only, so the CSS title/name 650/600 weights
+//     remain regular here. Line boxes and wrapping follow device-pixel-aligned CSS geometry.
 //   - .palette-card's :active translateY(1px) press nudge is not reproduced (purely decorative).
 #include "ui/builder/builder_palette.hpp"
 
+#include "ui/builder/builder_palette_layout.hpp"
 #include "ui/ui_scale.hpp"
 
 #include <imgui.h>
 
 #include <algorithm>
 #include <cfloat>
+#include <cstdio>
+#include <cstring>
 
 #include "cryo/app/builder_interaction.hpp"
 #include "cryo/app/graph_types.hpp"
@@ -47,32 +52,6 @@ ImU32 mixColor(ImU32 a, ImU32 b, float t) {
   return ImGui::ColorConvertFloat4ToU32(r);
 }
 
-// builder.css .palette-card box model (CSS px — the palette pane is never zoomed, but every
-// value scales with the session UI scale: explicit-size AddText/CalcTextSizeA bypass
-// FontScaleDpi, so these must carry the Windows display scale themselves; the browser gets
-// the same effect from devicePixelRatio. Draw, measurement, and the InvisibleButton hit rect
-// all derive from ONE snapshot, so text can never overflow its card (fix 2026-07-11).
-struct PalettePx {
-  float titleFont, nameFont, descFont, hintFont;
-  float iconBox, iconGlyph, iconRadius, cardRadius, padX, padY, gap, vGap;
-};
-PalettePx palettePx() {
-  const float s = uiScale();
-  PalettePx px;
-  px.titleFont = 11.0f * s;
-  px.nameFont = 13.0f * s;
-  px.descFont = 11.0f * s;
-  px.hintFont = 11.5f * s;
-  px.iconBox = 32.0f * s;
-  px.iconGlyph = 20.0f * s;
-  px.iconRadius = 6.0f * s;  // calc(var(--radius) - 2px)
-  px.cardRadius = 8.0f * s;  // var(--radius)
-  px.padX = 9.0f * s;
-  px.padY = 8.0f * s;
-  px.gap = 10.0f * s;   // icon <-> text column gap
-  px.vGap = 6.0f * s;   // .builder-palette flex gap between cards
-  return px;
-}
 constexpr ImU32 kIconBoxBg = IM_COL32(0, 0, 0, 64);  // rgba(0,0,0,0.25)
 
 // Palette.tsx ORDER (PART_KINDS order happens to match; spelled out for contract clarity).
@@ -99,56 +78,138 @@ const char* descriptionFor(cryo::app::PartKind kind) {
   return "";
 }
 
-struct CardMetrics {
-  float textColW{0};
-  ImVec2 nameSz{0, 0};
-  ImVec2 descSz{0, 0};  // .y is the WRAPPED height at textColW
-  float rowH{0};        // max(icon box, name+desc column)
-  float cardH{0};
-};
+const char* nextWrappedLineStart(const char* text, const char* end) {
+  while (text < end && (*text == ' ' || *text == '\t')) ++text;
+  if (text < end && *text == '\r') ++text;
+  if (text < end && *text == '\n') ++text;
+  return text;
+}
 
-CardMetrics measureCard(ImFont* font, const PalettePx& px, cryo::app::PartKind kind,
-                        float fullWidth) {
-  CardMetrics m;
-  m.textColW = std::max(0.0f, fullWidth - 2.0f * px.padX - px.iconBox - px.gap);
-  m.nameSz = font->CalcTextSizeA(px.nameFont, FLT_MAX, 0.0f, cryo::app::partLabel(kind));
-  m.descSz = font->CalcTextSizeA(px.descFont, FLT_MAX, m.textColW, descriptionFor(kind));
-  const float textColH = m.nameSz.y + m.descSz.y;
-  m.rowH = std::max(px.iconBox, textColH);
-  m.cardH = 2.0f * px.padY + m.rowH;
-  return m;
+template <typename Fn>
+void forEachWrappedLine(ImFont* font, float fontSize, float wrapWidth, const char* text, Fn fn) {
+  if (font == nullptr || text == nullptr || *text == '\0') return;
+  const char* cursor = text;
+  const char* end = text + std::strlen(text);
+  int line = 0;
+  while (cursor < end) {
+    const char* lineEnd = font->CalcWordWrapPosition(fontSize, cursor, end, wrapWidth);
+    // ImGui guarantees progress even when the width is narrower than one glyph. Retain a local
+    // guard because this adapter is the shared measurement/draw boundary.
+    if (lineEnd <= cursor) lineEnd = cursor + 1;
+    fn(line, cursor, lineEnd);
+    ++line;
+    cursor = nextWrappedLineStart(lineEnd, end);
+  }
+}
+
+BuilderPaletteWrappedMetrics measureBuilderPaletteWrappedText(ImFont* font, float fontSize,
+                                                               float lineAdvance,
+                                                               float wrapWidth,
+                                                               const char* text) {
+  int lineCount = 0;
+  float maxWidth = 0.0f;
+  forEachWrappedLine(font, fontSize, std::max(1.0f, wrapWidth), text,
+                     [&](int, const char* begin, const char* end) {
+                       maxWidth = std::max(
+                           maxWidth,
+                           font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, begin, end).x);
+                       ++lineCount;
+                     });
+  return builderPaletteWrappedMetrics(lineCount, maxWidth, lineAdvance);
+}
+
+void drawBuilderPaletteWrappedText(ImDrawList* drawList, ImFont* font, float fontSize,
+                                   float lineAdvance, ImVec2 lineBoxTop, ImU32 color,
+                                   const char* text, float wrapWidth,
+                                   const ImVec4* fineClipRect = nullptr) {
+  const float glyphInset = std::max(0.0f, (lineAdvance - fontSize) * 0.5f);
+  forEachWrappedLine(font, fontSize, std::max(1.0f, wrapWidth), text,
+                     [&](int line, const char* begin, const char* end) {
+                       const ImVec2 pos(
+                           builderPaletteSnapPx(lineBoxTop.x),
+                           builderPaletteSnapPx(lineBoxTop.y + glyphInset + lineAdvance * line));
+                       drawList->AddText(font, fontSize, pos, color, begin, end, 0.0f,
+                                         fineClipRect);
+                     });
+}
+
+BuilderPaletteCardMetrics measureBuilderPaletteCard(ImFont* font,
+                                                     const BuilderPalettePx& px,
+                                                     float fullWidth, const char* name,
+                                                     const char* description) {
+  const float textColumnWidth =
+      std::max(1.0f, fullWidth - 2.0f * (px.cardBorder + px.padX) - px.iconBox - px.gap);
+  const float nameWidth = font->CalcTextSizeA(px.nameFont, FLT_MAX, 0.0f, name).x;
+  const BuilderPaletteWrappedMetrics desc = measureBuilderPaletteWrappedText(
+      font, px.descFont, px.descLine, textColumnWidth, description);
+  return builderPaletteCardMetrics(px, fullWidth, nameWidth, desc);
 }
 
 // Draws one full-width palette card and returns true iff it was clicked this frame.
-bool drawPaletteCard(ImDrawList* dl, ImFont* font, const PalettePx& px,
+bool drawPaletteCard(ImDrawList* dl, ImFont* font, const BuilderPalettePx& px,
                      cryo::app::PartKind kind, float width) {
-  const CardMetrics m = measureCard(font, px, kind, width);
+  const char* label = cryo::app::partLabel(kind);
+  const BuilderPaletteCardMetrics m =
+      measureBuilderPaletteCard(font, px, width, label, descriptionFor(kind));
   const ImVec2 cardMin = ImGui::GetCursorScreenPos();
-  ImGui::InvisibleButton(cryo::app::toString(kind), ImVec2(width, m.cardH));
+  ImGui::InvisibleButton(cryo::app::toString(kind), ImVec2(width, m.cardHeight));
   const bool hovered = ImGui::IsItemHovered();
   const bool clicked = ImGui::IsItemClicked();
-  if (hovered) ImGui::SetTooltip("Add %s", cryo::app::partLabel(kind));
-  const ImVec2 cardMax(cardMin.x + width, cardMin.y + m.cardH);
+  const ImVec2 cardMax(cardMin.x + width, cardMin.y + m.cardHeight);
 
   // .palette-card (+ :hover border-color/background mixes)
   const ImU32 bg = hovered ? mixColor(kAccent, kPanel2, 0.07f) : kPanel2;
   const ImU32 border = hovered ? mixColor(kAccent, kBorder, 0.45f) : kBorder;
   dl->AddRectFilled(cardMin, cardMax, bg, px.cardRadius);
-  dl->AddRect(cardMin, cardMax, border, px.cardRadius, 1.0f);
+  const float borderInset = px.cardBorder * 0.5f;
+  dl->AddRect(ImVec2(cardMin.x + borderInset, cardMin.y + borderInset),
+              ImVec2(cardMax.x - borderInset, cardMax.y - borderInset), border,
+              px.cardRadius, 0, px.cardBorder);
 
-  const float rowTop = cardMin.y + px.padY;
-  const float iconTop = rowTop + (m.rowH - px.iconBox) * 0.5f;
-  const ImVec2 iconMin(cardMin.x + px.padX, iconTop);
+  const float rowTop = cardMin.y + px.cardBorder + px.padY;
+  const float iconTop = rowTop + (m.rowHeight - px.iconBox) * 0.5f;
+  const ImVec2 iconMin(cardMin.x + px.cardBorder + px.padX, iconTop);
   const ImVec2 iconMax(iconMin.x + px.iconBox, iconMin.y + px.iconBox);
   dl->AddRectFilled(iconMin, iconMax, kIconBoxBg, px.iconRadius);
   const ImVec2 iconCenter((iconMin.x + iconMax.x) * 0.5f, (iconMin.y + iconMax.y) * 0.5f);
   drawPartIcon(dl, kind, iconCenter, px.iconGlyph, partKindColor(kind));
 
   const float textX = iconMax.x + px.gap;
-  const float textTop = rowTop + (m.rowH - (m.nameSz.y + m.descSz.y)) * 0.5f;
-  dl->AddText(font, px.nameFont, ImVec2(textX, textTop), kText, cryo::app::partLabel(kind));
-  dl->AddText(font, px.descFont, ImVec2(textX, textTop + m.nameSz.y), kMuted,
-              descriptionFor(kind), nullptr, m.textColW);
+  const float textTop = rowTop + (m.rowHeight - m.textBlockHeight) * 0.5f;
+  const ImVec4 textClip(textX, cardMin.y + px.cardBorder,
+                        cardMax.x - px.cardBorder - px.padX,
+                        cardMax.y - px.cardBorder);
+  const float nameGlyphInset = std::max(0.0f, (px.nameLine - px.nameFont) * 0.5f);
+  dl->AddText(font, px.nameFont,
+              ImVec2(builderPaletteSnapPx(textX),
+                     builderPaletteSnapPx(textTop + nameGlyphInset)),
+              kText, label, nullptr, 0.0f, &textClip);
+  drawBuilderPaletteWrappedText(
+      dl, font, px.descFont, px.descLine, ImVec2(textX, textTop + px.nameLine), kMuted,
+      descriptionFor(kind), m.textColumnWidth, &textClip);
+
+  // Match browser title-tooltip posture: stationary + short delay, then place the popup outside
+  // the card. An immediate mouse-following tooltip can cover the very description it explains.
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+    char tooltip[96];
+    std::snprintf(tooltip, sizeof(tooltip), "Add %s", label);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 textSize = ImGui::CalcTextSize(tooltip);
+    const ImVec2 tooltipSize(textSize.x + 2.0f * style.WindowPadding.x,
+                             textSize.y + 2.0f * style.WindowPadding.y);
+    const ImGuiViewport* viewport = ImGui::GetWindowViewport();
+    const BuilderPaletteRect workArea{
+        {viewport->WorkPos.x, viewport->WorkPos.y},
+        {viewport->WorkPos.x + viewport->WorkSize.x,
+         viewport->WorkPos.y + viewport->WorkSize.y}};
+    const BuilderPaletteTooltipPlacement placement = placeBuilderPaletteTooltip(
+        {{cardMin.x, cardMin.y}, {cardMax.x, cardMax.y}},
+        {tooltipSize.x, tooltipSize.y}, workArea, px.tooltipGap);
+    if (placement.visible) {
+      ImGui::SetNextWindowPos(ImVec2(placement.pos.x, placement.pos.y), ImGuiCond_Always);
+      ImGui::SetTooltip("%s", tooltip);
+    }
+  }
 
   return clicked;
 }
@@ -158,17 +219,23 @@ bool drawPaletteCard(ImDrawList* dl, ImFont* font, const PalettePx& px,
 void drawBuilderPalette(cryo::app::AppState& app, BuilderUiState& ui) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   ImFont* font = ImGui::GetFont();
-  const PalettePx px = palettePx();
-  const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+  const BuilderPalettePx px = builderPalettePx(uiScale());
+  // ImGui's symmetric child padding has already been removed from this region. Reserve the
+  // remaining CSS border-right so the 216px border-box yields the web's exact card width.
+  const float width =
+      std::max(1.0f, ImGui::GetContentRegionAvail().x - px.paneBorderRight);
 
   // .palette-title: "Parts" + text-transform:uppercase -> the literal rendered bytes "PARTS".
   {
     const ImVec2 pos = ImGui::GetCursorScreenPos();
-    dl->AddText(font, px.titleFont, pos, kMuted, "PARTS");
-    const float titleH = font->CalcTextSizeA(px.titleFont, FLT_MAX, 0.0f, "PARTS").y;
-    ImGui::Dummy(ImVec2(width, titleH));
+    const float glyphInset = std::max(0.0f, (px.titleLine - px.titleFont) * 0.5f);
+    dl->AddText(font, px.titleFont,
+                ImVec2(builderPaletteSnapPx(pos.x),
+                       builderPaletteSnapPx(pos.y + glyphInset)),
+                kMuted, "PARTS");
+    ImGui::Dummy(ImVec2(width, px.titleLine));
   }
-  ImGui::Dummy(ImVec2(width, px.vGap + 4.0f * uiScale()));  // flex gap(6) + h3 margin-bottom(4)
+  ImGui::Dummy(ImVec2(width, px.vGap + px.titleMarginBottom));
 
   for (cryo::app::PartKind kind : kOrder) {
     if (drawPaletteCard(dl, font, px, kind, width)) {
@@ -181,12 +248,27 @@ void drawBuilderPalette(cryo::app::AppState& app, BuilderUiState& ui) {
   const char* hint =
       "Wire parts left \xE2\x86\x92 right following the refrigerant flow, back into the "
       "compressor suction.";
-  const ImVec2 hintSz = font->CalcTextSizeA(px.hintFont, FLT_MAX, width, hint);
+  const BuilderPaletteWrappedMetrics hintMetrics = measureBuilderPaletteWrappedText(
+      font, px.hintFont, px.hintLine, width, hint);
+  const float hintBlockHeight = px.hintPadTop + hintMetrics.height;
   const float remaining = ImGui::GetContentRegionAvail().y;
-  if (remaining > hintSz.y) ImGui::Dummy(ImVec2(width, remaining - hintSz.y));
+  if (remaining > hintBlockHeight) ImGui::Dummy(ImVec2(width, remaining - hintBlockHeight));
+  ImGui::Dummy(ImVec2(width, px.hintPadTop));
   const ImVec2 hintPos = ImGui::GetCursorScreenPos();
-  dl->AddText(font, px.hintFont, hintPos, kMuted, hint, nullptr, width);
-  ImGui::Dummy(ImVec2(width, hintSz.y));
+  drawBuilderPaletteWrappedText(dl, font, px.hintFont, px.hintLine, hintPos, kMuted, hint,
+                                width);
+  ImGui::Dummy(ImVec2(width, hintMetrics.height));
+
+  // CSS .builder-palette owns an opaque border-right. Paint it last in the CHILD draw list so
+  // the child background cannot cover it; expand the clip from the content rect to the full pane.
+  const ImVec2 paneMin = ImGui::GetWindowPos();
+  const ImVec2 paneMax(paneMin.x + ImGui::GetWindowSize().x,
+                       paneMin.y + ImGui::GetWindowSize().y);
+  const float borderX = paneMax.x - px.paneBorderRight * 0.5f;
+  dl->PushClipRect(paneMin, paneMax, false);
+  dl->AddLine(ImVec2(borderX, paneMin.y), ImVec2(borderX, paneMax.y), kBorder,
+              px.paneBorderRight);
+  dl->PopClipRect();
 }
 
 }  // namespace cryostudio::ui

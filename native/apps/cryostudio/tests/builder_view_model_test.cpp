@@ -8,6 +8,7 @@
 
 #include "cryo/app/builder_layout.hpp"
 #include "cryo/app/condenser_thermal.hpp"
+#include "ui/builder/builder_palette_layout.hpp"
 #include "ui/builder/builder_view_model.hpp"
 
 namespace {
@@ -145,6 +146,90 @@ void deferredInspectorOrdering() {
         "mismatched deferred action fails closed without a store patch");
 }
 
+void paletteLayoutContract() {
+  using namespace cryostudio::ui;
+
+  // Explicit-size ImDrawList text is snapped to the integer baked atlas instead of being
+  // linearly resampled. Pin the full Windows scale matrix and the independent CSS line boxes.
+  {
+    const BuilderPalettePx px100 = builderPalettePx(1.0f);
+    check(approx(px100.titleFont, 11.0) && approx(px100.titleLine, 16.0) &&
+              approx(px100.nameFont, 13.0) && approx(px100.nameLine, 19.0) &&
+              approx(px100.descFont, 11.0) && approx(px100.descLine, 14.0) &&
+              approx(px100.hintFont, 12.0) && approx(px100.hintLine, 16.0),
+          "palette typography aligns to physical pixels at 100% DPI");
+
+    const BuilderPalettePx px125 = builderPalettePx(1.25f);
+    check(approx(px125.titleFont, 14.0) && approx(px125.titleLine, 20.0) &&
+              approx(px125.nameFont, 16.0) && approx(px125.nameLine, 24.0) &&
+              approx(px125.descFont, 14.0) && approx(px125.descLine, 18.0) &&
+              approx(px125.hintFont, 14.0) && approx(px125.hintLine, 20.0),
+          "palette typography rounds explicit fonts and CSS line boxes at 125% DPI");
+
+    const BuilderPalettePx px150 = builderPalettePx(1.5f);
+    check(approx(px150.titleFont, 17.0) && approx(px150.titleLine, 24.0) &&
+              approx(px150.nameFont, 20.0) && approx(px150.nameLine, 28.0) &&
+              approx(px150.descFont, 17.0) && approx(px150.descLine, 21.0) &&
+              approx(px150.hintFont, 17.0) && approx(px150.hintLine, 24.0),
+          "palette typography rounds explicit fonts and CSS line boxes at 150% DPI");
+    check(px150.titleLine > px150.titleFont && px150.nameLine > px150.nameFont &&
+              px150.descLine > px150.descFont && px150.hintLine > px150.hintFont,
+          "palette CSS leading leaves positive space between glyph rows at fractional DPI");
+
+    const BuilderPalettePx px200 = builderPalettePx(2.0f);
+    check(approx(px200.titleFont, 22.0) && approx(px200.titleLine, 32.0) &&
+              approx(px200.nameFont, 26.0) && approx(px200.nameLine, 38.0) &&
+              approx(px200.descFont, 22.0) && approx(px200.descLine, 29.0) &&
+              approx(px200.hintFont, 23.0) && approx(px200.hintLine, 32.0),
+          "palette typography aligns to physical pixels at 200% DPI");
+    check(approx(builderPaletteSnapPx(72.5f), 73.0),
+          "palette glyph origins snap to physical pixels as well as glyph sizes");
+  }
+
+  // At 100%, the web's 216px border-box minus 10px horizontal padding and its 1px right border
+  // yields a 195px card. A two-line description is 19px name + 2*14px desc, and the card's own
+  // border-box adds both 1px borders and both 8px paddings: 2*(1+8) + 47 = exactly 65px.
+  {
+    const BuilderPalettePx px = builderPalettePx(1.0f);
+    const BuilderPaletteWrappedMetrics description =
+        builderPaletteWrappedMetrics(2, 120.0f, px.descLine);
+    const BuilderPaletteCardMetrics card =
+        builderPaletteCardMetrics(px, 195.0f, 72.0f, description);
+    check(approx(px.cardBorder, 1.0) && approx(px.panePadX, 10.0) &&
+              approx(px.panePadY, 12.0) && approx(px.paneBorderRight, 1.0) &&
+              approx(px.hintPadTop, 10.0),
+          "palette carries the scaled CSS borders, pane padding, and hint padding");
+    check(description.lineCount == 2 && approx(description.height, 28.0) &&
+              approx(card.textColumnWidth, 133.0) && approx(card.textBlockHeight, 47.0) &&
+              approx(card.rowHeight, 47.0) && approx(card.cardHeight, 65.0),
+          "palette two-line card includes CSS line boxes, padding, and both borders");
+
+    const BuilderPaletteCardMetrics card150 = builderPaletteCardMetrics(
+        builderPalettePx(1.5f), 292.5f, 108.0f,
+        builderPaletteWrappedMetrics(2, 180.0f, builderPalettePx(1.5f).descLine));
+    check(approx(card150.textColumnWidth, 199.5) && approx(card150.cardHeight, 97.0),
+          "palette two-line card remains border-box safe at 150% DPI");
+  }
+
+  // Tooltips prefer the right of the card and are never allowed to obscure it. If a detached
+  // viewport offers no non-overlapping slot, the redundant tooltip is suppressed.
+  {
+    const BuilderPaletteRect card{{10.0f, 20.0f}, {210.0f, 85.0f}};
+    const BuilderPaletteSize tooltip{100.0f, 30.0f};
+    const BuilderPaletteTooltipPlacement right = placeBuilderPaletteTooltip(
+        card, tooltip, {{0.0f, 0.0f}, {800.0f, 600.0f}}, 8.0f);
+    check(right.visible && approx(right.pos.x, 218.0) && approx(right.pos.y, 20.0),
+          "palette tooltip sits just right of the card when the viewport has room");
+
+    const BuilderPaletteTooltipPlacement narrow = placeBuilderPaletteTooltip(
+        card, tooltip, {{0.0f, 0.0f}, {215.0f, 200.0f}}, 8.0f);
+    check(!narrow.visible,
+          "palette tooltip is suppressed rather than covering cards in a narrow viewport");
+    check(kBuilderPaletteShowsScrollbarOnOverflow,
+          "palette keeps web overflow-y:auto behavior instead of hiding its scrollbar");
+  }
+}
+
 void builderLifetime() {
   using namespace cryo::app;
   using namespace cryostudio::ui;
@@ -219,6 +304,7 @@ void builderLifetime() {
 int main() {
   inspectorLifetime();
   deferredInspectorOrdering();
+  paletteLayoutContract();
   builderLifetime();
   return failures == 0 ? 0 : 1;
 }
