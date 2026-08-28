@@ -316,8 +316,8 @@ export const JET_DENSITY_RATIO_MAX = 96.0;
  */
 export type JetChfReason =
   // ---- HARD-DROP: multiplier 1.0, applied = false ----
-  /** Spec malformed: N < 1, non-finite/non-positive geometry, or the drive is not exactly one of
-   *  nozzleVelocity XOR volumetricFlow. */
+  /** Spec malformed: N is not a safe integer in [1, FLOODED_JET_COUNT_MAX], geometry is
+   *  non-finite/non-positive, or the drive is not exactly one of nozzleVelocity XOR volumetricFlow. */
   | 'specInvalid'
   /** The target footprint rect is degenerate — a credit with nothing to apply to. */
   | 'targetRange'

@@ -81,11 +81,13 @@ export function classifySubmerged(
 
 /**
  * E12 (D-E12-1) JET FOOTPRINT STAMPING: per-wetted-face membership in the jet target region.
- * 1 iff the face's owning cell COLUMN (i, j) lies inside the rect, using the EXACT same
- * eps-inclusive cell-centre rule findLoadedCells applies to heat-source rects
+ * 1 iff the face is canonical +z (`dir === 5`) AND its owning cell COLUMN (i, j) lies inside the
+ * rect, using the EXACT same eps-inclusive cell-centre rule findLoadedCells applies to heat-source
+ * rects
  * (eps = 1e-9·dx; i in [ceil((x−eps)/dx − 0.5), floor((x+w+eps)/dx − 0.5)], same in j, clamped
  * to the grid) — so a jet aimed at a die's rect covers exactly the columns that die loads.
- * Parallel to `wetted`, like classifySubmerged. Purely geometric: the z extent is irrelevant
+ * `dir` and the returned mask are parallel to `wetted`, like classifySubmerged. Purely geometric:
+ * the z extent is irrelevant
  * (submergence is classifySubmerged's job, and the two masks compose at the seam).
  *
  * Native twin: cryo::plate::classifyJetFootprint (plate/src/flooded.{hpp,cpp}).

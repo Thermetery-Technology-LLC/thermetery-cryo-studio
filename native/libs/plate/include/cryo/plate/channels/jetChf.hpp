@@ -299,8 +299,8 @@ JetArrayShape jetArrayShape(int jets);
 /// hard-drop reasons withdraw the credit entirely; the rest fire alongside an APPLIED credit.
 enum class JetChfReason : uint8_t {
   // ---- HARD-DROP: multiplier 1.0, applied = false ----
-  /// Spec malformed: N < 1, non-finite/non-positive geometry, or the drive is not exactly one of
-  /// nozzleVelocity XOR volumetricFlow.
+  /// Spec malformed: N is outside [1, FLOODED_JET_COUNT_MAX], geometry is
+  /// non-finite/non-positive, or the drive is not exactly one of nozzleVelocity XOR volumetricFlow.
   SpecInvalid = 0,
   /// The target footprint rect is degenerate — a credit with nothing to apply to.
   TargetRange,
