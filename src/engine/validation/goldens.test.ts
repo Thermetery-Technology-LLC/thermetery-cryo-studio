@@ -69,7 +69,7 @@ const caseFiles = readdirSync(CASES_DIR)
   .filter((f) => !DEFERRED_CASE_IDS.has(loadCase(f).caseId));
 
 describe('validation ledger — golden byte-gate', () => {
-  it('the 47 committed cases are all present', () => {
+  it('the 48 committed cases are all present', () => {
     // An explicit count makes a deleted case fail closed. Keep this number in sync only as part
     // of a reviewed fixture add/remove change; validation/README.md is the coverage inventory.
     // 43 -> 46 with the E12 jet-impingement effective-CHF trio (D-E12-8): two plate-flooded
@@ -78,7 +78,13 @@ describe('validation ledger — golden byte-gate', () => {
     // 46 -> 47 with the E12γ from-cycle drive (coupled-singlestage-r290-jet-fromcycle-chf): the
     // jet's array-total flow resolved from the SOLVED cold loop at every probe of a CHF-bound
     // coupled bracket. Additive again — all 46 earlier fixtures are byte-frozen across that add.
-    expect(caseFiles.length).toBe(47);
+    // 47 -> 48 with the E12δ partially-flooded jet case (#57), merged up from feat/jet-ui: every
+    // jet fixture above authors floodLevel 1, which makes the seam's `footprint ∧ submerged`
+    // composition VACUOUS in the whole golden population — an all-ones submerged mask composes
+    // with anything. That case is the same rig at floodLevel 0.8, where the +z faces are dry and
+    // the credit must be withdrawn. Additive through the sanctioned missing-file path on its own
+    // branch: goldens:gen wrote exactly that one file and REFUSED all 46 others there.
+    expect(caseFiles.length).toBe(48);
   });
 
   // A coupled solve-for re-solves the whole cycle AND rebuilds a 128-knot EOS SatTable for every
@@ -218,6 +224,26 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     floodedOf(c)!.jet!.target = { x: 0.061, y: 0.015, w: 0.03, d: 0.03 };
     return c;
   };
+  /**
+   * E12δ (A4) — THE LOCALITY CONTROL, restored at the golden-ledger level. 13c7a1a replaced the
+   * old far-wall mirrored control with the off-plate hard drop above, which proves a DIFFERENT
+   * property (emptiness safety, not credit-position sensitivity): after it, nothing in the golden
+   * layer distinguished "the credit landed where the peak is" from "the credit landed anywhere".
+   *
+   * This re-aims the array at a 10x10 mm corner patch far from the centred die, ON the plate and
+   * ON its top surface, so the credit is genuinely APPLIED with a real multiplier — and the
+   * reported ceiling must not move, because chfRatio is a MAX over faces and the governing face is
+   * not in the footprint. A_r is evaluated on the credited surface (A-2), so the array is restated
+   * for the new rect: N = 1 at a 10 mm pitch tiles 100 mm² exactly, span 0 ≤ 10 mm.
+   */
+  const aimAtFarCorner = (g: GoldenCase): GoldenCase => {
+    const c = clone(g);
+    const jet = floodedOf(c)!.jet as Record<string, unknown>;
+    jet.target = { x: 0, y: 0, w: 0.01, d: 0.01 };
+    jet.jets = 1;
+    jet.pitch = 0.01;
+    return c;
+  };
 
   const sfOf = (r: unknown) => (r as PlateSimResult).solveForResult!;
   const codesOf = (r: unknown) => (r as PlateSimResult).warnings.map((w) => w.code);
@@ -280,6 +306,58 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     );
     expect(sfOf(outside).allowablePower).toBe(b.allowablePower);
     expect(s.allowablePower!).toBeGreaterThan(1.5 * b.allowablePower!);
+
+    // A4 — LOCALITY, at the ledger level. The same fixture with the array re-aimed at a far corner
+    // of the SAME top surface: the credit is applied (transfer disclosure fires, no drop) and the
+    // multiplier is real, yet the landing is the jet-absent landing exactly, because the governing
+    // face is outside the footprint. This is the pin the off-plate control above cannot make — it
+    // is the one that fails if the seam ever stops reading the mask (mutation MW6: mFace = jetM).
+    const corner = solveCase(aimAtFarCorner(jetSolveFor), props).result;
+    expect(codesOf(corner)).toContain('JET_CHF_TRANSFER');
+    expect(codesOf(corner)).not.toContain('JET_CHF_DROPPED');
+    // The credit really is worth something where it landed — a small-number accident would make
+    // the equality below vacuous. Read out of the message's own jet-informed arm.
+    const cornerM = Number(
+      /up to ([\d.]+)x Zuber inside the footprint/.exec(
+        (corner as PlateSimResult).warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')!.message,
+      )![1],
+    );
+    expect(cornerM).toBeGreaterThan(1.5);
+    expect(sfOf(corner).allowablePower).toBe(b.allowablePower);
+    expect(sfOf(corner).solves).toBe(b.solves);
+  });
+
+  // E12δ (#57) — the 47th case: the same rig at floodLevel 0.8. Its whole reason for existing is
+  // that the other three jet fixtures author floodLevel 1, where the submerged mask is all-ones
+  // and the seam's `footprint ∧ submerged` composition cannot be observed at all.
+  const jetPartial = loadCase('plate-flooded-jet-partialflood-r404a.json');
+
+  it('plate-flooded-jet-partialflood-r404a: dry +z faces withdraw the credit, and say so', { timeout: 120_000 }, () => {
+    const withJet = solveCase(jetPartial, props).result;
+    const noJet = solveCase(stripJet(jetPartial), props).result;
+    // Realized landing, jet-absent and jet-authored: the SAME number. On this 8 mm plate at
+    // floodLevel 0.8 the liquid line sits below every +z cell centre, so the eligible set is empty
+    // however the target is aimed, and the credit is withdrawn before any advisory is built.
+    expect(sfOf(noJet).allowablePower).toBe(243.75);
+    expect(sfOf(withJet).allowablePower).toBe(243.75);
+    expect(sfOf(withJet).solves).toBe(12);
+    expect(sfOf(withJet).bindingConstraint).toBe('chf');
+    // The whole result — every voxel, every scalar — is the jet-absent result plus the drop row.
+    expect(canonicalStringify(withJet, 0)).toBe(
+      canonicalStringify({ ...(noJet as object), warnings: (withJet as PlateSimResult).warnings }, 0),
+    );
+    expect((withJet as PlateSimResult).warnings.find((w) => w.code === 'JET_CHF_DROPPED')!.message).toBe(
+      'jet CHF: no jet credit applied (targetNoOverlap) - the effective ceiling stays at the ' +
+        'Zuber value everywhere.',
+    );
+    for (const code of ['JET_CHF_TRANSFER', 'JET_CHF_CAPPED', 'JET_CHF_OVERRIDE', 'JET_CHF_FLOORED']) {
+      expect(codesOf(withJet)).not.toContain(code);
+    }
+    // ...and the margin sentence is the BYTE-FROZEN Zuber arm, identical to the jet-absent run.
+    const marginOf = (r: unknown) =>
+      (r as PlateSimResult).warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')!.message;
+    expect(marginOf(withJet)).toBe(marginOf(noJet));
+    expect(marginOf(withJet)).toContain('% of Zuber CHF');
   });
 
   it('plate-flooded-jet-capped-r404a: the printed ceiling IS the 3.0 cap, not the correlation', { timeout: 120_000 }, () => {
@@ -294,8 +372,9 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
         'is the cap, not the correlation value.',
     );
     // B-1/C-1: and the sentence a user actually reads names the ceiling it divided by. Before the
-    // remediation this fixture would have described a cap-limited run as plain Zuber CHF.
-    // plain pool limit — the same misreading that opened this epic, in the dangerous direction.
+    // remediation this fixture would have described a cap-limited run sitting at 281.94 % of the
+    // plain pool limit as a percentage "of Zuber CHF" — the same misreading that opened this epic,
+    // in the dangerous direction.
     expect((withJet as PlateSimResult).warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')!.message).toBe(
       'peak pool flux is 93.98% of the jet-informed CHF ceiling (up to 3.00x Zuber inside the ' +
         'footprint) — fin-tip dryout risk (threshold check, not a prediction)',

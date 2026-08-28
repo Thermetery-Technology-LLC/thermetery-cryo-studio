@@ -94,7 +94,7 @@ import type { BoundaryFaces, VoxelGrid } from '../voxelize';
 import { cooperPoolH, zuberCHF } from '../channels/correlations';
 import { isJetChfHardDrop, jetChfMultiplier, type JetChfResult } from '../channels/jetChf';
 import { makeSatInterp } from '../channels/satTable';
-import { buildFloodedRobin, classifyJetFootprint, classifySubmerged, floodedZLevel } from './robin';
+import { buildFloodedRobin, clampFloodLevel, classifyJetFootprint, classifySubmerged, floodedZLevel } from './robin';
 import {
   buildFreeVolumeProfile,
   characteristicQuality,
@@ -392,12 +392,35 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     jet = jetChfMultiplier(flooded.jet, { rhoF: sat.rhoF, rhoG: sat.rhoG, hfg: sat.hfg, sigma: sat.sigma });
     if (jet.applied) {
       const candidate = classifyJetFootprint(nx, ny, dx, wetted, faces.dir, flooded.jet.target);
-      if (candidate.some((credited) => credited === 1)) {
+      // E12δ (#57): THE GUARD TESTS THE ELIGIBLE SET, NOT THE FOOTPRINT. The seam below walks
+      // SUBMERGED faces only (`if (sub[i] !== 1) continue`), so the set that can actually receive
+      // the credit is footprint ∧ submerged. Testing the footprint alone let a jet aimed at a DRY
+      // top face report `applied` with a full transfer/cap/override advisory surface while no face
+      // received anything — on a solid plate every `+z` face lives in the top layer, so ANY
+      // floodLevel < 1 made the credit structurally impossible. Intersecting here is also what
+      // makes `jetFace` itself honest; the seam already skipped these faces, so a surviving credit
+      // is bit-identical to before.
+      //
+      // WHICH LEVEL. The jet resolve is once-per-run and level-independent by construction, and it
+      // is kept that way: the M1 arm has one authored level for the whole run, so the guard uses
+      // it; the chargeInverse arm's level is solved per iterate and unknown here, so the guard
+      // uses the UPPER BOUND (fully flooded). An eligible set empty at full flood is empty at
+      // every level the inverse could accept, so the drop stays sound, and a non-empty one never
+      // drops — that arm is byte-unchanged.
+      const jetLevel = flooded.chargeInverse ? 1 : clampFloodLevel(input.floodLevel ?? 0.5);
+      const jetSub = classifySubmerged(nx, ny, dx, wetted, floodedZLevel(kminSolid, kmaxSolid, dx, jetLevel));
+      let eligible = false;
+      for (let f = 0; f < candidate.length; f++) {
+        if (jetSub[f] !== 1) candidate[f] = 0;
+        else if (candidate[f] === 1) eligible = true;
+      }
+      if (eligible) {
         jetFace = candidate;
       } else {
-        // A syntactically valid rect can still miss the physical top-facing surface entirely.
-        // Withdraw the credit before publishing diagnostics so no override/transfer/cap advisory
-        // can claim an effective ceiling that lands on no face.
+        // A syntactically valid rect can still miss the physical top-facing surface entirely, or
+        // hit one that is above the liquid line. Withdraw the credit before publishing
+        // diagnostics so no override/transfer/cap advisory can claim an effective ceiling that
+        // lands on no face.
         jet = {
           ...jet,
           multiplier: 1,
@@ -887,9 +910,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
 
   // --- M1: user-set level (P2 behavior, byte-stable) ---------------------------------
   const rawLevel = input.floodLevel ?? 0.5;
-  let floodLevel = rawLevel;
-  if (!(rawLevel >= 0)) floodLevel = 0;
-  else if (!(rawLevel <= 1)) floodLevel = 1;
+  const floodLevel = clampFloodLevel(rawLevel);
   if (floodLevel !== rawLevel || !Number.isFinite(rawLevel)) {
     warnings.push(floodLevelClamped(rawLevel, floodLevel));
   }

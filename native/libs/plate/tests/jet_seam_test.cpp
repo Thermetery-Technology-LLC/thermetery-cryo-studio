@@ -229,6 +229,80 @@ void footprintMatchesLoadStamping() {
         "footprint: only +z is credited; side/bore walls and underside are excluded");
 }
 
+// --- 1b. #56 AC-3: the SKYLINE predicate, on real bore geometry -----------------------------------
+// The case the orientation filter alone cannot close (E12δ). A cross-drilled channel is open at
+// both x walls, so classifyVoids marks it VOID_OUTSIDE and AllExceptBase WETS it — and the solid
+// immediately beneath it presents a canonical +z FLOOR. `dir` cannot tell that floor apart from
+// the plate's own top surface; only exposure can. Built on the REAL geometry plumbing
+// (classifyVoids → collectBoundaryFaces), not on hand-written parallel arrays, so the bore faces
+// this asserts about are the ones the engine would actually hand the classifier.
+// Web twin: jetSeam.test.ts "#56 AC-3: an outside-connected BORE floor is never credited".
+void boreFloorIsNotSkyline() {
+  const int64_t nx = 5, ny = 5, nz = 5;
+  const double dx = 1e-3;
+  std::vector<uint8_t> solid(static_cast<std::size_t>(nx * ny * nz), 1);
+  const auto at = [nx, ny](int64_t i, int64_t j, int64_t k) {
+    return static_cast<std::size_t>(i + nx * j + nx * ny * k);
+  };
+  // A channel through the whole x extent at (j = 2, k = 2) — open at both x walls.
+  for (int64_t i = 0; i < nx; ++i) solid[at(i, 2, 2)] = 0;
+  // A one-cell PIT at the top of column (0,0): that column's skyline is k = 3, not k = 4. Without
+  // it, "topmost solid cell" and "the nz−1 layer" would be indistinguishable here (mutation:
+  // stamping k == nz−1 instead of the per-column max passes every other check below).
+  solid[at(0, 0, 4)] = 0;
+  cc::GridView grid;
+  grid.nx = nx;
+  grid.ny = ny;
+  grid.nz = nz;
+  grid.dx = dx;
+  grid.solid = &solid;
+  const std::vector<uint8_t> cls = cc::classifyVoids(grid);
+  const cc::BoundaryFaces faces = cc::collectBoundaryFaces(grid, cls, cc::WettedMode::AllExceptBase);
+
+  // The premise, asserted rather than assumed: the channel IS wetted and DOES present +z floors.
+  std::size_t upFaces = 0, boreFloors = 0;
+  for (std::size_t f = 0; f < faces.wetted.size(); ++f) {
+    if (faces.dir[f] != 5) continue;
+    ++upFaces;
+    if (faces.wetted[f] / (nx * ny) == 1) ++boreFloors;
+  }
+  check(boreFloors == static_cast<std::size_t>(nx),
+        "bore: the channel floor really is a wetted +z family",
+        num(static_cast<double>(boreFloors)));
+  check(upFaces == static_cast<std::size_t>(nx * ny + nx),
+        "bore: 25 skyline faces + 5 bore floors are offered to the classifier",
+        num(static_cast<double>(upFaces)));
+
+  const std::vector<uint8_t> mask = cp::classifyJetFootprint(
+      nx, ny, dx, faces.wetted, faces.dir,
+      cryo::FloodedJetTarget{0.0, 0.0, static_cast<double>(nx) * dx, static_cast<double>(ny) * dx});
+  std::size_t stamped = 0;
+  for (std::size_t f = 0; f < faces.wetted.size(); ++f) stamped += mask[f];
+  // Exactly one credited face per column — 25, not the 30 an orientation-only predicate stamps.
+  check(stamped == static_cast<std::size_t>(nx * ny),
+        "bore: exactly one credited face per column (no bore floor is credited)",
+        num(static_cast<double>(stamped)));
+  // ...and per column it is the TOPMOST solid cell's +z face: k = 4 everywhere except the pit
+  // column (0,0), where it is k = 3.
+  std::set<int64_t> creditedCols;
+  bool allDirUp = true, layersRight = true;
+  for (std::size_t f = 0; f < faces.wetted.size(); ++f) {
+    if (mask[f] != 1) continue;
+    if (faces.dir[f] != 5) allDirUp = false;
+    const int64_t col = faces.wetted[f] % (nx * ny);
+    const int64_t k = faces.wetted[f] / (nx * ny);
+    creditedCols.insert(col);
+    const int64_t expectK = (col == 0) ? 3 : 4;  // column (0,0) is the pit
+    if (k != expectK) layersRight = false;
+  }
+  check(allDirUp, "bore: every credited face is canonical +z");
+  check(creditedCols.size() == static_cast<std::size_t>(nx * ny),
+        "bore: every column in the rect contributes exactly once",
+        num(static_cast<double>(creditedCols.size())));
+  check(layersRight,
+        "bore: the credited face is the column's TOPMOST solid cell (k = 3 in the pit column)");
+}
+
 // --- 2. the seam scales chfRatio by exactly 1/M, and touches nothing else -----------------------
 void seamScalesTheCeiling() {
   const cryo::SatTable table = syntheticTable();
@@ -650,10 +724,75 @@ void footprintOffPlate() {
         "off-plate: an eps-inclusive target reaching the first cell centre remains applied");
 }
 
+// --- 8. E12δ (#57): a jet on DRY +z faces is a hard drop, not a silent no-op ----------------------
+// The seam credits `footprint ∧ submerged`; the guard used to test `footprint` alone. On a solid
+// plate every +z face lives in the top layer, so at ANY floodLevel < 1 the eligible set is EMPTY
+// and the credit is structurally impossible — yet the run reported `applied` with a full
+// transfer/cap/override advisory surface and a UI ceiling nothing received. This rig IS that
+// state: a 4 mm plate at floodLevel 0.8 puts the liquid line at 3.2 mm and the +z cell centres at
+// 3.5 mm. With floodLevel 1 everywhere else in this file, nothing else pins it.
+// Web twin: jetSeam.test.ts "E12δ: a jet on DRY +z faces is a hard drop, not a silent no-op".
+void partiallyFloodedTopFacesDrop() {
+  const cryo::SatTable table = syntheticTable();
+  PlateSimInput dryBase = boxInput();
+  dryBase.floodLevel = 0.8;
+  const PlateSimResult base = cp::simulatePlate(dryBase, table);
+  check(base.ok, "dry +z: base solve ok", base.error.value_or(""));
+  check(!base.solveForFloodedChf->jetApplied, "dry +z: base run has no jet credit");
+
+  // The SAME spec that applies at floodLevel 1 elsewhere in this file: non-empty footprint,
+  // in-envelope array, an override on top so the drop cannot be blamed on the correlation.
+  // Nothing about the jet changed — only the liquid line.
+  cryo::FloodedJetSpec spec = jetSpec(1.0, kWholePlate);
+  spec.chfMultiplier = 2.0;
+  PlateSimInput dryIn = dryBase;
+  dryIn.flooded->jet = spec;
+  const PlateSimResult dry = cp::simulatePlate(dryIn, table);
+  check(dry.ok, "dry +z: solve ok", dry.error.value_or(""));
+  check(!dry.solveForFloodedChf->jetApplied && dry.solveForFloodedChf->jetMultiplier == 1.0,
+        "dry +z: the ineligible credit is WITHDRAWN at multiplier 1",
+        num(dry.solveForFloodedChf->jetMultiplier));
+  check(!dry.solveForFloodedChf->jetCapped && !dry.solveForFloodedChf->jetFloored,
+        "dry +z: neither cap nor floor survives the withdrawal");
+  check(bitEq(ratioOf(dry), ratioOf(base)) && fieldsEqual(dry, base),
+        "dry +z: ratio and field are bit-identical to no jet", num(ratioOf(dry)));
+  check(messageOf(dry, "JET_CHF_DROPPED") ==
+            "jet CHF: no jet credit applied (targetNoOverlap) - the effective ceiling stays at "
+            "the Zuber value everywhere.",
+        "dry +z: the drop names targetNoOverlap", messageOf(dry, "JET_CHF_DROPPED"));
+  check(!hasCode(dry, "JET_CHF_TRANSFER") && !hasCode(dry, "JET_CHF_OVERRIDE") &&
+            !hasCode(dry, "JET_CHF_CAPPED") && !hasCode(dry, "JET_CHF_FLOORED"),
+        "dry +z: not one applied-credit advisory survives the withdrawal");
+
+  // THE DISCRIMINATOR. The footprint is NOT what changed: raise the level to 1 and the identical
+  // spec on the identical mesh applies at its full override multiplier. A guard that tested the
+  // footprint alone would pass every check above with `applied` still true, so this pair is what
+  // makes the eligible-set intersection a tested rule rather than an accident of geometry.
+  PlateSimInput wetIn = boxInput();
+  wetIn.flooded->jet = spec;
+  const PlateSimResult wet = cp::simulatePlate(wetIn, table);
+  check(wet.solveForFloodedChf->jetApplied && wet.solveForFloodedChf->jetMultiplier == 2.0,
+        "dry +z: the SAME spec at floodLevel 1 applies at the full override multiplier",
+        num(wet.solveForFloodedChf->jetMultiplier));
+  check(!hasCode(wet, "JET_CHF_DROPPED"), "dry +z: no drop at floodLevel 1");
+
+  // A PARTIAL level that still submerges the top layer keeps the credit: the rule is the liquid
+  // line against the +z cell CENTRES (3.5 mm here), not "floodLevel must be exactly 1".
+  PlateSimInput nearlyFull = boxInput();
+  nearlyFull.floodLevel = 0.9;  // zLevel 3.6 mm > 3.5 mm ⇒ the +z faces are submerged
+  nearlyFull.flooded->jet = spec;
+  const PlateSimResult partial = cp::simulatePlate(nearlyFull, table);
+  check(partial.solveForFloodedChf->jetApplied && partial.solveForFloodedChf->jetMultiplier == 2.0,
+        "dry +z: floodLevel 0.9 submerges the +z centres, so the credit stands",
+        num(partial.solveForFloodedChf->jetMultiplier));
+  check(!hasCode(partial, "JET_CHF_DROPPED"), "dry +z: no drop at floodLevel 0.9");
+}
+
 }  // namespace
 
 int main() {
   footprintMatchesLoadStamping();
+  boreFloorIsNotSkyline();
   seamScalesTheCeiling();
   faceLocality();
   dropSemantics();
@@ -663,6 +802,7 @@ int main() {
   marginSentenceNamesTheEffectiveCeiling();
   unrealizableArrayDropsThroughTheSeam();
   footprintOffPlate();
+  partiallyFloodedTopFacesDrop();
   return exitCode();
 }
 

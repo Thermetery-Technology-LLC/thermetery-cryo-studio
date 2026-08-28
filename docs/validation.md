@@ -17,9 +17,10 @@ the fixture was generated. Full schema and canonicalization details live in
 
 ### Selected foundational cases
 
-The enforced system suite currently contains **47** fixture pairs. The nine cases below are
-foundational examples rather than a complete inventory; subsequent E5, E7, E8, v0.4–v0.6, E9, E12
-and E12γ coverage is enforced by the count guard in `src/engine/validation/goldens.test.ts`.
+The enforced system suite currently contains **48** fixture pairs. The nine cases below are
+foundational examples rather than a complete inventory; subsequent E5, E7, E8, v0.4–v0.6, E9, E12,
+E12γ and E12δ coverage is enforced by the count guard in
+`src/engine/validation/goldens.test.ts`.
 
 | caseId | proves |
 |---|---|
