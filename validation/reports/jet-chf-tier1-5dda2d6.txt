@@ -14,7 +14,7 @@
 #   The three jet-enabled goldens were re-authored onto a realizable, fully submerged top surface:
 #   centred load, centred 30x30 mm target, N = 9, pitch = 10 mm, D_n = 2 mm. Current web pins are:
 #     plate solve-for: 288.28125 W absent -> 510.9375 W credited (x1.772358; 12 -> 13 solves)
-#     coupled solve-for: 264.375 W absent -> 510 W credited (x1.929078; 14 -> 14 solves)
+#     coupled solve-for: 264.375 W absent -> 510 W credited (x1.929078; 14 -> 15 solves)
 #     capped forward: raw 3.08x, clamped 3.00x; 600 W margin 281.94 % absent -> 93.98 % credited
 #   A wholly off-plate target and an exact plate-edge-touch-only target both hard-drop and leave
 #   ratio and temperature fields bit-identical to the jet-absent calculation; a target including
@@ -23,7 +23,7 @@
 #
 #   Verification for this review remediation: 93 focused web tests passed across jet CHF, seam,
 #   flooded, and solve-for; TypeScript build and lint passed; the three regenerated wasm-cpu
-#   goldens' firing pins passed (the coupled fixture now records 14 solves); native jet-CHF ran
+#   goldens' firing pins passed (the coupled fixture now records 15 solves); native jet-CHF ran
 #   clean and native flooded/seam/solve-for translation units compiled with -Werror. The historical
 #   197/197 native and 1925-test battery below was not re-claimed for this partial local mirror.
 #
