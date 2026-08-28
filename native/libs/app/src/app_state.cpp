@@ -1098,7 +1098,7 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
     // ---------------------------------------------------------------------------------------
     // E12β FLOODED-POOL pair (the jet UI arc's shipped demo; mirror of designPresets.ts). Both
     // entries are the SAME rig — the procedural 60 × 60 × 8 mm sample cold plate fully flooded with
-    // R404A at 1.2 bar (the pool state of the three shipped E12 jet goldens: Tsat 231.249 K,
+    // R404A at 1.2 bar (the pool state of the two R404A plate jet goldens: Tsat 231.249 K,
     // ρf/ρg ≈ 201, Zuber CHF ≈ 238.5 kW/m²) under a CENTRED 12 × 24 mm die at 253 W (a 14900K
     // package at its PL2/MTP) — and differ in exactly one field: the jet array. That is the point:
     // loading one after the other shows what the jet credit is worth on an otherwise identical
@@ -1126,9 +1126,8 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
 
     // The jet variant. Geometry is deliberately A-2 WELL-POSED on the FULL TOP FACE (E12 review
     // A-2, jetChf.hpp): the footprint covers the whole 60 × 60 mm plate and the full pool submerges
-    // its canonical +z faces — the demo-safe choice, because with a CENTRED die the peak +z flux is
-    // attained on
-    // several faces at once and a proper sub-rect can leave the peak family untouched, crediting
+    // its canonical +z faces — the demo-safe choice, because with a CENTRED die the peak +z flux
+    // is attained on several faces at once and a proper sub-rect can leave the peak family untouched, crediting
     // nothing (E3 reconnaissance F-1) — and the array TILES that footprint EXACTLY:
     // N·pitch² = 36 · (10 mm)² = 3.6e-3 m² == target.w·target.d, so the cell-consistency transfer
     // (A-2(iii)) is silent at a mismatch of 0, the 6 × 6 shape spans (6−1)·10 = 50 mm ≤ 60 mm so

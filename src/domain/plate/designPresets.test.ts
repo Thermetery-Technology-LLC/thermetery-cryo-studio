@@ -536,10 +536,9 @@ describe('E7 mode-showcase presets — app-path solve (real CoolProp)', () => {
 });
 // -----------------------------------------------------------------------------------------------
 // E12beta FLOODED-POOL pair (the jet UI arc's shipped demo). CROSS-PRODUCT CONTRACT: these entries
-// must carry the SAME content as the native cryo::app::plateDesignPresets pair (U1B, commit
-// 9326ce6) — same ids, same rig, same array — because the two products share design files and the
-// demo is the same demo. The realized values pinned in the solve test below are the ones U1B
-// measured through the native app path.
+// must carry the SAME content as the native cryo::app::plateDesignPresets pair — same ids, same
+// fully flooded rig, same array — because the two products share design files and the demo is the
+// same demo. The solve test below pins the remediated web/native app-path values directly.
 // -----------------------------------------------------------------------------------------------
 describe('E12beta pool presets — registry, cross-entry rig identity, and A-2 well-posedness', () => {
   const PLAIN = 'thermetery-2hp-404a-14900k';
