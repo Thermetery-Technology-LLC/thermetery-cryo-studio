@@ -1,6 +1,7 @@
 #include "ui/platelab/plate_panel_model.hpp"
 
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -554,6 +555,7 @@ int main() {
   // nothing — a full cover is the demo-safe seed). Without bounds nothing is invented.
   {
     using cryostudio::ui::defaultJetUi;
+    using cryostudio::ui::jetCountFromField;
     using cryostudio::ui::jetFootprintNote;
     using cryostudio::ui::plateFootprintTarget;
     const std::optional<std::array<std::array<double, 3>, 2>> bounds =
@@ -574,6 +576,17 @@ int main() {
               seeded.nozzleVelocity == 1.0 && !seeded.chfMultiplier.has_value() &&
               seeded.target.w == 0.06 && seeded.target.d == 0.06,
           "E12beta: the enable seed is the reference array over the whole plate footprint");
+
+    check(jetCountFromField(1.0) == std::optional<int>(1) &&
+              jetCountFromField(static_cast<double>(cryo::FLOODED_JET_COUNT_MAX)) ==
+                  std::optional<int>(cryo::FLOODED_JET_COUNT_MAX),
+          "E12beta: the jet-count field accepts both inclusive structural bounds");
+    check(!jetCountFromField(0.0).has_value() && !jetCountFromField(1.5).has_value() &&
+              !jetCountFromField(static_cast<double>(cryo::FLOODED_JET_COUNT_MAX) + 1.0)
+                   .has_value() &&
+              !jetCountFromField(std::numeric_limits<double>::quiet_NaN()).has_value() &&
+              !jetCountFromField(std::numeric_limits<double>::infinity()).has_value(),
+          "E12beta: the jet-count field rejects zero, fractions, overflow and non-finite values");
 
     check(!jetFootprintNote(full, bounds).has_value(),
           "E12beta: a covering footprint draws no advisory");

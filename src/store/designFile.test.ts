@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { HeatSourceRect } from '../engine/types';
+import { FLOODED_JET_COUNT_MAX, type HeatSourceRect } from '../engine/types';
 import {
   parseDesignFile,
   serializeDesignFile,
@@ -650,7 +650,11 @@ describe('parseDesignFile persisted-section presence', () => {
     // The same block on the E12γ third drive — the base every from-cycle row varies.
     const { nozzleVelocity: _drop, ...cycleBase } = ok;
     const cycleOk = { ...cycleBase, fromCycle: true };
-    // The SAME seven cases app_state_test.cpp's parseJetConfig table runs, in the same order and
+    const upper = parsed(
+      designJson({ plate: { jet: { ...ok, jets: FLOODED_JET_COUNT_MAX } } }),
+    ).plate.values.jet;
+    expect(upper?.jets).toBe(FLOODED_JET_COUNT_MAX);
+    // The SAME nine cases app_state_test.cpp's parseJetConfig table runs, in the same order and
     // with the same numbering, so a one-sided edit to either reader shows up as a table that no
     // longer matches — plus two web-only cases the native table gets for free from C++'s typing
     // (review A8), and then the NINE E12γ from-cycle rows.
@@ -664,13 +668,15 @@ describe('parseDesignFile persisted-section presence', () => {
     // pre-E12γ wording claimed all three shared the numbering, and this arc extended that claim
     // rather than correcting it.
     const bad: Record<string, unknown>[] = [
-      { ...ok, volumetricFlow: 1e-5 }, // 1/7 BOTH drives ⇒ the D-E12-5 XOR is violated
-      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // 2/7 NEITHER
-      { ...ok, jets: 0 }, // 3/7 N < 1
-      { ...ok, nozzleDiameter: 0 }, // 4/7 non-positive diameter
-      { ...ok, standoff: -1e-3 }, // 5/7 negative standoff
-      { ...ok, target: { x: 0, y: 0, w: 0, d: 0.06 } }, // 6/7 zero-extent footprint
-      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, nozzleVelocity: 1 }, // 7/7 NO target
+      { ...ok, volumetricFlow: 1e-5 }, // 1/9 BOTH drives ⇒ the D-E12-5 XOR is violated
+      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // 2/9 NEITHER
+      { ...ok, jets: 0 }, // 3/9 N < 1
+      { ...ok, jets: 1.5 }, // 4/9 fractional N
+      { ...ok, jets: FLOODED_JET_COUNT_MAX + 1 }, // 5/9 above the shared structural maximum
+      { ...ok, nozzleDiameter: 0 }, // 6/9 non-positive diameter
+      { ...ok, standoff: -1e-3 }, // 7/9 negative standoff
+      { ...ok, target: { x: 0, y: 0, w: 0, d: 0.06 } }, // 8/9 zero-extent footprint
+      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, nozzleVelocity: 1 }, // 9/9 NO target
       { ...ok, pitch: -1 }, // web-only: non-positive pitch
       { ...ok, nozzleDiameter: Number.NaN }, // web-only: non-finite
       // ---- E12γ (R7) from-cycle rows, numbered against app_state_test.cpp's table ----

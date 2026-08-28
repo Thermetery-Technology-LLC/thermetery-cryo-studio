@@ -6,6 +6,7 @@
 import { selectWorkerStatus, useAppStore } from '../../store/appStore';
 import type { PlateChannelsUI } from '../../store/appStore';
 import { solveForSourceLabels, type PlateJetDrive, type PlateJetUI } from '../../store/plateInput';
+import { FLOODED_JET_COUNT_MAX } from '../../engine/types';
 import { fmt, fmtT, fromBar, fromC, fromCm3, fromMm, toBar, toC, toCm3, toGs, toMm } from '../units';
 import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/materialPresets';
 import ChannelsCard from './ChannelsCard';
@@ -19,6 +20,7 @@ import {
   defaultJetUi,
   defaultPouredValue,
   estimateGridCells,
+  jetCountFromField,
   jetFootprintNote,
   jetFromCycleAvailability,
   jetFromCycleDriveNote,
@@ -335,8 +337,8 @@ export default function ControlsPanel() {
               <span>Jet impingement</span>
             </label>
             <p className="hint">
-              Raise the CHF ceiling inside a target footprint with an impinging jet array (the pool
-              boiling closure itself does not change).
+              Raise the CHF ceiling on submerged top-facing (+z) faces inside a target footprint
+              with an impinging jet array (the pool boiling closure itself does not change).
             </p>
           </div>
 
@@ -348,9 +350,13 @@ export default function ControlsPanel() {
                   value={plate.jet.jets}
                   digits={0}
                   min={1}
+                  max={FLOODED_JET_COUNT_MAX}
                   step={1}
                   ariaLabel="Jet count"
-                  onCommit={(n) => patchCurrentJet({ jets: n })}
+                  onCommit={(n) => {
+                    const jets = jetCountFromField(n);
+                    if (jets !== null) patchCurrentJet({ jets });
+                  }}
                 />
                 <p className="hint">N nozzles in the array.</p>
               </div>
@@ -574,8 +580,9 @@ export default function ControlsPanel() {
               </div>
 
               <p className="hint">
-                Raises the CHF ceiling inside the footprint only; faces outside it keep the plain
-                Zuber ceiling. Threshold check with a jet-informed ceiling.
+                Raises the CHF ceiling on submerged top-facing (+z) faces inside the footprint;
+                every other face keeps the plain Zuber ceiling. Threshold check with a jet-informed
+                ceiling.
               </p>
             </>
           ) : null}
@@ -858,3 +865,4 @@ export default function ControlsPanel() {
     </>
   );
 }
+

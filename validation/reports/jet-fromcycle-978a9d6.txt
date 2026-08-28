@@ -6,6 +6,45 @@
 # that multiplier an authoring surface, and this arc gives the multiplier's DRIVE a source: the
 # solved cold loop itself.
 #
+# 2026-08-27 STACKED REVIEW REMEDIATION — issue #56 plus issue #60
+#
+#   This addendum supersedes the historical half-flood/sidewall fixture geometry and every
+#   geometry-dependent measurement retained below for audit history. Issue #56 restricts Tier-1
+#   jet credit to wetted canonical +z faces and hard-drops a valid target with no such overlap as
+#   `targetNoOverlap`; the old 6x30 mm sidewall target therefore no longer exercises a jet credit.
+#
+#   The live 47th fixture now uses the same corrected geometry as the reauthored E12 coupled case:
+#   a fully flooded sample plate, centred 20x20 mm load, and centred 30x30 mm top-surface target.
+#   Its from-cycle-specific array and drive are preserved exactly: N = 5, D_n = 0.4 mm,
+#   pitch = 6 mm, standoff = 2 mm, `fromCycle = true`, CR = 1.
+#
+#   Re-measured through the live golden path:
+#     jet-absent counterfactual          264.375 W, 14 solves, binding chf
+#     from-cycle fixture                 376.25  W, 15 solves, binding chf (x1.423168)
+#     landing margin                     99.94 % of a 1.56x jet-informed ceiling
+#     exact resolved array flow          1.5387787132166816e-06 m3/s
+#     exact resolved nozzle velocity     2.449042385330209 m/s
+#     public disclosure                  jet flow from cycle: 1.53878e-06 m3/s array total
+#       (mdot 0.00142203 kg/s, x_in 0.374498, CR 1.00, rhoF 578.045 kg/m3) -
+#       nozzle velocity 2.449 m/s.
+#
+#   The fixed-velocity twin at 2.449042385330209 m/s is byte-identical outside the one
+#   JET_FLOW_FROM_CYCLE disclosure. Moving the unchanged 30x30 mm target wholly off-plate still
+#   resolves and discloses the drive in the coupled layer, then hard-drops at the CR-blind plate
+#   seam as `targetNoOverlap`; it emits no transfer/cap advisory and reproduces the jet-absent
+#   numeric result byte-for-byte. The focused firing-pin test passes all four arms.
+#
+#   The regenerated committed bytes were produced through the sanctioned missing-file path with
+#   CODEX_GOLDEN_CASES scoped to this case (61.306 s):
+#     case SHA-256      abf174345fd3b8e6d1737512b805630a5ce6ab9973d395c194c0e19b98690a10
+#     expected SHA-256 6d84d88609db4c5fb594ef50600aa419c672bc49ddf79f64971c036844998111
+#   The engine versions remain unchanged: the stacked PRs are still unpublished, and this replaces
+#   an invalid pre-merge fixture population rather than moving any valid released input.
+#
+#   Issue #60 independently closes the public coupled-API circulation-ratio hole: finite CR must
+#   lie in the same closed [1, 10] range enforced by the readers. The F10 historical disposition
+#   below is explicitly marked superseded; no new hard-drop reason or warning code was introduced.
+#
 # Commits:
 #   0529cb4  feat(plate/e12gamma): the from-cycle jet drive, and the plate module's refusal to
 #            guess at it — schema, the hard-drop backstop, the three readers, the plate pins.
@@ -712,6 +751,11 @@
 #       guarantee. A direct coupled-API caller can resolve at CR 100 and get a confident
 #       disclosure. Both constant headers now say so. An engine-side range assert was REFUSED as a
 #       behavior change this late in the arc.
+#       SUPERSEDED 2026-08-27 BY ISSUE #60: both coupled resolvers now enforce the same closed
+#       [1, 10] contract for direct public-API callers. Below-range, above-range and non-finite CR
+#       values produce no resolved flow and no JET_FLOW_FROM_CYCLE disclosure; the unchanged
+#       authored drive reaches the existing fromCycleUnresolved hard drop. No valid input moves,
+#       so the engine versions and committed golden bytes remain unchanged.
 #
 #     UI BEHAVIOR (corrected in the remediation commit, both products)
 #     * THE ENABLE GATE WAS NOT THE ROUTING PREDICATE. Routing needs three conjuncts; the gate read

@@ -323,11 +323,11 @@ ojson jetToOjson(const PlateJetUI& j) {
 }
 
 // E12β: parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed stays absent"
-// rule). Finite/positive shape only — jets >= 1, nozzleDiameter/pitch > 0, standoff >= 0, a finite
-// target with positive extents, and EXACTLY ONE drive (two, or none, is the engine's spec error,
-// and adopting it would author a design the solve is guaranteed to refuse). Envelope semantics —
-// the transfer bands, the hard drops, the cap and the floor — are NOT checked here: they are the
-// engine's, and they reach the user as its warnings.
+// rule). Structural shape only — jets is an integer in [1, FLOODED_JET_COUNT_MAX],
+// nozzleDiameter/pitch > 0, standoff >= 0, a finite target with positive extents, and EXACTLY ONE
+// drive (two, or none, is the engine's spec error, and adopting it would author a design the solve
+// is guaranteed to refuse). Envelope semantics — the transfer bands, the hard drops, the cap and
+// the floor — are NOT checked here: they are the engine's, and they reach the user as its warnings.
 //
 // E12γ (R7): this reader is now the app-side TWIN of `cryo::plate::lowerDesign`'s `carryJetSpec`
 // (design_lower.cpp) and must stay predicate for predicate with it — cryostudio::design_lower_jet
@@ -336,8 +336,8 @@ ojson jetToOjson(const PlateJetUI& j) {
 //   * `circulationRatio` rides the from-cycle drive alone, inside the closed range
 //     [kJetCirculationRatioMin, kJetCirculationRatioMax]. Out of range — or present with another
 //     drive, where it would silently do nothing — is MALFORMED for the WHOLE block, not a dropped
-//     key like chfMultiplier: the engine never sees CR (resolution is the coupled layer's), so
-//     there is no downstream guard behind this one, and a wrong CR is a wrong FLOW.
+//     key like chfMultiplier. The plate core never reads CR; the coupled resolver repeats the
+//     closed range as defense in depth for callers of the public coupled API.
 // A from-cycle block is adopted here regardless of the session's pool source. The selector is what
 // stops a user AUTHORING one on a manual pool; a hand-authored design that does it anyway must
 // still load and then hard-drop VISIBLY in the engine (fromCycleUnresolved), not vanish at parse.
@@ -345,7 +345,11 @@ std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   auto finiteNum = [](const ojson& v) { return v.is_number() && std::isfinite(v.get<double>()); };
   auto finitePos = [&](const ojson& v) { return finiteNum(v) && v.get<double>() > 0.0; };
   if (!j.is_object()) return std::nullopt;
-  if (!j.contains("jets") || !j["jets"].is_number() || j["jets"].get<double>() < 1) return std::nullopt;
+  if (!j.contains("jets") || !j["jets"].is_number()) return std::nullopt;
+  const double jets = j["jets"].get<double>();
+  if (!std::isfinite(jets) || jets < 1.0 ||
+      jets > static_cast<double>(cryo::FLOODED_JET_COUNT_MAX) || jets != std::floor(jets))
+    return std::nullopt;
   if (!j.contains("nozzleDiameter") || !finitePos(j["nozzleDiameter"])) return std::nullopt;
   if (!j.contains("pitch") || !finitePos(j["pitch"])) return std::nullopt;
   if (!j.contains("standoff") || !finiteNum(j["standoff"]) || j["standoff"].get<double>() < 0)
@@ -373,7 +377,7 @@ std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   }
 
   PlateJetUI out;
-  out.jets = static_cast<int>(j["jets"].get<double>());
+  out.jets = static_cast<int>(jets);
   out.nozzleDiameter = j["nozzleDiameter"].get<double>();
   out.pitch = j["pitch"].get<double>();
   out.standoff = j["standoff"].get<double>();
@@ -1133,8 +1137,8 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
 
     // ---------------------------------------------------------------------------------------
     // E12β FLOODED-POOL pair (the jet UI arc's shipped demo; mirror of designPresets.ts). Both
-    // entries are the SAME rig — the procedural 60 × 60 × 8 mm sample cold plate flooded with
-    // R404A at 1.2 bar (the pool state of the three shipped E12 jet goldens: Tsat 231.249 K,
+    // entries are the SAME rig — the procedural 60 × 60 × 8 mm sample cold plate fully flooded with
+    // R404A at 1.2 bar (the pool state of the two R404A plate jet goldens: Tsat 231.249 K,
     // ρf/ρg ≈ 201, Zuber CHF ≈ 238.5 kW/m²) under a CENTRED 12 × 24 mm die at 253 W (a 14900K
     // package at its PL2/MTP) — and differ in exactly one field: the jet array. That is the point:
     // loading one after the other shows what the jet credit is worth on an otherwise identical
@@ -1146,7 +1150,7 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
     pool.id = "thermetery-2hp-404a-14900k";
     pool.name = "2hp single-stage 404A + 14900K die";
     pool.description =
-        "The procedural 60 × 60 × 8 mm copper cold plate flooded with R404A at 1.2 bar (≈ −42 °C) "
+        "The procedural 60 × 60 × 8 mm copper cold plate fully flooded with R404A at 1.2 bar (≈ −42 °C) "
         "— the suction-side pool a 2 HP single-stage R404A machine holds (Builder demo "
         "\"Thermetery 2 HP single-stage\"; switch the pool source to From cycle to let the solved "
         "loop set it) — with a centred 12 × 24 mm die dissipating 253 W.";
@@ -1156,14 +1160,14 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
     pool.load.sources = {k14900kDie};
     pool.poolRefrigerant = "R404A";
     pool.poolPressure = 1.2e5;
-    pool.floodLevel = 0.5;
+    pool.floodLevel = 1.0;
     pool.floodVaporH = 40;
     v.push_back(pool);
 
     // The jet variant. Geometry is deliberately A-2 WELL-POSED on the FULL TOP FACE (E12 review
-    // A-2, jetChf.hpp): the footprint covers the whole 60 × 60 mm plate — the demo-safe choice,
-    // because on a symmetric rig with a CENTRED die the peak submerged-face flux is attained on
-    // several faces at once and a proper sub-rect can leave the peak family untouched, crediting
+    // A-2, jetChf.hpp): the footprint covers the whole 60 × 60 mm plate and the full pool submerges
+    // its canonical +z faces — the demo-safe choice, because with a CENTRED die the peak +z flux
+    // is attained on several faces at once and a proper sub-rect can leave the peak family untouched, crediting
     // nothing (E3 reconnaissance F-1) — and the array TILES that footprint EXACTLY:
     // N·pitch² = 36 · (10 mm)² = 3.6e-3 m² == target.w·target.d, so the cell-consistency transfer
     // (A-2(iii)) is silent at a mismatch of 0, the 6 × 6 shape spans (6−1)·10 = 50 mm ≤ 60 mm so
@@ -2145,3 +2149,4 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
 }
 
 }  // namespace cryo::app
+

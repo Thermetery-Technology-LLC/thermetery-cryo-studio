@@ -88,16 +88,16 @@ function syntheticTable(overrides?: Partial<SatTable>): SatTable {
 /** The flooded/solveFor box: a 10x10 mm die centred on a 20x20x10 mm block, submerged to half. */
 function boxInput(): PlateSimInput {
   return {
-    mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+    mesh: makeBoxMesh([0, 0, 0], [0.04, 0.04, 0.004]),
     voxelSize: 1e-3,
     material: { name: 'copper', k: 390 },
     hCoolant: 0,
     Tcoolant: Number.NaN,
     wettedMode: 'floodedPool',
-    floodLevel: 0.5,
+    floodLevel: 1,
     floodVaporH: 40,
     flooded: { refrigerant: 'TESTFLUID', pressure: POOL_P },
-    load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 60, label: 'die' }] },
+    load: { sources: [{ x: 0.015, y: 0.015, w: 0.01, d: 0.01, power: 60, label: 'die' }] },
   };
 }
 
@@ -109,10 +109,10 @@ function jetSpec(un: number, target: FloodedJetTarget, jets = 16, pitch = 5e-3):
   return { jets, nozzleDiameter: 1e-3, nozzleVelocity: un, pitch, standoff: 4e-3, target };
 }
 
-/** The whole plate footprint / a 4x4 mm corner far from the die / the die's own rect. */
-const WHOLE_PLATE: FloodedJetTarget = { x: 0, y: 0, w: 0.02, d: 0.02 };
+/** A centered 20x20 mm top patch / a 5x5 mm corner far from the die / the die's own rect. */
+const WHOLE_PLATE: FloodedJetTarget = { x: 0.01, y: 0.01, w: 0.02, d: 0.02 };
 const CORNER: FloodedJetTarget = { x: 0, y: 0, w: 0.005, d: 0.005 };
-const DIE_RECT: FloodedJetTarget = { x: 0.005, y: 0.005, w: 0.01, d: 0.01 };
+const DIE_RECT: FloodedJetTarget = { x: 0.015, y: 0.015, w: 0.01, d: 0.01 };
 
 interface Run {
   result: ReturnType<typeof runPlateSimForward>;
@@ -148,7 +148,7 @@ describe('E12 jet footprint stamping', () => {
   // The claim in robin.ts is that "aim the jet at the die's rect" covers exactly the columns that
   // die loads. It is checked against the REAL findLoadedCells, not a re-derivation of its
   // arithmetic — a copied-but-drifted formula would pass the latter and fail this.
-  it('stamps exactly the findLoadedCells columns, on every layer of each column', () => {
+  it('stamps exactly the findLoadedCells columns on the physical +z surface', () => {
     const nx = 8;
     const ny = 8;
     const nz = 3;
@@ -161,9 +161,10 @@ describe('E12 jet footprint stamping', () => {
       origin: [0, 0, 0],
       solid: new Uint8Array(nx * ny * nz).fill(1),
     };
-    // A synthetic face list covering every cell, so the mask has to discriminate by column alone.
+    // One physical top-facing surface face per column.
     const wetted: number[] = [];
-    for (let c = 0; c < nx * ny * nz; c++) wetted.push(c);
+    for (let col = 0; col < nx * ny; col++) wetted.push(col + nx * ny * (nz - 1));
+    const dir = Array.from({ length: wetted.length }, () => 5);
 
     const rects: { what: string; rect: FloodedJetTarget; expectedColumns: number }[] = [
       { what: 'die-shaped 3x3 columns', rect: { x: 0.002, y: 0.002, w: 0.003, d: 0.003 }, expectedColumns: 9 },
@@ -176,19 +177,30 @@ describe('E12 jet footprint stamping', () => {
       { what: 'off-grid', rect: { x: 0.02, y: 0.02, w: 0.002, d: 0.002 }, expectedColumns: 0 },
     ];
     for (const { what, rect, expectedColumns } of rects) {
-      const mask = classifyJetFootprint(nx, ny, dx, wetted, rect);
+      const mask = classifyJetFootprint(nx, ny, dx, wetted, dir, rect);
       const loaded = findLoadedCells(grid, { ...rect, power: 0 });
       const maskCols = new Set<number>();
       for (let f = 0; f < wetted.length; f++) if (mask[f] === 1) maskCols.add(wetted[f] % (nx * ny));
       const loadCols = new Set<number>(loaded.map((c) => c % (nx * ny)));
       expect([...maskCols].sort((a, b) => a - b), what).toEqual([...loadCols].sort((a, b) => a - b));
       expect(maskCols.size, what).toBe(expectedColumns);
-      // Every LAYER of a member column is stamped — the mask is purely lateral (submergence is
-      // classifySubmerged's job, and the two masks compose at the seam).
       let stamped = 0;
       for (let f = 0; f < wetted.length; f++) stamped += mask[f];
-      expect(stamped, what).toBe(expectedColumns * nz);
+      expect(stamped, what).toBe(expectedColumns);
     }
+  });
+
+  it('credits only the top-facing member when one cell owns faces in every direction', () => {
+    const wetted = [9, 9, 9, 9, 9, 9];
+    const dir = [0, 1, 2, 3, 4, 5];
+    const mask = classifyJetFootprint(4, 4, 1e-3, wetted, dir, {
+      x: 1e-3,
+      y: 2e-3,
+      w: 1e-3,
+      d: 1e-3,
+    });
+    // Side/bore walls (0..3) and the underside (4) are not impinged by a top-face jet.
+    expect(Array.from(mask)).toEqual([0, 0, 0, 0, 0, 1]);
   });
 });
 
@@ -201,10 +213,11 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     expect(base.chf.jetMultiplier).toBe(1);
     const ratio0 = base.chf.ratio;
     // Rig sanity band (NOT a physics pin — the incumbent base ratio is already gated by
-    // flooded.test.ts/solveFor.test.ts): 60 W on this box lands at ~0.628 of the Zuber ceiling,
+    // flooded.test.ts/solveFor.test.ts): 60 W on this thin, fully flooded box lands at ~0.451
+    // of the Zuber ceiling,
     // i.e. meaningfully loaded but below CHF, which is where a ceiling change is worth measuring.
-    expect(ratio0).toBeGreaterThan(0.62);
-    expect(ratio0).toBeLessThan(0.64);
+    expect(ratio0).toBeGreaterThan(0.44);
+    expect(ratio0).toBeLessThan(0.46);
 
     const jet = run(withJet(jetSpec(1.0, WHOLE_PLATE)));
     expect(jet.result.ok).toBe(true);
@@ -260,14 +273,13 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     expectRel(half.chf.jetMultiplier, M_HALF);
     expect(Object.is(half.chf.ratio, ratio0)).toBe(true);
 
-    // A footprint aimed at the DIE's own rect also changes nothing here — and for an instructive
-    // reason worth recording: floodedPool wets allExceptBase, so the submerged faces live on the
-    // PERIMETER columns (i or j at the grid edge) and on the top layer, while the die rect covers
-    // interior columns 5..14. A bottom-die rect therefore stamps no submerged face at all. Aiming a
-    // jet "at the die" is not the same as aiming it at the faces the pool boils on.
+    // A footprint aimed at the DIE's own rect reaches part of the governing top-face family. The
+    // reported max moves down, but an uncovered neighbouring face takes over before the ideal
+    // whole-family 1/M scaling is reached.
     const die = run(withJet(jetSpec(1.0, DIE_RECT, 4, 5e-3)));
     expectRel(die.chf.jetMultiplier, M_DIE);
-    expect(Object.is(die.chf.ratio, ratio0)).toBe(true);
+    expect(die.chf.ratio).toBeLessThan(ratio0);
+    expect(die.chf.ratio).toBeGreaterThan(ratio0 / M_DIE);
   });
 
   // A-2(ii) through the seam: the three shipped jet goldens originally carried a 3x3 array on a
@@ -481,12 +493,33 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     expect(messageOf(dead, 'FLOODED_CHF_MARGIN')).toBe(baseMsg);
   });
 
-  it('an off-plate footprint grants a credit that lands nowhere', { timeout: 120_000 }, () => {
+  it('hard-drops wholly off-plate and edge-touch-only targets', { timeout: 120_000 }, () => {
     const base = run(boxInput());
-    const off = run(withJet(jetSpec(1.0, { x: 0.5, y: 0.5, w: 0.01, d: 0.01 }, 4, 5e-3)));
-    expect(off.result.ok).toBe(true);
-    // The spec is valid, so the credit is applied (it just stamps no face).
-    expect(off.chf.jetApplied).toBe(true);
-    expect(Object.is(off.chf.ratio, base.chf.ratio)).toBe(true);
+    const emptyTargets: FloodedJetTarget[] = [
+      { x: 0.5, y: 0.5, w: 0.01, d: 0.01 },
+      { x: -0.01, y: 0, w: 0.01, d: 0.001 },
+    ];
+    for (const target of emptyTargets) {
+      const off = run(withJet({ ...jetSpec(1.0, target, 1, 5e-3), chfMultiplier: 2 }));
+      expect(off.result.ok).toBe(true);
+      expect(off.chf.jetApplied).toBe(false);
+      expect(off.chf.jetMultiplier).toBe(1);
+      expect(Object.is(off.chf.ratio, base.chf.ratio)).toBe(true);
+      expect(fieldsEqual(off, base)).toBe(true);
+      expect(messageOf(off, 'JET_CHF_DROPPED')).toContain('targetNoOverlap');
+      expect(hasCode(off, 'JET_CHF_TRANSFER')).toBe(false);
+      expect(hasCode(off, 'JET_CHF_OVERRIDE')).toBe(false);
+      expect(hasCode(off, 'JET_CHF_CAPPED')).toBe(false);
+    }
+
+    // Move the same edge inward just enough to include the first cell centre: it is not empty.
+    const touchingCell = run(
+      withJet({
+        ...jetSpec(1.0, { x: -0.01, y: 0, w: 0.0105, d: 0.001 }, 1, 5e-3),
+        chfMultiplier: 2,
+      }),
+    );
+    expect(touchingCell.chf.jetApplied).toBe(true);
   });
 });
+

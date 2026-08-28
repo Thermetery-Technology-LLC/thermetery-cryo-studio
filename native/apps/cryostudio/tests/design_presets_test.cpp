@@ -93,9 +93,9 @@ void testRegistry() {
               p.id + ": 12 × 24 mm 14900K die at 253 W");
     ct::check(die.x == (0.06 - 0.012) / 2 && die.y == (0.06 - 0.024) / 2,
               p.id + ": the die is CENTRED on the 60 × 60 mm plate");
-    ct::check(p.poolRefrigerant == "R404A" && p.poolPressure == 1.2e5 && p.floodLevel == 0.5 &&
+    ct::check(p.poolRefrigerant == "R404A" && p.poolPressure == 1.2e5 && p.floodLevel == 1.0 &&
                   p.floodVaporH == 40,
-              p.id + ": R404A pool at 1.2 bar, level 0.5, vapor-space h 40");
+              p.id + ": R404A pool at 1.2 bar, fully flooded, vapor-space h 40");
   }
   const cryo::HeatSourceRect& dieA = presets[7].load.sources[0];
   const cryo::HeatSourceRect& dieB = presets[8].load.sources[0];
@@ -499,8 +499,8 @@ void testPoolPresetSeeding() {
                 st.plate.channels.refrigerantManual == std::optional<std::string>("R404A") &&
                 st.plate.channels.inletPressureManual == 1.2e5,
             "pool preset seeds a MANUAL pool source (self-contained: no cycle solve needed)");
-  ct::check(st.plate.floodLevel == 0.5 && st.plate.floodVaporH == 40,
-            "pool preset seeds the level + vapor-space h");
+  ct::check(st.plate.floodLevel == 1.0 && st.plate.floodVaporH == 40,
+            "pool preset seeds the fully flooded level + vapor-space h");
   ct::check(st.plateInputRevision == before + 1, "pool preset one revision bump");
   // The load-path F10 void guard must NOT fire on a pool preset (it is a SEALED-CAVITY invariant
   // and a pool has no sealed cavity — the sample plate's five bores would fail it).

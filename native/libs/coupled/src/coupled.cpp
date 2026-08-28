@@ -261,8 +261,11 @@ std::optional<cryo::SimWarning> resolveJetFromCycle(cryo::FloodedJetSpec& jet, d
   const double mdot = cold->massFlow;
   const double xIn = *inlet->quality;
   const double cr = jet.circulationRatio.value_or(1.0);
+  // The design readers fail fast on this closed range, but this resolver is also reached through
+  // the public engine API. Refuse here too: leaving the drive authored routes it to the existing
+  // FromCycleUnresolved hard drop, while resolving would grant an out-of-contract flow.
   if (!std::isfinite(mdot) || mdot <= 0 || !std::isfinite(xIn) || xIn < 0 || xIn >= 1 ||
-      !std::isfinite(cr) || cr <= 0) {
+      !std::isfinite(cr) || cr < 1.0 || cr > 10.0) {
     return std::nullopt;
   }
   cryo::plate::SatInterp interp(*table);

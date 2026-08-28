@@ -91,22 +91,21 @@ cryo::SatTable syntheticTable() {
   return t;
 }
 
-/// The flooded_test / solvefor_test box: a 10x10 mm die centred on a 20x20x10 mm block,
-/// submerged to half depth.
+/// A thin, wide, fully flooded box whose centred load makes a +z face the unique CHF governor.
 PlateSimInput boxInput() {
   PlateSimInput in;
-  in.mesh = cp::makeBoxMesh({0, 0, 0}, {0.02, 0.02, 0.01});
+  in.mesh = cp::makeBoxMesh({0, 0, 0}, {0.04, 0.04, 0.004});
   in.voxelSize = 1e-3;
   in.material = {"copper", 390};
   in.hCoolant = 0;
   in.Tcoolant = std::numeric_limits<double>::quiet_NaN();
   in.wettedMode = cryo::WettedMode::FloodedPool;
-  in.floodLevel = 0.5;
+  in.floodLevel = 1.0;
   in.floodVaporH = 40;
   in.flooded = cryo::FloodedPoolSpec{"TESTFLUID", POOL_P, std::nullopt};
   cryo::HeatSourceRect r;
-  r.x = 0.005;
-  r.y = 0.005;
+  r.x = 0.015;
+  r.y = 0.015;
   r.w = 0.01;
   r.d = 0.01;
   r.power = 60;
@@ -132,11 +131,10 @@ cryo::FloodedJetSpec jetSpec(double un, cryo::FloodedJetTarget target, int jets 
   return j;
 }
 
-/// The whole plate footprint (4x4 array at 5 mm tiles it exactly) / a 5x5 mm corner far from the
-/// die (one jet) / the die's own rect (2x2).
-const cryo::FloodedJetTarget kWholePlate{0.0, 0.0, 0.02, 0.02};
+/// A centred 20x20 mm top patch (4x4 at 5 mm) / a 5x5 mm corner / the die's own rect.
+const cryo::FloodedJetTarget kWholePlate{0.01, 0.01, 0.02, 0.02};
 const cryo::FloodedJetTarget kCorner{0.0, 0.0, 0.005, 0.005};
-const cryo::FloodedJetTarget kDieRect{0.005, 0.005, 0.010, 0.010};
+const cryo::FloodedJetTarget kDieRect{0.015, 0.015, 0.010, 0.010};
 
 bool hasCode(const PlateSimResult& r, const std::string& code) {
   for (const SimWarning& w : r.warnings)
@@ -181,9 +179,10 @@ void footprintMatchesLoadStamping() {
   grid.dx = dx;
   grid.solid = &solid;
 
-  // A synthetic face list covering every cell, so the mask has to discriminate by column alone.
+  // One physical top-facing surface face per column.
   std::vector<int64_t> wetted;
-  for (int64_t c = 0; c < nx * ny * nz; ++c) wetted.push_back(c);
+  for (int64_t col = 0; col < nx * ny; ++col) wetted.push_back(col + nx * ny * (nz - 1));
+  const std::vector<int64_t> dir(wetted.size(), 5);
 
   struct Rect {
     const char* what;
@@ -202,7 +201,7 @@ void footprintMatchesLoadStamping() {
   };
   for (const Rect& r : rects) {
     const std::vector<uint8_t> mask = cp::classifyJetFootprint(
-        nx, ny, dx, wetted, cryo::FloodedJetTarget{r.x, r.y, r.w, r.d});
+        nx, ny, dx, wetted, dir, cryo::FloodedJetTarget{r.x, r.y, r.w, r.d});
     const std::vector<int64_t> loaded = cc::findLoadedCells(grid, cc::LoadRect{r.x, r.y, r.w, r.d});
     std::set<int64_t> maskCols;
     for (std::size_t f = 0; f < wetted.size(); ++f)
@@ -215,14 +214,19 @@ void footprintMatchesLoadStamping() {
               num(static_cast<double>(loadCols.size())));
     check(maskCols.size() == r.expectedColumns, tag + ": realized column count",
           num(static_cast<double>(maskCols.size())));
-    // Every LAYER of a member column is stamped — the mask is purely lateral (submergence is
-    // classifySubmerged's job, and the two masks compose at the seam).
     std::size_t stamped = 0;
     for (std::size_t f = 0; f < wetted.size(); ++f) stamped += mask[f];
-    check(stamped == r.expectedColumns * static_cast<std::size_t>(nz),
-          tag + ": stamped every layer of each member column (mask is lateral)",
+    check(stamped == r.expectedColumns,
+          tag + ": stamped one top-facing surface per member column",
           num(static_cast<double>(stamped)));
   }
+
+  const std::vector<int64_t> repeatedCell{9, 9, 9, 9, 9, 9};
+  const std::vector<int64_t> everyDir{0, 1, 2, 3, 4, 5};
+  const std::vector<uint8_t> oriented = cp::classifyJetFootprint(
+      4, 4, dx, repeatedCell, everyDir, cryo::FloodedJetTarget{0.001, 0.002, 0.001, 0.001});
+  check(oriented == std::vector<uint8_t>({0, 0, 0, 0, 0, 1}),
+        "footprint: only +z is credited; side/bore walls and underside are excluded");
 }
 
 // --- 2. the seam scales chfRatio by exactly 1/M, and touches nothing else -----------------------
@@ -237,9 +241,9 @@ void seamScalesTheCeiling() {
         "seam: base run's jet multiplier is exactly 1", num(base.solveForFloodedChf->jetMultiplier));
   const double ratio0 = ratioOf(base);
   // Rig sanity band (NOT a physics pin — the incumbent base ratio is already gated by
-  // flooded_test/solvefor_test): 60 W on this box lands at ~0.628 of the Zuber ceiling, i.e.
+  // flooded_test/solvefor_test): 60 W on this box lands at ~0.451 of the Zuber ceiling, i.e.
   // meaningfully loaded but below CHF, which is where a ceiling change is worth measuring.
-  check(ratio0 > 0.62 && ratio0 < 0.64, "seam: the base rig sits at ~0.63 of the Zuber ceiling",
+  check(ratio0 > 0.44 && ratio0 < 0.46, "seam: the base rig sits at ~0.45 of the Zuber ceiling",
         num(ratio0));
 
   PlateSimInput jetIn = boxInput();
@@ -314,19 +318,16 @@ void faceLocality() {
         "face locality: a half-plate footprint leaves the mirrored peak face setting the ceiling",
         num(ratioOf(half)));
 
-  // A footprint aimed at the DIE's own rect also changes nothing here — and for an instructive
-  // reason worth recording: floodedPool wets allExceptBase, so the submerged faces live on the
-  // PERIMETER columns (i or j at the grid edge) and on the top layer, while the die rect covers
-  // interior columns 5..14. A bottom-die rect therefore stamps no submerged face at all. Aiming a
-  // jet "at the die" is not the same as aiming it at the faces the pool boils on.
+  // The die rect reaches part of the governing top-face family. The max moves down, but an
+  // uncovered neighbouring face takes over before ideal whole-family 1/M scaling is reached.
   PlateSimInput dieIn = boxInput();
   dieIn.flooded->jet = jetSpec(1.0, kDieRect, 4, 5e-3);
   const PlateSimResult die = cp::simulatePlate(dieIn, table);
   check(relOk(die.solveForFloodedChf->jetMultiplier, M_DIE, 1e-12),
         "face locality: the die-rect array's realized multiplier 2.7267727900510983",
         num(die.solveForFloodedChf->jetMultiplier));
-  check(bitEq(ratioOf(die), ratio0),
-        "face locality: an interior (die-shaped) footprint stamps no submerged perimeter face",
+  check(ratioOf(die) < ratio0 && ratioOf(die) > ratio0 / M_DIE,
+        "face locality: partial governor coverage moves the max without ideal 1/M scaling",
         num(ratioOf(die)));
 }
 
@@ -614,19 +615,39 @@ void unrealizableArrayDropsThroughTheSeam() {
         messageOf(bad, "JET_CHF_DROPPED"));
 }
 
-// --- 7. an off-plate footprint grants a credit that lands nowhere ---------------------------------
+// --- 7. a target with no physical top-face overlap is a hard drop ---------------------------------
 void footprintOffPlate() {
   const cryo::SatTable table = syntheticTable();
   const PlateSimResult base = cp::simulatePlate(boxInput(), table);
-  PlateSimInput offIn = boxInput();
-  offIn.flooded->jet = jetSpec(1.0, cryo::FloodedJetTarget{0.5, 0.5, 0.01, 0.01}, 4, 5e-3);
-  const PlateSimResult off = cp::simulatePlate(offIn, table);
-  check(off.ok, "off-plate: solve ok", off.error.value_or(""));
-  check(off.solveForFloodedChf->jetApplied,
-        "off-plate: the spec is valid, so the credit is applied (it just stamps no face)");
-  check(bitEq(ratioOf(off), ratioOf(base)),
-        "off-plate: chfRatio bit-identical — an empty footprint changes nothing",
-        num(ratioOf(off)));
+  const cryo::FloodedJetTarget emptyTargets[] = {
+      {0.5, 0.5, 0.01, 0.01}, {-0.01, 0.0, 0.01, 0.001}};
+  for (const auto& target : emptyTargets) {
+    PlateSimInput offIn = boxInput();
+    cryo::FloodedJetSpec spec = jetSpec(1.0, target, 1, 5e-3);
+    spec.chfMultiplier = 2.0;
+    offIn.flooded->jet = spec;
+    const PlateSimResult off = cp::simulatePlate(offIn, table);
+    check(off.ok, "off-plate: solve ok", off.error.value_or(""));
+    check(!off.solveForFloodedChf->jetApplied && off.solveForFloodedChf->jetMultiplier == 1.0,
+          "off-plate: empty credited-face set is withdrawn at multiplier 1");
+    check(bitEq(ratioOf(off), ratioOf(base)) && fieldsEqual(off, base),
+          "off-plate: ratio and field are bit-identical to no jet", num(ratioOf(off)));
+    check(messageOf(off, "JET_CHF_DROPPED").find("targetNoOverlap") != std::string::npos,
+          "off-plate: dropped warning names targetNoOverlap",
+          messageOf(off, "JET_CHF_DROPPED"));
+    check(!hasCode(off, "JET_CHF_TRANSFER") && !hasCode(off, "JET_CHF_OVERRIDE") &&
+              !hasCode(off, "JET_CHF_CAPPED"),
+          "off-plate: no applied-credit advisory survives the hard drop");
+  }
+
+  PlateSimInput edgeIn = boxInput();
+  cryo::FloodedJetSpec edge =
+      jetSpec(1.0, cryo::FloodedJetTarget{-0.01, 0.0, 0.0105, 0.001}, 1, 5e-3);
+  edge.chfMultiplier = 2.0;
+  edgeIn.flooded->jet = edge;
+  const PlateSimResult touchesCell = cp::simulatePlate(edgeIn, table);
+  check(touchesCell.solveForFloodedChf->jetApplied,
+        "off-plate: an eps-inclusive target reaching the first cell centre remains applied");
 }
 
 }  // namespace
@@ -644,3 +665,4 @@ int main() {
   footprintOffPlate();
   return exitCode();
 }
+

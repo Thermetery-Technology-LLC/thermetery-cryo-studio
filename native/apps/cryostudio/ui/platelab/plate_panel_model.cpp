@@ -502,6 +502,13 @@ std::optional<std::string> bathPressureFloorNote(const std::string& fluid, doubl
 
 // --- E12β jet-impingement footprint policy (pure; see the header for the contract) ------------
 
+std::optional<int> jetCountFromField(double value) {
+  if (!std::isfinite(value) || value != std::floor(value) || value < 1.0 ||
+      value > static_cast<double>(cryo::FLOODED_JET_COUNT_MAX))
+    return std::nullopt;
+  return static_cast<int>(value);
+}
+
 cryo::FloodedJetTarget plateFootprintTarget(
     const std::optional<std::array<std::array<double, 3>, 2>>& bounds) {
   cryo::FloodedJetTarget t;

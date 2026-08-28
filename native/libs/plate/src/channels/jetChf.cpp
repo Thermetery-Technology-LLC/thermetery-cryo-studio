@@ -94,6 +94,7 @@ bool isJetChfHardDrop(JetChfReason r) {
   switch (r) {
     case JetChfReason::SpecInvalid:
     case JetChfReason::TargetRange:
+    case JetChfReason::TargetNoOverlap:
     case JetChfReason::StandoffPoolLimit:
     case JetChfReason::ArrivalVelocityFloor:
     case JetChfReason::GeometryDegenerate:
@@ -124,6 +125,8 @@ const char* toString(JetChfReason r) {
       return "specInvalid";
     case JetChfReason::TargetRange:
       return "targetRange";
+    case JetChfReason::TargetNoOverlap:
+      return "targetNoOverlap";
     case JetChfReason::StandoffPoolLimit:
       return "standoffPoolLimit";
     case JetChfReason::ArrivalVelocityFloor:
@@ -202,6 +205,14 @@ double jetChfRawMultiplier(double arrivalVelocity, double nozzleDiameter, double
 JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat& sat) {
   JetChfResult out;
 
+  // Jet count is a structural contract even on the labeled override path. Integrality and the
+  // signed-32-bit upper bound are inherent in the native field type; reject the remaining invalid
+  // state before either path can publish an applied credit.
+  if (spec.jets < 1) {
+    out.reasons.push_back(JetChfReason::SpecInvalid);
+    return out;
+  }
+
   // The footprint must exist on EVERY path, escape hatch included: a credit with nothing to apply
   // to is a spec error, not a silent no-op (it would otherwise read as "applied" in the
   // diagnostics while changing nothing).
@@ -242,19 +253,17 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
 
   // --- correlation path: spec well-formedness ---------------------------------------------------
   const double dn = spec.nozzleDiameter;
-  if (spec.jets < 1 || !std::isfinite(dn) || dn <= 0 || !std::isfinite(spec.pitch) ||
+  if (!std::isfinite(dn) || dn <= 0 || !std::isfinite(spec.pitch) ||
       spec.pitch <= 0 || !std::isfinite(spec.standoff) || spec.standoff <= 0) {
     out.reasons.push_back(JetChfReason::SpecInvalid);
     return out;
   }
   const double un = resolveDrive(spec);
   if (!(un > 0)) {
-    // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means the user authored a perfectly
-    // good drive and this run had no cycle to read it from — a plate-local solve, a manual pool,
-    // or the legacy-CLI design_lower path — so the resolution the coupled layer performs never
-    // happened. Report THAT rather than the generic "malformed": the two states have different
-    // causes and different fixes, and a user told "spec invalid" about a spec they authored
-    // correctly would go looking in the wrong place. `fromCycle` set ALONGSIDE another drive is a
+    // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means no concrete flow reached this
+    // module: the run may have had no usable cycle state, or the coupled resolver may have refused
+    // an invalid public-API input. Report THAT rather than the generic "malformed"; this module is
+    // deliberately blind to the cycle and to CR. `fromCycle` set ALONGSIDE another drive is a
     // different failure — an ambiguous drive — and stays SpecInvalid.
     const bool fromCycleAlone = spec.fromCycle && !spec.nozzleVelocity.has_value() &&
                                 !spec.volumetricFlow.has_value();
@@ -404,3 +413,4 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
 }
 
 }  // namespace cryo::plate
+

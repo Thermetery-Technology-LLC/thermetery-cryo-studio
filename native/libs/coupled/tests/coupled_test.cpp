@@ -1059,6 +1059,71 @@ int main() {
       }
     }
 
+    // --- (ii-b) THE PUBLIC API ENFORCES THE CLOSED CR CONTRACT ----------------------------
+    // The design readers fail fast on these values, but runCoupledPlate is public and accepts a
+    // hand-built FloodedJetSpec. The coupled resolver owns the same [1, 10] defense. On refusal it
+    // leaves the authored drive in place; the CR-blind plate backstop then emits the existing
+    // FromCycleUnresolved hard drop and never sees a manufactured flow.
+    auto runCr = [&](double cr) {
+      cryo::coupled::CoupledPlateArgs args;
+      args.input = boxFloodedInput(kFwdLoad, "die", 358.15);
+      args.input.solveFor = std::nullopt;
+      args.input.flooded->jet = fromCycleJet(cr);
+      args.cycleSpec = r290ChillerSpec();
+      return cryo::coupled::runCoupledPlate(args, *props);
+    };
+    for (const double cr : {1.0, 10.0}) {
+      const cryo::PlateSimResult result = runCr(cr);
+      const cryo::SimWarning* disclosure = findWarning(result, "JET_FLOW_FROM_CYCLE");
+      ct::check(countWarnings(result, "JET_FLOW_FROM_CYCLE") == 1 && disclosure != nullptr,
+                "e12gamma CR endpoint: exactly one successful resolution disclosure",
+                std::to_string(cr));
+      if (disclosure != nullptr) {
+        ct::check(numberAfter(disclosure->message, "CR ") == cr,
+                  "e12gamma CR endpoint: the closed endpoint is accepted and disclosed",
+                  std::to_string(cr));
+      }
+      ct::check(findWarning(result, "JET_CHF_DROPPED") == nullptr &&
+                    result.solveForFloodedChf.has_value() &&
+                    result.solveForFloodedChf->jetApplied,
+                "e12gamma CR endpoint: the jet credit is applied", std::to_string(cr));
+    }
+
+    struct InvalidCrCase {
+      const char* label;
+      double value;
+    };
+    const InvalidCrCase invalidCrCases[] = {
+        {"below minimum", 0.999},
+        {"above maximum", 10.0001},
+        {"NaN", std::numeric_limits<double>::quiet_NaN()},
+        {"positive infinity", std::numeric_limits<double>::infinity()},
+        {"negative infinity", -std::numeric_limits<double>::infinity()},
+    };
+    const std::string expectedDrop =
+        "jet CHF: no jet credit applied (fromCycleUnresolved) - the effective ceiling stays at "
+        "the Zuber value everywhere.";
+    for (const InvalidCrCase& c : invalidCrCases) {
+      const cryo::PlateSimResult result = runCr(c.value);
+      const cryo::SimWarning* dropped = findWarning(result, "JET_CHF_DROPPED");
+      ct::check(result.ok, std::string("e12gamma invalid CR: solve remains valid: ") + c.label,
+                result.error.value_or(""));
+      ct::check(countWarnings(result, "JET_FLOW_FROM_CYCLE") == 0,
+                std::string("e12gamma invalid CR: no successful disclosure: ") + c.label);
+      ct::check(countWarnings(result, "JET_CHF_DROPPED") == 1 && dropped != nullptr &&
+                    dropped->message == expectedDrop,
+                std::string("e12gamma invalid CR: exact fromCycleUnresolved hard drop: ") +
+                    c.label,
+                dropped != nullptr ? dropped->message : "(absent)");
+      ct::check(result.solveForFloodedChf.has_value() &&
+                    !result.solveForFloodedChf->jetApplied &&
+                    result.solveForFloodedChf->jetMultiplier == 1.0,
+                std::string("e12gamma invalid CR: credit withdrawn exactly: ") + c.label);
+      ct::check(findWarning(result, "JET_CHF_TRANSFER") == nullptr &&
+                    findWarning(result, "JET_CHF_CAPPED") == nullptr,
+                std::string("e12gamma invalid CR: no applied-credit advisories: ") + c.label);
+    }
+
     // --- (iv) SOLVE-FOR INHERITANCE under an OPERATING-POINT-DEPENDENT multiplier ----------
     // This is the composition invariant of R3 at its hardest: the search moves the load, which
     // moves mdot and x_in, which moves the resolved flow and therefore M — so unlike (n2)'s fixed

@@ -229,20 +229,25 @@ describe('E12γ from-cycle jet resolution (coupled/poolMapping)', () => {
       'a fully-flashed inlet (x_in = 1 ⇒ no liquid to jet)',
       () => carryJetSpec(candidatePool(), inputWith(fromCycleJet()), coldLoop(1), jetTable()),
     ],
-    [
-      'a non-finite circulationRatio',
-      () =>
-        carryJetSpec(
-          candidatePool(),
-          inputWith(fromCycleJet({ circulationRatio: Number.NaN })),
-          coldLoop(),
-          jetTable(),
-        ),
-    ],
-    [
-      'a non-positive circulationRatio',
-      () => carryJetSpec(candidatePool(), inputWith(fromCycleJet({ circulationRatio: 0 })), coldLoop(), jetTable()),
-    ],
+    ...([
+      ['circulationRatio just below the closed lower endpoint', 0.999],
+      ['circulationRatio just above the closed upper endpoint', 10.0001],
+      ['circulationRatio NaN', Number.NaN],
+      ['circulationRatio positive infinity', Number.POSITIVE_INFINITY],
+      ['circulationRatio negative infinity', Number.NEGATIVE_INFINITY],
+    ] as const).map(
+      ([why, circulationRatio]) =>
+        [
+          why,
+          () =>
+            carryJetSpec(
+              candidatePool(),
+              inputWith(fromCycleJet({ circulationRatio })),
+              coldLoop(),
+              jetTable(),
+            ),
+        ] as const,
+    ),
   ];
   for (const [why, run] of refusals) {
     it(`REFUSES rather than guessing: ${why}`, () => {

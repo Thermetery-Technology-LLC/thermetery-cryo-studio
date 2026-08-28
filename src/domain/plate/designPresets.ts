@@ -397,8 +397,8 @@ export const plateDesignPresets: PlateDesignPreset[] = [
   // ---------------------------------------------------------------------------------------------
   // E12β FLOODED-POOL pair (the jet UI arc's shipped demo; mirror of the native
   // cryo::app::plateDesignPresets entries, id for id and value for value). Both entries are the
-  // SAME rig — the procedural 60 × 60 × 8 mm sample cold plate flooded with R404A at 1.2 bar (the
-  // pool state of the three shipped E12 jet goldens: Tsat 231.249 K, ρf/ρg ≈ 201, Zuber CHF
+  // SAME rig — the procedural 60 × 60 × 8 mm sample cold plate fully flooded with R404A at 1.2 bar
+  // (the pool state of the two R404A plate jet goldens: Tsat 231.249 K, ρf/ρg ≈ 201, Zuber CHF
   // ≈ 238.5 kW/m²) under a CENTRED 12 × 24 mm die at 253 W (a 14900K package at its PL2/MTP) — and
   // differ in exactly one field: the jet array. That is the point: loading one after the other
   // shows what the jet credit is worth on an otherwise identical design.
@@ -407,7 +407,7 @@ export const plateDesignPresets: PlateDesignPreset[] = [
     id: 'thermetery-2hp-404a-14900k',
     name: '2hp single-stage 404A + 14900K die',
     description:
-      'The procedural 60 × 60 × 8 mm copper cold plate flooded with R404A at 1.2 bar (≈ −42 °C) — ' +
+      'The procedural 60 × 60 × 8 mm copper cold plate fully flooded with R404A at 1.2 bar (≈ −42 °C) — ' +
       'the suction-side pool a 2 HP single-stage R404A machine holds (Builder demo "Thermetery ' +
       '2 HP single-stage"; switch the pool source to From cycle to let the solved loop set it) — ' +
       'with a centred 12 × 24 mm die dissipating 253 W.',
@@ -416,13 +416,13 @@ export const plateDesignPresets: PlateDesignPreset[] = [
     material: COPPER,
     wettedMode: 'floodedPool',
     load: { sources: [POOL_DIE_14900K] },
-    pool: { refrigerant: 'R404A', pressure: 1.2e5, floodLevel: 0.5, floodVaporH: 40 },
+    pool: { refrigerant: 'R404A', pressure: 1.2e5, floodLevel: 1, floodVaporH: 40 },
   },
   {
     // The jet variant. Geometry is deliberately A-2 WELL-POSED on the FULL TOP FACE (E12 review
-    // A-2, jetChf.ts): the footprint covers the whole 60 × 60 mm plate — the demo-safe choice,
-    // because on a symmetric rig with a CENTRED die the peak submerged-face flux is attained on
-    // several faces at once and a proper sub-rect can leave the peak family untouched, crediting
+    // A-2, jetChf.ts): the footprint covers the whole 60 × 60 mm plate and the full pool submerges
+    // its canonical +z faces — the demo-safe choice, because with a CENTRED die the peak +z flux
+    // is attained on several faces at once and a proper sub-rect can leave the peak family untouched, crediting
     // nothing (E3 reconnaissance F-1: five of six candidate footprints were measured no-ops) — and
     // the array TILES that footprint EXACTLY: N·pitch² = 36 · (10 mm)² = 3.6e-3 m² == target.w·d,
     // so the cell-consistency transfer (A-2(iii)) is silent at a mismatch of 0, the 6 × 6 shape
@@ -446,7 +446,7 @@ export const plateDesignPresets: PlateDesignPreset[] = [
     material: COPPER,
     wettedMode: 'floodedPool',
     load: { sources: [POOL_DIE_14900K] },
-    pool: { refrigerant: 'R404A', pressure: 1.2e5, floodLevel: 0.5, floodVaporH: 40 },
+    pool: { refrigerant: 'R404A', pressure: 1.2e5, floodLevel: 1, floodVaporH: 40 },
     jet: {
       jets: 36,
       nozzleDiameter: 2e-3,
@@ -463,3 +463,5 @@ export const plateDesignPresets: PlateDesignPreset[] = [
     },
   },
 ];
+
+

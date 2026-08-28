@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { PortRegion, TriangleMesh } from '../../engine/types';
+import { FLOODED_JET_COUNT_MAX, type PortRegion, type TriangleMesh } from '../../engine/types';
 import {
   defaultPlateChannelsUI,
   defaultPlateJetUI,
@@ -19,6 +19,7 @@ import {
   bathPressureFloorNote,
   channelsCardPresentation,
   defaultJetUi,
+  jetCountFromField,
   jetFootprintNote,
   jetFromCycleAvailability,
   jetFromCycleDriveNote,
@@ -497,6 +498,20 @@ describe('E12beta jet footprint policy', () => {
     [0, 0, 0],
     [0.06, 0.06, 0.008],
   ];
+
+  it('accepts only finite integral jet counts inside the shared authoring range', () => {
+    expect(jetCountFromField(1)).toBe(1);
+    expect(jetCountFromField(FLOODED_JET_COUNT_MAX)).toBe(FLOODED_JET_COUNT_MAX);
+    for (const value of [
+      0,
+      1.5,
+      FLOODED_JET_COUNT_MAX + 1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      expect(jetCountFromField(value)).toBeNull();
+    }
+  });
 
   it('the covering target is {0, 0, W, D}; with no bounds nothing is invented', () => {
     expect(plateFootprintTarget(BOUNDS)).toEqual({ x: 0, y: 0, w: 0.06, d: 0.06 });

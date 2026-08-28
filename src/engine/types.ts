@@ -636,6 +636,13 @@ export interface FloodedJetTarget {
 }
 
 /**
+ * Structural upper bound for an authored flooded-jet count. This is the shared signed 32-bit
+ * domain carried by the native engine; it is deliberately distinct from the correlation's fitted
+ * database ceiling (36), above which valid arrays merely receive a transfer warning.
+ */
+export const FLOODED_JET_COUNT_MAX = 2_147_483_647;
+
+/**
  * E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
  * flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
  * target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
@@ -667,7 +674,7 @@ export interface FloodedJetTarget {
  * that DROPS the credit rather than guessing — the clamp-and-warn rule of record (D-E12-5).
  */
 export interface FloodedJetSpec {
-  /** Jet count N in the array (≥ 1). */
+  /** Integer jet count N in the array (1..FLOODED_JET_COUNT_MAX). */
   jets: number;
   /** Nozzle exit diameter d, m. */
   nozzleDiameter: number;
@@ -691,9 +698,10 @@ export interface FloodedJetSpec {
    * LAYERING (R1): the plate engine NEVER learns about cycles. The coupled `carryJetSpec` sites
    * REWRITE this drive into a concrete `volumetricFlow` and clear `fromCycle`, so everything
    * downstream of resolution is the ordinary flow-driven path (R3: no new envelope machinery).
-   * A spec that reaches `jetChfMultiplier` with `fromCycle` still set was never resolved — a
-   * plate-local or manual-pool run — and is a HARD-DROP (`'fromCycleUnresolved'`), never a silent
-   * guess at a flow.
+   * A spec that reaches `jetChfMultiplier` with `fromCycle` still set was not successfully
+   * resolved — because the run had no usable cycle state, or because the coupled resolver refused
+   * an invalid public-API input — and is a HARD-DROP (`'fromCycleUnresolved'`), never a silent guess
+   * at a flow.
    *
    * Native twin `cryo::FloodedJetSpec::fromCycle` is a plain `bool{false}`; here the key is
    * OPTIONAL, which is the same contract in JSON — absent ⇔ false ⇔ bit-identical to a pre-E12γ
@@ -708,20 +716,15 @@ export interface FloodedJetSpec {
    * is the labeled escape hatch for them. Valid range [1, 10]; outside it is MALFORMED at parse
    * in the DESIGN-FILE readers — never clamped, because a CR the user did not mean is a wrong
    * flow, not an out-of-envelope one. Meaningful ONLY with `fromCycle`; the two authored drives
-   * carry their own array total already. The engine consumes it entirely at resolution (it is
-   * cleared from the rewritten spec), so it never reaches the correlation — which is why the
-   * READERS are the guard for the range and this engine only rejects a non-finite or non-positive
-   * value. All THREE of them enforce it now (ruling R7 landed the last two): the native CLI
+   * carry their own array total already. A valid value is consumed entirely at resolution (it is
+   * cleared from the rewritten spec), so it never reaches the correlation. All THREE design-file
+   * readers enforce the range at parse (ruling R7 landed the last two): the native CLI
    * lowering `carryJetSpec`, the native app reader `cryo::app::parseJetConfig`, and this side's
    * `sanitizeJetConfig` (src/store/designValidation.ts), which is held in lockstep with the app
-   * reader predicate for predicate. (E12γ review, lens 2 §2.7: this said "All FOUR" while naming
-   * three, and three is the count — one per non-test enforcement site.)
-   *
-   * So [1, 10] is a READER GUARANTEE, not an engine invariant (E12γ review, lens 1 finding F10):
-   * a caller on the coupled module's public API — which is exactly what the arc's own F1 harness
-   * is — can resolve at any positive CR and get a confident-looking `CR 100.00` disclosure. That
-   * is the chosen layering, stated here so it is not mistaken for an oversight; no engine-side
-   * range assert is owed.
+   * reader predicate for predicate. The coupled resolver independently enforces the same closed
+   * range as a public-API invariant: an invalid value produces no flow and no successful
+   * `JET_FLOW_FROM_CYCLE` disclosure, leaving the authored drive for the existing
+   * `fromCycleUnresolved` hard drop. The plate engine remains CR-blind.
    */
   circulationRatio?: number;
   /** Centre-to-centre jet pitch, m (square array cell). */
@@ -1494,3 +1497,4 @@ export interface LoadPreset {
    */
   ihsBlock?: IhsBlockSpec;
 }
+

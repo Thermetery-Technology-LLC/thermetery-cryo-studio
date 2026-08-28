@@ -300,12 +300,16 @@ JetArrayShape jetArrayShape(int jets);
 /// hard-drop reasons withdraw the credit entirely; the rest fire alongside an APPLIED credit.
 enum class JetChfReason : uint8_t {
   // ---- HARD-DROP: multiplier 1.0, applied = false ----
-  /// Spec malformed: N < 1, non-finite/non-positive geometry, or the drive is not exactly one of
-  /// nozzleVelocity XOR volumetricFlow (E12γ: `fromCycle` is the third arm of that XOR, but an
-  /// UNRESOLVED one reports FromCycleUnresolved instead — a more specific answer to "why").
+  /// Spec malformed: N is outside [1, FLOODED_JET_COUNT_MAX], geometry is
+  /// non-finite/non-positive, or the authored drive is not exactly one of nozzleVelocity XOR
+  /// volumetricFlow XOR fromCycle (E12γ: an unresolved fromCycle drive reports
+  /// FromCycleUnresolved instead — a more specific answer to "why").
   SpecInvalid = 0,
   /// The target footprint rect is degenerate — a credit with nothing to apply to.
   TargetRange,
+  /// The valid target rect overlaps no top-facing boundary face, so no physical surface can
+  /// receive the authored credit.
+  TargetNoOverlap,
   /// H ≥ kJetStandoffPoolLimitM: the Katto & Kunihiro pool-boiling gate.
   StandoffPoolLimit,
   /// Arrival velocity below kJetVelocityFloor — the jet has died before reaching the plate.
@@ -322,10 +326,11 @@ enum class JetChfReason : uint8_t {
   ZuberUnavailable,
   /// E12γ (R1): the spec asked for the FROM-CYCLE drive and arrived here still asking. Resolution
   /// happens in the COUPLED layer (mdot·(1−x_in)·CR/ρf, at the carryJetSpec sites), so a spec that
-  /// still carries `fromCycle` was never coupled to a cycle at all — a plate-local run, a manual
-  /// pool, or the legacy-CLI design_lower path. There is NO flow to evaluate and no honest way to
-  /// invent one, so the credit is WITHDRAWN. This is the plate module's ONLY new knowledge of the
-  /// feature: it never learns what a cycle is, only that this drive is not one it can resolve.
+  /// still carries `fromCycle` was not successfully resolved — either no usable cycle state
+  /// existed or the resolver refused an invalid public-API input. There is NO flow to evaluate and
+  /// no honest way to invent one, so the credit is WITHDRAWN. This is the plate module's ONLY new
+  /// knowledge of the feature: it never learns what a cycle is, only that this drive is not one it
+  /// can resolve.
   FromCycleUnresolved,
 
   // ---- TRANSFER-WARN / advisory: credit APPLIED ----
@@ -446,3 +451,4 @@ double jetChfRawMultiplier(double arrivalVelocity, double nozzleDiameter, double
 JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat& sat);
 
 }  // namespace cryo::plate
+

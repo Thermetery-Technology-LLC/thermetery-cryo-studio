@@ -154,7 +154,7 @@
  *
  * Determinism: pure arithmetic on f64, no state, no Date/Math.random.
  */
-import type { FloodedJetSpec } from '../../types';
+import { FLOODED_JET_COUNT_MAX, type FloodedJetSpec } from '../../types';
 import { zuberCHF } from './correlations'; // the incumbent ceiling, untouched
 
 // --- clamp + derate constants -------------------------------------------------------------------
@@ -317,12 +317,16 @@ export const JET_DENSITY_RATIO_MAX = 96.0;
  */
 export type JetChfReason =
   // ---- HARD-DROP: multiplier 1.0, applied = false ----
-  /** Spec malformed: N < 1, non-finite/non-positive geometry, or the drive is not exactly one of
-   *  nozzleVelocity XOR volumetricFlow (E12γ: `fromCycle` is the third arm of that XOR, but an
-   *  UNRESOLVED one reports 'fromCycleUnresolved' instead — a more specific answer to "why"). */
+  /** Spec malformed: N is not a safe integer in [1, FLOODED_JET_COUNT_MAX], geometry is
+   *  non-finite/non-positive, or the authored drive is not exactly one of nozzleVelocity XOR
+   *  volumetricFlow XOR fromCycle (E12γ: an unresolved fromCycle drive reports
+   *  'fromCycleUnresolved' instead — a more specific answer to "why"). */
   | 'specInvalid'
   /** The target footprint rect is degenerate — a credit with nothing to apply to. */
   | 'targetRange'
+  /** The valid target rect overlaps no top-facing boundary face, so no physical surface can
+   *  receive the authored credit. */
+  | 'targetNoOverlap'
   /** H ≥ JET_STANDOFF_POOL_LIMIT_M: the Katto & Kunihiro pool-boiling gate. */
   | 'standoffPoolLimit'
   /** Arrival velocity below JET_VELOCITY_FLOOR — the jet has died before reaching the plate. */
@@ -339,8 +343,9 @@ export type JetChfReason =
   | 'zuberUnavailable'
   /** E12γ (R1): the spec asked for the FROM-CYCLE drive and arrived here still asking. Resolution
    *  happens in the COUPLED layer (mdot·(1−x_in)·CR/ρf, at the carryJetSpec sites), so a spec that
-   *  still carries `fromCycle` was never coupled to a cycle at all — a plate-local run or a manual
-   *  pool. There is NO flow to evaluate and no honest way to invent one, so the credit is
+   *  still carries `fromCycle` was not successfully resolved — either no usable cycle state
+   *  existed or the resolver refused an invalid public-API input. There is NO flow to evaluate and
+   *  no honest way to invent one, so the credit is
    *  WITHDRAWN. This is the plate engine's ONLY new knowledge of the feature: it never learns what
    *  a cycle is, only that this drive is not one it can resolve. */
   | 'fromCycleUnresolved'
@@ -389,6 +394,7 @@ export type JetChfReason =
 const JET_CHF_HARD_DROP_REASONS: ReadonlySet<JetChfReason> = new Set<JetChfReason>([
   'specInvalid',
   'targetRange',
+  'targetNoOverlap',
   'standoffPoolLimit',
   'arrivalVelocityFloor',
   'geometryDegenerate',
@@ -609,6 +615,18 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
     reasons: [],
   };
 
+  // `jets` is a structural cross-engine contract, including on the override path. The native
+  // twin stores it as a signed 32-bit int, so reject values that cannot be represented there
+  // before either the correlation or the labeled override can publish an applied credit.
+  if (
+    !Number.isSafeInteger(spec.jets) ||
+    spec.jets < 1 ||
+    spec.jets > FLOODED_JET_COUNT_MAX
+  ) {
+    out.reasons.push('specInvalid');
+    return out;
+  }
+
   // The footprint must exist on EVERY path, escape hatch included: a credit with nothing to apply
   // to is a spec error, not a silent no-op (it would otherwise read as "applied" in the
   // diagnostics while changing nothing).
@@ -658,7 +676,6 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   // --- correlation path: spec well-formedness ----------------------------------------------------
   const dn = spec.nozzleDiameter;
   if (
-    spec.jets < 1 ||
     !Number.isFinite(dn) ||
     dn <= 0 ||
     !Number.isFinite(spec.pitch) ||
@@ -671,13 +688,11 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   }
   const un = resolveDrive(spec);
   if (!(un > 0)) {
-    // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means the user authored a perfectly
-    // good drive and this run had no cycle to read it from — a plate-local solve or a manual pool
-    // — so the resolution the coupled layer performs never happened. Report THAT rather than the
-    // generic "malformed": the two states have different causes and different fixes, and a user
-    // told "spec invalid" about a spec they authored correctly would go looking in the wrong
-    // place. `fromCycle` set ALONGSIDE another drive is a different failure — an ambiguous drive —
-    // and stays 'specInvalid'.
+    // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means no concrete flow reached this
+    // module: the run may have had no usable cycle state, or the coupled resolver may have refused
+    // an invalid public-API input. Report THAT rather than the generic "malformed"; this module is
+    // deliberately blind to the cycle and to CR. `fromCycle` set ALONGSIDE another drive is a
+    // different failure — an ambiguous drive — and stays 'specInvalid'.
     const fromCycleAlone =
       spec.fromCycle === true &&
       spec.nozzleVelocity === undefined &&
@@ -830,3 +845,4 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   out.applied = true;
   return out;
 }
+

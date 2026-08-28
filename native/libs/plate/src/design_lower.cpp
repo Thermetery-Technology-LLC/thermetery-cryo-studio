@@ -36,12 +36,13 @@ constexpr double kDefaultVoxelSize = 1e-3;       // m
 // input.ihsBlock / maxSolidCells notes below, same failure, same fix). Absent block ⇒ nothing
 // attached ⇒ jet-absent lowering is byte-identical to before this existed.
 //
-// The validation is the MINIMAL shape check: finite/positive shape, a positive-extent target, and
-// EXACTLY ONE drive — none, or two of the three, is the D-E12-5 spec error that would DROP the
-// credit, and adopting it would lower an input the solve is guaranteed to refuse. Malformed ⇒
-// ABSENT (the ihsBlock/transient "malformed stays absent" rule). Envelope semantics — the transfer
-// bands, the hard drops, the cap and the floor — are the engine's and reach the user as its
-// warnings; nothing here duplicates or pre-empts them.
+// The validation is the MINIMAL shape check: an integral jet count in
+// [1, cryo::FLOODED_JET_COUNT_MAX], finite/positive shape, a positive-extent target, and EXACTLY
+// ONE drive — none, or two of the three, is the D-E12-5 spec error that would DROP the credit, and
+// adopting it would lower an input the solve is guaranteed to refuse. Malformed ⇒ ABSENT (the
+// ihsBlock/transient "malformed stays absent" rule). Envelope semantics — the transfer bands, the
+// hard drops, the cap and the floor — are the engine's and reach the user as its warnings; nothing
+// here duplicates or pre-empts them.
 //
 // READER PARITY. This reader and the app-side cryo::app::parseJetConfig are pinned EQUAL (valid
 // and malformed) by cryostudio::design_lower_jet, which compares the canonical inputs the two
@@ -62,7 +63,10 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
     return finiteNum(v) && v.get<double>() > 0.0;
   };
   if (!j.is_object()) return std::nullopt;
-  if (!j.contains("jets") || !j["jets"].is_number() || j["jets"].get<double>() < 1)
+  if (!j.contains("jets") || !finiteNum(j["jets"])) return std::nullopt;
+  const double jets = j["jets"].get<double>();
+  if (jets < 1.0 || jets > static_cast<double>(cryo::FLOODED_JET_COUNT_MAX) ||
+      jets != std::floor(jets))
     return std::nullopt;
   if (!j.contains("nozzleDiameter") || !finitePos(j["nozzleDiameter"])) return std::nullopt;
   if (!j.contains("pitch") || !finitePos(j["pitch"])) return std::nullopt;
@@ -89,8 +93,8 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   // circulationRatio rides the from-cycle drive only. Out of [1, 10] — or present with a
   // non-from-cycle drive, where it would silently do nothing — is MALFORMED for the whole block,
   // NOT a dropped key like chfMultiplier: a CR the user did not mean resolves a WRONG FLOW, and a
-  // wrong flow is a wrong ceiling. The engine never sees CR at all (resolution is the coupled
-  // layer's), so there is no downstream guard to fall back on — this reader is the guard.
+  // wrong flow is a wrong ceiling. The plate engine never reads CR; the coupled resolver repeats
+  // the closed range as defense in depth for callers of the public coupled API.
   std::optional<double> circulationRatio;
   if (j.contains("circulationRatio")) {
     if (!hasCycle || !finiteNum(j["circulationRatio"])) return std::nullopt;
@@ -100,7 +104,7 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   }
 
   cryo::FloodedJetSpec spec;
-  spec.jets = static_cast<int>(j["jets"].get<double>());
+  spec.jets = static_cast<int>(jets);
   spec.nozzleDiameter = j["nozzleDiameter"].get<double>();
   spec.pitch = j["pitch"].get<double>();
   spec.standoff = j["standoff"].get<double>();

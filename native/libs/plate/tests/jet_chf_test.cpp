@@ -682,7 +682,7 @@ void driveResolution() {
 
 // --- 11b. E12γ (R1): the FROM-CYCLE drive, and the plate module's backstop against it -------------
 // The plate lib never learns what a cycle is. Its ONE new piece of knowledge is that `fromCycle` is
-// a drive it cannot resolve, so a spec still carrying it was never coupled to a cycle — and the
+// a drive it cannot resolve, so a spec still carrying it was not successfully resolved — and the
 // honest answer is to withdraw the credit and SAY WHY, not to invent a flow.
 void fromCycleBackstop() {
   const JetChfSat sat = designSat();
@@ -829,6 +829,27 @@ void transferWarnClass() {
     check(r.multiplier > 1.0, tag + ": a real credit was granted", num(r.multiplier));
     check(hasReason(r, c.reason), tag + ": reason " + cp::toString(c.reason), reasonsOf(r));
     check(!cp::isJetChfHardDrop(c.reason), tag + ": classified transfer-warn, not hard-drop");
+  }
+}
+
+void structuralJetCountContract() {
+  static_assert(cryo::FLOODED_JET_COUNT_MAX == 2'147'483'647);
+  const JetChfSat sat = designSat();
+  for (int jets : {0, -1}) {
+    cryo::FloodedJetSpec spec = refSpec(1.0);
+    spec.jets = jets;
+    spec.chfMultiplier = 2.0;
+    const JetChfResult r = cp::jetChfMultiplier(spec, sat);
+    check(!r.applied && r.multiplier == 1.0 && hasReason(r, JetChfReason::SpecInvalid),
+          "jet-count contract: a non-positive override is rejected structurally", reasonsOf(r));
+  }
+  for (int jets : {1, cryo::FLOODED_JET_COUNT_MAX}) {
+    cryo::FloodedJetSpec spec = refSpec(1.0);
+    spec.jets = jets;
+    spec.chfMultiplier = 2.0;
+    const JetChfResult r = cp::jetChfMultiplier(spec, sat);
+    check(r.applied && r.multiplier == 2.0 && hasReason(r, JetChfReason::Override),
+          "jet-count contract: inclusive native boundaries remain valid", reasonsOf(r));
   }
 }
 
@@ -988,6 +1009,7 @@ int main() {
   driveResolution();
   fromCycleBackstop();
   transferWarnClass();
+  structuralJetCountContract();
   hardDropClass();
   contractSweep();
   determinism();

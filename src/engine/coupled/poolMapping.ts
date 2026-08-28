@@ -110,6 +110,9 @@ function resolveJetFromCycle(
   const mdot = cold.massFlow;
   const xIn = inlet.quality;
   const cr = jet.circulationRatio ?? 1.0;
+  // The design readers fail fast on this closed range, but this resolver is also reached through
+  // the public engine API. Refuse here too: leaving the drive authored routes it to the existing
+  // fromCycleUnresolved hard drop, while resolving would grant an out-of-contract flow.
   if (
     !Number.isFinite(mdot) ||
     mdot <= 0 ||
@@ -117,7 +120,8 @@ function resolveJetFromCycle(
     xIn < 0 ||
     xIn >= 1 ||
     !Number.isFinite(cr) ||
-    cr <= 0
+    cr < 1 ||
+    cr > 10
   ) {
     return undefined;
   }

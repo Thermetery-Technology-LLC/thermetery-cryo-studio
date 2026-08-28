@@ -1695,7 +1695,7 @@ void runPlatePhases() {
     check(bare.has_value() && !bare->jet.has_value(),
           "E12beta (D-E12-3): a jet-less pool spec carries NO jet (the byte-frozen path)");
 
-    // ---- malformed blocks stay ABSENT (the ihsBlock rule); minimal, shape-only validation ----
+    // ---- malformed blocks stay ABSENT (the ihsBlock rule); shared structural validation ----
     const std::string head =
         R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],"plate":{"jet":)";
     const std::string tail = R"(}})";
@@ -1707,7 +1707,16 @@ void runPlatePhases() {
       check(g.loadDesign(head + good + tail).ok && g.plate.jet.has_value(),
             "E12beta: the control (well-formed hand-authored block) parses");
     }
-    // The SEVEN E12β rows, in the same order and with the same numbering as designFile.test.ts's
+    const std::string upperBound =
+        R"({"jets":2147483647,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+        R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})";
+    {
+      AppState g;
+      check(g.loadDesign(head + upperBound + tail).ok && g.plate.jet.has_value() &&
+                g.plate.jet->jets == cryo::FLOODED_JET_COUNT_MAX,
+            "E12beta: the inclusive structural jet-count maximum parses");
+    }
+    // The NINE E12β rows, in the same order and with the same numbering as designFile.test.ts's
     // table, then the NINE E12γ from-cycle rows. A one-sided edit to either reader shows up as a
     // table that no longer matches its sibling.
     //
@@ -1725,19 +1734,25 @@ void runPlatePhases() {
     const BadCase bad[] = {
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
          R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,"volumetricFlow":1e-5})",
-         "1/7 both drives (the D-E12-5 spec error)"},
+         "1/9 both drives (the D-E12-5 spec error)"},
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
-         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06}})", "2/7 neither drive"},
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06}})", "2/9 neither drive"},
         {R"({"jets":0,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
-         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "3/7 jets < 1"},
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "3/9 jets < 1"},
+        {R"({"jets":1.5,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})",
+         "4/9 fractional jets"},
+        {R"({"jets":2147483648,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})",
+         "5/9 jets above the structural maximum"},
         {R"({"jets":9,"nozzleDiameter":0,"pitch":0.005,"standoff":0.004,)"
-         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "4/7 nozzleDiameter <= 0"},
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "6/9 nozzleDiameter <= 0"},
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":-1,)"
-         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "5/7 standoff < 0"},
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "7/9 standoff < 0"},
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
-         R"("target":{"x":0,"y":0,"w":0,"d":0.06},"nozzleVelocity":1})", "6/7 zero-extent target"},
+         R"("target":{"x":0,"y":0,"w":0,"d":0.06},"nozzleVelocity":1})", "8/9 zero-extent target"},
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,"nozzleVelocity":1})",
-         "7/7 no target"},
+         "9/9 no target"},
         // ---- E12γ (R7): the from-cycle rows, added to all three readers together ----
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
          R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":true,"nozzleVelocity":1})",

@@ -920,6 +920,11 @@ struct FloodedJetTarget {
   double d{0};  ///< depth (y extent), m.
 };
 
+/// Structural upper bound for an authored flooded-jet count. This is the shared signed 32-bit
+/// input domain and is deliberately distinct from the correlation database ceiling (36), above
+/// which valid arrays merely receive a transfer warning. Web twin: FLOODED_JET_COUNT_MAX.
+inline constexpr int FLOODED_JET_COUNT_MAX = 2'147'483'647;
+
 /// E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
 /// flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
 /// target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
@@ -948,7 +953,7 @@ struct FloodedJetTarget {
 /// per-jet exit velocity is Q/(N·π·d²/4). Supplying two of the three, or none, is a spec error
 /// that DROPS the credit rather than guessing — the clamp-and-warn rule of record (D-E12-5).
 struct FloodedJetSpec {
-  int jets{1};                 ///< Jet count N in the array (≥ 1).
+  int jets{1};                 ///< Integer jet count N in [1, FLOODED_JET_COUNT_MAX].
   double nozzleDiameter{0};    ///< Nozzle exit diameter d, m.
   std::optional<double> nozzleVelocity;  ///< Nozzle-exit velocity Un, m/s. XOR the other drives.
   std::optional<double> volumetricFlow;  ///< ARRAY-TOTAL volumetric flow, m³/s. XOR the others.
@@ -967,9 +972,10 @@ struct FloodedJetSpec {
   /// LAYERING (R1): the plate lib NEVER learns about cycles. The coupled carryJetSpec sites
   /// REWRITE this drive into a concrete `volumetricFlow` and clear `fromCycle`, so everything
   /// downstream of resolution is the ordinary flow-driven path (R3: no new envelope machinery).
-  /// A spec that reaches jetChfMultiplier with `fromCycle` still set was never resolved — a
-  /// plate-local or manual-pool run, including the legacy-CLI design_lower path — and is a
-  /// HARD-DROP (JetChfReason::FromCycleUnresolved), never a silent guess at a flow.
+  /// A spec that reaches jetChfMultiplier with `fromCycle` still set was not successfully
+  /// resolved — because the run had no usable cycle state, or because the coupled resolver refused
+  /// an invalid public-API input — and is a HARD-DROP
+  /// (JetChfReason::FromCycleUnresolved), never a silent guess at a flow.
   bool fromCycle{false};
   /// E12γ (R1) recirculation multiplier on the resolved flow, dimensionless. Absent ⇒ 1.0, the
   /// CONSERVATIVE FLOOR (a direct-fed jet passes the cycle's own liquid throughput exactly once).
@@ -977,14 +983,11 @@ struct FloodedJetSpec {
   /// is the labeled escape hatch for them. Valid range [1, 10]; outside it is MALFORMED at parse
   /// in every reader — never clamped, because a CR the user did not mean is a wrong flow, not an
   /// out-of-envelope one. Meaningful ONLY with `fromCycle`; the two authored drives carry their
-  /// own array total already.
-  ///
-  /// [1, 10] is a READER GUARANTEE, not an engine invariant (E12γ review, lens 1 finding F10).
-  /// The three design-file readers enforce it; the resolution site guards only `cr > 0`, so a
-  /// caller on the coupled module's public API — which is exactly what the arc's own F1 harness
-  /// is — can resolve at any positive CR and get a confident-looking `CR 100.00` disclosure. That
-  /// is the chosen layering, stated here so it is not mistaken for an oversight; no engine-side
-  /// range assert is owed.
+  /// own array total already. The three design-file readers reject invalid values at parse. The
+  /// coupled resolver independently enforces the same closed range as a public-API invariant: an
+  /// invalid value produces no flow and no successful JET_FLOW_FROM_CYCLE disclosure, leaving the
+  /// authored drive for the existing FromCycleUnresolved hard drop. The plate library remains
+  /// CR-blind.
   std::optional<double> circulationRatio;
   double pitch{0};             ///< Centre-to-centre jet pitch, m (square array cell).
   double standoff{0};          ///< Nozzle-exit-to-plate standoff H, m.
@@ -1423,3 +1426,4 @@ struct SupercriticalPropTable {
 };
 
 }  // namespace cryo
+

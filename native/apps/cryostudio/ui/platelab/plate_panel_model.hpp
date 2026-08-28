@@ -236,6 +236,11 @@ std::string bathSelectionLabel(cryo::BathFamily family, const std::string& fluid
 /// when comfortably above. Mirror of platePanelModel.ts bathPressureFloorNote.
 std::optional<std::string> bathPressureFloorNote(const std::string& fluid, double pressurePa);
 
+/// E12β: checked conversion at the jet-count UI boundary. Returns nullopt unless the value is
+/// finite, integral, and inside [1, cryo::FLOODED_JET_COUNT_MAX], so no floating-to-int conversion
+/// occurs before the common authored-count domain is proved.
+std::optional<int> jetCountFromField(double value);
+
 /// E12β: the plate-COVERING jet target for a mesh bounding box. The target rect is plate-local
 /// (mesh-bbox-min origin, the HeatSourceRect convention), so a full cover is {0, 0, W, D}. Without
 /// bounds the extents stay 0 — a zero-extent footprint stamps no face, and the panel says so

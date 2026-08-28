@@ -1,5 +1,11 @@
 /** Pure design-file validation helpers. No Zustand, worker, UI, or geometry dependencies. */
-import type { IhsBlockSpec, LoadMap, PlateMaterial, WettedMode } from '../engine/types';
+import {
+  FLOODED_JET_COUNT_MAX,
+  type IhsBlockSpec,
+  type LoadMap,
+  type PlateMaterial,
+  type WettedMode,
+} from '../engine/types';
 import {
   JET_CIRCULATION_RATIO_MAX,
   JET_CIRCULATION_RATIO_MIN,
@@ -84,9 +90,10 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
 
 /**
  * E12β (D-E12-3): parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed
- * stays absent" rule). Finite/positive SHAPE only — jets ≥ 1, nozzleDiameter/pitch > 0,
- * standoff ≥ 0, a finite target with positive extents, and EXACTLY ONE drive (two, or none, is the
- * engine's spec error, and adopting it would author a design the solve is guaranteed to refuse).
+ * stays absent" rule). Finite/positive SHAPE only — an integral jet count in
+ * [1, FLOODED_JET_COUNT_MAX], nozzleDiameter/pitch > 0, standoff ≥ 0, a finite target with positive
+ * extents, and EXACTLY ONE drive (two, or none, is the engine's spec error, and adopting it would
+ * author a design the solve is guaranteed to refuse).
  * Envelope semantics — the transfer bands, the hard drops, the cap and the floor — are NOT checked
  * here: they are the engine's, and they reach the user as its warnings.
  * Mirror of native `parseJetConfig` (app_state.cpp), predicate for predicate.
@@ -96,8 +103,8 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
  *  - `circulationRatio` rides the from-cycle drive alone, inside the closed range
  *    [JET_CIRCULATION_RATIO_MIN, JET_CIRCULATION_RATIO_MAX]. Out of range — or present with another
  *    drive, where it would silently do nothing — is MALFORMED for the WHOLE block, not a dropped
- *    key like `chfMultiplier`: the engine never sees CR (resolution is the coupled layer's), so
- *    there is no downstream guard behind this one, and a wrong CR is a wrong FLOW.
+ *    key like `chfMultiplier`. The plate engine never reads CR; the coupled resolver repeats the
+ *    closed range as defense in depth for callers of the public coupled API.
  * A from-cycle block is adopted regardless of the session's pool source. The selector is what stops
  * a user AUTHORING one on a manual pool; a hand-authored design that does it anyway must still load
  * and then hard-drop VISIBLY (`fromCycleUnresolved`), not vanish at parse.
@@ -106,7 +113,14 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   const j = value as Record<string, unknown>;
   const finitePos = (v: unknown): v is number => finiteNumber(v) && v > 0;
-  if (!finiteNumber(j.jets) || j.jets < 1) return null;
+  if (
+    !finiteNumber(j.jets) ||
+    !Number.isSafeInteger(j.jets) ||
+    j.jets < 1 ||
+    j.jets > FLOODED_JET_COUNT_MAX
+  ) {
+    return null;
+  }
   if (!finitePos(j.nozzleDiameter)) return null;
   if (!finitePos(j.pitch)) return null;
   if (!finiteNumber(j.standoff) || j.standoff < 0) return null;
@@ -133,7 +147,7 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   }
 
   const jet: PlateJetUI = {
-    jets: Math.trunc(j.jets),
+    jets: j.jets,
     nozzleDiameter: j.nozzleDiameter,
     pitch: j.pitch,
     standoff: j.standoff,

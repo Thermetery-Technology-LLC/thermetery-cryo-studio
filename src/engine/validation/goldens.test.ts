@@ -192,13 +192,10 @@ describe('validation ledger — golden byte-gate', () => {
 //
 // The counterfactuals also carry the two facts the fixtures were designed around and that a
 // reader cannot recover from the bytes:
-//   * NON-VACUITY — the credit really moves the answer on THIS rig (uplift x2.16 plate,
-//     x2.63 coupled), so the fixture is not a jet-shaped decoration on a jet-absent number;
-//   * FACE LOCALITY — the same array aimed at the far corner reproduces the jet-absent result
-//     BIT-for-BIT, which is what "the ceiling rises only inside the footprint" means for a
-//     whole-plate artifact. (floodedPool wets allExceptBase and this rig's die sits against the
-//     x = 0 wall, so the peak submerged-face family lives on that wall — the authored 9 mm band
-//     covers it; the corner does not.)
+//   * NON-VACUITY — the top-face credit really moves the answer on THIS rig (uplift x1.77 plate,
+//     x1.93 coupled), so the fixture is not a jet-shaped decoration on a jet-absent number;
+//   * EMPTY-OVERLAP SAFETY — moving the same valid array wholly off-plate hard-drops it and
+//     reproduces the jet-absent solve apart from the named dropped warning.
 // =============================================================================================
 describe('validation ledger — E12 jet fixtures actually fire', () => {
   /** Deep-copy a committed case so a counterfactual edit cannot leak into the byte-gate above. */
@@ -215,19 +212,10 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     delete floodedOf(c)!.jet;
     return c;
   };
-  /**
-   * Aim the SAME array at the MIRRORED far wall — the x = 60 mm perimeter band, a submerged
-   * region that is not the peak-flux family (the die is pushed against the x = 0 wall).
-   *
-   * It has to be the same SHAPE, not just a different place: under review A-2 the correlation's
-   * A_r = N·A_n/A_s is evaluated on the credited surface, so a 12x12 mm corner would be a
-   * different (and, with a 51 mm array span, an unrealizable) array. A 9 x 60 mm band on the
-   * opposite wall keeps every correlation input identical and moves ONLY where the credit lands,
-   * which is exactly what a face-locality witness has to hold fixed.
-   */
-  const aimAtFarWall = (g: GoldenCase): GoldenCase => {
+  /** Move the same 30x30 mm array just beyond the plate without changing any correlation input. */
+  const aimOutsidePlate = (g: GoldenCase): GoldenCase => {
     const c = clone(g);
-    floodedOf(c)!.jet!.target = { x: 0.051, y: 0, w: 0.009, d: 0.06 };
+    floodedOf(c)!.jet!.target = { x: 0.061, y: 0.015, w: 0.03, d: 0.03 };
     return c;
   };
 
@@ -263,16 +251,12 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     expect(b.bindingConstraint).toBe('chf');
     expect(s.bindingConstraint).toBe('chf');
     expect(s.converged).toBe(true);
-    // Realized landings on this rig. The uplift (x2.089) is the fixture's whole reason to exist.
-    // Re-authored under review A-2 — a 1x7 line of 2 mm nozzles at an 8.5 mm pitch, which FITS the
-    // 9 x 60 mm band (51 mm span) and whose cells tile it to within 6.8 %. The array it replaced
-    // (3x3 at a 5 mm pitch) spans 10 mm into a 9 mm band and is now correctly hard-dropped.
-    expect(b.allowablePower).toBe(114.453125);
-    expect(s.allowablePower).toBe(239.0625);
-    // Probe counts, realized and pinned (the #52 lesson): the exit fires on BOTH runs and the
-    // jet did not change how the bracket is walked, only where it lands.
+    // Realized landings on the fully submerged, centred 3x3 top-surface array.
+    expect(b.allowablePower).toBe(288.28125);
+    expect(s.allowablePower).toBe(510.9375);
+    // Probe counts, realized and pinned (the #52 lesson): the exit fires on both runs.
     expect(b.solves).toBe(12);
-    expect(s.solves).toBe(12);
+    expect(s.solves).toBe(13);
     // THE composition-invariant claim, on a committed fixture: the landing's own stashed chfRatio
     // — now the EFFECTIVE-CHF ratio — sits in the exit's band, measured by an exit that has never
     // heard of jets and was not edited by this arc.
@@ -287,44 +271,38 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     expect(codesOf(withJet)).not.toContain('JET_CHF_DROPPED');
     expect(codesOf(noJet)).not.toContain('JET_CHF_TRANSFER');
 
-    // FACE LOCALITY: the same array aimed at the mirrored far wall reproduces the jet-absent
-    // solve BIT-for-BIT — the credit exists, applies, warns, and changes nothing off its
-    // footprint. "BIT-for-BIT apart from the warning list": the far-wall run legitimately emits
-    // JET_CHF_TRANSFER, so the warnings are substituted before the canonical-JSON comparison and
-    // the preceding assertion is what makes that substitution honest.
-    const farWall = solveCase(aimAtFarWall(jetSolveFor), props).result;
-    expect(codesOf(farWall)).toContain('JET_CHF_TRANSFER');
-    expect(canonicalStringify(farWall, 0)).toBe(
-      canonicalStringify({ ...(noJet as object), warnings: (farWall as PlateSimResult).warnings }, 0),
+    // The same valid array moved wholly off-plate is withdrawn before diagnostics are published.
+    const outside = solveCase(aimOutsidePlate(jetSolveFor), props).result;
+    expect(codesOf(outside)).toContain('JET_CHF_DROPPED');
+    expect(codesOf(outside)).not.toContain('JET_CHF_TRANSFER');
+    expect(canonicalStringify(outside, 0)).toBe(
+      canonicalStringify({ ...(noJet as object), warnings: (outside as PlateSimResult).warnings }, 0),
     );
-    expect(sfOf(farWall).allowablePower).toBe(b.allowablePower);
-    // PEAK-FACE COVERAGE, stated as a pin rather than left to the fixture's provenance: the band
-    // DOES contain the peak-flux face, because the credit moved the landing at all — and the
-    // mirrored band does NOT, because it did not. Both directions, one rig.
-    expect(s.allowablePower!).toBeGreaterThan(2 * b.allowablePower!);
+    expect(sfOf(outside).allowablePower).toBe(b.allowablePower);
+    expect(s.allowablePower!).toBeGreaterThan(1.5 * b.allowablePower!);
   });
 
   it('plate-flooded-jet-capped-r404a: the printed ceiling IS the 3.0 cap, not the correlation', { timeout: 120_000 }, () => {
     const withJet = solveCase(jetCapped, props).result;
     const noJet = solveCase(stripJet(jetCapped), props).result;
     // The cap is load-bearing physics-limiting machinery here, not a safety belt: the correlation
-    // asked for 3.73x at 2 m/s and the applied multiplier is EXACTLY 3.00x. The message says so,
+    // asked for 3.08x at 2 m/s and the applied multiplier is EXACTLY 3.00x. The message says so,
     // verbatim, and it is byte-frozen in the fixture.
     expect(codesOf(withJet)).toContain('JET_CHF_CAPPED');
     expect((withJet as PlateSimResult).warnings.find((w) => w.code === 'JET_CHF_CAPPED')!.message).toBe(
-      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.57x) - the ceiling claim ' +
+      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.08x) - the ceiling claim ' +
         'is the cap, not the correlation value.',
     );
     // B-1/C-1: and the sentence a user actually reads names the ceiling it divided by. Before the
-    // remediation this fixture printed "92.22% of Zuber CHF" on a rig sitting at 276.67 % of the
+    // remediation this fixture would have described a cap-limited run as plain Zuber CHF.
     // plain pool limit — the same misreading that opened this epic, in the dangerous direction.
     expect((withJet as PlateSimResult).warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')!.message).toBe(
-      'peak pool flux is 92.22% of the jet-informed CHF ceiling (up to 3.00x Zuber inside the ' +
+      'peak pool flux is 93.98% of the jet-informed CHF ceiling (up to 3.00x Zuber inside the ' +
         'footprint) — fin-tip dryout risk (threshold check, not a prediction)',
     );
     // ...while the jet-absent counterfactual keeps the BYTE-FROZEN pre-E12 wording.
     expect((noJet as PlateSimResult).warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')!.message).toBe(
-      'peak pool flux is 276.67% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)',
+      'peak pool flux is 281.94% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)',
     );
     // And the ceiling the peak walk actually divided by is that cap: the jet-absent peak ratio is
     // 3.00x the jet-enabled one on the same field (the walk's own arithmetic, read back out of
@@ -344,11 +322,11 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     expect(s.converged).toBe(true);
     // floodedFromLoop REBUILDS the pool spec from the re-solved cold loop at every candidate, so
     // without carryJetSpec this number would be the jet-absent one — the credit would be silently
-    // dropped by the coupled path while the plate-local path kept it. Realized uplift x2.530.
-    expect(b.allowablePower).toBe(96.09375);
-    expect(s.allowablePower).toBe(243.125);
+    // dropped by the coupled path while the plate-local path kept it. Realized uplift x1.929.
+    expect(b.allowablePower).toBe(264.375);
+    expect(s.allowablePower).toBe(510);
     expect(b.solves).toBe(14);
-    expect(s.solves).toBe(14);
+    expect(s.solves).toBe(15);
     expect(codesOf(withJet)).toContain('JET_CHF_TRANSFER');
     expect(codesOf(noJet)).not.toContain('JET_CHF_TRANSFER');
     // Same band claim as the plate fixture, through the coupled controller's own exit.
@@ -370,10 +348,9 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
   //     changes the DRIVE and nothing else. (It is not a tautology — the from-cycle drive
   //     re-resolves at EVERY probe, against that probe's own operating point, so the two runs walk
   //     the bracket with different per-probe velocities and still land on the same power.)
-  //   * a FACE-LOCALITY control that is stronger than the far-wall one: the same array moved
-  //     6 mm inboard — still submerged, still credited, still disclosed, multiplier 1.44× — and
-  //     the landing collapses back onto the jet-absent bytes, because the binding peak-flux face
-  //     is not inside that rect.
+  //   * an EMPTY-OVERLAP control: the same 30x30 mm array moved wholly beyond the top surface.
+  //     The coupled resolver still discloses the derived flow, but the plate seam withdraws the
+  //     credit as targetNoOverlap and the numeric result collapses onto the jet-absent bytes.
   // ===========================================================================================
   const jetFromCycle = loadCase('coupled-singlestage-r290-jet-fromcycle-chf.json');
 
@@ -386,13 +363,6 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
     jet.nozzleVelocity = u;
     return c;
   };
-  /** Move the credited rect 6 mm inboard — off the binding peak-flux face, same shape. */
-  const aimInboard = (g: GoldenCase): GoldenCase => {
-    const c = clone(g);
-    floodedOf(c)!.jet!.target = { x: 0.003, y: 0.015, w: 0.006, d: 0.03 };
-    return c;
-  };
-
   // E12γ review, lens 3 finding F4: the two byte-identity pins below used to substitute the
   // counterfactual's WHOLE `warnings` array into the reference before comparing, which erases
   // every message difference on both sides — not only the disclosure. The claim being made ("the
@@ -423,12 +393,12 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
       expect(b.bindingConstraint).toBe('chf');
       expect(s.bindingConstraint).toBe('chf');
       expect(s.converged).toBe(true);
-      // Realized landings on this rig (jet-absent counterfactual identical to the E12 coupled
-      // fixture's, which is the same plate and the same cycle). Uplift x1.5740.
-      expect(b.allowablePower).toBe(96.09375);
-      expect(s.allowablePower).toBe(151.25);
+      // Realized landings on the fully submerged, centred top-surface rig. The no-jet arm matches
+      // the reauthored fixed-velocity coupled fixture; the from-cycle drive realizes x1.423 uplift.
+      expect(b.allowablePower).toBe(264.375);
+      expect(s.allowablePower).toBe(376.25);
       expect(b.solves).toBe(14);
-      expect(s.solves).toBe(12);
+      expect(s.solves).toBe(15);
 
       // THE DISCLOSURE (R2): the resolved numbers reach the user with no result-schema change, as
       // an info-severity warning. Pinned VERBATIM — this string is the entire user-visible surface
@@ -440,8 +410,8 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
       )!;
       expect(disclosure.severity).toBe('info');
       expect(disclosure.message).toBe(
-        'jet flow from cycle: 5.81736e-07 m3/s array total (mdot 0.000601163 kg/s, x_in 0.425001, ' +
-          'CR 1.00, rhoF 594.2 kg/m3) - nozzle velocity 0.9259 m/s.',
+        'jet flow from cycle: 1.53878e-06 m3/s array total (mdot 0.00142203 kg/s, x_in 0.374498, ' +
+          'CR 1.00, rhoF 578.045 kg/m3) - nozzle velocity 2.449 m/s.',
       );
       // The resolution formula closes ON THE MESSAGE'S OWN PRINTED NUMBERS: Q = mdot(1-x)CR/rhoF.
       const printed = /mdot ([\d.e+-]+) kg\/s, x_in ([\d.]+), CR ([\d.]+), rhoF ([\d.]+) kg\/m3/.exec(
@@ -452,7 +422,7 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
       const unMsg = Number(/nozzle velocity ([\d.e+-]+) m\/s/.exec(disclosure.message)![1]);
       // Closure is asserted RELATIVE and at the precision the message actually prints: the four
       // inputs are rounded to six significant figures, so the identity can only close to a few
-      // parts in 10^6 no matter how exact the engine's arithmetic is. Realized: 1.71e-6.
+      // parts in 10^6 no matter how exact the engine's arithmetic is. Realized: 1.66e-6.
       const closed = (mdot * (1 - xIn) * cr) / rhoF;
       expect(Math.abs(closed - qMsg) / qMsg).toBeLessThan(5e-6);
       // ...and U_n = Q/(N*A_n) on the array THE FIXTURE AUTHORS — N and d read off the case file,
@@ -465,15 +435,17 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
       const fixtureJet = floodedOf(jetFromCycle)!.jet as {
         jets: number;
         nozzleDiameter: number;
+        target: unknown;
       };
       expect([fixtureJet.jets, fixtureJet.nozzleDiameter]).toEqual([5, 0.0004]);
+      expect(fixtureJet.target).toEqual({ x: 0.015, y: 0.015, w: 0.03, d: 0.03 });
       const unHand = qMsg / (fixtureJet.jets * 0.25 * Math.PI * fixtureJet.nozzleDiameter ** 2);
       // Both sides are printed values (Q at six significant figures, U_n at four), so the
       // agreement is at printing precision, not at machine precision.
       expect(Math.abs(unHand - unMsg) / unMsg).toBeLessThan(1e-3);
 
       // The credit was APPLIED, UNCAPPED and UNFLOORED — this rig's ceiling is the correlation's
-      // own answer (1.70x), so the fixture is a live correlation case, not a clamp case.
+      // own answer (1.56x), so the fixture is a live correlation case, not a clamp case.
       expect(codesOf(withJet)).toContain('JET_CHF_TRANSFER');
       expect(codesOf(withJet)).not.toContain('JET_CHF_CAPPED');
       expect(codesOf(withJet)).not.toContain('JET_CHF_FLOORED');
@@ -499,7 +471,7 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
       // coincidence it discovers: break the resolution and the from-cycle landing moves while the
       // hard-coded twin velocity does not, and this goes red. That regression value is the reason
       // it stays.
-      const twin = solveCase(asFixedVelocity(jetFromCycle, 0.9258620346021083), props).result;
+      const twin = solveCase(asFixedVelocity(jetFromCycle, 2.449042385330209), props).result;
       expect(codesOf(twin)).toContain('JET_CHF_TRANSFER');
       // Exactly one disclosure on the from-cycle arm and none on the twin — the cardinality that
       // makes the filtered comparison below honest.
@@ -514,48 +486,30 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
       // passed it while the sentence above claimed the opposite.
       expect(warnTriplesNoDisclosure(twin)).toEqual(warnTriplesNoDisclosure(withJet));
 
-      // FACE LOCALITY: move the SAME array 6 mm inboard and the landing collapses onto the
-      // jet-absent bytes, even though the credit is still applied and still discloses a resolved
-      // flow. "The ceiling rises only inside the footprint", stated where it bites.
-      const inboard = solveCase(aimInboard(jetFromCycle), props).result;
-      expect(codesOf(inboard)).toContain('JET_CHF_TRANSFER');
-      expect(sfOf(inboard).allowablePower).toBe(b.allowablePower);
-      // Same two-part comparison as the twin, same reason (lens 3 finding F4) — and here the
-      // stronger form immediately EARNS itself. The old whole-`warnings`-array substitution let
-      // this control be described as "the landing collapses onto the jet-absent bytes … the only
-      // difference is the disclosure". Compared properly, the two lists differ in THREE rows, and
-      // all three are legitimate:
-      //   * JET_FLOW_FROM_CYCLE — the disclosure; the credit resolved, it just did not reach the
-      //     binding face;
-      //   * JET_CHF_TRANSFER    — same reason: the credit fired and says where it stands;
-      //   * FLOODED_CHF_MARGIN  — the SAME percentage with a different provenance clause
-      //     ("the jet-informed CHF ceiling (up to 1.44x Zuber inside the footprint)" vs "Zuber
-      //     CHF"), which is the readout being honest about which ceiling the 99.90 % is measured
-      //     against, not a moved number.
-      // Everything else — and the whole numeric result — is byte-identical. Stating it this way
-      // makes the pin and the claim the same statement.
-      expect(disclosureCount(inboard)).toBe(1);
+      // EMPTY-OVERLAP SAFETY: resolution still happens in the coupled layer, but moving the same
+      // array wholly beyond the physical +z surface makes the seam withdraw it explicitly. No
+      // applied-credit advisory survives, and every numeric/result field is the no-jet answer.
+      const outside = solveCase(aimOutsidePlate(jetFromCycle), props).result;
+      expect(codesOf(outside)).toContain('JET_CHF_DROPPED');
+      expect(codesOf(outside)).not.toContain('JET_CHF_TRANSFER');
+      expect(codesOf(outside)).not.toContain('JET_CHF_CAPPED');
+      expect(sfOf(outside).allowablePower).toBe(b.allowablePower);
+      expect(disclosureCount(outside)).toBe(1);
       expect(disclosureCount(noJet)).toBe(0);
-      expect(withoutWarnings(inboard)).toBe(withoutWarnings(noJet));
-      const shared = (rows: string[]): string[] =>
-        rows.filter((t) => !t.startsWith('JET_') && !t.startsWith('FLOODED_CHF_MARGIN|'));
-      expect(shared(warnTriples(inboard))).toEqual(shared(warnTriples(noJet)));
-      // The two jet rows are the inboard arm's alone (sorted: TRANSFER before FLOW_FROM_CYCLE).
+      expect(withoutWarnings(outside)).toBe(withoutWarnings(noJet));
+      expect(warnTriples(outside).filter((t) => !t.startsWith('JET_'))).toEqual(
+        warnTriples(noJet),
+      );
+      // The only jet rows are the resolver disclosure and the seam's named hard drop.
       expect(
-        warnTriples(inboard)
+        warnTriples(outside)
           .filter((t) => t.startsWith('JET_'))
           .map((t) => t.split('|')[0]),
-      ).toEqual(['JET_CHF_TRANSFER', 'JET_FLOW_FROM_CYCLE']);
+      ).toEqual(['JET_CHF_DROPPED', 'JET_FLOW_FROM_CYCLE']);
       expect(warnTriples(noJet).filter((t) => t.startsWith('JET_'))).toEqual([]);
-      // …and the CHF-margin row carries the same realized percentage on both arms, differing only
-      // in which ceiling it attributes that percentage to.
-      const marginRow = (r: unknown): string =>
-        warnTriples(r).find((t) => t.startsWith('FLOODED_CHF_MARGIN|'))!;
-      expect(marginRow(inboard)).toContain('99.90%');
-      expect(marginRow(noJet)).toContain('99.90%');
-      expect(marginRow(inboard)).toContain('jet-informed CHF ceiling');
-      expect(marginRow(noJet)).toContain('Zuber CHF');
+      expect(
+        (outside as PlateSimResult).warnings.find((w) => w.code === 'JET_CHF_DROPPED')!.message,
+      ).toContain('targetNoOverlap');
     },
   );
 });
-

@@ -558,6 +558,44 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(numberAfter(mCr, 'CR ')).toBe(2.5); // disclosed verbatim
     expect(Math.abs(numberAfter(mCr, 'jet flow from cycle: ') / qMsg - 2.5)).toBeLessThanOrEqual(1e-4);
 
+    // --- (ii-b) THE PUBLIC API ENFORCES THE CLOSED CR CONTRACT ------------------------------
+    // Design-file readers already reject these values, but runCoupledPlateSim is public and can be
+    // called with a hand-built FloodedJetSpec. The resolver therefore owns the same [1, 10] guard.
+    // Refusal leaves the drive authored for the plate-side backstop: no successful resolution
+    // disclosure, and one existing fromCycleUnresolved hard drop. The plate module still does not
+    // inspect CR; it only knows that no concrete flow reached it.
+    const endpointRuns = [
+      [1, runCoupledPlateSim({ input: rig(fromCycleJet(1), undefined), cycleSpec: r290Spec }, props)],
+      [10, runCoupledPlateSim({ input: rig(fromCycleJet(10), undefined), cycleSpec: r290Spec }, props)],
+    ] as const;
+    for (const [cr, result] of endpointRuns) {
+      expect(countOf(result, 'JET_FLOW_FROM_CYCLE'), `CR ${cr}: ${msgOf(result, 'JET_FLOW_FROM_CYCLE')}`).toBe(1);
+      expect(numberAfter(msgOf(result, 'JET_FLOW_FROM_CYCLE'), 'CR ')).toBe(cr);
+      expect(countOf(result, 'JET_CHF_DROPPED'), `CR ${cr}: ${msgOf(result, 'JET_CHF_DROPPED')}`).toBe(0);
+    }
+
+    const invalidCrCases = [
+      ['below minimum', 0.999],
+      ['above maximum', 10.0001],
+      ['NaN', Number.NaN],
+      ['positive infinity', Number.POSITIVE_INFINITY],
+      ['negative infinity', Number.NEGATIVE_INFINITY],
+    ] as const;
+    const expectedDrop =
+      'jet CHF: no jet credit applied (fromCycleUnresolved) - the effective ceiling stays at the Zuber value everywhere.';
+    for (const [label, cr] of invalidCrCases) {
+      const result = runCoupledPlateSim(
+        { input: rig(fromCycleJet(cr), undefined), cycleSpec: r290Spec },
+        props,
+      );
+      expect(result.ok, label).toBe(true);
+      expect(countOf(result, 'JET_FLOW_FROM_CYCLE'), label).toBe(0);
+      expect(countOf(result, 'JET_CHF_DROPPED'), label).toBe(1);
+      expect(msgOf(result, 'JET_CHF_DROPPED'), label).toBe(expectedDrop);
+      expect(result.warnings.map((w) => w.code), label).not.toContain('JET_CHF_TRANSFER');
+      expect(result.warnings.map((w) => w.code), label).not.toContain('JET_CHF_CAPPED');
+    }
+
     // --- (iii) R3 COMPOSITION: the resolved flow feeds the EXISTING drive path -----------------
     // Author the disclosed flow directly as a volumetricFlow drive. The two runs must produce the
     // SAME warning surface — same transfer reasons, same cap/floor verdict, same margin sentence
