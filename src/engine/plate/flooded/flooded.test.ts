@@ -361,6 +361,17 @@ function makeFinMesh(): { positions: Float32Array } {
   return { positions };
 }
 
+/** Thin/wide fully flooded rig for top-face jet seam coverage. The one-voxel centre pad leaves
+ * free volume for chargeInverse while keeping the hottest cell away from any uncredited side. */
+function makeJetTopMesh(): { positions: Float32Array } {
+  const base = makeBoxMesh([0, 0, 0], [0.04, 0.04, 0.003]);
+  const pad = makeBoxMesh([0.01, 0.01, 0.003], [0.03, 0.03, 0.004]);
+  const positions = new Float32Array(base.positions.length + pad.positions.length);
+  positions.set(base.positions, 0);
+  positions.set(pad.positions, base.positions.length);
+  return { positions };
+}
+
 /** External inventory used by every charge case, kg. */
 const EXTERNAL_KG = 1e-3;
 
@@ -549,9 +560,14 @@ describe('level-from-charge inverse via runPlateSim — E4/P3 M2', () => {
   // serialized ratio is the EFFECTIVE one". A whole-domain target guarantees the peak face is
   // inside the footprint whatever the fin mesh's extent.
   it('E12: a jet + chargeInverse run serializes the EFFECTIVE chfRatio, and moves nothing else', { timeout: 120_000 }, () => {
-    const commanded = EXTERNAL_KG + 5.5e-4;
-    const base = runPlateSim(chargeInput(commanded, 100), () => {}, syntheticTable());
+    const commanded = 0.05; // overcharged ⇒ level 1, so the targeted +z faces are submerged
+    const baseIn = chargeInput(commanded, 100);
+    baseIn.mesh = makeJetTopMesh();
+    baseIn.load = { sources: [{ x: 0.015, y: 0.015, w: 0.01, d: 0.01, power: 100 }] };
+    const base = runPlateSim(baseIn, () => {}, syntheticTable());
     const jetIn = chargeInput(commanded, 100);
+    jetIn.mesh = makeJetTopMesh();
+    jetIn.load = { sources: [{ x: 0.015, y: 0.015, w: 0.01, d: 0.01, power: 100 }] };
     jetIn.flooded = {
       ...jetIn.flooded!,
       jet: {
@@ -560,7 +576,7 @@ describe('level-from-charge inverse via runPlateSim — E4/P3 M2', () => {
         nozzleVelocity: 1.0,
         pitch: 5e-3,
         standoff: 4e-3,
-        target: { x: 0, y: 0, w: 1, d: 1 },
+        target: { x: 0.01, y: 0.01, w: 0.02, d: 0.02 },
         chfMultiplier: 2.0,
       },
     };

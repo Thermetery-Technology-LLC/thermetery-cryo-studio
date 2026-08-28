@@ -6,14 +6,15 @@
  * keeps conditional-control policy independent of React event timing and mirrors
  * the native immediate-mode transaction boundary.
  */
-import type {
-  BathFamily,
-  BoilingCorrelation,
-  ChannelPhase,
-  FloodedJetTarget,
-  PortRegion,
-  TriangleMesh,
-  WettedMode,
+import {
+  FLOODED_JET_COUNT_MAX,
+  type BathFamily,
+  type BoilingCorrelation,
+  type ChannelPhase,
+  type FloodedJetTarget,
+  type PortRegion,
+  type TriangleMesh,
+  type WettedMode,
 } from '../../engine/types';
 import { meshBounds } from '../../engine/plate/stl';
 import {
@@ -533,6 +534,20 @@ export function defaultPouredValue(basis: 'volume' | 'mass'): number {
 // --- E12beta jet-impingement footprint policy (pure; the twin of the native plate_panel_model) ---
 
 /**
+ * Validate a committed jet-count field before it enters UI state. NumberField already clamps the
+ * visible field, but this pure boundary keeps fractional or non-finite values from reaching the
+ * store and mirrors the checked conversion in the native panel.
+ */
+export function jetCountFromField(value: number): number | null {
+  return Number.isFinite(value) &&
+    Number.isSafeInteger(value) &&
+    value >= 1 &&
+    value <= FLOODED_JET_COUNT_MAX
+    ? value
+    : null;
+}
+
+/**
  * The plate's own footprint as a jet target rect (plate-local meters, the HeatSourceRect
  * convention: the mesh-bbox MIN corner is the origin, so a full cover always starts at 0). No
  * bounds ⇒ a ZERO rect: with no geometry the UI invents nothing.
@@ -561,7 +576,7 @@ export function defaultJetUi(
 }
 
 /**
- * The ONLY jet validation this layer does: geometry the UI can see for itself. A zero-extent
+ * The only jet GEOMETRY validation this layer does: geometry the UI can see for itself. A zero-extent
  * footprint stamps no face (so the engine would correctly grant nothing), and a footprint reaching
  * past the plate only counts where it overlaps. It does NOT check the jet envelope — the transfer
  * bands, the hard drops (footprintSpan included), the cap or the floor are the ENGINE's, and they

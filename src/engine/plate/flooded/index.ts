@@ -390,6 +390,24 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
   const jetWarnings: SimWarning[] = [];
   if (flooded.jet) {
     jet = jetChfMultiplier(flooded.jet, { rhoF: sat.rhoF, rhoG: sat.rhoG, hfg: sat.hfg, sigma: sat.sigma });
+    if (jet.applied) {
+      const candidate = classifyJetFootprint(nx, ny, dx, wetted, faces.dir, flooded.jet.target);
+      if (candidate.some((credited) => credited === 1)) {
+        jetFace = candidate;
+      } else {
+        // A syntactically valid rect can still miss the physical top-facing surface entirely.
+        // Withdraw the credit before publishing diagnostics so no override/transfer/cap advisory
+        // can claim an effective ceiling that lands on no face.
+        jet = {
+          ...jet,
+          multiplier: 1,
+          applied: false,
+          capped: false,
+          floored: false,
+          reasons: ['targetNoOverlap'],
+        };
+      }
+    }
     // Warning surface (D-E12-5/6): hard-drop reasons are collected into ONE dropped warning
     // naming the first (they are mutually exclusive by construction — the resolver returns at
     // the first one); transfer reasons are collected into ONE transfer warning listing all of
@@ -423,7 +441,6 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       }
     }
     if (transfer !== '') jetWarnings.push(jetChfTransfer(transfer));
-    if (jet.applied) jetFace = classifyJetFootprint(nx, ny, dx, wetted, flooded.jet.target);
   }
   // The per-face divisor scale. `applied` false ⇒ 1.0 exactly ⇒ q/1.0 === q in IEEE-754, so the
   // walk below is byte-identical to the pre-E12 walk on every jet-absent run.

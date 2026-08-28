@@ -616,10 +616,13 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
         mutedText("Jets");
         if (auto v = plateNumberField(ui, "Jet count", static_cast<double>(jet.jets), 0, 1.0,
-                                      std::nullopt, nullptr, false, -1.0f,
+                                      static_cast<double>(cryo::FLOODED_JET_COUNT_MAX), nullptr,
+                                      false, -1.0f,
                                       "N nozzles in the array")) {
-          jet.jets = static_cast<int>(*v);
-          inputChanged = true;
+          if (const std::optional<int> jets = jetCountFromField(*v)) {
+            jet.jets = *jets;
+            inputChanged = true;
+          }
         }
 
         mutedText("Nozzle diameter");

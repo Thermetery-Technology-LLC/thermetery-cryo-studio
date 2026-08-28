@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { HeatSourceRect } from '../engine/types';
+import { FLOODED_JET_COUNT_MAX, type HeatSourceRect } from '../engine/types';
 import {
   parseDesignFile,
   serializeDesignFile,
@@ -647,18 +647,25 @@ describe('parseDesignFile persisted-section presence', () => {
       target: { x: 0, y: 0, w: 0.06, d: 0.06 },
       nozzleVelocity: 1,
     };
-    // The SAME seven cases the two native readers' tables run (app_state_test.cpp's
+    const upper = parsed(
+      designJson({ plate: { jet: { ...ok, jets: FLOODED_JET_COUNT_MAX } } }),
+    ).plate.values.jet;
+    expect(upper?.jets).toBe(FLOODED_JET_COUNT_MAX);
+
+    // The SAME malformed cases the two native readers' tables run (app_state_test.cpp's
     // parseJetConfig table and design_lower_jet_test.cpp's two-reader-equality table), so a
     // one-sided edit to any of the three readers shows up as a table that no longer matches —
     // plus two web-only cases the native tables get for free from C++'s typing (review A8).
     const bad: Record<string, unknown>[] = [
-      { ...ok, volumetricFlow: 1e-5 }, // 1/7 BOTH drives ⇒ the D-E12-5 XOR is violated
-      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // 2/7 NEITHER
-      { ...ok, jets: 0 }, // 3/7 N < 1
-      { ...ok, nozzleDiameter: 0 }, // 4/7 non-positive diameter
-      { ...ok, standoff: -1e-3 }, // 5/7 negative standoff
-      { ...ok, target: { x: 0, y: 0, w: 0, d: 0.06 } }, // 6/7 zero-extent footprint
-      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, nozzleVelocity: 1 }, // 7/7 NO target
+      { ...ok, volumetricFlow: 1e-5 }, // BOTH drives ⇒ the D-E12-5 XOR is violated
+      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // NEITHER
+      { ...ok, jets: 0 }, // N < 1
+      { ...ok, jets: 1.5 }, // fractional counts must not be truncated
+      { ...ok, jets: FLOODED_JET_COUNT_MAX + 1 }, // outside the shared signed-32-bit domain
+      { ...ok, nozzleDiameter: 0 }, // non-positive diameter
+      { ...ok, standoff: -1e-3 }, // negative standoff
+      { ...ok, target: { x: 0, y: 0, w: 0, d: 0.06 } }, // zero-extent footprint
+      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, nozzleVelocity: 1 }, // NO target
       { ...ok, pitch: -1 }, // web-only: non-positive pitch
       { ...ok, nozzleDiameter: Number.NaN }, // web-only: non-finite
     ];

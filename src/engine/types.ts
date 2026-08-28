@@ -636,6 +636,13 @@ export interface FloodedJetTarget {
 }
 
 /**
+ * Structural upper bound for an authored flooded-jet count. This is the shared signed 32-bit
+ * domain carried by the native engine; it is deliberately distinct from the correlation's fitted
+ * database ceiling (36), above which valid arrays merely receive a transfer warning.
+ */
+export const FLOODED_JET_COUNT_MAX = 2_147_483_647;
+
+/**
  * E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
  * flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
  * target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
@@ -666,7 +673,7 @@ export interface FloodedJetTarget {
  * guessing — the clamp-and-warn rule of record (D-E12-5).
  */
 export interface FloodedJetSpec {
-  /** Jet count N in the array (≥ 1). */
+  /** Integer jet count N in the array (1..FLOODED_JET_COUNT_MAX). */
   jets: number;
   /** Nozzle exit diameter d, m. */
   nozzleDiameter: number;
@@ -765,9 +772,7 @@ export interface PlateSimInput {
   /**
    * floodedPool only (E4/P2): pool fluid + pressure the Cooper closure evaluates at.
    * RUNTIME-ONLY — assembled by the store from the channels source keys (fromCycle loop[0]
-   * Pe, or manual refrigerant+pressure); never serialized into the design file. (E12β: the `jet`
-   * SUB-block is the one exception — it has no channels-UI source to be reassembled from, so it
-   * persists in its own right as `plate.jet`; see FloodedJetSpec.)
+   * Pe, or manual refrigerant+pressure); never serialized into the design file.
    */
   flooded?: FloodedPoolSpec;
   load: LoadMap;

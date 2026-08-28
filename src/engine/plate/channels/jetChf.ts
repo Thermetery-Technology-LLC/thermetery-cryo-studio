@@ -153,7 +153,7 @@
  *
  * Determinism: pure arithmetic on f64, no state, no Date/Math.random.
  */
-import type { FloodedJetSpec } from '../../types';
+import { FLOODED_JET_COUNT_MAX, type FloodedJetSpec } from '../../types';
 import { zuberCHF } from './correlations'; // the incumbent ceiling, untouched
 
 // --- clamp + derate constants -------------------------------------------------------------------
@@ -316,11 +316,14 @@ export const JET_DENSITY_RATIO_MAX = 96.0;
  */
 export type JetChfReason =
   // ---- HARD-DROP: multiplier 1.0, applied = false ----
-  /** Spec malformed: N < 1, non-finite/non-positive geometry, or the drive is not exactly one of
-   *  nozzleVelocity XOR volumetricFlow. */
+  /** Spec malformed: N is not a safe integer in [1, FLOODED_JET_COUNT_MAX], geometry is
+   *  non-finite/non-positive, or the drive is not exactly one of nozzleVelocity XOR volumetricFlow. */
   | 'specInvalid'
   /** The target footprint rect is degenerate — a credit with nothing to apply to. */
   | 'targetRange'
+  /** The valid target rect overlaps no top-facing boundary face, so no physical surface can
+   *  receive the authored credit. */
+  | 'targetNoOverlap'
   /** H ≥ JET_STANDOFF_POOL_LIMIT_M: the Katto & Kunihiro pool-boiling gate. */
   | 'standoffPoolLimit'
   /** Arrival velocity below JET_VELOCITY_FLOOR — the jet has died before reaching the plate. */
@@ -380,6 +383,7 @@ export type JetChfReason =
 const JET_CHF_HARD_DROP_REASONS: ReadonlySet<JetChfReason> = new Set<JetChfReason>([
   'specInvalid',
   'targetRange',
+  'targetNoOverlap',
   'standoffPoolLimit',
   'arrivalVelocityFloor',
   'geometryDegenerate',
@@ -589,6 +593,18 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
     reasons: [],
   };
 
+  // `jets` is a structural cross-engine contract, including on the override path. The native
+  // twin stores it as a signed 32-bit int, so reject values that cannot be represented there
+  // before either the correlation or the labeled override can publish an applied credit.
+  if (
+    !Number.isSafeInteger(spec.jets) ||
+    spec.jets < 1 ||
+    spec.jets > FLOODED_JET_COUNT_MAX
+  ) {
+    out.reasons.push('specInvalid');
+    return out;
+  }
+
   // The footprint must exist on EVERY path, escape hatch included: a credit with nothing to apply
   // to is a spec error, not a silent no-op (it would otherwise read as "applied" in the
   // diagnostics while changing nothing).
@@ -638,7 +654,6 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   // --- correlation path: spec well-formedness ----------------------------------------------------
   const dn = spec.nozzleDiameter;
   if (
-    spec.jets < 1 ||
     !Number.isFinite(dn) ||
     dn <= 0 ||
     !Number.isFinite(spec.pitch) ||

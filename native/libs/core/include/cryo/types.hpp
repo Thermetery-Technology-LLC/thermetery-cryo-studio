@@ -900,6 +900,11 @@ struct FloodedJetTarget {
   double d{0};  ///< depth (y extent), m.
 };
 
+/// Structural upper bound for an authored flooded-jet count. This is the shared signed 32-bit
+/// input domain and is deliberately distinct from the correlation database ceiling (36), above
+/// which valid arrays merely receive a transfer warning. Web twin: FLOODED_JET_COUNT_MAX.
+inline constexpr int FLOODED_JET_COUNT_MAX = 2'147'483'647;
+
 /// E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
 /// flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
 /// target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
@@ -926,7 +931,7 @@ struct FloodedJetTarget {
 /// Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than
 /// guessing — the clamp-and-warn rule of record (D-E12-5).
 struct FloodedJetSpec {
-  int jets{1};                 ///< Jet count N in the array (≥ 1).
+  int jets{1};                 ///< Integer jet count N in [1, FLOODED_JET_COUNT_MAX].
   double nozzleDiameter{0};    ///< Nozzle exit diameter d, m.
   std::optional<double> nozzleVelocity;  ///< Nozzle-exit velocity Un, m/s. XOR volumetricFlow.
   std::optional<double> volumetricFlow;  ///< ARRAY-TOTAL volumetric flow, m³/s. XOR nozzleVelocity.

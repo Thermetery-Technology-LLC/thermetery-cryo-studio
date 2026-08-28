@@ -162,11 +162,12 @@ inline constexpr const char* toString(JetDrive d) {
 /// action seeds it from the mesh footprint, because a zero-extent footprint stamps no face and the
 /// engine would (correctly) drop the credit.
 ///
-/// VALIDATION IS MINIMAL BY CONTRACT: positivity/finiteness at the load boundary only. The
-/// two-class envelope semantics (transfer disclosure, hard drops, the cap and the floor) live in
-/// the engine and reach the user as ITS warnings — this layer never duplicates or pre-empts them.
+/// VALIDATION IS MINIMAL BY CONTRACT: finite shape values plus an integral jet count inside the
+/// shared signed-32-bit authoring domain at the load boundary. The two-class envelope semantics
+/// (transfer disclosure, hard drops, the cap and the floor) live in the engine and reach the user
+/// as ITS warnings — this layer never duplicates or pre-empts them.
 struct PlateJetUI {
-  int jets{9};                    ///< Jet count N in the array (≥ 1).
+  int jets{9};                    ///< Integral count N in [1, cryo::FLOODED_JET_COUNT_MAX].
   double nozzleDiameter{1e-3};    ///< Nozzle exit diameter d, m.
   double pitch{5e-3};             ///< Centre-to-centre jet pitch, m (square array cell).
   double standoff{4e-3};          ///< Nozzle-exit-to-plate standoff H, m.

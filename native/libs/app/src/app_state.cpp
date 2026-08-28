@@ -314,16 +314,21 @@ ojson jetToOjson(const PlateJetUI& j) {
 }
 
 // E12β: parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed stays absent"
-// rule). Finite/positive shape only — jets >= 1, nozzleDiameter/pitch > 0, standoff >= 0, a finite
-// target with positive extents, and EXACTLY ONE positive finite drive (both/neither is the engine's
-// spec error, and adopting it would author a design the solve is guaranteed to refuse). Envelope
-// semantics — the transfer bands, the hard drops, the cap and the floor — are NOT checked here:
-// they are the engine's, and they reach the user as its warnings.
+// rule). Finite/positive shape only — an integral jet count in
+// [1, cryo::FLOODED_JET_COUNT_MAX], nozzleDiameter/pitch > 0, standoff >= 0, a finite target with
+// positive extents, and EXACTLY ONE positive finite drive (both/neither is the engine's spec error,
+// and adopting it would author a design the solve is guaranteed to refuse). Envelope semantics —
+// the transfer bands, the hard drops, the cap and the floor — are NOT checked here: they are the
+// engine's, and they reach the user as its warnings.
 std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   auto finiteNum = [](const ojson& v) { return v.is_number() && std::isfinite(v.get<double>()); };
   auto finitePos = [&](const ojson& v) { return finiteNum(v) && v.get<double>() > 0.0; };
   if (!j.is_object()) return std::nullopt;
-  if (!j.contains("jets") || !j["jets"].is_number() || j["jets"].get<double>() < 1) return std::nullopt;
+  if (!j.contains("jets") || !finiteNum(j["jets"])) return std::nullopt;
+  const double jets = j["jets"].get<double>();
+  if (jets < 1.0 || jets > static_cast<double>(cryo::FLOODED_JET_COUNT_MAX) ||
+      jets != std::floor(jets))
+    return std::nullopt;
   if (!j.contains("nozzleDiameter") || !finitePos(j["nozzleDiameter"])) return std::nullopt;
   if (!j.contains("pitch") || !finitePos(j["pitch"])) return std::nullopt;
   if (!j.contains("standoff") || !finiteNum(j["standoff"]) || j["standoff"].get<double>() < 0)
@@ -339,7 +344,7 @@ std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   if (hasVel == hasFlow) return std::nullopt;  // both or neither ⇒ the drive XOR is violated
 
   PlateJetUI out;
-  out.jets = static_cast<int>(j["jets"].get<double>());
+  out.jets = static_cast<int>(jets);
   out.nozzleDiameter = j["nozzleDiameter"].get<double>();
   out.pitch = j["pitch"].get<double>();
   out.standoff = j["standoff"].get<double>();

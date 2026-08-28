@@ -187,6 +187,26 @@ void assertFlowDriveAndOverrideCarried() {
         "the labeled escape hatch lowers verbatim");
 }
 
+// The shared structural maximum is authorable by both readers. It is deliberately distinct from
+// the correlation's smaller fitted-database threshold, which is enforced only when solving.
+void assertJetCountUpperBoundCarried() {
+  cryo::app::AppState app;
+  configurePool(app);
+  cryo::app::PlateJetUI jet = referenceJet();
+  jet.jets = cryo::FLOODED_JET_COUNT_MAX;
+  app.plate.jet = jet;
+  const RoundTrip rt = roundTrip(app, "jet-count-max");
+  assertPathsAgree(rt, "jet-count-max");
+  check(rt.appInput.has_value() && rt.appInput->flooded.has_value() &&
+            rt.appInput->flooded->jet.has_value() &&
+            rt.appInput->flooded->jet->jets == cryo::FLOODED_JET_COUNT_MAX,
+        "jet-count-max: the app reader accepts the inclusive structural maximum");
+  check(rt.lowInput.has_value() && rt.lowInput->flooded.has_value() &&
+            rt.lowInput->flooded->jet.has_value() &&
+            rt.lowInput->flooded->jet->jets == cryo::FLOODED_JET_COUNT_MAX,
+        "jet-count-max: the lowering reader accepts the inclusive structural maximum");
+}
+
 // (3) MALFORMED blocks: the two readers must agree, and both must leave the jet ABSENT rather than
 // lower a spec the solve is guaranteed to refuse. Each case patches the SAVED design's plate.jet
 // directly (the app's own writer can never emit these), then re-opens and lowers.
@@ -204,6 +224,12 @@ void assertMalformedBlocksStayAbsent() {
            "target":{"x":0,"y":0,"w":0.06,"d":0.06}})"},
       {"zero jets",
        R"({"jets":0,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1})"},
+      {"fractional jets",
+       R"({"jets":1.5,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1})"},
+      {"jets above structural maximum",
+       R"({"jets":2147483648,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
            "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1})"},
       {"negative standoff",
        R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":-0.008,
@@ -257,6 +283,7 @@ int main() {
   assertJetAbsentUnchanged();
   assertJetCarried();
   assertFlowDriveAndOverrideCarried();
+  assertJetCountUpperBoundCarried();
   assertMalformedBlocksStayAbsent();
   if (failures == 0) std::printf("design_lower_jet: OK\n");
   return failures == 0 ? 0 : 1;

@@ -649,29 +649,29 @@ describe('E5γ solveFor — mode spot checks', () => {
   //       is the exit doing its job on a denominator it has never heard of.
   it('flooded pool (E12): a jet-enabled CHF-bound solve-for INHERITS the effective ceiling', { timeout: 240_000 }, () => {
     const base: PlateSimInput = {
-      mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+      mesh: makeBoxMesh([0, 0, 0], [0.06, 0.06, 0.002]),
       voxelSize: 1e-3,
       material: { name: 'copper', k: 390 },
       hCoolant: 0,
       Tcoolant: NaN,
       wettedMode: 'floodedPool',
-      floodLevel: 0.5,
+      floodLevel: 1,
       floodVaporH: 40,
       flooded: { refrigerant: 'TESTFLUID', pressure: 3e5 },
-      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100, label: 'die', contactResistance: 20 }] },
+      load: { sources: [{ x: 0.025, y: 0.025, w: 0.01, d: 0.01, power: 100, label: 'die', contactResistance: 20 }] },
     };
     const limit = 1250; // as in the CHF-binding case above: the junction cannot bind
-    // The whole submerged surface is inside the footprint, so the ceiling rises everywhere: the
-    // reference array on the TESTFLUID pool at 1 m/s gives M = 2.3443605927573712.
-    // A-2: the 4x4 array at a 5 mm pitch TILES the 20x20 mm target exactly (16·25 mm² = 400 mm²),
-    // so the spec is realizable — its 15 mm span fits, and A_r = N·A_n/A_s is the identity form.
+    // Cover the entire physical +z surface and use the labeled override to isolate the controller
+    // inheritance seam from correlation geometry. Correlation behavior is pinned independently in
+    // jetChf.test and jetSeam.test.
     const jet = {
       jets: 16,
       nozzleDiameter: 1e-3,
       nozzleVelocity: 1.0,
       pitch: 5e-3,
       standoff: 4e-3,
-      target: { x: 0, y: 0, w: 0.02, d: 0.02 },
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+      chfMultiplier: 2.0,
     };
 
     const noJet = structuredClone(base);
@@ -689,11 +689,11 @@ describe('E5γ solveFor — mode spot checks', () => {
     // (2) binding stays 'chf'.
     expect(sfr.bindingConstraint).toBe('chf');
     // (1) allowable power rises. Realized band, not a bare `>`: the crossing moves as
-    // M^(1/slope) with the measured dln(ratio)/dln(P) slope ~1.09-1.13, so M = 2.344 buys
-    // roughly 2.1-2.2x. A band this tight fails if the multiplier is silently 1, if it is applied
+    // M^(1/slope) with the measured dln(ratio)/dln(P) slope near unity, so M = 2 buys
+    // roughly 1.7-2.2x. A band this tight fails if the multiplier is silently 1, if it is applied
     // twice, or if the cap leaked in.
-    expect(sfr.allowablePower!).toBeGreaterThan(1.9 * pBase);
-    expect(sfr.allowablePower!).toBeLessThan(2.7 * pBase);
+    expect(sfr.allowablePower!).toBeGreaterThan(1.6 * pBase);
+    expect(sfr.allowablePower!).toBeLessThan(2.3 * pBase);
     // The junction is still honestly below the limit — the rise is a CHF story, not a Tj story.
     expect(sfr.achievedJunctionTemp!).toBeLessThan(limit);
 
@@ -711,14 +711,14 @@ describe('E5γ solveFor — mode spot checks', () => {
       expect(chf.ratio).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
       // The stash reports WHY the ceiling moved, so a reader is never left guessing.
       expect(chf.jetApplied).toBe(true);
-      expect(Math.abs(chf.jetMultiplier - 2.3443605927573712)).toBeLessThan(1e-12);
+      expect(chf.jetMultiplier).toBe(2.0);
     }
 
     // A DROPPED jet credit must leave the whole search bit-identical to the jet-absent rig — the
     // drop semantics reaching all the way through the controller.
     const deadIn = structuredClone(base);
     deadIn.solveFor = { label: 'die', maxJunctionTemp: limit };
-    deadIn.flooded!.jet = { ...jet, standoff: 30e-3 }; // past min(30 mm, 25·D_n), A-7
+    deadIn.flooded!.jet = { ...jet, chfMultiplier: undefined, standoff: 30e-3 };
     const rDead = runPlateSim(deadIn, undefined, syntheticTable());
     expect(rDead.solveForResult!.allowablePower!).toBe(pBase);
     expect(rDead.solveForResult!.solves).toBe(rBase.solveForResult!.solves);

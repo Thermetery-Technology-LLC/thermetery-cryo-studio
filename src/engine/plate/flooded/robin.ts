@@ -81,11 +81,13 @@ export function classifySubmerged(
 
 /**
  * E12 (D-E12-1) JET FOOTPRINT STAMPING: per-wetted-face membership in the jet target region.
- * 1 iff the face's owning cell COLUMN (i, j) lies inside the rect, using the EXACT same
- * eps-inclusive cell-centre rule findLoadedCells applies to heat-source rects
+ * 1 iff the face is canonical +z (`dir === 5`) AND its owning cell COLUMN (i, j) lies inside the
+ * rect, using the EXACT same eps-inclusive cell-centre rule findLoadedCells applies to heat-source
+ * rects
  * (eps = 1e-9·dx; i in [ceil((x−eps)/dx − 0.5), floor((x+w+eps)/dx − 0.5)], same in j, clamped
  * to the grid) — so a jet aimed at a die's rect covers exactly the columns that die loads.
- * Parallel to `wetted`, like classifySubmerged. Purely geometric: the z extent is irrelevant
+ * `dir` and the returned mask are parallel to `wetted`, like classifySubmerged. Purely geometric:
+ * the z extent is irrelevant
  * (submergence is classifySubmerged's job, and the two masks compose at the seam).
  *
  * Native twin: cryo::plate::classifyJetFootprint (plate/src/flooded.{hpp,cpp}).
@@ -95,6 +97,7 @@ export function classifyJetFootprint(
   ny: number,
   dx: number,
   wetted: number[],
+  dir: number[],
   target: FloodedJetTarget,
 ): Uint8Array {
   const mask = new Uint8Array(wetted.length);
@@ -109,7 +112,9 @@ export function classifyJetFootprint(
   if (j1 > ny - 1) j1 = ny - 1;
   if (i0 > i1 || j0 > j1) return mask; // rect off the grid ⇒ nothing stamped (all zeros)
   const nxny = nx * ny;
+  const JET_IMPINGED_FACE_DIR = 5; // canonical BoundaryFaces direction: outward +z
   for (let f = 0; f < wetted.length; f++) {
+    if (dir[f] !== JET_IMPINGED_FACE_DIR) continue;
     const col = wetted[f] % nxny; // c >= 0 ⇒ the in-layer column index
     const i = col % nx;
     const j = Math.floor(col / nx);

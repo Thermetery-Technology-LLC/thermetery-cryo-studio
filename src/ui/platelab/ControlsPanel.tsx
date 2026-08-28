@@ -6,6 +6,7 @@
 import { selectWorkerStatus, useAppStore } from '../../store/appStore';
 import type { PlateChannelsUI } from '../../store/appStore';
 import { solveForSourceLabels, type PlateJetDrive, type PlateJetUI } from '../../store/plateInput';
+import { FLOODED_JET_COUNT_MAX } from '../../engine/types';
 import { fmt, fmtT, fromBar, fromC, fromCm3, fromMm, toBar, toC, toCm3, toGs, toMm } from '../units';
 import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/materialPresets';
 import ChannelsCard from './ChannelsCard';
@@ -19,6 +20,7 @@ import {
   defaultJetUi,
   defaultPouredValue,
   estimateGridCells,
+  jetCountFromField,
   jetFootprintNote,
   plateFootprintTarget,
   formatCellMemory,
@@ -329,9 +331,13 @@ export default function ControlsPanel() {
                   value={plate.jet.jets}
                   digits={0}
                   min={1}
+                  max={FLOODED_JET_COUNT_MAX}
                   step={1}
                   ariaLabel="Jet count"
-                  onCommit={(n) => patchCurrentJet({ jets: n })}
+                  onCommit={(n) => {
+                    const jets = jetCountFromField(n);
+                    if (jets !== null) patchCurrentJet({ jets });
+                  }}
                 />
                 <p className="hint">N nozzles in the array.</p>
               </div>

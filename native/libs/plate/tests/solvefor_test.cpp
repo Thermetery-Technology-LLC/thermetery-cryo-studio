@@ -746,7 +746,16 @@ void testFloodedJetChfInheritance() {
   const std::optional<cryo::SatTable> table = syntheticTable();
   const double limit = 1250;  // as in testFloodedChfBinding: the junction cannot bind
 
-  cryo::PlateSimInput base = floodedInput(100);
+  const auto topFaceRig = []() {
+    cryo::PlateSimInput in = floodedInput(100);
+    in.mesh = cp::makeBoxMesh({0, 0, 0}, {0.06, 0.06, 0.002});
+    in.floodLevel = 1.0;
+    in.load.sources[0].x = 0.025;
+    in.load.sources[0].y = 0.025;
+    return in;
+  };
+
+  cryo::PlateSimInput base = topFaceRig();
   base.solveFor = cryo::SolveForSpec{"die", limit};
   const cryo::PlateSimResult rBase = cp::simulatePlate(base, table);
   ct::check(rBase.solveForResult.has_value() && rBase.solveForResult->converged,
@@ -754,11 +763,9 @@ void testFloodedJetChfInheritance() {
   if (!rBase.solveForResult.has_value()) return;
   const double pBase = rBase.solveForResult->allowablePower.value_or(0.0);
 
-  // The whole submerged surface is inside the footprint, so the ceiling rises everywhere: the
-  // reference array on the TESTFLUID pool at 1 m/s gives M = 2.3443605927573712.
-  // A-2: the 4x4 array at a 5 mm pitch TILES the 20x20 mm target exactly (16·25 mm² = 400 mm²),
-  // so the spec is realizable — its 15 mm span fits, and A_r = N·A_n/A_s is the identity form.
-  cryo::PlateSimInput jetIn = floodedInput(100);
+  // Cover the whole +z surface and use the labeled override to isolate controller inheritance
+  // from correlation geometry (which jet_chf_test and jet_seam_test pin independently).
+  cryo::PlateSimInput jetIn = topFaceRig();
   jetIn.solveFor = cryo::SolveForSpec{"die", limit};
   cryo::FloodedJetSpec jet;
   jet.jets = 16;
@@ -766,7 +773,8 @@ void testFloodedJetChfInheritance() {
   jet.nozzleVelocity = 1.0;
   jet.pitch = 5e-3;
   jet.standoff = 4e-3;
-  jet.target = cryo::FloodedJetTarget{0.0, 0.0, 0.02, 0.02};
+  jet.target = cryo::FloodedJetTarget{0.0, 0.0, 0.06, 0.06};
+  jet.chfMultiplier = 2.0;
   jetIn.flooded->jet = jet;
   const cryo::PlateSimResult r = cp::simulatePlate(jetIn, table);
   ct::check(r.solveForResult.has_value() && r.solveForResult->converged,
@@ -780,11 +788,11 @@ void testFloodedJetChfInheritance() {
             tag + ": bindingConstraint stays 'chf' under a jet",
             s.bindingConstraint.value_or("(none)"));
   // (1) allowable power rises. Realized band, not a bare `>`: the crossing moves as
-  // M^(1/slope) with the measured dln(ratio)/dln(P) slope ~1.09-1.13, so M = 2.344 buys
-  // roughly 2.1-2.2x. A band this tight fails if the multiplier is silently 1, if it is applied
+  // M^(1/slope) with the measured dln(ratio)/dln(P) slope near unity, so M = 2 buys
+  // roughly 1.7-2.2x. A band this tight fails if the multiplier is silently 1, if it is applied
   // twice, or if the cap leaked in.
-  ct::check(pJet > 1.9 * pBase && pJet < 2.7 * pBase,
-            tag + ": allowable power rises ~2.1x under the jet ceiling",
+  ct::check(pJet > 1.6 * pBase && pJet < 2.3 * pBase,
+            tag + ": allowable power rises under the 2x jet ceiling",
             "base=" + std::to_string(pBase) + " jet=" + std::to_string(pJet));
   // The junction is still honestly below the limit — the rise is a CHF story, not a Tj story.
   ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp < limit,
@@ -799,16 +807,16 @@ void testFloodedJetChfInheritance() {
                 ? "ratio=" + std::to_string(r.solveForFloodedChf->ratio)
                 : "ratio=absent");
   // The stash reports WHY the ceiling moved, so a reader is never left guessing.
-  ct::check(r.solveForFloodedChf->jetApplied &&
-                std::abs(r.solveForFloodedChf->jetMultiplier - 2.3443605927573712) < 1e-12,
-            tag + ": the stash carries the applied multiplier 2.3443605927573712",
+  ct::check(r.solveForFloodedChf->jetApplied && r.solveForFloodedChf->jetMultiplier == 2.0,
+            tag + ": the stash carries the applied multiplier 2.0",
             std::to_string(r.solveForFloodedChf->jetMultiplier));
 
   // A DROPPED jet credit must leave the whole search bit-identical to the jet-absent rig — the
   // drop semantics reaching all the way through the controller.
-  cryo::PlateSimInput deadIn = floodedInput(100);
+  cryo::PlateSimInput deadIn = topFaceRig();
   deadIn.solveFor = cryo::SolveForSpec{"die", limit};
   cryo::FloodedJetSpec dead = jet;
+  dead.chfMultiplier.reset();
   dead.standoff = 30e-3;  // the Katto & Kunihiro pool-boiling gate
   deadIn.flooded->jet = dead;
   const cryo::PlateSimResult rDead = cp::simulatePlate(deadIn, table);

@@ -137,12 +137,13 @@ export type PlateJetDrive = 'nozzleVelocity' | 'volumetricFlow';
  * action seeds it from the mesh footprint, because a zero-extent footprint stamps no face and the
  * engine would (correctly) drop the credit.
  *
- * VALIDATION IS MINIMAL BY CONTRACT: positivity/finiteness at the load boundary only. The
- * two-class envelope semantics (transfer disclosure, hard drops, the cap and the floor) live in
- * the engine and reach the user as ITS warnings — this layer never duplicates or pre-empts them.
+ * VALIDATION IS MINIMAL BY CONTRACT: finite shape values plus an integral jet count inside the
+ * shared signed-32-bit authoring domain at the load boundary. The two-class envelope semantics
+ * (transfer disclosure, hard drops, the cap and the floor) live in the engine and reach the user
+ * as ITS warnings — this layer never duplicates or pre-empts them.
  */
 export interface PlateJetUI {
-  /** Jet count N in the array (≥ 1). */
+  /** Integral jet count N in the array (1..FLOODED_JET_COUNT_MAX). */
   jets: number;
   /** Nozzle exit diameter d, m. */
   nozzleDiameter: number;

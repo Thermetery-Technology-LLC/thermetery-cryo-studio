@@ -37,13 +37,14 @@ constexpr double kDefaultVoxelSize = 1e-3;       // m
 // attached ⇒ jet-absent lowering is byte-identical to before this existed.
 //
 // The validation is the MINIMAL shape check, field-for-field the same rule as the app-side reader
-// (cryo::app::parseJetConfig): finite/positive shape, a positive-extent target, and EXACTLY ONE
-// positive drive — both or neither is the D-E12-5 spec error that would DROP the credit, and
-// adopting it would lower an input the solve is guaranteed to refuse. Malformed ⇒ ABSENT (the
-// ihsBlock/transient "malformed stays absent" rule). Envelope semantics — the transfer bands, the
-// hard drops, the cap and the floor — are the engine's and reach the user as its warnings; nothing
-// here duplicates or pre-empts them. The two readers are pinned EQUAL (valid and malformed) by
-// cryostudio::design_lower_jet, which compares the canonical inputs the two paths assemble.
+// (cryo::app::parseJetConfig): an integral jet count in [1, cryo::FLOODED_JET_COUNT_MAX],
+// finite/positive shape, a positive-extent target, and EXACTLY ONE positive drive — both or neither
+// is the D-E12-5 spec error that would DROP the credit, and adopting it would lower an input the
+// solve is guaranteed to refuse. Malformed ⇒ ABSENT (the ihsBlock/transient "malformed stays
+// absent" rule). Envelope semantics — the transfer bands, the hard drops, the cap and the floor —
+// are the engine's and reach the user as its warnings; nothing here duplicates or pre-empts them.
+// The two readers are pinned EQUAL (valid and malformed) by cryostudio::design_lower_jet, which
+// compares the canonical inputs the two paths assemble.
 std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& doc) {
   if (!doc.is_object() || !doc.contains("plate") || !doc["plate"].is_object()) return std::nullopt;
   const nlohmann::ordered_json& plate = doc["plate"];
@@ -56,7 +57,10 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
     return finiteNum(v) && v.get<double>() > 0.0;
   };
   if (!j.is_object()) return std::nullopt;
-  if (!j.contains("jets") || !j["jets"].is_number() || j["jets"].get<double>() < 1)
+  if (!j.contains("jets") || !finiteNum(j["jets"])) return std::nullopt;
+  const double jets = j["jets"].get<double>();
+  if (jets < 1.0 || jets > static_cast<double>(cryo::FLOODED_JET_COUNT_MAX) ||
+      jets != std::floor(jets))
     return std::nullopt;
   if (!j.contains("nozzleDiameter") || !finitePos(j["nozzleDiameter"])) return std::nullopt;
   if (!j.contains("pitch") || !finitePos(j["pitch"])) return std::nullopt;
@@ -73,7 +77,7 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   if (hasVel == hasFlow) return std::nullopt;  // both or neither ⇒ the drive XOR is violated
 
   cryo::FloodedJetSpec spec;
-  spec.jets = static_cast<int>(j["jets"].get<double>());
+  spec.jets = static_cast<int>(jets);
   spec.nozzleDiameter = j["nozzleDiameter"].get<double>();
   spec.pitch = j["pitch"].get<double>();
   spec.standoff = j["standoff"].get<double>();

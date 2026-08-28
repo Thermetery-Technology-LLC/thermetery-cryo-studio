@@ -745,6 +745,27 @@ void transferWarnClass() {
   }
 }
 
+void structuralJetCountContract() {
+  static_assert(cryo::FLOODED_JET_COUNT_MAX == 2'147'483'647);
+  const JetChfSat sat = designSat();
+  for (int jets : {0, -1}) {
+    cryo::FloodedJetSpec spec = refSpec(1.0);
+    spec.jets = jets;
+    spec.chfMultiplier = 2.0;
+    const JetChfResult r = cp::jetChfMultiplier(spec, sat);
+    check(!r.applied && r.multiplier == 1.0 && hasReason(r, JetChfReason::SpecInvalid),
+          "jet-count contract: a non-positive override is rejected structurally", reasonsOf(r));
+  }
+  for (int jets : {1, cryo::FLOODED_JET_COUNT_MAX}) {
+    cryo::FloodedJetSpec spec = refSpec(1.0);
+    spec.jets = jets;
+    spec.chfMultiplier = 2.0;
+    const JetChfResult r = cp::jetChfMultiplier(spec, sat);
+    check(r.applied && r.multiplier == 2.0 && hasReason(r, JetChfReason::Override),
+          "jet-count contract: inclusive native boundaries remain valid", reasonsOf(r));
+  }
+}
+
 // --- 13. the hard-drop class ----------------------------------------------------------------------
 void hardDropClass() {
   const JetChfSat sat = designSat();
@@ -900,6 +921,7 @@ int main() {
   escapeHatch();
   driveResolution();
   transferWarnClass();
+  structuralJetCountContract();
   hardDropClass();
   contractSweep();
   determinism();

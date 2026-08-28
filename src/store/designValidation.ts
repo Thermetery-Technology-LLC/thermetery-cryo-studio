@@ -1,5 +1,11 @@
 /** Pure design-file validation helpers. No Zustand, worker, UI, or geometry dependencies. */
-import type { IhsBlockSpec, LoadMap, PlateMaterial, WettedMode } from '../engine/types';
+import {
+  FLOODED_JET_COUNT_MAX,
+  type IhsBlockSpec,
+  type LoadMap,
+  type PlateMaterial,
+  type WettedMode,
+} from '../engine/types';
 import type { PlateJetUI } from './plateInput';
 
 export const MIN_DESIGN_VERSION = 1;
@@ -80,7 +86,8 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
 
 /**
  * E12β (D-E12-3): parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed
- * stays absent" rule). Finite/positive SHAPE only — jets ≥ 1, nozzleDiameter/pitch > 0,
+ * stays absent" rule). Finite/positive SHAPE only — an integral jet count in
+ * [1, FLOODED_JET_COUNT_MAX], nozzleDiameter/pitch > 0,
  * standoff ≥ 0, a finite target with positive extents, and EXACTLY ONE positive finite drive
  * (both/neither is the engine's spec error, and adopting it would author a design the solve is
  * guaranteed to refuse). Envelope semantics — the transfer bands, the hard drops, the cap and the
@@ -91,7 +98,14 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   const j = value as Record<string, unknown>;
   const finitePos = (v: unknown): v is number => finiteNumber(v) && v > 0;
-  if (!finiteNumber(j.jets) || j.jets < 1) return null;
+  if (
+    !finiteNumber(j.jets) ||
+    !Number.isSafeInteger(j.jets) ||
+    j.jets < 1 ||
+    j.jets > FLOODED_JET_COUNT_MAX
+  ) {
+    return null;
+  }
   if (!finitePos(j.nozzleDiameter)) return null;
   if (!finitePos(j.pitch)) return null;
   if (!finiteNumber(j.standoff) || j.standoff < 0) return null;
@@ -106,7 +120,7 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (hasVel === hasFlow) return null; // both or neither ⇒ the D-E12-5 drive XOR is violated
 
   const jet: PlateJetUI = {
-    jets: Math.trunc(j.jets),
+    jets: j.jets,
     nozzleDiameter: j.nozzleDiameter,
     pitch: j.pitch,
     standoff: j.standoff,
