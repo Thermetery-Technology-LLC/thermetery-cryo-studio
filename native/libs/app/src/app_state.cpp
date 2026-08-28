@@ -1097,7 +1097,7 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
 
     // ---------------------------------------------------------------------------------------
     // E12β FLOODED-POOL pair (the jet UI arc's shipped demo; mirror of designPresets.ts). Both
-    // entries are the SAME rig — the procedural 60 × 60 × 8 mm sample cold plate flooded with
+    // entries are the SAME rig — the procedural 60 × 60 × 8 mm sample cold plate fully flooded with
     // R404A at 1.2 bar (the pool state of the three shipped E12 jet goldens: Tsat 231.249 K,
     // ρf/ρg ≈ 201, Zuber CHF ≈ 238.5 kW/m²) under a CENTRED 12 × 24 mm die at 253 W (a 14900K
     // package at its PL2/MTP) — and differ in exactly one field: the jet array. That is the point:
@@ -1110,7 +1110,7 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
     pool.id = "thermetery-2hp-404a-14900k";
     pool.name = "2hp single-stage 404A + 14900K die";
     pool.description =
-        "The procedural 60 × 60 × 8 mm copper cold plate flooded with R404A at 1.2 bar (≈ −42 °C) "
+        "The procedural 60 × 60 × 8 mm copper cold plate fully flooded with R404A at 1.2 bar (≈ −42 °C) "
         "— the suction-side pool a 2 HP single-stage R404A machine holds (Builder demo "
         "\"Thermetery 2 HP single-stage\"; switch the pool source to From cycle to let the solved "
         "loop set it) — with a centred 12 × 24 mm die dissipating 253 W.";
@@ -1120,13 +1120,14 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
     pool.load.sources = {k14900kDie};
     pool.poolRefrigerant = "R404A";
     pool.poolPressure = 1.2e5;
-    pool.floodLevel = 0.5;
+    pool.floodLevel = 1.0;
     pool.floodVaporH = 40;
     v.push_back(pool);
 
     // The jet variant. Geometry is deliberately A-2 WELL-POSED on the FULL TOP FACE (E12 review
-    // A-2, jetChf.hpp): the footprint covers the whole 60 × 60 mm plate — the demo-safe choice,
-    // because on a symmetric rig with a CENTRED die the peak submerged-face flux is attained on
+    // A-2, jetChf.hpp): the footprint covers the whole 60 × 60 mm plate and the full pool submerges
+    // its canonical +z faces — the demo-safe choice, because with a CENTRED die the peak +z flux is
+    // attained on
     // several faces at once and a proper sub-rect can leave the peak family untouched, crediting
     // nothing (E3 reconnaissance F-1) — and the array TILES that footprint EXACTLY:
     // N·pitch² = 36 · (10 mm)² = 3.6e-3 m² == target.w·target.d, so the cell-consistency transfer

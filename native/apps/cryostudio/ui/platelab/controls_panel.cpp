@@ -605,8 +605,9 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       ImGui::SameLine();
       bool jetOn = plate.jet.has_value();
       if (checkboxLine("jet-enable", "enable", jetOn,
-                       "Raise the CHF ceiling inside a target footprint with an impinging jet "
-                       "array (the pool boiling closure itself does not change)")) {
+                       "Raise the CHF ceiling on submerged top-facing (+z) faces inside a target "
+                       "footprint with an impinging jet array (the pool boiling closure itself "
+                       "does not change)")) {
         if (jetOn) plate.jet = defaultJetUi(plate.meshBounds);
         else plate.jet.reset();
         inputChanged = true;
@@ -734,8 +735,9 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
           }
           hintText("Override in force — the jet correlation is not evaluated.");
         }
-        hintText("Raises the CHF ceiling inside the footprint only; faces outside it keep the "
-                 "plain Zuber ceiling. Threshold check with a jet-informed ceiling.");
+        hintText("Raises the CHF ceiling on submerged top-facing (+z) faces inside the footprint; "
+                 "every other face keeps the plain Zuber ceiling. Threshold check with a "
+                 "jet-informed ceiling.");
       }
     }
 

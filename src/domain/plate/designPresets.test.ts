@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { classifyVoidsSealed, labelComponents } from '../../engine/plate/channels/label';
 import { buildSatTable } from '../../engine/plate/channels/satTable';
-import { runPlateSim } from '../../engine/plate/index';
+import { runPlateSim, runPlateSimForward, type ForwardPlateDiagnostics } from '../../engine/plate/index';
 import { generateBathPot, generateBathPotMesh, generateWaterblockMesh } from '../../engine/plate/sample';
 import { buildLiquidPropTable } from '../../engine/plate/channels/singlePhase/liquidTable';
 import { VOID_INTERNAL, VOID_OUTSIDE, voxelize } from '../../engine/plate/voxelize';
@@ -345,7 +345,11 @@ describe('E7δ waterblock preset — fresh single-phase solve vs the sp-golden p
 // ---------------------------------------------------------------------------------------------
 
 /** Replica of engine.worker.ts's runPlate table-prep dispatch (bath / single-phase / supercritical). */
-function solveViaAppPath(props: PropsAPI, input: PlateSimInput): PlateSimResult {
+function solveViaAppPath(
+  props: PropsAPI,
+  input: PlateSimInput,
+  diagnostics?: ForwardPlateDiagnostics,
+): PlateSimResult {
   let satTable: SatTable | null = null;
   let liquidTable: LiquidPropTable | null = null;
   let scTable: SupercriticalPropTable | null = null;
@@ -378,7 +382,12 @@ function solveViaAppPath(props: PropsAPI, input: PlateSimInput): PlateSimResult 
     satTable = prep.table;
     prepWarnings = prep.warnings;
   }
-  const result = runPlateSim(prepInput, undefined, satTable, liquidTable, scTable);
+  // Every shipped preset is a forward solve. Let the CHF-specific assertion request the same
+  // non-serialized diagnostic side channel the solve-for controller consumes; all other callers
+  // stay on the public worker entry point.
+  const result = diagnostics
+    ? runPlateSimForward(prepInput, undefined, satTable, liquidTable, scTable, diagnostics)
+    : runPlateSim(prepInput, undefined, satTable, liquidTable, scTable);
   result.warnings.push(...prepWarnings);
   return result;
 }
@@ -547,7 +556,7 @@ describe('E12beta pool presets — registry, cross-entry rig identity, and A-2 w
       expect(p.pool).toEqual({
         refrigerant: 'R404A',
         pressure: 1.2e5,
-        floodLevel: 0.5,
+        floodLevel: 1,
         floodVaporH: 40,
       });
       // The centred 12 x 24 mm 14900K die at 253 W (PL2/MTP).
@@ -624,7 +633,7 @@ describe('E12beta pool presets — registry, cross-entry rig identity, and A-2 w
     expect(plate.channels.source).toBe('manual');
     expect(plate.channels.refrigerantManual).toBe('R404A');
     expect(plate.channels.inletPressureManual).toBe(1.2e5);
-    expect(plate.floodLevel).toBe(0.5);
+    expect(plate.floodLevel).toBe(1);
     expect(plate.floodVaporH).toBe(40);
     expect(plate.jet).toEqual(preset(JET).jet);
     // No load-time refusal: the F10 sealed-cavity guard is EXEMPT for pool presets (the coolant is
@@ -650,26 +659,43 @@ describe('E12beta pool presets — app-path solve (real CoolProp): the demo, and
     props = await getProps();
   }, 60_000);
 
-  // The CROSS-PRODUCT pin. U1B measured these through the NATIVE app path at voxel 2 mm
-  // (u1b-progress.md): jet-less 163.87 % of Zuber CHF, jet 84.43 % of the jet-informed ceiling at
-  // an applied multiplier of 1.9409115734114488 (uncapped, unfloored), with Tmax/TbaseAvg/Rjc
-  // BIT-IDENTICAL between the two solves. The web engine does not publish the multiplier as a
-  // result field (it is an engine-internal diagnostic here), so the multiplier is read where the
-  // engine itself states it: the FLOODED_CHF_MARGIN jet arm.
-  it('the same 253 W die crosses from OVER the Zuber ceiling to UNDER the jet-informed one', () => {
-    const plain = solveViaAppPath(props, loadAndDerive('thermetery-2hp-404a-14900k', 0.002));
+  // The stacked +z-only footprint contract requires a submerged top face, so the shipped pair is
+  // fully flooded. At voxel 2 mm the plain rig is 105.73 % of Zuber CHF; the same field is
+  // 54.47266661915164 % of the jet-informed ceiling at an applied multiplier of
+  // 1.9409115734114488 (uncapped, unfloored). The credited result is below the 70 % margin-warning
+  // threshold, so the non-serialized diagnostic side channel pins the outcome directly.
+  it('the same 253 W die moves from OVER Zuber CHF to below the jet-margin warning threshold', () => {
+    const plainDiagnostics: ForwardPlateDiagnostics = {};
+    const plain = solveViaAppPath(
+      props,
+      loadAndDerive('thermetery-2hp-404a-14900k', 0.002),
+      plainDiagnostics,
+    );
     expect(plain.ok, plain.error ?? 'solve failed').toBe(true);
     const plainMargin = plain.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
     expect(plainMargin?.severity).toBe('critical');
-    expect(plainMargin?.message).toContain('163.87% of Zuber CHF');
+    expect(plainMargin?.message).toContain('105.73% of Zuber CHF');
+    expect(plainDiagnostics.floodedChf?.ratio).toBe(1.0572662907569492);
+    expect(plainDiagnostics.floodedChf?.jetApplied).toBe(false);
     expect(plain.warnings.map((w) => w.code)).not.toContain('JET_CHF_TRANSFER');
 
-    const jet = solveViaAppPath(props, loadAndDerive('thermetery-2hp-404a-14900k-jet', 0.002));
+    const jetDiagnostics: ForwardPlateDiagnostics = {};
+    const jet = solveViaAppPath(
+      props,
+      loadAndDerive('thermetery-2hp-404a-14900k-jet', 0.002),
+      jetDiagnostics,
+    );
     expect(jet.ok, jet.error ?? 'solve failed').toBe(true);
     const jetMargin = jet.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
-    expect(jetMargin?.severity).toBe('warning'); // was CRITICAL without the array
-    expect(jetMargin?.message).toContain('84.43% of the jet-informed CHF ceiling');
-    expect(jetMargin?.message).toContain('up to 1.94x Zuber inside the footprint');
+    expect(jetMargin).toBeUndefined();
+    expect(jetDiagnostics.floodedChf).toEqual({
+      evaluable: true,
+      ratio: 0.5447266661915164,
+      jetApplied: true,
+      jetMultiplier: 1.9409115734114488,
+      jetCapped: false,
+      jetFloored: false,
+    });
 
     // D-E12-2: the jet moves the CEILING, not the closure. What is MEASURED is the four closure
     // scalars, bit-for-bit; the field arrays are not compared (review UB-5 — do not claim a
