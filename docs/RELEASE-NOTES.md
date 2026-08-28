@@ -10,8 +10,8 @@ copy has a single place to read from.
 ## Unreleased
 
 - **Jet impingement can now raise the CHF ceiling of a flooded pool, opt-in, on submerged
-  top-facing (+z) faces inside the jet footprint (E12 tier 1, BOTH builds — web and native; no
-  engine-version bump, see below).**
+  top-facing (+z) faces inside the jet footprint — the exposed top surface, one face per column
+  (E12 tier 1, BOTH builds — web and native; no engine-version bump, see below).**
   **You can author one from the UI of either app, and save it in a design file** (E12β — the
   authoring surface that the first cut of this entry said did not exist yet; it ships in the same
   release). A jet array is a **jet group in the flooded-pool section** of the Plate sim panel in
@@ -21,8 +21,10 @@ copy has a single place to read from.
   footprint" button), and, under Advanced, the labeled multiplier override, which is described as
   what it is: an override that **bypasses the correlation entirely** (the cap and the floor still
   bind). Enabling seeds a reference array whose footprint COVERS the plate; to receive credit, a
-  modeled +z face inside it must also be submerged. A target with no +z overlap is rejected loudly,
-  while a footprint that misses the governing +z family still buys nothing.
+  modeled +z face inside it must also be submerged **and be the topmost one in its column** — the
+  exposed surface a jet can actually strike, not the floor of a bore or channel running beneath it.
+  A target that overlaps no such face is rejected loudly, while a footprint that misses the
+  governing +z family still buys nothing.
   Beside the CHF-margin readout, a **Jet CHF** section states the effective ceiling as a multiple
   of Zuber and the credit's state — one of five arms in both apps: *applied* / *applied, capped* /
   *applied, floored* / *applied, authored override* / *not applied* — and when the clamp binds it
@@ -42,7 +44,11 @@ copy has a single place to read from.
   with **Tmax, the mean base temperature and Rjc bit-for-bit
   unchanged** (the three closure scalars both products pin; the temperature field itself is not
   compared array-by-array, so we do not claim it is). Both engines reproduce the same demo; their
-  app-path tests pin the effective ratios and the realized multiplier (1.9409115734114488) directly.
+  app-path tests pin the effective ratios and the realized multiplier (1.9409115734114488) directly
+  — the multiplier is closed-form correlation arithmetic and comes out bit-for-bit the same in
+  both, while each engine pins the ratios IT realizes: the conduction solve and the peak-flux walk
+  land on neighbouring iterates, 1.7e-8 apart at 2 mm, which is why the cross-engine claim there is
+  a stated criterion and not a bitwise equality.
   The jet preset also fires the standing correlation-transfer
   disclosure every time, by design: at this product's pool pressures that transfer is permanent,
   and a preset that looked clean would be lying. The engine API is unchanged and still accepts a

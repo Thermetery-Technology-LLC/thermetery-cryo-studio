@@ -318,8 +318,10 @@ export default function ControlsPanel() {
               <span>Jet impingement</span>
             </label>
             <p className="hint">
-              Raise the CHF ceiling on submerged top-facing (+z) faces inside a target footprint
-              with an impinging jet array (the pool boiling closure itself does not change).
+              Raise the CHF ceiling on the exposed top surface inside a target footprint — the
+              topmost submerged (+z) face of each column, so a bore or channel floor beneath it is
+              not credited — with an impinging jet array (the pool boiling closure itself does not
+              change).
             </p>
           </div>
 
@@ -495,8 +497,9 @@ export default function ControlsPanel() {
               </div>
 
               <p className="hint">
-                Raises the CHF ceiling on submerged top-facing (+z) faces inside the footprint;
-                every other face keeps the plain Zuber ceiling. Threshold check with a jet-informed
+                Raises the CHF ceiling on the topmost submerged (+z) face of each column inside the
+                footprint; a bore or channel floor below that surface, and every face outside the
+                footprint, keep the plain Zuber ceiling. Threshold check with a jet-informed
                 ceiling.
               </p>
             </>
