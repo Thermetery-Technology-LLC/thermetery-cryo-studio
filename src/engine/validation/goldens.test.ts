@@ -369,8 +369,9 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
         'is the cap, not the correlation value.',
     );
     // B-1/C-1: and the sentence a user actually reads names the ceiling it divided by. Before the
-    // remediation this fixture would have described a cap-limited run as plain Zuber CHF.
-    // plain pool limit — the same misreading that opened this epic, in the dangerous direction.
+    // remediation this fixture would have described a cap-limited run sitting at 281.94 % of the
+    // plain pool limit as a percentage "of Zuber CHF" — the same misreading that opened this epic,
+    // in the dangerous direction.
     expect((withJet as PlateSimResult).warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')!.message).toBe(
       'peak pool flux is 93.98% of the jet-informed CHF ceiling (up to 3.00x Zuber inside the ' +
         'footprint) — fin-tip dryout risk (threshold check, not a prediction)',

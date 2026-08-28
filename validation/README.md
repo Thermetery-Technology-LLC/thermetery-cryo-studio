@@ -43,7 +43,7 @@ pairs are byte-frozen across their addition, and the 46 pre-E12δ pairs across t
 | `coupled-singlestage-r290-jet-chf` | coupled | `carryJetSpec` end-to-end: the jet survives `floodedFromLoop`'s per-candidate rebuild at all three sites (allowable 264.375 → 510 W, 14 → 15 solves, binding stays `chf`) |
 | `plate-flooded-jet-partialflood-r404a` | plate | the solve-for rig at `floodLevel` 0.8, where every canonical +z face is above the liquid line: the credit is WITHDRAWN before any advisory is built (`JET_CHF_DROPPED`/`targetNoOverlap` only), and the whole result is the jet-absent result (allowable 243.75 W, 12 solves). The other three jet cases are fully flooded, so this is the only fixture in which the seam's `footprint ∧ submerged` composition is observable at all |
 
-Re-measured 2026-08-28 (E12δ): the three rows above carried the pre-`13c7a1a` wall-band values
+Re-measured 2026-08-28 (E12δ): the first three rows above carried the pre-`13c7a1a` wall-band values
 (114.453125 → 239.0625 W, 3.57×, 96.09375 → 243.125 W), which that commit's re-authoring onto a
 fully submerged centred top-surface array invalidated. Every number here is now read off the
 committed `expected/wasm-cpu/` fixtures and their firing pins in
