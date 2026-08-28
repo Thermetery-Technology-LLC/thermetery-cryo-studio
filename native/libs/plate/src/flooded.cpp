@@ -188,6 +188,12 @@ double floodedZLevel(int64_t kminSolid, int64_t kmaxSolid, double dx, double flo
   return zBottom + floodLevel * (zTop - zBottom);
 }
 
+double clampFloodLevel(double raw) {
+  if (!(raw >= 0)) return 0;
+  if (!(raw <= 1)) return 1;
+  return raw;
+}
+
 std::vector<uint8_t> classifySubmerged(int64_t nx, int64_t ny, double dx,
                                        const std::vector<int64_t>& wetted, double zLevel) {
   const int64_t nxny = nx * ny;
@@ -222,13 +228,28 @@ std::vector<uint8_t> classifyJetFootprint(int64_t nx, int64_t ny, double dx,
   if (i0 > i1 || j0 > j1) return mask;  // rect off the grid ⇒ nothing stamped (all zeros)
   const int64_t nxny = nx * ny;
   constexpr int64_t JET_IMPINGED_FACE_DIR = 5;  // canonical outward +z face direction
+  // Per in-rect column, the winning (highest-k) +z face and its layer, or -1 for a column that
+  // exposes none. One pass to elect, one pass to stamp — O(nFaces + columns), no per-face search.
+  const int64_t wCols = i1 - i0 + 1;
+  const std::size_t nCols = static_cast<std::size_t>(wCols * (j1 - j0 + 1));
+  std::vector<int64_t> topFace(nCols, -1);
+  std::vector<int64_t> topK(nCols, -1);
   for (std::size_t f = 0; f < wetted.size(); ++f) {
     if (dir[f] != JET_IMPINGED_FACE_DIR) continue;
     const int64_t c = wetted[f];
     const int64_t col = c % nxny;  // c >= 0 ⇒ the in-layer column index
     const int64_t i = col % nx;
     const int64_t j = col / nx;
-    if (i >= i0 && i <= i1 && j >= j0 && j <= j1) mask[f] = 1;
+    if (i < i0 || i > i1 || j < j0 || j > j1) continue;
+    const int64_t k = c / nxny;  // c >= 0 ⇒ the layer index
+    const std::size_t idx = static_cast<std::size_t>((j - j0) * wCols + (i - i0));
+    if (k > topK[idx]) {
+      topK[idx] = k;
+      topFace[idx] = static_cast<int64_t>(f);
+    }
+  }
+  for (std::size_t idx = 0; idx < nCols; ++idx) {
+    if (topFace[idx] >= 0) mask[static_cast<std::size_t>(topFace[idx])] = 1;
   }
   return mask;
 }
@@ -495,13 +516,38 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     if (jet.applied) {
       std::vector<uint8_t> candidate = classifyJetFootprint(
           nx, ny, dx, wetted, faces.dir, input.flooded->jet->target);
-      const bool hasCreditedFace =
-          std::any_of(candidate.begin(), candidate.end(), [](uint8_t v) { return v == 1; });
+      // E12δ (#57): THE GUARD TESTS THE ELIGIBLE SET, NOT THE FOOTPRINT. The seam below walks
+      // SUBMERGED faces only (`if (sub[i] != 1) continue;`), so the set that can actually receive
+      // the credit is footprint ∧ submerged. Testing the footprint alone let a jet aimed at a DRY
+      // top face report `applied` with a full transfer/cap/override advisory surface while no face
+      // received anything — on a solid plate every `+z` face lives in the top layer, so ANY
+      // floodLevel < 1 made the credit structurally impossible. Intersecting here is also what
+      // makes `jetFace` itself honest; the seam already skipped these faces, so a surviving credit
+      // is bit-identical to before.
+      //
+      // WHICH LEVEL. The jet resolve is once-per-run and level-independent by construction, and it
+      // is kept that way: the M1 arm has one authored level for the whole run, so the guard uses
+      // it; the chargeInverse arm's level is solved per iterate and unknown here, so the guard
+      // uses the UPPER BOUND (fully flooded). An eligible set empty at full flood is empty at
+      // every level the inverse could accept, so the drop stays sound, and a non-empty one never
+      // drops — that arm is byte-unchanged.
+      const double jetLevel = input.flooded->chargeInverse.has_value()
+                                  ? 1.0
+                                  : clampFloodLevel(input.floodLevel.value_or(0.5));
+      const std::vector<uint8_t> jetSub =
+          classifySubmerged(nx, ny, dx, wetted,
+                            floodedZLevel(kminSolid, kmaxSolid, dx, jetLevel));
+      bool hasCreditedFace = false;
+      for (std::size_t f = 0; f < candidate.size(); ++f) {
+        if (jetSub[f] != 1) candidate[f] = 0;
+        else if (candidate[f] == 1) hasCreditedFace = true;
+      }
       if (hasCreditedFace) {
         jetFace = std::move(candidate);
       } else {
         // Withdraw the credit before warning construction: no override/transfer/cap advisory may
-        // describe a ceiling that lands on no physical top-facing face.
+        // describe a ceiling that lands on no physical top-facing face, or on one above the
+        // liquid line.
         jet.multiplier = 1.0;
         jet.applied = false;
         jet.capped = false;
@@ -1072,9 +1118,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
 
   // --- M1: user-set level (P2 behavior, byte-stable) ----------------------------------------------
   const double rawLevel = input.floodLevel.value_or(0.5);
-  double floodLevel = rawLevel;
-  if (!(rawLevel >= 0)) floodLevel = 0;
-  else if (!(rawLevel <= 1)) floodLevel = 1;
+  const double floodLevel = clampFloodLevel(rawLevel);
   if (floodLevel != rawLevel || !std::isfinite(rawLevel)) {
     warnings.push_back(floodLevelClamped(rawLevel, floodLevel));
   }

@@ -27,7 +27,7 @@ import { describe, expect, it } from 'vitest';
 import type { FloodedJetSpec, FloodedJetTarget, PlateSimInput, SatTable } from '../../types';
 import { type ForwardPlateDiagnostics, runPlateSimForward } from '../index';
 import { makeBoxMesh } from '../sample';
-import { findLoadedCells, type VoxelGrid } from '../voxelize';
+import { classifyVoids, collectBoundaryFaces, findLoadedCells, type VoxelGrid } from '../voxelize';
 import { classifyJetFootprint } from './robin';
 
 const TSAT = 250;
@@ -201,6 +201,54 @@ describe('E12 jet footprint stamping', () => {
     });
     // Side/bore walls (0..3) and the underside (4) are not impinged by a top-face jet.
     expect(Array.from(mask)).toEqual([0, 0, 0, 0, 0, 1]);
+  });
+
+  // #56 AC-3, the case the orientation filter alone cannot close (E12δ). A cross-drilled channel
+  // is open at both x walls, so classifyVoids marks it VOID_OUTSIDE and `allExceptBase` WETS it —
+  // and the solid immediately beneath it presents a canonical `+z` FLOOR. `dir` cannot tell that
+  // floor apart from the plate's own top surface; only exposure can. Built on the REAL geometry
+  // plumbing (classifyVoids → collectBoundaryFaces), not on hand-written parallel arrays, so the
+  // bore faces this asserts about are the ones the engine would actually hand the classifier.
+  it('#56 AC-3: an outside-connected BORE floor is never credited — only the column skyline is', () => {
+    const nx = 5;
+    const ny = 5;
+    const nz = 5;
+    const dx = 1e-3;
+    const solid = new Uint8Array(nx * ny * nz).fill(1);
+    const at = (i: number, j: number, k: number): number => i + nx * j + nx * ny * k;
+    // A channel through the whole x extent at (j = 2, k = 2) — open at both x walls.
+    for (let i = 0; i < nx; i++) solid[at(i, 2, 2)] = 0;
+    // A one-cell PIT at the top of column (0,0): that column's skyline is k = 3, not k = 4. Without
+    // it, "topmost solid cell" and "the nz−1 layer" would be indistinguishable here (mutation:
+    // stamping k === nz−1 instead of the per-column max passes every other assertion below).
+    solid[at(0, 0, 4)] = 0;
+    const grid: VoxelGrid = { nx, ny, nz, dx, origin: [0, 0, 0], solid };
+    const faces = collectBoundaryFaces(grid, classifyVoids(grid), 'allExceptBase');
+
+    // The premise, asserted rather than assumed: the channel IS wetted and DOES present +z floors.
+    const upFaces = faces.wetted.filter((_c, f) => faces.dir[f] === 5);
+    const boreFloors = upFaces.filter((c) => Math.floor(c / (nx * ny)) === 1);
+    expect(boreFloors.length).toBe(nx); // the five k = 1 cells under the channel
+    expect(upFaces.length).toBe(nx * ny + nx); // 24 skyline + the pit floor + 5 bore floors
+    const wholeGrid: FloodedJetTarget = { x: 0, y: 0, w: nx * dx, d: ny * dx };
+    const mask = classifyJetFootprint(nx, ny, dx, faces.wetted, faces.dir, wholeGrid);
+
+    // Exactly one credited face per column — 25, not the 30 an orientation-only predicate stamps.
+    let stamped = 0;
+    for (let f = 0; f < faces.wetted.length; f++) stamped += mask[f];
+    expect(stamped).toBe(nx * ny);
+    // ...and per column it is the TOPMOST solid cell's +z face: k = 4 everywhere except the pit
+    // column (0,0), where it is k = 3. No bore floor (k = 1) is among them.
+    const creditedK = new Map<number, number>();
+    for (let f = 0; f < faces.wetted.length; f++) {
+      if (mask[f] !== 1) continue;
+      const c = faces.wetted[f];
+      expect(faces.dir[f]).toBe(5);
+      creditedK.set(c % (nx * ny), Math.floor(c / (nx * ny)));
+    }
+    expect(creditedK.size).toBe(nx * ny);
+    expect(creditedK.get(at(0, 0, 0))).toBe(3); // the pit column's skyline dropped by one layer
+    for (const [col, k] of creditedK) if (col !== at(0, 0, 0)) expect(k).toBe(4);
   });
 });
 
@@ -480,5 +528,59 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
       }),
     );
     expect(touchingCell.chf.jetApplied).toBe(true);
+  });
+
+  // E12δ (#57) — THE PARTIALLY-FLOODED ARM, and the coverage the re-authoring to floodLevel 1 lost.
+  // The seam credits `footprint ∧ submerged`; the guard used to test `footprint` alone. On a solid
+  // plate every `+z` face lives in the top layer, so at ANY floodLevel < 1 the eligible set is
+  // EMPTY and the credit is structurally impossible — yet the run reported `applied` with a full
+  // transfer/cap/override advisory surface and a UI ceiling nothing received. This rig is the one
+  // that state: a 4 mm plate at floodLevel 0.8 puts the liquid line at 3.2 mm and the `+z` cell
+  // centres at 3.5 mm. With floodLevel 1 everywhere else in this suite, nothing else pins it.
+  it('E12δ: a jet on DRY +z faces is a hard drop, not a silent no-op', { timeout: 120_000 }, () => {
+    const dryBase = boxInput();
+    dryBase.floodLevel = 0.8;
+    const base = run(dryBase);
+    expect(base.result.ok).toBe(true);
+    expect(base.chf.jetApplied).toBe(false);
+
+    // The SAME spec that applies at floodLevel 1 (the first case in this describe): non-empty
+    // footprint, in-envelope array, an override on top so the drop cannot be blamed on the
+    // correlation. Nothing about the jet changed — only the liquid line.
+    const dry = run(withJet({ ...jetSpec(1.0, WHOLE_PLATE), chfMultiplier: 2 }, dryBase));
+    expect(dry.result.ok).toBe(true);
+    expect(dry.chf.jetApplied).toBe(false);
+    expect(dry.chf.jetMultiplier).toBe(1);
+    expect(dry.chf.jetCapped).toBe(false);
+    expect(dry.chf.jetFloored).toBe(false);
+    expect(Object.is(dry.chf.ratio, base.chf.ratio)).toBe(true);
+    expect(fieldsEqual(dry, base)).toBe(true);
+    expect(messageOf(dry, 'JET_CHF_DROPPED')).toBe(
+      'jet CHF: no jet credit applied (targetNoOverlap) - the effective ceiling stays at the ' +
+        'Zuber value everywhere.',
+    );
+    // NOT ONE applied-credit advisory survives the withdrawal — the whole point of #57.
+    expect(hasCode(dry, 'JET_CHF_TRANSFER')).toBe(false);
+    expect(hasCode(dry, 'JET_CHF_OVERRIDE')).toBe(false);
+    expect(hasCode(dry, 'JET_CHF_CAPPED')).toBe(false);
+    expect(hasCode(dry, 'JET_CHF_FLOORED')).toBe(false);
+
+    // THE DISCRIMINATOR. The footprint is NOT what changed: raise the level to 1 and the identical
+    // spec on the identical mesh applies at its full override multiplier. A guard that tested the
+    // footprint alone would pass every assertion above with `applied` still true, so this pair is
+    // what makes the eligible-set intersection a tested rule rather than an accident of geometry.
+    const wet = run(withJet({ ...jetSpec(1.0, WHOLE_PLATE), chfMultiplier: 2 }));
+    expect(wet.chf.jetApplied).toBe(true);
+    expect(wet.chf.jetMultiplier).toBe(2);
+    expect(hasCode(wet, 'JET_CHF_DROPPED')).toBe(false);
+
+    // A PARTIAL level that still submerges the top layer keeps the credit: the rule is the liquid
+    // line against the +z cell CENTRES (3.5 mm here), not "floodLevel must be exactly 1".
+    const nearlyFull = boxInput();
+    nearlyFull.floodLevel = 0.9; // zLevel 3.6 mm > 3.5 mm ⇒ the +z faces are submerged
+    const partial = run(withJet({ ...jetSpec(1.0, WHOLE_PLATE), chfMultiplier: 2 }, nearlyFull));
+    expect(partial.chf.jetApplied).toBe(true);
+    expect(partial.chf.jetMultiplier).toBe(2);
+    expect(hasCode(partial, 'JET_CHF_DROPPED')).toBe(false);
   });
 });
