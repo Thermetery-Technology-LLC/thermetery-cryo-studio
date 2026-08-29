@@ -55,7 +55,7 @@ across its addition; `git diff --diff-filter=M` over `validation/` is empty):
 
 | caseId | kind | what it proves |
 |---|---|---|
-| `coupled-singlestage-r290-jet-fromcycle-chf` | coupled | the `fromCycle` drive resolved from the SOLVED cold loop at every probe of a CHF-bound coupled bracket — `volumetricFlow = mdot·(1−x_in)·CR/ρ_f(P_pool)` — with the resolution disclosed by `JET_FLOW_FROM_CYCLE` and no result-schema change (allowable 96.09375 → 151.25 W, binding stays `chf`, M = 1.70×) |
+| `coupled-singlestage-r290-jet-fromcycle-chf` | coupled | the `fromCycle` drive resolved from the SOLVED cold loop at every probe of a CHF-bound coupled bracket — `volumetricFlow = mdot·(1−x_in)·CR/ρ_f(P_pool)` — with the resolution disclosed by `JET_FLOW_FROM_CYCLE` and no result-schema change (allowable 264.375 → 376.25 W, 14 → 15 solves, binding stays `chf`, M = 1.56×) |
 
 ### Foundational cases (15)
 

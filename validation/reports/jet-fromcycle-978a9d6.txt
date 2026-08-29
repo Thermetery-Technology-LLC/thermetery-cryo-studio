@@ -107,6 +107,42 @@
 #   field contract publishes, and still never derives a flow from it, never lets it reach the
 #   correlation, and never consults a cycle.
 #
+#   2026-08-28 E12δ STAGE-D RE-MEASURE PASS — WHERE THE NEW NUMBERS ARE
+#
+#     The addendum above re-published the LANDINGS when a6d47db moved the rig, but the sections a
+#     reader actually cites — D2's predicate table, D3's independent re-solve, D4's headline
+#     triple, M1's monotonicity trace, F1's whole envelope program, and the gate-calibration note —
+#     still carried the retired wall-band rig's measurements with no local signal. E12δ stage D
+#     re-ran every one of them on the SHIPPED rig and landed the results IN PLACE, each under a
+#     dated marker directly above the retired numbers, which are retained verbatim. Nothing was
+#     deleted and no historical measurement was edited.
+#
+#     THE TWO OBLIGATIONS WITH A VERDICT ATTACHED, both re-run and both PASSING:
+#       R4 monotonicity   MONOTONE on both arms, EXACTLY ONE crossing on each, at the new operating
+#                         point (landing 376.25 W, U_n 2.449 m/s, M 1.5554870784154844). The
+#                         pre-registered hazard predicate raw(U_n = 0.125 m/s) > 1 was evaluated at
+#                         every traced power and is FALSE everywhere (0.409 .. 0.522). The E12γ
+#                         instrument limitation (F9) is closed: the multiplier is now OBSERVED.
+#       R5 envelope       All three quantities INSIDE the 5e-3 band on the from-cycle arm
+#                         (permission 8.743138e-3, worst hop 3.715710e-3, displacement
+#                         1.981507e-3) and the jet-absent superheat 15.599676 K is inside the
+#                         21.09 K sufficient bound with 26.0 % to spare.
+#
+#     THREE THINGS MOVED AGAINST WHAT THIS FILE PREVIOUSLY CLAIMED, and each is corrected at its
+#     own section rather than only here:
+#       * the fixture's transfer disclosure is now a THREE-reason set — `cellConsistencyTransfer`
+#         fires on the 30 x 30 mm footprint (cell mismatch 4.0 against a 0.81 tolerance), so the
+#         E12-reason-parity property D2 chose the footprint to obtain is GONE;  [D2]
+#       * the committed golden lost HIGH_PRESSURE_RATIO / SUBATMOSPHERIC_EVAP, so no coupled jet
+#         golden now exercises a jet credit CO-OCCURRING with the cycle-envelope advisories (the
+#         jet-absent counterfactual, pinned in the same test, still carries them);  [D4]
+#       * the jet-ABSENT band exceedance is GONE on the shipped rig (4.828055e-3 < 5e-3), which
+#         removes the LIVE evidence for standing open item 3 without resolving it — both breaching
+#         rigs have been re-authored out of existence and the escalation is NOT withdrawn here.  [F1 (iv)]
+#     One thing moved in the arc's favour and is recorded with the same care: the gate-calibration
+#     concern is relieved on the shipped rig (slope 0.770182 -> 0.882358, now ABOVE the 0.853959
+#     trigger).  [GATE-CALIBRATION NOTE]
+#
 # Commits:
 #   0529cb4  feat(plate/e12gamma): the from-cycle jet drive, and the plate module's refusal to
 #            guess at it — schema, the hard-drop backstop, the three readers, the plate pins.
@@ -147,6 +183,11 @@
 #     choice DISCARDS 42.5 % of the circulating mass — it is the conservative direction and it is
 #     the single largest modelling lever in the formula. Recorded here so a future reviewer can
 #     find the decision rather than infer it from a multiplication.
+#     [SUPERSEDED 2026-08-28 (E12δ stage D): on the SHIPPED rig x_in = 0.374498 at the landing, so
+#     the choice discards 37.4 %, not 42.5 %. The quality falls with load along this bracket
+#     (0.4757 at 20 W -> 0.3745 at 376.25 W), so the figure describes where the search lands, not a
+#     property of the formula. The lever is the same size and points the same way, and
+#     docs/RELEASE-NOTES.md already carries the corrected 37.4 %.]
 #   * CR = 1.0 IS A FLOOR, NOT A TYPICAL VALUE. Direct-fed (once-through) is the conservative
 #     reading and is the default. Recirculating flooded systems genuinely run CR > 1, and the
 #     labelled `circulationRatio` field is their escape hatch — with a [1, 10] range that refuses
@@ -251,6 +292,38 @@
 #     cell mismatch                 0.000000         <= 0.81                 EXACT tiling
 #     arrival velocity U_n          0.9259 m/s       >= 0.125 m/s            in, 7.4x the floor
 #
+#   *** SUPERSEDED 2026-08-28 BY a6d47db (E12δ stage-D re-measure) — THE TARGET MOVED, SO SIX OF
+#     THESE EIGHT ROWS MOVED WITH IT. The head addendum records the geometry change (the 6 x 30 mm
+#     x = 0 wall band -> the centred 30 x 30 mm top-surface rect) but did not re-publish this table,
+#     and this is the table a reader lands on. The ARRAY is unchanged — same five 0.4 mm nozzles at
+#     a 6 mm pitch and a 2 mm standoff — but every predicate evaluated against the FOOTPRINT moved,
+#     and one of them changed VERDICT. Re-measured through `jetChfMultiplier` at the shipped
+#     landing's own pool state; the retired rows are retained above:
+#
+#     predicate                     value (SHIPPED)  band                    verdict
+#     nozzle diameter D_n           0.400 mm         0.40 .. 2.06 mm         in (at the floor)     [unchanged]
+#     pitch                         6.00 mm          1.41 .. 25.4 mm         in                    [unchanged]
+#     standoff ratio H/D_n          5.00             0.99 .. 11.81           in (mid-band)         [unchanged]
+#     footprint area A_s            900.0 mm^2       —                       was 180.0 mm^2
+#     area ratio A_r                6.9813e-4        1.95e-4 .. 0.186        in (3.6x nearer the floor)
+#     jet count N                   5                1 .. 36                 in                    [unchanged]
+#     array span (1x5 line)         24.0 mm          <= 30 mm                fits                  [unchanged]
+#     cell mismatch                 4.000000         <= 0.81                 *** OUT — cellConsistencyTransfer FIRES ***
+#     arrival velocity U_n          2.449042 m/s     >= 0.125 m/s            in, 19.6x the floor
+#     arrival fraction f_arr        1.0              —                       inside the potential core
+#     raw == applied M              1.5554870784…    <= 3.0 cap              applied, UNCAPPED, UNFLOORED
+#
+#     THE ROW THAT CHANGED VERDICT IS THE ONE THIS SECTION WAS PROUDEST OF. Five 6 x 6 mm cells
+#     (180 mm^2) no longer tile the footprint: against a 900 mm^2 rect the mismatch metric reads
+#     exactly 4.0 against a 0.81 tolerance, so `cellConsistencyTransfer` now fires and the fixture's
+#     transfer disclosure is a THREE-reason set, not the two-reason set the closing paragraph of
+#     this section claims. The E12-REASON-PARITY property this arc chose its footprint to obtain is
+#     therefore GONE — the shipped fixture is in exactly the cell-inconsistent territory the D2 scan
+#     found every one of the 266 surviving candidates to be in. That is honest behaviour (the
+#     warning fires, as designed) but it is a lost fixture property and it is recorded as one.
+#     The 19.6x-the-floor arrival velocity is the compensating gain: this rig now sits far from the
+#     floor crossing, which is what makes M1's hazard predicate so comfortable below. ***
+#
 #   The cell-tiling row is the one worth pausing on. Five 6 x 6 mm jet cells tile a 6 x 30 mm rect
 #   LITERALLY — not merely in area, which is all the predicate checks. E12's re-authored array sits
 #   at 0.068 on the same metric; this one sits at exactly zero, and it does so geometrically. That
@@ -262,6 +335,13 @@
 #   Transfer disclosure: `configurationTransfer, densityRatioTransfer` — the SAME two-reason set
 #   the E12 coupled fixture carries. No new reason, no clamp: the credit is applied, UNCAPPED and
 #   UNFLOORED, so this fixture's ceiling is the correlation's own answer (1.7031714539737577x).
+#     ~~~ SUPERSEDED 2026-08-28 (E12δ stage D). On the shipped 30 x 30 mm target the disclosure is
+#     the THREE-reason set `configurationTransfer, densityRatioTransfer, cellConsistencyTransfer`
+#     — verbatim from the shipped run: "jet CHF: correlation transfer outside the fitted database
+#     (configurationTransfer, densityRatioTransfer, cellConsistencyTransfer) - the jet-informed
+#     ceiling carries +/-30-50% uncertainty." The rest of the sentence survives: still applied,
+#     still UNCAPPED, still UNFLOORED, and the ceiling is still the correlation's own answer — now
+#     1.5554870784154844x. See the superseded predicate table above for why. ~~~
 #
 # ---------------------------------------------------------------------------------------------
 # D3 — THE RESOLUTION, VERIFIED AGAINST AN INDEPENDENT SOLVE
@@ -285,6 +365,28 @@
 #   and is asserted at that precision (5e-6) in the committed test rather than at a tolerance the
 #   rounding could never meet.
 #
+#   *** SUPERSEDED 2026-08-28 BY a6d47db (E12δ stage-D re-measure). Every row of the table above is
+#     from the RETIRED rig, whose landing was 151.25 W. RE-RUN on the shipped rig at its 376.25 W
+#     landing, by the same method (an independent `solveSystem(withImposedLoad(cycleSpec, P))` in a
+#     scratch harness sharing no state with the coupled controller):
+#
+#     quantity        independent re-solve            disclosure (6 s.f.)   fixture readout
+#     mdot            1.422030e-03 kg/s               0.00142203            —
+#     x_in (pt '4')   0.374498                        0.374498              —
+#     Pe              112738.997 Pa                   —                     112738.99685792095 Pa
+#     rhoF (interp)   578.045 kg/m3                   578.045               —
+#     Q               1.5387787132166816e-06 m3/s     1.53878e-06           —
+#     U_n             2.449042385330209 m/s           2.449                 —
+#
+#     The exact Q and U_n are the head addendum's published values and are reproduced here by the
+#     independent solve. Pe again lands on the fixture's committed `loop.poolPressure` to the last
+#     printed digit. The shipped disclosure, verbatim:
+#       jet flow from cycle: 1.53878e-06 m3/s array total (mdot 0.00142203 kg/s, x_in 0.374498,
+#       CR 1.00, rhoF 578.045 kg/m3) - nozzle velocity 2.449 m/s.
+#     ONE MODELLING NUMBER MOVED WITH THE RIG and is quoted in D1: x_in fell 0.425001 -> 0.374498,
+#     so the LIQUID-ONLY CREDIT now discards 37.4 % of the circulating mass, not 42.5 %. D1's
+#     sentence is corrected there. ***
+#
 # ---------------------------------------------------------------------------------------------
 # D4 — WHAT THE FEATURE BUYS, AND THE PROOF THAT IT CHANGES ONLY THE DRIVE
 #
@@ -299,6 +401,36 @@
 #     uplift over jet-absent                       x1.5740
 #     landing margin (from-cycle)                  99.79 % of the jet-informed ceiling
 #     landing margin (jet-absent)                  99.90 % of Zuber CHF
+#
+#   *** SUPERSEDED 2026-08-28 BY a6d47db (E12δ stage-D re-measure). The triple above is the RETIRED
+#     wall-band rig's. The head addendum publishes the new landings; this is the table a reader
+#     lands on, so it carries them too, RE-MEASURED through the same caseRunner.buildExpected path
+#     and observed probe-by-probe by the M1 re-trace below:
+#
+#     arm                                          allowable    solves   binding   M
+#     jet-absent (the counterfactual)              264.375   W    14      chf       1.0
+#     from-cycle, CR 1.0 (THE FIXTURE)             376.25    W    15      chf       1.5554870784154844
+#
+#     uplift over jet-absent                       x1.423168      (was x1.5740)
+#     landing margin (from-cycle)                  99.94 % of the jet-informed ceiling
+#     landing margin (jet-absent)                  99.68 % of Zuber CHF
+#     landing Tj / Pe / poolTemp (from-cycle)      292.7121604933497 K / 112738.99685792095 Pa / 233.4850054990321 K
+#     landing Tj / Pe / poolTemp (jet-absent)      271.98150779753263 K / 85862.54072473916 Pa / 227.34959433268455 K
+#
+#     THE PROBE COUNT MOVED THE OTHER WAY from the retired rig: 12 -> 15 on the fixture arm, while
+#     the jet-absent arm stayed at 14. The uplift FELL (x1.574 -> x1.423) because the multiplier
+#     fell (1.7032 -> 1.5555) — the shipped 30 x 30 mm footprint has 5x the area of the retired
+#     6 x 30 mm band, and A_r is evaluated on the credited surface, so the same five nozzles buy a
+#     smaller correlation answer even though the resolved velocity is 2.6x larger.
+#
+#     A COVERAGE NOTE THE RE-MEASURE MAKES VISIBLE, recorded because it is a loss. The JET arm's
+#     warning set is now {JET_CHF_TRANSFER, FLOODED_CHF_MARGIN, JET_FLOW_FROM_CYCLE} — the higher
+#     pool (58.6 -> 112.7 kPa) moved it out of the sub-atmospheric and >16 pressure-ratio bands, so
+#     the COMMITTED GOLDEN no longer exercises the interaction between a jet credit and the
+#     cycle-envelope advisories. The jet-ABSENT counterfactual, at 85.9 kPa, still carries
+#     HIGH_PRESSURE_RATIO and SUBATMOSPHERIC_EVAP and is pinned in the same test — so the advisories
+#     themselves keep a coupled witness on this rig; what was lost is specifically their
+#     CO-OCCURRENCE with an applied jet credit. Neither shipped coupled jet golden has it. ***
 #
 #   THE TWIN. The third row is the same array on the same footprint with the drive swapped from
 #   `fromCycle` to a literal `nozzleVelocity` of 0.9258620346021083 m/s — the velocity the first
@@ -377,6 +509,79 @@
 #
 # ---------------------------------------------------------------------------------------------
 # M1 — RULING R4: THE MONOTONICITY OBLIGATION. VERDICT: PASS, ONE CROSSING.
+#
+# ===============================================================================================
+# *** RE-TRACED 2026-08-28 (E12δ stage D) ON THE SHIPPED RIG — VERDICT UNCHANGED: PASS, MONOTONE,
+#     EXACTLY ONE CROSSING, ON BOTH ARMS. The trace below is the RETIRED rig's (landing 151.25 W,
+#     U_n 0.1155 -> 0.9299 m/s). a6d47db moved the operating point — the landing is 376.25 W and
+#     the resolved velocity runs to 2.449 m/s — and R4 is a per-rig obligation, so it was re-run
+#     rather than carried. Everything below is retained verbatim for audit history.
+#
+#   THE INSTRUMENT IS BETTER THIS TIME, which matters because the recorded limitation (F9, at the
+#   foot of this section) was that the E12γ hook's `M` column read 1.00000 at EVERY probe: it could
+#   not see the multiplier, so the hard-drop claim was INFERRED from U_n and a ratio coincidence.
+#   The E12δ hook is installed at the same probe site but reads `jetApplied` / `jetMultiplier` off
+#   the probe's OWN `ForwardPlateDiagnostics` — the object that actually carries them — so the M
+#   column below is OBSERVED. Same discipline otherwise: scratch hook, backed up before, RESTORED
+#   immediately after, `git status` clean and the token absent from the file; the token appears
+#   nowhere in any code path of any commit of this arc
+#   (`git log -S "__FXD_TRACE__" --oneline d260749..HEAD -- src/ native/ scripts/` => empty; the
+#   command is SCOPED, per the F4 correction recorded in the battery section).
+#
+#   FROM-CYCLE ARM (E12δ) — 15 probes, landing 376.25 W, shown sorted in P:
+#
+#     P [W]            chfRatio             d(chfRatio)     M (OBSERVED)          U_n [m/s]
+#        20.000000000  0.035411463632347          -         1.0                   0.1155  <- credit HARD-DROPPED
+#        40.000000000  0.082754073585522  +4.73426e-2       1.0                   0.2336  <- applied, A-4 FLOORED
+#        80.000000000  0.207584402781408  +1.24830e-1       1.0                   0.4763  <- applied, A-4 FLOORED
+#       160.000000000  0.453761126299186  +2.46177e-1       1.1459925445007833    0.9824  <- applied, unfloored
+#       320.000000000  0.866530999190368  +4.12770e-1       1.4693948686403175    2.056
+#       360.000000000  0.963156419530065  +9.66254e-2       1.5315719193096187    2.335
+#       370.000000000  0.985181741521051  +2.20253e-2       1.5463735173715876    2.405
+#       375.000000000  0.995918994674074  +1.07373e-2       1.5536726277955613    2.44
+#       376.250000000  0.999418017709306  +3.49902e-3       1.5554870784154844    2.449   <- LANDING
+#       377.500000000  1.001803691554099  +2.38567e-3       1.5572974530684611    2.458   <- the ONE crossing
+#       380.000000000  1.007258425834242  +5.45473e-3       1.5609060384517803    2.476
+#       400.000000000  1.056580518338220  +4.93221e-2       1.5892119399906484    2.617
+#       480.000000000  1.236201805936208  +1.79621e-1       1.6937569649968400    3.193
+#       640.000000000  1.569924828503456  +3.33723e-1       1.8723139293675741    4.384
+#     10017.187500000 74.778607308559340  +7.32087e+1       1.0                   —       <- the stage-1 ceiling probe
+#
+#     MONOTONE in P over every traced probe: YES (every difference strictly positive).
+#     BAND CROSSINGS of chfRatio = 1: EXACTLY ONE.
+#     Exit span at the landing: 1.001803691554099 - 0.999418017709306 = 2.3857e-3 < the 5e-3 band,
+#     and the landing ratio 0.999418017709306 sits in (1 - band, 1) as the exit promises.
+#
+#   JET-ABSENT ARM (E12δ) — 14 probes, landing 264.375 W: same verdict, monotone, exactly one
+#   crossing (264.375 W ratio 0.996808083029427 -> 265 W ratio 1.000809586323066, span 4.0015e-3).
+#
+#   TWO CORROBORATIONS THE TRACE SUPPLIES DIRECTLY, neither available to the E12γ instrument:
+#     * at 20 / 40 / 80 W the two arms are BIT-IDENTICAL (0.035411463632347 /
+#       0.082754073585522 / 0.207584402781408), which is exactly what M ≡ 1 requires — and now the
+#       M column SHOWS the 1.0 instead of it being inferred from the coincidence;
+#     * at 160 W the arms differ by exactly the observed multiplier:
+#       0.520006867723146 / 0.453761126299186 = 1.145993 == M(160 W) to six decimals.
+#
+#   THE CREDIT-STATE TRANSITION IS STILL THERE and is still harmless for the same STRUCTURAL
+#   reason, re-measured: below 0.125 m/s the credit is hard-dropped (M = 1 exactly); immediately
+#   above the floor the correlation's own answer is sub-unity, so the A-4 floor clamps M to exactly
+#   1.0 — the same value the hard drop produces. M is pinned at 1.0 from 20 W through ~118 W and
+#   rises continuously from there. The step at the switch-on power has size ZERO.
+#
+#   *** THE PRE-REGISTERED HAZARD PREDICATE, RE-EVALUATED — THE ONE NUMBER THIS AMENDMENT ASKED THE
+#     NEXT ARC TO COMPUTE FIRST. The predicate is `raw(U_n = JET_VELOCITY_FLOOR) > 1` at the rig's
+#     operating state. On a from-cycle rig the operating state itself moves with P, so it is
+#     evaluated at EVERY traced power rather than only at the landing:
+#
+#       P [W]        20        80        160       264.375   376.25    400
+#       raw@floor    0.521971  0.486443  0.456932  0.431664  0.412663  0.409299
+#
+#     raw(U_floor) <= 1 EVERYWHERE, 0.409 .. 0.522 across the whole bracket. THE HAZARD IS ABSENT
+#     ON THE SHIPPED RIG, with MORE margin than on the retired one (which read 0.7957). The
+#     predicate is monotonically decreasing in P here — raising the load raises the pool pressure,
+#     which lowers ρf/ρg and with it the correlation's density factor — so the safest place on this
+#     bracket is the landing and the tightest is the bottom, which is where it was evaluated. ***
+# ===============================================================================================
 #
 #   This arc's analogue of F1. Because the drive is resolved per probe, the multiplier M is
 #   OPERATING-POINT-DEPENDENT inside the solve-for bracket — a property no previous jet rig had —
@@ -494,6 +699,122 @@
 #
 # ---------------------------------------------------------------------------------------------
 # F1 — RULING R5: THE ENVELOPE RE-MEASURE ON THE FROM-CYCLE RIG. VERDICT: PASS, ALL THREE INSIDE.
+#
+# ===============================================================================================
+# *** RE-MEASURED IN FULL 2026-08-28 (E12δ stage D) ON THE SHIPPED RIG. VERDICT UNCHANGED AND
+#     STRONGER: PASS, ALL THREE INSIDE — AND THIS TIME THE JET-ABSENT COLUMN IS INSIDE TOO.
+#     Everything below the marker is the RETIRED rig's (landing 151.25 W, M 1.7032) and is retained
+#     verbatim. a6d47db moved the operating point, and F1 is a per-family obligation, so the whole
+#     program was re-run rather than carried.
+#
+#   PROTOCOL: E12γ's own program, unchanged, with the two landings retargeted at the shipped
+#   fixture (376.25 W jet, 264.375 W jet-absent). Same coupled rig driven at `forwardAt`, same web
+#   engine (this fixture's own oracle), same Cooper inversion for dT_wall recovered from the
+#   jet-ABSENT ratio at the same power, same 19 seeds (0.30 .. 3.00), same midpoint bisection at
+#   depth 14 on [0, 512] W with a 0.03125 W terminal grid — the shipped family still fits that
+#   bracket, so unlike the plate rig's re-measure NO bracket widening was needed. Both disclosed
+#   E12γ deviations (coupled rather than plate-local, web rather than native) still stand and are
+#   still forced by the feature.
+#
+#   (i) THE OPERATING POINT, RE-MEASURED
+#
+#     family member          M           landing P* [W]  peak q" [W/m2]  dT_wall [K]  analytic permission
+#     jet-absent baseline    1.0          264.375        251038.599036   15.599676    9.712712e-03
+#     from-cycle, CR 1.0     1.55548708   376.25         430046.201051   17.329608    8.743138e-03
+#
+#     Pool state at each landing: jet-absent Pe 85862.5407 Pa, rhoF 585.119893, Cooper K 3.879705809,
+#     Zuber qCHF 251087.436762 W/m2; from-cycle Pe 112738.9969 Pa, rhoF 578.044684, K 4.171298249,
+#     qCHF 276128.291599 W/m2. Note the pool moves BETWEEN the two arms on a coupled rig, which is
+#     why the two dT_wall values are not related by a clean M^0.33.
+#
+#     ANSWER: BELOW the inversion, with MORE room than before. The family tops out at 17.330 K
+#     against the 30.303 K crossover — 42.8 % of superheat below it (the retired rig read 19.580 K
+#     / 35.4 %). The #52 ordering (band BELOW the analytic permission) holds on both members:
+#     5e-3 < 8.743138e-3 at the tighter.
+#
+#     THE STRUCTURAL BOUND, APPLIED. This rig's JET-ABSENT CHF-bound superheat is 15.599676 K
+#     against the 30.303 / 3^0.33 = 21.09 K sufficient condition — INSIDE, with 26.0 % to spare
+#     (the retired rig had 19.6 %). So the guarantee again covers not just CR 1.0 but every CR up to
+#     and beyond the cap: the whole family is bounded by 1.4370 x 15.5997 = 22.42 K.
+#
+#     THE P*-LABELLING CAVEAT'S PREDICTED DIVERGENCE HAS MATERIALISED, and it is worth the
+#     paragraph the caveat bought. The caveat disambiguated this column because the harness's own
+#     cold-bisection crossing and the committed fixture's solve-for landing "coincide to the printed
+#     digits HERE" — and warned that a future rig could separate them. The shipped rig does:
+#     cold crossing 375.71875 W against a 376.25 W landing, and 264.40625 W against 264.375 W. The
+#     mechanism is the one #52's M3 identified — the harness probes COLD while the controller
+#     warm-starts probe to probe — and it is visible in the ratio too (the harness reads
+#     1.001239101628 at 376.25 W where the controller's own probe read 0.999418017709306). Neither
+#     number is wrong; they are different quantities, which is exactly what the caveat said.
+#
+#   (ii) LOCAL SLOPE dln(ratio)/dln(P)
+#
+#     jet-absent   1.277570   band/slope = 3.913679e-03 relative power
+#     from-cycle   0.882358   band/slope = 5.666636e-03 relative power
+#
+#     The from-cycle slope STEEPENED, 0.770182 -> 0.882358, and that number has a consequence for
+#     the gate-calibration note below: it is now ABOVE the derived conservative trigger of 0.853959
+#     rather than below it. See that note's own E12δ amendment.
+#
+#   (iii) 19-SEED WARM-SEED SCATTER, ratio units, at fixed P*
+#
+#     seed   jet-absent      from-cycle        seed   jet-absent      from-cycle
+#     0.30   +0.000000e+00   +0.000000e+00     1.01   -2.161765e-03   -1.616120e-03
+#     0.50   +0.000000e+00   +0.000000e+00     1.02   -2.093729e-03   -1.575520e-03
+#     0.60   +0.000000e+00   +0.000000e+00     1.05   -1.184269e-03   -9.118856e-04
+#     0.70   -4.313931e-03   -3.443979e-03     1.10   +1.805199e-04   +7.978175e-05
+#     0.80   -4.256727e-03   -3.216919e-03     1.20   +3.586988e-05   +2.227755e-05
+#     0.85   -4.559518e-03   -3.483862e-03     1.50   +3.977696e-04   +3.520145e-04
+#     0.90   -4.828055e-03   -3.715710e-03     2.00   +1.794802e-04   +2.330133e-04
+#     0.92   -4.276004e-03   -3.259725e-03     3.00   -1.061616e-04   +1.457003e-05
+#     0.95   -4.635440e-03   -3.553665e-03
+#     0.97   -3.808405e-03   -2.888006e-03
+#     0.99   -3.584194e-03   -2.704553e-03
+#
+#     The three exact zeros at seeds 0.30 / 0.50 / 0.60 are not a measurement failure: below the
+#     cycle's feasibility floor the seed solve returns the seed-pool fallback field, so the warm
+#     start is the cold start. The retired rig showed the same pattern at 0.30 (both arms) and 0.50
+#     (jet arm).
+#
+#   (iv) THE THREE QUANTITIES vs THE 5e-3 BAND
+#
+#     quantity                                   jet-absent      FROM-CYCLE
+#     (1) analytic permission                    9.712712e-03    8.743138e-03    band below it, PASS
+#     (2) adversarial single-hop worst |dRatio|  4.828055e-03    3.715710e-03
+#         (worst seed)                           0.90            0.90
+#         band / worst                           1.0356x         1.3456x         PASS on BOTH
+#         headroom of the 5e-3 band              +1.719445e-04   +1.284290e-03
+#                                                (+3.44 % of band) (+25.69 % of band)
+#     (3) end-to-end crossing, cold [W]          264.406250      375.718750
+#         end-to-end crossing, warm-chained [W]  264.968750      376.562500
+#         displacement, relative power           +2.127408e-03   +2.245696e-03
+#         displacement, ratio units              +2.717913e-03   +1.981507e-03  PASS
+#
+#     ALL THREE FROM-CYCLE QUANTITIES ARE INSIDE THE BAND. The pre-registered stop rule did not
+#     fire and nothing was retuned.
+#
+#   *** AND THE JET-ABSENT COLUMN NO LONGER EXCEEDS — WHICH IS A CHANGE OF RIG, NOT A CHANGE OF
+#     CLOSURE, AND IS NOT A WITHDRAWAL OF THE ESCALATION. ***
+#     Measured: 4.828055e-03 against the 5e-3 band, band/worst 1.0356x, +3.44 % of headroom. The
+#     retired rig read 5.691905e-03 (0.8784x, -13.84 %). Read this precisely:
+#       - The number below, 5.691905e-03, was a real measurement of a real rig and it stands. What
+#         changed is that a6d47db re-authored that rig out of existence, exactly as 13c7a1a did to
+#         E12's 5.433328e-03 rig. BOTH breaching rigs are gone; NEITHER shipped jet rig's jet-absent
+#         column breaches the band today (this one at 4.828055e-03, E12's plate rig at
+#         4.907246e-03 — see jet-chf-tier1-5dda2d6.txt, F1 stage-D block).
+#       - So the standing escalation (E12 open item 3, cross-referenced here) has lost its LIVE
+#         evidence while keeping its historical record. That is a materially different situation
+#         from "the concern was resolved", and it is not this stage's call to resolve: retuning or
+#         de-escalating kSolveForChfResolutionRel is an orchestrator/user decision on a population,
+#         and stage D adds two rigs to that population rather than adjudicating it. NOTHING IS
+#         WITHDRAWN HERE.
+#       - The margin is also thin in the direction that matters: 1.0356x is 3.44 % of band, and the
+#         SHIPPED rigs' jet-absent columns pass by less than any jet member does. If a future
+#         re-authoring moves either rig again, this is the column to re-measure first.
+#       - The causal attribution stays an UNTESTED HYPOTHESIS, for the same reason as before: rig,
+#         protocol and engine differ between the plate and coupled measurements at once, and now
+#         the geometry has moved twice on top of that.
+# ===============================================================================================
 #
 #   The committed obligation in both constant headers
 #   (native/libs/plate/include/cryo/plate/solve_for.hpp, src/engine/plate/solveFor.ts): "the
@@ -698,6 +1019,20 @@
 #
 #       the bound CAN refuse a legitimate single flip once   5e-3/s  > 5.855060e-3  <=>  s < 0.853959
 #       the bound MUST refuse it (step >= q/2) once         2.5e-3/s > 5.855060e-3  <=>  s < 0.426980
+#
+#   *** AMENDED 2026-08-28 (E12δ stage D) — THE SHIPPED RIG IS NO LONGER BELOW THE TRIGGER. The
+#     re-measured from-cycle slope is s = 0.882358 (F1 (ii) above), against the derived
+#     conservative trigger s < 0.853959. It is ABOVE it, so the "already below it and saved only by
+#     its dyadic ladder" sentence below is NO LONGER TRUE OF ANY SHIPPED RIG — it remains true of
+#     the retired one it was written about. Re-derived at the shipped numbers: one true quantum is
+#     5e-3 / 0.882358 = 5.666636e-03 relative, INSIDE the gate's rig-independent bound of
+#     5.855060e-03, so the bound now admits a full legitimate single flip with margin instead of
+#     biting at 0.90 quanta. In absolute terms at this landing the bound is
+#     5.855060e-3 x 376.25 = 2.203 W; the bracket's terminal step is 1.25 W (376.25 -> 377.5), so
+#     ONE verdict-flip step is admitted (1.25 < 2.203) and TWO are refused (2.50 > 2.203) — which is
+#     exactly the behaviour B-9 specified, now with real margin rather than by luck of the ladder.
+#     The DERIVATION below is unaffected and is what made this checkable; only the rig moved.
+#     No change is owed to kMeasuredRatioPowerSlope and none is made. ***
 #
 #   The conservative trigger a future arc should be handed is therefore ~0.854, not ~0.64 — and the
 #   honest statement is that THIS RIG, at s = 0.770182, is ALREADY BELOW IT and is saved only by
