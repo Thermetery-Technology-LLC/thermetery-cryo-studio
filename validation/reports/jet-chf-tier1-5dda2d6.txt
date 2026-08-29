@@ -1376,3 +1376,70 @@
 #           .gitattributes requires) and the three regenerated goldens.
 #   tree    `git status` clean at the commit.
 
+#
+# ---------------------------------------------------------------------------------------------
+# BATTERY, E12δ STAGE D — RE-RUN IN FULL AT ALL THREE BRANCH TIPS OF THE JET TRAIN
+#
+#   *** THE BATTERY BLOCK ABOVE IS SUPERSEDED AS A CERTIFICATION (2026-08-28, E12δ stage D). It
+#     certifies the tree 330f199 — 46 goldens, 1925 vitest tests, 197 ctest targets — and that tree
+#     is five commits and one re-authoring behind every branch tip. Its numbers are retained
+#     verbatim as the record of what 330f199 measured; they are NOT a claim about any current tip.
+#     What follows is. ***
+#
+#   Why three batteries and not one: this file travels the whole stacked train (#53 -> #54 -> #55),
+#   so a reader who finds it on `feat/jet-ui` or `feat/jet-from-cycle` needs that tip's result, not
+#   only #53's. Each row below names the SHA it was measured at.
+#
+#   TIP 1 — feat/jet-chf-tier1 @ f0018ae  (#53)
+#     native   ctest COMPLETE, three segments: -I 1,110 -E gpu 110/110 (324.4 s),
+#              -I 111,400 -E gpu 74/74 (27.2 s), -R gpu 13/13 (26.0 s)  =>  197/197
+#     web      npx tsc -b exit 0 (6.1 s); npm run lint (oxlint) exit 0, zero output
+#     goldens  npm run goldens:check — "All 47 goldens match." (250.0 s)
+#     vitest   130 files / 1932 tests, 0 failures, in THREE segments (the two long files are run
+#              detached; goldens.test.ts is ~15 min and coupled.test.ts ~12 min at this tip):
+#              everything else 128 files / 1815 tests (120.0 s), goldens.test.ts 99 tests
+#              (887.3 s), coupled.test.ts 18 tests (716.5 s)
+#     freeze   `git diff --diff-filter=M d260749..HEAD -- validation/golden/expected` EMPTY;
+#              `--diff-filter=D -- validation/` EMPTY; `--diff-filter=M -- validation/` is exactly
+#              the three non-golden files (README.md, native-ownership.json,
+#              chf-resolution-exit-2dd4b36.txt)
+#     sweep    CRLF index sweep over ALL 51 paths the branch touches (d260749..HEAD, ACMR),
+#              reading the COMMITTED BLOB not the worktree: no CR byte in any of them
+#     tree     `git status` clean
+#
+#   TIP 2 — feat/jet-ui @ d4b405f  (#54)
+#     native   110/110 (319.3 s), 75/75 (29.2 s), gpu 13/13 (26.2 s)  =>  198/198
+#     web      tsc -b exit 0; oxlint exit 0
+#     goldens  "All 47 goldens match." (253.9 s)
+#     vitest   130 files / 1963 tests: 128 files / 1846 (119.3 s), goldens.test.ts 99 (906.0 s),
+#              coupled.test.ts 18 (719.9 s)
+#     freeze   identical to tip 1, re-run at this tip
+#     sweep    94 paths, no CR byte in any committed blob
+#     tree     clean
+#
+#   TIP 3 — feat/jet-from-cycle @ b8fe4f2  (#55)
+#     native   110/110 (334.7 s), 75/75 (35.4 s), gpu 13/13 (25.9 s)  =>  198/198
+#     web      tsc -b exit 0; oxlint exit 0
+#     goldens  "All 48 goldens match." (308.8 s)
+#     vitest   130 files / 2004 tests: 128 files / 1883 (120.2 s), goldens.test.ts 102 (1258.7 s),
+#              coupled.test.ts 19 (810.6 s)
+#     freeze   identical to tip 1, re-run at this tip
+#     sweep    101 paths, no CR byte in any committed blob; and the R4 trace hook is absent from
+#              every code path of every commit
+#              (`git log -S "__FXD_TRACE__" --oneline d260749..HEAD -- src/ native/ scripts/`
+#              EMPTY — SCOPED, per the F4 correction the from-cycle artifact records)
+#     tree     clean
+#
+#   WHAT THESE NUMBERS DO AND DO NOT CERTIFY, stated because the block above got this wrong:
+#     * Each tip's battery was run at the SHA named, BEFORE the doc-only commit that records it
+#       here and before the merges that carry that commit up the train. Those later commits touch
+#       only .txt/.md files under validation/ and docs/ — no engine, test, golden, fixture or build
+#       input — so the binaries and the test population are unchanged by them. That is the #52
+#       "run in full at <tree> plus this doc-only commit" precedent, stated rather than assumed.
+#     * The ctest counts differ across tips (197 / 198 / 198) because #54 adds a native test
+#       target. No test was removed to make any battery green, and no suite was skipped.
+#     * At tip 2 the two short ctest segments and goldens:check overlapped the detached vitest run,
+#       so those WALL TIMES are inflated by contention. Pass/fail counts are unaffected.
+#     * The historical 197/197 native and 1925-test battery above was not re-claimed by the
+#       2026-08-27 addendum and is not re-claimed here either. These three batteries stand on their
+#       own measurements.
