@@ -81,8 +81,9 @@ copy has a single place to read from.
   footprint" button), and, under Advanced, the labeled multiplier override, which is described as
   what it is: an override that **bypasses the correlation entirely** (the cap and the floor still
   bind). Enabling seeds a reference array whose footprint COVERS the plate; to receive credit, a
-  modeled +z face inside it must also be submerged **and be the topmost one in its column** — the
-  exposed surface a jet can actually strike, not the floor of a bore or channel running beneath it.
+  modeled +z face inside it must also be submerged **at the level the run solves at** **and be the
+  topmost one in its column** — the exposed surface a jet can actually strike, not the floor of a
+  bore or channel running beneath it.
   A target that overlaps no such face is rejected loudly, while a footprint that misses the
   governing +z family still buys nothing.
   Beside the CHF-margin readout, a **Jet CHF** section states the effective ceiling as a multiple
@@ -143,9 +144,13 @@ copy has a single place to read from.
   correlation is fitted entirely on CONFINED jets, this product's jet is unconfined in an open
   pool, and the literature identifies confined jets as the highest-CHF configuration, so the
   transfer is in the optimistic direction and is not quantified. Three limits worth knowing: the
-  target rect must overlap a modeled, submerged canonical +z face and cover the governing +z
-  family — zero +z overlap hard-drops the credit as `targetNoOverlap`, while missing the governor
-  is a measurable no-op; the array must **fit inside that rect**, or the credit is withdrawn
+  target rect must overlap a canonical +z face that is modeled, is the topmost one in its column,
+  and is **below the liquid line the run itself solves at** — including a level derived from a
+  commanded charge rather than authored, which is re-checked at every level iterate and settled
+  by the one the run accepts. Zero eligible +z overlap hard-drops the credit as
+  `targetNoOverlap`, with no transfer, cap or override disclosure left standing and the margin
+  sentence back on the plain Zuber ceiling; missing the governor while still overlapping an
+  eligible face is a measurable no-op; the array must **fit inside that rect**, or the credit is withdrawn
   outright rather than evaluated on a geometry that does not exist; and there is **no fin-area,
   fin-efficiency or confinement model** — eligible +z faces on a finned mesh can still receive the
   same flat-plate multiplier. The printed claim stays a threshold check with a jet-informed ceiling, not a burnout

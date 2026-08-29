@@ -788,6 +788,160 @@ void partiallyFloodedTopFacesDrop() {
   check(!hasCode(partial, "JET_CHF_DROPPED"), "dry +z: no drop at floodLevel 0.9");
 }
 
+// --- 12. chargeInverse: the eligibility verdict is the ACCEPTED ITERATE'S OWN --------------------
+// E12δ review finding F-A1 (MAJOR). The eligible-set guard used to be resolved ONCE per run, and
+// on the chargeInverse arm the level it tested was the FULLY-FLOODED UPPER BOUND — a level the run
+// does not solve at. So a charge-driven run whose liquid line lands below the targeted +z cell
+// centres reported `applied`, published the transfer/cap/override advisories and printed a
+// FLOODED_CHF_MARGIN sentence quoting a jet-informed ceiling, while the seam credited nothing and
+// the ratio came out bit-identical to the jet-absent counterfactual. That is exactly the state #57
+// was opened to eliminate, surviving on the one arm no test or golden reached.
+//
+// The verdict is now computed inside solveAtLevel from THAT iterate's own submerged mask, and the
+// accepted iterate carries it out through CoreOutcome. These two cases pin BOTH directions.
+// Web twins: flooded.test.ts "E12δ: chargeInverse + a jet on the DRY pillar top HARD-DROPS at the
+// solved level" and "E12δ: chargeInverse eligibility tracks the SOLVED level, both directions".
+
+/// The web suite's fin mesh: a 20x20x2 mm base plus an 8x8x8 mm pillar. Layers k = 0..1 are fully
+/// solid and k = 2..9 carry free volume, so an interior charge lands an interior level.
+cryo::TriangleMesh makeFinMesh() {
+  const cryo::TriangleMesh base = cp::makeBoxMesh({0, 0, 0}, {0.02, 0.02, 0.002});
+  const cryo::TriangleMesh pillar = cp::makeBoxMesh({0.006, 0.006, 0.002}, {0.014, 0.014, 0.01});
+  cryo::TriangleMesh mesh;
+  mesh.positions.reserve(base.positions.size() + pillar.positions.size());
+  mesh.positions.insert(mesh.positions.end(), base.positions.begin(), base.positions.end());
+  mesh.positions.insert(mesh.positions.end(), pillar.positions.begin(), pillar.positions.end());
+  return mesh;
+}
+
+/// The web suite's jet-top mesh: a 40x40x3 mm base plus a 20x20x1 mm centre pad. Four solid
+/// layers; the ONLY free volume in the bounding box is layer k = 3, so an interior charge lands a
+/// level in (0.75, 1) and the pad top's owning cell centre sits at 3.5 mm, i.e. level 0.875.
+cryo::TriangleMesh makeJetTopMesh() {
+  const cryo::TriangleMesh base = cp::makeBoxMesh({0, 0, 0}, {0.04, 0.04, 0.003});
+  const cryo::TriangleMesh pad = cp::makeBoxMesh({0.01, 0.01, 0.003}, {0.03, 0.03, 0.004});
+  cryo::TriangleMesh mesh;
+  mesh.positions.reserve(base.positions.size() + pad.positions.size());
+  mesh.positions.insert(mesh.positions.end(), base.positions.begin(), base.positions.end());
+  mesh.positions.insert(mesh.positions.end(), pad.positions.begin(), pad.positions.end());
+  return mesh;
+}
+
+constexpr double EXTERNAL_KG = 1e-3;
+
+/// A chargeInverse override spec: M is fixed at exactly 2.0 with no correlation, no envelope band
+/// and no array-fit arithmetic in the way, so the only thing under test is eligibility.
+cryo::FloodedJetSpec overrideJet(cryo::FloodedJetTarget target) {
+  cryo::FloodedJetSpec j = jetSpec(1.0, target, 1, 5e-3);
+  j.chfMultiplier = 2.0;
+  return j;
+}
+
+void chargeInverseEligibilityIsPerIterate() {
+  const cryo::SatTable table = syntheticTable();
+
+  // --- (i) the reviewer's own probe, committed: fin mesh, level ~0.5, jet on the DRY pillar top --
+  const auto finInput = [&](bool withJet) {
+    PlateSimInput in = boxInput();
+    in.mesh = makeFinMesh();
+    in.floodLevel = 0.2;  // decoy: the inverse owns the level
+    in.floodVaporH = 0;
+    in.load.sources.clear();
+    cryo::HeatSourceRect r;
+    r.x = 0.005;
+    r.y = 0.005;
+    r.w = 0.01;
+    r.d = 0.01;
+    r.power = 100;
+    in.load.sources.push_back(r);
+    in.flooded = cryo::FloodedPoolSpec{
+        "TESTFLUID", POOL_P,
+        cryo::FloodedChargeInverse{EXTERNAL_KG + 5.5e-4, EXTERNAL_KG, 0.005}};
+    // The 8x8 mm pillar TOP, z = 10 mm ⇒ owning cell centre 9.5 mm. The charge solves to a level
+    // near 0.5 on a 10 mm z-extent, i.e. a liquid line near 5 mm — the target is dry.
+    if (withJet) in.flooded->jet = overrideJet(cryo::FloodedJetTarget{0.006, 0.006, 0.008, 0.008});
+    return in;
+  };
+  const PlateSimResult finBase = cp::simulatePlate(finInput(false), table);
+  const PlateSimResult finJet = cp::simulatePlate(finInput(true), table);
+  check(finBase.ok && finJet.ok, "chargeInverse dry: both solves ok", finJet.error.value_or(""));
+  check(finJet.flooded.has_value() && finJet.flooded->levelFraction > 0.3 &&
+            finJet.flooded->levelFraction < 0.7,
+        "chargeInverse dry: the solved level is interior, not the flooded upper bound",
+        num(finJet.flooded ? finJet.flooded->levelFraction : -1));
+  check(finJet.solveForFloodedChf.has_value() && !finJet.solveForFloodedChf->jetApplied &&
+            finJet.solveForFloodedChf->jetMultiplier == 1.0,
+        "chargeInverse dry: the ineligible credit is WITHDRAWN at multiplier 1",
+        num(finJet.solveForFloodedChf ? finJet.solveForFloodedChf->jetMultiplier : -1));
+  check(messageOf(finJet, "JET_CHF_DROPPED") ==
+            "jet CHF: no jet credit applied (targetNoOverlap) - the effective ceiling stays at "
+            "the Zuber value everywhere.",
+        "chargeInverse dry: the drop names targetNoOverlap",
+        messageOf(finJet, "JET_CHF_DROPPED"));
+  check(!hasCode(finJet, "JET_CHF_TRANSFER") && !hasCode(finJet, "JET_CHF_OVERRIDE") &&
+            !hasCode(finJet, "JET_CHF_CAPPED") && !hasCode(finJet, "JET_CHF_FLOORED"),
+        "chargeInverse dry: not one applied-credit advisory survives the withdrawal");
+  // NO CONFIDENT MARGIN MESSAGE: the sentence must be the plain Zuber one, byte-for-byte the
+  // jet-absent one — no "jet-informed CHF ceiling", no "up to 2.00x" that no face received.
+  check(messageOf(finJet, "FLOODED_CHF_MARGIN") == messageOf(finBase, "FLOODED_CHF_MARGIN") &&
+            messageOf(finJet, "FLOODED_CHF_MARGIN").find("jet-informed") == std::string::npos,
+        "chargeInverse dry: the margin sentence is the plain Zuber one",
+        messageOf(finJet, "FLOODED_CHF_MARGIN"));
+  check(finBase.flooded.has_value() &&
+            bitEq(finJet.flooded->chfRatio, finBase.flooded->chfRatio) &&
+            fieldsEqual(finJet, finBase),
+        "chargeInverse dry: chfRatio is BIT-IDENTICAL to the jet-absent counterfactual",
+        num(finJet.flooded ? finJet.flooded->chfRatio : -1));
+
+  // --- (ii) ONE rig, ONE jet spec, TWO charges: the verdict tracks the SOLVED level -------------
+  const auto padInput = [&](double extraKg, bool withJet) {
+    PlateSimInput in = boxInput();
+    in.mesh = makeJetTopMesh();
+    in.floodLevel = 0.2;
+    in.floodVaporH = 0;
+    in.load.sources.clear();
+    cryo::HeatSourceRect r;
+    r.x = 0.015;
+    r.y = 0.015;
+    r.w = 0.01;
+    r.d = 0.01;
+    r.power = 100;
+    in.load.sources.push_back(r);
+    in.flooded = cryo::FloodedPoolSpec{
+        "TESTFLUID", POOL_P,
+        cryo::FloodedChargeInverse{EXTERNAL_KG + extraKg, EXTERNAL_KG, 0.005}};
+    if (withJet) in.flooded->jet = overrideJet(kWholePlate);  // the pad top, exactly
+    return in;
+  };
+  const PlateSimResult dryBase = cp::simulatePlate(padInput(3e-4, false), table);
+  const PlateSimResult dryPad = cp::simulatePlate(padInput(3e-4, true), table);
+  const PlateSimResult wetBase = cp::simulatePlate(padInput(5e-4, false), table);
+  const PlateSimResult wetPad = cp::simulatePlate(padInput(5e-4, true), table);
+  check(dryPad.ok && wetPad.ok, "chargeInverse pair: both solves ok", wetPad.error.value_or(""));
+  check(dryPad.flooded->levelFraction > 0.75 && dryPad.flooded->levelFraction < 0.875,
+        "chargeInverse pair: the LOW charge lands below the pad top's cell centre",
+        num(dryPad.flooded->levelFraction));
+  check(!dryPad.solveForFloodedChf->jetApplied && hasCode(dryPad, "JET_CHF_DROPPED") &&
+            !hasCode(dryPad, "JET_CHF_OVERRIDE") &&
+            bitEq(dryPad.flooded->chfRatio, dryBase.flooded->chfRatio),
+        "chargeInverse pair: the LOW charge hard-drops and credits nothing",
+        num(dryPad.flooded->chfRatio));
+  check(wetPad.flooded->levelFraction > 0.875 && wetPad.flooded->levelFraction < 1.0 &&
+            !hasCode(wetPad, "FLOODED_OVERCHARGED"),
+        "chargeInverse pair: the HIGH charge is still an INTERIOR level, not the upper bound",
+        num(wetPad.flooded->levelFraction));
+  check(wetPad.solveForFloodedChf->jetApplied &&
+            wetPad.solveForFloodedChf->jetMultiplier == 2.0 && !hasCode(wetPad, "JET_CHF_DROPPED"),
+        "chargeInverse pair: the HIGH charge KEEPS the credit at the full override multiplier",
+        num(wetPad.solveForFloodedChf->jetMultiplier));
+  check(bitEq(wetPad.flooded->chfRatio, wetBase.flooded->chfRatio / 2.0) &&
+            fieldsEqual(wetPad, wetBase),
+        "chargeInverse pair: the standing credit moves the ratio by exactly 1/M and nothing else",
+        num(wetPad.flooded->chfRatio));
+  check(wetPad.flooded->levelFraction > dryPad.flooded->levelFraction,
+        "chargeInverse pair: the two arms really do differ in level");
+}
+
 }  // namespace
 
 int main() {
@@ -803,6 +957,7 @@ int main() {
   unrealizableArrayDropsThroughTheSeam();
   footprintOffPlate();
   partiallyFloodedTopFacesDrop();
+  chargeInverseEligibilityIsPerIterate();
   return exitCode();
 }
 
