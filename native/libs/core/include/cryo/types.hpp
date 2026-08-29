@@ -227,6 +227,22 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // cap change, or an F1-driven retune of kSolveForChfResolutionRel — takes native-0.4.0 /
 // coupled-0.10.0 (MINOR, the native-0.3.0 "landings MOVE" precedent) and regenerates the three
 // E12 fixtures with it.
+// (NO BUMP) E12δ COUPLED HONESTY FIXES (2026-08-28, feat/jet-from-cycle) — #60 AC-3 and #57's
+// coupled half. Two coupled-visible output changes, both confined to runs that were ALREADY
+// refusing or dropping the jet credit, so nothing that previously produced a number produces a
+// different one:
+//   * an out-of-contract circulationRatio now hard-drops as JetChfReason::CirculationRatioOutOfRange
+//     instead of the generic FromCycleUnresolved. The RESOLVER's behavior is unchanged — it
+//     already refused exactly these values (E12γ/#60); only the reason spelling the plate seam
+//     prints for them moves, and only for specs the readers already reject.
+//   * JET_FLOW_FROM_CYCLE gains a trailing verdict clause when the landing granted no jet credit.
+//     Same code, same Info severity, same registry row; only the human text moves, and only on a
+//     run that already carried a JET_CHF_DROPPED.
+// Not a version event by this ledger's own rule: no committed fixture authors an out-of-contract
+// CR, and no committed fixture carries a from-cycle drive that hard-drops — the from-cycle golden
+// lands with the credit APPLIED, so its disclosure is byte-unchanged. Proved, not asserted:
+// goldens:check byte-matches every committed case across the change.
+//
 // (NO BUMP) E12γ FROM-CYCLE JET DRIVE (2026-08-19, feat/jet-from-cycle) — the same decision as
 // E12's directly above, recorded separately because this arc DOES touch engine code (the coupled
 // layer resolves the drive at all three carryJetSpec sites; the plate layer gained one refusal
@@ -925,6 +941,14 @@ struct FloodedJetTarget {
 /// which valid arrays merely receive a transfer warning. Web twin: FLOODED_JET_COUNT_MAX.
 inline constexpr int FLOODED_JET_COUNT_MAX = 2'147'483'647;
 
+/// E12δ (#60 AC-3). The published CLOSED contract range for FloodedJetSpec::circulationRatio,
+/// named once so the four sites that enforce it cannot drift apart: the design readers, the
+/// coupled resolver (coupled.cpp resolveJetFromCycle), and the plate module's reason classifier
+/// (jetChf.cpp — JetChfReason::CirculationRatioOutOfRange). Closed on both ends: 1 and 10 are
+/// VALID. Web twins: FLOODED_JET_CIRCULATION_RATIO_MIN / _MAX (src/engine/types.ts).
+inline constexpr double FLOODED_JET_CIRCULATION_RATIO_MIN = 1.0;
+inline constexpr double FLOODED_JET_CIRCULATION_RATIO_MAX = 10.0;
+
 /// E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
 /// flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
 /// target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
@@ -986,8 +1010,15 @@ struct FloodedJetSpec {
   /// own array total already. The three design-file readers reject invalid values at parse. The
   /// coupled resolver independently enforces the same closed range as a public-API invariant: an
   /// invalid value produces no flow and no successful JET_FLOW_FROM_CYCLE disclosure, leaving the
-  /// authored drive for the existing FromCycleUnresolved hard drop. The plate library remains
-  /// CR-blind.
+  /// authored drive for the plate-side hard drop.
+  ///
+  /// E12δ (#60 AC-3): that hard drop NAMES THE CAUSE — JetChfReason::CirculationRatioOutOfRange,
+  /// not the generic FromCycleUnresolved umbrella, which keeps its other causes (no solved loop,
+  /// no SatTable, an unclassifiable evaporator-inlet flash). The plate library reads CR for THAT
+  /// classification only: it never derives a flow from it, never lets it reach the correlation,
+  /// and never consults a cycle to make the call — it checks this field against the domain this
+  /// comment publishes, which is ordinary spec well-formedness. The range is named once, as
+  /// FLOODED_JET_CIRCULATION_RATIO_MIN / _MAX above.
   std::optional<double> circulationRatio;
   double pitch{0};             ///< Centre-to-centre jet pitch, m (square array cell).
   double standoff{0};          ///< Nozzle-exit-to-plate standoff H, m.

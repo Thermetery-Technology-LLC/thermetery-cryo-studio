@@ -954,6 +954,23 @@ int main() {
     // — inside the 6.2·D_n potential core, so f_arr = 1. That lands ~0.6 m/s, comfortably inside
     // the fitted band, and it is the honest geometry for this duty rather than one chosen to make
     // a number come out.
+    // E12δ (#56/#57) — THE FROM-CYCLE RIG'S FLOOD LEVEL. `boxFloodedInput` is authored at
+    // floodLevel 0.8, and every eligibility pin below needs a landing that actually GRANTS the
+    // credit. After E12δ it cannot: on a 20x20x10 mm block the only canonical +z faces sit at cell
+    // centre 9.5 mm, above the 8 mm liquid line, so `footprint ∧ submerged` is EMPTY and the seam
+    // hard-drops as `targetNoOverlap`. That is correct engine behavior — it is what #57 asked for —
+    // and it makes the 0.8 rig a HARD-DROP rig, not a resolution rig.
+    //
+    // Re-aim, do not widen (the owner's own move in 13c7a1a/00d03ef): the same block fully flooded.
+    // Nothing else about the rig moves — same mesh, same die, same load, same array, same target —
+    // and in particular NOTHING about the DISCLOSED numbers moves, because they come from the
+    // cycle solve at Q_total, which the plate's flood level cannot touch. The 0.8 arm is kept and
+    // is now pinned as exactly what it is, in (vii) below.
+    auto fromCycleRig = [](double power, const char* label, double maxTj) {
+      cryo::PlateSimInput in = boxFloodedInput(power, label, maxTj);
+      in.floodLevel = 1.0;
+      return in;
+    };
     auto fromCycleJet = [](std::optional<double> cr) {
       cryo::FloodedJetSpec j;
       j.jets = 1;
@@ -1024,7 +1041,7 @@ int main() {
 
     // --- (i) THE RESOLUTION, on the coupled FORWARD path -------------------------------------
     cryo::coupled::CoupledPlateArgs fc;
-    fc.input = boxFloodedInput(kFwdLoad, "die", 358.15);
+    fc.input = fromCycleRig(kFwdLoad, "die", 358.15);
     fc.input.solveFor = std::nullopt;  // plain coupled FORWARD run
     fc.input.flooded->jet = fromCycleJet(std::nullopt);  // CR absent ⇒ the 1.0 floor
     fc.cycleSpec = r290ChillerSpec();
@@ -1112,7 +1129,7 @@ int main() {
 
       // --- (ii) CR SCALES THE FLOW EXACTLY -------------------------------------------------
       cryo::coupled::CoupledPlateArgs cr25;
-      cr25.input = boxFloodedInput(kFwdLoad, "die", 358.15);
+      cr25.input = fromCycleRig(kFwdLoad, "die", 358.15);
       cr25.input.solveFor = std::nullopt;
       cr25.input.flooded->jet = fromCycleJet(2.5);
       cr25.cycleSpec = r290ChillerSpec();
@@ -1133,7 +1150,7 @@ int main() {
       // the multiplier the seam applied — proof that resolution rewrites the drive and then gets
       // out of the way, rather than reaching the correlation by a private route.
       cryo::coupled::CoupledPlateArgs asFlow;
-      asFlow.input = boxFloodedInput(kFwdLoad, "die", 358.15);
+      asFlow.input = fromCycleRig(kFwdLoad, "die", 358.15);
       asFlow.input.solveFor = std::nullopt;
       cryo::FloodedJetSpec authored = fromCycleJet(std::nullopt);
       authored.fromCycle = false;
@@ -1168,11 +1185,17 @@ int main() {
     // --- (ii-b) THE PUBLIC API ENFORCES THE CLOSED CR CONTRACT ----------------------------
     // The design readers fail fast on these values, but runCoupledPlate is public and accepts a
     // hand-built FloodedJetSpec. The coupled resolver owns the same [1, 10] defense. On refusal it
-    // leaves the authored drive in place; the CR-blind plate backstop then emits the existing
-    // FromCycleUnresolved hard drop and never sees a manufactured flow.
+    // leaves the authored drive in place; the plate backstop then hard-drops and never sees a
+    // manufactured flow.
+    //
+    // E12δ (#60 AC-3): that hard drop now NAMES THE CAUSE. Before, a user who typed CR = 12 got
+    // the identical sentence as a user whose cycle simply had no readable quality
+    // ("fromCycleUnresolved"), i.e. the reason pointed at the wrong thing. The refusal is still
+    // the resolver's, but the spelling is CirculationRatioOutOfRange, decided from the spec's own
+    // out-of-contract CR — no cycle state is consulted to say it.
     auto runCr = [&](double cr) {
       cryo::coupled::CoupledPlateArgs args;
-      args.input = boxFloodedInput(kFwdLoad, "die", 358.15);
+      args.input = fromCycleRig(kFwdLoad, "die", 358.15);
       args.input.solveFor = std::nullopt;
       args.input.flooded->jet = fromCycleJet(cr);
       args.cycleSpec = r290ChillerSpec();
@@ -1207,6 +1230,11 @@ int main() {
         {"negative infinity", -std::numeric_limits<double>::infinity()},
     };
     const std::string expectedDrop =
+        "jet CHF: no jet credit applied (circulationRatioOutOfRange) - the effective ceiling "
+        "stays at the Zuber value everywhere.";
+    // …and it is NOT the umbrella any more. A realized-value discriminator, so a mutant that
+    // reverted the classifier to the generic reason fails here and not only on the string above.
+    const std::string umbrellaDrop =
         "jet CHF: no jet credit applied (fromCycleUnresolved) - the effective ceiling stays at "
         "the Zuber value everywhere.";
     for (const InvalidCrCase& c : invalidCrCases) {
@@ -1218,7 +1246,13 @@ int main() {
                 std::string("e12gamma invalid CR: no successful disclosure: ") + c.label);
       ct::check(countWarnings(result, "JET_CHF_DROPPED") == 1 && dropped != nullptr &&
                     dropped->message == expectedDrop,
-                std::string("e12gamma invalid CR: exact fromCycleUnresolved hard drop: ") +
+                std::string("e12d #60 AC-3 invalid CR: exact circulationRatioOutOfRange hard "
+                            "drop: ") +
+                    c.label,
+                dropped != nullptr ? dropped->message : "(absent)");
+      ct::check(dropped != nullptr && dropped->message != umbrellaDrop,
+                std::string("e12d #60 AC-3 invalid CR: the reason is NOT the generic "
+                            "fromCycleUnresolved umbrella: ") +
                     c.label,
                 dropped != nullptr ? dropped->message : "(absent)");
       ct::check(result.solveForFloodedChf.has_value() &&
@@ -1230,6 +1264,11 @@ int main() {
                 std::string("e12gamma invalid CR: no applied-credit advisories: ") + c.label);
     }
 
+    // The umbrella's OTHER causes keep the umbrella. That discriminator lives one layer down, on
+    // the classifier itself, where the cause can be varied without also varying the cycle:
+    // plate/tests/jet_chf_test.cpp `fromCycleContract` sweeps absent / 1 / 10 (umbrella) against
+    // 0.999 / 10.0001 / non-finite (the new reason) on the same otherwise-identical spec.
+
     // --- (iv) SOLVE-FOR INHERITANCE under an OPERATING-POINT-DEPENDENT multiplier ----------
     // This is the composition invariant of R3 at its hardest: the search moves the load, which
     // moves mdot and x_in, which moves the resolved flow and therefore M — so unlike (n2)'s fixed
@@ -1238,7 +1277,7 @@ int main() {
     // chfRatio measureBurnout stashes at each probe: the band is relative to THAT SOLVE'S OWN
     // ceiling, whatever it turned out to be. Verified here; the exit is never edited.
     cryo::coupled::CoupledPlateArgs sfc;
-    sfc.input = boxFloodedInput(20, "die", 358.15);
+    sfc.input = fromCycleRig(20, "die", 358.15);
     sfc.input.flooded->jet = fromCycleJet(std::nullopt);
     sfc.cycleSpec = r290ChillerSpec();
     const cryo::PlateSimResult rsf = cryo::coupled::runCoupledPlate(sfc, *props);
@@ -1285,7 +1324,7 @@ int main() {
     // not shape the answer — so nothing is resolved and nothing is disclosed, and the override is
     // applied exactly as it would be on a plate-local run.
     cryo::coupled::CoupledPlateArgs ovr;
-    ovr.input = boxFloodedInput(kFwdLoad, "die", 358.15);
+    ovr.input = fromCycleRig(kFwdLoad, "die", 358.15);
     ovr.input.solveFor = std::nullopt;
     cryo::FloodedJetSpec ovrJet = fromCycleJet(std::nullopt);
     ovrJet.chfMultiplier = 2.0;
@@ -1305,7 +1344,7 @@ int main() {
 
     // --- (vi) THE THIRD SITE: forwardAt, via the bad-label fallback ------------------------
     cryo::coupled::CoupledPlateArgs badfc;
-    badfc.input = boxFloodedInput(20, "nosuchdie", 358.15);
+    badfc.input = fromCycleRig(20, "nosuchdie", 358.15);
     badfc.input.flooded->jet = fromCycleJet(std::nullopt);
     badfc.cycleSpec = r290ChillerSpec();
     const cryo::PlateSimResult rbf = cryo::coupled::runCoupledPlate(badfc, *props);
@@ -1314,6 +1353,107 @@ int main() {
     ct::check(countWarnings(rbf, "JET_FLOW_FROM_CYCLE") == 1 &&
                   rbf.solveForFloodedChf.has_value() && rbf.solveForFloodedChf->jetApplied,
               "e12gamma: forwardAt resolves the drive too — all three carryJetSpec sites");
+
+    // --- (vii) E12δ (#57's COUPLED HALF): A DISCLOSURE IS NOT A GRANT ----------------------
+    // The R2 disclosure is produced BEFORE the plate solve, so on its own it can only report the
+    // drive that was OFFERED. Whether the seam GRANTS the credit is decided afterwards. Until
+    // E12δ the sentence was published verbatim either way, so a run that resolved a flow and then
+    // hard-dropped it printed a confident array flow and nozzle velocity that nothing received —
+    // #57's own defect, one layer up, and the from-cycle artifact recorded it as behavior.
+    //
+    // Pinned across ALL THREE trigger classes, because they enter by three different doors:
+    //   (a) targetNoOverlap  — the target rect overlaps no eligible face at all;
+    //   (b) partial flood    — the target overlaps +z faces that are DRY (this is the 0.8 arm of
+    //                          the rig re-aimed above, kept and now pinned as what it is);
+    //   (c) CR out of range  — the resolver refuses, so there is NO disclosure to annotate. The
+    //                          honest surface there is its ABSENCE plus the named drop, which is
+    //                          pinned as an explicit member of this set rather than left implied.
+    // Plus the POSITIVE control: on a landing that granted the credit the sentence is unchanged,
+    // byte for byte. Without it "annotate always" would pass (a) and (b) vacuously.
+    const std::string kNotApplied =
+        " NOT APPLIED: the plate landing granted no jet credit, so these are the drive numbers "
+        "that were offered, not a ceiling this result used - JET_CHF_DROPPED names the reason.";
+
+    auto endsWithNotApplied = [&](const std::string& m) {
+      return m.size() > kNotApplied.size() &&
+             m.compare(m.size() - kNotApplied.size(), kNotApplied.size(), kNotApplied) == 0;
+    };
+
+    // (a) the resolved drive lands on a target that is wholly off-plate.
+    {
+      cryo::coupled::CoupledPlateArgs off;
+      off.input = fromCycleRig(kFwdLoad, "die", 358.15);
+      off.input.solveFor = std::nullopt;
+      cryo::FloodedJetSpec offJet = fromCycleJet(std::nullopt);
+      offJet.target = cryo::FloodedJetTarget{0.5, 0.5, 0.02, 0.02};  // metres — nowhere near it
+      off.input.flooded->jet = offJet;
+      off.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult roff = cryo::coupled::runCoupledPlate(off, *props);
+      const cryo::SimWarning* d = findWarning(roff, "JET_FLOW_FROM_CYCLE");
+      ct::check(countWarnings(roff, "JET_FLOW_FROM_CYCLE") == 1 && d != nullptr,
+                "e12d #57 coupled (a): the resolution still happens and is still reported");
+      ct::check(d != nullptr && endsWithNotApplied(d->message),
+                "e12d #57 coupled (a) targetNoOverlap: the disclosure is NOT confident — it "
+                "carries the landing's verdict",
+                d != nullptr ? d->message : "(absent)");
+      ct::check(d != nullptr && d->severity == cryo::WarningSeverity::Info,
+                "e12d #57 coupled (a): severity stays Info — JET_CHF_DROPPED is the alarm, this "
+                "is its footnote (the registry row is untouched)");
+      ct::check(warningMessage(roff, "JET_CHF_DROPPED") ==
+                    "jet CHF: no jet credit applied (targetNoOverlap) - the effective ceiling "
+                    "stays at the Zuber value everywhere.",
+                "e12d #57 coupled (a): …and the drop it points at names targetNoOverlap",
+                warningMessage(roff, "JET_CHF_DROPPED"));
+      // The realized numbers are NOT suppressed: a reader still needs to see what was offered.
+      ct::check(d != nullptr && numberAfter(d->message, "jet flow from cycle: ") > 0 &&
+                    numberAfter(d->message, "CR ") == 1.0,
+                "e12d #57 coupled (a): the resolved numbers survive the annotation",
+                d != nullptr ? d->message : "(absent)");
+    }
+
+    // (b) the same resolved drive on the PARTIALLY FLOODED arm of this rig — the +z faces the
+    // target does overlap are above the liquid line, so the eligible set is empty for a different
+    // physical reason than (a). floodLevel 0.8 is boxFloodedInput's own authored value.
+    {
+      cryo::coupled::CoupledPlateArgs dry;
+      dry.input = boxFloodedInput(kFwdLoad, "die", 358.15);  // floodLevel 0.8, deliberately
+      dry.input.solveFor = std::nullopt;
+      dry.input.flooded->jet = fromCycleJet(std::nullopt);
+      dry.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult rdry = cryo::coupled::runCoupledPlate(dry, *props);
+      const cryo::SimWarning* d = findWarning(rdry, "JET_FLOW_FROM_CYCLE");
+      ct::check(countWarnings(rdry, "JET_FLOW_FROM_CYCLE") == 1 && d != nullptr,
+                "e12d #57 coupled (b): the resolution still happens and is still reported");
+      ct::check(d != nullptr && endsWithNotApplied(d->message),
+                "e12d #57 coupled (b) partial flood: the disclosure is NOT confident — it carries "
+                "the landing's verdict",
+                d != nullptr ? d->message : "(absent)");
+      ct::check(rdry.solveForFloodedChf.has_value() && !rdry.solveForFloodedChf->jetApplied &&
+                    rdry.solveForFloodedChf->jetMultiplier == 1.0,
+                "e12d #57 coupled (b): and the credit really was withdrawn (the annotation is "
+                "reporting a fact, not decorating a granted credit)");
+      ct::check(!hasWarning(rdry, "JET_CHF_TRANSFER") && !hasWarning(rdry, "JET_CHF_CAPPED"),
+                "e12d #57 coupled (b): no applied-credit advisory survives");
+    }
+
+    // (c) CR out of contract: the resolver refuses, so there is nothing to annotate. Absence of
+    // the disclosure IS the honest surface — pinned here as a member of the trigger set so the
+    // three classes are enumerated in one place.
+    {
+      const cryo::PlateSimResult rcr12 = runCr(12.0);
+      ct::check(countWarnings(rcr12, "JET_FLOW_FROM_CYCLE") == 0,
+                "e12d #57 coupled (c) CR out of range: no disclosure exists to be confident WITH");
+      ct::check(warningMessage(rcr12, "JET_CHF_DROPPED") == expectedDrop,
+                "e12d #57 coupled (c): the drop names circulationRatioOutOfRange",
+                warningMessage(rcr12, "JET_CHF_DROPPED"));
+    }
+
+    // POSITIVE CONTROL: the granted landing's sentence is untouched. `rfc` is the (i) forward run,
+    // whose credit applied — its message must carry NO annotation anywhere in it.
+    ct::check(info != nullptr && info->message.find(kNotApplied) == std::string::npos,
+              "e12d #57 coupled: a GRANTED landing's disclosure is byte-unchanged — the "
+              "annotation is conditional, not unconditional",
+              info != nullptr ? info->message : "(absent)");
   }
 
   // (j) D-V6-3 coupled-FORWARD overload (8 kW, solveFor OFF): the cascade cannot absorb it ⇒ REFUSE

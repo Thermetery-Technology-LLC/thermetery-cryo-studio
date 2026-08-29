@@ -27,7 +27,7 @@ import { COLD_LOOP_INDEX, SECANT_GUARD_FRACTION, STAGE2_TJ_RESOLUTION_K } from '
 import { cycleFeasible, loopCapacity, turndownFloorOf } from './feasibility';
 import { attachLoopReadout, forwardAt, mergeCuratedCycleWarnings } from './forward';
 import { makeSeedPool, resolveReference } from './pool';
-import { carryJetSpec, floodedFromLoop } from './poolMapping';
+import { appendJetFromCycleDisclosure, carryJetSpec, floodedFromLoop } from './poolMapping';
 import { stampCoupledProvenance } from './provenance';
 import type { CoupledPlateArgs, RunCache } from './types';
 
@@ -139,7 +139,7 @@ export function runCoupledSolveFor(
     // Pushed onto the PROBE's own result, before the snapshot below: when finish() serves the
     // accepted probe from the R1/C2 replay cache, the returned result already carries exactly one
     // disclosure — the one for the operating point it actually landed on.
-    if (carried.disclosure !== undefined) pr.warnings.push(carried.disclosure);
+    appendJetFromCycleDisclosure(pr, carried.disclosure, diagnostics);
     plateSolves++;
     keepWarm(pr);
     // R1/C2: retain the full probe result + diagnostics for the finish() replay cache

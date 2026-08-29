@@ -22,6 +22,7 @@
 // ============================================================================================
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -744,15 +745,25 @@ void fromCycleBackstop() {
   check(relOk(rr.nozzleVelocity, 1.0, REL),
         "fromCycle: the resolved flow reads back as U_n = 1.0 m/s", num(rr.nozzleVelocity));
 
-  // (d) circulationRatio is INERT in this module — it is a resolution input, consumed entirely by
-  // the coupled layer, and the plate lib must not develop an opinion about it. Setting it on an
-  // otherwise-ordinary velocity-driven spec must not move one bit of the answer.
+  // (d) circulationRatio is INERT ON EVERY EVALUATED PATH. It is a resolution input, consumed
+  // entirely by the coupled layer, and the plate lib must not develop an opinion about it where
+  // an answer is being COMPUTED. Setting it on an otherwise-ordinary velocity-driven spec must
+  // not move one bit — including a value E12δ's classifier calls out of contract, which is the
+  // pin that fails if (f)'s reason logic ever leaks into the applied path.
   cryo::FloodedJetSpec withCr = refSpec(1.0);
   withCr.circulationRatio = 4.0;
   const JetChfResult rc = cp::jetChfMultiplier(withCr, sat);
   check(rc.applied && rc.multiplier == cp::jetChfMultiplier(refSpec(1.0), sat).multiplier,
         "fromCycle: circulationRatio is inert in the plate module (bit-identical multiplier)",
         num(rc.multiplier));
+  cryo::FloodedJetSpec withBadCr = refSpec(1.0);
+  withBadCr.circulationRatio = 99.0;
+  const JetChfResult rbc = cp::jetChfMultiplier(withBadCr, sat);
+  check(rbc.applied && rbc.multiplier == cp::jetChfMultiplier(refSpec(1.0), sat).multiplier &&
+            !hasReason(rbc, JetChfReason::CirculationRatioOutOfRange),
+        "e12d #60 AC-3: an out-of-contract CR on an AUTHORED drive is still inert — the new "
+        "reason is confined to the unresolved-from-cycle refusal path",
+        reasonsOf(rbc));
 
   // (e) PRECEDENCE, unchanged: the labeled escape hatch bypasses the correlation, and the drive is
   // the correlation's input — so an override still wins over an unresolved from-cycle drive. The
@@ -765,6 +776,77 @@ void fromCycleBackstop() {
             !hasReason(ro, JetChfReason::FromCycleUnresolved),
         "fromCycle: the labeled escape hatch outranks the unresolved drive (2.50x applied)",
         num(ro.multiplier));
+
+  // (f) E12δ (#60 AC-3) THE REFUSAL SAYS WHICH REFUSAL IT WAS.
+  //
+  // Before this, a user who authored CR = 12 and a user whose cycle simply had no readable
+  // evaporator-inlet quality received the IDENTICAL sentence — "the drive was not resolved" —
+  // so the reason pointed at the wrong cause for one of them. The classifier now separates the
+  // one cause that is fully diagnosable from the spec alone (an out-of-contract CR, which every
+  // resolver refuses by construction and no cycle state can rescue) from the umbrella.
+  //
+  // The sweep is the issue's own four classes on ONE otherwise-identical spec, so the CR is the
+  // only thing that varies: BELOW the minimum, AT both closed endpoints, ABOVE the maximum, and
+  // NON-FINITE. Both directions are pinned — the umbrella must keep its cases, or "name the CR"
+  // would have been implemented as "rename the umbrella".
+  struct CrCase {
+    const char* what;
+    std::optional<double> cr;
+    bool named;  // true ⇒ CirculationRatioOutOfRange, false ⇒ the FromCycleUnresolved umbrella
+  };
+  const CrCase crCases[] = {
+      {"absent (⇒ the 1.0 floor)", std::nullopt, false},
+      {"at the closed minimum 1.0", 1.0, false},
+      {"mid-range 5.0", 5.0, false},
+      {"at the closed maximum 10.0", 10.0, false},
+      {"just below the minimum (0.999)", 0.999, true},
+      {"just above the maximum (10.0001)", 10.0001, true},
+      {"zero", 0.0, true},
+      {"negative", -1.0, true},
+      {"NaN", std::numeric_limits<double>::quiet_NaN(), true},
+      {"+infinity", std::numeric_limits<double>::infinity(), true},
+      {"-infinity", -std::numeric_limits<double>::infinity(), true},
+  };
+  for (const CrCase& c : crCases) {
+    cryo::FloodedJetSpec s = refSpec(1.0);
+    s.nozzleVelocity.reset();
+    s.fromCycle = true;
+    s.circulationRatio = c.cr;
+    const JetChfResult rcr = cp::jetChfMultiplier(s, sat);
+    check(!rcr.applied && rcr.multiplier == 1.0,
+          std::string("e12d #60 AC-3: the credit is withdrawn either way: ") + c.what,
+          reasonsOf(rcr));
+    check(hasReason(rcr, JetChfReason::CirculationRatioOutOfRange) == c.named,
+          std::string("e12d #60 AC-3: circulationRatioOutOfRange iff the CR is out of contract: ") +
+              c.what,
+          reasonsOf(rcr));
+    check(hasReason(rcr, JetChfReason::FromCycleUnresolved) == !c.named,
+          std::string("e12d #60 AC-3: the fromCycleUnresolved umbrella keeps its OTHER causes: ") +
+              c.what,
+          reasonsOf(rcr));
+    check(!hasReason(rcr, JetChfReason::SpecInvalid),
+          std::string("e12d #60 AC-3: never the generic specInvalid: ") + c.what, reasonsOf(rcr));
+  }
+
+  // …and the two registry rows the new reason has to occupy, exactly as FromCycleUnresolved does.
+  check(cp::isJetChfHardDrop(JetChfReason::CirculationRatioOutOfRange),
+        "e12d #60 AC-3: classified HARD-DROP, not transfer-warn");
+  check(std::string(cp::toString(JetChfReason::CirculationRatioOutOfRange)) ==
+            "circulationRatioOutOfRange",
+        "e12d #60 AC-3: the machine-readable spelling the JET_CHF_DROPPED warning quotes",
+        cp::toString(JetChfReason::CirculationRatioOutOfRange));
+
+  // AMBIGUITY STILL OUTRANKS IT: two drives is a spec error the user can see in their own spec,
+  // and it is reported as one even when the CR is also out of contract. The new reason is a
+  // refinement of the from-cycle-ALONE refusal, not a new top-level classifier.
+  cryo::FloodedJetSpec ambiguous = refSpec(1.0);  // nozzleVelocity still set
+  ambiguous.fromCycle = true;
+  ambiguous.circulationRatio = 99.0;
+  const JetChfResult ramb = cp::jetChfMultiplier(ambiguous, sat);
+  check(!ramb.applied && hasReason(ramb, JetChfReason::SpecInvalid) &&
+            !hasReason(ramb, JetChfReason::CirculationRatioOutOfRange),
+        "e12d #60 AC-3: an AMBIGUOUS drive stays specInvalid even with an out-of-contract CR",
+        reasonsOf(ramb));
 }
 
 // --- 12. the transfer-warn class fires without withdrawing the credit ------------------------------

@@ -513,14 +513,31 @@ describe('coupled solve-for-power (D-V5-6)', () => {
       fromCycle: true,
       ...(circulationRatio === undefined ? {} : { circulationRatio }),
     });
-    const rig = (jet: FloodedJetSpec | undefined, solveFor: PlateSimInput['solveFor'], label = 'die'): PlateSimInput => ({
+    // E12δ (#56/#57) — THE FROM-CYCLE RIG'S FLOOD LEVEL. This rig was authored at floodLevel 0.8,
+    // and every eligibility pin below needs a landing that actually GRANTS the credit. After E12δ
+    // it cannot: on a 20x20x10 mm block the only canonical +z faces sit at cell centre 9.5 mm,
+    // above the 8 mm liquid line, so `footprint ∧ submerged` is EMPTY and the seam hard-drops as
+    // 'targetNoOverlap'. That is correct engine behavior — it is what #57 asked for — and it makes
+    // the 0.8 rig a HARD-DROP rig, not a resolution rig.
+    //
+    // Re-aim, do not widen (the owner's own move in 13c7a1a/00d03ef): the same block fully flooded
+    // is the default. Nothing else about the rig moves, and in particular NOTHING about the
+    // DISCLOSED numbers moves, because they come from the cycle solve at Q_total, which the plate's
+    // flood level cannot touch. The 0.8 arm is kept and pinned as exactly what it is, in (vii).
+    // Native twin: coupled_test.cpp's `fromCycleRig`.
+    const rig = (
+      jet: FloodedJetSpec | undefined,
+      solveFor: PlateSimInput['solveFor'],
+      label = 'die',
+      floodLevel = 1,
+    ): PlateSimInput => ({
       mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
       voxelSize: 1e-3,
       material: { name: 'copper', k: 390 },
       hCoolant: 0,
       Tcoolant: NaN,
       wettedMode: 'floodedPool',
-      floodLevel: 0.8,
+      floodLevel,
       floodVaporH: 40,
       flooded: jet ? { refrigerant: 'R290', pressure: 100000, jet } : { refrigerant: 'R290', pressure: 100000 },
       load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 20, label, contactResistance: 20 }] },
@@ -615,8 +632,14 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     // Design-file readers already reject these values, but runCoupledPlateSim is public and can be
     // called with a hand-built FloodedJetSpec. The resolver therefore owns the same [1, 10] guard.
     // Refusal leaves the drive authored for the plate-side backstop: no successful resolution
-    // disclosure, and one existing fromCycleUnresolved hard drop. The plate module still does not
-    // inspect CR; it only knows that no concrete flow reached it.
+    // disclosure, and one hard drop.
+    //
+    // E12δ (#60 AC-3): that hard drop now NAMES THE CAUSE. Before, a user who typed CR = 12 got the
+    // identical sentence as a user whose cycle simply had no readable quality
+    // ('fromCycleUnresolved'), i.e. the reason pointed at the wrong thing. The refusal is still the
+    // resolver's; the spelling is decided from the spec's own out-of-contract CR, with no cycle
+    // state consulted to say it. The umbrella-keeps-its-other-causes discriminator lives one layer
+    // down on the classifier itself (plate/channels/jetChf.test.ts).
     const endpointRuns = [
       [1, runCoupledPlateSim({ input: rig(fromCycleJet(1), undefined), cycleSpec: r290Spec }, props)],
       [10, runCoupledPlateSim({ input: rig(fromCycleJet(10), undefined), cycleSpec: r290Spec }, props)],
@@ -635,6 +658,10 @@ describe('coupled solve-for-power (D-V5-6)', () => {
       ['negative infinity', Number.NEGATIVE_INFINITY],
     ] as const;
     const expectedDrop =
+      'jet CHF: no jet credit applied (circulationRatioOutOfRange) - the effective ceiling stays at the Zuber value everywhere.';
+    // …and it is NOT the umbrella any more. A realized-value discriminator, so a mutant that
+    // reverted the classifier to the generic reason fails here and not only on the string above.
+    const umbrellaDrop =
       'jet CHF: no jet credit applied (fromCycleUnresolved) - the effective ceiling stays at the Zuber value everywhere.';
     for (const [label, cr] of invalidCrCases) {
       const result = runCoupledPlateSim(
@@ -645,6 +672,7 @@ describe('coupled solve-for-power (D-V5-6)', () => {
       expect(countOf(result, 'JET_FLOW_FROM_CYCLE'), label).toBe(0);
       expect(countOf(result, 'JET_CHF_DROPPED'), label).toBe(1);
       expect(msgOf(result, 'JET_CHF_DROPPED'), label).toBe(expectedDrop);
+      expect(msgOf(result, 'JET_CHF_DROPPED'), label).not.toBe(umbrellaDrop);
       expect(result.warnings.map((w) => w.code), label).not.toContain('JET_CHF_TRANSFER');
       expect(result.warnings.map((w) => w.code), label).not.toContain('JET_CHF_CAPPED');
     }
@@ -721,6 +749,79 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(rbf.warnings.map((w) => w.code)).toContain('SOLVEFOR_BAD_SOURCE'); // fallback taken
     expect(countOf(rbf, 'JET_FLOW_FROM_CYCLE')).toBe(1); // forwardAt resolves too
     expect(rbf.warnings.map((w) => w.code)).not.toContain('JET_CHF_DROPPED');
+
+    // --- (vii) E12δ (#57's COUPLED HALF): A DISCLOSURE IS NOT A GRANT --------------------------
+    // The R2 disclosure is produced BEFORE the plate solve, so on its own it can only report the
+    // drive that was OFFERED. Whether the seam GRANTS the credit is decided afterwards. Until E12δ
+    // the sentence was published verbatim either way, so a run that resolved a flow and then
+    // hard-dropped it printed a confident array flow and nozzle velocity that nothing received —
+    // #57's own defect, one layer up, and the from-cycle artifact recorded it as behavior.
+    //
+    // Pinned across ALL THREE trigger classes, because they enter by three different doors:
+    //   (a) targetNoOverlap  — the target rect overlaps no eligible face at all;
+    //   (b) partial flood    — the target overlaps +z faces that are DRY (the 0.8 arm of the rig
+    //                          re-aimed above, kept and now pinned as what it is);
+    //   (c) CR out of range  — the resolver refuses, so there is NO disclosure to annotate. The
+    //                          honest surface there is its ABSENCE plus the named drop, pinned as
+    //                          an explicit member of this set rather than left implied.
+    // Plus the POSITIVE control: on a landing that granted the credit the sentence is unchanged,
+    // byte for byte. Without it "annotate always" would pass (a) and (b) vacuously.
+    const NOT_APPLIED =
+      ' NOT APPLIED: the plate landing granted no jet credit, so these are the drive numbers that ' +
+      'were offered, not a ceiling this result used - JET_CHF_DROPPED names the reason.';
+
+    // (a) the resolved drive lands on a target that is wholly off-plate.
+    const rOff = runCoupledPlateSim(
+      {
+        input: rig({ ...fromCycleJet(), target: { x: 0.5, y: 0.5, w: 0.02, d: 0.02 } }, undefined),
+        cycleSpec: r290Spec,
+      },
+      props,
+    );
+    expect(countOf(rOff, 'JET_FLOW_FROM_CYCLE')).toBe(1); // still resolved, still reported
+    expect(msgOf(rOff, 'JET_FLOW_FROM_CYCLE').endsWith(NOT_APPLIED)).toBe(true);
+    // Severity stays 'info' — JET_CHF_DROPPED is the alarm, this is its footnote, and the native
+    // registry row ({Info}) is untouched.
+    expect(rOff.warnings.find((w) => w.code === 'JET_FLOW_FROM_CYCLE')!.severity).toBe('info');
+    expect(msgOf(rOff, 'JET_CHF_DROPPED')).toBe(
+      'jet CHF: no jet credit applied (targetNoOverlap) - the effective ceiling stays at the Zuber value everywhere.',
+    );
+    // The realized numbers are NOT suppressed: a reader still needs to see what was offered.
+    expect(numberAfter(msgOf(rOff, 'JET_FLOW_FROM_CYCLE'), 'jet flow from cycle: ')).toBeGreaterThan(0);
+    expect(numberAfter(msgOf(rOff, 'JET_FLOW_FROM_CYCLE'), 'CR ')).toBe(1);
+
+    // (b) the same resolved drive on the PARTIALLY FLOODED arm of this rig — the +z faces the
+    // target does overlap are above the liquid line, so the eligible set is empty for a different
+    // physical reason than (a). floodLevel 0.8 is this rig's originally authored value.
+    const rDry = runCoupledPlateSim(
+      { input: rig(fromCycleJet(), undefined, 'die', 0.8), cycleSpec: r290Spec },
+      props,
+    );
+    expect(countOf(rDry, 'JET_FLOW_FROM_CYCLE')).toBe(1);
+    expect(msgOf(rDry, 'JET_FLOW_FROM_CYCLE').endsWith(NOT_APPLIED)).toBe(true);
+    // …and the credit really was withdrawn — the annotation reports a fact, it does not decorate a
+    // granted credit. (The web result surfaces the withdrawal on the warning surface: the jet stash
+    // is engine-internal on this side, the standing E12β divergence.)
+    expect(msgOf(rDry, 'JET_CHF_DROPPED')).toBe(
+      'jet CHF: no jet credit applied (targetNoOverlap) - the effective ceiling stays at the Zuber value everywhere.',
+    );
+    expect(rDry.warnings.map((w) => w.code)).not.toContain('JET_CHF_TRANSFER');
+    expect(rDry.warnings.map((w) => w.code)).not.toContain('JET_CHF_CAPPED');
+
+    // (c) CR out of contract: the resolver refuses, so there is nothing to annotate. Absence of the
+    // disclosure IS the honest surface — pinned here as a member of the trigger set so the three
+    // classes are enumerated in one place.
+    const rCr12 = runCoupledPlateSim(
+      { input: rig(fromCycleJet(12), undefined), cycleSpec: r290Spec },
+      props,
+    );
+    expect(countOf(rCr12, 'JET_FLOW_FROM_CYCLE')).toBe(0);
+    expect(msgOf(rCr12, 'JET_CHF_DROPPED')).toBe(expectedDrop);
+
+    // POSITIVE CONTROL: the granted landing's sentence is untouched. `rfc` is the (i) forward run,
+    // whose credit applied — its message must not carry the annotation anywhere in it.
+    expect(m).not.toContain(NOT_APPLIED);
+    expect(rfc.warnings.map((w) => w.code)).toContain('JET_CHF_TRANSFER'); // …and it really applied
   });
 });
 

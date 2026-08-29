@@ -6,6 +6,23 @@
  * Bump on any coupled-path numeric change (feasibility oracle, PIN_TOL, loop readout) and
  * regenerate the coupled goldens in the same commit. Native twin: cryo::coupled::COUPLED_ENGINE_VERSION.
  *
+ * (NO BUMP) E12δ COUPLED HONESTY FIXES (2026-08-28, feat/jet-from-cycle) — #60 AC-3 and #57's
+ * coupled half. Two coupled-visible output changes, both confined to runs that were ALREADY
+ * refusing or dropping the jet credit, so nothing that previously produced a number produces a
+ * different one:
+ *   • an out-of-contract `circulationRatio` now hard-drops as `circulationRatioOutOfRange`
+ *     instead of the generic `fromCycleUnresolved`. The RESOLVER's behavior is unchanged — it
+ *     already refused exactly these values (E12γ/#60); only the reason spelling the plate seam
+ *     prints for them moves, and only for specs the readers already reject.
+ *   • JET_FLOW_FROM_CYCLE gains a trailing verdict clause when the landing granted no jet credit.
+ *     Same code, same `info` severity, same registry row; only the human text moves, and only on
+ *     a run that already carried a JET_CHF_DROPPED.
+ * Not a version event by this ledger's own rule: no committed fixture authors an out-of-contract
+ * CR, and no committed fixture carries a from-cycle drive that hard-drops — the from-cycle golden
+ * lands with the credit APPLIED, so its disclosure is byte-unchanged. Proved, not asserted:
+ * goldens:check byte-matches every committed case across the change. THE NEXT BUMP is unchanged
+ * from E12's statement below.
+ *
  * (NO BUMP) E12γ FROM-CYCLE JET DRIVE (2026-08-19, feat/jet-from-cycle) — the same decision as
  * E12's below, on a change that DOES touch coupled code, which is why it is owed an entry rather
  * than assumed to inherit one. The coupled layer gained the resolution itself: at each of the

@@ -21,11 +21,20 @@ copy has a single place to read from.
   flash gas does not pass a liquid nozzle as liquid momentum, which on the reference rig discards
   37.4 % of the circulating mass — the conservative direction, deliberately. **Circulation ratio**
   defaults to **1.0** (direct-fed, the conservative floor) and is accepted only in **[1, 10]**, so
-  recirculating flooded systems can say so without it becoming a free gain. Nothing is hidden:
+  recirculating flooded systems can say so without it becoming a free gain — and if a value outside
+  that range reaches the engine anyway, **the refusal says so by name**
+  (`circulationRatioOutOfRange`), rather than reporting the generic "the drive was not resolved"
+  that a missing cycle would also give. Nothing is hidden:
   every run that resolves a flow this way emits an info line naming the numbers it used —
   *"jet flow from cycle: 1.53878e-06 m3/s array total (mdot 0.00142203 kg/s, x_in 0.374498,
   CR 1.00, rhoF 578.045 kg/m3) - nozzle velocity 2.449 m/s."* — and no result field changed to carry
-  it. **From cycle only means something where there is a cycle**, and the engines say so instead of
+  it. **A resolved flow is not a granted ceiling**, and that line no longer pretends otherwise: the
+  resolution happens before the plate solve, so if the solve then declines the credit — the target
+  overlaps no eligible face, or the faces it does overlap are above the liquid line — the same line
+  is published with the outcome attached (*"NOT APPLIED: the plate landing granted no jet credit…"*)
+  and the `JET_CHF_DROPPED` warning beside it names the reason. The realized numbers are still
+  printed, because a reader needs them to see what was offered and why it was refused.
+  **From cycle only means something where there is a cycle**, and the engines say so instead of
   guessing: a from-cycle drive that reaches the plate solver unresolved — a plate-only run, a
   manual pool — **withdraws the credit outright** (multiplier 1.0, a `fromCycleUnresolved` reason
   and a warning) rather than inventing a flow for a loop it cannot see. **Both apps' jet panels

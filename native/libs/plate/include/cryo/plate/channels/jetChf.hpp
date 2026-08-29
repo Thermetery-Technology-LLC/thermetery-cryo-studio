@@ -303,7 +303,8 @@ enum class JetChfReason : uint8_t {
   /// Spec malformed: N is outside [1, FLOODED_JET_COUNT_MAX], geometry is
   /// non-finite/non-positive, or the authored drive is not exactly one of nozzleVelocity XOR
   /// volumetricFlow XOR fromCycle (E12γ: an unresolved fromCycle drive reports
-  /// FromCycleUnresolved instead — a more specific answer to "why").
+  /// FromCycleUnresolved instead — a more specific answer to "why"; E12δ: and
+  /// CirculationRatioOutOfRange when its own CR is what made it unresolvable).
   SpecInvalid = 0,
   /// The target footprint rect is degenerate — a credit with nothing to apply to.
   TargetRange,
@@ -332,6 +333,22 @@ enum class JetChfReason : uint8_t {
   /// knowledge of the feature: it never learns what a cycle is, only that this drive is not one it
   /// can resolve.
   FromCycleUnresolved,
+  /// E12δ (#60 AC-3): the spec arrived with an UNRESOLVED from-cycle drive AND its own
+  /// `circulationRatio` outside the published closed contract [1, 10] (or non-finite). Both
+  /// coupled resolvers refuse exactly that input and leave the drive authored, so this is the
+  /// specific cause behind a whole class of what used to report FromCycleUnresolved — and it is
+  /// the one cause the user can act on directly ("your circulation ratio is out of range"),
+  /// rather than the umbrella "the drive was not resolved".
+  ///
+  /// This does NOT make the module cycle-aware. `circulationRatio` is a field of the spec the
+  /// module is handed, and its admissible range is published on that field's own contract
+  /// (types.hpp FloodedJetSpec); checking a spec field against its own documented domain is
+  /// spec well-formedness, which is already this function's job. Nothing is read from a cycle.
+  ///
+  /// FromCycleUnresolved KEEPS its other causes: an in-range (or absent) CR that could not be
+  /// resolved — no solved loop, no SatTable, an unclassifiable evaporator-inlet flash, a
+  /// non-finite mdot — still reports the umbrella, because for those the CR is not the problem.
+  CirculationRatioOutOfRange,
 
   // ---- TRANSFER-WARN / advisory: credit APPLIED ----
   /// The labeled escape hatch was used (correlation bypassed; cap and floor still enforced).

@@ -154,7 +154,12 @@
  *
  * Determinism: pure arithmetic on f64, no state, no Date/Math.random.
  */
-import { FLOODED_JET_COUNT_MAX, type FloodedJetSpec } from '../../types';
+import {
+  FLOODED_JET_CIRCULATION_RATIO_MAX,
+  FLOODED_JET_CIRCULATION_RATIO_MIN,
+  FLOODED_JET_COUNT_MAX,
+  type FloodedJetSpec,
+} from '../../types';
 import { zuberCHF } from './correlations'; // the incumbent ceiling, untouched
 
 // --- clamp + derate constants -------------------------------------------------------------------
@@ -320,7 +325,8 @@ export type JetChfReason =
   /** Spec malformed: N is not a safe integer in [1, FLOODED_JET_COUNT_MAX], geometry is
    *  non-finite/non-positive, or the authored drive is not exactly one of nozzleVelocity XOR
    *  volumetricFlow XOR fromCycle (E12γ: an unresolved fromCycle drive reports
-   *  'fromCycleUnresolved' instead — a more specific answer to "why"). */
+   *  'fromCycleUnresolved' instead — a more specific answer to "why"; E12δ: and
+   *  'circulationRatioOutOfRange' when its own CR is what made it unresolvable). */
   | 'specInvalid'
   /** The target footprint rect is degenerate — a credit with nothing to apply to. */
   | 'targetRange'
@@ -349,6 +355,22 @@ export type JetChfReason =
    *  WITHDRAWN. This is the plate engine's ONLY new knowledge of the feature: it never learns what
    *  a cycle is, only that this drive is not one it can resolve. */
   | 'fromCycleUnresolved'
+  /** E12δ (#60 AC-3): the spec arrived with an UNRESOLVED from-cycle drive AND its own
+   *  `circulationRatio` outside the published closed contract [1, 10] (or non-finite). Both
+   *  coupled resolvers refuse exactly that input and leave the drive authored, so this is the
+   *  specific cause behind a whole class of what used to report 'fromCycleUnresolved' — and it is
+   *  the one cause the user can act on directly ("your circulation ratio is out of range")
+   *  rather than the umbrella "the drive was not resolved".
+   *
+   *  This does NOT make the engine cycle-aware. `circulationRatio` is a field of the spec this
+   *  function is handed, and its admissible range is published on that field's own contract
+   *  (types.ts FloodedJetSpec); checking a spec field against its own documented domain is spec
+   *  well-formedness, which is already this function's job. Nothing is read from a cycle.
+   *
+   *  'fromCycleUnresolved' KEEPS its other causes: an in-range (or absent) CR that could not be
+   *  resolved — no solved loop, no SatTable, an unclassifiable evaporator-inlet flash, a
+   *  non-finite mdot — still reports the umbrella, because for those the CR is not the problem. */
+  | 'circulationRatioOutOfRange'
   // ---- TRANSFER-WARN / advisory: credit APPLIED ----
   /** The labeled escape hatch was used (correlation bypassed; cap and floor still enforced). */
   | 'override'
@@ -401,6 +423,7 @@ const JET_CHF_HARD_DROP_REASONS: ReadonlySet<JetChfReason> = new Set<JetChfReaso
   'footprintSpan',
   'zuberUnavailable',
   'fromCycleUnresolved',
+  'circulationRatioOutOfRange',
 ]);
 
 /** True ⇒ this reason WITHDREW the credit (multiplier 1.0, applied false). */
@@ -527,6 +550,31 @@ function resolveDrive(spec: FloodedJetSpec): number {
   const area = 0.25 * PI * spec.nozzleDiameter * spec.nozzleDiameter;
   const u = q / (spec.jets * area);
   return Number.isFinite(u) && u > 0 ? u : -1;
+}
+
+/**
+ * E12δ (#60 AC-3). True ⇒ the spec carries its own `circulationRatio` OUTSIDE the published
+ * closed contract [FLOODED_JET_CIRCULATION_RATIO_MIN, _MAX], or non-finite.
+ *
+ * Read only on the unresolved-from-cycle refusal path, to say WHICH refusal happened. This is not
+ * cycle knowledge and does not make the engine CR-aware in the sense the layering note forbids:
+ * no cycle state is consulted, no flow is derived from CR, and CR never reaches the correlation.
+ * It is a spec field checked against its own documented domain — the same kind of test the
+ * well-formedness block already runs on `jets`, `nozzleDiameter`, `pitch` and `standoff`.
+ *
+ * ABSENT CR IS IN CONTRACT, not out of it: absent means 1.0 (the conservative floor), which is the
+ * range's own minimum. So an absent CR keeps the umbrella 'fromCycleUnresolved'.
+ *
+ * Native twin: `circulationRatioOutOfContract` (plate/src/channels/jetChf.cpp).
+ */
+function circulationRatioOutOfContract(spec: FloodedJetSpec): boolean {
+  const cr = spec.circulationRatio;
+  if (cr === undefined) return false;
+  return (
+    !Number.isFinite(cr) ||
+    cr < FLOODED_JET_CIRCULATION_RATIO_MIN ||
+    cr > FLOODED_JET_CIRCULATION_RATIO_MAX
+  );
 }
 
 /**
@@ -689,15 +737,24 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   const un = resolveDrive(spec);
   if (!(un > 0)) {
     // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means no concrete flow reached this
-    // module: the run may have had no usable cycle state, or the coupled resolver may have refused
-    // an invalid public-API input. Report THAT rather than the generic "malformed"; this module is
-    // deliberately blind to the cycle and to CR. `fromCycle` set ALONGSIDE another drive is a
-    // different failure — an ambiguous drive — and stays 'specInvalid'.
+    // engine: the run may have had no usable cycle state, or the coupled resolver may have refused
+    // an invalid public-API input. Report THAT rather than the generic "malformed"; this engine is
+    // deliberately blind to the cycle (E12δ narrowed the CR half of that claim — see below and the
+    // reason's doc comment: CR is read HERE and only here, to say which refusal happened, never to
+    // derive a flow). `fromCycle` set ALONGSIDE another drive is a different failure — an
+    // ambiguous drive — and stays 'specInvalid'.
     const fromCycleAlone =
       spec.fromCycle === true &&
       spec.nozzleVelocity === undefined &&
       spec.volumetricFlow === undefined;
-    out.reasons.push(fromCycleAlone ? 'fromCycleUnresolved' : 'specInvalid');
+    // E12δ (#60 AC-3): of the several ways resolution can fail, ONE is fully diagnosable from the
+    // spec alone — an out-of-contract circulationRatio, which every resolver refuses by
+    // construction and no cycle state can rescue. Name it, so the user who typed CR = 12 is told
+    // that, instead of the umbrella "the drive was not resolved" a missing cycle would also give.
+    // The umbrella keeps every other cause (see the reason's doc comment).
+    if (!fromCycleAlone) out.reasons.push('specInvalid');
+    else if (circulationRatioOutOfContract(spec)) out.reasons.push('circulationRatioOutOfRange');
+    else out.reasons.push('fromCycleUnresolved');
     return out;
   }
   out.nozzleVelocity = un;

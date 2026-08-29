@@ -34,6 +34,26 @@
 #   seam as `targetNoOverlap`; it emits no transfer/cap advisory and reproduces the jet-absent
 #   numeric result byte-for-byte. The focused firing-pin test passes all four arms.
 #
+#   AMENDED 2026-08-28 (E12δ, #57's coupled half) — the off-plate behavior recorded in the
+#   paragraph above was an OPEN ITEM written down as an observation. `JET_FLOW_FROM_CYCLE` is a jet
+#   diagnostic; it names a resolved array flow and nozzle velocity; and it was being published, in
+#   its confident form, on a run where no face received them. That is issue #57's own defect
+#   ("diagnostics claim an applied ceiling even though no face receives it") one layer up.
+#
+#   The disclosure now carries the LANDING'S OWN VERDICT when the landing granted no jet credit,
+#   read off the plate's `solveForFloodedChf.jetApplied` flag — the seam's answer, not a
+#   re-derivation, and no message parsing. The code and the Info severity are unchanged, so the
+#   registry row and the (code, severity) parity multiset are untouched; only the human text moves,
+#   and only on a run that already carried a JET_CHF_DROPPED. The realized numbers are NOT
+#   suppressed — a reader still needs them to see what was offered and why it was refused. Pinned
+#   for all three ways a landing can decline the credit: `targetNoOverlap`, a partially-flooded
+#   footprint whose +z faces are dry, and an out-of-contract CR (where the honest surface is the
+#   disclosure's ABSENCE, since the resolver refuses before there is anything to disclose), with a
+#   positive control proving a GRANTED landing's sentence is byte-unchanged.
+#
+#   This moves NO committed golden byte: the 47th fixture lands with the credit APPLIED, so its
+#   disclosure takes the unannotated form. Verified by goldens:check, not asserted.
+#
 #   The regenerated committed bytes were produced through the sanctioned missing-file path with
 #   CODEX_GOLDEN_CASES scoped to this case (61.306 s):
 #     case SHA-256      abf174345fd3b8e6d1737512b805630a5ce6ab9973d395c194c0e19b98690a10
@@ -72,6 +92,20 @@
 #   Issue #60 independently closes the public coupled-API circulation-ratio hole: finite CR must
 #   lie in the same closed [1, 10] range enforced by the readers. The F10 historical disposition
 #   below is explicitly marked superseded; no new hard-drop reason or warning code was introduced.
+#
+#   SUPERSEDED 2026-08-28 (E12δ, #60 AC-3) — "no new hard-drop reason ... was introduced" was true
+#   of a6d47db and is no longer true of the tip. #60's third acceptance criterion asks for a CLEAR
+#   hard-drop reason, and the umbrella `fromCycleUnresolved` is not one: a user who authored CR = 12
+#   received the identical sentence as a user whose cycle simply had no readable evaporator-inlet
+#   quality, i.e. the reason pointed at the wrong cause for one of them. A new hard-drop reason
+#   `circulationRatioOutOfRange` (JetChfReason::CirculationRatioOutOfRange) is now registered in
+#   both engines' reason registries, and the generic umbrella KEEPS its other causes. The RESOLVER
+#   is unchanged — it already refused exactly these values — so no run that previously produced a
+#   number produces a different one, and no committed golden authors an out-of-contract CR. The
+#   layering claim below ("the plate library remains CR-blind") is narrowed, not abandoned: the
+#   plate reads `circulationRatio` for that classification ONLY, checked against the domain its own
+#   field contract publishes, and still never derives a flow from it, never lets it reach the
+#   correlation, and never consults a cycle.
 #
 # Commits:
 #   0529cb4  feat(plate/e12gamma): the from-cycle jet drive, and the plate module's refusal to

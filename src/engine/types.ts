@@ -643,6 +643,16 @@ export interface FloodedJetTarget {
 export const FLOODED_JET_COUNT_MAX = 2_147_483_647;
 
 /**
+ * E12δ (#60 AC-3). The published CLOSED contract range for `FloodedJetSpec.circulationRatio`,
+ * named once so the sites that enforce it cannot drift apart: the design readers, the coupled
+ * resolver (`poolMapping.ts` `resolveJetFromCycle`) and the plate engine's reason classifier
+ * (`channels/jetChf.ts` — `'circulationRatioOutOfRange'`). Closed on both ends: 1 and 10 are
+ * VALID. Native twins: `cryo::FLOODED_JET_CIRCULATION_RATIO_MIN` / `_MAX` (core types.hpp).
+ */
+export const FLOODED_JET_CIRCULATION_RATIO_MIN = 1;
+export const FLOODED_JET_CIRCULATION_RATIO_MAX = 10;
+
+/**
  * E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
  * flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
  * target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
@@ -723,8 +733,15 @@ export interface FloodedJetSpec {
    * `sanitizeJetConfig` (src/store/designValidation.ts), which is held in lockstep with the app
    * reader predicate for predicate. The coupled resolver independently enforces the same closed
    * range as a public-API invariant: an invalid value produces no flow and no successful
-   * `JET_FLOW_FROM_CYCLE` disclosure, leaving the authored drive for the existing
-   * `fromCycleUnresolved` hard drop. The plate engine remains CR-blind.
+   * `JET_FLOW_FROM_CYCLE` disclosure, leaving the authored drive for the plate-side hard drop.
+   *
+   * E12δ (#60 AC-3): that hard drop NAMES THE CAUSE — `circulationRatioOutOfRange`, not the
+   * generic `fromCycleUnresolved` umbrella, which keeps its other causes (no solved loop, no
+   * SatTable, an unclassifiable evaporator-inlet flash). The plate engine reads CR for THAT
+   * classification only: it never derives a flow from it, never lets it reach the correlation,
+   * and never consults a cycle to make the call — it checks this field against the domain this
+   * comment publishes, which is ordinary spec well-formedness. The range is named once, as
+   * FLOODED_JET_CIRCULATION_RATIO_MIN / _MAX.
    */
   circulationRatio?: number;
   /** Centre-to-centre jet pitch, m (square array cell). */

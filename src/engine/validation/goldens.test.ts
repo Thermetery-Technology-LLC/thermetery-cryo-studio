@@ -589,6 +589,36 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
       expect(
         (outside as PlateSimResult).warnings.find((w) => w.code === 'JET_CHF_DROPPED')!.message,
       ).toContain('targetNoOverlap');
+
+      // E12δ (#57's coupled half) — AND THE DISCLOSURE DOES NOT STAND AS A CONFIDENT ONE.
+      // This run is the exact case the from-cycle artifact recorded as behavior: the coupled layer
+      // resolves and reports a real array flow, and then the CR-blind plate seam hard-drops it. At
+      // the ledger level the surviving disclosure row used to be byte-identical to the one on the
+      // GRANTED landing above — a reader comparing the two reports could not tell that one of them
+      // credited nothing. It now carries the landing's own verdict, and the GRANTED run's sentence
+      // is unchanged, which is what makes this a discriminator rather than a decoration.
+      const NOT_APPLIED =
+        ' NOT APPLIED: the plate landing granted no jet credit, so these are the drive numbers ' +
+        'that were offered, not a ceiling this result used - JET_CHF_DROPPED names the reason.';
+      const outsideDisclosure = (outside as PlateSimResult).warnings.find(
+        (w) => w.code === 'JET_FLOW_FROM_CYCLE',
+      )!;
+      expect(outsideDisclosure.severity).toBe('info'); // the registry row is untouched
+      expect(outsideDisclosure.message.endsWith(NOT_APPLIED)).toBe(true);
+      // The realized numbers are NOT suppressed: strip the verdict and what is left is still a
+      // complete, well-formed disclosure. (It is not the SAME sentence as the granted run's — this
+      // is a solve-for, and an uncredited landing lands lower, so its mdot and resolved flow are
+      // its own. That is the feature working, not a discrepancy.)
+      const stripped = outsideDisclosure.message.slice(
+        0,
+        outsideDisclosure.message.length - NOT_APPLIED.length,
+      );
+      expect(stripped.startsWith('jet flow from cycle: ')).toBe(true);
+      expect(stripped).toMatch(
+        /^jet flow from cycle: [\d.e+-]+ m3\/s array total \(mdot [\d.e+-]+ kg\/s, x_in [\d.]+, CR 1\.00, rhoF [\d.e+-]+ kg\/m3\) - nozzle velocity [\d.e+-]+ m\/s\.$/,
+      );
+      // …and the granted landing above carries no trace of the verdict.
+      expect(disclosure.message).not.toContain('NOT APPLIED');
     },
   );
 });

@@ -153,7 +153,13 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // solve's result, and every returned result comes from exactly one of them (finish()'s
       // replay cache serves the accepted probe, which already carries its own). A run whose jet
       // drive is NOT from-cycle, or whose resolution was refused, emits nothing here — the
-      // refusal surfaces as the plate's JET_CHF_DROPPED / fromCycleUnresolved instead.
+      // refusal surfaces as the plate's JET_CHF_DROPPED instead — naming circulationRatioOutOfRange
+      // when the CR is out of contract, fromCycleUnresolved otherwise (E12δ, #60 AC-3).
+      //
+      // E12δ (#57's coupled half): the row's SEVERITY and CARDINALITY are unchanged, and so is the
+      // code. What moved is the human text: when the plate landing granted no jet credit the
+      // sentence carries the landing's verdict, so a resolved drive is never published as a granted
+      // ceiling. The (code, severity) parity multiset this registry gates is therefore untouched.
       {"JET_FLOW_FROM_CYCLE", {kInfo}, "coupled/index.ts"},
 
       // ---- E7α bath family (LN2 pot / dry-ice bath): plate/bath/warnings.ts ----

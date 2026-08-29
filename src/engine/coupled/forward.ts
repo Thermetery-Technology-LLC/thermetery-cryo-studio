@@ -13,7 +13,7 @@ import { type ForwardPlateDiagnostics, runPlateSimForward, withDesignatedPower }
 import { COLD_LOOP_INDEX, CURATED_CYCLE_WARNINGS } from './constants';
 import { cycleFeasible } from './feasibility';
 import { type SeedPool } from './pool';
-import { carryJetSpec, floodedFromLoop } from './poolMapping';
+import { appendJetFromCycleDisclosure, carryJetSpec, floodedFromLoop } from './poolMapping';
 import { stampCoupledProvenance } from './provenance';
 import type { RunCache } from './types';
 
@@ -106,10 +106,15 @@ export function runCoupledForward(
   // E12γ: …and it is where a from-cycle drive is RESOLVED against this run's own solved loop.
   const carried = carryJetSpec(flooded, input, cold, table);
   const cand: PlateSimInput = { ...input, flooded: carried.flooded, solveFor: undefined };
-  const result = runPlateSimForward(cand, onProgress, table, null, null);
+  // E12δ: the diagnostics out-parameter is requested here purely so the disclosure below can read
+  // the landing's own jetApplied verdict (the other two carry sites already asked for it). It is
+  // the non-enumerable side channel — nothing about the returned result changes by asking.
+  const diagnostics: ForwardPlateDiagnostics = {};
+  const result = runPlateSimForward(cand, onProgress, table, null, null, diagnostics);
   // R2 disclosure, emitted before the curated cycle warnings merged below — the resolution
-  // happened before the solve, and the warning order says so.
-  if (carried.disclosure !== undefined) result.warnings.push(carried.disclosure);
+  // happened before the solve, and the warning order says so. E12δ: and it is annotated when this
+  // landing granted no jet credit, so a resolved drive is never read as a granted ceiling.
+  appendJetFromCycleDisclosure(result, carried.disclosure, diagnostics);
   const forwardLoop: CoupledForwardLoop = {
     poolPressure: cold.Pe,
     poolTemp: cold.Te,
@@ -171,6 +176,7 @@ export function forwardAt(
   if (warmStart !== undefined) cand.warmStart = { T: warmStart };
   const diagnostics: ForwardPlateDiagnostics = {};
   const result = runPlateSimForward(cand, onProgress, table, null, null, diagnostics);
-  if (carried.disclosure !== undefined) result.warnings.push(carried.disclosure);
+  // E12δ: annotated when this landing granted no jet credit (see appendJetFromCycleDisclosure).
+  appendJetFromCycleDisclosure(result, carried.disclosure, diagnostics);
   return { result, cyc, poolSource, diagnostics };
 }

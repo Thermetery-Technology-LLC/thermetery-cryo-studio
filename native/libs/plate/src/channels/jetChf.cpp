@@ -29,6 +29,24 @@ namespace {
 /// the two places it is used (nozzle area for the drive resolution and for A_r).
 constexpr double PI = 3.14159265358979323846;
 
+/// E12δ (#60 AC-3). True ⇒ the spec carries its own `circulationRatio` OUTSIDE the published
+/// closed contract [FLOODED_JET_CIRCULATION_RATIO_MIN, _MAX], or non-finite.
+///
+/// Read only on the unresolved-from-cycle refusal path, to say WHICH refusal happened. This is
+/// not cycle knowledge and does not make the module CR-aware in the sense the layering note
+/// forbids: no cycle state is consulted, no flow is derived from CR, and CR never reaches the
+/// correlation. It is a spec field checked against its own documented domain — the same kind of
+/// test the block above already runs on `jets`, `nozzleDiameter`, `pitch` and `standoff`.
+///
+/// ABSENT CR IS IN CONTRACT, not out of it: absent means 1.0 (the conservative floor), which is
+/// the range's own minimum. So an absent CR keeps the umbrella FromCycleUnresolved.
+bool circulationRatioOutOfContract(const cryo::FloodedJetSpec& spec) {
+  if (!spec.circulationRatio.has_value()) return false;
+  const double cr = *spec.circulationRatio;
+  return !std::isfinite(cr) || cr < cryo::FLOODED_JET_CIRCULATION_RATIO_MIN ||
+         cr > cryo::FLOODED_JET_CIRCULATION_RATIO_MAX;
+}
+
 /// Resolve the nozzle-exit velocity from the drive. Returns a negative sentinel when the drive is
 /// not exactly one of nozzleVelocity XOR volumetricFlow XOR fromCycle, when the selected drive is
 /// `fromCycle` (which this module cannot resolve — see below), or when the resolved value is not
@@ -101,6 +119,7 @@ bool isJetChfHardDrop(JetChfReason r) {
     case JetChfReason::FootprintSpan:
     case JetChfReason::ZuberUnavailable:
     case JetChfReason::FromCycleUnresolved:
+    case JetChfReason::CirculationRatioOutOfRange:
       return true;
     case JetChfReason::Override:
     case JetChfReason::Capped:
@@ -139,6 +158,8 @@ const char* toString(JetChfReason r) {
       return "zuberUnavailable";
     case JetChfReason::FromCycleUnresolved:
       return "fromCycleUnresolved";
+    case JetChfReason::CirculationRatioOutOfRange:
+      return "circulationRatioOutOfRange";
     case JetChfReason::Override:
       return "override";
     case JetChfReason::Capped:
@@ -262,13 +283,22 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   if (!(un > 0)) {
     // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means no concrete flow reached this
     // module: the run may have had no usable cycle state, or the coupled resolver may have refused
-    // an invalid public-API input. Report THAT rather than the generic "malformed"; this module is
-    // deliberately blind to the cycle and to CR. `fromCycle` set ALONGSIDE another drive is a
-    // different failure — an ambiguous drive — and stays SpecInvalid.
+    // an invalid public-API input. Report THAT rather than the generic "malformed"; this module
+    // is deliberately blind to the cycle (E12δ narrowed the CR half of that claim — see below and
+    // the enum's doc comment: CR is read HERE and only here, to say which refusal happened, never
+    // to derive a flow). `fromCycle` set ALONGSIDE another drive is a different failure — an
+    // ambiguous drive — and stays SpecInvalid.
     const bool fromCycleAlone = spec.fromCycle && !spec.nozzleVelocity.has_value() &&
                                 !spec.volumetricFlow.has_value();
-    out.reasons.push_back(fromCycleAlone ? JetChfReason::FromCycleUnresolved
-                                         : JetChfReason::SpecInvalid);
+    // E12δ (#60 AC-3): of the several ways resolution can fail, ONE is fully diagnosable from the
+    // spec alone — an out-of-contract circulationRatio, which every resolver refuses by
+    // construction and no cycle state can rescue. Name it, so the user who typed CR = 12 is told
+    // that, instead of the umbrella "the drive was not resolved" a missing cycle would also give.
+    // The umbrella keeps every other cause (see the enum's doc comment).
+    out.reasons.push_back(!fromCycleAlone         ? JetChfReason::SpecInvalid
+                          : circulationRatioOutOfContract(spec)
+                              ? JetChfReason::CirculationRatioOutOfRange
+                              : JetChfReason::FromCycleUnresolved);
     return out;
   }
   out.nozzleVelocity = un;

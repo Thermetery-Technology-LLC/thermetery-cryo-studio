@@ -3,10 +3,12 @@ import type {
   FloodedPoolSpec,
   LoopResult,
   PlateSimInput,
+  PlateSimResult,
   SatTable,
   SimWarning,
   StatePoint,
 } from '../types';
+import type { ForwardPlateDiagnostics } from '../plate/burnout';
 import { makeSatInterp } from '../plate/channels/satTable';
 import { formatG } from '../format';
 
@@ -111,8 +113,11 @@ function resolveJetFromCycle(
   const xIn = inlet.quality;
   const cr = jet.circulationRatio ?? 1.0;
   // The design readers fail fast on this closed range, but this resolver is also reached through
-  // the public engine API. Refuse here too: leaving the drive authored routes it to the existing
-  // fromCycleUnresolved hard drop, while resolving would grant an out-of-contract flow.
+  // the public engine API. Refuse here too: leaving the drive authored routes it to the plate-side
+  // hard drop, while resolving would grant an out-of-contract flow. E12δ (#60 AC-3): that drop now
+  // names 'circulationRatioOutOfRange' rather than the generic 'fromCycleUnresolved', decided from
+  // the spec's own CR — this refusal stays exactly as it was, only its reported cause got
+  // specific. The range is named once, as FLOODED_JET_CIRCULATION_RATIO_MIN / _MAX.
   if (
     !Number.isFinite(mdot) ||
     mdot <= 0 ||
@@ -217,4 +222,63 @@ export function carryJetSpec(
   const jet: FloodedJetSpec = { ...input.flooded.jet };
   const disclosure = resolveJetFromCycle(jet, flooded.pressure, cold, table);
   return { flooded: { ...flooded, jet }, disclosure };
+}
+
+/**
+ * E12δ (#57's coupled half, V2 item 6) THE DISCLOSURE IS NOT A GRANT.
+ *
+ * `resolveJetFromCycle` runs BEFORE the plate solve, so all it can honestly report is the drive it
+ * OFFERED to the seam. Whether the seam GRANTS the credit is decided afterwards, by eligibility
+ * rules the plate engine owns and the coupled layer deliberately knows nothing about: a target
+ * rect that overlaps no eligible face ('targetNoOverlap'), a footprint whose canonical +z faces
+ * are all above the liquid line (the partially-flooded case), a spec the plate refuses outright.
+ * On any of those the ceiling stays plain Zuber everywhere — and JET_FLOW_FROM_CYCLE was still
+ * being published verbatim, as a flat statement of a resolved array flow and nozzle velocity, on a
+ * run where nothing received them. That is #57's own defect ("diagnostics claim an applied ceiling
+ * even though no face receives it") reproduced one layer up, and the owner had already recorded
+ * the behavior in the from-cycle artifact as an observation rather than an open item.
+ *
+ * THE MECHANISM IS THE LANDING'S OWN VERDICT, not a re-derivation. `floodedChf.jetApplied` is the
+ * plate engine's HARD-DROP-class flag, stashed on every solved flooded result next to the
+ * `chfRatio` the solve-for exit consumes; false means no jet credit was granted and the ratio is
+ * against the plain Zuber ceiling. Reading it costs no schema change, no message parsing, and
+ * cannot disagree with the seam, because it IS the seam's answer.
+ *
+ * CONSERVATIVE BY CONSTRUCTION: the confident form is published only when the landing POSITIVELY
+ * confirms an applied credit. A run whose diagnostics carry no flooded-CHF stash at all (a solve
+ * that never reached the CHF check) therefore gets the annotated form too — which is correct,
+ * since nothing was credited there either. The annotation never suppresses the realized numbers: a
+ * reader still needs them to see what was offered and why it was refused.
+ *
+ * Native twin: `jetCreditLanded` / `appendJetFromCycleDisclosure` (coupled.cpp), reading
+ * `PlateSimResult::solveForFloodedChf` — the same stash under its native name.
+ */
+export function jetCreditLanded(diagnostics: ForwardPlateDiagnostics | undefined): boolean {
+  return diagnostics?.floodedChf?.jetApplied === true;
+}
+
+/** The annotation, byte-identical to the native twin (coupled.cpp) like every other jet message. */
+export const JET_FROM_CYCLE_NOT_APPLIED =
+  ' NOT APPLIED: the plate landing granted no jet credit, so these are the drive numbers that ' +
+  'were offered, not a ceiling this result used - JET_CHF_DROPPED names the reason.';
+
+/**
+ * Append the R2 disclosure to the result it belongs to, in the form the landing earns.
+ *
+ * Severity stays 'info' in both forms: the failure itself is already reported at 'warning'
+ * severity by the plate's JET_CHF_DROPPED, and this is that warning's footnote, not a second
+ * alarm. Keeping the code and severity fixed also keeps the native registry row ({Info}) and the
+ * (code, severity) parity multiset untouched — only the human text moves.
+ */
+export function appendJetFromCycleDisclosure(
+  result: PlateSimResult,
+  disclosure: SimWarning | undefined,
+  diagnostics: ForwardPlateDiagnostics | undefined,
+): void {
+  if (disclosure === undefined) return;
+  result.warnings.push(
+    jetCreditLanded(diagnostics)
+      ? disclosure
+      : { ...disclosure, message: disclosure.message + JET_FROM_CYCLE_NOT_APPLIED },
+  );
 }
