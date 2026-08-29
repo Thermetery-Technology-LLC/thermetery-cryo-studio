@@ -458,6 +458,39 @@ describe('coupled solve-for-power (D-V5-6)', () => {
         'is the cap, not the correlation value.',
     );
 
+    // --- E12δ review F-A4: the cap binding INSIDE a search ------------------------------------
+    // The re-aim moved the "the cap binds at exactly 3.0" claim from the coupled SOLVE-FOR arm to
+    // the coupled FORWARD arm just above, because on the thinner plate 1 m/s no longer reaches the
+    // clamp. That left "the cap binds inside a search" — where the multiplier is re-resolved at
+    // every candidate's own solved pool state rather than once at an authored load — unpinned.
+    // Same jetFast spec, same re-aimed rig, under a solve-for label.
+    const rc = runCoupledPlateSim({ input: rigInput(true, solveFor, 1.0, jetFast), cycleSpec: r290Spec }, props);
+    const rcCodes = rc.warnings.map((w) => w.code);
+    expect(rc.solveForResult!.converged).toBe(true);
+    expect(rc.solveForResult!.bindingConstraint).toBe('chf');
+    expect(rcCodes).toContain('JET_CHF_CAPPED');
+    expect(rcCodes).toContain('JET_CHF_TRANSFER');
+    expect(rcCodes).not.toContain('JET_CHF_DROPPED');
+    // The landing candidate's OWN clamp, not the authored-load one: the cap advisory is emitted by
+    // the accepted solve, so its correlation figure is the landing candidate's.
+    expect(rc.warnings.find((w) => w.code === 'JET_CHF_CAPPED')!.message).toContain(
+      'clamped to the 3.00x cap',
+    );
+    // A capped credit is not an excuse for a looser exit: the landing is still CHF-bound and still
+    // inside the resolution band, measured against the CAPPED ceiling.
+    const capMargin = rc.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
+    expect(capMargin?.severity).toBe('warning');
+    const capPct = Number(
+      /peak pool flux is ([\d.]+)% of (?:Zuber CHF|the jet-informed CHF ceiling)/.exec(
+        capMargin!.message,
+      )?.[1],
+    );
+    expect(Number.isFinite(capPct)).toBe(true);
+    expect(capPct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+    expect(capPct / 100).toBeLessThanOrEqual(1);
+    // The cap really did bind: the sentence names 3.00x as the ceiling in force.
+    expect(capMargin!.message).toContain('up to 3.00x Zuber inside the footprint');
+
     // --- site 3: forwardAt, reached through the SOLVEFOR_BAD_SOURCE fallback ------------------
     const rb = runCoupledPlateSim(
       {
