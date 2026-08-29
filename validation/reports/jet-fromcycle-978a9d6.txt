@@ -51,6 +51,16 @@
 #   disclosure's ABSENCE, since the resolver refuses before there is anything to disclose), with a
 #   positive control proving a GRANTED landing's sentence is byte-unchanged.
 #
+#   EXTENDED 2026-08-28 (review F-A2). The three trigger classes above all ran with solveFor OFF,
+#   so every one of them landed on ONE of the three carry sites — the plain coupled-forward one —
+#   and the per-SITE claim ("a fourth site cannot forget it") was a code-structure argument, not a
+#   tested one. The review demonstrated the gap by mutation: pushing the RAW disclosure at the
+#   native solve-for probe site, at the native forwardAt analogue, and at the web `forwardAt`
+#   survived the full battery in all three cases. Closing cases now cover them, using (a)'s own
+#   trigger routed through the other doors: a solve-for twin and a bad-label (SOLVEFOR_BAD_SOURCE
+#   fallback) twin natively, and a bad-label twin on the web. All three mutants are now RED, each
+#   on the case written for its site, and each was restored and re-verified green.
+#
 #   This moves NO committed golden byte: the 47th fixture lands with the credit APPLIED, so its
 #   disclosure takes the unannotated form. Verified by goldens:check, not asserted.
 #
@@ -1117,6 +1127,21 @@
 #   against both readers. 11 of lens 3's 12 independent mutants died on the pin the ledger named.
 #
 #   FINDINGS AND THEIR DISPOSITIONS. MAJOR items are listed with where the correction landed.
+#
+#   E12δ CROSS-AMENDMENT 2026-08-28 (review B-5) — READ THIS BEFORE THE LEDGER BELOW. This ledger
+#   records the E12γ REVIEW'S OUTCOME and is scoped to it, but it carries no marker while several
+#   sections it points at have since been amended IN THIS SAME FILE. Two of its rows are stale as
+#   present-tense statements, and both are named here rather than edited, so the ledger keeps
+#   reading as the E12γ review's own verdict:
+#     * "5.691905e-3 SUPERSEDES E12's 5.433328e-3" — still true OF THE E12γ RIG, which no longer
+#       exists: a6d47db re-authored it, and the shipped from-cycle rig measures 4.828055e-03,
+#       INSIDE the 5e-3 band (band/worst 1.0356x). Both retired numbers remain the population's
+#       HISTORICAL worst and neither is withdrawn; neither describes any tip. See F1 (iv) above,
+#       and E12 open item 3's own E12δ amendment.
+#     * "The conservative trigger is s < 0.854, which THIS rig is already below" — the shipped
+#       rig's slope moved 0.770182 -> 0.882358, i.e. ABOVE that trigger, so the gate now admits a
+#       full legitimate quantum with margin. See the GATE-CALIBRATION AMENDMENT above.
+#   Everything else in the ledger stands as written.
 #
 #     ARTIFACT (all corrected in place above, this file)
 #     * M1's "genuine DISCONTINUITY in the ceiling" — REFUTED. The credit STATE transitions while

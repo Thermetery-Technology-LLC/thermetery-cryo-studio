@@ -851,6 +851,33 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(countOf(rCr12, 'JET_FLOW_FROM_CYCLE')).toBe(0);
     expect(msgOf(rCr12, 'JET_CHF_DROPPED')).toBe(expectedDrop);
 
+    // --- E12δ review F-A2: THE SAME CLASS, AT THE forwardAt CARRY SITE ------------------------
+    // (a) and (b) above both run with `solveFor` undefined, so they land on the plain
+    // coupled-FORWARD carry site; the goldens ledger's from-cycle case covers the solve-for probe
+    // site. That leaves `forwardAt` — the finish-replay and fallback door — covered by (vi) only
+    // on a landing that GRANTS the credit, where the annotation is invisible by construction. The
+    // review demonstrated the gap: a mutant that pushes the RAW disclosure at forwardAt survives
+    // the full battery. This is the closing case — (a)'s trigger, routed through that door.
+    const rBadOff = runCoupledPlateSim(
+      {
+        input: rig(
+          { ...fromCycleJet(), target: { x: 0.5, y: 0.5, w: 0.02, d: 0.02 } },
+          { label: 'nosuchdie', maxJunctionTemp: 358.15 },
+        ),
+        cycleSpec: r290Spec,
+      },
+      props,
+    );
+    // The fallback path was actually taken, so this really is forwardAt and not the forward site.
+    expect(rBadOff.warnings.map((w) => w.code)).toContain('SOLVEFOR_BAD_SOURCE');
+    expect(countOf(rBadOff, 'JET_FLOW_FROM_CYCLE')).toBe(1);
+    expect(msgOf(rBadOff, 'JET_FLOW_FROM_CYCLE').endsWith(NOT_APPLIED)).toBe(true);
+    expect(rBadOff.warnings.find((w) => w.code === 'JET_FLOW_FROM_CYCLE')!.severity).toBe('info');
+    // ...and the landing really granted no credit, so the annotation reports a fact.
+    expect(msgOf(rBadOff, 'JET_CHF_DROPPED')).toBe(
+      'jet CHF: no jet credit applied (targetNoOverlap) - the effective ceiling stays at the Zuber value everywhere.',
+    );
+
     // POSITIVE CONTROL: the granted landing's sentence is untouched. `rfc` is the (i) forward run,
     // whose credit applied — its message must not carry the annotation anywhere in it.
     expect(m).not.toContain(NOT_APPLIED);

@@ -1484,6 +1484,67 @@ int main() {
                 warningMessage(rcr12, "JET_CHF_DROPPED"));
     }
 
+    // --- E12δ review F-A2: THE SAME CLASS, AT THE OTHER TWO CARRY SITES ----------------------
+    // The three cases above all set `solveFor = nullopt`, so every one of them lands on the PLAIN
+    // COUPLED-FORWARD carry site and nothing else. The C3 helper is shared, so the mechanism is
+    // right at all three sites — but "a fourth site cannot forget it" is a code-structure
+    // argument, and the review demonstrated it is not a TESTED one: mutants that push the RAW
+    // disclosure at the solve-for probe site and at the forwardAt site both survived the full
+    // battery. These are the closing cases. Same trigger as (a) — a wholly off-plate target, the
+    // cheapest unambiguous drop — routed through the other two doors.
+
+    // (d) SOLVE-FOR: the disclosure the caller gets is the one the search's PROBE produced and
+    // finish() replayed. A regression there would ship a confident sentence on every solve-for
+    // run in the product, which is the most-used path of the three.
+    {
+      cryo::coupled::CoupledPlateArgs sfOff;
+      sfOff.input = fromCycleRig(kFwdLoad, "die", 358.15);  // solveFor KEPT, deliberately
+      cryo::FloodedJetSpec offJet = fromCycleJet(std::nullopt);
+      offJet.target = cryo::FloodedJetTarget{0.5, 0.5, 0.02, 0.02};
+      sfOff.input.flooded->jet = offJet;
+      sfOff.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult rsfOff = cryo::coupled::runCoupledPlate(sfOff, *props);
+      const cryo::SimWarning* d = findWarning(rsfOff, "JET_FLOW_FROM_CYCLE");
+      ct::check(rsfOff.solveForResult.has_value(),
+                "e12d #57 coupled (d): the solve-for path was actually taken");
+      ct::check(countWarnings(rsfOff, "JET_FLOW_FROM_CYCLE") == 1 && d != nullptr,
+                "e12d #57 coupled (d): the landing carries exactly one disclosure",
+                std::to_string(countWarnings(rsfOff, "JET_FLOW_FROM_CYCLE")));
+      ct::check(d != nullptr && endsWithNotApplied(d->message),
+                "e12d #57 coupled (d) SOLVE-FOR PROBE site: the disclosure is NOT confident — it "
+                "carries the landing's verdict",
+                d != nullptr ? d->message : "(absent)");
+      ct::check(rsfOff.solveForFloodedChf.has_value() &&
+                    !rsfOff.solveForFloodedChf->jetApplied,
+                "e12d #57 coupled (d): and the landing really granted no credit");
+    }
+
+    // (e) forwardAt, reached through the SOLVEFOR_BAD_SOURCE fallback — the finish-replay and
+    // fallback door. (vi) above covers this site only on a landing that GRANTS the credit, where
+    // the annotation is invisible by construction; this is the arm where it has to appear.
+    {
+      cryo::coupled::CoupledPlateArgs badOff;
+      badOff.input = fromCycleRig(kFwdLoad, "nosuchdie", 358.15);
+      cryo::FloodedJetSpec offJet = fromCycleJet(std::nullopt);
+      offJet.target = cryo::FloodedJetTarget{0.5, 0.5, 0.02, 0.02};
+      badOff.input.flooded->jet = offJet;
+      badOff.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult rbadOff = cryo::coupled::runCoupledPlate(badOff, *props);
+      const cryo::SimWarning* d = findWarning(rbadOff, "JET_FLOW_FROM_CYCLE");
+      ct::check(hasCriticalWarning(rbadOff, "SOLVEFOR_BAD_SOURCE"),
+                "e12d #57 coupled (e): the bad-label fallback path (forwardAt) was actually taken");
+      ct::check(countWarnings(rbadOff, "JET_FLOW_FROM_CYCLE") == 1 && d != nullptr,
+                "e12d #57 coupled (e): the fallback result carries exactly one disclosure",
+                std::to_string(countWarnings(rbadOff, "JET_FLOW_FROM_CYCLE")));
+      ct::check(d != nullptr && endsWithNotApplied(d->message),
+                "e12d #57 coupled (e) forwardAt site: the disclosure is NOT confident — it carries "
+                "the landing's verdict",
+                d != nullptr ? d->message : "(absent)");
+      ct::check(rbadOff.solveForFloodedChf.has_value() &&
+                    !rbadOff.solveForFloodedChf->jetApplied,
+                "e12d #57 coupled (e): and the landing really granted no credit");
+    }
+
     // POSITIVE CONTROL: the granted landing's sentence is untouched. `rfc` is the (i) forward run,
     // whose credit applied — its message must carry NO annotation anywhere in it.
     ct::check(info != nullptr && info->message.find(kNotApplied) == std::string::npos,
