@@ -43,6 +43,22 @@
 #     each column's SKYLINE +z face so an outside-connected bore floor is never credited (#56's
 #     exposure residual). Both are identities on every committed golden: 46/46 byte-identical, and
 #     a 47th partially-flooded case was ADDED through the sanctioned missing-file path.
+#     WHICH LEVEL THE SUBMERGED TEST USES (review B-4, amended 2026-08-28 after review F-A1):
+#     the run's OWN solved level, on every arm, including `flooded.chargeInverse` where the level
+#     is solved per iterate rather than authored. The eligibility verdict is computed inside the
+#     level solve from that iterate's own submerged mask, and the charge loop's accepted iterate
+#     carries its verdict out through CoreOutcome exactly as it carries its chfRatio — so
+#     `applied` is true IF AND ONLY IF at least one face receives the credit at the level the run
+#     reports, in both directions and with no arm exempted. The first E12δ cut resolved the guard
+#     once per run and tested the FULLY-FLOODED UPPER BOUND on the chargeInverse arm, which was
+#     sound only in the drop direction: a charge-driven run whose liquid line landed below the
+#     targeted +z cell centres still reported `applied`, still published the transfer/cap/override
+#     advisories and still printed a jet-informed CHF ceiling, with a chfRatio bit-identical to the
+#     jet-absent counterfactual. That residual is CLOSED, not disclosed-and-kept, and it is pinned
+#     in both engines (native jet_seam_test.cpp §12, web flooded.test.ts's two E12δ chargeInverse
+#     cases: a drop at a dry target and a standing credit at a submerged one, on one rig at two
+#     charges, mutation-verified by reverting to the upper bound). No committed golden combines a
+#     jet with chargeInverse, and none moved: the byte-freeze proof is unchanged.
 #
 # 2026-08-27 REVIEW REMEDIATION ADDENDUM — issues #56, #57 and #58
 #
@@ -108,6 +124,11 @@
 # GATES at the final remediated tree: native ctest 197/197 (195 pre-E12 + plate::jet_chf +
 # plate::jet_seam); web tsc 0 / oxlint 0 / vitest 1925 / goldens:check 46/46 byte-matched.
 # Full battery table at the foot.
+# [E12δ 2026-08-28 (review B-3): SUPERSEDED AS A CERTIFICATION. These counts describe the E12 tier-1
+#  tree and no tip anyone is on: the E12δ branches read 47/47/48 goldens and 1932/1963/2004 vitest
+#  tests. "Full battery table at the foot" now points at a block this file itself marks superseded
+#  as a certification — read the E12δ battery block beside it instead. Nothing here is withdrawn;
+#  it is dated, and its date has passed.]
 #
 # ---------------------------------------------------------------------------------------------
 # D1 — THE DESIGN OF RECORD (verbatim obligations, and where each one landed)
@@ -429,16 +450,30 @@
 #   >>> D-PENDING DISCHARGED 2026-08-28 (E12δ stage D). RE-MEASURED on the shipped fixture, native,
 #   scratch harness fxd_peak.cpp. BOTH DIRECTIONS, and the coverage direction is now EXACT rather
 #   than agreeing "to the resolution of the messages' own 2-decimal percentages":
+#     LOCALITY — THE STRUCTURAL ZERO, quoted first because it is the one that is a PROPERTY. The
+#       E12δ (A4) far-corner control (a 10 x 10 mm corner patch, N = 1 at a 10 mm pitch, on the
+#       SAME top surface, credit genuinely APPLIED with M = 2.8684198699973997) has its
+#       effective-CHF ratio MINUS the jet-absent ratio EXACTLY 0, and its solve-for landing is
+#       288.28125 W in 12 probes — the jet-absent landing and the jet-absent probe count, to the
+#       digit. This zero is STRUCTURAL, not lucky: chfRatio is a max over faces, the credited
+#       corner face is not the argmax, so the max returns literally the same double. The credit is
+#       real (M = 2.87 > 1.5, pinned) and buys NOTHING. Note the direction that surprises: the
+#       LARGER multiplier (2.87) buys nothing while the smaller one (2.26) buys 77 %, because the
+#       credit sits away from the argmax — quote it with that clause attached.
 #     COVERAGE, forward 200 W, U_n = 1 m/s (M = 2.2575131499070289): the effective-CHF ratio falls
 #       0.590119388292804 (jet-absent) -> 0.261402414562727 (centred 30 x 30 target), a ratio of
-#       2.257513149907029 against the applied M of 2.2575131499070289 — DELTA EXACTLY 0.000e+00 in
-#       double precision. The seam divides the governing face's flux by M and by nothing else.
-#     LOCALITY, the E12δ (A4) far-corner control (a 10 x 10 mm corner patch, N = 1 at a 10 mm
-#       pitch, on the SAME top surface, credit genuinely APPLIED with M = 2.8684198699973997):
-#       its effective-CHF ratio MINUS the jet-absent ratio is EXACTLY 0, and its solve-for landing
-#       is 288.28125 W in 12 probes — the jet-absent landing and the jet-absent probe count, to the
-#       digit. The credit is real (M = 2.87 > 1.5, pinned) and buys NOTHING, because chfRatio is a
-#       max over faces and the governing face is not in the footprint.
+#       2.257513149907029 against the applied M of 2.2575131499070289. The two AGREED TO THE LAST
+#       BIT ON THIS BUILD — delta 0.000e+00 in double precision, this toolchain, this box.
+#       [E12δ WORDING CORRECTION 2026-08-28 (review B-7): this is a MEASUREMENT, not an identity,
+#        and the earlier phrasing ("DELTA EXACTLY 0.000e+00 ... the seam divides the governing
+#        face's flux by M and by nothing else") read as though bitwise equality were guaranteed by
+#        the seam's structure. It is not. The seam computes ratio_absent = RN(q*/qCHF) and
+#        ratio_credited = RN(RN(q*/M)/qCHF), so the quotient of the two carries up to ~3 roundings
+#        (~6.7e-16, a couple of ulps) before the final rounding. Landing on M to the bit is a
+#        plausible and reproducible OUTCOME here — every repeat of the harness gave it — but a
+#        different compiler or box could legitimately read 2.2e-16 without anything being wrong.
+#        What IS structural is the sentence it supports: the seam divides the governing face's flux
+#        by M and by nothing else. Quote the far-corner zero above when a PROPERTY is wanted.]
 #     A_r IS STILL EVALUATED ON THE CREDITED SURFACE, re-shown: a whole-plate 60 x 60 target lands
 #       at 459.375 W against the centred 30 x 30 target's 510.9375 W — a bigger target is a WEAKER
 #       credit, which is why E3's original band-vs-whole-plate equality test could not be kept.
@@ -727,8 +762,14 @@
 #     permission) holds on every member: 5e-3 < 5.240984e-3 at the tightest.
 #
 #     THE F1 CAVEAT'S PREDICTION, RE-CHECKED ON THE NEW RIG: measured
-#     28.909675 / 20.124463 = 1.4365992 against the analytic 3^0.33 = 1.4369778 — four digits,
+#     28.909675 / 20.124463 = 1.4365439 against the analytic 3^0.33 = 1.4369778 — four digits,
 #     the same agreement the retired rig gave. dT_wall really does track the ceiling as q^0.33.
+#     [E12δ CORRECTION 2026-08-28 (review B-2): this quotient was first written here as 1.4365992,
+#      which is arithmetically wrong — 20.124463 x 1.4365992 = 28.9107870, not the numerator. The
+#      correct value is 1.4365439 and it is what stands above. The CONCLUSION is unaffected: 1.4365
+#      vs 1.4370 still agrees to four significant digits. What the erratum changes is how tight the
+#      agreement looks — 4.34e-4 relative, not the 2.63e-4 the wrong value implied. The retired
+#      rig's line below (28.8956 / 20.1069 = 1.43711) was and is arithmetically correct.]
 #
 #     THE STRUCTURAL BOUND is unchanged, array-independent, and is what the paragraph above is an
 #     instance of: dT_wall(jet, CHF-bound) <= 3^0.33 · dT_wall(jet-absent, CHF-bound), so a rig
@@ -1237,6 +1278,28 @@
 #        overreach". The refresh re-measured the quantity at the remediated tree and it is
 #        UNCHANGED at 5.433328e-03 (the jet-absent column is bit-identical, as the matrix requires).
 #        STILL OPEN, still escalated, still not absorbed. The constant is untouched.
+#
+#        E12δ AMENDMENT 2026-08-28 (review B-1 — this item is where a reviewer jumps for the
+#        escalation, and it was the one place the E12δ stale-mark pass did not reach; F1 in this
+#        same file, ~450 lines above, already says all of the following):
+#          * THE ESCALATION STANDS AND IS NOT WITHDRAWN. Nothing below closes it, and stage D
+#            adjudicated nothing: retuning kSolveForChfResolutionRel remains an orchestrator/user
+#            decision. The constant is still untouched.
+#          * WHAT CHANGED IS THE EVIDENCE, NOT THE VERDICT. Both rigs that ever breached the 5e-3
+#            band on a jet-absent column were RE-AUTHORED by the owner's own hardening commits
+#            (13c7a1a, a6d47db) and no longer exist to measure. The 5.433328e-03 above, and E12γ's
+#            5.691905e-03, are therefore HISTORICAL WORST measurements on retired rigs — they are
+#            not withdrawn and they remain the population's historical worst, but neither of them
+#            describes any tip.
+#          * THE SHIPPED RIGS BOTH MEASURE INSIDE THE BAND. Re-measured at the E12δ tips: the
+#            plate jet rig's jet-absent worst single hop is 4.907246e-03 (band/worst 1.0189x,
+#            headroom +9.275379e-05) and the from-cycle coupled rig's is 4.828055e-03 (1.0356x,
+#            +1.719445e-04). The population worst ON SHIPPED RIGS is 4.907246e-03.
+#          * The improvement is attributable to the RIG CHANGE (floodLevel, load and power all
+#            moved at once), not to any closure this arc made. It is disclosed that way in F1 and
+#            is repeated here so this entry cannot be read as a quiet win.
+#        The earlier "UPDATE 2026-08-19 (E12γ)" paragraph that appears under this item on
+#        feat/jet-from-cycle is superseded by exactly this amendment, for the same reason.
 #     4. scripts/export-web-core.mjs and its two cut-*.md assets still pin caseCount 43 and a
 #        stale EXPECTED_TEST_FILES list. That lane (#51 web open-sourcing prep) is FROZEN pending
 #        the user; it needs ONE re-baseline pass when it unfreezes, not a half-fix here.
@@ -1252,6 +1315,17 @@
 #        still legitimately green — nothing in package.json's gate chain invokes the exporter — but
 #        whoever unfreezes #51 must know to look HERE, which is what the original sentence would
 #        have prevented. The re-baseline pass remains the fix; it now has the right cause.
+#        E12δ RE-STATEMENT 2026-08-28 (review B-6): the "43 -> 46" above is stale on all three tips
+#        and undercounts the debt. `scripts/export-web-core.mjs` still pins
+#        `caseCount !== 43 || expectedCount !== 43`. THE TRUE DRIFT IS 43 PINNED VS 47 / 47 / 48
+#        SHIPPED — 47 on feat/jet-chf-tier1, 47 on feat/jet-ui, 48 on feat/jet-from-cycle, i.e.
+#        four, four and five stale cases respectively. Quote it as "43 pinned against 47/47/48
+#        shipped"; a single number for the whole train is wrong on at least one branch.
+#        EXPORTED TEST FILES ADDED BEYOND THE TWO NAMED ABOVE: none. The two are still exactly
+#        `src/engine/plate/channels/jetChf.test.ts` and `src/engine/plate/flooded/jetSeam.test.ts`;
+#        E12δ added no new file under an exported root (its tests were added to files already in
+#        EXPECTED_TEST_FILES, and its 47th/48th fixtures are golden cases, not test files).
+#        The re-baseline pass is still the fix and still belongs to #51.
 #
 # ---------------------------------------------------------------------------------------------
 # KNOWN LIMITS (the grammar this model is allowed to speak in)
