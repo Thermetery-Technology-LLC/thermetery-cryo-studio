@@ -1266,3 +1266,47 @@
 #   sweep    line endings on every path this arc touches match their untouched siblings — the two
 #            new validation/ files are LF as .gitattributes requires, and the CRLF files this
 #            commit edits (docs/, src/) stayed CRLF with no mixed lines
+#
+# ---------------------------------------------------------------------------------------------
+# BATTERY, E12δ STAGE D — AT THIS BRANCH'S TIP
+#
+#   *** THE BATTERY BLOCK ABOVE IS SUPERSEDED AS A CERTIFICATION (2026-08-28, E12δ stage D). It
+#     certifies the tree 978a9d6 plus its docs commit — 47 goldens, 1982 vitest tests, 198 ctest
+#     targets — and that tree is behind this branch by the owner's a6d47db and by the E12δ arc.
+#     Its numbers stay verbatim as 978a9d6's record; they are not a claim about the current tip. ***
+#
+#   feat/jet-from-cycle @ b8fe4f2
+#     native   ctest COMPLETE, three segments: -I 1,110 -E gpu 110/110 (334.7 s),
+#              -I 111,400 -E gpu 75/75 (35.4 s), -R gpu 13/13 (25.9 s)  =>  198/198
+#     web      npx tsc -b exit 0; npm run lint (oxlint) exit 0, zero output
+#     goldens  npm run goldens:check — "All 48 goldens match." (308.8 s), so C1's regenerated
+#              bytes hold and nothing in stage D moved a golden byte
+#     vitest   130 files / 2004 tests, 0 failures, in THREE segments (the two long files detached):
+#              everything else 128 files / 1883 tests (120.2 s), goldens.test.ts 102 tests
+#              (1258.7 s), coupled.test.ts 19 tests (810.6 s)
+#     freeze   `--diff-filter=M d260749..HEAD -- validation/golden/expected` EMPTY;
+#              `--diff-filter=D -- validation/` EMPTY; `--diff-filter=M -- validation/` is exactly
+#              the three non-golden files. The regenerated from-cycle expected file is still an ADD
+#              relative to main, so no frozen byte moved.
+#     sweep    CRLF index sweep over ALL 101 paths this branch touches (d260749..HEAD, ACMR),
+#              reading the COMMITTED BLOB rather than the worktree: no CR byte in any of them.
+#     hook     the E12δ R4 trace hook is absent from every code path of every commit:
+#              `git log -S "__FXD_TRACE__" --oneline d260749..HEAD -- src/ native/ scripts/` EMPTY.
+#              The command is SCOPED to source trees, which is the correction F4 forced on the
+#              E12γ version of this same check — an unscoped search returns the commit carrying the
+#              claim, because this line contains the token.
+#     tree     `git status` clean.
+#
+#   The other two tips of the train were batteried too and are tabulated in
+#   validation/reports/jet-chf-tier1-5dda2d6.txt (feat/jet-chf-tier1 @ f0018ae, 197/197 + 47
+#   goldens + 1932 tests; feat/jet-ui @ d4b405f, 198/198 + 47 goldens + 1963 tests). As there, the
+#   battery ran at the SHA named — before this doc-only commit and before the merge that carried
+#   the tier-1 artifact's battery block up — and those commits touch only .txt/.md under
+#   validation/, so the binaries and the test population are unchanged by them.
+#
+#   ONE MERGE DETAIL WORTH RECORDING, since this arc's charter is that nothing is deleted. Merging
+#   the tier-1 battery block into this branch conflicted on ONE line: the tier-1 artifact carries a
+#   stray blank line at EOF on this branch and not on the others — the a6d47db-era "four spurious
+#   EOF blank lines" authoring-transport artifact this file already documents at the F9 correction.
+#   The conflict was resolved by keeping BOTH sides: the stray line survives, now sitting between
+#   the old battery block and the new one, and nothing was removed to make the merge clean.
