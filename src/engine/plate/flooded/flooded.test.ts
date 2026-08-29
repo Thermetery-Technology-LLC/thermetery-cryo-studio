@@ -598,6 +598,131 @@ describe('level-from-charge inverse via runPlateSim — E4/P3 M2', () => {
     expect(Math.abs(j.chfRatio - b.chfRatio / 2.0) / (b.chfRatio / 2.0)).toBeLessThanOrEqual(1e-12);
     expect(jet.warnings.map((w) => w.code)).toContain('JET_CHF_OVERRIDE');
   });
+
+  // -------------------------------------------------------------------------------------------
+  // E12δ / review F-A1 — THE ELIGIBILITY VERDICT IS THE ACCEPTED ITERATE'S OWN.
+  //
+  // Both cases below are `chargeInverse` runs on the fin mesh at the SAME commanded charge, so
+  // both solve to the SAME interior level (~0.5); the only thing that differs is where the jet is
+  // aimed. Before the per-iterate fix the eligibility verdict was taken once per run at the
+  // FULLY-FLOODED upper bound, so (a) reported `applied` with a full advisory surface while the
+  // seam credited nothing — a chfRatio bit-identical to the jet-absent counterfactual under a
+  // FLOODED_CHF_MARGIN sentence naming a 2.00x jet-informed ceiling that no face received.
+  //
+  // (a) is the DROP direction: the target is the pillar TOP, whose owning cell centre sits at
+  // 9.5 mm while the solved liquid line is ~5 mm — dry, so nothing is eligible.
+  // (b) is the CREDIT direction on the same arm: the target is the base plate's exposed top at
+  // 1.5 mm, which IS submerged at that same level — so the credit must stand.
+  // Together they pin both directions of the guarantee, on the arm that had neither.
+  it('E12δ: chargeInverse + a jet on the DRY pillar top HARD-DROPS at the solved level', { timeout: 120_000 }, () => {
+    const commanded = EXTERNAL_KG + 5.5e-4; // the interior-level case above: level ≈ 0.4984
+    const jetSpec = {
+      jets: 1,
+      nozzleDiameter: 1e-3,
+      nozzleVelocity: 1.0,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      // The 8x8 mm pillar top, z = 10 mm. Above the liquid line at this charge.
+      target: { x: 0.006, y: 0.006, w: 0.008, d: 0.008 },
+      chfMultiplier: 2.0,
+    };
+    const base = runPlateSim(chargeInput(commanded, 100), () => {}, syntheticTable());
+    const jetIn = chargeInput(commanded, 100);
+    jetIn.flooded = { ...jetIn.flooded!, jet: jetSpec };
+    const jet = runPlateSim(jetIn, () => {}, syntheticTable());
+
+    expect(base.ok).toBe(true);
+    expect(jet.ok).toBe(true);
+    // The solved level really is interior, and really is below the pillar top's cell centre.
+    const level = jet.flooded!.levelFraction;
+    expect(level).toBeGreaterThan(0.3);
+    expect(level).toBeLessThan(0.7);
+    expect(jet.flooded!.levelFraction).toBe(base.flooded!.levelFraction);
+
+    // 1. The credit is WITHDRAWN, and the withdrawal names its reason.
+    const codes = jet.warnings.map((w) => w.code);
+    expect(codes).toContain('JET_CHF_DROPPED');
+    expect(jet.warnings.find((w) => w.code === 'JET_CHF_DROPPED')!.message).toContain(
+      'targetNoOverlap',
+    );
+    // 2. NOT ONE applied-credit advisory survives the withdrawal.
+    expect(codes).not.toContain('JET_CHF_OVERRIDE');
+    expect(codes).not.toContain('JET_CHF_TRANSFER');
+    expect(codes).not.toContain('JET_CHF_CAPPED');
+    expect(codes).not.toContain('JET_CHF_FLOORED');
+    // 3. NO confident margin message: the sentence must be the plain Zuber one, with no
+    //    "jet-informed CHF ceiling" and no "up to 2.00x" that no face ever received.
+    const margin = jet.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
+    expect(margin).toBeDefined();
+    expect(margin!.message).toContain('of Zuber CHF');
+    expect(margin!.message).not.toContain('jet-informed');
+    expect(margin!.message).not.toContain('2.00x');
+    expect(margin!.message).toBe(
+      base.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')!.message,
+    );
+    // 4. The serialized ratio is BIT-IDENTICAL to the jet-absent counterfactual — which is the
+    //    measurement that proves the credit reached no face.
+    expect(jet.flooded!.chfRatio).toBe(base.flooded!.chfRatio);
+    expect(Array.from(jet.T)).toEqual(Array.from(base.T));
+  });
+
+  it('E12δ: chargeInverse eligibility tracks the SOLVED level, both directions, one rig', { timeout: 120_000 }, () => {
+    // ONE geometry, ONE jet spec, TWO commanded charges. The only thing that differs between the
+    // two runs is the level the inverse solves to, so the verdict can come from nothing else.
+    //   makeJetTopMesh is a 40x40x3 mm base plus a 20x20x1 mm centre pad: 4 solid layers, and the
+    //   only free volume in the bounding box is layer k = 3, so an interior charge lands a level
+    //   in (0.75, 1). The pad top's owning cell centre is 3.5 mm = level 0.875.
+    const jetSpec = {
+      jets: 1,
+      nozzleDiameter: 1e-3,
+      nozzleVelocity: 1.0,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      target: { x: 0.01, y: 0.01, w: 0.02, d: 0.02 }, // the pad top, exactly
+      chfMultiplier: 2.0,
+    };
+    const run = (extraKg: number, withJet: boolean) => {
+      const input = chargeInput(EXTERNAL_KG + extraKg, 100);
+      input.mesh = makeJetTopMesh();
+      input.load = { sources: [{ x: 0.015, y: 0.015, w: 0.01, d: 0.01, power: 100 }] };
+      if (withJet) input.flooded = { ...input.flooded!, jet: jetSpec };
+      return runPlateSim(input, () => {}, syntheticTable());
+    };
+
+    // --- DRY arm: level 0.865 < 0.875, so the pad top is above the liquid line ------------------
+    const dryBase = run(3e-4, false);
+    const dryJet = run(3e-4, true);
+    expect(dryJet.ok).toBe(true);
+    expect(dryJet.flooded!.levelFraction).toBeGreaterThan(0.75);
+    expect(dryJet.flooded!.levelFraction).toBeLessThan(0.875);
+    expect(dryJet.flooded!.levelFraction).toBe(dryBase.flooded!.levelFraction);
+    const dryCodes = dryJet.warnings.map((w) => w.code);
+    expect(dryCodes).toContain('JET_CHF_DROPPED');
+    expect(dryCodes).not.toContain('JET_CHF_OVERRIDE');
+    expect(dryCodes).not.toContain('JET_CHF_TRANSFER');
+    expect(dryJet.flooded!.chfRatio).toBe(dryBase.flooded!.chfRatio);
+
+    // --- WET arm: level 0.945 > 0.875 on the SAME rig, so the credit stands and lands -----------
+    const wetBase = run(5e-4, false);
+    const wetJet = run(5e-4, true);
+    expect(wetJet.ok).toBe(true);
+    // Still an INTERIOR level: this is not the fully-flooded upper bound in disguise.
+    expect(wetJet.flooded!.levelFraction).toBeGreaterThan(0.875);
+    expect(wetJet.flooded!.levelFraction).toBeLessThan(1);
+    expect(wetJet.flooded!.levelFraction).toBe(wetBase.flooded!.levelFraction);
+    expect(hasCode(wetJet, 'FLOODED_OVERCHARGED')).toBe(false);
+    const wetCodes = wetJet.warnings.map((w) => w.code);
+    expect(wetCodes).toContain('JET_CHF_OVERRIDE');
+    expect(wetCodes).not.toContain('JET_CHF_DROPPED');
+    // The credit REACHED the governing face: the ratio moves by exactly 1/M.
+    expect(wetBase.flooded!.chfRatio).toBeGreaterThan(0);
+    expect(wetJet.flooded!.chfRatio).toBe(wetBase.flooded!.chfRatio / 2.0);
+    // ...and the level solve is duty-driven, so the jet moved a ceiling and nothing else.
+    expect(Array.from(wetJet.T)).toEqual(Array.from(wetBase.T));
+
+    // The two arms genuinely differ in level, which is the whole point of the pair.
+    expect(wetJet.flooded!.levelFraction).toBeGreaterThan(dryJet.flooded!.levelFraction);
+  });
 });
 
 // ---------------------------------------------------------------------------

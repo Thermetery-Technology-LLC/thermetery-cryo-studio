@@ -923,6 +923,42 @@ int main() {
                                  ? rf.solveForFloodedChf->jetMultiplier
                                  : -1.0));
 
+    // E12δ review F-A4. The re-aim moved the "the cap binds at exactly 3.0" claim from the
+    // coupled SOLVE-FOR arm to the coupled FORWARD arm (the forward check just above), because on
+    // the thinner plate 1 m/s no longer reaches the clamp. That left "the cap binds INSIDE a
+    // search" — where the multiplier is re-resolved at every candidate's own solved pool state,
+    // not once at an authored load — with no pin at all. This is that arm restored: the same
+    // jetFast spec, on the same re-aimed rig, under a solve-for label.
+    {
+      cryo::coupled::CoupledPlateArgs capSolve;
+      capSolve.input = jetPlateInput(20, "die", 358.15, 1.0);
+      capSolve.input.flooded->jet = jetFast;
+      capSolve.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult rc = cryo::coupled::runCoupledPlate(capSolve, *props);
+      ct::check(rc.solveForResult.has_value() &&
+                    rc.solveForResult->allowablePower.has_value(),
+                "coupled jet cap-in-search: the search landed");
+      ct::check(rc.solveForFloodedChf.has_value() && rc.solveForFloodedChf->jetApplied &&
+                    rc.solveForFloodedChf->jetMultiplier == 3.0 &&
+                    rc.solveForFloodedChf->jetCapped,
+                "coupled jet cap-in-search: the cap binds at exactly 3.0 at the LANDING candidate",
+                std::to_string(rc.solveForFloodedChf.has_value()
+                                   ? rc.solveForFloodedChf->jetMultiplier
+                                   : -1.0));
+      ct::check(hasWarning(rc, "JET_CHF_CAPPED"),
+                "coupled jet cap-in-search: the landing publishes the cap advisory");
+      // The clamp is what the ceiling claim rests on, so the landing must still be CHF-bound and
+      // inside the resolution band — a capped credit is not an excuse for a looser exit.
+      ct::check(rc.solveForFloodedChf.has_value() && rc.solveForFloodedChf->evaluable &&
+                    rc.solveForFloodedChf->ratio < 1.0 &&
+                    rc.solveForFloodedChf->ratio > 1.0 - cryo::plate::kSolveForChfResolutionRel,
+                "coupled jet cap-in-search: landing chfRatio in (1 - band, 1) under the CAPPED "
+                "ceiling",
+                rc.solveForFloodedChf.has_value()
+                    ? "ratio=" + std::to_string(rc.solveForFloodedChf->ratio)
+                    : "ratio=absent");
+    }
+
     // The THIRD candidate-build site is `forwardAt`, which serves the finish replay and the two
     // solve-for fallbacks. A bad-label solve-for takes the SOLVEFOR_BAD_SOURCE fallback — a plain
     // forward at the authored powers built through forwardAt — and must still honour the jet.

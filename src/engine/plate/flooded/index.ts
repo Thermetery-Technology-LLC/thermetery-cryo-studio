@@ -374,7 +374,11 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
   // ABSENT SPEC ⇒ every value below stays at its identity (mask null, multiplier 1, applied
   // false, no warnings), and the seam's per-face divisor is exactly qCHF — bit-for-bit the
   // pre-E12 path. That is the byte-frozen guarantee, and it is structural, not incidental.
-  let jet: JetChfResult = {
+  // What is resolved here is only what is LEVEL-INDEPENDENT: the multiplier (a function of the jet
+  // spec and the pool saturation state) and the candidate footprint (pure geometry). ELIGIBILITY —
+  // whether any candidate face is actually submerged, and therefore whether the credit is applied
+  // at all — is NOT resolved here; it belongs to a level, and it is decided inside solveAtLevel.
+  let jetResolved: JetChfResult = {
     multiplier: 1,
     applied: false,
     capped: false,
@@ -386,88 +390,53 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     rawMultiplier: 0,
     reasons: [],
   };
-  let jetFace: Uint8Array | null = null;
-  const jetWarnings: SimWarning[] = [];
+  let jetCandidate: Uint8Array | null = null;
   if (flooded.jet) {
-    jet = jetChfMultiplier(flooded.jet, { rhoF: sat.rhoF, rhoG: sat.rhoG, hfg: sat.hfg, sigma: sat.sigma });
-    if (jet.applied) {
-      const candidate = classifyJetFootprint(nx, ny, dx, wetted, faces.dir, flooded.jet.target);
-      // E12δ (#57): THE GUARD TESTS THE ELIGIBLE SET, NOT THE FOOTPRINT. The seam below walks
-      // SUBMERGED faces only (`if (sub[i] !== 1) continue`), so the set that can actually receive
-      // the credit is footprint ∧ submerged. Testing the footprint alone let a jet aimed at a DRY
-      // top face report `applied` with a full transfer/cap/override advisory surface while no face
-      // received anything — on a solid plate every `+z` face lives in the top layer, so ANY
-      // floodLevel < 1 made the credit structurally impossible. Intersecting here is also what
-      // makes `jetFace` itself honest; the seam already skipped these faces, so a surviving credit
-      // is bit-identical to before.
-      //
-      // WHICH LEVEL. The jet resolve is once-per-run and level-independent by construction, and it
-      // is kept that way: the M1 arm has one authored level for the whole run, so the guard uses
-      // it; the chargeInverse arm's level is solved per iterate and unknown here, so the guard
-      // uses the UPPER BOUND (fully flooded). An eligible set empty at full flood is empty at
-      // every level the inverse could accept, so the drop stays sound, and a non-empty one never
-      // drops — that arm is byte-unchanged.
-      const jetLevel = flooded.chargeInverse ? 1 : clampFloodLevel(input.floodLevel ?? 0.5);
-      const jetSub = classifySubmerged(nx, ny, dx, wetted, floodedZLevel(kminSolid, kmaxSolid, dx, jetLevel));
-      let eligible = false;
-      for (let f = 0; f < candidate.length; f++) {
-        if (jetSub[f] !== 1) candidate[f] = 0;
-        else if (candidate[f] === 1) eligible = true;
-      }
-      if (eligible) {
-        jetFace = candidate;
-      } else {
-        // A syntactically valid rect can still miss the physical top-facing surface entirely, or
-        // hit one that is above the liquid line. Withdraw the credit before publishing
-        // diagnostics so no override/transfer/cap advisory can claim an effective ceiling that
-        // lands on no face.
-        jet = {
-          ...jet,
-          multiplier: 1,
-          applied: false,
-          capped: false,
-          floored: false,
-          reasons: ['targetNoOverlap'],
-        };
-      }
+    jetResolved = jetChfMultiplier(flooded.jet, { rhoF: sat.rhoF, rhoG: sat.rhoG, hfg: sat.hfg, sigma: sat.sigma });
+    if (jetResolved.applied) {
+      jetCandidate = classifyJetFootprint(nx, ny, dx, wetted, faces.dir, flooded.jet.target);
     }
-    // Warning surface (D-E12-5/6): hard-drop reasons are collected into ONE dropped warning
-    // naming the first (they are mutually exclusive by construction — the resolver returns at
-    // the first one); transfer reasons are collected into ONE transfer warning listing all of
-    // them; cap, floor and override get their own advisory rows.
-    //
-    // OVERRIDE vs CORRELATION (review C-3). On the override path there is no correlation value at
-    // all, so the clamp and the floor must quote the USER'S OWN authored number and must not use
-    // the word "correlation": jetChfOverrideCapped / jetChfOverrideFloored do exactly that. The
-    // previous code did the opposite of what its comment claimed — it fed the authored value into
-    // a "correlation gave Nx" sentence, which is the one thing the comment said to avoid.
-    const authored = flooded.jet.chfMultiplier;
+  }
+  // Warning surface (D-E12-5/6): hard-drop reasons are collected into ONE dropped warning
+  // naming the first (they are mutually exclusive by construction — the resolver returns at
+  // the first one); transfer reasons are collected into ONE transfer warning listing all of
+  // them; cap, floor and override get their own advisory rows.
+  //
+  // OVERRIDE vs CORRELATION (review C-3). On the override path there is no correlation value at
+  // all, so the clamp and the floor must quote the USER'S OWN authored number and must not use
+  // the word "correlation": jetChfOverrideCapped / jetChfOverrideFloored do exactly that. The
+  // previous code did the opposite of what its comment claimed — it fed the authored value into
+  // a "correlation gave Nx" sentence, which is the one thing the comment said to avoid.
+  //
+  // Built from the LEVEL'S OWN verdict (E12δ), so a withdrawn credit publishes the withdrawal and
+  // a standing one publishes its advisories, on the same iterate that produced the ratio.
+  const buildJetWarnings = (jr: JetChfResult): SimWarning[] => {
+    const out: SimWarning[] = [];
+    const authored = flooded.jet?.chfMultiplier;
     let transfer = '';
-    for (const r of jet.reasons) {
+    for (const r of jr.reasons) {
       if (isJetChfHardDrop(r)) {
-        jetWarnings.push(jetChfDropped(r));
+        out.push(jetChfDropped(r));
       } else if (r === 'override') {
-        jetWarnings.push(jetChfOverride(authored ?? 0));
+        out.push(jetChfOverride(authored ?? 0));
       } else if (r === 'capped') {
-        jetWarnings.push(
-          authored !== undefined ? jetChfOverrideCapped(authored) : jetChfCapped(jet.rawMultiplier),
+        out.push(
+          authored !== undefined ? jetChfOverrideCapped(authored) : jetChfCapped(jr.rawMultiplier),
         );
       } else if (r === 'floored') {
-        jetWarnings.push(
+        out.push(
           authored !== undefined
             ? jetChfOverrideFloored(authored)
-            : jetChfFloored(jet.rawMultiplier),
+            : jetChfFloored(jr.rawMultiplier),
         );
       } else {
         if (transfer !== '') transfer += ', ';
         transfer += r;
       }
     }
-    if (transfer !== '') jetWarnings.push(jetChfTransfer(transfer));
-  }
-  // The per-face divisor scale. `applied` false ⇒ 1.0 exactly ⇒ q/1.0 === q in IEEE-754, so the
-  // walk below is byte-identical to the pre-E12 walk on every jet-absent run.
-  const jetM = jet.applied ? jet.multiplier : 1;
+    if (transfer !== '') out.push(jetChfTransfer(transfer));
+    return out;
+  };
 
   // v0.7 cross-solve warm start. The length check is the whole geometry guard: a field from a
   // different grid is silently ignored (a wrong-length field cannot be sampled at all, and a
@@ -565,10 +534,60 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       coreWarnings.push(cooperRange());
     }
 
+    // --- E12δ (#57): THE ELIGIBILITY VERDICT IS THIS ITERATE'S OWN ------------------------------
+    // The guard tests the ELIGIBLE set, not the footprint: the seam below walks SUBMERGED faces
+    // only (`if (sub[i] !== 1) continue`), so the set that can actually receive the credit is
+    // footprint ∧ submerged. Testing the footprint alone let a jet aimed at a DRY top face
+    // report `applied` with a full transfer/cap/override advisory surface while no face received
+    // anything — on a solid plate every `+z` face lives in the top layer, so ANY floodLevel < 1
+    // made the credit structurally impossible.
+    //
+    // WHICH LEVEL — the DIRECTION GUARANTEE. The verdict is computed here, from THIS solve's own
+    // `sub`, i.e. at exactly the level whose faces the seam is about to divide. That makes the
+    // guarantee two-sided and unconditional on every arm, M1 and chargeInverse alike:
+    // `applied` is true if and only if at least one face receives the credit at the level the run
+    // reports. No credit that could have landed is dropped, AND no credit is reported that landed
+    // on nothing. The charge loop's accepted iterate carries its own verdict out through
+    // CoreOutcome, exactly as it carries its own chfRatio, so the accepted iterate's verdict is
+    // the run's verdict. (The multiplier itself is still resolved once per run and is genuinely
+    // level-independent; only eligibility moves.) On the M1 arm this is the same mask at the same
+    // level as before — byte-identical.
+    let levelJet = jetResolved;
+    let jetFace: Uint8Array | null = null;
+    if (levelJet.applied && jetCandidate !== null) {
+      const candidate = Uint8Array.from(jetCandidate);
+      let eligible = false;
+      for (let f = 0; f < candidate.length; f++) {
+        if (sub[f] !== 1) candidate[f] = 0;
+        else if (candidate[f] === 1) eligible = true;
+      }
+      if (eligible) {
+        jetFace = candidate;
+      } else {
+        // A syntactically valid rect can still miss the physical top-facing surface entirely, or
+        // hit one that is above the liquid line. Withdraw the credit before publishing
+        // diagnostics so no override/transfer/cap advisory can claim an effective ceiling that
+        // lands on no face.
+        levelJet = {
+          ...levelJet,
+          multiplier: 1,
+          applied: false,
+          capped: false,
+          floored: false,
+          reasons: ['targetNoOverlap'],
+        };
+      }
+    }
+    // The per-face divisor scale. `applied` false ⇒ 1.0 exactly ⇒ q/1.0 === q in IEEE-754, so
+    // the walk below is byte-identical to the pre-E12 walk on every jet-absent run.
+    const jetM = levelJet.applied ? levelJet.multiplier : 1;
+
     // E12: the jet warnings ride the SAME emission point as cooperRange — once per solve that
     // actually runs the pool closure, never on the vapor-only path above (no CHF check runs
     // there), so the charge loop's keep-only-the-accepted-iterate rule applies to them unchanged.
-    for (const jw of jetWarnings) coreWarnings.push(jw);
+    if (flooded.jet) {
+      for (const jw of buildJetWarnings(levelJet)) coreWarnings.push(jw);
+    }
 
     // --- one evaluation of G (w = null ⇒ bootstrap at uniform flux) --------------
     let prevT: Float64Array | undefined;
@@ -621,8 +640,8 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
      *  to another mode). Checked on the FIRST evaluation of whichever bootstrap ran. */
     const hardFailOutcome = (ev: Evaluation): CoreOutcome => ({
       kind: 'ok', sol: ev.sol, robin: ev.robin, warnings: coreWarnings, Q: ev.Q, chfRatio: 0, chfEvaluable: false,
-      jetApplied: jet.applied, jetMultiplier: jetM, jetCapped: jet.capped,
-      jetFloored: jet.floored, hardFailed: true,
+      jetApplied: levelJet.applied, jetMultiplier: jetM, jetCapped: levelJet.capped,
+      jetFloored: levelJet.floored, hardFailed: true,
     });
     /**
      * Is a sampled warm wall field USABLE as a Picard bootstrap? ONE predicate, two conditions, both
@@ -791,13 +810,13 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     if (chfEvaluable) {
       chfRatio = peakEffQpp / qCHF;
       if (chfRatio >= CHF_WARN_RATIO)
-        coreWarnings.push(floodedChfMargin(chfRatio, jet.applied, jetM));
+        coreWarnings.push(floodedChfMargin(chfRatio, levelJet.applied, jetM));
     }
 
     return {
       kind: 'ok', sol: solF, robin: accepted.robin, warnings: coreWarnings, Q: QFinal, chfRatio, chfEvaluable,
-      jetApplied: jet.applied, jetMultiplier: jetM, jetCapped: jet.capped,
-      jetFloored: jet.floored, hardFailed: false,
+      jetApplied: levelJet.applied, jetMultiplier: jetM, jetCapped: levelJet.capped,
+      jetFloored: levelJet.floored, hardFailed: false,
     };
   };
 
