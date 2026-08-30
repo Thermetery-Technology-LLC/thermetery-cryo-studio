@@ -766,6 +766,18 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     const rM = jetChfMultiplier(mid, sat);
     expect(rM.applied, reasonsOf(rM)).toBe(false);
     expect(rM.reasons, reasonsOf(rM)).toContain('nozzleOverlap');
+
+    // (d) A singleton has no adjacent bore, so pitch cannot create an overlap. The diameter still
+    // fits the authored target and all other correlation gates remain authoritative.
+    const single = refSpec(1.0);
+    single.jets = 1;
+    single.pitch = 1e-3;
+    single.nozzleDiameter = 1.2e-3;
+    single.standoff = 1e-3;
+    single.target = { x: 0, y: 0, w: 2e-3, d: 2e-3 };
+    const rS = jetChfMultiplier(single, sat);
+    expect(rS.applied, reasonsOf(rS)).toBe(true);
+    expect(rS.reasons, reasonsOf(rS)).not.toContain('nozzleOverlap');
   });
 
   // --- 13c. E12ε finding 3: EXTREME-BUT-FINITE FOOTPRINT RECT ------------------------------------

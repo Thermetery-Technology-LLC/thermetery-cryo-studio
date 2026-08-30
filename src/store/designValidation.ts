@@ -128,16 +128,16 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
  * value checks. Their failure mode is the opposite one: the whole block drops, which withdraws
  * credit rather than inventing it, and the panel cannot author any of those states (the fields
  * clamp at 1 / 0.001 mm / 0.001 mm / 0 mm). Finiteness stays a reader-side floor everywhere:
- * JSON cannot carry NaN or ∞, so a non-finite value is corruption, not an authoring choice.
+ * JSON.parse can overflow a numeric token such as 1e400 to Infinity, so non-finite values are corruption, not an authoring choice.
  */
 function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   const j = value as Record<string, unknown>;
   const finitePos = (v: unknown): v is number => finiteNumber(v) && v > 0;
-  /** E12ε: SUPPLIED = present and numeric. `undefined`/`null` read as absent. */
-  const supplied = (v: unknown): v is number => v !== undefined && v !== null && typeof v === 'number';
-  /** E12ε: present but not a number — unpreservable, so it rejects the block. */
-  const wrongType = (v: unknown): boolean => v !== undefined && v !== null && typeof v !== 'number';
+  /** SUPPLIED = present and finite numeric. `undefined`/`null` read as absent. */
+  const supplied = (v: unknown): v is number => v !== undefined && v !== null && finiteNumber(v);
+  /** Present but not a finite number — unpreservable, so it rejects the whole block. */
+  const wrongType = (v: unknown): boolean => v !== undefined && v !== null && !finiteNumber(v);
   if (
     !finiteNumber(j.jets) ||
     !Number.isSafeInteger(j.jets) ||

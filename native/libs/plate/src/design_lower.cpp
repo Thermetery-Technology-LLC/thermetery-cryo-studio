@@ -69,12 +69,12 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   auto finitePos = [&](const nlohmann::ordered_json& v) {
     return finiteNum(v) && v.get<double>() > 0.0;
   };
-  // E12ε: SUPPLIED = present, not null, and numeric; wrongType = present, not null, not numeric.
+  // SUPPLIED = present, not null, and finite numeric; wrongType = present but not finite numeric.
   auto supplied = [&](const char* key) {
-    return j.contains(key) && !j[key].is_null() && j[key].is_number();
+    return j.contains(key) && !j[key].is_null() && finiteNum(j[key]);
   };
   auto wrongType = [&](const char* key) {
-    return j.contains(key) && !j[key].is_null() && !j[key].is_number();
+    return j.contains(key) && !j[key].is_null() && !finiteNum(j[key]);
   };
   if (!j.is_object()) return std::nullopt;
   if (!j.contains("jets") || !finiteNum(j["jets"])) return std::nullopt;

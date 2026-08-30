@@ -682,6 +682,14 @@ describe('parseDesignFile persisted-section presence', () => {
     for (const jet of bad) {
       expect('jet' in parsed(designJson({ plate: { jet } })).plate.values).toBe(false);
     }
+    // JSON.parse accepts the numeric grammar even when the result overflows binary64. Preserve
+    // must never retain Infinity: JSON.stringify would turn it into null, then a later reload
+    // would erase the override and silently restore correlation credit.
+    const overflowedOverride = designJson({
+      plate: { jet: { ...ok, chfMultiplier: 1 } },
+    }).replace('"chfMultiplier":1', '"chfMultiplier":1e400');
+    expect('jet' in parsed(overflowedOverride).plate.values).toBe(false);
+
     // `null` reads as ABSENT for an optional key (the E9/α density/cp house rule), so a null
     // escape hatch loads the array on the correlation path — it does not reject the block.
     const nulled = parsed(designJson({ plate: { jet: { ...ok, chfMultiplier: null } } })).plate.values.jet!;

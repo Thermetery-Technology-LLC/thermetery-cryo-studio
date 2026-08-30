@@ -358,11 +358,11 @@ std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   auto finitePos = [&](const ojson& v) { return finiteNum(v) && v.get<double>() > 0.0; };
   // E12ε: SUPPLIED = present, not null, and numeric.
   auto supplied = [&](const char* key) {
-    return j.contains(key) && !j[key].is_null() && j[key].is_number();
+    return j.contains(key) && !j[key].is_null() && finiteNum(j[key]);
   };
-  // E12ε: present but not a number — unpreservable, so it rejects the block.
+  // Present but not a finite number — unpreservable, so it rejects the block.
   auto wrongType = [&](const char* key) {
-    return j.contains(key) && !j[key].is_null() && !j[key].is_number();
+    return j.contains(key) && !j[key].is_null() && !finiteNum(j[key]);
   };
   if (!j.is_object()) return std::nullopt;
   if (!j.contains("jets") || !finiteNum(j["jets"])) return std::nullopt;

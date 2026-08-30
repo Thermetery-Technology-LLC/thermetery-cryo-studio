@@ -780,8 +780,8 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   }
 
   // --- E12ε F1 HARD GATE: OVERLAPPING NOZZLE BORES ------------------------------------------------
-  // D_n > pitch ⇒ adjacent bores intersect ⇒ the array cannot be drilled, so there is no rig for
-  // Eq. (9) to describe. WITHDRAWN, not derated, exactly like the span gate below.
+  // For a multi-nozzle array, D_n > pitch ⇒ adjacent bores intersect ⇒ the array cannot be drilled,
+  // so there is no rig for Eq. (9) to describe. WITHDRAWN, not derated, exactly like the span gate below.
   //
   // THE BOUNDARY IS EQUALITY-INCLUSIVE: D_n === pitch is tangent bores, buildable, ALLOWED — the
   // comparison is strictly `>`, tested at D_n === pitch and at the next representable double above
@@ -789,7 +789,7 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   // keeps its established reason. What this adds is the band pitch < D_n < √2·pitch, which
   // evaluated, applied, and at one ulp of overlap CAPPED at 3.00× Zuber.
   // Native twin: jetChf.cpp, JetChfReason::NozzleOverlap.
-  if (dn > spec.pitch) {
+  if (spec.jets > 1 && dn > spec.pitch) {
     out.reasons.push('nozzleOverlap');
     return out;
   }
