@@ -877,6 +877,19 @@ void nozzleOverlapBoundary() {
   check(std::sqrt(2.0) * mid.pitch - mid.nozzleDiameter > 0,
         "nozzle overlap: the mid-band probe passes the OLD charLength gate (so it is new coverage)");
   check(!rM.applied, "nozzle overlap: 6 mm bores on a 5 mm pitch are DROPPED", reasonsOf(rM));
+
+  // (d) A singleton has no adjacent bore, so pitch cannot create an overlap. The diameter still
+  // fits the authored target and all other correlation gates remain authoritative.
+  cryo::FloodedJetSpec single = refSpec(1.0);
+  single.jets = 1;
+  single.pitch = 1e-3;
+  single.nozzleDiameter = 1.2e-3;
+  single.standoff = 1e-3;
+  single.target = cryo::FloodedJetTarget{0, 0, 2e-3, 2e-3};
+  const JetChfResult rS = cp::jetChfMultiplier(single, sat);
+  check(rS.applied, "nozzle overlap: a singleton is not rejected by its unused pitch", reasonsOf(rS));
+  check(!hasReason(rS, JetChfReason::NozzleOverlap),
+        "nozzle overlap: singleton carries no overlap reason", reasonsOf(rS));
 }
 
 // --- 13c. E12e finding 3: EXTREME-BUT-FINITE FOOTPRINT RECT -------------------------------------
