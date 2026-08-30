@@ -102,7 +102,14 @@ copy has a single place to read from.
   too large for any grid to index is rejected rather than stamped, and a **floored** credit now
   prints the plain-Zuber margin sentence rather than "the jet-informed ceiling (up to 1.00×)" —
   at 1.00× the effective ceiling IS the plain Zuber ceiling, and the floor is still disclosed on
-  its own row. The printed claim stays a threshold check with a jet-informed ceiling, not a burnout
+  its own row. And what you author is what gets judged: **the loaders no longer quietly discard a
+  jet value they disagree with.** A zero or negative multiplier override, a footprint with no
+  extent, and a zero drive number all survive save → reload exactly as written, and the SOLVE is
+  what refuses them, in a warning you can read — where before, dropping the override silently
+  promoted the array back onto the correlation and handed it a credit nobody asked for, and
+  dropping a zero-extent footprint deleted the whole array the panel had only warned about.
+  Writing two drive numbers is still the spec error it always was, and now a zero counts as one of
+  them. The printed claim stays a threshold check with a jet-informed ceiling, not a burnout
   prediction. Correlation of record: Devahdhanush & Mudawar, *Int. J. Heat Mass Transfer* 169
   (2021) 120857, Eq. (9) (MAE 16.7 %); full provenance, the byte-freeze matrix and the
   solve-for-band re-measure are in
