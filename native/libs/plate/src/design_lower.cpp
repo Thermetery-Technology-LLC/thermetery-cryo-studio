@@ -36,13 +36,14 @@ constexpr double kDefaultVoxelSize = 1e-3;       // m
 // input.ihsBlock / maxSolidCells notes below, same failure, same fix). Absent block ⇒ nothing
 // attached ⇒ jet-absent lowering is byte-identical to before this existed.
 //
-// The validation is the MINIMAL shape check: an integral jet count in
-// [1, cryo::FLOODED_JET_COUNT_MAX], finite/positive shape, a positive-extent target, and EXACTLY
-// ONE drive — none, or two of the three, is the D-E12-5 spec error that would DROP the credit, and
-// adopting it would lower an input the solve is guaranteed to refuse. Malformed ⇒ ABSENT (the
-// ihsBlock/transient "malformed stays absent" rule). Envelope semantics — the transfer bands, the
-// hard drops, the cap and the floor — are the engine's and reach the user as its warnings; nothing
-// here duplicates or pre-empts them.
+// The validation is the MINIMAL shape check, field-for-field the same rule as the app-side reader
+// (cryo::app::parseJetConfig): an integral jet count in [1, cryo::FLOODED_JET_COUNT_MAX],
+// finite/positive shape, a finite target, and EXACTLY ONE SUPPLIED drive — none, or two of the
+// three, is the D-E12-5 spec error that would DROP the credit, and adopting it would lower an
+// input the solve is guaranteed to refuse. Malformed ⇒ ABSENT (the ihsBlock/transient "malformed
+// stays absent" rule). Envelope semantics — the transfer bands, the hard drops, the cap and the
+// floor — are the engine's and reach the user as its warnings; nothing here duplicates or
+// pre-empts them.
 //
 // READER PARITY. This reader and the app-side cryo::app::parseJetConfig are pinned EQUAL (valid
 // and malformed) by cryostudio::design_lower_jet, which compares the canonical inputs the two
@@ -51,6 +52,24 @@ constexpr double kDefaultVoxelSize = 1e-3;       // m
 // drive the app's did not. Ruling R7 closed that: parseJetConfig now models the drive, the closed
 // CR range and the three-way exclusivity, so the from-cycle rows sit in the SHARED parity table
 // and the valid from-cycle cases are pinned on both readers at once.
+//
+// E12ε findings 5/6/7 — THIS READER FOLLOWS THE SAME ONE RULE AS THE OTHER TWO
+// (cryo::app::parseJetConfig, which carries the full rationale, and the web sanitizeJetConfig):
+// **structure is the reader's, value is the ENGINE's.** SUPPLIED = the key is present and carries
+// a JSON number (null reads as absent); a supplied number is carried VERBATIM — zero, negative,
+// out of band — because jetChfMultiplier() is the sole authority on whether a spec earns credit
+// and it hard-drops what it cannot honour, in a warning the user reads. A key present but carrying
+// a NON-NUMBER cannot be preserved at all, so that residue rejects the WHOLE block. Dropping an
+// authored value silently is not "no opinion": on the escape hatch it promotes the spec onto the
+// correlation path (up to 3.00x), on the drives it launders two supplied drives into one, and on
+// the target it deletes an array the UI itself authors and merely warns about.
+// This reader is the one the legacy CLI paths use, so it must reach the SAME verdict as the app
+// reader on every one of those inputs — that equality is what design_lower_jet_test pins.
+// The E12γ THREE-way XOR survives unchanged in SHAPE: the two numeric drives are counted by
+// SUPPLIED-ness, `fromCycle` by the literal `true` that engages it, and the count must be 1.
+// `circulationRatio` also keeps its E12γ whole-block rejection — the plate engine never reads it,
+// so there is no engine authority to hard-drop an out-of-band CR, which is precisely the condition
+// the preserve rule requires.
 std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& doc) {
   if (!doc.is_object() || !doc.contains("plate") || !doc["plate"].is_object()) return std::nullopt;
   const nlohmann::ordered_json& plate = doc["plate"];
@@ -61,6 +80,13 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   };
   auto finitePos = [&](const nlohmann::ordered_json& v) {
     return finiteNum(v) && v.get<double>() > 0.0;
+  };
+  // E12ε: SUPPLIED = present, not null, and numeric; wrongType = present, not null, not numeric.
+  auto supplied = [&](const char* key) {
+    return j.contains(key) && !j[key].is_null() && j[key].is_number();
+  };
+  auto wrongType = [&](const char* key) {
+    return j.contains(key) && !j[key].is_null() && !j[key].is_number();
   };
   if (!j.is_object()) return std::nullopt;
   if (!j.contains("jets") || !finiteNum(j["jets"])) return std::nullopt;
@@ -77,9 +103,11 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   for (const char* key : {"x", "y", "w", "d"}) {
     if (!t.contains(key) || !finiteNum(t[key])) return std::nullopt;
   }
-  if (!(t["w"].get<double>() > 0) || !(t["d"].get<double>() > 0)) return std::nullopt;
-  const bool hasVel = j.contains("nozzleVelocity") && finitePos(j["nozzleVelocity"]);
-  const bool hasFlow = j.contains("volumetricFlow") && finitePos(j["volumetricFlow"]);
+  // E12ε F7: NO sign test on w/d — the engine hard-drops a non-positive extent as TargetRange.
+  // E12ε F6: the drive XOR is on KEY PRESENCE, matching resolveDrive's has_value().
+  if (wrongType("nozzleVelocity") || wrongType("volumetricFlow")) return std::nullopt;
+  const bool hasVel = supplied("nozzleVelocity");
+  const bool hasFlow = supplied("volumetricFlow");
   // E12γ (R1): the drive is a THREE-way XOR. `fromCycle` counts as a drive here even though this
   // path can never resolve it — a design lowered for the legacy CLI runs plate-local, where the
   // engine's FromCycleUnresolved hard-drop is the honest answer AND the visible one (a
@@ -114,10 +142,10 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   else if (hasFlow) spec.volumetricFlow = j["volumetricFlow"].get<double>();
   else spec.fromCycle = true;
   spec.circulationRatio = circulationRatio;
-  // The labeled escape hatch rides present-IFF-authored and is carried FAITHFULLY (the engine owns
-  // the cap and the floor and says so in its own warning); a malformed value drops just this key.
-  if (j.contains("chfMultiplier") && finitePos(j["chfMultiplier"]))
-    spec.chfMultiplier = j["chfMultiplier"].get<double>();
+  // E12ε F5: the labeled escape hatch rides present-IFF-authored and is carried VERBATIM — the
+  // engine owns the cap, the floor AND the refusal, and says so in its own warning.
+  if (wrongType("chfMultiplier")) return std::nullopt;
+  if (supplied("chfMultiplier")) spec.chfMultiplier = j["chfMultiplier"].get<double>();
   return spec;
 }
 

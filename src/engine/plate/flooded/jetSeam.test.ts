@@ -203,6 +203,35 @@ describe('E12 jet footprint stamping', () => {
     expect(Array.from(mask)).toEqual([0, 0, 0, 0, 0, 1]);
   });
 
+  // E12ε F3, THE TWIN CHECK — asserted, not assumed. The finding is a NATIVE undefined-behaviour
+  // defect: there the four column bounds are cast to int64_t, and a conversion whose truncated
+  // value will not fit is UB, so an extreme-but-finite far edge was a hazard. THIS engine cannot
+  // have that class — f64 all the way, Math.floor(1e20) is a well-defined 1e20 and the `i1 > nx-1`
+  // clamp reduces it — but "cannot" is a claim, so it gets a pin. Both engines must return an
+  // EMPTY mask (not a wrong one, not a crash) for every rect the resolver would now hard-drop.
+  it('E12ε F3 twin: extreme, infinite and NaN footprint rects stamp nothing and never misbehave', () => {
+    const dx = 1e-3;
+    const wetted = [0, 1, 2, 3];
+    const dir = [5, 5, 5, 5];
+    const stampedCount = (t: FloodedJetTarget): number => {
+      const m = classifyJetFootprint(4, 4, dx, wetted, dir, t);
+      let n = 0;
+      for (let f = 0; f < wetted.length; f++) n += m[f];
+      return n;
+    };
+    // The control: a sane rect over the whole 4x4 grid stamps all four columns.
+    expect(stampedCount({ x: 0, y: 0, w: 4 * dx, d: 4 * dx })).toBe(4);
+    // A rect starting past the grid stamps nothing however extreme its far edge is.
+    expect(stampedCount({ x: 1e17, y: 1e17, w: 15e-3, d: 15e-3 })).toBe(0);
+    expect(stampedCount({ x: Infinity, y: 0, w: 15e-3, d: 15e-3 })).toBe(0);
+    // NaN bounds describe no column at all — empty mask, no exception, no NaN index.
+    expect(stampedCount({ x: Number.NaN, y: 0, w: 15e-3, d: 15e-3 })).toBe(0);
+    expect(stampedCount({ x: 0, y: 0, w: Number.NaN, d: 15e-3 })).toBe(0);
+    // A rect that COVERS the grid with an unindexable far edge clamps to the grid rather than
+    // producing a garbage column count. (This is the leg the native cast could not do at all.)
+    expect(stampedCount({ x: 0, y: 0, w: 1e17, d: 1e17 })).toBe(4);
+  });
+
   // #56 AC-3, the case the orientation filter alone cannot close (E12δ). A cross-drilled channel
   // is open at both x walls, so classifyVoids marks it VOID_OUTSIDE and `allExceptBase` WETS it —
   // and the solid immediately beneath it presents a canonical `+z` FLOOR. `dir` cannot tell that
@@ -287,9 +316,13 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     // confined→unconfined configuration transfer fires on EVERY applied correlation credit) and no
     // drop did. The message text is byte-pinned against the native twin.
     expect(hasCode(jet, 'JET_CHF_TRANSFER'), messageOf(jet, 'JET_CHF_TRANSFER')).toBe(true);
+    // E12ε F2: TWO rows now. `messageOf` returns the first, which is the standing configuration
+    // claim; the quantified envelope row follows it and no longer lists configurationTransfer.
+    // The full split is pinned in its own case below.
     expect(messageOf(jet, 'JET_CHF_TRANSFER')).toBe(
-      'jet CHF: correlation transfer outside the fitted database (configurationTransfer, ' +
-        'densityRatioTransfer) - the jet-informed ceiling carries +/-30-50% uncertainty.',
+      'jet CHF: the correlation is fitted on CONFINED jets and this product is an unconfined ' +
+        'submerged jet (configurationTransfer) - an UNQUANTIFIED bias, OPTIMISTIC for a ceiling; ' +
+        'no numeric range is claimed.',
     );
     expect(hasCode(jet, 'JET_CHF_DROPPED')).toBe(false);
   });
@@ -509,6 +542,86 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     expect(faint.chf.jetMultiplier).toBe(1.0);
     expect(messageOf(faint, 'JET_CHF_FLOORED')).toContain('correlation gave');
     expect(Object.is(faint.chf.ratio, ratio0)).toBe(true);
+  });
+
+  // E12ε F2: THE CONFIGURATION TRANSFER IS ITS OWN, UNQUANTIFIED ROW. The confined→unconfined
+  // transfer has NO magnitude anywhere in the model ([P2] §2.1 gives a DIRECTION and no number).
+  // Folding it into the same sentence as the numeric-envelope transfers lent it the "+/-30-50%"
+  // band, which is the FITTED-DATABASE transfer figure and says nothing about confinement. The two
+  // claims differ in KIND and get separate rows. Native twin: jet_seam_test.cpp
+  // configurationTransferIsItsOwnRow.
+  it('JET_CHF_TRANSFER: the standing configuration claim is a SEPARATE, number-free row', { timeout: 120_000 }, () => {
+    const jet = run(withJet(jetSpec(1.0, WHOLE_PLATE)));
+    expect(jet.chf.jetApplied).toBe(true);
+    const rows = jet.result.warnings.filter((w) => w.code === 'JET_CHF_TRANSFER').map((w) => w.message);
+    expect(rows.length, rows.join(' | ')).toBe(2);
+
+    // Row 1 — the STANDING configuration transfer: names the reason, states the direction, quotes
+    // NO numeric range at all. Byte-identical to the native factory.
+    expect(rows[0]).toBe(
+      'jet CHF: the correlation is fitted on CONFINED jets and this product is an unconfined ' +
+        'submerged jet (configurationTransfer) - an UNQUANTIFIED bias, OPTIMISTIC for a ceiling; ' +
+        'no numeric range is claimed.',
+    );
+    expect(rows[0]).not.toContain('%');
+    expect(rows[0]).not.toContain('30-50');
+    expect(rows[0]).not.toContain('25-45');
+
+    // Row 2 — the QUANTIFIED envelope transfers: text byte-unchanged, minus the reason that never
+    // belonged in it.
+    expect(rows[1]).toBe(
+      'jet CHF: correlation transfer outside the fitted database (densityRatioTransfer) - the ' +
+        'jet-informed ceiling carries +/-30-50% uncertainty.',
+    );
+    expect(rows[1]).not.toContain('configurationTransfer');
+  });
+
+  // E12ε F4: THE MARGIN SENTENCE IS KEYED ON THE EFFECTIVE STATE. A FLOORED credit is `applied`
+  // with M = 1.00, so the effective ceiling inside the footprint IS the plain Zuber ceiling.
+  // Printing "of the jet-informed CHF ceiling (up to 1.00x Zuber inside the footprint)" dresses
+  // the plain pool limit up as a jet result and quotes a multiplier that bought nothing.
+  // The rig is LOADED to 250 W so the margin warning actually fires — without that every
+  // assertion about its text is vacuous. Native twin: jet_seam_test.cpp
+  // flooredMarginUsesTheEffectiveState.
+  it('FLOODED_CHF_MARGIN: a FLOORED credit prints the plain-Zuber sentence, not a 1.00x jet one', { timeout: 240_000 }, () => {
+    const loaded = boxInput();
+    loaded.load.sources[0].power = 250;
+    const base = run(loaded);
+    const baseMsg = messageOf(base, 'FLOODED_CHF_MARGIN');
+    expect(baseMsg, 'the jet-absent rig really does warn (non-vacuous)').not.toBe('(absent)');
+
+    // (a) OVERRIDE path: an authored 0.80x is floored to 1.00x.
+    const ov = run(withJet({ ...jetSpec(1.0, WHOLE_PLATE), chfMultiplier: 0.8 }, loaded));
+    expect(ov.chf.jetApplied).toBe(true);
+    expect(ov.chf.jetFloored).toBe(true);
+    expect(ov.chf.jetMultiplier).toBe(1.0);
+    const ovMsg = messageOf(ov, 'FLOODED_CHF_MARGIN');
+    expect(ovMsg).toBe(baseMsg);
+    expect(ovMsg).not.toContain('jet-informed');
+    expect(ovMsg).not.toContain('up to 1.00x');
+    // The floor is still DISCLOSED — the wording change hides nothing.
+    expect(hasCode(ov, 'JET_CHF_FLOORED')).toBe(true);
+
+    // (b) CORRELATION path: an in-envelope weak array floors on its own.
+    const faint = run(
+      withJet(
+        { ...jetSpec(0.125, WHOLE_PLATE, 1, 20e-3), nozzleDiameter: 0.4e-3, standoff: 2e-3 },
+        loaded,
+      ),
+    );
+    expect(faint.chf.jetApplied).toBe(true);
+    expect(faint.chf.jetFloored).toBe(true);
+    expect(messageOf(faint, 'FLOODED_CHF_MARGIN')).toBe(baseMsg);
+    expect(hasCode(faint, 'JET_CHF_FLOORED')).toBe(true);
+
+    // (c) CONTROL — an UNfloored applied credit still gets the jet wording. The fix keys on the
+    // effective state, it does not delete the jet arm.
+    const live = run(withJet(jetSpec(2.0, WHOLE_PLATE), loaded)); // the cap binds: M = 3.00
+    expect(live.chf.jetMultiplier).toBe(3.0);
+    expect(live.chf.jetFloored).toBe(false);
+    expect(messageOf(live, 'FLOODED_CHF_MARGIN')).toContain(
+      '% of the jet-informed CHF ceiling (up to 3.00x Zuber inside the footprint)',
+    );
   });
 
   // B-1/C-1: THE MARGIN SENTENCE NAMES THE DENOMINATOR IT ACTUALLY USED. The one string a user

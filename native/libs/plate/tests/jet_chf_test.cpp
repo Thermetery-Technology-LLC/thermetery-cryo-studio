@@ -971,6 +971,19 @@ void hardDropClass() {
     s.target = cryo::FloodedJetTarget{0, 0, 6e-3, 6e-3};  // 3x3 at 5 mm spans 10 mm
     cases.push_back({"footprint span", s, sat, JetChfReason::FootprintSpan});
   }
+  {  // E12ε F1: overlapping bores. Inside this table so the hard-drop CONTRACT (exactly 1.0,
+     // applied false, classified hard-drop) is asserted for the new reason too, not just its
+     // boundary. 6 mm on a 5 mm pitch, on a footprint wide enough that A_r stays < 1.
+    cryo::FloodedJetSpec s = refSpec(1.0);
+    s.nozzleDiameter = 6e-3;
+    s.target = cryo::FloodedJetTarget{0, 0, 60e-3, 60e-3};
+    cases.push_back({"nozzle overlap", s, sat, JetChfReason::NozzleOverlap});
+  }
+  {  // E12ε F3: an unindexable footprint rect.
+    cryo::FloodedJetSpec s = refSpec(1.0);
+    s.target = cryo::FloodedJetTarget{0, 0, 1e17, 15e-3};
+    cases.push_back({"unindexable target rect", s, sat, JetChfReason::TargetRange});
+  }
   for (const Case& c : cases) {
     const JetChfResult r = cp::jetChfMultiplier(c.spec, c.sat);
     const std::string tag = std::string("hard-drop [") + c.what + "]";
@@ -987,6 +1000,96 @@ void hardDropClass() {
   const JetChfResult r = cp::jetChfMultiplier(ovNoTarget, sat);
   check(!r.applied && hasReason(r, JetChfReason::TargetRange),
         "hard-drop: an override cannot bypass the footprint check", reasonsOf(r));
+}
+
+// --- 13b. E12e finding 1: OVERLAPPING NOZZLES ARE PHYSICALLY IMPOSSIBLE -------------------------
+// D_n > pitch means adjacent nozzle bores intersect: the "array" does not exist as hardware, so
+// Eq. (9) would be evaluated on a geometry no rig can be built to. The gate is a HARD DROP, and
+// its boundary is EQUALITY-INCLUSIVE: D_n == pitch is tangent bores, which IS buildable and stays
+// ALLOWED. The pair below is the boundary, tested at the tightest resolution f64 has — the pitch
+// itself, and the next representable double above it.
+//
+// NOTE the gate this does NOT duplicate: the pre-existing `geometryDegenerate` (√2·L_c − D_n ≤ 0)
+// only bites at D_n ≥ √2·pitch. The whole band pitch < D_n < √2·pitch — a 41 % window of
+// physically impossible arrays — evaluated and published an applied credit before this gate.
+void nozzleOverlapBoundary() {
+  const JetChfSat sat = designSat();
+  const double pitch = 5e-3;
+
+  // (a) EQUALITY — tangent bores, buildable, ALLOWED.
+  cryo::FloodedJetSpec tangent = refSpec(1.0);
+  tangent.pitch = pitch;
+  tangent.nozzleDiameter = pitch;  // D == pitch exactly
+  const JetChfResult rT = cp::jetChfMultiplier(tangent, sat);
+  check(rT.applied, "nozzle overlap: D == pitch (tangent bores) is ALLOWED", reasonsOf(rT));
+  check(rT.multiplier > 1.0, "nozzle overlap: the tangent case still earns a real credit",
+        num(rT.multiplier));
+
+  // (b) pitch + 1 ulp — the bores now intersect, by the smallest amount f64 can express.
+  cryo::FloodedJetSpec overlap = refSpec(1.0);
+  overlap.pitch = pitch;
+  overlap.nozzleDiameter = std::nextafter(pitch, std::numeric_limits<double>::infinity());
+  check(overlap.nozzleDiameter > pitch,
+        "nozzle overlap: the +ulp probe really is above the pitch");
+  const JetChfResult rO = cp::jetChfMultiplier(overlap, sat);
+  check(!rO.applied, "nozzle overlap: D == pitch + 1 ulp is DROPPED", reasonsOf(rO));
+  check(rO.multiplier == 1.0, "nozzle overlap: the dropped credit returns EXACTLY 1.0",
+        num(rO.multiplier));
+
+  // (c) mid-band: the case the old code published a credit for. 6 mm bores on a 5 mm pitch is
+  // 1.2x overlap, still short of the √2 degeneracy the old gate caught.
+  cryo::FloodedJetSpec mid = refSpec(1.0);
+  mid.pitch = pitch;
+  mid.nozzleDiameter = 6e-3;
+  mid.target = cryo::FloodedJetTarget{0, 0, 60e-3, 60e-3};  // keep A_r < 1 so ONLY overlap bites
+  const JetChfResult rM = cp::jetChfMultiplier(mid, sat);
+  check(std::sqrt(2.0) * mid.pitch - mid.nozzleDiameter > 0,
+        "nozzle overlap: the mid-band probe passes the OLD charLength gate (so it is new coverage)");
+  check(!rM.applied, "nozzle overlap: 6 mm bores on a 5 mm pitch are DROPPED", reasonsOf(rM));
+}
+
+// --- 13c. E12e finding 3: EXTREME-BUT-FINITE FOOTPRINT RECT -------------------------------------
+// The target rect's FAR EDGES (x+w, y+d) are what the footprint stamper divides by dx and casts to
+// int64. `isfinite(x) && isfinite(w) && w > 0` does not bound that quotient: a finite 1e17 m width
+// on a 1 mm grid produces 1e20, which is not representable as an int64_t, and the C++ conversion
+// is UNDEFINED BEHAVIOUR — not a clamp, not a saturation, not a wrap. The honest answer for a rect
+// no grid can hold is a hard drop at the resolver, so the stamper is never reached with it.
+void extremeFootprintRect() {
+  const JetChfSat sat = designSat();
+  struct Case {
+    const char* what;
+    cryo::FloodedJetTarget target;
+  };
+  const std::vector<Case> cases = {
+      {"width overflows the grid index", cryo::FloodedJetTarget{0.0, 0.0, 1e17, 15e-3}},
+      {"depth overflows the grid index", cryo::FloodedJetTarget{0.0, 0.0, 15e-3, 1e17}},
+      {"origin alone overflows", cryo::FloodedJetTarget{1e17, 1e17, 15e-3, 15e-3}},
+      {"x + w overflows to non-finite",
+       cryo::FloodedJetTarget{1.5e308, 0.0, 1.5e308, 15e-3}},
+  };
+  for (const Case& c : cases) {
+    cryo::FloodedJetSpec s = refSpec(1.0);
+    s.target = c.target;
+    const JetChfResult r = cp::jetChfMultiplier(s, sat);
+    const std::string tag = std::string("extreme rect [") + c.what + "]";
+    check(!r.applied, tag + ": credit withdrawn rather than stamped through a UB cast",
+          reasonsOf(r));
+    check(r.multiplier == 1.0, tag + ": multiplier EXACTLY 1.0", num(r.multiplier));
+    check(hasReason(r, JetChfReason::TargetRange), tag + ": reason targetRange", reasonsOf(r));
+  }
+  // The labeled escape hatch does not buy a pass either: the footprint contract is structural.
+  cryo::FloodedJetSpec ov = refSpec(1.0);
+  ov.target = cryo::FloodedJetTarget{0.0, 0.0, 1e17, 15e-3};
+  ov.chfMultiplier = 2.0;
+  const JetChfResult rOv = cp::jetChfMultiplier(ov, sat);
+  check(!rOv.applied && hasReason(rOv, JetChfReason::TargetRange),
+        "extreme rect: an override cannot bypass the far-edge bound", reasonsOf(rOv));
+  // And the rect that is merely LARGE but still indexable is untouched — this gate bounds the
+  // representable range, it does not invent a size policy.
+  cryo::FloodedJetSpec big = refSpec(1.0);
+  big.target = cryo::FloodedJetTarget{0.0, 0.0, 1.0, 1.0};  // a 1 m x 1 m rect: 1000 cells at 1 mm
+  const JetChfResult rBig = cp::jetChfMultiplier(big, sat);
+  check(rBig.applied, "extreme rect: a merely LARGE (1 m) rect still evaluates", reasonsOf(rBig));
 }
 
 // --- 14. contract invariants over a wide sweep -----------------------------------------------------
@@ -1093,6 +1196,8 @@ int main() {
   transferWarnClass();
   structuralJetCountContract();
   hardDropClass();
+  nozzleOverlapBoundary();
+  extremeFootprintRect();
   contractSweep();
   determinism();
   return exitCode();

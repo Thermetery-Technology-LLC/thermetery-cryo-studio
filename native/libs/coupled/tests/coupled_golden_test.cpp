@@ -29,6 +29,7 @@
 // ============================================================================================
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -304,9 +305,18 @@ void runCoupledCase(const std::string& caseId) {
   const auto gateable = [cycleConverged](const std::string& code) {
     return cycleConverged || code.rfind("SOLVEFOR_", 0) == 0;
   };
+  // E12ε: the ACTUAL side is DE-DUPLICATED, because the expected side is — `warningCodes` is the
+  // web oracle's `Array.from(new Set(...)).sort()` (validation/parity.ts normalizeWarningCodes).
+  // Comparing a multiset against a set only agreed while no case emitted a code twice; finding 2's
+  // transfer split makes JET_CHF_TRANSFER appear twice on every jet case, which this gate reported
+  // as `extra[JET_CHF_TRANSFER/]` for two engines that agree exactly. Row-level duplication is
+  // still pinned — by goldens:check (web byte gate, full honest multiset) and by the message-text
+  // gate in flooded_coolprop_test.
+  std::set<std::string> actCodes;
   std::vector<std::pair<std::string, std::string>> actW, expW;
   for (const cryo::SimWarning& w : r.warnings)
-    if (gateable(w.code)) actW.emplace_back(w.code, std::string());
+    if (gateable(w.code)) actCodes.insert(w.code);
+  for (const std::string& c : actCodes) actW.emplace_back(c, std::string());
   for (const json& c : exWrap.at("warningCodes")) {
     const std::string code = c.get<std::string>();
     if (gateable(code)) expW.emplace_back(code, std::string());

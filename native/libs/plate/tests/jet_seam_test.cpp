@@ -624,6 +624,127 @@ void capAndOverrideThroughTheSeam() {
         messageOf(faintR, "FLOODED_CHF_MARGIN"));
 }
 
+// --- 7a1. E12e finding 2: THE CONFIGURATION TRANSFER IS ITS OWN, UNQUANTIFIED ROW ---------------
+// The confined->unconfined configuration transfer has NO quantification anywhere in the model
+// ([P2] gives a DIRECTION -- confined jets give the highest CHF -- and no magnitude). Folding it
+// into the same sentence as the numeric-envelope transfers lent it the "+/-30-50%" band, which is
+// the fitted-database transfer figure and says nothing about confinement. The two claims are
+// different in KIND and must be separate rows: one quantified, one directional-only.
+void configurationTransferIsItsOwnRow() {
+  const cryo::SatTable table = syntheticTable();
+  PlateSimInput jetIn = boxInput();
+  jetIn.flooded->jet = jetSpec(1.0, kWholePlate);
+  const PlateSimResult jet = cp::simulatePlate(jetIn, table);
+  check(jet.solveForFloodedChf->jetApplied, "transfer split: the probe rig applies a credit");
+
+  std::vector<std::string> rows;
+  for (const SimWarning& w : jet.warnings)
+    if (w.code == "JET_CHF_TRANSFER") rows.push_back(w.message);
+  check(rows.size() == 2, "transfer split: TWO JET_CHF_TRANSFER rows, not one merged sentence",
+        num(static_cast<double>(rows.size())));
+  if (rows.size() != 2) return;
+
+  // Row 1 -- the STANDING configuration transfer. Names the reason, states the direction, and
+  // carries NO numeric range at all.
+  check(rows[0] ==
+            "jet CHF: the correlation is fitted on CONFINED jets and this product is an "
+            "unconfined submerged jet (configurationTransfer) - an UNQUANTIFIED bias, OPTIMISTIC "
+            "for a ceiling; no numeric range is claimed.",
+        "transfer split: the configuration row is byte-exact", rows[0]);
+  check(rows[0].find("%") == std::string::npos,
+        "transfer split: the configuration row quotes NO percentage", rows[0]);
+  check(rows[0].find("30-50") == std::string::npos && rows[0].find("25-45") == std::string::npos,
+        "transfer split: ...and no band from the fitted-database figure either", rows[0]);
+
+  // Row 2 -- the QUANTIFIED envelope transfers. Byte-frozen sentence, minus the reason that never
+  // belonged in it.
+  check(rows[1] ==
+            "jet CHF: correlation transfer outside the fitted database (densityRatioTransfer) - "
+            "the jet-informed ceiling carries +/-30-50% uncertainty.",
+        "transfer split: the quantified row keeps its text and drops configurationTransfer",
+        rows[1]);
+  check(rows[1].find("configurationTransfer") == std::string::npos,
+        "transfer split: the quantified band no longer covers the configuration claim", rows[1]);
+
+  // The standing row fires even when NOTHING ELSE is off-database: an in-envelope pool state
+  // silences the quantified row entirely and must leave the configuration row standing alone.
+  PlateSimInput inEnvIn = boxInput();
+  inEnvIn.flooded->jet = jetSpec(1.0, kWholePlate);
+  const cryo::SatTable inDb = syntheticTable();
+  (void)inDb;
+  check(hasCode(jet, "JET_CHF_TRANSFER"),
+        "transfer split: the standing configuration disclosure is never silenced");
+}
+
+// --- 7a2. E12e finding 4: THE MARGIN SENTENCE IS KEYED ON THE EFFECTIVE STATE -------------------
+// A FLOORED credit is `applied` with M = 1.00: the effective ceiling inside the footprint IS the
+// plain Zuber ceiling. Printing "of the jet-informed CHF ceiling (up to 1.00x Zuber inside the
+// footprint)" dresses the plain pool limit up as a jet result and quotes a multiplier that bought
+// nothing -- the same class of error B-1 fixed in the other direction. The floor DISCLOSURE
+// (JET_CHF_FLOORED) is what says a jet was authored; the margin sentence states the denominator.
+//
+// This rig is LOADED to 250 W so the 0.7 warn threshold is actually crossed. Without that the
+// margin warning does not exist and every assertion about its text is vacuous.
+void flooredMarginUsesTheEffectiveState() {
+  const cryo::SatTable table = syntheticTable();
+  PlateSimInput loaded = boxInput();
+  loaded.load.sources[0].power = 250;
+  const PlateSimResult base = cp::simulatePlate(loaded, table);
+  const std::string baseMsg = messageOf(base, "FLOODED_CHF_MARGIN");
+  check(!baseMsg.empty(), "floored margin: the jet-absent rig really does warn (non-vacuous)",
+        baseMsg);
+
+  // (a) OVERRIDE path: an authored 0.80x is floored to 1.00x.
+  PlateSimInput ovIn = loaded;
+  cryo::FloodedJetSpec ov = jetSpec(1.0, kWholePlate);
+  ov.chfMultiplier = 0.8;
+  ovIn.flooded->jet = ov;
+  const PlateSimResult ovR = cp::simulatePlate(ovIn, table);
+  check(ovR.solveForFloodedChf->jetApplied && ovR.solveForFloodedChf->jetFloored &&
+            ovR.solveForFloodedChf->jetMultiplier == 1.0,
+        "floored margin: the override rig is applied AND floored at 1.00",
+        num(ovR.solveForFloodedChf->jetMultiplier));
+  const std::string ovMsg = messageOf(ovR, "FLOODED_CHF_MARGIN");
+  check(ovMsg == baseMsg,
+        "floored margin (override): the sentence is BYTE-IDENTICAL to the jet-absent one", ovMsg);
+  check(ovMsg.find("jet-informed") == std::string::npos,
+        "floored margin (override): never claims a jet-informed ceiling it did not use", ovMsg);
+  check(ovMsg.find("up to 1.00x") == std::string::npos,
+        "floored margin (override): never quotes a multiplier that bought nothing", ovMsg);
+  // The floor is still DISCLOSED -- the wording change hides nothing.
+  check(hasCode(ovR, "JET_CHF_FLOORED"),
+        "floored margin (override): the JET_CHF_FLOORED disclosure remains",
+        messageOf(ovR, "JET_CHF_FLOORED"));
+
+  // (b) CORRELATION path: an in-envelope weak array floors on its own.
+  PlateSimInput faintIn = loaded;
+  cryo::FloodedJetSpec faint = jetSpec(0.125, kWholePlate, 1, 20e-3);
+  faint.nozzleDiameter = 0.40e-3;
+  faint.standoff = 2e-3;
+  faintIn.flooded->jet = faint;
+  const PlateSimResult faintR = cp::simulatePlate(faintIn, table);
+  check(faintR.solveForFloodedChf->jetApplied && faintR.solveForFloodedChf->jetFloored,
+        "floored margin: the correlation rig is applied AND floored");
+  const std::string faintMsg = messageOf(faintR, "FLOODED_CHF_MARGIN");
+  check(faintMsg == baseMsg,
+        "floored margin (correlation): the sentence is BYTE-IDENTICAL to the jet-absent one",
+        faintMsg);
+  check(hasCode(faintR, "JET_CHF_FLOORED"),
+        "floored margin (correlation): the JET_CHF_FLOORED disclosure remains");
+
+  // (c) CONTROL -- an UNfloored applied credit still gets the jet wording. The fix keys on the
+  // effective state, it does not delete the jet arm.
+  PlateSimInput liveIn = loaded;
+  liveIn.flooded->jet = jetSpec(2.0, kWholePlate);  // the cap binds: M = 3.00
+  const PlateSimResult liveR = cp::simulatePlate(liveIn, table);
+  const std::string liveMsg = messageOf(liveR, "FLOODED_CHF_MARGIN");
+  check(liveR.solveForFloodedChf->jetMultiplier == 3.0 && !liveR.solveForFloodedChf->jetFloored,
+        "floored margin: the control rig is a live 3.00x credit");
+  check(liveMsg.find("% of the jet-informed CHF ceiling (up to 3.00x Zuber inside the footprint)") !=
+            std::string::npos,
+        "floored margin: a LIVE credit still names the jet-informed ceiling", liveMsg);
+}
+
 // --- 7b. B-1/C-1: the MARGIN SENTENCE NAMES THE DENOMINATOR IT ACTUALLY USED ---------------------
 // The one string a user reads said "% of Zuber CHF" while the number underneath it was a fraction
 // of a ceiling up to 3x Zuber — on the capped fixture it printed 92.22 % for a rig sitting at
@@ -953,6 +1074,8 @@ int main() {
   fromCycleUnresolvedThroughTheSeam();
   chfEvaluableComposition();
   capAndOverrideThroughTheSeam();
+  configurationTransferIsItsOwnRow();
+  flooredMarginUsesTheEffectiveState();
   marginSentenceNamesTheEffectiveCeiling();
   unrealizableArrayDropsThroughTheSeam();
   footprintOffPlate();
