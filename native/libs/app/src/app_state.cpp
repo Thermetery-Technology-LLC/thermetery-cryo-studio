@@ -314,15 +314,56 @@ ojson jetToOjson(const PlateJetUI& j) {
 }
 
 // E12β: parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed stays absent"
-// rule). Finite/positive shape only — an integral jet count in
-// [1, cryo::FLOODED_JET_COUNT_MAX], nozzleDiameter/pitch > 0, standoff >= 0, a finite target with
-// positive extents, and EXACTLY ONE positive finite drive (both/neither is the engine's spec error,
-// and adopting it would author a design the solve is guaranteed to refuse). Envelope semantics —
-// the transfer bands, the hard drops, the cap and the floor — are NOT checked here: they are the
+// rule). An integral jet count in [1, cryo::FLOODED_JET_COUNT_MAX], nozzleDiameter/pitch > 0,
+// standoff >= 0, a finite target, and EXACTLY ONE SUPPLIED drive. Envelope semantics — the
+// transfer bands, the hard drops, the cap and the floor — are NOT checked here: they are the
 // engine's, and they reach the user as its warnings.
+//
+// ----------------------------------------------------------------------------------------------
+// E12ε findings 5/6/7 — THE ONE RULE ALL THREE READERS FOLLOW (this one, the web
+// sanitizeJetConfig in designValidation.ts, and carryJetSpec in design_lower.cpp):
+// **structure is the reader's, value is the ENGINE's.** A key is SUPPLIED iff it is present and
+// carries a JSON number (`null` reads as absent — the E9/α density/cp house rule). A supplied
+// number is carried VERBATIM: zero, negative, out of band, whatever the author wrote.
+// jetChfMultiplier() is the sole authority on whether a spec earns credit, and it HARD-DROPS what
+// it cannot honour (SpecInvalid / TargetRange) with a warning the user actually reads.
+//
+// WHY PRESERVE RATHER THAN REJECT. Silently DROPPING an authored value is not "no opinion", it is
+// a DIFFERENT AND MORE GENEROUS opinion:
+//   * F5 `chfMultiplier: 0` — dropping the key switches the spec off the override path and onto
+//     the CORRELATION path, where it can earn up to the full 3.00x cap. The author asked for zero
+//     and got the correlation's number. This is authorable in the SHIPPED product: the override
+//     field in controls_panel.cpp has min 0.0, jetToOjson writes the 0 faithfully, and the very
+//     next load inverted it.
+//   * F6 `nozzleVelocity: 0` alongside a `volumetricFlow` — the old positivity-based XOR never
+//     saw the velocity, so TWO supplied drives were laundered into ONE valid flow drive. The
+//     engine's own XOR (resolveDrive) is on has_value(), i.e. KEY PRESENCE; this reader was
+//     measuring a different predicate than the contract it claims to mirror.
+//   * F7 a zero-extent target — the old reader threw away the WHOLE array, so a footprint the UI
+//     itself lets you author and merely WARNS about (jetFootprintNote, "The footprint has no
+//     extent...") could not survive save->reload. That is content loss, not validation.
+// PRESERVE strains no schema: PlateJetUI::chfMultiplier is std::optional<double> and the target is
+// four plain doubles, so the authored value always has somewhere to live.
+//
+// WHERE THE OTHER ARM STILL APPLIES. A key present but carrying a NON-NUMBER cannot be preserved
+// (there is no double for the optional to hold), so that residue takes the spec's named
+// alternative and rejects the WHOLE block rather than silently omitting the author's intent.
+//
+// WHAT DELIBERATELY DID NOT MOVE. jets / nozzleDiameter / pitch / standoff keep their value
+// checks: their failure mode drops the whole block, which WITHDRAWS credit rather than inventing
+// it, and the panel cannot author those states. Finiteness stays a reader-side floor everywhere —
+// JSON cannot carry NaN or infinity, so a non-finite value is corruption, not an authoring choice.
 std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   auto finiteNum = [](const ojson& v) { return v.is_number() && std::isfinite(v.get<double>()); };
   auto finitePos = [&](const ojson& v) { return finiteNum(v) && v.get<double>() > 0.0; };
+  // E12ε: SUPPLIED = present, not null, and numeric.
+  auto supplied = [&](const char* key) {
+    return j.contains(key) && !j[key].is_null() && j[key].is_number();
+  };
+  // E12ε: present but not a number — unpreservable, so it rejects the block.
+  auto wrongType = [&](const char* key) {
+    return j.contains(key) && !j[key].is_null() && !j[key].is_number();
+  };
   if (!j.is_object()) return std::nullopt;
   if (!j.contains("jets") || !finiteNum(j["jets"])) return std::nullopt;
   const double jets = j["jets"].get<double>();
@@ -338,9 +379,12 @@ std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
   for (const char* key : {"x", "y", "w", "d"}) {
     if (!t.contains(key) || !finiteNum(t[key])) return std::nullopt;
   }
-  if (!(t["w"].get<double>() > 0) || !(t["d"].get<double>() > 0)) return std::nullopt;
-  const bool hasVel = j.contains("nozzleVelocity") && finitePos(j["nozzleVelocity"]);
-  const bool hasFlow = j.contains("volumetricFlow") && finitePos(j["volumetricFlow"]);
+  // E12ε F7: NO sign test on w/d. A zero (or negative) extent is a state the panel authors and
+  // warns about; the engine hard-drops it as TargetRange, which is the verdict the user sees.
+  // E12ε F6: the drive XOR is on KEY PRESENCE, matching resolveDrive's has_value().
+  if (wrongType("nozzleVelocity") || wrongType("volumetricFlow")) return std::nullopt;
+  const bool hasVel = supplied("nozzleVelocity");
+  const bool hasFlow = supplied("volumetricFlow");
   if (hasVel == hasFlow) return std::nullopt;  // both or neither ⇒ the drive XOR is violated
 
   PlateJetUI out;
@@ -357,10 +401,10 @@ std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
     out.drive = JetDrive::VolumetricFlow;
     out.volumetricFlow = j["volumetricFlow"].get<double>();
   }
-  // The escape hatch rides present-IFF-authored and is carried FAITHFULLY (the engine owns the
-  // cap/floor and says so in its own warning); a malformed value drops just this key.
-  if (j.contains("chfMultiplier") && finitePos(j["chfMultiplier"]))
-    out.chfMultiplier = j["chfMultiplier"].get<double>();
+  // E12ε F5: the escape hatch rides present-IFF-authored and is carried VERBATIM — the engine owns
+  // the cap, the floor AND the refusal, and says so in its own warning.
+  if (wrongType("chfMultiplier")) return std::nullopt;
+  if (supplied("chfMultiplier")) out.chfMultiplier = j["chfMultiplier"].get<double>();
   return out;
 }
 

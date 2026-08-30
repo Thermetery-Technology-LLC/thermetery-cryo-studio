@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 
+#include "cryo/app/app_state.hpp"  // E12ε F7 — the warning-only footprint's save→reload round trip
 #include "cryo/plate/contact_materials.hpp"
 #include "ui/platelab/plate_lab_view_model.hpp"
 
@@ -596,6 +597,35 @@ int main() {
           "E12beta: a footprint reaching past the plate is called out");
     check(!jetFootprintNote(cryo::FloodedJetTarget{0.01, 0.01, 0.02, 0.02}, bounds).has_value(),
           "E12beta: an INTERIOR sub-rect is legal here — the envelope is the engine's, not the UI's");
+
+    // E12ε F7: the note is an ADVISORY, not a gate — the panel keeps the array enabled and lets
+    // the user save. So the loader has to give the SAME state back, or the advisory is a trap:
+    // the user is told "the solve grants no jet credit", saves, reloads, and the whole array is
+    // GONE. Before E12ε the readers rejected a zero-extent target and took the array with it.
+    for (const cryo::FloodedJetTarget& warned :
+         {cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.0},
+          cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}}) {
+      const std::optional<std::string> before = jetFootprintNote(warned, bounds);
+      check(before.has_value(), "E12eps F7: the control state IS a warned one");
+      cryo::app::AppState ui;
+      ui.plate.wettedMode = cryo::WettedMode::FloodedPool;
+      cryo::app::PlateJetUI authored = defaultJetUi(bounds);
+      authored.target = warned;
+      ui.plate.jet = authored;
+      const std::string bytes = ui.serializeDesign();
+      cryo::app::AppState back;
+      const bool loaded = back.loadDesign(bytes).ok && back.plate.jet.has_value();
+      check(loaded, "E12eps F7: a warning-only footprint reloads with the array intact");
+      if (!loaded) continue;
+      const cryo::FloodedJetTarget& after = back.plate.jet->target;
+      check(after.x == warned.x && after.y == warned.y && after.w == warned.w &&
+                after.d == warned.d,
+            "E12eps F7: the authored footprint round-trips VERBATIM");
+      check(jetFootprintNote(after, bounds) == before,
+            "E12eps F7: the panel renders the IDENTICAL advisory after the reload");
+      check(back.serializeDesign() == bytes,
+            "E12eps F7: save→load→save is byte-identical (the state is a fixed point)");
+    }
   }
 
   if (failures != 0) {

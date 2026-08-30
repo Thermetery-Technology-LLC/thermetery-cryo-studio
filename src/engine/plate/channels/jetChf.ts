@@ -525,6 +525,15 @@ const PI = Math.PI;
  * again downstream, so a sloppy conversion would double-count them. (Devahdhanush & Mudawar's
  * own conclusion (1): jet VELOCITY has a far stronger influence on CHF than mass flow rate —
  * which is why velocity, not flow, is the quantity the correlation is written in.)
+ *
+ * E12ε F6 — THE CONTRACT THE READERS MUST MIRROR. "Supplied" here is `!== undefined`, i.e.
+ * PRESENCE, not positivity: `nozzleVelocity: 0` is a SUPPLIED velocity that this function then
+ * refuses on its own line below. A reader that decides the XOR on positivity is measuring a
+ * different predicate than this one, and the disagreement is not academic — it silently converts
+ * "two supplied drives" (a spec error that must drop the credit) into "one valid drive" (a
+ * credit). All three readers now key their XOR on presence: sanitizeJetConfig
+ * (src/store/designValidation.ts), cryo::app::parseJetConfig (app_state.cpp) and
+ * cryo::plate::carryJetSpec (design_lower.cpp). Value-level refusal is THIS function's, exclusively.
  */
 function resolveDrive(spec: FloodedJetSpec): number {
   const haveU = spec.nozzleVelocity !== undefined;

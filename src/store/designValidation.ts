@@ -86,18 +86,58 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
 
 /**
  * E12β (D-E12-3): parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed
- * stays absent" rule). Finite/positive SHAPE only — an integral jet count in
- * [1, FLOODED_JET_COUNT_MAX], nozzleDiameter/pitch > 0,
- * standoff ≥ 0, a finite target with positive extents, and EXACTLY ONE positive finite drive
- * (both/neither is the engine's spec error, and adopting it would author a design the solve is
- * guaranteed to refuse). Envelope semantics — the transfer bands, the hard drops, the cap and the
- * floor — are NOT checked here: they are the engine's, and they reach the user as its warnings.
+ * stays absent" rule). An integral jet count in [1, FLOODED_JET_COUNT_MAX], nozzleDiameter/pitch
+ * > 0, standoff ≥ 0, a finite target, and EXACTLY ONE SUPPLIED drive. Envelope semantics — the
+ * transfer bands, the hard drops, the cap and the floor — are NOT checked here: they are the
+ * engine's, and they reach the user as its warnings.
  * Mirror of native `parseJetConfig` (app_state.cpp), predicate for predicate.
+ *
+ * ────────────────────────────────────────────────────────────────────────────────────────────
+ * E12ε findings 5/6/7 — THE ONE RULE THIS READER FOLLOWS: **structure is the reader's, value is
+ * the ENGINE's.** A key is SUPPLIED iff it is present and carries a JSON number (`null` reads as
+ * absent — the E9/α density/cp house rule). A supplied number is then carried VERBATIM: zero,
+ * negative, out of band, whatever the author wrote. It is `jetChfMultiplier()` that decides
+ * whether a spec earns credit, and it HARD-DROPS what it cannot honour (`specInvalid`,
+ * `targetRange`) with a warning the user actually reads.
+ *
+ * WHY PRESERVE RATHER THAN REJECT (the choice the spec made us make once, for all three readers —
+ * this one, `cryo::app::parseJetConfig`, and `carryJetSpec` in design_lower.cpp). Silently
+ * DROPPING an authored value does not produce "no opinion", it produces a DIFFERENT AND MORE
+ * GENEROUS opinion:
+ *   • F5 `chfMultiplier: 0` — the old reader dropped the key, which switches the spec from the
+ *     override path to the CORRELATION path, where it can earn up to the full 3.00× cap. The
+ *     author asked for zero and the app silently handed them the correlation's number. The
+ *     native panel's override field has min 0.0, so this is authorable in the shipped product,
+ *     saved verbatim by `jetToOjson`, and inverted on the very next load.
+ *   • F6 `nozzleVelocity: 0` alongside a `volumetricFlow` — the old positivity-based XOR did not
+ *     see the velocity at all, so TWO supplied drives were laundered into ONE valid flow drive.
+ *     The engine's own XOR (`resolveDrive`) is on `!== undefined`, i.e. KEY PRESENCE; the reader
+ *     was measuring a different predicate than the contract it claims to mirror.
+ *   • F7 a zero-extent target — the old reader threw away the WHOLE array, so a footprint the UI
+ *     itself lets you author and merely WARNS about ("The footprint has no extent…") could not
+ *     survive save→reload. That is content loss, not validation.
+ * PRESERVE costs nothing: `PlateJetUI.chfMultiplier` is `number | undefined` and the target is
+ * four plain numbers, so no schema contract is strained by holding the authored value.
+ *
+ * WHERE THE OTHER ARM STILL APPLIES. A key that is present but carries a NON-NUMBER cannot be
+ * preserved — there is no number for `number | undefined` to hold — so that residue takes the
+ * spec's named alternative and rejects the WHOLE block rather than silently omitting the
+ * author's intent. Same rule, same three readers.
+ *
+ * WHAT DELIBERATELY DID NOT MOVE. `jets`, `nozzleDiameter`, `pitch` and `standoff` keep their
+ * value checks. Their failure mode is the opposite one: the whole block drops, which withdraws
+ * credit rather than inventing it, and the panel cannot author any of those states (the fields
+ * clamp at 1 / 0.001 mm / 0.001 mm / 0 mm). Finiteness stays a reader-side floor everywhere:
+ * JSON cannot carry NaN or ∞, so a non-finite value is corruption, not an authoring choice.
  */
 function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   const j = value as Record<string, unknown>;
   const finitePos = (v: unknown): v is number => finiteNumber(v) && v > 0;
+  /** E12ε: SUPPLIED = present and numeric. `undefined`/`null` read as absent. */
+  const supplied = (v: unknown): v is number => v !== undefined && v !== null && typeof v === 'number';
+  /** E12ε: present but not a number — unpreservable, so it rejects the block. */
+  const wrongType = (v: unknown): boolean => v !== undefined && v !== null && typeof v !== 'number';
   if (
     !finiteNumber(j.jets) ||
     !Number.isSafeInteger(j.jets) ||
@@ -114,9 +154,12 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (!finiteNumber(t.x) || !finiteNumber(t.y) || !finiteNumber(t.w) || !finiteNumber(t.d)) {
     return null;
   }
-  if (!(t.w > 0) || !(t.d > 0)) return null;
-  const hasVel = finitePos(j.nozzleVelocity);
-  const hasFlow = finitePos(j.volumetricFlow);
+  // E12ε F7: NO sign test on w/d. A zero (or negative) extent is a state the panel authors and
+  // warns about; the engine hard-drops it as `targetRange`, which is the verdict the user sees.
+  // E12ε F6: the drive XOR is on KEY PRESENCE, matching resolveDrive's `!== undefined`.
+  if (wrongType(j.nozzleVelocity) || wrongType(j.volumetricFlow)) return null;
+  const hasVel = supplied(j.nozzleVelocity);
+  const hasFlow = supplied(j.volumetricFlow);
   if (hasVel === hasFlow) return null; // both or neither ⇒ the D-E12-5 drive XOR is violated
 
   const jet: PlateJetUI = {
@@ -131,9 +174,10 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
     nozzleVelocity: hasVel ? (j.nozzleVelocity as number) : 1.0,
     volumetricFlow: hasFlow ? (j.volumetricFlow as number) : 1e-5,
   };
-  // The escape hatch rides present-IFF-authored and is carried FAITHFULLY (the engine owns the
-  // cap/floor and says so in its own warning); a malformed value drops just this key.
-  if (finitePos(j.chfMultiplier)) jet.chfMultiplier = j.chfMultiplier;
+  // E12ε F5: the escape hatch rides present-IFF-authored and is carried VERBATIM — the engine
+  // owns the cap, the floor AND the refusal, and says so in its own warning.
+  if (wrongType(j.chfMultiplier)) return null;
+  if (supplied(j.chfMultiplier)) jet.chfMultiplier = j.chfMultiplier;
   return jet;
 }
 

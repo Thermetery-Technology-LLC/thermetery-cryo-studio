@@ -38,6 +38,7 @@
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution / run-gate predicate
+#include "cryo/plate/channels/jetChf.hpp"  // E12ε F5/F7 — the ENGINE verdict on a reloaded spec
 #include "cryo/plate/sample.hpp"    // makeBoxMesh — v0.5 flooded-pool apply-to-loop real run
 #include "cryo/plate/simulate.hpp"  // simulatePlate — v0.5 flooded-pool apply-to-loop real run
 #include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS — pins the D-V4-2 reader saturation
@@ -1655,29 +1656,47 @@ void runPlatePhases() {
                 g.plate.jet->jets == cryo::FLOODED_JET_COUNT_MAX,
             "E12beta: the inclusive structural jet-count maximum parses");
     }
+    // CROSS-NUMBERING: rows 1-11 are the SHARED malformed set, in this order, in all three reader
+    // tables (this one, design_lower_jet_test.cpp's two-reader-equality table, and the web
+    // designFile.test.ts table). E12ε moved the old zero-extent row OUT of this table — a
+    // zero-extent target is now PRESERVED (finding 7, pinned below) — and added rows 3, 10, 11.
     struct BadCase { const char* json; const char* why; };
     const BadCase bad[] = {
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
          R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,"volumetricFlow":1e-5})",
-         "both drives (the D-E12-5 spec error)"},
+         "1. both drives (the D-E12-5 spec error)"},
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
-         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06}})", "neither drive"},
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06}})", "2. neither drive"},
+        // E12ε F6: a ZERO velocity is still a SUPPLIED velocity, so this is the same XOR violation
+        // as row 1. The old positivity-based test could not see it and laundered two supplied
+        // drives into one valid flow drive — the engine's own XOR is on has_value().
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":0,"volumetricFlow":1e-5})",
+         "3. a zero velocity AND a flow — still TWO supplied drives"},
         {R"({"jets":0,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
-         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "jets < 1"},
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "4. jets < 1"},
         {R"({"jets":1.5,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
          R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})",
-         "fractional jets"},
+         "5. fractional jets"},
         {R"({"jets":2147483648,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
          R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})",
-         "jets above the structural maximum"},
+         "6. jets above the structural maximum"},
         {R"({"jets":9,"nozzleDiameter":0,"pitch":0.005,"standoff":0.004,)"
-         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "nozzleDiameter <= 0"},
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})",
+         "7. nozzleDiameter <= 0"},
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":-1,)"
-         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "standoff < 0"},
-        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
-         R"("target":{"x":0,"y":0,"w":0,"d":0.06},"nozzleVelocity":1})", "zero-extent target"},
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1})", "8. standoff < 0"},
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,"nozzleVelocity":1})",
-         "no target"},
+         "9. no target"},
+        // E12ε: present-but-NOT-A-NUMBER cannot be preserved (there is no double for the optional
+        // to hold), so it takes the spec's reject arm and drops the whole block rather than
+        // reading as an absent key and letting some other key become the authority.
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":"1"})",
+         "10. a drive present but not a number"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,"chfMultiplier":"2.5"})",
+         "11. an escape hatch present but not a number"},
     };
     for (const BadCase& c : bad) {
       AppState b;
@@ -1685,14 +1704,170 @@ void runPlatePhases() {
       check(rb.ok && !b.plate.jet.has_value(),
             std::string("E12beta: a malformed jet block stays absent — ") + c.why);
     }
-    // A malformed ESCAPE HATCH drops only that key — the array itself is still authored.
-    AppState m;
-    check(m.loadDesign(head +
-                       R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
-                       R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,)"
-                       R"("chfMultiplier":0})" + tail).ok &&
-              m.plate.jet.has_value() && !m.plate.jet->chfMultiplier.has_value(),
-          "E12beta (D-E12-6): a malformed chfMultiplier drops only the override");
+    // `null` reads as ABSENT for an optional key (the E9/α density/cp house rule): the array loads
+    // on the correlation path, it does not reject the block.
+    {
+      AppState n;
+      check(n.loadDesign(head +
+                         R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+                         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,)"
+                         R"("chfMultiplier":null})" + tail).ok &&
+                n.plate.jet.has_value() && !n.plate.jet->chfMultiplier.has_value(),
+            "E12eps: a NULL escape hatch reads as absent (the correlation path), block intact");
+    }
+
+    // ---- E12ε F5/F6/F7: structurally sound but engine-invalid values are PRESERVED ----------
+    // THE DECISION, ONCE, FOR ALL THREE READERS: PRESERVE. Structure is the reader's, VALUE is the
+    // engine's. Dropping an authored value is not "no opinion" — it is a different and MORE
+    // GENEROUS one. The old reader dropped `chfMultiplier: 0`, which promotes the spec off the
+    // override path and onto the CORRELATION path where it can earn up to the full 3.00× cap: the
+    // author asked for zero and the app handed them the correlation's number. That is authorable
+    // in the SHIPPED product — the override field in controls_panel.cpp has min 0.0 — and
+    // jetToOjson writes it faithfully, so the inversion happened on the very next load.
+    struct KeepCase {
+      const char* json;
+      const char* why;
+      bool wantOverride;
+      double overrideValue;
+    };
+    const KeepCase keep[] = {
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,"chfMultiplier":0})",
+         "F5: a ZERO override survives the read verbatim", true, 0.0},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,"chfMultiplier":-1})",
+         "F5: a NEGATIVE override survives the read verbatim", true, -1.0},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0,"d":0.06},"nozzleVelocity":1})",
+         "F7: a zero-extent target keeps the ARRAY (the panel authors and warns, never deletes)",
+         false, 0.0},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0,"d":0},"nozzleVelocity":1})",
+         "F7: a fully empty target keeps the array", false, 0.0},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":0})",
+         "F6: a SOLE zero velocity is ONE supplied drive", false, 0.0},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"volumetricFlow":0})",
+         "F6: a SOLE zero flow is ONE supplied drive", false, 0.0},
+    };
+    for (const KeepCase& c : keep) {
+      AppState k;
+      const auto rk = k.loadDesign(head + c.json + tail);
+      check(rk.ok && k.plate.jet.has_value(),
+            std::string("E12eps: the block is PRESERVED — ") + c.why);
+      if (!rk.ok || !k.plate.jet.has_value()) continue;
+      if (c.wantOverride) {
+        check(k.plate.jet->chfMultiplier.has_value() &&
+                  *k.plate.jet->chfMultiplier == c.overrideValue,
+              std::string("E12eps: the authored override is VERBATIM — ") + c.why);
+      }
+    }
+    // The zero-extent and zero-drive states carry their exact authored numbers, and the drive the
+    // reader selects is the SUPPLIED one, not the positive one.
+    {
+      AppState z;
+      check(z.loadDesign(head +
+                         R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+                         R"("target":{"x":0,"y":0,"w":0,"d":0.06},"nozzleVelocity":0})" + tail)
+                    .ok &&
+                z.plate.jet.has_value() && z.plate.jet->target.w == 0.0 &&
+                z.plate.jet->target.d == 0.06 && z.plate.jet->drive == JetDrive::Velocity &&
+                z.plate.jet->nozzleVelocity == 0.0,
+            "E12eps: extents and the supplied drive round-trip at their authored values");
+    }
+    // FULL ROUND-TRIP (F5): author 0 → save → reload → the ENGINE hard-drops it, no credit at all.
+    // The rig is one that EARNS a credit on the correlation path, so the claim has stakes.
+    {
+      const cryo::plate::JetChfSat sat{1205.8, 32.58, 177600, 0.008};
+      // The pool spec comes out of the REAL seam (effectiveFloodedSpec → lowerJetUi), so this
+      // exercises the shipped lowering, not a hand-built spec.
+      const auto configured = [](AppState& s, const PlateJetUI& j) {
+        s.plate.wettedMode = WettedMode::FloodedPool;
+        s.plate.channels.source = ChannelsSource::Manual;
+        s.plate.channels.refrigerantManual = "R404A";
+        s.plate.channels.inletPressureManual = 120000;
+        s.plate.jet = j;
+      };
+      PlateJetUI rig;
+      rig.jets = 36;
+      rig.nozzleDiameter = 2e-3;
+      rig.pitch = 10e-3;
+      rig.standoff = 8e-3;
+      rig.target = cryo::FloodedJetTarget{0, 0, 0.06, 0.06};
+      rig.drive = JetDrive::Velocity;
+      rig.nozzleVelocity = 1.0;
+
+      AppState ctrl;
+      configured(ctrl, rig);
+      const std::optional<FloodedPoolSpec> ctrlSpec = ctrl.effectiveFloodedSpec();
+      check(ctrlSpec.has_value() && ctrlSpec->jet.has_value(),
+            "E12eps F5 control: the array lowers");
+      const cryo::plate::JetChfResult control =
+          cryo::plate::jetChfMultiplier(*ctrlSpec->jet, sat);
+      check(control.applied && control.multiplier > 1.4,
+            "E12eps F5 control: the same array with NO override earns a real correlation credit");
+
+      PlateJetUI zeroed = rig;
+      zeroed.chfMultiplier = 0.0;  // what the shipped panel lets the user type (field min 0.0)
+      AppState a;
+      configured(a, zeroed);
+      const std::string bytes = a.serializeDesign();
+      check(bytes.find("\"chfMultiplier\"") != std::string::npos,
+            "E12eps F5: the authored 0 is WRITTEN (not dropped on save)");
+      AppState b2;
+      check(b2.loadDesign(bytes).ok && b2.plate.jet.has_value() &&
+                b2.plate.jet->chfMultiplier.has_value() && *b2.plate.jet->chfMultiplier == 0.0,
+            "E12eps F5: the authored 0 SURVIVES the reload");
+      b2.plate.channels.source = ChannelsSource::Manual;
+      b2.plate.channels.refrigerantManual = "R404A";
+      b2.plate.channels.inletPressureManual = 120000;
+      const std::optional<FloodedPoolSpec> reSpec = b2.effectiveFloodedSpec();
+      check(reSpec.has_value() && reSpec->jet.has_value() &&
+                reSpec->jet->chfMultiplier == std::optional<double>(0.0),
+            "E12eps F5: the reloaded 0 LOWERS onto the pool spec");
+      const cryo::plate::JetChfResult verdict = cryo::plate::jetChfMultiplier(*reSpec->jet, sat);
+      check(!verdict.applied && verdict.multiplier == 1.0 && !verdict.capped && !verdict.floored,
+            "E12eps F5: the ENGINE hard-drops the reloaded 0 — NO correlation credit");
+      bool sawSpecInvalid = false, sawFloored = false, sawOverride = false;
+      for (const cryo::plate::JetChfReason r : verdict.reasons) {
+        if (r == cryo::plate::JetChfReason::SpecInvalid) sawSpecInvalid = true;
+        if (r == cryo::plate::JetChfReason::Floored) sawFloored = true;
+        if (r == cryo::plate::JetChfReason::Override) sawOverride = true;
+      }
+      check(sawSpecInvalid && !sawFloored && !sawOverride,
+            "E12eps F5: the reason is specInvalid — 0 is REFUSED, never quietly floored to 1.00x");
+      // save → load → save is byte-identical, so the refusal is stable across sessions rather
+      // than decaying into a credit on the second load.
+      check(b2.serializeDesign() == bytes, "E12eps F5: save→load→save is byte-identical");
+
+      // F7 twin, same seam: a zero-extent footprint reloads intact and the engine drops it as
+      // TargetRange — the ARRAY survives, the CREDIT does not.
+      PlateJetUI flat = rig;
+      flat.target = cryo::FloodedJetTarget{0, 0, 0, 0};
+      AppState f;
+      configured(f, flat);
+      const std::string flatBytes = f.serializeDesign();
+      AppState f2;
+      check(f2.loadDesign(flatBytes).ok && f2.plate.jet.has_value() &&
+                f2.plate.jet->target.w == 0.0 && f2.plate.jet->target.d == 0.0 &&
+                f2.plate.jet->jets == 36,
+            "E12eps F7: the zero-extent footprint reloads to the SAME state, array intact");
+      f2.plate.channels.source = ChannelsSource::Manual;
+      f2.plate.channels.refrigerantManual = "R404A";
+      f2.plate.channels.inletPressureManual = 120000;
+      const std::optional<FloodedPoolSpec> flatSpec = f2.effectiveFloodedSpec();
+      check(flatSpec.has_value() && flatSpec->jet.has_value(), "E12eps F7: it lowers");
+      const cryo::plate::JetChfResult flatVerdict =
+          cryo::plate::jetChfMultiplier(*flatSpec->jet, sat);
+      bool sawTargetRange = false;
+      for (const cryo::plate::JetChfReason r : flatVerdict.reasons) {
+        if (r == cryo::plate::JetChfReason::TargetRange) sawTargetRange = true;
+      }
+      check(!flatVerdict.applied && flatVerdict.multiplier == 1.0 && sawTargetRange,
+            "E12eps F7: the ENGINE hard-drops it as targetRange — no credit, array kept");
+      check(f2.serializeDesign() == flatBytes, "E12eps F7: save→load→save is byte-identical");
+    }
   }
   // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,
   // then later UI/graph edits cannot rewrite the accepted result's presentation context.

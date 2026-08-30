@@ -23,7 +23,11 @@
 //       both ways and the escape hatch;
 //   (3) MALFORMED blocks stay ABSENT on both paths identically — the two readers (the app's
 //       parseJetConfig and design_lower's carryJetSpec) are pinned EQUAL, which is what keeps a
-//       one-sided edit to either from going unnoticed.
+//       one-sided edit to either from going unnoticed;
+//   (4) E12ε: STRUCTURALLY SOUND but ENGINE-INVALID values (a zero override, a zero-extent
+//       target, a sole zero drive) are PRESERVED on both paths identically, and the ENGINE is
+//       the one that refuses them. That is the complement of (3), and the two together are the
+//       whole reader contract: structure is the reader's, VALUE is the engine's.
 // ============================================================================================
 #include <cstdio>
 #include <memory>
@@ -34,6 +38,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/plate/channels/jetChf.hpp"  // E12ε F5/F6/F7 — the ENGINE verdict on a lowered spec
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/types.hpp"
@@ -215,31 +220,51 @@ void assertMalformedBlocksStayAbsent() {
     const char* label;
     const char* patch;  // the `plate.jet` object to splice in
   };
+  // CROSS-NUMBERING: rows 1-11 are the SHARED malformed set, in this order, in all three reader
+  // tables (this one, app_state_test.cpp's parseJetConfig table, and the web designFile.test.ts
+  // table). E12ε moved the old zero-extent row OUT — a zero-extent target is now PRESERVED
+  // (finding 7, pinned in assertEngineInvalidValuesArePreserved below) — and added rows 3, 10, 11.
+  // Row 12 is native-only: C++'s typing gives the web its "not an object" case for free.
   const std::vector<Case> cases = {
-      {"both drives",
+      {"1. both drives",
        R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
            "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1,"volumetricFlow":1e-4})"},
-      {"neither drive",
+      {"2. neither drive",
        R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
            "target":{"x":0,"y":0,"w":0.06,"d":0.06}})"},
-      {"zero jets",
+      // E12ε F6: a ZERO velocity is still a SUPPLIED velocity — the engine's own XOR
+      // (resolveDrive) is on has_value(), so this is the same violation as row 1. The old
+      // positivity test laundered it into a single valid flow drive.
+      {"3. a zero velocity AND a flow — still TWO supplied drives",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":0,"volumetricFlow":1e-4})"},
+      {"4. zero jets",
        R"({"jets":0,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
            "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1})"},
-      {"fractional jets",
+      {"5. fractional jets",
        R"({"jets":1.5,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
            "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1})"},
-      {"jets above structural maximum",
+      {"6. jets above structural maximum",
        R"({"jets":2147483648,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
            "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1})"},
-      {"negative standoff",
+      {"7. non-positive nozzleDiameter",
+       R"({"jets":36,"nozzleDiameter":0,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1})"},
+      {"8. negative standoff",
        R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":-0.008,
            "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1})"},
-      {"zero-extent target",
-       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
-           "target":{"x":0,"y":0,"w":0,"d":0.06},"nozzleVelocity":1})"},
-      {"missing target",
+      {"9. missing target",
        R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,"nozzleVelocity":1})"},
-      {"not an object", R"("nope")"},
+      // E12ε: present-but-NOT-A-NUMBER cannot be preserved (there is no double for the optional to
+      // hold), so it takes the spec's reject arm and drops the whole block rather than reading as
+      // an absent key and letting some other key become the authority.
+      {"10. a drive present but not a number",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":"1"})"},
+      {"11. an escape hatch present but not a number",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1,"chfMultiplier":"2.5"})"},
+      {"12. not an object", R"("nope")"},
   };
   cryo::app::AppState base;
   configurePool(base);
@@ -277,6 +302,83 @@ void assertMalformedBlocksStayAbsent() {
   }
 }
 
+// (4) E12ε findings 5/6/7 — the complement of (3). Values that are STRUCTURALLY sound but
+// ENGINE-invalid are PRESERVED by both readers, identically, and the engine is left to refuse
+// them. THE DECISION, ONCE, FOR ALL THREE READERS: PRESERVE. Structure is the reader's, value is
+// the engine's. Dropping an authored value is not "no opinion" — it is a different and MORE
+// GENEROUS one: a dropped `chfMultiplier` promotes the spec off the override path and onto the
+// CORRELATION path (up to the full 3.00x cap), a dropped zero drive hands authority to the other
+// drive, and a dropped zero-extent target deletes an array the panel itself authors and warns
+// about. Both readers must AGREE here too, or the CLI and the app solve different problems again.
+void assertEngineInvalidValuesArePreserved() {
+  struct Case {
+    const char* label;
+    const char* patch;
+  };
+  const std::vector<Case> cases = {
+      {"F5 zero override",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1,"chfMultiplier":0})"},
+      {"F5 negative override",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":1,"chfMultiplier":-1})"},
+      {"F7 zero-extent target",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0,"d":0.06},"nozzleVelocity":1})"},
+      {"F7 fully empty target",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0,"d":0},"nozzleVelocity":1})"},
+      {"F6 sole zero velocity",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"nozzleVelocity":0})"},
+      {"F6 sole zero flow",
+       R"({"jets":36,"nozzleDiameter":0.002,"pitch":0.01,"standoff":0.008,
+           "target":{"x":0,"y":0,"w":0.06,"d":0.06},"volumetricFlow":0})"},
+  };
+  cryo::app::AppState base;
+  configurePool(base);
+  const std::string baseBytes = base.serializeDesign();
+  for (const Case& c : cases) {
+    nlohmann::ordered_json doc = nlohmann::ordered_json::parse(baseBytes);
+    doc["plate"]["jet"] = nlohmann::ordered_json::parse(c.patch);
+    const std::string bytes = doc.dump(2);
+
+    cryo::DesignFile design;
+    const cryo::DesignOpenResult opened = design.open(bytes);
+    check(opened.ok, std::string("preserved/") + c.label + ": design re-opens", opened.error);
+    if (!opened.ok) continue;
+    const cryo::plate::DesignLowerResult lowered = cryo::plate::lowerDesign(design);
+    check(lowered.ok, std::string("preserved/") + c.label + ": design lowers", lowered.error);
+    if (!lowered.ok) continue;
+    const bool loweredHasJet =
+        lowered.input.flooded.has_value() && lowered.input.flooded->jet.has_value();
+    check(loweredHasJet, std::string("preserved/") + c.label +
+                             ": lowering KEEPS the array (the engine, not the reader, refuses)");
+
+    cryo::app::AppState app;
+    app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                     std::string(cryo::plate::kSampleMeshName));
+    const cryo::app::AppState::LoadResult load = app.loadDesign(bytes);
+    check(load.ok, std::string("preserved/") + c.label + ": the app loads it", load.error);
+    const std::optional<cryo::PlateSimInput> appInput = app.plateInput();
+    const bool appHasJet =
+        appInput.has_value() && appInput->flooded.has_value() && appInput->flooded->jet.has_value();
+    check(appHasJet == loweredHasJet,
+          std::string("preserved/") + c.label +
+              ": the app reader and the lowering reader agree (both PRESENT)");
+    if (!appHasJet || !loweredHasJet) continue;
+    // The two paths must carry the SAME authored value, not merely both carry something.
+    check(cryostudio::canonicalPlateInputJson(*appInput) ==
+              cryostudio::canonicalPlateInputJson(lowered.input),
+          std::string("preserved/") + c.label + ": the two canonical inputs are byte-identical");
+    // ... and the ENGINE is the one that refuses.
+    const cryo::plate::JetChfResult verdict = cryo::plate::jetChfMultiplier(
+        *lowered.input.flooded->jet, cryo::plate::JetChfSat{1205.8, 32.58, 177600, 0.008});
+    check(!verdict.applied && verdict.multiplier == 1.0,
+          std::string("preserved/") + c.label + ": the ENGINE hard-drops it — no credit");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -285,6 +387,7 @@ int main() {
   assertFlowDriveAndOverrideCarried();
   assertJetCountUpperBoundCarried();
   assertMalformedBlocksStayAbsent();
+  assertEngineInvalidValuesArePreserved();
   if (failures == 0) std::printf("design_lower_jet: OK\n");
   return failures == 0 ? 0 : 1;
 }
