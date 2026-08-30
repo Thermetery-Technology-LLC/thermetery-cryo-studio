@@ -10,6 +10,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -163,9 +164,21 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
   // prepareFloodedRun pushes prep warnings onto the result (solver_thread doAuto / web
   // engine.worker.ts), and the web golden harness now mirrors that wiring, so the R1150
   // golden's warningCodes carry the eos CHANNEL_PROPS_RANGE and this gate must see it too.
+  //
+  // E12ε: the ACTUAL side is DE-DUPLICATED here, because the expected side is. `warningCodes` is
+  // built by the web oracle as `Array.from(new Set(...)).sort()` (validation/parity.ts
+  // normalizeWarningCodes) — a SET, by design. Feeding a multiset into one side of a multiset
+  // comparator and a set into the other only agreed while no case emitted the same code twice;
+  // finding 2's transfer split makes JET_CHF_TRANSFER appear twice on every jet case, and the
+  // gate reported `extra[JET_CHF_TRANSFER/]` for a pair of engines that in fact agree exactly.
+  // Nothing is weakened: the MESSAGE gate below is a true multiset against the golden's full
+  // `warnings` array, so per-row duplication is still pinned — and pinned on the text, which is
+  // the stronger property.
+  std::set<std::string> actCodes;
   std::vector<std::pair<std::string, std::string>> actW, expW;
-  for (const cryo::SimWarning& w : r.warnings) actW.emplace_back(w.code, std::string());
-  for (const cryo::SimWarning& w : tblWarnings) actW.emplace_back(w.code, std::string());
+  for (const cryo::SimWarning& w : r.warnings) actCodes.insert(w.code);
+  for (const cryo::SimWarning& w : tblWarnings) actCodes.insert(w.code);
+  for (const std::string& c : actCodes) actW.emplace_back(c, std::string());
   for (const json& c : exWrap.at("warningCodes")) expW.emplace_back(c.get<std::string>(), std::string());
   const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
   ct::check(wr.pass, caseId + ": warning codes", wr.describe());

@@ -129,6 +129,16 @@ export function classifyJetFootprint(
 ): Uint8Array {
   const mask = new Uint8Array(wetted.length);
   const eps = 1e-9 * dx;
+  // E12ε F3 TWIN NOTE — the native version of these four lines had an undefined-behaviour path:
+  // it casts each bound to int64_t, and a floating→integral conversion whose truncated value will
+  // not fit is UB, so an extreme-but-finite far edge (1e17 m on a 1 mm grid ⇒ 1e20) was a hazard
+  // there. THIS engine has no such class: JS numbers are f64 throughout, Math.floor(1e20) is a
+  // well-defined 1e20, the `i1 > nx - 1` clamp below reduces it to the grid, and a NaN bound
+  // leaves every comparison false so nothing is stamped and an empty mask comes back. Verified,
+  // not assumed — jetSeam.test.ts pins the extreme and NaN rects here. The native side now
+  // saturates before the cast, so the two engines agree on all of these inputs; the authoritative
+  // gate is the resolver's (jetChfMultiplier / JET_TARGET_EDGE_MAX_M), which hard-drops such a
+  // spec before either stamper is reached.
   let i0 = Math.ceil((target.x - eps) / dx - 0.5);
   let i1 = Math.floor((target.x + target.w + eps) / dx - 0.5);
   let j0 = Math.ceil((target.y - eps) / dx - 0.5);

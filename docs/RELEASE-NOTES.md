@@ -38,11 +38,20 @@ copy has a single place to read from.
   uncertainty disclosure on the ceiling — and a standing **configuration** disclosure besides: the
   correlation is fitted entirely on CONFINED jets, this product's jet is unconfined in an open
   pool, and the literature identifies confined jets as the highest-CHF configuration, so the
-  transfer is in the optimistic direction and is not quantified. Three limits worth knowing: the
+  transfer is in the optimistic direction and is not quantified. Those two disclosures are now
+  **two separate rows**: the ±30–50 % band belongs to the fitted-database transfer and never
+  described the confinement one, which states its direction and deliberately quotes no number.
+  Three limits worth knowing: the
   target rect must **cover the face that actually carries the peak flux** or the credit is a
   measurable no-op; the array must **fit inside that rect**, or the credit is withdrawn outright
   rather than evaluated on a geometry that does not exist; and **fins get no credit and no
-  penalty** — a finned plate is still treated as flat here. The printed claim stays a threshold check with a jet-informed ceiling, not a burnout
+  penalty** — a finned plate is still treated as flat here. Two further refusals and one wording
+  fix: **nozzles wider than their own pitch are rejected** (the bores would intersect, so the array
+  cannot be built — exactly equal is tangent bores and is allowed), a target rect whose edges are
+  too large for any grid to index is rejected rather than stamped, and a **floored** credit now
+  prints the plain-Zuber margin sentence rather than "the jet-informed ceiling (up to 1.00×)" —
+  at 1.00× the effective ceiling IS the plain Zuber ceiling, and the floor is still disclosed on
+  its own row. The printed claim stays a threshold check with a jet-informed ceiling, not a burnout
   prediction. Correlation of record: Devahdhanush & Mudawar, *Int. J. Heat Mass Transfer* 169
   (2021) 120857, Eq. (9) (MAE 16.7 %); full provenance, the byte-freeze matrix and the
   solve-for-band re-measure are in

@@ -130,6 +130,15 @@
  * this product does not have. (The escape hatch bypasses it along with the rest of the
  * correlation path, because on that path no correlation value was transferred at all.)
  *
+ * E12ε F2: IT ALSO GETS ITS OWN WARNING ROW. It used to share the JET_CHF_TRANSFER sentence with
+ * the numeric-envelope reasons, which ends "...carries +/-30-50% uncertainty" — the FITTED-DATABASE
+ * transfer band (MAE 16.66 %, RMSE 22.02 % over 320 points). That band quantifies nothing about
+ * confinement, and the paragraph above is explicit that the confinement magnitude is unquantified,
+ * so lending it a number contradicted this very section. Two rows now, same code and severity:
+ * jetChfConfigurationTransfer() states the direction and quotes NO number; jetChfTransfer() keeps
+ * the band for the reasons it actually describes. On an in-database pool state the second row does
+ * not appear at all and this one stands alone — which is the disclosure the section demands.
+ *
  * ---------------------------------------------------------------------------------------------
  * THE CAP IS LOAD-BEARING, NOT A SAFETY BELT (D-E12-5)
  *
@@ -291,6 +300,24 @@ export const JET_AREA_RATIO_MAX = 0.186;
  */
 export const JET_CELL_MISMATCH_TOLERANCE = 0.81;
 
+/**
+ * E12ε F3 — TARGET-EDGE REPRESENTABILITY BOUND, in metres. Every |x|, |y|, |x+w|, |y+d| must sit
+ * inside it or the credit is hard-dropped as 'targetRange'.
+ *
+ * WHY THE NUMBER EXISTS AT ALL is a NATIVE concern: there the footprint stamper does
+ * `static_cast<int64_t>(std::ceil|floor(edge/dx − 0.5))`, and a conversion whose truncated value
+ * will not fit is undefined behaviour, so an unbounded far edge is a UB path. THIS engine has no
+ * such hazard — `Math.floor(1e20)` is a perfectly well-defined 1e20, and classifyJetFootprint's
+ * own `i1 > nx − 1` clamp then reduces it to the grid — which is why the finding is a native-only
+ * defect and the web side carries the gate as DEFENCE IN DEPTH and cross-engine parity: the two
+ * resolvers must agree on which specs are creditable, or the goldens diverge.
+ *
+ * VALUE 1e6 m: at an absurd dx = 1 nm the native quotient is 1e15, three orders inside INT64_MAX,
+ * while 1e6 m is ~7 orders above any cold plate that will ever be voxelized.
+ * Native twin: cryo::plate::kJetTargetEdgeMax.
+ */
+export const JET_TARGET_EDGE_MAX_M = 1e6;
+
 /** Database arrays were N = 1, 4, 9, 36. */
 export const JET_COUNT_MIN = 1;
 export const JET_COUNT_MAX = 36;
@@ -331,6 +358,12 @@ export type JetChfReason =
   /** Degenerate correlation geometry (√2·L_c − D_n ≤ 0, or A_r ≥ 1): the jet cell cannot hold
    *  the nozzle. */
   | 'geometryDegenerate'
+  /** E12ε F1: D_n > pitch — adjacent nozzle BORES INTERSECT, so the array cannot be manufactured.
+   *  EQUALITY IS ALLOWED (D_n === pitch is tangent bores, which is buildable), so the gate is
+   *  strictly `>`. Distinct from 'geometryDegenerate', which only bites at the strictly stronger
+   *  D_n ≥ √2·pitch; the band pitch < D_n < √2·pitch published an applied — at one ulp of overlap,
+   *  a CAPPED 3.00× — credit before this gate existed. */
+  | 'nozzleOverlap'
   /** A-2(ii): the array does not FIT its own footprint — (rows−1)·pitch or (cols−1)·pitch exceeds
    *  the target rect (jetArrayShape gives rows/cols). The spec is over-determined and the three
    *  numbers do not describe one realizable array, so there is nothing honest to evaluate. */
@@ -387,6 +420,7 @@ const JET_CHF_HARD_DROP_REASONS: ReadonlySet<JetChfReason> = new Set<JetChfReaso
   'standoffPoolLimit',
   'arrivalVelocityFloor',
   'geometryDegenerate',
+  'nozzleOverlap',
   'footprintSpan',
   'zuberUnavailable',
 ]);
@@ -616,6 +650,27 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
     out.reasons.push('targetRange');
     return out; // multiplier 1.0, applied false
   }
+  // E12ε F3: the FAR EDGES, bounded before anything downstream indexes a grid with them.
+  // Cross-engine parity mirror of the native gate (which is a genuine UB fix there — see
+  // JET_TARGET_EDGE_MAX_M). Two finite operands can still sum to Infinity, and a merely large
+  // finite far edge produces a column index no grid can hold; either way the rect does not
+  // describe a surface this product can stamp a credit on, so it is the same hard drop a
+  // degenerate rect gets. A 1 m × 1 m rect is unaffected.
+  const farX = t.x + t.w;
+  const farY = t.y + t.d;
+  if (
+    !(
+      Number.isFinite(farX) &&
+      Number.isFinite(farY) &&
+      Math.abs(t.x) <= JET_TARGET_EDGE_MAX_M &&
+      Math.abs(t.y) <= JET_TARGET_EDGE_MAX_M &&
+      Math.abs(farX) <= JET_TARGET_EDGE_MAX_M &&
+      Math.abs(farY) <= JET_TARGET_EDGE_MAX_M
+    )
+  ) {
+    out.reasons.push('targetRange');
+    return out; // multiplier 1.0, applied false
+  }
   const footprintArea = t.w * t.d;
 
   // D-E12-6 LABELED ESCAPE HATCH. Mutually exclusive with the correlation BY PRECEDENCE: when
@@ -706,6 +761,21 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   const charLength = Math.sqrt(2) * spec.pitch - dn;
   if (!(charLength > 0) || !(areaRatio < 1)) {
     out.reasons.push('geometryDegenerate');
+    return out;
+  }
+
+  // --- E12ε F1 HARD GATE: OVERLAPPING NOZZLE BORES ------------------------------------------------
+  // D_n > pitch ⇒ adjacent bores intersect ⇒ the array cannot be drilled, so there is no rig for
+  // Eq. (9) to describe. WITHDRAWN, not derated, exactly like the span gate below.
+  //
+  // THE BOUNDARY IS EQUALITY-INCLUSIVE: D_n === pitch is tangent bores, buildable, ALLOWED — the
+  // comparison is strictly `>`, tested at D_n === pitch and at the next representable double above
+  // it. ORDER: after the degeneracy check above, which is the strictly stronger D_n ≥ √2·pitch and
+  // keeps its established reason. What this adds is the band pitch < D_n < √2·pitch, which
+  // evaluated, applied, and at one ulp of overlap CAPPED at 3.00× Zuber.
+  // Native twin: jetChf.cpp, JetChfReason::NozzleOverlap.
+  if (dn > spec.pitch) {
+    out.reasons.push('nozzleOverlap');
     return out;
   }
 

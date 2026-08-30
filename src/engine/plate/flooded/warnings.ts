@@ -135,9 +135,18 @@ export function floodedChfMargin(
   multiplier: number,
 ): SimWarning {
   const severity = ratio >= 1.0 ? 'critical' : 'warning';
-  // JET-ABSENT ARM: BYTE-FROZEN. Do not reword, do not reformat, do not "unify"
+  // PLAIN-ZUBER ARM: BYTE-FROZEN. Do not reword, do not reformat, do not "unify"
   // with the arm below — 9 committed jet-absent goldens carry it verbatim.
-  if (!jetApplied)
+  //
+  // E12ε F4 — THE ARM IS CHOSEN BY THE EFFECTIVE STATE, not by "was a jet
+  // authored". `jetApplied` is necessary but not sufficient: a FLOORED credit is
+  // applied at multiplier exactly 1.0, and at M = 1.00 the effective ceiling
+  // inside the footprint IS the plain Zuber ceiling. The old condition printed
+  // "of the jet-informed CHF ceiling (up to 1.00x Zuber inside the footprint)"
+  // for it — dressing the plain pool limit as a jet result and quoting a
+  // multiplier that bought nothing. Nothing is hidden: JET_CHF_FLOORED still
+  // fires and still names the sub-unity value that was asked for.
+  if (!jetApplied || !(multiplier > 1))
     return {
       code: FLOODED_WARNING_CODES.FLOODED_CHF_MARGIN,
       severity,
@@ -262,9 +271,37 @@ export function jetChfDropped(reason: string): SimWarning {
 }
 
 /**
- * TRANSFER-WARN class: the credit IS applied, but the evaluation sits outside the fitted
- * database, so the jet-informed ceiling carries the correlation-transfer uncertainty. NEVER
- * silenceable — for this product's pool pressures the density-ratio term always fires.
+ * E12ε F2 — THE TRANSFER DISCLOSURE IS TWO CLAIMS, NOT ONE.
+ *
+ * TRANSFER-WARN class, STANDING/DIRECTIONAL arm. The confined→unconfined configuration transfer
+ * fires on every applied correlation credit and has NO magnitude anywhere in the literature or in
+ * this model: [P2] §2.1 gives only a direction ("confined jets typically give the highest CHF
+ * values"). The old single row listed it beside the numeric-envelope reasons and closed with
+ * "+/-30-50% uncertainty" — a FITTED-DATABASE figure (MAE 16.66 %, RMSE 22.02 % over 320 points)
+ * that quantifies nothing about confinement. Lending it that band is exactly what the banner's
+ * A-1 section says the model must not do, so this row states the direction and quotes no number.
+ * Native twin: cryo::plate::jetChfConfigurationTransfer (plate/src/flooded.cpp). Byte-identical.
+ */
+export function jetChfConfigurationTransfer(): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.JET_CHF_TRANSFER,
+    severity: 'info',
+    message:
+      `jet CHF: the correlation is fitted on CONFINED jets and this product is an unconfined ` +
+      `submerged jet (configurationTransfer) - an UNQUANTIFIED bias, OPTIMISTIC for a ceiling; ` +
+      `no numeric range is claimed.`,
+  };
+}
+
+/**
+ * TRANSFER-WARN class, QUANTIFIED arm: the credit IS applied, but the evaluation sits outside the
+ * fitted DATABASE, so the jet-informed ceiling carries the ±30–50 % correlation-transfer
+ * uncertainty. NEVER silenceable — for this product's pool pressures the density-ratio term
+ * always fires.
+ *
+ * `reasons` is the numeric-envelope reason list ONLY. 'configurationTransfer' has its own row
+ * (jetChfConfigurationTransfer) and must never be folded back in here: the band says nothing
+ * about it. When it is the only transfer reason, this row is not emitted at all.
  */
 export function jetChfTransfer(reasons: string): SimWarning {
   return {

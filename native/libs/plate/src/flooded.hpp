@@ -254,6 +254,11 @@ cryo::SimWarning floodedSourceMissing();
 /// true ⇒ it names the jet-informed ceiling and quotes `multiplier` — because on a capped jet run
 /// the old sentence understated the fraction of the PLAIN pool limit by the full multiplier
 /// (92.22 % printed where the rig sat at 276.7 % of Zuber).
+///
+/// E12ε F4: the arm is chosen by the EFFECTIVE state — `jetApplied && multiplier > 1`. A FLOORED
+/// credit is applied at multiplier exactly 1.0, where the effective ceiling IS the plain Zuber
+/// ceiling, so it takes the plain-Zuber arm. JET_CHF_FLOORED remains and is what discloses that a
+/// jet was authored and bought nothing.
 cryo::SimWarning floodedChfMargin(double ratio, bool jetApplied, double multiplier);
 /// Pool state outside the Cooper (1984) fitted envelope (pr in [0.001, 0.9], M in [2, 200]
 /// g/mol) — the pool-boiling h is extrapolated. Emitted once per solve.
@@ -281,11 +286,17 @@ cryo::SimWarning floodedLevelNotConverged(int iterations, double deltaLevel);
 /// HARD-DROP class: the requested jet credit was WITHDRAWN and the ceiling is the plain Zuber
 /// value everywhere. `reason` is the JetChfReason spelling (jetChf.hpp toString).
 cryo::SimWarning jetChfDropped(const std::string& reason);
-/// TRANSFER-WARN class: the credit IS applied, but the evaluation sits outside the fitted
-/// database (or, for configurationTransfer, outside the fitted CONFIGURATION), so the
-/// jet-informed ceiling carries the correlation-transfer uncertainty. NEVER silenceable — the
-/// confined→unconfined configurationTransfer fires on every applied correlation credit, and for
-/// this product's pool pressures the density-ratio term always fires too.
+/// TRANSFER-WARN class, STANDING/DIRECTIONAL arm (E12ε F2). The confined→unconfined configuration
+/// transfer fires on every applied correlation credit and has NO magnitude anywhere in the model:
+/// [P2] §2.1 gives only the direction (confined rigs give the highest CHF), so the sentence gives
+/// only the direction. It deliberately quotes no percentage. Never silenceable.
+cryo::SimWarning jetChfConfigurationTransfer();
+/// TRANSFER-WARN class, QUANTIFIED arm: the credit IS applied, but the evaluation sits outside the
+/// fitted DATABASE, so the jet-informed ceiling carries the ±30–50 % correlation-transfer
+/// uncertainty. `reasons` is the numeric-envelope reason list ONLY — configurationTransfer has its
+/// own row above and must never be folded in here, because the band says nothing about it.
+/// For this product's pool pressures the density-ratio term always fires, so this row is in
+/// practice standing too — but for a reason that IS quantified.
 cryo::SimWarning jetChfTransfer(const std::string& reasons);
 /// The 3.0 cap bound on the CORRELATION path: the reported ceiling is THE CAP, not the
 /// correlation value (`raw`).
