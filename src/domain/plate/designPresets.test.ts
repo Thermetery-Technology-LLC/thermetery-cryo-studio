@@ -710,11 +710,29 @@ describe('E12beta pool presets — app-path solve (real CoolProp): the demo, and
     const codes = jet.warnings.map((w) => w.code);
     // The two transfers no geometry can remove at this product's pool pressures: the standing
     // confined->unconfined configuration transfer (A-1) and rhoF/rhoG ~ 201 vs the fitted 28.7-96.
+    //
+    // E12ε F2 SPLIT THEM INTO TWO ROWS, and this pin was left behind by that change: it read the
+    // FIRST JET_CHF_TRANSFER row and asserted BOTH reasons were inside it, which after the split
+    // is only ever true of the merged sentence the split exists to retire. (RED since 32efde4 —
+    // neither FY1's nor FY2's battery segment reached src/domain/, which is why the full-suite
+    // run at the FY3 tip is what caught it.) The pin now says what the product actually ships,
+    // and says it in a form that still fails if the rows are re-merged: the configuration claim
+    // is its own row and carries NO numeric range, the quantified row keeps the +/-30-50 % band
+    // and no longer names configurationTransfer.
     expect(codes).toContain('JET_CHF_TRANSFER');
-    const transfer = jet.warnings.find((w) => w.code === 'JET_CHF_TRANSFER')!;
-    expect(transfer.severity).toBe('info');
-    expect(transfer.message).toContain('configurationTransfer');
-    expect(transfer.message).toContain('densityRatioTransfer');
+    const transfers = jet.warnings.filter((w) => w.code === 'JET_CHF_TRANSFER');
+    expect(transfers.length).toBe(2);
+    expect(transfers.every((w) => w.severity === 'info')).toBe(true);
+    const [standing, quantified] = transfers;
+    // Standing row FIRST — the unquantified, direction-only claim.
+    expect(standing.message).toContain('configurationTransfer');
+    expect(standing.message).toContain('UNQUANTIFIED');
+    expect(standing.message).toContain('OPTIMISTIC');
+    expect(standing.message).not.toContain('%');
+    // …then the quantified envelope row, which no longer carries the configuration claim.
+    expect(quantified.message).toContain('densityRatioTransfer');
+    expect(quantified.message).toContain('+/-30-50%');
+    expect(quantified.message).not.toContain('configurationTransfer');
     // A preset that looked clean would be lying — but it must not claim problems it does not have.
     expect(codes).not.toContain('JET_CHF_CAPPED');
     expect(codes).not.toContain('JET_CHF_FLOORED');
