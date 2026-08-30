@@ -24,6 +24,7 @@ import { compileGraph } from '../../domain/graph/compile';
 import type { PartEdge, PartNode } from '../../store/graphTypes';
 import { solveSystem } from '../cycle';
 import { runCoupledPlateSim } from './index';
+import { JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK } from './poolMapping';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
@@ -882,6 +883,100 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     // whose credit applied — its message must not carry the annotation anywhere in it.
     expect(m).not.toContain(NOT_APPLIED);
     expect(rfc.warnings.map((w) => w.code)).toContain('JET_CHF_TRANSFER'); // …and it really applied
+
+    // --- (viii) E12ε FINDING 8: EXCLUSIVITY IS CHECKED BEFORE RESOLUTION -----------------------
+    // A spec that carries `fromCycle` AND an authored drive is TWO SUPPLIED DRIVES — the D-E12-5
+    // spec error, which every design-file reader rejects outright. But `runCoupledPlateSim` is
+    // PUBLIC, so such a spec can arrive here hand-built, and the resolver used to look only at
+    // `jet.fromCycle`: it resolved a flow, OVERWROTE the authored `volumetricFlow` with it, and
+    // cleared the flag. What reached the plate seam was then an ordinary, perfectly well-formed
+    // flow-driven spec that EARNED A CREDIT — the spec error laundered into a valid spec, and the
+    // authored number silently discarded on the way. The exclusivity test now runs BEFORE any
+    // resolution at every carry site, so the drive is left exactly as authored and the plate
+    // module's own classifier hard-drops it as `specInvalid` (jetChf.ts: `fromCycle` is refused
+    // first, and `fromCycleAlone` is false here, so it is NOT the from-cycle backstop's umbrella).
+    const LAUNDER_DROP =
+      'jet CHF: no jet credit applied (specInvalid) - the effective ceiling stays at the Zuber value everywhere.';
+    // `1e-4` is ~1400x the flow this rig actually resolves (7.26e-8), so a run that credits at the
+    // AUTHORED flow and a run that credits at the RESOLVED one are both visibly wrong here, and
+    // both are excluded: the only accepted outcome is no credit at all.
+    const launderCases = [
+      ['fromCycle + authored flow', { ...fromCycleJet(), volumetricFlow: 1e-4 }],
+      ['fromCycle + authored velocity', { ...fromCycleJet(), nozzleVelocity: 1 }],
+      ['fromCycle + both authored drives', { ...fromCycleJet(), nozzleVelocity: 1, volumetricFlow: 1e-4 }],
+    ] as const;
+    // Site 1 of 2: the plain coupled-FORWARD carry site (solveFor undefined).
+    for (const [label, jet] of launderCases) {
+      const r = runCoupledPlateSim({ input: rig(jet as FloodedJetSpec, undefined), cycleSpec: r290Spec }, props);
+      expect(r.ok, label).toBe(true);
+      // NOTHING was resolved, so there is no disclosure to publish. (Before the fix this was 1.)
+      expect(countOf(r, 'JET_FLOW_FROM_CYCLE'), `forward/${label}`).toBe(0);
+      // The credit is REFUSED, and named for what it is — an ambiguous drive, not a missing cycle.
+      expect(msgOf(r, 'JET_CHF_DROPPED'), `forward/${label}`).toBe(LAUNDER_DROP);
+      expect(r.warnings.map((w) => w.code), `forward/${label}`).not.toContain('JET_CHF_TRANSFER');
+      expect(r.warnings.map((w) => w.code), `forward/${label}`).not.toContain('JET_CHF_CAPPED');
+      expect(r.warnings.map((w) => w.code), `forward/${label}`).not.toContain('JET_CHF_FLOORED');
+    }
+    // Site 2 of 2: the SOLVE-FOR probe site — the most-used door in the product, and the one where
+    // a laundered credit would move the reported allowable power rather than just a sentence.
+    const rLaunderSf = runCoupledPlateSim(
+      {
+        input: rig({ ...fromCycleJet(), volumetricFlow: 1e-4 } as FloodedJetSpec, {
+          label: 'die',
+          maxJunctionTemp: 358.15,
+        }),
+        cycleSpec: r290Spec,
+      },
+      props,
+    );
+    expect(rLaunderSf.solveForResult?.converged).toBe(true); // the solve-for path really ran
+    expect(countOf(rLaunderSf, 'JET_FLOW_FROM_CYCLE')).toBe(0);
+    expect(msgOf(rLaunderSf, 'JET_CHF_DROPPED')).toBe(LAUNDER_DROP);
+    expect(rLaunderSf.warnings.map((w) => w.code)).not.toContain('JET_CHF_TRANSFER');
+    // …and the landing is measured against the PLAIN Zuber ceiling, so the refusal reached the
+    // number the user acts on and not only the warning list.
+    expect(msgOf(rLaunderSf, 'FLOODED_CHF_MARGIN')).toContain('% of Zuber CHF');
+    expect(msgOf(rLaunderSf, 'FLOODED_CHF_MARGIN')).not.toContain('jet-informed');
+
+    // --- (ix) E12ε FINDING 9: THE NOT-APPLIED SUFFIX MUST NOT PROMISE A WARNING THAT NEVER FIRED
+    // The VAPOR-ONLY solve (no submerged face) returns before the jet warnings are merged, so it
+    // publishes NO JET_CHF_* code whatsoever — see flooded/index.ts ("the vapor-only path runs NO
+    // CHF check at all, so it stays silent about the jet too"). The resolution still happens (it
+    // reads the cycle, not the pool), so the disclosure is still published — and it used to end
+    // "JET_CHF_DROPPED names the reason" on a run where JET_CHF_DROPPED does not exist. That sends
+    // a reader looking for a warning that never fired.
+    //
+    // The honest copy for this state already exists: it is the plate arm of the results readout
+    // (resultsPanelModel.ts jetChfPresentation / results_panel_model.cpp), which keys the same
+    // choice on the same predicate — JET_CHF_DROPPED present or not — and says why it cannot name
+    // a reason. The suffix below REUSES that clause, transliterated to the plain ASCII every jet
+    // engine message is written in (the em dash becomes " - ", exactly as the confident arm
+    // already spells "used - JET_CHF_DROPPED").
+    const rVapor = runCoupledPlateSim(
+      { input: rig(fromCycleJet(), undefined, 'die', 0), cycleSpec: r290Spec },
+      props,
+    );
+    expect(rVapor.ok).toBe(true);
+    // The rig really is the no-check class: vapor-only, and NOT ONE jet code on the surface.
+    expect(rVapor.warnings.map((w) => w.code)).toContain('FLOODED_NO_SUBMERGED');
+    expect(rVapor.warnings.filter((w) => w.code.startsWith('JET_CHF')).map((w) => w.code)).toStrictEqual([]);
+    // The resolution still happened and is still reported — the numbers are not suppressed.
+    expect(countOf(rVapor, 'JET_FLOW_FROM_CYCLE')).toBe(1);
+    expect(numberAfter(msgOf(rVapor, 'JET_FLOW_FROM_CYCLE'), 'jet flow from cycle: ')).toBeGreaterThan(0);
+    // …but it does NOT promise JET_CHF_DROPPED, because none was emitted.
+    expect(msgOf(rVapor, 'JET_FLOW_FROM_CYCLE')).not.toContain('JET_CHF_DROPPED');
+    expect(msgOf(rVapor, 'JET_FLOW_FROM_CYCLE').endsWith(NOT_APPLIED)).toBe(false);
+    expect(msgOf(rVapor, 'JET_FLOW_FROM_CYCLE').endsWith(JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK)).toBe(true);
+    expect(rVapor.warnings.find((w) => w.code === 'JET_FLOW_FROM_CYCLE')!.severity).toBe('info');
+    // The two arms are DISJOINT, so neither can be reached by accident from the other's state:
+    // (a) above is a hard-dropped landing that DOES carry JET_CHF_DROPPED, and it keeps the
+    // confident-refusal wording.
+    expect(msgOf(rOff, 'JET_FLOW_FROM_CYCLE').endsWith(JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK)).toBe(false);
+    expect(JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK).not.toContain('JET_CHF_DROPPED');
+    // The vapor-only arm still says the drive numbers were OFFERED, not used — the annotation's
+    // whole job — and it reuses the plate arm's own clause verbatim.
+    expect(JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK).toContain('no CHF check at all');
+    expect(JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK).toContain('offered');
   });
 });
 

@@ -1551,6 +1551,156 @@ int main() {
               "e12d #57 coupled: a GRANTED landing's disclosure is byte-unchanged — the "
               "annotation is conditional, not unconditional",
               info != nullptr ? info->message : "(absent)");
+
+    // --- (viii) E12ε FINDING 8: EXCLUSIVITY IS CHECKED BEFORE RESOLUTION --------------------
+    // A spec carrying `fromCycle` AND an authored drive is TWO SUPPLIED DRIVES — the D-E12-5 spec
+    // error every design-file reader rejects. runCoupledPlate is PUBLIC, so such a spec can arrive
+    // hand-built, and the resolver used to branch on `jet.fromCycle` alone: it resolved a flow,
+    // OVERWROTE the authored `volumetricFlow` with it, and cleared the flag. What reached the
+    // plate seam was then an ordinary well-formed flow-driven spec that EARNED A CREDIT — the spec
+    // error laundered into a valid spec, with the authored number silently discarded on the way.
+    // The exclusivity test now runs BEFORE any resolution at every carry site, so the drive is
+    // left exactly as authored and the plate module's own classifier hard-drops it as
+    // `specInvalid` (jetChf.cpp refuses `fromCycle` FIRST, and `fromCycleAlone` is false here, so
+    // this is NOT the from-cycle backstop's umbrella).
+    const std::string kLaunderDrop =
+        "jet CHF: no jet credit applied (specInvalid) - the effective ceiling stays at the Zuber "
+        "value everywhere.";
+    struct LaunderCase {
+      const char* label;
+      std::optional<double> velocity;
+      std::optional<double> flow;
+    };
+    // 1e-4 m3/s is ~1400x the flow this rig actually resolves (7.26e-8), so a run that credited at
+    // the AUTHORED drive and a run that credited at the RESOLVED one are both visibly wrong here.
+    // Both are excluded: the only accepted outcome is no credit at all.
+    const LaunderCase launderCases[] = {
+        {"fromCycle + authored flow", std::nullopt, 1e-4},
+        {"fromCycle + authored velocity", 1.0, std::nullopt},
+        {"fromCycle + both authored drives", 1.0, 1e-4},
+    };
+    // Site 1 of 2: the plain coupled-FORWARD carry site (solveFor cleared).
+    for (const LaunderCase& lc : launderCases) {
+      cryo::coupled::CoupledPlateArgs args;
+      args.input = fromCycleRig(kFwdLoad, "die", 358.15);
+      args.input.solveFor = std::nullopt;
+      cryo::FloodedJetSpec j = fromCycleJet(std::nullopt);
+      j.nozzleVelocity = lc.velocity;
+      j.volumetricFlow = lc.flow;
+      args.input.flooded->jet = j;
+      args.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+      const std::string tag = std::string("e12e F8 forward/") + lc.label;
+      // NOTHING was resolved, so there is no disclosure to publish. (Before the fix this was 1.)
+      ct::check(countWarnings(r, "JET_FLOW_FROM_CYCLE") == 0,
+                tag + ": the ambiguous drive is NEVER resolved",
+                std::to_string(countWarnings(r, "JET_FLOW_FROM_CYCLE")));
+      const cryo::SimWarning* drop = findWarning(r, "JET_CHF_DROPPED");
+      ct::check(drop != nullptr && drop->message == kLaunderDrop,
+                tag + ": the credit is refused as specInvalid — an ambiguous drive, not a "
+                      "missing cycle",
+                drop != nullptr ? drop->message : "(absent)");
+      ct::check(findWarning(r, "JET_CHF_TRANSFER") == nullptr &&
+                    findWarning(r, "JET_CHF_CAPPED") == nullptr &&
+                    findWarning(r, "JET_CHF_FLOORED") == nullptr,
+                tag + ": no applied-credit advisory survives");
+      ct::check(r.solveForFloodedChf.has_value() && !r.solveForFloodedChf->jetApplied,
+                tag + ": the landing's own verdict is NO CREDIT");
+    }
+    // Site 2 of 2: the SOLVE-FOR probe site — the most-used door in the product, and the one where
+    // a laundered credit moves the reported allowable power, not merely a sentence.
+    {
+      cryo::coupled::CoupledPlateArgs args;
+      args.input = fromCycleRig(kFwdLoad, "die", 358.15);  // solveFor KEPT, deliberately
+      cryo::FloodedJetSpec j = fromCycleJet(std::nullopt);
+      j.volumetricFlow = 1e-4;
+      args.input.flooded->jet = j;
+      args.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+      ct::check(r.solveForResult.has_value(),
+                "e12e F8 solve-for: the solve-for path was actually taken");
+      ct::check(countWarnings(r, "JET_FLOW_FROM_CYCLE") == 0,
+                "e12e F8 SOLVE-FOR PROBE site: the ambiguous drive is NEVER resolved",
+                std::to_string(countWarnings(r, "JET_FLOW_FROM_CYCLE")));
+      const cryo::SimWarning* drop = findWarning(r, "JET_CHF_DROPPED");
+      ct::check(drop != nullptr && drop->message == kLaunderDrop,
+                "e12e F8 SOLVE-FOR PROBE site: refused as specInvalid",
+                drop != nullptr ? drop->message : "(absent)");
+      ct::check(r.solveForFloodedChf.has_value() && !r.solveForFloodedChf->jetApplied,
+                "e12e F8 solve-for: the landing granted no credit");
+      // …and the landing is measured against the PLAIN Zuber ceiling, so the refusal reached the
+      // number the user acts on and not only the warning list.
+      const cryo::SimWarning* margin = findWarning(r, "FLOODED_CHF_MARGIN");
+      ct::check(margin != nullptr && margin->message.find("% of Zuber CHF") != std::string::npos &&
+                    margin->message.find("jet-informed") == std::string::npos,
+                "e12e F8 solve-for: the margin is against the PLAIN Zuber ceiling",
+                margin != nullptr ? margin->message : "(absent)");
+    }
+
+    // --- (ix) E12ε FINDING 9: THE SUFFIX MUST NOT PROMISE A WARNING THAT NEVER FIRED --------
+    // The VAPOR-ONLY solve (no submerged face) returns before the jet warnings are merged, so it
+    // publishes NO JET_CHF_* code whatsoever (flooded.cpp: "the vapor-only path above (no CHF
+    // check runs there)"). The resolution still happens — it reads the CYCLE, not the pool — so
+    // the disclosure is still published, and it used to end "JET_CHF_DROPPED names the reason" on
+    // a run where JET_CHF_DROPPED does not exist. That sends a reader hunting a warning that never
+    // fired.
+    //
+    // The honest copy for this exact state already exists: the plate arm of the results readout
+    // (results_panel_model.cpp jetChfPresentation / resultsPanelModel.ts), which keys the SAME
+    // choice on the SAME predicate — JET_CHF_DROPPED present or not — and says why it cannot name
+    // a reason. The suffix below REUSES that clause, transliterated to the plain ASCII every jet
+    // engine message is written in (the em dash becomes " - ", exactly as the confident arm
+    // already spells "used - JET_CHF_DROPPED").
+    {
+      cryo::coupled::CoupledPlateArgs args;
+      args.input = fromCycleRig(kFwdLoad, "die", 358.15);
+      args.input.solveFor = std::nullopt;
+      args.input.floodLevel = 0.0;  // vapor-only: nothing submerged, so no CHF check runs
+      args.input.flooded->jet = fromCycleJet(std::nullopt);
+      args.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+      // The rig really is the no-check class: vapor-only, and NOT ONE jet code on the surface.
+      ct::check(findWarning(r, "FLOODED_NO_SUBMERGED") != nullptr,
+                "e12e F9: the rig really is the vapor-only (no-check) class");
+      int jetCodes = 0;
+      for (const cryo::SimWarning& w : r.warnings)
+        if (w.code.rfind("JET_CHF", 0) == 0) ++jetCodes;
+      ct::check(jetCodes == 0, "e12e F9: the vapor-only solve emits NO JET_CHF_* code at all",
+                std::to_string(jetCodes));
+      // The resolution still happened and is still reported — the numbers are not suppressed.
+      const cryo::SimWarning* d = findWarning(r, "JET_FLOW_FROM_CYCLE");
+      ct::check(countWarnings(r, "JET_FLOW_FROM_CYCLE") == 1 && d != nullptr,
+                "e12e F9: the resolution still happens and is still reported",
+                std::to_string(countWarnings(r, "JET_FLOW_FROM_CYCLE")));
+      // …but it does NOT promise JET_CHF_DROPPED, because none was emitted.
+      ct::check(d != nullptr && d->message.find("JET_CHF_DROPPED") == std::string::npos,
+                "e12e F9: the suffix does not point at a warning that never fired",
+                d != nullptr ? d->message : "(absent)");
+      // Spelled out here, like kNotApplied above: the engine constant lives in coupled.cpp's
+      // anonymous namespace, so the test states the shipped bytes independently and a one-sided
+      // reword fails loudly. Byte-identical to the web twin (poolMapping.ts).
+      const std::string noCheck =
+          " NOT APPLIED: the plate landing granted no jet credit, and this solve ran no CHF check "
+          "at all (no submerged face - an empty or vapor-only pool), so these are the drive "
+          "numbers that were offered, not a ceiling this result used, and the engine states no "
+          "jet reason either.";
+      ct::check(d != nullptr && d->message.size() > noCheck.size() &&
+                    d->message.compare(d->message.size() - noCheck.size(), noCheck.size(),
+                                       noCheck) == 0,
+                "e12e F9: it carries the NO-CHECK arm — the plate readout's own honest clause",
+                d != nullptr ? d->message : "(absent)");
+      ct::check(d != nullptr && !endsWithNotApplied(d->message),
+                "e12e F9: …and NOT the confident-refusal arm",
+                d != nullptr ? d->message : "(absent)");
+      ct::check(d != nullptr && d->severity == cryo::WarningSeverity::Info,
+                "e12e F9: severity stays Info");
+      // The two arms are DISJOINT, so neither is reachable by accident from the other's state.
+      ct::check(noCheck.find("JET_CHF_DROPPED") == std::string::npos,
+                "e12e F9: the no-check arm names no warning at all");
+      ct::check(noCheck.find("no CHF check at all") != std::string::npos &&
+                    noCheck.find("offered") != std::string::npos,
+                "e12e F9: it reuses the plate arm's clause and still says the numbers were OFFERED");
+    }
   }
 
   // (j) D-V6-3 coupled-FORWARD overload (8 kW, solveFor OFF): the cascade cannot absorb it ⇒ REFUSE

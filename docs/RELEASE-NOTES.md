@@ -34,6 +34,15 @@ copy has a single place to read from.
   is published with the outcome attached (*"NOT APPLIED: the plate landing granted no jet credit…"*)
   and the `JET_CHF_DROPPED` warning beside it names the reason. The realized numbers are still
   printed, because a reader needs them to see what was offered and why it was refused.
+  That attached outcome now also stops **promising a warning that did not fire**: on a solve with
+  nothing submerged (an empty or vapor-only pool) the engine runs no CHF check at all and states no
+  jet reason, so the line no longer ends "`JET_CHF_DROPPED` names the reason" — it says the check
+  never ran, in the same words the Plate results readout has been using for that state. And
+  **asking for the cycle's flow *and* typing a drive number is refused, not silently reconciled**:
+  that was always a spec error, but the resolver used to overwrite the number you wrote with the
+  one it derived and hand the result a credit anyway. Both drives are now left exactly as authored
+  and the solve withdraws the credit as `specInvalid`, on every path — the forward run, the
+  solve-for search and its fallback alike.
   **From cycle only means something where there is a cycle**, and the engines say so instead of
   guessing: a from-cycle drive that reaches the plate solver unresolved — a plate-only run, a
   manual pool — **withdraws the credit outright** (multiplier 1.0, a `fromCycleUnresolved` reason

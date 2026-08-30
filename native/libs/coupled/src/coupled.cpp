@@ -248,6 +248,35 @@ std::optional<cryo::SimWarning> resolveJetFromCycle(cryo::FloodedJetSpec& jet, d
                                                     const cryo::LoopResult* cold,
                                                     const std::optional<cryo::SatTable>& table) {
   if (!jet.fromCycle) return std::nullopt;  // an authored drive: nothing to resolve
+  // E12ε FINDING 8 — EXCLUSIVITY IS CHECKED BEFORE RESOLUTION, NOT AFTER.
+  //
+  // `fromCycle` alongside an authored `nozzleVelocity` or `volumetricFlow` is TWO SUPPLIED DRIVES:
+  // the D-E12-5 spec error, which every design-file reader rejects outright and which the plate
+  // module already classifies as SpecInvalid (jetChf.cpp resolveDrive refuses `fromCycle` FIRST,
+  // and its `fromCycleAlone` test is false in exactly this state). This resolver used to branch on
+  // `jet.fromCycle` alone, so on that input it RESOLVED a flow, wrote it over the authored
+  // `volumetricFlow`, and cleared the flag — and what reached the seam was an ordinary, perfectly
+  // well-formed flow-driven spec that EARNED A CREDIT. A spec error was laundered into a valid
+  // spec, and the number the user actually wrote was silently discarded on the way. Measured on
+  // the coupled R290 rig, the laundered spec landed a 1.64x jet-informed ceiling and moved the
+  // reported allowable power (coupled_test.cpp, E12ε F8).
+  //
+  // LEAVING THE DRIVE AS AUTHORED is the honest refusal, and it is the same shape as every other
+  // refusal in this function: the spec goes on to the plate module unchanged, and the plate module
+  // — the sole authority on whether a spec earns credit — hard-drops it and SAYS SO. Rewriting it
+  // here, or dropping one of the two drives to "fix" it, would be this layer inventing a verdict.
+  //
+  // WHY BEFORE and not after: after resolution the evidence is gone. `fromCycle` has been cleared
+  // and `volumetricFlow` holds the resolved number, so the spec is indistinguishable from one the
+  // user authored — there is nothing left downstream to detect. The same reason the readers key
+  // their XOR on presence rather than positivity (E12ε F6): the check has to happen while the
+  // ambiguity is still visible.
+  //
+  // EVERY CARRY SITE: all three (`carryJetSpec` from the coupled-forward site, from `forwardAt`,
+  // and from the solve-for probe) funnel through this function, so one guard here covers all
+  // three. That is a code-structure argument, so it is not left as one — the pins run the ambiguous
+  // spec through a forward site AND the solve-for probe site, per engine.
+  if (jet.nozzleVelocity.has_value() || jet.volumetricFlow.has_value()) return std::nullopt;
   // THE LABELED ESCAPE HATCH SUPPRESSES RESOLUTION. When `chfMultiplier` is in force the
   // correlation is never evaluated and the drive is never read (jetChf.cpp's precedence rule), so
   // a flow resolved here would determine NOTHING — and disclosing a number that determined nothing
@@ -362,14 +391,51 @@ constexpr const char* kJetFromCycleNotApplied =
     " NOT APPLIED: the plate landing granted no jet credit, so these are the drive numbers that "
     "were offered, not a ceiling this result used - JET_CHF_DROPPED names the reason.";
 
+// E12ε FINDING 9 — THE NO-CHECK ARM. The sentence above ends by pointing the reader at
+// JET_CHF_DROPPED, which is true of a landing that REFUSED the credit and false of one that never
+// evaluated it. The VAPOR-ONLY solve (no submerged face — an authored level of 0 %, or a
+// from-cycle charge too small to make one) returns before the jet warnings are merged into the
+// outcome (flooded.cpp, "the vapor-only path above (no CHF check runs there)"), so it publishes NO
+// JET_CHF_* code whatsoever. Resolution still happens, because it reads the CYCLE and not the
+// pool, so the disclosure is still published — and it was promising a warning that does not exist
+// on that run, sending a reader hunting for a reason nothing ever stated.
+//
+// THE COPY IS NOT NEW. The plate arm of the results readout (results_panel_model.cpp
+// jetChfPresentation, and its web twin resultsPanelModel.ts) already faced exactly this split and
+// already has the honest clause for it — it keys on the SAME predicate, JET_CHF_DROPPED present or
+// not, and its no-check tooltip says "this solve ran no CHF check at all (no submerged face - an
+// empty or vapor-only pool), so the engine states no jet reason either". That clause is reused
+// verbatim here, transliterated to the plain ASCII every jet ENGINE message is written in (the em
+// dash becomes " - ", exactly as the confident arm already spells "used - JET_CHF_DROPPED").
+// Reusing it rather than writing a second wording keeps the two surfaces — the warning list and
+// the readout row — saying the same thing about the same run.
+//
+// WHAT DOES NOT CHANGE: severity stays Info in all three forms, the realized numbers are never
+// suppressed, and a GRANTED landing still gets the bare sentence with no annotation at all.
+constexpr const char* kJetFromCycleNotAppliedNoCheck =
+    " NOT APPLIED: the plate landing granted no jet credit, and this solve ran no CHF check at "
+    "all (no submerged face - an empty or vapor-only pool), so these are the drive numbers that "
+    "were offered, not a ceiling this result used, and the engine states no jet reason either.";
+
+// True ⇒ this result carries the plate module's hard-drop warning, so naming it is honest.
+// The predicate is the WARNING'S PRESENCE, not a re-derivation of the drop: the same thing the
+// plate readout keys on, and it cannot disagree with what the user is actually looking at.
+bool jetDropReasonWasStated(const cryo::PlateSimResult& r) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == "JET_CHF_DROPPED") return true;
+  return false;
+}
+
 // Append the R2 disclosure to the result it belongs to, in the form the landing earns.
-// Severity stays Info in both forms: the failure itself is already reported at Warning severity by
+// Severity stays Info in every form: the failure itself is already reported at Warning severity by
 // the plate's JET_CHF_DROPPED, and this is that warning's footnote, not a second alarm.
 void appendJetFromCycleDisclosure(cryo::PlateSimResult& result,
                                   const std::optional<cryo::SimWarning>& jetInfo) {
   if (!jetInfo.has_value()) return;
   cryo::SimWarning w = *jetInfo;
-  if (!jetCreditLanded(result)) w.message += kJetFromCycleNotApplied;
+  if (!jetCreditLanded(result))
+    w.message += jetDropReasonWasStated(result) ? kJetFromCycleNotApplied
+                                                : kJetFromCycleNotAppliedNoCheck;
   result.warnings.push_back(std::move(w));
 }
 
