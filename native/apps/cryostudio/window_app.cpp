@@ -27,6 +27,7 @@
 #include "ui/results_view.hpp"  // N5.3: drawResultsView (Results window content)
 #include "ui/builder/builder_canvas.hpp"   // N6: BuilderUiState + drawBuilderCanvas
 #include "ui/builder/builder_palette.hpp"  // N6: drawBuilderPalette
+#include "ui/builder/builder_palette_layout.hpp"  // palette CSS padding/overflow contract
 #include "ui/builder/inspector.hpp"        // N6: drawInspector
 #include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
@@ -1312,15 +1313,28 @@ void drawBuilderWindow(ShellState& st) {
       cryostudio::ui::viewDescriptor(cryo::app::AppView::Builder).windowTitle);
   ImGui::PopStyleVar();
   if (open) {
-    const float kPaletteW = 216.0f * cryostudio::ui::uiScale();  // CSS px × UI scale
+    const float uiScale = cryostudio::ui::uiScale();
+    const float kPaletteW = 216.0f * uiScale;  // CSS px × UI scale
     const float kInspectorW = 264.0f * cryostudio::ui::uiScale();
+    const cryostudio::ui::BuilderPalettePx palettePx =
+        cryostudio::ui::builderPalettePx(uiScale);
     const ImU32 panelBg = IM_COL32(0x11, 0x18, 0x23, 0xff);  // --panel (sidebar background)
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, panelBg);
-    if (ImGui::BeginChild("builder-palette", ImVec2(kPaletteW, 0),
-                          ImGuiChildFlags_AlwaysUseWindowPadding,
-                          ImGuiWindowFlags_NoScrollbar)) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                        ImVec2(palettePx.panePadX, palettePx.panePadY));
+    const ImGuiWindowFlags paletteFlags =
+        cryostudio::ui::kBuilderPaletteShowsScrollbarOnOverflow
+            ? ImGuiWindowFlags_None
+            : ImGuiWindowFlags_NoScrollbar;
+    const bool paletteOpen =
+        ImGui::BeginChild("builder-palette", ImVec2(kPaletteW, 0),
+                          ImGuiChildFlags_AlwaysUseWindowPadding, paletteFlags);
+    // BeginChild snapshots WindowPadding. Restore the normal style before the palette can open a
+    // tooltip, otherwise the popup inherits the pane's wider CSS padding.
+    ImGui::PopStyleVar();
+    if (paletteOpen) {
       cryostudio::ui::drawBuilderPalette(st.app, st.builder);
     }
     ImGui::EndChild();

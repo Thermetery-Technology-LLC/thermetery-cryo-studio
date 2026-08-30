@@ -80,6 +80,20 @@ function refSpec(un = 1.0): FloodedJetSpec {
 }
 
 /**
+ * The next representable double ABOVE `v` (v > 0). JS has no std::nextafter, so this walks the
+ * IEEE-754 bit pattern by one — which is exactly what the native twin's std::nextafter(v, +inf)
+ * does, so the two engines probe the SAME boundary at the SAME resolution. Used by the E12ε F1
+ * nozzle-overlap boundary pin, where "one ulp of overlap" is the whole point.
+ */
+function nextAfterUp(v: number): number {
+  const buf = new ArrayBuffer(8);
+  const view = new DataView(buf);
+  view.setFloat64(0, v);
+  view.setBigUint64(0, view.getBigUint64(0) + 1n);
+  return view.getFloat64(0);
+}
+
+/**
  * The footprint a square-tiling array of `jets` nozzles at `pitch` occupies — the rect that makes
  * (N, pitch, target) describe ONE array. Used by every geometry below that varies the array, so no
  * test silently re-introduces the defect A-2 found.
@@ -678,6 +692,21 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
       s.target = { x: 0, y: 0, w: 6e-3, d: 6e-3 }; // 3x3 at 5 mm spans 10 mm
       cases.push({ what: 'footprint span', spec: s, sat, reason: 'footprintSpan' });
     }
+    {
+      // E12ε F1: overlapping bores. Inside this table so the hard-drop CONTRACT (exactly 1.0,
+      // applied false, classified hard-drop) is asserted for the new reason too, not just its
+      // boundary. 6 mm on a 5 mm pitch, on a footprint wide enough that A_r stays < 1.
+      const s = refSpec(1.0);
+      s.nozzleDiameter = 6e-3;
+      s.target = { x: 0, y: 0, w: 60e-3, d: 60e-3 };
+      cases.push({ what: 'nozzle overlap', spec: s, sat, reason: 'nozzleOverlap' });
+    }
+    {
+      // E12ε F3: an unindexable footprint rect.
+      const s = refSpec(1.0);
+      s.target = { x: 0, y: 0, w: 1e17, d: 15e-3 };
+      cases.push({ what: 'unindexable target rect', spec: s, sat, reason: 'targetRange' });
+    }
     for (const c of cases) {
       const r = jetChfMultiplier(c.spec, c.sat);
       expect(r.applied, `${c.what}: ${reasonsOf(r)}`).toBe(false);
@@ -692,6 +721,88 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     const r = jetChfMultiplier(ovNoTarget, sat);
     expect(r.applied).toBe(false);
     expect(r.reasons, reasonsOf(r)).toContain('targetRange');
+  });
+
+  // --- 13b. E12ε finding 1: OVERLAPPING NOZZLES ARE PHYSICALLY IMPOSSIBLE ------------------------
+  // D_n > pitch means adjacent nozzle bores intersect: the "array" cannot be drilled, so Eq. (9)
+  // would be evaluated on a geometry no rig can be built to. HARD DROP — and the boundary is
+  // EQUALITY-INCLUSIVE, because D_n === pitch is tangent bores, which IS buildable. Tested at the
+  // tightest resolution f64 has: the pitch itself, and the next representable double above it.
+  //
+  // The gate this does NOT duplicate: 'geometryDegenerate' (√2·L_c − D_n ≤ 0) only bites at
+  // D_n ≥ √2·pitch. The band pitch < D_n < √2·pitch — a 41 % window of unbuildable arrays —
+  // evaluated and published an applied credit. Native twin: jet_chf_test.cpp nozzleOverlapBoundary.
+  it('nozzle overlap: D == pitch is ALLOWED (tangent), D == pitch + 1 ulp is DROPPED', () => {
+    const sat = designSat();
+    const pitch = 5e-3;
+
+    // (a) EQUALITY — tangent bores, buildable, allowed.
+    const tangent = refSpec(1.0);
+    tangent.pitch = pitch;
+    tangent.nozzleDiameter = pitch;
+    const rT = jetChfMultiplier(tangent, sat);
+    expect(rT.applied, reasonsOf(rT)).toBe(true);
+    expect(rT.multiplier, reasonsOf(rT)).toBeGreaterThan(1);
+    expect(rT.reasons, reasonsOf(rT)).not.toContain('nozzleOverlap');
+
+    // (b) pitch + 1 ulp — the smallest overlap f64 can express.
+    const overlap = refSpec(1.0);
+    overlap.pitch = pitch;
+    overlap.nozzleDiameter = nextAfterUp(pitch);
+    expect(overlap.nozzleDiameter).toBeGreaterThan(pitch);
+    const rO = jetChfMultiplier(overlap, sat);
+    expect(rO.applied, reasonsOf(rO)).toBe(false);
+    expect(rO.multiplier).toBe(1.0);
+    expect(rO.reasons, reasonsOf(rO)).toContain('nozzleOverlap');
+    expect(isJetChfHardDrop('nozzleOverlap')).toBe(true);
+
+    // (c) mid-band: the case the old code granted a CAPPED 3.00x ceiling to. 6 mm bores on a
+    // 5 mm pitch is 1.2x overlap, still short of the √2 degeneracy the old gate caught.
+    const mid = refSpec(1.0);
+    mid.pitch = pitch;
+    mid.nozzleDiameter = 6e-3;
+    mid.target = { x: 0, y: 0, w: 60e-3, d: 60e-3 }; // keep A_r < 1 so ONLY overlap bites
+    expect(Math.sqrt(2) * mid.pitch - mid.nozzleDiameter).toBeGreaterThan(0);
+    const rM = jetChfMultiplier(mid, sat);
+    expect(rM.applied, reasonsOf(rM)).toBe(false);
+    expect(rM.reasons, reasonsOf(rM)).toContain('nozzleOverlap');
+  });
+
+  // --- 13c. E12ε finding 3: EXTREME-BUT-FINITE FOOTPRINT RECT ------------------------------------
+  // The far edges (x+w, y+d) are what the footprint stamper divides by dx and — natively — casts
+  // to int64_t. `isFinite(x) && isFinite(w) && w > 0` does not bound that quotient: two finite
+  // operands can sum to Infinity, and a finite 1e17 m width on a 1 mm grid gives 1e20. On the
+  // native side that cast is UNDEFINED BEHAVIOUR; here it is merely meaningless. Either way the
+  // rect describes no surface a credit can be stamped on, and both engines must agree on that —
+  // so the gate is a cross-engine parity mirror. Native twin: jet_chf_test.cpp extremeFootprintRect.
+  it('extreme rect: an unindexable footprint is a hard drop, a merely large one is not', () => {
+    const sat = designSat();
+    const cases: { what: string; target: FloodedJetSpec['target'] }[] = [
+      { what: 'width overflows the grid index', target: { x: 0, y: 0, w: 1e17, d: 15e-3 } },
+      { what: 'depth overflows the grid index', target: { x: 0, y: 0, w: 15e-3, d: 1e17 } },
+      { what: 'origin alone overflows', target: { x: 1e17, y: 1e17, w: 15e-3, d: 15e-3 } },
+      { what: 'x + w overflows to non-finite', target: { x: 1.5e308, y: 0, w: 1.5e308, d: 15e-3 } },
+    ];
+    for (const c of cases) {
+      const s = refSpec(1.0);
+      s.target = c.target;
+      const r = jetChfMultiplier(s, sat);
+      expect(r.applied, `${c.what}: ${reasonsOf(r)}`).toBe(false);
+      expect(r.multiplier, c.what).toBe(1.0);
+      expect(r.reasons, `${c.what}: ${reasonsOf(r)}`).toContain('targetRange');
+    }
+    // The labeled escape hatch does not buy a pass: the footprint contract is structural.
+    const ov = refSpec(1.0);
+    ov.target = { x: 0, y: 0, w: 1e17, d: 15e-3 };
+    ov.chfMultiplier = 2.0;
+    const rOv = jetChfMultiplier(ov, sat);
+    expect(rOv.applied, reasonsOf(rOv)).toBe(false);
+    expect(rOv.reasons, reasonsOf(rOv)).toContain('targetRange');
+    // ...and a merely LARGE but indexable rect is untouched: this bounds representability, it
+    // does not invent a size policy.
+    const big = refSpec(1.0);
+    big.target = { x: 0, y: 0, w: 1, d: 1 }; // 1 m x 1 m = 1000 cells at 1 mm
+    expect(jetChfMultiplier(big, sat).applied).toBe(true);
   });
 
   // --- 14. contract invariants over a wide sweep -------------------------------------------------

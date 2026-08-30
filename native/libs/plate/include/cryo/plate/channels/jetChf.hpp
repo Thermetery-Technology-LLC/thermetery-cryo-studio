@@ -124,6 +124,15 @@
 // this product does not have. (The escape hatch bypasses it along with the rest of the
 // correlation path, because on that path no correlation value was transferred at all.)
 //
+// E12ε F2: IT ALSO GETS ITS OWN WARNING ROW. It used to share the JET_CHF_TRANSFER sentence with
+// the numeric-envelope reasons, which ends "...carries +/-30-50% uncertainty" — the FITTED-DATABASE
+// transfer band (MAE 16.66 %, RMSE 22.02 % over 320 points). That band quantifies nothing about
+// confinement, and the paragraph above is explicit that the confinement magnitude is unquantified,
+// so lending it a number contradicted this very section. Two rows now, same code and severity:
+// jetChfConfigurationTransfer() states the direction and quotes NO number; jetChfTransfer() keeps
+// the band for the reasons it actually describes. On an in-database pool state the second row does
+// not appear at all and this one stands alone — which is the disclosure the section demands.
+//
 // --------------------------------------------------------------------------------------------
 // THE CAP IS LOAD-BEARING, NOT A SAFETY BELT (D-E12-5)
 //
@@ -261,6 +270,21 @@ inline constexpr double kJetAreaRatioMax = 0.186;
 /// would have fired; their re-authored geometry sits at 0.068.
 inline constexpr double kJetCellMismatchTolerance = 0.81;
 
+/// E12ε F3 — TARGET-EDGE REPRESENTABILITY BOUND, in metres. NOT a physical size policy: it is the
+/// magnitude past which the footprint stamper's `static_cast<int64_t>(std::ceil|floor(edge/dx …))`
+/// stops being a defined operation (C++ [conv.fpint]/1 makes an unrepresentable conversion UB).
+/// Every |x|, |y|, |x+w|, |y+d| must sit inside it or the credit is hard-dropped as `targetRange`.
+///
+/// VALUE. 1e6 m. The bound has to hold for the FINEST grid the product can build; even at an
+/// absurd dx = 1 nm the quotient is 1e15, three orders inside INT64_MAX (9.22e18), and at the
+/// realistic 1 µm–1 mm range it is 1e9–1e12. In the other direction 1e6 m is ~7 orders above the
+/// largest cold plate anyone will voxelize, so no realizable design can trip it — a 1 m × 1 m rect
+/// still evaluates normally. Web twin: JET_TARGET_EDGE_MAX_M (channels/jetChf.ts), where the
+/// same bound is a DEFENCE-IN-DEPTH parity mirror rather than a UB fix (JS has no integral cast:
+/// Math.floor of 1e20 is a well-defined 1e20 and the stamper's own clamp then handles it — see
+/// that constant's note).
+inline constexpr double kJetTargetEdgeMax = 1e6;
+
 /// Database arrays were N = 1, 4, 9, 36.
 inline constexpr int kJetCountMin = 1;
 inline constexpr int kJetCountMax = 36;
@@ -314,6 +338,12 @@ enum class JetChfReason : uint8_t {
   /// Degenerate correlation geometry (√2·L_c − D_n ≤ 0, or A_r ≥ 1): the jet cell cannot hold
   /// the nozzle.
   GeometryDegenerate,
+  /// E12ε F1: D_n > pitch — adjacent nozzle BORES INTERSECT, so the array cannot be manufactured.
+  /// EQUALITY IS ALLOWED: D_n == pitch is tangent bores, which is buildable, and the gate is
+  /// therefore strictly `>`. Distinct from GeometryDegenerate, which only bites at the strictly
+  /// stronger D_n ≥ √2·pitch; the band pitch < D_n < √2·pitch published an applied credit (a
+  /// CAPPED 3.00× one, at one ulp of overlap) before this gate existed.
+  NozzleOverlap,
   /// A-2(ii): the array does not FIT its own footprint — (rows−1)·pitch or (cols−1)·pitch exceeds
   /// the target rect (jetArrayShape gives rows/cols). The spec is over-determined and the three
   /// numbers do not describe one realizable array, so there is nothing honest to evaluate.

@@ -88,6 +88,7 @@ bool isJetChfHardDrop(JetChfReason r) {
     case JetChfReason::StandoffPoolLimit:
     case JetChfReason::ArrivalVelocityFloor:
     case JetChfReason::GeometryDegenerate:
+    case JetChfReason::NozzleOverlap:
     case JetChfReason::FootprintSpan:
     case JetChfReason::ZuberUnavailable:
       return true;
@@ -122,6 +123,8 @@ const char* toString(JetChfReason r) {
       return "arrivalVelocityFloor";
     case JetChfReason::GeometryDegenerate:
       return "geometryDegenerate";
+    case JetChfReason::NozzleOverlap:
+      return "nozzleOverlap";
     case JetChfReason::FootprintSpan:
       return "footprintSpan";
     case JetChfReason::ZuberUnavailable:
@@ -209,6 +212,30 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
     out.reasons.push_back(JetChfReason::TargetRange);
     return out;  // multiplier 1.0, applied false
   }
+  // E12ε F3: the FAR EDGES, bounded BEFORE anything downstream divides by dx and casts.
+  // classifyJetFootprint (flooded.cpp) computes
+  //     static_cast<int64_t>(std::ceil|floor((edge ± eps)/dx − 0.5))
+  // for x, x+w, y and y+d. The four finiteness tests above do not bound those quotients: two
+  // finite operands can sum to +inf (1.5e308 + 1.5e308), and a merely LARGE finite far edge
+  // (1e17 m on a 1 mm grid ⇒ 1e20) is already three orders past INT64_MAX. A floating→integral
+  // conversion whose truncated value is not representable is UNDEFINED BEHAVIOUR
+  // (C++ [conv.fpint]/1) — not a clamp, not a wrap, not a saturation, and the clamp on the NEXT
+  // line of the stamper runs too late to help. So the bound belongs here, where the credit is
+  // decided, and the answer for a rect no grid can index is the same hard drop a degenerate rect
+  // already gets.
+  //
+  // The magnitude bound is expressed on the EDGE ITSELF rather than on edge/dx, because dx is not
+  // known at this seam. kJetTargetEdgeMax is chosen so that even the finest grid the voxelizer
+  // will build keeps the quotient inside int64 with many orders to spare (see its definition);
+  // it is a REPRESENTABILITY bound, not a physical size policy — a 1 m × 1 m rect still evaluates.
+  const double farX = spec.target.x + spec.target.w;
+  const double farY = spec.target.y + spec.target.d;
+  if (!(std::isfinite(farX) && std::isfinite(farY) &&
+        std::abs(spec.target.x) <= kJetTargetEdgeMax && std::abs(spec.target.y) <= kJetTargetEdgeMax &&
+        std::abs(farX) <= kJetTargetEdgeMax && std::abs(farY) <= kJetTargetEdgeMax)) {
+    out.reasons.push_back(JetChfReason::TargetRange);
+    return out;  // multiplier 1.0, applied false
+  }
   const double footprintArea = spec.target.w * spec.target.d;
 
   // D-E12-6 LABELED ESCAPE HATCH. Mutually exclusive with the correlation BY PRECEDENCE: when
@@ -282,6 +309,28 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   const double charLength = std::sqrt(2.0) * spec.pitch - dn;
   if (!(charLength > 0) || !(areaRatio < 1.0)) {
     out.reasons.push_back(JetChfReason::GeometryDegenerate);
+    return out;
+  }
+
+  // --- E12ε F1 HARD GATE: OVERLAPPING NOZZLE BORES ------------------------------------------------
+  // D_n > pitch means the bores of adjacent nozzles intersect. That array cannot be drilled, so
+  // there is no rig for Eq. (9) to describe and no honest number to publish — WITHDRAWN, not
+  // derated, exactly like the span gate above.
+  //
+  // THE BOUNDARY IS EQUALITY-INCLUSIVE. D_n == pitch is TANGENT bores: a real, buildable,
+  // maximally-dense array, and every fitted point in the database is at D_n/pitch < 1 anyway, so
+  // there is no reason to refuse the limit case. The comparison is therefore strictly `>`, and it
+  // is tested at exactly that resolution (D_n == pitch allowed, std::nextafter(pitch, +inf)
+  // dropped) in jet_chf_test.cpp::nozzleOverlapBoundary.
+  //
+  // ORDER: deliberately AFTER the degeneracy check above, not before. √2·L_c − D_n ≤ 0 is the
+  // strictly stronger condition (D_n ≥ √2·pitch ⇒ D_n > pitch), it already had a reason of record
+  // and committed pins carrying it, and re-labelling that established case would be churn for no
+  // information. What this gate adds is the band it never covered: pitch < D_n < √2·pitch — a 41 %
+  // window of unbuildable arrays that evaluated, applied, and (at one ulp of overlap) CAPPED at
+  // 3.00× Zuber.
+  if (dn > spec.pitch) {
+    out.reasons.push_back(JetChfReason::NozzleOverlap);
     return out;
   }
 

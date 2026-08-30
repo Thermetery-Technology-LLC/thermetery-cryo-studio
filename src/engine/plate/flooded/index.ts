@@ -120,6 +120,7 @@ import {
   jetChfOverride,
   jetChfOverrideCapped,
   jetChfOverrideFloored,
+  jetChfConfigurationTransfer,
   jetChfTransfer,
 } from './warnings';
 
@@ -414,9 +415,12 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     const out: SimWarning[] = [];
     const authored = flooded.jet?.chfMultiplier;
     let transfer = '';
+    let configuration = false; // E12ε F2: its own row, never folded into the quantified one
     for (const r of jr.reasons) {
       if (isJetChfHardDrop(r)) {
         out.push(jetChfDropped(r));
+      } else if (r === 'configurationTransfer') {
+        configuration = true;
       } else if (r === 'override') {
         out.push(jetChfOverride(authored ?? 0));
       } else if (r === 'capped') {
@@ -434,6 +438,9 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
         transfer += r;
       }
     }
+    // Standing claim first, quantified claim second — the reading order the banner uses, and the
+    // order the resolver pushes the reasons in.
+    if (configuration) out.push(jetChfConfigurationTransfer());
     if (transfer !== '') out.push(jetChfTransfer(transfer));
     return out;
   };
