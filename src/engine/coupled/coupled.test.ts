@@ -24,7 +24,10 @@ import { compileGraph } from '../../domain/graph/compile';
 import type { PartEdge, PartNode } from '../../store/graphTypes';
 import { solveSystem } from '../cycle';
 import { runCoupledPlateSim } from './index';
-import { JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK } from './poolMapping';
+import {
+  JET_FROM_CYCLE_NOT_APPLIED_EARLY_EXIT,
+  JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK,
+} from './poolMapping';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
@@ -977,6 +980,24 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     // whole job — and it reuses the plate arm's own clause verbatim.
     expect(JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK).toContain('no CHF check at all');
     expect(JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK).toContain('offered');
+
+    // A plate refusal can also happen before flooded/CHF classification. It has neither
+    // JET_CHF_DROPPED nor FLOODED_NO_SUBMERGED, so it must report the earlier failure without
+    // inventing a vapor-only diagnosis.
+    const earlyInput = rig(fromCycleJet(), undefined);
+    earlyInput.mesh = { positions: new Float32Array() };
+    const rEarly = runCoupledPlateSim({ input: earlyInput, cycleSpec: r290Spec }, props);
+    expect(rEarly.ok).toBe(false);
+    expect(rEarly.warnings.map((w) => w.code)).toContain('EMPTY_MESH');
+    expect(rEarly.warnings.map((w) => w.code)).not.toContain('FLOODED_NO_SUBMERGED');
+    expect(countOf(rEarly, 'JET_FLOW_FROM_CYCLE')).toBe(1);
+    expect(
+      msgOf(rEarly, 'JET_FLOW_FROM_CYCLE').endsWith(
+        JET_FROM_CYCLE_NOT_APPLIED_EARLY_EXIT,
+      ),
+    ).toBe(true);
+    expect(msgOf(rEarly, 'JET_FLOW_FROM_CYCLE')).not.toContain('empty or vapor-only');
+    expect(msgOf(rEarly, 'JET_FLOW_FROM_CYCLE')).not.toContain('JET_CHF_DROPPED');
   });
 });
 

@@ -1701,6 +1701,40 @@ int main() {
                     noCheck.find("offered") != std::string::npos,
                 "e12e F9: it reuses the plate arm's clause and still says the numbers were OFFERED");
     }
+
+    // A plate refusal can also happen before flooded/CHF classification. It has neither
+    // JET_CHF_DROPPED nor FLOODED_NO_SUBMERGED, so it must report the earlier failure without
+    // inventing a vapor-only diagnosis.
+    {
+      cryo::coupled::CoupledPlateArgs args;
+      args.input = fromCycleRig(kFwdLoad, "die", 358.15);
+      args.input.solveFor = std::nullopt;
+      args.input.mesh.positions.clear();
+      args.input.flooded->jet = fromCycleJet(std::nullopt);
+      args.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+      ct::check(!r.ok, "e12e F9 early exit: the empty mesh is refused");
+      ct::check(findWarning(r, "EMPTY_MESH") != nullptr,
+                "e12e F9 early exit: the earlier failure remains visible");
+      ct::check(findWarning(r, "FLOODED_NO_SUBMERGED") == nullptr,
+                "e12e F9 early exit: this is not diagnosed as vapor-only");
+      const cryo::SimWarning* d = findWarning(r, "JET_FLOW_FROM_CYCLE");
+      ct::check(countWarnings(r, "JET_FLOW_FROM_CYCLE") == 1 && d != nullptr,
+                "e12e F9 early exit: the resolved drive is still disclosed");
+      const std::string earlyExit =
+          " NOT APPLIED: the plate run ended before a jet-CHF landing was reported, so these are "
+          "the drive numbers that were offered, not a ceiling this result used; the plate warnings "
+          "state the earlier failure.";
+      ct::check(d != nullptr && d->message.size() > earlyExit.size() &&
+                    d->message.compare(d->message.size() - earlyExit.size(), earlyExit.size(),
+                                       earlyExit) == 0,
+                "e12e F9 early exit: the generic early-refusal arm is used",
+                d != nullptr ? d->message : "(absent)");
+      ct::check(d != nullptr && d->message.find("empty or vapor-only") == std::string::npos &&
+                    d->message.find("JET_CHF_DROPPED") == std::string::npos,
+                "e12e F9 early exit: no false vapor/drop diagnosis",
+                d != nullptr ? d->message : "(absent)");
+    }
   }
 
   // (j) D-V6-3 coupled-FORWARD overload (8 kW, solveFor OFF): the cascade cannot absorb it ⇒ REFUSE

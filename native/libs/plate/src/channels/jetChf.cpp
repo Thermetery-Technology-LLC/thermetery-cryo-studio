@@ -373,9 +373,9 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   }
 
   // --- E12ε F1 HARD GATE: OVERLAPPING NOZZLE BORES ------------------------------------------------
-  // D_n > pitch means the bores of adjacent nozzles intersect. That array cannot be drilled, so
-  // there is no rig for Eq. (9) to describe and no honest number to publish — WITHDRAWN, not
-  // derated, exactly like the span gate above.
+  // For a multi-nozzle array, D_n > pitch means adjacent bores intersect. That array cannot be
+  // drilled, so there is no rig for Eq. (9) to describe and no honest number to publish —
+  // WITHDRAWN, not derated, exactly like the span gate above.
   //
   // THE BOUNDARY IS EQUALITY-INCLUSIVE. D_n == pitch is TANGENT bores: a real, buildable,
   // maximally-dense array, and every fitted point in the database is at D_n/pitch < 1 anyway, so
@@ -389,7 +389,7 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   // information. What this gate adds is the band it never covered: pitch < D_n < √2·pitch — a 41 %
   // window of unbuildable arrays that evaluated, applied, and (at one ulp of overlap) CAPPED at
   // 3.00× Zuber.
-  if (dn > spec.pitch) {
+  if (spec.jets > 1 && dn > spec.pitch) {
     out.reasons.push_back(JetChfReason::NozzleOverlap);
     return out;
   }

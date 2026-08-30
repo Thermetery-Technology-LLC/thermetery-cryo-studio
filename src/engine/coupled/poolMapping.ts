@@ -312,13 +312,22 @@ export const JET_FROM_CYCLE_NOT_APPLIED =
  * Reusing it rather than writing a second wording keeps the two surfaces — the warning list and
  * the readout row — saying the same thing about the same run.
  *
- * WHAT DOES NOT CHANGE: severity stays 'info' in all three forms, the realized numbers are never
+ * WHAT DOES NOT CHANGE: severity stays 'info' in all forms, the realized numbers are never
  * suppressed, and a GRANTED landing still gets the bare sentence with no annotation at all.
  */
 export const JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK =
   ' NOT APPLIED: the plate landing granted no jet credit, and this solve ran no CHF check at ' +
   'all (no submerged face - an empty or vapor-only pool), so these are the drive numbers that ' +
   'were offered, not a ceiling this result used, and the engine states no jet reason either.';
+
+/**
+ * The from-cycle drive was resolved, but an earlier plate refusal prevented any jet-CHF landing.
+ * This arm must not misdiagnose every pre-landing failure as an empty or vapor-only pool.
+ */
+export const JET_FROM_CYCLE_NOT_APPLIED_EARLY_EXIT =
+  ' NOT APPLIED: the plate run ended before a jet-CHF landing was reported, so these are the ' +
+  'drive numbers that were offered, not a ceiling this result used; the plate warnings state ' +
+  'the earlier failure.';
 
 /**
  * True ⇒ this result carries the plate engine's hard-drop warning, so naming it is honest. The
@@ -329,13 +338,18 @@ function jetDropReasonWasStated(result: PlateSimResult): boolean {
   return result.warnings.some((w) => w.code === 'JET_CHF_DROPPED');
 }
 
+/** True only for the established vapor-only/no-submerged no-check path. */
+function noSubmergedWasStated(result: PlateSimResult): boolean {
+  return result.warnings.some((w) => w.code === 'FLOODED_NO_SUBMERGED');
+}
+
 /**
  * Append the R2 disclosure to the result it belongs to, in the form the landing earns.
  *
- * Severity stays 'info' in every form: the failure itself is already reported at 'warning'
- * severity by the plate's JET_CHF_DROPPED, and this is that warning's footnote, not a second
- * alarm. Keeping the code and severity fixed also keeps the native registry row ({Info}) and the
- * (code, severity) parity multiset untouched — only the human text moves.
+ * Severity stays 'info' in every form: the plate result reports the governing condition through
+ * its own warning, while this row only discloses a derived drive that did not land. Keeping the
+ * code and severity fixed also keeps the native registry row ({Info}) and the (code, severity)
+ * parity multiset untouched — only the human text moves.
  */
 export function appendJetFromCycleDisclosure(
   result: PlateSimResult,
@@ -349,6 +363,8 @@ export function appendJetFromCycleDisclosure(
   }
   const suffix = jetDropReasonWasStated(result)
     ? JET_FROM_CYCLE_NOT_APPLIED
-    : JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK;
+    : noSubmergedWasStated(result)
+      ? JET_FROM_CYCLE_NOT_APPLIED_NO_CHECK
+      : JET_FROM_CYCLE_NOT_APPLIED_EARLY_EXIT;
   result.warnings.push({ ...disclosure, message: disclosure.message + suffix });
 }

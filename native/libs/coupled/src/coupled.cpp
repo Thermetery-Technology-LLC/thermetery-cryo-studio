@@ -410,12 +410,19 @@ constexpr const char* kJetFromCycleNotApplied =
 // Reusing it rather than writing a second wording keeps the two surfaces — the warning list and
 // the readout row — saying the same thing about the same run.
 //
-// WHAT DOES NOT CHANGE: severity stays Info in all three forms, the realized numbers are never
+// WHAT DOES NOT CHANGE: severity stays Info in all forms, the realized numbers are never
 // suppressed, and a GRANTED landing still gets the bare sentence with no annotation at all.
 constexpr const char* kJetFromCycleNotAppliedNoCheck =
     " NOT APPLIED: the plate landing granted no jet credit, and this solve ran no CHF check at "
     "all (no submerged face - an empty or vapor-only pool), so these are the drive numbers that "
     "were offered, not a ceiling this result used, and the engine states no jet reason either.";
+
+// The from-cycle drive was resolved, but an earlier plate refusal prevented any jet-CHF landing.
+// This arm must not misdiagnose every pre-landing failure as an empty or vapor-only pool.
+constexpr const char* kJetFromCycleNotAppliedEarlyExit =
+    " NOT APPLIED: the plate run ended before a jet-CHF landing was reported, so these are the "
+    "drive numbers that were offered, not a ceiling this result used; the plate warnings state "
+    "the earlier failure.";
 
 // True ⇒ this result carries the plate module's hard-drop warning, so naming it is honest.
 // The predicate is the WARNING'S PRESENCE, not a re-derivation of the drop: the same thing the
@@ -426,16 +433,28 @@ bool jetDropReasonWasStated(const cryo::PlateSimResult& r) {
   return false;
 }
 
+// True only for the established vapor-only/no-submerged no-check path.
+bool noSubmergedWasStated(const cryo::PlateSimResult& r) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == "FLOODED_NO_SUBMERGED") return true;
+  return false;
+}
+
 // Append the R2 disclosure to the result it belongs to, in the form the landing earns.
-// Severity stays Info in every form: the failure itself is already reported at Warning severity by
-// the plate's JET_CHF_DROPPED, and this is that warning's footnote, not a second alarm.
+// Severity stays Info in every form: the plate result reports the governing condition through its
+// own warning, while this row only discloses a derived drive that did not land.
 void appendJetFromCycleDisclosure(cryo::PlateSimResult& result,
                                   const std::optional<cryo::SimWarning>& jetInfo) {
   if (!jetInfo.has_value()) return;
   cryo::SimWarning w = *jetInfo;
-  if (!jetCreditLanded(result))
-    w.message += jetDropReasonWasStated(result) ? kJetFromCycleNotApplied
-                                                : kJetFromCycleNotAppliedNoCheck;
+  if (!jetCreditLanded(result)) {
+    if (jetDropReasonWasStated(result))
+      w.message += kJetFromCycleNotApplied;
+    else if (noSubmergedWasStated(result))
+      w.message += kJetFromCycleNotAppliedNoCheck;
+    else
+      w.message += kJetFromCycleNotAppliedEarlyExit;
+  }
   result.warnings.push_back(std::move(w));
 }
 
