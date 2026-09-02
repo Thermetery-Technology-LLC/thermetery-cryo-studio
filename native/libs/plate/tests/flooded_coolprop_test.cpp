@@ -10,6 +10,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -64,6 +65,23 @@ cryo::PlateSimInput buildInput(const json& in) {
     fl.chargeInverse = cryo::FloodedChargeInverse{ci.at("commandedKg").get<double>(),
                                                   ci.at("externalInventoryKg").get<double>(),
                                                   ci.at("mdotTotal").get<double>()};
+  }
+  if (in.at("flooded").contains("jet")) {  // E12 (D-E12-3): opt-in jet-impingement CHF block
+    const json& jt = in.at("flooded").at("jet");
+    cryo::FloodedJetSpec js;
+    js.jets = jt.at("jets").get<int>();
+    js.nozzleDiameter = jt.at("nozzleDiameter").get<double>();
+    js.pitch = jt.at("pitch").get<double>();
+    js.standoff = jt.at("standoff").get<double>();
+    const json& tg = jt.at("target");
+    js.target = cryo::FloodedJetTarget{tg.at("x").get<double>(), tg.at("y").get<double>(),
+                                       tg.at("w").get<double>(), tg.at("d").get<double>()};
+    // Drive: nozzleVelocity XOR volumetricFlow — both/neither is a spec error the resolver
+    // reports, so the reader carries whatever the fixture declared without normalizing it.
+    if (jt.contains("nozzleVelocity")) js.nozzleVelocity = jt.at("nozzleVelocity").get<double>();
+    if (jt.contains("volumetricFlow")) js.volumetricFlow = jt.at("volumetricFlow").get<double>();
+    if (jt.contains("chfMultiplier")) js.chfMultiplier = jt.at("chfMultiplier").get<double>();
+    fl.jet = js;
   }
   input.flooded = std::move(fl);
   for (const json& src : in.at("load").at("sources")) {
@@ -146,12 +164,51 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
   // prepareFloodedRun pushes prep warnings onto the result (solver_thread doAuto / web
   // engine.worker.ts), and the web golden harness now mirrors that wiring, so the R1150
   // golden's warningCodes carry the eos CHANNEL_PROPS_RANGE and this gate must see it too.
+  //
+  // E12ε: the ACTUAL side is DE-DUPLICATED here, because the expected side is. `warningCodes` is
+  // built by the web oracle as `Array.from(new Set(...)).sort()` (validation/parity.ts
+  // normalizeWarningCodes) — a SET, by design. Feeding a multiset into one side of a multiset
+  // comparator and a set into the other only agreed while no case emitted the same code twice;
+  // finding 2's transfer split makes JET_CHF_TRANSFER appear twice on every jet case, and the
+  // gate reported `extra[JET_CHF_TRANSFER/]` for a pair of engines that in fact agree exactly.
+  // Nothing is weakened: the MESSAGE gate below is a true multiset against the golden's full
+  // `warnings` array, so per-row duplication is still pinned — and pinned on the text, which is
+  // the stronger property.
+  std::set<std::string> actCodes;
   std::vector<std::pair<std::string, std::string>> actW, expW;
-  for (const cryo::SimWarning& w : r.warnings) actW.emplace_back(w.code, std::string());
-  for (const cryo::SimWarning& w : tblWarnings) actW.emplace_back(w.code, std::string());
+  for (const cryo::SimWarning& w : r.warnings) actCodes.insert(w.code);
+  for (const cryo::SimWarning& w : tblWarnings) actCodes.insert(w.code);
+  for (const std::string& c : actCodes) actW.emplace_back(c, std::string());
   for (const json& c : exWrap.at("warningCodes")) expW.emplace_back(c.get<std::string>(), std::string());
   const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
   ct::check(wr.pass, caseId + ": warning codes", wr.describe());
+
+  // E12 review C-2: FOR JET-ENABLED FIXTURES, COMPARE THE MESSAGE TEXT, NOT ONLY THE CODES.
+  //
+  // Why this exists. The code multiset {FLOODED_CHF_MARGIN, JET_CHF_TRANSFER, JET_CHF_CAPPED} is
+  // INVARIANT over the whole capping range: below the correlation's own value the cap always
+  // binds, and the margin ratio stays above the 0.7 warn threshold even at a cap of 1.0. The
+  // review demonstrated the consequence directly — moving the NATIVE cap 3.0 -> 3.7, a 23 %
+  // cross-engine disagreement about the effective-CHF CEILING on this very fixture, left both
+  // golden gates 100 % GREEN. The capped fixture is a plain forward, so Tmax/TbaseAvg/Rjc are
+  // ceiling-independent by design (D-E12-2), and chfRatio is compared cross-engine only inside
+  // the expectCharge block, which this case does not take. Nothing else could see it.
+  //
+  // The message text CAN see it: JET_CHF_CAPPED quotes both the cap and the correlation value,
+  // and FLOODED_CHF_MARGIN now quotes the applied multiplier (review B-1/C-1). So for any case
+  // that authors a jet, the (code, message) multiset is compared verbatim against the web
+  // oracle's — which turns the cap-3.7 mutant RED. Restricted to jet cases deliberately: the
+  // pre-E12 flooded family's messages are pinned by plate::flooded and merging table-build
+  // messages into this comparison would re-gate fixtures this arc must leave alone.
+  if (in.at("flooded").contains("jet")) {
+    std::vector<std::pair<std::string, std::string>> actM, expM;
+    for (const cryo::SimWarning& w : r.warnings) actM.emplace_back(w.code, w.message);
+    for (const cryo::SimWarning& w : tblWarnings) actM.emplace_back(w.code, w.message);
+    for (const json& w : ex.at("warnings"))
+      expM.emplace_back(w.at("code").get<std::string>(), w.at("message").get<std::string>());
+    const ct::WarningSetReport mr = ct::compareWarningSets(expM, actM);
+    ct::check(mr.pass, caseId + ": jet warning MESSAGE text (review C-2)", mr.describe());
+  }
 
   // γ-review MINOR-1 (lens2 NOTE-1): pin the D-E8γ-4 diagnostic signature on the EOS-only case —
   // the R1150 build must flag transportValid=false and emit EXACTLY ONE warning-severity
@@ -228,7 +285,14 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
       // comparable to the cross-platform noise the D3 environment-provenance policy tolerates.
       // The ratio criterion is the exit's own "same operating point" invariant, consumes the
       // same stashed chfRatio the verdicts used, and stays graded. The Tj/Tmax/TbaseAvg/Rjc and
-      // solves gates are UNCHANGED. FLAKE DIAGNOSIS: a future parity failure on this case of
+      // solves gates are UNCHANGED.
+      // SCOPE OF THIS CRITERION (E12 review C-5, and it is a real limit, not a caveat): the ratio
+      // band certifies "this landing sits at the same operating point RELATIVE TO WHATEVER
+      // CEILING THIS ENGINE COMPUTED" — NOT that the two engines computed the same ceiling. A
+      // jet-absent native landing has its own in-band chfRatio too. Cross-engine ceiling agreement
+      // is carried by the CONTINUOUS gates (Tmax / TbaseAvg / Rjc / achieved Tj, and pool
+      // pressure/temp on the coupled twin) and by the warning multiset — the gate SET is
+      // non-vacuous; no single gate here is sufficient. FLAKE DIAGNOSIS: a future parity failure on this case of
       // exactly +1.5625 W (one terminal bracket span) is the verdict-flip mechanism, not a
       // numerics regression — see validation/reports/chf-resolution-exit-2dd4b36.txt.
       // Non-CHF solve-for fixtures keep the power-equality gate verbatim.
@@ -320,6 +384,24 @@ int main() {
     else if (caseId == "plate-flooded-charge") runFloodedCase(caseId, true);
     else if (caseId == "plate-e8-flooded-ihs-r1150") runFloodedCase(caseId, false);  // E8/γ (D-E8γ-5)
     else if (caseId == "plate-flooded-solvefor-chf-r1150") runFloodedCase(caseId, false);  // D-V4-8
+    // E12 (D-E12-8): the jet-impingement effective-CHF pair on one R404A rig. The solve-for case
+    // rides the RATIO-METRIC criterion above — under a jet the stashed chfRatio IS the
+    // effective-CHF ratio, so the 2026-08-17 amendment gates the jet landing with no edit. The
+    // capped case is a plain forward (no solveFor), so it exercises the presence rule's other
+    // branch while its warning multiset records that CAPPING OCCURRED. (Review C-2: the multiset
+    // records the FACT of capping, not the ceiling's VALUE — the code set is invariant over the
+    // whole capping range. The VALUE is gated by the message-text comparison in runFloodedCase,
+    // which is what makes a cross-engine cap disagreement visible natively.)
+    else if (caseId == "plate-flooded-jet-solvefor-chf-r404a") runFloodedCase(caseId, false);
+    else if (caseId == "plate-flooded-jet-capped-r404a") runFloodedCase(caseId, false);
+    // E12δ (#57): the same R404A rig at floodLevel 0.8, where every canonical +z face is above the
+    // liquid line. It is the ONE fixture in the population where the seam's footprint ∧ submerged
+    // composition is observable — the other three author floodLevel 1, whose all-ones submerged
+    // mask composes with anything. Cross-engine it is a strong case despite the withdrawn credit:
+    // the warning MULTISET must carry JET_CHF_DROPPED and no transfer/cap row, and the message-text
+    // comparison pins the reason verbatim, so a native engine that kept the credit (or dropped it
+    // for a different reason) fails here rather than agreeing by accident.
+    else if (caseId == "plate-flooded-jet-partialflood-r404a") runFloodedCase(caseId, false);
     else ct::check(false, "flooded owner does not recognize case " + caseId);
   }
 

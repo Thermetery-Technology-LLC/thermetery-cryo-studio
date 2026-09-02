@@ -727,6 +727,112 @@ void testFloodedChfBinding() {
   }
 }
 
+// E12 (D-E12-7): THE COMPOSITION-INVARIANT PIN. A jet-enabled CHF-bound solve-for must inherit the
+// effective ceiling with ZERO change to solve_for.cpp — no second constant, no new branch, no edit
+// to the exit. The invariant that buys this is the one committed in docs/PLAN-v2.md Amendment
+// 2026-08-17: the resolution constant is expressed RELATIVE to the CHF denominator (a chfRatio
+// band), and the exit consumes the SAME stashed chfRatio that measureBurnout decides `over` from.
+// Under a jet that stash is already the EFFECTIVE-CHF ratio, so verdict and exit rescale together.
+//
+// This is verified BY TEST, never by edit — three realized claims:
+//   (1) allowable power RISES (the ceiling really moved, and in the right direction);
+//   (2) the binding constraint STAYS 'chf' (the jet raised the CHF bound, it did not hand the
+//       binding over to the junction limit — which would silently change what the number means);
+//   (3) the landing's own stashed chfRatio sits in (1 - kSolveForChfResolutionRel, 1) — the SAME
+//       band the jet-absent rig lands in, now measured against the EFFECTIVE ceiling. That is the
+//       exit doing its job on a denominator it has never heard of.
+void testFloodedJetChfInheritance() {
+  const std::string tag = "flooded-jet-chf-inheritance";
+  const std::optional<cryo::SatTable> table = syntheticTable();
+  const double limit = 1250;  // as in testFloodedChfBinding: the junction cannot bind
+
+  const auto topFaceRig = []() {
+    cryo::PlateSimInput in = floodedInput(100);
+    in.mesh = cp::makeBoxMesh({0, 0, 0}, {0.06, 0.06, 0.002});
+    in.floodLevel = 1.0;
+    in.load.sources[0].x = 0.025;
+    in.load.sources[0].y = 0.025;
+    return in;
+  };
+
+  cryo::PlateSimInput base = topFaceRig();
+  base.solveFor = cryo::SolveForSpec{"die", limit};
+  const cryo::PlateSimResult rBase = cp::simulatePlate(base, table);
+  ct::check(rBase.solveForResult.has_value() && rBase.solveForResult->converged,
+            tag + ": jet-absent rig converged");
+  if (!rBase.solveForResult.has_value()) return;
+  const double pBase = rBase.solveForResult->allowablePower.value_or(0.0);
+
+  // Cover the whole +z surface and use the labeled override to isolate controller inheritance
+  // from correlation geometry (which jet_chf_test and jet_seam_test pin independently).
+  cryo::PlateSimInput jetIn = topFaceRig();
+  jetIn.solveFor = cryo::SolveForSpec{"die", limit};
+  cryo::FloodedJetSpec jet;
+  jet.jets = 16;
+  jet.nozzleDiameter = 1e-3;
+  jet.nozzleVelocity = 1.0;
+  jet.pitch = 5e-3;
+  jet.standoff = 4e-3;
+  jet.target = cryo::FloodedJetTarget{0.0, 0.0, 0.06, 0.06};
+  jet.chfMultiplier = 2.0;
+  jetIn.flooded->jet = jet;
+  const cryo::PlateSimResult r = cp::simulatePlate(jetIn, table);
+  ct::check(r.solveForResult.has_value() && r.solveForResult->converged,
+            tag + ": jet-enabled rig converged");
+  if (!r.solveForResult.has_value()) return;
+  const cryo::SolveForResult& s = *r.solveForResult;
+  const double pJet = s.allowablePower.value_or(0.0);
+
+  // (2) binding stays 'chf'.
+  ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "chf",
+            tag + ": bindingConstraint stays 'chf' under a jet",
+            s.bindingConstraint.value_or("(none)"));
+  // (1) allowable power rises. Realized band, not a bare `>`: the crossing moves as
+  // M^(1/slope) with the measured dln(ratio)/dln(P) slope near unity, so M = 2 buys
+  // roughly 1.7-2.2x. A band this tight fails if the multiplier is silently 1, if it is applied
+  // twice, or if the cap leaked in.
+  ct::check(pJet > 1.6 * pBase && pJet < 2.3 * pBase,
+            tag + ": allowable power rises under the 2x jet ceiling",
+            "base=" + std::to_string(pBase) + " jet=" + std::to_string(pJet));
+  // The junction is still honestly below the limit — the rise is a CHF story, not a Tj story.
+  ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp < limit,
+            tag + ": junction still below the limit");
+  // (3) THE INHERITANCE PIN: the landing sits in the SAME resolution band, against the effective
+  // ceiling, read from the SAME stash the verdicts used.
+  ct::check(r.solveForFloodedChf.has_value() && r.solveForFloodedChf->evaluable &&
+                r.solveForFloodedChf->ratio < 1.0 &&
+                r.solveForFloodedChf->ratio > 1.0 - cp::kSolveForChfResolutionRel,
+            tag + ": landing chfRatio inside (1 - band, 1) against the EFFECTIVE ceiling",
+            r.solveForFloodedChf.has_value()
+                ? "ratio=" + std::to_string(r.solveForFloodedChf->ratio)
+                : "ratio=absent");
+  // The stash reports WHY the ceiling moved, so a reader is never left guessing.
+  ct::check(r.solveForFloodedChf->jetApplied && r.solveForFloodedChf->jetMultiplier == 2.0,
+            tag + ": the stash carries the applied multiplier 2.0",
+            std::to_string(r.solveForFloodedChf->jetMultiplier));
+
+  // A DROPPED jet credit must leave the whole search bit-identical to the jet-absent rig — the
+  // drop semantics reaching all the way through the controller.
+  cryo::PlateSimInput deadIn = topFaceRig();
+  deadIn.solveFor = cryo::SolveForSpec{"die", limit};
+  cryo::FloodedJetSpec dead = jet;
+  dead.chfMultiplier.reset();
+  dead.standoff = 30e-3;  // the Katto & Kunihiro pool-boiling gate
+  deadIn.flooded->jet = dead;
+  const cryo::PlateSimResult rDead = cp::simulatePlate(deadIn, table);
+  ct::check(rDead.solveForResult.has_value() &&
+                rDead.solveForResult->allowablePower.has_value() &&
+                *rDead.solveForResult->allowablePower == pBase,
+            tag + ": a dropped credit lands BIT-EQUAL to the jet-absent rig",
+            std::to_string(rDead.solveForResult.has_value()
+                               ? rDead.solveForResult->allowablePower.value_or(-1)
+                               : -1));
+  ct::check(rDead.solveForResult.has_value() &&
+                rDead.solveForResult->solves == rBase.solveForResult->solves,
+            tag + ": a dropped credit runs the IDENTICAL probe sequence",
+            std::to_string(rDead.solveForResult.has_value() ? rDead.solveForResult->solves : -1));
+}
+
 // D-V4-8: σ unavailable ⇒ SOLVEFOR_BURNOUT_UNBOUNDED + a Tj-only 'junction' binding (not silent).
 void testFloodedSigmaUnavailable() {
   const std::string tag = "flooded-sigma-unavailable";
@@ -968,6 +1074,7 @@ int main() {
   // D-V4-8 pool-boiling feasibility.
   testFloodedValueInformedTail();  // R1/C4 (absorbed testFloodedTjBinding — same fixture)
   testFloodedChfBinding();
+  testFloodedJetChfInheritance();  // E12 (D-E12-7) composition invariant
   testFloodedSigmaUnavailable();
   testBathFilmBoiling();
   testNonPoolNoBinding();

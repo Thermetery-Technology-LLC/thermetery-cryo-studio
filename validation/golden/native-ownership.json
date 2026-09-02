@@ -111,6 +111,21 @@
       "ledgerMode": "delegated",
       "nativeGate": "plate::flooded_coolprop"
     },
+    "plate-flooded-jet-solvefor-chf-r404a": {
+      "kind": "plate-flooded",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::flooded_coolprop"
+    },
+    "plate-flooded-jet-capped-r404a": {
+      "kind": "plate-flooded",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::flooded_coolprop"
+    },
+    "plate-flooded-jet-partialflood-r404a": {
+      "kind": "plate-flooded",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::flooded_coolprop"
+    },
     "plate-bath-ln2-pot": {
       "kind": "plate-bath",
       "ledgerMode": "delegated",
@@ -187,6 +202,11 @@
       "nativeGate": "coupled::coupled_golden"
     },
     "coupled-sole-source-defaultvapor": {
+      "kind": "plate-coupled",
+      "ledgerMode": "delegated",
+      "nativeGate": "coupled::coupled_golden"
+    },
+    "coupled-singlestage-r290-jet-chf": {
       "kind": "plate-coupled",
       "ledgerMode": "delegated",
       "nativeGate": "coupled::coupled_golden"

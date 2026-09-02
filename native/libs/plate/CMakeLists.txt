@@ -36,6 +36,8 @@ add_library(cryo_plate STATIC
   # N4.2 physics
   src/channels/satTable.cpp
   src/channels/correlations.cpp
+  # E12 jet-impingement effective-CHF multiplier (src/engine/plate/channels/jetChf.ts)
+  src/channels/jetChf.cpp
   src/channels/wallFlux.cpp
   src/channels/march.cpp
   src/channels/hField.cpp
@@ -118,9 +120,9 @@ if(CRYO_BUILD_TESTS)
   # only once its file exists, so the skeleton builds green before the gates land.
   foreach(_t
       stl voxelize label geodesic
-      satTable correlations wallFlux march hField flowSplit
+      satTable correlations jet_chf wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design presets
-      robin flooded flooded_golden level
+      robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()

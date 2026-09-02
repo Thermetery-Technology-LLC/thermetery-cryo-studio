@@ -202,6 +202,15 @@ cryo::FloodedPoolSpec floodedFromLoop(const cryo::LoopResult& loop,
   return flooded;
 }
 
+// E12 (D-E12-3): the jet block is USER configuration, not cycle-derived. floodedFromLoop REBUILDS
+// the pool source from the solved cold loop (refrigerant + Pe + charge inverse), so a coupled run
+// would otherwise silently DROP a jet the user asked for — while the plate-local controller kept
+// it. Applied at every point a cycle-derived spec becomes a candidate's spec, so the two
+// controllers see the same feature set and the composition invariant holds on both.
+void carryJetSpec(std::optional<cryo::FloodedPoolSpec>& dst, const cryo::PlateSimInput& input) {
+  if (dst.has_value() && input.flooded.has_value()) dst->jet = input.flooded->jet;
+}
+
 // Build the SatTable at a pool pressure — [0.4·P, 1.6·P], 128, 'eos' (prepareFloodedRun). nullopt
 // when the table is unusable (empty). Mirror of buildTableAt (index.ts).
 std::optional<cryo::SatTable> buildTableAt(cryo::PropsAPI& props, const std::string& refrigerant,
@@ -524,6 +533,7 @@ ForwardOut forwardAt(const cryo::PlateSimInput& input, RunCache& run,
                                  ? cryo::plate::withDesignatedPower(input, *index, *Qdes)
                                  : input;
   cand.flooded = flooded;
+  carryJetSpec(cand.flooded, input);
   cand.solveFor = std::nullopt;
   if (warmStart.has_value()) cand.warmStart = cryo::PlateWarmStart{*warmStart};
   cryo::PlateSimResult result = cryo::plate::simulatePlate(cand, tableOpt, backend, onProgress);
@@ -600,6 +610,7 @@ cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, RunCache& 
   const std::optional<cryo::SatTable> table = run.table(flooded);
   cryo::PlateSimInput cand = input;
   cand.flooded = flooded;
+  carryJetSpec(cand.flooded, input);
   cand.solveFor = std::nullopt;
   cryo::PlateSimResult result = cryo::plate::simulatePlate(cand, table, backend, onProgress);
   cryo::CoupledForwardLoop fl;
@@ -754,6 +765,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     probeField = warmField;
     cryo::PlateSimInput cand = cryo::plate::withDesignatedPower(input, index, Qdes);
     cand.flooded = flooded;
+    carryJetSpec(cand.flooded, input);
     cand.solveFor = std::nullopt;
     // v0.7 item 4: hand the previous candidate's field to this one. Consecutive candidates differ by a
     // few percent of load on the same grid, so the sampled wall field replaces the flooded solver's

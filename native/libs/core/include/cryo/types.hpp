@@ -211,6 +211,22 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // D-V4-1 no-isolatable-owning-version precedent) — solves 17 → 11 there, landing
 // 367.041015625 → 365.625 W. Frozen: junction-bound (armed) brackets, σ-unavailable
 // (inevaluable ratio ⇒ NaN guard), all non-pool paths, the affine path, the cold replay.
+// (NO BUMP) E12 jet-impingement effective-CHF, tier 1 (2026-08-18, feat/jet-chf-tier1) —
+// deliberately NOT a version event, recorded here because a reader looking for the jet arc in the
+// ledger must find the reason rather than a gap. This ledger is a MOVEMENT ledger, not a feature
+// ledger: FloodedJetSpec is OPT-IN and absent from every pre-E12 input, and with it absent the
+// flooded peak walk keeps every value's identity (q/1.0 is exact in IEEE-754), so no
+// previously-expressible input's output moves and no fixture regenerates. Proved, not asserted:
+// the 12-leg jet-absent dump-SHA matrix is byte-identical vs main@d260749 in both engines' shared
+// native population, and goldens:check byte-matches all 43 pre-E12 fixtures
+// (validation/reports/jet-chf-tier1-5dda2d6.txt, D5). COUPLED_ENGINE_VERSION is held at
+// coupled-0.9.0 for the same reason AND a stronger one — it sits inside the web caseRunner
+// provenance gate, so a cosmetic bump would force the five committed coupled goldens to
+// regenerate, violating the very byte discipline the bump would be advertising. THE NEXT BUMP:
+// the first change that MOVES an already-shipped jet-enabled population — a correlation retune, a
+// cap change, or an F1-driven retune of kSolveForChfResolutionRel — takes native-0.4.0 /
+// coupled-0.10.0 (MINOR, the native-0.3.0 "landings MOVE" precedent) and regenerates the three
+// E12 fixtures with it.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
@@ -863,9 +879,61 @@ struct FloodedChargeResult {
   double swellFraction{0};   ///< Void (swell) fraction of the liquid column, 0..1.
   double liquidMassKg{0};    ///< Liquid inventory below the level, kg.
   double vaporMassKg{0};     ///< Vapor-space inventory above the level, kg.
-  double chfRatio{0};        ///< Peak pool flux / Zuber CHF at the converged state.
+  /// Peak pool flux / EFFECTIVE CHF at the converged state — i.e. the FLOODED_CHF_MARGIN ratio.
+  /// Under E12 the denominator is the jet-multiplied ceiling inside the jet footprint and the
+  /// plain Zuber value outside it; with no jet spec it is Zuber CHF exactly, as before. This is a
+  /// SERIALIZED M2 output, and it is the second carrier of the effective ratio alongside the
+  /// (never-serialized) SolveForFloodedChf stash — review B-4/MINOR-4.
+  double chfRatio{0};
   int outerIterations{0};    ///< Outer quasi-static iterations consumed (cap 6).
   bool converged{true};      ///< False ⇒ FLOODED_LEVEL_NOT_CONVERGED, best iterate.
+};
+
+/// E12 (D-E12-1): the jet-impingement target region — a rect on the plate in plate-local
+/// METERS (mesh-bbox-min origin), the SAME convention as HeatSourceRect / IhsBlockSpec. Carried
+/// as a nested member rather than flattened onto FloodedJetSpec so `d` (rect depth) can never be
+/// confused with the nozzle diameter.
+struct FloodedJetTarget {
+  double x{0};  ///< min-corner x, m (plate-local).
+  double y{0};  ///< min-corner y, m.
+  double w{0};  ///< width (x extent), m.
+  double d{0};  ///< depth (y extent), m.
+};
+
+/// Structural upper bound for an authored flooded-jet count. This is the shared signed 32-bit
+/// input domain and is deliberately distinct from the correlation database ceiling (36), above
+/// which valid arrays merely receive a transfer warning. Web twin: FLOODED_JET_COUNT_MAX.
+inline constexpr int FLOODED_JET_COUNT_MAX = 2'147'483'647;
+
+/// E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
+/// flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
+/// target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
+/// closure does NOT. Absent ⇒ byte-identical to the pre-E12 flooded path (the byte-frozen
+/// guarantee, D-E12-3). Mirror of the web FloodedJetSpec in src/engine/types.ts.
+///
+/// RUNTIME-ONLY — and, as of this arc, MORE runtime-only than its owner FloodedPoolSpec (review
+/// B-3): FloodedPoolSpec is at least assembled by the lowering layers from design-file
+/// `channels.*` keys (design_lower.cpp), whereas NO design-file key, UI selector or CLI reader
+/// authors a `jet` block anywhere. The only producers today are the engine API and the two
+/// golden-fixture readers. A design-file / UI authoring surface is a recorded follow-up lane and
+/// is NOT part of this arc.
+///
+/// Drive is `nozzleVelocity` XOR `volumetricFlow` (the array total; per-jet exit velocity is
+/// Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than
+/// guessing — the clamp-and-warn rule of record (D-E12-5).
+struct FloodedJetSpec {
+  int jets{1};                 ///< Integer jet count N in [1, FLOODED_JET_COUNT_MAX].
+  double nozzleDiameter{0};    ///< Nozzle exit diameter d, m.
+  std::optional<double> nozzleVelocity;  ///< Nozzle-exit velocity Un, m/s. XOR volumetricFlow.
+  std::optional<double> volumetricFlow;  ///< ARRAY-TOTAL volumetric flow, m³/s. XOR nozzleVelocity.
+  double pitch{0};             ///< Centre-to-centre jet pitch, m (square array cell).
+  double standoff{0};          ///< Nozzle-exit-to-plate standoff H, m.
+  FloodedJetTarget target;     ///< Footprint the credit applies inside (plate-local, m).
+  /// D-E12-6 LABELED escape hatch: an explicit user multiplier that BYPASSES the correlation
+  /// (and every envelope test on the correlation inputs) but keeps the SAME cap and the same
+  /// jetChfApplied labeling. Mutually exclusive with the correlation path by precedence — when
+  /// present the correlation is never evaluated. Absent ⇒ the correlation path.
+  std::optional<double> chfMultiplier;
 };
 
 /// floodedPool pool conditions (E4/P2). RUNTIME-ONLY — never a design-file section; the
@@ -875,6 +943,11 @@ struct FloodedPoolSpec {
   std::string refrigerant;  ///< CoolProp fluid name of the pool refrigerant.
   double pressure{0};       ///< Pool (evaporating) pressure, Pa.
   std::optional<FloodedChargeInverse> chargeInverse;  ///< E4/P3 M2; absent ⇒ M1.
+  /// E12 (D-E12-3): OPT-IN jet-impingement effective-CHF spec. Present ⇒ the flooded post-solve
+  /// peak walk divides the local face flux by a clamped multiplier inside the target footprint.
+  /// Declared AFTER chargeInverse with an `{}` default — the E5α arity-stability rule for
+  /// positional brace-init literals. Absent ⇒ BYTE-IDENTICAL to the pre-E12 flooded path.
+  std::optional<FloodedJetSpec> jet{};
 };
 
 /// E5γ (D-E5-6) solve-for-power designation. `label` must match exactly one HeatSourceRect.
@@ -1194,7 +1267,24 @@ struct PlateSimResult {
   /// the frozen M1 flooded goldens stay byte-identical. Absent on non-flooded paths.
   struct SolveForFloodedChf {
     bool evaluable{false};  ///< qCHF finite & positive AND a face submerged ⇒ the CHF bound holds.
-    double ratio{0};        ///< Peak submerged-face flux / Zuber CHF (0 when not evaluable).
+    /// Peak submerged-face flux / EFFECTIVE CHF (0 when not evaluable). Under E12 the denominator
+    /// is the jet-multiplied ceiling inside the footprint and the plain Zuber value outside, so
+    /// this stays THE single scalar every downstream consumer reads — and the solve-for
+    /// CHF-margin resolution exit inherits the jet ceiling with no code change (the composition
+    /// invariant, docs/PLAN-v2.md Amendment 2026-08-17).
+    double ratio{0};
+    /// E12 flooded diagnostics, carried NEXT TO `evaluable` (never serialized, like the rest of
+    /// this stash). `jetApplied` is the HARD-DROP-class flag: false ⇒ no jet credit was granted
+    /// and `ratio` is against the plain Zuber ceiling everywhere. `jetMultiplier` is the applied
+    /// multiplier (exactly 1 when not applied); `jetCapped` records that the 3.0 cap bound and
+    /// `jetFloored` that the sub-unity floor bound, so a reader can state "capped at 3.0x Zuber"
+    /// / "floored at 1.0x" rather than quoting a correlation value the model did not use.
+    /// NEVER SERIALIZED (this whole stash is absent from canonicalPlateResultJson and from the
+    /// golden expected files), so a jet-absent byte cannot move when a field is added here.
+    bool jetApplied{false};
+    double jetMultiplier{1};
+    bool jetCapped{false};
+    bool jetFloored{false};
   };
   std::optional<SolveForFloodedChf> solveForFloodedChf;
 };

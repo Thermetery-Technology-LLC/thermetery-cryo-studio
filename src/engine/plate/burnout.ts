@@ -11,8 +11,29 @@ import { bathFilmBoilingSuperheatK } from './bath/fluids';
 export interface FloodedChfDiagnostics {
   /** qCHF finite and positive with at least one submerged face. */
   evaluable: boolean;
-  /** Peak submerged-face flux / Zuber CHF (0 when not evaluable). */
+  /**
+   * Peak submerged-face flux / EFFECTIVE CHF (0 when not evaluable). Under E12 the denominator
+   * is the jet-multiplied ceiling inside the footprint and the plain Zuber value outside, so
+   * this stays THE single scalar every downstream consumer reads — and the solve-for CHF-margin
+   * resolution exit inherits the jet ceiling with no code change (the composition invariant,
+   * docs/PLAN-v2.md Amendment 2026-08-17).
+   */
   ratio: number;
+  /**
+   * E12 flooded diagnostics, carried NEXT TO `evaluable` (never serialized, like the rest of
+   * this side channel). `jetApplied` is the HARD-DROP-class flag: false ⇒ no jet credit was
+   * granted and `ratio` is against the plain Zuber ceiling everywhere. `jetMultiplier` is the
+   * applied multiplier (exactly 1 when not applied); `jetCapped` records that the 3.0 cap bound
+   * and `jetFloored` that the sub-unity floor bound, so a reader can state "capped at 3.0x Zuber"
+   * / "floored at 1.0x" rather than quoting a correlation value the model did not use.
+   * NEVER SERIALIZED (this whole side channel is non-enumerable and absent from every golden
+   * expected file), so a jet-absent byte cannot move when a field is added here.
+   * Native twin: PlateSimResult::SolveForFloodedChf (core types.hpp).
+   */
+  jetApplied: boolean;
+  jetMultiplier: number;
+  jetCapped: boolean;
+  jetFloored: boolean;
 }
 
 export interface ForwardPlateDiagnostics {

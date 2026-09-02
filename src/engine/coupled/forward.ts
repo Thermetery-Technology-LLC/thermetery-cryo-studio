@@ -13,7 +13,7 @@ import { type ForwardPlateDiagnostics, runPlateSimForward, withDesignatedPower }
 import { COLD_LOOP_INDEX, CURATED_CYCLE_WARNINGS } from './constants';
 import { cycleFeasible } from './feasibility';
 import { type SeedPool } from './pool';
-import { floodedFromLoop } from './poolMapping';
+import { carryJetSpec, floodedFromLoop } from './poolMapping';
 import { stampCoupledProvenance } from './provenance';
 import type { RunCache } from './types';
 
@@ -101,7 +101,9 @@ export function runCoupledForward(
   }
   const flooded = floodedFromLoop(cold, commandedChargeKg);
   const table = run.table(flooded);
-  const cand: PlateSimInput = { ...input, flooded, solveFor: undefined };
+  // E12 carry site 1 of 3 (the plain coupled-FORWARD run): the rebuilt pool spec must keep the
+  // user's jet block, which floodedFromLoop cannot know about.
+  const cand: PlateSimInput = { ...input, flooded: carryJetSpec(flooded, input), solveFor: undefined };
   const result = runPlateSimForward(cand, onProgress, table, null, null);
   const forwardLoop: CoupledForwardLoop = {
     poolPressure: cold.Pe,
@@ -155,7 +157,9 @@ export function forwardAt(
     poolSource = 'seed';
   }
   const base = index !== undefined && Qdes !== undefined ? withDesignatedPower(input, index, Qdes) : input;
-  const cand: PlateSimInput = flooded ? { ...base, flooded, solveFor: undefined } : { ...base, solveFor: undefined };
+  // E12 carry site 2 of 3 (forwardAt — the finish replay and the two solve-for fallbacks).
+  const candFlooded = carryJetSpec(flooded, input);
+  const cand: PlateSimInput = candFlooded ? { ...base, flooded: candFlooded, solveFor: undefined } : { ...base, solveFor: undefined };
   if (warmStart !== undefined) cand.warmStart = { T: warmStart };
   const diagnostics: ForwardPlateDiagnostics = {};
   const result = runPlateSimForward(cand, onProgress, table, null, null, diagnostics);

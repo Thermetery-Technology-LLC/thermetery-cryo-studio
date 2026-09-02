@@ -29,6 +29,7 @@
 // ============================================================================================
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@
 
 #include "cryo/coupled/coupled.hpp"
 #include "cryo/plate/sample.hpp"  // generateSamplePlate
+#include "cryo/plate/solve_for.hpp"  // kSolveForChfResolutionRel (the CHF-bound landing-band gate)
 #include "cryo/props.hpp"         // makeCoolPropBackend
 #include "cryo/types.hpp"
 #include "golden.hpp"             // cryo::testing loaders + comparators
@@ -73,6 +75,25 @@ cryo::PlateSimInput buildPlateInput(const json& in) {
   cryo::FloodedPoolSpec fl;  // per-candidate SEED (overridden from the re-solved cold loop).
   fl.refrigerant = in.at("flooded").at("refrigerant").get<std::string>();
   fl.pressure = in.at("flooded").at("pressure").get<double>();
+  // E12 (D-E12-3/7): the opt-in jet block, read exactly as the plate fixture reader does
+  // (flooded_coolprop_test buildInput). It is the ONE part of the seed spec that must survive
+  // floodedFromLoop's rebuild — carryJetSpec re-attaches it at all three candidate sites — so a
+  // coupled fixture carrying it is the end-to-end gate for that carry-through.
+  if (in.at("flooded").contains("jet")) {
+    const json& jt = in.at("flooded").at("jet");
+    cryo::FloodedJetSpec js;
+    js.jets = jt.at("jets").get<int>();
+    js.nozzleDiameter = jt.at("nozzleDiameter").get<double>();
+    js.pitch = jt.at("pitch").get<double>();
+    js.standoff = jt.at("standoff").get<double>();
+    const json& tg = jt.at("target");
+    js.target = cryo::FloodedJetTarget{tg.at("x").get<double>(), tg.at("y").get<double>(),
+                                       tg.at("w").get<double>(), tg.at("d").get<double>()};
+    if (jt.contains("nozzleVelocity")) js.nozzleVelocity = jt.at("nozzleVelocity").get<double>();
+    if (jt.contains("volumetricFlow")) js.volumetricFlow = jt.at("volumetricFlow").get<double>();
+    if (jt.contains("chfMultiplier")) js.chfMultiplier = jt.at("chfMultiplier").get<double>();
+    fl.jet = js;
+  }
   input.flooded = std::move(fl);
   for (const json& src : in.at("load").at("sources")) {
     cryo::HeatSourceRect r;
@@ -169,8 +190,68 @@ void runCoupledCase(const std::string& caseId) {
             caseId + " sf bindingConstraint (exact)",
             s.bindingConstraint.value_or("(none)"));
 
-  // allowablePower rel (covers the allowable-0 edge: max(1,|e|) denom ⇒ absolute there).
-  if (e.contains("allowablePower")) {
+  // allowablePower — RATIO METRIC on a CHF-bound landing, rel-equality otherwise.
+  //
+  // GATE AMENDMENT (2026-08-18, E12; the deliberate-amendment protocol, and a verbatim carry of
+  // the 2026-08-17 amendment already recorded at the plate gate — flooded_coolprop_test.cpp
+  // runFloodedCase, rationale in validation/reports/chf-resolution-exit-2dd4b36.txt §A). The
+  // coupled stage-2 bracket runs the SAME CHF-margin resolution exit (coupled-0.9.0), so on a
+  // CHF-bound landing the power-equality criterion is BIMODAL here for exactly the same reason:
+  // both engines run the identical doubling + midpoint sequence and exit at the identical probe
+  // (rel 0), or one cross-engine verdict flip displaces the landing a FULL exit quantum — never a
+  // graded tolerance, so allowableRelTol = 5e-4 stops performing graded duty on this class. The
+  // ratio criterion is the exit's own "same operating point" invariant, read from the same stashed
+  // chfRatio the `over` verdicts were decided from (PlateSimResult::solveForFloodedChf), and it
+  // stays graded. Under a jet that stash is ALREADY the effective-CHF ratio (the multiplier moved
+  // the denominator, not the metric), which is why the jet fixture needs no new constant and no
+  // new branch. The five pre-E12 coupled fixtures land loop x4 / junction x1 — NONE is CHF-bound —
+  // so this branch is new coverage, not a re-gating of anything committed: their power gate is
+  // untouched, byte-for-byte. Every other gate (binding, solves, Tj, Tmax, Rjc, loop readout,
+  // warnings) is unchanged for both classes.
+  // SCOPE OF THE RATIO CRITERION (E12 review C-5, and it is a real limit, not a caveat): the
+  // band certifies "this landing sits at the same operating point RELATIVE TO WHATEVER CEILING
+  // THIS ENGINE COMPUTED" — NOT that the two engines computed the same ceiling. A jet-absent
+  // native landing has its own in-band chfRatio too, which is why disabling the native jet parse
+  // did NOT fail this criterion during E3's mutation run. Cross-engine ceiling agreement is
+  // carried by the CONTINUOUS gates (achieved Tj, pool pressure/temp, Tmax, Rjc) and by the
+  // warning multiset — all six of which DID fire under that mutant. The gate SET is non-vacuous;
+  // no single gate here is sufficient.
+  const bool chfBound =
+      e.contains("bindingConstraint") && e.at("bindingConstraint").get<std::string>() == "chf";
+  if (e.contains("allowablePower") && chfBound) {
+    ct::check(r.solveForFloodedChf.has_value() && r.solveForFloodedChf->evaluable &&
+                  r.solveForFloodedChf->ratio < 1.0 &&
+                  r.solveForFloodedChf->ratio > 1.0 - cp::kSolveForChfResolutionRel,
+              caseId + " sf landing chfRatio inside (1 - band, 1) [gate amendment 2026-08-18]",
+              r.solveForFloodedChf.has_value()
+                  ? "native ratio=" + std::to_string(r.solveForFloodedChf->ratio)
+                  : "native ratio=absent");
+    // E12 review B-9: a LOOSE ABSOLUTE POWER BOUND alongside the ratio criterion. The amendment
+    // above dropped the cross-engine power comparison ENTIRELY on this branch, for good reason
+    // (#52's bimodality: the power criterion observes 0 or a full exit quantum, never a graded
+    // tolerance). But "no graded gate" is not the same as "no gate": a change that displaced the
+    // native landing by several quanta — a gross drift, not a verdict flip — would pass unseen.
+    //
+    // This bound is deliberately COARSE and is NOT a parity gate. The exit quantum in POWER units
+    // is band/slope * P, with band = kSolveForChfResolutionRel and the measured
+    // dln(ratio)/dln(P) slope 1.280939 from the arc's own envelope table (band/slope = 3.90e-3,
+    // validation/reports/chf-resolution-exit-2dd4b36.txt). 1.5 quanta admits the one-quantum
+    // verdict flip the amendment exists to tolerate, with margin, and nothing more. If this ever
+    // fires, read it as "the landing moved a lot", not as a parity failure.
+    constexpr double kMeasuredRatioPowerSlope = 1.280939;
+    constexpr double kExitQuantaAllowed = 1.5;
+    const double expectedP = e.at("allowablePower").get<double>();
+    const double quantumW =
+        (cp::kSolveForChfResolutionRel / kMeasuredRatioPowerSlope) * std::abs(expectedP);
+    ct::check(s.allowablePower.has_value() &&
+                  std::abs(*s.allowablePower - expectedP) <= kExitQuantaAllowed * quantumW,
+              caseId + " sf allowablePower within 1.5 exit quanta [gross-drift catch, review B-9]",
+              s.allowablePower.has_value()
+                  ? "native=" + std::to_string(*s.allowablePower) +
+                        " web=" + std::to_string(expectedP) +
+                        " quantum=" + std::to_string(quantumW)
+                  : "native=absent");
+  } else if (e.contains("allowablePower")) {
     ct::check(s.allowablePower.has_value() &&
                   relOk(*s.allowablePower, e.at("allowablePower").get<double>(), allowableRelTol),
               caseId + " sf allowablePower rel",
@@ -219,9 +300,18 @@ void runCoupledCase(const std::string& caseId) {
   const auto gateable = [cycleConverged](const std::string& code) {
     return cycleConverged || code.rfind("SOLVEFOR_", 0) == 0;
   };
+  // E12ε: the ACTUAL side is DE-DUPLICATED, because the expected side is — `warningCodes` is the
+  // web oracle's `Array.from(new Set(...)).sort()` (validation/parity.ts normalizeWarningCodes).
+  // Comparing a multiset against a set only agreed while no case emitted a code twice; finding 2's
+  // transfer split makes JET_CHF_TRANSFER appear twice on every jet case, which this gate reported
+  // as `extra[JET_CHF_TRANSFER/]` for two engines that agree exactly. Row-level duplication is
+  // still pinned — by goldens:check (web byte gate, full honest multiset) and by the message-text
+  // gate in flooded_coolprop_test.
+  std::set<std::string> actCodes;
   std::vector<std::pair<std::string, std::string>> actW, expW;
   for (const cryo::SimWarning& w : r.warnings)
-    if (gateable(w.code)) actW.emplace_back(w.code, std::string());
+    if (gateable(w.code)) actCodes.insert(w.code);
+  for (const std::string& c : actCodes) actW.emplace_back(c, std::string());
   for (const json& c : exWrap.at("warningCodes")) {
     const std::string code = c.get<std::string>();
     if (gateable(code)) expW.emplace_back(code, std::string());

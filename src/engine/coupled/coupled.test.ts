@@ -281,11 +281,229 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     // proves ratio < 1, and the message's own percentage proves ratio > 1 − band.
     const margin = r.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
     expect(margin?.severity).toBe('warning');
-    const pct = Number(/peak pool flux is ([\d.]+)% of Zuber CHF/.exec(margin!.message)?.[1]);
+    // B-1/C-1: under an APPLIED credit the sentence names the jet-informed ceiling, so the
+    // percentage is read out of that arm. Both arms are matched here rather than assuming one.
+    const pct = Number(
+      /peak pool flux is ([\d.]+)% of (?:Zuber CHF|the jet-informed CHF ceiling)/.exec(
+        margin!.message,
+      )?.[1],
+    );
     expect(Number.isFinite(pct)).toBe(true);
     expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
     expect(pct / 100).toBeLessThanOrEqual(1);
   }, 300_000);
+
+  // E12 (D-E12-7) — THE COUPLED HALF OF THE COMPOSITION-INVARIANT PIN, and the carry-through gate
+  // for all three sites where a cycle-derived pool spec becomes a candidate's spec.
+  //
+  // The coupled controller reads the SAME stashed chfRatio the plate-local one does
+  // (measureBurnout ← ForwardPlateDiagnostics.floodedChf), so a jet-raised ceiling must reach it
+  // with ZERO change to coupled/solveFor.ts — no second constant, no new branch, no edit to the
+  // CHF-resolution exit. Run on the SAME generous-R290 CHF-bound rig as the case above so the two
+  // are directly comparable. Native twin: coupled_test (n2).
+  //
+  // floodedFromLoop REBUILDS the pool spec from the solved cold loop, so without carryJetSpec the
+  // coupled path would silently DROP a jet the user asked for while the plate-local controller
+  // kept it. The three sites are exercised separately here (each is mutation-verified on its own):
+  //   site 1 runCoupledForward — the plain forward run;
+  //   site 2 probePlate (coupled/solveFor.ts) — the stage-2 search probe, i.e. the inheritance;
+  //   site 3 forwardAt — the finish replay and the solve-for fallbacks (reached via BAD_SOURCE).
+  it('E12: a jet-enabled coupled solve-for inherits the effective ceiling, and all three carry sites keep the jet', { timeout: 600_000 }, () => {
+    const r290Spec: SystemSpec = {
+      kind: 'single',
+      loops: [
+        {
+          id: 'loop-r290',
+          refrigerant: 'R290',
+          compressor: { displacement: 1.6e-5, speed: 48.33, etaVolumetric: 0.85, etaVolSlope: 0.02, etaIsentropic: 0.65, heatLossFraction: 0.1 },
+          condenser: { UA: 250, mediumInletT: 298.15, mediumFlowCapacity: 800, subcooling: 3 },
+          evaporator: { mode: 'imposedLoad', Q: 300 },
+          expansion: { kind: 'txv', superheat: 6 },
+        },
+      ],
+    };
+    // In-envelope array; only the R290 pool's density ratio and the standing confined→unconfined
+    // configuration transfer are off-database (both transfer warnings, not drops). Standoff 4 mm ⇒
+    // inside the 6.2·D_n potential core ⇒ f_arr = 1. The whole top surface is inside the footprint,
+    // so the ceiling rises across the governing +z family. A-2: the 8x8 array at a 5 mm pitch TILES
+    // the 40x40 mm target exactly (64·25 mm² = 1600 mm², span 35 mm ≤ 40 mm, mismatch 0), so the
+    // spec is realizable.
+    const jet = {
+      jets: 64,
+      nozzleDiameter: 1e-3,
+      nozzleVelocity: 1.0,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      target: { x: 0, y: 0, w: 0.04, d: 0.04 },
+    };
+    // E12δ (#56/#57) — WHY THIS RIG MOVED. The 20x20x10 mm block this case used to run on cannot
+    // demonstrate the property any more, in two independent ways, and both are the arc's own fixes
+    // showing through rather than a fixture being tuned until it agreed:
+    //   * at floodLevel 0.8 the block's only `+z` faces (the top layer, cell centre 9.5 mm) are
+    //     ABOVE the 8 mm liquid line, so the eligible set footprint ∧ submerged is empty and the
+    //     credit is a hard drop — the very state #57 exists to report (this was the red the guard
+    //     fix produced, and it is now pinned below as an assertion instead of a casualty);
+    //   * on a 10 mm-thick block even at floodLevel 1 the governing face is a SIDEWALL, which a
+    //     top-face jet never credits after #56, so the uplift is exactly zero (measured: 167.8125 W
+    //     both with and without the jet).
+    // The thin 40x40x4 mm plate is the same shape the seam suite re-aimed to for the same reason
+    // (jetSeam.test.ts boxInput), and on it the +z family governs. `floodLevel` is a PARAMETER now
+    // because both of its values are load-bearing: 0.8 pins the honesty property, 1.0 the uplift.
+    // The same array at 2 m/s, used by the two carry sites that pin the CAP: on the thinner plate
+    // the landing pressure moved, so 1 m/s no longer reaches the clamp on this rig and the cap
+    // claim has to be made where the cap actually binds (realized raw 3.95x, below).
+    const jetFast = { ...jet, nozzleVelocity: 2.0 };
+    const rigInput = (
+      withJet: boolean,
+      solveFor: PlateSimInput['solveFor'],
+      floodLevel = 1.0,
+      spec = jet,
+    ): PlateSimInput => ({
+      mesh: makeBoxMesh([0, 0, 0], [0.04, 0.04, 0.004]),
+      voxelSize: 1e-3,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 0,
+      Tcoolant: NaN,
+      wettedMode: 'floodedPool',
+      floodLevel,
+      floodVaporH: 40,
+      flooded: withJet
+        ? { refrigerant: 'R290', pressure: 100000, jet: spec } // seed — overridden per candidate
+        : { refrigerant: 'R290', pressure: 100000 },
+      load: { sources: [{ x: 0.015, y: 0.015, w: 0.01, d: 0.01, power: 20, label: 'die', contactResistance: 20 }] },
+      solveFor,
+    });
+    const solveFor = { label: 'die', maxJunctionTemp: 358.15 };
+
+    // --- E12δ (#57): THE PARTIALLY-FLOODED ARM — an ineligible credit is WITHDRAWN, coupled-wide -
+    // The identical spec on the identical rig at floodLevel 0.8. Every `+z` face is dry, so the
+    // eligible set is empty and the credit is hard-dropped BEFORE any advisory is built: the
+    // coupled solve-for lands exactly where the jet-absent one does, bit for bit, and the only jet
+    // sentence a user sees names `targetNoOverlap`. Before the guard fix this run reported
+    // `applied` with a 3.00x capped ceiling that no face received.
+    const rDryBase = runCoupledPlateSim({ input: rigInput(false, solveFor, 0.8), cycleSpec: r290Spec }, props);
+    const rDryJet = runCoupledPlateSim({ input: rigInput(true, solveFor, 0.8), cycleSpec: r290Spec }, props);
+    // (The web PlateSimResult does not surface the jet stash — the arc's owed one-line result lift
+    // — so the withdrawal is read where a USER reads it: the warning surface and the landing.)
+    const dryCodes = rDryJet.warnings.map((w) => w.code);
+    expect(rDryBase.solveForResult!.allowablePower!).toBeCloseTo(74.6875, 6); // realized, jet-absent
+    expect(Object.is(rDryJet.solveForResult!.allowablePower!, rDryBase.solveForResult!.allowablePower!)).toBe(true);
+    expect(rDryJet.solveForResult!.solves).toBe(11);
+    expect(rDryJet.solveForResult!.solves).toBe(rDryBase.solveForResult!.solves);
+    expect(rDryJet.warnings.find((w) => w.code === 'JET_CHF_DROPPED')?.message).toBe(
+      'jet CHF: no jet credit applied (targetNoOverlap) - the effective ceiling stays at the ' +
+        'Zuber value everywhere.',
+    );
+    expect(dryCodes).not.toContain('JET_CHF_TRANSFER');
+    expect(dryCodes).not.toContain('JET_CHF_CAPPED');
+    expect(dryCodes).not.toContain('JET_CHF_OVERRIDE');
+    // ...and the margin sentence falls back to the byte-frozen Zuber arm, word for word what the
+    // jet-absent run prints. `applied`, not "a jet was authored", is what switches the wording.
+    expect(rDryJet.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')?.message).toBe(
+      rDryBase.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')?.message,
+    );
+
+    // --- site 2 + the inheritance claim -------------------------------------------------------
+    const rBase = runCoupledPlateSim({ input: rigInput(false, solveFor), cycleSpec: r290Spec }, props);
+    const r = runCoupledPlateSim({ input: rigInput(true, solveFor), cycleSpec: r290Spec }, props);
+    const sBase = rBase.solveForResult!;
+    const s = r.solveForResult!;
+    expect(sBase.converged).toBe(true);
+    expect(s.converged).toBe(true);
+    // The binding must STAY 'chf' — the jet raised the CHF bound, it did not hand the binding to
+    // the junction or the loop (either of which would silently change what the number means).
+    expect(s.bindingConstraint).toBe('chf');
+    expect(sBase.bindingConstraint).toBe('chf');
+    // Allowable power RISES. Realized on the re-aimed rig: 87.5 W jet-absent → 170 W under the jet
+    // (1.943x), each candidate re-solving its own pool pressure so the ceiling and the cycle move
+    // together. A BAND rather than an equality because #52 documented an exit-quantum verdict flip
+    // on CHF-bound landings; the same band is pinned by the native twin (coupled_test.cpp, C-4).
+    expect(sBase.allowablePower!).toBeCloseTo(87.5, 6);
+    expect(s.allowablePower!).toBeGreaterThan(1.88 * sBase.allowablePower!);
+    expect(s.allowablePower!).toBeLessThan(2.0 * sBase.allowablePower!);
+    expect(s.solves).toBe(14); // realized probe count
+    // THE inheritance pin: the landing's own stashed chfRatio sits in the SAME resolution band the
+    // jet-absent path lands in — now measured against the EFFECTIVE ceiling, by an exit that has
+    // never heard of jets. Read the same way the case above does: severity 'warning' (not
+    // critical) proves ratio < 1, and the message's own percentage proves ratio > 1 − band.
+    const margin = r.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
+    expect(margin?.severity).toBe('warning');
+    // B-1/C-1: under an APPLIED credit the sentence names the jet-informed ceiling, so the
+    // percentage is read out of that arm. Both arms are matched here rather than assuming one.
+    const pct = Number(
+      /peak pool flux is ([\d.]+)% of (?:Zuber CHF|the jet-informed CHF ceiling)/.exec(
+        margin!.message,
+      )?.[1],
+    );
+    expect(Number.isFinite(pct)).toBe(true);
+    expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+    expect(pct / 100).toBeLessThanOrEqual(1);
+    // The credit really was live inside the search (site 2 carried it): the transfer disclosure
+    // fires on the landing solve, and the jet-absent rig is silent.
+    expect(r.warnings.map((w) => w.code)).toContain('JET_CHF_TRANSFER');
+    expect(rBase.warnings.map((w) => w.code)).not.toContain('JET_CHF_TRANSFER');
+
+    // --- site 1: the plain coupled-FORWARD run ------------------------------------------------
+    const rf = runCoupledPlateSim({ input: rigInput(true, undefined, 1.0, jetFast), cycleSpec: r290Spec }, props);
+    const rfCodes = rf.warnings.map((w) => w.code);
+    expect(rfCodes).toContain('JET_CHF_TRANSFER');
+    // Realized: on the R290 pool at the AUTHORED 20 W load's solved evaporating pressure this
+    // array's correlation value is 3.95x, so the applied multiplier is EXACTLY the 3.0 cap. That
+    // is the "the cap is load-bearing, not a safety belt" claim showing up on a real coupled rig
+    // rather than only in the unit suite — the printed ceiling here is the cap, not the
+    // correlation's own answer, and the message says so.
+    expect(rfCodes).toContain('JET_CHF_CAPPED');
+    expect(rf.warnings.find((w) => w.code === 'JET_CHF_CAPPED')!.message).toBe(
+      'jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.95x) - the ceiling claim ' +
+        'is the cap, not the correlation value.',
+    );
+
+    // --- E12δ review F-A4: the cap binding INSIDE a search ------------------------------------
+    // The re-aim moved the "the cap binds at exactly 3.0" claim from the coupled SOLVE-FOR arm to
+    // the coupled FORWARD arm just above, because on the thinner plate 1 m/s no longer reaches the
+    // clamp. That left "the cap binds inside a search" — where the multiplier is re-resolved at
+    // every candidate's own solved pool state rather than once at an authored load — unpinned.
+    // Same jetFast spec, same re-aimed rig, under a solve-for label.
+    const rc = runCoupledPlateSim({ input: rigInput(true, solveFor, 1.0, jetFast), cycleSpec: r290Spec }, props);
+    const rcCodes = rc.warnings.map((w) => w.code);
+    expect(rc.solveForResult!.converged).toBe(true);
+    expect(rc.solveForResult!.bindingConstraint).toBe('chf');
+    expect(rcCodes).toContain('JET_CHF_CAPPED');
+    expect(rcCodes).toContain('JET_CHF_TRANSFER');
+    expect(rcCodes).not.toContain('JET_CHF_DROPPED');
+    // The landing candidate's OWN clamp, not the authored-load one: the cap advisory is emitted by
+    // the accepted solve, so its correlation figure is the landing candidate's.
+    expect(rc.warnings.find((w) => w.code === 'JET_CHF_CAPPED')!.message).toContain(
+      'clamped to the 3.00x cap',
+    );
+    // A capped credit is not an excuse for a looser exit: the landing is still CHF-bound and still
+    // inside the resolution band, measured against the CAPPED ceiling.
+    const capMargin = rc.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
+    expect(capMargin?.severity).toBe('warning');
+    const capPct = Number(
+      /peak pool flux is ([\d.]+)% of (?:Zuber CHF|the jet-informed CHF ceiling)/.exec(
+        capMargin!.message,
+      )?.[1],
+    );
+    expect(Number.isFinite(capPct)).toBe(true);
+    expect(capPct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+    expect(capPct / 100).toBeLessThanOrEqual(1);
+    // The cap really did bind: the sentence names 3.00x as the ceiling in force.
+    expect(capMargin!.message).toContain('up to 3.00x Zuber inside the footprint');
+
+    // --- site 3: forwardAt, reached through the SOLVEFOR_BAD_SOURCE fallback ------------------
+    const rb = runCoupledPlateSim(
+      {
+        input: rigInput(true, { label: 'nosuchdie', maxJunctionTemp: 358.15 }, 1.0, jetFast),
+        cycleSpec: r290Spec,
+      },
+      props,
+    );
+    const rbCodes = rb.warnings.map((w) => w.code);
+    expect(rbCodes).toContain('SOLVEFOR_BAD_SOURCE'); // the fallback path was actually taken
+    expect(rbCodes).toContain('JET_CHF_TRANSFER');
+    expect(rbCodes).toContain('JET_CHF_CAPPED');
+  });
 });
 
 // A generous single-stage R134a loop (never pins) — shared by the sole-source single-stage case.

@@ -128,6 +128,21 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"FLOODED_VOLUME_MISMATCH", {kInfo}, "plate/flooded/warnings.ts"},      // warnings.ts:158 (factory-only pin)
       {"FLOODED_LEVEL_NOT_CONVERGED", {kWarn}, "plate/flooded/warnings.ts"},  // warnings.ts:172
 
+      // ---- E12 jet-impingement effective CHF (D-E12-5/6): plate/flooded/warnings.ts ----
+      // Two-class envelope semantics: DROPPED withdraws the credit (a requested feature did not
+      // apply ⇒ warning), TRANSFER applies it with disclosed correlation-transfer uncertainty
+      // (the COOPER_RANGE precedent for "outside the fitted envelope" ⇒ info, and it fires on
+      // essentially every jet-enabled run at this product's pool pressures — by design).
+      // CAPPED/FLOORED/OVERRIDE are advisories on an applied credit. Cardinalities: at most one
+      // of each per accepted solve, emitted at the cooperRange emission point. FLOORED is the
+      // cap's mirror (review A-4): the sub-unity clamp is load-bearing over more of the declared
+      // envelope than the cap is, and gets the same disclosure row.
+      {"JET_CHF_DROPPED", {kWarn}, "plate/flooded/warnings.ts"},    // hard-drop class
+      {"JET_CHF_TRANSFER", {kInfo}, "plate/flooded/warnings.ts"},   // transfer-warn class
+      {"JET_CHF_CAPPED", {kInfo}, "plate/flooded/warnings.ts"},     // the 3.0 cap bound
+      {"JET_CHF_FLOORED", {kInfo}, "plate/flooded/warnings.ts"},    // the 1.0 floor bound
+      {"JET_CHF_OVERRIDE", {kInfo}, "plate/flooded/warnings.ts"},   // labeled chfMultiplier
+
       // ---- E7α bath family (LN2 pot / dry-ice bath): plate/bath/warnings.ts ----
       // Code SET frozen at α.0 (D-E7-7). Severities pinned here; emission sites land across
       // α.0 (dispatch), α.1 (solve), α.2 (outputs/decoration).

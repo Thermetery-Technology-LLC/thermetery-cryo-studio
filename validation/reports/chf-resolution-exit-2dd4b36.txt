@@ -304,3 +304,17 @@
 # battery green incl. the two new pins / goldens:check 43/43 (no fixture moves — the gate
 # amendment and pins are test/doc-side only; the 12-leg matrix re-verified IDENT on every
 # frozen leg at the final tree).
+
+# ---------------------------------------------------------------------------------------------
+# REMEDIATION ADDENDUM (2026-08-18, E12 jet-CHF tier-1 review, finding B-11). AMEND-DON'T-DELETE:
+# the body above is left exactly as it was written; this line corrects one citation in it.
+#
+#   This file states that "docs/PLAN-v2.md, Amendment 2026-08-17 ... this arc authored" is the
+#   invariant's origin. IT DID NOT. At d260749 PLAN-v2.md ended at Amendment 2026-08-16 and the
+#   amendment text did not exist anywhere; three committed files (this one, solve_for.hpp and
+#   src/engine/plate/solveFor.ts) cited a heading that had never been written. The text was
+#   actually authored on 2026-08-18 by the E12 jet-CHF arc, commit 02772c2, verbatim from the
+#   invariant quoted in this file — a citation-ordering slip that E12 disclosed in its own
+#   amendment's provenance note and that is corrected here so the older artifact stops asserting
+#   something untrue. The INVARIANT itself is unaffected: its content originated here, and E12's
+#   amendment carries it character-for-character.
