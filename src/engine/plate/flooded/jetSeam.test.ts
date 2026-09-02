@@ -363,12 +363,13 @@ describe('E12 effective-CHF seam (flooded post-solve peak walk)', () => {
     expect(die.chf.ratio).toBeGreaterThan(ratio0 / M_DIE);
   });
 
-  // A-2(ii) through the seam: the three shipped jet goldens originally carried a 3x3 array on a
-  // 5 mm pitch aimed at a 9 mm-wide band — a 10 mm span into 9 mm. End-to-end, an array that
-  // cannot be laid out inside its own footprint must be bit-identical to no jet at all.
+  // A-2(ii) through the seam: a 3x3 array of 1 mm bores on a 5 mm pitch needs an 11 mm outer-bore
+  // envelope. A 10 mm-wide target admits the centre span but not the terminal half-bores, so this
+  // is the exact case the old span-only gate accepted. A hard drop must remain bit-identical to no
+  // jet at all end-to-end.
   it('A-2: an array that does not FIT its footprint is a hard drop, bit-for-bit', { timeout: 120_000 }, () => {
     const base = run(boxInput());
-    const bad = run(withJet(jetSpec(1.0, { x: 0, y: 0, w: 0.006, d: 0.02 }, 9, 5e-3)));
+    const bad = run(withJet(jetSpec(1.0, { x: 0, y: 0, w: 0.01, d: 0.02 }, 9, 5e-3)));
     expect(bad.result.ok).toBe(true);
     expect(bad.chf.jetApplied).toBe(false);
     expect(bad.chf.jetMultiplier).toBe(1);

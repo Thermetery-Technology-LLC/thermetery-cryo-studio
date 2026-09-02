@@ -395,16 +395,17 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   }
 
   // --- A-2(ii) HARD GATE: does the array FIT the surface the credit is stamped on? ---------------
-  // (N, pitch, target) is over-determined and the schema does not make them agree. Centre-to-centre
-  // spans under the documented nearest-square array shape, orientation-agnostic (the longer count
-  // takes the longer side of the rect). If the nozzles cannot be laid out inside the footprint at
-  // all, the three numbers do not describe one array and evaluating Eq. (9) on them would be
-  // inventing a geometry — so the credit is WITHDRAWN rather than derated.
+  // (N, pitch, nozzle diameter, target) is over-determined and the schema does not make them agree.
+  // The PHYSICAL outer-bore envelope on each axis is (count - 1)·pitch + D_n; checking only the
+  // centre-to-centre span would let half a nozzle overhang each edge while still crediting its full
+  // area. Compare the shorter/longer envelopes to the shorter/longer rect sides so orientation is
+  // irrelevant. If the nozzles cannot be laid out inside the footprint at all, evaluating Eq. (9)
+  // would invent a geometry — so the credit is WITHDRAWN rather than derated.
   const JetArrayShape shape = jetArrayShape(spec.jets);
-  const double spanShort = static_cast<double>(shape.rows - 1) * spec.pitch;
-  const double spanLong = static_cast<double>(shape.cols - 1) * spec.pitch;
-  if (spanShort > std::min(spec.target.w, spec.target.d) ||
-      spanLong > std::max(spec.target.w, spec.target.d)) {
+  const double envelopeShort = static_cast<double>(shape.rows - 1) * spec.pitch + dn;
+  const double envelopeLong = static_cast<double>(shape.cols - 1) * spec.pitch + dn;
+  if (envelopeShort > std::min(spec.target.w, spec.target.d) ||
+      envelopeLong > std::max(spec.target.w, spec.target.d)) {
     out.reasons.push_back(JetChfReason::FootprintSpan);
     return out;
   }

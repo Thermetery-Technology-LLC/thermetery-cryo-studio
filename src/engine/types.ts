@@ -622,7 +622,9 @@ export interface BathResult {
  * E12 (D-E12-1): the jet-impingement target region — a rect on the plate in plate-local
  * METERS (mesh-bbox-min origin), the SAME convention as HeatSourceRect / IhsBlockSpec. Carried
  * as a nested member rather than flattened onto FloodedJetSpec so `d` (rect depth) can never be
- * confused with the nozzle diameter. Native twin: cryo::FloodedJetTarget (core types.hpp).
+ * confused with the nozzle diameter. On the correlation path, this rect must contain the full
+ * nozzle-bore envelope — (rows−1)·pitch + nozzleDiameter by (cols−1)·pitch + nozzleDiameter — in
+ * either orientation. Native twin: cryo::FloodedJetTarget (core types.hpp).
  */
 export interface FloodedJetTarget {
   /** min-corner x, m (plate-local). */
@@ -686,7 +688,7 @@ export const FLOODED_JET_CIRCULATION_RATIO_MAX = 10;
 export interface FloodedJetSpec {
   /** Integer jet count N in the array (1..FLOODED_JET_COUNT_MAX). */
   jets: number;
-  /** Nozzle exit diameter d, m. */
+  /** Nozzle exit diameter d, m; included once on each axis of the full array envelope. */
   nozzleDiameter: number;
   /** Nozzle-exit velocity Un, m/s. XOR the other drives. */
   nozzleVelocity?: number;
@@ -748,7 +750,8 @@ export interface FloodedJetSpec {
   pitch: number;
   /** Nozzle-exit-to-plate standoff H, m. */
   standoff: number;
-  /** Footprint the credit applies inside (plate-local, m). */
+  /** Footprint the credit applies inside; on the correlation path it must contain the full bore
+   * envelope (plate-local, m). */
   target: FloodedJetTarget;
   /**
    * D-E12-6 LABELED escape hatch: an explicit user multiplier that BYPASSES the correlation

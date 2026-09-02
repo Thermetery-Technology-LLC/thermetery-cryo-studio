@@ -55,12 +55,12 @@ JetChfSat inDatabaseSat() { return JetChfSat{1205.8, 32.58, 177600.0, 0.008}; }
 /// THE FOOTPRINT IS PART OF THE ARRAY NOW (review A-2). A_r is evaluated as N·A_n/A_s on the
 /// credited surface, so the target rect is a correlation input, not decoration. 15x15 mm is the
 /// array's OWN tiled area (3·5 mm square), which makes this spec REALIZABLE on three counts at
-/// once: the 10 mm centre-to-centre span fits, the cells tile the rect exactly (mismatch 0), and
+/// once: the 11 mm outer-bore envelope fits, the cells tile the rect exactly (mismatch 0), and
 /// — because N·pitch² == A_s — the new A_r equals the old A_n/pitch² BIT-FOR-BIT. That last
 /// property is why every realized value below is unchanged from the pre-remediation suite: the
 /// numbers did not move, the geometry stopped lying. (The 10x10 mm footprint this spec used
-/// before was NOT realizable: a 3x3 array on a 5 mm pitch spans 10 mm centre-to-centre while its
-/// nine cells tile 225 mm² over a 100 mm² rect, a 2.25x mismatch.)
+/// before was NOT realizable: a 3x3 array of 1 mm nozzles on a 5 mm pitch has an 11 mm outer-bore
+/// envelope, while its nine cells also tile 225 mm² over a 100 mm² rect, a 2.25x mismatch.)
 cryo::FloodedJetSpec refSpec(double un = 1.0) {
   cryo::FloodedJetSpec s;
   s.jets = 9;
@@ -204,37 +204,67 @@ void arrayShapeRule() {
   }
 }
 
-// --- 1d. A-2(ii) the SPAN gate, and A-2(iii) the cell-consistency warn ---------------------------
+// --- 1d. A-2(ii) the OUTER-BORE ENVELOPE gate, and A-2(iii) cell consistency ---------------------
 void footprintWellPosedness() {
   const JetChfSat sat = designSat();
-  // (a) THE SPAN GATE BITES, and bites exactly at the centre-to-centre span. The reference array
-  // spans (3-1)·5 = 10 mm; a 10.00 mm rect fits and a 9.99 mm rect does not.
+  // (a) THE ENVELOPE GATE BITES at (count-1)·pitch + D_n. The reference array occupies
+  // (3-1)·5 + 1 = 11 mm; equality fits and the next representable width below it does not.
   cryo::FloodedJetSpec fits = refSpec(1.0);
-  fits.target = cryo::FloodedJetTarget{0, 0, 10e-3, 15e-3};
+  const double envelope = 2.0 * fits.pitch + fits.nozzleDiameter;
+  fits.target = cryo::FloodedJetTarget{0, 0, envelope, 15e-3};
   const JetChfResult rf = cp::jetChfMultiplier(fits, sat);
-  check(rf.applied, "span gate: a 10.00 mm rect holds a 10 mm span", reasonsOf(rf));
-  cryo::FloodedJetSpec tooSmall = refSpec(1.0);
-  tooSmall.target = cryo::FloodedJetTarget{0, 0, 9.99e-3, 15e-3};
+  check(rf.applied, "envelope gate: an exact 11 mm outer-bore envelope fits", reasonsOf(rf));
+  cryo::FloodedJetSpec tooSmall = fits;
+  tooSmall.target.w = std::nextafter(envelope, 0.0);
   const JetChfResult rt = cp::jetChfMultiplier(tooSmall, sat);
   check(!rt.applied && rt.multiplier == 1.0 && hasReason(rt, JetChfReason::FootprintSpan),
-        "span gate: a 9.99 mm rect cannot hold it — HARD DROP, multiplier exactly 1.0",
+        "envelope gate: one ulp below the outer-bore envelope HARD-DROPS at exactly 1.0",
         reasonsOf(rt));
   check(cp::isJetChfHardDrop(JetChfReason::FootprintSpan),
-        "span gate: footprintSpan is classified hard-drop");
+        "envelope gate: footprintSpan is classified hard-drop");
   // The gate is ORIENTATION-AGNOSTIC: the longer array count takes the longer side of the rect.
   cryo::FloodedJetSpec line = refSpec(1.0);
-  line.jets = 7;  // 1x7 -> span 0 x 30 mm at 5 mm pitch
-  line.target = cryo::FloodedJetTarget{0, 0, 2e-3, 30e-3};
+  line.jets = 7;  // 1x7 -> outer-bore envelope 1 x 31 mm at 5 mm pitch with 1 mm nozzles
+  const double lineShort = line.nozzleDiameter;
+  const double lineLong = 6.0 * line.pitch + line.nozzleDiameter;
+  line.target = cryo::FloodedJetTarget{0, 0, lineShort, lineLong};
   check(cp::jetChfMultiplier(line, sat).applied,
-        "span gate: a 1x7 line fits a 2 x 30 mm band (orientation-agnostic)");
-  line.target = cryo::FloodedJetTarget{0, 0, 30e-3, 2e-3};
+        "envelope gate: a 1x7 line fits its exact 1 x 31 mm envelope");
+  line.target = cryo::FloodedJetTarget{0, 0, lineLong, lineShort};
   check(cp::jetChfMultiplier(line, sat).applied,
-        "span gate: ...and fits the same band rotated 90 degrees");
-  line.target = cryo::FloodedJetTarget{0, 0, 29e-3, 2e-3};
+        "envelope gate: ...and fits the same envelope rotated 90 degrees");
+  line.target.w = std::nextafter(lineLong, 0.0);
   check(hasReason(cp::jetChfMultiplier(line, sat), JetChfReason::FootprintSpan),
-        "span gate: ...but not a 29 mm one");
+        "envelope gate: ...but not when the long side is one ulp short");
 
-  // (b) THE THREE SHIPPED JET GOLDENS' ORIGINAL GEOMETRY. This is the concrete defect A-2 found:
+  // (b) ADVERSARIAL SAME-AREA CASE. Keep the paper rig's area and every scalar correlation input,
+  // but squeeze one side to the 16.94 mm centre span. The old check accepted this and returned the
+  // same 1.587x credit; the 0.79 mm bores actually require a 17.73 mm outer envelope.
+  cryo::FloodedJetSpec tiled = refSpec(2.0);
+  tiled.nozzleDiameter = 0.79e-3;
+  tiled.pitch = 8.47e-3;
+  tiled.standoff = 4.724e-3;
+  tiled.target = tilingTarget(tiled.jets, tiled.pitch);
+  const JetChfResult tiledResult = cp::jetChfMultiplier(tiled, inDatabaseSat());
+  check(tiledResult.applied && relOk(tiledResult.multiplier, REALIZED_IN_DATABASE, REL),
+        "same-area control: the valid tiled rig keeps its 1.587x credit",
+        num(tiledResult.multiplier));
+
+  cryo::FloodedJetSpec sameArea = tiled;
+  const cp::JetArrayShape sameAreaShape = cp::jetArrayShape(sameArea.jets);
+  const double tiledArea = tiled.target.w * tiled.target.d;
+  sameArea.target.w = static_cast<double>(sameAreaShape.rows - 1) * sameArea.pitch;
+  sameArea.target.d = tiledArea / sameArea.target.w;
+  check(relOk(sameArea.target.w * sameArea.target.d, tiledArea, REL),
+        "same-area adversary: target area is preserved");
+  const JetChfResult sameAreaResult = cp::jetChfMultiplier(sameArea, inDatabaseSat());
+  check(!sameAreaResult.applied && sameAreaResult.multiplier == 1.0 &&
+            sameAreaResult.reasons ==
+                std::vector<JetChfReason>{JetChfReason::FootprintSpan},
+        "same-area adversary: center span fits but outer bores HARD-DROP",
+        reasonsOf(sameAreaResult));
+
+  // (c) THE THREE SHIPPED JET GOLDENS' ORIGINAL GEOMETRY. This is the concrete defect A-2 found:
   // a 3x3 array on a 5 mm pitch aimed at the 9 x 60 mm wall band. It must hard-drop.
   cryo::FloodedJetSpec oldFixture = refSpec(1.0);
   oldFixture.target = cryo::FloodedJetTarget{0, 0, 9e-3, 60e-3};
@@ -242,7 +272,7 @@ void footprintWellPosedness() {
         "span gate: the E12 goldens' ORIGINAL 3x3-at-5mm-into-9mm array is rejected",
         reasonsOf(cp::jetChfMultiplier(oldFixture, sat)));
 
-  // (c) THE CELL-CONSISTENCY WARN BITES at the derived tolerance. The reference array tiles
+  // (d) THE CELL-CONSISTENCY WARN BITES at the derived tolerance. The reference array tiles
   // 225 mm²; the tolerance 0.81 puts the trip point at 225·1.81 = 407.25 mm². A 15 x 27 mm rect
   // (405 mm², mismatch 0.800) is silent; 15 x 28 mm (420 mm², mismatch 0.867) fires.
   cryo::FloodedJetSpec inTol = refSpec(1.0);
@@ -968,7 +998,7 @@ void hardDropClass() {
   }
   {  // A-2(ii): the array cannot be laid out inside the surface the credit is stamped on
     cryo::FloodedJetSpec s = refSpec(1.0);
-    s.target = cryo::FloodedJetTarget{0, 0, 6e-3, 6e-3};  // 3x3 at 5 mm spans 10 mm
+    s.target = cryo::FloodedJetTarget{0, 0, 6e-3, 6e-3};  // outer-bore envelope is 11 mm
     cases.push_back({"footprint span", s, sat, JetChfReason::FootprintSpan});
   }
   {  // E12ε F1: overlapping bores. Inside this table so the hard-drop CONTRACT (exactly 1.0,

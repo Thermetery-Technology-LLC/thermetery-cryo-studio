@@ -61,12 +61,12 @@ const inDatabaseSat = (): JetChfSat => ({ rhoF: 1205.8, rhoG: 32.58, hfg: 177600
  * THE FOOTPRINT IS PART OF THE ARRAY NOW (review A-2). A_r is evaluated as N·A_n/A_s on the
  * credited surface, so the target rect is a correlation input, not decoration. 15x15 mm is the
  * array's OWN tiled area (3·5 mm square), which makes this spec REALIZABLE on three counts at
- * once: the 10 mm centre-to-centre span fits, the cells tile the rect exactly (mismatch 0), and
- * — because N·pitch² === A_s — the new A_r equals the old A_n/pitch² BIT-FOR-BIT. That last
- * property is why every realized value below is unchanged from the pre-remediation suite: the
- * numbers did not move, the geometry stopped lying. (The 10x10 mm footprint this spec used
- * before was NOT realizable: a 3x3 array on a 5 mm pitch spans 10 mm centre-to-centre while its
- * nine cells tile 225 mm² over a 100 mm² rect, a 2.25x mismatch.)
+ * once: the 11 mm outer-bore envelope fits, the cells tile the rect exactly (mismatch 0), and —
+ * because N·pitch² === A_s — the new A_r equals the old A_n/pitch² BIT-FOR-BIT. That last property
+ * is why every realized value below is unchanged from the pre-remediation suite: the numbers did
+ * not move, the geometry stopped lying. (The 10x10 mm footprint this spec used before was NOT
+ * realizable: a 3x3 array on a 5 mm pitch has an 11 mm outer-bore envelope, while its nine cells
+ * tile 225 mm² over a 100 mm² rect, a 2.25x mismatch.)
  */
 function refSpec(un = 1.0): FloodedJetSpec {
   return {
@@ -94,9 +94,9 @@ function nextAfterUp(v: number): number {
 }
 
 /**
- * The footprint a square-tiling array of `jets` nozzles at `pitch` occupies — the rect that makes
- * (N, pitch, target) describe ONE array. Used by every geometry below that varies the array, so no
- * test silently re-introduces the defect A-2 found.
+ * The cell-tiling footprint for `jets` nozzles at `pitch` — the rect that makes (N, pitch, target)
+ * describe ONE array and contains the full bore envelope whenever nozzleDiameter <= pitch. Used
+ * by every geometry below that varies the array, so no test silently re-introduces defect A-2.
  */
 function tilingTarget(jets: number, pitch: number): FloodedJetSpec['target'] {
   const sh = jetArrayShape(jets);
@@ -174,7 +174,7 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
   });
 
   // --- 1c. A-2(ii) the array-shape assumption, pinned -------------------------------------------
-  // The shape rule is the one assumption the span gate rests on, so it is pinned directly rather
+  // The shape rule is the one assumption the envelope gate rests on, so it is pinned directly rather
   // than inferred from which specs happen to drop. Every array the D&M database used is square and
   // must come back square; primes must degenerate to the 1-D line.
   it('array shape: nearest-square factorization, primes degenerate to the 1-D line', () => {
@@ -190,29 +190,57 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     }
   });
 
-  // --- 1d. A-2(ii) the SPAN gate ----------------------------------------------------------------
-  it('span gate: an array that cannot be laid out inside its footprint is a HARD DROP', () => {
+  // --- 1d. A-2(ii) the OUTER-BORE ENVELOPE gate -------------------------------------------------
+  it('outer-bore envelope: an array that cannot fit its footprint is a HARD DROP', () => {
     const sat = designSat();
-    // The reference array spans (3-1)·5 = 10 mm; a 10.00 mm rect fits and a 9.99 mm rect does not.
+    // The reference envelope is (3-1)·5 + 1 = 11 mm; equality fits, one hundredth mm less does not.
     const fits = refSpec(1.0);
-    fits.target = { x: 0, y: 0, w: 10e-3, d: 15e-3 };
+    const referenceEnvelope = (3 - 1) * fits.pitch + fits.nozzleDiameter;
+    fits.target = { x: 0, y: 0, w: referenceEnvelope, d: 15e-3 };
     expect(jetChfMultiplier(fits, sat).applied).toBe(true);
     const tooSmall = refSpec(1.0);
-    tooSmall.target = { x: 0, y: 0, w: 9.99e-3, d: 15e-3 };
+    tooSmall.target = { x: 0, y: 0, w: referenceEnvelope - 0.01e-3, d: 15e-3 };
     const rt = jetChfMultiplier(tooSmall, sat);
     expect(rt.applied, reasonsOf(rt)).toBe(false);
     expect(rt.multiplier).toBe(1.0);
     expect(rt.reasons, reasonsOf(rt)).toContain('footprintSpan');
     expect(isJetChfHardDrop('footprintSpan')).toBe(true);
-    // ORIENTATION-AGNOSTIC: the longer array count takes the longer side of the rect.
+
+    // ORIENTATION-AGNOSTIC: the longer array count takes the longer side of the rect. A 1x7 array
+    // needs 1 x 31 mm, including the full first and last bores; equality fits in either rotation.
     const line = refSpec(1.0);
-    line.jets = 7; // 1x7 -> span 0 x 30 mm at a 5 mm pitch
-    line.target = { x: 0, y: 0, w: 2e-3, d: 30e-3 };
-    expect(jetChfMultiplier(line, sat).applied).toBe(true);
-    line.target = { x: 0, y: 0, w: 30e-3, d: 2e-3 };
-    expect(jetChfMultiplier(line, sat).applied).toBe(true);
-    line.target = { x: 0, y: 0, w: 29e-3, d: 2e-3 };
-    expect(jetChfMultiplier(line, sat).reasons).toContain('footprintSpan');
+    line.jets = 7;
+    const lineEnvelopeShort = line.nozzleDiameter;
+    const lineEnvelopeLong = (line.jets - 1) * line.pitch + line.nozzleDiameter;
+    for (const target of [
+      { x: 0, y: 0, w: lineEnvelopeShort, d: lineEnvelopeLong },
+      { x: 0, y: 0, w: lineEnvelopeLong, d: lineEnvelopeShort },
+    ]) {
+      expect(jetChfMultiplier({ ...line, target }, sat).applied).toBe(true);
+    }
+
+    // ADVERSARIAL PAIR: these rotations have the same area and aspect ratio, and their 30 mm long
+    // side exactly admits the centre span. The old span-only gate applied credit to both, despite
+    // the terminal bores extending the physical envelope to 31 mm.
+    const adversarialTargets = [
+      { x: 0, y: 0, w: lineEnvelopeShort, d: (line.jets - 1) * line.pitch },
+      { x: 0, y: 0, w: (line.jets - 1) * line.pitch, d: lineEnvelopeShort },
+    ];
+    expect(adversarialTargets[0].w * adversarialTargets[0].d).toBe(
+      adversarialTargets[1].w * adversarialTargets[1].d,
+    );
+    expect(Math.max(adversarialTargets[0].w, adversarialTargets[0].d) /
+      Math.min(adversarialTargets[0].w, adversarialTargets[0].d)).toBe(
+      Math.max(adversarialTargets[1].w, adversarialTargets[1].d) /
+        Math.min(adversarialTargets[1].w, adversarialTargets[1].d),
+    );
+    for (const target of adversarialTargets) {
+      const r = jetChfMultiplier({ ...line, target }, sat);
+      expect(r.applied, reasonsOf(r)).toBe(false);
+      expect(r.multiplier).toBe(1.0);
+      expect(r.reasons, reasonsOf(r)).toContain('footprintSpan');
+    }
+
     // THE CONCRETE DEFECT A-2 FOUND: the three shipped jet goldens' ORIGINAL array — a 3x3 at a
     // 5 mm pitch aimed at the 9 x 60 mm wall band. It must hard-drop.
     const oldFixture = refSpec(1.0);
@@ -824,8 +852,8 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     {
       // A-2(ii): the array cannot be laid out inside the surface the credit is stamped on
       const s = refSpec(1.0);
-      s.target = { x: 0, y: 0, w: 6e-3, d: 6e-3 }; // 3x3 at 5 mm spans 10 mm
-      cases.push({ what: 'footprint span', spec: s, sat, reason: 'footprintSpan' });
+      s.target = { x: 0, y: 0, w: 6e-3, d: 6e-3 }; // outer-bore envelope is 11 x 11 mm
+      cases.push({ what: 'footprint envelope', spec: s, sat, reason: 'footprintSpan' });
     }
     {
       // E12ε F1: overlapping bores. Inside this table so the hard-drop CONTRACT (exactly 1.0,
