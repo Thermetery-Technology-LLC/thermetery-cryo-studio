@@ -94,9 +94,10 @@
  * TWO-CLASS ENVELOPE SEMANTICS (the precise meaning of "clamp-and-warn, never extrapolate")
  *
  *   HARD-DROP  → multiplier exactly 1.0, `applied` FALSE, warning. Reserved for: the 30 mm pool
- *                gate; arrival velocity below the fitted floor; malformed spec/geometry; and an
+ *                gate; arrival velocity below the fitted floor; malformed spec/geometry; an
  *                unavailable Zuber ceiling (composing with the D-V4-8 chfEvaluable guard — an
- *                inevaluable bound gets no jet credit either).
+ *                inevaluable bound gets no jet credit either); and (E12γ) a FROM-CYCLE drive that
+ *                reached this module unresolved, which is a drive with no flow behind it.
  *   TRANSFER-WARN → the credit IS applied and a warning fires anyway, because the evaluation sits
  *                outside the fitted database and the result carries ±30–50 % transfer
  *                uncertainty. NEVER silenceable, NEVER tuned away. Note in particular that
@@ -163,7 +164,12 @@
  *
  * Determinism: pure arithmetic on f64, no state, no Date/Math.random.
  */
-import { FLOODED_JET_COUNT_MAX, type FloodedJetSpec } from '../../types';
+import {
+  FLOODED_JET_CIRCULATION_RATIO_MAX,
+  FLOODED_JET_CIRCULATION_RATIO_MIN,
+  FLOODED_JET_COUNT_MAX,
+  type FloodedJetSpec,
+} from '../../types';
 import { zuberCHF } from './correlations'; // the incumbent ceiling, untouched
 
 // --- clamp + derate constants -------------------------------------------------------------------
@@ -345,7 +351,10 @@ export const JET_DENSITY_RATIO_MAX = 96.0;
 export type JetChfReason =
   // ---- HARD-DROP: multiplier 1.0, applied = false ----
   /** Spec malformed: N is not a safe integer in [1, FLOODED_JET_COUNT_MAX], geometry is
-   *  non-finite/non-positive, or the drive is not exactly one of nozzleVelocity XOR volumetricFlow. */
+   *  non-finite/non-positive, or the authored drive is not exactly one of nozzleVelocity XOR
+   *  volumetricFlow XOR fromCycle (E12γ: an unresolved fromCycle drive reports
+   *  'fromCycleUnresolved' instead — a more specific answer to "why"; E12δ: and
+   *  'circulationRatioOutOfRange' when its own CR is what made it unresolvable). */
   | 'specInvalid'
   /** The target footprint rect is degenerate — a credit with nothing to apply to. */
   | 'targetRange'
@@ -373,6 +382,30 @@ export type JetChfReason =
   /** The incumbent Zuber ceiling is unavailable (non-finite / non-positive) — composes with the
    *  D-V4-8 chfEvaluable guard: an unenforceable bound gets no jet credit either. */
   | 'zuberUnavailable'
+  /** E12γ (R1): the spec asked for the FROM-CYCLE drive and arrived here still asking. Resolution
+   *  happens in the COUPLED layer (mdot·(1−x_in)·CR/ρf, at the carryJetSpec sites), so a spec that
+   *  still carries `fromCycle` was not successfully resolved — either no usable cycle state
+   *  existed or the resolver refused an invalid public-API input. There is NO flow to evaluate and
+   *  no honest way to invent one, so the credit is
+   *  WITHDRAWN. This is the plate engine's ONLY new knowledge of the feature: it never learns what
+   *  a cycle is, only that this drive is not one it can resolve. */
+  | 'fromCycleUnresolved'
+  /** E12δ (#60 AC-3): the spec arrived with an UNRESOLVED from-cycle drive AND its own
+   *  `circulationRatio` outside the published closed contract [1, 10] (or non-finite). Both
+   *  coupled resolvers refuse exactly that input and leave the drive authored, so this is the
+   *  specific cause behind a whole class of what used to report 'fromCycleUnresolved' — and it is
+   *  the one cause the user can act on directly ("your circulation ratio is out of range")
+   *  rather than the umbrella "the drive was not resolved".
+   *
+   *  This does NOT make the engine cycle-aware. `circulationRatio` is a field of the spec this
+   *  function is handed, and its admissible range is published on that field's own contract
+   *  (types.ts FloodedJetSpec); checking a spec field against its own documented domain is spec
+   *  well-formedness, which is already this function's job. Nothing is read from a cycle.
+   *
+   *  'fromCycleUnresolved' KEEPS its other causes: an in-range (or absent) CR that could not be
+   *  resolved — no solved loop, no SatTable, an unclassifiable evaporator-inlet flash, a
+   *  non-finite mdot — still reports the umbrella, because for those the CR is not the problem. */
+  | 'circulationRatioOutOfRange'
   // ---- TRANSFER-WARN / advisory: credit APPLIED ----
   /** The labeled escape hatch was used (correlation bypassed; cap and floor still enforced). */
   | 'override'
@@ -425,6 +458,8 @@ const JET_CHF_HARD_DROP_REASONS: ReadonlySet<JetChfReason> = new Set<JetChfReaso
   'nozzleOverlap',
   'footprintSpan',
   'zuberUnavailable',
+  'fromCycleUnresolved',
+  'circulationRatioOutOfRange',
 ]);
 
 /** True ⇒ this reason WITHDREW the credit (multiplier 1.0, applied false). */
@@ -519,9 +554,18 @@ export interface JetChfResult {
 const PI = Math.PI;
 
 /**
- * Resolve the nozzle-exit velocity from the drive pair. Returns a negative sentinel when the
- * drive is not exactly one of nozzleVelocity XOR volumetricFlow, or when the resolved value is
- * not finite and positive — the caller turns that into 'specInvalid' (never a guess).
+ * Resolve the nozzle-exit velocity from the drive. Returns a negative sentinel when the drive is
+ * not exactly one of nozzleVelocity XOR volumetricFlow XOR fromCycle, when the selected drive is
+ * `fromCycle` (which this module cannot resolve — see below), or when the resolved value is not
+ * finite and positive. The caller turns that into a reason (never a guess).
+ *
+ * E12γ (R1): `fromCycle` is the THIRD arm of the XOR and is the one arm this module can never
+ * satisfy — resolution reads the solved cycle and therefore lives in the coupled layer, which
+ * rewrites the drive to a concrete `volumetricFlow` before the plate solve consumes the spec. So
+ * a spec still carrying it is refused OUTRIGHT here, and refused FIRST: whether it is the only
+ * drive (the 'fromCycleUnresolved' backstop) or one of two (ambiguous — nothing anywhere says
+ * which wins), the answer is the same, and an authored drive must never be able to stand in for
+ * an unresolved one just because it happens to be present.
  *
  * The conversion U_n = Q/(N·π·D_n²/4) is exact and pinned: N and D_n enter the correlation
  * again downstream, so a sloppy conversion would double-count them. (Devahdhanush & Mudawar's
@@ -540,6 +584,7 @@ const PI = Math.PI;
 function resolveDrive(spec: FloodedJetSpec): number {
   const haveU = spec.nozzleVelocity !== undefined;
   const haveQ = spec.volumetricFlow !== undefined;
+  if (spec.fromCycle === true) return -1; // the one arm this module cannot resolve — refused first
   if (haveU === haveQ) return -1; // both or neither: a spec error, not a default
   if (haveU) {
     const u = spec.nozzleVelocity as number;
@@ -550,6 +595,31 @@ function resolveDrive(spec: FloodedJetSpec): number {
   const area = 0.25 * PI * spec.nozzleDiameter * spec.nozzleDiameter;
   const u = q / (spec.jets * area);
   return Number.isFinite(u) && u > 0 ? u : -1;
+}
+
+/**
+ * E12δ (#60 AC-3). True ⇒ the spec carries its own `circulationRatio` OUTSIDE the published
+ * closed contract [FLOODED_JET_CIRCULATION_RATIO_MIN, _MAX], or non-finite.
+ *
+ * Read only on the unresolved-from-cycle refusal path, to say WHICH refusal happened. This is not
+ * cycle knowledge and does not make the engine CR-aware in the sense the layering note forbids:
+ * no cycle state is consulted, no flow is derived from CR, and CR never reaches the correlation.
+ * It is a spec field checked against its own documented domain — the same kind of test the
+ * well-formedness block already runs on `jets`, `nozzleDiameter`, `pitch` and `standoff`.
+ *
+ * ABSENT CR IS IN CONTRACT, not out of it: absent means 1.0 (the conservative floor), which is the
+ * range's own minimum. So an absent CR keeps the umbrella 'fromCycleUnresolved'.
+ *
+ * Native twin: `circulationRatioOutOfContract` (plate/src/channels/jetChf.cpp).
+ */
+function circulationRatioOutOfContract(spec: FloodedJetSpec): boolean {
+  const cr = spec.circulationRatio;
+  if (cr === undefined) return false;
+  return (
+    !Number.isFinite(cr) ||
+    cr < FLOODED_JET_CIRCULATION_RATIO_MIN ||
+    cr > FLOODED_JET_CIRCULATION_RATIO_MAX
+  );
 }
 
 /**
@@ -690,11 +760,30 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   }
   const footprintArea = t.w * t.d;
 
+  // FROM-CYCLE STRUCTURE IS NOT A CORRELATION ENVELOPE. The labeled override below may bypass
+  // the correlation's numeric inputs, but it cannot turn a malformed public FloodedJetSpec into
+  // an applied ceiling. In particular, the coupled resolver deliberately leaves an ambiguous
+  // fromCycle + authored drive untouched so THIS authority can reject it. If the override ran
+  // first, that refusal would be laundered into an applied credit. The circulation-ratio range is
+  // likewise a published invariant of the from-cycle drive (and every design reader rejects it),
+  // so direct API callers receive the same hard drop even when no flow needs to be resolved.
+  if (spec.fromCycle === true) {
+    if (spec.nozzleVelocity !== undefined || spec.volumetricFlow !== undefined) {
+      out.reasons.push('specInvalid');
+      return out;
+    }
+    if (circulationRatioOutOfContract(spec)) {
+      out.reasons.push('circulationRatioOutOfRange');
+      return out;
+    }
+  }
+
   // D-E12-6 LABELED ESCAPE HATCH. Mutually exclusive with the correlation BY PRECEDENCE: when
-  // present, no correlation input is read, no derate runs and no envelope test fires — but the
-  // cap and the no-penalty floor still bind (BOTH now reported, A-4), and the override is always
-  // reported. No 'configurationTransfer' either: nothing was transferred from the confined
-  // database on this path, because the correlation was never evaluated.
+  // present, no correlation input VALUE is read after the structural contract above, no derate
+  // runs and no envelope test fires — but the cap and the no-penalty floor still bind (BOTH now
+  // reported, A-4), and the override is always reported. No 'configurationTransfer' either:
+  // nothing was transferred from the confined database on this path, because the correlation was
+  // never evaluated.
   if (spec.chfMultiplier !== undefined) {
     const m = spec.chfMultiplier;
     if (!Number.isFinite(m) || m <= 0) {
@@ -732,7 +821,25 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   }
   const un = resolveDrive(spec);
   if (!(un > 0)) {
-    out.reasons.push('specInvalid');
+    // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means no concrete flow reached this
+    // engine: the run may have had no usable cycle state, or the coupled resolver may have refused
+    // an invalid public-API input. Report THAT rather than the generic "malformed"; this engine is
+    // deliberately blind to the cycle (E12δ narrowed the CR half of that claim — see below and the
+    // reason's doc comment: CR is read HERE and only here, to say which refusal happened, never to
+    // derive a flow). `fromCycle` set ALONGSIDE another drive is a different failure — an
+    // ambiguous drive — and stays 'specInvalid'.
+    const fromCycleAlone =
+      spec.fromCycle === true &&
+      spec.nozzleVelocity === undefined &&
+      spec.volumetricFlow === undefined;
+    // E12δ (#60 AC-3): of the several ways resolution can fail, ONE is fully diagnosable from the
+    // spec alone — an out-of-contract circulationRatio, which every resolver refuses by
+    // construction and no cycle state can rescue. Name it, so the user who typed CR = 12 is told
+    // that, instead of the umbrella "the drive was not resolved" a missing cycle would also give.
+    // The umbrella keeps every other cause (see the reason's doc comment).
+    if (!fromCycleAlone) out.reasons.push('specInvalid');
+    else if (circulationRatioOutOfContract(spec)) out.reasons.push('circulationRatioOutOfRange');
+    else out.reasons.push('fromCycleUnresolved');
     return out;
   }
   out.nozzleVelocity = un;
@@ -896,3 +1003,4 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   out.applied = true;
   return out;
 }
+

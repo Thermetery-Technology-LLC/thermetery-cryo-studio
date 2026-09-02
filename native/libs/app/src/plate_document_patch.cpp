@@ -135,14 +135,20 @@ void patchJetTarget(ojson& target, const ojson& desired) {
 
 // E12β (D-E12-3): the `plate.jet` block. The drive keys are EXCLUSIVE by construction — the
 // serializer emits exactly one, and `member` ERASES the key the model omits, so switching the
-// drive removes the stale one instead of leaving both behind (both present is the spec error that
+// drive removes the stale one instead of leaving both behind (two present is the spec error that
 // drops the credit). Foreign members of the block and of its target survive, as everywhere here.
+//
+// E12γ (R7): `fromCycle` is the third drive key and `circulationRatio` rides it. Both go through
+// the same erase-what-the-model-omits rule, which is what makes switching AWAY from the from-cycle
+// drive remove BOTH of them — a stale circulationRatio on a velocity-driven block is malformed to
+// all three design-file readers, so leaving one behind would corrupt the document on save.
 void patchJet(ojson& target, const ojson& desired) {
   OrderedPatch patch(target);
   static constexpr const char* kHeadKeys[] = {"jets", "nozzleDiameter", "pitch", "standoff"};
   patch.members(desired, kHeadKeys, std::size(kHeadKeys));
   patch.object(desired, "target", patchJetTarget);
-  static constexpr const char* kTailKeys[] = {"nozzleVelocity", "volumetricFlow", "chfMultiplier"};
+  static constexpr const char* kTailKeys[] = {"nozzleVelocity", "volumetricFlow", "fromCycle",
+                                              "circulationRatio", "chfMultiplier"};
   patch.members(desired, kTailKeys, std::size(kTailKeys));
 }
 

@@ -88,9 +88,10 @@
 // TWO-CLASS ENVELOPE SEMANTICS (the precise meaning of "clamp-and-warn, never extrapolate")
 //
 //   HARD-DROP  → multiplier exactly 1.0, `applied` FALSE, warning. Reserved for: the 30 mm pool
-//                gate; arrival velocity below the fitted floor; malformed spec/geometry; and an
+//                gate; arrival velocity below the fitted floor; malformed spec/geometry; an
 //                unavailable Zuber ceiling (composing with the D-V4-8 chfEvaluable guard — an
-//                inevaluable bound gets no jet credit either).
+//                inevaluable bound gets no jet credit either); and (E12γ) a FROM-CYCLE drive that
+//                reached this module unresolved, which is a drive with no flow behind it.
 //   TRANSFER-WARN → the credit IS applied and a warning fires anyway, because the evaluation sits
 //                outside the fitted database and the result carries ±30–50 % transfer
 //                uncertainty. NEVER silenceable, NEVER tuned away. Note in particular that
@@ -325,7 +326,10 @@ JetArrayShape jetArrayShape(int jets);
 enum class JetChfReason : uint8_t {
   // ---- HARD-DROP: multiplier 1.0, applied = false ----
   /// Spec malformed: N is outside [1, FLOODED_JET_COUNT_MAX], geometry is
-  /// non-finite/non-positive, or the drive is not exactly one of nozzleVelocity XOR volumetricFlow.
+  /// non-finite/non-positive, or the authored drive is not exactly one of nozzleVelocity XOR
+  /// volumetricFlow XOR fromCycle (E12γ: an unresolved fromCycle drive reports
+  /// FromCycleUnresolved instead — a more specific answer to "why"; E12δ: and
+  /// CirculationRatioOutOfRange when its own CR is what made it unresolvable).
   SpecInvalid = 0,
   /// The target footprint rect is degenerate — a credit with nothing to apply to.
   TargetRange,
@@ -353,6 +357,30 @@ enum class JetChfReason : uint8_t {
   /// The incumbent Zuber ceiling is unavailable (non-finite / non-positive) — composes with the
   /// D-V4-8 chfEvaluable guard: an unenforceable bound gets no jet credit either.
   ZuberUnavailable,
+  /// E12γ (R1): the spec asked for the FROM-CYCLE drive and arrived here still asking. Resolution
+  /// happens in the COUPLED layer (mdot·(1−x_in)·CR/ρf, at the carryJetSpec sites), so a spec that
+  /// still carries `fromCycle` was not successfully resolved — either no usable cycle state
+  /// existed or the resolver refused an invalid public-API input. There is NO flow to evaluate and
+  /// no honest way to invent one, so the credit is WITHDRAWN. This is the plate module's ONLY new
+  /// knowledge of the feature: it never learns what a cycle is, only that this drive is not one it
+  /// can resolve.
+  FromCycleUnresolved,
+  /// E12δ (#60 AC-3): the spec arrived with an UNRESOLVED from-cycle drive AND its own
+  /// `circulationRatio` outside the published closed contract [1, 10] (or non-finite). Both
+  /// coupled resolvers refuse exactly that input and leave the drive authored, so this is the
+  /// specific cause behind a whole class of what used to report FromCycleUnresolved — and it is
+  /// the one cause the user can act on directly ("your circulation ratio is out of range"),
+  /// rather than the umbrella "the drive was not resolved".
+  ///
+  /// This does NOT make the module cycle-aware. `circulationRatio` is a field of the spec the
+  /// module is handed, and its admissible range is published on that field's own contract
+  /// (types.hpp FloodedJetSpec); checking a spec field against its own documented domain is
+  /// spec well-formedness, which is already this function's job. Nothing is read from a cycle.
+  ///
+  /// FromCycleUnresolved KEEPS its other causes: an in-range (or absent) CR that could not be
+  /// resolved — no solved loop, no SatTable, an unclassifiable evaporator-inlet flash, a
+  /// non-finite mdot — still reports the umbrella, because for those the CR is not the problem.
+  CirculationRatioOutOfRange,
 
   // ---- TRANSFER-WARN / advisory: credit APPLIED ----
   /// The labeled escape hatch was used (correlation bypassed; cap and floor still enforced).
@@ -435,9 +463,19 @@ struct JetChfResult {
   /// (0 when the correlation was not evaluated). Kept so evidence artifacts and diagnostics can
   /// state how far the cap had to reach.
   double rawMultiplier{0};
-  /// Every reason that fired, in evaluation order. Empty ⇒ a clean in-envelope correlation
-  /// credit (which, for this product's pool pressures, effectively never happens — the
-  /// density-ratio transfer always fires). Deterministic: no set/hash ordering.
+  /// Every reason that fired, in evaluation order. Deterministic: no set/hash ordering.
+  ///
+  /// EMPTY IS NOW UNREACHABLE ON THE CORRELATION PATH, and this comment used to say otherwise.
+  /// It read "empty ⇒ a clean in-envelope correlation credit (which … effectively never happens —
+  /// the density-ratio transfer always fires)", which was true when it was written and stopped
+  /// being true when the E12 review added ConfigurationTransfer: that reason is a property of the
+  /// PRODUCT (confined fit → unconfined open-pool jet), not of any number in the spec, and is
+  /// pushed UNCONDITIONALLY on every applied correlation credit (jetChf.cpp, the A-1 push). So the
+  /// vector is non-empty on every correlation credit as a matter of STRUCTURE, not of this
+  /// product's pool pressures happening to sit off-database. Empty therefore means exactly one
+  /// thing: the escape-hatch path was not taken, the correlation was not evaluated, and no
+  /// hard-drop fired — i.e. nothing ran. (The escape hatch always pushes Override; every hard-drop
+  /// path pushes its own reason.)
   std::vector<JetChfReason> reasons;
 };
 

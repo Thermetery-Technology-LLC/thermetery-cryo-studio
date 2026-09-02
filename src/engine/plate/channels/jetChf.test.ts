@@ -601,6 +601,156 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     expect(rn.reasons, reasonsOf(rn)).toContain('specInvalid');
   });
 
+  // --- 11b. E12γ (R1): the FROM-CYCLE drive, and the plate engine's backstop against it ---------
+  // The plate engine never learns what a cycle is. Its ONE new piece of knowledge is that
+  // `fromCycle` is a drive it cannot resolve, so a spec still carrying it was not successfully
+  // resolved — and the honest answer is to withdraw the credit and SAY WHY, not to invent a flow.
+  // Native twin: jet_chf_test.cpp fromCycleBackstop().
+  it('fromCycle: an unresolved from-cycle drive is a HARD-DROP naming its own reason', () => {
+    const sat = designSat();
+
+    // (a) THE BACKSTOP. fromCycle alone, reaching the plate engine unresolved.
+    const cyc: FloodedJetSpec = { ...refSpec(1.0), nozzleVelocity: undefined, fromCycle: true };
+    const r = jetChfMultiplier(cyc, sat);
+    expect(r.applied, reasonsOf(r)).toBe(false);
+    expect(r.multiplier).toBe(1.0); // EXACTLY 1 — bit-equal to the no-jet ceiling
+    expect(r.reasons, reasonsOf(r)).toContain('fromCycleUnresolved');
+    // One answer, the specific one: the generic reason must NOT also be reported.
+    expect(r.reasons, reasonsOf(r)).not.toContain('specInvalid');
+    expect(isJetChfHardDrop('fromCycleUnresolved')).toBe(true);
+    // The union member IS the native cryo::plate::toString(JetChfReason) spelling — the string the
+    // JET_CHF_DROPPED message quotes verbatim in both engines.
+    expect(([...r.reasons] as string[])).toStrictEqual(['fromCycleUnresolved']);
+    // The unresolved drive reports NO velocity — there was none to report.
+    expect([r.nozzleVelocity, r.arrivalVelocity, r.rawMultiplier]).toStrictEqual([0, 0, 0]);
+
+    // (b) TWO DRIVES is a DIFFERENT failure and gets a different answer. `fromCycle` alongside an
+    // authored drive is ambiguous — nothing anywhere says which wins — so it is plain specInvalid,
+    // and reporting fromCycleUnresolved there would send the user hunting for a missing cycle when
+    // the actual defect is in the spec they wrote.
+    const cycAndVel: FloodedJetSpec = { ...refSpec(1.0), fromCycle: true };
+    const rv = jetChfMultiplier(cycAndVel, sat);
+    expect(rv.applied, reasonsOf(rv)).toBe(false);
+    expect(rv.reasons, reasonsOf(rv)).toContain('specInvalid');
+    expect(rv.reasons, reasonsOf(rv)).not.toContain('fromCycleUnresolved');
+    const cycAndFlow: FloodedJetSpec = {
+      ...refSpec(1.0),
+      nozzleVelocity: undefined,
+      volumetricFlow: 1e-5,
+      fromCycle: true,
+    };
+    const rf = jetChfMultiplier(cycAndFlow, sat);
+    expect(rf.applied, reasonsOf(rf)).toBe(false);
+    expect(rf.reasons, reasonsOf(rf)).toContain('specInvalid');
+    expect(rf.reasons, reasonsOf(rf)).not.toContain('fromCycleUnresolved');
+
+    // (c) R3 COMPOSITION, stated as a counterfactual on the SAME spec. Once the coupled layer has
+    // rewritten the drive, what remains is the ORDINARY flow-driven path — no new envelope
+    // machinery, no new constant, and the realized multiplier is this suite's own anchor value to
+    // 1e-12. This is the pin that fails if resolution is ever given a private evaluation path.
+    const area = 0.25 * Math.PI * 1e-3 * 1e-3;
+    const resolved: FloodedJetSpec = { ...cyc, fromCycle: undefined, volumetricFlow: 9 * area * 1.0 };
+    const rr = jetChfMultiplier(resolved, sat);
+    expect(rr.applied, reasonsOf(rr)).toBe(true);
+    expectRel(rr.multiplier, REALIZED_REF_U1);
+    expectRel(rr.nozzleVelocity, 1.0);
+
+    // (d) circulationRatio is INERT ON EVERY EVALUATED PATH. It is a resolution input, consumed
+    // entirely by the coupled layer, and the plate engine must not develop an opinion about it
+    // where an answer is being COMPUTED. Setting it on an otherwise-ordinary velocity-driven spec
+    // must not move one bit — including a value E12δ's classifier calls out of contract, which is
+    // the pin that fails if (f)'s reason logic ever leaks into the applied path.
+    const withCr: FloodedJetSpec = { ...refSpec(1.0), circulationRatio: 4.0 };
+    const rc = jetChfMultiplier(withCr, sat);
+    expect(rc.applied).toBe(true);
+    expect(rc.multiplier).toBe(jetChfMultiplier(refSpec(1.0), sat).multiplier);
+    const withBadCr: FloodedJetSpec = { ...refSpec(1.0), circulationRatio: 99 };
+    const rbc = jetChfMultiplier(withBadCr, sat);
+    expect(rbc.applied).toBe(true);
+    expect(rbc.multiplier).toBe(jetChfMultiplier(refSpec(1.0), sat).multiplier);
+    expect(rbc.reasons, reasonsOf(rbc)).not.toContain('circulationRatioOutOfRange');
+
+    // (e) PRECEDENCE, unchanged: the labeled escape hatch bypasses the correlation, and the drive
+    // is the correlation's input — so an override still wins over an unresolved from-cycle drive.
+    // The user asked for a specific multiplier and no flow is needed to honour it. Pinned rather
+    // than left implicit, because it is the one place `fromCycle` does NOT drop.
+    const cycOverride: FloodedJetSpec = { ...cyc, chfMultiplier: 2.5 };
+    const ro = jetChfMultiplier(cycOverride, sat);
+    expect(ro.applied).toBe(true);
+    expect(ro.multiplier).toBe(2.5);
+    expect(ro.reasons, reasonsOf(ro)).toContain('override');
+    expect(ro.reasons, reasonsOf(ro)).not.toContain('fromCycleUnresolved');
+
+    // The override bypasses correlation VALUES, not the from-cycle drive's structural contract.
+    // The coupled resolver leaves these malformed specs authored for this classifier to reject;
+    // neither ambiguity nor an invalid public-API CR may be laundered into an applied override.
+    const ambiguousOverride = jetChfMultiplier(
+      { ...cycOverride, nozzleVelocity: 1.0, circulationRatio: 99 },
+      sat,
+    );
+    expect(ambiguousOverride.applied, reasonsOf(ambiguousOverride)).toBe(false);
+    expect(ambiguousOverride.reasons, reasonsOf(ambiguousOverride)).toEqual(['specInvalid']);
+    const invalidCrOverride = jetChfMultiplier({ ...cycOverride, circulationRatio: 99 }, sat);
+    expect(invalidCrOverride.applied, reasonsOf(invalidCrOverride)).toBe(false);
+    expect(invalidCrOverride.reasons, reasonsOf(invalidCrOverride)).toEqual([
+      'circulationRatioOutOfRange',
+    ]);
+
+    // (f) E12δ (#60 AC-3) THE REFUSAL SAYS WHICH REFUSAL IT WAS.
+    //
+    // Before this, a user who authored CR = 12 and a user whose cycle simply had no readable
+    // evaporator-inlet quality received the IDENTICAL sentence — "the drive was not resolved" — so
+    // the reason pointed at the wrong cause for one of them. The classifier now separates the one
+    // cause that is fully diagnosable from the spec alone (an out-of-contract CR, which every
+    // resolver refuses by construction and no cycle state can rescue) from the umbrella.
+    //
+    // The sweep is the issue's own four classes on ONE otherwise-identical spec, so the CR is the
+    // only thing that varies: BELOW the minimum, AT both closed endpoints, ABOVE the maximum, and
+    // NON-FINITE. Both directions are pinned — the umbrella must keep its cases, or "name the CR"
+    // would have been implemented as "rename the umbrella".
+    const crCases: { what: string; cr: number | undefined; named: boolean }[] = [
+      { what: 'absent (⇒ the 1.0 floor)', cr: undefined, named: false },
+      { what: 'at the closed minimum 1.0', cr: 1, named: false },
+      { what: 'mid-range 5.0', cr: 5, named: false },
+      { what: 'at the closed maximum 10.0', cr: 10, named: false },
+      { what: 'just below the minimum (0.999)', cr: 0.999, named: true },
+      { what: 'just above the maximum (10.0001)', cr: 10.0001, named: true },
+      { what: 'zero', cr: 0, named: true },
+      { what: 'negative', cr: -1, named: true },
+      { what: 'NaN', cr: Number.NaN, named: true },
+      { what: '+infinity', cr: Number.POSITIVE_INFINITY, named: true },
+      { what: '-infinity', cr: Number.NEGATIVE_INFINITY, named: true },
+    ];
+    for (const { what, cr, named } of crCases) {
+      const s: FloodedJetSpec = {
+        ...refSpec(1.0),
+        nozzleVelocity: undefined,
+        fromCycle: true,
+        ...(cr === undefined ? {} : { circulationRatio: cr }),
+      };
+      const rcr = jetChfMultiplier(s, sat);
+      expect(rcr.applied, what).toBe(false);
+      expect(rcr.multiplier, what).toBe(1.0);
+      // Exactly one reason, and exactly the right one — a set assertion, so a classifier that
+      // reported BOTH spellings to be safe fails here too.
+      expect([...rcr.reasons] as string[], `${what}: ${reasonsOf(rcr)}`).toStrictEqual([
+        named ? 'circulationRatioOutOfRange' : 'fromCycleUnresolved',
+      ]);
+    }
+
+    // …and the two registry rows the new reason has to occupy, exactly as fromCycleUnresolved does.
+    expect(isJetChfHardDrop('circulationRatioOutOfRange')).toBe(true);
+
+    // AMBIGUITY STILL OUTRANKS IT: two drives is a spec error the user can see in their own spec,
+    // and it is reported as one even when the CR is also out of contract. The new reason is a
+    // refinement of the from-cycle-ALONE refusal, not a new top-level classifier.
+    const ambiguous: FloodedJetSpec = { ...refSpec(1.0), fromCycle: true, circulationRatio: 99 };
+    const ramb = jetChfMultiplier(ambiguous, sat);
+    expect(ramb.applied, reasonsOf(ramb)).toBe(false);
+    expect(ramb.reasons, reasonsOf(ramb)).toContain('specInvalid');
+    expect(ramb.reasons, reasonsOf(ramb)).not.toContain('circulationRatioOutOfRange');
+  });
+
   // --- 12. the transfer-warn class fires without withdrawing the credit -------------------------
   it('transfer-warn: every band crossing warns and the credit SURVIVES', () => {
     const sat = designSat();

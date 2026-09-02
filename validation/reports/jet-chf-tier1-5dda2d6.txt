@@ -1059,6 +1059,17 @@
 #         call, on evidence that spans more than one new rig. Recorded here so the next arc that
 #         opens solve_for.hpp finds it.
 #
+#         ~~~ SUPERSEDED 2026-08-19 by E12γ (validation/reports/jet-fromcycle-978a9d6.txt, F1 (iv)).
+#         The "0.92x" above is left standing as the record of what this arc measured, but it is NO
+#         LONGER THE POPULATION WORST. E12γ's from-cycle rig — a FOURTH rig, R290 coupled — measured
+#         a jet-absent single hop of 5.691905e-03 against the same 5e-3 band, so on the population
+#         including it the sizing sentence reads "5e-3 = 0.878x the worst measured jet-absent single
+#         hop", headroom -13.84 % of band rather than -8.66 %. This arc's own number, 5.433328e-03,
+#         is unchanged and correct for the rigs it covered. The disposition is unchanged too: still
+#         ESCALATED, still not absorbed, constant still untouched — see open item 3 below. E12γ did
+#         not retune anything either, and it offers no controlled attribution for the delta (its rig,
+#         protocol and engine all differ from this one at once). ~~~
+#
 # ---------------------------------------------------------------------------------------------
 # REVIEW DISCLOSURE — FILLED (this section was a declared placeholder until the refresh commit)
 #
@@ -1278,6 +1289,14 @@
 #        overreach". The refresh re-measured the quantity at the remediated tree and it is
 #        UNCHANGED at 5.433328e-03 (the jet-absent column is bit-identical, as the matrix requires).
 #        STILL OPEN, still escalated, still not absorbed. The constant is untouched.
+#        UPDATE 2026-08-19 (E12γ, validation/reports/jet-fromcycle-978a9d6.txt): the wider rig sweep
+#        this item names as its closing move has had its FIRST additional rig, and the answer went
+#        the wrong way — the from-cycle R290 coupled rig measures 5.691905e-03, which SUPERSEDES
+#        5.433328e-03 as the population worst and takes the band from 0.9202x to 0.8784x of it. The
+#        item is therefore still open, still escalated, and now sized against a worse number. E12γ
+#        did not retune the constant and states its coupled-protocol explanation as an UNTESTED
+#        HYPOTHESIS (that measurement changed rig, protocol and engine simultaneously); the cheap
+#        controlled next step it identifies is running the E12γ rig PLATE-LOCAL.
 #
 #        E12δ AMENDMENT 2026-08-28 (review B-1 — this item is where a reviewer jumps for the
 #        escalation, and it was the one place the E12δ stale-mark pass did not reach; F1 in this
@@ -1430,6 +1449,7 @@
 #           matches its untouched siblings' convention — 0 mismatched, including this file (LF, as
 #           .gitattributes requires) and the three regenerated goldens.
 #   tree    `git status` clean at the commit.
+
 #
 # ---------------------------------------------------------------------------------------------
 # BATTERY, E12δ STAGE D — RE-RUN IN FULL AT ALL THREE BRANCH TIPS OF THE JET TRAIN

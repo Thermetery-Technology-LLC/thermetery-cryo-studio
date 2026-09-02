@@ -122,6 +122,17 @@ inline constexpr int kSolveForMaxBisectionsValueInformed = 79;
 ///     occur in the search), while its REALIZED crossing displacement stays in-band. NO RETUNE:
 ///     the constant is unchanged and the breach is escalated, not absorbed. Full measurement and
 ///     the escalation record: validation/reports/jet-chf-tier1-<sha>.txt, section F1.
+///   * FOURTH RIG, measured 2026-08-19 (E12γ's from-cycle F1 re-measure; SUPERSEDES the third
+///     rig's number as the population worst): an R290 COUPLED rig, dT_wall 16.96 K jet-absent /
+///     19.58 K from-cycle. Its adversarial jet-absent single-hop worst case measured 5.691905e-3
+///     relative — worse than the third rig's 5.433e-3, taking the band from 0.9202x to 0.8784x of
+///     the worst hop (headroom -13.84 % rather than -8.66 %). It is the SAME never-realized
+///     quantity as above (a warm-hop seed distance the search does not visit), and all three
+///     FROM-CYCLE quantities are inside the band. NO RETUNE, and the escalation is UNCHANGED: E12
+///     open item 3 stays open, now sized against the worse number. The coupled-vs-plate protocol
+///     explanation offered for the delta is an UNTESTED HYPOTHESIS — that measurement changed rig,
+///     protocol and engine at once. Full record: validation/reports/jet-fromcycle-<sha>.txt, F1
+///     (iv).
 inline constexpr double kSolveForChfResolutionRel = 5e-3;
 
 // D-V4-8: pool-boiling FEASIBILITY for solve-for-power. A candidate power is infeasible when the

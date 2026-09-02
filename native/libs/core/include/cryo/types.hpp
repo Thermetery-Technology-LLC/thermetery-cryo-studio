@@ -227,6 +227,42 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // cap change, or an F1-driven retune of kSolveForChfResolutionRel — takes native-0.4.0 /
 // coupled-0.10.0 (MINOR, the native-0.3.0 "landings MOVE" precedent) and regenerates the three
 // E12 fixtures with it.
+// (NO BUMP) E12δ COUPLED HONESTY FIXES (2026-08-28, feat/jet-from-cycle) — #60 AC-3 and #57's
+// coupled half. Two coupled-visible output changes, both confined to runs that were ALREADY
+// refusing or dropping the jet credit, so nothing that previously produced a number produces a
+// different one:
+//   * an out-of-contract circulationRatio now hard-drops as JetChfReason::CirculationRatioOutOfRange
+//     instead of the generic FromCycleUnresolved. The RESOLVER's behavior is unchanged — it
+//     already refused exactly these values (E12γ/#60); only the reason spelling the plate seam
+//     prints for them moves, and only for specs the readers already reject.
+//   * JET_FLOW_FROM_CYCLE gains a trailing verdict clause when the landing granted no jet credit.
+//     Same code, same Info severity, same registry row; only the human text moves, and only on a
+//     run that already carried a JET_CHF_DROPPED.
+// Not a version event by this ledger's own rule: no committed fixture authors an out-of-contract
+// CR, and no committed fixture carries a from-cycle drive that hard-drops — the from-cycle golden
+// lands with the credit APPLIED, so its disclosure is byte-unchanged. Proved, not asserted:
+// goldens:check byte-matches every committed case across the change.
+//
+// (NO BUMP) E12γ FROM-CYCLE JET DRIVE (2026-08-19, feat/jet-from-cycle) — the same decision as
+// E12's directly above, recorded separately because this arc DOES touch engine code (the coupled
+// layer resolves the drive at all three carryJetSpec sites; the plate layer gained one refusal
+// branch) and so cannot be assumed to inherit E12's entry. Still not a version event: this is a
+// MOVEMENT ledger, and the from-cycle drive adds OUTPUTS ONLY. `FloodedJetSpec::fromCycle` and
+// `::circulationRatio` are new OPTIONAL fields on an already-opt-in spec — absent, the spec is
+// byte-identical to a pre-E12γ one and takes the identical path; the new hard-drop reason
+// `FromCycleUnresolved` is reachable only from a spec that authors the new field; and the new
+// JET_FLOW_FROM_CYCLE disclosure is emitted only when a from-cycle drive actually resolves. No
+// previously-expressible input's output moves. Proved, not asserted: goldens:check byte-matches
+// all 46 pre-E12γ fixtures and `git diff --diff-filter=M b89c7b5..978a9d6 --
+// validation/golden/expected` is EMPTY (empty against main@d260749 as well, so the whole jet train
+// has modified no expected byte). The 47th fixture,
+// coupled-singlestage-r290-jet-fromcycle-chf, is authored against these live tags and is gated
+// natively by coupled::coupled_golden at exact cross-engine agreement (allowable 151.250000 both,
+// solves 12 both). COUPLED_ENGINE_VERSION is held at coupled-0.9.0 for the same reason and the
+// same stronger one E12 gives — it sits inside the web caseRunner provenance gate, so a cosmetic
+// bump would force six committed coupled goldens to regenerate for a change that moved none of
+// their numerics. Evidence: validation/reports/jet-fromcycle-978a9d6.txt. THE NEXT BUMP is
+// unchanged from E12's statement above, and now regenerates FOUR jet fixtures rather than three.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
@@ -905,6 +941,14 @@ struct FloodedJetTarget {
 /// which valid arrays merely receive a transfer warning. Web twin: FLOODED_JET_COUNT_MAX.
 inline constexpr int FLOODED_JET_COUNT_MAX = 2'147'483'647;
 
+/// E12δ (#60 AC-3). The published CLOSED contract range for FloodedJetSpec::circulationRatio,
+/// named once so the four sites that enforce it cannot drift apart: the design readers, the
+/// coupled resolver (coupled.cpp resolveJetFromCycle), and the plate module's reason classifier
+/// (jetChf.cpp — JetChfReason::CirculationRatioOutOfRange). Closed on both ends: 1 and 10 are
+/// VALID. Web twins: FLOODED_JET_CIRCULATION_RATIO_MIN / _MAX (src/engine/types.ts).
+inline constexpr double FLOODED_JET_CIRCULATION_RATIO_MIN = 1.0;
+inline constexpr double FLOODED_JET_CIRCULATION_RATIO_MAX = 10.0;
+
 /// E12 (D-E12-1..6) OPT-IN jet-impingement effective-CHF spec on the flooded pool. Present ⇒ the
 /// flooded post-solve peak walk divides the local face flux by a CLAMPED multiplier inside the
 /// target footprint (M_face·qCHF inside, qCHF outside) — the CHF CEILING moves, the Cooper
@@ -913,33 +957,75 @@ inline constexpr int FLOODED_JET_COUNT_MAX = 2'147'483'647;
 ///
 /// AUTHORED, since E12β, from the design file — the B-3 "no authoring surface anywhere" note this
 /// comment used to carry is superseded. The design-file key is `plate.jet` (a block of jets,
-/// nozzleDiameter, pitch, standoff, target{x,y,w,d}, nozzleVelocity XOR volumetricFlow, and the
-/// optional chfMultiplier — the canonical input dump's key order). It is an APP-OWNED plate-section
-/// key, like `plate.transient` and `plate.meshImport`: DesignFile::PlateView does not model it and
-/// DesignFile::open() reads the plate object const, so it survives parse → save untouched.
-/// Its producers:
+/// nozzleDiameter, pitch, standoff, target{x,y,w,d}, the drive — nozzleVelocity XOR volumetricFlow
+/// XOR fromCycle, three-way since E12γ R7 — the optional circulationRatio that rides the from-cycle
+/// drive, and the optional chfMultiplier: the canonical input dump's key order). It is an APP-OWNED
+/// plate-section key, like `plate.transient` and `plate.meshImport`: DesignFile::PlateView does not
+/// model it and DesignFile::open() reads the plate object const, so it survives parse → save
+/// untouched. Its producers:
 ///   - native authoring: the Plate-Lab jet group (cryostudio ui/platelab/controls_panel.cpp) over
 ///     cryo::app::PlateJetUI, serialized by cryo::app::plateSectionToOjson and lowered onto this
-///     type by AppState::effectiveFloodedSpec();
+///     type by AppState::effectiveFloodedSpec(); the from-cycle drive is offered there only while
+///     the pool source is cycle-linked (R7), which is the one routing that resolves it;
 ///   - native CLI/standalone: cryo::plate::lowerDesign's carryJetSpec, reading the same block, so
 ///     a saved jet design solves identically on both paths;
 ///   - the shipped `thermetery-2hp-404a-14900k-jet` design preset (cryo::app::plateDesignPresets);
 ///   - the engine API and the golden-fixture readers, as before.
 /// Absent block ⇒ absent spec ⇒ the byte-identical pre-E12 flooded path, unchanged.
 ///
-/// Drive is `nozzleVelocity` XOR `volumetricFlow` (the array total; per-jet exit velocity is
-/// Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than
-/// guessing — the clamp-and-warn rule of record (D-E12-5).
+/// Drive is `nozzleVelocity` XOR `volumetricFlow` XOR `fromCycle` (E12γ) — the array total; the
+/// per-jet exit velocity is Q/(N·π·d²/4). Supplying two of the three, or none, is a spec error
+/// that DROPS the credit rather than guessing — the clamp-and-warn rule of record (D-E12-5).
 struct FloodedJetSpec {
   int jets{1};                 ///< Integer jet count N in [1, FLOODED_JET_COUNT_MAX].
   double nozzleDiameter{0};    ///< Nozzle exit diameter d, m.
-  std::optional<double> nozzleVelocity;  ///< Nozzle-exit velocity Un, m/s. XOR volumetricFlow.
-  std::optional<double> volumetricFlow;  ///< ARRAY-TOTAL volumetric flow, m³/s. XOR nozzleVelocity.
+  std::optional<double> nozzleVelocity;  ///< Nozzle-exit velocity Un, m/s. XOR the other drives.
+  std::optional<double> volumetricFlow;  ///< ARRAY-TOTAL volumetric flow, m³/s. XOR the others.
+  /// E12γ (R1) THE THIRD DRIVE. True ⇒ the array-total volumetric flow is not authored at all: it
+  /// is RESOLVED FROM THE SOLVED COLD LOOP, in the COUPLED layer, before the plate solve ever sees
+  /// this spec —
+  ///
+  ///     volumetricFlow = mdot_cycle · (1 − x_in) · circulationRatio / ρf(P_pool)
+  ///
+  /// with mdot_cycle the solved cycle mass flow (LoopResult::massFlow) and x_in the
+  /// EVAPORATOR-INLET (post-expansion) vapour quality (LoopResult::statePoints, id "4"). The
+  /// (1 − x_in) factor is the recorded modeling choice — LIQUID-ONLY CREDIT: flash gas does not
+  /// pass through liquid nozzles, so only the liquid fraction of the circulated mass is credited
+  /// as jet flow. It is conservative in the ceiling's direction.
+  ///
+  /// LAYERING (R1): the plate lib NEVER learns about cycles. The coupled carryJetSpec sites
+  /// REWRITE this drive into a concrete `volumetricFlow` and clear `fromCycle`, so everything
+  /// downstream of resolution is the ordinary flow-driven path (R3: no new envelope machinery).
+  /// A spec that reaches jetChfMultiplier with `fromCycle` still set was not successfully
+  /// resolved — because the run had no usable cycle state, or because the coupled resolver refused
+  /// an invalid public-API input — and is a HARD-DROP
+  /// (JetChfReason::FromCycleUnresolved), never a silent guess at a flow.
+  bool fromCycle{false};
+  /// E12γ (R1) recirculation multiplier on the resolved flow, dimensionless. Absent ⇒ 1.0, the
+  /// CONSERVATIVE FLOOR (a direct-fed jet passes the cycle's own liquid throughput exactly once).
+  /// Recirculating flooded systems run a pump loop at several times the evaporated flow, and this
+  /// is the labeled escape hatch for them. Valid range [1, 10]; outside it is MALFORMED at parse
+  /// in every reader — never clamped, because a CR the user did not mean is a wrong flow, not an
+  /// out-of-envelope one. Meaningful ONLY with `fromCycle`; the two authored drives carry their
+  /// own array total already. The three design-file readers reject invalid values at parse. The
+  /// coupled resolver independently enforces the same closed range as a public-API invariant: an
+  /// invalid value produces no flow and no successful JET_FLOW_FROM_CYCLE disclosure, leaving the
+  /// authored drive for the plate-side hard drop.
+  ///
+  /// E12δ (#60 AC-3): that hard drop NAMES THE CAUSE — JetChfReason::CirculationRatioOutOfRange,
+  /// not the generic FromCycleUnresolved umbrella, which keeps its other causes (no solved loop,
+  /// no SatTable, an unclassifiable evaporator-inlet flash). The plate library reads CR for THAT
+  /// classification only: it never derives a flow from it, never lets it reach the correlation,
+  /// and never consults a cycle to make the call — it checks this field against the domain this
+  /// comment publishes, which is ordinary spec well-formedness. The range is named once, as
+  /// FLOODED_JET_CIRCULATION_RATIO_MIN / _MAX above.
+  std::optional<double> circulationRatio;
   double pitch{0};             ///< Centre-to-centre jet pitch, m (square array cell).
   double standoff{0};          ///< Nozzle-exit-to-plate standoff H, m.
   FloodedJetTarget target;     ///< Footprint the credit applies inside (plate-local, m).
   /// D-E12-6 LABELED escape hatch: an explicit user multiplier that BYPASSES the correlation
-  /// (and every envelope test on the correlation inputs) but keeps the SAME cap and the same
+  /// (and every envelope test on the correlation inputs) but NOT the structural jet-count, target,
+  /// drive-XOR, or from-cycle circulation-ratio contracts. It keeps the SAME cap and the same
   /// jetChfApplied labeling. Mutually exclusive with the correlation path by precedence — when
   /// present the correlation is never evaluated. Absent ⇒ the correlation path.
   std::optional<double> chfMultiplier;

@@ -211,6 +211,11 @@
       "ledgerMode": "delegated",
       "nativeGate": "coupled::coupled_golden"
     },
+    "coupled-singlestage-r290-jet-fromcycle-chf": {
+      "kind": "plate-coupled",
+      "ledgerMode": "delegated",
+      "nativeGate": "coupled::coupled_golden"
+    },
     "plate-e9-tieback-constant": {
       "kind": "plate-e9",
       "ledgerMode": "delegated",

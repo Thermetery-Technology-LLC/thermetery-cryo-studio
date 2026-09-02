@@ -648,6 +648,9 @@ describe('parseDesignFile persisted-section presence', () => {
       target: { x: 0, y: 0, w: 0.06, d: 0.06 },
       nozzleVelocity: 1,
     };
+    // The same block on the E12γ third drive — the base every from-cycle row varies.
+    const { nozzleVelocity: _drop, ...cycleBase } = ok;
+    const cycleOk = { ...cycleBase, fromCycle: true };
     const upper = parsed(
       designJson({ plate: { jet: { ...ok, jets: FLOODED_JET_COUNT_MAX } } }),
     ).plate.values.jet;
@@ -656,10 +659,19 @@ describe('parseDesignFile persisted-section presence', () => {
     // The SAME malformed cases the two native readers' tables run (app_state_test.cpp's
     // parseJetConfig table and design_lower_jet_test.cpp's two-reader-equality table), so a
     // one-sided edit to any of the three readers shows up as a table that no longer matches —
-    // plus two web-only cases the native tables get for free from C++'s typing (review A8).
+    // plus two web-only cases the native tables get for free from C++'s typing (review A8), and
+    // then the NINE E12γ from-cycle rows.
     // CROSS-NUMBERING: rows 1-11 are the shared set, IN THIS ORDER, in all three tables; the
     // web-only rows come last. E12ε moved the old zero-extent row OUT of this table (it is now
     // PRESERVED — see the round-trip test below, F7) and added rows 3, 10 and 11.
+    //
+    // SCOPE OF THE E12γ FROM-CYCLE BLOCK, stated honestly (E12γ review, lens 2 §2.8): the
+    // positional correspondence of the from-cycle rows is with app_state_test.cpp ONLY.
+    // design_lower_jet_test.cpp's parity table is the third reader's and is deliberately NOT
+    // numbered against these two on that block — THIRTEEN E12γ rows rather than nine (it adds the
+    // four CR-range rows that are the lowering reader's own). Its coverage is a strict superset,
+    // so nothing is missed; what is not true is that a reader can line the three from-cycle
+    // blocks up by index.
     const bad: Record<string, unknown>[] = [
       { ...ok, volumetricFlow: 1e-5 }, // 1. BOTH drives ⇒ the D-E12-5 XOR is violated
       { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // 2. NEITHER
@@ -678,6 +690,16 @@ describe('parseDesignFile persisted-section presence', () => {
       { ...ok, chfMultiplier: '2.5' }, // 11. E12ε F5: same, for the escape hatch
       { ...ok, pitch: -1 }, // web-only: non-positive pitch
       { ...ok, nozzleDiameter: Number.NaN }, // web-only: non-finite
+      // ---- E12γ (R7) from-cycle rows, numbered against app_state_test.cpp's table ----
+      { ...ok, fromCycle: true }, // 1/9 fromCycle + velocity (two of three drives)
+      { ...cycleOk, volumetricFlow: 1e-5 }, // 2/9 fromCycle + flow
+      { ...cycleOk, nozzleVelocity: 1, volumetricFlow: 1e-5 }, // 3/9 all three drives
+      { ...cycleOk, fromCycle: false }, // 4/9 `false` is not a drive ⇒ neither drive
+      { ...cycleOk, fromCycle: 'yes' }, // 5/9 non-boolean is not a drive
+      { ...cycleOk, circulationRatio: 10.0001 }, // 6/9 CR just past the ceiling
+      { ...cycleOk, circulationRatio: 0.999 }, // 7/9 CR just under the floor
+      { ...ok, circulationRatio: 2 }, // 8/9 CR on a non-from-cycle drive
+      { ...cycleOk, circulationRatio: 'lots' }, // 9/9 non-numeric CR
     ];
     for (const jet of bad) {
       expect('jet' in parsed(designJson({ plate: { jet } })).plate.values).toBe(false);
@@ -695,6 +717,91 @@ describe('parseDesignFile persisted-section presence', () => {
     const nulled = parsed(designJson({ plate: { jet: { ...ok, chfMultiplier: null } } })).plate.values.jet!;
     expect(nulled.jets).toBe(9);
     expect('chfMultiplier' in nulled).toBe(false);
+    // E12γ: the CLOSED range is closed at BOTH ends — the endpoints are ACCEPTED verbatim, so a
+    // reader that turned the range into an open one, or clamped instead of refusing, fails here
+    // rather than passing the malformed table by rejecting everything.
+    for (const cr of [1, 10, 3.5]) {
+      const got = parsed(designJson({ plate: { jet: { ...cycleOk, circulationRatio: cr } } }))
+        .plate.values.jet!;
+      expect(got.drive).toBe('fromCycle');
+      expect(got.circulationRatio).toBe(cr);
+    }
+    // …and a bare from-cycle block keeps CR ABSENT (the 1.0 floor is the resolver's).
+    const bare = parsed(designJson({ plate: { jet: cycleOk } })).plate.values.jet!;
+    expect(bare.drive).toBe('fromCycle');
+    expect('circulationRatio' in bare).toBe(false);
+  });
+
+  it('E12gamma (R7): the from-cycle drive persists and round-trips, byte-stable', () => {
+    const base = saveSnapshot();
+    const jetOf = (extra: Record<string, unknown>) => ({
+      jets: 4,
+      nozzleDiameter: 1e-3,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      target: { x: 0, y: 0, w: 0.02, d: 0.02 },
+      drive: 'fromCycle' as const,
+      nozzleVelocity: 1,
+      volumetricFlow: 1e-5,
+      ...extra,
+    });
+    const json = serializeDesignFile(
+      saveSnapshot({ plate: { ...base.plate, jet: jetOf({ circulationRatio: 2.5 }) } }),
+    );
+    const wire = (JSON.parse(json) as { plate: { jet: Record<string, unknown> } }).plate.jet;
+    // Present-IFF-ENGAGED, and NO authored drive key alongside it — the exclusivity every reader
+    // enforces, written by the writer rather than merely tolerated by the reader.
+    expect(wire.fromCycle).toBe(true);
+    expect('nozzleVelocity' in wire).toBe(false);
+    expect('volumetricFlow' in wire).toBe(false);
+    expect(wire.circulationRatio).toBe(2.5);
+    // Canonical key order: the drive key, then circulationRatio, then chfMultiplier — the order
+    // plate_cli_json.cpp dumps and app_state.cpp's jetToOjson writes.
+    expect(Object.keys(wire)).toEqual([
+      'jets',
+      'nozzleDiameter',
+      'pitch',
+      'standoff',
+      'target',
+      'fromCycle',
+      'circulationRatio',
+    ]);
+    const back = parsed(json).plate.values.jet!;
+    expect(back.drive).toBe('fromCycle');
+    expect(back.circulationRatio).toBe(2.5);
+    // Re-serializing the parsed values reproduces the SAME bytes (the round-trip gate).
+    expect(
+      serializeDesignFile(saveSnapshot({ plate: { ...base.plate, ...parsed(json).plate.values } })),
+    ).toBe(json);
+    // Switching the drive AWAY erases BOTH keys — a stale circulationRatio on a velocity-driven
+    // block is malformed to all three readers, so leaving one behind would corrupt the document.
+    const away = serializeDesignFile(
+      saveSnapshot({
+        plate: {
+          ...base.plate,
+          jet: { ...jetOf({ circulationRatio: 2.5 }), drive: 'nozzleVelocity' as const },
+        },
+      }),
+    );
+    // (the whole-file string cannot be searched for "fromCycle" — plate.channels.source spells the
+    // pool source that way too, so the assertion reads the jet block itself.)
+    const awayWire = (JSON.parse(away) as { plate: { jet: Record<string, unknown> } }).plate.jet;
+    expect(Object.keys(awayWire)).toEqual([
+      'jets',
+      'nozzleDiameter',
+      'pitch',
+      'standoff',
+      'target',
+      'nozzleVelocity',
+    ]);
+    // BACK-COMPAT: a velocity-driven design emits neither key, so every pre-E12γ file is
+    // byte-identical to what this writer produces for it.
+    const velocity = serializeDesignFile(
+      saveSnapshot({ plate: { ...base.plate, jet: { ...jetOf({}), drive: 'nozzleVelocity' as const } } }),
+    );
+    const velWire = (JSON.parse(velocity) as { plate: { jet: Record<string, unknown> } }).plate.jet;
+    expect('fromCycle' in velWire).toBe(false);
+    expect('circulationRatio' in velWire).toBe(false);
   });
 
   it('E12eps F5/F6/F7: structurally sound but engine-invalid values are PRESERVED, never silently omitted', () => {

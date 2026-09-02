@@ -132,17 +132,24 @@ struct PlateChannelsUI {
   std::optional<PortRegion> bathSeal;
 };
 
-/// E12β jet drive discriminant — the UI half of the engine's `nozzleVelocity` XOR
-/// `volumetricFlow` rule (D-E12-5). The state holds BOTH numbers so toggling the drive does not
-/// destroy the other one; only the selected drive is lowered AND persisted, so the design file and
-/// the runtime spec always carry exactly one (supplying both is the spec error that DROPS the
-/// credit — the UI must never manufacture that).
-enum class JetDrive : uint8_t { Velocity, VolumetricFlow };
+/// E12β/E12γ jet drive discriminant — the UI half of the engine's THREE-way `nozzleVelocity` XOR
+/// `volumetricFlow` XOR `fromCycle` rule (D-E12-5, extended by E12γ R1). The state holds BOTH
+/// authored numbers so toggling the drive does not destroy the other one; only the selected drive
+/// is lowered AND persisted, so the design file and the runtime spec always carry exactly one
+/// (supplying two is the spec error that DROPS the credit — the UI must never manufacture that).
+///
+/// E12γ (R7): `FromCycle` carries NO authored number at all — the array-total flow is resolved in
+/// the COUPLED layer from the solved cold loop, and it is selectable only while the pool source is
+/// cycle-linked. On a manual pool the spec would reach the plate module unresolved and hard-drop
+/// (`fromCycleUnresolved`); the selector prevents authoring that, and the engine's drop stays the
+/// backstop for a hand-authored design file.
+enum class JetDrive : uint8_t { Velocity, VolumetricFlow, FromCycle };
 
 inline constexpr const char* toString(JetDrive d) {
   switch (d) {
     case JetDrive::Velocity: return "nozzleVelocity";
     case JetDrive::VolumetricFlow: return "volumetricFlow";
+    case JetDrive::FromCycle: return "fromCycle";
   }
   return "nozzleVelocity";
 }
@@ -175,11 +182,28 @@ struct PlateJetUI {
   JetDrive drive{JetDrive::Velocity};
   double nozzleVelocity{1.0};     ///< Nozzle-exit velocity Un, m/s (drive == Velocity).
   double volumetricFlow{1e-5};    ///< ARRAY-TOTAL volumetric flow, m³/s (drive == VolumetricFlow).
+  /// E12γ (R7) ADVANCED field, riding the FromCycle drive ONLY: the recirculation ratio the
+  /// resolver multiplies the cycle's liquid flow by, `Q = ṁ(1 − x_in)·CR / ρf(P_pool)`. Valid
+  /// range [1, 10] — the same closed range all three design-file readers enforce, and an
+  /// out-of-range or misplaced value is MALFORMED for the whole block (a CR the user did not mean
+  /// resolves a WRONG FLOW, and the engine never sees CR at all).
+  ///
+  /// nullopt is NOT "1.0 written down": it is the absent key, and the resolver's own 1.0 floor
+  /// (direct-fed, the conservative reading) applies. The distinction is kept because
+  /// `cryo::plate::lowerDesign`'s reader keeps it, and the two readers are pinned EQUAL on the
+  /// same bytes (cryostudio::design_lower_jet).
+  std::optional<double> circulationRatio;
   /// D-E12-6 LABELED escape hatch: an explicit multiplier that BYPASSES the correlation (and every
   /// envelope test on its inputs) while keeping the same cap/floor and the same applied labeling.
   /// nullopt ⇒ the correlation path.
   std::optional<double> chfMultiplier;
 };
+
+/// E12γ (R7): the closed valid range for `PlateJetUI::circulationRatio`, mirroring the range
+/// `cryo::plate::lowerDesign`'s reader enforces. Named here so the UI field's clamp, the design
+/// reader's rejection and the panel's copy cannot drift apart silently.
+inline constexpr double kJetCirculationRatioMin = 1.0;
+inline constexpr double kJetCirculationRatioMax = 10.0;
 
 struct PlateProgress {
   std::optional<double> pct;  ///< nullopt = indeterminate (web pct: null)

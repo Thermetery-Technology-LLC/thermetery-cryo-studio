@@ -9,6 +9,75 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **A jet array can now take its flow FROM THE CYCLE it is attached to, instead of you typing a
+  number (E12γ, BOTH builds — web and native; no engine-version bump, see below).** The jet drive
+  gains a third, mutually exclusive option beside nozzle-exit velocity and array-total volumetric
+  flow: **from cycle**. In a From-cycle (coupled) run the array's total liquid flow is resolved
+  from the loop the solve actually landed on —
+  `flow = mass flow × (1 − evaporator-inlet vapour quality) × circulation ratio ÷ saturated-liquid
+  density at the pool pressure` — so the nozzle velocity the CHF credit is computed from is the
+  velocity that loop can really deliver, and it **re-resolves at every probe of a solve-for
+  search**, because moving the load moves the mass flow. Only the liquid fraction is credited:
+  flash gas does not pass a liquid nozzle as liquid momentum, which on the reference rig discards
+  37.4 % of the circulating mass — the conservative direction, deliberately. **Circulation ratio**
+  defaults to **1.0** (direct-fed, the conservative floor) and is accepted only in **[1, 10]**, so
+  recirculating flooded systems can say so without it becoming a free gain — and if a value outside
+  that range reaches the engine anyway, **the refusal says so by name**
+  (`circulationRatioOutOfRange`), rather than reporting the generic "the drive was not resolved"
+  that a missing cycle would also give. Nothing is hidden:
+  every run that resolves a flow this way emits an info line naming the numbers it used —
+  *"jet flow from cycle: 1.53878e-06 m3/s array total (mdot 0.00142203 kg/s, x_in 0.374498,
+  CR 1.00, rhoF 578.045 kg/m3) - nozzle velocity 2.449 m/s."* — and no result field changed to carry
+  it. **A resolved flow is not a granted ceiling**, and that line no longer pretends otherwise: the
+  resolution happens before the plate solve, so if the solve then declines the credit — the target
+  overlaps no eligible face, or the faces it does overlap are above the liquid line — the same line
+  is published with the outcome attached (*"NOT APPLIED: the plate landing granted no jet credit…"*)
+  and the `JET_CHF_DROPPED` warning beside it names the reason. The realized numbers are still
+  printed, because a reader needs them to see what was offered and why it was refused.
+  That attached outcome now also stops **promising a warning that did not fire**: on a solve with
+  nothing submerged (an empty or vapor-only pool) the engine runs no CHF check at all and states no
+  jet reason, so the line no longer ends "`JET_CHF_DROPPED` names the reason" — it says the check
+  never ran, in the same words the Plate results readout has been using for that state. And
+  **asking for the cycle's flow *and* typing a drive number is refused, not silently reconciled**:
+  that was always a spec error, but the resolver used to overwrite the number you wrote with the
+  one it derived and hand the result a credit anyway. Both drives are now left exactly as authored
+  and the solve withdraws the credit as `specInvalid`, on every path — the forward run, the
+  solve-for search and its fallback alike.
+  **From cycle only means something where there is a cycle**, and the engines say so instead of
+  guessing: a from-cycle drive that reaches the plate solver unresolved — a plate-only run, a
+  manual pool — **withdraws the credit outright** (multiplier 1.0, a `fromCycleUnresolved` reason
+  and a warning) rather than inventing a flow for a loop it cannot see. **Both apps' jet panels
+  now offer the drive**: the Drive selector gains a *From cycle* entry that is selectable only when
+  the run would genuinely resolve it — the pool source is From cycle *and* its loop has actually
+  been solved. Otherwise it is greyed out and says why, in the same sentence that states what it
+  would have done (the liquid fraction only, at the direct-fed circulation-ratio floor of 1),
+  because a reader who cannot pick the option still deserves to know what it does; that sentence
+  now also renders as an in-panel hint rather than only as a hover tooltip, which Windows draws
+  with the OS select popup and does not reliably show. **Circulation ratio** is an advanced field
+  beside it, clamped to the same [1, 10] the design-file readers enforce, and left unset it means
+  the resolver's floor rather than a number written into your file. A `fromCycle` jet **saves and
+  re-opens** in both builds — switching the drive away removes both of its keys, and a design
+  without them is byte-identical to a pre-E12γ one. A design that carries the drive into a session
+  that cannot resolve it still loads and draws an up-front advisory naming `fromCycleUnresolved`,
+  and then gets exactly that verdict from the engine; there are **three** such sessions and each
+  gets its own sentence — a manual pool, a cycle-linked pool whose loop has not been solved, and a
+  graph edited since the last solve (the run recompiles it, and a graph that no longer compiles
+  falls back to the plate-local solve). The readout itself gained nothing: the info line above is
+  the surface, and it renders in the ordinary warning list on both products.
+  On the corrected reference rig — the same 60 × 60 × 9 mm copper plate, centred 20 × 20 mm die
+  and R290 single-stage loop the jet-CHF ledger case uses, now fully flooded with five 0.4 mm
+  nozzles aimed at a centred 30 × 30 mm top-surface target — allowable power goes from
+  **264.375 W with no jet to 376.25 W** (×1.423) at an applied multiplier of **1.56×**, with the
+  binding constraint still `chf`. **The resolution changes the drive and
+  nothing else**: the same array driven by a literal nozzle velocity equal to the resolved one
+  produces a bit-for-bit identical result, and that is a committed ledger pin, not a claim. Runs
+  with no jet block, and jet runs on the other two drives, are byte-identical to before. Full
+  evidence — the resolution verified against an independent cycle solve, the per-probe
+  monotonicity trace, and the solve-for band re-measure on this family — is in
+  [`validation/reports/jet-fromcycle-978a9d6.txt`](../validation/reports/jet-fromcycle-978a9d6.txt).
+  No engine-version bump is owed: the feature adds outputs only and moves nothing a saved design
+  could already express.
+
 - **Jet impingement can now raise the CHF ceiling of a flooded pool, opt-in, on submerged
   top-facing (+z) faces inside the jet footprint — the exposed top surface, one face per column
   (E12 tier 1, BOTH builds — web and native; no engine-version bump, see below).**
@@ -168,3 +237,5 @@ copy has a single place to read from.
   below the dew line (pathological subcool-exceeds-lift configurations, E10γ). See
   [`docs/PLAN-E10-kickoff.md`](PLAN-E10-kickoff.md) (D-E10-6) and
   [`docs/design/e10-slhx-status.md`](design/e10-slhx-status.md) for the full record.
+
+

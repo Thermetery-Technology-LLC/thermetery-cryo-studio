@@ -434,6 +434,51 @@ void dropSemantics() {
         "drop: no advisory noise on a withdrawn credit");
 }
 
+// --- 4b. E12γ (R1): an UNRESOLVED from-cycle drive, through the real seam ---------------------------
+// A plate-LOCAL solve has no cycle, so a from-cycle drive can never be resolved here. The whole
+// point of the backstop is that this failure is LOUD and SPECIFIC rather than a jet that quietly
+// does nothing: the user asked for a credit, did not get one, and is told which of the two possible
+// reasons applies. Pinned at the seam (not just in the unit suite) because the seam is what decides
+// whether the ceiling actually moved.
+void fromCycleUnresolvedThroughTheSeam() {
+  const cryo::SatTable table = syntheticTable();
+  const PlateSimResult base = cp::simulatePlate(boxInput(), table);
+  const double ratio0 = ratioOf(base);
+
+  PlateSimInput in = boxInput();
+  cryo::FloodedJetSpec cyc = jetSpec(1.0, kWholePlate);
+  cyc.nozzleVelocity.reset();
+  cyc.fromCycle = true;
+  cyc.circulationRatio = 3.0;  // carried, and just as unresolvable
+  in.flooded->jet = cyc;
+  const PlateSimResult r = cp::simulatePlate(in, table);
+
+  check(r.ok, "fromCycle seam: solve ok", r.error.value_or(""));
+  check(r.solveForFloodedChf.has_value() && !r.solveForFloodedChf->jetApplied,
+        "fromCycle seam: jetChfApplied false — the credit is WITHDRAWN");
+  check(r.solveForFloodedChf->jetMultiplier == 1.0,
+        "fromCycle seam: multiplier is exactly 1", num(r.solveForFloodedChf->jetMultiplier));
+  // The strongest statement available: the ceiling did not move AT ALL. An unresolved drive that
+  // silently guessed a flow would move these bits.
+  check(bitEq(ratioOf(r), ratio0),
+        "fromCycle seam: chfRatio BIT-IDENTICAL to the no-jet run", num(ratioOf(r)));
+  check(fieldsEqual(r, base), "fromCycle seam: T field bit-identical to the no-jet run");
+  check(hasCode(r, "JET_CHF_DROPPED"), "fromCycle seam: JET_CHF_DROPPED emitted",
+        messageOf(r, "JET_CHF_DROPPED"));
+  check(messageOf(r, "JET_CHF_DROPPED").find("fromCycleUnresolved") != std::string::npos,
+        "fromCycle seam: the message names fromCycleUnresolved — NOT the generic specInvalid",
+        messageOf(r, "JET_CHF_DROPPED"));
+  check(messageOf(r, "JET_CHF_DROPPED").find("specInvalid") == std::string::npos,
+        "fromCycle seam: …and does not also claim the spec is invalid",
+        messageOf(r, "JET_CHF_DROPPED"));
+  check(!hasCode(r, "JET_CHF_TRANSFER") && !hasCode(r, "JET_CHF_CAPPED"),
+        "fromCycle seam: no advisory noise on a withdrawn credit");
+  // The coupled layer's disclosure belongs to the coupled layer: a plate-local run must not
+  // pretend a resolution happened.
+  check(!hasCode(r, "JET_FLOW_FROM_CYCLE"),
+        "fromCycle seam: no resolution disclosure on a plate-local run");
+}
+
 // --- 5. chfEvaluable COMPOSITION (D-V4-8) -----------------------------------------------------------
 void chfEvaluableComposition() {
   cryo::SatTable noSigma = syntheticTable();
@@ -1026,6 +1071,7 @@ int main() {
   seamScalesTheCeiling();
   faceLocality();
   dropSemantics();
+  fromCycleUnresolvedThroughTheSeam();
   chfEvaluableComposition();
   capAndOverrideThroughTheSeam();
   configurationTransferIsItsOwnRow();
@@ -1037,3 +1083,4 @@ int main() {
   chargeInverseEligibilityIsPerIterate();
   return exitCode();
 }
+

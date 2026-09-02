@@ -22,6 +22,10 @@ import {
   estimateGridCells,
   jetCountFromField,
   jetFootprintNote,
+  jetFromCycleAvailability,
+  jetFromCycleDriveNote,
+  JET_CR_MAX,
+  JET_CR_MIN,
   plateFootprintTarget,
   formatCellMemory,
   formatGridCells,
@@ -117,6 +121,21 @@ export default function ControlsPanel() {
   const levelFromCharge = Boolean(
     plate.wettedMode === 'floodedPool' && effectiveFloodedSpec()?.chargeInverse,
   );
+  // E12γ (R7, corrected by the E12γ review — lens 4 finding 1): the two conjuncts of runPlate's
+  // coupled-routing predicate that a panel can answer while the design is being authored. The
+  // third ("compileGraph still yields a spec") is not answerable per render, so it keys the
+  // advisory through `cycleStale` instead of the gate — see platePanelModel's contract.
+  const jetPoolFromCycleSource = plate.channels.source === 'fromCycle';
+  const jetPoolSpecResolved = effectiveFloodedSpec() !== null;
+  const jetFromCycleAvail = jetFromCycleAvailability(jetPoolFromCycleSource, jetPoolSpecResolved);
+  const jetFromCycleNote = plate.jet
+    ? jetFromCycleDriveNote(
+        plate.jet.drive,
+        jetPoolFromCycleSource,
+        jetPoolSpecResolved,
+        cycleStale,
+      )
+    : null;
 
   return (
     <>
@@ -357,8 +376,24 @@ export default function ControlsPanel() {
                 />
               </div>
 
-              {/* The drive is EXCLUSIVE (D-E12-5): the state keeps both numbers so a toggle loses
-                  nothing, but exactly one is lowered and exactly one is persisted. */}
+              {/* The drive is EXCLUSIVE (D-E12-5, three-way since E12γ): the state keeps both
+                  authored numbers so a toggle loses nothing, but exactly one drive is lowered and
+                  exactly one is persisted.
+
+                  E12γ (R7, corrected by the E12γ review): "From cycle" is selectable only while
+                  the run would actually route through runCoupledPlateSim, which is the only place
+                  the flow is ever resolved. Two of that routing predicate's conjuncts are knowable
+                  at authoring time and BOTH gate the option — the pool source is cycle-linked AND
+                  the pool spec resolved. The third ("compileGraph still yields a spec") keys the
+                  advisory instead. A design that carries the drive anyway still loads, and gets
+                  the advisory plus the engine's own hard drop.
+
+                  The disabled copy rides TWO surfaces (review lens 4 §5): `title` on the
+                  `<option>`, which Windows draws with the OS select popup and does not reliably
+                  render, AND an in-panel hint that is shown whenever the option is disabled — not
+                  only when the drive is already from-cycle, which was the one case the manual-pool
+                  tooltip was NOT written for. Same string on both, byte-twinned with the native
+                  panel model. */}
               <div className="pl-field">
                 <label htmlFor="pl-jet-drive">Drive</label>
                 <select
@@ -370,8 +405,15 @@ export default function ControlsPanel() {
                 >
                   <option value="nozzleVelocity">Nozzle-exit velocity</option>
                   <option value="volumetricFlow">Volumetric flow (array total)</option>
+                  <option
+                    value="fromCycle"
+                    disabled={!jetFromCycleAvail.enabled}
+                    title={jetFromCycleAvail.tooltip}
+                  >
+                    From cycle
+                  </option>
                 </select>
-                {plate.jet.drive === 'volumetricFlow' ? (
+                {plate.jet.drive === 'fromCycle' ? null : plate.jet.drive === 'volumetricFlow' ? (
                   <>
                     <NumberField
                       value={toCm3(plate.jet.volumetricFlow)}
@@ -397,6 +439,10 @@ export default function ControlsPanel() {
                     onCommit={(u) => patchCurrentJet({ nozzleVelocity: u })}
                   />
                 )}
+                {plate.jet.drive === 'fromCycle' || !jetFromCycleAvail.enabled ? (
+                  <p className="hint">{jetFromCycleAvail.tooltip}</p>
+                ) : null}
+                {jetFromCycleNote ? <p className="warn-text">{jetFromCycleNote}</p> : null}
               </div>
 
               <div className="pl-field">
@@ -457,6 +503,45 @@ export default function ControlsPanel() {
                   </p>
                 ) : null}
               </div>
+
+              {/* E12γ (R7): the circulation ratio rides the from-cycle drive ONLY — on any other
+                  drive there is no cycle flow to scale, and a stray CR is what all three
+                  design-file readers call malformed. Absent is not "1 written down": it is the
+                  absent key, and the resolver's own direct-fed floor of 1 applies. */}
+              {plate.jet.drive === 'fromCycle' ? (
+                <div className="pl-field">
+                  <label className="pl-check">
+                    <input
+                      type="checkbox"
+                      checked={plate.jet.circulationRatio !== undefined}
+                      onChange={(e) =>
+                        patchCurrentJet({
+                          circulationRatio: e.currentTarget.checked ? JET_CR_MIN : undefined,
+                        })
+                      }
+                    />
+                    <span>Advanced: set the circulation ratio</span>
+                  </label>
+                  {plate.jet.circulationRatio !== undefined ? (
+                    <NumberField
+                      value={plate.jet.circulationRatio}
+                      digits={2}
+                      min={JET_CR_MIN}
+                      max={JET_CR_MAX}
+                      step={0.5}
+                      ariaLabel="Jet circulation ratio"
+                      title={`liquid pumped past the plate per unit evaporated; outside [${JET_CR_MIN}, ${JET_CR_MAX}] the design file is refused`}
+                      onCommit={(cr) => patchCurrentJet({ circulationRatio: cr })}
+                    />
+                  ) : (
+                    <p className="hint">
+                      Circulation ratio 1 — the direct-fed floor the resolver applies when no ratio
+                      is authored. Recirculating flooded systems pump more liquid past the plate
+                      than the cycle evaporates.
+                    </p>
+                  )}
+                </div>
+              ) : null}
 
               {/* D-E12-6 escape hatch — LABELED as what it is. It bypasses the correlation
                   entirely (and every envelope test on its inputs); the cap and the floor still
@@ -783,3 +868,4 @@ export default function ControlsPanel() {
     </>
   );
 }
+

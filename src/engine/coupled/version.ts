@@ -6,6 +6,43 @@
  * Bump on any coupled-path numeric change (feasibility oracle, PIN_TOL, loop readout) and
  * regenerate the coupled goldens in the same commit. Native twin: cryo::coupled::COUPLED_ENGINE_VERSION.
  *
+ * (NO BUMP) E12δ COUPLED HONESTY FIXES (2026-08-28, feat/jet-from-cycle) — #60 AC-3 and #57's
+ * coupled half. Two coupled-visible output changes, both confined to runs that were ALREADY
+ * refusing or dropping the jet credit, so nothing that previously produced a number produces a
+ * different one:
+ *   • an out-of-contract `circulationRatio` now hard-drops as `circulationRatioOutOfRange`
+ *     instead of the generic `fromCycleUnresolved`. The RESOLVER's behavior is unchanged — it
+ *     already refused exactly these values (E12γ/#60); only the reason spelling the plate seam
+ *     prints for them moves, and only for specs the readers already reject.
+ *   • JET_FLOW_FROM_CYCLE gains a trailing verdict clause when the landing granted no jet credit.
+ *     Same code, same `info` severity, same registry row; only the human text moves, and only on
+ *     a run that already carried a JET_CHF_DROPPED.
+ * Not a version event by this ledger's own rule: no committed fixture authors an out-of-contract
+ * CR, and no committed fixture carries a from-cycle drive that hard-drops — the from-cycle golden
+ * lands with the credit APPLIED, so its disclosure is byte-unchanged. Proved, not asserted:
+ * goldens:check byte-matches every committed case across the change. THE NEXT BUMP is unchanged
+ * from E12's statement below.
+ *
+ * (NO BUMP) E12γ FROM-CYCLE JET DRIVE (2026-08-19, feat/jet-from-cycle) — the same decision as
+ * E12's below, on a change that DOES touch coupled code, which is why it is owed an entry rather
+ * than assumed to inherit one. The coupled layer gained the resolution itself: at each of the
+ * three carryJetSpec sites a jet whose drive is `fromCycle` has its array-total flow rewritten
+ * from the solved cold loop as mdot*(1-x_in)*CR/rhoF(P_pool) before the plate solve sees it, plus
+ * the info-severity JET_FLOW_FROM_CYCLE disclosure that says what was used. Still not a version
+ * event, because this ledger records MOVEMENT and nothing that was previously expressible moves:
+ * the drive is a NEW optional field on an already-opt-in spec (`fromCycle` absent ⇒ the spec is
+ * byte-identical to a pre-E12γ one and takes the identical path), the new hard-drop reason
+ * `fromCycleUnresolved` is reachable only from a spec that authors the new field, and the new
+ * warning fires only when a from-cycle drive actually resolves. Outputs are purely ADDITIVE.
+ * Proved, not asserted: goldens:check byte-matches all 46 pre-E12γ fixtures and
+ * `git diff --diff-filter=M b89c7b5..978a9d6 -- validation/golden/expected` is EMPTY (it is empty
+ * against main@d260749 too, so the whole jet train has modified no expected byte). The 47th
+ * fixture, coupled-singlestage-r290-jet-fromcycle-chf, is authored against these live tags and
+ * lands 96.09375 → 151.25 W with binding `chf` on both engines. The bump-would-cost-bytes argument
+ * from E12 applies here unchanged and is now one fixture stronger. Evidence:
+ * validation/reports/jet-fromcycle-978a9d6.txt. THE NEXT BUMP is unchanged from E12's statement
+ * below.
+ *
  * (NO BUMP) E12 jet-impingement effective-CHF, tier 1 (2026-08-18, feat/jet-chf-tier1) —
  * deliberately NOT a version event, recorded so the jet arc is a decision in this ledger rather
  * than a gap. Bump-on-numeric-change is the rule, and nothing coupled that was previously

@@ -69,19 +69,22 @@ const caseFiles = readdirSync(CASES_DIR)
   .filter((f) => !DEFERRED_CASE_IDS.has(loadCase(f).caseId));
 
 describe('validation ledger — golden byte-gate', () => {
-  it('the 47 committed cases are all present', () => {
+  it('the 48 committed cases are all present', () => {
     // An explicit count makes a deleted case fail closed. Keep this number in sync only as part
     // of a reviewed fixture add/remove change; validation/README.md is the coverage inventory.
     // 43 -> 46 with the E12 jet-impingement effective-CHF trio (D-E12-8): two plate-flooded
     // jet cases (an uncapped CHF-bound solve-for and its cap-bound forward variant) and the
     // coupled carry-through case. The 43 pre-E12 fixtures are byte-frozen across that add.
-    // 46 -> 47 with the E12δ partially-flooded jet case (#57): every jet fixture above authors
-    // floodLevel 1, which makes the seam's `footprint ∧ submerged` composition VACUOUS in the
-    // whole golden population — an all-ones submerged mask composes with anything. The 47th
-    // case is the same rig at floodLevel 0.8, where the +z faces are dry and the credit must be
-    // withdrawn. Additive through the sanctioned missing-file path: goldens:gen wrote exactly
-    // this one file and REFUSED all 46 others, and goldens:check is byte-clean across the add.
-    expect(caseFiles.length).toBe(47);
+    // 46 -> 47 with the E12γ from-cycle drive (coupled-singlestage-r290-jet-fromcycle-chf): the
+    // jet's array-total flow resolved from the SOLVED cold loop at every probe of a CHF-bound
+    // coupled bracket. Additive again — all 46 earlier fixtures are byte-frozen across that add.
+    // 47 -> 48 with the E12δ partially-flooded jet case (#57), merged up from feat/jet-ui: every
+    // jet fixture above authors floodLevel 1, which makes the seam's `footprint ∧ submerged`
+    // composition VACUOUS in the whole golden population — an all-ones submerged mask composes
+    // with anything. That case is the same rig at floodLevel 0.8, where the +z faces are dry and
+    // the credit must be withdrawn. Additive through the sanctioned missing-file path on its own
+    // branch: goldens:gen wrote exactly that one file and REFUSED all 46 others there.
+    expect(caseFiles.length).toBe(48);
   });
 
   // A coupled solve-for re-solves the whole cycle AND rebuilds a 128-knot EOS SatTable for every
@@ -411,4 +414,211 @@ describe('validation ledger — E12 jet fixtures actually fire', () => {
       expect(pct / 100).toBeLessThanOrEqual(1);
     }
   });
+
+  // ===========================================================================================
+  // E12γ — the FROM-CYCLE drive fixture. Same discipline as the three above: every claim is a
+  // realized value stated against a counterfactual solved right here, so no pin can be satisfied
+  // by a credit that silently stopped firing.
+  //
+  // This fixture carries TWO counterfactuals the earlier three could not:
+  //   * the FIXED-VELOCITY TWIN — the identical array and footprint with the drive swapped from
+  //     `fromCycle` to a literal `nozzleVelocity` equal to the RESOLVED U_n. It lands bit-for-bit
+  //     on the same result, which is the arc's central claim stated as a test: the resolution
+  //     changes the DRIVE and nothing else. (It is not a tautology — the from-cycle drive
+  //     re-resolves at EVERY probe, against that probe's own operating point, so the two runs walk
+  //     the bracket with different per-probe velocities and still land on the same power.)
+  //   * an EMPTY-OVERLAP control: the same 30x30 mm array moved wholly beyond the top surface.
+  //     The coupled resolver still discloses the derived flow, but the plate seam withdraws the
+  //     credit as targetNoOverlap and the numeric result collapses onto the jet-absent bytes.
+  // ===========================================================================================
+  const jetFromCycle = loadCase('coupled-singlestage-r290-jet-fromcycle-chf.json');
+
+  /** The same array and footprint, driven by a literal nozzle velocity instead of the cycle. */
+  const asFixedVelocity = (g: GoldenCase, u: number): GoldenCase => {
+    const c = clone(g);
+    const jet = floodedOf(c)!.jet as Record<string, unknown>;
+    delete jet.fromCycle;
+    delete jet.circulationRatio;
+    jet.nozzleVelocity = u;
+    return c;
+  };
+  // E12γ review, lens 3 finding F4: the two byte-identity pins below used to substitute the
+  // counterfactual's WHOLE `warnings` array into the reference before comparing, which erases
+  // every message difference on both sides — not only the disclosure. The claim being made ("the
+  // only difference is the JET_FLOW_FROM_CYCLE disclosure") is therefore stated here the way the
+  // arc's own strongest idiom states it (coupled.test.ts (iii)): the non-warning canonical JSON
+  // compared with warnings emptied on BOTH sides, plus the warnings compared as
+  // code|severity|message MULTISETS with only the disclosure row filtered out.
+  const warnTriples = (r: unknown): string[] =>
+    (r as PlateSimResult).warnings.map((w) => `${w.code}|${w.severity}|${w.message}`).sort();
+  const warnTriplesNoDisclosure = (r: unknown): string[] =>
+    warnTriples(r).filter((t) => !t.startsWith('JET_FLOW_FROM_CYCLE|'));
+  const disclosureCount = (r: unknown): number =>
+    warnTriples(r).length - warnTriplesNoDisclosure(r).length;
+  const withoutWarnings = (r: unknown): string =>
+    canonicalStringify({ ...(r as object), warnings: [] }, 0);
+
+  it(
+    'coupled-singlestage-r290-jet-fromcycle-chf: the drive resolves from the solved loop, and only the drive',
+    { timeout: 900_000 },
+    () => {
+      const withJet = solveCase(jetFromCycle, props).result;
+      const noJet = solveCase(stripJet(jetFromCycle), props).result;
+      const s = sfOf(withJet);
+      const b = sfOf(noJet);
+
+      // Binding stays 'chf' on both arms — the from-cycle credit raised the CHF bound, it did not
+      // hand the answer to the junction limit.
+      expect(b.bindingConstraint).toBe('chf');
+      expect(s.bindingConstraint).toBe('chf');
+      expect(s.converged).toBe(true);
+      // Realized landings on the fully submerged, centred top-surface rig. The no-jet arm matches
+      // the reauthored fixed-velocity coupled fixture; the from-cycle drive realizes x1.423 uplift.
+      expect(b.allowablePower).toBe(264.375);
+      expect(s.allowablePower).toBe(376.25);
+      expect(b.solves).toBe(14);
+      expect(s.solves).toBe(15);
+
+      // THE DISCLOSURE (R2): the resolved numbers reach the user with no result-schema change, as
+      // an info-severity warning. Pinned VERBATIM — this string is the entire user-visible surface
+      // of the feature, and every number in it is a realized engine value.
+      expect(codesOf(withJet)).toContain('JET_FLOW_FROM_CYCLE');
+      expect(codesOf(noJet)).not.toContain('JET_FLOW_FROM_CYCLE');
+      const disclosure = (withJet as PlateSimResult).warnings.find(
+        (w) => w.code === 'JET_FLOW_FROM_CYCLE',
+      )!;
+      expect(disclosure.severity).toBe('info');
+      expect(disclosure.message).toBe(
+        'jet flow from cycle: 1.53878e-06 m3/s array total (mdot 0.00142203 kg/s, x_in 0.374498, ' +
+          'CR 1.00, rhoF 578.045 kg/m3) - nozzle velocity 2.449 m/s.',
+      );
+      // The resolution formula closes ON THE MESSAGE'S OWN PRINTED NUMBERS: Q = mdot(1-x)CR/rhoF.
+      const printed = /mdot ([\d.e+-]+) kg\/s, x_in ([\d.]+), CR ([\d.]+), rhoF ([\d.]+) kg\/m3/.exec(
+        disclosure.message,
+      )!;
+      const [mdot, xIn, cr, rhoF] = printed.slice(1, 5).map(Number);
+      const qMsg = Number(/jet flow from cycle: ([\d.e+-]+) m3\/s/.exec(disclosure.message)![1]);
+      const unMsg = Number(/nozzle velocity ([\d.e+-]+) m\/s/.exec(disclosure.message)![1]);
+      // Closure is asserted RELATIVE and at the precision the message actually prints: the four
+      // inputs are rounded to six significant figures, so the identity can only close to a few
+      // parts in 10^6 no matter how exact the engine's arithmetic is. Realized: 1.66e-6.
+      const closed = (mdot * (1 - xIn) * cr) / rhoF;
+      expect(Math.abs(closed - qMsg) / qMsg).toBeLessThan(5e-6);
+      // ...and U_n = Q/(N*A_n) on the array THE FIXTURE AUTHORS — N and d read off the case file,
+      // Q and U_n read off the message. (E12γ review, lens 3 finding F3: this line used to be
+      // `5.81736e-7 / (5 * 0.25 * Math.PI * 0.0004 ** 2)` compared against a literal 0.9259 —
+      // every operand a literal, so it could not fail for any change to the engine, to the
+      // resolution, or to the fixture's own array, while its comment claimed to check exactly
+      // those. The fixture's array is also pinned by value here, so reading it off the case cannot
+      // make the check pass by both sides moving together.)
+      const fixtureJet = floodedOf(jetFromCycle)!.jet as {
+        jets: number;
+        nozzleDiameter: number;
+        target: unknown;
+      };
+      expect([fixtureJet.jets, fixtureJet.nozzleDiameter]).toEqual([5, 0.0004]);
+      expect(fixtureJet.target).toEqual({ x: 0.015, y: 0.015, w: 0.03, d: 0.03 });
+      const unHand = qMsg / (fixtureJet.jets * 0.25 * Math.PI * fixtureJet.nozzleDiameter ** 2);
+      // Both sides are printed values (Q at six significant figures, U_n at four), so the
+      // agreement is at printing precision, not at machine precision.
+      expect(Math.abs(unHand - unMsg) / unMsg).toBeLessThan(1e-3);
+
+      // The credit was APPLIED, UNCAPPED and UNFLOORED — this rig's ceiling is the correlation's
+      // own answer (1.56x), so the fixture is a live correlation case, not a clamp case.
+      expect(codesOf(withJet)).toContain('JET_CHF_TRANSFER');
+      expect(codesOf(withJet)).not.toContain('JET_CHF_CAPPED');
+      expect(codesOf(withJet)).not.toContain('JET_CHF_FLOORED');
+      expect(codesOf(withJet)).not.toContain('JET_CHF_DROPPED');
+      expect(codesOf(noJet)).not.toContain('JET_CHF_TRANSFER');
+
+      // R3 COMPOSITION: both arms land inside the CHF-resolution exit's own band, measured on the
+      // stashed chfRatio the exit decided from — an exit this arc never touched, under a
+      // multiplier that is now operating-point-dependent inside the bracket.
+      for (const pct of [marginPct(noJet), marginPct(withJet)]) {
+        expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+        expect(pct / 100).toBeLessThanOrEqual(1);
+      }
+
+      // THE CENTRAL CLAIM: the fixed-velocity twin at the RESOLVED U_n is bit-for-bit the same
+      // solve, and the ONLY difference anywhere is the disclosure warning.
+      //
+      // Note on what this does and does not prove (E12γ review, lens 1 finding F7): the bit
+      // identity follows STRUCTURALLY from D-E12-2 — the multiplier is applied only to the peak
+      // effective flux and never feeds back into the temperature field — plus M monotone in U_n
+      // and U_n monotone in P, which together force every `over` verdict, hence the whole
+      // bisection ladder, to coincide. So this is a theorem the pin REGRESSES rather than a
+      // coincidence it discovers: break the resolution and the from-cycle landing moves while the
+      // hard-coded twin velocity does not, and this goes red. That regression value is the reason
+      // it stays.
+      const twin = solveCase(asFixedVelocity(jetFromCycle, 2.449042385330209), props).result;
+      expect(codesOf(twin)).toContain('JET_CHF_TRANSFER');
+      // Exactly one disclosure on the from-cycle arm and none on the twin — the cardinality that
+      // makes the filtered comparison below honest.
+      expect(disclosureCount(withJet)).toBe(1);
+      expect(disclosureCount(twin)).toBe(0);
+      // (i) everything OUTSIDE the warning list is byte-identical…
+      expect(withoutWarnings(twin)).toBe(withoutWarnings(withJet));
+      // (ii) …and the warning lists agree as code|severity|message multisets once — and ONLY once
+      // — the disclosure row is removed. The old form substituted the twin's whole `warnings`
+      // array into the reference, which also erased every OTHER message difference: a
+      // FLOODED_CHF_MARGIN sentence quoting a different multiplier on the two arms would have
+      // passed it while the sentence above claimed the opposite.
+      expect(warnTriplesNoDisclosure(twin)).toEqual(warnTriplesNoDisclosure(withJet));
+
+      // EMPTY-OVERLAP SAFETY: resolution still happens in the coupled layer, but moving the same
+      // array wholly beyond the physical +z surface makes the seam withdraw it explicitly. No
+      // applied-credit advisory survives, and every numeric/result field is the no-jet answer.
+      const outside = solveCase(aimOutsidePlate(jetFromCycle), props).result;
+      expect(codesOf(outside)).toContain('JET_CHF_DROPPED');
+      expect(codesOf(outside)).not.toContain('JET_CHF_TRANSFER');
+      expect(codesOf(outside)).not.toContain('JET_CHF_CAPPED');
+      expect(sfOf(outside).allowablePower).toBe(b.allowablePower);
+      expect(disclosureCount(outside)).toBe(1);
+      expect(disclosureCount(noJet)).toBe(0);
+      expect(withoutWarnings(outside)).toBe(withoutWarnings(noJet));
+      expect(warnTriples(outside).filter((t) => !t.startsWith('JET_'))).toEqual(
+        warnTriples(noJet),
+      );
+      // The only jet rows are the resolver disclosure and the seam's named hard drop.
+      expect(
+        warnTriples(outside)
+          .filter((t) => t.startsWith('JET_'))
+          .map((t) => t.split('|')[0]),
+      ).toEqual(['JET_CHF_DROPPED', 'JET_FLOW_FROM_CYCLE']);
+      expect(warnTriples(noJet).filter((t) => t.startsWith('JET_'))).toEqual([]);
+      expect(
+        (outside as PlateSimResult).warnings.find((w) => w.code === 'JET_CHF_DROPPED')!.message,
+      ).toContain('targetNoOverlap');
+
+      // E12δ (#57's coupled half) — AND THE DISCLOSURE DOES NOT STAND AS A CONFIDENT ONE.
+      // This run is the exact case the from-cycle artifact recorded as behavior: the coupled layer
+      // resolves and reports a real array flow, and then the CR-blind plate seam hard-drops it. At
+      // the ledger level the surviving disclosure row used to be byte-identical to the one on the
+      // GRANTED landing above — a reader comparing the two reports could not tell that one of them
+      // credited nothing. It now carries the landing's own verdict, and the GRANTED run's sentence
+      // is unchanged, which is what makes this a discriminator rather than a decoration.
+      const NOT_APPLIED =
+        ' NOT APPLIED: the plate landing granted no jet credit, so these are the drive numbers ' +
+        'that were offered, not a ceiling this result used - JET_CHF_DROPPED names the reason.';
+      const outsideDisclosure = (outside as PlateSimResult).warnings.find(
+        (w) => w.code === 'JET_FLOW_FROM_CYCLE',
+      )!;
+      expect(outsideDisclosure.severity).toBe('info'); // the registry row is untouched
+      expect(outsideDisclosure.message.endsWith(NOT_APPLIED)).toBe(true);
+      // The realized numbers are NOT suppressed: strip the verdict and what is left is still a
+      // complete, well-formed disclosure. (It is not the SAME sentence as the granted run's — this
+      // is a solve-for, and an uncredited landing lands lower, so its mdot and resolved flow are
+      // its own. That is the feature working, not a discrepancy.)
+      const stripped = outsideDisclosure.message.slice(
+        0,
+        outsideDisclosure.message.length - NOT_APPLIED.length,
+      );
+      expect(stripped.startsWith('jet flow from cycle: ')).toBe(true);
+      expect(stripped).toMatch(
+        /^jet flow from cycle: [\d.e+-]+ m3\/s array total \(mdot [\d.e+-]+ kg\/s, x_in [\d.]+, CR 1\.00, rhoF [\d.e+-]+ kg\/m3\) - nozzle velocity [\d.e+-]+ m\/s\.$/,
+      );
+      // …and the granted landing above carries no trace of the verdict.
+      expect(disclosure.message).not.toContain('NOT APPLIED');
+    },
+  );
 });

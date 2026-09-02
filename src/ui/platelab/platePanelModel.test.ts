@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { FLOODED_JET_COUNT_MAX, type PortRegion, type TriangleMesh } from '../../engine/types';
 import {
@@ -8,6 +11,8 @@ import {
 import {
   defaultPlateChannelsUI,
   defaultPlateJetUI,
+  JET_CIRCULATION_RATIO_MAX,
+  JET_CIRCULATION_RATIO_MIN,
   type PlateJetUI,
 } from '../../store/plateInput';
 import { defaultMeshImportSettings, type MeshImportSettings } from '../../store/plateMeshState';
@@ -22,6 +27,10 @@ import {
   defaultJetUi,
   jetCountFromField,
   jetFootprintNote,
+  jetFromCycleAvailability,
+  jetFromCycleDriveNote,
+  JET_CR_MAX,
+  JET_CR_MIN,
   plateFootprintTarget,
   WEB_MAX_SOLID_CELLS_CLAMP,
   WEB_MAX_TOTAL_CELLS_CLAMP,
@@ -43,6 +52,8 @@ import {
   wettedSelectionValue,
   type PlateControlState,
 } from './platePanelModel';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 function meshImport(
   patch: Partial<MeshImportSettings> = {},
@@ -585,5 +596,223 @@ describe('E12beta jet footprint policy', () => {
     expect(jetFootprintNote(overBack.design.plate.values.jet!.target, BOUNDS)).toContain(
       'past the plate',
     );
+  });
+});
+
+// E12γ (R7, corrected by the E12γ review — lens 4 finding 1) the from-cycle drive's AUTHORING
+// GATE. The selector may offer "From cycle" only while the run would actually route through
+// runCoupledPlateSim, the only place the drive is ever resolved. The gate carries the two conjuncts
+// of that routing predicate a panel can answer at authoring time (cycle-linked source AND a
+// resolved pool spec); the third (compileGraph still yields a spec) keys the ADVISORY instead. This
+// is the pure policy behind the <option disabled>, so the rules are testable without React.
+// Mirror of the native cryostudio::ui::jetFromCycleAvailability / jetFromCycleDriveNote pins.
+describe('E12gamma from-cycle drive gate', () => {
+  it('enables the drive only when BOTH knowable routing conjuncts hold', () => {
+    expect(jetFromCycleAvailability(true, true).enabled).toBe(true);
+    // A manual pool never routes.
+    expect(jetFromCycleAvailability(false, true).enabled).toBe(false);
+    expect(jetFromCycleAvailability(false, false).enabled).toBe(false);
+    // …and neither does a cycle-linked pool whose loop has never been solved: `input.flooded`
+    // does not resolve, so runPlate's coupled branch is not taken. The pre-review gate read the
+    // source alone and offered the option here — the state lens 4 recorded as the default one.
+    expect(jetFromCycleAvailability(true, false).enabled).toBe(false);
+  });
+
+  it('states the modeling choices in ALL states (the honesty grammar)', () => {
+    const states = [
+      jetFromCycleAvailability(true, true),
+      jetFromCycleAvailability(true, false),
+      jetFromCycleAvailability(false, true),
+    ];
+    for (const a of states) {
+      expect(a.tooltip.length).toBeGreaterThan(0);
+      // A reader who cannot pick the option still deserves to know what it would have done.
+      expect(a.tooltip).toContain('LIQUID fraction only');
+      expect(a.tooltip).toContain('floor of 1');
+      expect(a.tooltip).toContain('x_in');
+      expect(a.tooltip).toContain('ρf(P_pool)');
+    }
+    // Each disabled copy says WHY, and says a DIFFERENT why — three distinct sentences.
+    expect(new Set(states.map((a) => a.tooltip)).size).toBe(3);
+    expect(jetFromCycleAvailability(false, true).tooltip).toContain('no solved loop');
+    expect(jetFromCycleAvailability(true, false).tooltip).toContain('has not been solved yet');
+  });
+
+  it('advises on every combination the selector cannot prevent', () => {
+    // (1) A hand-authored design, or a source switched after authoring.
+    expect(jetFromCycleDriveNote('fromCycle', false, true, false)).toContain('fromCycleUnresolved');
+    // (2) Cycle-linked but never solved — the selector now refuses this, but a loaded design can
+    // still carry the drive into it.
+    expect(jetFromCycleDriveNote('fromCycle', true, false, false)).toContain('fromCycleUnresolved');
+    // (3) The RESIDUAL conjunct the gate cannot carry: the loop was solved, the graph changed
+    // since, and the run recompiles it. `cycleResult` survives incremental graph edits, so the
+    // pool spec still resolves while compileGraph may not — the mismatch state lens 4 constructed,
+    // which drew no advisory at all before this fix.
+    expect(jetFromCycleDriveNote('fromCycle', true, true, true)).toContain('fromCycleUnresolved');
+    // All three name the ENGINE's reason, not a UI paraphrase, and all three are distinct.
+    expect(
+      new Set([
+        jetFromCycleDriveNote('fromCycle', false, true, false),
+        jetFromCycleDriveNote('fromCycle', true, false, false),
+        jetFromCycleDriveNote('fromCycle', true, true, true),
+      ]).size,
+    ).toBe(3);
+    // Silent once the run will genuinely resolve.
+    expect(jetFromCycleDriveNote('fromCycle', true, true, false)).toBeNull();
+    // The other two drives never draw it — a manual pool is entirely normal for them.
+    expect(jetFromCycleDriveNote('nozzleVelocity', false, false, true)).toBeNull();
+    expect(jetFromCycleDriveNote('volumetricFlow', false, false, true)).toBeNull();
+  });
+
+  // NOTE (E12γ review, lens 4 §5): the shared constants are NOT the mechanism — design_lower.cpp
+  // hardcodes `!(cr >= 1.0) || !(cr <= 10.0)` because R1 forbids a plate->app include. THIS value
+  // pin plus the readers' endpoint rows are what actually stop a one-sided widening.
+  it('the CR field clamp IS the readers closed range [1, 10]', () => {
+    expect([JET_CR_MIN, JET_CR_MAX]).toEqual([
+      JET_CIRCULATION_RATIO_MIN,
+      JET_CIRCULATION_RATIO_MAX,
+    ]);
+    expect([JET_CR_MIN, JET_CR_MAX]).toEqual([1, 10]);
+  });
+
+  // Neither product renders a panel in tests (no React renderer here, no ImGui harness natively),
+  // so a pure-policy pin alone cannot say the PANELS use it — a hardcoded `disabled={false}` or a
+  // Selectable that forgot the flag would pass everything above. These two read the panel sources
+  // the way the E7δ bath string-parity gate reads its twins, and pin the wiring and the copy.
+  //
+  // E12γ review, lens 4 finding 2 / lens 3 finding F1: two of the original needles here were
+  // VACUOUS — `ImGuiHoveredFlags_AllowWhenDisabled` (2 occurrences at the pre-arc base b89c7b5,
+  // both unrelated to the jet) and `plate.channels.source == cryo::app::ChannelsSource::FromCycle`
+  // (1 occurrence at b89c7b5, the E4/P3 level-from-charge read). Both were satisfied BEFORE the
+  // feature existed, so the exact defects this pin names — a tooltip that never fires on a
+  // disabled item, a gate reading a proxy for the pool source — were unpinned. Every needle below
+  // is now a VERBATIM BLOCK anchored to an E12γ site, and every one of them is absent at b89c7b5.
+  it('BOTH panels drive the option from the policy, not from a hardcoded flag', () => {
+    // Whitespace-insensitive containment, the same normalization the copy-parity pin below uses:
+    // these sources check out CRLF under core.autocrlf and wrap the expressions across lines.
+    const norm = (text: string): string => text.replace(/[ \t\r\n]+/g, ' ');
+    const web = norm(
+      readFileSync(path.join(REPO_ROOT, 'src/ui/platelab/ControlsPanel.tsx'), 'utf8'),
+    );
+    // The panel computes BOTH knowable conjuncts of the routing predicate and hands them to the
+    // policy — not the pool source alone.
+    expect(web).toContain(
+      norm("const jetPoolFromCycleSource = plate.channels.source === 'fromCycle';"),
+    );
+    expect(web).toContain(norm('const jetPoolSpecResolved = effectiveFloodedSpec() !== null;'));
+    expect(web).toContain(
+      norm(
+        'const jetFromCycleAvail = jetFromCycleAvailability(jetPoolFromCycleSource, jetPoolSpecResolved);',
+      ),
+    );
+    // The advisory additionally gets the residual conjunct's conservative stand-in.
+    expect(web).toContain(
+      norm(
+        `jetFromCycleDriveNote(
+        plate.jet.drive,
+        jetPoolFromCycleSource,
+        jetPoolSpecResolved,
+        cycleStale,
+      )`,
+      ),
+    );
+    // The <option value="fromCycle"> is disabled by the policy's own `enabled`, and its title is
+    // the policy's own tooltip — asserted as the whole element, so neither can be reworded away.
+    expect(web).toContain(
+      norm(`<option
+                    value="fromCycle"
+                    disabled={!jetFromCycleAvail.enabled}
+                    title={jetFromCycleAvail.tooltip}
+                  >`),
+    );
+    // …and the same copy also rides an IN-PANEL hint whenever the entry is disabled, because
+    // Windows draws `<option title>` with the OS popup and does not reliably render it
+    // (review lens 4 §5). Without this line the disabled honesty surface is best-effort only.
+    expect(web).toContain(
+      norm(`{plate.jet.drive === 'fromCycle' || !jetFromCycleAvail.enabled ? (
+                  <p className="hint">{jetFromCycleAvail.tooltip}</p>
+                ) : null}`),
+    );
+
+    const native = norm(
+      readFileSync(
+        path.join(REPO_ROOT, 'native/apps/cryostudio/ui/platelab/controls_panel.cpp'),
+        'utf8',
+      ),
+    );
+    // The native gate reads the SAME two conjuncts — asserted as the whole three-declaration
+    // block, so a proxy substituted for either one fails here (the bare `plate.channels.source ==
+    // …::FromCycle` substring alone did NOT, it is also the level-from-charge read at line 571).
+    expect(native).toContain(
+      norm(`const bool poolFromCycleSource =
+            plate.channels.source == cryo::app::ChannelsSource::FromCycle;
+        const bool poolSpecResolved = st.effectiveFloodedSpec().has_value();
+        const cryostudio::ui::JetFromCycleAvailability fromCycleAvail =
+            cryostudio::ui::jetFromCycleAvailability(poolFromCycleSource, poolSpecResolved);`),
+    );
+    // The ImGui entry is disabled by that same `enabled`…
+    expect(native).toContain(
+      norm(`fromCycleAvail.enabled ? ImGuiSelectableFlags_None
+                                                       : ImGuiSelectableFlags_Disabled)`),
+    );
+    // …and the tooltip is attached to THAT item with the AllowWhenDisabled flag — asserted as the
+    // hover-plus-SetTooltip pair, so rewriting it to the plain IsItemHovered() idiom (which never
+    // fires on a disabled item) fails here. The bare flag substring did not: it is also the
+    // hover idiom at lines 324 and 1034, both older than this feature.
+    expect(native).toContain(
+      norm(`if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", fromCycleAvail.tooltip.c_str());`),
+    );
+    // …and the native panel draws the same in-panel hint on the same condition as the web.
+    expect(native).toContain(
+      norm('if (byCycle || !fromCycleAvail.enabled) hintText(fromCycleAvail.tooltip.c_str());'),
+    );
+    // …and hands the advisory the residual conjunct's stand-in, as the web does.
+    expect(native).toContain(
+      norm(`if (auto note = cryostudio::ui::jetFromCycleDriveNote(jet.drive, poolFromCycleSource,
+                                                             poolSpecResolved, st.cycleStale))`),
+    );
+  });
+
+  // SCOPE OF THIS GATE, recorded so its silence is not read as coverage (E12γ review, lens 4 §5):
+  // it covers the six from-cycle POLICY strings and nothing else. The circulation-ratio COPY is
+  // deliberately product-shaped and sits outside it — the native panel puts "Recirculating flooded
+  // systems pump more liquid past the plate than the cycle evaporates" in the checkbox tooltip and
+  // the floor sentence in the hint, while the web concatenates both into the unchecked hint and
+  // gives the checkbox no tooltip. Content-equivalent, idiomatic to each toolkit, and NOT
+  // byte-parallel; that is a choice, not drift, and this gate is not the thing that would catch it
+  // if it ever became drift.
+  it('the honesty copy is BYTE-IDENTICAL to the native panel model (no one-sided edit)', () => {
+    // Same normalization the bath string-parity gate uses: collapse whitespace runs and remove
+    // adjacent-literal concatenation joins, so a JS `+` split and a C++ juxtaposition split of the
+    // same sentence compare equal.
+    const norm = (text: string): string =>
+      text
+        .replace(/[ \t\r\n]+/g, ' ')
+        .split("' + '")
+        .join('')
+        .split('" "')
+        .join('');
+    const nativeModel = norm(
+      readFileSync(
+        path.join(REPO_ROOT, 'native/apps/cryostudio/ui/platelab/plate_panel_model.cpp'),
+        'utf8',
+      ),
+    );
+    // All SIX honesty strings the two policies can return — three availability tooltips and three
+    // advisories. A one-sided edit to any of them removes the match on the native side.
+    for (const needle of [
+      jetFromCycleAvailability(true, true).tooltip,
+      jetFromCycleAvailability(true, false).tooltip,
+      jetFromCycleAvailability(false, true).tooltip,
+      jetFromCycleDriveNote('fromCycle', false, true, false)!,
+      jetFromCycleDriveNote('fromCycle', true, false, false)!,
+      jetFromCycleDriveNote('fromCycle', true, true, true)!,
+    ]) {
+      expect(
+        nativeModel.includes(needle.replace(/[ \t\r\n]+/g, ' ')),
+        `E12γ from-cycle copy missing from the native panel model (one-sided edit?): ${needle}`,
+      ).toBe(true);
+    }
   });
 });

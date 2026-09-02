@@ -38,13 +38,20 @@ constexpr double kDefaultVoxelSize = 1e-3;       // m
 //
 // The validation is the MINIMAL shape check, field-for-field the same rule as the app-side reader
 // (cryo::app::parseJetConfig): an integral jet count in [1, cryo::FLOODED_JET_COUNT_MAX],
-// finite/positive shape, a finite target, and EXACTLY ONE SUPPLIED drive — both or neither is the
-// D-E12-5 spec error that would DROP the credit, and adopting it would lower an input the solve is
-// guaranteed to refuse. Malformed ⇒ ABSENT (the ihsBlock/transient "malformed stays absent" rule).
-// Envelope semantics — the transfer bands, the hard drops, the cap and the floor — are the
-// engine's and reach the user as its warnings; nothing here duplicates or pre-empts them.
-// The two readers are pinned EQUAL (valid and malformed) by cryostudio::design_lower_jet, which
-// compares the canonical inputs the two paths assemble.
+// finite/positive shape, a finite target, and EXACTLY ONE SUPPLIED drive — none, or two of the
+// three, is the D-E12-5 spec error that would DROP the credit, and adopting it would lower an
+// input the solve is guaranteed to refuse. Malformed ⇒ ABSENT (the ihsBlock/transient "malformed
+// stays absent" rule). Envelope semantics — the transfer bands, the hard drops, the cap and the
+// floor — are the engine's and reach the user as its warnings; nothing here duplicates or
+// pre-empts them.
+//
+// READER PARITY. This reader and the app-side cryo::app::parseJetConfig are pinned EQUAL (valid
+// and malformed) by cryostudio::design_lower_jet, which compares the canonical inputs the two
+// paths assemble. The E12γ from-cycle drive was implemented HERE first, because the engine half of
+// the arc (R1–R3) is what makes the drive mean anything, and for one arc step this reader knew a
+// drive the app's did not. Ruling R7 closed that: parseJetConfig now models the drive, the closed
+// CR range and the three-way exclusivity, so the from-cycle rows sit in the SHARED parity table
+// and the valid from-cycle cases are pinned on both readers at once.
 //
 // E12ε findings 5/6/7 — THIS READER FOLLOWS THE SAME ONE RULE AS THE OTHER TWO
 // (cryo::app::parseJetConfig, which carries the full rationale, and the web sanitizeJetConfig):
@@ -58,6 +65,11 @@ constexpr double kDefaultVoxelSize = 1e-3;       // m
 // the target it deletes an array the UI itself authors and merely warns about.
 // This reader is the one the legacy CLI paths use, so it must reach the SAME verdict as the app
 // reader on every one of those inputs — that equality is what design_lower_jet_test pins.
+// The E12γ THREE-way XOR survives unchanged in SHAPE: the two numeric drives are counted by
+// SUPPLIED-ness, `fromCycle` by the literal `true` that engages it, and the count must be 1.
+// `circulationRatio` also keeps its E12γ whole-block rejection — the plate engine never reads it,
+// so there is no engine authority to hard-drop an out-of-band CR, which is precisely the condition
+// the preserve rule requires.
 std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& doc) {
   if (!doc.is_object() || !doc.contains("plate") || !doc["plate"].is_object()) return std::nullopt;
   const nlohmann::ordered_json& plate = doc["plate"];
@@ -96,7 +108,28 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   if (wrongType("nozzleVelocity") || wrongType("volumetricFlow")) return std::nullopt;
   const bool hasVel = supplied("nozzleVelocity");
   const bool hasFlow = supplied("volumetricFlow");
-  if (hasVel == hasFlow) return std::nullopt;  // both or neither ⇒ the drive XOR is violated
+  // E12γ (R1): the drive is a THREE-way XOR. `fromCycle` counts as a drive here even though this
+  // path can never resolve it — a design lowered for the legacy CLI runs plate-local, where the
+  // engine's FromCycleUnresolved hard-drop is the honest answer AND the visible one (a
+  // JET_CHF_DROPPED warning naming the reason). That is exactly why the block is carried rather
+  // than dropped: dropping it here would restore the silent-feature-loss this reader exists to
+  // close. Only a literal `true` engages the drive — any other JSON value is not a drive.
+  const bool hasCycle =
+      j.contains("fromCycle") && j["fromCycle"].is_boolean() && j["fromCycle"].get<bool>();
+  if (static_cast<int>(hasVel) + static_cast<int>(hasFlow) + static_cast<int>(hasCycle) != 1)
+    return std::nullopt;  // two of three, or none ⇒ the drive XOR is violated
+  // circulationRatio rides the from-cycle drive only. Out of [1, 10] — or present with a
+  // non-from-cycle drive, where it would silently do nothing — is MALFORMED for the whole block,
+  // NOT a dropped key like chfMultiplier: a CR the user did not mean resolves a WRONG FLOW, and a
+  // wrong flow is a wrong ceiling. The plate engine never reads CR; the coupled resolver repeats
+  // the closed range as defense in depth for callers of the public coupled API.
+  std::optional<double> circulationRatio;
+  if (j.contains("circulationRatio")) {
+    if (!hasCycle || !finiteNum(j["circulationRatio"])) return std::nullopt;
+    const double cr = j["circulationRatio"].get<double>();
+    if (!(cr >= 1.0) || !(cr <= 10.0)) return std::nullopt;
+    circulationRatio = cr;
+  }
 
   cryo::FloodedJetSpec spec;
   spec.jets = static_cast<int>(jets);
@@ -106,7 +139,9 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
   spec.target = cryo::FloodedJetTarget{t["x"].get<double>(), t["y"].get<double>(),
                                        t["w"].get<double>(), t["d"].get<double>()};
   if (hasVel) spec.nozzleVelocity = j["nozzleVelocity"].get<double>();
-  else spec.volumetricFlow = j["volumetricFlow"].get<double>();
+  else if (hasFlow) spec.volumetricFlow = j["volumetricFlow"].get<double>();
+  else spec.fromCycle = true;
+  spec.circulationRatio = circulationRatio;
   // E12ε F5: the labeled escape hatch rides present-IFF-authored and is carried VERBATIM — the
   // engine owns the cap, the floor AND the refusal, and says so in its own warning.
   if (wrongType("chfMultiplier")) return std::nullopt;

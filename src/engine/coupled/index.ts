@@ -18,6 +18,13 @@ import { makeRunCache } from './pool';
 import type { CoupledPlateArgs } from './types';
 
 export type { CoupledPlateArgs } from './types';
+/**
+ * E12γ (R2): the from-cycle resolution disclosure. The native warnings registry
+ * (`warnings_registry.cpp`) pins this code {Info} and names `coupled/index.ts` as this side's
+ * home, so the module's public face carries it here; it is emitted at the three carryJetSpec
+ * sites (`poolMapping.ts`), which is where the resolution happens.
+ */
+export { JET_FLOW_FROM_CYCLE } from './poolMapping';
 
 /** Run a coupled flooded-pool simulation. solveFor present selects the two-stage path; absent retains
  * the one-pass coupled-forward path. */

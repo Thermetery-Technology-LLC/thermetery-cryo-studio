@@ -29,9 +29,36 @@ namespace {
 /// the two places it is used (nozzle area for the drive resolution and for A_r).
 constexpr double PI = 3.14159265358979323846;
 
-/// Resolve the nozzle-exit velocity from the drive pair. Returns a negative sentinel when the
-/// drive is not exactly one of nozzleVelocity XOR volumetricFlow, or when the resolved value is
-/// not finite and positive — the caller turns that into SpecInvalid (never a guess).
+/// E12δ (#60 AC-3). True ⇒ the spec carries its own `circulationRatio` OUTSIDE the published
+/// closed contract [FLOODED_JET_CIRCULATION_RATIO_MIN, _MAX], or non-finite.
+///
+/// Read only on the unresolved-from-cycle refusal path, to say WHICH refusal happened. This is
+/// not cycle knowledge and does not make the module CR-aware in the sense the layering note
+/// forbids: no cycle state is consulted, no flow is derived from CR, and CR never reaches the
+/// correlation. It is a spec field checked against its own documented domain — the same kind of
+/// test the block above already runs on `jets`, `nozzleDiameter`, `pitch` and `standoff`.
+///
+/// ABSENT CR IS IN CONTRACT, not out of it: absent means 1.0 (the conservative floor), which is
+/// the range's own minimum. So an absent CR keeps the umbrella FromCycleUnresolved.
+bool circulationRatioOutOfContract(const cryo::FloodedJetSpec& spec) {
+  if (!spec.circulationRatio.has_value()) return false;
+  const double cr = *spec.circulationRatio;
+  return !std::isfinite(cr) || cr < cryo::FLOODED_JET_CIRCULATION_RATIO_MIN ||
+         cr > cryo::FLOODED_JET_CIRCULATION_RATIO_MAX;
+}
+
+/// Resolve the nozzle-exit velocity from the drive. Returns a negative sentinel when the drive is
+/// not exactly one of nozzleVelocity XOR volumetricFlow XOR fromCycle, when the selected drive is
+/// `fromCycle` (which this module cannot resolve — see below), or when the resolved value is not
+/// finite and positive. The caller turns that into a reason (never a guess).
+///
+/// E12γ (R1): `fromCycle` is the THIRD arm of the XOR and is the one arm this module can never
+/// satisfy — resolution reads the solved cycle and therefore lives in the coupled layer, which
+/// rewrites the drive to a concrete `volumetricFlow` before the plate solve consumes the spec. So
+/// a spec still carrying it is refused OUTRIGHT here, and refused FIRST: whether it is the only
+/// drive (the FromCycleUnresolved backstop) or one of two (ambiguous — nothing anywhere says
+/// which wins), the answer is the same, and an authored drive must never be able to stand in for
+/// an unresolved one just because it happens to be present.
 ///
 /// The conversion U_n = Q/(N·π·D_n²/4) is exact and pinned: N and D_n enter the correlation
 /// again downstream, so a sloppy conversion would double-count them. (Devahdhanush & Mudawar's
@@ -49,6 +76,7 @@ constexpr double PI = 3.14159265358979323846;
 double resolveDrive(const cryo::FloodedJetSpec& spec) {
   const bool haveU = spec.nozzleVelocity.has_value();
   const bool haveQ = spec.volumetricFlow.has_value();
+  if (spec.fromCycle) return -1.0;  // the one arm this module cannot resolve — refused first
   if (haveU == haveQ) return -1.0;  // both or neither: a spec error, not a default
   if (haveU) {
     const double u = *spec.nozzleVelocity;
@@ -100,6 +128,8 @@ bool isJetChfHardDrop(JetChfReason r) {
     case JetChfReason::NozzleOverlap:
     case JetChfReason::FootprintSpan:
     case JetChfReason::ZuberUnavailable:
+    case JetChfReason::FromCycleUnresolved:
+    case JetChfReason::CirculationRatioOutOfRange:
       return true;
     case JetChfReason::Override:
     case JetChfReason::Capped:
@@ -138,6 +168,10 @@ const char* toString(JetChfReason r) {
       return "footprintSpan";
     case JetChfReason::ZuberUnavailable:
       return "zuberUnavailable";
+    case JetChfReason::FromCycleUnresolved:
+      return "fromCycleUnresolved";
+    case JetChfReason::CirculationRatioOutOfRange:
+      return "circulationRatioOutOfRange";
     case JetChfReason::Override:
       return "override";
     case JetChfReason::Capped:
@@ -247,11 +281,30 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   }
   const double footprintArea = spec.target.w * spec.target.d;
 
+  // FROM-CYCLE STRUCTURE IS NOT A CORRELATION ENVELOPE. The labeled override below may bypass
+  // the correlation's numeric inputs, but it cannot turn a malformed public FloodedJetSpec into
+  // an applied ceiling. In particular, the coupled resolver deliberately leaves an ambiguous
+  // fromCycle + authored drive untouched so THIS authority can reject it. If the override ran
+  // first, that refusal would be laundered into an applied credit. The circulation-ratio range is
+  // likewise a published invariant of the from-cycle drive (and every design reader rejects it),
+  // so direct API callers receive the same hard drop even when no flow needs to be resolved.
+  if (spec.fromCycle) {
+    if (spec.nozzleVelocity.has_value() || spec.volumetricFlow.has_value()) {
+      out.reasons.push_back(JetChfReason::SpecInvalid);
+      return out;
+    }
+    if (circulationRatioOutOfContract(spec)) {
+      out.reasons.push_back(JetChfReason::CirculationRatioOutOfRange);
+      return out;
+    }
+  }
+
   // D-E12-6 LABELED ESCAPE HATCH. Mutually exclusive with the correlation BY PRECEDENCE: when
-  // present, no correlation input is read, no derate runs and no envelope test fires — but the
-  // cap and the no-penalty floor still bind (BOTH now reported, A-4), and the override is always
-  // reported. No ConfigurationTransfer either: nothing was transferred from the confined database
-  // on this path, because the correlation was never evaluated.
+  // present, no correlation input VALUE is read after the structural contract above, no derate
+  // runs and no envelope test fires — but the cap and the no-penalty floor still bind (BOTH now
+  // reported, A-4), and the override is always reported. No ConfigurationTransfer either:
+  // nothing was transferred from the confined database on this path, because the correlation was
+  // never evaluated.
   if (spec.chfMultiplier.has_value()) {
     const double m = *spec.chfMultiplier;
     if (!std::isfinite(m) || m <= 0) {
@@ -283,7 +336,24 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   }
   const double un = resolveDrive(spec);
   if (!(un > 0)) {
-    out.reasons.push_back(JetChfReason::SpecInvalid);
+    // E12γ (R1) THE PLATE-SIDE BACKSTOP. `fromCycle` ALONE means no concrete flow reached this
+    // module: the run may have had no usable cycle state, or the coupled resolver may have refused
+    // an invalid public-API input. Report THAT rather than the generic "malformed"; this module
+    // is deliberately blind to the cycle (E12δ narrowed the CR half of that claim — see below and
+    // the enum's doc comment: CR is read HERE and only here, to say which refusal happened, never
+    // to derive a flow). `fromCycle` set ALONGSIDE another drive is a different failure — an
+    // ambiguous drive — and stays SpecInvalid.
+    const bool fromCycleAlone = spec.fromCycle && !spec.nozzleVelocity.has_value() &&
+                                !spec.volumetricFlow.has_value();
+    // E12δ (#60 AC-3): of the several ways resolution can fail, ONE is fully diagnosable from the
+    // spec alone — an out-of-contract circulationRatio, which every resolver refuses by
+    // construction and no cycle state can rescue. Name it, so the user who typed CR = 12 is told
+    // that, instead of the umbrella "the drive was not resolved" a missing cycle would also give.
+    // The umbrella keeps every other cause (see the enum's doc comment).
+    out.reasons.push_back(!fromCycleAlone         ? JetChfReason::SpecInvalid
+                          : circulationRatioOutOfContract(spec)
+                              ? JetChfReason::CirculationRatioOutOfRange
+                              : JetChfReason::FromCycleUnresolved);
     return out;
   }
   out.nozzleVelocity = un;
@@ -323,8 +393,8 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
 
   // --- E12ε F1 HARD GATE: OVERLAPPING NOZZLE BORES ------------------------------------------------
   // For a multi-nozzle array, D_n > pitch means adjacent bores intersect. That array cannot be
-  // drilled, so there is no rig for Eq. (9) to describe — WITHDRAWN, not
-  // derated, exactly like the span gate above.
+  // drilled, so there is no rig for Eq. (9) to describe and no honest number to publish —
+  // WITHDRAWN, not derated, exactly like the span gate above.
   //
   // THE BOUNDARY IS EQUALITY-INCLUSIVE. D_n == pitch is TANGENT bores: a real, buildable,
   // maximally-dense array, and every fitted point in the database is at D_n/pitch < 1 anyway, so

@@ -6,7 +6,11 @@ import {
   type PlateMaterial,
   type WettedMode,
 } from '../engine/types';
-import type { PlateJetUI } from './plateInput';
+import {
+  JET_CIRCULATION_RATIO_MAX,
+  JET_CIRCULATION_RATIO_MIN,
+  type PlateJetUI,
+} from './plateInput';
 
 export const MIN_DESIGN_VERSION = 1;
 export const CURRENT_DESIGN_VERSION = 5;
@@ -92,6 +96,17 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
  * engine's, and they reach the user as its warnings.
  * Mirror of native `parseJetConfig` (app_state.cpp), predicate for predicate.
  *
+ * E12γ (R7) adds two rules, in lockstep with both native readers:
+ *  - the drive is a THREE-way XOR, and only a literal `true` engages `fromCycle`;
+ *  - `circulationRatio` rides the from-cycle drive alone, inside the closed range
+ *    [JET_CIRCULATION_RATIO_MIN, JET_CIRCULATION_RATIO_MAX]. Out of range — or present with another
+ *    drive, where it would silently do nothing — is MALFORMED for the WHOLE block, not a dropped
+ *    key like `chfMultiplier`. The plate engine never reads CR; the coupled resolver repeats the
+ *    closed range as defense in depth for callers of the public coupled API.
+ * A from-cycle block is adopted regardless of the session's pool source. The selector is what stops
+ * a user AUTHORING one on a manual pool; a hand-authored design that does it anyway must still load
+ * and then hard-drop VISIBLY (`fromCycleUnresolved`), not vanish at parse.
+ *
  * ────────────────────────────────────────────────────────────────────────────────────────────
  * E12ε findings 5/6/7 — THE ONE RULE THIS READER FOLLOWS: **structure is the reader's, value is
  * the ENGINE's.** A key is SUPPLIED iff it is present and carries a JSON number (`null` reads as
@@ -128,7 +143,14 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
  * value checks. Their failure mode is the opposite one: the whole block drops, which withdraws
  * credit rather than inventing it, and the panel cannot author any of those states (the fields
  * clamp at 1 / 0.001 mm / 0.001 mm / 0 mm). Finiteness stays a reader-side floor everywhere:
- * JSON.parse can overflow a numeric token such as 1e400 to Infinity, so non-finite values are corruption, not an authoring choice.
+ * JSON.parse can overflow a numeric token such as 1e400 to Infinity, so non-finite values are
+ * corruption, not an authoring choice.
+ * The E12γ THREE-way XOR keeps its shape under the E12ε rule: `nozzleVelocity` and
+ * `volumetricFlow` are counted by SUPPLIED-ness (key presence + numeric), `fromCycle` by the
+ * literal `true` that engages it, and the count must still be exactly 1. `circulationRatio` also
+ * keeps its E12γ whole-block rejection: it is not a value the engine can hard-drop in isolation
+ * (the plate engine never reads it), so preserving it out of band would create a value with no
+ * authority to judge it — the exact opposite of the F5/F6/F7 situation.
  */
 function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -160,7 +182,20 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
   if (wrongType(j.nozzleVelocity) || wrongType(j.volumetricFlow)) return null;
   const hasVel = supplied(j.nozzleVelocity);
   const hasFlow = supplied(j.volumetricFlow);
-  if (hasVel === hasFlow) return null; // both or neither ⇒ the D-E12-5 drive XOR is violated
+  const hasCycle = j.fromCycle === true;
+  // E12γ's THREE-way XOR, now counted with E12ε's SUPPLIED predicate on the two numeric drives.
+  if (Number(hasVel) + Number(hasFlow) + Number(hasCycle) !== 1) return null; // the drive XOR
+  let circulationRatio: number | undefined;
+  if ('circulationRatio' in j) {
+    if (!hasCycle || !finiteNumber(j.circulationRatio)) return null;
+    if (
+      j.circulationRatio < JET_CIRCULATION_RATIO_MIN ||
+      j.circulationRatio > JET_CIRCULATION_RATIO_MAX
+    ) {
+      return null;
+    }
+    circulationRatio = j.circulationRatio;
+  }
 
   const jet: PlateJetUI = {
     jets: j.jets,
@@ -168,12 +203,14 @@ function sanitizeJetConfig(value: unknown): PlateJetUI | null {
     pitch: j.pitch,
     standoff: j.standoff,
     target: { x: t.x, y: t.y, w: t.w, d: t.d },
-    drive: hasVel ? 'nozzleVelocity' : 'volumetricFlow',
-    // The unselected drive keeps its UI default so a toggle in the panel has a value to show; only
-    // the SELECTED one is authored, lowered and re-serialized.
+    drive: hasVel ? 'nozzleVelocity' : hasFlow ? 'volumetricFlow' : 'fromCycle',
+    // The unselected drives keep their UI defaults so a toggle in the panel has a value to show;
+    // only the SELECTED one is authored, lowered and re-serialized.
     nozzleVelocity: hasVel ? (j.nozzleVelocity as number) : 1.0,
     volumetricFlow: hasFlow ? (j.volumetricFlow as number) : 1e-5,
   };
+  // Present-IFF-authored: absent is the absent key, and the resolver's own 1.0 floor then applies.
+  if (circulationRatio !== undefined) jet.circulationRatio = circulationRatio;
   // E12ε F5: the escape hatch rides present-IFF-authored and is carried VERBATIM — the engine
   // owns the cap, the floor AND the refusal, and says so in its own warning.
   if (wrongType(j.chfMultiplier)) return null;

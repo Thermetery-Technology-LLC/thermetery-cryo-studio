@@ -76,10 +76,15 @@ cryo::PlateSimInput buildInput(const json& in) {
     const json& tg = jt.at("target");
     js.target = cryo::FloodedJetTarget{tg.at("x").get<double>(), tg.at("y").get<double>(),
                                        tg.at("w").get<double>(), tg.at("d").get<double>()};
-    // Drive: nozzleVelocity XOR volumetricFlow — both/neither is a spec error the resolver
-    // reports, so the reader carries whatever the fixture declared without normalizing it.
+    // Drive: nozzleVelocity XOR volumetricFlow XOR fromCycle (E12γ) — none, or two of the three,
+    // is a spec error the resolver reports, so the reader carries whatever the fixture declared
+    // without normalizing it. `fromCycle` on a PLATE fixture is by construction unresolved (this
+    // runner has no cycle), so it is how a fixture asks for the FromCycleUnresolved hard-drop.
     if (jt.contains("nozzleVelocity")) js.nozzleVelocity = jt.at("nozzleVelocity").get<double>();
     if (jt.contains("volumetricFlow")) js.volumetricFlow = jt.at("volumetricFlow").get<double>();
+    if (jt.contains("fromCycle")) js.fromCycle = jt.at("fromCycle").get<bool>();
+    if (jt.contains("circulationRatio"))
+      js.circulationRatio = jt.at("circulationRatio").get<double>();
     if (jt.contains("chfMultiplier")) js.chfMultiplier = jt.at("chfMultiplier").get<double>();
     fl.jet = js;
   }

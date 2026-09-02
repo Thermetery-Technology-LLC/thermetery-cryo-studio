@@ -34,8 +34,11 @@ import {
 } from '../../domain/plate/materialPresets';
 import {
   defaultPlateJetUI,
+  JET_CIRCULATION_RATIO_MAX,
+  JET_CIRCULATION_RATIO_MIN,
   type PlateChannelsUI,
   type PlateInputState,
+  type PlateJetDrive,
   type PlateJetUI,
 } from '../../store/plateInput';
 import type { LoadFace, MeshImportSettings } from '../../store/plateMeshState';
@@ -597,3 +600,130 @@ export function jetFootprintNote(
   }
   return null;
 }
+
+/** E12γ (R7): whether the "From cycle" drive can be AUTHORED, and what the panel says either way. */
+export interface JetFromCycleAvailability {
+  enabled: boolean;
+  tooltip: string;
+}
+
+/**
+ * E12γ (R7, corrected by the E12γ review — lens 4 finding 1): the from-cycle drive's authoring
+ * gate. The run resolves the drive only inside `runCoupledPlateSim`, and `runPlate` routes there on
+ * a THREE-conjunct predicate (plateSlice.ts): the pool source is cycle-linked, `input.flooded`
+ * RESOLVED (which on this source branch means a solved `loops[0]`), and `compileGraph` yields a
+ * spec at submit time.
+ *
+ * Two of those three are knowable while the panel is being authored and are what this gate tracks:
+ * `poolFromCycleSource` and `poolSpecResolved`. (`wettedMode === 'floodedPool'` is the fourth and
+ * is structural — the jet group renders only inside that branch.) The third — does the graph still
+ * compile RIGHT NOW — cannot be known at authoring time without compiling on every keystroke, so it
+ * is NOT a gate conjunct; it keys the advisory instead (`jetFromCycleDriveNote`, which takes the
+ * conservative `cycleGraphStale` signal the store already maintains). The engine's
+ * `fromCycleUnresolved` hard drop stays the backstop under all of it.
+ *
+ * The original R7 gate read `poolFromCycleSource` alone and its doc claimed to be "the SAME
+ * predicate that routes the run" — the review refuted that: a cycle-linked pool with no cycle ever
+ * solved offered the option, and a graph broken after a solve offered it with no advisory at all.
+ *
+ * `tooltip` is present in ALL states and states the modeling choice in one sentence (the liquid
+ * fraction only; the circulation ratio's direct-fed floor of 1), because a reader who cannot pick
+ * the option still deserves to know what it would have done. Mirror of the native
+ * `cryostudio::ui::jetFromCycleAvailability` (plate_panel_model.cpp), copy for copy.
+ */
+export function jetFromCycleAvailability(
+  poolFromCycleSource: boolean,
+  poolSpecResolved: boolean,
+): JetFromCycleAvailability {
+  if (!poolFromCycleSource) {
+    return {
+      enabled: false,
+      tooltip:
+        'Needs a cycle-linked pool: the flow would be resolved as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
+        'the LIQUID fraction only, at the direct-fed circulation-ratio floor of 1 — and a manual ' +
+        'pool has no solved loop to read ṁ and x_in from.',
+    };
+  }
+  if (!poolSpecResolved) {
+    return {
+      enabled: false,
+      tooltip:
+        'Needs a SOLVED cycle: the flow would be resolved as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
+        'the LIQUID fraction only, at the direct-fed circulation-ratio floor of 1 — and this pool ' +
+        'is cycle-linked but its loop has not been solved yet, so there is no ṁ or x_in to read.',
+    };
+  }
+  return {
+    enabled: true,
+    tooltip:
+      'Resolves the array-total flow from the solved cycle as Q = ṁ(1 − x_in)·CR / ρf(P_pool) — ' +
+      'the LIQUID fraction only, since flash gas does not pass the nozzles, with the circulation ' +
+      'ratio at its direct-fed floor of 1 unless you set one.',
+  };
+}
+
+/**
+ * E12γ (R7, corrected by the E12γ review — lens 4 finding 1): the advisory for a design whose jet
+ * is already from-cycle driven while the run would NOT resolve it. Three reachable causes, one
+ * clause each, and every one of them names the engine's own reason so the pre-solve sentence and
+ * the post-solve warning agree:
+ *
+ *  1. the pool source is manual — a hand-authored design, or a source switched after authoring;
+ *  2. the source is cycle-linked but no loop has been solved yet — the state the gate used to
+ *     offer the option in;
+ *  3. the loop WAS solved and the graph has changed since — `cycleResult` survives incremental
+ *     graph edits by design, so `input.flooded` still resolves while `compileGraph` may no longer
+ *     produce a spec. This is the residual conjunct the gate cannot carry (see
+ *     `jetFromCycleAvailability`); `cycleGraphStale` is a deliberate over-approximation of it (an
+ *     edit that still compiles also raises it), which is the right direction for an ADVISORY and
+ *     the wrong one for an enable gate.
+ *
+ * null in every other combination. The engine's `fromCycleUnresolved` hard drop remains the
+ * backstop; this note says the same thing BEFORE the solve rather than instead of it. Mirror of the
+ * native `jetFromCycleDriveNote`.
+ */
+export function jetFromCycleDriveNote(
+  drive: PlateJetDrive,
+  poolFromCycleSource: boolean,
+  poolSpecResolved: boolean,
+  cycleGraphStale: boolean,
+): string | null {
+  if (drive !== 'fromCycle') return null;
+  if (!poolFromCycleSource) {
+    return (
+      'This jet is driven from the cycle, but the pool source is manual — there is no solved loop to ' +
+      'resolve the flow from, so the solve will refuse the credit (fromCycleUnresolved).'
+    );
+  }
+  if (!poolSpecResolved) {
+    return (
+      'This jet is driven from the cycle, but the linked loop has not been solved yet — there is no ' +
+      'solved loop to resolve the flow from, so the solve will refuse the credit ' +
+      '(fromCycleUnresolved). Solve the cycle first.'
+    );
+  }
+  if (cycleGraphStale) {
+    return (
+      'This jet is driven from the cycle, but the graph has changed since the loop was solved — the ' +
+      'run recompiles it, and if it no longer compiles the plate solves on its own and refuses the ' +
+      'credit (fromCycleUnresolved). Re-solve the cycle to be sure.'
+    );
+  }
+  return null;
+}
+
+/**
+ * E12γ (R7): the circulation-ratio field's clamp, re-exported from the store constants so the UI
+ * widget and this side's design reader share one range.
+ *
+ * WHAT ACTUALLY HOLDS THE RANGE TOGETHER (E12γ review, lens 4 §5). It is NOT "shared constants, so
+ * a one-sided widening cannot happen": `native/libs/plate/src/design_lower.cpp` — one of the three
+ * readers — HARDCODES `!(cr >= 1.0) || !(cr <= 10.0)`, because R1's layering forbids a plate->app
+ * include and it therefore cannot see `cryo::app::kJetCirculationRatioMin/Max` at all. The
+ * protection is real but it is made of two other things: the VALUE PIN in
+ * plate_panel_model_test.cpp / platePanelModel.test.ts (the constants equal 1 and 10 literally),
+ * and the readers' malformed-parity tables, whose endpoint rows pin CR = 1 and CR = 10 ACCEPTED
+ * and CR just outside REFUSED on every reader. A one-sided widening shows up there.
+ */
+export const JET_CR_MIN = JET_CIRCULATION_RATIO_MIN;
+export const JET_CR_MAX = JET_CIRCULATION_RATIO_MAX;

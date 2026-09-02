@@ -862,6 +862,59 @@ describe('selectEffectiveFloodedSpec — E12beta jet lowering (D-E12-3)', () => 
     expect('nozzleVelocity' in byFlow!).toBe(false);
   });
 
+  it('E12gamma (R7): the from-cycle drive lowers as the FLAG alone, with CR present-IFF-authored', () => {
+    // Realized-field pin on the WHOLE lowered spec: the flag, no manufactured number, no CR.
+    const bare = lowerJetUi(authoredJet({ drive: 'fromCycle' }));
+    expect(bare).toEqual({
+      jets: 36,
+      nozzleDiameter: 2e-3,
+      pitch: 10e-3,
+      standoff: 8e-3,
+      target: { x: 0.001, y: 0.002, w: 0.058, d: 0.057 },
+      fromCycle: true,
+    });
+    expect('nozzleVelocity' in bare!).toBe(false);
+    expect('volumetricFlow' in bare!).toBe(false);
+    // Absent CR is the ABSENT KEY, not 1 written down — the resolver's own floor then applies.
+    expect('circulationRatio' in bare!).toBe(false);
+    const withCr = lowerJetUi(authoredJet({ drive: 'fromCycle', circulationRatio: 3.5 }));
+    expect(withCr?.circulationRatio).toBe(3.5);
+    // …and CR rides that drive ONLY: a ratio left over from a drive toggle never reaches the
+    // resolver, which is the same exclusivity the writer and all three readers enforce.
+    expect(
+      'circulationRatio' in lowerJetUi(authoredJet({ circulationRatio: 3.5 }))!,
+    ).toBe(false);
+    expect(
+      'circulationRatio' in
+        lowerJetUi(authoredJet({ drive: 'volumetricFlow', circulationRatio: 3.5 }))!,
+    ).toBe(false);
+  });
+
+  it('E12gamma (R7): the from-cycle drive reaches the RUN REQUEST on the cycle-linked pool', () => {
+    const state = makeState({
+      plate: {
+        wettedMode: 'floodedPool',
+        jet: authoredJet({ drive: 'fromCycle', circulationRatio: 2.5 }),
+      },
+      channels: fromCycleChannels(),
+      cycleResult: cycle([loop({ refrigerant: 'R404A', Pe: 1.2e5 })]),
+    });
+    const jet = requireInput(state).flooded?.jet;
+    expect(jet?.fromCycle).toBe(true);
+    expect(jet?.circulationRatio).toBe(2.5);
+    expect(jet !== undefined && 'nozzleVelocity' in jet).toBe(false);
+    // The MANUAL branch lowers it unchanged too. The selector is what stops a user authoring this;
+    // the lowering must not quietly rewrite the drive to something resolvable, because the engine's
+    // visible fromCycleUnresolved hard drop is the honest answer and the backstop.
+    const manual = selectEffectiveFloodedSpec(
+      makeState({
+        plate: { wettedMode: 'floodedPool', jet: authoredJet({ drive: 'fromCycle' }) },
+        channels: manualChannels({ refrigerantManual: 'R404A', inletPressureManual: 1.2e5 }),
+      }),
+    );
+    expect(manual?.jet?.fromCycle).toBe(true);
+  });
+
   it('the labeled escape hatch rides present-IFF-authored (absent ⇒ the correlation path)', () => {
     expect('chfMultiplier' in lowerJetUi(authoredJet())!).toBe(false);
     expect(lowerJetUi(authoredJet({ chfMultiplier: 2.5 }))?.chfMultiplier).toBe(2.5);

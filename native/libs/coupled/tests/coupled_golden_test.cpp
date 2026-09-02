@@ -91,6 +91,11 @@ cryo::PlateSimInput buildPlateInput(const json& in) {
                                        tg.at("w").get<double>(), tg.at("d").get<double>()};
     if (jt.contains("nozzleVelocity")) js.nozzleVelocity = jt.at("nozzleVelocity").get<double>();
     if (jt.contains("volumetricFlow")) js.volumetricFlow = jt.at("volumetricFlow").get<double>();
+    // E12γ: the from-cycle drive. On THIS runner it is the resolvable one — the coupled layer
+    // rewrites it from the re-solved cold loop at each of the three carryJetSpec sites.
+    if (jt.contains("fromCycle")) js.fromCycle = jt.at("fromCycle").get<bool>();
+    if (jt.contains("circulationRatio"))
+      js.circulationRatio = jt.at("circulationRatio").get<double>();
     if (jt.contains("chfMultiplier")) js.chfMultiplier = jt.at("chfMultiplier").get<double>();
     fl.jet = js;
   }

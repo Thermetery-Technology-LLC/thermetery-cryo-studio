@@ -1619,6 +1619,67 @@ void runPlatePhases() {
               switched.find("\"volumetricFlow\"") == std::string::npos,
           "E12beta (D-E12-5): switching the drive erases the stale drive key from the document");
 
+    // ---- E12γ (R7): the THIRD drive round-trips, exclusive, with its advanced CR ----
+    {
+      AppState c1;
+      c1.plate.wettedMode = WettedMode::FloodedPool;
+      PlateJetUI cJet = jet;
+      cJet.drive = JetDrive::FromCycle;
+      c1.plate.jet = cJet;
+      const std::string bare = c1.serializeDesign();
+      const nlohmann::json bareJet = nlohmann::json::parse(bare)["plate"]["jet"];
+      check(bareJet.value("fromCycle", false) && !bareJet.contains("nozzleVelocity") &&
+                !bareJet.contains("volumetricFlow") && !bareJet.contains("circulationRatio"),
+            "E12gamma (R7): the from-cycle drive serializes ALONE — no authored drive key, and no "
+            "circulationRatio invented (absent is the resolver's 1.0 floor, not a written value)");
+      AppState c2;
+      check(c2.loadDesign(bare).ok && c2.plate.jet.has_value() &&
+                c2.plate.jet->drive == JetDrive::FromCycle &&
+                !c2.plate.jet->circulationRatio.has_value(),
+            "E12gamma (R7): the from-cycle drive round-trips with CR still ABSENT");
+      // And it LOWERS as the engine's from-cycle spec, on a manual pool as much as a cycle one —
+      // the selector is what stops a user authoring this, the engine's hard drop is the backstop,
+      // and the lowering must not quietly rewrite the drive to something resolvable.
+      c2.plate.channels.source = ChannelsSource::Manual;
+      c2.plate.channels.refrigerantManual = "R404A";
+      c2.plate.channels.inletPressureManual = 120000;
+      const std::optional<FloodedPoolSpec> lowBare = c2.effectiveFloodedSpec();
+      check(lowBare.has_value() && lowBare->jet.has_value() && lowBare->jet->fromCycle &&
+                !lowBare->jet->nozzleVelocity.has_value() &&
+                !lowBare->jet->volumetricFlow.has_value() &&
+                !lowBare->jet->circulationRatio.has_value(),
+            "E12gamma (R7): the from-cycle drive lowers EXCLUSIVE onto FloodedJetSpec::fromCycle");
+
+      // The advanced circulation ratio: authored, written, read back, lowered — never clamped.
+      c2.plate.jet->circulationRatio = 3.5;
+      const std::string withCr = c2.serializeDesign();
+      check(nlohmann::json::parse(withCr)["plate"]["jet"].value("circulationRatio", 0.0) == 3.5,
+            "E12gamma (R7): an authored circulationRatio serializes verbatim");
+      AppState c3;
+      check(c3.loadDesign(withCr).ok && c3.plate.jet.has_value() &&
+                c3.plate.jet->circulationRatio == std::optional<double>(3.5),
+            "E12gamma (R7): circulationRatio round-trips VERBATIM (never clamped, never defaulted)");
+      c3.plate.channels.source = ChannelsSource::Manual;
+      c3.plate.channels.refrigerantManual = "R404A";
+      c3.plate.channels.inletPressureManual = 120000;
+      const std::optional<FloodedPoolSpec> lowCr = c3.effectiveFloodedSpec();
+      check(lowCr.has_value() && lowCr->jet.has_value() &&
+                lowCr->jet->circulationRatio == std::optional<double>(3.5),
+            "E12gamma (R7): circulationRatio reaches the runtime spec");
+      // CR rides the from-cycle drive ONLY. Toggling the drive away must not leave it behind, in
+      // the document or in the lowered spec — a stray CR is what all three readers call malformed.
+      c3.plate.jet->drive = JetDrive::Velocity;
+      const std::string switchedAway = c3.serializeDesign();
+      const nlohmann::json awayJet = nlohmann::json::parse(switchedAway)["plate"]["jet"];
+      check(!awayJet.contains("circulationRatio") && !awayJet.contains("fromCycle") &&
+                awayJet.contains("nozzleVelocity"),
+            "E12gamma (R7): switching off the from-cycle drive erases BOTH its keys");
+      const std::optional<FloodedPoolSpec> lowAway = c3.effectiveFloodedSpec();
+      check(lowAway.has_value() && lowAway->jet.has_value() && !lowAway->jet->fromCycle &&
+                !lowAway->jet->circulationRatio.has_value(),
+            "E12gamma (R7): …and the lowered spec carries neither");
+    }
+
     // ---- absent-section back-compat ----
     AppState s5;
     s5.plate.wettedMode = WettedMode::FloodedPool;
@@ -1660,6 +1721,14 @@ void runPlatePhases() {
     // tables (this one, design_lower_jet_test.cpp's two-reader-equality table, and the web
     // designFile.test.ts table). E12ε moved the old zero-extent row OUT of this table — a
     // zero-extent target is now PRESERVED (finding 7, pinned below) — and added rows 3, 10, 11.
+    // Then come the NINE E12γ from-cycle rows.
+    //
+    // SCOPE OF THE E12γ BLOCK, stated honestly (E12γ review, lens 2 §2.8): the positional
+    // correspondence of the from-cycle rows is with designFile.test.ts ONLY.
+    // design_lower_jet_test.cpp runs THIRTEEN E12γ rows rather than nine: it adds `CR above 10`,
+    // `CR below 1`, `CR zero` and `CR negative`, which are the lowering reader's own range rows.
+    // Its coverage is a strict superset, so nothing is missed; what is not true is that a reader
+    // can line the three from-cycle blocks up by index.
     struct BadCase { const char* json; const char* why; };
     const BadCase bad[] = {
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
@@ -1697,6 +1766,34 @@ void runPlatePhases() {
         {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
          R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,"chfMultiplier":"2.5"})",
          "11. an escape hatch present but not a number"},
+        // ---- E12γ (R7): the from-cycle rows, added to all three readers together ----
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":true,"nozzleVelocity":1})",
+         "E12gamma 1/9 fromCycle + velocity (two of three drives)"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":true,"volumetricFlow":1e-5})",
+         "E12gamma 2/9 fromCycle + flow (two of three drives)"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":true,"nozzleVelocity":1,)"
+         R"("volumetricFlow":1e-5})", "E12gamma 3/9 all three drives"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":false})",
+         "E12gamma 4/9 fromCycle false is not a drive (so: neither drive)"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":"yes"})",
+         "E12gamma 5/9 fromCycle non-boolean is not a drive"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":true,"circulationRatio":10.0001})",
+         "E12gamma 6/9 CR just past the ceiling"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":true,"circulationRatio":0.999})",
+         "E12gamma 7/9 CR just under the floor"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"nozzleVelocity":1,"circulationRatio":2})",
+         "E12gamma 8/9 CR on a non-from-cycle drive"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":true,"circulationRatio":"lots"})",
+         "E12gamma 9/9 non-numeric CR"},
     };
     for (const BadCase& c : bad) {
       AppState b;
@@ -1704,6 +1801,26 @@ void runPlatePhases() {
       check(rb.ok && !b.plate.jet.has_value(),
             std::string("E12beta: a malformed jet block stays absent — ") + c.why);
     }
+    // E12γ (R7): the CLOSED range is closed at BOTH ends — the endpoints are accepted verbatim, so
+    // a reader that had turned the range into an open one, or clamped instead of refusing, fails
+    // here rather than passing the malformed table by rejecting everything.
+    struct CrOk { const char* json; double expect; const char* what; };
+    const CrOk crOk[] = {
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":true,"circulationRatio":1})",
+         1.0, "CR at the 1.0 floor"},
+        {R"({"jets":9,"nozzleDiameter":0.001,"pitch":0.005,"standoff":0.004,)"
+         R"("target":{"x":0,"y":0,"w":0.02,"d":0.06},"fromCycle":true,"circulationRatio":10})",
+         10.0, "CR at the 10.0 ceiling"},
+    };
+    for (const CrOk& c : crOk) {
+      AppState a;
+      check(a.loadDesign(head + c.json + tail).ok && a.plate.jet.has_value() &&
+                a.plate.jet->drive == JetDrive::FromCycle &&
+                a.plate.jet->circulationRatio == std::optional<double>(c.expect),
+            std::string("E12gamma (R7): ") + c.what + " is ACCEPTED and carried verbatim");
+    }
+
     // `null` reads as ABSENT for an optional key (the E9/α density/cp house rule): the array loads
     // on the correlation path, it does not reject the block.
     {

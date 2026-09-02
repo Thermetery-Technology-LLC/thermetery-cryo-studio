@@ -27,14 +27,15 @@ generated or byte-gated by TypeScript.
 files carry large per-voxel arrays and are reviewed through the regeneration
 workflow below, not line-by-line.
 
-## System golden coverage (47 cases)
+## System golden coverage (48 cases)
 
-The enforced system suite contains **47** fixture pairs. The 15 foundational cases are listed
-below; subsequent E5, E7, E8, v0.4–v0.6, E9, and E12 cases are included in the same suite and
-protected by the count guard in `src/engine/validation/goldens.test.ts`.
+The enforced system suite contains **48** fixture pairs. The 15 foundational cases are listed
+below; subsequent E5, E7, E8, v0.4–v0.6, E9, E12, E12γ and E12δ cases are included in the same suite
+and protected by the count guard in `src/engine/validation/goldens.test.ts`.
 
-The four E12 cases are the jet-impingement effective-CHF family (all ADDITIVE — the 43 pre-E12
-pairs are byte-frozen across their addition, and the 46 pre-E12δ pairs across the fourth):
+The four E12/E12δ plate-and-coupled cases below are the jet-impingement effective-CHF family (all
+ADDITIVE — the 43 pre-E12 pairs are byte-frozen across their addition, and the 46 pre-E12δ pairs
+across the fourth):
 
 | caseId | kind | what it proves |
 |---|---|---|
@@ -48,6 +49,13 @@ Re-measured 2026-08-28 (E12δ): the first three rows above carried the pre-`13c7
 fully submerged centred top-surface array invalidated. Every number here is now read off the
 committed `expected/wasm-cpu/` fixtures and their firing pins in
 `src/engine/validation/goldens.test.ts`.
+
+The one E12γ case is the from-cycle drive (ADDITIVE again — all 46 earlier pairs are byte-frozen
+across its addition; `git diff --diff-filter=M` over `validation/` is empty):
+
+| caseId | kind | what it proves |
+|---|---|---|
+| `coupled-singlestage-r290-jet-fromcycle-chf` | coupled | the `fromCycle` drive resolved from the SOLVED cold loop at every probe of a CHF-bound coupled bracket — `volumetricFlow = mdot·(1−x_in)·CR/ρ_f(P_pool)` — with the resolution disclosed by `JET_FLOW_FROM_CYCLE` and no result-schema change (allowable 264.375 → 376.25 W, 14 → 15 solves, binding stays `chf`, M = 1.56×) |
 
 ### Foundational cases (15)
 

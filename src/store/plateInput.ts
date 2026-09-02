@@ -119,8 +119,21 @@ export function defaultSolveForUiState(): SolveForUiState {
   return { enabled: false, label: '', maxJunctionTemp: 358.15 };
 }
 
-/** Which drive quantity the jet array is authored with — EXCLUSIVE (D-E12-5). */
-export type PlateJetDrive = 'nozzleVelocity' | 'volumetricFlow';
+/**
+ * Which drive quantity the jet array is authored with — EXCLUSIVE (D-E12-5, three-way since E12γ).
+ * `fromCycle` carries NO authored number: the array-total flow is resolved in the COUPLED layer
+ * from the solved cold loop, so it is offered only while the pool source is cycle-linked (R7).
+ */
+export type PlateJetDrive = 'nozzleVelocity' | 'volumetricFlow' | 'fromCycle';
+
+/**
+ * E12γ (R7): the closed valid range for `PlateJetUI.circulationRatio`, mirroring the range all
+ * three design-file readers enforce (native `carryJetSpec` / `parseJetConfig`, web
+ * `sanitizeJetConfig`) and the native `kJetCirculationRatioMin/Max` constants. Named here so the
+ * UI field's clamp, the reader's rejection and the panel's copy cannot drift apart silently.
+ */
+export const JET_CIRCULATION_RATIO_MIN = 1;
+export const JET_CIRCULATION_RATIO_MAX = 10;
 
 /**
  * E12β (D-E12-1..6) jet-impingement UI state — the AUTHORING surface for the RUNTIME-ONLY
@@ -153,12 +166,24 @@ export interface PlateJetUI {
   standoff: number;
   /** Footprint the credit applies inside (plate-local, m — the HeatSourceRect convention). */
   target: FloodedJetTarget;
-  /** Which of the two drive numbers below is lowered and persisted (the D-E12-5 XOR). */
+  /** Which drive is lowered and persisted (the D-E12-5 XOR, three-way since E12γ). */
   drive: PlateJetDrive;
   /** Nozzle-exit velocity Un, m/s (drive 'nozzleVelocity'). */
   nozzleVelocity: number;
   /** ARRAY-TOTAL volumetric flow, m³/s (drive 'volumetricFlow'). */
   volumetricFlow: number;
+  /**
+   * E12γ (R7) ADVANCED field, riding the 'fromCycle' drive ONLY: the recirculation ratio the
+   * resolver multiplies the cycle's liquid flow by, `Q = ṁ(1 − x_in)·CR / ρf(P_pool)`. Valid range
+   * [JET_CIRCULATION_RATIO_MIN, JET_CIRCULATION_RATIO_MAX] — an out-of-range or misplaced value is
+   * MALFORMED for the whole block, not a dropped key like `chfMultiplier`, because the engine
+   * never sees CR (resolution is the coupled layer's) and a wrong CR is a wrong FLOW.
+   *
+   * Absent is NOT "1 written down": it is the absent key, and the resolver's own 1.0 floor
+   * (direct-fed, the conservative reading) applies. The distinction is kept because the native
+   * lowering reader keeps it and the two are pinned equal on the same bytes.
+   */
+  circulationRatio?: number;
   /**
    * D-E12-6 LABELED escape hatch: an explicit multiplier that BYPASSES the correlation (and every
    * envelope test on its inputs) while keeping the same cap/floor and the same applied labeling.
@@ -185,9 +210,15 @@ export function defaultPlateJetUI(): PlateJetUI {
  * E12β (D-E12-3): lower the persisted jet UI state onto the RUNTIME FloodedJetSpec. Values are
  * carried VERBATIM — the engine owns every validation and the whole two-class envelope, and its
  * warnings are the user-facing verdict (this layer must not pre-empt them). The drive lowers
- * EXCLUSIVE (exactly one of nozzleVelocity / volumetricFlow), which is the D-E12-5 XOR: writing
- * both is the spec error that DROPS the credit, so the lowering must never manufacture the other
- * half. Mirror of native `lowerJetUi` (app_state.cpp).
+ * EXCLUSIVE (exactly one of nozzleVelocity / volumetricFlow / fromCycle), which is the D-E12-5 XOR
+ * as E12γ R1 extended it: authoring two is the spec error that DROPS the credit, so the lowering
+ * must never manufacture another half. Mirror of native `lowerJetUi` (app_state.cpp).
+ *
+ * E12γ (R7): the from-cycle drive lowers as the FLAG alone — the coupled layer rewrites it to a
+ * concrete `volumetricFlow` before the plate solve, and a plate-local run must reach the plate
+ * module unresolved so it hard-drops visibly (`fromCycleUnresolved`) rather than silently
+ * inheriting some invented flow. `circulationRatio` rides that drive only, so a stale ratio left
+ * over from a drive toggle can never reach the resolver.
  */
 export function lowerJetUi(jet: PlateJetUI | undefined): FloodedJetSpec | undefined {
   if (!jet) return undefined;
@@ -199,8 +230,11 @@ export function lowerJetUi(jet: PlateJetUI | undefined): FloodedJetSpec | undefi
     target: { x: jet.target.x, y: jet.target.y, w: jet.target.w, d: jet.target.d },
   };
   if (jet.drive === 'volumetricFlow') spec.volumetricFlow = jet.volumetricFlow;
+  else if (jet.drive === 'fromCycle') spec.fromCycle = true;
   else spec.nozzleVelocity = jet.nozzleVelocity;
   // Present-IFF-authored (never `chfMultiplier: undefined` in the literal — the house rule).
+  if (jet.drive === 'fromCycle' && jet.circulationRatio !== undefined)
+    spec.circulationRatio = jet.circulationRatio;
   if (jet.chfMultiplier !== undefined) spec.chfMultiplier = jet.chfMultiplier;
   return spec;
 }

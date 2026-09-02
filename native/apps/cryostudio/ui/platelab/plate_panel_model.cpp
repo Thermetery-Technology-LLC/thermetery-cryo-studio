@@ -545,4 +545,57 @@ std::optional<std::string> jetFootprintNote(
   return std::nullopt;
 }
 
+// --- E12γ from-cycle drive policy (pure; see the header for the contract) ----------------------
+
+JetFromCycleAvailability jetFromCycleAvailability(bool poolFromCycleSource,
+                                                 bool poolSpecResolved) {
+  JetFromCycleAvailability out;
+  if (!poolFromCycleSource) {
+    out.enabled = false;
+    out.tooltip = "Needs a cycle-linked pool: the flow would be resolved as Q = ṁ(1 − x_in)·CR / "
+                  "ρf(P_pool) — the LIQUID fraction only, at the direct-fed circulation-ratio "
+                  "floor of 1 — and a manual pool has no solved loop to read ṁ and x_in from.";
+    return out;
+  }
+  if (!poolSpecResolved) {
+    out.enabled = false;
+    out.tooltip = "Needs a SOLVED cycle: the flow would be resolved as Q = ṁ(1 − x_in)·CR / "
+                  "ρf(P_pool) — the LIQUID fraction only, at the direct-fed circulation-ratio "
+                  "floor of 1 — and this pool is cycle-linked but its loop has not been solved "
+                  "yet, so there is no ṁ or x_in to read.";
+    return out;
+  }
+  out.enabled = true;
+  out.tooltip = "Resolves the array-total flow from the solved cycle as Q = ṁ(1 − x_in)·CR / "
+                "ρf(P_pool) — the LIQUID fraction only, since flash gas does not pass the "
+                "nozzles, with the circulation ratio at its direct-fed floor of 1 unless you set "
+                "one.";
+  return out;
+}
+
+std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
+                                                bool poolFromCycleSource, bool poolSpecResolved,
+                                                bool cycleGraphStale) {
+  if (drive != cryo::app::JetDrive::FromCycle) return std::nullopt;
+  if (!poolFromCycleSource) {
+    return std::string(
+        "This jet is driven from the cycle, but the pool source is manual — there is no solved "
+        "loop to resolve the flow from, so the solve will refuse the credit "
+        "(fromCycleUnresolved).");
+  }
+  if (!poolSpecResolved) {
+    return std::string(
+        "This jet is driven from the cycle, but the linked loop has not been solved yet — there "
+        "is no solved loop to resolve the flow from, so the solve will refuse the credit "
+        "(fromCycleUnresolved). Solve the cycle first.");
+  }
+  if (cycleGraphStale) {
+    return std::string(
+        "This jet is driven from the cycle, but the graph has changed since the loop was solved — "
+        "the run recompiles it, and if it no longer compiles the plate solves on its own and "
+        "refuses the credit (fromCycleUnresolved). Re-solve the cycle to be sure.");
+  }
+  return std::nullopt;
+}
+
 }  // namespace cryostudio::ui
