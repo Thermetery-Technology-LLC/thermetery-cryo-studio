@@ -91,11 +91,8 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
   const bool open = ImGui::Begin("Transient load", &ui.open);
   ImGui::PopStyleVar();
   if (open) {
-    // D-E9-9 frozen-pool caveat — the α scope the UI must state plainly.
-    panel::hintText(
-        "\xCE\xB1 scope: the plate marches against the pool/coolant state frozen at t = 0 "
-        "(boil-off + loop dynamics are staged \xCE\xB2/\xCE\xB3). Backward-Euler, lumped thermal "
-        "mass from the material density \xC3\x97 cp.");
+    // Scope is posture-neutral: the selected frozen/dynamic row below owns the boundary claim.
+    panel::hintText(transientScopeNote());
     ImGui::Separator();
 
     // Top band: controls (spec + Run/CANCEL + progress).

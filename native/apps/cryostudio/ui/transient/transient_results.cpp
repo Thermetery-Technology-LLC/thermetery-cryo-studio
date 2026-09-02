@@ -87,7 +87,7 @@ void drawTransientResultsSection(const TransientLiveData& live,
 
   // [QW-5] the march series leaves the app as data, not a screenshot (the only CSV affordance
   // used to be profile IMPORT).
-  if (controller.exportCsv) {
+  if (controller.exportCsv && !live.timeS.empty()) {
     if (ImGui::Button("Export CSV\xE2\x80\xA6")) controller.exportCsv();
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip(

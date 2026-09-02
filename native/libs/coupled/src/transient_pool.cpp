@@ -57,22 +57,58 @@ TransientCycleDraw acceptDraw(const Probe& p, bool atCapacity, bool atFloor) {
 }  // namespace
 
 TransientLoopCapacity evaluateTransientLoopCapacity(const cryo::SystemSpec& cycleSpec,
-                                                    cryo::PropsAPI& props) {
+                                                    cryo::PropsAPI& props,
+                                                    const TransientCancelPredicate& shouldCancel,
+                                                    const TransientSetupPhaseCallback& onPhase) {
   TransientLoopCapacity out;
+  const auto cancelled = [&]() { return shouldCancel && shouldCancel(); };
+  const auto phase = [&](const char* note) {
+    if (onPhase) onPhase(note);
+  };
+  if (cancelled()) {
+    out.cancelled = true;
+    return out;
+  }
+  phase("checking cycle reference...");
   const detail::ReferenceCtx ref = detail::resolveReference(cycleSpec, props);
+  if (cancelled()) {
+    out.cancelled = true;
+    return out;
+  }
   out.QrefW = ref.Qref;
   const std::function<bool(double)> cycFeasibleAt = [&](double Qtotal) -> bool {
     return detail::cycleFeasible(
         cryo::cycle::solveSystem(detail::withImposedLoad(cycleSpec, Qtotal), props), props);
   };
-  if (!(std::isfinite(ref.Qref) && ref.Qref > 0) || !cycFeasibleAt(ref.Qref)) {
+  if (!(std::isfinite(ref.Qref) && ref.Qref > 0)) {
     out.error = "the attached cycle does not converge at its reference load";
     return out;
   }
-  const detail::LoopCap cap = detail::loopCapacity(cycFeasibleAt, ref.Qref);
+  const bool referenceFeasible = cycFeasibleAt(ref.Qref);
+  if (cancelled()) {
+    out.cancelled = true;
+    return out;
+  }
+  if (!referenceFeasible) {
+    out.error = "the attached cycle does not converge at its reference load";
+    return out;
+  }
+  phase("finding loop capacity...");
+  const detail::LoopCap cap = detail::loopCapacity(cycFeasibleAt, ref.Qref, shouldCancel);
+  if (cap.cancelled || cancelled()) {
+    out.cancelled = true;
+    return out;
+  }
   out.capacityW = cap.x;
   out.bounded = cap.bounded;
-  out.turndownFloorW = detail::turndownFloorOf(cycFeasibleAt, ref.Qref);
+  phase("finding loop turndown floor...");
+  const detail::TurndownFloor floor =
+      detail::turndownFloorOf(cycFeasibleAt, ref.Qref, shouldCancel);
+  if (floor.cancelled || cancelled()) {
+    out.cancelled = true;
+    return out;
+  }
+  out.turndownFloorW = floor.x;
   out.ok = true;
   return out;
 }

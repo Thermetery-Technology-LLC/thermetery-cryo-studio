@@ -12,6 +12,7 @@ import type { CameraPose } from '../../store/uiPrefsStore';
 import type {
   CadPlan,
   CameraFrame,
+  LoadStackBoxPlan,
   OverlayColorPlan,
   PortGizmoPlan,
   SlicePlan,
@@ -54,6 +55,8 @@ export interface ViewportRuntimeDeps {
 export interface ViewportSceneSnapshot {
   cad: CadPlan;
   showCad: boolean;
+  /** Visual IHS/source package layers; deliberately independent of the CAD visibility toggle. */
+  loadStack: readonly LoadStackBoxPlan[];
   voxels: VoxelPlan | null;
   overlay: OverlayColorPlan | null;
   slice: SlicePlan | null;
@@ -115,6 +118,7 @@ export class PlateViewportRuntime {
   private disposed = false;
   private snapshot: ViewportSceneSnapshot | null = null;
   private cadMeshes: THREE.Mesh[] = [];
+  private loadStackMeshes: THREE.Mesh[] = [];
   private voxelMesh: THREE.InstancedMesh | null = null;
   private marker: THREE.Mesh | null = null;
   private portGizmos: THREE.Mesh[] = [];
@@ -230,6 +234,7 @@ export class PlateViewportRuntime {
     if (!previous || previous.cad !== next.cad) this.replaceCad(next.cad);
     if (!previous || previous.showCad !== next.showCad || previous.cad !== next.cad)
       this.setCadVisible(next.showCad);
+    if (!previous || previous.loadStack !== next.loadStack) this.replaceLoadStack(next.loadStack);
 
     const voxelsChanged = !previous || previous.voxels !== next.voxels;
     if (voxelsChanged) this.replaceVoxels(next.voxels, next.overlay);
@@ -290,7 +295,7 @@ export class PlateViewportRuntime {
   /**
    * Raycast the cursor against the SURFACE-VOXEL mesh only and return the hit
    * instance id (null on a miss). Deliberately targets `this.voxelMesh` alone,
-   * so the translucent CAD overlay, the Tmax marker, and the port gizmos never
+   * so the translucent CAD/load-stack overlays, the Tmax marker, and the port gizmos never
    * produce a temperature hit (D-V4-5: CAD carries no field). The InstancedMesh
    * raycast honours `.count`, so a sliced-away z-region is not pickable either.
    * `offsetX/offsetY` are pixels within the viewport container (canvas origin).
@@ -332,6 +337,31 @@ export class PlateViewportRuntime {
 
   private setCadVisible(visible: boolean): void {
     for (const mesh of this.cadMeshes) mesh.visible = visible;
+  }
+
+  private replaceLoadStack(plans: readonly LoadStackBoxPlan[]): void {
+    for (const mesh of this.loadStackMeshes) disposeMesh(this.scene, mesh);
+    this.loadStackMeshes = [];
+    for (const plan of plans) {
+      const geometry = new THREE.BoxGeometry(...plan.size);
+      const material = new THREE.MeshStandardMaterial({
+        color: plan.colorHex,
+        metalness: plan.role === 'ihs' ? 0.45 : 0.08,
+        roughness: plan.role === 'ihs' ? 0.42 : 0.62,
+        transparent: true,
+        opacity: plan.opacity,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(...plan.worldCenter);
+      // Draw translucent package layers before equal-depth CAD surfaces (renderOrder 0), while
+      // keeping orange sources above the cyan IHS when their projected faces coincide.
+      mesh.renderOrder = plan.role === 'ihs' ? -2 : -1;
+      mesh.userData.loadStackRole = plan.role;
+      mesh.userData.sourceIndex = plan.sourceIndex;
+      this.scene.add(mesh);
+      this.loadStackMeshes.push(mesh);
+    }
   }
 
   private replaceVoxels(plan: VoxelPlan | null, overlay: OverlayColorPlan | null): void {
@@ -430,6 +460,7 @@ export class PlateViewportRuntime {
     if (!current) return;
     this.replaceCad(current.cad);
     this.setCadVisible(current.showCad);
+    this.replaceLoadStack(current.loadStack);
     this.replaceVoxels(current.voxels, current.overlay);
     this.applySlice(current.slice);
     this.replacePorts(current.ports);
@@ -445,6 +476,8 @@ export class PlateViewportRuntime {
     this.controls.dispose();
     for (const mesh of this.cadMeshes) disposeMesh(this.scene, mesh);
     this.cadMeshes = [];
+    for (const mesh of this.loadStackMeshes) disposeMesh(this.scene, mesh);
+    this.loadStackMeshes = [];
     disposeMesh(this.scene, this.voxelMesh);
     disposeMesh(this.scene, this.marker);
     this.voxelMesh = null;

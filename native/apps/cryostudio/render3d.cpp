@@ -76,6 +76,7 @@ constexpr double kMaxElevationDeg = 89.0;
 constexpr Vec3 kCadColor{100.0 / 255.0, 128.0 / 255.0, 156.0 / 255.0};
 constexpr double kCadOpacity = 0.55;
 constexpr double kCadGhostOpacity = 0.12;
+constexpr int kCadLayer = 3;
 
 std::uint8_t toByte(double v) {
   return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0));
@@ -91,51 +92,103 @@ void blendOver(std::array<std::uint8_t, 4>& dst, const Vec3& srcRgb, double alph
   dst[3] = 255;
 }
 
-// One projected, shaded, sortable CAD triangle.
+// One projected, shaded, sortable translucent triangle.
 struct RasterTri {
   double x0, y0, x1, y1, x2, y2;  // screen
   double d0, d1, d2;             // per-vertex view distances (for depth interpolation)
   double centroidDist;          // for painter's sort (far → near)
   Vec3 rgb;                     // base color * shade
   double alpha;
+  int layer;  // equal-depth tie break: smaller values are composited first/underneath
 };
 
-// Rasterize the CAD `surfaces` through `cam` into `img`. When `occluderDepth` is non-null (the
-// voxel field's per-pixel nearest distance) a fragment more than `depthBias` behind the occluder
-// is skipped, so the far side of the translucent shell stays hidden behind the plate. Triangles
-// are painter-sorted (far first) so the alpha-over blend composites the translucent surface
-// correctly. DoubleSide: faces are lit by |n·light|, drawn regardless of winding.
-void rasterizeCadSurfaces(std::vector<std::array<std::uint8_t, 4>>& img, int w, int h,
-                          const OrbitCamera& cam, const std::vector<CadSurfaceRef>& surfaces,
-                          const std::vector<double>* occluderDepth, double depthBias) {
+void appendRasterTriangles(std::vector<RasterTri>& tris, const std::vector<float>& positions,
+                           const Vec3& color, double alpha, int layer, const OrbitCamera& cam,
+                           int w, int h) {
+  const std::size_t triCount = positions.size() / 9;
+  tris.reserve(tris.size() + triCount);
+  for (std::size_t t = 0; t < triCount; ++t) {
+    const std::size_t o = t * 9;
+    const Vec3 v0{positions[o + 0], positions[o + 1], positions[o + 2]};
+    const Vec3 v1{positions[o + 3], positions[o + 4], positions[o + 5]};
+    const Vec3 v2{positions[o + 6], positions[o + 7], positions[o + 8]};
+    const ScreenPoint a = projectScreenPoint(cam, v0, w, h);
+    const ScreenPoint b = projectScreenPoint(cam, v1, w, h);
+    const ScreenPoint c = projectScreenPoint(cam, v2, w, h);
+    if (!a.ok || !b.ok || !c.ok) continue;  // no near-plane clipping; skip straddling tris
+    const Vec3 n = normalize(cross(sub(v1, v0), sub(v2, v0)));
+    const double shade = 0.35 + 0.65 * std::fabs(dot(n, cam.light));
+    tris.push_back(RasterTri{a.sx,
+                             a.sy,
+                             b.sx,
+                             b.sy,
+                             c.sx,
+                             c.sy,
+                             a.dist,
+                             b.dist,
+                             c.dist,
+                             (a.dist + b.dist + c.dist) / 3.0,
+                             Vec3{color[0] * shade, color[1] * shade, color[2] * shade},
+                             alpha,
+                             layer});
+  }
+}
+
+std::vector<float> boxTriangleSoup(const RenderBox3D& box) {
+  const Vec3& mn = box.bounds[0];
+  const Vec3& mx = box.bounds[1];
+  for (int axis = 0; axis < 3; ++axis)
+    if (!std::isfinite(mn[axis]) || !std::isfinite(mx[axis]) || !(mx[axis] > mn[axis])) return {};
+  const std::array<Vec3, 8> v{{{mn[0], mn[1], mn[2]},
+                               {mx[0], mn[1], mn[2]},
+                               {mx[0], mx[1], mn[2]},
+                               {mn[0], mx[1], mn[2]},
+                               {mn[0], mn[1], mx[2]},
+                               {mx[0], mn[1], mx[2]},
+                               {mx[0], mx[1], mx[2]},
+                               {mn[0], mx[1], mx[2]}}};
+  constexpr int faces[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7},
+                                 {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5},
+                                 {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}};
+  std::vector<float> out;
+  out.reserve(12 * 9);
+  for (const auto& face : faces)
+    for (const int vertex : face)
+      for (int axis = 0; axis < 3; ++axis)
+        out.push_back(static_cast<float>(v[static_cast<std::size_t>(vertex)][axis]));
+  return out;
+}
+
+// Rasterize CAD plus authored load-stack boxes through one camera. When `occluderDepth` is
+// non-null (the voxel field's nearest distance), fragments behind the opaque field are skipped.
+// The stable painter order is far-to-near; explicit equal-depth layers put IHS under source
+// footprints and both beneath CAD geometry.
+void rasterizeTranslucentSurfaces(std::vector<std::array<std::uint8_t, 4>>& img, int w, int h,
+                                  const OrbitCamera& cam,
+                                  const std::vector<CadSurfaceRef>& surfaces,
+                                  const std::vector<RenderBox3D>* loadStack,
+                                  const std::vector<double>* occluderDepth, double depthBias) {
   if (w <= 0 || h <= 0) return;
   std::vector<RasterTri> tris;
-  for (const CadSurfaceRef& s : surfaces) {
-    if (!s.positions) continue;
-    const std::vector<float>& p = *s.positions;
-    const std::size_t triCount = p.size() / 9;
-    tris.reserve(tris.size() + triCount);
-    const double alpha = s.ghost ? kCadGhostOpacity : kCadOpacity;
-    for (std::size_t t = 0; t < triCount; ++t) {
-      const std::size_t o = t * 9;
-      const Vec3 v0{p[o + 0], p[o + 1], p[o + 2]};
-      const Vec3 v1{p[o + 3], p[o + 4], p[o + 5]};
-      const Vec3 v2{p[o + 6], p[o + 7], p[o + 8]};
-      const ScreenPoint a = projectScreenPoint(cam, v0, w, h);
-      const ScreenPoint b = projectScreenPoint(cam, v1, w, h);
-      const ScreenPoint c = projectScreenPoint(cam, v2, w, h);
-      if (!a.ok || !b.ok || !c.ok) continue;  // no near-plane clipping; skip straddling tris
-      const Vec3 n = normalize(cross(sub(v1, v0), sub(v2, v0)));
-      const double shade = 0.35 + 0.65 * std::fabs(dot(n, cam.light));
-      tris.push_back(RasterTri{a.sx, a.sy, b.sx, b.sy, c.sx, c.sy, a.dist, b.dist, c.dist,
-                               (a.dist + b.dist + c.dist) / 3.0,
-                               Vec3{kCadColor[0] * shade, kCadColor[1] * shade, kCadColor[2] * shade},
-                               alpha});
+  if (loadStack != nullptr) {
+    for (const RenderBox3D& box : *loadStack) {
+      const std::vector<float> boxPositions = boxTriangleSoup(box);
+      const Vec3 color{box.colorRgb[0] / 255.0, box.colorRgb[1] / 255.0,
+                       box.colorRgb[2] / 255.0};
+      appendRasterTriangles(tris, boxPositions, color, box.opacity, box.layer, cam, w, h);
     }
   }
-  // Painter's algorithm: far (largest distance) first, so nearer faces blend on top.
-  std::stable_sort(tris.begin(), tris.end(),
-                   [](const RasterTri& p, const RasterTri& q) { return p.centroidDist > q.centroidDist; });
+  for (const CadSurfaceRef& surface : surfaces) {
+    if (!surface.positions) continue;
+    appendRasterTriangles(tris, *surface.positions, kCadColor,
+                          surface.ghost ? kCadGhostOpacity : kCadOpacity, kCadLayer, cam, w, h);
+  }
+  // Painter's algorithm: far (largest distance) first. At equal depth, authored box layers sort
+  // IHS before sources before CAD; stable_sort preserves authored order within a layer.
+  std::stable_sort(tris.begin(), tris.end(), [](const RasterTri& p, const RasterTri& q) {
+    if (p.centroidDist != q.centroidDist) return p.centroidDist > q.centroidDist;
+    return p.layer < q.layer;
+  });
 
   for (const RasterTri& t : tris) {
     const double area = (t.x1 - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (t.y1 - t.y0);
@@ -326,7 +379,8 @@ std::int32_t pickSurfaceVoxel(const OrbitCamera& cam, const cryo::VoxelGridInfo&
 std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w,
                                                          int h, double azimuthDeg,
                                                          double elevationDeg, int maxLayers,
-                                                         const std::vector<CadSurfaceRef>* cadOverlay) {
+                                                         const std::vector<CadSurfaceRef>* cadOverlay,
+                                                         const std::vector<RenderBox3D>* loadStack) {
   const std::array<std::uint8_t, 4> bg{28, 28, 34, 255};
   std::vector<std::array<std::uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
                                                    static_cast<std::size_t>(std::max(0, h)),
@@ -418,10 +472,12 @@ std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimRes
   std::stable_sort(splats.begin(), splats.end(),
                    [](const Splat& a, const Splat& b) { return a.depth < b.depth; });
 
-  // Per-pixel nearest opaque distance (-view.z, > 0), for the optional CAD overlay depth test.
+  // Per-pixel nearest opaque distance (-view.z, > 0), for translucent CAD/load-stack depth tests.
   // Only allocated when an overlay is requested — --dump-3d keeps its exact prior work.
   std::vector<double> zbuf;
-  const bool wantDepth = cadOverlay != nullptr && !cadOverlay->empty();
+  const bool haveCadOverlay = cadOverlay != nullptr && !cadOverlay->empty();
+  const bool haveLoadStack = loadStack != nullptr && !loadStack->empty();
+  const bool wantDepth = haveCadOverlay || haveLoadStack;
   if (wantDepth)
     zbuf.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h),
                 std::numeric_limits<double>::infinity());
@@ -439,24 +495,31 @@ std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimRes
     }
   }
 
-  if (wantDepth) rasterizeCadSurfaces(img, w, h, cam, *cadOverlay, &zbuf, dx);
+  if (wantDepth) {
+    static const std::vector<CadSurfaceRef> kNoCad;
+    rasterizeTranslucentSurfaces(img, w, h, cam, haveCadOverlay ? *cadOverlay : kNoCad,
+                                 haveLoadStack ? loadStack : nullptr, &zbuf, dx);
+  }
   return img;
 }
 
 std::vector<std::array<std::uint8_t, 4>> renderCadPreview3D(
     const std::vector<CadSurfaceRef>& surfaces, const Vec3& boundsMin, const Vec3& boundsMax,
-    int w, int h, double azimuthDeg, double elevationDeg) {
+    int w, int h, double azimuthDeg, double elevationDeg,
+    const std::vector<RenderBox3D>* loadStack) {
   const std::array<std::uint8_t, 4> bg{28, 28, 34, 255};
   std::vector<std::array<std::uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
                                                    static_cast<std::size_t>(std::max(0, h)),
                                                bg);
-  if (w <= 0 || h <= 0 || surfaces.empty()) return img;
+  const bool haveLoadStack = loadStack != nullptr && !loadStack->empty();
+  if (w <= 0 || h <= 0 || (surfaces.empty() && !haveLoadStack)) return img;
   const Vec3 center{0.5 * (boundsMin[0] + boundsMax[0]), 0.5 * (boundsMin[1] + boundsMax[1]),
                     0.5 * (boundsMin[2] + boundsMax[2])};
   const double maxExt = std::max({boundsMax[0] - boundsMin[0], boundsMax[1] - boundsMin[1],
                                   boundsMax[2] - boundsMin[2], 1e-4});
   const OrbitCamera cam = makeOrbitCamera(center, maxExt, w, h, azimuthDeg, elevationDeg);
-  rasterizeCadSurfaces(img, w, h, cam, surfaces, nullptr, 0.0);
+  rasterizeTranslucentSurfaces(img, w, h, cam, surfaces,
+                               haveLoadStack ? loadStack : nullptr, nullptr, 0.0);
   return img;
 }
 

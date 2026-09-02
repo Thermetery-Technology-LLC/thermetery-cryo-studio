@@ -163,8 +163,32 @@ struct PlateViewportGeometry {
   const std::vector<cryo::TriangleMesh>* bodies{nullptr};
   const std::vector<int>* hiddenBodies{nullptr};
   std::optional<std::array<std::array<double, 3>, 2>> bounds;
+  const std::vector<cryo::HeatSourceRect>* loadSources{nullptr};
+  /// Authored plate-local IHS footprint. Kept by value because it is tiny and because the render
+  /// key must observe a geometry edit even if the mesh containers retain their addresses.
+  std::optional<cryo::IhsBlockSpec> ihsBlock;
   std::uint64_t inputRevision{0};
 };
+
+using PlateViewportBox = std::array<std::array<double, 3>, 2>;  // [min,max], world metres
+
+inline constexpr double kPlateSourceLayerThicknessM = 1e-3;
+enum class PlateLoadStackRole : uint8_t { Ihs, Source };
+struct PlateLoadStackBox {
+  PlateLoadStackRole role{PlateLoadStackRole::Ihs};
+  std::optional<std::size_t> sourceIndex;
+  PlateViewportBox bounds{};
+  std::array<uint8_t, 3> colorRgb{};
+  double opacity{0.0};
+  int layer{0};
+  bool operator==(const PlateLoadStackBox&) const = default;
+};
+
+/// Build deterministic viewport annotations beneath the original mesh min-z face. The IHS is
+/// emitted first against the plate; a fully covered source sits below the IHS, while an off-slab
+/// source touches the plate directly. Sources use a stable 1 mm visual thickness because the load
+/// model itself is planar. Invalid bounds yield no plan; invalid individual footprints are skipped.
+std::vector<PlateLoadStackBox> plateViewportLoadStack(const PlateViewportGeometry& geometry);
 
 /// Compact identity of what a frame would upload; a change re-renders exactly once (the pre-solve
 /// preview's initial paint, a mesh/hidden/camera edit, a mode/overlay toggle, a new field).
@@ -186,6 +210,8 @@ struct PlateViewportRenderKey {
   /// exactly once; inert in every other mode because nothing else reads hfAz/hfEl.
   double hfAz{0.0};
   double hfEl{0.0};
+  /// Derived annotation geometry is keyed independently of inputRevision as a stale-frame pin.
+  std::vector<PlateLoadStackBox> loadStack;
   std::vector<int> hidden;
   bool operator==(const PlateViewportRenderKey&) const = default;
 };

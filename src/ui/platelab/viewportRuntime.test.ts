@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { ChannelResult, PlateChannelsResult, PlateSimResult } from '../../engine/types';
 import {
   buildCadPlan,
+  buildLoadStackPlan,
   buildOverlayColorPlan,
   buildPortGizmoPlan,
   buildSlicePlan,
@@ -246,6 +247,14 @@ function plans(): {
     [],
   );
   const slice = buildSlicePlan(voxels, 50);
+  const loadStack = buildLoadStackPlan(
+    [
+      [0, 0, 0],
+      [0.01, 0.01, 0.02],
+    ],
+    [{ x: 0.002, y: 0.002, w: 0.004, d: 0.004, power: 100 }],
+    { x: 0.001, y: 0.001, w: 0.008, d: 0.008, thicknessMm: 2 },
+  );
   const ports = buildPortGizmoPlan(
     [
       [0, 0, 0],
@@ -256,14 +265,15 @@ function plans(): {
     { shape: 'sphere', center: [0.01, 0.005, 0.01], radius: 0.001 },
   );
   return {
-    temperature: { cad, showCad: true, voxels, overlay: temperature, slice, ports },
-    quality: { cad, showCad: false, voxels, overlay: qualityColors, slice, ports },
+    temperature: { cad, showCad: true, loadStack, voxels, overlay: temperature, slice, ports },
+    quality: { cad, showCad: false, loadStack, voxels, overlay: qualityColors, slice, ports },
     qualityColors,
   };
 }
 
 interface RuntimeInternals {
   cadMeshes: THREE.Mesh[];
+  loadStackMeshes: THREE.Mesh[];
   voxelMesh: THREE.InstancedMesh | null;
   marker: THREE.Mesh | null;
   portGizmos: THREE.Mesh[];
@@ -340,6 +350,7 @@ describe('PlateViewportRuntime', () => {
     const first = internals(harness.runtime);
     expect(first.cadMeshes).toHaveLength(1);
     expect(first.cadMeshes[0].visible).toBe(true);
+    expect(first.loadStackMeshes).toHaveLength(2);
     expect(first.voxelMesh?.count).toBe(1);
     expect(first.marker).not.toBeNull();
     expect(first.portGizmos).toHaveLength(2);
@@ -364,6 +375,7 @@ describe('PlateViewportRuntime', () => {
     expect(geometryDisposed).toHaveBeenCalledOnce();
     expect(materialDisposed).toHaveBeenCalledOnce();
     expect(internals(harness.runtime).cadMeshes[0].visible).toBe(false);
+    expect(internals(harness.runtime).loadStackMeshes.every((mesh) => mesh.visible)).toBe(true);
 
     harness.runtime.dispose();
     harness.runtime.dispose();
@@ -395,6 +407,8 @@ describe('PlateViewportRuntime', () => {
     expect(restored.count).toBe(1); // the active 50% slice was replayed
     expect(harness.runtime.captureCamera()).toEqual(pose);
     expect(internals(harness.runtime).cadMeshes[0].visible).toBe(false);
+    expect(internals(harness.runtime).loadStackMeshes).toHaveLength(2);
+    expect(internals(harness.runtime).loadStackMeshes.every((mesh) => mesh.visible)).toBe(true);
     expect(internals(harness.runtime).portGizmos).toHaveLength(2);
     const wanted = Array.from(scene.qualityColors.colors.slice(3, 6));
     const actual = instanceRgb(restored, 1); // hidden layer still carries the active overlay
@@ -416,6 +430,39 @@ describe('PlateViewportRuntime', () => {
     const hiddenLayer = instanceRgb(mesh, 1);
     const wanted = Array.from(scene.qualityColors.colors.slice(3, 6));
     hiddenLayer.forEach((value, index) => expect(value).toBeCloseTo(wanted[index], 6));
+    harness.runtime.dispose();
+  });
+
+  it('keeps IHS/source boxes visible with a solved voxel field across CAD-only toggle changes', () => {
+    const harness = createRuntime();
+    const scene = plans();
+    harness.runtime.apply(scene.temperature);
+    const boxes = [...internals(harness.runtime).loadStackMeshes];
+    expect(boxes.map((mesh) => mesh.userData.loadStackRole)).toEqual(['ihs', 'source']);
+    expect(boxes.map((mesh) => mesh.renderOrder)).toEqual([-2, -1]);
+    expect(boxes[1].position.z).toBeCloseTo(-0.0025, 12);
+
+    harness.runtime.apply({ ...scene.temperature, showCad: false });
+    const solvedWithoutCad = internals(harness.runtime);
+    expect(solvedWithoutCad.cadMeshes[0].visible).toBe(false);
+    expect(solvedWithoutCad.voxelMesh).not.toBeNull();
+    expect(solvedWithoutCad.voxelMesh?.visible).toBe(true);
+    expect(solvedWithoutCad.loadStackMeshes).toEqual(boxes);
+    expect(solvedWithoutCad.loadStackMeshes[0].userData.loadStackRole).toBe('ihs');
+    expect(boxes.every((mesh) => mesh.visible)).toBe(true);
+
+    harness.runtime.apply({ ...scene.temperature, showCad: true });
+    expect(internals(harness.runtime).loadStackMeshes).toEqual(boxes);
+    expect(boxes.every((mesh) => mesh.visible)).toBe(true);
+
+    const geometryDisposed = vi.fn();
+    const materialDisposed = vi.fn();
+    boxes[0].geometry.addEventListener('dispose', geometryDisposed);
+    (boxes[0].material as THREE.Material).addEventListener('dispose', materialDisposed);
+    harness.runtime.apply({ ...scene.temperature, loadStack: [] });
+    expect(geometryDisposed).toHaveBeenCalledOnce();
+    expect(materialDisposed).toHaveBeenCalledOnce();
+    expect(internals(harness.runtime).loadStackMeshes).toEqual([]);
     harness.runtime.dispose();
   });
 

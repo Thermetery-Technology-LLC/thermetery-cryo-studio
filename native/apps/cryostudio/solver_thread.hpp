@@ -210,13 +210,14 @@ class SolverThread {
   // Submit a transient march (UI thread). Coalescing: replaces any not-yet-started transient job.
   // The worker builds the pool SatTable when needed (floodedPool / nucleatePool bath — "the worker
   // owns props", the submitPlateAuto pattern; E0 modes need none), then runs
-  // cryo::plate::runTransient with a per-step callback that (1) publishes token-tagged progress
-  // (pct = stepIndex/totalSteps, note "t = … s") and (2) returns false once a
-  // requestTransientCancel() issued AT OR AFTER this job's submit has fired — no mid-solve cancel
-  // exists (D-E9-12), so the running step completes and runTransient returns a well-formed
-  // PARTIAL result (cancelled = true), which still publishes. Cancellation is sequence-scoped
-  // (see requestTransientCancel below), so a fresh submit is never affected by a cancel aimed at
-  // an earlier march. The steady plate/coupled/cycle paths are untouched.
+  // cryo::plate::runTransient with token-tagged setup phase notes and a per-step callback that
+  // publishes pct = stepIndex/totalSteps + "t = … s". requestTransientCancel() is polled during
+  // dynamic-pool setup between property-table operations and stage-1 cycle solves, and between
+  // marched steps — no mid-operation cancellation exists. A setup cancel publishes a successful
+  // cancelled completion with no series; a march cancel publishes the well-formed partial result.
+  // Cancellation is sequence-scoped (see requestTransientCancel below), so a fresh submit is
+  // never affected by a cancel aimed at an earlier march. The steady plate/coupled/cycle paths
+  // are untouched.
   // E9/β (D-E9β-6): `cycleSpec` is the compiled graph for a DYNAMIC-pool march (the shell's
   // transientCycleSpec() / the CLI's PlateRunRequest.coupledCycleSpec). Consumed only when
   // spec.pool.posture == Dynamic on a flooded rig — the worker builds the wider pool table,
@@ -229,16 +230,18 @@ class SolverThread {
 
   struct TransientDone {
     std::shared_ptr<const cryo::plate::TransientResult> result;
-    bool cancelled{false};  ///< true ⇒ the result is the partial captured at the cancel point.
+    bool cancelled{false};  ///< true ⇒ cancelled during setup or a partial captured mid-march.
     std::optional<cryo::app::EngineJobToken> token;
   };
   // Poll (UI thread): the most recently finished transient march since the last call, or nullopt.
   std::optional<TransientDone> takeTransientResult();
 
   // Cooperative cancel (UI thread). SEQUENCE-SCOPED (β-start N-2 discharge, delta-review NEW-1):
-  // cancels every transient march submitted AT OR BEFORE this call — the per-step callback of a
-  // march with submit sequence S polls `cancelSeq >= S`. The running step completes and the march
-  // returns its partial result. Idempotent. Properties the old clear-the-flag scheme lacked:
+  // cancels every transient march submitted AT OR BEFORE this call — setup checkpoints and the
+  // per-step callback of a march with submit sequence S poll `cancelSeq >= S`. An in-flight
+  // property-table operation, cycle solve, or conduction solve completes, then setup returns a
+  // cancelled completion or the march returns its partial result. Idempotent. Properties the old
+  // clear-the-flag scheme lacked:
   //  - cancel(A) → submit(B): B's sequence is newer than the recorded cancel, so B runs — the
   //    N-2 un-cancel race (submit-time clear resurrecting A) AND its inverse (a stale cancel
   //    killing B) are both structurally impossible;
@@ -403,7 +406,8 @@ class SolverThread {
   // Cooperative cancel, sequence-scoped (D-E9-12; N-2/NEW-1 discharge at β start). Every
   // submitTransient mints a monotonically increasing submit sequence (never reset, never
   // reused); requestTransientCancel records the newest sequence at call time; a march with
-  // sequence S polls `transientCancelSeq_ >= S` between steps. NO clear exists anywhere, so the
+  // sequence S polls `transientCancelSeq_ >= S` during setup and between steps. NO clear exists
+  // anywhere, so the
   // whole clear-timing bug class (submit-time un-cancel = N-2; capture-time lost-cancel) is
   // structurally gone. Atomics: the cancel writes and the per-step polls cross threads without
   // the mailbox lock; submits mutate pendingTransientSeq_ under m_ like the rest of the mailbox.

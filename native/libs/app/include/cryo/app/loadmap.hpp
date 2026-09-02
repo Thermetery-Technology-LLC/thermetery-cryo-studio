@@ -26,6 +26,7 @@
 // ============================================================================================
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <set>
@@ -60,6 +61,23 @@ struct PlateFootprint {
 };
 PlateFootprint plateFootprint(
     const std::optional<std::array<std::array<double, 3>, 2>>& meshBounds);
+
+/// Pure paint plan for the top-down editor. Entries are already in SVG millimetres, including
+/// the plate-y -> SVG-y flip. Order is the layering contract: plate first, then the translucent
+/// IHS footprint, then sources in source-index order. The ImGui adapter consumes this sequence
+/// directly so a source always remains legible above its IHS.
+enum class LoadMapPaintKind : uint8_t { Plate, Ihs, Source };
+struct LoadMapPaintRect {
+  LoadMapPaintKind kind{LoadMapPaintKind::Plate};
+  double x{0};
+  double y{0};
+  double w{0};
+  double d{0};
+  int sourceIndex{-1};
+};
+std::vector<LoadMapPaintRect> loadMapPaintPlan(
+    const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm);
 
 // --------------------------------------------------------------------------------------------
 // Interaction state machine (DragState + the pointer handlers, verbatim math)
@@ -207,8 +225,15 @@ cryo::IhsBlockSpec defaultIhsBlock(const std::vector<cryo::HeatSourceRect>& sour
 /// Typed footprint edit (mm) to the slab, snap+clamp to the plate like withTypedGeom.
 cryo::IhsBlockSpec withIhsBlockGeom(cryo::IhsBlockSpec block, GeomField f, double valueMm,
                                     double plateW, double plateD);
+/// Center the existing footprint on the plate while preserving w/d/thickness. Oversized extents
+/// land at the corresponding minimum corner (zero), matching the editor's clamp convention.
+cryo::IhsBlockSpec centerIhsBlock(cryo::IhsBlockSpec block, double plateW, double plateD);
 /// Slab-thickness edit (mm, min 0.1 mm floor).
 cryo::IhsBlockSpec withIhsBlockThickness(cryo::IhsBlockSpec block, double thicknessMm);
+
+/// Store one IHS-only edit and advance the plate input revision exactly once. Combined
+/// source+IHS actions may keep using applyLoadSources as their single invalidation point.
+void applyIhsBlock(AppState& st, std::optional<cryo::IhsBlockSpec> next);
 
 // --------------------------------------------------------------------------------------------
 // List operations (pure builders — the caller routes results through applyLoadSources)

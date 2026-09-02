@@ -149,12 +149,13 @@ struct TransientSpecDraft {
   /// Persisted structural ceiling carried through the draft UNTOUCHED (no UI field — review
   /// F-5: Run must not silently DROP a hand-authored maxStepCellProduct from the design file).
   std::optional<std::int64_t> maxStepCellProduct;
-  /// E9/β (D-E9β-1/9): pool posture. false = FROZEN (α — the pool state is captured at t = 0);
-  /// true = DYNAMIC (the β inventory + quasi-static cycle model). Persisted as
+  /// E9/β (D-E9β-1/9): pool posture. false = FROZEN (α — an unlimited boundary held at its
+  /// t = 0 state); true = DYNAMIC (the β inventory + quasi-static cycle model). Persisted as
   /// `transient.pool { posture: "dynamic", macroStepK }` present-IFF dynamic.
   bool poolDynamic{false};
-  /// Macro cadence (cycle re-solve / BC rebuild every K steps + at every breakpoint). Carried
-  /// FAITHFULLY (the engine refuses < 1 loudly — the NEW-3 posture). 8 = the engine default.
+  /// Cycle operating-point refresh cadence (every K steps + at every breakpoint). Pool physics
+  /// still advance every dt. Carried FAITHFULLY (the engine refuses < 1 loudly — the NEW-3
+  /// posture). 8 = the engine default.
   int poolMacroStepK{8};
   /// E9/γ (D-E9γ-7): the EXPERIMENTAL flag — a toggle only; the research-grade knobs below are
   /// design-file-only (no UI fields) and ride the draft FAITHFULLY (the F-5
@@ -193,6 +194,13 @@ void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientC
 /// limit 85.0 °C · dynamic pool (K=8) · γ (EXPERIMENTAL)" — shown on the results' Spec row and
 /// retained with the previous-run summary. Presentation-formatted (the units helpers), pure.
 std::string transientSpecEcho(const TransientSpecDraft& d);
+
+/// Copy contracts shared by the composed window and its focused panels. Kept pure so the
+/// physically important posture/interpolation wording is ctest-pinned rather than buried in
+/// ImGui-only code.
+const char* transientScopeNote();
+const char* transientPoolPostureNote(bool dynamic);
+const char* transientPwlInterpolationNote();
 
 /// [QW-7] Pre-seed the draft's junction limit from Plate Lab solve-for's Max junction
 /// temperature so timeToLimit stops being invisible-by-default (audit T1-F5): IFF the draft
@@ -298,6 +306,10 @@ struct TransientFieldDraft {
 // --------------------------------------------------------------------------------------------
 struct TransientUiState {
   bool open{false};  ///< the "Transient load" dockable window is shown
+
+  /// Latched synchronously by the CANCEL click and cleared when `live.running` falls false. This
+  /// gives immediate UI acknowledgement while the worker finishes its one in-flight operation.
+  bool cancelRequested{false};
 
   TransientSpecDraft spec;
 

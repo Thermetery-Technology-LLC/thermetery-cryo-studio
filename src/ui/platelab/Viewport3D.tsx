@@ -12,6 +12,7 @@ import { useUiPrefs } from '../../store/uiPrefsStore';
 import ViewportHud from './ViewportHud';
 import {
   buildCadPlan,
+  buildLoadStackPlan,
   buildOverlayColorPlan,
   buildPortGizmoPlan,
   buildSlicePlan,
@@ -44,6 +45,8 @@ export default function Viewport3D() {
   const loadFace = useAppStore((state) => state.plate.meshImport.loadFace);
   const centered = useAppStore((state) => state.plate.meshImport.center);
   const result = useAppStore((state) => state.plate.result);
+  const loadSources = useAppStore((state) => state.plate.load.sources);
+  const ihsBlock = useAppStore((state) => state.plate.ihsBlock);
   const inletPort = useAppStore((state) => state.plate.channels.inlet);
   const outletPort = useAppStore((state) => state.plate.channels.outlet);
   const wettedMode = useAppStore((state) => state.plate.wettedMode);
@@ -75,6 +78,10 @@ export default function Viewport3D() {
     [mesh, bodies, hiddenBodies],
   );
   const voxelPlan = useMemo(() => buildVoxelPlan(result), [result]);
+  const loadStackPlan = useMemo(
+    () => buildLoadStackPlan(bounds, loadSources, ihsBlock),
+    [bounds, loadSources, ihsBlock],
+  );
   const overlayPlan = useMemo(
     () =>
       voxelPlan
@@ -92,8 +99,16 @@ export default function Viewport3D() {
     [mesh, bodies, result, overlayMode, voxelPlan],
   );
   const snapshot = useMemo<ViewportSceneSnapshot>(
-    () => ({ cad: cadPlan, showCad, voxels: voxelPlan, overlay: overlayPlan, slice: slicePlan, ports: portPlan }),
-    [cadPlan, showCad, voxelPlan, overlayPlan, slicePlan, portPlan],
+    () => ({
+      cad: cadPlan,
+      showCad,
+      loadStack: loadStackPlan,
+      voxels: voxelPlan,
+      overlay: overlayPlan,
+      slice: slicePlan,
+      ports: portPlan,
+    }),
+    [cadPlan, showCad, loadStackPlan, voxelPlan, overlayPlan, slicePlan, portPlan],
   );
   const meshPreferenceIdentity = useMemo(
     () => ({

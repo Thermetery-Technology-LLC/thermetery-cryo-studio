@@ -1107,7 +1107,10 @@ void SolverThread::run() {
 
     // ---- transient: build the pool seed table (worker owns props), then march (E9/α) ----------
     if (doTransient) {
-      publishProgress(std::nullopt, {}, transientToken);
+      publishProgress(std::nullopt, "preparing transient setup...", transientToken);
+      const auto cancellationRequested = [this, transientSeq]() {
+        return transientCancelSeq_.load(std::memory_order_acquire) >= transientSeq;
+      };
       // Per-step progress + cooperative cancel (D-E9-12): pct = 100·stepIndex/totalSteps ("t=… s"
       // note). The publishProgress pct contract is 0..100 on EVERY lane (the plate/coupled solves
       // already publish 0..100; the transient lane published 0..1 until the 2026-08-10 review —
@@ -1141,20 +1144,29 @@ void SolverThread::run() {
                              needsBathPrep;
       cryo::plate::PoolDynamics poolDynStorage;
       const cryo::plate::PoolDynamics* poolDyn = nullptr;
-      if (needsPrep) {
+      bool cancelledDuringSetup = cancellationRequested();
+      if (needsPrep && !cancelledDuringSetup) {
 #ifdef CRYO_HAVE_COOLPROP
         cryo::PropsAPI* p = props();
         if (p != nullptr) {
+          publishProgress(std::nullopt, "preparing transient property table...", transientToken);
           PlatePrepResult prep = preparePlateRun(*p, runInput.plate);
           runInput.plate = std::move(prep.input);
           seedTable = std::move(prep.table);
+          cancelledDuringSetup = cancellationRequested();
           // E9/β (D-E9β-2/6): a DYNAMIC pool march gets the SHARED run context — the wider
           // table + stage-1 capacity + Pe(Q)-inversion hook (one builder with the CLI, so
           // UI-Run and --run-transient agree). A failed capacity evaluation degrades to the
           // sealed-vessel march (the engine badges honestly) rather than wedging the worker.
-          if (transientSpec.pool.posture == cryo::plate::PoolPosture::Dynamic) {
+          if (!cancelledDuringSetup &&
+              transientSpec.pool.posture == cryo::plate::PoolPosture::Dynamic) {
+            const auto onSetupPhase = [this, transientToken](const char* note) {
+              publishProgress(std::nullopt, note, transientToken);
+            };
             TransientPoolRunContext pctx =
-                buildTransientPoolRunContext(*p, runInput.plate, transientCycleSpec);
+                buildTransientPoolRunContext(*p, runInput.plate, transientCycleSpec,
+                                             cancellationRequested, onSetupPhase);
+            cancelledDuringSetup = pctx.cancelled || cancellationRequested();
             if (!pctx.capacityLine.empty())
               std::fprintf(stderr, "[solver] transient: %s\n", pctx.capacityLine.c_str());
             if (pctx.failed)
@@ -1169,21 +1181,34 @@ void SolverThread::run() {
 #endif
       }
 
-      cryo::plate::TransientResult res = cryo::plate::runTransient(
-          runInput, transientSpec, onStep, seedTable, conductionBackend(), 0, poolDyn);
-      publishEngineDesc();
+      cancelledDuringSetup = cancelledDuringSetup || cancellationRequested();
+      cryo::plate::TransientResult res;
+      if (cancelledDuringSetup) {
+        // Setup has no completed seed/step to retain, but cancellation is still a successful
+        // transport completion — never an error-shaped march failure.
+        res.ok = true;
+        res.cancelled = true;
+        publishProgress(std::nullopt, "cancelled during setup", transientToken);
+      } else {
+        publishProgress(0.0, "marching transient...", transientToken);
+        res = cryo::plate::runTransient(runInput, transientSpec, onStep, seedTable,
+                                        conductionBackend(), 0, poolDyn);
+        publishEngineDesc();
+      }
       auto shared = std::make_shared<cryo::plate::TransientResult>(std::move(res));
 
       // Retain the replay context for scrub re-marches (worker-thread-only; the pure re-march
       // rebuilds prep + frozen seed + schedule from these). The seed table rides along: pool
       // rigs re-run their frozen seed inside remarchFieldAtStep, and byte-equality requires the
       // SAME table the march used (Lane B's post-85d4d17 signature).
-      lastTransientInput_ = std::move(runInput);
-      lastTransientSpec_ = transientSpec;
-      lastTransientTable_ = std::move(seedTable);
-      lastTransientResult_ = shared;
-      lastTransientToken_ = transientToken;  // F-3: scrubs must present this token to be served
-      hasLastTransient_ = true;
+      if (!cancelledDuringSetup) {
+        lastTransientInput_ = std::move(runInput);
+        lastTransientSpec_ = transientSpec;
+        lastTransientTable_ = std::move(seedTable);
+        lastTransientResult_ = shared;
+        lastTransientToken_ = transientToken;  // F-3: scrubs must present this token to be served
+        hasLastTransient_ = true;
+      }
 
       std::lock_guard<std::mutex> lk(m_);
       doneTransientCancelled_ = shared->cancelled;

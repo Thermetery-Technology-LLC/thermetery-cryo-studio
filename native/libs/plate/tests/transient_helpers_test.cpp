@@ -66,9 +66,9 @@ void testFramePlanAndReplaySelection() {
   schedule.macroBoundary = {0, 1, 0, 1, 0, 1, 0, 1};
   frames.keyframeStride = 1;
   const std::vector<uint8_t> dynamicKeep = td::planKeyframes(schedule, frames, 1);
-  const std::vector<uint8_t> dynamicExpected = {1, 0, 1, 0, 1, 1, 1, 0, 1};
+  const std::vector<uint8_t> dynamicExpected = {1, 1, 1, 1, 1, 1, 1, 1, 1};
   check(dynamicKeep == dynamicExpected,
-        "transient helpers: dynamic frame plan retains macro-boundary selection");
+        "transient helpers: dynamic frame plan accepts every schedule-step replay base");
 
   const std::vector<cp::TransientKeyframe> unsorted = {
       {2, 2.0, {2.0}}, {5, 5.0, {5.0}}, {3, 3.0, {3.0}}};

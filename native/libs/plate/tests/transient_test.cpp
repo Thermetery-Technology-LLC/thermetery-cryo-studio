@@ -17,6 +17,7 @@
 // COOLPROP-FREE: E0 uniform-h rigs only (the pool seeds are exercised by their own suites; the
 // transient march is BC-agnostic once the Robin set is frozen).
 // ============================================================================================
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -810,21 +811,24 @@ void testPoolSealedDynamics() {
   ct::check(poolSeriesWellFormed(r), "pool sealed: series 1:1 with timeS");
   ct::check(hasCode(r.warnings, "TRANSIENT_POOL_NO_CYCLE"),
             "pool sealed: TRANSIENT_POOL_NO_CYCLE badged");
-  // Pressure/Tsat climb monotonically (piecewise-constant per window); level/mass fall.
-  bool pMono = true, mMono = true;
+  // Pressure/Tsat climb monotonically and pressure advances at every dt-bounded schedule step;
+  // K=4 must not hold state for four rows and release it as a sawtooth jump.
+  bool pMono = true, pEveryStep = true, mMono = true;
   for (std::size_t i = 1; i < r.poolPressurePa.size(); ++i) {
     pMono = pMono && r.poolPressurePa[i] >= r.poolPressurePa[i - 1];
+    pEveryStep = pEveryStep && r.poolPressurePa[i] > r.poolPressurePa[i - 1];
     mMono = mMono && r.poolLiquidMassKg[i] <= r.poolLiquidMassKg[i - 1];
   }
   ct::check(pMono && r.poolPressurePa.back() > r.poolPressurePa.front(),
             "pool sealed: pressure climbs under net heating");
   ct::check(r.poolTsatK.back() > r.poolTsatK.front(), "pool sealed: Tsat climbs with pressure");
+  ct::check(pEveryStep, "pool sealed: K does not hold pressure between cycle refreshes");
   ct::check(mMono, "pool sealed: liquid inventory never rises (sealed, heating)");
   ct::check(r.poolBoilOffKg.has_value() && *r.poolBoilOffKg > 0,
             "pool sealed: net boil-off positive");
   ct::check(r.poolPeakPressurePa.has_value() &&
                 *r.poolPeakPressurePa >= r.poolPressurePa.back(),
-            "pool sealed: peak pressure covers the final window's update");
+            "pool sealed: peak pressure covers the final schedule-step update");
   // Latent-share sanity (gate a): 0 < boilOff < ∫Q_net dt / min(hfg) — the latent share
   // cannot exceed the whole net energy (the rest warms the inventory along the sat line).
   double eNetJ = 0;
@@ -833,10 +837,10 @@ void testPoolSealedDynamics() {
   const double hfgFloor = 150000.0;  // synthetic hfg stays well above this
   ct::check(*r.poolBoilOffKg < eNetJ / hfgFloor,
             "pool sealed: boil-off bounded by the net latent budget");
-  // Series-level ledger consistency: the inventory drop VISIBLE in the series never exceeds
-  // the total boil-off (the final window's share lands only in the readout).
-  ct::check(r.poolLiquidMassKg.front() - r.poolLiquidMassKg.back() <= *r.poolBoilOffKg + 1e-15,
-            "pool sealed: series inventory drop <= total boil-off ledger");
+  // Endpoint rows include the final update, so visible inventory loss closes to total boil-off.
+  ct::check(std::abs((r.poolLiquidMassKg.front() - r.poolLiquidMassKg.back()) -
+                     *r.poolBoilOffKg) <= 1e-15,
+            "pool sealed: endpoint inventory drop closes to the boil-off ledger");
   ct::check(!r.loopCapacityW.has_value() && !r.poolCapacityExceededDurationS.has_value(),
             "pool sealed: no capacity readouts without a cycle");
 }
@@ -932,10 +936,115 @@ void testPoolEquilibriumStub() {
             "pool equilibrium: negligible net boil-off at balance");
 }
 
+void testPoolCycleCadenceAndKConvergence() {
+  const std::optional<cryo::SatTable> table = synthTable();
+  const cp::TransientInput in = pooledRig(10.0);
+
+  // A state-independent hook makes K a pure performance knob. K=1 and K=4 must therefore
+  // produce identical physical trajectories while invoking the expensive hook at different
+  // cadences. The terminal schedule node is not evaluated because it has no future interval.
+  const auto runConstant = [&](int64_t K, int& calls) {
+    cp::PoolDynamics dyn;
+    dyn.cycleEval = [&calls](double, double) {
+      calls++;
+      cp::PoolCycleEval ev;
+      ev.ok = true;
+      ev.QevapW = 3.0;
+      ev.mdotKgS = 0.002;
+      return ev;
+    };
+    return cp::runTransient(in, dynSpec(1.0, 0.1, K), {}, table, nullptr, 0, &dyn);
+  };
+  int callsK1 = 0, callsK4 = 0;
+  const cp::TransientResult k1 = runConstant(1, callsK1);
+  const cp::TransientResult k4 = runConstant(4, callsK4);
+  ct::check(k1.ok && k4.ok, "pool cadence: K=1/K=4 marches ok",
+            k1.error.value_or("") + " / " + k4.error.value_or(""));
+  if (!k1.ok || !k4.ok) return;
+  const int nSteps = static_cast<int>(k1.timeS.size()) - 1;
+  ct::check(callsK1 == nSteps && callsK4 == 1 + (nSteps - 1) / 4,
+            "pool cadence: hook calls are seed plus nonterminal K boundaries",
+            "K1=" + std::to_string(callsK1) + " K4=" + std::to_string(callsK4));
+  ct::check(sameDoubles(k1.poolPressurePa, k4.poolPressurePa) &&
+                sameDoubles(k1.poolLiquidMassKg, k4.poolLiquidMassKg) &&
+                sameDoubles(k1.poolLevelFraction, k4.poolLevelFraction),
+            "pool cadence: a constant cycle sample makes K trajectories bitwise equal");
+
+  // Forced profile nodes refresh even when K is larger than the whole schedule.
+  cp::TransientInput forced = pooledRig(10.0);
+  forced.profiles.clear();
+  forced.profiles.push_back({"die", cp::stepProfile(10.0, 20.0, 0.35)});
+  int forcedCalls = 0;
+  cp::PoolDynamics forcedDyn;
+  forcedDyn.cycleEval = [&forcedCalls](double, double) {
+    forcedCalls++;
+    return cp::PoolCycleEval{true, 3.0, 0.002};
+  };
+  const cp::TransientResult forcedResult =
+      cp::runTransient(forced, dynSpec(0.9, 0.1, 100), {}, table, nullptr, 0, &forcedDyn);
+  ct::check(forcedResult.ok && forcedCalls == 2,
+            "pool cadence: seed plus one nonterminal forced node refreshes the cycle",
+            "calls=" + std::to_string(forcedCalls));
+
+  // With a pressure-dependent hook, cadence legitimately changes the held cycle sample. Compare
+  // trajectories numerically: K=2 should converge toward the K=1 reference and K=5 must remain
+  // close, rather than demanding byte equality between different sampling schemes.
+  const auto runSloped = [&](int64_t K) {
+    cp::PoolDynamics dyn;
+    dyn.cycleEval = [](double P, double) {
+      cp::PoolCycleEval ev;
+      ev.ok = true;
+      ev.QevapW = 3.0 + (P - 350000.0) * 2e-5;
+      ev.mdotKgS = 0.002 + (P - 350000.0) * 1e-10;
+      return ev;
+    };
+    return cp::runTransient(in, dynSpec(1.0, 0.05, K), {}, table, nullptr, 0, &dyn);
+  };
+  const cp::TransientResult ref = runSloped(1);
+  const cp::TransientResult k2 = runSloped(2);
+  const cp::TransientResult k5 = runSloped(5);
+  ct::check(ref.ok && k2.ok && k5.ok, "pool cadence convergence: marches ok");
+  if (ref.ok && k2.ok && k5.ok) {
+    const auto maxRel = [](const std::vector<double>& a, const std::vector<double>& b) {
+      double worst = 0.0;
+      for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        const double scale = std::max({std::abs(a[i]), std::abs(b[i]), 1.0});
+        worst = std::max(worst, std::abs(a[i] - b[i]) / scale);
+      }
+      return worst;
+    };
+    const double d2 = maxRel(ref.poolPressurePa, k2.poolPressurePa);
+    const double d5 = maxRel(ref.poolPressurePa, k5.poolPressurePa);
+    ct::check(d2 <= d5 + 1e-12 && d5 < 0.02,
+              "pool cadence convergence: finer cycle sampling approaches K=1 without jumps",
+              "K2 rel=" + std::to_string(d2) + " K5 rel=" + std::to_string(d5));
+  }
+
+  // Gamma's lag state also advances between cycle refreshes. After the step-4 target change,
+  // delivered duty must continue moving on ordinary steps 6 and 7 even though K=4.
+  int gammaCalls = 0;
+  cp::PoolDynamics gammaDyn;
+  gammaDyn.cycleEval = [&gammaCalls](double, double) {
+    gammaCalls++;
+    return cp::PoolCycleEval{true, gammaCalls == 1 ? 2.0 : 8.0, 0.002};
+  };
+  cp::TransientSpec gammaCadence = dynSpec(0.8, 0.1, 4);
+  gammaCadence.gamma.enabled = true;
+  gammaCadence.gamma.tauPulldownS = 0.4;
+  const cp::TransientResult gamma =
+      cp::runTransient(in, gammaCadence, {}, table, nullptr, 0, &gammaDyn);
+  ct::check(gamma.ok && gammaCalls == 2, "gamma cadence: hook remains macro-throttled");
+  if (gamma.ok && gamma.poolQevapPumpedW.size() > 7) {
+    ct::check(gamma.poolQevapPumpedW[6] > gamma.poolQevapPumpedW[5] &&
+                  gamma.poolQevapPumpedW[7] > gamma.poolQevapPumpedW[6],
+              "gamma cadence: lag advances on non-refresh schedule steps");
+  }
+}
+
 void testPoolCapacityBadge() {
-  // Capacity BELOW the duty: the overloaded windows badge the honesty anchor + the
+  // Capacity BELOW the duty: overloaded intervals badge the honesty anchor + the
   // capacity-exceeded readout, and the pool climbs. (As the pool pressurizes, T_sat chases
-  // the wall and the plate→pool duty FALLS — physical throttling — so later windows may drop
+  // the wall and the plate→pool duty FALLS — physical throttling — so later intervals may drop
   // under x; the readout must reflect exactly the overloaded span.)
   const double A = 10.0;
   const cp::TransientInput in = pooledRig(A);
@@ -957,7 +1066,7 @@ void testPoolCapacityBadge() {
   ct::check(r.loopCapacityW.has_value() && *r.loopCapacityW == 5.0,
             "pool capacity: stage-1 x readout present");
   ct::check(r.poolCapacityExceededEnterS.has_value() && *r.poolCapacityExceededEnterS == 0.0,
-            "pool capacity: exceeded from the first window");
+            "pool capacity: exceeded from the first interval");
   ct::check(r.poolCapacityExceededDurationS.has_value() &&
                 *r.poolCapacityExceededDurationS > 0.0 &&
                 *r.poolCapacityExceededDurationS <= 1.0 + 1e-12,
@@ -997,9 +1106,9 @@ void testPoolByteReplay() {
 
 void testPoolRemarch() {
   // (f) dynamic re-march: the stored ring frames AND a full seed-based replay must reproduce
-  // the march bit-for-bit; a stripped-to-seed result forces whole-trajectory window replay.
+  // the march bit-for-bit; a stripped-to-seed result forces whole-trajectory step replay.
   cp::TransientInput in = pooledRig(10.0);
-  // A pulse edge at t = 0.35 s forces an off-K boundary so windows are irregular.
+  // A pulse edge at t = 0.35 s forces an off-K cycle refresh.
   in.profiles.clear();
   in.profiles.push_back({"die", cp::stepProfile(10.0, 25.0, 0.35)});
   const cp::TransientSpec spec = dynSpec(0.9, 0.1, 3);
@@ -1008,7 +1117,7 @@ void testPoolRemarch() {
   ct::check(r.ok, "pool remarch: march ok", r.error.value_or(""));
   if (!r.ok) return;
   ct::check(r.keyframes.size() > 2, "pool remarch: ring has interior frames");
-  // Every retained frame reproduces from the ring (exact hits) and from the SEED (full window
+  // Every retained frame reproduces from the ring (exact hits) and from the SEED (full stepwise
   // replay via the stored pool trajectory) — byte-equal both ways.
   cp::TransientResult seedOnly = r;
   seedOnly.keyframes.assign(1, r.keyframes.front());  // strip to the seed frame
@@ -1028,6 +1137,16 @@ void testPoolRemarch() {
     ct::check(!nearBase.empty() && sameDoubles(nearBase, fromSeed),
               "pool remarch: base-invariant field at k=" + std::to_string(k));
   }
+  // Step 5 is neither a K=3 refresh nor the forced step 4. Make it the ONLY available base:
+  // endpoint-state replay must accept this arbitrary/peak-shaped keyframe and reach step 7.
+  const std::vector<double> field5 = cp::remarchFieldAtStep(in, spec, seedOnly, 5, table);
+  cp::TransientResult arbitraryBase = r;
+  arbitraryBase.keyframes = {{5, r.timeS[5], field5}};
+  const std::vector<double> fromArbitrary =
+      cp::remarchFieldAtStep(in, spec, arbitraryBase, 7, table);
+  const std::vector<double> expected7 = cp::remarchFieldAtStep(in, spec, seedOnly, 7, table);
+  ct::check(!fromArbitrary.empty() && sameDoubles(fromArbitrary, expected7),
+            "pool remarch: an off-cadence keyframe is a valid replay start");
 }
 
 void testPoolCancelPartial() {
@@ -1169,6 +1288,11 @@ void testGammaRefusalsAndBadge() {
     ct::check(r3.gammaFilmAreaFrac.size() == r3.timeS.size() &&
                   r3.gammaQevapQsW.size() == r3.timeS.size(),
               "gamma badge: γ series 1:1 with timeS");
+    bool everyStepRecorded = r3.gammaRegime.size() + 1 == r3.timeS.size();
+    for (std::size_t i = 0; i < r3.gammaRegime.size(); ++i)
+      everyStepRecorded = everyStepRecorded &&
+                          r3.gammaRegime[i].stepIndex == static_cast<int64_t>(i) + 1;
+    ct::check(everyStepRecorded, "gamma badge: regime state recorded after every schedule step");
     ct::check(r3.gammaPeakFilmAreaFrac.has_value() && r3.gammaLatentJ.has_value() &&
                   r3.gammaDefectJ.has_value(),
               "gamma badge: γ readouts present");
@@ -1298,7 +1422,7 @@ void testGammaDynamicsLedger() {
 
 void testGammaHoverNoChatter() {
   // (c) a CHF-hover rig — constant power tuned so the seed sits JUST above the crossing, the
-  // pool pinned by an equilibrium stub — must NOT flip regimes every window: the deadband
+  // pool pinned by an equilibrium stub — must NOT flip regimes every step: the deadband
   // hysteresis bounds per-face flips at the one honest entry (+ at most one re-wet).
   const std::optional<cryo::SatTable> table = synthTable();
   const double pHover = powerAtSeedRatio(1.02, table);
@@ -1390,7 +1514,11 @@ void testGammaFilmExcursion() {
             "gammaPeak=" + std::to_string(gamma.peakTjK) +
                 " betaPeak=" + std::to_string(beta.peakTjK));
   const int64_t flips = maxFlipsPerFace(gamma.gammaRegime);
-  ct::check(flips >= 1 && flips <= 2, "gamma film: per-face flips = entry (+ re-wet), no chatter",
+  // Per-step records intentionally expose multiple genuine film episodes that the old
+  // macro-only sampling hid. The pinned-hover test above owns the <=2 no-chatter invariant;
+  // this excursion only requires transitions without an every-step flip train.
+  ct::check(flips >= 1 && flips * 2 < static_cast<int64_t>(gamma.gammaRegime.size()),
+            "gamma film: per-step records capture bounded transition episodes",
             "maxFlipsPerFace=" + std::to_string(flips));
 }
 
@@ -1451,6 +1579,16 @@ void testGammaByteReplayAndRemarch() {
     ct::check(!nearBase.empty() && sameDoubles(nearBase, fromSeed),
               "gamma remarch: base-invariant field at k=" + std::to_string(k));
   }
+  const std::vector<double> gammaField5 =
+      cp::remarchFieldAtStep(in, spec, seedOnly, 5, table);
+  cp::TransientResult gammaArbitraryBase = a;
+  gammaArbitraryBase.keyframes = {{5, a.timeS[5], gammaField5}};
+  const std::vector<double> gammaFromArbitrary =
+      cp::remarchFieldAtStep(in, spec, gammaArbitraryBase, 7, table);
+  const std::vector<double> gammaExpected7 =
+      cp::remarchFieldAtStep(in, spec, seedOnly, 7, table);
+  ct::check(!gammaFromArbitrary.empty() && sameDoubles(gammaFromArbitrary, gammaExpected7),
+            "gamma remarch: off-cadence keyframe replays stored per-step regimes");
   // A result stripped of its regime records refuses the γ re-march (empty — never a guess).
   cp::TransientResult noRecords = a;
   noRecords.gammaRegime.clear();
@@ -1502,6 +1640,7 @@ int main() {
   testPoolSealedDynamics();
   testPoolEnergyLedgerUnconditional();
   testPoolEquilibriumStub();
+  testPoolCycleCadenceAndKConvergence();
   testPoolCapacityBadge();
   testPoolByteReplay();
   testPoolRemarch();

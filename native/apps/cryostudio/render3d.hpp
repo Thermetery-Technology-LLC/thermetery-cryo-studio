@@ -33,6 +33,16 @@ struct CadSurfaceRef {
   bool ghost;
 };
 
+/// Renderer-generic translucent annotation box. `bounds` is [min,max] in world metres; `layer`
+/// breaks equal-depth painter ties (smaller first/underneath). The Plate Lab supplies IHS and
+/// source-footprint boxes without coupling this raster to AppState or ImGui.
+struct RenderBox3D {
+  std::array<std::array<double, 3>, 2> bounds{};
+  std::array<uint8_t, 3> colorRgb{};
+  double opacity{0.0};
+  int layer{0};
+};
+
 // Orbit camera shared by the voxel splat and the CAD raster so a CAD overlay aligns with the
 // field and the pre-solve/post-solve views orbit identically. Elevation is clamped to [-89, 89]
 // degrees — the native mirror of the web OrbitControls full vertical range (polar 0..pi), guarded
@@ -126,23 +136,30 @@ std::int32_t pickSurfaceVoxel(const OrbitCamera& cam, const cryo::VoxelGridInfo&
 // field. < 0 (the default, and the --dump-3d path — byte outputs unchanged) ⇒ all layers;
 // otherwise clamped to [1, nz].
 //
-// `cadOverlay` (default null — --dump-3d byte outputs unchanged) is the web "CAD surface" overlay:
-// the translucent CAD surfaces are rasterized over the voxel field, depth-tested against it so the
-// far side of the shell stays hidden behind the plate.
+// `cadOverlay` (default null — --dump-3d byte outputs unchanged) is the "CAD surface" overlay.
+// `loadStack` carries translucent authored IHS/source boxes. Everything is gathered into one
+// stable, back-to-front triangle order and depth-tested against the opaque field; explicit box
+// layers keep IHS below source footprints at equal depth and the far side stays hidden.
 std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w, int h,
                                                     double azimuthDeg = 35.0,
                                                     double elevationDeg = 33.0, int maxLayers = -1,
                                                     const std::vector<CadSurfaceRef>* cadOverlay =
+                                                        nullptr,
+                                                    const std::vector<RenderBox3D>* loadStack =
                                                         nullptr);
 
 // Pre-solve CAD preview: the translucent `surfaces` over a cleared dark background, framed by the
 // world-space bbox [boundsMin, boundsMax], from the (az, el) orbit. The native mirror of the web
 // showing the imported/preset mesh immediately on import (viewportRuntime.replaceCad). Empty
-// surfaces / degenerate bounds ⇒ a cleared image. Deterministic, host-side, no Vulkan.
+// surfaces and no load-stack boxes / degenerate bounds ⇒ a cleared image. Boxes participate in
+// the same stable translucent ordering and may render even when there are no CAD surfaces.
+// Deterministic, host-side, no Vulkan.
 std::vector<std::array<uint8_t, 4>> renderCadPreview3D(const std::vector<CadSurfaceRef>& surfaces,
                                                        const std::array<double, 3>& boundsMin,
                                                        const std::array<double, 3>& boundsMax,
                                                        int w, int h, double azimuthDeg = 35.0,
-                                                       double elevationDeg = 33.0);
+                                                       double elevationDeg = 33.0,
+                                                       const std::vector<RenderBox3D>* loadStack =
+                                                           nullptr);
 
 }  // namespace cryostudio

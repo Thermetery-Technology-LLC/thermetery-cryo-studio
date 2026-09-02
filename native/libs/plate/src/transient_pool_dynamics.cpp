@@ -77,8 +77,8 @@ double levelFromMass(const FreeVolumeProfile& profile, double rhoMix, double m) 
   return 0.5 * (lo + hi);
 }
 
-/// D-E9β-5: rebuild the flooded Robin set at a macro boundary — the EXACT α Cooper closure
-/// evaluated ONCE at the marched wall field (no inner Picard; the march's own BE steps relax
+/// D-E9β-5: rebuild the flooded Robin set at a schedule-step boundary — the EXACT α Cooper
+/// closure evaluated ONCE at the marched wall field (no inner Picard; the next BE step relaxes
 /// the coupling), at the given pool state. Pure function of (P-derived cooperK, level, Tsat,
 /// wall field) — the scrub re-march replays it byte-identically from the stored pool series.
 std::vector<cc::RobinFace> rebuildPoolRobin(const VoxelGrid& grid,
@@ -199,8 +199,8 @@ void initializePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bin
           "off the inventory)."));
   }
   // Seed inventory (D-E9β-5): x_char at the seed applied power (the flooded bootstrap rule).
-  state.lastWindowQpool = std::max(0.0, bindings.seedAppliedW);
-  const double xChar0 = characteristicQuality(state.lastWindowQpool, state.mdotLoop, sat0.hfg);
+  state.lastStepQpool = std::max(0.0, bindings.seedAppliedW);
+  const double xChar0 = characteristicQuality(state.lastStepQpool, state.mdotLoop, sat0.hfg);
   state.rhoMix =
       mixtureDensity(ziviVoidFraction(xChar0, sat0.rhoG, sat0.rhoF), sat0.rhoF, sat0.rhoG);
   if (bindings.seedCharge.has_value()) {
@@ -213,7 +213,7 @@ void initializePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bin
   }
   state.m0 = state.m;
   state.peakP = state.P;
-  // β CHF anchor: Zuber at the CURRENT pool state (re-derived per window). At the seed this
+  // β CHF anchor: Zuber at the CURRENT pool state (re-derived per schedule step). At the seed this
   // equals the α frozen anchor by construction (the flooded outcome's own ratio is
   // peak flux / zuberCHF at the same state).
   if (bindings.chfEvaluable) {
@@ -233,41 +233,27 @@ void initializePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bin
 }
 
 void appendPoolRow(TransientResult& result, const PoolRuntimeState& state, bool gammaOn,
-                   double poolDutyW) {
+                   double poolDutyW, double pumpDutyW, double quasiStaticDutyW) {
   result.poolPressurePa.push_back(state.P);
   result.poolTsatK.push_back(state.Tsat);
   result.poolLiquidMassKg.push_back(state.m);
   result.poolLevelFraction.push_back(state.level);
   result.poolQpoolW.push_back(poolDutyW);
-  result.poolQevapPumpedW.push_back(state.Qpump);
+  result.poolQevapPumpedW.push_back(pumpDutyW);
   if (gammaOn) {
     result.gammaFilmAreaFrac.push_back(state.gFilmFrac);
-    result.gammaQevapQsW.push_back(state.gQs);
+    result.gammaQevapQsW.push_back(quasiStaticDutyW);
   }
 }
 
 bool advancePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bindings,
-                        int64_t s, double tS, const std::vector<double>& field,
-                        std::string& err, const char*& code) {
-  const double dTau = tS - state.tWindowStart;
-  if (!(dTau > 0)) return true;  // unreachable under the strict-ascent invariant
-  const double Qpool = state.windowQoutJ / dTau;
+                        int64_t s, double tS, double dtS, double Qpool, bool refreshCycle,
+                        const std::vector<double>& field, std::string& err,
+                        const char*& code) {
+  if (!(dtS > 0)) return true;  // unreachable under the strict-ascent invariant
+  // The delivered cycle duty is left-held over this completed schedule interval. The expensive
+  // quasi-static hook may refresh its target at the END of selected intervals, for future steps.
   const double Qnet = Qpool - state.Qpump;
-  if (std::isfinite(state.capacity) && Qpool > state.capacity) {
-    if (!state.exceededEnterS.has_value()) state.exceededEnterS = state.tWindowStart;
-    state.exceededDurS += dTau;
-    if (!state.exceededBadged) {
-      state.exceededBadged = true;
-      bindings.warnings.push_back(
-          W("TRANSIENT_POOL_RISING", WarningSeverity::Warning,
-            "transient: the pool duty exceeds the loop capacity (stage-1 x = " +
-                std::to_string(state.capacity) +
-                " W) — no equilibrium exists at any pool state, so the pool pressure MUST "
-                "rise while the overload lasts. The transient headroom is physical (that is "
-                "why a spike above steady capacity can hold); see the capacity-exceeded "
-                "window readout."));
-    }
-  }
   const SatSample sat = state.interp->at(state.P);
   const double delta = 1e-4 * state.P;
   const SatSample satHi = state.interp->at(state.P + delta);
@@ -294,37 +280,37 @@ bool advancePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bindin
   }
   // D-E9β-4 stabilization (implementation note): the DOMINANT feedback — the plate duty's
   // first-order response to the T_sat move, dQ̄/dP ≈ −G_eff·(dT_sat/dP) with G_eff = Σ h·A
-  // over the current Robin set — is treated SEMI-IMPLICITLY (backward over the window):
-  //   Ṗ = Q_net / (D + Δτ·G_eff·dT_sat/dP)
+  // over the current Robin set — is treated SEMI-IMPLICITLY (backward over the schedule step):
+  //   Ṗ = Q_net / (D + dt·G_eff·dT_sat/dP)
   // Unconditionally stabilizing for that mode (the pure-explicit form oscillates and
-  // diverges into the fail-closed aborts whenever K·dtMax exceeds the pool's relaxation
-  // constant — small stiff pools). Deterministic pure arithmetic; at equilibrium the term
-  // is inert (Q_net → 0). A hard slew clamp |ΔP| ≤ 0.1·P per window backs it as a
+  // diverges into the fail-closed aborts whenever dtMax exceeds the pool's relaxation constant
+  // (small stiff pools). Deterministic pure arithmetic; at equilibrium the term is inert
+  // (Q_net → 0). A hard slew clamp |ΔP| ≤ 0.1·P per schedule step backs it as a
   // deterministic trust region (engagements are COUNTED and badged
   // TRANSIENT_POOL_SLEW_LIMITED — F-5; zero engagements on all three flagship proof dumps).
-  // F-1 honesty note: on stiff windows (Δτ ≫ the pool relaxation time ~D/(G_eff·dT_sat/dP))
+  // F-1 honesty note: on stiff steps (dt ≫ the pool relaxation time ~D/(G_eff·dT_sat/dP))
   // Dimpl runs ~7-10× D, so the update TRACKS the moving quasi-static equilibrium instead
   // of conservatively integrating the imbalance — the measured energy price is the
   // UNCONDITIONAL defect ledger below, badged TRANSIENT_POOL_STABILIZED past 25% of ∫|Q_net|.
   double Geff = 0;
   for (const cc::RobinFace& f : bindings.frozenRobin) Geff += f.h * bindings.faceArea;
-  const double Dimpl = D + dTau * Geff * dTsatDp;
+  const double Dimpl = D + dtS * Geff * dTsatDp;
   double Pdot = Qnet / Dimpl;
-  state.nWindows++;
   const double maxStepPa = 0.10 * state.P;
-  if (Pdot * dTau > maxStepPa) {
-    Pdot = maxStepPa / dTau;
-    state.nSlewClamped++;  // F-5: activation is disclosed, never silent
-  } else if (Pdot * dTau < -maxStepPa) {
-    Pdot = -maxStepPa / dTau;
-    state.nSlewClamped++;
+  bool slewClamped = false;
+  if (Pdot * dtS > maxStepPa) {
+    Pdot = maxStepPa / dtS;
+    slewClamped = true;
+  } else if (Pdot * dtS < -maxStepPa) {
+    Pdot = -maxStepPa / dtS;
+    slewClamped = true;
   }
   const double mdot = Vvap * dRhoG * Pdot / denomB;
-  const double Pnew = state.P + Pdot * dTau;
+  const double Pnew = state.P + Pdot * dtS;
   // The mass ledger is exact BY CONSTRUCTION (gate D-E9β-10a): m is maintained as
   // m = m₀ − Σ ṁ·Δτ, so ∫ṁ dt == m₀ − m(t) bitwise, not merely to rounding.
-  state.boilOff += mdot * dTau;
-  const double mNew = state.m0 - state.boilOff;
+  const double boilOffNew = state.boilOff + mdot * dtS;
+  const double mNew = state.m0 - boilOffNew;
   if (!(mNew > 0)) {
     code = "TRANSIENT_POOL_DRYOUT";
     err = "transient: the pool liquid inventory is exhausted at t = " + std::to_string(tS) +
@@ -344,8 +330,8 @@ bool advancePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bindin
   // F-1 (β+γ review, MAJOR — was γ-gated): the energy-conservation ledger — reservoir
   // shares per the scheme's own linearized accounting at the ACTUAL Ṗ taken — is computed
   // UNCONDITIONALLY on dynamic marches. The defect is dominated by the semi-implicit
-  // DENOMINATOR (Dimpl ≈ 7-10× D on stiff windows), NOT the slew clamp (zero engagements
-  // on all three flagship proof dumps): where Δτ runs long against the pool relaxation
+  // DENOMINATOR (Dimpl ≈ 7-10× D on stiff steps), NOT the slew clamp (zero engagements
+  // on all three flagship proof dumps): where dt runs long against the pool relaxation
   // time the update tracks the moving quasi-static equilibrium instead of conservatively
   // integrating the imbalance. Honesty readout, → 0 at equilibrium; write-only
   // accumulators, no march byte moves. The wall share exists only under γ (the march's
@@ -353,76 +339,97 @@ bool advancePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bindin
   {
     const double dP = Pnew - state.P;
     const double wallJK = bindings.gammaOn ? bindings.spec.gamma.evapWallJK : 0.0;
-    const double dLat = mdot * dTau * sat.hfg;
+    const double dLat = mdot * dtS * sat.hfg;
     const double dSens = (state.m * sat.cpF + Mv * sat.cpG) * dTsatDp * dP;
     const double dWall = wallJK * dTsatDp * dP;
     state.ledLatentJ += dLat;
     state.ledPoolSensJ += dSens;
     state.ledWallSensJ += dWall;
-    state.ledDefectJ += Qnet * dTau - (dLat + dSens + dWall);
-    state.ledAbsNetJ += std::abs(Qnet) * dTau;
+    state.ledDefectJ += Qnet * dtS - (dLat + dSens + dWall);
+    state.ledAbsNetJ += std::abs(Qnet) * dtS;
   }
+  if (std::isfinite(state.capacity) && Qpool > state.capacity) {
+    if (!state.exceededEnterS.has_value()) state.exceededEnterS = tS - dtS;
+    state.exceededDurS += dtS;
+    if (!state.exceededBadged) {
+      state.exceededBadged = true;
+      bindings.warnings.push_back(
+          W("TRANSIENT_POOL_RISING", WarningSeverity::Warning,
+            "transient: the pool duty exceeds the loop capacity (stage-1 x = " +
+                std::to_string(state.capacity) +
+                " W) — no equilibrium exists at any pool state, so the pool pressure MUST "
+                "rise while the overload lasts. The transient headroom is physical (that is "
+                "why a spike above steady capacity can hold); see the capacity-exceeded "
+                "duration readout."));
+    }
+  }
+  state.nSteps++;
+  if (slewClamped) state.nSlewClamped++;  // F-5: activation is disclosed, never silent
+  state.boilOff = boilOffNew;
   state.P = Pnew;
   state.m = mNew;
-  state.lastWindowQpool = Qpool;
-  state.windowQoutJ = 0;
-  state.tWindowStart = tS;
-  if (s < bindings.totalSteps) {
-    const SatSample satNew = state.interp->at(state.P);
-    state.Tsat = satNew.Tdew;
-    state.cooperK = cooperPoolH(state.P / bindings.table.Pcrit, state.geom.molarG, 1);
-    if (bindings.dynamics != nullptr && bindings.dynamics->cycleEval) {
-      const PoolCycleEval ev = bindings.dynamics->cycleEval(
-          state.P, state.Qpump > 0 ? state.Qpump : std::max(0.0, bindings.seedAppliedW));
-      const double qs = ev.ok ? ev.QevapW : 0.0;
-      state.mdotLoop = ev.ok ? ev.mdotKgS : 0.0;
-      if (bindings.gammaOn) {
-        // E9/γ (D-E9γ-3): two cascaded first-order lags between the quasi-static evaluation
-        // and the DELIVERED pumped duty (compressor/control pulldown, condenser wall mass) —
-        // relaxed over the elapsed window. Zero τ takes the assignment branch, never limit
-        // arithmetic (the exact β limiting case, gate D-E9γ-8a).
-        state.gQs = qs;
-        state.gLag1 = bindings.spec.gamma.tauPulldownS > 0
-                          ? qs + (state.gLag1 - qs) *
-                                     std::exp(-dTau / bindings.spec.gamma.tauPulldownS)
-                          : qs;
-        state.gLag2 = bindings.spec.gamma.tauCondenserS > 0
-                          ? state.gLag1 + (state.gLag2 - state.gLag1) *
-                                              std::exp(-dTau / bindings.spec.gamma.tauCondenserS)
-                          : state.gLag1;
-        state.Qpump = state.gLag2;
-      } else {
-        state.Qpump = qs;
-      }
-    }
-    const double xChar =
-        characteristicQuality(state.lastWindowQpool, state.mdotLoop, satNew.hfg);
-    state.rhoMix =
-        mixtureDensity(ziviVoidFraction(xChar, satNew.rhoG, satNew.rhoF), satNew.rhoF, satNew.rhoG);
-    state.level = levelFromMass(state.geom.profile, state.rhoMix, state.m);
-    if (bindings.gammaOn) {
-      // E9/γ (D-E9γ-2/5): re-derive the boiling curve at the new window state, evaluate the
-      // per-face regime transitions against the marched wall field, build the window's Robin
-      // set per branch, and RECORD the post-flip regime (the re-march replays the record).
-      bindings.gammaCurve =
-          gammaBoilingCurveAt(state.P, bindings.table.Pcrit, state.geom.molarG, satNew);
-      double filmFrac = 0.0;
-      bindings.frozenRobin = rebuildPoolRobinGamma(
-          bindings.grid, bindings.wettedFaces, state.geom, state.level, state.Tsat,
-          bindings.gammaCurve, field, bindings.faceRegime, /*evalFlips=*/true,
-          bindings.spec.gamma.rewetFraction, filmFrac);
-      state.gFilmFrac = filmFrac;
-      bindings.result.gammaRegime.push_back({s, bindings.faceRegime});
-    } else {
-      bindings.frozenRobin = rebuildPoolRobin(bindings.grid, bindings.wettedFaces, state.geom,
-                                              state.level, state.Tsat, state.cooperK, field);
-    }
-    if (bindings.chfEvaluable) {
-      const double qchf = zuberCHF(satNew.rhoF, satNew.rhoG, satNew.hfg, satNew.sigma);
-      if (std::isfinite(qchf) && qchf > 0) bindings.qCHF = qchf;
-    }
-    bindings.fluidReference = state.Tsat;  // the final Rjc decoration reads the pool where it ENDS
+  state.lastStepQpool = Qpool;
+  if (bindings.gammaOn) {
+    // The held quasi-static target drives both lag states on EVERY schedule step. A target
+    // sampled at this step's end is causal input for future steps. Zero tau takes assignment
+    // branches, never limit arithmetic (the exact beta tie-back).
+    state.gLag1 = bindings.spec.gamma.tauPulldownS > 0
+                      ? state.gQs + (state.gLag1 - state.gQs) *
+                                        std::exp(-dtS / bindings.spec.gamma.tauPulldownS)
+                      : state.gQs;
+    state.gLag2 = bindings.spec.gamma.tauCondenserS > 0
+                      ? state.gLag1 + (state.gLag2 - state.gLag1) *
+                                            std::exp(-dtS / bindings.spec.gamma.tauCondenserS)
+                      : state.gLag1;
+    state.Qpump = state.gLag2;
   }
+
+  // K throttles ONLY this expensive quasi-static cycle refresh. Pressure/inventory, lag,
+  // level, regime, and Robin work advances at every schedule node.
+  if (refreshCycle && bindings.dynamics != nullptr && bindings.dynamics->cycleEval) {
+    const PoolCycleEval ev = bindings.dynamics->cycleEval(
+        state.P, state.Qpump > 0 ? state.Qpump : std::max(0.0, bindings.seedAppliedW));
+    const double qs = ev.ok ? ev.QevapW : 0.0;
+    state.mdotLoop = ev.ok ? ev.mdotKgS : 0.0;
+    if (bindings.gammaOn) {
+      state.gQs = qs;
+      // Algebraic stages consume the new sample immediately for the next interval. In
+      // particular, two zero taus remain bit-for-bit identical to beta's direct assignment.
+      if (!(bindings.spec.gamma.tauPulldownS > 0)) state.gLag1 = state.gQs;
+      if (!(bindings.spec.gamma.tauCondenserS > 0)) state.gLag2 = state.gLag1;
+      state.Qpump = state.gLag2;
+    } else {
+      state.Qpump = qs;
+    }
+  }
+  const SatSample satNew = state.interp->at(state.P);
+  state.Tsat = satNew.Tdew;
+  state.cooperK = cooperPoolH(state.P / bindings.table.Pcrit, state.geom.molarG, 1);
+  const double xChar = characteristicQuality(state.lastStepQpool, state.mdotLoop, satNew.hfg);
+  state.rhoMix =
+      mixtureDensity(ziviVoidFraction(xChar, satNew.rhoG, satNew.rhoF), satNew.rhoF, satNew.rhoG);
+  state.level = levelFromMass(state.geom.profile, state.rhoMix, state.m);
+  if (bindings.gammaOn) {
+    // Re-derive the boiling curve and evaluate regime transitions at EVERY schedule-step
+    // endpoint, then record the post-flip state for arbitrary-keyframe replay.
+    bindings.gammaCurve =
+        gammaBoilingCurveAt(state.P, bindings.table.Pcrit, state.geom.molarG, satNew);
+    double filmFrac = 0.0;
+    bindings.frozenRobin = rebuildPoolRobinGamma(
+        bindings.grid, bindings.wettedFaces, state.geom, state.level, state.Tsat,
+        bindings.gammaCurve, field, bindings.faceRegime, /*evalFlips=*/true,
+        bindings.spec.gamma.rewetFraction, filmFrac);
+    state.gFilmFrac = filmFrac;
+    bindings.result.gammaRegime.push_back({s, bindings.faceRegime});
+  } else {
+    bindings.frozenRobin = rebuildPoolRobin(bindings.grid, bindings.wettedFaces, state.geom,
+                                            state.level, state.Tsat, state.cooperK, field);
+  }
+  if (bindings.chfEvaluable) {
+    const double qchf = zuberCHF(satNew.rhoF, satNew.rhoG, satNew.hfg, satNew.sigma);
+    if (std::isfinite(qchf) && qchf > 0) bindings.qCHF = qchf;
+  }
+  bindings.fluidReference = state.Tsat;  // final decoration reads the synchronized end state
   return true;
 }
 
@@ -431,7 +438,7 @@ bool advancePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bindin
 // --------------------------------------------------------------------------------------------
 // E9/γ boiling curve (D-E9γ-2) — pure, deterministic. g = 9.81 (the house constant, the
 // zuberCHF spelling). Citations (research-grade, EXPERIMENTAL-badged end to end):
-//   - Zuber 1959: flat-plate CHF (the existing β anchor, re-derived per window).
+//   - Zuber 1959: flat-plate CHF (the existing β anchor, re-derived per schedule step).
 //   - Berenson, J. Heat Transfer 83:351 (1961): minimum film-boiling flux q_min and the
 //     minimum-film-boiling (Leidenfrost) superheat ΔT_MFB; the film branch is the
 //     Bromley/Berenson h ∝ ΔT^(−1/4) scaling ANCHORED at the MFB point (a documented simpler

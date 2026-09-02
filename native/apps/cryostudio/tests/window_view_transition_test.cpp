@@ -13,6 +13,7 @@
 namespace {
 
 using cryo::app::AppView;
+using cryostudio::TransientWindowFramePlan;
 using cryostudio::WindowViewAction;
 using cryostudio::WindowViewTransitionPlan;
 
@@ -112,6 +113,45 @@ void leaveFirstOrdering() {
   }
 }
 
+void transientWindowStaysOwnedByPlateLab() {
+  // First display in Plate Lab is a real open transition and seeds the persisted draft once.
+  TransientWindowFramePlan frame = cryostudio::planTransientWindowFrame(
+      AppView::Platelab, /*requestedOpen=*/true, /*windowWasOpen=*/false);
+  check(frame.draw && frame.seedDraft && frame.windowWasOpenAfterFrame,
+        "first Plate Lab display draws and seeds the transient window");
+
+  // Reproduce issue #63's Builder -> Run -> Results route. The logical open state survives both
+  // workspaces, but neither frame submits ImGui::Begin without the owning Plate Lab dockspace.
+  for (AppView hiddenView : {AppView::Builder, AppView::Results}) {
+    frame = cryostudio::planTransientWindowFrame(
+        hiddenView, /*requestedOpen=*/true, frame.windowWasOpenAfterFrame);
+    check(!frame.draw && !frame.seedDraft && frame.windowWasOpenAfterFrame,
+          "open transient window remains hidden and latched outside Plate Lab");
+  }
+
+  // Returning to Plate Lab submits the same logical window. No synthetic reopen means no draft
+  // reseed and, critically, Dear ImGui can resolve the existing DockId against its owner again.
+  frame = cryostudio::planTransientWindowFrame(
+      AppView::Platelab, /*requestedOpen=*/true, frame.windowWasOpenAfterFrame);
+  check(frame.draw && !frame.seedDraft && frame.windowWasOpenAfterFrame,
+        "returning to Plate Lab restores the existing transient window without reseeding");
+}
+
+void transientWindowOpenAndCloseEdges() {
+  for (AppView hiddenView : {AppView::Builder, AppView::Workshop, AppView::Results}) {
+    const TransientWindowFramePlan notYetShown = cryostudio::planTransientWindowFrame(
+        hiddenView, /*requestedOpen=*/true, /*windowWasOpen=*/false);
+    check(!notYetShown.draw && !notYetShown.seedDraft &&
+              !notYetShown.windowWasOpenAfterFrame,
+          "opening outside Plate Lab defers first display and draft seeding");
+  }
+
+  const TransientWindowFramePlan closed = cryostudio::planTransientWindowFrame(
+      AppView::Results, /*requestedOpen=*/false, /*windowWasOpen=*/true);
+  check(!closed.draw && !closed.seedDraft && !closed.windowWasOpenAfterFrame,
+        "closing while hidden clears the logical-open latch");
+}
+
 }  // namespace
 
 int main() {
@@ -119,5 +159,7 @@ int main() {
   firstMountPreservesStaging();
   transitionMatrix();
   leaveFirstOrdering();
+  transientWindowStaysOwnedByPlateLab();
+  transientWindowOpenAndCloseEdges();
   return failures == 0 ? 0 : 1;
 }

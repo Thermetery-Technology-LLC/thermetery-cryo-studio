@@ -67,9 +67,9 @@ struct MarchContext {
   double tolerance{1e-6};
   int64_t maxIterations{5000};
   bool poolMode{false};
-  /// D-E9-9 (α) / D-E9β-5 (β): the Robin set FROZEN FOR THE CURRENT MACRO WINDOW. Frozen
+  /// D-E9-9 (α) / D-E9β-5 (β): the Robin set used by the CURRENT schedule step. Frozen
   /// posture: the seed solve's accepted set for the whole march (α verbatim). Dynamic posture:
-  /// rebuilt at every macro boundary from (pool state, level, wall field).
+  /// rebuilt after every step from (pool state, level, wall field) for the next step.
   std::vector<cc::RobinFace> frozenRobin;
   std::optional<double> TfluidRef;         ///< Pool modes: Tsat / bath reference for Rjc.
   /// β: the seed flooded solve's charge readouts (chargeInverse rigs) — seeds (m₀, level₀).
@@ -83,8 +83,8 @@ struct MarchContext {
   double qCHF{0};
   // E9/γ (D-E9γ-1/2): EXPERIMENTAL state — engaged IFF spec.gamma.enabled (the schedule
   // validated the flag: dynamic posture required, knobs finite). faceRegime is 1:1 with the
-  // prep's wetted-face ordering (0 = NUCLEATE, 1 = POST_CHF); gammaCurve is the CURRENT macro
-  // window's boiling curve.
+  // prep's wetted-face ordering (0 = NUCLEATE, 1 = POST_CHF); gammaCurve is the latest
+  // schedule-node boiling curve.
   bool gammaOn{false};
   std::vector<uint8_t> faceRegime;
   GammaBoilingCurve gammaCurve;
@@ -385,14 +385,14 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
           "TRANSIENT_CHF_APPROX", WarningSeverity::Info,
           ctx.gammaOn
               ? "transient: the chfRatio series reports the ACTUAL peak submerged flux against "
-                "the Zuber CHF re-derived at each macro-window pool state. With the gamma "
+                "the Zuber CHF re-derived at each schedule-step pool state. With the gamma "
                 "film-boiling regime switch armed, a post-CHF face's flux COLLAPSES onto the "
                 "transition/film curve, so the ratio can fall back below 1 while the wall "
                 "excursion continues — read it beside the gamma film-area series."
               : spec.pool.posture == PoolPosture::Dynamic
               ? "transient: the chfRatio series is a QUASI-STATIC diagnostic — peak Robin flux "
-                "against the Zuber CHF re-derived at each macro-window pool state; within a "
-                "window the frozen-h flux grows linearly in superheat where real nucleate flux "
+                "against the Zuber CHF re-derived at each schedule-step pool state; within a "
+                "step the frozen-h flux grows linearly in superheat where real nucleate flux "
                 "grows superlinearly, so during ramps the ratio under-reads and timeToCHFS "
                 "lands late (optimistic). The film-boiling regime switch is γ."
               : "transient: the chfRatio series is a FROZEN-POOL diagnostic — peak frozen-Robin "
@@ -569,6 +569,16 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     tjPeakSeries.push_back(tjPeak);
     return tjPeak;
   };
+  const auto popRow = [&]() {
+    R.timeS.pop_back();
+    R.TmaxK.pop_back();
+    R.TbaseAvgK.pop_back();
+    R.residual.pop_back();
+    R.chfRatio.pop_back();
+    R.energyLedger.pop_back();
+    for (TransientSourceSeries& source : R.TjBySource) source.TjK.pop_back();
+    tjPeakSeries.pop_back();
+  };
 
   // --- E9/beta dynamic pool state (engaged only for the Dynamic posture) -------------------
   // The frozen path does not instantiate or advance pool state.
@@ -582,7 +592,6 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
         *table,
         poolDyn,
         ctx.gammaOn,
-        N,
         ctx.seedAppliedW,
         ctx.seedCharge,
         grid,
@@ -615,7 +624,7 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
         const double v = ctx.seedSol.T[static_cast<std::size_t>(f.cell)];
         if (std::isfinite(v)) seedQPool += f.h * ctx.prep.faceArea * (v - f.Tf);
       }
-      transient_detail::appendPoolRow(R, dp, ctx.gammaOn, seedQPool);
+      transient_detail::appendPoolRow(R, dp, ctx.gammaOn, seedQPool, dp.Qpump, dp.gQs);
     }
   }
   double peakTrack = std::isfinite(R.peakTjK) ? R.peakTjK : qnan();
@@ -693,9 +702,29 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
 
     const double tjPeak = pushRow(o.tS, o.sol.T, o.sol.residual, qIn, led);
     if (poolDynamic) {
-      transient_detail::appendPoolRow(R, dp, ctx.gammaOn,
-                                      qOut);  // row s carries the state of the window CONTAINING step s
-      dp.windowQoutJ += qOut * o.dtS;
+      // The wall solve consumed the state/Robin set at t[s-1]. Advance every physical pool
+      // variable over this one schedule interval (dt <= dtMax), then store the synchronized
+      // endpoint state. K controls only whether the expensive cycle target is refreshed for
+      // future intervals; the terminal node deliberately skips a useless refresh.
+      const double intervalQpump = dp.Qpump;
+      const double intervalQevapQs = dp.gQs;
+      const bool refreshCycle =
+          s < N && ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1;
+      std::string perr;
+      const char* pcode = "TRANSIENT_POOL_RANGE";
+      if (!transient_detail::advancePoolRuntime(dp, *poolBindings, s, o.tS, o.dtS, qOut,
+                                                refreshCycle, o.sol.T, perr, pcode)) {
+        // A coupled step is atomic in the public series: discard the already-extracted wall row
+        // when its pool endpoint refuses, leaving a coherent prefix at the previous node.
+        popRow();
+        ctx.warnings.push_back(W(pcode, WarningSeverity::Critical, perr));
+        R.error = perr;
+        failed = true;
+        break;
+      }
+      transient_detail::appendPoolRow(R, dp, ctx.gammaOn, qOut, intervalQpump,
+                                      intervalQevapQs);
+      if (s < N) solver.setRobin(ctx.frozenRobin);
     }
 
     // Peak-Tj tracking (Tmax fallback when no source Tj is evaluable).
@@ -727,24 +756,6 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     // keepPeak becomes an ALIAS of the winning step's field instead of a 204 MB side copy per
     // new peak; it materializes at most once, below, if the ring does not already carry it.
     if (newPeak && spec.frames.keepPeak) peakShared = prevTShared;
-
-    // E9/β: pool state advances at macro boundaries (D-E9β-3/4), AFTER the step's row is
-    // recorded (rows carry window-start states) and BEFORE the cancel poll (a cancelled march
-    // still closes its last window's ledger).
-    if (poolDynamic && ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1) {
-      std::string perr;
-      const char* pcode = "TRANSIENT_POOL_RANGE";
-      if (!transient_detail::advancePoolRuntime(dp, *poolBindings, s, o.tS, *prevTShared, perr,
-                                                pcode)) {
-        ctx.warnings.push_back(W(pcode, WarningSeverity::Critical, perr));
-        R.error = perr;
-        failed = true;
-        break;
-      }
-      // The advance REBUILDS ctx.frozenRobin for the new window — hand it to the solver, whose
-      // problem holds the previous window's set.
-      solver.setRobin(ctx.frozenRobin);
-    }
 
     if (perStep) {
       TransientStepScalars sc;
@@ -822,22 +833,22 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     if (dp.nSlewClamped > 0) {
       ctx.warnings.push_back(W(
           "TRANSIENT_POOL_SLEW_LIMITED", WarningSeverity::Warning,
-          "transient: the |dP| <= 10%/window slew clamp engaged on " +
-              std::to_string(dp.nSlewClamped) + " of " + std::to_string(dp.nWindows) +
-              " macro windows — the pool pressure series is rate-limited there (a "
+          "transient: the |dP| <= 10%/step slew clamp engaged on " +
+              std::to_string(dp.nSlewClamped) + " of " + std::to_string(dp.nSteps) +
+              " schedule steps — the pool pressure series is rate-limited there (a "
               "deterministic trust region, not physics); read the pool excursion across "
-              "those windows as a lower bound."));
+              "those steps as a lower bound."));
     }
     // F-1: threshold badge — when the stabilization defect exceeds 25% of the integrated
     // |Q_net| the pool books are materially open and the march must say so (the review
-    // measured ~86-90% of net window energy never landing in the pool state on the flagship
+    // measured ~86-90% of net interval energy never landing in the pool state on the flagship
     // rigs, with no readout and an 'exactly closes' mass row inviting false confidence).
     if (dp.ledAbsNetJ > 0 && std::abs(dp.ledDefectJ) > 0.25 * dp.ledAbsNetJ) {
       ctx.warnings.push_back(W(
           "TRANSIENT_POOL_STABILIZED", WarningSeverity::Warning,
           "transient: the pool energy books do not close on this march — stabilization "
           "defect " + std::to_string(dp.ledDefectJ) + " J against the integrated |Q_net| = " +
-              std::to_string(dp.ledAbsNetJ) + " J. The macro window runs long against the "
+              std::to_string(dp.ledAbsNetJ) + " J. A schedule step runs long against the "
               "pool relaxation time, so the semi-implicit update TRACKS the moving "
               "quasi-static equilibrium rather than conservatively integrating the "
               "imbalance: the pool series is quasi-static tracking, not conservative "
@@ -963,11 +974,10 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
   if (ctx.refused) return {};
   if (k > ctx.schedule.totalSteps) return {};
 
-  // E9/β (D-E9β-8): a DYNAMIC re-march REPLAYS the stored pool trajectory — it never
-  // re-integrates state and never touches the cycle hook. The BC for the window starting at
-  // boundary b reads the series row b+1 (the first step OF that window, which stores the
-  // post-update state), and the base frame must sit at a window start (seed or macro
-  // boundary) so every window is replayed whole.
+  // E9/β (D-E9β-8): a DYNAMIC re-march REPLAYS the stored endpoint pool trajectory — it
+  // never re-integrates state and never touches the cycle hook. Row b is the synchronized pool
+  // state after step b and therefore rebuilds the Robin set consumed by step b+1. Every
+  // keyframe, including an off-cadence peak frame, is a valid replay start.
   const bool poolDynamic = spec.pool.posture == PoolPosture::Dynamic;
   transient_detail::PoolGeometry geom;
   if (poolDynamic) {
@@ -980,32 +990,15 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
     if (ctx.gammaOn && result.gammaFilmAreaFrac.size() != nRows) return {};
     geom = transient_detail::buildPoolGeometry(input.plate, ctx.prep.grid(),
                                                ctx.prep.addedLayers, *table);
-    const auto isBoundary = [&](int64_t s) {
-      return s > 0 && s <= ctx.schedule.totalSteps &&
-             ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1;
-    };
-    if (base->stepIndex != 0 && !isBoundary(base->stepIndex)) {
-      // The nearest keyframe is off-boundary (the peak frame): fall back to the nearest
-      // WINDOW-START frame at/below k.
-      const TransientKeyframe* alt = nullptr;
-      for (const TransientKeyframe& kf : result.keyframes) {
-        if (kf.stepIndex > k) continue;
-        if (kf.stepIndex != 0 && !isBoundary(kf.stepIndex)) continue;
-        if (alt == nullptr || kf.stepIndex > alt->stepIndex) alt = &kf;
-      }
-      if (alt == nullptr) return {};
-      base = alt;
-    }
   }
-  // E9/γ (D-E9γ-5): the γ replay derives each window's boiling curve from the STORED window P
-  // through a fresh SatInterp over the SAME table (deterministic — identical to the march's),
-  // and reads the STORED per-face regime record at the boundary (transitions are never
-  // re-evaluated on a scrub). Built once, outside the per-boundary lambda.
+  // E9/γ (D-E9γ-5): replay derives each step's boiling curve from the stored endpoint P
+  // through a fresh SatInterp over the same table and reads the stored per-face regime record;
+  // transitions are never re-evaluated on a scrub.
   std::optional<SatInterp> gInterp;
   if (poolDynamic && ctx.gammaOn) gInterp.emplace(*table);
   const auto rebuildAt = [&](int64_t b, const std::vector<double>& field) -> bool {
-    const std::size_t row = static_cast<std::size_t>(b) + 1;
-    if (row >= result.poolPressurePa.size()) return true;  // no further window to march
+    const std::size_t row = static_cast<std::size_t>(b);
+    if (row >= result.poolPressurePa.size()) return false;
     const double P = result.poolPressurePa[row];
     const double level = result.poolLevelFraction[row];
     const double TsatNow = result.poolTsatK[row];
@@ -1049,9 +1042,9 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
     if (!o.sol.ok) return {};
     if (s == k) return std::move(o.sol.T);  // the answer — no chain link needed
     prevTShared = cc::freezeField(std::move(o.sol.T));
-    if (poolDynamic && ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1) {
+    if (poolDynamic) {
       if (!rebuildAt(s, *prevTShared)) return {};
-      solver.setRobin(ctx.frozenRobin);  // the rebuilt window BC
+      solver.setRobin(ctx.frozenRobin);  // endpoint state supplies the next step's BC
     }
   }
   return *prevTShared;

@@ -15,10 +15,25 @@ namespace cryostudio {
 
 TransientPoolRunContext buildTransientPoolRunContext(
     cryo::PropsAPI& props, const cryo::PlateSimInput& plate,
-    const std::optional<cryo::SystemSpec>& cycleSpec) {
+    const std::optional<cryo::SystemSpec>& cycleSpec,
+    const std::function<bool()>& shouldCancel,
+    const std::function<void(const char*)>& onPhase) {
   TransientPoolRunContext out;
   if (plate.wettedMode != cryo::WettedMode::FloodedPool || !plate.flooded.has_value())
     return out;  // the engine refuses dynamic on non-pool rigs — nothing to build here
+  const auto cancelled = [&]() { return shouldCancel && shouldCancel(); };
+  const auto phase = [&](const char* note) {
+    if (onPhase) onPhase(note);
+  };
+  if (cancelled()) {
+    out.cancelled = true;
+    return out;
+  }
+  phase("building dynamic-pool property table...");
+  if (cancelled()) {
+    out.cancelled = true;
+    return out;
+  }
   const double Pe = plate.flooded->pressure;
   // 6·Pe: an OVERLOADED pool climbs until its T_sat chases the plate temperature (the duty
   // collapses as the superheat closes), which for a deep-cryo seed can be several times the
@@ -30,13 +45,26 @@ TransientPoolRunContext buildTransientPoolRunContext(
   } catch (...) {
     // keep 6·Pe — buildSatTable refuses on its own if the span is unusable
   }
+  if (cancelled()) {
+    out.cancelled = true;
+    return out;
+  }
   std::vector<cryo::SimWarning> tw;
   cryo::SatTable wide = cryo::buildSatTable(props, plate.flooded->refrigerant, 0.4 * Pe, hi, 128,
                                             tw, cryo::SatTableColumns::Eos);
+  if (cancelled()) {
+    out.cancelled = true;
+    return out;
+  }
   if (!wide.P.empty()) out.table = std::move(wide);
   if (cycleSpec.has_value()) {
     const cryo::coupled::TransientLoopCapacity cap =
-        cryo::coupled::evaluateTransientLoopCapacity(*cycleSpec, props);
+        cryo::coupled::evaluateTransientLoopCapacity(*cycleSpec, props, shouldCancel, onPhase);
+    if (cap.cancelled || cancelled()) {
+      out.table.reset();
+      out.cancelled = true;
+      return out;
+    }
     if (!cap.ok) {
       out.failed = true;
       out.error = "dynamic pool capacity evaluation failed — " + cap.error;

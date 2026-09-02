@@ -116,15 +116,29 @@ inline ReferenceCtx resolveReference(const cryo::SystemSpec& cycleSpec, cryo::Pr
 struct LoopCap {
   double x;
   bool bounded;
+  bool cancelled{false};
 };
-inline LoopCap loopCapacity(const std::function<bool(double)>& cycFeasibleAt, double Qref) {
+
+inline bool cancellationRequested(const std::function<bool()>& shouldCancel) {
+  return shouldCancel && shouldCancel();
+}
+
+/// Cancellation-aware stage-1 capacity search. The predicate is polled before and after every
+/// potentially expensive cycle probe, so cancellation latency is bounded by one in-flight solve.
+/// The two-argument overload below preserves the steady coupled solver's original behavior.
+inline LoopCap loopCapacity(const std::function<bool(double)>& cycFeasibleAt, double Qref,
+                            const std::function<bool()>& shouldCancel) {
+  if (cancellationRequested(shouldCancel)) return {Qref, false, true};
   double lo = Qref;  // feasible (precondition)
   double hi = std::min(Qref * 2, cryo::plate::kSolveForPowerCapW);
   bool hiFeas = cycFeasibleAt(hi);
+  if (cancellationRequested(shouldCancel)) return {lo, false, true};
   while (hiFeas && hi < cryo::plate::kSolveForPowerCapW) {
+    if (cancellationRequested(shouldCancel)) return {lo, false, true};
     lo = hi;
     hi = std::min(hi * 2, cryo::plate::kSolveForPowerCapW);
     hiFeas = cycFeasibleAt(hi);
+    if (cancellationRequested(shouldCancel)) return {lo, false, true};
   }
   if (hiFeas) return {cryo::plate::kSolveForPowerCapW, false};
   // v0.7 item 2: RELATIVE exit — width ≤ max(kStage1AbsW, kStage1CapacityRel·hi), i.e. 0.05 % of the
@@ -132,13 +146,19 @@ inline LoopCap loopCapacity(const std::function<bool(double)>& cycFeasibleAt, do
   // rigs, so a fixed 0.5 W over-resolves a high ceiling by ~4 bisections for no physical gain (see the
   // constant's doc). Same predicate, same bracket, same feasible-side landing — only the exit width.
   while (hi - lo > std::max(kStage1AbsW, kStage1CapacityRel * hi)) {
+    if (cancellationRequested(shouldCancel)) return {lo, false, true};
     const double mid = 0.5 * (lo + hi);
     if (cycFeasibleAt(mid))
       lo = mid;
     else
       hi = mid;
+    if (cancellationRequested(shouldCancel)) return {lo, false, true};
   }
   return {lo, true};  // lo = feasible side
+}
+
+inline LoopCap loopCapacity(const std::function<bool(double)>& cycFeasibleAt, double Qref) {
+  return loopCapacity(cycFeasibleAt, Qref, std::function<bool()>{});
 }
 
 // Stage-1 turndown floor (D-V6-1) — the lower edge of the feasible cycle interval. Symmetric downward
@@ -148,24 +168,41 @@ inline LoopCap loopCapacity(const std::function<bool(double)>& cycFeasibleAt, do
 // small number — single-digit watts on the reference rigs, and the downward expansion itself stops at
 // kStage1AbsW — so 0.5 W is already ~20 % of it and a relative rule would both resolve it far past any
 // physical meaning and interact with that expansion guard.
-inline double turndownFloorOf(const std::function<bool(double)>& cycFeasibleAt, double Qref) {
+struct TurndownFloor {
+  double x;
+  bool cancelled{false};
+};
+
+/// Cancellation-aware stage-1 turndown search; see loopCapacity's cancellation contract.
+inline TurndownFloor turndownFloorOf(const std::function<bool(double)>& cycFeasibleAt, double Qref,
+                                     const std::function<bool()>& shouldCancel) {
+  if (cancellationRequested(shouldCancel)) return {Qref, true};
   double hi = Qref;  // feasible (precondition)
   double lo = Qref * 0.5;
   bool loFeas = cycFeasibleAt(lo);
+  if (cancellationRequested(shouldCancel)) return {hi, true};
   while (loFeas && lo > kStage1AbsW) {
+    if (cancellationRequested(shouldCancel)) return {hi, true};
     hi = lo;
     lo = lo * 0.5;
     loFeas = cycFeasibleAt(lo);
+    if (cancellationRequested(shouldCancel)) return {hi, true};
   }
-  if (loFeas) return lo;
+  if (loFeas) return {lo, false};
   while (hi - lo > kStage1AbsW) {
+    if (cancellationRequested(shouldCancel)) return {hi, true};
     const double mid = 0.5 * (lo + hi);
     if (cycFeasibleAt(mid))
       hi = mid;
     else
       lo = mid;
+    if (cancellationRequested(shouldCancel)) return {hi, true};
   }
-  return hi;  // hi = feasible side = the floor
+  return {hi, false};  // hi = feasible side = the floor
+}
+
+inline double turndownFloorOf(const std::function<bool(double)>& cycFeasibleAt, double Qref) {
+  return turndownFloorOf(cycFeasibleAt, Qref, std::function<bool()>{}).x;
 }
 
 }  // namespace cryo::coupled::detail

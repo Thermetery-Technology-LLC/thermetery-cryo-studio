@@ -32,6 +32,21 @@ std::string formatTransientEnergy(double joules) {
 std::vector<TransientResultRow> presentTransientResults(const TransientResultsSummary& s) {
   std::vector<TransientResultRow> rows;
 
+  if (s.cancelledDuringSetup) {
+    rows.push_back(row("Status", "Cancelled during setup", TransientTone::Warning,
+                       "Cancellation was acknowledged before the t = 0 seed or any march step "
+                       "completed; no transient series or field was produced."));
+    if (!s.runStampText.empty()) {
+      rows.push_back(row("Run at", s.runStampText, TransientTone::Default,
+                         "Wall-clock time this march was submitted."));
+    }
+    if (!s.specEchoText.empty()) {
+      rows.push_back(row("Spec", s.specEchoText, TransientTone::Default,
+                         "The submitted spec whose setup was cancelled."));
+    }
+    return rows;
+  }
+
   if (s.cancelled) {
     rows.push_back(row("Status", "Cancelled — partial result", TransientTone::Warning,
                        "The march was cancelled; series/frames are truncated at the cancel step."));

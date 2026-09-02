@@ -173,6 +173,78 @@ PlateSliceHover plateSliceHover(float u, float v, int cols, int rows) {
   return PlateSliceHover{col, row, inside};
 }
 
+std::vector<PlateLoadStackBox> plateViewportLoadStack(const PlateViewportGeometry& geometry) {
+  if (!geometry.bounds.has_value()) return {};
+  const auto& bounds = *geometry.bounds;
+  for (int axis = 0; axis < 3; ++axis) {
+    if (!std::isfinite(bounds[0][axis]) || !std::isfinite(bounds[1][axis]) ||
+        bounds[1][axis] < bounds[0][axis])
+      return {};
+  }
+  const auto validFootprint = [](double x, double y, double w, double d) {
+    return std::isfinite(x) && std::isfinite(y) && std::isfinite(w) && std::isfinite(d) &&
+           w > 0.0 && d > 0.0;
+  };
+  const auto finiteBox = [](const PlateViewportBox& box) {
+    for (const auto& corner : box)
+      for (const double value : corner)
+        if (!std::isfinite(value)) return false;
+    return true;
+  };
+
+  static const std::vector<cryo::HeatSourceRect> kNoSources;
+  const std::vector<cryo::HeatSourceRect>& sources =
+      geometry.loadSources ? *geometry.loadSources : kNoSources;
+  std::vector<PlateLoadStackBox> plan;
+  plan.reserve(sources.size() + (geometry.ihsBlock.has_value() ? 1 : 0));
+
+  const cryo::IhsBlockSpec* activeIhs = nullptr;
+  double ihsThickness = 0.0;
+  if (geometry.ihsBlock.has_value()) {
+    const cryo::IhsBlockSpec& block = *geometry.ihsBlock;
+    ihsThickness = block.thicknessMm * 1e-3;
+    if (validFootprint(block.x, block.y, block.w, block.d) &&
+        std::isfinite(ihsThickness) && ihsThickness > 0.0) {
+      const double minX = bounds[0][0] + block.x;
+      const double minY = bounds[0][1] + block.y;
+      const PlateViewportBox box{{{minX, minY, bounds[0][2] - ihsThickness},
+                                  {minX + block.w, minY + block.d, bounds[0][2]}}};
+      if (finiteBox(box)) {
+        activeIhs = &block;
+        plan.push_back(PlateLoadStackBox{PlateLoadStackRole::Ihs,
+                                         std::nullopt,
+                                         box,
+                                         {0x53, 0xd7, 0xf0},
+                                         0.28,
+                                         1});
+      }
+    }
+  }
+
+  constexpr double eps = 1e-12;
+  for (std::size_t sourceIndex = 0; sourceIndex < sources.size(); ++sourceIndex) {
+    const cryo::HeatSourceRect& source = sources[sourceIndex];
+    if (!validFootprint(source.x, source.y, source.w, source.d)) continue;
+    const bool onIhs = activeIhs != nullptr && source.x >= activeIhs->x - eps &&
+                       source.y >= activeIhs->y - eps &&
+                       source.x + source.w <= activeIhs->x + activeIhs->w + eps &&
+                       source.y + source.d <= activeIhs->y + activeIhs->d + eps;
+    const double topZ = bounds[0][2] - (onIhs ? ihsThickness : 0.0);
+    const double minX = bounds[0][0] + source.x;
+    const double minY = bounds[0][1] + source.y;
+    const PlateViewportBox box{{{minX, minY, topZ - kPlateSourceLayerThicknessM},
+                                {minX + source.w, minY + source.d, topZ}}};
+    if (!finiteBox(box)) continue;
+    plan.push_back(PlateLoadStackBox{PlateLoadStackRole::Source,
+                                     sourceIndex,
+                                     box,
+                                     {0xff, 0x8a, 0x2a},
+                                     0.72,
+                                     2});
+  }
+  return plan;
+}
+
 // Frame render-key identity (moved out of plate_viewport.cpp's anonymous namespace so it is
 // testable — P2 viz review MAJOR-1). Pointer members carry allocation identity; inputRevision
 // carries CONTENT identity (a Load-face / Center-on-origin re-derive copy-assigns new vertices
@@ -198,6 +270,7 @@ PlateViewportRenderKey makePlateRenderKey(const cryo::PlateSimResult* result,
   key.camEl = state.camEl;
   key.hfAz = state.hfAz;
   key.hfEl = state.hfEl;
+  key.loadStack = plateViewportLoadStack(geometry);
   key.hidden = geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden;
   return key;
 }

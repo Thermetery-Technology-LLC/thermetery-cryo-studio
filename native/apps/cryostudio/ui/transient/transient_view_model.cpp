@@ -331,11 +331,33 @@ std::string transientSpecEcho(const TransientSpecDraft& d) {
   if (d.poolDynamic) {
     out += "  \xC2\xB7  dynamic pool (K=" + std::to_string(d.poolMacroStepK) + ")";
   } else {
-    out += "  \xC2\xB7  frozen pool";
+    out += "  \xC2\xB7  frozen t=0 boundary (unlimited)";
   }
   // The EXPERIMENTAL badge rides the echo — a retained γ line must not shed its badge.
   if (d.gammaEnabled) out += "  \xC2\xB7  \xCE\xB3 (EXPERIMENTAL)";
   return out;
+}
+
+const char* transientScopeNote() {
+  return "Transient scope: backward-Euler plate thermal mass uses the material density \xC3\x97 "
+         "cp. Pool/coolant boundary behavior follows the selected posture below.";
+}
+
+const char* transientPoolPostureNote(bool dynamic) {
+  if (dynamic) {
+    return "Dynamic pool (\xCE\xB2): inventory and saturation physics advance every dt with the "
+           "plate. When a cycle is attached, only its operating point is refreshed every K steps "
+           "and at profile breakpoints; stage-1 capacity and turndown bounds are enforced.";
+  }
+  return "Frozen boundary (\xCE\xB1): pool/coolant temperature and pressure stay at their t = 0 "
+         "values and act as an unlimited thermal reservoir for the whole march; boundary warm-up, "
+         "depletion, boil-off, and loop-capacity limits are not modeled.";
+}
+
+const char* transientPwlInterpolationNote() {
+  return "Power is linearly interpolated between adjacent breakpoints. Equal-time breakpoint "
+         "pairs create an instantaneous step; outside the table, the nearest endpoint power is "
+         "held.";
 }
 
 bool seedJunctionLimitFromSolveFor(TransientSpecDraft& d, bool solveForEnabled,

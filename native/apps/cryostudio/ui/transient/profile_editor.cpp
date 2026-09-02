@@ -101,6 +101,7 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
     if (ImGui::SmallButton("Clear profile")) clearTransientProfile(store, selLabel);
     ImGui::SameLine();
     panel::hintText("This source overrides its static power with the PWL profile below.");
+    panel::hintText(transientPwlInterpolationNote());
 
     // --- PWL breakpoint table -----------------------------------------------------------------
     // The Clear click above may have just erased the entry (same frame) — re-fetch and guard

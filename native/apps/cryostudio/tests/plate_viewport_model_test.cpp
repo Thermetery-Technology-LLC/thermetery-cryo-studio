@@ -184,6 +184,86 @@ int main() {
     check(!off.inside, "hover at the exact right/bottom edge falls off the painted voxels");
   }
 
+  // Native issue #61: authored footprints use plate-local minimum corners. The pure 3D plan puts
+  // the IHS against the plate, then a covered source below it; an off-slab source touches the plate
+  // directly. The same plan feeds the render key so geometry-only edits cannot leave a stale frame.
+  {
+    using cryostudio::ui::makePlateRenderKey;
+    using cryostudio::ui::plateViewportLoadStack;
+    using cryostudio::ui::PlateLoadStackRole;
+    using cryostudio::ui::PlateViewportGeometry;
+
+    std::vector<cryo::HeatSourceRect> sources{
+        cryo::HeatSourceRect{0.01, 0.01, 0.01, 0.005, 100.0, std::string("covered")},
+        cryo::HeatSourceRect{0.05, 0.035, 0.005, 0.005, 20.0, std::string("off slab")},
+    };
+    PlateViewportGeometry geometry;
+    geometry.bounds = std::array<std::array<double, 3>, 2>{
+        std::array<double, 3>{0.1, -0.2, 0.03}, std::array<double, 3>{0.16, -0.15, 0.036}};
+    geometry.loadSources = &sources;
+    geometry.ihsBlock = cryo::IhsBlockSpec{0.005, 0.005, 0.04, 0.03, 2.0};
+    geometry.inputRevision = 11;
+    const auto plan = plateViewportLoadStack(geometry);
+    check(plan.size() == 3, "load stack: one IHS plus two source footprints are emitted");
+    if (plan.size() == 3) {
+      const auto& ihs = plan[0];
+      check(ihs.role == PlateLoadStackRole::Ihs && !ihs.sourceIndex.has_value() &&
+                ihs.colorRgb == std::array<uint8_t, 3>{0x53, 0xd7, 0xf0} &&
+                std::abs(ihs.opacity - 0.28) < 1e-12 && ihs.layer == 1,
+            "load stack: IHS owns the translucent cyan bottom layer");
+      check(std::abs(ihs.bounds[0][0] - 0.105) < 1e-12 &&
+                std::abs(ihs.bounds[0][1] - -0.195) < 1e-12 &&
+                std::abs(ihs.bounds[1][0] - 0.145) < 1e-12 &&
+                std::abs(ihs.bounds[1][1] - -0.165) < 1e-12,
+            "load stack: IHS x/y are lower-left min corner plus w/d extents");
+      check(std::abs(ihs.bounds[0][2] - 0.028) < 1e-12 &&
+                std::abs(ihs.bounds[1][2] - 0.03) < 1e-12,
+            "load stack: IHS thickness extends down from the plate minimum z");
+
+      const auto& covered = plan[1];
+      check(covered.role == PlateLoadStackRole::Source && covered.sourceIndex == 0 &&
+                covered.colorRgb == std::array<uint8_t, 3>{0xff, 0x8a, 0x2a} &&
+                std::abs(covered.opacity - 0.72) < 1e-12 && covered.layer == 2,
+            "load stack: source footprint is the deterministic orange upper paint layer");
+      check(std::abs(covered.bounds[0][0] - 0.11) < 1e-12 &&
+                std::abs(covered.bounds[0][1] - -0.19) < 1e-12 &&
+                std::abs(covered.bounds[0][2] - 0.027) < 1e-12 &&
+                std::abs(covered.bounds[1][2] - 0.028) < 1e-12,
+            "load stack: a covered source is a 1 mm footprint below the IHS");
+
+      const auto& offSlab = plan[2];
+      check(offSlab.role == PlateLoadStackRole::Source && offSlab.sourceIndex == 1 &&
+                std::abs(offSlab.bounds[0][2] - 0.029) < 1e-12 &&
+                std::abs(offSlab.bounds[1][2] - 0.03) < 1e-12,
+            "load stack: an off-slab source footprint touches the plate directly");
+    }
+
+    PlateViewportState keyState;
+    const auto before = makePlateRenderKey(nullptr, geometry, 0, keyState, 4);
+    geometry.ihsBlock->x += 0.001;  // deliberately keep inputRevision unchanged
+    const auto afterIhs = makePlateRenderKey(nullptr, geometry, 0, keyState, 4);
+    check(!(before == afterIhs),
+          "render key: IHS geometry changes frame identity independently of revision");
+    geometry.ihsBlock->x -= 0.001;
+    sources[0].x += 0.001;  // same vector allocation and unchanged revision
+    const auto afterSource = makePlateRenderKey(nullptr, geometry, 0, keyState, 4);
+    check(!(before == afterSource),
+          "render key: source geometry changes frame identity independently of revision");
+    sources[0].x -= 0.001;
+
+    geometry.ihsBlock->w = 0.0;
+    const auto noIhs = plateViewportLoadStack(geometry);
+    check(noIhs.size() == 2 && noIhs[0].role == PlateLoadStackRole::Source &&
+              std::abs(noIhs[0].bounds[1][2] - 0.03) < 1e-12,
+          "load stack: invalid IHS is skipped while valid source footprints remain on the plate");
+
+    PlateViewportGeometry invalidBounds = geometry;
+    invalidBounds.bounds = std::array<std::array<double, 3>, 2>{
+        std::array<double, 3>{1.0, 0.0, 0.0}, std::array<double, 3>{0.0, 1.0, 1.0}};
+    check(plateViewportLoadStack(invalidBounds).empty(),
+          "load stack: invalid world bounds fail closed to no annotation geometry");
+  }
+
   // ---- makePlateRenderKey regression pin (P2 viz review MAJOR-1) --------------------------------
   // The re-render gate compares consecutive keys; every observable frame identity must move the
   // key, and the stale-preview defect class (a re-derive that reuses the bodies allocation) is
