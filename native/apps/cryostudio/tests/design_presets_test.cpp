@@ -556,10 +556,13 @@ void testPoolPresetJetWellPosed() {
   const double mismatch = std::max(tiled / area, area / tiled) - 1.0;
   ct::check(mismatch == 0.0 && mismatch < cp::kJetCellMismatchTolerance,
             "jet preset: cell-consistency transfer cannot fire");
-  // A-2(ii) span: the nearest-square 6 × 6 array fits inside the footprint.
+  // A-2(ii): the nearest-square 6 × 6 array's physical outer-bore envelope fits the footprint.
   const cp::JetArrayShape shape = cp::jetArrayShape(j.jets);
   ct::check(shape.rows == 6 && shape.cols == 6, "jet preset: 36 nozzles ⇒ a 6 × 6 array");
-  ct::check((shape.rows - 1) * j.pitch <= j.target.w && (shape.cols - 1) * j.pitch <= j.target.d,
+  const double envelopeShort = (shape.rows - 1) * j.pitch + j.nozzleDiameter;
+  const double envelopeLong = (shape.cols - 1) * j.pitch + j.nozzleDiameter;
+  ct::check(envelopeShort <= std::min(j.target.w, j.target.d) &&
+                envelopeLong <= std::max(j.target.w, j.target.d),
             "jet preset: the array FITS its footprint (no footprintSpan hard drop)");
   // Fitted-database bands: everything the geometry controls is INSIDE, so the only transfer this
   // preset discloses is the one no geometry can fix (ρf/ρg) plus the standing configuration one.
