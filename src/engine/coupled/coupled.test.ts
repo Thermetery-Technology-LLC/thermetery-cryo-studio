@@ -713,6 +713,16 @@ describe('coupled solve-for-power (D-V5-6)', () => {
       expect(result.warnings.map((w) => w.code), label).not.toContain('JET_CHF_TRANSFER');
       expect(result.warnings.map((w) => w.code), label).not.toContain('JET_CHF_CAPPED');
     }
+    const invalidCrOverride = runCoupledPlateSim(
+      {
+        input: rig({ ...fromCycleJet(10.0001), chfMultiplier: 2 }, undefined),
+        cycleSpec: r290Spec,
+      },
+      props,
+    );
+    expect(countOf(invalidCrOverride, 'JET_FLOW_FROM_CYCLE')).toBe(0);
+    expect(msgOf(invalidCrOverride, 'JET_CHF_DROPPED')).toBe(expectedDrop);
+    expect(invalidCrOverride.warnings.map((w) => w.code)).not.toContain('JET_CHF_OVERRIDE');
 
     // --- (iii) R3 COMPOSITION: the resolved flow feeds the EXISTING drive path -----------------
     // Author the disclosed flow directly as a volumetricFlow drive. The two runs must produce the
@@ -907,6 +917,7 @@ describe('coupled solve-for-power (D-V5-6)', () => {
       ['fromCycle + authored flow', { ...fromCycleJet(), volumetricFlow: 1e-4 }],
       ['fromCycle + authored velocity', { ...fromCycleJet(), nozzleVelocity: 1 }],
       ['fromCycle + both authored drives', { ...fromCycleJet(), nozzleVelocity: 1, volumetricFlow: 1e-4 }],
+      ['fromCycle + authored flow + override', { ...fromCycleJet(), volumetricFlow: 1e-4, chfMultiplier: 2 }],
     ] as const;
     // Site 1 of 2: the plain coupled-FORWARD carry site (solveFor undefined).
     for (const [label, jet] of launderCases) {
@@ -919,6 +930,7 @@ describe('coupled solve-for-power (D-V5-6)', () => {
       expect(r.warnings.map((w) => w.code), `forward/${label}`).not.toContain('JET_CHF_TRANSFER');
       expect(r.warnings.map((w) => w.code), `forward/${label}`).not.toContain('JET_CHF_CAPPED');
       expect(r.warnings.map((w) => w.code), `forward/${label}`).not.toContain('JET_CHF_FLOORED');
+      expect(r.warnings.map((w) => w.code), `forward/${label}`).not.toContain('JET_CHF_OVERRIDE');
     }
     // Site 2 of 2: the SOLVE-FOR probe site — the most-used door in the product, and the one where
     // a laundered credit would move the reported allowable power rather than just a sentence.

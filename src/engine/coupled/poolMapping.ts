@@ -131,8 +131,10 @@ function resolveJetFromCycle(
   // THE LABELED ESCAPE HATCH SUPPRESSES RESOLUTION. When `chfMultiplier` is in force the
   // correlation is never evaluated and the drive is never read (jetChf.ts's precedence rule), so
   // a flow resolved here would determine NOTHING — and disclosing a number that determined nothing
-  // is a report the product cannot stand behind. Skipping also makes `fromCycle` + override behave
-  // IDENTICALLY coupled and plate-local: the override wins in both, and neither invents a flow.
+  // is a report the product cannot stand behind. Skipping also makes a STRUCTURALLY VALID
+  // `fromCycle` + override behave identically coupled and plate-local: the override wins in both,
+  // and neither invents a flow. The plate classifier still rejects drive ambiguity or an invalid
+  // from-cycle CR before applying the override; the guards above deliberately preserve ambiguity.
   if (jet.chfMultiplier !== undefined) return undefined;
   // No solved loop (the seed-pool fallback) or no table ⇒ refuse; the backstop reports it.
   if (cold === undefined || table === null) return undefined;

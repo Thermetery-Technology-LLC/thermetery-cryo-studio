@@ -681,6 +681,21 @@ describe('jetChf — Devahdhanush & Mudawar Eq. (9) over Zuber', () => {
     expect(ro.reasons, reasonsOf(ro)).toContain('override');
     expect(ro.reasons, reasonsOf(ro)).not.toContain('fromCycleUnresolved');
 
+    // The override bypasses correlation VALUES, not the from-cycle drive's structural contract.
+    // The coupled resolver leaves these malformed specs authored for this classifier to reject;
+    // neither ambiguity nor an invalid public-API CR may be laundered into an applied override.
+    const ambiguousOverride = jetChfMultiplier(
+      { ...cycOverride, nozzleVelocity: 1.0, circulationRatio: 99 },
+      sat,
+    );
+    expect(ambiguousOverride.applied, reasonsOf(ambiguousOverride)).toBe(false);
+    expect(ambiguousOverride.reasons, reasonsOf(ambiguousOverride)).toEqual(['specInvalid']);
+    const invalidCrOverride = jetChfMultiplier({ ...cycOverride, circulationRatio: 99 }, sat);
+    expect(invalidCrOverride.applied, reasonsOf(invalidCrOverride)).toBe(false);
+    expect(invalidCrOverride.reasons, reasonsOf(invalidCrOverride)).toEqual([
+      'circulationRatioOutOfRange',
+    ]);
+
     // (f) E12δ (#60 AC-3) THE REFUSAL SAYS WHICH REFUSAL IT WAS.
     //
     // Before this, a user who authored CR = 12 and a user whose cycle simply had no readable

@@ -281,11 +281,30 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
   }
   const double footprintArea = spec.target.w * spec.target.d;
 
+  // FROM-CYCLE STRUCTURE IS NOT A CORRELATION ENVELOPE. The labeled override below may bypass
+  // the correlation's numeric inputs, but it cannot turn a malformed public FloodedJetSpec into
+  // an applied ceiling. In particular, the coupled resolver deliberately leaves an ambiguous
+  // fromCycle + authored drive untouched so THIS authority can reject it. If the override ran
+  // first, that refusal would be laundered into an applied credit. The circulation-ratio range is
+  // likewise a published invariant of the from-cycle drive (and every design reader rejects it),
+  // so direct API callers receive the same hard drop even when no flow needs to be resolved.
+  if (spec.fromCycle) {
+    if (spec.nozzleVelocity.has_value() || spec.volumetricFlow.has_value()) {
+      out.reasons.push_back(JetChfReason::SpecInvalid);
+      return out;
+    }
+    if (circulationRatioOutOfContract(spec)) {
+      out.reasons.push_back(JetChfReason::CirculationRatioOutOfRange);
+      return out;
+    }
+  }
+
   // D-E12-6 LABELED ESCAPE HATCH. Mutually exclusive with the correlation BY PRECEDENCE: when
-  // present, no correlation input is read, no derate runs and no envelope test fires — but the
-  // cap and the no-penalty floor still bind (BOTH now reported, A-4), and the override is always
-  // reported. No ConfigurationTransfer either: nothing was transferred from the confined database
-  // on this path, because the correlation was never evaluated.
+  // present, no correlation input VALUE is read after the structural contract above, no derate
+  // runs and no envelope test fires — but the cap and the no-penalty floor still bind (BOTH now
+  // reported, A-4), and the override is always reported. No ConfigurationTransfer either:
+  // nothing was transferred from the confined database on this path, because the correlation was
+  // never evaluated.
   if (spec.chfMultiplier.has_value()) {
     const double m = *spec.chfMultiplier;
     if (!std::isfinite(m) || m <= 0) {
@@ -502,4 +521,3 @@ JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat&
 }
 
 }  // namespace cryo::plate
-

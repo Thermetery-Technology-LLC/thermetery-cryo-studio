@@ -500,4 +500,3 @@ double jetChfRawMultiplier(double arrivalVelocity, double nozzleDiameter, double
 JetChfResult jetChfMultiplier(const cryo::FloodedJetSpec& spec, const JetChfSat& sat);
 
 }  // namespace cryo::plate
-

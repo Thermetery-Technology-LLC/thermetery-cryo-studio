@@ -807,6 +807,24 @@ void fromCycleBackstop() {
         "fromCycle: the labeled escape hatch outranks the unresolved drive (2.50x applied)",
         num(ro.multiplier));
 
+  // The override bypasses correlation VALUES, not the from-cycle drive's structural contract.
+  // The coupled resolver leaves these malformed specs authored for this classifier to reject;
+  // neither ambiguity nor an invalid public-API CR may be laundered into an applied override.
+  cryo::FloodedJetSpec ambiguousOverride = cycOverride;
+  ambiguousOverride.nozzleVelocity = 1.0;
+  ambiguousOverride.circulationRatio = 99.0;
+  const JetChfResult rao = cp::jetChfMultiplier(ambiguousOverride, sat);
+  check(!rao.applied && rao.multiplier == 1.0 &&
+            rao.reasons == std::vector<JetChfReason>{JetChfReason::SpecInvalid},
+        "fromCycle: override cannot launder an ambiguous drive", reasonsOf(rao));
+  cryo::FloodedJetSpec invalidCrOverride = cycOverride;
+  invalidCrOverride.circulationRatio = 99.0;
+  const JetChfResult rco = cp::jetChfMultiplier(invalidCrOverride, sat);
+  check(!rco.applied && rco.multiplier == 1.0 &&
+            rco.reasons ==
+                std::vector<JetChfReason>{JetChfReason::CirculationRatioOutOfRange},
+        "fromCycle: override cannot launder an out-of-contract circulation ratio", reasonsOf(rco));
+
   // (f) E12δ (#60 AC-3) THE REFUSAL SAYS WHICH REFUSAL IT WAS.
   //
   // Before this, a user who authored CR = 12 and a user whose cycle simply had no readable

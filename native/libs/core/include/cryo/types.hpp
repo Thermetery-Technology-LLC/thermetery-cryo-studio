@@ -1024,7 +1024,8 @@ struct FloodedJetSpec {
   double standoff{0};          ///< Nozzle-exit-to-plate standoff H, m.
   FloodedJetTarget target;     ///< Footprint the credit applies inside (plate-local, m).
   /// D-E12-6 LABELED escape hatch: an explicit user multiplier that BYPASSES the correlation
-  /// (and every envelope test on the correlation inputs) but keeps the SAME cap and the same
+  /// (and every envelope test on the correlation inputs) but NOT the structural jet-count, target,
+  /// drive-XOR, or from-cycle circulation-ratio contracts. It keeps the SAME cap and the same
   /// jetChfApplied labeling. Mutually exclusive with the correlation path by precedence — when
   /// present the correlation is never evaluated. Absent ⇒ the correlation path.
   std::optional<double> chfMultiplier;
@@ -1457,4 +1458,3 @@ struct SupercriticalPropTable {
 };
 
 }  // namespace cryo
-

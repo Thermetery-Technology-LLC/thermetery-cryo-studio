@@ -1299,6 +1299,21 @@ int main() {
                     findWarning(result, "JET_CHF_CAPPED") == nullptr,
                 std::string("e12gamma invalid CR: no applied-credit advisories: ") + c.label);
     }
+    {
+      cryo::coupled::CoupledPlateArgs args;
+      args.input = fromCycleRig(kFwdLoad, "die", 358.15);
+      args.input.solveFor = std::nullopt;
+      cryo::FloodedJetSpec jet = fromCycleJet(10.0001);
+      jet.chfMultiplier = 2.0;
+      args.input.flooded->jet = jet;
+      args.cycleSpec = r290ChillerSpec();
+      const cryo::PlateSimResult result = cryo::coupled::runCoupledPlate(args, *props);
+      ct::check(countWarnings(result, "JET_FLOW_FROM_CYCLE") == 0 &&
+                    warningMessage(result, "JET_CHF_DROPPED") == expectedDrop &&
+                    findWarning(result, "JET_CHF_OVERRIDE") == nullptr,
+                "e12gamma invalid CR: override cannot bypass the public [1, 10] contract",
+                warningMessage(result, "JET_CHF_DROPPED"));
+    }
 
     // The umbrella's OTHER causes keep the umbrella. That discriminator lives one layer down, on
     // the classifier itself, where the cause can be varied without also varying the cycle:
@@ -1570,14 +1585,16 @@ int main() {
       const char* label;
       std::optional<double> velocity;
       std::optional<double> flow;
+      std::optional<double> overrideMultiplier;
     };
     // 1e-4 m3/s is ~1400x the flow this rig actually resolves (7.26e-8), so a run that credited at
     // the AUTHORED drive and a run that credited at the RESOLVED one are both visibly wrong here.
     // Both are excluded: the only accepted outcome is no credit at all.
     const LaunderCase launderCases[] = {
-        {"fromCycle + authored flow", std::nullopt, 1e-4},
-        {"fromCycle + authored velocity", 1.0, std::nullopt},
-        {"fromCycle + both authored drives", 1.0, 1e-4},
+        {"fromCycle + authored flow", std::nullopt, 1e-4, std::nullopt},
+        {"fromCycle + authored velocity", 1.0, std::nullopt, std::nullopt},
+        {"fromCycle + both authored drives", 1.0, 1e-4, std::nullopt},
+        {"fromCycle + authored flow + override", std::nullopt, 1e-4, 2.0},
     };
     // Site 1 of 2: the plain coupled-FORWARD carry site (solveFor cleared).
     for (const LaunderCase& lc : launderCases) {
@@ -1587,6 +1604,7 @@ int main() {
       cryo::FloodedJetSpec j = fromCycleJet(std::nullopt);
       j.nozzleVelocity = lc.velocity;
       j.volumetricFlow = lc.flow;
+      j.chfMultiplier = lc.overrideMultiplier;
       args.input.flooded->jet = j;
       args.cycleSpec = r290ChillerSpec();
       const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
@@ -1602,7 +1620,8 @@ int main() {
                 drop != nullptr ? drop->message : "(absent)");
       ct::check(findWarning(r, "JET_CHF_TRANSFER") == nullptr &&
                     findWarning(r, "JET_CHF_CAPPED") == nullptr &&
-                    findWarning(r, "JET_CHF_FLOORED") == nullptr,
+                    findWarning(r, "JET_CHF_FLOORED") == nullptr &&
+                    findWarning(r, "JET_CHF_OVERRIDE") == nullptr,
                 tag + ": no applied-credit advisory survives");
       ct::check(r.solveForFloodedChf.has_value() && !r.solveForFloodedChf->jetApplied,
                 tag + ": the landing's own verdict is NO CREDIT");

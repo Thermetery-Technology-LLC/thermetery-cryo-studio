@@ -280,8 +280,10 @@ std::optional<cryo::SimWarning> resolveJetFromCycle(cryo::FloodedJetSpec& jet, d
   // THE LABELED ESCAPE HATCH SUPPRESSES RESOLUTION. When `chfMultiplier` is in force the
   // correlation is never evaluated and the drive is never read (jetChf.cpp's precedence rule), so
   // a flow resolved here would determine NOTHING — and disclosing a number that determined nothing
-  // is a report the product cannot stand behind. Skipping also makes `fromCycle` + override behave
-  // IDENTICALLY coupled and plate-local: the override wins in both, and neither invents a flow.
+  // is a report the product cannot stand behind. Skipping also makes a STRUCTURALLY VALID
+  // `fromCycle` + override behave identically coupled and plate-local: the override wins in both,
+  // and neither invents a flow. The plate classifier still rejects drive ambiguity or an invalid
+  // from-cycle CR before applying the override; the guards above deliberately preserve ambiguity.
   if (jet.chfMultiplier.has_value()) return std::nullopt;
   // No solved loop (the seed-pool fallback) or no table ⇒ refuse; the backstop reports it.
   if (cold == nullptr || !table.has_value()) return std::nullopt;

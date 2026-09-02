@@ -760,11 +760,30 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
   }
   const footprintArea = t.w * t.d;
 
+  // FROM-CYCLE STRUCTURE IS NOT A CORRELATION ENVELOPE. The labeled override below may bypass
+  // the correlation's numeric inputs, but it cannot turn a malformed public FloodedJetSpec into
+  // an applied ceiling. In particular, the coupled resolver deliberately leaves an ambiguous
+  // fromCycle + authored drive untouched so THIS authority can reject it. If the override ran
+  // first, that refusal would be laundered into an applied credit. The circulation-ratio range is
+  // likewise a published invariant of the from-cycle drive (and every design reader rejects it),
+  // so direct API callers receive the same hard drop even when no flow needs to be resolved.
+  if (spec.fromCycle === true) {
+    if (spec.nozzleVelocity !== undefined || spec.volumetricFlow !== undefined) {
+      out.reasons.push('specInvalid');
+      return out;
+    }
+    if (circulationRatioOutOfContract(spec)) {
+      out.reasons.push('circulationRatioOutOfRange');
+      return out;
+    }
+  }
+
   // D-E12-6 LABELED ESCAPE HATCH. Mutually exclusive with the correlation BY PRECEDENCE: when
-  // present, no correlation input is read, no derate runs and no envelope test fires — but the
-  // cap and the no-penalty floor still bind (BOTH now reported, A-4), and the override is always
-  // reported. No 'configurationTransfer' either: nothing was transferred from the confined
-  // database on this path, because the correlation was never evaluated.
+  // present, no correlation input VALUE is read after the structural contract above, no derate
+  // runs and no envelope test fires — but the cap and the no-penalty floor still bind (BOTH now
+  // reported, A-4), and the override is always reported. No 'configurationTransfer' either:
+  // nothing was transferred from the confined database on this path, because the correlation was
+  // never evaluated.
   if (spec.chfMultiplier !== undefined) {
     const m = spec.chfMultiplier;
     if (!Number.isFinite(m) || m <= 0) {
