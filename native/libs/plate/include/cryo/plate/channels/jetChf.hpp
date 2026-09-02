@@ -38,7 +38,8 @@
 //   stamped on the target rect, so the area fraction must be the one that rect actually sees.
 //   `L_c = pitch` is kept for the cell-diagonal characteristic length. The two remaining
 //   well-posedness questions the over-determined spec raises are answered explicitly:
-//   a span HARD-DROP (kJetArrayShape / footprintSpan) and a cellConsistencyTransfer warn.
+//   an outer-bore-envelope HARD-DROP (kJetArrayShape / footprintSpan) and a
+//   cellConsistencyTransfer warn.
 //
 //   SATURATED POOL ⇒ ΔT_sub,in = 0 ⇒ BOTH Jakob brackets are exactly 1. The correlation therefore
 //   consumes ρf, ρg, hfg, σ and NOTHING ELSE — the identical four arguments already passed to
@@ -344,9 +345,10 @@ enum class JetChfReason : uint8_t {
   /// stronger D_n ≥ √2·pitch; the band pitch < D_n < √2·pitch published an applied credit (a
   /// CAPPED 3.00× one, at one ulp of overlap) before this gate existed.
   NozzleOverlap,
-  /// A-2(ii): the array does not FIT its own footprint — (rows−1)·pitch or (cols−1)·pitch exceeds
-  /// the target rect (jetArrayShape gives rows/cols). The spec is over-determined and the three
-  /// numbers do not describe one realizable array, so there is nothing honest to evaluate.
+  /// A-2(ii): the array's physical outer-bore envelope does not FIT its own footprint —
+  /// (rows−1)·pitch + nozzleDiameter or (cols−1)·pitch + nozzleDiameter exceeds the target rect
+  /// (jetArrayShape gives rows/cols). The spec does not describe one realizable array, so there is
+  /// nothing honest to evaluate.
   FootprintSpan,
   /// The incumbent Zuber ceiling is unavailable (non-finite / non-positive) — composes with the
   /// D-V4-8 chfEvaluable guard: an unenforceable bound gets no jet credit either.

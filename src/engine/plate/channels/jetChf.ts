@@ -43,8 +43,9 @@
  *   implemented A_r is therefore the LEFT-HAND form N·A_n/(target.w·target.d): the credit is
  *   stamped on the target rect, so the area fraction must be the one that rect actually sees.
  *   `L_c = pitch` is kept for the cell-diagonal characteristic length. The two remaining
- *   well-posedness questions the over-determined spec raises are answered explicitly: a span
- *   HARD-DROP (jetArrayShape / 'footprintSpan') and a 'cellConsistencyTransfer' warn.
+ *   well-posedness questions the over-determined spec raises are answered explicitly: an
+ *   outer-bore-envelope HARD-DROP (jetArrayShape / 'footprintSpan') and a
+ *   'cellConsistencyTransfer' warn.
  *
  *   SATURATED POOL ⇒ ΔT_sub,in = 0 ⇒ BOTH Jakob brackets are exactly 1. The correlation therefore
  *   consumes ρf, ρg, hfg, σ and NOTHING ELSE — the identical four arguments already passed to
@@ -364,9 +365,10 @@ export type JetChfReason =
    *  D_n ≥ √2·pitch; the band pitch < D_n < √2·pitch published an applied — at one ulp of overlap,
    *  a CAPPED 3.00× — credit before this gate existed. */
   | 'nozzleOverlap'
-  /** A-2(ii): the array does not FIT its own footprint — (rows−1)·pitch or (cols−1)·pitch exceeds
-   *  the target rect (jetArrayShape gives rows/cols). The spec is over-determined and the three
-   *  numbers do not describe one realizable array, so there is nothing honest to evaluate. */
+  /** A-2(ii): the array does not FIT its own footprint — the full outer-bore envelope,
+   *  (rows−1)·pitch + nozzleDiameter by (cols−1)·pitch + nozzleDiameter, exceeds the target rect
+   *  in both possible orientations (jetArrayShape gives rows/cols). The over-determined inputs do
+   *  not describe one realizable array, so there is nothing honest to evaluate. */
   | 'footprintSpan'
   /** The incumbent Zuber ceiling is unavailable (non-finite / non-positive) — composes with the
    *  D-V4-8 chfEvaluable guard: an unenforceable bound gets no jet credit either. */
@@ -781,7 +783,8 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
 
   // --- E12ε F1 HARD GATE: OVERLAPPING NOZZLE BORES ------------------------------------------------
   // For a multi-nozzle array, D_n > pitch ⇒ adjacent bores intersect ⇒ the array cannot be drilled,
-  // so there is no rig for Eq. (9) to describe. WITHDRAWN, not derated, exactly like the span gate below.
+  // so there is no rig for Eq. (9) to describe. WITHDRAWN, not derated, exactly like the envelope
+  // gate below.
   //
   // THE BOUNDARY IS EQUALITY-INCLUSIVE: D_n === pitch is tangent bores, buildable, ALLOWED — the
   // comparison is strictly `>`, tested at D_n === pitch and at the next representable double above
@@ -794,16 +797,16 @@ export function jetChfMultiplier(spec: FloodedJetSpec, sat: JetChfSat): JetChfRe
     return out;
   }
 
-  // --- A-2(ii) HARD GATE: does the array FIT the surface the credit is stamped on? --------------
-  // (N, pitch, target) is over-determined and the schema does not make them agree. Centre-to-centre
-  // spans under the documented nearest-square array shape, orientation-agnostic (the longer count
-  // takes the longer side of the rect). If the nozzles cannot be laid out inside the footprint at
-  // all, the three numbers do not describe one array and evaluating Eq. (9) on them would be
-  // inventing a geometry — so the credit is WITHDRAWN rather than derated.
+  // --- A-2(ii) HARD GATE: does the full array FIT the surface the credit is stamped on? ----------
+  // (N, D_n, pitch, target) is over-determined and the schema does not make the inputs agree. The
+  // complete outer-bore envelope is the first-to-last centre span PLUS one nozzle diameter, under
+  // the documented nearest-square array shape. Match short-to-short and long-to-long so rotation
+  // is immaterial. If the bores cannot be laid out wholly inside the footprint, evaluating Eq. (9)
+  // would invent a geometry — so the credit is WITHDRAWN rather than derated.
   const shape = jetArrayShape(spec.jets);
-  const spanShort = (shape.rows - 1) * spec.pitch;
-  const spanLong = (shape.cols - 1) * spec.pitch;
-  if (spanShort > Math.min(t.w, t.d) || spanLong > Math.max(t.w, t.d)) {
+  const envelopeShort = (shape.rows - 1) * spec.pitch + dn;
+  const envelopeLong = (shape.cols - 1) * spec.pitch + dn;
+  if (envelopeShort > Math.min(t.w, t.d) || envelopeLong > Math.max(t.w, t.d)) {
     out.reasons.push('footprintSpan');
     return out;
   }
