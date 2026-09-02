@@ -42,6 +42,19 @@ describe('voxelize', () => {
     });
   });
 
+  it('saturates arbitrarily fine grid estimates instead of overflowing before the cell-cap gate', () => {
+    const overflow = MAX_STRUCTURAL_CELLS + 1;
+    expect(voxelGridEstimate([1, 1, 1], 1e-300)).toEqual({
+      nx: overflow,
+      ny: overflow,
+      nz: overflow,
+      total: overflow,
+    });
+    const out = voxelize(makeBoxMesh([0, 0, 0], [1, 1, 1]), 1e-300);
+    expect(out.ok).toBe(false);
+    expect(out.warnings.some((warning) => warning.code === 'GRID_TOO_LARGE')).toBe(true);
+  });
+
   it('fills a 10×10×10 mm box at 1 mm with exactly 1000 solid voxels', () => {
     const out = voxelizeOk(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3);
     expect(out.grid.nx).toBe(10);

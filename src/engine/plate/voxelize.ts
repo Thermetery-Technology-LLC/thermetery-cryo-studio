@@ -66,7 +66,10 @@ export type VoxelizeOutcome =
 /** ceil(extent/dx) with a relative epsilon guarding float32-rounded extents. */
 function gridDim(extent: number, dx: number): number {
   const ratio = extent / dx;
-  return Math.max(1, Math.ceil(ratio - Math.max(1e-9, 1e-6 * ratio)));
+  const dim = Math.max(1, Math.ceil(ratio - Math.max(1e-9, 1e-6 * ratio)));
+  // This is an overflow sentinel, not a voxel-size floor. Any grid reaching it exceeds every
+  // legal cell cap, so retaining a larger/Infinite dimension cannot change the solve verdict.
+  return Number.isFinite(dim) ? Math.min(dim, MAX_STRUCTURAL_CELLS + 1) : MAX_STRUCTURAL_CELLS + 1;
 }
 
 export interface VoxelGridEstimate {
@@ -84,7 +87,7 @@ export function voxelGridEstimate(
   const nx = gridDim(extents[0], voxelSize);
   const ny = gridDim(extents[1], voxelSize);
   const nz = gridDim(extents[2], voxelSize);
-  return { nx, ny, nz, total: nx * ny * nz };
+  return { nx, ny, nz, total: Math.min(MAX_STRUCTURAL_CELLS + 1, nx * ny * nz) };
 }
 
 /** Jitter multipliers (× dx) tried in order until the crossing parity is even. */

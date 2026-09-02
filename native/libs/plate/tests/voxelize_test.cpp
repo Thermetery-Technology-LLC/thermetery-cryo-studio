@@ -187,6 +187,22 @@ void runGridEstimateAssert() {
         "native: presentation grid estimate shares voxelizer epsilon rule");
 }
 
+void runGridEstimateOverflowAssert() {
+  const int64_t overflow = cryo::plate::MAX_STRUCTURAL_CELLS + 1;
+  const cryo::plate::VoxelGridEstimate estimate =
+      cryo::plate::voxelGridEstimate({1.0, 1.0, 1.0}, 1e-300);
+  check(estimate.nx == overflow && estimate.ny == overflow && estimate.nz == overflow &&
+            estimate.total == overflow,
+        "native: arbitrarily fine grid estimate saturates without integer overflow");
+  const cryo::plate::VoxelizeOutcome out =
+      cryo::plate::voxelize(cryo::plate::makeBoxMesh({0, 0, 0}, {1, 1, 1}), 1e-300);
+  bool gridTooLarge = false;
+  for (const auto& warning : out.warnings)
+    if (warning.code == "GRID_TOO_LARGE") gridTooLarge = true;
+  check(!out.ok && gridTooLarge,
+        "native: saturated fine-grid estimate reaches the normal total-cell cap refusal");
+}
+
 // D-V4-2: the maxTotalCells override honored identically to the web engine, and the structural
 // int32 ceiling refusal (GRID_CAP_UNSUPPORTED). Mirror of voxelize.test.ts's D-V4-2 cases.
 void runCellCapAssert() {
@@ -258,6 +274,7 @@ int main() {
     // Native (non-golden) assertion pinning the invalid-voxelSize guard.
     runInvalidVoxelSizeGuardAssert();
     runGridEstimateAssert();
+    runGridEstimateOverflowAssert();
     runCellCapAssert();  // D-V4-2
     runSolidCapAssert();  // D-V4-7
   } catch (const std::exception& ex) {

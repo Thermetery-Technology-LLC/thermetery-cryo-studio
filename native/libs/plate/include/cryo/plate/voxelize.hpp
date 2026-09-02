@@ -38,6 +38,8 @@ struct VoxelGridEstimate {
 };
 
 /// Exact grid shape used by voxelize, exposed so presentation never duplicates its epsilon rule.
+/// Dimensions/products beyond MAX_STRUCTURAL_CELLS saturate at MAX_STRUCTURAL_CELLS + 1 so an
+/// arbitrarily fine positive voxel size is refused by the normal cap path without integer overflow.
 VoxelGridEstimate voxelGridEstimate(const std::array<double, 3>& extents, double voxelSize);
 
 /// VoxelGrid extends VoxelGridInfo (nx,ny,nz,dx,origin) with the occupancy mask.
