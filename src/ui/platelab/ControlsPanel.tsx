@@ -711,17 +711,20 @@ export default function ControlsPanel() {
 
       <div className="pl-field">
         <label htmlFor="pl-voxel">Voxel size</label>
+        {/* Resolution is hardware/workload policy. The engine's finite-positive validation and
+            the authored total/solid-cell caps are the safety boundary, so this field does not
+            impose a separate min/max clamp. */}
         <NumberField
           value={voxelMm}
-          digits={2}
-          min={0.25}
-          max={3}
-          step={0.25}
+          digits={6}
+          step="any"
           suffix="mm"
           ariaLabel="Voxel size"
           onCommit={(mm) => setPlate({ voxelSize: fromMm(mm) })}
         />
-        {voxelMm < 0.5 ? (
+        {!(Number.isFinite(voxelMm) && voxelMm > 0) ? (
+          <p className="warn-text">Voxel size must be greater than 0 mm.</p>
+        ) : voxelMm < 0.5 ? (
           <p className="warn-text">Voxels under 0.5 mm can make the solve very slow.</p>
         ) : null}
         {cellEstimate !== null ? (
