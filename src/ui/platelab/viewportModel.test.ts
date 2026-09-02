@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type {
   ChannelResult,
-  HeatSourceRect,
   PlateChannelsResult,
   PlateSimResult,
   PortRegion,
@@ -10,7 +9,6 @@ import type {
 import { channelColor, qualityColor, tempColor } from './geometry';
 import {
   buildCadPlan,
-  buildLoadStackPlan,
   buildOverlayColorPlan,
   buildPortGizmoPlan,
   buildSlicePlan,
@@ -19,7 +17,6 @@ import {
   deriveViewportPresentation,
   effectiveOverlayMode,
   type OverlayColorPlan,
-  SOURCE_LAYER_THICKNESS_M,
 } from './viewportModel';
 
 function makeResult(overrides: Partial<PlateSimResult> = {}): PlateSimResult {
@@ -152,54 +149,6 @@ describe('buildCadPlan', () => {
   it('returns no surfaces for absent or empty merged geometry', () => {
     expect(buildCadPlan(null, null, []).source).toBe('none');
     expect(buildCadPlan({ positions: new Float32Array() }, null, []).surfaces).toEqual([]);
-  });
-});
-
-describe('buildLoadStackPlan', () => {
-  const bounds: [[number, number, number], [number, number, number]] = [
-    [0.1, -0.2, 0.03],
-    [0.16, -0.15, 0.036],
-  ];
-  const ihs = { x: 0.005, y: 0.005, w: 0.04, d: 0.03, thicknessMm: 2 };
-  const sources: HeatSourceRect[] = [
-    { x: 0.01, y: 0.01, w: 0.01, d: 0.005, power: 100 },
-    { x: 0.05, y: 0.035, w: 0.005, d: 0.005, power: 50 },
-  ];
-
-  it('places the IHS against min-z, covered sources below it, and off-slab sources on the plate', () => {
-    const plan = buildLoadStackPlan(bounds, sources, ihs);
-    expect(plan).toHaveLength(3);
-    expect(plan[0]).toMatchObject({
-      role: 'ihs',
-      sourceIndex: null,
-      size: [0.04, 0.03, 0.002],
-      colorHex: 0x53d7f0,
-      opacity: 0.28,
-    });
-    expect(plan[0].worldCenter[0]).toBeCloseTo(0.125, 12);
-    expect(plan[0].worldCenter[1]).toBeCloseTo(-0.18, 12);
-    expect(plan[0].worldCenter[2]).toBeCloseTo(0.029, 12);
-    expect(plan[1].role).toBe('source');
-    expect(plan[1].sourceIndex).toBe(0);
-    expect(plan[1].worldCenter[0]).toBeCloseTo(0.115, 12);
-    expect(plan[1].worldCenter[1]).toBeCloseTo(-0.1875, 12);
-    expect(plan[1].worldCenter[2]).toBeCloseTo(0.0275, 12);
-    expect(plan[1].size).toEqual([0.01, 0.005, SOURCE_LAYER_THICKNESS_M]);
-    expect(plan[2].sourceIndex).toBe(1);
-    expect(plan[2].worldCenter[2]).toBe(0.0295);
-  });
-
-  it('renders source annotations without an IHS and rejects unusable geometry defensively', () => {
-    const bare = buildLoadStackPlan(bounds, sources, undefined);
-    expect(bare.map((box) => box.role)).toEqual(['source', 'source']);
-    expect(bare.every((box) => box.worldCenter[2] === 0.0295)).toBe(true);
-    expect(buildLoadStackPlan(null, sources, ihs)).toEqual([]);
-    expect(
-      buildLoadStackPlan(bounds, [{ ...sources[0], w: 0 }, { ...sources[1], x: NaN }], {
-        ...ihs,
-        thicknessMm: -1,
-      }),
-    ).toEqual([]);
   });
 });
 

@@ -6,8 +6,6 @@
  * apply without re-owning selection, validation, or numeric policy.
  */
 import type {
-  HeatSourceRect,
-  IhsBlockSpec,
   PlateChannelsResult,
   PlateSimResult,
   PortRegion,
@@ -72,113 +70,6 @@ export function buildCadPlan(
     };
   }
   return { source: 'none', surfaces: [], preferenceIdentity };
-}
-
-/** Heat sources have no modeled thickness, so the viewport gives them a stable 1 mm visual layer. */
-export const SOURCE_LAYER_THICKNESS_M = 1e-3;
-
-export interface LoadStackBoxPlan {
-  role: 'ihs' | 'source';
-  /** Null for the shared IHS slab; otherwise the source's load-map index. */
-  sourceIndex: number | null;
-  worldCenter: Vec3;
-  size: Vec3;
-  colorHex: number;
-  opacity: number;
-}
-
-function validFootprint(rect: Pick<HeatSourceRect, 'x' | 'y' | 'w' | 'd'>): boolean {
-  return (
-    Number.isFinite(rect.x) &&
-    Number.isFinite(rect.y) &&
-    Number.isFinite(rect.w) &&
-    Number.isFinite(rect.d) &&
-    rect.w > 0 &&
-    rect.d > 0
-  );
-}
-
-function sourceIsOnIhs(source: HeatSourceRect, ihs: IhsBlockSpec): boolean {
-  const eps = 1e-12;
-  return (
-    source.x >= ihs.x - eps &&
-    source.y >= ihs.y - eps &&
-    source.x + source.w <= ihs.x + ihs.w + eps &&
-    source.y + source.d <= ihs.y + ihs.d + eps
-  );
-}
-
-/**
- * Build the visual package stack below the original mesh minimum-z face. The IHS touches the
- * plate; fully covered sources sit below the IHS, while off-slab sources still touch the plate.
- * These boxes are viewport annotations, not CAD, and are therefore never governed by showCad.
- */
-export function buildLoadStackPlan(
-  bounds: Bounds3 | null,
-  sources: readonly HeatSourceRect[],
-  ihsBlock: IhsBlockSpec | undefined,
-): LoadStackBoxPlan[] {
-  if (
-    !bounds ||
-    !bounds[0].every(Number.isFinite) ||
-    !bounds[1].every(Number.isFinite) ||
-    bounds[1].some((value, axis) => value < bounds[0][axis])
-  ) {
-    return [];
-  }
-
-  const plans: LoadStackBoxPlan[] = [];
-  let ihsThickness = ihsBlock?.thicknessMm !== undefined
-    ? ihsBlock.thicknessMm * 1e-3
-    : 0;
-  let activeIhs: IhsBlockSpec | undefined;
-  const ihsCandidateIsValid =
-    ihsBlock !== undefined &&
-    validFootprint(ihsBlock) &&
-    Number.isFinite(ihsThickness) &&
-    ihsThickness > 0;
-
-  if (ihsCandidateIsValid) {
-    const worldCenter: Vec3 = [
-      bounds[0][0] + ihsBlock.x + ihsBlock.w / 2,
-      bounds[0][1] + ihsBlock.y + ihsBlock.d / 2,
-      bounds[0][2] - ihsThickness / 2,
-    ];
-    if (worldCenter.every(Number.isFinite)) {
-      activeIhs = ihsBlock;
-      plans.push({
-        role: 'ihs',
-        sourceIndex: null,
-        worldCenter,
-        size: [ihsBlock.w, ihsBlock.d, ihsThickness],
-        colorHex: 0x53d7f0,
-        opacity: 0.28,
-      });
-    } else {
-      ihsThickness = 0;
-    }
-  }
-
-  sources.forEach((source, sourceIndex) => {
-    if (!validFootprint(source)) return;
-    const stackDepth = activeIhs && sourceIsOnIhs(source, activeIhs) ? ihsThickness : 0;
-    const worldCenter: Vec3 = [
-      bounds[0][0] + source.x + source.w / 2,
-      bounds[0][1] + source.y + source.d / 2,
-      bounds[0][2] - stackDepth - SOURCE_LAYER_THICKNESS_M / 2,
-    ];
-    if (!worldCenter.every(Number.isFinite)) return;
-    plans.push({
-      role: 'source',
-      sourceIndex,
-      worldCenter,
-      size: [source.w, source.d, SOURCE_LAYER_THICKNESS_M],
-      colorHex: 0xff8a2a,
-      opacity: 0.72,
-    });
-  });
-
-  return plans;
 }
 
 export interface CameraFrame {

@@ -84,60 +84,41 @@ CadPlan buildViewportCadPlan(const PlateViewportGeometry& geometry) {
                       geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden);
 }
 
-std::vector<RenderBox3D> buildRenderLoadStack(
-    const std::vector<PlateLoadStackBox>& loadStack) {
-  std::vector<RenderBox3D> boxes;
-  boxes.reserve(loadStack.size());
-  for (const PlateLoadStackBox& item : loadStack)
-    boxes.push_back(RenderBox3D{item.bounds, item.colorRgb, item.opacity, item.layer});
-  return boxes;
-}
-
-// Render-key mode ids: 0 empty / 1 slice2d / 2 voxel3d / 3 voxel3d+CAD overlay / 4 geometry
-// preview (CAD and/or load stack) / 5 section heightfield.
-int viewportMode(bool haveResult, bool haveCad, bool haveLoadStack,
-                 const PlateViewportState& state) {
+// Render-key mode ids: 0 empty / 1 slice2d / 2 voxel3d / 3 voxel3d+CAD overlay / 4 CAD preview /
+// 5 section heightfield (the same 2D section drawn as a rotatable 3D relief — native-only).
+int viewportMode(bool haveResult, bool haveCad, const PlateViewportState& state) {
   if (haveResult) {
     if (!state.view3d) return state.heightfield ? 5 : 1;
     return (state.showCad && haveCad) ? 3 : 2;
   }
-  return (haveCad || haveLoadStack) ? 4 : 0;
+  return haveCad ? 4 : 0;
 }
 
 // Bounding box for the pre-solve camera: meshBounds when present (the merged bbox the web frames
 // on), else derived from the surfaces actually drawn so a ghost-only view still frames. False when
 // there is nothing to bound.
 bool cadPreviewBounds(const PlateViewportGeometry& geometry, const CadPlan& cad,
-                      const std::vector<PlateLoadStackBox>& loadStack,
                       std::array<double, 3>& mn, std::array<double, 3>& mx) {
-  bool any = false;
   if (geometry.bounds.has_value()) {
     mn = (*geometry.bounds)[0];
     mx = (*geometry.bounds)[1];
-    any = true;
-  } else {
-    const double inf = std::numeric_limits<double>::infinity();
-    mn = {inf, inf, inf};
-    mx = {-inf, -inf, -inf};
-    for (const CadSurfaceRef& surface : cad.surfaces) {
-      if (!surface.positions) continue;
-      const std::vector<float>& p = *surface.positions;
-      for (std::size_t i = 0; i + 2 < p.size(); i += 3) {
-        for (int a = 0; a < 3; ++a) {
-          const double v = p[i + a];
-          if (v < mn[a]) mn[a] = v;
-          if (v > mx[a]) mx[a] = v;
-        }
-        any = true;
-      }
-    }
+    return true;
   }
-  for (const PlateLoadStackBox& item : loadStack) {
-    for (int a = 0; a < 3; ++a) {
-      mn[a] = any ? std::min(mn[a], item.bounds[0][a]) : item.bounds[0][a];
-      mx[a] = any ? std::max(mx[a], item.bounds[1][a]) : item.bounds[1][a];
+  const double inf = std::numeric_limits<double>::infinity();
+  mn = {inf, inf, inf};
+  mx = {-inf, -inf, -inf};
+  bool any = false;
+  for (const CadSurfaceRef& surface : cad.surfaces) {
+    if (!surface.positions) continue;
+    const std::vector<float>& p = *surface.positions;
+    for (std::size_t i = 0; i + 2 < p.size(); i += 3) {
+      for (int a = 0; a < 3; ++a) {
+        const double v = p[i + a];
+        if (v < mn[a]) mn[a] = v;
+        if (v > mx[a]) mx[a] = v;
+      }
+      any = true;
     }
-    any = true;
   }
   return any;
 }
@@ -165,11 +146,7 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
   const bool haveResult = result && result->ok;
   const CadPlan cad = buildViewportCadPlan(geometry);
   const bool haveCad = !cad.surfaces.empty();
-  const std::vector<PlateLoadStackBox> loadStack = plateViewportLoadStack(geometry);
-  const std::vector<RenderBox3D> renderLoadStack = buildRenderLoadStack(loadStack);
-  const std::vector<RenderBox3D>* renderLoadStackPtr =
-      renderLoadStack.empty() ? nullptr : &renderLoadStack;
-  const int mode = viewportMode(haveResult, haveCad, !loadStack.empty(), state);
+  const int mode = viewportMode(haveResult, haveCad, state);
   switch (mode) {
     case 1: {  // 2D temperature section (axis-aware — mirrors web SliceView)
       const auto range = cryo::plate::viz::finiteTempRange(result->solid, result->T);
@@ -184,17 +161,16 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
       const std::vector<CadSurfaceRef>* overlay = mode == 3 ? &cad.surfaces : nullptr;
       const PlateViewportPixels pixels =
           renderSurface3D(*result, kSurfaceWidth, kSurfaceHeight, state.camAz, state.camEl,
-                          state.cutoff3d, overlay, renderLoadStackPtr);
+                          state.cutoff3d, overlay);
       deps.upload(kSurfaceWidth, kSurfaceHeight, pixels);
       break;
     }
-    case 4: {  // pre-solve translucent CAD/load-stack preview
+    case 4: {  // pre-solve translucent CAD preview
       std::array<double, 3> mn{};
       std::array<double, 3> mx{};
-      if (!cadPreviewBounds(geometry, cad, loadStack, mn, mx)) break;
+      if (!cadPreviewBounds(geometry, cad, mn, mx)) break;
       const PlateViewportPixels pixels = renderCadPreview3D(cad.surfaces, mn, mx, kSurfaceWidth,
-                                                            kSurfaceHeight, state.camAz, state.camEl,
-                                                            renderLoadStackPtr);
+                                                            kSurfaceHeight, state.camAz, state.camEl);
       deps.upload(kSurfaceWidth, kSurfaceHeight, pixels);
       break;
     }
@@ -223,7 +199,6 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
   const bool haveResult = result && result->ok;
   const CadPlan cad = buildViewportCadPlan(geometry);
   const bool haveCad = !cad.surfaces.empty();
-  const bool haveLoadStack = !plateViewportLoadStack(geometry).empty();
 
   if (haveResult && cache.legendResult.lock() != result) {
     cache.legendResult = result;
@@ -286,7 +261,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     }
   }
 
-  const int mode = viewportMode(haveResult, haveCad, haveLoadStack, state);
+  const int mode = viewportMode(haveResult, haveCad, state);
 
   // ---- re-render + upload only when the frame's render identity changed ----
   const PlateViewportTextureView beforeTexture =

@@ -190,67 +190,6 @@ void testCadPreview() {
   }
 }
 
-void testLoadStackOverlay() {
-  using cryostudio::renderCadPreview3D;
-  using cryostudio::RenderBox3D;
-  using cryostudio::renderSurface3D;
-
-  const int w = 200, h = 160;
-  RenderBox3D previewIhs;
-  previewIhs.bounds = {{{-0.3, -0.25, -0.08}, {0.3, 0.25, 0.0}}};
-  previewIhs.colorRgb = {0x53, 0xd7, 0xf0};
-  previewIhs.opacity = 0.28;
-  previewIhs.layer = 1;
-  RenderBox3D previewSource = previewIhs;
-  previewSource.colorRgb = {0xff, 0x8a, 0x2a};
-  previewSource.opacity = 0.72;
-  previewSource.layer = 2;
-  const std::vector<RenderBox3D> ihsOnlyStack{previewIhs};
-  const std::vector<RenderBox3D> layeredStack{previewIhs, previewSource};
-  const std::vector<RenderBox3D> reversedStack{previewSource, previewIhs};
-  const std::array<double, 3> mn{-0.5, -0.5, -0.1};
-  const std::array<double, 3> mx{0.5, 0.5, 0.05};
-  const auto ihsOnly = renderCadPreview3D({}, mn, mx, w, h, 35.0, 33.0, &ihsOnlyStack);
-  const auto layered = renderCadPreview3D({}, mn, mx, w, h, 35.0, 33.0, &layeredStack);
-  const auto reversed = renderCadPreview3D({}, mn, mx, w, h, 35.0, 33.0, &reversedStack);
-  check(std::any_of(ihsOnly.begin(), ihsOnly.end(), [](const auto& pixel) { return !isBg(pixel); }),
-        "IHS preview: a box renders without requiring CAD surfaces");
-  check(ihsOnly != layered,
-        "load-stack preview: the source/hot footprint remains visible over the IHS");
-  check(layered == reversed,
-        "load-stack preview: explicit layers make IHS/source composition order-independent");
-
-  // Post-solve thermal path, not merely the CAD preview: the IHS sits immediately below the
-  // opaque temperature grid and a covered source/hot footprint below that. Both remain visible
-  // in the heat-map composition, with deterministic bytes on repeat.
-  const cryo::PlateSimResult block = solidBlock(4, 4, 4, 0.001);
-  RenderBox3D solvedIhs;
-  solvedIhs.bounds = {{{0.00025, 0.00025, -0.003}, {0.00375, 0.00375, 0.0}}};
-  solvedIhs.colorRgb = previewIhs.colorRgb;
-  solvedIhs.opacity = previewIhs.opacity;
-  solvedIhs.layer = previewIhs.layer;
-  RenderBox3D solvedSource;
-  solvedSource.bounds = {{{0.00075, 0.00075, -0.004}, {0.00325, 0.00325, -0.003}}};
-  solvedSource.colorRgb = previewSource.colorRgb;
-  solvedSource.opacity = previewSource.opacity;
-  solvedSource.layer = previewSource.layer;
-  const std::vector<RenderBox3D> solvedIhsOnly{solvedIhs};
-  const std::vector<RenderBox3D> solvedStack{solvedIhs, solvedSource};
-  const auto plain = renderSurface3D(block, w, h, 35.0, 33.0, -1, nullptr, nullptr);
-  const auto withIhs =
-      renderSurface3D(block, w, h, 35.0, 33.0, -1, nullptr, &solvedIhsOnly);
-  const auto withStack =
-      renderSurface3D(block, w, h, 35.0, 33.0, -1, nullptr, &solvedStack);
-  const auto withStackAgain =
-      renderSurface3D(block, w, h, 35.0, 33.0, -1, nullptr, &solvedStack);
-  check(plain != withIhs,
-        "solved thermal heat map: the below-plate IHS remains visible over field pixels");
-  check(withIhs != withStack,
-        "solved thermal heat map: the source/hot footprint remains visible with IHS underneath");
-  check(withStack == withStackAgain,
-        "solved thermal heat map: repeated field/load-stack depth composition is deterministic");
-}
-
 void testSurfaceOverlayAndUnderside() {
   using cryostudio::CadSurfaceRef;
   using cryostudio::renderSurface3D;
@@ -396,7 +335,6 @@ int main() {
   testOrbitCameraBelow();
   testProjection();
   testCadPreview();
-  testLoadStackOverlay();
   testSurfaceOverlayAndUnderside();
   testCursorRayCenter();
   testPickVoxelRay();
