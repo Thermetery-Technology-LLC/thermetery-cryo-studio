@@ -21,6 +21,7 @@
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
+#include "cryo/plate/design_lower.hpp"    // kSampleMeshName (the E12β pool presets' sentinel mesh)
 #include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
 #include "cryo/plate/stl.hpp"       // rotateMesh90/translateMesh/splitComponents (deriveImportedMesh)
 #include "cryo/plate/voxelize.hpp"  // voxelize (F10 load-path void-classification guard)
@@ -289,6 +290,124 @@ std::vector<PlateSourcePowerProfile> parseSourceProfiles(const ojson& plateObj) 
   return out;
 }
 
+// E12β (D-E12-3 authoring surface): the `plate.jet` block -> ordered_json in the CANONICAL INPUT
+// DUMP's key order (plate_cli_json.cpp: jets, nozzleDiameter, pitch, standoff, target{x,y,w,d},
+// the drive, chfMultiplier?) so a design block and the canonical input read identically. The drive
+// is EXCLUSIVE: exactly the selected one is written — writing both is the spec error that drops
+// the credit (D-E12-5), so the writer must never manufacture the other half.
+ojson jetToOjson(const PlateJetUI& j) {
+  ojson t = ojson::object();
+  t["x"] = j.target.x;
+  t["y"] = j.target.y;
+  t["w"] = j.target.w;
+  t["d"] = j.target.d;
+  ojson jj = ojson::object();
+  jj["jets"] = j.jets;
+  jj["nozzleDiameter"] = j.nozzleDiameter;
+  jj["pitch"] = j.pitch;
+  jj["standoff"] = j.standoff;
+  jj["target"] = std::move(t);
+  if (j.drive == JetDrive::VolumetricFlow) jj["volumetricFlow"] = j.volumetricFlow;
+  else jj["nozzleVelocity"] = j.nozzleVelocity;
+  if (j.chfMultiplier.has_value()) jj["chfMultiplier"] = *j.chfMultiplier;
+  return jj;
+}
+
+// E12β: parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed stays absent"
+// rule). An integral jet count in [1, cryo::FLOODED_JET_COUNT_MAX], nozzleDiameter/pitch > 0,
+// standoff >= 0, a finite target, and EXACTLY ONE SUPPLIED drive. Envelope semantics — the
+// transfer bands, the hard drops, the cap and the floor — are NOT checked here: they are the
+// engine's, and they reach the user as its warnings.
+//
+// ----------------------------------------------------------------------------------------------
+// E12ε findings 5/6/7 — THE ONE RULE ALL THREE READERS FOLLOW (this one, the web
+// sanitizeJetConfig in designValidation.ts, and carryJetSpec in design_lower.cpp):
+// **structure is the reader's, value is the ENGINE's.** A key is SUPPLIED iff it is present and
+// carries a JSON number (`null` reads as absent — the E9/α density/cp house rule). A supplied
+// number is carried VERBATIM: zero, negative, out of band, whatever the author wrote.
+// jetChfMultiplier() is the sole authority on whether a spec earns credit, and it HARD-DROPS what
+// it cannot honour (SpecInvalid / TargetRange) with a warning the user actually reads.
+//
+// WHY PRESERVE RATHER THAN REJECT. Silently DROPPING an authored value is not "no opinion", it is
+// a DIFFERENT AND MORE GENEROUS opinion:
+//   * F5 `chfMultiplier: 0` — dropping the key switches the spec off the override path and onto
+//     the CORRELATION path, where it can earn up to the full 3.00x cap. The author asked for zero
+//     and got the correlation's number. This is authorable in the SHIPPED product: the override
+//     field in controls_panel.cpp has min 0.0, jetToOjson writes the 0 faithfully, and the very
+//     next load inverted it.
+//   * F6 `nozzleVelocity: 0` alongside a `volumetricFlow` — the old positivity-based XOR never
+//     saw the velocity, so TWO supplied drives were laundered into ONE valid flow drive. The
+//     engine's own XOR (resolveDrive) is on has_value(), i.e. KEY PRESENCE; this reader was
+//     measuring a different predicate than the contract it claims to mirror.
+//   * F7 a zero-extent target — the old reader threw away the WHOLE array, so a footprint the UI
+//     itself lets you author and merely WARNS about (jetFootprintNote, "The footprint has no
+//     extent...") could not survive save->reload. That is content loss, not validation.
+// PRESERVE strains no schema: PlateJetUI::chfMultiplier is std::optional<double> and the target is
+// four plain doubles, so the authored value always has somewhere to live.
+//
+// WHERE THE OTHER ARM STILL APPLIES. A key present but carrying a NON-NUMBER cannot be preserved
+// (there is no double for the optional to hold), so that residue takes the spec's named
+// alternative and rejects the WHOLE block rather than silently omitting the author's intent.
+//
+// WHAT DELIBERATELY DID NOT MOVE. jets / nozzleDiameter / pitch / standoff keep their value
+// checks: their failure mode drops the whole block, which WITHDRAWS credit rather than inventing
+// it, and the panel cannot author those states. Finiteness stays a reader-side floor everywhere —
+// JSON cannot carry NaN or infinity, so a non-finite value is corruption, not an authoring choice.
+std::optional<PlateJetUI> parseJetConfig(const ojson& j) {
+  auto finiteNum = [](const ojson& v) { return v.is_number() && std::isfinite(v.get<double>()); };
+  auto finitePos = [&](const ojson& v) { return finiteNum(v) && v.get<double>() > 0.0; };
+  // E12ε: SUPPLIED = present, not null, and numeric.
+  auto supplied = [&](const char* key) {
+    return j.contains(key) && !j[key].is_null() && finiteNum(j[key]);
+  };
+  // Present but not a finite number — unpreservable, so it rejects the block.
+  auto wrongType = [&](const char* key) {
+    return j.contains(key) && !j[key].is_null() && !finiteNum(j[key]);
+  };
+  if (!j.is_object()) return std::nullopt;
+  if (!j.contains("jets") || !finiteNum(j["jets"])) return std::nullopt;
+  const double jets = j["jets"].get<double>();
+  if (jets < 1.0 || jets > static_cast<double>(cryo::FLOODED_JET_COUNT_MAX) ||
+      jets != std::floor(jets))
+    return std::nullopt;
+  if (!j.contains("nozzleDiameter") || !finitePos(j["nozzleDiameter"])) return std::nullopt;
+  if (!j.contains("pitch") || !finitePos(j["pitch"])) return std::nullopt;
+  if (!j.contains("standoff") || !finiteNum(j["standoff"]) || j["standoff"].get<double>() < 0)
+    return std::nullopt;
+  if (!j.contains("target") || !j["target"].is_object()) return std::nullopt;
+  const ojson& t = j["target"];
+  for (const char* key : {"x", "y", "w", "d"}) {
+    if (!t.contains(key) || !finiteNum(t[key])) return std::nullopt;
+  }
+  // E12ε F7: NO sign test on w/d. A zero (or negative) extent is a state the panel authors and
+  // warns about; the engine hard-drops it as TargetRange, which is the verdict the user sees.
+  // E12ε F6: the drive XOR is on KEY PRESENCE, matching resolveDrive's has_value().
+  if (wrongType("nozzleVelocity") || wrongType("volumetricFlow")) return std::nullopt;
+  const bool hasVel = supplied("nozzleVelocity");
+  const bool hasFlow = supplied("volumetricFlow");
+  if (hasVel == hasFlow) return std::nullopt;  // both or neither ⇒ the drive XOR is violated
+
+  PlateJetUI out;
+  out.jets = static_cast<int>(jets);
+  out.nozzleDiameter = j["nozzleDiameter"].get<double>();
+  out.pitch = j["pitch"].get<double>();
+  out.standoff = j["standoff"].get<double>();
+  out.target = cryo::FloodedJetTarget{t["x"].get<double>(), t["y"].get<double>(),
+                                      t["w"].get<double>(), t["d"].get<double>()};
+  if (hasVel) {
+    out.drive = JetDrive::Velocity;
+    out.nozzleVelocity = j["nozzleVelocity"].get<double>();
+  } else {
+    out.drive = JetDrive::VolumetricFlow;
+    out.volumetricFlow = j["volumetricFlow"].get<double>();
+  }
+  // E12ε F5: the escape hatch rides present-IFF-authored and is carried VERBATIM — the engine owns
+  // the cap, the floor AND the refusal, and says so in its own warning.
+  if (wrongType("chfMultiplier")) return std::nullopt;
+  if (supplied("chfMultiplier")) out.chfMultiplier = j["chfMultiplier"].get<double>();
+  return out;
+}
+
 ojson plateSectionToOjson(const PlateLabState& p) {
   ojson j = ojson::object();
   ojson mat = ojson::object();
@@ -306,6 +425,11 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   j["wettedMode"] = std::string(toString(p.wettedMode));
   j["floodLevel"] = p.floodLevel;
   if (p.floodVaporH > 0) j["floodVaporH"] = p.floodVaporH;  // v5 amendment (E4/P2)
+  // E12β (D-E12-3): the jet block sits with the OTHER pool keys (right after floodVaporH, before
+  // voxelSize) rather than in the trailing optional-object run — a reader looking for the pool
+  // configuration finds level, vapor-space h and the jet array together. Present-IFF-set: absent
+  // emits NO key, so every pre-E12β design is byte-identical.
+  if (p.jet.has_value()) j["jet"] = jetToOjson(*p.jet);
   j["voxelSize"] = p.voxelSize;
   j["load"] = loadMapToOjson(p.load);
   // E9/α (D-E9-7): per-source power profiles ride each LABELED load source's `powerProfile`,
@@ -444,6 +568,24 @@ std::array<std::array<double, 3>, 2> meshBoundsOf(const TriangleMesh& mesh) {
     }
   }
   return {mn, mx};
+}
+
+// E12β (D-E12-3): lower the persisted jet UI state onto the RUNTIME FloodedJetSpec. Values are
+// carried VERBATIM — the engine owns every validation and the whole two-class envelope, and its
+// warnings are the user-facing verdict (this layer must not pre-empt them). The drive lowers
+// EXCLUSIVE (exactly one of nozzleVelocity / volumetricFlow), which is the D-E12-5 XOR.
+std::optional<cryo::FloodedJetSpec> lowerJetUi(const std::optional<PlateJetUI>& jet) {
+  if (!jet.has_value()) return std::nullopt;
+  cryo::FloodedJetSpec spec;
+  spec.jets = jet->jets;
+  spec.nozzleDiameter = jet->nozzleDiameter;
+  spec.pitch = jet->pitch;
+  spec.standoff = jet->standoff;
+  spec.target = jet->target;
+  if (jet->drive == JetDrive::VolumetricFlow) spec.volumetricFlow = jet->volumetricFlow;
+  else spec.nozzleVelocity = jet->nozzleVelocity;
+  spec.chfMultiplier = jet->chfMultiplier;
+  return spec;
 }
 
 // The refrigerant on the first compressor node in graph order (effectiveChannelSpec manual
@@ -996,6 +1138,69 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
     sco2.chInlet = PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}};
     sco2.chOutlet = PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
     v.push_back(sco2);
+
+    // ---------------------------------------------------------------------------------------
+    // E12β FLOODED-POOL pair (the jet UI arc's shipped demo; mirror of designPresets.ts). Both
+    // entries are the SAME rig — the procedural 60 × 60 × 8 mm sample cold plate fully flooded with
+    // R404A at 1.2 bar (the pool state of the two R404A plate jet goldens: Tsat 231.249 K,
+    // ρf/ρg ≈ 201, Zuber CHF ≈ 238.5 kW/m²) under a CENTRED 12 × 24 mm die at 253 W (a 14900K
+    // package at its PL2/MTP) — and differ in exactly one field: the jet array. That is the point:
+    // loading one after the other shows what the jet credit is worth on an otherwise identical
+    // design. The mesh is the kSampleMeshName sentinel, the one geometry the standalone lowering
+    // rebuilds by itself, so these designs stay solvable on the legacy CLI too.
+    const HeatSourceRect k14900kDie{0.024, 0.018, 0.012, 0.024, 253, "die"};
+
+    PlateDesignPreset pool;
+    pool.id = "thermetery-2hp-404a-14900k";
+    pool.name = "2hp single-stage 404A + 14900K die";
+    pool.description =
+        "The procedural 60 × 60 × 8 mm copper cold plate fully flooded with R404A at 1.2 bar (≈ −42 °C) "
+        "— the suction-side pool a 2 HP single-stage R404A machine holds (Builder demo "
+        "\"Thermetery 2 HP single-stage\"; switch the pool source to From cycle to let the solved "
+        "loop set it) — with a centred 12 × 24 mm die dissipating 253 W.";
+    pool.meshName = cryo::plate::kSampleMeshName;
+    pool.material = PlateMaterial{"Copper", 390};
+    pool.wettedMode = WettedMode::FloodedPool;
+    pool.load.sources = {k14900kDie};
+    pool.poolRefrigerant = "R404A";
+    pool.poolPressure = 1.2e5;
+    pool.floodLevel = 1.0;
+    pool.floodVaporH = 40;
+    v.push_back(pool);
+
+    // The jet variant. Geometry is deliberately A-2 WELL-POSED on the FULL TOP FACE (E12 review
+    // A-2, jetChf.hpp): the footprint covers the whole 60 × 60 mm plate and the full pool submerges
+    // its canonical +z faces — the demo-safe choice, because with a CENTRED die the peak +z flux
+    // is attained on several faces at once and a proper sub-rect can leave the peak family untouched, crediting
+    // nothing (E3 reconnaissance F-1) — and the array TILES that footprint EXACTLY:
+    // N·pitch² = 36 · (10 mm)² = 3.6e-3 m² == target.w·target.d, so the cell-consistency transfer
+    // (A-2(iii)) is silent at a mismatch of 0, the 6 × 6 shape spans (6−1)·10 = 50 mm ≤ 60 mm so
+    // the array FITS (A-2(ii)), and D_n / pitch / N / A_r / H·D_n⁻¹ / U_n all sit inside the fitted
+    // database. H = 8 mm is inside the 6.2·D_n = 12.4 mm potential core ⇒ f_arr = 1 exactly (no
+    // standoff derate). What is NOT in band — and cannot be, at this product's pool pressures — is
+    // ρf/ρg ≈ 201 vs the fitted 28.7–96, so the standing density-ratio transfer disclosure fires
+    // on this preset by design, alongside the unconditional confined→unconfined configuration
+    // transfer (A-1). Both are correct, expected, and are the reason the preset exists in a
+    // product that refuses to hide them.
+    PlateDesignPreset poolJet = pool;
+    poolJet.id = "thermetery-2hp-404a-14900k-jet";
+    poolJet.name = "2hp single-stage 404A + 14900K die (jet array)";
+    poolJet.description =
+        "The same 253 W 14900K die on the same R404A pool, with a 36-nozzle submerged jet array "
+        "(2 mm nozzles on a 10 mm pitch, 8 mm standoff, 1 m/s) aimed at the whole top face. The "
+        "jet raises the CHF CEILING inside its footprint — it does not change the boiling closure "
+        "at design load — so the plate carries the same die further from dryout. The credit is a "
+        "correlation transfer and says so in its own warnings.";
+    PlateJetUI jet;
+    jet.jets = 36;
+    jet.nozzleDiameter = 2e-3;
+    jet.pitch = 10e-3;
+    jet.standoff = 8e-3;
+    jet.target = cryo::FloodedJetTarget{0.0, 0.0, 0.06, 0.06};  // the full 60 × 60 mm top face
+    jet.drive = JetDrive::Velocity;
+    jet.nozzleVelocity = 1.0;
+    poolJet.jet = jet;
+    v.push_back(poolJet);
     return v;
   }();
   return presets;
@@ -1049,8 +1254,13 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   }
   if (!preset) return;
   // A bath preset builds a pot + seeds the bath keys; a waterblock preset (E7β) builds the single-
-  // channel slab + seeds the single-phase channel keys + ports. Mirror of loadPlateDesignPreset.
-  if (preset->wettedMode == WettedMode::Bath) {
+  // channel slab + seeds the single-phase channel keys + ports; a flooded-pool preset (E12β)
+  // rebuilds the PROCEDURAL SAMPLE PLATE under its sentinel name + seeds the pool source keys and
+  // the optional jet array. Mirror of loadPlateDesignPreset.
+  if (preset->wettedMode == WettedMode::FloodedPool) {
+    setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateSamplePlate()),
+                 preset->meshName);
+  } else if (preset->wettedMode == WettedMode::Bath) {
     setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateBathPotMesh(
                      preset->px, preset->py, preset->pz, preset->wall, preset->floor)),
                  preset->meshName);
@@ -1078,7 +1288,21 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   // two lines are the same resets `loadDesign` already does at :1778-1779.
   plate.transient = std::nullopt;
   plate.transientProfiles.clear();
-  if (preset->wettedMode == WettedMode::Bath) {
+  // E12β (D-E12-3), the SAME unconditional-seed discipline, and it matters here as much as it does
+  // for the slab: the jet array is pool GEOMETRY belonging to the preset's rig, so a jet-less
+  // preset must CLEAR the previously loaded preset's array rather than let it ride through onto a
+  // different plate (where its footprint means something else entirely, or nothing at all).
+  plate.jet = preset->jet;
+  if (preset->wettedMode == WettedMode::FloodedPool) {
+    // The pool source reuses the channels source keys (effectiveFloodedSpec / design_lower):
+    // MANUAL + refrigerant + pressure, so the preset resolves a pool with no builder graph and no
+    // cycle solve. floodLevel/floodVaporH are plate-section fields, not channels-UI ones.
+    plate.channels.source = ChannelsSource::Manual;
+    plate.channels.refrigerantManual = preset->poolRefrigerant;
+    plate.channels.inletPressureManual = preset->poolPressure;
+    plate.floodLevel = preset->floodLevel;
+    plate.floodVaporH = preset->floodVaporH;
+  } else if (preset->wettedMode == WettedMode::Bath) {
     plate.channels.bathFamily = preset->bathFamily;
     plate.channels.bathFluid = preset->bathFluid;
     plate.channels.bathPressure = preset->bathPressure;
@@ -1109,7 +1333,15 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   // LOUDLY with a failed result rather than silently seeding a wrong/empty wetted set the solve
   // would then run on. The bath's own BATH_NO_INTERIOR_VOID is a solve-time backstop; this is the
   // load-time guard. Mirror of the web loadPlateDesignPreset guard (verbatim error string).
-  if (plate.mesh && !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
+  //
+  // E12β: a FLOODED-POOL preset is EXEMPT, and not by convenience — the invariant is about a
+  // SEALED coolant cavity (a pot's interior, a waterblock's bored channel), and a pool preset has
+  // none: its coolant is the pool OUTSIDE the solid, so its wetted set is exterior faces. The
+  // sample plate's five bores are enclosed voids that carry no pool at all, so the "exactly one
+  // cavity" test would fail on a rig that is perfectly correct. Its geometry is also not
+  // parametric (the frozen procedural sample), so there is no generator to regress.
+  if (preset->wettedMode != WettedMode::FloodedPool && plate.mesh &&
+      !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
     constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
     auto r = std::make_shared<PlateSimResult>();
     r->ok = false;
@@ -1291,6 +1523,15 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
   provenance.poolFromCycle = plate.wettedMode == WettedMode::FloodedPool &&
                              input->flooded.has_value() &&
                              plate.channels.source == ChannelsSource::FromCycle;
+  // E12β: did THIS run's pool spec carry a jet array? Captured from the submitted input (not from
+  // the live store, which the user may edit while the solve runs) — the result's stash reports
+  // whether credit was GRANTED, never whether one was ASKED for, and the readout needs both.
+  provenance.jetRequested =
+      input->flooded.has_value() && input->flooded->jet.has_value();
+  // ... and did it author the ESCAPE HATCH? Same capture rule, same reason: the readout has to
+  // attribute a clamped ceiling to the right author (review A2), and the stash cannot say.
+  provenance.jetOverride = provenance.jetRequested ? input->flooded->jet->chfMultiplier
+                                                   : std::nullopt;
   activePlatePresentationProvenance_ = std::move(provenance);
   PlateRunRequest req{std::move(*input), started->token, std::nullopt, std::nullopt};
   // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is
@@ -1536,7 +1777,12 @@ std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
     // isfinite mirrors the web Number.isFinite gate (parity: +inf must NOT resolve a spec).
     if (refrigerant.has_value() && !refrigerant->empty() &&
         std::isfinite(ui.inletPressureManual) && ui.inletPressureManual > 0) {
-      return FloodedPoolSpec{*refrigerant, ui.inletPressureManual, std::nullopt};
+      FloodedPoolSpec spec{*refrigerant, ui.inletPressureManual, std::nullopt};
+      // E12β (D-E12-3): the OPT-IN jet array rides both source branches — it is pool GEOMETRY, not
+      // pool state, so it is independent of where the refrigerant/pressure came from. Absent ⇒ the
+      // byte-identical pre-E12 pool spec.
+      spec.jet = lowerJetUi(plate.jet);
+      return spec;
     }
     return std::nullopt;
   }
@@ -1544,6 +1790,7 @@ std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
   if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) return std::nullopt;
   const LoopResult& loop = cycleResult->loops[0];
   FloodedPoolSpec spec{loop.refrigerant, loop.Pe, std::nullopt};
+  spec.jet = lowerJetUi(plate.jet);  // E12β (D-E12-3), see the manual branch above
   // E4/P3 M2: level-from-charge inverse — fromCycle ONLY (a manual pool source never
   // attaches it; there is no cycle inventory to subtract). Present iff THE COMPRESSOR
   // OF loops[0] carries a commanded charge (grams, > 0) AND the solved loop carries
@@ -1777,12 +2024,17 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // design_lower never model cryo::plate config, and cryo_core cannot include cryo_plate). Both are
   // load-authoritative (a design without them CLEARS stale session state). The typed config is
   // lowered to cryo::plate::TransientInput at the cryostudio seam (transient_cli / the view-model).
+  // E12β (D-E12-3): `plate.jet` is app-layer state on the SAME app seam — cryo_core's PlateView
+  // does not model it and cryo::plate::lowerDesign does not consume it (recorded deferral). Load
+  // is authoritative both ways: a design without the block CLEARS a stale session jet.
   plate.transient = std::nullopt;
   plate.transientProfiles.clear();
+  plate.jet = std::nullopt;
   if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object()) {
     const auto& pobj = df->document()["plate"];
     if (pobj.contains("transient")) plate.transient = parseTransientConfig(pobj["transient"]);
     plate.transientProfiles = parseSourceProfiles(pobj);
+    if (pobj.contains("jet")) plate.jet = parseJetConfig(pobj["jet"]);
   }
 
   // meshImport: v5 (E4/P1) — sanitized field-by-field like the web sanitizeMeshImport

@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { PortRegion, TriangleMesh } from '../../engine/types';
-import { defaultPlateChannelsUI } from '../../store/plateInput';
-import type { MeshImportSettings } from '../../store/plateMeshState';
+import { FLOODED_JET_COUNT_MAX, type PortRegion, type TriangleMesh } from '../../engine/types';
+import {
+  parseDesignFile,
+  serializeDesignFile,
+  type DesignSaveSnapshot,
+} from '../../store/designFile';
+import {
+  defaultPlateChannelsUI,
+  defaultPlateJetUI,
+  type PlateJetUI,
+} from '../../store/plateInput';
+import { defaultMeshImportSettings, type MeshImportSettings } from '../../store/plateMeshState';
 import {
   BATH_SELECTIONS,
   LOAD_FACE_OPTIONS,
@@ -10,6 +19,10 @@ import {
   WETTED_SELECT_OPTIONS,
   bathPressureFloorNote,
   channelsCardPresentation,
+  defaultJetUi,
+  jetCountFromField,
+  jetFootprintNote,
+  plateFootprintTarget,
   WEB_MAX_SOLID_CELLS_CLAMP,
   WEB_MAX_TOTAL_CELLS_CLAMP,
   defaultPouredValue,
@@ -469,5 +482,108 @@ describe('E7β/ε Plate-Lab control additions', () => {
     expect(bathPressureFloorNote('Water', 5000)).toBeNull();
     // An unregistered fluid has no floor recorded ⇒ no advisory.
     expect(bathPressureFloorNote('Nonesuch', 1)).toBeNull();
+  });
+});
+// -----------------------------------------------------------------------------------------------
+// E12beta jet footprint policy. Mirror of the native plate_panel_model helpers (U1, b5edda3): the
+// enable seed COVERS the plate, and the only advisories are geometry the UI can see for itself.
+// -----------------------------------------------------------------------------------------------
+describe('E12beta jet footprint policy', () => {
+  const BOUNDS: [[number, number, number], [number, number, number]] = [
+    [0, 0, 0],
+    [0.06, 0.06, 0.008],
+  ];
+
+  it('accepts only finite integral jet counts inside the shared authoring range', () => {
+    expect(jetCountFromField(1)).toBe(1);
+    expect(jetCountFromField(FLOODED_JET_COUNT_MAX)).toBe(FLOODED_JET_COUNT_MAX);
+    for (const value of [
+      0,
+      1.5,
+      FLOODED_JET_COUNT_MAX + 1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      expect(jetCountFromField(value)).toBeNull();
+    }
+  });
+
+  it('the covering target is {0, 0, W, D}; with no bounds nothing is invented', () => {
+    expect(plateFootprintTarget(BOUNDS)).toEqual({ x: 0, y: 0, w: 0.06, d: 0.06 });
+    expect(plateFootprintTarget(null)).toEqual({ x: 0, y: 0, w: 0, d: 0 });
+  });
+
+  it('the enable seed is the reference array over the WHOLE plate footprint', () => {
+    const seeded = defaultJetUi(BOUNDS);
+    // The array itself is defaultPlateJetUI()'s (single source of truth) ...
+    expect({ ...seeded, target: undefined }).toEqual({ ...defaultPlateJetUI(), target: undefined });
+    // ... and only the footprint is filled in — a seed that silently buys nothing would be the
+    // worst possible first impression (E3 finding F-1: five of six sub-rects were no-ops).
+    expect(seeded.target).toEqual({ x: 0, y: 0, w: 0.06, d: 0.06 });
+    expect(defaultJetUi(null).target).toEqual({ x: 0, y: 0, w: 0, d: 0 });
+  });
+
+  it('advises on a zero-extent footprint and on overhang, and stays SILENT on an interior sub-rect', () => {
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0, d: 0.06 }, BOUNDS)).toContain('no extent');
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0.06, d: 0 }, BOUNDS)).toContain('no extent');
+    expect(jetFootprintNote({ x: 0.03, y: 0, w: 0.04, d: 0.06 }, BOUNDS)).toContain('past the plate');
+    expect(jetFootprintNote({ x: -0.001, y: 0, w: 0.05, d: 0.06 }, BOUNDS)).toContain('past the plate');
+    // An interior sub-rect is a LEGAL choice — the engine, not this layer, judges the array.
+    expect(jetFootprintNote({ x: 0.01, y: 0.01, w: 0.02, d: 0.02 }, BOUNDS)).toBeNull();
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0.06, d: 0.06 }, BOUNDS)).toBeNull();
+    // With no geometry there is nothing to compare against (but zero extent still advises).
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0.06, d: 0.06 }, null)).toBeNull();
+    expect(jetFootprintNote({ x: 0, y: 0, w: 0, d: 0 }, null)).toContain('no extent');
+  });
+
+  /** A minimal design snapshot carrying one authored jet array (mirror of designFile.test.ts's). */
+  const plateSnapshot = (jet: PlateJetUI): DesignSaveSnapshot => ({
+    nodes: [],
+    edges: [],
+    ambient: { T: 298.15, relHumidity: 0.45 },
+    workshop: { transforms: {}, routes: {} },
+    plate: {
+      material: { name: 'Copper', k: 390 },
+      hCoolant: 6000,
+      TcoolantMode: 'fromCycle',
+      TcoolantManual: 253.15,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.5,
+      floodVaporH: 0,
+      voxelSize: 0.001,
+      load: { sources: [{ x: 0.015, y: 0.015, w: 0.03, d: 0.03, power: 400, label: 'die' }] },
+      meshName: null,
+      meshImport: defaultMeshImportSettings(),
+      channels: defaultPlateChannelsUI(),
+      jet,
+    },
+  });
+
+  it('E12eps F7: a WARNING-ONLY footprint survives save → reload as the SAME warning-only state', () => {
+    // The note is an ADVISORY, not a gate: the panel keeps the array enabled and lets the user
+    // save. So the loader has to give the same state back, or the advisory is a trap — the user
+    // is told "the solve grants no jet credit", saves, reloads, and the whole array is GONE.
+    // Before E12ε the readers rejected a zero-extent target and took the array with it.
+    const authored: PlateJetUI = { ...defaultPlateJetUI(), target: { x: 0, y: 0, w: 0, d: 0.06 } };
+    expect(jetFootprintNote(authored.target, BOUNDS)).toContain('no extent');
+
+    const snap = plateSnapshot(authored);
+    const json = serializeDesignFile(snap);
+    const back = parseDesignFile(json);
+    expect(back.ok).toBe(true);
+    if (!back.ok) throw new Error(back.error);
+    const reloaded = back.design.plate.values.jet;
+    expect(reloaded).toEqual(authored); // the array itself is intact, not dropped
+    // ... and the panel therefore renders the IDENTICAL advisory, not a vanished jet section.
+    expect(jetFootprintNote(reloaded!.target, BOUNDS)).toBe(jetFootprintNote(authored.target, BOUNDS));
+    // The overhang advisory round-trips the same way (it was never a rejection, and still is not).
+    const over: PlateJetUI = { ...defaultPlateJetUI(), target: { x: 0.03, y: 0, w: 0.04, d: 0.06 } };
+    const overBack = parseDesignFile(serializeDesignFile(plateSnapshot(over)));
+    expect(overBack.ok).toBe(true);
+    if (!overBack.ok) throw new Error(overBack.error);
+    expect(overBack.design.plate.values.jet).toEqual(over);
+    expect(jetFootprintNote(overBack.design.plate.values.jet!.target, BOUNDS)).toContain(
+      'past the plate',
+    );
   });
 });

@@ -6,13 +6,15 @@
  * keeps conditional-control policy independent of React event timing and mirrors
  * the native immediate-mode transaction boundary.
  */
-import type {
-  BathFamily,
-  BoilingCorrelation,
-  ChannelPhase,
-  PortRegion,
-  TriangleMesh,
-  WettedMode,
+import {
+  FLOODED_JET_COUNT_MAX,
+  type BathFamily,
+  type BoilingCorrelation,
+  type ChannelPhase,
+  type FloodedJetTarget,
+  type PortRegion,
+  type TriangleMesh,
+  type WettedMode,
 } from '../../engine/types';
 import { meshBounds } from '../../engine/plate/stl';
 import {
@@ -30,7 +32,12 @@ import {
   plateMaterialKind,
   type PlateMaterialKind,
 } from '../../domain/plate/materialPresets';
-import type { PlateChannelsUI, PlateInputState } from '../../store/plateInput';
+import {
+  defaultPlateJetUI,
+  type PlateChannelsUI,
+  type PlateInputState,
+  type PlateJetUI,
+} from '../../store/plateInput';
 import type { LoadFace, MeshImportSettings } from '../../store/plateMeshState';
 import { fmt, fmtMm } from '../units';
 
@@ -523,4 +530,70 @@ export function bathPressureFloorNote(fluid: string, pressurePa: number): string
  */
 export function defaultPouredValue(basis: 'volume' | 'mass'): number {
   return basis === 'mass' ? 0.006 : 1e-5;
+}
+// --- E12beta jet-impingement footprint policy (pure; the twin of the native plate_panel_model) ---
+
+/**
+ * Validate a committed jet-count field before it enters UI state. NumberField already clamps the
+ * visible field, but this pure boundary keeps fractional or non-finite values from reaching the
+ * store and mirrors the checked conversion in the native panel.
+ */
+export function jetCountFromField(value: number): number | null {
+  return Number.isFinite(value) &&
+    Number.isSafeInteger(value) &&
+    value >= 1 &&
+    value <= FLOODED_JET_COUNT_MAX
+    ? value
+    : null;
+}
+
+/**
+ * The plate's own footprint as a jet target rect (plate-local meters, the HeatSourceRect
+ * convention: the mesh-bbox MIN corner is the origin, so a full cover always starts at 0). No
+ * bounds ⇒ a ZERO rect: with no geometry the UI invents nothing.
+ */
+export function plateFootprintTarget(
+  bounds: [[number, number, number], [number, number, number]] | null,
+): FloodedJetTarget {
+  if (!bounds) return { x: 0, y: 0, w: 0, d: 0 };
+  const w = bounds[1][0] - bounds[0][0];
+  const d = bounds[1][1] - bounds[0][1];
+  return { x: 0, y: 0, w: w > 0 ? w : 0, d: d > 0 ? d : 0 };
+}
+
+/**
+ * The array the "enable" toggle seeds: `defaultPlateJetUI()`'s own values (single source of truth
+ * — E1's reference array at 1 m/s) with the footprint COVERING the plate. The full cover is
+ * deliberate, not lazy: E3's reconnaissance finding F-1 showed that on a symmetric rig the peak
+ * submerged-face flux is attained on several faces at once, so five of six candidate sub-rect
+ * footprints were provable no-ops there. A seed that silently buys nothing is the worst possible
+ * first impression of a feature; a covering footprint always contains the peak family.
+ */
+export function defaultJetUi(
+  bounds: [[number, number, number], [number, number, number]] | null,
+): PlateJetUI {
+  return { ...defaultPlateJetUI(), target: plateFootprintTarget(bounds) };
+}
+
+/**
+ * The only jet GEOMETRY validation this layer does: geometry the UI can see for itself. A zero-extent
+ * footprint stamps no face (so the engine would correctly grant nothing), and a footprint reaching
+ * past the plate only counts where it overlaps. It does NOT check the jet envelope — the transfer
+ * bands, the hard drops (footprintSpan included), the cap or the floor are the ENGINE's, and they
+ * already reach the user as JET_CHF_DROPPED / _TRANSFER / _CAPPED / _FLOORED / _OVERRIDE. An
+ * INTERIOR sub-rect draws no advisory: that is a legal choice.
+ */
+export function jetFootprintNote(
+  target: FloodedJetTarget,
+  bounds: [[number, number, number], [number, number, number]] | null,
+): string | null {
+  if (!(target.w > 0) || !(target.d > 0)) {
+    return 'The footprint has no extent — no face is inside it, so the solve grants no jet credit.';
+  }
+  if (!bounds) return null; // nothing to compare against
+  const full = plateFootprintTarget(bounds);
+  if (target.x < 0 || target.y < 0 || target.x + target.w > full.w || target.y + target.d > full.d) {
+    return 'The footprint reaches past the plate — only the part over the plate can carry credit.';
+  }
+  return null;
 }

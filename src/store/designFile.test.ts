@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { HeatSourceRect } from '../engine/types';
+import { jetChfMultiplier } from '../engine/plate/channels/jetChf';
+import { FLOODED_JET_COUNT_MAX, type HeatSourceRect } from '../engine/types';
 import {
   parseDesignFile,
   serializeDesignFile,
@@ -8,7 +9,7 @@ import {
   type ParsedDesign,
 } from './designFile';
 import { defaultPartData, type PartEdge, type PartNode } from './graphTypes';
-import { defaultPlateChannelsUI } from './plateInput';
+import { defaultPlateChannelsUI, lowerJetUi, type PlateJetUI } from './plateInput';
 import { defaultMeshImportSettings } from './plateMeshState';
 
 function designJson(overrides: Record<string, unknown> = {}): string {
@@ -519,6 +520,308 @@ describe('parseDesignFile persisted-section presence', () => {
         'maxTotalCells' in parsed(designJson({ plate: { maxTotalCells: bad } })).plate.values,
       ).toBe(false);
     }
+  });
+
+  // ------------------------------------------------------------------------------------------
+  // E12beta (D-E12-3): the `plate.jet` block. The web twin of the native `plate.jet` section —
+  // same key name, same key ORDER, same minimal-validation rules — so a design authored in either
+  // product opens in the other with the same array.
+  // ------------------------------------------------------------------------------------------
+
+  it('E12beta: the jet block round-trips, in the canonical key order, between the pool keys', () => {
+    const base = saveSnapshot();
+    const snap = saveSnapshot({
+      plate: {
+        ...base.plate,
+        wettedMode: 'floodedPool',
+        floodVaporH: 40,
+        jet: {
+          jets: 36,
+          nozzleDiameter: 2e-3,
+          pitch: 10e-3,
+          standoff: 8e-3,
+          target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+          drive: 'nozzleVelocity',
+          nozzleVelocity: 1,
+          volumetricFlow: 1e-5,
+        },
+      },
+    });
+    const json = serializeDesignFile(snap);
+    // KEY ORDER: the canonical input dump's order, and the block sits with the other pool keys
+    // (after floodVaporH, before voxelSize) — the native writer's position.
+    const keys = Object.keys(
+      (JSON.parse(json) as { plate: { jet: Record<string, unknown> } }).plate.jet,
+    );
+    expect(keys).toEqual([
+      'jets',
+      'nozzleDiameter',
+      'pitch',
+      'standoff',
+      'target',
+      'nozzleVelocity',
+    ]);
+    expect(json.indexOf('"floodVaporH"')).toBeLessThan(json.indexOf('"jet"'));
+    expect(json.indexOf('"jet"')).toBeLessThan(json.indexOf('"voxelSize"'));
+
+    // ROUND-TRIP: author → save → reload → identical array (the UNSELECTED drive number is not
+    // persisted, so it comes back as the UI default — that is the drive XOR, not a loss).
+    const design = parsed(json);
+    expect(design.plate.values.jet).toEqual({
+      jets: 36,
+      nozzleDiameter: 2e-3,
+      pitch: 10e-3,
+      standoff: 8e-3,
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+      drive: 'nozzleVelocity',
+      nozzleVelocity: 1,
+      volumetricFlow: 1e-5,
+    });
+    // save → load → save is byte-identical (adoption spreads values back).
+    const rebuilt = { ...snap, plate: { ...snap.plate, ...design.plate.values } };
+    expect(serializeDesignFile(rebuilt)).toBe(json);
+  });
+
+  it('E12beta: the drive is EXCLUSIVE on the wire and the escape hatch rides present-IFF-authored', () => {
+    const base = saveSnapshot();
+    const byFlow = serializeDesignFile(
+      saveSnapshot({
+        plate: {
+          ...base.plate,
+          jet: {
+            jets: 4,
+            nozzleDiameter: 1e-3,
+            pitch: 5e-3,
+            standoff: 4e-3,
+            target: { x: 0, y: 0, w: 0.02, d: 0.02 },
+            drive: 'volumetricFlow',
+            nozzleVelocity: 1,
+            volumetricFlow: 2.5e-5,
+            chfMultiplier: 2.25,
+          },
+        },
+      }),
+    );
+    const wire = (JSON.parse(byFlow) as { plate: { jet: Record<string, unknown> } }).plate.jet;
+    expect(wire.volumetricFlow).toBe(2.5e-5);
+    expect('nozzleVelocity' in wire).toBe(false);
+    expect(byFlow.includes('"nozzleVelocity"')).toBe(false);
+    const back = parsed(byFlow).plate.values.jet!;
+    expect(back.drive).toBe('volumetricFlow');
+    expect(back.volumetricFlow).toBe(2.5e-5);
+    expect(back.chfMultiplier).toBe(2.25);
+    // Absent hatch ⇒ absent key ⇒ absent field (the correlation path).
+    const plain = parsed(
+      serializeDesignFile(
+        saveSnapshot({
+          plate: {
+            ...base.plate,
+            jet: {
+              jets: 4,
+              nozzleDiameter: 1e-3,
+              pitch: 5e-3,
+              standoff: 4e-3,
+              target: { x: 0, y: 0, w: 0.02, d: 0.02 },
+              drive: 'nozzleVelocity',
+              nozzleVelocity: 1,
+              volumetricFlow: 1e-5,
+            },
+          },
+        }),
+      ),
+    ).plate.values.jet!;
+    expect('chfMultiplier' in plain).toBe(false);
+  });
+
+  it('E12beta BACK-COMPAT: no authored array ⇒ no key emitted (pre-E12beta designs byte-identical)', () => {
+    const json = serializeDesignFile(saveSnapshot());
+    expect(json.includes('"jet"')).toBe(false);
+    expect('jet' in parsed(json).plate.values).toBe(false);
+  });
+
+  it('E12beta: a MALFORMED jet block stays absent (the ihsBlock/transient rule), never partly adopted', () => {
+    const ok = {
+      jets: 9,
+      nozzleDiameter: 1e-3,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+      nozzleVelocity: 1,
+    };
+    const upper = parsed(
+      designJson({ plate: { jet: { ...ok, jets: FLOODED_JET_COUNT_MAX } } }),
+    ).plate.values.jet;
+    expect(upper?.jets).toBe(FLOODED_JET_COUNT_MAX);
+
+    // The SAME malformed cases the two native readers' tables run (app_state_test.cpp's
+    // parseJetConfig table and design_lower_jet_test.cpp's two-reader-equality table), so a
+    // one-sided edit to any of the three readers shows up as a table that no longer matches —
+    // plus two web-only cases the native tables get for free from C++'s typing (review A8).
+    // CROSS-NUMBERING: rows 1-11 are the shared set, IN THIS ORDER, in all three tables; the
+    // web-only rows come last. E12ε moved the old zero-extent row OUT of this table (it is now
+    // PRESERVED — see the round-trip test below, F7) and added rows 3, 10 and 11.
+    const bad: Record<string, unknown>[] = [
+      { ...ok, volumetricFlow: 1e-5 }, // 1. BOTH drives ⇒ the D-E12-5 XOR is violated
+      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target }, // 2. NEITHER
+      { ...ok, nozzleVelocity: 0, volumetricFlow: 1e-5 }, // 3. E12ε F6: TWO SUPPLIED drives — a
+      // zero velocity is still a SUPPLIED velocity, so this is the same XOR violation as row 1.
+      // The old positivity test could not see it and laundered it into a valid flow drive.
+      { ...ok, jets: 0 }, // 4. N < 1
+      { ...ok, jets: 1.5 }, // 5. fractional counts must not be truncated
+      { ...ok, jets: FLOODED_JET_COUNT_MAX + 1 }, // 6. outside the shared signed-32-bit domain
+      { ...ok, nozzleDiameter: 0 }, // 7. non-positive diameter
+      { ...ok, standoff: -1e-3 }, // 8. negative standoff
+      { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, nozzleVelocity: 1 }, // 9. NO target
+      { ...ok, nozzleVelocity: '1' }, // 10. E12ε: a drive present but NOT a number cannot be
+      // preserved, so it rejects the whole block (the spec's reject arm) rather than reading as
+      // an absent drive and letting some other key become the authority.
+      { ...ok, chfMultiplier: '2.5' }, // 11. E12ε F5: same, for the escape hatch
+      { ...ok, pitch: -1 }, // web-only: non-positive pitch
+      { ...ok, nozzleDiameter: Number.NaN }, // web-only: non-finite
+    ];
+    for (const jet of bad) {
+      expect('jet' in parsed(designJson({ plate: { jet } })).plate.values).toBe(false);
+    }
+    // JSON.parse accepts the numeric grammar even when the result overflows binary64. Preserve
+    // must never retain Infinity: JSON.stringify would turn it into null, then a later reload
+    // would erase the override and silently restore correlation credit.
+    const overflowedOverride = designJson({
+      plate: { jet: { ...ok, chfMultiplier: 1 } },
+    }).replace('"chfMultiplier":1', '"chfMultiplier":1e400');
+    expect('jet' in parsed(overflowedOverride).plate.values).toBe(false);
+
+    // `null` reads as ABSENT for an optional key (the E9/α density/cp house rule), so a null
+    // escape hatch loads the array on the correlation path — it does not reject the block.
+    const nulled = parsed(designJson({ plate: { jet: { ...ok, chfMultiplier: null } } })).plate.values.jet!;
+    expect(nulled.jets).toBe(9);
+    expect('chfMultiplier' in nulled).toBe(false);
+  });
+
+  it('E12eps F5/F6/F7: structurally sound but engine-invalid values are PRESERVED, never silently omitted', () => {
+    // THE DECISION, ONCE, FOR ALL THREE READERS (this one, cryo::app::parseJetConfig and
+    // cryo::plate::carryJetSpec): PRESERVE. Structure is the reader's, value is the ENGINE's.
+    // Dropping an authored value is not "no opinion" — it is a different and MORE GENEROUS one:
+    // a dropped chfMultiplier promotes the spec onto the correlation path (up to 3.00×), a
+    // dropped zero velocity hands authority to the other drive, and a dropped zero-extent target
+    // deletes an array the panel itself authors and merely warns about.
+    const ok = {
+      jets: 9,
+      nozzleDiameter: 1e-3,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+      nozzleVelocity: 1,
+    };
+    // F5 — a zero (or negative) override survives the read VERBATIM.
+    const zero = parsed(designJson({ plate: { jet: { ...ok, chfMultiplier: 0 } } })).plate.values.jet!;
+    expect(zero.chfMultiplier).toBe(0);
+    const neg = parsed(designJson({ plate: { jet: { ...ok, chfMultiplier: -1 } } })).plate.values.jet!;
+    expect(neg.chfMultiplier).toBe(-1);
+    // F7 — a zero-extent (and a negative-extent) footprint survives the read VERBATIM, array intact.
+    const flat = parsed(
+      designJson({ plate: { jet: { ...ok, target: { x: 0, y: 0, w: 0, d: 0.06 } } } }),
+    ).plate.values.jet!;
+    expect(flat.jets).toBe(9);
+    expect(flat.target).toEqual({ x: 0, y: 0, w: 0, d: 0.06 });
+    const empty = parsed(
+      designJson({ plate: { jet: { ...ok, target: { x: 0, y: 0, w: 0, d: 0 } } } }),
+    ).plate.values.jet!;
+    expect(empty.target).toEqual({ x: 0, y: 0, w: 0, d: 0 });
+    const back = parsed(
+      designJson({ plate: { jet: { ...ok, target: { x: 0, y: 0, w: -0.06, d: 0.06 } } } }),
+    ).plate.values.jet!;
+    expect(back.target.w).toBe(-0.06);
+    // F6 — a SOLE zero drive is one supplied drive: it loads, on that drive, at that value.
+    const zeroU = parsed(designJson({ plate: { jet: { ...ok, nozzleVelocity: 0 } } })).plate.values.jet!;
+    expect(zeroU.drive).toBe('nozzleVelocity');
+    expect(zeroU.nozzleVelocity).toBe(0);
+    const zeroQ = parsed(
+      designJson({
+        plate: { jet: { jets: 9, nozzleDiameter: 1e-3, pitch: 5e-3, standoff: 4e-3, target: ok.target, volumetricFlow: 0 } },
+      }),
+    ).plate.values.jet!;
+    expect(zeroQ.drive).toBe('volumetricFlow');
+    expect(zeroQ.volumetricFlow).toBe(0);
+  });
+
+  it('E12eps F5/F7 FULL ROUND-TRIP: author → save → reload → the ENGINE hard-drops, with NO correlation credit', () => {
+    // The whole point of PRESERVE. The rig below is deliberately one that EARNS a large credit on
+    // the correlation path, so "the engine hard-drops it" is a claim with something at stake: if
+    // any reader silently omitted the authored value, this test would see an applied multiplier.
+    const sat = { rhoF: 1205.8, rhoG: 32.58, hfg: 177600, sigma: 0.008 };
+    const base = saveSnapshot();
+    const authored: PlateJetUI = {
+      jets: 36,
+      nozzleDiameter: 2e-3,
+      pitch: 10e-3,
+      standoff: 8e-3,
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+      drive: 'nozzleVelocity',
+      nozzleVelocity: 1,
+      volumetricFlow: 1e-5,
+    };
+    // CONTROL: the same array with NO override and a real footprint applies, and applies BIG.
+    const control = jetChfMultiplier(lowerJetUi(authored)!, sat);
+    expect(control.applied).toBe(true);
+    expect(control.multiplier).toBeCloseTo(1.4537865387004887, 12); // the credit at stake
+
+    // F5 — the panel authors a 0× override (the native override field's min is 0.0), it is saved,
+    // it is read back VERBATIM, and the engine refuses it. No correlation credit, no `applied`.
+    const savedZero = serializeDesignFile(
+      saveSnapshot({ plate: { ...base.plate, jet: { ...authored, chfMultiplier: 0 } } }),
+    );
+    expect(JSON.parse(savedZero).plate.jet.chfMultiplier).toBe(0);
+    const reloadedZero = parsed(savedZero).plate.values.jet!;
+    expect(reloadedZero.chfMultiplier).toBe(0); // survived the round trip
+    const verdictZero = jetChfMultiplier(lowerJetUi(reloadedZero)!, sat);
+    expect(verdictZero.applied).toBe(false);
+    expect(verdictZero.multiplier).toBe(1); // NO correlation credit — the ceiling stays plain Zuber
+    expect(verdictZero.capped).toBe(false);
+    expect(verdictZero.floored).toBe(false);
+    expect(verdictZero.reasons).toContain('specInvalid');
+    // and it is NOT the floor: 0 is refused outright, never quietly raised to 1.0× and applied.
+    expect(verdictZero.reasons).not.toContain('floored');
+    expect(verdictZero.reasons).not.toContain('override');
+    // save → load → save is byte-identical, so the refusal is STABLE across sessions rather than
+    // decaying into a credit on the second load.
+    const rebuiltZero = serializeDesignFile({
+      ...saveSnapshot(),
+      plate: { ...saveSnapshot().plate, ...parsed(savedZero).plate.values },
+    });
+    expect(rebuiltZero).toBe(savedZero);
+
+    // F7 — the panel authors a zero-extent footprint (warning-only in the panel, see
+    // platePanelModel.jetFootprintNote), it is saved, it reloads to the SAME state, and the
+    // engine hard-drops it as targetRange with the array itself intact.
+    const savedFlat = serializeDesignFile(
+      saveSnapshot({
+        plate: { ...base.plate, jet: { ...authored, target: { x: 0, y: 0, w: 0, d: 0 } } },
+      }),
+    );
+    const reloadedFlat = parsed(savedFlat).plate.values.jet!;
+    expect(reloadedFlat).toEqual({ ...authored, target: { x: 0, y: 0, w: 0, d: 0 } });
+    const verdictFlat = jetChfMultiplier(lowerJetUi(reloadedFlat)!, sat);
+    expect(verdictFlat.applied).toBe(false);
+    expect(verdictFlat.multiplier).toBe(1);
+    expect(verdictFlat.reasons).toContain('targetRange');
+    const rebuiltFlat = serializeDesignFile({
+      ...saveSnapshot(),
+      plate: { ...saveSnapshot().plate, ...parsed(savedFlat).plate.values },
+    });
+    expect(rebuiltFlat).toBe(savedFlat);
+
+    // F6 — a sole zero drive round-trips and the engine refuses it for the RIGHT reason
+    // (specInvalid via resolveDrive), again with no correlation credit.
+    const savedZeroU = serializeDesignFile(
+      saveSnapshot({ plate: { ...base.plate, jet: { ...authored, nozzleVelocity: 0 } } }),
+    );
+    const reloadedZeroU = parsed(savedZeroU).plate.values.jet!;
+    expect(reloadedZeroU.nozzleVelocity).toBe(0);
+    expect(reloadedZeroU.drive).toBe('nozzleVelocity');
+    const verdictZeroU = jetChfMultiplier(lowerJetUi(reloadedZeroU)!, sat);
+    expect(verdictZeroU.applied).toBe(false);
+    expect(verdictZeroU.multiplier).toBe(1);
+    expect(verdictZeroU.reasons).toContain('specInvalid');
   });
 
   it('D-V4-2: absent maxTotalCells ⇒ no key emitted (pre-V4 designs stay byte-identical)', () => {

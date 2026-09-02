@@ -500,4 +500,49 @@ std::optional<std::string> bathPressureFloorNote(const std::string& fluid, doubl
          " kPa) — properties are least reliable here.";
 }
 
+// --- E12β jet-impingement footprint policy (pure; see the header for the contract) ------------
+
+std::optional<int> jetCountFromField(double value) {
+  if (!std::isfinite(value) || value != std::floor(value) || value < 1.0 ||
+      value > static_cast<double>(cryo::FLOODED_JET_COUNT_MAX))
+    return std::nullopt;
+  return static_cast<int>(value);
+}
+
+cryo::FloodedJetTarget plateFootprintTarget(
+    const std::optional<std::array<std::array<double, 3>, 2>>& bounds) {
+  cryo::FloodedJetTarget t;
+  if (!bounds.has_value()) return t;  // {0,0,0,0} — no geometry, no invented rect
+  const double w = (*bounds)[1][0] - (*bounds)[0][0];
+  const double d = (*bounds)[1][1] - (*bounds)[0][1];
+  // The target origin is the mesh-bbox MIN corner, so a full cover always starts at 0.
+  t.w = w > 0 ? w : 0.0;
+  t.d = d > 0 ? d : 0.0;
+  return t;
+}
+
+cryo::app::PlateJetUI defaultJetUi(
+    const std::optional<std::array<std::array<double, 3>, 2>>& bounds) {
+  cryo::app::PlateJetUI jet;  // the struct's own defaults are the seed (single source of truth)
+  jet.target = plateFootprintTarget(bounds);
+  return jet;
+}
+
+std::optional<std::string> jetFootprintNote(
+    const cryo::FloodedJetTarget& target,
+    const std::optional<std::array<std::array<double, 3>, 2>>& bounds) {
+  if (!(target.w > 0) || !(target.d > 0)) {
+    return std::string("The footprint has no extent — no face is inside it, so the solve grants "
+                       "no jet credit.");
+  }
+  if (!bounds.has_value()) return std::nullopt;  // nothing to compare against
+  const cryo::FloodedJetTarget full = plateFootprintTarget(bounds);
+  if (target.x < 0 || target.y < 0 || target.x + target.w > full.w ||
+      target.y + target.d > full.d) {
+    return std::string("The footprint reaches past the plate — only the part over the plate can "
+                       "carry credit.");
+  }
+  return std::nullopt;
+}
+
 }  // namespace cryostudio::ui

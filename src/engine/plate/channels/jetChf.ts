@@ -501,9 +501,15 @@ export interface JetChfResult {
    *  (0 when the correlation was not evaluated). Kept so evidence artifacts and diagnostics can
    *  state how far the cap had to reach. */
   rawMultiplier: number;
-  /** Every reason that fired, in evaluation order. Empty ⇒ a clean in-envelope correlation
-   *  credit (which, for this product's pool pressures, effectively never happens — the
-   *  density-ratio transfer always fires). Deterministic: no set/hash ordering. */
+  /** Every reason that fired, in evaluation order. Deterministic: no set/hash ordering.
+   *  NEVER empty on a resolved jet, and the old "empty ⇒ a clean in-envelope correlation credit"
+   *  reading is dead: since A-1 the correlation path pushes `configurationTransfer`
+   *  UNCONDITIONALLY (a property of the product, not of the spec), and the override path pushes
+   *  `override`, so every APPLIED credit carries at least one reason and every refused one carries
+   *  its hard-drop reason. An empty list means no jet was resolved at all — the default value of
+   *  this record on a jet-less pool. The UI layers rely on exactly that totality: with
+   *  `applied ⟺ (JET_CHF_TRANSFER ∨ JET_CHF_OVERRIDE)` the readouts derive the credit's state from
+   *  the warnings alone (src/ui/platelab/resultsPanelModel.ts). */
   reasons: JetChfReason[];
 }
 
@@ -521,6 +527,15 @@ const PI = Math.PI;
  * again downstream, so a sloppy conversion would double-count them. (Devahdhanush & Mudawar's
  * own conclusion (1): jet VELOCITY has a far stronger influence on CHF than mass flow rate —
  * which is why velocity, not flow, is the quantity the correlation is written in.)
+ *
+ * E12ε F6 — THE CONTRACT THE READERS MUST MIRROR. "Supplied" here is `!== undefined`, i.e.
+ * PRESENCE, not positivity: `nozzleVelocity: 0` is a SUPPLIED velocity that this function then
+ * refuses on its own line below. A reader that decides the XOR on positivity is measuring a
+ * different predicate than this one, and the disagreement is not academic — it silently converts
+ * "two supplied drives" (a spec error that must drop the credit) into "one valid drive" (a
+ * credit). All three readers now key their XOR on presence: sanitizeJetConfig
+ * (src/store/designValidation.ts), cryo::app::parseJetConfig (app_state.cpp) and
+ * cryo::plate::carryJetSpec (design_lower.cpp). Value-level refusal is THIS function's, exclusively.
  */
 function resolveDrive(spec: FloodedJetSpec): number {
   const haveU = spec.nozzleVelocity !== undefined;

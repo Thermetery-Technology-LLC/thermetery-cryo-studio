@@ -147,6 +147,15 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
         channels.bathLoop = preset.bath.loop ?? 'open';
         channels.bathSeal = preset.bath.seal;
       }
+      // E12β: a FLOODED-POOL preset seeds the MANUAL pool source keys — the same channels-UI keys
+      // selectEffectiveFloodedSpec re-derives the runtime pool spec from — so it resolves a pool
+      // with no builder graph and no cycle solve. floodLevel/floodVaporH are plate-section fields,
+      // set below with the rest of the plate config.
+      if (preset.pool) {
+        channels.source = 'manual';
+        channels.refrigerantManual = preset.pool.refrigerant;
+        channels.inletPressureManual = preset.pool.pressure;
+      }
       if (preset.channels) {
         channels.enabled = true;
         channels.source = 'manual';
@@ -164,7 +173,14 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
       // LOUDLY with a failed result rather than silently seeding a wrong/empty wetted set that the
       // solve would then run on. The bath's own BATH_NO_INTERIOR_VOID is a solve-time backstop; this
       // is the load-time guard the plan's "fails loudly rather than silently solving" wants.
+      //
+      // E12β: a FLOODED-POOL preset is EXEMPT, and not by convenience — the invariant is about a
+      // SEALED coolant cavity (a pot's interior, a waterblock's bored channel), and a pool preset
+      // has none: its coolant is the pool OUTSIDE the solid, so its wetted set is exterior faces.
+      // The sample plate's bores are enclosed voids that carry no pool at all, so the "exactly one
+      // cavity" test would fail a rig that is perfectly correct. Mirror of the native exemption.
       const invariantResult =
+        preset.wettedMode === 'floodedPool' ||
         presetVoidClassificationHolds(preset, withMesh.mesh!, withMesh.voxelSize)
           ? null
           : errorResult(
@@ -179,6 +195,17 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           wettedMode: preset.wettedMode,
           load: preset.load,
           channels,
+          // E12β: the two plate-section pool keys. A non-pool preset leaves the session's level
+          // config alone (it is meaningless outside floodedPool and the selector excludes it).
+          ...(preset.pool
+            ? { floodLevel: preset.pool.floodLevel, floodVaporH: preset.pool.floodVaporH }
+            : {}),
+          // E12β (D-E12-3), the SAME unconditional-seed discipline as `ihsBlock`/`transientRaw`
+          // below, and it matters here as much as it does for the slab: the jet array is pool
+          // GEOMETRY belonging to the preset's rig, so a jet-less preset must CLEAR the previously
+          // loaded preset's array rather than let it ride through onto a different plate (where
+          // its footprint means something else entirely, or nothing at all).
+          jet: preset.jet,
           // E8/α (D-E8-8, review persistence MAJOR-1): the preset is authoritative for the slab —
           // seed it UNCONDITIONALLY (no α preset carries one ⇒ clears; the β carrier plugs in
           // here). Without this, a loaded slab-bearing design leaks a phantom IHS lid into every
@@ -257,6 +284,11 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           input.wettedMode === 'floodedPool' &&
           input.flooded !== undefined &&
           state.plate.channels.source === 'fromCycle',
+        // E12β (D-E12-3): read off the LOWERED input, not the UI state — an authored array that
+        // did not reach the runtime spec (a non-pool mode, an unresolved pool source) never asked
+        // the solve for anything, so the readout must not claim it did.
+        jetRequested: input.flooded?.jet !== undefined,
+        jetOverride: input.flooded?.jet?.chfMultiplier ?? null,
       } as const;
       const started = startEngineJob(state.engineCoordinator, 'plate');
       if (!started) return;

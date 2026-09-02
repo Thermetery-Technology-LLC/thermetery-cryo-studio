@@ -57,6 +57,20 @@ struct PlateFloodedView {
   std::optional<std::string> hint;
 };
 
+/// E12β jet-impingement CHF readout. Present IFF the accepted run's pool spec CARRIED a jet
+/// (provenance.jetRequested) AND the solve stashed its flooded-CHF diagnostics — so a jet-less
+/// flooded run is byte-unchanged, and a DROPPED credit still shows (jetApplied alone cannot tell
+/// "no jet" from "jet refused"). Two facts, no more: the EFFECTIVE CEILING as a multiple of Zuber
+/// — the only honest form available, since no result field publishes the Zuber value itself — and
+/// the credit's state, one of FIVE arms (review A5, twinned with resultsPanelModel.ts):
+/// applied / applied, capped / applied, floored / applied, authored override / not applied.
+/// The engine's JET_CHF_* warnings carry the REASONS; this section never restates or pre-empts
+/// them, and never points at a warning that did not fire (review A3/UB-2).
+struct PlateJetChfView {
+  std::vector<PlateResultRow> rows;
+  std::optional<std::string> hint;
+};
+
 /// E7δ/ε bath readouts (BathResult). Title is the (family, fluid) picker label ("LN2 pot" /
 /// "Dry-ice bath" / "Water bath" / "Novec 649 bath"). Closed loops relabel boil-off → vapor gen.
 struct PlateBathView {
@@ -125,6 +139,9 @@ struct PlateResultsReadyView {
   std::optional<PlateSolveForView> solveFor;
   std::optional<PlateChannelsView> channels;
   std::optional<PlateFloodedView> flooded;
+  /// E12β jet-impingement CHF readout — see PlateJetChfView. Renders beside the flooded
+  /// CHF-margin surface; nullopt on every jet-less run.
+  std::optional<PlateJetChfView> jetChf;
   std::optional<PlateBathView> bath;
   /// E7γ TEC stage readouts (or the degraded runaway framing). nullopt ⇒ no TEC on this result.
   std::optional<PlateTecView> tec;

@@ -9,25 +9,70 @@ copy has a single place to read from.
 
 ## Unreleased
 
-- **Jet impingement can now raise the CHF ceiling of a flooded pool, opt-in, inside the jet
-  footprint only (E12 tier 1, BOTH builds — web and native; no engine-version bump, see below).**
-  **This is an ENGINE-API capability in this release: there is no authoring surface for it yet.**
-  A caller of the plate/coupled engine API can attach a jet array to a flooded-pool spec
-  (`flooded.jet`: jet count, nozzle diameter, pitch, standoff, target rect, and either nozzle
-  velocity or array-total volumetric flow). No design-file key, no UI control and no CLI input
-  reads one — wiring an authoring surface is a follow-up lane, not part of this release. Where the
-  jets land, the reported peak-flux-to-CHF margin is measured against a **jet-informed ceiling**
+- **Jet impingement can now raise the CHF ceiling of a flooded pool, opt-in, on submerged
+  top-facing (+z) faces inside the jet footprint — the exposed top surface, one face per column
+  (E12 tier 1, BOTH builds — web and native; no engine-version bump, see below).**
+  **You can author one from the UI of either app, and save it in a design file** (E12β — the
+  authoring surface that the first cut of this entry said did not exist yet; it ships in the same
+  release). A jet array is a **jet group in the flooded-pool section** of the Plate sim panel in
+  BOTH apps — Cryo Studio (desktop) and the browser builder: an enable toggle, the seven spec
+  fields (jet count, nozzle diameter, the exclusive drive — nozzle-exit velocity **or** array-total
+  volumetric flow — pitch, standoff, and the target footprint x/y/w/d with a "Cover the plate
+  footprint" button), and, under Advanced, the labeled multiplier override, which is described as
+  what it is: an override that **bypasses the correlation entirely** (the cap and the floor still
+  bind). Enabling seeds a reference array whose footprint COVERS the plate; to receive credit, a
+  modeled +z face inside it must also be submerged **at the level the run solves at** **and be the
+  topmost one in its column** — the exposed surface a jet can actually strike, not the floor of a
+  bore or channel running beneath it.
+  A target that overlaps no such face is rejected loudly, while a footprint that misses the
+  governing +z family still buys nothing.
+  Beside the CHF-margin readout, a **Jet CHF** section states the effective ceiling as a multiple
+  of Zuber and the credit's state — one of five arms in both apps: *applied* / *applied, capped* /
+  *applied, floored* / *applied, authored override* / *not applied* — and when the clamp binds it
+  says **"capped at 3.00× Zuber"**, i.e. the cap, never the value that was clamped (and it says
+  whose value that was: the correlation's, or the multiplier you authored). A run that granted no
+  credit reads *not applied* and claims nothing: if the engine named a reason the readout points at
+  it, and if the solve never ran a CHF check at all — an empty or vapor-only pool — it says that
+  instead of inventing one. The array persists as a `plate.jet` design-file block (same key, same key
+  order in both apps, and it sits with the other pool keys), so a design authored in one app opens
+  with the same array in the other; a design with no block is byte-identical to before and CLEARS a
+  stale array rather than letting it ride onto a different plate. Two **design presets** ship the
+  demo in both apps — *2hp single-stage 404A + 14900K die* and *2hp single-stage 404A + 14900K die
+  (jet array)*: the same fully flooded 60 × 60 × 8 mm plate in an R404A pool at 1.2 bar with a
+  centred 12 × 24 mm die at 253 W, differing in exactly one thing. Loading one after the other
+  moves that die from **105.73 % of the plain Zuber ceiling (critical)** to **54.47 % of the
+  jet-informed one**, below the 70 % margin-warning threshold, at an applied multiplier of 1.94×,
+  with **Tmax, the mean base temperature and Rjc bit-for-bit
+  unchanged** (the three closure scalars both products pin; the temperature field itself is not
+  compared array-by-array, so we do not claim it is). Both engines reproduce the same demo; their
+  app-path tests pin the effective ratios and the realized multiplier (1.9409115734114488) directly
+  — the multiplier is closed-form correlation arithmetic and comes out bit-for-bit the same in
+  both, while each engine pins the ratios IT realizes: the conduction solve and the peak-flux walk
+  land on neighbouring iterates, 1.7e-8 apart at 2 mm, which is why the cross-engine claim there is
+  a stated criterion and not a bitwise equality.
+  The jet preset also fires the standing correlation-transfer
+  disclosure every time, by design: at this product's pool pressures that transfer is permanent,
+  and a preset that looked clean would be lying. The engine API is unchanged and still accepts a
+  jet array directly (`flooded.jet`: jet count, nozzle diameter, pitch, standoff, target rect, and
+  either nozzle velocity or array-total volumetric flow); the desktop CLI lowering now carries the
+  saved block too, so a jet design solves as authored there rather than silently solving jet-free.
+  One difference worth knowing between the two apps: the desktop readout prints the correlation's
+  multiplier as a number, while the browser build keeps that value as an engine-internal diagnostic
+  and states the ceiling as "above 1.00× Zuber" unless the clamp, the floor or an authored override
+  fixes it — the CHF-margin warning quotes the multiplier in both builds whenever the margin check
+  fires.
+  Where the jets land, the reported peak-flux-to-CHF margin is measured against a **jet-informed ceiling**
   instead of the plain flat-plate Zuber value — on the reference rig that lifts the CHF-limited
-  allowable power from 114 W to 239 W at 1 m/s (×2.09), and on a coupled rig from 96 W to 243 W
-  (×2.53), with the binding constraint still reported as `chf`. **Runs without a jet block are
+  allowable power from 288.28125 W to 510.9375 W at 1 m/s (×1.772), and on a coupled rig from
+  264.375 W to 510 W (×1.929), with the binding constraint still reported as `chf`. **Runs without a jet block are
   byte-identical to before** — every existing golden case and every jet-absent population is
   unchanged, proven leg by leg against the previous release point.
   What moves and what does not: the jet raises a **ceiling**, never a duty and never the
-  boiling closure, so at the same power the temperature field, Tmax, base temperature and Rjc are
-  bit-for-bit what they were — only the margin percentage and any CHF-limited solve-for answer
-  change. The credit is **clamped at 3.0×** and the clamp is real machinery, not a safety belt:
+  boiling closure, so at the same power **Tmax, the base temperature and Rjc are bit-for-bit what
+  they were** (the pinned scalars) and the temperature field is structurally untouched — only the
+  margin percentage and any CHF-limited solve-for answer change. The credit is **clamped at 3.0×** and the clamp is real machinery, not a safety belt:
   above roughly 2 m/s it binds on essentially every geometry, and when it does the result says so
-  (`jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.57x) — the ceiling claim is
+  (`jet CHF: multiplier clamped to the 3.00x cap (correlation gave 3.08x) — the ceiling claim is
   the cap, not the correlation value`). Symmetrically, a weak array whose correlation value falls
   BELOW 1.0 is **floored at 1.0 and says so** — a jet never lowers the ceiling. The credit **dies
   with standoff**: it fades as the nozzle is pulled back and is withdrawn entirely at
@@ -42,16 +87,29 @@ copy has a single place to read from.
   **two separate rows**: the ±30–50 % band belongs to the fitted-database transfer and never
   described the confinement one, which states its direction and deliberately quotes no number.
   Three limits worth knowing: the
-  target rect must **cover the face that actually carries the peak flux** or the credit is a
-  measurable no-op; the array must **fit inside that rect**, or the credit is withdrawn outright
-  rather than evaluated on a geometry that does not exist; and **fins get no credit and no
-  penalty** — a finned plate is still treated as flat here. Two further refusals and one wording
+  target rect must overlap a canonical +z face that is modeled, is the topmost one in its column,
+  and is **below the liquid line the run itself solves at** — including a level derived from a
+  commanded charge rather than authored, which is re-checked at every level iterate and settled
+  by the one the run accepts. Zero eligible +z overlap hard-drops the credit as
+  `targetNoOverlap`, with no transfer, cap or override disclosure left standing and the margin
+  sentence back on the plain Zuber ceiling; missing the governor while still overlapping an
+  eligible face is a measurable no-op; the array must **fit inside that rect**, or the credit is withdrawn
+  outright rather than evaluated on a geometry that does not exist; and there is **no fin-area,
+  fin-efficiency or confinement model** — eligible +z faces on a finned mesh can still receive the
+  same flat-plate multiplier. Two further refusals and one wording
   fix: **nozzles wider than their own pitch are rejected** (the bores would intersect, so the array
   cannot be built — exactly equal is tangent bores and is allowed), a target rect whose edges are
   too large for any grid to index is rejected rather than stamped, and a **floored** credit now
   prints the plain-Zuber margin sentence rather than "the jet-informed ceiling (up to 1.00×)" —
   at 1.00× the effective ceiling IS the plain Zuber ceiling, and the floor is still disclosed on
-  its own row. The printed claim stays a threshold check with a jet-informed ceiling, not a burnout
+  its own row. And what you author is what gets judged: **the loaders no longer quietly discard a
+  jet value they disagree with.** A zero or negative multiplier override, a footprint with no
+  extent, and a zero drive number all survive save → reload exactly as written, and the SOLVE is
+  what refuses them, in a warning you can read — where before, dropping the override silently
+  promoted the array back onto the correlation and handed it a credit nobody asked for, and
+  dropping a zero-extent footprint deleted the whole array the panel had only warned about.
+  Writing two drive numbers is still the spec error it always was, and now a zero counts as one of
+  them. The printed claim stays a threshold check with a jet-informed ceiling, not a burnout
   prediction. Correlation of record: Devahdhanush & Mudawar, *Int. J. Heat Mass Transfer* 169
   (2021) 120857, Eq. (9) (MAE 16.7 %); full provenance, the byte-freeze matrix and the
   solve-for-band re-measure are in

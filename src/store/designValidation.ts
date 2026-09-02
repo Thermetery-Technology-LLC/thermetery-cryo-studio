@@ -1,5 +1,12 @@
 /** Pure design-file validation helpers. No Zustand, worker, UI, or geometry dependencies. */
-import type { IhsBlockSpec, LoadMap, PlateMaterial, WettedMode } from '../engine/types';
+import {
+  FLOODED_JET_COUNT_MAX,
+  type IhsBlockSpec,
+  type LoadMap,
+  type PlateMaterial,
+  type WettedMode,
+} from '../engine/types';
+import type { PlateJetUI } from './plateInput';
 
 export const MIN_DESIGN_VERSION = 1;
 export const CURRENT_DESIGN_VERSION = 5;
@@ -20,6 +27,8 @@ export interface PersistedPlatePatch {
   maxTotalCells: number;
   /** D-V4-7: solid-cell cap override — a modeled optional (absent ⇒ engine default 600k). */
   maxSolidCells: number;
+  /** E12β (D-E12-3): the `plate.jet` array — a modeled optional (absent ⇒ no jet, byte-identical). */
+  jet: PlateJetUI;
 }
 
 /** Match native DesignFile: missing/non-numeric is legacy v1; numeric tokens truncate. */
@@ -73,6 +82,103 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
   }
 
   return { ...rawLoad, sources } as unknown as LoadMap;
+}
+
+/**
+ * E12β (D-E12-3): parse `plate.jet` with MINIMAL validation (the ihsBlock/transient "malformed
+ * stays absent" rule). An integral jet count in [1, FLOODED_JET_COUNT_MAX], nozzleDiameter/pitch
+ * > 0, standoff ≥ 0, a finite target, and EXACTLY ONE SUPPLIED drive. Envelope semantics — the
+ * transfer bands, the hard drops, the cap and the floor — are NOT checked here: they are the
+ * engine's, and they reach the user as its warnings.
+ * Mirror of native `parseJetConfig` (app_state.cpp), predicate for predicate.
+ *
+ * ────────────────────────────────────────────────────────────────────────────────────────────
+ * E12ε findings 5/6/7 — THE ONE RULE THIS READER FOLLOWS: **structure is the reader's, value is
+ * the ENGINE's.** A key is SUPPLIED iff it is present and carries a JSON number (`null` reads as
+ * absent — the E9/α density/cp house rule). A supplied number is then carried VERBATIM: zero,
+ * negative, out of band, whatever the author wrote. It is `jetChfMultiplier()` that decides
+ * whether a spec earns credit, and it HARD-DROPS what it cannot honour (`specInvalid`,
+ * `targetRange`) with a warning the user actually reads.
+ *
+ * WHY PRESERVE RATHER THAN REJECT (the choice the spec made us make once, for all three readers —
+ * this one, `cryo::app::parseJetConfig`, and `carryJetSpec` in design_lower.cpp). Silently
+ * DROPPING an authored value does not produce "no opinion", it produces a DIFFERENT AND MORE
+ * GENEROUS opinion:
+ *   • F5 `chfMultiplier: 0` — the old reader dropped the key, which switches the spec from the
+ *     override path to the CORRELATION path, where it can earn up to the full 3.00× cap. The
+ *     author asked for zero and the app silently handed them the correlation's number. The
+ *     native panel's override field has min 0.0, so this is authorable in the shipped product,
+ *     saved verbatim by `jetToOjson`, and inverted on the very next load.
+ *   • F6 `nozzleVelocity: 0` alongside a `volumetricFlow` — the old positivity-based XOR did not
+ *     see the velocity at all, so TWO supplied drives were laundered into ONE valid flow drive.
+ *     The engine's own XOR (`resolveDrive`) is on `!== undefined`, i.e. KEY PRESENCE; the reader
+ *     was measuring a different predicate than the contract it claims to mirror.
+ *   • F7 a zero-extent target — the old reader threw away the WHOLE array, so a footprint the UI
+ *     itself lets you author and merely WARNS about ("The footprint has no extent…") could not
+ *     survive save→reload. That is content loss, not validation.
+ * PRESERVE costs nothing: `PlateJetUI.chfMultiplier` is `number | undefined` and the target is
+ * four plain numbers, so no schema contract is strained by holding the authored value.
+ *
+ * WHERE THE OTHER ARM STILL APPLIES. A key that is present but carries a NON-NUMBER cannot be
+ * preserved — there is no number for `number | undefined` to hold — so that residue takes the
+ * spec's named alternative and rejects the WHOLE block rather than silently omitting the
+ * author's intent. Same rule, same three readers.
+ *
+ * WHAT DELIBERATELY DID NOT MOVE. `jets`, `nozzleDiameter`, `pitch` and `standoff` keep their
+ * value checks. Their failure mode is the opposite one: the whole block drops, which withdraws
+ * credit rather than inventing it, and the panel cannot author any of those states (the fields
+ * clamp at 1 / 0.001 mm / 0.001 mm / 0 mm). Finiteness stays a reader-side floor everywhere:
+ * JSON.parse can overflow a numeric token such as 1e400 to Infinity, so non-finite values are corruption, not an authoring choice.
+ */
+function sanitizeJetConfig(value: unknown): PlateJetUI | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const j = value as Record<string, unknown>;
+  const finitePos = (v: unknown): v is number => finiteNumber(v) && v > 0;
+  /** SUPPLIED = present and finite numeric. `undefined`/`null` read as absent. */
+  const supplied = (v: unknown): v is number => v !== undefined && v !== null && finiteNumber(v);
+  /** Present but not a finite number — unpreservable, so it rejects the whole block. */
+  const wrongType = (v: unknown): boolean => v !== undefined && v !== null && !finiteNumber(v);
+  if (
+    !finiteNumber(j.jets) ||
+    !Number.isSafeInteger(j.jets) ||
+    j.jets < 1 ||
+    j.jets > FLOODED_JET_COUNT_MAX
+  ) {
+    return null;
+  }
+  if (!finitePos(j.nozzleDiameter)) return null;
+  if (!finitePos(j.pitch)) return null;
+  if (!finiteNumber(j.standoff) || j.standoff < 0) return null;
+  if (j.target === null || typeof j.target !== 'object' || Array.isArray(j.target)) return null;
+  const t = j.target as Record<string, unknown>;
+  if (!finiteNumber(t.x) || !finiteNumber(t.y) || !finiteNumber(t.w) || !finiteNumber(t.d)) {
+    return null;
+  }
+  // E12ε F7: NO sign test on w/d. A zero (or negative) extent is a state the panel authors and
+  // warns about; the engine hard-drops it as `targetRange`, which is the verdict the user sees.
+  // E12ε F6: the drive XOR is on KEY PRESENCE, matching resolveDrive's `!== undefined`.
+  if (wrongType(j.nozzleVelocity) || wrongType(j.volumetricFlow)) return null;
+  const hasVel = supplied(j.nozzleVelocity);
+  const hasFlow = supplied(j.volumetricFlow);
+  if (hasVel === hasFlow) return null; // both or neither ⇒ the D-E12-5 drive XOR is violated
+
+  const jet: PlateJetUI = {
+    jets: j.jets,
+    nozzleDiameter: j.nozzleDiameter,
+    pitch: j.pitch,
+    standoff: j.standoff,
+    target: { x: t.x, y: t.y, w: t.w, d: t.d },
+    drive: hasVel ? 'nozzleVelocity' : 'volumetricFlow',
+    // The unselected drive keeps its UI default so a toggle in the panel has a value to show; only
+    // the SELECTED one is authored, lowered and re-serialized.
+    nozzleVelocity: hasVel ? (j.nozzleVelocity as number) : 1.0,
+    volumetricFlow: hasFlow ? (j.volumetricFlow as number) : 1e-5,
+  };
+  // E12ε F5: the escape hatch rides present-IFF-authored and is carried VERBATIM — the engine
+  // owns the cap, the floor AND the refusal, and says so in its own warning.
+  if (wrongType(j.chfMultiplier)) return null;
+  if (supplied(j.chfMultiplier)) jet.chfMultiplier = j.chfMultiplier;
+  return jet;
 }
 
 /**
@@ -165,6 +271,14 @@ export function sanitizePersistedPlate(
   // else absent ⇒ the engine default 600k). Preserved as-authored even above the web UI clamp (2M).
   if (finiteNumber(plate.maxSolidCells) && plate.maxSolidCells >= 1) {
     patch.maxSolidCells = Math.floor(plate.maxSolidCells);
+  }
+
+  // E12β (D-E12-3): the jet array is a MODELED plate-section field (it does not ride raw) — a
+  // present, well-shaped block is adopted; anything malformed stays absent from the patch, which
+  // is byte-identical to no jet at all.
+  if ('jet' in plate) {
+    const jet = sanitizeJetConfig(plate.jet);
+    if (jet !== null) patch.jet = jet;
   }
 
   return patch;

@@ -10,6 +10,8 @@ import type {
   BoilingCorrelation,
   ChannelFlowSpec,
   ChannelPhase,
+  FloodedJetSpec,
+  FloodedJetTarget,
   FloodedPoolSpec,
   IhsBlockSpec,
   LoadMap,
@@ -117,6 +119,92 @@ export function defaultSolveForUiState(): SolveForUiState {
   return { enabled: false, label: '', maxJunctionTemp: 358.15 };
 }
 
+/** Which drive quantity the jet array is authored with — EXCLUSIVE (D-E12-5). */
+export type PlateJetDrive = 'nozzleVelocity' | 'volumetricFlow';
+
+/**
+ * E12β (D-E12-1..6) jet-impingement UI state — the AUTHORING surface for the RUNTIME-ONLY
+ * `FloodedJetSpec` (engine/types.ts). Present ⇒ selectEffectiveFloodedSpec attaches a jet spec to
+ * the pool; absent ⇒ NOT ONE BYTE of change (no design key, no input field, the pre-E12 flooded
+ * path). Mirror of the native `cryo::app::PlateJetUI` (app_state.hpp), field for field.
+ *
+ * PERSISTED as the app-owned `plate.jet` design-file block (E12β/2), beside the other pool keys —
+ * unlike the runtime-only `solveFor`/bath state, which the store re-derives each session.
+ * Load-authoritative: a design without the block CLEARS a stale session jet (the ihsBlock rule).
+ *
+ * Defaults are E1's reference array (N = 9, d = 1 mm, pitch 5 mm, H = 4 mm — inside the 6.2·d
+ * potential core, so no standoff derate) at 1 m/s. `target` defaults to a ZERO rect: the enable
+ * action seeds it from the mesh footprint, because a zero-extent footprint stamps no face and the
+ * engine would (correctly) drop the credit.
+ *
+ * VALIDATION IS MINIMAL BY CONTRACT: finite shape values plus an integral jet count inside the
+ * shared signed-32-bit authoring domain at the load boundary. The two-class envelope semantics
+ * (transfer disclosure, hard drops, the cap and the floor) live in the engine and reach the user
+ * as ITS warnings — this layer never duplicates or pre-empts them.
+ */
+export interface PlateJetUI {
+  /** Integral jet count N in the array (1..FLOODED_JET_COUNT_MAX). */
+  jets: number;
+  /** Nozzle exit diameter d, m. */
+  nozzleDiameter: number;
+  /** Centre-to-centre jet pitch, m (square array cell). */
+  pitch: number;
+  /** Nozzle-exit-to-plate standoff H, m. */
+  standoff: number;
+  /** Footprint the credit applies inside (plate-local, m — the HeatSourceRect convention). */
+  target: FloodedJetTarget;
+  /** Which of the two drive numbers below is lowered and persisted (the D-E12-5 XOR). */
+  drive: PlateJetDrive;
+  /** Nozzle-exit velocity Un, m/s (drive 'nozzleVelocity'). */
+  nozzleVelocity: number;
+  /** ARRAY-TOTAL volumetric flow, m³/s (drive 'volumetricFlow'). */
+  volumetricFlow: number;
+  /**
+   * D-E12-6 LABELED escape hatch: an explicit multiplier that BYPASSES the correlation (and every
+   * envelope test on its inputs) while keeping the same cap/floor and the same applied labeling.
+   * Absent ⇒ the correlation path.
+   */
+  chfMultiplier?: number;
+}
+
+/** The E1 reference array at 1 m/s over a ZERO footprint (the enable action seeds the rect). */
+export function defaultPlateJetUI(): PlateJetUI {
+  return {
+    jets: 9,
+    nozzleDiameter: 1e-3,
+    pitch: 5e-3,
+    standoff: 4e-3,
+    target: { x: 0, y: 0, w: 0, d: 0 },
+    drive: 'nozzleVelocity',
+    nozzleVelocity: 1.0,
+    volumetricFlow: 1e-5,
+  };
+}
+
+/**
+ * E12β (D-E12-3): lower the persisted jet UI state onto the RUNTIME FloodedJetSpec. Values are
+ * carried VERBATIM — the engine owns every validation and the whole two-class envelope, and its
+ * warnings are the user-facing verdict (this layer must not pre-empt them). The drive lowers
+ * EXCLUSIVE (exactly one of nozzleVelocity / volumetricFlow), which is the D-E12-5 XOR: writing
+ * both is the spec error that DROPS the credit, so the lowering must never manufacture the other
+ * half. Mirror of native `lowerJetUi` (app_state.cpp).
+ */
+export function lowerJetUi(jet: PlateJetUI | undefined): FloodedJetSpec | undefined {
+  if (!jet) return undefined;
+  const spec: FloodedJetSpec = {
+    jets: jet.jets,
+    nozzleDiameter: jet.nozzleDiameter,
+    pitch: jet.pitch,
+    standoff: jet.standoff,
+    target: { x: jet.target.x, y: jet.target.y, w: jet.target.w, d: jet.target.d },
+  };
+  if (jet.drive === 'volumetricFlow') spec.volumetricFlow = jet.volumetricFlow;
+  else spec.nozzleVelocity = jet.nozzleVelocity;
+  // Present-IFF-authored (never `chfMultiplier: undefined` in the literal — the house rule).
+  if (jet.chfMultiplier !== undefined) spec.chfMultiplier = jet.chfMultiplier;
+  return spec;
+}
+
 /** The plate fields that participate in a solve; session/UI-only fields are excluded. */
 export interface PlateInputState {
   /** Solve mesh in meters; null means the plate is not runnable. */
@@ -134,6 +222,13 @@ export interface PlateInputState {
   floodLevel: number;
   /** Flooded-pool vapor-side Robin h, W/(m²·K); 0 means adiabatic. */
   floodVaporH: number;
+  /**
+   * E12β (D-E12-3): the OPT-IN jet array over the pool. A PERSISTED plate-section field
+   * (`plate.jet`, written between `floodVaporH` and `voxelSize` — the pool keys stay together, the
+   * native writer's key position). Absent ⇒ no design key, no runtime `flooded.jet`, the
+   * byte-frozen jet-absent solve.
+   */
+  jet?: PlateJetUI;
   /** E5γ solve-for-power UI session state (runtime-only; never serialized). */
   solveFor: SolveForUiState;
   /**
@@ -269,13 +364,22 @@ export function selectEffectiveChannelSpec(
   };
 }
 
-/** Assemble the optional E4 flooded-pool runtime input. */
+/**
+ * Assemble the optional E4 flooded-pool runtime input.
+ *
+ * E12β (D-E12-3): the authored jet array is lowered onto `spec.jet` on BOTH source branches —
+ * present-IFF `plate.jet` is set, so a jet-less session produces the SAME object it produced
+ * before this arc (deep-equal, pinned), and the engine takes the byte-frozen jet-absent path.
+ * This closes the gap the E12 review recorded as B-3: until now nothing in the store could emit a
+ * `jet` block at all, so the engine capability had no authoring path on the web side.
+ */
 export function selectEffectiveFloodedSpec(
   state: PlateSelectorState,
 ): FloodedPoolSpec | null {
   const { plate } = state;
   if (plate.wettedMode !== 'floodedPool') return null;
   const ui = plate.channels;
+  const jet = lowerJetUi(plate.jet);
 
   if (ui.source === 'fromCycle') {
     const loop = state.cycleResult?.ok ? state.cycleResult.loops[0] : undefined;
@@ -299,6 +403,9 @@ export function selectEffectiveFloodedSpec(
         mdotTotal: loop.massFlow,
       };
     }
+    // Declared LAST, after chargeInverse (the native twin's arity-stability rule for its
+    // positional brace-init literals) and post-assigned so a jet-less spec carries no key.
+    if (jet) spec.jet = jet;
     return spec;
   }
 
@@ -307,7 +414,9 @@ export function selectEffectiveFloodedSpec(
   if (!refrigerant || refrigerant.length === 0 || !Number.isFinite(pressure) || !(pressure > 0)) {
     return null;
   }
-  return { refrigerant, pressure };
+  const manual: FloodedPoolSpec = { refrigerant, pressure };
+  if (jet) manual.jet = jet;
+  return manual;
 }
 
 /**

@@ -89,6 +89,8 @@ const solvedProvenance: PlateResultPresentationProvenance = {
   channelCycleContext: { loopId: 'loop-1', loopQevap: 10, txvSuperheat: 6 },
   bathFluid: null,
   poolFromCycle: false,
+  jetRequested: false,
+  jetOverride: null,
 };
 
 interface TestPlateState extends PlateMeshTransitionState {

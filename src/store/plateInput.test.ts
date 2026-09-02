@@ -9,15 +9,19 @@ import type {
 } from '../engine/types';
 import { defaultPartData, type PartNode } from './graphTypes';
 import {
+  defaultPlateJetUI,
   defaultSolveForUiState,
   derivePlateInput,
+  lowerJetUi,
   selectEffectiveBathSpec,
   selectEffectiveChannelSpec,
+  selectEffectiveFloodedSpec,
   selectEffectiveSolveFor,
   selectTotalLoad,
   solveForSourceLabels,
   type PlateChannelsUI,
   type PlateInputState,
+  type PlateJetUI,
   type PlateSelectorState,
 } from './plateInput';
 
@@ -782,5 +786,129 @@ describe('E5γ solve-for-power — picker labels + run-request threading', () =>
       }),
     );
     expect(input.solveFor).toEqual({ label: 'gone', maxJunctionTemp: 300 });
+  });
+});
+// ---------------------------------------------------------------------------------------------
+// E12beta (D-E12-1..6) jet-impingement lowering. The gap this closes (E12 review B-3): until this
+// arc `selectEffectiveFloodedSpec` could not emit a `jet` block on EITHER branch, so the engine
+// capability had no authoring path on the web side at all. The pins below are REALIZED-FIELD pins
+// (deep-equal on the whole lowered spec, not field-by-field spot checks), so dropping any single
+// field in the lowering fails a named test rather than silently shipping a partial spec.
+// ---------------------------------------------------------------------------------------------
+
+/** A fully-authored array whose every field differs from `defaultPlateJetUI()` (so a lowering that
+ *  quietly substituted a default would be caught), on a footprint with real extent. */
+function authoredJet(overrides: Partial<PlateJetUI> = {}): PlateJetUI {
+  return {
+    jets: 36,
+    nozzleDiameter: 2e-3,
+    pitch: 10e-3,
+    standoff: 8e-3,
+    target: { x: 0.001, y: 0.002, w: 0.058, d: 0.057 },
+    drive: 'nozzleVelocity',
+    nozzleVelocity: 1.25,
+    volumetricFlow: 3e-5,
+    ...overrides,
+  };
+}
+
+describe('selectEffectiveFloodedSpec — E12beta jet lowering (D-E12-3)', () => {
+  it('lowers every authored field onto flooded.jet on the MANUAL pool branch', () => {
+    const state = makeState({
+      plate: { wettedMode: 'floodedPool', jet: authoredJet() },
+      channels: manualChannels({ refrigerantManual: 'R404A', inletPressureManual: 1.2e5 }),
+    });
+    // Realized-field pin: the WHOLE spec, so a dropped field fails here.
+    expect(selectEffectiveFloodedSpec(state)).toEqual({
+      refrigerant: 'R404A',
+      pressure: 1.2e5,
+      jet: {
+        jets: 36,
+        nozzleDiameter: 2e-3,
+        pitch: 10e-3,
+        standoff: 8e-3,
+        target: { x: 0.001, y: 0.002, w: 0.058, d: 0.057 },
+        nozzleVelocity: 1.25,
+      },
+    });
+    // And it reaches the RUN REQUEST, not just the selector.
+    expect(requireInput(state).flooded?.jet?.jets).toBe(36);
+  });
+
+  it('lowers the array on the FROM-CYCLE pool branch too (both branches, one authoring surface)', () => {
+    const state = makeState({
+      plate: { wettedMode: 'floodedPool', jet: authoredJet() },
+      channels: fromCycleChannels(),
+      cycleResult: cycle([loop({ refrigerant: 'R404A', Pe: 1.2e5 })]),
+    });
+    const spec = selectEffectiveFloodedSpec(state);
+    expect(spec?.jet).toEqual({
+      jets: 36,
+      nozzleDiameter: 2e-3,
+      pitch: 10e-3,
+      standoff: 8e-3,
+      target: { x: 0.001, y: 0.002, w: 0.058, d: 0.057 },
+      nozzleVelocity: 1.25,
+    });
+  });
+
+  it('the drive lowers EXCLUSIVE — the unselected number is never manufactured (D-E12-5)', () => {
+    const byVelocity = lowerJetUi(authoredJet());
+    expect(byVelocity?.nozzleVelocity).toBe(1.25);
+    expect('volumetricFlow' in byVelocity!).toBe(false);
+
+    const byFlow = lowerJetUi(authoredJet({ drive: 'volumetricFlow' }));
+    expect(byFlow?.volumetricFlow).toBe(3e-5);
+    expect('nozzleVelocity' in byFlow!).toBe(false);
+  });
+
+  it('the labeled escape hatch rides present-IFF-authored (absent ⇒ the correlation path)', () => {
+    expect('chfMultiplier' in lowerJetUi(authoredJet())!).toBe(false);
+    expect(lowerJetUi(authoredJet({ chfMultiplier: 2.5 }))?.chfMultiplier).toBe(2.5);
+  });
+
+  it('BACK-COMPAT: with no authored array the lowered spec is deep-equal to the pre-arc object', () => {
+    const manual = selectEffectiveFloodedSpec(
+      makeState({
+        plate: { wettedMode: 'floodedPool' },
+        channels: manualChannels({ refrigerantManual: 'R290', inletPressureManual: 3.2e5 }),
+      }),
+    );
+    expect(manual).toEqual({ refrigerant: 'R290', pressure: 3.2e5 });
+    expect(manual !== null && 'jet' in manual).toBe(false);
+
+    const fromCycle = selectEffectiveFloodedSpec(
+      makeState({
+        plate: { wettedMode: 'floodedPool' },
+        channels: fromCycleChannels(),
+        cycleResult: cycle([loop({ refrigerant: 'R404A', Pe: 1.2e5 })]),
+      }),
+    );
+    expect(fromCycle !== null && 'jet' in fromCycle).toBe(false);
+    expect(lowerJetUi(undefined)).toBeUndefined();
+  });
+
+  it('an authored array cannot leak out of floodedPool mode (the selector still refuses)', () => {
+    expect(
+      selectEffectiveFloodedSpec(
+        makeState({ plate: { wettedMode: 'internalChannels', jet: authoredJet() } }),
+      ),
+    ).toBeNull();
+    expect(
+      selectEffectiveFloodedSpec(makeState({ plate: { wettedMode: 'bath', jet: authoredJet() } })),
+    ).toBeNull();
+  });
+
+  it('the UI default seed is E1 reference array over a ZERO footprint (the enable action fills it)', () => {
+    expect(defaultPlateJetUI()).toEqual({
+      jets: 9,
+      nozzleDiameter: 1e-3,
+      pitch: 5e-3,
+      standoff: 4e-3,
+      target: { x: 0, y: 0, w: 0, d: 0 },
+      drive: 'nozzleVelocity',
+      nozzleVelocity: 1.0,
+      volumetricFlow: 1e-5,
+    });
   });
 });

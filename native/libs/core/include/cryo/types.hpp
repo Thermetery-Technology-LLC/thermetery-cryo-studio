@@ -911,12 +911,21 @@ inline constexpr int FLOODED_JET_COUNT_MAX = 2'147'483'647;
 /// closure does NOT. Absent ⇒ byte-identical to the pre-E12 flooded path (the byte-frozen
 /// guarantee, D-E12-3). Mirror of the web FloodedJetSpec in src/engine/types.ts.
 ///
-/// RUNTIME-ONLY — and, as of this arc, MORE runtime-only than its owner FloodedPoolSpec (review
-/// B-3): FloodedPoolSpec is at least assembled by the lowering layers from design-file
-/// `channels.*` keys (design_lower.cpp), whereas NO design-file key, UI selector or CLI reader
-/// authors a `jet` block anywhere. The only producers today are the engine API and the two
-/// golden-fixture readers. A design-file / UI authoring surface is a recorded follow-up lane and
-/// is NOT part of this arc.
+/// AUTHORED, since E12β, from the design file — the B-3 "no authoring surface anywhere" note this
+/// comment used to carry is superseded. The design-file key is `plate.jet` (a block of jets,
+/// nozzleDiameter, pitch, standoff, target{x,y,w,d}, nozzleVelocity XOR volumetricFlow, and the
+/// optional chfMultiplier — the canonical input dump's key order). It is an APP-OWNED plate-section
+/// key, like `plate.transient` and `plate.meshImport`: DesignFile::PlateView does not model it and
+/// DesignFile::open() reads the plate object const, so it survives parse → save untouched.
+/// Its producers:
+///   - native authoring: the Plate-Lab jet group (cryostudio ui/platelab/controls_panel.cpp) over
+///     cryo::app::PlateJetUI, serialized by cryo::app::plateSectionToOjson and lowered onto this
+///     type by AppState::effectiveFloodedSpec();
+///   - native CLI/standalone: cryo::plate::lowerDesign's carryJetSpec, reading the same block, so
+///     a saved jet design solves identically on both paths;
+///   - the shipped `thermetery-2hp-404a-14900k-jet` design preset (cryo::app::plateDesignPresets);
+///   - the engine API and the golden-fixture readers, as before.
+/// Absent block ⇒ absent spec ⇒ the byte-identical pre-E12 flooded path, unchanged.
 ///
 /// Drive is `nozzleVelocity` XOR `volumetricFlow` (the array total; per-jet exit velocity is
 /// Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than

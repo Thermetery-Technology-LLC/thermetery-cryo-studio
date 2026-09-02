@@ -236,6 +236,34 @@ std::string bathSelectionLabel(cryo::BathFamily family, const std::string& fluid
 /// when comfortably above. Mirror of platePanelModel.ts bathPressureFloorNote.
 std::optional<std::string> bathPressureFloorNote(const std::string& fluid, double pressurePa);
 
+/// E12β: checked conversion at the jet-count UI boundary. Returns nullopt unless the value is
+/// finite, integral, and inside [1, cryo::FLOODED_JET_COUNT_MAX], so no floating-to-int conversion
+/// occurs before the common authored-count domain is proved.
+std::optional<int> jetCountFromField(double value);
+
+/// E12β: the plate-COVERING jet target for a mesh bounding box. The target rect is plate-local
+/// (mesh-bbox-min origin, the HeatSourceRect convention), so a full cover is {0, 0, W, D}. Without
+/// bounds the extents stay 0 — a zero-extent footprint stamps no face, and the panel says so
+/// rather than inventing a rect over geometry it does not have.
+cryo::FloodedJetTarget plateFootprintTarget(
+    const std::optional<std::array<std::array<double, 3>, 2>>& bounds);
+
+/// E12β: the jet the enable toggle seeds — PlateJetUI's defaults (E1's reference array: N = 9,
+/// d = 1 mm, pitch 5 mm, H = 4 mm at 1 m/s) with the footprint COVERING the plate. A full-cover
+/// footprint is the demo-safe choice: on a symmetric rig the peak submerged-face flux is attained
+/// on several faces at once, so a proper sub-rect can leave the peak family untouched and the
+/// credit then moves nothing at all (E3's recorded reconnaissance finding F-1).
+cryo::app::PlateJetUI defaultJetUi(
+    const std::optional<std::array<std::array<double, 3>, 2>>& bounds);
+
+/// E12β: geometry-only advisory for the jet target field (nullopt when it is fine). Covers exactly
+/// two things the UI can see for itself — a zero-extent footprint, and a footprint reaching past
+/// the plate — and nothing else: the jet ENVELOPE (transfer bands, hard drops, the cap, the floor)
+/// belongs to the engine and reaches the user as its warnings.
+std::optional<std::string> jetFootprintNote(
+    const cryo::FloodedJetTarget& target,
+    const std::optional<std::array<std::array<double, 3>, 2>>& bounds);
+
 /// E7γ default TEC datasheet seed (TEC1-12706 maxima @ Th_ref = 300 K, single module, 3 A drive) —
 /// the values LoadMapEditor seeds when a TEC is first toggled on. Byte-pinned twin of the web
 /// src/domain/plate/tecDefaults.ts defaultTecStageSpec(); a cross-check test (plate_panel_model_test)

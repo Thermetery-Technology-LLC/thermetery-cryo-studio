@@ -128,6 +128,24 @@ void patchIhsBlock(ojson& target, const ojson& desired) {
   patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
 }
 
+void patchJetTarget(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"x", "y", "w", "d"};
+  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+
+// E12β (D-E12-3): the `plate.jet` block. The drive keys are EXCLUSIVE by construction — the
+// serializer emits exactly one, and `member` ERASES the key the model omits, so switching the
+// drive removes the stale one instead of leaving both behind (both present is the spec error that
+// drops the credit). Foreign members of the block and of its target survive, as everywhere here.
+void patchJet(ojson& target, const ojson& desired) {
+  OrderedPatch patch(target);
+  static constexpr const char* kHeadKeys[] = {"jets", "nozzleDiameter", "pitch", "standoff"};
+  patch.members(desired, kHeadKeys, std::size(kHeadKeys));
+  patch.object(desired, "target", patchJetTarget);
+  static constexpr const char* kTailKeys[] = {"nozzleVelocity", "volumetricFlow", "chfMultiplier"};
+  patch.members(desired, kTailKeys, std::size(kTailKeys));
+}
+
 void patchPortRegion(ojson& target, const ojson& desired) {
   static constexpr const char* kKeys[] = {"shape", "min", "max", "center", "radius"};
   patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
@@ -351,8 +369,13 @@ void patchPlateDocumentSection(ojson& target, const ojson& desired) {
   patch.object(desired, "material", patchMaterial);
   static constexpr const char* kPlateInputKeys[] = {
       "hCoolant", "TcoolantMode", "TcoolantManual", "wettedMode", "floodLevel",
-      "floodVaporH", "voxelSize"};
+      "floodVaporH"};
   patch.members(desired, kPlateInputKeys, std::size(kPlateInputKeys));
+  // E12β (D-E12-3): the jet block keeps the serializer's pool-key position (after floodVaporH,
+  // before voxelSize) so a newly authored jet is INSERTED there rather than appended behind later
+  // keys — the OrderedPatch anchor rule.
+  patch.object(desired, "jet", patchJet);
+  patch.member(desired, "voxelSize");
   // `load` needs label-aware source matching but occupies its normal serializer position, so it
   // runs through the same anchor chain as its neighbors.
   patch.object(desired, "load", patchLoad);

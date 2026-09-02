@@ -37,6 +37,8 @@ import {
 } from '../units';
 import { BATH_CHF_CRIT_RATIO, BATH_CHF_WARN_RATIO } from '../../engine/plate/bath/outputs';
 import { BATH_WARNING_CODES } from '../../engine/plate/bath/warnings';
+import { FLOODED_WARNING_CODES } from '../../engine/plate/flooded/warnings';
+import { JET_CHF_MULTIPLIER_CAP } from '../../engine/plate/channels/jetChf';
 import { TEC_WARNING_CODES } from '../../engine/plate/tec/warnings';
 import { junctionEstimates } from './geometry';
 import { BATH_SELECTIONS } from './platePanelModel';
@@ -145,6 +147,20 @@ export interface PlateForwardLoopPresentation {
   rows: PlateResultRow[];
 }
 
+/**
+ * E12beta jet-impingement CHF readout. Present IFF the ACCEPTED run's pool spec CARRIED a jet
+ * (provenance.jetRequested) — a result alone cannot tell "no jet authored" from "jet authored and
+ * DROPPED", and the dropped case is precisely the one a reader must not miss. Two facts, no more:
+ * the EFFECTIVE CEILING as a multiple of Zuber (the only honest form available — no result field
+ * publishes the Zuber value itself) and the applied / not-applied / capped / floored state. The
+ * engine's JET_CHF_* warnings carry the REASONS; this section never restates or pre-empts them.
+ * Native twin: PlateJetChfView (results_panel_model.hpp).
+ */
+export interface PlateJetChfPresentation {
+  rows: PlateResultRow[];
+  hint: string;
+}
+
 export interface PlateResultsReadyPresentation {
   kind: 'ready';
   main: PlateResultRow[];
@@ -164,6 +180,8 @@ export interface PlateResultsReadyPresentation {
   solveFor: PlateSolveForPresentation | null;
   channels: PlateChannelsPresentation | null;
   flooded: PlateFloodedPresentation | null;
+  /** E12beta jet-CHF readout — present-IFF the accepted run asked for a jet; null otherwise. */
+  jetChf: PlateJetChfPresentation | null;
   bath: PlateBathPresentation | null;
   /** E7γ TEC stage readouts (or the degraded runaway framing). null ⇒ no TEC on this result. */
   tec: PlateTecPresentation | null;
@@ -682,6 +700,114 @@ function forwardLoopPresentation(
   return { title: `Pool state (at ${fmt(totalPower, 0)} W)`, rows };
 }
 
+/**
+ * E12beta: the jet-CHF readout, beside the flooded CHF-margin surface.
+ *
+ * WHAT IT READS, AND WHY. The native twin reads PlateSimResult::solveForFloodedChf
+ * {jetApplied, jetMultiplier, jetCapped, jetFloored}. THE WEB ENGINE DOES NOT PUBLISH THOSE: they
+ * live on `ForwardPlateDiagnostics.floodedChf` (plate/burnout.ts), a non-enumerable side channel
+ * created and consumed inside the engine and never attached to the result — and publishing them
+ * would be an engine change, which this arc does not make. What the result DOES carry is the
+ * engine's own warnings.
+ *
+ * THE STATE CONTRACT (review A1 / UB-1 — this used to be derived the other way round, and the
+ * other way round was WRONG). `applied` is derived POSITIVELY, from the two codes that an applied
+ * credit always emits:
+ *
+ *     applied  ⟺  JET_CHF_TRANSFER present  ∨  JET_CHF_OVERRIDE present
+ *
+ * because `jetChfMultiplier` has exactly two applied exits and each one leaves a mark: the
+ * override path pushes 'override' (jetChf.ts:616) and the correlation path pushes
+ * 'configurationTransfer' UNCONDITIONALLY (jetChf.ts:740 — "a property of the PRODUCT, not of any
+ * number in this spec") before it can reach `applied = true`; flooded/index.ts turns those into
+ * JET_CHF_OVERRIDE and one JET_CHF_TRANSFER. Deriving it NEGATIVELY ("not applied ⟺
+ * JET_CHF_DROPPED") looked equivalent and is not: the VAPOR-ONLY solve (no submerged face —
+ * an authored level of 0 %, or a From-cycle charge too small to make one) returns before the jet
+ * warnings are merged into the outcome (flooded/index.ts:494-531), so it publishes NO JET_CHF_*
+ * code whatsoever — even when the resolver hard-dropped the jet. Under the old derivation that
+ * silence read as "applied", i.e. the readout claimed a credit on a run where the engine ran no
+ * CHF check at all and its own diagnostic says applied === false (the native app says "not
+ * applied" on the same rig). Under this one the same silence lands in the not-applied arm, whose
+ * copy says why it cannot name a reason instead of naming a warning that never fired.
+ *
+ * The correlation's multiplier VALUE is the one thing unavailable here —
+ * the cap (a constant), the floor (1.00) and an authored override (the user's own number, carried
+ * on the run provenance) cover every case where a number can be stated honestly; on the plain
+ * applied path the readout says the ceiling is above 1.00x rather than inventing a figure, and
+ * points at the CHF-margin warning, which quotes the multiplier whenever the margin check fires.
+ */
+function jetChfPresentation(
+  warnings: readonly SimWarning[],
+  provenance: PlateResultPresentationProvenance | null,
+): PlateJetChfPresentation | null {
+  if (!provenance?.jetRequested) return null;
+  const has = (code: string): boolean => warnings.some((w) => w.code === code);
+  // The cap text comes from the ENGINE's own constant — a retyped 3.0 could silently disagree
+  // with the solve.
+  const capText = JET_CHF_MULTIPLIER_CAP.toFixed(2);
+  const zuber = '× Zuber';
+  let ceiling: string;
+  let state: string;
+  let stateTone: PlateResultTone = 'ok';
+  let ceilingTip: string;
+  const applied =
+    has(FLOODED_WARNING_CODES.JET_CHF_TRANSFER) || has(FLOODED_WARNING_CODES.JET_CHF_OVERRIDE);
+  if (!applied) {
+    // NO CREDIT. The multiplier is exactly 1.0 and the ceiling is the plain Zuber value on EVERY
+    // face. Never claim a credit that was refused — and never point at a warning that did not
+    // fire: a hard drop NAMES its reason, a vapor-only solve has no reason to name because it
+    // never ran the check.
+    ceiling = `1.00${zuber} (no credit)`;
+    state = 'not applied';
+    stateTone = 'warning';
+    ceilingTip = has(FLOODED_WARNING_CODES.JET_CHF_DROPPED)
+      ? 'no jet credit was granted — the effective ceiling is the plain Zuber value everywhere; ' +
+        'the JET_CHF_DROPPED warning names the reason'
+      : 'no jet credit was granted, and this solve ran no CHF check at all (no submerged face — ' +
+        'an empty or vapor-only pool), so the engine states no jet reason either; the ceiling is ' +
+        'the plain Zuber value everywhere';
+  } else if (has(FLOODED_WARNING_CODES.JET_CHF_CAPPED)) {
+    // The cap is load-bearing machinery that fires in normal operation: the honest claim is the
+    // CAP, not the value it clamped (the arc's honesty rule, jetChf.ts).
+    ceiling = `capped at ${capText}${zuber}`;
+    state = 'applied, capped';
+    ceilingTip =
+      `the multiplier asked for more and was clamped to the ${capText}× cap — the ceiling ` +
+      'claim is the cap, not the value it clamped';
+  } else if (has(FLOODED_WARNING_CODES.JET_CHF_FLOORED)) {
+    // applied === true with multiplier === 1.0 is a REAL third state: the credit was granted and
+    // evaluated, it simply bought nothing.
+    ceiling = `floored at 1.00${zuber}`;
+    state = 'applied, floored';
+    ceilingTip =
+      'the multiplier came out below 1 and was floored — a jet never lowers the ceiling, so the ' +
+      'claim is the plain Zuber value';
+  } else if (has(FLOODED_WARNING_CODES.JET_CHF_OVERRIDE) && provenance.jetOverride !== null) {
+    // An override that neither the cap nor the floor bound IS the ceiling multiple, by definition.
+    // Keyed on the engine's OWN code, not on the authored input alone: the input says what was
+    // asked for, the code says what the solve actually used.
+    ceiling = `${provenance.jetOverride.toFixed(2)}${zuber}`;
+    state = 'applied, authored override';
+    ceilingTip =
+      'an authored multiplier in force — the correlation was not evaluated (JET_CHF_OVERRIDE); ' +
+      'inside the jet footprint only';
+  } else {
+    ceiling = `above 1.00${zuber}`;
+    state = 'applied';
+    ceilingTip =
+      'inside the jet footprint only — faces outside it keep the plain Zuber ceiling. This build ' +
+      'keeps the correlation multiplier as an engine-internal diagnostic; the CHF-margin warning ' +
+      'quotes it whenever the margin check fires';
+  }
+  return {
+    rows: [
+      plainRow('CHF ceiling', ceiling, 'default', ceilingTip),
+      plainRow('Jet credit', state, stateTone),
+    ],
+    hint: 'Threshold check with a jet-informed ceiling.',
+  };
+}
+
 export function presentPlateResults(
   result: PlateSimResult | null,
   running: boolean,
@@ -721,6 +847,7 @@ export function presentPlateResults(
     solveFor: result.solveForResult ? solveForPresentation(result.solveForResult) : null,
     channels: result.channels ? channelsPresentation(result.channels, provenance) : null,
     flooded: result.flooded ? floodedPresentation(result.flooded) : null,
+    jetChf: jetChfPresentation(result.warnings, provenance),
     bath: result.bath
       ? bathPresentation(result.bath, result.warnings, provenance?.bathFluid ?? null)
       : null,

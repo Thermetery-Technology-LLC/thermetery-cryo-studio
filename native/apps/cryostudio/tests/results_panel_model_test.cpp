@@ -606,6 +606,164 @@ int main() {
                 std::optional<std::string>("level did not converge"),
         "flooded view owns percentages, mass conversion, and convergence state");
 
+  // E12β jet-impingement CHF readout. Present IFF the run ASKED for a jet (provenance) AND the
+  // solve stashed its flooded-CHF diagnostics — the stash alone cannot tell "no jet authored" from
+  // "jet authored and DROPPED", and the dropped case is the one a reader must not miss.
+  {
+    result.flooded.reset();
+    cryo::PlateSimResult jetResult = readyResult();
+    cryo::app::PlateResultPresentationProvenance jetProv;
+    jetProv.loadSources = {cryo::HeatSourceRect{0.0, 0.0, 0.012, 0.024, 253.0, std::string("die")}};
+
+    // A jet-LESS flooded run: the stash is there (every flooded solve carries it), the jet was
+    // never asked for ⇒ NO section at all (the byte-unchanged jet-absent presentation).
+    jetResult.solveForFloodedChf =
+        cryo::PlateSimResult::SolveForFloodedChf{true, 0.62, false, 1.0, false, false};
+    auto v0 = cryostudio::ui::presentPlateResults(&jetResult, false, &jetProv);
+    check(!std::get<PlateResultsReadyView>(v0).jetChf.has_value(),
+          "E12β: no jet readout when the run did not ask for a jet");
+    // And asking for one without a stash (a non-flooded path) still shows nothing.
+    jetProv.jetRequested = true;
+    jetResult.solveForFloodedChf.reset();
+    auto vNoStash = cryostudio::ui::presentPlateResults(&jetResult, false, &jetProv);
+    check(!std::get<PlateResultsReadyView>(vNoStash).jetChf.has_value(),
+          "E12β: no jet readout without the flooded-CHF stash");
+
+    // APPLIED, uncapped: the ceiling is quoted as the multiple of Zuber the engine applied.
+    jetResult.solveForFloodedChf =
+        cryo::PlateSimResult::SolveForFloodedChf{true, 0.9993, true, 2.7353669643041076, false, false};
+    auto v1 = cryostudio::ui::presentPlateResults(&jetResult, false, &jetProv);
+    const auto& applied = *std::get<PlateResultsReadyView>(v1).jetChf;
+    check(applied.rows.size() == 3 && applied.rows[0].label == "CHF ceiling" &&
+              applied.rows[0].value == "2.74" + kMultiply + " Zuber" &&
+              applied.rows[1].label == "Jet credit" && applied.rows[1].value == "applied" &&
+              applied.rows[1].tone == PlateResultTone::Ok,
+          "E12β: an applied credit states the effective ceiling as M × Zuber");
+    check(applied.rows[2].label == "Peak flux / ceiling" && applied.rows[2].value == "1" &&
+              applied.rows[2].tone == PlateResultTone::Default,
+          "E12β: the margin row is UNTONED — the thresholds are the engine's warning, not the UI's");
+    check(applied.hint == std::optional<std::string>("Threshold check with a jet-informed ceiling."),
+          "E12β: the section claims a threshold check, never a prediction");
+
+    // CAPPED: the honest claim is the CAP, not the value it clamped. The cap is read from the
+    // engine constant — a UI-side retype could silently disagree with the solve — and it is
+    // printed with TWO DECIMALS (review UB-4): the web readout and the engine's own
+    // "clamped to the 3.00x cap" warning both say "3.00", so fmt()'s zero-stripping "3" was the
+    // one string on this panel that broke native/web parity.
+    jetResult.solveForFloodedChf =
+        cryo::PlateSimResult::SolveForFloodedChf{true, 0.9965, true, 3.0, true, false};
+    auto v2 = cryostudio::ui::presentPlateResults(&jetResult, false, &jetProv);
+    const auto& capped = *std::get<PlateResultsReadyView>(v2).jetChf;
+    check(capped.rows[0].value == "capped at 3.00" + kMultiply + " Zuber" &&
+              capped.rows[1].value == "applied, capped" &&
+              capped.rows[1].tone == PlateResultTone::Ok,
+          "E12β: a capped ceiling says 'capped at 3.00× Zuber' (two decimals, web-twinned)");
+    // ATTRIBUTION, arm 1 of 2 (review A2): no authored override on this run ⇒ the CORRELATION is
+    // what asked for more.
+    check(capped.rows[0].tooltip.has_value() &&
+              capped.rows[0].tooltip->find("the correlation asked for more") != std::string::npos &&
+              capped.rows[0].tooltip->find("not the correlation value") != std::string::npos,
+          "E12β: a capped CORRELATION credit attributes the clamp to the correlation");
+
+    // FLOORED: applied == true with multiplier == 1.0 is a real third state — the credit was
+    // granted and bought nothing. It must not read like a hard drop.
+    jetResult.solveForFloodedChf =
+        cryo::PlateSimResult::SolveForFloodedChf{true, 0.44, true, 1.0, false, true};
+    auto v3 = cryostudio::ui::presentPlateResults(&jetResult, false, &jetProv);
+    const auto& floored = *std::get<PlateResultsReadyView>(v3).jetChf;
+    check(floored.rows[0].value == "floored at 1.00" + kMultiply + " Zuber" &&
+              floored.rows[1].value == "applied, floored" &&
+              floored.rows[1].tone == PlateResultTone::Ok,
+          "E12β: a floored ceiling says so and stays 'applied'");
+    check(floored.rows[0].tooltip.has_value() &&
+              floored.rows[0].tooltip->find("the correlation came out below 1") != std::string::npos,
+          "E12β: a floored CORRELATION credit attributes the floor to the correlation");
+
+    // ---- THE ESCAPE HATCH (review A2 + A5). Same stash, but the run AUTHORED a chfMultiplier:
+    // on that path no correlation is evaluated at all, so every sentence naming one is false.
+    {
+      cryo::app::PlateResultPresentationProvenance ovProv = jetProv;
+      ovProv.jetOverride = 7.0;
+      // ATTRIBUTION, arm 2 of 2: the clamp bound the AUTHORED number. The engine's own
+      // jetChfOverrideCapped warning is on the same screen saying exactly that.
+      jetResult.solveForFloodedChf =
+          cryo::PlateSimResult::SolveForFloodedChf{true, 0.9965, true, 3.0, true, false};
+      auto o1 = cryostudio::ui::presentPlateResults(&jetResult, false, &ovProv);
+      const auto& ovCapped = *std::get<PlateResultsReadyView>(o1).jetChf;
+      check(ovCapped.rows[0].value == "capped at 3.00" + kMultiply + " Zuber" &&
+                ovCapped.rows[0].tooltip.has_value() &&
+                ovCapped.rows[0].tooltip->find("the authored multiplier asked for more") !=
+                    std::string::npos &&
+                ovCapped.rows[0].tooltip->find("not the authored value") != std::string::npos &&
+                ovCapped.rows[0].tooltip->find("correlation") == std::string::npos,
+            "E12β (C-3 at the panel): a capped OVERRIDE never says 'correlation'");
+      jetResult.solveForFloodedChf =
+          cryo::PlateSimResult::SolveForFloodedChf{true, 0.44, true, 1.0, false, true};
+      auto o2 = cryostudio::ui::presentPlateResults(&jetResult, false, &ovProv);
+      const auto& ovFloored = *std::get<PlateResultsReadyView>(o2).jetChf;
+      check(ovFloored.rows[0].tooltip.has_value() &&
+                ovFloored.rows[0].tooltip->find("the authored multiplier came out below 1") !=
+                    std::string::npos &&
+                ovFloored.rows[0].tooltip->find("correlation") == std::string::npos,
+            "E12β (C-3 at the panel): a floored OVERRIDE never says 'correlation'");
+      // THE FIFTH ARM (review A5): an unclamped authored override. The web already rendered this
+      // state; the desktop used to fold it into a bare "applied".
+      ovProv.jetOverride = 2.5;
+      jetResult.solveForFloodedChf =
+          cryo::PlateSimResult::SolveForFloodedChf{true, 0.62, true, 2.5, false, false};
+      auto o3 = cryostudio::ui::presentPlateResults(&jetResult, false, &ovProv);
+      const auto& ovApplied = *std::get<PlateResultsReadyView>(o3).jetChf;
+      check(ovApplied.rows[0].value == "2.50" + kMultiply + " Zuber" &&
+                ovApplied.rows[1].value == "applied, authored override" &&
+                ovApplied.rows[1].tone == PlateResultTone::Ok &&
+                ovApplied.rows[0].tooltip.has_value() &&
+                ovApplied.rows[0].tooltip->find("the correlation was not evaluated") !=
+                    std::string::npos,
+            "E12β: an authored override is its OWN state arm, and says no correlation ran");
+    }
+
+    // HARD DROP: no credit. Warning tone, and the ceiling says plainly that none was granted.
+    // The engine NAMED the reason here, so the tooltip may point at it.
+    jetResult.solveForFloodedChf =
+        cryo::PlateSimResult::SolveForFloodedChf{true, 2.0753, false, 1.0, false, false};
+    jetResult.warnings.push_back(cryo::SimWarning{
+        std::string(cryostudio::ui::kJetChfDropped), cryo::WarningSeverity::Warning,
+        "jet CHF: credit withdrawn — the array does not fit inside its target footprint"});
+    auto v4 = cryostudio::ui::presentPlateResults(&jetResult, false, &jetProv);
+    const auto& dropped = *std::get<PlateResultsReadyView>(v4).jetChf;
+    check(dropped.rows[0].value == "1.00" + kMultiply + " Zuber (no credit)" &&
+              dropped.rows[1].value == "not applied" &&
+              dropped.rows[1].tone == PlateResultTone::Warning,
+          "E12β: a DROPPED credit reads as not applied, at the plain Zuber ceiling");
+    check(dropped.rows[0].tooltip.has_value() &&
+              dropped.rows[0].tooltip->find("JET_CHF_DROPPED warning names the reason") !=
+                  std::string::npos,
+          "E12β: a DROPPED credit's tooltip points at the warning that fired");
+
+    // VAPOR-ONLY (review A3/UB-2): the SAME not-applied state, reached with NO JET_CHF_* warning
+    // on the list at all — the vapor-only early return happens before the jet warnings are merged,
+    // so the credit may even have been hard-dropped and still leave no row. Pointing the reader at
+    // JET_CHF_DROPPED here sends them hunting for a warning that is not there.
+    jetResult.warnings.clear();
+    auto v4b = cryostudio::ui::presentPlateResults(&jetResult, false, &jetProv);
+    const auto& noCheck = *std::get<PlateResultsReadyView>(v4b).jetChf;
+    check(noCheck.rows[0].value == "1.00" + kMultiply + " Zuber (no credit)" &&
+              noCheck.rows[1].value == "not applied" &&
+              noCheck.rows[1].tone == PlateResultTone::Warning,
+          "E12β: a vapor-only solve keeps the honest not-applied state");
+    check(noCheck.rows[0].tooltip.has_value() &&
+              noCheck.rows[0].tooltip->find("no CHF check at all") != std::string::npos &&
+              noCheck.rows[0].tooltip->find("JET_CHF_DROPPED") == std::string::npos,
+          "E12β: with no jet warning on the list the tooltip names none (web-twinned copy)");
+
+    // A non-evaluable pool (no submerged face / no CHF) drops the margin row but keeps the state.
+    jetResult.solveForFloodedChf =
+        cryo::PlateSimResult::SolveForFloodedChf{false, 0.0, false, 1.0, false, false};
+    auto v5 = cryostudio::ui::presentPlateResults(&jetResult, false, &jetProv);
+    check(std::get<PlateResultsReadyView>(v5).jetChf->rows.size() == 2,
+          "E12β: no margin row when the CHF bound is not evaluable");
+  }
+
   // E7δ bath readouts. LN2 pot: level/area/duty + boil-off / time-to-dry / CHF margin / superheat.
   result.flooded.reset();
   const std::string kSuperscriptTwo = "\xC2\xB2";
@@ -760,7 +918,8 @@ int main() {
   // breaking the closed-loop relabel / degraded-TEC framing.
   check(cryo::isRegisteredCode(std::string(cryostudio::ui::kBathCondenserAssumed)) &&
             cryo::isRegisteredCode(std::string(cryostudio::ui::kTecThermalRunaway)) &&
-            cryo::isRegisteredCode(std::string(cryostudio::ui::kTecUnsupportedMode)),
+            cryo::isRegisteredCode(std::string(cryostudio::ui::kTecUnsupportedMode)) &&
+            cryo::isRegisteredCode(std::string(cryostudio::ui::kJetChfDropped)),
         "UI warning-code constants are registered engine codes (ui NOTE 7)");
   // No TEC configured ⇒ tec absent.
   check(!std::get<PlateResultsReadyView>(

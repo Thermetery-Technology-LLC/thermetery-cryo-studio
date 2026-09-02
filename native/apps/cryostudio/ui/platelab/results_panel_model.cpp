@@ -4,11 +4,14 @@
 #include "ui/platelab/results_panel_model.hpp"
 
 #include <cmath>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/units.hpp"
 #include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (ui F1)
+#include "cryo/plate/channels/jetChf.hpp"  // E12β: kJetChfMultiplierCap (the cap is NEVER retyped)
 #include "ui/platelab/plate_panel_model.hpp"  // bathSelectionLabel (the ε bath title, single-sourced)
 #include "ui/platelab/plate_warning_codes.hpp"  // warning-code constants (ui NOTE 7)
 
@@ -26,6 +29,7 @@ using cryo::app::fmtQ;
 using cryo::app::fmtRes;
 using cryo::app::fmtT;
 using cryo::app::fmtTimeToDry;
+using cryo::app::jsToFixed;  // E12β: byte-exact `.toFixed(2)` for the jet-CHF ceiling strings
 
 // Keep non-ASCII UI bytes explicit so the native literals are independent of the host source
 // encoding. These are the byte-verbatim UTF-8 strings used by ResultsPanel.tsx.
@@ -54,6 +58,15 @@ PlateResultRow row(std::string label, std::string value,
                    bool tooltipOnValue = false) {
   return PlateResultRow{std::move(label), std::move(value), tone, std::move(tooltip), chip,
                         tooltipOnValue};
+}
+
+/// Is `code` on this result's warning list? (E12β: a tooltip may only point at a warning that
+/// actually fired — review A3/UB-2.)
+bool hasWarning(const std::vector<cryo::SimWarning>& warnings, std::string_view code) {
+  for (const cryo::SimWarning& w : warnings) {
+    if (std::string_view(w.code) == code) return true;
+  }
+  return false;
 }
 
 PlateChannelsView presentChannels(
@@ -391,6 +404,91 @@ PlateResultsView presentPlateResults(
         },
         flooded.converged ? std::nullopt
                           : std::optional<std::string>("level did not converge")};
+  }
+
+  // E12β: the jet-impingement CHF readout, beside the flooded CHF-margin surface. Present IFF the
+  // ACCEPTED run asked for a jet (provenance) AND the solve stashed its flooded-CHF diagnostics —
+  // the result alone cannot distinguish "no jet authored" from "jet authored and DROPPED", and a
+  // dropped credit is exactly the case a reader must not miss. Every value comes from existing
+  // fields (jetApplied / jetMultiplier / jetCapped / jetFloored / ratio); the REASONS stay with the
+  // engine's JET_CHF_* warnings, which already flow to the warning list unchanged.
+  if (provenance != nullptr && provenance->jetRequested && result->solveForFloodedChf.has_value()) {
+    const cryo::PlateSimResult::SolveForFloodedChf& chf = *result->solveForFloodedChf;
+    // The ceiling can only be stated RELATIVE to Zuber: no result field publishes the Zuber value,
+    // and recomputing it here would duplicate solver knowledge in the presentation layer.
+    const std::string zuber = kMultiply + " Zuber";
+    // TWO DECIMALS, ALWAYS (review UB-4): these strings are twins of the web readout's
+    // `.toFixed(2)` and of the engine's own "clamped to the 3.00x cap" warning, and fmt()'s Intl
+    // contract strips trailing zeros ("3", "1") — so jsToFixed, not fmt, is the formatter here.
+    const std::string capText = jsToFixed(cryo::plate::kJetChfMultiplierCap, 2);
+    // WHOSE NUMBER IS BEING CLAMPED (review A2, the C-3 misattribution at the presentation layer).
+    // The stash says the cap or the floor bound the multiplier; only the input says whether the
+    // number it bound came from the correlation or from an authored chfMultiplier. On the override
+    // path no correlation is evaluated AT ALL (jetChf.hpp: "no correlation input is read"), and
+    // the engine's own jetChfOverrideCapped / jetChfOverrideFloored warnings — sitting in the list
+    // directly below this row — say so in as many words.
+    const bool authored = provenance->jetOverride.has_value();
+    const std::string subject = authored ? "the authored multiplier" : "the correlation";
+    const std::string clampedValue = authored ? "the authored value" : "the correlation value";
+    std::string ceiling;
+    std::string state;
+    PlateResultTone stateTone = PlateResultTone::Ok;
+    std::string ceilingTip;
+    if (!chf.jetApplied) {
+      // NO CREDIT: multiplier is exactly 1.0 and the ceiling is the plain Zuber value on EVERY
+      // face. Never claim a credit that was refused — and never point at a warning that did not
+      // fire (review A3/UB-2): a HARD DROP names its reason in JET_CHF_DROPPED, but the VAPOR-ONLY
+      // solve (no submerged face) returns before the jet warnings are merged (flooded.cpp:645-669),
+      // so it carries no JET_CHF_* row at all. Same honest arm, two tooltips.
+      ceiling = jsToFixed(1.0, 2) + zuber + " (no credit)";
+      state = "not applied";
+      stateTone = PlateResultTone::Warning;
+      ceilingTip =
+          hasWarning(result->warnings, kJetChfDropped)
+              ? "no jet credit was granted — the effective ceiling is the plain Zuber value "
+                "everywhere; the JET_CHF_DROPPED warning names the reason"
+              : "no jet credit was granted, and this solve ran no CHF check at all (no submerged "
+                "face — an empty or vapor-only pool), so the engine states no jet reason either; "
+                "the ceiling is the plain Zuber value everywhere";
+    } else if (chf.jetCapped) {
+      // The cap is load-bearing machinery that fires in normal operation: the honest claim is the
+      // CAP, not the value it clamped (the arc's honesty rule, jetChf.hpp).
+      ceiling = "capped at " + capText + zuber;
+      state = "applied, capped";
+      ceilingTip = subject + " asked for more and was clamped to the " + capText + kMultiply +
+                   " cap — the ceiling claim is the cap, not " + clampedValue;
+    } else if (chf.jetFloored) {
+      // applied == true with multiplier == 1.0 is a REAL third state: the credit was granted and
+      // evaluated, it simply bought nothing.
+      ceiling = "floored at " + jsToFixed(1.0, 2) + zuber;
+      state = "applied, floored";
+      ceilingTip = subject + " came out below 1 and was floored — a jet never lowers the ceiling, "
+                   "so the claim is the plain Zuber value";
+    } else if (authored) {
+      // The FIFTH arm (review A5): an override that neither the cap nor the floor bound IS the
+      // ceiling multiple, by definition — and the reader is owed the fact that no correlation
+      // stands behind it. Web twin: resultsPanelModel.ts's 'applied, authored override'.
+      ceiling = jsToFixed(chf.jetMultiplier, 2) + zuber;
+      state = "applied, authored override";
+      ceilingTip = "an authored multiplier in force — the correlation was not evaluated "
+                   "(JET_CHF_OVERRIDE); inside the jet footprint only";
+    } else {
+      ceiling = jsToFixed(chf.jetMultiplier, 2) + zuber;
+      state = "applied";
+      ceilingTip = "inside the jet footprint only — faces outside it keep the plain Zuber ceiling";
+    }
+    PlateJetChfView jv;
+    jv.rows.push_back(row("CHF ceiling", ceiling, PlateResultTone::Default, ceilingTip));
+    jv.rows.push_back(row("Jet credit", state, stateTone));
+    // The margin against that ceiling, untoned: the WARNING thresholds are the engine's and are
+    // already carried by FLOODED_CHF_MARGIN (whose jet arm names the ceiling and the multiplier).
+    if (chf.evaluable) {
+      jv.rows.push_back(row("Peak flux / ceiling", fmtChfRatio(chf.ratio), PlateResultTone::Default,
+                            "peak submerged-face flux over the effective ceiling (jet-multiplied "
+                            "inside the footprint, plain Zuber outside)"));
+    }
+    jv.hint = "Threshold check with a jet-informed ceiling.";
+    view.jetChf = std::move(jv);
   }
 
   // E7δ bath readouts (BathResult). Level/area/duty always; the LN2-only boil-off / time-to-dry /

@@ -530,6 +530,22 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::design_lower_bath" COMMAND cryostudio_design_lower_bath_test)
   set_tests_properties("cryostudio::design_lower_bath" PROPERTIES LABELS "cpu;app")
 
+  # E12β fence exception (a): the app-owned `plate.jet` block survives the standalone lowering, so
+  # a saved jet design solves the same problem on the CLI as in the app (before the carry it
+  # silently solved jet-ABSENT). Same shape as design_lower_bath above — input-only parity through
+  # the canonical serializer, CoolProp-free, no solve.
+  add_executable(cryostudio_design_lower_jet_test
+    tests/design_lower_jet_test.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_design_lower_jet_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_design_lower_jet_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_design_lower_jet_test)
+  cryo_fp_strict(cryostudio_design_lower_jet_test)
+  add_test(NAME "cryostudio::design_lower_jet" COMMAND cryostudio_design_lower_jet_test)
+  set_tests_properties("cryostudio::design_lower_jet" PROPERTIES LABELS "cpu;app")
+
   # E7δ ui F2 / regress#8: in-tree bath UI string-parity gate — the NATIVE half verifies the
   # shared manifest (src/ui/platelab/bathStringParity.json) against the .cpp twins; the web half is
   # src/ui/platelab/bathStringParity.test.ts. A one-sided edit to any mirrored bath string fails

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { classifyVoidsSealed, labelComponents } from '../../engine/plate/channels/label';
 import { buildSatTable } from '../../engine/plate/channels/satTable';
-import { runPlateSim } from '../../engine/plate/index';
+import { runPlateSim, runPlateSimForward, type ForwardPlateDiagnostics } from '../../engine/plate/index';
 import { generateBathPot, generateBathPotMesh, generateWaterblockMesh } from '../../engine/plate/sample';
 import { buildLiquidPropTable } from '../../engine/plate/channels/singlePhase/liquidTable';
 import { VOID_INTERNAL, VOID_OUTSIDE, voxelize } from '../../engine/plate/voxelize';
@@ -23,9 +23,27 @@ import { useAppStore } from '../../store/appStore';
 import { derivePlateInput } from '../../store/plateInput';
 import {
   prepareBathRun,
+  prepareFloodedRun,
   prepareSinglePhaseRun,
   prepareSupercriticalRun,
 } from '../../engine/worker/channelsPrep';
+import {
+  JET_AREA_RATIO_MAX,
+  JET_AREA_RATIO_MIN,
+  JET_CELL_MISMATCH_TOLERANCE,
+  JET_COUNT_MAX,
+  JET_COUNT_MIN,
+  JET_NOZZLE_DIAMETER_MAX,
+  JET_NOZZLE_DIAMETER_MIN,
+  JET_PITCH_MAX,
+  JET_PITCH_MIN,
+  JET_POTENTIAL_CORE_DIAMETERS,
+  JET_STANDOFF_RATIO_MAX,
+  JET_STANDOFF_RATIO_MIN,
+  JET_VELOCITY_CEILING,
+  JET_VELOCITY_FLOOR,
+  jetArrayShape,
+} from '../../engine/plate/channels/jetChf';
 import { bathPotSeal, plateDesignPresets } from './designPresets';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -327,7 +345,11 @@ describe('E7δ waterblock preset — fresh single-phase solve vs the sp-golden p
 // ---------------------------------------------------------------------------------------------
 
 /** Replica of engine.worker.ts's runPlate table-prep dispatch (bath / single-phase / supercritical). */
-function solveViaAppPath(props: PropsAPI, input: PlateSimInput): PlateSimResult {
+function solveViaAppPath(
+  props: PropsAPI,
+  input: PlateSimInput,
+  diagnostics?: ForwardPlateDiagnostics,
+): PlateSimResult {
   let satTable: SatTable | null = null;
   let liquidTable: LiquidPropTable | null = null;
   let scTable: SupercriticalPropTable | null = null;
@@ -352,8 +374,20 @@ function solveViaAppPath(props: PropsAPI, input: PlateSimInput): PlateSimResult 
     prepInput = prep.input;
     satTable = prep.table;
     prepWarnings = prep.warnings;
+  } else if (input.wettedMode === 'floodedPool') {
+    // E12beta: the pool presets take the flooded prep (the pool SatTable), exactly as the worker
+    // dispatch does — so these solves ARE the app path, jet array included.
+    const prep = prepareFloodedRun(props, input);
+    prepInput = prep.input;
+    satTable = prep.table;
+    prepWarnings = prep.warnings;
   }
-  const result = runPlateSim(prepInput, undefined, satTable, liquidTable, scTable);
+  // Every shipped preset is a forward solve. Let the CHF-specific assertion request the same
+  // non-serialized diagnostic side channel the solve-for controller consumes; all other callers
+  // stay on the public worker entry point.
+  const result = diagnostics
+    ? runPlateSimForward(prepInput, undefined, satTable, liquidTable, scTable, diagnostics)
+    : runPlateSim(prepInput, undefined, satTable, liquidTable, scTable);
   result.warnings.push(...prepWarnings);
   return result;
 }
@@ -372,8 +406,8 @@ function criticalCodes(result: PlateSimResult): string[] {
 }
 
 describe('E7 mode-showcase presets — registry + config (sourced from golden cases)', () => {
-  it('registers seven presets, the four new ones with the expected ids/labels/config', () => {
-    expect(plateDesignPresets).toHaveLength(7);
+  it('registers nine presets, the four E7 ones with the expected ids/labels/config', () => {
+    expect(plateDesignPresets).toHaveLength(9); // + the E12beta flooded-pool pair (below)
     const byId = new Map(plateDesignPresets.map((p) => [p.id, p]));
 
     expect(byId.get('novec-immersion')?.name).toBe('Novec immersion');
@@ -498,5 +532,212 @@ describe('E7 mode-showcase presets — app-path solve (real CoolProp)', () => {
     expect(r.channels?.mixedExitTemperature).toBeGreaterThan(305);
     expect(Number.isFinite(r.channels!.duty)).toBe(true);
     expect(criticalCodes(r), JSON.stringify(criticalCodes(r))).toEqual([]);
+  });
+});
+// -----------------------------------------------------------------------------------------------
+// E12beta FLOODED-POOL pair (the jet UI arc's shipped demo). CROSS-PRODUCT CONTRACT: these entries
+// must carry the SAME content as the native cryo::app::plateDesignPresets pair — same ids, same
+// fully flooded rig, same array — because the two products share design files and the demo is the
+// same demo. The solve test below pins the remediated web/native app-path values directly.
+// -----------------------------------------------------------------------------------------------
+describe('E12beta pool presets — registry, cross-entry rig identity, and A-2 well-posedness', () => {
+  const PLAIN = 'thermetery-2hp-404a-14900k';
+  const JET = 'thermetery-2hp-404a-14900k-jet';
+
+  it('registers the pair with the native ids/names and the R404A pool config', () => {
+    expect(preset(PLAIN).name).toBe('2hp single-stage 404A + 14900K die');
+    expect(preset(JET).name).toBe('2hp single-stage 404A + 14900K die (jet array)');
+    for (const id of [PLAIN, JET]) {
+      const p = preset(id);
+      expect(p.wettedMode).toBe('floodedPool');
+      expect(p.meshName).toBe('Sample cold plate (procedural)');
+      expect(p.material).toEqual({ name: 'Copper', k: 390 });
+      expect(p.pool).toEqual({
+        refrigerant: 'R404A',
+        pressure: 1.2e5,
+        floodLevel: 1,
+        floodVaporH: 40,
+      });
+      // The centred 12 x 24 mm 14900K die at 253 W (PL2/MTP).
+      expect(p.load.sources).toEqual([
+        { x: 0.024, y: 0.018, w: 0.012, d: 0.024, power: 253, label: 'die' },
+      ]);
+      expect(p.bath).toBeUndefined();
+      expect(p.channels).toBeUndefined();
+    }
+  });
+
+  it('the two entries are the SAME RIG modulo the jet (compared between themselves, not asserted about)', () => {
+    const a = preset(PLAIN);
+    const b = preset(JET);
+    expect(a.material).toEqual(b.material);
+    expect(a.wettedMode).toEqual(b.wettedMode);
+    expect(a.meshName).toEqual(b.meshName);
+    expect(a.load).toEqual(b.load);
+    expect(a.pool).toEqual(b.pool);
+    expect(meshEq(a.buildMesh(), b.buildMesh())).toBe(true);
+    // ... and exactly ONE of them carries an array.
+    expect(a.jet).toBeUndefined();
+    expect(b.jet).toEqual({
+      jets: 36,
+      nozzleDiameter: 2e-3,
+      pitch: 10e-3,
+      standoff: 8e-3,
+      target: { x: 0, y: 0, w: 0.06, d: 0.06 },
+      drive: 'nozzleVelocity',
+      nozzleVelocity: 1,
+      volumetricFlow: 1e-5,
+    });
+  });
+
+  it('the array is A-2 WELL-POSED — checked against the engine constants, not retyped literals', () => {
+    const jet = preset(JET).jet!;
+    const target = jet.target;
+    // (ii) the array FITS: nearest-square shape spans (n-1)*pitch <= the footprint side.
+    const shape = jetArrayShape(jet.jets);
+    expect(shape.rows * shape.cols).toBe(jet.jets);
+    expect((shape.cols - 1) * jet.pitch).toBeLessThanOrEqual(target.w);
+    expect((shape.rows - 1) * jet.pitch).toBeLessThanOrEqual(target.d);
+    // (iii) cell consistency: N*pitch^2 == the footprint area EXACTLY (mismatch 0, well inside the
+    // tolerance that would otherwise raise the transfer disclosure).
+    const cellArea = jet.jets * jet.pitch * jet.pitch;
+    const targetArea = target.w * target.d;
+    expect(cellArea).toBeCloseTo(targetArea, 12);
+    expect(Math.abs(cellArea / targetArea - 1)).toBeLessThan(JET_CELL_MISMATCH_TOLERANCE);
+    // Every fitted-database band the correlation declares.
+    expect(jet.jets).toBeGreaterThanOrEqual(JET_COUNT_MIN);
+    expect(jet.jets).toBeLessThanOrEqual(JET_COUNT_MAX);
+    expect(jet.nozzleDiameter).toBeGreaterThanOrEqual(JET_NOZZLE_DIAMETER_MIN);
+    expect(jet.nozzleDiameter).toBeLessThanOrEqual(JET_NOZZLE_DIAMETER_MAX);
+    expect(jet.pitch).toBeGreaterThanOrEqual(JET_PITCH_MIN);
+    expect(jet.pitch).toBeLessThanOrEqual(JET_PITCH_MAX);
+    expect(jet.nozzleVelocity).toBeGreaterThanOrEqual(JET_VELOCITY_FLOOR);
+    expect(jet.nozzleVelocity).toBeLessThanOrEqual(JET_VELOCITY_CEILING);
+    const areaRatio =
+      (jet.jets * Math.PI * jet.nozzleDiameter * jet.nozzleDiameter) / 4 / targetArea;
+    expect(areaRatio).toBeGreaterThanOrEqual(JET_AREA_RATIO_MIN);
+    expect(areaRatio).toBeLessThanOrEqual(JET_AREA_RATIO_MAX);
+    const standoffRatio = jet.standoff / jet.nozzleDiameter;
+    expect(standoffRatio).toBeGreaterThanOrEqual(JET_STANDOFF_RATIO_MIN);
+    expect(standoffRatio).toBeLessThanOrEqual(JET_STANDOFF_RATIO_MAX);
+    // Inside the potential core (H <= 6.2*d) so f_arr = 1 exactly: this preset demonstrates the
+    // correlation, not the standoff derate.
+    expect(jet.standoff).toBeLessThanOrEqual(JET_POTENTIAL_CORE_DIAMETERS * jet.nozzleDiameter);
+  });
+
+  it('loading seeds the manual pool source + level keys and the array; a jet-less preset CLEARS it', () => {
+    useAppStore.getState().loadPlateDesignPreset(JET);
+    let plate = useAppStore.getState().plate;
+    expect(plate.wettedMode).toBe('floodedPool');
+    expect(plate.channels.source).toBe('manual');
+    expect(plate.channels.refrigerantManual).toBe('R404A');
+    expect(plate.channels.inletPressureManual).toBe(1.2e5);
+    expect(plate.floodLevel).toBe(1);
+    expect(plate.floodVaporH).toBe(40);
+    expect(plate.jet).toEqual(preset(JET).jet);
+    // No load-time refusal: the F10 sealed-cavity guard is EXEMPT for pool presets (the coolant is
+    // outside the solid), so a correct rig is not failed by a test about sealed cavities.
+    expect(plate.result).toBeNull();
+
+    // The unconditional-seed discipline, both directions.
+    useAppStore.getState().loadPlateDesignPreset(PLAIN);
+    plate = useAppStore.getState().plate;
+    expect(plate.jet).toBeUndefined();
+    expect(plate.channels.refrigerantManual).toBe('R404A');
+
+    useAppStore.getState().loadPlateDesignPreset(JET);
+    expect(useAppStore.getState().plate.jet).toBeDefined();
+    useAppStore.getState().loadPlateDesignPreset('ln2-pot'); // pool -> bath
+    expect(useAppStore.getState().plate.jet).toBeUndefined();
+  });
+});
+
+describe('E12beta pool presets — app-path solve (real CoolProp): the demo, and the native realized values', () => {
+  let props: PropsAPI;
+  beforeAll(async () => {
+    props = await getProps();
+  }, 60_000);
+
+  // The stacked +z-only footprint contract requires a submerged top face, so the shipped pair is
+  // fully flooded. At voxel 2 mm the plain rig is 105.73 % of Zuber CHF; the same field is
+  // 54.47266661915164 % of the jet-informed ceiling at an applied multiplier of
+  // 1.9409115734114488 (uncapped, unfloored). The credited result is below the 70 % margin-warning
+  // threshold, so the non-serialized diagnostic side channel pins the outcome directly.
+  it('the same 253 W die moves from OVER Zuber CHF to below the jet-margin warning threshold', () => {
+    const plainDiagnostics: ForwardPlateDiagnostics = {};
+    const plain = solveViaAppPath(
+      props,
+      loadAndDerive('thermetery-2hp-404a-14900k', 0.002),
+      plainDiagnostics,
+    );
+    expect(plain.ok, plain.error ?? 'solve failed').toBe(true);
+    const plainMargin = plain.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
+    expect(plainMargin?.severity).toBe('critical');
+    expect(plainMargin?.message).toContain('105.73% of Zuber CHF');
+    expect(plainDiagnostics.floodedChf?.ratio).toBe(1.0572662907569492);
+    expect(plainDiagnostics.floodedChf?.jetApplied).toBe(false);
+    expect(plain.warnings.map((w) => w.code)).not.toContain('JET_CHF_TRANSFER');
+
+    const jetDiagnostics: ForwardPlateDiagnostics = {};
+    const jet = solveViaAppPath(
+      props,
+      loadAndDerive('thermetery-2hp-404a-14900k-jet', 0.002),
+      jetDiagnostics,
+    );
+    expect(jet.ok, jet.error ?? 'solve failed').toBe(true);
+    const jetMargin = jet.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
+    expect(jetMargin).toBeUndefined();
+    expect(jetDiagnostics.floodedChf).toEqual({
+      evaluable: true,
+      ratio: 0.5447266661915164,
+      jetApplied: true,
+      jetMultiplier: 1.9409115734114488,
+      jetCapped: false,
+      jetFloored: false,
+    });
+
+    // D-E12-2: the jet moves the CEILING, not the closure. What is MEASURED is the four closure
+    // scalars, bit-for-bit; the field arrays are not compared (review UB-5 — do not claim a
+    // byte-identity nobody ran).
+    expect(jet.Tmax).toBe(plain.Tmax);
+    expect(jet.TbaseAvg).toBe(plain.TbaseAvg);
+    expect(jet.Rjc).toBe(plain.Rjc);
+    expect(jet.totalPower).toBe(plain.totalPower);
+  });
+
+  it('discloses what it must and nothing it must not (transfer fires; cap/floor/drop do not)', () => {
+    const jet = solveViaAppPath(props, loadAndDerive('thermetery-2hp-404a-14900k-jet', 0.002));
+    const codes = jet.warnings.map((w) => w.code);
+    // The two transfers no geometry can remove at this product's pool pressures: the standing
+    // confined->unconfined configuration transfer (A-1) and rhoF/rhoG ~ 201 vs the fitted 28.7-96.
+    //
+    // E12ε F2 SPLIT THEM INTO TWO ROWS, and this pin was left behind by that change: it read the
+    // FIRST JET_CHF_TRANSFER row and asserted BOTH reasons were inside it, which after the split
+    // is only ever true of the merged sentence the split exists to retire. (RED since 32efde4 —
+    // neither FY1's nor FY2's battery segment reached src/domain/, which is why the full-suite
+    // run at the FY3 tip is what caught it.) The pin now says what the product actually ships,
+    // and says it in a form that still fails if the rows are re-merged: the configuration claim
+    // is its own row and carries NO numeric range, the quantified row keeps the +/-30-50 % band
+    // and no longer names configurationTransfer.
+    expect(codes).toContain('JET_CHF_TRANSFER');
+    const transfers = jet.warnings.filter((w) => w.code === 'JET_CHF_TRANSFER');
+    expect(transfers.length).toBe(2);
+    expect(transfers.every((w) => w.severity === 'info')).toBe(true);
+    const [standing, quantified] = transfers;
+    // Standing row FIRST — the unquantified, direction-only claim.
+    expect(standing.message).toContain('configurationTransfer');
+    expect(standing.message).toContain('UNQUANTIFIED');
+    expect(standing.message).toContain('OPTIMISTIC');
+    expect(standing.message).not.toContain('%');
+    // …then the quantified envelope row, which no longer carries the configuration claim.
+    expect(quantified.message).toContain('densityRatioTransfer');
+    expect(quantified.message).toContain('+/-30-50%');
+    expect(quantified.message).not.toContain('configurationTransfer');
+    // A preset that looked clean would be lying — but it must not claim problems it does not have.
+    expect(codes).not.toContain('JET_CHF_CAPPED');
+    expect(codes).not.toContain('JET_CHF_FLOORED');
+    expect(codes).not.toContain('JET_CHF_DROPPED');
+    expect(codes).not.toContain('JET_CHF_OVERRIDE');
+    expect(criticalCodes(jet), JSON.stringify(criticalCodes(jet))).toEqual([]);
   });
 });

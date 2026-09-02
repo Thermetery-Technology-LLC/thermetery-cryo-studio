@@ -653,12 +653,22 @@ export const FLOODED_JET_COUNT_MAX = 2_147_483_647;
  * semantics are identical, so a fixture's `input.flooded.jet` block parses into both engines
  * unchanged.
  *
- * RUNTIME-ONLY — and, as of this arc, MORE runtime-only than its owner FloodedPoolSpec (review
- * B-3): FloodedPoolSpec is at least assembled by the store from the source keys the channels UI
- * persists, whereas NO design-file key, UI selector or CLI reader authors a `jet` block anywhere
- * (`selectEffectiveFloodedSpec` never emits one on either branch). The only producers today are
- * the engine API and the two golden-fixture readers. A design-file / UI authoring surface is a
- * recorded follow-up lane and is NOT part of this arc.
+ * AUTHORED, since E12β, from the design file — the B-3 "no authoring surface anywhere" note this
+ * comment used to carry is superseded. The design-file key is `plate.jet` (a block of jets,
+ * nozzleDiameter, pitch, standoff, target{x,y,w,d}, nozzleVelocity XOR volumetricFlow, and the
+ * optional chfMultiplier — the canonical input dump's key order, written between `floodVaporH`
+ * and `voxelSize`). Its producers on this side:
+ *   - the builder's jet group (src/ui/platelab/ControlsPanel.tsx) over the store's `PlateJetUI`,
+ *     serialized by `serializeJetSection` (src/store/designFile.ts), sanitized on load by
+ *     `sanitizeJetConfig` (src/store/designValidation.ts), and lowered onto this type by
+ *     `selectEffectiveFloodedSpec` (src/store/plateInput.ts) — which DOES emit one now, on both
+ *     the manual and the from-cycle branch;
+ *   - the shipped `thermetery-2hp-404a-14900k-jet` design preset
+ *     (src/domain/plate/designPresets.ts);
+ *   - the engine API and the golden-fixture readers, as before.
+ * Native twins, key for key: cryo::app::PlateJetUI / parseJetConfig / plateSectionToOjson, and
+ * cryo::plate::lowerDesign's carryJetSpec for the standalone CLI path.
+ * Absent block ⇒ absent spec ⇒ the byte-identical pre-E12 flooded path, unchanged.
  *
  * Drive is `nozzleVelocity` XOR `volumetricFlow` (the array total; per-jet exit velocity is
  * Q/(N·π·d²/4)). Supplying both, or neither, is a spec error that DROPS the credit rather than

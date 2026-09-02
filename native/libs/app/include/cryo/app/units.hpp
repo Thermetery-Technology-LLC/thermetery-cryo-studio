@@ -67,6 +67,13 @@ std::string fmtChfRatio(double ratio, int digits = 2);  ///< dimensionless CHF m
 /// 0 for Math.round(0.49999999999999994)); implement as floor(x) + (frac >= 0.5).
 double jsRoundTo(double v, int digits);
 
+/// Number.prototype.toFixed(digits) mirror: FIXED fraction width (trailing zeros KEPT — the one
+/// thing fmt() must never do), rounding the EXACT binary value half-away-from-zero on magnitude,
+/// unlike printf's half-even tie rule. Use it wherever a native string has to be byte-equal to a
+/// web `.toFixed(d)` string (the E12β jet-CHF ceilings: "3.00× Zuber", "1.00× Zuber"). |v| >= 1e21
+/// falls back to jsNumberString, as the spec does.
+std::string jsToFixed(double v, int digits);
+
 /// Number.prototype.toString() mirror for FINITE doubles: shortest round-trip digits with the
 /// ECMAScript decimal/exponent placement rules (plain decimal for 1e-6 < |v| < 1e21, else
 /// "d.dddde±n"; -0 -> "0"). Callers guard non-finite (the web NumberField renders '' there).

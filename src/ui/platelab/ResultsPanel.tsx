@@ -121,6 +121,20 @@ export default function ResultsPanel() {
         </>
       ) : null}
 
+      {/* E12β: the jet-CHF readout sits beside the flooded CHF-margin surface. Present-IFF the
+          accepted run asked for a jet — including when the credit was DROPPED, which is the case
+          a reader must not miss. The REASONS stay with the engine's JET_CHF_* warnings, which
+          reach the list below unfiltered. */}
+      {presentation.jetChf ? (
+        <>
+          <h4 className="res-sub">Jet CHF</h4>
+          <dl className="res-grid">
+            <ResultRows rows={presentation.jetChf.rows} />
+          </dl>
+          <p className="hint">{presentation.jetChf.hint}</p>
+        </>
+      ) : null}
+
       {presentation.bath ? (
         <>
           <h4 className="res-sub">{presentation.bath.title}</h4>

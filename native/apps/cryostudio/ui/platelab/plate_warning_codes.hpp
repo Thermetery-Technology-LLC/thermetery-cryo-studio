@@ -25,5 +25,9 @@ inline constexpr std::string_view kTecThermalRunaway = "TEC_THERMAL_RUNAWAY";
 /// channels or the E4 flooded pool — where it is not applied (no tecStages). Bath is the one
 /// fully-composed non-E0 mode (TecFold) and never emits this.
 inline constexpr std::string_view kTecUnsupportedMode = "TEC_UNSUPPORTED_MODE";
+/// E12β (review A3/UB-2): a jet credit was refused and the engine NAMED the reason. The jet-CHF
+/// readout's "not applied" tooltip may only send a reader to this warning when it is on the list —
+/// a vapor-only solve reaches the same state with no JET_CHF_* row at all.
+inline constexpr std::string_view kJetChfDropped = "JET_CHF_DROPPED";
 
 }  // namespace cryostudio::ui

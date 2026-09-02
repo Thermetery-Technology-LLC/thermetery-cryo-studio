@@ -16,8 +16,11 @@
 // ============================================================================================
 #include "cryo/app/units.hpp"
 
+#include <cassert>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
+#include <cstdio>
 #include <string>
 
 namespace cryo::app {
@@ -190,6 +193,53 @@ std::string fmtTimeToDry(double s) {
 }
 
 std::string fmtChfRatio(double ratio, int digits) { return fmt(ratio, digits); }
+
+// Number.prototype.toFixed(digits) (ES2024 21.1.3.3). Rounds the EXACT binary value
+// half-away-from-zero on magnitude, unlike printf's half-even tie rule, and KEEPS trailing
+// fraction zeros — the opposite of fmt()'s Intl contract, which is why this cannot be expressed
+// in terms of it. Strategy: expand to digits+20 places (enough to see whether the discarded tail
+// is an exact half), and take printf's own rounding whenever it is NOT a tie; on a tie, truncate
+// and increment the last kept digit by hand.
+//
+// (E12β: promoted here from number_field_model.cpp's anonymous namespace — the jet-CHF ceiling
+// strings must be byte-equal to the web's `.toFixed(2)`, and a second copy of this algorithm is
+// exactly the drift the single-source discipline exists to prevent.)
+std::string jsToFixed(double value, int digits) {
+  assert(digits >= 0 && digits <= 100);
+  if (std::fabs(value) >= 1e21) return jsNumberString(value);
+
+  char wide[512];
+  std::snprintf(wide, sizeof(wide), "%.*f", digits + 20, std::fabs(value));
+  const std::string expansion = wide;
+  const std::size_t dot = expansion.find('.');
+  bool tie = dot != std::string::npos &&
+             dot + static_cast<std::size_t>(digits) + 1 < expansion.size() &&
+             expansion[dot + static_cast<std::size_t>(digits) + 1] == '5';
+  for (std::size_t i = dot + static_cast<std::size_t>(digits) + 2;
+       tie && i < expansion.size(); ++i) {
+    tie = expansion[i] == '0';
+  }
+  if (!tie) {
+    char rounded[256];
+    std::snprintf(rounded, sizeof(rounded), "%.*f", digits, value);
+    return std::string(rounded);
+  }
+
+  std::string rounded =
+      digits > 0 ? expansion.substr(0, dot + 1 + static_cast<std::size_t>(digits))
+                 : expansion.substr(0, dot);
+  int i = static_cast<int>(rounded.size()) - 1;
+  for (; i >= 0; --i) {
+    if (rounded[static_cast<std::size_t>(i)] == '.') continue;
+    if (rounded[static_cast<std::size_t>(i)] != '9') {
+      ++rounded[static_cast<std::size_t>(i)];
+      break;
+    }
+    rounded[static_cast<std::size_t>(i)] = '0';
+  }
+  if (i < 0) rounded.insert(rounded.begin(), '1');
+  return (value < 0.0 ? "-" : "") + rounded;
+}
 
 // Inspector.tsx:26-29 (roundTo). JS Math.round is ⌊x+½⌋ on the exact value — computing
 // floor(x + 0.5) in doubles would round 0.49999999999999994 UP (x+0.5 == 1.0 exactly in FP),

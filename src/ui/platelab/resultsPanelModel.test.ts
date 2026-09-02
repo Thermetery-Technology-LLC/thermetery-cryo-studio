@@ -42,6 +42,8 @@ function provenance(
     channelCycleContext: null,
     bathFluid: null,
     poolFromCycle: false,
+    jetRequested: false,
+    jetOverride: null,
     ...patch,
   };
 }
@@ -863,5 +865,122 @@ describe('critical-warning banner (D-V6-5)', () => {
     expect(ready(result({ warnings: [info, warn] })).criticalBanner).toBeNull();
     // A critical present ⇒ the banner lists exactly the critical warnings, in order.
     expect(ready(result({ warnings: [info, warn, crit] })).criticalBanner).toEqual([crit]);
+  });
+});
+// -----------------------------------------------------------------------------------------------
+// E12beta jet-CHF readout. The state arms are driven by the ENGINE's own warning codes (the web
+// engine keeps {jetApplied, jetMultiplier, jetCapped, jetFloored} as an internal diagnostic — see
+// jetChfPresentation's contract note), and the derivation is POSITIVE: `applied` holds exactly
+// when JET_CHF_TRANSFER or JET_CHF_OVERRIDE is present, because those are the marks the two
+// applied exits of jetChfMultiplier always leave. Review A1/UB-1 killed the negative derivation
+// ("not applied ⟺ JET_CHF_DROPPED"): the vapor-only solve emits NO jet code at all.
+// -----------------------------------------------------------------------------------------------
+describe('E12beta jet-CHF readout', () => {
+  function jetWarning(code: string): SimWarning {
+    return { code, severity: code === 'JET_CHF_DROPPED' ? 'warning' : 'info', message: code };
+  }
+
+  it('is ABSENT when the accepted run did not ask for a jet (a jet-less run is unchanged)', () => {
+    expect(ready(result(), provenance({ jetRequested: false })).jetChf).toBeNull();
+    // ... and absent when there is no provenance at all.
+    expect(ready(result(), null).jetChf).toBeNull();
+  });
+
+  it('is PRESENT with NO jet warnings at all — "not applied", and honest that no check ran', () => {
+    // Review A1/UB-1. "jetRequested and zero JET_CHF_* codes" is NOT an applied state: every
+    // applied credit emits TRANSFER (the unconditional configurationTransfer) or OVERRIDE. The one
+    // way to reach total silence is the VAPOR-ONLY solve — no submerged face, so no CHF check ran
+    // and the jet warnings never reach the outcome — which the native app already reads as "not
+    // applied" on the same rig. The tooltip must NOT send the reader hunting for JET_CHF_DROPPED.
+    const view = ready(result(), provenance({ jetRequested: true })).jetChf!;
+    expect(namedRow(view.rows, 'CHF ceiling').value).toBe('1.00× Zuber (no credit)');
+    expect(namedRow(view.rows, 'Jet credit').value).toBe('not applied');
+    expect(namedRow(view.rows, 'Jet credit').tone).toBe('warning');
+    expect(namedRow(view.rows, 'CHF ceiling').tooltip).toContain('no CHF check at all');
+    expect(namedRow(view.rows, 'CHF ceiling').tooltip).not.toContain('JET_CHF_DROPPED');
+    expect(view.hint).toBe('Threshold check with a jet-informed ceiling.');
+  });
+
+  it('UB-1 probe rig: a vapor-only solve whose jet was HARD-DROPPED still reads "not applied"', () => {
+    // The rig lens U-B proved end to end on the real runPlateSim path: a footprintSpan-violating
+    // array (authorable from the UI) at floodLevel 0 with vapor-space h > 0. The engine hard-drops
+    // the credit, then returns on the vapor-only path BEFORE the jet warnings are merged, so the
+    // result carries FLOODED_NO_SUBMERGED and not one JET_CHF_* code. An authored override on the
+    // same run must not resurrect a ceiling number either: nothing was applied.
+    const vaporOnly: SimWarning = {
+      code: 'FLOODED_NO_SUBMERGED',
+      severity: 'warning',
+      message: 'no submerged face',
+    };
+    const view = ready(
+      result({ warnings: [vaporOnly] }),
+      provenance({ jetRequested: true, jetOverride: 2.5 }),
+    ).jetChf!;
+    expect(namedRow(view.rows, 'CHF ceiling').value).toBe('1.00× Zuber (no credit)');
+    expect(namedRow(view.rows, 'Jet credit').value).toBe('not applied');
+    expect(namedRow(view.rows, 'Jet credit').tone).toBe('warning');
+  });
+
+  it('a DROPPED credit reads as not applied, claims no credit, and NAMES the warning', () => {
+    const view = ready(
+      result({ warnings: [jetWarning('JET_CHF_DROPPED')] }),
+      provenance({ jetRequested: true }),
+    ).jetChf!;
+    expect(namedRow(view.rows, 'CHF ceiling').value).toBe('1.00× Zuber (no credit)');
+    expect(namedRow(view.rows, 'Jet credit').value).toBe('not applied');
+    expect(namedRow(view.rows, 'Jet credit').tone).toBe('warning');
+    // A drop DOES have a reason on the list, so this arm — and only this arm — points at it.
+    expect(namedRow(view.rows, 'CHF ceiling').tooltip).toContain('JET_CHF_DROPPED');
+  });
+
+  it('a plain APPLIED credit is recognised by its TRANSFER code — ceiling above 1.00x', () => {
+    const view = ready(
+      result({ warnings: [jetWarning('JET_CHF_TRANSFER')] }),
+      provenance({ jetRequested: true }),
+    ).jetChf!;
+    expect(namedRow(view.rows, 'CHF ceiling').value).toBe('above 1.00× Zuber');
+    expect(namedRow(view.rows, 'Jet credit').value).toBe('applied');
+    expect(namedRow(view.rows, 'Jet credit').tone).toBe('ok');
+  });
+
+  it('a CAPPED ceiling says "capped at 3.00x" — the cap, not the value it clamped', () => {
+    const view = ready(
+      result({ warnings: [jetWarning('JET_CHF_TRANSFER'), jetWarning('JET_CHF_CAPPED')] }),
+      provenance({ jetRequested: true }),
+    ).jetChf!;
+    expect(namedRow(view.rows, 'CHF ceiling').value).toBe('capped at 3.00× Zuber');
+    expect(namedRow(view.rows, 'Jet credit').value).toBe('applied, capped');
+    expect(namedRow(view.rows, 'Jet credit').tone).toBe('ok');
+  });
+
+  it('a FLOORED ceiling says so and STAYS "applied" (the real third state)', () => {
+    const view = ready(
+      result({ warnings: [jetWarning('JET_CHF_TRANSFER'), jetWarning('JET_CHF_FLOORED')] }),
+      provenance({ jetRequested: true }),
+    ).jetChf!;
+    expect(namedRow(view.rows, 'CHF ceiling').value).toBe('floored at 1.00× Zuber');
+    expect(namedRow(view.rows, 'Jet credit').value).toBe('applied, floored');
+  });
+
+  it('an authored OVERRIDE states the authored multiple and labels it as an override', () => {
+    const view = ready(
+      result({ warnings: [jetWarning('JET_CHF_OVERRIDE')] }),
+      provenance({ jetRequested: true, jetOverride: 2.5 }),
+    ).jetChf!;
+    expect(namedRow(view.rows, 'CHF ceiling').value).toBe('2.50× Zuber');
+    expect(namedRow(view.rows, 'Jet credit').value).toBe('applied, authored override');
+    // The CAP still outranks the authored value: a clamped override claims the cap.
+    const capped = ready(
+      result({ warnings: [jetWarning('JET_CHF_OVERRIDE'), jetWarning('JET_CHF_CAPPED')] }),
+      provenance({ jetRequested: true, jetOverride: 7 }),
+    ).jetChf!;
+    expect(namedRow(capped.rows, 'CHF ceiling').value).toBe('capped at 3.00× Zuber');
+  });
+
+  it('never restates the engine’s reasons: two rows only, and the warnings pass through', () => {
+    const warnings = [jetWarning('JET_CHF_TRANSFER'), jetWarning('JET_CHF_CAPPED')];
+    const view = ready(result({ warnings }), provenance({ jetRequested: true }));
+    expect(view.jetChf!.rows.map((r) => r.label)).toEqual(['CHF ceiling', 'Jet credit']);
+    expect(view.warnings.map((w) => w.code)).toEqual(['JET_CHF_TRANSFER', 'JET_CHF_CAPPED']);
   });
 });

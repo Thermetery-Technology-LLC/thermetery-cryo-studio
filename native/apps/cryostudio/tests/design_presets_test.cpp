@@ -12,7 +12,9 @@
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/plate/channels/jetChf.hpp"   // E12β A-2 predicates + the fitted-database bands
 #include "cryo/plate/channels/label.hpp"
+#include "cryo/plate/design_lower.hpp"      // kSampleMeshName (the pool presets' sentinel mesh)
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/voxelize.hpp"
@@ -35,8 +37,8 @@ int countCells(const std::vector<uint8_t>& cls, uint8_t value) {
 
 void testRegistry() {
   const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
-  ct::check(presets.size() == 7, "seven design presets ship");
-  if (presets.size() < 7) return;
+  ct::check(presets.size() == 9, "nine design presets ship");
+  if (presets.size() < 9) return;
   ct::check(presets[0].id == "ln2-pot" && presets[0].name == "LN2 pot", "LN2 pot preset");
   ct::check(presets[1].id == "dry-ice-pot" && presets[1].name == "Dry-ice bath",
             "dry-ice pot preset");
@@ -64,6 +66,48 @@ void testRegistry() {
                 presets[6].chPhase == cryo::ChannelPhase::Supercritical &&
                 presets[6].chInletPressure == 8e6,
             "sco2-block preset (supercritical R744 waterblock)");
+
+  // E12β flooded-pool pair (the jet UI arc). The two entries are the SAME rig and differ in
+  // exactly one field — the jet array — so the pins below assert that sameness explicitly: the
+  // die, the pool and the level keys are compared BETWEEN the two presets, not just to literals.
+  ct::check(presets[7].id == "thermetery-2hp-404a-14900k" &&
+                presets[7].name == "2hp single-stage 404A + 14900K die" &&
+                presets[7].wettedMode == cryo::WettedMode::FloodedPool &&
+                presets[7].meshName == cp::kSampleMeshName && !presets[7].jet.has_value(),
+            "2hp/404A pool preset (jet-less, on the sentinel sample-plate mesh)");
+  ct::check(presets[8].id == "thermetery-2hp-404a-14900k-jet" &&
+                presets[8].name == "2hp single-stage 404A + 14900K die (jet array)" &&
+                presets[8].wettedMode == cryo::WettedMode::FloodedPool &&
+                presets[8].meshName == cp::kSampleMeshName && presets[8].jet.has_value(),
+            "2hp/404A pool preset — jet variant");
+  // The 14900K die: CENTRED 12 × 24 mm on the 60 × 60 mm plate at 253 W (PL2/MTP), labeled "die"
+  // like every other shipped preset (the label the solve-for designation and the transient
+  // profile bindings key on).
+  for (const std::size_t i : {std::size_t{7}, std::size_t{8}}) {
+    const ca::PlateDesignPreset& p = presets[i];
+    ct::check(p.load.sources.size() == 1, p.id + ": exactly one heat source");
+    if (p.load.sources.size() != 1) continue;
+    const cryo::HeatSourceRect& die = p.load.sources[0];
+    ct::check(die.w == 0.012 && die.d == 0.024 && die.power == 253 &&
+                  die.label == std::optional<std::string>("die"),
+              p.id + ": 12 × 24 mm 14900K die at 253 W");
+    ct::check(die.x == (0.06 - 0.012) / 2 && die.y == (0.06 - 0.024) / 2,
+              p.id + ": the die is CENTRED on the 60 × 60 mm plate");
+    ct::check(p.poolRefrigerant == "R404A" && p.poolPressure == 1.2e5 && p.floodLevel == 1.0 &&
+                  p.floodVaporH == 40,
+              p.id + ": R404A pool at 1.2 bar, fully flooded, vapor-space h 40");
+  }
+  const cryo::HeatSourceRect& dieA = presets[7].load.sources[0];
+  const cryo::HeatSourceRect& dieB = presets[8].load.sources[0];
+  ct::check(dieA.x == dieB.x && dieA.y == dieB.y && dieA.w == dieB.w && dieA.d == dieB.d &&
+                dieA.power == dieB.power && dieA.label == dieB.label &&
+                presets[7].poolRefrigerant == presets[8].poolRefrigerant &&
+                presets[7].poolPressure == presets[8].poolPressure &&
+                presets[7].floodLevel == presets[8].floodLevel &&
+                presets[7].floodVaporH == presets[8].floodVaporH &&
+                presets[7].meshName == presets[8].meshName &&
+                presets[7].material.k == presets[8].material.k,
+            "the pool pair differs in EXACTLY one thing: the jet array");
 
   // LN2 pot reproduces the α-golden rim seal exactly.
   const cryo::PortRegion seal = ca::bathPotSeal(0.04, 0.04, 0.024, 0.006);
@@ -437,6 +481,116 @@ void testTecBathSolve() {
   }
 }
 
+// E12β — the flooded-pool pair through the SEEDING path (loadPlateDesignPreset → plate state →
+// effectiveFloodedSpec). CoolProp-free: everything here is input assembly, and the app-path SOLVE
+// with its realized multiplier lives in solver_thread_test (the CoolProp-gated lane).
+void testPoolPresetSeeding() {
+  ca::AppState st;
+  const std::uint64_t before = st.plateInputRevision;
+  st.loadPlateDesignPreset("thermetery-2hp-404a-14900k-jet");
+  ct::check(st.plate.mesh != nullptr &&
+                st.plate.meshName == std::optional<std::string>(cp::kSampleMeshName),
+            "pool preset seeds the procedural sample plate under its SENTINEL name");
+  ct::check(st.plate.mesh != nullptr &&
+                st.plate.mesh->positions == cp::generateSamplePlate().positions,
+            "…and that mesh IS generateSamplePlate() byte-for-byte (so design_lower rebuilds it)");
+  ct::check(st.plate.wettedMode == cryo::WettedMode::FloodedPool, "pool preset wetted mode");
+  ct::check(st.plate.channels.source == ca::ChannelsSource::Manual &&
+                st.plate.channels.refrigerantManual == std::optional<std::string>("R404A") &&
+                st.plate.channels.inletPressureManual == 1.2e5,
+            "pool preset seeds a MANUAL pool source (self-contained: no cycle solve needed)");
+  ct::check(st.plate.floodLevel == 1.0 && st.plate.floodVaporH == 40,
+            "pool preset seeds the fully flooded level + vapor-space h");
+  ct::check(st.plateInputRevision == before + 1, "pool preset one revision bump");
+  // The load-path F10 void guard must NOT fire on a pool preset (it is a SEALED-CAVITY invariant
+  // and a pool has no sealed cavity — the sample plate's five bores would fail it).
+  ct::check(st.plate.result == nullptr, "pool preset load does not trip the sealed-cavity guard");
+
+  // The jet lowers onto the runtime pool spec, VERBATIM.
+  const std::optional<cryo::FloodedPoolSpec> pool = st.effectiveFloodedSpec();
+  ct::check(pool.has_value() && pool->refrigerant == "R404A" && pool->pressure == 1.2e5,
+            "pool preset re-derives a runnable R404A pool spec");
+  ct::check(pool.has_value() && pool->jet.has_value() && pool->jet->jets == 36 &&
+                pool->jet->nozzleDiameter == 2e-3 && pool->jet->pitch == 10e-3 &&
+                pool->jet->standoff == 8e-3 && pool->jet->nozzleVelocity.has_value() &&
+                *pool->jet->nozzleVelocity == 1.0 && !pool->jet->volumetricFlow.has_value() &&
+                !pool->jet->chfMultiplier.has_value(),
+            "…carrying the jet array verbatim (36 × 2 mm nozzles, 10 mm pitch, 8 mm, 1 m/s)");
+  ct::check(pool.has_value() && pool->jet.has_value() && pool->jet->target.x == 0 &&
+                pool->jet->target.y == 0 && pool->jet->target.w == 0.06 &&
+                pool->jet->target.d == 0.06,
+            "…aimed at the FULL 60 × 60 mm top face (the demo-safe footprint, E3 finding F-1)");
+
+  // The jet-LESS twin of the same rig assembles the same pool with NO jet — the counterfactual the
+  // realized-value pins in solver_thread_test are stated against.
+  ca::AppState plain;
+  plain.loadPlateDesignPreset("thermetery-2hp-404a-14900k");
+  const std::optional<cryo::FloodedPoolSpec> plainPool = plain.effectiveFloodedSpec();
+  ct::check(plainPool.has_value() && !plainPool->jet.has_value(),
+            "the jet-less preset assembles the SAME pool with no jet at all");
+
+  // AUTHORITATIVE-PRESET DISCIPLINE (the ihsBlock/transient rule): loading a preset that ships no
+  // jet must CLEAR a previously loaded one, never let it ride onto a different plate.
+  st.loadPlateDesignPreset("thermetery-2hp-404a-14900k");
+  ct::check(!st.plate.jet.has_value(), "a jet-less pool preset CLEARS the previous preset's jet");
+  st.loadPlateDesignPreset("thermetery-2hp-404a-14900k-jet");
+  ct::check(st.plate.jet.has_value(), "…and re-seeds it when the jet variant is loaded again");
+  st.loadPlateDesignPreset("ln2-pot");
+  ct::check(!st.plate.jet.has_value() && st.plate.wettedMode == cryo::WettedMode::Bath,
+            "…and a BATH preset clears it too (a jet is pool geometry, not session state)");
+}
+
+// E12β — the jet geometry the preset ships is A-2 WELL-POSED, checked against the engine's OWN
+// predicates and bands (jetChf.hpp), not against re-typed literals. This is what makes the preset
+// numbers editable safely: change one and the arithmetic below says which predicate broke.
+void testPoolPresetJetWellPosed() {
+  const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
+  if (presets.size() < 9 || !presets[8].jet.has_value()) return;
+  const ca::PlateJetUI& j = *presets[8].jet;
+  const double area = j.target.w * j.target.d;
+  const double tiled = j.jets * j.pitch * j.pitch;
+  // A-2(iii) cell consistency: the array tiles its credited surface EXACTLY (mismatch 0), so the
+  // transfer stays silent with the whole tolerance to spare.
+  ct::check(tiled == area, "jet preset: N·pitch² == the credited footprint area, exactly",
+            "tiled=" + std::to_string(tiled) + " area=" + std::to_string(area));
+  const double mismatch = std::max(tiled / area, area / tiled) - 1.0;
+  ct::check(mismatch == 0.0 && mismatch < cp::kJetCellMismatchTolerance,
+            "jet preset: cell-consistency transfer cannot fire");
+  // A-2(ii): the nearest-square 6 × 6 array's physical outer-bore envelope fits the footprint.
+  const cp::JetArrayShape shape = cp::jetArrayShape(j.jets);
+  ct::check(shape.rows == 6 && shape.cols == 6, "jet preset: 36 nozzles ⇒ a 6 × 6 array");
+  const double envelopeShort = (shape.rows - 1) * j.pitch + j.nozzleDiameter;
+  const double envelopeLong = (shape.cols - 1) * j.pitch + j.nozzleDiameter;
+  ct::check(envelopeShort <= std::min(j.target.w, j.target.d) &&
+                envelopeLong <= std::max(j.target.w, j.target.d),
+            "jet preset: the array FITS its footprint (no footprintSpan hard drop)");
+  // Fitted-database bands: everything the geometry controls is INSIDE, so the only transfer this
+  // preset discloses is the one no geometry can fix (ρf/ρg) plus the standing configuration one.
+  ct::check(j.nozzleDiameter >= cp::kJetNozzleDiameterMin &&
+                j.nozzleDiameter <= cp::kJetNozzleDiameterMax,
+            "jet preset: nozzle diameter in band");
+  ct::check(j.pitch >= cp::kJetPitchMin && j.pitch <= cp::kJetPitchMax,
+            "jet preset: pitch in band");
+  ct::check(j.jets >= cp::kJetCountMin && j.jets <= cp::kJetCountMax,
+            "jet preset: jet count in band");
+  const double areaRatio = j.jets * (3.14159265358979323846 / 4.0) * j.nozzleDiameter *
+                           j.nozzleDiameter / area;
+  ct::check(areaRatio >= cp::kJetAreaRatioMin && areaRatio <= cp::kJetAreaRatioMax,
+            "jet preset: area ratio in band", "A_r=" + std::to_string(areaRatio));
+  const double hOverD = j.standoff / j.nozzleDiameter;
+  ct::check(hOverD >= cp::kJetStandoffRatioMin && hOverD <= cp::kJetStandoffRatioMax,
+            "jet preset: H/D_n in band", "H/D=" + std::to_string(hOverD));
+  ct::check(j.nozzleVelocity >= cp::kJetVelocityFloor &&
+                j.nozzleVelocity <= cp::kJetVelocityCeiling,
+            "jet preset: nozzle velocity in band");
+  // The standoff sits inside the potential core AND under the pool-boiling gate ⇒ f_arr is
+  // exactly 1: the preset demonstrates the correlation, not the standoff derate.
+  ct::check(j.standoff <= cp::kJetPotentialCoreDiameters * j.nozzleDiameter,
+            "jet preset: standoff inside the potential core (f_arr = 1, no derate)");
+  ct::check(j.standoff < cp::jetStandoffPoolLimit(j.nozzleDiameter),
+            "jet preset: standoff under the Katto & Kunihiro pool-boiling gate");
+}
+
 }  // namespace
 
 int main() {
@@ -452,5 +606,7 @@ int main() {
   testLoadPathVoidGuard();
   testShowcasePresetSeeding();
   testTecBathSolve();
+  testPoolPresetSeeding();
+  testPoolPresetJetWellPosed();
   return ct::exitCode();
 }

@@ -548,6 +548,154 @@ void checkShowcasePresetAppPaths() {
   check(noCritical(sco2.warnings), "app-path sco2-block: no critical warning");
 }
 
+// E12β — the flooded-pool PAIR through the REAL native app path, and the arc's realized-value
+// pins. The two presets are the same fully flooded rig modulo the jet array, so every number below
+// is stated as a COUNTERFACTUAL between them rather than as a lone constant: that is what makes
+// the pins fail when the credit stops firing rather than merely when it drifts (the #52 lesson).
+//
+// WHICH ENGINE MEASURED WHICH NUMBER (E12δ / F8, re-measured 2026-08-28 on THIS engine).
+// The pins below were previously the WEB engine's 17-digit constants, carried into this native
+// suite verbatim; three of the five held only because they are engine-independent, and the two
+// `ratio` pairs failed deterministically here from the day they landed. The distinction the file
+// now makes explicitly:
+//
+//   * `jetMultiplier` IS cross-engine exact. It is closed-form correlation arithmetic on the pool
+//     state — no solve, no mesh — so both engines land on the same double. That is not assumed:
+//     this suite realizes 1.9409115734114488 and the web twin
+//     (src/domain/plate/designPresets.test.ts) asserts the same literal, and both were run.
+//   * the `ratio` scalars are NOT. They come out of the conduction solve and the peak-flux walk,
+//     where GCC-native and the TS engine converge to neighbouring — not identical — iterates.
+//     Measured separation at this tip: 1.72e-8 relative at 2 mm, 5.84e-10 relative at 1 mm. Far
+//     above ULP, far below anything physical. So the ratios are pinned to what NATIVE realizes,
+//     and the cross-engine claim is made as a stated criterion (kAppPathCrossEngineRel) instead of
+//     as a bitwise equality — which is the pattern the rest of the repo already uses for
+//     cross-engine solve-derived scalars (flooded_coolprop_test.cpp `runFloodedCase`).
+//
+// Realized on the native app path at voxel 2 mm (deterministic — three consecutive runs of
+// cryostudio_solver_thread_test.exe printed identical 17-digit values):
+//   jet-less : ratio 1.0572663089928529 = 105.73 % of Zuber CHF → FLOODED_CHF_MARGIN, CRITICAL
+//   jet      : ratio 0.5447266755870519 =  54.47 % of the ceiling → below the margin threshold
+//   applied M = 1.9409115734114488 (uncapped, unfloored, f_arr = 1) ⇒ the ceiling is 1.94 × Zuber
+// and at voxel 1 mm: 1.0343136572192182 / 0.53290096848732471 at the identical M (the multiplier
+// is mesh-independent). The web engine's own realized 2 mm pair — the constants that used to sit
+// here — is 1.0572662907569492 / 0.5447266661915164; there is no web pin at 1 mm, so the two 1 mm
+// constants that used to sit here were never reproducible from anything in this tree.
+// The correlation value is independently reproducible from Eq. (9) at this pool state
+// (ρf 1295.176, ρg 6.4316, hfg 198534.1, σ 1.3531e-2, Zuber 238540.07 W/m²) — see u1b-progress.md.
+//
+// E12δ note: this preset pair is fully flooded (floodLevel 1) on the procedural sample plate,
+// whose five coolant channels are ENCLOSED internal voids (sample.hpp) and therefore never wetted
+// under allExceptBase. So both new eligibility predicates — submerged, and one credited +z face
+// per column skyline — are identities on this rig, and the values above are unmoved by them.
+
+// The cross-engine separation the two `ratio` families are allowed. Not a physics tolerance: it is
+// the observed native-vs-web convergence gap (1.72e-8 at 2 mm) with two decades of headroom. A
+// credit that stopped firing, or landed on the wrong face family, moves these ratios by ~50 %.
+constexpr double kAppPathCrossEngineRel = 1e-6;
+void checkPoolPresetAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  std::optional<cryo::PlateSimInput> plainIn;
+  std::optional<cryo::PlateSimInput> jetIn;
+  const cryo::PlateSimResult plain =
+      runPresetAppPath(*props, "thermetery-2hp-404a-14900k", 0.002, plainIn);
+  const cryo::PlateSimResult jet =
+      runPresetAppPath(*props, "thermetery-2hp-404a-14900k-jet", 0.002, jetIn);
+
+  check(plainIn.has_value() && plainIn->flooded.has_value() &&
+            plainIn->flooded->refrigerant == "R404A" && plainIn->flooded->pressure == 1.2e5 &&
+            plainIn->floodLevel == 1.0 && !plainIn->flooded->jet.has_value(),
+        "2hp/404A pool preset assembles a fully flooded R404A pool with NO jet");
+  check(jetIn.has_value() && jetIn->flooded.has_value() && jetIn->floodLevel == 1.0 &&
+            jetIn->flooded->jet.has_value() && jetIn->flooded->jet->jets == 36 &&
+            jetIn->flooded->jet->nozzleVelocity.has_value(),
+        "the jet variant assembles the SAME fully flooded pool carrying the 36-nozzle array");
+  check(plain.ok && jet.ok, "app-path: both pool presets solve");
+  check(noCritical(jet.warnings), "app-path jet preset: no critical warning");
+
+  // THE JET MOVES THE CEILING, NOT THE CLOSURE (D-E12-2). What is MEASURED here is the three
+  // closure SCALARS — Tmax, TbaseAvg and Rjc — bit-identical between the two solves. The field
+  // arrays themselves are not compared (review UB-5: this box's DRAM record is reason enough not
+  // to claim a byte-identity nobody ran), but a jet that touched the Robin build or the Cooper
+  // closure could not leave all three of these unmoved, so this is the pin that catches it.
+  check(plain.Tmax == jet.Tmax && plain.TbaseAvg == jet.TbaseAvg && plain.Rjc == jet.Rjc,
+        "app-path: the jet leaves Tmax/TbaseAvg/Rjc BIT-identical (ceiling, not closure)");
+
+  check(plain.solveForFloodedChf.has_value() && jet.solveForFloodedChf.has_value(),
+        "app-path: both pool solves stash the flooded-CHF readout");
+  if (!plain.solveForFloodedChf.has_value() || !jet.solveForFloodedChf.has_value()) return;
+  const auto& plainChf = *plain.solveForFloodedChf;
+  const auto& jetChf = *jet.solveForFloodedChf;
+
+  check(plainChf.evaluable && !plainChf.jetApplied && plainChf.jetMultiplier == 1.0,
+        "app-path jet-less: the ceiling is plain Zuber (no credit)");
+  check(jetChf.evaluable && jetChf.jetApplied && !jetChf.jetCapped && !jetChf.jetFloored,
+        "app-path jet: the credit is APPLIED, and is the correlation's own value (not the cap, "
+        "not the floor)");
+  check(jetChf.jetMultiplier == 1.9409115734114488,
+        "app-path jet: realized M == 1.9409115734114488");
+
+  // The realized margins, and the ARITHMETIC that ties them: the fully flooded, full-footprint
+  // array covers the governing +z family, so the credited ratio is exactly the plain ratio divided
+  // by M. A no-op credit or a credit stamped on a side/bottom face breaks this identity.
+  check(plainChf.ratio == 1.0572663089928529 && jetChf.ratio == 0.5447266755870519,
+        "app-path: realized NATIVE CHF ratios 105.73 % (jet-less) -> 54.47 % (jet)");
+  // The web engine's own realized pair, held to a stated criterion rather than to bitwise
+  // equality — the two engines agree on this rig to 1.72e-8 relative, and that is the claim.
+  check(std::abs(plainChf.ratio - 1.0572662907569492) <=
+                kAppPathCrossEngineRel * 1.0572662907569492 &&
+            std::abs(jetChf.ratio - 0.5447266661915164) <=
+                kAppPathCrossEngineRel * 0.5447266661915164,
+        "app-path: the native ratios agree with the web engine's realized pair to 1e-6 relative");
+  check(std::abs(plainChf.ratio / jetChf.jetMultiplier - jetChf.ratio) < 1e-12,
+        "app-path: the jet ratio IS the jet-less ratio over the applied multiplier");
+  check(plainChf.ratio > 1.0 && jetChf.ratio < 0.7,
+        "app-path: the same 253 W die moves from over plain Zuber CHF to below the "
+        "jet-margin warning threshold");
+
+  // The 1 mm rerun independently pins the same +z eligibility and mesh-independent multiplier.
+  std::optional<cryo::PlateSimInput> plainFineIn;
+  std::optional<cryo::PlateSimInput> jetFineIn;
+  const cryo::PlateSimResult plainFine =
+      runPresetAppPath(*props, "thermetery-2hp-404a-14900k", 0.001, plainFineIn);
+  const cryo::PlateSimResult jetFine =
+      runPresetAppPath(*props, "thermetery-2hp-404a-14900k-jet", 0.001, jetFineIn);
+  check(plainFine.ok && jetFine.ok && plainFine.solveForFloodedChf.has_value() &&
+            jetFine.solveForFloodedChf.has_value(),
+        "app-path 1 mm: both pool presets solve and stash CHF diagnostics");
+  if (plainFine.solveForFloodedChf.has_value() && jetFine.solveForFloodedChf.has_value()) {
+    const auto& plainFineChf = *plainFine.solveForFloodedChf;
+    const auto& jetFineChf = *jetFine.solveForFloodedChf;
+    check(plainFineChf.ratio == 1.0343136572192182 &&
+              jetFineChf.ratio == 0.53290096848732471,
+          "app-path 1 mm: realized NATIVE CHF ratios 103.43 % (jet-less) -> 53.29 % (jet)");
+    check(std::abs(plainFineChf.ratio / jetFineChf.jetMultiplier - jetFineChf.ratio) < 1e-12,
+          "app-path 1 mm: the jet ratio IS the jet-less ratio over the applied multiplier");
+    check(jetFineChf.jetApplied &&
+              jetFineChf.jetMultiplier == 1.9409115734114488,
+          "app-path 1 mm: the same jet credit is applied — the multiplier is mesh-independent, "
+          "and it is the ONE app-path scalar that is bitwise equal across the two engines");
+  }
+
+  // The disclosure surface. The two standing transfers (confined→unconfined configuration, and
+  // ρf/ρg ≈ 201 vs the fitted 28.7–96) fire on this preset BY DESIGN; the clamp warnings do not,
+  // because this geometry is inside every band the clamps guard.
+  check(hasCode(jet.warnings, "JET_CHF_TRANSFER") && !hasCode(plain.warnings, "JET_CHF_TRANSFER"),
+        "app-path: the jet preset discloses its correlation transfer; the jet-less one has "
+        "nothing to disclose");
+  check(!hasCode(jet.warnings, "JET_CHF_CAPPED") && !hasCode(jet.warnings, "JET_CHF_FLOORED") &&
+            !hasCode(jet.warnings, "JET_CHF_DROPPED"),
+        "app-path jet: no cap, no floor, no drop");
+  check(hasCode(plain.warnings, "FLOODED_CHF_MARGIN") &&
+            !hasCode(jet.warnings, "FLOODED_CHF_MARGIN"),
+        "app-path: plain is over CHF; the credited run is below the margin-warning threshold");
+  bool plainMarginCritical = false;
+  for (const cryo::SimWarning& w : plain.warnings)
+    if (w.code == "FLOODED_CHF_MARGIN" && w.severity == cryo::WarningSeverity::Critical)
+      plainMarginCritical = true;
+  check(plainMarginCritical,
+        "app-path: the plain margin row is CRITICAL while the credited run needs no margin row");
+}
+
 // E8β — the meshed Threadripper LOAD preset through the REAL native app path (applyPreset →
 // plate state (sources + ihsBlock) → plateInput → preparePlateRun → simulatePlate), the seam the
 // loadmap editor drives. The slab must reach the engine input, decorate the solve with the meshed
@@ -938,8 +1086,10 @@ int main() {
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
   checkSolveForAppPath();       // E5γ — session solveFor threads through the real app path
   checkShowcasePresetAppPaths(); // E7 — the four mode-showcase presets, app path
+  checkPoolPresetAppPath();     // E12β — the flooded-pool pair + the arc's realized jet values
   checkIhsAppPath();            // E8β — the meshed Threadripper preset through the app path
   checkCoupledMailbox();        // v0.5 — the coupled solve-for-power mailbox (submitPlateCoupled)
 #endif
   return failures == 0 ? 0 : 1;
 }
+

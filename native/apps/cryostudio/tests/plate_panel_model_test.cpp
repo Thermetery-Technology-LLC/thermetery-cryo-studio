@@ -1,9 +1,11 @@
 #include "ui/platelab/plate_panel_model.hpp"
 
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 
+#include "cryo/app/app_state.hpp"  // E12ε F7 — the warning-only footprint's save→reload round trip
 #include "cryo/plate/contact_materials.hpp"
 #include "ui/platelab/plate_lab_view_model.hpp"
 
@@ -546,6 +548,84 @@ int main() {
     // generically by the E5β block above.
     check(headerW < 340.0f && toggleCell < 340.0f,
           "reachability: both solve-for row cells are narrower than the 340us minimum column");
+  }
+
+  // E12β jet footprint policy. The target rect is PLATE-LOCAL (mesh-bbox-min origin), so a full
+  // cover is {0,0,W,D}; the enable toggle seeds exactly that (E3's F-1 finding: on a symmetric rig
+  // a proper sub-rect can leave the peak-flux face family untouched and the credit then moves
+  // nothing — a full cover is the demo-safe seed). Without bounds nothing is invented.
+  {
+    using cryostudio::ui::defaultJetUi;
+    using cryostudio::ui::jetCountFromField;
+    using cryostudio::ui::jetFootprintNote;
+    using cryostudio::ui::plateFootprintTarget;
+    const std::optional<std::array<std::array<double, 3>, 2>> bounds =
+        std::array<std::array<double, 3>, 2>{std::array<double, 3>{-0.03, -0.03, 0.0},
+                                             std::array<double, 3>{0.03, 0.03, 0.008}};
+    const cryo::FloodedJetTarget full = plateFootprintTarget(bounds);
+    check(full.x == 0.0 && full.y == 0.0 && full.w == 0.06 && full.d == 0.06,
+          "E12beta: the plate-covering target is {0,0,W,D} in plate-local metres");
+    const cryo::FloodedJetTarget none = plateFootprintTarget(std::nullopt);
+    check(none.w == 0.0 && none.d == 0.0,
+          "E12beta: without mesh bounds no footprint is invented");
+
+    const cryo::app::PlateJetUI seeded = defaultJetUi(bounds);
+    // The seed IS the struct's own defaults — E1's reference array (N9 / d 1 mm / pitch 5 mm /
+    // H 4 mm, inside the 6.2*d potential core) at 1 m/s — plus the covering footprint.
+    check(seeded.jets == 9 && seeded.nozzleDiameter == 1e-3 && seeded.pitch == 5e-3 &&
+              seeded.standoff == 4e-3 && seeded.drive == cryo::app::JetDrive::Velocity &&
+              seeded.nozzleVelocity == 1.0 && !seeded.chfMultiplier.has_value() &&
+              seeded.target.w == 0.06 && seeded.target.d == 0.06,
+          "E12beta: the enable seed is the reference array over the whole plate footprint");
+
+    check(jetCountFromField(1.0) == std::optional<int>(1) &&
+              jetCountFromField(static_cast<double>(cryo::FLOODED_JET_COUNT_MAX)) ==
+                  std::optional<int>(cryo::FLOODED_JET_COUNT_MAX),
+          "E12beta: the jet-count field accepts both inclusive structural bounds");
+    check(!jetCountFromField(0.0).has_value() && !jetCountFromField(1.5).has_value() &&
+              !jetCountFromField(static_cast<double>(cryo::FLOODED_JET_COUNT_MAX) + 1.0)
+                   .has_value() &&
+              !jetCountFromField(std::numeric_limits<double>::quiet_NaN()).has_value() &&
+              !jetCountFromField(std::numeric_limits<double>::infinity()).has_value(),
+          "E12beta: the jet-count field rejects zero, fractions, overflow and non-finite values");
+
+    check(!jetFootprintNote(full, bounds).has_value(),
+          "E12beta: a covering footprint draws no advisory");
+    check(jetFootprintNote(cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, bounds).has_value(),
+          "E12beta: a zero-extent footprint is called out (no face inside it)");
+    check(jetFootprintNote(cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}, bounds).has_value(),
+          "E12beta: a footprint reaching past the plate is called out");
+    check(!jetFootprintNote(cryo::FloodedJetTarget{0.01, 0.01, 0.02, 0.02}, bounds).has_value(),
+          "E12beta: an INTERIOR sub-rect is legal here — the envelope is the engine's, not the UI's");
+
+    // E12ε F7: the note is an ADVISORY, not a gate — the panel keeps the array enabled and lets
+    // the user save. So the loader has to give the SAME state back, or the advisory is a trap:
+    // the user is told "the solve grants no jet credit", saves, reloads, and the whole array is
+    // GONE. Before E12ε the readers rejected a zero-extent target and took the array with it.
+    for (const cryo::FloodedJetTarget& warned :
+         {cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.0},
+          cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}}) {
+      const std::optional<std::string> before = jetFootprintNote(warned, bounds);
+      check(before.has_value(), "E12eps F7: the control state IS a warned one");
+      cryo::app::AppState ui;
+      ui.plate.wettedMode = cryo::WettedMode::FloodedPool;
+      cryo::app::PlateJetUI authored = defaultJetUi(bounds);
+      authored.target = warned;
+      ui.plate.jet = authored;
+      const std::string bytes = ui.serializeDesign();
+      cryo::app::AppState back;
+      const bool loaded = back.loadDesign(bytes).ok && back.plate.jet.has_value();
+      check(loaded, "E12eps F7: a warning-only footprint reloads with the array intact");
+      if (!loaded) continue;
+      const cryo::FloodedJetTarget& after = back.plate.jet->target;
+      check(after.x == warned.x && after.y == warned.y && after.w == warned.w &&
+                after.d == warned.d,
+            "E12eps F7: the authored footprint round-trips VERBATIM");
+      check(jetFootprintNote(after, bounds) == before,
+            "E12eps F7: the panel renders the IDENTICAL advisory after the reload");
+      check(back.serializeDesign() == bytes,
+            "E12eps F7: save→load→save is byte-identical (the state is a fixed point)");
+    }
   }
 
   if (failures != 0) {
