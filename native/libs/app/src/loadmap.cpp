@@ -13,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -44,6 +45,33 @@ PlateFootprint plateFootprint(
   if (!meshBounds.has_value()) return PlateFootprint{0.06, 0.06};
   const std::array<std::array<double, 3>, 2>& b = *meshBounds;
   return PlateFootprint{b[1][0] - b[0][0], b[1][1] - b[0][1]};
+}
+
+std::vector<LoadMapPaintRect> loadMapPaintPlan(
+    const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm) {
+  std::vector<LoadMapPaintRect> plan;
+  plan.reserve(1 + (ihsBlock.has_value() ? 1 : 0) + sources.size());
+  plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Plate, 0, 0, Wmm, Dmm, -1});
+  if (ihsBlock.has_value()) {
+    const cryo::IhsBlockSpec& b = *ihsBlock;
+    plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Ihs,
+                                    toMm(b.x),
+                                    Dmm - toMm(b.y + b.d),
+                                    std::max(0.1, toMm(b.w)),
+                                    std::max(0.1, toMm(b.d)),
+                                    -1});
+  }
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    const cryo::HeatSourceRect& s = sources[i];
+    plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Source,
+                                    toMm(s.x),
+                                    Dmm - toMm(s.y + s.d),
+                                    std::max(0.1, toMm(s.w)),
+                                    std::max(0.1, toMm(s.d)),
+                                    static_cast<int>(i)});
+  }
+  return plan;
 }
 
 // --------------------------------------------------------------------------------------------
@@ -342,9 +370,20 @@ cryo::IhsBlockSpec withIhsBlockGeom(cryo::IhsBlockSpec block, GeomField f, doubl
   return block;
 }
 
+cryo::IhsBlockSpec centerIhsBlock(cryo::IhsBlockSpec block, double plateW, double plateD) {
+  block.x = std::max(0.0, (plateW - block.w) / 2.0);
+  block.y = std::max(0.0, (plateD - block.d) / 2.0);
+  return block;
+}
+
 cryo::IhsBlockSpec withIhsBlockThickness(cryo::IhsBlockSpec block, double thicknessMm) {
   block.thicknessMm = std::max(0.1, thicknessMm);
   return block;
+}
+
+void applyIhsBlock(AppState& st, std::optional<cryo::IhsBlockSpec> next) {
+  st.plate.ihsBlock = std::move(next);
+  st.markPlateInputChanged();
 }
 
 // --------------------------------------------------------------------------------------------

@@ -79,27 +79,9 @@ std::vector<uint8_t> planKeyframes(const TransientSchedule& sch, const Transient
   }
   // Regular stride frames from the leftover budget.
   const int64_t remaining = maxFrames - count - reservePeak;
-  if (!sch.macroBoundary.empty()) {
-    // DYNAMIC (D-E9β-8): regular frames only on macro boundaries; the stride counts boundaries.
-    std::vector<int64_t> cand;
-    for (int64_t s = 1; s < N; ++s)
-      if (sch.macroBoundary[static_cast<std::size_t>(s - 1)] == 1 &&
-          keep[static_cast<std::size_t>(s)] == 0)
-        cand.push_back(s);
-    const int64_t nCand = static_cast<int64_t>(cand.size());
-    int64_t stride = fr.keyframeStride.value_or(0);
-    if (stride <= 0 && remaining > 0)
-      stride = std::max<int64_t>(1, (nCand + remaining) / (remaining + 1));
-    if (stride > 0 && remaining > 0 && nCand > 0) {
-      while (stride < nCand && nCand / stride > remaining) stride *= 2;
-      int64_t added = 0;
-      for (int64_t j = stride - 1; j < nCand && added < remaining; j += stride) {
-        keep[static_cast<std::size_t>(cand[static_cast<std::size_t>(j)])] = 1;
-        added++;
-      }
-    }
-    return keep;
-  }
+  // Dynamic marches use the same schedule-step candidates as frozen marches. Endpoint pool
+  // state is stored after every step, so every retained field is now a valid replay base and K
+  // no longer leaks into frame placement.
   int64_t stride = fr.keyframeStride.value_or(0);
   if (stride <= 0 && remaining > 0) stride = std::max<int64_t>(1, (N + remaining) / (remaining + 1));
   if (stride > 0 && remaining > 0) {

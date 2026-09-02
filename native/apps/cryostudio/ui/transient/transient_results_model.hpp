@@ -38,6 +38,7 @@ struct TransientResultsSummary {
   double dtMaxS{0.0};
   int keyframesKept{0};
   bool cancelled{false};  ///< a partial result captured at a cooperative cancel
+  bool cancelledDuringSetup{false};  ///< no seed/step exists; show status + identity only
 
   // E9/β dynamic pool (D-E9β-9): whole-march pool readouts, shown IFF hasPool.
   bool hasPool{false};
@@ -69,7 +70,7 @@ struct TransientResultsSummary {
   // wall-clock stamp + a one-line spec echo. Shown as March-stats rows (present-IFF non-empty)
   // and preserved by the previous-run retention so run N and N-1 stay attributable.
   std::string runStampText;  ///< e.g. "2026-07-23 14:02:11"; "" ⇒ row hidden
-  std::string specEchoText;  ///< e.g. "dur 60.0 s · dt ≤ 1.000 s · frozen pool"; "" ⇒ hidden
+  std::string specEchoText;  ///< e.g. "dur 60.0 s · dt ≤ 1.000 s · frozen t=0 boundary"; "" ⇒ hidden
 };
 
 enum class TransientTone : std::uint8_t { Default, Hot, Ok, Warning, Critical };

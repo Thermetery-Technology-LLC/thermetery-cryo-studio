@@ -523,8 +523,10 @@ int main() {
     const std::string frozen = transientSpecEcho(d);
     check(frozen.find("dur ") != std::string::npos && frozen.find(" s") != std::string::npos,
           "echo: duration present");
-    check(frozen.find("frozen pool") != std::string::npos, "echo: frozen posture named");
-    check(frozen.find("limit") == std::string::npos, "echo: no limit clause when absent");
+    check(frozen.find("frozen t=0 boundary (unlimited)") != std::string::npos,
+          "echo: frozen posture names the unlimited t=0 boundary");
+    check(frozen.find("\xC2\xB7  limit ") == std::string::npos,
+          "echo: no junction-limit clause when absent");
     check(frozen.find("EXPERIMENTAL") == std::string::npos, "echo: no gamma badge when off");
     d.hasJunctionLimit = true;
     d.poolDynamic = true;
@@ -535,6 +537,31 @@ int main() {
     check(full.find("dynamic pool (K=8)") != std::string::npos, "echo: dynamic posture + K");
     check(full.find("\xCE\xB3 (EXPERIMENTAL)") != std::string::npos,
           "echo: the gamma badge rides the echo (never shed)");
+  }
+
+  // ---- transient explanatory copy ---------------------------------------------------------
+  {
+    const std::string scope = transientScopeNote();
+    check(scope.find("selected posture") != std::string::npos &&
+              scope.find("boil-off + loop dynamics are staged") == std::string::npos,
+          "copy: the window scope is posture-neutral rather than stale alpha-only copy");
+    const std::string frozen = transientPoolPostureNote(false);
+    check(frozen.find("t = 0") != std::string::npos &&
+              frozen.find("unlimited thermal reservoir") != std::string::npos &&
+              frozen.find("loop-capacity limits are not modeled") != std::string::npos,
+          "copy: frozen posture states the unlimited t=0 boundary and omitted limits");
+    const std::string dynamic = transientPoolPostureNote(true);
+    check(dynamic.find("advance every dt") != std::string::npos &&
+              dynamic.find("only its operating point") != std::string::npos &&
+              dynamic.find("every K steps") != std::string::npos &&
+              dynamic.find("capacity") != std::string::npos &&
+              dynamic.find("turndown") != std::string::npos,
+          "copy: dynamic posture separates per-dt pool physics from K-cadence cycle refresh");
+    const std::string pwl = transientPwlInterpolationNote();
+    check(pwl.find("linearly interpolated") != std::string::npos &&
+              pwl.find("Equal-time") != std::string::npos &&
+              pwl.find("endpoint power is held") != std::string::npos,
+          "copy: PWL behavior states interpolation, jumps, and endpoint holds");
   }
 
   // ---- [QW-3] staleness value-equivalence --------------------------------------------------

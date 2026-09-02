@@ -599,6 +599,32 @@ describe('E12beta jet footprint policy', () => {
   });
 });
 
+describe('voxel-size panel policy', () => {
+  it('leaves voxel resolution unbounded in both panels and delegates safety to engine cell caps', () => {
+    const web = readFileSync(
+      path.join(REPO_ROOT, 'src/ui/platelab/ControlsPanel.tsx'),
+      'utf8',
+    );
+    const webField = web.match(/<NumberField\s+value=\{voxelMm\}[\s\S]*?\/>/)?.[0];
+    expect(webField).toBeDefined();
+    expect(webField).not.toMatch(/\bmin=/);
+    expect(webField).not.toMatch(/\bmax=/);
+    expect(webField).toContain('step="any"');
+    expect(web).toContain('Voxel size must be greater than 0 mm.');
+
+    const native = readFileSync(
+      path.join(REPO_ROOT, 'native/apps/cryostudio/ui/platelab/controls_panel.cpp'),
+      'utf8',
+    );
+    const nativeField = native.match(
+      /plateNumberField\(ui, "Voxel size", voxelMm,[\s\S]*?"mm"\)/,
+    )?.[0];
+    expect(nativeField).toBeDefined();
+    expect(nativeField).toMatch(/std::nullopt,\s*std::nullopt/);
+    expect(native).toContain('Voxel size must be greater than 0 mm.');
+  });
+});
+
 // E12γ (R7, corrected by the E12γ review — lens 4 finding 1) the from-cycle drive's AUTHORING
 // GATE. The selector may offer "From cycle" only while the run would actually route through
 // runCoupledPlateSim, the only place the drive is ever resolved. The gate carries the two conjuncts

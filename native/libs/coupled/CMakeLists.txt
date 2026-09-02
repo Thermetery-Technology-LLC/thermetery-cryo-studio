@@ -82,3 +82,23 @@ if(CRYO_BUILD_COOLPROP)
     set_tests_properties("coupled::determinism_guard" PROPERTIES LABELS "determinism;coupled")
   endif()
 endif()
+
+# Issue #62: synthetic stage-1 predicates pin cooperative cancellation between capacity /
+# turndown probes without paying for a real CoolProp search. Keep the pure helper checks in the
+# ordinary CPU lane; a full build additionally exercises the public cancellation result shape.
+if(CRYO_BUILD_TESTS)
+  add_executable(coupled_stage1_cancel_test tests/stage1_cancel_test.cpp)
+  target_include_directories(coupled_stage1_cancel_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  if(CRYO_BUILD_COOLPROP)
+    target_link_libraries(coupled_stage1_cancel_test PRIVATE cryo_coupled)
+  else()
+    target_compile_definitions(coupled_stage1_cancel_test PRIVATE
+      CRYO_STAGE1_CANCEL_HELPERS_ONLY=1)
+    target_link_libraries(coupled_stage1_cancel_test PRIVATE cryo_cycle cryo_plate)
+  endif()
+  cryo_target_warnings(coupled_stage1_cancel_test)
+  cryo_fp_strict(coupled_stage1_cancel_test)
+  add_test(NAME "coupled::stage1_cancel" COMMAND coupled_stage1_cancel_test)
+  set_tests_properties("coupled::stage1_cancel" PROPERTIES LABELS "cpu;coupled")
+endif()

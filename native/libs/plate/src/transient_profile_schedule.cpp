@@ -285,7 +285,7 @@ TransientSchedule buildTransientSchedule(const TransientInput& input, const Tran
     return refuse("TRANSIENT_BAD_SPEC", "transient: step.maxSteps must be > 0");
   if (spec.maxStepCellProduct.has_value() && *spec.maxStepCellProduct <= 0)
     return refuse("TRANSIENT_BAD_SPEC", "transient: maxStepCellProduct must be > 0");
-  // E9/β (D-E9β-3): the macro cadence is part of the schedule contract.
+  // E9/β (D-E9β-3): the cycle-refresh cadence is part of the schedule contract.
   const bool poolDynamic = spec.pool.posture == PoolPosture::Dynamic;
   const int64_t macroK = spec.pool.macroStepK.value_or(kTransientDefaultMacroStepK);
   if (poolDynamic && macroK < 1)
@@ -405,8 +405,9 @@ TransientSchedule buildTransientSchedule(const TransientInput& input, const Tran
   }
 
   s.totalSteps = static_cast<int64_t>(s.timeS.size());
-  // E9/β (D-E9β-3): macro-window boundaries — every K-th schedule step ∪ forced nodes ∪ the
-  // final step. Populated only for the DYNAMIC posture (frozen keeps the α schedule shape).
+  // E9/β (D-E9β-3): cycle-refresh boundaries — every K-th schedule step ∪ forced nodes ∪
+  // the final step. Pool state and Robin updates still run every step; the terminal flag is
+  // retained for schedule/keyframe semantics but does not trigger a useless hook call.
   if (poolDynamic) {
     s.macroBoundary.assign(s.timeS.size(), 0);
     for (std::size_t i = 0; i < s.timeS.size(); ++i) {

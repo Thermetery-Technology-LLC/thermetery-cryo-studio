@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <optional>
 #include <thread>
+#include <vector>
 
 #include "cryo/app/engine_coordinator.hpp"
 #include "cryo/plate/sample.hpp"
@@ -17,6 +18,7 @@
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/stl.hpp"      // meshBounds (E8β plate footprint)
 #include "cryo/props.hpp"
+#include "transient_pool_context.hpp"
 #endif
 
 namespace {
@@ -906,6 +908,26 @@ void checkCoupledMailbox() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   check(!solver.busy(), "busy clears after the coupled batch drains");
 }
+
+void checkTransientPoolSetupCancellation() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  cryo::PlateSimInput plate;
+  plate.wettedMode = cryo::WettedMode::FloodedPool;
+  plate.flooded = cryo::FloodedPoolSpec{"R134a", 250000.0, std::nullopt};
+
+  int cancelPolls = 0;
+  std::vector<std::string> phases;
+  const cryostudio::TransientPoolRunContext context =
+      cryostudio::buildTransientPoolRunContext(
+          *props, plate, std::nullopt, [&]() { return ++cancelPolls >= 2; },
+          [&](const char* phase) { phases.emplace_back(phase); });
+  check(context.cancelled && !context.failed && context.error.empty(),
+        "transient pool setup cancellation is distinct from failure");
+  check(phases.size() == 1 && phases.front() == "building dynamic-pool property table...",
+        "transient pool setup publishes its property-table phase before cancellation");
+  check(!context.table.has_value() && !context.haveDynamics,
+        "cancelled transient pool setup publishes no partial run context");
+}
 #endif  // CRYO_HAVE_COOLPROP
 
 cryo::PlateSimInput sampleInput() {
@@ -1043,6 +1065,9 @@ void checkTransientMailbox() {
   }
   check(doneC.has_value() && doneC->token == std::optional(tokenC) && doneC->cancelled,
         "a cancel issued immediately after submit cancels that march (no capture-time window)");
+  check(doneC.has_value() && doneC->result != nullptr && doneC->result->ok &&
+            doneC->result->cancelled && !doneC->result->error.has_value(),
+        "worker cancellation publishes a successful cancelled completion, not a failure");
 
   for (int i = 0; i < 2000 && solver.busy(); ++i)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1089,7 +1114,7 @@ int main() {
   checkPoolPresetAppPath();     // E12β — the flooded-pool pair + the arc's realized jet values
   checkIhsAppPath();            // E8β — the meshed Threadripper preset through the app path
   checkCoupledMailbox();        // v0.5 — the coupled solve-for-power mailbox (submitPlateCoupled)
+  checkTransientPoolSetupCancellation();  // issue #62 — setup cancel + phase propagation
 #endif
   return failures == 0 ? 0 : 1;
 }
-

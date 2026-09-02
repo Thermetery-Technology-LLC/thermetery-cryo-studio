@@ -41,6 +41,26 @@ double gridDim(double extent, double dx) {
   return std::max(1.0, std::ceil(ratio - std::max(1e-9, 1e-6 * ratio)));
 }
 
+// One past the largest legal grid. This is an overflow sentinel, not a voxel-size floor: any
+// estimate reaching it must be refused by every supported total-cell cap.
+constexpr int64_t kGridEstimateOverflow = MAX_STRUCTURAL_CELLS + 1;
+
+int64_t boundedGridDim(double extent, double dx) {
+  const double ratio = extent / dx;
+  if (!std::isfinite(ratio)) return kGridEstimateOverflow;
+  const double dim = gridDim(extent, dx);
+  if (!std::isfinite(dim) || dim >= static_cast<double>(kGridEstimateOverflow))
+    return kGridEstimateOverflow;
+  return static_cast<int64_t>(dim);
+}
+
+int64_t boundedGridProduct(int64_t nx, int64_t ny, int64_t nz) {
+  if (nx > kGridEstimateOverflow / ny) return kGridEstimateOverflow;
+  const int64_t xy = nx * ny;
+  if (xy > kGridEstimateOverflow / nz) return kGridEstimateOverflow;
+  return xy * nz;
+}
+
 /** Jitter multipliers (× dx) tried in order until the crossing parity is even. */
 const double JITTERS[6] = {0, 1e-7, -3e-7, 1e-5, -3e-5, 1e-3};
 /** Incommensurate y-jitter factor so diagonal edges are escaped too. */
@@ -71,10 +91,10 @@ Bounds meshBounds(const std::vector<float>& p) {
 }  // namespace
 
 VoxelGridEstimate voxelGridEstimate(const std::array<double, 3>& extents, double voxelSize) {
-  const int64_t nx = static_cast<int64_t>(gridDim(extents[0], voxelSize));
-  const int64_t ny = static_cast<int64_t>(gridDim(extents[1], voxelSize));
-  const int64_t nz = static_cast<int64_t>(gridDim(extents[2], voxelSize));
-  return {nx, ny, nz, nx * ny * nz};
+  const int64_t nx = boundedGridDim(extents[0], voxelSize);
+  const int64_t ny = boundedGridDim(extents[1], voxelSize);
+  const int64_t nz = boundedGridDim(extents[2], voxelSize);
+  return {nx, ny, nz, boundedGridProduct(nx, ny, nz)};
 }
 
 VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,

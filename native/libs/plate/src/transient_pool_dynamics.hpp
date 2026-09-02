@@ -27,9 +27,7 @@ struct PoolRuntimeState {
   std::optional<SatInterp> interp;
   double P{0}, m{0}, m0{0}, level{0}, rhoMix{0}, Tsat{0}, cooperK{0};
   double Qpump{0}, mdotLoop{0};
-  double lastWindowQpool{0};
-  double windowQoutJ{0};
-  double tWindowStart{0};
+  double lastStepQpool{0};
   double boilOff{0}, peakP{0};
   bool exceededBadged{false};
   std::optional<double> exceededEnterS;
@@ -38,7 +36,7 @@ struct PoolRuntimeState {
   double gQs{0}, gLag1{0}, gLag2{0};
   double gFilmFrac{0};
   double ledLatentJ{0}, ledPoolSensJ{0}, ledWallSensJ{0}, ledDefectJ{0}, ledAbsNetJ{0};
-  int64_t nWindows{0}, nSlewClamped{0};
+  int64_t nSteps{0}, nSlewClamped{0};
 };
 
 /// Explicit march-owned references used by the dynamic pool closure.  Keeping ownership here
@@ -49,7 +47,6 @@ struct PoolMarchBindings {
   const cryo::SatTable& table;
   const PoolDynamics* dynamics;
   bool gammaOn;
-  int64_t totalSteps;
   double seedAppliedW;
   const std::optional<cryo::FloodedChargeResult>& seedCharge;
   const VoxelGrid& grid;
@@ -72,9 +69,10 @@ double levelFromMass(const FreeVolumeProfile& profile, double rhoMix, double mas
 
 void initializePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bindings);
 void appendPoolRow(TransientResult& result, const PoolRuntimeState& state, bool gammaOn,
-                   double poolDutyW);
+                   double poolDutyW, double pumpDutyW, double quasiStaticDutyW);
 bool advancePoolRuntime(PoolRuntimeState& state, const PoolMarchBindings& bindings,
-                        int64_t stepIndex, double timeS, const std::vector<double>& field,
+                        int64_t stepIndex, double timeS, double dtS, double poolDutyW,
+                        bool refreshCycle, const std::vector<double>& field,
                         std::string& error, const char*& warningCode);
 
 std::vector<cryo::conduction::RobinFace> rebuildPoolRobin(

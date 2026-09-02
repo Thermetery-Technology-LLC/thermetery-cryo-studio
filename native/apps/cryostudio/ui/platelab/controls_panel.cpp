@@ -902,11 +902,17 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   {
     mutedText("Voxel size");
     const double voxelMm = cryo::app::toMm(plate.voxelSize);
-    if (auto v = plateNumberField(ui, "Voxel size", voxelMm, 2, 0.25, 3.0, "mm")) {
+    // Resolution is hardware/workload policy, not a UI policy. Keep this field unbounded and let
+    // the engine's finite-positive validation plus the authored total/solid-cell caps govern it.
+    if (auto v = plateNumberField(ui, "Voxel size", voxelMm, 6, std::nullopt,
+                                  std::nullopt, "mm")) {
       plate.voxelSize = cryo::app::fromMm(*v);
       inputChanged = true;
     }
-    if (voxelMm < 0.5) warnText("Voxels under 0.5 mm can make the solve very slow.");
+    if (!std::isfinite(voxelMm) || voxelMm <= 0.0)
+      warnText("Voxel size must be greater than 0 mm.");
+    else if (voxelMm < 0.5)
+      warnText("Voxels under 0.5 mm can make the solve very slow.");
     if (const std::optional<double> cellEstimate =
             estimateGridCells(plate.meshBounds, plate.voxelSize)) {
       std::string note = "grid ≈ " + formatGridCells(*cellEstimate) + " cells";
@@ -1081,4 +1087,3 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 }
 
 }  // namespace cryostudio::ui
-

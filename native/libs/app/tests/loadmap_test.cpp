@@ -511,6 +511,50 @@ int main() {
   }
 
   // ============================================================================
+  // Native issue #61 — IHS centering, min-corner semantics, paint order, invalidation
+  // ============================================================================
+  {
+    const cryo::IhsBlockSpec slab{0.01, 0.005, 0.03, 0.02, 3.0};
+    const std::vector<HeatSourceRect> sources{
+        rect(0.015, 0.01, 0.01, 0.005, 200, std::string("die"))};
+    const std::vector<LoadMapPaintRect> plan = loadMapPaintPlan(slab, sources, 60.0, 50.0);
+    check(plan.size() == 3 && plan[0].kind == LoadMapPaintKind::Plate &&
+              plan[1].kind == LoadMapPaintKind::Ihs &&
+              plan[2].kind == LoadMapPaintKind::Source && plan[2].sourceIndex == 0,
+          "IHS paint plan: deterministic plate -> IHS -> source layering");
+    check(closeTo(plan[1].x, 10.0, 12) && closeTo(plan[1].y, 25.0, 12) &&
+              closeTo(plan[1].w, 30.0, 12) && closeTo(plan[1].d, 20.0, 12),
+          "IHS paint plan: x/y are lower-left min corner before the SVG y flip");
+    check(closeTo(plan[2].x, 15.0, 12) && closeTo(plan[2].y, 35.0, 12),
+          "IHS paint plan: source remains in its normal top layer coordinates");
+  }
+  {
+    const cryo::IhsBlockSpec slab{0.004, 0.009, 0.03, 0.02, 2.5};
+    const cryo::IhsBlockSpec centered = centerIhsBlock(slab, 0.06, 0.05);
+    check(closeTo(centered.x, 0.015, 12) && closeTo(centered.y, 0.015, 12),
+          "centerIhsBlock: centers the footprint on both plate axes");
+    check(centered.w == slab.w && centered.d == slab.d &&
+              centered.thicknessMm == slab.thicknessMm,
+          "centerIhsBlock: preserves footprint extents and thickness");
+    const cryo::IhsBlockSpec oversized =
+        centerIhsBlock(cryo::IhsBlockSpec{0.01, 0.01, 0.08, 0.06, 3.0}, 0.06, 0.05);
+    check(oversized.x == 0.0 && oversized.y == 0.0,
+          "centerIhsBlock: oversized axes clamp to the plate min corner");
+  }
+  {
+    AppState st;
+    const std::uint64_t revision = st.plateInputRevision;
+    const cryo::IhsBlockSpec slab{0.01, 0.01, 0.04, 0.04, 3.0};
+    applyIhsBlock(st, slab);
+    check(st.plate.ihsBlock.has_value() && st.plate.ihsBlock->x == slab.x &&
+              st.plateInputRevision == revision + 1,
+          "applyIhsBlock: an IHS edit advances the plate input revision exactly once");
+    applyIhsBlock(st, std::nullopt);
+    check(!st.plate.ihsBlock.has_value() && st.plateInputRevision == revision + 2,
+          "applyIhsBlock: disabling IHS also advances the plate input revision");
+  }
+
+  // ============================================================================
   // applyPreset — all three presets + unknown + byte-exact warn
   // ============================================================================
   {

@@ -22,12 +22,14 @@ import {
   applyLoadPreset,
   beginDrag,
   beginMarquee,
+  centerIhsBlock,
   classifyRectSlab,
   defaultIhsBlock,
   dragSources,
   endDrag,
   endMarquee,
   initialLoadMapUiState,
+  ihsSvgRect,
   marqueeBand,
   moveMarquee,
   plateFootprint,
@@ -238,6 +240,10 @@ export default function LoadMapEditor() {
     if (!ihsBlock) return;
     setPlate({ ihsBlock: withIhsBlockThickness(ihsBlock, mm) });
   };
+  const centerIhs = () => {
+    if (!ihsBlock) return;
+    setPlate({ ihsBlock: centerIhsBlock(ihsBlock, plateW, plateD) });
+  };
 
   // E8β (D-E8-3) meshed calculator apply: the IHS layer writes the mesh slab thickness (seeding a
   // default footprint over the sources when none exists yet); the TIM layers write this source's
@@ -283,6 +289,31 @@ export default function LoadMapEditor() {
       >
         {/* plate footprint, top-down; svg y runs opposite to plate y */}
         <rect className="lm-outline" x={0} y={0} width={Wmm} height={Dmm} rx={1} />
+        {ihsBlock
+          ? (() => {
+              const rect = ihsSvgRect(ihsBlock, Dmm);
+              return (
+                <g className="lm-ihs-layer">
+                  <rect
+                    className="lm-ihs"
+                    x={rect.x}
+                    y={rect.y}
+                    width={rect.w}
+                    height={rect.d}
+                  >
+                    <title>Meshed IHS footprint beneath the heat sources</title>
+                  </rect>
+                  <text
+                    className="lm-ihs-label"
+                    x={rect.x + rect.w / 2}
+                    y={rect.y + rect.d / 2}
+                  >
+                    IHS
+                  </text>
+                </g>
+              );
+            })()
+          : null}
         {sources.map((s, i) => {
           const { x: sx, y: sy, w: sw, d: sd } = sourceSvgRect(s, Dmm);
           const isSel = ui.selected.has(i);
@@ -309,11 +340,16 @@ export default function LoadMapEditor() {
                 y={sy - 1}
                 width={2}
                 height={2}
+                aria-label={`Source ${i + 1} cyan upper-right resize-only handle`}
                 onPointerDown={(e) => startDrag(e, i, 'resize')}
                 onPointerMove={moveDrag}
                 onPointerUp={finishDrag}
                 onPointerCancel={finishDrag}
-              />
+              >
+                <title>
+                  Cyan upper-right handle: resize only; drag the source body to move it
+                </title>
+              </rect>
             </g>
           );
         })}
@@ -332,6 +368,10 @@ export default function LoadMapEditor() {
             })()
           : null}
       </svg>
+      <p className="hint lm-coordinate-hint">
+        x min / y min locate each footprint&apos;s lower-left (minimum) corner from the plate&apos;s
+        lower-left; the cyan upper-right grip resizes only (drag the source body to move it).
+      </p>
 
       <div className="lm-preset-row">
         <select
@@ -374,23 +414,47 @@ export default function LoadMapEditor() {
           mesh (spreading-resolved) rather than a lumped R″. D-E8γ-3 retired the D-E8-2 mode
           restriction — the slab is adiabatic on its load-face region in every wetted mode. */}
       <div className="src-calc" onClick={(e) => e.stopPropagation()}>
-        <label
-          className="vp-check"
-          title="Enable a fused copper IHS/lid slab under the sources — solved in the mesh (spreading-resolved), not a lumped R″."
-        >
-          <input
-            type="checkbox"
-            checked={ihsActive}
-            onChange={(e) => toggleIhs(e.currentTarget.checked)}
-          />
-          <span>Meshed IHS block</span>
-        </label>
+        <div className="lm-ihs-head">
+          <label
+            className="vp-check"
+            title="Enable a fused copper IHS/lid slab under the sources — solved in the mesh (spreading-resolved), not a lumped R″."
+          >
+            <input
+              type="checkbox"
+              checked={ihsActive}
+              onChange={(e) => toggleIhs(e.currentTarget.checked)}
+            />
+            <span>Meshed IHS block</span>
+          </label>
+          {ihsActive ? (
+            <button
+              type="button"
+              className="pl-btn lm-ihs-center"
+              title="Center the IHS footprint on the plate; x/y remain its minimum corner"
+              aria-label="Center IHS block on plate"
+              onClick={centerIhs}
+            >
+              Center IHS
+            </button>
+          ) : null}
+        </div>
         {ihsActive ? (
           <>
+            <p className="hint lm-ihs-origin">
+              x min / y min = lower-left (minimum) corner
+            </p>
             <div className="src-geom src-calc-grid">
               {(['x', 'y', 'w', 'd'] as const).map((field) => (
-                <label key={field} className="src-geom-cell">
-                  <span>{field}</span>
+                <label
+                  key={field}
+                  className="src-geom-cell"
+                  title={
+                    field === 'x' || field === 'y'
+                      ? `${field} is measured to the IHS footprint's lower-left (minimum) corner`
+                      : undefined
+                  }
+                >
+                  <span>{field === 'x' || field === 'y' ? `${field} min` : field}</span>
                   <NumberField
                     value={toMm(ihsBlock[field])}
                     digits={1}
@@ -486,8 +550,11 @@ export default function LoadMapEditor() {
               {fmt(fluxWcm2(s), 1)} W/cm²
             </span>
             <div className="src-geom" onClick={(e) => e.stopPropagation()}>
-              <label className="src-geom-cell">
-                <span>x</span>
+              <label
+                className="src-geom-cell"
+                title="x is measured to the source footprint's lower-left (minimum) corner"
+              >
+                <span>x min</span>
                 <NumberField
                   value={toMm(s.x)}
                   digits={1}
@@ -498,8 +565,11 @@ export default function LoadMapEditor() {
                   onCommit={(mm) => commitGeometry(i, 'x', mm)}
                 />
               </label>
-              <label className="src-geom-cell">
-                <span>y</span>
+              <label
+                className="src-geom-cell"
+                title="y is measured to the source footprint's lower-left (minimum) corner"
+              >
+                <span>y min</span>
                 <NumberField
                   value={toMm(s.y)}
                   digits={1}

@@ -78,6 +78,25 @@ int main() {
           "rows: empty source → T_max fallback");
   }
 
+  // ---- cancellation before the t=0 seed ---------------------------------------------------
+  {
+    TransientResultsSummary s;
+    s.cancelled = true;
+    s.cancelledDuringSetup = true;
+    s.runStampText = "2026-09-02 10:00:00";
+    s.specEchoText = "dur 60.0 s · frozen t=0 boundary (unlimited)";
+    const std::vector<TransientResultRow> rows = presentTransientResults(s);
+    const TransientResultRow* status = find(rows, "Status");
+    check(status != nullptr && status->value == "Cancelled during setup" &&
+              status->tone == TransientTone::Warning,
+          "rows: setup cancellation is a status, not a failed or zero-valued march");
+    check(find(rows, "Run at") != nullptr && find(rows, "Spec") != nullptr,
+          "rows: setup cancellation retains submit identity");
+    check(find(rows, "Peak T_j") == nullptr && find(rows, "Energy in") == nullptr &&
+              find(rows, "Steps") == nullptr,
+          "rows: setup cancellation does not invent march measurements");
+  }
+
   // ---- junction limit reached -------------------------------------------------------------
   {
     TransientResultsSummary s;
@@ -259,12 +278,13 @@ int main() {
     check(find(bare, "Run at") == nullptr && find(bare, "Spec") == nullptr,
           "qw4: identity rows hidden when the shell stamped nothing");
     s.runStampText = "2026-07-23 14:02:11";
-    s.specEchoText = "dur 60.0 s  \xC2\xB7  dt \xE2\x89\xA4 1.000 s  \xC2\xB7  frozen pool";
+    s.specEchoText =
+        "dur 60.0 s  \xC2\xB7  dt \xE2\x89\xA4 1.000 s  \xC2\xB7  frozen t=0 boundary (unlimited)";
     const std::vector<TransientResultRow> stamped = presentTransientResults(s);
     const TransientResultRow* at = find(stamped, "Run at");
     check(at != nullptr && at->value == "2026-07-23 14:02:11", "qw4: Run-at row echoes the stamp");
     const TransientResultRow* spec = find(stamped, "Spec");
-    check(spec != nullptr && spec->value.find("frozen pool") != std::string::npos,
+    check(spec != nullptr && spec->value.find("frozen t=0 boundary (unlimited)") != std::string::npos,
           "qw4: Spec row echoes the submitted spec");
 
     // previousMarchLine: peak + time always; limit clause tracks the limit fields; the stamp

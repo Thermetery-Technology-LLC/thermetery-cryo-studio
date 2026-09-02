@@ -5,12 +5,14 @@ import {
   applyLoadPreset,
   beginDrag,
   beginMarquee,
+  centerIhsBlock,
   classifyRectSlab,
   defaultIhsBlock,
   dragSources,
   endDrag,
   endMarquee,
   initialLoadMapUiState,
+  ihsSvgRect,
   marqueeBand,
   moveMarquee,
   plateFootprint,
@@ -462,6 +464,25 @@ describe('E8β meshed-IHS block helpers (D-E8-1/2/3)', () => {
     // Thickness floors at 0.1 mm.
     expect(withIhsBlockThickness(slab, 0).thicknessMm).toBe(0.1);
     expect(withIhsBlockThickness(slab, 2.5).thicknessMm).toBe(2.5);
+  });
+
+  it('centers the current IHS footprint without changing its size or thickness', () => {
+    const offCenter = { ...slab, x: 0.002, y: 0.004, w: 0.0247, d: 0.0143, thicknessMm: 2.5 };
+    const centered = centerIhsBlock(offCenter, 0.06, 0.05);
+    expect(centered.x).toBeCloseTo(0.01765, 12);
+    expect(centered.y).toBeCloseTo(0.01785, 12);
+    expect(centered).toMatchObject({ w: 0.0247, d: 0.0143, thicknessMm: 2.5 });
+    expect(offCenter).toEqual({ ...slab, x: 0.002, y: 0.004, w: 0.0247, d: 0.0143, thicknessMm: 2.5 });
+  });
+
+  it('maps an IHS min-corner footprint into the SVG flipped-y coordinate system', () => {
+    expect(ihsSvgRect(slab, 60)).toEqual({ x: 10, y: 10, w: 40, d: 40 });
+    expect(ihsSvgRect({ ...slab, y: 0.005, d: 0.02 }, 60)).toEqual({
+      x: 10,
+      y: 35,
+      w: 40,
+      d: 20,
+    });
   });
 
   it('applyLoadPreset carries a centered slab for a meshed preset, none for a lumped one', () => {

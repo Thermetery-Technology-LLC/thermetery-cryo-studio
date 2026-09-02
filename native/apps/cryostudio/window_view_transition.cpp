@@ -35,4 +35,25 @@ WindowViewTransitionPlan planWindowViewTransition(
   return plan;
 }
 
+TransientWindowFramePlan planTransientWindowFrame(
+    cryo::app::AppView activeView, bool requestedOpen, bool windowWasOpen) {
+  if (!requestedOpen) return {};
+
+  if (activeView != cryo::app::AppView::Platelab) {
+    // Preserve the logical-open latch, but do not call ImGui::Begin while Plate Lab's dockspace is
+    // absent. That leaves the persisted DockId untouched until its owner workspace returns.
+    return TransientWindowFramePlan{
+        .draw = false,
+        .seedDraft = false,
+        .windowWasOpenAfterFrame = windowWasOpen,
+    };
+  }
+
+  return TransientWindowFramePlan{
+      .draw = true,
+      .seedDraft = !windowWasOpen,
+      .windowWasOpenAfterFrame = true,
+  };
+}
+
 }  // namespace cryostudio

@@ -55,6 +55,11 @@ constexpr ImU32 kHot = IM_COL32(0xff, 0x8a, 0x3d, 255);  // --hot (lm-rect strok
 // .lm-rect fill rgba(255,138,42, .26); .selected .42.
 constexpr ImU32 kRectFill = IM_COL32(0xff, 0x8a, 0x2a, 66);       // 0.26 * 255 ≈ 66
 constexpr ImU32 kRectFillSel = IM_COL32(0xff, 0x8a, 0x2a, 107);   // 0.42 * 255 ≈ 107
+// IHS footprint: cool cyan and deliberately translucent. It is painted between the plate and
+// source layers, so overlapping orange source rectangles and labels stay authoritative.
+constexpr ImU32 kIhsFill = IM_COL32(0x53, 0xd7, 0xf0, 38);
+constexpr ImU32 kIhsBorder = IM_COL32(0x53, 0xd7, 0xf0, 190);
+constexpr ImU32 kIhsText = IM_COL32(0x9a, 0xe9, 0xf7, 220);
 // .lm-marquee fill rgba(90,200,250, .12); stroke --accent (dashed in the web — a thin solid
 // outline here; the dash pattern is a recorded rendering deviation, ImDrawList has no dashes).
 constexpr ImU32 kMarqueeFill = IM_COL32(90, 200, 250, 31);  // 0.12 * 255 ≈ 31
@@ -315,25 +320,34 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                     kPanel2, 6.0f * uiScale());
   dl->AddRect(canvasOrigin, ImVec2(canvasOrigin.x + availW, canvasOrigin.y + availH), kBorder,
               6.0f * uiScale());
-  // plate outline (rounded rect, rx 1 mm), fill --panel / stroke --border.
-  {
-    const ImVec2 a = toScreen(0, 0);
-    const ImVec2 b = toScreen(Wmm, Dmm);
-    dl->AddRectFilled(a, b, kPanel, static_cast<float>(1.0 * effPxPerMm));
-    dl->AddRect(a, b, kBorder, static_cast<float>(1.0 * effPxPerMm));
-  }
-  for (std::size_t i = 0; i < sources.size(); ++i) {
-    const HeatSourceRect& s = sources[i];
-    const double sx = ca::toMm(s.x);
-    const double sy = Dmm - ca::toMm(s.y + s.d);
-    const double sw = std::max(0.1, ca::toMm(s.w));
-    const double sd = std::max(0.1, ca::toMm(s.d));
-    const bool sel = lm.selected.count(static_cast<int>(i)) > 0;  // .selected (multi-select)
+  // Consume the pure plan in order: plate -> IHS -> sources. This makes overlap deterministic
+  // and keeps sources legible above the translucent IHS footprint.
+  for (const ca::LoadMapPaintRect& item :
+       ca::loadMapPaintPlan(st.plate.ihsBlock, sources, Wmm, Dmm)) {
+    const ImVec2 a = toScreen(item.x, item.y);
+    const ImVec2 b = toScreen(item.x + item.w, item.y + item.d);
+    if (item.kind == ca::LoadMapPaintKind::Plate) {
+      dl->AddRectFilled(a, b, kPanel, static_cast<float>(1.0 * effPxPerMm));
+      dl->AddRect(a, b, kBorder, static_cast<float>(1.0 * effPxPerMm));
+      continue;
+    }
+    if (item.kind == ca::LoadMapPaintKind::Ihs) {
+      const float rounding = static_cast<float>(0.5 * effPxPerMm);
+      dl->AddRectFilled(a, b, kIhsFill, rounding);
+      dl->AddRect(a, b, kIhsBorder, rounding, 0, 1.0f * uiScale());
+      const char* label = "IHS";
+      const ImVec2 ts = ImGui::CalcTextSize(label);
+      const ImVec2 mid = toScreen(item.x + item.w / 2.0, item.y + item.d / 2.0);
+      dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), kIhsText, label);
+      continue;
+    }
 
-    const ImVec2 a = toScreen(sx, sy);
-    const ImVec2 b = toScreen(sx + sw, sy + sd);
+    const std::size_t i = static_cast<std::size_t>(item.sourceIndex);
+    const HeatSourceRect& s = sources[i];
+    const bool sel = lm.selected.count(item.sourceIndex) > 0;  // .selected (multi-select)
     dl->AddRectFilled(a, b, sel ? kRectFillSel : kRectFill);
-    dl->AddRect(a, b, kHot, 0.0f, 0, (sel ? 2.0f : 1.0f) * uiScale());  // .selected -> heavier accent stroke
+    dl->AddRect(a, b, kHot, 0.0f, 0,
+                (sel ? 2.0f : 1.0f) * uiScale());  // .selected -> heavier accent stroke
 
     // Centered label — s.label ?? `src {i+1}`: NULLISH coalescing, so an
     // empty-string label renders BLANK (web behavior; the truthy test is only for
@@ -341,12 +355,12 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const std::string label =
         s.label.has_value() ? *s.label : ("src " + std::to_string(i + 1));
     const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
-    const ImVec2 mid = toScreen(sx + sw / 2.0, sy + sd / 2.0);
+    const ImVec2 mid = toScreen(item.x + item.w / 2.0, item.y + item.d / 2.0);
     dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), kText32, label.c_str());
 
     // resize grip (2×2 mm), fill --accent.
-    const ImVec2 g0 = toScreen(sx + sw - 1.0, sy - 1.0);
-    const ImVec2 g1 = toScreen(sx + sw + 1.0, sy + 1.0);
+    const ImVec2 g0 = toScreen(item.x + item.w - 1.0, item.y - 1.0);
+    const ImVec2 g1 = toScreen(item.x + item.w + 1.0, item.y + 1.0);
     dl->AddRectFilled(g0, g1, kAccent32);
   }
   // Marquee band, painted last like the web svg child: derived from start..cur.
@@ -359,6 +373,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   }
   // advance the ImGui cursor past the canvas (InvisibleButton left it mid-canvas).
   ImGui::SetCursorScreenPos(ImVec2(canvasOrigin.x, canvasOrigin.y + availH + 8.0f * uiScale()));
+  ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+  ImGui::TextWrapped(
+      "%s", "x/y locate each footprint's lower-left (minimum) corner from the plate's "
+            "lower-left; drag a source's upper-right grip to resize it.");
+  ImGui::PopStyleColor();
 
   // ============================================================================
   // Preset row
@@ -421,10 +440,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const bool ihsActive = st.plate.ihsBlock.has_value();
     bool enabled = ihsActive;
     if (ImGui::Checkbox("Meshed IHS block", &enabled)) {
-      st.plate.ihsBlock = enabled
-                              ? std::optional<cryo::IhsBlockSpec>(
-                                    ca::defaultIhsBlock(sources, plateW, plateD))
-                              : std::nullopt;
+      ca::applyIhsBlock(st, enabled
+                               ? std::optional<cryo::IhsBlockSpec>(
+                                     ca::defaultIhsBlock(sources, plateW, plateD))
+                               : std::nullopt);
     }
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s",
@@ -432,13 +451,14 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                         "mesh (spreading-resolved), not a lumped R″.");
     if (st.plate.ihsBlock.has_value()) {
       const cryo::IhsBlockSpec blk = *st.plate.ihsBlock;
+      textColored(kMuted, "x min / y min = lower-left (minimum) corner");
       const struct {
         const char* lbl;
         ca::GeomField f;
         double mm;
       } cells[4] = {
-          {"x", ca::GeomField::X, ca::toMm(blk.x)},
-          {"y", ca::GeomField::Y, ca::toMm(blk.y)},
+          {"x min", ca::GeomField::X, ca::toMm(blk.x)},
+          {"y min", ca::GeomField::Y, ca::toMm(blk.y)},
           {"w", ca::GeomField::W, ca::toMm(blk.w)},
           {"d", ca::GeomField::D, ca::toMm(blk.d)},
       };
@@ -451,9 +471,13 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                                                    std::nullopt, "mm", false, kLoadMapFieldWidthPx);
         ImGui::PopID();
         if (v.has_value() && st.plate.ihsBlock.has_value())
-          st.plate.ihsBlock =
-              ca::withIhsBlockGeom(*st.plate.ihsBlock, cells[c].f, *v, plateW, plateD);
+          ca::applyIhsBlock(
+              st, ca::withIhsBlockGeom(*st.plate.ihsBlock, cells[c].f, *v, plateW, plateD));
       }
+      if (ImGui::SmallButton("Center IHS"))
+        ca::applyIhsBlock(st, ca::centerIhsBlock(*st.plate.ihsBlock, plateW, plateD));
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", "Center the IHS footprint on the plate; x/y remain its min corner");
       sameLineWrap(numberCellWidth("t IHS", "mm"));
       textColored(kMuted, "t IHS");
       if (ImGui::IsItemHovered())
@@ -463,7 +487,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
           plateNumberField(ui, "##ihs_t", st.plate.ihsBlock->thicknessMm, 2, 0.1, std::nullopt,
                            "mm", false, kLoadMapFieldWidthPx);
       if (tv.has_value())
-        st.plate.ihsBlock = ca::withIhsBlockThickness(*st.plate.ihsBlock, *tv);
+        ca::applyIhsBlock(st, ca::withIhsBlockThickness(*st.plate.ihsBlock, *tv));
       ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
       ImGui::TextWrapped("%s",
                          "The IHS inherits the plate material (single-material — a different-k "
@@ -562,8 +586,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ca::GeomField field;
       double mm;
     } posCells[2] = {
-        {"x", ca::GeomField::X, ca::toMm(gs.x)},
-        {"y", ca::GeomField::Y, ca::toMm(gs.y)},
+        {"x min", ca::GeomField::X, ca::toMm(gs.x)},
+        {"y min", ca::GeomField::Y, ca::toMm(gs.y)},
     };
     for (int c = 0; c < 2; ++c) {
       if (c > 0) sameLineWrap(numberCellWidth(posCells[c].lbl, "mm"));

@@ -22,6 +22,7 @@
 // ============================================================================================
 #pragma once
 
+#include <functional>
 #include <string>
 
 #include "cryo/props.hpp"  // PropsAPI
@@ -31,17 +32,25 @@ namespace cryo::coupled {
 
 struct TransientLoopCapacity {
   bool ok{false};
-  std::string error;        ///< set iff !ok (e.g. the cycle does not converge at its reference)
+  bool cancelled{false};    ///< cooperative setup cancellation; error remains empty
+  std::string error;        ///< set iff !ok && !cancelled (e.g. reference does not converge)
   double QrefW{0};          ///< the resolved reference load
   double capacityW{0};      ///< stage-1 x (strict predicate); the search cap when !bounded
   bool bounded{false};      ///< false ⇒ feasible even at the search cap
   double turndownFloorW{0};
 };
 
+using TransientCancelPredicate = std::function<bool()>;
+using TransientSetupPhaseCallback = std::function<void(const char*)>;
+
 /// Stage-1 capacity + turndown floor for the transient march (D-E9β-6). One deterministic
 /// evaluation per march; the march compares each macro window's pool duty against capacityW.
+/// `shouldCancel` is polled between cycle solves; cancellation returns `cancelled=true`,
+/// `ok=false`, and an empty error. `onPhase` receives indeterminate-progress setup notes.
 TransientLoopCapacity evaluateTransientLoopCapacity(const cryo::SystemSpec& cycleSpec,
-                                                    cryo::PropsAPI& props);
+                                                    cryo::PropsAPI& props,
+                                                    const TransientCancelPredicate& shouldCancel = {},
+                                                    const TransientSetupPhaseCallback& onPhase = {});
 
 struct TransientCycleDraw {
   bool ok{false};

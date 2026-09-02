@@ -134,8 +134,8 @@ struct ShellState {
 
   // E9/α transient (native-only, D-E9-12) -----------------------------------------------------
   // Own view-model/state slice — NOT a mirror of plate_panel_model/results_panel_model. The
-  // floating "Transient load" window (opened from the Simulate menu, QW-1) owns its own field
-  // viewport preferences (transient.viewport) + this cache.
+  // dockable Plate Lab "Transient load" window (opened from the Simulate menu, QW-1) owns its
+  // own field viewport preferences (transient.viewport) + this cache.
   cryostudio::ui::TransientUiState transient;
   cryostudio::ui::PlateViewportCache transientViewportCache;
   /// Integration seam 2d: the transient window's scrubbed-field viewport gets its OWN
@@ -148,7 +148,7 @@ struct ShellState {
   /// last snapshot (chart series, summary, scrubbed field, refusal text) here.
   struct TransientRunState {
     bool running{false};        ///< submit → takeTransientResult lifecycle (shell-side)
-    bool windowWasOpen{false};  ///< open-transition detector (seeds the spec draft from the store)
+    bool windowWasOpen{false};  ///< logical-open latch; survives hidden non-Plate-Lab workspaces
     std::shared_ptr<const cryo::plate::TransientResult> result;  ///< last finished (maybe partial)
     cryostudio::ui::TransientResultsSummary summary;
     bool haveSummary{false};
@@ -956,7 +956,18 @@ void drainTransientMailboxes(ShellState& st) {
     if (r != nullptr) {
       for (const cryo::SimWarning& w : r->warnings)
         run.warningLines.push_back(w.code + ": " + w.message);
-      if (!r->ok) {
+      if (r->ok && r->cancelled && r->timeS.empty()) {
+        // Setup cancellation is a successful completion with no seed/series. Present a focused
+        // status instead of manufacturing zero-valued peak/energy rows or treating it as a
+        // refusal. There is deliberately no scrub/export context for this shape.
+        cui::TransientResultsSummary sum;
+        sum.cancelled = true;
+        sum.cancelledDuringSetup = true;
+        sum.runStampText = run.runStampText;
+        sum.specEchoText = run.specEchoText;
+        run.summary = std::move(sum);
+        run.haveSummary = true;
+      } else if (!r->ok) {
         // Honest refusal (TRANSIENT_UNSUPPORTED_MODE / MATERIAL_INCAPABLE / BAD_SPEC / …) —
         // surfaced by the results section (seam 2e).
         run.error = r->error.has_value() ? *r->error : std::string("transient march failed");
@@ -1450,13 +1461,19 @@ void buildUi(ShellState& st) {
     case cryo::app::AppView::Results:  drawResultsWindow(st); break;
   }
 
-  // E9/α transient march window — native-only, floating (view-independent, like About/Credits).
+  // E9/α transient march window — native-only and owned by the Plate Lab dockspace. Its
+  // logical-open state is session-global, but the window is not submitted while another
+  // workspace is active: Dear ImGui would otherwise detach its unresolved Plate Lab DockId and
+  // surface it as a floating window over that workspace (issue #63).
   // The controller seam + live-data snapshot are shell-assembled from Lane C's REAL mailboxes
   // (integration): drain runs EVERY frame (results return once, even with the window closed);
   // the scrubbed-field viewport draws through its DEDICATED transientFieldTex (seam 2d).
   drainTransientMailboxes(st);
-  if (st.transient.open) {
-    if (!st.transientRun.windowWasOpen) {
+  const cryostudio::TransientWindowFramePlan transientFrame =
+      cryostudio::planTransientWindowFrame(view, st.transient.open,
+                                           st.transientRun.windowWasOpen);
+  if (transientFrame.draw) {
+    if (transientFrame.seedDraft) {
       // Window just opened: seed the editable draft from the persisted design config (D-E9-7).
       if (st.app.plate.transient.has_value()) {
         cryostudio::ui::seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
@@ -1467,15 +1484,13 @@ void buildUi(ShellState& st) {
       (void)cryostudio::ui::seedJunctionLimitFromSolveFor(
           st.transient.spec, st.app.plate.solveFor.enabled, st.app.plate.solveFor.maxJunctionTemp);
     }
-    st.transientRun.windowWasOpen = true;
     cryostudio::ui::TransientController controller = makeTransientController(st);
     cryostudio::ui::TransientLiveData live = takeTransientLiveData(st);
     cryostudio::ui::drawTransientWindow(st.app, st.transient, controller, live,
                                         makePlateViewportGeometry(st), st.transientViewportCache,
                                         makeTransientViewportDeps(st), st.app.plate.material.k);
-  } else {
-    st.transientRun.windowWasOpen = false;
   }
+  st.transientRun.windowWasOpen = transientFrame.windowWasOpenAfterFrame;
 
   // About / Credits — the embedded third-party manifest (opened from Help > About). License
   // compliance for the proprietary product: every bundled component is permissive. View-independent

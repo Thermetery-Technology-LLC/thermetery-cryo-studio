@@ -551,6 +551,29 @@ export function withIhsBlockThickness(ihsBlock: IhsBlockSpec, thicknessMm: numbe
   return { ...ihsBlock, thicknessMm: Math.max(0.1, thicknessMm) };
 }
 
+/** Center the current slab footprint on the plate without changing its size or thickness. */
+export function centerIhsBlock(
+  ihsBlock: IhsBlockSpec,
+  plateW: number,
+  plateD: number,
+): IhsBlockSpec {
+  return {
+    ...ihsBlock,
+    x: Math.max(0, (plateW - ihsBlock.w) / 2),
+    y: Math.max(0, (plateD - ihsBlock.d) / 2),
+  };
+}
+
+/** Rendered IHS footprint in SVG millimetres, using the same flipped-y convention as sources. */
+export function ihsSvgRect(ihsBlock: IhsBlockSpec, Dmm: number): RectXYWD {
+  return {
+    x: toMm(ihsBlock.x),
+    y: Dmm - toMm(ihsBlock.y + ihsBlock.d),
+    w: Math.max(0.1, toMm(ihsBlock.w)),
+    d: Math.max(0.1, toMm(ihsBlock.d)),
+  };
+}
+
 /** Rendered source rectangle in SVG millimetres (including the visual floor). */
 export function sourceSvgRect(source: HeatSourceRect, Dmm: number): RectXYWD {
   return {

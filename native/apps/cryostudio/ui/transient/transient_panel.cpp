@@ -90,21 +90,19 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
 
   // Row 3.5 (E9/β, D-E9β-9): pool posture — a SPEC choice, persisted with the block.
   panel::checkboxLine("##pooldyn", "Dynamic pool (\xCE\xB2)", d.poolDynamic,
-                      "March the pool inventory too: saturation state drifts, boil-off depletes "
-                      "the level, and the attached cycle is re-solved quasi-statically at every "
-                      "macro window (floodedPool rigs only)");
+                      "Pool inventory and saturation physics advance every dt; only the attached "
+                      "cycle operating point is refreshed every K steps and at profile "
+                      "breakpoints (floodedPool rigs only)");
   if (d.poolDynamic) {
     ImGui::SameLine();
     if (auto v = transientNumberField(ui, "##poolk", static_cast<double>(d.poolMacroStepK), 0,
                                       std::nullopt, std::nullopt, nullptr, false, 56.0f,
-                                      "Macro cadence: pool update + cycle re-solve every K "
-                                      "steps (and at every profile breakpoint)"))
+                                      "Cycle cadence: refresh only the cycle operating point "
+                                      "every K steps (and at every profile breakpoint); pool "
+                                      "physics still advance every dt"))
       d.poolMacroStepK = static_cast<int>(std::lround(*v));
-    panel::hintText("Pool inventory + saturation state march with the plate; the loop is "
-                    "re-solved at each macro window.");
-  } else {
-    panel::hintText("Pool state FROZEN at t = 0 (\xCE\xB1 posture).");
   }
+  panel::hintText(transientPoolPostureNote(d.poolDynamic));
 
   // Row 3.6 (E9/γ, D-E9γ-7): the EXPERIMENTAL flag. Enabled to TOGGLE ON only with a dynamic
   // pool (γ physics is meaningless against a frozen pool — the engine refuses); an already-on
@@ -167,16 +165,30 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
   const TransientRunGate gate = transientRunGate(d, hasMesh, hasLoad, matCapable, live.running,
                                                  st.plate.expectedMeshName);
 
+  if (!live.running) ui.cancelRequested = false;
   if (live.running) {
+    // Snapshot the latch used to open ImGui's disabled scope. The click may set the live latch
+    // below, but BeginDisabled/EndDisabled must remain balanced for this frame.
+    const bool cancellingAtFrameStart = ui.cancelRequested;
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.20f, 0.20f, 1.0f));
-    if (ImGui::Button("CANCEL") && controller.cancel) controller.cancel();
+    if (cancellingAtFrameStart) ImGui::BeginDisabled();
+    if (ImGui::Button(cancellingAtFrameStart ? "Cancelling\xE2\x80\xA6" : "CANCEL") &&
+        !cancellingAtFrameStart && controller.cancel) {
+      // Latch before the worker can publish: the overlay below changes in THIS frame, and the
+      // next frame renders a disabled Cancelling… button while one in-flight operation winds down.
+      ui.cancelRequested = true;
+      controller.cancel();
+    }
+    if (cancellingAtFrameStart) ImGui::EndDisabled();
     ImGui::PopStyleColor();
     ImGui::SameLine();
     // Progress bar + "step k / N · t = … s".
     const float frac =
         live.progressPct.has_value() ? static_cast<float>(*live.progressPct / 100.0) : -1.0f;
-    std::string overlay = live.progressNote;
-    if (live.progressPct.has_value() && live.totalSteps > 0) {
+    std::string overlay = ui.cancelRequested
+                              ? "Cancelling\xE2\x80\xA6 waiting for the current operation to finish"
+                              : live.progressNote;
+    if (!ui.cancelRequested && live.progressPct.has_value() && live.totalSteps > 0) {
       const int k = static_cast<int>(std::lround(*live.progressPct / 100.0 * live.totalSteps));
       overlay = "step " + std::to_string(k) + " / " + std::to_string(live.totalSteps) +
                 (live.progressNote.empty() ? "" : "  \xC2\xB7  " + live.progressNote);
