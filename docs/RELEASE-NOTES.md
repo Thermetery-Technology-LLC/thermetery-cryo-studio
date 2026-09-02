@@ -9,6 +9,20 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **Plate Lab's IHS, transient, and voxel controls now behave as labeled (issues #61-#63;
+  native transient engine `e9-0.2.0`).** Meshed-IHS footprints are visible beneath their heat
+  sources in the load map, both footprint coordinate pairs are explicitly lower-left corners,
+  and the IHS has its own Center action. The 3D thermal surface now keeps source/IHS category
+  colors out of the temperature colormap. Dynamic-pool pressure, inventory, level, boiling
+  regime, and Robin boundaries advance at every `dt`; `K` throttles only the expensive cycle
+  refresh, and cancellation is checked inside that work. Piecewise-linear power profiles ramp
+  between ordinary breakpoints, frozen-pool runs no longer inherit an unintended transient
+  cycle callback, and a docked Transient Load panel remains attached to Plate Lab when a Builder
+  run opens Results. The voxel-size fields no longer impose arbitrary 0.25 mm/100 mm limits;
+  the existing cell budgets remain the safety boundary, and overflow-safe estimates now refuse
+  impossible grids instead of wrapping. The intentional dynamic-pool numeric change is recorded
+  by the E9 version bump and regenerated native transient goldens.
+
 - **A jet array can now take its flow FROM THE CYCLE it is attached to, instead of you typing a
   number (E12γ, BOTH builds — web and native; no engine-version bump, see below).** The jet drive
   gains a third, mutually exclusive option beside nozzle-exit velocity and array-total volumetric
