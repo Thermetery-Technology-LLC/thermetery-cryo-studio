@@ -33,7 +33,7 @@ namespace cryo::plate {
 /// D-E9-11: the E9 transient engine version. Stamped into TransientResult.provenance and onto
 /// the additive plate-e9-* golden family. Bump + regenerate semantics match the other plate
 /// engine-versioned outputs.
-inline constexpr const char* E9_ENGINE_VERSION = "e9-0.1.0";
+inline constexpr const char* E9_ENGINE_VERSION = "e9-0.2.0";
 
 // --------------------------------------------------------------------------------------------
 // Power profiles (the PWL primitive, D-E9-5)

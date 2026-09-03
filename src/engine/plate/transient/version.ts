@@ -15,4 +15,4 @@
  * `validation/golden/expected/native-transient/*.json` dump (review F-8), so a native bump without
  * regeneration byte-fails natively and a regeneration without moving this constant fails here.
  */
-export const E9_ENGINE_VERSION = 'e9-0.1.0';
+export const E9_ENGINE_VERSION = 'e9-0.2.0';
