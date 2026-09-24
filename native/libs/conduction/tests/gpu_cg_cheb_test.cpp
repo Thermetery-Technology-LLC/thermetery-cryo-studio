@@ -78,11 +78,10 @@ ConductionProblem makeProblem() {
 }
 
 std::unique_ptr<vk::GpuBackend> makeWithPrecond(const char* mode) {
-  const std::string assignment = std::string("CRYO_GPU_PRECOND=") + mode;
-  _putenv(assignment.c_str());
+  cryo::testing::setEnv("CRYO_GPU_PRECOND", mode);
   std::string reason;
   std::unique_ptr<vk::GpuBackend> be = vk::makeGpuBackend(reason);
-  _putenv("CRYO_GPU_PRECOND=");  // clear — the latch already captured it
+  cryo::testing::clearEnv("CRYO_GPU_PRECOND");  // clear — the latch already captured it
   if (!be) {
     std::printf("[gpu] SKIP: %s\n", reason.c_str());
     std::fflush(stdout);

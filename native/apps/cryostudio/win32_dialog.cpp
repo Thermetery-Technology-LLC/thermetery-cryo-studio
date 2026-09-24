@@ -114,16 +114,100 @@ std::optional<std::string> saveDesignDialog(void* owner, const std::string& defa
 
 #else  // !_WIN32
 
+// POSIX file dialogs via zenity (a separate process, spawned with fork + execvp so no shell is
+// involved — filter names and default paths are passed as argv, never interpolated into a command
+// line). `owner` is unused: the GTK dialog is its own top-level window. A missing zenity, a user
+// cancel, or empty output all map to nullopt, matching the Win32 "cancelled/failed" contract.
+
+#include <sys/wait.h>
+#include <unistd.h>
+
 namespace cryostudio {
-std::optional<std::string> openFileDialog(void*, const std::vector<FileFilter>&) {
-  return std::nullopt;
+namespace {
+
+std::optional<std::string> runZenity(const std::vector<std::string>& args) {
+  int fds[2];
+  if (pipe(fds) != 0) return std::nullopt;
+  const pid_t pid = fork();
+  if (pid < 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return std::nullopt;
+  }
+  if (pid == 0) {  // child: stdout -> pipe, then exec zenity
+    dup2(fds[1], STDOUT_FILENO);
+    close(fds[0]);
+    close(fds[1]);
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (const std::string& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    execvp("zenity", argv.data());
+    _exit(127);  // zenity not installed
+  }
+  close(fds[1]);
+  std::string out;
+  char buf[512];
+  ssize_t n;
+  while ((n = read(fds[0], buf, sizeof(buf))) > 0) out.append(buf, static_cast<std::size_t>(n));
+  close(fds[0]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;  // cancel / no zenity
+  while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+  if (out.empty()) return std::nullopt;
+  return out;
 }
-std::optional<std::string> saveFileDialog(void*, const std::string&, const std::vector<FileFilter>&,
-                                           const std::string&) {
-  return std::nullopt;
+
+// "*.a;*.b" (Win32 spec) -> "*.a *.b" (zenity glob list); "*.*" -> "*" (all files).
+std::string toZenityPatterns(const std::string& winPattern) {
+  std::string p = winPattern;
+  for (char& c : p) {
+    if (c == ';') c = ' ';
+  }
+  if (p == "*.*") return "*";
+  return p;
 }
-std::optional<std::string> openDesignDialog(void*) { return std::nullopt; }
-std::optional<std::string> saveDesignDialog(void*, const std::string&) { return std::nullopt; }
+
+void appendFilters(std::vector<std::string>& args, const std::vector<FileFilter>& filters) {
+  for (const FileFilter& f : filters) {
+    args.push_back("--file-filter=" + f.name + " | " + toZenityPatterns(f.pattern));
+  }
+}
+
+}  // namespace
+
+std::optional<std::string> openFileDialog(void*, const std::vector<FileFilter>& filters) {
+  std::vector<std::string> args = {"zenity", "--file-selection", "--title=Open"};
+  appendFilters(args, filters);
+  return runZenity(args);
+}
+
+std::optional<std::string> saveFileDialog(void*, const std::string& defaultName,
+                                           const std::vector<FileFilter>& filters,
+                                           const std::string& /*defaultExt*/) {
+  std::vector<std::string> args = {"zenity", "--file-selection", "--save", "--title=Save"};
+  if (!defaultName.empty()) args.push_back("--filename=" + defaultName);
+  appendFilters(args, filters);
+  return runZenity(args);
+}
+
+std::optional<std::string> openDesignDialog(void* owner) {
+  static const std::vector<FileFilter> kDesignFilters = {
+      {"Cryo Studio design", "*.cryostudio.json;*.json"},
+      {"All files", "*.*"},
+  };
+  return openFileDialog(owner, kDesignFilters);
+}
+
+std::optional<std::string> saveDesignDialog(void* owner, const std::string& defaultName) {
+  static const std::vector<FileFilter> kDesignFilters = {
+      {"Cryo Studio design", "*.cryostudio.json;*.json"},
+      {"All files", "*.*"},
+  };
+  return saveFileDialog(owner, defaultName, kDesignFilters, "json");
+}
+
 }  // namespace cryostudio
 
 #endif
