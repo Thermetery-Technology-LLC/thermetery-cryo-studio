@@ -338,6 +338,59 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
       spec.thicknessMm = fld("thicknessMm", ok);
       if (ok) plate.ihsBlock = spec;
     }
+    // E13/P0 (D-E13-9): source bodies + interfaces — MODELED plate-section arrays. Adopt a
+    // well-typed array whose EVERY entry validates (id: non-empty string; x/y/w/d/h/power absent
+    // (⇒ 0) or finite); one malformed entry leaves the WHOLE block absent (the ihsBlock "malformed
+    // stays absent" rule) so a partial adoption can never scatter heat the author did not write.
+    if (p.contains("sourceBodies") && p["sourceBodies"].is_array()) {
+      std::vector<SourceBodySpec> bodies;
+      bool ok = true;
+      for (const auto& b : p["sourceBodies"]) {
+        if (!b.is_object() || !b.contains("id") || !b["id"].is_string() ||
+            b["id"].get<std::string>().empty()) {
+          ok = false;
+          break;
+        }
+        auto fld = [&](const char* key, bool& okk) -> double {
+          if (!b.contains(key)) return 0.0;
+          if (!isFinite(b[key])) { okk = false; return 0.0; }
+          return b[key].get<double>();
+        };
+        SourceBodySpec s;
+        s.id = b["id"].get<std::string>();
+        s.x = fld("x", ok);
+        s.y = fld("y", ok);
+        s.w = fld("w", ok);
+        s.d = fld("d", ok);
+        s.h = fld("h", ok);
+        s.power = fld("power", ok);
+        if (!ok) break;
+        bodies.push_back(std::move(s));
+      }
+      if (ok) plate.sourceBodies = std::move(bodies);
+    }
+    if (p.contains("interfaces") && p["interfaces"].is_array()) {
+      std::vector<InterfaceSpec> ifs;
+      bool ok = true;
+      for (const auto& e : p["interfaces"]) {
+        if (!e.is_object() || !e.contains("a") || !e["a"].is_string()) {
+          ok = false;
+          break;
+        }
+        InterfaceSpec s;
+        s.a = e["a"].get<std::string>();
+        if (e.contains("b")) {
+          if (!e["b"].is_string()) { ok = false; break; }
+          s.b = e["b"].get<std::string>();
+        }
+        if (e.contains("resistance")) {
+          if (!isFinite(e["resistance"])) { ok = false; break; }
+          s.resistance = e["resistance"].get<double>();
+        }
+        ifs.push_back(std::move(s));
+      }
+      if (ok) plate.interfaces = std::move(ifs);
+    }
     // D-V4-2: grid-cell cap override — sanitize at the load boundary (mirror of designValidation.ts
     // sanitizePersistedPlate). A finite value >= 1 is FLOORED to an integer; NaN / non-finite / < 1
     // stays absent (⇒ engine default 2.5M). Preserved as-authored even above the web UI field clamp

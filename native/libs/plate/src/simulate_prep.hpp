@@ -90,6 +90,14 @@ struct LoadTrack {
   std::vector<int64_t> cells;
 };
 
+/// E13/P0 (D-E13-1/5): one entry per PLACED source body — every body cell plus the mating (top)
+/// layer, in input order. The forward path reads it only in finalizeResult (per-body readouts).
+struct BodyTrack {
+  const cryo::SourceBodySpec* body;
+  std::vector<int64_t> cells;
+  std::vector<int64_t> matingCells;
+};
+
 // Shared post-processing for E0 and E1 (finalizeResult, index.ts:75-170).
 // TfluidRef: fluid reference temperature for Rjc, K. Defaults to input.Tcoolant (E0/E1); the
 // floodedPool branch passes the pool Tsat instead — hCoolant/Tcoolant are unused (and
@@ -100,7 +108,8 @@ inline cryo::PlateSimResult finalizeResult(
     const std::vector<ContactTrack>& contactTracks, double appliedPower, double droppedPower,
     double wettedArea, double faceArea, std::vector<SimWarning>& warnings,
     std::optional<double> TfluidRefOpt = std::nullopt,
-    const std::map<const cryo::HeatSourceRect*, double>* tecColdByRect = nullptr) {
+    const std::map<const cryo::HeatSourceRect*, double>* tecColdByRect = nullptr,
+    const std::vector<BodyTrack>* bodyTracks = nullptr) {
   const double TfluidRef = TfluidRefOpt.value_or(input.Tcoolant);
   const std::size_t total = static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
                             static_cast<std::size_t>(grid.nz);
@@ -266,6 +275,53 @@ inline cryo::PlateSimResult finalizeResult(
     }
     r.contactSources = std::move(cs);
   }
+  // E13/P0 (D-E13-5): per-body readouts, present IFF bodies were placed. Means/peaks are over the
+  // SOLVED field in fixed cell order (deterministic); the interface is the post-solve decoration
+  // q″·R″·1e-6 on the mating-plane flux, added to the body peak (D-E13-4, P0 tier).
+  if (bodyTracks != nullptr && !bodyTracks->empty()) {
+    std::vector<cryo::SourceBodyResult> bodies;
+    bodies.reserve(bodyTracks->size());
+    for (const BodyTrack& t : *bodyTracks) {
+      cryo::SourceBodyResult e;
+      e.id = t.body->id;
+      e.appliedPower = t.body->power;
+      e.cellCount = static_cast<int64_t>(t.cells.size());
+      double sum = 0;
+      int64_t n = 0;
+      double maxT = -std::numeric_limits<double>::infinity();
+      for (int64_t cell : t.cells) {
+        const double v = sol.T[static_cast<std::size_t>(cell)];
+        if (std::isfinite(v)) {
+          sum += v;
+          n++;
+          if (v > maxT) maxT = v;
+        }
+      }
+      e.TmeanBody = n > 0 ? sum / static_cast<double>(n) : qnan();
+      e.TpeakBody = n > 0 ? maxT : qnan();
+      double msum = 0;
+      int64_t mn = 0;
+      for (int64_t cell : t.matingCells) {
+        const double v = sol.T[static_cast<std::size_t>(cell)];
+        if (std::isfinite(v)) {
+          msum += v;
+          mn++;
+        }
+      }
+      e.TmatingAvg = mn > 0 ? msum / static_cast<double>(mn) : qnan();
+      for (const cryo::InterfaceSpec& itf : input.interfaces) {
+        if (itf.a == t.body->id && itf.b == "plate" && std::isfinite(itf.resistance) &&
+            itf.resistance >= 0) {
+          e.interfaceR = itf.resistance;
+          e.interfaceDrop = (t.body->power / (t.body->w * t.body->d)) * itf.resistance * 1e-6;
+          break;  // first match wins; extras were flagged at placement
+        }
+      }
+      e.junctionTemp = e.TpeakBody + e.interfaceDrop;
+      bodies.push_back(std::move(e));
+    }
+    r.sourceBodies = std::move(bodies);
+  }
   return r;
 }
 
@@ -301,6 +357,8 @@ struct PreparedPlate {
   std::vector<TecTrack> tecTracks;
   std::vector<cc::NeumannSource> nonTecNeumann;
   std::vector<LoadTrack> loadTracks;  ///< E9 additive — forward never reads it.
+  bool bodiesActive{false};           ///< E13/P0: ≥ 1 source body placed (grid augmented).
+  std::vector<BodyTrack> bodyTracks;  ///< E13/P0: placed bodies, in input order.
   double appliedPower{0};
   double droppedPower{0};
 
@@ -397,6 +455,113 @@ inline PreparedPlate preparePlate(
     if (aug.addedLayers < 2)
       warnings.push_back(W("IHS_THIN_GRID", WarningSeverity::Warning,
                            "IHS slab is under 2 voxel layers thick; through-thickness under-resolved."));
+  }
+  // E13/P0 (D-E13-1/2/3): source bodies — hung from the plate's bottom bbox plane AFTER
+  // voxelization and BEFORE void classification (the IHS augment slot). Empty ⇒ this block is
+  // inert and the grid untouched (byte-identical). P0 scope is the plain E0 uniform-h base; every
+  // other composition refuses loudly rather than dropping heat (D-E13-3).
+  if (!input.sourceBodies.empty()) {
+    bool anyTec = false;
+    for (const cryo::HeatSourceRect& rect : input.load.sources)
+      if (rect.tec.has_value()) anyTec = true;
+    if (input.ihsBlock.has_value() || input.channels.has_value() || input.solveFor.has_value() ||
+        input.bath.has_value() || input.wettedMode == cryo::WettedMode::FloodedPool ||
+        input.wettedMode == cryo::WettedMode::Bath || anyTec) {
+      const std::string msg =
+          "source bodies (E13/P0) support the plain uniform-h base only — not with an IHS slab, "
+          "channels, TEC, solve-for, flooded pool or bath; solve refused.";
+      warnings.push_back(W("SOURCE_BODY_MODE_UNSUPPORTED", WarningSeverity::Critical, msg));
+      p.refusal = gridResult(vox.grid, std::move(warnings), msg);
+      return p;
+    }
+    // Spec validation + rect/footprint overlap guard: a rect over a body's footprint would land on
+    // the die's BOTTOM face via findLoadedCells (lowest solid voxel) — ambiguous, so it refuses.
+    std::vector<const cryo::SourceBodySpec*> valid;
+    valid.reserve(input.sourceBodies.size());
+    bool anyRectOverlap = false;
+    for (const cryo::SourceBodySpec& b : input.sourceBodies) {
+      const bool okGeom = !b.id.empty() && std::isfinite(b.x) && std::isfinite(b.y) &&
+                          std::isfinite(b.w) && std::isfinite(b.d) && std::isfinite(b.h) &&
+                          std::isfinite(b.power) && b.w > 0 && b.d > 0 && b.h > 0 && b.power >= 0;
+      if (!okGeom) {
+        warnings.push_back(W("BAD_SOURCE_BODY", WarningSeverity::Warning,
+                             "Source body \"" + b.id + "\" skipped (invalid geometry or power)."));
+        continue;
+      }
+      for (const cryo::HeatSourceRect& rect : input.load.sources) {
+        if (!(rect.w > 0) || !(rect.d > 0)) continue;
+        const bool separate = rect.x + rect.w <= b.x || b.x + b.w <= rect.x ||
+                              rect.y + rect.d <= b.y || b.y + b.d <= rect.y;
+        if (!separate) {
+          warnings.push_back(W("SOURCE_BODY_RECT_OVERLAP", WarningSeverity::Critical,
+                               "Source body \"" + b.id + "\" overlaps heat source \"" +
+                                   rect.label.value_or("unnamed") + "\"; solve refused."));
+          anyRectOverlap = true;
+        }
+      }
+      valid.push_back(&b);
+    }
+    if (anyRectOverlap) {
+      p.refusal = gridResult(vox.grid, std::move(warnings), "Source body overlaps a heat source");
+      return p;
+    }
+    BodyAugmentation aug = augmentGridForBodies(vox.grid, valid);
+    bool anyPlaced = false;
+    for (std::size_t i = 0; i < valid.size(); ++i) {
+      const cryo::SourceBodySpec& b = *valid[i];
+      const BodyPlacement& pl = aug.placements[i];
+      switch (pl.status) {
+        case BodyPlacement::Placed:
+          anyPlaced = true;
+          if (pl.layers < 2)
+            warnings.push_back(W("SOURCE_BODY_TOO_THIN", WarningSeverity::Warning,
+                                 "Source body \"" + b.id +
+                                     "\" is under 2 voxel layers tall; through-thickness under-resolved."));
+          break;
+        case BodyPlacement::NoColumns:
+        case BodyPlacement::NoMating:
+          warnings.push_back(W("SOURCE_BODY_OUTSIDE_PLATE", WarningSeverity::Warning,
+                               "Source body \"" + b.id + "\" has no plate above its footprint; not placed."));
+          p.droppedPower += b.power;
+          break;
+        case BodyPlacement::NonPlanar:
+          warnings.push_back(W("SOURCE_BODY_MATING_NONPLANAR", WarningSeverity::Warning,
+                               "Source body \"" + b.id +
+                                   "\": the plate underside over its footprint is recessed or stepped "
+                                   "(P0 requires the bottom bbox plane); not placed."));
+          p.droppedPower += b.power;
+          break;
+        case BodyPlacement::Overlap:
+          warnings.push_back(W("SOURCE_BODY_OVERLAP", WarningSeverity::Warning,
+                               "Source body \"" + b.id + "\" overlaps an earlier body; not placed."));
+          p.droppedPower += b.power;
+          break;
+        case BodyPlacement::Unplaced:
+          break;
+      }
+    }
+    if (anyPlaced) {
+      p.addedLayers = aug.addedLayers;
+      p.gridStorage = std::move(aug.grid);
+      p.useAugmented = true;
+      p.bodiesActive = true;
+      for (std::size_t i = 0; i < valid.size(); ++i) {
+        if (aug.placements[i].status != BodyPlacement::Placed) continue;
+        p.bodyTracks.push_back({valid[i], aug.placements[i].cells, aug.placements[i].matingCells});
+      }
+    }
+    // Interface hygiene (D-E13-4): an entry must name a placed body, mate to "plate" (P0) and carry
+    // a finite, non-negative R″; anything else is reported and ignored (finalizeResult takes the
+    // first valid match per body).
+    for (const cryo::InterfaceSpec& itf : input.interfaces) {
+      bool known = false;
+      for (const BodyTrack& t : p.bodyTracks)
+        if (t.body->id == itf.a) known = true;
+      if (!known || itf.b != "plate" || !std::isfinite(itf.resistance) || itf.resistance < 0)
+        warnings.push_back(W("SOURCE_BODY_INTERFACE_IGNORED", WarningSeverity::Info,
+                             "Interface \"" + itf.a + "\" -> \"" + itf.b +
+                                 "\" ignored (unknown body, non-plate mate, or invalid resistance)."));
+    }
   }
   const VoxelGrid& grid = p.grid();
 
@@ -560,6 +725,19 @@ inline PreparedPlate preparePlate(
       if (rect.tec.has_value()) warnings.push_back(tecDatasheetUnusable(rect.label));
       for (int64_t cell : cells) p.nonTecNeumann.push_back({cell, perCell});
     }
+  }
+  // E13/P0 (D-E13-1): body power — uniform volumetric q‴ scattered as per-cell power over every
+  // body voxel through the SAME Neumann path a rect uses (b[m] += Q). Body cells also join
+  // loadedCellPower so TbaseAvg/Rjc stay "over heated cells" when bodies are the only load.
+  for (const BodyTrack& t : p.bodyTracks) {
+    if (t.cells.empty()) continue;
+    const double perCell = t.body->power / static_cast<double>(t.cells.size());
+    for (int64_t cell : t.cells) {
+      p.neumann.push_back({cell, perCell});
+      p.nonTecNeumann.push_back({cell, perCell});
+      p.loadedCellPower[cell] += perCell;
+    }
+    p.appliedPower += t.body->power;
   }
   if (p.appliedPower <= 0)
     warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));

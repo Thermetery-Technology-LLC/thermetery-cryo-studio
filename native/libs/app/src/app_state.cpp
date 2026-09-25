@@ -523,6 +523,34 @@ ojson plateSectionToOjson(const PlateLabState& p) {
     ihs["thicknessMm"] = ib.thicknessMm;
     j["ihsBlock"] = std::move(ihs);
   }
+  // E13/P0 (D-E13-9): source bodies + interfaces — emitted after `ihsBlock`, present-IFF-non-empty
+  // (empty ⇒ no key ⇒ byte-identical to a pre-E13 design), fixed key order per entry.
+  if (!p.sourceBodies.empty()) {
+    ojson arr = ojson::array();
+    for (const SourceBodySpec& b : p.sourceBodies) {
+      ojson e = ojson::object();
+      e["id"] = b.id;
+      e["x"] = b.x;
+      e["y"] = b.y;
+      e["w"] = b.w;
+      e["d"] = b.d;
+      e["h"] = b.h;
+      e["power"] = b.power;
+      arr.push_back(std::move(e));
+    }
+    j["sourceBodies"] = std::move(arr);
+  }
+  if (!p.interfaces.empty()) {
+    ojson arr = ojson::array();
+    for (const InterfaceSpec& itf : p.interfaces) {
+      ojson e = ojson::object();
+      e["a"] = itf.a;
+      e["b"] = itf.b;
+      e["resistance"] = itf.resistance;
+      arr.push_back(std::move(e));
+    }
+    j["interfaces"] = std::move(arr);
+  }
   // E9/α (D-E9-12): the transient spec block — emitted after `ihsBlock`, before the cap overrides
   // (exactly the slot the web transientRaw re-emits, D-E9-7), present-IFF-set (absent ⇒ no key ⇒
   // byte-identical to a pre-E9 design). Optionals ride present-IFF-set (writeOpt discipline).
@@ -1324,6 +1352,9 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   // a loaded slab-bearing design leaks a phantom IHS lid into every subsequently applied preset
   // (the bathLoop unconditional-seed discipline). Mirror of plateSlice.ts.
   plate.ihsBlock = std::nullopt;
+  // E13/P0: same unconditional-seed discipline — a preset carries no bodies, so clear them.
+  plate.sourceBodies.clear();
+  plate.interfaces.clear();
   // E9 (D-E9-7/12), the SAME unconditional-seed discipline: the preset is authoritative, so a
   // transient spec and its label-keyed profiles from the previously loaded design must not ride
   // through. This matters more natively than on the web because `transientProfiles` is a SEPARATE
@@ -1534,6 +1565,9 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   }
   // E8/α (D-E8-1): post-assign the meshed-IHS slab iff present (absent ⇒ byte-identical input).
   if (plate.ihsBlock.has_value()) in.ihsBlock = plate.ihsBlock;
+  // E13/P0: carry the bodies + interfaces (empty ⇒ byte-identical input).
+  in.sourceBodies = plate.sourceBodies;
+  in.interfaces = plate.interfaces;
   // D-V4-2: post-assign the grid-cell cap override iff present (absent ⇒ byte-identical input).
   if (plate.maxTotalCells.has_value()) in.maxTotalCells = plate.maxTotalCells;
   // D-V4-7: post-assign the solid-cell cap override iff present (absent ⇒ byte-identical input).
@@ -2060,6 +2094,10 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // E8/α (D-E8-8): ihsBlock is a MODELED optional — the load is authoritative both ways (a
   // design without a slab CLEARS a stale one, mirror of the web designAdoption explicit assign).
   plate.ihsBlock = pv.ihsBlock;
+  // E13/P0 (D-E13-9): bodies + interfaces are MODELED arrays — load-authoritative both ways (a
+  // design without them CLEARS stale ones).
+  plate.sourceBodies = pv.sourceBodies;
+  plate.interfaces = pv.interfaces;
   // D-V4-2: maxTotalCells is likewise a MODELED optional — load is authoritative both ways (a
   // design without an override CLEARS a stale one; mirror of the web designAdoption explicit assign).
   plate.maxTotalCells = pv.maxTotalCells;

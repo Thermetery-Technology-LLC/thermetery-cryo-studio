@@ -351,6 +351,11 @@ struct PlateLabState {
   /// E8/α (D-E8-1/8) meshed-IHS slab. A PERSISTED plate-section field (unlike the runtime-only
   /// solveFor/bath) — round-trips through the design file. Absent ⇒ byte-identical.
   std::optional<IhsBlockSpec> ihsBlock;
+  /// E13/P0 (D-E13-9): source bodies + contact interfaces. PERSISTED plate-section arrays
+  /// (`plate.sourceBodies[]`, `plate.interfaces[]`) — round-trip through the design file,
+  /// load-authoritative. Empty ⇒ no key written, byte-identical.
+  std::vector<SourceBodySpec> sourceBodies;
+  std::vector<InterfaceSpec> interfaces;
   /// D-V4-2 grid-cell cap override. A PERSISTED plate-section field. Absent ⇒ engine default (2.5M),
   /// byte-identical. Sanitized at the store boundary (finite positive integer, floored). Honored
   /// identically to the web engine; only the UI field clamp diverges (native clamps at the
