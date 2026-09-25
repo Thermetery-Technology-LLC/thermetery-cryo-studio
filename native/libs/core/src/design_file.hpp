@@ -88,6 +88,9 @@ class DesignFile {
     std::optional<LoadMap> load;
     /// E8/α (D-E8-8): meshed-IHS slab — a MODELED plate-section field (absent ⇒ no slab).
     std::optional<IhsBlockSpec> ihsBlock;
+    /// E13/P0 (D-E13-9): source bodies + interfaces — MODELED plate-section arrays (empty ⇒ none).
+    std::vector<SourceBodySpec> sourceBodies;
+    std::vector<InterfaceSpec> interfaces;
     /// D-V4-2: grid-cell cap override — a MODELED optional (absent ⇒ engine default 2.5M).
     std::optional<int64_t> maxTotalCells;
     /// D-V4-7: solid-cell cap override — a MODELED optional (absent ⇒ engine default 600k).

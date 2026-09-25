@@ -386,6 +386,10 @@ void patchPlateDocumentSection(ojson& target, const ojson& desired) {
   // runs through the same anchor chain as its neighbors.
   patch.object(desired, "load", patchLoad);
   patch.object(desired, "ihsBlock", patchIhsBlock);
+  // E13/P0 (D-E13-9): bodies + interfaces are whole-value array members in the serializer slot
+  // after ihsBlock — replaced wholesale when present, erased when the model omits them (empty).
+  patch.member(desired, "sourceBodies");
+  patch.member(desired, "interfaces");
   patch.object(desired, "transient", patchTransient);
   patch.member(desired, "maxTotalCells");
   patch.member(desired, "maxSolidCells");

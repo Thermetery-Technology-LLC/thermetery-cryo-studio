@@ -1076,6 +1076,33 @@ struct IhsBlockSpec {
   double thicknessMm{0};  ///< slab thickness, MILLIMETERS (t = thicknessMm * 1e-3 at the boundary).
 };
 
+/// E13/P0 (D-E13-1): a 3-D heat-source body hung from the plate's underside. Footprint {x,y,w,d}
+/// in METERS, plate-local (mesh-bbox-min origin — the HeatSourceRect convention); h is the body
+/// height in METERS, extending DOWNWARD from the mating plane (P0: the plate's bottom bbox plane,
+/// D-E13-2). `power` (W) is spread uniformly over the body volume (q‴ = P/V) and enters the solve
+/// as per-cell Neumann power — the same RHS path a rect uses. P0 bodies inherit the plate
+/// material (the E8 IHS rule); `material`, `matesTo` (body stacks) and an explicit `z` are P1.
+/// Absent/empty ⇒ byte-identical.
+struct SourceBodySpec {
+  std::string id;
+  double x{0};      ///< footprint min-corner x, m (plate-local).
+  double y{0};      ///< footprint min-corner y, m.
+  double w{0};      ///< footprint width (x extent), m.
+  double d{0};      ///< footprint depth (y extent), m.
+  double h{0};      ///< body height, m (downward from the mating plane).
+  double power{0};  ///< W, uniform volumetric generation over the body.
+};
+
+/// E13/P0 (D-E13-4): contact interface between a body and what it mates to. `resistance` is R″ in
+/// K·mm²/W (the contactResistance unit) — the die-height-variance model: a per-body TIM gap. P0
+/// applies it POST-solve at the body's mating plane (decoration, the E5/E8 pattern); P1 puts it in
+/// the matrix as a face conductance. `b` is "plate" in P0.
+struct InterfaceSpec {
+  std::string a;           ///< body id.
+  std::string b{"plate"};  ///< body id or "plate" (P0: "plate" only).
+  double resistance{0};    ///< K·mm²/W.
+};
+
 struct PlateSimInput {
   TriangleMesh mesh;
   double voxelSize{0};  ///< Voxel edge length, m (uniform).
@@ -1126,6 +1153,13 @@ struct PlateSimInput {
   /// faces (collectBoundaryFaces baseLayers, D-E8γ-1). A design-file plate-section field (D-E8-8),
   /// not raw-adoption. Absent ⇒ byte-identical.
   std::optional<IhsBlockSpec> ihsBlock;
+  /// E13/P0 (D-E13-1/4): 3-D source bodies + their contact interfaces. PERSISTED plate-section
+  /// fields (`plate.sourceBodies[]`, `plate.interfaces[]`, D-E13-9). Empty ⇒ byte-identical (no
+  /// grid augmentation, no result block). P0 supports the E0 uniform-h base only (internalChannels /
+  /// allExceptBase without channels, TEC, solve-for, an IHS slab, flooded or bath) — anything else
+  /// refuses with SOURCE_BODY_MODE_UNSUPPORTED rather than silently dropping heat (D-E13-3).
+  std::vector<SourceBodySpec> sourceBodies;
+  std::vector<InterfaceSpec> interfaces;
   /// v0.7 (coupled probe-efficiency change set): CROSS-SOLVE warm start — a full-grid temperature
   /// field from a PREVIOUS solve of the SAME geometry, used only as an initial guess. RUNTIME-ONLY —
   /// assembled by the solve-for orchestrators between their candidate solves (the coupled module
@@ -1305,6 +1339,24 @@ struct TecStageResult {
   std::optional<double> COP;  ///< Qc/P_elec; absent when powerElec ≤ 0 (D-E7-21).
 };
 
+/// E13/P0 (D-E13-5): per-body readouts, present IFF the input carried sourceBodies. Temperatures are
+/// the SOLVED body field (bodies at plate k, no interface in the matrix); `interfaceDrop` is the
+/// post-solve decoration q″·R″·1e-6 (q″ = power/(w·d)) from a matching `interfaces[]` entry and
+/// `junctionTemp` = TpeakBody + interfaceDrop — the hottest die temperature including its TIM gap.
+/// `fidelity` names the tier so a reader never mistakes P0 geometry for in-field interface physics.
+struct SourceBodyResult {
+  std::string id;
+  double appliedPower{0};  ///< W scattered into the body's cells (0 when the body was excluded).
+  int64_t cellCount{0};    ///< body voxels placed.
+  double TmeanBody{0};     ///< mean solved T over body cells, K (NaN when none finite).
+  double TpeakBody{0};     ///< max solved T over body cells, K.
+  double TmatingAvg{0};    ///< mean solved T over the body's top (mating) layer, K.
+  std::optional<double> interfaceR;  ///< K·mm²/W applied from interfaces[]; absent ⇒ none.
+  double interfaceDrop{0};  ///< K, q″·R″·1e-6 (0 without an interface).
+  double junctionTemp{0};   ///< K, TpeakBody + interfaceDrop.
+  std::string fidelity{"p0-decoration"};
+};
+
 struct PlateSimResult {
   bool ok{false};
   VoxelGridInfo grid;
@@ -1338,6 +1390,9 @@ struct PlateSimResult {
   /// contactResistance (the channels/flooded presence rule) — inputs without it keep
   /// results byte-identical to pre-E5.
   std::optional<std::vector<ContactSourceResult>> contactSources;
+  /// E13/P0 (D-E13-5): per-body readouts. Present IFF the input carried sourceBodies (the
+  /// channels/flooded/contactSources presence rule); absent ⇒ byte-identical.
+  std::optional<std::vector<SourceBodyResult>> sourceBodies;
   /// E7α bath solve readouts. Present IFF a bath solve produced a result (post-assigned, the
   /// channels/flooded presence rule). Absent on every non-bath path ⇒ byte-identical.
   std::optional<BathResult> bath;

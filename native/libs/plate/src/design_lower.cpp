@@ -204,6 +204,10 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   // plates (silently wrong physics on the legacy CLI). The PlateView optional is already the
   // sanitized value; absent stays absent (byte-identical legacy lowering).
   input.ihsBlock = plate.ihsBlock;
+  // E13/P0 (D-E13-9): source bodies + interfaces are PERSISTED plate-section arrays — carried like
+  // ihsBlock (empty stays empty ⇒ byte-identical legacy lowering).
+  input.sourceBodies = plate.sourceBodies;
+  input.interfaces = plate.interfaces;
   // D-V4-2 / D-V4-7: the cell-cap overrides are PERSISTED optionals too, and were the only modeled
   // PlateView fields this lowering dropped — so a design authoring `maxSolidCells` solved on
   // --run-plate (AppState::plateInput() post-assigns both, app_state.cpp:1258/1260, mirroring the

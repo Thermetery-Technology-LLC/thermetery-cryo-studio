@@ -494,4 +494,113 @@ AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec&
   return out;
 }
 
+// E13/P0 (D-E13-1/2/3): hang N source bodies from the plate's underside. The grid extends DOWNWARD
+// by the tallest body (origin.z shifts, the IHS augment mechanism); each body fills its footprint
+// columns over the layers [addedLayers − layers_b, addedLayers) directly under the mating plane,
+// using the slab-fill column rule (center STRICTLY inside, edge-flush excluded). Every body cell
+// lies below k == addedLayers, so collectBoundaryFaces(baseLayers = addedLayers) makes all body
+// faces load-face-excluded (adiabatic) and the body is mask-adjacent to the plate by construction.
+// A body whose footprint has a column with no plate above it, a recessed (k_mate ≠ addedLayers)
+// mating surface, or an overlap with an earlier body is NOT placed (status says why; the caller
+// warns and books its power). Scan order is fixed (k, j, i) so cell lists are deterministic.
+BodyAugmentation augmentGridForBodies(const VoxelGrid& grid,
+                                      const std::vector<const cryo::SourceBodySpec*>& bodies) {
+  const int64_t nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const double dx = grid.dx;
+  const int64_t nxny = nx * ny;
+  BodyAugmentation out;
+  out.placements.resize(bodies.size());
+  int64_t addedLayers = 1;
+  for (std::size_t b = 0; b < bodies.size(); ++b) {
+    const int64_t layers = std::max<int64_t>(1, static_cast<int64_t>(std::ceil(bodies[b]->h / dx)));
+    out.placements[b].layers = layers;
+    addedLayers = std::max(addedLayers, layers);
+  }
+  const int64_t nz2 = nz + addedLayers;
+  std::vector<uint8_t> solid2(static_cast<std::size_t>(nxny) * static_cast<std::size_t>(nz2), 0);
+  std::copy(grid.solid.begin(), grid.solid.end(),
+            solid2.begin() + static_cast<std::ptrdiff_t>(nxny) * static_cast<std::ptrdiff_t>(addedLayers));
+  const double eps = 1e-9 * dx;
+  for (std::size_t b = 0; b < bodies.size(); ++b) {
+    const cryo::SourceBodySpec& s = *bodies[b];
+    BodyPlacement& pl = out.placements[b];
+    int64_t i0 = static_cast<int64_t>(std::ceil((s.x + eps) / dx - 0.5));
+    int64_t i1 = static_cast<int64_t>(std::floor((s.x + s.w - eps) / dx - 0.5));
+    int64_t j0 = static_cast<int64_t>(std::ceil((s.y + eps) / dx - 0.5));
+    int64_t j1 = static_cast<int64_t>(std::floor((s.y + s.d - eps) / dx - 0.5));
+    if (i0 < 0) i0 = 0;
+    if (j0 < 0) j0 = 0;
+    if (i1 > nx - 1) i1 = nx - 1;
+    if (j1 > ny - 1) j1 = ny - 1;
+    if (i0 > i1 || j0 > j1) {
+      pl.status = BodyPlacement::NoColumns;
+      continue;
+    }
+    // D-E13-2 (P0): the mating surface under every footprint column must be the plate's bottom
+    // bbox plane — the lifted plate's lowest solid voxel sits exactly at k == addedLayers.
+    bool anyMissing = false;
+    bool anyRecessed = false;
+    for (int64_t j = j0; j <= j1 && !anyMissing && !anyRecessed; ++j) {
+      for (int64_t i = i0; i <= i1; ++i) {
+        const int64_t col = i + nx * j;
+        int64_t kMate = -1;
+        for (int64_t k = addedLayers; k < nz2; ++k) {
+          if (solid2[static_cast<std::size_t>(col + nxny * k)] == 1) {
+            kMate = k;
+            break;
+          }
+        }
+        if (kMate < 0) {
+          anyMissing = true;
+          break;
+        }
+        if (kMate != addedLayers) {
+          anyRecessed = true;
+          break;
+        }
+      }
+    }
+    if (anyMissing) {
+      pl.status = BodyPlacement::NoMating;
+      continue;
+    }
+    if (anyRecessed) {
+      pl.status = BodyPlacement::NonPlanar;
+      continue;
+    }
+    const int64_t kLo = addedLayers - pl.layers;
+    bool overlap = false;
+    for (int64_t k = kLo; k < addedLayers && !overlap; ++k)
+      for (int64_t j = j0; j <= j1 && !overlap; ++j)
+        for (int64_t i = i0; i <= i1; ++i)
+          if (solid2[static_cast<std::size_t>(i + nx * j + nxny * k)] == 1) {
+            overlap = true;
+            break;
+          }
+    if (overlap) {
+      pl.status = BodyPlacement::Overlap;
+      continue;
+    }
+    for (int64_t k = kLo; k < addedLayers; ++k) {
+      for (int64_t j = j0; j <= j1; ++j) {
+        for (int64_t i = i0; i <= i1; ++i) {
+          const int64_t idx = i + nx * j + nxny * k;
+          solid2[static_cast<std::size_t>(idx)] = 1;
+          pl.cells.push_back(idx);
+          if (k == addedLayers - 1) pl.matingCells.push_back(idx);
+        }
+      }
+    }
+    pl.status = BodyPlacement::Placed;
+  }
+  out.grid.nx = static_cast<int>(nx);
+  out.grid.ny = static_cast<int>(ny);
+  out.grid.nz = static_cast<int>(nz2);
+  out.grid.dx = dx;
+  out.grid.origin = {grid.origin[0], grid.origin[1], grid.origin[2] - static_cast<double>(addedLayers) * dx};
+  out.grid.solid = std::move(solid2);
+  out.addedLayers = addedLayers;
+  return out;
+}
+
 }  // namespace cryo::plate
