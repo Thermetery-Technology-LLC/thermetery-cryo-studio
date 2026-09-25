@@ -147,6 +147,11 @@ cryo_compile_shader(cg_scalar.comp)
 cryo_compile_shader(cg_update_xr.comp)
 cryo_compile_shader(cg_update_p.comp)
 cryo_compile_shader(cg_true_residual.comp)
+# E13/P1 per-face fine kernels (D-E13-6) — siblings of cg_stencil / cg_init_residual /
+# cg_true_residual reading GF (binding 21) + DIAGT (binding 22); the scalar .spv stay untouched.
+cryo_compile_shader(cg_stencil_gf.comp)
+cryo_compile_shader(cg_init_residual_gf.comp)
+cryo_compile_shader(cg_true_residual_gf.comp)
 # Chebyshev–Jacobi preconditioner kernels (GPU-only; CG_KERNELS.md Chebyshev section).
 cryo_compile_shader(cg_cheb_init.comp)
 cryo_compile_shader(cg_cheb_step.comp)

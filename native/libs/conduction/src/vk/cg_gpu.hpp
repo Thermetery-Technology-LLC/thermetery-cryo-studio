@@ -243,6 +243,11 @@ class GpuBackend final : public ConductionBackend {
     GpuBuffer X, R, Z, P, Q, DIAG, B, NB, PART, SCAL;
     GpuBuffer CHEB;  ///< binding 10 — the Chebyshev recurrence's ping-pong partner of Z.
     GpuBuffer upStaging, rrStaging, xStaging;
+    // ---- E13/P1 per-face fine operator (D-E13-6): GF (binding 21, 6n) + DIAGT (binding 22, n),
+    // backed and written only on a per-face arena; both are per-solve VALUES staged after the
+    // scalar regions. `gfActive` is part of the arena key (the recorded fine kernels differ).
+    GpuBuffer GF, DIAGT;
+    bool gfActive{false};
 
     // ---- multigrid (design §6) — POPULATED with the arena, keyed by the SAME topoTag, torn
     // down with it (destroyArena() resets this to an empty MgHierarchy{} along with everything

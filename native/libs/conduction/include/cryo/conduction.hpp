@@ -66,6 +66,17 @@ struct NeumannSource {
   double Q{0.0};
 };
 
+/// E13/P1 (D-E13-4/6): a contact interface on ONE face between two 6-adjacent solid cells — a
+/// series thermal resistance R″ (K·mm²/W, the contactResistance unit) added to the conduction
+/// across that face: 1/G_f = 1/G_cond + R″·1e-6/dx². Both half-faces (a→b and b→a) receive the
+/// identical conductance so the operator stays SPD. Cells that are not 6-adjacent, or whose
+/// component is excluded, are ignored.
+struct InterfaceFace {
+  int64_t a{0};
+  int64_t b{0};
+  double resistance{0.0};  ///< R″, K·mm²/W.
+};
+
 // --------------------------------------------------------------------------------------------
 // Freezing a buffer into a shared big field
 // --------------------------------------------------------------------------------------------
@@ -105,6 +116,15 @@ struct ConductionProblem {
   std::shared_ptr<const std::vector<uint8_t>> solid;
 
   double k{0.0};  ///< Thermal conductivity, W/(m·K) (uniform).
+  /// E13/P1 (D-E13-6/7): optional PER-CELL conductivity, W/(m·K), full grid (length nx·ny·nz,
+  /// indexed like initialT; void cells ignored). ABSENT (null or empty) ⇒ the uniform `k` and the
+  /// scalar-G operator, byte-identical. PRESENT ⇒ the per-face operator: G_f = dx·harmonic(k_a,k_b)
+  /// on every active face (equal k reproduces k·dx exactly) and diag = Σ_f G_f. Shared + frozen
+  /// after handoff (header note).
+  std::shared_ptr<const std::vector<double>> cellK;
+  /// E13/P1 (D-E13-4): contact interfaces (series R″ on specific faces). Non-empty ⇒ the per-face
+  /// operator (with `cellK` absent every other face still carries exactly k·dx). Empty ⇒ untouched.
+  std::vector<InterfaceFace> interfaces;
 
   std::vector<RobinFace> robin;
   std::vector<NeumannSource> neumann;
@@ -137,6 +157,11 @@ struct ConductionProblem {
   double rhoCp{0.0};
   double dt{0.0};
   std::shared_ptr<const std::vector<double>> prevT;
+  /// E13/P1 (D-E13-7): optional PER-CELL volumetric heat capacity ρ·cp (J/(m³·K)), full grid.
+  /// Consulted only while the mass term is ACTIVE (the rhoCp/dt/prevT trio above still gates it);
+  /// then each active cell's mass coefficient is cellRhoCp[idx]·dx³/dt instead of the scalar mC.
+  /// ABSENT (null or empty) ⇒ the scalar path, byte-identical.
+  std::shared_ptr<const std::vector<double>> cellRhoCp;
 };
 
 // --------------------------------------------------------------------------------------------

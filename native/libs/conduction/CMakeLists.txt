@@ -63,6 +63,12 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cpu::conduction_anchor" COMMAND conduction_anchor_test)
   set_tests_properties("cpu::conduction_anchor" PROPERTIES LABELS "cpu")
 
+  # E13/P1 per-face operator (D-E13-4/6/7): two-material + TIM column closed form, uniform cellK
+  # vs scalar, interfaces-only ≡ cellK+interfaces (bit), thread byte-replay, cache rebuild — cpu.
+  cryo_add_conduction_test(conduction_perface_test tests/conduction_perface_test.cpp)
+  add_test(NAME "cpu::conduction_perface" COMMAND conduction_perface_test)
+  set_tests_properties("cpu::conduction_perface" PROPERTIES LABELS "cpu")
+
   # Determinism: byte-identical T[] + residual history at threads 1/8/16 + reruns — label cpu.
   cryo_add_conduction_test(conduction_determinism_test tests/conduction_determinism_test.cpp)
   add_test(NAME "cpu::conduction_determinism" COMMAND conduction_determinism_test)
@@ -145,6 +151,9 @@ if(CRYO_BUILD_TESTS)
 
     # GPU vs CPU + golden parity: anchors + plate-e0 (|ΔT|∞ ≤ 1e-3 K, Rjc ±0.05%).
     cryo_add_gpu_test(gpu_cg_parity_test "gpu::cg_parity" tests/gpu_cg_parity_test.cpp)
+    # E13/P1 per-face fine kernels: GPU vs CPU on the TIM column + TIM-plane slab, byte-rerun,
+    # scalar→per-face→scalar arena switching on one backend.
+    cryo_add_gpu_test(gpu_cg_perface_test "gpu::cg_perface" tests/gpu_cg_perface_test.cpp)
     # Byte-identity: in-process rerun + cross-process re-exec bit-compare.
     cryo_add_gpu_test(gpu_cg_determinism_test "gpu::cg_determinism" tests/gpu_cg_determinism_test.cpp)
   cryo_add_gpu_test(gpu_cg_cheb_test "gpu::cg_cheb" tests/gpu_cg_cheb_test.cpp)
