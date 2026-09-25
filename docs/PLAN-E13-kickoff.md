@@ -76,6 +76,13 @@ plates onto one loop in `coupled/`.
   in-matrix as a face conductance `G_f = dx² / (R″·1e-6)` in series with the harmonic-mean
   conduction across that face. A 50 µm TIM under mm voxels cannot be resolved on the uniform grid
   (see Risks); this is the only viable representation short of P3.
+  **P1 outcome:** in-matrix on the mating faces `(c, c + nx·ny)` for every body top cell
+  (`ConductionProblem::interfaces`, `InterfaceFace{a, b, R″}`; both half-faces take one computed
+  conductance so the operator stays SPD). `R″_eff = resistance + timThicknessMm/timK·1e3` via the
+  E5 `contactLayerResistance`. The reported `interfaceDrop` is the TIM-only drop RECOVERED from the
+  solved face fluxes (mean of `q_f·R″·1e-6/dx²`), which equals `q″·R″_eff·1e-6` by conservation —
+  a raw center-to-center ΔT would also carry the half-cell conduction term. `junctionTemp` is the
+  body peak itself (the drop lives in the field); `fidelity` = `"p1-in-matrix"`.
 - **D-E13-5 Absent ⇒ byte-identical; the rect path is frozen.** With `sourceBodies` /
   `interfaces` absent, every existing result is bit-identical (all goldens frozen).
   `load.sources[]` is **not** rewritten through the body path — conceptually a rect is a one-layer
@@ -94,6 +101,18 @@ plates onto one loop in `coupled/`.
   later optimization. Preconditions to confirm before P1 starts: the GPU lane is PCG with MG as
   preconditioner (not a standalone MG solve); glslang is available to regenerate the committed
   `.spv` under the `spirv_current` drift guard.
+  **P1 outcome (2026-09-25):** both preconditions held — the GPU solve is PCG with the
+  preconditioner applied as an opaque `z = M⁻¹r` (`cg_gpu.cpp`), and Ubuntu's glslang 16.0.0
+  regenerates all 24 committed shaders byte-identically to the 16.3.0 reference, so the drift
+  guard stays valid across both boxes. Two refinements landed: (a) the true operator lives in
+  **three** fine kernels, not one — `cg_stencil`, `cg_init_residual`, `cg_true_residual` — so all
+  three got `_gf` siblings (bindings 21 `GF`, 22 `DIAGT`; scalar `.spv` untouched; `gfActive` is
+  part of the arena key); (b) on a per-face arena binding 5 (`DIAG`) carries the **scalar-family
+  diagonal** `G·deg + ΣhA (+ mC)` (`AssembledSystem::diagScalar`) so MG/Chebyshev/Jacobi operate
+  on a consistent SPD scalar system and every coarse diagonal stays positive even when a TIM face
+  makes `Gf ≪ G`; the fine kernels read the true diagonal from `DIAGT`. Chebyshev's λmax = 2
+  Gershgorin bound holds for any `Gf ≥ 0` unchanged. Measured cost of the inexact preconditioner:
+  the two-dies demo went from 219 to 259 CG iterations (+18 %) on the CPU; GPU parity 6e-6 K.
 - **D-E13-7 Materials per body (P1).** `material {k, density?, cp?}` per body (Si die, Cu IHS…);
   absent ⇒ inherits the plate material — the E8 "same plate k" rule
   (`contact_materials.hpp:110-114`), which is exactly what P0 does. Transient gets per-cell `rhoCp`
@@ -144,6 +163,15 @@ plates onto one loop in `coupled/`.
   D-E13-6. Acceptance adds: the `Gf` branch with all-equal k agrees with the scalar-G branch within
   the 1-ULP tolerance tier (the fast path itself stays scalar), and a two-material 1-D
   series-resistance analytic check (Si / TIM / Cu).
+  **Delivered 2026-09-25** (`docs/design/e13-source-bodies-status.md`): the Si|Cu+TIM column is
+  exact to 1e-6 K cell-by-cell; uniform `cellK` matches scalar-G to 1e-6 K; interfaces-only and
+  uniform-cellK+interfaces are bit-identical; thread-count byte-replay holds; the AssemblyCache
+  rebuilds `Gf` from values on a topology hit; GPU vs CPU ≤ 1e-3 K on the column and a TIM-plane
+  slab with byte-rerun and scalar→per-face→scalar arena switching; the silicon-die layer-mean
+  analytic (9.259 K) holds to 5 mK; the full battery is byte-identical with bodies absent. Scope
+  note: bodies in the transient march are REFUSED (`TRANSIENT_UNSUPPORTED_MODE`) — P0 would have
+  placed them but silently dropped their heat; body transients + per-cell ρcp (`ConductionProblem::
+  cellRhoCp` is already plumbed) are the recorded follow-up.
 - **P2 — loops of plates.** D-E13-8 in `coupled/`. Acceptance: a series loop of two identical
   plates puts the downstream plate hotter by exactly the coolant rise; a parallel split conserves
   flow and equalizes ΔP.

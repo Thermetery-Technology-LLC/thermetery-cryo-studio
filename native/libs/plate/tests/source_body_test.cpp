@@ -111,6 +111,7 @@ void singleBodyPlacement() {
   ct::check(countCode(r, "POWER_DROPPED") == 0, "single: nothing dropped");
   ct::check(!b.interfaceR.has_value() && b.interfaceDrop == 0.0, "single: no interface ⇒ no drop");
   ct::check(b.junctionTemp == b.TpeakBody, "single: junction == body peak without an interface");
+  ct::check(b.fidelity == "p0-geometry", "single: no material, no interface ⇒ p0-geometry tier");
   ct::check(std::isfinite(b.TmeanBody) && std::isfinite(b.TmatingAvg), "single: finite means");
   ct::check(b.TpeakBody >= b.TmeanBody && b.TmeanBody >= b.TmatingAvg,
             "single: peak ≥ mean ≥ mating-plane mean (heat flows up into the plate)");
@@ -141,7 +142,8 @@ void layerMeansAnalytic() {
             "analytic: TmatingAvg equals the top-layer mean");
 }
 
-// (vi) two identical dies; interfaces differ ⇒ junction ranks by R″, body fields stay symmetric.
+// (vi) two identical dies; interfaces differ ⇒ junction ranks by R″. E13/P1: the interfaces are
+// IN the matrix, so the body fields themselves now differ by the TIM drop.
 void twoDiesRankByInterface() {
   cryo::PlateSimInput in = baseInput();
   in.sourceBodies.push_back(die6("A", 0.002, 0.007, 25.0));  // columns i ∈ [2,7]
@@ -156,17 +158,78 @@ void twoDiesRankByInterface() {
   const cryo::SourceBodyResult& b = (*r.sourceBodies)[1];
   ct::check(a.cellCount == 108 && b.cellCount == 108, "rank: both placed (108 cells each)");
   ct::check(r.totalPower == 50.0, "rank: total = 25 + 25 W");
+  ct::check(r.energyBalance.relError < 0.01, "rank: energy balance within 1 % with in-matrix TIMs");
+  ct::check(a.fidelity == "p1-in-matrix" && b.fidelity == "p1-in-matrix", "rank: p1-in-matrix tier");
   const double qFlux = 25.0 / (0.006 * 0.006);
   ct::check(a.interfaceR.has_value() && *a.interfaceR == 20.0, "rank: A carries R″ = 20");
   ct::check(b.interfaceR.has_value() && *b.interfaceR == 60.0, "rank: B carries R″ = 60");
-  ct::check(std::abs(a.interfaceDrop - qFlux * 20.0 * 1e-6) < 1e-9, "rank: drop_A = q″·R″·1e-6");
-  ct::check(std::abs(b.interfaceDrop - qFlux * 60.0 * 1e-6) < 1e-9, "rank: drop_B = q″·R″·1e-6");
-  ct::check(std::abs(a.TpeakBody - b.TpeakBody) < 1e-2,
-            "rank: mirror-symmetric dies solve to the same body peak (interface is decoration)");
+  // The TIM-only drop recovered from the face fluxes equals q″·R″·1e-6 by conservation.
+  ct::check(std::abs(a.interfaceDrop - qFlux * 20.0 * 1e-6) < 1e-4, "rank: drop_A = q″·R″·1e-6 (13.9 K)");
+  ct::check(std::abs(b.interfaceDrop - qFlux * 60.0 * 1e-6) < 1e-4, "rank: drop_B = q″·R″·1e-6 (41.7 K)");
+  ct::check(a.junctionTemp == a.TpeakBody && b.junctionTemp == b.TpeakBody,
+            "rank: junction == body peak (the drop already lives in the field)");
   ct::check(b.junctionTemp > a.junctionTemp, "rank: the thicker TIM gap (B) is the hotter junction");
-  ct::check(std::abs((b.junctionTemp - a.junctionTemp) - (b.interfaceDrop - a.interfaceDrop)) <
-                1e-2,
-            "rank: the junction gap is exactly the interface-drop gap");
+  // Mirror-symmetric plates: the body-peak gap is the TIM-drop gap (the plate under each die is
+  // the same up to the small lateral coupling the extra drop induces).
+  ct::check(std::abs((b.TpeakBody - a.TpeakBody) - (b.interfaceDrop - a.interfaceDrop)) < 0.05,
+            "rank: the body-peak gap tracks the TIM-drop gap to 50 mK");
+}
+
+// E13/P1 (D-E13-7): a silicon die (k = 150) under the copper plate — the 1-D layer-mean
+// analytic now uses the BODY's k for its internal faces: ΔT = P·dx·(N−1)/(2·k_Si·A) = 9.259 K.
+void siDieMaterial() {
+  cryo::PlateSimInput in = baseInput();
+  cryo::SourceBodySpec si = die6("si", 0.007, 0.007, 50.0);
+  si.material = cryo::PlateMaterial{"Silicon", 150.0};
+  in.sourceBodies.push_back(si);
+  const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+  ct::check(r.ok, "si: solve ok");
+  ct::check(r.sourceBodies.has_value() && (*r.sourceBodies)[0].fidelity == "p1-in-matrix",
+            "si: a body material selects the p1-in-matrix tier");
+  ct::check(countCode(r, "SOURCE_BODY_MATERIAL_INVALID") == 0, "si: material accepted");
+  if (!r.ok) return;
+  const double Tbottom = layerMean(r, 7, 12, 7, 12, 0);
+  const double Ttop = layerMean(r, 7, 12, 7, 12, 2);
+  const double P = 50.0, dx = 1e-3, k = 150.0, A = 36.0 * dx * dx;
+  const double expected = P * dx * (3 - 1) / (2.0 * k * A);  // 9.259 K
+  ct::check(std::abs((Tbottom - Ttop) - expected) < 5e-3,
+            "si: layer-mean ΔT matches the analytic at k_Si = 150 to 5 mK",
+            "got " + std::to_string(Tbottom - Ttop) + " expected " + std::to_string(expected));
+  // Sanity: the same die at plate k (copper) runs cooler inside.
+  cryo::PlateSimInput cu = baseInput();
+  cu.sourceBodies.push_back(die6("cu", 0.007, 0.007, 50.0));
+  const cryo::PlateSimResult rc = cp::simulatePlate(cu, std::nullopt);
+  ct::check(rc.ok && (*r.sourceBodies)[0].TpeakBody > (*rc.sourceBodies)[0].TpeakBody + 5.0,
+            "si: silicon die peaks ≥ 5 K hotter than the same die in copper");
+}
+
+// E13/P1 (D-E13-4): a TIM layer composes onto the contact term — R″_eff = 5 + 0.1/4·1e3 = 30.
+void timLayerComposition() {
+  cryo::PlateSimInput in = baseInput();
+  in.sourceBodies.push_back(die6("die", 0.007, 0.007, 50.0));
+  cryo::InterfaceSpec itf{"die", "plate", 5.0};
+  itf.timThicknessMm = 0.1;
+  itf.timK = 4.0;
+  in.interfaces.push_back(itf);
+  const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+  ct::check(r.ok && r.sourceBodies.has_value(), "tim: solve ok with a composed interface");
+  if (!r.ok || !r.sourceBodies.has_value()) return;
+  const cryo::SourceBodyResult& b = (*r.sourceBodies)[0];
+  ct::check(b.interfaceR.has_value() && std::abs(*b.interfaceR - 30.0) < 1e-9,
+            "tim: effective R″ = contact 5 + layer 25 = 30 K·mm²/W");
+  const double qFlux = 50.0 / (0.006 * 0.006);
+  ct::check(std::abs(b.interfaceDrop - qFlux * 30.0 * 1e-6) < 1e-4, "tim: drop = q″·30·1e-6 (41.7 K)");
+  ct::check(countCode(r, "SOURCE_BODY_TIM_IGNORED") == 0, "tim: layer accepted");
+  // Half-specified layer ⇒ ignored with a warning, contact term still applies.
+  cryo::PlateSimInput half = baseInput();
+  half.sourceBodies.push_back(die6("die", 0.007, 0.007, 50.0));
+  cryo::InterfaceSpec h{"die", "plate", 5.0};
+  h.timThicknessMm = 0.1;
+  half.interfaces.push_back(h);
+  const cryo::PlateSimResult rh = cp::simulatePlate(half, std::nullopt);
+  ct::check(rh.ok && countCode(rh, "SOURCE_BODY_TIM_IGNORED") == 1, "tim: half-specified ⇒ ×1 warning");
+  ct::check(rh.sourceBodies.has_value() && (*rh.sourceBodies)[0].interfaceR.value_or(-1) == 5.0,
+            "tim: contact term alone applies when the layer is ignored");
 }
 
 // ---- refusals + warnings (once per offending body; refusals leave ok == false) ---------------
@@ -239,6 +302,8 @@ int main() {
   singleBodyPlacement();
   layerMeansAnalytic();
   twoDiesRankByInterface();
+  siDieMaterial();
+  timLayerComposition();
   refusalsAndWarnings();
   return ct::exitCode();
 }

@@ -165,6 +165,15 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
       return ctx;
     }
   }
+  // E13/P1: source bodies are not marched yet — preparePlate would PLACE them, but the step
+  // loads rebuild from rect tracks only, so body heat would be silently absent from the march
+  // (the P0 gap). Refuse loudly; body heat + per-body thermal mass are a recorded follow-up.
+  if (!pin.sourceBodies.empty()) {
+    refuseEmpty(ctx, "TRANSIENT_UNSUPPORTED_MODE",
+                "transient: source bodies (E13) are not supported by the march yet — body heat "
+                "and per-body thermal mass are a recorded follow-up; run a steady solve.");
+    return ctx;
+  }
   const bool densityOk = pin.material.density.has_value() &&
                          std::isfinite(*pin.material.density) && *pin.material.density > 0;
   const bool cpOk =

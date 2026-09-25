@@ -92,7 +92,9 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SOURCE_BODY_MATING_NONPLANAR", {kWarn}, "native simulate_prep.hpp"},  // recessed/stepped underside (P0); power dropped
       {"SOURCE_BODY_OVERLAP", {kWarn}, "native simulate_prep.hpp"},           // overlaps an earlier body; power dropped
       {"SOURCE_BODY_TOO_THIN", {kWarn}, "native simulate_prep.hpp"},          // body < 2 voxel layers (non-refusing)
-      {"SOURCE_BODY_INTERFACE_IGNORED", {kInfo}, "native simulate_prep.hpp"}, // interfaces[] entry unmatched/invalid
+      {"SOURCE_BODY_INTERFACE_IGNORED", {kInfo}, "native simulate_prep.hpp"}, // interfaces[] entry unmatched/invalid/duplicate
+      {"SOURCE_BODY_MATERIAL_INVALID", {kWarn}, "native simulate_prep.hpp"},  // E13/P1: body material k invalid; plate k used
+      {"SOURCE_BODY_TIM_IGNORED", {kWarn}, "native simulate_prep.hpp"},       // E13/P1: TIM layer half-specified or invalid
 
       // ---- E1 channel geometry / labeling: plate/channels/label.ts ----
       {"CHANNEL_PORT_LEAK", {kCrit}, "plate/channels/label.ts"},       // label.ts:292

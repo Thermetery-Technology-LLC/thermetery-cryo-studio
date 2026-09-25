@@ -133,7 +133,24 @@ double dotReduce(ThreadPool& pool, const double* a, const double* bb, int64_t n)
 // q = A·p : matrix-free 7-point stencil. Statically partitioned over rows; each row is
 // independent. `s = diag[m]*p[m]; for each active neighbor s -= G*p[nb]` — the fdm.ts applyA.
 void applyA(ThreadPool& pool, const double* input, double* out, const double* diag,
-            const int32_t* nbTable, double G, int64_t n) {
+            const int32_t* nbTable, double G, int64_t n, const double* Gf = nullptr) {
+  if (Gf != nullptr) {
+    // E13/P1 (D-E13-6): the per-face operator — the same stencil with Gf[base+d] in place of G.
+    // A separate loop so the scalar path below keeps its exact codegen and bits.
+    pool.parallelFor(static_cast<std::size_t>(n), [&](std::size_t begin, std::size_t end) {
+      for (std::size_t mm = begin; mm < end; ++mm) {
+        const int64_t m = static_cast<int64_t>(mm);
+        double s = diag[m] * input[m];
+        const int64_t base = m * 6;
+        for (int d = 0; d < 6; d++) {
+          const int32_t nb = nbTable[base + d];
+          if (nb >= 0) s -= Gf[base + d] * input[nb];
+        }
+        out[m] = s;
+      }
+    });
+    return;
+  }
   pool.parallelFor(static_cast<std::size_t>(n), [&](std::size_t begin, std::size_t end) {
     for (std::size_t mm = begin; mm < end; ++mm) {
       const int64_t m = static_cast<int64_t>(mm);
@@ -189,6 +206,7 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
   const double tolerance = problem.tolerance;
   const int64_t maxIterations = problem.maxIterations;
   const double G = A.G;
+  const double* Gf = A.Gf.empty() ? nullptr : A.Gf.data();  // E13/P1: per-face operator iff set
   const double* diag = A.diag.data();
   const int32_t* nbTable = A.nbTable->data();
 
@@ -235,7 +253,7 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
   };
 
   const double bNorm = std::sqrt(dotReduce(pool, A.b.data(), A.b.data(), n));
-  applyA(pool, x.data(), q.data(), diag, nbTable, G, n);
+  applyA(pool, x.data(), q.data(), diag, nbTable, G, n, Gf);
   // r = b − q, statically partitioned.
   pool.parallelFor(static_cast<std::size_t>(n), [&](std::size_t begin, std::size_t end) {
     for (std::size_t m = begin; m < end; ++m) r[m] = A.b[m] - q[m];
@@ -278,7 +296,7 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
                           " (CRYO_CG_VALIDATE HeapValidate failed)");
       }
     }
-    applyA(pool, p.data(), q.data(), diag, nbTable, G, n);
+    applyA(pool, p.data(), q.data(), diag, nbTable, G, n, Gf);
     const double pq = dotReduce(pool, p.data(), q.data(), n);
     if (!(pq > 0.0)) {
       return finish(false, it, relRes,

@@ -1091,6 +1091,11 @@ struct SourceBodySpec {
   double d{0};      ///< footprint depth (y extent), m.
   double h{0};      ///< body height, m (downward from the mating plane).
   double power{0};  ///< W, uniform volumetric generation over the body.
+  /// E13/P1 (D-E13-7): per-body material (Si die, Cu IHS…). Absent ⇒ inherits the plate
+  /// material (the P0 rule, byte-identical to P0). Present ⇒ the per-face operator with
+  /// dx·harmonic(k) across every face the body shares with different-k cells. Declared with a
+  /// `{}` default (the E5α arity-stability rule for positional brace-init literals).
+  std::optional<PlateMaterial> material{};
 };
 
 /// E13/P0 (D-E13-4): contact interface between a body and what it mates to. `resistance` is R″ in
@@ -1099,8 +1104,13 @@ struct SourceBodySpec {
 /// the matrix as a face conductance. `b` is "plate" in P0.
 struct InterfaceSpec {
   std::string a;           ///< body id.
-  std::string b{"plate"};  ///< body id or "plate" (P0: "plate" only).
-  double resistance{0};    ///< K·mm²/W.
+  std::string b{"plate"};  ///< body id or "plate" (P0/P1: "plate" only).
+  double resistance{0};    ///< K·mm²/W — the contact term (or the whole R″ when no TIM layer).
+  /// E13/P1 (D-E13-4): optional TIM layer composed the E5 way (contactLayerResistance:
+  /// t/k·1e3 K·mm²/W) and ADDED to `resistance`: R″_eff = resistance + timThicknessMm/timK·1e3.
+  /// Both must be present (finite, > 0) to count; either alone is ignored with a warning.
+  std::optional<double> timThicknessMm{};
+  std::optional<double> timK{};  ///< W/(m·K).
 };
 
 struct PlateSimInput {
@@ -1339,11 +1349,15 @@ struct TecStageResult {
   std::optional<double> COP;  ///< Qc/P_elec; absent when powerElec ≤ 0 (D-E7-21).
 };
 
-/// E13/P0 (D-E13-5): per-body readouts, present IFF the input carried sourceBodies. Temperatures are
-/// the SOLVED body field (bodies at plate k, no interface in the matrix); `interfaceDrop` is the
-/// post-solve decoration q″·R″·1e-6 (q″ = power/(w·d)) from a matching `interfaces[]` entry and
-/// `junctionTemp` = TpeakBody + interfaceDrop — the hottest die temperature including its TIM gap.
-/// `fidelity` names the tier so a reader never mistakes P0 geometry for in-field interface physics.
+/// E13 (D-E13-5): per-body readouts, present IFF the input carried sourceBodies. Temperatures are
+/// the SOLVED body field. Two tiers, named by `fidelity`:
+///   "p0-geometry"   — no body material and no interface: the body solves at plate k with a
+///                     perfect mating contact; interfaceDrop = 0, junctionTemp = TpeakBody.
+///   "p1-in-matrix"  — E13/P1 (D-E13-4/6/7): body materials and/or interfaces ARE in the matrix
+///                     (per-face conductances). `interfaceDrop` is then RECOVERED from the solved
+///                     mating-face fluxes (mean over faces of q_f·R″_eff·1e-6/dx²), which by
+///                     conservation equals q″·R″_eff·1e-6 to solver tolerance; `junctionTemp` =
+///                     TpeakBody (the drop already lives in the field).
 struct SourceBodyResult {
   std::string id;
   double appliedPower{0};  ///< W scattered into the body's cells (0 when the body was excluded).
@@ -1351,10 +1365,10 @@ struct SourceBodyResult {
   double TmeanBody{0};     ///< mean solved T over body cells, K (NaN when none finite).
   double TpeakBody{0};     ///< max solved T over body cells, K.
   double TmatingAvg{0};    ///< mean solved T over the body's top (mating) layer, K.
-  std::optional<double> interfaceR;  ///< K·mm²/W applied from interfaces[]; absent ⇒ none.
-  double interfaceDrop{0};  ///< K, q″·R″·1e-6 (0 without an interface).
-  double junctionTemp{0};   ///< K, TpeakBody + interfaceDrop.
-  std::string fidelity{"p0-decoration"};
+  std::optional<double> interfaceR;  ///< K·mm²/W, the EFFECTIVE R″ applied; absent ⇒ no interface.
+  double interfaceDrop{0};  ///< K, measured mean mating-face ΔT (0 without an interface).
+  double junctionTemp{0};   ///< K, the hottest body temperature (== TpeakBody).
+  std::string fidelity{"p0-geometry"};
 };
 
 struct PlateSimResult {

@@ -78,15 +78,22 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
   // --check-input-vs-lower is blind to a lowering that drops them. Present-IFF-non-empty.
   if (!input.sourceBodies.empty()) {
     nlohmann::json arr = nlohmann::json::array();
-    for (const cryo::SourceBodySpec& b : input.sourceBodies)
-      arr.push_back({{"id", b.id}, {"x", b.x}, {"y", b.y}, {"w", b.w}, {"d", b.d}, {"h", b.h},
-                     {"power", b.power}});
+    for (const cryo::SourceBodySpec& b : input.sourceBodies) {
+      nlohmann::json e{{"id", b.id}, {"x", b.x}, {"y", b.y}, {"w", b.w},
+                       {"d", b.d},   {"h", b.h}, {"power", b.power}};
+      if (b.material.has_value()) e["material"] = *b.material;  // E13/P1, present-IFF-set
+      arr.push_back(std::move(e));
+    }
     json["sourceBodies"] = std::move(arr);
   }
   if (!input.interfaces.empty()) {
     nlohmann::json arr = nlohmann::json::array();
-    for (const cryo::InterfaceSpec& itf : input.interfaces)
-      arr.push_back({{"a", itf.a}, {"b", itf.b}, {"resistance", itf.resistance}});
+    for (const cryo::InterfaceSpec& itf : input.interfaces) {
+      nlohmann::json e{{"a", itf.a}, {"b", itf.b}, {"resistance", itf.resistance}};
+      if (itf.timThicknessMm.has_value()) e["timThicknessMm"] = *itf.timThicknessMm;
+      if (itf.timK.has_value()) e["timK"] = *itf.timK;
+      arr.push_back(std::move(e));
+    }
     json["interfaces"] = std::move(arr);
   }
   // D-V4-2 / D-V4-7: same argument for the cell-cap overrides — omitting them here made
