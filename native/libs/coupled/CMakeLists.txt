@@ -101,4 +101,18 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(coupled_stage1_cancel_test)
   add_test(NAME "coupled::stage1_cancel" COMMAND coupled_stage1_cancel_test)
   set_tests_properties("coupled::stage1_cancel" PROPERTIES LABELS "cpu;coupled")
+
+  # E13/P2 (D-E13-15): the parallel-BRANCH split is header-only and COOLPROP-FREE, so its module
+  # gate is registered OUTSIDE the CoolProp guard (beside stage1_cancel) — the split algorithm
+  # keeps a gate on a CoolProp-off build. Reads native/tests/fixtures/modules/plateLoopSplit.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/plate_loop_split_test.cpp")
+    add_executable(coupled_plate_loop_split_test tests/plate_loop_split_test.cpp)
+    target_include_directories(coupled_plate_loop_split_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(coupled_plate_loop_split_test PRIVATE cryo_core cryo_test_support nlohmann_json)
+    cryo_target_warnings(coupled_plate_loop_split_test)
+    cryo_fp_strict(coupled_plate_loop_split_test)
+    add_test(NAME "coupled::plate_loop_split" COMMAND coupled_plate_loop_split_test)
+    set_tests_properties("coupled::plate_loop_split" PROPERTIES LABELS "cpu;coupled")
+  endif()
 endif()
