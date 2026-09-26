@@ -30,6 +30,12 @@ enum class PlateDraftDomain : std::uint8_t {
   Controls,
   LoadMapPreset,
   LoadMapSources,
+  /// E13/P2 (D-E13-18): the 3-D source-body list — its own domain + generation PushID so an
+  /// index-reused body row never inherits a stale draft (the IHS block's domain-less placement is
+  /// deliberately NOT copied).
+  LoadMapBodies,
+  /// E13/P2 (D-E13-17): the Loop card (branch/station counts, inlet, per-station scales).
+  Loop,
   Count,
 };
 
@@ -97,6 +103,8 @@ struct PlateLabUiState {
   ContactStackCalcState stackCalc;
   /// Results-panel "Apply duty + delta-P to loop" inline status. nullopt until first pressed.
   std::optional<cryo::app::AppState::ApplyResult> applyStatus;
+  /// E13/P2: the Loop results section's "Apply loop duty + ΔP to loop" inline status (native-only).
+  std::optional<cryo::app::AppState::ApplyResult> loopApplyStatus;
   /// Display-only, weak-owner cache for the expensive junction-grid projection.
   PlateResultsPresentationCache resultsPresentation;
   /// Display-only, weak-owner cache for imported-body triangle/bounds rows.
@@ -140,10 +148,14 @@ LoadMapStructuralResult applyLoadMapStructuralIntent(
 /// has submitted its fields, matching the browser's blur-before-click ordering across siblings.
 struct PlateLabFrameCommands {
   bool runRequested{false};
+  /// E13/P2 (D-E13-17): the Loop card's "Run loop" (drained after every column, like runRequested).
+  bool loopRunRequested{false};
 };
 
 void requestPlateRun(PlateLabFrameCommands& commands);
 bool takePlateRunRequest(PlateLabFrameCommands& commands);
+void requestPlateLoopRun(PlateLabFrameCommands& commands);
+bool takePlateLoopRunRequest(PlateLabFrameCommands& commands);
 
 /// Mirror PlateLabView unmount: discard every component-local panel/editor/draft value. Store
 /// state and viewport state are deliberately not arguments and remain untouched.
