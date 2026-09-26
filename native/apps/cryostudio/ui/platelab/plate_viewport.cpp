@@ -78,10 +78,13 @@ constexpr int kSurfaceHeight = 480;
 
 const std::vector<cryo::TriangleMesh> kNoBodies{};
 const std::vector<int> kNoHidden{};
+const std::vector<cryo::SourceBodySpec> kNoSourceBodies{};
 
 CadPlan buildViewportCadPlan(const PlateViewportGeometry& geometry) {
-  return buildCadPlan(geometry.mesh, geometry.bodies ? *geometry.bodies : kNoBodies,
-                      geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden);
+  return buildCadPlan(
+      geometry.mesh, geometry.bodies ? *geometry.bodies : kNoBodies,
+      geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden,
+      geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies, geometry.bounds);
 }
 
 // Render-key mode ids: 0 empty / 1 slice2d / 2 voxel3d / 3 voxel3d+CAD overlay / 4 CAD preview /
@@ -99,9 +102,19 @@ int viewportMode(bool haveResult, bool haveCad, const PlateViewportState& state)
 // there is nothing to bound.
 bool cadPreviewBounds(const PlateViewportGeometry& geometry, const CadPlan& cad,
                       std::array<double, 3>& mn, std::array<double, 3>& mx) {
+  // E13/P2 (D-E13-18): the source-body boxes hang BELOW the mesh bbox, so framing on the mesh
+  // bounds alone would crop the dies out of the pre-solve preview. Drop z-min by the tallest
+  // body; x/y are unchanged because a body's footprint is plate-clamped by the editor.
+  const double deepestBody = [&geometry]() {
+    double h = 0.0;
+    if (geometry.sourceBodies == nullptr) return h;
+    for (const cryo::SourceBodySpec& b : *geometry.sourceBodies) h = std::max(h, b.h);
+    return h;
+  }();
   if (geometry.bounds.has_value()) {
     mn = (*geometry.bounds)[0];
     mx = (*geometry.bounds)[1];
+    mn[2] -= deepestBody;
     return true;
   }
   const double inf = std::numeric_limits<double>::infinity();
