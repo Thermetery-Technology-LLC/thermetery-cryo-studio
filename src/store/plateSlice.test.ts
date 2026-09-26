@@ -976,6 +976,36 @@ describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
     })).not.toContain('"transient"');
   });
 
+  it('clears stale E13 sourceBodies / interfaces / loop blocks when a preset is applied (D-E13-19, the ihsBlock rule)', () => {
+    // Same class as the phantom lid and the transient block above: the three blocks are opaque to
+    // the web but are GEOMETRY/TOPOLOGY of the previously loaded design's rig, and no shipped
+    // preset carries them — a preset apply must clear all three, and none may come back out of a
+    // save.
+    const harness = createHarness({ plate: { voxelSize: 0.001 } });
+    harness.get().setPlate({
+      sourceBodiesRaw: [{ id: 'gpu-0', x: 0.012, y: 0.015, w: 0.016, d: 0.03, h: 0.002, power: 100 }],
+      interfacesRaw: [{ a: 'gpu-0', b: 'plate', resistance: 5 }],
+      loopRaw: { enabled: true, branches: 1, stationsPerBranch: 1 },
+    } as Partial<ReturnType<typeof harness.get>['plate']>);
+    expect(harness.get().plate.sourceBodiesRaw).toBeDefined();
+    expect(harness.get().plate.interfacesRaw).toBeDefined();
+    expect(harness.get().plate.loopRaw).toBeDefined();
+    harness.get().loadPlateDesignPreset('waterblock');
+    expect(harness.get().plate.sourceBodiesRaw).toBeUndefined();
+    expect(harness.get().plate.interfacesRaw).toBeUndefined();
+    expect(harness.get().plate.loopRaw).toBeUndefined();
+    const json = serializeDesignFile({
+      nodes: [],
+      edges: [],
+      ambient: { T: 298.15, relHumidity: 0.45 },
+      workshop: { transforms: {}, routes: {} },
+      plate: harness.get().plate,
+    });
+    expect(json).not.toContain('"sourceBodies"');
+    expect(json).not.toContain('"interfaces"');
+    expect(json).not.toContain('"loop"');
+  });
+
   it('refuses loudly when a preset does not classify one enclosed cavity at the current voxel size (F10 / regress#3)', () => {
     // The pots leak the seal classification at dx ≳ 2.5 mm (a discretization knife-edge). Loading at
     // an unsupported voxel size must fail LOUDLY with a failed result rather than silently seeding a
