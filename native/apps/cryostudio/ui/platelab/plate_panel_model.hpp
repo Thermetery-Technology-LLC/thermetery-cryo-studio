@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/loadmap.hpp"  // E13/P2: BodyInterfaceView (the TIM-half advisory's input)
 #include "cryo/app/plate_material.hpp"
 
 namespace cryostudio::ui {
@@ -321,5 +322,48 @@ std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
 /// src/domain/plate/tecDefaults.ts defaultTecStageSpec(); a cross-check test (plate_panel_model_test)
 /// pins the six values so a native-only edit fails loudly instead of desyncing from the web (ui#3).
 cryo::TecStageSpec defaultTecStageSpec();
+
+// --------------------------------------------------------------------------------------------
+// E13/P2 (D-E13-18) 3-D source-body ADVISORIES — pre-solve text, never a disabled control.
+//
+// Every one of these mirrors a rule the engine enforces in simulate_prep.hpp and NAMES the code
+// the engine would emit, so the sentence a reader sees while authoring and the warning they see
+// after the solve agree. The disable-with-reason class was retired (loadmap.hpp:215-217): the
+// controls stay live and the refusal lands in PlateResultsFailedView (results_panel.cpp:224-232)
+// — an advisory is a prediction, not a gate, and a wrong prediction must never block authoring.
+// NATIVE-ONLY (the web neither authors nor solves bodies — D-E13-19), so there is no
+// platePanelModel.ts twin to mirror; the SHAPE follows jetFromCycleDriveNote.
+// --------------------------------------------------------------------------------------------
+
+/// The composition refusal (SOURCE_BODY_MODE_UNSUPPORTED, simulate_prep.hpp:496-505): bodies
+/// solve on the plain uniform-h base only. nullopt when there are no bodies or no offending arm;
+/// otherwise ONE sentence naming every arm in a fixed order (IHS, channels, TEC, solve-for,
+/// flooded pool, bath).
+std::optional<std::string> sourceBodyModeNote(const cryo::app::PlateLabState& plate);
+
+/// A rect over a body's footprint (SOURCE_BODY_RECT_OVERLAP, simulate_prep.hpp:520-531): the
+/// rect would land on the die's BOTTOM face via findLoadedCells, so the solve refuses. Touching
+/// edges are SEPARATE (the engine's own `<=` test). First offending rect wins.
+std::optional<std::string> sourceBodyRectOverlapNote(
+    const cryo::SourceBodySpec& body, const std::vector<cryo::HeatSourceRect>& sources);
+
+/// A body overlapping an EARLIER body (SOURCE_BODY_OVERLAP): the later one is not placed and its
+/// power is dropped — a warning, not a refusal. Fires only on the later index, matching the
+/// engine's placement order.
+std::optional<std::string> sourceBodyOverlapNote(const std::vector<cryo::SourceBodySpec>& bodies,
+                                                 std::size_t index);
+
+/// Under two voxel layers tall (SOURCE_BODY_TOO_THIN): through-thickness under-resolved.
+std::optional<std::string> sourceBodyThinNote(const cryo::SourceBodySpec& body, double voxelSize);
+
+/// Two bodies sharing an id: interfaces bind by id and the engine's first-wins rule means the
+/// second body silently gets none. No engine code — this one is pure UI foresight.
+std::optional<std::string> sourceBodyDuplicateIdNote(
+    const std::vector<cryo::SourceBodySpec>& bodies, std::size_t index);
+
+/// Exactly one TIM field set (SOURCE_BODY_TIM_IGNORED): the engine drops the whole layer. The
+/// editor's "TIM layer" checkbox seeds BOTH fields, so this is reachable only from a
+/// hand-authored design file — which is exactly why the note exists.
+std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceView& view);
 
 }  // namespace cryostudio::ui

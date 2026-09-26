@@ -19,6 +19,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "cryo/types.hpp"  // PlateSimResult, TriangleMesh
@@ -31,6 +32,12 @@ namespace cryostudio {
 struct CadSurfaceRef {
   const std::vector<float>* positions;
   bool ghost;
+  // E13/P2 (D-E13-18): an OPTIONAL per-surface {r, g, b, a} override, so the 3-D source bodies
+  // read as dies rather than as more of the plate shell. ABSENT ⇒ the kCadColor / kCadOpacity /
+  // kCadGhostOpacity path, byte-identical — every existing render3d pixel probe is untouched.
+  // Declared LAST with a `{}` default (the E5α arity-stability rule) so the existing positional
+  // brace-init sites (`{&mesh.positions, false}`) stay valid.
+  std::optional<std::array<float, 4>> tint{};
 };
 
 // Orbit camera shared by the voxel splat and the CAD raster so a CAD overlay aligns with the

@@ -162,6 +162,10 @@ struct PlateViewportGeometry {
   const cryo::TriangleMesh* mesh{nullptr};
   const std::vector<cryo::TriangleMesh>* bodies{nullptr};
   const std::vector<int>* hiddenBodies{nullptr};
+  /// E13/P2 (D-E13-18): the authored 3-D source bodies, drawn as tinted boxes hung under the
+  /// plate so the dies are visible BEFORE a solve. Borrowed from AppState like the rest; null ⇒
+  /// no bodies ⇒ the plan is byte-identical to the pre-E13 one. The shell sets it.
+  const std::vector<cryo::SourceBodySpec>* sourceBodies{nullptr};
   std::optional<std::array<std::array<double, 3>, 2>> bounds;
   std::uint64_t inputRevision{0};
 };
