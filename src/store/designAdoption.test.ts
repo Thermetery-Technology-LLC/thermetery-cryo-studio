@@ -334,6 +334,50 @@ describe('planDesignAdoption', () => {
     expect(cleared.appPatch.plate.maxSolidCells).toBeUndefined();
   });
 
+  it('E13 (D-E13-19): sourceBodies / interfaces / loop are load-authoritative BOTH ways (adopt by reference, absent clears)', () => {
+    // The two-die P1 fixture's arrays, inlined; the closed-source native app authors and executes
+    // these, the web only carries them. Siblings of `values` on ParsedPlateSection, so the spread
+    // cannot carry them — the three explicit assignments are the only thing that does.
+    const sourceBodies = [
+      { id: 'gpu-0', x: 0.012, y: 0.015, w: 0.016, d: 0.03, h: 0.002, power: 100, material: { name: 'silicon', k: 150 } },
+      { id: 'gpu-1', x: 0.032, y: 0.015, w: 0.016, d: 0.03, h: 0.002, power: 100, material: { name: 'silicon', k: 150 } },
+    ];
+    const interfaces = [
+      { a: 'gpu-0', b: 'plate', resistance: 5, timThicknessMm: 0.05, timK: 4 },
+      { a: 'gpu-1', b: 'plate', resistance: 5, timThicknessMm: 0.2, timK: 4 },
+    ];
+    const loop = { enabled: true, branches: 2, stationsPerBranch: 2 };
+
+    // Present: adopted BY REFERENCE (never copied or interpreted).
+    const adopted = planDesignAdoption(
+      design({
+        plate: {
+          values: { floodVaporH: 0 },
+          channels: { present: false },
+          meshImport: { present: false },
+          meshName: null,
+          sourceBodiesRaw: sourceBodies,
+          interfacesRaw: interfaces,
+          loopRaw: loop,
+        },
+      }),
+      { ambient: { T: 295, relHumidity: 0.4 }, plate: plate() },
+    );
+    expect(adopted.appPatch.plate.sourceBodiesRaw).toBe(sourceBodies);
+    expect(adopted.appPatch.plate.interfacesRaw).toBe(interfaces);
+    expect(adopted.appPatch.plate.loopRaw).toBe(loop);
+
+    // Absent: a stale block from the prior session must CLEAR — bodies are plate geometry and
+    // would otherwise inherit onto a different plate.
+    const cleared = planDesignAdoption(design(), {
+      ambient: { T: 295, relHumidity: 0.4 },
+      plate: plate({ sourceBodiesRaw: sourceBodies, interfacesRaw: interfaces, loopRaw: loop }),
+    });
+    expect(cleared.appPatch.plate.sourceBodiesRaw).toBeUndefined();
+    expect(cleared.appPatch.plate.interfacesRaw).toBeUndefined();
+    expect(cleared.appPatch.plate.loopRaw).toBeUndefined();
+  });
+
   it('E12beta (D-E12-3): the jet array is load-authoritative BOTH ways (adopts, and clears a stale one)', () => {
     const authored = {
       jets: 36,

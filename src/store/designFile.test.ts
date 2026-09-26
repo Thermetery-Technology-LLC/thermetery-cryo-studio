@@ -469,6 +469,140 @@ describe('parseDesignFile persisted-section presence', () => {
     expect(parsed(json).plate.transientRaw).toBeUndefined();
   });
 
+  it('E13 (D-E13-19): sourceBodies / interfaces / loop round-trip preserve-but-ignore in the writer slot', () => {
+    // An inlined copy of the two-die P1 design fixture's `sourceBodies` + `interfaces` arrays (the
+    // closed-source native app authors and executes these; the web only carries them), plus a
+    // loop-of-plates card and an UNKNOWN key inside a body that the web must NOT interpret away.
+    const sourceBodies = [
+      {
+        id: 'gpu-0',
+        x: 0.012,
+        y: 0.015,
+        w: 0.016,
+        d: 0.03,
+        h: 0.002,
+        power: 100,
+        material: { name: 'silicon', k: 150 },
+      },
+      {
+        id: 'gpu-1',
+        x: 0.032,
+        y: 0.015,
+        w: 0.016,
+        d: 0.03,
+        h: 0.002,
+        power: 100,
+        material: { name: 'silicon', k: 150 },
+        futureKnob: 'preserved',
+      },
+    ];
+    const interfaces = [
+      { a: 'gpu-0', b: 'plate', resistance: 5, timThicknessMm: 0.05, timK: 4 },
+      { a: 'gpu-1', b: 'plate', resistance: 5, timThicknessMm: 0.2, timK: 4 },
+    ];
+    const loop = {
+      enabled: true,
+      branches: 2,
+      stationsPerBranch: 2,
+      inlet: {
+        source: 'manual',
+        fluid: 'R134a',
+        phase: 'twoPhase',
+        mdotTotal: 0.02,
+        pressure: 300000,
+        quality: 0.2,
+        temperature: 250,
+      },
+      powerScales: [1, 1, 1.5, 1.5],
+    };
+    // Parse from raw JSON first (not via the serializer): capture is VERBATIM regardless of shape
+    // — JSON.parse preserves key order and the web never sanitizes these subtrees.
+    const raw = parsed(designJson({ plate: { sourceBodies, interfaces, loop } }));
+    expect(raw.plate.sourceBodiesRaw).toEqual(sourceBodies);
+    expect(raw.plate.interfacesRaw).toEqual(interfaces);
+    expect(raw.plate.loopRaw).toEqual(loop);
+    expect((raw.plate.sourceBodiesRaw as typeof sourceBodies)[1]).toMatchObject({ futureKnob: 'preserved' });
+    // None of the three leak into the modeled `values` patch.
+    expect('sourceBodies' in raw.plate.values).toBe(false);
+    expect('interfaces' in raw.plate.values).toBe(false);
+    expect('loop' in raw.plate.values).toBe(false);
+
+    const base = saveSnapshot();
+    const snap = saveSnapshot({
+      plate: {
+        ...base.plate,
+        ihsBlock: { x: 0.01, y: 0.01, w: 0.04, d: 0.04, thicknessMm: 3 },
+        sourceBodiesRaw: sourceBodies,
+        interfacesRaw: interfaces,
+        loopRaw: loop,
+        transientRaw: { spec: { durationS: 30 } },
+      },
+    });
+    const json = serializeDesignFile(snap);
+    const design = parsed(json);
+    expect(design.plate.sourceBodiesRaw).toEqual(sourceBodies);
+    expect(design.plate.interfacesRaw).toEqual(interfaces);
+    expect(design.plate.loopRaw).toEqual(loop);
+    // Emitted in the closed-source native app's writer order: after `ihsBlock` (itself after
+    // `load`), then sourceBodies → interfaces → loop, before `transient` and before `meshName`.
+    const at = (key: string) => json.indexOf(`"${key}"`);
+    expect(at('sourceBodies')).toBeGreaterThan(at('ihsBlock'));
+    expect(at('sourceBodies')).toBeGreaterThan(at('load'));
+    expect(at('interfaces')).toBeGreaterThan(at('sourceBodies'));
+    expect(at('loop')).toBeGreaterThan(at('interfaces'));
+    expect(at('loop')).toBeLessThan(at('transient'));
+    expect(at('loop')).toBeLessThan(at('meshName'));
+    expect(Object.keys((JSON.parse(json) as { plate: Record<string, unknown> }).plate)).toEqual([
+      'material',
+      'hCoolant',
+      'TcoolantMode',
+      'TcoolantManual',
+      'wettedMode',
+      'floodLevel',
+      'voxelSize',
+      'load',
+      'ihsBlock',
+      'sourceBodies',
+      'interfaces',
+      'loop',
+      'transient',
+      'meshName',
+      'meshImport',
+      'channels',
+    ]);
+    // save → load → save is byte-identical. As with the transient case above, the reassembly MODELS
+    // what adoption does (spread `values`, then thread the four raw siblings explicitly); the real
+    // writer is designAdoption.ts's explicit assignments, covered by designAdoption.test.ts.
+    const rebuilt = {
+      ...snap,
+      plate: {
+        ...snap.plate,
+        ...design.plate.values,
+        transientRaw: design.plate.transientRaw,
+        sourceBodiesRaw: design.plate.sourceBodiesRaw,
+        interfacesRaw: design.plate.interfacesRaw,
+        loopRaw: design.plate.loopRaw,
+      },
+    };
+    expect(serializeDesignFile(rebuilt)).toBe(json);
+  });
+
+  it('E13 (D-E13-19): absent sourceBodies / interfaces / loop ⇒ no keys emitted (pre-E13 designs stay byte-identical)', () => {
+    const json = serializeDesignFile(saveSnapshot());
+    expect(json.includes('"sourceBodies"')).toBe(false);
+    expect(json.includes('"interfaces"')).toBe(false);
+    expect(json.includes('"loop"')).toBe(false);
+    const design = parsed(json);
+    expect(design.plate.sourceBodiesRaw).toBeUndefined();
+    expect(design.plate.interfacesRaw).toBeUndefined();
+    expect(design.plate.loopRaw).toBeUndefined();
+    // Present-IFF-the-key-existed is per key: one block alone does not conjure the other two.
+    const only = parsed(designJson({ plate: { interfaces: [] } }));
+    expect(only.plate.interfacesRaw).toEqual([]);
+    expect(only.plate.sourceBodiesRaw).toBeUndefined();
+    expect(only.plate.loopRaw).toBeUndefined();
+  });
+
   it('E9/α (D-E9-6): material density/cp round-trip as modeled optionals riding the material object', () => {
     const base = saveSnapshot();
     const snap = saveSnapshot({

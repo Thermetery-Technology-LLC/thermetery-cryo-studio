@@ -50,6 +50,18 @@ export interface ParsedPlateSection {
    * (pre-E9 designs stay byte-identical).
    */
   transientRaw?: unknown;
+  /**
+   * E13 (D-E13-19): the OPAQUE `plate.sourceBodies` / `plate.interfaces` / `plate.loop` subtrees
+   * (3-D heat-source bodies, their contact interfaces, and the loop-of-plates card — all authored
+   * and executed ONLY by the closed-source native app). The same preserve-but-ignore contract as
+   * `transientRaw`: captured verbatim on parse, re-emitted at the closed-source native app's writer
+   * key position (after `ihsBlock`, before `transient`) so a native → web → native trip is
+   * content-preserving; the web engine NEVER interprets them. `undefined` ⇔ the key was absent
+   * (pre-E13 designs stay byte-identical).
+   */
+  sourceBodiesRaw?: unknown;
+  interfacesRaw?: unknown;
+  loopRaw?: unknown;
 }
 
 export interface ParsedDesign {
@@ -489,6 +501,11 @@ export function parseDesignFile(json: string): ParseDesignResult {
       // E9/α (D-E9-7): capture the `transient` subtree VERBATIM (JSON.parse preserves key order;
       // the web never touches it). Present-IFF the key existed, so an absent block stays absent.
       transientRaw: 'transient' in plateObject ? plateObject.transient : undefined,
+      // E13 (D-E13-19): the three native-only blocks, captured VERBATIM under the same
+      // present-IFF-the-key-existed rule (an absent block stays absent; the web never reads them).
+      sourceBodiesRaw: 'sourceBodies' in plateObject ? plateObject.sourceBodies : undefined,
+      interfacesRaw: 'interfaces' in plateObject ? plateObject.interfaces : undefined,
+      loopRaw: 'loop' in plateObject ? plateObject.loop : undefined,
     };
 
     const ambientObject =
@@ -547,6 +564,14 @@ export interface DesignSavePlate {
    * the native writer's key position (after `ihsBlock`); `undefined` ⇒ no key (byte-identical).
    */
   transientRaw?: PlateInputState['transientRaw'];
+  /**
+   * E13 (D-E13-19): the opaque native `sourceBodies` / `interfaces` / `loop` subtrees preserved
+   * through a load. Re-emitted at the closed-source native app's writer key positions (after
+   * `ihsBlock`, before `transient`); `undefined` ⇒ no key (byte-identical).
+   */
+  sourceBodiesRaw?: PlateInputState['sourceBodiesRaw'];
+  interfacesRaw?: PlateInputState['interfacesRaw'];
+  loopRaw?: PlateInputState['loopRaw'];
   /** D-V4-2: grid-cell cap override; present-IFF-set (absent ⇒ byte-identical, engine default). */
   maxTotalCells?: PlateInputState['maxTotalCells'];
   /** D-V4-7: solid-cell cap override; present-IFF-set (absent ⇒ byte-identical, engine default). */
@@ -592,6 +617,13 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
         load: snapshot.plate.load,
         // E8/α (D-E8-8): present-IFF a slab is set — absent keeps pre-E8 designs byte-identical.
         ihsBlock: snapshot.plate.ihsBlock,
+        // E13 (D-E13-19): the three opaque native-only blocks, re-emitted in the closed-source
+        // native app's writer order (ihsBlock, sourceBodies, interfaces, loop, transient).
+        // `undefined` is dropped by JSON.stringify ⇒ pre-E13 designs stay byte-identical. The web
+        // NEVER interprets these — it carries them so a native → web → native trip preserves them.
+        sourceBodies: snapshot.plate.sourceBodiesRaw,
+        interfaces: snapshot.plate.interfacesRaw,
+        loop: snapshot.plate.loopRaw,
         // E9/α (D-E9-7): the opaque native transient block, re-emitted at the native writer's key
         // position (right after `ihsBlock`, before the cap overrides). `undefined` is dropped by
         // JSON.stringify ⇒ pre-E9 designs stay byte-identical. The web NEVER interprets this.
