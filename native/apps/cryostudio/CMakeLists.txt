@@ -107,6 +107,12 @@ foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp)
   endif()
 endforeach()
 
+# TEMPORARY WP-B link stub — deleted at the WP-A merge (delete plate_loop_stub.cpp; this guard
+# then skips itself and nothing else needs editing).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_loop_stub.cpp")
+  target_sources(cryostudio PRIVATE plate_loop_stub.cpp)
+endif()
+
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
 if(WIN32)
   target_link_libraries(cryostudio PRIVATE ole32 uuid shell32)
@@ -603,6 +609,11 @@ if(CRYO_BUILD_TESTS)
     solver_thread.cpp
     crash_handler.cpp             # solver_thread.cpp publishes crash-report breadcrumbs
     transient_pool_context.cpp)  # E9/β: the worker's dynamic-pool run-context builder
+  # TEMPORARY WP-B link stub — deleted at the WP-A merge (solver_thread.cpp's loop mailbox
+  # references cryo::coupled::runPlateLoop, which has no definition until WP-A lands).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_loop_stub.cpp")
+    target_sources(cryostudio_solver_thread_test PRIVATE plate_loop_stub.cpp)
+  endif()
   target_include_directories(cryostudio_solver_thread_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
   target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)

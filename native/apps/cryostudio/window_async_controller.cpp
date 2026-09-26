@@ -25,6 +25,8 @@ const char* windowAsyncNoticeText(WindowAsyncNotice notice) {
       return "window async controller: cycle completion had no invocation navigation policy";
     case WindowAsyncNotice::PlateCompletionTokenMissing:
       return "window async controller: plate completion missing ownership token";
+    case WindowAsyncNotice::PlateLoopCompletionTokenMissing:
+      return "window async controller: loop completion missing ownership token";
     case WindowAsyncNotice::CycleCompletionTokenMissing:
       return "window async controller: cycle completion missing ownership token";
   }
@@ -42,6 +44,7 @@ bool windowAsyncNoticeIsError(WindowAsyncNotice notice) {
     case WindowAsyncNotice::PlateDemoBootFailed:
     case WindowAsyncNotice::CycleCompletionPolicyMissing:
     case WindowAsyncNotice::PlateCompletionTokenMissing:
+    case WindowAsyncNotice::PlateLoopCompletionTokenMissing:
     case WindowAsyncNotice::CycleCompletionTokenMissing:
       return true;
   }
@@ -76,6 +79,13 @@ std::optional<WindowPlateSubmission> WindowAsyncController::beginPlateRun(
                                std::move(run->coupledCycleSpec), run->commandedChargeKg};
 }
 
+std::optional<WindowPlateLoopSubmission> WindowAsyncController::beginPlateLoopRun(
+    cryo::app::AppState& app) {
+  std::optional<cryo::app::PlateLoopRunRequest> run = app.beginRunPlateLoop();
+  if (!run.has_value()) return std::nullopt;
+  return WindowPlateLoopSubmission{std::move(run->spec), run->token};
+}
+
 WindowAsyncEffects WindowAsyncController::advance(
     cryo::app::AppState& app, WindowAsyncEvents events,
     std::function<void()> beforeStartupCycleRun) {
@@ -86,6 +96,26 @@ WindowAsyncEffects WindowAsyncController::advance(
     const std::optional<cryo::app::EngineJobToken> active = app.engineCoordinator.active;
     if (active.has_value() && active->kind == cryo::app::EngineJobKind::Plate) {
       app.failRunPlate(*active, "plate solve completion missing ownership token");
+    }
+  }
+
+  // E13/P2: the loop mailbox drains BESIDE the plate one, under the same token policy — both
+  // claim EngineJobKind::Plate, so at most one of them can be live in any frame.
+  if (events.plateLoopCompletionTokenMissing) {
+    effects.notices.push_back(WindowAsyncNotice::PlateLoopCompletionTokenMissing);
+    const std::optional<cryo::app::EngineJobToken> active = app.engineCoordinator.active;
+    if (active.has_value() && active->kind == cryo::app::EngineJobKind::Plate) {
+      app.failRunPlateLoop(*active, "loop solve completion missing ownership token");
+    }
+  }
+
+  if (events.plateLoop.has_value()) {
+    WindowPlateLoopCompletion& doneLoop = *events.plateLoop;
+    if (doneLoop.result) {
+      effects.plateLoopResultAccepted =
+          app.finishRunPlateLoop(doneLoop.token, std::move(doneLoop.result));
+    } else {
+      app.failRunPlateLoop(doneLoop.token, "loop solve produced no result");
     }
   }
 
