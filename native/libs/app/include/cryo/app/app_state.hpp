@@ -52,6 +52,7 @@
 #include "cryo/app/engine_coordinator.hpp"
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/plate_channel_context.hpp"
+#include "cryo/app/plate_loop_config.hpp"  // E13/P2: persisted plate.loop block + lowering helpers
 #include "cryo/app/plate_transient_config.hpp"  // E9/α: persisted transient config (app-level mirror)
 #include "cryo/app/workshop_state.hpp"  // N8: WorkshopState member + section types
 #include "cryo/props.hpp"  // SaturationDome, FluidInfo (types only — no CoolProp linkage)
@@ -375,6 +376,18 @@ struct PlateLabState {
   /// Persisted riding each labeled load source's `powerProfile`. Empty ⇒ every source holds its
   /// static rect power. Load-authoritative (a design without them CLEARS a stale set).
   std::vector<PlateSourcePowerProfile> transientProfiles;
+  /// E13/P2 (D-E13-17): the PERSISTED `plate.loop` block — loops of identical plates off ONE
+  /// manifold inlet. Load-authoritative (absent CLEARS); presets clear; malformed ⇒ absent.
+  /// Native-only (the web preserves the block raw, D-E13-19).
+  std::optional<PlateLoopUI> loop;
+  /// E13/P2 runtime (never serialized): the last accepted loop result. CLEARED by
+  /// finishRunPlate/failRunPlate (a plain plate run supersedes a loop run).
+  std::shared_ptr<const PlateLoopResult> loopResult;
+  /// Branch-major flat index of the station `plate.result` currently ALIASES into `loopResult`
+  /// (0 when absent). Moved by selectLoopStation without a re-solve.
+  int loopStationSelected{0};
+  /// Per-station presentation provenance, branch-major (each station's SCALED rects). Runtime.
+  std::vector<PlateResultPresentationProvenance> loopStationProvenance;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
   /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,
@@ -470,6 +483,17 @@ struct PlateRunRequest {
   /// (exactly beginRunCycle's spec); `commandedChargeKg` mirrors effectiveFloodedSpec's source.
   std::optional<SystemSpec> coupledCycleSpec;
   std::optional<double> commandedChargeKg;
+};
+
+/// E13/P2 (D-E13-17): the loop-of-plates run request. A SEPARATE path from PlateRunRequest (which
+/// stays textually untouched — the absent ⇒ byte-identical proof) under the SAME
+/// EngineJobKind::Plate admission and `activePlateInputRevision_` gate.
+struct PlateLoopRunRequest {
+  PlateLoopSpec spec;
+  EngineJobToken token;
+  /// Branch-major, one per station: the station's SCALED rects, so the results card prints the
+  /// powers that station actually ran (never the template's).
+  std::vector<PlateResultPresentationProvenance> stationProvenance;
 };
 
 class AppState {
@@ -620,6 +644,31 @@ class AppState {
   };
   ApplyResult applyPlateToLoop();
 
+  // --- E13/P2 loops of plates (D-E13-17) -----------------------------------------------------
+  /// The engine-facing manifold inlet. FromCycle ⇒ loops[0].refrigerant/massFlow + state point
+  /// '4' P/h + temperature = loops[0].Te (the FromCycle rule); Manual ⇒ the manual keys with
+  /// enthalpy 0 and quality|temperature carried for the worker prep to resolve. nullopt ⇒
+  /// unresolvable (no solved cycle / no p4 / non-positive ṁ or P).
+  std::optional<PlateLoopInlet> effectiveLoopInlet() const;
+  /// Why a loop run cannot start (nullopt ⇒ it can). The Loop card shows it as an ADVISORY; the
+  /// run itself refuses. Strings are pinned by app_state_test.
+  std::optional<std::string> loopRunBlocker() const;
+  /// runPlateLoop phase 1: nullopt when loopRunBlocker() fires, the inlet does not resolve, or
+  /// the coordinator refuses. Claims the SAME EngineJobKind::Plate slot as beginRunPlate.
+  std::optional<PlateLoopRunRequest> beginRunPlateLoop();
+  /// The owner always releases; publishes only for the captured input revision. On publish the
+  /// HOTTEST station is selected and `plate.result` is ALIASED into it (shared_ptr aliasing).
+  bool finishRunPlateLoop(const EngineJobToken& token,
+                          std::shared_ptr<const PlateLoopResult> result);
+  /// Error-shaped loop result (ok=false, message); publishes only for a current input revision.
+  void failRunPlateLoop(const EngineJobToken& token, const std::string& message);
+  /// Re-point `plate.result` (and its presentation provenance) at another station. Clamped to
+  /// [0, stations); no re-solve, no revision bump.
+  void selectLoopStation(int flatIndex);
+  /// "Apply to loop" for a loop result: Q = totalDuty, evapDP = dPCommon into the single
+  /// cold-plate node (unlink it). Refusal strings are byte-verbatim from applyPlateToLoop.
+  ApplyResult applyPlateLoopToLoop();
+
   // --- workshop 3D (N8; contract in cryo/app/workshop_state.hpp, W1 implements) ---
   /// The workshop sub-store mirror. loadDesign reifies it via graph_io sanitizeWorkshop;
   /// serializeDesign writes it back via graph_io::patchWorkshop with the two-step guard
@@ -649,6 +698,19 @@ class AppState {
   uint64_t activeCycleInputRevision_{0};
   uint64_t activePlateInputRevision_{0};
   std::optional<PlateResultPresentationProvenance> activePlatePresentationProvenance_;
+  /// E13/P2: the per-station provenance captured by beginRunPlateLoop, branch-major. Published
+  /// into `plate.loopStationProvenance` by finishRunPlateLoop for the accepted revision.
+  std::vector<PlateResultPresentationProvenance> activeLoopStationProvenance_;
+  /// E13/P2: form `plate.result`'s alias into the SELECTED station of `plate.loopResult` (the
+  /// shared_ptr aliasing constructor) and adopt that station's presentation provenance.
+  void aliasSelectedLoopStation();
+  /// E13/P2: drop the loop readout wherever `plate.result` is dropped (a loop result whose
+  /// stations were solved on a superseded mesh/document must not keep printing).
+  void resetLoopResult() {
+    plate.loopResult.reset();
+    plate.loopStationProvenance.clear();
+    plate.loopStationSelected = 0;
+  }
   void invalidateGraphInputs() {
     ++cycleInputRevision;
     ++plateInputRevision;
