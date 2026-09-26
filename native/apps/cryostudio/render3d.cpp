@@ -115,7 +115,13 @@ void rasterizeCadSurfaces(std::vector<std::array<std::uint8_t, 4>>& img, int w, 
     const std::vector<float>& p = *s.positions;
     const std::size_t triCount = p.size() / 9;
     tris.reserve(tris.size() + triCount);
-    const double alpha = s.ghost ? kCadGhostOpacity : kCadOpacity;
+    // E13/P2 (D-E13-18): a tinted surface (a 3-D source body) carries its own rgb + alpha; an
+    // UNTINTED one takes the kCadColor / opacity path unchanged, so every existing probe holds.
+    const Vec3 base = s.tint.has_value()
+                          ? Vec3{(*s.tint)[0], (*s.tint)[1], (*s.tint)[2]}
+                          : kCadColor;
+    const double alpha =
+        s.tint.has_value() ? (*s.tint)[3] : (s.ghost ? kCadGhostOpacity : kCadOpacity);
     for (std::size_t t = 0; t < triCount; ++t) {
       const std::size_t o = t * 9;
       const Vec3 v0{p[o + 0], p[o + 1], p[o + 2]};
@@ -129,7 +135,7 @@ void rasterizeCadSurfaces(std::vector<std::array<std::uint8_t, 4>>& img, int w, 
       const double shade = 0.35 + 0.65 * std::fabs(dot(n, cam.light));
       tris.push_back(RasterTri{a.sx, a.sy, b.sx, b.sy, c.sx, c.sy, a.dist, b.dist, c.dist,
                                (a.dist + b.dist + c.dist) / 3.0,
-                               Vec3{kCadColor[0] * shade, kCadColor[1] * shade, kCadColor[2] * shade},
+                               Vec3{base[0] * shade, base[1] * shade, base[2] * shade},
                                alpha});
     }
   }

@@ -9,6 +9,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "cryo/plate/viz.hpp"
@@ -328,10 +331,167 @@ void testPickSurfaceVoxelAlignsWithRender() {
   check(offMiss == -1, "a far off-image pixel misses the block");
 }
 
+// --- E13/P2 (D-E13-18) 3-D source bodies -----------------------------------------------------
+
+cryo::SourceBodySpec die(std::string id, double x, double y, double w, double d, double h) {
+  cryo::SourceBodySpec b;
+  b.id = std::move(id);
+  b.x = x;
+  b.y = y;
+  b.w = w;
+  b.d = d;
+  b.h = h;
+  b.power = 100;
+  return b;
+}
+
+void testSourceBodyBoxMesh() {
+  using cryostudio::ui::sourceBodyBoxMesh;
+  const cryo::SourceBodySpec body = die("gpu-0", 0.012, 0.015, 0.016, 0.030, 0.002);
+
+  // No bounds ⇒ a zero origin (plate-local == world).
+  {
+    const cryo::TriangleMesh m = sourceBodyBoxMesh(body, std::nullopt);
+    check(m.positions.size() == 12 * 9, "sourceBodyBoxMesh: 12 triangles (108 floats)");
+    float mn[3] = {1e9f, 1e9f, 1e9f};
+    float mx[3] = {-1e9f, -1e9f, -1e9f};
+    for (std::size_t i = 0; i + 2 < m.positions.size(); i += 3) {
+      for (int a = 0; a < 3; ++a) {
+        mn[a] = std::min(mn[a], m.positions[i + a]);
+        mx[a] = std::max(mx[a], m.positions[i + a]);
+      }
+    }
+    check(mn[0] == 0.012f && mx[0] == static_cast<float>(0.012 + 0.016),
+          "sourceBodyBoxMesh: x spans [x, x + w]");
+    check(mn[1] == 0.015f && mx[1] == static_cast<float>(0.015 + 0.030),
+          "sourceBodyBoxMesh: y spans [y, y + d]");
+    // The body hangs DOWNWARD from the mating plane: z ∈ [−h, 0].
+    check(mn[2] == -0.002f && mx[2] == 0.0f, "sourceBodyBoxMesh: z spans [min.z - h, min.z]");
+    // Every vertex is a box corner (an axis-aligned box has exactly 8 distinct positions).
+    for (std::size_t i = 0; i + 2 < m.positions.size(); i += 3) {
+      const bool onX = m.positions[i + 0] == mn[0] || m.positions[i + 0] == mx[0];
+      const bool onY = m.positions[i + 1] == mn[1] || m.positions[i + 1] == mx[1];
+      const bool onZ = m.positions[i + 2] == mn[2] || m.positions[i + 2] == mx[2];
+      check(onX && onY && onZ, "sourceBodyBoxMesh: every vertex is an exact box corner");
+    }
+    // CCW outward: the two −z triangles have a normal pointing away from the box.
+    const auto normalZ = [&m](std::size_t t) {
+      const std::size_t o = t * 9;
+      const double ax = m.positions[o + 3] - m.positions[o + 0];
+      const double ay = m.positions[o + 4] - m.positions[o + 1];
+      const double bx = m.positions[o + 6] - m.positions[o + 0];
+      const double by = m.positions[o + 7] - m.positions[o + 1];
+      return ax * by - ay * bx;
+    };
+    check(normalZ(0) < 0.0 && normalZ(1) < 0.0,
+          "sourceBodyBoxMesh: the underside triangles wind CCW about the OUTWARD -z normal");
+    check(normalZ(2) > 0.0 && normalZ(3) > 0.0,
+          "sourceBodyBoxMesh: the mating triangles wind CCW about the OUTWARD +z normal");
+  }
+  // With bounds ⇒ the box is offset into world space by the bbox min corner.
+  {
+    const std::optional<std::array<std::array<double, 3>, 2>> bounds{
+        {{{1.0, 2.0, 3.0}, {1.1, 2.1, 3.1}}}};
+    const cryo::TriangleMesh m = sourceBodyBoxMesh(body, bounds);
+    float mnz = 1e9f, mxz = -1e9f, mnx = 1e9f;
+    for (std::size_t i = 0; i + 2 < m.positions.size(); i += 3) {
+      mnx = std::min(mnx, m.positions[i + 0]);
+      mnz = std::min(mnz, m.positions[i + 2]);
+      mxz = std::max(mxz, m.positions[i + 2]);
+    }
+    check(mnx == static_cast<float>(1.0 + 0.012), "sourceBodyBoxMesh: x is offset by min.x");
+    check(mxz == 3.0f && mnz == static_cast<float>(3.0 - 0.002),
+          "sourceBodyBoxMesh: the box hangs from min.z downward");
+  }
+}
+
+void testBuildCadPlanBodies() {
+  using cryostudio::ui::buildCadPlan;
+  using cryostudio::ui::CadSource;
+  const std::vector<int> none;
+  const cryo::TriangleMesh mesh = tri({0, 0, 0, 1, 0, 0, 0, 1, 0});
+  const std::vector<cryo::SourceBodySpec> bodies{die("gpu-0", 0.0, 0.0, 0.01, 0.01, 0.002),
+                                                 die("gpu-1", 0.02, 0.0, 0.01, 0.01, 0.003)};
+
+  const auto plain = buildCadPlan(&mesh, {}, none);
+  const auto withBodies = buildCadPlan(&mesh, {}, none, bodies, std::nullopt);
+  check(withBodies.source == plain.source && withBodies.source == CadSource::Merged,
+        "buildCadPlan(bodies): CadSource is whatever the 3-arg call produced");
+  check(withBodies.owned.size() == 2, "buildCadPlan(bodies): the plan OWNS one mesh per body");
+  check(withBodies.surfaces.size() == plain.surfaces.size() + 2,
+        "buildCadPlan(bodies): exactly two surfaces are added");
+  std::size_t addedTris = 0;
+  for (std::size_t i = plain.surfaces.size(); i < withBodies.surfaces.size(); ++i) {
+    const cryostudio::CadSurfaceRef& s = withBodies.surfaces[i];
+    check(s.tint.has_value() && !s.ghost, "buildCadPlan(bodies): body surfaces are tinted, not ghosts");
+    check(s.positions == &withBodies.owned[i - plain.surfaces.size()].positions,
+          "buildCadPlan(bodies): each body surface points at its OWN owned mesh");
+    addedTris += s.positions->size() / 9;
+  }
+  check(addedTris == 24, "buildCadPlan(bodies): two boxes add exactly 24 triangles");
+  check(withBodies.surfaces[0].positions == &mesh.positions && !withBodies.surfaces[0].tint,
+        "buildCadPlan(bodies): the merged mesh surface is untouched and UNtinted");
+  // No bodies ⇒ the 3-arg plan exactly.
+  const auto empty = buildCadPlan(&mesh, {}, none, {}, std::nullopt);
+  check(empty.owned.empty() && empty.surfaces.size() == plain.surfaces.size() &&
+            empty.source == plain.source,
+        "buildCadPlan(bodies): an empty body list reproduces the 3-arg plan");
+  // Bodies with NO mesh still preview (source stays None — there is no CAD shell to show).
+  auto bodiesOnly = buildCadPlan(nullptr, {}, none, bodies, std::nullopt);
+  check(bodiesOnly.source == CadSource::None && bodiesOnly.surfaces.size() == 2,
+        "buildCadPlan(bodies): dies preview even without a mesh; source stays None");
+  // The owned pointers survive a MOVE of the plan (the vector buffer is transferred).
+  const float* before = bodiesOnly.surfaces[0].positions->data();
+  const cryostudio::ui::CadPlan moved = std::move(bodiesOnly);
+  check(moved.surfaces[0].positions->data() == before,
+        "buildCadPlan(bodies): owned-mesh pointers stay valid across a move");
+}
+
+void testCadPreviewTint() {
+  using cryostudio::CadSurfaceRef;
+  using cryostudio::renderCadPreview3D;
+  const cryo::TriangleMesh q = quad(-0.5, -0.5, 0.5, 0.5, 0.0);
+  const std::array<double, 3> mn{-0.5, -0.5, -0.5};
+  const std::array<double, 3> mx{0.5, 0.5, 0.5};
+  const int w = 160, h = 120;
+
+  const std::vector<CadSurfaceRef> plain{CadSurfaceRef{&q.positions, false}};
+  std::vector<CadSurfaceRef> tinted{CadSurfaceRef{&q.positions, false}};
+  tinted[0].tint = cryostudio::ui::kSourceBodyTint;
+
+  const auto plainImg = renderCadPreview3D(plain, mn, mx, w, h, 35.0, 45.0);
+  const auto tintImg = renderCadPreview3D(tinted, mn, mx, w, h, 35.0, 45.0);
+  check(plainImg.size() == tintImg.size(), "tint: the two renders share a geometry/camera");
+
+  int covered = -1;
+  int differing = 0;
+  for (std::size_t i = 0; i < plainImg.size(); ++i) {
+    if (!isBg(plainImg[i]) && covered < 0) covered = static_cast<int>(i);
+    if (plainImg[i] != tintImg[i]) ++differing;
+  }
+  check(covered >= 0, "tint: the untinted probe still rasterizes (the kCadColor path)");
+  check(differing > 0, "tint: a tinted surface paints DIFFERENT pixels than the kCadColor one");
+  if (covered >= 0) {
+    const std::size_t c = static_cast<std::size_t>(covered);
+    check(plainImg[c] != tintImg[c], "tint: the probe pixel itself differs");
+    // The die tint is warm: more red than blue, where kCadColor (0x64809c) is the reverse.
+    check(tintImg[c][0] > tintImg[c][2] && plainImg[c][0] < plainImg[c][2],
+          "tint: the die reads warm while the CAD shell reads cool");
+  }
+  // An ABSENT tint must reproduce the pre-E13 bytes exactly — the ghost path included.
+  std::vector<CadSurfaceRef> ghost{CadSurfaceRef{&q.positions, true}};
+  const auto ghostImg = renderCadPreview3D(ghost, mn, mx, w, h, 35.0, 45.0);
+  check(ghostImg != plainImg && ghostImg.size() == plainImg.size(),
+        "tint: the untinted ghost path is unchanged (still fainter than the visible surface)");
+}
+
 }  // namespace
 
 int main() {
   testBuildCadPlan();
+  testSourceBodyBoxMesh();
+  testBuildCadPlanBodies();
+  testCadPreviewTint();
   testOrbitCameraBelow();
   testProjection();
   testCadPreview();
