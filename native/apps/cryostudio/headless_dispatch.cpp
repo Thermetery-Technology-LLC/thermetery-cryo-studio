@@ -20,9 +20,11 @@ std::optional<HeadlessCommand> selectHeadlessCommand(const Options& opts) {
   // E9/α: the transient command owns --run-transient / --dump-transient-json. Selected BEFORE
   // PlateE2e so its distinct flags never fall through to the steady plate runner.
   if (opts.runTransient || !opts.dumpTransientJson.empty()) return HeadlessCommand::Transient;
+  // E13/P2: the loop flags join the PlateE2e family — the loop path lives inside plate_e2e_cli
+  // (it reuses the same open/mesh/import prologue) and branches BEFORE the plain plate run.
   if (opts.runPlateHeadless || opts.plateUseSample || !opts.dumpPlateJson.empty() ||
       opts.checkInputVsLower || opts.plateAsync || !opts.checkPlateMesh.empty() ||
-      opts.plateCoupled) {
+      opts.plateCoupled || opts.runPlateLoop || !opts.dumpPlateLoopJson.empty()) {
     return HeadlessCommand::PlateE2e;
   }
   if (!opts.dumpGraphLayout.empty()) return HeadlessCommand::BuilderLayout;

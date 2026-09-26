@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate_loop.hpp"
 #include "plate_cli_json.hpp"
 
 namespace {
@@ -95,6 +96,130 @@ int main() {
     check(json.at("solveForResult").at("allowablePower") == 123.5 &&
               json.at("solveForResult").at("achievedJunctionTemp") == 301.25,
           "solveForResult emits allowablePower/achievedJunctionTemp when present");
+  }
+
+  // ---- E13/P2 (D-E13-17): the loop dump's key order + presence rules --------------------------
+  {
+    cryo::PlateLoopSpec spec;
+    spec.inlet.fluid = "R134a";
+    spec.inlet.phase = cryo::LoopPhase::TwoPhase;
+    spec.inlet.mdotTotal = 0.02;
+    spec.inlet.pressure = 3e5;
+    spec.inlet.enthalpy = 2.4e5;
+    cryo::PlateLoopBranchSpec branch;
+    branch.id = "b1";
+    cryo::PlateLoopStationSpec station;
+    station.id = "b1s1";
+    branch.stations.push_back(station);
+    spec.branches.push_back(branch);
+
+    nlohmann::json specJson = cryostudio::canonicalPlateLoopSpecJson(spec);
+    std::vector<std::string> specKeys;
+    for (auto it = specJson.begin(); it != specJson.end(); ++it) specKeys.push_back(it.key());
+    check(specKeys == std::vector<std::string>{"branches", "e0Reference", "inlet"},
+          "loop spec dump key order is pinned");
+    std::vector<std::string> inletKeys;
+    for (auto it = specJson.at("inlet").begin(); it != specJson.at("inlet").end(); ++it) {
+      inletKeys.push_back(it.key());
+    }
+    check(inletKeys == std::vector<std::string>{"enthalpy", "fluid", "mdotTotal", "phase",
+                                                "pressure"},
+          "loop spec inlet elides quality/temperature when absent");
+    check(specJson.at("inlet").at("phase") == "twoPhase" &&
+              specJson.at("e0Reference") == "inlet",
+          "loop spec inlet phase and e0Reference are spelled");
+    check(specJson.at("branches").at(0).at("id") == "b1" &&
+              specJson.at("branches").at(0).at("stations").at(0).at("id") == "b1s1" &&
+              specJson.at("branches").at(0).at("stations").at(0).at("input").contains("voxelSize"),
+          "each station carries its canonical plate input");
+    spec.inlet.quality = 0.2;
+    spec.inlet.temperature = 300.0;
+    spec.inlet.phase = cryo::LoopPhase::SinglePhase;
+    spec.e0Reference = cryo::E0Reference::Mean;
+    specJson = cryostudio::canonicalPlateLoopSpecJson(spec);
+    check(specJson.at("inlet").at("quality") == 0.2 &&
+              specJson.at("inlet").at("temperature") == 300.0 &&
+              specJson.at("inlet").at("phase") == "singlePhase" &&
+              specJson.at("e0Reference") == "mean",
+          "loop spec emits quality/temperature/mean when set");
+
+    cryo::PlateLoopResult result;
+    result.ok = true;
+    result.plateSolves = 2;
+    result.splitIterations = 1;
+    result.splitConverged = true;
+    result.ratio = 1.0;
+    result.dPCommon = 1234.5;
+    result.totalDuty = 640.0;
+    result.mixedExit.pressure = 2.9e5;
+    result.mixedExit.enthalpy = 2.6e5;
+    result.mixedExit.temperature = 273.0;
+    cryo::PlateLoopBranchResult br;
+    br.id = "b1";
+    br.mdot = 0.02;
+    br.dP = 1234.5;
+    br.duty = 640.0;
+    cryo::PlateLoopStationResult st;
+    st.id = "b1s1";
+    st.Tref = 273.0;
+    st.powerRequested = 120.0;
+    st.duty = 640.0;
+    st.dP = 1234.5;
+    br.stations.push_back(st);
+    result.branches.push_back(br);
+
+    nlohmann::json resultJson = cryostudio::canonicalPlateLoopResultJson(result);
+    std::vector<std::string> resultKeys;
+    for (auto it = resultJson.begin(); it != resultJson.end(); ++it) {
+      resultKeys.push_back(it.key());
+    }
+    check(resultKeys ==
+              std::vector<std::string>{"branches", "cancelled", "dPCommon", "engineVersion",
+                                       "error", "ledinegg", "mixedExit", "ok", "plateSolves",
+                                       "ratio", "splitConverged", "splitIterations", "spread",
+                                       "totalDuty", "warnings"},
+          "loop result dump key order is pinned");
+    check(resultJson.at("engineVersion") == "plate-loop-0.1.0",
+          "the loop dump stamps PLATE_LOOP_ENGINE_VERSION");
+    check(resultJson.at("plateSolves").is_number_integer() &&
+              resultJson.at("plateSolves") == 2 && resultJson.at("splitIterations") == 1,
+          "plateSolves / splitIterations serialize as integers");
+    check(resultJson.at("error").is_null(), "an ok result writes a null error");
+    std::vector<std::string> stateKeys;
+    for (auto it = resultJson.at("mixedExit").begin(); it != resultJson.at("mixedExit").end();
+         ++it) {
+      stateKeys.push_back(it.key());
+    }
+    check(stateKeys ==
+              std::vector<std::string>{"clamped", "enthalpy", "pressure", "temperature"},
+          "a CoolantState elides quality when absent");
+    result.mixedExit.quality = 0.85;
+    resultJson = cryostudio::canonicalPlateLoopResultJson(result);
+    check(resultJson.at("mixedExit").at("quality") == 0.85,
+          "a CoolantState emits quality when present");
+    std::vector<std::string> branchKeys;
+    for (auto it = resultJson.at("branches").at(0).begin();
+         it != resultJson.at("branches").at(0).end(); ++it) {
+      branchKeys.push_back(it.key());
+    }
+    check(branchKeys == std::vector<std::string>{"dP", "duty", "id", "mdot", "stations"},
+          "loop branch key order is pinned");
+    std::vector<std::string> stationKeys;
+    const nlohmann::json& stationJson = resultJson.at("branches").at(0).at("stations").at(0);
+    for (auto it = stationJson.begin(); it != stationJson.end(); ++it) {
+      stationKeys.push_back(it.key());
+    }
+    check(stationKeys == std::vector<std::string>{"Tref", "dP", "duty", "id", "inlet", "outlet",
+                                                  "plate", "powerRequested"},
+          "loop station key order is pinned");
+    check(stationJson.at("plate").contains("Tmax") && stationJson.at("plate").contains("grid"),
+          "each station carries its canonical plate result");
+    // Non-finite doubles serialize as null (the canonical writer rule the plate dump relies on
+    // — the stored value is still a number; it is the DUMP that renders null).
+    result.dPCommon = std::numeric_limits<double>::quiet_NaN();
+    resultJson = cryostudio::canonicalPlateLoopResultJson(result);
+    check(resultJson.dump().find("\"dPCommon\":null") != std::string::npos,
+          "a NaN loop scalar serializes as null");
   }
 
   return failures == 0 ? 0 : 1;

@@ -42,6 +42,8 @@ struct Options {
   bool plateAsync{false};         ///< --plate-async
   bool plateCoupled{false};       ///< --plate-coupled (v0.5 coupled solve-for-power, D-V5-6)
   std::string plateSolveFor;      ///< --plate-solve-for LABEL:TJC (TJ in °C; coupled designation)
+  bool runPlateLoop{false};       ///< --run-plate-loop (E13/P2 loop of plates, D-E13-17)
+  std::string dumpPlateLoopJson;  ///< --dump-plate-loop-json <path> (canonical loop spec + result)
   std::string plateBackend;       ///< --plate-backend <cpu|gpu>
   bool runTransient{false};       ///< --run-transient (E9/α forward transient march)
   std::string dumpTransientJson;  ///< --dump-transient-json <path> (canonical scalar/probe/hash dump)
