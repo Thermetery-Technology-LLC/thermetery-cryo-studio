@@ -26,6 +26,7 @@ using cryostudio::WindowAsyncNotice;
 using cryostudio::WindowBootCompletion;
 using cryostudio::WindowCycleCompletion;
 using cryostudio::WindowPlateCompletion;
+using cryostudio::WindowPlateLoopCompletion;
 using cryostudio::WindowPlateProgress;
 
 int failures = 0;
@@ -337,6 +338,123 @@ void tokenlessCompletionsFailLoudAndReleaseOwnership() {
   }
 }
 
+// E13/P2 (D-E13-17, acceptance xiii): the loop-of-plates lane through the controller — the
+// submission seam, the completion drain into finishRunPlateLoop, and the tokenless-completion
+// fail-safe. The loop shares EngineJobKind::Plate with the plain plate run.
+void plateLoopRunContract() {
+  const auto meshed = [](AppState& app) {
+    auto mesh = std::make_shared<cryo::TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    app.setPlateMesh(mesh, std::string("plate.stl"));
+  };
+  const auto manualLoop = []() {
+    cryo::app::PlateLoopUI ui;
+    ui.enabled = true;
+    ui.branches = 2;
+    ui.stationsPerBranch = 1;
+    ui.source = cryo::app::LoopInletSource::Manual;
+    ui.fluidManual = "R134a";
+    ui.phaseManual = cryo::LoopPhase::TwoPhase;
+    ui.mdotManual = 0.02;
+    ui.pressureManual = 3e5;
+    ui.qualityManual = 0.2;
+    ui.temperatureManual = 300.0;
+    return ui;
+  };
+  // No loop block ⇒ nullopt, and the Plate slot is never claimed.
+  {
+    AppState app;
+    ready(app);
+    meshed(app);
+    WindowAsyncController controller;
+    check(!controller.beginPlateLoopRun(app).has_value(),
+          "beginPlateLoopRun without a plate.loop block ⇒ nullopt");
+    check(app.workerStatus() == WorkerStatus::Ready,
+          "a refused loop run leaves the worker free");
+  }
+  // A configured loop ⇒ a submission whose token is the app's active Plate job; the completion
+  // drain publishes plate.loopResult and clears running.
+  {
+    AppState app;
+    ready(app);
+    meshed(app);
+    app.plate.loop = manualLoop();
+    WindowAsyncController controller;
+    std::optional<cryostudio::WindowPlateLoopSubmission> sub = controller.beginPlateLoopRun(app);
+    check(sub.has_value(), "beginPlateLoopRun with a mesh + a manual inlet ⇒ a submission");
+    if (!sub.has_value()) return;
+    check(sub->token.kind == EngineJobKind::Plate, "the loop submission claims the Plate slot");
+    check(app.engineCoordinator.active.has_value() &&
+              *app.engineCoordinator.active == sub->token,
+          "the submission token IS the app's active job");
+    check(sub->spec.branches.size() == 2 && sub->spec.branches[0].stations.size() == 1 &&
+              sub->spec.branches[1].stations[0].id == "b2s1",
+          "the submission carries the instantiated 2 x 1 station grid");
+    check(app.plate.running, "the loop run marks the plate lane running");
+
+    auto result = std::make_shared<cryo::PlateLoopResult>();
+    result->ok = true;
+    result->totalDuty = 321.0;
+    cryo::PlateLoopBranchResult branch;
+    branch.id = "b1";
+    cryo::PlateLoopStationResult station;
+    station.id = "b1s1";
+    station.plate.ok = true;
+    station.plate.Tmax = 305.0;
+    branch.stations.push_back(station);
+    result->branches.push_back(branch);
+
+    WindowAsyncEvents events;
+    events.plateLoop = WindowPlateLoopCompletion{result, sub->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(events));
+    check(effects.plateLoopResultAccepted, "the completion drain accepts the current revision");
+    check(app.plate.loopResult == result, "the drain publishes plate.loopResult");
+    check(app.plate.result.get() == &app.plate.loopResult->branches[0].stations[0].plate,
+          "the drain leaves plate.result aliased into the selected station");
+    check(!app.plate.running, "the completion clears running");
+    check(app.workerStatus() == WorkerStatus::Ready, "the completion releases the worker");
+  }
+  // A payload-less completion fails the owned run rather than stranding it.
+  {
+    AppState app;
+    ready(app);
+    meshed(app);
+    app.plate.loop = manualLoop();
+    WindowAsyncController controller;
+    std::optional<cryostudio::WindowPlateLoopSubmission> sub = controller.beginPlateLoopRun(app);
+    check(sub.has_value(), "payload-less arm: the loop run starts");
+    if (!sub.has_value()) return;
+    WindowAsyncEvents events;
+    events.plateLoop = WindowPlateLoopCompletion{nullptr, sub->token};
+    controller.advance(app, std::move(events));
+    check(app.plate.loopResult && !app.plate.loopResult->ok &&
+              app.plate.loopResult->error ==
+                  std::optional<std::string>("loop solve produced no result"),
+          "a payload-less loop completion fails the run with the pinned message");
+    check(app.workerStatus() == WorkerStatus::Ready,
+          "a payload-less loop completion releases the worker");
+  }
+  // A tokenless completion notices loudly and fails the active Plate job.
+  {
+    AppState app;
+    ready(app);
+    meshed(app);
+    app.plate.loop = manualLoop();
+    WindowAsyncController controller;
+    std::optional<cryostudio::WindowPlateLoopSubmission> sub = controller.beginPlateLoopRun(app);
+    check(sub.has_value(), "tokenless arm: the loop run starts");
+    WindowAsyncEvents events;
+    events.plateLoopCompletionTokenMissing = true;
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(events));
+    check(hasNotice(effects, WindowAsyncNotice::PlateLoopCompletionTokenMissing),
+          "a tokenless loop completion raises its notice");
+    check(app.workerStatus() == WorkerStatus::Ready,
+          "a tokenless loop completion cannot strand worker ownership");
+    check(app.plate.loopResult && !app.plate.loopResult->ok,
+          "a tokenless loop completion fails the owned run");
+  }
+}
+
 void noticeContract() {
   check(!cryostudio::windowAsyncNoticeIsError(WindowAsyncNotice::DemoRunStarted),
         "started cycle notice is stdout");
@@ -345,6 +463,12 @@ void noticeContract() {
   check(std::string(cryostudio::windowAsyncNoticeText(WindowAsyncNotice::PlateDemoStarted)) ==
             "plate-demo: Run fired",
         "notice text remains byte-pinned");
+  check(std::string(cryostudio::windowAsyncNoticeText(
+            WindowAsyncNotice::PlateLoopCompletionTokenMissing)) ==
+            "window async controller: loop completion missing ownership token",
+        "the loop token-missing notice text is byte-pinned");
+  check(cryostudio::windowAsyncNoticeIsError(WindowAsyncNotice::PlateLoopCompletionTokenMissing),
+        "the loop token-missing notice is stderr");
 }
 
 }  // namespace
@@ -358,6 +482,7 @@ int main() {
   plateProgressAndRevisionAcceptance();
   missingTransportPayloadsFailOwnedRuns();
   tokenlessCompletionsFailLoudAndReleaseOwnership();
+  plateLoopRunContract();
   noticeContract();
   return failures == 0 ? 0 : 1;
 }

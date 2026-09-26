@@ -56,6 +56,7 @@
 #include "cryo/conduction.hpp"  // ConductionBackend + BackendPreference (D-N6 factory)
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/transient.hpp"  // E9/α: TransientInput/TransientSpec/TransientResult/runTransient
+#include "cryo/plate_loop.hpp"  // E13/P2: PlateLoopSpec/Tables/Result (plain core types, CoolProp-free)
 #include "cryo/props.hpp"  // PropsAPI, SaturationDome, FluidInfo (contract types — no CoolProp linkage)
 
 namespace cryostudio {
@@ -151,6 +152,23 @@ struct PlatePrepResult {
   std::vector<cryo::SimWarning> warnings;
 };
 PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
+
+// E13/P2 (D-E13-14): the ONE table-build + inlet-resolution site for a loop of plates, beside
+// preparePlateRun because this TU owns buildAppLiquidPropTable. ONE table set per loop:
+//   * TwoPhase ⇒ buildSatTable over [0.4, 1.6]·P_in at 128 knots with Full columns (exactly
+//     prepareChannelsRun's band, so a 1 × 1 channels loop is byte-identical to the plain run),
+//     and an authored quality resolves as h = hF + clamp(x, 0, 1)·hfg off that table.
+//   * SinglePhase ⇒ buildAppLiquidPropTable over [T_in, T_in + max(10, 1.5·ΔT_est)] where the
+//     ΔT estimate is widened by the BRANCH COUNT (at the equal split the whole longest chain
+//     must fit the table, not one plate's rise), then inlet.enthalpy = table->h.front().
+// Every refusal is a critical LOOP_TABLE_MISSING with ok = false. NEVER throws.
+struct PlateLoopPrepResult {
+  cryo::PlateLoopSpec spec;                  ///< inlet.enthalpy resolved; stations untouched.
+  cryo::PlateLoopTables tables;
+  std::vector<cryo::SimWarning> warnings;    ///< LOOP_TABLE_MISSING (critical) on failure.
+  bool ok{false};
+};
+PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::PlateLoopSpec& spec);
 #endif  // CRYO_HAVE_COOLPROP
 
 class SolverThread {
@@ -205,6 +223,25 @@ class SolverThread {
   // Poll (UI thread): the most recently finished coupled solve since the last call. Reuses the
   // Done shape (result + ownership token).
   std::optional<Done> takeCoupledResult();
+
+  // -- loop-of-plates mailbox (E13/P2, D-E13-17) — beside the coupled mailbox -----------------
+  // Submit a loop of plates: the worker builds the ONE table set (preparePlateLoopRun — "the
+  // worker owns props") and runs cryo::coupled::runPlateLoop over it with the session conduction
+  // backend, publishing per-station progress through the same transport as the plate paths.
+  // COOLPROP-off ⇒ an error-shaped PlateLoopResult (rebuild-with-CoolProp message). Coalescing:
+  // replaces any not-yet-started loop job. The plate/coupled/transient paths are untouched.
+  void submitPlateLoop(cryo::PlateLoopSpec spec,
+                       std::optional<cryo::app::EngineJobToken> token = std::nullopt);
+  struct LoopDone {
+    std::shared_ptr<const cryo::PlateLoopResult> result;
+    std::optional<cryo::app::EngineJobToken> token;
+  };
+  // Poll (UI thread): the most recently finished loop run since the last call, or nullopt.
+  std::optional<LoopDone> takePlateLoopResult();
+  // Cooperative cancel (UI thread), SEQUENCE-SCOPED exactly like requestTransientCancel: cancels
+  // every loop submitted AT OR BEFORE this call. The lane polls between station solves only (a
+  // running simulatePlate is atomic), so a cancel never changes a completed station's bytes.
+  void requestPlateLoopCancel();
 
   // -- transient run mailbox (E9/α, D-E9-12) — added BESIDE the coupled mailbox ----------------
   // Submit a transient march (UI thread). Coalescing: replaces any not-yet-started transient job.
@@ -392,6 +429,18 @@ class SolverThread {
   bool hasCoupledResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneCoupledResult_;
   std::optional<cryo::app::EngineJobToken> doneCoupledToken_;
+
+  // loop-of-plates mailbox (E13/P2) — beside the coupled mailbox; worker builds the table set.
+  // The cancel sequence mirrors the transient one (monotone, never cleared).
+  bool hasLoopJob_{false};
+  cryo::PlateLoopSpec pendingLoopSpec_;
+  std::optional<cryo::app::EngineJobToken> pendingLoopToken_;
+  bool hasLoopResult_{false};
+  std::shared_ptr<const cryo::PlateLoopResult> doneLoopResult_;
+  std::optional<cryo::app::EngineJobToken> doneLoopToken_;
+  std::atomic<std::uint64_t> loopSubmitSeq_{0};  ///< newest minted loop submit sequence
+  std::atomic<std::uint64_t> loopCancelSeq_{0};  ///< cancel every loop with seq <= this
+  std::uint64_t pendingLoopSeq_{0};              ///< sequence of the pending loop (under m_)
 
   // transient mailbox (E9/α) — beside the coupled mailbox; worker builds the pool table
   bool hasTransientJob_{false};

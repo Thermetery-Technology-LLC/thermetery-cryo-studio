@@ -24,6 +24,7 @@
 #ifdef CRYO_HAVE_COOLPROP
 #include <cmath>  // std::isfinite, std::nan
 #include "cryo/coupled/coupled.hpp"           // runCoupledPlate (v0.5 coupled solve-for-power — CoolProp lane)
+#include "cryo/coupled/plate_loop.hpp"        // E13/P2: runPlateLoop (loops of plates — CoolProp lane)
 #include "cryo/cycle/cycle.hpp"               // solveSystem (pulls cryo_cycle/cryo_props — CoolProp lane only)
 #include "cryo/plate/channels/satTable.hpp"   // makeSatInterp / SatInterp / SatSample (COOLPROP-free)
 #include "cryo/plate/channels/supercritical/scTable.hpp"   // buildSupercriticalPropTable / ScPropsSource
@@ -439,6 +440,91 @@ PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput
   out.warnings = std::move(fl.warnings);
   return out;
 }
+
+namespace {
+// E13/P2 (D-E13-16): the single table-missing refusal code the loop prep emits.
+const char* const kLoopTableMissing = "LOOP_TABLE_MISSING";
+}  // namespace
+
+// E13/P2 (D-E13-14) — see solver_thread.hpp. NEVER throws.
+PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::PlateLoopSpec& spec) {
+  PlateLoopPrepResult out;
+  out.spec = spec;
+  const auto refuse = [&out](const std::string& message) {
+    out.ok = false;
+    out.warnings.push_back({kLoopTableMissing, cryo::WarningSeverity::Critical, message});
+    return out;
+  };
+  const cryo::PlateLoopInlet& inlet = spec.inlet;
+  try {
+    if (inlet.phase == cryo::LoopPhase::TwoPhase) {
+      // EXACTLY prepareChannelsRun's band/knots/columns, so a 1 × 1 channels loop builds the
+      // IDENTICAL table (the D-E13-20(b) byte-identity proof).
+      std::vector<cryo::SimWarning> warnings;
+      cryo::SatTable table =
+          cryo::buildSatTable(props, inlet.fluid, kRangeLoFactor * inlet.pressure,
+                              kRangeHiFactor * inlet.pressure, kSatTableKnots, warnings);
+      if (table.P.empty()) {
+        out.warnings = std::move(warnings);
+        return refuse(std::string("preparePlateLoopRun('") + inlet.fluid +
+                      "'): the saturation table could not be built");
+      }
+      if (inlet.quality.has_value()) {  // h = hF + clamp(x, 0, 1)·hfg (the :66-70 rule verbatim)
+        cryo::plate::SatInterp interp = cryo::plate::makeSatInterp(table);
+        const cryo::plate::SatSample sample = interp.at(inlet.pressure);
+        const double x = std::min(1.0, std::max(0.0, *inlet.quality));
+        out.spec.inlet.enthalpy = sample.hF + x * sample.hfg;
+      }
+      out.tables.sat = std::move(table);
+      out.warnings = std::move(warnings);
+      out.ok = true;
+      return out;
+    }
+    // SinglePhase: the liquid table is anchored at the AUTHORED inlet temperature.
+    if (!inlet.temperature.has_value() || !std::isfinite(*inlet.temperature)) {
+      return refuse("single-phase loop needs an inlet temperature");
+    }
+    const double Tin = *inlet.temperature;
+    const double P = inlet.pressure;
+    // Σ over ALL stations of the loop (rects + bodies, finite positives): at the equal split the
+    // LONGEST chain rides the whole authored power, so the span is widened by the branch count
+    // rather than by one plate's rise (the kSpMinSpanK / kSpRangeMargin policy, one level up).
+    double totalPower = 0;
+    for (const cryo::PlateLoopBranchSpec& branch : spec.branches) {
+      for (const cryo::PlateLoopStationSpec& station : branch.stations) {
+        for (const cryo::HeatSourceRect& s : station.input.load.sources) {
+          if (std::isfinite(s.power) && s.power > 0) totalPower += s.power;
+        }
+        for (const cryo::SourceBodySpec& b : station.input.sourceBodies) {
+          if (std::isfinite(b.power) && b.power > 0) totalPower += b.power;
+        }
+      }
+    }
+    const double branchCount = static_cast<double>(std::max<std::size_t>(spec.branches.size(), 1));
+    double dTest = 0;
+    try {
+      const double cpIn = props.props("C", "T", Tin, "P", P, inlet.fluid);
+      if (inlet.mdotTotal > 0 && cpIn > 0) dTest = totalPower * branchCount / (inlet.mdotTotal * cpIn);
+    } catch (const std::exception&) {
+      // Mirror of the single-phase prep's PropsError catch — the minimum span still applies.
+    }
+    const double tHi = Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest);
+    std::optional<cryo::LiquidPropTable> table =
+        buildAppLiquidPropTable(props, inlet.fluid, Tin, tHi, P);
+    if (!table.has_value()) {
+      return refuse(std::string("preparePlateLoopRun('") + inlet.fluid +
+                    "'): the liquid property table could not be built");
+    }
+    out.spec.inlet.enthalpy = table->h.front();  // the :278 rule — T(h_in) = T_in at the low knot
+    out.tables.liquid = std::move(table);
+    out.ok = true;
+    return out;
+  } catch (const std::exception& err) {
+    out.tables = cryo::PlateLoopTables{};
+    out.ok = false;
+    return refuse(std::string("preparePlateLoopRun('") + inlet.fluid + "'): " + err.what());
+  }
+}
 #endif  // CRYO_HAVE_COOLPROP
 
 namespace {
@@ -460,6 +546,18 @@ cryo::PlateSimResult errorPlateResult(const std::string& message) {
   r.iterations = 0;
   r.residual = kNaN;
   r.error = message;
+  return r;
+}
+
+// E13/P2: the error-shaped PlateLoopResult the loop mailbox publishes when the lane cannot run
+// at all (no CoolProp, a dead props backend, or a refused prep). The struct's own defaults are
+// already the "nothing ran" shape — only ok/error carry information.
+cryo::PlateLoopResult errorPlateLoopResult(const std::string& message,
+                                           std::vector<cryo::SimWarning> warnings = {}) {
+  cryo::PlateLoopResult r;
+  r.ok = false;
+  r.error = message;
+  r.warnings = std::move(warnings);
   return r;
 }
 }  // namespace
@@ -568,6 +666,42 @@ std::optional<SolverThread::Done> SolverThread::takeCoupledResult() {
   doneCoupledResult_.reset();
   doneCoupledToken_ = std::nullopt;
   return d;
+}
+
+// -- loop-of-plates mailbox (E13/P2, D-E13-17) — the worker builds the table set + marches -----
+void SolverThread::submitPlateLoop(cryo::PlateLoopSpec spec,
+                                   std::optional<cryo::app::EngineJobToken> token) {
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    pendingLoopSpec_ = std::move(spec);
+    pendingLoopToken_ = token;
+    hasLoopJob_ = true;  // coalesce: overwrite any prior not-yet-started loop job
+    busy_.store(true, std::memory_order_release);
+    // Mint this job's submit sequence (the submitTransient discipline — monotone, never reset),
+    // so a cancel aimed at an earlier loop can never touch this one and a cancel recorded before
+    // the worker captures this job still cancels it.
+    const std::uint64_t seq = loopSubmitSeq_.load(std::memory_order_relaxed) + 1;
+    loopSubmitSeq_.store(seq, std::memory_order_release);
+    pendingLoopSeq_ = seq;
+    // Clear the previous run's terminal progress now (the submitPlateAuto discipline).
+    publishProgress(std::nullopt, {}, token);
+  }
+  cv_.notify_one();
+}
+
+std::optional<SolverThread::LoopDone> SolverThread::takePlateLoopResult() {
+  std::lock_guard<std::mutex> lk(m_);
+  if (!hasLoopResult_) return std::nullopt;
+  hasLoopResult_ = false;
+  LoopDone d{std::move(doneLoopResult_), doneLoopToken_};
+  doneLoopResult_.reset();
+  doneLoopToken_ = std::nullopt;
+  return d;
+}
+
+void SolverThread::requestPlateLoopCancel() {
+  // No lock, monotone store — the requestTransientCancel contract one mailbox over.
+  loopCancelSeq_.store(loopSubmitSeq_.load(std::memory_order_acquire), std::memory_order_release);
 }
 
 // -- transient mailbox (E9/α, D-E9-12) — the worker builds the pool table + marches --------------
@@ -806,6 +940,7 @@ void SolverThread::run() {
     bool doPlate = false;
     bool doAuto = false;
     bool doCoupled = false;
+    bool doLoop = false;
     bool doTransient = false;
     bool doScrub = false;
 
@@ -830,14 +965,18 @@ void SolverThread::run() {
     std::optional<double> coupledCharge;
     std::optional<cryo::app::EngineJobToken> coupledToken;
 
+    cryo::PlateLoopSpec loopJob;
+    std::optional<cryo::app::EngineJobToken> loopToken;
+    std::uint64_t loopSeq = 0;
+
     cryo::SystemSpec cycleSpec;
     std::vector<std::string> cycleDomes;
     std::optional<cryo::app::EngineJobToken> cycleToken;
     {
       std::unique_lock<std::mutex> lk(m_);
       cv_.wait(lk, [this] {
-        return stop_ || hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasCycleJob_ || hasBootJob_ ||
-               hasTransientJob_ || hasScrubJob_;
+        return stop_ || hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasLoopJob_ || hasCycleJob_ ||
+               hasBootJob_ || hasTransientJob_ || hasScrubJob_;
       });
       if (stop_) return;
       if (hasBootJob_) {
@@ -876,6 +1015,15 @@ void SolverThread::run() {
         pendingCoupledCharge_ = std::nullopt;
         pendingCoupledToken_ = std::nullopt;
         hasCoupledJob_ = false;
+      }
+      if (hasLoopJob_) {
+        doLoop = true;
+        loopJob = std::move(pendingLoopSpec_);
+        loopToken = pendingLoopToken_;
+        loopSeq = pendingLoopSeq_;
+        pendingLoopSpec_ = cryo::PlateLoopSpec{};
+        pendingLoopToken_ = std::nullopt;
+        hasLoopJob_ = false;
       }
       if (hasTransientJob_) {
         doTransient = true;
@@ -1105,6 +1253,53 @@ void SolverThread::run() {
       hasCoupledResult_ = true;
     }
 
+    // ---- loop of plates: build the ONE table set, then march the branches (E13/P2) -----------
+    if (doLoop) {
+      publishProgress(std::nullopt, {}, loopToken);
+      std::shared_ptr<const cryo::PlateLoopResult> result;
+#ifdef CRYO_HAVE_COOLPROP
+      auto onProgress = [this, loopToken](std::optional<double> pct, const std::string& msg) {
+        publishProgress(pct, msg, loopToken);
+      };
+      // Sequence-scoped cancel (the transient contract): polled BETWEEN station solves only — a
+      // running simulatePlate is atomic, so a cancel never changes a completed station's bytes.
+      auto shouldCancel = [this, loopSeq]() {
+        return loopCancelSeq_.load(std::memory_order_acquire) >= loopSeq;
+      };
+      cryo::PropsAPI* p = props();
+      if (p != nullptr) {
+        PlateLoopPrepResult prep = preparePlateLoopRun(*p, loopJob);
+        if (!prep.ok) {
+          const std::string message =
+              prep.warnings.empty() ? std::string("loop property tables could not be built")
+                                    : prep.warnings.front().message;
+          result = std::make_shared<cryo::PlateLoopResult>(
+              errorPlateLoopResult(message, std::move(prep.warnings)));
+        } else {
+          cryo::PlateLoopResult res = cryo::coupled::runPlateLoop(
+              prep.spec, prep.tables, conductionBackend(), onProgress, shouldCancel);
+          // Prep warnings ride AFTER the lane's own (the prepareChannelsRun append discipline).
+          for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
+          publishEngineDesc();
+          result = std::make_shared<cryo::PlateLoopResult>(std::move(res));
+        }
+      } else {
+        result = std::make_shared<cryo::PlateLoopResult>(errorPlateLoopResult(
+            "loop of plates unavailable — the CoolProp backend failed to initialize."));
+      }
+#else
+      (void)loopJob;
+      (void)loopSeq;
+      result = std::make_shared<cryo::PlateLoopResult>(errorPlateLoopResult(
+          "loop of plates unavailable — this shell was built without CoolProp. Rebuild with "
+          "CRYO_BUILD_COOLPROP=ON."));
+#endif
+      std::lock_guard<std::mutex> lk(m_);
+      doneLoopResult_ = std::move(result);
+      doneLoopToken_ = loopToken;
+      hasLoopResult_ = true;
+    }
+
     // ---- transient: build the pool seed table (worker owns props), then march (E9/α) ----------
     if (doTransient) {
       publishProgress(std::nullopt, "preparing transient setup...", transientToken);
@@ -1242,8 +1437,8 @@ void SolverThread::run() {
     // another mailbox was filled while this batch ran; only clear under the mailbox lock.
     {
       std::lock_guard<std::mutex> lk(m_);
-      const bool pending = hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasCycleJob_ ||
-                           hasBootJob_ || hasTransientJob_ || hasScrubJob_;
+      const bool pending = hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasLoopJob_ ||
+                           hasCycleJob_ || hasBootJob_ || hasTransientJob_ || hasScrubJob_;
       busy_.store(pending, std::memory_order_release);
     }
   }
