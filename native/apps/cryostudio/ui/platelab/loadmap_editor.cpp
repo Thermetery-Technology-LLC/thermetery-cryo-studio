@@ -24,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include "cryo/app/body_material.hpp"   // E13/P2: the per-body material catalog
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/plate_geometry.hpp"  // plateFootprint, totalPower, fluxWcm2
@@ -60,6 +61,10 @@ constexpr ImU32 kRectFillSel = IM_COL32(0xff, 0x8a, 0x2a, 107);   // 0.42 * 255 
 constexpr ImU32 kIhsFill = IM_COL32(0x53, 0xd7, 0xf0, 38);
 constexpr ImU32 kIhsBorder = IM_COL32(0x53, 0xd7, 0xf0, 190);
 constexpr ImU32 kIhsText = IM_COL32(0x9a, 0xe9, 0xf7, 220);
+// E13/P2 3-D source body: the --hot family one layer back from a source rect (fill 46 vs 66),
+// so a die reads as a load without ever outshouting the rect painted over it.
+constexpr ImU32 kBodyFill = IM_COL32(0xff, 0x8a, 0x2a, 46);
+constexpr ImU32 kBodyText = IM_COL32(0xff, 0xc2, 0x94, 210);
 // .lm-marquee fill rgba(90,200,250, .12); stroke --accent (dashed in the web — a thin solid
 // outline here; the dash pattern is a recorded rendering deviation, ImDrawList has no dashes).
 constexpr ImU32 kMarqueeFill = IM_COL32(90, 200, 250, 31);  // 0.12 * 255 ≈ 31
@@ -104,6 +109,43 @@ float numberCellWidth(const char* lbl, const char* suffix) {
                            haveSuffix ? ImGui::CalcTextSize(suffix).x : 0.0f);
 }
 
+// TIM catalog combo: names from the gated table; per-entry tooltip carries k + the datasheet
+// title (composed-with-variable — exempt from the string gate, fmt-pinned). Extracted from the
+// E5β stack calculator's local lambda when E13 gained a second call site (the per-body interface
+// row): the two must offer the identical table, so there is exactly ONE of these.
+void timCombo(const char* id, std::string& target) {
+  const cryo::plate::ContactMaterial* cur = cryo::plate::contactMaterialById(target);
+  ImGui::SetNextItemWidth(200.0f * uiScale());
+  if (ImGui::BeginCombo(id, cur != nullptr ? cur->name.c_str() : target.c_str())) {
+    for (const cryo::plate::ContactMaterial& m : cryo::plate::contactMaterials()) {
+      const bool selected = m.id == target;
+      if (ImGui::Selectable(m.name.c_str(), selected)) target = m.id;
+      if (ImGui::IsItemHovered()) {
+        const std::string tip =
+            "k = " + ca::fmt(m.kWmK, 2) + " W/(m·K) — " + m.provenance.datasheetTitle;
+        ImGui::SetTooltip("%s", tip.c_str());
+      }
+    }
+    ImGui::EndCombo();
+  }
+}
+
+// E13/P2 (D-E13-18): the TIM bond line a freshly-ticked "TIM layer" checkbox seeds. Both fields
+// are written together so SOURCE_BODY_TIM_IGNORED is unreachable from the GUI (the half-set
+// advisory exists for hand-authored design files only).
+constexpr double kBodyTimSeedThicknessMm = 0.05;
+constexpr const char* kBodyTimDefaultId = "arctic-mx4";
+
+/// k of a TIM pick, falling back to the seed default when the id is unknown (a design authored
+/// against a future catalog).
+double bodyTimK(const std::string& pickId) {
+  if (const cryo::plate::ContactMaterial* m = cryo::plate::contactMaterialById(pickId))
+    return m->kWmK;
+  if (const cryo::plate::ContactMaterial* d = cryo::plate::contactMaterialById(kBodyTimDefaultId))
+    return d->kWmK;
+  return 1.0;
+}
+
 }  // namespace
 
 void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
@@ -125,9 +167,20 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   const double Wmm = ca::toMm(plateW);
   const double Dmm = ca::toMm(plateD);
 
-  std::vector<HeatSourceRect> sources = st.plate.load.sources;  // frame snapshot
-  const double total = ca::totalPower(sources);
+  // E13/P2 (D-E13-18): the queued body list edit — the rect StructuralAction twin. Structural
+  // work runs AFTER every row is submitted so it consumes the latest committed state.
+  enum class BodyActionKind : std::uint8_t { Add, Duplicate, Remove };
+  struct BodyStructuralAction {
+    BodyActionKind kind;
+    std::size_t index{0};
+  };
+
+  std::vector<HeatSourceRect> sources = st.plate.load.sources;      // frame snapshot
+  std::vector<cryo::SourceBodySpec> bodies = st.plate.sourceBodies;  // frame snapshot (E13/P2)
+  // The linked-coldplate chip mirrors what the store mirrors: rects AND bodies (D-E13-18).
+  const double total = ca::totalPlatePower(sources, bodies);
   std::optional<StructuralAction> pendingStructuralAction;
+  std::optional<BodyStructuralAction> pendingBodyAction;
 
   // ---- panel head (LoadMapEditor) ----
   textColored(kText, "Heat load map");
@@ -229,6 +282,51 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
             (m.y - canvasOrigin.y - effOriginY) / effPxPerMm - 3.0};
   };
 
+  // E13/P2 (D-E13-18): per-body MOVE items, submitted BEFORE the rect items so a rect always
+  // wins the press where the two overlap. That overlap is illegal anyway (the solve refuses with
+  // SOURCE_BODY_RECT_OVERLAP), so the ordering only decides which one the user grabs while
+  // fixing it — and the rect is the thing that must stay grabbable. There is no grip: bodies
+  // move only (resize is a recorded follow-up, D-E13-22).
+  for (std::size_t i = 0; i < bodies.size(); ++i) {
+    const cryo::SourceBodySpec& b = bodies[i];
+    const double bx = ca::toMm(b.x);
+    const double by = Dmm - ca::toMm(b.y + b.d);
+    const double bw = std::max(0.1, ca::toMm(b.w));
+    const double bd = std::max(0.1, ca::toMm(b.d));
+
+    ImGui::PushID(10000 + static_cast<int>(i));  // disjoint from the per-source PushID(i) space
+    ImGui::SetNextItemAllowOverlap();
+    ImGui::SetCursorScreenPos(toScreen(bx, by));
+    ImGui::InvisibleButton("##lm_body", ImVec2(static_cast<float>(bw * effPxPerMm),
+                                               static_cast<float>(bd * effPxPerMm)));
+    const bool bodyAct = ImGui::IsItemActivated();
+    const bool bodyActive = ImGui::IsItemActive();
+    const bool bodyDeact = ImGui::IsItemDeactivated();
+    if (bodyAct) {
+      itemActivated = true;  // suppress the background marquee, exactly like a rect press
+      const auto [mx, my] = pointerMm();
+      ca::beginBodyDrag(lm, bodies, static_cast<int>(i), mx, my);
+    }
+    // Apply on POINTERMOVE only — never on the activation frame, where a zero delta would snap
+    // an off-grid body on a bare click and re-stale a linked cycle (the N7 rule).
+    if (bodyActive && !bodyAct && lm.bodyDrag.has_value() &&
+        lm.bodyDrag->idx == static_cast<int>(i)) {
+      const ImVec2 md = ImGui::GetIO().MouseDelta;
+      if (md.x != 0.0f || md.y != 0.0f) {
+        const auto [mx, my] = pointerMm();
+        std::optional<std::vector<cryo::SourceBodySpec>> nb =
+            ca::dragBody(lm, bodies, mx, my, plateW, plateD);
+        if (nb.has_value()) {
+          ca::applySourceBodies(st, *nb);
+          bodies = st.plate.sourceBodies;  // reflect the update in this frame's paint
+        }
+      }
+    }
+    if (bodyDeact && lm.bodyDrag.has_value() && lm.bodyDrag->idx == static_cast<int>(i))
+      ca::endBodyDrag(lm);
+    ImGui::PopID();
+  }
+
   // Per-source interaction items (rect = move, grip = resize; grip AFTER rect).
   for (std::size_t i = 0; i < sources.size(); ++i) {
     const HeatSourceRect& s = sources[i];
@@ -320,10 +418,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                     kPanel2, 6.0f * uiScale());
   dl->AddRect(canvasOrigin, ImVec2(canvasOrigin.x + availW, canvasOrigin.y + availH), kBorder,
               6.0f * uiScale());
-  // Consume the pure plan in order: plate -> IHS -> sources. This makes overlap deterministic
-  // and keeps sources legible above the translucent IHS footprint.
+  // Consume the pure plan in order: plate -> IHS -> 3-D bodies -> sources. This makes overlap
+  // deterministic and keeps sources legible above the translucent IHS footprint and the dies.
   for (const ca::LoadMapPaintRect& item :
-       ca::loadMapPaintPlan(st.plate.ihsBlock, sources, Wmm, Dmm)) {
+       ca::loadMapPaintPlan(st.plate.ihsBlock, bodies, sources, Wmm, Dmm)) {
     const ImVec2 a = toScreen(item.x, item.y);
     const ImVec2 b = toScreen(item.x + item.w, item.y + item.d);
     if (item.kind == ca::LoadMapPaintKind::Plate) {
@@ -339,6 +437,25 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       const ImVec2 ts = ImGui::CalcTextSize(label);
       const ImVec2 mid = toScreen(item.x + item.w / 2.0, item.y + item.d / 2.0);
       dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), kIhsText, label);
+      continue;
+    }
+    if (item.kind == ca::LoadMapPaintKind::Body) {
+      // E13/P2: the --hot orange at a LIGHTER fill than a source rect (46 vs 66) — a die reads
+      // as the same family as its load, one layer back.
+      const std::size_t bi = static_cast<std::size_t>(item.bodyIndex);
+      dl->AddRectFilled(a, b, kBodyFill);
+      dl->AddRect(a, b, kHot, 0.0f, 0, 1.5f * uiScale());
+      const std::string label = bodies[bi].id;
+      const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+      const ImVec2 mid = toScreen(item.x + item.w / 2.0, item.y + item.d / 2.0);
+      dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), kText32, label.c_str());
+      // The height only fits when the footprint is at least two text lines tall; printing it
+      // over a 2 mm sliver would just smear over the id.
+      if ((b.y - a.y) >= ts.y * 2.0f) {
+        const std::string hLine = "h " + ca::fmtMm(bodies[bi].h, 2);
+        const ImVec2 hs = ImGui::CalcTextSize(hLine.c_str());
+        dl->AddText(ImVec2(mid.x - hs.x * 0.5f, mid.y + ts.y * 0.5f), kBodyText, hLine.c_str());
+      }
       continue;
     }
 
@@ -377,6 +494,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   ImGui::TextWrapped(
       "%s", "x/y locate each footprint's lower-left (minimum) corner from the plate's "
             "lower-left; drag a source's upper-right grip to resize it.");
+  // E13/P2 (D-E13-18) — native-only (no web twin: the web preserves source bodies raw and
+  // neither draws nor solves them).
+  ImGui::TextWrapped("%s",
+                     "3-D bodies paint in the same frame, labelled by id; drag a footprint to "
+                     "move it (no resize grip).");
   ImGui::PopStyleColor();
 
   // ============================================================================
@@ -758,26 +880,6 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                           "Compose R″ from a TIM/IHS stack and write the single R″ field "
                           "(stateless convenience — inputs are not saved)");
       if (calcOpen) {
-        const float comboW = 200.0f * uiScale();
-        // Material combo: names from the gated table; per-entry tooltip carries k + the
-        // datasheet title (composed-with-variable — exempt from the string gate, fmt-pinned).
-        const auto timCombo = [&](const char* id, std::string& target) {
-          const cryo::plate::ContactMaterial* cur = cryo::plate::contactMaterialById(target);
-          ImGui::SetNextItemWidth(comboW);
-          if (ImGui::BeginCombo(id, cur != nullptr ? cur->name.c_str() : target.c_str())) {
-            for (const cryo::plate::ContactMaterial& m : cryo::plate::contactMaterials()) {
-              const bool selected = m.id == target;
-              if (ImGui::Selectable(m.name.c_str(), selected)) target = m.id;
-              if (ImGui::IsItemHovered()) {
-                const std::string tip = "k = " + ca::fmt(m.kWmK, 2) + " W/(m·K) — " +
-                                        m.provenance.datasheetTitle;
-                ImGui::SetTooltip("%s", tip.c_str());
-              }
-            }
-            ImGui::EndCombo();
-          }
-        };
-
         // E8β (D-E8-3): mode toggle. Meshed ⇒ the IHS layer feeds the mesh slab thickness and the
         // TIMs write this source's split tim1R/tim2R; lumped ⇒ one R″. Mirror of LoadMapEditor.tsx.
         // D-E8γ-3: the wetted-mode restriction is retired — the slab is supported in every mode.
@@ -1028,6 +1130,288 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   const std::string totalStr = "Total: " + ca::fmtQ(ca::totalPower(sources));
   textColored(kText, totalStr.c_str());
 
+  // ============================================================================
+  // E13/P2 (D-E13-18) 3-D source bodies. Its OWN draft domain: a body list edit must not
+  // unmount the rect rows' NumberField drafts (and vice versa).
+  // ============================================================================
+  ImGui::Dummy(ImVec2(0.0f, 6.0f * uiScale()));
+  textColored(kMuted, "3-D source bodies");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s",
+                      "Dies as solids hung from the plate underside (E13): a footprint like a "
+                      "source, a height h downward, uniform volumetric power, an optional "
+                      "material and a contact interface. Native-only — the web engine preserves "
+                      "them but does not solve them.");
+  // Pre-solve advisory for the whole section: the composition refusal. The controls below stay
+  // ENABLED (the disable-with-reason class is retired) — this says what the solve will do.
+  if (const std::optional<std::string> modeNote = sourceBodyModeNote(st.plate)) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
+    ImGui::TextWrapped("%s", modeNote->c_str());
+    ImGui::PopStyleColor();
+  }
+
+  beginPlateDraftDomain(ui, PlateDraftDomain::LoadMapBodies);
+  ImGui::PushID("loadmap-body-generation");
+  ImGui::PushID(static_cast<int>(plateDraftGeneration(ui, PlateDraftDomain::LoadMapBodies)));
+  // The TIM picks are UI-local and positional: keep them in step with the list every frame.
+  if (lm.bodyTimPick.size() != bodies.size())
+    lm.bodyTimPick.resize(bodies.size(), std::string(kBodyTimDefaultId));
+  for (std::size_t i = 0; i < bodies.size(); ++i) {
+    ImGui::PushID(static_cast<int>(i));
+
+    // ---- id + power + dup/× ----
+    char idBuf[128];
+    const std::string curId = bodies[i].id;
+    std::snprintf(idBuf, sizeof(idBuf), "%s", curId.c_str());
+    const std::string idHint = "die " + std::to_string(i + 1);
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - 210.0f * uiScale()));
+    if (ImGui::InputTextWithHint("##body_id", idHint.c_str(), idBuf, sizeof(idBuf))) {
+      // F-6 rename-carry: `interfaces[]` binds by body id, so the interface has to ride along —
+      // renameSourceBody refuses the carry when a sibling still owns the old id.
+      ca::BodyListEdit edit =
+          ca::renameSourceBody(bodies, st.plate.interfaces, i, std::string(idBuf));
+      ca::applySourceBodies(st, std::move(edit.bodies));
+      ca::applyInterfaces(st, std::move(edit.interfaces));
+      bodies = st.plate.sourceBodies;
+    }
+    // Leaving the field empty is not a state the store may hold (design_file.cpp drops the WHOLE
+    // block on one empty id), so the blur normalizes it to the next free "die N".
+    if (ImGui::IsItemDeactivatedAfterEdit() && bodies[i].id.empty()) {
+      ca::applySourceBodies(st, bodies);
+      bodies = st.plate.sourceBodies;
+    }
+    ImGui::SameLine();
+    std::optional<double> bodyPower = plateNumberField(ui, "##body_power", bodies[i].power, 1,
+                                                       0.0, 100000.0, "W", false, 108.0f);
+    if (bodyPower.has_value()) {
+      std::vector<cryo::SourceBodySpec> next = bodies;
+      next[i].power = *bodyPower;
+      ca::applySourceBodies(st, std::move(next));
+      bodies = st.plate.sourceBodies;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("dup"))
+      pendingBodyAction = BodyStructuralAction{BodyActionKind::Duplicate, i};
+    ImGui::SameLine();
+    if (ImGui::SmallButton("×")) pendingBodyAction = BodyStructuralAction{BodyActionKind::Remove, i};
+
+    // Never retain a vector element reference across an apply; snapshot the row by value.
+    const cryo::SourceBodySpec bodySnapshot = bodies[i];
+
+    // ---- meta line: "{w} × {d} × {h} @ ({x}, {y}) — {flux} W/cm²" ----
+    const std::string meta = ca::fmtMm(bodySnapshot.w, 1) + " × " + ca::fmtMm(bodySnapshot.d, 1) +
+                             " × " + ca::fmtMm(bodySnapshot.h, 1) + " @ (" +
+                             ca::fmtMm(bodySnapshot.x, 1) + ", " + ca::fmtMm(bodySnapshot.y, 1) +
+                             ") — " +
+                             ca::fmt(ca::fluxWcm2(bodySnapshot.power, bodySnapshot.w,
+                                                  bodySnapshot.d),
+                                     1) +
+                             " W/cm²";
+    textColored(kMuted, meta.c_str());
+
+    // ---- position cells + center ----
+    const struct {
+      const char* lbl;
+      ca::BodyGeomField field;
+      double mm;
+    } bodyPos[2] = {
+        {"x min", ca::BodyGeomField::X, ca::toMm(bodySnapshot.x)},
+        {"y min", ca::BodyGeomField::Y, ca::toMm(bodySnapshot.y)},
+    };
+    for (int c = 0; c < 2; ++c) {
+      if (c > 0) sameLineWrap(numberCellWidth(bodyPos[c].lbl, "mm"));
+      ImGui::PushID(c);
+      textColored(kMuted, bodyPos[c].lbl);
+      ImGui::SameLine();
+      std::optional<double> v = plateNumberField(ui, "##body_geom", bodyPos[c].mm, 1, 0.0,
+                                                 std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+      ImGui::PopID();
+      if (v.has_value() && i < bodies.size()) {
+        std::vector<cryo::SourceBodySpec> next = bodies;
+        next[i] = ca::withBodyGeom(next[i], bodyPos[c].field, *v, plateW, plateD);
+        ca::applySourceBodies(st, std::move(next));
+        bodies = st.plate.sourceBodies;
+      }
+    }
+    sameLineWrap(ImGui::CalcTextSize("center").x + 2.0f * ImGui::GetStyle().FramePadding.x);
+    if (ImGui::SmallButton("center")) {
+      std::vector<cryo::SourceBodySpec> next = bodies;
+      next[i] = ca::centerSourceBody(next[i], plateW, plateD);
+      ca::applySourceBodies(st, std::move(next));
+      bodies = st.plate.sourceBodies;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Center this body on the plate.");
+
+    // ---- size cells on their own line (w, d, h) ----
+    const struct {
+      const char* lbl;
+      ca::BodyGeomField field;
+      double mm;
+      int digits;
+      double min;
+      const char* tip;
+    } bodySize[3] = {
+        {"w", ca::BodyGeomField::W, ca::toMm(bodySnapshot.w), 1, 0.0, nullptr},
+        {"d", ca::BodyGeomField::D, ca::toMm(bodySnapshot.d), 1, 0.0, nullptr},
+        {"h", ca::BodyGeomField::H, ca::toMm(bodySnapshot.h), 2, 0.1,
+         "Body height below the plate underside (the mating plane). Under 2 voxel layers the "
+         "engine warns SOURCE_BODY_TOO_THIN."},
+    };
+    for (int c = 0; c < 3; ++c) {
+      if (c > 0) sameLineWrap(numberCellWidth(bodySize[c].lbl, "mm"));
+      ImGui::PushID(10 + c);
+      textColored(kMuted, bodySize[c].lbl);
+      if (bodySize[c].tip != nullptr && ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", bodySize[c].tip);
+      ImGui::SameLine();
+      std::optional<double> v =
+          plateNumberField(ui, "##body_geom", bodySize[c].mm, bodySize[c].digits, bodySize[c].min,
+                           std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+      ImGui::PopID();
+      if (v.has_value() && i < bodies.size()) {
+        std::vector<cryo::SourceBodySpec> next = bodies;
+        next[i] = ca::withBodyGeom(next[i], bodySize[c].field, *v, plateW, plateD);
+        ca::applySourceBodies(st, std::move(next));
+        bodies = st.plate.sourceBodies;
+      }
+    }
+
+    // ---- material ----
+    {
+      const ca::BodyMaterialKind kind = ca::bodyMaterialKind(bodies[i].material);
+      const double currentK = bodies[i].material.has_value() ? bodies[i].material->k : 0.0;
+      textColored(kMuted, "Material");
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - 120.0f * uiScale()));
+      if (ImGui::BeginCombo("##body_mat", ca::bodyMaterialLabel(kind))) {
+        for (const ca::BodyMaterialKind option :
+             {ca::BodyMaterialKind::Inherit, ca::BodyMaterialKind::Copper,
+              ca::BodyMaterialKind::Aluminum, ca::BodyMaterialKind::Silicon,
+              ca::BodyMaterialKind::Custom}) {
+          if (!ImGui::Selectable(ca::bodyMaterialLabel(option), option == kind)) continue;
+          // Custom seeds from whatever k the row already carries (the plate-material idiom).
+          const double seedK = currentK > 0 ? currentK : 150.0;
+          ca::applySourceBodies(
+              st, ca::withBodyMaterial(bodies, i, ca::bodyMaterialForKind(option, seedK)));
+          bodies = st.plate.sourceBodies;
+        }
+        ImGui::EndCombo();
+      }
+      if (ca::bodyMaterialKind(bodies[i].material) == ca::BodyMaterialKind::Custom) {
+        sameLineWrap(numberCellWidth("k", "W/(m·K)"));
+        textColored(kMuted, "k");
+        ImGui::SameLine();
+        std::optional<double> kv =
+            plateNumberField(ui, "##body_k", bodies[i].material->k, 1, 0.1, 3000.0, "W/(m·K)",
+                             false, kLoadMapFieldWidthPx);
+        if (kv.has_value()) {
+          ca::applySourceBodies(st, ca::withBodyMaterial(bodies, i,
+                                                         ca::bodyMaterialForKind(
+                                                             ca::BodyMaterialKind::Custom, *kv)));
+          bodies = st.plate.sourceBodies;
+        }
+      }
+    }
+
+    // ---- contact interface (R″ + an optional TIM layer) ----
+    {
+      const std::string bodyId = bodies[i].id;
+      ca::BodyInterfaceView itf = ca::bodyInterfaceView(st.plate.interfaces, bodyId);
+      const auto commitInterface = [&](double resistance,
+                                       std::optional<std::pair<double, double>> tim) {
+        ca::applyInterfaces(st,
+                            ca::withBodyInterface(st.plate.interfaces, bodyId, resistance, tim));
+        itf = ca::bodyInterfaceView(st.plate.interfaces, bodyId);
+      };
+      const auto currentTim = [&]() -> std::optional<std::pair<double, double>> {
+        if (!itf.tim) return std::nullopt;
+        return std::make_pair(itf.timThicknessMm, itf.timK);
+      };
+
+      textColored(kMuted, "R″");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", "Body→plate contact R″; 0 with no TIM layer = a perfect bond "
+                                "(the interface is then not written at all)");
+      ImGui::SameLine();
+      std::optional<double> rv =
+          plateNumberField(ui, "##body_r", itf.resistance, 1, 0.0, std::nullopt, "K·mm²/W", false,
+                           kLoadMapFieldWidthPx);
+      if (rv.has_value()) commitInterface(*rv, currentTim());
+
+      sameLineWrap(ImGui::CalcTextSize("TIM layer").x + ImGui::GetFrameHeight() +
+                   ImGui::GetStyle().ItemInnerSpacing.x);
+      bool timOn = itf.tim;
+      if (ImGui::Checkbox("TIM layer", &timOn)) {
+        // Seed BOTH fields together — a half-set layer is silently ignored by the engine
+        // (SOURCE_BODY_TIM_IGNORED), so the GUI must never be able to author one.
+        if (timOn)
+          commitInterface(itf.resistance,
+                          std::make_pair(kBodyTimSeedThicknessMm, bodyTimK(lm.bodyTimPick[i])));
+        else
+          commitInterface(itf.resistance, std::nullopt);
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s",
+                          "Add a TIM bond line: R″_eff = R″ + t/k·1e3, the same composition the "
+                          "contact-stack calculator uses.");
+      if (itf.tim) {
+        timCombo("##body_tim", lm.bodyTimPick[i]);
+        if (ImGui::IsItemDeactivatedAfterEdit() || ImGui::IsItemEdited())
+          commitInterface(itf.resistance,
+                          std::make_pair(itf.timThicknessMm, bodyTimK(lm.bodyTimPick[i])));
+        sameLineWrap(numberCellWidth("t TIM", "mm"));
+        textColored(kMuted, "t TIM");
+        ImGui::SameLine();
+        std::optional<double> tv = plateNumberField(ui, "##body_tim_t", itf.timThicknessMm, 3,
+                                                    0.001, std::nullopt, "mm", false,
+                                                    kLoadMapFieldWidthPx);
+        if (tv.has_value()) commitInterface(itf.resistance, std::make_pair(*tv, itf.timK));
+        sameLineWrap(numberCellWidth("k TIM", "W/(m·K)"));
+        textColored(kMuted, "k TIM");
+        ImGui::SameLine();
+        std::optional<double> kv = plateNumberField(ui, "##body_tim_k", itf.timK, 2, 0.01,
+                                                    std::nullopt, "W/(m·K)", false,
+                                                    kLoadMapFieldWidthPx);
+        if (kv.has_value())
+          commitInterface(itf.resistance, std::make_pair(itf.timThicknessMm, *kv));
+        const std::string eff = "R″ effective = " + ca::fmt(itf.effective, 2) + " K·mm²/W";
+        textColored(kMuted, eff.c_str());
+      }
+
+      // ---- per-row advisories ----
+      const auto amber = [](const std::string& s) {
+        ImGui::PushStyleColor(ImGuiCol_Text,
+                              ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
+        ImGui::TextWrapped("%s", s.c_str());
+        ImGui::PopStyleColor();
+      };
+      if (i < bodies.size()) {
+        if (const std::optional<std::string> n = sourceBodyRectOverlapNote(bodies[i], sources))
+          amber(*n);
+        if (const std::optional<std::string> n = sourceBodyOverlapNote(bodies, i)) amber(*n);
+        if (const std::optional<std::string> n =
+                sourceBodyThinNote(bodies[i], st.plate.voxelSize))
+          amber(*n);
+        if (const std::optional<std::string> n = sourceBodyDuplicateIdNote(bodies, i)) amber(*n);
+      }
+      if (const std::optional<std::string> n = sourceBodyTimHalfNote(itf)) amber(*n);
+    }
+    ImGui::PopID();
+  }
+  ImGui::PopID();
+  ImGui::PopID();
+  endPlateDraftDomain(ui, PlateDraftDomain::LoadMapBodies);
+  if (bodies.empty())
+    textColored(kMuted, "No 3-D source bodies — add one below to model dies as solids.");
+
+  if (ImGui::Button("+ Add body")) pendingBodyAction = BodyStructuralAction{BodyActionKind::Add};
+  ImGui::SameLine();
+  double bodyTotal = 0;
+  for (const cryo::SourceBodySpec& b : bodies) bodyTotal += b.power;
+  const std::string bodyFooter = "Bodies: " + ca::fmtQ(bodyTotal) + " · plate total " +
+                                 ca::fmtQ(ca::totalPlatePower(sources, bodies));
+  textColored(kMuted, bodyFooter.c_str());
+
   // DOM order is blur/commit, then click. All old rows have now been submitted, so structural
   // operations consume the latest committed sources and win last. A new generation prevents
   // ImGui's positional row ids (including its internal InputText state) from rebinding to a
@@ -1078,6 +1462,47 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   if (structureChanged) {
     invalidatePlateDraftDomain(ui, PlateDraftDomain::LoadMapSources);
     ui.stackCalc.openFor.reset();  // E5β: structural change closes the stack calculator (web parity)
+  }
+
+  // E13/P2 (D-E13-18): the body list's own structural apply, in its own domain. Add/Duplicate
+  // reach the store through applySourceBodies (which normalizes the ids); Remove also rewrites
+  // `interfaces`, since a removed body's row can never bind again.
+  if (pendingBodyAction.has_value()) {
+    const std::vector<cryo::SourceBodySpec> current = st.plate.sourceBodies;
+    bool bodiesChanged = false;
+    switch (pendingBodyAction->kind) {
+      case BodyActionKind::Add: {
+        std::vector<cryo::SourceBodySpec> next = current;
+        next.push_back(ca::defaultSourceBody(current, plateW, plateD));
+        ca::applySourceBodies(st, std::move(next));
+        bodiesChanged = true;
+        break;
+      }
+      case BodyActionKind::Duplicate: {
+        if (pendingBodyAction->index < current.size()) {
+          ca::applySourceBodies(
+              st, ca::withDuplicatedBody(current, pendingBodyAction->index, plateW, plateD));
+          bodiesChanged = true;
+        }
+        break;
+      }
+      case BodyActionKind::Remove: {
+        if (pendingBodyAction->index < current.size()) {
+          ca::BodyListEdit edit =
+              ca::withRemovedBody(current, st.plate.interfaces, pendingBodyAction->index);
+          ca::applySourceBodies(st, std::move(edit.bodies));
+          ca::applyInterfaces(st, std::move(edit.interfaces));
+          bodiesChanged = true;
+        }
+        break;
+      }
+    }
+    if (bodiesChanged) {
+      // A new generation keeps ImGui's positional row ids (and their InputText buffers) from
+      // rebinding to a different body next frame — the rect list's rule, applied per domain.
+      invalidatePlateDraftDomain(ui, PlateDraftDomain::LoadMapBodies);
+      lm.bodyTimPick.assign(st.plate.sourceBodies.size(), std::string(kBodyTimDefaultId));
+    }
   }
 }
 

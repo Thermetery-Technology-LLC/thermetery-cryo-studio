@@ -141,6 +141,9 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
            "interior cavity seal, a waterblock's channel keys and ports, or a flooded pool's "
            "source, liquid level and jet array. Each load is authoritative — the previously "
            "loaded design's IHS lid, transient profiles and jet array are cleared, not carried.");
+  // native-only (no web twin — D-E13-11): the E13 blocks a preset also clears. Kept as a SECOND
+  // line so the sentence above stays byte-verbatim with MeshPanel.tsx and the parity sweep.
+  hintText("3-D source bodies, their interfaces and a loop-of-plates block are cleared as well.");
 
   // The STL import error renders AFTER the preset combo, matching MeshPanel.tsx's
   // [buttons] → [Load design preset] → [error] order (ui F3).
