@@ -30,6 +30,7 @@
 #include "ui/builder/builder_palette_layout.hpp"  // palette CSS padding/overflow contract
 #include "ui/builder/inspector.hpp"        // N6: drawInspector
 #include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
+#include "ui/platelab/loop_panel.hpp"      // E13/P2: the native-only Loop card + results section
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "ui/platelab/plate_viewport.hpp"
 #include "ui/transient/transient_panels.hpp"  // E9/α: native-only transient UI (own view-model)
@@ -358,6 +359,19 @@ bool startPlateRun(ShellState& st) {
   return true;
 }
 
+// E13/P2 (D-E13-17): the loop-of-plates run — the startPlateRun shape over the OTHER mailbox.
+// beginPlateLoopRun refuses (nullopt) when AppState::loopRunBlocker fires, the manifold inlet
+// does not resolve, or the engine coordinator is busy; the conduction-engine preference rides
+// this submission exactly like every other solve.
+bool startPlateLoopRun(ShellState& st) {
+  std::optional<cryostudio::WindowPlateLoopSubmission> run =
+      st.asyncController.beginPlateLoopRun(st.app);
+  if (!run.has_value()) return false;
+  applyConductionEnginePreference(st);
+  st.solver.submitPlateLoop(std::move(run->spec), run->token);
+  return true;
+}
+
 // Adapt SolverThread's transport structs to one device-neutral controller snapshot. Reading all
 // ready slots first does not bypass ownership: AppState still accepts every event by token and
 // captured input revision inside WindowAsyncController::advance.
@@ -379,6 +393,17 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
       events.plate = cryostudio::WindowPlateCompletion{std::move(done->result), *done->token};
     } else {
       events.plateCompletionTokenMissing = true;
+    }
+  }
+  // E13/P2: the loop mailbox drains beside the plate ones. Both claim EngineJobKind::Plate, so
+  // at most one of the three can be live in any frame — the controller's token policy is the
+  // same, and an untokened completion raises the plateLoop-specific notice.
+  if (auto done = st.solver.takePlateLoopResult()) {
+    if (done->token.has_value()) {
+      events.plateLoop = cryostudio::WindowPlateLoopCompletion{std::move(done->result),
+                                                               *done->token};
+    } else {
+      events.plateLoopCompletionTokenMissing = true;
     }
   }
   if (st.app.plate.running) {
@@ -604,6 +629,10 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
   geometry.mesh = st.app.plate.mesh.get();
   geometry.bodies = &st.app.plate.bodies;
   geometry.hiddenBodies = &st.app.plate.meshImport.hiddenBodies;
+  // E13/P2 (D-E13-18, WP-C): the authored 3-D source bodies, drawn as tinted boxes hung under
+  // the plate in the pre-solve CAD preview. Borrowed, valid for the frame like every other
+  // reference here; an empty list is byte-identical to the pre-E13 plan.
+  geometry.sourceBodies = &st.app.plate.sourceBodies;
   geometry.bounds = st.app.plate.meshBounds;
   // P2 viz MAJOR-1: the render key needs mesh CONTENT identity, not just allocation identity —
   // a Load-face / Center-on-origin re-derive copy-assigns into the same bodies buffer. Every
@@ -624,6 +653,18 @@ void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effe
   }
   if (effects.plateSubmission.has_value()) {
     submitPlateSubmission(st, std::move(*effects.plateSubmission));
+  }
+  // E13/P2: a loop result is published through plate.result's alias into the SELECTED station,
+  // so the viewport owes it the same arrival treatment as a plain plate result.
+  if (effects.plateLoopResultAccepted && st.app.plate.result) {
+    cryostudio::ui::plateViewportResultArrived(st.plateViewport, st.app.plate.result->grid.nz);
+    cryostudio::ui::refreshPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
+                                         st.plateViewport, makePlateViewportDeps(st));
+  }
+  if (effects.plateLoopSubmission.has_value()) {
+    cryostudio::WindowPlateLoopSubmission& run = *effects.plateLoopSubmission;
+    applyConductionEnginePreference(st);
+    st.solver.submitPlateLoop(std::move(run.spec), run.token);
   }
   for (cryostudio::WindowAsyncNotice notice : effects.notices) {
     std::FILE* stream = cryostudio::windowAsyncNoticeIsError(notice) ? stderr : stdout;
@@ -647,6 +688,12 @@ cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
     // frame poll routes the result through finishRunPlate and forwards progress via
     // setPlateProgress.
     (void)startPlateRun(st);
+  };
+  // E13/P2 (D-E13-17): the Loop card's own Run — the same contract over the loop mailbox.
+  // drawPlateLabView replaces this with the frame-command form (like runPlate) so the run is
+  // queued until every column has submitted its fields.
+  actions.runPlateLoop = [&st]() {
+    (void)startPlateLoopRun(st);
   };
   return actions;
 }
@@ -1211,6 +1258,7 @@ void drawPlateLabView(ShellState& st) {
     cryostudio::ui::PlateLabFrameCommands commands;
     cryostudio::ui::PlateLabActions actions = makePlateLabActions(st);
     actions.runPlate = [&commands]() { cryostudio::ui::requestPlateRun(commands); };
+    actions.runPlateLoop = [&commands]() { cryostudio::ui::requestPlateLoopRun(commands); };
     // Bug fix: this used to PushStyleVar(ItemSpacing, (kGap, 0)) around all three columns below
     // and pop it only after every BeginChild/EndChild — style vars are a GLOBAL stack, not
     // window/child-scoped, so EVERY widget drawn in all three columns (geometry/sim panels, the
@@ -1226,6 +1274,9 @@ void drawPlateLabView(ShellState& st) {
       cryostudio::ui::drawGeometryPanel(st.app, st.platelab, actions, st.persistCamera);
       cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions, st.plateGpuEngine,
                                         st.solver.engineDescription());
+      // E13/P2 (D-E13-17): the Loop card sits under the Plate sim + Channels pair it reuses —
+      // native-only, so nothing in the web PlateLabView mirrors this position.
+      cryostudio::ui::drawLoopPanel(st.app, st.platelab, actions);
     }
     ImGui::EndChild();
 
@@ -1282,10 +1333,14 @@ void drawPlateLabView(ShellState& st) {
       }
       cryostudio::ui::drawLoadMapEditor(st.app, st.platelab);
       cryostudio::ui::drawPlateResultsPanel(st.app, st.platelab);
+      // E13/P2: the loop readout sits below the (station-scoped) Results card whose rows it
+      // qualifies — it renders itself only when a loop result is present.
+      cryostudio::ui::drawLoopResultsPanel(st.app, st.platelab);
     }
     ImGui::EndChild();
 
     if (cryostudio::ui::takePlateRunRequest(commands)) (void)startPlateRun(st);
+    if (cryostudio::ui::takePlateLoopRunRequest(commands)) (void)startPlateLoopRun(st);
   }
   ImGui::End();
 }
