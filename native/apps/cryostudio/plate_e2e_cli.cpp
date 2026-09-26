@@ -32,6 +32,7 @@
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "cryo/coupled/coupled.hpp"  // runCoupledPlate (v0.5 coupled solve-for-power)
+#include "cryo/coupled/plate_loop.hpp"  // runPlateLoop (E13/P2 loops of plates)
 #include "cryo/props.hpp"
 #endif
 
@@ -95,6 +96,104 @@ int runPlateE2eCommand(const Options& opts) {
     std::printf("plate-e2e: check-plate-mesh %s (%.1f x %.1f x %.1f mm vs %s)\n",
                 matches ? "OK" : "FAIL", width, depth, height, opts.checkPlateMesh.c_str());
     if (!matches) return 1;
+  }
+
+  // ---- E13/P2 (D-E13-17): the loop-of-plates path -------------------------------------------
+  // A SEPARATE run path off the same prologue (open → mesh → import). It branches BEFORE
+  // beginRunPlate so the plain plate gates below stay textually and behaviorally untouched.
+  if (opts.runPlateLoop || !opts.dumpPlateLoopJson.empty()) {
+    app.engineReady({});
+    std::optional<cryo::app::PlateLoopRunRequest> loopRun = app.beginRunPlateLoop();
+    if (!loopRun.has_value()) {
+      std::fprintf(stderr, "plate-e2e: --run-plate-loop: %s\n",
+                   app.loopRunBlocker().value_or("engine busy").c_str());
+      return 1;
+    }
+    const cryo::app::EngineJobToken loopToken = loopRun->token;
+#ifdef CRYO_HAVE_COOLPROP
+    // The same backend policy as the plain path: CPU unless --plate-backend gpu, which SKIPs
+    // (125) rather than silently degrading.
+    std::unique_ptr<cryo::conduction::ConductionBackend> loopBackend;
+    if (opts.plateBackend == "gpu") {
+      loopBackend =
+          cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu);
+      if (!loopBackend->fallbackReason().empty()) {
+        std::fprintf(stderr, "plate-e2e: SKIP — %s\n", loopBackend->fallbackReason().c_str());
+        return 125;
+      }
+    }
+    std::unique_ptr<cryo::PropsAPI> loopProps = cryo::makeCoolPropBackend();
+    PlateLoopPrepResult prep = preparePlateLoopRun(*loopProps, loopRun->spec);
+    if (!prep.ok) {
+      const std::string message = prep.warnings.empty()
+                                      ? std::string("loop property tables could not be built")
+                                      : prep.warnings.front().message;
+      app.failRunPlateLoop(loopToken, message);
+      std::fprintf(stderr, "plate-e2e: --run-plate-loop: %s\n", message.c_str());
+      return 1;
+    }
+    // Sequential, no cancel predicate — a CLI run is the deterministic reference path.
+    cryo::PlateLoopResult loopResult =
+        cryo::coupled::runPlateLoop(prep.spec, prep.tables, loopBackend.get());
+    for (cryo::SimWarning& w : prep.warnings) loopResult.warnings.push_back(std::move(w));
+    auto shared = std::make_shared<cryo::PlateLoopResult>(std::move(loopResult));
+    app.finishRunPlateLoop(loopToken, shared);
+
+    int stationCount = 0;
+    for (const cryo::PlateLoopBranchResult& b : shared->branches) {
+      stationCount += static_cast<int>(b.stations.size());
+    }
+    std::printf(
+        "plate-e2e: run-plate-loop ok=%d stations=%d dPCommon %.1f Pa totalDuty %.1f W split "
+        "it=%d spread %.3e solves=%d\n",
+        shared->ok ? 1 : 0, stationCount, shared->dPCommon, shared->totalDuty,
+        shared->splitIterations, shared->spread, shared->plateSolves);
+
+    // The dump is written BEFORE the degraded gate (the plain path's :278-298 rule): a refusal's
+    // canonical result + warnings are exactly what the proof needs on disk.
+    if (!opts.dumpPlateLoopJson.empty()) {
+      nlohmann::json document;
+      document["spec"] = canonicalPlateLoopSpecJson(prep.spec);
+      document["result"] = canonicalPlateLoopResultJson(*shared);
+      std::ofstream output(opts.dumpPlateLoopJson, std::ios::binary);
+      if (!output) {
+        std::fprintf(stderr, "plate-e2e: cannot open --dump-plate-loop-json '%s'\n",
+                     opts.dumpPlateLoopJson.c_str());
+        return 1;
+      }
+      output << document.dump() << '\n';
+      if (!output) {
+        std::fprintf(stderr, "plate-e2e: loop dump write failed\n");
+        return 1;
+      }
+      std::printf("plate-e2e: wrote %s\n", opts.dumpPlateLoopJson.c_str());
+    }
+
+    bool loopCritical = false;
+    for (const cryo::SimWarning& w : shared->warnings) {
+      loopCritical = loopCritical || w.severity == cryo::WarningSeverity::Critical;
+    }
+    for (const cryo::PlateLoopBranchResult& b : shared->branches) {
+      for (const cryo::PlateLoopStationResult& st : b.stations) {
+        for (const cryo::SimWarning& w : st.plate.warnings) {
+          loopCritical = loopCritical || w.severity == cryo::WarningSeverity::Critical;
+        }
+      }
+    }
+    if (!shared->ok || loopCritical) {
+      std::fprintf(stderr, "plate-e2e: FAIL — loop degraded (ok=%d critical=%d)\n",
+                   shared->ok ? 1 : 0, loopCritical ? 1 : 0);
+      return 1;
+    }
+    return 0;
+#else
+    app.failRunPlateLoop(loopToken,
+                         "loop of plates unavailable — this shell was built without CoolProp.");
+    std::fprintf(stderr,
+                 "plate-e2e: --run-plate-loop: loop of plates unavailable — this shell was built "
+                 "without CoolProp. Rebuild with CRYO_BUILD_COOLPROP=ON.\n");
+    return 1;
+#endif
   }
 
   app.engineReady({});

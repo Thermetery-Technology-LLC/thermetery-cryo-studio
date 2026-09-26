@@ -87,6 +87,15 @@ void compoundSelectors() {
   opts.plateCoupled = true;
   expect(opts, HeadlessCommand::PlateE2e, "--plate-coupled selects plate E2E");
 
+  // E13/P2 (D-E13-17): the two loop disjuncts. The loop path lives inside plate_e2e_cli, so
+  // both flags must reach HeadlessCommand::PlateE2e on their own.
+  opts = {};
+  opts.runPlateLoop = true;
+  expect(opts, HeadlessCommand::PlateE2e, "--run-plate-loop selects plate E2E");
+  opts = {};
+  opts.dumpPlateLoopJson = "loop.json";
+  expect(opts, HeadlessCommand::PlateE2e, "--dump-plate-loop-json selects plate E2E");
+
   // E9/α: the two arms the range added. Both were absent from this "exhaustive selector contract".
   opts = {};
   opts.runTransient = true;

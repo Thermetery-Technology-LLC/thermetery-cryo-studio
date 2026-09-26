@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate_loop.hpp"
 #include "json_adapters.hpp"
 
 namespace cryostudio {
@@ -278,6 +279,86 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
     }
     json["tecStages"] = std::move(stages);
   }
+  return json;
+}
+
+namespace {
+// E13/P2: the CoolantState carrier, shared by the inlet/outlet/mixedExit sites. `quality` is
+// present-IFF-set (absent on a single-phase loop), never manufactured.
+nlohmann::json coolantStateJson(const cryo::CoolantState& s) {
+  nlohmann::json j{{"pressure", s.pressure},
+                   {"enthalpy", s.enthalpy},
+                   {"temperature", s.temperature},
+                   {"clamped", s.clamped}};
+  if (s.quality.has_value()) j["quality"] = *s.quality;
+  return j;
+}
+}  // namespace
+
+nlohmann::json canonicalPlateLoopSpecJson(const cryo::PlateLoopSpec& spec) {
+  nlohmann::json json;
+  nlohmann::json inlet{{"fluid", spec.inlet.fluid},
+                       {"phase", spec.inlet.phase == cryo::LoopPhase::SinglePhase ? "singlePhase"
+                                                                                  : "twoPhase"},
+                       {"mdotTotal", spec.inlet.mdotTotal},
+                       {"pressure", spec.inlet.pressure},
+                       {"enthalpy", spec.inlet.enthalpy}};
+  if (spec.inlet.quality.has_value()) inlet["quality"] = *spec.inlet.quality;
+  if (spec.inlet.temperature.has_value()) inlet["temperature"] = *spec.inlet.temperature;
+  json["inlet"] = std::move(inlet);
+  json["e0Reference"] =
+      spec.e0Reference == cryo::E0Reference::Mean ? "mean" : "inlet";
+  nlohmann::json branches = nlohmann::json::array();
+  for (const cryo::PlateLoopBranchSpec& branch : spec.branches) {
+    nlohmann::json stations = nlohmann::json::array();
+    for (const cryo::PlateLoopStationSpec& station : branch.stations) {
+      stations.push_back({{"id", station.id}, {"input", canonicalPlateInputJson(station.input)}});
+    }
+    branches.push_back({{"id", branch.id}, {"stations", std::move(stations)}});
+  }
+  json["branches"] = std::move(branches);
+  return json;
+}
+
+nlohmann::json canonicalPlateLoopResultJson(const cryo::PlateLoopResult& result) {
+  nlohmann::json json;
+  json["ok"] = result.ok;
+  json["error"] =
+      result.error.has_value() ? nlohmann::json(*result.error) : nlohmann::json(nullptr);
+  json["cancelled"] = result.cancelled;
+  // D-E13-16: the engine version is stamped HERE and nowhere else, so a future ledger move of
+  // the lane is visible in every dump.
+  json["engineVersion"] = result.engineVersion;
+  json["plateSolves"] = result.plateSolves;
+  json["splitIterations"] = result.splitIterations;
+  json["splitConverged"] = result.splitConverged;
+  json["ledinegg"] = result.ledinegg;
+  json["ratio"] = result.ratio;
+  json["spread"] = result.spread;
+  json["dPCommon"] = result.dPCommon;
+  json["totalDuty"] = result.totalDuty;
+  json["mixedExit"] = coolantStateJson(result.mixedExit);
+  json["warnings"] = result.warnings;
+  nlohmann::json branches = nlohmann::json::array();
+  for (const cryo::PlateLoopBranchResult& branch : result.branches) {
+    nlohmann::json stations = nlohmann::json::array();
+    for (const cryo::PlateLoopStationResult& station : branch.stations) {
+      stations.push_back({{"id", station.id},
+                          {"inlet", coolantStateJson(station.inlet)},
+                          {"outlet", coolantStateJson(station.outlet)},
+                          {"Tref", station.Tref},
+                          {"powerRequested", station.powerRequested},
+                          {"duty", station.duty},
+                          {"dP", station.dP},
+                          {"plate", canonicalPlateResultJson(station.plate)}});
+    }
+    branches.push_back({{"id", branch.id},
+                        {"mdot", branch.mdot},
+                        {"dP", branch.dP},
+                        {"duty", branch.duty},
+                        {"stations", std::move(stations)}});
+  }
+  json["branches"] = std::move(branches);
   return json;
 }
 
