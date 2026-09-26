@@ -8,7 +8,7 @@
 # that option. The app-dev preset (dev-w64devkit-full) has CoolProp ON.
 
 if(CRYO_BUILD_COOLPROP)
-  add_library(cryo_coupled STATIC src/coupled.cpp src/transient_pool.cpp)
+  add_library(cryo_coupled STATIC src/coupled.cpp src/transient_pool.cpp src/plate_loop.cpp)
   target_include_directories(cryo_coupled
     PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -69,6 +69,24 @@ if(CRYO_BUILD_COOLPROP)
       cryo_fp_strict(coupled_parallel_test)
       add_test(NAME "coupled::coupled_parallel" COMMAND coupled_parallel_test)
       set_tests_properties("coupled::coupled_parallel" PROPERTIES
+        LABELS "cpu;coupled;coolprop"
+        ENVIRONMENT "${_coupled_test_env}")
+    endif()
+
+    # E13/P2 (D-E13-8 amended, D-E13-12..16) LANE gate: cryo::coupled::runPlateLoop over a
+    # "branches of series stations" spec. The synthetic cases drive runPlateLoopWith's injected
+    # evaluator (no CoolProp call at all — the stage1_cancel synthetic-predicate precedent); the
+    # identity / bookkeeping / real-split cases run the REAL path on REAL CoolProp
+    # (makeCoolPropBackend + buildSatTable), which is why the binary lives inside this guard.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/plate_loop_test.cpp")
+      add_executable(coupled_plate_loop_test tests/plate_loop_test.cpp)
+      target_link_libraries(coupled_plate_loop_test PRIVATE cryo_coupled cryo_props cryo_test_support nlohmann_json)
+      target_include_directories(coupled_plate_loop_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+      cryo_target_warnings(coupled_plate_loop_test)
+      cryo_fp_strict(coupled_plate_loop_test)
+      add_test(NAME "coupled::plate_loop" COMMAND coupled_plate_loop_test)
+      set_tests_properties("coupled::plate_loop" PROPERTIES
         LABELS "cpu;coupled;coolprop"
         ENVIRONMENT "${_coupled_test_env}")
     endif()
