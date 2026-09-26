@@ -31,6 +31,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
@@ -64,9 +65,10 @@ PlateFootprint plateFootprint(
 
 /// Pure paint plan for the top-down editor. Entries are already in SVG millimetres, including
 /// the plate-y -> SVG-y flip. Order is the layering contract: plate first, then the translucent
-/// IHS footprint, then sources in source-index order. The ImGui adapter consumes this sequence
-/// directly so a source always remains legible above its IHS.
-enum class LoadMapPaintKind : uint8_t { Plate, Ihs, Source };
+/// IHS footprint, then the E13 3-D source bodies, then sources in source-index order. The ImGui
+/// adapter consumes this sequence directly so a source always remains legible above its IHS and
+/// above a die footprint.
+enum class LoadMapPaintKind : uint8_t { Plate, Ihs, Body, Source };
 struct LoadMapPaintRect {
   LoadMapPaintKind kind{LoadMapPaintKind::Plate};
   double x{0};
@@ -74,9 +76,19 @@ struct LoadMapPaintRect {
   double w{0};
   double d{0};
   int sourceIndex{-1};
+  /// E13/P2 (D-E13-18): index into `sourceBodies` for a Body entry; -1 on every other kind.
+  /// Declared LAST with a `{}` default (the E5α arity-stability rule) so the existing positional
+  /// brace-init sites stay valid.
+  int bodyIndex{-1};
 };
 std::vector<LoadMapPaintRect> loadMapPaintPlan(
     const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm);
+/// E13/P2 (D-E13-18) 5-arg overload: the SAME plan with the body layer between Ihs and Source.
+/// The 3-arg overload forwards here with an empty body vector, so its existing pins are untouched.
+std::vector<LoadMapPaintRect> loadMapPaintPlan(
+    const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::SourceBodySpec>& bodies,
     const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm);
 
 // --------------------------------------------------------------------------------------------
@@ -127,6 +139,19 @@ struct LoadMapMarquee {
   bool moved{false};
 };
 
+/// E13/P2 (D-E13-18) body drag: MOVE ONLY — no grip, no resize, no selection. Bodies carry no
+/// multi-select (a die list is short and a marquee over dies would fight the rect marquee), so
+/// this is deliberately the minimal mirror of LoadMapDrag: the pointer-down snapshot, the
+/// kClickEpsMm moved flip, and nothing else. Resize/marquee membership is a recorded follow-up
+/// (D-E13-22). Declared here because LoadMapUiState holds one by value.
+struct LoadMapBodyDrag {
+  int idx{-1};
+  double startX{0};
+  double startY{0};
+  cryo::SourceBodySpec orig;
+  bool moved{false};
+};
+
 /// Transient editor UI state (mirrors the component's useState/useRef locals). selected is
 /// ordered where the web Set<number> is insertion-ordered; no ported behavior depends on
 /// iteration order (the group clamp is order-independent, reindexAfterRemove rebuilds).
@@ -137,6 +162,12 @@ struct LoadMapUiState {
   std::string presetId;             ///< "" ⇒ the "Preset…" placeholder option
   double presetPower{400};
   std::optional<std::string> presetWarn;
+  /// E13/P2: the in-flight body move (nullopt between gestures).
+  std::optional<LoadMapBodyDrag> bodyDrag;
+  /// E13/P2: per-body TIM catalog pick for the interface row's combo. UI-LOCAL (never persisted —
+  /// the design file stores the composed t/k, not the catalog id); the editor resizes it to the
+  /// body count each frame.
+  std::vector<std::string> bodyTimPick;
 };
 
 /// Ctrl/meta-click membership toggle (loadMapModel.toggleSelected).
@@ -234,6 +265,134 @@ cryo::IhsBlockSpec withIhsBlockThickness(cryo::IhsBlockSpec block, double thickn
 /// Store one IHS-only edit and advance the plate input revision exactly once. Combined
 /// source+IHS actions may keep using applyLoadSources as their single invalidation point.
 void applyIhsBlock(AppState& st, std::optional<cryo::IhsBlockSpec> next);
+
+// --------------------------------------------------------------------------------------------
+// E13/P2 3-D source bodies (D-E13-18) — NATIVE-ONLY pure helpers.
+//
+// A body is a die hung from the plate underside: a footprint like a source rect, a height h
+// downward from the mating plane, uniform volumetric power, an optional material and an optional
+// contact interface (`interfaces[]`, keyed by body id, mate "plate"). The web preserves both
+// blocks raw and never authors them (D-E13-19), so there is no web twin to mirror — these
+// helpers instead mirror the SIBLING native rules exactly: the geometry math is withIhsBlockGeom
+// verbatim, the duplicate/add conventions are withDuplicatedSource/withAddedSource verbatim, and
+// the store rule is applyLoadSources verbatim (including the linked-coldplate Q mirror, which
+// now sums rects AND bodies — a behavior change only for a design that has both).
+// --------------------------------------------------------------------------------------------
+
+/// Geometry fields a typed body cell commits. H is the body height (no X/Y/W/D twin exists for
+/// it on a rect), so it gets its own arm rather than overloading GeomField.
+enum class BodyGeomField : uint8_t { X, Y, W, D, H };
+
+/// The id "+ Add body" seeds: the FIRST free "die N" (N from 1), so a removed middle row's id is
+/// reused rather than climbing forever.
+std::string nextFreeBodyId(const std::vector<cryo::SourceBodySpec>& bodies);
+
+/// Empty ids ⇒ nextFreeBodyId, assigned left to right against the bodies already fixed up.
+/// design_file.cpp:349-353 drops the WHOLE sourceBodies block on ONE empty id, so the store must
+/// never hold one: applySourceBodies normalizes on every write.
+std::vector<cryo::SourceBodySpec> normalizeBodyIds(std::vector<cryo::SourceBodySpec> bodies);
+
+/// The body "+ Add body" seeds: w = d = min(0.02, plate), h = 2 mm, centered+snapped
+/// (max(0, snapM((plate − w)/2)) — NO upper clamp, withAddedSource verbatim), power 100, material
+/// absent (inherit), id nextFreeBodyId.
+cryo::SourceBodySpec defaultSourceBody(const std::vector<cryo::SourceBodySpec>& bodies,
+                                       double plateW, double plateD);
+
+/// Typed geometry commit (mm). X/Y/W/D are EXACTLY withIhsBlockGeom (snap → clamp, in that
+/// order); H is clamped to [1e-4, 0.05] m and is deliberately NOT snapped — the 0.5 mm editor
+/// grid is a footprint convention, and a 0.3 mm die would otherwise be unauthorable.
+cryo::SourceBodySpec withBodyGeom(cryo::SourceBodySpec body, BodyGeomField f, double valueMm,
+                                  double plateW, double plateD);
+
+/// Center the footprint on the plate, preserving w/d/h (the centerIhsBlock twin; oversized
+/// extents land at the min corner).
+cryo::SourceBodySpec centerSourceBody(cryo::SourceBodySpec body, double plateW, double plateD);
+
+/// Duplicate: TILE RIGHT when it fits — x' = snapM(x + w + 2 mm) while x' + w ≤ plateW (dies sit
+/// side by side on a tray, so a +2/+2 diagonal copy would overlap the original and be dropped by
+/// the engine with SOURCE_BODY_OVERLAP) — else the rect +2/+2 rule, snap-clamped. The id is
+/// "{id} copy", made unique by appending " 2", " 3"… .
+std::vector<cryo::SourceBodySpec> withDuplicatedBody(std::vector<cryo::SourceBodySpec> bodies,
+                                                     std::size_t idx, double plateW,
+                                                     double plateD);
+
+/// A body list edit that may also move the interface rows (they bind by body id).
+struct BodyListEdit {
+  std::vector<cryo::SourceBodySpec> bodies;
+  std::vector<cryo::InterfaceSpec> interfaces;
+};
+
+/// Rename body `idx`, CARRYING its interfaces (the F-6 rename-carry rule): every
+/// `interfaces[].a == oldId` becomes newId IFF no OTHER body still keeps oldId — a shared id
+/// would otherwise steal the other body's interface.
+BodyListEdit renameSourceBody(std::vector<cryo::SourceBodySpec> bodies,
+                              std::vector<cryo::InterfaceSpec> interfaces, std::size_t idx,
+                              std::string newId);
+
+/// Remove body `idx` and its interfaces IFF no other body keeps the id (a duplicate-id sibling
+/// keeps the row alive — the engine's first-wins binding then applies to the survivor).
+BodyListEdit withRemovedBody(std::vector<cryo::SourceBodySpec> bodies,
+                             std::vector<cryo::InterfaceSpec> interfaces, std::size_t idx);
+
+/// Replace body `idx`'s material (nullopt ⇒ inherit the plate material).
+std::vector<cryo::SourceBodySpec> withBodyMaterial(std::vector<cryo::SourceBodySpec> bodies,
+                                                   std::size_t idx,
+                                                   std::optional<cryo::PlateMaterial> material);
+
+/// The editor's view of one body's contact interface. `effective` composes the E5 way —
+/// resistance + contactLayerResistance({t, k}) — and is what the engine applies; `halfSpecified`
+/// flags exactly one TIM field set (the engine IGNORES the layer and warns SOURCE_BODY_TIM_IGNORED).
+struct BodyInterfaceView {
+  bool present{false};
+  double resistance{0};
+  bool tim{false};
+  double timThicknessMm{0};
+  double timK{0};
+  double effective{0};
+  bool halfSpecified{false};
+};
+
+/// First `a == id && b == "plate"` entry wins (the engine's own first-wins rule).
+BodyInterfaceView bodyInterfaceView(const std::vector<cryo::InterfaceSpec>& interfaces,
+                                    const std::string& id);
+
+/// Upsert body `id`'s interface IN PLACE (a new entry is appended with b = "plate"); a zero
+/// resistance with no TIM layer ERASES it — the canonical-absent rule (R″ 0 ⇒ absent key ⇒
+/// pre-E13-identical results), the same convention the rect R″ cell uses.
+std::vector<cryo::InterfaceSpec> withBodyInterface(
+    std::vector<cryo::InterfaceSpec> interfaces, const std::string& id, double resistance,
+    std::optional<std::pair<double, double>> timThicknessMmAndK);
+
+/// Plate total power: rects + bodies. The load-map chip, the footer and the linked-coldplate Q
+/// mirror all read THIS (identical to totalPower while the body list is empty).
+double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
+                       const std::vector<cryo::SourceBodySpec>& bodies);
+
+/// Store one bodies edit: normalize the ids, replace, invalidate ONCE, and mirror
+/// totalPlatePower into the FIRST linked coldplate exactly like applyLoadSources (which means a
+/// linked design also takes updateNodeData's own graph invalidation — the same two-bump shape
+/// applyLoadSources has always had).
+void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next);
+
+/// Store one interfaces edit: replace + invalidate once. NO node write — an interface changes no
+/// power, so mirroring Q here would re-stale the cycle for nothing.
+void applyInterfaces(AppState& st, std::vector<cryo::InterfaceSpec> next);
+
+/// Pointer-down on a body footprint (move only — there is no grip).
+void beginBodyDrag(LoadMapUiState& st, const std::vector<cryo::SourceBodySpec>& bodies, int idx,
+                   double pointerXmm, double pointerYmm);
+
+/// Pointer-move while dragging a body: the full replacement array, updating bodyDrag.moved.
+/// nullopt without a drag or past the dead-drag guard (idx >= bodies.size()). dxM =
+/// fromMm(px − startX), dyM = −fromMm(py − startY) (svg y down, plate y up); x =
+/// clamp(snapM(orig.x + dxM), 0, max(0, plateW − w)), y alike — the dragSources Move math for a
+/// one-member group.
+std::optional<std::vector<cryo::SourceBodySpec>> dragBody(
+    LoadMapUiState& st, const std::vector<cryo::SourceBodySpec>& bodies, double pointerXmm,
+    double pointerYmm, double plateW, double plateD);
+
+/// Pointer-up/cancel: clears the body drag (no collapse — bodies carry no selection).
+void endBodyDrag(LoadMapUiState& st);
 
 // --------------------------------------------------------------------------------------------
 // List operations (pure builders — the caller routes results through applyLoadSources)

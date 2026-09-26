@@ -24,6 +24,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -31,6 +32,7 @@
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/plate_geometry.hpp"
+#include "cryo/plate/contact_materials.hpp"  // contactLayerResistance (the E13 TIM compose pin)
 #include "cryo/plate/voxelize.hpp"  // ihsSpreadRatio (E8β preset-slab clamp pin)
 #include "cryo/types.hpp"
 #include "golden.hpp"
@@ -552,6 +554,317 @@ int main() {
     applyIhsBlock(st, std::nullopt);
     check(!st.plate.ihsBlock.has_value() && st.plateInputRevision == revision + 2,
           "applyIhsBlock: disabling IHS also advances the plate input revision");
+  }
+
+  // ============================================================================
+  // E13/P2 (D-E13-18) 3-D source bodies — pure helpers, the store rule, the paint
+  // layer and the move-only drag. Sits beside the IHS block it mirrors.
+  // ============================================================================
+  {
+    // defaultSourceBody: w = d = min(20 mm, plate), h = 2 mm, centered+snapped, 100 W, inherit.
+    const cryo::SourceBodySpec first = defaultSourceBody({}, 0.06, 0.06);
+    check(first.id == "die 1" && first.w == 0.02 && first.d == 0.02 && first.h == 0.002 &&
+              first.power == 100 && !first.material.has_value(),
+          "defaultSourceBody: die 1, 20 x 20 x 2 mm, 100 W, inherits the plate material");
+    check(closeTo(first.x, 0.02, 12) && closeTo(first.y, 0.02, 12),
+          "defaultSourceBody: centered+snapped on a 60 x 60 plate");
+    const cryo::SourceBodySpec second = defaultSourceBody({first}, 0.06, 0.06);
+    check(second.id == "die 2", "defaultSourceBody: the next free id is die 2");
+    // Narrow plate: w clamps to the plate; x = max(0, snapM(0)) = 0 (NO upper clamp, verbatim).
+    const cryo::SourceBodySpec narrow = defaultSourceBody({}, 0.004, 0.004);
+    check(narrow.w == 0.004 && narrow.x == 0.0,
+          "defaultSourceBody: w clamps to a narrower plate, x = 0");
+    // nextFreeBodyId reuses a freed middle id rather than climbing.
+    std::vector<cryo::SourceBodySpec> gapped{first, second};
+    gapped.erase(gapped.begin());
+    check(nextFreeBodyId(gapped) == "die 1", "nextFreeBodyId: the FIRST free die N is reused");
+  }
+  {
+    // withBodyGeom X/Y/W/D — withIhsBlockGeom verbatim (snap BEFORE clamp).
+    cryo::SourceBodySpec b;
+    b.id = "die 1";
+    b.x = 0.01;
+    b.y = 0.01;
+    b.w = 0.02;
+    b.d = 0.02;
+    b.h = 0.002;
+    check(closeTo(withBodyGeom(b, BodyGeomField::X, 7.3, 0.06, 0.06).x, 0.0075, 12),
+          "withBodyGeom X: off-grid mm snaps to the 0.5 mm grid");
+    check(closeTo(withBodyGeom(b, BodyGeomField::X, 100.0, 0.06, 0.06).x, 0.04, 12),
+          "withBodyGeom X: clamps to plateW - w");
+    check(withBodyGeom(b, BodyGeomField::Y, -5.0, 0.06, 0.06).y == 0.0,
+          "withBodyGeom Y: clamps at the plate min corner");
+    check(closeTo(withBodyGeom(b, BodyGeomField::W, 0.1, 0.06, 0.06).w, kSnapM, 12),
+          "withBodyGeom W: floors at the snap step");
+    check(closeTo(withBodyGeom(b, BodyGeomField::D, 100.0, 0.06, 0.06).d, 0.05, 12),
+          "withBodyGeom D: clamps to plateD - y");
+    // H: clamped to [0.1 mm, 50 mm] and deliberately NOT snapped.
+    check(withBodyGeom(b, BodyGeomField::H, 0.73, 0.06, 0.06).h == 0.00073,
+          "withBodyGeom H: unsnapped (0.73 mm survives the 0.5 mm grid)");
+    check(withBodyGeom(b, BodyGeomField::H, 0.05, 0.06, 0.06).h == 1e-4 &&
+              withBodyGeom(b, BodyGeomField::H, 80.0, 0.06, 0.06).h == 0.05,
+          "withBodyGeom H: clamps to [1e-4, 0.05] m");
+    const cryo::SourceBodySpec centered = centerSourceBody(b, 0.06, 0.05);
+    check(closeTo(centered.x, 0.02, 12) && closeTo(centered.y, 0.015, 12) &&
+              centered.w == b.w && centered.h == b.h,
+          "centerSourceBody: centers the footprint, preserves w/d/h");
+    cryo::SourceBodySpec oversized = b;
+    oversized.w = 0.08;
+    check(centerSourceBody(oversized, 0.06, 0.05).x == 0.0,
+          "centerSourceBody: an oversized axis lands at the min corner");
+  }
+  {
+    // withDuplicatedBody: tile RIGHT when it fits (dies sit side by side on a tray).
+    cryo::SourceBodySpec die;
+    die.id = "die 1";
+    die.x = 0.020;
+    die.y = 0.015;
+    die.w = 0.016;
+    die.d = 0.030;
+    die.h = 0.002;
+    die.power = 100;
+    std::vector<cryo::SourceBodySpec> bodies{die};
+    bodies = withDuplicatedBody(bodies, 0, 0.06, 0.06);
+    check(bodies.size() == 2 && closeTo(bodies[1].x, 0.038, 12) && bodies[1].y == die.y,
+          "withDuplicatedBody: x' = snapM(x + w + 2 mm) = 38 mm, y untouched");
+    check(bodies[1].id == "die 1 copy" && bodies[1].power == 100 && bodies[1].w == die.w,
+          "withDuplicatedBody: '{id} copy', geometry and power ride along");
+    bodies = withDuplicatedBody(bodies, 0, 0.06, 0.06);
+    check(bodies.size() == 3 && bodies[2].id == "die 1 copy 2",
+          "withDuplicatedBody: a taken copy id is made unique by ' 2'");
+    // Does not fit to the right -> the rect +2/+2 rule, snap-clamped.
+    cryo::SourceBodySpec edge = die;
+    edge.x = 0.046;
+    edge.y = 0.010;
+    edge.d = 0.016;
+    const std::vector<cryo::SourceBodySpec> tight = withDuplicatedBody({edge}, 0, 0.06, 0.06);
+    check(tight.size() == 2 && closeTo(tight[1].x, 0.044, 12) && closeTo(tight[1].y, 0.012, 12),
+          "withDuplicatedBody: no room to tile -> +2/+2 clamped to the plate");
+    check(withDuplicatedBody({}, 0, 0.06, 0.06).empty(),
+          "withDuplicatedBody: an out-of-range index is a no-op");
+  }
+  {
+    // normalizeBodyIds: empty ids take the next free die N, left to right.
+    std::vector<cryo::SourceBodySpec> bodies(3);
+    bodies[1].id = "die 1";
+    const std::vector<cryo::SourceBodySpec> fixed = normalizeBodyIds(bodies);
+    check(fixed[0].id == "die 2" && fixed[1].id == "die 1" && fixed[2].id == "die 3",
+          "normalizeBodyIds: empties fill with the next free die N");
+  }
+  {
+    // renameSourceBody carries the interface only when this body was the sole owner.
+    std::vector<cryo::SourceBodySpec> bodies(2);
+    bodies[0].id = "die 1";
+    bodies[1].id = "die 2";
+    std::vector<cryo::InterfaceSpec> interfaces{cryo::InterfaceSpec{"die 1", "plate", 5},
+                                                cryo::InterfaceSpec{"die 2", "plate", 7}};
+    BodyListEdit renamed = renameSourceBody(bodies, interfaces, 0, "gpu-0");
+    check(renamed.bodies[0].id == "gpu-0" && renamed.interfaces[0].a == "gpu-0" &&
+              renamed.interfaces[1].a == "die 2",
+          "renameSourceBody: the sole owner's interface follows the rename");
+    std::vector<cryo::SourceBodySpec> shared(2);
+    shared[0].id = "die 1";
+    shared[1].id = "die 1";
+    BodyListEdit sharedEdit =
+        renameSourceBody(shared, {cryo::InterfaceSpec{"die 1", "plate", 5}}, 0, "gpu-0");
+    check(sharedEdit.bodies[0].id == "gpu-0" && sharedEdit.interfaces[0].a == "die 1",
+          "renameSourceBody: a shared old id keeps the interface with the sibling");
+    // withRemovedBody erases the ORPHANED interface only.
+    BodyListEdit removed = withRemovedBody(bodies, interfaces, 0);
+    check(removed.bodies.size() == 1 && removed.bodies[0].id == "die 2" &&
+              removed.interfaces.size() == 1 && removed.interfaces[0].a == "die 2",
+          "withRemovedBody: the removed body's interface goes with it");
+    BodyListEdit sharedRemove =
+        withRemovedBody(shared, {cryo::InterfaceSpec{"die 1", "plate", 5}}, 0);
+    check(sharedRemove.bodies.size() == 1 && sharedRemove.interfaces.size() == 1,
+          "withRemovedBody: a duplicate-id sibling keeps the interface alive");
+    check(withBodyMaterial(bodies, 1, cryo::PlateMaterial{"silicon", 150})[1].material->k == 150 &&
+              !withBodyMaterial(bodies, 1, std::nullopt)[1].material.has_value(),
+          "withBodyMaterial: sets and clears the per-body material");
+  }
+  {
+    // bodyInterfaceView: first a==id && b=="plate" wins; effective composes the E5 way.
+    const std::vector<cryo::InterfaceSpec> interfaces{
+        cryo::InterfaceSpec{"die 1", "sink", 99},            // not a plate mate — skipped
+        cryo::InterfaceSpec{"die 1", "plate", 5, 0.05, 4.0},  // R'' 5 + 12.5 = 17.5
+        cryo::InterfaceSpec{"die 1", "plate", 99},            // duplicate — first wins
+        cryo::InterfaceSpec{"die 2", "plate", 2, 0.05, std::nullopt},
+    };
+    const BodyInterfaceView v = bodyInterfaceView(interfaces, "die 1");
+    check(v.present && v.resistance == 5 && v.tim && !v.halfSpecified &&
+              closeTo(v.effective, 17.5, 12),
+          "bodyInterfaceView: R'' 5 + 0.05 mm / 4 W/(m.K) = 17.5 K.mm2/W");
+    check(closeTo(v.effective,
+                  5.0 + cryo::plate::contactLayerResistance(cryo::plate::ContactLayer{0.05, 4.0}),
+                  12),
+          "bodyInterfaceView: the TIM term IS contactLayerResistance (never re-derived)");
+    const BodyInterfaceView half = bodyInterfaceView(interfaces, "die 2");
+    check(half.present && !half.tim && half.halfSpecified && half.effective == 2,
+          "bodyInterfaceView: one TIM field alone is halfSpecified and does not compose");
+    check(!bodyInterfaceView(interfaces, "die 9").present,
+          "bodyInterfaceView: an unbound id is absent");
+  }
+  {
+    // withBodyInterface: upsert in place, append with b = "plate", canonical-absent at 0.
+    std::vector<cryo::InterfaceSpec> interfaces{cryo::InterfaceSpec{"die 1", "plate", 1},
+                                                cryo::InterfaceSpec{"die 2", "plate", 2}};
+    interfaces = withBodyInterface(interfaces, "die 1", 5, std::make_pair(0.05, 4.0));
+    check(interfaces.size() == 2 && interfaces[0].a == "die 1" && interfaces[0].resistance == 5 &&
+              interfaces[0].timThicknessMm == std::optional<double>(0.05) &&
+              interfaces[0].timK == std::optional<double>(4.0) && interfaces[1].a == "die 2",
+          "withBodyInterface: upsert writes in place and preserves list order");
+    interfaces = withBodyInterface(interfaces, "die 3", 8, std::nullopt);
+    check(interfaces.size() == 3 && interfaces[2].a == "die 3" && interfaces[2].b == "plate" &&
+              !interfaces[2].timThicknessMm.has_value(),
+          "withBodyInterface: a new entry appends with b = \"plate\"");
+    interfaces = withBodyInterface(interfaces, "die 1", 0, std::make_pair(0.05, 4.0));
+    check(interfaces.size() == 3 && interfaces[0].resistance == 0 &&
+              interfaces[0].timThicknessMm.has_value() && interfaces[0].timK.has_value(),
+          "withBodyInterface: 0 with a TIM layer is a real interface, not an erase");
+    interfaces = withBodyInterface(interfaces, "die 1", 0, std::nullopt);
+    check(interfaces.size() == 2 && interfaces[0].a == "die 2",
+          "withBodyInterface: 0 and no TIM erases (canonical-absent)");
+  }
+  {
+    // totalPlatePower = rects + bodies.
+    const std::vector<HeatSourceRect> sources{rect(0, 0, 0.01, 0.01, 150, std::nullopt),
+                                              rect(0, 0, 0.01, 0.01, 250, std::nullopt)};
+    std::vector<cryo::SourceBodySpec> bodies(2);
+    bodies[0].power = 100;
+    bodies[1].power = 50;
+    check(totalPlatePower(sources, bodies) == 550, "totalPlatePower: rects + bodies = 550");
+    check(totalPlatePower(sources, {}) == totalPower(sources),
+          "totalPlatePower: identical to totalPower while the body list is empty");
+  }
+  {
+    // applySourceBodies: normalize, invalidate, mirror the PLATE total into the linked coldplate.
+    AppState st;
+    const std::string id = st.addPart(cryo::app::PartKind::Coldplate, Vec2{0, 0});
+    st.plate.load.sources = {rect(0, 0, 0.02, 0.02, 200, std::string("die"))};
+    st.cycleStale = false;
+    const std::uint64_t revision = st.plateInputRevision;
+    std::vector<cryo::SourceBodySpec> bodies(1);
+    bodies[0].power = 100;  // id deliberately EMPTY — the store must never keep one
+    applySourceBodies(st, bodies);
+    check(st.plate.sourceBodies.size() == 1 && st.plate.sourceBodies[0].id == "die 1",
+          "applySourceBodies: an empty id is normalized on the way into the store");
+    check(coldPlateQ(st, id) == 300.0, "applySourceBodies: mirrors 200 + 100 = 300 W");
+    check(st.cycleStale, "applySourceBodies: the linked node write re-stales the cycle");
+    // markPlateInputChanged once + updateNodeData's own invalidateGraphInputs — the SAME two-bump
+    // shape applyLoadSources has on a linked design (loadmap_test 'plate edit + graph write').
+    check(st.plateInputRevision == revision + 2,
+          "applySourceBodies linked: plate edit + graph write advance revision twice");
+  }
+  {
+    // Unlinked: exactly one invalidation, no node write.
+    AppState st;
+    const std::string id = st.addPart(cryo::app::PartKind::Coldplate, Vec2{0, 0});
+    st.updateNodeData(id, cryo::app::PartData{cryo::app::ColdPlateData{400, false, 0}});
+    st.cycleStale = false;
+    const std::uint64_t revision = st.plateInputRevision;
+    std::vector<cryo::SourceBodySpec> bodies(1);
+    bodies[0].id = "die 1";
+    bodies[0].power = 100;
+    applySourceBodies(st, bodies);
+    check(coldPlateQ(st, id) == 400 && !st.cycleStale,
+          "applySourceBodies unlinked: no node write, no re-stale");
+    check(st.plateInputRevision == revision + 1,
+          "applySourceBodies unlinked: exactly one plate invalidation");
+    // applyInterfaces never writes a node, whatever the link state.
+    AppState linked;
+    const std::string cp = linked.addPart(cryo::app::PartKind::Coldplate, Vec2{0, 0});
+    linked.cycleStale = false;
+    const std::uint64_t linkedRevision = linked.plateInputRevision;
+    applyInterfaces(linked, {cryo::InterfaceSpec{"die 1", "plate", 5}});
+    check(linked.plate.interfaces.size() == 1 &&
+              linked.plateInputRevision == linkedRevision + 1 && !linked.cycleStale &&
+              coldPlateQ(linked, cp) == 400,
+          "applyInterfaces: one invalidation, no node write (an interface moves no power)");
+  }
+  {
+    // applyLoadSources' mirror now includes the body power (D-E13-18).
+    AppState st;
+    const std::string id = st.addPart(cryo::app::PartKind::Coldplate, Vec2{0, 0});
+    std::vector<cryo::SourceBodySpec> bodies(1);
+    bodies[0].id = "die 1";
+    bodies[0].power = 100;
+    st.plate.sourceBodies = bodies;
+    applyLoadSources(st, {rect(0, 0, 0.02, 0.02, 200, std::nullopt)});
+    check(coldPlateQ(st, id) == 300.0,
+          "applyLoadSources: the linked-coldplate mirror sums rects AND bodies");
+  }
+  {
+    // The 5-arg paint plan: plate -> IHS -> body -> source, with the SVG y flip.
+    const cryo::IhsBlockSpec slab{0.01, 0.005, 0.03, 0.02, 3.0};
+    std::vector<cryo::SourceBodySpec> bodies(1);
+    bodies[0].id = "die 1";
+    bodies[0].x = 0.005;
+    bodies[0].y = 0.02;
+    bodies[0].w = 0.01;
+    bodies[0].d = 0.008;
+    const std::vector<HeatSourceRect> sources{
+        rect(0.015, 0.01, 0.01, 0.005, 200, std::string("die"))};
+    const std::vector<LoadMapPaintRect> plan =
+        loadMapPaintPlan(slab, bodies, sources, 60.0, 50.0);
+    check(plan.size() == 4 && plan[0].kind == LoadMapPaintKind::Plate &&
+              plan[1].kind == LoadMapPaintKind::Ihs &&
+              plan[2].kind == LoadMapPaintKind::Body &&
+              plan[3].kind == LoadMapPaintKind::Source,
+          "body paint plan: plate -> IHS -> body -> source layering");
+    check(plan[2].bodyIndex == 0 && plan[2].sourceIndex == -1 && plan[3].bodyIndex == -1 &&
+              plan[3].sourceIndex == 0,
+          "body paint plan: bodyIndex/sourceIndex are exclusive");
+    check(closeTo(plan[2].x, 5.0, 12) && closeTo(plan[2].y, 22.0, 12) &&
+              closeTo(plan[2].w, 10.0, 12) && closeTo(plan[2].d, 8.0, 12),
+          "body paint plan: mm values with the Dmm - (y + d) flip");
+    // The 3-arg overload is the pre-E13 plan, untouched.
+    check(loadMapPaintPlan(slab, sources, 60.0, 50.0).size() == 3,
+          "body paint plan: the 3-arg overload forwards with no bodies");
+    // A hairline body still paints its 0.1 mm minimum extent.
+    std::vector<cryo::SourceBodySpec> hair(1);
+    hair[0].id = "die 1";
+    check(loadMapPaintPlan(std::nullopt, hair, {}, 60.0, 50.0)[1].w == 0.1,
+          "body paint plan: hairline body keeps the 0.1 mm minimum visual extent");
+  }
+  {
+    // Body drag: move only, snap -> clamp, y flip, dead-drag guard, selection untouched.
+    LoadMapUiState st;
+    st.selected = {3};
+    std::vector<cryo::SourceBodySpec> bodies(1);
+    bodies[0].id = "die 1";
+    bodies[0].x = 0.01;
+    bodies[0].y = 0.01;
+    bodies[0].w = 0.02;
+    bodies[0].d = 0.02;
+    bodies[0].power = 100;
+    check(!dragBody(st, bodies, 10, 40, 0.06, 0.06).has_value(),
+          "dragBody: no drag in flight -> nullopt");
+    beginBodyDrag(st, bodies, 0, 10.0, 40.0);
+    check(st.bodyDrag.has_value() && st.bodyDrag->idx == 0 && !st.bodyDrag->moved,
+          "beginBodyDrag: snapshots the row, moved starts false");
+    auto small = dragBody(st, bodies, 10.4, 40.0, 0.06, 0.06);
+    check(small.has_value() && !st.bodyDrag->moved,
+          "dragBody: under kClickEpsMm the gesture is still a click");
+    auto moved = dragBody(st, bodies, 13.3, 40.0, 0.06, 0.06);
+    check(moved.has_value() && st.bodyDrag->moved && closeTo((*moved)[0].x, 0.0135, 12) &&
+              closeTo((*moved)[0].y, 0.01, 12),
+          "dragBody: +3.3 mm snaps to 13.5 mm (snap BEFORE clamp) and flips moved");
+    auto negative = dragBody(st, bodies, 6.7, 40.0, 0.06, 0.06);
+    check(negative.has_value() && closeTo((*negative)[0].x, 0.0065, 12),
+          "dragBody: a negative delta snaps half-UP like the rect path");
+    auto up = dragBody(st, bodies, 10.0, 35.0, 0.06, 0.06);
+    check(up.has_value() && closeTo((*up)[0].y, 0.015, 12),
+          "dragBody: svg y DOWN is plate y UP (the flip)");
+    auto clamped = dragBody(st, bodies, 1000.0, 40.0, 0.06, 0.06);
+    check(clamped.has_value() && closeTo((*clamped)[0].x, 0.04, 12) &&
+              (*clamped)[0].power == 100,
+          "dragBody: clamps to plateW - w and carries the row's metadata");
+    check(!dragBody(st, {}, 13.3, 40.0, 0.06, 0.06).has_value(),
+          "dragBody: the dead-drag guard fires when the list shrank mid-gesture");
+    check(st.selected == std::set<int>{3}, "dragBody: bodies never touch the rect selection");
+    endBodyDrag(st);
+    check(!st.bodyDrag.has_value() && st.selected == std::set<int>{3},
+          "endBodyDrag: clears the drag, no collapse");
   }
 
   // ============================================================================
