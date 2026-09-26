@@ -38,6 +38,12 @@ struct WindowPlateProgress {
   std::optional<cryo::app::EngineJobToken> token;
 };
 
+/// E13/P2 (D-E13-17): a finished loop-of-plates run, drained beside the plate completion.
+struct WindowPlateLoopCompletion {
+  std::shared_ptr<const cryo::PlateLoopResult> result;
+  cryo::app::EngineJobToken token;
+};
+
 struct WindowCycleCompletion {
   std::shared_ptr<const cryo::SystemResult> result;
   std::map<std::string, cryo::SaturationDome> domes;
@@ -50,7 +56,9 @@ struct WindowAsyncEvents {
   std::optional<WindowPlateProgress> plateProgress;
   std::optional<WindowBootCompletion> boot;
   std::optional<WindowCycleCompletion> cycle;
+  std::optional<WindowPlateLoopCompletion> plateLoop;
   bool plateCompletionTokenMissing{false};
+  bool plateLoopCompletionTokenMissing{false};
   bool cycleCompletionTokenMissing{false};
 };
 
@@ -70,6 +78,12 @@ struct WindowPlateSubmission {
   std::optional<double> commandedChargeKg;
 };
 
+/// E13/P2: the loop run's submission — the shell routes it to SolverThread::submitPlateLoop.
+struct WindowPlateLoopSubmission {
+  cryo::PlateLoopSpec spec;
+  cryo::app::EngineJobToken token;
+};
+
 enum class WindowAsyncNotice {
   DemoRunStarted,
   DemoRunRejected,
@@ -79,6 +93,7 @@ enum class WindowAsyncNotice {
   PlateDemoBootFailed,
   CycleCompletionPolicyMissing,
   PlateCompletionTokenMissing,
+  PlateLoopCompletionTokenMissing,
   CycleCompletionTokenMissing,
 };
 
@@ -88,7 +103,9 @@ bool windowAsyncNoticeIsError(WindowAsyncNotice notice);
 struct WindowAsyncEffects {
   std::optional<WindowCycleSubmission> cycleSubmission;
   std::optional<WindowPlateSubmission> plateSubmission;
+  std::optional<WindowPlateLoopSubmission> plateLoopSubmission;
   bool plateResultAccepted{false};
+  bool plateLoopResultAccepted{false};
   std::vector<WindowAsyncNotice> notices;
 };
 
@@ -103,6 +120,9 @@ class WindowAsyncController {
   std::optional<WindowCycleSubmission> beginCycleRun(
       cryo::app::AppState& app, bool stay, std::function<void()> beforeCompile);
   std::optional<WindowPlateSubmission> beginPlateRun(cryo::app::AppState& app);
+  /// E13/P2: the Loop card's own Run. nullopt when AppState::beginRunPlateLoop refuses (no loop
+  /// block, a blocker, or the coordinator already owns the Plate slot).
+  std::optional<WindowPlateLoopSubmission> beginPlateLoopRun(cryo::app::AppState& app);
 
   /// Apply one frame's worker events in the historical order: plate completion, plate progress,
   /// boot, startup latches, then cycle completion. `beforeStartupCycleRun` flushes debounced

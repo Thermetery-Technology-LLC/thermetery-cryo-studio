@@ -1,0 +1,96 @@
+{
+  "version": 5,
+  "app": "cryo-studio",
+  "nodes": [],
+  "edges": [],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {},
+    "routes": {}
+  },
+  "plate": {
+    "material": {
+      "name": "copper",
+      "k": 390
+    },
+    "hCoolant": 5000,
+    "TcoolantMode": "manual",
+    "TcoolantManual": 273.15,
+    "wettedMode": "internalChannels",
+    "floodLevel": 0.5,
+    "voxelSize": 0.001,
+    "load": {
+      "sources": [
+        {
+          "x": 0.01,
+          "y": 0.01,
+          "w": 0.04,
+          "d": 0.04,
+          "power": 120
+        }
+      ]
+    },
+    "loop": {
+      "enabled": true,
+      "branches": 2,
+      "stationsPerBranch": 1,
+      "inlet": {
+        "source": "manual",
+        "fluid": "R134a",
+        "phase": "twoPhase",
+        "mdotTotal": 0.02,
+        "pressure": 300000,
+        "quality": 0.2,
+        "temperature": 300
+      },
+      "powerScales": [
+        1,
+        1.6
+      ]
+    },
+    "meshName": "Sample cold plate (procedural)",
+    "meshImport": {
+      "loadFace": "-z",
+      "center": false,
+      "hiddenBodies": []
+    },
+    "channels": {
+      "enabled": true,
+      "source": "manual",
+      "refrigerantManual": "R134a",
+      "mdotManual": 0.01,
+      "inletPressureManual": 300000,
+      "inletQualityManual": 0.2,
+      "inlet": {
+        "shape": "box",
+        "min": [
+          0.0015,
+          0,
+          0
+        ],
+        "max": [
+          0.004,
+          0.06,
+          0.008
+        ]
+      },
+      "outlet": {
+        "shape": "box",
+        "min": [
+          0.056,
+          0,
+          0
+        ],
+        "max": [
+          0.0585,
+          0.06,
+          0.008
+        ]
+      },
+      "correlation": "gungorWinterton"
+    }
+  }
+}

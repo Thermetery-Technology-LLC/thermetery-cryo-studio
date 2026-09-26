@@ -90,6 +90,24 @@ int main() {
   }
 
   {
+    // E13/P2 (D-E13-17): the loop-of-plates flags. Defaults are off/empty so every existing
+    // invocation is byte-unchanged; both parse independently of the plain plate flags.
+    const cryostudio::Options none = parse({"cryostudio"});
+    check(!none.runPlateLoop && none.dumpPlateLoopJson.empty(),
+          "loop flags default off");
+    const cryostudio::Options o = parse({"cryostudio", "--open", "d.json", "--plate-use-sample",
+                                         "--run-plate-loop", "--dump-plate-loop-json",
+                                         "loop.json"});
+    check(o.runPlateLoop && o.dumpPlateLoopJson == "loop.json",
+          "--run-plate-loop / --dump-plate-loop-json parsed");
+    check(!o.runPlateHeadless && o.dumpPlateJson.empty(),
+          "the loop flags do not set the plain plate flags");
+    const cryostudio::Options missingOperand = parse({"cryostudio", "--dump-plate-loop-json"});
+    check(missingOperand.dumpPlateLoopJson.empty(),
+          "--dump-plate-loop-json without an operand is ignored");
+  }
+
+  {
     const cryostudio::Options negative = parse({"cryostudio", "--frames", "-4"});
     check(negative.frameLimited && negative.frames == 0, "negative frames clamp to zero");
     const cryostudio::Options layers = parse({"cryostudio", "--view3d", "7"});

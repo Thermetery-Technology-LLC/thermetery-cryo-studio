@@ -349,6 +349,24 @@ void patchTransient(ojson& target, const ojson& desired) {
   patch.object(desired, "gamma", patchTransientGamma);
 }
 
+// E13/P2 (D-E13-17): the loop block. Same OrderedPatch discipline as `transient` — follow the
+// serializer's emission order so a newly modeled member is INSERTED at its anchor rather than
+// appended behind the unknown keys a foreign author may have left in the block.
+void patchLoopInlet(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"source",   "fluid",    "phase",  "mdotTotal",
+                                          "pressure", "quality", "temperature"};
+  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+
+void patchLoop(ojson& target, const ojson& desired) {
+  OrderedPatch patch(target);
+  static constexpr const char* kShapeKeys[] = {"enabled", "branches", "stationsPerBranch"};
+  patch.members(desired, kShapeKeys, std::size(kShapeKeys));
+  patch.object(desired, "inlet", patchLoopInlet);
+  patch.member(desired, "e0Reference");
+  patch.member(desired, "powerScales");
+}
+
 void patchChannels(ojson& target, const ojson& desired) {
   OrderedPatch patch(target);
   static constexpr const char* kPrefixKeys[] = {
@@ -390,6 +408,9 @@ void patchPlateDocumentSection(ojson& target, const ojson& desired) {
   // after ihsBlock — replaced wholesale when present, erased when the model omits them (empty).
   patch.member(desired, "sourceBodies");
   patch.member(desired, "interfaces");
+  // E13/P2 (D-E13-17): the loop block sits between `interfaces` and `transient` — the
+  // serializer's slot, so a newly authored loop is INSERTED there (the OrderedPatch anchor rule).
+  patch.object(desired, "loop", patchLoop);
   patch.object(desired, "transient", patchTransient);
   patch.member(desired, "maxTotalCells");
   patch.member(desired, "maxSolidCells");

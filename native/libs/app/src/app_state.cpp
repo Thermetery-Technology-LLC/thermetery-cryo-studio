@@ -260,6 +260,115 @@ std::optional<PlateTransientConfig> parseTransientConfig(const ojson& t) {
   return tc;
 }
 
+// E13/P2 (D-E13-17): parse the `plate.loop` block off the raw document (the parseTransientConfig
+// precedent — cryo_core's PlateView never models coupled types). MALFORMED ⇒ nullopt (the ihsBlock
+// "malformed stays absent" rule), which is also what an out-of-range shape means: a design that
+// asks for 99 branches is not a design the authoring surface can express, so the block is dropped
+// whole rather than silently clamped into something the user never wrote.
+std::optional<PlateLoopUI> parseLoopConfig(const ojson& l) {
+  auto finiteNum = [](const ojson& j) { return j.is_number() && std::isfinite(j.get<double>()); };
+  auto finitePos = [&](const ojson& j) { return finiteNum(j) && j.get<double>() > 0.0; };
+  // Value-integrality, not token type (the hiddenBodies rule): a float-token integer counts.
+  auto intInRange = [&](const ojson& j, int lo, int hi, int& out) {
+    if (!finiteNum(j)) return false;
+    const double d = j.get<double>();
+    if (d != std::floor(d) || d < lo || d > hi) return false;
+    out = static_cast<int>(d);
+    return true;
+  };
+  if (!l.is_object()) return std::nullopt;
+  if (!l.contains("enabled") || !l["enabled"].is_boolean()) return std::nullopt;
+  if (!l.contains("branches") || !l.contains("stationsPerBranch")) return std::nullopt;
+
+  PlateLoopUI ui;
+  ui.enabled = l["enabled"].get<bool>();
+  if (!intInRange(l["branches"], 1, kLoopMaxBranches, ui.branches)) return std::nullopt;
+  if (!intInRange(l["stationsPerBranch"], 1, kLoopMaxStationsPerBranch, ui.stationsPerBranch)) {
+    return std::nullopt;
+  }
+  if (!l.contains("inlet") || !l["inlet"].is_object()) return std::nullopt;
+  const ojson& in = l["inlet"];
+  if (!in.contains("source") || !in["source"].is_string()) return std::nullopt;
+  const std::string source = in["source"].get<std::string>();
+  if (source == "manual") {
+    ui.source = LoopInletSource::Manual;
+  } else if (source == "fromCycle") {
+    ui.source = LoopInletSource::FromCycle;
+  } else {
+    return std::nullopt;
+  }
+  if (!in.contains("fluid") || !in["fluid"].is_string()) return std::nullopt;
+  ui.fluidManual = in["fluid"].get<std::string>();
+  if (!in.contains("phase") || !in["phase"].is_string()) return std::nullopt;
+  const std::string phase = in["phase"].get<std::string>();
+  if (phase == "twoPhase") {
+    ui.phaseManual = cryo::LoopPhase::TwoPhase;
+  } else if (phase == "singlePhase") {
+    ui.phaseManual = cryo::LoopPhase::SinglePhase;
+  } else {
+    return std::nullopt;
+  }
+  if (!in.contains("mdotTotal") || !finitePos(in["mdotTotal"])) return std::nullopt;
+  ui.mdotManual = in["mdotTotal"].get<double>();
+  if (!in.contains("pressure") || !finitePos(in["pressure"])) return std::nullopt;
+  ui.pressureManual = in["pressure"].get<double>();
+  if (!in.contains("quality") || !finiteNum(in["quality"])) return std::nullopt;
+  ui.qualityManual = in["quality"].get<double>();
+  if (ui.qualityManual < 0.0 || ui.qualityManual > 1.0) return std::nullopt;
+  if (!in.contains("temperature") || !finiteNum(in["temperature"])) return std::nullopt;
+  ui.temperatureManual = in["temperature"].get<double>();
+  // e0Reference: ONLY the spelled "mean" engages Mean (absent/malformed/unknown ⇒ Inlet, the
+  // default — never a guess, the transient `pool.posture` rule).
+  if (l.contains("e0Reference") && l["e0Reference"].is_string() &&
+      l["e0Reference"].get<std::string>() == "mean") {
+    ui.e0Reference = cryo::E0Reference::Mean;
+  }
+  // powerScales: branch-major, length EXACTLY B·S of finite positives, else the whole block is
+  // malformed (a partial scale vector would silently rescale the wrong stations).
+  if (l.contains("powerScales")) {
+    if (!l["powerScales"].is_array()) return std::nullopt;
+    const ojson& ps = l["powerScales"];
+    const std::size_t want = static_cast<std::size_t>(ui.branches) *
+                             static_cast<std::size_t>(ui.stationsPerBranch);
+    if (ps.size() != want) return std::nullopt;
+    for (const ojson& v : ps) {
+      if (!finitePos(v)) return std::nullopt;
+      ui.powerScales.push_back(v.get<double>());
+    }
+    ui.powerScales = canonicalPowerScales(std::move(ui.powerScales));
+  }
+  return ui;
+}
+
+// E13/P2: the `plate.loop` block -> ordered_json in the PERSISTED key order (enabled, branches,
+// stationsPerBranch, inlet{source, fluid, phase, mdotTotal, pressure, quality, temperature},
+// e0Reference?, powerScales?). Every manual inlet key persists regardless of `source` (the
+// PlateChannelsUI discipline — switching the radio never loses an authored value); `e0Reference`
+// is present-IFF Mean and `powerScales` present-IFF non-canonical (all-ones ⇒ no key).
+ojson loopToOjson(const PlateLoopUI& ui) {
+  ojson j = ojson::object();
+  j["enabled"] = ui.enabled;
+  j["branches"] = ui.branches;
+  j["stationsPerBranch"] = ui.stationsPerBranch;
+  ojson in = ojson::object();
+  in["source"] = ui.source == LoopInletSource::Manual ? "manual" : "fromCycle";
+  in["fluid"] = ui.fluidManual;
+  in["phase"] = ui.phaseManual == cryo::LoopPhase::SinglePhase ? "singlePhase" : "twoPhase";
+  in["mdotTotal"] = ui.mdotManual;
+  in["pressure"] = ui.pressureManual;
+  in["quality"] = ui.qualityManual;
+  in["temperature"] = ui.temperatureManual;
+  j["inlet"] = std::move(in);
+  if (ui.e0Reference == cryo::E0Reference::Mean) j["e0Reference"] = "mean";
+  const std::vector<double> scales = canonicalPowerScales(ui.powerScales);
+  if (!scales.empty()) {
+    ojson arr = ojson::array();
+    for (double s : scales) arr.push_back(s);
+    j["powerScales"] = std::move(arr);
+  }
+  return j;
+}
+
 // E9/α (D-E9-7): lower each LABELED load source's `powerProfile` from the raw plate object into a
 // label-keyed PlateSourcePowerProfile (the app-seam lowering of Lane B's SourceProfile binding). A
 // profile on an unlabeled source, or with a malformed/empty breakpoint list, is skipped.
@@ -563,6 +672,10 @@ ojson plateSectionToOjson(const PlateLabState& p) {
     }
     j["interfaces"] = std::move(arr);
   }
+  // E13/P2 (D-E13-17): the loop-of-plates block — emitted after `interfaces`, before `transient`
+  // (the slot the web loopRaw re-emits, D-E13-19), present-IFF-set (absent ⇒ no key ⇒
+  // byte-identical to a pre-E13/P2 design).
+  if (p.loop.has_value()) j["loop"] = loopToOjson(*p.loop);
   // E9/α (D-E9-12): the transient spec block — emitted after `ihsBlock`, before the cap overrides
   // (exactly the slot the web transientRaw re-emits, D-E9-7), present-IFF-set (absent ⇒ no key ⇒
   // byte-identical to a pre-E9 design). Optionals ride present-IFF-set (writeOpt discipline).
@@ -1377,6 +1490,11 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   // two lines are the same resets `loadDesign` already does at :1778-1779.
   plate.transient = std::nullopt;
   plate.transientProfiles.clear();
+  // E13/P2 (D-E13-17), the SAME unconditional-seed discipline: a preset is a single plate, so a
+  // previously loaded design's loop topology (and its per-station power scales, which index
+  // stations that no longer exist) must not ride through onto it.
+  plate.loop = std::nullopt;
+  resetLoopResult();
   // E12β (D-E12-3), the SAME unconditional-seed discipline, and it matters here as much as it does
   // for the slab: the jet array is pool GEOMETRY belonging to the preset's rig, so a jet-less
   // preset must CLEAR the previously loaded preset's array rather than let it ride through onto a
@@ -1469,6 +1587,7 @@ void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
   }
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
+  resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
   // importing the mesh the design file expected resolves the mismatch hint.
   if (name.has_value() && plate.expectedMeshName.has_value() &&
       *name == *plate.expectedMeshName) {
@@ -1504,6 +1623,7 @@ void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const s
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
+  resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
   if (plate.expectedMeshName.has_value() && *plate.expectedMeshName == name) {
     plate.expectedMeshName = std::nullopt;
   }
@@ -1535,6 +1655,11 @@ static void rederivePlateImport(PlateLabState& plate) {
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
+  // E13/P2: a loop readout must never outlive the plate it was solved on (free function — the
+  // AppState::resetLoopResult body, spelled out).
+  plate.loopResult.reset();
+  plate.loopStationProvenance.clear();
+  plate.loopStationSelected = 0;
 }
 
 void AppState::setMeshImport(const MeshImportSettings& next) {
@@ -1701,6 +1826,9 @@ bool AppState::finishRunPlate(const EngineJobToken& token,
   if (currentInput) {
     plate.result = std::move(result);
     plate.resultPresentationProvenance = activePlatePresentationProvenance_;
+    // E13/P2: a PLAIN plate run supersedes a loop run — clear the loop readout so the results
+    // card cannot show a station selector over a result `plate.result` no longer aliases into.
+    resetLoopResult();
   }
   plate.running = false;
   plate.progress = std::nullopt;
@@ -1734,6 +1862,7 @@ void AppState::failRunPlate(const EngineJobToken& token, const std::string& mess
   if (currentInput) {
     plate.result = std::move(r);
     plate.resultPresentationProvenance = activePlatePresentationProvenance_;
+    resetLoopResult();  // E13/P2: same supersede rule as finishRunPlate
   }
   plate.running = false;
   plate.progress = std::nullopt;
@@ -1999,6 +2128,234 @@ AppState::ApplyResult AppState::applyPlateToLoop() {
 }
 
 // --------------------------------------------------------------------------------------------
+// E13/P2 loops of plates (D-E13-17) — a SEPARATE Run path under the same Plate admission.
+// --------------------------------------------------------------------------------------------
+
+// effectiveLoopInlet: the engine-facing manifold inlet. FromCycle walks the SAME loops[0] +
+// state-point-'4' path effectiveChannelSpec uses (:1812-1832) and carries `Te` as the authored
+// inlet temperature (the D-E13-20(e) identity: station 1 uses it VERBATIM). Manual carries the
+// authored keys with enthalpy 0 — preparePlateLoopRun is the ONE resolution site.
+std::optional<PlateLoopInlet> AppState::effectiveLoopInlet() const {
+  if (!plate.loop.has_value()) return std::nullopt;
+  const PlateLoopUI& ui = *plate.loop;
+  PlateLoopInlet inlet;
+  if (ui.source == LoopInletSource::FromCycle) {
+    if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) return std::nullopt;
+    const LoopResult& loop = cycleResult->loops[0];
+    const StatePoint* p4 = nullptr;
+    for (const StatePoint& sp : loop.statePoints) {
+      if (sp.id == "4") {
+        p4 = &sp;
+        break;
+      }
+    }
+    if (!p4) return std::nullopt;
+    inlet.fluid = loop.refrigerant;
+    inlet.phase = LoopPhase::TwoPhase;  // a cycle's cold leg is always the two-phase evaporator
+    inlet.mdotTotal = loop.massFlow;
+    inlet.pressure = p4->P;
+    inlet.enthalpy = p4->h;
+    inlet.temperature = loop.Te;
+  } else {
+    inlet.fluid = ui.fluidManual;
+    inlet.phase = ui.phaseManual;
+    inlet.mdotTotal = ui.mdotManual;
+    inlet.pressure = ui.pressureManual;
+    inlet.enthalpy = 0;  // resolved by preparePlateLoopRun off the built table
+    if (ui.phaseManual == LoopPhase::TwoPhase) {
+      inlet.quality = std::min(1.0, std::max(0.0, ui.qualityManual));
+    } else {
+      inlet.temperature = ui.temperatureManual;
+    }
+  }
+  if (!(std::isfinite(inlet.mdotTotal) && inlet.mdotTotal > 0)) return std::nullopt;
+  if (!(std::isfinite(inlet.pressure) && inlet.pressure > 0)) return std::nullopt;
+  return inlet;
+}
+
+// loopRunBlocker: the advisory the Loop card shows and the reason the run refuses. Checked in
+// authoring order (does the block exist ⇒ is it on ⇒ is there geometry ⇒ is the station shape
+// supported ⇒ does the inlet resolve ⇒ do the channels resolve), so the FIRST thing the user has
+// to fix is the thing named.
+std::optional<std::string> AppState::loopRunBlocker() const {
+  if (!plate.loop.has_value()) return std::string("no loop of plates configured");
+  if (!plate.loop->enabled) return std::string("loop of plates is disabled");
+  if (!plate.mesh) return std::string("no mesh loaded");
+  if (plate.wettedMode == WettedMode::FloodedPool || plate.wettedMode == WettedMode::Bath) {
+    return std::string(
+        "loop stations must be uniform-h or channels plates — flooded pool and bath are not "
+        "supported (P2b)");
+  }
+  if (plate.loop->source == LoopInletSource::FromCycle && !effectiveLoopInlet().has_value()) {
+    return std::string(
+        "loop inlet is from the cycle but no cycle result is available — solve the cycle first "
+        "or pick manual");
+  }
+  if (plate.channels.enabled && !effectiveChannelSpec().has_value()) {
+    return std::string(
+        "channels are enabled but their inlet did not resolve — fix the channels card or "
+        "disable channels");
+  }
+  return std::nullopt;
+}
+
+// beginRunPlateLoop: phase 1 of the loop run. Claims the SAME EngineJobKind::Plate slot and
+// captures the SAME `activePlateInputRevision_` gate as beginRunPlate — the two paths are
+// mutually exclusive by construction, so a loop run and a plate run can never both be live.
+std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
+  if (loopRunBlocker().has_value()) return std::nullopt;
+  const std::optional<PlateLoopInlet> inlet = effectiveLoopInlet();
+  if (!inlet.has_value()) return std::nullopt;
+  std::optional<PlateSimInput> input = plateInput();
+  if (!input.has_value()) return std::nullopt;
+  const auto started = startEngineJob(engineCoordinator, EngineJobKind::Plate);
+  if (!started.has_value()) return std::nullopt;
+  engineCoordinator = started->coordinator;
+  plate.running = true;
+  plate.progress = PlateProgress{std::nullopt, "starting"};
+  activePlateInputRevision_ = plateInputRevision;
+
+  PlateLoopSpec spec;
+  spec.inlet = *inlet;
+  spec.branches = instantiateLoopStations(*input, *plate.loop);
+  spec.e0Reference = plate.loop->e0Reference;
+
+  // Per-station presentation provenance: the station's OWN scaled rects, so the junction/contact
+  // rows print the powers that station ran — never the template's (the D-E13-17 rule).
+  std::vector<PlateResultPresentationProvenance> stationProvenance;
+  std::optional<BoilingCorrelation> channelsCorrelation;
+  std::optional<PlateChannelCycleContext> channelCycleContext;
+  if (input->channels.has_value()) {
+    channelsCorrelation = input->channels->correlation.value_or(BoilingCorrelation::GungorWinterton);
+    if (plate.channels.source == ChannelsSource::FromCycle) {
+      channelCycleContext = selectPlateChannelCycleContext(nodes, edges, cycleResult.get());
+    }
+  }
+  for (const PlateLoopBranchSpec& branch : spec.branches) {
+    for (const PlateLoopStationSpec& station : branch.stations) {
+      PlateResultPresentationProvenance provenance;
+      provenance.loadSources = station.input.load.sources;
+      provenance.channelsCorrelation = channelsCorrelation;
+      provenance.channelCycleContext = channelCycleContext;
+      // A loop station is never a bath, never a flooded pool and never carries a jet (the
+      // validate step refuses those shapes), so the pool-side provenance stays default-false.
+      stationProvenance.push_back(std::move(provenance));
+    }
+  }
+  activeLoopStationProvenance_ = stationProvenance;
+  // The plain-plate provenance still tracks the SELECTED station, so every existing results-card
+  // reader keeps working unchanged through the alias.
+  activePlatePresentationProvenance_ =
+      stationProvenance.empty() ? PlateResultPresentationProvenance{} : stationProvenance.front();
+
+  return PlateLoopRunRequest{std::move(spec), started->token, std::move(stationProvenance)};
+}
+
+// finishRunPlateLoop: publish, select the HOTTEST station and ALIAS plate.result into it (the
+// shared_ptr aliasing constructor keeps the whole PlateLoopResult alive, so the alias can never
+// dangle and the N full fields are never copied).
+bool AppState::finishRunPlateLoop(const EngineJobToken& token,
+                                  std::shared_ptr<const PlateLoopResult> result) {
+  if (!ownsEngineJob(engineCoordinator, token)) return false;
+  const bool currentInput = plateInputRevision == activePlateInputRevision_;
+  if (currentInput) {
+    plate.loopResult = std::move(result);
+    plate.loopStationProvenance = activeLoopStationProvenance_;
+    plate.loopStationSelected =
+        plate.loopResult ? hottestLoopStation(*plate.loopResult) : 0;
+    aliasSelectedLoopStation();
+  }
+  plate.running = false;
+  plate.progress = std::nullopt;
+  engineCoordinator = finishEngineJob(engineCoordinator, token);
+  activePlatePresentationProvenance_.reset();
+  activeLoopStationProvenance_.clear();
+  return currentInput;
+}
+
+// failRunPlateLoop: the failRunPlate shape one level up — an error-shaped PlateLoopResult (no
+// branches, ok=false, the message) published only for a current input revision.
+void AppState::failRunPlateLoop(const EngineJobToken& token, const std::string& message) {
+  if (!ownsEngineJob(engineCoordinator, token)) return;
+  const bool currentInput = plateInputRevision == activePlateInputRevision_;
+  if (currentInput) {
+    auto r = std::make_shared<PlateLoopResult>();
+    r->ok = false;
+    r->error = message;
+    plate.loopResult = std::move(r);
+    plate.loopStationProvenance.clear();
+    plate.loopStationSelected = 0;
+    plate.result.reset();
+    plate.resultPresentationProvenance.reset();
+  }
+  plate.running = false;
+  plate.progress = std::nullopt;
+  engineCoordinator = finishEngineJob(engineCoordinator, token);
+  activePlatePresentationProvenance_.reset();
+  activeLoopStationProvenance_.clear();
+}
+
+// selectLoopStation: re-point the alias. No re-solve, no revision bump — the selection is pure
+// presentation state over a result that is already published.
+void AppState::selectLoopStation(int flatIndex) {
+  if (!plate.loopResult) return;
+  const int count = loopStationCount(*plate.loopResult);
+  if (count <= 0) {
+    plate.loopStationSelected = 0;
+    return;
+  }
+  plate.loopStationSelected = std::min(count - 1, std::max(0, flatIndex));
+  aliasSelectedLoopStation();
+}
+
+// The one place the alias is formed (finishRunPlateLoop and selectLoopStation share it).
+void AppState::aliasSelectedLoopStation() {
+  if (!plate.loopResult) {
+    plate.result.reset();
+    plate.resultPresentationProvenance.reset();
+    return;
+  }
+  const PlateLoopStationResult* station =
+      loopStationAt(*plate.loopResult, plate.loopStationSelected);
+  if (!station) {
+    plate.result.reset();
+    plate.resultPresentationProvenance.reset();
+    return;
+  }
+  plate.result = std::shared_ptr<const PlateSimResult>(plate.loopResult, &station->plate);
+  const std::size_t sel = static_cast<std::size_t>(plate.loopStationSelected);
+  if (sel < plate.loopStationProvenance.size()) {
+    plate.resultPresentationProvenance = plate.loopStationProvenance[sel];
+  } else {
+    plate.resultPresentationProvenance.reset();
+  }
+}
+
+// applyPlateLoopToLoop: the whole loop's duty + the COMMON manifold ΔP into the single cold-plate
+// node. A separate function from applyPlateToLoop (which stays textually untouched); the
+// cold-plate refusal strings are byte-verbatim from it.
+AppState::ApplyResult AppState::applyPlateLoopToLoop() {
+  if (!(plate.loopResult && plate.loopResult->ok)) {
+    return {false, "No loop-of-plates result to apply — run the loop first."};
+  }
+  std::vector<PartNode*> plates;
+  for (PartNode& n : nodes) {
+    if (kindOf(n.data) == PartKind::Coldplate) plates.push_back(&n);
+  }
+  if (plates.size() != 1) {
+    return {false, plates.empty()
+                       ? "The graph has no cold-plate part to receive the plate results."
+                       : "Multiple cold-plate parts in the graph — apply the values manually."};
+  }
+  ColdPlateData patched = std::get<ColdPlateData>(plates[0]->data);
+  patched.Q = plate.loopResult->totalDuty;
+  patched.evapDP = plate.loopResult->dPCommon;
+  patched.linkedToPlateLab = false;
+  updateNodeData(plates[0]->id, PartData{patched});
+  return {true, {}};
+}
+
+// --------------------------------------------------------------------------------------------
 // Persistence
 // --------------------------------------------------------------------------------------------
 
@@ -2123,14 +2480,18 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // E12β (D-E12-3): `plate.jet` is app-layer state on the SAME app seam — cryo_core's PlateView
   // does not model it and cryo::plate::lowerDesign does not consume it (recorded deferral). Load
   // is authoritative both ways: a design without the block CLEARS a stale session jet.
+  // E13/P2 (D-E13-17): `plate.loop` rides the SAME app seam and the same load-authoritative rule
+  // — a design without the key CLEARS a stale session loop.
   plate.transient = std::nullopt;
   plate.transientProfiles.clear();
   plate.jet = std::nullopt;
+  plate.loop = std::nullopt;
   if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object()) {
     const auto& pobj = df->document()["plate"];
     if (pobj.contains("transient")) plate.transient = parseTransientConfig(pobj["transient"]);
     plate.transientProfiles = parseSourceProfiles(pobj);
     if (pobj.contains("jet")) plate.jet = parseJetConfig(pobj["jet"]);
+    if (pobj.contains("loop")) plate.loop = parseLoopConfig(pobj["loop"]);
   }
 
   // meshImport: v5 (E4/P1) — sanitized field-by-field like the web sanitizeMeshImport
@@ -2237,6 +2598,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // surface the file's meshName as a hint when it differs.
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
+  resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
   if (fileMeshName.has_value() && fileMeshName != plate.meshName) {
     plate.expectedMeshName = fileMeshName;
   } else {
