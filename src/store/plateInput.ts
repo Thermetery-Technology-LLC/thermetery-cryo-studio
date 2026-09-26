@@ -291,6 +291,17 @@ export interface PlateInputState {
    * design-file round-trip. Absent ⇒ byte-identical to pre-E9 designs.
    */
   transientRaw?: unknown;
+  /**
+   * E13 (D-E13-19): the OPAQUE native `plate.sourceBodies` / `plate.interfaces` / `plate.loop`
+   * subtrees (3-D heat-source bodies + contact interfaces, and the loop-of-plates card — native-only
+   * features), carried through a load→save so a native → web → native round-trip is
+   * content-preserving. Preserve-but-ignore, the `transientRaw` contract: the web engine NEVER
+   * reads them (`derivePlateInput` does not touch them); they exist only to survive the design-file
+   * round-trip. Absent ⇒ byte-identical to pre-E13 designs.
+   */
+  sourceBodiesRaw?: unknown;
+  interfacesRaw?: unknown;
+  loopRaw?: unknown;
 }
 
 /** Minimal root-state shape consumed by every selector in this module. */

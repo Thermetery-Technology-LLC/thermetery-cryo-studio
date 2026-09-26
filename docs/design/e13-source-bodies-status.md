@@ -36,7 +36,7 @@ verified locally on the DGX Spark (Linux/arm64, GB10) 2026-09-25; adoption gates
 | P1 acceptance: silicon die analytic | pass | `plate::source_body` `siDieMaterial` — layer-mean ΔT = `P·dx·(N−1)/(2·k_Si·A)` = 9.259 K to 5 mK |
 | Transient with bodies | refused | `TRANSIENT_UNSUPPORTED_MODE` (P0 would have placed bodies and silently dropped their heat); body march + per-cell ρcp = follow-up (`cellRhoCp` plumbed in assembly) |
 | Design file / app / CLI | done | body `material` object (plate.material adapter), interface `timThicknessMm`/`timK`; writer present-IFF-set; CLI input/result dumps |
-| Web engine | preserves, does not execute | E9 pattern; load-map editor unchanged |
+| Web engine | preserves raw (sourceBodies/interfaces/loop) | D-E13-19 — transientRaw pattern; vitest pins |
 | P2 loops of plates (`coupled/`) | not started | D-E13-8 |
 
 Demos:

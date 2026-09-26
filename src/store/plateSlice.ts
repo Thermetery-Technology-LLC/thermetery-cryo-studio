@@ -217,6 +217,13 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           // label-keyed at the native reader, and every shipped preset labels its single source
           // "die" — so a leaked block silently re-binds to the preset's own die and drives it.
           transientRaw: undefined,
+          // E13 (D-E13-19), the same unconditional-seed discipline: the native-only source-body,
+          // interface and loop blocks are geometry/topology of the previously loaded design's rig
+          // and must NOT ride through onto a preset's plate (no shipped preset carries them ⇒ the
+          // preset always clears). Opaque to the web; cleared, never interpreted.
+          sourceBodiesRaw: undefined,
+          interfacesRaw: undefined,
+          loopRaw: undefined,
           result: invariantResult,
         },
         plateInputRevision: state.plateInputRevision + 1,
