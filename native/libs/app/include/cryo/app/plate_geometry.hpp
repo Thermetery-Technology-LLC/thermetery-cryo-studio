@@ -41,6 +41,11 @@ double clamp(double v, double lo, double hi);
 /// is not positive (mirrors the web NaN → '—' formatting path).
 double fluxWcm2(const cryo::HeatSourceRect& s);
 
+/// E13/P2 (D-E13-18): the SAME flux over an explicit footprint (W, m, m) — a 3-D source body is
+/// not a HeatSourceRect, and the load-map editor's body meta line needs the identical arithmetic.
+/// The rect overload FORWARDS here, so every existing fluxWcm2 pin holds byte-for-byte.
+double fluxWcm2(double powerW, double wM, double dM);
+
 double totalPower(const std::vector<cryo::HeatSourceRect>& sources);
 
 /// Axis-aligned rectangle by min-corner + extents, any consistent unit (geometry.ts

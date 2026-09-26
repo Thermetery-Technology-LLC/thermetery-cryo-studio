@@ -88,6 +88,18 @@ int main() {
     };
     check(totalPower(sources) == 400, "totalPower: sums to 400 exact");
   }
+  {
+    // E13/P2 (D-E13-18): the footprint overload a 3-D source body uses. The rect overload
+    // FORWARDS to it, so the two can never drift — pinned as bit equality, not closeTo.
+    const HeatSourceRect s{0, 0, 0.03, 0.03, 400, std::nullopt};
+    check(fluxWcm2(400.0, 0.03, 0.03) == fluxWcm2(s),
+          "fluxWcm2(P, w, d): the rect overload forwards (bit-identical)");
+    // A 16 × 30 mm die at 100 W = 4.8 cm² -> 20.833… W/cm².
+    check(closeTo(fluxWcm2(100.0, 0.016, 0.03), 100.0 / 4.8, 9),
+          "fluxWcm2(P, w, d): 100 W over a 16 x 30 mm die ~ 20.83 W/cm2");
+    check(std::isnan(fluxWcm2(100.0, 0.0, 0.03)) && std::isnan(fluxWcm2(100.0, 0.016, -1.0)),
+          "fluxWcm2(P, w, d): a non-positive footprint is NaN");
+  }
 
   // ============================================================================
   // describe('centerPresetSources')

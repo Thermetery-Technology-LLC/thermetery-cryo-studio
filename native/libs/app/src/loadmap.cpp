@@ -20,6 +20,7 @@
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/plate_geometry.hpp"  // snapM, clamp, totalPower, centerPresetSources, kSnapM
 #include "cryo/app/units.hpp"           // fromMm, fmtMm
+#include "cryo/plate/contact_materials.hpp"  // E13: contactLayerResistance (the E5 TIM compose)
 #include "cryo/plate/presets.hpp"       // loadPresets, LoadPreset
 
 namespace cryo::app {
@@ -49,10 +50,11 @@ PlateFootprint plateFootprint(
 
 std::vector<LoadMapPaintRect> loadMapPaintPlan(
     const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::SourceBodySpec>& bodies,
     const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm) {
   std::vector<LoadMapPaintRect> plan;
-  plan.reserve(1 + (ihsBlock.has_value() ? 1 : 0) + sources.size());
-  plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Plate, 0, 0, Wmm, Dmm, -1});
+  plan.reserve(1 + (ihsBlock.has_value() ? 1 : 0) + bodies.size() + sources.size());
+  plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Plate, 0, 0, Wmm, Dmm, -1, -1});
   if (ihsBlock.has_value()) {
     const cryo::IhsBlockSpec& b = *ihsBlock;
     plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Ihs,
@@ -60,7 +62,21 @@ std::vector<LoadMapPaintRect> loadMapPaintPlan(
                                     Dmm - toMm(b.y + b.d),
                                     std::max(0.1, toMm(b.w)),
                                     std::max(0.1, toMm(b.d)),
+                                    -1,
                                     -1});
+  }
+  // E13/P2 (D-E13-18): bodies sit between the IHS and the sources — a die footprint must stay
+  // under an (illegal, refusing) rect so the rect and its label remain authoritative, exactly
+  // the argument that puts the IHS under both.
+  for (std::size_t i = 0; i < bodies.size(); ++i) {
+    const cryo::SourceBodySpec& b = bodies[i];
+    plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Body,
+                                    toMm(b.x),
+                                    Dmm - toMm(b.y + b.d),
+                                    std::max(0.1, toMm(b.w)),
+                                    std::max(0.1, toMm(b.d)),
+                                    -1,
+                                    static_cast<int>(i)});
   }
   for (std::size_t i = 0; i < sources.size(); ++i) {
     const cryo::HeatSourceRect& s = sources[i];
@@ -69,9 +85,18 @@ std::vector<LoadMapPaintRect> loadMapPaintPlan(
                                     Dmm - toMm(s.y + s.d),
                                     std::max(0.1, toMm(s.w)),
                                     std::max(0.1, toMm(s.d)),
-                                    static_cast<int>(i)});
+                                    static_cast<int>(i),
+                                    -1});
   }
   return plan;
+}
+
+// The 3-arg overload forwards with no bodies — the pre-E13 plan, byte-identical.
+std::vector<LoadMapPaintRect> loadMapPaintPlan(
+    const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm) {
+  static const std::vector<cryo::SourceBodySpec> kNoBodies;
+  return loadMapPaintPlan(ihsBlock, kNoBodies, sources, Wmm, Dmm);
 }
 
 // --------------------------------------------------------------------------------------------
@@ -472,10 +497,302 @@ std::optional<PresetApplication> applyPreset(const std::string& presetId, double
 }
 
 // --------------------------------------------------------------------------------------------
+// E13/P2 3-D source bodies (D-E13-18). See the loadmap.hpp block for the contract; the math is
+// the sibling rules verbatim (withIhsBlockGeom / withAddedSource / withDuplicatedSource /
+// applyLoadSources), never re-derived.
+// --------------------------------------------------------------------------------------------
+
+namespace {
+
+/// Body height bounds (m): 0.1 mm floor (a plausible thinned die) and 50 mm ceiling (past that
+/// it is a heat sink, not a die, and the augmented grid would dwarf the plate).
+constexpr double kBodyHeightMinM = 1e-4;
+constexpr double kBodyHeightMaxM = 0.05;
+
+bool bodyIdTaken(const std::vector<cryo::SourceBodySpec>& bodies, const std::string& id) {
+  for (const cryo::SourceBodySpec& b : bodies) {
+    if (b.id == id) return true;
+  }
+  return false;
+}
+
+/// Does any body OTHER than `skip` still carry `id`? (The rename/remove interface-carry rule.)
+bool otherBodyKeepsId(const std::vector<cryo::SourceBodySpec>& bodies, std::size_t skip,
+                      const std::string& id) {
+  for (std::size_t i = 0; i < bodies.size(); ++i) {
+    if (i == skip) continue;
+    if (bodies[i].id == id) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+std::string nextFreeBodyId(const std::vector<cryo::SourceBodySpec>& bodies) {
+  // FIRST free "die N" — bounded by size + 1, since N ids cannot occupy N + 1 slots.
+  for (std::size_t n = 1; n <= bodies.size() + 1; ++n) {
+    const std::string candidate = "die " + std::to_string(n);
+    if (!bodyIdTaken(bodies, candidate)) return candidate;
+  }
+  return "die " + std::to_string(bodies.size() + 1);
+}
+
+std::vector<cryo::SourceBodySpec> normalizeBodyIds(std::vector<cryo::SourceBodySpec> bodies) {
+  for (std::size_t i = 0; i < bodies.size(); ++i) {
+    if (!bodies[i].id.empty()) continue;
+    bodies[i].id = nextFreeBodyId(bodies);  // the already-fixed rows count as taken
+  }
+  return bodies;
+}
+
+cryo::SourceBodySpec defaultSourceBody(const std::vector<cryo::SourceBodySpec>& bodies,
+                                       double plateW, double plateD) {
+  const double w = std::min(0.02, plateW);
+  const double d = std::min(0.02, plateD);
+  cryo::SourceBodySpec b;
+  b.id = nextFreeBodyId(bodies);
+  b.x = std::max(0.0, snapM((plateW - w) / 2));  // withAddedSource verbatim: NO upper clamp
+  b.y = std::max(0.0, snapM((plateD - d) / 2));
+  b.w = w;
+  b.d = d;
+  b.h = 0.002;
+  b.power = 100;
+  b.material = std::nullopt;  // inherit the plate material (the P0 rule)
+  return b;
+}
+
+cryo::SourceBodySpec withBodyGeom(cryo::SourceBodySpec body, BodyGeomField f, double valueMm,
+                                  double plateW, double plateD) {
+  if (f == BodyGeomField::H) {
+    // Height is NOT snapped to the 0.5 mm footprint grid (see the header): clamp only.
+    body.h = clamp(fromMm(valueMm), kBodyHeightMinM, kBodyHeightMaxM);
+    return body;
+  }
+  const double v = snapM(fromMm(valueMm));  // snap BEFORE clamp — withIhsBlockGeom verbatim
+  switch (f) {
+    case BodyGeomField::X:
+      body.x = clamp(v, 0, std::max(0.0, plateW - body.w));
+      break;
+    case BodyGeomField::Y:
+      body.y = clamp(v, 0, std::max(0.0, plateD - body.d));
+      break;
+    case BodyGeomField::W:
+      body.w = clamp(v, kSnapM, std::max(kSnapM, plateW - body.x));
+      break;
+    case BodyGeomField::D:
+      body.d = clamp(v, kSnapM, std::max(kSnapM, plateD - body.y));
+      break;
+    case BodyGeomField::H:
+      break;  // handled above
+  }
+  return body;
+}
+
+cryo::SourceBodySpec centerSourceBody(cryo::SourceBodySpec body, double plateW, double plateD) {
+  body.x = std::max(0.0, (plateW - body.w) / 2.0);
+  body.y = std::max(0.0, (plateD - body.d) / 2.0);
+  return body;
+}
+
+std::vector<cryo::SourceBodySpec> withDuplicatedBody(std::vector<cryo::SourceBodySpec> bodies,
+                                                     std::size_t idx, double plateW,
+                                                     double plateD) {
+  if (idx >= bodies.size()) return bodies;
+  const cryo::SourceBodySpec src = bodies[idx];
+  cryo::SourceBodySpec copy = src;
+  // Tile right when the tile fits; else the rect +2/+2 rule, snap-clamped (withDuplicatedSource).
+  const double tiled = snapM(src.x + src.w + 0.002);
+  if (tiled + src.w <= plateW) {
+    copy.x = tiled;
+  } else {
+    copy.x = clamp(snapM(src.x + 0.002), 0, std::max(0.0, plateW - src.w));
+    copy.y = clamp(snapM(src.y + 0.002), 0, std::max(0.0, plateD - src.d));
+  }
+  std::string candidate = src.id + " copy";
+  for (int n = 2; bodyIdTaken(bodies, candidate); ++n) {
+    candidate = src.id + " copy " + std::to_string(n);
+  }
+  copy.id = candidate;
+  bodies.push_back(std::move(copy));
+  return bodies;
+}
+
+BodyListEdit renameSourceBody(std::vector<cryo::SourceBodySpec> bodies,
+                              std::vector<cryo::InterfaceSpec> interfaces, std::size_t idx,
+                              std::string newId) {
+  if (idx >= bodies.size()) return BodyListEdit{std::move(bodies), std::move(interfaces)};
+  const std::string oldId = bodies[idx].id;
+  bodies[idx].id = std::move(newId);
+  // F-6 rename-carry: only when THIS body was the sole owner of the old id — otherwise the
+  // rename would steal a sibling's interface row.
+  if (oldId != bodies[idx].id && !otherBodyKeepsId(bodies, idx, oldId)) {
+    for (cryo::InterfaceSpec& itf : interfaces) {
+      if (itf.a == oldId) itf.a = bodies[idx].id;
+    }
+  }
+  return BodyListEdit{std::move(bodies), std::move(interfaces)};
+}
+
+BodyListEdit withRemovedBody(std::vector<cryo::SourceBodySpec> bodies,
+                             std::vector<cryo::InterfaceSpec> interfaces, std::size_t idx) {
+  if (idx >= bodies.size()) return BodyListEdit{std::move(bodies), std::move(interfaces)};
+  const std::string id = bodies[idx].id;
+  const bool orphaned = !otherBodyKeepsId(bodies, idx, id);
+  bodies.erase(bodies.begin() + static_cast<std::ptrdiff_t>(idx));
+  if (orphaned) {
+    std::vector<cryo::InterfaceSpec> kept;
+    kept.reserve(interfaces.size());
+    for (cryo::InterfaceSpec& itf : interfaces) {
+      if (itf.a == id) continue;  // the row can never bind again
+      kept.push_back(std::move(itf));
+    }
+    interfaces = std::move(kept);
+  }
+  return BodyListEdit{std::move(bodies), std::move(interfaces)};
+}
+
+std::vector<cryo::SourceBodySpec> withBodyMaterial(std::vector<cryo::SourceBodySpec> bodies,
+                                                   std::size_t idx,
+                                                   std::optional<cryo::PlateMaterial> material) {
+  if (idx >= bodies.size()) return bodies;
+  bodies[idx].material = std::move(material);
+  return bodies;
+}
+
+BodyInterfaceView bodyInterfaceView(const std::vector<cryo::InterfaceSpec>& interfaces,
+                                    const std::string& id) {
+  BodyInterfaceView view;
+  for (const cryo::InterfaceSpec& itf : interfaces) {
+    if (itf.a != id || itf.b != "plate") continue;  // first valid entry wins (the engine's rule)
+    view.present = true;
+    view.resistance = itf.resistance;
+    const bool hasT = itf.timThicknessMm.has_value();
+    const bool hasK = itf.timK.has_value();
+    view.tim = hasT && hasK;
+    view.halfSpecified = hasT != hasK;
+    view.timThicknessMm = itf.timThicknessMm.value_or(0.0);
+    view.timK = itf.timK.value_or(0.0);
+    view.effective = itf.resistance;
+    if (view.tim) {
+      view.effective += cryo::plate::contactLayerResistance(
+          cryo::plate::ContactLayer{view.timThicknessMm, view.timK});
+    }
+    return view;
+  }
+  return view;
+}
+
+std::vector<cryo::InterfaceSpec> withBodyInterface(
+    std::vector<cryo::InterfaceSpec> interfaces, const std::string& id, double resistance,
+    std::optional<std::pair<double, double>> timThicknessMmAndK) {
+  const bool erase = resistance == 0.0 && !timThicknessMmAndK.has_value();
+  if (erase) {
+    std::vector<cryo::InterfaceSpec> kept;
+    kept.reserve(interfaces.size());
+    for (cryo::InterfaceSpec& itf : interfaces) {
+      if (itf.a == id && itf.b == "plate") continue;  // canonical-absent
+      kept.push_back(std::move(itf));
+    }
+    return kept;
+  }
+  for (cryo::InterfaceSpec& itf : interfaces) {
+    if (itf.a != id || itf.b != "plate") continue;  // upsert IN PLACE — list order is preserved
+    itf.resistance = resistance;
+    itf.timThicknessMm = timThicknessMmAndK.has_value()
+                             ? std::optional<double>(timThicknessMmAndK->first)
+                             : std::nullopt;
+    itf.timK = timThicknessMmAndK.has_value()
+                   ? std::optional<double>(timThicknessMmAndK->second)
+                   : std::nullopt;
+    return interfaces;
+  }
+  cryo::InterfaceSpec added;
+  added.a = id;
+  added.b = "plate";
+  added.resistance = resistance;
+  if (timThicknessMmAndK.has_value()) {
+    added.timThicknessMm = timThicknessMmAndK->first;
+    added.timK = timThicknessMmAndK->second;
+  }
+  interfaces.push_back(std::move(added));
+  return interfaces;
+}
+
+double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
+                       const std::vector<cryo::SourceBodySpec>& bodies) {
+  double acc = totalPower(sources);
+  for (const cryo::SourceBodySpec& b : bodies) acc += b.power;
+  return acc;
+}
+
+void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next) {
+  next = normalizeBodyIds(std::move(next));  // never store an empty id (design_file.cpp:349-353)
+  const double newTotal = totalPlatePower(st.plate.load.sources, next);
+  st.plate.sourceBodies = std::move(next);
+  st.markPlateInputChanged();
+  // The applyLoadSources mirror loop verbatim — body power is plate power (loadmap.hpp).
+  for (PartNode& n : st.nodes) {
+    if (kindOf(n.data) != PartKind::Coldplate) continue;
+    const ColdPlateData& cpd = std::get<ColdPlateData>(n.data);
+    if (!cpd.linkedToPlateLab) continue;
+    ColdPlateData patched = cpd;  // partial patch {Q}: preserve linkedToPlateLab + evapDP
+    patched.Q = newTotal;
+    st.updateNodeData(n.id, PartData{patched});
+    break;
+  }
+}
+
+void applyInterfaces(AppState& st, std::vector<cryo::InterfaceSpec> next) {
+  st.plate.interfaces = std::move(next);
+  st.markPlateInputChanged();
+}
+
+void beginBodyDrag(LoadMapUiState& st, const std::vector<cryo::SourceBodySpec>& bodies, int idx,
+                   double pointerXmm, double pointerYmm) {
+  if (idx < 0 || static_cast<std::size_t>(idx) >= bodies.size()) return;
+  LoadMapBodyDrag d;
+  d.idx = idx;
+  d.startX = pointerXmm;
+  d.startY = pointerYmm;
+  d.orig = bodies[static_cast<std::size_t>(idx)];
+  d.moved = false;
+  st.bodyDrag = std::move(d);
+}
+
+std::optional<std::vector<cryo::SourceBodySpec>> dragBody(
+    LoadMapUiState& st, const std::vector<cryo::SourceBodySpec>& bodies, double pointerXmm,
+    double pointerYmm, double plateW, double plateD) {
+  if (!st.bodyDrag.has_value()) return std::nullopt;
+  LoadMapBodyDrag& d = *st.bodyDrag;
+  if (d.idx < 0 || static_cast<std::size_t>(d.idx) >= bodies.size())
+    return std::nullopt;  // dead-drag guard (the list shrank mid-gesture)
+
+  const double dxMm = pointerXmm - d.startX;
+  const double dyMm = pointerYmm - d.startY;
+  if (!d.moved && std::hypot(dxMm, dyMm) >= kClickEpsMm) d.moved = true;
+  const double dxM = fromMm(dxMm);
+  const double dyM = -fromMm(dyMm);  // svg y down, plate y up
+
+  std::vector<cryo::SourceBodySpec> next = bodies;
+  cryo::SourceBodySpec& b = next[static_cast<std::size_t>(d.idx)];
+  // Geometry is the pointer-down snapshot (never incremental); metadata rides along from the
+  // CURRENT row, so a power/material commit mid-drag is not reverted.
+  b.x = clamp(snapM(d.orig.x + dxM), 0, std::max(0.0, plateW - d.orig.w));
+  b.y = clamp(snapM(d.orig.y + dyM), 0, std::max(0.0, plateD - d.orig.d));
+  b.w = d.orig.w;
+  b.d = d.orig.d;
+  return next;
+}
+
+void endBodyDrag(LoadMapUiState& st) { st.bodyDrag.reset(); }
+
+// --------------------------------------------------------------------------------------------
 // applyLoadSources — the STORE half. See loadmap.hpp STORE RULE.
 // --------------------------------------------------------------------------------------------
 void applyLoadSources(AppState& st, std::vector<cryo::HeatSourceRect> next) {
-  const double newTotal = totalPower(next);  // total from the replacement argument
+  // E13/P2 (D-E13-18): the mirror is the PLATE total — rects + bodies. Identical to
+  // totalPower(next) while the body list is empty (every pre-E13 design).
+  const double newTotal = totalPlatePower(next, st.plate.sourceBodies);
   st.plate.load.sources = std::move(next);
   st.markPlateInputChanged();
   // FIRST coldplate node (node order) with linkedToPlateLab == true: mirror Q. updateNodeData
