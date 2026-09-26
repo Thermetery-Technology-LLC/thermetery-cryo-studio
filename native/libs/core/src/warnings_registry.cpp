@@ -96,6 +96,22 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SOURCE_BODY_MATERIAL_INVALID", {kWarn}, "native simulate_prep.hpp"},  // E13/P1: body material k invalid; plate k used
       {"SOURCE_BODY_TIM_IGNORED", {kWarn}, "native simulate_prep.hpp"},       // E13/P1: TIM layer half-specified or invalid
 
+      // ---- E13/P2 loops of plates (D-E13-13..16): native plate_loop.cpp (native-only) ----
+      {"LOOP_SPEC_INVALID", {kCrit}, "native plate_loop.cpp"},              // no branches / empty branch / bad ids / non-finite inlet; refuse
+      {"LOOP_TABLE_MISSING", {kCrit}, "native plate_loop.cpp"},             // the phase's property table absent or empty; refuse
+      {"LOOP_STATION_UNSUPPORTED", {kCrit}, "native plate_loop.cpp"},       // flooded/bath/solve-for station, bodies+channels; refuse
+      {"LOOP_STATION_FAILED", {kCrit}, "native plate_loop.cpp"},            // a station solve returned ok=false (or no channels block)
+      {"LOOP_SPLIT_NOT_CONVERGED", {kWarn}, "native plate_loop.cpp"},       // branch split hit the cap; last iterate stands
+      {"LOOP_LEDINEGG_RISK", {kWarn}, "native plate_loop.cpp"},             // a STRICTLY negative branch ΔP–ṁ slope was seen
+      {"LOOP_FLOW_MALDISTRIBUTION", {kInfo, kWarn}, "native plate_loop.cpp"}, // max/min branch ṁ > 1.5 info / > 2.0 warn
+      {"LOOP_SPLIT_NO_HYDRAULICS", {kInfo}, "native plate_loop.cpp"},       // every branch ΔP == 0 (all-E0 manifold): equal split kept
+      {"LOOP_TABLE_RANGE", {kWarn}, "native plate_loop.cpp"},               // a table clamp fired while resolving a coolant state
+      {"LOOP_STATION_AMBIENT_BOOKED", {kInfo}, "native plate_loop.cpp"},    // E0 station with an ambient BC: ambient loss booked to the coolant
+      {"LOOP_STATION_DUTY_REVISED", {kInfo}, "native plate_loop.cpp"},      // E0 station applied power ≠ authored (dropped/excluded power)
+      {"LOOP_STATION_ENTHALPY_MISMATCH", {kInfo}, "native plate_loop.cpp"}, // channels mixedExitEnthalpy vs h_in + duty/ṁ beyond 1 % duty
+      {"LOOP_STATION_FLUID_OVERRIDDEN", {kInfo}, "native plate_loop.cpp"},  // station channels named another fluid/phase; loop fluid wins
+      {"LOOP_EXIT_SUPERHEATED", {kInfo}, "native plate_loop.cpp"},          // a two-phase station leaves with x ≥ 1
+
       // ---- E1 channel geometry / labeling: plate/channels/label.ts ----
       {"CHANNEL_PORT_LEAK", {kCrit}, "plate/channels/label.ts"},       // label.ts:292
       {"CHANNEL_PORT_SNAPPED", {kInfo}, "plate/channels/label.ts"},    // label.ts:382

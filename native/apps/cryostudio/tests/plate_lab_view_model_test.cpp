@@ -118,6 +118,34 @@ int main() {
   check(!cryostudio::ui::takePlateRunRequest(frameCommands),
         "Plate Lab frame drains a Run command exactly once");
 
+  // E13/P2 (D-E13-17/18): the body list and the Loop card are their own draft domains — a
+  // structural change in one never advances another's generation (index-reused rows would
+  // otherwise rebind drafts across domains).
+  const std::uint64_t sourcesGen =
+      cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::LoadMapSources);
+  const std::uint64_t loopGen = cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::Loop);
+  cryostudio::ui::invalidatePlateDraftDomain(first, PlateDraftDomain::LoadMapBodies);
+  check(cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::LoadMapBodies) == 1 &&
+            cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::LoadMapSources) ==
+                sourcesGen &&
+            cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::Loop) == loopGen,
+        "body-list replacement advances only the LoadMapBodies generation");
+  cryostudio::ui::invalidatePlateDraftDomain(first, PlateDraftDomain::Loop);
+  check(cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::Loop) == loopGen + 1 &&
+            cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::LoadMapBodies) == 1 &&
+            cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::LoadMapSources) ==
+                sourcesGen,
+        "loop-card replacement advances only the Loop generation");
+  cryostudio::ui::requestPlateLoopRun(frameCommands);
+  cryostudio::ui::requestPlateLoopRun(frameCommands);
+  check(!cryostudio::ui::takePlateRunRequest(frameCommands),
+        "a Run-loop request never reads as a plain Run request");
+  check(cryostudio::ui::takePlateLoopRunRequest(frameCommands),
+        "Plate Lab frame coalesces Run-loop intent until every sibling has submitted");
+  check(!cryostudio::ui::takePlateLoopRunRequest(frameCommands),
+        "Plate Lab frame drains a Run-loop command exactly once");
+  first.loopApplyStatus = cryo::app::AppState::ApplyResult{true, {}};
+
   first.stlUnit = MeshUnit::Inch;
   first.geoError = "old document import error";
   first.loadmap.drag = cryo::app::LoadMapDrag{};
@@ -152,6 +180,10 @@ int main() {
             first.bodyPresentation.generation == 0 &&
             !first.resultsPresentation.view.has_value() && first.adapter.numberFields.empty(),
         "Plate Lab unmount drops presentation caches, result feedback, and adapter drafts");
+  check(!first.loopApplyStatus.has_value() &&
+            cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::LoadMapBodies) == 0 &&
+            cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::Loop) == 0,
+        "Plate Lab unmount drops the loop apply status and the E13/P2 draft generations");
   check(second.stlUnit == MeshUnit::Mm && second.adapter.numberFields.empty(),
         "unmounting one Plate Lab instance leaves another instance untouched");
 
