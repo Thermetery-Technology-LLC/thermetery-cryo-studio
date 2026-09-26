@@ -315,6 +315,49 @@ PlateResultsView presentPlateResults(
     }
   }
 
+  // E13/P2 (D-E13-18) per-body readouts. Present IFF the engine emitted `sourceBodies` (the P0
+  // presence rule: the input carried bodies) — a present-but-EMPTY vector is preserved, exactly
+  // like `contacts`. An EXCLUDED body (cellCount 0: outside the plate, a non-planar mating face,
+  // or overlapped by an earlier body) says so in place of a temperature it does not have, and
+  // its tooltip names ONLY codes that actually fired (the A3/UB-2 rule).
+  if (result->sourceBodies.has_value()) {
+    view.sourceBodies.emplace();
+    view.sourceBodies->reserve(result->sourceBodies->size() * 2);
+    const std::string km2w = "K" + kMiddleDot + "mm" + kSuperscriptTwo + "/W";
+    for (const cryo::SourceBodyResult& body : *result->sourceBodies) {
+      if (body.cellCount == 0) {
+        std::string codes;
+        for (const std::string_view code :
+             {kSourceBodyOutsidePlate, kSourceBodyMatingNonplanar, kSourceBodyOverlap}) {
+          if (!hasWarning(result->warnings, code)) continue;
+          if (!codes.empty()) codes += ", ";
+          codes += std::string(code);
+        }
+        view.sourceBodies->push_back(
+            row(body.id, kEmDash + " not placed", PlateResultTone::Warning,
+                codes.empty() ? "not placed (see the warnings below)"
+                              : "not placed " + kEmDash + " see: " + codes));
+      } else {
+        // Composed readout ⇒ manifest-exempt (the contacts-row precedent). junctionTemp ==
+        // TpeakBody by the D-E13-5 contract, so "peak" is the honest label for it.
+        view.sourceBodies->push_back(
+            row(body.id,
+                fmtT(body.junctionTemp) + " peak " + kMiddleDot + " " + fmtT(body.TmeanBody) +
+                    " mean",
+                PlateResultTone::Hot,
+                fmt(body.appliedPower, 1) + " W over " + std::to_string(body.cellCount) +
+                    " cells " + kMiddleDot + " mating " + fmtT(body.TmatingAvg) + " " +
+                    kMiddleDot + " " + body.fidelity));
+      }
+      if (body.interfaceR.has_value()) {
+        view.sourceBodies->push_back(row("interface",
+                                         "R" + kDoublePrime + " " + fmt(*body.interfaceR, 1) +
+                                             " " + km2w + " " + kMiddleDot + " drop " +
+                                             fmtK(body.interfaceDrop)));
+      }
+    }
+  }
+
   // E5γ (D-E5-6) solve-for-power readout. Present IFF the result carried `solveForResult` (the
   // engine's presence rule — the SOLVEFOR_BAD_SOURCE path emits none, so no section).
   // `allowablePower`/`achievedJunctionTemp` are finite-guarded optionals (absent on a degenerate

@@ -135,6 +135,11 @@ struct PlateResultsReadyView {
   /// nullopt means the optional engine result field was absent; an empty vector preserves a
   /// present-but-empty field, matching JavaScript array truthiness in ResultsPanel.tsx.
   std::optional<std::vector<PlateResultRow>> contacts;
+  /// E13/P2 (D-E13-18): per-body readouts — present IFF the result carried `sourceBodies`, the
+  /// same nullopt-vs-empty distinction `contacts` keeps. Two rows per body at most: the junction
+  /// headline (or the "not placed" warning for an EXCLUDED body) and, when the body carried a
+  /// contact interface, its effective R″ + measured drop.
+  std::optional<std::vector<PlateResultRow>> sourceBodies;
   /// E5γ solve-for-power readout — present IFF the result carried `solveForResult`.
   std::optional<PlateSolveForView> solveFor;
   std::optional<PlateChannelsView> channels;

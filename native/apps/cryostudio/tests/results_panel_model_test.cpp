@@ -233,6 +233,116 @@ int main() {
           "E8β: the 'on IHS' detail row surfaces spread + split TIMs");
   }
 
+  // ==========================================================================================
+  // E13/P2 (D-E13-18) per-body result rows. Present-IFF the engine emitted `sourceBodies`; a
+  // placed body gets the peak/mean headline (+ an interface row when it carried one) and an
+  // EXCLUDED body says "not placed" with a tooltip naming ONLY codes that actually fired.
+  // ==========================================================================================
+  {
+    const std::string km2w = "K" + kMiddleDot + "mm" + kSuperscriptTwo + "/W";
+    result = readyResult();
+    check(!std::get<PlateResultsReadyView>(
+               cryostudio::ui::presentPlateResults(&result, false, nullptr))
+               .sourceBodies.has_value(),
+          "E13: an absent sourceBodies field stays absent");
+    result.sourceBodies = std::vector<cryo::SourceBodyResult>{};
+    {
+      const auto emptyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      const auto& emptyReady = std::get<PlateResultsReadyView>(emptyVariant);
+      check(emptyReady.sourceBodies.has_value() && emptyReady.sourceBodies->empty(),
+            "E13: a present-but-empty sourceBodies field is preserved (the contacts rule)");
+    }
+
+    cryo::SourceBodyResult die;
+    die.id = "gpu-0";
+    die.appliedPower = 100.0;
+    die.cellCount = 4800;
+    die.TmeanBody = 311.15;   // 38 °C
+    die.TpeakBody = 318.15;   // 45 °C
+    die.TmatingAvg = 308.15;  // 35 °C
+    die.interfaceR = 17.5;
+    die.interfaceDrop = 2.4;
+    die.junctionTemp = 318.15;
+    die.fidelity = "p1-in-matrix";
+    result.sourceBodies = std::vector<cryo::SourceBodyResult>{die};
+    {
+      const auto variant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      const auto& rows = *std::get<PlateResultsReadyView>(variant).sourceBodies;
+      check(rows.size() == 2, "E13: a placed body with an interface ⇒ two rows");
+      check(rows.size() == 2 && rows[0].label == "gpu-0" &&
+                rows[0].tone == PlateResultTone::Hot &&
+                rows[0].value == "45 " + kDegree + "C peak " + kMiddleDot + " 38 " + kDegree +
+                                     "C mean",
+            "E13: the body headline is peak · mean");
+      check(rows.size() == 2 &&
+                rows[0].tooltip ==
+                    std::optional<std::string>("100 W over 4800 cells " + kMiddleDot +
+                                               " mating 35 " + kDegree + "C " + kMiddleDot +
+                                               " p1-in-matrix"),
+            "E13: the body tooltip carries power, cells, the mating mean and the fidelity tier");
+      check(rows.size() == 2 && rows[1].label == "interface" &&
+                rows[1].tone == PlateResultTone::Default &&
+                rows[1].value == "R" + kDoublePrime + " 17.5 " + km2w + " " + kMiddleDot +
+                                     " drop 2.4 K",
+            "E13: the interface row carries the EFFECTIVE R″ and the measured drop");
+    }
+    // No interface ⇒ no second row.
+    {
+      cryo::SourceBodyResult bare = die;
+      bare.interfaceR.reset();
+      bare.interfaceDrop = 0.0;
+      bare.fidelity = "p0-geometry";
+      result.sourceBodies = std::vector<cryo::SourceBodyResult>{bare};
+      const auto variant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      check(std::get<PlateResultsReadyView>(variant).sourceBodies->size() == 1,
+            "E13: the interface row is present-IFF interfaceR");
+    }
+    // Excluded (cellCount 0): the tooltip names only the codes that FIRED.
+    {
+      cryo::SourceBodyResult dropped;
+      dropped.id = "gpu-1";
+      dropped.cellCount = 0;
+      result.sourceBodies = std::vector<cryo::SourceBodyResult>{dropped};
+      result.warnings.clear();
+      auto variant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      const auto& silent = *std::get<PlateResultsReadyView>(variant).sourceBodies;
+      check(silent.size() == 1 && silent[0].value == kEmDash + " not placed" &&
+                silent[0].tone == PlateResultTone::Warning &&
+                silent[0].tooltip ==
+                    std::optional<std::string>("not placed (see the warnings below)"),
+            "E13: an excluded body with no matching warning points at the list, not a code");
+
+      cryo::SimWarning overlap;
+      overlap.code = std::string(cryostudio::ui::kSourceBodyOverlap);
+      overlap.severity = cryo::WarningSeverity::Warning;
+      cryo::SimWarning unrelated;
+      unrelated.code = "SOURCE_BODY_TOO_THIN";  // fired, but NOT an exclusion reason
+      unrelated.severity = cryo::WarningSeverity::Warning;
+      result.warnings = {unrelated, overlap};
+      variant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      const auto& named = *std::get<PlateResultsReadyView>(variant).sourceBodies;
+      check(named.size() == 1 &&
+                named[0].tooltip == std::optional<std::string>("not placed " + kEmDash +
+                                                               " see: SOURCE_BODY_OVERLAP"),
+            "E13: the excluded tooltip lists only FIRED exclusion codes (A3/UB-2)");
+
+      cryo::SimWarning outside;
+      outside.code = std::string(cryostudio::ui::kSourceBodyOutsidePlate);
+      outside.severity = cryo::WarningSeverity::Warning;
+      result.warnings = {overlap, outside};  // engine order is irrelevant — the list order is fixed
+      variant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      const auto& both = *std::get<PlateResultsReadyView>(variant).sourceBodies;
+      check(both.size() == 1 &&
+                both[0].tooltip ==
+                    std::optional<std::string>("not placed " + kEmDash +
+                                               " see: SOURCE_BODY_OUTSIDE_PLATE, "
+                                               "SOURCE_BODY_OVERLAP"),
+            "E13: two fired codes join in the fixed OUTSIDE/NONPLANAR/OVERLAP order");
+      result.warnings.clear();
+    }
+    result.sourceBodies.reset();
+  }
+
   // E5γ solve-for-power presentation (mirror of resultsPanelModel.test.ts).
   result = readyResult();
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
@@ -966,6 +1076,13 @@ int main() {
             cryo::isRegisteredCode(std::string(cryostudio::ui::kTecUnsupportedMode)) &&
             cryo::isRegisteredCode(std::string(cryostudio::ui::kJetChfDropped)),
         "UI warning-code constants are registered engine codes (ui NOTE 7)");
+  // E13/P2 (D-E13-18): the four source-body codes the per-body rows and the pre-solve advisories
+  // key on — same gate, so an engine-side rename fails here instead of silently muting a tooltip.
+  check(cryo::isRegisteredCode(std::string(cryostudio::ui::kSourceBodyOutsidePlate)) &&
+            cryo::isRegisteredCode(std::string(cryostudio::ui::kSourceBodyMatingNonplanar)) &&
+            cryo::isRegisteredCode(std::string(cryostudio::ui::kSourceBodyOverlap)) &&
+            cryo::isRegisteredCode(std::string(cryostudio::ui::kSourceBodyModeUnsupported)),
+        "E13 source-body warning-code constants are registered engine codes");
   // No TEC configured ⇒ tec absent.
   check(!std::get<PlateResultsReadyView>(
              cryostudio::ui::presentPlateResults(&result, false, nullptr))
