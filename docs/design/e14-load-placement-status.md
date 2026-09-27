@@ -24,16 +24,31 @@ re-derive its pins. Rows the integrator DID re-derive carry the arithmetic.
 ```
 ctest --test-dir native/build/dev-linux-gcc -LE gpu
 99% tests passed, 1 tests failed out of 175
-Total Test time (real) = 999.65 sec
+Total Test time (real) = 938.52 sec
 The following tests FAILED:
-	189 - cryostudio::solver_thread (Failed)
+	190 - cryostudio::solver_thread (Failed)
 ```
+
+(Re-run 2026-09-27 after the follow-up round below; the integration round reported the identical
+`1 of 175` at 999.65 sec and index 189. The index moved 189 → 190 only because the follow-up
+registered one new **gpu-labelled** test earlier in the list — `-LE gpu` still runs 175.)
 
 ```
 DISPLAY=:1 ctest --test-dir native/build/dev-linux-gcc -L gpu
-100% tests passed, 0 tests failed out of 14
-Total Test time (real) =  38.34 sec
+100% tests passed, 0 tests failed out of 15
+Total Test time (real) =  41.41 sec
 ```
+
+(14 → 15: the follow-up round added `gpu::plate_load_face_parity`, the M2 (x) second half. It
+**Passed — it did not SKIP** — at 3.28 s; see §C3d. Still no SKIPs anywhere in the gpu run.)
+
+**Follow-up round, 2026-09-27 — the two genuine gaps closed.** (1) M2 acceptance (x)'s GPU half
+(§C3d, new `gpu::plate_load_face_parity`); (2) the loop-station bodies+channels refusal that M0 had
+made inconsistent (lifted in `plate_loop.cpp`, gated by `coupled::plate_loop` (m)). Both rows below
+carry the realized evidence. Both headline runs above and the byte freeze below were **re-run after
+those changes**, on a fully rebuilt tree at `-Werror`: same 1-of-175 failure (the declared arm64 CHF
+drift, and nothing else), 15/15 gpu, and the canonical dump still
+`sha256 c4c1a152b4eb978a3660727eb006409b4358107be66d735ff45423e6ff65fe02` at 597,286 B.
 
 `cryostudio::solver_thread` is the **declared pre-existing arm64 CHF drift**, character-identical to
 what all seven lanes reported independently:
@@ -135,7 +150,7 @@ package-lock.json` ⇒ EMPTY.
 | (vii) pedestal fixture: skyline landing, `LOAD_FACE_NON_PLANAR` | **PASS** | `voxelize-face-load-pedestal.json` (10×10×6, solidCount 432, solidHash 4bb11915); per-face landed sets order-equal and pinned `==`. |
 | (viii) overhang ⇒ `LOAD_FOOTPRINT_QUANTIZED` | **PASS** | 8 cells, landedArea 8.0e-6 m² vs authored 1.6e-5 m², fluxDensity 1.25e7 W/m² — the 2× silent-clip hazard, now reported. |
 | (ix) web round-trip + unexecutable guard; `src/engine` diff EMPTY | **PASS** | `npx vitest run src/store` ⇒ 20 files / **302 tests** passed. `git diff --stat -- src/engine` EMPTY. |
-| (x) thread replay; GPU vs CPU ≤ 1e-3 K | **PARTIAL — thread half PASS, GPU half NOT RUN** | Thread replay green (§D). **The GPU-vs-CPU half on a +z case was never run, by M2 or by integration.** `plate::load_face` is a cpu-labelled ctest; adding a `gpu::` sibling is ~30 lines against the existing `plate_couple_gpu_parity` pattern. **Carried forward as the one outstanding M2 acceptance bullet.** |
+| (x) thread replay; GPU vs CPU ≤ 1e-3 K | **PASS — both halves, 2026-09-27** | Thread replay green (§D). The GPU half now runs as **`gpu::plate_load_face_parity`** (`native/libs/plate/tests/load_face_gpu_parity_test.cpp`, gpu-labelled, `SKIP_RETURN_CODE 125`, so CI's `-LE gpu` is unaffected) on the M2 (v) +z rig verbatim. **Realized on the GB10, at BOTH sides of the GPU multigrid floor:** dx = 1 mm (28,800 cells, below `kMgMinCoarseN` ⇒ Chebyshev) `\|ΔT\|∞ = 0 K` over 23,200 finite cells — the published f32 field is **bit-identical** across backends — Tmax rel **2.70e-14**, Rjc rel **1.15e-13**; dx = 0.5 mm (230,400 cells, **V-cycle engaged**) `\|ΔT\|∞ = 3.051758e-05 K` (exactly 1 f32 ULP at 330 K, 32.8× headroom under the 1e-3 K gate), Tmax rel **1.19e-12**, Rjc rel **1.55e-11**. Full numbers in §C3d. |
 | Demo: six-face dump with realized isotropy spread | **PASS** | §C3b. |
 | **THE RAM CASE (owner's scope instruction)** | **PASS, re-derived** | §C3. |
 
@@ -230,12 +245,12 @@ count) then `region gpu-1.hot 224 cells` (M1's pinned dx=1 mm count).
 | Item | Why |
 |---|---|
 | `npm run goldens:check` clean exit 0 | Needs a **node-24** box. On this machine (node v22.22.2) all 48 cases differ at the `nodeMajor` provenance field alone, zero numeric drift, zero files modified. Note that the lanes' "src/ is untouched" argument no longer holds at integration — see the honesty note above. |
-| M2 (x) second half: GPU vs CPU ≤ 1e-3 K on a **+z face load** | Never run, by M2 or by integration. `plate::load_face` is cpu-labelled. ~30 lines against the `plate_couple_gpu_parity` pattern. **The one outstanding acceptance bullet in this round.** |
+| ~~M2 (x) second half: GPU vs CPU ≤ 1e-3 K on a **+z face load**~~ | **CLOSED 2026-09-27** — `gpu::plate_load_face_parity`. See the M2 (x) row and §C3d. |
 | M5 demo: interactive hover walkthrough | Headless coverage only; no mouse-driven walkthrough or screenshot. |
 | Q6 demo: interactive card walkthrough | Smoke launch only (12 s, no crash). |
 | Supercritical-specific body test | The E7ζ orchestrator got the identical edits and `plate::supercritical_unit` passes, but nothing exercises a body under a **supercritical** run. |
 | GPU-backend body+channels parity | Not run; not in M0's acceptance. |
-| LOOP-STATION refusal for bodies+channels | `libs/coupled/src/plate_loop.cpp` still emits `LOOP_STATION_UNSUPPORTED` for bodies-with-channels, now **inconsistent with the single-plate path** M0 just enabled. Left green and untouched (out of M0's stated gate). `plate_loop_config.cpp` already scales `body.power` per station, so the plumbing exists — this should be lifted next. |
+| ~~LOOP-STATION refusal for bodies+channels~~ | **CLOSED 2026-09-27** — lifted at `native/libs/coupled/src/plate_loop.cpp:185` (the arm is gone; the replacing comment records why). Every other station refusal is untouched and still gated: flooded pool, bath, solve-for, empty branches, missing table. New gate **(m)** in `coupled::plate_loop` (`native/libs/coupled/tests/plate_loop_test.cpp:873-988`): a one-branch/one-station R134a loop whose station is the sample plate carrying ONE 20×20×2 mm die at 100 W and NO rects — `ok`, **zero** loop-level warnings, `plateSolves == 1`, station `duty == plate.channels->duty` (`==`) at **100.00154990134078 W**, `dP == totalDP` at **97.019235297476627 Pa**, `powerRequested == 100.0`, the per-body readout present (`cellCount == 800`, `appliedPower == 100.0`, `grid.nz == 10`, TpeakBody **283.73998136480571 K**, TmatingAvg **282.607380057885 K**, Tmax **283.73998136480571 K**), and `SOURCE_BODY_MODE_UNSUPPORTED` absent. The gate additionally proves the equivalence the refusal was breaking: the station's plate is **bitEqualF32** to the standalone `simulatePlate` run of the same input, with `Tmax`/`Rjc`/duty/body readout `==` and warnings identical in content AND order. `coupled::coupled_golden` (7 cases) and `coupled::coupled_parallel` re-run unchanged. The stale `simulate_prep.hpp:571` comment that still claimed the loop refuses was corrected with it. |
 | D-E14-16 eps-convention audit | Declared per consumer by the lanes; not independently audited by integration. |
 | Q1 fixture unit mismatch (observation, not a defect) | `native/tests/fixtures/modules/legacy_cli/box-plate.stl` is authored in **metres** (0.060 × 0.050 × 0.020) because the legacy CLI `--mesh` path does not rescale, while `importStlIntoApp` unconditionally applies `scaleMesh(1e-3)`. So that fixture cannot double as an `--import-stl` demo — it collapses sub-voxel to `NO_SOLID_VOXELS`. **Pre-existing and unrelated to the loadFace default**: reproduced identically on the Q1 lane binary without the fourth-door fix. |
 | Plan prose vs M2 (v) | The plan estimates the wetting effect at "about 1.3 %" (a per-face conductance figure); the realized whole-plate Tmax response is **6.30 K**, ~24 % of the junction rise. Somebody should decide whether the prose wants updating. |
@@ -334,6 +349,66 @@ $BIN --open probe-union.design.json --plate-use-sample --run-plate --dump-plate-
 
 (die-region fixture + one `+x` face load.) `ok=1`, Tmax 297.08 K. Rows, in the documented order:
 `("rect","side-posx",120)` then `("region","gpu-1.hot",224)`.
+
+### C3d — M2 (x) second half: GPU vs CPU on a **+z FACE LOAD**
+
+```
+ctest --test-dir native/build/dev-linux-gcc -L gpu -R plate_load_face_parity --output-on-failure
+# or directly:
+native/build/dev-linux-gcc/libs/plate/plate_load_face_gpu_parity_test
+```
+
+Rig = the M2 (v) rig **verbatim**: the 60×60×8 mm sample plate, copper 390, `AllExceptBase`,
+`hCoolant` 5000, `Tcoolant` 300, one 20 × 20 mm `LoadFaceDir::PosZ` rect at 200 W,
+`tolerance = 1e-12`. Run at TWO resolutions on purpose — the sample plate at dx = 1 mm is 28,800
+cells, **below** the shipped GPU multigrid floor `kMgMinCoarseN = 30000`, so it degenerates to the
+Chebyshev apply and would be a vacuous test of the DEFAULT preconditioner; dx = 0.5 mm (230,400
+cells) clears the floor. This is `couple_gpu_parity_test.cpp:212-228`'s reasoning applied to a face
+load.
+
+```
+E14/M2 (x) +z FACE LOAD GPU-vs-CPU parity (gpu — NVIDIA GB10 [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50])
+  gates: |dT|inf <= 1e-03 K on the f32 field, Tmax/Rjc/TbaseAvg <= 1e-09 relative on the f64 scalars
+REALIZED 1.0mm(cheb)    |dT|inf = 0 K over 23200 finite cells — the published f32 field is BIT-IDENTICAL across backends (observed, not gated)
+REALIZED 1.0mm(cheb)    Tmax cpu 330.42546764327255  gpu 330.42546764326363  rel 2.700886e-14
+REALIZED 1.0mm(cheb)    Rjc  cpu 0.12364102516540328  gpu 0.12364102516538907  rel 1.149364e-13
+REALIZED 1.0mm(cheb)    TbaseAvg rel 8.752461e-15   iterations cpu=351 gpu=150   cells=28800 (mg=0)
+REALIZED 1.0mm(cheb)    placement row: rect/top cells=400 landedArea=0.00039999999999999996 fluxDensity=500000.00000000006 wettedArea=0.0051199999999999996
+REALIZED 0.5mm(mg)      |dT|inf = 3.051758e-05 K over 185600 finite cells (gate 1e-03, headroom 32.8x)
+REALIZED 0.5mm(mg)      Tmax cpu 330.43993792699462  gpu 330.43993792738866  rel 1.192467e-12
+REALIZED 0.5mm(mg)      Rjc  cpu 0.12417562957179996  gpu 0.12417562957372752  rel 1.552282e-11
+REALIZED 0.5mm(mg)      TbaseAvg rel 1.186793e-12   iterations cpu=721 gpu=50   cells=230400 (mg=1)
+REALIZED 0.5mm(mg)      placement row: rect/top cells=1600 landedArea=0.00039999999999999996 fluxDensity=500000.00000000006 wettedArea=0.0051199999999999996
+```
+
+**Gates, and why these two tiers.** The published field is gated at M2 (x)'s own **1e-3 K**; the
+**f64** scalars Tmax / Rjc / TbaseAvg are gated at **1e-9 relative**, the tier
+`load_face_test.cpp`'s `kMirrorRjcRelTol` already applies to those same two scalars (they are
+computed from the f64 solution at `simulate_prep.hpp:180-231`, before the f32 publish, so unlike
+the FIELD they can carry a band tighter than an f32 ULP). Realized worst across both cases:
+**1.552282e-11** relative (Rjc at 0.5 mm) — **64× inside** the 1e-9 tier; the other five scalar
+comparisons sit between 8.75e-15 and 1.19e-12, i.e. 840× to 10⁵× inside it. Nothing was weakened
+to get there, and nothing had to be: the GPU path honours a face load without qualification.
+
+**Hand check of the 0.5 mm field number.** 3.051758e-05 K is exactly 2⁻¹⁵ = one f32 ULP at 330 K
+(2⁸ · 2⁻²³ = 3.0517578125e-05), i.e. the two backends' published fields differ by at most a single
+last-place bit — the floor the f32 contract allows, not a convergence gap.
+
+**What is actually gated besides the two numbers** (a parity gate agrees trivially if the load
+never landed, or landed on the BOTTOM — the shipped convention this lane exists to break): the
+placement row is pinned `==` per case (400 cells at 1 mm, 1600 at 0.5 mm, both 4.0e-4 m² landed,
+depthSpan 1), `appliedPower == 200.0`, `LOAD_FACE_UNWETTED` fires exactly once on each backend (the
+D-E14-8 mask engaged on the +z face — a `-z` load would not do this), `energyBalance.relError <
+1e-8`, the finite-cell count of the comparison is pinned `==` (23,200 / 185,600), the
+`loadPlacements` row and `wettedArea` are `==` across backends, and the GPU is byte-identical
+against ITSELF on a same-device rerun. Cross-backend byte identity is **observed and printed, never
+gated** — the GPU CG iteration count is chunk-quantized (cpu 351 vs gpu 150; cpu 721 vs gpu 50), so
+the trajectory may legitimately differ and round elsewhere.
+
+**Surprise worth recording:** at dx = 1 mm the two backends agree to **zero ULP on every one of the
+23,200 finite cells** despite taking 351 vs 150 iterations. The f32 publish quantizes away a f64
+disagreement of order 1e-12 relative, so bit-identity here is the f32 contract hiding a real (tiny)
+difference — which is exactly why the f64 scalars carry the tight gate and the field does not.
 
 ### C4 — Q1: legacy CLI import default
 
