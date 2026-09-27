@@ -97,82 +97,28 @@ VoxelGridEstimate voxelGridEstimate(const std::array<double, 3>& extents, double
   return {nx, ny, nz, boundedGridProduct(nx, ny, nz)};
 }
 
-VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
-                         std::optional<int64_t> maxTotalCells,
-                         std::optional<int64_t> maxSolidCells) {
-  std::vector<cryo::SimWarning> warnings;
-  if (!std::isfinite(voxelSize) || voxelSize <= 0) {
-    VoxelizeOutcome out;
-    out.ok = false;
-    out.error = "Invalid voxel size " + std::to_string(voxelSize) + " m";
-    out.warnings = std::move(warnings);
-    return out;
-  }
-  if (mesh.positions.empty()) {
-    VoxelizeOutcome out;
-    out.ok = false;
-    out.error = "Mesh has no triangles";
-    out.warnings = std::move(warnings);
-    return out;
-  }
-  // D-V4-2: effective total-cell cap (nullopt ⇒ 2.5M default, byte-identical). Refuse a cap above
-  // the structural ceiling — index arithmetic would overflow (mirror of the TS voxelize).
-  const int64_t cap = maxTotalCells.value_or(MAX_TOTAL_CELLS);
-  if (cap > MAX_STRUCTURAL_CELLS) {
-    warnings.push_back(
-        {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Grid cell cap exceeds structural limit"});
-    VoxelizeOutcome out;
-    out.ok = false;
-    out.error = "Grid cell cap exceeds structural limit";
-    out.warnings = std::move(warnings);
-    return out;
-  }
-  // D-V4-7: effective solid-cell cap (nullopt ⇒ 600k default, byte-identical). Refuse a cap above
-  // the structural ceiling identically to maxTotalCells — the EXISTING GRID_CAP_UNSUPPORTED code
-  // (mirror of the TS voxelize; the message names the solid cap it rejected, code-only for parity).
-  const int64_t solidCap = maxSolidCells.value_or(MAX_SOLID_CELLS);
-  if (solidCap > MAX_STRUCTURAL_CELLS) {
-    warnings.push_back(
-        {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Solid cell cap exceeds structural limit"});
-    VoxelizeOutcome out;
-    out.ok = false;
-    out.error = "Solid cell cap exceeds structural limit";
-    out.warnings = std::move(warnings);
-    return out;
-  }
+// ---------------------------------------------------------------------------
+// E14/M3 (D-E14-13) — rasterizeMeshInto: the mesh → solid inner loop of voxelize(), with the grid
+// GIVEN rather than derived. PURE EXTRACTION: every line below is verbatim carry from the inline
+// loop voxelize() used to hold — the triangle bucketing, the JITTERS ladder, the signed-winding
+// intervals, the zEps collapse, the bucket-order-dependent stable_sort tie-break and the
+// ascending-block counter reduction — with `ox/oy/oz/nx/ny/nz/dx` now parameters and the mask
+// owned by the caller.
+//
+// THE TRAP (D-E14-13), recorded because it is the one thing that decides byte identity: `xyScale`
+// and `denomEps` are derived from the MESH bbox, not from the grid extent. They coincide in
+// voxelize() only because origin == bbox min there. They stay MESH-derived here, so the
+// vertical-wall threshold a mesh gets is a property of the mesh and not of whatever grid it is
+// being rasterized into (M4 rasterizes a component mesh into the plate's grid).
+// ---------------------------------------------------------------------------
+RasterizeStats rasterizeMeshInto(std::vector<uint8_t>& solid, const cryo::TriangleMesh& mesh,
+                                 double ox, double oy, double oz, int64_t nx, int64_t ny,
+                                 int64_t nz, double dx) {
   const Bounds bounds = meshBounds(mesh.positions);
   const double* min = bounds.min;
   const double* max = bounds.max;
-  for (int a = 0; a < 3; a++) {
-    if (!std::isfinite(min[a]) || !std::isfinite(max[a])) {
-      VoxelizeOutcome out;
-      out.ok = false;
-      out.error = "Mesh bounding box is not finite";
-      out.warnings = std::move(warnings);
-      return out;
-    }
-  }
-  const double dx = voxelSize;
-  const VoxelGridEstimate estimate =
-      voxelGridEstimate({max[0] - min[0], max[1] - min[1], max[2] - min[2]}, dx);
-  const int64_t nx = estimate.nx;
-  const int64_t ny = estimate.ny;
-  const int64_t nz = estimate.nz;
-  const int64_t total = estimate.total;
-  if (total > cap) {
-    warnings.push_back({"GRID_TOO_LARGE", cryo::WarningSeverity::Critical, "Voxel grid too large"});
-    VoxelizeOutcome out;
-    out.ok = false;
-    out.error = "Voxel grid too large";
-    out.warnings = std::move(warnings);
-    return out;
-  }
-
   const std::vector<float>& positions = mesh.positions;
   const int64_t triCount = static_cast<int64_t>(positions.size()) / 9;
-  const double ox = min[0];
-  const double oy = min[1];
-  const double oz = min[2];
 
   // --- bucket triangles into the XY grid by XY bbox ---------------------------
   std::vector<std::vector<int64_t>> buckets(static_cast<size_t>(nx * ny));
@@ -205,7 +151,6 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
   const double xyScale = std::max(max[0] - min[0], std::max(max[1] - min[1], dx));
   const double denomEps = 1e-14 * xyScale * xyScale;
 
-  std::vector<uint8_t> solid(static_cast<size_t>(total), 0);
   int64_t solidCount = 0;
   int64_t parityColumns = 0;
   const int64_t nxny = nx * ny;
@@ -380,6 +325,92 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
     parityColumns += blockParity[b];
   }
 
+  return {solidCount, parityColumns};
+}
+
+VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
+                         std::optional<int64_t> maxTotalCells,
+                         std::optional<int64_t> maxSolidCells) {
+  std::vector<cryo::SimWarning> warnings;
+  if (!std::isfinite(voxelSize) || voxelSize <= 0) {
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Invalid voxel size " + std::to_string(voxelSize) + " m";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+  if (mesh.positions.empty()) {
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Mesh has no triangles";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+  // D-V4-2: effective total-cell cap (nullopt ⇒ 2.5M default, byte-identical). Refuse a cap above
+  // the structural ceiling — index arithmetic would overflow (mirror of the TS voxelize).
+  const int64_t cap = maxTotalCells.value_or(MAX_TOTAL_CELLS);
+  if (cap > MAX_STRUCTURAL_CELLS) {
+    warnings.push_back(
+        {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Grid cell cap exceeds structural limit"});
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Grid cell cap exceeds structural limit";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+  // D-V4-7: effective solid-cell cap (nullopt ⇒ 600k default, byte-identical). Refuse a cap above
+  // the structural ceiling identically to maxTotalCells — the EXISTING GRID_CAP_UNSUPPORTED code
+  // (mirror of the TS voxelize; the message names the solid cap it rejected, code-only for parity).
+  const int64_t solidCap = maxSolidCells.value_or(MAX_SOLID_CELLS);
+  if (solidCap > MAX_STRUCTURAL_CELLS) {
+    warnings.push_back(
+        {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Solid cell cap exceeds structural limit"});
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Solid cell cap exceeds structural limit";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+  const Bounds bounds = meshBounds(mesh.positions);
+  const double* min = bounds.min;
+  const double* max = bounds.max;
+  for (int a = 0; a < 3; a++) {
+    if (!std::isfinite(min[a]) || !std::isfinite(max[a])) {
+      VoxelizeOutcome out;
+      out.ok = false;
+      out.error = "Mesh bounding box is not finite";
+      out.warnings = std::move(warnings);
+      return out;
+    }
+  }
+  const double dx = voxelSize;
+  const VoxelGridEstimate estimate =
+      voxelGridEstimate({max[0] - min[0], max[1] - min[1], max[2] - min[2]}, dx);
+  const int64_t nx = estimate.nx;
+  const int64_t ny = estimate.ny;
+  const int64_t nz = estimate.nz;
+  const int64_t total = estimate.total;
+  if (total > cap) {
+    warnings.push_back({"GRID_TOO_LARGE", cryo::WarningSeverity::Critical, "Voxel grid too large"});
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Voxel grid too large";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+
+  const double ox = min[0];
+  const double oy = min[1];
+  const double oz = min[2];
+
+  // E14/M3 (D-E14-13): the rasterizer proper now lives in rasterizeMeshInto, which takes the grid
+  // as GIVEN. voxelize() stays the thin wrapper that DERIVES that grid from its one mesh (origin ==
+  // bbox min, shape from voxelGridEstimate, both caps above and below) — a pure extraction, so the
+  // mask, solidCount and parityColumns below are bit-for-bit what the inline loop produced.
+  std::vector<uint8_t> solid(static_cast<size_t>(total), 0);
+  const RasterizeStats stats = rasterizeMeshInto(solid, mesh, ox, oy, oz, nx, ny, nz, dx);
+  const int64_t solidCount = stats.solidCount;
+  const int64_t parityColumns = stats.parityColumns;
   if (parityColumns > 0) {
     warnings.push_back({"MESH_PARITY", cryo::WarningSeverity::Warning, "mesh may not be watertight"});
   }
