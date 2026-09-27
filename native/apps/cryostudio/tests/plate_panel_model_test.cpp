@@ -186,7 +186,9 @@ int main() {
   // ==========================================================================================
   {
     const std::string em = "\xE2\x80\x94";  // U+2014
-    const std::string head = "3-D bodies solve on the plain uniform-h base only " + em + " with ";
+    // E14/M0: the head names BOTH supported bases — bodies solve under internal channels now.
+    const std::string head =
+        "3-D bodies solve on the plain uniform-h base and internal channels only " + em + " with ";
 
     cryo::SourceBodySpec die;
     die.id = "gpu-0";
@@ -203,20 +205,18 @@ int main() {
     check(!sourceBodyModeNote(plate).has_value(),
           "modeNote: bodies on a plain uniform-h base ⇒ no note");
 
+    // E14/M0 (D-E13-21, owner Q5): channels is NOT an arm any more — bodies solve under internal
+    // channels, and the engine's SOURCE_BODY_MODE_UNSUPPORTED arm was lifted with it.
     plate.channels.enabled = true;
-    check(sourceBodyModeNote(plate) ==
-              std::optional<std::string>(
-                  head + "channels the solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove the "
-                         "bodies, or turn channels off."),
-          "modeNote: the channels arm, byte-pinned");
+    check(!sourceBodyModeNote(plate).has_value(),
+          "modeNote: E14/M0 — channels alone is no longer an arm (bodies solve under channels)");
 
     plate.ihsBlock = cryo::IhsBlockSpec{0.01, 0.01, 0.04, 0.04, 3.0};
     check(sourceBodyModeNote(plate) ==
               std::optional<std::string>(
-                  head + "an IHS slab and channels the solve refuses "
-                         "(SOURCE_BODY_MODE_UNSUPPORTED). Remove the bodies, or turn an IHS slab "
-                         "and channels off."),
-          "modeNote: two arms join with ' and ', IHS first");
+                  head + "an IHS slab the solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove "
+                         "the bodies, or turn an IHS slab off."),
+          "modeNote: the IHS arm alone, byte-pinned (channels alongside it is silent)");
 
     cryo::HeatSourceRect tecRect;
     tecRect.x = 0.0;
@@ -231,11 +231,10 @@ int main() {
     plate.wettedMode = cryo::WettedMode::FloodedPool;
     check(sourceBodyModeNote(plate) ==
               std::optional<std::string>(
-                  head + "an IHS slab, channels, a TEC stage, solve-for and a flooded pool the "
+                  head + "an IHS slab, a TEC stage, solve-for and a flooded pool the "
                          "solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove the bodies, or "
-                         "turn an IHS slab, channels, a TEC stage, solve-for and a flooded pool "
-                         "off."),
-          "modeNote: five arms in the FIXED order, ', ' then a final ' and '");
+                         "turn an IHS slab, a TEC stage, solve-for and a flooded pool off."),
+          "modeNote: four arms in the FIXED order, ', ' then a final ' and ' (channels dropped)");
     plate.wettedMode = cryo::WettedMode::Bath;
     check(sourceBodyModeNote(plate).has_value() &&
               sourceBodyModeNote(plate)->find("and a bath the solve refuses") != std::string::npos,

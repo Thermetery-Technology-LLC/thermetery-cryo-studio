@@ -282,6 +282,16 @@ cryo::PlateSimResult simulatePlateForward(
         spargs.neumann = neumann;
         spargs.appliedPower = appliedPower;
         spargs.backend = be;
+        // E14/M0 (D-E13-21): the body trio, fed ONLY when bodies were actually placed. The gate is
+        // `bodiesActive`, NOT `addedLayers > 0`: an IHS slab also augments the grid, and the
+        // coupled orchestrators have always run it at baseLayers = 0 — feeding them the IHS
+        // addedLayers would MOVE a shipped population. Bodies refuse alongside an IHS slab
+        // (simulate_prep.hpp), so under `bodiesActive` addedLayers is purely the body augment.
+        if (prep.bodiesActive) {
+          spargs.addedLayers = addedLayers;
+          spargs.cellK = prep.cellK;
+          spargs.interfaces = prep.interfaceFaces;
+        }
         if (onProgress) spargs.onProgress = onProgress;
         const SinglePhaseCoupleOutcome outcome = runSinglePhaseChannels(spargs);
         if (outcome.ok) {
@@ -307,7 +317,11 @@ cryo::PlateSimResult simulatePlateForward(
               input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks, appliedPower,
               droppedPower, outcome.wettedArea, faceArea, warnings,
               // Rjc against the coolant inlet temperature (the meaningful single-phase reference).
-              input.channels->inletTemperature);
+              input.channels->inletTemperature,
+              // E14/M0 (D-E13-21 breakage 3): no TEC fold on this path (TEC_UNSUPPORTED_MODE
+              // above), and the per-body readouts. EMPTY bodyTracks ⇒ finalizeResult's
+              // `!bodyTracks->empty()` guard leaves `sourceBodies` absent — byte-identical.
+              nullptr, &prep.bodyTracks);
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
@@ -332,6 +346,11 @@ cryo::PlateSimResult simulatePlateForward(
         scargs.neumann = neumann;
         scargs.appliedPower = appliedPower;
         scargs.backend = be;
+        if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
+          scargs.addedLayers = addedLayers;
+          scargs.cellK = prep.cellK;
+          scargs.interfaces = prep.interfaceFaces;
+        }
         if (onProgress) scargs.onProgress = onProgress;
         const SupercriticalCoupleOutcome outcome = runSupercriticalChannels(scargs);
         if (outcome.ok) {
@@ -357,7 +376,8 @@ cryo::PlateSimResult simulatePlateForward(
               input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks, appliedPower,
               droppedPower, outcome.wettedArea, faceArea, warnings,
               // Rjc against the coolant inlet temperature (the meaningful supercritical reference).
-              input.channels->inletTemperature);
+              input.channels->inletTemperature,
+              nullptr, &prep.bodyTracks);  // E14/M0 (D-E13-21 breakage 3) — empty ⇒ no block.
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
@@ -374,6 +394,11 @@ cryo::PlateSimResult simulatePlateForward(
       cargs.neumann = neumann;
       cargs.appliedPower = appliedPower;
       cargs.backend = be;
+      if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
+        cargs.addedLayers = addedLayers;
+        cargs.cellK = prep.cellK;
+        cargs.interfaces = prep.interfaceFaces;
+      }
       if (onProgress) cargs.onProgress = onProgress;
       const CoupleOutcome outcome = runCoupledChannels(cargs);
       if (outcome.ok) {
@@ -400,7 +425,9 @@ cryo::PlateSimResult simulatePlateForward(
         cryo::PlateSimResult result =
             finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower,
                            contactTracks, appliedPower, droppedPower, outcome.wettedArea,
-                           faceArea, warnings);
+                           faceArea, warnings, std::nullopt, nullptr,
+                           // E14/M0 (D-E13-21 breakage 3) — empty bodyTracks ⇒ no block.
+                           &prep.bodyTracks);
         progress(100, "done");
         result.channels = outcome.channels;
         result.provenance = outcome.provenance;

@@ -487,18 +487,25 @@ inline PreparedPlate preparePlate(
   }
   // E13/P0 (D-E13-1/2/3): source bodies — hung from the plate's bottom bbox plane AFTER
   // voxelization and BEFORE void classification (the IHS augment slot). Empty ⇒ this block is
-  // inert and the grid untouched (byte-identical). P0 scope is the plain E0 uniform-h base; every
-  // other composition refuses loudly rather than dropping heat (D-E13-3).
+  // inert and the grid untouched (byte-identical). Scope is the plain E0 uniform-h base PLUS
+  // internal channels (E14/M0, D-E13-21 / owner Q5 2026-09-26); every other composition refuses
+  // loudly rather than dropping heat (D-E13-3).
   if (!input.sourceBodies.empty()) {
     bool anyTec = false;
     for (const cryo::HeatSourceRect& rect : input.load.sources)
       if (rect.tec.has_value()) anyTec = true;
-    if (input.ihsBlock.has_value() || input.channels.has_value() || input.solveFor.has_value() ||
-        input.bath.has_value() || input.wettedMode == cryo::WettedMode::FloodedPool ||
+    // E14/M0: `input.channels` is NO LONGER an arm — bodies now compose with the E1 / single-phase
+    // / supercritical orchestrators (they take `addedLayers` so body faces stay adiabatic, and
+    // `cellK`/`interfaces` so per-body materials and TIM resistances reach the matrix). The IHS,
+    // TEC, solve-for, flooded-pool and bath arms STAY: each is a composition no lane has earned
+    // yet, and dropping one silently would drop heat. The transient march keeps its own refusal
+    // (transient.cpp), and a loop STATION still refuses bodies+channels (plate_loop.cpp, P2c).
+    if (input.ihsBlock.has_value() || input.solveFor.has_value() || input.bath.has_value() ||
+        input.wettedMode == cryo::WettedMode::FloodedPool ||
         input.wettedMode == cryo::WettedMode::Bath || anyTec) {
       const std::string msg =
-          "source bodies (E13/P0) support the plain uniform-h base only — not with an IHS slab, "
-          "channels, TEC, solve-for, flooded pool or bath; solve refused.";
+          "source bodies support the plain uniform-h base and internal channels only — not with "
+          "an IHS slab, TEC, solve-for, flooded pool or bath; solve refused.";
       warnings.push_back(W("SOURCE_BODY_MODE_UNSUPPORTED", WarningSeverity::Critical, msg));
       p.refusal = gridResult(vox.grid, std::move(warnings), msg);
       return p;

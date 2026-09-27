@@ -17,7 +17,9 @@
 // ============================================================================================
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -64,6 +66,23 @@ struct CoupleArgs {
   /// Per-outer-evaluation hook (incl. the bootstrap, evalIndex 0). Never called during the
   /// final polish solve. No effect on solver math — purely the golden observation seam.
   std::function<void(const OuterEvaluationStep&)> onOuterEvaluation;
+
+  // --- E14/M0 (D-E13-21): source bodies under channels. All three are DEFAULTED and declared
+  //     LAST (the E5α arity rule), and all three are fed only when `prep.bodiesActive`, so an
+  //     unchanged caller keeps the shipped values and this orchestrator is byte-identical.
+
+  /// `collectBoundaryFaces` baseLayers (D-E8γ-1): the number of body-augment layers below the
+  /// plate's bottom bbox plane. Every face at k < addedLayers, plus the −z face at
+  /// k == addedLayers, is LOAD-FACE-EXCLUDED — never wetted, never ambient. 0 ⇒ byte-identically
+  /// the shipped isBottomPlane rule (WITHOUT it a body's side/bottom faces and the lifted plate
+  /// bottom take the ambient Robin and the die is cooled by room air).
+  int64_t addedLayers{0};
+  /// Optional PER-CELL conductivity (D-E13-6/7), forwarded verbatim to every ConductionProblem
+  /// this orchestrator builds. ABSENT (null or empty) ⇒ the uniform `input.material.k` and the
+  /// scalar-G operator, byte-identical.
+  std::shared_ptr<const std::vector<double>> cellK;
+  /// Contact interfaces placed IN the matrix (D-E13-4), forwarded verbatim. Empty ⇒ untouched.
+  std::vector<cryo::conduction::InterfaceFace> interfaces;
 };
 
 struct CoupleOutcome {

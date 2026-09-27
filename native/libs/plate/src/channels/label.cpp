@@ -240,9 +240,11 @@ static std::array<int64_t, 3> ijk(const VoxelGrid& grid, int64_t idx) {
  */
 ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t>& cls,
                                 const std::vector<int32_t>& compIdIn, int32_t count,
-                                const cryo::PortRegion& inlet, const cryo::PortRegion& outlet) {
+                                const cryo::PortRegion& inlet, const cryo::PortRegion& outlet,
+                                int64_t baseLayers) {
   const std::vector<uint8_t>& solid = grid.solid;
   const int64_t total = static_cast<int64_t>(grid.nx) * grid.ny * grid.nz;
+  const int64_t nxnyPorts = static_cast<int64_t>(grid.nx) * grid.ny;
   std::vector<cryo::SimWarning> warnings;
   // compId is mutated in place (mouth cells adopt an adjacent component) — mirror the TS which
   // writes back into the caller's Int32Array. Work on a local copy.
@@ -274,6 +276,11 @@ ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t
     for (int64_t idx = 0; idx < total && !leaks; idx++) {
       if (solid[static_cast<size_t>(idx)] != CELL_SOLID) continue;
       if (cls[static_cast<size_t>(idx)] != VOID_OUTSIDE) continue;
+      // E14/M0 (D-E13-21, fourth breakage): the body-augment space below the plate's bottom bbox
+      // plane is room air by construction, never a channel. A port box flush with the plate
+      // bottom is 6-adjacent to it, so without this skip a sealed plate reports a leak the
+      // moment a die is hung under it. baseLayers = 0 ⇒ the scan is the shipped one, verbatim.
+      if (baseLayers > 0 && idx / nxnyPorts < baseLayers) continue;
       const std::array<int64_t, 3> ijk0 = ijk(grid, idx);
       const int64_t i = ijk0[0], j = ijk0[1], k = ijk0[2];
       if (cellCenterInRegion(grid, region, i, j, k)) {
