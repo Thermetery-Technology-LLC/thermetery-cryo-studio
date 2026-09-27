@@ -595,6 +595,11 @@ void to_json(json& j, const HeatSourceRect& v) {
   writeOpt(j, "tec", v.tec);  // E7γ — nested TecStageSpec, absent ⇒ key absent
   writeOpt(j, "tim1R", v.tim1R);  // E8/α — split TIMs, absent ⇒ key absent
   writeOpt(j, "tim2R", v.tim2R);  // E8/α
+  // E14 (D-E14-6): the face this load enters through, as the shipped "-x".."+z" spelling.
+  // Present-IFF-set — an untagged rect emits no key, so every pre-E14 design round-trips
+  // byte-identically. The web preserves the key for free through sanitizeLoadMap's spread
+  // (designValidation.ts:79) and REFUSES to execute it (D-E14-20).
+  if (v.face.has_value()) j["face"] = std::string(toString(*v.face));
 }
 void from_json(const json& j, HeatSourceRect& v) {
   v.x = j.value("x", 0.0);
@@ -607,6 +612,17 @@ void from_json(const json& j, HeatSourceRect& v) {
   readOpt(j, "tec", v.tec);  // E7γ
   readOpt(j, "tim1R", v.tim1R);  // E8/α
   readOpt(j, "tim2R", v.tim2R);  // E8/α
+  // E14 (D-E14-6): an unknown / malformed spelling leaves `face` ABSENT — the shipped
+  // underside placement — rather than guessing a direction and solving the wrong geometry.
+  if (j.contains("face") && j.at("face").is_string()) {
+    const std::string f = j.at("face").get<std::string>();
+    if (f == "-x") v.face = LoadFaceDir::NegX;
+    else if (f == "+x") v.face = LoadFaceDir::PosX;
+    else if (f == "-y") v.face = LoadFaceDir::NegY;
+    else if (f == "+y") v.face = LoadFaceDir::PosY;
+    else if (f == "-z") v.face = LoadFaceDir::NegZ;
+    else if (f == "+z") v.face = LoadFaceDir::PosZ;
+  }
 }
 void to_json(json& j, const IhsBlockSpec& v) {  // E8/α (D-E8-1)
   j = json{{"x", v.x}, {"y", v.y}, {"w", v.w}, {"d", v.d}, {"thicknessMm", v.thicknessMm}};

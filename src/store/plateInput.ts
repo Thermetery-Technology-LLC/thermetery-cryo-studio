@@ -550,9 +550,43 @@ export function selectEffectiveSolveFor(state: PlateSelectorState): SolveForSpec
  * branch inputs are post-assigned so absence is real (`key in input` is false),
  * matching the native std::optional contract.
  */
+/**
+ * E14 (D-E14-20): the ONE new block the web must REFUSE rather than preserve-and-ignore.
+ *
+ * Preserve-raw discharges parity only for blocks the web does not EXECUTE (the `transientRaw` /
+ * D-E13-19 pattern). A per-source `face` is not one of those: `src/engine/plate/voxelize.ts`'s
+ * `findLoadedCells` is the bit-exact twin of the native walk and IS executed by `forward.ts` and
+ * `solveFor.ts`, so a preserved-but-ignored `face` would be silently solved on the BOTTOM — a
+ * wrong answer, strictly worse than a refusal. The key still round-trips untouched (it rides the
+ * `sanitizeLoadMap` spread at designValidation.ts:79 and `designFile.ts`'s wholesale
+ * `load: snapshot.plate.load`); only EXECUTION is refused.
+ *
+ * An explicit `'-z'` is NOT a refusal: it is the engine's own identity face, so the web solves it
+ * exactly as it solves an untagged source (the native D-E14-10 rule, mirrored).
+ *
+ * Returns a named reason, or null when the plate input is executable here.
+ */
+export function selectFaceLoadBlock(load: LoadMap): string | null {
+  const blocked: string[] = [];
+  for (const source of load.sources) {
+    const face = (source as unknown as { face?: unknown }).face;
+    if (typeof face !== 'string' || face === '-z') continue;
+    const label = (source as unknown as { label?: unknown }).label;
+    blocked.push(`${typeof label === 'string' && label ? label : 'unnamed'} (${face})`);
+  }
+  if (blocked.length === 0) return null;
+  return (
+    `Face-directed heat loads are solved by the native engine only (E14): ${blocked.join(', ')}. ` +
+    'The web engine always loads the plate underside, so running here would silently solve the ' +
+    'wrong geometry. The face tags are preserved in the design file.'
+  );
+}
+
 export function derivePlateInput(state: PlateSelectorState): PlateSimInput | null {
   const { plate } = state;
   if (!plate.mesh) return null;
+  // D-E14-20: refuse to execute what this engine cannot honour (see selectFaceLoadBlock).
+  if (selectFaceLoadBlock(plate.load) !== null) return null;
 
   const input: PlateSimInput = {
     mesh: plate.mesh,

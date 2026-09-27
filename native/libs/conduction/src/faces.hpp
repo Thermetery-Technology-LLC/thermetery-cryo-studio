@@ -61,11 +61,39 @@ std::vector<uint8_t> classifyVoids(const GridView& grid);
 /// load-face REGION — a face is LOAD-FACE-EXCLUDED (never wetted, never ambient, every mode)
 /// iff (a) k < baseLayers (a slab layer, all six dirs) or (b) it is a −z face at k == baseLayers
 /// (the original bottom plane). baseLayers = 0 ⇒ byte-identically the old isBottomPlane rule.
+///
+/// E14 (D-E14-8): `loadFaceMask` is an ADDITIVE per-(cell, dir) exclusion bitmask — a die pressed
+/// against a face blocks coolant there, so a loaded face may not also be a wetted face. Length
+/// nx·ny·nz, bit `dir` of entry `idx` set ⇒ that ONE face of that ONE cell is load-face-excluded.
+/// Per (cell, dir) and never per cell: unwetting a whole cell would un-cool the +z face of a bar
+/// that is loaded on ±x, which is precisely the owner's RAM case. `nullptr` (the default) ⇒ the
+/// third predicate term short-circuits and the loop is byte-identical to the shipped one,
+/// including its ascending-block emission order (the E9γ per-face regime index space and the
+/// Robin Σh·A accumulation order both depend on it).
 BoundaryFaces collectBoundaryFaces(const GridView& grid, const std::vector<uint8_t>& cls,
-                                   WettedMode mode, int64_t baseLayers = 0);
+                                   WettedMode mode, int64_t baseLayers = 0,
+                                   const std::vector<uint8_t>* loadFaceMask = nullptr);
 
 /// findLoadedCells: for each (i,j) column whose center lies inside the rect, the LOWEST solid
 /// voxel of that column.
 std::vector<int64_t> findLoadedCells(const GridView& grid, const LoadRect& rect);
+
+/// E14 (D-E14-5): findLoadedCells generalized to any of the six axis-aligned faces — a SIBLING,
+/// never an edit (`findLoadedCells` is pinned by four `modules/voxelize` fixtures, jet_seam and
+/// the 48-case golden ledger). `dir` names the OUTWARD face normal in the BoundaryFaces::dir
+/// convention (0:−x 1:+x 2:−y 3:+y 4:−z 5:+z); out-of-range returns empty.
+///
+/// Sweep axis = dir/2. EVEN dir walks that index from 0 upward and takes the first solid; ODD dir
+/// walks from the high end downward. The rect's in-plane parameterisation is ASCENDING WORLD-AXIS
+/// ORDER (D-E14-7): `(x,w)` is the lower-numbered remaining world axis and `(y,d)` the higher, so
+/// axis x ⇒ (y,z), axis y ⇒ (x,z), axis z ⇒ (x,y) — the shipped meaning. Coordinates are
+/// GRID-LOCAL (relative to grid.origin), exactly like findLoadedCells; a caller holding
+/// PLATE-local side-face coordinates must add its augmentation shift first (D-E14-7 —
+/// `augmentGridForBodies`/`augmentGridForIhs` move origin[2] down by addedLayers·dx and leave
+/// origin x/y alone, so an uncompensated side rect would slide the moment a body is added).
+/// The eps-INCLUSIVE column rule (eps = 1e-9·dx, D-E14-16) and the clamp carry over unchanged, so
+/// at `dir = 4` this reproduces findLoadedCells ELEMENT FOR ELEMENT, not merely as a set.
+std::vector<int64_t> findLoadedCellsOnFace(const GridView& grid, const LoadRect& rect,
+                                           int64_t dir);
 
 }  // namespace cryo::conduction

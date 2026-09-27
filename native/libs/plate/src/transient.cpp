@@ -920,7 +920,9 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
   cryo::PlateSimResult last = finalizeResult(
       finalInput, grid, lastSol, ctx.frozenRobin, ctx.prep.loadedCellPower, finalTracks,
       appliedFinal, droppedFinal, ctx.prep.wettedArea, ctx.prep.faceArea, finWarnings,
-      ctx.TfluidRef, nullptr);
+      ctx.TfluidRef, nullptr, nullptr,
+      // E14 (D-E14-11): present-IFF-placed; empty on every pre-E14 march.
+      ctx.prep.loadPlacements.empty() ? nullptr : &ctx.prep.loadPlacements);
   // Mid-transient the STEADY energy-imbalance check is not meaningful (stored energy is the
   // point) — strip only the entries this finalize call appended with that code; the per-step
   // ledger series is the transient truth. lastStep.energyBalance stays as the honest
