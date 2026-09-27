@@ -206,6 +206,21 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
     }
     json["sourceBodies"] = std::move(bodies);
   }
+  // E14 (D-E14-11): what each load ACTUALLY landed on. Present-IFF-PLACED — a design with no
+  // face load (and, from M1, no heat region) emits no key, so every pre-E14 dump is bit-frozen.
+  if (result.loadPlacements.has_value()) {
+    nlohmann::json placements = nlohmann::json::array();
+    for (const cryo::LoadPlacementResult& lp : *result.loadPlacements) {
+      placements.push_back(nlohmann::json{{"key", lp.key},
+                                          {"kind", lp.kind},
+                                          {"appliedPower", lp.appliedPower},
+                                          {"cellCount", lp.cellCount},
+                                          {"landedArea", lp.landedArea},
+                                          {"fluxDensity", lp.fluxDensity},
+                                          {"depthSpanCells", lp.depthSpanCells}});
+    }
+    json["loadPlacements"] = std::move(placements);
+  }
   // E7α bath readouts — present IFF a bath solve produced a result (post-assigned, the
   // flooded/contactSources presence rule). Optional scalars added only when set (D-E7-21).
   if (result.bath.has_value()) {

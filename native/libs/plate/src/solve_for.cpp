@@ -59,8 +59,20 @@ double measureJunction(const cryo::PlateSimResult& r, const cryo::HeatSourceRect
     }
   }
   cc::GridView gv{r.grid.nx, r.grid.ny, r.grid.nz, r.grid.dx, &r.solid};
+  // E14 (D-E14-5): the bare-die peak walk must read the SAME cells the prep charged, or a
+  // face-loaded designated source would be bounded by the temperature of a plate underside it
+  // never touches. Absent / explicit NegZ ⇒ the shipped call, byte-identical (D-E14-10).
+  //
+  // DATUM NOTE (D-E14-7): a published result carries the AUGMENTED origin, so the addedLayers
+  // shift a side-face rect needs is not recoverable here. It does not have to be: source bodies
+  // are already refused with solve-for (SOURCE_BODY_MODE_UNSUPPORTED), and the prep refuses a
+  // side-face rect on any other augmented solve-for grid (LOAD_FACE_UNSUPPORTED), so every rect
+  // that reaches this walk with a side face sits on an UN-augmented grid where the shift is 0.
+  const bool faceLoad = rect.face.has_value() && *rect.face != cryo::LoadFaceDir::NegZ;
   const std::vector<int64_t> cells =
-      cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
+      faceLoad ? cc::findLoadedCellsOnFace(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d},
+                                           static_cast<int64_t>(*rect.face))
+               : cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
   double maxT = -std::numeric_limits<double>::infinity();
   int64_t n = 0;
   for (int64_t cell : cells) {

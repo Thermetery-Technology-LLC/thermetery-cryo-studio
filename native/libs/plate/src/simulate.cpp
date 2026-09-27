@@ -88,6 +88,10 @@ cryo::PlateSimResult simulatePlateForward(
   const std::vector<cc::NeumannSource>& nonTecNeumann = prep.nonTecNeumann;
   double appliedPower = prep.appliedPower;
   double droppedPower = prep.droppedPower;
+  // E14 (D-E14-11): realized per-placement footprints, present-IFF-PLACED. nullptr on every
+  // pre-E14 design (no rect carries a non-default face) ⇒ no new result block, byte-identical.
+  const std::vector<cryo::LoadPlacementResult>* placements =
+      prep.loadPlacements.empty() ? nullptr : &prep.loadPlacements;
 
   // E8/α (D-E8-4, review engine MAJOR-1): stamp e8-ihs present-IFF-ihsBlock-active on EVERY
   // solved path. When another block owns the top level (bath/E1/sp/sc, or TEC-on-E0), the IHS
@@ -172,7 +176,7 @@ cryo::PlateSimResult simulatePlateForward(
     cryo::PlateSimResult result =
         finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks,
                        appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.TfluidRef,
-                       haveTecStages ? &bathTecCold : nullptr);
+                       haveTecStages ? &bathTecCold : nullptr, nullptr, placements);
     // Present IFF a bath solve produced a result (post-assigned, the channels/flooded presence
     // rule — early-error bath paths returned above and set nothing here).
     result.bath = dec.result;
@@ -227,7 +231,8 @@ cryo::PlateSimResult simulatePlateForward(
     progress(99, "post-processing");
     cryo::PlateSimResult result =
         finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks,
-                       appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.Tsat);
+                       appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.Tsat,
+                       nullptr, nullptr, placements);
     // E4/P3 M2: level-from-charge readouts — present IFF the input carried
     // flooded.chargeInverse (mirrors the result.channels presence rule; the M1
     // user-set-level path never sets outcome.charge, keeping P2 results byte-identical).
@@ -307,7 +312,7 @@ cryo::PlateSimResult simulatePlateForward(
               input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks, appliedPower,
               droppedPower, outcome.wettedArea, faceArea, warnings,
               // Rjc against the coolant inlet temperature (the meaningful single-phase reference).
-              input.channels->inletTemperature);
+              input.channels->inletTemperature, nullptr, nullptr, placements);
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
@@ -357,7 +362,7 @@ cryo::PlateSimResult simulatePlateForward(
               input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks, appliedPower,
               droppedPower, outcome.wettedArea, faceArea, warnings,
               // Rjc against the coolant inlet temperature (the meaningful supercritical reference).
-              input.channels->inletTemperature);
+              input.channels->inletTemperature, nullptr, nullptr, placements);
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
@@ -400,7 +405,7 @@ cryo::PlateSimResult simulatePlateForward(
         cryo::PlateSimResult result =
             finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower,
                            contactTracks, appliedPower, droppedPower, outcome.wettedArea,
-                           faceArea, warnings);
+                           faceArea, warnings, std::nullopt, nullptr, nullptr, placements);
         progress(100, "done");
         result.channels = outcome.channels;
         result.provenance = outcome.provenance;
@@ -491,7 +496,7 @@ cryo::PlateSimResult simulatePlateForward(
                      tecTracks.empty() ? nullptr : &tecColdByRect,
                      // E13/P0: body readouts ride the plain-E0 base only (prep refuses bodies
                      // elsewhere); an empty track list keeps the result byte-identical.
-                     prep.bodyTracks.empty() ? nullptr : &prep.bodyTracks);
+                     prep.bodyTracks.empty() ? nullptr : &prep.bodyTracks, placements);
   // E7γ: present IFF a TEC solve produced valid stages (post-assigned; absent on runaway). TEC
   // provenance is present-IFF-tec.
   if (haveTecStages) result.tecStages = std::move(tecStages);
