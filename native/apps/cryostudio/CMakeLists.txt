@@ -225,6 +225,14 @@ if(CRYO_BUILD_TESTS)
                    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                    "-DTRANSFORMED_DESIGN=${CRYO_VALIDATION_DIR}/designs/cpu-evap-import.design.json"
                    "-DTRANSFORMED_MESH=${CRYO_VALIDATION_DIR}/meshes/cpu-evap.stl"
+                   # D-E14-19 (Q1): a design with an explicit identity meshImport block ("-z"/
+                   # false/[]) vs the byte-identical design with that block removed entirely (no
+                   # stored meshImport -- a "fresh" landing). Native-owned fixtures (a small
+                   # hand-authored box STL, not the fail-closed golden ledger) so this gate does
+                   # not depend on CRYO_VALIDATION_DIR contents.
+                   "-DIDENTITY_IMPORT_DESIGN=${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/modules/legacy_cli/fresh-import-identity.design.json"
+                   "-DFRESH_IMPORT_DESIGN=${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/modules/legacy_cli/fresh-import-no-meshimport.design.json"
+                   "-DBOX_PLATE_MESH=${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/modules/legacy_cli/box-plate.stl"
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/legacy_plate_cli_e2e.cmake")
   set_tests_properties("cryostudio::legacy_plate_cli" PROPERTIES LABELS "cpu;app")
 
