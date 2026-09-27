@@ -126,8 +126,9 @@ authored, 2-space indent:
   regenerating with a reviewed metadata-only diff).
 - `platform`: the OS (`process.platform`) that generated it. **Byte identity
   is a per-environment promise** (policy D3): cross-OS builds of V8 differ by
-  ULPs in `pow`/`log` chains, so on a platform other than the fixture's,
-  `goldens.test.ts` certifies with the tolerance parity gates
+  ULPs in `pow`/`log` chains, so on a platform other than the fixture's, BOTH
+  gates — `goldens.test.ts` and `scripts/generate-goldens.mjs --check` — certify
+  with the tolerance parity gates
   (`NATIVE_GATES`/`CYCLE_NATIVE_GATES` from `parity.ts` — the same machinery
   the native port uses against these fixtures) plus warning-set identity.
 - `warningCodes`: sorted unique codes (order-normalized convenience copy).

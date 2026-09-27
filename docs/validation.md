@@ -157,8 +157,12 @@ that generated it. This exists because V8's `Math.*` implementations drift
 very slightly (ULP-level) between major versions AND between OS builds, and
 the byte-gate has zero tolerance. The byte gate therefore applies only in a
 matching environment; anywhere else (e.g. ubuntu CI checking Windows-born
-fixtures) `goldens.test.ts` automatically switches to the tolerance parity
-gates from `parity.ts` plus warning-set identity — a genuine cross-platform
+fixtures) BOTH gates switch to the tolerance parity gates from `parity.ts`:
+`goldens.test.ts` has always done so, and `scripts/generate-goldens.mjs
+--check` does too as of 2026-09-27 — until then it stamped the LIVE
+`nodeMajor`/`platform` into the payload it byte-compared, so off the minting
+box all 48 cases failed on the environment leaf and were reported as numeric
+drift. Add warning-set identity — a genuine cross-platform
 certification using the same machinery the native port will use. Module
 goldens byte-gate only on their generation platform (the native ctest
 consumer reads tolerance metadata, never bytes). CI pins **Node 24**
