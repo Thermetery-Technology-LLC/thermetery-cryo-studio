@@ -124,7 +124,8 @@ if(CRYO_BUILD_TESTS)
       couple couple_invariants system viz e2e_design presets
       robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers
-      source_body)
+      source_body
+      heat_region load_face)   # E14 (EXISTS-guarded: lanes drop files without editing this list)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

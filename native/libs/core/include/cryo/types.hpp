@@ -703,6 +703,41 @@ struct TecStageSpec {
   std::optional<double> modules;  ///< Series/parallel count scaling (α, R, K); absent ⇒ 1.
 };
 
+/// E14 (D-E14-5): the OUTWARD face normal a load enters through. The values ARE the shipped
+/// `cryo::conduction::BoundaryFaces::dir` convention (faces.hpp:47-52) so a cast is the dir index;
+/// do not reorder. Distinct from `cryo::app::LoadFace`, which is a mesh-IMPORT orientation applied
+/// before voxelization (D-E14-19) — the two never mix.
+enum class LoadFaceDir : uint8_t { NegX = 0, PosX = 1, NegY = 2, PosY = 3, NegZ = 4, PosZ = 5 };
+
+inline constexpr const char* toString(LoadFaceDir f) {
+  switch (f) {
+    case LoadFaceDir::NegX: return "-x";
+    case LoadFaceDir::PosX: return "+x";
+    case LoadFaceDir::NegY: return "-y";
+    case LoadFaceDir::PosY: return "+y";
+    case LoadFaceDir::NegZ: return "-z";
+    case LoadFaceDir::PosZ: return "+z";
+  }
+  return "-z";
+}
+
+/// E14 (D-E14-3): a sub-volume of a SourceBody carrying its own power — "700 W of this 750 W
+/// package comes out of HERE". Body-local box: x/y from the body's footprint min corner, z measured
+/// DOWNWARD from the mating plane (the datum `SourceBodySpec::h` already uses), so a region
+/// survives a body drag and matches how a die is dimensioned on a package drawing. Membership uses
+/// the body fill's eps-EXCLUSIVE convention (D-E14-16). Power is absolute WATTS (D-E14-4): Σ over a
+/// body's regions must be ≤ the body's power, and oversubscription REFUSES.
+struct HeatRegionSpec {
+  std::string id;
+  double x{0};      ///< body-local min-corner x, m.
+  double y{0};      ///< body-local min-corner y, m.
+  double z{0};      ///< depth below the mating plane, m (0 = at the plate interface).
+  double w{0};      ///< x extent, m.
+  double d{0};      ///< y extent, m.
+  double h{0};      ///< z extent, m.
+  double power{0};  ///< W, uniform over the region's cells.
+};
+
 struct HeatSourceRect {
   double x{0};      ///< min-corner x from mesh bbox min, m.
   double y{0};      ///< min-corner y, m.
@@ -728,6 +763,12 @@ struct HeatSourceRect {
   /// default member initializers — the E5α arity-stability rule for positional brace-init literals.
   std::optional<double> tim1R{};
   std::optional<double> tim2R{};
+  /// E14 (D-E14-5/6): the face this load enters through. ABSENT ⇒ the shipped behaviour exactly —
+  /// `findLoadedCells` on the plate underside — so every pre-E14 design is byte-identical, and an
+  /// explicit `NegZ` is required to behave identically to absent (D-E14-10). Loads on DIFFERENT
+  /// faces compose in ONE solve (D-E14-2 plural requirement: RAM cooled from above, loaded from the
+  /// sides). Declared AFTER tim2R with a `{}` default — the E5α arity-stability rule.
+  std::optional<LoadFaceDir> face{};
 };
 
 struct LoadMap {
@@ -1096,6 +1137,15 @@ struct SourceBodySpec {
   /// dx·harmonic(k) across every face the body shares with different-k cells. Declared with a
   /// `{}` default (the E5α arity-stability rule for positional brace-init literals).
   std::optional<PlateMaterial> material{};
+  /// E14 (D-E14-3/4): sub-volumes of this body with their own wattage. EMPTY ⇒ the shipped uniform
+  /// scatter expression, division and push order (`simulate_prep.hpp:827`) ⇒ byte-identical.
+  /// Unclaimed cells share the body's remaining power. Declared AFTER material{} (E5α).
+  std::vector<HeatRegionSpec> regions{};
+  /// E14 (D-E14-12): index into the imported assembly's `splitComponents` output, naming the
+  /// component whose voxels ARE this body (an outline-fidelity GPU package). Absent ⇒ the shipped
+  /// axis-aligned box from x/y/w/d/h. Component order is pinned deterministic (`stl.hpp:56-66`),
+  /// the same index space `MeshImportSettings::hiddenBodies` already persists.
+  std::optional<int> component{};
 };
 
 /// E13/P0 (D-E13-4): contact interface between a body and what it mates to. `resistance` is R″ in
@@ -1371,6 +1421,21 @@ struct SourceBodyResult {
   std::string fidelity{"p0-geometry"};
 };
 
+/// E14 (D-E14-11): the realized footprint of one placed load (a rect, a face load, or a body
+/// region). `landedArea` is cellCount·dx² for a face load and the region's mating-plane area for a
+/// region; `fluxDensity` is appliedPower/landedArea; `depthSpanCells` is how many cells deep the
+/// placement reached (1 for a classic surface rect). `LOAD_FOOTPRINT_QUANTIZED` fires when the
+/// landed area differs from the authored area by more than 5 %.
+struct LoadPlacementResult {
+  std::string key;          ///< rect label, region id, or a generated "rect#3" key.
+  std::string kind;         ///< "rect" | "region".
+  double appliedPower{0};   ///< W actually scattered (net of dropped/excluded).
+  int64_t cellCount{0};
+  double landedArea{0};     ///< m².
+  double fluxDensity{0};    ///< W/m².
+  int depthSpanCells{0};
+};
+
 struct PlateSimResult {
   bool ok{false};
   VoxelGridInfo grid;
@@ -1407,6 +1472,11 @@ struct PlateSimResult {
   /// E13/P0 (D-E13-5): per-body readouts. Present IFF the input carried sourceBodies (the
   /// channels/flooded/contactSources presence rule); absent ⇒ byte-identical.
   std::optional<std::vector<SourceBodyResult>> sourceBodies;
+  /// E14 (D-E14-11): what each load ACTUALLY landed on. Present IFF at least one placement was
+  /// recorded; absent ⇒ byte-identical. Exists because the shipped junction readout computes q″
+  /// from the AUTHORED `w·d` while the field is charged over the LANDED cells — a 4.5 K gap on the
+  /// reference fixture that is grid ALIGNMENT, not resolution, and is invisible today.
+  std::optional<std::vector<LoadPlacementResult>> loadPlacements;
   /// E7α bath solve readouts. Present IFF a bath solve produced a result (post-assigned, the
   /// channels/flooded presence rule). Absent on every non-bath path ⇒ byte-identical.
   std::optional<BathResult> bath;

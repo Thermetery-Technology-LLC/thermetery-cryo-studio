@@ -216,6 +216,17 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   component is already in the merged solve mesh, hence already mask-adjacent (D-E13-3). A second
   named STL would need a second mesh slot, a second unit selector, a second orientation control, a
   transform primitive the f32 parity regime does not have, and a new persistence format.
+  **OWNER DECISION 2026-09-26 (Q2):** *"Outline for now. Bonus if we can load CAD models of a given
+  GPU."* Outline-via-component is adopted as specified. The CAD bonus is RECORDED, not scheduled, and
+  its cost is stated so it is chosen deliberately: STL is a triangle soup the tree already parses
+  (`stl.hpp:23`), whereas STEP is a B-rep format needing a geometry kernel (OpenCASCADE the only
+  realistic option) to tessellate — a third-party dependency of a different order from anything
+  vendored today, on a build that is deliberately submodule-light and cross-compiles to Windows and
+  arm64. Two honest paths, in cost order: (a) document the export-to-STL step for the CAD tools the
+  customers actually use, which costs nothing and works today; (b) a separate `cryo_cad` epic linking
+  a kernel behind a build flag and converting STEP → `TriangleMesh` at import, leaving every
+  downstream contract unchanged. E14 assumes (a) and is unaffected by (b) landing later, because a
+  component body names an index into whatever mesh was imported.
 - **D-E14-13 `rasterizeMeshInto` is an EXTRACTION whose entire acceptance is "nothing moved".**
   `voxelize()` derives grid shape AND origin from the one mesh it is handed (`voxelize.cpp:143-176`,
   `origin = {min[0], min[1], min[2]}` at `:402`) and enforces both caps internally, so a second mesh
@@ -291,11 +302,25 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   defaults disagree**: the struct/engine default is `NegZ` (`app_state.hpp:257`); the native GUI
   fresh-import default is `NegY`; the web leaves `'-z'` (`src/store/plateMeshState.ts:81`); and `"-z"`
   is the identity sentinel the legacy CLI refuses on (`legacy_plate_cli.cpp:170`) — while the combo
-  labels `-z` "bottom, as authored". E14 changes NONE of them: `geometry_panel.cpp:71` untouched, the
-  per-load face default is the plate underside, every pre-E14 design byte-identical, and the new enum
-  is deliberately named `LoadFaceDir` so the two concepts never collide on screen or in code. The
-  three-way native/web/CLI divergence is flagged for owner confirmation (Open questions #1), NOT
-  silently resolved inside an epic whose whole claim is byte identity.
+  labels `-z` "bottom, as authored". **OWNER DECISION 2026-09-26 (Q1), superseding the freeze this bullet
+  originally proposed:** *"Make it that anything that loads a STL/STEP loads by -y by default."* E14
+  UNIFIES THE IMPORT DOORS on `-y` and leaves the stored-value semantics alone — a distinction that
+  is load-bearing and must not be collapsed later. (a) **Import doors move to `-y`:** the native
+  fresh-import default is already `NegY` (`geometry_panel.cpp:71`, untouched); the web fresh-import
+  default (`src/store/plateMeshState.ts:81`) moves `'-z'` → `'-y'`; the legacy CLI's `--mesh` path
+  adopts `-y` as the default it applies when a design carries no `meshImport` block; any future
+  STEP/CAD door inherits it by construction (D-E14-12). (b) **The STRUCT default stays `NegZ`:**
+  `MeshImportSettings::loadFace` (`app_state.hpp:257`) is what a design that OMITS the key
+  deserializes to, and `"-z"` is the legacy CLI's identity sentinel (`legacy_plate_cli.cpp:170`)
+  meaning "no transform applied". Flipping it would silently re-orient every saved design predating
+  the key — a byte-identity break AND a wrong-answer break. The two meanings are now named apart: the
+  struct default is the ABSENT/identity value, `-y` is the FRESH-IMPORT default. (c) **Byte identity,
+  stated honestly:** every saved design carries `loadFace` explicitly and is unchanged; the one
+  behaviour that DOES change is importing a fresh STL through the web or the legacy CLI, which
+  previously landed `-z` and now lands `-y`, matching what the desktop has always done. That is the
+  point of the owner's decision, it is NOT covered by the absent ⇒ byte-identical claim, and the
+  lane that makes the change carries it as its own acceptance bullet naming all three doors.
+  (d) The per-load enum stays `LoadFaceDir` so import orientation and per-load face never collide.
 - **D-E14-20 Web: the face key round-trips for free, and the web must REFUSE to execute it.**
   Preserve-raw discharges parity only for blocks the web does not execute (the `transientRaw` /
   D-E13-19 pattern). This is not one: `src/engine/plate/voxelize.ts:554` is the bit-exact twin of
@@ -339,6 +364,30 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   where the hot spot is on this die" is answered by a REGION on that body, which is body-local,
   survives a body move, composes with `powerScale`, and does not require reconciling the four eps
   conventions of D-E14-16.
+
+- **D-E14-24 The under-resolution remedy is an OFFER, not a lecture: a voxel-size advisor with
+  one-click apply (OWNER DECISION 2026-09-26, Q6).** The owner's words: *"the size of voxels might be
+  too small for the set up, would you like to adjust the size of voxel to the minimum size
+  recommended given the current data at X.XXmm?"* — when the authored geometry is finer than the grid
+  can resolve, the app proposes the number instead of emitting a warning the user must decode. Shape:
+  a PURE `recommendVoxelSize(const PlateSimInput&)` in `cryo_app` (ImGui-free, its own ctest)
+  returning `{recommendedDx, reason, limitingFeature, projectedTotalCells, projectedSolidCells,
+  exceedsCaps, capToRaise}`. The rule is the shipped one made explicit: every authored feature —
+  region, body, rect, IHS slab — needs its smallest extent resolved to at least 2 cells
+  through-thickness (the E8 `addedLayers >= 2` rule, `simulate_prep.hpp:397`) and 2 in plane, so
+  `recommendedDx = min over features of (smallest extent / 2)`, quantized DOWN to 2 significant
+  figures so the offer reads as a round number. It fires only when `recommendedDx < input.voxelSize`
+  (the grid is too COARSE for what was authored — the owner's case) and always states the consequence
+  in the same breath: projected cell count, projected memory at 64 B/cell
+  (`controls_panel.cpp:921-955` already prints that ratio), and, when the recommendation would cross
+  `MAX_TOTAL_CELLS` / `MAX_SOLID_CELLS`, WHICH cap and by how much, with raising it offered as an
+  explicit second choice rather than done quietly. GUI: a native-only offer card in the Plate sim
+  panel (an ImGui popup is acceptable, but the decision and every string live in the model) with two
+  buttons — apply, or dismiss for this edit. Accepting writes `plate.voxelSize` through the ordinary
+  store action: one undoable edit, one `markPlateInputChanged()`. It never fires mid-solve and never
+  changes a value on its own. This REPLACES the "state a target resolution now" recommendation: the
+  app computes the target from the data in front of it, and each lane's acceptance keeps stating the
+  resolution it was measured at.
 
 ## Lanes
 
@@ -402,10 +451,27 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
   Gate: `ctest -R "plate::(heat_region|source_body|system|voxelize|determinism_guard)|cpu::conduction_golden|app::(app_state|plate_loop_config)|cryostudio::(plate_cli_json|plate_e2e)"` + `npm run goldens:check`.
   Demo: `plate-e14-die-region.design.json` through the CLI with the (vi)/(vii) numbers.
 
-- **M2 — loads on any face (engine only).** `HeatSourceRect::face{}` + `LoadFaceDir`;
+- **M2 — loads on any faceS, simultaneously (engine only).** `HeatSourceRect::face{}` + `LoadFaceDir`;
   `findLoadedCellsOnFace`; the side-face bottom-bbox-plane datum with `addedLayers` compensation; the
   additive `loadFaceMask` plus the no-warning pre-pass; `solve_for.cpp:61-73` dispatch; the web
   unexecutable guard. ~350 engine + ~40 web lines. No GUI.
+  **PLURAL BY REQUIREMENT (owner, 2026-09-26).** The lane is "loads on any faceS": N loads on N
+  DIFFERENT faces must compose in ONE solve, not one chosen face per run. The owner's case is a
+  memory module — *"if you cool RAM with anything that's not stagnate air, the cooling takes place
+  over the RAM sticks from above, and the load from the ICs are from the side of the sticks"* — heat
+  entering through ±x while the coolant wets +z, simultaneously. The design already admits it (the
+  face tag is per `HeatSourceRect`, D-E14-6; the exclusion mask is per (cell, dir), D-E14-8), but it
+  is now a STATED requirement with its own gate rather than an emergent property, because two things
+  could quietly break it: a mask keyed per CELL instead of per (cell, dir) would unwet a cooled face
+  the moment an adjacent face is loaded, and a placement walk that assumed one face per solve could
+  reuse a scratch buffer across rects. Both are forbidden. Added acceptance: **(xii) the RAM case** —
+  a 120 × 30 × 8 mm bar wetted on +z under `AllExceptBase`, carrying 40 W on `NegX` and 40 W on
+  `PosX` SIMULTANEOUSLY, solves with `appliedPower == 80.0` (`==`), `energyBalance.relError < 1e-8`,
+  a `loadPlacements` block of exactly two entries, the +z wetted-face count IDENTICAL to the same
+  design with no loads at all (the mask unwets only the two loaded dirs — asserted on the face set,
+  not inferred), and mirror symmetry `|T[i] − T[mirror_x(i)]| ≤ 1e-9 K` over every finite cell; and
+  **(xiii) corner ownership** — a single cell carrying one loaded face and one wetted face appears
+  exactly once in the Neumann list and exactly once in the Robin list.
   Acceptance: (i) **byte freeze with `face` absent** — 48 goldens, `ctest -LE gpu` 197/198, every CLI
   dump bit-frozen; the `wetted` / `wettedVoid` / `dir` / `exteriorUnwetted` arrays bit-identical on
   the sample plate under both `AllExceptBase` and `InternalChannels`; the warnings vector identical
@@ -597,8 +663,10 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
 
 Web EXECUTION of regions, face loads or component bodies (`src/engine/` is textually untouched;
 `git diff --stat -- src/engine` EMPTY is an acceptance bullet, not a hope). Any change to
-`findLoadedCells`, to the 2-D load-map editor's existing behaviour, or to the four mesh-import
-defaults (`NegY` fresh-import, `NegZ` struct, `'-z'` web, `"-z"` CLI sentinel). Non-uniform,
+`findLoadedCells` or to the 2-D load-map editor's existing behaviour. Any change to the STORED
+meaning of `MeshImportSettings::loadFace`: the struct default stays `NegZ` (the absent/identity
+value) while the IMPORT DOORS unify on `-y` per the owner's Q1 decision (D-E14-19). STEP/CAD import
+(recorded in D-E14-12; its own epic). Non-uniform,
 locally-refined or octree grids (still P3). Redefining `TbaseAvg`/`Rjc`. Closing the cap hole for the
 IHS path. Per-region MATERIAL (only per-region POWER). A second imported STL with its own unit,
 orientation and transform — geometry comes from a component of the already-imported assembly
@@ -609,7 +677,30 @@ flooded pool, bath, TEC, solve-for or a meshed IHS slab (inherited E13 refusals;
 M0). Making `classifyJetFootprint` face-general — it stays +z-only by decision. A new
 `modules/plate/` fixture directory.
 
-## Open questions for the owner
+## Owner decisions (answered 2026-09-26)
+
+The plan was APPROVED on 2026-09-26 and all seven questions answered. Verbatim answers and what each
+changed:
+
+1. **Import default.** *"Make it that anything that loads a STL/STEP loads by -y by default."* ⇒
+   D-E14-19 rewritten: the import doors (native, web, legacy CLI, any future STEP door) default to
+   `-y`; the struct default stays `NegZ` as the absent/identity value; the web + CLI change is called
+   out as a deliberate, NOT-byte-identical behaviour change with its own acceptance bullet.
+2. **Model fidelity.** *"Outline for now. Bonus if we can load CAD models of a given GPU."* ⇒
+   component-outline bodies as planned (M4); STEP/CAD import recorded in D-E14-12 with its honest
+   cost (a B-rep kernel is a new dependency; export-to-STL works today).
+3. **Region power.** *"Watts."* ⇒ D-E14-4 stands; oversubscription refuses.
+4. **Face patches.** *"No separate kind as you suggested."* ⇒ a one-layer region IS the face patch.
+5. **Bodies under channels.** *"Yes, let's ship."* ⇒ M0 is the first stacked PR of E14.
+6. **Under-resolution.** A pop-up offering the recommended voxel size ⇒ NEW D-E14-24 (voxel-size
+   advisor with one-click apply), replacing the "state a target resolution" recommendation.
+7. **3-D placement gesture.** *"Place región toggle for now."* ⇒ the modal toggle in M6 as
+   recommended; a held-modifier variant stays unbuilt.
+
+Plus one scope instruction, folded into M2: loads on any *faces*, plural and simultaneous (the RAM
+case — cooled from above, loaded from the sides).
+
+## Open questions as originally put to the owner (all answered above)
 
 1. **"-y" — confirming what we found, plus one real bug behind it.** Your sentence is correct and we
    can point at the line: a FRESH STL import overrides the load face to `-y`, commented "Users
