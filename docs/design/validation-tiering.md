@@ -201,7 +201,7 @@ Local coupling: `q = h(q, x, G) · (Tw − Tf)`. GW's h has two q-dependencies: 
 | flow-split Newton | damped Newton, cap 30, tol-exit allowed on `‖ΔP_i − ΔP_ref‖∞/P < 1e-8`; FD step fixed 1e-6 in ln ṁ; backtracking halving max 8, deterministic schedule | FD'd only by itself; tol-exit is data-deterministic |
 | outer CHT | under-relax ω=0.5 fixed on h-field; tol-exit `max|ΔT|<0.01 K ∧ |Δh|/h<1e-3`; cap 30 | nothing differentiates through it (D4) |
 | inner CG | existing (tol 1e-6, cap 5000) + **fixed tolerance ladder** by outer index (outer 1–4: 1e-4; ≥5: 1e-6) + warm-start from previous outer field | ~5–10× runtime cut; ladder is indexed by iteration count, never by wall-clock → deterministic |
-| all reductions (CPU) | plain forward loops in array-index order; if threads ever added: fixed-tree reduction, thread count from spec not from `navigator.hardwareConcurrency` | byte-identity across machines |
+| all reductions (CPU) | plain forward loops in array-index order; if threads ever added: fixed-tree reduction, thread count from spec not from `navigator.hardwareConcurrency` | byte-identity at any thread count on a given machine and backend (D-N5) |
 | GPU reductions (f32 preview) | two-pass fixed-shape: workgroup partial sums to distinct slots → fixed-order second pass; **no float atomics**; Kahan-compensated accumulation in WGSL dot products (delays f32 CG stagnation ~1 decade) | device-stable determinism (D3) |
 | forbidden everywhere | `Date.now`, `Math.random`, adaptive caps, `hardwareConcurrency`-dependent tiling in truth paths | product feature |
 

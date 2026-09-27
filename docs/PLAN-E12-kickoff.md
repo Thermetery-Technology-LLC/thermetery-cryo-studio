@@ -104,6 +104,10 @@ extend to subcooled feed — which does not apply, since the flooded pool sits a
   `solve_for.cpp` / `solveFor.ts`.
 - **D-E12-8 Both-engine bookkeeping, native-first.** Schema, warning registry, and the web twin
   land BEFORE any jet golden is added. No jet golden exists until the web twin does.
+  **SUPERSEDED** — this decision was drafted 2026-08-18, two weeks after web-first physics and
+  cross-engine twins were permanently repealed on 2026-08-04, and the web-twin precondition
+  therefore does not bind: a native jet golden needs no web twin; see `CLAUDE.md` § "Open core /
+  closed native" and `docs/PLAN-v2.md` Amendment 2026-08-04.
 - **D-E12-9 New goldens are additive and sanctioned-path only.** Zero existing golden movement;
   new fixtures created only via the sanctioned missing-file path; goldens and gates are never
   hand-edited or widened.
@@ -111,6 +115,11 @@ extend to subcooled feed — which does not apply, since the flooded pool sits a
   amendment in `flooded_coolprop_test.cpp` `runFloodedCase`: the returned solve's own stashed
   `chfRatio` in `(1 − band, 1)` — which under a jet is already the EFFECTIVE-CHF ratio. Non-CHF
   gates stay verbatim.
+  **SUPERSEDED as a cross-engine requirement** — this decision was drafted 2026-08-18, two weeks
+  after cross-engine fixtures and parity gates were permanently repealed on 2026-08-04, so the
+  ratio metric binds only as the native gate's own tolerance rule (existing parity gate code is
+  kept green but never extended); see `CLAUDE.md` § "Open core / closed native" and
+  `docs/PLAN-v2.md` Amendment 2026-08-04.
 
 ## Envelope semantics (two classes, never collapsed)
 

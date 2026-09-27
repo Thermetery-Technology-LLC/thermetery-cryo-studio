@@ -9,6 +9,12 @@
 
 > **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
 > not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+> **Repealed 2026-08-04.** Cross-engine mirror and parity decisions below — web-first
+> physics, 1:1 transliteration into `native/libs/`, byte-verbatim UI twins, twin commits, and
+> any requirement that one engine or one machine reproduce another's bytes — were
+> permanently REPEALED and survive here only as the record of what was decided at adoption
+> time; see `CLAUDE.md` § "Open core / closed native" and `docs/PLAN-v2.md` Amendment
+> 2026-08-04.
 
 Planned 2026-07-05 against repo HEAD `04efbc5` (main, clean). This plan operationalizes the
 remaining milestones of `docs/PLAN-E1-native.md` (M10, M11, Track C through N4) and amends that
