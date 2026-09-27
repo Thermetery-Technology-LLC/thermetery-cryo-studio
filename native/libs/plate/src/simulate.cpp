@@ -321,7 +321,13 @@ cryo::PlateSimResult simulatePlateForward(
               // E14/M0 (D-E13-21 breakage 3): no TEC fold on this path (TEC_UNSUPPORTED_MODE
               // above), and the per-body readouts. EMPTY bodyTracks ⇒ finalizeResult's
               // `!bodyTracks->empty()` guard leaves `sourceBodies` absent — byte-identical.
-              nullptr, &prep.bodyTracks);
+              nullptr, &prep.bodyTracks,
+              // E14 INTEGRATION (M0 × M1): M1's comment "regions live on bodies, which every
+              // other mode refuses" was true only BEFORE M0 lifted the bodies+channels refusal.
+              // A region on a body under channels now returns through THIS site, so without the
+              // pointer the loadPlacements readout is silently dropped on every coupled run.
+              // Empty ⇒ nullptr ⇒ absent, so the byte freeze is untouched.
+              prep.loadPlacements.empty() ? nullptr : &prep.loadPlacements);
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
@@ -377,7 +383,9 @@ cryo::PlateSimResult simulatePlateForward(
               droppedPower, outcome.wettedArea, faceArea, warnings,
               // Rjc against the coolant inlet temperature (the meaningful supercritical reference).
               input.channels->inletTemperature,
-              nullptr, &prep.bodyTracks);  // E14/M0 (D-E13-21 breakage 3) — empty ⇒ no block.
+              nullptr, &prep.bodyTracks,  // E14/M0 (D-E13-21 breakage 3) — empty ⇒ no block.
+              // E14 INTEGRATION (M0 × M1) — see the single-phase site above.
+              prep.loadPlacements.empty() ? nullptr : &prep.loadPlacements);
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
@@ -427,7 +435,9 @@ cryo::PlateSimResult simulatePlateForward(
                            contactTracks, appliedPower, droppedPower, outcome.wettedArea,
                            faceArea, warnings, std::nullopt, nullptr,
                            // E14/M0 (D-E13-21 breakage 3) — empty bodyTracks ⇒ no block.
-                           &prep.bodyTracks);
+                           &prep.bodyTracks,
+                           // E14 INTEGRATION (M0 × M1) — see the single-phase site above.
+                           prep.loadPlacements.empty() ? nullptr : &prep.loadPlacements);
         progress(100, "done");
         result.channels = outcome.channels;
         result.provenance = outcome.provenance;
