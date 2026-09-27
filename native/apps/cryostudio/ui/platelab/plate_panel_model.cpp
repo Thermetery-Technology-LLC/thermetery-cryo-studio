@@ -631,18 +631,21 @@ std::optional<std::string> sourceBodyModeNote(const cryo::app::PlateLabState& pl
     if (rect.tec.has_value()) anyTec = true;
   }
   // FIXED order — the sentence must not reshuffle as unrelated cards are toggled.
+  // E14/M0 (D-E13-21, owner Q5 2026-09-26): `channels` is NO LONGER an arm. Bodies now solve
+  // under internal channels (simulate_prep.hpp lifted the arm), so predicting a refusal here
+  // would be a lie the user acts on. The other five arms still refuse in the engine.
   std::vector<std::string> arms;
   if (plate.ihsBlock.has_value()) arms.emplace_back("an IHS slab");
-  if (plate.channels.enabled) arms.emplace_back("channels");
   if (anyTec) arms.emplace_back("a TEC stage");
   if (plate.solveFor.enabled && !plate.solveFor.label.empty()) arms.emplace_back("solve-for");
   if (plate.wettedMode == cryo::WettedMode::FloodedPool) arms.emplace_back("a flooded pool");
   if (plate.wettedMode == cryo::WettedMode::Bath) arms.emplace_back("a bath");
   if (arms.empty()) return std::nullopt;
   const std::string list = joinArms(arms);
-  return "3-D bodies solve on the plain uniform-h base only " + kAdvisoryEmDash + " with " +
-         list + " the solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove the bodies, or turn " +
-         list + " off.";
+  return "3-D bodies solve on the plain uniform-h base and internal channels only " +
+         kAdvisoryEmDash + " with " + list +
+         " the solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove the bodies, or turn " + list +
+         " off.";
 }
 
 std::optional<std::string> sourceBodyRectOverlapNote(

@@ -13,15 +13,31 @@
 //   (vi)  two identical dies under one plate rank by junctionTemp according to their interface R″
 //   plus the refusal / warning cardinalities and the absent ⇒ no-block presence rule. Byte-identity
 //   of every existing result with bodies absent is the whole plate golden battery's job.
+//
+// E14/M0 (D-E13-21, owner Q5 2026-09-26) — BODIES UNDER CHANNELS. The second half of this file
+// runs the same vertical slice on the 60×60×8 mm 5-bore SAMPLE plate with `channels` present, on
+// the single-phase (E7β) orchestrator so the rig stays CoolProp-free. Gates (PLAN-E14-kickoff
+// §Lanes, M0 acceptance (ii)–(iv)); (i)/(v)/(vi) are byte/CLI/ledger evidence recorded outside
+// this binary:
+//   (ii)  the refusal arm is lifted and the COUPLED path (not an E0 fallback) places the body
+//   (iii) body faces are adiabatic under InternalChannels — asserted on the FACE SETS, with the
+//         baseLayers = 0 (pre-M0) call as the negative control so the gate proves something
+//   (iv)  the per-face operator reached the coupled ConductionProblem: the body's own k shows up
+//         in the layer-mean analytic, and the mating-plane conductance is
+//         1/(1/(dx·harmonic(k_Si,k_Cu)) + R″·1e-6/dx²) — recovered from the SOLVED field
 // ============================================================================================
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed (the coupled path's own classifier)
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate/voxelize.hpp"  // voxelize, augmentGridForBodies (M0 face-set gate)
+#include "faces.hpp"                // cc::{GridView, BoundaryFaces, collectBoundaryFaces}
 #include "golden.hpp"
 
 namespace ct = cryo::testing;
@@ -56,6 +72,14 @@ cryo::SourceBodySpec die6(std::string id, double x, double y, double power, doub
   b.h = h;
   b.power = power;
   return b;
+}
+
+// %.12g formatting for the M0 realized-value failure details (std::to_string truncates at 6
+// decimals, which hides exactly the digits these pins are about).
+std::string g12(double v) {
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%.12g", v);
+  return buf;
 }
 
 int countCode(const cryo::PlateSimResult& r, const std::string& code) {
@@ -295,6 +319,288 @@ void refusalsAndWarnings() {
   }
 }
 
+// ============================================================================================
+// E14/M0 — bodies under channels (D-E13-21). Rig: the 60×60×8 mm 5-bore sample plate at
+// dx = 1 mm with the E7β single-phase orchestrator over a SYNTHETIC constant-cp liquid table
+// (h = 4180·(T−290)), so the whole section is CoolProp-free like the rest of this binary.
+// ============================================================================================
+
+namespace cc = cryo::conduction;
+
+// The singlephase_unit_test fixture table, verbatim in shape: T 290..360, cp 4180, linear h.
+cryo::LiquidPropTable spFixtureTable() {
+  cryo::LiquidPropTable t;
+  t.fluid = "Water";
+  t.pressure = 1e5;
+  t.Tsat = 372.76;
+  const int n = 8;
+  const double Tlo = 290, Thi = 360;
+  for (int i = 0; i < n; ++i) {
+    const double Ti = Tlo + (Thi - Tlo) * i / (n - 1);
+    t.T.push_back(Ti);
+    t.h.push_back(4180.0 * (Ti - 290.0));
+    t.rho.push_back(1000.0 - 0.5 * (Ti - 290.0));
+    t.mu.push_back(1e-3);
+    t.k.push_back(0.6);
+    t.cp.push_back(4180.0);
+  }
+  return t;
+}
+
+// 60×60×8 mm sample plate, internal channels, single-phase Water through the sample ports.
+//
+// hAmbient/Tambient are set ON PURPOSE and are load-bearing for this lane: `exteriorUnwetted`
+// carries NO Robin at all when the ambient BC is absent, so the missing `baseLayers` of
+// D-E13-21 breakage 1 — body side/bottom faces and the lifted plate bottom classifying as
+// ambient candidates — would be completely INVISIBLE in the solved field. With the ambient BC
+// on, a body face that leaks to room air moves the mating-plane balance and (iv) catches it.
+cryo::PlateSimInput channelsInput() {
+  cryo::PlateSimInput in;
+  in.mesh = cp::generateSamplePlate();
+  in.voxelSize = 0.001;
+  in.material = cryo::PlateMaterial{"copper", 390.0};
+  in.hCoolant = 5000.0;
+  in.Tcoolant = 300.0;
+  in.wettedMode = cryo::WettedMode::InternalChannels;
+  in.hAmbient = 100.0;
+  in.Tambient = 290.0;
+  cryo::ChannelFlowSpec spec;
+  spec.refrigerant = "Water";
+  spec.mdotTotal = 0.004;
+  spec.inletPressure = 200000;
+  spec.inletEnthalpy = 4180.0 * (300.0 - 290.0);
+  spec.phase = cryo::ChannelPhase::SinglePhase;
+  spec.inletTemperature = 300.0;
+  cryo::PortBox inlet;
+  inlet.min = {0.0015, 0.0, 0.0};
+  inlet.max = {0.004, 0.06, 0.008};
+  cryo::PortBox outlet;
+  outlet.min = {0.056, 0.0, 0.0};
+  outlet.max = {0.0585, 0.06, 0.008};
+  spec.inlet = inlet;
+  spec.outlet = outlet;
+  in.channels = spec;
+  return in;
+}
+
+// A 20×20×2 mm die centred on the 60×60 plate: eps-EXCLUSIVE columns i,j ∈ [20,39] (20 each),
+// 2 layers at dx = 1 mm ⇒ 800 voxels.
+cryo::SourceBodySpec die20(double power) {
+  cryo::SourceBodySpec b;
+  b.id = "gpu";
+  b.x = 0.020;
+  b.y = 0.020;
+  b.w = 0.020;
+  b.d = 0.020;
+  b.h = 0.002;
+  b.power = power;
+  return b;
+}
+
+// Rebuild the augmented grid the coupled orchestrator is handed, so the face-set gate below can
+// assert on the SAME cell indices the solve used (same calls, same order as simulate_prep.hpp).
+struct M0Rig {
+  cp::VoxelizeOutcome vox;
+  cp::BodyAugmentation aug;
+  std::vector<uint8_t> cls;
+};
+M0Rig buildRig(const cryo::PlateSimInput& in) {
+  M0Rig rig;
+  rig.vox = cp::voxelize(in.mesh, in.voxelSize);
+  std::vector<const cryo::SourceBodySpec*> bodies;
+  for (const cryo::SourceBodySpec& b : in.sourceBodies) bodies.push_back(&b);
+  rig.aug = cp::augmentGridForBodies(rig.vox.grid, bodies);
+  rig.cls = cp::classifyVoidsSealed(rig.aug.grid, in.channels->inlet, in.channels->outlet);
+  return rig;
+}
+
+// --- REALIZED PINS (measured on this branch, this box, 2026-09-26; see the M0 report) -------
+// The channels energy balance is NOT the E0 1e-8 tier, and cannot be: Qout on a coupled run is
+// the EXTRACTED duty, which the outer Picard gates at 1 % per channel and 0.05 K on the wall.
+// PLAN-E14-kickoff M0 (ii) asks for < 1e-8; that number was written for the E0 path. REALIZED
+// 1.17667870256e-07 on this rig; pinned at 5e-7 (4.3x the realized value, and five orders
+// tighter than the 1 % the outer loop actually promises). Reported as a deviation.
+constexpr double kChannelsEnergyRelErrorMax = 5e-7;
+// (iii) negative control, REALIZED 160 and pinned EXACT: with baseLayers = 0 (the PRE-M0 call)
+// the die's four flanks — 4 sides x 20 columns x 2 layers — classify exteriorUnwetted and take
+// the ambient Robin. The die's own -z face at k == 0 is outside the grid and is excluded in both
+// spellings; the lifted plate bottom sits AT k == addedLayers and is counted separately below.
+constexpr int64_t kPreM0BodyAmbientFaces = 160;
+// (iv) the mating-plane conductance identity recovered from the solved f64 field:
+// interfaceDrop == q"·R"·1e-6 holds ONLY if the matrix face conductance is
+// 1/(1/(dx·harmonic(150,390)) + R"·1e-6/dx^2). REALIZED |rel| 5.10e-08 (5.000000255 vs 5.0);
+// pinned at 1e-6 rel — 20x the realized value, 1.6e5 x tighter than the 8.3 % error a SCALAR-k
+// matrix produces and 1.6e6 x tighter than the 81 % a matrix without the interface produces.
+constexpr double kMatingIdentityRelTol = 1e-6;
+// (iv-a) the body's INTERNAL layer-mean drop, against the exact discrete analytic. REALIZED
+// |err| 6.61e-07 K at k_Si (0.833332672119 vs 0.833333333333) and 6.38e-07 K at k_Cu
+// (0.320513458252 vs 0.320512820513) — f32 result-field noise, not model error. Pinned at
+// 1e-5 K, which is 15x the realized error and 51000x tighter than the 0.513 K that separates
+// the k_Si and k_Cu predictions.
+constexpr double kLayerMeanTolK = 1e-5;
+
+// (ii) the refusal arm is lifted; the COUPLED path places the body.
+void channelsBodyPlacement() {
+  cryo::PlateSimInput in = channelsInput();
+  in.sourceBodies.push_back(die20(100.0));
+  const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt, nullptr, {}, spFixtureTable());
+  ct::check(r.ok, "m0: channels + body solves", r.error.value_or(""));
+  ct::check(countCode(r, "SOURCE_BODY_MODE_UNSUPPORTED") == 0,
+            "m0: the channels arm of SOURCE_BODY_MODE_UNSUPPORTED is lifted");
+  ct::check(r.channels.has_value() && r.channels->phase.has_value() &&
+                *r.channels->phase == cryo::ChannelPhase::SinglePhase,
+            "m0: the COUPLED single-phase path ran (a channels result is present, not an E0 fallback)");
+  ct::check(r.grid.nz == 10, "m0: grid augmented downward by 2 layers (8 + 2)");
+  ct::check(r.sourceBodies.has_value() && r.sourceBodies->size() == 1,
+            "m0: one body readout (finalizeResult got &prep.bodyTracks on the coupled path)");
+  if (!r.sourceBodies.has_value() || r.sourceBodies->empty()) return;
+  const cryo::SourceBodyResult& b = (*r.sourceBodies)[0];
+  ct::check(b.id == "gpu", "m0: id carried");
+  ct::check(b.cellCount == 800, "m0: 20x20x2 = 800 body voxels (eps-EXCLUSIVE fill at dx = 1 mm)");
+  ct::check(b.appliedPower == 100.0, "m0: applied power is the body power");
+  ct::check(r.totalPower == 100.0, "m0: totalPower == 100 W (no rects)");
+  ct::check(countCode(r, "POWER_DROPPED") == 0, "m0: nothing dropped");
+  ct::check(r.energyBalance.relError < kChannelsEnergyRelErrorMax,
+            "m0: coupled energy balance within the realized channels tier",
+            "relError=" + g12(r.energyBalance.relError));
+  ct::check(std::isfinite(b.TpeakBody) && std::isfinite(b.TmatingAvg), "m0: finite body readouts");
+  ct::check(b.TpeakBody >= b.TmeanBody && b.TmeanBody >= b.TmatingAvg,
+            "m0: peak >= mean >= mating-plane mean (heat flows up into the channelled plate)");
+}
+
+// (iii) body faces are adiabatic under InternalChannels — asserted on the FACE SETS.
+void channelsBodyFacesAdiabatic() {
+  cryo::PlateSimInput in = channelsInput();
+  in.sourceBodies.push_back(die20(100.0));
+  const M0Rig rig = buildRig(in);
+  ct::check(rig.vox.ok, "m0-faces: sample plate voxelizes");
+  ct::check(rig.aug.addedLayers == 2, "m0-faces: 2 added layers for a 2 mm die at dx = 1 mm");
+  ct::check(rig.aug.placements.size() == 1 &&
+                rig.aug.placements[0].status == cp::BodyPlacement::Placed &&
+                rig.aug.placements[0].cells.size() == 800,
+            "m0-faces: the die is placed with 800 cells");
+  const cc::GridView gv{static_cast<int64_t>(rig.aug.grid.nx),
+                        static_cast<int64_t>(rig.aug.grid.ny),
+                        static_cast<int64_t>(rig.aug.grid.nz), rig.aug.grid.dx,
+                        &rig.aug.grid.solid};
+  // The M0 call (what couple.cpp / singlePhase / supercritical now make) ...
+  const cc::BoundaryFaces on =
+      cc::collectBoundaryFaces(gv, rig.cls, cc::WettedMode::InternalChannels, rig.aug.addedLayers);
+  // ... and the PRE-M0 call, as the negative control.
+  const cc::BoundaryFaces off =
+      cc::collectBoundaryFaces(gv, rig.cls, cc::WettedMode::InternalChannels, 0);
+  const int64_t nxny =
+      static_cast<int64_t>(rig.aug.grid.nx) * static_cast<int64_t>(rig.aug.grid.ny);
+  const auto belowMating = [&](const std::vector<int64_t>& cells) {
+    int64_t n = 0;
+    for (int64_t c : cells)
+      if (c / nxny < rig.aug.addedLayers) n++;
+    return n;
+  };
+  ct::check(belowMating(on.wetted) == 0,
+            "m0-faces: ZERO wetted faces below the mating plane (no coolant on the die)");
+  ct::check(belowMating(on.exteriorUnwetted) == 0,
+            "m0-faces: ZERO ambient-candidate faces below the mating plane (the die is adiabatic)");
+  ct::check(belowMating(off.exteriorUnwetted) == kPreM0BodyAmbientFaces,
+            "m0-faces: negative control — the PRE-M0 baseLayers=0 call hands the die's 160 flank "
+            "faces to the ambient Robin",
+            "got " + std::to_string(belowMating(off.exteriorUnwetted)));
+  // The lifted plate bottom sits AT k == addedLayers: its -z faces are excluded only by the
+  // `dir == 4 && k == baseLayers` half of the rule, so the two spellings differ there too.
+  ct::check(on.exteriorUnwetted.size() < off.exteriorUnwetted.size(),
+            "m0-faces: the M0 call also keeps the lifted plate bottom off the ambient Robin");
+  ct::check(on.wetted.size() == off.wetted.size(),
+            "m0-faces: the CHANNEL wetted set is untouched by baseLayers (bores sit above the die)");
+}
+
+// (iv) the per-face operator reached the coupled ConductionProblem — cellK AND interfaces.
+void channelsBodyPerFaceOperator() {
+  cryo::PlateSimInput in = channelsInput();
+  cryo::SourceBodySpec si = die20(100.0);
+  si.material = cryo::PlateMaterial{"Silicon", 150.0};
+  in.sourceBodies.push_back(si);
+  in.interfaces.push_back(cryo::InterfaceSpec{"gpu", "plate", 20.0});
+  const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt, nullptr, {}, spFixtureTable());
+  ct::check(r.ok && r.sourceBodies.has_value() && r.sourceBodies->size() == 1,
+            "m0-perface: channels + silicon die + TIM solves", r.error.value_or(""));
+  if (!r.ok || !r.sourceBodies.has_value() || r.sourceBodies->empty()) return;
+  const cryo::SourceBodyResult& b = (*r.sourceBodies)[0];
+  ct::check(b.fidelity == "p1-in-matrix",
+            "m0-perface: the p1-in-matrix tier (material + interface) under channels");
+  ct::check(b.interfaceR.has_value() && *b.interfaceR == 20.0, "m0-perface: R\" = 20 carried");
+  ct::check(countCode(r, "SOURCE_BODY_MATERIAL_INVALID") == 0, "m0-perface: silicon accepted");
+
+  // (iv-a) cellK IS in the matrix: the body's INTERNAL layer-mean drop uses k_Si, not k_Cu.
+  // Exact in the discrete FV system with adiabatic flanks (which (iii) just proved): summing the
+  // 3-D equation over the bottom body layer leaves P/2 crossing the single internal face layer,
+  // so mean(T[k=0]) - mean(T[k=1]) = P·dx·(N-1)/(2·k·A) = 0.83333 K at k_Si = 150 and
+  // 0.32051 K at k_Cu = 390. The 5 mK band is the shipped source_body_test tier.
+  const double Tbottom = layerMean(r, 20, 39, 20, 39, 0);
+  const double Ttop = layerMean(r, 20, 39, 20, 39, 1);
+  const double P = 100.0, dx = 1e-3, A = 400.0 * dx * dx;
+  const double expectedSi = P * dx * (2 - 1) / (2.0 * 150.0 * A);  // 0.833333 K
+  const double expectedCu = P * dx * (2 - 1) / (2.0 * 390.0 * A);  // 0.320513 K
+  ct::check(std::abs((Tbottom - Ttop) - expectedSi) < kLayerMeanTolK,
+            "m0-perface: the body layer-mean drop matches the analytic at k_Si = 150 to 1e-5 K",
+            "got " + g12(Tbottom - Ttop) + " expected " + g12(expectedSi));
+  ct::check(std::abs(expectedSi - expectedCu) > 0.4,
+            "m0-perface: the k_Si and k_Cu predictions are 0.51 K apart, so the pin above is a "
+            "real discriminator (a dropped cellK would read 0.32 K)");
+
+  // (iv-b) the MATING-FACE conductance is dx·harmonic(k_Si, k_Cu) in series with R″. All body
+  // power leaves through the mating plane (the flanks are adiabatic), so
+  //   Sum_f G_f·(T_below - T_above)·Rf / N  ==  q"·R"·1e-6
+  // exactly. finalizeResult computes the left side from the SOLVED f64 field with
+  // G_f = 1/(1/(dx·harmonic(ka,kb)) + Rf); the right side is hand-computed here. The identity
+  // therefore pins BOTH that the harmonic conductance is the one in the matrix and that the
+  // interface resistance is in the matrix (see the report for the 8.3 % / 81 % counterfactuals).
+  const double qFlux = P / (0.020 * 0.020);
+  const double expectedDrop = qFlux * 20.0 * 1e-6;  // 5.0 K
+  ct::check(std::abs(b.interfaceDrop - expectedDrop) <= kMatingIdentityRelTol * expectedDrop,
+            "m0-perface: mating-plane identity — interfaceDrop == q\"·R\"·1e-6 (5.0 K)",
+            "got " + g12(b.interfaceDrop) + " expected " + g12(expectedDrop));
+
+  // Cross-check the same run WITHOUT the per-face inputs: a plain copper die with no interface
+  // stays on the SCALAR operator and must land the copper analytic instead.
+  cryo::PlateSimInput plain = channelsInput();
+  plain.sourceBodies.push_back(die20(100.0));
+  const cryo::PlateSimResult rp =
+      cp::simulatePlate(plain, std::nullopt, nullptr, {}, spFixtureTable());
+  ct::check(rp.ok && rp.sourceBodies.has_value(), "m0-perface: the scalar-operator run solves");
+  if (!rp.ok || !rp.sourceBodies.has_value()) return;
+  ct::check((*rp.sourceBodies)[0].fidelity == "p0-geometry",
+            "m0-perface: no material and no interface ⇒ the p0-geometry (scalar) tier");
+  const double dCu = layerMean(rp, 20, 39, 20, 39, 0) - layerMean(rp, 20, 39, 20, 39, 1);
+  ct::check(std::abs(dCu - expectedCu) < kLayerMeanTolK,
+            "m0-perface: the scalar run lands the k_Cu analytic to 1e-5 K",
+            "got " + g12(dCu) + " expected " + g12(expectedCu));
+}
+
+// The refusals E14/M0 deliberately KEEPS: bodies still refuse alongside an IHS slab, TEC,
+// solve-for, a flooded pool or a bath — including when channels are also present.
+void channelsRefusalsThatStay() {
+  {
+    cryo::PlateSimInput in = channelsInput();
+    in.ihsBlock = cryo::IhsBlockSpec{0.020, 0.020, 0.020, 0.020, 3.0};
+    in.sourceBodies.push_back(die20(100.0));
+    const cryo::PlateSimResult r =
+        cp::simulatePlate(in, std::nullopt, nullptr, {}, spFixtureTable());
+    ct::check(!r.ok, "m0-refusals: channels + bodies + an IHS slab still refuses");
+    ct::check(countCode(r, "SOURCE_BODY_MODE_UNSUPPORTED") == 1, "m0-refusals: IHS arm x1");
+  }
+  {
+    cryo::PlateSimInput in = channelsInput();
+    cryo::HeatSourceRect tecRect{0.002, 0.002, 0.005, 0.005, 10.0, std::string("tec")};
+    tecRect.tec = cryo::TecStageSpec{};
+    in.load.sources.push_back(tecRect);
+    in.sourceBodies.push_back(die20(100.0));
+    const cryo::PlateSimResult r =
+        cp::simulatePlate(in, std::nullopt, nullptr, {}, spFixtureTable());
+    ct::check(!r.ok, "m0-refusals: channels + bodies + a TEC stage still refuses");
+    ct::check(countCode(r, "SOURCE_BODY_MODE_UNSUPPORTED") == 1, "m0-refusals: TEC arm x1");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -305,5 +611,10 @@ int main() {
   siDieMaterial();
   timLayerComposition();
   refusalsAndWarnings();
+  // E14/M0 — bodies under channels.
+  channelsBodyPlacement();
+  channelsBodyFacesAdiabatic();
+  channelsBodyPerFaceOperator();
+  channelsRefusalsThatStay();
   return ct::exitCode();
 }

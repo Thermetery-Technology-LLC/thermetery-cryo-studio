@@ -48,8 +48,18 @@ struct ResolvePortsResult {
 
 /// Resolve inlet/outlet regions onto the labeled components (mouth assignment, sphere snap,
 /// leak detection). All deterministic (ascending scan order / linear-index tie-breaks).
+///
+/// E14/M0 (D-E13-21, FOURTH breakage — not in the recorded three): `baseLayers` is the
+/// body-augment layer count, the same D-E8γ-1 datum `collectBoundaryFaces` takes. Hanging a
+/// source body under the plate extends the grid DOWNWARD, so the layers below the plate's bottom
+/// bbox plane become VOID_OUTSIDE room air — and a port box authored flush with the plate bottom
+/// (every shipped sample port has `min.z == 0`) is then 6-ADJACENT to that room air, tripping
+/// CHANNEL_PORT_LEAK on a perfectly sealed plate. Those layers are below the plate by
+/// construction and can never carry refrigerant, so the leak scan skips `k < baseLayers`.
+/// baseLayers = 0 (every caller that places no body) ⇒ byte-identically the shipped scan.
 ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t>& cls,
                                 const std::vector<int32_t>& compId, int32_t count,
-                                const cryo::PortRegion& inlet, const cryo::PortRegion& outlet);
+                                const cryo::PortRegion& inlet, const cryo::PortRegion& outlet,
+                                int64_t baseLayers = 0);
 
 }  // namespace cryo::plate

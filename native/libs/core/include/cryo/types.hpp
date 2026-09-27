@@ -263,6 +263,26 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // bump would force six committed coupled goldens to regenerate for a change that moved none of
 // their numerics. Evidence: validation/reports/jet-fromcycle-978a9d6.txt. THE NEXT BUMP is
 // unchanged from E12's statement above, and now regenerates FOUR jet fixtures rather than three.
+//
+// (NO BUMP) E14/M0 SOURCE BODIES UNDER INTERNAL CHANNELS (2026-09-26, e14-m0, D-E13-21 adopted by
+// the owner's Q5 answer; the D-E14-15 ledger obligation for this increment) — recorded because a
+// reader looking for the bodies-under-channels arc must find the reason rather than a gap. Not a
+// version event by this ledger's own MOVEMENT rule: with no source body PLACED, every one of the
+// four changed seams is the shipped call with the shipped arguments. `CoupleArgs::{addedLayers,
+// cellK, interfaces}` and their singlePhase/supercritical twins are declared LAST with {}
+// defaults and are written ONLY under `prep.bodiesActive`; `collectBoundaryFaces` and
+// `resolvePorts` take `baseLayers = 0`, which is textually the shipped isBottomPlane rule and the
+// shipped leak scan; `cellK` null with `interfaces` empty keeps assemble.cpp on its verbatim
+// SCALAR branch (assemble.cpp perFace gate); and `finalizeResult`'s bodyTracks pointer is
+// present-IFF-PLACED, so an empty vector emits no `sourceBodies` block. The one BEHAVIOUR change
+// is that a body + channels design now SOLVES where it previously refused with
+// SOURCE_BODY_MODE_UNSUPPORTED — a refusal producing no numbers cannot have moved any, so no
+// previously-expressible input's output moves. Proved, not asserted: the full
+// `--dump-plate-json` documents (28,800-cell f32 T field included) for the channels-without-
+// bodies design and for the E0 two-dies design are BYTE-IDENTICAL across the change, and the
+// native ledger gates `coupled::coupled_golden` / `cpu::conduction_golden` pass unchanged.
+// NATIVE_ENGINE_VERSION stays native-0.3.0 and COUPLED_ENGINE_VERSION stays coupled-0.9.0; THE
+// NEXT BUMP statement above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):

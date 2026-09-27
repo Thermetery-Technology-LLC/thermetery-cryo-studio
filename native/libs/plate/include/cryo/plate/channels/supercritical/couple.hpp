@@ -13,7 +13,9 @@
 // ============================================================================================
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -33,6 +35,17 @@ struct SupercriticalCoupleArgs {
   int threadCount{0};
   cryo::conduction::ConductionBackend* backend{nullptr};  ///< null ⇒ fresh CPU-f64 backend.
   std::function<void(std::optional<double>, const std::string&)> onProgress;
+
+  // --- E14/M0 (D-E13-21): source bodies under channels — the CoupleArgs trio, same contract.
+  //     DEFAULTED and LAST (E5α arity), fed only when `prep.bodiesActive`.
+
+  /// `collectBoundaryFaces` baseLayers (D-E8γ-1): body-augment layers below the plate's bottom
+  /// bbox plane; every face there is load-face-excluded (adiabatic). 0 ⇒ byte-identical.
+  int64_t addedLayers{0};
+  /// Optional PER-CELL conductivity (D-E13-6/7). ABSENT ⇒ the scalar `input.material.k` operator.
+  std::shared_ptr<const std::vector<double>> cellK;
+  /// Contact interfaces placed IN the matrix (D-E13-4). Empty ⇒ untouched.
+  std::vector<cryo::conduction::InterfaceFace> interfaces;
 };
 
 struct SupercriticalCoupleOutcome {
