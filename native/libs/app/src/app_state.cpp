@@ -654,6 +654,25 @@ ojson plateSectionToOjson(const PlateLabState& p) {
         if (b.material->cp.has_value()) mat["cp"] = *b.material->cp;
         e["material"] = std::move(mat);
       }
+      // E14/M1 (D-E14-3): heat regions, emitted AFTER `material` (the struct's declaration
+      // order), present-IFF-non-empty — a region-less body emits NO key, so every pre-E14
+      // design serializes byte-identically. Fixed key order per entry (the struct order).
+      if (!b.regions.empty()) {
+        ojson regions = ojson::array();
+        for (const HeatRegionSpec& g : b.regions) {
+          ojson rg = ojson::object();
+          rg["id"] = g.id;
+          rg["x"] = g.x;
+          rg["y"] = g.y;
+          rg["z"] = g.z;
+          rg["w"] = g.w;
+          rg["d"] = g.d;
+          rg["h"] = g.h;
+          rg["power"] = g.power;
+          regions.push_back(std::move(rg));
+        }
+        e["regions"] = std::move(regions);
+      }
       arr.push_back(std::move(e));
     }
     j["sourceBodies"] = std::move(arr);

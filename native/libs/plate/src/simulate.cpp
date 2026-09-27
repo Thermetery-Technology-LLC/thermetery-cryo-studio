@@ -518,7 +518,11 @@ cryo::PlateSimResult simulatePlateForward(
                      tecTracks.empty() ? nullptr : &tecColdByRect,
                      // E13/P0: body readouts ride the plain-E0 base only (prep refuses bodies
                      // elsewhere); an empty track list keeps the result byte-identical.
-                     prep.bodyTracks.empty() ? nullptr : &prep.bodyTracks);
+                     prep.bodyTracks.empty() ? nullptr : &prep.bodyTracks,
+                     // E14/M1 (D-E14-11): per-placement footprints ride the SAME plain-E0 base
+                     // (regions live on bodies, which every other mode refuses). Empty unless a
+                     // body carried regions ⇒ no result key ⇒ byte-identical.
+                     prep.loadPlacements.empty() ? nullptr : &prep.loadPlacements);
   // E7γ: present IFF a TEC solve produced valid stages (post-assigned; absent on runaway). TEC
   // provenance is present-IFF-tec.
   if (haveTecStages) result.tecStages = std::move(tecStages);

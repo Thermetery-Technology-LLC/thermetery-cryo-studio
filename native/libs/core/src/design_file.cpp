@@ -378,6 +378,40 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
             break;
           }
         }
+        // E14/M1 (D-E14-3/4): per-body heat regions — the SAME all-or-nothing rule one level
+        // down. A region entry must be an object with a non-empty string id and absent (⇒ 0) or
+        // finite x/y/z/w/d/h/power; ONE malformed region leaves the WHOLE sourceBodies array
+        // absent, so a partial adoption can never scatter watts the author did not write.
+        if (b.contains("regions")) {
+          if (!b["regions"].is_array()) {
+            ok = false;
+            break;
+          }
+          for (const auto& g : b["regions"]) {
+            if (!g.is_object() || !g.contains("id") || !g["id"].is_string() ||
+                g["id"].get<std::string>().empty()) {
+              ok = false;
+              break;
+            }
+            auto rfld = [&](const char* key, bool& okk) -> double {
+              if (!g.contains(key)) return 0.0;
+              if (!isFinite(g[key])) { okk = false; return 0.0; }
+              return g[key].get<double>();
+            };
+            HeatRegionSpec rg;
+            rg.id = g["id"].get<std::string>();
+            rg.x = rfld("x", ok);
+            rg.y = rfld("y", ok);
+            rg.z = rfld("z", ok);
+            rg.w = rfld("w", ok);
+            rg.d = rfld("d", ok);
+            rg.h = rfld("h", ok);
+            rg.power = rfld("power", ok);
+            if (!ok) break;
+            s.regions.push_back(std::move(rg));
+          }
+          if (!ok) break;
+        }
         if (!ok) break;
         bodies.push_back(std::move(s));
       }
