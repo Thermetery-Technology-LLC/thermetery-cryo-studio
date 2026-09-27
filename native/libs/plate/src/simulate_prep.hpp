@@ -568,7 +568,9 @@ inline PreparedPlate preparePlate(
     // `cellK`/`interfaces` so per-body materials and TIM resistances reach the matrix). The IHS,
     // TEC, solve-for, flooded-pool and bath arms STAY: each is a composition no lane has earned
     // yet, and dropping one silently would drop heat. The transient march keeps its own refusal
-    // (transient.cpp), and a loop STATION still refuses bodies+channels (plate_loop.cpp, P2c).
+    // (transient.cpp). A loop STATION no longer refuses bodies+channels either: plate_loop.cpp's
+    // copy of this arm was lifted with it, so "solves standalone" and "solves as a station" say
+    // the same thing (coupled::plate_loop gate (m)).
     if (input.ihsBlock.has_value() || input.solveFor.has_value() || input.bath.has_value() ||
         input.wettedMode == cryo::WettedMode::FloodedPool ||
         input.wettedMode == cryo::WettedMode::Bath || anyTec) {

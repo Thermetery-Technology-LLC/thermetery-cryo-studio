@@ -112,7 +112,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // ---- E13/P2 loops of plates (D-E13-13..16): native plate_loop.cpp (native-only) ----
       {"LOOP_SPEC_INVALID", {kCrit}, "native plate_loop.cpp"},              // no branches / empty branch / bad ids / non-finite inlet; refuse
       {"LOOP_TABLE_MISSING", {kCrit}, "native plate_loop.cpp"},             // the phase's property table absent or empty; refuse
-      {"LOOP_STATION_UNSUPPORTED", {kCrit}, "native plate_loop.cpp"},       // flooded/bath/solve-for station, bodies+channels; refuse
+      {"LOOP_STATION_UNSUPPORTED", {kCrit}, "native plate_loop.cpp"},       // flooded/bath/solve-for station; refuse (the bodies+channels arm was lifted with E14/M0)
       {"LOOP_STATION_FAILED", {kCrit}, "native plate_loop.cpp"},            // a station solve returned ok=false (or no channels block)
       {"LOOP_SPLIT_NOT_CONVERGED", {kWarn}, "native plate_loop.cpp"},       // branch split hit the cap; last iterate stands
       {"LOOP_LEDINEGG_RISK", {kWarn}, "native plate_loop.cpp"},             // a STRICTLY negative branch ΔP–ṁ slope was seen
