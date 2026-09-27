@@ -83,6 +83,16 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
       nlohmann::json e{{"id", b.id}, {"x", b.x}, {"y", b.y}, {"w", b.w},
                        {"d", b.d},   {"h", b.h}, {"power", b.power}};
       if (b.material.has_value()) e["material"] = *b.material;  // E13/P1, present-IFF-set
+      // E14/M1 (D-E14-3): heat regions must ride the canonical INPUT dump too, or
+      // --check-input-vs-lower is blind to a lowering that drops them (the D-E13-9 argument,
+      // one level down). Present-IFF-non-empty, the serializer's key order.
+      if (!b.regions.empty()) {
+        nlohmann::json regions = nlohmann::json::array();
+        for (const cryo::HeatRegionSpec& g : b.regions)
+          regions.push_back({{"id", g.id}, {"x", g.x}, {"y", g.y}, {"z", g.z},
+                             {"w", g.w},   {"d", g.d}, {"h", g.h}, {"power", g.power}});
+        e["regions"] = std::move(regions);
+      }
       arr.push_back(std::move(e));
     }
     json["sourceBodies"] = std::move(arr);
@@ -205,6 +215,23 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
       bodies.push_back(std::move(entry));
     }
     json["sourceBodies"] = std::move(bodies);
+  }
+  // E14/M1 (D-E14-11): realized per-placement footprints — present IFF the engine recorded at
+  // least one placement (the sourceBodies present-IFF-PLACED rule). Absent on every design
+  // without heat regions, so every pre-E14 dump stays byte-identical. This is the readout that
+  // makes the authored-vs-landed flux gap visible: `junctionTemp` computes q″ from the AUTHORED
+  // w·d while the field is charged over the LANDED cells (a 4.5 K gap on the reference fixture).
+  if (result.loadPlacements.has_value()) {
+    nlohmann::json placements = nlohmann::json::array();
+    for (const cryo::LoadPlacementResult& lp : *result.loadPlacements)
+      placements.push_back({{"key", lp.key},
+                            {"kind", lp.kind},
+                            {"appliedPower", lp.appliedPower},
+                            {"cellCount", lp.cellCount},
+                            {"landedArea", lp.landedArea},
+                            {"fluxDensity", lp.fluxDensity},
+                            {"depthSpanCells", lp.depthSpanCells}});
+    json["loadPlacements"] = std::move(placements);
   }
   // E7α bath readouts — present IFF a bath solve produced a result (post-assigned, the
   // flooded/contactSources presence rule). Optional scalars added only when set (D-E7-21).

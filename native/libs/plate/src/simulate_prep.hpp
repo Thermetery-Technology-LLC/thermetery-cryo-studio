@@ -27,6 +27,7 @@
 
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed (E7α bath interior cavity)
 #include "cryo/plate/contact_materials.hpp"  // ContactLayer, contactLayerResistance (E13/P1 TIM)
+#include "cryo/plate/heat_region.hpp"     // E14/M1 (D-E14-3): partitionBodyRegions
 #include "cryo/plate/voxelize.hpp"        // voxelize, VoxelGrid, IHS helpers
 #include "cryo/types.hpp"
 #include "faces.hpp"    // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, ...}
@@ -114,7 +115,10 @@ inline cryo::PlateSimResult finalizeResult(
     double wettedArea, double faceArea, std::vector<SimWarning>& warnings,
     std::optional<double> TfluidRefOpt = std::nullopt,
     const std::map<const cryo::HeatSourceRect*, double>* tecColdByRect = nullptr,
-    const std::vector<BodyTrack>* bodyTracks = nullptr) {
+    const std::vector<BodyTrack>* bodyTracks = nullptr,
+    // E14/M1 (D-E14-11): realized per-placement footprints. TRAILING and defaulted (the
+    // bodyTracks precedent) so every existing call site stays valid and byte-identical.
+    const std::vector<cryo::LoadPlacementResult>* loadPlacements = nullptr) {
   const double TfluidRef = TfluidRefOpt.value_or(input.Tcoolant);
   const std::size_t total = static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
                             static_cast<std::size_t>(grid.nz);
@@ -346,6 +350,11 @@ inline cryo::PlateSimResult finalizeResult(
     }
     r.sourceBodies = std::move(bodies);
   }
+  // E14/M1 (D-E14-11): what each placed load ACTUALLY landed on. Present IFF at least one
+  // placement was recorded — and M1 records one only for a heat REGION, so a design without
+  // `regions` emits NO key and is byte-identical (the `sourceBodies` present-IFF-PLACED rule the
+  // CODE implements, not the present-IFF-authored one its comment claims). M2 adds rect entries.
+  if (loadPlacements != nullptr && !loadPlacements->empty()) r.loadPlacements = *loadPlacements;
   return r;
 }
 
@@ -383,6 +392,9 @@ struct PreparedPlate {
   std::vector<LoadTrack> loadTracks;  ///< E9 additive — forward never reads it.
   bool bodiesActive{false};           ///< E13/P0: ≥ 1 source body placed (grid augmented).
   std::vector<BodyTrack> bodyTracks;  ///< E13/P0: placed bodies, in input order.
+  /// E14/M1 (D-E14-11): realized footprint of every placement, in placement order. EMPTY unless
+  /// a body carried heat regions, so the result block stays absent ⇒ byte-identical.
+  std::vector<cryo::LoadPlacementResult> loadPlacements;
   /// E13/P1 (D-E13-6/7): per-face operator inputs — built only when a body carries a valid
   /// material or an interface applies; both absent ⇒ the scalar path (byte-identical).
   std::shared_ptr<const std::vector<double>> cellK;
@@ -822,15 +834,129 @@ inline PreparedPlate preparePlate(
   // E13/P0 (D-E13-1): body power — uniform volumetric q‴ scattered as per-cell power over every
   // body voxel through the SAME Neumann path a rect uses (b[m] += Q). Body cells also join
   // loadedCellPower so TbaseAvg/Rjc stay "over heated cells" when bodies are the only load.
-  for (const BodyTrack& t : p.bodyTracks) {
+  // E14/M1 (D-E14-3/4): heat regions PARTITION a body's cell list — a per-region perCell over
+  // each region's member cells plus a remainder perCell over the unclaimed ones. Computed for
+  // EVERY region-bearing body FIRST so a refusal (oversubscription, overlap) lands before a
+  // single watt is scattered. Nothing here runs at zero regions: the guard below is a plain
+  // emptiness test, and the scatter loop then takes the SHIPPED expression, division and push
+  // order verbatim ⇒ absent ⇒ byte-identical BY CONSTRUCTION, not by test.
+  std::vector<RegionPartition> regionParts;
+  bool anyRegions = false;
+  for (const BodyTrack& t : p.bodyTracks)
+    if (!t.body->regions.empty()) {
+      anyRegions = true;
+      break;
+    }
+  if (anyRegions) {
+    regionParts.resize(p.bodyTracks.size());
+    bool refuse = false;
+    for (std::size_t bi = 0; bi < p.bodyTracks.size(); ++bi) {
+      const BodyTrack& t = p.bodyTracks[bi];
+      if (t.body->regions.empty() || t.cells.empty()) continue;
+      RegionPartition part = partitionBodyRegions(grid.nx, grid.ny, grid.dx, p.addedLayers,
+                                                  *t.body, t.cells);
+      for (std::size_t r = 0; r < t.body->regions.size(); ++r) {
+        if (part.regionValid[r] == 0)
+          warnings.push_back(W("BAD_HEAT_REGION", WarningSeverity::Warning,
+                               "Source body \"" + t.body->id + "\": heat region \"" +
+                                   t.body->regions[r].id +
+                                   "\" skipped (w/d/h must be finite and > 0, z >= 0, power "
+                                   "finite and >= 0); its watts stay with the body remainder."));
+      }
+      if (part.oversubscribed) {
+        warnings.push_back(
+            W("SOURCE_BODY_REGION_OVERSUBSCRIBED", WarningSeverity::Critical,
+              "Source body \"" + t.body->id + "\": its heat regions claim " +
+                  std::to_string(part.claimedPower) + " W of a " +
+                  std::to_string(t.body->power) +
+                  " W body; solve refused (region watts are absolute and are never renormalised)."));
+        refuse = true;
+      }
+      if (part.overlap) {
+        const std::string a = part.overlapA >= 0
+                                  ? t.body->regions[static_cast<std::size_t>(part.overlapA)].id
+                                  : std::string();
+        const std::string b = part.overlapB >= 0
+                                  ? t.body->regions[static_cast<std::size_t>(part.overlapB)].id
+                                  : std::string();
+        warnings.push_back(W("SOURCE_BODY_REGION_OVERLAP", WarningSeverity::Critical,
+                             "Source body \"" + t.body->id + "\": heat regions \"" + a +
+                                 "\" and \"" + b +
+                                 "\" claim the same voxel; solve refused (regions are a "
+                                 "partition, never superposed)."));
+        refuse = true;
+      }
+      regionParts[bi] = std::move(part);
+    }
+    if (refuse) {
+      const std::string msg = "Source body heat regions are oversubscribed or overlapping";
+      p.refusal = gridResult(grid, std::move(warnings), msg);
+      return p;
+    }
+    // Post-partition reporting, per body in input order then per region in input order: the
+    // empty/quantized warnings and the present-IFF loadPlacements rows (D-E14-11).
+    const double cellArea = grid.dx * grid.dx;
+    for (std::size_t bi = 0; bi < p.bodyTracks.size(); ++bi) {
+      const BodyTrack& t = p.bodyTracks[bi];
+      if (t.body->regions.empty() || t.cells.empty()) continue;
+      const RegionPartition& part = regionParts[bi];
+      for (std::size_t r = 0; r < t.body->regions.size(); ++r) {
+        if (part.regionValid[r] == 0) continue;
+        const cryo::HeatRegionSpec& g = t.body->regions[r];
+        const std::string key =
+            g.id.empty() ? (t.body->id + "#region" + std::to_string(r)) : g.id;
+        if (part.regionCellCount[r] == 0) {
+          warnings.push_back(W("SOURCE_BODY_REGION_EMPTY", WarningSeverity::Warning,
+                               "Source body \"" + t.body->id + "\": heat region \"" + key +
+                                   "\" selects no voxel at this grid resolution; its " +
+                                   std::to_string(g.power) + " W are dropped."));
+        }
+        const double authoredArea = g.w * g.d;
+        const double landedArea = static_cast<double>(part.regionColumnCount[r]) * cellArea;
+        if (part.regionCellCount[r] > 0 && authoredArea > 0 &&
+            std::abs(landedArea - authoredArea) / authoredArea > 0.05)
+          warnings.push_back(
+              W("LOAD_FOOTPRINT_QUANTIZED", WarningSeverity::Warning,
+                "Heat region \"" + key + "\" lands on " + std::to_string(landedArea * 1e6) +
+                    " mm² of an authored " + std::to_string(authoredArea * 1e6) +
+                    " mm²; the flux the solve sees differs from the authored flux by more "
+                    "than 5 % (grid alignment, not resolution)."));
+        cryo::LoadPlacementResult lp;
+        lp.key = key;
+        lp.kind = "region";
+        lp.appliedPower = part.regionApplied[r];
+        lp.cellCount = part.regionCellCount[r];
+        lp.landedArea = landedArea;
+        lp.fluxDensity = landedArea > 0 ? part.regionApplied[r] / landedArea : 0.0;
+        lp.depthSpanCells = part.regionDepthSpan[r];
+        p.loadPlacements.push_back(std::move(lp));
+      }
+      p.droppedPower += part.droppedPower;
+    }
+  }
+  for (std::size_t bi = 0; bi < p.bodyTracks.size(); ++bi) {
+    const BodyTrack& t = p.bodyTracks[bi];
     if (t.cells.empty()) continue;
-    const double perCell = t.body->power / static_cast<double>(t.cells.size());
-    for (int64_t cell : t.cells) {
+    if (t.body->regions.empty()) {
+      const double perCell = t.body->power / static_cast<double>(t.cells.size());
+      for (int64_t cell : t.cells) {
+        p.neumann.push_back({cell, perCell});
+        p.nonTecNeumann.push_back({cell, perCell});
+        p.loadedCellPower[cell] += perCell;
+      }
+      p.appliedPower += t.body->power;
+      continue;
+    }
+    // E14/M1: same path, same push order — only the per-cell VALUE changes (D-E14-3).
+    const RegionPartition& part = regionParts[bi];
+    for (std::size_t n = 0; n < t.cells.size(); ++n) {
+      const int64_t cell = t.cells[n];
+      const double perCell = part.cellPower[n];
       p.neumann.push_back({cell, perCell});
       p.nonTecNeumann.push_back({cell, perCell});
       p.loadedCellPower[cell] += perCell;
     }
-    p.appliedPower += t.body->power;
+    p.appliedPower += part.appliedPower;
   }
   if (p.appliedPower <= 0)
     warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));

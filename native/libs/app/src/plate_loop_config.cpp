@@ -78,7 +78,13 @@ std::vector<cryo::PlateLoopBranchSpec> instantiateLoopStations(const cryo::Plate
       const double scale = powerScaleAt(ui, b, s);
       if (scale != 1.0) {
         for (cryo::HeatSourceRect& rect : station.input.load.sources) rect.power *= scale;
-        for (cryo::SourceBodySpec& body : station.input.sourceBodies) body.power *= scale;
+        for (cryo::SourceBodySpec& body : station.input.sourceBodies) {
+          body.power *= scale;
+          // E14/M1 (D-E14-4): region watts are ABSOLUTE, so they must ride the SAME guarded
+          // branch. Without this a scaled station either under-applies (Σ regions unscaled
+          // against a scaled body) or trips SOURCE_BODY_REGION_OVERSUBSCRIBED on scale < 1.
+          for (cryo::HeatRegionSpec& region : body.regions) region.power *= scale;
+        }
       }
       branch.stations.push_back(std::move(station));
     }
