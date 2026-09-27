@@ -101,7 +101,8 @@ add_executable(cryostudio
 
 # E13/P2 (WP-A0): lane files, EXISTS-guarded so each lane drops files without editing this list
 # (the libs/app skeleton idiom). loop_panel_model is ImGui-free (its own ctest below).
-foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp)
+foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp
+            ui/platelab/pick3d_model.cpp)   # E14/M5 (ImGui-free; its own ctest below)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_p2}")
     target_sources(cryostudio PRIVATE "${_p2}")
   endif()
@@ -328,6 +329,26 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_render3d_test)
   add_test(NAME "cryostudio::render3d" COMMAND cryostudio_render3d_test)
   set_tests_properties("cryostudio::render3d" PROPERTIES LABELS "cpu;app")
+
+  # E14/M5: the pre-solve 3-D pick model (ray-triangle over CadSurfaceRef, owner attribution, the
+  # plate-local u/v readout, the z-cutoff refusal). ImGui-free; links cryo_plate for the STL
+  # parser the hover-budget measurement needs and cryo_app for the shared fmtMm formatter.
+  # EXISTS-guarded (the WP-A0 slot idiom) so the lane drops files without breaking a bisect.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/pick3d_model_test.cpp")
+    add_executable(cryostudio_pick3d_model_test
+      tests/pick3d_model_test.cpp
+      ui/platelab/pick3d_model.cpp
+      ui/platelab/cad_plan.cpp
+      render3d.cpp)
+    target_include_directories(cryostudio_pick3d_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(cryostudio_pick3d_model_test PRIVATE cryo_plate cryo_app)
+    cryo_target_warnings(cryostudio_pick3d_model_test)
+    cryo_fp_strict(cryostudio_pick3d_model_test)
+    add_test(NAME "cryostudio::pick3d_model" COMMAND cryostudio_pick3d_model_test)
+    set_tests_properties("cryostudio::pick3d_model" PROPERTIES
+      LABELS "cpu;app"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+  endif()
 
   add_executable(cryostudio_number_field_model_test
     tests/number_field_model_test.cpp

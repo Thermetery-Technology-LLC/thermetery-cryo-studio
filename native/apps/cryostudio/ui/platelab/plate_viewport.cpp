@@ -6,6 +6,7 @@
 #include "plate_visualization.hpp"  // colorizeSliceData (the byte-pinned web-paint twin)
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
+#include "ui/platelab/pick3d_model.hpp"       // E14/M5 pre-solve face pick + hover readout
 #include "ui/platelab/slice_heightfield.hpp"  // the section-as-3D-relief lane (native-only)
 #include "ui/platelab/streamlines.hpp"
 #include "ui/platelab/viewport_image_draw.hpp"  // drawImageWithSampler (D-V4-9 nearest wiring)
@@ -476,8 +477,14 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       const ImVec2 mouse = ImGui::GetMousePos();
       const double tx = static_cast<double>(mouse.x - imagePosition.x) / size.x * kSurfaceWidth;
       const double ty = static_cast<double>(mouse.y - imagePosition.y) / size.y * kSurfaceHeight;
-      const std::int32_t idx = cryostudio::pickSurfaceVoxel(
-          cam3, g, result->solid, kSurfaceWidth, kSurfaceHeight, tx, ty, state.cutoff3d);
+      // E14/M5: pickVoxelFace is the SIBLING of pickSurfaceVoxel's DDA — `cell` is gated
+      // element-for-element against pickVoxelRay in render3d_test — so one walk now serves both
+      // the shipped temperature line and the new face readout.
+      const cryostudio::CursorRay ray3 =
+          cryostudio::cursorRay(cam3, kSurfaceWidth, kSurfaceHeight, tx, ty);
+      const cryostudio::VoxelFacePick facePick =
+          cryostudio::pickVoxelFace(ray3.origin, ray3.dir, g, result->solid, state.cutoff3d);
+      const std::int32_t idx = facePick.cell;
       if (idx >= 0 && static_cast<std::size_t>(idx) < result->T.size()) {
         const float t = result->T[static_cast<std::size_t>(idx)];
         if (std::isfinite(t)) {
@@ -487,10 +494,45 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           const double wx = g.origin[0] + (i + 0.5) * dx3;
           const double wy = g.origin[1] + (j + 0.5) * dx3;
           const double wz = g.origin[2] + (k + 0.5) * dx3;
-          ImGui::SetTooltip("x %s, y %s, z %s → %s", cryo::app::fmtMm(wx, 1).c_str(),
-                            cryo::app::fmtMm(wy, 1).c_str(), cryo::app::fmtMm(wz, 1).c_str(),
-                            cryo::app::fmtT(t, 2).c_str());
+          // The shipped line is byte-identical; the M5 face readout is a SECOND line, and under
+          // a z-cutoff it is the pinned refusal (the cutoff pick can name an unpainted cell).
+          const Pick3dReadout face = voxelPickReadout(g, facePick, g.origin, state.cutoff3d);
+          ImGui::BeginTooltip();
+          ImGui::Text("x %s, y %s, z %s → %s", cryo::app::fmtMm(wx, 1).c_str(),
+                      cryo::app::fmtMm(wy, 1).c_str(), cryo::app::fmtMm(wz, 1).c_str(),
+                      cryo::app::fmtT(t, 2).c_str());
+          if (!face.text.empty()) ImGui::TextUnformatted(face.text.c_str());
+          ImGui::EndTooltip();
         }
+      }
+    }
+
+    // E14/M5 — PRE-SOLVE face readout. Hover any face of the CAD preview and read back the
+    // owner, the face, and the plate-local u/v in millimetres: exactly the numbers you would
+    // type into the load map. READ-ONLY; authoring is M6. The camera is rebuilt through the
+    // SAME makeCadPreviewCamera the raster used this frame, so the pick cannot drift from the
+    // picture. All the math lives in pick3d_model (ImGui-free, its own ctest).
+    if (cadPreview && ImGui::IsItemHovered() &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && size.x > 0 && size.y > 0) {
+      std::array<double, 3> mn{};
+      std::array<double, 3> mx{};
+      if (cadPreviewBounds(geometry, cad, mn, mx)) {
+        const cryostudio::OrbitCamera camCad = cryostudio::makeCadPreviewCamera(
+            mn, mx, kSurfaceWidth, kSurfaceHeight, state.camAz, state.camEl);
+        const ImVec2 mouse = ImGui::GetMousePos();
+        const double tx = static_cast<double>(mouse.x - imagePosition.x) / size.x * kSurfaceWidth;
+        const double ty = static_cast<double>(mouse.y - imagePosition.y) / size.y * kSurfaceHeight;
+        const cryostudio::CursorRay ray =
+            cryostudio::cursorRay(camCad, kSurfaceWidth, kSurfaceHeight, tx, ty);
+        // The load map's plate-local datum is the mesh bbox MIN corner, NOT the framing box
+        // (which cadPreviewBounds drops by the tallest body so the dies stay in frame).
+        const std::array<double, 3> datum =
+            geometry.bounds.has_value() ? (*geometry.bounds)[0] : std::array<double, 3>{0, 0, 0};
+        const std::vector<cryo::SourceBodySpec>& bodies =
+            geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies;
+        const Pick3dReadout readout =
+            cadPickReadoutFromRay(cad, bodies, datum, ray.origin, ray.dir, state.cutoff3d);
+        if (!readout.text.empty()) ImGui::SetTooltip("%s", readout.text.c_str());
       }
     }
 
