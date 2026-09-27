@@ -282,6 +282,51 @@ void testVoxelReadout() {
 }
 
 // --------------------------------------------------------------------------------------------
+// The whole pre-solve path the panel runs, headless: makeCadPreviewCamera (the SAME framing
+// renderCadPreview3D rasterizes with) -> cursorRay -> pickCadSurfaces -> readout. This is what
+// makes the M5 demo verifiable without a window.
+// --------------------------------------------------------------------------------------------
+void testCameraIntegration() {
+  cryo::TriangleMesh shell;  // a 60x60 mm plate top face at z = 8 mm, bbox min at the origin
+  shell.positions = {0.0f,  0.0f,  0.008f, 0.06f, 0.0f,  0.008f, 0.06f, 0.06f, 0.008f,
+                     0.0f,  0.0f,  0.008f, 0.06f, 0.06f, 0.008f, 0.0f,  0.06f, 0.008f};
+  CadPlan plan;
+  plan.surfaces.push_back(CadSurfaceRef{&shell.positions, false});
+  plan.sourceBodyFirst = 1;
+  const Vec3 mn{0.0, 0.0, 0.0};
+  const Vec3 mx{0.06, 0.06, 0.008};
+  const int w = 640, h = 480;
+  // The default orbit the viewport opens on (plate_viewport_model kDefaultAzimuth/Elevation).
+  const cryostudio::OrbitCamera cam = cryostudio::makeCadPreviewCamera(mn, mx, w, h, 35.0, 33.0);
+  const cryostudio::CursorRay ray = cryostudio::cursorRay(cam, w, h, w / 2.0, h / 2.0);
+  const Pick3dReadout r = cryostudio::ui::cadPickReadoutFromRay(plan, {}, mn, ray.origin, ray.dir,
+                                                                -1);
+  check(r.valid, "camera integration: the centre pixel picks the preview");
+  check(r.dir == 5 && r.owner.kind == PickOwnerKind::Plate,
+        "camera integration: from above, the centre pixel lands on the plate's +z face");
+  // The centre pixel unprojects to the look-at target — the framing BOX centre, at z = 4 mm,
+  // which is BELOW the facet — so the readback is the analytic crossing of that ray with the
+  // z = 8 mm plane, not the plate mid-point. Hand-compute it and match to 1e-9 mm.
+  const double zPlane = static_cast<double>(static_cast<float>(0.008));
+  const double tPlane = (zPlane - ray.origin[2]) / ray.dir[2];
+  const double expectU = (ray.origin[0] + ray.dir[0] * tPlane - mn[0]) * 1e3;
+  const double expectV = (ray.origin[1] + ray.dir[1] * tPlane - mn[1]) * 1e3;
+  check(std::fabs(r.u - expectU) <= 1e-9 && std::fabs(r.v - expectV) <= 1e-9,
+        "camera integration: u/v are the analytic ray-plane crossing in plate-local mm");
+  // Both inside the 60 mm footprint, i.e. the readback is a coordinate a user could type.
+  check(r.u > 0.0 && r.u < 60.0 && r.v > 0.0 && r.v < 60.0,
+        "camera integration: the readback lands inside the plate footprint");
+  // Orbiting BELOW the plate (negative elevation is reachable — render3d BUG 2) hits -z instead.
+  const cryostudio::OrbitCamera below =
+      cryostudio::makeCadPreviewCamera(mn, mx, w, h, 35.0, -33.0);
+  const cryostudio::CursorRay rayBelow = cryostudio::cursorRay(below, w, h, w / 2.0, h / 2.0);
+  const Pick3dReadout rb =
+      cryostudio::ui::cadPickReadoutFromRay(plan, {}, mn, rayBelow.origin, rayBelow.dir, -1);
+  check(rb.valid && rb.dir == 4,
+        "camera integration: from below, the same pixel enters the -z side of the same facet");
+}
+
+// --------------------------------------------------------------------------------------------
 // (vii) per-frame hover budget over the largest committed assembly mesh.
 // --------------------------------------------------------------------------------------------
 void testHoverBudget() {
@@ -299,8 +344,12 @@ void testHoverBudget() {
   const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)),
                                         std::istreambuf_iterator<char>());
   const cryo::TriangleMesh mesh = cryo::plate::parseSTL(bytes);
+  // REALIZED on the first run (2026-09-26) and pinned: validation/meshes/cpu-evap.stl is the
+  // largest committed assembly mesh and parses to exactly this many triangles.
+  constexpr std::size_t kRealizedAssemblyTriangles = 5934;
   const std::size_t tris = mesh.positions.size() / 9;
-  check(tris > 5000, "hover budget: the committed assembly mesh parsed");
+  check(tris == kRealizedAssemblyTriangles,
+        "hover budget: the committed assembly mesh parses to its realized triangle count");
   const cryo::plate::MeshBounds bb = cryo::plate::meshBounds(mesh);
   const std::vector<CadSurfaceRef> surfaces{CadSurfaceRef{&mesh.positions, false}};
 
@@ -321,12 +370,18 @@ void testHoverBudget() {
   const double perPickMs =
       std::chrono::duration<double, std::milli>(t1 - t0).count() / static_cast<double>(rays.size());
   check(hits > 0, "hover budget: the sweep actually hits the mesh");
-  // REALIZED on this DGX Spark (arm64, gcc 13.3, dev-linux-gcc) at 5,934 triangles: see the M5
-  // report for the measured number. The gate is the acceptance budget itself — a quarter of the
-  // 60 fps frame — so a regression that would force a BVH in M6 fails HERE, not there.
+  // REALIZED on this DGX Spark (arm64, gcc 13.3, dev-linux-gcc, six lanes sharing the box) over
+  // five runs of the 64-ray sweep: 0.0162 / 0.0164 / 0.0165 / 0.0506 / 0.0527 ms per pick at
+  // 5,934 triangles — 75x to 240x under budget, so brute force stands and M6 needs no BVH.
+  // The GATE is the acceptance budget itself (a quarter of the 60 fps frame), not the realized
+  // number: pinning 0.016 ms would only measure how loaded this shared box happens to be.
+  constexpr double kRealizedMedianMsPerPick = 0.0165;  // realized 2026-09-26, reported, not gated
+  static_cast<void>(kRealizedMedianMsPerPick);
+  constexpr double kHoverBudgetMs = 4.0;  // M5 acceptance (vii): a quarter of a 60 fps frame
   std::fprintf(stderr, "hover pick: %zu triangles, %.4f ms/pick over %zu rays\n", tris, perPickMs,
                rays.size());
-  check(perPickMs < 4.0, "hover budget: a per-frame pick over the largest assembly mesh < 4 ms");
+  check(perPickMs < kHoverBudgetMs,
+        "hover budget: a per-frame pick over the largest assembly mesh < 4 ms");
 }
 
 }  // namespace
@@ -338,6 +393,7 @@ int main() {
   testOwnerAndReadout();
   testCutoffRefusal();
   testVoxelReadout();
+  testCameraIntegration();
   testHoverBudget();
   if (failures == 0) std::printf("pick3d_model_test: OK\n");
   return failures == 0 ? 0 : 1;
