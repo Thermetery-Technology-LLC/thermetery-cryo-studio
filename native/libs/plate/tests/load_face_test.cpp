@@ -926,6 +926,59 @@ void ramCase() {
 }
 
 // --------------------------------------------------------------------------------------------
+// PLURAL, all the way: SIX faces loaded in ONE solve.
+// --------------------------------------------------------------------------------------------
+// The RAM case (xii) proves two faces compose. This proves the general claim the lane is named
+// for, and it is the gated twin of the CLI demo
+// (native/tests/fixtures/plate-e14-six-faces.design.json through --dump-plate-json).
+
+void sixFacesInOneSolve() {
+  cryo::PlateSimInput in = boxInput(0.020, 0.020, 0.010, 1e-3);
+  in.tolerance = 1e-12;
+  const cryo::LoadFaceDir all[6] = {cryo::LoadFaceDir::NegX, cryo::LoadFaceDir::PosX,
+                                    cryo::LoadFaceDir::NegY, cryo::LoadFaceDir::PosY,
+                                    cryo::LoadFaceDir::NegZ, cryo::LoadFaceDir::PosZ};
+  const char* names[6] = {"negx", "posx", "negy", "posy", "negz", "posz"};
+  for (int f = 0; f < 6; ++f)
+    in.load.sources.push_back(faceRect(all[f], 0.006, 0.004, 0.008, 0.004, 30.0, names[f]));
+  const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+  check(r.ok, "(plural) six faces loaded in ONE solve", r.error.value_or(""));
+  if (!r.ok) return;
+  check(r.totalPower == 180.0, "(plural) appliedPower == 180.0 (==)", num17(r.totalPower));
+  check(r.energyBalance.relError < 1e-8, "(plural) energy conserved to relError < 1e-8",
+        num17(r.energyBalance.relError));
+  check(r.loadPlacements.has_value() && r.loadPlacements->size() == 6,
+        "(plural) six placement rows — including the explicit NegZ one, because the design as a "
+        "whole opted in");
+  if (!r.loadPlacements.has_value() || r.loadPlacements->size() != 6) return;
+  // The four SIDE faces are congruent on a square-section bar: same cell count, same realized
+  // area, same q\". The two ±z faces see the other in-plane pair.
+  const std::vector<cryo::LoadPlacementResult>& lp = *r.loadPlacements;
+  for (int f = 1; f < 4; ++f)
+    check(lp[static_cast<std::size_t>(f)].cellCount == lp[0].cellCount &&
+              lp[static_cast<std::size_t>(f)].landedArea == lp[0].landedArea,
+          std::string("(plural) side face ") + names[f] +
+              " lands congruently with -x (isotropy of the walk itself)",
+          num(static_cast<double>(lp[static_cast<std::size_t>(f)].cellCount)));
+  check(lp[4].cellCount == lp[5].cellCount && lp[4].landedArea == lp[5].landedArea,
+        "(plural) and the ±z pair lands congruently too");
+  std::fprintf(stderr, "REALIZED (plural) six-face cellCounts %lld/%lld/%lld/%lld/%lld/%lld, "
+                       "Tmax %.17g K, Rjc %.17g K/W\n",
+               static_cast<long long>(lp[0].cellCount), static_cast<long long>(lp[1].cellCount),
+               static_cast<long long>(lp[2].cellCount), static_cast<long long>(lp[3].cellCount),
+               static_cast<long long>(lp[4].cellCount), static_cast<long long>(lp[5].cellCount),
+               r.Tmax, r.Rjc);
+  // REALIZED: the same authored 8 mm x 4 mm patch lands 8 x 4 = 32 cells on EVERY face of the
+  // 20x20x10 mm bar — the walk itself is isotropic, which is the property a per-face
+  // reimplementation would be most likely to break.
+  bool allThirtyTwo = true;
+  for (const cryo::LoadPlacementResult& e : lp) allThirtyTwo = allThirtyTwo && e.cellCount == 32;
+  check(allThirtyTwo, "(plural) REALIZED: 8 x 4 = 32 cells on each of the six faces (pinned ==)",
+        num(static_cast<double>(lp[0].cellCount)));
+  check(countCode(r, "LOAD_FACE_UNSUPPORTED") == 0, "(plural) nothing refuses");
+}
+
+// --------------------------------------------------------------------------------------------
 // (xiii) CORNER OWNERSHIP.
 // --------------------------------------------------------------------------------------------
 // A single cell carrying one loaded face and one wetted face must appear EXACTLY ONCE in the
@@ -1083,6 +1136,7 @@ int main() {
     skylineOnASteppedFace();
     overhangReportsQuantization();
     ramCase();
+    sixFacesInOneSolve();
     cornerOwnership();
     threadCountByteReplay();
     faceKeyRoundTrips();
