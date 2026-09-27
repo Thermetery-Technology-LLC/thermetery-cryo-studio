@@ -647,12 +647,16 @@ ojson plateSectionToOjson(const PlateLabState& p) {
       e["power"] = b.power;
       // E13/P1 (D-E13-7): per-body material, the plate.material key order, present-IFF-set.
       if (b.material.has_value()) {
-        ojson mat = ojson::object();
-        mat["name"] = b.material->name;
-        mat["k"] = b.material->k;
-        if (b.material->density.has_value()) mat["density"] = *b.material->density;
-        if (b.material->cp.has_value()) mat["cp"] = *b.material->cp;
-        e["material"] = std::move(mat);
+        // NAMED bodyMat, not mat: it would shadow the plate-material `mat` at the top of this
+        // function, which MSVC /W4 reports as C4456 and /WX turns into a build error. GCC's
+        // -Wall -Wextra does not include -Wshadow, so the MSVC portability gate is the only
+        // thing that sees it. Same keys, same order, same bytes.
+        ojson bodyMat = ojson::object();
+        bodyMat["name"] = b.material->name;
+        bodyMat["k"] = b.material->k;
+        if (b.material->density.has_value()) bodyMat["density"] = *b.material->density;
+        if (b.material->cp.has_value()) bodyMat["cp"] = *b.material->cp;
+        e["material"] = std::move(bodyMat);
       }
       // E14/M1 (D-E14-3): heat regions, emitted AFTER `material` (the struct's declaration
       // order), present-IFF-non-empty — a region-less body emits NO key, so every pre-E14

@@ -1346,10 +1346,13 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
     ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.SCAL.buffer, 1, &c);
     if (ar.gfActive) {
       // E13/P1: per-solve GF + DIAGT (values, like diag) — copied in BOTH init variants.
-      const VkDeviceSize gfBytes = static_cast<VkDeviceSize>(n) * 6 * sizeof(double);
-      c.srcOffset = 3 * vecBytes + nbBytes + kScalBytes; c.size = gfBytes;
+      // NAMED gfCopyBytes, not gfBytes: MSVC /W4 promotes C4456 (shadowing the arena-creation
+      // `gfBytes` above) to an error under /WX, and GCC's -Wall -Wextra does not include
+      // -Wshadow, so only the MSVC portability gate catches it. Same value, same bytes.
+      const VkDeviceSize gfCopyBytes = static_cast<VkDeviceSize>(n) * 6 * sizeof(double);
+      c.srcOffset = 3 * vecBytes + nbBytes + kScalBytes; c.size = gfCopyBytes;
       ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.GF.buffer, 1, &c);
-      c.srcOffset = 3 * vecBytes + nbBytes + kScalBytes + gfBytes; c.size = vecBytes;
+      c.srcOffset = 3 * vecBytes + nbBytes + kScalBytes + gfCopyBytes; c.size = vecBytes;
       ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.DIAGT.buffer, 1, &c);
     }
     ctx.fn().vkCmdFillBuffer(initCb, ar.R.buffer, 0, VK_WHOLE_SIZE, 0);
@@ -1382,8 +1385,10 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
       // It sits in BOTH init variants because the init CB is resubmitted per solve and diag is
       // the ONE value-dependent coarse quantity (mult/intMult are pure topology, uploaded once).
       const std::vector<MgLevel>& lv = ar.mgHierarchy.levels;
-      const int c = static_cast<int>(lv.size()) - 1;
-      for (int l = 0; l < c; l++) {
+      // NAMED coarsestLevel, not c: MSVC /W4 C4456 — it shadowed the `VkBufferCopy c` above and
+      // /WX made that an error. GCC's default set has no -Wshadow, so the MSVC gate found it.
+      const int coarsestLevel = static_cast<int>(lv.size()) - 1;
+      for (int l = 0; l < coarsestLevel; l++) {
         const uint32_t mode = (l == 0) ? 1u : 0u;  // bit0: the FINE level is level 0
         const uint32_t offFine =
             static_cast<uint32_t>(l == 0 ? 0 : ar.offPool[static_cast<size_t>(l)]);
