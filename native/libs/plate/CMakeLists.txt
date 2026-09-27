@@ -159,6 +159,26 @@ if(CRYO_BUILD_TESTS)
       ENVIRONMENT "${_plate_test_env}")
   endif()
 
+  # E14/M2 acceptance (x) SECOND HALF: a +z FACE LOAD on the GPU-f64 conduction backend vs CPU.
+  # plate::load_face carries the lane but is cpu-labelled, so the GPU half of (x) had never run.
+  # Same gating as the couple parity gate above (label "gpu", local dev GPU only), plus
+  # SKIP_RETURN_CODE 125 — the N1.3 convention — so a box without a shaderFloat64 device
+  # registers SKIPPED rather than silently passing.
+  if(CRYO_BUILD_GPU AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/load_face_gpu_parity_test.cpp")
+    add_executable(plate_load_face_gpu_parity_test tests/load_face_gpu_parity_test.cpp)
+    target_link_libraries(plate_load_face_gpu_parity_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_load_face_gpu_parity_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_load_face_gpu_parity_test)
+    cryo_fp_strict(plate_load_face_gpu_parity_test)
+    add_test(NAME "gpu::plate_load_face_parity" COMMAND plate_load_face_gpu_parity_test)
+    set_tests_properties("gpu::plate_load_face_parity" PROPERTIES
+      LABELS "gpu;plate"
+      SKIP_RETURN_CODE 125
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
   # E1 CoolProp system parity (plate-e1-sample-r134a): the satTableBuild path — builds the R134a
   # saturation table via cryo_props (CoolProp) and gates the coupled solve vs the wasm-cpu oracle.
   # Links CoolProp, so built only with CRYO_BUILD_COOLPROP (the plate lab itself stays COOLPROP-free).
