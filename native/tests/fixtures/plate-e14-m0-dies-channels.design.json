@@ -79,7 +79,7 @@
       "enabled": true,
       "source": "manual",
       "refrigerantManual": "R134a",
-      "mdotManual": 0.01,
+      "mdotManual": 0.02,
       "inletPressureManual": 300000,
       "inletQualityManual": 0.2,
       "inlet": {
