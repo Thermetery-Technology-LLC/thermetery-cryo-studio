@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cli_options.hpp"
+#include "cryo/app/app_state.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
@@ -160,10 +161,19 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
     return std::nullopt;
   }
 
+  // D-E14-19 (Q1, owner decision 2026-09-26): "no stored plate.meshImport block" is the
+  // definition of a FRESH import here -- the design has never been through the import
+  // pipeline (importPlateMesh / deriveImportedMesh) that would have persisted one, even at
+  // its all-default shape. That is distinct from a design that DOES carry a meshImport block
+  // whose fields happen to equal the identity spelling ("-z"/false/[]) -- that block is a
+  // SAVED state (the struct's own absent/identity default, app_state.hpp:257) and must keep
+  // meaning "no transform applied": flipping it would silently re-orient a saved design.
+  bool hasMeshImportBlock = false;
   if (!meshPath.empty()) {
     const nlohmann::ordered_json& document = design.document();
-    if (document.contains("plate") && document["plate"].is_object() &&
-        document["plate"].contains("meshImport")) {
+    hasMeshImportBlock = document.contains("plate") && document["plate"].is_object() &&
+                         document["plate"].contains("meshImport");
+    if (hasMeshImportBlock) {
       const nlohmann::ordered_json& meshImport = document["plate"]["meshImport"];
       const bool identity =
           meshImport.is_object() &&
@@ -193,6 +203,16 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
     if (mesh.positions.size() < 9) {
       error = "mesh file has no triangles: " + meshPath;
       return std::nullopt;
+    }
+    if (!hasMeshImportBlock) {
+      // Owner (2026-09-26, Q1): "anything that loads a STL/STEP loads by -y by default." This
+      // is the legacy CLI's fresh-import door; unify it with the desktop app's fresh-import
+      // default (geometry_panel.cpp, already NegY) instead of the engine's -z identity. A
+      // design carrying an explicit meshImport block -- including one spelled "-z" -- is
+      // never rotated here; see the identity check above.
+      const cryo::app::FaceRotation freshImportRotation =
+          cryo::app::loadFaceRotation(cryo::app::LoadFace::NegY);
+      mesh = cryo::plate::rotateMesh90(mesh, freshImportRotation.axis, freshImportRotation.turns);
     }
     meshOverride = std::move(mesh);
   }

@@ -231,8 +231,18 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
     },
     importPlateMesh: (mesh, name) => {
       const state = get();
+      // D-E14-19 (Q1, owner 2026-09-26): "anything that loads a STL/STEP loads by -y by
+      // default." Mirrors the desktop app's fresh-import override (geometry_panel.cpp) at
+      // the call-site layer, NOT inside importPlateMeshState itself -- that function is the
+      // direct mirror of AppState::importPlateMesh, which resets a fresh import to the
+      // STRUCT default (identity `-z`, app_state.cpp:1616 `MeshImportSettings{}`) and is
+      // untouched by E14. keepSettings is mirrored here (computed from the PRE-call plate
+      // state, matching importPlateMeshState's own internal check) so we know, before the
+      // call, whether this landing is fresh or a re-import that keeps saved settings.
+      const keepSettings = name === state.plate.expectedMeshName || name === state.plate.meshName;
+      const imported = importPlateMeshState(state.plate, mesh, name);
       set({
-        plate: importPlateMeshState(state.plate, mesh, name),
+        plate: keepSettings ? imported : updatePlateMeshImport(imported, { loadFace: '-y' }),
         plateInputRevision: state.plateInputRevision + 1,
       });
     },
