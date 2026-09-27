@@ -9,9 +9,7 @@
 
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <string>
-#include <vector>
 
 #include "cryo/app/units.hpp"
 #include "cryo/plate/stl.hpp"       // meshBounds (cryo_app PRIVATE-links cryo_plate)
