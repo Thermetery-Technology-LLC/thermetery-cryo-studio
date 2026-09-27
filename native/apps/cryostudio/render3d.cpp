@@ -322,6 +322,108 @@ std::int32_t pickVoxelRay(const Vec3& origin, const Vec3& dir, const cryo::Voxel
   }
 }
 
+// E14/M5 — see render3d.hpp. A SIBLING of pickVoxelRay (D-E14-5's idiom): the same walk, with the
+// entered-face axis carried alongside. pickVoxelRay above is deliberately left untouched so its
+// shipped answer cannot move; render3d_test gates the two against each other element-for-element.
+VoxelFacePick pickVoxelFace(const Vec3& origin, const Vec3& dir, const cryo::VoxelGridInfo& grid,
+                            const std::vector<std::uint8_t>& solid, int maxLayers) {
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const double dx = grid.dx;
+  if (nx <= 0 || ny <= 0 || nz <= 0 || !(dx > 0)) return {};
+  const Vec3 org{grid.origin[0], grid.origin[1], grid.origin[2]};
+  const Vec3 lo{org[0], org[1], org[2]};
+  const Vec3 hi{org[0] + nx * dx, org[1] + ny * dx, org[2] + nz * dx};
+
+  // Slab test, verbatim from pickVoxelRay, but recording WHICH axis produced the final tEntry.
+  // `> tEntry` reproduces std::max's value exactly while naming the axis; entryAxis stays -1 when
+  // no slab entry beat the 0.0 floor — i.e. the origin is already inside the AABB.
+  double tEntry = 0.0;
+  double tExit = std::numeric_limits<double>::infinity();
+  int entryAxis = -1;
+  for (int a = 0; a < 3; ++a) {
+    if (std::fabs(dir[a]) < 1e-30) {
+      if (origin[a] < lo[a] || origin[a] > hi[a]) return {};  // parallel and outside the slab
+    } else {
+      double t1 = (lo[a] - origin[a]) / dir[a];
+      double t2 = (hi[a] - origin[a]) / dir[a];
+      if (t1 > t2) std::swap(t1, t2);
+      if (t1 > tEntry) {
+        tEntry = t1;
+        entryAxis = a;
+      }
+      tExit = std::min(tExit, t2);
+      if (tEntry > tExit) return {};  // misses the box
+    }
+  }
+
+  const Vec3 p{origin[0] + dir[0] * tEntry, origin[1] + dir[1] * tEntry,
+               origin[2] + dir[2] * tEntry};
+  const auto cellOf = [&](double coord, double base, int n) {
+    const int c = static_cast<int>(std::floor((coord - base) / dx));
+    return std::clamp(c, 0, n - 1);
+  };
+  int i = cellOf(p[0], org[0], nx);
+  int j = cellOf(p[1], org[1], ny);
+  int k = cellOf(p[2], org[2], nz);
+
+  const int stepX = dir[0] > 0 ? 1 : (dir[0] < 0 ? -1 : 0);
+  const int stepY = dir[1] > 0 ? 1 : (dir[1] < 0 ? -1 : 0);
+  const int stepZ = dir[2] > 0 ? 1 : (dir[2] < 0 ? -1 : 0);
+  const double inf = std::numeric_limits<double>::infinity();
+  const auto firstCrossing = [&](int idx, int step, double o, double d, double base) {
+    if (step == 0) return inf;
+    const int boundary = step > 0 ? idx + 1 : idx;  // next cell face along the step
+    return (base + boundary * dx - o) / d;
+  };
+  double tMaxX = firstCrossing(i, stepX, origin[0], dir[0], org[0]);
+  double tMaxY = firstCrossing(j, stepY, origin[1], dir[1], org[1]);
+  double tMaxZ = firstCrossing(k, stepZ, origin[2], dir[2], org[2]);
+  const double tDeltaX = stepX != 0 ? dx / std::fabs(dir[0]) : inf;
+  const double tDeltaY = stepY != 0 ? dx / std::fabs(dir[1]) : inf;
+  const double tDeltaZ = stepZ != 0 ? dx / std::fabs(dir[2]) : inf;
+
+  // Face of the cell the walk STARTS in. Crossing the low face of axis `a` (dir[a] > 0) enters
+  // through the face whose OUTWARD normal is -a ⇒ dir index 2a; the high face ⇒ 2a + 1. Same
+  // formula for every DDA step below, with `step` in place of the sign of dir[a].
+  const auto faceOf = [](int axis, int step) {
+    return static_cast<std::int32_t>(2 * axis + (step > 0 ? 0 : 1));
+  };
+  std::int32_t curDir =
+      entryAxis < 0 ? -1 : faceOf(entryAxis, dir[static_cast<std::size_t>(entryAxis)] > 0 ? 1 : -1);
+  double curT = tEntry;
+
+  const int layers = maxLayers < 0 ? nz : std::clamp(maxLayers, 1, nz);
+  const std::size_t unx = static_cast<std::size_t>(nx);
+  const std::size_t uny = static_cast<std::size_t>(ny);
+
+  for (;;) {
+    if (i < 0 || i >= nx || j < 0 || j >= ny || k < 0 || k >= nz) return {};
+    if (k < layers) {  // cells at/above the cutoff are cut away — not pickable
+      const std::size_t idx =
+          static_cast<std::size_t>(i) +
+          unx * (static_cast<std::size_t>(j) + uny * static_cast<std::size_t>(k));
+      if (idx < solid.size() && solid[idx] != 0)
+        return VoxelFacePick{static_cast<std::int32_t>(idx), curDir, curT};
+    }
+    if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+      curT = tMaxX;
+      curDir = faceOf(0, stepX);
+      i += stepX;
+      tMaxX += tDeltaX;
+    } else if (tMaxY <= tMaxZ) {
+      curT = tMaxY;
+      curDir = faceOf(1, stepY);
+      j += stepY;
+      tMaxY += tDeltaY;
+    } else {
+      curT = tMaxZ;
+      curDir = faceOf(2, stepZ);
+      k += stepZ;
+      tMaxZ += tDeltaZ;
+    }
+  }
+}
+
 std::int32_t pickSurfaceVoxel(const OrbitCamera& cam, const cryo::VoxelGridInfo& grid,
                               const std::vector<std::uint8_t>& solid, int w, int h, double px,
                               double py, int maxLayers) {

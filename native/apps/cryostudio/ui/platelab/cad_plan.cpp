@@ -33,16 +33,22 @@ CadPlan buildCadPlan(const cryo::TriangleMesh* mesh, const std::vector<cryo::Tri
       if (body.positions.empty()) continue;
       const bool ghost =
           std::find(hiddenBodies.begin(), hiddenBodies.end(), bodyIndex) != hiddenBodies.end();
-      plan.surfaces.push_back(CadSurfaceRef{&body.positions, ghost});
+      // E14/M5: carry WHICH split component this surface is, so the hover readout can name it.
+      // The renderer never reads bodyIndex, so every existing pixel probe is byte-unchanged.
+      plan.surfaces.push_back(CadSurfaceRef{&body.positions, ghost, std::nullopt, bodyIndex});
     }
+    plan.sourceBodyFirst = plan.surfaces.size();
     return plan;
   }
   if (mesh != nullptr && !mesh->positions.empty()) {
     plan.source = CadSource::Merged;
+    // The MERGED shell is unattributed: it is "the plate", so bodyIndex stays absent.
     plan.surfaces.push_back(CadSurfaceRef{&mesh->positions, false});
+    plan.sourceBodyFirst = plan.surfaces.size();
     return plan;
   }
   plan.source = CadSource::None;
+  plan.sourceBodyFirst = plan.surfaces.size();
   return plan;
 }
 
@@ -93,9 +99,11 @@ CadPlan buildCadPlan(const cryo::TriangleMesh* mesh, const std::vector<cryo::Tri
   // RESERVE BEFORE the first ref is taken: a reallocation would dangle every earlier surface.
   plan.owned.reserve(sourceBodies.size());
   plan.surfaces.reserve(plan.surfaces.size() + sourceBodies.size());
-  for (const cryo::SourceBodySpec& body : sourceBodies) {
-    plan.owned.push_back(sourceBodyBoxMesh(body, bounds));
-    plan.surfaces.push_back(CadSurfaceRef{&plan.owned.back().positions, false, kSourceBodyTint});
+  plan.sourceBodyFirst = plan.surfaces.size();  // E14/M5: the cut bodyIndex is read against
+  for (std::size_t b = 0; b < sourceBodies.size(); ++b) {
+    plan.owned.push_back(sourceBodyBoxMesh(sourceBodies[b], bounds));
+    plan.surfaces.push_back(CadSurfaceRef{&plan.owned.back().positions, false, kSourceBodyTint,
+                                          static_cast<int>(b)});
   }
   return plan;
 }
