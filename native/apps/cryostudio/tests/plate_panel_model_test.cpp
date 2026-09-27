@@ -898,6 +898,100 @@ int main() {
           "E12gamma: the circulation-ratio field's clamp is the readers' closed range [1, 10]");
   }
 
+  // ============================================================================================
+  // E14 (D-E14-24) — the voxel-size advisor's OFFER CARD.
+  //
+  // The numbers come from cryo::app::recommendVoxelSize (pinned in its own ctest,
+  // app::voxel_advisor, against the same 60 x 60 x 8 mm sample plate); what is pinned HERE is
+  // the decision — when the card appears — and the exact strings it ships.
+  // ============================================================================================
+  {
+    const std::array<std::array<double, 3>, 2> plateBounds{{{0.0, 0.0, 0.0},
+                                                            {0.06, 0.06, 0.008}}};
+    auto withBody = [&plateBounds](double bodyHeight) {
+      cryo::app::PlateLabState plate;
+      plate.meshBounds = plateBounds;
+      plate.voxelSize = 1e-3;
+      cryo::SourceBodySpec body;
+      body.id = "gpu-1";
+      body.x = 0.020;
+      body.y = 0.015;
+      body.w = 0.016;
+      body.d = 0.030;
+      body.h = bodyHeight;
+      body.power = 100.0;
+      plate.sourceBodies.push_back(body);
+      return plate;
+    };
+
+    // ---- The offer itself, over a 0.7 mm die whose recommendation crosses the solid cap.
+    // Every string below is REALIZED (first run 2026-09-26) and byte-pinned: this card is the
+    // owner's Q6 sentence, and paraphrasing it is a product change, not a refactor.
+    const cryo::app::PlateLabState capCrossing = withBody(0.0007);
+    const VoxelAdvisorCard card = voxelAdvisorCard(capCrossing, 7, std::nullopt);
+    check(card.visible, "E14 D-E14-24: an under-resolved body raises the offer card");
+    check(card.question ==
+              "The voxel size may be too coarse for this setup \xE2\x80\x94 adjust it to the "
+              "smallest size recommended by the current data, 0.35 mm?",
+          "E14 D-E14-24: the question is the owner's Q6 sentence with the number in it");
+    check(card.detail ==
+              "The smallest authored feature is source body \"gpu-1\", 0.7 mm across (height); "
+              "two voxels through it needs 0.35 mm or finer.",
+          "E14 D-E14-24: the detail line names the feature that forced it");
+    check(card.projection ==
+              "At 0.35 mm: grid \xE2\x89\x88 740 k cells, \xE2\x89\x88 47 MB at 64 B/cell, "
+              "\xE2\x89\x88 688 k solid unknowns.",
+          "E14 D-E14-24: the consequence is stated in the same breath (cells, memory, unknowns)");
+    check(card.capLine ==
+              std::optional<std::string>(
+                  "That crosses the Solid cell cap by 88,344 cells (600,000 now). Raise the "
+                  "Solid cell cap field below to run at 0.35 mm, or keep the current voxel "
+                  "size."),
+          "E14 D-E14-24: WHICH cap and BY HOW MUCH, with raising it offered as a second choice");
+    check(card.applyLabel == "Use 0.35 mm" && card.dismissLabel == "Keep 1 mm",
+          "E14 D-E14-24: two actions, both naming their value");
+    check(card.applyVoxelSize == 3.5e-4,
+          "E14 D-E14-24: the applied value is bit-identical to the printed one");
+
+    // ---- A 0.8 mm die: same shape of offer, no cap crossing ----
+    const VoxelAdvisorCard clean = voxelAdvisorCard(withBody(0.0008), 7, std::nullopt);
+    check(clean.visible && !clean.capLine.has_value(),
+          "E14 D-E14-24: an offer inside both caps ships no cap line");
+    check(clean.projection ==
+              "At 0.4 mm: grid \xE2\x89\x88 495 k cells, \xE2\x89\x88 32 MB at 64 B/cell, "
+              "\xE2\x89\x88 456 k solid unknowns.",
+          "E14 D-E14-24: the 0.4 mm projection (REALIZED)");
+    check(clean.applyLabel == "Use 0.4 mm" && clean.applyVoxelSize == 4e-4,
+          "E14 D-E14-24: 0.4 mm reads as a round number (2 significant figures)");
+
+    // ---- It never fires mid-solve ----
+    cryo::app::PlateLabState solving = withBody(0.0007);
+    solving.running = true;
+    check(!voxelAdvisorCard(solving, 7, std::nullopt).visible,
+          "E14 D-E14-24: the offer never fires mid-solve");
+
+    // ---- Dismiss is FOR THIS EDIT: keyed on plateInputRevision ----
+    check(!voxelAdvisorCard(capCrossing, 7, std::optional<std::uint64_t>(7)).visible,
+          "E14 D-E14-24: dismissed at this revision stays hidden");
+    check(voxelAdvisorCard(capCrossing, 8, std::optional<std::uint64_t>(7)).visible,
+          "E14 D-E14-24: … and the next plate edit brings it back");
+
+    // ---- Nothing to advise about ----
+    cryo::app::PlateLabState noMesh = withBody(0.0007);
+    noMesh.meshBounds.reset();
+    check(!voxelAdvisorCard(noMesh, 7, std::nullopt).visible,
+          "E14 D-E14-24: no mesh, no offer (no projection worth quoting)");
+    cryo::app::PlateLabState fineEnough = withBody(0.0007);
+    fineEnough.voxelSize = 1e-4;
+    check(!voxelAdvisorCard(fineEnough, 7, std::nullopt).visible,
+          "E14 D-E14-24: a grid already finer than the data never nags");
+    cryo::app::PlateLabState bare;
+    bare.meshBounds = plateBounds;
+    bare.voxelSize = 1e-3;
+    check(!voxelAdvisorCard(bare, 7, std::nullopt).visible,
+          "E14 D-E14-24: an empty design never offers");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;
