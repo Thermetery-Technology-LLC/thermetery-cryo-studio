@@ -74,7 +74,7 @@ and fault attribution are explicitly outside its claims; see the
 
 Three release batches also landed on their own ledgers: **0.4.x** (correctness + 3D-view
 polish, pool-boiling burnout feasibility), **0.5.x** (coupled solve-for-power honoring loop
-capacity), and **0.6.0** (two-stage solve-for `p = min(x, y)`). See `docs/PLAN-v2.md`, the
+capacity), and **0.6.0** (two-stage solve-for `p = \min(x, y)`). See `docs/PLAN-v2.md`, the
 per-epic status tables under [`docs/design/`](docs/design/), and the
 [0.8.0 release](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f) for release detail.
 

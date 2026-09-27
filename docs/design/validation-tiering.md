@@ -47,11 +47,11 @@ Panel seat 3 of 3. Scope: how we know the numbers are right, what can kill us, a
 
 **D5 — Correlation uncertainty = accuracy class metadata + optional bracket band, not warnings.** GW-1986 is ~±21% MAE on its own database; Kandlikar ~±16-19%. Being ±25% off is *normal operation*, not a warning condition. Warnings stay reserved for out-of-validity excursions (`CORRELATION_RANGE`). Every derived quantity carries an `accuracyClass`; the UI shows Rjc as a value with a band computed by two extra outer solves at h×0.75 / h×1.25 (deterministic, opt-out, ~2× cost — acceptable on CPU E1; skipped in preview). Displaying the GW-vs-Kandlikar disagreement (my two anchors differ by 15% at identical inputs) as a secondary readout is the honest move and differentiates us from tools that print 5 significant figures of fiction.
 
-**D6 — Per-solve property tables replace propsCache for the march.** propsCache keys on exact floats (`propsCache.ts:38`) — a march evaluating ~N_ch×N_z×iters unique states gets ~0% hit rate and unbounded CoolProp WASM cost, and `saturationDome()` is uncached. E1 builds one deterministic saturation-line table per solve: 128 log-spaced pressures over `[0.8·min, 1.2·max]` expected march range, columns (Tsat, ρf, ρg, μf, μg, kf, kg, cpf, cpg, hf, hg, σ), monotone-cubic (Fritsch–Carlson) interpolation — C¹ smooth (Newton-friendly), ~1500 CoolProp calls once, bounded memory, and *identical results regardless of evaluation order* (a raw-cache march would be order-sensitive in failure caching). Out-of-table access clamps + emits `PROPS_TABLE_CLAMP`.
+**D6 — Per-solve property tables replace propsCache for the march.** propsCache keys on exact floats (`propsCache.ts:38`) — a march evaluating ~N_ch×N_z×iters unique states gets ~0% hit rate and unbounded CoolProp WASM cost, and `saturationDome()` is uncached. E1 builds one deterministic saturation-line table per solve: 128 log-spaced pressures over `[0.8 \cdot min, 1.2 \cdot max]` expected march range, columns (`T_{sat}, \rho_f, \rho_g, \mu_f, \mu_g, k_f, k_g, cp_f, cp_g, h_f, h_g, \sigma`), monotone-cubic (Fritsch–Carlson) interpolation — `C^1` smooth (Newton-friendly), ~1500 CoolProp calls once, bounded memory, and *identical results regardless of evaluation order* (a raw-cache march would be order-sensitive in failure caching). Out-of-table access clamps + emits `PROPS_TABLE_CLAMP`.
 
 **D7 — Preview self-certification on the user's device.** CI can't test every driver. On first enable of the WebGPU backend (and after driver-version change), run 3 built-in reference cases on both f32-GPU and f64-CPU paths, compare against §5 gates, store a `ParityCertificate`. Badge shows "Preview verified on this device (2026-07-05)" or refuses to enable. Turns the scariest E2 risk (driver zoo) into a feature.
 
-**D8 — Bench validation is milestone M10, gating E1's "done".** E1 without measured-data confrontation is just more correlations. The harness (CSV schema §2, script, agreement metrics §5.6) ships with E1; the *data* needs Thermetery hardware time (Q1 in §8). Shape agreement (dP∝ṁⁿ exponent match) is weighted above absolute agreement because it factors out geometry/roughness bias and is what the correlation class can actually promise.
+**D8 — Bench validation is milestone M10, gating E1's "done".** E1 without measured-data confrontation is just more correlations. The harness (CSV schema §2, script, agreement metrics §5.6) ships with E1; the *data* needs Thermetery hardware time (Q1 in §8). Shape agreement (`dP \propto \dot{m}^n` exponent match) is weighted above absolute agreement because it factors out geometry/roughness bias and is what the correlation class can actually promise.
 
 ---
 
@@ -187,10 +187,10 @@ Bundle/OSS notes: everything above is closed-side except badge components, which
 
 ### 4.1 Per-point wall-flux closure — why Picard diverges and bisection is mandated
 
-Local coupling: `q = h(q, x, G) · (Tw − Tf)`. GW's h has two q-dependencies: Cooper pool term `∝ q^0.67` (contraction, slope ≤ 0.67·S·h_pool/h < 1) **and** the enhancement term `24000·Bo^1.16` with `Bo ∝ q` — near boiling-dominated states the combined fixed-point slope is up to `[1.16·E_boil·h_l + 0.67·S·h_pool]/h`, which exceeds 1 exactly where boiling dominates. Plain Picard substitution will oscillate/diverge in the regime we care most about. Mandate:
+Local coupling: `q = h(q, x, G) \cdot (T_w - T_f)`. GW's h has two q-dependencies: Cooper pool term `\propto q^{0.67}` (contraction, slope `\leq 0.67 \cdot S \cdot h_{pool}/h < 1`) **and** the enhancement term `24000 \cdot Bo^{1.16}` with `Bo \propto q` — near boiling-dominated states the combined fixed-point slope is up to `[1.16 \cdot E_{boil} \cdot h_l + 0.67 \cdot S \cdot h_{pool}]/h`, which exceeds 1 exactly where boiling dominates. Plain Picard substitution will oscillate/diverge in the regime we care most about. Mandate:
 
-- Solve `r(q) = q − h(q)·ΔT = 0` by **safeguarded bisection on ln q**, bracket `[h_l·ΔT·10⁻¹, q_cap]`, **fixed 40 steps** (resolution 2⁻⁴⁰ of the bracket — below f64 noise; no convergence branch → deterministic and smooth-in-inputs for the FD layers above).
-- `q_cap` = min(10 MW/m², 0.8·q_CHF) with q_CHF from Zuber flat-plate (or Katto for in-tube, E1 panelist's call). Because `E·h_l` grows like q^1.16, r(q) can be negative on the whole physical range (thermal-runaway signature) — if `r(q_cap) < 0`, clamp to q_cap and emit `DRYOUT_RISK` (critical) with `marginK = 0`. Never iterate past the correlation's validity; never NaN.
+- Solve `r(q) = q - h(q) \cdot \Delta T = 0` by **safeguarded bisection on ln q**, bracket `[h_l \cdot \Delta T \cdot 10^{-1}, q_{cap}]`, **fixed 40 steps** (resolution `2^{-40}` of the bracket — below f64 noise; no convergence branch → deterministic and smooth-in-inputs for the FD layers above).
+- `q_{cap} = \min(10\ \text{MW/m}^2, 0.8 \cdot q_{CHF})` with q_CHF from Zuber flat-plate (or Katto for in-tube, E1 panelist's call). Because `E \cdot h_l` grows like `q^{1.16}`, r(q) can be negative on the whole physical range (thermal-runaway signature) — if `r(q_{cap}) < 0`, clamp to q_cap and emit `DRYOUT_RISK` (critical) with `marginK = 0`. Never iterate past the correlation's validity; never NaN.
 
 ### 4.2 Determinism rulebook (binding, per nesting level)
 
@@ -198,9 +198,9 @@ Local coupling: `q = h(q, x, G) · (Tw − Tf)`. GW's h has two q-dependencies: 
 |---|---|---|
 | wall-flux point solve | fixed 40 bisections | FD-differentiated by flow-split above; smoothness + byte-determinism |
 | channel march | fixed N_z steps (grid-derived, spec'd in input) | it's a discretization, not an iteration |
-| flow-split Newton | damped Newton, cap 30, tol-exit allowed on `‖ΔP_i − ΔP_ref‖∞/P < 1e-8`; FD step fixed 1e-6 in ln ṁ; backtracking halving max 8, deterministic schedule | FD'd only by itself; tol-exit is data-deterministic |
-| outer CHT | under-relax ω=0.5 fixed on h-field; tol-exit `max|ΔT|<0.01 K ∧ |Δh|/h<1e-3`; cap 30 | nothing differentiates through it (D4) |
-| inner CG | existing (tol 1e-6, cap 5000) + **fixed tolerance ladder** by outer index (outer 1–4: 1e-4; ≥5: 1e-6) + warm-start from previous outer field | ~5–10× runtime cut; ladder is indexed by iteration count, never by wall-clock → deterministic |
+| flow-split Newton | damped Newton, cap 30, tol-exit allowed on `\lVert \Delta P_i - \Delta P_{ref} \rVert_\infty/P < 1e-8`; FD step fixed 1e-6 in ln ṁ; backtracking halving max 8, deterministic schedule | FD'd only by itself; tol-exit is data-deterministic |
+| outer CHT | under-relax `\omega = 0.5` fixed on h-field; tol-exit `\max\lvert\Delta T\rvert < 0.01\text{ K} \land \lvert\Delta h\rvert/h < 1e\text{-}3`; cap 30 | nothing differentiates through it (D4) |
+| inner CG | existing (tol 1e-6, cap 5000) + **fixed tolerance ladder** by outer index (outer 1–4: 1e-4; `\geq 5`: 1e-6) + warm-start from previous outer field | ~5–10× runtime cut; ladder is indexed by iteration count, never by wall-clock → deterministic |
 | all reductions (CPU) | plain forward loops in array-index order; if threads ever added: fixed-tree reduction, thread count from spec not from `navigator.hardwareConcurrency` | byte-identity at any thread count on a given machine and backend (D-N5) |
 | GPU reductions (f32 preview) | two-pass fixed-shape: workgroup partial sums to distinct slots → fixed-order second pass; **no float atomics**; Kahan-compensated accumulation in WGSL dot products (delays f32 CG stagnation ~1 decade) | device-stable determinism (D3) |
 | forbidden everywhere | `Date.now`, `Math.random`, adaptive caps, `hardwareConcurrency`-dependent tiling in truth paths | product feature |
@@ -209,7 +209,7 @@ Audit item: `voxelize.ts` "edge-hit jitter" comment — verify the jitter is a f
 
 ### 4.3 Bench agreement metric
 
-For dP-vs-flow: pointwise `relErr = (pred − meas)/meas`; report MAE, signed bias, and the **log-log slope** `n` from LSQ fit of `ln dP` vs `ln ṁ` for both series. Verdict logic: `pass` if MAE ≤ band; `pass-with-bias` if MAE > band but |MAE − |bias|| ≤ 0.05 **and** |Δn| ≤ 0.2 (systematic offset with correct physics shape → candidate for a *documented* per-rig calibration factor, stored with provenance, never silently applied); else `fail`. Bands: ±15% single-phase dP, ±25% two-phase/Rjc (correlation class), tightened only by evidence, never by wish.
+For dP-vs-flow: pointwise `relErr = \frac{pred - meas}{meas}`; report MAE, signed bias, and the **log-log slope** `n` from LSQ fit of `ln dP` vs `ln ṁ` for both series. Verdict logic: `pass` if `MAE \leq band`; `pass-with-bias` if MAE > band but `\lvert MAE - \lvert bias\rvert \rvert \leq 0.05` **and** `\lvert \Delta n\rvert \leq 0.2` (systematic offset with correct physics shape → candidate for a *documented* per-rig calibration factor, stored with provenance, never silently applied); else `fail`. Bands: ±15% single-phase dP, ±25% two-phase/Rjc (correlation class), tightened only by evidence, never by wish.
 
 ---
 
@@ -217,27 +217,27 @@ For dP-vs-flow: pointwise `relErr = (pred − meas)/meas`; report MAE, signed bi
 
 ### 5.1 Correlation anchors (frozen-property vectors — derived by hand here; executor encodes verbatim)
 
-**Vector GW-1 (vertical, no Fr correction).** Inputs (all frozen, SI): D=0.005, G=300, x=0.2, q=20 000; ρf=1295, ρg=14.4, μf=2.67e-4, μg=1.07e-5, kf=0.092, Prf=3.8, hfg=1.986e5, p_r=0.072, M=102.
-Asserted intermediates (±0.2%): Re_l = G(1−x)D/μf = **4494.4**; h_l (Dittus–Boelter) = **603.4** W/m²K; Bo = **3.3568e-4**; X_tt = **0.50654** (⇒ 1/X_tt = 1.9742); E = 1 + 24000·Bo^1.16 + 1.37·(1/X_tt)^0.86 = 1 + 2.2402 + 2.4590 = **5.699**; Re_l^1.17 = 1.8777e4 ⇒ S = 1/(1+1.15e-6·E²·Re_l^1.17) = **0.58777**; Cooper h_pool = 55·p_r^0.12·(−log₁₀p_r)^−0.55·M^−0.5·q^0.67 = 55·0.72925·0.92927·0.099015·761.5 = **2810.4** W/m²K.
-Final (±0.5%): **h_tp = E·h_l + S·h_pool = 3438.6 + 1651.9 = 5090 W/m²K.**
+**Vector GW-1 (vertical, no Fr correction).** Inputs (all frozen, SI): D=0.005, G=300, x=0.2, q=20 000; `\rho_f = 1295`, `\rho_g = 14.4`, `\mu_f = 2.67\text{e-4}`, `\mu_g = 1.07\text{e-5}`, `k_f = 0.092`, `Pr_f = 3.8`, `h_{fg} = 1.986\text{e5}`, `p_r = 0.072`, M=102.
+Asserted intermediates (±0.2%): `Re_l = G(1-x)D/\mu_f =` **4494.4**; `h_l` (Dittus–Boelter) = **603.4** W/m²K; Bo = **3.3568e-4**; `X_{tt}` = **0.50654** (⇒ `1/X_{tt} = 1.9742`); `E = 1 + 24000 \cdot Bo^{1.16} + 1.37 \cdot (1/X_{tt})^{0.86} = 1 + 2.2402 + 2.4590 =` **5.699**; `Re_l^{1.17} = 1.8777e4` ⇒ `S = 1/(1 + 1.15e-6 \cdot E^2 \cdot Re_l^{1.17}) =` **0.58777**; Cooper `h_{pool} = 55 \cdot p_r^{0.12} \cdot (-\log_{10} p_r)^{-0.55} \cdot M^{-0.5} \cdot q^{0.67} = 55 \cdot 0.72925 \cdot 0.92927 \cdot 0.099015 \cdot 761.5 =` **2810.4** W/m²K.
+Final (±0.5%): **`h_{tp} = E \cdot h_l + S \cdot h_{pool} = 3438.6 + 1651.9 = 5090` W/m²K.**
 
-**Vector GW-2 (horizontal, low Fr).** Same properties, G=50 ⇒ Fr_lo = G²/(ρf²·g·D) = **0.0304** < 0.05 ⇒ correction factors asserted: E₂ = Fr^(0.1−2Fr) = **0.8720**, S₂ = Fr^0.5 = **0.17436** (executor computes full chain with the F-reviewed reference script; these two factors are the hand anchors).
+**Vector GW-2 (horizontal, low Fr).** Same properties, G=50 ⇒ `Fr_{lo} = G^2/(\rho_f^2 \cdot g \cdot D) =` **0.0304** < 0.05 ⇒ correction factors asserted: `E_2 = Fr^{0.1-2Fr} =` **0.8720**, `S_2 = Fr^{0.5} =` **0.17436** (executor computes full chain with the F-reviewed reference script; these two factors are the hand anchors).
 
-**Vector K-1 (Kandlikar 1990, near regime boundary — asserts BOTH branches).** Same inputs as GW-1, h_l passed in as 603.4, F_fl=1.63, vertical (no Fr multiplier). Co = ((1−x)/x)^0.8·(ρg/ρf)^0.5 = 3.03143·0.10545 = **0.31967**. Convective branch: 1.1360·Co^−0.9 + 667.2·Bo^0.7·F_fl = 3.1708 + 4.0234 = **7.194**. Nucleate branch: 0.6683·Co^−0.2 + 1058.0·Bo^0.7·F_fl = 0.8395 + 6.3799 = **7.219**. h/h_l = max = **7.219** ⇒ **h_tp = 4356 W/m²K**. Test asserts each branch ±0.3% *and* the max-pick — vector deliberately sits 0.4% from the branch switch to prove branch handling; a fragile `max` test alone would be flaky.
+**Vector K-1 (Kandlikar 1990, near regime boundary — asserts BOTH branches).** Same inputs as GW-1, h_l passed in as 603.4, `F_{fl} = 1.63`, vertical (no Fr multiplier). `Co = ((1-x)/x)^{0.8} \cdot (\rho_g/\rho_f)^{0.5} = 3.03143 \cdot 0.10545 =` **0.31967**. Convective branch: `1.1360 \cdot Co^{-0.9} + 667.2 \cdot Bo^{0.7} \cdot F_{fl} = 3.1708 + 4.0234 =` **7.194**. Nucleate branch: `0.6683 \cdot Co^{-0.2} + 1058.0 \cdot Bo^{0.7} \cdot F_{fl} = 0.8395 + 6.3799 =` **7.219**. h/h_l = max = **7.219** ⇒ **`h_{tp} = 4356` W/m²K**. Test asserts each branch ±0.3% *and* the max-pick — vector deliberately sits 0.4% from the branch switch to prove branch handling; a fragile `max` test alone would be flaky.
 
-**Vector K-2 (clearly convective).** x=0.5, h_l frozen = 450, else as K-1: Co = **0.10545**; convective = 8.6025 + 4.0234 = **12.626**; nucleate = 1.0480 + 6.3799 = **7.428**; **h_tp = 12.626·450 = 5682 W/m²K.**
+**Vector K-2 (clearly convective).** x=0.5, h_l frozen = 450, else as K-1: Co = **0.10545**; convective = 8.6025 + 4.0234 = **12.626**; nucleate = 1.0480 + 6.3799 = **7.428**; **`h_{tp} = 12.626 \cdot 450 = 5682` W/m²K.**
 
 **Cross-correlation honesty check:** GW-1 vs K-1 at identical inputs differ by ~15% (5090 vs 4356) — asserted as a *documentation test* (`expect(ratio).toBeGreaterThan(1.10)`) so nobody "fixes" the disagreement; it IS the accuracy class, and it's what the UI band displays.
 
-**Single-phase anchor (Gnielinski):** Re=1e4, Pr=3.8: f=(0.79·ln Re − 1.64)⁻² = **0.031480**; Nu = (f/8)(Re−1000)Pr / (1 + 12.7·(f/8)^0.5·(Pr^⅔−1)) = 134.58/2.1434 = **62.79** (±0.3%). Churchill/Darcy anchors already exist in `lineLoss.test.ts`.
+**Single-phase anchor (Gnielinski):** Re=1e4, Pr=3.8: `f = (0.79 \cdot \ln Re - 1.64)^{-2} =` **0.031480**; `Nu = \frac{(f/8)(Re-1000)Pr}{1 + 12.7 \cdot (f/8)^{0.5} \cdot (Pr^{2/3}-1)} = 134.58/2.1434 =` **62.79** (±0.3%). Churchill/Darcy anchors already exist in `lineLoss.test.ts`.
 
 ### 5.2 Solver invariants (E1)
 
-- **Per-channel energy exact-by-construction:** `Σ_j q_j·P_j·Δz_j = ṁ_i(h_out−h_in)` to 1e-12 rel (conservative update — this is a coding-error tripwire, not physics).
-- **Coupling closure:** Σ_channels Q_wall vs Σ Robin-face flux from the conduction side < 0.5% (interpolation operator quality); global `Qin = Σ ṁΔh + Q_ambient` < 1% at outer convergence.
-- **Symmetry:** 5 identical channels, symmetric load ⇒ ṁ_i pairwise within 1e-12 rel; result equals single-channel solve at ṁ/5 (channel-count invariance).
-- **Limits:** zero load ⇒ T ≡ Tcoolant exactly and x ≡ x_in; zero-quality subcooled march with small Q matches analytic single-duct `T_out = T_in + Q/(ṁcp)` ±0.5% and hits the *same code path* as the standalone Gnielinski function (assert function identity, not just value).
-- **Grid refinement:** sample plate at dx = 1.0/0.5/0.25 mm: assert `|Rjc(0.5)−Rjc(0.25)| < |Rjc(1.0)−Rjc(0.5)|` (contraction, ~O(dx) — the Robin BC has no half-cell correction, documented) and Richardson-extrapolated Rjc stored in the ledger as the discretization reference.
+- **Per-channel energy exact-by-construction:** `\sum_j q_j \cdot P_j \cdot \Delta z_j = \dot{m}_i (h_{out} - h_{in})` to 1e-12 rel (conservative update — this is a coding-error tripwire, not physics).
+- **Coupling closure:** `\sum_{channels} Q_{wall}` vs `\sum` Robin-face flux from the conduction side < 0.5% (interpolation operator quality); global `Q_{in} = \sum \dot{m}\Delta h + Q_{ambient}` < 1% at outer convergence.
+- **Symmetry:** 5 identical channels, symmetric load ⇒ `\dot{m}_i` pairwise within 1e-12 rel; result equals single-channel solve at ṁ/5 (channel-count invariance).
+- **Limits:** zero load ⇒ T ≡ Tcoolant exactly and x ≡ x_in; zero-quality subcooled march with small Q matches analytic single-duct `T_{out} = T_{in} + Q/(\dot{m} c_p)` ±0.5% and hits the *same code path* as the standalone Gnielinski function (assert function identity, not just value).
+- **Grid refinement:** sample plate at dx = 1.0/0.5/0.25 mm: assert `\lvert Rjc(0.5) - Rjc(0.25)\rvert < \lvert Rjc(1.0) - Rjc(0.5)\rvert` (contraction, ~O(dx) — the Robin BC has no half-cell correction, documented) and Richardson-extrapolated Rjc stored in the ledger as the discretization reference.
 - **E0 compatibility:** E1 with a single straight channel and h *pinned* (correlations bypassed via test hook) reproduces E0 result byte-identically.
 - **Property table:** interp vs direct CoolProp at 50 off-grid pressures mid-range < 0.1%; clamp warning fires at range edge; table build is input-deterministic (byte-identical serialization test).
 
@@ -249,11 +249,11 @@ Final (±0.5%): **h_tp = E·h_l + S·h_pool = 3438.6 + 1651.9 = 5090 W/m²K.**
 
 ### 5.4 f32 preview acceptance (gates in §2 `PREVIEW_GATES`)
 
-|ΔT|max ≤ 0.1 K, Rjc ±1%, ṁ_i ±1%, x_out ±0.01 on the golden suite. Dryout flags: must match **unless** `|marginK| < 0.5` on the f64 side, in which case the preview must display "marginal" rather than a firm flag — this is why `marginK` is contract-mandatory. UI: permanent amber badge "PREVIEW — f32, not for engineering use"; certificate line per D7; the Run-for-record button always routes to a truth backend.
+`\lvert \Delta T\rvert_{max} \leq 0.1\text{ K}`, Rjc ±1%, `\dot{m}_i` ±1%, x_out ±0.01 on the golden suite. Dryout flags: must match **unless** `|marginK| < 0.5` on the f64 side, in which case the preview must display "marginal" rather than a firm flag — this is why `marginK` is contract-mandatory. UI: permanent amber badge "PREVIEW — f32, not for engineering use"; certificate line per D7; the Run-for-record button always routes to a truth backend.
 
 ### 5.5 Sidecar golden parity (gates in §2 `SIDECAR_GATES`)
 
-|ΔT|max ≤ 1e-3 K, Rjc ±0.05%, ṁ_i ±0.05%, x_out ±0.001, identical warning-code sets (order-normalized), iteration counts within ±15% (sanity report, not a gate). Honest about FMA/libm: both backends are byte-deterministic *individually*; cross-backend is tolerance-only. Golden expected files stored per truth backend.
+`\lvert \Delta T\rvert_{max} \leq 1\text{e-}3\text{ K}`, Rjc ±0.05%, `\dot{m}_i` ±0.05%, x_out ±0.001, identical warning-code sets (order-normalized), iteration counts within ±15% (sanity report, not a gate). Honest about FMA/libm: both backends are byte-deterministic *individually*; cross-backend is tolerance-only. Golden expected files stored per truth backend.
 
 ### 5.6 Bench-data protocol (M10)
 
@@ -280,7 +280,7 @@ Binding rules honored: contract files, thermo-critical numerics, solver internal
 
 **M8 — Flow split + outer CHT (4–6 d).** Mostly [F]; M8.3 parallel.
 - M8.1 ⚠ [F] Parallel-channel flow-split Newton: N−1 unknowns in ln ṁ, mass closure by construction, continuation from uniform split, Ledinegg slope detection + `LEDINEGG_RISK` — *hardest E1 numerics; F does it, so "stuck" = panel review rather than mentor*. Self-acceptance: symmetry invariant §5.2; a contrived 2-channel Ledinegg case converges to the uniform-reachable branch and flags multiplicity.
-- M8.2 [F] Outer CHT loop (ω=0.5, tolerance ladder, warm-start CG, audits) — *cross-module orchestration*.
+- M8.2 [F] Outer CHT loop (`\omega = 0.5`, tolerance ladder, warm-start CG, audits) — *cross-module orchestration*.
 - M8.3 [O] Invariant test-suite implementation from §5.2/§5.3 spec — *tests-to-spec with numbers provided*.
 
 **M9 — E1 UI + uncertainty comms (2–3 d).** Fully ∥ with M10 (disjoint trees).
@@ -342,7 +342,7 @@ Binding rules honored: contract files, thermo-critical numerics, solver internal
 | R11 | **Correlation branch discontinuities vs Newton** (Kandlikar max(), GW Fr branch → C⁰ kinks in flow-split residual) | M×M | Fixed-β softmax blend across branch boundary (documented model choice, in boiling.ts spec) OR damped Newton + bisection fallback; K-1 anchor deliberately straddles the boundary; flow-split convergence test across it |
 | R12 | **E1 runtime blowup** (30 outer × CG(600k) × N_ch marches on CPU) | M×M | Warm-start CG + fixed tolerance ladder (§4.2, ~5–10×); budget test in CI: sample plate @0.5 mm E1 solve < 60 s on CI runner; progress protocol already exists |
 | R13 | **GPU CI blindness** (no GPU on hosted runners → parity gates untested at merge time) | H×M | Split gates: CPU-testable (goldens, WGSL-via-reference-interpreter where feasible) blocking; GPU parity job on self-hosted/local runner documented as release-blocking not merge-blocking; D7 device certification as last line |
-| R14 | **Coupling instability at extreme h** (microchannel h ~10⁵ W/m²K, partitioned CHT oscillates) | M×M | Robin-form exchange (pass h,Tf; never Dirichlet wall T) + fixed ω=0.5 under-relax on h-field; extreme-h invariant case in golden suite; cap + `NO_CONVERGENCE` path already exists |
+| R14 | **Coupling instability at extreme h** (microchannel h ~`10^5` W/m²K, partitioned CHT oscillates) | M×M | Robin-form exchange (pass h,Tf; never Dirichlet wall T) + fixed `\omega = 0.5` under-relax on h-field; extreme-h invariant case in golden suite; cap + `NO_CONVERGENCE` path already exists |
 | R15 | **OSS-boundary leak** in new UI (per-channel panel importing solver internals) | L×H | Types-only imports enforced by review checklist + a lint rule (no `src/engine/**` imports except `types.ts` under `src/ui/builder|results`); badges consume ResultProvenance only |
 
 ---

@@ -58,7 +58,7 @@ Option (A), adopted here.
   fully outside it, enforced by a DEDICATED geometric pre-placement check (not `findLoadedCells`
   — plan-review NOTE): fully-inside rects apply flux to the slab underside (the new z-min);
   fully-outside rects land on the plate base as today; a partial overlap ⇒ critical
-  **`IHS_PARTIAL_OVERLAP`** (once per offending source; solve refuses). Guard `t/dx ≥ 2` voxel
+  **`IHS_PARTIAL_OVERLAP`** (once per offending source; solve refuses). Guard `t/dx \geq 2` voxel
   layers else warning **`IHS_THIN_GRID`** (once per solve).
 - **D-E8-3 The split-TIM contract.** In meshed mode the single lumped `contactResistance` is
   wrong by construction. New optional per-source fields `HeatSourceRect.tim1R?` / `tim2R?`
@@ -73,14 +73,14 @@ Option (A), adopted here.
   brace-init literals.
 - **D-E8-4 Decoration formula (REVISED — units pinned, cone clamped).** For on-slab sources:
   `Tj = TbaseAvg(source cells on slab underside) + q″·tim1R·1e-6 + (q″/spreadRatio)·tim2R·1e-6`
-  with q″ = power/(w·d) in W/m² exactly as E5α. `spreadRatio = area(spreadRect)/(w·d)` where
+  with `q'' = power/(w \cdot d)` in W/m² exactly as E5α. `spreadRatio = area(spreadRect)/(w \cdot d)` where
   `spreadRect` is the 45°-cone rectangle **clamped per-side to the slab footprint**:
   each side of the source rect grows by `min(t, distance to that slab edge)` — all in METERS
-  (t = thicknessMm·1e-3). This handles edge-adjacent dies and cone-exceeds-lid honestly (the
+  (`t = thicknessMm \cdot 1e-3`). This handles edge-adjacent dies and cone-exceeds-lid honestly (the
   memo's conservatism claim held only for a centered die; unclamped growth is anti-conservative
   — plan-review M3). Verified properties carried from the memo: exact in the bare-die limit
-  (spreadRatio never applies — no slab); conservative vs measured `A_eff` (geometric 1.322 vs
-  1.552 on the centered reference CCD). The measured-A_eff variant stays a RECORDED upgrade
+  (spreadRatio never applies — no slab); conservative vs measured `A_{eff}` (geometric 1.322 vs
+  1.552 on the centered reference CCD). The measured-`A_{eff}` variant stays a RECORDED upgrade
   (needs a D-N5-style fixed-shape flux reduction for FP parity — not v1).
   `ContactSourceResult` gains post-assigned presence-gated `{ onIhs: true, spreadRatio, tim1R,
   tim2R }`. Provenance: `e8-ihs-0.1.0` present-IFF-ihsBlock-active AND registered as the SIXTH
@@ -153,7 +153,7 @@ gating the mode.
   memo composite's treatment. INVARIANT (the γ gate's centerpiece): for geometries whose base
   plane is solid under the slab footprint — the real load-face case — the wetted face multiset
   with an active slab equals the no-slab wetted multiset with every linear index shifted by
-  `nx·ny·baseLayers` — augmentation adds NO wetted face and removes none. (Scoped at the γ
+  `nx \cdot ny \cdot baseLayers` — augmentation adds NO wetted face and removes none. (Scoped at the γ
   review, lens1 NOTE-1: a re-entrant void reaching the base plane inside the footprint is
   capped/sealed by the slab — classifyVoids reclassifies it on the augmented grid — a
   physically-correct divergence from the shift equality.)
@@ -177,13 +177,13 @@ gating the mode.
   session, coolprop-wasm 6.6.0 — the native submodule is the same pinned CoolProp): R1150 ≡
   Ethylene has full EOS columns (Tsat(5.216e5 Pa) = 203.366 K ✓), cp, AND surface tension; ONLY
   `V`/`L` (μ, k — both phases) return non-finite. The flooded closure consumes NO transport
-  column (Cooper: pr + M; Zuber CHF: ρf/ρg/hfg/σ; charge inverse: ρf/ρg/hfg) — the Novec 649
+  column (Cooper: pr + M; Zuber CHF: `\rho_f/\rho_g/h_{fg}/\sigma`; charge inverse: `\rho_f/\rho_g/h_{fg}`) — the Novec 649
   finding, now generalized instead of re-worked around. `buildSatTable` gains a `columns`
   parameter: `'full'` (default — byte-identical behavior everywhere) | `'eos'`, in which
   `muF/muG/kF/kG` are evaluated SOFTLY like sigma (a transport-only failure keeps the row;
   back-fill from the nearest valid neighbor; a column with ZERO valid rows is zero-filled and
   flags the table `transportValid: false` + ONE warning-severity `CHANNEL_PROPS_RANGE` naming
-  the columns). Tbubble/Tdew/h/ρ/cp remain row-gating in both modes. ONLY the floodedPool prep
+  the columns). `T_{bubble}/T_{dew}/h/\rho/cp` remain row-gating in both modes. ONLY the floodedPool prep
   (web `channelsPrep.ts` flooded site + the native `channelsPrep` twin) opts into `'eos'`;
   channels (E1 needs μ/k for its correlations) and bath preps stay `'full'`. The E1/E4 engine
   versions are untouched unless a golden byte-changes (predicted none — 'full' is the default).
@@ -224,7 +224,7 @@ gating the mode.
   tim splits.
 - **Gate α (the validation anchor — rig pinned)**: TWO new goldens restating the memo §2.3 rig
   EXACTLY (meshed Threadripper at 1411.76 W and meshed A100-lidded at 400 W; same plate mesh,
-  slab footprints, dx=1 mm, h=10 000, Tc; comparison: engine ΔTj_pre values agree with the
+  slab footprints, dx=1 mm, h=10 000, Tc; comparison: engine `\Delta Tj_{pre}` values agree with the
   memo's verified table within **≤0.05 K** — dx-noise 0.01 K plus margin). Both cases
   `ledgerMode: delegated → plate::system` (cryoparity's inline `run-plate-e0` runner reads
   grid+solid from the fixture and would false-green without ever executing the augmentation —
@@ -245,7 +245,7 @@ gating the mode.
 
 ## Current residual boundary
 
-Multi-material FDM (different-k IHS, meshed TIM layers); multiple slabs; the measured-A_eff
+Multi-material FDM (different-k IHS, meshed TIM layers); multiple slabs; the measured-`A_{eff}`
 spread ratio (recorded upgrade, D-E8-4); vapor-chamber/heat-pipe lids (anisotropic k).
 (The adiabatic-flank extension, originally out of scope here, was ADOPTED as the γ phase —
 see "Decisions of record — γ" above.)

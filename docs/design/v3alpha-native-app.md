@@ -24,7 +24,7 @@
   present-capable graphics queue can share the VkDevice (N3.0 owns the unification).
 
 Dovetail decision: the plate march keeps its own SatTable (128 log-spaced points,
-Fritsch–Carlson in ln P, PCRIT_FRACTION 0.95, drop/back-fill rules of `satTable.ts`) ported
+Fritsch–Carlson in `\ln P`, PCRIT_FRACTION 0.95, drop/back-fill rules of `satTable.ts`) ported
 1:1 — it does NOT reuse N2.1's 256-pt FluidTables (that shape serves the cycle engine).
 
 ## 1. N3 — application shell
@@ -112,12 +112,12 @@ Fritsch–Carlson in ln P, PCRIT_FRACTION 0.95, drop/back-fill rules of `satTabl
 | `voxelize` | voxelize.ts | MAX_TOTAL_CELLS 2.5M / MAX_SOLID_CELLS 600k, gridDim epsilon, JITTERS, `JITTER_Y_FACTOR = 0.7548776662466927`, signed-winding intervals, zEps collapse, classifyVoids, collectBoundaryFaces (incl. wettedVoid, bottom-plane exclusion), findLoadedCells |
 | `sample` | sample.ts | 5-bore sample plate generator |
 | `label` | label.ts | classifyVoidsSealed (seal mask, seed scan order), labelComponents (first-encounter ids, iterative stack), resolvePorts (leak detection incl. 6-adjacent case, mouth assignment smallest-adjacent-id, sphere snap 3×r with strict-less linear-index tie-break, warning codes/severities) |
-| `geodesic` | geodesic.ts | DistHeap lexicographic (dist, lin), chamfer weights 1/√2/√3, nBins clamp(⌈L/dx⌉ − ε, 10, 200) with ceil-guard epsilon, smooth3 endpoint rule, A floor dx², fillZeroPerimeter fwd/back, one-face Dh fallback, **median**-based branched test |
-| `satTable` | satTable.ts | build (128 pts, 0.95·Pcrit, row-drop + sigma back-fill, MIN_VALID 8) on native PropsAPI; Fritsch–Carlson in ln P; sticky clamp flags |
-| `correlations` | correlations.ts | every constant + guard: X_MIN 1e-6, ReL ≥ 50, Cooper g/mol convention, Fr < 0.05 / < 0.04, KANDLIKAR_FFL + 1.63 fallback, Zuber 0.131 |
-| `wallFlux` | wallFlux.ts | Q_HARD_CAP 1e7, WALL_FLUX_BISECTIONS 40, ln-bisection shape, bracket [0.1·hL·ΔT, min(1e7, 0.8·q_Zuber)], runaway/clamp semantics, ΔT ≤ 0 path |
+| `geodesic` | geodesic.ts | DistHeap lexicographic (dist, lin), chamfer weights `1/\sqrt{2}/\sqrt{3}`, nBins `clamp(\lceil L/dx \rceil - \epsilon, 10, 200)` with ceil-guard epsilon, smooth3 endpoint rule, A floor `dx^2`, fillZeroPerimeter fwd/back, one-face Dh fallback, **median**-based branched test |
+| `satTable` | satTable.ts | build (128 pts, `0.95 \cdot Pcrit`, row-drop + sigma back-fill, MIN_VALID 8) on native PropsAPI; Fritsch–Carlson in `\ln P`; sticky clamp flags |
+| `correlations` | correlations.ts | every constant + guard: X_MIN 1e-6, `Re_L \geq 50`, Cooper g/mol convention, Fr < 0.05 / < 0.04, KANDLIKAR_FFL + 1.63 fallback, Zuber 0.131 |
+| `wallFlux` | wallFlux.ts | Q_HARD_CAP 1e7, WALL_FLUX_BISECTIONS 40, ln-bisection shape, bracket `[0.1 \cdot h_L \cdot \Delta T, \min(1e7, 0.8 \cdot q_{Zuber})]`, runaway/clamp semantics, `\Delta T \leq 0` path |
 | `march` | march.ts | exact energy update, lagged-P sat sample, bin-mean quality friction, homogeneous acceleration `A[min(j+1, n−1)]`, pressure floor, Zivi charge, exit-state rules |
-| `flowSplit` | flowSplit.ts | 0.7 damping, FD 1e-3·ṁ, ±50% clamp, floor 0.02·total/N + exact-mass rescale, cap 12, spread < 1e-3 PRE-update exit, negative-slope magnitude surrogate + ledinegg, slope floor `1e-9·max(dP,1)/ṁ`, warm-start validation + rescale, single-channel zero-iteration contract |
+| `flowSplit` | flowSplit.ts | 0.7 damping, FD `1e-3 \cdot \dot{m}`, ±50% clamp, floor `0.02 \cdot total/N` + exact-mass rescale, cap 12, spread < 1e-3 PRE-update exit, negative-slope magnitude surrogate + ledinegg, slope floor `1e-9 \cdot \max(dP,1)/\dot{m}`, warm-start validation + rescale, single-channel zero-iteration contract |
 | `hField` | hField.ts | X_ONSET 0.05 / X_DRYOUT 0.95 / X_EXIT_WARN 0.90, blends, GW validity envelope flags, Kandlikar ΔT-independent path, dryout stats + marginK (chf ⇒ 0) |
 | `couple` | couple.ts | §3 (wholly N4.3) |
 | `warnings` | channels/warnings.ts | codes + severities (goldens gate on order-normalized sets) |
@@ -165,14 +165,14 @@ through libm (`pow/log/log10/exp`, few-ulp differences UCRT vs mingw).
 | Module | Gate | Rationale |
 |---|---|---|
 | stl | bit-exact (f32 memcmp) | double→float rounding identical |
-| voxelize, classify, faces, label | bit-exact (integer arrays) | no libm in the decision path (√2/√3 correctly-rounded constants) |
+| voxelize, classify, faces, label | bit-exact (integer arrays) | no libm in the decision path (`\sqrt{2}/\sqrt{3}` correctly-rounded constants) |
 | geodesic | bit-exact (sOfCell doubles bit-equal; ints equal) | chamfer sums are ± × only |
-| satTable interp | ≤ 1e-14 rel per sample | one `log` per query |
-| correlations | ≤ 2e-13 rel per output; non-libm intermediates (Bo, ReL pre-pow, Fr) bit-exact | ~10 chained pow/log at few-ulp |
-| wallFlux | qpp/h ≤ 1e-9 rel; chf flag exact (cap-edge screened) | 40 ln-bisections leave ~2e-11 bracket |
-| march | profiles ≤ 1e-11 rel; dP ≤ 1e-10; charge ≤ 1e-11; pressureFloored exact | ≤200-bin accumulation of 1e-13-class errors |
-| flowSplit | primary: iteration count equal AND ṁ ≤ 1e-9 rel; documented fallback if a count flips despite margin screening: ΔP ≤ 1e-9 rel, ṁ ≤ 1e-6 rel, flags equal | data-deterministic tolerance exit |
-| couple (CPU conduction) | outer count equal; per-outer fNorm ≤ 1e-6 K; duty/ṁ/dP ≤ 1e-6 rel; exit x ≤ 1e-8; T-field |Δ|∞ ≤ 1e-4 K; warning sets identical | CG reduction order differs (threaded trees vs JS sequential) ⇒ 1e-9-class noise amplified through ~12 outers; exits sit far from thresholds (gain 0.6–0.83) |
+| satTable interp | `\leq 1e-14` rel per sample | one `log` per query |
+| correlations | `\leq 2e-13` rel per output; non-libm intermediates (Bo, `Re_L` pre-pow, Fr) bit-exact | ~10 chained pow/log at few-ulp |
+| wallFlux | qpp/h `\leq 1e-9` rel; chf flag exact (cap-edge screened) | 40 ln-bisections leave ~2e-11 bracket |
+| march | profiles `\leq 1e-11` rel; dP `\leq 1e-10`; charge `\leq 1e-11`; pressureFloored exact | ≤200-bin accumulation of 1e-13-class errors |
+| flowSplit | primary: iteration count equal AND `\dot{m} \leq 1e-9` rel; documented fallback if a count flips despite margin screening: `\Delta P \leq 1e-9` rel, `\dot{m} \leq 1e-6` rel, flags equal | data-deterministic tolerance exit |
+| couple (CPU conduction) | outer count equal; per-outer `fNorm \leq 1e-6\text{ K}`; `duty/\dot{m}/dP \leq 1e-6` rel; exit `x \leq 1e-8`; T-field `\lvert \Delta \rvert_\infty \leq 1e-4\text{ K}`; warning sets identical | CG reduction order differs (threaded trees vs JS sequential) ⇒ 1e-9-class noise amplified through ~12 outers; exits sit far from thresholds (gain 0.6–0.83) |
 
 Both toolchains run the same suites (MSVC CI, GCC scripted local). A gate failing on exactly
 one compiler = a libm-drift finding: widen THAT module's gate only, with [F] sign-off — never
@@ -193,8 +193,8 @@ N-thread. Grep-guard ctest: no `time(`, `rand(`, `std::random`, `std::chrono` in
 
 Constants/structure exact: OMEGA_Q 0.5 (duty under-relax; **E/S lag flux reads the RAW
 previous extraction `prevQraw`, the march reads the relaxed Q**), PICARD_OMEGA 1.0,
-SAFEGUARD_OMEGA 0.25 after 2 consecutive ‖f‖∞ growths (streak resets after firing), W_TOL_K
-0.05, Q_TOL_REL 0.01 with the `max(|prev|, 0.02·max(appliedPower,1))` denominator, cap
+SAFEGUARD_OMEGA 0.25 after 2 consecutive `\|f\|_\infty` growths (streak resets after firing), W_TOL_K
+0.05, Q_TOL_REL 0.01 with the `\max(\lvert prev \rvert, 0.02 \cdot \max(appliedPower,1))` denominator, cap
 min(30, max(2, spec.maxOuterIterations ?? 12)), best-iterate fallback +
 CHANNEL_OUTER_NOT_CONVERGED, bootstrap eval with uniform q0, CG ladder 1e-5 → final polish
 min(1e-6, input.tolerance) warm-started from the accepted iterate, flow-split warm start via
@@ -211,7 +211,7 @@ source — a native re-attempt is only meaningful with that variable pinned). Re
 
 1. **CPU:** flow split (marches with relaxed duty), hField (wall-flux bisections at the
    proposed wall field, E/S at RAW lag flux) — pure f64, port-identical.
-2. **CPU:** Robin assembly + per-active-cell ΣhA / ΣhA·Tf accumulation in robin-array order.
+2. **CPU:** Robin assembly + per-active-cell `\sum hA` / `\sum hA \cdot Tf` accumulation in robin-array order.
 3. **Upload (small):** compact (activeCellIndex, hA, hAT) list (~sub-MB); scatter kernel
    rebuilds `diag = diagBase + hA`, `b = bBase + hAT` from static device buffers. Static
    across outers: nbTable, diagBase, Neumann b, active mapping.
@@ -280,10 +280,10 @@ frame-capture/counter assert of zero per-frame host↔device field transfers; �
 
 Gate C2 checklist = PLAN-E1-native.md Gate C2 (Amendment 2 wording). Key: module goldens
 green on both toolchains; coupled CPU-conduction solve matches TS trajectory (same outer
-count, per-outer fNorm ≤ 1e-6 K, |ΔT|∞ ≤ 1e-4 K, identical warnings); invariants natively
-re-derived (energy/mass 1e-12, zero-load, mirror ΔP ≤ 2e-3 — assert ΔP not ṁ, duty ±2%,
+count, per-outer `fNorm \leq 1e-6\text{ K}`, `\lvert \Delta T \rvert_\infty \leq 1e-4\text{ K}`, identical warnings); invariants natively
+re-derived (energy/mass 1e-12, zero-load, mirror `\Delta P \leq 2e-3` — assert ΔP not ṁ, duty ±2%,
 energy balance <1%); byte-identical rerun per backend (CPU 1-vs-N-thread, GPU twice);
-GPU-vs-CPU |ΔT|∞ ≤ 1e-3 K + duty/ṁ ≤ 0.05% toleranced; NO Anderson criterion; perf 1 mm
+GPU-vs-CPU `\lvert \Delta T \rvert_\infty \leq 1e-3\text{ K}` + `duty/\dot{m} \leq 0.05\%` toleranced; NO Anderson criterion; perf 1 mm
 ≤ 5 s / 0.5 mm ≤ 25 s warm-started, GPU not slower than CPU at 0.5 mm; E2E web-saved design
 opens/solves/renders/matches.
 

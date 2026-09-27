@@ -108,9 +108,9 @@ cost for v1 designs. With lines:
 8. Duties: `Qevap = mdot·(h_eo − h4)` (suction heat gain is NOT capacity), `Qcond = mdot·(h2 − h3)`,
    `Wcomp = mdot·wShaft`. New invariant: `Qcond = Qevap + Wcomp·(1 − heatLoss) + heatGain_suction`.
 
-**mdot↔ΔP circularity**: fixed two-pass update inside `evalCycleCore` (pass 1: mdot⁰ at ΔP=0; pass 2: ΔPs
-from mdot⁰, re-flash state 1, recompute mdot). Fixed pass count — NOT tolerance-driven — keeps the residual
-surface smooth for the FD Jacobian (fdStep 1e-4 in ln P) and preserves determinism. Error O((ΔP/P)²). If
+**mdot↔ΔP circularity**: fixed two-pass update inside `evalCycleCore` (pass 1: `mdot^0` at ΔP=0; pass 2: ΔPs
+from `mdot^0`, re-flash state 1, recompute mdot). Fixed pass count — NOT tolerance-driven — keeps the residual
+surface smooth for the FD Jacobian (fdStep 1e-4 in ln P) and preserves determinism. Error `O((\Delta P/P)^2)`. If
 `ΔP_suc > 0.2·Pe` emit SUCTION_DP_EXCESSIVE (critical) rather than iterating further.
 
 **Cap tube**: `capTubeMassFlow` gets post-line conditions `(d, L, rho3', P3', P4, subcoolEff)` with
@@ -141,7 +141,7 @@ export function ziviMeanDensity(x: number, rhoG: number, rhoF: number): number;
 - Two-phase line: homogeneous equilibrium model (ρ_h harmonic in quality; McAdams viscosity), then
   Darcy/Churchill on the mixture. Defensible: line is short, downstream of expansion (well-mixed,
   moderate-high quality), smooth/closed-form. ±30% accuracy class — emit TWO_PHASE_DP_APPROX (info) when
-  ΔP_2ph > 2%·Pe. Lockhart–Martinelli deferred to v3 (named in comment).
+  `\Delta P_{2ph} > 2\% \cdot P_e`. Lockhart–Martinelli deferred to v3 (named in comment).
 - Charge void fraction: **Zivi (1964)** `α = [1 + ((1−x)/x)·(ρg/ρf)^(2/3)]⁻¹`. Liquid holdup dominates
   inventory error; homogeneous over-predicts void/under-predicts mass; Zivi is the standard closed-form
   choice. Both exposed; Zivi used.
@@ -153,7 +153,7 @@ export function ziviMeanDensity(x: number, rhoG: number, rhoF: number): number;
 Decoration-time only (from `report.ts` at the solved state):
 
 - Lines: `V = (π/4)·ID²·length`. Suction at mean of (Pe,eo) and (P1,1) densities; discharge at (P2,h2);
-  liquid at (Pc − ΔP_liq/2, T3). Two-phase line: `ρ̄ = ziviMeanDensity(x4, ρg(Pe), ρf(Pe))`.
+  liquid at `(P_c - \Delta P_{liq}/2, T_3)`. Two-phase line: `ρ̄ = ziviMeanDensity(x4, ρg(Pe), ρf(Pe))`.
 - Evaporator volume: mean liquid fraction via 20-point quadrature of `1 − α_Zivi(x)` over x ∈ [x4, 1]
   (linear-quality-with-length ⇒ uniform flux, stated). Condenser: three zones (desuperheat / condensing /
   subcooled) weighted by per-zone enthalpy change, Zivi in the wet zone.
@@ -164,7 +164,7 @@ Decoration-time only (from `report.ts` at the solved state):
 Must stay green unchanged: all 146 v1 tests (the byte-identical determinism test enforces the fast path).
 
 New `lineLoss.test.ts` (pure, hand-calculable): churchillF vs 64/Re at Re=500 ±2%; Re=1e5 → f ≈ 0.0180 ±3%
-(Blasius); Hagen–Poiseuille laminar DP to 0.5%; zero length → 0; 4×90° bends add exactly 4·15·D;
+(Blasius); Hagen–Poiseuille laminar DP to 0.5%; zero length → 0; 4×90° bends add exactly `4 \cdot 15 \cdot D`;
 Zivi hand case x=0.5, ρg/ρf=0.05 → α=0.8805; ziviMeanDensity monotonic/bounded; twoPhaseDP monotonic in x.
 
 New `lineLossIntegration.test.ts` (real WASM via the test adapter): zero-length lines JSON-identical to
@@ -173,7 +173,7 @@ hand Darcy at the solved state ±2%; 50 W suction heat gain → energy invariant
 15 m liquid line at 0.2 K subcool emits LIQUID_LINE_FLASH; cap tube satisfies correlation at (P3′,P4);
 cascade with lines on both loops converges deterministically.
 
-New `charge.test.ts`: liquid-line mass = ρAL exact; Zivi mass > homogeneous mass > all-vapor mass;
+New `charge.test.ts`: liquid-line mass = `\rho A L` exact; Zivi mass > homogeneous mass > all-vapor mass;
 evaporator inventory decreases with inlet quality; total = Σ items.
 
 ---
@@ -275,7 +275,7 @@ Te+SH → T1). Part tints: condenser '2'→'3', evaporator '4'→'1'. `cycleStal
 
 Per edge in `workshopStore.routes`: interior waypoints + gaugeId + autoRouted. Endpoints always derive from
 port poses — tubes never dangle; moving a part re-terminates automatically. `gauges.ts`: soft-copper ACR
-presets (1/4, 3/8, 1/2, 5/8, 3/4, 7/8: od, wall, minBendRadius ≈ 3.5·od) — hand-authored typical values
+presets (1/4, 3/8, 1/2, 5/8, 3/4, 7/8: od, wall, minBendRadius `\approx 3.5 \cdot od`) — hand-authored typical values
 with provenance comments.
 
 ### 3.2 Path construction (`tubes/routeMath.ts` — pure)
@@ -296,11 +296,11 @@ export interface RouteGeometry {
 export function buildRoute(input: RouteInput): RouteGeometry;
 ```
 
-Polyline = [portA, portA + dirA·leadOut, ...waypoints, portB + dirB·leadOut, portB]. At each interior
+`Polyline = [portA, portA + dirA \cdot leadOut, ...waypoints, portB + dirB \cdot leadOut, portB]`. At each interior
 vertex with turn angle θ: tangent setback `t = r·tan(θ/2)`; if t exceeds half of either adjacent segment,
 clamp r to the feasible max and record a violation (geometry stays valid; physics still gets a length; UI
-paints red). Exact circular ArcCurve3 (center = vertex + bisector·r/cos(θ/2), θ = turn/deflection angle —
-equivalently r/sin(interiorAngle/2); consistent with setback t = r·tan(θ/2)) ⇒ analytic developedLength.
+paints red). Exact circular ArcCurve3 (center = `vertex + bisector \cdot r/\cos(\theta/2)`, θ = turn/deflection angle —
+equivalently `r/\sin(interiorAngle/2)`; consistent with setback `t = r \cdot \tan(\theta/2)`) ⇒ analytic developedLength.
 θ < 2° ⇒ no bend. Sweep: `TubeGeometry(curve, ceil(length/od)·2 clamped [16,400], od/2, 12)`.
 
 ### 3.3 Interaction
@@ -335,8 +335,8 @@ Edges without `data.line` → engine v1 path — 2D-only users unaffected. `load
 `sanitizeEdgeLine` (finite positive numbers or drop) — mandatory, since `isEdgeLike` currently passes
 arbitrary extra props (NaN-injection risk).
 
-Tests: `routeMath.test.ts` — straight A→B length = |AB| + 2·leadOut, 0 bends; L-shape 1 m + 1 m, r=50 mm →
-developedLength = 2 − 2·0.05 + (π/2)·0.05 exactly; collinear waypoint adds no bend; hairpin clamps radius +
+Tests: `routeMath.test.ts` — straight A→B length = `\lvert AB \rvert + 2 \cdot leadOut`, 0 bends; L-shape 1 m + 1 m, r=50 mm →
+developedLength = `2 - 2\cdot0.05 + (\pi/2)\cdot0.05` exactly; collinear waypoint adds no bend; hairpin clamps radius +
 reports violation; curve.getLength() vs analytic ±0.5%; <2° bends excluded. `compile.test.ts` — line specs
 assigned by segment role (single + cascade hot-side hop = discharge); absent line data ⇒ lines undefined.
 
@@ -384,7 +384,7 @@ research]. WebGPU flag spike + TSL-seam doc [O]. Perf/bundle pass + CI budget [S
 
 1. mdot↔ΔP must be a fixed-pass update — FD-Jacobian smoothness (fdStep 1e-4 in ln P) + byte-identical
    determinism test.
-2. `pressureBounds` clamps Pe near the EOS floor; `P1 = Pe − ΔP_suc` can undercut it — clamp P1 ≥ 0.6·Pe +
+2. `pressureBounds` clamps Pe near the EOS floor; `P1 = Pe − ΔP_suc` can undercut it — clamp `P1 \geq 0.6 \cdot Pe` +
    warn instead of letting CoolProp throw mid-Newton.
 3. Existing cap-tube test recomputes from (Pc, Pe) — green only while its spec has no lines.
 4. `loadDesign`'s `isEdgeLike` passes arbitrary extra edge fields — sanitization mandatory with
@@ -627,7 +627,7 @@ replaces `CAPTUBE_HX_UNMODELED`; `qSuctionHX`/`TevapOut` surface presence-gated.
 amendments recorded in `docs/PLAN-E10-kickoff.md` (signed duty replacing the max(0,·) clamp —
 the clamp put a Newton-hostile kink at the counterflow pinch; correlation-facing subcool — the
 empirical 0.1/K lever stays condenser-referenced to avoid double-leverage and preserve
-∂r2/∂SH monotonicity; structural gates replacing naive direction gates — measured equilibrium
+`\partial r_2/\partial SH` monotonicity; structural gates replacing naive direction gates — measured equilibrium
 redistribution dominates per-mechanism directions). Known α regime limit recorded: long L_hx on
 strongly forward rigs fail-honestly refuses with NEGATIVE_SUPERHEAT_LIMIT (flooded-exit regime
 deferred). Absent ⇒ byte-identical held (no engine-version bump; goldens untouched).
@@ -644,7 +644,7 @@ out of scope) and A2 makes UA′ unidentifiable from flow data, so `cryostudio
 fail-closes on the PRIMARY source instead: Wolf & Pate Eq.(5) @ Example 5 (+13.9% vs the
 10.5 kg/h four-chart-read product, inside ±16% = their ±10% ⊕ chart-read noise) and Eq.(6) @
 Example 6 (+5.2%, the π11-free convention anchor) with 0.5% regression pins, Figure-61 shape
-ratios, the shipped ε-chain bounds (flow ratio 1.0342 ∈ [1.0, 1.10]; the A2-rejected
+ratios, the shipped ε-chain bounds (flow ratio `1.0342 \in [1.0, 1.10]`; the A2-rejected
 composition measures ×2.11), envelope self-checks, and the Domanski & Didion sign structure
 recomputed with CoolProp (R717/R32 negative, six canonical gainers positive).
 `cycle_slhx_sweep_test` gates ALL 21 curated fluids (component ε-chain physics + solve tier
@@ -898,7 +898,7 @@ SHA-256 across CRYO_HOST_THREADS {1,3,20,unset}; and `assemble()` over the real 
 hashing identically for the reference build, this build, and this build at widths 1/3/20.
 
 **Post-review remediation** (5-lens adversarial review; the algorithm survived every attack,
-including an independent exhaustive differential harness — 2^12-mask sweeps on seven shapes
+including an independent exhaustive differential harness — `2^{12}`-mask sweeps on seven shapes
 across widths, ~200k randomized rigs, 0 mismatches. The defects were in the GATE, not the code):
 
 - **The gate admitted a class it documented as excluded.** Keying only on the product let a

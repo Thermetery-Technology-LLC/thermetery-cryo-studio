@@ -42,7 +42,7 @@ across the fourth):
 | `plate-flooded-jet-solvefor-chf-r404a` | plate | jet-enabled CHF-bound solve-for: the effective ceiling is inherited by the CHF-margin resolution exit with no edit to it (allowable 288.28125 → 510.9375 W, 12 → 13 solves, binding stays `chf`) |
 | `plate-flooded-jet-capped-r404a` | plate | the same rig forward at 2 m/s where the 3.0 clamp BINDS — `JET_CHF_CAPPED` records that the printed ceiling is the cap, not the correlation's 3.08× |
 | `coupled-singlestage-r290-jet-chf` | coupled | `carryJetSpec` end-to-end: the jet survives `floodedFromLoop`'s per-candidate rebuild at all three sites (allowable 264.375 → 510 W, 14 → 15 solves, binding stays `chf`) |
-| `plate-flooded-jet-partialflood-r404a` | plate | the solve-for rig at `floodLevel` 0.8, where every canonical +z face is above the liquid line: the credit is WITHDRAWN before any advisory is built (`JET_CHF_DROPPED`/`targetNoOverlap` only), and the whole result is the jet-absent result (allowable 243.75 W, 12 solves). The other three jet cases are fully flooded, so this is the only fixture in which the seam's `footprint ∧ submerged` composition is observable at all |
+| `plate-flooded-jet-partialflood-r404a` | plate | the solve-for rig at `floodLevel` 0.8, where every canonical +z face is above the liquid line: the credit is WITHDRAWN before any advisory is built (`JET_CHF_DROPPED`/`targetNoOverlap` only), and the whole result is the jet-absent result (allowable 243.75 W, 12 solves). The other three jet cases are fully flooded, so this is the only fixture in which the seam's `footprint \wedge submerged` composition is observable at all |
 
 Re-measured 2026-08-28 (E12δ): the first three rows above carried the pre-`13c7a1a` wall-band values
 (114.453125 → 239.0625 W, 3.57×, 96.09375 → 243.125 W), which that commit's re-authoring onto a
@@ -55,7 +55,7 @@ across its addition; `git diff --diff-filter=M` over `validation/` is empty):
 
 | caseId | kind | what it proves |
 |---|---|---|
-| `coupled-singlestage-r290-jet-fromcycle-chf` | coupled | the `fromCycle` drive resolved from the SOLVED cold loop at every probe of a CHF-bound coupled bracket — `volumetricFlow = mdot·(1−x_in)·CR/ρ_f(P_pool)` — with the resolution disclosed by `JET_FLOW_FROM_CYCLE` and no result-schema change (allowable 264.375 → 376.25 W, 14 → 15 solves, binding stays `chf`, M = 1.56×) |
+| `coupled-singlestage-r290-jet-fromcycle-chf` | coupled | the `fromCycle` drive resolved from the SOLVED cold loop at every probe of a CHF-bound coupled bracket — `volumetricFlow = mdot \cdot (1-x_{in}) \cdot CR/\rho_f(P_{pool})` — with the resolution disclosed by `JET_FLOW_FROM_CYCLE` and no result-schema change (allowable 264.375 → 376.25 W, 14 → 15 solves, binding stays `chf`, M = 1.56×) |
 
 ### Foundational cases (15)
 

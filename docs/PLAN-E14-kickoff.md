@@ -96,7 +96,7 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   construction. Membership uses the body fill's **eps-EXCLUSIVE** convention
   (`voxelize.cpp:527-530`), because a region is a sub-volume of a body; this is recorded rather than
   inherited (D-E14-16).
-- **D-E14-4 Region power is absolute WATTS; Σ ≤ body power; oversubscription refuses.** Watts match
+- **D-E14-4 Region power is absolute WATTS; `\Sigma \leq \text{body power}`; oversubscription refuses.** Watts match
   how an engineer reads a spec sheet and keep regions dimensionally identical to `HeatSourceRect.power`.
   The cost is one line: `plate_loop_config.cpp:79-82` scales `rect.power` and `body.power` per
   station (only when `scale != 1.0`, deliberately, for byte identity) and must scale region watts in
@@ -104,7 +104,7 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   Rules, all loud: Σ regions > `body.power` + 1e-12 ⇒ `SOURCE_BODY_REGION_OVERSUBSCRIBED` (Critical,
   refuse — normalising would silently rewrite the user's numbers); two regions claiming one voxel ⇒
   `SOURCE_BODY_REGION_OVERLAP` (Critical, refuse — a partition is the only structure under which
-  "Σ ≤ power" and "the remainder goes to unclaimed cells" mean anything); a sub-dx region selecting
+  "`\Sigma \leq \text{power}`" and "the remainder goes to unclaimed cells" mean anything); a sub-dx region selecting
   zero cells ⇒ `SOURCE_BODY_REGION_EMPTY` (Warning) with its watts booked to `p.droppedPower`,
   raising the existing `POWER_DROPPED` (the `LOAD_OUTSIDE_PLATE` precedent). Σ < `body.power` is
   legal; the remainder spreads uniformly over unclaimed cells, which is exactly today's behaviour at
@@ -117,7 +117,7 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   OUTWARD normal. Sweep axis = `dir/2`; even `dir` walks that index from 0 upward taking the first
   solid, odd walks from the high end downward. With `dir = 4` the body is the shipped inner loop of
   `faces.cpp:206-211` verbatim, and the eps-INCLUSIVE column expressions (`faces.cpp:193-197`,
-  eps = 1e-9·dx) carry over unchanged, so the degeneracy is a GATE, not a hope (M2 (ii)).
+  `eps = 1e-9 \cdot dx`) carry over unchanged, so the degeneracy is a GATE, not a hope (M2 (ii)).
   `findLoadedCells` is not touched: it is pinned by the `loadedCells` key in FOUR of the five
   `native/tests/fixtures/modules/voxelize/*.json` fixtures (`voxelize-oversized-grid.json` is the
   refusal case and carries no such key), by `jet_seam_test.cpp:203-212`, and by the 48-case
@@ -143,11 +143,11 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   maps to the lower-numbered remaining world axis and `(y,d)` to the higher: axis x ⇒ (y,z); axis y ⇒
   (x,z); axis z ⇒ (x,y), the shipped meaning. **The trap, and it is real:** for ±x and ±y faces the
   in-plane vertical coordinate is a z, and plate-local z is NOT stable —
-  `augmentGridForBodies` shifts `origin[2]` down by `addedLayers·dx` (`voxelize.cpp:600`, and
+  `augmentGridForBodies` shifts `origin[2]` down by `addedLayers \cdot dx` (`voxelize.cpp:600`, and
   `augmentGridForIhs` identically at `:491`) while leaving origin x/y alone. A side-face rect
-  authored on a body-less design would silently slide by `addedLayers·dx` the moment a source body is
+  authored on a body-less design would silently slide by `addedLayers \cdot dx` the moment a source body is
   added. Therefore side-face rect z is measured from the PLATE's bottom bbox plane as authored, and
-  placement adds `p.addedLayers·dx` before dividing by dx. One line; without it lane B ships a
+  placement adds `p.addedLayers \cdot dx` before dividing by dx. One line; without it lane B ships a
   geometry bug no existing test would catch. ±z faces are unaffected (the walk supplies z).
 - **D-E14-8 A loaded face may not also be a wetted face — resolved by an ADDITIVE per-(cell,dir)
   exclusion mask, with the base-plane rule textually untouched.** `faces.cpp:147` reads
@@ -162,10 +162,10 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   is allocated ONLY when at least one rect carries a NON-DEFAULT face, so absent ⇒ `nullptr` ⇒ the
   third term short-circuits and the loop — which contains no floating-point arithmetic at all — is
   byte-identical, including the ascending-block emission order the E9γ per-face regime state and the
-  Robin Σh·A accumulation depend on (`faces.cpp:164-177`). **Honest magnitude:** this is the
+  Robin `\Sigma h \cdot A` accumulation depend on (`faces.cpp:164-177`). **Honest magnitude:** this is the
   conservative and physically correct direction (a die pressed against a face blocks coolant), but it
   is NOT the order-of-magnitude effect it has been described as — at the fixture's h = 5000 and
-  dx = 1 mm copper one Robin face is h·dx² = 5e-3 W/K against a conduction face's k·dx = 0.39 W/K,
+  dx = 1 mm copper one Robin face is `h \cdot dx^2 = 5e{-}3\ \text{W/K}` against a conduction face's `k \cdot dx = 0.39\ \text{W/K}`,
   about 1.3 % PER FACE. **Measured at integration (2026-09-27), that per-face ratio badly
   under-states the SOLVE-level effect: the realized masked-vs-unmasked ΔTmax is 6.30 K, roughly 24 %
   of the junction rise on the M2 rig.** The reason the two numbers disagree is that the mask removes
@@ -195,7 +195,7 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   same centred 8×15 mm feature inside gpu-1 lands as **112 cells = 112.0 mm² at dx = 1 mm**
   (authored 120 mm², −6.7 %, drop 49.1071 K) and as **480 cells = 120.0 mm² at dx = 0.5 mm** (drop
   45.8333 K) — a **4.5 K** junction gap that is ALIGNMENT, not resolution, and is invisible today
-  because `ContactSourceResult::junctionTemp` computes q″ from the AUTHORED `w·d`
+  because `ContactSourceResult::junctionTemp` computes q″ from the AUTHORED `w \cdot d`
   (`simulate_prep.hpp:256, 275`) while the field is charged over the LANDED cells. A NEW present-IFF
   `PlateSimResult::loadPlacements` block carries `{key, kind, appliedPower, cellCount, landedArea,
   fluxDensity, depthSpanCells}` for every placed rect AND region. It is deliberately NOT bolted onto
@@ -249,7 +249,7 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
 - **D-E14-14 Re-check both cell caps AFTER augmentation, GATED on E14 inputs so nothing shipped
   moves.** Verified hole: `MAX_TOTAL_CELLS` (2,500,000) and `MAX_SOLID_CELLS` (600,000)
   (`voxelize.hpp:25, 31`) are enforced only inside `voxelize()` (`:120`, `:387`); neither
-  `augmentGridForIhs` nor `augmentGridForBodies` re-checks, and the latter adds `addedLayers·nx·ny`
+  `augmentGridForIhs` nor `augmentGridForBodies` re-checks, and the latter adds `addedLayers \cdot nx \cdot ny`
   cells with no gate — at dx = 0.25 mm on a 60×60 plate that is 57,600 per layer, so a 20 mm package
   adds **4,608,000** cells past a 2.5 M cap that was checked before the body existed. A mesh-backed
   body makes this trivial to trip. NEW Critical `GRID_CAP_EXCEEDED_AFTER_AUGMENT`, gated on
@@ -431,12 +431,12 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
   `unclaimedCount == 728` (`==`), sum `== 800` (`==`); (iii) `appliedPower == 100.0` (`==`),
   `|Σ p.neumann over body cells − 100.0| ≤ 1e-12`, `energyBalance.relError < 1e-8` (realized E13/P0
   tier 7.9e-9); (iv) **the dimensionless gate** — for an N-layer body of footprint area A,
-  `T_0 − T_{N−1} = (P·dx/(k·A))·Σ_{m≤N−2} F_m`, so all-power-in-the-far-layer / uniform is EXACTLY
+  `T_0 - T_{N-1} = \frac{P \cdot dx}{k \cdot A}\sum_{m \leq N-2} F_m`, so all-power-in-the-far-layer / uniform is EXACTLY
   **2.000** for every N, dx, k and A, and mating-layer-only is exactly 0; pinned at **2.000 ± 5e-4
   relative** (the band the shipped `source_body_test.cpp:194-197` 5 mK-on-9.259 K pin actually holds;
   1e-6 is not achievable because 3-D edge spreading does not cancel between the two profiles) and the
-  mating-only span at ≤ 1e-9 K; (v) the shipped uniform closed form `P·dx·(N−1)/(2·k·A)` still holds
-  to 5 mK, and one region covering the whole body at 100 % reproduces the uniform field to ≤ 1e-9 K;
+  mating-only span at `\leq 1e-9\ \text{K}`; (v) the shipped uniform closed form `P \cdot dx \cdot (N-1)/(2 k A)` still holds
+  to 5 mK, and one region covering the whole body at 100 % reproduces the uniform field to `\leq 1e-9\ \text{K}`;
   (vi) **realized-footprint readout** — a centred 8×15 mm region at 100 W inside gpu-1 reports
   `landedArea` 112.0 mm² / `fluxDensity` 892857.1 W/m² / interface drop 49.1071 K at dx = 1 mm and
   120.0 mm² / 833333.3 W/m² / 45.8333 K at dx = 0.5 mm, with `LOAD_FOOTPRINT_QUANTIZED` firing at
@@ -444,16 +444,16 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
   that region lands the junction STRICTLY between the uniform 275.83913 K and the
   shrunken-die upper bound 325.64617 K (both re-measured at review time; the bound is a smaller
   BODY, not a region, so it over-states the region effect — see "Why"), the realized value is pinned
-  EXACT at 1e-6 rel on the first run, and the rise over uniform is asserted ≥ 5 K so the gate proves
+  EXACT at 1e-6 rel on the first run, and the rise over uniform is asserted `\geq 5\ \text{K}` so the gate proves
   the feature does something a reader can feel; (viii) refusals
-  fire with exact multiset + text: Σ 1.2× ⇒ `SOURCE_BODY_REGION_OVERSUBSCRIBED` critical with
+  fire with exact multiset + text: `\Sigma\ 1.2\times` ⇒ `SOURCE_BODY_REGION_OVERSUBSCRIBED` critical with
   `ok == false`; two regions sharing a cell ⇒ `SOURCE_BODY_REGION_OVERLAP`; a 0.4 mm region at
   dx = 1 mm ⇒ `SOURCE_BODY_REGION_EMPTY` with its watts in `droppedPower` and `POWER_DROPPED` raised;
   regions + transient ⇒ `TRANSIENT_UNSUPPORTED_MODE`; (ix) design file — a design without `regions`
   serializes byte-identical (`--save-roundtrip` doc-preserving=1 fresh-build=1), a two-region block
   round-trips with exactly those bytes, one malformed entry ⇒ the WHOLE array absent with the design
   otherwise loading, preset apply clears, `loadDesign` without the key clears a stale block;
-  (x) `CRYO_HOST_THREADS=1` vs `=4` byte-equal, GPU vs CPU ≤ 1e-3 K (realized 1.4e-5 K at 0.25 mm), a
+  (x) `CRYO_HOST_THREADS=1` vs `=4` byte-equal, GPU vs CPU `\leq 1e-3\ \text{K}` (realized 1.4e-5 K at 0.25 mm), a
   second in-process run bitEqualF32.
   Gate: `ctest -R "plate::(heat_region|source_body|system|voxelize|determinism_guard)|cpu::conduction_golden|app::(app_state|plate_loop_config)|cryostudio::(plate_cli_json|plate_e2e)"` + `npm run goldens:check`.
   Demo: `plate-e14-die-region.design.json` through the CLI with the (vi)/(vii) numbers.
@@ -490,14 +490,14 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
   `jet_seam_test.cpp:203-212` rect cases including `cell-centre-aligned corners`; (iii) **±X and ±Y
   mirror isotropy at the plate layer** — on an x-symmetric plate with uniform h, a 200 W load on
   `NegX` and its mirror on `PosX` give `|T_a[i] − T_b[mirror(i)]| ≤ 1e-9 K` over every finite cell
-  with identical NaN masks and `|Rjc_a − Rjc_b| ≤ 1e-9·Rjc_a`; repeated for the ±Y pair. The ±Z pair
+  with identical NaN masks and `\left|Rjc_a - Rjc_b\right| \leq 1e-9 \cdot Rjc_a`; repeated for the ±Y pair. The ±Z pair
   is deliberately EXCLUDED from this gate and covered by (iv) instead, because `faces.cpp:147`
   unconditionally unwets the base plane in every mode, so a NegZ/PosZ pair is not a mirror image and
   the assertion could not hold; (iv) **±Z closed form at the conduction layer**, where the Robin list
   is built by hand: the six rotations of one 1-D column give bit-identical T sequences after index
-  permutation and each matches `T = Q·(N−1)·dx/(k·A) + Q/(h·A)` to ≤ 1e-6 K (the shipped
+  permutation and each matches `T = \frac{Q \cdot (N-1) \cdot dx}{k \cdot A} + \frac{Q}{h \cdot A}` to `\leq 1e-6\ \text{K}` (the shipped
   `cpu::conduction_perface` tier); (v) **the wetting delta is measured, not asserted** — a 200 W +z
-  load on the sample plate under `AllExceptBase` conserves energy to relError ≤ 1e-8, and the same
+  load on the sample plate under `AllExceptBase` conserves energy to relError `\leq 1e-8`, and the same
   case with the mask disabled by a debug switch is run once, its ΔTmax REALIZED and pinned EXACT at
   1e-6 rel, with the test asserting only its SIGN (masked is hotter) rather than a fabricated
   magnitude; (vi) **side-face datum stability** — the same ±x rect with and without a source body
@@ -507,7 +507,7 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
   flux silently now reports `landedArea` < authored and raises `LOAD_FOOTPRINT_QUANTIZED`; (ix) web —
   a non-default `face` round-trips byte-for-byte through parse→save (vitest) AND marks the plate
   input unexecutable with a named reason; `git diff --stat -- src/engine` EMPTY; (x) thread-count
-  byte-replay on a +x case, GPU vs CPU ≤ 1e-3 K on a +z case.
+  byte-replay on a +x case, GPU vs CPU `\leq 1e-3\ \text{K}` on a +z case.
   Gate: `ctest -R "cpu::conduction_golden|conduction::|plate::(voxelize|jet_seam|heat_region|source_body|system|solvefor|couple)|coupled::coupled_golden"` + `npx vitest run src/store` + `npm run goldens:check`.
   Demo: a six-face dump with the realized isotropy spread and the (v) masked/unmasked delta.
 
@@ -546,10 +546,10 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
   mask ⇒ `SOURCE_BODY_COMPONENT_NOT_ADJACENT` critical with `ok == false`; a component pushing past
   the caps ⇒ `GRID_CAP_EXCEEDED_AFTER_AUGMENT`, **and the SAME design with a BOX body of equal extent
   still succeeds** (proving the new check is gated and nothing shipped moved); (vi) the reported
-  interface drop after the D-E14-17 fix matches the analytic `q″·R″_eff·1e-6` to 1e-9 on a
+  interface drop after the D-E14-17 fix matches the analytic `q'' \cdot R''_{eff} \cdot 1e-6` to 1e-9 on a
   two-material stepped body, where the pre-fix single-`ka` recovery is provably wrong; (vii) byte
   freeze with `component` absent across every M1/M2 gate and the 48 goldens; `component` round-trips
-  as one integer key after `material`; (viii) thread-count byte-replay; GPU vs CPU ≤ 1e-3 K.
+  as one integer key after `material`; (viii) thread-count byte-replay; GPU vs CPU `\leq 1e-3\ \text{K}`.
   Gate: `ctest -R "plate::(voxelize|source_body|heat_region|system|e2e_design|determinism_guard)|cpu::conduction_golden|app::app_state|cryostudio::plate_cli_json"` + `npm run goldens:check`.
   Demo: an assembly STL whose package component is tagged as a die, solved, with per-body numbers.
 
@@ -589,7 +589,7 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
   rows; the advisory string set. Typed fields land with M1/M2 in the body list
   (`loadmap_editor.cpp:1134-1403`, under the shipped `PlateDraftDomain::LoadMapBodies` idiom) so no
   engine milestone blocks on the GUI.
-  Acceptance: (i) **pick↔engine agreement** — over ≥ 200 sampled rays across the sample plate the
+  Acceptance: (i) **pick↔engine agreement** — over `\geq 200` sampled rays across the sample plate the
   picked (cell, dir) equals what `findLoadedCellsOnFace` charges for the resulting rect, 200/200, and
   a deliberate overhang case reports the disagreement at authoring time rather than producing it in a
   result; (ii) `regionFromPick` for all six faces with exact mm values and the snap/clamp ladder
@@ -619,10 +619,10 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
 ## Risks and model boundaries
 
 - **Die resolution is the credibility risk and E14 does not fix it.** A real GPU die is ~25×31 mm and
-  ~0.8 mm thick; two layers through-thickness needs dx ≤ 0.4 mm. On the 60×60×8 mm sample plate the
-  **solid** cap binds first, at dx ≈ 0.34 mm (~541 k solid at 0.35 mm, 600 k at ~0.338 mm) while the
+  ~0.8 mm thick; two layers through-thickness needs `dx \leq 0.4\ \text{mm}`. On the 60×60×8 mm sample plate the
+  **solid** cap binds first, at `dx \approx 0.34\ \text{mm}` (~541 k solid at 0.35 mm, 600 k at ~0.338 mm) while the
   total is still only ~680 k of the 2.5 M allowance — so the warning a user gets names the solid cap,
-  not the voxel size they were reaching for. Both caps are per-solve overridable up to 2^31−1
+  not the voxel size they were reaching for. Both caps are per-solve overridable up to `2^{31}-1`
   (`types.hpp:1141, 1146`), and the measured 18.4 M-cell run above fits in 4.34 GB, so memory is not
   the wall — wall-clock and honesty are. A region smaller than a voxel resolves to ZERO cells and
   books its power to `droppedPower` with `SOURCE_BODY_REGION_EMPTY`, which is honest but may read as
@@ -634,7 +634,7 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
   wetted area there, so `Qout`, `wettedArea` and `Rjc` all move relative to the same design without
   it. Correct physics, still absent ⇒ byte-identical, but `LOAD_FACE_UNWETTED` must state the delta in
   m² plainly or it reads as a bug. **The magnitude is NOT modest, and the estimate this bullet
-  originally carried was wrong:** the per-face ratio is ≈1.3 %, but the realized solve-level effect
+  originally carried was wrong:** the per-face ratio is `\approx 1.3\%`, but the realized solve-level effect
   measured at integration is **6.30 K, about 24 % of the junction rise** (D-E14-8). A user who moves
   a load onto a cooled face will see a number move by more than they expect, so the disclosure has to
   be prominent, not a footnote.

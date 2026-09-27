@@ -72,9 +72,9 @@ handles refrigerants with temperature glide (R404A, R407C) correctly:
 - Suction state: dew point at Pe + superheat (TXV setpoint).
 - Condenser outlet: bubble point at Pc − subcooling.
 - Superheat/subcool reference: superheat vs dew T(Pe), subcooling vs bubble T(Pc).
-- Compressor: `m_dot = rho_suction · V_disp · N · eta_vol`; `h_discharge = h1 + (h2s − h1)/eta_is`,
+- Compressor: `m_{dot} = \rho_{suction} \cdot V_{disp} \cdot N \cdot \eta_{vol}`; `h_{discharge} = h1 + \frac{h2s - h1}{\eta_{is}}`,
   optionally reduced by `heatLossFraction` of shaft work rejected to ambient.
-  `eta_vol` may degrade linearly with pressure ratio (optional coefficient).
+  `\eta_{vol}` may degrade linearly with pressure ratio (optional coefficient).
 - Condenser: ε-NTU against an external medium stream (`mediumFlowCapacity` W/K; `Infinity` = fixed-T reservoir).
   For the condensing refrigerant side treat capacity rate as infinite (isothermal at dew/bubble mean) — v1 single-zone ε-NTU.
 - Evaporator, two modes:
@@ -82,33 +82,33 @@ handles refrigerants with temperature glide (R404A, R407C) correctly:
   - `imposedLoad`: fixed Q in watts (electronics/cold-plate style). The solver floats Pe until compressor
     capacity matches the load. This is the mode the cold plate uses.
 - Expansion: isenthalpic. TXV = fixed superheat (balance constraint). Cap tube = empirical power-law mass
-  flow model (approximate; superheat becomes an output, solve m_dot_tube = m_dot_comp).
-- Cascade HX: both sides near-isothermal ⇒ `Q = UA · (T_cond,low − T_evap,high)` with T taken as
+  flow model (approximate; superheat becomes an output, solve `m_{dot,tube} = m_{dot,comp}`).
+- Cascade HX: both sides near-isothermal ⇒ `Q = UA \cdot (T_{cond,low} - T_{evap,high})` with T taken as
   saturation mid-temps. Couples the two loops; solved by outer iteration on the cascade heat flow.
 - Root-finding: damped Newton on residuals with bisection fallback; clamp Pe, Pc to
-  [1.05·P_triple-ish min, 0.95·P_crit]. Emit `SimWarning`s: discharge temp limits, pressure ratio,
+  `[1.05 \cdot P_{triple}, 0.95 \cdot P_{crit}]` (triple-ish minimum). Emit `SimWarning`s: discharge temp limits, pressure ratio,
   sub-atmospheric evaporator, near-critical condensing, solver non-convergence (never silently return garbage).
-- Invariant checked in tests: `Q_cond = Q_evap + W_shaft·(1 − heatLossFraction)` to <0.1%.
+- Invariant checked in tests: `Q_{cond} = Q_{evap} + W_{shaft} \cdot (1 - heatLossFraction)` to <0.1%.
 
 ### Cold plate solver (`src/engine/plate/`)
 
 - STL import (binary + ASCII), mm→m scale option. Voxelize on a uniform grid (default ≈1 mm, cap ~500k solid
   cells with a warning) via z-column ray parity with XY triangle bucketing.
 - Wetted-surface detection: `internalChannels` = void regions NOT flood-fill-connected to the domain boundary
-  are coolant channels (Robin BC: h_coolant, T_coolant); `allExceptBase` = every exterior face except the
+  are coolant channels (Robin BC: `h_{coolant}, T_{coolant}`); `allExceptBase` = every exterior face except the
   bottom (z=0) is wetted (plate-in-sealed-housing).
 - Load: list of rectangles on the bottom face, each with power (W) — uniform flux per rectangle. Presets:
   uniform die, Threadripper-style (8 CCD + IO die under IHS), A100-style (die + 6 HBM). All geometry editable.
 - Solve: 3D steady conduction, 7-point finite-volume Laplacian, harmonic-mean k at faces (single material v1),
-  Neumann flux on loaded base cells, Robin on wetted faces, adiabatic elsewhere (optional h_ambient).
-  Preconditioned conjugate gradient on Float64Array. Report T field, Tmax, avg base temp, R_jc = (T̄_base − T_coolant)/Q,
+  Neumann flux on loaded base cells, Robin on wetted faces, adiabatic elsewhere (optional `h_{ambient}`).
+  Preconditioned conjugate gradient on Float64Array. Report T field, Tmax, avg base temp, `R_{jc} = \frac{\bar{T}_{base} - T_{coolant}}{Q}`,
   and an energy balance check (flux in vs convected out, must close to <1%).
 - Validation test: uniform slab with uniform base flux and top convection vs 1D analytic solution.
 
 ### Coupling
 
-Load map total Q → cycle evaporator (`imposedLoad`) → solved T_evap (dew at Pe) → plate sim T_coolant.
-One-way in v1 (h_coolant entered manually or estimated; no boiling-curve feedback loop).
+Load map total Q → cycle evaporator (`imposedLoad`) → solved `T_{evap}` (dew at Pe) → plate sim `T_{coolant}`.
+One-way in v1 (`h_{coolant}` entered manually or estimated; no boiling-curve feedback loop).
 
 ## Graph → SystemSpec
 
@@ -135,9 +135,9 @@ instance; the main thread never loads WASM. Plate solves report `progress` messa
 
 - Every property call that can fail (outside saturation bounds etc.) must surface as a solver warning/error,
   never NaN propagation.
-- Reference-value tests for props: e.g. R290 dew T at 101325 Pa ≈ 231.0 K; CO2 P_crit = 7.3773 MPa;
+- Reference-value tests for props: e.g. R290 dew T at 101325 Pa `\approx 231.0` K; CO2 `P_{crit} = 7.3773` MPa;
   R134a h(300 K, 1 bar, gas) cross-checked against CoolProp docs.
 - R508B is unavailable in the bundled coolprop-wasm build (plain `R508B` is unknown and `R508B.mix`
   has a broken critical region), so the props module ships without it — R23/R170/R1150 are the ULT options.
 - The cycle solver test computes expected enthalpies directly via PropsAPI at the solved (Pe, Pc) and
-  verifies internal consistency + energy balance, plus sanity ranges for COP (e.g. R134a −10/45 °C, ηis 0.7 ⇒ COP 2.0–3.2).
+  verifies internal consistency + energy balance, plus sanity ranges for COP (e.g. R134a −10/45 °C, `\eta_{is}` 0.7 ⇒ COP 2.0–3.2).

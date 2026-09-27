@@ -86,7 +86,7 @@ Findings (`src/engine/validation/parity.ts`, `src/data/partsdb/schema.ts`):
 
 Direction: centralize a fail-closed `relErr` + shared `absErr` that return `Infinity` when
 `Number.isFinite(a) !== Number.isFinite(b)` and skip only when both non-finite; require both
-dryout margins near-boundary (or add a `|ΔmarginK|` gate); compare channel-id sets both
+dryout margins near-boundary (or add a `\lvert \Delta marginK \rvert` gate); compare channel-id sets both
 directions + length; treat `null`-vs-number exitQuality as a fail; add `atMost` bounds in schema.
 
 > **Subagent brief — `parity-harness-fixer` (Opus).** Work in `~/cryobench` on branch

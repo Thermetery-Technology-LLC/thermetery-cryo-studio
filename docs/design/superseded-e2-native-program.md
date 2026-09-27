@@ -22,9 +22,9 @@
 > ("Anderson(m=3) … 2 Picard warmup ω=0.5 … tolWallK 1e-3 … cap 50") and §2.4's
 > `ChtSteadyInput.outer { andersonDepth, tolWallK: 1e-3, maxIterations: 50, relax: 0.5 }` are
 > superseded by the SHIPPED TS scheme (`src/engine/plate/channels/couple.ts`, e1-0.1.0;
-> PLAN-E1-native Amendments 1–2): damped Picard on the wall-temperature field, ω=1 full steps
+> PLAN-E1-native Amendments 1–2): damped Picard on the wall-temperature field, `\omega=1` full steps
 > with lagged-E/S freeze, growth safeguard 0.25 after 2 consecutive residual increases, duty
-> under-relax ω=0.5, gates ‖G(w)−w‖∞ < 0.05 K AND duty totals < 1%, cap min(30, max(2,
+> under-relax `\omega=0.5`, gates `\|G(w) - w\|_\infty < 0.05\text{ K}` AND duty totals < 1%, cap min(30, max(2,
 > spec ?? 12)). Anderson(3) was implemented in TS and REJECTED (duty-state mutation defeats
 > secant extrapolation); `andersonDepth` is retired to an off-by-default experimental flag and
 > §4.5's "Anderson ≤ 8 iterations" test is no longer a gate anywhere. Likewise §4.5's flow
@@ -37,7 +37,7 @@
 
 # E2 Design — GPU CHT Moat + Platform (WebGPU f32 preview, desktop shell, native f64 sidecar, distributed lines)
 
-Verified against code 2026-07-05: `protocol.ts`/`client.ts`/`engine.worker.ts` (no backend field, id-correlated pending map, dead-worker replace), `fdm.ts` (Jacobi-PCG, active renumbering, `nbTable` n×6, `diag = G·deg + ΣhA`, tol 1e-6), `plate/index.ts` (uniform hCoolant/Tcoolant — per-class scalar BCs, which materially simplifies the GPU assembly, see §4.2), `vite.config.ts` (function-form manualChunks, `three-webgpu` lazy split), `check-bundle.mjs` (marker scan), `workshop/renderer.ts` (adapter-limit request pattern to reuse), `types.ts` (LineSpec/LoopLines as planned). Digest confirmed accurate.
+Verified against code 2026-07-05: `protocol.ts`/`client.ts`/`engine.worker.ts` (no backend field, id-correlated pending map, dead-worker replace), `fdm.ts` (Jacobi-PCG, active renumbering, `nbTable` n×6, `diag = G \cdot deg + \Sigma hA`, tol 1e-6), `plate/index.ts` (uniform hCoolant/Tcoolant — per-class scalar BCs, which materially simplifies the GPU assembly, see §4.2), `vite.config.ts` (function-form manualChunks, `three-webgpu` lazy split), `check-bundle.mjs` (marker scan), `workshop/renderer.ts` (adapter-limit request pattern to reuse), `types.ts` (LineSpec/LoopLines as planned). Digest confirmed accurate.
 
 ---
 
@@ -49,7 +49,7 @@ Verified against code 2026-07-05: `protocol.ts`/`client.ts`/`engine.worker.ts` (
 
 **D3 — WebGPU device lives in the engine worker** (`navigator.gpu` is available in dedicated workers on Chromium, our only guaranteed WebGPU target; the shell pins Chromium). Keeps one protocol surface, keeps the main thread free for R3F, and the T field is already worker-side for expansion/postprocessing. If worker-side `navigator.gpu` is absent (Firefox/Safari), `webgpu-preview` reports unavailable and preview falls back to solve-on-drag-end via `wasm-cpu` — no attempt at "CPU live streaming."
 
-**D4 — GPU algorithm: Jacobi-PCG with deterministic workgroup-tree reductions**, not Chebyshev, not red-black SOR. Chebyshev needs a λ_min estimate (grid- and BC-dependent for these void-riddled domains; a bad estimate silently wrecks convergence, and estimating it needs a Lanczos pass — complexity for nothing). SOR needs an ω guess and converges as O(κ) vs PCG's O(√κ). PCG is the *same algorithm as the CPU/f64 paths*, which makes parity testing iterate-comparable and makes the WGSL kernels a direct prototype for the later HIP f64 kernels. f32 accumulation: tree reduction error ≈ log₂(n)·ε ≈ 20·6e-8 ≈ 1.2e-6 relative at 600k cells — negligible against the 1e-4 preview tolerance; loss-of-orthogonality stagnation is handled by periodic true-residual recomputation and a stagnation detector (§4.3).
+**D4 — GPU algorithm: Jacobi-PCG with deterministic workgroup-tree reductions**, not Chebyshev, not red-black SOR. Chebyshev needs a `\lambda_{min}` estimate (grid- and BC-dependent for these void-riddled domains; a bad estimate silently wrecks convergence, and estimating it needs a Lanczos pass — complexity for nothing). SOR needs an ω guess and converges as `O(\kappa)` vs PCG's `O(\sqrt{\kappa})`. PCG is the *same algorithm as the CPU/f64 paths*, which makes parity testing iterate-comparable and makes the WGSL kernels a direct prototype for the later HIP f64 kernels. f32 accumulation: tree reduction error `\approx \log_2(n) \cdot \varepsilon \approx 20 \cdot 6e-8 \approx 1.2e-6` relative at 600k cells — negligible against the 1e-4 preview tolerance; loss-of-orthogonality stagnation is handled by periodic true-residual recomputation and a stagnation detector (§4.3).
 
 **D5 — Desktop shell: Electron** (full comparison in §3 below). The dispositive criterion is pinned-Chromium determinism for WebGPU: Tauri v2 on Windows rides evergreen WebView2, whose Dawn version, flags, and adapter behavior drift under our users' feet — directly hostile to "determinism is a product feature." Fixed-Version WebView2 erases Tauri's size advantage. Electron also gives `app.commandLine.appendSwitch` control over Dawn/adapter flags and mature Node `child_process` stdio streaming for the sidecar.
 
@@ -345,26 +345,26 @@ export interface CryoShellBridge {
 
 ### 4.2 WebGPU f32 preview solver (`src/engine/gpu/`)
 
-**Host-side precompute (CPU, per geometry — a "plate session"):** run the existing voxelize → classifyVoids → collectBoundaryFaces → active renumbering exactly as today; additionally build per-active-cell `wettedCount: Uint8Array(n)` and `ambientCount: Uint8Array(n)`. Because `PlateSimInput` has *uniform* hCoolant/Tcoolant and hAmbient/Tambient (verified in `plate/index.ts`), the Robin accumulation collapses to counts: `ΣhA(cell) = dx²·(hC·wc + hA·ac)`, `ΣhAT(cell) = dx²·(hC·TC·wc + hA·TA·ac)`. This makes BC re-assembly on patch a pure-GPU operation with a 32-byte uniform update — no per-drag 5 MB uploads.
+**Host-side precompute (CPU, per geometry — a "plate session"):** run the existing voxelize → classifyVoids → collectBoundaryFaces → active renumbering exactly as today; additionally build per-active-cell `wettedCount: Uint8Array(n)` and `ambientCount: Uint8Array(n)`. Because `PlateSimInput` has *uniform* hCoolant/Tcoolant and hAmbient/Tambient (verified in `plate/index.ts`), the Robin accumulation collapses to counts: `\Sigma hA(cell) = dx^2 \cdot (hC \cdot wc + hA \cdot ac)`, `\Sigma hAT(cell) = dx^2 \cdot (hC \cdot TC \cdot wc + hA \cdot TA \cdot ac)`. This makes BC re-assembly on patch a pure-GPU operation with a 32-byte uniform update — no per-drag 5 MB uploads.
 
-**Buffers (all `storage`, n = active cells ≤ 600k):**
-- Static per session: `nbTable: i32[6n]` (24n B), `diagBase: f32[n]` (= G·deg), `wettedCount+ambientCount: u32 packed [n]`, `bNorm` scratch.
-- Updated per patch: `q_src: f32[n]` (per-cell Neumann W — CPU rasterizes rects over loaded columns, only ~10³ nonzero, uploaded as a compact (index,value) list applied by a tiny kernel), uniforms `{ G, area, hC, TC, hA, TA, n }`.
+**Buffers (all `storage`, `n = \text{active cells} \leq 600k`):**
+- Static per session: `nbTable: i32[6n]` (24n B), `diagBase: f32[n]` (`= G \cdot deg`), `wettedCount+ambientCount: u32 packed [n]`, `bNorm` scratch.
+- Updated per patch: `q_src: f32[n]` (per-cell Neumann W — CPU rasterizes rects over loaded columns, only ~`10^3` nonzero, uploaded as a compact (index,value) list applied by a tiny kernel), uniforms `{ G, area, hC, TC, hA, TA, n }`.
 - Solver state: `x, r, z, p, q, diag, b: f32[n]`; `partials: f32[ceil(n/512)]`; `scalars: f32[8]` (rz, rzNew, pq, rr, alpha, beta). Total ≈ 64n B ≈ 38 MB at 600k — trivial for the granted ≥1 GiB limits.
 
 **WGSL kernel inventory (workgroup size 256, one dispatch dimension):**
-1. `assemble` — `diag[i] = diagBase[i] + area·(hC·wc + hA·ac)`; `b[i] = area·(hC·TC·wc + hA·TA·ac) + q_src[i]`.
-2. `stencil` — `q = A·p`: `q[i] = diag[i]·p[i] − G·Σ p[nb]` over the ≤6 entries of `nbTable`.
-3. `dot_pass1` — fused variants: (a) `p·q → partials`; (b) `z = r/diag` fused with `r·z → partials` and `r·r → partials2`. Each workgroup reduces 512 elements via sequential-addressing shared-memory tree (fixed order ⇒ deterministic).
+1. `assemble` — `diag[i] = diagBase[i] + area \cdot (hC \cdot wc + hA \cdot ac)`; `b[i] = area \cdot (hC \cdot TC \cdot wc + hA \cdot TA \cdot ac) + q_src[i]`.
+2. `stencil` — `q = A \cdot p`: `q[i] = diag[i] \cdot p[i] - G \cdot \Sigma p[nb]` over the ≤6 entries of `nbTable`.
+3. `dot_pass1` — fused variants: (a) `p \cdot q \to partials`; (b) `z = r/diag` fused with `r \cdot z \to partials` and `r \cdot r \to partials2`. Each workgroup reduces 512 elements via sequential-addressing shared-memory tree (fixed order ⇒ deterministic).
 4. `dot_pass2` — one workgroup tree-reduces `partials` (≤1172 entries at 600k) into `scalars[k]`.
 5. `alpha_beta` — single-thread kernels: `alpha = rz/pq`; `beta = rzNew/rz; rz = rzNew`.
-6. `update_xr` — `x += alpha·p; r −= alpha·q`. `update_p` — `p = z + beta·p`.
-7. `true_residual` — `r = b − A·x` (drift correction).
+6. `update_xr` — `x += alpha \cdot p; r -= alpha \cdot q`. `update_p` — `p = z + beta \cdot p`.
+7. `true_residual` — `r = b - A \cdot x` (drift correction).
 8. `init` — `x = x0` (conductance-weighted mean Tf, computed CPU-side as today), then `true_residual`.
 
 No atomics anywhere; α/β never leave the GPU (no per-iteration readback stall).
 
-**Iteration structure (deterministic chunking):** encode K = 25 iterations per command buffer; after submit, `mapAsync` a 4-byte staging copy of `rr` and test `sqrt(rr)/‖b‖ ≤ 1e-4` **only at chunk boundaries** — so the iterate sequence is a pure function of the input, independent of wall clock. Every 8 chunks (200 iterations) prepend `true_residual`. Cap: 3000 iterations. Stagnation guard: if relRes improves < 1% over 8 consecutive chunks, stop, mark `converged: false`, still emit the field (preview paints, badge says "not fully converged"). Expected: at 600k cells the stencil is ~15 MB traffic/iter ⇒ ~0.05–0.1 ms/iter on the 6800M; typical converge 400–900 iterations ≈ 0.05–0.15 s — genuinely interactive.
+**Iteration structure (deterministic chunking):** encode K = 25 iterations per command buffer; after submit, `mapAsync` a 4-byte staging copy of `rr` and test `\sqrt{rr}/\|b\| \leq 1e-4` **only at chunk boundaries** — so the iterate sequence is a pure function of the input, independent of wall clock. Every 8 chunks (200 iterations) prepend `true_residual`. Cap: 3000 iterations. Stagnation guard: if relRes improves < 1% over 8 consecutive chunks, stop, mark `converged: false`, still emit the field (preview paints, badge says "not fully converged"). Expected: at 600k cells the stencil is ~15 MB traffic/iter ⇒ ~0.05–0.1 ms/iter on the 6800M; typical converge 400–900 iterations ≈ 0.05–0.15 s — genuinely interactive.
 
 **Streaming:** after any chunk, if ≥ 50 ms since last emit (and always on convergence/stop), copy `x` → staging → map → expand to full-grid `Float32Array` (NaN voids) → `previewField` with transfer. Emission cadence is wall-clock (allowed: it never affects the math).
 
@@ -376,7 +376,7 @@ No atomics anywhere; α/β never leave the GPU (no per-iteration readback stall)
 
 ### 4.3 f32 error posture (why this is safe at preview grade)
 
-Reductions: pairwise/tree ⇒ error ~ log₂(n)·ε ≈ 1e-6 relative — irrelevant. The real f32 risks are (i) stagnation of recursively-updated residual around relRes ~ √ε ≈ 3e-4 — countered by true-residual recomputation every 200 iterations, which restores attainable accuracy to ~1e-5; (ii) κ growth on extreme h contrast (thin fins + huge h): countered by the stagnation stop. At relRes 1e-4 on these Jacobi-preconditioned SPD systems the field error is empirically ~1e-3–1e-2 of the temperature *rise*; acceptance thresholds in §5 are set accordingly (1% of rise), with the CI SwiftShader tests at small n proving exactness of the implementation (not the precision).
+Reductions: pairwise/tree ⇒ error ~ `\log_2(n) \cdot \varepsilon \approx 1e-6` relative — irrelevant. The real f32 risks are (i) stagnation of recursively-updated residual around relRes ~ `\sqrt{\varepsilon} \approx 3e-4` — countered by true-residual recomputation every 200 iterations, which restores attainable accuracy to ~1e-5; (ii) κ growth on extreme h contrast (thin fins + huge h): countered by the stagnation stop. At relRes 1e-4 on these Jacobi-preconditioned SPD systems the field error is empirically ~1e-3–1e-2 of the temperature *rise*; acceptance thresholds in §5 are set accordingly (1% of rise), with the CI SwiftShader tests at small n proving exactness of the implementation (not the precision).
 
 ### 4.4 Native sidecar f64 conduction (HIP)
 
@@ -385,19 +385,19 @@ Reductions: pairwise/tree ⇒ error ~ log₂(n)·ε ≈ 1e-6 relative — irrele
 > device feature) inside the native application, with deterministic threaded CPU-f64 as the
 > universal fallback. Text below is retained as the engineering record of the HIP-first design.
 
-Same PCG structure as §4.2 transliterated to HIP f64: `__global__` stencil/axpy kernels, dot products via two-stage tree reduction with **fixed block size 256 and fixed grid mapping** (no `atomicAdd` — determinism), scalars resident on device, chunked convergence checks (K = 50, tol 1e-8 — tighter than WASM's 1e-6 because the outer CHT loop needs a smooth inner map). f64 on RDNA2 is 1/16 rate but CG is bandwidth-bound: stencil traffic ~30 MB/iter at f64 ⇒ ~0.1–0.2 ms/iter, 5–10× the WASM CPU. `diagBase`, `nbTable`, CSR face lists stay device-resident across outer iterations; only per-face `h,Tf` arrays (E2's are per-face varying, unlike the preview's uniform scalars) re-upload per outer iteration (~2·4·nFaces B ≈ 1 MB — nothing). CPU-f64 backend: identical algorithm, OpenMP `schedule(static)` with per-thread partials combined in fixed thread order.
+Same PCG structure as §4.2 transliterated to HIP f64: `__global__` stencil/axpy kernels, dot products via two-stage tree reduction with **fixed block size 256 and fixed grid mapping** (no `atomicAdd` — determinism), scalars resident on device, chunked convergence checks (K = 50, tol 1e-8 — tighter than WASM's 1e-6 because the outer CHT loop needs a smooth inner map). f64 on RDNA2 is 1/16 rate but CG is bandwidth-bound: stencil traffic ~30 MB/iter at f64 ⇒ ~0.1–0.2 ms/iter, 5–10× the WASM CPU. `diagBase`, `nbTable`, CSR face lists stay device-resident across outer iterations; only per-face `h,Tf` arrays (E2's are per-face varying, unlike the preview's uniform scalars) re-upload per outer iteration (~`2 \cdot 4 \cdot nFaces` B ≈ 1 MB — nothing). CPU-f64 backend: identical algorithm, OpenMP `schedule(static)` with per-thread partials combined in fixed thread order.
 
 ### 4.5 The coupled CHT solve (sidecar workload)
 
-Fixed-point map **G: T_w → T_w′** over the wetted-face wall-temperature vector (size = ΣnFaces):
+Fixed-point map **`G: T_w \to T_w'`** over the wetted-face wall-temperature vector (`size = \Sigma nFaces`):
 
-1. **Channel march (CPU, f64, per channel):** given inlet `(P, h, mdot_i)`, march stations with fixed step (station spacing from geometry): local `x` from `(P, h)` via table interpolation (monotone cubic on the fixed 256-point grid — fixed knots ⇒ deterministic); local boiling coefficient via Gungor–Winterton (E1's correlation module, ported to C++ verbatim constants); two-phase ΔP homogeneous (McAdams) per station; wall heat flux `q″ = h_2p·(T_w(s) − Tsat(P(s)))` using the current wall field sampled per face→station map; update `h_{j+1} = h_j + q″·perimeter·Δs/mdot_i`, `P_{j+1} = P_j − ΔP_j`. Outputs per channel: `h_2p(s)`, `Tsat(s)`, exit state.
-2. **Flow split (CPU):** solve `ΔP_i(mdot_i) = ΔP_common ∀i`, `Σ mdot_i = mdot_total` by damped Newton on `[ln mdot_1..N−1]` (mdot_N eliminated), analytic-free FD Jacobian, fixed 12-iteration cap, damping 0.7, converge |ΔP_i − ΔP̄|/ΔP̄ ≤ 1e-4. Deterministic: fixed start (equal split), fixed caps.
-3. **Conduction (GPU f64):** Robin faces get `h = h_2p(face)`, `Tf = Tsat(face)`; solve to relRes 1e-8; extract T_w′ at wetted faces.
+1. **Channel march (CPU, f64, per channel):** given inlet `(P, h, mdot_i)`, march stations with fixed step (station spacing from geometry): local `x` from `(P, h)` via table interpolation (monotone cubic on the fixed 256-point grid — fixed knots ⇒ deterministic); local boiling coefficient via Gungor–Winterton (E1's correlation module, ported to C++ verbatim constants); two-phase ΔP homogeneous (McAdams) per station; wall heat flux `q'' = h_{2p} \cdot (T_w(s) - Tsat(P(s)))` using the current wall field sampled per face→station map; update `h_{j+1} = h_j + q'' \cdot perimeter \cdot \Delta s/mdot_i`, `P_{j+1} = P_j - \Delta P_j`. Outputs per channel: `h_{2p}(s)`, `Tsat(s)`, exit state.
+2. **Flow split (CPU):** solve `\Delta P_i(mdot_i) = \Delta P_{common}\ \forall i`, `\Sigma\, mdot_i = mdot_{total}` by damped Newton on `[\ln mdot_{1..N-1}]` (mdot_N eliminated), analytic-free FD Jacobian, fixed 12-iteration cap, damping 0.7, converge `\lvert \Delta P_i - \bar{\Delta P} \rvert/\bar{\Delta P} \leq 1e-4`. Deterministic: fixed start (equal split), fixed caps.
+3. **Conduction (GPU f64):** Robin faces get `h = h_{2p}(face)`, `Tf = Tsat(face)`; solve to relRes 1e-8; extract `T_w'` at wetted faces.
 
-**Acceleration:** Anderson(m = 3) on `f(T_w) = G(T_w) − T_w`, first 2 iterations plain Picard with ω = 0.5. Least-squares via QR on the m difference columns with column drop when R diagonal ratio > 1e8; mixing β = 1. Safeguard: if ‖f‖∞ grows two consecutive iterations, flush Anderson history and halve ω (floor 0.125). Convergence: `max|ΔT_w| ≤ tolWallK (1e-3 K)` AND energy closure `|Q_load − (Σ_i mdot_i·(h_out,i − h_in) + Q_ambient)| ≤ 0.1%·Q_load`. Hard cap `outer.maxIterations = 50` ⇒ `CHT_OUTER_NO_CONVERGENCE` (critical) with best iterate returned. All Anderson algebra CPU f64 fixed order ⇒ rerun-deterministic. Boiling-curve steepness near dryout is clamped (h_2p bounded to [50, 2e5] W/m²K with a `CHT_H_CLAMPED` info warning) — dryout is *flagged* (x > x_crit per Kandlikar-style threshold), not modeled.
+**Acceleration:** Anderson(m = 3) on `f(T_w) = G(T_w) - T_w`, first 2 iterations plain Picard with `\omega = 0.5`. Least-squares via QR on the m difference columns with column drop when R diagonal ratio > 1e8; mixing `\beta = 1`. Safeguard: if `\|f\|_\infty` grows two consecutive iterations, flush Anderson history and halve ω (floor 0.125). Convergence: `\max \lvert \Delta T_w \rvert \leq tolWallK\ (1e-3\ K)` AND energy closure `\lvert Q_{load} - (\Sigma_i\, mdot_i \cdot (h_{out,i} - h_{in}) + Q_{ambient}) \rvert \leq 0.1\% \cdot Q_{load}`. Hard cap `outer.maxIterations = 50` ⇒ `CHT_OUTER_NO_CONVERGENCE` (critical) with best iterate returned. All Anderson algebra CPU f64 fixed order ⇒ rerun-deterministic. Boiling-curve steepness near dryout is clamped (`h_{2p}` bounded to [50, 2e5] W/m²K with a `CHT_H_CLAMPED` info warning) — dryout is *flagged* (`x > x_{crit}` per Kandlikar-style threshold), not modeled.
 
-**Transient (stretch, own gate):** backward Euler, `(A + M/Δt)·T^{n+1} = (M/Δt)·T^n + b(T^{n+1}_{coupled})` with `M_ii = ρ·cp·dx³`; per step, run the §4.5 outer loop warm-started from the previous step (typically 2–4 iterations); channel side quasi-steady (refrigerant transit ~0.1–1 s ≪ plate thermal time constant ~ρcpV/(hA) ~ 30–300 s — stated assumption, checked and warned if `Δt < 5·transit`). `dtSchedule` is an explicit input array (e.g. 0.25 s × 20, then ×1.3 geometric to 5 s) — fixed schedule, deterministic. Streamed `chtFrame {t, T(f32 downcast for transport), channelStates}` per step; final field f64.
+**Transient (stretch, own gate):** backward Euler, `(A + M/\Delta t) \cdot T^{n+1} = (M/\Delta t) \cdot T^n + b(T^{n+1}_{coupled})` with `M_{ii} = \rho \cdot cp \cdot dx^3`; per step, run the §4.5 outer loop warm-started from the previous step (typically 2–4 iterations); channel side quasi-steady (refrigerant transit ~0.1–1 s `\ll` plate thermal time constant ~`\rho cp V/(hA)` ~ 30–300 s — stated assumption, checked and warned if `\Delta t < 5 \cdot transit`). `dtSchedule` is an explicit input array (e.g. 0.25 s × 20, then ×1.3 geometric to 5 s) — fixed schedule, deterministic. Streamed `chtFrame {t, T(f32 downcast for transport), channelStates}` per step; final field f64.
 
 ### 4.6 Segmented line march (`src/engine/cycle/lineSegments.ts`, pure)
 
@@ -414,7 +414,7 @@ export function marchLine(
 ): SegmentMarchResult;
 ```
 
-Single fixed forward sweep, no iteration: per segment `i` — flash `(P_i, h_i)` → ρ, μ (two-phase: homogeneous ρ_h/McAdams μ at local x); `ΔP_i = singlePhaseDP/twoPhaseDP(mdot, seg-as-LineSpec, …)` with the segment's own `bendAngle` as equivalent length; `h_{i+1} = h_i + heatGain_i/mdot`; `P_{i+1} = max(P_i − ΔP_i, 0.6·P_inlet)` (cumulative floor clamp + `SUCTION_DP_EXCESSIVE` reuse). Integration point: **inside pass 2 of the existing fixed two-pass** in `evalCycleCore` — segments replace the single lumped `lineDP` call per line when present; pass count and unknowns unchanged ⇒ FD-Jacobian smoothness and byte-identical determinism preserved (no-segments specs never touch this code). Error vs exact ODE integration is O((ΔP_seg/P)²) *per segment* — i.e. the lumped model's error divided by ~N. Cap-tube semantics unchanged in form: `capTubeMassFlow(d, L, rho3′, P3′, P_exit, subcoolEff)` where `P_exit = Pe + ΔP_2ph,marched` — only the quality of ΔP improves. Charge: `charge.ts` iterates segments at decoration time using each segment's post-state (Zivi in two-phase) → `ChargeItem.perSegment`. Router writeback (`routeSync`): one segment per straight leg, terminating fillet's arc length appended to its leg, `bendAngle` = that fillet's angle; deck transitions and user waypoints are legs by construction; count ≤ 64 enforced by deterministic merge of shortest adjacent pairs (index order) — in practice routes have < 20 legs. `sanitizeEdgeLine` extended for `segments` (finite/positive/count/aggregate-consistency, else drop segments and keep aggregates).
+Single fixed forward sweep, no iteration: per segment `i` — flash `(P_i, h_i) \to \rho, \mu` (two-phase: homogeneous `\rho_h`/McAdams `\mu` at local x); `\Delta P_i = singlePhaseDP/twoPhaseDP(mdot, seg-as-LineSpec, \ldots)` with the segment's own `bendAngle` as equivalent length; `h_{i+1} = h_i + heatGain_i/mdot`; `P_{i+1} = \max(P_i - \Delta P_i, 0.6 \cdot P_{inlet})` (cumulative floor clamp + `SUCTION_DP_EXCESSIVE` reuse). Integration point: **inside pass 2 of the existing fixed two-pass** in `evalCycleCore` — segments replace the single lumped `lineDP` call per line when present; pass count and unknowns unchanged ⇒ FD-Jacobian smoothness and byte-identical determinism preserved (no-segments specs never touch this code). Error vs exact ODE integration is `O((\Delta P_{seg}/P)^2)` *per segment* — i.e. the lumped model's error divided by ~N. Cap-tube semantics unchanged in form: `capTubeMassFlow(d, L, rho3′, P3′, P_exit, subcoolEff)` where `P_{exit} = Pe + \Delta P_{2ph,marched}` — only the quality of ΔP improves. Charge: `charge.ts` iterates segments at decoration time using each segment's post-state (Zivi in two-phase) → `ChargeItem.perSegment`. Router writeback (`routeSync`): one segment per straight leg, terminating fillet's arc length appended to its leg, `bendAngle` = that fillet's angle; deck transitions and user waypoints are legs by construction; count ≤ 64 enforced by deterministic merge of shortest adjacent pairs (index order) — in practice routes have < 20 legs. `sanitizeEdgeLine` extended for `segments` (finite/positive/count/aggregate-consistency, else drop segments and keep aggregates).
 
 ---
 
@@ -427,30 +427,30 @@ Single fixed forward sweep, no iteration: per segment `i` — flash `(P_i, h_i)`
 - Protocol round-trip: encode/decode sidecar frames of every kind, byte-exact, including 0-length payloads and 8-byte alignment.
 
 **GPU preview correctness (CI via headless Chromium + `--enable-unsafe-swiftshader`, small grids ≤ 20k cells; job initially allow-failure, promoted to required after 2 stable weeks):**
-- 1D anchor: 1×1×N column, Robin (h, Tf) at bottom, Q at top. Discrete exact solution is linear: `T_k = Tf + Q/(h·dx²) + Q·k/(k_th·dx)`; GPU field matches to 1e-3 K.
-- Uniform-flux slab anchor: full-footprint source ⇒ `Rjc = 1/(h·A) + (t − dx)/(k·A)` (cell-center to cell-center) within discretization; GPU vs analytic ±0.5%.
-- Parity: sample plate at 2 mm (few k cells), both paths to tol 1e-6: `|T_gpu − T_cpu64|∞ ≤ 0.02 K`.
+- 1D anchor: 1×1×N column, Robin (h, Tf) at bottom, Q at top. Discrete exact solution is linear: `T_k = Tf + Q/(h \cdot dx^2) + Q \cdot k/(k_{th} \cdot dx)`; GPU field matches to 1e-3 K.
+- Uniform-flux slab anchor: full-footprint source ⇒ `Rjc = 1/(h \cdot A) + (t - dx)/(k \cdot A)` (cell-center to cell-center) within discretization; GPU vs analytic ±0.5%.
+- Parity: sample plate at 2 mm (few k cells), both paths to tol 1e-6: `\lvert T_{gpu} - T_{cpu64} \rvert_\infty \leq 0.02\ K`.
 - Determinism: two identical preview sessions → byte-identical final `T` (same SwiftShader device).
 - Patch semantics: patch mid-solve → final field identical to fresh session with patched input (warm start must not change the converged answer beyond 1e-3 K).
 
 **GPU preview acceptance (local, real 6800M — `scripts/validate-gpu.mjs`, run before flipping preview default on):**
-- Sample plate at 0.5 mm (~300–600k cells), tol 1e-4: `|T_f32 − T_f64|∞ ≤ max(0.05 K, 1% of (Tmax − Tcoolant))`; `|Rjc_preview − Rjc_f64| ≤ 2%`; converge < 0.5 s.
+- Sample plate at 0.5 mm (~300–600k cells), tol 1e-4: `\lvert T_{f32} - T_{f64} \rvert_\infty \leq \max(0.05\ K, 1\% \text{ of } (Tmax - Tcoolant))`; `\lvert Rjc_{preview} - Rjc_{f64} \rvert \leq 2\%`; converge < 0.5 s.
 
 **Sidecar parity goldens (CI runs the CPU-f64 backend — no GPU needed; HIP variants local-only):**
-- Golden fixtures: sample plate 1 mm and 0.5 mm, asymmetric 3-source load, ambient on/off — solved by WASM f64, fields committed. Gates (FMA/reduction-order aware): `|ΔT|∞ ≤ max(1e-3 K, 1e-4·(Tmax − Tcoolant))`; Rjc/Tmax ≤ 0.1% relative; iteration counts within ±10%. Rerun-determinism: sidecar twice → byte-identical.
+- Golden fixtures: sample plate 1 mm and 0.5 mm, asymmetric 3-source load, ambient on/off — solved by WASM f64, fields committed. Gates (FMA/reduction-order aware): `\lvert \Delta T \rvert_\infty \leq \max(1e-3\ K, 1e-4 \cdot (Tmax - Tcoolant))`; `Rjc/Tmax \leq 0.1\%` relative; iteration counts within ±10%. Rerun-determinism: sidecar twice → byte-identical.
 - Frame fuzz: truncated/oversized/garbage frames → error frame, process survives.
 
 **CHT (sidecar tests, CPU backend in CI):**
-- Single straight channel, uniform imposed q″, constant-property table stub: exit enthalpy = h_in + q″·perim·L/mdot exactly (march conservation, 1e-12).
-- Flow split anchor: 2 channels, D and 1.2·D, laminar constant-property ⇒ analytic split mdot ∝ D⁴ (Poiseuille); Newton result ±0.1%.
-- Outer loop: manufactured problem with prescribed h(T_w) = h₀ + c·(T_w − Tsat) (mildly nonlinear, contraction) → Anderson converges ≤ 8 iterations, Picard-only ≤ 25; both reach same fixed point ±1e-3 K.
+- Single straight channel, uniform imposed q″, constant-property table stub: `\text{exit enthalpy} = h_{in} + q'' \cdot perim \cdot L/mdot` exactly (march conservation, 1e-12).
+- Flow split anchor: 2 channels, D and `1.2 \cdot D`, laminar constant-property ⇒ analytic split `mdot \propto D^4` (Poiseuille); Newton result ±0.1%.
+- Outer loop: manufactured problem with prescribed `h(T_w) = h_0 + c \cdot (T_w - Tsat)` (mildly nonlinear, contraction) → Anderson converges ≤ 8 iterations, Picard-only ≤ 25; both reach same fixed point ±1e-3 K.
 - Energy closure ≤ 0.1% on the sample plate with real R134a tables.
-- Transient gate: solid copper block (no channels, fixed h) step response vs analytic lumped capacitance `T(t) = Tf + (T0 − Tf)·e^(−t/τ)`, Biot < 0.1 case: ±1% at t = τ, 2τ, 3τ; global energy conservation over a pull-down ±0.5%.
+- Transient gate: solid copper block (no channels, fixed h) step response vs analytic lumped capacitance `T(t) = Tf + (T0 - Tf) \cdot e^{-t/\tau}`, Biot < 0.1 case: ±1% at `t = \tau, 2\tau, 3\tau`; global energy conservation over a pull-down ±0.5%.
 
 **Segments (pure + WASM integration, CI):**
-- Identity anchor: uniform-property line split into N equal segments with matching bend distribution ⇒ Σ ΔP_i = lumped ΔP to 1e-12 relative (same f, same total L_eq).
-- 2-segment hand case with stubbed props (ρ₁ = 10, ρ₂ = 8 kg/m³, fixed μ): total ΔP equals hand Darcy sum exactly.
-- Real R134a 6 m suction line, 8 segments with 30 W distributed: `ΔP_seg > ΔP_lumped` (density falls ⇒ local gradient rises), and `|ΔP_seg − ΔP_lump|/ΔP_lump ≤ 2·(ΔP/P)` (the O((ΔP/P)²)-per-segment bound aggregated).
+- Identity anchor: uniform-property line split into N equal segments with matching bend distribution ⇒ `\Sigma \Delta P_i = \text{lumped } \Delta P` to 1e-12 relative (same f, same total `L_{eq}`).
+- 2-segment hand case with stubbed props (`\rho_1 = 10`, `\rho_2 = 8\ \text{kg/m}^3`, fixed μ): total ΔP equals hand Darcy sum exactly.
+- Real R134a 6 m suction line, 8 segments with 30 W distributed: `\Delta P_{seg} > \Delta P_{lumped}` (density falls ⇒ local gradient rises), and `\lvert \Delta P_{seg} - \Delta P_{lump} \rvert/\Delta P_{lump} \leq 2 \cdot (\Delta P/P)` (the `O((\Delta P/P)^2)`-per-segment bound aggregated).
 - Byte-identical determinism test still green for all no-segment specs; segmented cascade converges deterministically twice.
 - `sanitizeEdgeLine`: NaN segment, count 65, 5% aggregate mismatch → segments dropped, aggregates kept, warning emitted.
 

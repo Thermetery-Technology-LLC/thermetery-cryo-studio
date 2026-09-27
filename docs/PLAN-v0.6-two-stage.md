@@ -1,4 +1,4 @@
-# Cryo Studio — v0.6: Two-stage solve-for (p = min(x, y)) + forward-path honesty
+# Cryo Studio — v0.6: Two-stage solve-for (`p = \min(x, y)`) + forward-path honesty
 
 > **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
 > not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
@@ -70,20 +70,20 @@ shipping path — this is how three releases missed the same class of bug.
     predicate (~8-10 cycle solves). Reported first-class (D-V6-2) and used as the stage-2 lower
     bound.
 
-  Stage 2 — `y` = junction/burnout bound, anchored at `x` (designated-power space; `Q_total =
-  Q_des + Σ others`, `xDes = x − Σ others`):
+  Stage 2 — `y` = junction/burnout bound, anchored at `x` (designated-power space;
+  `Q_{total} = Q_{des} + \Sigma\,\text{others}`, `x_{Des} = x - \Sigma\,\text{others}`):
   - If `xDes ≤ 0` the background sources alone meet/exceed the loop capacity → allowable 0 W,
     binding `'loop'`, `SOLVEFOR_LIMIT_UNREACHABLE` + `SOLVEFOR_LOOP_LIMITED`.
   - Evaluate the plate at `pool(x)` (the existing per-candidate pipeline D-V5-3 unchanged: cycle
     solve at `Q_total` → floated flooded spec → 128-knot EOS SatTable → forward E4 solve). If
-    `Tj(xDes) ≤ limit ∧ !burnout` → `p = xDes`, binding `'loop'`. DONE (the user's "breaking point
+    `T_j(x_{Des}) \leq \text{limit} \wedge \lnot\,\text{burnout}` → `p = xDes`, binding `'loop'`. DONE (the user's "breaking point
     holds temp" case).
   - Else bisect `y` downward: bracket up from `rect.power` capped at `xDes` (so the LOOP-bound case
     costs ~2 plate solves and the junction/CHF-bound case is a normal plate bisection), then bisect
     the bracket. `bindingConstraint` from the final infeasible upper bracket: `junction` vs `chf`
     (`'loop'` only when the plate is feasible at `xDes`). The cycle converges throughout by
     construction; `Tj` is monotone in load (more heat AND a warmer floated pool).
-  - `lo2` (the stage-2 lower bound) = `max(0, tf − Σ others)` — the lowest cycle-convergent
+  - `lo2` (the stage-2 lower bound) = `\max(0,\ t_f - \Sigma\,\text{others})` — the lowest cycle-convergent
     designated power. If the plate is infeasible even there → `SOLVEFOR_LIMIT_UNREACHABLE` (honest:
     even the minimum sustainable load overheats the die), binding `junction`/`chf`. NO probe below
     the turndown floor, NO zero probe, EVER.
@@ -111,7 +111,7 @@ shipping path — this is how three releases missed the same class of bug.
 - **D-V6-3 Forward-run honesty (coupled-forward routing).**
   - Routing gate change (`plateSlice.ts:224` / `app_state.cpp:1117-1119`): a From-cycle flooded
     pool routes to the coupled module REGARDLESS of `solveFor`. New coupled-forward mode: ONE cycle
-    solve at `Q_total` (Σ input powers).
+    solve at `Q_total` (`\Sigma\,\text{input powers}`).
     - Infeasible → REFUSE in the repo refusal style (`voxelize.ts:344-350` precedent): a critical
       warning `LOOP_CAPACITY_EXCEEDED` (registered in both engines) + `ok:false` + an error message
       naming the imposed load (wording precedent: `SOLVEFOR_LOOP_LIMITED`). The 8000 W case gets a

@@ -90,8 +90,8 @@ tool's own flagship scenarios, not a hypothetical one.
    `apps/cryostudio/ui/platelab/loadmap_editor.cpp`.
 5. The plate FDM solve is LINEAR in source powers on the uniform-h path: `solveConduction`
    (`src/engine/plate/fdm.ts:87`) assembles an SPD system where Robin faces contribute fixed
-   `h·A` / `h·A·Tf` terms and Neumann sources land purely on the RHS — so for fixed coolant
-   conditions, superposition holds and Tj(P) is affine. Only the coupled-channel path is
+   `h \cdot A` / `h \cdot A \cdot T_f` terms and Neumann sources land purely on the RHS — so for fixed coolant
+   conditions, superposition holds and `T_j(P)` is affine. Only the coupled-channel path is
    nonlinear (boiling closures evaluate h at the wall temperature, and the per-channel march
    heats the coolant downstream — `src/engine/plate/channels/couple.ts`, `march.ts`), and even
    there each outer Picard iteration is a linear solve at a frozen Robin set. This is what
@@ -115,7 +115,7 @@ tool's own flagship scenarios, not a hypothetical one.
   `loadedCellPower` dedup, both sides. New result field on `PlateSimResult`:
   `contactSources?: { label, TbaseAvg, appliedPower, contactResistance, junctionTemp }[]`
   (present iff any source specifies `contactResistance` — the `channels`/`flooded` presence rule).
-- **[O] engine + tests**: `junctionTemp = TbaseAvg_source + (power/area)·R″·1e-6` (R″ in K·mm²/W;
+- **[O] engine + tests**: `junctionTemp = TbaseAvg_{source} + (power/area) \cdot R'' \cdot 1e-6` (R″ in K·mm²/W;
   the `1e-6` is the mm²→m² conversion, same unit-conversion-at-the-boundary discipline as
   `src/ui/units.ts`). Byte-identical regression when `contactResistance` is absent; multi-source
   plate with mixed resistance/no-resistance rectangles.
@@ -130,7 +130,7 @@ tool's own flagship scenarios, not a hypothetical one.
 
 - **[F] schema**: small `ContactMaterial[]` table (TIM entries: `{name, kWmK, provenance}`,
   mirroring the Parts-DB provenance shape) + `IhsSpec {thicknessMm, kWmK}` for the analytic slab
-  term `R″_IHS = thickness/k` (per unit area).
+  term `R''_{IHS} = thickness/k` (per unit area).
 - **[O] stack calculator UI** (both sides): TIM pick + bond-line thickness + optional IHS
   thickness/material → computes and writes the single `contactResistance` field (D-E5-2) — a
   helper, not a new persisted contract.
@@ -152,7 +152,7 @@ outer iteration" suggests — see verified fact #5.
   designated source's power with the others held fixed, or scale all sources by a common
   factor? Proposal: designated-source, `solveFor?: {label, maxJunctionTemp}` on the sim input
   (scale-all can be emulated by running it per source). Decide before [O] starts.
-- **[O] engine**: on the uniform-h path Tj(P) is affine (fact #5), so allowable power falls out
+- **[O] engine**: on the uniform-h path `T_j(P)` is affine (fact #5), so allowable power falls out
   of two forward solves in closed form — no iteration at all. On the coupled-channel path it's
   a scalar 1-D root-find (secant/bisection over power, ~5–10 outer solves) wrapped around the
   existing solve — no new solver architecture either way.
@@ -178,17 +178,17 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
   AND its label matched exactly one rect AND `maxJunctionTemp` is finite.
 - **Contact resistance**: a designated source with absent `contactResistance` solves with
   R″ = 0 — the limit is then effectively a base-temperature limit. Documented, not warned.
-- **Junction objective** (both engines, same arithmetic): Tj(P) = anchor(P) +
-  (P / (w·d)) · R″ · 1e-6 with anchor = the designated rect's mean base temperature over its
+- **Junction objective** (both engines, same arithmetic): `T_j(P) = \text{anchor}(P) +
+  (P / (w \cdot d)) \cdot R'' \cdot 1e-6` with anchor = the designated rect's mean base temperature over its
   loaded cells (finite T only — the E5/α per-source rule), EXCEPT a rect carrying a usable
   `tec` on a TEC-composed path anchors on the solved cold-side Tc from the label-matched
   `tecStages` entry (the D-E7-13 rule the α decoration already follows via `tecColdByRect`).
 - **Mode scope** (coordinator extension beyond the plan text): the PURE E0 uniform-h path —
   statically classified as: wettedMode `internalChannels`/`allExceptBase`, no `channels`, and
   no rect carrying a usable `tec` — uses the AFFINE CLOSED FORM (verified fact #5): probe
-  forward solves at P₀ = 0 and P₁ = (the authored power when positive, else 100 W), slope =
-  (Tj₁ − Tj₀)/(P₁ − P₀), P\* = (Tlimit − Tj₀)/slope, then ONE verification forward solve at
-  P\* which IS the returned result. A closed-form P\* above the 1e6 W cap is CLAMPED to the
+  forward solves at `P_0 = 0` and `P_1` = (the authored power when positive, else 100 W), `slope =
+  (T_{j1} - T_{j0})/(P_1 - P_0)`, `P^* = (T_{limit} - T_{j0})/slope`, then ONE verification forward solve at
+  `P^*` which IS the returned result. A closed-form `P^*` above the 1e6 W cap is CLAMPED to the
   cap with the same lower-bound semantics as the bisection bracket cap
   (`SOLVEFOR_NOT_CONVERGED`, converged false — γ-review NOTE-2 fix: cross-mode consistency,
   never "converged" at a physically absurd power). ALL other paths (E1 coupled channels, E4
@@ -197,9 +197,9 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
   its runtime fallback) use ONE generic deterministic scalar root-find over the designated
   source's power wrapped around the existing forward solve.
 - **Root-find policy** (fixed, both engines identical, no wall-clock/randomness — grep-guarded
-  determinism applies): probe P = 0 first; a FINITE Tj(0) > Tlimit ⇒ allowable power 0 +
+  determinism applies): probe P = 0 first; a FINITE `T_j(0) > T_{limit}` ⇒ allowable power 0 +
   registered warning `SOLVEFOR_LIMIT_UNREACHABLE` (severity warning; converged true — 0 is a
-  definite answer). A NON-finite Tj(0) does NOT fail the bisection path (amended during [O]
+  definite answer). A NON-finite `T_j(0)` does NOT fail the bisection path (amended during [O]
   execution, verified on the bath: a closure-driven mode whose h scales with q″ — the
   nucleate-pool bath — has no Robin anchor at exactly 0 W and legitimately refuses there with
   ISOLATED_SOLID/NO_CONVERGENCE); feasibility at 0 is then UNKNOWN and unreachability is
@@ -210,13 +210,13 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
   degeneracy ⇒ `SOLVEFOR_NOT_CONVERGED`). Otherwise bracket upward from hi = (the authored
   power when positive, else 100 W) CLAMPED to the 1e6 W cap (γ-review NOTE-3 fix: the cap
   invariant holds for a > 1 MW authored power and the cap-reached message reports the cap,
-  never the authored power), doubling while Tj(hi) < Tlimit up to the hard cap 1e6 W (cap
+  never the authored power), doubling while `T_j(hi) < T_{limit}` up to the hard cap 1e6 W (cap
   reached without a bracket ⇒ `SOLVEFOR_NOT_CONVERGED`, converged false, allowablePower = the
-  cap as a lower bound). Then pure interval bisection — lo/hi assignment by Tj(mid) ≤ Tlimit,
+  cap as a lower bound). Then pure interval bisection — lo/hi assignment by `T_j(mid) \leq T_{limit}`,
   termination
-  SOLELY on the interval width (hi − lo) ≤ max(1e-4·hi, 1e-4 W), hard cap 40 iterations — and
-  P\* = lo (the FEASIBLE side, so the returned solve satisfies the limit). One final
-  verification forward solve at P\* is the returned result. A non-finite probe Tj anywhere
+  SOLELY on the interval width `(hi - lo) \leq \max(1e-4 \cdot hi, 1e-4 \text{ W})`, hard cap 40 iterations — and
+  `P^* = lo` (the FEASIBLE side, so the returned solve satisfies the limit). One final
+  verification forward solve at `P^*` is the returned result. A non-finite probe Tj anywhere
   else (designated rect dropped by LOAD_OUTSIDE_PLATE, fully ISOLATED_SOLID-excluded, or a
   failed forward solve at a positive power) ⇒ `SOLVEFOR_NOT_CONVERGED`, converged false, and
   the returned result is the forward solve at the ORIGINAL input powers. Recorded, accepted
@@ -270,12 +270,12 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
   — cryoparity's inline `run-plate-e0` runner re-solves at authored powers and cannot represent
   an inverse solve, so the e0 solveFor case extends the delegated kind→gate routing
   (`plate-e0` → `plate::system`) instead. If a specific mode proves ill-behaved (non-monotone
-  Tj(P), closure divergence), THAT mode is descoped to a registered warning + recorded
+  `T_j(P)`, closure divergence), THAT mode is descoped to a registered warning + recorded
   rationale rather than shipping flaky convergence. REGEN CAVEAT (γ-review contract NOTE-1):
   `plate-e1-solvefor-synthetic` intentionally pins a capped/NON-converged channel-outer
-  iterate as its warning-ride-through witness (`CHANNEL_OUTER_NOT_CONVERGED` at P\*) —
+  iterate as its warning-ride-through witness (`CHANNEL_OUTER_NOT_CONVERGED` at `P^*`) —
   regenerating it after a channel-closure change is NOT mechanical: re-verify the regenerated
-  fixture still witnesses `CHANNEL_OUTER_NOT_CONVERGED` at the new P\* (and re-validate the
+  fixture still witnesses `CHANNEL_OUTER_NOT_CONVERGED` at the new `P^*` (and re-validate the
   warning set + `solves`), or re-author the input to one that does.
 
 ## Historical E5 scope boundary
