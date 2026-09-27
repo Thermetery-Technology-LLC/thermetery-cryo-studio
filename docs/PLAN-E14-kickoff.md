@@ -166,8 +166,15 @@ assembly (answers (A) literally, for a tenth of what a second STL import would c
   conservative and physically correct direction (a die pressed against a face blocks coolant), but it
   is NOT the order-of-magnitude effect it has been described as — at the fixture's h = 5000 and
   dx = 1 mm copper one Robin face is h·dx² = 5e-3 W/K against a conduction face's k·dx = 0.39 W/K,
-  about 1.3 %. M2 (v) MEASURES the masked-vs-unmasked delta and pins the realized value rather than
-  asserting one.
+  about 1.3 % PER FACE. **Measured at integration (2026-09-27), that per-face ratio badly
+  under-states the SOLVE-level effect: the realized masked-vs-unmasked ΔTmax is 6.30 K, roughly 24 %
+  of the junction rise on the M2 rig.** The reason the two numbers disagree is that the mask removes
+  every Robin face under the load footprint at once, and those are precisely the faces the load's own
+  heat would have left through first — so the comparison that matters is not one face against one
+  conduction face, it is the whole extraction path against the detour the heat must now take. The
+  per-face arithmetic above is kept because it is the right sanity check on a SINGLE face; the
+  solve-level number is the one to quote to a user. M2 (v) MEASURES the delta and pins the realized
+  value rather than asserting either.
 - **D-E14-9 The mask is built by a no-warning PRE-PASS, so the warnings vector's byte order is frozen
   too.** The mask must exist before `collectBoundaryFaces` at `simulate_prep.hpp:707`, but loads are
   placed at `:766-821`. Hoisting that loop would move `BAD_LOAD_RECT` / `LOAD_OUTSIDE_PLATE` ahead of
@@ -626,8 +633,11 @@ Seven independently mergeable stacked PRs, each with a local demo before any pus
 - **A loaded face stops being a cooled face, and the user must see it.** Authoring a +z region removes
   wetted area there, so `Qout`, `wettedArea` and `Rjc` all move relative to the same design without
   it. Correct physics, still absent ⇒ byte-identical, but `LOAD_FACE_UNWETTED` must state the delta in
-  m² plainly or it reads as a bug. The magnitude is modest (≈1.3 % of a conduction face at the
-  fixture's h and dx), not the order-of-magnitude effect it is tempting to claim; M2 (v) measures it.
+  m² plainly or it reads as a bug. **The magnitude is NOT modest, and the estimate this bullet
+  originally carried was wrong:** the per-face ratio is ≈1.3 %, but the realized solve-level effect
+  measured at integration is **6.30 K, about 24 % of the junction rise** (D-E14-8). A user who moves
+  a load onto a cooled face will see a number move by more than they expect, so the disclosure has to
+  be prominent, not a footnote.
 - **A pre-existing hazard is named and NOT fixed.** On a non-flat underside a recessed load column
   sits at `k > baseLayers`, so its own −z face is exterior and IS wetted under `AllExceptBase` —
   simultaneously a Neumann source and a Robin face. E14 inherits it identically for tagged and
