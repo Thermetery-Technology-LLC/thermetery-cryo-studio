@@ -143,6 +143,8 @@ void degeneracyOnFixtureGrids() {
   const std::vector<std::string> ids = ct::listModuleCaseIds("voxelize");
   check(!ids.empty(), "(ii) voxelize module fixtures present");
   int grids = 0;
+  int shippedGrids = 0;   // the FOUR pre-E14 committed grids that carry loadedCells
+  int faceCaseGrids = 0;  // the E14 pedestal case, which also pins all six face walks
   for (const std::string& id : ids) {
     const nlohmann::json j = ct::loadModuleCase("voxelize", id);
     const nlohmann::json& e = j.at("expected");
@@ -165,6 +167,8 @@ void degeneracyOnFixtureGrids() {
     const nlohmann::json& rj = e.at("findLoadedCellsRect");
     const cc::LoadRect rect{rj.at("x").get<double>(), rj.at("y").get<double>(),
                             rj.at("w").get<double>(), rj.at("d").get<double>()};
+    const bool preE14 = id.rfind("voxelize-face-load-", 0) != 0;
+    if (preE14) shippedGrids++;
     const std::vector<int64_t> shipped = cc::findLoadedCells(gv, rect);
     const std::vector<int64_t> sibling = cc::findLoadedCellsOnFace(gv, rect, 4);
     check(shipped == sibling,
@@ -180,8 +184,54 @@ void degeneracyOnFixtureGrids() {
           std::string("(ii) ") + id + ": findLoadedCellsOnFace(dir=4) reproduces the pinned "
                                       "loadedCells[] fixture array");
     grids++;
+
+    // (vii) D-E14-22: the pedestal case additionally pins ALL SIX face walks and their
+    // depth spans on a NON-FLAT-UNDERSIDE grid — the only geometry in the tree where the
+    // skyline walk's divergence from a naive face slab is visible.
+    if (!e.contains("faceLoadCases")) continue;
+    faceCaseGrids++;
+    for (const nlohmann::json& fc : e.at("faceLoadCases")) {
+      const int64_t dir = fc.at("dir").get<int64_t>();
+      const nlohmann::json& fr = fc.at("rect");
+      const std::vector<int64_t> got = cc::findLoadedCellsOnFace(
+          gv,
+          cc::LoadRect{fr.at("x").get<double>(), fr.at("y").get<double>(),
+                       fr.at("w").get<double>(), fr.at("d").get<double>()},
+          dir);
+      std::vector<int64_t> want;
+      for (const auto& v : fc.at("cells")) want.push_back(v.get<int64_t>());
+      const std::string tag = std::string("(vii) ") + id + " dir=" + std::to_string(dir);
+      check(got == want, tag + ": the landed cell list is ORDER-EQUAL to the pinned fixture",
+            num(static_cast<double>(got.size())) + " vs " + num(static_cast<double>(want.size())));
+      check(static_cast<int64_t>(got.size()) == fc.at("cellCount").get<int64_t>(),
+            tag + ": pinned cellCount (==)");
+      // Every landed cell is the FIRST solid along the sweep, from the dir side inward.
+      const int64_t axis = dir / 2;
+      const int64_t stride[3] = {1, out.grid.nx, static_cast<int64_t>(out.grid.nx) * out.grid.ny};
+      const int64_t n[3] = {out.grid.nx, out.grid.ny, out.grid.nz};
+      const bool fromLow = (dir % 2) == 0;
+      bool firstSolid = true;
+      for (int64_t c : got) {
+        const int64_t a = axis == 0 ? c % out.grid.nx
+                                    : (axis == 1 ? (c / out.grid.nx) % out.grid.ny
+                                                 : c / stride[2]);
+        if (out.grid.solid[static_cast<std::size_t>(c)] != 1) firstSolid = false;
+        for (int64_t s = 0; s < n[axis]; ++s) {
+          const int64_t aa = fromLow ? s : (n[axis] - 1 - s);
+          if (aa == a) break;
+          if (out.grid.solid[static_cast<std::size_t>(c + stride[axis] * (aa - a))] == 1)
+            firstSolid = false;
+        }
+      }
+      check(firstSolid, tag + ": every landed cell is the FIRST solid along the sweep");
+    }
   }
-  check(grids == 4, "(ii) all FOUR modules/voxelize grids carrying loadedCells were exercised",
+  check(shippedGrids == 4,
+        "(ii) all FOUR pre-E14 modules/voxelize grids carrying loadedCells were exercised",
+        num(static_cast<double>(shippedGrids)));
+  check(faceCaseGrids == 1, "(vii) the pedestal face-load fixture was exercised",
+        num(static_cast<double>(faceCaseGrids)));
+  check(grids == 5, "(ii) five grids in total (the four shipped + the E14 pedestal)",
         num(static_cast<double>(grids)));
 }
 
