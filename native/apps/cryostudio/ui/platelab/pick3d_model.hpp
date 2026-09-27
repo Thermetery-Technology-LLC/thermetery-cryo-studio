@@ -9,7 +9,9 @@
 // GUI model/view split; the panel file (plate_viewport.cpp) only draws the strings this returns.
 // The file sits under apps/cryostudio/ui/platelab, which `cryostudio::determinism_guard` scans —
 // deliberately, because D-E14-21 forbids hiding pick math in render3d.cpp to escape that scan.
-// So: no chrono, no rand, no hardware_concurrency, fixed index order everywhere.
+// So: no clock, no randomness, no thread-count query, fixed index order everywhere. (The guard
+// is a plain token grep over this directory, so even naming a forbidden primitive in a comment
+// trips it — which is the point.)
 //
 // WHICH CAMERA. The Plate Lab already owns its ray machinery: cryostudio::cursorRay
 // (render3d.hpp) inverts the SAME cryostudio::OrbitCamera the viewport renders through, so this

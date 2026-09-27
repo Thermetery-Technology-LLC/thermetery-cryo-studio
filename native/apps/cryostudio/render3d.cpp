@@ -551,6 +551,18 @@ std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimRes
   return img;
 }
 
+// E14/M5: hoisted verbatim out of renderCadPreview3D so the pre-solve PICK and the pre-solve
+// RASTER cannot drift apart — a hover readout built from a second copy of this framing would
+// name a face the user is not pointing at. Same expressions, same order.
+OrbitCamera makeCadPreviewCamera(const Vec3& boundsMin, const Vec3& boundsMax, int w, int h,
+                                 double azimuthDeg, double elevationDeg) {
+  const Vec3 center{0.5 * (boundsMin[0] + boundsMax[0]), 0.5 * (boundsMin[1] + boundsMax[1]),
+                    0.5 * (boundsMin[2] + boundsMax[2])};
+  const double maxExt = std::max({boundsMax[0] - boundsMin[0], boundsMax[1] - boundsMin[1],
+                                  boundsMax[2] - boundsMin[2], 1e-4});
+  return makeOrbitCamera(center, maxExt, w, h, azimuthDeg, elevationDeg);
+}
+
 std::vector<std::array<std::uint8_t, 4>> renderCadPreview3D(
     const std::vector<CadSurfaceRef>& surfaces, const Vec3& boundsMin, const Vec3& boundsMax,
     int w, int h, double azimuthDeg, double elevationDeg) {
@@ -559,11 +571,8 @@ std::vector<std::array<std::uint8_t, 4>> renderCadPreview3D(
                                                    static_cast<std::size_t>(std::max(0, h)),
                                                bg);
   if (w <= 0 || h <= 0 || surfaces.empty()) return img;
-  const Vec3 center{0.5 * (boundsMin[0] + boundsMax[0]), 0.5 * (boundsMin[1] + boundsMax[1]),
-                    0.5 * (boundsMin[2] + boundsMax[2])};
-  const double maxExt = std::max({boundsMax[0] - boundsMin[0], boundsMax[1] - boundsMin[1],
-                                  boundsMax[2] - boundsMin[2], 1e-4});
-  const OrbitCamera cam = makeOrbitCamera(center, maxExt, w, h, azimuthDeg, elevationDeg);
+  const OrbitCamera cam =
+      makeCadPreviewCamera(boundsMin, boundsMax, w, h, azimuthDeg, elevationDeg);
   rasterizeCadSurfaces(img, w, h, cam, surfaces, nullptr, 0.0);
   return img;
 }

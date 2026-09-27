@@ -178,6 +178,14 @@ std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& 
                                                     const std::vector<CadSurfaceRef>* cadOverlay =
                                                         nullptr);
 
+// E14/M5: the camera renderCadPreview3D frames the pre-solve preview with, hoisted out of it so
+// the hover PICK and the RASTER share ONE framing by construction (the projection-sharing rule
+// projectScreenPoint already applies to the section heightfield). Bounds are the world-space box
+// the preview is fit to; the extent floor (1e-4 m) and the center expression are the shipped ones.
+OrbitCamera makeCadPreviewCamera(const std::array<double, 3>& boundsMin,
+                                 const std::array<double, 3>& boundsMax, int w, int h,
+                                 double azimuthDeg, double elevationDeg);
+
 // Pre-solve CAD preview: the translucent `surfaces` over a cleared dark background, framed by the
 // world-space bbox [boundsMin, boundsMax], from the (az, el) orbit. The native mirror of the web
 // showing the imported/preset mesh immediately on import (viewportRuntime.replaceCad). Empty
