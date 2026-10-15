@@ -350,7 +350,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
 
 void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
                        const PlateLabActions& actions, bool& plateGpuEngine,
-                       const std::string& engineDesc) {
+                       int& cpuThreads, const std::string& engineDesc) {
   using cryo::app::PlateMaterialKind;
   using cryo::app::TcoolantMode;
   using cryo::WettedMode;
@@ -972,6 +972,12 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
              "with a note otherwise.");
     hintText("GPU solves are deterministic per device; the CPU engine stays the "
              "byte-reproducible reference.");
+    mutedText("CPU solver threads");
+    if (auto value = plateNumberField(ui, "CPU solver threads", static_cast<double>(cpuThreads),
+                                      0, 0.0, 256.0, "")) {
+      cpuThreads = static_cast<int>(std::floor(*value));
+    }
+    hintText("0 = automatic. Applies from the next solve, including CPU fallback.");
     if (!engineDesc.empty()) hintText("Engine used: " + engineDesc);
   }
 

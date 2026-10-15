@@ -3,12 +3,21 @@
 // ============================================================================================
 #pragma once
 
+#include <vector>
+
 #include "assemble.hpp"
 #include "cryo/conduction.hpp"
 
 namespace cryo::conduction {
 
 class ThreadPool;
+
+/// Scratch storage retained by a CPU backend between solves. Every value used by a solve is
+/// overwritten before it is read; retaining capacity does not retain a numerical warm start.
+/// A workspace, like its pool, must be used by only one solve at a time.
+struct CpuWorkspace {
+  std::vector<double> x, r, z, p, q;
+};
 
 /// Solve the assembled SPD system A·x = b with deterministic Jacobi-PCG (D-N5). `threadCount`
 /// is embodied by the caller-owned pool; its width steers only the parallel-for distribution and
@@ -17,6 +26,9 @@ class ThreadPool;
 /// function concurrently with the same pool.
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
                                   ThreadPool& pool);
+/// Reuse caller-owned vector capacity as well as the pool. The caller serializes access to both.
+ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
+                                  ThreadPool& pool, CpuWorkspace& workspace);
 /// Compatibility path for non-CPU backends that have already assembled a system and need the
 /// deterministic CPU fallback.  The pool is intentionally ephemeral for this one-off path.
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,

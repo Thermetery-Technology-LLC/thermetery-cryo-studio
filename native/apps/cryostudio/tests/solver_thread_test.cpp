@@ -1,6 +1,8 @@
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -11,7 +13,6 @@
 #ifdef CRYO_HAVE_COOLPROP
 #include <cmath>
 #include <memory>
-#include <string>
 #include "cryo/app/app_state.hpp"  // AppState (the waterblock preset app-path assembly)
 #include "cryo/app/loadmap.hpp"    // applyPreset / PresetApplication (E8β meshed-preset app path)
 #include "cryo/plate/channels/supercritical/scTable.hpp"
@@ -1102,6 +1103,31 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   check(!solver.busy(), "busy clears after the batch only when no mailbox remains pending");
+
+  // Session width changes take effect on the next job and keep the numerical result intact.
+  for (const int width : {1, 2}) {
+    solver.setCpuThreadCount(width);
+    solver.submitPlateAuto(sampleInput(), token);
+    std::optional<cryostudio::SolverThread::Done> resized;
+    for (int i = 0; i < 20000 && !resized; ++i) {
+      resized = solver.takePlateAutoResult();
+      if (!resized) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(resized.has_value() && resized->result != nullptr,
+          "a job after a CPU width change completes");
+    check(solver.engineDescription().find("(" + std::to_string(width) + " threads)") !=
+              std::string::npos,
+          "the next job uses the requested CPU width");
+    if (done && done->result && resized && resized->result) {
+      const auto& before = *done->result;
+      const auto& after = *resized->result;
+      check(before.ok == after.ok && before.Tmax == after.Tmax && before.Rjc == after.Rjc &&
+                before.iterations == after.iterations && before.T.size() == after.T.size() &&
+                (before.T.empty() || std::memcmp(before.T.data(), after.T.data(),
+                                                before.T.size() * sizeof(float)) == 0),
+            "CPU width changes preserve the published field bytes and solve summary");
+    }
+  }
 
   checkTransientMailbox();  // E9/α — the transient run + scrub mailbox transport (COOLPROP-free)
 

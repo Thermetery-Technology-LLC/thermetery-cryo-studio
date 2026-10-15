@@ -219,6 +219,8 @@ struct ShellState {
   /// byte-identical results with the web engine; GPU results are deterministic per device but
   /// differ from CPU in low-order bits (the D-N6 tolerance contract).
   bool plateGpuEngine{false};
+  /// CPU solver width for this session (0 = auto), including GPU fallback.
+  int cpuThreads{0};
 };
 
 // Workshop route edits are debounced before they update edge.line. Any action that consumes or
@@ -336,6 +338,7 @@ void applyConductionEnginePreference(ShellState& st) {
   st.solver.setBackendPreference(st.plateGpuEngine
                                      ? cryo::conduction::BackendPreference::Gpu
                                      : cryo::conduction::BackendPreference::Cpu);
+  st.solver.setCpuThreadCount(st.cpuThreads);
 }
 
 // v0.5 (D-V5-2): route a plate submission to the right SolverThread mailbox — the coupled mailbox
@@ -1273,7 +1276,7 @@ void drawPlateLabView(ShellState& st) {
     if (ImGui::BeginChild("platelab-left", ImVec2(kLeftW, 0))) {
       cryostudio::ui::drawGeometryPanel(st.app, st.platelab, actions, st.persistCamera);
       cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions, st.plateGpuEngine,
-                                        st.solver.engineDescription());
+                                        st.cpuThreads, st.solver.engineDescription());
       // E13/P2 (D-E13-17): the Loop card sits under the Plate sim + Channels pair it reuses —
       // native-only, so nothing in the web PlateLabView mirrors this position.
       cryostudio::ui::drawLoopPanel(st.app, st.platelab, actions);
@@ -1659,6 +1662,7 @@ int runWindowSession(const Options& opts) {
   // ---- app state (N7: opens with the store defaults — NO startup solve, NO mesh; web parity) ---
   ShellState app;
   ShellSessionLifetime shellLifetime{app, gpu->device()};
+  app.cpuThreads = opts.cpuThreads;
   // The interactive shell honors --plate-backend gpu (and the Plate Lab's session toggle):
   // the conduction Vulkan context now owns PER-CONTEXT dispatch (vk/context.hpp) — it loads
   // its entry points privately from the OS loader and never reads or writes the process-global

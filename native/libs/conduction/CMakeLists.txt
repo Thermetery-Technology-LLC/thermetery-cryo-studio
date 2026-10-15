@@ -69,7 +69,19 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cpu::conduction_perface" COMMAND conduction_perface_test)
   set_tests_properties("cpu::conduction_perface" PROPERTIES LABELS "cpu")
 
-  # Determinism: byte-identical T[] + residual history at threads 1/8/16 + reruns — label cpu.
+  # Pool lifecycle + exact-once generation handoff, including workless workers at width 64.
+  cryo_add_conduction_test(thread_pool_test tests/thread_pool_test.cpp)
+  add_test(NAME "cpu::thread_pool" COMMAND thread_pool_test)
+  set_tests_properties("cpu::thread_pool" PROPERTIES LABELS "cpu" TIMEOUT 60)
+
+  cryo_add_conduction_test(cpu_threads_test tests/cpu_threads_test.cpp)
+  add_test(NAME "cpu::thread_budget" COMMAND cpu_threads_test)
+  set_tests_properties("cpu::thread_budget" PROPERTIES LABELS "cpu")
+  add_test(NAME "cpu::thread_budget_environment" COMMAND cpu_threads_test --environment)
+  set_tests_properties("cpu::thread_budget_environment" PROPERTIES
+    LABELS "cpu" ENVIRONMENT "CRYO_SOLVER_THREADS=5")
+
+  # Determinism: byte-identical T[] + residual history at threads 1/8/16/32/64 + reruns — cpu.
   cryo_add_conduction_test(conduction_determinism_test tests/conduction_determinism_test.cpp)
   add_test(NAME "cpu::conduction_determinism" COMMAND conduction_determinism_test)
   set_tests_properties("cpu::conduction_determinism" PROPERTIES LABELS "cpu")

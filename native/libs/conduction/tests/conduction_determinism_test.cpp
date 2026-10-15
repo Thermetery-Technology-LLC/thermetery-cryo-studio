@@ -1,7 +1,7 @@
 // ============================================================================================
 // conduction_determinism_test.cpp (label cpu) — the D-N5 byte-identity gate.
 //
-// Solves a non-trivial conduction problem at threadCount ∈ {1, 8, 16} and reruns each, then
+// Solves a non-trivial conduction problem at threadCount ∈ {1, 8, 16, 32, 64} and reruns, then
 // asserts:
 //   (1) byte-identical T[] across all thread counts (memcmp of the raw double bytes);
 //   (2) byte-identical residual HISTORY across all thread counts (memcmp);
@@ -218,6 +218,23 @@ int main() {
                       "backend threads=8 after 16-thread rebuild remains byte-identical");
     checkSameSolution(b1a, b8a, "backend byte-identity threads 1 vs 8");
     checkSameSolution(b1a, b16a, "backend byte-identity threads 1 vs 16");
+
+    // Many-core widths must satisfy the same byte contract, including retained-pool reruns
+    // and replacement of a previously active pool. Keep these explicit even on smaller hosts.
+    for (int width : {32, 64}) {
+      const std::string label = "threads=" + std::to_string(width);
+      const ConductionSolution cold = solveConduction(prob, width);
+      const ConductionSolution coldAgain = solveConduction(prob, width);
+      check(cold.ok, label + " converged", cold.error);
+      checkSameSolution(s1a, cold, "standalone byte-identity threads=1 vs " + label);
+      checkSameSolution(cold, coldAgain, "standalone rerun (" + label + ")");
+      const ConductionSolution pooled = backend->solve(prob, width);
+      const ConductionSolution pooledAgain = backend->solve(prob, width);
+      checkSameSolution(cold, pooled, "cold standalone vs backend (" + label + ")");
+      checkSameSolution(pooled, pooledAgain, "backend pooled rerun (" + label + ")");
+    }
+    checkSameSolution(b8a, backend->solve(prob, 8),
+                      "backend threads=8 after 64-thread rebuild remains byte-identical");
 
     // By-construction block-shape invariance: the reduction uses K=256 fixed contiguous blocks
     // whose ranges are a pure function of n. Recompute them here and confirm 256 contiguous

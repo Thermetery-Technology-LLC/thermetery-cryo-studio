@@ -34,6 +34,7 @@ int main() {
     check(!o.frameLimited && o.frames == 0, "default frame mode");
     check(o.camAz == 35.0 && o.camEl == 33.0, "default camera");
     check(o.plateBackend.empty() && o.view3d == 0, "default plate options");
+    check(o.cpuThreads == 0 && o.parseError.empty(), "CPU solver width defaults to auto");
     check(o.ws.wsCamera == "default" && !o.ws.anyHeadless(), "default workshop options");
   }
 
@@ -105,6 +106,25 @@ int main() {
     const cryostudio::Options missingOperand = parse({"cryostudio", "--dump-plate-loop-json"});
     check(missingOperand.dumpPlateLoopJson.empty(),
           "--dump-plate-loop-json without an operand is ignored");
+  }
+
+  {
+    for (const char* value : {"0", "1", "32", "64", "256"}) {
+      const cryostudio::Options o = parse({"cryostudio", "--cpu-threads", value});
+      check(o.parseError.empty() && o.cpuThreads == std::stoi(value),
+            "CPU solver width accepts the inclusive 0..256 range");
+    }
+    for (const char* value : {"-1", "-0", "257", "1.5", "32junk", "", "+4", " 4",
+                                    "999999999999999999999", "--run-plate"}) {
+      const cryostudio::Options o = parse({"cryostudio", "--cpu-threads", value});
+      check(!o.parseError.empty(), "CPU solver width rejects malformed or out-of-range input");
+    }
+    check(!parse({"cryostudio", "--cpu-threads"}).parseError.empty(),
+          "CPU solver width requires an operand");
+    const cryostudio::Options repeated =
+        parse({"cryostudio", "--cpu-threads", "64", "--cpu-threads", "8", "--run-plate"});
+    check(repeated.cpuThreads == 8 && repeated.runPlateHeadless && repeated.parseError.empty(),
+          "last CPU solver width wins and parsing continues");
   }
 
   {

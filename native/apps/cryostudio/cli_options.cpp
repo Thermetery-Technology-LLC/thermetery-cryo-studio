@@ -26,7 +26,24 @@ double parseDoubleArg(const char* s) {
 Options parseArgs(int argc, char** argv) {
   Options o;
   for (int i = 1; i < argc; ++i) {
-    if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+    if (std::strcmp(argv[i], "--cpu-threads") == 0) {
+      if (i + 1 >= argc) {
+        o.parseError = "--cpu-threads: expected an integer from 0 to 256 (0 = auto)";
+        return o;
+      }
+      const char* first = argv[++i];
+      const char* last = first + std::strlen(first);
+      int value = 0;
+      const auto parsed = std::from_chars(first, last, value);
+      if (first == last || *first < '0' || *first > '9' || parsed.ec != std::errc() ||
+          parsed.ptr != last || value < 0 ||
+          value > 256) {
+        o.parseError = "--cpu-threads: expected an integer from 0 to 256 (0 = auto), got '" +
+                       std::string(first) + "'";
+        return o;
+      }
+      o.cpuThreads = value;
+    } else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
       o.frameLimited = true;
       o.frames = std::atoi(argv[++i]);
       if (o.frames < 0) o.frames = 0;

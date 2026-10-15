@@ -159,14 +159,19 @@ void interfacesOnlyBitEqualsCellKPlusInterfaces() {
 }
 
 void threadCountByteReplay() {
-  const ConductionSolution t1 = solveConduction(slab(true, 10.0), 1);
-  const ConductionSolution t8 = solveConduction(slab(true, 10.0), 8);
-  const ConductionSolution t16 = solveConduction(slab(true, 10.0), 16);
-  check(t1.ok && t8.ok && t16.ok, "byte-replay: all thread counts ok");
-  check(bytesEqual(t1.T, t8.T) && bytesEqual(t1.T, t16.T), "byte-replay: T identical at 1/8/16 threads");
-  check(bytesEqual(t1.residualHistory, t8.residualHistory) &&
-            bytesEqual(t1.residualHistory, t16.residualHistory),
-        "byte-replay: residualHistory identical at 1/8/16 threads");
+  const ConductionProblem problem = slab(true, 10.0);
+  const ConductionSolution t1 = solveConduction(problem, 1);
+  check(t1.ok, "byte-replay: threads=1 ok", t1.error);
+  for (int width : {8, 16, 32, 64}) {
+    const ConductionSolution threaded = solveConduction(problem, width);
+    const std::string label = "byte-replay: threads=1 vs " + std::to_string(width);
+    check(threaded.ok, label + " solve ok", threaded.error);
+    check(bytesEqual(t1.T, threaded.T), label + " T identical");
+    check(bytesEqual(t1.residualHistory, threaded.residualHistory),
+          label + " residualHistory identical");
+    check(t1.iterations == threaded.iterations && t1.residual == threaded.residual,
+          label + " iterations and final residual identical");
+  }
 }
 
 void assemblyCacheRebuildsValues() {

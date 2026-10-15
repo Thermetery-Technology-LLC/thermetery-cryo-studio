@@ -69,9 +69,7 @@ class ThreadPool {
       } catch (...) {
         // Thread exhaustion mid-spawn: wake + stop the workers already parked (they only
         // check stop AFTER an epoch change), or the unwinding jthread dtors join forever.
-        for (std::jthread& t : workers_) t.request_stop();
-        epoch_.fetch_add(1, std::memory_order_release);
-        epoch_.notify_all();
+        stopAndJoinWorkers();
         throw;
       }
     }
@@ -80,12 +78,7 @@ class ThreadPool {
   ThreadPool(const ThreadPool&) = delete;
   ThreadPool& operator=(const ThreadPool&) = delete;
 
-  ~ThreadPool() {
-    for (std::jthread& t : workers_) t.request_stop();
-    epoch_.fetch_add(1, std::memory_order_release);
-    epoch_.notify_all();
-    // jthreads auto-join on destruction.
-  }
+  ~ThreadPool() { stopAndJoinWorkers(); }
 
   unsigned size() const { return nThreads_; }
 
@@ -135,6 +128,16 @@ class ThreadPool {
   }
 
  private:
+  void stopAndJoinWorkers() {
+    for (std::jthread& t : workers_) t.request_stop();
+    epoch_.fetch_add(1, std::memory_order_release);
+    epoch_.notify_all();
+    // Join HERE, while the epoch and job slot are alive, including constructor unwinding.
+    // Deferring the join to member destruction can end state lifetimes before a worker exits.
+    for (std::jthread& t : workers_)
+      if (t.joinable()) t.join();
+  }
+
   void workerLoop(std::stop_token st, unsigned w) {
     std::uint64_t seen = 0;
     for (;;) {
@@ -155,7 +158,6 @@ class ThreadPool {
   }
 
   unsigned nThreads_{1};
-  std::vector<std::jthread> workers_;
 
   // Job slot — written by the dispatching thread before the epoch bump, read by workers after
   // acquiring the epoch. Valid for the duration of the parallelFor call that published it.
@@ -167,6 +169,8 @@ class ThreadPool {
 
   std::atomic<std::uint64_t> epoch_{0};
   std::atomic<unsigned> pending_{0};
+  // Keep workers last as an additional lifetime guarantee: they are destroyed before state.
+  std::vector<std::jthread> workers_;
 };
 
 }  // namespace cryo::conduction

@@ -250,7 +250,9 @@ int runFieldDumpCommand(const Options& opts) {
   if (!opts.openPath.empty()) {
     std::printf("opened design %s (%s)\n", opts.openPath.c_str(), table ? "E1" : "E0");
   }
-  const cryo::PlateSimResult result = cryo::plate::simulatePlate(*input, table);
+  auto backend = cryo::conduction::makeConductionBackend(
+      cryo::conduction::BackendPreference::Cpu, opts.cpuThreads);
+  const cryo::PlateSimResult result = cryo::plate::simulatePlate(*input, table, backend.get());
   if (!result.ok) {
     std::fprintf(stderr, "dump: solve failed\n");
     return 1;
@@ -274,7 +276,9 @@ int runSurface3dDumpCommand(const Options& opts) {
   if (!opts.openPath.empty()) {
     std::printf("opened design %s (%s)\n", opts.openPath.c_str(), table ? "E1" : "E0");
   }
-  const cryo::PlateSimResult result = cryo::plate::simulatePlate(*input, table);
+  auto backend = cryo::conduction::makeConductionBackend(
+      cryo::conduction::BackendPreference::Cpu, opts.cpuThreads);
+  const cryo::PlateSimResult result = cryo::plate::simulatePlate(*input, table, backend.get());
   if (!result.ok) {
     std::fprintf(stderr, "dump-3d: solve failed\n");
     return 1;
@@ -296,9 +300,12 @@ int runLegacyPlateAsyncCommand(const Options& opts) {
   std::optional<cryo::SatTable> table;
   std::optional<cryo::PlateSimInput> input = commandInput(opts, table, "async");
   if (!input) return 1;
-  const cryo::PlateSimResult sync = cryo::plate::simulatePlate(*input, table);
+  auto backend = cryo::conduction::makeConductionBackend(
+      cryo::conduction::BackendPreference::Cpu, opts.cpuThreads);
+  const cryo::PlateSimResult sync = cryo::plate::simulatePlate(*input, table, backend.get());
 
   SolverThread solver;
+  solver.setCpuThreadCount(opts.cpuThreads);
   solver.submit(*input, table);
   std::optional<SolverThread::Done> done;
   for (int i = 0; i < 20000 && !done; ++i) {

@@ -72,9 +72,10 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 /// `plateGpuEngine` binds the ShellState session toggle (native-only; the persistCamera
 /// session-scope precedent) and `engineDesc` is SolverThread::engineDescription() — the last
 /// backend disclosure line ("gpu — NVIDIA TITAN RTX"; empty before the first solve).
+/// `cpuThreads` is the session CPU solver width, 0 for automatic sizing.
 void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
                        const PlateLabActions& actions, bool& plateGpuEngine,
-                       const std::string& engineDesc);
+                       int& cpuThreads, const std::string& engineDesc);
 
 /// Right column, card 2 (results_panel.cpp) — "Results": no-result/error/ok states, readout grid (Tmax hot-
 /// colored, TbaseAvg, Rjc, ΔT to coolant = Rjc·totalPower, total power, wetted area cm²,

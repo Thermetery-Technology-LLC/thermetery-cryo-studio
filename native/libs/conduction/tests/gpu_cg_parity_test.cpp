@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -235,17 +236,44 @@ void plateE0(vk::GpuBackend& gpu) {
 
 int main() {
   try {
-    // makeConductionBackend() factory first, in its OWN scope: contexts must be strictly
-    // sequential (volk's process-global function pointers — see vk/context.hpp). A Cpu kind
+    // Exercise the positive CPU-budget factory adapter through its public surface. A Cpu kind
     // from the Gpu preference means no usable device → SKIP like acquireGpuBackendOrSkip.
     {
-      const std::unique_ptr<ConductionBackend> g = makeConductionBackend(BackendPreference::Gpu);
+      const std::unique_ptr<ConductionBackend> g = makeConductionBackend(BackendPreference::Gpu, 3);
       if (std::string(g->kind()) != "gpu") {
         std::printf("[gpu] SKIP: %s\n", g->fallbackReason().c_str());
         return 125;  // ctest SKIP_RETURN_CODE
       }
       check(g->fallbackReason().empty(), "factory Gpu preference: no fallback reason",
             g->fallbackReason());
+      check(g->lastField() == nullptr, "configured GPU factory: no device field before a solve");
+      check(g->describe().find("gpu") == 0 &&
+                g->describe().find("[precond=") != std::string::npos &&
+                g->describe().find("[chunk=") != std::string::npos,
+            "configured GPU factory forwards device and latch disclosure", g->describe());
+
+      const ConductionProblem problem = slabProblem();
+      const ConductionSolution configured = g->solve(problem);
+      check(configured.ok, "configured GPU factory: default-width solve converges", configured.error);
+      check(g->lastField() != nullptr, "configured GPU factory forwards the published device field");
+      const ConductionSolution explicitWidth = g->solve(problem, 8);
+      check(explicitWidth.ok, "configured GPU factory: explicit-width replay converges",
+            explicitWidth.error);
+      check(std::string(g->kind()) == "gpu" && g->fallbackReason().empty(),
+            "configured GPU factory: both solves remain on-device", g->fallbackReason());
+      check(g->describe().find("gpu") == 0 && g->lastField() != nullptr,
+            "configured GPU factory retains disclosure and device publication after replay");
+      check(!configured.T.empty() && configured.T.size() == explicitWidth.T.size() &&
+                std::memcmp(configured.T.data(), explicitWidth.T.data(),
+                            configured.T.size() * sizeof(double)) == 0,
+            "configured GPU factory: explicit CPU width leaves GPU field bytes unchanged");
+      check(configured.residualHistory.size() == explicitWidth.residualHistory.size() &&
+                (configured.residualHistory.empty() ||
+                 std::memcmp(configured.residualHistory.data(), explicitWidth.residualHistory.data(),
+                             configured.residualHistory.size() * sizeof(double)) == 0) &&
+                configured.iterations == explicitWidth.iterations &&
+                configured.residual == explicitWidth.residual,
+            "configured GPU factory: replay preserves residual history and iteration summary");
     }
     {
       const std::unique_ptr<ConductionBackend> c = makeConductionBackend(BackendPreference::Cpu);

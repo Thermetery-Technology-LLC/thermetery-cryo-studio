@@ -116,11 +116,15 @@ int runPlateE2eCommand(const Options& opts) {
     std::unique_ptr<cryo::conduction::ConductionBackend> loopBackend;
     if (opts.plateBackend == "gpu") {
       loopBackend =
-          cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu);
+          cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
+                                                  opts.cpuThreads);
       if (!loopBackend->fallbackReason().empty()) {
         std::fprintf(stderr, "plate-e2e: SKIP — %s\n", loopBackend->fallbackReason().c_str());
         return 125;
       }
+    } else {
+      loopBackend = cryo::conduction::makeConductionBackend(
+          cryo::conduction::BackendPreference::Cpu, opts.cpuThreads);
     }
     std::unique_ptr<cryo::PropsAPI> loopProps = cryo::makeCoolPropBackend();
     PlateLoopPrepResult prep = preparePlateLoopRun(*loopProps, loopRun->spec);
@@ -269,11 +273,15 @@ int runPlateE2eCommand(const Options& opts) {
   std::unique_ptr<cryo::conduction::ConductionBackend> syncBackend;
   if (opts.plateBackend == "gpu") {
     syncBackend =
-        cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu);
+        cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
+                                                opts.cpuThreads);
     if (!syncBackend->fallbackReason().empty()) {
       std::fprintf(stderr, "plate-e2e: SKIP — %s\n", syncBackend->fallbackReason().c_str());
       return 125;
     }
+  } else {
+    syncBackend = cryo::conduction::makeConductionBackend(
+        cryo::conduction::BackendPreference::Cpu, opts.cpuThreads);
   }
 
   if (opts.plateCoupled) {
@@ -415,6 +423,7 @@ int runPlateE2eCommand(const Options& opts) {
   // coupled path (which has its own mailbox, exercised by cryostudio::solver_thread). Skip it there.
   if (opts.plateAsync && !opts.plateCoupled) {
     SolverThread solver;
+    solver.setCpuThreadCount(opts.cpuThreads);
     if (syncBackend != nullptr) solver.setInjectedBackend(syncBackend.get());
     solver.submitPlateAuto(*input);
     std::optional<SolverThread::Done> done;
