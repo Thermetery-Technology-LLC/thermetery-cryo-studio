@@ -48,13 +48,16 @@ class CpuBackend final : public ConductionBackend {
       : reason_(std::move(fallbackReason)), defaultThreads_(defaultThreads) {}
   ConductionSolution solve(const ConductionProblem& problem, int threadCount) override {
     // Assembly is immutable/local, so concurrent callers need not wait for it (the topology
-    // cache serializes only its snapshot swap internally).  Only the retained pool and its
-    // single mutable job slot require serialization.
+    // cache serializes only its snapshot swap internally). The retained pool and scratch
+    // workspace require serialization, including releasing scratch after an early-out.
     AssembledSystem A = asmCache_.assemble(problem);
-    if (A.earlyOut) return A.solution;
     // ThreadPool has one mutable job slot, so serialize a shared backend's calls. This also
     // makes changing width atomic with respect to the solve that uses the replacement pool.
     std::lock_guard<std::mutex> lock(solveMutex_);
+    if (A.earlyOut) {
+      workspace_ = CpuWorkspace{};
+      return A.solution;
+    }
     const unsigned requestedWidth =
         resolveCpuThreadCount(threadCount > 0 ? threadCount : defaultThreads_, A.n);
     if (!pool_ || pool_->size() != requestedWidth)

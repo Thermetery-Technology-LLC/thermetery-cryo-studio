@@ -261,8 +261,10 @@ class ConductionBackend {
 ///   Cpu → the N1.2 deterministic CPU engine, always available (the CPU floor always ships).
 /// cpuThreadCount configures the CPU engine's default width, including GPU failure fallback.
 /// 0 uses CRYO_SOLVER_THREADS or automatic sizing; a positive solve(..., threadCount) still
-/// overrides this default. Auto starts from ceil(activeCells/32768), rounds down to a power
-/// of two below the min(logical CPUs, 32) cap, and uses that full cap when reached.
+/// overrides this default. Auto keeps grids below 16384 active cells serial, then combines a
+/// small pool of at most four workers with ceil(activeCells/32768) for wider pools. The wider
+/// budget rounds down to powers of two below the CPU cap; the full min(logical CPUs, 32) cap
+/// is retained when reached.
 /// This is an execution setting, independent of the physical problem and serialized design.
 std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference,
                                                        int cpuThreadCount = 0);

@@ -275,18 +275,25 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
   const double* diag = A.diag.data();
   const int32_t* nbTable = A.nbTable->data();
 
-  // Retain capacity across solves, including changing active sizes. Every vector element is
-  // overwritten before use, so an earlier solve never supplies an implicit warm start.
+  // Reuse equal-size scratch, but release mismatched buffers before ANY fresh allocation.
+  // Growing resize() geometrically otherwise retains almost twice the required capacity;
+  // shrinking resize() would keep an earlier large solve's memory indefinitely. Scratch has
+  // no state to preserve here, so allocation failure may leave valid empty/part-filled vectors:
+  // a later solve resets them again. Releasing first also avoids old+new scratch allocation peaks.
   auto& x = workspace.x;
   auto& r = workspace.r;
   auto& z = workspace.z;
   auto& p = workspace.p;
   auto& q = workspace.q;
+  const auto count = static_cast<size_t>(n);
+  for (auto* buffer : std::array{&x, &r, &z, &p, &q}) {
+    if (buffer->capacity() != count) std::vector<double>().swap(*buffer);
+  }
   x.assign(A.x0.begin(), A.x0.end());  // explicit initial guess, including any supplied warm start
-  r.resize(static_cast<size_t>(n));
-  z.resize(static_cast<size_t>(n));
-  p.resize(static_cast<size_t>(n));
-  q.resize(static_cast<size_t>(n));
+  r.resize(count);
+  z.resize(count);
+  p.resize(count);
+  q.resize(count);
 
   ConductionSolution sol;
   sol.excludedSolidCells = A.excludedSolidCells;

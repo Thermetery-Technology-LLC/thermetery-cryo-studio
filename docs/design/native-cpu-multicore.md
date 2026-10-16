@@ -48,11 +48,13 @@ also computes scratch `z` on the terminating iteration; convergence, returned fi
 history, breakdown checks, and iteration accounting keep their existing meaning. No
 preconditioner change is included.
 
-`CpuWorkspace` retains `x/r/z/p/q` capacity in the CPU backend under its existing solve mutex.
-Each solve assigns the explicit initial guess and overwrites scratch values before reading them;
-capacity reuse does not introduce an implicit warm start. Standalone and GPU fallback calls
-retain local workspace ownership. Pools are retained at their effective width and replaced when
-that width changes.
+`CpuWorkspace` reuses `x/r/z/p/q` allocations for equal active sizes under the backend's solve
+mutex. On a size change, all capacity-mismatched buffers are released before any replacement
+allocation. This prevents geometric growth and releases a previous larger solve's scratch;
+assembly early-outs release the workspace too. Each solve assigns the explicit initial guess
+and overwrites scratch values before reading them, so reuse does not introduce an implicit
+warm start. Standalone and GPU fallback calls retain local workspace ownership. Pools are
+retained at their effective width and replaced when that width changes.
 
 Pool shutdown explicitly stops, wakes, and joins workers while the job slot and atomics remain
 alive, including partial-construction unwinding. The worker vector is also declared last so it
@@ -66,11 +68,13 @@ The effective CPU solver width follows this precedence:
 1. A positive per-call `solve(..., threadCount)` override.
 2. A positive backend/session default, including `--cpu-threads N` or the Plate Lab field.
 3. A valid positive `CRYO_SOLVER_THREADS` process default, latched on first use.
-4. Automatic sizing: start from `ceil(activeCells / 32768)`, round down to a power of two
-   for balanced fixed-block reductions, and cap at `min(available logical processors, 32)`.
-   If that hardware cap is reached, retain its full width. An unavailable hardware count
-   resolves to one. This selects 16 workers at 500k/600k active cells and 32 at 4M on the
-   64-thread reference workstation after fusion.
+4. Automatic sizing keeps grids below 16,384 active cells serial. At that threshold it admits
+   a small pool of up to four workers, and takes the larger of this width and the original
+   wider-pool budget `ceil(activeCells / 32768)`. Round the wider budget down to a power of two
+   below its CPU cap; retain the full cap when reached. Both tiers respect
+   `min(available logical processors, 32)`; an unavailable hardware count resolves to one.
+   A 32k-cell grid can use four workers. The large-grid selections remain 16 workers at 500k/600k
+   active cells and 32 at 4M on the 64-thread reference workstation.
 
 The CLI/session setting accepts integers from 0 through 256; zero uses the process default or
 automatic sizing. Malformed or missing CLI values exit with status 2. Invalid environment values
@@ -196,11 +200,13 @@ allocation, cache-line traffic, setup/scatter, and periodic validation. Neither 
 this solver model measures memory-controller traffic; DRAM saturation has not been proved.
 The results support avoiding SMT oversubscription and reducing redundant vector passes.
 
-Retaining scratch storage keeps roughly 40 bytes per active cell of `x/r/z/p/q` capacity until
-the backend is released (about 610 MiB at 16M cells). It avoids repeated allocation and clearing
-but increases idle retained memory after a large solve. PR #69's extra conductance/diagonal
-storage is separate and unchanged. No NUMA placement, affinity, branch-level parallelism, or
-GPU kernel tuning is included.
+Equal-size scratch reuse keeps roughly 40 bytes per current active cell of `x/r/z/p/q` capacity
+(about 610 MiB at 16M cells). The regression fix releases mismatched capacities on the next
+size change, and releases all scratch on an assembly early-out or backend destruction. The
+initial implementation retained the largest capacity, including geometric growth on a small
+grid increase; the follow-up below records why this was changed. PR #69's extra conductance/
+diagonal storage is separate and unchanged. No NUMA placement, affinity, branch-level
+parallelism, or GPU kernel tuning is included.
 
 ### Validation evidence and open gates
 
@@ -236,3 +242,123 @@ Raw local evidence is under `cryo-multicore-audit/optimization/`: `baseline.csv`
 represents the final automatic policy. All explicit-width rows remain applicable. Capture
 binaries are retained for the mismatch. `bench.cpp`, `run_compare.py`, `final_auto.py`,
 `check_equivalence.py`, and `compare_large_capture.py` record the exact local harnesses.
+
+## Regression follow-up (2026-10-16)
+
+Review on an overclocked i7-8086K with overclocked RAM, 16 GiB system memory, and an RTX 3070 Ti
+found two resource-policy regressions in the original optimization. A 32k-cell solve was forced
+serial even when a four-worker pool was profitable. Persistent vectors also grew geometrically
+when the grid grew slightly and retained that excess after a smaller solve.
+
+The small-pool tier above fixes the serial cutoff while keeping the established large-grid
+budgets. No timing enters the runtime decision. Scratch now reuses allocations only at the
+current active size; all mismatched allocations are released before any replacement scratch
+is allocated. An assembly early-out clears scratch under the same solve mutex. The topology
+cache and worker-pool lifetime are unchanged.
+
+Small-grid timing used matched CMake Release libraries (GCC 16.2,
+`-O3 -DNDEBUG -ffp-contract=off`) and process affinity restricted to one, two, or four logical
+CPUs. The 32k fixture is a 40 x 40 x 20 solid grid with a 200 W bottom load and a top Robin
+boundary of 5000 W/m²K at 250 K; the per-face variant uses 130/390 W/mK material halves.
+Each case has nine converged solves in forward order and nine in reverse order. These are
+simulated process-affinity CPU budgets, not measurements on physically different processors.
+The first cold call in each process is included in the 18-sample median; no sample is discarded.
+PR #70 receives the corresponding explicit default width, while the
+original PR uses its automatic one-worker selection. The fixed one/two-CPU cases receive
+their selected widths; the fixed four-CPU case exercises the automatic setting itself.
+Medians across both orders were:
+
+| CPU budget | Operator | PR #70 (ms) | Original PR #72 (ms) | Fixed (ms) |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Scalar | 33.182 | 25.493 | 24.605 |
+| 1 | Per-face | 34.682 | 26.304 | 25.892 |
+| 2 | Scalar | 26.547 | 25.930 | 18.497 |
+| 2 | Per-face | 31.093 | 26.278 | 22.467 |
+| 4 | Scalar | 17.332 | 24.675 | 11.898 |
+| 4 | Per-face | 18.984 | 25.812 | 13.357 |
+
+A separate size ladder compared every allowed width from 1/2/4 on each simulated budget for
+both operators at 1,024, 2,048, 4,096, 8,192, 16,384, 32,000, 32,768, and 65,536 cells. Each
+profile warmed the backend before nine measurements, then the entire order was reversed
+(192 profiles). Ladder comparisons use the mean of the forward/reverse profile medians.
+The provisional 4,096-cells-per-worker rule was rejected: at 8,192 cells,
+two workers slowed the two-CPU scalar/per-face cases by 7.4%/8.5% relative to serial.
+At 16,384 cells, two workers improved those cases by 16%/13%; four workers improved the
+four-CPU cases by 41%/36%. The final activation threshold therefore keeps the smaller grids
+serial and admits the bounded pool at 16,384 cells. No timings or material values enter the
+runtime policy. All field hashes, iteration counts, and final residuals agree across the
+compared builds and widths; the numerical byte contract is also checked by the native tests.
+Raw CSVs and summaries are under `C:/Users/Administrator/tmp/cryo-policy-clean-results`,
+with harness sources `cryo-policy-ladder.cpp` and `cryo-policy-auto-compare.cpp` in its parent
+directory; `method.json` records affinity masks, build paths, and sample handling. No compiler,
+other native tests, or GPU workload was active during these timings.
+
+After rebuilding the final threshold, a boundary replay at 8,192, 16,383, 16,384, and 32,000
+cells passes all 216 field/history byte comparisons with cold single-thread solves across
+both operators and simulated one/two/four-CPU budgets. It also checks selected widths,
+iteration counts, and final residuals, exercising the actual automatic backend where its
+host-selected width fits the simulated budget. The remaining cases use the selected explicit
+width; policy unit tests separately cover each available-CPU count.
+
+A separate large-grid control compares the original PR #72 with the fixed Release library
+at twelve workers, using the checked-in `cpu_scaling` harness. Each process performs an
+unmeasured two-iteration warm-up followed by three solves of 100 fixed iterations; reversing
+the build order provides six samples per build and fixture. Assembly and pool startup are
+outside the measured interval, while local scratch allocation and field scatter are inside.
+No competing compiler, test, or benchmark process was detected during the control.
+
+| Operator | Active cells | Original PR #72 (ms) | Fixed (ms) | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar | 4,000,000 | 3106.0 | 3041.5 | -2.08% |
+| Per-face | 4,000,000 | 3775.4 | 3798.0 | +0.60% |
+| Scalar | 16,000,000 | 12087.6 | 11880.4 | -1.71% |
+
+These results preserve large-grid throughput; they do not establish a new kernel speedup.
+The per-face sample ranges overlap substantially (3734.8–3944.3 ms original,
+3719.9–4058.2 ms fixed), so its 0.60% median difference is within the observed variation.
+All 36 timed samples agree on field hashes and final residuals within each fixture.
+`C:/Users/Administrator/tmp/cryo-pr72-fixed-large-control.json` records the commands,
+binary hashes, timings, process CPU use, and load guard, with adjacent raw CSVs. The later
+small-grid threshold revision does not affect these explicit-width benchmark paths.
+
+Resource replay used the original PR head and fixed CMake Release libraries (GCC 16.2,
+`-O3 -DNDEBUG -ffp-contract=off`), twelve solver workers, and the active-size sequence
+4,000,000 → 4,080,000 → 1,000,000. Two CG iterations touch every scratch vector. These runs
+were resource checks during other build activity, so their elapsed time and working set are
+not used as performance evidence. Process-local private commitment after releasing the final
+fixture was:
+
+| Operator | Original PR | Fixed | Reduction |
+| --- | ---: | ---: | ---: |
+| Scalar | 314.42 MiB | 77.10 MiB | 237.32 MiB |
+| Per-face | 314.25 MiB | 77.31 MiB | 236.94 MiB |
+
+The fixed total includes roughly 38 MiB of scratch for the current 1M active cells plus the
+existing topology cache. A subsequent no-Robin job also releases approximately 153 MiB of
+scratch after a 4M-cell solve. Backend destruction releases the remaining cache. Private
+commitment is distinct from resident RAM; changing topology can still overlap assembly
+temporaries with the previous solve's scratch before the new active count is known.
+
+The focused workspace test checks scalar and per-face growth, shrink, regrowth, equal-size
+allocation reuse, changed inputs, and full field/history byte parity with cold single-thread
+solves. Policy tests cover serial and unavailable hardware, uneven CPU caps, transition
+boundaries, monotonic widths, saturation, and existing override precedence. Against the
+untouched PR these tests fail twelve capacity checks and six small-pool checks; their
+focused fixed builds pass. The determinism test also covers warm → assembly early-out → warm
+recovery. This follow-up does not diagnose the earlier Threadripper large-case determinism
+caveat.
+
+The follow-up Release build succeeds with GPU and native tests enabled and CoolProp disabled.
+The final full configured native run passes 187 of 188 tests in 111.80 seconds, with none
+disabled. All 133 CPU-labeled tests pass, including the new workspace and CPU determinism
+tests; numerical GPU tests and all 27 shader recompilation byte checks pass too. Its only failure is
+`gpu::window_lifecycle`: the cycle-demo assertion requires a ready properties engine, which
+is unavailable with CoolProp disabled. Relinking the application against the untouched PR
+conduction library reproduces the same failure and engine-boot message. Shader checks use
+exact glslang 16.3.0. CoolProp-specific tests were not configured in this follow-up build.
+The complete run is recorded in `C:/Users/Administrator/tmp/cryo-pr72-fix-final-ctest.log`.
+
+Local resource evidence is `C:/Users/Administrator/tmp/cryo-pr72-memory-fix-summary.json`, with
+the corresponding `cryo-pr72-memory-fix-{sizes,earlyout}-{original,fixed}-{scalar,perface}.csv`
+files. Numerical comparisons in those large probes are diagnostic field/history hashes and
+reported residual equality; the focused unit test performs full byte comparisons.

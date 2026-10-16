@@ -236,6 +236,15 @@ int main() {
     checkSameSolution(b8a, backend->solve(prob, 8),
                       "backend threads=8 after 64-thread rebuild remains byte-identical");
 
+    // An invalid job releases retained scratch. Re-entering CG afterwards must still use the
+    // problem's explicit initial guess and reproduce the cold solve.
+    const ConductionSolution earlyAfterWarm = backend->solve(singular, 8);
+    check(!earlyAfterWarm.ok && earlyAfterWarm.error == singularError &&
+              bytesEqual(early.T, earlyAfterWarm.T),
+          "warm backend preserves the no-Robin early-out result");
+    checkSameSolution(b8a, backend->solve(prob, 8),
+                      "backend rebuilds scratch after an assembly early-out");
+
     // By-construction block-shape invariance: the reduction uses K=256 fixed contiguous blocks
     // whose ranges are a pure function of n. Recompute them here and confirm 256 contiguous
     // blocks tile [0,n) with no dependence on any thread count.

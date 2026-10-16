@@ -14,6 +14,8 @@ class ThreadPool;
 
 /// Scratch storage retained by a CPU backend between solves. Every value used by a solve is
 /// overwritten before it is read; retaining capacity does not retain a numerical warm start.
+/// Equal-size solves reuse storage. A size change releases mismatched buffers before allocating
+/// the new size, bounding retained capacity to the current solve instead of the largest past one.
 /// A workspace, like its pool, must be used by only one solve at a time.
 struct CpuWorkspace {
   std::vector<double> x, r, z, p, q;

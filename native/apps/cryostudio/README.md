@@ -65,14 +65,16 @@ setting, or use the same option with headless plate, loop, and transient command
 are integers from `0` to `256`; malformed or missing values exit with status `2`. This execution
 setting is not saved into design files.
 
-Without an explicit width, automatic sizing starts from one thread per 32,768 active cells,
-rounded up, then rounds down to a power of two to balance the fixed reduction blocks. It caps
-the width at 32 or the available logical processors, whichever is smaller, retaining that full
-hardware cap when reached. On a 64-thread host this selects 16 workers at 500k active cells
-and 32 at 4M. The
-`CRYO_SOLVER_THREADS` environment variable can supply a process default (`0` for automatic,
-`1`–`256` for an explicit width); a positive session/CLI setting takes precedence. The environment
-setting is latched on first use in the process. The engine disclosure reports the CPU width used.
+Without an explicit width, automatic sizing keeps grids below 16,384 active cells serial,
+then admits a pool of up to four workers. It also uses a coarser one-worker-per-32,768-cell
+budget for wider pools, taking the larger width. The wider budget rounds down to powers of two
+to balance fixed reduction blocks, capped at 32 or the available logical processors, whichever
+is smaller. The full hardware cap is retained when reached. On a 64-thread host this selects
+four workers at 32k active cells, 16 at 500k,
+and 32 at 4M. The `CRYO_SOLVER_THREADS` environment variable can supply a process default
+(`0` for automatic, `1`–`256` for an explicit width); a positive session/CLI setting takes
+precedence. The environment setting is latched on first use in the process. The engine disclosure
+reports the CPU width used.
 The transient command retains its single-thread reference march and its default four-thread
 validation replay; a positive `--cpu-threads` replaces the replay width.
 
