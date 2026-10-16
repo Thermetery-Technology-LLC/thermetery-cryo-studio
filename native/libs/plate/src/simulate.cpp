@@ -287,6 +287,9 @@ cryo::PlateSimResult simulatePlateForward(
         spargs.neumann = neumann;
         spargs.appliedPower = appliedPower;
         spargs.backend = be;
+        // The orchestrator re-collects faces after sealing ports. Keep the prep's
+        // directional exclusion there too, including the ambient Robin set.
+        spargs.loadFaceMask = prep.anyFaceLoad ? &prep.loadFaceMask : nullptr;
         // E14/M0 (D-E13-21): the body trio, fed ONLY when bodies were actually placed. The gate is
         // `bodiesActive`, NOT `addedLayers > 0`: an IHS slab also augments the grid, and the
         // coupled orchestrators have always run it at baseLayers = 0 — feeding them the IHS
@@ -357,6 +360,7 @@ cryo::PlateSimResult simulatePlateForward(
         scargs.neumann = neumann;
         scargs.appliedPower = appliedPower;
         scargs.backend = be;
+        scargs.loadFaceMask = prep.anyFaceLoad ? &prep.loadFaceMask : nullptr;
         if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
           scargs.addedLayers = addedLayers;
           scargs.cellK = prep.cellK;
@@ -406,6 +410,7 @@ cryo::PlateSimResult simulatePlateForward(
       cargs.neumann = neumann;
       cargs.appliedPower = appliedPower;
       cargs.backend = be;
+      cargs.loadFaceMask = prep.anyFaceLoad ? &prep.loadFaceMask : nullptr;
       if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
         cargs.addedLayers = addedLayers;
         cargs.cellK = prep.cellK;

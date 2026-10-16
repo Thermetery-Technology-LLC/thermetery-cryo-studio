@@ -42,6 +42,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -720,6 +721,132 @@ void sideFaceOnABodyRowIsRefused() {
   check(crit, "(vi/D-E14-18) the code is registered Critical");
 }
 
+void faceLoadsAboveAnUndersideBody() {
+  for (const cryo::LoadFaceDir face : {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::NegX}) {
+    cryo::PlateSimInput in = boxInput(0.020, 0.020, 0.010, 1e-3);
+    cryo::SourceBodySpec body;
+    body.id = "underside-die";
+    body.x = body.y = 0.007;
+    body.w = body.d = 0.006;
+    body.h = 0.003;
+    body.power = 20.0;
+    in.sourceBodies.push_back(body);
+    // On +z these are (x,y); on -x they are (y,z). Both are on the PLATE, with
+    // no physical overlap with the body below z=0, despite overlapping as XY boxes.
+    in.load.sources.push_back(faceRect(face, 0.007, 0.007, 0.006,
+                                       face == cryo::LoadFaceDir::PosZ ? 0.006 : 0.002,
+                                       30.0, "plate-face"));
+    const sp::PreparedPlate p = prep(in);
+    check(!p.refusal.has_value(), "face/body: a plate top or side load can sit above an underside die");
+    check(countCode(p.warnings, "SOURCE_BODY_RECT_OVERLAP") == 0,
+          "face/body: the underside-only overlap guard does not reinterpret face coordinates as XY");
+    check(p.appliedPower == 50.0, "face/body: body and face load both apply their authored watts");
+  }
+}
+
+// Observe the actual Robin sets delivered by every channel Picard/polish solve. An
+// interior +z patch has just one exterior face per cell; a side patch also touches
+// the top edge, so compare face MULTIPLICITIES rather than excluding whole cells.
+class AmbientFaceAuditBackend final : public cc::ConductionBackend {
+ public:
+  explicit AmbientFaceAuditBackend(const sp::PreparedPlate& p)
+      : cpu_(cc::makeConductionBackend(cc::BackendPreference::Cpu)) {
+    for (const cc::RobinFace& f : p.robin)
+      if (f.h == 100.0 && f.Tf == 290.0) expected_[f.cell]++;
+  }
+  cc::ConductionSolution solve(const cc::ConductionProblem& problem, int = 0) override {
+    std::map<int64_t, int> actual;
+    for (const cc::RobinFace& f : problem.robin)
+      if (f.h == 100.0 && f.Tf == 290.0) actual[f.cell]++;
+    matches = matches && actual == expected_;
+    solves++;
+    return cpu_->solve(problem, 1);
+  }
+  const char* kind() const override { return cpu_->kind(); }
+  const std::string& fallbackReason() const override { return cpu_->fallbackReason(); }
+  bool matches{true};
+  int solves{0};
+
+ private:
+  std::unique_ptr<cc::ConductionBackend> cpu_;
+  std::map<int64_t, int> expected_;
+};
+
+void channelFaceLoadsExcludeAmbient() {
+  const nlohmann::json fixture =
+      ct::loadModuleCase("couple", "couple-sample-plate-synthetic").at("inputs");
+  const cryo::SatTable sat = fixture.at("satTable").get<cryo::SatTable>();
+  // Constant properties make the single-phase and supercritical fixtures independent
+  // of CoolProp. Only boundary ownership is under test; no correlation pins change.
+  cryo::LiquidPropTable liquid;
+  liquid.fluid = "TESTLIQUID";
+  liquid.pressure = 300000.0;
+  liquid.Tsat = 372.76;
+  for (int i = 0; i < 8; ++i) {
+    const double T = 290.0 + 10.0 * i;
+    liquid.T.push_back(T);
+    liquid.h.push_back(100000.0 + 4180.0 * (T - 290.0));
+    liquid.rho.push_back(1000.0);
+    liquid.mu.push_back(1e-3);
+    liquid.k.push_back(0.6);
+    liquid.cp.push_back(4180.0);
+  }
+  cryo::SupercriticalPropTable sc;
+  sc.fluid = "TESTSC";
+  sc.pressure = 8e6;
+  sc.Pcrit = 7.3773e6;
+  sc.Tpc = 310.0;
+  sc.cpMax = 4180.0;
+  sc.ipc = 183600.0;
+  sc.T = liquid.T;
+  sc.h = liquid.h;
+  sc.rho = liquid.rho;
+  sc.mu = liquid.mu;
+  sc.k = liquid.k;
+  sc.cp = liquid.cp;
+  for (const cryo::ChannelPhase phase : {cryo::ChannelPhase::TwoPhase,
+                                        cryo::ChannelPhase::SinglePhase,
+                                        cryo::ChannelPhase::Supercritical}) {
+    for (const cryo::LoadFaceDir face : {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::NegX}) {
+      cryo::PlateSimInput in;
+      in.mesh = cp::generateSamplePlate();
+      in.voxelSize = 1e-3;
+      in.material = cryo::PlateMaterial{"Copper", 390.0};
+      in.hCoolant = 5000.0;
+      in.Tcoolant = phase == cryo::ChannelPhase::TwoPhase ? 250.0 : 300.0;
+      in.wettedMode = cryo::WettedMode::InternalChannels;
+      in.hAmbient = 100.0;
+      in.Tambient = 290.0;
+      in.channels = fixture.at("channels").get<cryo::ChannelFlowSpec>();
+      in.channels->phase = phase;
+      if (phase != cryo::ChannelPhase::TwoPhase) {
+        in.channels->refrigerant = liquid.fluid;
+        in.channels->inletTemperature = 300.0;
+        in.channels->inletEnthalpy = 141800.0;
+      }
+      if (phase == cryo::ChannelPhase::Supercritical) {
+        in.channels->refrigerant = sc.fluid;
+        in.channels->inletPressure = sc.pressure;
+      }
+      in.load.sources.push_back(
+          face == cryo::LoadFaceDir::PosZ
+              ? faceRect(face, 0.010, 0.010, 0.040, 0.040, 100.0, "top")
+              : faceRect(face, 0.010, 0.006, 0.040, 0.002, 100.0, "side"));
+      const sp::PreparedPlate p = prep(in);
+      check(!p.refusal.has_value(), "channels/face: preparation succeeds");
+      if (p.refusal.has_value()) continue;
+      AmbientFaceAuditBackend backend(p);
+      const cryo::PlateSimResult r = cp::simulatePlate(in, sat, &backend, {}, liquid, sc);
+      check(r.ok && r.channels.has_value() && r.channels->phase.value_or(cryo::ChannelPhase::TwoPhase) == phase,
+            "channels/face: the requested coupled phase solves (no E0 fallback)");
+      check(backend.solves > 1 && backend.matches,
+            "channels/face: every coupled Robin set preserves the prep's per-face ambient exclusion");
+      check(r.loadPlacements.has_value() && r.loadPlacements->size() == 1 && r.totalPower == 100.0,
+            "channels/face: footprint reporting and applied power survive dispatch");
+    }
+  }
+}
+
 // --------------------------------------------------------------------------------------------
 // (vii) DEPTH / SKYLINE and (viii) FOOTPRINT QUANTIZATION.
 // --------------------------------------------------------------------------------------------
@@ -1133,6 +1260,8 @@ int main() {
     wettingDeltaMeasured();
     sideFaceDatumStability();
     sideFaceOnABodyRowIsRefused();
+    faceLoadsAboveAnUndersideBody();
+    channelFaceLoadsExcludeAmbient();
     skylineOnASteppedFace();
     overhangReportsQuantization();
     ramCase();

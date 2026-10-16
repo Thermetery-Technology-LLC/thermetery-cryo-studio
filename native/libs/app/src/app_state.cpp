@@ -65,8 +65,8 @@ ojson portRegionToOjson(const std::optional<PortRegion>& region) {
   return j;
 }
 
-// LoadMap -> ordered_json { sources: [ {x,y,w,d,power,label?,contactResistance?,tec?} ] } in the
-// HeatSourceRect field order (optional keys emitted only when present). Mirrors the web
+// LoadMap -> ordered_json { sources: [...] } in HeatSourceRect field order, including optional
+// label/contact/TEC/TIM/face keys only when present. Mirrors the web
 // serializeDesignFile, which stringifies the raw HeatSourceRect (tec rides on the load subtree).
 ojson loadMapToOjson(const LoadMap& load) {
   ojson sources = ojson::array();
@@ -99,6 +99,9 @@ ojson loadMapToOjson(const LoadMap& load) {
     // only when present so absent ⇒ byte-identical to pre-E8. Mirrors the web raw serialization.
     if (s.tim1R.has_value()) sj["tim1R"] = *s.tim1R;
     if (s.tim2R.has_value()) sj["tim2R"] = *s.tim2R;
+    // E14 (D-E14-6): the app writer owns this optional key, including for fresh/renamed sources
+    // that cannot inherit it from a matched backing-document node. Absent stays byte-identical.
+    if (s.face.has_value()) sj["face"] = std::string(toString(*s.face));
     sources.push_back(std::move(sj));
   }
   ojson j = ojson::object();

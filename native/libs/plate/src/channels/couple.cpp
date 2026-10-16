@@ -130,7 +130,7 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
   // take the AMBIENT Robin below — the die would be cooled by room air. 0 (every caller that does
   // not place bodies) ⇒ byte-identically the shipped isBottomPlane rule.
   const cc::BoundaryFaces faces = cc::collectBoundaryFaces(
-      gridView, cls, cc::WettedMode::InternalChannels, args.addedLayers);
+      gridView, cls, cc::WettedMode::InternalChannels, args.addedLayers, args.loadFaceMask);
 
   const LabelComponentsResult labeled = labelComponents(grid, cls);
   const std::vector<int32_t>& compId = labeled.compId;

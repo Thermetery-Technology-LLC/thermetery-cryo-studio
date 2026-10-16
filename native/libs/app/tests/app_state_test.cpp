@@ -3646,6 +3646,100 @@ void ihsBlockRoundTrips() {
   }
 }
 
+// E14 (D-E14-6): the app writer and document patcher both own the optional source face. The
+// core ADL adapter alone is insufficient: a fresh or renamed source has no document node from
+// which an omitted face could survive as an extension.
+void loadSourceFaceRoundTrips() {
+  using ojson = nlohmann::ordered_json;
+  const std::array<LoadFaceDir, 6> faces = {
+      LoadFaceDir::NegX, LoadFaceDir::PosX, LoadFaceDir::NegY,
+      LoadFaceDir::PosY, LoadFaceDir::NegZ, LoadFaceDir::PosZ};
+  for (const LoadFaceDir face : faces) {
+    AppState fresh;
+    HeatSourceRect source{0, 0, 0.01, 0.01, 100, std::string("die")};
+    source.face = face;
+    fresh.plate.load.sources = {source};
+    const std::string saved = fresh.serializeDesign();
+    const ojson doc = ojson::parse(saved);
+    check(doc.at("plate").at("load").at("sources").at(0).value("face", "") ==
+              std::string(toString(face)),
+          std::string("source face: fresh source persists ") + toString(face));
+    AppState reloaded;
+    check(reloaded.loadDesign(saved).ok && reloaded.plate.load.sources.size() == 1 &&
+              reloaded.plate.load.sources[0].face == face,
+          std::string("source face: fresh source reloads ") + toString(face));
+    check(reloaded.serializeDesign() == saved,
+          std::string("source face: byte-idempotent for ") + toString(face));
+  }
+
+  AppState untagged;
+  untagged.plate.load.sources = {
+      HeatSourceRect{0, 0, 0.01, 0.01, 100, std::string("die")}};
+  const std::string absent = untagged.serializeDesign();
+  ojson authored = ojson::parse(absent);
+  check(!authored.at("plate").at("load").at("sources").at(0).contains("face"),
+        "source face: an untagged source emits no face key");
+  AppState absentReload;
+  check(absentReload.loadDesign(absent).ok &&
+            !absentReload.plate.load.sources[0].face.has_value() &&
+            absentReload.serializeDesign() == absent,
+        "source face: absent stays absent and byte-identical through reload");
+
+  authored["plate"]["load"]["sources"][0]["foreignSource"] =
+      ojson{{"keep", "source-extension"}};
+  const ojson foreign = authored["plate"]["load"]["sources"][0]["foreignSource"];
+  AppState added;
+  check(added.loadDesign(authored.dump(2)).ok,
+        "source face: untagged document with extension loads");
+  added.plate.load.sources[0].face = LoadFaceDir::PosZ;
+  const ojson addedDoc = ojson::parse(added.serializeDesign());
+  const ojson& addedSource = addedDoc.at("plate").at("load").at("sources").at(0);
+  check(addedSource.value("face", "") == "+z" && addedSource.at("foreignSource") == foreign,
+        "source face: adding a face patches the document while preserving extensions");
+
+  authored["plate"]["load"]["sources"][0]["face"] = "+z";
+  const std::string withFace = authored.dump(2);
+  AppState changed;
+  check(changed.loadDesign(withFace).ok &&
+            changed.plate.load.sources[0].face == LoadFaceDir::PosZ,
+        "source face: tagged document reifies the face");
+  check(changed.serializeDesign() == withFace,
+        "source face: untouched tagged document stays byte-identical with foreign keys");
+  changed.plate.load.sources[0].face = LoadFaceDir::NegX;
+  const ojson changedDoc = ojson::parse(changed.serializeDesign());
+  const ojson& changedSource = changedDoc.at("plate").at("load").at("sources").at(0);
+  check(changedSource.value("face", "") == "-x" &&
+            changedSource.at("foreignSource") == foreign,
+        "source face: changing a face replaces the old value and preserves extensions");
+
+  AppState cleared;
+  check(cleared.loadDesign(withFace).ok, "source face: clear fixture loads");
+  cleared.plate.load.sources[0].face.reset();
+  const std::string clearedSaved = cleared.serializeDesign();
+  const ojson clearedDoc = ojson::parse(clearedSaved);
+  const ojson& clearedSource = clearedDoc.at("plate").at("load").at("sources").at(0);
+  check(!clearedSource.contains("face") && clearedSource.at("foreignSource") == foreign,
+        "source face: clearing erases the owned key and preserves extensions");
+  AppState clearedReload;
+  check(clearedReload.loadDesign(clearedSaved).ok &&
+            !clearedReload.plate.load.sources[0].face.has_value(),
+        "source face: clearing survives reload as the legacy underside placement");
+
+  AppState renamed;
+  check(renamed.loadDesign(withFace).ok, "source face: rename fixture loads");
+  renamed.plate.load.sources[0].label = "renamed die";
+  const std::string renamedSaved = renamed.serializeDesign();
+  const ojson renamedDoc = ojson::parse(renamedSaved);
+  const ojson& renamedSource = renamedDoc.at("plate").at("load").at("sources").at(0);
+  check(renamedSource.value("face", "") == "+z" &&
+            renamedSource.at("label") == "renamed die",
+        "source face: renaming a labeled source retains its modeled face");
+  AppState renamedReload;
+  check(renamedReload.loadDesign(renamedSaved).ok &&
+            renamedReload.plate.load.sources[0].face == LoadFaceDir::PosZ,
+        "source face: renamed source reopens on its original face");
+}
+
 // Open-core compatibility: editing a modeled native plate field must not destructively rewrite
 // extensions the native app does not model. This exercises all three preservation levels, nested
 // modeled objects, plus source deletion/reordering through the label-first matching policy.
@@ -4518,6 +4612,7 @@ void run() {
   v5SchemaRoundTrips();
   commandedChargeRoundTrips();
   ihsBlockRoundTrips();
+  loadSourceFaceRoundTrips();
   unknownPlateKeysSurviveKnownEdits();
   bathUiKeysRoundTrip();
   bathLoopEmitAndCoercion();

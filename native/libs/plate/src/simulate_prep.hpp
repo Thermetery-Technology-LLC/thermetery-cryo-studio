@@ -596,6 +596,10 @@ inline PreparedPlate preparePlate(
         continue;
       }
       for (const cryo::HeatSourceRect& rect : input.load.sources) {
+        // Only underside loads can land on a body's bottom face. A +z load is on
+        // the opposite plate surface; a side rect uses (y,z) or (x,z), not (x,y).
+        // Body-owned side faces are rejected after placement below.
+        if (isFaceLoad(rect)) continue;
         if (!(rect.w > 0) || !(rect.d > 0)) continue;
         const bool separate = rect.x + rect.w <= b.x || b.x + b.w <= rect.x ||
                               rect.y + rect.d <= b.y || b.y + b.d <= rect.y;

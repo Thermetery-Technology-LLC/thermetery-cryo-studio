@@ -5,7 +5,12 @@
  */
 import { selectWorkerStatus, useAppStore } from '../../store/appStore';
 import type { PlateChannelsUI } from '../../store/appStore';
-import { solveForSourceLabels, type PlateJetDrive, type PlateJetUI } from '../../store/plateInput';
+import {
+  selectFaceLoadBlock,
+  solveForSourceLabels,
+  type PlateJetDrive,
+  type PlateJetUI,
+} from '../../store/plateInput';
 import { FLOODED_JET_COUNT_MAX } from '../../engine/types';
 import { fmt, fmtT, fromBar, fromC, fromCm3, fromMm, toBar, toC, toCm3, toGs, toMm } from '../units';
 import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/materialPresets';
@@ -113,7 +118,8 @@ export default function ControlsPanel() {
   // ceiling (2M); a loaded design may carry more (preserved by the sanitizer) — hence the caution.
   const activeSolidCap = plate.maxSolidCells ?? MAX_SOLID_CELLS;
 
-  const canRun = plate.mesh !== null && workerStatus === 'ready' && !plate.running;
+  const faceLoadBlock = selectFaceLoadBlock(plate.load);
+  const canRun = plate.mesh !== null && workerStatus === 'ready' && !plate.running && !faceLoadBlock;
   const progressPct = plate.progress?.pct ?? null;
   const solveForLabels = solveForSourceLabels(plate.load);
   // E4/P3 M2: a commanded compressor charge (fromCycle source, solved cycle) drives the
@@ -843,12 +849,13 @@ export default function ControlsPanel() {
         ) : null}
       </div>
 
+      {faceLoadBlock ? <p className="warn-text" role="alert">{faceLoadBlock}</p> : null}
       <button
         type="button"
         className="run-btn"
         disabled={!canRun}
         onClick={() => void runPlate()}
-        title={plate.mesh ? undefined : 'Load a mesh first'}
+        title={faceLoadBlock ?? (plate.mesh ? undefined : 'Load a mesh first')}
       >
         {plate.running ? 'Solving…' : 'Run plate sim'}
       </button>

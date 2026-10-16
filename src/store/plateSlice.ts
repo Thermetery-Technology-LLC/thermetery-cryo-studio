@@ -15,6 +15,7 @@ import {
   selectEffectiveChannelSpec,
   selectEffectiveFloodedSpec,
   selectEffectiveTcoolant,
+  selectFaceLoadBlock,
   selectTotalLoad,
 } from './plateInput';
 import {
@@ -257,7 +258,20 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
       const state = get();
       const { plateInputRevision } = state;
       const input = derivePlateInput(state);
-      if (!input) return;
+      if (!input) {
+        const faceBlock = selectFaceLoadBlock(state.plate.load);
+        if (state.plate.mesh && faceBlock && !state.plate.running) {
+          set({
+            plate: {
+              ...state.plate,
+              result: errorResult(faceBlock),
+              resultPresentationProvenance: null,
+              progress: null,
+            },
+          });
+        }
+        return;
+      }
       // Coupled routing (D-V5-2 / D-V6-3): a From-cycle flooded pool is bound by the attached cycle,
       // not just the plate — re-solve the CYCLE. AUTOMATIC (no toggle) when the pool state came from
       // the cycle: wettedMode floodedPool ∧ channels.source fromCycle ∧ input.flooded resolved

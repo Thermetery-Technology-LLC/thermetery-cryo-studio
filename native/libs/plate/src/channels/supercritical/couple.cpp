@@ -128,7 +128,8 @@ SupercriticalCoupleOutcome runSupercriticalChannels(const SupercriticalCoupleArg
   const cc::BoundaryFaces faces =
       // E14/M0 (D-E13-21 breakage 1): the D-E8γ-1 load-face region — body faces are adiabatic,
       // never ambient. 0 (no bodies placed) ⇒ byte-identically the shipped isBottomPlane rule.
-      cc::collectBoundaryFaces(gridView, cls, cc::WettedMode::InternalChannels, args.addedLayers);
+      cc::collectBoundaryFaces(gridView, cls, cc::WettedMode::InternalChannels, args.addedLayers,
+                               args.loadFaceMask);
 
   const LabelComponentsResult labeled = labelComponents(grid, cls);
   const std::vector<int32_t>& compId = labeled.compId;

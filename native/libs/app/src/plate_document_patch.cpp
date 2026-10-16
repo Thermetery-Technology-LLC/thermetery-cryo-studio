@@ -247,6 +247,7 @@ void patchLoadSource(ojson& target, const ojson& desired) {
   patch.object(desired, "tec", patchTecSpec);
   static constexpr const char* kTimKeys[] = {"tim1R", "tim2R"};
   patch.members(desired, kTimKeys, std::size(kTimKeys));
+  patch.member(desired, "face");
   patch.object(desired, "powerProfile", patchPowerProfile);
 }
 

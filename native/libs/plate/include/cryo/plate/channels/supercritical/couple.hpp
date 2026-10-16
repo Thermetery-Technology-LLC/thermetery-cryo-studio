@@ -46,6 +46,8 @@ struct SupercriticalCoupleArgs {
   std::shared_ptr<const std::vector<double>> cellK;
   /// Contact interfaces placed IN the matrix (D-E13-4). Empty ⇒ untouched.
   std::vector<cryo::conduction::InterfaceFace> interfaces;
+  /// E14/M2: borrowed per-(cell,dir) load exclusion; null preserves the shipped face set.
+  const std::vector<std::uint8_t>* loadFaceMask{nullptr};
 };
 
 struct SupercriticalCoupleOutcome {
