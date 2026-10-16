@@ -368,17 +368,95 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   // register and one from memory. b is NOT reassigned — the Robin sum standing in it IS the old
   // `b[m] = sumHAT[m]`, so the E9 mass add below (and the Neumann scatter after this block)
   // land on the same running value, in the same order, that they always did.
+  // E13/P1 (D-E13-6/7): the PER-FACE operator, selected iff the problem carries a per-cell k
+  // and/or interface faces. The scalar fold below stays the verbatim original as a SEPARATE
+  // branch (never "uniform Gf": a sum of six equal G's is not guaranteed bit-equal to G·deg).
+  const bool perCellK = problem.cellK && !problem.cellK->empty();
+  const bool perCellRhoCp = massPrevT && problem.cellRhoCp && !problem.cellRhoCp->empty();
+  const bool perFace = perCellK || !problem.interfaces.empty();
+  std::vector<double> Gf;
+  std::vector<double> diagScalar;
+  if (perFace) {
+    diagScalar.assign(static_cast<size_t>(n), 0.0);
+    const std::vector<int32_t>& nbt = *t.nbTable;
+    const std::vector<double>* K = perCellK ? problem.cellK.get() : nullptr;
+    const double kUniform = problem.k;
+    Gf.assign(static_cast<size_t>(n) * 6, 0.0);
+    // Face conductances dx·harmonic(k_a, k_b), equal k reproducing k·dx exactly. PARALLEL per m:
+    // disjoint writes, and a face computed from either side yields the same double.
+    {
+      BlockedFor sweep(static_cast<size_t>(n));
+      sweep.run([&](std::size_t, std::size_t lo, std::size_t hi) {
+        for (int64_t m = static_cast<int64_t>(lo); m < static_cast<int64_t>(hi); m++) {
+          const size_t base = static_cast<size_t>(m) * 6;
+          const double ka =
+              K ? (*K)[static_cast<size_t>(t.activeIdx[static_cast<size_t>(m)])] : kUniform;
+          for (int d = 0; d < 6; d++) {
+            const int32_t mb = nbt[base + static_cast<size_t>(d)];
+            if (mb < 0) continue;
+            const double kb =
+                K ? (*K)[static_cast<size_t>(t.activeIdx[static_cast<size_t>(mb)])] : kUniform;
+            const double kh = (ka == kb) ? ka : (2.0 * ka * kb) / (ka + kb);
+            Gf[base + static_cast<size_t>(d)] = kh * dx;
+          }
+        }
+      });
+    }
+    // Interface faces: SERIAL in list order; both half-faces take the ONE computed conductance
+    // (SPD). Non-adjacent pairs, excluded cells and invalid R″ are skipped.
+    for (const InterfaceFace& itf : problem.interfaces) {
+      if (itf.a < 0 || itf.b < 0 || itf.a >= total || itf.b >= total) continue;
+      const int32_t m = active[static_cast<size_t>(itf.a)];
+      const int32_t mb = active[static_cast<size_t>(itf.b)];
+      if (m < 0 || mb < 0) continue;
+      if (!(itf.resistance >= 0) || !isFinite(itf.resistance)) continue;
+      int d = -1;
+      for (int dd = 0; dd < 6; dd++) {
+        if (nbt[static_cast<size_t>(m) * 6 + static_cast<size_t>(dd)] == mb) {
+          d = dd;
+          break;
+        }
+      }
+      if (d < 0) continue;
+      const size_t fa = static_cast<size_t>(m) * 6 + static_cast<size_t>(d);
+      const size_t fb = static_cast<size_t>(mb) * 6 + static_cast<size_t>(d ^ 1);  // opposite dir
+      const double Rf = itf.resistance * 1e-6 / (dx * dx);  // K/W across one dx² face
+      const double g = 1.0 / (1.0 / Gf[fa] + Rf);
+      Gf[fa] = g;
+      Gf[fb] = g;
+    }
+  }
   {
     BlockedFor sweep(static_cast<size_t>(n));
     sweep.run([&](std::size_t, std::size_t lo, std::size_t hi) {
       for (int64_t m = static_cast<int64_t>(lo); m < static_cast<int64_t>(hi); m++) {
-        diag[static_cast<size_t>(m)] =
-            G * static_cast<double>(t.deg[static_cast<size_t>(m)]) + diag[static_cast<size_t>(m)];
+        if (perFace) {
+          // diag = Σ_f Gf in fixed face order (missing faces are exact zeros), then the Robin sum
+          // the walk left in place — the same read-modify-write shape as the scalar fold.
+          const size_t base = static_cast<size_t>(m) * 6;
+          const double s =
+              ((((Gf[base] + Gf[base + 1]) + Gf[base + 2]) + Gf[base + 3]) + Gf[base + 4]) +
+              Gf[base + 5];
+          const double robinSum = diag[static_cast<size_t>(m)];
+          diag[static_cast<size_t>(m)] = s + robinSum;
+          // The preconditioner's scalar-family diagonal (assemble.hpp): the exact scalar fold on
+          // the same Robin sum, so MG/Chebyshev keep operating on a consistent SPD scalar system.
+          diagScalar[static_cast<size_t>(m)] =
+              G * static_cast<double>(t.deg[static_cast<size_t>(m)]) + robinSum;
+        } else {
+          diag[static_cast<size_t>(m)] =
+              G * static_cast<double>(t.deg[static_cast<size_t>(m)]) + diag[static_cast<size_t>(m)];
+        }
         if (massPrevT) {
           // E9/α (D-E9-3): diag[m] += mC; b[m] += mC·Tⁿ[idx] — SPD preserved (diag grows).
-          diag[static_cast<size_t>(m)] += mC;
-          b[static_cast<size_t>(m)] +=
-              mC * (*massPrevT)[static_cast<size_t>(t.activeIdx[static_cast<size_t>(m)])];
+          // E13/P1 (D-E13-7): a per-cell ρcp replaces the scalar coefficient for THAT cell only.
+          const int64_t idx = t.activeIdx[static_cast<size_t>(m)];
+          const double mCell =
+              perCellRhoCp ? ((*problem.cellRhoCp)[static_cast<size_t>(idx)] * dx * dx * dx) / dtStep
+                           : mC;
+          diag[static_cast<size_t>(m)] += mCell;
+          if (perFace) diagScalar[static_cast<size_t>(m)] += mCell;
+          b[static_cast<size_t>(m)] += mCell * (*massPrevT)[static_cast<size_t>(idx)];
         }
       }
     });
@@ -424,6 +502,8 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   A.earlyOut = false;
   A.n = n;
   A.G = G;
+  A.Gf = std::move(Gf);  // E13/P1: empty on the scalar path
+  A.diagScalar = std::move(diagScalar);
   A.diag = std::move(diag);
   A.b = std::move(b);
   A.nbTable = t.nbTable;

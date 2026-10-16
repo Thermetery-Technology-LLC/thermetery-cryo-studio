@@ -619,7 +619,9 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   {
     char* base = static_cast<char*>(ar.upStaging.mapped);
     std::memcpy(base + 0 * vecBytes, A.x0.data(), vecBytes);
-    std::memcpy(base + 1 * vecBytes, A.diag.data(), vecBytes);
+    // E13/P1: on a per-face arena the DIAG slot carries the SCALAR-family diagonal for the
+    // preconditioner (assemble.hpp diagScalar); the TRUE diagonal rides DIAGT (staged below).
+    std::memcpy(base + 1 * vecBytes, ar.gfActive ? A.diagScalar.data() : A.diag.data(), vecBytes);
     std::memcpy(base + 2 * vecBytes, A.b.data(), vecBytes);
     // SCAL = {0,…,0, G, 0} (the CG scalars, host init) + the Chebyshev coefficient RUN(S) for
     // the LATCHED mode — unread when the latched mode is jacobi. In MG mode the base-7 region
@@ -636,6 +638,12 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
       fillChebCoefficients(scalInit, chebDegree_, chebAlpha_);
     }
     std::memcpy(base + 3 * vecBytes + nbBytes, scalInit, kScalBytes);
+    if (ar.gfActive) {
+      // E13/P1: per-face conductances + the true diagonal, per solve (values, like diag/b).
+      const VkDeviceSize gfBytes = static_cast<VkDeviceSize>(n) * 6 * sizeof(double);
+      std::memcpy(base + 3 * vecBytes + nbBytes + kScalBytes, A.Gf.data(), gfBytes);
+      std::memcpy(base + 3 * vecBytes + nbBytes + kScalBytes + gfBytes, A.diag.data(), vecBytes);
+    }
     // No-op on HOST_COHERENT types; required on non-coherent ones (VMA host-access flags
     // guarantee HOST_VISIBLE only).
     vmaFlushAllocation(ctx.allocator(), ar.upStaging.allocation, 0, VK_WHOLE_SIZE);
@@ -779,7 +787,12 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
 
 bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& problem,
                             std::string& reason) {
-  if (arena_.valid && arena_.topoTag == A.nbTable && arena_.n == A.n) return true;
+  // E13/P1: the recorded fine kernels differ between a scalar and a per-face arena, so the
+  // per-face flag is part of the arena key (GF/DIAGT themselves are per-solve VALUES, staged
+  // like diag — a same-topology solve with a different TIM R″ reuses the arena).
+  const bool wantGf = !A.Gf.empty();
+  if (arena_.valid && arena_.topoTag == A.nbTable && arena_.n == A.n && arena_.gfActive == wantGf)
+    return true;
   destroyArena();
 
   DeviceArena& ar = arena_;
@@ -788,10 +801,16 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   const uint32_t n32 = static_cast<uint32_t>(n);
   const VkDeviceSize vecBytes = static_cast<VkDeviceSize>(n) * sizeof(double);
   const VkDeviceSize nbBytes = static_cast<VkDeviceSize>(n) * 6 * sizeof(int32_t);
-  const VkDeviceSize upBytes = 3 * vecBytes + nbBytes + kScalBytes;
+  // E13/P1: a per-face arena appends GF (6n) + DIAGT (n) to the staging layout AFTER the
+  // existing regions, so every scalar offset is untouched. Both are per-solve values.
+  ar.gfActive = wantGf;
+  const VkDeviceSize gfBytes = wantGf ? static_cast<VkDeviceSize>(n) * 6 * sizeof(double) : 0;
+  const VkDeviceSize upBytes = 3 * vecBytes + nbBytes + kScalBytes + gfBytes + (wantGf ? vecBytes : 0);
 
   // ---- device + staging buffers ---------------------------------------------------------------
-  if (!ctx.createDeviceBuffer(vecBytes, ar.X, reason) ||
+  if ((wantGf && (!ctx.createDeviceBuffer(gfBytes, ar.GF, reason) ||
+                  !ctx.createDeviceBuffer(vecBytes, ar.DIAGT, reason))) ||
+      !ctx.createDeviceBuffer(vecBytes, ar.X, reason) ||
       !ctx.createDeviceBuffer(vecBytes, ar.R, reason) ||
       !ctx.createDeviceBuffer(vecBytes, ar.Z, reason) ||
       !ctx.createDeviceBuffer(vecBytes, ar.P, reason) ||
@@ -1043,24 +1062,38 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
       bufs[19] = ar.MG_PARENT.buffer;
       bufs[20] = ar.MG_INTM.buffer;
     }
-    const uint32_t writeCount = ar.mgActive ? kNumBindings : 11u;
+    if (ar.gfActive) {
+      bufs[21] = ar.GF.buffer;
+      bufs[22] = ar.DIAGT.buffer;
+    }
+    // Written bindings: 0..10 always; 11..20 iff the V-cycle is recorded; 21..22 iff the
+    // per-face fine kernels are recorded (E13/P1). The set is non-contiguous, hence a list —
+    // still one explicit write per backed binding, never an aggregate that could zero-fill.
+    uint32_t bindingList[kNumBindings];
+    uint32_t writeCount = 0;
+    for (uint32_t i = 0; i < 11u; i++) bindingList[writeCount++] = i;
+    if (ar.mgActive)
+      for (uint32_t i = 11u; i < 21u; i++) bindingList[writeCount++] = i;
+    if (ar.gfActive)
+      for (uint32_t i = 21u; i < 23u; i++) bindingList[writeCount++] = i;
     VkDescriptorBufferInfo infos[kNumBindings];
     VkWriteDescriptorSet writes[kNumBindings];
-    for (uint32_t i = 0; i < writeCount; i++) {
+    for (uint32_t w = 0; w < writeCount; w++) {
+      const uint32_t i = bindingList[w];
       if (bufs[i] == VK_NULL_HANDLE) {
         reason = "internal error: descriptor binding " + std::to_string(i) +
                  " has no backing buffer (writeCount " + std::to_string(writeCount) + ")";
         destroyArena();
         return false;
       }
-      infos[i] = {bufs[i], 0, VK_WHOLE_SIZE};
-      writes[i] = VkWriteDescriptorSet{};
-      writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-      writes[i].dstSet = descriptorSet_;
-      writes[i].dstBinding = i;
-      writes[i].descriptorCount = 1;
-      writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-      writes[i].pBufferInfo = &infos[i];
+      infos[w] = {bufs[i], 0, VK_WHOLE_SIZE};
+      writes[w] = VkWriteDescriptorSet{};
+      writes[w].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[w].dstSet = descriptorSet_;
+      writes[w].dstBinding = i;
+      writes[w].descriptorCount = 1;
+      writes[w].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      writes[w].pBufferInfo = &infos[w];
     }
     ctx.fn().vkUpdateDescriptorSets(ctx.device(), writeCount, writes, 0, nullptr);
   }
@@ -1311,6 +1344,14 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
     }
     c.srcOffset = 3 * vecBytes + nbBytes; c.size = kScalBytes;
     ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.SCAL.buffer, 1, &c);
+    if (ar.gfActive) {
+      // E13/P1: per-solve GF + DIAGT (values, like diag) — copied in BOTH init variants.
+      const VkDeviceSize gfBytes = static_cast<VkDeviceSize>(n) * 6 * sizeof(double);
+      c.srcOffset = 3 * vecBytes + nbBytes + kScalBytes; c.size = gfBytes;
+      ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.GF.buffer, 1, &c);
+      c.srcOffset = 3 * vecBytes + nbBytes + kScalBytes + gfBytes; c.size = vecBytes;
+      ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.DIAGT.buffer, 1, &c);
+    }
     ctx.fn().vkCmdFillBuffer(initCb, ar.R.buffer, 0, VK_WHOLE_SIZE, 0);
     ctx.fn().vkCmdFillBuffer(initCb, ar.Z.buffer, 0, VK_WHOLE_SIZE, 0);
     ctx.fn().vkCmdFillBuffer(initCb, ar.P.buffer, 0, VK_WHOLE_SIZE, 0);
@@ -1354,7 +1395,8 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
         fullBarrier(ctx, initCb);
       }
     }
-    dispatchKernel(initCb, ctx, CgKernel::InitResidual, pcN, kNGroups);  // r = b − A·x0
+    dispatchKernel(initCb, ctx, ar.gfActive ? CgKernel::InitResidualGf : CgKernel::InitResidual,
+                   pcN, kNGroups);  // r = b − A·x0 (E13/P1: the per-face sibling when GF is set)
     fullBarrier(ctx, initCb);
     // z = M⁻¹r + {r·z, r·r} partials (latched mode). The dispatch count is an arena fact — the
     // recorded sequence is identical in every variant and in every chunk iteration.
@@ -1393,7 +1435,8 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
                                      0, 1, &descriptorSet_, 0, nullptr);
     const CgPush pcN{n32, 0, 0, 0};
     for (int64_t k = 0; k < iters; k++) {
-      dispatchKernel(cb, ctx, CgKernel::Stencil, pcN, kNGroups);    // q = A·p
+      dispatchKernel(cb, ctx, ar.gfActive ? CgKernel::StencilGf : CgKernel::Stencil, pcN,
+                     kNGroups);  // q = A·p (E13/P1: the per-face sibling when GF is set)
       fullBarrier(ctx, cb);
       dispatchKernel(cb, ctx, CgKernel::Dot1Pq, pcN, kNGroups);     // p·q partials
       fullBarrier(ctx, cb);
@@ -1442,7 +1485,8 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
     ctx.fn().vkCmdBindDescriptorSets(ar.finalCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
                                      0, 1, &descriptorSet_, 0, nullptr);
     const CgPush pcN{n32, 0, 0, 0};
-    dispatchKernel(ar.finalCb, ctx, CgKernel::TrueResidual, pcN, kNGroups);  // (b − A·x)² partials
+    dispatchKernel(ar.finalCb, ctx, ar.gfActive ? CgKernel::TrueResidualGf : CgKernel::TrueResidual,
+                   pcN, kNGroups);  // (b − A·x)² partials (E13/P1: per-face sibling when GF is set)
     fullBarrier(ctx, ar.finalCb);
     dispatchKernel(ar.finalCb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotRr, 0}, 1);
     fullBarrier(ctx, ar.finalCb);
@@ -1472,7 +1516,8 @@ void GpuBackend::destroyArena() {
                        &arena_.rrStaging, &arena_.xStaging, &arena_.MG_R,
                        &arena_.MG_Z,      &arena_.MG_T,     &arena_.MG_S,
                        &arena_.MG_DIAG,   &arena_.MG_NB,    &arena_.MG_MULT,
-                       &arena_.MG_CHILD,  &arena_.MG_PARENT, &arena_.MG_INTM};
+                       &arena_.MG_CHILD,  &arena_.MG_PARENT, &arena_.MG_INTM,
+                       &arena_.GF,        &arena_.DIAGT};  // E13/P1 (null unless per-face)
   for (GpuBuffer* b : bufs)
     if (b->buffer != VK_NULL_HANDLE) ctx.destroyBuffer(*b);
   VkCommandBuffer all[] = {arena_.initFullCb, arena_.initWarmCb, arena_.chunkCb,

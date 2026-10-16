@@ -51,11 +51,26 @@ Twenty-one f64 compute kernels implementing preconditioned CG on the voxel-condu
 | 18 | MG_CHILD | int[]   | 8·Σ_{l≥1} n_l | pooled child tables, indexed by the COARSE cell, fixed slot order `di + 2·dj + 4·dk`, −1 = empty |
 | 19 | MG_PARENT | int[]  | Σ_{l<c} n_l | pooled parent maps; spans the levels that HAVE a parent (level 0 included, at offset 0) — never −1 |
 | 20 | MG_INTM | double[] | Σ_{l≥1} n_l | pooled `intMult_l`, the telescoping term of the diag recursion |
+| 21 | GF   | double[]    | 6·n         | E13/P1 per-face conductances, `nbTable` order (host `AssembledSystem::Gf`: `dx·harmonic(k)` per face, TIM faces in series) — read ONLY by the three `_gf` fine kernels |
+| 22 | DIAGT | double[]   | n           | E13/P1 the TRUE diagonal `Σ_f GF + ΣhA (+ mC)` for the `_gf` fine kernels; on a per-face arena binding 5 (`DIAG`) carries the SCALAR-family diagonal `G·deg + ΣhA (+ mC)` for the preconditioner instead |
 
 Bindings 11..20 are backed ONLY when a multigrid V-cycle is actually recorded (c ≥ 1). In
 Jacobi, Chebyshev and DEGENERATE-multigrid arenas they are left unwritten, which is legal
 precisely because no recorded pipeline statically uses them. Per-level base offsets are
 host-precomputed and PUSHED (`offFine`/`offCoarse`/`spare`); the pools are never re-bound.
+
+Bindings 21..22 (E13/P1, D-E13-6) are backed ONLY on a PER-FACE arena — one whose assembled
+system carries `Gf`. There the three FINE kernels are recorded as their `_gf` siblings
+(`cg_stencil_gf`, `cg_init_residual_gf`, `cg_true_residual_gf`: identical stencils reading
+`GF[6i+k]` for `G` and `DIAGT` for `DIAG`), so the outer PCG iterates the TRUE per-face
+operator, while EVERY preconditioner kernel (Jacobi `cg_precond_dot1`, the Chebyshev run, the
+whole multigrid V-cycle incl. `mg_diag_restrict`) is untouched and keeps the scalar family
+(`DIAG` = scalar-family diagonal, `SCAL[6] = G`). The preconditioner is therefore inexact for a
+per-face problem — PCG still converges to the true solution; only the iteration count moves —
+and every coarse diagonal stays positive even when a TIM face makes some `GF ≪ G`. The scalar
+`.spv` bytes are untouched (the `spirv_current`, parity and determinism rigs see no change);
+`gfActive` is part of the arena key because the recorded pipelines differ. `GF`/`DIAGT` are
+per-solve VALUES, staged after the scalar regions and copied in both init variants.
 
 `SCAL` slot map: `[0]=rz` (current), `[1]=rzOld`, `[2]=pq`, `[3]=alpha`, `[4]=beta`,
 `[5]=rr` (chunk-boundary readback target), `[6]=G` (off-diagonal conductance), `[7]=spare`,
@@ -112,6 +127,9 @@ iterate ×K:   cg_stencil              q = A·p
 
 chunk end:    readback SCAL[rr] (8 B); host tests convergence; continue or stop.
 final:        cg_true_residual + cg_dot2 (mode 0, dstA=rr) for the honest ‖b−Ax‖² report.
+
+E13/P1:       on a per-face arena `cg_init_residual`, `cg_stencil` and `cg_true_residual` are
+              their `_gf` siblings (bindings 21/22); the sequence is otherwise identical.
 ```
 
 Ordering subtlety the engine MUST honor: `cg_scalar (mode 1)` computes β from

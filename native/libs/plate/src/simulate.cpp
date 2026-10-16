@@ -451,6 +451,11 @@ cryo::PlateSimResult simulatePlateForward(
     problem.dx = grid.dx;
     problem.solid = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
     problem.k = input.material.k;
+    // E13/P1 (D-E13-6/7): per-body materials + in-matrix interfaces ride the per-face operator
+    // (prep builds them only when a body carries a material or an interface applies); both absent
+    // ⇒ the scalar path, byte-identical.
+    problem.cellK = prep.cellK;
+    problem.interfaces = prep.interfaceFaces;
     problem.robin = robin;
     problem.neumann = neumann;
     problem.tolerance = input.tolerance.value_or(1e-6);

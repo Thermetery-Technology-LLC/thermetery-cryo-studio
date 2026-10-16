@@ -364,6 +364,20 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
         s.d = fld("d", ok);
         s.h = fld("h", ok);
         s.power = fld("power", ok);
+        // E13/P1 (D-E13-7): optional per-body material — the plate.material adapter, so a
+        // malformed object rejects the block (never silently a plate-k body).
+        if (b.contains("material")) {
+          if (!b["material"].is_object()) {
+            ok = false;
+            break;
+          }
+          try {
+            s.material = b["material"].get<PlateMaterial>();
+          } catch (...) {
+            ok = false;
+            break;
+          }
+        }
         if (!ok) break;
         bodies.push_back(std::move(s));
       }
@@ -386,6 +400,15 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
         if (e.contains("resistance")) {
           if (!isFinite(e["resistance"])) { ok = false; break; }
           s.resistance = e["resistance"].get<double>();
+        }
+        // E13/P1 (D-E13-4): optional TIM layer (mm, W/(m·K)) composed onto the contact term.
+        if (e.contains("timThicknessMm")) {
+          if (!isFinite(e["timThicknessMm"])) { ok = false; break; }
+          s.timThicknessMm = e["timThicknessMm"].get<double>();
+        }
+        if (e.contains("timK")) {
+          if (!isFinite(e["timK"])) { ok = false; break; }
+          s.timK = e["timK"].get<double>();
         }
         ifs.push_back(std::move(s));
       }

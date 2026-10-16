@@ -57,6 +57,8 @@ constexpr const char* kSpvNames[kCgKernelCount] = {
     "mg_residual0.comp.spv",     "mg_cheb_step0.comp.spv",   "mg_cheb_init_w.comp.spv",
     "mg_cheb_step_w.comp.spv",   "mg_residual_w.comp.spv",   "mg_restrict.comp.spv",
     "mg_prolong_add_w.comp.spv", "mg_prolong_add0.comp.spv", "mg_diag_restrict.comp.spv",
+    // E13/P1 per-face fine kernels — recorded instead of the scalar siblings when GF is present.
+    "cg_stencil_gf.comp.spv",    "cg_init_residual_gf.comp.spv", "cg_true_residual_gf.comp.spv",
 };
 
 // Open the OS Vulkan loader once per process and hand out its vkGetInstanceProcAddr. The

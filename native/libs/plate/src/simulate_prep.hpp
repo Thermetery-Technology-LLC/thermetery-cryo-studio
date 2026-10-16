@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed (E7α bath interior cavity)
+#include "cryo/plate/contact_materials.hpp"  // ContactLayer, contactLayerResistance (E13/P1 TIM)
 #include "cryo/plate/voxelize.hpp"        // voxelize, VoxelGrid, IHS helpers
 #include "cryo/types.hpp"
 #include "faces.hpp"    // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, ...}
@@ -96,6 +97,10 @@ struct BodyTrack {
   const cryo::SourceBodySpec* body;
   std::vector<int64_t> cells;
   std::vector<int64_t> matingCells;
+  /// E13/P1 (D-E13-4): the EFFECTIVE R″ (contact + composed TIM layer) placed IN the matrix on the
+  /// mating faces; absent ⇒ perfect contact. Declared with `{}` (brace-init arity stability).
+  std::optional<double> interfaceR{};
+  bool ownMaterial{false};  ///< E13/P1 (D-E13-7): the body's own valid k is in the matrix.
 };
 
 // Shared post-processing for E0 and E1 (finalizeResult, index.ts:75-170).
@@ -309,15 +314,34 @@ inline cryo::PlateSimResult finalizeResult(
         }
       }
       e.TmatingAvg = mn > 0 ? msum / static_cast<double>(mn) : qnan();
-      for (const cryo::InterfaceSpec& itf : input.interfaces) {
-        if (itf.a == t.body->id && itf.b == "plate" && std::isfinite(itf.resistance) &&
-            itf.resistance >= 0) {
-          e.interfaceR = itf.resistance;
-          e.interfaceDrop = (t.body->power / (t.body->w * t.body->d)) * itf.resistance * 1e-6;
-          break;  // first match wins; extras were flagged at placement
+      // E13/P1 (D-E13-4): the interface lives IN the matrix. The TIM-only drop is recovered from
+      // the solved face fluxes: per mating face q_f = G_f·(T_below − T_above) with the SAME G_f
+      // assembly built (conduction in series with R″), then ΔT_TIM,f = q_f·R″·1e-6/dx². The mean
+      // over the faces equals q″·R″·1e-6 by conservation (all body power exits through them) —
+      // a raw center-to-center ΔT would also carry the half-cell conduction term.
+      if (t.interfaceR.has_value()) {
+        e.interfaceR = *t.interfaceR;
+        const int64_t nxny = static_cast<int64_t>(grid.nx) * static_cast<int64_t>(grid.ny);
+        const double dx = grid.dx;
+        const double ka = t.ownMaterial ? t.body->material->k : input.material.k;
+        const double kb = input.material.k;
+        const double kh = (ka == kb) ? ka : (2.0 * ka * kb) / (ka + kb);
+        const double Rf = *t.interfaceR * 1e-6 / (dx * dx);
+        const double Gface = 1.0 / (1.0 / (kh * dx) + Rf);
+        double dsum = 0;
+        int64_t dn = 0;
+        for (int64_t cell : t.matingCells) {
+          const double below = sol.T[static_cast<std::size_t>(cell)];
+          const double above = sol.T[static_cast<std::size_t>(cell + nxny)];
+          if (std::isfinite(below) && std::isfinite(above)) {
+            dsum += Gface * (below - above) * Rf;
+            dn++;
+          }
         }
+        e.interfaceDrop = dn > 0 ? dsum / static_cast<double>(dn) : qnan();
       }
-      e.junctionTemp = e.TpeakBody + e.interfaceDrop;
+      e.junctionTemp = e.TpeakBody;  // the drop already lives in the field
+      e.fidelity = (t.interfaceR.has_value() || t.ownMaterial) ? "p1-in-matrix" : "p0-geometry";
       bodies.push_back(std::move(e));
     }
     r.sourceBodies = std::move(bodies);
@@ -359,6 +383,11 @@ struct PreparedPlate {
   std::vector<LoadTrack> loadTracks;  ///< E9 additive — forward never reads it.
   bool bodiesActive{false};           ///< E13/P0: ≥ 1 source body placed (grid augmented).
   std::vector<BodyTrack> bodyTracks;  ///< E13/P0: placed bodies, in input order.
+  /// E13/P1 (D-E13-6/7): per-face operator inputs — built only when a body carries a valid
+  /// material or an interface applies; both absent ⇒ the scalar path (byte-identical).
+  std::shared_ptr<const std::vector<double>> cellK;
+  std::vector<cc::InterfaceFace> interfaceFaces;
+  bool perFace{false};
   double appliedPower{0};
   double droppedPower{0};
 
@@ -550,17 +579,81 @@ inline PreparedPlate preparePlate(
         p.bodyTracks.push_back({valid[i], aug.placements[i].cells, aug.placements[i].matingCells});
       }
     }
-    // Interface hygiene (D-E13-4): an entry must name a placed body, mate to "plate" (P0) and carry
-    // a finite, non-negative R″; anything else is reported and ignored (finalizeResult takes the
-    // first valid match per body).
+    // Interfaces (D-E13-4, P1 IN-MATRIX): an entry must name a placed body, mate to "plate" and
+    // carry a finite, non-negative R″; the first valid entry per body wins. An optional TIM layer
+    // composes the E5 way (contactLayerResistance: t/k·1e3 K·mm²/W) and ADDS to the contact term.
     for (const cryo::InterfaceSpec& itf : input.interfaces) {
-      bool known = false;
-      for (const BodyTrack& t : p.bodyTracks)
-        if (t.body->id == itf.a) known = true;
-      if (!known || itf.b != "plate" || !std::isfinite(itf.resistance) || itf.resistance < 0)
+      BodyTrack* track = nullptr;
+      for (BodyTrack& t : p.bodyTracks) {
+        if (t.body->id == itf.a) {
+          track = &t;
+          break;
+        }
+      }
+      if (track == nullptr || itf.b != "plate" || !std::isfinite(itf.resistance) ||
+          itf.resistance < 0) {
         warnings.push_back(W("SOURCE_BODY_INTERFACE_IGNORED", WarningSeverity::Info,
                              "Interface \"" + itf.a + "\" -> \"" + itf.b +
                                  "\" ignored (unknown body, non-plate mate, or invalid resistance)."));
+        continue;
+      }
+      if (track->interfaceR.has_value()) {
+        warnings.push_back(W("SOURCE_BODY_INTERFACE_IGNORED", WarningSeverity::Info,
+                             "Interface \"" + itf.a + "\": duplicate entry ignored (first wins)."));
+        continue;
+      }
+      double R = itf.resistance;
+      const bool hasT = itf.timThicknessMm.has_value();
+      const bool hasK = itf.timK.has_value();
+      if (hasT && hasK) {
+        if (std::isfinite(*itf.timThicknessMm) && *itf.timThicknessMm > 0 &&
+            std::isfinite(*itf.timK) && *itf.timK > 0) {
+          R += contactLayerResistance(ContactLayer{*itf.timThicknessMm, *itf.timK});
+        } else {
+          warnings.push_back(W("SOURCE_BODY_TIM_IGNORED", WarningSeverity::Warning,
+                               "Interface \"" + itf.a +
+                                   "\": TIM layer ignored (thickness and k must be finite and > 0)."));
+        }
+      } else if (hasT || hasK) {
+        warnings.push_back(W("SOURCE_BODY_TIM_IGNORED", WarningSeverity::Warning,
+                             "Interface \"" + itf.a +
+                                 "\": a TIM layer needs BOTH timThicknessMm and timK; ignored."));
+      }
+      track->interfaceR = R;
+    }
+    // Per-face operator inputs (D-E13-6/7): a per-cell k when any body owns a valid material, and
+    // one interface face per mating cell (body top cell ↔ the plate cell directly above it, +z =
+    // idx + nx·ny, solid by construction) for every body with an interface. Both absent ⇒ the
+    // scalar operator, byte-identical to P0.
+    if (p.bodiesActive) {
+      const VoxelGrid& g = p.grid();
+      const int64_t nxny = static_cast<int64_t>(g.nx) * static_cast<int64_t>(g.ny);
+      bool anyMaterial = false;
+      for (BodyTrack& t : p.bodyTracks) {
+        if (!t.body->material.has_value()) continue;
+        const cryo::PlateMaterial& mat = *t.body->material;
+        if (std::isfinite(mat.k) && mat.k > 0) {
+          t.ownMaterial = true;
+          anyMaterial = true;
+        } else {
+          warnings.push_back(W("SOURCE_BODY_MATERIAL_INVALID", WarningSeverity::Warning,
+                               "Source body \"" + t.body->id +
+                                   "\": material k must be finite and > 0; plate material used."));
+        }
+      }
+      if (anyMaterial) {
+        std::vector<double> kCell(g.solid.size(), input.material.k);
+        for (const BodyTrack& t : p.bodyTracks) {
+          if (!t.ownMaterial) continue;
+          for (int64_t c : t.cells) kCell[static_cast<std::size_t>(c)] = t.body->material->k;
+        }
+        p.cellK = cc::freezeField(std::move(kCell));
+      }
+      for (const BodyTrack& t : p.bodyTracks) {
+        if (!t.interfaceR.has_value()) continue;
+        for (int64_t c : t.matingCells) p.interfaceFaces.push_back({c, c + nxny, *t.interfaceR});
+      }
+      p.perFace = (p.cellK != nullptr) || !p.interfaceFaces.empty();
     }
   }
   const VoxelGrid& grid = p.grid();

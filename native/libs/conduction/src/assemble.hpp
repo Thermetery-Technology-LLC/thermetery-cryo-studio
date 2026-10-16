@@ -43,6 +43,17 @@ struct AssembledSystem {
   // ---- assembled system (valid iff !earlyOut) ----
   int64_t n{0};                        ///< number of active unknowns.
   double G{0.0};                       ///< off-diagonal conductance k·dx (one scalar).
+  /// E13/P1 (D-E13-6): per-face conductances, 6n in nbTable order; EMPTY ⇔ the scalar-G operator
+  /// (the verbatim original). Non-empty ⇒ A = diag − Σ_f Gf·(neighbor), diag = Σ_f Gf + ΣhA (+ mC),
+  /// and G is unused by the fine operator. Only the two FINE operators (CPU applyA, the GPU
+  /// stencil) consume it; the MG/Chebyshev hierarchy stays on the scalar topology as the
+  /// preconditioner.
+  std::vector<double> Gf;
+  /// E13/P1: the SCALAR-family diagonal G·deg + ΣhA (+ mC), length n, present IFF Gf is. The
+  /// GPU lane feeds it (with SCAL[6] = G) to the MG/Chebyshev/Jacobi PRECONDITIONER so that
+  /// machinery stays on the exact scalar operator — every coarse diagonal stays positive even when
+  /// a TIM face makes some Gf ≪ G. The fine kernels read the true `diag`. Unused on the CPU.
+  std::vector<double> diagScalar;
   std::vector<double> diag;            ///< length n; G·deg + ΣhA (> 0).
   std::vector<double> b;               ///< length n; Neumann + Robin hAT.
   std::shared_ptr<const std::vector<int32_t>> nbTable;  ///< 6n; active neighbor idx, −1 none.

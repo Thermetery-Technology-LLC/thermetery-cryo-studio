@@ -66,6 +66,13 @@ enum class CgKernel : int {
   MgProlongAddW,     // mg_prolong_add_w.comp — z_l[i] += z_{l+1}[parent[i]], level ≥ 1
   MgProlongAdd0,     // mg_prolong_add0.comp  — the level-1 correction into the classic Z/CHEB
   MgDiagRestrict,    // mg_diag_restrict.comp — per-solve diag recursion (Σ children − 2G·intM)
+  // ---- E13/P1 per-face fine operator (D-E13-6): the three FINE kernels with GF[6n] (binding
+  // 21) + DIAGT (binding 22, the true diagonal). Recorded INSTEAD of their scalar siblings when
+  // the arena carries per-face conductances; every preconditioner kernel above keeps the scalar
+  // family (DIAG = scalar-family diagonal, SCAL[6] = G), so MG/Chebyshev are byte-unchanged.
+  StencilGf,         // cg_stencil_gf.comp        — q = A·p, per-face
+  InitResidualGf,    // cg_init_residual_gf.comp  — r = b − A·x, per-face
+  TrueResidualGf,    // cg_true_residual_gf.comp  — (b − A·x)² partials, per-face
   Count
 };
 inline constexpr int kCgKernelCount = static_cast<int>(CgKernel::Count);
@@ -81,7 +88,8 @@ inline constexpr int kCgKernelCount = static_cast<int>(CgKernel::Count);
 // MULT/INTM span l ≥ 1; MG_CHILD = 8·Σ_{l≥1}; MG_PARENT = Σ_{l<c}. Per-level base offsets are
 // host-precomputed and pushed (CgPush::offFine/offCoarse/spare) — the pools are never
 // re-bound per level.
-inline constexpr uint32_t kNumBindings = 21;
+// E13/P1: + GF (21) and DIAGT (22), written only when the per-face fine kernels are recorded.
+inline constexpr uint32_t kNumBindings = 23;
 
 // Fixed dispatch shape (CG_KERNELS.md determinism invariant 1). Never derived from n.
 inline constexpr uint32_t kNGroups = 1024;    // elementwise/partial kernels: 1024 workgroups

@@ -536,6 +536,15 @@ ojson plateSectionToOjson(const PlateLabState& p) {
       e["d"] = b.d;
       e["h"] = b.h;
       e["power"] = b.power;
+      // E13/P1 (D-E13-7): per-body material, the plate.material key order, present-IFF-set.
+      if (b.material.has_value()) {
+        ojson mat = ojson::object();
+        mat["name"] = b.material->name;
+        mat["k"] = b.material->k;
+        if (b.material->density.has_value()) mat["density"] = *b.material->density;
+        if (b.material->cp.has_value()) mat["cp"] = *b.material->cp;
+        e["material"] = std::move(mat);
+      }
       arr.push_back(std::move(e));
     }
     j["sourceBodies"] = std::move(arr);
@@ -547,6 +556,9 @@ ojson plateSectionToOjson(const PlateLabState& p) {
       e["a"] = itf.a;
       e["b"] = itf.b;
       e["resistance"] = itf.resistance;
+      // E13/P1 (D-E13-4): optional TIM layer, present-IFF-set.
+      if (itf.timThicknessMm.has_value()) e["timThicknessMm"] = *itf.timThicknessMm;
+      if (itf.timK.has_value()) e["timK"] = *itf.timK;
       arr.push_back(std::move(e));
     }
     j["interfaces"] = std::move(arr);
