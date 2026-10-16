@@ -38,8 +38,9 @@ an explicit backend ownership and scheduling design.
 
 An ordinary nonterminating CPU CG iteration now uses three pool dispatches:
 
-1. Compute the scalar or per-face stencil and the `p dot q` partials together.
-2. Update `x` and `r`, form Jacobi `z`, and compute independent `r dot r` and `r dot z` partials.
+1. Compute the scalar or per-face stencil and the `p^{\mathsf T}q` partials together.
+2. Update `x` and `r`, form Jacobi `z`, and compute independent `r^{\mathsf T}r` and
+   `r^{\mathsf T}z` partials.
 3. Update the search direction `p`.
 
 The fused reductions keep the same 256 contiguous blocks, ascending summation within each
@@ -70,9 +71,9 @@ The effective CPU solver width follows this precedence:
 3. A valid positive `CRYO_SOLVER_THREADS` process default, latched on first use.
 4. Automatic sizing keeps grids below 16,384 active cells serial. At that threshold it admits
    a small pool of up to four workers, and takes the larger of this width and the original
-   wider-pool budget `ceil(activeCells / 32768)`. Round the wider budget down to a power of two
+   wider-pool budget `\lceil N_{\mathrm{active}}/32768\rceil`. Round the wider budget down to a power of two
    below its CPU cap; retain the full cap when reached. Both tiers respect
-   `min(available logical processors, 32)`; an unavailable hardware count resolves to one.
+   `\min(N_{\mathrm{logical}},32)`; an unavailable hardware count resolves to one.
    A 32k-cell grid can use four workers. The large-grid selections remain 16 workers at 500k/600k
    active cells and 32 at 4M on the 64-thread reference workstation.
 
@@ -208,7 +209,7 @@ grid increase; the follow-up below records why this was changed. PR #69's extra 
 diagonal storage is separate and unchanged. No NUMA placement, affinity, branch-level
 parallelism, or GPU kernel tuning is included.
 
-### Validation evidence and open gates
+### Initial validation evidence and open gates
 
 - Full native build and the explicitly requested benchmark target succeed.
 - Final full native ctest run: **214/215 pass**, no disabled tests, 222.06 seconds. All 27 shader
@@ -232,8 +233,9 @@ parallelism, or GPU kernel tuning is included.
   ordering, workspace ownership, shutdown, or width rounding. A stale API comment and the
   benchmark's final-iteration failure check were corrected following that review.
 
-The strict determinism gate remains open. This optimization is reviewable with measured
-performance gains, but is not a claim of fully clean release validation.
+At this initial audit snapshot, the strict determinism gate remained open. These measurements
+were not a claim of fully clean release validation. The later integrated validation below
+records the current candidate separately from these historical observations.
 
 Raw local evidence is under `cryo-multicore-audit/optimization/`: `baseline.csv`,
 `optimized.csv`, `auto-final.csv`, `summary.json`, `tests-final.log`, `tests-full-details.log`,
@@ -362,3 +364,59 @@ Local resource evidence is `C:/Users/Administrator/tmp/cryo-pr72-memory-fix-summ
 the corresponding `cryo-pr72-memory-fix-{sizes,earlyout}-{original,fixed}-{scalar,perface}.csv`
 files. Numerical comparisons in those large probes are diagnostic field/history hashes and
 reported residual equality; the focused unit test performs full byte comparisons.
+
+## Integrated merge validation (2026-10-16)
+
+After PR #71 merged, this PR was retargeted to `main` and integrated
+`4b46b3cac3effc2b14586faae143e8188ff195d4` in merge commit
+`b2445624a09ee1bf720f2f734ce9cfa9e49f9b4c`. The sole conflict was the SolverThread test
+include list; the resolution preserves both suites' includes. Independent integration review
+confirmed CPU-setting propagation and the E14 load-placement/import/advisor paths were retained.
+The resulting PR delta is native code and its documentation.
+
+The integrated CMake Release build uses w64devkit GCC 16.2.0, `-O3 -DNDEBUG`, strict FP
+contraction disabled, CoolProp enabled, GPU enabled, and exact glslang 16.3.0. All **221 native
+tests pass**, with zero disabled or skipped tests. Labels overlap: 153 CPU, 15 GPU, 30 CoolProp,
+and all 27 shader source/SPIR-V byte checks. This supersedes the earlier CoolProp-disabled
+follow-up's window-lifecycle failure. The complete correctness run overlapped the external
+large replay, so its 527.85-second duration is not performance evidence.
+
+An external strict replay independently links each revision against its own headers and actual
+CMake Release library. It uses one immutable assembled system per fixture, hashes every
+assembled numeric/topology array before and after each solve, compares complete temperature
+and residual-history arrays with `memcmp`, and compares iteration counts, final residual bits,
+status/error, and excluded-cell/power summaries exactly.
+
+| Fixture | Candidate fixed-iteration solves | Candidate converged solves | Baseline fixed-iteration solves |
+| --- | --- | --- | --- |
+| 16,000,000-cell scalar | 1/12/32/64 workers twice each, then 32 again; 100 iterations | 1 worker twice, then 32/64; 1084 iterations each | 1 worker twice, then 12/32/64; 100 iterations |
+| 4,000,000-cell per-face | Same schedule; 100 iterations | Same widths; 567 iterations each | Same schedule; 100 iterations |
+
+All **36 solves pass**, including **32 full-field/history byte comparisons**. Candidate
+`b2445624` and untouched pre-optimization baseline `4b9a45e22b2484c56441b0f589549542ad11e0e6`
+have identical assembled-input hashes and fixed-iteration reference fields/histories/summaries.
+Candidate replay covers retained workspace and 32-to-64-to-32 pool replacement. Baseline
+cross-build comparison covers 100 fixed iterations; full convergence is checked within the
+candidate. Peak candidate process-private commitment is 1.764 GiB scalar and 0.685 GiB per-face;
+the memory guard never aborts. These are correctness/resource checks, with no timing claim.
+
+The dedicated GPU run initially fails only the coupled GPU-versus-CPU wall-time comparison
+while the baseline replay is competing for CPU resources; numerical and repeated-field checks
+pass. The failed run is retained. After all competing workloads finish, an isolated run passes
+**15/15 GPU gates**, with zero failures or skips. CPU and GPU `cryoparity --check-determinism`
+both pass byte-identical ledger replay with actual backends `cpu` and `gpu`, no GPU fallback,
+and zero case failures (7 native cases, 41 delegated by the ownership manifest on each backend).
+No gate or tolerance was changed for this integration.
+
+These results establish merge readiness for the current tested build on the overclocked
+i7-8086K/16 GiB/RTX 3070 Ti host. Its 32/64-worker checks are oversubscribed on 12 logical CPUs;
+they do not reproduce Threadripper hardware. Historical GCC 16.1 Threadripper captures and the
+exact historical harness are unavailable here, so those earlier observations remain
+undiagnosed. Passing current gates must not be described as finding or fixing their cause.
+Release packaging subsequently runs the clean-clone native release lane from the exact merged
+commit, independently of this development build.
+
+Local audit artifacts are `C:/Users/Administrator/tmp/cryo-pr72-strict-replay-summary.json`,
+the adjacent candidate/baseline method and per-fixture reports and full binary captures,
+`cryo-pr72-integrated-ctest.log`, `cryo-pr72-integrated-gpu-first-failure.log`, and
+`cryo-pr72-integrated-isolated-reports/` with its GPU and CPU/GPU parity ledgers.
