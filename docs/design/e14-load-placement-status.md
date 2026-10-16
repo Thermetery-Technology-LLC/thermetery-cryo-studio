@@ -7,8 +7,57 @@ merge of the stacked increments onto `feat/e14-load-placement`.
 (component-shaped bodies) and M6 (click authoring) were NOT started** and every row below says so.
 
 Integration branch `feat/e14-load-placement`, branched from `plan/e14-3d-load` at the A0 shared
-contract `871191a`. Merge order: M3, M0, M1, M2, M5, Q1, Q6. NOT pushed — the lead does the final
-review.
+contract `871191a`. Merge order: M3, M0, M1, M2, M5, Q1, Q6.
+
+## Merge readiness — 2026-10-16
+
+PR #71's conflicts came from the restacked E13 ancestry: current `main` at `a5dbdc9` has exactly
+the same tree as the original E13/P2 base `4b9a45e`, but different commits. Merge `b42b130` records
+`main` as a parent while preserving the complete E14 tree, including the LaTeX conversion.
+
+Adversarial readiness review found four defects, fixed in `6660cca`:
+
+- Native saves now serialize and patch the optional source `face`, including fresh or renamed
+  sources. Adding, changing, clearing, saving and reopening a face preserves the modeled state.
+- All three channel phases retain the directional load mask when they collect boundary faces,
+  preventing ambient Robin cooling through a loaded face.
+- The underside-body overlap guard applies only to underside loads; valid top and side plate
+  loads are no longer refused by an unrelated underside body's plan-view footprint.
+- The web displays its named native-only face-load refusal and disables the run button.
+  Programmatic runs also replace stale results with the refusal without dispatching the worker.
+
+Each defect has a regression that failed before the fix and passed afterward. Independent
+cross-review found no remaining issue in these changes. Focused checks passed: `app::app_state`,
+the seven related plate tests (coupling goldens/invariants, both additional channel phases,
+bodies, regions and face loads), and the web refusal regression. Build, bundle, benchmark smoke,
+license, TypeScript and lint checks also passed.
+
+The independent D-E14-16 audit is complete: face selection retains its inherited inclusive
+convention, region selection matches body-fill bounds and downward depth mapping, and the
+extracted rasterizer loop is identical to the original. Picking retains its declared tolerances,
+ascending coordinate axes and presentation-only unit conversion; the advisor retains the
+engine's layer-rounding convention.
+
+Validation on Windows at source revision `6660cca` uses Node 24.17.0, GCC 16.2.0 and the full
+`dev-w64devkit-full` Release preset (CoolProp and GPU enabled, FP contraction disabled). The
+CoolProp tree and all recursive dependencies match their pinned revisions.
+
+| Gate | Result |
+|---|---|
+| Full native build | **PASS**, all 667 build steps |
+| `ctest --test-dir native/build/dev-w64devkit-full -LE gpu --output-on-failure` | **202/202 PASS**, zero failures or skips; includes all 27 shader source/SPIR-V byte checks |
+| `scripts/native/run-gpu-gates.ps1` on NVIDIA GeForce RTX 3070 Ti | **15/15 PASS**, zero failures or skips; includes face-load parity. Recorded GPU CG performance is 0.4635 ms/iteration, inside the 2.0 ms gate. |
+| Full Vitest run within `npm run gates:web` | **132 files / 2038 tests PASS** |
+| Node 24 `npm run goldens:check` | **48/48 PASS**; the complete `npm run gates:web` exits 0 and no golden fixtures were rewritten |
+| TypeScript, lint, production build, bundle budget, licenses and benchmark CLI smoke | **PASS** |
+
+The historical evidence below describes the original DGX integration run; the Windows results
+above supersede its environment-specific merge-readiness gaps where explicitly closed.
+
+The native app launched and closed successfully during a Windows walkthrough attempt. Screenshot
+capture timed out twice on its Vulkan window, and accessibility exposed only window controls.
+The M5 hover and Q6 advisor mouse-driven walkthroughs therefore remain **unverified**; no workspace
+input or save was performed. Their model/headless tests remain the automated evidence.
 
 ## How to read the Evidence column
 
@@ -244,14 +293,14 @@ count) then `region gpu-1.hot 224 cells` (M1's pinned dx=1 mm count).
 
 | Item | Why |
 |---|---|
-| `npm run goldens:check` clean exit 0 | Needs a **node-24** box. On this machine (node v22.22.2) all 48 cases differ at the `nodeMajor` provenance field alone, zero numeric drift, zero files modified. Note that the lanes' "src/ is untouched" argument no longer holds at integration — see the honesty note above. |
+| ~~`npm run goldens:check` clean exit 0~~ | **CLOSED 2026-10-16** — all 48 goldens match on Windows/Node 24.17.0; `npm run gates:web` exits 0. No fixtures were regenerated. The original Node 22 provenance mismatch is historical. |
 | ~~M2 (x) second half: GPU vs CPU ≤ 1e-3 K on a **+z face load**~~ | **CLOSED 2026-09-27** — `gpu::plate_load_face_parity`. See the M2 (x) row and §C3d. |
-| M5 demo: interactive hover walkthrough | Headless coverage only; no mouse-driven walkthrough or screenshot. |
-| Q6 demo: interactive card walkthrough | Smoke launch only (12 s, no crash). |
+| M5 demo: interactive hover walkthrough | Model/headless coverage only. Windows app launch/close succeeded on 2026-10-16, but two Vulkan-window capture timeouts prevented mouse-driven inspection. |
+| Q6 demo: interactive card walkthrough | Model/headless coverage and successful launch/close; the 2026-10-16 capture limitation also prevented this walkthrough. |
 | Supercritical-specific body test | The E7ζ orchestrator got the identical edits and `plate::supercritical_unit` passes, but nothing exercises a body under a **supercritical** run. |
 | GPU-backend body+channels parity | Not run; not in M0's acceptance. |
 | ~~LOOP-STATION refusal for bodies+channels~~ | **CLOSED 2026-09-27** — lifted at `native/libs/coupled/src/plate_loop.cpp:185` (the arm is gone; the replacing comment records why). Every other station refusal is untouched and still gated: flooded pool, bath, solve-for, empty branches, missing table. New gate **(m)** in `coupled::plate_loop` (`native/libs/coupled/tests/plate_loop_test.cpp:873-988`): a one-branch/one-station R134a loop whose station is the sample plate carrying ONE 20×20×2 mm die at 100 W and NO rects — `ok`, **zero** loop-level warnings, `plateSolves == 1`, station `duty == plate.channels->duty` (`==`) at **100.00154990134078 W**, `dP == totalDP` at **97.019235297476627 Pa**, `powerRequested == 100.0`, the per-body readout present (`cellCount == 800`, `appliedPower == 100.0`, `grid.nz == 10`, TpeakBody **283.73998136480571 K**, TmatingAvg **282.607380057885 K**, Tmax **283.73998136480571 K**), and `SOURCE_BODY_MODE_UNSUPPORTED` absent. The gate additionally proves the equivalence the refusal was breaking: the station's plate is **bitEqualF32** to the standalone `simulatePlate` run of the same input, with `Tmax`/`Rjc`/duty/body readout `==` and warnings identical in content AND order. `coupled::coupled_golden` (7 cases) and `coupled::coupled_parallel` re-run unchanged. The stale `simulate_prep.hpp:571` comment that still claimed the loop refuses was corrected with it. |
-| D-E14-16 eps-convention audit | Declared per consumer by the lanes; not independently audited by integration. |
+| ~~D-E14-16 eps-convention audit~~ | **CLOSED 2026-10-16** — independent audit of face loads, regions, body overlap, rasterizer extraction, picking and advisor rounding found no mismatch. See the merge-readiness record above. |
 | Q1 fixture unit mismatch (observation, not a defect) | `native/tests/fixtures/modules/legacy_cli/box-plate.stl` is authored in **metres** (0.060 × 0.050 × 0.020) because the legacy CLI `--mesh` path does not rescale, while `importStlIntoApp` unconditionally applies `scaleMesh(1e-3)`. So that fixture cannot double as an `--import-stl` demo — it collapses sub-voxel to `NO_SOLID_VOXELS`. **Pre-existing and unrelated to the loadFace default**: reproduced identically on the Q1 lane binary without the fourth-door fix. |
 | Plan prose vs M2 (v) | The plan estimates the wetting effect at "about 1.3 %" (a per-face conductance figure); the realized whole-plate Tmax response is **6.30 K**, ~24 % of the junction rise. Somebody should decide whether the prose wants updating. |
 
