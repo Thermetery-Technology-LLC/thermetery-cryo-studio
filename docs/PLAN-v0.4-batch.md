@@ -46,7 +46,7 @@ discipline: this plan → executor lanes → 2-lens adversarial review → gates
   each streamline, geometry derived PURELY from the parity-pinned polyline data (no new
   engine/parity data; same spacing/size constants both engines, mirrored as named
   constants). Arrowheads must survive dense fan-out regions (spacing by arc length, not
-  vertex count) and short lines (≥1 arrowhead per line at the midpoint when shorter than
+  vertex count) and short lines (`\geq 1` arrowhead per line at the midpoint when shorter than
   one spacing interval).
 - **D-V4-4 Smooth-shading toggle for the slice view.** Presentation-only bilinear smoothing
   toggle ("Smooth shading", default OFF = current nearest-voxel look): web slice canvas
@@ -90,16 +90,16 @@ discipline: this plan → executor lanes → 2-lens adversarial review → gates
 
 - **D-V4-8 Solve-for-power feasibility constraint for pool-boiling modes (BUG, MAJOR —
   adopted 2026-07-18, ships as 0.4.2).** Observed: the 1hp/1hp R404A/R1150 cascade rig
-  reports 7,983 W "allowable" at Tj ≤ 85 °C — ~19× past Zuber CHF for R1150 at the pool
-  state (q_CHF ≈ 47 W/cm²; the forward solve at 2,163 W already warned 5,552% of CHF).
-  Root cause: the Cooper nucleate closure has h ∝ q″^0.67 with no dryout physics, CHF is
+  reports 7,983 W "allowable" at `Tj \leq 85\ \text{°C}` — ~19× past Zuber CHF for R1150 at the pool
+  state (`q_{CHF} \approx 47\ \text{W/cm}^2`; the forward solve at 2,163 W already warned 5,552% of CHF).
+  Root cause: the Cooper nucleate closure has `h \propto q''^{0.67}` with no dryout physics, CHF is
   only a WARNING in the forward solve, and solve-for-power's bisection climbs straight
   out of the closure's validity envelope. Fix, both engines:
   - Solve-for in `floodedPool` gains a FEASIBILITY constraint: a candidate power whose
-    solve reports `chfRatio ≥ 1` is infeasible even when Tj ≤ limit; the bath nucleatePool
+    solve reports `chfRatio \geq 1` is infeasible even when `Tj \leq \text{limit}`; the bath nucleatePool
     family gets the symmetric constraint from its per-fluid film-boiling superheat ceiling
     (the BATH_FILM_BOILING_RISK threshold). Both predicates are monotone in power, so the
-    combined feasible(P) = (Tj ≤ L) ∧ (below burnout) bisects with the existing machinery
+    combined `\text{feasible}(P) = (Tj \leq L) \land (\text{below burnout})` bisects with the existing machinery
     (pool modes are never affine — always bisection).
   - `solveForResult` gains `bindingConstraint: 'junction' | 'chf' | 'filmBoiling'`,
     present-IFF a pool-boiling mode ran the solve-for (the presence rule ⇒ the two
@@ -133,7 +133,7 @@ discipline: this plan → executor lanes → 2-lens adversarial review → gates
 Battery unchanged (web tsc/vitest/lint/goldens/modules/manifest; native ninja + ctest -E
 gpu locally, full gpu battery in the release lane). D-V4-1's regen must leave every
 fixture WITHOUT contactSources byte-untouched, and the review verifies the peak/average
-pair against the 118.7 °C screenshot scenario shape (peak ≥ average on every source).
+pair against the 118.7 °C screenshot scenario shape (`\text{peak} \geq \text{average}` on every source).
 D-V4-7: additionally, a headless native proof on the triggering rig at a finer voxel
 (0.5 mm, caps raised) — the old 600k refusal must be reproduced-then-lifted.
 D-V4-8: the gate re-runs the triggering rig's solve-for headlessly — the allowable power
@@ -145,8 +145,8 @@ must come out CHF-bounded (a small fraction of 7,983 W) with bindingConstraint '
   native-gated; the ENGINE stays identical.** `PlateSimInput.maxTotalCells` behaves
   identically in both engines (absent ⇒ 2.5M byte-identical, including the GRID_TOO_LARGE
   refusal text; any explicit value honored the same). Both engines refuse a cap above the
-  STRUCTURAL ceiling identically — `MAX_STRUCTURAL_CELLS = 2^31 − 1` (the linear cell index
-  `i + nx·(j + ny·k)` must fit a signed 32-bit int: the web `fdm.ts` Int32Array workspaces
+  STRUCTURAL ceiling identically — `MAX_STRUCTURAL_CELLS` = `2^{31} - 1` (the linear cell index
+  `i + nx \cdot (j + ny \cdot k)` must fit a signed 32-bit int: the web `fdm.ts` Int32Array workspaces
   and the native int index paths) — with `GRID_CAP_UNSUPPORTED` (registered both engines),
   pinned by a test in each engine (`voxelize.test.ts` / `voxelize_test.cpp`). The UI FIELD
   CLAMPS DIVERGE — **recorded, accepted: the repo's first same-field-different-clamp
@@ -238,8 +238,8 @@ must come out CHF-bounded (a small fraction of 7,983 W) with bindingConstraint '
     surface predicate at `native/libs/plate/src/viz.cpp:38-41`). The newly exposed cut face is
     therefore never drawn, so the native pick can land on an INTERIOR cell for which the
     renderer paints zero pixels, and the z-index gap is bounded by **nz−2, not 1**: on a
-    60×60×8 mm plate at 1 mm voxels with `layers = 7`, native reads the cell at z ≈ 6.5 mm
-    where the web reads z ≈ 0.5 mm (the bottom-face voxel, the topmost cell still rendered in
+    60×60×8 mm plate at 1 mm voxels with `layers = 7`, native reads the cell at `z \approx 6.5\ \text{mm}`
+    where the web reads `z \approx 0.5\ \text{mm}` (the bottom-face voxel, the topmost cell still rendered in
     that column). It covers every interior column of the cut face, not just a silhouette
     fringe — a whole-face readout divergence, not a sub-pixel one. Disposition unchanged:
     accepted by-design.

@@ -2,6 +2,12 @@
 
 > **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
 > not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+> **Repealed 2026-08-04.** Cross-engine mirror and parity decisions below — web-first
+> physics, 1:1 transliteration into `native/libs/`, byte-verbatim UI twins, twin commits, and
+> any requirement that one engine or one machine reproduce another's bytes — were
+> permanently REPEALED and survive here only as the record of what was decided at adoption
+> time; see `CLAUDE.md` § "Open core / closed native" and `docs/PLAN-v2.md` Amendment
+> 2026-08-04.
 
 Status: CLOSED — proposed 2026-07-27; adopted same day (user directive "Finish E10 alpha");
 **α closed 2026-07-27 with three recorded amendments (see "α amendments" below); β and γ
@@ -27,26 +33,26 @@ where π3 = 1 gave ×1.788); it modeled only the liquid-side flow boost (the suc
 was absent and the solver's superheat closure moved the WRONG way — superheat down, the
 opposite of the real device); and it broke convergence on the golden cap-tube case beyond
 ~3 cm of HX length. An effectiveness model dissolves all three at once: it is naturally
-anchored (ε → 0 as L_hx → 0, no level to invent), models BOTH streams (superheat rises, as it
+anchored (`\varepsilon \to 0 \text{ as } L_{hx} \to 0`, no level to invent), models BOTH streams (superheat rises, as it
 should), and is bounded by thermodynamics (ε < 1) instead of by a regression's extrapolation.
 The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
 
 ## Decisions of record (proposed)
 
 - **D-E10-1 Model form: counterflow ε-NTU, vapor side C_min, one calibration constant.**
-  `q_hx = ε · ṁ · cp_v · (T3 − T_evapOut)`, `ε = 1 − exp(−NTU)`, `NTU = UA′·L_hx / (ṁ·cp_v)`,
+  `q_{hx} = \varepsilon \cdot \dot{m} \cdot c_{p,v} \cdot (T_3 - T_{evapOut})`, `\varepsilon = 1 - \exp(-NTU)`, `NTU = UA' \cdot L_{hx} / (\dot{m} \cdot c_{p,v})`,
   with `UA′` [W/(K·m of soldered contact)] the SINGLE tunable (D-E10-4 pins its default).
   `q_hx` clamped ≥ 0. cp_v evaluated at the suction-side inlet state (Pe at evaporator-outlet
   temperature) — the exact evaluation state is pinned in α and documented in the header; it must
   be one state, never a per-iteration mix. Guard on presence: the entire code path executes ONLY
   when `lengthHX` is present and > 0 — absent stays bit-identical (the twin gate from PR #19 is
   extended, not replaced).
-- **D-E10-2 Two-stream application (the both-sides contract).** Suction: `h1 = h_evapOut +
-  q_hx/ṁ`, compressor-inlet state re-flashed at (P1, h1) — rides the existing suction
+- **D-E10-2 Two-stream application (the both-sides contract).** Suction: `h_1 = h_{evapOut} +
+  q_{hx}/\dot{m}`, compressor-inlet state re-flashed at (P1, h1) — rides the existing suction
   heat-gain node mechanics (`loopModel.cpp` v2 path), with one recorded restructure: today the
   heat-gain add sits inside the `dPsucTotal > 0` branch; the HX contribution must apply
   regardless of line ΔP, and existing `suction->heatGain` behavior must stay byte-identical
-  when `lengthHX` is absent. Tube side: `h3′ = h3 − q_hx/ṁ` at the tube inlet
+  when `lengthHX` is absent. Tube side: `h_3' = h_3 - q_{hx}/\dot{m}` at the tube inlet
   (`capTubeConditions` is the seam); subcool and rho3 recomputed from (Pin, h3′); `h4 = h3′`,
   so Qevap gains exactly q_hx — the classical SLHX benefit, with no new bookkeeping.
   `resultAnalysis`'s suctionHeatGain term becomes a real number and the energy-closure
@@ -95,7 +101,7 @@ The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
   stay clean (no chrono/rand; FP contraction off).
 - **[O] tests**: absent/zero ⇒ bit-identical (extend the PR #19 solve-level twin gate);
   direction gates on a converging case (compressor-inlet superheat ↑, discharge T ↑, Qevap ↑ by
-  ≈ q_hx, mdot shift small, evaporator-outlet superheat ↓ documented); ε bounds (0 ≤ ε < 1,
+  ≈ q_hx, mdot shift small, evaporator-outlet superheat ↓ documented); ε bounds (`0 \leq \varepsilon < 1`,
   monotone in L_hx); convergence sweep L_hx = 0 → L on the golden-mirror case (the retired
   model's failure mode, now expected green everywhere); cascade per-stage independence;
   two-phase-inlet conservative path (D-E10-7).
@@ -103,16 +109,16 @@ The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
 
 ### α amendments (recorded at gate close, 2026-07-27)
 
-- **A1 — SIGNED duty (amends D-E10-1).** The max(0,·) clamp is removed: q_hx carries sign, and
+- **A1 — SIGNED duty (amends D-E10-1).** The `\max(0, \cdot)` clamp is removed: q_hx carries sign, and
   reverse transfer (suction gas hotter than the condensate → q_hx < 0, gas de-superheats, tube
   inlet loses subcool) is modeled. Physically real for a soldered contact, and numerically
   required — the clamp placed a derivative kink exactly where the counterflow equilibrium
   self-regulates to (drive → 0), and the square solver plateaued on the corner (observed:
   residual ~6e-2, q pinned at the kink).
 - **A2 — CORRELATION-FACING subcool (amends D-E10-2).** The HX-boosted subcooling is NOT fed
-  into the base model's empirical (1 + 0.1·ΔT_sc) term — that lever stays condenser-referenced
+  into the base model's empirical `(1 + 0.1 \cdot \Delta T_{sc})` term — that lever stays condenser-referenced
   as calibrated. Feeding it internal-HX subcool both double-leverages a ±25%-class term (the
-  review's "unvalidated composition" finding) and flips the sign of ∂(m_tube − m_comp)/∂SH
+  review's "unvalidated composition" finding) and flips the sign of `\partial(m_{tube} - m_{comp})/\partial SH`
   (tube-side sensitivity ≈ −0.9%/K overwhelms the compressor's +0.35%/K), which defeats the
   solver's bisection fallback. The duty reaches the tube through the physical state instead:
   h3/h4 (capacity) and ρ3 (density).
@@ -203,7 +209,7 @@ The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
   surface churn + decoration-path props cost for a correlation-grade number the gate already
   carries; revisit with bench data).
 - **Wet-suction limit (b) — CLOSED**: analysis first — with the sensible closure T1 is the
-  convex combination (1−ε)·TevapOut + ε·T3pre, so reverse transfer can only pull the suction
+  convex combination `(1 - \varepsilon) \cdot T_{evapOut} + \varepsilon \cdot T_{3pre}`, so reverse transfer can only pull the suction
   gas toward the condensate temperature and crossing the dew line requires the pathological
   corner subcool > lift — plus a detection net, never a floor (the A1 kink lesson):
   `SUCTION_WET_VAPOR` (Warning, native-only) when h1 < hdew(P1) after reverse transfer.

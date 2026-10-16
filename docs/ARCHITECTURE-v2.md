@@ -118,7 +118,7 @@ fields pass through structured clone; viscosity comes through the existing `prop
 
 ### 1.2 Solver integration rules — the load-bearing invariants
 
-Primary unknowns are **unchanged**: `[ln Pe, ln Pc]` (4 for cascade), and they keep their meaning as
+Primary unknowns are **unchanged**: `[\ln Pe, \ln Pc]` (4 for cascade), and they keep their meaning as
 **heat-exchanger saturation pressures**. Every residual reaches pressure only through
 `TsatE/TsatC/TdewE/TbubbleC`, so the index-wise residual↔unknown pairing the coordinate-bisection
 fallback relies on survives. Line ΔP is applied **inside** the residual evaluation, never as a new unknown.
@@ -131,40 +131,40 @@ fallback relies on survives. Line ΔP is applied **inside** the residual evaluat
   line-loss branch "for uniformity."
 
 - **With lines**, per evaluation:
-  1. Evaporator outlet `eo`: `P = Pe`, `T = TdewE + superheat` → `h_eo, s_eo, rho_eo`.
+  1. Evaporator outlet `eo`: `P = Pe`, `T = TdewE + superheat` → `h_{eo}, s_{eo}, \rho_{eo}`.
   2. Suction line: `ΔP_suc = lineDP(suction, mdot, rho_eo, mu_eo)`; state 1 at
-     `P1 = max(Pe − ΔP_suc, 0.6·Pe)`, `h1 = h_eo + heatGain/mdot` → flash (P1,h1). Lower rho1 → lower
+     `P1 = \max(Pe - \Delta P_{suc}, 0.6 \cdot Pe)`, `h1 = h_{eo} + heatGain/mdot` → flash (P1,h1). Lower rho1 → lower
      mdot → the physical capacity penalty.
   3. Compressor: `compressorFlow(comp, P1, P2, rho1)` — ratio is the physical flange ratio `P2/P1`
      (reduces to `Pc/Pe` at zero lines; `etaVolSlope` behavior v1-identical).
-  4. Discharge line: `P2 = Pc + ΔP_dis(mdot, rho2, mu2)`; `h2s = h(P2, s1)`;
-     `wShaft = (h2s − h1)/ηis`; `h2 = h1 + wShaft·(1 − heatLoss)`. Discharge line adiabatic.
+  4. Discharge line: `P2 = Pc + \Delta P_{dis}(mdot, rho2, mu2)`; `h2s = h(P2, s1)`;
+     `wShaft = \frac{h2s - h1}{\eta_{is}}`; `h2 = h1 + wShaft \cdot (1 - heatLoss)`. Discharge line adiabatic.
   5. State 3 unchanged at Pc (subcooling vs `Tbubble(Pc)`).
-  6. Liquid line: `P3' = Pc − ΔP_liq`, `h3' = h3`. If `h3 > h(P3', Q=0)` → emit `LIQUID_LINE_FLASH`
+  6. Liquid line: `P3' = Pc - \Delta P_{liq}`, `h3' = h3`. If `h3 > h(P3', Q=0)` → emit `LIQUID_LINE_FLASH`
      (decoration time, not per-residual).
-  7. Two-phase line: expansion discharges to `P4 = Pe + ΔP_2ph`, `h4 = h3'` (isenthalpic through
+  7. Two-phase line: expansion discharges to `P4 = Pe + \Delta P_{2ph}`, `h4 = h3'` (isenthalpic through
      expansion + line, lumped). Inert for TXV loops; matters for cap-tube back-pressure and charge.
-  8. Duties: `Qevap = mdot·(h_eo − h4)` (**suction heat gain is NOT capacity**), `Qcond = mdot·(h2 − h3)`,
-     `Wcomp = mdot·wShaft`.
+  8. Duties: `Qevap = mdot \cdot (h_{eo} - h4)` (**suction heat gain is NOT capacity**), `Qcond = mdot \cdot (h2 - h3)`,
+     `Wcomp = mdot \cdot wShaft`.
 
 - **New energy invariant** (replaces the v1 one when lines present):
-  `Qcond = Qevap + Wcomp·(1 − heatLoss) + heatGain_suction` (tests: ±0.2%).
+  `Qcond = Qevap + Wcomp \cdot (1 - heatLoss) + heatGain_{suction}` (tests: ±0.2%).
 
 - **The fixed two-pass mdot/ΔP rule (critical).** mdot and ΔP are circular (ΔP needs mdot; mdot's
   suction density needs ΔP). Resolve it with a **fixed two-pass update inside `evalCycleCore`**:
-  - **Pass 1:** compute mdot⁰ at ΔP = 0.
-  - **Pass 2:** compute ΔPs from mdot⁰, re-flash state 1, recompute mdot.
+  - **Pass 1:** compute `mdot^0` at `\Delta P = 0`.
+  - **Pass 2:** compute `\Delta P`s from `mdot^0`, re-flash state 1, recompute mdot.
   - **Fixed pass count — NOT tolerance-driven.** A convergence loop here would put an inner tolerance
     inside the outer Newton residual and destroy the smoothness the FD Jacobian needs (`fdStep = 1e-4`
-    in ln P) and break determinism. Two passes, always. Error is `O((ΔP/P)²)`.
-  - If `ΔP_suc > 0.2·Pe` → emit `SUCTION_DP_EXCESSIVE` (critical) instead of iterating further.
+    in `\ln P`) and break determinism. Two passes, always. Error is `O((\Delta P/P)^2)`.
+  - If `\Delta P_{suc} > 0.2 \cdot Pe` → emit `SUCTION_DP_EXCESSIVE` (critical) instead of iterating further.
 
-- **Pressure floor.** `P1 = Pe − ΔP_suc` can undercut the EOS floor that `pressureBounds` clamps Pe to.
-  Clamp `P1 ≥ 0.6·Pe` and warn — never let CoolProp throw mid-Newton.
+- **Pressure floor.** `P1 = Pe - \Delta P_{suc}` can undercut the EOS floor that `pressureBounds` clamps Pe to.
+  Clamp `P1 \geq 0.6 \cdot Pe` and warn — never let CoolProp throw mid-Newton.
 
 - **Cap tube priming.** `capTubeMassFlow` receives post-line conditions
   `(d, L, rho3', P3', P4, subcoolEff)` with `rho3' = D(P3', h3')`,
-  `subcoolEff = max(0, Tbubble(P3') − T3)`. The existing cap-tube test recomputes the correlation from
+  `subcoolEff = \max(0, Tbubble(P3') - T3)`. The existing cap-tube test recomputes the correlation from
   `(loop.Pc, loop.Pe)` and stays green **only because its spec has no lines**; new tests assert the
   primed form.
 
@@ -182,16 +182,16 @@ export function ziviVoidFraction(x: number, rhoG: number, rhoF: number): number;
 export function ziviMeanDensity(x: number, rhoG: number, rhoF: number): number;
 ```
 
-- **Single-phase:** Darcy–Weisbach; `Re = 4·mdot/(π·μ·D)`; **Churchill 1977** friction factor (one
+- **Single-phase:** Darcy–Weisbach; `Re = 4 \cdot mdot/(\pi \cdot \mu \cdot D)`; **Churchill 1977** friction factor (one
   smooth laminar→turbulent expression — no branch discontinuity, Newton-friendly); roughness
-  ε = 1.5e-6 m (drawn copper).
-- **Bends as equivalent length:** `L_eq = L + 15·D·(totalBendAngle/(π/2))`, fallback `15·D·bendCount`.
-  Crane TP-410 gives Le/D ≈ 12–16 for r/D ≈ 3–5 (the router's fillet regime). L_eq rides the same
+  `\varepsilon = 1.5e-6` m (drawn copper).
+- **Bends as equivalent length:** `L_{eq} = L + 15 \cdot D \cdot (totalBendAngle/(\pi/2))`, fallback `15 \cdot D \cdot bendCount`.
+  Crane TP-410 gives `Le/D \approx 12-16` for `r/D \approx 3-5` (the router's fillet regime). L_eq rides the same
   friction factor so bend loss scales with Re.
-- **Two-phase line:** homogeneous equilibrium (ρ_h harmonic in quality; McAdams viscosity) then
-  Darcy/Churchill on the mixture. ±30% class → emit `TWO_PHASE_DP_APPROX` (info) when ΔP_2ph > 2%·Pe.
+- **Two-phase line:** homogeneous equilibrium (`\rho_h` harmonic in quality; McAdams viscosity) then
+  Darcy/Churchill on the mixture. ±30% class → emit `TWO_PHASE_DP_APPROX` (info) when `\Delta P_{2ph} > 2\% \cdot Pe`.
   Lockhart–Martinelli deferred to v3.
-- **Void fraction:** **Zivi (1964)** `α = [1 + ((1−x)/x)·(ρg/ρf)^(2/3)]⁻¹`. Standard closed-form;
+- **Void fraction:** **Zivi (1964)** `\alpha = [1 + ((1-x)/x) \cdot (\rho_{g}/\rho_{f})^{2/3}]^{-1}`. Standard closed-form;
   homogeneous over-predicts void / under-predicts mass. Both exposed; Zivi used for inventory.
 - **Viscosity fallback:** try/catch(PropsError) → fixed reps (vapor 12 µPa·s, liquid 200 µPa·s) +
   `LINE_VISCOSITY_FALLBACK` info. **Never NaN.**
@@ -200,9 +200,9 @@ export function ziviMeanDensity(x: number, rhoG: number, rhoF: number): number;
 
 Called from `report.ts` at the solved state, never inside a residual.
 
-- Lines: `V = (π/4)·ID²·length`. Suction at mean of (Pe,eo) & (P1,1) densities; discharge at (P2,h2);
-  liquid at (Pc − ΔP_liq/2, T3); two-phase at `ρ̄ = ziviMeanDensity(x4, ρg(Pe), ρf(Pe))`.
-- Evaporator volume: mean liquid fraction via 20-point quadrature of `1 − α_Zivi(x)` over x ∈ [x4, 1]
+- Lines: `V = (\pi/4) \cdot ID^2 \cdot length`. Suction at mean of (Pe,eo) & (P1,1) densities; discharge at (P2,h2);
+  liquid at `(Pc - \Delta P_{liq}/2, T3)`; two-phase at `ρ̄ = ziviMeanDensity(x4, ρg(Pe), ρf(Pe))`.
+- Evaporator volume: mean liquid fraction via 20-point quadrature of `1 - \alpha_{Zivi}(x)` over `x \in [x4, 1]`
   (linear-quality-with-length). Condenser: three zones (desuperheat / condensing / subcooled) weighted
   by per-zone Δh, Zivi in the wet zone.
 - Excluded & documented: compressor shell gas, oil-dissolved refrigerant, receiver/accumulator.
@@ -210,15 +210,15 @@ Called from `report.ts` at the solved state, never inside a residual.
 ### 1.5 Test contract
 
 - All **146 v1 tests stay green unchanged** (determinism test enforces the fast path).
-- `lineLoss.test.ts` (pure, hand-calculable): churchillF vs 64/Re @ Re=500 ±2%; Re=1e5 → f≈0.0180 ±3%;
-  Hagen–Poiseuille laminar DP to 0.5%; zero length → 0; 4×90° adds exactly 4·15·D; Zivi x=0.5,
-  ρg/ρf=0.05 → α=0.8805; ziviMeanDensity monotonic/bounded; twoPhaseDP monotonic in x.
+- `lineLoss.test.ts` (pure, hand-calculable): churchillF vs 64/Re @ Re=500 ±2%; Re=1e5 → `f \approx 0.0180` ±3%;
+  Hagen–Poiseuille laminar DP to 0.5%; zero length → 0; 4×90° adds exactly `4 \cdot 15 \cdot D`; Zivi x=0.5,
+  `\rho_{g}/\rho_{f} = 0.05` → `\alpha = 0.8805`; ziviMeanDensity monotonic/bounded; twoPhaseDP monotonic in x.
 - `lineLossIntegration.test.ts` (real WASM): zero-length JSON-identical to no-lines; R134a 6 m×10 mm
   suction → mdot & Qevap strictly decrease, ΔP matches hand Darcy ±2%; 50 W suction gain → invariant
   ±0.2% + discharge T rises; 15 m liquid @ 0.2 K subcool → LIQUID_LINE_FLASH; cap tube satisfies
   correlation at (P3',P4); cascade with lines both loops converges deterministically.
-- `charge.test.ts`: liquid-line mass = ρAL exact; Zivi > homogeneous > all-vapor mass; evaporator
-  inventory decreases with inlet quality; total = Σ items.
+- `charge.test.ts`: liquid-line `mass = \rho A L` exact; Zivi > homogeneous > all-vapor mass; evaporator
+  inventory decreases with inlet quality; `total = \Sigma items`.
 
 ---
 
@@ -248,7 +248,7 @@ src/ui/workshop/
   **only** `Component` per kind; `ports` stay data-driven in `ports.ts` so routing is art-agnostic.
 - **Ports/anchors:** `ports.ts` anchors are part-local; world pose = part `Matrix4` × local. Port-id
   namespace **is** the 2D handle namespace (`PART_PORTS`) — edges bind without translation. Mandatory
-  straight lead-out `max(2·minBendRadius, 30 mm)` at every port before the first fillet.
+  straight lead-out `\max(2 \cdot minBendRadius, 30 mm)` at every port before the first fillet.
 - **Selection reuse:** part click → `appStore.setSelectedNode` → existing `Inspector.tsx` renders in the
   workshop right panel (store-driven, view-agnostic). Tube click → new `TubeInspector`. Workshop
   selection lives in `workshopStore.selected`; part selection is mirrored to `appStore.selectedNodeId`.
@@ -333,7 +333,7 @@ export interface WorkshopStore {
 - **Endpoints always derive from port poses** — tubes never dangle; moving a part re-terminates the
   route automatically.
 - `src/domain/workshop/gauges.ts`: soft-copper ACR presets (1/4, 3/8, 1/2, 5/8, 3/4, 7/8: `od`, `wall`,
-  `minBendRadius ≈ 3.5·od`) — hand-authored typical values with provenance comments.
+  `minBendRadius \approx 3.5 \cdot od`) — hand-authored typical values with provenance comments.
 
 ### 4.2 Path construction (`tubes/routeMath.ts`) — pure
 
@@ -352,12 +352,12 @@ export interface RouteGeometry {
 export function buildRoute(input: RouteInput): RouteGeometry;
 ```
 
-Polyline = `[portA, portA + dirA·leadOut, ...waypoints, portB + dirB·leadOut, portB]`. At each interior
-vertex with turn angle θ: tangent setback `t = r·tan(θ/2)`; if `t` exceeds half of either adjacent
+Polyline = `[portA, portA + dirA \cdot leadOut, ...waypoints, portB + dirB \cdot leadOut, portB]`. At each interior
+vertex with turn angle θ: tangent setback `t = r \cdot \tan(\theta/2)`; if `t` exceeds half of either adjacent
 segment, clamp `r` to the feasible max and record a **violation** (geometry stays valid, physics still
-gets a length, UI paints red). Exact circular `ArcCurve3` (center = vertex + bisector·r/cos(θ/2),
-θ = turn/deflection angle — equivalently r/sin(interiorAngle/2); consistent with t = r·tan(θ/2)) ⇒
-analytic `developedLength`. `θ < 2°` ⇒ no bend. Sweep: `TubeGeometry(curve, ceil(length/od)·2 clamped
+gets a length, UI paints red). Exact circular `ArcCurve3` (`center = vertex + bisector \cdot r/\cos(\theta/2)`,
+θ = turn/deflection angle — equivalently `r/\sin(interiorAngle/2)`; consistent with `t = r \cdot \tan(\theta/2)`) ⇒
+analytic `developedLength`. `\theta < 2°` ⇒ no bend. Sweep: `TubeGeometry(curve, ceil(length/od)·2 clamped
 [16,400], od/2, 12)`.
 
 ### 4.3 Interaction
@@ -369,7 +369,7 @@ analytic `developedLength`. `θ < 2°` ⇒ no bend. Sweep: `TubeGeometry(curve, 
 - **Connect gesture** (click port A → click port B) calls the existing `appStore.onConnect` — single
   source of connection truth with the 2D builder. Deleting a tube = deleting the edge.
 - `defaultRoute.ts`: lead-outs + one/two-elbow axis-aligned dogleg at tube-deck height, segment lengths
-  ≥ 2× fillet setback; regenerated on part move **while `autoRouted`**.
+  `\geq 2\times` fillet setback; regenerated on part move **while `autoRouted`**.
 - **Collision status.** The original v2.0 baseline excluded collision handling. Since v2.1,
   auto-routes attempt part avoidance and all routes receive non-blocking tube–part / tube–tube
   detection with painted and listed conflicts. Manual-route avoidance and part–part detection
@@ -392,8 +392,8 @@ export type PartEdge = Edge<PartEdgeData>;
 4. `loadDesign` gains `sanitizeEdgeLine` (finite positive numbers, or drop) — **mandatory**, since
    `isEdgeLike` currently passes arbitrary extra props through (NaN-injection risk into the solver).
 
-Tests: `routeMath.test.ts` — straight A→B length = |AB| + 2·leadOut, 0 bends; L-shape 1 m+1 m, r=50 mm →
-`developedLength = 2 − 2·0.05 + (π/2)·0.05` exactly; collinear waypoint adds no bend; hairpin clamps
+Tests: `routeMath.test.ts` — straight A→B `length = \lvert AB \rvert + 2 \cdot leadOut`, 0 bends; L-shape 1 m+1 m, r=50 mm →
+`developedLength = 2 - 2 \cdot 0.05 + (\pi/2) \cdot 0.05` exactly; collinear waypoint adds no bend; hairpin clamps
 radius + reports violation; `curve.getLength()` vs analytic ±0.5%; <2° bends excluded. `compile.test.ts`
 — line specs assigned by segment role (single + cascade hot-side hop = discharge); absent line data ⇒
 `lines` undefined.
@@ -406,10 +406,10 @@ Each of these is a place where an existing v1 behavior constrains the v2 impleme
 must-verify checkpoints, not suggestions.
 
 1. **Fixed-pass mdot/ΔP.** The mdot↔ΔP resolution must be a **fixed two-pass** update — required by
-   FD-Jacobian smoothness (`fdStep = 1e-4` in ln P) and the byte-identical determinism test. No inner
+   FD-Jacobian smoothness (`fdStep = 1e-4` in `\ln P`) and the byte-identical determinism test. No inner
    convergence loop.
-2. **Pressure floor.** `pressureBounds` clamps Pe near the EOS floor; `P1 = Pe − ΔP_suc` can undercut
-   it. Clamp `P1 ≥ 0.6·Pe` **and warn** instead of letting CoolProp throw mid-Newton.
+2. **Pressure floor.** `pressureBounds` clamps Pe near the EOS floor; `P1 = Pe - \Delta P_{suc}` can undercut
+   it. Clamp `P1 \geq 0.6 \cdot Pe` **and warn** instead of letting CoolProp throw mid-Newton.
 3. **Cap-tube test coupling.** The existing cap-tube test recomputes from `(Pc, Pe)` — it stays green
    **only while its spec has no lines**. New tests must assert the primed `(P3',P4)` form.
 4. **Edge sanitization.** `loadDesign`'s `isEdgeLike` passes arbitrary extra edge fields through;
@@ -428,7 +428,7 @@ must-verify checkpoints, not suggestions.
 Each level ships standalone value; later levels never invalidate earlier ones. The moat: **conjugate
 heat transfer of the evaporator/cold-plate region + faithful suction/discharge line hydraulics, in an
 accessible tool.** (Full GPU strategy: `docs/research/gpu-strategy.md`. Reference HW: AMD RX 6800M,
-RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound; GPU win ≈ 15–30× per CG iteration.)
+RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound; GPU win `\approx 15-30\times` per CG iteration.)
 
 > **Naming note:** F0–F3 are physics-fidelity tiers, not execution epics. F1 = execution epic **E1**
 > (shipped, `docs/design/e1-plate-march.md`). F2/F3 are unrelated to — and share no relationship with
@@ -467,7 +467,7 @@ program; the licensing-boundary and contract-file rules there are unchanged and 
 | `src/engine/plate/channels/**` | plate agent | E1 per-channel two-phase march: `label.ts`/`geodesic.ts`/`satTable.ts`/`correlations.ts`/`march.ts`/`flowSplit.ts`/`hField.ts`/`couple.ts`. **march/split/couple/wall-flux = [F]** (thermo-critical solver internals, determinism load-bearing); **label/geodesic/satTable/correlations = [O] with [F] constant review** (well-specified pure modules, but transcription errors in correlation constants are silent); closed side (OSS boundary — UI consumes `types.ts` types only). |
 | `src/engine/cycle/lineSegments.ts` | cycle agent | Distributed suction/discharge line segment march (Track B). **[F]** — thermo-critical, splices into the existing fixed two-pass in `evalCycleCore`; determinism/FD-smoothness invariants are load-bearing. |
 | `src/engine/validation/**` + `validation/` goldens | validation lane | Parity gates (`parity.ts`), bench agreement metrics (`bench.ts`), golden fixtures + `goldens.test.ts`. **Spec = [F]** (defines what "validated" means publicly, cross-cutting); **impl = [O]** (tests-to-spec once anchors/gates are given). |
-| `native/**` | native agent | C++20 program: CMake build (GLFW+volk+VMA+ImGui docking+ImPlot vendored, all-MIT), Vulkan f64 compute + rendering, ImGui shell, ported engine (cycle/lineLoss/charge/plate/channels) with the TS implementation as golden reference. **contracts/frames/numerics = [F]** (frame/design-file model, CG kernels, CHT coupling loop, cross-language goldens — thermo-critical and cross-module); **ports = [O] with [F] review** (mechanical transliteration against TS goldens, e.g. voxelizer/router/correlation ports). |
+| `native/**` | native agent | C++20 program: CMake build (GLFW+volk+VMA+ImGui docking+ImPlot vendored, all-MIT), Vulkan f64 compute + rendering, ImGui shell, engine (cycle/lineLoss/charge/plate/channels) **native-owned since 2026-08-04** — originally transliterated from the TS engine, which is NO LONGER a golden reference: build new native work against the native gates and the native-owned fixtures, not against `src/` (§0 Amendment 2026-08-04; design-file READ compatibility is the one surviving cross-engine obligation). **contracts/frames/numerics = [F]** (frame/design-file model, CG kernels, CHT coupling loop, the native ctest battery and `native/tests/fixtures/modules/` — thermo-critical and cross-module); **ports = [O] with [F] review** (the historical transliterations, e.g. voxelizer/router/correlation ports; they stay [O] as code, but they are no longer checked against TS goldens). |
 
 ## 8. Determinism rulebook (binding, 2026-07-05)
 
@@ -482,12 +482,12 @@ and default to "fixed count" for anything new that sits inside a differentiated 
 
 | Level | Exit rule | Why |
 |---|---|---|
-| wall-flux point solve | fixed 40 bisections (safeguarded bisection on ln q″) | FD-differentiated by flow-split above; smoothness + byte-determinism |
-| channel march | fixed N_z steps (grid-derived, spec'd in input) | it's a discretization, not an iteration |
-| flow-split | damped updates (0.7, ±50% clamp, floor 2%/N), fixed relative FD step (0.001), cap 12; tol-exit allowed on spread `(maxΔP_i − minΔP_i)/max(ΔP̄, 1 Pa) < 1e-3` | FD'd only by itself; tol-exit is data-deterministic (adopted E1 spec — `PLAN-E1-native.md` flowSplit.ts) |
-| outer CHT | under-relax ω=0.5 fixed on h-field, per-face h clamp [0.25×, 4×]/iter; tol-exit `Q-vector L∞ change < 1% ∧ |ΔTmax| < 0.05 K`; cap = `maxOuterIterations` (default 12, clamp [2, 30]); deterministic best-iterate fallback on non-convergence | nothing differentiates through it (adopted E1 spec — couple.ts) |
+| wall-flux point solve | fixed 40 bisections (safeguarded bisection on `\ln q''`) | FD-differentiated by flow-split above; smoothness + byte-determinism |
+| channel march | fixed `N_z` steps (grid-derived, spec'd in input) | it's a discretization, not an iteration |
+| flow-split | damped updates (0.7, ±50% clamp, floor 2%/N), fixed relative FD step (0.001), cap 12; tol-exit allowed on spread `(\max \Delta P_i - \min \Delta P_i)/\max(\overline{\Delta P}, 1 Pa) < 1e-3` | FD'd only by itself; tol-exit is data-deterministic (adopted E1 spec — `PLAN-E1-native.md` flowSplit.ts) |
+| outer CHT | under-relax `\omega = 0.5` fixed on h-field, per-face h clamp [0.25×, 4×]/iter; tol-exit `Q-vector L^\infty change < 1\% \wedge \lvert \Delta T_{max} \rvert < 0.05 K`; cap = `maxOuterIterations` (default 12, clamp [2, 30]); deterministic best-iterate fallback on non-convergence | nothing differentiates through it (adopted E1 spec — couple.ts) |
 | inner CG | existing (tol 1e-6, cap 5000) + fixed tolerance ladder by outer index (early outers 1e-5; final 1e-6) + warm-start from previous outer field | ~5–10× runtime cut; ladder is indexed by outer-iteration count, never by wall-clock → deterministic |
-| all reductions (CPU) | plain forward loops in array-index order; if threads ever added: fixed-tree reduction, thread count from spec not from `navigator.hardwareConcurrency` | byte-identity across machines |
+| all reductions (CPU) | plain forward loops in array-index order; if threads ever added: fixed-tree reduction, thread count from spec not from `navigator.hardwareConcurrency` | byte-identity at any thread count on a given machine and backend (D-N5) |
 | GPU reductions (f32 preview) | two-pass fixed-shape: workgroup partial sums to distinct slots → fixed-order second pass; **no float atomics**; Kahan-compensated accumulation in WGSL dot products (delays f32 CG stagnation ~1 decade) | device-stable determinism |
 | forbidden everywhere | `Date.now`, `Math.random`, adaptive caps, `hardwareConcurrency`-dependent tiling in truth paths | product feature |
 

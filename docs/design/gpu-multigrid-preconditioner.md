@@ -12,29 +12,29 @@ at this design's date; R3 2026-08-15 later replaced the uniform K = 50 with the 
 
 Post-#40 budget at 0.5 mm coupled solve-for (~21.0 s, re-confirmed 21.19 s on this branch
 head): CG lane ≈ 11.8 s under cheb k=3/α=30, n ≈ 1.5 M. The transfers here are UNSMOOTHED
-AGGREGATION (piecewise-constant P, R = Pᵀ) with a fixed-count coarsest sweep — the
+AGGREGATION (piecewise-constant P, `R = P^T`) with a fixed-count coarsest sweep — the
 configuration known to LOSE level-independence — so per-level gain is expected to decay and
 the level count is a load-bearing tuning axis, resolved FIRST in the §8 sweep. Honest
 expectation: a 2-level V-cycle ≈ 1.5–2.5× iteration cut, a 3-level ≈ 2–4×, at ≈ 1.6–2.2×
-work per preconditioned iteration (weighted work only touches Σ_{l≥1} n_l ≈ 0.14·n; level 0
+work per preconditioned iteration (weighted work only touches `\Sigma_{l\geq1} n_l \approx 0.14 \cdot n`; level 0
 reuses the existing unweighted kernels — §5). Net: CG lane plausibly 11.8 → 6–9 s. The flip
 decision is measurement-driven (§8) with the parity margin as a hard precondition.
 
 ## 2. Coarsening: masked FULL 2×2×2 on the ASSEMBLED GRAPH
 
 *(Review outcome — v1's x/y-only semi-coarsening is rejected: it makes coarse operators
-progressively z-dominant (w_z/w_xy = 2^l) and pushes the coarse-invisible x/y-oscillatory
-modes to λ = 2/(2+2^l), where a shared smoothing interval cannot damp them. Full coarsening
-keeps every level isotropic and the worst coarse-invisible mode at λ = 2/3 on ALL levels, so
+progressively z-dominant (`w_z/w_{xy} = 2^l`) and pushes the coarse-invisible x/y-oscillatory
+modes to `\lambda = 2/(2+2^l)`, where a shared smoothing interval cannot damp them. Full coarsening
+keeps every level isotropic and the worst coarse-invisible mode at `\lambda = 2/3` on ALL levels, so
 ONE smoothing interval serves the whole hierarchy. nz 8–16 survives the l < 4 cap fine:
 16 → 8 → 4 → 2.)*
 
 - Block = 2×2×2 fine cells; coarse dims ceil/2 each axis. Coarse cell ACTIVE iff ≥ 1 of its
   ≤ 8 children is active; renumbering ascending coarse cell id (the assembly's convention).
-- Per level l ≥ 1: `n_l`, `nbTable_l` (6·n_l, −1 sentinel; set ONLY where mult > 0 — blocks
-  grid-adjacent across a void interface correctly stay uncoupled), `mult_l` (6·n_l),
-  `childTable_l` (8·n_l, fixed slot order di + 2·dj + 4·dk), `intMult_l` (n_l),
-  `parent_{l−1}` (n_{l−1}, never −1). Blocks are contiguous 2-intervals in every axis ⇒ every
+- Per level l ≥ 1: `n_l`, `nbTable_l` (`6 \cdot n_l`, −1 sentinel; set ONLY where mult > 0 — blocks
+  grid-adjacent across a void interface correctly stay uncoupled), `mult_l` (`6 \cdot n_l`),
+  `childTable_l` (`8 \cdot n_l`, fixed slot order di + 2·dj + 4·dk), `intMult_l` (n_l),
+  `parent_{l-1}` (`n_{l-1}`, never −1). Blocks are contiguous 2-intervals in every axis ⇒ every
   crossing edge lands in one of the six axis neighbors — no corner fill-in, the 6-slot table
   is closed at every level.
 - Level rule: coarsen while `n_l > kMgMinCoarseN` and level count `< kMgMaxLevels (= 4)`.
@@ -60,74 +60,74 @@ ONE smoothing interval serves the whole hierarchy. nz 8–16 survives the l < 4 
 
 ## 3. Coarse operator: Galerkin with piecewise-constant transfers — CLOSED FORM (corrected)
 
-With R = active-child-sum, P = injection, R = Pᵀ: `A_c(I,J) = Σ_{i∈I, j∈J} A(i,j)`. The
-family `diag − (G·mult)·adjacency` is CLOSED under this product and **mult is ADDITIVE**:
+With R = active-child-sum, P = injection, `R = P^T`: `A_c(I,J) = \Sigma_{i \in I, j \in J} A(i,j)`. The
+family `diag - (G \cdot mult) \cdot adjacency` is CLOSED under this product and **mult is ADDITIVE**:
 `mult_l(I,J)` = number of FINE (level-0) edges between the two level-l aggregates (bound:
-4^l per face). Per level:
+`4^l` per face). Per level:
 
-- **Off-diagonal**: `−G · mult_l(I,J)` — pure topology (stored f64, integer-valued, exact).
-  Kernels form the weight as `G · mult` on the fly from SCAL[6]; no per-solve weight upload.
-- **Diagonal (recursive)**: `diag_l(I) = Σ_{children} diag_{l−1} − 2·G·intMult_l(I)` where
-  **`intMult_l(I)` = Σ of `mult_{l−1}` over edges BETWEEN I's level-(l−1) children** (bound
-  12·4^{l−1}). Explicitly NOT "all fine edges internal to the aggregate" — that reading
+- **Off-diagonal**: `-G \cdot mult_l(I,J)` — pure topology (stored f64, integer-valued, exact).
+  Kernels form the weight as `G \cdot mult` on the fly from SCAL[6]; no per-solve weight upload.
+- **Diagonal (recursive)**: `diag_l(I) = \Sigma_{children} diag_{l-1} - 2 \cdot G \cdot intMult_l(I)` where
+  **`intMult_l(I)` = Σ of `mult_{l-1}` over edges BETWEEN I's level-(l−1) children** (bound
+  `12 \cdot 4^{l-1}`). Explicitly NOT "all fine edges internal to the aggregate" — that reading
   agrees at level 1 (≤ 12 for a 2×2×2 block) and silently diverges from level 2 on,
   eventually producing NEGATIVE diagonals (review math finding; the unit suite pins BOTH the
   per-step recursion and the unrolled direct-from-fine equivalence
-  `diag_l(I) = Σ_{fine i∈I} diag_0 − 2G·(all fine edges internal to I)` on hierarchies ≥ 3
+  `diag_l(I) = \Sigma_{fine i \in I} diag_0 - 2G \cdot (\text{all fine edges internal to } I)` on hierarchies ≥ 3
   levels deep).
 - Robin ΣhA and the E9 mass term ride inside the fine diag through the recursion — nothing is
-  rediscretized; the dx³-vs-dx scaling concern from the plan sketch does not arise.
+  rediscretized; the `dx^3`-vs-`dx` scaling concern from the plan sketch does not arise.
 - **Per-solve values on DEVICE**: only diag is value-dependent; `mg_diag_restrict` (one
   dispatch per level at solve init) computes it from childTable + intMult. Zero per-solve host
   work.
 
 **Spectral facts (complete statement).** (a) A_l is SPD: A_0 is SPD and P has full column
-rank (every aggregate is non-empty), so A_l = PᵀA_{l−1}P is SPD. (b) diag_l > 0 STRICTLY:
-diag_l(I) = G·(crossing fine edges of I) + Σ_{i∈I}(ΣhA + mC); an aggregate with zero crossing
+rank (every aggregate is non-empty), so `A_l = P^TA_{l-1}P` is SPD. (b) diag_l > 0 STRICTLY:
+`diag_l(I) = G \cdot (\text{crossing fine edges of } I) + \Sigma_{i \in I}(\Sigma hA + mC)`; an aggregate with zero crossing
 edges and zero Robin/mass content would be a whole connected component without Robin coupling,
 which component exclusion already removed from the active set — impossible. The kernels'
-unguarded division is therefore safe. (c) Row sums: diag_l ≥ G·Σ_J mult_l(I,J) (induction:
-Σ_children diag ≥ G·(2·int + cross), subtract 2G·int), so by Gershgorin
-`spec(D_l⁻¹A_l) ⊆ (0, 2]` at EVERY level — λmax = 2 exact, estimation-free, all levels.
+unguarded division is therefore safe. (c) Row sums: `diag_l \geq G \cdot \Sigma_J mult_l(I,J)` (induction:
+`\Sigma_{children} diag \geq G \cdot (2 \cdot int + cross)`, subtract `2G \cdot int`), so by Gershgorin
+`spec(D_l^{-1}A_l) \subseteq (0, 2]` at EVERY level — `\lambda_{max} = 2` exact, estimation-free, all levels.
 (d) The V-cycle operator M (§4) is symmetric by construction; it is POSITIVE DEFINITE iff the
 per-level spectral bound holds — (c) and (d) are one claim, not two.
 
 ## 4. Smoother: Chebyshev–Jacobi on every level; coarsest = wide-interval Chebyshev solve
 
-- **Smoothing levels (0..c−1)**: fixed-count Chebyshev on `D_l⁻¹A_l`, interval
-  `[λmax/α_s, λmax]`, λmax = 2 exact. Under full coarsening one α_s serves all levels
-  (worst coarse-invisible mode λ = 2/3); defaults ν = 2, α_s = 4 (sweep axes). ν
+- **Smoothing levels (0..c-1)**: fixed-count Chebyshev on `D_l^{-1}A_l`, interval
+  `[\lambda_{max}/\alpha_s, \lambda_{max}]`, `\lambda_{max} = 2` exact. Under full coarsening one α_s serves all levels
+  (worst coarse-invisible mode `\lambda = 2/3`); defaults ν = 2, α_s = 4 (sweep axes). ν
   pre-smoothing and ν post-smoothing apply the SAME degree-ν polynomial
-  `q_ν(D⁻¹A)·D⁻¹` — coefficients `fillChebCoefficients(ν, α_s)` (review: degree is ν, not
-  ν+1). Pre (zero init) elides the first stencil because A·0 = 0: 1 init + (ν−1) steps.
+  `q_\nu(D^{-1}A) \cdot D^{-1}` — coefficients `fillChebCoefficients(ν, α_s)` (review: degree is ν, not
+  `\nu+1`). Pre (zero init) elides the first stencil because `A \cdot 0 = 0`: 1 init + `(\nu-1)` steps.
   Post (carried x0 = prolongated correction) runs ν stencil-ful steps whose FIRST dispatch
   uses the coefficient pair (0, cInit) **with the first-step flag SET** (c0 = 0 makes the
   zold read mathematically dead, and the flag keeps the kernel from reading stale memory —
-  the 0·garbage pattern this engine already guards against). Same polynomial, same dispatch
+  the `0 \cdot garbage` pattern this engine already guards against). Same polynomial, same dispatch
   count ν per side ⇒ M symmetric; definite by §3(d).
 - **Coarsest level c**: the polynomial is an approximate INVERSE here, not a smoother — it
-  gets its OWN wide interval `[λmax/α_c, λmax]`, α_c default 200 (knob `alphac=`), ν_c
-  default 12 (knob `nuc=`). Rationale (review): p′(0) ≈ −2T′_ν(w₀)/((b−a)T_ν(w₀)) grows
+  gets its OWN wide interval `[\lambda_{max}/\alpha_c, \lambda_{max}]`, α_c default 200 (knob `alphac=`), ν_c
+  default 12 (knob `nuc=`). Rationale (review): `p'(0) \approx \frac{-2T'_\nu(w_0)}{(b-a)T_\nu(w_0)}` grows
   ~10× moving α 6 → 200 at ν_c = 16, i.e. the same dispatches remove an order of magnitude
   more of the low modes that set the outer iteration count. Widening is SPD-safe for any
-  a > 0 with b ≥ λmax.
+  `a > 0` with `b \geq \lambda_{max}`.
 
 ## 5. Kernels (all f64, workgroup 256, fixed 1024×256 grid-stride, no atomics)
 
 Level 0 REUSES the committed #40 kernels for pre-smoothing (zero-init on classic bindings —
 their `.spv` bytes do not change), and weighted kernels run ONLY on levels ≥ 1
-(Σ_{l≥1} n_l ≈ 0.14·n — review: running weighted at L0 with mult ≡ 1 would add ~1.6×
+(`\Sigma_{l\geq1} n_l \approx 0.14 \cdot n` — review: running weighted at L0 with mult ≡ 1 would add ~1.6×
 pure-waste traffic to the hottest kernel). New kernels (committed `.spv`,
 `spirv_current::*`-gated):
 
 | kernel | bindings | role |
 |---|---|---|
-| `mg_residual0` | R, Z/CHEB (src selector), DIAG, NB → MG_S | uniform-G defect `s = r − A₀z` at L0 |
+| `mg_residual0` | R, Z/CHEB (src selector), DIAG, NB → MG_S | uniform-G defect `s = r - A_0z` at L0 |
 | `mg_cheb_step0` | R, Z↔CHEB, DIAG, NB, SCAL | carried-x0 Chebyshev step at L0 (post-smooth); mode bits: ping-pong direction, first-step |
-| `mg_cheb_init_w` | MG_R, MG_Z/MG_T, MG_DIAG, SCAL | `z₁ = cInit·r/diag` at level offset |
+| `mg_cheb_init_w` | MG_R, MG_Z/MG_T, MG_DIAG, SCAL | `z_1 = cInit \cdot r/diag` at level offset |
 | `mg_cheb_step_w` | MG_R, MG_Z↔MG_T, MG_DIAG, MG_NB, MG_MULT, SCAL | weighted 3-term step; mode bits: direction, first-step |
 | `mg_residual_w` | MG_R, MG_Z/MG_T (src selector), MG_DIAG, MG_NB, MG_MULT → MG_S | weighted defect at level ≥ 1 |
-| `mg_restrict` | MG_S(l) → MG_R(l+1), MG_CHILD | `r_{l+1}[I] = Σ_children s_l` (≤ 8 gathers, slot order) |
+| `mg_restrict` | MG_S(l) → MG_R(l+1), MG_CHILD | `r_{l+1}[I] = \Sigma_{children} s_l` (≤ 8 gathers, slot order) |
 | `mg_prolong_add_w` | MG_Z(l+1) → MG_Z/MG_T(l), MG_PARENT | `z_l[i] += z_{l+1}[parent[i]]`; dst selector |
 | `mg_prolong_add0` | MG_Z(1) → Z, MG_PARENT | L1 correction into the classic Z |
 | `mg_diag_restrict` | DIAG or MG_DIAG(l) → MG_DIAG(l+1), MG_CHILD, MG_INTM, SCAL[6] | per-solve diag recursion; mode bit: fine-is-L0 |
@@ -143,7 +143,7 @@ recording, asserted in the recording code).
 - **Bindings**: ten new pooled roles — MG_R, MG_Z, MG_T, MG_S, MG_DIAG, MG_NB, MG_MULT,
   MG_CHILD, MG_PARENT, MG_INTM — `kNumBindings` 11 → 21. Pool extents: MG_S spans ALL levels
   (it is the restriction source at L0 too); MG_R/Z/T/DIAG/NB/MULT/INTM span l ≥ 1; MG_CHILD =
-  8·Σ_{l≥1}; MG_PARENT = Σ_{l<c}. Per-level base offsets are host-precomputed and pushed.
+  `8 \cdot \Sigma_{l\geq1}`; MG_PARENT = `\Sigma_{l<c}`. Per-level base offsets are host-precomputed and pushed.
   **Honest edit surface (review):** the constant, the DeviceArena members, the descriptor-write
   buffer array, and destroyArena's list — the write array becomes an explicitly-assigned
   `std::array<VkBuffer, kNumBindings>` with a loud pre-update check that every written entry is
@@ -157,8 +157,8 @@ recording, asserted in the recording code).
   range from `sizeof(CgPush)` so the growth is automatic).
 - **SCAL** widens 16 → 48 doubles (§10 layout: the smoother run REUSES base 7 — slots the
   #40 standalone-cheb region owns, free in mg mode — and the coarsest run sits at base 16
-  needing 2·kMgMaxNuC = 32 slots). Each run is laid out with an explicit leading 0.0 so
-  `coeffBase + 2·dstA` addressing yields (0, cInit) at the first step. `static_assert` ties
+  needing `2 \cdot kMgMaxNuC = 32` slots). Each run is laid out with an explicit leading 0.0 so
+  `coeffBase + 2 \cdot dstA` addressing yields (0, cInit) at the first step. `static_assert` ties
   the grammar bounds to the extent (the kChebMaxDegree pattern from #40).
 - **Arena**: pools + recorded V-cycle live in the DeviceArena (same `topoTag` identity key, same
   unconditional teardown); the arena's `mgHierarchy` field is POPULATED from there too, but as
@@ -187,7 +187,7 @@ recording, asserted in the recording code).
     cg_cheb_dot1                                                          [{r·z, r·r}]
 
 Fully fixed sequence, zero CPU decisions, fullBarrier between every dispatch. Dispatch count
-per application = `c·(2ν+3) + ν_c + 1`.
+per application = `c \cdot (2\nu+3) + \nu_c + 1`.
 
 *Worked instances (arithmetic corrected — the v2 draft printed "= 22 at c = 3, ν = 2, ν_c = 12",
 which is wrong: 3·(2·2+3) + 12 + 1 = 3·7 + 13 = **34**):*
@@ -221,8 +221,8 @@ a hand-computed literal in the gate (§9) so the recorded shape is a GATED FACT.
   verbatim plus the ACHIEVED `mgLevels`/`mgLevelN` — a row whose describe() lacks
   `precond=mg` is refused (the #40 disclosure-assert pattern).
 - Sweep (0.5 mm + 1 mm coupled, medians of 3; recipe of record unchanged): resolve LEVELS
-  FIRST (achieved c ∈ {1,2,3} via `nmin`), then ν ∈ {1,2,3} × α_s ∈ {2,4,6} on the winner,
-  then ν_c ∈ {8,12,16} × α_c ∈ {64,200,600}. The 1 mm run achieves c = 1 under the compiled
+  FIRST (achieved `c \in \{1,2,3\}` via `nmin`), then `\nu \in \{1,2,3\} \times \alpha_s \in \{2,4,6\}` on the winner,
+  then `\nu_c \in \{8,12,16\} \times \alpha_c \in \{64,200,600\}`. The 1 mm run achieves c = 1 under the compiled
   floor — criterion (2) is measured THERE, like-for-like against cheb at 1 mm, and says so in
   the table.
 - **Flip criteria (all required)**: (1) ≥ 10 % coupled 0.5 mm wall win over cheb;
@@ -236,7 +236,7 @@ a hand-computed literal in the gate (§9) so the recorded shape is a GATED FACT.
 
 ## 9. Tests and gates
 
-- `cpu::conduction_mg_hierarchy` (implemented with S1): dense PᵀAP identity per level,
+- `cpu::conduction_mg_hierarchy` (implemented with S1): dense `P^TAP` identity per level,
   direct-from-fine diag cross-check at depth ≥ 3 (the finding-[0] catcher), Gershgorin +
   STRICT diag > 0, parent/child bijection, adjacency symmetry + matched multiplicities,
   byte-identical rebuild, odd dims, voids/exclusion, E9 mass term, degenerate case.
@@ -247,12 +247,12 @@ a hand-computed literal in the gate (§9) so the recorded shape is a GATED FACT.
   `stats.mgLevels ≥ 2` asserted (hierarchy shape is a gated fact); `precondDispatchesPerIteration`
   == the closed form AND == the hand-computed literal 23 for the shipped shape (work-shape pin —
   iteration counts alone are gameable by more smoothing, and a formula-only check would agree
-  with a wrong formula); mg vs CPU truth |ΔT|∞ ≤ 1e-3 K; mg rerun byte-identical; cross-process
+  with a wrong formula); mg vs CPU truth `\lvert \Delta T \rvert_\infty \leq 1e-3` K; mg rerun byte-identical; cross-process
   child re-exec byte compare PLUS a positive non-default latch-inheritance proof (the child is
   respawned with `mg:nmin=64` and must echo `nmin=64` in its own `describe()` — with mg as the
   compiled default, a plain `mg` child cannot distinguish "inherited" from "inherited nothing");
   a REJECT-policy fuzz over nine malformed grammar strings; improvement pin
-  `iterations_mg ≤ iterations_cheb − kChunkIterations` at a tolerance where cheb needs ≥ 3
+  `iterations_mg \leq iterations_cheb - kChunkIterations` at a tolerance where cheb needs ≥ 3
   chunks; and the DEGENERATE path on a 16×16×8 (n = 2048) rig — describe() disclosure, CPU
   parity, byte-identical rerun, `mgLevels == 0`, and the compiled-Chebyshev dispatch count.
 - Re-run unchanged: full `cpu::*` battery (bit-untouched), `gpu::cg_parity`, `gpu::cg_cheb`,
@@ -271,10 +271,10 @@ a hand-computed literal in the gate (§9) so the recorded shape is a GATED FACT.
 
 - **Ping-pong parity algebra.** Track `zLoc(l)` (which of the pair holds z_l) statically while
   recording. Pre-smooth: init writes `initDest(l)`, each step flips ⇒
-  `zLoc_pre(l) = initDest(l) XOR ((ν−1) mod 2)`. Upward pass at level l: prolong-add lands IN
-  PLACE at `zLoc_pre(l)`, then ν post steps flip ⇒ `zLoc_final(l) = zLoc_pre(l) XOR (ν mod 2)`.
+  `zLoc_pre(l) = initDest(l) XOR ((\nu-1) mod 2)`. Upward pass at level l: prolong-add lands IN
+  PLACE at `zLoc_pre(l)`, then ν post steps flip ⇒ `zLoc_final(l) = zLoc_pre(l) XOR (\nu mod 2)`.
   L0 requirement `zLoc_final(0) = Z` forces **`initDest(0) = CHEB` for EVERY ν** (the two
-  parities cancel: Z ⊕ (ν mod 2) ⊕ ((ν−1) mod 2) = ¬Z). Coarse levels have no endpoint
+  parities cancel: `Z \oplus (\nu \bmod 2) \oplus ((\nu-1) \bmod 2) = \neg Z`). Coarse levels have no endpoint
   requirement — selectors are just recorded consistently; the recording code asserts
   `zLoc_final(0) == Z`.
 - **SCAL layout in MG mode** (mg never runs the standalone cheb apply, so the #40 region is
@@ -283,14 +283,14 @@ a hand-computed literal in the gate (§9) so the recorded shape is a GATED FACT.
   pre-smoothing dispatches the EXISTING `cg_cheb_init`/`cg_cheb_step` binaries verbatim
   (their fixed 7+2j addressing IS this run), and `mg_cheb_step0`/`mg_*_w` pass
   `coeffBase = 7`. `fillChebCoefficients(scal, ν, α_s)` writes it. The coarsest run sits at
-  `coeffBase = 16`: pairs j = 0..ν_c−1 at `[16+2j, 17+2j]` from
+  `coeffBase = 16`: pairs `j = 0..\nu_c-1` at `[16+2j, 17+2j]` from
   `fillChebCoefficients(scal+9, ν_c, α_c)`-style fill (j = 0 pair = (0, cInit_c)). SCAL
-  therefore widens 16 → **48 doubles** (16 + 2·kMgMaxNuC with kMgMaxNuC = 16);
+  therefore widens 16 → **48 doubles** (`16 + 2 \cdot kMgMaxNuC` with kMgMaxNuC = 16);
   `static_assert(16 + 2·kMgMaxNuC <= 48)` ties the grammar bound to the extent. In cheb/jacobi
   modes slots [16..47] are uploaded (zero) but never read — the #40 CHEB-buffer precedent.
 - **Coefficient-run addressing invariant**: pair j lives at `[base+2j, base+2j+1]` with the
   j = 0 pair = (0.0, cInit) — identical for base 7 and base 16, so one kernel convention
-  (`c0 = SCAL[base+2·dstA]`, `c1 = SCAL[base+1+2·dstA]`) serves both runs. (The #40 kernels'
+  (`c0 = SCAL[base+2 \cdot dstA]`, `c1 = SCAL[base+1+2 \cdot dstA]`) serves both runs. (The #40 kernels'
   literal `7+2j/8+2j` is the base-7 instance of the same rule.)
 - **Init-CB additions**: `mg_diag_restrict` level-sequential dispatches (L0→1 with the
   fine-is-L0 mode bit, then 1→2, …) go in BOTH init variants after the diag upload barrier.
@@ -304,7 +304,7 @@ a hand-computed literal in the gate (§9) so the recorded shape is a GATED FACT.
 1. ~~Galerkin algebra / per-level bound~~ — verified independently by the review (math lane)
    and pinned by the S1 unit suite at depth 3.
 2. ~~V-cycle SPD~~ — symmetric by identical pre/post polynomial; definite via §3; the
-   zero-init/carried-x0 asymmetry is dispatch-elision only (A·0 = 0), not an operator
+   zero-init/carried-x0 asymmetry is dispatch-elision only (`A \cdot 0 = 0`), not an operator
    asymmetry.
 3. Level-decay of unsmoothed aggregation (review): the V-cycle may not be level-independent —
    the levels axis is resolved first in the sweep, and 2 levels winning is an acceptable
@@ -365,7 +365,7 @@ place in the suite where the DEFAULT preconditioner's V-cycle is compared agains
 That block previously carried **wall-time gates only**, so its parity had never been measured
 under *any* preconditioner. Measured A/B on that engaged path:
 
-| latch | \|ΔT\|∞ vs CPU | headroom vs the 1e-3 K gate |
+| latch | `\lvert \Delta T \rvert_\infty` vs CPU | headroom vs the 1e-3 K gate |
 |---|---|---|
 | `jacobi` | 2.093e-04 K | 4.778× |
 | `cheb` k=3/α=30 | 4.701e-04 K | 2.127× |
@@ -390,7 +390,7 @@ for how right the answer is.
 **Amended criterion (3), adopted 2026-08-14:**
 
 - **(3a) Gates, not prose.** The MG-engaged 0.5 mm path now carries the full fixture gate set
-  permanently — |ΔT|∞ ≤ 1e-3 K, duty/mdot/dP ≤ 5e-4 rel, outer count ±1, GPU self-rerun
+  permanently — `\lvert \Delta T \rvert_\infty \leq 1e-3` K, `duty/mdot/dP \leq 5e-4` rel, outer count ±1, GPU self-rerun
   byte-identity. These assertions did not exist under any preconditioner before this change.
   Drift past 1e-3 K is a release blocker, discovered by ctest rather than by argument.
 - **(3b) The number is recorded, not buried.** The full headroom series above, the
@@ -413,7 +413,7 @@ for how right the answer is.
 **Also recorded (a §9 pre-flip requirement that had never been exercised):** the E9 mass term
 driven through the coarse-diag recursion. `cryostudio::transient_cli_gpu` under
 `CRYO_GPU_PRECOND=mg:nmin=64` (non-degenerate, so the recursion actually runs):
-CPU-vs-GPU |ΔTmax| = 3.07e-05 K, |ΔTbase| = 2.07e-06 K (tol 1e-3 K) = OK; thread-1-vs-4
+CPU-vs-GPU `\lvert \Delta T_{max} \rvert = 3.07e-05` K, `\lvert \Delta T_{base} \rvert = 2.07e-06` K (tol 1e-3 K) = OK; thread-1-vs-4
 byte-replay = MATCH; GPU ring-vs-re-march byte-equality over 6 keyframes = MATCH.
 
 **Frozen constants.** `kMgNu = 1`, `kMgAlphaS = 4.0`, `kMgNuC = 12`, `kMgAlphaC = 200.0`

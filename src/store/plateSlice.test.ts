@@ -256,6 +256,25 @@ beforeEach(() => {
 });
 
 describe('plateSlice run lifecycle', () => {
+  it('reports unsupported face loads without dispatching a solve or showing a stale result', async () => {
+    const source = { x: 0, y: 0, w: 0.004, d: 0.004, power: 40, label: 'top-ic', face: '+z' };
+    const harness = createHarness({
+      plate: { load: { sources: [source] }, result: plateResult },
+    });
+    const coordinator = harness.get().engineCoordinator;
+
+    await harness.get().runPlate();
+
+    expect(engine.runPlate).not.toHaveBeenCalled();
+    expect(engine.runCoupledPlate).not.toHaveBeenCalled();
+    expect(harness.get().engineCoordinator).toBe(coordinator);
+    expect(harness.get().plate.result).toMatchObject({ ok: false });
+    expect(harness.get().plate.result?.error).toContain('top-ic (+z)');
+    expect(harness.get().plate.result?.error).toContain('native engine');
+    expect(harness.get().plate.resultPresentationProvenance).toBeNull();
+    expect(harness.get().plate.load.sources[0]).toEqual(source);
+  });
+
   it('publishes owned progress and result, then releases the worker claim', async () => {
     const pending = deferred<PlateSimResult>();
     engine.runPlate.mockReturnValueOnce(pending.promise);

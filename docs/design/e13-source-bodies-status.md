@@ -26,14 +26,14 @@ verified locally on the DGX Spark (Linux/arm64, GB10) 2026-09-25; adoption gates
 | D-E13-6 GPU fine operator | done | `cg_stencil_gf` / `cg_init_residual_gf` / `cg_true_residual_gf` (bindings 21 `GF`, 22 `DIAGT`); scalar `.spv` untouched; `gfActive` in the arena key; `DIAG` carries `diagScalar` for the preconditioner (`CG_KERNELS.md`) |
 | D-E13-6 preconditioner stays scalar | done | MG/Chebyshev/Jacobi kernels unchanged; λmax = 2 bound holds for any `Gf ≥ 0`; measured cost +18 % CG iterations on the two-dies demo (219 → 259) |
 | D-E13-7 per-body material | done | `SourceBodySpec::material` → per-cell k over body cells (`simulate_prep.hpp`); invalid ⇒ `SOURCE_BODY_MATERIAL_INVALID`, plate k used |
-| D-E13-4 in-matrix interfaces | done | `BodyTrack::interfaceR`, faces `(c, c + nx·ny)` per mating cell; `R″_eff = resistance + t/k·1e3` (`contactLayerResistance`); `SOURCE_BODY_TIM_IGNORED` for half-specified layers; drop recovered from face fluxes |
+| D-E13-4 in-matrix interfaces | done | `BodyTrack::interfaceR`, faces `(c, c + nx \cdot ny)` per mating cell; `R″_eff = resistance + t/k·1e3` (`contactLayerResistance`); `SOURCE_BODY_TIM_IGNORED` for half-specified layers; drop recovered from face fluxes |
 | P1 acceptance: Si\|Cu + TIM column closed form | pass | `cpu::conduction_perface` — every cell within 1e-6 K; the TIM face carries exactly `Q·R″·1e-6/dx²` |
 | P1 acceptance: uniform `cellK` vs scalar | pass | ≤ 1e-6 K (tolerance tier; the fast path itself is bit-frozen) |
 | P1 acceptance: interfaces-only ≡ cellK+interfaces | pass | bit-identical T + residualHistory (same `Gf`) |
 | P1 acceptance: thread-count byte-replay | pass | threads 1/8/16 bit-identical (unit); CLI dump threads 1 vs 4 = MATCH |
 | P1 acceptance: AssemblyCache | pass | same problem twice bit-identical on one backend; changed R″ on the same topology changes the answer |
-| P1 acceptance: GPU vs CPU | pass | `gpu::cg_perface` on the GB10 — column + TIM-plane slab ≤ 1e-3 K, byte-rerun, scalar→per-face→scalar arena switching; demo |Δjunction| ≤ 6.4e-6 K |
-| P1 acceptance: silicon die analytic | pass | `plate::source_body` `siDieMaterial` — layer-mean ΔT = `P·dx·(N−1)/(2·k_Si·A)` = 9.259 K to 5 mK |
+| P1 acceptance: GPU vs CPU | pass | `gpu::cg_perface` on the GB10 — column + TIM-plane slab ≤ 1e-3 K, byte-rerun, scalar→per-face→scalar arena switching; demo `\lvert \Delta\text{junction} \rvert` ≤ 6.4e-6 K |
+| P1 acceptance: silicon die analytic | pass | `plate::source_body` `siDieMaterial` — layer-mean ΔT = `P \cdot dx \cdot (N-1) / (2 \cdot k_{Si} \cdot A)` = 9.259 K to 5 mK |
 | Transient with bodies | refused | `TRANSIENT_UNSUPPORTED_MODE` (P0 would have placed bodies and silently dropped their heat); body march + per-cell ρcp = follow-up (`cellRhoCp` plumbed in assembly) |
 | Design file / app / CLI | done | body `material` object (plate.material adapter), interface `timThicknessMm`/`timK`; writer present-IFF-set; CLI input/result dumps |
 | Web engine | preserves raw (sourceBodies/interfaces/loop) | D-E13-19 — transientRaw pattern; vitest pins |
@@ -86,7 +86,7 @@ untouched by P2. `ctest -L gpu` → **100% tests passed, 0 tests failed out of 1
 | (vi) series exact rise | pass | `coupled::plate_loop`; `kSeriesScalarTolK` pinned at 1.14e-11 K = 2× the worst observed 5.6843418860808015e-12 K (Mean reference), under the 1e-6 K affine-CG ceiling |
 | (vii) series two-phase bookkeeping | pass | `coupled::plate_loop` (1×2 E1 R134a): x_out 0.26063198525229875 / 0.3212691989027624, totalDuty 239.99896515624499. CLI cross-check on the 2×1 fixture: `outlet.pressure == inlet.pressure − plate.channels.totalDP` exactly on BOTH stations |
 | (viii) parallel identical | pass | `coupled::plate_loop`: mdot == [0.01, 0.01], dP[0] == dP[1], `dPCommon == dP[0]` exactly, spread 0.0, splitIterations 1, ratio 1.0, plateSolves 2 |
-| (ix) parallel asymmetric REAL | pass | CLI 2×1 demo (below): \|Σṁ − 0.02\| = 0.0 exactly; mdot[1] 0.00961711368884341 < mdot[0] 0.010382886311156591 (the 192 W branch carries less); \|dP_i − dPCommon\|/dPCommon = 3.02e-03 / 3.28e-03, both inside spreadTol 1e-2; splitConverged **true**, splitIterations 4, ledinegg false, plateSolves 8 == 2×4; the run repeated is byte-equal |
+| (ix) parallel asymmetric REAL | pass | CLI 2×1 demo (below): `\lvert \Sigma \dot{m} - 0.02 \rvert` = 0.0 exactly; mdot[1] 0.00961711368884341 < mdot[0] 0.010382886311156591 (the 192 W branch carries less); `\lvert dP_i - dP_{Common} \rvert / dP_{Common}` = 3.02e-03 / 3.28e-03, both inside spreadTol 1e-2; splitConverged **true**, splitIterations 4, ledinegg false, plateSolves 8 == 2×4; the run repeated is byte-equal |
 | (x) refusals | pass | `coupled::plate_loop` (LOOP_STATION_UNSUPPORTED / LOOP_SPEC_INVALID / LOOP_TABLE_MISSING); `AppState::loopRunBlocker()` strings pinned in `app::app_state` and shown by the Loop card as an amber advisory |
 | (xi) app / design file | pass | `app::app_state`, `app::plate_loop_config` green; both new fixtures parse, run and dump |
 | (xii) CLI | pass | `cryostudio::plate_e2e_loop_parallel` Passed 23.88 s, `cryostudio::plate_e2e_loop_series` Passed 0.91 s (both RED under WP-B's stub, GREEN with the real engine linked); `cryostudio::plate_cli_json`, `cryostudio::cli_options`, `cryostudio::headless_dispatch`, `cryostudio::headless_dispatch_e2e` green |

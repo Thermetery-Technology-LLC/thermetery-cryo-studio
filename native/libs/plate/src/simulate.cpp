@@ -88,6 +88,10 @@ cryo::PlateSimResult simulatePlateForward(
   const std::vector<cc::NeumannSource>& nonTecNeumann = prep.nonTecNeumann;
   double appliedPower = prep.appliedPower;
   double droppedPower = prep.droppedPower;
+  // E14 (D-E14-11): realized per-placement footprints, present-IFF-PLACED. nullptr on every
+  // pre-E14 design (no rect carries a non-default face) ⇒ no new result block, byte-identical.
+  const std::vector<cryo::LoadPlacementResult>* placements =
+      prep.loadPlacements.empty() ? nullptr : &prep.loadPlacements;
 
   // E8/α (D-E8-4, review engine MAJOR-1): stamp e8-ihs present-IFF-ihsBlock-active on EVERY
   // solved path. When another block owns the top level (bath/E1/sp/sc, or TEC-on-E0), the IHS
@@ -172,7 +176,7 @@ cryo::PlateSimResult simulatePlateForward(
     cryo::PlateSimResult result =
         finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks,
                        appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.TfluidRef,
-                       haveTecStages ? &bathTecCold : nullptr);
+                       haveTecStages ? &bathTecCold : nullptr, nullptr, placements);
     // Present IFF a bath solve produced a result (post-assigned, the channels/flooded presence
     // rule — early-error bath paths returned above and set nothing here).
     result.bath = dec.result;
@@ -227,7 +231,8 @@ cryo::PlateSimResult simulatePlateForward(
     progress(99, "post-processing");
     cryo::PlateSimResult result =
         finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks,
-                       appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.Tsat);
+                       appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.Tsat,
+                       nullptr, nullptr, placements);
     // E4/P3 M2: level-from-charge readouts — present IFF the input carried
     // flooded.chargeInverse (mirrors the result.channels presence rule; the M1
     // user-set-level path never sets outcome.charge, keeping P2 results byte-identical).
@@ -282,6 +287,19 @@ cryo::PlateSimResult simulatePlateForward(
         spargs.neumann = neumann;
         spargs.appliedPower = appliedPower;
         spargs.backend = be;
+        // The orchestrator re-collects faces after sealing ports. Keep the prep's
+        // directional exclusion there too, including the ambient Robin set.
+        spargs.loadFaceMask = prep.anyFaceLoad ? &prep.loadFaceMask : nullptr;
+        // E14/M0 (D-E13-21): the body trio, fed ONLY when bodies were actually placed. The gate is
+        // `bodiesActive`, NOT `addedLayers > 0`: an IHS slab also augments the grid, and the
+        // coupled orchestrators have always run it at baseLayers = 0 — feeding them the IHS
+        // addedLayers would MOVE a shipped population. Bodies refuse alongside an IHS slab
+        // (simulate_prep.hpp), so under `bodiesActive` addedLayers is purely the body augment.
+        if (prep.bodiesActive) {
+          spargs.addedLayers = addedLayers;
+          spargs.cellK = prep.cellK;
+          spargs.interfaces = prep.interfaceFaces;
+        }
         if (onProgress) spargs.onProgress = onProgress;
         const SinglePhaseCoupleOutcome outcome = runSinglePhaseChannels(spargs);
         if (outcome.ok) {
@@ -307,7 +325,17 @@ cryo::PlateSimResult simulatePlateForward(
               input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks, appliedPower,
               droppedPower, outcome.wettedArea, faceArea, warnings,
               // Rjc against the coolant inlet temperature (the meaningful single-phase reference).
-              input.channels->inletTemperature);
+              input.channels->inletTemperature,
+              // E14/M0 (D-E13-21 breakage 3): no TEC fold on this path (TEC_UNSUPPORTED_MODE
+              // above), and the per-body readouts. EMPTY bodyTracks ⇒ finalizeResult's
+              // `!bodyTracks->empty()` guard leaves `sourceBodies` absent — byte-identical.
+              nullptr, &prep.bodyTracks,
+              // E14 INTEGRATION (M0 × M1 × M2): M1 wired `placements` to the plain-E0 site only,
+              // on the then-true reasoning that "regions live on bodies, which every other mode
+              // refuses" — M0 lifted exactly that refusal. A region on a body under channels now
+              // returns through THIS site, so the readout must ride it too. Empty ⇒ nullptr ⇒
+              // absent, so the byte freeze is untouched.
+              placements);
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
@@ -332,6 +360,12 @@ cryo::PlateSimResult simulatePlateForward(
         scargs.neumann = neumann;
         scargs.appliedPower = appliedPower;
         scargs.backend = be;
+        scargs.loadFaceMask = prep.anyFaceLoad ? &prep.loadFaceMask : nullptr;
+        if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
+          scargs.addedLayers = addedLayers;
+          scargs.cellK = prep.cellK;
+          scargs.interfaces = prep.interfaceFaces;
+        }
         if (onProgress) scargs.onProgress = onProgress;
         const SupercriticalCoupleOutcome outcome = runSupercriticalChannels(scargs);
         if (outcome.ok) {
@@ -357,7 +391,9 @@ cryo::PlateSimResult simulatePlateForward(
               input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks, appliedPower,
               droppedPower, outcome.wettedArea, faceArea, warnings,
               // Rjc against the coolant inlet temperature (the meaningful supercritical reference).
-              input.channels->inletTemperature);
+              input.channels->inletTemperature,
+              nullptr, &prep.bodyTracks,  // E14/M0 (D-E13-21 breakage 3) — empty ⇒ no block.
+              placements);  // E14 INTEGRATION — see the single-phase site above.
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
@@ -374,6 +410,12 @@ cryo::PlateSimResult simulatePlateForward(
       cargs.neumann = neumann;
       cargs.appliedPower = appliedPower;
       cargs.backend = be;
+      cargs.loadFaceMask = prep.anyFaceLoad ? &prep.loadFaceMask : nullptr;
+      if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
+        cargs.addedLayers = addedLayers;
+        cargs.cellK = prep.cellK;
+        cargs.interfaces = prep.interfaceFaces;
+      }
       if (onProgress) cargs.onProgress = onProgress;
       const CoupleOutcome outcome = runCoupledChannels(cargs);
       if (outcome.ok) {
@@ -400,7 +442,10 @@ cryo::PlateSimResult simulatePlateForward(
         cryo::PlateSimResult result =
             finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower,
                            contactTracks, appliedPower, droppedPower, outcome.wettedArea,
-                           faceArea, warnings);
+                           faceArea, warnings, std::nullopt, nullptr,
+                           // E14/M0 (D-E13-21 breakage 3) — empty bodyTracks ⇒ no block.
+                           &prep.bodyTracks,
+                           placements);  // E14 INTEGRATION — see the single-phase site above.
         progress(100, "done");
         result.channels = outcome.channels;
         result.provenance = outcome.provenance;
@@ -491,7 +536,11 @@ cryo::PlateSimResult simulatePlateForward(
                      tecTracks.empty() ? nullptr : &tecColdByRect,
                      // E13/P0: body readouts ride the plain-E0 base only (prep refuses bodies
                      // elsewhere); an empty track list keeps the result byte-identical.
-                     prep.bodyTracks.empty() ? nullptr : &prep.bodyTracks);
+                     prep.bodyTracks.empty() ? nullptr : &prep.bodyTracks,
+                     // E14 (D-E14-11): per-placement footprints — region rows (M1) and
+                     // face-load rect rows (M2) in the one block. Empty ⇒ no result key ⇒
+                     // byte-identical.
+                     placements);
   // E7γ: present IFF a TEC solve produced valid stages (post-assigned; absent on runaway). TEC
   // provenance is present-IFF-tec.
   if (haveTecStages) result.tecStages = std::move(tecStages);

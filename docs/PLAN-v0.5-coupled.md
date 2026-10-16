@@ -20,18 +20,18 @@ apply-to-loop pool fix) follow.
 
 - Solve-for orchestrator `runPlateSim` (src/engine/plate/index.ts:1351-1638) / `simulatePlate`
   (native/libs/plate/src/simulate.cpp:996-1241): bisects the designated rect's power against a
-  FIXED input.flooded + FIXED SatTable; feasibility `(Tj ≤ L) ∧ !burnout`; bindingConstraint ∈
+  FIXED input.flooded + FIXED SatTable; feasibility `(T_j \leq L) \land !burnout`; bindingConstraint ∈
   {junction,chf,filmBoiling} from the final infeasible upper bracket. Policy constants
   :1204-1208 / :903-907. Helpers `measureJunction`/`measureBurnout`/`poolBurnoutKind`/
   `withDesignatedPower` are file-local today.
 - Cycle solver `solveSystem(spec, props)` (src/engine/cycle/index.ts:24). Load:
   `loops[0].evaporator = {mode:'imposedLoad', Q, flooded?:true}` (types.ts:133-146). Signals:
-  `ok` = residual < OK_RESIDUAL 1e-3 (report.ts:322); CASCADE_DT_INVERTED when cascadeQ ≤ 0
-  (cascade.ts:239-246); Pc bound = 0.95·Pcrit (loopModel.ts:474); NEAR_CRITICAL_COND soft
-  precursor 0.9·Pcrit (warnings.ts:88-94).
+  `ok` = residual < OK_RESIDUAL 1e-3 (report.ts:322); CASCADE_DT_INVERTED when `cascadeQ \leq 0`
+  (cascade.ts:239-246); Pc bound = `0.95 \cdot P_{crit}` (loopModel.ts:474); NEAR_CRITICAL_COND soft
+  precursor `0.9 \cdot P_{crit}` (warnings.ts:88-94).
 - Coupling surface (src/store/plateInput.ts:266-304 `selectEffectiveFloodedSpec` fromCycle):
   loop.Pe→flooded.pressure, loop.refrigerant, chargeInverse from compressor refrigerantCharge +
-  loop.charge/loop.massFlow. SatTable prep `prepareFloodedRun` = 128 knots over [0.4·Pe, 1.6·Pe],
+  loop.charge/loop.massFlow. SatTable prep `prepareFloodedRun` = 128 knots over `[0.4 \cdot Pe, 1.6 \cdot Pe]`,
   'eos' mode (src/engine/worker/channelsPrep.ts:106-135; native solver_thread.cpp:96-125).
 - Layering: plate/ must not import cycle/. Worker owns props (engine.worker.ts); one-job
   coordinator (engineCoordinator.ts:50-64). Native SolverThread mailboxes.
@@ -84,9 +84,9 @@ apply-to-loop pool fix) follow.
     new toggle.
   - Manual pool / bath / channels: coupled inapplicable; plate-local unchanged, byte-frozen;
     'loop' never appears.
-  - Multi-source: only the designated source varies. Q_total(Q_des) = Q_des + Σ_{i≠des} power_i →
+  - Multi-source: only the designated source varies. `Q_{total}(Q_{des}) = Q_{des} + \sum_{i \neq des} power_i` →
     evaporator {mode:'imposedLoad', Q:Q_total, flooded:true}.
-  - Monotonicity: rising Q_total → Pc_L rises monotonically to the 0.95·Pcrit ceiling; once pinned
+  - Monotonicity: rising Q_total → Pc_L rises monotonically to the `0.95 \cdot P_{crit}` ceiling; once pinned
     stays infeasible; Tj/chfRatio monotone ⇒ bisection valid. Edges handled like today's bracket
     failures: infeasible-at-0 ⇒ allowable 0 + SOLVEFOR_LIMIT_UNREACHABLE (binding 'loop');
     feasible-to-cap ⇒ cap lower bound + SOLVEFOR_NOT_CONVERGED.
@@ -101,7 +101,7 @@ apply-to-loop pool fix) follow.
   Pc-pin is the authoritative monotone boundary (raw ok is least monotone — backstop only).
   NEAR_CRITICAL_COND deliberately NOT a gate. Per candidate:
 
-  1. Q_total = Q_des + Σ others.
+  1. `Q_{total} = Q_{des} + \sum \text{others}`.
   2. spec' = clone(cycleSpec); spec'.loops[coldIdx=0].evaporator = {mode:'imposedLoad',
      Q:Q_total, flooded:true}.
   3. cyc = solveSystem(spec', props).
@@ -113,7 +113,7 @@ apply-to-loop pool fix) follow.
      prepareFloodedRun.
   7. cand = {...input, flooded, load:withDesignatedPower(input,index,Q_des), solveFor:undefined}.
   8. pr = runPlateSimForward(cand, undefined, table, null, null).
-  9. Tj = measureJunction; burnout = measureBurnout(pr, cand, 'chf'); feasible = Tj≤L ∧ !over.
+  9. Tj = measureJunction; burnout = measureBurnout(pr, cand, 'chf'); feasible = `T_j \leq L` ∧ !over.
 
   bindingConstraint at the final infeasible upper bracket: !cycleFeasible ⇒ 'loop'; else Tj>L ⇒
   'junction'; else 'chf'. Cost: plate-solve count unchanged (~15-20); + 1 cycle solve + 1 128-pt
@@ -149,11 +149,11 @@ apply-to-loop pool fix) follow.
     - Cascade CHF rig (1hp/1hp R404A/R1150 pot): runCoupledPlateSim → bindingConstraint==='loop'
       ∧ allowablePower < 620 ∧ cycleConverged at boundary ∧ next-power-up pins Pc_L.
     - Loop-generous single-stage: binding 'junction'/'chf', ≈ plate-local within tolerance.
-    - Infeasible-at-zero: Σ others alone exceeds capacity → 0 W, 'loop', SOLVEFOR_LIMIT_UNREACHABLE.
+    - Infeasible-at-zero: `\sum \text{others}` alone exceeds capacity → 0 W, 'loop', SOLVEFOR_LIMIT_UNREACHABLE.
     - Determinism double-solve byte-repeat.
     GUARDED_DIRS += 'coupled'. Native grep-guard: no chrono/rand in libs/coupled.
   - Goldens/parity (lane D): caseRunner.ts CaseKind 'coupled' (input = {plate, cycleSpec,
-    commandedChargeKg?}); 3 cases (coupled-cascade-r404a-r1150-chf → 'loop', ≪620 W;
+    commandedChargeKg?}); 3 cases (coupled-cascade-r404a-r1150-chf → 'loop', `\ll 620\text{ W}`;
     coupled-singlestage-loopgenerous-junction; coupled-loop-infeasible-at-zero). goldens.test.ts
     count 33→36; cryoparity dispatch coupled-* → cryo::coupled::runCoupledPlate;
     COUPLED_ENGINE_VERSION='coupled-0.5.0'. Byte-gate win32/node24, tolerance off-platform;
@@ -208,7 +208,7 @@ non-coupled result byte-frozen.
     (already in `currentProvenanceVersions()`).
   - **3 cases (samplePlate floodedPool, voxel 0.003).** `coupled-cascade-r404a-r1150-chf` — the
     1hp/1hp R404A/R1150 cascade pot, solveFor die @ 85 °C → binding **'loop'**, allowable **269.38 W**
-    (≪ 620; the cascade Pc pins to 0.95·Pcrit(R1150)=4.79 MPa at Q_total≈350 W), cycle converged,
+    (`\ll 620`; the cascade Pc pins to `0.95 \cdot P_{crit}(R1150) = 4.79\text{ MPa}` at `Q_{total} \approx 350\text{ W}`), cycle converged,
     SOLVEFOR_LOOP_LIMITED. `coupled-singlestage-loopgenerous-junction` — a generous R134a loop (never
     pins) → binding **'junction'**, allowable **39.25 W**, no loop warning. `coupled-loop-infeasible-
     at-zero` — a 800 W background source alone exceeds cascade capacity → allowable **0 W**, binding
@@ -334,8 +334,8 @@ so the sole-source path was never exercised.
 ### Root cause (verified file:line + empirically reproduced)
 
 The coupled orchestrator's shared leading probe evaluates the cycle at
-`Q_total = Q_des(0) + Σ others = 0 W` (`src/engine/coupled/index.ts` `evaluate(0)`; native
-`coupled.cpp`). For a sole-source rig `Σ others = 0`, so `Q_total = 0`.
+`Q_{total} = Q_{des}(0) + \sum \text{others} = 0\text{ W}` (`src/engine/coupled/index.ts` `evaluate(0)`; native
+`coupled.cpp`). For a sole-source rig `\sum \text{others} = 0`, so `Q_{total} = 0`.
 
 - **Defect 1 — false 'loop' at zero.** `solveSystem` rejects the imposed load at the **`Q > 0`
   validation** (`src/engine/cycle/index.ts:115` `else if (!(e.Q > 0)) return "imposed load Q must
@@ -344,13 +344,13 @@ The coupled orchestrator's shared leading probe evaluates the cycle at
   `!t0.cycFeasible` branch fires the "other sources exceed loop capacity" `SOLVEFOR_LIMIT_UNREACHABLE`
   + binding `'loop'` at 0 W. Empirically confirmed (cascade probe): `Q=0 → ok=0 loops=0
   codes=[INVALID_SPEC]`; `Q=1 → NO_CONVERGENCE` (turndown best-iterate); `Q=5..300 → FEASIBLE`;
-  `Q≥340 → pinned` (genuine capacity). So this is the **`Q>0` validation reject**, distinct from the
+  `Q \geq 340 \to pinned` (genuine capacity). So this is the **`Q>0` validation reject**, distinct from the
   small-positive turndown non-convergence — both are TURNDOWN, not capacity.
 - **The DESIGN FLAW (owned).** Cycle feasibility in load is an **interval `[turndown, capacity]`**,
   not `[0, capacity]`. The v0.5 monotonicity argument (D-V5-2) covered only the UPPER boundary
   (rising `Q_total` → `Pc` pins → infeasible). The lower boundary — below the loop's turndown floor
   the imposed-load cycle cannot converge (or `Q_total = 0` fails validation) — was never modelled,
-  and every 0.5.0 golden carried a positive background load so `Σ others ≥ turndown` at the zero
+  and every 0.5.0 golden carried a positive background load so `\sum \text{others} \geq \text{turndown}` at the zero
   probe and the lower boundary was never hit.
 - **Defect 2 — raw prep error leaks.** With `loops: []` the final decoration solve
   (`forwardAt`) has `cold = undefined`, so it left `table = null` while keeping a flooded spec
@@ -363,37 +363,37 @@ The coupled orchestrator's shared leading probe evaluates the cycle at
 - **D-V5.1-1 — Q_ref + turndown = loop-FEASIBLE.** Define `Q_ref` = the reference load the seed
   cycle converged at, read from `cycleSpec.loops[COLD_LOOP_INDEX].evaporator.Q` when the cold-loop
   evaporator is an imposed load (the spec the user last solved; `0` otherwise). A cycle failure at
-  `Q_total < Q_ref` (equivalently `Q_total ≤ 0`) is **TURNDOWN, not capacity** → treated as
+  `Q_{total} < Q_{ref}` (equivalently `Q_{total} \leq 0`) is **TURNDOWN, not capacity** → treated as
   **loop-FEASIBLE** for the max-power search, with the probe's plate check run against the **SEED
   pool state** (the reference-load pool: `input.flooded` when the caller supplied it — the store's
   `selectEffectiveFloodedSpec` snapshot at the reference load — else reconstructed inside the module
   by solving the cycle once at `Q_ref`; the CLI/native paths do not pre-snapshot flooded). Using the
   reference-load pool at part load is **physically conservative**: at a reduced load the loop would
   pull the pool COLDER, so the warmer reference pool understates the die's cooling → a lower, safe
-  allowable. A cycle failure at `Q_total ≥ Q_ref` remains a genuine **capacity** bound → `'loop'`
+  allowable. A cycle failure at `Q_{total} \geq Q_{ref}` remains a genuine **capacity** bound → `'loop'`
   (unchanged); `Q_total == 0` is the degenerate case of the same rule (loop constraint vacuous ⇒
   feasible). This restores a **monotone feasible set `[0, Q*]`**. The `Pc`-pin oracle + `PIN_TOL`
-  are unchanged for the `≥ Q_ref` region. `Q_ref` is safely between the turndown floor (~5 W on the
+  are unchanged for the `\geq Q_{ref}` region. `Q_ref` is safely between the turndown floor (~5 W on the
   rig) and capacity (~330 W) because the seed cycle converged at `Q_ref` by definition ⇒
-  `Q_ref ≥ turndown floor`, and rising-load monotonicity ⇒ every failure above `Q_ref` is a pin.
+  `Q_{ref} \geq \text{turndown floor}`, and rising-load monotonicity ⇒ every failure above `Q_ref` is a pin.
 - **D-V5.1-2 — the false message only when TRUE.** The "no sub-critical operating point even at
   zero designated power / the other sources alone exceed the loop capacity" `SOLVEFOR_LIMIT_UNREACHABLE`
-  now fires ONLY from the genuine case (`!t0.loopFeasible`, i.e. the cycle fails at `Q_total = Σ others
-  ≥ Q_ref` with `Σ others > 0`). Branching alone fixes WHEN it appears; the message text is left
+  now fires ONLY from the genuine case (`!t0.loopFeasible`, i.e. the cycle fails at `Q_{total} = \sum \text{others}
+  \geq Q_{ref}` with `\sum \text{others} > 0`). Branching alone fixes WHEN it appears; the message text is left
   **byte-unchanged** (still accurate whenever reached — a multi-source rig whose background genuinely
   exceeds capacity), so the infeasible-at-zero golden's serialized warning is untouched and no
   presenter/manifest (`bathStringParity.json`) edit is required.
 - **D-V5.1-3 — decoration always has a pool.** `forwardAt` now builds a SatTable for **whatever**
   flooded spec it uses: the solved/pinned cold loop when the cycle gives one (feasible OR
-  `Q_total ≥ Q_ref` — the existing byte-frozen path), else the SEED pool + its table (turndown or
+  `Q_{total} \geq Q_{ref}` — the existing byte-frozen path), else the SEED pool + its table (turndown or
   empty loops). A present flooded spec is **never** paired with a null table ⇒
   `FLOODED_TABLE_MISSING` is **unreachable** from the coupled path. A turndown-final answer attaches
   a loop readout from the seed pool with `cycleConverged=false` (the MINOR-1 presenter already
   suppresses pool rows and tones the residual when `!cycleConverged`), so the seed provenance is
   observable.
 - **D-V5.1-4 — no COUPLED_ENGINE_VERSION bump.** The fix is **byte-transparent to all 3 existing
-  coupled goldens**: their leading probes are cycle-feasible (cascade/single-stage `Σ others = 60 ≥
-  turndown`) or genuinely over capacity (`coupled-loop-infeasible-at-zero`, `Σ others = 800 ≥
+  coupled goldens**: their leading probes are cycle-feasible (cascade/single-stage `\sum \text{others} = 60 \geq
+  \text{turndown}`) or genuinely over capacity (`coupled-loop-infeasible-at-zero`, `\sum \text{others} = 800 \geq
   Q_ref = 300`), so the turndown branch never fires and the final decoration keeps `cold` defined
   (solved / pinned) — the seed branches are unreachable for them. `goldens:check` proves 36/36
   byte-clean. Bumping to `coupled-0.5.1` would itself change the serialized
@@ -449,9 +449,9 @@ evidence); NOTE-1..4 accepted.
   turndown probes evaluate Tj against the WARM reference (seed) pool while just-above-floor converged
   probes use the SOLVED pool, which by the monotone "higher load ⇒ higher Pe ⇒ warmer pool" property
   (review NOTE-3) is COLDER than the reference for every load below Q_ref. So any `maxJunctionTemp`
-  that makes the zero probe feasible (`≥ Tj(0, seed)`) also makes the just-above-floor converged probe
-  feasible (`Tj < Tj(0, seed) ≤ maxJ`), and the bisection returns the converged/loop boundary, never a
-  turndown-final; conversely `maxJ < Tj(0, seed)` hits the leading `t0.Tj > Tlimit` branch → 0 W
+  that makes the zero probe feasible (`\geq T_j(0, \text{seed})`) also makes the just-above-floor converged probe
+  feasible (`T_j < T_j(0, \text{seed}) \leq maxJ`), and the bisection returns the converged/loop boundary, never a
+  turndown-final; conversely `maxJ < T_j(0, \text{seed})` hits the leading `t0.Tj > Tlimit` branch → 0 W
   immediately. **Evidence:** an 18-point junction-limit sweep against the reference pool (Te 203.4 K):
   every feasible limit 205–250 K bound in the CONVERGED region (`cycleConverged=true`, allowable
   229–329 W) — none turndown-final. The seed-pool loop-readout branch

@@ -32,6 +32,12 @@ struct CadPlan {
   /// never grows afterwards; moving the plan moves the element buffer, leaving those pointers
   /// valid. Copying would not (the copy's elements live elsewhere), so copying is deleted.
   std::vector<cryo::TriangleMesh> owned;
+  /// E14/M5: index in `surfaces` where the OWNED source-body boxes begin; == surfaces.size()
+  /// when there are none (so the 3-arg plan and the empty-bodies 5-arg plan both report "no
+  /// source-body surfaces" without a second flag). It is what disambiguates `CadSurfaceRef::
+  /// bodyIndex`: below this cut the index is a split-COMPONENT index, at or above it an index
+  /// into the `sourceBodies` array. Purely descriptive — no renderer reads it.
+  std::size_t sourceBodyFirst{0};
 
   CadPlan() = default;
   CadPlan(const CadPlan&) = delete;

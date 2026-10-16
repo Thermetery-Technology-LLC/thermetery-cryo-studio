@@ -338,8 +338,11 @@ describe('plate-slice wiring', () => {
     expect(useAppStore.getState().plate.bodies).toHaveLength(1);
 
     useAppStore.getState().setMeshImport({ center: true, hiddenBodies: [7] });
+    // D-E14-19 (Q1): a FRESH import (no kept settings -- meshName was null before this call)
+    // now defaults to -y, matching the desktop app's fresh-import default; setMeshImport's
+    // partial patch above touches only center/hiddenBodies, so loadFace rides through as '-y'.
     expect(useAppStore.getState().plate.meshImport).toEqual({
-      loadFace: '-z',
+      loadFace: '-y',
       center: true,
       hiddenBodies: [7],
     });
@@ -353,6 +356,19 @@ describe('plate-slice wiring', () => {
       meshName: 'sample',
       meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
     });
+  });
+
+  it('re-importing a name with saved settings keeps them instead of re-forcing -y (D-E14-19)', () => {
+    useAppStore.getState().importPlateMesh(triangleMesh(), 'part.stl');
+    expect(useAppStore.getState().plate.meshImport.loadFace).toBe('-y');
+
+    useAppStore.getState().setMeshImport({ loadFace: '+z' });
+    expect(useAppStore.getState().plate.meshImport.loadFace).toBe('+z');
+
+    // Re-importing the SAME name is a kept-settings landing, not a fresh one: the saved '+z'
+    // rides through untouched rather than being forced back to the fresh-import '-y' default.
+    useAppStore.getState().importPlateMesh(triangleMesh(), 'part.stl');
+    expect(useAppStore.getState().plate.meshImport.loadFace).toBe('+z');
   });
 
   it('derives every public selector wrapper from the current snapshot', () => {

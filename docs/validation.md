@@ -157,8 +157,12 @@ that generated it. This exists because V8's `Math.*` implementations drift
 very slightly (ULP-level) between major versions AND between OS builds, and
 the byte-gate has zero tolerance. The byte gate therefore applies only in a
 matching environment; anywhere else (e.g. ubuntu CI checking Windows-born
-fixtures) `goldens.test.ts` automatically switches to the tolerance parity
-gates from `parity.ts` plus warning-set identity — a genuine cross-platform
+fixtures) BOTH gates switch to the tolerance parity gates from `parity.ts`:
+`goldens.test.ts` has always done so, and `scripts/generate-goldens.mjs
+--check` does too as of 2026-09-27 — until then it stamped the LIVE
+`nodeMajor`/`platform` into the payload it byte-compared, so off the minting
+box all 48 cases failed on the environment leaf and were reported as numeric
+drift. Add warning-set identity — a genuine cross-platform
 certification using the same machinery the native port will use. Module
 goldens byte-gate only on their generation platform (the native ctest
 consumer reads tolerance metadata, never bytes). CI pins **Node 24**
@@ -196,7 +200,7 @@ Run the campaign in this order:
 This order is deliberate. A single-phase water sweep isolates the geometry
 pipeline and the friction (Darcy/Churchill) model from anything to do with
 boiling — no phase change, no correlation uncertainty from GW/Cooper/
-Kandlikar. Fitting a **power-law shape exponent** (`dP ≈ c·ṁ^n`) to that sweep
+Kandlikar. Fitting a **power-law shape exponent** (`dP \approx c \cdot \dot{m}^n`) to that sweep
 and comparing the measured and predicted `n` factors out any constant
 geometry- or roughness-driven bias: if the exponent matches but the
 magnitude is off by a clean scale factor, that's a friction-factor or
@@ -208,7 +212,7 @@ confused with a geometry/topology miss underneath it.
 
 The adequacy thresholds are enforced by the harness itself, not just
 convention: `computeAgreement` marks a dpFlow report `adequate: false` (and
-the CLI exits 2) if there are fewer than 8 points, or if `max(ṁ)/min(ṁ) < 3`.
+the CLI exits 2) if there are fewer than 8 points, or if `\max(\dot{m})/\min(\dot{m}) < 3`.
 
 ### Sensor-layout map requirement
 
@@ -247,7 +251,7 @@ somewhere durable (the rig log, not just tribal knowledge).
   span/adequacy or log-log shape-fit math downstream (a zero flow, for
   instance, would make the span check see an infinite range and wrongly call
   a thin dataset "adequate"). Derived Rjc (`(T_case_K − T_coolant_in_K) /
-  Q_W`) is checked the same way after the fact: a derived Rjc ≤ 0 means
+  Q_W`) is checked the same way after the fact: a derived `Rjc \leq 0` means
   `T_case_K` is at or below `T_coolant_in_K` while dissipating power, which is
   nonphysical and points at a sensor swap or wiring fault, not a real
   measurement.
@@ -293,8 +297,8 @@ node scripts/validate-bench.mjs compare --kind dpflow \
   `biasRel` is much smaller than `maeRel`, the errors are scattered
   (sometimes high, sometimes low) and don't cancel into a clean average.
 - **`shapeExponent`** (dpFlow only) — the log-log least-squares power-law
-  exponent `n` in `y ≈ c·x^n`, fit separately to the measured series and the
-  predicted series against `mdot_kg_per_s`. `Δn = predicted − measured`
+  exponent `n` in `y \approx c \cdot x^n`, fit separately to the measured series and the
+  predicted series against `mdot_kg_per_s`. `\Delta n = \text{predicted} - \text{measured}`
   close to zero means the two curves have the same *shape* even if their
   magnitudes differ — the friction-model exponent is right; only a scale
   factor is off.
@@ -303,8 +307,8 @@ node scripts/validate-bench.mjs compare --kind dpflow \
 
 | verdict | condition | meaning |
 |---|---|---|
-| `pass` | `maeRel ≤ passBand` (0.15 dpFlow, 0.25 rjc) | Prediction agrees with measurement within the pass band. Ship it. |
-| `pass-with-bias` | `maeRel > passBand`, but `\|maeRel − \|biasRel\|\| ≤ 0.05` **and** (dpFlow only) `\|Δn\| ≤ 0.2` | The error is a clean, consistent offset with matching shape — a correlation-class bias, not a model breakdown. |
+| `pass` | `maeRel \leq passBand` (0.15 dpFlow, 0.25 rjc) | Prediction agrees with measurement within the pass band. Ship it. |
+| `pass-with-bias` | `maeRel > passBand`, but `\lvert maeRel - \lvert biasRel \rvert \rvert \leq 0.05` **and** (dpFlow only) `\lvert \Delta n \rvert \leq 0.2` | The error is a clean, consistent offset with matching shape — a correlation-class bias, not a model breakdown. |
 | `fail` | neither of the above | Something is actually wrong: scattered error, or (dpFlow) the shape itself doesn't match. |
 
 **Why `pass-with-bias` exists.** A clean systematic offset with a matching
@@ -331,7 +335,7 @@ and would erase the distinction the verdict exists to preserve.
 
 - Non-positive `mdot_kg_per_s`, `dP_Pa`, or `Q_W` in a measured file is a
   parse error, full stop — never a data point.
-- A derived Rjc ≤ 0 is a parse-time error on the physics, not a metric input.
+- A derived `Rjc \leq 0` is a parse-time error on the physics, not a metric input.
 - The dpFlow shape/bias exemption requires actual shape *evidence*: if the
   log-log fit can't run at all (fewer than 2 points, or any non-positive
   value in either series — the fit is undefined outside the positive log

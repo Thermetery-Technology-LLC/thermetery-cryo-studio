@@ -9,6 +9,12 @@
 
 > **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
 > not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+> **Repealed 2026-08-04.** Cross-engine mirror and parity decisions below — web-first
+> physics, 1:1 transliteration into `native/libs/`, byte-verbatim UI twins, twin commits, and
+> any requirement that one engine or one machine reproduce another's bytes — were
+> permanently REPEALED and survive here only as the record of what was decided at adoption
+> time; see `CLAUDE.md` § "Open core / closed native" and `docs/PLAN-v2.md` Amendment
+> 2026-08-04.
 
 Planned 2026-07-05 against repo HEAD `04efbc5` (main, clean). This plan operationalizes the
 remaining milestones of `docs/PLAN-E1-native.md` (M10, M11, Track C through N4) and amends that
@@ -56,7 +62,7 @@ eight Decisions of Record from the E1+E2 plan stand unchanged.
    plan digest): `ChannelFlowSpec.inletQuality` (worker resolves to enthalpy via sat table),
    `solveConduction(..., initialT?)` warm start, SolveAudit levels
    `'outerCHT'|'flowSplit'|'channelMarch'|'wallFlux'|'cg'`, TS engine version `'e1-0.1.0'`,
-   evapDP suction floor `P1 = max(Pe − ΔPsuc − evapDP, 0.6·Pe)`.
+   evapDP suction floor `P_1 = \max(P_e - \Delta P_{suc} - evapDP,\ 0.6 \cdot P_e)`.
 5. **Design JSON v3 is stable and shipped** (`serializeDesign` version 3 incl.
    `plate.channels: PlateChannelsUI`) — N1.1's mirror target is fixed. The new `uiPrefsStore`
    (HUD collapse, overlay toggles, camera-pose persistence) is volatile web-only UI chrome —
@@ -111,10 +117,10 @@ CoolProp): CSV schemas `cryobench-bench-dpflow-v1` (# meta: rig_id, fluid, stl_s
 uncertainties; columns test_id, mdot_kg_per_s, dP_Pa, T_in_K), `-rjc-v1` (Q_W, T_case_K,
 T_coolant_in_K, mdot, sensor_layout_id; Rjc derived), `-predicted-v1`; unknown columns hard
 error. `computeAgreement` → MAE, signed bias, log-log shape exponent (dpFlow), adequacy
-(≥8 pts AND ≥3× span), verdict pass (MAE ≤ band) / pass-with-bias (|MAE−|bias|| ≤ 0.05 AND
-|Δn| ≤ 0.2) / fail; bands 0.15 dpFlow, 0.25 rjc. `scripts/validate-bench.mjs compare` CLI
+(≥8 pts AND ≥3× span), verdict pass (`MAE \leq band`) / pass-with-bias
+(`\lvert MAE - \lvert bias \rvert \rvert\ \leq\ 0.05\ \text{AND}\ \lvert \Delta n \rvert \leq 0.2`) / fail; bands 0.15 dpFlow, 0.25 rjc. `scripts/validate-bench.mjs compare` CLI
 (exit 0/1/2); `predict` mode = droppable stretch (campaign is data-gated). Synthetic
-self-tests with exact constructions (dP = 2.9e6·ṁ^1.78, 8 log-spaced pts, 3.2× span; ×1.20
+self-tests with exact constructions (`dP = 2.9e6 \cdot \dot{m}^{1.78}`, 8 log-spaced pts, 3.2× span; ×1.20
 bias case; n=0.90 shape-broken case; rjc trio).
 
 **M10.3 — Templates + docs** [S]: example CSVs, rig-metadata-template.csv,
@@ -131,7 +137,7 @@ step after install. Native third_party half stays in N0.2 (same buckets).
   summary; `LineDrops.profiles?` per-role `LineProfilePoint {s,P,h,x|null,rho}[]`;
   `ChargeItem.model?: 'lumped'|'segmented'` + per-segment breakdown (absent unless the loop
   has a segmented line — byte-compat). `routeMath.ts` RouteGeometry gains `legs[]` built
-  analytically (Σ legs ≡ developedLength/totalBendAngle in exact floats); `writeback.ts`
+  analytically (`\Sigma\,\text{legs} \equiv \text{developedLength}/\text{totalBendAngle}` in exact floats); `writeback.ts`
   deriveLineSpec emits segments (zero-bend legs merged), lineSpecEquals deep-compares;
   `appStore.ts` cleanLineSpec validates + **drops `segments` keeping lumped scalars on >0.1%
   aggregate mismatch** (fail-safe reading of the loader rule — confirmed decision);
@@ -154,7 +160,7 @@ step after install. Native third_party half stays in N0.2 (same buckets).
   "never both" is structural).
 - **M11.4 [O] ⚠ tests:** S1 N-seg≡lumped ≤1e-12 (constant-prop stub); S2 1-seg byte-identity
   all roles (real props); S3 two-segment hand case ±0.5%; S4 R134a 6 m/8-seg suction bound
-  ≤ 2·(ΔP/Pe); S5 no-segments byte-identity; S6 segmented determinism; S7 charge continuity
+  `\leq 2 \cdot (\Delta P / P_e)`; S5 no-segments byte-identity; S6 segmented determinism; S7 charge continuity
   5%; S8 profile shape; S9 flash-onset continuity sweep; S10 loader fail-safe; S11
   compile/writeback; S12 perf smoke <5 s; S13 segmented golden case (extends M10.1's ledger —
   the single cross-milestone touch, sequenced after both).
@@ -267,7 +273,7 @@ derivation > loadEngine.mjs.
     stands unchanged.
     `NATIVE_ENGINE_VERSION` → native-0.1.2 (audit-only). CPU engine, assembly, AssemblyCache
     and all 43 goldens untouched; new gate `gpu::cg_mg` pins the achieved hierarchy shape and
-    the recorded dispatch count `c·(2ν+3)+ν_c+1` as gated facts.
+    the recorded dispatch count `c \cdot (2\nu + 3) + \nu_c + 1` as gated facts.
 - **D-N7 Golden consumption:** ctest reads repo-root `validation/` via `CRYO_VALIDATION_DIR`
   (default wired by CMake); shared `native/tests/support/golden.{hpp,cpp}` owns JSON loading
   (nlohmann), tolerance comparators from the golden's metadata block, f64-array decoding, and
@@ -345,7 +351,7 @@ document is the backing store, UI edits patch into it, sections the native app d
 round-trip losslessly (buys Gate C3's round-trip property now). Port the two parity traps
 verbatim: key-scoped `Infinity ⇄ "Infinity"`, unknown-kind rejects / dangling-edge drops.
 File dialogs = Win32 `IFileOpenDialog` COM (~150 lines, zero new deps). **STL = port
-`stl.ts` verbatim as the single parser** (binary-detect-first via `84 + 50·n`, negated
+`stl.ts` verbatim as the single parser** (binary-detect-first via `84 + 50 \cdot n`, negated
 degenerate predicate catches NaN, f32 storage) — pulled forward from N4.1, shared with it.
 
 **N3.3 (new sub-milestone): solver off the UI thread** — dedicated solver thread owning

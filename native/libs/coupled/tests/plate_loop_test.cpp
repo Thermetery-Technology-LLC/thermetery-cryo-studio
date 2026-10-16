@@ -519,21 +519,11 @@ void gateRefusals() {
     spec.branches = {branchOf("b1", {stationOf("b1s1", in)})};
     checkRefusal("refusals: bath station", spec, tables, "LOOP_STATION_UNSUPPORTED");
   }
-  {  // source bodies under channels (P2c)
-    cryo::PlateLoopSpec spec;
-    spec.inlet = syntheticInlet(0.02);
-    cryo::PlateSimInput in;
-    cryo::ChannelFlowSpec ch;
-    ch.refrigerant = "synthetic";
-    ch.phase = cryo::ChannelPhase::SinglePhase;
-    in.channels = ch;
-    cryo::SourceBodySpec body;
-    body.id = "die 1";
-    body.power = 100;
-    in.sourceBodies = {body};
-    spec.branches = {branchOf("b1", {stationOf("b1s1", in)})};
-    checkRefusal("refusals: bodies with channels", spec, tables, "LOOP_STATION_UNSUPPORTED");
-  }
+  // NOTE: "source bodies under channels (P2c)" USED to be refused here. E14/M0 lifted the
+  // single-plate SOURCE_BODY_MODE_UNSUPPORTED arm that refusal mirrored, so the loop copy became
+  // a divergence (the same design solved standalone and was refused as a station). It is lifted
+  // in plate_loop.cpp's validate() and replaced by gate (m) below, which PROVES the station now
+  // solves. The refusals that remain are gated above and below, unchanged.
   {  // empty branches
     cryo::PlateLoopSpec spec;
     spec.inlet = syntheticInlet(0.02);
@@ -879,6 +869,124 @@ void gateParallelAsymReal(cryo::PropsAPI& props) {
   checkLoopResultsIdentical("parallel asym", r, again);
 }
 
+// --------------------------------------------------------------------------------------------
+// (m) E14/M0 CONSISTENCY — a SOURCE BODY on a CHANNELLED station is a legal loop station
+// --------------------------------------------------------------------------------------------
+// The inconsistency this closes: E14/M0 lifted the single-plate SOURCE_BODY_MODE_UNSUPPORTED arm
+// (D-E13-21 / D-E14-2), so a die on a channelled cold plate SOLVES standalone — but
+// plate_loop.cpp still refused the identical input as a loop station with LOOP_STATION_UNSUPPORTED
+// ("... — P2c"), a copy of a rail that no longer exists. The refusal is lifted; this is the gate
+// that makes the lift a fact rather than a deletion.
+//
+// The rig is the file's own E1 R134a station with its 40 x 40 mm rect REPLACED by a 20 x 20 x 2 mm
+// die at 100 W (a rect and a body may not overlap — SOURCE_BODY_RECT_OVERLAP, simulate_prep.hpp —
+// so this is a body-only station, which is also the honest shape of the product story: a tray of
+// dies on a channelled plate). Pins are `==` where the quantity is an integer or an identity, and
+// the station is additionally proved BIT-IDENTICAL to the standalone plate run of the same input,
+// which is exactly the equivalence the refusal was breaking.
+
+/// The 20 x 20 x 2 mm die centred on the 60 x 60 sample plate: eps-EXCLUSIVE columns i,j ∈ [20,39]
+/// at dx = 1 mm, 2 layers ⇒ 800 voxels (the pin plate::source_body already carries for M0).
+cryo::SourceBodySpec die20(double power) {
+  cryo::SourceBodySpec b;
+  b.id = "gpu";
+  b.x = 0.020;
+  b.y = 0.020;
+  b.w = 0.020;
+  b.d = 0.020;
+  b.h = 0.002;
+  b.power = power;
+  return b;
+}
+
+/// The E1 R134a channelled station carrying ONE body and NO rects.
+cryo::PlateSimInput e1BodyStationInput(double bodyPower) {
+  cryo::PlateSimInput in = e1SampleInput(0);
+  in.load.sources.clear();
+  in.sourceBodies = {die20(bodyPower)};
+  return in;
+}
+
+void gateBodyOnChannelledStation(cryo::PropsAPI& props) {
+  const E1Prep prep = prepareE1(props);
+  check(!prep.table.P.empty(), "body-station: sat table built", "");
+  if (prep.table.P.empty()) return;
+
+  cryo::PlateLoopSpec spec;
+  spec.inlet = r134aInlet(0.01, prep.inletEnthalpy);
+  spec.branches = {branchOf("b1", {stationOf("b1s1", e1BodyStationInput(100))})};
+  cryo::PlateLoopTables tables;
+  tables.sat = prep.table;
+  const cryo::PlateLoopResult r = cc::runPlateLoop(spec, tables);
+
+  check(r.ok, "body-station: a body on a channelled plate is a legal loop station",
+        "error=" + r.error.value_or("<none>"));
+  const ct::WarningSetReport rep = ct::compareWarningSets({}, warningPairs(r.warnings));
+  check(rep.pass, "body-station: NO loop-level warning at all (the P2c refusal is gone)",
+        rep.describe());
+  check(r.plateSolves == 1, "body-station: plateSolves == 1",
+        "got=" + std::to_string(r.plateSolves));
+  if (!r.ok || r.branches.empty() || r.branches[0].stations.empty()) return;
+
+  const cryo::PlateLoopStationResult& st = r.branches[0].stations[0];
+  const cryo::PlateSimResult& got = st.plate;
+
+  // The station really ran the COUPLED channels path, not an E0 fallback.
+  check(got.channels.has_value(), "body-station: the station carries a channels result", "");
+  if (!got.channels.has_value()) return;
+  check(st.duty == got.channels->duty, "body-station: station duty == the plate's channel duty",
+        f17(st.duty) + " vs " + f17(got.channels->duty));
+  check(st.dP == got.channels->totalDP, "body-station: station dP == the plate's channel dP",
+        f17(st.dP) + " vs " + f17(got.channels->totalDP));
+  check(st.powerRequested == 100.0, "body-station: qEst counts the BODY power (== 100 W)",
+        f17(st.powerRequested));
+
+  // The per-body readout survives the loop path (M0 wired &prep.bodyTracks into the three coupled
+  // finalizeResult sites; a loop station reaches them through the same simulatePlate call).
+  check(got.sourceBodies.has_value() && got.sourceBodies->size() == 1,
+        "body-station: the per-body readout is present", "");
+  if (!got.sourceBodies.has_value() || got.sourceBodies->empty()) return;
+  const cryo::SourceBodyResult& b = (*got.sourceBodies)[0];
+  check(b.id == "gpu", "body-station: body id carried", b.id);
+  check(b.cellCount == 800, "body-station: 20x20x2 == 800 body voxels",
+        std::to_string(b.cellCount));
+  check(b.appliedPower == 100.0, "body-station: the body's power was applied", f17(b.appliedPower));
+  check(got.grid.nz == 10, "body-station: the grid was augmented downward by 2 layers (8 + 2)",
+        std::to_string(got.grid.nz));
+  check(got.totalPower == 100.0, "body-station: totalPower == 100 W (body only, no rects)",
+        f17(got.totalPower));
+  for (const cryo::SimWarning& w : got.warnings) {
+    check(w.code != "SOURCE_BODY_MODE_UNSUPPORTED",
+          "body-station: the single-plate refusal is lifted too", w.message);
+  }
+  std::printf("[plate-loop] body-station duty=%s dP=%s Tmax=%s cellCount=%lld TpeakBody=%s "
+              "TmatingAvg=%s\n",
+              f17(st.duty).c_str(), f17(st.dP).c_str(), f17(got.Tmax).c_str(),
+              static_cast<long long>(b.cellCount), f17(b.TpeakBody).c_str(),
+              f17(b.TmatingAvg).c_str());
+
+  // THE EQUIVALENCE THE REFUSAL WAS BREAKING: the same input solved standalone must be the same
+  // bytes as the station. This is the D-E13-20 (b) N = 1 identity argument, re-run with a body.
+  cryo::PlateSimInput plainIn = e1BodyStationInput(100);
+  plainIn.channels->inletEnthalpy = prep.inletEnthalpy;  // the prep's ONE resolution site
+  const cryo::PlateSimResult plain = cp::simulatePlate(plainIn, prep.table);
+  check(plain.ok, "body-station: the standalone run of the same input solves",
+        plain.error.value_or(""));
+  check(ct::bitEqualF32(plain.T, got.T), "body-station: station T bitEqualF32 the standalone run",
+        "");
+  check(plain.Tmax == got.Tmax && plain.Rjc == got.Rjc,
+        "body-station: Tmax / Rjc == the standalone run",
+        f17(plain.Tmax) + " vs " + f17(got.Tmax));
+  check(plain.channels.has_value() && plain.channels->duty == got.channels->duty,
+        "body-station: channel duty == the standalone run", "");
+  check(plain.sourceBodies.has_value() && plain.sourceBodies->size() == 1 &&
+            (*plain.sourceBodies)[0].cellCount == b.cellCount &&
+            (*plain.sourceBodies)[0].TpeakBody == b.TpeakBody,
+        "body-station: the body readout == the standalone run", "");
+  check(sameWarningsVerbatim(plain.warnings, got.warnings),
+        "body-station: station warnings identical (multiset + text + order)", "");
+}
+
 }  // namespace
 
 int main() {
@@ -899,6 +1007,7 @@ int main() {
   gateSeriesTwoPhase(*props);
   gateParallelIdentical(*props);
   gateParallelAsymReal(*props);
+  gateBodyOnChannelledStation(*props);  // (m) E14/M0 consistency
 
   {  // (l) the 1×1 identity case, re-run on a fresh backend
     const std::unique_ptr<cryo::PropsAPI> props2 = cryo::makeCoolPropBackend();

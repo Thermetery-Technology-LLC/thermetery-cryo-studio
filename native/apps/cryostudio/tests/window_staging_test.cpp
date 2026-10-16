@@ -7,6 +7,7 @@
 #include <string>
 
 #include "cli_options.hpp"
+#include "plate_import.hpp"
 #include "window_staging.hpp"
 
 #include "cryo/app/app_state.hpp"
@@ -280,6 +281,50 @@ int main() {
         cryostudio::stageWindowStartup(app, opts);
     check(!staged.ok && contains(staged.error, "--select requires"),
           "select without a populated source is rejected");
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // E14/Q1 (D-E14-19), the FOURTH import door: importStlIntoApp backs --import-stl for
+  // plate_e2e_cli / transient_cli / window_staging. The owner's decision ("anything that loads
+  // a STL/STEP loads by -y by default") covers it, but the plan's enumeration named only the
+  // native GUI panel, the web store and the legacy CLI, so it shipped landing the identity -z.
+  // Same shape as the pin Q1 added for the legacy CLI door (legacy_plate_cli_e2e.cmake).
+  // ------------------------------------------------------------------------------------------
+  {
+    // The STRUCT default is the absent/identity value and must NOT move — only the doors do.
+    check(cryo::app::MeshImportSettings{}.loadFace == cryo::app::LoadFace::NegZ,
+          "import door: MeshImportSettings struct default stays -z (identity)");
+  }
+
+  {
+    // A FRESH landing — nothing in AppState names this mesh — defaults to -y.
+    cryo::app::AppState app;
+    std::string error = "unset";
+    const bool ok = cryostudio::importStlIntoApp(app, files.mesh.string(), error);
+    check(ok && error.empty(), "import door: fresh --import-stl of a valid STL succeeds");
+    check(app.plate.meshName.has_value() &&
+              *app.plate.meshName == files.mesh.filename().string(),
+          "import door: fresh --import-stl records the mesh name");
+    check(app.plate.meshImport.loadFace == cryo::app::LoadFace::NegY,
+          "import door: a FRESH --import-stl defaults loadFace to -y (D-E14-19)");
+  }
+
+  {
+    // A RE-import of the SAME mesh name keeps the saved settings untouched — the keepSettings
+    // arm. Authored as an explicit +z so a regression to the blanket -y override is visible.
+    cryo::app::AppState app;
+    std::string error = "unset";
+    check(cryostudio::importStlIntoApp(app, files.mesh.string(), error),
+          "import door: first landing succeeds");
+    cryo::app::MeshImportSettings saved = app.plate.meshImport;
+    saved.loadFace = cryo::app::LoadFace::PosZ;
+    app.setMeshImport(saved);
+    check(app.plate.meshImport.loadFace == cryo::app::LoadFace::PosZ,
+          "import door: the saved +z takes effect before the re-import");
+    check(cryostudio::importStlIntoApp(app, files.mesh.string(), error),
+          "import door: re-import of the same name succeeds");
+    check(app.plate.meshImport.loadFace == cryo::app::LoadFace::PosZ,
+          "import door: a RE-import keeps the saved loadFace (+z), never forcing -y");
   }
 
   return failures == 0 ? 0 : 1;

@@ -149,7 +149,7 @@ export function checkCycleParity(a, b, g): ParityCaseReport;
 export function normalizeWarningCodes(w: SimWarning[]): string[]; // sorted unique codes
 ```
 
-`checkPlateParity` iterates solid cells for |ΔT|∞ (skips NaN voids), per-channel mdot/x_out by
+`checkPlateParity` iterates solid cells for `\lvert \Delta T \rvert_\infty` (skips NaN voids), per-channel mdot/x_out by
 channel id, dryout flags with the `|marginK| < marginEscapeK` escape (`dryoutMarginK` is
 contract-mandatory). Consumed today only by tests; it is the module the native harness
 re-implements against the same fixtures — its unit tests feed perturbed copies and assert each
@@ -209,8 +209,8 @@ AgreementReport { metric:'dpFlow'|'rjc'; points:{testId;measured;predicted;relEr
   verdict:'pass'|'pass-with-bias'|'fail'; passBand:number }   // 0.15 dpFlow, 0.25 rjc
 ```
 
-Verdict logic (tiering §4.3 verbatim): `pass` iff `maeRel ≤ band`; else `pass-with-bias` iff
-`|maeRel − |biasRel|| ≤ 0.05` AND (dpFlow only) `|Δn| ≤ 0.2`; else `fail`. Join on `test_id`;
+Verdict logic (tiering §4.3 verbatim): `pass` iff `maeRel \leq band`; else `pass-with-bias` iff
+`\lvert maeRel - \lvert biasRel \rvert \rvert \leq 0.05` AND (dpFlow only) `\lvert \Delta n \rvert \leq 0.2`; else `fail`. Join on `test_id`;
 missing/extra ids → parse error. All reductions in array-index order.
 
 **`scripts/validate-bench.mjs`**:
@@ -221,12 +221,12 @@ missing/extra ids → parse error. All reductions in array-index order.
   M10 gate; predict is not.
 
 **Synthetic self-tests** (`bench.test.ts`, exact constructions handed to the executor):
-measured `dP = 2.9e6·mdot^1.78` at 8 log-spaced points mdot ∈ [0.010, 0.032] (3.2× span):
+measured `dP = 2.9e6 \cdot mdot^{1.78}` at 8 log-spaced points `mdot \in [0.010, 0.032]` (3.2× span):
 1. predicted ≡ measured → `maeRel < 1e-12`, shape n both `1.78 ± 1e-9`, verdict `pass`.
-2. predicted = 1.20 × measured → `maeRel = 0.20 ± 1e-12`, `biasRel = +0.20`, Δn = 0 →
+2. predicted = 1.20 × measured → `maeRel = 0.20 ± 1e-12`, `biasRel = +0.20`, `\Delta n = 0` →
    `pass-with-bias`.
-3. predicted = c·mdot^0.90, c matched at the geometric-mid mdot → `|Δn| ≈ 0.88 > 0.2` and
-   scatter `|maeRel − |biasRel|| > 0.05` → `fail`.
+3. predicted = `c \cdot mdot^{0.90}`, c matched at the geometric-mid mdot → `\lvert \Delta n \rvert \approx 0.88 > 0.2` and
+   scatter `\lvert maeRel - \lvert biasRel \rvert \rvert > 0.05` → `fail`.
 4. rjc: 3 loads, flat Rjc 0.048: perfect → `pass`; ×1.30 → `pass-with-bias` (band 0.25, zero
    scatter); alternating ±30% → `fail`.
 5. Parser: meta round-trip, unknown column rejected, CRLF accepted, dpFlow with 5 pts →
@@ -295,8 +295,8 @@ export interface LineProfilePoint { s: number; P: number; h: number; x: number |
 
 **`routeMath.ts`**: `RouteGeometry` gains `legs: RouteLeg[]` — `{ straightLength, bendAngle,
 bendRadius }` per leg, built analytically during construction (leg i = shortened straight i +
-its trailing fillet arc, so `Σ(straightLength + bendRadius·bendAngle) === developedLength` and
-`Σ bendAngle === totalBendAngle` **exactly** — same floats, no re-derivation). Bends < 2° are
+its trailing fillet arc, so `\Sigma(straightLength + bendRadius \cdot bendAngle) === developedLength` and
+`\Sigma bendAngle === totalBendAngle` **exactly** — same floats, no re-derivation). Bends < 2° are
 already collapsed by `MIN_BEND_ANGLE`, which matches `lineLoss.equivalentLength`'s dead-band —
 per-leg vs lumped bend accounting is consistent by construction.
 
@@ -341,12 +341,12 @@ no new loops in `evalCycleCore`):
   per-segment is the same expression). Segments ≥1 re-evaluate properties at their local inlet
   state (P_i, h_i).
 - Vapor roles (suction/discharge): ρ=`D(P,H)`, μ=`V(P,H)` (fallback constants on PropsError,
-  flag up). Liquid/twoPhase roles: per segment `x_i = clamp((h − hF(P_i))/(hG−hF), 0, 1)`; if
+  flag up). Liquid/twoPhase roles: per segment `x_i = clamp((h - hF(P_i))/(hG-hF), 0, 1)`; if
   `x_i > 0` → `twoPhaseDP(mdot, seg, rhoF(P_i), rhoG(P_i), muF(P_i), muG(P_i), x_i)`
-  (continuous at flash onset: `twoPhaseDP(x→0)` degenerates to sat-liquid single-phase — no
-  C⁰ kink in the FD residual); else `singlePhaseDP` at `D/V(P_i, h)`.
+  (continuous at flash onset: `twoPhaseDP(x \to 0)` degenerates to sat-liquid single-phase — no
+  `C^0` kink in the FD residual); else `singlePhaseDP` at `D/V(P_i, h)`.
 - Pressure update per role, matching the lumped evaluation anchor: **suction** downstream from
-  (Pe, hEo), `P_{i+1} = max(P_i − dP_i, 0.5·Pe)`; **liquid** downstream from (Pc, h3);
+  (Pe, hEo), `P_{i+1} = \max(P_i - dP_i, 0.5 \cdot Pe)`; **liquid** downstream from (Pc, h3);
   **discharge** from the condenser inlet (Pc, h2Est) *against* flow, `P_{i+1} = P_i + dP_i`;
   **twoPhase** from the evaporator inlet (Pe, h4) against flow.
 - `heatGain`: per-segment `h_{i+1} = h_i + heatGain_i/mdot`; if segment heatGains absent,
@@ -378,7 +378,7 @@ evals/iter × ≤150 iters ≈ 10–30k extra WASM calls → sub-second; accepta
   `result.lineDrops.profiles.<role> = boundaries`, (b) hand `perSegment` to charge.
   Non-segmented specs: zero new calls, byte-identical output.
 - **`charge.ts`**: `computeCharge` gains optional `segmentMarches?: Partial<Record<LineRole,
-  LineMarchResult>>`. Segmented line item: `mass = Σ V_i · ρ̄_i` with ρ̄_i = trapezoid of
+  LineMarchResult>>`. Segmented line item: `mass = \Sigma V_i \cdot \bar{\rho}_i` with `\bar{\rho}_i` = trapezoid of
   boundary densities (single-phase segments), Zivi mean at segment-mid quality with
   rhoF/rhoG at segment-mid P (two-phase segments). Emits **exactly one ChargeItem per role**
   ("never both" is structural), `model: 'segmented'` + per-segment breakdown; other items in
@@ -389,10 +389,10 @@ evals/iter × ≤150 iters ≈ 10–30k extra WASM calls → sub-second; accepta
 
 | Test | Construction | Tolerance |
 |---|---|---|
-| S1 N-seg ≡ lumped | constant-property PropsAPI stub, 8 equal segments, heatGain 0, bends ≥ 2°/segment | `|ΔP_seg − ΔP_lump|/ΔP_lump ≤ 1e-12` |
+| S1 N-seg ≡ lumped | constant-property PropsAPI stub, 8 equal segments, heatGain 0, bends ≥ 2°/segment | `\lvert \Delta P_{seg} - \Delta P_{lump} \rvert/\Delta P_{lump} \leq 1e-12` |
 | S2 1-seg ≡ lumped, real WASM props, all four roles | single segment equal to the lumped spec | **byte-identical** dP (`Object.is`) |
 | S3 2-segment hand case | hand Darcy/Churchill at frozen ρ/μ per segment | each dP_i ±0.5%, total exact sum |
-| S4 R134a 6 m / 8-seg suction, 10 mm ID | full solveSystem vs same spec lumped | `|ΔP_seg − ΔP_lump|/ΔP_lump ≤ 2·(ΔP_lump/Pe)`; solver ok |
+| S4 R134a 6 m / 8-seg suction, 10 mm ID | full solveSystem vs same spec lumped | `\lvert \Delta P_{seg} - \Delta P_{lump} \rvert/\Delta P_{lump} \leq 2 \cdot (\Delta P_{lump}/Pe)`; solver ok |
 | S5 no-segments byte-identity | R290 lines spec duplicated pre/post-M11 | JSON byte-identical |
 | S6 segmented determinism | S4 spec solved twice | JSON byte-identical incl. profiles/charge |
 | S7 charge continuity | uniform 8-seg suction vs lumped charge item | mass within 5%; exactly one ChargeItem per role; model tags correct |

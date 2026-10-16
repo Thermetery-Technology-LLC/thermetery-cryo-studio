@@ -37,6 +37,7 @@ foreach(_s
     plate_material      # ControlsPanel material catalog/editor policy
     plate_geometry      # N7: src/ui/platelab/geometry.ts port (ported subset — see contract)
     loadmap             # N7: LoadMapEditor.tsx non-rendering half (layout/drag/list/preset)
+    voxel_advisor       # E14 (D-E14-24): pure recommendVoxelSize offer (native-only)
     plate_loop_config   # E13/P2 (D-E13-17): persisted plate.loop block + station instantiation (native-only)
     body_material       # E13/P2 (D-E13-18): body-material catalog (Inherit/Cu/Al/Si/Custom; native-only)
     # ---- N8 Workshop 3D (EXISTS-guarded skeleton; lanes drop files, never edit this list).
@@ -97,6 +98,7 @@ if(CRYO_BUILD_TESTS)
       graph_types condenser_thermal units demos compile graph_io engine_coordinator app_state
       result_presentation plate_channel_context ph_scale
       builder_layout builder_interaction plate_material plate_geometry loadmap
+      voxel_advisor                     # E14 (D-E14-24)
       plate_loop_config body_material   # E13/P2 (native-only lanes; EXISTS-guarded)
       # ---- N8 Workshop 3D (flat tests/<name>_test.cpp; EXISTS-guarded like the sources).
       vec_math workshop_state

@@ -3,8 +3,8 @@
 Twenty-one f64 compute kernels implementing preconditioned CG on the voxel-conduction system
 `A·x = b`, where (fdm.ts assembly, uniform material + uniform dx):
 
-- `A[i][i] = DIAG[i]`  (diagBase + Robin ΣhA — assembled/scattered before the solve)
-- `A[i][nb] = −G` for each of ≤6 active neighbors (G = k·dx, one scalar for the whole grid)
+- `A[i][i] = DIAG[i]`  (diagBase + Robin `\Sigma hA` — assembled/scattered before the solve)
+- `A[i][nb] = −G` for each of `\leq 6` active neighbors (G = k·dx, one scalar for the whole grid)
 
 ## Determinism invariants (binding — the byte-identical-rerun gate depends on them)
 
@@ -41,20 +41,20 @@ Twenty-one f64 compute kernels implementing preconditioned CG on the voxel-condu
 | 8 | PART | double[]    | 2·NGROUPS   | partials; slots [0, G) primary, [G, 2G) secondary (fused dual reductions) |
 | 9 | SCAL | double[]    | 48          | device scalars + the Chebyshev coefficient runs — slot map below |
 | 10 | CHEB | double[]   | n           | Chebyshev recurrence ping-pong partner of Z (untouched in Jacobi mode) |
-| 11 | MG_R | double[]    | Σ_{l≥1} n_l | pooled per-level residual r_l |
-| 12 | MG_Z | double[]    | Σ_{l≥1} n_l | pooled per-level correction z_l (primary of the coarse ping-pong pair) |
-| 13 | MG_T | double[]    | Σ_{l≥1} n_l | pooled coarse ping-pong partner of MG_Z |
-| 14 | MG_S | double[]    | n + Σ_{l≥1} n_l | pooled per-level defect `s_l = r_l − A_l z_l`; spans **all** levels (it is the restriction source at level 0 too, so level 0 sits at offset 0 and every l ≥ 1 base is shifted by n) |
-| 15 | MG_DIAG | double[] | Σ_{l≥1} n_l | pooled coarse diagonals, recomputed per solve by `mg_diag_restrict` |
-| 16 | MG_NB | int[]      | 6·Σ_{l≥1} n_l | pooled coarse neighbor tables, LEVEL-LOCAL indices, −1 where the Galerkin coupling is zero; same −x,+x,−y,+y,−z,+z order |
-| 17 | MG_MULT | double[] | 6·Σ_{l≥1} n_l | pooled edge multiplicities; the Galerkin weight is `G·mult`, formed on the fly |
-| 18 | MG_CHILD | int[]   | 8·Σ_{l≥1} n_l | pooled child tables, indexed by the COARSE cell, fixed slot order `di + 2·dj + 4·dk`, −1 = empty |
-| 19 | MG_PARENT | int[]  | Σ_{l<c} n_l | pooled parent maps; spans the levels that HAVE a parent (level 0 included, at offset 0) — never −1 |
-| 20 | MG_INTM | double[] | Σ_{l≥1} n_l | pooled `intMult_l`, the telescoping term of the diag recursion |
+| 11 | MG_R | double[]    | `\sum_{l \geq 1} n_l` | pooled per-level residual r_l |
+| 12 | MG_Z | double[]    | `\sum_{l \geq 1} n_l` | pooled per-level correction z_l (primary of the coarse ping-pong pair) |
+| 13 | MG_T | double[]    | `\sum_{l \geq 1} n_l` | pooled coarse ping-pong partner of MG_Z |
+| 14 | MG_S | double[]    | `n + \sum_{l \geq 1} n_l` | pooled per-level defect `s_l = r_l − A_l z_l`; spans **all** levels (it is the restriction source at level 0 too, so level 0 sits at offset 0 and every `l \geq 1` base is shifted by n) |
+| 15 | MG_DIAG | double[] | `\sum_{l \geq 1} n_l` | pooled coarse diagonals, recomputed per solve by `mg_diag_restrict` |
+| 16 | MG_NB | int[]      | `6 \cdot \sum_{l \geq 1} n_l` | pooled coarse neighbor tables, LEVEL-LOCAL indices, −1 where the Galerkin coupling is zero; same −x,+x,−y,+y,−z,+z order |
+| 17 | MG_MULT | double[] | `6 \cdot \sum_{l \geq 1} n_l` | pooled edge multiplicities; the Galerkin weight is `G·mult`, formed on the fly |
+| 18 | MG_CHILD | int[]   | `8 \cdot \sum_{l \geq 1} n_l` | pooled child tables, indexed by the COARSE cell, fixed slot order `di + 2·dj + 4·dk`, −1 = empty |
+| 19 | MG_PARENT | int[]  | `\sum_{l < c} n_l` | pooled parent maps; spans the levels that HAVE a parent (level 0 included, at offset 0) — never −1 |
+| 20 | MG_INTM | double[] | `\sum_{l \geq 1} n_l` | pooled `intMult_l`, the telescoping term of the diag recursion |
 | 21 | GF   | double[]    | 6·n         | E13/P1 per-face conductances, `nbTable` order (host `AssembledSystem::Gf`: `dx·harmonic(k)` per face, TIM faces in series) — read ONLY by the three `_gf` fine kernels |
 | 22 | DIAGT | double[]   | n           | E13/P1 the TRUE diagonal `Σ_f GF + ΣhA (+ mC)` for the `_gf` fine kernels; on a per-face arena binding 5 (`DIAG`) carries the SCALAR-family diagonal `G·deg + ΣhA (+ mC)` for the preconditioner instead |
 
-Bindings 11..20 are backed ONLY when a multigrid V-cycle is actually recorded (c ≥ 1). In
+Bindings 11..20 are backed ONLY when a multigrid V-cycle is actually recorded (`c \geq 1`). In
 Jacobi, Chebyshev and DEGENERATE-multigrid arenas they are left unwritten, which is legal
 precisely because no recorded pipeline statically uses them. Per-level base offsets are
 host-precomputed and PUSHED (`offFine`/`offCoarse`/`spare`); the pools are never re-bound.
@@ -76,7 +76,7 @@ per-solve VALUES, staged after the scalar regions and copied in both init varian
 `[5]=rr` (chunk-boundary readback target), `[6]=G` (off-diagonal conductance), `[7]=spare`,
 `[8]=cInit`, `[7+2j]/[8+2j] = c0_j/c1_j` for Chebyshev stencil step j = 1..k−1 (host-
 precomputed, pure functions of the latched (k, α) — see the Chebyshev section).
-Host initializes SCAL = {0,…,0, G, 0, cInit, c0₁, c1₁, …} once per solve.
+Host initializes `SCAL = \{0, \ldots, 0, G, 0, cInit, c0_1, c1_1, \ldots\}` once per solve.
 
 A **coefficient RUN** generalizes that layout: a run based at slot `base` puts pair j at
 `[base+2j, base+1+2j]`, with the j = 0 pair pinned to `(0.0, cInit)` so one kernel convention
@@ -154,7 +154,7 @@ At iteration 0 the init sequence leaves `rz` in SCAL[0]; the first loop iteratio
 - **Residual-report semantics (as-built, N1.3):** the GPU engine's `sol.residual` is the
   honest TRUE residual from cg_true_residual, while the CPU engine reports the recursive
   CG residual (matching the TS solver). Both satisfy the identical tolerance-exit formula;
-  the difference is report-only and documented in cg_gpu.hpp. CG breakdown (pq ≤ 0) is a
+  the difference is report-only and documented in cg_gpu.hpp. CG breakdown (`pq \leq 0`) is a
   harmless fixed point on the GPU (the α = 0 kernel guard) and non-finite rr is flagged at
   chunk boundaries — never a mid-chunk readback.
 
@@ -167,11 +167,11 @@ rule), which is why the parity fixtures and determinism rigs are byte-unchanged 
 
 Three additional kernels implement `M⁻¹r` = a k-step Chebyshev iteration on `D⁻¹A·z = D⁻¹r`
 (zero initial guess) over the FIXED interval `[λmax/α, λmax]` with `λmax = 2` — the exact
-Gershgorin bound on `D⁻¹A` (diag ≥ G·deg, all off-diagonals −G), so no eigenvalue estimation
+Gershgorin bound on `D⁻¹A` (`diag \geq G \cdot deg`, all off-diagonals −G), so no eigenvalue estimation
 ever runs. `M⁻¹ = D^{−1/2} p(S) D^{−1/2}` with `p > 0` on all of `(0, 2]` for every admitted
 k — and on all of `(0, ∞)` for ODD k, including the shipped k = 3. Even k (dev grammar only)
 cross zero just above `λmax + λmin`, so their SPD rests entirely on the Gershgorin bound
-`spec(D⁻¹A) ⊆ (0, 2]`, which the assembly guarantees for all Robin h ≥ 0 (no caller emits
+`spec(D⁻¹A) ⊆ (0, 2]`, which the assembly guarantees for all Robin `h \geq 0` (no caller emits
 h < 0). α only tunes efficiency. Frozen after the 2026-08-13 sweep: k = 3,
 α = 30 (`cg_gpu.hpp` kChebDegree/kChebAlpha). The mode is latched before any recording, keeping
 the iterate sequence a pure function of inputs + construction-time env; the full
@@ -202,7 +202,7 @@ ASSEMBLED graph. Full design: `docs/design/gpu-multigrid-preconditioner.md` (§3
 here; §12 records the sweep that froze the constants). Default since 2026-08-14.
 
 **Hierarchy (host, `src/mg_hierarchy.{hpp,cpp}`).** Masked FULL 2×2×2 coarsening — coarse dims
-`ceil/2` on every axis, a coarse cell active iff ≥ 1 of its ≤ 8 children is active, renumbered
+`ceil/2` on every axis, a coarse cell active iff `\geq 1` of its `\leq 8` children is active, renumbered
 ascending coarse cell id. Full (not semi-) coarsening keeps every level isotropic, so the worst
 coarse-invisible mode stays at λ = 2/3 on ALL levels and ONE smoothing interval serves the whole
 hierarchy. Coarsening continues while `n_l > kMgMinCoarseN` and the level count `< kMgMaxLevels`.
@@ -210,7 +210,7 @@ The hierarchy is a pure function of (grid dims, active map, nbTable), built with
 and cached under the same `topoTag`; assemble.cpp and the AssemblyCache are untouched.
 
 **Coarse operator — closed form, no rediscretization.** With piecewise-constant transfers
-(R = active-child-sum, P = injection, R = Pᵀ) the Galerkin product `A_c = PᵀAP` keeps the family
+(R = active-child-sum, P = injection, `R = P^T`) the Galerkin product `A_c = PᵀAP` keeps the family
 `diag − (G·mult)·adjacency`, and `mult` is ADDITIVE:
 
 - off-diagonal `A_l(I,J) = −G · mult_l(I,J)`, where `mult_l` counts FINE (level-0) edges between
@@ -220,13 +220,13 @@ and cached under the same `topoTag`; assemble.cpp and the AssemblyCache are unto
   `mult_{l−1}` over edges BETWEEN I's level-(l−1) children — the telescoping term, explicitly
   NOT "all fine edges internal to I" (that reading agrees at level 1 and diverges from level 2
   on, eventually producing NEGATIVE diagonals). Unrolled it equals the direct Galerkin value.
-  Robin ΣhA and the E9 mass term ride inside the fine diag through the recursion.
+  Robin `\Sigma hA` and the E9 mass term ride inside the fine diag through the recursion.
 
 Diag is the ONLY value-dependent coarse quantity, so it is restricted ON DEVICE by
 `mg_diag_restrict` — one dispatch per level, level-sequential with a full barrier between, in
 BOTH init command-buffer variants (the init CB is resubmitted per solve).
 
-**Spectral facts.** `A_l` is SPD (A₀ SPD, P full column rank). `diag_l > 0` STRICTLY:
+**Spectral facts.** `A_l` is SPD (`A_0` SPD, P full column rank). `diag_l > 0` STRICTLY:
 `diag_l(I) = G·(crossing fine edges) + Σ_{i∈I}(ΣhA + mC)`, and an aggregate with neither would
 be a whole component without Robin coupling, which component exclusion already removed — so the
 kernels' unguarded division is safe. Row sums give `diag_l ≥ G·Σ_J mult_l(I,J)` by induction,
@@ -249,11 +249,11 @@ approximate INVERSE: its own WIDE interval `[λmax/α_c, λmax]` at degree ν_c.
 |---|---|
 | `mg_residual0`     | uniform-G defect `s = r − A₀z` at level 0 → MG_S (mode bit0 = z is in Z / CHEB) |
 | `mg_cheb_step0`    | carried-x0 Chebyshev step at level 0 (run coefficients); bits: direction, first-step |
-| `mg_cheb_init_w`   | `z₁ = cInit·r/diag` on a pooled level ≥ 1 (mode bit0 = dest MG_Z / MG_T) |
-| `mg_cheb_step_w`   | weighted (G·mult) three-term step, level ≥ 1; bits: direction, first-step |
-| `mg_residual_w`    | weighted defect at level ≥ 1 → MG_S at `pc.spare` |
-| `mg_restrict`      | `r_{l+1}[I] = Σ_children s_l` (≤ 8 gathers, ascending slot order) |
-| `mg_prolong_add_w` | `z_l[i] += z_{l+1}[parent[i]]`, level ≥ 1; bit0 = fine dest, bit1 = coarse source |
+| `mg_cheb_init_w`   | `z₁ = cInit·r/diag` on a pooled `level \geq 1` (mode bit0 = dest MG_Z / MG_T) |
+| `mg_cheb_step_w`   | weighted (G·mult) three-term step, `level \geq 1`; bits: direction, first-step |
+| `mg_residual_w`    | weighted defect at `level \geq 1` → MG_S at `pc.spare` |
+| `mg_restrict`      | `r_{l+1}[I] = Σ_children s_l` (`\leq 8` gathers, ascending slot order) |
+| `mg_prolong_add_w` | `z_l[i] += z_{l+1}[parent[i]]`, `level \geq 1`; bit0 = fine dest, bit1 = coarse source |
 | `mg_prolong_add0`  | the level-1 correction added into the classic Z / CHEB |
 | `mg_diag_restrict` | the per-solve diag recursion (mode bit0 = the fine level is level 0) |
 
@@ -310,9 +310,9 @@ smaller solve keeps the proven Chebyshev bytes.
 | unset / empty | compiled default: `mg` at the frozen constants |
 | `jacobi` | the original fused `cg_precond_dot1` — A/B reference |
 | `cheb` | Chebyshev at k = 3, α = 30 — rollback reference |
-| `cheb:k=K,alpha=A` | K ∈ [2, kChebMaxDegree], A ∈ [4, 64] |
+| `cheb:k=K,alpha=A` | `K \in [2, kChebMaxDegree]`, `A \in [4, 64]` |
 | `mg` | the compiled multigrid defaults, explicitly |
-| `mg:l=L,nu=N,nuc=Nc,alphas=A,alphac=B,nmin=M` | any key order, no duplicates: L ∈ [1, kMgMaxLevels] CAPS the level count, N ∈ [1, kMgMaxNu], Nc ∈ [2, kMgMaxNuC], A ∈ [2, 64], B ∈ [4, 4096], M ∈ [64, 1e9] REPLACES the coarsening floor |
+| `mg:l=L,nu=N,nuc=Nc,alphas=A,alphac=B,nmin=M` | any key order, no duplicates: `L \in [1, kMgMaxLevels]` CAPS the level count, `N \in [1, kMgMaxNu]`, `Nc \in [2, kMgMaxNuC]`, `A \in [2, 64]`, `B \in [4, 4096]`, `M \in [64, 1e9]` REPLACES the coarsening floor |
 
 **REJECT policy — never clamp, never partially apply.** The `mg:` list is parsed by a
 full-consumption tokenizer (split on `,`, each token `key=value`, `strtoll`/`strtod` with

@@ -14,6 +14,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/loadmap.hpp"  // E13/P2: BodyInterfaceView (the TIM-half advisory's input)
 #include "cryo/app/plate_material.hpp"
+#include "cryo/app/voxel_advisor.hpp"  // E14 (D-E14-24): VoxelSizeRecommendation / VoxelCapToRaise
 
 namespace cryostudio::ui {
 
@@ -365,5 +366,46 @@ std::optional<std::string> sourceBodyDuplicateIdNote(
 /// editor's "TIM layer" checkbox seeds BOTH fields, so this is reachable only from a
 /// hand-authored design file — which is exactly why the note exists.
 std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceView& view);
+
+// --------------------------------------------------------------------------------------------
+// E14 (D-E14-24) — the voxel-size advisor's OFFER CARD.
+//
+// The decision and every string live here; controls_panel.cpp only draws them and reports which
+// button was pressed. The numbers come from the pure cryo::app::recommendVoxelSize (its own
+// ctest, app::voxel_advisor); this layer decides WHEN to show the offer and HOW it reads.
+//
+// Three rules from the decision, all enforced here rather than in the panel:
+//   * never mid-solve (plate.running);
+//   * never on its own — `applyVoxelSize` is only ever written by the user's click, through the
+//     ordinary store path (one edit, one markPlateInputChanged());
+//   * dismissible FOR THIS EDIT — the panel records plateInputRevision on dismiss, and the next
+//     edit to any plate input advances that revision and brings the offer back.
+// NATIVE-ONLY (no web twin): the web has no 3-D authoring surface to under-resolve.
+// --------------------------------------------------------------------------------------------
+
+struct VoxelAdvisorCard {
+  /// Draw nothing unless this is true.
+  bool visible{false};
+  /// The owner's question, with the recommended size in it.
+  std::string question;
+  /// Which authored feature forced it (the advisor's `reason` sentence).
+  std::string detail;
+  /// What the recommended grid would cost: cells, memory at 64 B/cell, solid unknowns.
+  std::string projection;
+  /// Present IFF the recommendation would cross a cell cap: WHICH cap and BY HOW MUCH, with
+  /// raising it offered as an explicit second choice (never done for the user).
+  std::optional<std::string> capLine;
+  std::string applyLabel;    ///< e.g. "Use 0.4 mm"
+  std::string dismissLabel;  ///< e.g. "Keep 1 mm"
+  /// The value the apply button writes into plate.voxelSize, METERS. Bit-identical to the size
+  /// named in `question` / `applyLabel`.
+  double applyVoxelSize{0};
+};
+
+/// Pure. `plateInputRevision` is AppState's counter; `dismissedRevision` is the value the panel
+/// recorded when the user last dismissed (nullopt = never dismissed).
+VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
+                                  std::uint64_t plateInputRevision,
+                                  const std::optional<std::uint64_t>& dismissedRevision);
 
 }  // namespace cryostudio::ui

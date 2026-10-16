@@ -80,6 +80,36 @@ function voidClassification(id: string, voxelSize: number) {
   return { count, internal, outside };
 }
 
+// ---------------------------------------------------------------------------------------------
+// CROSS-MACHINE CRITERION for CoolProp-derived scalars (retired the bitwise form 2026-09-27).
+//
+// These solve outputs reach the assertions through CoolProp-WASM property evaluation, so their
+// last digits belong to the property build and the host's libm, not to the solver. They used to
+// be pinned with toBe(), i.e. bitwise, against 17 digits minted on ONE machine. That is the
+// "every machine reproduces the reference box" rule the owner retired alongside the two-engine
+// mirror; what the 2026-08-04 policy keeps is per-engine determinism, which means this engine
+// reproducing ITSELF on a given machine, not every machine agreeing to the ulp.
+//
+// Measured spread for the E12beta pool ratio, same code, same inputs:
+//   minted reference (x86-64 Windows dev box) 1.0572662907569492
+//   x86-64 Linux CI runner                    1.0572662907569268   (2.1e-14 relative)
+//   arm64 Linux dev box                       1.0572662894911433   (1.2e-09 relative)
+// So a bitwise pin is green on exactly one machine. 1e-7 sits two decades above the widest
+// observed spread and many decades below the ~50 % move a real regression makes (a jet credit
+// that stops firing, a boil-off closure that breaks). Geometric and pure-arithmetic scalars are
+// NOT loosened: submerged face counts, areas and the jet multiplier stay bitwise.
+const CROSS_MACHINE_REL = 1e-7;
+
+/** |actual − reference| ≤ rel·|reference|, reporting the realized value so drift is diagnosable. */
+function expectRel(actual: number | undefined, reference: number, label: string): void {
+  expect(actual, `${label}: missing`).toBeTypeOf('number');
+  const rel = Math.abs((actual as number) - reference) / Math.abs(reference);
+  expect(
+    rel,
+    `${label}: realized ${actual} vs reference ${reference} (rel ${rel.toExponential(3)})`,
+  ).toBeLessThanOrEqual(CROSS_MACHINE_REL);
+}
+
 describe('E7δ plate design presets — void-classification invariant (D-E7-18 / F10)', () => {
   it.each(['ln2-pot', 'dry-ice-pot', 'novec-immersion', 'water-vacuum-bath', 'tec-cold-plate'])(
     '%s: exactly one enclosed interior cavity and no exterior void (both voxel sizes)',
@@ -186,17 +216,20 @@ describe('E7δ LN2 pot preset — fresh end-to-end nucleate-pool solve vs the α
     const b = result.bath!;
     expect(b, 'bath result present').toBeDefined();
     expect(b.family).toBe('nucleatePool');
-    // The three LN2-only presentation rows must be present AND match the golden (same mesh —
-    // pinned above — same inputs ⇒ byte-identical solve on this platform).
-    expect(b.boiloffLh).toBe(expected.boiloffLh);
-    expect(b.boiloffKgS).toBe(expected.boiloffKgS);
-    expect(b.timeToDryS).toBe(expected.timeToDryS);
-    expect(b.peakWallSuperheat).toBe(expected.peakWallSuperheat);
-    expect(b.chfRatio).toBe(expected.chfRatio);
-    expect(b.poolDuty).toBe(expected.poolDuty);
+    // The three LN2-only presentation rows must be present AND reproduce the golden. Held to
+    // CROSS_MACHINE_REL, not bitwise: the old comment here said "byte-identical solve on this
+    // platform", which is exactly the problem — it was only ever true on the platform that minted
+    // the golden. The golden file itself is unchanged and still the reference.
+    expectRel(b.boiloffLh, expected.boiloffLh, 'boiloffLh');
+    expectRel(b.boiloffKgS, expected.boiloffKgS, 'boiloffKgS');
+    expectRel(b.timeToDryS, expected.timeToDryS, 'timeToDryS');
+    expectRel(b.peakWallSuperheat, expected.peakWallSuperheat, 'peakWallSuperheat');
+    expectRel(b.chfRatio, expected.chfRatio, 'chfRatio');
+    expectRel(b.poolDuty, expected.poolDuty, 'poolDuty');
     // ui F4 / regress#4: exact interior-face-count (α style) for the LN2 preset too — the pot wets
     // exactly 476 interior faces at dx = 2 mm (submergedArea = 476·dx² = 0.001904 m²).
     expect(Math.round(b.submergedArea / (0.002 * 0.002))).toBe(476);
+    // Geometric, not property-derived (476 interior faces × dx²) — stays BITWISE by decision.
     expect(b.submergedArea).toBe(expected.submergedArea);
     expect(b.levelFraction).toBe(expected.levelFraction);
   });
@@ -535,10 +568,16 @@ describe('E7 mode-showcase presets — app-path solve (real CoolProp)', () => {
   });
 });
 // -----------------------------------------------------------------------------------------------
-// E12beta FLOODED-POOL pair (the jet UI arc's shipped demo). CROSS-PRODUCT CONTRACT: these entries
-// must carry the SAME content as the native cryo::app::plateDesignPresets pair — same ids, same
-// fully flooded rig, same array — because the two products share design files and the demo is the
-// same demo. The solve test below pins the remediated web/native app-path values directly.
+// E12beta FLOODED-POOL pair (the jet UI arc's shipped demo). SHARED-CONTENT CONTRACT: these
+// entries must carry the SAME content as the native cryo::app::plateDesignPresets pair — same ids,
+// same fully flooded rig, same array — because the two products share design FILES and the demo is
+// the same demo. That is design-file compatibility, which the 2026-08-04 policy explicitly keeps,
+// and it is a claim about the PRESET CONTENT only.
+//
+// It is NOT a claim that the two engines produce the same numbers: cross-engine parity was retired
+// on 2026-08-04, and the two engines' realized ratios for this rig differ at the 8th digit
+// (native 1.0572663089928529, web 1.0572662907569492). The solve test below pins the WEB engine's
+// own values, to a stated cross-machine criterion rather than bitwise.
 // -----------------------------------------------------------------------------------------------
 describe('E12beta pool presets — registry, cross-entry rig identity, and A-2 well-posedness', () => {
   const PLAIN = 'thermetery-2hp-404a-14900k';
@@ -652,7 +691,7 @@ describe('E12beta pool presets — registry, cross-entry rig identity, and A-2 w
   });
 });
 
-describe('E12beta pool presets — app-path solve (real CoolProp): the demo, and the native realized values', () => {
+describe('E12beta pool presets — app-path solve (real CoolProp): the demo, and the values the web engine itself realizes', () => {
   let props: PropsAPI;
   beforeAll(async () => {
     props = await getProps();
@@ -674,7 +713,7 @@ describe('E12beta pool presets — app-path solve (real CoolProp): the demo, and
     const plainMargin = plain.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
     expect(plainMargin?.severity).toBe('critical');
     expect(plainMargin?.message).toContain('105.73% of Zuber CHF');
-    expect(plainDiagnostics.floodedChf?.ratio).toBe(1.0572662907569492);
+    expectRel(plainDiagnostics.floodedChf?.ratio, 1.0572662907569492, 'plain floodedChf.ratio');
     expect(plainDiagnostics.floodedChf?.jetApplied).toBe(false);
     expect(plain.warnings.map((w) => w.code)).not.toContain('JET_CHF_TRANSFER');
 
@@ -687,14 +726,17 @@ describe('E12beta pool presets — app-path solve (real CoolProp): the demo, and
     expect(jet.ok, jet.error ?? 'solve failed').toBe(true);
     const jetMargin = jet.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
     expect(jetMargin).toBeUndefined();
-    expect(jetDiagnostics.floodedChf).toEqual({
+    // Booleans and the multiplier stay BITWISE — the multiplier is pure arithmetic and is the one
+    // app-path scalar that is bit-equal across both engines AND machines. Only `ratio` is
+    // property-derived, so only `ratio` gets the criterion.
+    expect(jetDiagnostics.floodedChf).toMatchObject({
       evaluable: true,
-      ratio: 0.5447266661915164,
       jetApplied: true,
       jetMultiplier: 1.9409115734114488,
       jetCapped: false,
       jetFloored: false,
     });
+    expectRel(jetDiagnostics.floodedChf?.ratio, 0.5447266661915164, 'jet floodedChf.ratio');
 
     // D-E12-2: the jet moves the CEILING, not the closure. What is MEASURED is the four closure
     // scalars, bit-for-bit; the field arrays are not compared (review UB-5 — do not claim a

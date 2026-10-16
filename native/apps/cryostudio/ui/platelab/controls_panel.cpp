@@ -359,6 +359,9 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   PlateControlIntent controlIntent;
   bool runRequested = false;
   bool inputChanged = false;
+  // E14 (D-E14-24) voxel-size advisor, drained in the epilogue with every other edit.
+  std::optional<double> voxelAdvisorApply;
+  bool voxelAdvisorDismiss = false;
 
   beginCardGroup();
   mutedText("Plate sim");
@@ -923,6 +926,30 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         note += *cap;
       hintText(note);
     }
+
+    // ---- E14 (D-E14-24): the voxel-size advisor's offer card ----
+    // Every string and the whole decision come from voxelAdvisorCard (plate_panel_model.cpp,
+    // ctest cryostudio::plate_panel_model); this block only draws them and reports the click.
+    // It NEVER changes a value on its own — both actions are deferred to the panel epilogue so
+    // they land in the same one-edit / one-markPlateInputChanged() transaction every other
+    // field uses, and so a dismiss recorded on a frame that also committed a field edit keys
+    // off the POST-edit revision.
+    {
+      const VoxelAdvisorCard advisor =
+          voxelAdvisorCard(plate, st.plateInputRevision, ui.voxelAdvisorDismissedRevision);
+      if (advisor.visible) {
+        warnText(advisor.question);
+        hintText(advisor.detail);
+        hintText(advisor.projection);
+        if (advisor.capLine.has_value()) warnText(*advisor.capLine);
+        ImGui::PushID("voxel-advisor");
+        if (ImGui::SmallButton(advisor.applyLabel.c_str()))
+          voxelAdvisorApply = advisor.applyVoxelSize;
+        ImGui::SameLine();
+        if (ImGui::SmallButton(advisor.dismissLabel.c_str())) voxelAdvisorDismiss = true;
+        ImGui::PopID();
+      }
+    }
   }
 
   // ---- Grid cell cap (D-V4-2, mirror of ControlsPanel.tsx) ----
@@ -1076,11 +1103,22 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   inputChanged = drawChannelsCard(st, ui, controlIntent) || inputChanged;
   endPlateDraftDomain(ui, PlateDraftDomain::Controls);
 
+  // E14 (D-E14-24): accepting the offer is ONE ordinary store edit — the same write the voxel
+  // NumberField makes, folded into the same transaction below. Applied after every field has
+  // submitted so the button's post-blur value wins over the draft it just committed.
+  if (voxelAdvisorApply.has_value() && *voxelAdvisorApply != plate.voxelSize) {
+    plate.voxelSize = *voxelAdvisorApply;
+    inputChanged = true;
+  }
+
   // Reduce against the post-blur state, then publish one semantic transaction for both cards.
   const PlateControlTransition transition =
       reducePlateControlIntent(plateControlSnapshot(plate), controlIntent);
   if (transition.changed) applyPlateControlSnapshot(plate, transition.next);
   if (inputChanged || transition.changed) st.markPlateInputChanged();
+  // Dismissal keys off the POST-transaction revision, so dismissing on a frame that also
+  // committed an edit still hides the offer until the NEXT edit.
+  if (voxelAdvisorDismiss) ui.voxelAdvisorDismissedRevision = st.plateInputRevision;
   if (transition.structureChanged)
     invalidatePlateDraftDomain(ui, PlateDraftDomain::Controls);
   if (runRequested) actions.runPlate();

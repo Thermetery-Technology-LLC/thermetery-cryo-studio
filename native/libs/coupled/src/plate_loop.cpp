@@ -182,11 +182,20 @@ void LoopRun::validate() {
                                     "(flooded pool / bath / solve-for are P2b)"));
         continue;
       }
-      if (si.channels.has_value() && !si.sourceBodies.empty()) {
-        r_.warnings.push_back(
-            W("LOOP_STATION_UNSUPPORTED", kCrit,
-              st.id + ": source bodies with channels refuse (SOURCE_BODY_MODE_UNSUPPORTED) — P2c"));
-      }
+      // E14/M0 LIFTED THE "source bodies with channels" ARM (was: LOOP_STATION_UNSUPPORTED,
+      // "... (SOURCE_BODY_MODE_UNSUPPORTED) — P2c"). That refusal existed only because the
+      // SINGLE-PLATE path refused the same combination at simulate_prep.hpp's
+      // SOURCE_BODY_MODE_UNSUPPORTED arm; M0 lifted exactly that arm (D-E13-21 / D-E14-2), so
+      // keeping the loop copy would mean a die on a channelled plate SOLVES standalone and is
+      // REFUSED as a loop station — a divergence, not a safety rail. Nothing else was needed:
+      // `qEst` above already sums body power, `plate_loop_config.cpp` already scales
+      // `body.power` per station under `powerScale`, and the station duty is read from
+      // `res.channels->duty` exactly as for a body-less channels station.
+      //
+      // Every OTHER station refusal is untouched and still above: flooded pool, bath and
+      // solve-for. A station whose channels are single-phase or supercritical is likewise
+      // unaffected — the loop overrides the station's phase from the inlet (see marchBranch),
+      // which is the shipped behaviour and is not a refusal this arm ever guarded.
     }
   }
 }
