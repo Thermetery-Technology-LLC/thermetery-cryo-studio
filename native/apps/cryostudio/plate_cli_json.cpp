@@ -74,6 +74,21 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
                         {"d", input.ihsBlock->d},
                         {"thicknessMm", input.ihsBlock->thicknessMm}};
   }
+  // E13/P0 (D-E13-9): the canonical INPUT dump must see bodies + interfaces too, or
+  // --check-input-vs-lower is blind to a lowering that drops them. Present-IFF-non-empty.
+  if (!input.sourceBodies.empty()) {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const cryo::SourceBodySpec& b : input.sourceBodies)
+      arr.push_back({{"id", b.id}, {"x", b.x}, {"y", b.y}, {"w", b.w}, {"d", b.d}, {"h", b.h},
+                     {"power", b.power}});
+    json["sourceBodies"] = std::move(arr);
+  }
+  if (!input.interfaces.empty()) {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const cryo::InterfaceSpec& itf : input.interfaces)
+      arr.push_back({{"a", itf.a}, {"b", itf.b}, {"resistance", itf.resistance}});
+    json["interfaces"] = std::move(arr);
+  }
   // D-V4-2 / D-V4-7: same argument for the cell-cap overrides — omitting them here made
   // --check-input-vs-lower structurally unable to see that lowerDesign dropped both (two dumps
   // byte-identical regardless of the caps ⇒ false MATCH, in BOTH directions: a raised cap that
@@ -163,6 +178,25 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
       contacts.push_back(std::move(entry));
     }
     json["contactSources"] = std::move(contacts);
+  }
+  // E13/P0 (D-E13-5): per-body readouts — present IFF the input carried sourceBodies (the
+  // contactSources presence rule); interfaceR only when an interface applied.
+  if (result.sourceBodies.has_value()) {
+    nlohmann::json bodies = nlohmann::json::array();
+    for (const cryo::SourceBodyResult& b : *result.sourceBodies) {
+      nlohmann::json entry{{"id", b.id},
+                           {"appliedPower", b.appliedPower},
+                           {"cellCount", b.cellCount},
+                           {"TmeanBody", b.TmeanBody},
+                           {"TpeakBody", b.TpeakBody},
+                           {"TmatingAvg", b.TmatingAvg},
+                           {"interfaceDrop", b.interfaceDrop},
+                           {"junctionTemp", b.junctionTemp},
+                           {"fidelity", b.fidelity}};
+      if (b.interfaceR.has_value()) entry["interfaceR"] = *b.interfaceR;
+      bodies.push_back(std::move(entry));
+    }
+    json["sourceBodies"] = std::move(bodies);
   }
   // E7α bath readouts — present IFF a bath solve produced a result (post-assigned, the
   // flooded/contactSources presence rule). Optional scalars added only when set (D-E7-21).

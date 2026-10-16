@@ -483,7 +483,10 @@ cryo::PlateSimResult simulatePlateForward(
   cryo::PlateSimResult result =
       finalizeResult(input, grid, sol, robin, loadedCellPower, contactTracks, appliedPower,
                      droppedPower, wettedArea, faceArea, warnings, std::nullopt,
-                     tecTracks.empty() ? nullptr : &tecColdByRect);
+                     tecTracks.empty() ? nullptr : &tecColdByRect,
+                     // E13/P0: body readouts ride the plain-E0 base only (prep refuses bodies
+                     // elsewhere); an empty track list keeps the result byte-identical.
+                     prep.bodyTracks.empty() ? nullptr : &prep.bodyTracks);
   // E7γ: present IFF a TEC solve produced valid stages (post-assigned; absent on runaway). TEC
   // provenance is present-IFF-tec.
   if (haveTecStages) result.tecStages = std::move(tecStages);

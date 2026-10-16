@@ -101,4 +101,36 @@ struct AugmentedGrid {
 /// footprint (center STRICTLY inside — reproduces the fused-slab ray-cast). Same rule as the web.
 AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs);
 
+/// E13/P0 (D-E13-1/2/3): per-body placement outcome from augmentGridForBodies. `cells` are the
+/// body's voxels (all layers) and `matingCells` its top layer, both in AUGMENTED-grid indices and
+/// fixed (k, j, i) scan order. Only `Placed` bodies have cells.
+struct BodyPlacement {
+  enum Status : uint8_t {
+    Unplaced,   ///< not processed
+    Placed,     ///< filled; cells/matingCells valid
+    NoColumns,  ///< footprint selects no grid column
+    NoMating,   ///< a footprint column has no plate solid above it
+    NonPlanar,  ///< a footprint column's plate underside is not the bottom bbox plane (P0 limit)
+    Overlap     ///< collides with an earlier body
+  };
+  Status status{Unplaced};
+  int64_t layers{0};  ///< ceil(h/dx), ≥ 1
+  std::vector<int64_t> cells;
+  std::vector<int64_t> matingCells;
+};
+
+struct BodyAugmentation {
+  VoxelGrid grid;
+  int64_t addedLayers{0};
+  std::vector<BodyPlacement> placements;  ///< parallel to the input bodies
+};
+
+/// E13/P0: hang N source bodies from the plate's underside — extend the grid DOWNWARD by the
+/// tallest body (the IHS augment mechanism, origin.z shifts), then fill each body's footprint
+/// columns (center STRICTLY inside, the slab-fill rule) over the layers directly under the mating
+/// plane. Bodies that cannot be placed are reported via BodyPlacement::status, never silently
+/// dropped. Pointers must outlive the call; the cell lists index the RETURNED grid.
+BodyAugmentation augmentGridForBodies(const VoxelGrid& grid,
+                                      const std::vector<const cryo::SourceBodySpec*>& bodies);
+
 }  // namespace cryo::plate

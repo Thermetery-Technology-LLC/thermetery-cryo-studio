@@ -83,6 +83,17 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"IHS_TIM_SPLIT_IGNORED", {kWarn}, "plate/ihs/warnings.ts"},        // split TIMs / lumped R″ mismatch placement
       {"IHS_THIN_GRID", {kWarn}, "plate/ihs/warnings.ts"},               // slab < 2 voxel layers
 
+      // ---- E13/P0 source bodies (D-E13-1..5): native simulate_prep.hpp (native-only) ----
+      // MODE_UNSUPPORTED / RECT_OVERLAP refuse the solve; the rest are once per offending body.
+      {"SOURCE_BODY_MODE_UNSUPPORTED", {kCrit}, "native simulate_prep.hpp"},  // bodies + IHS/channels/TEC/solve-for/flooded/bath
+      {"SOURCE_BODY_RECT_OVERLAP", {kCrit}, "native simulate_prep.hpp"},      // a rect over a body footprint; refuse
+      {"BAD_SOURCE_BODY", {kWarn}, "native simulate_prep.hpp"},               // invalid geometry/power; body skipped
+      {"SOURCE_BODY_OUTSIDE_PLATE", {kWarn}, "native simulate_prep.hpp"},     // no plate above the footprint; power dropped
+      {"SOURCE_BODY_MATING_NONPLANAR", {kWarn}, "native simulate_prep.hpp"},  // recessed/stepped underside (P0); power dropped
+      {"SOURCE_BODY_OVERLAP", {kWarn}, "native simulate_prep.hpp"},           // overlaps an earlier body; power dropped
+      {"SOURCE_BODY_TOO_THIN", {kWarn}, "native simulate_prep.hpp"},          // body < 2 voxel layers (non-refusing)
+      {"SOURCE_BODY_INTERFACE_IGNORED", {kInfo}, "native simulate_prep.hpp"}, // interfaces[] entry unmatched/invalid
+
       // ---- E1 channel geometry / labeling: plate/channels/label.ts ----
       {"CHANNEL_PORT_LEAK", {kCrit}, "plate/channels/label.ts"},       // label.ts:292
       {"CHANNEL_PORT_SNAPPED", {kInfo}, "plate/channels/label.ts"},    // label.ts:382
