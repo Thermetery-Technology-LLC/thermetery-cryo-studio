@@ -55,6 +55,10 @@ target_compile_definitions(volk PUBLIC VK_NO_PROTOTYPES)
 if(WIN32)
   target_compile_definitions(volk PUBLIC VK_USE_PLATFORM_WIN32_KHR)
 endif()
+# On Linux we deliberately do NOT define VK_USE_PLATFORM_XLIB/XCB_KHR: the app creates its surface
+# through glfwCreateWindowSurface (GLFW owns the platform WSI), and pulling <X11/Xlib.h> in via
+# vulkan.h would leak X11's None/Bool/Status/Success macros into the app's enums (enum class Kind
+# { None, ... }, etc.).
 cryo_thirdparty_warnings(volk)
 
 # --- VulkanMemoryAllocator (interface header; consumers define VMA_IMPLEMENTATION once) ---
@@ -68,13 +72,19 @@ add_library(nlohmann_json INTERFACE)
 target_include_directories(nlohmann_json INTERFACE
   "${CMAKE_SOURCE_DIR}/third_party/nlohmann_json/include")
 
-# --- GLFW (upstream CMake, trimmed; static, Windows-only, no examples/tests/docs) ---
+# --- GLFW (upstream CMake, trimmed; static, no examples/tests/docs) ---
+# Windows selects the Win32 backend implicitly. On Linux the backend must be chosen explicitly;
+# this box runs an X11 session (XDG_SESSION_TYPE=x11), so build the X11 backend (Wayland off).
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_WAYLAND  OFF CACHE BOOL "" FORCE)
-set(GLFW_BUILD_X11      OFF CACHE BOOL "" FORCE)
+if(WIN32)
+  set(GLFW_BUILD_X11    OFF CACHE BOOL "" FORCE)
+else()
+  set(GLFW_BUILD_X11    ON  CACHE BOOL "" FORCE)
+endif()
 set(BUILD_SHARED_LIBS   OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/glfw)
 

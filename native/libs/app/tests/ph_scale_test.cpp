@@ -20,7 +20,7 @@ namespace {
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
-bool finite(double v) { return std::isfinite(v); }
+bool finiteVal(double v) { return std::isfinite(v); }
 
 // toBeCloseTo(expected, digits): |actual - expected| < 0.5 * 10^-digits
 bool closeTo(double actual, double expected, int digits) {
@@ -74,19 +74,19 @@ int main() {
     // 'ignores NaN, Infinity and non-positive pressures'
     PhDomain d = computePhDomain({kNaN, 200e3, kInf, 300e3},
                                   {-5, 0, kNaN, 2e5, kInf, 8e5});
-    check(finite(d.hMin), "computePhDomain ignoreNaN: hMin finite");
-    check(finite(d.hMax), "computePhDomain ignoreNaN: hMax finite");
+    check(finiteVal(d.hMin), "computePhDomain ignoreNaN: hMin finite");
+    check(finiteVal(d.hMax), "computePhDomain ignoreNaN: hMax finite");
     check(d.hMin < 200e3, "computePhDomain ignoreNaN: hMin < 200e3");
     check(d.hMax > 300e3, "computePhDomain ignoreNaN: hMax > 300e3");
     check(d.pMin > 0, "computePhDomain ignoreNaN: pMin > 0");
     check(d.pMin < 2e5, "computePhDomain ignoreNaN: pMin < 2e5");
     check(d.pMax > 8e5, "computePhDomain ignoreNaN: pMax > 8e5");
-    check(finite(d.pMax), "computePhDomain ignoreNaN: pMax finite");
+    check(finiteVal(d.pMax), "computePhDomain ignoreNaN: pMax finite");
   }
   {
     // 'falls back to a sane finite domain when no data exists'
     PhDomain d = computePhDomain({}, {});
-    check(finite(d.hMin), "computePhDomain fallback: hMin finite");
+    check(finiteVal(d.hMin), "computePhDomain fallback: hMin finite");
     check(d.hMax > d.hMin, "computePhDomain fallback: hMax > hMin");
     check(d.pMin > 0, "computePhDomain fallback: pMin > 0");
     check(d.pMax > d.pMin, "computePhDomain fallback: pMax > pMin");
@@ -145,13 +145,13 @@ int main() {
 
     // 'is monotonic and finite for in-range values'
     check(s.y(2e5) > s.y(10e5), "makePhScale monotonic y");
-    check(finite(s.x(300e3)), "makePhScale finite x(300e3)");
-    check(finite(s.y(5e5)), "makePhScale finite y(5e5)");
+    check(finiteVal(s.x(300e3)), "makePhScale finite x(300e3)");
+    check(finiteVal(s.y(5e5)), "makePhScale finite y(5e5)");
 
     // 'never divides by zero on a garbage domain'
     const PhScale bad = makePhScale(PhDomain{5, 5, 0, 0}, 560, 420, MARGIN);
-    check(finite(bad.x(1e5)), "makePhScale garbage domain finite x");
-    check(finite(bad.y(1e5)), "makePhScale garbage domain finite y");
+    check(finiteVal(bad.x(1e5)), "makePhScale garbage domain finite x");
+    check(finiteVal(bad.y(1e5)), "makePhScale garbage domain finite y");
   }
 
   // ============================================================================

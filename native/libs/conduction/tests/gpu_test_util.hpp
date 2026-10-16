@@ -19,6 +19,25 @@
 
 namespace cryo::testing {
 
+// Cross-platform env writes for the process-local GPU latch (CRYO_GPU_PRECOND / CRYO_GPU_CHUNK).
+// The tree is primarily MSVC (_putenv / _putenv_s); these mirror set/clear on POSIX so the gpu
+// suites build on the whole portability matrix, matching this header's stated contract.
+inline void setEnv(const char* name, const char* value) {
+#ifdef _WIN32
+  _putenv_s(name, value);
+#else
+  ::setenv(name, value, 1);
+#endif
+}
+
+inline void clearEnv(const char* name) {
+#ifdef _WIN32
+  _putenv_s(name, "");  // MSVC: setting an empty value removes the variable.
+#else
+  ::unsetenv(name);
+#endif
+}
+
 inline std::unique_ptr<cryo::conduction::vk::GpuBackend> acquireGpuBackendOrSkip() {
   std::string reason;
   std::unique_ptr<cryo::conduction::vk::GpuBackend> gpu =

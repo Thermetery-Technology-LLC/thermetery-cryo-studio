@@ -23,7 +23,7 @@ using cryo::testing::fail;
 
 namespace {
 
-bool finite(double v) { return std::isfinite(v); }
+bool finiteVal(double v) { return std::isfinite(v); }
 
 // KINDS in PART_PORTS iteration order (mirror of `Object.keys(PART_PORTS)` in the TS test).
 const std::vector<PartKind>& kinds() {
@@ -108,7 +108,7 @@ int main() {
 
       // every node: valid kind (implicit via PartData variant), finite position.
       for (const PartNode& n : demo.nodes) {
-        check(finite(n.position.x) && finite(n.position.y),
+        check(finiteVal(n.position.x) && finiteVal(n.position.y),
               demo.id + ": node '" + n.id + "' has finite position");
       }
 

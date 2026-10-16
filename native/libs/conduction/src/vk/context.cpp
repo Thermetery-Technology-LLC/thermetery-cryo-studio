@@ -299,13 +299,19 @@ std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::str
     reason = "no Vulkan device with shaderFloat64 + a compute queue";
     return nullptr;
   }
-  // Prefer discrete; tie-break by deviceID, then vendorID, then enumeration index. This makes
-  // the pick a deterministic function of the installed hardware (byte-identical reruns).
+  // Prefer discrete, then any real GPU over a CPU software rasterizer (llvmpipe/lavapipe), then
+  // tie-break by deviceID, vendorID, enumeration index. The CPU tier matters on unified-memory
+  // parts (e.g. NVIDIA GB10) that enumerate as INTEGRATED, not DISCRETE: without it the deviceID
+  // tie-break can pick llvmpipe (deviceID 0x0000) over the real GPU. Still a deterministic function
+  // of the installed hardware (byte-identical reruns).
   std::stable_sort(candidates.begin(), candidates.end(),
                    [](const DeviceCandidate& a, const DeviceCandidate& b) {
                      const bool da = a.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
                      const bool db = b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
                      if (da != db) return da;
+                     const bool ca = a.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+                     const bool cb = b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+                     if (ca != cb) return cb;  // prefer non-CPU (a real GPU) over the software device
                      if (a.props.deviceID != b.props.deviceID) return a.props.deviceID < b.props.deviceID;
                      if (a.props.vendorID != b.props.vendorID) return a.props.vendorID < b.props.vendorID;
                      return a.enumIndex < b.enumIndex;

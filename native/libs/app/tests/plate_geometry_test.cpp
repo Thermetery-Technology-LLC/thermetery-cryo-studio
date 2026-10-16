@@ -31,7 +31,7 @@ bool closeTo(double actual, double expected, int digits) {
   return std::abs(actual - expected) < 0.5 * std::pow(10, -digits);
 }
 
-bool finite(double v) { return std::isfinite(v); }
+bool finiteVal(double v) { return std::isfinite(v); }
 
 }  // namespace
 
@@ -78,7 +78,7 @@ int main() {
   {
     // 'returns NaN for degenerate rects'
     const HeatSourceRect s{0, 0, 0, 0.01, 10, std::nullopt};
-    check(!finite(fluxWcm2(s)) && std::isnan(fluxWcm2(s)), "fluxWcm2: degenerate rect -> NaN");
+    check(!finiteVal(fluxWcm2(s)) && std::isnan(fluxWcm2(s)), "fluxWcm2: degenerate rect -> NaN");
   }
   {
     // 'sums power'
