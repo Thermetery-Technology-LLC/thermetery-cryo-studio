@@ -200,8 +200,9 @@ struct ConductionSolution {
 // --------------------------------------------------------------------------------------------
 
 /// Solve the steady conduction problem with an ephemeral CPU worker pool. `threadCount` controls
-/// the parallel-for width only and CANNOT change the result (D-N5). threadCount <= 0 ⇒
-/// std::thread::hardware_concurrency(). Use a Cpu ConductionBackend for repeated solves such as
+/// the parallel-for width only and CANNOT change the result (D-N5). threadCount <= 0 uses
+/// CRYO_SOLVER_THREADS when positive, otherwise size-based automatic scheduling. Use a Cpu
+/// ConductionBackend for repeated solves such as
 /// a transient march; it retains the pool at the effective width between calls.
 ConductionSolution solveConduction(const ConductionProblem& problem, int threadCount = 0);
 
@@ -237,8 +238,8 @@ class ConductionBackend {
   virtual const char* kind() const = 0;
 
   /// Human-readable engine line for UI/status disclosure — kind() plus the device name on the
-  /// GPU engine ("gpu — NVIDIA TITAN RTX") and the degradation note when one applies. Default:
-  /// kind() verbatim (the CPU engine).
+  /// GPU engine ("gpu — NVIDIA TITAN RTX") and the degradation note when one applies. The CPU
+  /// engine also discloses its effective worker count; the base implementation returns kind().
   virtual std::string describe() const { return kind(); }
 
   /// Empty when the requested preference was honored; otherwise why the GPU path degraded
@@ -258,6 +259,14 @@ class ConductionBackend {
 ///         on ANY failure returns the CPU engine with fallbackReason() set. Never throws for
 ///         missing runtime/device; never crashes.
 ///   Cpu → the N1.2 deterministic CPU engine, always available (the CPU floor always ships).
-std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference);
+/// cpuThreadCount configures the CPU engine's default width, including GPU failure fallback.
+/// 0 uses CRYO_SOLVER_THREADS or automatic sizing; a positive solve(..., threadCount) still
+/// overrides this default. Auto keeps grids below 16384 active cells serial, then combines a
+/// small pool of at most four workers with ceil(activeCells/32768) for wider pools. The wider
+/// budget rounds down to powers of two below the CPU cap; the full min(logical CPUs, 32) cap
+/// is retained when reached.
+/// This is an execution setting, independent of the physical problem and serialized design.
+std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference,
+                                                       int cpuThreadCount = 0);
 
 }  // namespace cryo::conduction

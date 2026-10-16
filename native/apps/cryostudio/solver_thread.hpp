@@ -362,6 +362,15 @@ class SolverThread {
     }
   }
 
+  /// Session CPU solver width (0 = automatic). Applied between jobs, including GPU fallback.
+  /// An injected backend retains its caller-owned execution settings.
+  void setCpuThreadCount(int count) {
+    const int value = count < 0 ? 0 : (count > 256 ? 256 : count);
+    if (cpuThreadCount_.exchange(value, std::memory_order_acq_rel) != value) {
+      prefGeneration_.fetch_add(1, std::memory_order_release);
+    }
+  }
+
   /// Engine disclosure for the UI (thread-safe copy): the active backend's describe() line
   /// ("cpu", "gpu — NVIDIA TITAN RTX", "cpu — gpu unavailable: ..."), or the pending
   /// preference ("cpu (next solve)" style is the caller's concern) when no backend exists yet.
@@ -521,10 +530,12 @@ class SolverThread {
   // context; it must never be touched from the UI thread). Preference/injection read once at
   // the first plate job.
   std::atomic<int> backendPref_{static_cast<int>(cryo::conduction::BackendPreference::Cpu)};
-  // Bumped by setBackendPreference; the worker rebuilds its backend when it differs from the
+  std::atomic<int> cpuThreadCount_{0};
+  // Bumped by setBackendPreference/setCpuThreadCount; the worker rebuilds its backend when it differs from the
   // generation the current backend was built with (checked between jobs only).
   std::atomic<std::uint64_t> prefGeneration_{0};
   std::uint64_t builtPrefGeneration_{0};  // worker-thread only
+  int builtCpuThreadCount_{0};  // worker-thread only
   cryo::conduction::BackendPreference builtPrefValue_{cryo::conduction::BackendPreference::Cpu};  // worker-thread only
   mutable std::mutex engineDescM_;
   std::string engineDesc_;  // guarded by engineDescM_; written by the worker at backend build

@@ -14,6 +14,8 @@
 namespace cryostudio {
 
 struct Options {
+  std::string parseError;     ///< Invalid strict option; main reports it and exits 2.
+  int cpuThreads{0};          ///< --cpu-threads 0..256; 0 selects automatic CPU solver width.
   bool frameLimited{false};   ///< --frames was supplied (windowed render-loop verification).
   int frames{0};              ///< --frames N, clamped to non-negative.
   std::string dumpFieldPath;  ///< --dump-field <bmp>
@@ -63,8 +65,9 @@ struct Options {
 };
 
 /// Parse the native shell's flags. Unknown flags and flags missing their operands remain ignored
-/// for backward compatibility. An invalid --plate-backend is a gate-integrity error and exits 2,
-/// matching the historical command-line behavior.
+/// for backward compatibility, except --cpu-threads, whose operand is required and must be an
+/// integer in [0, 256] (parseError on failure). An invalid --plate-backend exits 2, matching
+/// the historical command-line behavior.
 Options parseArgs(int argc, char** argv);
 
 }  // namespace cryostudio

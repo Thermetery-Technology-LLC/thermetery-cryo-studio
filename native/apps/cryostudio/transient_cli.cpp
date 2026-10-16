@@ -547,6 +547,8 @@ void parseE9TransientBlock(const nlohmann::json& tj, cryo::plate::TransientSpec&
 int runTransientGoldensCommand(const Options& opts) {
   namespace ct = cryo::testing;
   namespace fs = std::filesystem;
+  auto cpuBackend = cryo::conduction::makeConductionBackend(
+      cryo::conduction::BackendPreference::Cpu, opts.cpuThreads);
   const std::vector<std::string> caseIds = ct::systemCaseIdsForGate("cryostudio::transient_golden");
   // Count guard (the family's structural pin): the three E9α cases + the E9β dynamic-pool case
   // (D-E9β-10f; the F-7 allowlist flip landed as this bump's precondition) + the E9γ
@@ -607,7 +609,8 @@ int runTransientGoldensCommand(const Options& opts) {
 #endif
     }
 
-    const cryo::plate::TransientResult r = cryo::plate::runTransient(tin, spec, {}, table);
+    const cryo::plate::TransientResult r =
+        cryo::plate::runTransient(tin, spec, {}, table, cpuBackend.get());
     ct::check(r.ok, caseId + ": march ok", r.error.value_or(""));
     ct::check(r.provenance.has_value() &&
                   r.provenance->engineVersion == std::string(cryo::plate::E9_ENGINE_VERSION),
@@ -804,7 +807,8 @@ int runTransientCommand(const Options& opts) {
   const bool wantGpu = opts.plateBackend == "gpu";
   if (wantGpu) {
     gpuBackend =
-        cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu);
+        cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,
+                                                opts.cpuThreads);
     if (!gpuBackend->fallbackReason().empty()) {
       std::fprintf(stderr, "transient: SKIP GPU compare — %s\n",
                    gpuBackend->fallbackReason().c_str());
@@ -868,15 +872,19 @@ int runTransientCommand(const Options& opts) {
   // of the determinism surface).
   const cryo::plate::TransientResult r1 =
       cryo::plate::runTransient(tin, spec, {}, seedTable, nullptr, 1, poolDyn);
+  // Keep the established 1-vs-4 validation when no explicit width was requested.
+  const int replayThreads = opts.cpuThreads > 0 ? opts.cpuThreads : 4;
+  auto cpuBackend = cryo::conduction::makeConductionBackend(
+      cryo::conduction::BackendPreference::Cpu, replayThreads);
   const cryo::plate::TransientResult r4 =
-      cryo::plate::runTransient(tin, spec, {}, seedTable, nullptr, 4, poolDyn);
+      cryo::plate::runTransient(tin, spec, {}, seedTable, cpuBackend.get(), 0, poolDyn);
   const std::string d1 = canonicalTransientResultJson(r1).dump();
   const std::string d4 = canonicalTransientResultJson(r4).dump();
   const bool replayOk = d1 == d4;
 
-  std::printf("transient: ok=%d cancelled=%d steps=%zu peakTj=%.3f K; byte-replay(threads 1 vs 4)=%s\n",
+  std::printf("transient: ok=%d cancelled=%d steps=%zu peakTj=%.3f K; byte-replay(threads 1 vs %d)=%s\n",
               r1.ok ? 1 : 0, r1.cancelled ? 1 : 0, r1.timeS.size(), r1.peakTjK,
-              replayOk ? "MATCH" : "MISMATCH");
+              replayThreads, replayOk ? "MATCH" : "MISMATCH");
   if (!r1.poolPressurePa.empty()) {
     std::printf(
         "transient: pool P %.0f -> %.0f Pa (peak %.0f), Tsat %.2f -> %.2f K, boil-off %.4g kg, "

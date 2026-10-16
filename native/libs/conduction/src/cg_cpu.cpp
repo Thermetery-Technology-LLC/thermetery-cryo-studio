@@ -1,9 +1,8 @@
 // ============================================================================================
 // cg_cpu.cpp — deterministic threaded Jacobi-PCG (D-N5), the CPU-f64 conduction solver.
 //
-// Numerically a line-for-line port of the fdm.ts CG loop (applyA, the convergence tests, the
-// CG-breakdown guard, the iteration accounting). The ONLY additions over the TS scalar loop are
-// the deterministic threading of (a) the elementwise vector updates and (b) the reductions:
+// Preserves the arithmetic of the fdm.ts CG loop (applyA, the convergence tests, the
+// CG-breakdown guard, the iteration accounting), with deterministic threading and fused passes:
 //
 //   * Reduction shape is FIXED and thread-count-INDEPENDENT (D-N5). Every reduction over the
 //     n active unknowns is computed as exactly K = 256 contiguous blocks; block b covers
@@ -48,6 +47,7 @@
 
 #include "assemble.hpp"
 #include "cg_cpu.hpp"
+#include "cpu_threads.hpp"
 #include "cryo/conduction.hpp"
 #include "thread_pool.hpp"
 
@@ -165,6 +165,71 @@ void applyA(ThreadPool& pool, const double* input, double* out, const double* di
   });
 }
 
+// q = A*p and p*q partials in one dispatch. Block boundaries and the order of each partial
+// are exactly dotReduce's, while each stencil row keeps applyA's face order. The scalar and
+// per-face instantiations stay separate so the scalar operator never reads Gf.
+template <bool PerFace>
+double applyAAndDot(ThreadPool& pool, const double* input, double* out, const double* diag,
+                    const int32_t* nbTable, double G, int64_t n, const double* Gf) {
+  std::array<double, kBlocks> part{};
+  pool.parallelFor(static_cast<std::size_t>(kBlocks), [&](std::size_t blkBegin, std::size_t blkEnd) {
+    for (std::size_t blk = blkBegin; blk < blkEnd; ++blk) {
+      const BlockRange rng = blockRange(n, static_cast<int64_t>(blk));
+      double sum = 0.0;
+      for (int64_t m = rng.begin; m < rng.end; ++m) {
+        double s = diag[m] * input[m];
+        const int64_t base = m * 6;
+        for (int d = 0; d < 6; d++) {
+          const int32_t nb = nbTable[base + d];
+          if (nb >= 0) {
+            if constexpr (PerFace) {
+              s -= Gf[base + d] * input[nb];
+            } else {
+              s -= G * input[nb];
+            }
+          }
+        }
+        out[m] = s;
+        sum += input[m] * out[m];
+      }
+      part[blk] = sum;
+    }
+  });
+  return combineTree(part);
+}
+
+struct ResidualDots {
+  double rr;
+  double rz;
+};
+
+// Update x/r, form z, and compute the two INDEPENDENT dot products in one dispatch. Each
+// accumulator sees the same ascending indices and combine tree as its former dotReduce call.
+// z is scratch: computing it on the terminating iteration does not change the returned result.
+ResidualDots updateResidualAndDots(ThreadPool& pool, double* x, double* r, double* z,
+                                    const double* p, const double* q, const double* diag,
+                                    double alpha, int64_t n) {
+  std::array<double, kBlocks> rrPart{};
+  std::array<double, kBlocks> rzPart{};
+  pool.parallelFor(static_cast<std::size_t>(kBlocks), [&](std::size_t blkBegin, std::size_t blkEnd) {
+    for (std::size_t blk = blkBegin; blk < blkEnd; ++blk) {
+      const BlockRange rng = blockRange(n, static_cast<int64_t>(blk));
+      double rr = 0.0;
+      double rz = 0.0;
+      for (int64_t m = rng.begin; m < rng.end; ++m) {
+        x[m] += alpha * p[m];
+        r[m] -= alpha * q[m];
+        rr += r[m] * r[m];
+        z[m] = r[m] / diag[m];
+        rz += r[m] * z[m];
+      }
+      rrPart[blk] = rr;
+      rzPart[blk] = rz;
+    }
+  });
+  return {combineTree(rrPart), combineTree(rzPart)};
+}
+
 // out[i] = a[i] + scale*b[i] over [0,n), statically partitioned.
 void axpyInto(ThreadPool& pool, double* out, const double* a, double scale, const double* b,
               int64_t n) {
@@ -185,7 +250,7 @@ int64_t firstBadNeighborEntry(const int32_t* nbTable, int64_t n) {
 }
 
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
-                                  ThreadPool& pool) {
+                                  ThreadPool& pool, CpuWorkspace& workspace) {
   // Precondition (assemble() contract): a non-early-out system always carries its topology
   // arrays. Self-check instead of a blind deref — mirrors the GPU engine's entry guard.
   if (!A.active || !A.nbTable) {
@@ -210,12 +275,25 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
   const double* diag = A.diag.data();
   const int32_t* nbTable = A.nbTable->data();
 
-  // Working vectors (all length n), mirroring the fdm.ts locals.
-  std::vector<double> x = A.x0;  // initial guess (constant field + optional warm start)
-  std::vector<double> r(static_cast<size_t>(n), 0.0);
-  std::vector<double> z(static_cast<size_t>(n), 0.0);
-  std::vector<double> p(static_cast<size_t>(n), 0.0);
-  std::vector<double> q(static_cast<size_t>(n), 0.0);
+  // Reuse equal-size scratch, but release mismatched buffers before ANY fresh allocation.
+  // Growing resize() geometrically otherwise retains almost twice the required capacity;
+  // shrinking resize() would keep an earlier large solve's memory indefinitely. Scratch has
+  // no state to preserve here, so allocation failure may leave valid empty/part-filled vectors:
+  // a later solve resets them again. Releasing first also avoids old+new scratch allocation peaks.
+  auto& x = workspace.x;
+  auto& r = workspace.r;
+  auto& z = workspace.z;
+  auto& p = workspace.p;
+  auto& q = workspace.q;
+  const auto count = static_cast<size_t>(n);
+  for (auto* buffer : std::array{&x, &r, &z, &p, &q}) {
+    if (buffer->capacity() != count) std::vector<double>().swap(*buffer);
+  }
+  x.assign(A.x0.begin(), A.x0.end());  // explicit initial guess, including any supplied warm start
+  r.resize(count);
+  z.resize(count);
+  p.resize(count);
+  q.resize(count);
 
   ConductionSolution sol;
   sol.excludedSolidCells = A.excludedSolidCells;
@@ -296,29 +374,21 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
                           " (CRYO_CG_VALIDATE HeapValidate failed)");
       }
     }
-    applyA(pool, p.data(), q.data(), diag, nbTable, G, n, Gf);
-    const double pq = dotReduce(pool, p.data(), q.data(), n);
+    const double pq = Gf ? applyAAndDot<true>(pool, p.data(), q.data(), diag, nbTable, G, n, Gf)
+                         : applyAAndDot<false>(pool, p.data(), q.data(), diag, nbTable, G, n, Gf);
     if (!(pq > 0.0)) {
       return finish(false, it, relRes,
                     "CG breakdown at iteration " + std::to_string(it) + " (pᵀAp = " +
                         std::to_string(pq) + ")");
     }
     const double alpha = rz / pq;
-    // x += αp ; r −= αq
-    pool.parallelFor(static_cast<std::size_t>(n), [&](std::size_t begin, std::size_t end) {
-      for (std::size_t m = begin; m < end; ++m) {
-        x[m] += alpha * p[m];
-        r[m] -= alpha * q[m];
-      }
-    });
-    relRes = std::sqrt(dotReduce(pool, r.data(), r.data(), n)) / bNorm;
+    // The ordinary iteration uses three dispatches: stencil/dot, residual/dots, p update.
+    const ResidualDots dots = updateResidualAndDots(pool, x.data(), r.data(), z.data(), p.data(),
+                                                    q.data(), diag, alpha, n);
+    relRes = std::sqrt(dots.rr) / bNorm;
     sol.residualHistory.push_back(relRes);
     if (relRes <= tolerance) return finish(true, it, relRes, std::string());
-    // z = r/diag
-    pool.parallelFor(static_cast<std::size_t>(n), [&](std::size_t begin, std::size_t end) {
-      for (std::size_t m = begin; m < end; ++m) z[m] = r[m] / diag[m];
-    });
-    const double rzNew = dotReduce(pool, r.data(), z.data(), n);
+    const double rzNew = dots.rz;
     const double beta = rzNew / rz;
     // p = z + βp
     axpyInto(pool, p.data(), z.data(), beta, p.data(), n);
@@ -334,9 +404,16 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
 }
 
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
+                                  ThreadPool& pool) {
+  CpuWorkspace workspace;
+  return solveAssembled(A, problem, pool, workspace);
+}
+
+ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
                                   int threadCount) {
-  ThreadPool pool(threadCount);
-  return solveAssembled(A, problem, pool);
+  ThreadPool pool(static_cast<int>(resolveCpuThreadCount(threadCount, A.n)));
+  CpuWorkspace workspace;
+  return solveAssembled(A, problem, pool, workspace);
 }
 
 }  // namespace cryo::conduction

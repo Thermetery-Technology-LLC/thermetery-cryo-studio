@@ -842,7 +842,7 @@ void SolverThread::publishProgress(
 
 // Lazily create the worker-confined conduction backend per backendPref_ (worker thread only,
 // called between jobs). The backend is reused across solves (the GPU engine's Vulkan context
-// is expensive to stand up); a PREFERENCE CHANGE (prefGeneration_) rebuilds it before the next
+// is expensive to stand up); an engine/CPU-width change (prefGeneration_) rebuilds it before the next
 // job — safe here because the worker runs jobs strictly sequentially, and any GpuFieldHandle
 // published with earlier results keeps the old context alive via its own shared_ptr. A
 // degraded preference stays degraded until the preference is changed again (no per-solve
@@ -857,12 +857,14 @@ cryo::conduction::ConductionBackend* SolverThread::conductionBackend() {
     if (injected == nullptr) {
       const auto pref = static_cast<cryo::conduction::BackendPreference>(
           backendPref_.load(std::memory_order_acquire));
-      // A generation bump with an UNCHANGED preference value (a setter racing the loads above)
+      const int cpuThreads = cpuThreadCount_.load(std::memory_order_acquire);
+      // A generation bump with UNCHANGED settings (a setter racing the loads above)
       // must not tear down a byte-identical engine — rebuild only on a real value change.
-      if (backend_ == nullptr || pref != builtPrefValue_) {
+      if (backend_ == nullptr || pref != builtPrefValue_ || cpuThreads != builtCpuThreadCount_) {
         builtPrefValue_ = pref;
+        builtCpuThreadCount_ = cpuThreads;
         backend_.reset();  // destroy the previous engine BEFORE standing up its replacement
-        backend_ = cryo::conduction::makeConductionBackend(pref);
+        backend_ = cryo::conduction::makeConductionBackend(pref, cpuThreads);
       }
     }
     cryo::conduction::ConductionBackend* be = injected != nullptr ? injected : backend_.get();

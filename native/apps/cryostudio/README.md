@@ -58,6 +58,26 @@ the corresponding solve after engine boot. `--mesh` is the transform-aware STL i
 for `--open`; `--import-stl` is the equivalent modifier for `--plate-demo`. `--ws-demo` may be
 added to land on Workshop after staging.
 
+The Plate Lab's **CPU solver threads** setting applies to the next solve for the current
+session, including CPU fallback from the GPU engine. `0` selects automatic sizing; a positive
+value requests that many CPU solver threads. Start the app with `--cpu-threads 8` to seed this
+setting, or use the same option with headless plate, loop, and transient commands. Accepted values
+are integers from `0` to `256`; malformed or missing values exit with status `2`. This execution
+setting is not saved into design files.
+
+Without an explicit width, automatic sizing keeps grids below 16,384 active cells serial,
+then admits a pool of up to four workers. It also uses a coarser one-worker-per-32,768-cell
+budget for wider pools, taking the larger width. The wider budget rounds down to powers of two
+to balance fixed reduction blocks, capped at 32 or the available logical processors, whichever
+is smaller. The full hardware cap is retained when reached. On a 64-thread host this selects
+four workers at 32k active cells, 16 at 500k,
+and 32 at 4M. The `CRYO_SOLVER_THREADS` environment variable can supply a process default
+(`0` for automatic, `1`–`256` for an explicit width); a positive session/CLI setting takes
+precedence. The environment setting is latched on first use in the process. The engine disclosure
+reports the CPU width used.
+The transient command retains its single-thread reference march and its default four-thread
+validation replay; a positive `--cpu-threads` replaces the replay width.
+
 ### Code ownership
 
 `main.cpp` is intentionally only the process router: parse options, run one selected headless
@@ -83,6 +103,7 @@ Vulkan/ImGui window, renders the requested number of frames, and then exits clea
 | `--solve-async` | Self-test: run the solve on the solver thread; assert it matches the sync solve. |
 | `--save-roundtrip <in> <out>` | Self-test: open, save (doc-preserving + fresh), re-open, compare. |
 | `--credits` | Print the embedded third-party manifest. |
+| `--cpu-threads N` | CPU solver threads for this session/command; `0` = auto, range `0`–`256`. |
 
 Example — render the R134a E1 design (needs a `CRYO_BUILD_COOLPROP=ON` build):
 

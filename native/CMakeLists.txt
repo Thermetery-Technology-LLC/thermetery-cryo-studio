@@ -132,6 +132,13 @@ add_subdirectory(libs/plate)  # N4 — cold-plate CHT lab
 add_subdirectory(libs/coupled)  # v0.5 — coupled solve-for-power (D-V5-1; CoolProp lane)
 add_subdirectory(libs/app)    # E3/N5 — app-layer store (graph, compile, demos, units)
 
+# Explicitly requested timing utility; excluded from default builds and ctest.
+add_executable(cpu_scaling_bench EXCLUDE_FROM_ALL bench/cpu_scaling.cpp)
+target_link_libraries(cpu_scaling_bench PRIVATE cryo_conduction)
+target_include_directories(cpu_scaling_bench PRIVATE "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+cryo_target_warnings(cpu_scaling_bench)
+cryo_fp_strict(cpu_scaling_bench)
+
 # ============================================================================================
 # shaders (glslang recompile + spirv_current byte-compare; SKIPPED when glslang absent)
 # ============================================================================================

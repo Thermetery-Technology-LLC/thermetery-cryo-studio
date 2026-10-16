@@ -16,11 +16,13 @@
 
 #include "assemble.hpp"
 #include "cg_cpu.hpp"
+#include "cpu_threads.hpp"
 #include "cryo/conduction.hpp"
 #include "thread_pool.hpp"
 
 #include <memory>
 #include <mutex>
+#include <atomic>
 #include <utility>
 
 #ifdef CRYO_HAS_VULKAN
@@ -34,7 +36,7 @@ ConductionSolution solveConduction(const ConductionProblem& problem, int threadC
   // any worker is created. A successful standalone solve then owns one ephemeral pool.
   AssembledSystem A = assemble(problem);
   if (A.earlyOut) return A.solution;
-  ThreadPool pool(threadCount);
+  ThreadPool pool(static_cast<int>(resolveCpuThreadCount(threadCount, A.n)));
   return solveAssembled(A, problem, pool);
 }
 
@@ -42,47 +44,85 @@ namespace {
 
 class CpuBackend final : public ConductionBackend {
  public:
-  explicit CpuBackend(std::string fallbackReason = {}) : reason_(std::move(fallbackReason)) {}
+  explicit CpuBackend(std::string fallbackReason = {}, int defaultThreads = 0)
+      : reason_(std::move(fallbackReason)), defaultThreads_(defaultThreads) {}
   ConductionSolution solve(const ConductionProblem& problem, int threadCount) override {
     // Assembly is immutable/local, so concurrent callers need not wait for it (the topology
-    // cache serializes only its snapshot swap internally).  Only the retained pool and its
-    // single mutable job slot require serialization.
+    // cache serializes only its snapshot swap internally). The retained pool and scratch
+    // workspace require serialization, including releasing scratch after an early-out.
     AssembledSystem A = asmCache_.assemble(problem);
-    if (A.earlyOut) return A.solution;
     // ThreadPool has one mutable job slot, so serialize a shared backend's calls. This also
     // makes changing width atomic with respect to the solve that uses the replacement pool.
     std::lock_guard<std::mutex> lock(solveMutex_);
-    const unsigned requestedWidth = ThreadPool::effectiveThreadCount(threadCount);
+    if (A.earlyOut) {
+      workspace_ = CpuWorkspace{};
+      return A.solution;
+    }
+    const unsigned requestedWidth =
+        resolveCpuThreadCount(threadCount > 0 ? threadCount : defaultThreads_, A.n);
     if (!pool_ || pool_->size() != requestedWidth)
-      pool_ = std::make_unique<ThreadPool>(threadCount);
-    return solveAssembled(A, problem, *pool_);
+      pool_ = std::make_unique<ThreadPool>(static_cast<int>(requestedWidth));
+    lastWidth_.store(requestedWidth, std::memory_order_relaxed);
+    return solveAssembled(A, problem, *pool_, workspace_);
   }
   const char* kind() const override { return "cpu"; }
   std::string describe() const override {
-    return reason_.empty() ? std::string("cpu") : "cpu — " + reason_;
+    const unsigned actual = lastWidth_.load(std::memory_order_relaxed);
+    const std::string width = actual > 0 ? std::to_string(actual) + " threads"
+                                    : (defaultThreads_ > 0 ? std::to_string(defaultThreads_) + " threads"
+                                                           : "auto threads");
+    return "cpu (" + width + ")" + (reason_.empty() ? std::string() : " — " + reason_);
   }
   const std::string& fallbackReason() const override { return reason_; }
 
  private:
   std::string reason_;  ///< empty when CPU was the requested preference.
+  int defaultThreads_{0};
+  std::atomic<unsigned> lastWidth_{0};
   // Retained for a transient march (seed + many BE steps). Replaced only after the effective
   // requested width changes, while the mutex guarantees no worker observes a torn lifetime.
   std::unique_ptr<ThreadPool> pool_;
+  CpuWorkspace workspace_;
   std::mutex solveMutex_;
   AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
 };
 
+// A GPU still owns its normal device buffers and publication handle. The configured CPU
+// width is forwarded solely for a failure fallback; positive per-call widths take priority.
+class DefaultThreadsBackend final : public ConductionBackend {
+ public:
+  DefaultThreadsBackend(std::unique_ptr<ConductionBackend> backend, int threads)
+      : backend_(std::move(backend)), threads_(threads) {}
+  ConductionSolution solve(const ConductionProblem& problem, int threadCount) override {
+    return backend_->solve(problem, threadCount > 0 ? threadCount : threads_);
+  }
+  const char* kind() const override { return backend_->kind(); }
+  std::string describe() const override { return backend_->describe(); }
+  const std::string& fallbackReason() const override { return backend_->fallbackReason(); }
+  std::shared_ptr<GpuFieldHandle> lastField() const override { return backend_->lastField(); }
+
+ private:
+  std::unique_ptr<ConductionBackend> backend_;
+  int threads_;
+};
+
 }  // namespace
 
-std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference) {
-  if (preference == BackendPreference::Cpu) return std::make_unique<CpuBackend>();
+std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference,
+                                                       int cpuThreadCount) {
+  if (preference == BackendPreference::Cpu)
+    return std::make_unique<CpuBackend>(std::string(), cpuThreadCount);
 #ifdef CRYO_HAS_VULKAN
   std::string reason;
-  if (std::unique_ptr<vk::GpuBackend> gpu = vk::makeGpuBackend(reason)) return gpu;
-  return std::make_unique<CpuBackend>("gpu unavailable: " + reason);
+  if (std::unique_ptr<vk::GpuBackend> gpu = vk::makeGpuBackend(reason)) {
+    if (cpuThreadCount > 0)
+      return std::make_unique<DefaultThreadsBackend>(std::move(gpu), cpuThreadCount);
+    return gpu;
+  }
+  return std::make_unique<CpuBackend>("gpu unavailable: " + reason, cpuThreadCount);
 #else
   return std::make_unique<CpuBackend>(
-      "gpu unavailable: built without Vulkan (CRYO_BUILD_GPU=OFF)");
+      "gpu unavailable: built without Vulkan (CRYO_BUILD_GPU=OFF)", cpuThreadCount);
 #endif
 }
 
