@@ -2,6 +2,12 @@
 
 > **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
 > not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+> **Repealed 2026-08-04.** Cross-engine mirror and parity decisions below — web-first
+> physics, 1:1 transliteration into `native/libs/`, byte-verbatim UI twins, twin commits, and
+> any requirement that one engine or one machine reproduce another's bytes — were
+> permanently REPEALED and survive here only as the record of what was decided at adoption
+> time; see `CLAUDE.md` § "Open core / closed native" and `docs/PLAN-v2.md` Amendment
+> 2026-08-04.
 
 > **Current status: CLOSED.** E7 was adopted 2026-07-15 and completed across phases α–ζ;
 > see [`docs/design/e7-noncycle-status.md`](design/e7-noncycle-status.md) for the implementation record.
@@ -105,9 +111,9 @@ around the (linear-in-loads) plate solve.
 
 - **D-E7-2 The bath outer loop is a controlled duplicate of the flooded loop, closure-pluggable —
   the E4 flooded solver is NOT refactored.** A new `src/engine/plate/bath/` module owns the family,
-  structured like `flooded/index.ts` but with the per-face `h(ΔT)` closure injected: LN2 uses the
+  structured like `flooded/index.ts` but with the per-face `h(\Delta T)` closure injected: LN2 uses the
   EXACT Cooper closure the flooded solver uses (`cooperPoolH` reused at `q=1` for K, then
-  `q = (K·ΔT)^(1/0.33)`, `h = q/ΔT` — `flooded/index.ts:304-324`), dry-ice uses the new
+  `q = (K \cdot \Delta T)^{1/0.33}`, `h = q/\Delta T` — `flooded/index.ts:304-324`), dry-ice uses the new
   Churchill-Chu natural-convection closure (D-E7-6). Rationale: the flooded solver is a
   byte-frozen golden reference; extracting a shared outer loop would risk drift on the two flooded
   goldens and complicate the 1:1 native mirror. Deliberate local duplication of a small,
@@ -115,7 +121,7 @@ around the (linear-in-loads) plate solve.
   "Grep-guarded determinism" + `level.ts:80-92`) is cheaper and safer than a refactor. **Per-family
   relaxation, pinned:** LN2 (Cooper-dominated, Picard gain ≈ −2) uses ω = 0.4 with the two-growth
   safeguard → 0.25 step, exactly as flooded (`flooded/index.ts:87-89`); dry-ice (natural
-  convection, `h ∝ ΔT^{1/4}`, self-contractive map) uses ω = 1.0 with the same growth safeguard,
+  convection, `h \propto \Delta T^{1/4}`, self-contractive map) uses ω = 1.0 with the same growth safeguard,
   exactly as the E1 wall loop (`couple.ts:80-82`). Fixed evaluation cap, best-iterate fallback +
   `BATH_OUTER_NOT_CONVERGED`, final polish solve at 1e-6 — all mirrored from flooded. Determinism
   rulebook §8 "outer CHT" row applies verbatim (nothing finite-differences through it; tol-exit is
@@ -139,8 +145,8 @@ around the (linear-in-loads) plate solve.
   be spread across the room and the level under-solved. The bath therefore builds a
   **cavity-restricted** profile that counts only the enclosed interior void (`VOID_INTERNAL`) cells
   per layer — the same interior component D-E7-18 wets — living in `bath/fill.ts` (NOT an edit to
-  `flooded/level.ts`). `V_pour` for a mass input is `V_pour = massKg / ρ_liq` at the bath liquid
-  density; the volume→mass conversion `m_poured = V_pour·ρ_liq` (used by the boil-off outputs,
+  `flooded/level.ts`). `V_pour` for a mass input is `V_{pour} = massKg / \rho_{liq}` at the bath liquid
+  density; the volume→mass conversion `m_{poured} = V_{pour} \cdot \rho_{liq}` (used by the boil-off outputs,
   D-E7-7) is pinned here so both input forms resolve to a mass and a volume before the solve. This
   is SIMPLER than the E4 `chargeInverse` (no external inventory, no vapor-inventory constraint — the
   pot is OPEN, vapor escapes) so no cycle result is consumed. Boiling void-swell of the below-level
@@ -161,7 +167,7 @@ around the (linear-in-loads) plate solve.
   pr ≈ 0.03 and M = 28 g/mol both sit **inside** the Cooper fitted envelope (pr ∈ [0.001, 0.9],
   M ∈ [2, 200] g/mol, `flooded/index.ts:105-109`) — the LN2 pool reuses the Cooper closure with no
   extrapolation and no new correlation (verified fact #3). The worker builds a `SatTable` over
-  [0.4, 1.6]·pressure via a `prepareBathRun` twin of `prepareFloodedRun`
+  `[0.4, 1.6] \cdot pressure` via a `prepareBathRun` twin of `prepareFloodedRun`
   (`channelsPrep.ts:102-127`). Open-atmosphere semantics: the vapor space above the level is
   adiabatic (`floodVaporH = 0` equivalent — no Robin entry above the level, `robin.ts:94`), the
   pressure is fixed at the user's ambient value (no cycle back-pressure), and boil-off leaves the
@@ -174,7 +180,7 @@ around the (linear-in-loads) plate solve.
   ρ, μ, k, cp, and the volumetric thermal-expansion coefficient β. **Property reference temperature
   (rev., review physics#4):** external natural convection evaluates these at the **film temperature**
   `T_f = (T_w + T_bath)/2`, NOT at the bath temperature — the buoyant layer spans wall→bulk, and the
-  μ error (Ra ∝ 1/ν²) grows with ΔT exactly when convection matters. A die-heated submerged wall
+  μ error (`Ra \propto 1/\nu^2`) grows with ΔT exactly when convection matters. A die-heated submerged wall
   running 40 K above a 194.7 K bath already needs `T_f ≈ 215 K`, so a 190–200 K table is too narrow.
   Ship a `bath/ipaProps.ts` table spanning **[~184 K (the IPA freezing floor) up to ~300 K]** (a
   handful of points across that band, denser near the operating range) with a mandatory `provenance`
@@ -192,10 +198,10 @@ around the (linear-in-loads) plate solve.
 - **D-E7-6 (rev. 2026-07-15 post-review) Natural-convection closure = Churchill-Chu / McAdams by
   submerged-face orientation, with ORIENTATION-SPECIFIC characteristic lengths.** The plate wall is
   *warmer* than the bath (the die heats it; the bath is the cold sink), so each submerged face
-  rejects heat by natural convection with h = Nu·k_liq/L_c, `Ra = g·β·(T_w − T_bath)·L_c³·Pr / ν²`,
+  rejects heat by natural convection with `h = Nu \cdot k_{liq}/L_c`, `Ra = g \cdot \beta \cdot (T_w - T_{bath}) \cdot L_c^3 \cdot Pr / \nu^2`,
   properties evaluated at the film temperature `T_f` (D-E7-5), orientation-dependent Nu:
   - **Vertical faces** (±x, ±y normals): Churchill-Chu 1975 vertical plate,
-    `Nu = {0.825 + 0.387·Ra^{1/6} / [1 + (0.492/Pr)^{9/16}]^{8/27}}²` (all-Ra form).
+    `Nu = \left\{0.825 + \frac{0.387 \cdot Ra^{1/6}}{[1 + (0.492/Pr)^{9/16}]^{8/27}}\right\}^2` (all-Ra form).
     Characteristic length `L_c = submerged solid z-extent (zLevel − zBottom)`.
     **(rev. 2026-07-16 post-α-review, physics#1) `zBottom` origins at the CAVITY FLOOR — the
     interior void's lowest wetted z (`kFloorCavity·dx`, the lowest layer holding a `VOID_INTERNAL`
@@ -206,17 +212,17 @@ around the (linear-in-loads) plate solve.
     The horizontal `L_c = A_s/P` is unaffected. Fixed both engines in the `E7_BATH_ENGINE_VERSION`
     0.1.0→0.2.0 bump; `plate-bath-dryice` regenerated.
   - **Horizontal hot-face-up** (+z normal, facing up into the liquid — e.g. the pot interior
-    floor): `Nu = 0.54·Ra^{1/4}` (10⁴ < Ra < 10⁷), `0.15·Ra^{1/3}` (10⁷ < Ra < 10¹¹)
+    floor): `Nu = 0.54 \cdot Ra^{1/4}` (10⁴ < Ra < 10⁷), `0.15 \cdot Ra^{1/3}` (10⁷ < Ra < 10¹¹)
     (McAdams / Lloyd-Moran). Characteristic length `L_c = A_s/P` (submerged-footprint area ÷
     perimeter), NOT the z-height.
-  - **Horizontal hot-face-down** (−z normal): `Nu = 0.27·Ra^{1/4}` (10⁵ < Ra < 10¹⁰). Same
+  - **Horizontal hot-face-down** (−z normal): `Nu = 0.27 \cdot Ra^{1/4}` (10⁵ < Ra < 10¹⁰). Same
     `L_c = A_s/P`.
 
   **Characteristic-length correction (MAJOR, review physics#3):** the earlier draft used one shared
   `L_c = submerged z-height` for every face. That is correct for the *vertical* correlation (whose
   L IS the vertical height) but a dimensional category error for the *horizontal* correlations, whose
   McAdams/Lloyd-Moran definition uses `A_s/P` of the horizontal footprint — substituting a z-height
-  scales Ra by `(z_height/(A/P))³`, arbitrarily large for a wide-shallow "dry-ice pot" whose interior
+  scales Ra by `(z_height/(A/P))^3`, arbitrarily large for a wide-shallow "dry-ice pot" whose interior
   floor (hot-face-up) is the *dominant* convecting surface. So the closure uses a **typed
   per-orientation** `L_c`: the submerged height for vertical faces, the submerged-footprint `A/P` for
   horizontal faces (both computable from the wetted-face set at plate scale, not per-voxel `dx` — a
@@ -239,24 +245,24 @@ around the (linear-in-loads) plate solve.
 - **D-E7-7 (rev. 2026-07-15 post-review) New bath outputs + `bath?: BathResult` result contract
   (present IFF a bath solve produced a result, post-assigned — the channels/flooded presence rule) +
   new warnings.** After the accepted bath solve, decorate:
-  - **boil-off rate** (LN2 only): `ṁ_boil = Q_liq / hfg` (kg/s), where `Q_liq` is the **polished**
+  - **boil-off rate** (LN2 only): `\dot{m}_{boil} = Q_{liq} / h_{fg}` (kg/s), where `Q_liq` is the **polished**
     pool duty `QFinal` recomputed from the converged field with `accepted.h`
     (`flooded/index.ts:404-421`), NOT the intermediate lagged-h `Q` at `:337-340` (rev., review
     physics#10). Since the bath module is a controlled duplicate (D-E7-2), its M1 outcome must expose
     its own `poolDuty` field (`runFloodedPool`'s user-set-level return surfaces no `Q`, `:531`).
-    `hfg = hG − hF` at pot pressure; volumetric `L/h = (ṁ_boil / ρ_liq)·1000·3600`.
-  - **quasi-static time-to-dry** (LN2 only): `t_dry = m_poured / ṁ_boil` (s) = `m_poured·hfg/Q_liq`,
-    where `m_poured` is the poured mass (or `V_pour·ρ_liq` for a volume input, D-E7-3). **Caveat
+    `h_{fg} = h_G - h_F` at pot pressure; volumetric `L/h = (\dot{m}_{boil} / \rho_{liq}) \cdot 1000 \cdot 3600`.
+  - **quasi-static time-to-dry** (LN2 only): `t_{dry} = m_{poured} / \dot{m}_{boil}` (s) = `m_{poured} \cdot h_{fg}/Q_{liq}`,
+    where `m_poured` is the poured mass (or `V_{pour} \cdot \rho_{liq}` for a volume input, D-E7-3). **Caveat
     corrected (MAJOR, review physics#5):** with the adiabatic open-pot model D-E7-4 mandates
     (`floodVaporH = 0`, no exterior ambient Robin path — `robin.ts:82-99`), steady-state conduction
-    forces `Q_liq = Q_die` at *every* level, so `ṁ_boil = Q_die/hfg` is level-**independent** and
+    forces `Q_liq = Q_die` at *every* level, so `\dot{m}_{boil} = Q_{die}/h_{fg}` is level-**independent** and
     `t_dry` is near-**exact**, not a lower bound. The earlier "dry-out is LONGER because duty falls
     with level" rationale was the fluid-inventory-transient story the same adiabatic model rules out;
     it was backwards. The residual error is only the end-of-life regime where the shrinking pool can
     no longer reject `Q_die` (which *shortens* usable time). Still badged quasi-static (no stepped
     depletion — out-of-scope), but the physics justification is now correct.
-  - **CHF margin** (LN2): reuse `zuberCHF` (`correlations.ts:380`); `BATH_CHF_MARGIN` at ratio ≥ 0.7
-    (warning) / ≥ 1.0 (critical) — the flooded threshold model (D-E4 `FLOODED_CHF_MARGIN`) with a
+  - **CHF margin** (LN2): reuse `zuberCHF` (`correlations.ts:380`); `BATH_CHF_MARGIN` at `ratio \geq 0.7`
+    (warning) / `\geq 1.0` (critical) — the flooded threshold model (D-E4 `FLOODED_CHF_MARGIN`) with a
     bath-namespaced code so the message is honest ("LN2 pot", not "flooded pool").
   - **film-boiling caution** (LN2): `BATH_FILM_BOILING_RISK` (warning) when the peak wall superheat
     `max(T_w − Tsat)` exceeds a pinned nucleate-validity threshold — the nucleate correlation is
@@ -342,8 +348,8 @@ around the (linear-in-loads) plate solve.
   (`flowSplit.ts` — `splitFlow` takes a per-channel march callback, `couple.ts:289-307`), the
   conduction solve, and the outer damped-Picard wall loop. It swaps: a NEW **sensible march**
   (`channels/singlePhase/march.ts`) that evolves enthalpy by `h_out = h_in + Q_bin/ṁ` and
-  temperature by `dT = q/(ṁ·cp)` with NO quality/void, and a NEW **single-phase h-field**
-  (`channels/singlePhase/hField.ts`) that sets `h = singlePhaseNu(Re, Pr)·k_liq/Dh`
+  temperature by `dT = q/(\dot{m} \cdot cp)` with NO quality/void, and a NEW **single-phase h-field**
+  (`channels/singlePhase/hField.ts`) that sets `h = singlePhaseNu(Re, Pr) \cdot k_{liq}/Dh`
   (`correlations.ts:100` — already shipped) at the local liquid state. `gungorWinterton`,
   `kandlikar`, `cooperPoolH`, `zuberCHF`, `wallFlux.ts` are NEVER reached. Fluid is R718 (Water),
   fixed inlet temperature + mass flow; `ChannelFlowSpec.inletTemperature?: number` (K) is the
@@ -353,7 +359,7 @@ around the (linear-in-loads) plate solve.
   would let malformed two-phase specs typecheck) — rev., review contracts#10, pinned at β.0.
   **Authoritative local-T rule (rev., review physics#8):** the march must resolve the local fluid
   temperature from ENTHALPY via the `LiquidPropTable` (`T = T(h_local)`) and evaluate props there —
-  `h_out = h_in + Q_bin/ṁ` is the state update, and `dT = q/(ṁ·cp)` is a diagnostic that diverges
+  `h_out = h_in + Q_bin/ṁ` is the state update, and `dT = q/(\dot{m} \cdot cp)` is a diagnostic that diverges
   from it when cp varies with T; pinning T off enthalpy removes that determinism ambiguity.
   **Entrance-region fidelity (rev., review physics#8 — recorded, NOT changed):** `singlePhaseNu`
   returns the fully-developed laminar `Nu = 4.36` (`correlations.ts:100`), which under-predicts h in
@@ -418,36 +424,36 @@ around the (linear-in-loads) plate solve.
   narrowed accordingly (it no longer relitigates TEC persistence).
 
 - **D-E7-12 Datasheet → (α, R, K) by the standard maximum-parameter derivation; the governing
-  equations are pinned.** From `Qmax, ΔTmax, Imax, Vmax` at hot-side ref `Th_ref` (per module):
-  `α = Vmax / Th_ref`, `R = (Th_ref − ΔTmax)·Vmax / (Th_ref·Imax)`,
-  `K = (Th_ref − ΔTmax)·Vmax·Imax / (2·Th_ref·ΔTmax)` (the textbook closed-form inversion of the
+  equations are pinned.** From `Q_{max}, \Delta T_{max}, I_{max}, V_{max}` at hot-side ref `T_{h,ref}` (per module):
+  `\alpha = V_{max} / T_{h,ref}`, `R = (T_{h,ref} - \Delta T_{max}) \cdot V_{max} / (T_{h,ref} \cdot I_{max})`,
+  `K = (T_{h,ref} - \Delta T_{max}) \cdot V_{max} \cdot I_{max} / (2 \cdot T_{h,ref} \cdot \Delta T_{max})` (the textbook closed-form inversion of the
   ideal single-stage TEC equations from datasheet maxima; the exact constants are [F]-reviewed
   against the source at γ, the correlation-constant discipline). `modules` scale α, R, K by the
   series/parallel arrangement. Governing equations at drive current I:
-  `Qc = α·I·Tc − ½·I²·R − K·(Th − Tc)`, `Qh = α·I·Th + ½·I²·R − K·(Th − Tc)`,
-  `V = α·(Th − Tc) + I·R`, `P_elec = V·I = Qh − Qc`, `COP = Qc / P_elec`. The derivation and
+  `Q_c = \alpha \cdot I \cdot T_c - \frac{1}{2} I^2 R - K \cdot (T_h - T_c)`, `Q_h = \alpha \cdot I \cdot T_h + \frac{1}{2} I^2 R - K \cdot (T_h - T_c)`,
+  `V = \alpha \cdot (T_h - T_c) + I \cdot R`, `P_{elec} = V \cdot I = Q_h - Q_c`, `COP = Q_c / P_{elec}`. The derivation and
   constants live in the engine (`plate/tec.ts`), NEVER in UI (the solver-knowledge rule).
   **`qMax` is used as a datasheet-consistency cross-check, not dropped (rev., review process F11):**
-  the derivation above uses only `ΔTmax, Imax, Vmax, Th_ref`, leaving `qMax` unused. Rather than
-  drop the field, use it: the ideal model predicts a max cooling `Qc,max(ΔT=0) = α·Imax·Th_ref −
-  ½·Imax²·R` from the derived (α, R); if that disagrees with the datasheet `qMax` beyond a pinned
+  the derivation above uses only `\Delta T_{max}, I_{max}, V_{max}, T_{h,ref}`, leaving `q_{max}` unused. Rather than
+  drop the field, use it: the ideal model predicts a max cooling `Q_{c,max}(\Delta T=0) = \alpha \cdot I_{max} \cdot T_{h,ref} -
+  \frac{1}{2} I_{max}^2 R` from the derived (α, R); if that disagrees with the datasheet `qMax` beyond a pinned
   tolerance, emit `TEC_DATASHEET_INCONSISTENT` (info) — a cheap guard that catches mistyped maxima.
 
 - **D-E7-13 (rev. 2026-07-15 post-review) TEC couples to the plate by a DIRECT affine solve on the
   TEC-rect base temperatures (see D-E7-20), with a thermal-runaway detector; it composes with any
   cooling mode.** The die dissipates `Q_die` at the TEC cold face; the cold load `Qc = Q_die` is
   fixed. With the plate-side base temperature `Th` known under a rect, `Tc` falls out linearly:
-  `Tc = (Q_die + ½·I²·R + K·Th) / (α·I + K)`, and the heat delivered INTO the plate is
-  `Qh = Q_die + α·I·(Th − Tc) + I²·R` (die power + electrical power). The plate solve then applies
+  `T_c = (Q_{die} + \frac{1}{2} I^2 R + K \cdot T_h) / (\alpha \cdot I + K)`, and the heat delivered INTO the plate is
+  `Q_h = Q_{die} + \alpha \cdot I \cdot (T_h - T_c) + I^2 R` (die power + electrical power). The plate solve then applies
   `Qh` (not `Q_die`) as the Neumann load at that rect and returns a new `Th`. **Convergence claim
   corrected (MAJOR, review physics#2 / process F9):** the earlier draft asserted "affine ⇒ converges
-  in a few damped-Picard steps." That is a non-sequitur. The composed map `Th = A·Qh + b` (plate,
-  A > 0 K/W) with `Qh = C·Th + d` (TEC, `C = dQh/dTh = (αI)²/(αI + K) > 0`) is **positive feedback**
-  (hotter base → TEC dumps more Qh → hotter base); its Picard gain is `1 − ω(1 − A·C)`, which exceeds
-  1 for *every* ω ∈ (0,1] when `A·C > 1` — damping only rescues oscillatory (negative-gain) maps like
-  the Cooper ΔT² pool loop, not a divergent positive-gain one. Affine-ness gives no contraction.
-  D-E7-20 therefore **solves it directly** (`Th = (A·d + b)/(1 − A·C)` scalar, or the small
-  n_rect×n_rect linear system) and treats `1 − A·C ≤ 0` as a *physical* thermal-runaway state
+  in a few damped-Picard steps." That is a non-sequitur. The composed map `T_h = A \cdot Q_h + b` (plate,
+  A > 0 K/W) with `Q_h = C \cdot T_h + d` (TEC, `C = dQ_h/dT_h = (\alpha I)^2/(\alpha I + K) > 0`) is **positive feedback**
+  (hotter base → TEC dumps more Qh → hotter base); its Picard gain is `1 - \omega(1 - A \cdot C)`, which exceeds
+  1 for *every* `\omega \in (0,1]` when `A \cdot C > 1` — damping only rescues oscillatory (negative-gain) maps like
+  the Cooper `\Delta T^2` pool loop, not a divergent positive-gain one. Affine-ness gives no contraction.
+  D-E7-20 therefore **solves it directly** (`T_h = (A \cdot d + b)/(1 - A \cdot C)` scalar, or the small
+  n_rect×n_rect linear system) and treats `1 - A \cdot C \leq 0` as a *physical* thermal-runaway state
   (`TEC_THERMAL_RUNAWAY`), not an iteration cap. It **composes with any plate cooling mode** because
   it only changes the applied load and reads back the base temp — E0, E1, E4 flooded, and E7 bath /
   single-phase all present the same `TbaseAvg`-under-rect interface. On the **linear E0** path the A
@@ -476,14 +482,14 @@ around the (linear-in-loads) plate solve.
   `tecStages?: TecStageResult[]` (present IFF a TEC solve produced valid stages) + warnings.** Per
   stage (declared field order — canonicalizer sorts, so order is mirror/readability only, rev. review
   contracts#11): `label?`, `current`, `alpha`, `R`, `K`, `Tc`, `Th`, `Qc`, `Qh`, `powerElec`, `COP?`.
-  **`COP` is optional + finite-guarded (MAJOR, review contracts#3 — D-E7-21):** `COP = Qc/P_elec` goes
+  **`COP` is optional + finite-guarded (MAJOR, review contracts#3 — D-E7-21):** `COP = Q_c/P_{elec}` goes
   non-finite at `I = 0` (`P_elec = 0`), a valid "compare on/off" configuration, and `canonicalize`
   throws on non-finite; so `COP` is post-assigned only when `P_elec > 0` (omit-when-undefined), never
   a sentinel 0. New codes: `TEC_OVERCURRENT` (I > Imax, warning), `TEC_DELTA_T_EXCEEDED`
-  (Th − Tc ≥ ΔTmax → no net pumping, warning/critical by margin), `TEC_NO_COOLING` (the cooling lift
-  Th − Tc ≤ 0: the stage heats the die at this current/ΔT — the classic over-driven Peltier failure,
-  warning; **the message reports the lift, not `Qc` = `Q_die` ≥ 0 — rev. post-γ-review math#F4**),
-  `TEC_THERMAL_RUNAWAY` (`1 − A·C ≤ 0` scalar or a non-positive Gaussian pivot ⇔ ρ(A·diag C) ≥ 1 for
+  (`T_h - T_c \geq \Delta T_{max}` → no net pumping, warning/critical by margin), `TEC_NO_COOLING` (the cooling lift
+  `T_h - T_c \leq 0`: the stage heats the die at this current/ΔT — the classic over-driven Peltier failure,
+  warning; **the message reports the lift, not `Q_c = Q_{die} \geq 0` — rev. post-γ-review math#F4**),
+  `TEC_THERMAL_RUNAWAY` (`1 - A \cdot C \leq 0` scalar or a non-positive Gaussian pivot ⇔ `\rho(A \cdot \text{diag}(C)) \geq 1` for
   n ≥ 2 — the physical divergence of D-E7-13/D-E7-20 — the stage cannot reach steady state, critical;
   **the n ≥ 2 message reports the failing pivot + rect index, not the max diagonal gain — rev.
   post-γ-review math#F2/parity#5/contracts#4**), `TEC_DATASHEET_INCONSISTENT` (D-E7-12, info),
@@ -501,20 +507,20 @@ around the (linear-in-loads) plate solve.
 
 - **D-E7-20 (new, 2026-07-15 post-review — replaces the Picard fixed point of the original D-E7-13)
   TEC coupling is a DIRECT affine solve with an explicit divergence guard.** The composed map is
-  provably affine (`Th = A·Qh + b`, `Qh = C·Th + d`; A, C > 0 — see D-E7-13), so it is solved in
+  provably affine (`T_h = A \cdot Q_h + b`, `Q_h = C \cdot T_h + d`; A, C > 0 — see D-E7-13), so it is solved in
   closed form, not iterated:
-  - **Single TEC rect:** `Th = (A·d + b) / (1 − A·C)`, then back-substitute `Qh`, `Tc`, `Qc`, `COP`.
-  - **Multiple TEC rects:** the small `n_rect × n_rect` linear system `(I − A·diag(C))·Th = A·d + b`
+  - **Single TEC rect:** `T_h = (A \cdot d + b) / (1 - A \cdot C)`, then back-substitute `Qh`, `Tc`, `Qc`, `COP`.
+  - **Multiple TEC rects:** the small `n_rect × n_rect` linear system `(I - A \cdot \text{diag}(C)) \cdot T_h = A \cdot d + b`
     (A the rect-to-rect thermal-response matrix), solved directly.
-  - **Divergence guard:** `1 − A·C ≤ 0` (scalar) or `ρ(A·diag(C)) ≥ 1` (matrix) is a *physical*
+  - **Divergence guard:** `1 - A \cdot C \leq 0` (scalar) or `\rho(A \cdot \text{diag}(C)) \geq 1` (matrix) is a *physical*
     thermal-runaway state — the TEC genuinely cannot reach steady state — reported as
     `TEC_THERMAL_RUNAWAY` (critical), NOT mislabeled `TEC_NOT_CONVERGED`. Typical TEC1-12706 on
-    copper has `A·C ≪ 1`; `modules > 1` (α,R,K scale up ⇒ C up), a low-h bath sink, or a thin/poor
+    copper has `A \cdot C \ll 1`; `modules > 1` (`\alpha, R, K` scale up `\Rightarrow C` up), a low-h bath sink, or a thin/poor
     plate can push it toward 1, so the guard is load-bearing.
   - **Coefficient extraction:** on E0 the A coefficient is exact (superposition, E5 fact #5) — one
     linearized plate solve gives it. On E1/flooded/bath the affine slope is the frozen-Robin response
     of the current base-mode outer iterate, and the direct solve runs once per base-mode iterate
-    (folded, D-E7-13), so the composition adds no nested loop. Gate γ includes an `A·C ≥ 1` runaway
+    (folded, D-E7-13), so the composition adds no nested loop. Gate γ includes an `A \cdot C \geq 1` runaway
     case (not only the ΔTmax knee) to exercise the guard.
 
 ### Two-phase immersion baths (E7ε — added 2026-07-16)
@@ -612,21 +618,21 @@ march structure is reused unchanged; only the property table and the wall closur
   state — so the table stays byte-deterministic. ρ_w at wall temperature is a table
   lookup at the outer wall loop's current iterate (the wall field is already iterated — no new
   loop).
-- **D-E7-27 Jackson closure + ΔP.** Turbulent (Re ≥ 4000):
-  `Nu = 0.0183·Re_b^0.82·Pr̄_b^0.5·(ρ_w/ρ_b)^0.3·(c̄p/cp_b)^n` with `c̄p = (h_w − h_b)/(T_w − T_b)`
+- **D-E7-27 Jackson closure + ΔP.** Turbulent (`Re \geq 4000`):
+  `Nu = 0.0183 \cdot Re_b^{0.82} \cdot \bar{Pr}_b^{0.5} \cdot (\rho_w/\rho_b)^{0.3} \cdot (\bar{c}_p/c_{p,b})^n` with `\bar{c}_p = (h_w - h_b)/(T_w - T_b)`
   (exact with the h-state) and the standard three-branch Jackson n-rule keyed on (T_b, T_w) vs
   Tpc — constants cited (Jackson 2002; Krasnoshchekov–Protopopov). Re < 4000 falls back to the β
   `singlePhaseNu` WITHOUT property-ratio factors + `SC_LOW_RE` (info). Pressure drop adds the
-  acceleration term `G²·Δ(1/ρ)` per bin (large for sCO2 — density can halve along the channel);
+  acceleration term `G^2 \cdot \Delta(1/\rho)` per bin (large for sCO2 — density can halve along the channel);
   ζ.0 verifies whether the E1 two-phase march's acceleration form is reusable and pins the form
   with its citation. Friction at local properties via the β friction path.
 - **D-E7-28 (rev. 2026-07-16 — review physics#5) EXPERIMENTAL tagging + deterioration.**
   `SC_EXPERIMENTAL` (info) is ALWAYS emitted whenever a supercritical solve produces a result — no
   schema flag; the UI badges off the warning code. `SC_DETERIORATION_RISK` (warning) fires on a
   **CO2-specific, correctly-dimensioned onset criterion pinned at ζ.0 with its citation** — e.g.
-  the supercritical boiling number `SBO = q″_w/(G·i_pc)` with its published onset value, or a
-  CO2-fitted `q″_onset = m·G^n`. (The familiar "0.2" coefficient is the supercritical-WATER form
-  `q_onset[kW/m²] = 0.2·G^1.2` — linearizing it to `0.2·G` changes the units and is NOT a standard
+  the supercritical boiling number `SBO = q''_w/(G \cdot i_{pc})` with its published onset value, or a
+  CO2-fitted `q''_{onset} = m \cdot G^n`. (The familiar "0.2" coefficient is the supercritical-WATER form
+  `q_{onset}[\text{kW/m}^2] = 0.2 \cdot G^{1.2}` — linearizing it to `0.2 \cdot G` changes the units and is NOT a standard
   sCO2 criterion; the amendment's earlier wording is superseded.) Heat-transfer deterioration is
   WARNED, never modeled. `SC_PSEUDOCRITICAL_CROSSED` (info) when bulk T crosses Tpc along any
   channel; `SC_PROPS_RANGE` on table exit.
@@ -812,9 +818,9 @@ march structure is reused unchanged; only the property table and the wall closur
    superposition holds and `Tj(P)` is affine; the E1/bath paths are a frozen-Robin linear solve per
    outer iterate. TEC's `Qh` is affine in `Th` at fixed I (D-E7-13), so the composed map is affine —
    which means it is **solved directly** (D-E7-20), not by a damped-Picard fixed point. The earlier
-   "converges in a few Picard steps" claim was wrong: the composed gain `A·C > 0` is positive
-   feedback and diverges for `A·C > 1` at every ω (review physics#2). Direct solve + a
-   `1 − A·C ≤ 0` runaway guard replace it.
+   "converges in a few Picard steps" claim was wrong: the composed gain `A \cdot C > 0` is positive
+   feedback and diverges for `A \cdot C > 1` at every ω (review physics#2). Direct solve + a
+   `1 - A \cdot C \leq 0` runaway guard replace it.
 7. **Presence-rule discipline is load-bearing and already mirrored.** Optional result fields
    (`channels`, `flooded`, `contactSources`) are POST-ASSIGNED, never in the result literal, so an
    absent input yields an absent key (not `undefined`) and byte-identical output (`index.ts:204-228`,
@@ -941,8 +947,8 @@ cannot be sourced, dry-ice slips to a follow-up and α ships LN2-only.
   ⇒ old behavior exactly); the two flooded goldens specifically byte-frozen (D-E7-1); a determinism
   double-solve on each bath case; the LN2-overdriven case emits both `BATH_FILM_BOILING_RISK` and
   `BATH_CHF_MARGIN` and the dry-ice case `BATH_SLURRY_UNCERTAINTY`. **Non-tautological energy check
-  (review physics#6/F7):** assert (a) `poolDuty ≈ Σ die Neumann load` within tol (energy closure —
-  `ṁ_boil·hfg ≡ Q_liq` is circular by definition and is NOT the gate), and (b) an INDEPENDENT
+  (review physics#6/F7):** assert (a) `poolDuty \approx \Sigma(\text{die Neumann load})` within tol (energy closure —
+  `\dot{m}_{boil} \cdot h_{fg} \equiv Q_{liq}` is circular by definition and is NOT the gate), and (b) an INDEPENDENT
   submerged-**area** / peak-wall-superheat assertion against a hand-computed interior-only expectation
   (so a wetted-set regression — the D-E7-18 blocker — is caught at α, not δ). Native-vs-web parity
   within `NATIVE_GATES`; adversarial review before the gate closes.
@@ -957,8 +963,8 @@ cannot be sourced, dry-ice slips to a follow-up and α ships LN2-only.
   (D-E7-15). Absent ⇒ the two E1 goldens byte-identical.
 - **β.1 [F] engine**: `channels/singlePhase/` — `march.ts` (sensible: `h_out = h_in + Q_bin/ṁ` the
   state update, local `T = T(h_local)` resolved from the `LiquidPropTable` so props/`h` are
-  unambiguous, `dT = q/(ṁ·cp)` a diagnostic only — D-E7-8/review physics#8; no quality), `hField.ts`
-  (`h = singlePhaseNu(Re,Pr)·k_liq/Dh`); orchestrator reusing `splitFlow` + `geodesic` + the outer
+  unambiguous, `dT = q/(\dot{m} \cdot cp)` a diagnostic only — D-E7-8/review physics#8; no quality), `hField.ts`
+  (`h = singlePhaseNu(Re,Pr) \cdot k_{liq}/Dh`); orchestrator reusing `splitFlow` + `geodesic` + the outer
   wall loop, never calling the boiling closure (D-E7-8). `SP_BOILING_ONSET` when any local
   `T_w > Tsat(P)`. `LEDINEGG_RISK` is NOT emitted on this path (D-E7-10/review physics#9). Entrance-
   region under-prediction recorded as a fidelity limitation, closure unchanged (D-E7-8).
@@ -974,7 +980,7 @@ cannot be sourced, dry-ice slips to a follow-up and α ships LN2-only.
 - **Gate β**: full web + native batteries; ALL pre-existing goldens byte-untouched (absent `phase`
   ⇒ two-phase exactly); a `SP_BOILING_ONSET` case (hot block) asserts the warning fires and the
   single-phase h is reported honestly; **exit-T checked against an INDEPENDENT analytic single-channel
-  NTU result, NOT against the march's own `Σ Q_bin = ṁ·cp·ΔT` accumulation (which telescopes from the
+  NTU result, NOT against the march's own `\Sigma Q_{bin} = \dot{m} \cdot cp \cdot \Delta T` accumulation (which telescopes from the
   march definition and catches only a summation bug — review F7)**; the boiling closure is never
   reached (a unit assertion / coverage note); native parity; adversarial review.
 
@@ -991,7 +997,7 @@ Flagged dependent on the folded TEC×base-mode composition being well-behaved (D
   work item. Absent ⇒ byte-identical.
 - **γ.1 [F] engine**: `plate/tec.ts` — datasheet → (α, R, K) derivation + `qMax` consistency check
   (D-E7-12), the affine cold-side solve, and the **DIRECT** affine base-temp solve with the
-  `1 − A·C ≤ 0` thermal-runaway guard (D-E7-20 — NOT a damped-Picard fixed point); composes with
+  `1 - A \cdot C \leq 0` thermal-runaway guard (D-E7-20 — NOT a damped-Picard fixed point); composes with
   E0/E1/E4/bath, the load update FOLDED into the base-mode outer iterate for nonlinear modes
   (D-E7-13/review F9). **TEC-aware `contactSources` decoration:** when a rect carries both `tec` and
   `contactResistance`, anchor `T_junction` on `Tc` + `Q_die`, not `TbaseSrc`(≈`Th`) + `rect.power`
@@ -1002,13 +1008,13 @@ Flagged dependent on the folded TEC×base-mode composition being well-behaved (D
   guard; `system_test.cpp` `tecStages` result-check block (review F8).
 - **γ.3 [S] goldens**: `plate-tec-e0` (TEC over a uniform-h plate — the closed-form direct solve),
   `plate-tec-flooded` (TEC composed with an E4 or E7-bath cold sink — the folded nonlinear path), and
-  `plate-tec-runaway` (an `A·C ≥ 1` case asserting `TEC_THERMAL_RUNAWAY`, review physics#2); plus a
+  `plate-tec-runaway` (an `A \cdot C \geq 1` case asserting `TEC_THERMAL_RUNAWAY`, review physics#2); plus a
   rect carrying BOTH `tec` and `contactResistance` pinning `T_junction`. Ownership entries (delegated
   to `plate::tec_golden_test`); count-guard bumps; `buildInput` extensions.
 - **Gate γ**: full web + native batteries; ALL pre-existing goldens byte-untouched (absent `tec` ⇒
-  old behavior exactly); energy balance `Qh = Qc + I²·R` and `P_elec = Qh − Qc` checked by hand on
+  old behavior exactly); energy balance `Q_h = Q_c + I^2 R` and `P_{elec} = Q_h - Q_c` checked by hand on
   the E0 case; a round-trip property (raise current → `Tc` drops then rises past the ΔTmax knee,
-  `TEC_NO_COOLING`/`TEC_DELTA_T_EXCEEDED` fire); the `A·C ≥ 1` case fires `TEC_THERMAL_RUNAWAY` (not
+  `TEC_NO_COOLING`/`TEC_DELTA_T_EXCEEDED` fire); the `A \cdot C \geq 1` case fires `TEC_THERMAL_RUNAWAY` (not
   `TEC_NOT_CONVERGED`); the direct solve is deterministic on the coupled case; the
   both-`tec`-and-`contactResistance` case pins `T_junction` off `Tc`; native parity; adversarial
   review.
@@ -1120,7 +1126,7 @@ bound or triggers the D-E7-23 descope (review contracts#9).
   `--force`); the two LN2 goldens' authored `pressure` asserted ∈ [95, 110] kPa (review
   contracts#4 — a band-constant change that would flip their warning is caught here);
   non-tautological checks: water-vac Tsat vs the published value (independent of the engine),
-  table/CoolProp hfg at the case pressure vs the cited source datum (`ṁ_vap·hfg ≡ Q` is
+  table/CoolProp hfg at the case pressure vs the cited source datum (`\dot{m}_{vap} \cdot h_{fg} \equiv Q` is
   definitional and is NOT the gate); the warning matrix asserted case-by-case incl.
   `BATH_LOWPR_COOPER` on the water-vac golden; native parity; adversarial review (Opus, max
   effort).
@@ -1257,10 +1263,10 @@ These are genuine user-facing scope choices the plan does NOT silently decide:
 | A new `wettedMode` value silently takes the wrong path | the exhaustive switch (`simulate.cpp:225`) fails to compile on an unhandled enum — but it guards only ONE of ~6 native predicate sites and ZERO web sites (review F5); α.0 carries a 12-site `FloodedPool`-predicate checklist + a web `assertNever`; `Bath` → `InternalChannels` |
 | Sat-liquid props used for cold single-phase water → wrong Re/Pr/h | D-E7-9: dedicated T-keyed `LiquidPropTable` (CoolProp Water at local T); sat-liquid side explicitly rejected + rationale recorded |
 | Natural-convection characteristic length wrong (unphysical at voxel `dx`; dimensionally wrong if one height is shared across orientations) | D-E7-6: typed per-orientation plate-scale `L_c` (submerged height for vertical, `A/P` for horizontal — NOT per-face `dx`, NOT one shared height); properties at film-T; orientation from the new `BoundaryFaces.dir` array (D-E7-19); badged `correlation30`; α abort criterion if it can't be bounded to class |
-| TEC coupled solve diverges (positive-feedback affine map) but is reported as non-convergence | D-E7-20: DIRECT affine solve (not damped-Picard) with a `1 − A·C ≤ 0` physical `TEC_THERMAL_RUNAWAY` guard; Gate γ includes an `A·C ≥ 1` runaway case |
+| TEC coupled solve diverges (positive-feedback affine map) but is reported as non-convergence | D-E7-20: DIRECT affine solve (not damped-Picard) with a `1 - A \cdot C \leq 0` physical `TEC_THERMAL_RUNAWAY` guard; Gate γ includes an `A \cdot C \geq 1` runaway case |
 | TEC × `contactResistance` adds the contact rise above the wrong (hot-side) node | D-E7-13: the E5 `contactSources` decoration is made TEC-aware (anchors `T_junction` on `Tc` + `Q_die`); Gate γ pins a both-`tec`-and-`contactResistance` case |
 | A required derived scalar (COP/timeToDry/chfRatio) goes non-finite on a valid input and `canonicalize` throws | D-E7-21: all three optional + post-assigned only when `Number.isFinite` (omit-when-undefined), never a sentinel |
-| An over-driven TEC reported as cooling when it heats the die | `TEC_NO_COOLING` (Qc ≤ 0) + `TEC_DELTA_T_EXCEEDED` warnings (D-E7-14); Gate γ round-trip forces the ΔTmax knee |
+| An over-driven TEC reported as cooling when it heats the die | `TEC_NO_COOLING` (`Q_c \leq 0`) + `TEC_DELTA_T_EXCEEDED` warnings (D-E7-14); Gate γ round-trip forces the ΔTmax knee |
 | Boil-off/time-to-dry read as a real burn-time countdown | quasi-static snapshot badged (`AccuracyClass` + doc caveat), with the CORRECTED near-exact justification (D-E7-7 — level-independent ṁ under the adiabatic model); `BATH_OPEN_ATMOSPHERE` pinned; out-of-scope transient stated |
 | IPA property numbers treated as authoritative / wrong reference temperature | mandatory `provenance` per value over the film-T band (D-E7-5, NIST/Yaws/DIPPR); `BATH_SLURRY_UNCERTAINTY` + `BATH_IPA_PROPS_RANGE` (fires on FILM-T); no fabricated numbers; α abort criterion if provenance can't be sourced |
 | A new opt-in field perturbs an existing golden | absent ⇒ byte-identical is gated on every milestone (all 15 goldens byte-untouched); optional fields post-assigned (presence rule, verified fact #7); new enum value/`phase` default never selected by existing cases |
@@ -1284,7 +1290,7 @@ duplicate findings across lenses are cross-referenced (P1≡F1, P6≡F7, P11≈F
   `BATH_NO_INTERIOR_VOID`), corrected verified facts #1/#2/#8, cavity-restricted fill in D-E7-3 (rev),
   and Gate α's independent submerged-area assertion. (≡ process F1.)
 - **P2 MAJOR TEC positive-feedback map — FOLDED.** Verified the affine composition; damping can't
-  stabilize `A·C > 1`. D-E7-13 (rev) + new D-E7-20 (direct solve + `TEC_THERMAL_RUNAWAY`), corrected
+  stabilize `A \cdot C > 1`. D-E7-13 (rev) + new D-E7-20 (direct solve + `TEC_THERMAL_RUNAWAY`), corrected
   fact #6, Gate γ runaway case.
 - **P3 MAJOR horizontal `L_c` = A/P — FOLDED.** D-E7-6 (rev): typed per-orientation `L_c` (height for
   vertical, `A/P` for horizontal).
@@ -1292,10 +1298,10 @@ duplicate findings across lenses are cross-referenced (P1≡F1, P6≡F7, P11≈F
   `T_f = (T_w+T_bath)/2`, table `[~184 K, ~300 K]`, NIST/Yaws/DIPPR sources, `BATH_IPA_PROPS_RANGE`
   fires on film-T. D-E7-6 Ra at film-T.
 - **P5 MAJOR time-to-dry caveat direction — FOLDED.** D-E7-7 (rev): under the adiabatic model
-  `ṁ_boil = Q_die/hfg` is level-independent, so `t_dry` is near-EXACT, not a lower bound; volume→mass
+  `\dot{m}_{boil} = Q_{die}/h_{fg}` is level-independent, so `t_dry` is near-EXACT, not a lower bound; volume→mass
   conversion stated.
-- **P6 MAJOR Gate-α tautology — FOLDED.** Gate α now checks energy closure `poolDuty ≈ Σ die load` +
-  an independent area/superheat assertion (not the circular `ṁ·hfg ≡ Q_liq`). (≡ process F7.)
+- **P6 MAJOR Gate-α tautology — FOLDED.** Gate α now checks energy closure `poolDuty \approx \Sigma(\text{die load})` +
+  an independent area/superheat assertion (not the circular `\dot{m} \cdot h_{fg} \equiv Q_{liq}`). (≡ process F7.)
 - **P7 NOTE LN2 nucleate out of validity — FOLDED.** D-E7-7 + Gate α: the `plate-bath-ln2-pot` golden
   is authored at a nucleate-valid ΔT ≲ 10 K; a separate `plate-bath-ln2-overdriven` case only asserts
   `BATH_FILM_BOILING_RISK` + `BATH_CHF_MARGIN` fire (consistent with the frozen nucleate-only scope).

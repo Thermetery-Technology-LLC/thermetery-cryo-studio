@@ -124,7 +124,8 @@ if(CRYO_BUILD_TESTS)
       couple couple_invariants system viz e2e_design presets
       robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers
-      source_body)
+      source_body
+      heat_region load_face)   # E14 (EXISTS-guarded: lanes drop files without editing this list)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()
@@ -155,6 +156,26 @@ if(CRYO_BUILD_TESTS)
     add_test(NAME "gpu::plate_couple_parity" COMMAND plate_couple_gpu_parity_test)
     set_tests_properties("gpu::plate_couple_parity" PROPERTIES
       LABELS "gpu;plate"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
+  # E14/M2 acceptance (x) SECOND HALF: a +z FACE LOAD on the GPU-f64 conduction backend vs CPU.
+  # plate::load_face carries the lane but is cpu-labelled, so the GPU half of (x) had never run.
+  # Same gating as the couple parity gate above (label "gpu", local dev GPU only), plus
+  # SKIP_RETURN_CODE 125 — the N1.3 convention — so a box without a shaderFloat64 device
+  # registers SKIPPED rather than silently passing.
+  if(CRYO_BUILD_GPU AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/load_face_gpu_parity_test.cpp")
+    add_executable(plate_load_face_gpu_parity_test tests/load_face_gpu_parity_test.cpp)
+    target_link_libraries(plate_load_face_gpu_parity_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_load_face_gpu_parity_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_load_face_gpu_parity_test)
+    cryo_fp_strict(plate_load_face_gpu_parity_test)
+    add_test(NAME "gpu::plate_load_face_parity" COMMAND plate_load_face_gpu_parity_test)
+    set_tests_properties("gpu::plate_load_face_parity" PROPERTIES
+      LABELS "gpu;plate"
+      SKIP_RETURN_CODE 125
       ENVIRONMENT "${_plate_test_env}")
   endif()
 

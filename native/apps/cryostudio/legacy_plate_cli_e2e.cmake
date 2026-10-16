@@ -2,6 +2,10 @@ if(NOT DEFINED EXE OR NOT DEFINED OUT_DIR OR NOT DEFINED TRANSFORMED_DESIGN OR
    NOT DEFINED TRANSFORMED_MESH)
   message(FATAL_ERROR "EXE, OUT_DIR, TRANSFORMED_DESIGN, and TRANSFORMED_MESH are required")
 endif()
+if(NOT DEFINED IDENTITY_IMPORT_DESIGN OR NOT DEFINED FRESH_IMPORT_DESIGN OR
+   NOT DEFINED BOX_PLATE_MESH)
+  message(FATAL_ERROR "IDENTITY_IMPORT_DESIGN, FRESH_IMPORT_DESIGN, and BOX_PLATE_MESH are required")
+endif()
 
 set(_field1 "${OUT_DIR}/legacy_field_1.bmp")
 set(_field2 "${OUT_DIR}/legacy_field_2.bmp")
@@ -76,4 +80,54 @@ execute_process(
 string(FIND "${_guard_err}" "design carries mesh-import transforms" _guard_match)
 if(NOT _guard_rc EQUAL 1 OR _guard_match EQUAL -1)
   message(FATAL_ERROR "raw mesh transform guard failed\n${_guard_out}${_guard_err}")
+endif()
+
+# D-E14-19 (Q1, owner 2026-09-26): "anything that loads a STL/STEP loads by -y by default."
+# IDENTITY_IMPORT_DESIGN carries an EXPLICIT meshImport block spelled "-z" (the identity
+# sentinel, meaning "no transform applied" -- untouched by this change). FRESH_IMPORT_DESIGN
+# is byte-identical to it except the meshImport block is absent entirely -- a design that has
+# never been through the import pipeline. The same --mesh override must now land DIFFERENTLY
+# for the two: rotated by -y for the fresh one, untouched for the explicit-"-z" one.
+# BOX_PLATE_MESH is a native-owned 60x50x20 mm box (not axis-symmetric in y/z), so a -y
+# rotation changes the voxelized grid shape (60x50 -> 60x20) and therefore both the field-slice
+# BMP's dimensions and its pixel content; its small footprint load rect (10x20 mm near the
+# origin) fits the plate under EITHER orientation, so both solves succeed rather than one
+# silently dropping its power off-plate.
+execute_process(
+  COMMAND "${EXE}" --dump-field "${OUT_DIR}/legacy_identity_import.bmp"
+          --open "${IDENTITY_IMPORT_DESIGN}" --mesh "${BOX_PLATE_MESH}"
+  RESULT_VARIABLE _identity_rc OUTPUT_VARIABLE _identity_out ERROR_VARIABLE _identity_err)
+if(NOT _identity_rc EQUAL 0)
+  message(FATAL_ERROR "identity-import (-z) --mesh dump failed\n${_identity_out}${_identity_err}")
+endif()
+
+execute_process(
+  COMMAND "${EXE}" --dump-field "${OUT_DIR}/legacy_fresh_import.bmp"
+          --open "${FRESH_IMPORT_DESIGN}" --mesh "${BOX_PLATE_MESH}"
+  RESULT_VARIABLE _fresh_rc OUTPUT_VARIABLE _fresh_out ERROR_VARIABLE _fresh_err)
+if(NOT _fresh_rc EQUAL 0)
+  message(FATAL_ERROR "fresh-import (no meshImport block) --mesh dump failed\n${_fresh_out}${_fresh_err}")
+endif()
+
+# Rerun the fresh case once more: the -y rotation must be deterministic, not merely "different".
+execute_process(
+  COMMAND "${EXE}" --dump-field "${OUT_DIR}/legacy_fresh_import_2.bmp"
+          --open "${FRESH_IMPORT_DESIGN}" --mesh "${BOX_PLATE_MESH}"
+  RESULT_VARIABLE _fresh_rc2 OUTPUT_VARIABLE _fresh_out2 ERROR_VARIABLE _fresh_err2)
+if(NOT _fresh_rc2 EQUAL 0)
+  message(FATAL_ERROR "fresh-import rerun failed\n${_fresh_out2}${_fresh_err2}")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+                "${OUT_DIR}/legacy_fresh_import.bmp" "${OUT_DIR}/legacy_fresh_import_2.bmp"
+                RESULT_VARIABLE _fresh_rerun_compare)
+if(NOT _fresh_rerun_compare EQUAL 0)
+  message(FATAL_ERROR "fresh-import (-y) dump is not deterministic across reruns")
+endif()
+
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files
+                "${OUT_DIR}/legacy_fresh_import.bmp" "${OUT_DIR}/legacy_identity_import.bmp"
+                RESULT_VARIABLE _fresh_vs_identity_compare)
+if(_fresh_vs_identity_compare EQUAL 0)
+  message(FATAL_ERROR "fresh-import (no meshImport block) produced the SAME field dump as the "
+                      "explicit \"-z\" identity sentinel -- the D-E14-19 -y default did not apply")
 endif()

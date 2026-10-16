@@ -67,6 +67,37 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
                          std::optional<int64_t> maxTotalCells = std::nullopt,
                          std::optional<int64_t> maxSolidCells = std::nullopt);
 
+/// E14/M3 (D-E14-13): what one rasterizeMeshInto pass contributed. `solidCount` counts cells this
+/// pass turned from 0 to 1 (so N passes into one mask sum to the union's population); `parity
+/// Columns` counts columns whose jitter ladder never produced a balanced crossing set (the
+/// MESH_PARITY signal). Neither is a cap decision — the caps stay with voxelize().
+struct RasterizeStats {
+  int64_t solidCount{0};
+  int64_t parityColumns{0};
+};
+
+/// E14/M3 (D-E14-13) — the mesh → solid inner loop of voxelize(), with the grid GIVEN.
+///
+/// Rasterizes `mesh` into the EXISTING mask `solid` (length nx·ny·nz, x-fastest, cells already
+/// set stay set) over the grid whose origin is (ox, oy, oz) and whose edge length is dx. This is
+/// a pure EXTRACTION: the JITTERS ladder, the signed-winding intervals, the zEps collapse, the
+/// bucket-order-dependent stable_sort tie-break and the ascending-block counter reduction are
+/// carried verbatim, so voxelize() — now a thin wrapper that still derives the grid from its one
+/// mesh and still enforces both caps — is byte-identical to the pre-extraction code.
+///
+/// TRAP, recorded because it decides byte identity (D-E14-13): the `xyScale` / `denomEps`
+/// vertical-wall threshold is derived from the MESH bbox, NOT from the grid extent. Those are the
+/// same thing in voxelize() only because origin == bbox min there. It stays mesh-derived here, so
+/// a mesh rasterized into a LARGER given grid (M4's component bodies) keeps the exact threshold it
+/// would have had on its own.
+///
+/// Preconditions (the caller owns them; voxelize() checks them before calling): dx finite and > 0,
+/// nx/ny/nz ≥ 1, solid.size() == nx·ny·nz, and a finite mesh bbox. An empty mesh contributes
+/// nothing and returns {0, 0}.
+RasterizeStats rasterizeMeshInto(std::vector<uint8_t>& solid, const cryo::TriangleMesh& mesh,
+                                 double ox, double oy, double oz, int64_t nx, int64_t ny,
+                                 int64_t nz, double dx);
+
 // ---------------------------------------------------------------------------
 // E8/α — meshed IHS-slab augmentation (D-E8-1) + coverage geometry (D-E8-2/4).
 // 1:1 port of the src/engine/plate/voxelize.ts helpers (same arithmetic expressions).

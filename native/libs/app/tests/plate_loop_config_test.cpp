@@ -44,6 +44,17 @@ PlateSimInput baseInput() {
   body.d = 0.03;
   body.h = 0.002;
   body.power = 100.0;
+  // E14/M1 (D-E14-4): region watts are ABSOLUTE, so they must ride the same guarded scale
+  // branch as the body's own power or a scaled station under-applies / oversubscribes.
+  cryo::HeatRegionSpec hot;
+  hot.id = "gpu-0.hot";
+  hot.x = 0.004;
+  hot.y = 0.0075;
+  hot.w = 0.008;
+  hot.d = 0.015;
+  hot.h = 0.002;
+  hot.power = 60.0;
+  body.regions = {hot};
   in.sourceBodies = {body};
   return in;
 }
@@ -134,6 +145,9 @@ void instantiation() {
           "a scale-1 station carries the base load map byte-for-byte");
     check(s.input.sourceBodies.size() == 1 && s.input.sourceBodies[0].power == 100.0,
           "a scale-1 station carries the base body power untouched");
+    check(s.input.sourceBodies[0].regions.size() == 1 &&
+              s.input.sourceBodies[0].regions[0].power == 60.0,
+          "a scale-1 station carries the base REGION power untouched (no arithmetic at all)");
     check(s.input.mesh.positions == base.mesh.positions && s.input.voxelSize == base.voxelSize &&
               s.input.material.k == base.material.k && s.input.hCoolant == base.hCoolant &&
               s.input.Tcoolant == base.Tcoolant,
@@ -145,8 +159,15 @@ void instantiation() {
           "a scaled station multiplies the rect power: 120 -> 180.0");
     check(s.input.sourceBodies.size() == 1 && s.input.sourceBodies[0].power == 150.0,
           "a scaled station multiplies the body power: 100 -> 150.0");
+    check(s.input.sourceBodies[0].regions.size() == 1 &&
+              s.input.sourceBodies[0].regions[0].power == 90.0,
+          "a scaled station multiplies the region power too: 60 -> 90.0");
+    check(s.input.sourceBodies[0].regions[0].power <= s.input.sourceBodies[0].power,
+          "the scaled region stays within the scaled body (no synthetic oversubscription)");
     check(s.input.load.sources[0].label == std::optional<std::string>("die") &&
-              s.input.sourceBodies[0].id == "gpu-0",
+              s.input.sourceBodies[0].id == "gpu-0" &&
+              s.input.sourceBodies[0].regions[0].id == "gpu-0.hot" &&
+              s.input.sourceBodies[0].regions[0].w == 0.008,
           "scaling touches ONLY power — labels/ids/geometry ride verbatim");
   }
   // An empty scale vector ⇒ every station is the base input (a 1x1 loop IS the plain plate).

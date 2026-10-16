@@ -103,9 +103,9 @@ Thread count from the request spec and **cannot** change results — that is the
 ## D-N6 — N1.3 GPU architecture (probe blueprint transliterated to f64 CG)
 
 Kernels (GLSL, `GL_EXT_shader_explicit_arithmetic_types` f64, workgroup 256, fixed dispatch
-shapes, grid-stride, **no atomics**): `cg_stencil` (q = A·p via `nbTable i32[6n]`),
-`cg_update_xr` (x += αp, r −= αq; α from device scalar buffer), `cg_precond_dot1` (z = r/diag
-fused with r·z and r·r partials), `cg_dot1_pq`, `cg_dot2` (1 workgroup tree-reduces the fixed
+shapes, grid-stride, **no atomics**): `cg_stencil` (`q = A \cdot p` via `nbTable i32[6n]`),
+`cg_update_xr` (`x += \alpha p, r -= \alpha q`; α from device scalar buffer), `cg_precond_dot1` (z = r/diag
+fused with `r \cdot z` and `r \cdot r` partials), `cg_dot1_pq`, `cg_dot2` (1 workgroup tree-reduces the fixed
 1024 partials → `scalars[k]` — the probe's exact pattern), `cg_scalar` (1 thread: α or β),
 `cg_update_p`, `cg_true_residual`, `cg_init`. α/β never leave the device. One descriptor set
 (≈10 storage buffers + push constants {n, phase}), written once per solve; one pipeline per
@@ -201,7 +201,7 @@ sits on]; 2. lineLoss ∥ compressor ∥ hx ∥ captube [O] (hand anchors ported
 lineLoss.test.ts; **lineLoss.hpp exports singlePhaseDP/twoPhaseDP/ziviMeanDensity for the E1
 march — request R3**); 3. loopModel (evalCycleCore v1 fast path + v2 two-pass,
 capTubeConditions, pressureBounds, buildStatePoints) [O, **F review**] — carries
-SUCTION_P1_FLOOR, `P1 = max(Pe − ΔPsuc − evapDP, 0.6·Pe)`, viscosity fallbacks, SAT_EPS_K
+SUCTION_P1_FLOOR, `P_1 = \max(P_e - \Delta P_{suc} - evapDP, 0.6 \cdot P_e)`, viscosity fallbacks, SAT_EPS_K
 branch structure verbatim; 4. charge + report + warnings + env [O]; 5. singleStage + cascade +
 solveSystem [O, **F design + port review**].
 

@@ -12,7 +12,9 @@
 
 #ifdef CRYO_HAVE_COOLPROP
 #include <cmath>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include "cryo/app/app_state.hpp"  // AppState (the waterblock preset app-path assembly)
 #include "cryo/app/loadmap.hpp"    // applyPreset / PresetApplication (E8β meshed-preset app path)
 #include "cryo/plate/channels/supercritical/scTable.hpp"
@@ -562,17 +564,18 @@ void checkShowcasePresetAppPaths() {
 // `ratio` pairs failed deterministically here from the day they landed. The distinction the file
 // now makes explicitly:
 //
-//   * `jetMultiplier` IS cross-engine exact. It is closed-form correlation arithmetic on the pool
-//     state — no solve, no mesh — so both engines land on the same double. That is not assumed:
-//     this suite realizes 1.9409115734114488 and the web twin
-//     (src/domain/plate/designPresets.test.ts) asserts the same literal, and both were run.
-//   * the `ratio` scalars are NOT. They come out of the conduction solve and the peak-flux walk,
-//     where GCC-native and the TS engine converge to neighbouring — not identical — iterates.
-//     Measured separation at this tip: 1.72e-8 relative at 2 mm, 5.84e-10 relative at 1 mm. Far
-//     above ULP, far below anything physical. So the ratios are pinned to what NATIVE realizes,
-//     and the cross-engine claim is made as a stated criterion (kAppPathCrossEngineRel) instead of
-//     as a bitwise equality — which is the pattern the rest of the repo already uses for
-//     cross-engine solve-derived scalars (flooded_coolprop_test.cpp `runFloodedCase`).
+//   * `jetMultiplier` is closed-form correlation arithmetic on the pool state — no solve, no mesh.
+//     It is NOT pure arithmetic: jetChfRawMultiplier (libs/plate/src/channels/jetChf.cpp:221-233)
+//     is std::sqrt(2.0) and FOUR std::pow calls over zuberCHF, so its last digits belong to the
+//     libm build. Held to the battery's libm tier (kLibmRel), not to `==`.
+//   * the `ratio` scalars come out of the conduction solve and the peak-flux walk. They are pinned
+//     to what THIS engine realizes, at kAppPathRealizedRel — see that constant for why a bitwise
+//     pin against one machine's 17 digits was retired on 2026-09-27.
+//
+// This file makes NO cross-engine claim. Cross-engine parity was retired on 2026-08-04 (CLAUDE.md
+// § Open core / closed native): the engines are allowed to differ, and on this rig they do — web
+// realizes 1.0572662907569492 where native realizes 1.0572663089928529, an 8th-digit separation
+// nothing in either tree gates any more.
 //
 // Realized on the native app path at voxel 2 mm (deterministic — three consecutive runs of
 // cryostudio_solver_thread_test.exe printed identical 17-digit values):
@@ -580,9 +583,7 @@ void checkShowcasePresetAppPaths() {
 //   jet      : ratio 0.5447266755870519 =  54.47 % of the ceiling → below the margin threshold
 //   applied M = 1.9409115734114488 (uncapped, unfloored, f_arr = 1) ⇒ the ceiling is 1.94 × Zuber
 // and at voxel 1 mm: 1.0343136572192182 / 0.53290096848732471 at the identical M (the multiplier
-// is mesh-independent). The web engine's own realized 2 mm pair — the constants that used to sit
-// here — is 1.0572662907569492 / 0.5447266661915164; there is no web pin at 1 mm, so the two 1 mm
-// constants that used to sit here were never reproducible from anything in this tree.
+// is mesh-independent).
 // The correlation value is independently reproducible from Eq. (9) at this pool state
 // (ρf 1295.176, ρg 6.4316, hfg 198534.1, σ 1.3531e-2, Zuber 238540.07 W/m²) — see u1b-progress.md.
 //
@@ -591,10 +592,38 @@ void checkShowcasePresetAppPaths() {
 // under allExceptBase. So both new eligibility predicates — submerged, and one credited +z face
 // per column skyline — are identities on this rig, and the values above are unmoved by them.
 
-// The cross-engine separation the two `ratio` families are allowed. Not a physics tolerance: it is
-// the observed native-vs-web convergence gap (1.72e-8 at 2 mm) with two decades of headroom. A
-// credit that stopped firing, or landed on the wrong face family, moves these ratios by ~50 %.
-constexpr double kAppPathCrossEngineRel = 1e-6;
+// The separation the NATIVE engine's own `ratio` family is allowed against the reference values
+// recorded above. Retired 2026-09-27: these two scalars used to be pinned with `==`, i.e. bitwise,
+// against 17 digits minted on ONE machine (the original Windows/AMD dev box). That is the
+// "every machine must reproduce the reference box" rule the owner abandoned along with the
+// two-engine mirror, and it is not what the 2026-08-04 policy keeps: per-engine determinism means
+// this engine reproducing ITSELF on a given machine and backend, which is gated elsewhere and
+// separately (byte-identical reruns, thread-count replay, the determinism grep-guards). `ratio`
+// reaches these lines through CoolProp property evaluation, so its last two digits are a property
+// of the libm/CoolProp build, not of the solver: this box realizes the 2 mm pair 2.1e-14 relative
+// away from the minted values, which failed a bitwise pin on every machine except the mint.
+// 1e-9 is five decades above that noise and five decades below the ~50 % move a real regression
+// (a credit that stopped firing, or landed on the wrong face family) produces. What stays BITWISE
+// is only what is genuinely machine-independent: every boolean, the ratio/M identity and the
+// threshold predicates. `jetMultiplier` does NOT qualify — an earlier revision of this comment
+// called it pure arithmetic, which was wrong: jetChfRawMultiplier (jetChf.cpp:221-233) is
+// std::sqrt(2.0) and FOUR std::pow calls over zuberCHF, i.e. libm output. It is held to the
+// battery's libm tier below.
+constexpr double kAppPathRealizedRel = 1e-9;
+
+// The libm tier the battery already uses for correlation outputs (correlations_test.cpp:65):
+// libm-derived values within 2e-13 REL, pure +-*/sqrt intermediates bit-exact.
+constexpr double kLibmRel = 2e-13;
+
+// |a − ref| ≤ rel·|ref|, reported with the realized 17-digit value so a drift is diagnosable and
+// a deliberate re-mint never needs a debugger.
+bool withinRel(double a, double ref, double rel) { return std::abs(a - ref) <= rel * std::abs(ref); }
+std::string realized(const char* what, double a, double ref) {
+  std::ostringstream os;
+  os << what << " realized " << std::setprecision(17) << a << " vs reference " << ref
+     << " (rel " << std::setprecision(3) << std::abs(a - ref) / std::abs(ref) << ")";
+  return os.str();
+}
 void checkPoolPresetAppPath() {
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
   std::optional<cryo::PlateSimInput> plainIn;
@@ -634,21 +663,20 @@ void checkPoolPresetAppPath() {
   check(jetChf.evaluable && jetChf.jetApplied && !jetChf.jetCapped && !jetChf.jetFloored,
         "app-path jet: the credit is APPLIED, and is the correlation's own value (not the cap, "
         "not the floor)");
-  check(jetChf.jetMultiplier == 1.9409115734114488,
-        "app-path jet: realized M == 1.9409115734114488");
+  const std::string mMsg = "app-path jet: realized M 1.9409115734114488 to the libm tier — " +
+                           realized("M", jetChf.jetMultiplier, 1.9409115734114488);
+  check(withinRel(jetChf.jetMultiplier, 1.9409115734114488, kLibmRel), mMsg.c_str());
 
   // The realized margins, and the ARITHMETIC that ties them: the fully flooded, full-footprint
   // array covers the governing +z family, so the credited ratio is exactly the plain ratio divided
   // by M. A no-op credit or a credit stamped on a side/bottom face breaks this identity.
-  check(plainChf.ratio == 1.0572663089928529 && jetChf.ratio == 0.5447266755870519,
-        "app-path: realized NATIVE CHF ratios 105.73 % (jet-less) -> 54.47 % (jet)");
-  // The web engine's own realized pair, held to a stated criterion rather than to bitwise
-  // equality — the two engines agree on this rig to 1.72e-8 relative, and that is the claim.
-  check(std::abs(plainChf.ratio - 1.0572662907569492) <=
-                kAppPathCrossEngineRel * 1.0572662907569492 &&
-            std::abs(jetChf.ratio - 0.5447266661915164) <=
-                kAppPathCrossEngineRel * 0.5447266661915164,
-        "app-path: the native ratios agree with the web engine's realized pair to 1e-6 relative");
+  const std::string chfMsg2mm =
+      "app-path: NATIVE CHF ratios 105.73 % (jet-less) -> 54.47 % (jet), to 1e-9 relative — " +
+      realized("plain", plainChf.ratio, 1.0572663089928529) + "; " +
+      realized("jet", jetChf.ratio, 0.5447266755870519);
+  check(withinRel(plainChf.ratio, 1.0572663089928529, kAppPathRealizedRel) &&
+            withinRel(jetChf.ratio, 0.5447266755870519, kAppPathRealizedRel),
+        chfMsg2mm.c_str());
   check(std::abs(plainChf.ratio / jetChf.jetMultiplier - jetChf.ratio) < 1e-12,
         "app-path: the jet ratio IS the jet-less ratio over the applied multiplier");
   check(plainChf.ratio > 1.0 && jetChf.ratio < 0.7,
@@ -668,15 +696,19 @@ void checkPoolPresetAppPath() {
   if (plainFine.solveForFloodedChf.has_value() && jetFine.solveForFloodedChf.has_value()) {
     const auto& plainFineChf = *plainFine.solveForFloodedChf;
     const auto& jetFineChf = *jetFine.solveForFloodedChf;
-    check(plainFineChf.ratio == 1.0343136572192182 &&
-              jetFineChf.ratio == 0.53290096848732471,
-          "app-path 1 mm: realized NATIVE CHF ratios 103.43 % (jet-less) -> 53.29 % (jet)");
+    const std::string chfMsg1mm =
+        "app-path 1 mm: NATIVE CHF ratios 103.43 % (jet-less) -> 53.29 % (jet), to 1e-9 "
+        "relative — " +
+        realized("plain 1 mm", plainFineChf.ratio, 1.0343136572192182) + "; " +
+        realized("jet 1 mm", jetFineChf.ratio, 0.53290096848732471);
+    check(withinRel(plainFineChf.ratio, 1.0343136572192182, kAppPathRealizedRel) &&
+              withinRel(jetFineChf.ratio, 0.53290096848732471, kAppPathRealizedRel),
+          chfMsg1mm.c_str());
     check(std::abs(plainFineChf.ratio / jetFineChf.jetMultiplier - jetFineChf.ratio) < 1e-12,
           "app-path 1 mm: the jet ratio IS the jet-less ratio over the applied multiplier");
     check(jetFineChf.jetApplied &&
-              jetFineChf.jetMultiplier == 1.9409115734114488,
-          "app-path 1 mm: the same jet credit is applied — the multiplier is mesh-independent, "
-          "and it is the ONE app-path scalar that is bitwise equal across the two engines");
+              withinRel(jetFineChf.jetMultiplier, 1.9409115734114488, kLibmRel),
+          "app-path 1 mm: the same jet credit is applied — the multiplier is mesh-independent");
   }
 
   // The disclosure surface. The two standing transfers (confined→unconfined configuration, and

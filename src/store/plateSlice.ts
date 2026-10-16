@@ -15,6 +15,7 @@ import {
   selectEffectiveChannelSpec,
   selectEffectiveFloodedSpec,
   selectEffectiveTcoolant,
+  selectFaceLoadBlock,
   selectTotalLoad,
 } from './plateInput';
 import {
@@ -231,8 +232,18 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
     },
     importPlateMesh: (mesh, name) => {
       const state = get();
+      // D-E14-19 (Q1, owner 2026-09-26): "anything that loads a STL/STEP loads by -y by
+      // default." Mirrors the desktop app's fresh-import override (geometry_panel.cpp) at
+      // the call-site layer, NOT inside importPlateMeshState itself -- that function is the
+      // direct mirror of AppState::importPlateMesh, which resets a fresh import to the
+      // STRUCT default (identity `-z`, app_state.cpp:1616 `MeshImportSettings{}`) and is
+      // untouched by E14. keepSettings is mirrored here (computed from the PRE-call plate
+      // state, matching importPlateMeshState's own internal check) so we know, before the
+      // call, whether this landing is fresh or a re-import that keeps saved settings.
+      const keepSettings = name === state.plate.expectedMeshName || name === state.plate.meshName;
+      const imported = importPlateMeshState(state.plate, mesh, name);
       set({
-        plate: importPlateMeshState(state.plate, mesh, name),
+        plate: keepSettings ? imported : updatePlateMeshImport(imported, { loadFace: '-y' }),
         plateInputRevision: state.plateInputRevision + 1,
       });
     },
@@ -247,7 +258,20 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
       const state = get();
       const { plateInputRevision } = state;
       const input = derivePlateInput(state);
-      if (!input) return;
+      if (!input) {
+        const faceBlock = selectFaceLoadBlock(state.plate.load);
+        if (state.plate.mesh && faceBlock && !state.plate.running) {
+          set({
+            plate: {
+              ...state.plate,
+              result: errorResult(faceBlock),
+              resultPresentationProvenance: null,
+              progress: null,
+            },
+          });
+        }
+        return;
+      }
       // Coupled routing (D-V5-2 / D-V6-3): a From-cycle flooded pool is bound by the attached cycle,
       // not just the plate — re-solve the CYCLE. AUTOMATIC (no toggle) when the pool state came from
       // the cycle: wettedMode floodedPool ∧ channels.source fromCycle ∧ input.flooded resolved

@@ -65,8 +65,8 @@ ojson portRegionToOjson(const std::optional<PortRegion>& region) {
   return j;
 }
 
-// LoadMap -> ordered_json { sources: [ {x,y,w,d,power,label?,contactResistance?,tec?} ] } in the
-// HeatSourceRect field order (optional keys emitted only when present). Mirrors the web
+// LoadMap -> ordered_json { sources: [...] } in HeatSourceRect field order, including optional
+// label/contact/TEC/TIM/face keys only when present. Mirrors the web
 // serializeDesignFile, which stringifies the raw HeatSourceRect (tec rides on the load subtree).
 ojson loadMapToOjson(const LoadMap& load) {
   ojson sources = ojson::array();
@@ -99,6 +99,9 @@ ojson loadMapToOjson(const LoadMap& load) {
     // only when present so absent ⇒ byte-identical to pre-E8. Mirrors the web raw serialization.
     if (s.tim1R.has_value()) sj["tim1R"] = *s.tim1R;
     if (s.tim2R.has_value()) sj["tim2R"] = *s.tim2R;
+    // E14 (D-E14-6): the app writer owns this optional key, including for fresh/renamed sources
+    // that cannot inherit it from a matched backing-document node. Absent stays byte-identical.
+    if (s.face.has_value()) sj["face"] = std::string(toString(*s.face));
     sources.push_back(std::move(sj));
   }
   ojson j = ojson::object();
@@ -647,12 +650,35 @@ ojson plateSectionToOjson(const PlateLabState& p) {
       e["power"] = b.power;
       // E13/P1 (D-E13-7): per-body material, the plate.material key order, present-IFF-set.
       if (b.material.has_value()) {
-        ojson mat = ojson::object();
-        mat["name"] = b.material->name;
-        mat["k"] = b.material->k;
-        if (b.material->density.has_value()) mat["density"] = *b.material->density;
-        if (b.material->cp.has_value()) mat["cp"] = *b.material->cp;
-        e["material"] = std::move(mat);
+        // NAMED bodyMat, not mat: it would shadow the plate-material `mat` at the top of this
+        // function, which MSVC /W4 reports as C4456 and /WX turns into a build error. GCC's
+        // -Wall -Wextra does not include -Wshadow, so the MSVC portability gate is the only
+        // thing that sees it. Same keys, same order, same bytes.
+        ojson bodyMat = ojson::object();
+        bodyMat["name"] = b.material->name;
+        bodyMat["k"] = b.material->k;
+        if (b.material->density.has_value()) bodyMat["density"] = *b.material->density;
+        if (b.material->cp.has_value()) bodyMat["cp"] = *b.material->cp;
+        e["material"] = std::move(bodyMat);
+      }
+      // E14/M1 (D-E14-3): heat regions, emitted AFTER `material` (the struct's declaration
+      // order), present-IFF-non-empty — a region-less body emits NO key, so every pre-E14
+      // design serializes byte-identically. Fixed key order per entry (the struct order).
+      if (!b.regions.empty()) {
+        ojson regions = ojson::array();
+        for (const HeatRegionSpec& g : b.regions) {
+          ojson rg = ojson::object();
+          rg["id"] = g.id;
+          rg["x"] = g.x;
+          rg["y"] = g.y;
+          rg["z"] = g.z;
+          rg["w"] = g.w;
+          rg["d"] = g.d;
+          rg["h"] = g.h;
+          rg["power"] = g.power;
+          regions.push_back(std::move(rg));
+        }
+        e["regions"] = std::move(regions);
       }
       arr.push_back(std::move(e));
     }

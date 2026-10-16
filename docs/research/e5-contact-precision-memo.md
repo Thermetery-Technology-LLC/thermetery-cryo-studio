@@ -7,7 +7,7 @@ upgraded by the user to also carry a productization recommendation. **Engine cod
 in this lane** (forbidden); every number below comes from the *shipped* engine driven headless
 through `scripts/lib/loadEngine.mjs`. Scratch harness: `…/scratchpad/e5-memo/` (not shipped).
 
-**Verdict:** The shipped lumped model (`Tj = TbaseAvg + q″·R″`, full stack applied at die flux on a
+**Verdict:** The shipped lumped model (`T_j = T_{baseAvg} + q'' \cdot R''`, full stack applied at die flux on a
 flat plate) is **materially biased for any real die under a lid, and grossly biased at
 extreme-overclocking power**. It **overstates** junction temperature — worst case measured
 **+24 K** on a Threadripper CCD at 150 W/CCD. The error is driven by the IHS through-thickness
@@ -19,7 +19,7 @@ per-source junction decoration reduced to TIM1 (die-flux) + TIM2 (post-spread). 
 
 ---
 
-## 0. Headline numbers (ΔTj = Tj_lumped − Tj_reference; positive ⇒ lumped runs hot)
+## 0. Headline numbers (`\Delta T_j = T_{j,\text{lumped}} - T_{j,\text{reference}}`; positive ⇒ lumped runs hot)
 
 | Case | Source | flux q″ (W/mm²) | h (W/m²K) | ΔTj lumped−ref |
 |---|---|---|---|---|
@@ -46,7 +46,7 @@ E5/α ships `Tj = TbaseAvg_source + (P/(w·d))·R″·1e-6`: it collapses the wh
 That lumping ignores four things, all of which this memo quantifies:
 
 - **(a) lateral spreading inside the IHS** — a small die under a big copper lid does not push its heat
-  straight down through the lid; it spreads sideways first, so the through-thickness term `R″_IHS = t/k`
+  straight down through the lid; it spreads sideways first, so the through-thickness term `R''_{IHS} = t/k`
   charged at die flux is largely fictitious;
 - **(b) reduced plate-side constriction** — the plate really sees the *spread* (much larger) footprint,
   so its own constriction resistance under the die is far smaller than the flat-plate solve reports;
@@ -89,8 +89,8 @@ shipped one.
 ### 2.2 Construction sanity — the 1-D limit
 
 With a full-footprint uniform load (no spreading possible), the composite must add exactly the 1-D slab
-resistance q″·t/k. Measured: TbaseAvg(composite) − TbaseAvg(flat) = **1.2768 K** vs analytic
-q″·t/k = **1.2821 K**, ratio **0.996**. The voxelised composite reproduces 1-D conduction to 0.4 %.
+resistance `q'' \cdot t/k`. Measured: `T_{baseAvg}(\text{composite}) - T_{baseAvg}(\text{flat})` = **1.2768 K** vs analytic
+`q'' \cdot t/k` = **1.2821 K**, ratio **0.996**. The voxelised composite reproduces 1-D conduction to 0.4 %.
 
 ### 2.3 Exact solver inputs (so every number reproduces)
 
@@ -141,10 +141,10 @@ For each source, at each h:
   Read `contactSources[i].junctionTemp` = `TbaseAvg_flat + q″·R″_full·1e-6` = **Tj_lumped**.
 - **REFERENCE:** composite + per-source `contactResistance = R″_TIM1` only. Then
   `contactSources[i].TbaseAvg` = the **IHS-underside temperature under the die**, and
-  `junctionTemp` = that + q″·R″_TIM1 (TIM1 physically sits at the die footprint, before spreading).
+  `junctionTemp` = that + `q'' \cdot R''_{TIM1}` (TIM1 physically sits at the die footprint, before spreading).
   TIM2 is added back on top (the fused-copper composite omits its resistance) — **two ways**:
-  - **pre-spread** (upper bound, = what lumped does): q″·R″_TIM2 at die flux;
-  - **post-spread** (lower bound): (q″ / spreadRatio)·R″_TIM2 over the enlarged footprint.
+  - **pre-spread** (upper bound, = what lumped does): `q'' \cdot R''_{TIM2}` at die flux;
+  - **post-spread** (lower bound): `(q'' / spreadRatio) \cdot R''_{TIM2}` over the enlarged footprint.
 
 Two error measures are reported:
 
@@ -152,8 +152,8 @@ Two error measures are reported:
   IHS spreading + plate-constriction relief + IHS coupling. *Measured directly, no spread estimate.*
 - **ΔTj_post** = Tj_lumped − Tj_ref(TIM2 post-spread) = ΔTj_pre + the TIM2-position component **(d)**.
 
-By identity, ΔTj_pre = q″·R″_IHS − (T_ihs_underside − TbaseAvg_flat): the lumped model charges the full
-1-D IHS slab (q″·R″_IHS); reality charges only the measured underside-minus-base difference.
+By identity, `\Delta T_{j,\text{pre}} = q'' \cdot R''_{IHS} - (T_{\text{ihs,underside}} - T_{baseAvg,flat})`: the lumped model charges the full
+1-D IHS slab (`q'' \cdot R''_{IHS}`); reality charges only the measured underside-minus-base difference.
 
 ---
 
@@ -278,7 +278,7 @@ designated die (composite = IHS+plate path, flat = plate-only path):
 The lid adds **~2.2 K** of cross-talk to a central CCD that the lumped decoration cannot represent. This
 is a *component within* ΔTj (it raises the reference underside temperature, partially offsetting the
 spreading benefit — which is why ΔTj_pre for a CCD, 15.7 K, is even *larger* than the fictitious 1-D IHS
-charge q″·R″_IHS = 13.7 K: the spreading relief of the plate constriction more than pays for the extra
+charge `q'' \cdot R''_{IHS}` = 13.7 K: the spreading relief of the plate constriction more than pays for the extra
 2 mm of copper). For the **low-flux A100 HBMs**, the IHS coupling from the hot GPU die actually
 **outweighs** their tiny own spreading, driving ΔTj_pre slightly **negative** (−0.1 K) — the one place the
 lumped model is anti-conservative, but only by tenths of a kelvin.
@@ -301,7 +301,7 @@ offsets spreading) but does not change the sign or the order of magnitude: the l
 junction than reality. For a *pass/fail* validation that is the "safe" direction, but the magnitude
 (15–24 K at XOC) makes a feasible design look infeasible and grossly mis-sizes the cooling requirement.
 
-**Mechanism (the crux):** for a small high-power die under a big copper lid, the term `q″·R″_IHS`
+**Mechanism (the crux):** for a small high-power die under a big copper lid, the term `q'' \cdot R''_{IHS}`
 (die-flux × 1-D slab resistance) is **almost entirely fictitious** — the heat spreads sideways through the
 lid and barely traverses it at die flux. Charging a 150 W CCD 13.7 K for 3 mm of copper it mostly flows
 *around* is the single biggest error; the plate-constriction relief (~2 K) and TIM2-at-die-flux (~4.6 K)
@@ -351,7 +351,7 @@ TIM2 becomes a **post-spread** decoration.
   `Tj = T_die_underside(composite) + q″·R″_TIM1·1e-6 + (q″ / spreadRatio)·R″_TIM2·1e-6`,
   where `T_die_underside` is the mean base T under the die on the composite (**already** computed by the
   α `contactSources` machinery when the die rect carries R″_TIM1), and `spreadRatio = A_eff/A_die` from
-  the solved interface flux (`A_eff = (Σq)²/Σq²`, deterministic — demonstrated in `run.mjs::interfaceSpread`,
+  the solved interface flux (`A_{eff} = (\Sigma q)^2 / \Sigma q^2`, deterministic — demonstrated in `run.mjs::interfaceSpread`,
   energy-balanced to 300.00 W). If a deterministic A_eff is judged too subtle for v1, ship the geometric
   cone `(w+2t)(d+2t)` clamped to the lid area (conservative per §5) and bracket in the UI.
 - **UI surface:** the existing β "stack calculator" already knows the IHS thickness/k — that term feeds

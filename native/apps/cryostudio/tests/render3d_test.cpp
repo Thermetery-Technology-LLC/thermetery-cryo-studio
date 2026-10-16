@@ -485,6 +485,132 @@ void testCadPreviewTint() {
         "tint: the untinted ghost path is unchanged (still fainter than the visible surface)");
 }
 
+// --------------------------------------------------------------------------------------------
+// E14/M5 — pickVoxelFace: the sibling DDA that also names the entered face.
+// --------------------------------------------------------------------------------------------
+void testPickVoxelFace() {
+  using cryostudio::pickVoxelFace;
+  using cryostudio::pickVoxelRay;
+  using cryostudio::VoxelFacePick;
+  const int n = 7;
+  const auto grid = cubeGrid(n, 1.0);  // a solid unit-cell box spanning [0,7]^3
+
+  // (i) six axis-aligned camera positions x a 7x7 probe grid = 294 (face, cell) assertions, each
+  // an EXACT ==, plus the sibling gate against pickVoxelRay on every one of them.
+  struct View {
+    std::array<double, 3> dir;
+    std::int32_t face;  // the OUTWARD normal of the face the ray enters through
+    int axis;           // the axis the camera is offset along
+    double side;        // -1 = camera below the min face, +1 = above the max face
+  };
+  const View views[6] = {
+      {{1, 0, 0}, 0, 0, -1}, {{-1, 0, 0}, 1, 0, +1}, {{0, 1, 0}, 2, 1, -1},
+      {{0, -1, 0}, 3, 1, +1}, {{0, 0, 1}, 4, 2, -1}, {{0, 0, -1}, 5, 2, +1},
+  };
+  int probes = 0;
+  bool faceOk = true, cellOk = true, siblingOk = true, tOk = true;
+  for (const View& view : views) {
+    const int a0 = (view.axis + 1) % 3;
+    const int a1 = (view.axis + 2) % 3;
+    for (int p = 0; p < n; ++p) {
+      for (int q = 0; q < n; ++q) {
+        std::array<double, 3> origin{};
+        origin[static_cast<std::size_t>(view.axis)] = view.side < 0 ? -5.0 : 12.0;
+        origin[static_cast<std::size_t>(a0)] = p + 0.5;
+        origin[static_cast<std::size_t>(a1)] = q + 0.5;
+        const VoxelFacePick hit = pickVoxelFace(origin, view.dir, grid.grid, grid.solid, -1);
+        // The boundary cell of the column the probe sits in.
+        std::array<int, 3> cellIjk{};
+        cellIjk[static_cast<std::size_t>(view.axis)] = view.side < 0 ? 0 : n - 1;
+        cellIjk[static_cast<std::size_t>(a0)] = p;
+        cellIjk[static_cast<std::size_t>(a1)] = q;
+        const std::int32_t expect = cellIjk[0] + n * (cellIjk[1] + n * cellIjk[2]);
+        if (hit.dir != view.face) faceOk = false;
+        if (hit.cell != expect) cellOk = false;
+        if (hit.cell != pickVoxelRay(origin, view.dir, grid.grid, grid.solid, -1))
+          siblingOk = false;
+        if (std::fabs(hit.t - 5.0) > 1e-12) tOk = false;  // 5 m from -5 to 0, and 12 to 7
+        ++probes;
+      }
+    }
+  }
+  check(probes == 294, "pickVoxelFace: 6 views x 7x7 probes = 294 assertions");
+  check(faceOk, "pickVoxelFace: every probe returns the analytic entered face (==)");
+  check(cellOk, "pickVoxelFace: every probe returns the analytic boundary cell (==)");
+  check(siblingOk, "pickVoxelFace.cell is element-for-element pickVoxelRay (the sibling gate)");
+  check(tOk, "pickVoxelFace: the entry parameter t is the analytic slab distance");
+
+  // Bit-stable across reruns.
+  const VoxelFacePick a = pickVoxelFace({-5.0, 3.5, 3.5}, {1, 0, 0}, grid.grid, grid.solid, -1);
+  const VoxelFacePick b = pickVoxelFace({-5.0, 3.5, 3.5}, {1, 0, 0}, grid.grid, grid.solid, -1);
+  check(a.cell == b.cell && a.dir == b.dir && a.t == b.t, "pickVoxelFace is bit-stable");
+
+  // (ii) a ray entering through the +x slab returns dir == 1.
+  const VoxelFacePick plusX =
+      pickVoxelFace({12.0, 3.5, 3.5}, {-1, 0, 0}, grid.grid, grid.solid, -1);
+  check(plusX.dir == 1, "a ray entering through the +x slab returns dir == 1");
+
+  // (ii) a ray ORIGINATING INSIDE the AABB gets the documented no-entry-face sentinel, not a
+  // wrong face — its first cell was never entered through anything.
+  const VoxelFacePick inside =
+      pickVoxelFace({3.5, 3.5, 3.5}, {1, 0, 0}, grid.grid, grid.solid, -1);
+  check(inside.cell == 3 + n * (3 + n * 3), "inside-origin ray still returns its own cell");
+  check(inside.dir == -1, "inside-origin ray returns the no-entry-face sentinel (-1)");
+  check(inside.t == 0.0, "inside-origin ray enters its first cell at t = 0");
+
+  // An inside-origin ray that has to WALK does get a face, from the first crossing it makes.
+  std::vector<std::uint8_t> carved = grid.solid;
+  for (int k = 0; k < n; ++k)
+    for (int j = 0; j < n; ++j)
+      for (int i = 0; i < n; ++i)
+        if (i >= 3) carved[static_cast<std::size_t>(i + n * (j + n * k))] = 0;
+  const VoxelFacePick walked =
+      pickVoxelFace({3.5, 3.5, 3.5}, {-1, 0, 0}, grid.grid, carved, -1);
+  check(walked.cell == 2 + n * (3 + n * 3) && walked.dir == 1,
+        "an inside-origin ray that walks reports the face it crossed (+x of the next cell)");
+
+  // A miss carries the sentinel too.
+  const VoxelFacePick miss =
+      pickVoxelFace({-5.0, 3.5, 3.5}, {-1, 0, 0}, grid.grid, grid.solid, -1);
+  check(miss.cell == -1 && miss.dir == -1, "a miss returns {-1, -1}");
+
+  // The cutoff behaves exactly like pickVoxelRay's (the divergence is inherited, not invented —
+  // which is why the M5 readout refuses to run under a cutoff at all).
+  const auto g4 = cubeGrid(4, 1.0);
+  const VoxelFacePick cut = pickVoxelFace({1.5, 1.5, 10.0}, {0, 0, -1}, g4.grid, g4.solid, 2);
+  check(cut.cell == pickVoxelRay({1.5, 1.5, 10.0}, {0, 0, -1}, g4.grid, g4.solid, 2),
+        "pickVoxelFace inherits the cutoff behaviour of pickVoxelRay exactly");
+  check(cut.dir == 5, "the cutoff pick still names the face it crossed into the cell through");
+}
+
+// (iv) CadSurfaceRef::bodyIndex is inert in the raster: an ABSENT one leaves every pixel
+// unchanged, and a PRESENT one changes nothing either (the renderer never reads it).
+void testBodyIndexIsInert() {
+  using cryostudio::CadSurfaceRef;
+  using cryostudio::renderCadPreview3D;
+  const cryo::TriangleMesh q = quad(-0.5, -0.5, 0.5, 0.5, 0.0);
+  const std::array<double, 3> mn{-0.5, -0.5, -0.5};
+  const std::array<double, 3> mx{0.5, 0.5, 0.5};
+  const int w = 160, h = 120;
+  const std::vector<CadSurfaceRef> plain{CadSurfaceRef{&q.positions, false}};
+  std::vector<CadSurfaceRef> tagged{CadSurfaceRef{&q.positions, false}};
+  tagged[0].bodyIndex = 7;
+  check(renderCadPreview3D(plain, mn, mx, w, h, 35.0, 45.0) ==
+            renderCadPreview3D(tagged, mn, mx, w, h, 35.0, 45.0),
+        "bodyIndex is inert: the CAD raster is byte-identical with and without it");
+  // And the shipped shape is preserved: ONE owned surface per body, 12 triangles each
+  // (cad_plan.cpp) — the E13/P2-GUI (v) pin, restated against the new bodyIndex tagging.
+  const std::vector<cryo::SourceBodySpec> bodies{die("gpu-0", 0.0, 0.0, 0.01, 0.01, 0.002),
+                                                 die("gpu-1", 0.02, 0.0, 0.01, 0.01, 0.003)};
+  const auto plan = cryostudio::ui::buildCadPlan(&q, {}, {}, bodies, std::nullopt);
+  check(plan.surfaces.size() == 3 && plan.sourceBodyFirst == 1,
+        "bodyIndex: 2 bodies add 2 surfaces after the merged shell");
+  std::size_t tris = 0;
+  for (std::size_t i = plan.sourceBodyFirst; i < plan.surfaces.size(); ++i)
+    tris += plan.surfaces[i].positions->size() / 9;
+  check(tris == 24, "bodyIndex: 2 bodies add 24 triangles across 2 surfaces");
+}
+
 }  // namespace
 
 int main() {
@@ -499,6 +625,8 @@ int main() {
   testCursorRayCenter();
   testPickVoxelRay();
   testPickSurfaceVoxelAlignsWithRender();
+  testPickVoxelFace();
+  testBodyIndexIsInert();
   if (failures == 0) std::printf("render3d_test: OK\n");
   return failures == 0 ? 0 : 1;
 }

@@ -38,6 +38,15 @@ struct CadSurfaceRef {
   // Declared LAST with a `{}` default (the E5α arity-stability rule) so the existing positional
   // brace-init sites (`{&mesh.positions, false}`) stay valid.
   std::optional<std::array<float, 4>> tint{};
+  // E14/M5: WHICH object this surface IS, for the pre-solve hover readout. ABSENT ⇒ unattributed
+  // — the merged solve mesh, i.e. "the plate". PRESENT ⇒ an index whose meaning is the surface's
+  // ROLE inside the CadPlan it came from: below `CadPlan::sourceBodyFirst` it is the split
+  // COMPONENT index (the same index space `MeshImportSettings::hiddenBodies` persists); at or
+  // above it, the index into the `sourceBodies` array the plan was built from. Declared LAST with
+  // a `{}` default — the E5α arity rule, with the `tint{}` precedent directly above — so every
+  // existing positional brace-init site stays valid. The raster NEVER reads it, so every
+  // render3d pixel probe is byte-unchanged (M5 acceptance (iv)).
+  std::optional<int> bodyIndex{};
 };
 
 // Orbit camera shared by the voxel splat and the CAD raster so a CAD overlay aligns with the
@@ -116,6 +125,33 @@ std::int32_t pickVoxelRay(const std::array<double, 3>& origin, const std::array<
                           const cryo::VoxelGridInfo& grid, const std::vector<std::uint8_t>& solid,
                           int maxLayers);
 
+// --------------------------------------------------------------------------------------------
+// E14/M5 (D-E14-5 idiom): pickVoxelFace is a SIBLING of pickVoxelRay, never an edit. It walks the
+// identical Amanatides–Woo DDA and additionally names the face the ray ENTERED the hit cell
+// through — the information the shipped picker throws away (the loop at render3d.cpp takes the
+// winning branch but stores no axis index, and the slab test does `tEntry = max(tEntry, t1)` with
+// no axis tracking). `cell` is element-for-element the pickVoxelRay answer; the gate in
+// render3d_test asserts that over a probe grid rather than trusting the duplication.
+//
+// `dir` is the shipped `cryo::conduction::BoundaryFaces::dir` convention — and therefore
+// `cryo::LoadFaceDir` — 0:-x 1:+x 2:-y 3:+y 4:-z 5:+z, naming the OUTWARD normal of the entered
+// face.
+//
+// NO-ENTRY-FACE SENTINEL: `dir == -1`. `tEntry` is initialised to 0.0, so a ray whose ORIGIN
+// already lies inside the grid AABB never crosses an entry face for its FIRST cell; when the hit
+// is that first cell there is no face to name, and -1 is returned rather than a fabricated one.
+// A miss (`cell == -1`) carries `dir == -1` too. The cutoff caveat on pickVoxelRay above applies
+// here verbatim — which is why the M5 readout refuses to run under a cutoff at all.
+// Pure; unit-tested (render3d_test).
+struct VoxelFacePick {
+  std::int32_t cell{-1};  // linear index (i + nx*(j + ny*k)), -1 on a miss
+  std::int32_t dir{-1};   // entered face, BoundaryFaces::dir convention; -1 = no entry face
+  double t{0.0};          // ray parameter at which `cell` is entered (0 when the origin is in it)
+};
+VoxelFacePick pickVoxelFace(const std::array<double, 3>& origin, const std::array<double, 3>& dir,
+                            const cryo::VoxelGridInfo& grid, const std::vector<std::uint8_t>& solid,
+                            int maxLayers);
+
 // Convenience compose (cursorRay → pickVoxelRay) for the interactive viewport: the surface voxel
 // under pixel (px, py), or -1 on a miss. `cam` MUST be the camera renderSurface3D built for the
 // frame (same center/extent/size/orbit) so the pick aligns with the drawn field.
@@ -141,6 +177,14 @@ std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& 
                                                     double elevationDeg = 33.0, int maxLayers = -1,
                                                     const std::vector<CadSurfaceRef>* cadOverlay =
                                                         nullptr);
+
+// E14/M5: the camera renderCadPreview3D frames the pre-solve preview with, hoisted out of it so
+// the hover PICK and the RASTER share ONE framing by construction (the projection-sharing rule
+// projectScreenPoint already applies to the section heightfield). Bounds are the world-space box
+// the preview is fit to; the extent floor (1e-4 m) and the center expression are the shipped ones.
+OrbitCamera makeCadPreviewCamera(const std::array<double, 3>& boundsMin,
+                                 const std::array<double, 3>& boundsMax, int w, int h,
+                                 double azimuthDeg, double elevationDeg);
 
 // Pre-solve CAD preview: the translucent `surfaces` over a cleared dark background, framed by the
 // world-space bbox [boundsMin, boundsMax], from the (az, el) orbit. The native mirror of the web

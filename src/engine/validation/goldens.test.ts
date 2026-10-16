@@ -144,8 +144,11 @@ describe('validation ledger — golden byte-gate', () => {
         }
 
         // Same environment: NODE_MAJOR/platform read back from the fixture so
-        // the byte comparison is about numerics, not the environment (a
-        // genuine Node bump is caught by the field diff).
+        // the byte comparison is about numerics, not the environment. NOTE: a Node-major change
+        // is NOT caught here — line below passes the fixture's own nodeMajor into buildExpected,
+        // so that leaf matches by construction. It surfaces as numeric drift instead. Do not
+        // "fix" this by feeding process.versions.node in: that reinstates cross-machine byte
+        // conformance, retired on 2026-08-04.
         const actual = canonicalStringify(buildExpected(gcase, props, fx.nodeMajor, fxPlatform), 0);
 
         if (actual !== expectedText) {

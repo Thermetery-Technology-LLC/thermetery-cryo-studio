@@ -361,6 +361,9 @@ async function main() {
   const props = await propsMod.getProps();
   const runner = await loadModule('src/engine/validation/caseRunner.ts');
   const goldens = await loadModule('src/engine/validation/goldens.ts');
+  // Off the minting environment the byte compare is not the gate — the TOLERANCE gate is, exactly
+  // as src/engine/validation/goldens.test.ts:100-141 does it. Same helpers, same gates object.
+  const parity = await loadModule('src/engine/validation/parity.ts');
 
   const current = runner.currentEngineBlock();
 
@@ -392,23 +395,73 @@ async function main() {
       continue;
     }
 
+    const expectedPath = path.join(EXPECTED_DIR, `${gcase.caseId}.json`);
+    const exists = existsSync(expectedPath);
+
+    // --check reads the provenance fields BACK from the committed fixture, so the byte comparison
+    // is about NUMERICS and not about which machine is running it. Stamping the live
+    // process.versions.node / process.platform into the payload (as this script did until
+    // 2026-09-27) made every fixture differ on the environment leaf the moment anyone ran it off
+    // the minting box, and then reported that difference as "Numeric drift ... without an
+    // engine-version bump" — a false accusation that took `npm run goldens:check` and therefore
+    // `npm run gates:web` down for every other machine. Demanding that every machine reproduce
+    // the minting box was retired with the two-engine mirror (CLAUDE.md § Open core / closed
+    // native); what survives is per-environment byte identity, which is exactly what this now
+    // tests. src/engine/validation/goldens.test.ts:143-149 has always done it this way.
+    const committed = exists ? readFileSync(expectedPath, 'utf8') : null;
+    const committedProvenance = committed ? JSON.parse(committed) : null;
+    const stampNode = mode === 'check' && committedProvenance
+        ? (committedProvenance.nodeMajor ?? NODE_MAJOR)
+        : NODE_MAJOR;
+    const stampPlatform = mode === 'check' && committedProvenance
+        ? (committedProvenance.platform ?? PLATFORM)
+        : PLATFORM;
+    const offEnvironment =
+      mode === 'check' && (stampNode !== NODE_MAJOR || stampPlatform !== PLATFORM);
+
     const t0 = Date.now();
-    const expected = runner.buildExpected(gcase, props, NODE_MAJOR, PLATFORM);
+    const expected = runner.buildExpected(gcase, props, stampNode, stampPlatform);
     const solveMs = Date.now() - t0;
 
     // Expected files: no indent (size — they carry the per-voxel arrays).
     const actualText = goldens.canonicalStringify(expected, 0);
-    const expectedPath = path.join(EXPECTED_DIR, `${gcase.caseId}.json`);
-    const exists = existsSync(expectedPath);
 
     if (mode === 'check') {
       if (!exists) {
         mismatches.push({ caseId: gcase.caseId, reason: 'expected file missing' });
         continue;
       }
-      const committed = readFileSync(expectedPath, 'utf8');
+      if (committed !== actualText && offEnvironment) {
+        // Environment differs from the fixture's: fall back to the case's own tolerance gates.
+        // A pass here is the honest verdict — byte identity is a per-environment promise, and
+        // demanding it of every machine is the rule retired on 2026-08-04.
+        const fx = committedProvenance;
+        const report =
+          gcase.kind === 'cycle'
+            ? parity.checkCycleParity(fx.result, expected.result, gcase.toleranceGates.cycle)
+            : parity.checkPlateParity(fx.result, expected.result, gcase.toleranceGates.plate);
+        if (report.pass) {
+          console.log(
+            `  ${gcase.caseId}: solved in ${solveMs} ms — off-environment ` +
+              `(${PLATFORM}/node${NODE_MAJOR} vs ${stampPlatform}/node${stampNode}), ` +
+              'tolerance gate PASSED',
+          );
+          continue;
+        }
+        const diffOff = firstDiff(committed, actualText);
+        mismatches.push({
+          caseId: gcase.caseId,
+          reason:
+            `Tolerance gate FAILED off-environment (${PLATFORM}/node${NODE_MAJOR} vs ` +
+            `${stampPlatform}/node${stampNode}): ${JSON.stringify(report.gates)}`,
+          diffPath: diffOff.path,
+          committedValue: shorten(diffOff.a),
+          actualValue: shorten(diffOff.b),
+        });
+        continue;
+      }
       if (committed !== actualText) {
-        const committedParsed = JSON.parse(committed);
+        const committedParsed = committedProvenance;
         const committedEngine = committedParsed.engine ?? {};
         // "bumped" = the shared engine block changed (cycle/e1) OR an E7 per-path
         // result.provenance version is stale (D-E7-15 — the E7 engines version in provenance,
@@ -422,6 +475,12 @@ async function main() {
           caseId: gcase.caseId,
           reason: bumped
             ? "Engine version bumped without regenerating goldens — run 'npm run goldens:gen' and commit the reviewed fixture diff."
+            : offEnvironment
+            ? `Byte difference at ${gcase.caseId} running on ${PLATFORM}/node${NODE_MAJOR} against a ` +
+              `fixture minted on ${stampPlatform}/node${stampNode}. Byte identity is a ` +
+              'PER-ENVIRONMENT promise: off the minting environment the tolerance gate in ' +
+              'src/engine/validation/goldens.test.ts is the gate of record, and a difference here ' +
+              'is only a failure if that one also fails.'
             : 'Numeric drift at ' +
               gcase.caseId +
               ' without an engine-version bump — either revert the change or bump ' +

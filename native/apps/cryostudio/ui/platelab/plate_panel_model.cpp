@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "cryo/app/units.hpp"
+#include "cryo/app/voxel_advisor.hpp"  // E14 (D-E14-24): the offer card's numbers
 #include "cryo/plate/stl.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "bath_fluids.hpp"  // cryo::plate bath floor verdict/label (libs/plate/src, reached via CMake)
@@ -631,18 +632,21 @@ std::optional<std::string> sourceBodyModeNote(const cryo::app::PlateLabState& pl
     if (rect.tec.has_value()) anyTec = true;
   }
   // FIXED order — the sentence must not reshuffle as unrelated cards are toggled.
+  // E14/M0 (D-E13-21, owner Q5 2026-09-26): `channels` is NO LONGER an arm. Bodies now solve
+  // under internal channels (simulate_prep.hpp lifted the arm), so predicting a refusal here
+  // would be a lie the user acts on. The other five arms still refuse in the engine.
   std::vector<std::string> arms;
   if (plate.ihsBlock.has_value()) arms.emplace_back("an IHS slab");
-  if (plate.channels.enabled) arms.emplace_back("channels");
   if (anyTec) arms.emplace_back("a TEC stage");
   if (plate.solveFor.enabled && !plate.solveFor.label.empty()) arms.emplace_back("solve-for");
   if (plate.wettedMode == cryo::WettedMode::FloodedPool) arms.emplace_back("a flooded pool");
   if (plate.wettedMode == cryo::WettedMode::Bath) arms.emplace_back("a bath");
   if (arms.empty()) return std::nullopt;
   const std::string list = joinArms(arms);
-  return "3-D bodies solve on the plain uniform-h base only " + kAdvisoryEmDash + " with " +
-         list + " the solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove the bodies, or turn " +
-         list + " off.";
+  return "3-D bodies solve on the plain uniform-h base and internal channels only " +
+         kAdvisoryEmDash + " with " + list +
+         " the solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove the bodies, or turn " + list +
+         " off.";
 }
 
 std::optional<std::string> sourceBodyRectOverlapNote(
@@ -702,6 +706,90 @@ std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceV
       "This interface names a TIM thickness or k but not both " + kAdvisoryEmDash +
       " the engine ignores the TIM layer (SOURCE_BODY_TIM_IGNORED). Set both or turn the TIM "
       "layer off.");
+}
+
+// --------------------------------------------------------------------------------------------
+// E14 (D-E14-24) — the voxel-size advisor's offer card. See plate_panel_model.hpp.
+// --------------------------------------------------------------------------------------------
+namespace {
+
+// U+2248 ALMOST EQUAL TO as explicit UTF-8 (the kMultiplySign discipline).
+const std::string kAlmostEqual = "\xE2\x89\x88";
+
+/// Grouped integer cell count ("88,344") — the fmt() grouping the cap fields already use.
+std::string cellCount(int64_t cells) { return cryo::app::fmt(static_cast<double>(cells), 0); }
+
+/// Voxel size for a UI sentence. 6 digits is enough for any 2-significant-figure offer and
+/// fmt() strips the trailing zeros, so a round number reads round ("0.4 mm", not "0.400 mm").
+std::string voxelMmText(double meters) { return cryo::app::fmtMm(meters, 6); }
+
+}  // namespace
+
+VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
+                                  std::uint64_t plateInputRevision,
+                                  const std::optional<std::uint64_t>& dismissedRevision) {
+  VoxelAdvisorCard card;
+  // Never mid-solve: the running input is already submitted, and an offer to change it would be
+  // an offer to supersede the result being computed.
+  if (plate.running) return card;
+  // Dismissed FOR THIS EDIT: any later plate edit advances the revision and re-offers.
+  if (dismissedRevision.has_value() && *dismissedRevision == plateInputRevision) return card;
+  // No mesh, no projection worth quoting (and no runnable solve to advise about).
+  if (!plate.meshBounds.has_value()) return card;
+
+  // A probe input, not AppState::plateInput(): this runs every frame and plateInput() copies the
+  // imported mesh by value. The advisor reads exactly these fields, and meshBounds is the same
+  // bbox setPlateMesh cached, so the answer is identical.
+  cryo::PlateSimInput probe;
+  probe.voxelSize = plate.voxelSize;
+  probe.load = plate.load;
+  probe.sourceBodies = plate.sourceBodies;
+  probe.ihsBlock = plate.ihsBlock;
+  probe.maxTotalCells = plate.maxTotalCells;
+  probe.maxSolidCells = plate.maxSolidCells;
+  const cryo::app::VoxelSizeRecommendation rec =
+      cryo::app::recommendVoxelSize(probe, plate.meshBounds);
+  if (!rec.hasRecommendation) return card;
+
+  const std::string rd = voxelMmText(rec.recommendedDx);
+  card.visible = true;
+  card.applyVoxelSize = rec.recommendedDx;
+  card.question = "The voxel size may be too coarse for this setup " + kAdvisoryEmDash +
+                  " adjust it to the smallest size recommended by the current data, " + rd + "?";
+  card.detail = rec.reason;
+  card.projection = "At " + rd + ": grid " + kAlmostEqual + " " +
+                    formatGridCells(static_cast<double>(rec.projectedTotalCells)) + " cells, " +
+                    kAlmostEqual + " " +
+                    formatCellMemory(static_cast<double>(rec.projectedTotalCells)) +
+                    " at 64 B/cell, " + kAlmostEqual + " " +
+                    formatGridCells(static_cast<double>(rec.projectedSolidCells)) +
+                    " solid unknowns.";
+
+  if (rec.exceedsCaps) {
+    // WHICH cap and BY HOW MUCH, naming the fields the user would have to raise. Raising a cap
+    // is an explicit second choice: this card never touches one.
+    std::string over;
+    std::string fields;
+    if (rec.capToRaise == cryo::app::VoxelCapToRaise::Both) {
+      over = "the Grid cell cap by " + cellCount(rec.totalCellsOverCap) + " cells and the Solid "
+             "cell cap by " + cellCount(rec.solidCellsOverCap) + " cells";
+      fields = "Raise both cap fields below";
+    } else if (rec.capToRaise == cryo::app::VoxelCapToRaise::Total) {
+      over = "the Grid cell cap by " + cellCount(rec.totalCellsOverCap) + " cells (" +
+             cellCount(rec.activeTotalCap) + " now)";
+      fields = "Raise the Grid cell cap field below";
+    } else {
+      over = "the Solid cell cap by " + cellCount(rec.solidCellsOverCap) + " cells (" +
+             cellCount(rec.activeSolidCap) + " now)";
+      fields = "Raise the Solid cell cap field below";
+    }
+    card.capLine = "That crosses " + over + ". " + fields + " to run at " + rd +
+                   ", or keep the current voxel size.";
+  }
+
+  card.applyLabel = "Use " + rd;
+  card.dismissLabel = "Keep " + voxelMmText(plate.voxelSize);
+  return card;
 }
 
 }  // namespace cryostudio::ui

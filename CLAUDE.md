@@ -211,3 +211,26 @@ additive-only within an epic. Bench/measured-data comparisons run through
   `src/ui/units.ts` / `libs/app` units. `units.ts` is append-only ("Contract — do not edit");
   native owns its own formatters (the cross-engine byte-pinning is retired).
 - Solver knowledge (correlations, numerics, tuning constants) never lives in UI files.
+- **Mathematics in markdown is LaTeX, in a code span — never plain text (2026-09-27, user
+  decision).** Anything beyond basic arithmetic (`+ − × ÷`, a percentage, a ratio of two named
+  scalars) is written as LaTeX inside backticks wherever it appears in any `.md` in this repo:
+  kickoffs, status tables, amendments, READMEs, design notes, review findings. The backticks are
+  required — they stop the renderer and the reader from mangling `_`, `^`, `\` and `{}`, and they
+  make the expression copy-pasteable into a solver or a paper.
+
+  A Sturm–Liouville boundary-condition form is
+  `-\frac{d}{dx}[p(x)\frac{dy}{dx}] + q(x)y = \lambda{}w(x)y`,
+  NOT `-d/dx[p(x) dy/dx] + q(x)y = λw(x)y`.
+
+  This covers derivatives, integrals, sums and products, fractions with more than one term above
+  or below the bar, exponents and subscripts, roots, operators (`\nabla`, `\partial`), relations
+  that carry a qualifier (`\leq`, `\approx`, `\propto`), Greek symbols inside an expression, and
+  any dimensionless group written out (`Nu = 0.023\,Re^{0.8}Pr^{0.4}`). Prose naming a quantity in
+  words stays prose: "the junction rises 19.6 K" needs no markup. A bare number, a unit, or a
+  single symbol standing alone (`\Delta T`, or just Nu) may stay inline text.
+
+  Rationale: this backend is mathematically dense and its documents are the record of WHY a
+  correlation, a discretization or a tolerance is what it is. An ASCII transcription of an
+  equation loses precedence and grouping exactly where a reader most needs them, and a
+  copy-pasted `λw(x)y` is not a thing any tool can check. Code comments and C++/TypeScript
+  identifiers are NOT covered — they keep their existing conventions.

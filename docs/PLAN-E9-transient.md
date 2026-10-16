@@ -2,6 +2,12 @@
 
 > **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
 > not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+> **Repealed 2026-08-04.** Cross-engine mirror and parity decisions below — web-first
+> physics, 1:1 transliteration into `native/libs/`, byte-verbatim UI twins, twin commits, and
+> any requirement that one engine or one machine reproduce another's bytes — were
+> permanently REPEALED and survive here only as the record of what was decided at adoption
+> time; see `CLAUDE.md` § "Open core / closed native" and `docs/PLAN-v2.md` Amendment
+> 2026-08-04.
 
 Status: CLOSED — adopted 2026-07-22 and shipped across the 0.7.x line. This document
 transcribes the user-approved E9 design (Opus design agent, 2026-07-22, verified file:line
@@ -26,7 +32,7 @@ Verified foundation (design anchors, re-verified in this worktree at kickoff):
   CPU AND GPU transient-capable with ZERO kernel/shader change. This decides the module
   boundary (D-E9-2). The CPU path is the same shape (`solve.cpp:24-28`: assemble →
   solveAssembled).
-- `initialT` warm start (`conduction.hpp:69-71`, `fdm.ts:57-64`) is the natural Tⁿ feed for a
+- `initialT` warm start (`conduction.hpp:69-71`, `fdm.ts:57-64`) is the natural `T^n` feed for a
   per-step warm start; the mass term additionally improves conditioning (diag grows).
 - `PlateMaterial` is `{name, k}` only (web `types.ts:509-512`, native `types.hpp:519-522`);
   presets `src/domain/plate/materialPresets.ts:6-9` (Copper k=390, Aluminum 6061 k=167). No
@@ -64,7 +70,7 @@ Verified foundation (design anchors, re-verified in this worktree at kickoff):
 
 - **D-E9-3 The mass-term primitive (the α twin, spec of record).**
   `ConductionProblem` gains `rhoCp` (volumetric heat capacity ρ·cp, J/(m³·K)), `dt` (step
-  seconds), `prevT` (full-grid Tⁿ, length nx·ny·nz, indexed like `initialT`). Web: optional
+  seconds), `prevT` (full-grid `T^n`, length nx·ny·nz, indexed like `initialT`). Web: optional
   (`rhoCp?`/`dt?`/`prevT?`); native: value fields with absent-equivalent defaults
   (`0.0`/`0.0`/empty vector) appended AFTER `initialT` (arity stability).
   - ACTIVE iff `rhoCp > 0 && dt > 0 && prevT` non-empty. When active, assembly adds the lumped
@@ -251,17 +257,19 @@ Verified foundation (design anchors, re-verified in this worktree at kickoff):
      module fixture; the native consumer ctest re-runs the case from the fixture inputs and
      tolerance-gates (D-N7) at ≤ 1e-9 K with bit-exact self-determinism. Suite count 55 → 56.
   2. Analytic ctests (native, label plate): lumped-capacitance exponential decay
-     (τ = ρcpV/hA), 1-D semi-infinite slab erfc, per-step energy ledger
-     (∫qin − ∫qout = Σ ρcpV·ΔT — the transient analog of `energyBalance.relError`), and the
-     steady-limit tie-back (constant profile to large t → the EXISTING steady golden).
+     (`\tau = \rho cp V/hA`), 1-D semi-infinite slab erfc, per-step energy ledger
+     (`\int q_{in} - \int q_{out} = \Sigma \rho cp V \cdot \Delta T` — the transient analog of
+     `energyBalance.relError`), and the steady-limit tie-back (constant profile to large t →
+     the EXISTING steady golden).
   3. CLI `--run-transient`/`--dump-transient-json`: canonical dump of scalar series + probe
      cells + per-frame hashes; byte-replay across runs AND thread counts (D-N5); CPU-vs-GPU
      tolerance comparison (NATIVE_GATES precedent).
   4. Golden family `plate-e9-*` (cryoparity dispatch), additive-only, stamped
      `E9_ENGINE_VERSION` (D-E9-11).
   Lane A additionally lands unit tests both engines: single-cell BE step vs the closed form
-  derived from the assembly (`T¹ = (ΣhA·Tf + Q + mC·T⁰) / (ΣhA + mC)` — for one cell `deg = 0`
-  so no G term), absent-fields BIT-identity (steady problem with and without defaulted
+  derived from the assembly (`T^1 = (\Sigma hA \cdot Tf + Q + mC \cdot T^0) / (\Sigma hA + mC)` —
+  for one cell `deg = 0` so no G term), absent-fields BIT-identity (steady problem with and
+  without defaulted
   transient fields), and material density/cp parse + design-file round-trip.
 
 ## Stages
@@ -352,7 +360,8 @@ Adversarial review before the α gate.
     seed agrees to ~1e-13 K). Web count guard 38 → 41. (`710d58c`.)
   - **Numeric evidence (cascade pot rig, flooded R1150, 480 steps)** — byte-replay MATCH across
     thread counts 1 vs 4 AND across two full CLI runs (fc /b identical dumps); CPU-vs-GPU on the
-    shaderFloat64 device: |ΔTmax|∞ = 4.12e-4 K, |ΔTbase|∞ = 3.8e-4 K (tol 1e-3 K) — the first
+    shaderFloat64 device: `\lvert \Delta T_{max} \rvert_\infty` = 4.12e-4 K,
+    `\lvert \Delta T_{base} \rvert_\infty` = 3.8e-4 K (tol 1e-3 K) — the first
     end-to-end proof GPU transient marches work (Lane B had left them unproven beyond the
     primitive).
   - **α live proof (the XOC answer)** — user cascade rig + Copper ρ/cp preset + PL2-style spike
@@ -451,13 +460,13 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   (mass `m`, kg — the SWELLED mixture column mass, the same quantity the E4/P3 level model
   reports as `liquidMassKg`) + saturation state (`P_pool`, with `T_sat = Tdew(P_pool)`).
   All properties (ρ_f, ρ_g, h_fg = hG−hF, cp_f, cp_g, σ, Tdew) come from the march's ONE
-  caller-built SatTable through the existing Fritsch–Carlson `SatInterp` (C¹ monotone cubic in
+  caller-built SatTable through the existing Fritsch–Carlson `SatInterp` (`C^1` monotone cubic in
   ln P) — the module stays CoolProp-free. Table-range guard (fail-closed, the F-2 posture):
   the marched `P_pool` must stay strictly INSIDE the table's knot span; stepping outside aborts
   the march at that macro boundary with a well-formed partial, `ok = false`, and a critical
   `TRANSIENT_POOL_RANGE` (extrapolated saturation props are wrong physics, refused — callers
   building dynamic-march tables should span the excursion they expect). Dry-out guard: an
-  update driving `m ≤ 0` aborts identically with `TRANSIENT_POOL_DRYOUT` (a dry pool is the
+  update driving `m \leq 0` aborts identically with `TRANSIENT_POOL_DRYOUT` (a dry pool is the
   film/transition regime — γ). Vessel geometry: the bbox-minus-solid `FreeVolumeProfile` over
   the solid z-extent (level.hpp machinery verbatim, `baseLayers`-aware per D-E8γ-2), built once
   at march start; `V_free` = its total free volume.
@@ -469,15 +478,16 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   boundary the pool state updates from the window's ledger and the BC rebuilds (D-E9β-5).
 
 - **D-E9β-4 Per-window pool update — the equations of record.** Over window [t_a, t_b),
-  Δτ = t_b − t_a, with every coefficient evaluated at the window-start state (P_a, m_a):
+  `\Delta\tau = t_b - t_a`, with every coefficient evaluated at the window-start state (P_a, m_a):
 
-  - Plate→pool heat: `Q̄_pool = (Σ_steps qOut·dt) / Δτ` — the march's per-step ledger `qOutW`
+  - Plate→pool heat: `\bar{Q}_{pool} = (\Sigma_{steps} qOut \cdot dt) / \Delta\tau` — the march's
+    per-step ledger `qOutW`
     restricted-by-construction to the pool (in flooded mode EVERY Robin face reads Tf = T_sat:
     submerged boiling faces + vapor-space faces; there is no ambient Robin in this mode).
   - Cycle draw: `Q_pump = Q_evap(P_a)` from the quasi-static cycle evaluation (D-E9β-6);
     `Q_pump = 0` for a manual (no-cycle) pool — sealed-vessel semantics, badged
     `TRANSIENT_POOL_NO_CYCLE` (Info).
-  - Net: `Q_net = Q̄_pool − Q_pump`.
+  - Net: `Q_{net} = \bar{Q}_{pool} - Q_{pump}`.
   - Saturated two-phase closed-vessel update (2×2 linear solve; the loop's draw/return is
     mass-neutral and enters only through Q_net). Unknowns: net boil-off rate ṁ (column →
     vapor space) and saturation drift Ṗ:
@@ -485,48 +495,54 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
         Energy:      Q_net = ṁ·h_fg + C_eff·(dT_sat/dP)·Ṗ,   C_eff = m·cp_f + M_v·cp_g
         Vapor space: ṁ·(1 − ρ_g/ρ_mix) = V_vap·(dρ_g/dP)·Ṗ
 
-    where `V_vap = V_free − m/ρ_mix` (vapor space above the column), `M_v = ρ_g·V_vap`
-    (saturated vapor fills it), and the derivation of the second equation is
-    d(ρ_g·V_vap)/dt = ṁ with dV_vap/dt = ṁ/ρ_mix (the column shrinks as it boils). Closed
-    form:
+    where `V_{vap} = V_{free} - m/\rho_{mix}` (vapor space above the column),
+    `M_v = \rho_g \cdot V_{vap}` (saturated vapor fills it), and the derivation of the second
+    equation is `d(\rho_g \cdot V_{vap})/dt = \dot{m}` with `dV_{vap}/dt = \dot{m}/\rho_{mix}`
+    (the column shrinks as it boils). Closed form:
 
         Ṗ = Q_net / D,   D = h_fg·V_vap·(dρ_g/dP)/(1 − ρ_g/ρ_mix) + C_eff·(dT_sat/dP)
         ṁ = V_vap·(dρ_g/dP)·Ṗ / (1 − ρ_g/ρ_mix)
 
-    Explicit update: `P_b = P_a + Ṗ·Δτ`, `m_b = m_a − ṁ·Δτ`, boil-off ledger
-    `boilOff += ṁ·Δτ` (net; negative windows RECOVER inventory when the cycle out-pumps the
-    plate). Both physical effects fall out consistently: Q_net > 0 ⇒ the pool pressurizes AND
+    Explicit update: `P_b = P_a + \dot{P} \cdot \Delta\tau`, `m_b = m_a - \dot{m} \cdot \Delta\tau`,
+    boil-off ledger `boilOff += \dot{m} \cdot \Delta\tau` (net; negative windows RECOVER inventory
+    when the cycle out-pumps the plate). Both physical effects fall out consistently:
+    Q_net > 0 ⇒ the pool pressurizes AND
     boils off; Q_net < 0 ⇒ it relaxes back. The energy split between latent and sensible is not
     an ad-hoc fraction — it is fixed by the vapor space having to hold saturated vapor at the
     drifting pressure. First-order (coefficients frozen at the window start, ρ_mix lagged one
-    window — D-E9β-5); K bounds the lag. Derivatives dρ_g/dP and dT_sat/dP by centered
-    differences of the C¹ interpolant at δ = 1e-4·P_a (deterministic pure arithmetic). Guards:
+    window — D-E9β-5); K bounds the lag. Derivatives `d\rho_g/dP` and `dT_{sat}/dP` by centered
+    differences of the `C^1` interpolant at `\delta = 1e-4 \cdot P_a` (deterministic pure
+    arithmetic). Guards:
     D must be finite and > 0 (true strictly below critical; violation ⇒ `TRANSIENT_POOL_RANGE`
-    abort). Equilibrium: Q_net = 0 ⇔ Q_pump(P_eq) = Q̄_pool ⇔ P_eq = Pe(Q̄_pool) — exactly the
+    abort). Equilibrium:
+    `Q_{net} = 0 \Leftrightarrow Q_{pump}(P_{eq}) = \bar{Q}_{pool} \Leftrightarrow P_{eq} = Pe(\bar{Q}_{pool})`
+    — exactly the
     v0.6 coupled steady operating point, which is what gate D-E9β-10b measures.
-  - Ledger closure (gate D-E9β-10a): `Σ_j ṁ_j·Δτ_j = m_0 − m(t)` holds EXACTLY in the
-    scheme's own accounting by construction; physical sanity is checked against
-    `∫ Q_net/h_fg dt` (they differ by the sensible share, bounded by the C_eff term).
+  - Ledger closure (gate D-E9β-10a): `\Sigma_j \dot{m}_j \cdot \Delta\tau_j = m_0 - m(t)` holds
+    EXACTLY in the scheme's own accounting by construction; physical sanity is checked against
+    `\int Q_{net}/h_{fg} dt` (they differ by the sensible share, bounded by the C_eff term).
 
 - **D-E9β-5 Boundary-condition rebuild + level + newly-wetted/dried faces.** At each macro
   boundary, the flooded Robin set rebuilds as a PURE function of (P_a, level_a, wall field at
   the boundary step):
   - `T_sat,a = Tdew(P_a)`; Cooper prefactor `K_a = cooperPoolH(P_a/Pcrit, M_g/mol, 1)`;
-  - per-face h via the EXACT α closure at the marched wall field: dT_i = T_wall,i − T_sat,a;
-    dT_i > 0 ⇒ q_i = (K_a·dT_i)^(1/0.33), h_i = q_i/dT_i; dT_i ≤ 0 ⇒ h_i = 0 (subcooled face,
+  - per-face h via the EXACT α closure at the marched wall field: `dT_i = T_{wall,i} - T_{sat,a}`;
+    `dT_i > 0 \Rightarrow q_i = (K_a \cdot dT_i)^{1/0.33}, h_i = q_i/dT_i`;
+    `dT_i \leq 0 \Rightarrow h_i = 0` (subcooled face,
     no Robin entry — the pinned flooded rule);
   - `buildFloodedRobin(level_a, floodVaporH, T_sat,a, h)` — ONE closure evaluation, no inner
     Picard: the march's own BE steps relax the coupling (each window is one lagged-Picard leg;
     risk #3's per-step cost answer). The t = 0 SEED keeps the α full steady Picard verbatim
     (frozen-posture byte-identity + the honest initial condition).
-  - Level from inventory: level_a inverts `freeVolumeBelow(profile, L)·ρ_mix = m_a` by
-    monotone bisection on [0, 1] to LEVEL_BISECT_TOL. `ρ_mix = (1−α)·ρ_f + α·ρ_g` with the
-    EXISTING Zivi/x_char machinery: `x_char = clamp(0.5·Q_liq/(ṁ_loop·h_fg), 0, 0.3)` at the
+  - Level from inventory: level_a inverts `freeVolumeBelow(profile, L) \cdot \rho_{mix} = m_a` by
+    monotone bisection on [0, 1] to LEVEL_BISECT_TOL. `\rho_{mix} = (1-\alpha) \cdot \rho_f + \alpha \cdot \rho_g`
+    with the EXISTING Zivi/x_char machinery:
+    `x_{char} = clamp(0.5 \cdot Q_{liq}/(\dot{m}_{loop} \cdot h_{fg}), 0, 0.3)` at the
     PREVIOUS window's pool duty (seed window: the seed applied power — the flooded bootstrap
     rule) and the cycle eval's ṁ_loop (no cycle ⇒ the level.hpp degradation rules). Seeding:
     a chargeInverse rig adopts the seed solve's own `FloodedChargeResult`
     (levelFraction/liquidMassKg — the v0.6 semantics verbatim); an M1 user-level rig seeds
-    `m_0 = freeVolumeBelow(profile, L_0)·ρ_mix,0`.
+    `m_0 = freeVolumeBelow(profile, L_0) \cdot \rho_{mix,0}`.
   - Newly-wetted/dried faces: entirely emergent from `classifySubmerged` at the new level —
     a dried face falls to the vapor-space BC (floodVaporH at T_sat, or NO entry when 0 =
     adiabatic; the existing partial-flood semantics verbatim), a newly-wetted face enters the
@@ -534,8 +550,8 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
     fallback (T0/ambient) is DISCHARGED BY ARCHITECTURE: the conduction domain never changes —
     every solid cell carries its own marched temperature history, so there is no cell that
     needs an invented IC. Recorded here so the memo clause has an explicit disposition.
-  - CHF diagnostic goes state-tracking: `q_CHF,a = zuberCHF(ρ_f, ρ_g, h_fg, σ at P_a)` per
-    window; `chfRatio(t) = peak submerged q″ / q_CHF,window`. The `TRANSIENT_CHF_APPROX`
+  - CHF diagnostic goes state-tracking: `q_{CHF,a} = zuberCHF(\rho_f, \rho_g, h_{fg}, \sigma \text{ at } P_a)`
+    per window; `chfRatio(t) = \text{peak submerged } q''/q_{CHF,window}`. The `TRANSIENT_CHF_APPROX`
     badge text now states the posture-dependent validity + the late-biased/optimistic ramp
     direction (N-3 discharged here; message-only, dumps serialize no warnings).
 
@@ -551,10 +567,10 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   - The evaluation: `Q_evap(P_pool)` = the imposed cold-loop load Q whose solved cycle sits at
     suction `Pe(Q) = P_pool`. Pe(Q) is monotone increasing, so a bracketed bisection
     (warm-started at the previous window's Q, deterministic expansion) inverts it to
-    `|Pe(Q) − P_pool| ≤ 1e-3·P_pool` — the RELAXED mid-march tolerance. Determinism
+    `\lvert Pe(Q) - P_{pool} \rvert \leq 1e-3 \cdot P_{pool}` — the RELAXED mid-march tolerance. Determinism
     discipline (the v0.6 LOOSE knife-edge lesson): every Pe that the inversion READS comes
     from a solve passing the STRICT v0.6 `cycleFeasible` predicate (ok ∧ ¬LOOSE_CONVERGENCE ∧
-    ¬CASCADE_DT_INVERTED ∧ ¬Pc-pinned); an infeasible Q reads as Pe = +∞ (monotone). No
+    ¬CASCADE_DT_INVERTED ∧ ¬Pc-pinned); an infeasible Q reads as `Pe = +\infty` (monotone). No
     DECISION boundary sits on the relaxed inversion: the only regime decision
     (capacity-exceeded, below) compares Q̄_pool against the stage-1 x, which is bisected on
     the strict boolean predicate to its own kStage1AbsW. The relaxed tolerance perturbs only
@@ -614,10 +630,10 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   shared_ptr/spans (the N-10 obligation applied to the β touch of the seam).
 
 - **D-E9β-10 Validation gates (β).**
-  (a) Boil-off mass ledger closes exactly (`Σ ṁ_j·Δτ_j = m_0 − m(t)`) + physically sane vs
-      `∫ Q_net/h_fg` (sensible-share bound) — ctest.
+  (a) Boil-off mass ledger closes exactly (`\Sigma \dot{m}_j \cdot \Delta\tau_j = m_0 - m(t)`) +
+      physically sane vs `\int Q_{net}/h_{fg}` (sensible-share bound) — ctest.
   (b) Quasi-static consistency: constant power below capacity, dynamic pool → settles to the
-      v0.6 coupled STEADY pool state (`|P_∞ − Pe(Q)|` within the inversion tolerance + drift
+      v0.6 coupled STEADY pool state (`\lvert P_\infty - Pe(Q) \rvert` within the inversion tolerance + drift
       floor) and the α steady field at that pool state (documented tolerance) — coolprop ctest.
   (c) Byte-replay across runs + thread counts for a dynamic-pool march — ctest + the CLI gate
       extended (the replay exercises the REAL hook: two full runs must byte-match through the
@@ -644,7 +660,7 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   average is recoverable (∫ over the window / Δτ); the UPDATE still consumes the window
   average exactly as specified. The other five pool series hold window-start states as
   specified (piecewise-constant).
-- **Mass-ledger exactness by construction**: `m` is maintained as `m₀ − Σ ṁ·Δτ` (not
+- **Mass-ledger exactness by construction**: `m` is maintained as `m_0 - \Sigma \dot{m} \cdot \Delta\tau` (not
   sequentially decremented), so gate (a)'s closure is bitwise, not merely to rounding.
 - **N-2/NEW-1 cancel**: implemented as a monotone SUBMIT-SEQUENCE pair (no clear anywhere)
   rather than the review's capture-point clear — same guarantee for the un-cancel race,
@@ -654,16 +670,16 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   oscillated and diverged into the fail-closed aborts on the REAL cascade-pot rig (window ≫
   the pool relaxation constant: P over-relaxed past equilibrium, fully submerged + fully
   subcooled the plate, and hit the recorded α no-Robin-face guard). The DOMINANT feedback —
-  the plate duty's first-order response to the T_sat move, dQ̄/dP ≈ −G_eff·dT_sat/dP with
-  G_eff = Σ h·A over the current Robin set — is now treated SEMI-IMPLICITLY:
-  `Ṗ = Q_net / (D + Δτ·G_eff·dT_sat/dP)` (backward over the window; unconditionally
+  the plate duty's first-order response to the T_sat move, `d\bar{Q}/dP \approx -G_{eff} \cdot dT_{sat}/dP`
+  with `G_{eff} = \Sigma h \cdot A` over the current Robin set — is now treated SEMI-IMPLICITLY:
+  `\dot{P} = Q_{net} / (D + \Delta\tau \cdot G_{eff} \cdot dT_{sat}/dP)` (backward over the window; unconditionally
   stabilizing for that mode, inert at equilibrium, deterministic pure arithmetic), backed by a
-  hard slew clamp |ΔP| ≤ 0.1·P per window (a deterministic trust region, rarely active). The
+  hard slew clamp `\lvert \Delta P \rvert \leq 0.1 \cdot P` per window (a deterministic trust region, rarely active). The
   mass split (Eq B) consumes the ACTUAL Ṗ taken, so the bitwise ledger closure is untouched.
   The lane's own new golden was regenerated under the stabilized update (delete + regen in the
   same change, pre-review; the 3 α goldens + all 38 pre-E9 fixtures stayed byte-frozen
   throughout — gate d).
-- **Dynamic-table span**: raised to [0.4·Pe, min(6·Pe, 0.9·Pcrit)] — an OVERLOADED pool
+- **Dynamic-table span**: raised to `[0.4 \cdot Pe, \min(6 \cdot Pe, 0.9 \cdot Pcrit)]` — an OVERLOADED pool
   climbs until T_sat chases the plate (the duty collapses as the superheat closes), several
   times the seed pressure for a deep-cryo seed; the span covers the honest climb-and-recover
   story instead of aborting POOL_RANGE mid-overload.
@@ -691,7 +707,7 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   manual R1150 pool with the cascade attached — is exactly that shape. A design with no
   compilable graph stays sealed-vessel, badged.
 - **Dynamic-march tables**: the CLI/worker rebuild the pool table over
-  [0.4·Pe, min(3·Pe, 0.9·Pcrit)] (vs the steady prep's [0.4, 1.6]·Pe), so a dynamic march's
+  `[0.4 \cdot Pe, \min(3 \cdot Pe, 0.9 \cdot Pcrit)]` (vs the steady prep's `[0.4, 1.6] \cdot Pe`), so a dynamic march's
   SEED interpolates on different knots than the same rig's frozen march — recorded; dynamic
   is a new output surface, and the frozen posture is untouched.
 - **β-start docket sweep, discharged in this lane**: NEW-1 + N-2 (sequence-scoped cancel +
@@ -734,27 +750,33 @@ byte-identity, and honest badging are hard requirements.
   property from the march's ONE SatInterp at the window P; g = 9.81, the house constant):
   - Nucleate branch: the EXACT β Cooper closure, expression byte-verbatim (`q = (K·dT)^(1/0.33)`).
   - `q_CHF`: Zuber flat-plate CHF re-derived per window (β verbatim).
-  - `ΔT_CHF = q_CHF^0.33 / K_cooper` (the Cooper inversion at the CHF point).
-  - `q_min = 0.09·ρ_g·h_fg·[σ·g·(ρ_f−ρ_g)/(ρ_f+ρ_g)²]^(1/4)` — Zuber/Berenson minimum
-    film-boiling flux (Berenson, J. Heat Transfer 83:351, 1961).
-  - `ΔT_MFB = 0.127·(ρ_g·h_fg/k_g)·[g(ρ_f−ρ_g)/(ρ_f+ρ_g)]^(2/3)·[σ/(g(ρ_f−ρ_g))]^(1/2)·
-    [μ_g/(g(ρ_f−ρ_g))]^(1/3)` — Berenson's minimum-film-boiling (Leidenfrost) superheat, all
-    inputs carried by SatSample (μ_g, k_g included); guarded `ΔT_MFB ≥ 1.05·ΔT_CHF` so the
+  - `\Delta T_{CHF} = q_{CHF}^{0.33} / K_{cooper}` (the Cooper inversion at the CHF point).
+  - `q_{min} = 0.09 \cdot \rho_g \cdot h_{fg} \cdot [\sigma \cdot g \cdot (\rho_f - \rho_g)/(\rho_f + \rho_g)^2]^{1/4}`
+    — Zuber/Berenson minimum film-boiling flux (Berenson, J. Heat Transfer 83:351, 1961).
+  - `\Delta T_{MFB} = 0.127 \cdot (\rho_g \cdot h_{fg}/k_g) \cdot [g(\rho_f - \rho_g)/(\rho_f + \rho_g)]^{2/3} \cdot [\sigma/(g(\rho_f - \rho_g))]^{1/2} \cdot
+    [\mu_g/(g(\rho_f - \rho_g))]^{1/3}` — Berenson's minimum-film-boiling (Leidenfrost) superheat,
+    all inputs carried by SatSample (μ_g, k_g included); guarded
+    `\Delta T_{MFB} \geq 1.05 \cdot \Delta T_{CHF}` so the
     transition branch is always well-formed (documented guard, active only at odd states).
-  - Post-CHF flux `q_post(ΔT)`: FILM branch for ΔT ≥ ΔT_MFB — `q = q_min·(ΔT/ΔT_MFB)^(3/4)`
-    (the Bromley/Berenson film scaling h ∝ ΔT^(−1/4), anchored at the MFB point: a documented
-    simpler bound chosen over a free-standing Bromley coefficient so the curve is C⁰ at the
+  - Post-CHF flux `q_{post}(\Delta T)`: FILM branch for `\Delta T \geq \Delta T_{MFB}` —
+    `q = q_{min} \cdot (\Delta T/\Delta T_{MFB})^{3/4}` (the Bromley/Berenson film scaling
+    `h \propto \Delta T^{-1/4}`, anchored at the MFB point: a documented
+    simpler bound chosen over a free-standing Bromley coefficient so the curve is `C^0` at the
     MFB junction and needs no vapor-film length scale); TRANSITION branch for
-    ΔT_CHF < ΔT < ΔT_MFB — the log-log straight line between (ΔT_CHF, q_CHF) and
-    (ΔT_MFB, q_min) (the classical boiling-curve construction, Incropera & DeWitt §10.4);
-    deadband continuation for 0 < ΔT ≤ ΔT_CHF — constant h = q_CHF/ΔT_CHF (C⁰ at the CHF
-    junction; only reachable inside the re-wet deadband below). ΔT ≤ 0 ⇒ h = 0 (the pinned
+    `\Delta T_{CHF} < \Delta T < \Delta T_{MFB}` — the log-log straight line between
+    `(\Delta T_{CHF}, q_{CHF})` and `(\Delta T_{MFB}, q_{min})` (the classical boiling-curve
+    construction, Incropera & DeWitt §10.4);
+    deadband continuation for `0 < \Delta T \leq \Delta T_{CHF}` — constant
+    `h = q_{CHF}/\Delta T_{CHF}` (`C^0` at the CHF
+    junction; only reachable inside the re-wet deadband below). `\Delta T \leq 0 \Rightarrow h = 0` (the pinned
     subcooled rule, both regimes).
   - Transitions (evaluated per submerged face at each boundary, BEFORE the window's Robin
-    build): NUCLEATE → POST_CHF iff ΔT ≥ ΔT_CHF (the Cooper flux would exceed q_CHF — the
-    same decision the chfRatio diagnostic reports, made per-face); POST_CHF → NUCLEATE
-    (re-wet) iff ΔT ≤ rewetFraction·ΔT_CHF (spec knob, default 0.90, refused outside (0, 1)).
-    The band (rewetFraction·ΔT_CHF, ΔT_CHF] is a genuine hysteresis deadband: a face hovering
+    build): NUCLEATE → POST_CHF iff `\Delta T \geq \Delta T_{CHF}` (the Cooper flux would exceed
+    q_CHF — the same decision the chfRatio diagnostic reports, made per-face); POST_CHF → NUCLEATE
+    (re-wet) iff `\Delta T \leq rewetFraction \cdot \Delta T_{CHF}` (spec knob, default 0.90,
+    refused outside (0, 1)).
+    The band `(rewetFraction \cdot \Delta T_{CHF}, \Delta T_{CHF}]` is a genuine hysteresis
+    deadband: a face hovering
     at the CHF point cannot chatter (gate c). RECORDED research-grade simplification: physical
     re-wet is the Leidenfrost collapse at the MFB point; on a temperature-marched wall the
     post-CHF curve already carries the wall THROUGH ΔT_MFB continuously in both directions, so
@@ -770,10 +792,12 @@ byte-identity, and honest badging are hard requirements.
   UNCHANGED — libs/coupled untouched; β's macro-step extended, not rewritten).** The hook
   remains β's quasi-static Pe(Q)-inversion cycle evaluation. γ wraps its output in
   deterministic lag/storage states inside the macro update (libs/plate, pure arithmetic):
-  - Compressor pulldown lag: `Q₁ ← Q_qs + (Q₁ − Q_qs)·e^(−Δτ/τ_pull)` — the pumped duty
+  - Compressor pulldown lag: `Q_1 \leftarrow Q_{qs} + (Q_1 - Q_{qs}) \cdot e^{-\Delta\tau/\tau_{pull}}`
+    — the pumped duty
     relaxes toward the suction-state-dependent quasi-static value over each elapsed window.
-    τ_pull = 0 takes an assignment branch (`Q₁ = Q_qs`), never limit arithmetic.
-  - Condenser-side lag: `Q₂ ← Q₁ + (Q₂ − Q₁)·e^(−Δτ/τ_cond)`; `Q_pump = Q₂`. Two cascaded
+    `\tau_{pull} = 0` takes an assignment branch (`Q_1 = Q_{qs}`), never limit arithmetic.
+  - Condenser-side lag: `Q_2 \leftarrow Q_1 + (Q_2 - Q_1) \cdot e^{-\Delta\tau/\tau_{cond}}`;
+    `Q_{pump} = Q_2`. Two cascaded
     first-order lags = the reduced-order transfer of compressor/control response + condenser
     wall thermal mass between the refrigerant and its sink. Time constants from spec,
     research-grade estimates, documented — there is no validated small-cascade τ dataset;
@@ -784,7 +808,7 @@ byte-identity, and honest badging are hard requirements.
     wall-refrigerant conductance is large against 1/Δτ; recorded).
   - Lumped two-phase loop inventory: an effective additional saturated-vapor volume
     `V_loop = loopVaporVolM3` appended to the vapor space in BOTH balance equations
-    (`V_vap → V_vap + V_loop` in M_v, D, and ṁ): as P climbs the loop coil densifies and
+    (`V_{vap} \to V_{vap} + V_{loop}` in M_v, D, and ṁ): as P climbs the loop coil densifies and
     stores refrigerant drawn from the column. DECISION RECORDED (the memo allowed either):
     LUMPED over moving-boundary because (i) the quasi-static Pe(Q) inversion already carries
     the loop's steady distribution at each suction; (ii) in-coil void-migration time constants
@@ -792,13 +816,15 @@ byte-identity, and honest badging are hard requirements.
     scheme cannot see; (iii) a moving boundary needs per-segment coil geometry no design-file
     field supplies. Level inversion is UNCHANGED (the vessel column only — the loop volume is
     not vessel free volume).
-  - Seeding: `Q₁ = Q₂ = Q_qs(P_seed)`; all knobs default 0 ⇒ the EXACT β limiting case
+  - Seeding: `Q_1 = Q_2 = Q_{qs}(P_{seed})`; all knobs default 0 ⇒ the EXACT β limiting case
     (assignment branches + additive zeros ⇒ bitwise, gate a). Hook warm starts unchanged
     (β's expression verbatim). The β semi-implicit stabilization + slew clamp are inherited
     unmodified (C_eff and V_vap growth only deepen the stabilizing denominator).
-  - γ energy ledger (research-grade honesty, gate b): per window, latent = ṁ·Δτ·h_fg;
-    pool+vapor sensible = (m·cp_f + M_v·cp_g)·(dT_sat/dP)·ΔP; wall sensible =
-    C_ev·(dT_sat/dP)·ΔP; defect = Q_net·Δτ − (latent + sensible + wall) — nonzero exactly
+  - γ energy ledger (research-grade honesty, gate b): per window,
+    latent = `\dot{m} \cdot \Delta\tau \cdot h_{fg}`;
+    pool+vapor sensible = `(m \cdot cp_f + M_v \cdot cp_g) \cdot (dT_{sat}/dP) \cdot \Delta P`;
+    wall sensible = `C_{ev} \cdot (dT_{sat}/dP) \cdot \Delta P`;
+    defect = `Q_{net} \cdot \Delta\tau - (\text{latent} + \text{sensible} + \text{wall})` — nonzero exactly
     where the β-inherited semi-implicit correction and trust-region clamp bite; accumulated
     into `gammaLatentJ / gammaPoolSensibleJ / gammaWallSensibleJ / gammaDefectJ` readouts.
     The MASS ledger stays bitwise by the β construction (untouched).
@@ -926,17 +952,17 @@ byte-identity, and honest badging are hard requirements.
   — a MODELING CHOICE, not a validated point.
 - **F-1 + F-5 remediation (β+γ review MAJOR + MINOR, landed 2026-07-23)**: the pool
   energy-conservation ledger (latent / pool-sensible / wall-sensible / defect, plus the new
-  Σ|Q_net|·Δτ honesty scale) is now computed UNCONDITIONALLY on dynamic marches — it was
+  `\Sigma \lvert Q_{net} \rvert \cdot \Delta\tau` honesty scale) is now computed UNCONDITIONALLY on dynamic marches — it was
   γ-gated, leaving the flagship β numbers with ~86-90% of net window energy off the books and
   no readout while the Boil-off row said "closes exactly" (true only as mass BOOKKEEPING —
   ṁ is derived from the damped Ṗ). Surfaced as `pool*` result fields + a "Pool energy
   defect" results row + β dump keys (`pool.latentJ/poolSensibleJ/defectJ/absNetJ`), and badged
-  `TRANSIENT_POOL_STABILIZED` (Warning) past 25% of ∫|Q_net| naming the mechanism. F-5:
+  `TRANSIENT_POOL_STABILIZED` (Warning) past 25% of `\int \lvert Q_{net} \rvert` naming the mechanism. F-5:
   slew-clamp engagements are counted and badged `TRANSIENT_POOL_SLEW_LIMITED` (Warning, count
   in message) on every dynamic march. **Attribution correction of record** (review-verified
   against all three proof dumps): the defect is dominated by the semi-implicit DENOMINATOR
   (Dimpl ≈ 7-10× D on stiff windows) — the slew clamp NEVER engaged on any proof dump (max
-  |ΔP|/P = 9.34% β, 7.54% γ-film, 1.40% γ-proof); the earlier lane-report copy blaming clamp
+  `\lvert \Delta P \rvert/P` = 9.34% β, 7.54% γ-film, 1.40% γ-proof); the earlier lane-report copy blaming clamp
   saturation was wrong (this section's D-E9γ-3 text was already correct). **Conscious golden
   decision (the review's one authorized regen)**: the new pool-block dump keys appear on β
   marches only (the γ dump already carries the identical ledger in its `gamma` block, which

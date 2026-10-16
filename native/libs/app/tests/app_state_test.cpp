@@ -3646,6 +3646,100 @@ void ihsBlockRoundTrips() {
   }
 }
 
+// E14 (D-E14-6): the app writer and document patcher both own the optional source face. The
+// core ADL adapter alone is insufficient: a fresh or renamed source has no document node from
+// which an omitted face could survive as an extension.
+void loadSourceFaceRoundTrips() {
+  using ojson = nlohmann::ordered_json;
+  const std::array<LoadFaceDir, 6> faces = {
+      LoadFaceDir::NegX, LoadFaceDir::PosX, LoadFaceDir::NegY,
+      LoadFaceDir::PosY, LoadFaceDir::NegZ, LoadFaceDir::PosZ};
+  for (const LoadFaceDir face : faces) {
+    AppState fresh;
+    HeatSourceRect source{0, 0, 0.01, 0.01, 100, std::string("die")};
+    source.face = face;
+    fresh.plate.load.sources = {source};
+    const std::string saved = fresh.serializeDesign();
+    const ojson doc = ojson::parse(saved);
+    check(doc.at("plate").at("load").at("sources").at(0).value("face", "") ==
+              std::string(toString(face)),
+          std::string("source face: fresh source persists ") + toString(face));
+    AppState reloaded;
+    check(reloaded.loadDesign(saved).ok && reloaded.plate.load.sources.size() == 1 &&
+              reloaded.plate.load.sources[0].face == face,
+          std::string("source face: fresh source reloads ") + toString(face));
+    check(reloaded.serializeDesign() == saved,
+          std::string("source face: byte-idempotent for ") + toString(face));
+  }
+
+  AppState untagged;
+  untagged.plate.load.sources = {
+      HeatSourceRect{0, 0, 0.01, 0.01, 100, std::string("die")}};
+  const std::string absent = untagged.serializeDesign();
+  ojson authored = ojson::parse(absent);
+  check(!authored.at("plate").at("load").at("sources").at(0).contains("face"),
+        "source face: an untagged source emits no face key");
+  AppState absentReload;
+  check(absentReload.loadDesign(absent).ok &&
+            !absentReload.plate.load.sources[0].face.has_value() &&
+            absentReload.serializeDesign() == absent,
+        "source face: absent stays absent and byte-identical through reload");
+
+  authored["plate"]["load"]["sources"][0]["foreignSource"] =
+      ojson{{"keep", "source-extension"}};
+  const ojson foreign = authored["plate"]["load"]["sources"][0]["foreignSource"];
+  AppState added;
+  check(added.loadDesign(authored.dump(2)).ok,
+        "source face: untagged document with extension loads");
+  added.plate.load.sources[0].face = LoadFaceDir::PosZ;
+  const ojson addedDoc = ojson::parse(added.serializeDesign());
+  const ojson& addedSource = addedDoc.at("plate").at("load").at("sources").at(0);
+  check(addedSource.value("face", "") == "+z" && addedSource.at("foreignSource") == foreign,
+        "source face: adding a face patches the document while preserving extensions");
+
+  authored["plate"]["load"]["sources"][0]["face"] = "+z";
+  const std::string withFace = authored.dump(2);
+  AppState changed;
+  check(changed.loadDesign(withFace).ok &&
+            changed.plate.load.sources[0].face == LoadFaceDir::PosZ,
+        "source face: tagged document reifies the face");
+  check(changed.serializeDesign() == withFace,
+        "source face: untouched tagged document stays byte-identical with foreign keys");
+  changed.plate.load.sources[0].face = LoadFaceDir::NegX;
+  const ojson changedDoc = ojson::parse(changed.serializeDesign());
+  const ojson& changedSource = changedDoc.at("plate").at("load").at("sources").at(0);
+  check(changedSource.value("face", "") == "-x" &&
+            changedSource.at("foreignSource") == foreign,
+        "source face: changing a face replaces the old value and preserves extensions");
+
+  AppState cleared;
+  check(cleared.loadDesign(withFace).ok, "source face: clear fixture loads");
+  cleared.plate.load.sources[0].face.reset();
+  const std::string clearedSaved = cleared.serializeDesign();
+  const ojson clearedDoc = ojson::parse(clearedSaved);
+  const ojson& clearedSource = clearedDoc.at("plate").at("load").at("sources").at(0);
+  check(!clearedSource.contains("face") && clearedSource.at("foreignSource") == foreign,
+        "source face: clearing erases the owned key and preserves extensions");
+  AppState clearedReload;
+  check(clearedReload.loadDesign(clearedSaved).ok &&
+            !clearedReload.plate.load.sources[0].face.has_value(),
+        "source face: clearing survives reload as the legacy underside placement");
+
+  AppState renamed;
+  check(renamed.loadDesign(withFace).ok, "source face: rename fixture loads");
+  renamed.plate.load.sources[0].label = "renamed die";
+  const std::string renamedSaved = renamed.serializeDesign();
+  const ojson renamedDoc = ojson::parse(renamedSaved);
+  const ojson& renamedSource = renamedDoc.at("plate").at("load").at("sources").at(0);
+  check(renamedSource.value("face", "") == "+z" &&
+            renamedSource.at("label") == "renamed die",
+        "source face: renaming a labeled source retains its modeled face");
+  AppState renamedReload;
+  check(renamedReload.loadDesign(renamedSaved).ok &&
+            renamedReload.plate.load.sources[0].face == LoadFaceDir::PosZ,
+        "source face: renamed source reopens on its original face");
+}
+
 // Open-core compatibility: editing a modeled native plate field must not destructively rewrite
 // extensions the native app does not model. This exercises all three preservation levels, nested
 // modeled objects, plus source deletion/reordering through the label-first matching policy.
@@ -4350,6 +4444,149 @@ void applyPlateLoopToLoopBranches() {
   }
 }
 
+// E14/M1 (D-E14-3/4, acceptance (ix)): the `regions` read/write/patch triple. Regions live
+// INSIDE a sourceBodies entry, so they inherit the D-E13-9 all-or-nothing rule one level down:
+// one malformed region leaves the WHOLE sourceBodies array absent while the design otherwise
+// loads. The patch path needs no change of its own — `patch.member(desired, "sourceBodies")`
+// already replaces the array wholesale (plate_document_patch.cpp), which is asserted here by
+// round-tripping through a loaded backing document rather than a fresh store.
+void heatRegionRoundTrips() {
+  const auto bodyWith = [](std::vector<HeatRegionSpec> regions) {
+    SourceBodySpec b;
+    b.id = "gpu-1";
+    b.x = 0.032;
+    b.y = 0.015;
+    b.w = 0.016;
+    b.d = 0.03;
+    b.h = 0.002;
+    b.power = 100.0;
+    b.regions = std::move(regions);
+    return b;
+  };
+  const auto reg = [](const char* id, double x, double y, double z, double w, double d, double h,
+                      double power) {
+    HeatRegionSpec g;
+    g.id = id;
+    g.x = x;
+    g.y = y;
+    g.z = z;
+    g.w = w;
+    g.d = d;
+    g.h = h;
+    g.power = power;
+    return g;
+  };
+
+  {  // A body with NO regions emits no `regions` key — every pre-E14 design is byte-identical.
+    AppState s;
+    s.plate.sourceBodies = {bodyWith({})};
+    const std::string saved = s.serializeDesign();
+    check(saved.find("\"regions\"") == std::string::npos,
+          "regions: a region-less body emits NO regions key");
+    AppState re;
+    check(re.loadDesign(saved).ok && re.plate.sourceBodies.size() == 1 &&
+              re.plate.sourceBodies[0].regions.empty(),
+          "regions: a region-less body reloads with an empty vector");
+    check(re.serializeDesign() == saved, "regions: byte-idempotent without regions");
+  }
+  {  // A two-region block round-trips with exactly those bytes, in the struct's key order,
+     // at the slot AFTER `material`.
+    AppState s;
+    s.plate.sourceBodies = {bodyWith({reg("hot", 0.004, 0.0075, 0.0, 0.008, 0.015, 0.001, 70.0),
+                                      reg("rest", 0.0, 0.0, 0.001, 0.016, 0.03, 0.001, 25.0)})};
+    s.plate.sourceBodies[0].material = PlateMaterial{"silicon", 150.0};
+    const std::string saved = s.serializeDesign();
+    const nlohmann::ordered_json doc = nlohmann::ordered_json::parse(saved);
+    const nlohmann::ordered_json& body = doc.at("plate").at("sourceBodies").at(0);
+    std::vector<std::string> bodyKeys;
+    for (auto it = body.begin(); it != body.end(); ++it) bodyKeys.push_back(it.key());
+    check(bodyKeys == std::vector<std::string>{"id", "x", "y", "w", "d", "h", "power", "material",
+                                               "regions"},
+          "regions: the block is emitted LAST, after `material` (the struct's declaration order)");
+    std::vector<std::string> regionKeys;
+    for (auto it = body.at("regions").at(0).begin(); it != body.at("regions").at(0).end(); ++it)
+      regionKeys.push_back(it.key());
+    check(regionKeys == std::vector<std::string>{"id", "x", "y", "z", "w", "d", "h", "power"},
+          "regions: per-entry key order is id/x/y/z/w/d/h/power");
+    check(body.at("regions").size() == 2 && body.at("regions").at(0).at("id") == "hot" &&
+              body.at("regions").at(0).at("power") == 70.0 &&
+              body.at("regions").at(1).at("z") == 0.001 &&
+              body.at("regions").at(1).at("power") == 25.0,
+          "regions: both entries persist verbatim in SI, input order preserved");
+
+    AppState re;
+    check(re.loadDesign(saved).ok, "regions: reload ok");
+    check(re.plate.sourceBodies.size() == 1 && re.plate.sourceBodies[0].regions.size() == 2 &&
+              re.plate.sourceBodies[0].regions[0].id == "hot" &&
+              re.plate.sourceBodies[0].regions[0].power == 70.0 &&
+              re.plate.sourceBodies[0].regions[0].w == 0.008 &&
+              re.plate.sourceBodies[0].regions[1].id == "rest" &&
+              re.plate.sourceBodies[0].regions[1].z == 0.001,
+          "regions: the whole block adopts on load");
+    check(re.serializeDesign() == saved, "regions: serialize is byte-idempotent through a reload");
+    // The DOCUMENT-PRESERVING path (a loaded backing doc, then a re-save) must agree with the
+    // fresh build: the OrderedPatch replaces `sourceBodies` wholesale, regions and all.
+    re.plate.sourceBodies[0].regions[0].power = 55.0;
+    const nlohmann::ordered_json patched =
+        nlohmann::ordered_json::parse(re.serializeDesign());
+    check(patched.at("plate").at("sourceBodies").at(0).at("regions").at(0).at("power") == 55.0 &&
+              patched.at("plate").at("sourceBodies").at(0).at("regions").size() == 2,
+          "regions: a patched re-save carries the edited region through the document path");
+    // ... and the derived engine input carries them (the plateInput seam). plateInput() needs a
+    // mesh, so this runs on a preset-seeded store rather than the bare document above.
+    AppState seam;
+    seam.loadPlateDesignPreset("waterblock");
+    seam.plate.sourceBodies = re.plate.sourceBodies;
+    const std::optional<PlateSimInput> in = seam.plateInput();
+    check(in.has_value() && in->sourceBodies.size() == 1 &&
+              in->sourceBodies[0].regions.size() == 2 &&
+              in->sourceBodies[0].regions[0].power == 55.0 &&
+              in->sourceBodies[0].regions[1].z == 0.001,
+          "regions: plateInput() carries the regions onto the engine input");
+  }
+  {  // ONE malformed region ⇒ the WHOLE sourceBodies array is absent, the design still loads.
+    AppState good;
+    good.plate.sourceBodies = {bodyWith({reg("hot", 0.004, 0.0075, 0.0, 0.008, 0.015, 0.002, 70.0)})};
+    good.plate.voxelSize = 0.0005;
+    nlohmann::ordered_json doc = nlohmann::ordered_json::parse(good.serializeDesign());
+    doc["plate"]["sourceBodies"][0]["regions"][0]["power"] = "seventy";  // wrong type
+    AppState re;
+    check(re.loadDesign(doc.dump(2)).ok, "regions: a design with one malformed region still loads");
+    check(re.plate.sourceBodies.empty(),
+          "regions: one malformed region drops the WHOLE sourceBodies array (D-E13-9 rule)");
+    check(re.plate.voxelSize == 0.0005,
+          "regions: the rest of the plate section still adopts");
+    // An EMPTY region id is malformed too — the body-id rule, one level down (M6's
+    // normalizeRegionIds exists precisely to keep the authoring surface out of this trap).
+    nlohmann::ordered_json doc2 = nlohmann::ordered_json::parse(good.serializeDesign());
+    doc2["plate"]["sourceBodies"][0]["regions"][0]["id"] = "";
+    AppState re2;
+    check(re2.loadDesign(doc2.dump(2)).ok && re2.plate.sourceBodies.empty(),
+          "regions: an empty region id drops the whole array");
+    // A non-array `regions` is malformed as well.
+    nlohmann::ordered_json doc3 = nlohmann::ordered_json::parse(good.serializeDesign());
+    doc3["plate"]["sourceBodies"][0]["regions"] = 7;
+    AppState re3;
+    check(re3.loadDesign(doc3.dump(2)).ok && re3.plate.sourceBodies.empty(),
+          "regions: a non-array `regions` drops the whole array");
+  }
+  {  // Load-authoritative both ways + preset apply clears (the ihsBlock discipline).
+    AppState s;
+    s.plate.sourceBodies = {bodyWith({reg("hot", 0.004, 0.0075, 0.0, 0.008, 0.015, 0.002, 70.0)})};
+    const std::string noBodies = AppState{}.serializeDesign();
+    check(s.loadDesign(noBodies).ok, "regions: load a body-less design over a region-bearing state");
+    check(s.plate.sourceBodies.empty(),
+          "regions: loadDesign without the key clears the stale block");
+
+    AppState t;
+    t.plate.sourceBodies = {bodyWith({reg("hot", 0.004, 0.0075, 0.0, 0.008, 0.015, 0.002, 70.0)})};
+    t.loadPlateDesignPreset("waterblock");
+    check(t.plate.sourceBodies.empty(), "regions: preset apply clears bodies and their regions");
+    check(t.serializeDesign().find("\"regions\"") == std::string::npos,
+          "regions: serialization is clean after the preset");
+  }
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -4375,6 +4612,7 @@ void run() {
   v5SchemaRoundTrips();
   commandedChargeRoundTrips();
   ihsBlockRoundTrips();
+  loadSourceFaceRoundTrips();
   unknownPlateKeysSurviveKnownEdits();
   bathUiKeysRoundTrip();
   bathLoopEmitAndCoercion();
@@ -4385,6 +4623,7 @@ void run() {
   plateLoopInletAndBlocker();
   plateLoopRunPhases();
   applyPlateLoopToLoopBranches();
+  heatRegionRoundTrips();
 }
 
 }  // namespace

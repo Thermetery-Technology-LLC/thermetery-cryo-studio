@@ -79,7 +79,8 @@ std::vector<uint8_t> classifyVoids(const GridView& grid) {
 // Boundary-face enumeration
 // ---------------------------------------------------------------------------
 BoundaryFaces collectBoundaryFaces(const GridView& grid, const std::vector<uint8_t>& cls,
-                                   WettedMode mode, int64_t baseLayers) {
+                                   WettedMode mode, int64_t baseLayers,
+                                   const std::vector<uint8_t>* loadFaceMask) {
   const int64_t nx = grid.nx;
   const int64_t ny = grid.ny;
   const int64_t nz = grid.nz;
@@ -144,7 +145,13 @@ BoundaryFaces collectBoundaryFaces(const GridView& grid, const std::vector<uint8
         }
         if (inGrid && solid[static_cast<size_t>(nIdx)] == 1) continue;  // interior face
         // D-E8γ-1: load-face-region exclusion (baseLayers=0 ⇒ the old isBottomPlane rule).
-        const bool loadFaceExcluded = k < baseLayers || (dir == 4 && k == baseLayers);
+        // D-E14-8 (ADDITIVE third term): a face carrying a placed E14 face load is excluded too.
+        // `loadFaceMask == nullptr` short-circuits, so the mask-absent loop — which contains no
+        // floating-point arithmetic at all — is byte-identical to the shipped one.
+        const bool loadFaceExcluded =
+            k < baseLayers || (dir == 4 && k == baseLayers) ||
+            (loadFaceMask != nullptr &&
+             (((*loadFaceMask)[static_cast<size_t>(idx)] >> dir) & 1) != 0);
         const bool isExterior = !inGrid || cls[static_cast<size_t>(nIdx)] == VOID_OUTSIDE;
         const bool isInternal = inGrid && cls[static_cast<size_t>(nIdx)] == VOID_INTERNAL;
         const bool isWetted = loadFaceExcluded
@@ -205,6 +212,52 @@ std::vector<int64_t> findLoadedCells(const GridView& grid, const LoadRect& rect)
       const int64_t col = i + nx * j;
       for (int64_t k = 0; k < nz; k++) {
         const int64_t idx = col + nxny * k;
+        if (solid[static_cast<size_t>(idx)] == 1) {
+          cells.push_back(idx);
+          break;
+        }
+      }
+    }
+  }
+  return cells;
+}
+
+// E14 (D-E14-5): the six-face SIBLING of findLoadedCells. See faces.hpp for the contract; the
+// two invariants this body exists to hold are (a) `dir = 4` is findLoadedCells element for
+// element and (b) nothing here mutates shared scratch, so N rects on N different faces compose
+// in one solve (D-E14-2 plural requirement).
+std::vector<int64_t> findLoadedCellsOnFace(const GridView& grid, const LoadRect& rect,
+                                           int64_t dir) {
+  std::vector<int64_t> cells;
+  if (dir < 0 || dir > 5) return cells;  // caller-validated; defensive, never reached in prep
+  const int64_t n[3] = {grid.nx, grid.ny, grid.nz};
+  const int64_t stride[3] = {1, grid.nx, grid.nx * grid.ny};
+  const double dx = grid.dx;
+  const std::vector<uint8_t>& solid = *grid.solid;
+  const int64_t axis = dir / 2;
+  // D-E14-7: ascending world-axis order — (x,w) is the LOWER-numbered remaining axis, (y,d) the
+  // higher. axis x ⇒ (y,z); axis y ⇒ (x,z); axis z ⇒ (x,y), which is the shipped meaning.
+  const int64_t ua = (axis == 0) ? 1 : 0;
+  const int64_t va = (axis == 2) ? 1 : 2;
+  // The eps-INCLUSIVE cell-centre rule, character for character the findLoadedCells expressions
+  // above (D-E14-16 declares face loads eps-INCLUSIVE because they ARE rects).
+  const double eps = 1e-9 * dx;
+  int64_t u0 = static_cast<int64_t>(std::ceil((rect.x - eps) / dx - 0.5));
+  int64_t u1 = static_cast<int64_t>(std::floor((rect.x + rect.w + eps) / dx - 0.5));
+  int64_t v0 = static_cast<int64_t>(std::ceil((rect.y - eps) / dx - 0.5));
+  int64_t v1 = static_cast<int64_t>(std::floor((rect.y + rect.d + eps) / dx - 0.5));
+  if (u0 < 0) u0 = 0;
+  if (v0 < 0) v0 = 0;
+  if (u1 > n[ua] - 1) u1 = n[ua] - 1;
+  if (v1 > n[va] - 1) v1 = n[va] - 1;
+  const int64_t na = n[axis];
+  const bool fromLow = (dir % 2) == 0;  // even dir ⇒ outward normal points at the LOW end
+  for (int64_t v = v0; v <= v1; v++) {
+    for (int64_t u = u0; u <= u1; u++) {
+      const int64_t col = u * stride[ua] + v * stride[va];
+      for (int64_t s = 0; s < na; s++) {
+        const int64_t a = fromLow ? s : (na - 1 - s);
+        const int64_t idx = col + stride[axis] * a;
         if (solid[static_cast<size_t>(idx)] == 1) {
           cells.push_back(idx);
           break;

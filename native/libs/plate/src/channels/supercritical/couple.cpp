@@ -126,12 +126,18 @@ SupercriticalCoupleOutcome runSupercriticalChannels(const SupercriticalCoupleArg
   cc::GridView gridView{static_cast<int64_t>(grid.nx), static_cast<int64_t>(grid.ny),
                         static_cast<int64_t>(grid.nz), grid.dx, &grid.solid};
   const cc::BoundaryFaces faces =
-      cc::collectBoundaryFaces(gridView, cls, cc::WettedMode::InternalChannels);
+      // E14/M0 (D-E13-21 breakage 1): the D-E8γ-1 load-face region — body faces are adiabatic,
+      // never ambient. 0 (no bodies placed) ⇒ byte-identically the shipped isBottomPlane rule.
+      cc::collectBoundaryFaces(gridView, cls, cc::WettedMode::InternalChannels, args.addedLayers,
+                               args.loadFaceMask);
 
   const LabelComponentsResult labeled = labelComponents(grid, cls);
   const std::vector<int32_t>& compId = labeled.compId;
   const int32_t count = labeled.count;
-  ResolvePortsResult ports = resolvePorts(grid, cls, compId, count, spec.inlet, spec.outlet);
+  ResolvePortsResult ports = resolvePorts(grid, cls, compId, count, spec.inlet, spec.outlet,
+                                         // E14/M0 (D-E13-21, fourth breakage): skip the
+                                         // body-augment space in the port-leak scan.
+                                         args.addedLayers);
   for (auto& w : ports.warnings) warnings.push_back(w);
   for (const auto& w : ports.warnings)
     if (w.severity == cryo::WarningSeverity::Critical) return {false, {}, {}, 0, {}, {}, warnings};
@@ -384,6 +390,11 @@ SupercriticalCoupleOutcome runSupercriticalChannels(const SupercriticalCoupleArg
     problem.dx = dx;
     problem.solid = solidShared;
     problem.k = input.material.k;
+    // E14/M0 (D-E13-21 breakage 2): the per-face operator inputs, forwarded verbatim.
+    // cellK null/empty AND interfaces empty ⇒ assemble.cpp takes the SCALAR branch,
+    // byte-identical; present ⇒ E13/P1 per-body materials and TIM resistances apply.
+    problem.cellK = args.cellK;
+    problem.interfaces = args.interfaces;
     problem.robin = ev.robin;
     problem.neumann = args.neumann;
     problem.tolerance = LADDER_TOL;
@@ -496,6 +507,11 @@ SupercriticalCoupleOutcome runSupercriticalChannels(const SupercriticalCoupleArg
   finalProblem.dx = dx;
   finalProblem.solid = solidShared;  // same buffer as every rung — cache hits by identity
   finalProblem.k = input.material.k;
+  // E14/M0 (D-E13-21 breakage 2): the per-face operator inputs, forwarded verbatim.
+  // cellK null/empty AND interfaces empty ⇒ assemble.cpp takes the SCALAR branch,
+  // byte-identical; present ⇒ E13/P1 per-body materials and TIM resistances apply.
+  finalProblem.cellK = args.cellK;
+  finalProblem.interfaces = args.interfaces;
   finalProblem.robin = accepted.robin;
   finalProblem.neumann = args.neumann;
   finalProblem.tolerance = std::min(FINAL_TOL, input.tolerance.value_or(FINAL_TOL));

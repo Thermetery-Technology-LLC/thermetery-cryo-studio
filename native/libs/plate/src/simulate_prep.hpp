@@ -18,6 +18,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <map>
@@ -27,6 +28,7 @@
 
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed (E7α bath interior cavity)
 #include "cryo/plate/contact_materials.hpp"  // ContactLayer, contactLayerResistance (E13/P1 TIM)
+#include "cryo/plate/heat_region.hpp"     // E14/M1 (D-E14-3): partitionBodyRegions
 #include "cryo/plate/voxelize.hpp"        // voxelize, VoxelGrid, IHS helpers
 #include "cryo/types.hpp"
 #include "faces.hpp"    // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, ...}
@@ -68,6 +70,47 @@ inline cryo::PlateSimResult gridResult(const VoxelGrid& grid, std::vector<SimWar
                  static_cast<std::size_t>(grid.nz),
              fnan());
   return r;
+}
+
+// --------------------------------------------------------------------------------------------
+// E14 / M2 (D-E14-5..11): face-directed load placement helpers. All of them are inert unless a
+// rect carries a NON-DEFAULT face, which is what makes "absent ⇒ byte-identical" structural
+// rather than tested.
+// --------------------------------------------------------------------------------------------
+
+/// D-E14-10: an explicit `NegZ` is NOT a face load — it must behave exactly like an absent tag
+/// (the same load authored two ways agrees), so it takes the shipped findLoadedCells path, builds
+/// no exclusion mask and records no placement.
+inline bool isFaceLoad(const cryo::HeatSourceRect& rect) {
+  return rect.face.has_value() && *rect.face != cryo::LoadFaceDir::NegZ;
+}
+
+/// The rect as `findLoadedCellsOnFace` wants it: GRID-local, in-plane ascending world-axis order.
+/// D-E14-7 — for a SIDE face (dir 0..3) the in-plane vertical coordinate is a z, and plate-local
+/// z is NOT stable: `augmentGridForBodies` / `augmentGridForIhs` shift origin[2] down by
+/// addedLayers·dx while leaving origin x/y alone. Side-face rect z is therefore authored from the
+/// PLATE's bottom bbox plane and compensated HERE. Without this one line a side load slides the
+/// moment a source body is added, and no existing test would catch it (M2 acceptance (vi)).
+inline cc::LoadRect faceLoadRect(const cryo::HeatSourceRect& rect, int64_t dir, int64_t addedLayers,
+                                 double dx) {
+  if (dir >= 4) return cc::LoadRect{rect.x, rect.y, rect.w, rect.d};  // ±z: the walk supplies z
+  return cc::LoadRect{rect.x, rect.y + static_cast<double>(addedLayers) * dx, rect.w, rect.d};
+}
+
+/// How many cells deep along the sweep axis a placement reached: 1 on a flat face, > 1 on a
+/// per-column skyline (a pedestal underside). Drives `depthSpanCells` and LOAD_FACE_NON_PLANAR.
+inline int faceDepthSpan(const std::vector<int64_t>& cells, int64_t dir, const VoxelGrid& g) {
+  if (cells.empty()) return 0;
+  const int64_t nx = g.nx, nxny = static_cast<int64_t>(g.nx) * static_cast<int64_t>(g.ny);
+  const int64_t axis = dir / 2;
+  int64_t lo = 0, hi = 0;
+  for (std::size_t i = 0; i < cells.size(); ++i) {
+    const int64_t idx = cells[i];
+    const int64_t a = axis == 0 ? idx % nx : (axis == 1 ? (idx / nx) % g.ny : idx / nxny);
+    if (i == 0 || a < lo) lo = a;
+    if (i == 0 || a > hi) hi = a;
+  }
+  return static_cast<int>(hi - lo + 1);
 }
 
 // E5/α: rects that carry contactResistance (lumped), with their loaded cells — tracked per-rect
@@ -114,7 +157,13 @@ inline cryo::PlateSimResult finalizeResult(
     double wettedArea, double faceArea, std::vector<SimWarning>& warnings,
     std::optional<double> TfluidRefOpt = std::nullopt,
     const std::map<const cryo::HeatSourceRect*, double>* tecColdByRect = nullptr,
-    const std::vector<BodyTrack>* bodyTracks = nullptr) {
+    const std::vector<BodyTrack>* bodyTracks = nullptr,
+    // E14 (D-E14-11): realized per-placement footprint readouts — heat REGIONS (M1) and
+    // face-directed RECTS (M2) share this ONE parameter and one result block. TRAILING and
+    // defaulted (the bodyTracks precedent) so every existing call site stays valid; present
+    // IFF non-empty (the channels/flooded/sourceBodies presence rule), hence nullptr and a
+    // byte-identical document on every pre-E14 path.
+    const std::vector<cryo::LoadPlacementResult>* loadPlacements = nullptr) {
   const double TfluidRef = TfluidRefOpt.value_or(input.Tcoolant);
   const std::size_t total = static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
                             static_cast<std::size_t>(grid.nz);
@@ -209,6 +258,15 @@ inline cryo::PlateSimResult finalizeResult(
   r.residual = sol.residual;
   r.warnings = warnings;
   if (!sol.ok) r.error = sol.error.empty() ? std::string("Solve failed") : sol.error;
+
+  // E14 (D-E14-11): what each load ACTUALLY landed on — heat REGION rows (M1) and face-directed
+  // RECT rows (M2) share this ONE block. Deliberately NOT bolted onto ContactSourceResult, which
+  // is present-IFF a rect carries contactResistance — a plain face load would then emit nothing,
+  // i.e. the remedy would be absent in exactly the new case it was written for. Follows the
+  // CODE's present-IFF-PLACED rule, not the header comment's present-IFF-AUTHORED wording
+  // (types.hpp:1407-1409 vs simulate_prep.hpp:286). A design with neither a region nor a face
+  // load records nothing ⇒ no key ⇒ byte-identical.
+  if (loadPlacements != nullptr && !loadPlacements->empty()) r.loadPlacements = *loadPlacements;
 
   // E5/α decoration: per-source base T + implied junction T above the lumped TIM/IHS stack.
   // Present IFF any rect carried contactResistance — absent inputs keep results identical
@@ -346,6 +404,8 @@ inline cryo::PlateSimResult finalizeResult(
     }
     r.sourceBodies = std::move(bodies);
   }
+  // (E14 loadPlacements is assigned once, above, next to the other present-IFF decorations —
+  // M1 and M2 each added the same line and the merge kept one.)
   return r;
 }
 
@@ -381,6 +441,15 @@ struct PreparedPlate {
   std::vector<TecTrack> tecTracks;
   std::vector<cc::NeumannSource> nonTecNeumann;
   std::vector<LoadTrack> loadTracks;  ///< E9 additive — forward never reads it.
+  /// E14 (D-E14-8): per-(cell, dir) wetting exclusion for placed face loads. EMPTY unless some
+  /// rect carries a non-default face; `collectBoundaryFaces` is handed nullptr when it is.
+  std::vector<std::uint8_t> loadFaceMask;
+  bool anyFaceLoad{false};  ///< E14: ≥ 1 rect carries a NON-DEFAULT face (D-E14-10).
+  /// E14 (D-E14-11): realized footprint of every placement, in placement order — face-directed
+  /// RECT rows (M2) first, in source order, then heat REGION rows (M1) per body in input order
+  /// and per region in input order. EMPTY unless some rect carries a non-default face or some
+  /// body carries regions, so the result block stays absent ⇒ byte-identical.
+  std::vector<cryo::LoadPlacementResult> loadPlacements;
   bool bodiesActive{false};           ///< E13/P0: ≥ 1 source body placed (grid augmented).
   std::vector<BodyTrack> bodyTracks;  ///< E13/P0: placed bodies, in input order.
   /// E13/P1 (D-E13-6/7): per-face operator inputs — built only when a body carries a valid
@@ -487,18 +556,27 @@ inline PreparedPlate preparePlate(
   }
   // E13/P0 (D-E13-1/2/3): source bodies — hung from the plate's bottom bbox plane AFTER
   // voxelization and BEFORE void classification (the IHS augment slot). Empty ⇒ this block is
-  // inert and the grid untouched (byte-identical). P0 scope is the plain E0 uniform-h base; every
-  // other composition refuses loudly rather than dropping heat (D-E13-3).
+  // inert and the grid untouched (byte-identical). Scope is the plain E0 uniform-h base PLUS
+  // internal channels (E14/M0, D-E13-21 / owner Q5 2026-09-26); every other composition refuses
+  // loudly rather than dropping heat (D-E13-3).
   if (!input.sourceBodies.empty()) {
     bool anyTec = false;
     for (const cryo::HeatSourceRect& rect : input.load.sources)
       if (rect.tec.has_value()) anyTec = true;
-    if (input.ihsBlock.has_value() || input.channels.has_value() || input.solveFor.has_value() ||
-        input.bath.has_value() || input.wettedMode == cryo::WettedMode::FloodedPool ||
+    // E14/M0: `input.channels` is NO LONGER an arm — bodies now compose with the E1 / single-phase
+    // / supercritical orchestrators (they take `addedLayers` so body faces stay adiabatic, and
+    // `cellK`/`interfaces` so per-body materials and TIM resistances reach the matrix). The IHS,
+    // TEC, solve-for, flooded-pool and bath arms STAY: each is a composition no lane has earned
+    // yet, and dropping one silently would drop heat. The transient march keeps its own refusal
+    // (transient.cpp). A loop STATION no longer refuses bodies+channels either: plate_loop.cpp's
+    // copy of this arm was lifted with it, so "solves standalone" and "solves as a station" say
+    // the same thing (coupled::plate_loop gate (m)).
+    if (input.ihsBlock.has_value() || input.solveFor.has_value() || input.bath.has_value() ||
+        input.wettedMode == cryo::WettedMode::FloodedPool ||
         input.wettedMode == cryo::WettedMode::Bath || anyTec) {
       const std::string msg =
-          "source bodies (E13/P0) support the plain uniform-h base only — not with an IHS slab, "
-          "channels, TEC, solve-for, flooded pool or bath; solve refused.";
+          "source bodies support the plain uniform-h base and internal channels only — not with "
+          "an IHS slab, TEC, solve-for, flooded pool or bath; solve refused.";
       warnings.push_back(W("SOURCE_BODY_MODE_UNSUPPORTED", WarningSeverity::Critical, msg));
       p.refusal = gridResult(vox.grid, std::move(warnings), msg);
       return p;
@@ -518,6 +596,10 @@ inline PreparedPlate preparePlate(
         continue;
       }
       for (const cryo::HeatSourceRect& rect : input.load.sources) {
+        // Only underside loads can land on a body's bottom face. A +z load is on
+        // the opposite plate surface; a side rect uses (y,z) or (x,z), not (x,y).
+        // Body-owned side faces are rejected after placement below.
+        if (isFaceLoad(rect)) continue;
         if (!(rect.w > 0) || !(rect.d > 0)) continue;
         const bool separate = rect.x + rect.w <= b.x || b.x + b.w <= rect.x ||
                               rect.y + rect.d <= b.y || b.y + b.d <= rect.y;
@@ -704,7 +786,52 @@ inline PreparedPlate preparePlate(
       mode = cc::WettedMode::InternalChannels;
       break;
   }
-  p.faces = cc::collectBoundaryFaces(gv, cls, mode, p.addedLayers);
+  // --- E14 (D-E14-8/9): a loaded face may not also be a wetted face -------------------------
+  // The exclusion mask must exist BEFORE collectBoundaryFaces, but loads are placed ~60 lines
+  // below. Hoisting that loop would move BAD_LOAD_RECT / LOAD_OUTSIDE_PLATE ahead of
+  // PLATE_NOT_WETTED / AMBIENT_BC_INCOMPLETE in the warnings vector, which is part of the result
+  // and therefore part of byte identity. So this is a no-warning PRE-PASS: it emits nothing,
+  // mutates no counter, and allocates nothing when no rect carries a non-default face. Cost is
+  // one duplicated placement walk per non-default rect. The rect-validity filter is the SAME
+  // predicate the placement loop uses, silently here (the loop below owns the warning).
+  for (const cryo::HeatSourceRect& rect : input.load.sources)
+    if (isFaceLoad(rect)) {
+      p.anyFaceLoad = true;
+      break;
+    }
+  if (p.anyFaceLoad) {
+    p.loadFaceMask.assign(grid.solid.size(), 0);
+    for (const cryo::HeatSourceRect& rect : input.load.sources) {
+      if (!isFaceLoad(rect)) continue;
+      if (!(rect.power >= 0) || !(rect.w > 0) || !(rect.d > 0)) continue;
+      const int64_t dir = static_cast<int64_t>(*rect.face);
+      // Per (cell, dir), never per cell: the RAM case loads ±x while +z stays wetted.
+      for (int64_t cell :
+           cc::findLoadedCellsOnFace(gv, faceLoadRect(rect, dir, p.addedLayers, grid.dx), dir))
+        p.loadFaceMask[static_cast<std::size_t>(cell)] |=
+            static_cast<std::uint8_t>(1u << static_cast<unsigned>(dir));
+    }
+  }
+  p.faces = cc::collectBoundaryFaces(gv, cls, mode, p.addedLayers,
+                                     p.anyFaceLoad ? &p.loadFaceMask : nullptr);
+  if (p.anyFaceLoad) {
+    // The wetted-area delta, stated in m² rather than implied (risk register: "authoring a +z
+    // region removes wetted area there, so Qout, wettedArea and Rjc all move relative to the
+    // same design without it — correct physics, but it must be visible or it reads as a bug").
+    // Measured against the SAME collection with the mask off; opt-in path only, so nothing
+    // shipped pays for the second sweep.
+    const cc::BoundaryFaces unmasked = cc::collectBoundaryFaces(gv, cls, mode, p.addedLayers);
+    const std::size_t removed = unmasked.wetted.size() - p.faces.wetted.size();
+    if (removed > 0) {
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), "%.6g",
+                    static_cast<double>(removed) * grid.dx * grid.dx);
+      warnings.push_back(W("LOAD_FACE_UNWETTED", WarningSeverity::Info,
+                           "Face loads removed " + std::to_string(removed) +
+                               " wetted face(s) (" + buf +
+                               " m2): a loaded face is no longer a cooled face."));
+    }
+  }
   const cc::BoundaryFaces& faces = p.faces;
   p.faceArea = grid.dx * grid.dx;
   p.wettedArea = static_cast<double>(faces.wetted.size()) * p.faceArea;
@@ -768,11 +895,47 @@ inline PreparedPlate preparePlate(
       warnings.push_back(W("BAD_LOAD_RECT", WarningSeverity::Warning, "Heat source skipped (invalid)."));
       continue;
     }
-    const std::vector<int64_t> cells = cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
+    // E14 (D-E14-5/10): a NON-DEFAULT face dispatches to the sibling walk; absent AND explicit
+    // NegZ take the shipped call unchanged, so both spellings of "the underside" stay
+    // byte-identical (at dir = 4 the sibling is element-for-element equal anyway — gate (ii)).
+    const bool faceLoad = isFaceLoad(rect);
+    const int64_t faceDir = faceLoad ? static_cast<int64_t>(*rect.face) : 4;
+    const std::vector<int64_t> cells =
+        faceLoad ? cc::findLoadedCellsOnFace(
+                       gv, faceLoadRect(rect, faceDir, p.addedLayers, grid.dx), faceDir)
+                 : cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
     if (cells.empty()) {
       p.droppedPower += rect.power;
       warnings.push_back(W("LOAD_OUTSIDE_PLATE", WarningSeverity::Warning, "Heat source covers no solid column."));
       continue;
+    }
+    // D-E14-18: M2 retires LOAD_FACE_UNSUPPORTED for all six PLATE faces; BODY-owned faces stay
+    // ±z until mesh-backed bodies land (M4). A side rect authored below the plate's bottom bbox
+    // plane is the only way to reach one (the datum compensation puts z >= 0 in plate rows), and
+    // the shipped plan-view SOURCE_BODY_RECT_OVERLAP refusal cannot see it. Refuse loudly.
+    if (faceLoad && faceDir < 4 && p.addedLayers > 0) {
+      const int64_t nxny = static_cast<int64_t>(grid.nx) * static_cast<int64_t>(grid.ny);
+      bool bodyOwned = false;
+      for (int64_t cell : cells)
+        if (cell / nxny < p.addedLayers) {
+          bodyOwned = true;
+          break;
+        }
+      // D-E14-7 companion: solve-for's bare-die peak walk reads a PUBLISHED result, from which
+      // the addedLayers shift is not recoverable — so a side-face rect on ANY augmented
+      // solve-for grid is refused here rather than silently measured on the wrong z row.
+      if (input.solveFor.has_value()) bodyOwned = true;
+      if (bodyOwned) {
+        const std::string msg =
+            "Heat source \"" + rect.label.value_or("unnamed") + "\": a " +
+            std::string(cryo::toString(*rect.face)) +
+            " load on an augmented grid is not supported yet — body-owned faces stay +/-z until "
+            "mesh-backed bodies land (E14/M4), and a side-face datum is not recoverable inside "
+            "solve-for; solve refused.";
+        warnings.push_back(W("LOAD_FACE_UNSUPPORTED", WarningSeverity::Critical, msg));
+        p.refusal = gridResult(grid, std::move(warnings), msg);
+        return p;
+      }
     }
     const double perCell = rect.power / static_cast<double>(cells.size());
     for (int64_t cell : cells) {
@@ -781,6 +944,36 @@ inline PreparedPlate preparePlate(
     }
     p.appliedPower += rect.power;
     p.loadTracks.push_back({&rect, cells});  // E9 additive — inert on the forward path
+    // E14 (D-E14-11): the REALIZED footprint. Recorded only when the design actually uses a face
+    // load (p.anyFaceLoad) so a pre-E14 result gains no block and no warning — the shipped
+    // silent-clip hazard stays silent for designs that never opted in, and becomes visible the
+    // moment one does. `landedArea` is the cells the field is actually charged over; the shipped
+    // ContactSourceResult junction readout still divides by the AUTHORED w·d, which is exactly
+    // the 4.5 K alignment gap this block exists to expose.
+    if (p.anyFaceLoad) {
+      cryo::LoadPlacementResult lp;
+      lp.key = rect.label.value_or(
+          "rect#" + std::to_string(static_cast<std::size_t>(&rect - input.load.sources.data())));
+      lp.kind = "rect";
+      lp.appliedPower = rect.power;
+      lp.cellCount = static_cast<int64_t>(cells.size());
+      lp.landedArea = static_cast<double>(cells.size()) * p.faceArea;
+      lp.fluxDensity = lp.landedArea > 0 ? rect.power / lp.landedArea : qnan();
+      lp.depthSpanCells = faceDepthSpan(cells, faceDir, grid);
+      const double authored = rect.w * rect.d;
+      if (authored > 0 && std::abs(lp.landedArea - authored) / authored > 0.05)
+        warnings.push_back(
+            W("LOAD_FOOTPRINT_QUANTIZED", WarningSeverity::Warning,
+              "Heat source \"" + lp.key + "\" landed on " + std::to_string(lp.cellCount) +
+                  " cell(s); the realized area differs from the authored footprint by more than "
+                  "5 % — the flux the field actually sees is not the authored q\"."));
+      if (lp.depthSpanCells > 1)
+        warnings.push_back(W("LOAD_FACE_NON_PLANAR", WarningSeverity::Info,
+                             "Heat source \"" + lp.key + "\" follows a " +
+                                 std::to_string(lp.depthSpanCells) +
+                                 "-cell-deep skyline on its face (the surface is not flat)."));
+      p.loadPlacements.push_back(std::move(lp));
+    }
     // E8/α (D-E8-3): meshed split-TIM (on-slab) vs E5α lumped R″ (off-slab / no slab). The two
     // representations never mix on one source. Partial overlaps were already refused, so a rect is
     // inside-or-outside here. Mirror of plate/index.ts.
@@ -822,15 +1015,129 @@ inline PreparedPlate preparePlate(
   // E13/P0 (D-E13-1): body power — uniform volumetric q‴ scattered as per-cell power over every
   // body voxel through the SAME Neumann path a rect uses (b[m] += Q). Body cells also join
   // loadedCellPower so TbaseAvg/Rjc stay "over heated cells" when bodies are the only load.
-  for (const BodyTrack& t : p.bodyTracks) {
+  // E14/M1 (D-E14-3/4): heat regions PARTITION a body's cell list — a per-region perCell over
+  // each region's member cells plus a remainder perCell over the unclaimed ones. Computed for
+  // EVERY region-bearing body FIRST so a refusal (oversubscription, overlap) lands before a
+  // single watt is scattered. Nothing here runs at zero regions: the guard below is a plain
+  // emptiness test, and the scatter loop then takes the SHIPPED expression, division and push
+  // order verbatim ⇒ absent ⇒ byte-identical BY CONSTRUCTION, not by test.
+  std::vector<RegionPartition> regionParts;
+  bool anyRegions = false;
+  for (const BodyTrack& t : p.bodyTracks)
+    if (!t.body->regions.empty()) {
+      anyRegions = true;
+      break;
+    }
+  if (anyRegions) {
+    regionParts.resize(p.bodyTracks.size());
+    bool refuse = false;
+    for (std::size_t bi = 0; bi < p.bodyTracks.size(); ++bi) {
+      const BodyTrack& t = p.bodyTracks[bi];
+      if (t.body->regions.empty() || t.cells.empty()) continue;
+      RegionPartition part = partitionBodyRegions(grid.nx, grid.ny, grid.dx, p.addedLayers,
+                                                  *t.body, t.cells);
+      for (std::size_t r = 0; r < t.body->regions.size(); ++r) {
+        if (part.regionValid[r] == 0)
+          warnings.push_back(W("BAD_HEAT_REGION", WarningSeverity::Warning,
+                               "Source body \"" + t.body->id + "\": heat region \"" +
+                                   t.body->regions[r].id +
+                                   "\" skipped (w/d/h must be finite and > 0, z >= 0, power "
+                                   "finite and >= 0); its watts stay with the body remainder."));
+      }
+      if (part.oversubscribed) {
+        warnings.push_back(
+            W("SOURCE_BODY_REGION_OVERSUBSCRIBED", WarningSeverity::Critical,
+              "Source body \"" + t.body->id + "\": its heat regions claim " +
+                  std::to_string(part.claimedPower) + " W of a " +
+                  std::to_string(t.body->power) +
+                  " W body; solve refused (region watts are absolute and are never renormalised)."));
+        refuse = true;
+      }
+      if (part.overlap) {
+        const std::string a = part.overlapA >= 0
+                                  ? t.body->regions[static_cast<std::size_t>(part.overlapA)].id
+                                  : std::string();
+        const std::string b = part.overlapB >= 0
+                                  ? t.body->regions[static_cast<std::size_t>(part.overlapB)].id
+                                  : std::string();
+        warnings.push_back(W("SOURCE_BODY_REGION_OVERLAP", WarningSeverity::Critical,
+                             "Source body \"" + t.body->id + "\": heat regions \"" + a +
+                                 "\" and \"" + b +
+                                 "\" claim the same voxel; solve refused (regions are a "
+                                 "partition, never superposed)."));
+        refuse = true;
+      }
+      regionParts[bi] = std::move(part);
+    }
+    if (refuse) {
+      const std::string msg = "Source body heat regions are oversubscribed or overlapping";
+      p.refusal = gridResult(grid, std::move(warnings), msg);
+      return p;
+    }
+    // Post-partition reporting, per body in input order then per region in input order: the
+    // empty/quantized warnings and the present-IFF loadPlacements rows (D-E14-11).
+    const double cellArea = grid.dx * grid.dx;
+    for (std::size_t bi = 0; bi < p.bodyTracks.size(); ++bi) {
+      const BodyTrack& t = p.bodyTracks[bi];
+      if (t.body->regions.empty() || t.cells.empty()) continue;
+      const RegionPartition& part = regionParts[bi];
+      for (std::size_t r = 0; r < t.body->regions.size(); ++r) {
+        if (part.regionValid[r] == 0) continue;
+        const cryo::HeatRegionSpec& g = t.body->regions[r];
+        const std::string key =
+            g.id.empty() ? (t.body->id + "#region" + std::to_string(r)) : g.id;
+        if (part.regionCellCount[r] == 0) {
+          warnings.push_back(W("SOURCE_BODY_REGION_EMPTY", WarningSeverity::Warning,
+                               "Source body \"" + t.body->id + "\": heat region \"" + key +
+                                   "\" selects no voxel at this grid resolution; its " +
+                                   std::to_string(g.power) + " W are dropped."));
+        }
+        const double authoredArea = g.w * g.d;
+        const double landedArea = static_cast<double>(part.regionColumnCount[r]) * cellArea;
+        if (part.regionCellCount[r] > 0 && authoredArea > 0 &&
+            std::abs(landedArea - authoredArea) / authoredArea > 0.05)
+          warnings.push_back(
+              W("LOAD_FOOTPRINT_QUANTIZED", WarningSeverity::Warning,
+                "Heat region \"" + key + "\" lands on " + std::to_string(landedArea * 1e6) +
+                    " mm² of an authored " + std::to_string(authoredArea * 1e6) +
+                    " mm²; the flux the solve sees differs from the authored flux by more "
+                    "than 5 % (grid alignment, not resolution)."));
+        cryo::LoadPlacementResult lp;
+        lp.key = key;
+        lp.kind = "region";
+        lp.appliedPower = part.regionApplied[r];
+        lp.cellCount = part.regionCellCount[r];
+        lp.landedArea = landedArea;
+        lp.fluxDensity = landedArea > 0 ? part.regionApplied[r] / landedArea : 0.0;
+        lp.depthSpanCells = part.regionDepthSpan[r];
+        p.loadPlacements.push_back(std::move(lp));
+      }
+      p.droppedPower += part.droppedPower;
+    }
+  }
+  for (std::size_t bi = 0; bi < p.bodyTracks.size(); ++bi) {
+    const BodyTrack& t = p.bodyTracks[bi];
     if (t.cells.empty()) continue;
-    const double perCell = t.body->power / static_cast<double>(t.cells.size());
-    for (int64_t cell : t.cells) {
+    if (t.body->regions.empty()) {
+      const double perCell = t.body->power / static_cast<double>(t.cells.size());
+      for (int64_t cell : t.cells) {
+        p.neumann.push_back({cell, perCell});
+        p.nonTecNeumann.push_back({cell, perCell});
+        p.loadedCellPower[cell] += perCell;
+      }
+      p.appliedPower += t.body->power;
+      continue;
+    }
+    // E14/M1: same path, same push order — only the per-cell VALUE changes (D-E14-3).
+    const RegionPartition& part = regionParts[bi];
+    for (std::size_t n = 0; n < t.cells.size(); ++n) {
+      const int64_t cell = t.cells[n];
+      const double perCell = part.cellPower[n];
       p.neumann.push_back({cell, perCell});
       p.nonTecNeumann.push_back({cell, perCell});
       p.loadedCellPower[cell] += perCell;
     }
-    p.appliedPower += t.body->power;
+    p.appliedPower += part.appliedPower;
   }
   if (p.appliedPower <= 0)
     warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));

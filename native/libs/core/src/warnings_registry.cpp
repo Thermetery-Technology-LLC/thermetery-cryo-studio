@@ -96,10 +96,23 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SOURCE_BODY_MATERIAL_INVALID", {kWarn}, "native simulate_prep.hpp"},  // E13/P1: body material k invalid; plate k used
       {"SOURCE_BODY_TIM_IGNORED", {kWarn}, "native simulate_prep.hpp"},       // E13/P1: TIM layer half-specified or invalid
 
+      // ---- E14 3-D load placement (D-E14-3..24): native simulate_prep.hpp / faces.cpp ----
+      {"SOURCE_BODY_REGION_OVERLAP", {kCrit}, "native simulate_prep.hpp"},        // two regions claim one cell; refuse
+      {"SOURCE_BODY_REGION_OVERSUBSCRIBED", {kCrit}, "native simulate_prep.hpp"}, // Sigma region power > body power; refuse
+      {"SOURCE_BODY_REGION_EMPTY", {kWarn}, "native simulate_prep.hpp"},          // region finer than a voxel; power dropped
+      {"BAD_HEAT_REGION", {kWarn}, "native simulate_prep.hpp"},                   // non-finite/non-positive region geometry; skipped
+      {"SOURCE_BODY_COMPONENT_UNRESOLVED", {kWarn}, "native simulate_prep.hpp"},  // component index names no imported component
+      {"SOURCE_BODY_COMPONENT_NOT_ADJACENT", {kCrit}, "native simulate_prep.hpp"},// component touches no other solid; would be dropped
+      {"LOAD_FACE_UNSUPPORTED", {kCrit}, "native simulate_prep.hpp"},             // a face the current lane cannot place on
+      {"LOAD_FACE_NON_PLANAR", {kInfo}, "native faces.cpp"},                      // the landed cells follow a per-column skyline
+      {"LOAD_FACE_UNWETTED", {kInfo}, "native simulate_prep.hpp"},                // a loaded face stopped being a cooled face
+      {"LOAD_FOOTPRINT_QUANTIZED", {kWarn}, "native simulate_prep.hpp"},          // |landed - authored| / authored > 5 %
+      {"GRID_CAP_EXCEEDED_AFTER_AUGMENT", {kCrit}, "native voxelize.cpp"},        // augmentation crossed a cell cap; refuse
+
       // ---- E13/P2 loops of plates (D-E13-13..16): native plate_loop.cpp (native-only) ----
       {"LOOP_SPEC_INVALID", {kCrit}, "native plate_loop.cpp"},              // no branches / empty branch / bad ids / non-finite inlet; refuse
       {"LOOP_TABLE_MISSING", {kCrit}, "native plate_loop.cpp"},             // the phase's property table absent or empty; refuse
-      {"LOOP_STATION_UNSUPPORTED", {kCrit}, "native plate_loop.cpp"},       // flooded/bath/solve-for station, bodies+channels; refuse
+      {"LOOP_STATION_UNSUPPORTED", {kCrit}, "native plate_loop.cpp"},       // flooded/bath/solve-for station; refuse (the bodies+channels arm was lifted with E14/M0)
       {"LOOP_STATION_FAILED", {kCrit}, "native plate_loop.cpp"},            // a station solve returned ok=false (or no channels block)
       {"LOOP_SPLIT_NOT_CONVERGED", {kWarn}, "native plate_loop.cpp"},       // branch split hit the cap; last iterate stands
       {"LOOP_LEDINEGG_RISK", {kWarn}, "native plate_loop.cpp"},             // a STRICTLY negative branch ΔP–ṁ slope was seen
