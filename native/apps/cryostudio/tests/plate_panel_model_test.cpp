@@ -179,6 +179,201 @@ int main() {
           "E8β boundary: below the 320/3 flip the same row packs three-up (the other side)");
   }
 
+  // ==========================================================================================
+  // E13/P2 (D-E13-18) 3-D source-body ADVISORIES. Every sentence is byte-pinned and names the
+  // engine code it predicts; the controls they sit under stay enabled (the disable-with-reason
+  // class is retired), so a wrong prediction can never block authoring.
+  // ==========================================================================================
+  {
+    const std::string em = "\xE2\x80\x94";  // U+2014
+    const std::string head = "3-D bodies solve on the plain uniform-h base only " + em + " with ";
+
+    cryo::SourceBodySpec die;
+    die.id = "gpu-0";
+    die.x = 0.012;
+    die.y = 0.015;
+    die.w = 0.016;
+    die.d = 0.030;
+    die.h = 0.002;
+    die.power = 100;
+
+    cryo::app::PlateLabState plate;
+    check(!sourceBodyModeNote(plate).has_value(), "modeNote: no bodies ⇒ no note");
+    plate.sourceBodies = {die};
+    check(!sourceBodyModeNote(plate).has_value(),
+          "modeNote: bodies on a plain uniform-h base ⇒ no note");
+
+    plate.channels.enabled = true;
+    check(sourceBodyModeNote(plate) ==
+              std::optional<std::string>(
+                  head + "channels the solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove the "
+                         "bodies, or turn channels off."),
+          "modeNote: the channels arm, byte-pinned");
+
+    plate.ihsBlock = cryo::IhsBlockSpec{0.01, 0.01, 0.04, 0.04, 3.0};
+    check(sourceBodyModeNote(plate) ==
+              std::optional<std::string>(
+                  head + "an IHS slab and channels the solve refuses "
+                         "(SOURCE_BODY_MODE_UNSUPPORTED). Remove the bodies, or turn an IHS slab "
+                         "and channels off."),
+          "modeNote: two arms join with ' and ', IHS first");
+
+    cryo::HeatSourceRect tecRect;
+    tecRect.x = 0.0;
+    tecRect.y = 0.0;
+    tecRect.w = 0.005;
+    tecRect.d = 0.005;
+    tecRect.power = 10;
+    tecRect.tec = defaultTecStageSpec();
+    plate.load.sources = {tecRect};
+    plate.solveFor.enabled = true;
+    plate.solveFor.label = "die";
+    plate.wettedMode = cryo::WettedMode::FloodedPool;
+    check(sourceBodyModeNote(plate) ==
+              std::optional<std::string>(
+                  head + "an IHS slab, channels, a TEC stage, solve-for and a flooded pool the "
+                         "solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove the bodies, or "
+                         "turn an IHS slab, channels, a TEC stage, solve-for and a flooded pool "
+                         "off."),
+          "modeNote: five arms in the FIXED order, ', ' then a final ' and '");
+    plate.wettedMode = cryo::WettedMode::Bath;
+    check(sourceBodyModeNote(plate).has_value() &&
+              sourceBodyModeNote(plate)->find("and a bath the solve refuses") != std::string::npos,
+          "modeNote: the bath arm replaces the flooded-pool arm");
+    // solve-for with an EMPTY label is not an arm (nothing is designated).
+    plate.solveFor.label.clear();
+    check(sourceBodyModeNote(plate).has_value() &&
+              sourceBodyModeNote(plate)->find("solve-for") == std::string::npos,
+          "modeNote: solve-for without a designated label is not an arm");
+  }
+  {
+    cryo::SourceBodySpec die;
+    die.id = "gpu-0";
+    die.x = 0.012;
+    die.y = 0.015;
+    die.w = 0.016;
+    die.d = 0.030;
+    die.h = 0.002;
+    const std::string em = "\xE2\x80\x94";
+
+    // Rect overlap: touching edges are SEPARATE (the engine's own `<=` test).
+    cryo::HeatSourceRect flush;
+    flush.x = 0.028;  // die spans x ∈ [0.012, 0.028]
+    flush.y = 0.015;
+    flush.w = 0.010;
+    flush.d = 0.010;
+    flush.power = 50;
+    check(!sourceBodyRectOverlapNote(die, {flush}).has_value(),
+          "rectOverlapNote: a rect flush against the die edge is separate");
+    cryo::HeatSourceRect over = flush;
+    over.x = 0.020;
+    over.label = "CCD1";
+    check(sourceBodyRectOverlapNote(die, {over}) ==
+              std::optional<std::string>("Body \"gpu-0\" overlaps heat source \"CCD1\" " + em +
+                                         " the solve refuses (SOURCE_BODY_RECT_OVERLAP). Move one "
+                                         "of them."),
+          "rectOverlapNote: byte-pinned, names the rect label");
+    cryo::HeatSourceRect anonymous = over;
+    anonymous.label.reset();
+    check(sourceBodyRectOverlapNote(die, {anonymous}).has_value() &&
+              sourceBodyRectOverlapNote(die, {anonymous})->find("\"unnamed\"") !=
+                  std::string::npos,
+          "rectOverlapNote: an unlabeled rect falls back to \"unnamed\" (the engine's word)");
+    cryo::HeatSourceRect degenerate = over;
+    degenerate.w = 0.0;
+    check(!sourceBodyRectOverlapNote(die, {degenerate}).has_value(),
+          "rectOverlapNote: a degenerate rect is skipped, exactly as the engine skips it");
+
+    // Body-vs-body overlap: only the LATER body is flagged.
+    cryo::SourceBodySpec later = die;
+    later.id = "gpu-1";
+    later.x = 0.020;
+    const std::vector<cryo::SourceBodySpec> pair{die, later};
+    check(!sourceBodyOverlapNote(pair, 0).has_value(),
+          "overlapNote: the earlier body keeps its cells and is not flagged");
+    check(sourceBodyOverlapNote(pair, 1) ==
+              std::optional<std::string>("Body \"gpu-1\" overlaps \"gpu-0\" " + em +
+                                         " the later body is not placed and its power is dropped "
+                                         "(SOURCE_BODY_OVERLAP)."),
+          "overlapNote: byte-pinned on the later body");
+    cryo::SourceBodySpec tiled = die;
+    tiled.id = "gpu-1";
+    tiled.x = 0.028;  // flush, not overlapping
+    check(!sourceBodyOverlapNote({die, tiled}, 1).has_value(),
+          "overlapNote: two dies flush side by side are separate");
+
+    // Thin: 2 mm at dx 1 mm is exactly two layers (fine); 1.5 mm is not.
+    check(!sourceBodyThinNote(die, 0.001).has_value(),
+          "thinNote: 2 mm at a 1 mm voxel is exactly 2 layers ⇒ no note");
+    cryo::SourceBodySpec thin = die;
+    thin.h = 0.0015;
+    check(sourceBodyThinNote(thin, 0.001) ==
+              std::optional<std::string>(
+                  "Body \"gpu-0\" is under 2 voxel layers tall at the current voxel size " + em +
+                  " through-thickness under-resolved (SOURCE_BODY_TOO_THIN). Raise h or lower the "
+                  "voxel size."),
+          "thinNote: 1.5 mm at a 1 mm voxel is byte-pinned");
+    check(!sourceBodyThinNote(thin, 0.0).has_value(),
+          "thinNote: no voxel size ⇒ nothing to say");
+
+    // Duplicate ids.
+    cryo::SourceBodySpec twin = die;
+    check(sourceBodyDuplicateIdNote({die, twin}, 1) ==
+              std::optional<std::string>("Two bodies share the id \"gpu-0\" " + em +
+                                         " interfaces bind by id, so only the first receives one. "
+                                         "Rename one."),
+          "duplicateIdNote: byte-pinned");
+    check(sourceBodyDuplicateIdNote({die, twin}, 0).has_value(),
+          "duplicateIdNote: both rows carry the note (either one can be renamed)");
+    check(!sourceBodyDuplicateIdNote({die, later}, 1).has_value(),
+          "duplicateIdNote: distinct ids are silent");
+
+    // Half-specified TIM.
+    cryo::app::BodyInterfaceView view;
+    view.present = true;
+    view.resistance = 5;
+    view.halfSpecified = true;
+    check(sourceBodyTimHalfNote(view) ==
+              std::optional<std::string>(
+                  "This interface names a TIM thickness or k but not both " + em +
+                  " the engine ignores the TIM layer (SOURCE_BODY_TIM_IGNORED). Set both or turn "
+                  "the TIM layer off."),
+          "timHalfNote: byte-pinned");
+    view.halfSpecified = false;
+    check(!sourceBodyTimHalfNote(view).has_value(),
+          "timHalfNote: a complete (or absent) TIM layer is silent");
+  }
+  {
+    // E13/P2 wrap plans for the two NEW body rows the editor draws. Same authoring-estimate
+    // metrics as the E8β block above (ImGui-free test): x/y/w/d/h ≈ 8 px, "mm" ≈ 20, "R″" ≈ 14,
+    // "K·mm²/W" ≈ 56, "t TIM" ≈ 34, "k TIM" ≈ 30, "W/(m·K)" ≈ 56; spacing 10, suffix gap 6.
+    const float spacing = 10.0f;
+    const float geomCell = plateRowCellWidth(8.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);
+    const float hCell = plateRowCellWidth(8.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);
+    const float rCell = plateRowCellWidth(14.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 56.0f);
+    const float tTimCell = plateRowCellWidth(34.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);
+    const float kTimCell = plateRowCellWidth(30.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 56.0f);
+    check(geomCell == 108.0f && hCell == 108.0f && rCell == 150.0f && tTimCell == 134.0f &&
+              kTimCell == 166.0f,
+          "E13: body cell widths compose from the shared kLoadMapFieldWidthPx constant");
+
+    // (a) The body geometry row: x, y, w, d, h (the height rides the size line).
+    const std::vector<float> geomRow = {geomCell, geomCell, geomCell, geomCell, hCell};
+    check(plateRowWrapPlan(340.0f, spacing, geomRow) == std::vector<int>({0, 0, 1, 1, 2}),
+          "340us panel: body x,y | w,d | h");
+    check(plateRowWrapPlan(400.0f, spacing, geomRow) == std::vector<int>({0, 0, 0, 1, 1}),
+          "400us panel: body x,y,w | d,h");
+
+    // (b) The body interface row: R″, t TIM, k TIM — the widest new cell still fits a fresh line.
+    const std::vector<float> itfRow = {rCell, tTimCell, kTimCell};
+    check(plateRowWrapPlan(340.0f, spacing, itfRow) == std::vector<int>({0, 0, 1}),
+          "340us panel: body R2, t TIM | k TIM");
+    check(plateRowWrapPlan(400.0f, spacing, itfRow) == std::vector<int>({0, 0, 1}),
+          "400us panel: body R2, t TIM | k TIM (same break)");
+    check(hCell < 340.0f && tTimCell < 340.0f && kTimCell < 340.0f,
+          "E13 reachability: every new body cell fits the 340us minimum column");
+  }
+
   // E5β: the stack-calculator view-model defaults cross-pinned against the gated table —
   // ContactStackCalcState spells defaultIhs() as literals to keep plate_lab_view_model.hpp
   // cryo_plate-include-free; this pin makes a one-sided default drift fail here.

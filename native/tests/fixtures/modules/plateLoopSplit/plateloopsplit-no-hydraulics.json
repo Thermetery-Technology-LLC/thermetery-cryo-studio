@@ -1,0 +1,1 @@
+{"caseId":"plateloopsplit-no-hydraulics","engine":{"plateLoop":"plate-loop-0.1.0"},"expected":{"converged":true,"dP":[0,0,0],"dPCommon":0,"iterations":1,"ledinegg":false,"mdot":[0.01,0.01,0.01],"noHydraulics":true,"ratio":1,"spread":0},"inputs":{"branches":3,"kind":"zero","mdotTotal":0.03},"module":"plateLoopSplit","platform":"linux","schema":"cryobench-module-golden-v1"}

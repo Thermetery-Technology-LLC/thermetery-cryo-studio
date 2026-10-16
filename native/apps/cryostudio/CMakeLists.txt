@@ -99,6 +99,20 @@ add_executable(cryostudio
   window_app.cpp
   "${CMAKE_CURRENT_BINARY_DIR}/generated/font_data.cpp")
 
+# E13/P2 (WP-A0): lane files, EXISTS-guarded so each lane drops files without editing this list
+# (the libs/app skeleton idiom). loop_panel_model is ImGui-free (its own ctest below).
+foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_p2}")
+    target_sources(cryostudio PRIVATE "${_p2}")
+  endif()
+endforeach()
+
+# TEMPORARY WP-B link stub — deleted at the WP-A merge (delete plate_loop_stub.cpp; this guard
+# then skips itself and nothing else needs editing).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_loop_stub.cpp")
+  target_sources(cryostudio PRIVATE plate_loop_stub.cpp)
+endif()
+
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
 if(WIN32)
   target_link_libraries(cryostudio PRIVATE ole32 uuid shell32)
@@ -336,6 +350,21 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_panel_model_test)
   add_test(NAME "cryostudio::plate_panel_model" COMMAND cryostudio_plate_panel_model_test)
   set_tests_properties("cryostudio::plate_panel_model" PROPERTIES LABELS "cpu;app")
+
+  # E13/P2 (D-E13-17, WP-D): the Loop card's pure model (topology label, inlet readout, cost
+  # note, results presentation) — ImGui-free, links cryo_app only. EXISTS-guarded (WP-A0 slot).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/loop_panel_model_test.cpp")
+    add_executable(cryostudio_loop_panel_model_test
+      tests/loop_panel_model_test.cpp
+      ui/platelab/loop_panel_model.cpp)
+    target_include_directories(cryostudio_loop_panel_model_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(cryostudio_loop_panel_model_test PRIVATE cryo_app)
+    cryo_target_warnings(cryostudio_loop_panel_model_test)
+    cryo_fp_strict(cryostudio_loop_panel_model_test)
+    add_test(NAME "cryostudio::loop_panel_model" COMMAND cryostudio_loop_panel_model_test)
+    set_tests_properties("cryostudio::loop_panel_model" PROPERTIES LABELS "cpu;app")
+  endif()
 
   add_executable(cryostudio_results_panel_model_test
     tests/results_panel_model_test.cpp
@@ -580,6 +609,11 @@ if(CRYO_BUILD_TESTS)
     solver_thread.cpp
     crash_handler.cpp             # solver_thread.cpp publishes crash-report breadcrumbs
     transient_pool_context.cpp)  # E9/β: the worker's dynamic-pool run-context builder
+  # TEMPORARY WP-B link stub — deleted at the WP-A merge (solver_thread.cpp's loop mailbox
+  # references cryo::coupled::runPlateLoop, which has no definition until WP-A lands).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_loop_stub.cpp")
+    target_sources(cryostudio_solver_thread_test PRIVATE plate_loop_stub.cpp)
+  endif()
   target_include_directories(cryostudio_solver_thread_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
   target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)
@@ -886,6 +920,35 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cryostudio::plate_e2e_flooded" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # E13/P2 (D-E13-17, WP-B): the loop-of-plates CLI path through the NEW store path
+    # (loadDesign → beginRunPlateLoop → preparePlateLoopRun → runPlateLoop → finishRunPlateLoop).
+    # The driver (plate_e2e_loop.cmake) runs the exe TWICE + byte-compares the canonical loop dump
+    # (determinism). Fixtures are native-owned (native/tests/fixtures — ${CMAKE_SOURCE_DIR} is
+    # native/). EXISTS-guarded (WP-A0 slot).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop.cmake")
+      add_test(NAME "cryostudio::plate_e2e_loop_parallel"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e13-loop-2x1.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_parallel_1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_parallel_2.json"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_parallel" PROPERTIES
+        LABELS "app;coolprop"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+      add_test(NAME "cryostudio::plate_e2e_loop_series"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e13-loop-series-e0.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_series_1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_series_2.json"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_series" PROPERTIES
+        LABELS "app;coolprop"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endif()
 
     # App-side GPU wiring gate: the SAME plate-async byte compare with --plate-backend gpu.
     # ONE GPU backend is shared by the sync solve and the SolverThread async solve (injected —

@@ -29,5 +29,16 @@ inline constexpr std::string_view kTecUnsupportedMode = "TEC_UNSUPPORTED_MODE";
 /// readout's "not applied" tooltip may only send a reader to this warning when it is on the list —
 /// a vapor-only solve reaches the same state with no JET_CHF_* row at all.
 inline constexpr std::string_view kJetChfDropped = "JET_CHF_DROPPED";
+/// E13/P2 (D-E13-18): a source body was NOT placed and the engine NAMED the reason — the per-body
+/// result row's "not placed" tooltip may only send a reader to a code that is on the list.
+inline constexpr std::string_view kSourceBodyOutsidePlate = "SOURCE_BODY_OUTSIDE_PLATE";
+inline constexpr std::string_view kSourceBodyMatingNonplanar = "SOURCE_BODY_MATING_NONPLANAR";
+inline constexpr std::string_view kSourceBodyOverlap = "SOURCE_BODY_OVERLAP";
+/// E13/P2: bodies composed with IHS/channels/TEC/solve-for/flooded/bath — the refusal the
+/// pre-solve advisory names (the Failed view prints the engine message verbatim).
+inline constexpr std::string_view kSourceBodyModeUnsupported = "SOURCE_BODY_MODE_UNSUPPORTED";
+/// E13/P2 (D-E13-15): loop-level split diagnostics the Loop results section keys on.
+inline constexpr std::string_view kLoopLedineggRisk = "LOOP_LEDINEGG_RISK";
+inline constexpr std::string_view kLoopSplitNotConverged = "LOOP_SPLIT_NOT_CONVERGED";
 
 }  // namespace cryostudio::ui

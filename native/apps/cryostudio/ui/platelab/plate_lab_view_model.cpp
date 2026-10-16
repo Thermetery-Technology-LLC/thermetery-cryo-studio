@@ -113,6 +113,15 @@ bool takePlateRunRequest(PlateLabFrameCommands& commands) {
   return requested;
 }
 
+// E13/P2 (D-E13-17): the Loop card's "Run loop" — the same coalesce-then-drain-once contract.
+void requestPlateLoopRun(PlateLabFrameCommands& commands) { commands.loopRunRequested = true; }
+
+bool takePlateLoopRunRequest(PlateLabFrameCommands& commands) {
+  const bool requested = commands.loopRunRequested;
+  commands.loopRunRequested = false;
+  return requested;
+}
+
 void plateLabViewUnmounted(PlateLabUiState& state) { state = PlateLabUiState{}; }
 
 void setPlateChannelsResultsMounted(PlateLabUiState& state, bool mounted) {

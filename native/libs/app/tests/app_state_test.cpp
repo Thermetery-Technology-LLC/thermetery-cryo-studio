@@ -3851,6 +3851,505 @@ void unknownPlateKeysSurviveKnownEdits() {
         "unknown-key preservation: breakpoint deletion re-keys extensions by tS, not position");
 }
 
+// ============================================================================================
+// E13/P2 (D-E13-17) — the persisted `plate.loop` block and the SEPARATE loop Run path.
+// Acceptance (xi): slot/key order, canonical forms, load-authority, preset clear, malformed ⇒
+// absent, the blocker strings, the begin/finish/fail revision gate, the hottest-station alias
+// and applyPlateLoopToLoop.
+// ============================================================================================
+PlateLoopUI manualLoopUi(int branches, int stations) {
+  PlateLoopUI ui;
+  ui.enabled = true;
+  ui.branches = branches;
+  ui.stationsPerBranch = stations;
+  ui.source = LoopInletSource::Manual;
+  ui.fluidManual = "R134a";
+  ui.phaseManual = LoopPhase::TwoPhase;
+  ui.mdotManual = 0.02;
+  ui.pressureManual = 3e5;
+  ui.qualityManual = 0.2;
+  ui.temperatureManual = 300.0;
+  return ui;
+}
+
+void plateLoopPersistence() {
+  // A design with NO loop writes no key (absent ⇒ byte-identical to every pre-E13/P2 design).
+  {
+    AppState s;
+    check(s.serializeDesign().find("\"loop\"") == std::string::npos,
+          "loop: absent ⇒ no `loop` key");
+  }
+  // The authored 2 × 2 block round-trips with exactly the spec'd keys, AT THE SLOT after
+  // `interfaces` and before `transient`.
+  {
+    AppState s;
+    SourceBodySpec body;
+    body.id = "die 1";
+    body.x = 0.01;
+    body.y = 0.01;
+    body.w = 0.016;
+    body.d = 0.016;
+    body.h = 0.002;
+    body.power = 100.0;
+    s.plate.sourceBodies = {body};
+    s.plate.interfaces = {InterfaceSpec{"die 1", "plate", 5.0, std::nullopt, std::nullopt}};
+    PlateTransientConfig tc;
+    tc.durationS = 300.0;
+    tc.dtMaxS = 0.5;
+    s.plate.transient = tc;
+    PlateLoopUI ui = manualLoopUi(2, 2);
+    ui.powerScales = {1.0, 1.0, 1.5, 1.5};
+    s.plate.loop = ui;
+
+    const std::string saved = s.serializeDesign();
+    const nlohmann::ordered_json doc = nlohmann::ordered_json::parse(saved);
+    std::vector<std::string> plateKeys;
+    for (auto it = doc.at("plate").begin(); it != doc.at("plate").end(); ++it) {
+      plateKeys.push_back(it.key());
+    }
+    const auto at = [&](const char* k) {
+      return std::find(plateKeys.begin(), plateKeys.end(), std::string(k)) - plateKeys.begin();
+    };
+    check(at("interfaces") + 1 == at("loop") && at("loop") + 1 == at("transient"),
+          "loop: the block sits between `interfaces` and `transient` in the writer's order");
+
+    std::vector<std::string> loopKeys;
+    for (auto it = doc.at("plate").at("loop").begin(); it != doc.at("plate").at("loop").end();
+         ++it) {
+      loopKeys.push_back(it.key());
+    }
+    check(loopKeys == std::vector<std::string>{"enabled", "branches", "stationsPerBranch",
+                                               "inlet", "powerScales"},
+          "loop: the block's key order is enabled/branches/stationsPerBranch/inlet/powerScales");
+    std::vector<std::string> inletKeys;
+    const nlohmann::ordered_json& inletJson = doc.at("plate").at("loop").at("inlet");
+    for (auto it = inletJson.begin(); it != inletJson.end(); ++it) inletKeys.push_back(it.key());
+    check(inletKeys == std::vector<std::string>{"source", "fluid", "phase", "mdotTotal",
+                                                "pressure", "quality", "temperature"},
+          "loop: every manual inlet key persists, in the writer's order");
+    check(inletJson.at("source") == "manual" && inletJson.at("fluid") == "R134a" &&
+              inletJson.at("phase") == "twoPhase" && inletJson.at("mdotTotal") == 0.02 &&
+              inletJson.at("pressure") == 300000.0 && inletJson.at("quality") == 0.2 &&
+              inletJson.at("temperature") == 300.0,
+          "loop: the inlet values persist verbatim (SI)");
+    check(doc.at("plate").at("loop").at("powerScales") ==
+              nlohmann::ordered_json::array({1.0, 1.0, 1.5, 1.5}),
+          "loop: a non-canonical scale vector persists branch-major");
+
+    AppState re;
+    check(re.loadDesign(saved).ok, "loop: reload ok");
+    check(re.plate.loop.has_value() && re.plate.loop->branches == 2 &&
+              re.plate.loop->stationsPerBranch == 2 &&
+              re.plate.loop->source == LoopInletSource::Manual &&
+              re.plate.loop->phaseManual == LoopPhase::TwoPhase &&
+              re.plate.loop->mdotManual == 0.02 && re.plate.loop->pressureManual == 300000.0 &&
+              re.plate.loop->qualityManual == 0.2 && re.plate.loop->temperatureManual == 300.0 &&
+              re.plate.loop->powerScales == std::vector<double>{1.0, 1.0, 1.5, 1.5} &&
+              re.plate.loop->e0Reference == E0Reference::Inlet,
+          "loop: the whole block adopts on load");
+    check(re.serializeDesign() == saved, "loop: serialize is byte-idempotent through a reload");
+  }
+  // All-ones scales canonicalize to NO key; `e0Reference` is present-IFF Mean.
+  {
+    AppState s;
+    PlateLoopUI ui = manualLoopUi(2, 2);
+    ui.powerScales = {1.0, 1.0, 1.0, 1.0};
+    s.plate.loop = ui;
+    const std::string saved = s.serializeDesign();
+    check(saved.find("powerScales") == std::string::npos,
+          "loop: an all-ones scale vector emits NO powerScales key");
+    check(saved.find("e0Reference") == std::string::npos,
+          "loop: e0Reference is absent under the Inlet default");
+    s.plate.loop->e0Reference = E0Reference::Mean;
+    const std::string mean = s.serializeDesign();
+    check(mean.find("\"e0Reference\": \"mean\"") != std::string::npos,
+          "loop: e0Reference is written present-IFF Mean", mean);
+    AppState re;
+    check(re.loadDesign(mean).ok && re.plate.loop.has_value() &&
+              re.plate.loop->e0Reference == E0Reference::Mean &&
+              re.plate.loop->powerScales.empty(),
+          "loop: the Mean reference and the canonical empty scale vector adopt on load");
+  }
+  // Load authority: a design WITHOUT the key clears a stale loop; preset apply clears it too.
+  {
+    AppState s;
+    s.plate.loop = manualLoopUi(2, 1);
+    const std::string noLoop = AppState{}.serializeDesign();
+    check(s.loadDesign(noLoop).ok, "loop: load a no-loop design over a with-loop state");
+    check(!s.plate.loop.has_value(), "loop: loading a no-loop design CLEARS the stale block");
+    s.plate.loop = manualLoopUi(2, 1);
+    s.loadPlateDesignPreset("waterblock");
+    check(!s.plate.loop.has_value(), "loop preset: apply clears the stale block");
+    check(s.serializeDesign().find("\"loop\"") == std::string::npos,
+          "loop preset: serialization is clean after the preset");
+  }
+  // Malformed ⇒ absent (the ihsBlock rule), one arm per validated field.
+  {
+    AppState s;
+    const auto loadPlate = [&](const char* plateBody) {
+      return s.loadDesign(std::string(R"json({"version": 5, "app": "cryo-studio", "nodes": [],
+        "edges": [], "plate": {)json") +
+                          plateBody + "}}");
+    };
+    const char* kGood =
+        R"json("loop": {"enabled": true, "branches": 1, "stationsPerBranch": 1,
+         "inlet": {"source": "manual", "fluid": "R134a", "phase": "twoPhase",
+                   "mdotTotal": 0.02, "pressure": 300000, "quality": 0.2, "temperature": 300}})json";
+    check(loadPlate(kGood).ok && s.plate.loop.has_value(),
+          "loop malformed: the control block IS adopted");
+    struct Arm {
+      const char* body;
+      const char* why;
+    };
+    const Arm arms[] = {
+        {R"json("loop": 7)json", "a non-object loop"},
+        {R"json("loop": {"branches": 1, "stationsPerBranch": 1, "inlet": {}})json",
+         "a loop with no `enabled`"},
+        {R"json("loop": {"enabled": true, "branches": 0, "stationsPerBranch": 1,
+          "inlet": {"source": "manual", "fluid": "R134a", "phase": "twoPhase",
+                    "mdotTotal": 0.02, "pressure": 300000, "quality": 0.2, "temperature": 300}})json",
+         "branches below 1"},
+        {R"json("loop": {"enabled": true, "branches": 17, "stationsPerBranch": 1,
+          "inlet": {"source": "manual", "fluid": "R134a", "phase": "twoPhase",
+                    "mdotTotal": 0.02, "pressure": 300000, "quality": 0.2, "temperature": 300}})json",
+         "branches above the ceiling"},
+        {R"json("loop": {"enabled": true, "branches": 1, "stationsPerBranch": 9,
+          "inlet": {"source": "manual", "fluid": "R134a", "phase": "twoPhase",
+                    "mdotTotal": 0.02, "pressure": 300000, "quality": 0.2, "temperature": 300}})json",
+         "stationsPerBranch above the ceiling"},
+        {R"json("loop": {"enabled": true, "branches": 1.5, "stationsPerBranch": 1,
+          "inlet": {"source": "manual", "fluid": "R134a", "phase": "twoPhase",
+                    "mdotTotal": 0.02, "pressure": 300000, "quality": 0.2, "temperature": 300}})json",
+         "a non-integral branch count"},
+        {R"json("loop": {"enabled": true, "branches": 1, "stationsPerBranch": 1,
+          "inlet": {"source": "whatever", "fluid": "R134a", "phase": "twoPhase",
+                    "mdotTotal": 0.02, "pressure": 300000, "quality": 0.2, "temperature": 300}})json",
+         "an unknown inlet source"},
+        {R"json("loop": {"enabled": true, "branches": 1, "stationsPerBranch": 1,
+          "inlet": {"source": "manual", "fluid": "R134a", "phase": "supercritical",
+                    "mdotTotal": 0.02, "pressure": 300000, "quality": 0.2, "temperature": 300}})json",
+         "a supercritical phase (P2b, refused at the app boundary)"},
+        {R"json("loop": {"enabled": true, "branches": 1, "stationsPerBranch": 1,
+          "inlet": {"source": "manual", "fluid": "R134a", "phase": "twoPhase",
+                    "mdotTotal": 0, "pressure": 300000, "quality": 0.2, "temperature": 300}})json",
+         "a non-positive mdotTotal"},
+        {R"json("loop": {"enabled": true, "branches": 1, "stationsPerBranch": 1,
+          "inlet": {"source": "manual", "fluid": "R134a", "phase": "twoPhase",
+                    "mdotTotal": 0.02, "pressure": 300000, "quality": 1.5, "temperature": 300}})json",
+         "a quality outside [0, 1]"},
+        {R"json("loop": {"enabled": true, "branches": 2, "stationsPerBranch": 1,
+          "inlet": {"source": "manual", "fluid": "R134a", "phase": "twoPhase",
+                    "mdotTotal": 0.02, "pressure": 300000, "quality": 0.2, "temperature": 300},
+          "powerScales": [1, 1, 1]})json",
+         "a powerScales length that is not B*S"},
+        {R"json("loop": {"enabled": true, "branches": 2, "stationsPerBranch": 1,
+          "inlet": {"source": "manual", "fluid": "R134a", "phase": "twoPhase",
+                    "mdotTotal": 0.02, "pressure": 300000, "quality": 0.2, "temperature": 300},
+          "powerScales": [1, -1]})json",
+         "a non-positive power scale"},
+    };
+    for (const Arm& arm : arms) {
+      const auto res = loadPlate(arm.body);
+      check(res.ok && !s.plate.loop.has_value(),
+            std::string("loop malformed ⇒ absent: ") + arm.why);
+      check(loadPlate(kGood).ok && s.plate.loop.has_value(), "loop malformed: re-arm the control");
+    }
+  }
+}
+
+void plateLoopInletAndBlocker() {
+  // Manual: the authored keys ride through; the quality is CLAMPED and rides only for TwoPhase,
+  // the temperature only for SinglePhase (the prep resolves exactly one of them).
+  {
+    AppState s;
+    PlateLoopUI ui = manualLoopUi(1, 1);
+    ui.qualityManual = 1.4;  // out of range in the store ⇒ clamped at the engine boundary
+    s.plate.loop = ui;
+    const std::optional<PlateLoopInlet> inlet = s.effectiveLoopInlet();
+    check(inlet.has_value() && inlet->fluid == "R134a" && inlet->phase == LoopPhase::TwoPhase &&
+              inlet->mdotTotal == 0.02 && inlet->pressure == 300000.0 && inlet->enthalpy == 0.0 &&
+              inlet->quality == std::optional<double>(1.0) && !inlet->temperature.has_value(),
+          "effectiveLoopInlet manual/twoPhase: quality clamped, no temperature, enthalpy 0");
+    s.plate.loop->phaseManual = LoopPhase::SinglePhase;
+    const std::optional<PlateLoopInlet> sp = s.effectiveLoopInlet();
+    check(sp.has_value() && sp->phase == LoopPhase::SinglePhase && !sp->quality.has_value() &&
+              sp->temperature == std::optional<double>(300.0),
+          "effectiveLoopInlet manual/singlePhase: temperature carried, no quality");
+    s.plate.loop->mdotManual = 0.0;
+    check(!s.effectiveLoopInlet().has_value(),
+          "effectiveLoopInlet refuses a non-positive mass flow");
+  }
+  // FromCycle: loops[0].refrigerant/massFlow + state point '4' P/h + temperature = loops[0].Te.
+  {
+    AppState s;
+    PlateLoopUI ui = manualLoopUi(1, 1);
+    ui.source = LoopInletSource::FromCycle;
+    s.plate.loop = ui;
+    check(!s.effectiveLoopInlet().has_value(),
+          "effectiveLoopInlet fromCycle without a solved cycle ⇒ nullopt");
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.refrigerant = "R744";
+    loop.massFlow = 0.031;
+    loop.Te = 233.15;
+    StatePoint p4;
+    p4.id = "4";
+    p4.P = 1.4e6;
+    p4.h = 2.2e5;
+    loop.statePoints = {p4};
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    const std::optional<PlateLoopInlet> inlet = s.effectiveLoopInlet();
+    check(inlet.has_value() && inlet->fluid == "R744" && inlet->phase == LoopPhase::TwoPhase &&
+              inlet->mdotTotal == 0.031 && inlet->pressure == 1.4e6 && inlet->enthalpy == 2.2e5 &&
+              !inlet->quality.has_value() && inlet->temperature == std::optional<double>(233.15),
+          "effectiveLoopInlet fromCycle: loops[0] + p4 (P, h) + Te carried VERBATIM");
+  }
+  // loopRunBlocker: the pinned strings, in authoring order.
+  {
+    AppState s;
+    check(s.loopRunBlocker() == std::optional<std::string>("no loop of plates configured"),
+          "blocker: no loop of plates configured");
+    PlateLoopUI ui = manualLoopUi(1, 1);
+    ui.enabled = false;
+    s.plate.loop = ui;
+    check(s.loopRunBlocker() == std::optional<std::string>("loop of plates is disabled"),
+          "blocker: loop of plates is disabled");
+    s.plate.loop->enabled = true;
+    check(s.loopRunBlocker() == std::optional<std::string>("no mesh loaded"),
+          "blocker: no mesh loaded");
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    check(!s.loopRunBlocker().has_value(),
+          "blocker: a manual inlet on a meshed uniform-h plate is runnable");
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>("loop stations must be uniform-h or channels plates — "
+                                         "flooded pool and bath are not supported (P2b)"),
+          "blocker: flooded pool", s.loopRunBlocker().value_or("<none>"));
+    s.plate.wettedMode = WettedMode::Bath;
+    check(s.loopRunBlocker().has_value() &&
+              s.loopRunBlocker()->find("flooded pool and bath") != std::string::npos,
+          "blocker: bath takes the same refusal");
+    s.plate.wettedMode = WettedMode::InternalChannels;
+    s.plate.loop->source = LoopInletSource::FromCycle;
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>("loop inlet is from the cycle but no cycle result is "
+                                         "available — solve the cycle first or pick manual"),
+          "blocker: from-cycle inlet without a cycle", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->source = LoopInletSource::Manual;
+    s.plate.channels.enabled = true;  // no ports set ⇒ effectiveChannelSpec does not resolve
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>("channels are enabled but their inlet did not resolve — "
+                                         "fix the channels card or disable channels"),
+          "blocker: channels enabled but unresolved", s.loopRunBlocker().value_or("<none>"));
+  }
+}
+
+void plateLoopRunPhases() {
+  const auto meshed = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    s.engineReady({});
+  };
+  // No loop / no mesh ⇒ nullopt, and the engine slot is never claimed.
+  {
+    AppState s;
+    s.engineReady({});
+    check(!s.beginRunPlateLoop().has_value(), "beginRunPlateLoop without a loop block ⇒ nullopt");
+    s.plate.loop = manualLoopUi(2, 2);
+    check(!s.beginRunPlateLoop().has_value(), "beginRunPlateLoop without a mesh ⇒ nullopt");
+    check(!s.plate.running, "a refused loop run leaves running false");
+    meshed(s);  // the same mesh beginRunPlate needs: the slot was never claimed by the refusal
+    check(s.beginRunPlate().has_value(),
+          "a refused loop run never claimed the Plate slot (beginRunPlate still can)");
+  }
+  // The 2 × 2 assembly: ids, scaled rects, per-station provenance, the revision capture.
+  {
+    AppState s;
+    meshed(s);
+    s.plate.load.sources.clear();
+    s.plate.load.sources.push_back(HeatSourceRect{0.01, 0.01, 0.02, 0.02, 120.0,
+                                                  std::string("die")});
+    SourceBodySpec body;
+    body.id = "die 1";
+    body.x = 0.01;
+    body.y = 0.01;
+    body.w = 0.016;
+    body.d = 0.016;
+    body.h = 0.002;
+    body.power = 100.0;
+    s.plate.sourceBodies = {body};
+    ++s.plateInputRevision;  // the load-map edits the applyX helpers would have booked
+    PlateLoopUI ui = manualLoopUi(2, 2);
+    ui.powerScales = {1.0, 1.0, 1.5, 1.5};
+    s.plate.loop = ui;
+
+    std::optional<PlateLoopRunRequest> req = s.beginRunPlateLoop();
+    check(req.has_value(), "beginRunPlateLoop with a mesh + a manual inlet ⇒ a request");
+    if (!req.has_value()) return;
+    check(s.plate.running && s.plate.progress.has_value() &&
+              s.plate.progress->note == "starting",
+          "beginRunPlateLoop sets running + indeterminate 'starting' progress");
+    check(req->spec.branches.size() == 2 && req->spec.branches[0].stations.size() == 2 &&
+              req->spec.branches[0].stations[0].id == "b1s1" &&
+              req->spec.branches[1].stations[1].id == "b2s2",
+          "beginRunPlateLoop instantiates the 2 x 2 station grid");
+    check(req->spec.inlet.fluid == "R134a" && req->spec.inlet.mdotTotal == 0.02,
+          "beginRunPlateLoop carries the effective inlet");
+    check(req->spec.branches[0].stations[0].input.load.sources[0].power == 120.0 &&
+              req->spec.branches[1].stations[0].input.load.sources[0].power == 180.0 &&
+              req->spec.branches[1].stations[0].input.sourceBodies[0].power == 150.0,
+          "beginRunPlateLoop scales the SCALED branch's rect AND body powers");
+    check(req->stationProvenance.size() == 4 &&
+              req->stationProvenance[0].loadSources[0].power == 120.0 &&
+              req->stationProvenance[3].loadSources[0].power == 180.0,
+          "beginRunPlateLoop captures PER-STATION provenance with that station's scaled rects");
+    check(!s.beginRunPlateLoop().has_value() && !s.beginRunPlate().has_value(),
+          "a live loop run owns the single Plate slot");
+
+    // A stale revision publishes nothing but still releases the slot.
+    AppState stale;
+    meshed(stale);
+    stale.plate.loop = manualLoopUi(1, 1);
+    std::optional<PlateLoopRunRequest> staleReq = stale.beginRunPlateLoop();
+    check(staleReq.has_value(), "stale-revision arm: the run starts");
+    ++stale.plateInputRevision;  // the user edited the plate while the loop solved
+    auto orphan = std::make_shared<PlateLoopResult>();
+    orphan->ok = true;
+    check(!stale.finishRunPlateLoop(staleReq->token, orphan),
+          "finishRunPlateLoop on a stale revision returns false");
+    check(!stale.plate.loopResult && !stale.plate.result,
+          "finishRunPlateLoop on a stale revision publishes nothing");
+    check(!stale.plate.running && stale.beginRunPlate().has_value(),
+          "a stale finish still clears running and releases the slot");
+
+    // The hottest station is selected and plate.result ALIASES into it.
+    auto result = std::make_shared<PlateLoopResult>();
+    result->ok = true;
+    result->totalDuty = 640.0;
+    result->dPCommon = 1234.5;
+    for (int b = 0; b < 2; ++b) {
+      PlateLoopBranchResult br;
+      br.id = b == 0 ? "b1" : "b2";
+      for (int st = 0; st < 2; ++st) {
+        PlateLoopStationResult sr;
+        sr.id = loopStationId(b + 1, st + 1);
+        sr.plate.ok = true;
+        sr.plate.Tmax = 300.0 + 10.0 * static_cast<double>(2 * b + st);
+        br.stations.push_back(sr);
+      }
+      result->branches.push_back(br);
+    }
+    check(s.finishRunPlateLoop(req->token, result), "finishRunPlateLoop accepts the owner");
+    check(s.plate.loopResult == result, "finishRunPlateLoop publishes the loop result");
+    check(s.plate.loopStationSelected == 3, "finishRunPlateLoop selects the HOTTEST station");
+    check(s.plate.result.get() == &s.plate.loopResult->branches[1].stations[1].plate,
+          "plate.result ALIASES the hottest station's plate result");
+    check(s.plate.resultPresentationProvenance.has_value() &&
+              s.plate.resultPresentationProvenance->loadSources[0].power == 180.0,
+          "the selected station's own scaled provenance is published");
+    check(!s.plate.running && !s.plate.progress.has_value(),
+          "finishRunPlateLoop clears running + progress");
+
+    // selectLoopStation re-points without a re-solve; the index clamps.
+    const uint64_t revisionBefore = s.plateInputRevision;
+    s.selectLoopStation(0);
+    check(s.plate.loopStationSelected == 0 &&
+              s.plate.result.get() == &s.plate.loopResult->branches[0].stations[0].plate &&
+              s.plate.resultPresentationProvenance->loadSources[0].power == 120.0,
+          "selectLoopStation re-aliases the result and its provenance");
+    check(s.plateInputRevision == revisionBefore, "selectLoopStation bumps no revision");
+    s.selectLoopStation(99);
+    check(s.plate.loopStationSelected == 3, "selectLoopStation clamps above the last station");
+    s.selectLoopStation(-5);
+    check(s.plate.loopStationSelected == 0, "selectLoopStation clamps below zero");
+
+    // A plain plate run supersedes the loop readout.
+    auto plain = s.beginRunPlate();
+    check(plain.has_value(), "a plain plate run starts after the loop run released the slot");
+    auto plainResult = std::make_shared<PlateSimResult>();
+    plainResult->ok = true;
+    check(s.finishRunPlate(plain->token, plainResult), "finishRunPlate accepts the owner");
+    check(!s.plate.loopResult && s.plate.loopStationProvenance.empty() &&
+              s.plate.loopStationSelected == 0,
+          "a plain plate run CLEARS the loop readout");
+  }
+  // failRunPlateLoop publishes the error-shaped result.
+  {
+    AppState s;
+    meshed(s);
+    s.plate.loop = manualLoopUi(1, 1);
+    std::optional<PlateLoopRunRequest> req = s.beginRunPlateLoop();
+    check(req.has_value(), "fail arm: the run starts");
+    if (!req.has_value()) return;
+    s.failRunPlateLoop(req->token, "loop of plates unavailable");
+    check(s.plate.loopResult && !s.plate.loopResult->ok &&
+              s.plate.loopResult->error == std::optional<std::string>("loop of plates unavailable"),
+          "failRunPlateLoop publishes the error-shaped loop result");
+    check(!s.plate.result, "failRunPlateLoop drops the stale aliased plate result");
+    check(!s.plate.running && s.beginRunPlate().has_value(),
+          "failRunPlateLoop clears running and releases the slot");
+  }
+}
+
+void applyPlateLoopToLoopBranches() {
+  // No result ⇒ the loop-specific refusal.
+  {
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p}, {});
+    const auto r = s.applyPlateLoopToLoop();
+    check(!r.ok && r.reason == "No loop-of-plates result to apply — run the loop first.",
+          "verbatim reason: no loop result", r.reason);
+  }
+  const auto okLoopResult = [](double totalDuty, double dPCommon) {
+    auto res = std::make_shared<PlateLoopResult>();
+    res->ok = true;
+    res->totalDuty = totalDuty;
+    res->dPCommon = dPCommon;
+    return res;
+  };
+  // Zero / multiple cold-plates ⇒ the BYTE-VERBATIM applyPlateToLoop refusals.
+  {
+    AppState s;
+    PartNode c{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    s.setGraph({c}, {});
+    s.plate.loopResult = okLoopResult(640.0, 1234.5);
+    const auto r = s.applyPlateLoopToLoop();
+    check(!r.ok && r.reason == "The graph has no cold-plate part to receive the plate results.",
+          "verbatim reason: no cold-plate (loop)", r.reason);
+  }
+  {
+    AppState s;
+    PartNode p1{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    PartNode p2{"coldplate-2", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p1, p2}, {});
+    s.plate.loopResult = okLoopResult(640.0, 1234.5);
+    const auto r = s.applyPlateLoopToLoop();
+    check(!r.ok && r.reason == "Multiple cold-plate parts in the graph — apply the values manually.",
+          "verbatim reason: multiple cold-plates (loop)", r.reason);
+  }
+  // Success: totalDuty + dPCommon into the single cold-plate node, unlinked.
+  {
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    ColdPlateData seed = std::get<ColdPlateData>(p.data);
+    seed.linkedToPlateLab = true;
+    p.data = PartData{seed};
+    s.setGraph({p}, {});
+    s.plate.loopResult = okLoopResult(640.0, 1234.5);
+    const auto r = s.applyPlateLoopToLoop();
+    check(r.ok, "applyPlateLoopToLoop succeeds on a single cold-plate", r.reason);
+    const ColdPlateData& patched = std::get<ColdPlateData>(s.nodes[0].data);
+    check(patched.Q == 640.0 && patched.evapDP == 1234.5 && !patched.linkedToPlateLab,
+          "applyPlateLoopToLoop writes Q = totalDuty, evapDP = dPCommon and unlinks");
+  }
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -3882,6 +4381,10 @@ void run() {
   supercriticalPhaseRoundTrips();
   meshImportDerivation();
   workshopSectionCoupling(designsDir);
+  plateLoopPersistence();
+  plateLoopInletAndBlocker();
+  plateLoopRunPhases();
+  applyPlateLoopToLoopBranches();
 }
 
 }  // namespace

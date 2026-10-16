@@ -598,4 +598,110 @@ std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
   return std::nullopt;
 }
 
+// --- E13/P2 (D-E13-18) 3-D source-body advisories (pure; see the header) ----------------------
+
+namespace {
+
+// U+2014 EM DASH as explicit UTF-8 — the advisory sentences are UI strings.
+const std::string kAdvisoryEmDash = "\xE2\x80\x94";
+
+/// Join with ", " and a final " and " (one item ⇒ itself).
+std::string joinArms(const std::vector<std::string>& arms) {
+  std::string out;
+  for (std::size_t i = 0; i < arms.size(); ++i) {
+    if (i > 0) out += (i + 1 == arms.size()) ? " and " : ", ";
+    out += arms[i];
+  }
+  return out;
+}
+
+/// The engine's own footprint-separation test (simulate_prep.hpp:527-528): touching edges are
+/// SEPARATE, so two dies flush against each other are legal.
+bool footprintsSeparate(double ax, double ay, double aw, double ad, double bx, double by,
+                        double bw, double bd) {
+  return ax + aw <= bx || bx + bw <= ax || ay + ad <= by || by + bd <= ay;
+}
+
+}  // namespace
+
+std::optional<std::string> sourceBodyModeNote(const cryo::app::PlateLabState& plate) {
+  if (plate.sourceBodies.empty()) return std::nullopt;
+  bool anyTec = false;
+  for (const cryo::HeatSourceRect& rect : plate.load.sources) {
+    if (rect.tec.has_value()) anyTec = true;
+  }
+  // FIXED order — the sentence must not reshuffle as unrelated cards are toggled.
+  std::vector<std::string> arms;
+  if (plate.ihsBlock.has_value()) arms.emplace_back("an IHS slab");
+  if (plate.channels.enabled) arms.emplace_back("channels");
+  if (anyTec) arms.emplace_back("a TEC stage");
+  if (plate.solveFor.enabled && !plate.solveFor.label.empty()) arms.emplace_back("solve-for");
+  if (plate.wettedMode == cryo::WettedMode::FloodedPool) arms.emplace_back("a flooded pool");
+  if (plate.wettedMode == cryo::WettedMode::Bath) arms.emplace_back("a bath");
+  if (arms.empty()) return std::nullopt;
+  const std::string list = joinArms(arms);
+  return "3-D bodies solve on the plain uniform-h base only " + kAdvisoryEmDash + " with " +
+         list + " the solve refuses (SOURCE_BODY_MODE_UNSUPPORTED). Remove the bodies, or turn " +
+         list + " off.";
+}
+
+std::optional<std::string> sourceBodyRectOverlapNote(
+    const cryo::SourceBodySpec& body, const std::vector<cryo::HeatSourceRect>& sources) {
+  for (const cryo::HeatSourceRect& rect : sources) {
+    if (!(rect.w > 0) || !(rect.d > 0)) continue;  // the engine skips degenerate rects too
+    if (footprintsSeparate(rect.x, rect.y, rect.w, rect.d, body.x, body.y, body.w, body.d))
+      continue;
+    return "Body \"" + body.id + "\" overlaps heat source \"" + rect.label.value_or("unnamed") +
+           "\" " + kAdvisoryEmDash + " the solve refuses (SOURCE_BODY_RECT_OVERLAP). Move one of "
+           "them.";
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> sourceBodyOverlapNote(const std::vector<cryo::SourceBodySpec>& bodies,
+                                                 std::size_t index) {
+  if (index >= bodies.size()) return std::nullopt;
+  const cryo::SourceBodySpec& body = bodies[index];
+  for (std::size_t j = 0; j < index; ++j) {  // only an EARLIER body claims the cells
+    const cryo::SourceBodySpec& earlier = bodies[j];
+    if (footprintsSeparate(earlier.x, earlier.y, earlier.w, earlier.d, body.x, body.y, body.w,
+                           body.d))
+      continue;
+    return "Body \"" + body.id + "\" overlaps \"" + earlier.id + "\" " + kAdvisoryEmDash +
+           " the later body is not placed and its power is dropped (SOURCE_BODY_OVERLAP).";
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> sourceBodyThinNote(const cryo::SourceBodySpec& body,
+                                              double voxelSize) {
+  if (!(voxelSize > 0) || !(body.h > 0)) return std::nullopt;
+  if (!(body.h < 2.0 * voxelSize)) return std::nullopt;
+  return "Body \"" + body.id + "\" is under 2 voxel layers tall at the current voxel size " +
+         kAdvisoryEmDash +
+         " through-thickness under-resolved (SOURCE_BODY_TOO_THIN). Raise h or lower the voxel "
+         "size.";
+}
+
+std::optional<std::string> sourceBodyDuplicateIdNote(
+    const std::vector<cryo::SourceBodySpec>& bodies, std::size_t index) {
+  if (index >= bodies.size()) return std::nullopt;
+  const std::string& id = bodies[index].id;
+  if (id.empty()) return std::nullopt;  // an empty id is normalized on the way into the store
+  for (std::size_t j = 0; j < bodies.size(); ++j) {
+    if (j == index || bodies[j].id != id) continue;
+    return "Two bodies share the id \"" + id + "\" " + kAdvisoryEmDash +
+           " interfaces bind by id, so only the first receives one. Rename one.";
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceView& view) {
+  if (!view.halfSpecified) return std::nullopt;
+  return std::string(
+      "This interface names a TIM thickness or k but not both " + kAdvisoryEmDash +
+      " the engine ignores the TIM layer (SOURCE_BODY_TIM_IGNORED). Set both or turn the TIM "
+      "layer off.");
+}
+
 }  // namespace cryostudio::ui

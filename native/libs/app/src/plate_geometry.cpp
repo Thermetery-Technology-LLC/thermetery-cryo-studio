@@ -23,11 +23,15 @@ double snapM(double v, double step) {
 
 double clamp(double v, double lo, double hi) { return std::min(hi, std::max(lo, v)); }
 
-double fluxWcm2(const cryo::HeatSourceRect& s) {
-  const double areaM2 = s.w * s.d;
+double fluxWcm2(double powerW, double wM, double dM) {
+  const double areaM2 = wM * dM;
   if (!(areaM2 > 0)) return kNaN;
-  return s.power / (areaM2 * 1e4);
+  return powerW / (areaM2 * 1e4);
 }
+
+// E13/P2: the rect overload forwards to the footprint overload — ONE expression, so the body
+// meta line and the source meta line can never drift apart.
+double fluxWcm2(const cryo::HeatSourceRect& s) { return fluxWcm2(s.power, s.w, s.d); }
 
 double totalPower(const std::vector<cryo::HeatSourceRect>& sources) {
   double acc = 0;

@@ -51,6 +51,10 @@ struct PlateLabActions {
   /// submit. The shell may queue it until sibling Plate Lab panels submit, then drives
   /// beginRunPlate() → solver thread → finish/fail via the frame poll. canRun gating is here.
   std::function<void()> runPlate;
+  /// E13/P2 (D-E13-17): the Loop card's own "Run loop" button (native-only, no web twin). Same
+  /// contract as runPlate: emitted after the card's fields submit; the shell queues it, then drives
+  /// beginRunPlateLoop() → solver thread (submitPlateLoop) → finish/fail via the frame poll.
+  std::function<void()> runPlateLoop;
 };
 
 /// Left column, card 1 — "Geometry" (geometry_panel.cpp): STL units combo, Import STL… / Use sample plate,
