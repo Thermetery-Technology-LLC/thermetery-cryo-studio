@@ -21,6 +21,11 @@ must not be read as the current roadmap by themselves.
 
 ## Current roadmap state
 
+- **E14 3-D load placement**: PR #71 delivered M0–M3, M5 and the import-default/voxel-advisor
+  work. PR #72 incorporated it alongside CPU optimization. M4 component bodies and M6 interactive
+  authoring are now implemented on `feat/e14-completion`; final acceptance remains open as detailed
+  in [the E14 status record](design/e14-load-placement-status.md).
+
 - Adopted execution epics **E1–E5** and **E7–E10** are closed.
 - **E6 is an unadopted, unimplemented product draft.** It now proposes only RP-948-qualified
   capillary characterization; the earlier broad inverse-HVAC plan is superseded. It has no

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "cryo/types.hpp"  // TriangleMesh
+#include "ui/platelab/region_editor_model.hpp"
 
 namespace cryo {
 struct PlateSimResult;
@@ -67,6 +68,7 @@ struct PlateViewportState {
   /// (orbitPlateHeightfield); resetPlateViewportCamera resets both.
   double hfAz{35.0};
   double hfEl{33.0};
+  RegionEditorState editor;
 };
 
 /// D-V4-9: which filter the viewport image is sampled with. The FLAT 2D section honours "Smooth
@@ -168,6 +170,7 @@ struct PlateViewportGeometry {
   const std::vector<cryo::SourceBodySpec>* sourceBodies{nullptr};
   std::optional<std::array<std::array<double, 3>, 2>> bounds;
   std::uint64_t inputRevision{0};
+  const std::vector<cryo::HeatSourceRect>* sourceRects{nullptr};
 };
 
 /// Compact identity of what a frame would upload; a change re-renders exactly once (the pre-solve

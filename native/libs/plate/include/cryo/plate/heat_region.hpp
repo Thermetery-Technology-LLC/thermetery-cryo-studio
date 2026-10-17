@@ -25,9 +25,11 @@
 // ============================================================================================
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "cryo/types.hpp"
@@ -75,9 +77,13 @@ inline constexpr double kRegionPowerSlack = 1e-12;
 /// `addedLayers - 1`. Pure: emits no warnings and touches no global state — the caller maps the
 /// flags onto the registered codes. Returns a fully-sized result even for a refusal so the caller
 /// can report WHICH region offended.
+/// For a component outline, componentDatum is its CAD bbox minimum x/y and maximum z in
+/// grid-local metres. Depth runs downward from that maximum; the actual body mask still bounds
+/// membership. Absent keeps every legacy box-region expression unchanged.
 inline RegionPartition partitionBodyRegions(int64_t nx, int64_t ny, double dx, int64_t addedLayers,
                                             const cryo::SourceBodySpec& body,
-                                            const std::vector<int64_t>& cells) {
+                                            const std::vector<int64_t>& cells,
+                                            std::optional<std::array<double, 3>> componentDatum = std::nullopt) {
   RegionPartition out;
   const std::size_t nr = body.regions.size();
   out.regionValid.assign(nr, 0);
@@ -110,8 +116,8 @@ inline RegionPartition partitionBodyRegions(int64_t nx, int64_t ny, double dx, i
     out.claimedPower += g.power;
     // In-plane: the body-local origin plus the body's own min corner, then the eps-EXCLUSIVE
     // centre rule (voxelize.cpp:527-530, character for character).
-    const double ax = body.x + g.x;
-    const double ay = body.y + g.y;
+    const double ax = (componentDatum ? (*componentDatum)[0] : body.x) + g.x;
+    const double ay = (componentDatum ? (*componentDatum)[1] : body.y) + g.y;
     Box b;
     b.i0 = static_cast<int64_t>(std::ceil((ax + eps) / dx - 0.5));
     b.i1 = static_cast<int64_t>(std::floor((ax + g.w - eps) / dx - 0.5));
@@ -123,6 +129,13 @@ inline RegionPartition partitionBodyRegions(int64_t nx, int64_t ny, double dx, i
     const int64_t kd1 = static_cast<int64_t>(std::floor((g.z + g.h - eps) / dx - 0.5));
     b.k1 = addedLayers - 1 - kd0;  // shallowest layer (nearest the plate)
     b.k0 = addedLayers - 1 - kd1;  // deepest layer
+    if (componentDatum) {
+      // A non-planar component has no single mating plane. Its CAD bbox maximum z is the
+      // stable depth datum; membership still intersects the ACTUAL outline's cells.
+      const double top = (*componentDatum)[2] - g.z;
+      b.k0 = static_cast<int64_t>(std::ceil((top - g.h + eps) / dx - 0.5));
+      b.k1 = static_cast<int64_t>(std::floor((top - eps) / dx - 0.5));
+    }
     boxes[r] = b;
   }
 

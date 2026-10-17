@@ -935,8 +935,8 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     // field uses, and so a dismiss recorded on a frame that also committed a field edit keys
     // off the POST-edit revision.
     {
-      const VoxelAdvisorCard advisor =
-          voxelAdvisorCard(plate, st.plateInputRevision, ui.voxelAdvisorDismissedRevision);
+      const VoxelAdvisorCard& advisor = cachedVoxelAdvisorCard(ui.voxelAdvisorPresentation,
+          plate, st.plateInputRevision, ui.voxelAdvisorDismissedRevision);
       if (advisor.visible) {
         warnText(advisor.question);
         hintText(advisor.detail);

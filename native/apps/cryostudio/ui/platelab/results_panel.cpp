@@ -305,6 +305,14 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
     }
   }
 
+  if (ready->loadPlacements) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+    panel::mutedText("Load placements");
+    if (ImGui::BeginTable("##res-placements", 2, ImGuiTableFlags_SizingStretchProp)) {
+      drawResultRows(*ready->loadPlacements);
+      ImGui::EndTable();
+    }
+  }
   if (ready->channels.has_value()) drawChannelsResults(state, ui, *ready->channels);
   if (ready->flooded.has_value()) drawFloodedResults(*ready);
   if (ready->jetChf.has_value()) drawJetChfResults(*ready);

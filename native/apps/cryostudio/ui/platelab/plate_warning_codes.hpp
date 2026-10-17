@@ -40,5 +40,11 @@ inline constexpr std::string_view kSourceBodyModeUnsupported = "SOURCE_BODY_MODE
 /// E13/P2 (D-E13-15): loop-level split diagnostics the Loop results section keys on.
 inline constexpr std::string_view kLoopLedineggRisk = "LOOP_LEDINEGG_RISK";
 inline constexpr std::string_view kLoopSplitNotConverged = "LOOP_SPLIT_NOT_CONVERGED";
+inline constexpr std::string_view kRegionEmpty = "SOURCE_BODY_REGION_EMPTY";
+inline constexpr std::string_view kRegionOverlap = "SOURCE_BODY_REGION_OVERLAP";
+inline constexpr std::string_view kRegionOversubscribed = "SOURCE_BODY_REGION_OVERSUBSCRIBED";
+inline constexpr std::string_view kLoadFaceUnsupported = "LOAD_FACE_UNSUPPORTED";
+inline constexpr std::string_view kLoadFootprintQuantized = "LOAD_FOOTPRINT_QUANTIZED";
+inline constexpr std::string_view kLoadFaceUnwetted = "LOAD_FACE_UNWETTED";
 
 }  // namespace cryostudio::ui

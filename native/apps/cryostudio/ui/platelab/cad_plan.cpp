@@ -96,11 +96,26 @@ CadPlan buildCadPlan(const cryo::TriangleMesh* mesh, const std::vector<cryo::Tri
                      const std::optional<std::array<std::array<double, 3>, 2>>& bounds) {
   CadPlan plan = buildCadPlan(mesh, bodies, hiddenBodies);
   if (sourceBodies.empty()) return plan;  // absent ⇒ the 3-arg plan, byte-identical
+  // A tagged component is drawn once, with the source-body tint and owner below. Hidden and
+  // unresolved components remain honest: no fabricated box substitutes for their missing mesh.
+  std::erase_if(plan.surfaces, [&](const CadSurfaceRef& surface) {
+    return surface.bodyIndex && std::any_of(sourceBodies.begin(), sourceBodies.end(),
+      [&](const cryo::SourceBodySpec& b) { return b.component == surface.bodyIndex; });
+  });
   // RESERVE BEFORE the first ref is taken: a reallocation would dangle every earlier surface.
   plan.owned.reserve(sourceBodies.size());
   plan.surfaces.reserve(plan.surfaces.size() + sourceBodies.size());
   plan.sourceBodyFirst = plan.surfaces.size();  // E14/M5: the cut bodyIndex is read against
   for (std::size_t b = 0; b < sourceBodies.size(); ++b) {
+    if (sourceBodies[b].component) {
+      const int component = *sourceBodies[b].component;
+      if (component < 0 || static_cast<std::size_t>(component) >= bodies.size() ||
+          std::find(hiddenBodies.begin(), hiddenBodies.end(), component) != hiddenBodies.end())
+        continue;
+      plan.surfaces.push_back(CadSurfaceRef{&bodies[static_cast<std::size_t>(component)].positions,
+                                            false, kSourceBodyTint, static_cast<int>(b)});
+      continue;
+    }
     plan.owned.push_back(sourceBodyBoxMesh(sourceBodies[b], bounds));
     plan.surfaces.push_back(CadSurfaceRef{&plan.owned.back().positions, false, kSourceBodyTint,
                                           static_cast<int>(b)});

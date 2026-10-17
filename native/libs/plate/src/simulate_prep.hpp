@@ -15,6 +15,7 @@
 // ============================================================================================
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -144,6 +145,9 @@ struct BodyTrack {
   /// mating faces; absent ⇒ perfect contact. Declared with `{}` (brace-init arity stability).
   std::optional<double> interfaceR{};
   bool ownMaterial{false};  ///< E13/P1 (D-E13-7): the body's own valid k is in the matrix.
+  std::vector<int64_t> matingNeighbours{};
+  std::optional<std::array<double, 3>> regionDatum{};
+  std::shared_ptr<const std::vector<double>> cellK{};
 };
 
 // Shared post-processing for E0 and E1 (finalizeResult, index.ts:75-170).
@@ -381,16 +385,19 @@ inline cryo::PlateSimResult finalizeResult(
         e.interfaceR = *t.interfaceR;
         const int64_t nxny = static_cast<int64_t>(grid.nx) * static_cast<int64_t>(grid.ny);
         const double dx = grid.dx;
-        const double ka = t.ownMaterial ? t.body->material->k : input.material.k;
-        const double kb = input.material.k;
-        const double kh = (ka == kb) ? ka : (2.0 * ka * kb) / (ka + kb);
         const double Rf = *t.interfaceR * 1e-6 / (dx * dx);
-        const double Gface = 1.0 / (1.0 / (kh * dx) + Rf);
         double dsum = 0;
         int64_t dn = 0;
-        for (int64_t cell : t.matingCells) {
+        for (std::size_t face = 0; face < t.matingCells.size(); ++face) {
+          const int64_t cell = t.matingCells[face];
+          const int64_t mate = t.matingNeighbours.empty() ? cell + nxny : t.matingNeighbours[face];
+          const double ka = t.cellK ? (*t.cellK)[static_cast<std::size_t>(cell)]
+                                   : (t.ownMaterial ? t.body->material->k : input.material.k);
+          const double kb = t.cellK ? (*t.cellK)[static_cast<std::size_t>(mate)] : input.material.k;
+          const double kh = (ka == kb) ? ka : (2.0 * ka * kb) / (ka + kb);
+          const double Gface = 1.0 / (1.0 / (kh * dx) + Rf);
           const double below = sol.T[static_cast<std::size_t>(cell)];
-          const double above = sol.T[static_cast<std::size_t>(cell + nxny)];
+          const double above = sol.T[static_cast<std::size_t>(mate)];
           if (std::isfinite(below) && std::isfinite(above)) {
             dsum += Gface * (below - above) * Rf;
             dn++;
@@ -399,7 +406,8 @@ inline cryo::PlateSimResult finalizeResult(
         e.interfaceDrop = dn > 0 ? dsum / static_cast<double>(dn) : qnan();
       }
       e.junctionTemp = e.TpeakBody;  // the drop already lives in the field
-      e.fidelity = (t.interfaceR.has_value() || t.ownMaterial) ? "p1-in-matrix" : "p0-geometry";
+      e.fidelity = (t.interfaceR.has_value() || t.ownMaterial || t.body->component.has_value())
+                       ? "p1-in-matrix" : "p0-geometry";
       bodies.push_back(std::move(e));
     }
     r.sourceBodies = std::move(bodies);
@@ -445,6 +453,7 @@ struct PreparedPlate {
   /// rect carries a non-default face; `collectBoundaryFaces` is handed nullptr when it is.
   std::vector<std::uint8_t> loadFaceMask;
   bool anyFaceLoad{false};  ///< E14: ≥ 1 rect carries a NON-DEFAULT face (D-E14-10).
+  bool anyComponentBody{false}; ///< E14/M4: body-owned exterior faces share the exclusion mask.
   /// E14 (D-E14-11): realized footprint of every placement, in placement order — face-directed
   /// RECT rows (M2) first, in source order, then heat REGION rows (M1) per body in input order
   /// and per region in input order. EMPTY unless some rect carries a non-default face or some
@@ -587,15 +596,17 @@ inline PreparedPlate preparePlate(
     valid.reserve(input.sourceBodies.size());
     bool anyRectOverlap = false;
     for (const cryo::SourceBodySpec& b : input.sourceBodies) {
-      const bool okGeom = !b.id.empty() && std::isfinite(b.x) && std::isfinite(b.y) &&
-                          std::isfinite(b.w) && std::isfinite(b.d) && std::isfinite(b.h) &&
-                          std::isfinite(b.power) && b.w > 0 && b.d > 0 && b.h > 0 && b.power >= 0;
+      const bool okBox = std::isfinite(b.x) && std::isfinite(b.y) && std::isfinite(b.w) &&
+                         std::isfinite(b.d) && std::isfinite(b.h) && b.w > 0 && b.d > 0 && b.h > 0;
+      const bool okGeom = !b.id.empty() && (b.component.has_value() || okBox) &&
+                          std::isfinite(b.power) && b.power >= 0;
       if (!okGeom) {
         warnings.push_back(W("BAD_SOURCE_BODY", WarningSeverity::Warning,
                              "Source body \"" + b.id + "\" skipped (invalid geometry or power)."));
         continue;
       }
       for (const cryo::HeatSourceRect& rect : input.load.sources) {
+        if (b.component.has_value()) continue;  // mask-column test after rasterization below
         // Only underside loads can land on a body's bottom face. A +z load is on
         // the opposite plate surface; a side rect uses (y,z) or (x,z), not (x,y).
         // Body-owned side faces are rejected after placement below.
@@ -616,11 +627,34 @@ inline PreparedPlate preparePlate(
       p.refusal = gridResult(vox.grid, std::move(warnings), "Source body overlaps a heat source");
       return p;
     }
-    BodyAugmentation aug = augmentGridForBodies(vox.grid, valid);
+    BodyAugmentation aug = augmentGridForBodies(vox.grid, valid, input.sourceBodyComponents,
+                                                input.maxTotalCells, input.maxSolidCells);
+    if (aug.capExceeded) {
+      const std::string msg = "Source-body augmentation exceeds the total or solid cell cap; solve refused.";
+      warnings.push_back(W("GRID_CAP_EXCEEDED_AFTER_AUGMENT", WarningSeverity::Critical, msg));
+      p.refusal = gridResult(vox.grid, std::move(warnings), msg);
+      return p;
+    }
     bool anyPlaced = false;
     for (std::size_t i = 0; i < valid.size(); ++i) {
       const cryo::SourceBodySpec& b = *valid[i];
       const BodyPlacement& pl = aug.placements[i];
+      if (b.component.has_value() && pl.status == BodyPlacement::Placed) {
+        // Membership of the selected first-solid cells, not a stale analytic envelope. An
+        // underside rect below an upper component still charges the plate and is unambiguous.
+        cc::GridView av{aug.grid.nx, aug.grid.ny, aug.grid.nz, aug.grid.dx, &aug.grid.solid};
+        for (const cryo::HeatSourceRect& rect : input.load.sources) {
+          if (isFaceLoad(rect) || !(rect.w > 0) || !(rect.d > 0)) continue;
+          for (int64_t c : cc::findLoadedCells(av, {rect.x, rect.y, rect.w, rect.d})) {
+            if (!std::binary_search(pl.cells.begin(), pl.cells.end(), c)) continue;
+            const std::string msg = "Source body \"" + b.id + "\" overlaps heat source \"" +
+                                    rect.label.value_or("unnamed") + "\"; solve refused.";
+            warnings.push_back(W("SOURCE_BODY_RECT_OVERLAP", WarningSeverity::Critical, msg));
+            p.refusal = gridResult(vox.grid, std::move(warnings), msg);
+            return p;
+          }
+        }
+      }
       switch (pl.status) {
         case BodyPlacement::Placed:
           anyPlaced = true;
@@ -647,6 +681,22 @@ inline PreparedPlate preparePlate(
                                "Source body \"" + b.id + "\" overlaps an earlier body; not placed."));
           p.droppedPower += b.power;
           break;
+        case BodyPlacement::ComponentUnresolved:
+          warnings.push_back(W("SOURCE_BODY_COMPONENT_UNRESOLVED", WarningSeverity::Warning,
+                               "Source body \"" + b.id + "\": imported component is missing, hidden, or invalid; not placed."));
+          p.droppedPower += b.power;
+          break;
+        case BodyPlacement::ComponentNotAdjacent:
+        case BodyPlacement::ComponentOutsideGrid: {
+          const bool detached = pl.status == BodyPlacement::ComponentNotAdjacent;
+          const std::string msg = "Source body \"" + b.id + (detached
+              ? "\": every component voxel island must be face-adjacent to the plate; solve refused."
+              : "\": component extends outside the plate XY footprint; lateral grid expansion is unsupported; solve refused.");
+          warnings.push_back(W(detached ? "SOURCE_BODY_COMPONENT_NOT_ADJACENT"
+                                        : "SOURCE_BODY_COMPONENT_OUTSIDE_GRID", WarningSeverity::Critical, msg));
+          p.refusal = gridResult(vox.grid, std::move(warnings), msg);
+          return p;
+        }
         case BodyPlacement::Unplaced:
           break;
       }
@@ -659,6 +709,9 @@ inline PreparedPlate preparePlate(
       for (std::size_t i = 0; i < valid.size(); ++i) {
         if (aug.placements[i].status != BodyPlacement::Placed) continue;
         p.bodyTracks.push_back({valid[i], aug.placements[i].cells, aug.placements[i].matingCells});
+        p.bodyTracks.back().matingNeighbours = aug.placements[i].matingNeighbours;
+        p.bodyTracks.back().regionDatum = aug.placements[i].regionDatum;
+        if (valid[i]->component.has_value()) p.anyComponentBody = true;
       }
     }
     // Interfaces (D-E13-4, P1 IN-MATRIX): an entry must name a placed body, mate to "plate" and
@@ -731,9 +784,13 @@ inline PreparedPlate preparePlate(
         }
         p.cellK = cc::freezeField(std::move(kCell));
       }
-      for (const BodyTrack& t : p.bodyTracks) {
+      for (BodyTrack& t : p.bodyTracks) {
+        t.cellK = p.cellK;
         if (!t.interfaceR.has_value()) continue;
-        for (int64_t c : t.matingCells) p.interfaceFaces.push_back({c, c + nxny, *t.interfaceR});
+        for (std::size_t f = 0; f < t.matingCells.size(); ++f)
+          p.interfaceFaces.push_back({t.matingCells[f],
+                                     t.matingNeighbours.empty() ? t.matingCells[f] + nxny
+                                                                : t.matingNeighbours[f], *t.interfaceR});
       }
       p.perFace = (p.cellK != nullptr) || !p.interfaceFaces.empty();
     }
@@ -799,8 +856,11 @@ inline PreparedPlate preparePlate(
       p.anyFaceLoad = true;
       break;
     }
-  if (p.anyFaceLoad) {
+  if (p.anyFaceLoad || p.anyComponentBody) {
     p.loadFaceMask.assign(grid.solid.size(), 0);
+    for (const BodyTrack& t : p.bodyTracks)
+      if (t.body->component.has_value())
+        for (int64_t cell : t.cells) p.loadFaceMask[static_cast<std::size_t>(cell)] = 0x3f;
     for (const cryo::HeatSourceRect& rect : input.load.sources) {
       if (!isFaceLoad(rect)) continue;
       if (!(rect.power >= 0) || !(rect.w > 0) || !(rect.d > 0)) continue;
@@ -813,14 +873,24 @@ inline PreparedPlate preparePlate(
     }
   }
   p.faces = cc::collectBoundaryFaces(gv, cls, mode, p.addedLayers,
-                                     p.anyFaceLoad ? &p.loadFaceMask : nullptr);
+                                     p.loadFaceMask.empty() ? nullptr : &p.loadFaceMask);
   if (p.anyFaceLoad) {
     // The wetted-area delta, stated in m² rather than implied (risk register: "authoring a +z
     // region removes wetted area there, so Qout, wettedArea and Rjc all move relative to the
     // same design without it — correct physics, but it must be visible or it reads as a bug").
     // Measured against the SAME collection with the mask off; opt-in path only, so nothing
     // shipped pays for the second sweep.
-    const cc::BoundaryFaces unmasked = cc::collectBoundaryFaces(gv, cls, mode, p.addedLayers);
+    // Component faces are already adiabatic by ownership, independently of authored face loads.
+    // Retain that exclusion in the counterfactual so the warning attributes ONLY the load's delta.
+    std::vector<uint8_t> componentMask;
+    if (p.anyComponentBody) {
+      componentMask.assign(grid.solid.size(), 0);
+      for (const BodyTrack& t : p.bodyTracks)
+        if (t.body->component.has_value())
+          for (int64_t c : t.cells) componentMask[static_cast<std::size_t>(c)] = 0x3f;
+    }
+    const cc::BoundaryFaces unmasked = cc::collectBoundaryFaces(
+        gv, cls, mode, p.addedLayers, componentMask.empty() ? nullptr : &componentMask);
     const std::size_t removed = unmasked.wetted.size() - p.faces.wetted.size();
     if (removed > 0) {
       char buf[64];
@@ -913,7 +983,7 @@ inline PreparedPlate preparePlate(
     // ±z until mesh-backed bodies land (M4). A side rect authored below the plate's bottom bbox
     // plane is the only way to reach one (the datum compensation puts z >= 0 in plate rows), and
     // the shipped plan-view SOURCE_BODY_RECT_OVERLAP refusal cannot see it. Refuse loudly.
-    if (faceLoad && faceDir < 4 && p.addedLayers > 0) {
+    if (faceLoad && faceDir < 4 && p.addedLayers > 0 && !p.anyComponentBody) {
       const int64_t nxny = static_cast<int64_t>(grid.nx) * static_cast<int64_t>(grid.ny);
       bool bodyOwned = false;
       for (int64_t cell : cells)
@@ -1035,7 +1105,7 @@ inline PreparedPlate preparePlate(
       const BodyTrack& t = p.bodyTracks[bi];
       if (t.body->regions.empty() || t.cells.empty()) continue;
       RegionPartition part = partitionBodyRegions(grid.nx, grid.ny, grid.dx, p.addedLayers,
-                                                  *t.body, t.cells);
+                                                  *t.body, t.cells, t.regionDatum);
       for (std::size_t r = 0; r < t.body->regions.size(); ++r) {
         if (part.regionValid[r] == 0)
           warnings.push_back(W("BAD_HEAT_REGION", WarningSeverity::Warning,

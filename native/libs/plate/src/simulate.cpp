@@ -289,7 +289,7 @@ cryo::PlateSimResult simulatePlateForward(
         spargs.backend = be;
         // The orchestrator re-collects faces after sealing ports. Keep the prep's
         // directional exclusion there too, including the ambient Robin set.
-        spargs.loadFaceMask = prep.anyFaceLoad ? &prep.loadFaceMask : nullptr;
+        spargs.loadFaceMask = prep.loadFaceMask.empty() ? nullptr : &prep.loadFaceMask;
         // E14/M0 (D-E13-21): the body trio, fed ONLY when bodies were actually placed. The gate is
         // `bodiesActive`, NOT `addedLayers > 0`: an IHS slab also augments the grid, and the
         // coupled orchestrators have always run it at baseLayers = 0 — feeding them the IHS
@@ -299,6 +299,7 @@ cryo::PlateSimResult simulatePlateForward(
           spargs.addedLayers = addedLayers;
           spargs.cellK = prep.cellK;
           spargs.interfaces = prep.interfaceFaces;
+          if (prep.anyComponentBody) spargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
         }
         if (onProgress) spargs.onProgress = onProgress;
         const SinglePhaseCoupleOutcome outcome = runSinglePhaseChannels(spargs);
@@ -360,11 +361,12 @@ cryo::PlateSimResult simulatePlateForward(
         scargs.neumann = neumann;
         scargs.appliedPower = appliedPower;
         scargs.backend = be;
-        scargs.loadFaceMask = prep.anyFaceLoad ? &prep.loadFaceMask : nullptr;
+        scargs.loadFaceMask = prep.loadFaceMask.empty() ? nullptr : &prep.loadFaceMask;
         if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
           scargs.addedLayers = addedLayers;
           scargs.cellK = prep.cellK;
           scargs.interfaces = prep.interfaceFaces;
+          if (prep.anyComponentBody) scargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
         }
         if (onProgress) scargs.onProgress = onProgress;
         const SupercriticalCoupleOutcome outcome = runSupercriticalChannels(scargs);
@@ -410,11 +412,12 @@ cryo::PlateSimResult simulatePlateForward(
       cargs.neumann = neumann;
       cargs.appliedPower = appliedPower;
       cargs.backend = be;
-      cargs.loadFaceMask = prep.anyFaceLoad ? &prep.loadFaceMask : nullptr;
+      cargs.loadFaceMask = prep.loadFaceMask.empty() ? nullptr : &prep.loadFaceMask;
       if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
         cargs.addedLayers = addedLayers;
         cargs.cellK = prep.cellK;
         cargs.interfaces = prep.interfaceFaces;
+        if (prep.anyComponentBody) cargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
       }
       if (onProgress) cargs.onProgress = onProgress;
       const CoupleOutcome outcome = runCoupledChannels(cargs);

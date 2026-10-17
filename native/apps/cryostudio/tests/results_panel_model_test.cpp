@@ -1179,5 +1179,31 @@ int main() {
             cache.owner.expired(),
         "clearing the result clears the cache key and tracks running empty state");
 
+  {
+    auto placementsResult = readyResult();
+    auto absent = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
+    check(!std::get<PlateResultsReadyView>(absent).loadPlacements,
+          "placement rows absent when engine optional absent");
+    placementsResult.loadPlacements.emplace();
+    auto empty = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
+    check(std::get<PlateResultsReadyView>(empty).loadPlacements->empty(),
+          "present empty placement list stays present empty");
+    placementsResult.loadPlacements->push_back({"hot", "region", 0, 0, 0, 0, 0});
+    placementsResult.warnings.push_back({"SOURCE_BODY_REGION_EMPTY", cryo::WarningSeverity::Warning,
+                                         "Region has no cells"});
+    auto unresolved = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
+    const auto& placement = std::get<PlateResultsReadyView>(unresolved).loadPlacements->front();
+    check(placement.tone == PlateResultTone::Warning && placement.tooltip &&
+              placement.tooltip->find("SOURCE_BODY_REGION_EMPTY") != std::string::npos &&
+              placement.tooltip->find("SOURCE_BODY_REGION_OVERLAP") == std::string::npos,
+          "unresolved placement names only actual warning codes");
+    placementsResult.loadPlacements->front() = {"+z", "rect", 30, 25, 25e-6, 1200000, 1};
+    auto placed = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
+    const auto& ready = std::get<PlateResultsReadyView>(placed);
+    check(ready.loadPlacements->front().value == "30 W " + kMiddleDot + " 25 mm" + kSuperscriptTwo,
+          "placement row reports power and landed area");
+    check(ready.main[2].tooltip && ready.main[2].tooltip->find("Aggregate") == 0,
+          "E14 mixed Rjc is identified as aggregate");
+  }
   return failures == 0 ? 0 : 1;
 }

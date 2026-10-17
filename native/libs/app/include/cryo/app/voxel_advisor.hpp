@@ -59,7 +59,7 @@ struct VoxelSizeRecommendation {
   /// "gpu-1"`, `source body #2`, `the IHS slab`. Empty when recommendedDx == 0.
   std::string limitingFeature;
   /// Grid the solve would build AT recommendedDx: bbox cells (the voxelGridEstimate rule) plus
-  /// the downward augmentation an IHS slab or source bodies add. 0 when the mesh bounds are
+  /// the lower/upper augmentation an IHS slab or source bodies add. 0 when the mesh bounds are
   /// unknown or recommendedDx == 0.
   int64_t projectedTotalCells{0};
   /// Solid unknowns at recommendedDx. The plate contribution is the bbox estimate — an UPPER
@@ -85,11 +85,12 @@ using MeshBoundsPair = std::array<std::array<double, 3>, 2>;
 /// projections at 0 and the recommendation itself unaffected.
 VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input);
 
-/// Same function with the mesh bbox supplied instead of re-derived. The GUI calls THIS one every
-/// frame: it lets the panel build a probe PlateSimInput without copying the imported mesh
+/// Same function with mesh/component bounds supplied instead of re-derived. The GUI uses it
+/// to build a probe PlateSimInput without copying the imported mesh
 /// (AppState::plateInput() copies it by value), and `plate.meshBounds` is the same bbox
 /// setPlateMesh already stored. Absent bounds ⇒ projections 0, recommendation unchanged.
 VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
-                                           const std::optional<MeshBoundsPair>& meshBounds);
+                                           const std::optional<MeshBoundsPair>& meshBounds,
+    const std::vector<std::optional<MeshBoundsPair>>* componentBounds = nullptr);
 
 }  // namespace cryo::app

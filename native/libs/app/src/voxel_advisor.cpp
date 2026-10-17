@@ -7,6 +7,7 @@
 // ============================================================================================
 #include "cryo/app/voxel_advisor.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -37,6 +38,22 @@ int64_t mulSat(int64_t a, int64_t b) {
 
 bool positiveFinite(double v) { return std::isfinite(v) && v > 0.0; }
 
+std::optional<cryo::plate::MeshBounds> componentBounds(const cryo::PlateSimInput& input,
+    const cryo::SourceBodySpec& body,
+    const std::vector<std::optional<MeshBoundsPair>>* overrides) {
+  if (overrides && body.component && *body.component >= 0 &&
+      static_cast<std::size_t>(*body.component) < overrides->size()) {
+    const auto& bb = (*overrides)[static_cast<std::size_t>(*body.component)];
+    if (bb) return cryo::plate::MeshBounds{(*bb)[0], (*bb)[1]};
+    return std::nullopt;
+  }
+  if (!body.component || *body.component < 0 ||
+      static_cast<std::size_t>(*body.component) >= input.sourceBodyComponents.size()) return std::nullopt;
+  const auto& mesh = input.sourceBodyComponents[static_cast<std::size_t>(*body.component)];
+  if (!mesh || mesh->positions.empty()) return std::nullopt;
+  return cryo::plate::meshBounds(*mesh);
+}
+
 /// Cells spanned by an extent at this voxel size, as a PROJECTION (the advisor never claims the
 /// eps-exact fill rule — four eps conventions live in the engine, see the plan's risk section).
 int64_t spanCells(double extent, double dx) {
@@ -54,6 +71,13 @@ int64_t augmentLayers(double thickness, double dx) {
   if (!(n >= 1.0)) return 1;
   if (n >= static_cast<double>(kCellSaturation)) return kCellSaturation;
   return static_cast<int64_t>(n);
+}
+
+int64_t componentLayers(double extent, double dx) {
+  if (!positiveFinite(extent) || !positiveFinite(dx)) return 0;
+  // Component vertices are f32; use the rasterizer's tolerant dimension estimate, while the
+  // analytic-body projection above keeps its original epsilon-free arithmetic.
+  return cryo::plate::voxelGridEstimate({dx, dx, extent}, dx).nz;
 }
 
 /// 10^k for k >= 0, built by repeated multiplication so it is EXACT up to 10^22 (the largest
@@ -127,7 +151,8 @@ void considerBox(Candidate& best, double w, double d, double h, const std::strin
 }  // namespace
 
 VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
-                                           const std::optional<MeshBoundsPair>& bounds) {
+    const std::optional<MeshBoundsPair>& bounds,
+    const std::vector<std::optional<MeshBoundsPair>>* componentBoundsOverride) {
   VoxelSizeRecommendation out;
   out.activeTotalCap = input.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
   out.activeSolidCap = input.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
@@ -151,7 +176,12 @@ VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
   for (std::size_t b = 0; b < input.sourceBodies.size(); ++b) {
     const cryo::SourceBodySpec& body = input.sourceBodies[b];
     const std::string bodyName = featureName("source body", body.id, b + 1);
-    considerBox(best, body.w, body.d, body.h, bodyName);
+    if (const auto cb = componentBounds(input, body, componentBoundsOverride)) {
+      considerBox(best, cb->max[0] - cb->min[0], cb->max[1] - cb->min[1],
+                  cb->max[2] - cb->min[2], bodyName);
+    } else if (!body.component) {
+      considerBox(best, body.w, body.d, body.h, bodyName);
+    }
     for (std::size_t r = 0; r < body.regions.size(); ++r) {
       const cryo::HeatRegionSpec& reg = body.regions[r];
       const std::string regName =
@@ -191,13 +221,27 @@ VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
                                  spanCells(ib.d, out.recommendedDx)),
                           addedLayers);
     } else {
+      int64_t aboveLayers = 0;
       for (const cryo::SourceBodySpec& body : input.sourceBodies) {
+        if (body.component) {
+          if (const auto cb = componentBounds(input, body, componentBoundsOverride)) {
+            addedLayers = std::max(addedLayers, componentLayers(bb[0][2] - cb->min[2], out.recommendedDx));
+            const double plateGridTop = bb[0][2] + static_cast<double>(est.nz) * out.recommendedDx;
+            aboveLayers = std::max(aboveLayers, componentLayers(cb->max[2] - plateGridTop, out.recommendedDx));
+            addedSolid = addSat(addedSolid, mulSat(mulSat(
+                spanCells(cb->max[0] - cb->min[0], out.recommendedDx),
+                spanCells(cb->max[1] - cb->min[1], out.recommendedDx)),
+                componentLayers(cb->max[2] - cb->min[2], out.recommendedDx)));
+          }
+          continue;
+        }
         const int64_t layers = augmentLayers(body.h, out.recommendedDx);
         if (layers > addedLayers) addedLayers = layers;
         addedSolid = addSat(addedSolid, mulSat(mulSat(spanCells(body.w, out.recommendedDx),
                                                       spanCells(body.d, out.recommendedDx)),
                                                layers));
       }
+      addedLayers = addSat(addedLayers, aboveLayers);
     }
 
     out.projectedTotalCells = addSat(est.total, mulSat(layer, addedLayers));

@@ -661,6 +661,7 @@ ojson plateSectionToOjson(const PlateLabState& p) {
         if (b.material->cp.has_value()) bodyMat["cp"] = *b.material->cp;
         e["material"] = std::move(bodyMat);
       }
+      if (b.component.has_value()) e["component"] = *b.component;
       // E14/M1 (D-E14-3): heat regions, emitted AFTER `material` (the struct's declaration
       // order), present-IFF-non-empty — a region-less body emits NO key, so every pre-E14
       // design serializes byte-identically. Fixed key order per entry (the struct order).
@@ -1633,6 +1634,38 @@ void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
 // mesh through the SAME field rules setPlateMesh applies (mesh/meshName/meshTriangles/
 // meshBounds/result/expectedMeshName) — inlined rather than calling setPlateMesh, which would
 // immediately wipe the rawImport/bodies/meshImport this action just set.
+static void separateSourceComponents(PlateLabState& plate) {
+  if (!plate.rawImport || std::none_of(plate.sourceBodies.begin(), plate.sourceBodies.end(),
+      [](const auto& b) { return b.component.has_value(); })) return;
+  PlateSimInput input;
+  input.sourceBodies = plate.sourceBodies;
+  cryo::plate::resolveSourceBodyComponents(input, plate.bodies, plate.meshImport.hiddenBodies);
+  const bool any = !input.mesh.positions.empty();
+  plate.mesh = any ? std::make_shared<const TriangleMesh>(std::move(input.mesh)) : nullptr;
+  plate.meshTriangles = any ? static_cast<int>(plate.mesh->positions.size() / 9) : 0;
+  plate.meshBounds = any ? std::optional(meshBoundsOf(*plate.mesh)) : std::nullopt;
+  plate.sourceBodies = std::move(input.sourceBodies);
+}
+
+void AppState::refreshSourceBodyGeometry() {
+  if (!plate.rawImport) return;
+  TriangleMesh mesh;
+  for (std::size_t i = 0; i < plate.bodies.size(); ++i) {
+    if (std::find(plate.meshImport.hiddenBodies.begin(), plate.meshImport.hiddenBodies.end(),
+                  static_cast<int>(i)) != plate.meshImport.hiddenBodies.end()) continue;
+    const auto& positions = plate.bodies[i].positions;
+    mesh.positions.insert(mesh.positions.end(), positions.begin(), positions.end());
+  }
+  const bool any = !mesh.positions.empty();
+  plate.mesh = any ? std::make_shared<const TriangleMesh>(std::move(mesh)) : nullptr;
+  plate.meshTriangles = any ? static_cast<int>(plate.mesh->positions.size() / 9) : 0;
+  plate.meshBounds = any ? std::optional(meshBoundsOf(*plate.mesh)) : std::nullopt;
+  separateSourceComponents(plate);
+  plate.result.reset();
+  plate.resultPresentationProvenance.reset();
+  resetLoopResult();
+}
+
 void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name) {
   const bool keepSettings = (plate.expectedMeshName.has_value() && *plate.expectedMeshName == name) ||
                             (plate.meshName.has_value() && *plate.meshName == name);
@@ -1647,6 +1680,7 @@ void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const s
   plate.meshName = name;
   plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
+  separateSourceComponents(plate);
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
   resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
@@ -1679,6 +1713,7 @@ static void rederivePlateImport(PlateLabState& plate) {
   plate.mesh = hasMerged ? std::make_shared<const TriangleMesh>(derived.merged) : nullptr;
   plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
+  separateSourceComponents(plate);
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
   // E13/P2: a loop readout must never outlive the plate it was solved on (free function — the
@@ -1731,6 +1766,9 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   // E13/P0: carry the bodies + interfaces (empty ⇒ byte-identical input).
   in.sourceBodies = plate.sourceBodies;
   in.interfaces = plate.interfaces;
+  if (plate.rawImport) {
+    cryo::plate::resolveSourceBodyComponents(in, plate.bodies, plate.meshImport.hiddenBodies);
+  }
   // D-V4-2: post-assign the grid-cell cap override iff present (absent ⇒ byte-identical input).
   if (plate.maxTotalCells.has_value()) in.maxTotalCells = plate.maxTotalCells;
   // D-V4-7: post-assign the solid-cell cap override iff present (absent ⇒ byte-identical input).
@@ -2557,6 +2595,10 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     plate.meshImport = std::move(s);
     if (importChanged) rederivePlateImport(plate);
   }
+
+  // Component tags can change on document load even when import settings did not. Rebuild the
+  // plate-only mesh from the existing indexed components, without re-centering the assembly.
+  if (plate.rawImport) refreshSourceBodyGeometry();
 
   // channels: v3 (E1) — the DesignFile ChannelsUIView is the sanitized field-by-field result
   // (always populated to defaults when the file omitted/malformed them). Web only writes

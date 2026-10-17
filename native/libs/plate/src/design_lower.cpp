@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "cryo/plate/sample.hpp"  // generateSamplePlate
+#include "cryo/plate/stl.hpp"
 #include "design_file.hpp"        // cryo::DesignFile (core/src is on cryo_core's PUBLIC include path)
 
 namespace cryo::plate {
@@ -151,8 +152,46 @@ std::optional<cryo::FloodedJetSpec> carryJetSpec(const nlohmann::ordered_json& d
 
 }  // namespace
 
+void resolveSourceBodyComponents(PlateSimInput& input,
+                                 const std::vector<cryo::TriangleMesh>& components,
+                                 const std::vector<int>& hiddenComponents) {
+  if (std::none_of(input.sourceBodies.begin(), input.sourceBodies.end(),
+                   [](const auto& body) { return body.component.has_value(); })) return;
+  input.sourceBodyComponents.clear();
+  input.sourceBodyComponents.resize(components.size());
+  if (components.empty()) return;  // no import: engine emits the named unresolved refusal
+  TriangleMesh plateMesh;
+  for (std::size_t i = 0; i < components.size(); ++i) {
+    if (std::find(hiddenComponents.begin(), hiddenComponents.end(), static_cast<int>(i)) !=
+        hiddenComponents.end()) continue;
+    const bool tagged = std::any_of(input.sourceBodies.begin(), input.sourceBodies.end(),
+        [&](const auto& body) { return body.component == static_cast<int>(i); });
+    if (tagged && !components[i].positions.empty()) input.sourceBodyComponents[i] = components[i];
+    if (!tagged) plateMesh.positions.insert(plateMesh.positions.end(),
+        components[i].positions.begin(), components[i].positions.end());
+  }
+  input.mesh = std::move(plateMesh);
+  if (!input.mesh.positions.empty()) {
+    const auto plateBounds = meshBounds(input.mesh);
+    for (auto& body : input.sourceBodies) {
+      if (!body.component || *body.component < 0 ||
+          static_cast<std::size_t>(*body.component) >= input.sourceBodyComponents.size()) continue;
+      const auto& component = input.sourceBodyComponents[static_cast<std::size_t>(*body.component)];
+      if (!component) continue;
+      const auto bounds = meshBounds(*component);
+      body.x = bounds.min[0] - plateBounds.min[0];
+      body.y = bounds.min[1] - plateBounds.min[1];
+      body.w = bounds.max[0] - bounds.min[0];
+      body.d = bounds.max[1] - bounds.min[1];
+      body.h = bounds.max[2] - bounds.min[2];
+    }
+  }
+}
+
 DesignLowerResult lowerDesign(const cryo::DesignFile& design,
-                              std::optional<cryo::TriangleMesh> meshOverride) {
+                              std::optional<cryo::TriangleMesh> meshOverride,
+                              const std::vector<cryo::TriangleMesh>* importedComponents,
+                              const std::vector<int>* hiddenComponents) {
   DesignLowerResult out;
   const auto& plate = design.plate();
   if (!plate.present) {
@@ -208,6 +247,17 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   // ihsBlock (empty stays empty ⇒ byte-identical legacy lowering).
   input.sourceBodies = plate.sourceBodies;
   input.interfaces = plate.interfaces;
+  if (meshName != kSampleMeshName) {
+    if (importedComponents != nullptr) {
+      resolveSourceBodyComponents(input, *importedComponents,
+                                  hiddenComponents ? *hiddenComponents : std::vector<int>{});
+    } else if (std::any_of(input.sourceBodies.begin(), input.sourceBodies.end(),
+                          [](const auto& b) { return b.component.has_value(); })) {
+      // Raw legacy overrides have no hidden components; the CLI refuses transformed/hidden
+      // imports before reaching this path. Never split an app's filtered merged mesh.
+      resolveSourceBodyComponents(input, splitComponents(input.mesh));
+    }
+  }
   // D-V4-2 / D-V4-7: the cell-cap overrides are PERSISTED optionals too, and were the only modeled
   // PlateView fields this lowering dropped — so a design authoring `maxSolidCells` solved on
   // --run-plate (AppState::plateInput() post-assigns both, app_state.cpp:1258/1260, mirroring the

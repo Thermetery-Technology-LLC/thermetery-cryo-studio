@@ -358,6 +358,33 @@ PlateResultsView presentPlateResults(
     }
   }
 
+  if (result->loadPlacements) {
+    view.loadPlacements.emplace();
+    for (const auto& placement : *result->loadPlacements) {
+      std::string codes;
+      for (const auto code : {kRegionEmpty, kRegionOverlap, kRegionOversubscribed,
+                              kLoadFaceUnsupported, kLoadFootprintQuantized, kLoadFaceUnwetted}) {
+        if (!hasWarning(result->warnings, code)) continue;
+        if (!codes.empty()) codes += ", ";
+        codes += code;
+      }
+      const bool placed = placement.cellCount > 0;
+      const std::string value = placed
+          ? fmt(placement.appliedPower, 1) + " W " + kMiddleDot + " " +
+                fmt(placement.landedArea * 1e6, 2) + " mm" + kSuperscriptTwo
+          : kEmDash + " not placed";
+      std::string tip = std::to_string(placement.cellCount) + " cells; " +
+          std::to_string(placement.depthSpanCells) + " layers; " +
+          fmt(placement.fluxDensity / 1e4, 2) + " W/cm" + kSuperscriptTwo;
+      if (!codes.empty()) tip += ". See: " + codes;
+      view.loadPlacements->push_back(row(placement.key + " (" + placement.kind + ")", value,
+          placed ? PlateResultTone::Default : PlateResultTone::Warning, tip));
+    }
+    // Frozen aggregate metrics mix multiple heated faces/regions; avoid implying a per-die Rjc.
+    view.main[1].tooltip = "Aggregate heated-cell average. Use per-body and placement rows for local loads.";
+    view.main[2].tooltip = "Aggregate heated-cell resistance; not the junction resistance of one region or face.";
+  }
+
   // E5γ (D-E5-6) solve-for-power readout. Present IFF the result carried `solveForResult` (the
   // engine's presence rule — the SOLVEFOR_BAD_SOURCE path emits none, so no section).
   // `allowablePower`/`achievedJunctionTemp` are finite-guarded optionals (absent on a degenerate

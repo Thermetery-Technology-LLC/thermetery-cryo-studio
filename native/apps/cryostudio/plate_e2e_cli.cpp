@@ -235,7 +235,9 @@ int runPlateE2eCommand(const Options& opts) {
       lowerMesh = *app.plate.mesh;
     }
     const cryo::plate::DesignLowerResult lowered =
-        cryo::plate::lowerDesign(design, std::move(lowerMesh));
+        cryo::plate::lowerDesign(design, std::move(lowerMesh),
+            app.plate.rawImport ? &app.plate.bodies : nullptr,
+            app.plate.rawImport ? &app.plate.meshImport.hiddenBodies : nullptr);
     if (!lowered.ok) {
       std::fprintf(stderr, "plate-e2e: lowerDesign: %s\n", lowered.error.c_str());
       return 1;

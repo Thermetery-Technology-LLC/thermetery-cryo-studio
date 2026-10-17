@@ -1,7 +1,7 @@
 # Cryo Studio — E14 Kickoff: 3-D Load Placement (heat regions, loads on any face, mesh-backed bodies)
 
-Status: PROPOSED 2026-09-26 (draft; adoption gate: merge of `feat/e14-m0-bodies-channels`, the
-first of seven stacked increments). Native-first under the 2026-08-04 policy of record
+Status: APPROVED 2026-09-26; M0–M3, M5, Q1 and Q6 merged in PR #71. M4 and M6 completion is
+tracked in [the status record](design/e14-load-placement-status.md). Native-first under the 2026-08-04 policy of record
 (`CLAUDE.md:69-78`): new blocks are preserved raw by the web and, where the web would otherwise
 execute them on the wrong geometry, explicitly REFUSED there (a correction to the plain
 preserve-raw pattern — see D-E14-20). The 2-D load map stays exactly as shipped.

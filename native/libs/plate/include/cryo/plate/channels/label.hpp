@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "cryo/plate/voxelize.hpp"  // VoxelGrid
@@ -57,9 +58,13 @@ struct ResolvePortsResult {
 /// CHANNEL_PORT_LEAK on a perfectly sealed plate. Those layers are below the plate by
 /// construction and can never carry refrigerant, so the leak scan skips `k < baseLayers`.
 /// baseLayers = 0 (every caller that places no body) ⇒ byte-identically the shipped scan.
+/// E14/M4: plateTopLayer is the first layer ABOVE the original plate in the augmented grid.
+/// Air introduced above an upper component is excluded symmetrically. Absent preserves the
+/// legacy upper boundary, including every analytic-box/IHS caller.
 ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t>& cls,
                                 const std::vector<int32_t>& compId, int32_t count,
                                 const cryo::PortRegion& inlet, const cryo::PortRegion& outlet,
-                                int64_t baseLayers = 0);
+                                int64_t baseLayers = 0,
+                                std::optional<int64_t> plateTopLayer = std::nullopt);
 
 }  // namespace cryo::plate

@@ -1025,5 +1025,32 @@ int main() {
           "applyLoadSources no-coldplate: plate edit advances revision once");
   }
 
+  {
+    cryo::SourceBodySpec b;
+    b.id = "die"; b.x = .01; b.y = .02; b.w = .02; b.d = .02; b.h = .002; b.power = 100;
+    b.regions = {{"hot", .002, .003, 0, .004, .005, .001, 60}};
+    const auto legacy = loadMapPaintPlan(std::nullopt, {b}, {}, 60, 60);
+    const auto layered = loadMapPaintPlan(std::nullopt, {b}, {rect(0,0,.01,.01,30)}, 60, 60, true);
+    check(legacy.size() == 2 && layered.size() == 4, "regions: old paint overload omits new layer");
+    check(layered[0].kind == LoadMapPaintKind::Plate && layered[1].kind == LoadMapPaintKind::Body &&
+          layered[2].kind == LoadMapPaintKind::Region && layered[3].kind == LoadMapPaintKind::Source,
+          "regions: plate/body/region/source paint order");
+    check(closeTo(layered[2].x, 12, 9) && closeTo(layered[2].y, 32, 9) &&
+          layered[2].w == 4 && layered[2].d == 5 && layered[2].bodyIndex == 0 &&
+          layered[2].regionIndex == 0, "regions: body-local metres to SVG millimetres and y flip");
+    AppState st;
+    applySourceBodies(st, {b});
+    auto regions = b.regions;
+    regions.push_back(regions[0]); regions.push_back(regions[0]); regions.back().id.clear();
+    const auto rev = st.plateInputRevision;
+    applyHeatRegions(st, 0, regions);
+    check(st.plateInputRevision == rev + 1 && st.plate.sourceBodies[0].power == 100,
+          "regions: one invalidation; region watts partition body power, never add to total");
+    const auto& normalized = st.plate.sourceBodies[0].regions;
+    check(normalized[0].id == "hot" && normalized[1].id == "region-1" &&
+          normalized[2].id == "region-2", "regions: empty and duplicate ids normalized deterministically");
+    applyHeatRegions(st, 4, {});
+    check(st.plateInputRevision == rev + 1, "regions: stale body index cannot edit another body");
+  }
   return exitCode();
 }

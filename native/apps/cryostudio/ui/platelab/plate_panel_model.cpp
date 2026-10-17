@@ -651,7 +651,10 @@ std::optional<std::string> sourceBodyModeNote(const cryo::app::PlateLabState& pl
 
 std::optional<std::string> sourceBodyRectOverlapNote(
     const cryo::SourceBodySpec& body, const std::vector<cryo::HeatSourceRect>& sources) {
+  // A component's bbox does not describe its actual occupied cells or which side it mates on.
+  if (body.component) return std::nullopt;
   for (const cryo::HeatSourceRect& rect : sources) {
+    if (rect.face && *rect.face != cryo::LoadFaceDir::NegZ) continue;
     if (!(rect.w > 0) || !(rect.d > 0)) continue;  // the engine skips degenerate rects too
     if (footprintsSeparate(rect.x, rect.y, rect.w, rect.d, body.x, body.y, body.w, body.d))
       continue;
@@ -666,8 +669,10 @@ std::optional<std::string> sourceBodyOverlapNote(const std::vector<cryo::SourceB
                                                  std::size_t index) {
   if (index >= bodies.size()) return std::nullopt;
   const cryo::SourceBodySpec& body = bodies[index];
+  if (body.component) return std::nullopt;
   for (std::size_t j = 0; j < index; ++j) {  // only an EARLIER body claims the cells
     const cryo::SourceBodySpec& earlier = bodies[j];
+    if (earlier.component) continue;
     if (footprintsSeparate(earlier.x, earlier.y, earlier.w, earlier.d, body.x, body.y, body.w,
                            body.d))
       continue;
@@ -737,9 +742,8 @@ VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
   // No mesh, no projection worth quoting (and no runnable solve to advise about).
   if (!plate.meshBounds.has_value()) return card;
 
-  // A probe input, not AppState::plateInput(): this runs every frame and plateInput() copies the
-  // imported mesh by value. The advisor reads exactly these fields, and meshBounds is the same
-  // bbox setPlateMesh cached, so the answer is identical.
+  // A probe input avoids AppState::plateInput()'s imported mesh copy. The presentation cache
+  // calls this only when inputs or offer visibility change, including tagged component bounds.
   cryo::PlateSimInput probe;
   probe.voxelSize = plate.voxelSize;
   probe.load = plate.load;
@@ -747,8 +751,20 @@ VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
   probe.ihsBlock = plate.ihsBlock;
   probe.maxTotalCells = plate.maxTotalCells;
   probe.maxSolidCells = plate.maxSolidCells;
+  // Pass only bounds to the advisor; never copy an assembly's triangle buffers.
+  std::vector<std::optional<cryo::app::MeshBoundsPair>> componentBounds(plate.bodies.size());
+  for (const auto& body : plate.sourceBodies) {
+    if (!body.component || *body.component < 0 ||
+        static_cast<std::size_t>(*body.component) >= plate.bodies.size() ||
+        std::find(plate.meshImport.hiddenBodies.begin(), plate.meshImport.hiddenBodies.end(),
+                  *body.component) != plate.meshImport.hiddenBodies.end()) continue;
+    const auto index = static_cast<std::size_t>(*body.component);
+    if (componentBounds[index] || plate.bodies[index].positions.empty()) continue;
+    const auto bb = cryo::plate::meshBounds(plate.bodies[index]);
+    componentBounds[index] = cryo::app::MeshBoundsPair{bb.min, bb.max};
+  }
   const cryo::app::VoxelSizeRecommendation rec =
-      cryo::app::recommendVoxelSize(probe, plate.meshBounds);
+      cryo::app::recommendVoxelSize(probe, plate.meshBounds, &componentBounds);
   if (!rec.hasRecommendation) return card;
 
   const std::string rd = voxelMmText(rec.recommendedDx);
@@ -790,6 +806,22 @@ VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
   card.applyLabel = "Use " + rd;
   card.dismissLabel = "Keep " + voxelMmText(plate.voxelSize);
   return card;
+}
+
+const VoxelAdvisorCard& cachedVoxelAdvisorCard(VoxelAdvisorPresentationCache& cache,
+    const cryo::app::PlateLabState& plate, std::uint64_t plateInputRevision,
+    const std::optional<std::uint64_t>& dismissedRevision) {
+  const bool sameOwner = !cache.meshOwner.owner_before(plate.mesh) &&
+                        !plate.mesh.owner_before(cache.meshOwner);
+  if (!sameOwner || cache.inputRevision != plateInputRevision ||
+      cache.running != plate.running || cache.dismissedRevision != dismissedRevision) {
+    cache.card = voxelAdvisorCard(plate, plateInputRevision, dismissedRevision);
+    cache.meshOwner = plate.mesh;
+    cache.inputRevision = plateInputRevision;
+    cache.running = plate.running;
+    cache.dismissedRevision = dismissedRevision;
+  }
+  return cache.card;
 }
 
 }  // namespace cryostudio::ui

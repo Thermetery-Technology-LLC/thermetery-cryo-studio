@@ -68,7 +68,7 @@ PlateFootprint plateFootprint(
 /// IHS footprint, then the E13 3-D source bodies, then sources in source-index order. The ImGui
 /// adapter consumes this sequence directly so a source always remains legible above its IHS and
 /// above a die footprint.
-enum class LoadMapPaintKind : uint8_t { Plate, Ihs, Body, Source };
+enum class LoadMapPaintKind : uint8_t { Plate, Ihs, Body, Source, Region };
 struct LoadMapPaintRect {
   LoadMapPaintKind kind{LoadMapPaintKind::Plate};
   double x{0};
@@ -80,10 +80,17 @@ struct LoadMapPaintRect {
   /// Declared LAST with a `{}` default (the E5α arity-stability rule) so the existing positional
   /// brace-init sites stay valid.
   int bodyIndex{-1};
+  int regionIndex{-1};
 };
 std::vector<LoadMapPaintRect> loadMapPaintPlan(
     const std::optional<cryo::IhsBlockSpec>& ihsBlock,
     const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm);
+
+/// Opt-in region layer, after all bodies and before sources. Existing overloads omit it.
+std::vector<LoadMapPaintRect> loadMapPaintPlan(
+    const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::SourceBodySpec>& bodies,
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm, bool includeRegions);
 /// E13/P2 (D-E13-18) 5-arg overload: the SAME plan with the body layer between Ihs and Source.
 /// The 3-arg overload forwards here with an empty body vector, so its existing pins are untouched.
 std::vector<LoadMapPaintRect> loadMapPaintPlan(
@@ -373,6 +380,13 @@ double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
 /// linked design also takes updateNodeData's own graph invalidation — the same two-bump shape
 /// applyLoadSources has always had).
 void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next);
+
+std::vector<cryo::HeatRegionSpec> normalizeRegionIds(std::vector<cryo::HeatRegionSpec> regions);
+void applyHeatRegions(AppState& st, std::size_t bodyIndex,
+                      std::vector<cryo::HeatRegionSpec> regions);
+/// Select an imported component or return to the analytic box; invalid indices stay explicit
+/// so the engine reports an unresolved component instead of silently substituting a box.
+void tagSourceBodyComponent(AppState& st, std::size_t bodyIndex, std::optional<int> component);
 
 /// Store one interfaces edit: replace + invalidate once. NO node write — an interface changes no
 /// power, so mirroring Q here would re-stale the cycle for nothing.

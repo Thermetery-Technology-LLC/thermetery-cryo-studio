@@ -47,6 +47,12 @@ struct PlateViewportTextureView {
 struct PlateViewportDeps {
   std::function<void(int width, int height, const PlateViewportPixels& pixels)> upload;
   std::function<PlateViewportTextureView()> currentTexture;
+  std::function<void(cryo::HeatSourceRect)> placeLoad;
+  std::function<void(std::size_t, cryo::HeatRegionSpec)> placeRegion;
+  double voxelSize{0.001};
+  std::optional<std::int64_t> maxTotalCells;
+  std::optional<std::int64_t> maxSolidCells;
+  std::optional<cryo::IhsBlockSpec> ihsBlock;
 };
 
 /// Rendering-only cache kept separate from the pure transition model. The weak owner prevents
@@ -56,6 +62,10 @@ struct PlateViewportCache {
   std::optional<std::array<double, 2>> legendRange;
   /// Last uploaded render identity; a mismatch (or nullopt) drives a single re-render + upload.
   std::optional<PlateViewportRenderKey> lastRenderKey;
+  std::shared_ptr<cryo::plate::VoxelizeOutcome> placementGrid;
+  std::uint64_t placementRevision{0};
+  std::optional<std::uint64_t> placementQuadRevision;
+  std::vector<PlacementQuad> placementQuadCache;
 };
 
 /// Upload the current 2D slice, 3D surface (with optional CAD overlay), or pre-solve CAD preview

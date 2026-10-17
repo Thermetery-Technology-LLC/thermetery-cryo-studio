@@ -59,6 +59,14 @@ struct DesignLowerResult {
 /// It is used ONLY when the design does NOT name the procedural sample (the sentinel always wins,
 /// so an override can't silently replace the built-in sample).
 DesignLowerResult lowerDesign(const cryo::DesignFile& design,
-                              std::optional<cryo::TriangleMesh> meshOverride = std::nullopt);
+                              std::optional<cryo::TriangleMesh> meshOverride = std::nullopt,
+                              const std::vector<cryo::TriangleMesh>* importedComponents = nullptr,
+                              const std::vector<int>* hiddenComponents = nullptr);
+
+/// Components are already transformed and retain their original import indices (hidden entries
+/// are never erased). Opt-in only: with no tagged bodies, the input mesh is untouched.
+void resolveSourceBodyComponents(PlateSimInput& input,
+                                 const std::vector<cryo::TriangleMesh>& components,
+                                 const std::vector<int>& hiddenComponents = {});
 
 }  // namespace cryo::plate

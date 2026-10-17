@@ -51,7 +51,7 @@ PlateFootprint plateFootprint(
 std::vector<LoadMapPaintRect> loadMapPaintPlan(
     const std::optional<cryo::IhsBlockSpec>& ihsBlock,
     const std::vector<cryo::SourceBodySpec>& bodies,
-    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm) {
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm, bool includeRegions) {
   std::vector<LoadMapPaintRect> plan;
   plan.reserve(1 + (ihsBlock.has_value() ? 1 : 0) + bodies.size() + sources.size());
   plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Plate, 0, 0, Wmm, Dmm, -1, -1});
@@ -78,8 +78,22 @@ std::vector<LoadMapPaintRect> loadMapPaintPlan(
                                     -1,
                                     static_cast<int>(i)});
   }
+  if (includeRegions) {
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+      const auto& body = bodies[i];
+      for (std::size_t g = 0; g < body.regions.size(); ++g) {
+        const auto& region = body.regions[g];
+        plan.push_back({LoadMapPaintKind::Region, toMm(body.x + region.x),
+                        Dmm - toMm(body.y + region.y + region.d),
+                        std::max(0.1, toMm(region.w)), std::max(0.1, toMm(region.d)),
+                        -1, static_cast<int>(i), static_cast<int>(g)});
+      }
+    }
+  }
   for (std::size_t i = 0; i < sources.size(); ++i) {
     const cryo::HeatSourceRect& s = sources[i];
+    if (includeRegions && s.face && *s.face != cryo::LoadFaceDir::NegZ &&
+        *s.face != cryo::LoadFaceDir::PosZ) continue;  // side faces do not lie in this XY view
     plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Source,
                                     toMm(s.x),
                                     Dmm - toMm(s.y + s.d),
@@ -89,6 +103,13 @@ std::vector<LoadMapPaintRect> loadMapPaintPlan(
                                     -1});
   }
   return plan;
+}
+
+std::vector<LoadMapPaintRect> loadMapPaintPlan(
+    const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::SourceBodySpec>& bodies,
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm) {
+  return loadMapPaintPlan(ihsBlock, bodies, sources, Wmm, Dmm, false);
 }
 
 // The 3-arg overload forwards with no bodies — the pre-E13 plan, byte-identical.
@@ -727,8 +748,12 @@ double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
 
 void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next) {
   next = normalizeBodyIds(std::move(next));  // never store an empty id (design_file.cpp:349-353)
+  std::vector<int> before, after;
+  for (const auto& b : st.plate.sourceBodies) before.push_back(b.component.value_or(-1));
+  for (const auto& b : next) after.push_back(b.component.value_or(-1));
   const double newTotal = totalPlatePower(st.plate.load.sources, next);
   st.plate.sourceBodies = std::move(next);
+  if (before != after) st.refreshSourceBodyGeometry();
   st.markPlateInputChanged();
   // The applyLoadSources mirror loop verbatim — body power is plate power (loadmap.hpp).
   for (PartNode& n : st.nodes) {
@@ -740,6 +765,35 @@ void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next) {
     st.updateNodeData(n.id, PartData{patched});
     break;
   }
+}
+
+std::vector<cryo::HeatRegionSpec> normalizeRegionIds(std::vector<cryo::HeatRegionSpec> regions) {
+  std::set<std::string> reserved;
+  for (const auto& r : regions) if (!r.id.empty()) reserved.insert(r.id);
+  std::set<std::string> seen;
+  for (auto& r : regions) {
+    if (!r.id.empty() && seen.insert(r.id).second) continue;
+    for (std::size_t n = 1;; ++n) {
+      const std::string id = "region-" + std::to_string(n);
+      if (reserved.insert(id).second) { r.id = id; seen.insert(id); break; }
+    }
+  }
+  return regions;
+}
+
+void applyHeatRegions(AppState& st, std::size_t bodyIndex,
+                      std::vector<cryo::HeatRegionSpec> regions) {
+  if (bodyIndex >= st.plate.sourceBodies.size()) return;
+  auto bodies = st.plate.sourceBodies;
+  bodies[bodyIndex].regions = normalizeRegionIds(std::move(regions));
+  applySourceBodies(st, std::move(bodies));
+}
+
+void tagSourceBodyComponent(AppState& st, std::size_t bodyIndex, std::optional<int> component) {
+  if (bodyIndex >= st.plate.sourceBodies.size()) return;
+  auto bodies = st.plate.sourceBodies;
+  bodies[bodyIndex].component = component;
+  applySourceBodies(st, std::move(bodies));
 }
 
 void applyInterfaces(AppState& st, std::vector<cryo::InterfaceSpec> next) {

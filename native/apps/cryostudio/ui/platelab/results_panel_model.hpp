@@ -140,6 +140,7 @@ struct PlateResultsReadyView {
   /// headline (or the "not placed" warning for an EXCLUDED body) and, when the body carried a
   /// contact interface, its effective R″ + measured drop.
   std::optional<std::vector<PlateResultRow>> sourceBodies;
+  std::optional<std::vector<PlateResultRow>> loadPlacements;
   /// E5γ solve-for-power readout — present IFF the result carried `solveForResult`.
   std::optional<PlateSolveForView> solveFor;
   std::optional<PlateChannelsView> channels;

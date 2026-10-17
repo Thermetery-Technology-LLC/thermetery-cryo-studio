@@ -102,7 +102,7 @@ add_executable(cryostudio
 # E13/P2 (WP-A0): lane files, EXISTS-guarded so each lane drops files without editing this list
 # (the libs/app skeleton idiom). loop_panel_model is ImGui-free (its own ctest below).
 foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp
-            ui/platelab/pick3d_model.cpp)   # E14/M5 (ImGui-free; its own ctest below)
+            ui/platelab/pick3d_model.cpp ui/platelab/region_editor_model.cpp)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_p2}")
     target_sources(cryostudio PRIVATE "${_p2}")
   endif()
@@ -361,6 +361,17 @@ if(CRYO_BUILD_TESTS)
   add_executable(cryostudio_number_field_model_test
     tests/number_field_model_test.cpp
     ui/platelab/number_field_model.cpp)
+
+  add_executable(cryostudio_region_editor_model_test
+    tests/region_editor_model_test.cpp ui/platelab/region_editor_model.cpp
+    ui/platelab/pick3d_model.cpp ui/platelab/cad_plan.cpp render3d.cpp)
+  target_include_directories(cryostudio_region_editor_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_region_editor_model_test PRIVATE cryo_plate cryo_app)
+  cryo_target_warnings(cryostudio_region_editor_model_test)
+  cryo_fp_strict(cryostudio_region_editor_model_test)
+  add_test(NAME "cryostudio::region_editor_model" COMMAND cryostudio_region_editor_model_test)
+  set_tests_properties("cryostudio::region_editor_model" PROPERTIES LABELS "cpu;app")
+
   target_include_directories(cryostudio_number_field_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(cryostudio_number_field_model_test PRIVATE cryo_app)
@@ -877,6 +888,12 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::plate_e2e_import" PROPERTIES
     LABELS "app"
     ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+  add_test(NAME "cryostudio::component_authoring_input"
+    COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-authoring.design.json"
+      --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
+      --check-input-vs-lower)
+  set_tests_properties("cryostudio::component_authoring_input" PROPERTIES LABELS "cpu;app")
 
   # N5.1 cycle-in-app gates (COOLPROP-guarded): load a canned demo, compile its graph to a
   # SystemSpec, solve it SYNC and ASYNC (the exe asserts async==sync byte-identical internally),

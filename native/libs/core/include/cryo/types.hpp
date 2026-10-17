@@ -1262,6 +1262,11 @@ struct PlateSimInput {
   /// start can only change how many evaluations the fixed point costs — never whether the
   /// accepted iterate satisfies the tolerances.
   std::optional<PlateWarmStart> warmStart;
+  /// E14/M4 runtime geometry, indexed by the imported assembly's stable split-component index.
+  /// Null entries mean missing/hidden components. The mesh above contains only the visible
+  /// untagged plate components; each resolved source mesh uses the SAME world coordinates.
+  /// Never serialized: only SourceBodySpec::component is persisted.
+  std::vector<std::optional<TriangleMesh>> sourceBodyComponents{};
 };
 
 struct VoxelGridInfo {

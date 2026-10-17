@@ -83,6 +83,7 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
       nlohmann::json e{{"id", b.id}, {"x", b.x}, {"y", b.y}, {"w", b.w},
                        {"d", b.d},   {"h", b.h}, {"power", b.power}};
       if (b.material.has_value()) e["material"] = *b.material;  // E13/P1, present-IFF-set
+      if (b.component.has_value()) e["component"] = *b.component;
       // E14/M1 (D-E14-3): heat regions must ride the canonical INPUT dump too, or
       // --check-input-vs-lower is blind to a lowering that drops them (the D-E13-9 argument,
       // one level down). Present-IFF-non-empty, the serializer's key order.
@@ -96,6 +97,12 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
       arr.push_back(std::move(e));
     }
     json["sourceBodies"] = std::move(arr);
+  }
+  if (!input.sourceBodyComponents.empty()) {
+    nlohmann::json components = nlohmann::json::array();
+    for (const auto& c : input.sourceBodyComponents)
+      components.push_back(c ? nlohmann::json{{"positions", c->positions}} : nlohmann::json(nullptr));
+    json["sourceBodyComponents"] = std::move(components);
   }
   if (!input.interfaces.empty()) {
     nlohmann::json arr = nlohmann::json::array();

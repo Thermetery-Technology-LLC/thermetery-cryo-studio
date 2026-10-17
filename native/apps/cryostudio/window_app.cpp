@@ -30,6 +30,7 @@
 #include "ui/builder/builder_palette_layout.hpp"  // palette CSS padding/overflow contract
 #include "ui/builder/inspector.hpp"        // N6: drawInspector
 #include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
+#include "cryo/app/loadmap.hpp"
 #include "ui/platelab/loop_panel.hpp"      // E13/P2: the native-only Loop card + results section
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "ui/platelab/plate_viewport.hpp"
@@ -599,6 +600,21 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
     view.setSamplerNearest = ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest;
     return view;
   };
+  deps.voxelSize = st.app.plate.voxelSize;
+  deps.maxTotalCells = st.app.plate.maxTotalCells;
+  deps.maxSolidCells = st.app.plate.maxSolidCells;
+  deps.ihsBlock = st.app.plate.ihsBlock;
+  deps.placeLoad = [&st](cryo::HeatSourceRect load) {
+    auto sources = st.app.plate.load.sources;
+    sources.push_back(std::move(load));
+    cryo::app::applyLoadSources(st.app, std::move(sources));
+  };
+  deps.placeRegion = [&st](std::size_t bodyIndex, cryo::HeatRegionSpec region) {
+    if (bodyIndex >= st.app.plate.sourceBodies.size()) return;
+    auto regions = st.app.plate.sourceBodies[bodyIndex].regions;
+    regions.push_back(std::move(region));
+    cryo::app::applyHeatRegions(st.app, bodyIndex, std::move(regions));
+  };
   return deps;
 }
 
@@ -636,6 +652,7 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
   // the plate in the pre-solve CAD preview. Borrowed, valid for the frame like every other
   // reference here; an empty list is byte-identical to the pre-E13 plan.
   geometry.sourceBodies = &st.app.plate.sourceBodies;
+  geometry.sourceRects = &st.app.plate.load.sources;
   geometry.bounds = st.app.plate.meshBounds;
   // P2 viz MAJOR-1: the render key needs mesh CONTENT identity, not just allocation identity —
   // a Load-face / Center-on-origin re-derive copy-assigns into the same bodies buffer. Every

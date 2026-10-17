@@ -599,6 +599,9 @@ class AppState {
   /// mesh changed); without rawImport stores the settings only (they apply at the next
   /// import) and leaves the current mesh untouched.
   void setMeshImport(const MeshImportSettings& next);
+  /// Refresh the plate-only mesh/datum after component tagging. Keeps imported component
+  /// indices and world transforms stable; does not advance the input revision itself.
+  void refreshSourceBodyGeometry();
   /// Pure plate-input derivation used by beginRunPlate and direct truth-table tests.
   std::optional<PlateSimInput> plateInput() const;
   /// runPlate phase 1: nullopt when no mesh or another job owns the worker. Sets running +

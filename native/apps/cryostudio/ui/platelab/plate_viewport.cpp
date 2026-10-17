@@ -25,6 +25,7 @@
 
 #include "cryo/app/units.hpp"
 #include "cryo/plate/viz.hpp"
+#include "cryo/plate/voxelize.hpp"
 
 namespace cryostudio::ui {
 namespace {
@@ -116,6 +117,17 @@ bool cadPreviewBounds(const PlateViewportGeometry& geometry, const CadPlan& cad,
     mn = (*geometry.bounds)[0];
     mx = (*geometry.bounds)[1];
     mn[2] -= deepestBody;
+    if (geometry.sourceBodies && std::any_of(geometry.sourceBodies->begin(),
+        geometry.sourceBodies->end(), [](const auto& b) { return b.component.has_value(); })) {
+      // Components may mate above or beside a plate; frame their actual geometry as well.
+      for (const auto& surface : cad.surfaces) if (surface.positions && !surface.ghost) {
+        for (std::size_t i = 0; i + 2 < surface.positions->size(); i += 3)
+          for (int a = 0; a < 3; ++a) {
+            mn[a] = std::min(mn[a], static_cast<double>((*surface.positions)[i + a]));
+            mx[a] = std::max(mx[a], static_cast<double>((*surface.positions)[i + a]));
+          }
+      }
+    }
     return true;
   }
   const double inf = std::numeric_limits<double>::infinity();
@@ -161,6 +173,7 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
   const CadPlan cad = buildViewportCadPlan(geometry);
   const bool haveCad = !cad.surfaces.empty();
   const int mode = viewportMode(haveResult, haveCad, state);
+
   switch (mode) {
     case 1: {  // 2D temperature section (axis-aware — mirrors web SliceView)
       const auto range = cryo::plate::viz::finiteTempRange(result->solid, result->T);
@@ -277,6 +290,47 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
 
   const int mode = viewportMode(haveResult, haveCad, state);
 
+  // Authoring controls must precede the available-height measurement below.
+  const bool authoringAvailable = (mode == 2 || mode == 3 || mode == 4) &&
+                                  (deps.placeLoad || deps.placeRegion);
+  if (authoringAvailable) {
+    auto& editor = state.editor;
+    for (const auto tool : {PlacementTool::Orbit, PlacementTool::Region, PlacementTool::Load}) {
+      if (tool != PlacementTool::Orbit) ImGui::SameLine();
+      const char* label = tool == PlacementTool::Orbit ? "Orbit" :
+                          tool == PlacementTool::Region ? "Place region" : "Place load";
+      if (ImGui::RadioButton(label, editor.tool == tool)) {
+        editor.tool = tool;
+        editor.dragStart.reset();
+        editor.message.clear();
+      }
+    }
+    if (editor.tool != PlacementTool::Orbit) {
+      ImGui::SetNextItemWidth(92.0f * uiScale());
+      ImGui::InputDouble("W##placement", &editor.power, 0, 0, "%.1f");
+      ImGui::SetNextItemWidth(92.0f * uiScale());
+      ImGui::InputDouble("width mm", &editor.widthMm, 0, 0, "%.2f");
+      ImGui::SetNextItemWidth(92.0f * uiScale());
+      ImGui::InputDouble("height mm", &editor.heightMm, 0, 0, "%.2f");
+      if (editor.tool == PlacementTool::Region) {
+        ImGui::SetNextItemWidth(92.0f * uiScale());
+        ImGui::InputDouble("depth mm", &editor.depthMm, 0, 0, "%.2f");
+      }
+      editor.power = std::max(0.0, editor.power);
+      editor.widthMm = std::max(0.1, editor.widthMm);
+      editor.heightMm = std::max(0.1, editor.heightMm);
+      editor.depthMm = std::max(0.1, editor.depthMm);
+      ImGui::TextWrapped("%s", placementToolHint(editor.tool));
+      if (const char* why = pick3dDisabledReason(state.cutoff3d)) ImGui::TextWrapped("%s", why);
+      if (!editor.message.empty()) ImGui::TextWrapped("%s", editor.message.c_str());
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        editor.tool = PlacementTool::Orbit;
+        editor.dragStart.reset();
+        editor.message.clear();
+      }
+    }
+  }
+
   // ---- re-render + upload only when the frame's render identity changed ----
   const PlateViewportTextureView beforeTexture =
       deps.currentTexture ? deps.currentTexture() : PlateViewportTextureView{};
@@ -372,7 +426,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     // Reserve the ORIGINAL fit footprint as the hoverable/draggable item (so a zoomed section
     // never reflows the rest of the panel, and orbit/hover below keep testing the same rect they
     // always have), then paint the — possibly zoomed/panned — texture clipped to that footprint.
-    ImGui::InvisibleButton("##plate_viewport_image", size);
+    ImGui::InvisibleButton("##plate_viewport_image", size,
+                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     ImDrawList* imgDl = ImGui::GetWindowDrawList();
     imgDl->PushClipRect(imagePosition, ImVec2(imagePosition.x + size.x, imagePosition.y + size.y),
                         true);
@@ -448,15 +503,142 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     // Drag-to-rotate, one idiom for every 3D view here. The heightfield writes its OWN camera
     // pair (hfAz/hfEl) so orbiting the relief never disturbs the surface-voxel framing, and vice
     // versa — otherwise the same gesture, the same degrees-per-pixel, the same pole clamps.
-    const bool orbitable = (haveResult && state.view3d) || cadPreview || heightfield3d;
-    if (orbitable && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-      const ImVec2 delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+    const bool viewCanOrbit = (haveResult && state.view3d) || cadPreview || heightfield3d;
+    const bool armed = authoringAvailable && state.editor.tool != PlacementTool::Orbit;
+    const bool orbitable = viewCanOrbit && !armed;
+    const ImGuiMouseButton orbitButton = ImGui::IsMouseDragging(ImGuiMouseButton_Right)
+                                           ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
+    if (viewCanOrbit && (orbitable || orbitButton == ImGuiMouseButton_Right) &&
+        ImGui::IsItemHovered() && ImGui::IsMouseDragging(orbitButton)) {
+      const ImVec2 delta = ImGui::GetMouseDragDelta(orbitButton);
       if (heightfield3d)
         orbitPlateHeightfield(state, static_cast<double>(delta.x), static_cast<double>(delta.y));
       else
         orbitPlateViewport(state, static_cast<double>(delta.x), static_cast<double>(delta.y));
-      ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
+      ImGui::ResetMouseDragDelta(orbitButton);
       // No direct refresh: the render-key check re-renders next frame (same latency as before).
+    }
+
+    // Use the same CAD owner and the same stable plate datum before and after a solve. The
+    // augmented result origin is deliberately never used as the authored side-face datum.
+    if (authoringAvailable && geometry.bounds && size.x > 0 && size.y > 0) {
+      std::optional<cryostudio::OrbitCamera> placementCamera;
+      if (cadPreview) {
+        std::array<double, 3> mn{}, mx{};
+        if (cadPreviewBounds(geometry, cad, mn, mx))
+          placementCamera = cryostudio::makeCadPreviewCamera(
+              mn, mx, kSurfaceWidth, kSurfaceHeight, state.camAz, state.camEl);
+      } else if (haveResult) {
+        const auto& g = result->grid;
+        const std::array<double, 3> center{g.origin[0] + 0.5 * g.nx * g.dx,
+                                          g.origin[1] + 0.5 * g.ny * g.dx,
+                                          g.origin[2] + 0.5 * g.nz * g.dx};
+        placementCamera = cryostudio::makeOrbitCamera(center,
+            std::max({g.nx * g.dx, g.ny * g.dx, g.nz * g.dx}),
+            kSurfaceWidth, kSurfaceHeight, state.camAz, state.camEl);
+      }
+      if (placementCamera) {
+        const auto& bodies = geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies;
+        const std::vector<cryo::HeatSourceRect> noSources;
+        const auto& sources = geometry.sourceRects ? *geometry.sourceRects : noSources;
+        const auto ensurePlacementGrid = [&]() {
+          if (!geometry.mesh) return;
+          if (!cache.placementGrid || cache.placementRevision != geometry.inputRevision) {
+            cache.placementGrid = std::make_shared<cryo::plate::VoxelizeOutcome>(
+                buildPlacementPreview(*geometry.mesh, deps.voxelSize, bodies, geometry.bodies,
+                    geometry.hiddenBodies, deps.maxTotalCells, deps.maxSolidCells, deps.ihsBlock));
+            cache.placementRevision = geometry.inputRevision;
+          }
+        };
+        if (std::any_of(sources.begin(), sources.end(), [](const auto& r) { return r.face.has_value(); }))
+          ensurePlacementGrid();
+        const auto* placementGrid = cache.placementGrid && cache.placementGrid->ok &&
+                                    cache.placementRevision == geometry.inputRevision
+            ? &cache.placementGrid->grid : nullptr;
+        if (cache.placementQuadRevision != geometry.inputRevision) {
+          cache.placementQuadCache = placementQuads(*geometry.bounds, bodies, sources,
+                                                     geometry.bodies, placementGrid, geometry.hiddenBodies);
+          cache.placementQuadRevision = geometry.inputRevision;
+        }
+        imgDl->PushClipRect(imagePosition,
+            ImVec2(imagePosition.x + size.x, imagePosition.y + size.y), true);
+        for (const auto& quad : cache.placementQuadCache) {
+          ImVec2 corners[4];
+          bool visible = true;
+          for (int c = 0; c < 4; ++c) {
+            const auto screen = cryostudio::projectScreenPoint(
+                *placementCamera, quad.points[c], kSurfaceWidth, kSurfaceHeight);
+            visible &= screen.ok;
+            corners[c] = ImVec2(imagePosition.x + static_cast<float>(screen.sx / kSurfaceWidth) * size.x,
+                                 imagePosition.y + static_cast<float>(screen.sy / kSurfaceHeight) * size.y);
+          }
+          if (!visible) continue;
+          imgDl->AddQuadFilled(corners[0], corners[1], corners[2], corners[3],
+                               quad.region ? IM_COL32(240, 76, 105, 40) : IM_COL32(255, 181, 64, 60));
+          imgDl->AddQuad(corners[0], corners[1], corners[2], corners[3],
+                         quad.region ? IM_COL32(240, 76, 105, 160) : IM_COL32(255, 181, 64, 180));
+        }
+        imgDl->PopClipRect();
+        auto& editor = state.editor;
+        if (armed && !pick3dDisabledReason(state.cutoff3d)) {
+          const ImVec2 mouse = ImGui::GetMousePos();
+          const auto ray = cryostudio::cursorRay(*placementCamera, kSurfaceWidth, kSurfaceHeight,
+              static_cast<double>(mouse.x - imagePosition.x) / size.x * kSurfaceWidth,
+              static_cast<double>(mouse.y - imagePosition.y) / size.y * kSurfaceHeight);
+          const auto hit = pickCadSurfaces(cad.surfaces, ray.origin, ray.dir);
+          const auto owner = cadPickOwner(cad, hit.surface, bodies);
+          if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            editor.message.clear();
+            if (!hit.hit || hit.dir < 0) editor.message = "Choose an axis-aligned face.";
+            else if (editor.tool == PlacementTool::Region && owner.kind != PickOwnerKind::SourceBody)
+              editor.message = "Place regions on a source body. Tag an imported component as a body first.";
+            else if (editor.tool == PlacementTool::Load && owner.kind == PickOwnerKind::SourceBody)
+              editor.message = "Use Place region to put heat inside a source body.";
+            else { editor.dragStart = hit; editor.dragOwner = owner; }
+          }
+          if (editor.dragStart && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            const auto start = *editor.dragStart;
+            editor.dragStart.reset();
+            const auto gesture = placementGesture(start, hit, editor.dragOwner, owner,
+                                                    editor.widthMm, editor.heightMm);
+            if (!ImGui::IsItemHovered() || !gesture.valid) {
+              editor.message = "Placement cancelled: keep the drag on the same face.";
+            } else {
+              const auto& point = gesture.point;
+              const double width = gesture.widthMm, height = gesture.heightMm;
+              if (editor.tool == PlacementTool::Region && deps.placeRegion && owner.index >= 0 &&
+                  static_cast<std::size_t>(owner.index) < bodies.size()) {
+                auto region = regionFromPick(bodies[owner.index], start.dir, point,
+                    sourceBodyRegionDatum(bodies[owner.index], (*geometry.bounds)[0], geometry.bodies),
+                    width, height, editor.depthMm, editor.power);
+                region.id.clear();
+                deps.placeRegion(static_cast<std::size_t>(owner.index), std::move(region));
+                editor.message = "Region added. Refine its dimensions and watts in the body list.";
+              } else if (editor.tool == PlacementTool::Load && deps.placeLoad && geometry.mesh) {
+                auto load = loadFromPick(start.dir, point, (*geometry.bounds)[0], width, height,
+                                         editor.power);
+                ensurePlacementGrid();
+                if (!cache.placementGrid->ok) editor.message = cache.placementGrid->error;
+                else {
+                  const auto& grid = cache.placementGrid->grid;
+                  const auto probePoints = loadGestureProbePoints(gesture,start,hit,load,
+                      (*geometry.bounds)[0],grid.dx);
+                  const auto first = checkLoadPlacement(grid, grid.solid, (*geometry.bounds)[0],
+                                                         probePoints[0], load);
+                  const auto last = checkLoadPlacement(grid, grid.solid, (*geometry.bounds)[0],
+                                                        probePoints[1], load);
+                  if (!first.ok || !last.ok) editor.message = first.ok ? last.reason : first.reason;
+                  else {
+                    load.label = "face " + std::string(cryo::toString(*load.face)) + " load";
+                    deps.placeLoad(std::move(load));
+                    editor.message = "Load added. The placement rows will report its realized area.";
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
 
     // 3D surface-voxel hover readout (D-V4-5) — the native twin of the web three.js raycast.
@@ -496,7 +678,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           const double wz = g.origin[2] + (k + 0.5) * dx3;
           // The shipped line is byte-identical; the M5 face readout is a SECOND line, and under
           // a z-cutoff it is the pinned refusal (the cutoff pick can name an unpainted cell).
-          const Pick3dReadout face = voxelPickReadout(g, facePick, g.origin, state.cutoff3d);
+          const Pick3dReadout face = voxelPickReadout(g, facePick,
+              geometry.bounds ? (*geometry.bounds)[0] : g.origin, state.cutoff3d);
           ImGui::BeginTooltip();
           ImGui::Text("x %s, y %s, z %s → %s", cryo::app::fmtMm(wx, 1).c_str(),
                       cryo::app::fmtMm(wy, 1).c_str(), cryo::app::fmtMm(wz, 1).c_str(),

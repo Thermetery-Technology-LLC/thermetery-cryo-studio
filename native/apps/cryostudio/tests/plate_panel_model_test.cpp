@@ -282,6 +282,13 @@ int main() {
     degenerate.w = 0.0;
     check(!sourceBodyRectOverlapNote(die, {degenerate}).has_value(),
           "rectOverlapNote: a degenerate rect is skipped, exactly as the engine skips it");
+    auto topLoad = over;
+    topLoad.face = cryo::LoadFaceDir::PosZ;
+    auto component = die;
+    component.component = 1;
+    check(!sourceBodyRectOverlapNote(die, {topLoad}) &&
+              !sourceBodyRectOverlapNote(component, {over}),
+          "overlap advisory does not invent opposite-face or component-bbox refusals");
 
     // Body-vs-body overlap: only the LATER body is flagged.
     cryo::SourceBodySpec later = die;
@@ -300,6 +307,9 @@ int main() {
     tiled.x = 0.028;  // flush, not overlapping
     check(!sourceBodyOverlapNote({die, tiled}, 1).has_value(),
           "overlapNote: two dies flush side by side are separate");
+    check(!sourceBodyOverlapNote({component, later}, 1) &&
+              !sourceBodyOverlapNote({later, component}, 1),
+          "component outlines require actual occupied-cell overlap, not an XY bbox advisory");
 
     // Thin: 2 mm at dx 1 mm is exactly two layers (fine); 1.5 mm is not.
     check(!sourceBodyThinNote(die, 0.001).has_value(),
@@ -990,8 +1000,48 @@ int main() {
     bare.voxelSize = 1e-3;
     check(!voxelAdvisorCard(bare, 7, std::nullopt).visible,
           "E14 D-E14-24: an empty design never offers");
+
+    // An unchanged frame must reuse the entire presentation, including component bounds.
+    VoxelAdvisorPresentationCache cache;
+    auto cachedPlate = withBody(0.0008);
+    cachedPlate.mesh = std::make_shared<cryo::TriangleMesh>();
+    cachedPlate.sourceBodies[0].component = 0;
+    cryo::TriangleMesh component;
+    component.positions = {0,0,0,0.016f,0.030f,0.0008f};
+    cachedPlate.bodies = {component};
+    const auto firstOffer = cachedVoxelAdvisorCard(cache,cachedPlate,1,{}).applyVoxelSize;
+    cachedPlate.bodies[0].positions.back() = 0.0006f;
+    check(cachedVoxelAdvisorCard(cache,cachedPlate,1,{}).applyVoxelSize == firstOffer,
+          "advisor cache does not rescan tagged mesh positions on unchanged frames");
+    check(cachedVoxelAdvisorCard(cache,cachedPlate,2,{}).applyVoxelSize < firstOffer,
+          "input revision refreshes tagged bounds and recommendation");
+    cachedPlate.running = true;
+    check(!cachedVoxelAdvisorCard(cache,cachedPlate,2,{}).visible,
+          "advisor cache invalidates when solve starts without a new input revision");
+    cachedPlate.running = false;
+    check(cachedVoxelAdvisorCard(cache,cachedPlate,2,{}).visible,
+          "advisor cache restores the offer after solve ends");
+    check(!cachedVoxelAdvisorCard(cache,cachedPlate,2,2).visible &&
+          cachedVoxelAdvisorCard(cache,cachedPlate,3,2).visible,
+          "advisor cache honors dismissal and the next edit");
+    const std::weak_ptr<const cryo::TriangleMesh> oldOwner = cachedPlate.mesh;
+    cachedPlate.mesh = std::make_shared<cryo::TriangleMesh>();
+    cachedPlate.bodies[0].positions.back() = 0.0008f;
+    check(oldOwner.expired(),"advisor cache never retains an old imported mesh");
+    check(cachedVoxelAdvisorCard(cache,cachedPlate,3,2).applyVoxelSize == firstOffer,
+          "new document mesh owner refreshes a reused input revision");
   }
 
+  {
+    const float geom = plateRowCellWidth(8, 10, kLoadMapFieldWidthPx, 6, 20);
+    const float depth = plateRowCellWidth(32, 10, kLoadMapFieldWidthPx, 6, 20);
+    const std::vector<float> row{geom, geom, depth, geom, geom, geom};
+    check(plateRowWrapPlan(340, 10, row) == std::vector<int>({0,0,1,1,2,2}),
+          "region fields at 340: x/y, depth/w, d/h remain reachable");
+    check(plateRowWrapPlan(400, 10, row) == std::vector<int>({0,0,0,1,1,1}),
+          "region fields at 400: x/y/depth, w/d/h remain reachable");
+    check(depth < 340 && geom < 340, "every region field fits minimum panel width");
+  }
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

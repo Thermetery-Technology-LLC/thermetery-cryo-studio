@@ -412,6 +412,15 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
           }
           if (!ok) break;
         }
+        if (b.contains("component")) {
+          const auto& c = b["component"];
+          if (!isFinite(c)) { ok = false; break; }
+          const double index = c.get<double>();
+          if (index != std::floor(index) || index < 0 || index > 2147483647.0) {
+            ok = false; break;
+          }
+          s.component = static_cast<int>(index);
+        }
         if (!ok) break;
         bodies.push_back(std::move(s));
       }

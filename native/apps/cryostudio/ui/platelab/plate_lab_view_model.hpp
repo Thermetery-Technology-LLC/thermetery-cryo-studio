@@ -109,6 +109,8 @@ struct PlateLabUiState {
   PlateResultsPresentationCache resultsPresentation;
   /// Display-only, weak-owner cache for imported-body triangle/bounds rows.
   PlateBodyPresentationCache bodyPresentation;
+  /// Reuses the voxel-size offer and tagged-component bounds across unchanged frames.
+  VoxelAdvisorPresentationCache voxelAdvisorPresentation;
   /// E14 (D-E14-24): the plateInputRevision at which the user dismissed the voxel-size offer.
   /// "Dismiss for this edit" — the next edit to any plate input advances the revision and the
   /// offer returns. Component-local like the rest of this struct (unmount clears it).

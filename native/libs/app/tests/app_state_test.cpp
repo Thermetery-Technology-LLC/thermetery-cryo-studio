@@ -37,6 +37,8 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/loadmap.hpp"
+#include "cryo/plate/design_lower.hpp"
 #include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution / run-gate predicate
 #include "cryo/plate/channels/jetChf.hpp"  // E12ε F5/F7 — the ENGINE verdict on a reloaded spec
 #include "cryo/plate/sample.hpp"    // makeBoxMesh — v0.5 flooded-pool apply-to-loop real run
@@ -4450,6 +4452,56 @@ void applyPlateLoopToLoopBranches() {
 // loads. The patch path needs no change of its own — `patch.member(desired, "sourceBodies")`
 // already replaces the array wholesale (plate_document_patch.cpp), which is asserted here by
 // round-tripping through a loaded backing document rather than a fresh store.
+void componentBodyRoundTrips() {
+  AppState st;
+  SourceBodySpec body;
+  body.id = "gpu"; body.power = 60; body.component = 1;
+  st.plate.sourceBodies = {body};
+  const auto saved = st.serializeDesign();
+  AppState reopened;
+  check(reopened.loadDesign(saved).ok && reopened.plate.sourceBodies.size() == 1 &&
+        reopened.plate.sourceBodies[0].component == 1, "component: integer persists and reloads");
+  reopened.plate.sourceBodies[0].component.reset();
+  check(reopened.serializeDesign().find("\"component\"") == std::string::npos,
+        "component: clearing removes the persisted key");
+  for (const nlohmann::json& bad : {nlohmann::json(-1), nlohmann::json(1.5),
+                                  nlohmann::json("1"), nlohmann::json(nullptr)}) {
+    auto doc = nlohmann::json::parse(saved);
+    doc["plate"]["sourceBodies"][0]["component"] = bad;
+    AppState invalid;
+    check(invalid.loadDesign(doc.dump()).ok && invalid.plate.sourceBodies.empty(),
+          "component: malformed index never silently becomes an analytic box");
+  }
+  // Hidden component zero must not renumber source component one. Plate component two stays
+  // at its existing world coordinates; no merged-bbox translation is introduced by tagging.
+  const TriangleMesh assembly = concatTwo(concatTwo(testBox(.1,.1,.1,.102,.102,.102),
+      testBox(.02,.02,-.002,.04,.04,0)), testBox(0,0,0,.06,.06,.008));
+  st.plate.meshName = "assembly.stl";
+  st.plate.meshImport.hiddenBodies = {0};
+  st.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "assembly.stl");
+  const auto in = st.plateInput();
+  check(in.has_value() && in->sourceBodyComponents.size() == 3 &&
+        !in->sourceBodyComponents[0] && in->sourceBodyComponents[1].has_value(),
+        "component: hidden slots preserve stable original indices");
+  check(st.plate.meshBounds && (*st.plate.meshBounds)[0][2] == 0 &&
+        st.plate.mesh->positions == st.plate.bodies[2].positions,
+        "component: source removed from plate geometry without changing its datum");
+  DesignFile file;
+  const auto authored = st.serializeDesign();
+  check(file.open(authored).ok, "component: authored import document opens");
+  const auto lower = cryo::plate::lowerDesign(file, *st.plate.mesh, &st.plate.bodies,
+                                             &st.plate.meshImport.hiddenBodies);
+  check(lower.ok && lower.input.mesh.positions == in->mesh.positions &&
+        lower.input.sourceBodyComponents[1]->positions == in->sourceBodyComponents[1]->positions,
+        "component: app and CLI lower identical plate and source geometry");
+  const auto rev = st.plateInputRevision;
+  tagSourceBodyComponent(st, 0, std::nullopt);
+  check(st.plateInputRevision == rev + 1 && st.plate.mesh->positions.size() == 216,
+        "component: clearing tag restores visible assembly and invalidates exactly once");
+  check(st.loadDesign(authored).ok && st.plate.mesh->positions == st.plate.bodies[2].positions,
+        "component: reopening with unchanged import settings refreshes plate geometry");
+}
+
 void heatRegionRoundTrips() {
   const auto bodyWith = [](std::vector<HeatRegionSpec> regions) {
     SourceBodySpec b;
@@ -4624,6 +4676,7 @@ void run() {
   plateLoopRunPhases();
   applyPlateLoopToLoopBranches();
   heatRegionRoundTrips();
+  componentBodyRoundTrips();
 }
 
 }  // namespace

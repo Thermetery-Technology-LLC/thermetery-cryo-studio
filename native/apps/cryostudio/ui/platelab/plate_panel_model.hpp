@@ -408,4 +408,17 @@ VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
                                   std::uint64_t plateInputRevision,
                                   const std::optional<std::uint64_t>& dismissedRevision);
 
+/// Rebuild only when inputs or offer visibility change. The weak mesh owner invalidates a
+/// reset document even if its input revision is reused, without retaining the old mesh.
+struct VoxelAdvisorPresentationCache {
+  std::weak_ptr<const cryo::TriangleMesh> meshOwner;
+  std::optional<std::uint64_t> inputRevision;
+  bool running{false};
+  std::optional<std::uint64_t> dismissedRevision;
+  VoxelAdvisorCard card;
+};
+const VoxelAdvisorCard& cachedVoxelAdvisorCard(VoxelAdvisorPresentationCache& cache,
+    const cryo::app::PlateLabState& plate, std::uint64_t plateInputRevision,
+    const std::optional<std::uint64_t>& dismissedRevision);
+
 }  // namespace cryostudio::ui

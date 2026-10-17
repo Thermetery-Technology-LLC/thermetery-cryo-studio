@@ -241,7 +241,7 @@ static std::array<int64_t, 3> ijk(const VoxelGrid& grid, int64_t idx) {
 ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t>& cls,
                                 const std::vector<int32_t>& compIdIn, int32_t count,
                                 const cryo::PortRegion& inlet, const cryo::PortRegion& outlet,
-                                int64_t baseLayers) {
+                                int64_t baseLayers, std::optional<int64_t> plateTopLayer) {
   const std::vector<uint8_t>& solid = grid.solid;
   const int64_t total = static_cast<int64_t>(grid.nx) * grid.ny * grid.nz;
   const int64_t nxnyPorts = static_cast<int64_t>(grid.nx) * grid.ny;
@@ -281,6 +281,7 @@ ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t
       // bottom is 6-adjacent to it, so without this skip a sealed plate reports a leak the
       // moment a die is hung under it. baseLayers = 0 ⇒ the scan is the shipped one, verbatim.
       if (baseLayers > 0 && idx / nxnyPorts < baseLayers) continue;
+      if (plateTopLayer && idx / nxnyPorts >= *plateTopLayer) continue;
       const std::array<int64_t, 3> ijk0 = ijk(grid, idx);
       const int64_t i = ijk0[0], j = ijk0[1], k = ijk0[2];
       if (cellCenterInRegion(grid, region, i, j, k)) {

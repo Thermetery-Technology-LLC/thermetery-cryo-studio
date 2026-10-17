@@ -3,8 +3,110 @@
 Kickoff: `docs/PLAN-E14-kickoff.md` (PROPOSED 2026-09-26, APPROVED 2026-09-26). Adoption gate =
 merge of the stacked increments onto `feat/e14-load-placement`.
 
-**This round shipped M0, M1, M2, M3, M5, Q1 and Q6** — engine + CLI + one GUI advisor. **M4
-(component-shaped bodies) and M6 (click authoring) were NOT started** and every row below says so.
+**PR #71 shipped M0, M1, M2, M3, M5, Q1 and Q6** — engine + CLI + one GUI advisor. PR #72
+integrated that partial E14 delivery with CPU optimization; it did not complete E14.
+The original integration records below predate the M4/M6 completion work.
+
+## M4/M6 completion — 2026-10-17
+
+The owner's request to finish E14 adopts the remaining work on `feat/e14-completion`, based on
+merged main `88a03547`. The existing decisions already specify component-outline fidelity and
+the modal placement gesture; no additional owner choice is needed. Q6's accepted outcome is the
+voxel-size advisor, not a mandatory target-resolution number.
+
+M4 resolves the original imported component index, preserving hidden slots and the assembly's
+world transform. Tagged triangles leave the plate mesh and become a separate source mask on the
+same voxel lattice. Region depth is measured downward from the component's CAD top; six-neighbour
+interfaces support stepped mating surfaces and recover the reported drop using each face's
+materials. Exterior body faces stay adiabatic. Region/component inputs re-check both grid caps
+after augmentation. Legacy box-only inputs retain their existing placement and cap behavior.
+
+M6 adds modal Place region / Place load tools, typed region and face fields, component selection,
+overlays, and per-placement result rows. The editor uses the plate-only datum before and after a
+solve. A face load is checked against the engine's first-solid walk before it is committed, so
+clicking behind an overhang produces an explanation instead of charging another surface.
+
+Recorded implementation boundary: component shapes can extend above and below the plate and
+mate on any voxel face, but must remain within its XY lattice. Lateral protrusion is explicitly
+refused with `SOURCE_BODY_COMPONENT_OUTSIDE_GRID`; it is never silently clipped. Extending XY
+would require translating every plate-local load and channel datum and is not included here.
+STEP import, adaptive grids, per-region materials, and transient source bodies remain the
+kickoff's non-goals.
+
+Reproducible integration example: open `native/tests/fixtures/plate-e14-component-authoring.design.json`
+and import the adjacent `plate-e14-component-assembly.stl`. Component 1 is a silicon source body
+with a 60 W hot region inside its 100 W body budget; a separate +z plate load supplies 30 W.
+The design uses the saved -z import transform; fresh imports retain their existing -y default.
+
+Independent review found and fixed app/CLI component-bound differences, incorrect STL example
+units, a false underside-load overlap under an upper component, and false channel-port leaks
+through the extra air layers above the plate. All three channel phases now receive the original
+plate's upper bound, while the component-absent path retains its previous behavior. Recessed and
+stepped face overlays now follow the engine's realized surface instead of a bounding plane.
+The advisor includes both extension directions from the rounded voxel lattice.
+
+Acceptance clarification: the kickoff's `TpeakRegion` wording names the temperature measured
+over the selected region cells in M4's test. It is not a new serialized result member in the
+D-E14-11 schema. The implementation keeps that schema and the existing region-result bytes;
+the test reads the selected published field and pins the hotspot rise above 50 K.
+
+The new assembly CLI example solves with 800 component cells, a 60 W region on 100 cells,
+and a 30 W plate load on 100 cells. Total applied power is 130 W. CPU runs with 1 and 64
+threads produce byte-identical canonical dumps (SHA-256
+`41236353bbd95412e35365177f289e3e5cc0374f5188bae0983d12b5dcdaa0e4`). CPU/GPU placement rows
+match; the worst field difference is `6.10351563 \times 10^{-5}\ \text{K}` over 29,600 finite
+cells, below the `10^{-3}\ \text{K}` gate. The advisory correctly reports 100 removed wetted
+faces and 0.0001 square metres.
+
+M4 regressions pin the flush 800-cell/400-contact analytic-box match; stepped six-face
+contacts; and a 600-cell L-shaped source with a 32-cell region. The peak in those same 32
+published-field cells rises from 309.496032715 K to 364.393981934 K, a 54.8979492188 K increase.
+The two-material stepped solve recovers the expected 10 K interface drop within
+`10^{-9}\ \text{K}`. Bottom, top and stepped component GPU comparisons have zero published-field
+difference on the RTX 5080. The editor test covers 294 rays on the actual generated sample plate,
+294 box rays, and recessed/stepped overlays; the original hover gate remains in force.
+
+Final Windows gates use the Threadripper 3970X (32 cores / 64 threads), 32 GB RAM, RTX 5080,
+GCC 16.1, Node 24.17.0 and the full Release preset with CoolProp, Vulkan and strict FP enabled.
+The complete native build passes. All **209/209 non-GPU CTests pass**, with no failures or
+skips (203.24 seconds), including the 27 shader byte checks and the new assembly input gate.
+The GPU battery passes **15/16** tests: the new component and existing face-load comparisons pass,
+but `gpu::plate_couple_parity` fails its 0.5 mm same-device byte-replay assertion. One targeted
+candidate replay fails the same assertion; all CPU/GPU tolerances and timing checks pass in both
+runs. One control using the untouched #70 binary at `4b9a45e` passes. A fresh clean build of the
+exact PR #72 base, `88a03547`, fails the same sole assertion; compiler, Release options and shader
+hashes match the candidate. This reproduces the failure without the E14 patch, but does not
+establish its cause. The initial failures are retained and the gate and its tolerance are unchanged.
+The full `npm run gates:web` exits zero: TypeScript and lint pass, **2,038/2,038 tests across
+132 files pass**, and **all 48 golden fixtures match**. Vitest takes 1,338.43 seconds; the complete
+web battery takes about 28 minutes. Package manifests, lockfile, web source and golden fixtures
+remain unchanged. Evidence logs are retained locally under `cryo-multicore-audit/e14-completion`,
+including `web-full-gates.log`, `gpu-main72-control.log` and its build and shader provenance.
+
+Interactive acceptance remains open: the required DGX Spark walkthrough has not been performed
+on this Windows host. The built app launches, but both screenshot attempts fail with
+`IGraphicsCaptureItemInterop.CreateForMonitor: Class not registered (0x80040154)`, and accessibility
+exposes only window controls. No mouse placement or visual layout result is claimed. The committed
+assembly fixture and automated authoring/solver checks are reproducible substitutes for debugging,
+not a claim that this manual gate passed. M4/M6 implementation is delivered for review; complete
+epic acceptance still requires that walkthrough and review of the lateral-protrusion boundary.
+
+Editor previews and advisor results are cached by input identity; passive previews enforce
+allocation/conversion bounds, include the meshed IHS, and hide unresolved component regions.
+Face authoring preserves the actual picked depth when validating snapped drag endpoints.
+CPU thread budgets, fixed-block reductions, backend ownership and retained conduction workspace
+are unchanged. Plate-loop station copies preserve tagged meshes and scale region/body watts
+together. Each station owns its mesh copy, so large assemblies multiplied across many stations
+still consume additional memory; this change does not introduce an outer thread pool.
+
+The integration example can be rerun from the repository root:
+
+```powershell
+$bin = 'native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe'
+& $bin --open native/tests/fixtures/plate-e14-component-authoring.design.json `
+  --import-stl native/tests/fixtures/plate-e14-component-assembly.stl `
+  --check-input-vs-lower --run-plate --cpu-threads 64 --dump-plate-json component-demo.json
+```
 
 Integration branch `feat/e14-load-placement`, branched from `plan/e14-3d-load` at the A0 shared
 contract `871191a`. Merge order: M3, M0, M1, M2, M5, Q1, Q6.

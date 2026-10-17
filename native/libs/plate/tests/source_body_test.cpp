@@ -468,6 +468,29 @@ void channelsBodyPlacement() {
             "m0: peak >= mean >= mating-plane mean (heat flows up into the channelled plate)");
 }
 
+// M4: adding an upper component expands nz into room air above ports authored flush with
+// the plate top. That air is outside the plate, not a leaking channel or a fallback to E0.
+void channelsUpperComponent() {
+  cryo::PlateSimInput in = channelsInput();
+  cryo::SourceBodySpec body = die20(100.0);
+  body.component = 0;
+  body.material = cryo::PlateMaterial{"Silicon", 150.0};
+  in.sourceBodies.push_back(body);
+  in.sourceBodyComponents.push_back(cp::makeBoxMesh({0.020, 0.020, 0.008}, {0.040, 0.040, 0.010}));
+  in.interfaces.push_back({"gpu", "plate", 20.0});
+  const auto r = cp::simulatePlate(in, std::nullopt, nullptr, {}, spFixtureTable());
+  ct::check(r.ok && r.channels && r.channels->phase == cryo::ChannelPhase::SinglePhase,
+            "m4: upper component retains the coupled single-phase path", r.error.value_or(""));
+  ct::check(countCode(r, "CHANNEL_PORT_LEAK") == 0,
+            "m4: upper room-air augmentation does not become a port leak");
+  ct::check(r.grid.nz == 10 && r.sourceBodies && r.sourceBodies->at(0).cellCount == 800,
+            "m4: upper component contributes 800 cells above the original eight plate layers");
+  ct::check(r.energyBalance.relError < kChannelsEnergyRelErrorMax,
+            "m4: upper component coupled energy balance", g12(r.energyBalance.relError));
+  ct::check(r.sourceBodies && std::abs(r.sourceBodies->at(0).interfaceDrop - 5.0) <= 5e-6,
+            "m4: upper component negative-z TIM interfaces carry the full 100 W");
+}
+
 // (iii) body faces are adiabatic under InternalChannels — asserted on the FACE SETS.
 void channelsBodyFacesAdiabatic() {
   cryo::PlateSimInput in = channelsInput();
@@ -613,6 +636,7 @@ int main() {
   refusalsAndWarnings();
   // E14/M0 — bodies under channels.
   channelsBodyPlacement();
+  channelsUpperComponent();
   channelsBodyFacesAdiabatic();
   channelsBodyPerFaceOperator();
   channelsRefusalsThatStay();

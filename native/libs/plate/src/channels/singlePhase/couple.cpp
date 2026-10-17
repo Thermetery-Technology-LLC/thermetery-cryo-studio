@@ -127,7 +127,7 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   ResolvePortsResult ports = resolvePorts(grid, cls, compId, count, spec.inlet, spec.outlet,
                                          // E14/M0 (D-E13-21, fourth breakage): skip the
                                          // body-augment space in the port-leak scan.
-                                         args.addedLayers);
+                                         args.addedLayers, args.plateTopLayer);
   for (auto& w : ports.warnings) warnings.push_back(w);
   for (const auto& w : ports.warnings)
     if (w.severity == cryo::WarningSeverity::Critical) return {false, {}, {}, 0, {}, {}, warnings};

@@ -103,6 +103,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"BAD_HEAT_REGION", {kWarn}, "native simulate_prep.hpp"},                   // non-finite/non-positive region geometry; skipped
       {"SOURCE_BODY_COMPONENT_UNRESOLVED", {kWarn}, "native simulate_prep.hpp"},  // component index names no imported component
       {"SOURCE_BODY_COMPONENT_NOT_ADJACENT", {kCrit}, "native simulate_prep.hpp"},// component touches no other solid; would be dropped
+      {"SOURCE_BODY_COMPONENT_OUTSIDE_GRID", {kCrit}, "native simulate_prep.hpp"},// lateral extension would retranslate plate-local coordinates
       {"LOAD_FACE_UNSUPPORTED", {kCrit}, "native simulate_prep.hpp"},             // a face the current lane cannot place on
       {"LOAD_FACE_NON_PLANAR", {kInfo}, "native faces.cpp"},                      // the landed cells follow a per-column skyline
       {"LOAD_FACE_UNWETTED", {kInfo}, "native simulate_prep.hpp"},                // a loaded face stopped being a cooled face
