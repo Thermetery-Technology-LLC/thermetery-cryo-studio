@@ -238,7 +238,8 @@ std::optional<cryo::LiquidPropTable> buildAppLiquidPropTable(cryo::PropsAPI& pro
 }
 }  // namespace
 
-// 1:1 port of channelsPrep.ts prepareSinglePhaseRun (see solver_thread.hpp). NEVER throws.
+// 1:1 port of channelsPrep.ts prepareSinglePhaseRun (see solver_thread.hpp), except that ΣP also
+// counts source-body power (native-only). NEVER throws.
 SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
                                             const cryo::PlateSimInput& input) {
   SinglePhasePrepResult out;
@@ -263,6 +264,10 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
     double totalPower = 0;
     for (const cryo::HeatSourceRect& s : input.load.sources)
       if (s.power > 0) totalPower += s.power;
+    // Native-only: source-body watts heat the coolant too (a tagged component die carries ALL of
+    // its power here). The body total, finite positives — the loop prep's rule; regions only split it.
+    for (const cryo::SourceBodySpec& b : input.sourceBodies)
+      if (std::isfinite(b.power) && b.power > 0) totalPower += b.power;
     double dTest = 0;
     try {
       const double cpIn = props.props("C", "T", Tin, "P", P, fluid);
@@ -288,7 +293,8 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
   }
 }
 
-// 1:1 port of channelsPrep.ts prepareSupercriticalRun (see solver_thread.hpp). NEVER throws.
+// 1:1 port of channelsPrep.ts prepareSupercriticalRun (see solver_thread.hpp), except that ΣP also
+// counts source-body power (native-only). NEVER throws.
 SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
                                                 const cryo::PlateSimInput& input) {
   SupercriticalPrepResult out;
@@ -326,6 +332,9 @@ SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
     double totalPower = 0;
     for (const cryo::HeatSourceRect& s : input.load.sources)
       if (s.power > 0) totalPower += s.power;
+    // Native-only: source-body watts too (the single-phase prep's rule above).
+    for (const cryo::SourceBodySpec& b : input.sourceBodies)
+      if (std::isfinite(b.power) && b.power > 0) totalPower += b.power;
     // Band top from the ADIABATIC EXIT ENTHALPY (T(H,P) inverse — exact through the cp spike, where
     // a Q/(ṁ·cp_in) estimate collapses); the wall allowance then covers the Jackson wall lookups.
     double tExit = Tin;

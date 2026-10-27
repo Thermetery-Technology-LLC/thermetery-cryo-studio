@@ -225,9 +225,14 @@ VoxelSizeRecommendation recommendVoxelSize(const cryo::PlateSimInput& input,
       for (const cryo::SourceBodySpec& body : input.sourceBodies) {
         if (body.component) {
           if (const auto cb = componentBounds(input, body, componentBoundsOverride)) {
-            addedLayers = std::max(addedLayers, componentLayers(bb[0][2] - cb->min[2], out.recommendedDx));
+            // augmentComponentBodies' f32 tolerance (voxelize.cpp): an overhang within dx·1e-6 of
+            // the plate lattice is a flush face and adds no layer.
+            const double eps = out.recommendedDx * 1e-6;
             const double plateGridTop = bb[0][2] + static_cast<double>(est.nz) * out.recommendedDx;
-            aboveLayers = std::max(aboveLayers, componentLayers(cb->max[2] - plateGridTop, out.recommendedDx));
+            const double low = bb[0][2] - cb->min[2];
+            const double high = cb->max[2] - plateGridTop;
+            if (low > eps) addedLayers = std::max(addedLayers, componentLayers(low, out.recommendedDx));
+            if (high > eps) aboveLayers = std::max(aboveLayers, componentLayers(high, out.recommendedDx));
             addedSolid = addSat(addedSolid, mulSat(mulSat(
                 spanCells(cb->max[0] - cb->min[0], out.recommendedDx),
                 spanCells(cb->max[1] - cb->min[1], out.recommendedDx)),

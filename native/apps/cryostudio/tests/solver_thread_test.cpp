@@ -291,6 +291,62 @@ void checkSinglePhaseAppPath() {
   }
 }
 
+// E13/E14 (native-only): the single-phase and supercritical preps size their property tables
+// from the plate's TOTAL power, source bodies included — a tagged component die carries all of its
+// watts as body power. The same watts authored as a body or as a rect must build the SAME table.
+// Before the fix a body-only single-phase design got the 10 K minimum span while its bulk rise
+// here is ~12 K (200 W / (0.004 kg/s * cp)), so the coolant left the table and clamped; a
+// body-only supercritical design got the flat Tin + 100 K band whatever its power.
+void checkBodyPowerTableSpan() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  const std::optional<cryo::PlateSimInput> base = st.plateInput();
+  check(base.has_value() && base->channels.has_value(),
+        "body table span: the waterblock preset assembles a single-phase input");
+  if (!base.has_value() || !base->channels.has_value()) return;
+  cryo::SourceBodySpec die;
+  die.id = "die";
+  die.x = 0.02;
+  die.y = 0.02;
+  die.w = 0.02;
+  die.d = 0.02;
+  die.h = 0.002;
+  die.power = 200;
+  cryo::PlateSimInput asRect = *base;
+  asRect.channels->mdotTotal = 0.004;
+  asRect.load.sources = {cryo::HeatSourceRect{0.02, 0.02, 0.02, 0.02, 200, std::string("die")}};
+  asRect.sourceBodies.clear();
+  cryo::PlateSimInput asBody = asRect;
+  asBody.load.sources.clear();
+  asBody.sourceBodies = {die};
+  const cryostudio::PlatePrepResult rectPrep = cryostudio::preparePlateRun(*props, asRect);
+  const cryostudio::PlatePrepResult bodyPrep = cryostudio::preparePlateRun(*props, asBody);
+  check(rectPrep.liquidTable.has_value() && bodyPrep.liquidTable.has_value(),
+        "body table span: both single-phase preps build a liquid table");
+  if (rectPrep.liquidTable.has_value() && bodyPrep.liquidTable.has_value()) {
+    const double Tin = *asBody.channels->inletTemperature;
+    const double cpIn =
+        props->props("C", "T", Tin, "P", asBody.channels->inletPressure, "Water");
+    const double span = 1.5 * 200.0 / (asBody.channels->mdotTotal * cpIn);
+    check(span > 10.0 && bodyPrep.liquidTable->T.back() >= Tin + span - 1e-9,
+          "body table span: body watts widen the single-phase span past the 10 K floor");
+    check(bodyPrep.liquidTable->T == rectPrep.liquidTable->T,
+          "body table span: 200 W as a body builds the 200 W rect's single-phase table");
+  }
+
+  cryo::PlateSimInput scRect = supercriticalSampleInput(8e6);
+  cryo::PlateSimInput scBody = scRect;
+  die.power = 900;
+  scBody.load.sources.clear();
+  scBody.sourceBodies = {die};
+  const cryostudio::PlatePrepResult scRectPrep = cryostudio::preparePlateRun(*props, scRect);
+  const cryostudio::PlatePrepResult scBodyPrep = cryostudio::preparePlateRun(*props, scBody);
+  check(scRectPrep.scTable.has_value() && scBodyPrep.scTable.has_value() &&
+            scBodyPrep.scTable->T == scRectPrep.scTable->T,
+        "body table span: 900 W as a body builds the 900 W rect's supercritical band");
+}
+
 // Cap-review MAJOR 1 (pre-existing, adjacent to the faa2356 sp fix): the native APP path never
 // built the nucleatePool bath SatTable — web routes wettedMode==='bath' → prepareBathRun
 // (engine.worker.ts:75-79), but the native preparePlateRun had NO bath branch, so the shipped
@@ -1166,6 +1222,7 @@ int main() {
 #ifdef CRYO_HAVE_COOLPROP
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
+  checkBodyPowerTableSpan();    // E14 — body (component die) watts size the sp/sc tables
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
   checkSolveForAppPath();       // E5γ — session solveFor threads through the real app path
   checkShowcasePresetAppPaths(); // E7 — the four mode-showcase presets, app path

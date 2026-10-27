@@ -398,5 +398,22 @@ int main() {
     check(exactly(cached.recommendedDx, .001) && cached.projectedTotalCells == 43'200,
           "cached component bounds avoid mesh copies and include both extension directions");
   }
+  {
+    // f32 noise is not an overhang. The plate's f32 top (0.008f = 0.00800000038 m) rounds to
+    // nz = 8 at dx = 1 mm, so the synthetic lattice top is exactly 0.008; a component flush with
+    // that f32 top overhangs it by 3.8e-10 m, below the engine's dx * 1e-6 gate
+    // (augmentComponentBodies), and the engine adds NO layer. Neither may the advisor:
+    // 60 * 60 * 8 = 28,800, where the ungated projection added a phantom 3,600-cell layer.
+    auto in = baseInput(.001);
+    auto die = body("die", 0, 0, 9, 9, 9, 60);
+    die.component = 0;
+    die.regions = {region("hot", 0, 0, 0, .002, .002, .002, 10)};
+    in.sourceBodies = {die};
+    in.sourceBodyComponents = {cryo::TriangleMesh{{.02f, .02f, .004f, .04f, .04f, .008f}}};
+    const MeshBoundsPair bounds{{{0, 0, 0}, {.06, .06, static_cast<double>(.008f)}}};
+    const auto r = recommendVoxelSize(in, bounds);
+    check(exactly(r.recommendedDx, .001) && r.projectedTotalCells == 28'800,
+          "a component flush with the plate's f32 top projects no upper layer (60*60*8)");
+  }
   return exitCode();
 }
