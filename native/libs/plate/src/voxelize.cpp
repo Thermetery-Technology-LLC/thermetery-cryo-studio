@@ -664,7 +664,8 @@ BodyAugmentation augmentComponentBodies(
         }
       }
     }
-    // A sub-voxel part selects no cell centre: below grid resolution, not a detached island.
+    // No cell centre strictly inside the part (sub-voxel on some axis): below grid resolution,
+    // not a detached island.
     if (pl.cells.empty()) {
       pl.status = BodyPlacement::ComponentEmpty;
       continue;

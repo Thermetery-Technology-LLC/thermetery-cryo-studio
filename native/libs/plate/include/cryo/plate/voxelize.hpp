@@ -148,7 +148,7 @@ struct BodyPlacement {
     ComponentUnresolved,  ///< missing/hidden runtime component mesh
     ComponentNotAdjacent, ///< a voxel island with no six-neighbour connection to the plate
     ComponentOutsideGrid, ///< extends outside the plate's XY lattice (never silently clipped)
-    ComponentEmpty,       ///< rasterizes to no voxel at this dx (thinner than half a voxel)
+    ComponentEmpty,       ///< rasterizes to no voxel (no centre lies strictly inside it at this dx)
     ComponentIntersectsPlate  ///< claims plate voxels (CAD interference)
   };
   Status status{Unplaced};

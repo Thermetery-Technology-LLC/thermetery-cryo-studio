@@ -22,10 +22,10 @@ namespace cc = cryo::conduction;
 using cryo::testing::check;
 
 namespace {
-// M4 (iv) REALIZED on the first M4 run (CPU, 1 mm, any thread count — byte-replayed in
-// boxEquivalenceAndReplay) and pinned EXACT at 1e-6 relative, the M1 (vii) precedent
-// (heat_region_test kRegionTmax1mm). Both peaks are f32 field values in [256, 512) K, so the
-// rise is a multiple of 2^-15 K. The > 50 K floor stays beside the pin as the readable gate.
+// M4 (iv) REALIZED on the first M4 run (CPU backend at width 1, 1 mm) and pinned EXACT at 1e-6
+// relative, the M1 (vii) precedent (heat_region_test kRegionTmax1mm). Both peaks are f32 field
+// values in [256, 512) K, so the rise is a multiple of 2^-15 K. The > 50 K floor stays beside the
+// pin as the readable gate.
 constexpr double kComponentRegionPeakHot = 364.39398193359375;
 constexpr double kComponentRegionPeakUniform = 309.49603271484375;
 constexpr double kComponentRegionRise = 54.89794921875;
@@ -446,6 +446,17 @@ void refusalsAndCaps() {
     check(a.placements[0].status == cp::BodyPlacement::Placed &&
           a.placements[1].status == cp::BodyPlacement::Overlap,
           "mixed body overlap honors input order");
+    // The shipped box text is verbatim; a dropped COMPONENT also says its volume left the solve
+    // (its triangles had already left the plate mesh).
+    const auto s = cp::simulatePlate(mixed, std::nullopt);
+    std::string text;
+    for (const auto& w : s.warnings)
+      if (w.code == "SOURCE_BODY_OVERLAP") text = w.message;
+    check(text == (componentFirst
+                       ? "Source body \"box\" overlaps an earlier body; not placed."
+                       : "Source body \"die\" overlaps an earlier body; not placed. "
+                         "Its volume is excluded from the solve."),
+          "an overlap-dropped component says its volume is excluded; a dropped box is unchanged");
   }
 }
 
@@ -465,8 +476,20 @@ void componentGeometryEdges() {
   r = cp::simulatePlate(flush, std::nullopt);
   check(!r.ok && count(r, "SOURCE_BODY_COMPONENT_OUTSIDE_GRID") == 1,
         "a real +x protrusion past the plate lattice still refuses");
+  // The +y max edge is a separate comparison in augmentComponentBodies, so it is pinned apart.
+  flush.sourceBodyComponents[1] = cp::makeBoxMesh({0.020, 0.080, -0.002}, {0.040, 0.100, 0});
+  r = cp::simulatePlate(flush, std::nullopt);
+  check(r.ok && count(r, "SOURCE_BODY_COMPONENT_OUTSIDE_GRID") == 0 && r.sourceBodies &&
+            r.sourceBodies->at(0).cellCount == 800,
+        "component flush with an f32-rounded-up +y plate edge places 800 cells");
+  flush.sourceBodyComponents[1] = cp::makeBoxMesh({0.020, 0.080, -0.002}, {0.040, 0.1015, 0});
+  r = cp::simulatePlate(flush, std::nullopt);
+  check(!r.ok && count(r, "SOURCE_BODY_COMPONENT_OUTSIDE_GRID") == 1,
+        "a real +y protrusion past the plate lattice still refuses");
 
-  // A 0.4 mm part at dx = 1 mm selects no cell centre: below resolution, not detached.
+  // No cell centre strictly inside the part: below resolution, not detached. An alignment test,
+  // not a thickness threshold: the flush 0.4 mm part below and a 0.8 mm fin between the column
+  // centres at x = 20.5 and 21.5 mm are empty, while a 0.4 mm part straddling a centre is not.
   auto thin = fixture();
   thin.sourceBodyComponents[1] = cp::makeBoxMesh({0.020, 0.020, -0.0004}, {0.040, 0.040, 0});
   const auto tv = cp::voxelize(thin.mesh, thin.voxelSize);
@@ -477,6 +500,19 @@ void componentGeometryEdges() {
   check(!r.ok && count(r, "SOURCE_BODY_COMPONENT_EMPTY") == 1 &&
             count(r, "SOURCE_BODY_COMPONENT_NOT_ADJACENT") == 0,
         "sub-voxel component refuses with the resolution message");
+  auto fin = fixture();
+  fin.sourceBodyComponents[1] = cp::makeBoxMesh({0.0206, 0.020, -0.002}, {0.0214, 0.040, 0});
+  r = cp::simulatePlate(fin, std::nullopt);
+  check(!r.ok && count(r, "SOURCE_BODY_COMPONENT_EMPTY") == 1 &&
+            count(r, "SOURCE_BODY_COMPONENT_NOT_ADJACENT") == 0,
+        "a 0.8 mm fin between two column centres is empty although wider than half a voxel");
+  auto straddle = fixture();
+  straddle.sourceBodyComponents[1] = cp::makeBoxMesh({0.020, 0.020, -0.0007}, {0.040, 0.040, -0.0003});
+  const auto straddleAug = cp::augmentGridForBodies(tv.grid, {&straddle.sourceBodies[0]},
+                                                    straddle.sourceBodyComponents);
+  check(straddleAug.placements[0].status == cp::BodyPlacement::Placed &&
+            straddleAug.placements[0].cells.size() == 400,
+        "a 0.4 mm component straddling a cell centre is not empty");
 
   // h = 1.2 dx flush under the plate: the bbox spans two layers, but only the k = 1 centre
   // (-0.5 mm) lies inside (-1.2, 0) mm, so ONE layer is realized and the thin warning must fire.

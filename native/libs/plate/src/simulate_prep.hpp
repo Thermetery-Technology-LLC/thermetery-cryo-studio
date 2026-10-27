@@ -681,11 +681,15 @@ inline PreparedPlate preparePlate(
                                    "(P0 requires the bottom bbox plane); not placed."));
           p.droppedPower += b.power;
           break;
-        case BodyPlacement::Overlap:
-          warnings.push_back(W("SOURCE_BODY_OVERLAP", WarningSeverity::Warning,
-                               "Source body \"" + b.id + "\" overlaps an earlier body; not placed."));
+        case BodyPlacement::Overlap: {
+          // A dropped component's triangles already left the plate mesh, so its volume leaves the
+          // solve with its power; the shipped box text stays verbatim.
+          std::string msg = "Source body \"" + b.id + "\" overlaps an earlier body; not placed.";
+          if (b.component.has_value()) msg += " Its volume is excluded from the solve.";
+          warnings.push_back(W("SOURCE_BODY_OVERLAP", WarningSeverity::Warning, msg));
           p.droppedPower += b.power;
           break;
+        }
         case BodyPlacement::ComponentUnresolved:
           warnings.push_back(W("SOURCE_BODY_COMPONENT_UNRESOLVED", WarningSeverity::Warning,
                                "Source body \"" + b.id + "\": imported component is missing, hidden, or invalid; not placed."));
@@ -705,8 +709,8 @@ inline PreparedPlate preparePlate(
             why = "every component voxel island must be face-adjacent to the plate";
           } else if (pl.status == BodyPlacement::ComponentEmpty) {
             code = "SOURCE_BODY_COMPONENT_EMPTY";
-            why = "component selects no voxel at this voxel size (thinner than half a voxel); "
-                  "lower the voxel size";
+            why = "component contains no voxel centre at this voxel size (a part thinner than "
+                  "about one voxel on some axis can fall between centres); lower the voxel size";
           } else if (pl.status == BodyPlacement::ComponentIntersectsPlate) {
             code = "SOURCE_BODY_COMPONENT_INTERSECTS_PLATE";
             why = "component interpenetrates the plate geometry (CAD interference), so its "
@@ -1180,7 +1184,8 @@ inline PreparedPlate preparePlate(
     // A region's key is its id, so a design whose keys never collide keeps its bytes. Only a key
     // already emitted in this block (an earlier rect row, or the same id on another body) is
     // qualified as "<bodyId>.<regionId>", then "#2", "#3", ... in emission order — deterministic,
-    // and every row stays addressable. A linear scan: a block holds a handful of rows.
+    // and every REGION row stays addressable; rect rows keep the authored label, as shipped. A
+    // linear scan: a block holds a handful of rows.
     const auto keyTaken = [&p](const std::string& key) {
       return std::any_of(p.loadPlacements.begin(), p.loadPlacements.end(),
                          [&key](const cryo::LoadPlacementResult& row) { return row.key == key; });
