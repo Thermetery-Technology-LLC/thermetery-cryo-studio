@@ -107,6 +107,12 @@ foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp
     target_sources(cryostudio PRIVATE "${_p2}")
   endif()
 endforeach()
+# E14/M6: region_editor_model.cpp asks cryo_conduction's own findLoadedCellsOnFace (faces.hpp, a
+# PRIVATE src header; the symbols come through libcryo_plate) which cells a load charges. Scoped to
+# that one source, so no other app file sees the conduction internals; the region_editor_model
+# ctest compiles the same source in this directory and inherits the property.
+set_source_files_properties(ui/platelab/region_editor_model.cpp PROPERTIES
+  INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/libs/conduction/src")
 
 # TEMPORARY WP-B link stub — deleted at the WP-A merge (delete plate_loop_stub.cpp; this guard
 # then skips itself and nothing else needs editing).

@@ -763,17 +763,17 @@ int main() {
     using cryostudio::ui::jetCountFromField;
     using cryostudio::ui::jetFootprintNote;
     using cryostudio::ui::plateFootprintTarget;
-    const std::optional<std::array<std::array<double, 3>, 2>> bounds =
+    const std::optional<std::array<std::array<double, 3>, 2>> jetBounds =
         std::array<std::array<double, 3>, 2>{std::array<double, 3>{-0.03, -0.03, 0.0},
                                              std::array<double, 3>{0.03, 0.03, 0.008}};
-    const cryo::FloodedJetTarget full = plateFootprintTarget(bounds);
+    const cryo::FloodedJetTarget full = plateFootprintTarget(jetBounds);
     check(full.x == 0.0 && full.y == 0.0 && full.w == 0.06 && full.d == 0.06,
           "E12beta: the plate-covering target is {0,0,W,D} in plate-local metres");
     const cryo::FloodedJetTarget none = plateFootprintTarget(std::nullopt);
     check(none.w == 0.0 && none.d == 0.0,
           "E12beta: without mesh bounds no footprint is invented");
 
-    const cryo::app::PlateJetUI seeded = defaultJetUi(bounds);
+    const cryo::app::PlateJetUI seeded = defaultJetUi(jetBounds);
     // The seed IS the struct's own defaults — E1's reference array (N9 / d 1 mm / pitch 5 mm /
     // H 4 mm, inside the 6.2*d potential core) at 1 m/s — plus the covering footprint.
     check(seeded.jets == 9 && seeded.nozzleDiameter == 1e-3 && seeded.pitch == 5e-3 &&
@@ -793,13 +793,13 @@ int main() {
               !jetCountFromField(std::numeric_limits<double>::infinity()).has_value(),
           "E12beta: the jet-count field rejects zero, fractions, overflow and non-finite values");
 
-    check(!jetFootprintNote(full, bounds).has_value(),
+    check(!jetFootprintNote(full, jetBounds).has_value(),
           "E12beta: a covering footprint draws no advisory");
-    check(jetFootprintNote(cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, bounds).has_value(),
+    check(jetFootprintNote(cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, jetBounds).has_value(),
           "E12beta: a zero-extent footprint is called out (no face inside it)");
-    check(jetFootprintNote(cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}, bounds).has_value(),
+    check(jetFootprintNote(cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}, jetBounds).has_value(),
           "E12beta: a footprint reaching past the plate is called out");
-    check(!jetFootprintNote(cryo::FloodedJetTarget{0.01, 0.01, 0.02, 0.02}, bounds).has_value(),
+    check(!jetFootprintNote(cryo::FloodedJetTarget{0.01, 0.01, 0.02, 0.02}, jetBounds).has_value(),
           "E12beta: an INTERIOR sub-rect is legal here — the envelope is the engine's, not the UI's");
 
     // E12ε F7: the note is an ADVISORY, not a gate — the panel keeps the array enabled and lets
@@ -809,11 +809,11 @@ int main() {
     for (const cryo::FloodedJetTarget& warned :
          {cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.0},
           cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}}) {
-      const std::optional<std::string> before = jetFootprintNote(warned, bounds);
+      const std::optional<std::string> before = jetFootprintNote(warned, jetBounds);
       check(before.has_value(), "E12eps F7: the control state IS a warned one");
       cryo::app::AppState ui;
       ui.plate.wettedMode = cryo::WettedMode::FloodedPool;
-      cryo::app::PlateJetUI authored = defaultJetUi(bounds);
+      cryo::app::PlateJetUI authored = defaultJetUi(jetBounds);
       authored.target = warned;
       ui.plate.jet = authored;
       const std::string bytes = ui.serializeDesign();
@@ -825,7 +825,7 @@ int main() {
       check(after.x == warned.x && after.y == warned.y && after.w == warned.w &&
                 after.d == warned.d,
             "E12eps F7: the authored footprint round-trips VERBATIM");
-      check(jetFootprintNote(after, bounds) == before,
+      check(jetFootprintNote(after, jetBounds) == before,
             "E12eps F7: the panel renders the IDENTICAL advisory after the reload");
       check(back.serializeDesign() == bytes,
             "E12eps F7: save→load→save is byte-identical (the state is a fixed point)");
@@ -1041,6 +1041,85 @@ int main() {
     check(plateRowWrapPlan(400, 10, row) == std::vector<int>({0,0,0,1,1,1}),
           "region fields at 400: x/y/depth, w/d/h remain reachable");
     check(depth < 340 && geom < 340, "every region field fits minimum panel width");
+  }
+  {
+    // F32/F47: the region header row (id 120, watts = 80 field + 6 gap + "W", dup, remove) and
+    // the Q6 advisor's button pair, measured as the editors measure them (DejaVu 15 px advances
+    // "W" 15, "dup" 29, "remove" 57, "Use 0.125 mm" 110, "Keep 0.125 mm" 120; FramePadding.x 4;
+    // ItemSpacing.x 8).
+    const float wattsCell = plateRowCellWidth(0, 0, 80, 6, 15);
+    const float dupCell = plateSmallButtonWidth(29, 4);
+    const float removeCell = plateSmallButtonWidth(57, 4);
+    check(wattsCell == 101 && dupCell == 37 && removeCell == 65,
+          "SmallButton cells are text + 2 FramePadding; watts is field + gap + suffix");
+    const std::vector<float> header{120, wattsCell, dupCell, removeCell};
+    check(plateRowWrapPlan(340, 8, header) == std::vector<int>({0,0,0,1}),
+          "region header at 340: remove wraps instead of clipping past the edge");
+    check(plateRowWrapPlan(400, 8, header) == std::vector<int>({0,0,0,0}),
+          "region header at 400: one line");
+    const std::vector<float> advisor{plateSmallButtonWidth(110, 4), plateSmallButtonWidth(120, 4)};
+    check(plateRowWrapPlan(340, 8, advisor) == std::vector<int>({0,0}) &&
+              plateRowWrapPlan(400, 8, advisor) == std::vector<int>({0,0}),
+          "Q6 advisor buttons share a line at both widths");
+    // The measurement is what moves "Keep" down when the pair cannot share a line; the old
+    // unmeasured SameLine kept it on the line and clipped it.
+    check(plateRowWrapPlan(240, 8, advisor) == std::vector<int>({0,1}),
+          "Q6 advisor: a pair wider than the line wraps the second button");
+    for (const float cell : {120.0f, wattsCell, dupCell, removeCell, advisor[0], advisor[1]})
+      check(cell < 340, "every header and advisor cell fits the minimum panel width");
+  }
+  {
+    // F43: a tagged component that will not be placed says so before the solve.
+    cryo::app::PlateLabState tagPlate;
+    cryo::TriangleMesh part;
+    part.positions = {0, 0, 0, 0.01f, 0, 0, 0, 0.01f, 0};
+    tagPlate.bodies = {part, part};
+    tagPlate.meshImport.hiddenBodies = {1};
+    const auto tagged = [](const char* id, std::optional<int> component) {
+      cryo::SourceBodySpec b;
+      b.id = id;
+      b.component = component;
+      return b;
+    };
+    tagPlate.sourceBodies = {tagged("a", 0), tagged("b", 0), tagged("c", 1), tagged("d", 5),
+                          tagged("e", std::nullopt)};
+    const std::string em = "\xE2\x80\x94";
+    check(!sourceBodyComponentNote(tagPlate, 0) && sourceBodyGeometryLabel(tagPlate, 0) ==
+                                                    "Assembly component 0",
+          "a resolved, first-tagged component has no note");
+    check(sourceBodyComponentNote(tagPlate, 1) ==
+              std::optional<std::string>("Body \"b\" tags component 0, already tagged by \"a\" " +
+                                         em + " the later body is not placed and its power is "
+                                         "dropped (SOURCE_BODY_OVERLAP).") &&
+              sourceBodyGeometryLabel(tagPlate, 1) == "Assembly component 0 (not placed)",
+          "a doubly tagged component names the earlier body");
+    check(sourceBodyComponentNote(tagPlate, 2) ==
+              std::optional<std::string>("Body \"c\": component 1 is hidden " + em +
+                                         " it is not placed and its power is dropped "
+                                         "(SOURCE_BODY_COMPONENT_UNRESOLVED). Show it in Geometry "
+                                         "or select Analytic box."),
+          "a hidden component is named");
+    check(sourceBodyComponentNote(tagPlate, 3) ==
+              std::optional<std::string>("Body \"d\" names assembly component 5, which the "
+                                         "current import does not have " + em +
+                                         " it is not placed and its power is dropped "
+                                         "(SOURCE_BODY_COMPONENT_UNRESOLVED). Re-import the "
+                                         "assembly or select Analytic box.") &&
+              sourceBodyGeometryLabel(tagPlate, 3) == "Assembly component 5 (not placed)",
+          "a component the import does not have is named");
+    check(!sourceBodyComponentNote(tagPlate, 4) &&
+              sourceBodyGeometryLabel(tagPlate, 4) == "Analytic box",
+          "an analytic body has no component note");
+    check(sourceBodyComponentChoice(tagPlate, 4, 0) == "Component 0 (tagged by \"a\")" &&
+              sourceBodyComponentChoice(tagPlate, 0, 0) == "Component 0 (tagged by \"b\")" &&
+              sourceBodyComponentChoice(tagPlate, 4, 1) == "Component 1 (hidden) (tagged by \"c\")",
+          "combo entries show hidden and already-tagged components");
+    check(std::string(sourceBodyComponentBoundsNote()) ==
+              "Dimensions show the component bounds. Select Analytic box to author dimensions.",
+          "component bounds note pinned");
+    tagPlate.bodies.clear();  // a mesh replace clears the split; the tag survives
+    check(sourceBodyComponentNote(tagPlate, 0).has_value(),
+          "a cleared import leaves the tagged body unresolved");
   }
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";

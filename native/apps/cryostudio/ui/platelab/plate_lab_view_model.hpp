@@ -115,6 +115,10 @@ struct PlateLabUiState {
   /// "Dismiss for this edit" — the next edit to any plate input advances the revision and the
   /// offer returns. Component-local like the rest of this struct (unmount clears it).
   std::optional<std::uint64_t> voxelAdvisorDismissedRevision;
+  /// E14/M6: per body, the cells the viewport's engine-built preview gives each heat region of a
+  /// tagged component (region_editor_model previewRegionCellCounts), for the CURRENT
+  /// plateInputRevision only. nullopt keeps the region advisory bbox-only.
+  std::optional<std::vector<std::vector<std::int64_t>>> previewRegionCells;
   PlateLabAdapterState adapter;
 };
 

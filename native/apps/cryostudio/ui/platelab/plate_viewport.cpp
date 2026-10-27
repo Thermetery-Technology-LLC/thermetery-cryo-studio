@@ -7,6 +7,7 @@
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
 #include "ui/platelab/pick3d_model.hpp"       // E14/M5 pre-solve face pick + hover readout
+#include "ui/platelab/placement_preview.hpp"  // E14/M6 engine-built placement preview
 #include "ui/platelab/slice_heightfield.hpp"  // the section-as-3D-relief lane (native-only)
 #include "ui/platelab/streamlines.hpp"
 #include "ui/platelab/viewport_image_draw.hpp"  // drawImageWithSampler (D-V4-9 nearest wiring)
@@ -289,6 +290,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
   }
 
   const int mode = viewportMode(haveResult, haveCad, state);
+  // The CAD preview never draws through the z-cutoff (its slider exists only post-solve), so a
+  // cutoff left over from a dropped result must not switch its picker off.
+  const int pickCutoff = placementPickCutoff(mode == 4, state.cutoff3d);
 
   // Authoring controls must precede the available-height measurement below.
   const bool authoringAvailable = (mode == 2 || mode == 3 || mode == 4) &&
@@ -299,11 +303,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       if (tool != PlacementTool::Orbit) ImGui::SameLine();
       const char* label = tool == PlacementTool::Orbit ? "Orbit" :
                           tool == PlacementTool::Region ? "Place region" : "Place load";
-      if (ImGui::RadioButton(label, editor.tool == tool)) {
-        editor.tool = tool;
-        editor.dragStart.reset();
-        editor.message.clear();
-      }
+      if (ImGui::RadioButton(label, editor.tool == tool)) selectPlacementTool(editor, tool);
     }
     if (editor.tool != PlacementTool::Orbit) {
       ImGui::SetNextItemWidth(92.0f * uiScale());
@@ -314,20 +314,19 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       ImGui::InputDouble("height mm", &editor.heightMm, 0, 0, "%.2f");
       if (editor.tool == PlacementTool::Region) {
         ImGui::SetNextItemWidth(92.0f * uiScale());
-        ImGui::InputDouble("depth mm", &editor.depthMm, 0, 0, "%.2f");
+        ImGui::InputDouble("thickness mm", &editor.thicknessMm, 0, 0, "%.2f");
       }
-      editor.power = std::max(0.0, editor.power);
-      editor.widthMm = std::max(0.1, editor.widthMm);
-      editor.heightMm = std::max(0.1, editor.heightMm);
-      editor.depthMm = std::max(0.1, editor.depthMm);
+      clampPlacementFields(editor);
       ImGui::TextWrapped("%s", placementToolHint(editor.tool));
-      if (const char* why = pick3dDisabledReason(state.cutoff3d)) ImGui::TextWrapped("%s", why);
+      if (const char* why = pick3dDisabledReason(pickCutoff)) ImGui::TextWrapped("%s", why);
       if (!editor.message.empty()) ImGui::TextWrapped("%s", editor.message.c_str());
-      if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-        editor.tool = PlacementTool::Orbit;
-        editor.dragStart.reset();
-        editor.message.clear();
-      }
+      // WantTextInput still reports last frame's active field, so the Escape that cancels a
+      // W / size edit here (or a field in another column) never also disarms the tool.
+      if (placementEscapeCancels(ImGui::IsKeyPressed(ImGuiKey_Escape, false),
+                                 ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) ||
+                                     ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows),
+                                 ImGui::GetIO().WantTextInput))
+        selectPlacementTool(editor, PlacementTool::Orbit);
     }
   }
 
@@ -504,12 +503,14 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     // pair (hfAz/hfEl) so orbiting the relief never disturbs the surface-voxel framing, and vice
     // versa — otherwise the same gesture, the same degrees-per-pixel, the same pole clamps.
     const bool viewCanOrbit = (haveResult && state.view3d) || cadPreview || heightfield3d;
+    // An armed tool takes the LEFT drag for authoring; right-drag still orbits (M6 iv).
     const bool armed = authoringAvailable && state.editor.tool != PlacementTool::Orbit;
-    const bool orbitable = viewCanOrbit && !armed;
-    const ImGuiMouseButton orbitButton = ImGui::IsMouseDragging(ImGuiMouseButton_Right)
-                                           ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
-    if (viewCanOrbit && (orbitable || orbitButton == ImGuiMouseButton_Right) &&
-        ImGui::IsItemHovered() && ImGui::IsMouseDragging(orbitButton)) {
+    const OrbitDrag orbit = placementOrbitDrag(viewCanOrbit, armed,
+                                               ImGui::IsMouseDragging(ImGuiMouseButton_Left),
+                                               ImGui::IsMouseDragging(ImGuiMouseButton_Right));
+    if (orbit != OrbitDrag::None && ImGui::IsItemHovered()) {
+      const ImGuiMouseButton orbitButton =
+          orbit == OrbitDrag::Right ? ImGuiMouseButton_Right : ImGuiMouseButton_Left;
       const ImVec2 delta = ImGui::GetMouseDragDelta(orbitButton);
       if (heightfield3d)
         orbitPlateHeightfield(state, static_cast<double>(delta.x), static_cast<double>(delta.y));
@@ -541,23 +542,38 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
         const auto& bodies = geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies;
         const std::vector<cryo::HeatSourceRect> noSources;
         const auto& sources = geometry.sourceRects ? *geometry.sourceRects : noSources;
-        const auto ensurePlacementGrid = [&]() {
-          if (!geometry.mesh) return;
-          if (!cache.placementGrid || cache.placementRevision != geometry.inputRevision) {
-            cache.placementGrid = std::make_shared<cryo::plate::VoxelizeOutcome>(
-                buildPlacementPreview(*geometry.mesh, deps.voxelSize, bodies, geometry.bodies,
-                    geometry.hiddenBodies, deps.maxTotalCells, deps.maxSolidCells, deps.ihsBlock));
-            cache.placementRevision = geometry.inputRevision;
-          }
+        // Keyed on what the preview READS, not on plateInputRevision: a label, watts or region
+        // keystroke must not re-voxelize on the UI thread.
+        const PlacementPreviewKey previewKey = placementPreviewKey(geometry.meshOwner.lock(),
+            deps.voxelSize, bodies, geometry.hiddenBodies, deps.maxTotalCells,
+            deps.maxSolidCells, deps.ihsBlock);
+        const auto currentPreview = [&]() -> const PlacementPreview* {
+          return geometry.mesh && cache.placementGrid &&
+                         samePlacementPreviewKey(cache.placementKey, previewKey)
+                     ? cache.placementGrid.get() : nullptr;
         };
-        if (std::any_of(sources.begin(), sources.end(), [](const auto& r) { return r.face.has_value(); }))
+        const auto ensurePlacementGrid = [&]() {
+          if (!geometry.mesh || currentPreview()) return;
+          cache.placementGrid = std::make_shared<PlacementPreview>(
+              buildPlacementPreview(*geometry.mesh, deps.voxelSize, bodies, geometry.bodies,
+                  geometry.hiddenBodies, deps.maxTotalCells, deps.maxSolidCells, deps.ihsBlock));
+          cache.placementKey = previewKey;
+          cache.placementQuadRevision.reset();  // tints and region counts follow the new grid
+        };
+        // Face tints need the realized skyline; component regions need the actual outline.
+        if (std::any_of(sources.begin(), sources.end(),
+                        [](const auto& r) { return r.face.has_value(); }) ||
+            std::any_of(bodies.begin(), bodies.end(),
+                        [](const auto& b) { return b.component && !b.regions.empty(); }))
           ensurePlacementGrid();
-        const auto* placementGrid = cache.placementGrid && cache.placementGrid->ok &&
-                                    cache.placementRevision == geometry.inputRevision
-            ? &cache.placementGrid->grid : nullptr;
+        const PlacementPreview* preview = currentPreview();
+        const auto* placementGrid = preview && preview->ok ? &preview->grid : nullptr;
         if (cache.placementQuadRevision != geometry.inputRevision) {
+          cache.regionCells = preview ? previewRegionCellCounts(*preview, bodies)
+                                      : std::vector<std::vector<std::int64_t>>{};
+          cache.regionCellsRevision = geometry.inputRevision;
           cache.placementQuadCache = placementQuads(*geometry.bounds, bodies, sources,
-                                                     geometry.bodies, placementGrid, geometry.hiddenBodies);
+              geometry.bodies, placementGrid, geometry.hiddenBodies, &cache.regionCells);
           cache.placementQuadRevision = geometry.inputRevision;
         }
         imgDl->PushClipRect(imagePosition,
@@ -580,7 +596,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
         }
         imgDl->PopClipRect();
         auto& editor = state.editor;
-        if (armed && !pick3dDisabledReason(state.cutoff3d)) {
+        if (armed && !pick3dDisabledReason(pickCutoff)) {
           const ImVec2 mouse = ImGui::GetMousePos();
           const auto ray = cryostudio::cursorRay(*placementCamera, kSurfaceWidth, kSurfaceHeight,
               static_cast<double>(mouse.x - imagePosition.x) / size.x * kSurfaceWidth,
@@ -589,53 +605,29 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           const auto owner = cadPickOwner(cad, hit.surface, bodies);
           if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             editor.message.clear();
-            if (!hit.hit || hit.dir < 0) editor.message = "Choose an axis-aligned face.";
-            else if (editor.tool == PlacementTool::Region && owner.kind != PickOwnerKind::SourceBody)
-              editor.message = "Place regions on a source body. Tag an imported component as a body first.";
-            else if (editor.tool == PlacementTool::Load && owner.kind == PickOwnerKind::SourceBody)
-              editor.message = "Use Place region to put heat inside a source body.";
-            else { editor.dragStart = hit; editor.dragOwner = owner; }
+            if (const char* why = placementClickRefusal(editor.tool, hit, owner)) {
+              editor.message = why;
+            } else {
+              editor.dragStart = hit;
+              editor.dragOwner = owner;
+            }
           }
+          // Every decision between mouse-up and the store write lives in placementCommit
+          // (region_editor_model, its own ctest); this only feeds it and dispatches the result.
           if (editor.dragStart && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
             const auto start = *editor.dragStart;
             editor.dragStart.reset();
-            const auto gesture = placementGesture(start, hit, editor.dragOwner, owner,
-                                                    editor.widthMm, editor.heightMm);
-            if (!ImGui::IsItemHovered() || !gesture.valid) {
-              editor.message = "Placement cancelled: keep the drag on the same face.";
-            } else {
-              const auto& point = gesture.point;
-              const double width = gesture.widthMm, height = gesture.heightMm;
-              if (editor.tool == PlacementTool::Region && deps.placeRegion && owner.index >= 0 &&
-                  static_cast<std::size_t>(owner.index) < bodies.size()) {
-                auto region = regionFromPick(bodies[owner.index], start.dir, point,
-                    sourceBodyRegionDatum(bodies[owner.index], (*geometry.bounds)[0], geometry.bodies),
-                    width, height, editor.depthMm, editor.power);
-                region.id.clear();
-                deps.placeRegion(static_cast<std::size_t>(owner.index), std::move(region));
-                editor.message = "Region added. Refine its dimensions and watts in the body list.";
-              } else if (editor.tool == PlacementTool::Load && deps.placeLoad && geometry.mesh) {
-                auto load = loadFromPick(start.dir, point, (*geometry.bounds)[0], width, height,
-                                         editor.power);
-                ensurePlacementGrid();
-                if (!cache.placementGrid->ok) editor.message = cache.placementGrid->error;
-                else {
-                  const auto& grid = cache.placementGrid->grid;
-                  const auto probePoints = loadGestureProbePoints(gesture,start,hit,load,
-                      (*geometry.bounds)[0],grid.dx);
-                  const auto first = checkLoadPlacement(grid, grid.solid, (*geometry.bounds)[0],
-                                                         probePoints[0], load);
-                  const auto last = checkLoadPlacement(grid, grid.solid, (*geometry.bounds)[0],
-                                                        probePoints[1], load);
-                  if (!first.ok || !last.ok) editor.message = first.ok ? last.reason : first.reason;
-                  else {
-                    load.label = "face " + std::string(cryo::toString(*load.face)) + " load";
-                    deps.placeLoad(std::move(load));
-                    editor.message = "Load added. The placement rows will report its realized area.";
-                  }
-                }
-              }
-            }
+            if (editor.tool == PlacementTool::Load) ensurePlacementGrid();
+            PlacementCommit commit = placementCommit(editor, start, hit, owner,
+                ImGui::IsItemHovered(), bodies, sources, (*geometry.bounds)[0], geometry.bodies,
+                currentPreview());
+            if (commit.kind == PlacementCommit::Kind::Region && deps.placeRegion)
+              deps.placeRegion(commit.bodyIndex, std::move(commit.region));
+            else if (commit.kind == PlacementCommit::Kind::Load && deps.placeLoad)
+              deps.placeLoad(std::move(commit.load));
+            else if (commit.kind != PlacementCommit::Kind::None)
+              commit.message.clear();  // no store to write to: claim nothing was added
+            editor.message = std::move(commit.message);
           }
         }
       }
@@ -714,7 +706,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
         const std::vector<cryo::SourceBodySpec>& bodies =
             geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies;
         const Pick3dReadout readout =
-            cadPickReadoutFromRay(cad, bodies, datum, ray.origin, ray.dir, state.cutoff3d);
+            cadPickReadoutFromRay(cad, bodies, datum, ray.origin, ray.dir, pickCutoff);
         if (!readout.text.empty()) ImGui::SetTooltip("%s", readout.text.c_str());
       }
     }

@@ -945,7 +945,12 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         ImGui::PushID("voxel-advisor");
         if (ImGui::SmallButton(advisor.applyLabel.c_str()))
           voxelAdvisorApply = advisor.applyVoxelSize;
+        // Measured, wrap-aware second button (the Q6 narrow-layout gap): it drops to its own line
+        // rather than clip past the 340·us column edge.
+        const float dismissW = plateSmallButtonWidth(
+            ImGui::CalcTextSize(advisor.dismissLabel.c_str()).x, ImGui::GetStyle().FramePadding.x);
         ImGui::SameLine();
+        if (plateRowWrapBefore(ImGui::GetContentRegionAvail().x, dismissW)) ImGui::NewLine();
         if (ImGui::SmallButton(advisor.dismissLabel.c_str())) voxelAdvisorDismiss = true;
         ImGui::PopID();
       }

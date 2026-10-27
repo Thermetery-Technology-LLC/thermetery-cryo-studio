@@ -2,14 +2,19 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "cryo/app/loadmap.hpp"
+#include "cryo/app/plate_geometry.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "cryo/types.hpp"
 #include "warnings_registry.hpp"
 #include "render3d.hpp"
+#include "ui/platelab/placement_preview.hpp"
 #include "ui/platelab/region_editor_model.hpp"
 #include "ui/platelab/plate_warning_codes.hpp"
 
@@ -71,6 +76,30 @@ void testPickEngineAgreement() {
   const auto shiftedResult = checkLoadPlacement(shifted, augmented, grid.origin, side, sideLoad);
   check(shiftedResult.ok && shiftedResult.pickedCell / (60*60) == 2,
         "side-face authoring compensates augmented grid datum");
+
+  // M6 (i), whole rectangle: a die hangs under the MIDDLE column of a 3x1x2 plate. The picked
+  // column (plate underside, k = 1) agrees with the engine, but the rect's middle column charges
+  // the die's underside (k = 0) — the engine would refuse SOURCE_BODY_RECT_OVERLAP.
+  cryo::VoxelGridInfo hanging;
+  hanging.nx = 3; hanging.ny = 1; hanging.nz = 2; hanging.dx = 0.001;
+  const std::vector<std::uint8_t> underDie{0,1,0, 1,1,1};
+  const std::vector<std::int32_t> dieOwner{0,2,0, 0,0,0};
+  cryo::HeatSourceRect across;
+  across.w = 0.003; across.d = 0.001; across.power = 30; across.face = cryo::LoadFaceDir::NegZ;
+  const Vec3 plateUnderside{0.0005, 0.0005, 0.001};
+  const auto unowned = checkLoadPlacement(hanging, underDie, {}, plateUnderside, across);
+  check(unowned.ok && unowned.pickedCell == 3 && unowned.chargedCells.size() == 3,
+        "the picked column alone agrees with the engine walk");
+  const auto owned = checkLoadPlacement(hanging, underDie, {}, plateUnderside, across, &dieOwner);
+  check(!owned.ok && owned.reason ==
+            "Load not placed: part of the rectangle would land on a source body or the IHS slab, "
+            "not on the picked face. Keep the rectangle on one exposed face.",
+        "a rect whose middle column reaches a die refuses at authoring time (pinned)");
+  // A deeper plate skyline is the plate's own face: same owner, still legal.
+  const std::vector<std::uint8_t> pedestal{1,0,1, 1,1,1};
+  const std::vector<std::int32_t> plateOnly(6, 0);
+  check(checkLoadPlacement(hanging, pedestal, {}, {0.0005,0.0005,0.0}, across, &plateOnly).ok,
+        "a recessed plate column under the rect stays a legal skyline");
 }
 
 void testActualSampleAndRecessedOverlay() {
@@ -177,6 +206,15 @@ void testActualSampleAndRecessedOverlay() {
     check(checkLoadPlacement(withIhs.grid,withIhs.grid.solid,{},exposed,
                             loadFromPick(4,exposed,{},0.5,0.5,30)).ok,
           "exposed plate underside outside IHS still agrees with engine");
+    check(withIhs.cellOwner.size()==withIhs.grid.solid.size()&&withIhs.cellOwner[0]==1&&
+          withIhs.cellOwner[static_cast<std::size_t>(3*4*4-1)]==0,
+          "IHS preview owns its slab cells (1) apart from the plate (0)");
+    auto acrossSlab=loadFromPick(4,exposed,{},0.5,0.5,30);
+    acrossSlab.x=acrossSlab.y=0; acrossSlab.w=acrossSlab.d=0.004;
+    check(checkLoadPlacement(withIhs.grid,withIhs.grid.solid,{},exposed,acrossSlab).ok&&
+          !checkLoadPlacement(withIhs.grid,withIhs.grid.solid,{},exposed,acrossSlab,
+                              &withIhs.cellOwner).ok,
+          "a rect from the exposed underside across the IHS slab refuses");
     const auto tint=placementQuads({Vec3{0,0,0},Vec3{0.004,0.004,0.002}}, {},
                                    {coveredLoad},nullptr,&withIhs.grid);
     check(!tint.empty()&&near(tint[0].points[0][2],-0.001),
@@ -197,6 +235,15 @@ void testRegionTransitions() {
   body.id="gpu"; body.x=0.01; body.y=0.02; body.w=0.02; body.d=0.03; body.h=0.01;
   body.power=100;
   const Vec3 datum{0.03,-0.02,0.04};
+  // M6 (ii): every face's region, all six fields in metres (x, y, z = depth below the top, w,
+  // d, h) for a centre pick with 4 x 6 mm in-plane and a 1 mm thickness along the normal.
+  const std::array<std::array<double,6>,6> want{{
+      {0,     0.013, 0.002, 0.001, 0.004, 0.006},   // -x
+      {0.019, 0.013, 0.002, 0.001, 0.004, 0.006},   // +x
+      {0.008, 0,     0.002, 0.004, 0.001, 0.006},   // -y
+      {0.008, 0.029, 0.002, 0.004, 0.001, 0.006},   // +y
+      {0.008, 0.012, 0.009, 0.004, 0.006, 0.001},   // -z: the bottom face, 9 mm below the top
+      {0.008, 0.012, 0,     0.004, 0.006, 0.001}}}; // +z
   for (int dir=0; dir<6; ++dir) {
     Vec3 point{datum[0]+body.x+0.01,datum[1]+body.y+0.015,datum[2]-0.005};
     const int a=dir/2;
@@ -211,16 +258,43 @@ void testRegionTransitions() {
     const bool high=a==2?dir%2==0:dir%2==1;
     const std::array<double,3> ext{body.w,body.d,body.h};
     check(near(pos[a],high?ext[a]-0.001:0),"region depth lies inside the clicked face");
+    const auto& e=want[static_cast<std::size_t>(dir)];
+    check(near(r.x,e[0])&&near(r.y,e[1])&&near(r.z,e[2])&&near(r.w,e[3])&&near(r.d,e[4])&&
+          near(r.h,e[5])&&r.id=="region"&&r.power==60,
+          "regionFromPick pins exact mm, id and watts on every face");
   }
+  // The snap/clamp ladder on +z: off-grid snaps, a pick near either edge clamps inside the body.
+  const auto topPick=[&](double xOffset) {
+    return regionFromPick(body,5,{datum[0]+body.x+xOffset,datum[1]+body.y+0.015,datum[2]},
+                          datum,4,6,1,60);
+  };
+  check(near(topPick(0.0102).x,0.008),"off-grid pick snaps to the 0.5 mm lattice");
+  check(near(topPick(0.0005).x,0),"pick at the low edge clamps to x = 0");
+  check(near(topPick(body.w-0.0005).x,0.016),"pick at the high edge clamps to w - 4 mm");
   cryo::HeatRegionSpec r{"hot",0.001,0.002,0,0.004,0.006,0.001,60};
   const auto projected=withRegionFace(r,5,1,body);
   check(near(projected.x,0.019) && near(projected.y,0.001) && near(projected.z,0.002) &&
         near(projected.w,0.001) && near(projected.d,0.004) && near(projected.h,0.006),
         "region face reprojection preserves u/v geometry");
   const auto snapped=withRegionGeom(r,RegionGeomField::X,18.3,body);
-  check(near(snapped.x,0.016),"region typed geometry snaps before clamp");
+  check(near(snapped.x,0.016),"region typed geometry clamps to w - region width");
   const auto thin=withRegionGeom(r,RegionGeomField::H,0.3,body);
   check(near(thin.h,0.0003),"thin region depth retains sub-snap authoring precision");
+  // withRegionGeom's whole ladder, mirroring withBodyGeom's (loadmap_test).
+  const auto typed=[&](RegionGeomField f, double mm) { return withRegionGeom(r,f,mm,body); };
+  check(near(typed(RegionGeomField::X,7.3).x,0.0075),"typed x snaps to 0.5 mm");
+  check(near(typed(RegionGeomField::Y,-5).y,0)&&near(typed(RegionGeomField::Y,100).y,0.024),
+        "typed y clamps to [0, d - region d]");
+  check(near(typed(RegionGeomField::Z,2.3).z,0.0023)&&near(typed(RegionGeomField::Z,100).z,0.009),
+        "typed depth is unsnapped and clamps to h - region h");
+  check(near(typed(RegionGeomField::W,0.1).w,cryo::app::kSnapM)&&
+        near(typed(RegionGeomField::W,100).w,0.019),"typed w floors at one snap and clamps");
+  check(near(typed(RegionGeomField::D,100).d,0.028),"typed d clamps to body d - region y");
+  check(near(typed(RegionGeomField::H,0.05).h,0.0001)&&near(typed(RegionGeomField::H,100).h,0.01),
+        "typed h floors at 0.1 mm and clamps to body h");
+  auto wide=r; wide.w=0.0043;
+  check(near(withRegionGeom(wide,RegionGeomField::X,18.3,body).x,0.0157),
+        "typed x snaps BEFORE it clamps (clamp-then-snap would give 15.5 mm)");
   auto copies=withDuplicatedRegion({r},0,body);
   check(near(copies.back().x,0.007)&&copies.back().id=="hot copy","duplicate tiles right");
   copies=withDuplicatedRegion(copies,0,body);
@@ -237,8 +311,69 @@ void testRegionTransitions() {
         "Region watts partition body power; the remaining watts heat the rest of the body.",
         "advisory text and join order pinned");
   body.regions[0].power=150;
-  check(regionAdvisory(body,0.002).find("Region power exceeds body power;")==0,
-        "oversubscribed warning comes first");
+  check(regionAdvisory(body,0.002)==
+        "Region power exceeds body power; the solve will refuse this body. "
+        "A region is thinner than one voxel and may receive no cells. Use the voxel-size offer. "
+        "Region watts partition body power; the remaining watts heat the rest of the body.",
+        "oversubscribed warning comes first, whole string pinned");
+  // M6 (v): every sentence at once, in the fixed join order. "a" pokes out of the 20 mm body
+  // and is thinner than a voxel; "b" overlaps it; 80 + 30 W exceed the 100 W body; the region
+  // cell counts say "b" misses the (component) outline.
+  auto mixed=body;
+  mixed.regions={{"a",0.018,0,0,0.004,0.004,0.001,80},
+                 {"b",0.019,0.001,0,0.004,0.004,0.004,30}};
+  check(regionAdvisory(mixed,0.002)==
+        "Region power exceeds body power; the solve will refuse this body. "
+        "A region extends outside the body; only resolved body cells can receive heat. "
+        "Regions overlap; shared voxel cells will cause the solve to refuse. "
+        "A region is thinner than one voxel and may receive no cells. Use the voxel-size offer. "
+        "Region watts partition body power; the remaining watts heat the rest of the body.",
+        "all five bbox sentences pinned in fixed join order");
+  const std::vector<std::int64_t> outlineCells{4,0};
+  check(regionAdvisory(mixed,0.002,&outlineCells)==regionAdvisory(mixed,0.002),
+        "an analytic box never names the component outline");
+  mixed.component=0;
+  check(regionAdvisory(mixed,0.002,&outlineCells)==
+        "Region power exceeds body power; the solve will refuse this body. "
+        "A region extends outside the body; only resolved body cells can receive heat. "
+        "A region selects no cell of the component's voxel outline; the solve drops its watts. "
+        "Regions overlap; shared voxel cells will cause the solve to refuse. "
+        "A region is thinner than one voxel and may receive no cells. Use the voxel-size offer. "
+        "Region watts partition body power; the remaining watts heat the rest of the body.",
+        "the outline sentence follows 'outside' for a component body");
+  const std::vector<std::int64_t> stale{4};
+  check(regionAdvisory(mixed,0.002,&stale)==regionAdvisory(mixed,0.002),
+        "counts for a different region list are ignored");
+  mixed.regions.clear();
+  check(regionAdvisory(mixed,0.002).empty(),"no regions, no advisory");
+  // F28: the advisory predicts the ENGINE's refusal — valid regions only, 1e-12 W slack.
+  auto exact=body;
+  exact.component.reset();
+  exact.power=0.3;
+  exact.regions={{"p",0,0,0,0.004,0.004,0.004,0.1},{"q",0.005,0,0,0.004,0.004,0.004,0.2}};
+  check(regionAdvisory(exact,0.001).find("Region power exceeds")==std::string::npos,
+        "0.1 + 0.2 W on a 0.3 W body is within the engine's slack: no refusal predicted");
+  exact.power=0.29;
+  check(regionAdvisory(exact,0.001).find("Region power exceeds")==0,
+        "a real oversubscription still leads the advisory");
+  exact.power=100;
+  exact.regions={{"bad",0,0,0,0,0.004,0.004,200}};
+  check(regionAdvisory(exact,0.001).find("Region power exceeds")==std::string::npos,
+        "an invalid region's watts are skipped by the engine and by the advisory");
+  // The three tool hints and the face-load note, byte-pinned.
+  check(std::string(placementToolHint(PlacementTool::Orbit))==
+        "Drag to rotate. Choose Place region or Place load to author on a face.",
+        "orbit tool hint pinned");
+  check(std::string(placementToolHint(PlacementTool::Region))==
+        "Drag an axis-aligned body face to place a hot spot. Right-drag rotates. Escape cancels.",
+        "region tool hint pinned");
+  check(std::string(placementToolHint(PlacementTool::Load))==
+        "Drag an outer plate face to place a load. Loaded faces lose coolant contact; the solve "
+        "reports the wetted-area delta. Right-drag rotates. Escape cancels.",
+        "load tool hint names the wetted-area delta");
+  check(std::string(faceLoadWettingNote())==
+        "Loaded faces lose coolant contact. The solve reports the wetted-area delta.",
+        "source-list face-load note pinned");
 
   cryo::TriangleMesh component;
   component.positions={0,0,0.05f,0,0,0.06f};
@@ -274,9 +409,261 @@ void testRegionTransitions() {
   check(planarSourceSelection({0,1,2},{bottom,side,top})==std::set<int>({0,2}),
         "2D marquee and rigid drag exclude side-face sources");
 }
+
+// M6 (iv)/(v): the gesture state machine the ImGui adapter only feeds — orbit routing, the
+// press gate, Escape, and every outcome message, byte-pinned.
+void testPlacementGestureModel() {
+  // Armed => a left drag authors (no orbit); disarmed => left drag orbits as before; a right
+  // drag orbits either way; a 2-D view never orbits.
+  check(placementOrbitDrag(true,false,true,false)==OrbitDrag::Left,"disarmed left drag orbits");
+  check(placementOrbitDrag(true,true,true,false)==OrbitDrag::None,"armed left drag does not orbit");
+  check(placementOrbitDrag(true,true,false,true)==OrbitDrag::Right,"armed right drag still orbits");
+  check(placementOrbitDrag(true,false,false,true)==OrbitDrag::Right,"disarmed right drag orbits");
+  check(placementOrbitDrag(true,true,true,true)==OrbitDrag::Right,"right wins a two-button drag");
+  check(placementOrbitDrag(true,false,false,false)==OrbitDrag::None,"no drag, no orbit");
+  check(placementOrbitDrag(false,false,true,true)==OrbitDrag::None,"a 2-D view never orbits");
+
+  CadRayHit miss, tilted, face;
+  tilted.hit=true; tilted.dir=-1;
+  face.hit=true; face.dir=5;
+  const Pick3dOwner plate{PickOwnerKind::Plate,-1,{}};
+  const Pick3dOwner component{PickOwnerKind::ImportedComponent,1,{}};
+  const Pick3dOwner die{PickOwnerKind::SourceBody,0,"gpu"};
+  const std::string chooseFace="Choose an axis-aligned face.";
+  const std::string needBody=
+      "Place regions on a source body. Tag an imported component as a body first.";
+  const std::string useRegion="Use Place region to put heat inside a source body.";
+  const auto refusal=[](PlacementTool t,const CadRayHit& h,const Pick3dOwner& o) {
+    const char* why=placementClickRefusal(t,h,o);
+    return why ? std::string(why) : std::string("<none>");
+  };
+  check(refusal(PlacementTool::Region,miss,die)==chooseFace&&
+        refusal(PlacementTool::Load,tilted,plate)==chooseFace,"a miss or tilted facet refuses");
+  check(refusal(PlacementTool::Region,face,plate)==needBody&&
+        refusal(PlacementTool::Region,face,component)==needBody,"regions need a source body");
+  check(refusal(PlacementTool::Load,face,die)==useRegion,"loads never land on a source body");
+  check(refusal(PlacementTool::Region,face,die)=="<none>"&&
+        refusal(PlacementTool::Load,face,plate)=="<none>"&&
+        refusal(PlacementTool::Load,face,component)=="<none>","valid presses start a drag");
+
+  // Escape: only with the viewport focused or hovered, and never while a field is edited.
+  check(placementEscapeCancels(true,true,false),"Escape in the viewport disarms");
+  check(!placementEscapeCancels(true,false,false),"Escape elsewhere keeps the tool armed");
+  check(!placementEscapeCancels(true,true,true),"Escape cancelling a field edit keeps the tool");
+  check(!placementEscapeCancels(false,true,false),"no Escape, no change");
+  RegionEditorState editor;
+  editor.tool=PlacementTool::Load; editor.dragStart=face; editor.message="old";
+  selectPlacementTool(editor,PlacementTool::Orbit);
+  check(editor.tool==PlacementTool::Orbit&&!editor.dragStart&&editor.message.empty(),
+        "disarming drops the drag in flight and the last message");
+  editor.power=-3; editor.widthMm=0; editor.heightMm=-1; editor.thicknessMm=0.01;
+  clampPlacementFields(editor);
+  check(editor.power==0&&editor.widthMm==0.1&&editor.heightMm==0.1&&editor.thicknessMm==0.1,
+        "tool fields floor at 0 W and 0.1 mm");
+
+  // Release: a region drag on a die's top face writes a region with an EMPTY id.
+  cryo::SourceBodySpec gpu;
+  gpu.id="gpu"; gpu.x=0.01; gpu.y=0.02; gpu.w=0.02; gpu.d=0.03; gpu.h=0.01; gpu.power=100;
+  const std::vector<cryo::SourceBodySpec> bodies{gpu};
+  const Vec3 datum{0.03,-0.02,0.04};
+  CadRayHit start, end;
+  start.hit=end.hit=true; start.dir=end.dir=5;
+  start.point={datum[0]+0.012,datum[1]+0.025,datum[2]};
+  end.point={datum[0]+0.018,datum[1]+0.029,datum[2]};
+  editor.tool=PlacementTool::Region; editor.dragOwner=die; editor.power=60;
+  editor.widthMm=5; editor.heightMm=5; editor.thicknessMm=1;
+  auto commit=placementCommit(editor,start,end,die,true,bodies,{},datum,nullptr,nullptr);
+  const auto expected=regionFromPick(gpu,5,{datum[0]+0.015,datum[1]+0.027,datum[2]},datum,6,4,1,60);
+  check(commit.kind==PlacementCommit::Kind::Region&&commit.bodyIndex==0&&commit.region.id.empty()&&
+        near(commit.region.x,expected.x)&&near(commit.region.y,expected.y)&&
+        near(commit.region.w,0.006)&&near(commit.region.d,0.004)&&near(commit.region.h,0.001)&&
+        commit.region.power==60,
+        "armed drag places a region from the drag rectangle; the store assigns the id");
+  check(commit.message=="Region added. Refine its dimensions and watts in the body list.",
+        "region-added message pinned");
+  const std::string cancelled="Placement cancelled: keep the drag on the same face.";
+  check(placementCommit(editor,start,end,die,false,bodies,{},datum,nullptr,nullptr).message==
+            cancelled,"a release outside the viewport cancels");
+  auto sideEnd=end; sideEnd.dir=1;
+  commit=placementCommit(editor,start,sideEnd,die,true,bodies,{},datum,nullptr,nullptr);
+  check(commit.kind==PlacementCommit::Kind::None&&commit.message==cancelled,
+        "a drag that leaves the face cancels (pinned)");
+  const Pick3dOwner goneDie{PickOwnerKind::SourceBody,3,"gone"};
+  editor.dragOwner=goneDie;
+  commit=placementCommit(editor,start,end,goneDie,true,bodies,{},datum,nullptr,nullptr);
+  check(commit.kind==PlacementCommit::Kind::None&&
+        commit.message=="Placement cancelled: that source body is no longer in the list.",
+        "a stale body index never writes and says why");
+  editor.tool=PlacementTool::Orbit;
+  commit=placementCommit(editor,start,end,goneDie,true,bodies,{},datum,nullptr,nullptr);
+  check(commit.kind==PlacementCommit::Kind::None&&commit.message.empty(),"Orbit commits nothing");
+
+  // Release: a load needs a valid engine preview.
+  editor.tool=PlacementTool::Load; editor.dragOwner=plate;
+  commit=placementCommit(editor,start,end,plate,true,{},{},datum,nullptr,nullptr);
+  check(commit.kind==PlacementCommit::Kind::None&&
+        commit.message=="Placement needs a valid voxel preview at the current voxel size.",
+        "no preview, no load");
+  PlacementPreview broken;
+  broken.error="Placement preview exceeds the cell caps after source-body augmentation.";
+  commit=placementCommit(editor,start,end,plate,true,{},{},datum,nullptr,&broken);
+  check(commit.message==broken.error,"a refused preview names its own reason");
+
+  // uniqueLoadLabel: 3-D loads on one face never share a label.
+  cryo::HeatSourceRect labelled;
+  check(uniqueLoadLabel({},"face +z load")=="face +z load","first load keeps the base label");
+  labelled.label="face +z load";
+  std::vector<cryo::HeatSourceRect> taken{labelled};
+  check(uniqueLoadLabel(taken,"face +z load")=="face +z load 2","second load is numbered 2");
+  labelled.label="face +z load 2"; taken.push_back(labelled);
+  check(uniqueLoadLabel(taken,"face +z load")=="face +z load 3","third load is numbered 3");
+  labelled.label="face -x load";
+  check(uniqueLoadLabel({labelled},"face +z load")=="face +z load","other faces do not count");
+}
+
+// M6 (i) end to end: the preview owns its cells, and a drag across a hanging die refuses while
+// a drag on the exposed underside commits with a unique label.
+void testOwnerAwareLoadCommit() {
+  const auto tinyPlate=cryo::plate::makeBoxMesh({0,0,0},{0.004,0.004,0.002});
+  cryo::SourceBodySpec die;
+  die.id="die"; die.x=0.001; die.y=0.001; die.w=0.002; die.d=0.002; die.h=0.001; die.power=10;
+  const auto preview=buildPlacementPreview(tinyPlate,0.001,{die},nullptr,nullptr,{},{});
+  check(preview.ok&&preview.addedLayers==1&&preview.cellOwner.size()==preview.grid.solid.size()&&
+        preview.placements.size()==1&&preview.cellOwner[1+4*1]==2&&preview.cellOwner[0]==0,
+        "the body preview owns the die's cells (2) apart from the plate (0)");
+  RegionEditorState editor;
+  editor.tool=PlacementTool::Load; editor.power=30;
+  const Pick3dOwner plate{PickOwnerKind::Plate,-1,{}};
+  editor.dragOwner=plate;
+  CadRayHit start,end;
+  start.hit=end.hit=true; start.dir=end.dir=4;
+  start.point={0.0005,0.0018,0}; end.point={0.0035,0.0018,0};
+  auto commit=placementCommit(editor,start,end,plate,true,{die},{},{0,0,0},nullptr,&preview);
+  check(commit.kind==PlacementCommit::Kind::None&&commit.message==
+            "Load not placed: part of the rectangle would land on a source body or the IHS slab, "
+            "not on the picked face. Keep the rectangle on one exposed face.",
+        "a -z drag across the hanging die refuses at authoring time");
+  start.point={0.0005,0.0038,0}; end.point={0.0035,0.0038,0};
+  cryo::HeatSourceRect existing;
+  existing.label="face -z load";
+  commit=placementCommit(editor,start,end,plate,true,{die},{existing},{0,0,0},nullptr,&preview);
+  check(commit.kind==PlacementCommit::Kind::Load&&commit.load.label==std::string("face -z load 2")&&
+        commit.load.face==cryo::LoadFaceDir::NegZ&&commit.load.power==30&&
+        commit.message=="Load added. The placement rows will report its realized area.",
+        "a drag along the exposed edge commits a uniquely labelled load (pinned)");
+}
+
+// F37: the preview re-voxelizes on geometry, never on labels, watts or region rects.
+void testPlacementPreviewKey() {
+  const auto mesh=std::make_shared<const cryo::TriangleMesh>(
+      cryo::plate::makeBoxMesh({0,0,0},{0.004,0.004,0.002}));
+  cryo::SourceBodySpec body;
+  body.id="die"; body.x=0.001; body.y=0.001; body.w=0.002; body.d=0.002; body.h=0.001;
+  body.power=10;
+  const std::vector<int> hidden{2};
+  const std::optional<cryo::IhsBlockSpec> noIhs;
+  const auto keyOf=[&](const std::shared_ptr<const cryo::TriangleMesh>& m, double voxel,
+                       const std::vector<cryo::SourceBodySpec>& bodies,
+                       const std::vector<int>* hide, std::optional<std::int64_t> total,
+                       const std::optional<cryo::IhsBlockSpec>& ihs) {
+    return placementPreviewKey(m,voxel,bodies,hide,total,std::nullopt,ihs);
+  };
+  const auto base=keyOf(mesh,0.001,{body},&hidden,std::nullopt,noIhs);
+  auto edited=body;
+  edited.id="renamed"; edited.power=99;
+  edited.regions={{"hot",0,0,0,0.001,0.001,0.001,5}};
+  const auto withRegion=keyOf(mesh,0.001,{edited},&hidden,std::nullopt,noIhs);
+  check(samePlacementPreviewKey(base,keyOf(mesh,0.001,{body},&hidden,std::nullopt,noIhs)),
+        "an unchanged frame keeps the preview");
+  check(!samePlacementPreviewKey(base,withRegion),
+        "a body's first region switches the engine caps on: rebuild");
+  edited.regions[0].id="other"; edited.regions[0].power=1; edited.regions[0].x=0.0005;
+  edited.regions.push_back({"second",0,0,0,0.001,0.001,0.001,1});
+  check(samePlacementPreviewKey(withRegion,keyOf(mesh,0.001,{edited},&hidden,std::nullopt,noIhs)),
+        "region id/watts/rect edits and body id/watts edits keep the preview");
+  auto moved=body; moved.x=0.0015;
+  auto tagged=body; tagged.component=1;
+  const std::vector<int> shown;
+  check(!samePlacementPreviewKey(base,keyOf(mesh,0.0005,{body},&hidden,std::nullopt,noIhs)),
+        "voxel size rebuilds");
+  check(!samePlacementPreviewKey(base,keyOf(mesh,0.001,{body},&hidden,5000000,noIhs)),
+        "a cell cap rebuilds");
+  check(!samePlacementPreviewKey(base,keyOf(mesh,0.001,{moved},&hidden,std::nullopt,noIhs))&&
+        !samePlacementPreviewKey(base,keyOf(mesh,0.001,{tagged},&hidden,std::nullopt,noIhs))&&
+        !samePlacementPreviewKey(base,keyOf(mesh,0.001,{},&hidden,std::nullopt,noIhs)),
+        "body geometry, component tag or body count rebuilds");
+  check(!samePlacementPreviewKey(base,keyOf(mesh,0.001,{body},&shown,std::nullopt,noIhs)),
+        "the hidden list rebuilds");
+  const cryo::IhsBlockSpec slab{0,0,0.002,0.002,1};
+  auto thicker=slab; thicker.thicknessMm=2;
+  const auto ihsKey=keyOf(mesh,0.001,{},&hidden,std::nullopt,slab);
+  check(!samePlacementPreviewKey(keyOf(mesh,0.001,{},&hidden,std::nullopt,noIhs),ihsKey)&&
+        !samePlacementPreviewKey(ihsKey,keyOf(mesh,0.001,{},&hidden,std::nullopt,thicker)),
+        "IHS presence and fields rebuild");
+  const auto twin=std::make_shared<const cryo::TriangleMesh>(*mesh);
+  check(!samePlacementPreviewKey(base,keyOf(twin,0.001,{body},&hidden,std::nullopt,noIhs)),
+        "a re-derived mesh (new owner, same bytes) rebuilds");
+  auto nanBody=body; nanBody.x=std::numeric_limits<double>::quiet_NaN();
+  const auto nanKey=keyOf(mesh,0.001,{nanBody},&hidden,std::nullopt,noIhs);
+  check(samePlacementPreviewKey(nanKey,keyOf(mesh,0.001,{nanBody},&hidden,std::nullopt,noIhs)),
+        "a NaN field compares equal to itself, so it never rebuilds every frame");
+}
+
+// F42: a source moved to another face is re-read on that face's axes and clamped onto it.
+void testSourceFace() {
+  cryo::HeatSourceRect s;
+  s.x=0.04; s.y=0.04; s.w=0.01; s.d=0.01; s.power=10;
+  const Vec3 plate{0.06,0.06,0.008};
+  const auto side=withSourceFace({s},0,1,plate);
+  check(side[0].face==cryo::LoadFaceDir::PosX&&near(side[0].x,0.04)&&near(side[0].y,0)&&
+        near(side[0].w,0.01)&&near(side[0].d,0.008),
+        "-z to +x keeps y (now u), and clamps z onto the 8 mm side face");
+  const auto back=withSourceFace(side,0,4,plate);
+  check(!back[0].face&&near(back[0].x,0)&&near(back[0].y,0.04)&&near(back[0].w,0.008)&&
+        near(back[0].d,0.01),"+x back to -z keeps y and stores no face");
+  const auto top=withSourceFace({s},0,5,plate);
+  check(top[0].face==cryo::LoadFaceDir::PosZ&&top[0].x==s.x&&top[0].y==s.y&&top[0].w==s.w&&
+        top[0].d==s.d,"-z to +z shares both axes: geometry untouched");
+  const auto front=withSourceFace(side,0,3,plate);
+  check(front[0].face==cryo::LoadFaceDir::PosY&&near(front[0].x,0.04)&&near(front[0].y,0)&&
+        near(front[0].w,0.01)&&near(front[0].d,0.008),
+        "+x to +y keeps z (v) and carries y into x (u)");
+  check(withSourceFace({s},3,1,plate)[0].face==std::nullopt,"an out-of-range index is a no-op");
+}
+
+// F72: a component region in an empty part of the outline gets no overlay and an advisory.
+void testComponentOutlineRegions() {
+  const auto plate=cryo::plate::makeBoxMesh({0,0,0},{0.06,0.06,0.008});
+  cryo::TriangleMesh shape=cryo::plate::makeBoxMesh({0.020,0.020,-0.002},{0.040,0.030,0});
+  const auto wing=cryo::plate::makeBoxMesh({0.020,0.030,-0.002},{0.030,0.040,0});
+  shape.positions.insert(shape.positions.end(),wing.positions.begin(),wing.positions.end());
+  const std::vector<cryo::TriangleMesh> components{shape};
+  cryo::SourceBodySpec die;
+  die.id="die"; die.component=0; die.x=0.02; die.y=0.02; die.w=0.02; die.d=0.02; die.h=0.002;
+  die.power=100;
+  die.regions={{"in",0,0,0,0.004,0.004,0.002,10},{"notch",0.012,0.012,0,0.004,0.004,0.002,10}};
+  const std::vector<cryo::SourceBodySpec> bodies{die};
+  const auto preview=buildPlacementPreview(plate,0.001,bodies,&components,nullptr,{},{});
+  check(preview.ok,"L-shaped component previews");
+  const auto counts=previewRegionCellCounts(preview,bodies);
+  check(counts.size()==1&&counts[0]==std::vector<std::int64_t>({32,0}),
+        "the engine partition gives the notch region no cell of the L");
+  check(regionAdvisory(die,0.001,&counts[0])==
+        "A region selects no cell of the component's voxel outline; the solve drops its watts. "
+        "Region watts partition body power; the remaining watts heat the rest of the body.",
+        "a region in the L's notch is named before the solve");
+  const std::array<Vec3,2> bounds{{{0,0,0},{0.06,0.06,0.008}}};
+  check(placementQuads(bounds,bodies,{},&components).size()==12&&
+        placementQuads(bounds,bodies,{},&components,nullptr,nullptr,&counts).size()==6,
+        "the notch region draws no fabricated overlay");
+  auto box=die; box.component.reset();
+  check(previewRegionCellCounts(preview,{box})[0].empty(),"analytic boxes get no outline counts");
+}
 }
 int main() {
   testPickEngineAgreement(); testActualSampleAndRecessedOverlay(); testRegionTransitions();
+  testPlacementGestureModel(); testOwnerAwareLoadCommit(); testPlacementPreviewKey();
+  testSourceFace(); testComponentOutlineRegions();
   for (const auto code : {cryostudio::ui::kRegionEmpty, cryostudio::ui::kRegionOverlap,
                           cryostudio::ui::kRegionOversubscribed, cryostudio::ui::kLoadFaceUnsupported,
                           cryostudio::ui::kLoadFootprintQuantized, cryostudio::ui::kLoadFaceUnwetted})
