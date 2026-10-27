@@ -221,6 +221,39 @@ void testOwnerAndReadout() {
         "readout: a split component is named by its index");
   check(c.text == std::string("component 0 \xC2\xB7 +z \xC2\xB7 x 50 mm, y 40 mm"),
         "readout: the pinned component line");
+
+  // E14/M6: a TAGGED split component is drawn once, tinted, after sourceBodyFirst, and owned by
+  // its SOURCE-BODY index — the only route by which Place region can pick a component die. The
+  // gpu-0 box stands in for the component mesh so the pick reads back the pinned die line.
+  const std::vector<cryo::TriangleMesh> parts{
+      shell, cryostudio::ui::sourceBodyBoxMesh(bodies[0], std::nullopt)};
+  cryo::SourceBodySpec taggedDie = bodies[0];
+  taggedDie.component = 1;
+  const std::vector<cryo::SourceBodySpec> tagged{taggedDie};
+  const CadPlan t = cryostudio::ui::buildCadPlan(nullptr, parts, {}, tagged, std::nullopt);
+  check(t.surfaces.size() == 2 && t.sourceBodyFirst == 1 && t.owned.empty(),
+        "tagged plan: the plate component, then the tagged component once, no fabricated box");
+  check(t.surfaces[0].positions == &parts[0].positions && t.surfaces[0].bodyIndex == 0 &&
+            !t.surfaces[0].tint,
+        "tagged plan: the untagged component keeps its component index and no tint");
+  check(t.surfaces[1].positions == &parts[1].positions && t.surfaces[1].bodyIndex == 0 &&
+            t.surfaces[1].tint == cryostudio::ui::kSourceBodyTint && !t.surfaces[1].ghost,
+        "tagged plan: the tagged component is re-owned by source body 0 with the body tint");
+  const Pick3dReadout tr = cryostudio::ui::cadPickReadoutFromRay(
+      t, tagged, datum, {0.02, 0.035, -1.0}, {0, 0, 1}, -1);
+  check(tr.valid && tr.owner.kind == PickOwnerKind::SourceBody && tr.owner.index == 0 &&
+            tr.owner.id == "gpu-0" &&
+            tr.text == std::string("body gpu-0 \xC2\xB7 -z \xC2\xB7 x 20 mm, y 35 mm"),
+        "tagged plan: a click on the component die resolves to its source body");
+  // Hidden or out of range: neither the component nor a substitute box is drawn.
+  const CadPlan hiddenTagged = cryostudio::ui::buildCadPlan(nullptr, parts, {1}, tagged, std::nullopt);
+  check(hiddenTagged.surfaces.size() == 1 && hiddenTagged.sourceBodyFirst == 1 &&
+            hiddenTagged.owned.empty() && hiddenTagged.surfaces[0].bodyIndex == 0,
+        "tagged plan: a hidden tagged component is not drawn, not ghosted, and not boxed");
+  taggedDie.component = 5;
+  const CadPlan stale = cryostudio::ui::buildCadPlan(nullptr, parts, {}, {taggedDie}, std::nullopt);
+  check(stale.surfaces.size() == 2 && stale.sourceBodyFirst == 2 && stale.owned.empty(),
+        "tagged plan: an out-of-range component erases nothing and fabricates no box");
 }
 
 // --------------------------------------------------------------------------------------------
@@ -235,6 +268,15 @@ void testCutoffRefusal() {
       "Face pick is off while the z-cutoff is active \xE2\x80\x94 under a cutoff the pick can "
       "name a voxel the view never painted.";
   check(std::string(off) == pinned, "the disabled reason is byte-pinned");
+  // A cutoff left over from a dropped result never gates the pre-solve CAD preview (it draws no
+  // cutoff and offers no slider); the voxel views keep it.
+  check(cryostudio::ui::placementPickCutoff(true, 3) == -1 &&
+            cryostudio::ui::pick3dDisabledReason(cryostudio::ui::placementPickCutoff(true, 3)) ==
+                nullptr,
+        "the CAD preview ignores a stale z-cutoff");
+  check(cryostudio::ui::placementPickCutoff(false, 3) == 3 &&
+            cryostudio::ui::placementPickCutoff(false, -1) == -1,
+        "post-solve voxel views keep their cutoff");
 
   cryo::TriangleMesh q;
   q.positions = {0.0f, 0.0f, 0.0f, 0.02f, 0.0f, 0.0f, 0.02f, 0.02f, 0.0f,
