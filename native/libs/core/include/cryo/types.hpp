@@ -283,23 +283,32 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // native ledger gates `coupled::coupled_golden` / `cpu::conduction_golden` pass unchanged.
 // NATIVE_ENGINE_VERSION stays native-0.3.0 and COUPLED_ENGINE_VERSION stays coupled-0.9.0; THE
 // NEXT BUMP statement above is unchanged.
-//   E14/M4 addendum (feat/e14-completion, D-E14-14/15) — recorded in this entry because M4
-// touches engine code and must not be read as silently inheriting M0's reasoning. ONE BEHAVIOUR
-// CHANGE reaches inputs main already accepted: a BOX source body carrying `regions` (M1, shipped
-// in v0.10.0) whose augmentation crosses maxTotalCells or maxSolidCells now REFUSES with
+//
+// (NO BUMP) E14/M4 POST-AUGMENT CAP RE-CHECK AND PLACEMENT KEYS (2026-10-28, feat/e14-completion,
+// D-E14-14/15 — the ledger obligation for this increment) — recorded separately because M4
+// touches engine code and so cannot be assumed to inherit M0's entry above. ONE BEHAVIOUR CHANGE
+// reaches inputs main already accepted: a BOX source body carrying `regions` (M1, shipped in
+// v0.10.0) whose augmentation crosses maxTotalCells or maxSolidCells now REFUSES with
 // GRID_CAP_EXCEEDED_AFTER_AUGMENT (voxelize.cpp augmentGridForBodies `e14Caps`, simulate_prep.hpp)
 // where main solved it through the cap hole. That is D-E14-14's planned behaviour, gated exactly
-// as the kickoff states (regions OR components) and landing with M4. Not a bump: the population
-// is an opt-in E14 input — `regions` is E14's own field, and only a design that authored one is
-// re-checked — so no pre-E14 input's output moves. Region-free box bodies and the IHS augment keep
-// the hole bit-for-bit (component_body_test "equal-extent legacy box still succeeds with same
-// cap"); closing it for them remains the separate version event D-E14-14 names. Two TEXT-only
-// changes, no number moves: LOAD_FACE_UNSUPPORTED keeps its code, severity and every refusal it
-// made on box/IHS faces, with the stale "until E14/M4" wording replaced; and a heat-region
-// placement key is qualified ("<bodyId>.<regionId>", then "#n") ONLY when it would repeat a key
-// already emitted in the same loadPlacements block, so non-colliding designs (every committed
-// fixture) keep their bytes. NATIVE_ENGINE_VERSION stays native-0.3.0; THE NEXT BUMP statement
-// above is unchanged.
+// as the kickoff states (regions OR components); gating on components alone was considered and
+// rejected because D-E14-14 names both. Not a bump: only a hand-authored region-bearing box
+// design that crosses a cap is affected, and no committed fixture or golden is one — the seven
+// committed native/tests/fixtures/*.design.json that predate M4 dump BYTE-IDENTICAL `--dump-plate-
+// json` documents to the base build (the two channel fixtures, in a light no-CoolProp build, as
+// the identical error document), and the E14 component-assembly demo is unchanged (sha256
+// 41236353...0e4). Region-free box bodies and the IHS augment keep the hole bit-for-bit
+// (component_body_test "equal-extent legacy box still succeeds with same cap"); closing it for
+// them remains the separate version event D-E14-14 names. Three text-only changes, no number
+// moves: LOAD_FACE_UNSUPPORTED keeps its code, severity and every refusal it made on box/IHS
+// faces, with the stale "until E14/M4" wording replaced; SOURCE_BODY_OVERLAP gains a trailing
+// clause for a dropped COMPONENT only (a population M4 introduces; the box text is verbatim);
+// and a heat-region placement key is qualified ("<bodyId>.<regionId>", then "#2", "#3" in
+// emission order) ONLY when it would repeat a key already emitted in the same loadPlacements
+// block — so for a design whose keys collide, and for it alone, the `key` string of its
+// loadPlacements rows and the text of SOURCE_BODY_REGION_EMPTY / LOAD_FOOTPRINT_QUANTIZED change;
+// every non-colliding design keeps its bytes. NATIVE_ENGINE_VERSION stays native-0.3.0 and
+// COUPLED_ENGINE_VERSION stays coupled-0.9.0; THE NEXT BUMP statement above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
@@ -1479,7 +1488,10 @@ struct SourceBodyResult {
 /// placement reached (1 for a classic surface rect). `LOAD_FOOTPRINT_QUANTIZED` fires when the
 /// landed area differs from the authored area by more than 5 %.
 struct LoadPlacementResult {
-  std::string key;          ///< rect label, region id, or a generated "rect#3" key.
+  /// Rect label (or generated "rect#3"), or region id. A region key that repeats an earlier key in
+  /// the same block is qualified as "<bodyId>.<id>", then "#2", "#3" in emission order; a region
+  /// with no id is "<bodyId>#regionN"; rect-row keys are never rewritten.
+  std::string key;
   std::string kind;         ///< "rect" | "region".
   double appliedPower{0};   ///< W actually scattered (net of dropped/excluded).
   int64_t cellCount{0};
