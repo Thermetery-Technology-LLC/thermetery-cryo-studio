@@ -661,7 +661,6 @@ ojson plateSectionToOjson(const PlateLabState& p) {
         if (b.material->cp.has_value()) bodyMat["cp"] = *b.material->cp;
         e["material"] = std::move(bodyMat);
       }
-      if (b.component.has_value()) e["component"] = *b.component;
       // E14/M1 (D-E14-3): heat regions, emitted AFTER `material` (the struct's declaration
       // order), present-IFF-non-empty — a region-less body emits NO key, so every pre-E14
       // design serializes byte-identically. Fixed key order per entry (the struct order).
@@ -681,6 +680,9 @@ ojson plateSectionToOjson(const PlateLabState& p) {
         }
         e["regions"] = std::move(regions);
       }
+      // E14/M4 (D-E14-12): the split-component index, ONE integer, emitted LAST (the struct's
+      // declaration order), present-IFF-set.
+      if (b.component.has_value()) e["component"] = *b.component;
       arr.push_back(std::move(e));
     }
     j["sourceBodies"] = std::move(arr);
@@ -1647,29 +1649,17 @@ static void separateSourceComponents(PlateLabState& plate) {
   plate.sourceBodies = std::move(input.sourceBodies);
 }
 
-void AppState::refreshSourceBodyGeometry() {
-  if (!plate.rawImport) return;
-  TriangleMesh mesh;
-  for (std::size_t i = 0; i < plate.bodies.size(); ++i) {
-    if (std::find(plate.meshImport.hiddenBodies.begin(), plate.meshImport.hiddenBodies.end(),
-                  static_cast<int>(i)) != plate.meshImport.hiddenBodies.end()) continue;
-    const auto& positions = plate.bodies[i].positions;
-    mesh.positions.insert(mesh.positions.end(), positions.begin(), positions.end());
-  }
-  const bool any = !mesh.positions.empty();
-  plate.mesh = any ? std::make_shared<const TriangleMesh>(std::move(mesh)) : nullptr;
-  plate.meshTriangles = any ? static_cast<int>(plate.mesh->positions.size() / 9) : 0;
-  plate.meshBounds = any ? std::optional(meshBoundsOf(*plate.mesh)) : std::nullopt;
-  separateSourceComponents(plate);
-  plate.result.reset();
-  plate.resultPresentationProvenance.reset();
-  resetLoopResult();
-}
-
 void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name) {
   const bool keepSettings = (plate.expectedMeshName.has_value() && *plate.expectedMeshName == name) ||
                             (plate.meshName.has_value() && *plate.meshName == name);
-  if (!keepSettings) plate.meshImport = MeshImportSettings{};
+  if (!keepSettings) {
+    plate.meshImport = MeshImportSettings{};
+    // E14/M4: a different mesh invalidates EVERY split-component index — the tagged ones as well
+    // as hiddenBodies. A tagged body falls back to an analytic box at its last resolved CAD
+    // bounds instead of silently re-binding to whichever part of the new assembly now has its
+    // index.
+    for (SourceBodySpec& body : plate.sourceBodies) body.component.reset();
+  }
 
   plate.rawImport = mesh;
   const DerivedImport derived = mesh ? deriveImportedMesh(*mesh, plate.meshImport) : DerivedImport{};
@@ -1721,6 +1711,19 @@ static void rederivePlateImport(PlateLabState& plate) {
   plate.loopResult.reset();
   plate.loopStationProvenance.clear();
   plate.loopStationSelected = 0;
+}
+
+// The full re-derive. With unchanged import settings it reproduces plate.bodies exactly (they are
+// a pure function of rawImport + meshImport), so a pure tag change keeps every component index
+// and world transform; when tagSourceBodyComponent has shown or hidden a component it re-centres
+// exactly as the Geometry card's own toggle (setMeshImport) does, so the session never differs
+// from a reopen of the saved design.
+void AppState::refreshSourceBodyGeometry() { rederivePlateImport(plate); }
+
+std::string AppState::emptyPlateImportReason() const {
+  if (!plate.rawImport || plate.mesh) return std::string();
+  return "Every visible imported component is hidden or tagged as a source body, so no plate "
+         "geometry remains. Leave the plate component visible and untagged.";
 }
 
 void AppState::setMeshImport(const MeshImportSettings& next) {

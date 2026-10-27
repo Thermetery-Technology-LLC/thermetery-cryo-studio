@@ -203,6 +203,14 @@ int runPlateE2eCommand(const Options& opts) {
   app.engineReady({});
   std::optional<cryo::app::PlateRunRequest> plateRun = app.beginRunPlate();
   if (!plateRun) {
+    // E14 (D-E14-18): an imported mesh whose every visible component is hidden or tagged leaves
+    // no plate geometry; name THAT rather than suggest the sample plate.
+    const std::string emptyImport = app.emptyPlateImportReason();
+    if (!emptyImport.empty()) {
+      std::fprintf(stderr, "plate-e2e: beginRunPlate returned nullopt: %s\n",
+                   emptyImport.c_str());
+      return 1;
+    }
     std::fprintf(stderr,
                  "plate-e2e: beginRunPlate returned nullopt (no mesh or engine busy; pass "
                  "--plate-use-sample)\n");
@@ -226,18 +234,25 @@ int runPlateE2eCommand(const Options& opts) {
       return 1;
     }
     std::optional<cryo::TriangleMesh> lowerMesh;
+    // E14/M4: the lowering side re-derives the import from the raw STL instead of borrowing the
+    // app's own split (app.plate.bodies / app.plate.mesh). Its components, plate-only mesh and
+    // CAD bounds then come from rawImport + the import settings alone, while its source bodies
+    // and tags come from the design file — so a stale split or a slip in the app's tag/hide
+    // bookkeeping can no longer MATCH itself by construction.
+    cryo::app::DerivedImport rederived;
     if (!opts.importStl.empty()) {
-      if (!app.plate.mesh) {
+      if (!app.plate.mesh || !app.plate.rawImport) {
         std::fprintf(stderr,
                      "plate-e2e: check-input-vs-lower: import produced no visible mesh\n");
         return 1;
       }
-      lowerMesh = *app.plate.mesh;
+      rederived = cryo::app::deriveImportedMesh(*app.plate.rawImport, app.plate.meshImport);
+      lowerMesh = rederived.merged;
     }
     const cryo::plate::DesignLowerResult lowered =
         cryo::plate::lowerDesign(design, std::move(lowerMesh),
-            app.plate.rawImport ? &app.plate.bodies : nullptr,
-            app.plate.rawImport ? &app.plate.meshImport.hiddenBodies : nullptr);
+            !opts.importStl.empty() ? &rederived.bodies : nullptr,
+            !opts.importStl.empty() ? &app.plate.meshImport.hiddenBodies : nullptr);
     if (!lowered.ok) {
       std::fprintf(stderr, "plate-e2e: lowerDesign: %s\n", lowered.error.c_str());
       return 1;

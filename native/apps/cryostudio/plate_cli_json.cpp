@@ -83,7 +83,6 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
       nlohmann::json e{{"id", b.id}, {"x", b.x}, {"y", b.y}, {"w", b.w},
                        {"d", b.d},   {"h", b.h}, {"power", b.power}};
       if (b.material.has_value()) e["material"] = *b.material;  // E13/P1, present-IFF-set
-      if (b.component.has_value()) e["component"] = *b.component;
       // E14/M1 (D-E14-3): heat regions must ride the canonical INPUT dump too, or
       // --check-input-vs-lower is blind to a lowering that drops them (the D-E13-9 argument,
       // one level down). Present-IFF-non-empty, the serializer's key order.
@@ -94,10 +93,16 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
                              {"w", g.w},   {"d", g.d}, {"h", g.h}, {"power", g.power}});
         e["regions"] = std::move(regions);
       }
+      // E14/M4 (D-E14-12): the component index, present-IFF-set, last like the serializer's
+      // key (the dump is a sorted nlohmann::json, so the order here is for the reader only).
+      if (b.component.has_value()) e["component"] = *b.component;
       arr.push_back(std::move(e));
     }
     json["sourceBodies"] = std::move(arr);
   }
+  // E14/M4: the resolved component meshes, present-IFF some body is tagged (the resolver leaves
+  // the vector empty otherwise), one slot per ORIGINAL split index — a hidden or untagged slot is
+  // null, so the indices --check-input-vs-lower compares stay the persisted ones.
   if (!input.sourceBodyComponents.empty()) {
     nlohmann::json components = nlohmann::json::array();
     for (const auto& c : input.sourceBodyComponents)

@@ -895,6 +895,34 @@ if(CRYO_BUILD_TESTS)
       --check-input-vs-lower)
   set_tests_properties("cryostudio::component_authoring_input" PROPERTIES LABELS "cpu;app")
 
+  # E14/M4 assembly gate: the same design + STL solved at 1 and 64 CPU threads (byte-compared),
+  # with the documented numbers pinned off the dump — 800 component cells carrying all 100 W, the
+  # 60 W region and the 30 W +z load on 100 cells each, 130 W total, no SOURCE_BODY_* or
+  # POWER_DROPPED warning. A mis-bound or unresolved component is only a warning, so the input
+  # parity above cannot see it (see component_authoring_e2e.cmake). COOLPROP-free.
+  add_test(NAME "cryostudio::component_authoring_e2e"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-authoring.design.json"
+                   "-DSTL=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
+                   "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/component_authoring_1.json"
+                   "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/component_authoring_2.json"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/component_authoring_e2e.cmake")
+  set_tests_properties("cryostudio::component_authoring_e2e" PROPERTIES LABELS "cpu;app")
+
+  # E14 (D-E14-18, refuse loudly): the same assembly with its plate component hidden, so the one
+  # visible component is the tagged die and NO plate geometry remains although an STL is loaded.
+  # The run must name that state, never "no mesh ... pass --plate-use-sample". The exit code is 1
+  # either way, so PASS_REGULAR_EXPRESSION (which ignores it) carries the gate.
+  add_test(NAME "cryostudio::component_no_plate_refusal"
+    COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-no-plate.design.json"
+      --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
+      --run-plate)
+  set_tests_properties("cryostudio::component_no_plate_refusal" PROPERTIES
+    LABELS "cpu;app"
+    PASS_REGULAR_EXPRESSION "hidden or tagged as a source body, so no plate geometry remains"
+    FAIL_REGULAR_EXPRESSION "pass --plate-use-sample")
+
   # N5.1 cycle-in-app gates (COOLPROP-guarded): load a canned demo, compile its graph to a
   # SystemSpec, solve it SYNC and ASYNC (the exe asserts async==sync byte-identical internally),
   # dump the canonical async SystemResult, then gate it against the committed wasm-cpu golden with

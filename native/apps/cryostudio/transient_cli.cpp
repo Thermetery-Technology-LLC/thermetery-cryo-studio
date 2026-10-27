@@ -778,6 +778,13 @@ int runTransientCommand(const Options& opts) {
   app.engineReady({});
   std::optional<cryo::app::PlateRunRequest> plateRun = app.beginRunPlate();
   if (!plateRun) {
+    // E14 (D-E14-18): name an import that left no plate geometry instead of "no mesh".
+    const std::string emptyImport = app.emptyPlateImportReason();
+    if (!emptyImport.empty()) {
+      std::fprintf(stderr, "transient: beginRunPlate returned nullopt: %s\n",
+                   emptyImport.c_str());
+      return 1;
+    }
     std::fprintf(stderr,
                  "transient: beginRunPlate returned nullopt (no mesh or engine busy — pass "
                  "--plate-use-sample or --import-stl)\n");

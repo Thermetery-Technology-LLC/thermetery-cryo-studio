@@ -642,6 +642,26 @@ int main() {
           "withDuplicatedBody: no room to tile -> +2/+2 clamped to the plate");
     check(withDuplicatedBody({}, 0, 0.06, 0.06).empty(),
           "withDuplicatedBody: an out-of-range index is a no-op");
+    // A component body's copy is an analytic box: a tagged copy would claim the original's
+    // voxels and always be dropped as SOURCE_BODY_OVERLAP.
+    cryo::SourceBodySpec tagged = die;
+    tagged.component = 3;
+    const std::vector<cryo::SourceBodySpec> dupTagged = withDuplicatedBody({tagged}, 0, 0.06, 0.06);
+    check(dupTagged.size() == 2 && dupTagged[0].component == 3 && !dupTagged[1].component &&
+              closeTo(dupTagged[1].x, 0.038, 12) && dupTagged[1].w == die.w,
+          "withDuplicatedBody: a component-backed source yields an untagged analytic copy");
+    // Region ids key the placement rows across ALL bodies, so the copy's are re-qualified.
+    cryo::SourceBodySpec zoned = die;
+    zoned.id = "gpu-1";
+    zoned.regions = {{"gpu-1.hot", 0, 0, 0, .004, .004, .001, 30},
+                     {"edge", .008, 0, 0, .004, .004, .001, 10}};
+    const std::vector<cryo::SourceBodySpec> dupZoned = withDuplicatedBody({zoned}, 0, 0.06, 0.06);
+    check(dupZoned.size() == 2 && dupZoned[0].regions[0].id == "gpu-1.hot" &&
+              dupZoned[0].regions[1].id == "edge" &&
+              dupZoned[1].regions[0].id == "gpu-1 copy.hot" &&
+              dupZoned[1].regions[1].id == "gpu-1 copy.edge" &&
+              dupZoned[1].regions[0].power == 30,
+          "withDuplicatedBody: copied region ids are re-qualified under the copy's id");
   }
   {
     // normalizeBodyIds: empty ids take the next free die N, left to right.
@@ -1038,6 +1058,26 @@ int main() {
     check(closeTo(layered[2].x, 12, 9) && closeTo(layered[2].y, 32, 9) &&
           layered[2].w == 4 && layered[2].d == 5 && layered[2].bodyIndex == 0 &&
           layered[2].regionIndex == 0, "regions: body-local metres to SVG millimetres and y flip");
+    // The full layering with an IHS, and the opt-in plan's side-face omission: a +x source does
+    // not lie in this XY view, so it gets no row (sourceIndex 1 is simply absent).
+    const cryo::IhsBlockSpec slab{0.005, 0.005, 0.04, 0.04, 3.0};
+    HeatSourceRect side = rect(0, 0, .01, .004, 10);
+    side.face = cryo::LoadFaceDir::PosX;
+    const std::vector<HeatSourceRect> mixed{rect(0, 0, .01, .01, 30), side};
+    const auto full = loadMapPaintPlan(slab, {b}, mixed, 60, 60, true);
+    check(full.size() == 5 && full[0].kind == LoadMapPaintKind::Plate &&
+              full[1].kind == LoadMapPaintKind::Ihs && full[2].kind == LoadMapPaintKind::Body &&
+              full[3].kind == LoadMapPaintKind::Region && full[4].kind == LoadMapPaintKind::Source &&
+              full[4].sourceIndex == 0,
+          "regions: plate -> IHS -> body -> region -> source; the +x source has no row");
+    check(closeTo(full[1].x, 5, 9) && closeTo(full[1].y, 15, 9) && closeTo(full[1].w, 40, 9) &&
+              closeTo(full[1].d, 40, 9) && closeTo(full[4].x, 0, 9) && closeTo(full[4].y, 50, 9) &&
+              closeTo(full[4].w, 10, 9) && closeTo(full[4].d, 10, 9),
+          "regions: IHS and source rows keep exact mm values and the y flip");
+    const auto fiveArg = loadMapPaintPlan(slab, {b}, mixed, 60, 60);
+    check(fiveArg.size() == 5 && fiveArg[3].kind == LoadMapPaintKind::Source &&
+              fiveArg[4].kind == LoadMapPaintKind::Source && fiveArg[4].sourceIndex == 1,
+          "regions: the 5-arg overload paints no region layer and keeps the +x source");
     AppState st;
     applySourceBodies(st, {b});
     auto regions = b.regions;
@@ -1047,10 +1087,57 @@ int main() {
     check(st.plateInputRevision == rev + 1 && st.plate.sourceBodies[0].power == 100,
           "regions: one invalidation; region watts partition body power, never add to total");
     const auto& normalized = st.plate.sourceBodies[0].regions;
-    check(normalized[0].id == "hot" && normalized[1].id == "region-1" &&
-          normalized[2].id == "region-2", "regions: empty and duplicate ids normalized deterministically");
+    check(normalized[0].id == "hot" && normalized[1].id == "die.hot" &&
+          normalized[2].id == "die.region-1",
+          "regions: a repeat is qualified by its body, an empty id becomes {body}.region-N");
     applyHeatRegions(st, 4, {});
     check(st.plateInputRevision == rev + 1, "regions: stale body index cannot edit another body");
+    const std::vector<cryo::HeatRegionSpec> unqualified =
+        normalizeRegionIds({{}, {"hot"}, {"hot"}, {"region-1"}});
+    check(unqualified[0].id == "region-2" && unqualified[1].id == "hot" &&
+              unqualified[2].id == "region-3" && unqualified[3].id == "region-1",
+          "regions: the one-arg form keeps the unqualified region-N spelling");
+  }
+  {
+    // Region ids key the engine's placement rows, so they must be unique across ALL bodies:
+    // the 3-D tool and "+ Add region" both seed an empty id on whichever body they target.
+    cryo::SourceBodySpec a;
+    a.id = "gpu-1"; a.w = .02; a.d = .02; a.h = .002; a.power = 100;
+    cryo::SourceBodySpec b = a;
+    b.id = "gpu-2"; b.x = .03;
+    AppState st;
+    applySourceBodies(st, {a, b});
+    cryo::HeatRegionSpec fresh;
+    fresh.w = .004; fresh.d = .004; fresh.h = .001; fresh.power = 20;
+    applyHeatRegions(st, 0, {fresh});
+    applyHeatRegions(st, 1, {fresh});
+    check(st.plate.sourceBodies[0].regions[0].id == "gpu-1.region-1" &&
+              st.plate.sourceBodies[1].regions[0].id == "gpu-2.region-1",
+          "regions: a seeded empty id is body-qualified, so two bodies never share it");
+    // A typed name another body already holds keeps the word, qualified by its own body; the
+    // other body's id is never rewritten.
+    cryo::HeatRegionSpec named = fresh;
+    named.id = "gpu-1.region-1";
+    applyHeatRegions(st, 1, {st.plate.sourceBodies[1].regions[0], named});
+    check(st.plate.sourceBodies[0].regions[0].id == "gpu-1.region-1" &&
+              st.plate.sourceBodies[1].regions[1].id == "gpu-2.gpu-1.region-1",
+          "regions: a name another body holds is qualified by the editing body");
+    // A loaded design that repeats an id across bodies is NOT rewritten by an unrelated edit;
+    // only the body whose regions are edited is normalized (against the other's ids).
+    std::vector<cryo::SourceBodySpec> repeated = st.plate.sourceBodies;
+    repeated[0].regions[0].id = "hot";
+    repeated[1].regions = {repeated[0].regions[0]};
+    st.plate.sourceBodies = repeated;  // as loadDesign adopts it
+    std::vector<cryo::SourceBodySpec> powered = st.plate.sourceBodies;
+    powered[0].power = 120;
+    applySourceBodies(st, powered);
+    check(st.plate.sourceBodies[0].regions[0].id == "hot" &&
+              st.plate.sourceBodies[1].regions[0].id == "hot",
+          "regions: an unrelated body edit leaves a loaded design's ids alone");
+    applyHeatRegions(st, 1, st.plate.sourceBodies[1].regions);
+    check(st.plate.sourceBodies[0].regions[0].id == "hot" &&
+              st.plate.sourceBodies[1].regions[0].id == "gpu-2.hot",
+          "regions: editing that body's regions qualifies its repeat");
   }
   return exitCode();
 }
