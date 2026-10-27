@@ -144,13 +144,18 @@ struct BodyPlacement {
     NoColumns,  ///< footprint selects no grid column
     NoMating,   ///< a footprint column has no plate solid above it
     NonPlanar,  ///< a footprint column's plate underside is not the bottom bbox plane (P0 limit)
-    Overlap,    ///< collides with an earlier body or plate
+    Overlap,    ///< collides with an earlier body
     ComponentUnresolved,  ///< missing/hidden runtime component mesh
-    ComponentNotAdjacent, ///< no six-neighbour connection to the plate
-    ComponentOutsideGrid  ///< extends outside the plate's XY lattice (never silently clipped)
+    ComponentNotAdjacent, ///< a voxel island with no six-neighbour connection to the plate
+    ComponentOutsideGrid, ///< extends outside the plate's XY lattice (never silently clipped)
+    ComponentEmpty,       ///< rasterizes to no voxel at this dx (thinner than half a voxel)
+    ComponentIntersectsPlate  ///< claims plate voxels (CAD interference)
   };
   Status status{Unplaced};
-  int64_t layers{0};  ///< ceil(h/dx), ≥ 1
+  /// ceil(h/dx) for a box; the realized k-extent of the rasterized mask for a component. ≥ 1.
+  int64_t layers{0};
+  /// Component bodies: columns whose jitter ladder never balanced (the MESH_PARITY signal).
+  int64_t parityColumns{0};
   std::vector<int64_t> cells;
   std::vector<int64_t> matingCells;
   /// One entry per derived face, in body-cell then -x,+x,-y,+y,-z,+z order.

@@ -582,11 +582,13 @@ BodyAugmentation augmentComponentBodies(
     }
     bounds[b] = meshBounds(mesh.positions);
     const Bounds& bb = bounds[b];
-    // f32 mesh vertices need the same relative extent tolerance as voxelize's gridDim.
+    // The origin is the plate's own f32 bbox minimum, so a flush min edge compares equal. The
+    // max edge is tested with the rounding voxelize used to size the plate: f32 can overshoot
+    // nx·dx by up to 1e-6·nx cells, and an edge flush with the plate's must round to nx too.
     const double eps = dx * 1e-6;
     if (bb.min[0] < grid.origin[0] - eps || bb.min[1] < grid.origin[1] - eps ||
-        bb.max[0] > grid.origin[0] + static_cast<double>(nx) * dx + eps ||
-        bb.max[1] > grid.origin[1] + static_cast<double>(ny) * dx + eps) {
+        boundedGridDim(bb.max[0] - grid.origin[0], dx) > nx ||
+        boundedGridDim(bb.max[1] - grid.origin[1], dx) > ny) {
       pl.status = BodyPlacement::ComponentOutsideGrid;
       continue;
     }
@@ -595,7 +597,6 @@ BodyAugmentation augmentComponentBodies(
     const double high = bb.max[2] - (grid.origin[2] + static_cast<double>(grid.nz) * dx);
     if (low > eps) below = std::max(below, boundedGridDim(low, dx));
     if (high > eps) above = std::max(above, boundedGridDim(high, dx));
-    pl.layers = boundedGridDim(bb.max[2] - bb.min[2], dx);
   }
   const int64_t nz = static_cast<int64_t>(grid.nz) + below + above;
   const int64_t total = boundedGridProduct(nx, ny, nz);
@@ -647,12 +648,14 @@ BodyAugmentation augmentComponentBodies(
     if (meshes[b] == nullptr) continue;
     BodyPlacement& pl = out.placements[b];
     std::vector<uint8_t> mask(static_cast<std::size_t>(total), 0);
-    rasterizeMeshInto(mask, *meshes[b], out.grid.origin[0], out.grid.origin[1],
-                      out.grid.origin[2], nx, ny, nz, dx);
+    pl.parityColumns = rasterizeMeshInto(mask, *meshes[b], out.grid.origin[0], out.grid.origin[1],
+                                         out.grid.origin[2], nx, ny, nz, dx).parityColumns;
+    bool intersectsPlate = false;
     bool overlap = false;
     for (int64_t c = 0; c < total; ++c) {
       if (mask[static_cast<std::size_t>(c)] == 0) continue;
-      if (out.grid.solid[static_cast<std::size_t>(c)] != 0) overlap = true;
+      if (plateMask[static_cast<std::size_t>(c)] != 0) intersectsPlate = true;
+      else if (out.grid.solid[static_cast<std::size_t>(c)] != 0) overlap = true;
       pl.cells.push_back(c);
       for (int64_t mate : neighbours(c)) {
         if (mate >= 0 && plateMask[static_cast<std::size_t>(mate)] != 0) {
@@ -661,8 +664,13 @@ BodyAugmentation augmentComponentBodies(
         }
       }
     }
+    // A sub-voxel part selects no cell centre: below grid resolution, not a detached island.
+    if (pl.cells.empty()) {
+      pl.status = BodyPlacement::ComponentEmpty;
+      continue;
+    }
     // Every connected part must meet the plate, not merely one part of a rasterized outline.
-    bool detached = pl.cells.empty();
+    bool detached = false;
     std::vector<int64_t> queue;
     for (int64_t start : pl.cells) {
       if (mask[static_cast<std::size_t>(start)] != 1) continue;
@@ -682,14 +690,19 @@ BodyAugmentation augmentComponentBodies(
       }
       if (!meetsPlate) detached = true;
     }
-    if (overlap || detached) {
-      pl.status = overlap ? BodyPlacement::Overlap : BodyPlacement::ComponentNotAdjacent;
+    if (intersectsPlate || overlap || detached) {
+      pl.status = intersectsPlate ? BodyPlacement::ComponentIntersectsPlate
+                  : overlap       ? BodyPlacement::Overlap
+                                  : BodyPlacement::ComponentNotAdjacent;
       pl.cells.clear();
       pl.matingCells.clear();
       pl.matingNeighbours.clear();
       continue;
     }
     pl.status = BodyPlacement::Placed;
+    // Realized through-thickness extent, not the CAD bbox: only centres strictly inside the mesh
+    // fill, so ceil(bbox h / dx) can over-count by one. Cells are ascending, hence k-sorted.
+    pl.layers = pl.cells.back() / nxny - pl.cells.front() / nxny + 1;
     for (int64_t c : pl.cells) out.grid.solid[static_cast<std::size_t>(c)] = 1;
     pl.regionDatum = std::array<double, 3>{bounds[b].min[0] - out.grid.origin[0],
                                           bounds[b].min[1] - out.grid.origin[1],

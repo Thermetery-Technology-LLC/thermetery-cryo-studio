@@ -24,8 +24,13 @@ bool pointInRegion(const cryo::PortRegion& r, double x, double y, double z);
 /// classifyVoids with the inlet/outlet regions sealing the exterior flood fill (void cells
 /// inside a port region are never traversed by the outside fill). Result length nx·ny·nz:
 /// CELL_SOLID=0, VOID_OUTSIDE=1, VOID_INTERNAL=2 (mirrors conduction faces.hpp constants).
+/// E14/M4: `plateTopLayer` (see resolvePorts) bounds the SEAL to layers below it, so a port
+/// region reaching above the plate never seals the room air a component grid adds there; that
+/// air floods as VOID_OUTSIDE exactly like the out-of-grid space of the component-free grid.
+/// Absent (and at plateTopLayer >= nz) the classification is the shipped one, byte for byte.
 std::vector<uint8_t> classifyVoidsSealed(const VoxelGrid& grid, const cryo::PortRegion& inlet,
-                                         const cryo::PortRegion& outlet);
+                                         const cryo::PortRegion& outlet,
+                                         std::optional<int64_t> plateTopLayer = std::nullopt);
 
 struct LabelComponentsResult {
   /// Per cell: component id (≥0) for VOID_INTERNAL cells, −1 otherwise. Length nx·ny·nz.
@@ -59,8 +64,10 @@ struct ResolvePortsResult {
 /// construction and can never carry refrigerant, so the leak scan skips `k < baseLayers`.
 /// baseLayers = 0 (every caller that places no body) ⇒ byte-identically the shipped scan.
 /// E14/M4: plateTopLayer is the first layer ABOVE the original plate in the augmented grid.
-/// Air introduced above an upper component is excluded symmetrically. Absent preserves the
-/// legacy upper boundary, including every analytic-box/IHS caller.
+/// Air introduced above an upper component is excluded symmetrically: neither a leaking cell
+/// nor the region cell beside it may lie at or above it (in the component-free grid neither
+/// exists). The orchestrators pass it whenever bodies are placed, where it equals nz unless a
+/// component added rows above; absent preserves the legacy upper boundary (IHS, no bodies).
 ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t>& cls,
                                 const std::vector<int32_t>& compId, int32_t count,
                                 const cryo::PortRegion& inlet, const cryo::PortRegion& outlet,

@@ -655,6 +655,11 @@ inline PreparedPlate preparePlate(
           }
         }
       }
+      // Tagged triangles left the plate mesh, so voxelize() never saw them: a component's own
+      // unbalanced columns report here, with the plate's code, or the diagnostic would vanish.
+      if (pl.parityColumns > 0)
+        warnings.push_back(W("MESH_PARITY", WarningSeverity::Warning,
+                             "Source body \"" + b.id + "\": component mesh may not be watertight"));
       switch (pl.status) {
         case BodyPlacement::Placed:
           anyPlaced = true;
@@ -687,13 +692,28 @@ inline PreparedPlate preparePlate(
           p.droppedPower += b.power;
           break;
         case BodyPlacement::ComponentNotAdjacent:
-        case BodyPlacement::ComponentOutsideGrid: {
-          const bool detached = pl.status == BodyPlacement::ComponentNotAdjacent;
-          const std::string msg = "Source body \"" + b.id + (detached
-              ? "\": every component voxel island must be face-adjacent to the plate; solve refused."
-              : "\": component extends outside the plate XY footprint; lateral grid expansion is unsupported; solve refused.");
-          warnings.push_back(W(detached ? "SOURCE_BODY_COMPONENT_NOT_ADJACENT"
-                                        : "SOURCE_BODY_COMPONENT_OUTSIDE_GRID", WarningSeverity::Critical, msg));
+        case BodyPlacement::ComponentOutsideGrid:
+        case BodyPlacement::ComponentEmpty:
+        case BodyPlacement::ComponentIntersectsPlate: {
+          // Each would drop a component's power AND its volume (tagged triangles already left
+          // the plate mesh), so each refuses loudly with its own reason (D-E14-18).
+          const char* code = "SOURCE_BODY_COMPONENT_OUTSIDE_GRID";
+          const char* why = "component extends outside the plate XY footprint; lateral grid "
+                            "expansion is unsupported";
+          if (pl.status == BodyPlacement::ComponentNotAdjacent) {
+            code = "SOURCE_BODY_COMPONENT_NOT_ADJACENT";
+            why = "every component voxel island must be face-adjacent to the plate";
+          } else if (pl.status == BodyPlacement::ComponentEmpty) {
+            code = "SOURCE_BODY_COMPONENT_EMPTY";
+            why = "component selects no voxel at this voxel size (thinner than half a voxel); "
+                  "lower the voxel size";
+          } else if (pl.status == BodyPlacement::ComponentIntersectsPlate) {
+            code = "SOURCE_BODY_COMPONENT_INTERSECTS_PLATE";
+            why = "component interpenetrates the plate geometry (CAD interference), so its "
+                  "volume would leave the solve";
+          }
+          const std::string msg = "Source body \"" + b.id + "\": " + why + "; solve refused.";
+          warnings.push_back(W(code, WarningSeverity::Critical, msg));
           p.refusal = gridResult(vox.grid, std::move(warnings), msg);
           return p;
         }
@@ -979,18 +999,28 @@ inline PreparedPlate preparePlate(
       warnings.push_back(W("LOAD_OUTSIDE_PLATE", WarningSeverity::Warning, "Heat source covers no solid column."));
       continue;
     }
-    // D-E14-18: M2 retires LOAD_FACE_UNSUPPORTED for all six PLATE faces; BODY-owned faces stay
-    // ±z until mesh-backed bodies land (M4). A side rect authored below the plate's bottom bbox
-    // plane is the only way to reach one (the datum compensation puts z >= 0 in plate rows), and
-    // the shipped plan-view SOURCE_BODY_RECT_OVERLAP refusal cannot see it. Refuse loudly.
-    if (faceLoad && faceDir < 4 && p.addedLayers > 0 && !p.anyComponentBody) {
+    // D-E14-18: M2 retires LOAD_FACE_UNSUPPORTED for all six PLATE faces and M4 for faces owned
+    // by a COMPONENT body (masked adiabatic, mated by derived six-neighbour faces). Side faces of
+    // an analytic box body or the IHS slab stay ±z. A side rect authored below the plate's bottom
+    // bbox plane is the only way to reach one (the datum compensation puts z >= 0 in plate rows),
+    // and the shipped plan-view SOURCE_BODY_RECT_OVERLAP refusal cannot see it. Decided per
+    // landed cell, so a component elsewhere in the design never un-refuses a box face.
+    if (faceLoad && faceDir < 4 && p.addedLayers > 0) {
       const int64_t nxny = static_cast<int64_t>(grid.nx) * static_cast<int64_t>(grid.ny);
       bool bodyOwned = false;
-      for (int64_t cell : cells)
-        if (cell / nxny < p.addedLayers) {
+      for (int64_t cell : cells) {
+        if (cell / nxny >= p.addedLayers) continue;
+        // Body cell lists are ascending (fixed scan order), so a binary search is exact.
+        const bool componentOwned =
+            std::any_of(p.bodyTracks.begin(), p.bodyTracks.end(), [cell](const BodyTrack& t) {
+              return t.body->component.has_value() &&
+                     std::binary_search(t.cells.begin(), t.cells.end(), cell);
+            });
+        if (!componentOwned) {
           bodyOwned = true;
           break;
         }
+      }
       // D-E14-7 companion: solve-for's bare-die peak walk reads a PUBLISHED result, from which
       // the addedLayers shift is not recoverable — so a side-face rect on ANY augmented
       // solve-for grid is refused here rather than silently measured on the wrong z row.
@@ -999,9 +1029,9 @@ inline PreparedPlate preparePlate(
         const std::string msg =
             "Heat source \"" + rect.label.value_or("unnamed") + "\": a " +
             std::string(cryo::toString(*rect.face)) +
-            " load on an augmented grid is not supported yet — body-owned faces stay +/-z until "
-            "mesh-backed bodies land (E14/M4), and a side-face datum is not recoverable inside "
-            "solve-for; solve refused.";
+            " load on an augmented grid is not supported here — the side faces of an analytic box "
+            "body or the IHS slab stay +/-z (tag an imported component to load its sides), and a "
+            "side-face datum is not recoverable inside solve-for; solve refused.";
         warnings.push_back(W("LOAD_FACE_UNSUPPORTED", WarningSeverity::Critical, msg));
         p.refusal = gridResult(grid, std::move(warnings), msg);
         return p;
@@ -1147,6 +1177,14 @@ inline PreparedPlate preparePlate(
     // Post-partition reporting, per body in input order then per region in input order: the
     // empty/quantized warnings and the present-IFF loadPlacements rows (D-E14-11).
     const double cellArea = grid.dx * grid.dx;
+    // A region's key is its id, so a design whose keys never collide keeps its bytes. Only a key
+    // already emitted in this block (an earlier rect row, or the same id on another body) is
+    // qualified as "<bodyId>.<regionId>", then "#2", "#3", ... in emission order — deterministic,
+    // and every row stays addressable. A linear scan: a block holds a handful of rows.
+    const auto keyTaken = [&p](const std::string& key) {
+      return std::any_of(p.loadPlacements.begin(), p.loadPlacements.end(),
+                         [&key](const cryo::LoadPlacementResult& row) { return row.key == key; });
+    };
     for (std::size_t bi = 0; bi < p.bodyTracks.size(); ++bi) {
       const BodyTrack& t = p.bodyTracks[bi];
       if (t.body->regions.empty() || t.cells.empty()) continue;
@@ -1154,8 +1192,12 @@ inline PreparedPlate preparePlate(
       for (std::size_t r = 0; r < t.body->regions.size(); ++r) {
         if (part.regionValid[r] == 0) continue;
         const cryo::HeatRegionSpec& g = t.body->regions[r];
-        const std::string key =
-            g.id.empty() ? (t.body->id + "#region" + std::to_string(r)) : g.id;
+        std::string key = g.id.empty() ? (t.body->id + "#region" + std::to_string(r)) : g.id;
+        if (keyTaken(key)) {
+          if (!g.id.empty()) key = t.body->id + "." + g.id;
+          const std::string stem = key;
+          for (int n = 2; keyTaken(key); ++n) key = stem + "#" + std::to_string(n);
+        }
         if (part.regionCellCount[r] == 0) {
           warnings.push_back(W("SOURCE_BODY_REGION_EMPTY", WarningSeverity::Warning,
                                "Source body \"" + t.body->id + "\": heat region \"" + key +

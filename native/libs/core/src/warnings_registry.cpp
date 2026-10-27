@@ -102,9 +102,11 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SOURCE_BODY_REGION_EMPTY", {kWarn}, "native simulate_prep.hpp"},          // region finer than a voxel; power dropped
       {"BAD_HEAT_REGION", {kWarn}, "native simulate_prep.hpp"},                   // non-finite/non-positive region geometry; skipped
       {"SOURCE_BODY_COMPONENT_UNRESOLVED", {kWarn}, "native simulate_prep.hpp"},  // component index names no imported component
-      {"SOURCE_BODY_COMPONENT_NOT_ADJACENT", {kCrit}, "native simulate_prep.hpp"},// component touches no other solid; would be dropped
+      {"SOURCE_BODY_COMPONENT_NOT_ADJACENT", {kCrit}, "native simulate_prep.hpp"},// a component voxel island is not face-adjacent to the plate; refuse
       {"SOURCE_BODY_COMPONENT_OUTSIDE_GRID", {kCrit}, "native simulate_prep.hpp"},// lateral extension would retranslate plate-local coordinates
-      {"LOAD_FACE_UNSUPPORTED", {kCrit}, "native simulate_prep.hpp"},             // a face the current lane cannot place on
+      {"SOURCE_BODY_COMPONENT_EMPTY", {kCrit}, "native simulate_prep.hpp"},       // component rasterizes to no voxel at this dx; refuse
+      {"SOURCE_BODY_COMPONENT_INTERSECTS_PLATE", {kCrit}, "native simulate_prep.hpp"}, // component claims plate voxels (CAD interference); refuse
+      {"LOAD_FACE_UNSUPPORTED", {kCrit}, "native simulate_prep.hpp"},             // a side load on an analytic box body / IHS slab face
       {"LOAD_FACE_NON_PLANAR", {kInfo}, "native faces.cpp"},                      // the landed cells follow a per-column skyline
       {"LOAD_FACE_UNWETTED", {kInfo}, "native simulate_prep.hpp"},                // a loaded face stopped being a cooled face
       {"LOAD_FOOTPRINT_QUANTIZED", {kWarn}, "native simulate_prep.hpp"},          // |landed - authored| / authored > 5 %

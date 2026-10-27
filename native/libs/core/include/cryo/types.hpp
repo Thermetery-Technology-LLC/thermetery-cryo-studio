@@ -283,6 +283,23 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // native ledger gates `coupled::coupled_golden` / `cpu::conduction_golden` pass unchanged.
 // NATIVE_ENGINE_VERSION stays native-0.3.0 and COUPLED_ENGINE_VERSION stays coupled-0.9.0; THE
 // NEXT BUMP statement above is unchanged.
+//   E14/M4 addendum (feat/e14-completion, D-E14-14/15) — recorded in this entry because M4
+// touches engine code and must not be read as silently inheriting M0's reasoning. ONE BEHAVIOUR
+// CHANGE reaches inputs main already accepted: a BOX source body carrying `regions` (M1, shipped
+// in v0.10.0) whose augmentation crosses maxTotalCells or maxSolidCells now REFUSES with
+// GRID_CAP_EXCEEDED_AFTER_AUGMENT (voxelize.cpp augmentGridForBodies `e14Caps`, simulate_prep.hpp)
+// where main solved it through the cap hole. That is D-E14-14's planned behaviour, gated exactly
+// as the kickoff states (regions OR components) and landing with M4. Not a bump: the population
+// is an opt-in E14 input — `regions` is E14's own field, and only a design that authored one is
+// re-checked — so no pre-E14 input's output moves. Region-free box bodies and the IHS augment keep
+// the hole bit-for-bit (component_body_test "equal-extent legacy box still succeeds with same
+// cap"); closing it for them remains the separate version event D-E14-14 names. Two TEXT-only
+// changes, no number moves: LOAD_FACE_UNSUPPORTED keeps its code, severity and every refusal it
+// made on box/IHS faces, with the stale "until E14/M4" wording replaced; and a heat-region
+// placement key is qualified ("<bodyId>.<regionId>", then "#n") ONLY when it would repeat a key
+// already emitted in the same loadPlacements block, so non-colliding designs (every committed
+// fixture) keep their bytes. NATIVE_ENGINE_VERSION stays native-0.3.0; THE NEXT BUMP statement
+// above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
@@ -747,11 +764,18 @@ inline constexpr const char* toString(LoadFaceDir f) {
 /// survives a body drag and matches how a die is dimensioned on a package drawing. Membership uses
 /// the body fill's eps-EXCLUSIVE convention (D-E14-16). Power is absolute WATTS (D-E14-4): Σ over a
 /// body's regions must be ≤ the body's power, and oversubscription REFUSES.
+/// For a mesh-backed component body (`SourceBodySpec::component`, E14/M4) the datum is the
+/// component's CAD bbox instead: x/y from its min corner and z DOWNWARD from its MAX z
+/// (heat_region.hpp partitionBodyRegions `componentDatum`). A component has no single mating
+/// plane; for one ABOVE the plate, z = 0 is therefore the face farthest from the plate.
+/// Membership still intersects the component's actual voxel outline.
 struct HeatRegionSpec {
   std::string id;
   double x{0};      ///< body-local min-corner x, m.
   double y{0};      ///< body-local min-corner y, m.
-  double z{0};      ///< depth below the mating plane, m (0 = at the plate interface).
+  /// Depth, m, measured downward from the body's top datum: below the mating plane for a box
+  /// body (0 = at the plate interface); below the CAD bbox max z for a component body.
+  double z{0};
   double w{0};      ///< x extent, m.
   double d{0};      ///< y extent, m.
   double h{0};      ///< z extent, m.
@@ -1426,13 +1450,16 @@ struct TecStageResult {
 
 /// E13 (D-E13-5): per-body readouts, present IFF the input carried sourceBodies. Temperatures are
 /// the SOLVED body field. Two tiers, named by `fidelity`:
-///   "p0-geometry"   — no body material and no interface: the body solves at plate k with a
-///                     perfect mating contact; interfaceDrop = 0, junctionTemp = TpeakBody.
+///   "p0-geometry"   — no body material, no interface and no component outline: the body solves
+///                     at plate k with a perfect mating contact; interfaceDrop = 0,
+///                     junctionTemp = TpeakBody.
 ///   "p1-in-matrix"  — E13/P1 (D-E13-4/6/7): body materials and/or interfaces ARE in the matrix
-///                     (per-face conductances). `interfaceDrop` is then RECOVERED from the solved
-///                     mating-face fluxes (mean over faces of q_f·R″_eff·1e-6/dx²), which by
-///                     conservation equals q″·R″_eff·1e-6 to solver tolerance; `junctionTemp` =
-///                     TpeakBody (the drop already lives in the field).
+///                     (per-face conductances), or the body is a mesh-backed component (E14/M4)
+///                     whose own outline and derived mating faces are. With an interface,
+///                     `interfaceDrop` is then RECOVERED from the solved mating-face fluxes (mean
+///                     over faces of q_f·R″_eff·1e-6/dx²), which by conservation equals
+///                     q″·R″_eff·1e-6 to solver tolerance; `junctionTemp` = TpeakBody (the drop
+///                     already lives in the field).
 struct SourceBodyResult {
   std::string id;
   double appliedPower{0};  ///< W scattered into the body's cells (0 when the body was excluded).

@@ -688,10 +688,10 @@ void sideFaceDatumStability() {
 }
 
 void sideFaceOnABodyRowIsRefused() {
-  // D-E14-18: body-owned faces stay ±z until M4. A side rect authored BELOW the plate's bottom
-  // bbox plane is the only way to reach one, and the shipped plan-view SOURCE_BODY_RECT_OVERLAP
-  // refusal cannot see it — so it must refuse here, loudly, rather than land heat on a face the
-  // operator has no mating model for.
+  // D-E14-18: an analytic box body's faces stay ±z (M4 retired the refusal for component-owned
+  // faces only). A side rect authored BELOW the plate's bottom bbox plane is the only way to
+  // reach one, and the shipped plan-view SOURCE_BODY_RECT_OVERLAP refusal cannot see it — so it
+  // must refuse here, loudly, rather than land heat on a face the operator has no mating model for.
   cryo::PlateSimInput in;
   in.mesh = cp::generateWaterblockMesh(0.02, 0.02, 0.006, 0.004, 0.002, 0.018, 0.002, 0.004);
   in.voxelSize = 1e-3;
@@ -772,13 +772,21 @@ class AmbientFaceAuditBackend final : public cc::ConductionBackend {
   std::map<int64_t, int> expected_;
 };
 
-void channelFaceLoadsExcludeAmbient() {
-  const nlohmann::json fixture =
-      ct::loadModuleCase("couple", "couple-sample-plate-synthetic").at("inputs");
-  const cryo::SatTable sat = fixture.at("satTable").get<cryo::SatTable>();
-  // Constant properties make the single-phase and supercritical fixtures independent
-  // of CoolProp. Only boundary ownership is under test; no correlation pins change.
+// The E1 sample-plate rig in all three channel phases, CoolProp-free: the committed fixture
+// SatTable for two-phase, and constant properties shared by the single-phase and supercritical
+// tables. Only boundary ownership is under test; no correlation pins change.
+struct ChannelRig {
+  nlohmann::json fixture;
+  cryo::SatTable sat;
   cryo::LiquidPropTable liquid;
+  cryo::SupercriticalPropTable sc;
+};
+
+ChannelRig channelRig() {
+  ChannelRig rig;
+  rig.fixture = ct::loadModuleCase("couple", "couple-sample-plate-synthetic").at("inputs");
+  rig.sat = rig.fixture.at("satTable").get<cryo::SatTable>();
+  cryo::LiquidPropTable& liquid = rig.liquid;
   liquid.fluid = "TESTLIQUID";
   liquid.pressure = 300000.0;
   liquid.Tsat = 372.76;
@@ -791,7 +799,7 @@ void channelFaceLoadsExcludeAmbient() {
     liquid.k.push_back(0.6);
     liquid.cp.push_back(4180.0);
   }
-  cryo::SupercriticalPropTable sc;
+  cryo::SupercriticalPropTable& sc = rig.sc;
   sc.fluid = "TESTSC";
   sc.pressure = 8e6;
   sc.Pcrit = 7.3773e6;
@@ -804,30 +812,43 @@ void channelFaceLoadsExcludeAmbient() {
   sc.mu = liquid.mu;
   sc.k = liquid.k;
   sc.cp = liquid.cp;
+  return rig;
+}
+
+cryo::PlateSimInput channelRigInput(const ChannelRig& rig, cryo::ChannelPhase phase) {
+  cryo::PlateSimInput in;
+  in.mesh = cp::generateSamplePlate();
+  in.voxelSize = 1e-3;
+  in.material = cryo::PlateMaterial{"Copper", 390.0};
+  in.hCoolant = 5000.0;
+  in.Tcoolant = phase == cryo::ChannelPhase::TwoPhase ? 250.0 : 300.0;
+  in.wettedMode = cryo::WettedMode::InternalChannels;
+  in.hAmbient = 100.0;
+  in.Tambient = 290.0;
+  in.channels = rig.fixture.at("channels").get<cryo::ChannelFlowSpec>();
+  in.channels->phase = phase;
+  if (phase != cryo::ChannelPhase::TwoPhase) {
+    in.channels->refrigerant = rig.liquid.fluid;
+    in.channels->inletTemperature = 300.0;
+    in.channels->inletEnthalpy = 141800.0;
+  }
+  if (phase == cryo::ChannelPhase::Supercritical) {
+    in.channels->refrigerant = rig.sc.fluid;
+    in.channels->inletPressure = rig.sc.pressure;
+  }
+  return in;
+}
+
+void channelFaceLoadsExcludeAmbient() {
+  const ChannelRig rig = channelRig();
+  const cryo::SatTable& sat = rig.sat;
+  const cryo::LiquidPropTable& liquid = rig.liquid;
+  const cryo::SupercriticalPropTable& sc = rig.sc;
   for (const cryo::ChannelPhase phase : {cryo::ChannelPhase::TwoPhase,
                                         cryo::ChannelPhase::SinglePhase,
                                         cryo::ChannelPhase::Supercritical}) {
     for (const cryo::LoadFaceDir face : {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::NegX}) {
-      cryo::PlateSimInput in;
-      in.mesh = cp::generateSamplePlate();
-      in.voxelSize = 1e-3;
-      in.material = cryo::PlateMaterial{"Copper", 390.0};
-      in.hCoolant = 5000.0;
-      in.Tcoolant = phase == cryo::ChannelPhase::TwoPhase ? 250.0 : 300.0;
-      in.wettedMode = cryo::WettedMode::InternalChannels;
-      in.hAmbient = 100.0;
-      in.Tambient = 290.0;
-      in.channels = fixture.at("channels").get<cryo::ChannelFlowSpec>();
-      in.channels->phase = phase;
-      if (phase != cryo::ChannelPhase::TwoPhase) {
-        in.channels->refrigerant = liquid.fluid;
-        in.channels->inletTemperature = 300.0;
-        in.channels->inletEnthalpy = 141800.0;
-      }
-      if (phase == cryo::ChannelPhase::Supercritical) {
-        in.channels->refrigerant = sc.fluid;
-        in.channels->inletPressure = sc.pressure;
-      }
+      cryo::PlateSimInput in = channelRigInput(rig, phase);
       in.load.sources.push_back(
           face == cryo::LoadFaceDir::PosZ
               ? faceRect(face, 0.010, 0.010, 0.040, 0.040, 100.0, "top")
@@ -844,6 +865,35 @@ void channelFaceLoadsExcludeAmbient() {
       check(r.loadPlacements.has_value() && r.loadPlacements->size() == 1 && r.totalPower == 100.0,
             "channels/face: footprint reporting and applied power survive dispatch");
     }
+  }
+}
+
+// E14/M4: an upper component adds room-air rows above the sample ports, which are authored
+// flush with the plate top. The original plate's upper bound reaches the port seal and leak
+// scan through a SEPARATE assignment per phase (simulate.cpp), so every phase is pinned here —
+// source_body_test covers the single-phase branch alone.
+void channelsUpperComponentAllPhases() {
+  const ChannelRig rig = channelRig();
+  for (const cryo::ChannelPhase phase : {cryo::ChannelPhase::TwoPhase,
+                                        cryo::ChannelPhase::SinglePhase,
+                                        cryo::ChannelPhase::Supercritical}) {
+    cryo::PlateSimInput in = channelRigInput(rig, phase);
+    cryo::SourceBodySpec body{"gpu", 0.020, 0.020, 0.020, 0.020, 0.002, 100.0};
+    body.component = 0;
+    body.material = cryo::PlateMaterial{"Silicon", 150.0};
+    in.sourceBodies.push_back(body);
+    in.sourceBodyComponents.push_back(cp::makeBoxMesh({0.020, 0.020, 0.008}, {0.040, 0.040, 0.010}));
+    in.interfaces.push_back({"gpu", "plate", 20.0});
+    const cryo::PlateSimResult r = cp::simulatePlate(in, rig.sat, nullptr, {}, rig.liquid, rig.sc);
+    const std::string tag = "m4/" + std::string(phase == cryo::ChannelPhase::TwoPhase       ? "two-phase"
+                                                : phase == cryo::ChannelPhase::SinglePhase ? "single-phase"
+                                                                                           : "supercritical");
+    check(countCode(r, "CHANNEL_PORT_LEAK") == 0,
+          tag + ": room air above an upper component is not a port leak");
+    check(r.ok && r.channels.has_value() && r.channels->phase.value_or(cryo::ChannelPhase::TwoPhase) == phase,
+          tag + ": the requested coupled phase solves (no E0 fallback)");
+    check(r.grid.nz == 10 && r.sourceBodies.has_value() && r.sourceBodies->at(0).cellCount == 800,
+          tag + ": 800 component cells above the eight plate layers");
   }
 }
 
@@ -1262,6 +1312,7 @@ int main() {
     sideFaceOnABodyRowIsRefused();
     faceLoadsAboveAnUndersideBody();
     channelFaceLoadsExcludeAmbient();
+    channelsUpperComponentAllPhases();
     skylineOnASteppedFace();
     overhangReportsQuantization();
     ramCase();
