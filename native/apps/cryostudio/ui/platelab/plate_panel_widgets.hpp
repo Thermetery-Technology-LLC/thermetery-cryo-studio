@@ -47,6 +47,9 @@ void hintText(const std::string& s);
 void warnText(const std::string& s);
 void errorText(const std::string& s);
 
+/// A sentence-length tooltip: ImGui::SetTooltip never wraps, so a long reason runs off-screen.
+void wrappedTooltip(const std::string& s);
+
 bool checkboxLine(const char* imguiId, const std::string& text, bool& value,
                   const char* tooltip = nullptr);
 

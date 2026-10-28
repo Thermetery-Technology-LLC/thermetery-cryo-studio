@@ -46,6 +46,14 @@ void hintText(const std::string& s) { styledWrapped(s, kMuted); }
 void warnText(const std::string& s) { styledWrapped(s, kWarn); }
 void errorText(const std::string& s) { styledWrapped(s, kDanger); }
 
+void wrappedTooltip(const std::string& s) {
+  ImGui::BeginTooltip();
+  ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+  ImGui::TextUnformatted(s.c_str());
+  ImGui::PopTextWrapPos();
+  ImGui::EndTooltip();
+}
+
 // .pl-check / .vp-check: a checkbox with its label on the same line, optional tooltip on
 // either the box or the label (title attribute on the wrapping <label>).
 bool checkboxLine(const char* imguiId, const std::string& text, bool& value,

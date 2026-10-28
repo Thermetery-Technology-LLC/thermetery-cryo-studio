@@ -331,6 +331,15 @@ std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
 /// pins the six values so a native-only edit fails loudly instead of desyncing from the web (ui#3).
 cryo::TecStageSpec defaultTecStageSpec();
 
+/// E14 (D-E14-18): the disabled Run / Auto-propose / Run-loop tooltip when no plate mesh exists —
+/// AppState::emptyPlateImportReason when an import left no plate geometry (every visible
+/// component hidden or tagged as a source body), otherwise "Load a mesh first".
+std::string noPlateTooltip(const cryo::app::AppState& st);
+/// The Heat load map card's line while no plate mesh exists: the same reason (then the default
+/// footprint the map falls back to) after such an import, otherwise "No mesh loaded — editing on
+/// a default 60 × 60 mm footprint."
+std::string noPlateLoadMapNote(const cryo::app::AppState& st);
+
 // --------------------------------------------------------------------------------------------
 // E13/P2 (D-E13-18) 3-D source-body ADVISORIES — pre-solve text, never a disabled control.
 //
@@ -387,7 +396,12 @@ std::string sourceBodyGeometryLabel(const cryo::app::PlateLabState& plate, std::
 /// \"<id>\")" for the first OTHER body already tagging it.
 std::string sourceBodyComponentChoice(const cryo::app::PlateLabState& plate, std::size_t index,
                                       std::size_t component);
-/// The line under a placed component body: its dimensions are the component's bounds.
+/// The tooltip on a combo entry whose component is hidden: choosing it un-hides the component
+/// (tagSourceBodyComponent). nullopt for a visible component.
+std::optional<std::string> sourceBodyComponentChoiceNote(const cryo::app::PlateLabState& plate,
+                                                         std::size_t component);
+/// The line under a placed component body: its dimensions are the component's bounds, and what
+/// "Analytic box" (hide the component, hang a box from the plate underside) and re-selecting do.
 const char* sourceBodyComponentBoundsNote();
 
 // --------------------------------------------------------------------------------------------

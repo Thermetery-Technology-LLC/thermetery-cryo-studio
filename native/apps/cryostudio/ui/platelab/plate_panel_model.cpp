@@ -607,6 +607,20 @@ std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
   return std::nullopt;
 }
 
+// --- E14 (D-E14-18) no-plate wording (pure; see the header) -----------------------------------
+
+std::string noPlateTooltip(const cryo::app::AppState& st) {
+  std::string reason = st.emptyPlateImportReason();
+  return reason.empty() ? std::string("Load a mesh first") : reason;
+}
+
+std::string noPlateLoadMapNote(const cryo::app::AppState& st) {
+  const std::string reason = st.emptyPlateImportReason();
+  if (reason.empty())
+    return "No mesh loaded \xE2\x80\x94 editing on a default 60 \xC3\x97 60 mm footprint.";
+  return reason + " Editing on a default 60 \xC3\x97 60 mm footprint.";
+}
+
 // --- E13/P2 (D-E13-18) 3-D source-body advisories (pure; see the header) ----------------------
 
 namespace {
@@ -771,8 +785,18 @@ std::string sourceBodyComponentChoice(const cryo::app::PlateLabState& plate, std
   return label;
 }
 
+std::optional<std::string> sourceBodyComponentChoiceNote(const cryo::app::PlateLabState& plate,
+                                                         std::size_t component) {
+  const auto& hidden = plate.meshImport.hiddenBodies;
+  if (std::find(hidden.begin(), hidden.end(), static_cast<int>(component)) == hidden.end())
+    return std::nullopt;
+  return std::string("Hidden in Geometry. Selecting it shows the component again.");
+}
+
 const char* sourceBodyComponentBoundsNote() {
-  return "Dimensions show the component bounds. Select Analytic box to author dimensions.";
+  return "Dimensions show the component bounds. Analytic box hides the component and hangs a "
+         "box of these dimensions from the plate underside (a component above the plate moves "
+         "beneath it); selecting the component again restores it.";
 }
 
 // --------------------------------------------------------------------------------------------

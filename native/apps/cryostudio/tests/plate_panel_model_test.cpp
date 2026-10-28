@@ -35,6 +35,22 @@ int main() {
         "wetted help is pinned");
   const std::array<std::array<double, 3>, 2> bounds{{{0.0, 0.0, 0.0},
                                                      {0.010, 0.020, 0.030}}};
+  {
+    // E14 (D-E14-18): an import that left no plate geometry names the reason on every run
+    // surface; no import (or a live plate) keeps the plain no-mesh wording.
+    cryo::app::AppState noImport;
+    check(noPlateTooltip(noImport) == "Load a mesh first" &&
+              noPlateLoadMapNote(noImport) ==
+                  "No mesh loaded \xE2\x80\x94 editing on a default 60 \xC3\x97 60 mm footprint.",
+          "no import keeps the plain no-mesh tooltip and load-map line");
+    cryo::app::AppState emptied;
+    emptied.plate.rawImport = std::make_shared<const cryo::TriangleMesh>();  // import, no plate mesh
+    const std::string reason = emptied.emptyPlateImportReason();
+    check(!reason.empty() && noPlateTooltip(emptied) == reason &&
+              noPlateLoadMapNote(emptied) ==
+                  reason + " Editing on a default 60 \xC3\x97 60 mm footprint.",
+          "an import with every component hidden or tagged shows the app's reason instead");
+  }
   check(estimateGridCells(bounds, 0.001) == std::optional<double>(6000.0) &&
             formatGridCells(6000.0) == "6 k" && fromGs(5.0) == 0.005,
         "grid and display-unit helpers are pinned");
@@ -1136,9 +1152,19 @@ int main() {
               sourceBodyComponentChoice(tagPlate, 0, 0) == "Component 0 (tagged by \"b\")" &&
               sourceBodyComponentChoice(tagPlate, 4, 1) == "Component 1 (hidden) (tagged by \"c\")",
           "combo entries show hidden and already-tagged components");
+    // Analytic box now HIDES the component and hangs the box from the plate underside; the
+    // hint says so, and the hidden combo entry says choosing it shows the component again.
     check(std::string(sourceBodyComponentBoundsNote()) ==
-              "Dimensions show the component bounds. Select Analytic box to author dimensions.",
+              "Dimensions show the component bounds. Analytic box hides the component and hangs "
+              "a box of these dimensions from the plate underside (a component above the plate "
+              "moves beneath it); selecting the component again restores it.",
           "component bounds note pinned");
+    check(!sourceBodyComponentChoiceNote(tagPlate, 0) &&
+              sourceBodyComponentChoiceNote(tagPlate, 1) ==
+                  std::optional<std::string>(
+                      "Hidden in Geometry. Selecting it shows the component again.") &&
+              !sourceBodyComponentChoiceNote(tagPlate, 7),
+          "only a hidden component's combo entry carries the shows-it-again note");
     tagPlate.bodies.clear();  // a mesh replace clears the split; the tag survives
     check(sourceBodyComponentNote(tagPlate, 0).has_value(),
           "a cleared import leaves the tagged body unresolved");

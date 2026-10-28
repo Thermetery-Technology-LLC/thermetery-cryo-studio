@@ -201,7 +201,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
 
   // ---- no-mesh hint ----
   if (!hasMesh) {
-    textColored(kMuted, "No mesh loaded — editing on a default 60 × 60 mm footprint.");
+    // E14 (D-E14-18): an import whose every visible component is hidden or tagged says so; the
+    // reason is a sentence, so it wraps.
+    ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+    ImGui::TextWrapped("%s", noPlateLoadMapNote(st).c_str());
+    ImGui::PopStyleColor();
   }
 
   // ============================================================================
@@ -1257,7 +1261,14 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       }
       for (std::size_t component = 0; component < st.plate.bodies.size(); ++component) {
         const std::string label = sourceBodyComponentChoice(st.plate, i, component);
-        if (!ImGui::Selectable(label.c_str(), bodies[i].component == static_cast<int>(component))) continue;
+        const bool picked =
+            ImGui::Selectable(label.c_str(), bodies[i].component == static_cast<int>(component));
+        // A hidden component's entry says that choosing it shows it again.
+        if (const std::optional<std::string> choiceNote =
+                sourceBodyComponentChoiceNote(st.plate, component);
+            choiceNote && ImGui::IsItemHovered())
+          plate_panel_detail::wrappedTooltip(*choiceNote);
+        if (!picked) continue;
         ca::tagSourceBodyComponent(st, i, static_cast<int>(component));
         bodies = st.plate.sourceBodies;
       }

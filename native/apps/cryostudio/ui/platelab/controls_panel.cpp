@@ -322,7 +322,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     // AllowWhenDisabled: the web keeps the title tooltip while disabled (N5.2 precedent).
     if (!presentation.canAutoPropose &&
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("Load a mesh first");
+      wrappedTooltip(noPlateTooltip(st));
     }
     if (!presentation.canAutoPropose) ImGui::EndDisabled();
     ImGui::SameLine();
@@ -1092,7 +1092,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       runRequested = true;
     }
     if (!plate.mesh && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("Load a mesh first");
+      wrappedTooltip(noPlateTooltip(st));
     }
     if (!canRun) ImGui::EndDisabled();
 
