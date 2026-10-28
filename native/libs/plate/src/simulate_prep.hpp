@@ -527,6 +527,13 @@ inline PreparedPlate preparePlate(
     // ALSO land every eps-inclusive loaded column on an eps-exclusive slab-fill column — an
     // edge-flush source would otherwise load the lifted plate base (z-level mixing). Column
     // geometry (nx/ny/dx) is identical before and after augmentation. Mirror of index.ts.
+    // LIMITATION (recorded, accepted — shipped M2 behaviour, left as is): this loop, like the
+    // `onSlab` classification below, holds EVERY rect's raw x/y/w/d to the slab's plan footprint,
+    // face loads included. A +z rect (the far side from the slab) or a ±x/±y rect (whose x/y are
+    // face-local (y,z)/(x,z)) is thus compared on the wrong plane: it can draw a spurious
+    // IHS_PARTIAL_OVERLAP refusal or an "on-slab" MeshedContact decoration. 3-D load authoring
+    // mirrors it (region_editor_model loadPlanRefusal, loadmap classifyRectSlab) so the editor
+    // never offers what this prep refuses; skipping face loads here would move shipped refusals.
     bool anyPartial = false;
     for (const cryo::HeatSourceRect& rect : input.load.sources) {
       if (!(rect.w > 0) || !(rect.d > 0)) continue;
