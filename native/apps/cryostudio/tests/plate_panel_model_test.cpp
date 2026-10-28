@@ -50,6 +50,15 @@ int main() {
               noPlateLoadMapNote(emptied) ==
                   reason + " Editing on a default 60 \xC3\x97 60 mm footprint.",
           "an import with every component hidden or tagged shows the app's reason instead");
+    // The Geometry card's line and the channels card's hint follow the same rule; each keeps its
+    // own plain wording byte-for-byte when there is no import.
+    check(noPlateGeometryHint(noImport) ==
+                  "No mesh loaded. Import an STL (base at z-min carries the heat load)." &&
+              noPlateChannelsHint(noImport) ==
+                  "Load a mesh to designate ports and run the per-channel march.",
+          "no import keeps the Geometry and channels cards' plain no-mesh wording");
+    check(noPlateGeometryHint(emptied) == reason && noPlateChannelsHint(emptied) == reason,
+          "an import with every component hidden or tagged shows the app's reason on both");
   }
   check(estimateGridCells(bounds, 0.001) == std::optional<double>(6000.0) &&
             formatGridCells(6000.0) == "6 k" && fromGs(5.0) == 0.005,

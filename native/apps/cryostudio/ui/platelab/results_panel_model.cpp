@@ -222,15 +222,22 @@ PlateForwardLoopView presentForwardLoop(const cryo::CoupledForwardLoop& loop, do
   return PlateForwardLoopView{"Pool state (at " + fmt(totalPower, 0) + " W)", std::move(rows)};
 }
 
+// The no-result line. An import that left no plate geometry says why instead of asking for a mesh
+// the user has already loaded (AppState::emptyPlateImportReason, passed in by the panel).
+std::string noResultMessage(bool running, std::string_view noPlateReason) {
+  if (running) return kSolving;
+  return "No plate result yet. " +
+         (noPlateReason.empty() ? std::string("Load a mesh and run the plate sim.")
+                                : std::string(noPlateReason));
+}
+
 }  // namespace
 
 PlateResultsView presentPlateResults(
     const cryo::PlateSimResult* result, bool running,
-    const cryo::app::PlateResultPresentationProvenance* provenance) {
-  if (result == nullptr) {
-    return PlateResultsEmptyView{
-        running ? kSolving : "No plate result yet. Load a mesh and run the plate sim."};
-  }
+    const cryo::app::PlateResultPresentationProvenance* provenance,
+    std::string_view noPlateReason) {
+  if (result == nullptr) return PlateResultsEmptyView{noResultMessage(running, noPlateReason)};
   if (!result->ok) {
     return PlateResultsFailedView{result->error.value_or("Unknown error"), result->warnings};
   }
@@ -723,16 +730,16 @@ std::optional<PlateApplyStatusPresentation> presentPlateApplyStatus(
 const PlateResultsView& presentPlateResultsCached(
     PlateResultsPresentationCache& cache,
     const std::shared_ptr<const cryo::PlateSimResult>& result, bool running,
-    const cryo::app::PlateResultPresentationProvenance* provenance) {
+    const cryo::app::PlateResultPresentationProvenance* provenance,
+    std::string_view noPlateReason) {
   if (!result) {
     cache.owner.reset();
-    const std::string wanted =
-        running ? kSolving : "No plate result yet. Load a mesh and run the plate sim.";
+    const std::string wanted = noResultMessage(running, noPlateReason);
     const auto* empty = cache.view.has_value()
                             ? std::get_if<PlateResultsEmptyView>(&*cache.view)
                             : nullptr;
     if (empty == nullptr || empty->message != wanted) {
-      cache.view = presentPlateResults(nullptr, running, nullptr);
+      cache.view = presentPlateResults(nullptr, running, nullptr, noPlateReason);
     }
     return *cache.view;
   }

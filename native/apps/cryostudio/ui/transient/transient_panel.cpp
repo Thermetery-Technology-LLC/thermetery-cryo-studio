@@ -163,7 +163,8 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
   const bool matCapable = cryo::app::materialTransientCapable(st.plate.material);
   // [QW-6] the store already holds the saved design's mesh name — the no-mesh reason names it.
   const TransientRunGate gate = transientRunGate(d, hasMesh, hasLoad, matCapable, live.running,
-                                                 st.plate.expectedMeshName);
+                                                 st.plate.expectedMeshName,
+                                                 st.emptyPlateImportReason());
 
   if (!live.running) ui.cancelRequested = false;
   if (live.running) {

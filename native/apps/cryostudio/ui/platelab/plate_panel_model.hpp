@@ -339,6 +339,12 @@ std::string noPlateTooltip(const cryo::app::AppState& st);
 /// footprint the map falls back to) after such an import, otherwise "No mesh loaded — editing on
 /// a default 60 × 60 mm footprint."
 std::string noPlateLoadMapNote(const cryo::app::AppState& st);
+/// The Geometry card's line when it has no mesh to describe: the same reason, otherwise "No mesh
+/// loaded. Import an STL (base at z-min carries the heat load)."
+std::string noPlateGeometryHint(const cryo::app::AppState& st);
+/// The Refrigerant-channels card's hint while no plate mesh exists: the same reason, otherwise
+/// "Load a mesh to designate ports and run the per-channel march."
+std::string noPlateChannelsHint(const cryo::app::AppState& st);
 
 // --------------------------------------------------------------------------------------------
 // E13/P2 (D-E13-18) 3-D source-body ADVISORIES — pre-solve text, never a disabled control.

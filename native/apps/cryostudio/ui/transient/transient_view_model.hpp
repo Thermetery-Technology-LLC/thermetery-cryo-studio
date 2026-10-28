@@ -228,10 +228,14 @@ struct TransientRunGate {
 /// non-empty load, a transient-capable material (density AND cp — Lane A's D-E9-6 fields), a
 /// positive duration, and no march already running. [QW-6] reasons are DEEP-LINKED: each names
 /// the Plate Lab surface that fixes it, and when the design was saved with a mesh the no-mesh
-/// reason names that mesh (`expectedMeshName` — the store already holds it).
+/// reason names that mesh (`expectedMeshName` — the store already holds it). `emptyImportReason`
+/// (AppState::emptyPlateImportReason) is the no-mesh reason after an import that left no plate
+/// geometry: it replaces both "No mesh loaded" sentences, which would send the user to import a
+/// mesh they have already loaded.
 TransientRunGate transientRunGate(const TransientSpecDraft& draft, bool hasMesh, bool hasLoad,
                                   bool materialTransientCapable, bool running,
-                                  const std::optional<std::string>& expectedMeshName = std::nullopt);
+                                  const std::optional<std::string>& expectedMeshName = std::nullopt,
+                                  const std::string& emptyImportReason = std::string());
 
 // --------------------------------------------------------------------------------------------
 // Scrubber — step→keyframe resolution + coalescing re-march request (D-E9-12). Keyframe steps

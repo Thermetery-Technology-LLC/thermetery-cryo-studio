@@ -210,8 +210,9 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
       state.plate.resultPresentationProvenance.has_value()
           ? &*state.plate.resultPresentationProvenance
           : nullptr;
+  const std::string noPlateReason = state.emptyPlateImportReason();
   const PlateResultsView& presentation = presentPlateResultsCached(
-      ui.resultsPresentation, result, state.plate.running, provenance);
+      ui.resultsPresentation, result, state.plate.running, provenance, noPlateReason);
   const auto* ready = std::get_if<PlateResultsReadyView>(&presentation);
   setPlateChannelsResultsMounted(ui, ready != nullptr && ready->channels.has_value());
 

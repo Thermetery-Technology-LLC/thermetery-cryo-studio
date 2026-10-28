@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -89,6 +90,31 @@ int main() {
             "No plate result yet. Load a mesh and run the plate sim." &&
             std::get<PlateResultsEmptyView>(solving).message == "Solving" + kEllipsis,
         "empty states use exact idle/running messages");
+
+  // E14 (D-E14-18): an import that left no plate geometry says why instead of asking for a mesh
+  // the user has already loaded. Only a null result at rest reads the reason, and the cache
+  // follows it when it appears or goes away.
+  const std::string emptyImport = "Every visible imported component is hidden or tagged.";
+  check(std::get<PlateResultsEmptyView>(
+            cryostudio::ui::presentPlateResults(nullptr, false, nullptr, emptyImport)).message ==
+                "No plate result yet. " + emptyImport &&
+            std::get<PlateResultsEmptyView>(
+                cryostudio::ui::presentPlateResults(nullptr, true, nullptr, emptyImport))
+                    .message == "Solving" + kEllipsis,
+        "an empty import's reason replaces 'Load a mesh' in the idle message only");
+  {
+    PlateResultsPresentationCache reasonCache;
+    const std::shared_ptr<const cryo::PlateSimResult> none;
+    const auto message = [&](std::string_view reason) {
+      return std::get<PlateResultsEmptyView>(
+                 cryostudio::ui::presentPlateResultsCached(reasonCache, none, false, nullptr,
+                                                           reason)).message;
+    };
+    check(message("") == "No plate result yet. Load a mesh and run the plate sim." &&
+              message(emptyImport) == "No plate result yet. " + emptyImport &&
+              message("") == "No plate result yet. Load a mesh and run the plate sim.",
+          "the cached empty view tracks the import reason in both directions");
+  }
 
   cryo::PlateSimResult failed;
   failed.ok = false;

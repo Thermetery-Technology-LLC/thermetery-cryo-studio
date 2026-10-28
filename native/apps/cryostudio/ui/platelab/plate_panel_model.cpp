@@ -621,6 +621,20 @@ std::string noPlateLoadMapNote(const cryo::app::AppState& st) {
   return reason + " Editing on a default 60 \xC3\x97 60 mm footprint.";
 }
 
+std::string noPlateGeometryHint(const cryo::app::AppState& st) {
+  const std::string reason = st.emptyPlateImportReason();
+  return reason.empty()
+             ? std::string("No mesh loaded. Import an STL (base at z-min carries the heat load).")
+             : reason;
+}
+
+std::string noPlateChannelsHint(const cryo::app::AppState& st) {
+  const std::string reason = st.emptyPlateImportReason();
+  return reason.empty()
+             ? std::string("Load a mesh to designate ports and run the per-channel march.")
+             : reason;
+}
+
 // --- E13/P2 (D-E13-18) 3-D source-body advisories (pure; see the header) ----------------------
 
 namespace {
