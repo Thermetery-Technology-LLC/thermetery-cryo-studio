@@ -90,6 +90,16 @@ int countCode(const cryo::PlateSimResult& r, const std::string& code) {
   return countCode(r.warnings, code);
 }
 
+// The results panel (ui/platelab/results_panel_model.cpp, loadPlacements rows) ties a placement
+// row to its warnings by finding `region "<key>"` (a heat region) or `source "<key>"` (a rect)
+// inside the MESSAGE of SOURCE_BODY_REGION_EMPTY / LOAD_FOOTPRINT_QUANTIZED. These pins hold the
+// engine's wording to that contract, so a reworded message fails here and not silently there.
+bool messageHas(const cryo::PlateSimResult& r, const std::string& code, const std::string& needle) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == code && w.message.find(needle) != std::string::npos) return true;
+  return false;
+}
+
 /// |a−b| in f32 ULPs, with NaN==NaN treated as 0 ULPs (void voxels compare equal).
 int64_t ulpF32(float a, float b) {
   if (std::isnan(a) && std::isnan(b)) return 0;
@@ -1037,6 +1047,8 @@ void overhangReportsQuantization() {
   check(lp.fluxDensity == lp.appliedPower / lp.landedArea,
         "(viii) fluxDensity is the REALIZED q\" (power over landed area), not the authored one");
   check(countCode(r, "LOAD_FOOTPRINT_QUANTIZED") == 1, "(viii) LOAD_FOOTPRINT_QUANTIZED fires");
+  check(messageHas(r, "LOAD_FOOTPRINT_QUANTIZED", "source \"overhang\""),
+        "(viii) the rect's quantization text carries `source \"<key>\"` (the UI row match)");
   check(lp.depthSpanCells == 1, "(viii) a flat +z face has depthSpanCells == 1");
   check(countCode(r, "LOAD_FACE_NON_PLANAR") == 0, "(viii) and no NON_PLANAR on a flat face");
 }

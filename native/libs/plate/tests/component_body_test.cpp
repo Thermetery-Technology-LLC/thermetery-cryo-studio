@@ -586,8 +586,9 @@ void regionKeysStayUnique() {
         "colliding region keys are body-qualified, then numbered, in emission order");
   bool sameKey = false;
   for (const auto& w : r.warnings)
-    if (w.code == "SOURCE_BODY_REGION_EMPTY") sameKey = w.message.find("\"die2.hot#2\"") != std::string::npos;
-  check(sameKey, "the region's warning text names the same qualified key");
+    if (w.code == "SOURCE_BODY_REGION_EMPTY")
+      sameKey = w.message.find("region \"die2.hot#2\"") != std::string::npos;  // the UI's row match
+  check(sameKey, "the region's warning text names the same qualified key as `region \"<key>\"`");
   auto plain = fixture(false);
   plain.sourceBodies[0].regions = {{"hot", 0, 0, 0, 0.004, 0.004, 0.002, 10}};
   const auto p = cp::simulatePlate(plain, std::nullopt);

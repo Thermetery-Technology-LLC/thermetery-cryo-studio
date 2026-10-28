@@ -134,6 +134,16 @@ int countCode(const cryo::PlateSimResult& r, const std::string& code) {
   return n;
 }
 
+// The results panel (ui/platelab/results_panel_model.cpp, loadPlacements rows) ties a placement
+// row to its warnings by finding `region "<key>"` (a heat region) or `source "<key>"` (a rect)
+// inside the MESSAGE of SOURCE_BODY_REGION_EMPTY / LOAD_FOOTPRINT_QUANTIZED. These pins hold the
+// engine's wording to that contract, so a reworded message fails here and not silently there.
+bool messageHas(const cryo::PlateSimResult& r, const std::string& code, const std::string& needle) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == code && w.message.find(needle) != std::string::npos) return true;
+  return false;
+}
+
 // Shortest-round-trip-ish formatting: realized pins are read off these strings, so 6 decimals
 // (std::to_string) is not enough to re-pin a K-scale temperature at 1e-6 relative.
 std::string num(double v) {
@@ -436,6 +446,8 @@ void realizedFootprintAndJunction() {
               "got " + num(lp->fluxDensity * 55.0 * 1e-6));
     ct::check(countCode(r, "LOAD_FOOTPRINT_QUANTIZED") == 1,
               "rig@1mm: LOAD_FOOTPRINT_QUANTIZED fires once (−6.7 %)");
+    ct::check(messageHas(r, "LOAD_FOOTPRINT_QUANTIZED", "region \"gpu-1.hot\""),
+              "rig@1mm: the region's quantization text carries `region \"<key>\"` (UI match)");
   }
   // The body-mean interfaceDrop is INVARIANT under where inside the body the heat is made: all
   // 100 W still crosses the same 480 mating faces, so Σ G·ΔT·Rf / 480 is unchanged by
@@ -538,6 +550,8 @@ void refusalsAndWarnings() {
     const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
     ct::check(r.ok, "empty-region: the solve proceeds");
     ct::check(countCode(r, "SOURCE_BODY_REGION_EMPTY") == 1, "empty-region: ×1 warning");
+    ct::check(messageHas(r, "SOURCE_BODY_REGION_EMPTY", "region \"tiny\""),
+              "empty-region: the text carries `region \"<key>\"` (the UI row match)");
     ct::check(countCode(r, "POWER_DROPPED") == 1, "empty-region: POWER_DROPPED raised");
     ct::check(r.totalPower == 70.0, "empty-region: 30 W dropped, 70 W applied (`==`)",
               "got " + num(r.totalPower));
