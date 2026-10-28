@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
+#include "cryo/app/loadmap.hpp"     // totalPlatePower, carrySideLoadsWithDatum
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
 #include "cryo/plate/design_lower.hpp"    // kSampleMeshName (the E12β pool presets' sentinel mesh)
 #include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
@@ -1733,6 +1734,11 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   for (int i : next.hiddenBodies) {
     if (i >= 0 && i < 10000) sanitized.hiddenBodies.push_back(i);
   }
+  // E14 (D-E14-7): hiding or showing a component moves the plate's bottom bbox plane (the
+  // side-face z datum) exactly as tagging one does, so the Geometry card carries the side-face
+  // loads too — each keeps its world position. Measured before the store changes.
+  if (sanitized.hiddenBodies != plate.meshImport.hiddenBodies)
+    carrySideLoadsWithDatum(*this, plate.sourceBodies, sanitized.hiddenBodies);
   plate.meshImport = std::move(sanitized);
   rederivePlateImport(plate);
   ++plateInputRevision;
@@ -1951,11 +1957,11 @@ double AppState::effectiveTcoolant() const {
   return plate.tcoolantManual;
 }
 
-// selectTotalLoad: sum of source powers, W.
+// selectTotalLoad: sum of source powers, W. Native-only: source-body watts are plate power too, so
+// this is the SAME total the load-map chip and the linked-coldplate Q mirror read (totalPlatePower
+// — rects alone while the body list is empty, so every pre-E13 design is unchanged).
 double AppState::totalLoad() const {
-  double acc = 0;
-  for (const HeatSourceRect& r : plate.load.sources) acc += r.power;
-  return acc;
+  return totalPlatePower(plate.load.sources, plate.sourceBodies);
 }
 
 // selectEffectiveChannelSpec: assemble the solver-facing ChannelFlowSpec.

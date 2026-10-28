@@ -807,6 +807,28 @@ std::optional<double> plateBottomZ(const AppState& st,
   return bottom;
 }
 
+}  // namespace
+
+void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
+                             const std::vector<int>& nextHidden) {
+  // D-E14-7 / D-E14-13: tagging, releasing or hiding a component that reaches below the plate
+  // moves the plate's bottom bbox plane, which is the side-face z datum. Carry every side-face
+  // rect with it so each load keeps its world position. ±z rects take z from the column walk,
+  // and x/y never move: a component outside the plate's XY lattice is refused by the engine
+  // (SOURCE_BODY_COMPONENT_OUTSIDE_GRID) rather than solved.
+  const std::optional<double> before =
+      plateBottomZ(st, st.plate.sourceBodies, st.plate.meshImport.hiddenBodies);
+  const std::optional<double> after = plateBottomZ(st, nextBodies, nextHidden);
+  if (!before.has_value() || !after.has_value() || *after == *before) return;
+  const double dz = *after - *before;
+  for (cryo::HeatSourceRect& r : st.plate.load.sources) {
+    if (r.face && *r.face != cryo::LoadFaceDir::NegZ && *r.face != cryo::LoadFaceDir::PosZ)
+      r.y -= dz;
+  }
+}
+
+namespace {
+
 /// applySourceBodies with the hidden-component list as a second input, which
 /// tagSourceBodyComponent changes when it binds or releases a component. Invalidates ONCE.
 void storeSourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next,
@@ -814,23 +836,7 @@ void storeSourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next,
   next = normalizeBodyIds(std::move(next));  // never store an empty id (design_file.cpp:349-353)
   const bool resplit = componentTags(st.plate.sourceBodies) != componentTags(next) ||
                        hidden != st.plate.meshImport.hiddenBodies;
-  if (resplit) {
-    // D-E14-7 / D-E14-13: tagging, releasing or hiding a component that reaches below the plate
-    // moves the plate's bottom bbox plane, which is the side-face z datum. Carry every side-face
-    // rect with it so each load keeps its world position. ±z rects take z from the column walk,
-    // and x/y never move: a component outside the plate's XY lattice is refused by the engine
-    // (SOURCE_BODY_COMPONENT_OUTSIDE_GRID) rather than solved.
-    const std::optional<double> before =
-        plateBottomZ(st, st.plate.sourceBodies, st.plate.meshImport.hiddenBodies);
-    const std::optional<double> after = plateBottomZ(st, next, hidden);
-    if (before.has_value() && after.has_value() && *after != *before) {
-      const double dz = *after - *before;
-      for (cryo::HeatSourceRect& r : st.plate.load.sources) {
-        if (r.face && *r.face != cryo::LoadFaceDir::NegZ && *r.face != cryo::LoadFaceDir::PosZ)
-          r.y -= dz;
-      }
-    }
-  }
+  if (resplit) carrySideLoadsWithDatum(st, next, hidden);
   const double newTotal = totalPlatePower(st.plate.load.sources, next);
   st.plate.sourceBodies = std::move(next);
   st.plate.meshImport.hiddenBodies = std::move(hidden);

@@ -678,6 +678,15 @@ void effectiveTcoolantAndLoad() {
     check(s.totalLoad() == 400.0, "totalLoad of the default single source is 400 W");
     s.plate.load.sources.push_back(HeatSourceRect{0, 0, 0.01, 0.01, 150, std::nullopt});
     check(s.totalLoad() == 550.0, "totalLoad sums multiple sources");
+    // Source-body watts are plate power: totalLoad is the total the linked-coldplate Q mirror
+    // writes, so the builder inspector's "Link to Plate Lab" never disagrees with the load map.
+    SourceBodySpec die;
+    die.id = "die";
+    die.power = 120;
+    s.plate.sourceBodies = {die};
+    check(s.totalLoad() == 670.0 &&
+              s.totalLoad() == totalPlatePower(s.plate.load.sources, s.plate.sourceBodies),
+          "totalLoad adds source-body power (rects 550 W + die 120 W)");
   }
 }
 
@@ -4650,6 +4659,28 @@ void componentDatumCarriesSideLoads() {
             std::abs((*st.plate.meshBounds)[0][2] + st.plate.load.sources[0].y - worldZ) < 1e-15 &&
             std::abs(st.plate.load.sources[0].y - 0.003) < 1e-15,
         "datum: removing a tagged body restores the merged datum and the load's original z");
+  // The Geometry card's own hide toggle (setMeshImport) moves the same datum, so it carries the
+  // loads too: the die is plate material again here, and hiding it lifts the datum by 2 mm.
+  MeshImportSettings hideDie = st.plate.meshImport;
+  hideDie.hiddenBodies = {1};
+  st.setMeshImport(hideDie);
+  check((*st.plate.meshBounds)[0][2] == 0.0 &&
+            std::abs(st.plate.load.sources[0].y - (0.003 + mergedBottom)) < 1e-15 &&
+            std::abs((*st.plate.meshBounds)[0][2] + st.plate.load.sources[0].y - worldZ) < 1e-15,
+        "datum: hiding the die from the Geometry card carries the +x load down by the same 2 mm");
+  check(st.plate.load.sources[1].y == 0.01 && st.plate.load.sources[0].x == 0.01,
+        "datum: the Geometry card hide leaves the +z load and every x/y put");
+  hideDie.hiddenBodies.clear();
+  st.setMeshImport(hideDie);
+  check((*st.plate.meshBounds)[0][2] == mergedBottom &&
+            std::abs(st.plate.load.sources[0].y - 0.003) < 1e-15,
+        "datum: showing it again restores the datum and the load's original z");
+  // A settings change that hides nothing new (loadFace only) is no datum move.
+  const double yBefore = st.plate.load.sources[0].y;
+  hideDie.loadFace = LoadFace::PosZ;
+  st.setMeshImport(hideDie);
+  check(st.plate.load.sources[0].y == yBefore,
+        "datum: a loadFace-only settings change carries nothing");
   // No live import: nothing to measure, nothing moves.
   AppState bare;
   bare.plate.sourceBodies = {die};

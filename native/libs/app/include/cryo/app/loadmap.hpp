@@ -381,12 +381,24 @@ std::vector<cryo::InterfaceSpec> withBodyInterface(
 double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
                        const std::vector<cryo::SourceBodySpec>& bodies);
 
+/// D-E14-7 datum carry: side-face rect z is authored from the PLATE's bottom bbox plane, and with
+/// a live import the plate is every visible, untagged component. Call BEFORE the store changes
+/// (`st` still holds the old tags and hidden list): when `nextBodies` / `nextHidden` move that
+/// plane, every side-face rect's z is shifted by the same amount so each load keeps its world
+/// position. ±z rects and every x/y are untouched; no-op without a live import or with no plate
+/// geometry left on either side. Shared by the component tag path (applySourceBodies,
+/// tagSourceBodyComponent) and AppState::setMeshImport, so hiding a component from the Geometry
+/// card moves no load either.
+void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
+                             const std::vector<int>& nextHidden);
+
 /// Store one bodies edit: normalize the ids, replace, invalidate ONCE, and mirror
 /// totalPlatePower into the FIRST linked coldplate exactly like applyLoadSources (which means a
 /// linked design also takes updateNodeData's own graph invalidation — the same two-bump shape
 /// applyLoadSources has always had). When the component tags change, the plate-only geometry is
 /// refreshed and every side-face rect's z is carried with the plate's bottom bbox plane (its
-/// datum, D-E14-7), so tagging or releasing a component below the plate moves no load.
+/// datum, D-E14-7; carrySideLoadsWithDatum), so tagging or releasing a component below the plate
+/// moves no load.
 void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next);
 
 /// Empty and repeated region ids ⇒ "region-N" (the first N no row holds), left to right.

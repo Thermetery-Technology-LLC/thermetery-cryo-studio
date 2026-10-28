@@ -599,7 +599,8 @@ class AppState {
   /// Web setMeshImport: sanitizeMeshImport field rules on the merged patch, then re-derive
   /// from rawImport when present (the re-derivation also resets result — the merged solve
   /// mesh changed); without rawImport stores the settings only (they apply at the next
-  /// import) and leaves the current mesh untouched.
+  /// import) and leaves the current mesh untouched. A changed hidden list also carries the
+  /// side-face loads with the plate's bottom bbox plane (carrySideLoadsWithDatum, D-E14-7).
   void setMeshImport(const MeshImportSettings& next);
   /// Refresh the plate-only mesh/datum after component tagging (or a tag-driven hide/show): a
   /// re-derive from rawImport with the current meshImport. Keeps imported component indices
@@ -626,7 +627,7 @@ class AppState {
 
   /// Tcoolant actually used by the plate sim (cycle low-stage Te or manual).
   double effectiveTcoolant() const;
-  /// Total power of the current load map, W.
+  /// Total power of the current load map, W: rects plus source bodies (totalPlatePower).
   double totalLoad() const;
   /// E1: assemble the solver-facing ChannelFlowSpec from the UI state and the cycle result.
   /// nullopt when disabled, ports unset, or the source is unavailable.
