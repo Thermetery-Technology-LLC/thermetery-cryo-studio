@@ -92,6 +92,10 @@ bool meshImportControlsDisabled(bool hasRawImport,
 std::optional<std::string> savedMeshImportHint(
     bool hasRawImport, const cryo::app::MeshImportSettings& settings);
 
+/// The Geometry card's name for imported body `index` (0-based): "Body 1" for index 0. Every
+/// pointer INTO that card (a row label, a note sending the user there) must use it.
+std::string geometryBodyLabel(std::size_t index);
+
 struct PlateBodyPresentationRow {
   std::size_t index{0};
   std::string label;
@@ -395,7 +399,8 @@ std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceV
 /// the later body is dropped). These are the RESOLVER's reasons only: nullopt for an analytic
 /// body or a component the resolver accepts. The placement-time refusals (NOT_ADJACENT,
 /// OUTSIDE_GRID, EMPTY, INTERSECTS_PLATE) need the rasterized part and are not predicted here;
-/// they surface as the Failed view's engine message on Solve.
+/// they surface as the Failed view's engine message on Solve. A hidden component's note names the
+/// Geometry card's row for it (geometryBodyLabel).
 std::optional<std::string> sourceBodyComponentNote(const cryo::app::PlateLabState& plate,
                                                    std::size_t index);
 /// The closed Geometry combo: "Analytic box", or "Assembly component N" plus " (not placed)"
@@ -406,7 +411,7 @@ std::string sourceBodyGeometryLabel(const cryo::app::PlateLabState& plate, std::
 std::string sourceBodyComponentChoice(const cryo::app::PlateLabState& plate, std::size_t index,
                                       std::size_t component);
 /// The tooltip on a combo entry whose component is hidden: choosing it un-hides the component
-/// (tagSourceBodyComponent). nullopt for a visible component.
+/// (tagSourceBodyComponent), and it names the Geometry card's row. nullopt for a visible component.
 std::optional<std::string> sourceBodyComponentChoiceNote(const cryo::app::PlateLabState& plate,
                                                          std::size_t component);
 /// The line under a placed component body: its dimensions are the component's bounds, and what
