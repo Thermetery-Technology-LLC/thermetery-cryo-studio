@@ -35,13 +35,6 @@ std::string uniqueCopy(const std::vector<cryo::HeatRegionSpec>& regions, const s
        }); ++n) candidate = base + " " + std::to_string(n);
   return candidate;
 }
-// heat_region.hpp's okGeom, verbatim: a region failing it is skipped as BAD_HEAT_REGION and its
-// watts never count toward the oversubscription sum.
-bool engineValidRegion(const cryo::HeatRegionSpec& g) {
-  return std::isfinite(g.x) && std::isfinite(g.y) && std::isfinite(g.z) &&
-         std::isfinite(g.w) && std::isfinite(g.d) && std::isfinite(g.h) &&
-         std::isfinite(g.power) && g.w > 0 && g.d > 0 && g.h > 0 && g.z >= 0 && g.power >= 0;
-}
 bool sameValue(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
 constexpr const char* kPlanRefusal =
     "Load not placed: the solve refuses a rectangle that overlaps the IHS slab edge or a source "
@@ -419,7 +412,8 @@ std::string regionAdvisory(const cryo::SourceBodySpec& body, double voxelSize,
   bool thin = false, outside = false, overlap = false;
   for (std::size_t i = 0; i < body.regions.size(); ++i) {
     const auto& r = body.regions[i];
-    if (engineValidRegion(r)) power += r.power;  // the engine's claimed sum skips invalid ones
+    // the engine's claimed sum skips invalid ones
+    if (cryo::plate::heatRegionGeometryValid(r)) power += r.power;
     thin |= std::min({r.w, r.d, r.h}) < voxelSize;
     outside |= r.x < 0 || r.y < 0 || r.z < 0 || r.x + r.w > body.w ||
                r.y + r.d > body.d || r.z + r.h > body.h;

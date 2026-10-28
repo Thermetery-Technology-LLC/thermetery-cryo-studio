@@ -75,6 +75,16 @@ struct RegionPartition {
 /// the rounding of a Σ written as "700 + 50" against a body power written as "750".
 inline constexpr double kRegionPowerSlack = 1e-12;
 
+/// Whether `g` is usable geometry: finite everywhere, a positive footprint and height, a
+/// non-negative depth and power. A region failing it is skipped (BAD_HEAT_REGION) and its watts
+/// stay with the remainder; the authoring UI calls this too, so its claimed-power sum agrees.
+inline bool heatRegionGeometryValid(const cryo::HeatRegionSpec& g) {
+  return std::isfinite(g.x) && std::isfinite(g.y) && std::isfinite(g.z) &&
+         std::isfinite(g.w) && std::isfinite(g.d) && std::isfinite(g.h) &&
+         std::isfinite(g.power) && g.w > 0 && g.d > 0 && g.h > 0 && g.z >= 0 &&
+         g.power >= 0;
+}
+
 /// Partition `cells` (one PLACED body's voxels, augmented-grid indices, fixed (k, j, i) order)
 /// among `body.regions`. `addedLayers` is the augmentation depth, so the mating layer is
 /// `addedLayers - 1`. Pure: emits no warnings and touches no global state — the caller maps the
@@ -110,11 +120,8 @@ inline RegionPartition partitionBodyRegions(int64_t nx, int64_t ny, double dx, i
   std::vector<Box> boxes(nr);
   for (std::size_t r = 0; r < nr; ++r) {
     const cryo::HeatRegionSpec& g = body.regions[r];
-    const bool okGeom = std::isfinite(g.x) && std::isfinite(g.y) && std::isfinite(g.z) &&
-                        std::isfinite(g.w) && std::isfinite(g.d) && std::isfinite(g.h) &&
-                        std::isfinite(g.power) && g.w > 0 && g.d > 0 && g.h > 0 && g.z >= 0 &&
-                        g.power >= 0;
-    if (!okGeom) continue;  // BAD_HEAT_REGION — skipped; its watts stay with the remainder.
+    // BAD_HEAT_REGION — skipped; its watts stay with the remainder.
+    if (!heatRegionGeometryValid(g)) continue;
     out.regionValid[r] = 1;
     out.claimedPower += g.power;
     // In-plane: the body-local origin plus the body's own min corner, then the eps-EXCLUSIVE

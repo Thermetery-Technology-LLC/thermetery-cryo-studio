@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -572,6 +573,23 @@ void refusalsAndWarnings() {
     ct::check(r.totalPower == 100.0, "bad-region: nothing dropped — the watts join the remainder");
     ct::check(r.loadPlacements.has_value() && r.loadPlacements->size() == 1,
               "bad-region: only the accepted region gets a row");
+    // The public predicate the partition (and the authoring UI's power sum) shares.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const cryo::HeatRegionSpec ok = region("ok", 0.0, 0.0, 0.0, 0.003, 0.006, 0.003, 30.0);
+    cryo::HeatRegionSpec zeroPower = ok, negZ = ok, negPower = ok, badW = ok, nanX = ok, flat = ok;
+    zeroPower.power = 0.0;
+    negZ.z = -0.001;
+    negPower.power = -1.0;
+    badW.w = 0.0;
+    nanX.x = nan;
+    flat.h = 0.0;
+    ct::check(cp::heatRegionGeometryValid(ok) && cp::heatRegionGeometryValid(zeroPower) &&
+                  !cp::heatRegionGeometryValid(negZ) && !cp::heatRegionGeometryValid(negPower) &&
+                  !cp::heatRegionGeometryValid(badW) && !cp::heatRegionGeometryValid(nanX) &&
+                  !cp::heatRegionGeometryValid(flat) &&
+                  !cp::heatRegionGeometryValid(in.sourceBodies[0].regions[0]) &&  // "bad": w == 0
+                  cp::heatRegionGeometryValid(in.sourceBodies[0].regions[1]),     // "good"
+              "bad-region: heatRegionGeometryValid matches the partition's skip rule");
   }
   {  // Regions + the transient march ⇒ the inherited E13 refusal (D-E14-18: E14 composes no new
      // mode interactions because the wall keys on `!sourceBodies.empty()`, not on body shape).
