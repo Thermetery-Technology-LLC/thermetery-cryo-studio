@@ -13,6 +13,7 @@
 #include "cryo/plate/stl.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "bath_fluids.hpp"  // cryo::plate bath floor verdict/label (libs/plate/src, reached via CMake)
+#include "ui/platelab/plate_warning_codes.hpp"
 
 namespace cryostudio::ui {
 
@@ -762,18 +763,21 @@ std::optional<std::string> sourceBodyComponentNote(const cryo::app::PlateLabStat
       plate.bodies[static_cast<std::size_t>(c)].positions.empty())
     return "Body \"" + body.id + "\" names assembly component " + n +
            ", which the current import does not have " + kAdvisoryEmDash +
-           " it is not placed and its power is dropped (SOURCE_BODY_COMPONENT_UNRESOLVED). "
-           "Re-import the assembly or select Analytic box.";
+           " it is not placed and its power is dropped (" +
+           std::string(kSourceBodyComponentUnresolved) +
+           "). Re-import the assembly or select Analytic box.";
   const auto& hidden = plate.meshImport.hiddenBodies;
   if (std::find(hidden.begin(), hidden.end(), c) != hidden.end())
     return "Body \"" + body.id + "\": component " + n + " is hidden " + kAdvisoryEmDash +
-           " it is not placed and its power is dropped (SOURCE_BODY_COMPONENT_UNRESOLVED). "
-           "Show it in Geometry or select Analytic box.";
+           " it is not placed and its power is dropped (" +
+           std::string(kSourceBodyComponentUnresolved) +
+           "). Show it in Geometry or select Analytic box.";
   for (std::size_t j = 0; j < index; ++j) {
     if (plate.sourceBodies[j].component != body.component) continue;
     return "Body \"" + body.id + "\" tags component " + n + ", already tagged by \"" +
            plate.sourceBodies[j].id + "\" " + kAdvisoryEmDash +
-           " the later body is not placed and its power is dropped (SOURCE_BODY_OVERLAP).";
+           " the later body is not placed and its power is dropped (" +
+           std::string(kSourceBodyOverlap) + ").";
   }
   return std::nullopt;
 }

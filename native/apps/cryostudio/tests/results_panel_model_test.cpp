@@ -392,6 +392,26 @@ int main() {
                                                " see: SOURCE_BODY_OUTSIDE_PLATE, "
                                                "SOURCE_BODY_OVERLAP"),
             "E13: two fired codes join in the fixed OUTSIDE/NONPLANAR/OVERLAP order");
+      // E14/M4: a tagged component that is missing or hidden is not placed with its own code (a
+      // WARNING, so the solve ran and this row exists); the row names it instead of pointing at
+      // the list. The four component refusals are Critical, so they only ever reach the Failed
+      // view.
+      cryo::SimWarning unresolved;
+      unresolved.code = std::string(cryostudio::ui::kSourceBodyComponentUnresolved);
+      unresolved.severity = cryo::WarningSeverity::Warning;
+      result.warnings = {unresolved};
+      variant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      check(std::get<PlateResultsReadyView>(variant).sourceBodies->at(0).tooltip ==
+                std::optional<std::string>("not placed " + kEmDash +
+                                           " see: SOURCE_BODY_COMPONENT_UNRESOLVED"),
+            "E14: a missing or hidden component's row names SOURCE_BODY_COMPONENT_UNRESOLVED");
+      result.warnings = {unresolved, overlap};
+      variant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      check(std::get<PlateResultsReadyView>(variant).sourceBodies->at(0).tooltip ==
+                std::optional<std::string>("not placed " + kEmDash +
+                                           " see: SOURCE_BODY_OVERLAP, "
+                                           "SOURCE_BODY_COMPONENT_UNRESOLVED"),
+            "E14: the component code joins after the box exclusion codes");
       result.warnings.clear();
     }
     result.sourceBodies.reset();

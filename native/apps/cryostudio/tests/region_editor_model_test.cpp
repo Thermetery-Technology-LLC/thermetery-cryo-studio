@@ -1,10 +1,12 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <variant>
@@ -1150,6 +1152,43 @@ void testRegionCellsFollowTheInputsNotTheViewport() {
         "no mesh, no preview");
 }
 
+// C10: every warning-code constant plate_warning_codes.hpp declares is a REGISTERED engine code, so
+// a rename on one side fails here instead of muting a tooltip. The header is scanned, so a
+// constant added later is covered without anyone remembering to extend a list.
+void testWarningCodeConstants() {
+  using cryo::WarningSeverity;
+  for (const std::string_view code : {cryostudio::ui::kSourceBodyComponentNotAdjacent,
+                                      cryostudio::ui::kSourceBodyComponentOutsideGrid,
+                                      cryostudio::ui::kSourceBodyComponentEmpty,
+                                      cryostudio::ui::kSourceBodyComponentIntersectsPlate})
+    check(cryo::isRegisteredWarning(std::string(code),WarningSeverity::Critical)&&
+              !cryo::isRegisteredWarning(std::string(code),WarningSeverity::Warning),
+          "a component refusal is registered Critical-only (so a Ready row can never carry it)");
+  check(cryo::isRegisteredWarning(std::string(cryostudio::ui::kSourceBodyComponentUnresolved),
+                                  WarningSeverity::Warning)&&
+            !cryo::isRegisteredWarning(std::string(cryostudio::ui::kSourceBodyComponentUnresolved),
+                                       WarningSeverity::Critical),
+        "SOURCE_BODY_COMPONENT_UNRESOLVED is registered Warning-only (the body row can name it)");
+  std::string path=__FILE__;
+  for (int up=0; up<2; ++up) path=path.substr(0,path.find_last_of("/\\"));
+  std::ifstream file(path+"/ui/platelab/plate_warning_codes.hpp");
+  std::stringstream text;
+  text<<file.rdbuf();
+  const std::string source=text.str();
+  std::size_t declarations=0;
+  for (std::size_t at=0; (at=source.find("inline constexpr std::string_view",at))!=std::string::npos;
+       ++at) {
+    const std::size_t open=source.find('"',source.find('=',at));
+    const std::size_t close=open==std::string::npos ? open : source.find('"',open+1);
+    check(close!=std::string::npos,"a warning-code constant declares its string literal");
+    if (close==std::string::npos) break;
+    const std::string code=source.substr(open+1,close-open-1);
+    ++declarations;
+    check(cryo::isRegisteredCode(code),("plate_warning_codes.hpp constant is registered: "+code)
+                                           .c_str());
+  }
+  check(declarations>=20,"the scan found the header's constants (a wrong path would find none)");
+}
 }
 int main() {
   testPickEngineAgreement(); testActualSampleAndRecessedOverlay(); testRegionTransitions();
@@ -1158,6 +1197,7 @@ int main() {
   testSourceFace(); testComponentOutlineRegions();
   testPlanGuardsAgainstRealEngine(); testAugmentationCapsAgainstRealEngine();
   testRegionPowerSumAgainstRealEngine(); testRegionCellsFollowTheInputsNotTheViewport();
+  testWarningCodeConstants();
   for (const auto code : {cryostudio::ui::kRegionEmpty, cryostudio::ui::kRegionOverlap,
                           cryostudio::ui::kRegionOversubscribed, cryostudio::ui::kLoadFaceUnsupported,
                           cryostudio::ui::kLoadFootprintQuantized, cryostudio::ui::kLoadFaceUnwetted})

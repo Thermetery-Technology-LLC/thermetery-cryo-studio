@@ -332,8 +332,10 @@ PlateResultsView presentPlateResults(
   // E13/P2 (D-E13-18) per-body readouts. Present IFF the engine emitted `sourceBodies` (the P0
   // presence rule: the input carried bodies) — a present-but-EMPTY vector is preserved, exactly
   // like `contacts`. An EXCLUDED body (cellCount 0: outside the plate, a non-planar mating face,
-  // or overlapped by an earlier body) says so in place of a temperature it does not have, and
-  // its tooltip names ONLY codes that actually fired (the A3/UB-2 rule).
+  // overlapped by an earlier body, or a tagged component that is missing or hidden) says so in
+  // place of a temperature it does not have, and its tooltip names ONLY codes that actually fired
+  // (the A3/UB-2 rule). The other component codes are refusals (see plate_warning_codes.hpp): a
+  // refused solve is a Failed view, so no row here can name them.
   if (result->sourceBodies.has_value()) {
     view.sourceBodies.emplace();
     view.sourceBodies->reserve(result->sourceBodies->size() * 2);
@@ -342,7 +344,8 @@ PlateResultsView presentPlateResults(
       if (body.cellCount == 0) {
         std::string codes;
         for (const std::string_view code :
-             {kSourceBodyOutsidePlate, kSourceBodyMatingNonplanar, kSourceBodyOverlap}) {
+             {kSourceBodyOutsidePlate, kSourceBodyMatingNonplanar, kSourceBodyOverlap,
+              kSourceBodyComponentUnresolved}) {
           if (!hasWarning(result->warnings, code)) continue;
           if (!codes.empty()) codes += ", ";
           codes += std::string(code);

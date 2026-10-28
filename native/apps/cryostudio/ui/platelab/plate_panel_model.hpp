@@ -392,7 +392,10 @@ std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceV
 /// E14/M6: why a TAGGED component body will not be placed, in the engine's own precedence —
 /// the import has no such component (or it is empty), it is hidden (both
 /// SOURCE_BODY_COMPONENT_UNRESOLVED), or an EARLIER body already tags it (SOURCE_BODY_OVERLAP:
-/// the later body is dropped). nullopt for an analytic body or a component that will place.
+/// the later body is dropped). These are the RESOLVER's reasons only: nullopt for an analytic
+/// body or a component the resolver accepts. The placement-time refusals (NOT_ADJACENT,
+/// OUTSIDE_GRID, EMPTY, INTERSECTS_PLATE) need the rasterized part and are not predicted here;
+/// they surface as the Failed view's engine message on Solve.
 std::optional<std::string> sourceBodyComponentNote(const cryo::app::PlateLabState& plate,
                                                    std::size_t index);
 /// The closed Geometry combo: "Analytic box", or "Assembly component N" plus " (not placed)"
