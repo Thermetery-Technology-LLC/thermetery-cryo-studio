@@ -105,9 +105,11 @@ ChannelsPrepResult prepareBathRun(cryo::PropsAPI& props, const cryo::PlateSimInp
 // SupercriticalPropTable over the worker RANGE band [Tin, max(Tin+60, T(h_in+1.5·ΣP/ṁ)+100)] via
 // CoolProp wrapped as an ScPropsSource (PropsError → NaN, the web row-drop equivalent), resolves
 // inletEnthalpy off the low knot on a COPY of the input, and returns the table. ΣP is rect PLUS
-// source-body power (native-only — the web has no bodies under channels). This prep is the
-// SOLE emitter of the SC no-table warnings (the recorded deviation from the dispatch-is-sole-emitter
-// rule — it needs Pcrit, which the CoolProp-free plate module cannot read). NEVER throws.
+// source-body power ONLY when some body is a mesh-backed component (native-only, E14/M4 — the web
+// has no bodies under channels; box-only body designs keep v0.10.0's rect-only band). This prep is
+// the SOLE emitter of the SC no-table warnings (the recorded deviation from the
+// dispatch-is-sole-emitter rule — it needs Pcrit, which the CoolProp-free plate module cannot
+// read). NEVER throws.
 struct SupercriticalPrepResult {
   cryo::PlateSimInput input;
   std::optional<cryo::SupercriticalPropTable> scTable;  ///< nullopt ⇒ E0 (refusal or failed build).
@@ -119,7 +121,8 @@ SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
 // E7β app wiring (the δ-final deferred BLOCKER, resolved at integration): worker-side single-phase
 // prep — 1:1 port of channelsPrep.ts prepareSinglePhaseRun (D-E7-8/D-E7-9). Builds the subcooled
 // LiquidPropTable over [Tin, Tin + max(10, 1.5·ΣP/(ṁ·cp(Tin)))] K at the operating pressure (the
-// worker RANGE policy, ΣP = rect plus source-body power — native-only; the builder clamps the top
+// worker RANGE policy, ΣP = rect plus source-body power when some body is a mesh-backed component,
+// native-only E14/M4 — box-only body designs keep the rect-only span; the builder clamps the top
 // to Tsat(P) − 0.5 K so every row is unambiguously liquid). FAITHFUL port including the guards
 // the golden-test mirror deliberately omits (the lo>0 / hi>lo range refusal, the per-point
 // props-failure row-drop, the ≥4-valid-points floor). Resolves

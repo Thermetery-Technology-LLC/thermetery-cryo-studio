@@ -307,8 +307,16 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // emission order) ONLY when it would repeat a key already emitted in the same loadPlacements
 // block — so for a design whose keys collide, and for it alone, the `key` string of its
 // loadPlacements rows and the text of SOURCE_BODY_REGION_EMPTY / LOAD_FOOTPRINT_QUANTIZED change;
-// every non-colliding design keeps its bytes. NATIVE_ENGINE_VERSION stays native-0.3.0 and
-// COUPLED_ENGINE_VERSION stays coupled-0.9.0; THE NEXT BUMP statement above is unchanged.
+// every non-colliding design keeps its bytes. One more seam is NOT a change: the app-layer
+// single-phase and supercritical property-table prep (solver_thread.cpp prepareSinglePhaseRun /
+// prepareSupercriticalRun, native-only) counts source-body watts in the table span ONLY when some
+// body carries `component`, a population M4 introduces, so no shipped input's table moves.
+// Single-phase / supercritical designs with an analytic box body (region-bearing or not) keep the
+// rect-only span v0.10.0 gave them — a pre-existing narrow-table limitation, unchanged here, and
+// widening it for them would be a version event (cryostudio::solver_thread
+// checkBodyPowerTableSpan pins both the component and the box-only span).
+// NATIVE_ENGINE_VERSION stays native-0.3.0 and COUPLED_ENGINE_VERSION stays coupled-0.9.0; THE
+// NEXT BUMP statement above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
