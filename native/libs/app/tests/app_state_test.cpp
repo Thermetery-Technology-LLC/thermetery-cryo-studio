@@ -4595,6 +4595,31 @@ void componentBodyRoundTrips() {
   check(!st.plate.sourceBodies[0].component && st.plate.meshImport.hiddenBodies.empty() &&
             st.plate.mesh && st.plate.mesh->positions.size() == 324,
         "component: a differently named import clears stale tags; every part stays plate");
+  {  // The OTHER door of the same rule: OPENING a design that names a DIFFERENT mesh than the live
+     // import. Its component index names nothing in the live assembly, so the tag is released —
+     // it must not bind to the live part that happens to have index 1 and pull it out of the
+     // plate — while the file's CAD bounds stay as the analytic box. A matching name still binds.
+    nlohmann::json doc = nlohmann::json::parse(authored);
+    doc["plate"]["meshName"] = "b.stl";
+    doc["plate"].erase("meshImport");  // nothing hidden: the whole live import is plate geometry
+    const double savedW = doc["plate"]["sourceBodies"][0]["w"].get<double>();
+    AppState wrong;
+    wrong.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "a.stl");
+    check(wrong.loadDesign(doc.dump()).ok &&
+              wrong.plate.expectedMeshName == std::optional<std::string>("b.stl") &&
+              !wrong.plate.sourceBodies[0].component && wrong.plate.sourceBodies[0].w == savedW &&
+              wrong.plateInput().has_value() && wrong.plateInput()->sourceBodyComponents.empty() &&
+              wrong.plate.mesh && wrong.plate.mesh->positions.size() == 324,
+          "component: opening a design that names a different mesh never binds its tag to the live one");
+    doc["plate"]["meshName"] = "a.stl";
+    AppState same;
+    same.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "a.stl");
+    check(same.loadDesign(doc.dump()).ok && same.plate.sourceBodies[0].component == 1 &&
+              same.plateInput().has_value() && same.plateInput()->sourceBodyComponents.size() == 3 &&
+              same.plateInput()->sourceBodyComponents[1].has_value() &&
+              same.plate.mesh && same.plate.mesh->positions.size() == 216,
+          "component: opening a design that names the live mesh still binds its tag");
+  }
   {  // D-E14-18: tagging the ONLY visible component leaves no plate geometry although a mesh is
      // loaded. That is named, never reported as "no mesh"; releasing it never hides the last plate.
     AppState lone;

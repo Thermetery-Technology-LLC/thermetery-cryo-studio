@@ -2539,6 +2539,12 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // E13/P0 (D-E13-9): bodies + interfaces are MODELED arrays — load-authoritative both ways (a
   // design without them CLEARS stale ones).
   plate.sourceBodies = pv.sourceBodies;
+  // E14/M4 (F50, the load door): a design that names a DIFFERENT mesh than the live import carries
+  // split indices into THAT mesh. They name nothing here, so release them (a body keeps its saved
+  // CAD bounds as an analytic box) instead of re-binding to whichever live part has the index.
+  // Without a live import the tags are kept and resolve, or clear, at the next import.
+  if (plate.rawImport && pv.meshName.has_value() && pv.meshName != plate.meshName)
+    for (SourceBodySpec& b : plate.sourceBodies) b.component.reset();
   plate.interfaces = pv.interfaces;
   // D-V4-2: maxTotalCells is likewise a MODELED optional — load is authoritative both ways (a
   // design without an override CLEARS a stale one; mirror of the web designAdoption explicit assign).

@@ -701,7 +701,9 @@ class AppState {
   };
   /// DesignFile::open + graph reification (graph_io) + the designFile.ts/designAdoption.ts load rules (plate
   /// patch, expectedMeshName hint, ambient plausibility, counter advance, result/stale/
-  /// selection reset). The opened document becomes the new backing document.
+  /// selection reset). The opened document becomes the new backing document. With a live import
+  /// whose name differs from the file's meshName the file's source-body `component` tags are
+  /// released (the importPlateMesh rule, other door): they index a different mesh.
   LoadResult loadDesign(const std::string& json);
 
  private:
