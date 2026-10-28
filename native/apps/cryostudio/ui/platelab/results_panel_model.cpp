@@ -3,6 +3,7 @@
 // ============================================================================================
 #include "ui/platelab/results_panel_model.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <string_view>
 #include <utility>
@@ -366,41 +367,64 @@ PlateResultsView presentPlateResults(
 
   if (result->loadPlacements) {
     view.loadPlacements.emplace();
-    for (const auto& placement : *result->loadPlacements) {
+    const auto& rows = *result->loadPlacements;
+    for (const auto& placement : rows) {
       // Name ONLY the codes that concern THIS row (the A3/UB-2 rule the body rows follow). The
-      // per-placement codes quote the row's own key (`Heat source "<key>"`, `heat region
-      // "<key>"`), and the engine keeps keys unique within the block, so they are matched on it.
-      // REGION_OVERLAP / REGION_OVERSUBSCRIBED / LOAD_FACE_UNSUPPORTED are refusals: the solve
-      // returns before any placement row exists, so no row can name them. LOAD_FACE_UNWETTED is
-      // one aggregate note caused by the non -z face loads; it belongs to those rect rows.
+      // per-placement codes quote the row's own key, so they are matched on it: `Heat source
+      // "<key>" landed on N cell(s)` for a rect, `Heat region "<key>" lands on ...` / `...: heat
+      // region "<key>" selects no voxel ...` for a region, anchored on the engine's own prefix
+      // and the closing quote so a key cannot match inside another row's text. The engine makes
+      // REGION keys unique, but rect rows keep the authored label, which can repeat (a source
+      // duplicated twice, a deleted-and-re-added "src 2", a free-text rename, an older design).
+      // Two rows that share a key are told apart by the engine's own text only where it differs
+      // (a rect's cell count); where it does not, nothing is attributed to either row and the
+      // tooltip points at the warnings list. REGION_OVERLAP / REGION_OVERSUBSCRIBED /
+      // LOAD_FACE_UNSUPPORTED are refusals: the solve returns before any placement row exists, so
+      // no row can name them. LOAD_FACE_UNWETTED is one aggregate note caused by the non -z face
+      // loads; it belongs to those rect rows.
       const bool placed = placement.cellCount > 0;
       const bool region = placement.kind == "region";
-      const std::string quotedKey =
-          std::string(region ? "region \"" : "source \"") + placement.key + "\"";
-      const auto firedForRow = [&](std::string_view code) {
+      const bool sharedKey = std::any_of(rows.begin(), rows.end(), [&](const auto& other) {
+        return &other != &placement && other.kind == placement.kind && other.key == placement.key;
+      });
+      const bool indistinct = std::any_of(rows.begin(), rows.end(), [&](const auto& other) {
+        return &other != &placement && other.kind == placement.kind && other.key == placement.key &&
+               (region || other.cellCount == placement.cellCount);
+      });
+      const std::string quantizedText =
+          region ? "Heat region \"" + placement.key + "\" lands on "
+                 : "Heat source \"" + placement.key + "\" landed on " +
+                       std::to_string(placement.cellCount) + " cell(s)";
+      const std::string emptyText = ": heat region \"" + placement.key + "\" selects no voxel";
+      const auto firedForRow = [&](std::string_view code, const std::string& text) {
+        if (indistinct) return false;
         for (const cryo::SimWarning& w : result->warnings)
-          if (std::string_view(w.code) == code && w.message.find(quotedKey) != std::string::npos)
+          if (std::string_view(w.code) == code && w.message.find(text) != std::string::npos)
             return true;
         return false;
       };
+      // A face-load note is attributed only when EVERY authored source of this name is a non -z
+      // face load: a -z or 2-D twin of a +z source shares the key, and rows cannot be paired to
+      // sources by order (an invalid or off-plate rect has no row).
       const auto faceLoadRow = [&]() {
         if (region || provenance == nullptr) return false;
         const auto& sources = provenance->loadSources;
+        bool any = false;
         for (std::size_t si = 0; si < sources.size(); ++si) {
           const std::string key = sources[si].label.value_or("rect#" + std::to_string(si));
-          if (key == placement.key && sources[si].face &&
-              *sources[si].face != cryo::LoadFaceDir::NegZ)
-            return true;
+          if (key != placement.key) continue;
+          if (!sources[si].face || *sources[si].face == cryo::LoadFaceDir::NegZ) return false;
+          any = true;
         }
-        return false;
+        return any;
       };
       std::string codes;
       const auto add = [&codes](std::string_view code) {
         if (!codes.empty()) codes += ", ";
         codes += code;
       };
-      if (region && !placed && firedForRow(kRegionEmpty)) add(kRegionEmpty);
-      if (placed && firedForRow(kLoadFootprintQuantized)) add(kLoadFootprintQuantized);
+      if (region && !placed && firedForRow(kRegionEmpty, emptyText)) add(kRegionEmpty);
+      if (placed && firedForRow(kLoadFootprintQuantized, quantizedText)) add(kLoadFootprintQuantized);
       if (hasWarning(result->warnings, kLoadFaceUnwetted) && faceLoadRow()) add(kLoadFaceUnwetted);
       const std::string value = placed
           ? fmt(placement.appliedPower, 1) + " W " + kMiddleDot + " " +
@@ -410,6 +434,8 @@ PlateResultsView presentPlateResults(
           std::to_string(placement.depthSpanCells) + " layers; " +
           fmt(placement.fluxDensity / 1e4, 2) + " W/cm" + kSuperscriptTwo;
       if (!codes.empty()) tip += ". See: " + codes;
+      if (sharedKey)
+        tip += ". Another row shares this name; see the warnings below for codes not attributed here";
       view.loadPlacements->push_back(row(placement.key + " (" + placement.kind + ")", value,
           placed ? PlateResultTone::Default : PlateResultTone::Warning, tip));
     }

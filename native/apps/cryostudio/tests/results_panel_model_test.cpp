@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "ui/platelab/results_panel_model.hpp"
 #include "ui/platelab/plate_warning_codes.hpp"  // UI warning-code constants (ui NOTE 7)
@@ -1313,6 +1314,85 @@ int main() {
               twinRows[1].tooltip.value_or("") ==
                   "0 cells; 0 layers; 0 W/cm" + kSuperscriptTwo + ". See: SOURCE_BODY_REGION_EMPTY",
           "each qualified region row names only the codes quoting its own key");
+  }
+  {
+    // C6: the engine keeps the AUTHORED label on rect rows, and the app can produce duplicates (a
+    // deleted-and-re-added "src 2", a source duplicated twice, a free-text rename, an older
+    // design). Two rows keyed "src 2": a +z rect that landed on 30 cells (quantized) and a -z
+    // rect that landed exactly on 25. Keyed on the label alone, the -z row would inherit the +z
+    // row's LOAD_FOOTPRINT_QUANTIZED and, through the shared key, its LOAD_FACE_UNWETTED.
+    const std::string shared =
+        ". Another row shares this name; see the warnings below for codes not attributed here";
+    const auto tipsFor = [&](std::vector<cryo::LoadPlacementResult> placementRows,
+                             std::vector<cryo::SimWarning> warnings,
+                             std::vector<std::optional<cryo::LoadFaceDir>> faces) {
+      auto twins = readyResult();
+      twins.loadPlacements = std::move(placementRows);
+      twins.warnings = std::move(warnings);
+      cryo::app::PlateResultPresentationProvenance twinProv;
+      for (std::size_t i = 0; i < faces.size(); ++i) {
+        cryo::HeatSourceRect source;
+        source.w = 0.005;
+        source.d = 0.005;
+        source.power = 30.0;
+        source.label = twins.loadPlacements->at(i).key;
+        source.face = faces[i];
+        twinProv.loadSources.push_back(source);
+      }
+      const auto variant = cryostudio::ui::presentPlateResults(&twins, false, &twinProv);
+      std::vector<std::string> tips;
+      for (const auto& placementRow : *std::get<PlateResultsReadyView>(variant).loadPlacements)
+        tips.push_back(placementRow.tooltip.value_or(""));
+      return tips;
+    };
+    const cryo::SimWarning quantized30{
+        "LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+        "Heat source \"src 2\" landed on 30 cell(s); the realized area differs from the "
+        "authored footprint by more than 5 %."};
+    const cryo::SimWarning unwetted{
+        "LOAD_FACE_UNWETTED", cryo::WarningSeverity::Info,
+        "Face loads removed 30 wetted face(s): a loaded face is no longer a cooled face."};
+    auto tips = tipsFor({{"src 2", "rect", 30, 30, 30e-6, 1000000, 1},
+                         {"src 2", "rect", 25, 25, 25e-6, 1200000, 1}},
+                        {quantized30, unwetted}, {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::NegZ});
+    check(tips.size() == 2 && tips[1].find("LOAD_FOOTPRINT_QUANTIZED") == std::string::npos &&
+              tips[1].find("LOAD_FACE_UNWETTED") == std::string::npos,
+          "the -z twin names neither the +z twin's quantization nor the face-unwetted note");
+    check(tips.size() == 2 && tips[0].find("See: LOAD_FOOTPRINT_QUANTIZED") != std::string::npos &&
+              tips[0].find("LOAD_FACE_UNWETTED") == std::string::npos,
+          "the +z twin keeps the quantization its own cell count identifies, but not the "
+          "face-unwetted note a -z twin of its name could equally own");
+    check(tips.size() == 2 && tips[0].size() > shared.size() &&
+              tips[0].compare(tips[0].size() - shared.size(), shared.size(), shared) == 0 &&
+              tips[1].compare(tips[1].size() - shared.size(), shared.size(), shared) == 0,
+          "both twins point at the warnings list");
+    // Same name AND same cell count: nothing tells the rows apart, so neither is blamed.
+    tips = tipsFor({{"src 2", "rect", 30, 30, 30e-6, 1000000, 1},
+                    {"src 2", "rect", 30, 30, 30e-6, 1000000, 1}},
+                   {quantized30, unwetted}, {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::PosZ});
+    check(tips.size() == 2 && tips[0].find("LOAD_FOOTPRINT_QUANTIZED") == std::string::npos &&
+              tips[1].find("LOAD_FOOTPRINT_QUANTIZED") == std::string::npos,
+          "indistinguishable twins are attributed no quantization");
+    // A name that happens to contain the engine's own closing quote cannot borrow another row's
+    // message: `Heat source "a" x" landed on 3 cell(s)` is row `a" x`, not row `a`.
+    tips = tipsFor({{"a", "rect", 3, 3, 3e-6, 1000000, 1},
+                    {"a\" x", "rect", 3, 3, 3e-6, 1000000, 1}},
+                   {{"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+                     "Heat source \"a\" x\" landed on 3 cell(s); the realized area differs."}},
+                   {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::PosZ});
+    check(tips.size() == 2 && tips[0].find("See:") == std::string::npos &&
+              tips[1].find("See: LOAD_FOOTPRINT_QUANTIZED") != std::string::npos,
+          "a quote inside a key does not match another row's text");
+    // Unique keys are unaffected: no note, and a row whose key prefixes another's is not confused.
+    tips = tipsFor({{"src 2", "rect", 4, 4, 4e-6, 1000000, 1},
+                    {"src 22", "rect", 4, 4, 4e-6, 1000000, 1}},
+                   {{"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+                     "Heat source \"src 22\" landed on 4 cell(s); the realized area differs."}},
+                   {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::PosZ});
+    check(tips.size() == 2 && tips[0].find("See:") == std::string::npos &&
+              tips[0].find("Another row") == std::string::npos &&
+              tips[1].find("See: LOAD_FOOTPRINT_QUANTIZED") != std::string::npos,
+          "distinct names keep per-row attribution and carry no shared-name note");
   }
   return failures == 0 ? 0 : 1;
 }
