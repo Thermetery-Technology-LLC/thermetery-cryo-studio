@@ -92,6 +92,10 @@ bool meshImportControlsDisabled(bool hasRawImport,
 std::optional<std::string> savedMeshImportHint(
     bool hasRawImport, const cryo::app::MeshImportSettings& settings);
 
+/// The Geometry card's name for imported body `index` (0-based): "Body 1" for index 0. Every
+/// pointer INTO that card (a row label, a note sending the user there) must use it.
+std::string geometryBodyLabel(std::size_t index);
+
 struct PlateBodyPresentationRow {
   std::size_t index{0};
   std::string label;
@@ -339,6 +343,12 @@ std::string noPlateTooltip(const cryo::app::AppState& st);
 /// footprint the map falls back to) after such an import, otherwise "No mesh loaded — editing on
 /// a default 60 × 60 mm footprint."
 std::string noPlateLoadMapNote(const cryo::app::AppState& st);
+/// The Geometry card's line when it has no mesh to describe: the same reason, otherwise "No mesh
+/// loaded. Import an STL (base at z-min carries the heat load)."
+std::string noPlateGeometryHint(const cryo::app::AppState& st);
+/// The Refrigerant-channels card's hint while no plate mesh exists: the same reason, otherwise
+/// "Load a mesh to designate ports and run the per-channel march."
+std::string noPlateChannelsHint(const cryo::app::AppState& st);
 
 // --------------------------------------------------------------------------------------------
 // E13/P2 (D-E13-18) 3-D source-body ADVISORIES — pre-solve text, never a disabled control.
@@ -386,7 +396,11 @@ std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceV
 /// E14/M6: why a TAGGED component body will not be placed, in the engine's own precedence —
 /// the import has no such component (or it is empty), it is hidden (both
 /// SOURCE_BODY_COMPONENT_UNRESOLVED), or an EARLIER body already tags it (SOURCE_BODY_OVERLAP:
-/// the later body is dropped). nullopt for an analytic body or a component that will place.
+/// the later body is dropped). These are the RESOLVER's reasons only: nullopt for an analytic
+/// body or a component the resolver accepts. The placement-time refusals (NOT_ADJACENT,
+/// OUTSIDE_GRID, EMPTY, INTERSECTS_PLATE) need the rasterized part and are not predicted here;
+/// they surface as the Failed view's engine message on Solve. A hidden component's note names the
+/// Geometry card's row for it (geometryBodyLabel).
 std::optional<std::string> sourceBodyComponentNote(const cryo::app::PlateLabState& plate,
                                                    std::size_t index);
 /// The closed Geometry combo: "Analytic box", or "Assembly component N" plus " (not placed)"
@@ -397,7 +411,7 @@ std::string sourceBodyGeometryLabel(const cryo::app::PlateLabState& plate, std::
 std::string sourceBodyComponentChoice(const cryo::app::PlateLabState& plate, std::size_t index,
                                       std::size_t component);
 /// The tooltip on a combo entry whose component is hidden: choosing it un-hides the component
-/// (tagSourceBodyComponent). nullopt for a visible component.
+/// (tagSourceBodyComponent), and it names the Geometry card's row. nullopt for a visible component.
 std::optional<std::string> sourceBodyComponentChoiceNote(const cryo::app::PlateLabState& plate,
                                                          std::size_t component);
 /// The line under a placed component body: its dimensions are the component's bounds, and what

@@ -321,6 +321,7 @@ std::optional<std::string> loadPlanRefusal(const cryo::HeatSourceRect& load,
   if (!(load.w > 0) || !(load.d > 0)) return std::nullopt;
   // Copied from simulate_prep.hpp (preparePlate): the IHS coverage loop has no isFaceLoad skip, so
   // the raw x/y/w/d of a +z or side rect is held to the slab footprint too.
+  // testPlanGuardsAgainstRealEngine runs the real engine on the same designs.
   if (ihs) {
     const cryo::plate::SlabCoverage coverage =
         cryo::plate::rectSlabCoverage(load.x, load.y, load.w, load.d, *ihs);
@@ -494,8 +495,12 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
     return true;
   };
   // Copied from voxelize.cpp augmentGridForIhs / augmentGridForBodies (their total-cell cap test
-  // and ceil(extent / dx) layer counts) until libs/plate exports them: this only has to reject an
-  // allocation the engine would refuse, before the engine's own augmentation allocates it.
+  // and ceil(extent / dx) layer counts) until libs/plate exports them, so a passive preview
+  // rejects an allocation before the engine's own augmentation makes it. The engine refuses the
+  // grown grid only for bodies WITH regions (GRID_CAP_EXCEEDED_AFTER_AUGMENT); its IHS arm and its
+  // region-less body arm run no such cap, so for those this is the preview's own bound, stricter
+  // than the solve. testAugmentationCapsAgainstRealEngine pins the layer counts and the boundary
+  // against the engine and the region-bearing verdict outright.
   const std::int64_t cap = std::min(maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
                                     cryo::plate::MAX_STRUCTURAL_CELLS);
   const std::int64_t columns = static_cast<std::int64_t>(preview.grid.nx) * preview.grid.ny;
@@ -730,5 +735,66 @@ bool samePlacementPreviewKey(const PlacementPreviewKey& a, const PlacementPrevie
       return false;
   }
   return true;
+}
+
+PlacementPreviewInputs makePlacementPreviewInputs(
+    const std::shared_ptr<const cryo::TriangleMesh>& owner, const cryo::TriangleMesh* mesh,
+    double voxelSize, const std::vector<cryo::SourceBodySpec>& bodies,
+    const std::vector<cryo::TriangleMesh>* components, const std::vector<int>* hiddenComponents,
+    std::optional<std::int64_t> maxTotalCells, std::optional<std::int64_t> maxSolidCells,
+    const std::optional<cryo::IhsBlockSpec>& ihs) {
+  PlacementPreviewInputs in;
+  in.mesh = mesh;
+  in.voxelSize = voxelSize;
+  in.bodies = &bodies;
+  in.components = components;
+  in.hiddenComponents = hiddenComponents;
+  in.maxTotalCells = maxTotalCells;
+  in.maxSolidCells = maxSolidCells;
+  in.ihs = ihs;
+  in.key = placementPreviewKey(owner, mesh, voxelSize, bodies, hiddenComponents, maxTotalCells,
+                               maxSolidCells, ihs);
+  return in;
+}
+
+const PlacementPreview* currentPlacementPreview(const PlacementPreviewCache& cache,
+                                                const PlacementPreviewInputs& in) {
+  return in.mesh && cache.grid && samePlacementPreviewKey(cache.key, in.key) ? cache.grid.get()
+                                                                              : nullptr;
+}
+
+const PlacementPreview* ensurePlacementPreview(PlacementPreviewCache& cache,
+                                               const PlacementPreviewInputs& in) {
+  if (!in.mesh) return nullptr;
+  if (const PlacementPreview* current = currentPlacementPreview(cache, in)) return current;
+  cache.grid = std::make_shared<PlacementPreview>(buildPlacementPreview(
+      *in.mesh, in.voxelSize, *in.bodies, in.components, in.hiddenComponents, in.maxTotalCells,
+      in.maxSolidCells, in.ihs));
+  cache.key = in.key;
+  // Tints and region counts follow the new grid even when the input revision did not move.
+  cache.quadRevision.reset();
+  cache.regionCellsRevision.reset();
+  return cache.grid.get();
+}
+
+void refreshRegionCellCounts(PlacementPreviewCache& cache, const PlacementPreviewInputs& in,
+                             std::uint64_t inputRevision) {
+  const std::vector<cryo::SourceBodySpec> none;
+  const std::vector<cryo::SourceBodySpec>& bodies = in.bodies ? *in.bodies : none;
+  if (std::any_of(bodies.begin(), bodies.end(),
+                  [](const auto& b) { return b.component && !b.regions.empty(); }))
+    ensurePlacementPreview(cache, in);
+  if (cache.regionCellsRevision == inputRevision) return;
+  const PlacementPreview* preview = currentPlacementPreview(cache, in);
+  cache.regionCells = preview ? previewRegionCellCounts(*preview, bodies)
+                              : std::vector<std::vector<std::int64_t>>{};
+  cache.regionCellsRevision = inputRevision;
+  cache.quadRevision.reset();  // the quads read the counts
+}
+
+std::optional<std::vector<std::vector<std::int64_t>>> regionCellsForAdvisory(
+    const PlacementPreviewCache& cache, std::uint64_t inputRevision) {
+  if (cache.regionCellsRevision != inputRevision) return std::nullopt;
+  return cache.regionCells;
 }
 }  // namespace cryostudio::ui

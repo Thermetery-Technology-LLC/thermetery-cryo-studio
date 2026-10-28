@@ -50,6 +50,15 @@ int main() {
               noPlateLoadMapNote(emptied) ==
                   reason + " Editing on a default 60 \xC3\x97 60 mm footprint.",
           "an import with every component hidden or tagged shows the app's reason instead");
+    // The Geometry card's line and the channels card's hint follow the same rule; each keeps its
+    // own plain wording byte-for-byte when there is no import.
+    check(noPlateGeometryHint(noImport) ==
+                  "No mesh loaded. Import an STL (base at z-min carries the heat load)." &&
+              noPlateChannelsHint(noImport) ==
+                  "Load a mesh to designate ports and run the per-channel march.",
+          "no import keeps the Geometry and channels cards' plain no-mesh wording");
+    check(noPlateGeometryHint(emptied) == reason && noPlateChannelsHint(emptied) == reason,
+          "an import with every component hidden or tagged shows the app's reason on both");
   }
   check(estimateGridCells(bounds, 0.001) == std::optional<double>(6000.0) &&
             formatGridCells(6000.0) == "6 k" && fromGs(5.0) == 0.005,
@@ -1132,11 +1141,27 @@ int main() {
               sourceBodyGeometryLabel(tagPlate, 1) == "Assembly component 0 (not placed)",
           "a doubly tagged component names the earlier body");
     check(sourceBodyComponentNote(tagPlate, 2) ==
-              std::optional<std::string>("Body \"c\": component 1 is hidden " + em +
+              std::optional<std::string>("Body \"c\": component 1 (listed as Body 2 in Geometry) "
+                                         "is hidden " + em +
                                          " it is not placed and its power is dropped "
                                          "(SOURCE_BODY_COMPONENT_UNRESOLVED). Show it in Geometry "
                                          "or select Analytic box."),
-          "a hidden component is named");
+          "a hidden component is named, with the Geometry card's 1-based row name");
+    // C13: the pointer must match what the Geometry card actually lists for that part (the
+    // card's rows are 0-based component N labelled "Body N+1"), so compare against the real rows.
+    {
+      PlateBodyPresentationCache cardCache;
+      const auto rawImport = std::make_shared<const cryo::TriangleMesh>(part);
+      const auto& cardRows = presentPlateBodyRowsCached(cardCache, rawImport, tagPlate.bodies,
+                                                        tagPlate.meshImport);
+      check(cardRows.size() == 2 && cardRows[1].label == geometryBodyLabel(1) &&
+                cardRows[1].label == "Body 2" && !cardRows[1].visible,
+            "the Geometry card's row for hidden component 1 is 'Body 2', hidden");
+      const std::string note = sourceBodyComponentNote(tagPlate, 2).value_or("");
+      check(note.find("(listed as " + cardRows[1].label + " in Geometry)") != std::string::npos &&
+                note.find("Body 1 in Geometry") == std::string::npos,
+            "the hidden-component note names the card's own label for that part");
+    }
     check(sourceBodyComponentNote(tagPlate, 3) ==
               std::optional<std::string>("Body \"d\" names assembly component 5, which the "
                                          "current import does not have " + em +
@@ -1162,7 +1187,8 @@ int main() {
     check(!sourceBodyComponentChoiceNote(tagPlate, 0) &&
               sourceBodyComponentChoiceNote(tagPlate, 1) ==
                   std::optional<std::string>(
-                      "Hidden in Geometry. Selecting it shows the component again.") &&
+                      "Hidden in Geometry (listed as Body 2). Selecting it shows the component "
+                      "again.") &&
               !sourceBodyComponentChoiceNote(tagPlate, 7),
           "only a hidden component's combo entry carries the shows-it-again note");
     tagPlate.bodies.clear();  // a mesh replace clears the split; the tag survives

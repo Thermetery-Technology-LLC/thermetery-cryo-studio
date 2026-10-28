@@ -1328,11 +1328,14 @@ void drawPlateLabView(ShellState& st) {
                                         st.app.plate.material.k);
     }
     ImGui::EndChild();
-    // E14/M6: the viewport's engine-built preview knows which component regions miss their
-    // outline; the load-map region advisory (drawn below) reads the counts for THIS revision only.
-    st.platelab.previewRegionCells =
-        st.plateViewportCache.regionCellsRevision == st.app.plateInputRevision
-            ? std::optional(st.plateViewportCache.regionCells) : std::nullopt;
+    // E14/M6: the engine-built preview knows which component regions miss their outline; the
+    // load-map region advisory (drawn below) reads the counts for THIS revision only. They are
+    // refreshed here, not inside the viewport's 3-D authoring views, so the same region gets the
+    // same advisory in the 2-D section, the heightfield and the 3-D views alike.
+    cryostudio::ui::refreshPlateRegionCells(st.plateViewportCache, makePlateViewportGeometry(st),
+                                            makePlateViewportDeps(st));
+    st.platelab.previewRegionCells = cryostudio::ui::regionCellsForAdvisory(
+        st.plateViewportCache.placement, st.app.plateInputRevision);
 
     ImGui::SameLine(0.0f, kGap);
     // Same fix as "platelab-center" above, for the SAME reason applied to the heat-load-map

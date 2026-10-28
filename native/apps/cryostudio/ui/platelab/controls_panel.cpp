@@ -108,7 +108,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
   }
 
   if (presentation.showMissingMeshHint) {
-    hintText("Load a mesh to designate ports and run the per-channel march.");
+    hintText(noPlateChannelsHint(st));
   }
 
   if (isBath) {

@@ -37,6 +37,16 @@ inline constexpr std::string_view kSourceBodyOverlap = "SOURCE_BODY_OVERLAP";
 /// E13/P2: bodies composed with IHS/channels/TEC/solve-for/flooded/bath — the refusal the
 /// pre-solve advisory names (the Failed view prints the engine message verbatim).
 inline constexpr std::string_view kSourceBodyModeUnsupported = "SOURCE_BODY_MODE_UNSUPPORTED";
+/// E14/M4 (D-E14-18): a TAGGED component body. UNRESOLVED (missing, hidden or invalid component)
+/// is a WARNING: the body is not placed, its watts are dropped and the solve goes on, so a body
+/// row can carry it. The other four are CRITICAL refusals — the solve returns before any result
+/// row exists and the Failed view prints the engine message — so no Ready row can name them.
+inline constexpr std::string_view kSourceBodyComponentUnresolved = "SOURCE_BODY_COMPONENT_UNRESOLVED";
+inline constexpr std::string_view kSourceBodyComponentNotAdjacent = "SOURCE_BODY_COMPONENT_NOT_ADJACENT";
+inline constexpr std::string_view kSourceBodyComponentOutsideGrid = "SOURCE_BODY_COMPONENT_OUTSIDE_GRID";
+inline constexpr std::string_view kSourceBodyComponentEmpty = "SOURCE_BODY_COMPONENT_EMPTY";
+inline constexpr std::string_view kSourceBodyComponentIntersectsPlate =
+    "SOURCE_BODY_COMPONENT_INTERSECTS_PLATE";
 /// E13/P2 (D-E13-15): loop-level split diagnostics the Loop results section keys on.
 inline constexpr std::string_view kLoopLedineggRisk = "LOOP_LEDINEGG_RISK";
 inline constexpr std::string_view kLoopSplitNotConverged = "LOOP_SPLIT_NOT_CONVERGED";
