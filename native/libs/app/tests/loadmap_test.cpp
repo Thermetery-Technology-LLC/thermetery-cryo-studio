@@ -513,6 +513,39 @@ int main() {
   }
 
   // ============================================================================
+  // Generated rect labels never repeat a surviving one (the engine keys a rect's placement row by
+  // its raw label): delete-then-add and duplicate-twice used to emit two "src 2" / "X copy".
+  // ============================================================================
+  {
+    std::vector<HeatSourceRect> src{rect(0, 0, 0.01, 0.01, 100, std::string("src 1")),
+                                    rect(0, 0, 0.01, 0.01, 100, std::string("src 2"))};
+    src.erase(src.begin());  // delete "src 1": the count (1) + 1 now collides with "src 2"
+    auto out = withAddedSource(src, 0.06, 0.06);
+    check(out.size() == 2 && out.back().label == std::string("src 3"),
+          "add after a delete: the label skips the surviving 'src 2' (first free number)");
+    out = withAddedSource(out, 0.06, 0.06);
+    check(out.size() == 3 && out.back().label == std::string("src 4"),
+          "add: numbering keeps counting past the taken labels");
+    std::vector<HeatSourceRect> hand{rect(0, 0, 0.01, 0.01, 100, std::string("src 1"))};
+    check(withAddedSource(hand, 0.06, 0.06).back().label == std::string("src 2"),
+          "add: a free 'src {n+1}' is unchanged");
+  }
+  {
+    std::vector<HeatSourceRect> src{rect(0.01, 0.01, 0.01, 0.01, 200, std::string("CCD1"))};
+    auto out = withDuplicatedSource(src, 0, 0.06, 0.06);
+    out = withDuplicatedSource(out, 0, 0.06, 0.06);
+    check(out.size() == 3 && out[1].label == std::string("CCD1 copy") &&
+              out[2].label == std::string("CCD1 copy 2"),
+          "dup twice: the second copy is numbered, never a second 'CCD1 copy'");
+    out = withDuplicatedSource(out, 0, 0.06, 0.06);
+    check(out.back().label == std::string("CCD1 copy 3"), "dup thrice: 'CCD1 copy 3'");
+    check(uniqueSourceLabel({}, "face +z load") == "face +z load" &&
+              uniqueSourceLabel(out, "CCD1 copy") == "CCD1 copy 4" &&
+              uniqueSourceLabel(out, "other") == "other",
+          "uniqueSourceLabel: base when free, else the first free ' N' suffix from 2");
+  }
+
+  // ============================================================================
   // Native issue #61 — IHS centering, min-corner semantics, paint order, invalidation
   // ============================================================================
   {

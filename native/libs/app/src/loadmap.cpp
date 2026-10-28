@@ -432,6 +432,22 @@ void applyIhsBlock(AppState& st, std::optional<cryo::IhsBlockSpec> next) {
   st.markPlateInputChanged();
 }
 
+// Generated rect labels never repeat a surviving one: the engine keys a rect's placement row by it.
+namespace {
+bool labelTaken(const std::vector<cryo::HeatSourceRect>& sources, const std::string& label) {
+  return std::any_of(sources.begin(), sources.end(), [&](const cryo::HeatSourceRect& s) {
+    return s.label.has_value() && *s.label == label;
+  });
+}
+}  // namespace
+
+std::string uniqueSourceLabel(const std::vector<cryo::HeatSourceRect>& sources,
+                              const std::string& base) {
+  std::string candidate = base;
+  for (int n = 2; labelTaken(sources, candidate); ++n) candidate = base + " " + std::to_string(n);
+  return candidate;
+}
+
 // --------------------------------------------------------------------------------------------
 // withAddedSource — NO upper clamp on x/y (verbatim).
 // --------------------------------------------------------------------------------------------
@@ -439,7 +455,10 @@ std::vector<cryo::HeatSourceRect> withAddedSource(std::vector<cryo::HeatSourceRe
                                                   double plateW, double plateD) {
   const double w = std::min(0.01, plateW);
   const double d = std::min(0.01, plateD);
-  const std::size_t n = sources.size();  // label uses the pre-append source count
+  // "src {n+1}" from the pre-append source count, or the next number up while that label is taken
+  // (a delete leaves a gap, so the count alone can collide with a surviving label).
+  std::size_t n = sources.size();
+  while (labelTaken(sources, std::string("src ") + std::to_string(n + 1))) ++n;
   cryo::HeatSourceRect r;
   r.x = std::max(0.0, snapM((plateW - w) / 2));
   r.y = std::max(0.0, snapM((plateD - d) / 2));
@@ -463,7 +482,7 @@ std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSou
   copy.x = clamp(snapM(s.x + 0.002), 0, std::max(0.0, plateW - s.w));
   copy.y = clamp(snapM(s.y + 0.002), 0, std::max(0.0, plateD - s.d));
   if (s.label.has_value() && !s.label->empty())
-    copy.label = *s.label + " copy";
+    copy.label = uniqueSourceLabel(sources, *s.label + " copy");
   else
     copy.label = std::nullopt;
   sources.push_back(std::move(copy));

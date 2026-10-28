@@ -449,15 +449,23 @@ void endBodyDrag(LoadMapUiState& st);
 // List operations (pure builders — the caller routes results through applyLoadSources)
 // --------------------------------------------------------------------------------------------
 
+/// `base` when no source carries that label, else "base 2", "base 3", … (the first free number).
+/// The engine keys a rect's placement row by its raw label, so the generated labels below never
+/// repeat one; a label the user types by hand is theirs and is never rewritten.
+std::string uniqueSourceLabel(const std::vector<cryo::HeatSourceRect>& sources,
+                              const std::string& base);
+
 /// loadMapModel.withAddedSource: w=min(0.01, plateW), d=min(0.01, plateD), centered+snapped
 /// (max(0, snapM((plateW−w)/2)) — note NO upper clamp, verbatim), power 100,
-/// label "src {n+1}". Caller selects the new last index.
+/// label "src {n+1}" — the next number up when a surviving source already carries it (the web's
+/// count-only label collides after a delete). Caller selects the new last index.
 std::vector<cryo::HeatSourceRect> withAddedSource(std::vector<cryo::HeatSourceRect> sources,
                                                   double plateW, double plateD);
 
 /// loadMapModel.withDuplicatedSource: copy of sources[idx] offset +2 mm on both axes
-/// (snap+clamp like Move), label "{label} copy" — or NO label when the original has none
-/// (verbatim: undefined, not "src N copy"). Caller selects the new last index.
+/// (snap+clamp like Move), label "{label} copy" ("{label} copy 2", … when taken) — or NO label
+/// when the original has none (verbatim: undefined, not "src N copy"). Caller selects the new
+/// last index.
 std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSourceRect> sources,
                                                        int idx, double plateW, double plateD);
 
