@@ -923,6 +923,17 @@ if(CRYO_BUILD_TESTS)
     PASS_REGULAR_EXPRESSION "hidden or tagged as a source body, so no plate geometry remains"
     FAIL_REGULAR_EXPRESSION "pass --plate-use-sample")
 
+  # The same refusal through the transient entry point (its own copy of the branch). The
+  # "transient:" prefix in the pass pattern also proves the transient runner, not plate-e2e, ran.
+  add_test(NAME "cryostudio::component_no_plate_refusal_transient"
+    COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-no-plate.design.json"
+      --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
+      --run-transient --transient-duration 5 --transient-dtmax 1)
+  set_tests_properties("cryostudio::component_no_plate_refusal_transient" PROPERTIES
+    LABELS "cpu;app"
+    PASS_REGULAR_EXPRESSION "transient: beginRunPlate returned nullopt: Every visible imported component is hidden or tagged as a source body, so no plate geometry remains"
+    FAIL_REGULAR_EXPRESSION "pass --plate-use-sample")
+
   # N5.1 cycle-in-app gates (COOLPROP-guarded): load a canned demo, compile its graph to a
   # SystemSpec, solve it SYNC and ASYNC (the exe asserts async==sync byte-identical internally),
   # dump the canonical async SystemResult, then gate it against the committed wasm-cpu golden with
