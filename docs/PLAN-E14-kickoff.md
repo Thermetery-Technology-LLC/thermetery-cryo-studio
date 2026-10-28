@@ -1,7 +1,9 @@
 # Cryo Studio — E14 Kickoff: 3-D Load Placement (heat regions, loads on any face, mesh-backed bodies)
 
 Status: APPROVED 2026-09-26; M0–M3, M5, Q1 and Q6 merged in PR #71. M4 and M6 completion is
-tracked in [the status record](design/e14-load-placement-status.md). Native-first under the 2026-08-04 policy of record
+tracked in [the status record](design/e14-load-placement-status.md); the
+[Amendment 2026-10-28](#amendment-2026-10-28--m4m6-gate-names-and-two-recorded-deviations) at the
+end corrects their gates and records two deviations. Native-first under the 2026-08-04 policy of record
 (`CLAUDE.md:69-78`): new blocks are preserved raw by the web and, where the web would otherwise
 execute them on the wrong geometry, explicitly REFUSED there (a correction to the plain
 preserve-raw pattern — see D-E14-20). The 2-D load map stays exactly as shipped.
@@ -746,3 +748,42 @@ case — cooled from above, loaded from the sides).
    **Recommendation:** a modal "Place region" toggle that disarms orbit — discoverable, one boolean,
    and it avoids porting the Workshop's interaction-state machine. A modifier key is faster to use and
    worse to discover.
+
+## Amendment 2026-10-28 — M4/M6 gate names and two recorded deviations
+
+M4 and M6 landed in PR #74 and were audited on 2026-10-28; the dispositions are in
+[the status record](design/e14-load-placement-status.md#audit-and-completion--2026-10-28). The plan
+text above is unchanged. Three corrections matter to anyone running the gates or reading D-E14-3
+and D-E14-18.
+
+1. **Gate names.** The M4 gate above omits the component tests that discharge it, and the M6 gate
+   omits the picker model. Corrected gates (every name is a registered ctest):
+   - M4: `ctest -R "plate::(voxelize|source_body|component_body|heat_region|load_face|system|e2e_design|determinism_guard)|cpu::conduction_golden|app::(app_state|loadmap|voxel_advisor)|cryostudio::(plate_cli_json|component_authoring_input|component_authoring_e2e|component_no_plate_refusal|component_no_plate_refusal_transient)"`
+     + `npm run goldens:check`; and, locally on a box with a working Vulkan driver,
+     `ctest -R "gpu::plate_component_body_parity"` (gpu-labelled, so `-LE gpu` excludes it).
+   - M6: `ctest -R "cryostudio::(region_editor_model|plate_panel_model|results_panel_model|pick3d_model|render3d|plate_lab_view_model|plate_viewport_model|determinism_guard)|app::(loadmap|app_state)"`
+     + `npx vitest run src/store`.
+
+   Registered for M4/M6 after the plan was written: `plate::component_body`,
+   `gpu::plate_component_body_parity`, `cryostudio::component_authoring_input`,
+   `cryostudio::component_authoring_e2e`, `cryostudio::component_no_plate_refusal` and
+   `cryostudio::component_no_plate_refusal_transient`. No new UI ctest exists for M6;
+   `cryostudio::pick3d_model` is M5's and is added to the M6 gate because it now also pins the
+   pre-solve cutoff rule and tagged-component picking.
+2. **D-E14-3 — component-region datum (deviation, recorded and accepted).** D-E14-3 measures region
+   z downward from the mating plane. A component body has no single mating plane, so for a
+   component the datum is its CAD bbox: x/y from the min corner and z downward from the max z.
+   For a component above the plate, z = 0 is therefore the face farthest from the plate. Box
+   bodies keep the mating-plane datum. Pinned by `plate::component_body` (a half-depth region on a
+   lower component selects k = 1, on an upper component k = 9).
+3. **D-E14-18 — component adjacency (stricter than the plan, recorded and accepted).** D-E14-18
+   refuses a component whose mask touches no other solid. As built, every component voxel island
+   must be six-neighbour face-adjacent to the untagged plate mask: a component whose only contact
+   is another source body (a tagged component or an analytic box) refuses with
+   `SOURCE_BODY_COMPONENT_NOT_ADJACENT`, because interfaces mate only to `plate` (D-E13-4) and
+   body-to-body mating is not modelled. Pinned by `plate::component_body`'s "stacked component
+   touching only another body refuses".
+
+The remaining deviations and boundaries (the D-E14-14 gate reaching v0.10.0 region-bearing box
+designs, `SOURCE_BODY_COMPONENT_OUTSIDE_GRID`, region-key qualification, the analytic-box swap) are
+in the status record's "Recorded, accepted" list.

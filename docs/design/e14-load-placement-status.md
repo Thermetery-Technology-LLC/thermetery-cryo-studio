@@ -5,7 +5,8 @@ merge of the stacked increments onto `feat/e14-load-placement`.
 
 **PR #71 shipped M0, M1, M2, M3, M5, Q1 and Q6** — engine + CLI + one GUI advisor. PR #72
 integrated that partial E14 delivery with CPU optimization; it did not complete E14.
-The original integration records below predate the M4/M6 completion work.
+The original integration records below predate the M4/M6 completion work. **Draft PR #74 adds M4
+and M6**; its two dated sections follow (2026-10-17 as delivered, 2026-10-28 after the audit).
 
 ## M4/M6 completion — 2026-10-17
 
@@ -110,6 +111,200 @@ $bin = 'native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe'
 
 Integration branch `feat/e14-load-placement`, branched from `plan/e14-3d-load` at the A0 shared
 contract `871191a`. Merge order: M3, M0, M1, M2, M5, Q1, Q6.
+
+## Audit and completion — 2026-10-28
+
+On 2026-10-28 a 110-agent audit checked PR #74 against the kickoff's M4 and M6 acceptance items and
+verified 73 findings (about 45 distinct). Three file-disjoint lanes fixed them; each lane was
+reviewed twice and fixed up, the lanes were merged into `e14-finish`, and a follow-up pass closed
+the cross-lane items. Each bug-fix regression was shown to fail with its fix reverted (lane
+mutation runs); the missing-test items pin existing behaviour and pass on unmodified code. For the
+final tree this section and the M4/M6 tables govern; the 2026-10-17 section remains the record for
+`ca4175e`.
+
+| Lane | Scope | Commits on top of `ca4175e` |
+|---|---|---|
+| Engine | `native/libs/plate`, `native/libs/core` | `7748768`, `042be47`, `c33af2b`, `5fdd464`, `6621add` (merged by `2899fa1`) |
+| App | `native/libs/app`, CLI lowering, solver thread | `f4a2b43`, `589631f`, `e4d55a4`, `729cc03`, `6129d49` |
+| UI | `native/apps/cryostudio/ui/platelab` | `431f07b`, `163d5d2`, `96bca6c`, `61491a1`, `8817fc1` (merged by `0b7b5c9`) |
+| Follow-up | cross-lane | `038663d`, `5450e97`, `f6dfaf4` |
+| Final review | engine/app | `d8cd143`, `a64020b`, `ee7d4ff`, `133aa20`, `c3208c3`, `ce435af` |
+| Final review | UI | `06e7ea1`, `3c59eb8`, `3fa03b0`, `5bb7f95`, `76d60ab`, `91308a9` (merged by `7dc1c6f`), `30e5178` |
+
+A final adversarial review of the merged fix layer (four reviewers, each finding checked by an
+independent skeptic) confirmed 14 further problems, all fixed in the two "Final review" rows except
+one recorded below: the single-phase/supercritical table change had moved results for v0.10.0
+box-body designs (now gated on component bodies, so no shipped population moves); a part flush with
+the plate top added an empty layer (`+z` now uses the plate's own rounding, engine and advisor
+alike); loading a design over a differently named live mesh kept stale component tags; side-face
+loads drifted through a hide/show of every component; the UI's copies of engine guards had no
+real-engine pin (now `region_editor_model` `testPlanGuardsAgainstRealEngine` and
+`testAugmentationCapsAgainstRealEngine`); placement rows that share a label could take each other's
+warnings; component region cell counts depended on the viewport mode; GUI no-mesh text ignored the
+empty-plate reason; new component refusal codes were unmapped in the UI; a component was named
+0-based beside the Geometry card's 1-based "Body" rows; and the 2-D add/duplicate paths could repeat
+a rect label after a delete.
+
+- **Engine.** The component arm's `+x`/`+y` edge test uses `voxelize`'s own grid rounding, so a part
+  flush with an f32-rounded-up plate edge places instead of refusing; a component's layer count is
+  its realized k-extent; `SOURCE_BODY_COMPONENT_EMPTY` and `SOURCE_BODY_COMPONENT_INTERSECTS_PLATE`
+  are new critical refusals that replace misleading `NOT_ADJACENT` and `SOURCE_BODY_OVERLAP` text;
+  `MESH_PARITY` is reported for components; `LOAD_FACE_UNSUPPORTED` is decided per landed cell; the
+  original plate's upper bound reaches the port seal and the leak scan in all three channel phases
+  whenever bodies are placed; colliding region placement keys are qualified.
+- **App.** `component` is written last; component tags, hidden slots and the side-face datum stay
+  coherent through tag, release, hide and re-import (a differently named import clears stale tags);
+  an import that leaves no plate geometry is named instead of reported as "no mesh"; `totalLoad()`
+  counts body watts and the single-phase and supercritical table prep counts component-body watts;
+  the voxel advisor applies the engine's f32 edge tolerance to components;
+  `--check-input-vs-lower` re-derives its lowering side from the raw STL instead of borrowing the
+  app's components.
+- **UI.** Load placement is refused at authoring time when the rectangle would land on a source body
+  or the IHS slab, or trips the engine's two plan-view guards; every placement decision (tool,
+  clamp, click refusal, Escape, orbit routing, commit) moved ImGui-free into
+  `region_editor_model`; placement rows name only their own warning codes and 3-D loads get unique
+  labels; the placement preview re-voxelizes on geometry only; the region header, advisor buttons
+  and Geometry combo are sized from measured text.
+
+**Environment (every row below).** Windows 11, Intel i9-13900K, GCC 16.1.0 from w64devkit 2.8.0
+(fetched by `scripts/native/fetch-ci-toolchain.ps1`, SHA-256 verified), preset `dev-w64devkit-full`
+with `-DCRYO_GLSLANG=OFF` (no glslang on this box, so the 27 `spirv_current::*` shader byte checks
+are Disabled), CoolProp submodule at the pinned revision. The NVIDIA driver on this box does not
+respond, so **no GPU test ran on the final tree**. Node is not installed, so no web gate ran.
+
+| Gate | State | Evidence |
+|---|---|---|
+| Native build | **PASS** | Warning-free at `-Werror`. |
+| `ctest --test-dir native/build/dev-w64devkit-full -LE gpu` | **185/185 PASS** | 212 registered, 27 `spirv_current::*` Disabled. PR head `ca4175e` on this box: 182/182 runnable of 209 registered (the PR body's 209/209 with the shader checks run). Three ctests are new: `cryostudio::component_authoring_e2e`, `cryostudio::component_no_plate_refusal`, `cryostudio::component_no_plate_refusal_transient`. |
+| Byte freeze, final tree vs base `88a0354` | **PASS, all seven byte-identical** | Table below. |
+| E14 assembly demo | **PASS** | Below. |
+| GPU battery (`scripts/native/run-gpu-gates.ps1`) | **NOT RUN on the final tree** | Driver unresponsive. At `ca4175e` the battery passed 15/16 on the RTX 5080 (2026-10-17 section), `gpu::plate_component_body_parity` among the passes; the engine has changed since. |
+| Web gates | **NOT RE-RUN** | No Node here. `git diff 88a0354 -- src validation package.json package-lock.json` is empty, so the inputs of the 2026-10-17 result (2,038 tests, 48 goldens) are unchanged. |
+| MSVC 14.51 second compiler (VS 2026 Community, preset `ci-msvc` with CoolProp) | **Pre-existing failures, not this PR's** | At `88a0354` and at `ca4175e` the same 12 test targets fail to compile (`windows.h` `small`/`min` macros; C4244 treated as an error in `libs/conduction` tests) and the same 7 tests are Not Run; everything else passes (175/182 at `ca4175e`). `042be47` renames `voxelize_test`'s `small` mesh for this check. Final tree: see below. |
+
+**MSVC, final tree:** 9 test targets fail to compile, all in `libs/conduction` (the C4244 and
+`min` macro cases above, a subset of the base's 12); the fix layer makes `voxelize_test`,
+`plate_panel_model_test` and `results_panel_model_test` compile. `ctest -LE gpu`: 181/185 pass, and
+the 4 Not Run are the uncompiled `cpu::conduction_*` tests. Nothing new fails.
+
+Byte freeze: `cryostudio --open <fixture> --plate-use-sample --run-plate --dump-plate-json <out>`
+built at `88a0354` and at the final tree (CoolProp on both sides); `<out>` is byte-identical for
+each of the seven pre-M4 fixtures. `plate-e14-component-authoring` and
+`plate-e14-component-no-plate` are new in PR #74 and have no base counterpart.
+
+| Fixture | SHA-256 of the dump (base == final) |
+|---|---|
+| `plate-e13-two-dies-p1` | `c4c1a152b4eb978a3660727eb006409b4358107be66d735ff45423e6ff65fe02` — the historical byte-freeze hash above |
+| `plate-e13-two-dies` | `f7652811313cdcd3ad586bcf967b4090d3ccafbf2f6d4776eb8c62b7ee49d4f4` |
+| `plate-e13-loop-series-e0` | `d67809ed2d26b4581300b05fe087fb182364a31dee66bb5e6f66adb4f26addae` |
+| `plate-e13-loop-2x1` | `3c22a6ecfa6921e3f133ba7d3a41282366afd39eaa513ef1b71738ff5ec4d9b5` — the x86-64 value; the `51cde125…` above is the earlier arm64 DGX value |
+| `plate-e14-die-region` | `aa145b720f4206c4aa3e3e75fdf08daa4a9901bc82c2bdbe7db9d71785c215f7` — D-E14-21's hash |
+| `plate-e14-m0-dies-channels` | `15ad5e9ee0b087314d7db49e9e08260343afc7008b82d51b5a5c7ed1fa2a64f9` |
+| `plate-e14-six-faces` | `f6ebfce2ef85cb3eec12a3d0d6a93a56e8f63b05f3a85571a3e673753597394c` |
+
+E14 assembly demo, `--open native/tests/fixtures/plate-e14-component-authoring.design.json
+--import-stl native/tests/fixtures/plate-e14-component-assembly.stl --check-input-vs-lower
+--run-plate --cpu-threads {1,64} --dump-plate-json`: `check-input-vs-lower = MATCH`; both dumps
+are `sha256 41236353bbd95412e35365177f289e3e5cc0374f5188bae0983d12b5dcdaa0e4`, unchanged from
+`ca4175e`; Tmax 273.55 K in 232 iterations. Rows: rect `top-load` 30 W on 100 cells; region `hot`
+60 W on 100 cells; body `gpu` 800 cells, 100 W, `p1-in-matrix`, `interfaceDrop`
+4.374999377717508 K; one `LOAD_FACE_UNWETTED` (100 wetted faces, 0.0001 m²). Hand check:
+`q'' = 100 / (4 \times 10^{-4}) = 2.5 \times 10^{5}\ \text{W/m}^{2}` and
+`R'' = 5 + \frac{0.05}{4} \times 10^{3} = 17.5\ \text{K}\,\text{mm}^{2}/\text{W}`, so
+`q'' \cdot R'' \cdot 10^{-6} = 4.375\ \text{K}`, against 4.374999377717508 K realized.
+
+**Recorded deviations and boundaries** (each verified against the code on the final tree):
+
+- Recorded, accepted (deviation from D-E14-3): for a component body the heat-region datum is its
+  CAD bbox — x/y from the min corner, z downward from the max z — not the mating plane, so for a
+  component above the plate z = 0 is the face farthest from the plate (`types.hpp` `HeatRegionSpec`,
+  `heat_region.hpp`; pinned by `plate::component_body`'s lower and upper half-depth region checks).
+  Box bodies keep the mating-plane datum.
+- Recorded, accepted (stricter than D-E14-18's "touches no other solid"): every component voxel
+  island must be six-neighbour face-adjacent to the untagged plate mask; a component whose only
+  contact is another source body (a tagged component or an analytic box) refuses with
+  `SOURCE_BODY_COMPONENT_NOT_ADJACENT`, because interfaces mate only to `plate` (D-E13-4) and
+  body-to-body mating is not modelled (pinned by `plate::component_body` `componentGeometryEdges`,
+  "stacked component touching only another body refuses").
+- Recorded, accepted (D-E14-14): region-bearing box source bodies whose augmentation crosses
+  `maxTotalCells` or `maxSolidCells` now refuse with `GRID_CAP_EXCEEDED_AFTER_AUGMENT` (the gate
+  fires for regions OR components, as D-E14-14 states) where v0.10.0 solved them through the cap
+  hole. This is not an engine-version bump because the population is an opt-in E14 input; it is
+  ledgered as the E14/M4 `(NO BUMP)` entry in `types.hpp`. No committed fixture or golden is such a
+  design, and region-free box bodies and the IHS augment keep the hole.
+- Recorded, accepted: a heat-region placement key that would repeat a key already emitted in the
+  same `loadPlacements` block (an earlier rect row, or the same id on another body) is qualified as
+  `<bodyId>.<regionId>`, then `#2`, `#3` in emission order, and the region's
+  `SOURCE_BODY_REGION_EMPTY` and `LOAD_FOOTPRINT_QUANTIZED` text uses the same key; non-colliding
+  designs, including every committed fixture, keep their bytes, and a hand-authored v0.10.0 design
+  that repeated a key now reports qualified keys (D-E14-15: result text only, no number moves).
+- Recorded, accepted: the app store keeps heat-region ids unique across bodies for every region
+  edit made in the session (`applyHeatRegions` qualifies a colliding or empty id as
+  `<bodyId>.<id>` or `<bodyId>.region-N`), but a design loaded from disk that already repeats a
+  region id across bodies keeps its ids verbatim until that body's regions are edited; the engine's
+  solve-time qualification disambiguates such placement rows.
+- Recorded, accepted: a component that overlaps an EARLIER BODY drops like a box
+  (`SOURCE_BODY_OVERLAP`, its power in `droppedPower`); because its triangles already left the
+  plate mesh its volume is also absent from the solve, and the warning says so for a component
+  ("Its volume is excluded from the solve."; the box text is unchanged). Interference with the
+  plate refuses instead (`SOURCE_BODY_COMPONENT_INTERSECTS_PLATE`).
+- Recorded, accepted: choosing "Analytic box" on a tagged component replaces it. The released
+  component is hidden (`hiddenBodies` gains its index) unless another body still tags it or it is
+  the last plate geometry. The box keeps the component's CAD x/y/w/d/h and, like every analytic
+  box, hangs from the plate underside, so a component that sat above the plate relocates beneath
+  it. Selecting a component un-hides it and re-binds the tag.
+- Recorded, accepted: with Center on, binding or releasing a component hides or shows it exactly as
+  the Geometry card's own toggle does, so the assembly re-centres and absolute-coordinate items
+  (channel port boxes) move with it; plate-relative items (side-face loads, body bounds, regions)
+  are carried and do not move.
+- Recorded, accepted: the single-phase and supercritical property-table prep
+  (`apps/cryostudio/solver_thread.cpp`, `bodyPowerForTableSpan`) counts source-body watts in the
+  total power only when some body is a mesh-backed component (native-only; a tagged die carries
+  all of its power as body power, and regions only split the body total). A component-body design
+  gets the table of the same watts authored as a rect, where the base prep summed rect power only
+  and gave a component-only design the 10 K floor span or the flat supercritical band. Analytic
+  box bodies, with or without regions, keep the rect-only span they shipped with at v0.10.0, so
+  the change moves no shipped population; rect-only, two-phase, bath and flooded runs and every
+  committed fixture are byte-identical. Pinned by `cryostudio::solver_thread`
+  `checkBodyPowerTableSpan` (CoolProp): a component body builds the rect's table, a box body and a
+  region-bearing box body build the zero-power table (`d8cd143`). The box-body table span is the
+  shipped (narrow) one; widening it would move v0.10.0 results and is a version event.
+- Recorded, accepted: a +z or side-face load gets no junction-estimate row, because the estimate is
+  a -z column walk; its placement row reports it instead (applied power, landed area, flux). A
+  face-aware estimate waits on `libs/app`.
+- Recorded, accepted: the 3-D placement preview (`region_editor_model.cpp`
+  `buildPlacementPreview`) still repeats the engine's augmentation preflight — the total-cell cap
+  `\min(\text{maxTotalCells}, \text{MAX\_STRUCTURAL\_CELLS})`, the per-column layer allowance, and
+  the IHS and box layer counts `\max(1, \lceil h/\Delta x \rceil)` — and `loadPlanRefusal` repeats
+  the engine's two plan-view load guards, because `cryo_plate` exports no preflight helper. Each
+  copy cites its engine source and `region_editor_model_test` pins the observable behaviour
+  against the real engine. The region geometry predicate is no longer copied
+  (`heatRegionGeometryValid` is shared, `f6dfaf4`).
+- Recorded, accepted: the original-plate upper bound is pinned in all three channel phases on a
+  CoolProp-free rig. For each phase the port seal (ports reaching z = 9.5 mm beside an upper
+  component), the leak scan (flush ports) and the bound being set whenever bodies are placed (a
+  riser that drops with `SOURCE_BODY_OVERLAP`, leaving two room-air rows) each fail only that
+  phase's assertions when removed (`plate::load_face` `channelsUpperComponentAllPhases`).
+  Real-fluid property tables are not exercised.
+- Recorded, accepted (owner review open): a component must stay inside the plate's XY lattice;
+  lateral protrusion refuses with `SOURCE_BODY_COMPONENT_OUTSIDE_GRID` and is never clipped. A
+  component flush with an f32-rounded-up plate edge places (the max-edge test uses `voxelize`'s own
+  grid rounding); a real protrusion refuses on both +x and +y (`componentGeometryEdges`).
+- Recorded, accepted: the engine's IHS coverage guard and on-slab classification
+  (`simulate_prep.hpp`) compare every rect's raw x/y/w/d, face loads included, to the slab's plan
+  footprint, so a +z or side-face rect can draw a spurious `IHS_PARTIAL_OVERLAP` refusal or an
+  on-slab decoration. That is shipped M2 behaviour, left unchanged with a code comment
+  (`ce435af`); 3-D authoring mirrors it so authoring and solve agree.
+- Recorded, accepted: opening a design whose `meshName` differs from the live import releases its
+  component tags (as a differently named import already did), so indices never bind to the wrong
+  parts. Tags released this way are not restored if the named mesh is imported afterwards; the
+  author re-tags (`app::app_state` `componentBodyRoundTrips`).
+- Recorded, accepted: new rect labels from the 2-D add and duplicate paths and from 3-D placement
+  take the first free number (`uniqueSourceLabel`), where the web's add path numbers by source
+  count; labels of a loaded design are never rewritten.
+
+What remains open is in the "Not verified / carried forward" table: the DGX Spark walkthrough, the
+lateral-protrusion review, the final-tree GPU and web gates, and the scoped-out items.
 
 ## Merge readiness — 2026-10-16
 
@@ -234,24 +429,24 @@ package-lock.json` ⇒ EMPTY.
 
 | Item | State | Evidence |
 |---|---|---|
-| D-E14-1 regions land first; one epic, two lanes, M0..M6 | **done (M0–M3, M5 only)** | M0/M1/M2/M3/M5 + Q1/Q6 merged in that dependency order; M4 and M6 not started. |
+| D-E14-1 regions land first; one epic, two lanes, M0..M6 | **done (M0–M6 landed; final acceptance OPEN)** | M0/M1/M2/M3/M5 + Q1/Q6 merged in PR #71 in that dependency order; M4 and M6 landed in draft PR #74 and were audited 2026-10-28 (see that section and the M4/M6 tables). Recorded, accepted: M5 landed before M4, the reverse of the order D-E14-1 names — M5 is read-only pick infrastructure with no M4 dependency, and M6, which needs both, landed with M4. Open: the DGX Spark walkthrough (Not verified table). |
 | D-E14-2 M0 = the recorded D-E13-21, sequenced first | **done** | M0 merged second (after inert M3). The lane found a **FOURTH** breakage beyond D-E13-21's three — see the M0 section. |
-| D-E14-3 regions are a partition of the body cell list | **done** | `plate::heat_region` green; 72 + 728 == 800 re-derived below. |
+| D-E14-3 regions are a partition of the body cell list | **done** | `plate::heat_region` green; 72 + 728 == 800 re-derived below. **M4 (2026-10-28):** Recorded, accepted: for a component body the datum is its CAD bbox, not the mating plane (first item of the 2026-10-28 list). Box bodies keep the mating-plane datum. |
 | D-E14-4 region power in absolute watts; Σ ≤ body power | **done** | `plate::heat_region` green (oversubscription refuses); `app::plate_loop_config` green for `powerScale` coherence. |
 | D-E14-5 `findLoadedCellsOnFace` sibling; `findLoadedCells` frozen | **done** | New free function in `native/libs/conduction/src/faces.hpp`, purely additive; `cpu::conduction_golden` + `conduction::*` green. |
 | D-E14-6 `HeatSourceRect::face{}` declared LAST | **done** | A0 contract used verbatim; `native/libs/core/include/cryo/types.hpp` carries no E14 change beyond M0's comment-only ledger block. |
-| D-E14-7 ascending world-axis in-plane pair; bottom-bbox z datum | **done, with a live trap** | `plate::load_face` (vi) green (side-face datum stability with/without a body). M5 records the **pre/post-solve datum split** for side faces (`addedLayers·dx`) in `pick3d_model.hpp` — M6 must compensate. |
+| D-E14-7 ascending world-axis in-plane pair; bottom-bbox z datum | **done; the trap M5 recorded is closed by M6 (2026-10-28)** | `plate::load_face` (vi) green (side-face datum stability with/without a body). The **pre/post-solve datum split** for side faces (`\text{addedLayers} \cdot \Delta x`) that M5 recorded in `pick3d_model.hpp` is handled in M6: authoring picks CAD surfaces and `checkLoadPlacement` converts the datum itself. `app::app_state` `componentDatumCarriesSideLoads` pins that tagging, releasing or hiding a component (the Geometry card toggle included) carries every side-face load at its world z, while ±z loads and every x/y stay put. |
 | D-E14-8 additive per-(cell,dir) load-face exclusion mask | **done** | RAM case re-derived below: +z wetted faces 3600 → 3600 while ±x drop 240 → 160. A per-cell flag would have dropped 40 top faces. |
 | D-E14-9 no-warning placement pre-pass (warning order frozen) | **done** | `plate::load_face` asserts warning content AND order between an untagged run and an explicit-NegZ run. |
 | D-E14-10 degenerate `-z` load unwets nothing extra | **done** | `plate::load_face` green; byte-freeze dumps above are the end-to-end proof. |
 | D-E14-11 watts in, landedArea/fluxDensity out; `loadPlacements` block | **done, UNIFIED** | M1 (regions) and M2 (rects) resolved onto **one** parameter, one `PreparedPlate` member and one result block. Union verified live — see "Integration fixes". |
-| D-E14-12 mesh bodies from assembly components, not a 2nd STL | **not started (M4)** | Out of this round by scope instruction. |
+| D-E14-12 mesh bodies from assembly components, not a 2nd STL | **done (M4)** | `SourceBodySpec::component` is one integer naming the original split-component index; hidden slots keep their indices; tagged triangles leave the plate mesh and the body becomes a separate source mask on the plate's lattice (M4 table). A differently named import clears stale tags and hidden slots instead of re-binding them to whatever part now has that index (`app::app_state` `componentBodyRoundTrips`). Owner Q2's outline fidelity is delivered; STEP/CAD stays unscheduled, and the export-to-STL path works today (the assembly demo). |
 | D-E14-13 `rasterizeMeshInto` extraction (mesh-derived xyScale) | **done** | `plate::voxelize` green; extraction is character-identical to the inline loop it replaces (lane-verified by difflib, zero hunks). |
-| D-E14-14 post-augment cap re-check, gated on E14 inputs | **not started (M4)** | The Q6 advisor *projects* the post-augment cap crossing (see Q6 row); the engine-side re-check is M4's. |
-| D-E14-15 no `*_ENGINE_VERSION` bump; `(NO BUMP)` ledger entry | **done** | `types.hpp:267` carries the E14/M0 `(NO BUMP)` block. `NATIVE_ENGINE_VERSION` still `native-0.3.0`, `COUPLED_ENGINE_VERSION` still `coupled-0.9.0`. Only M0 wrote an entry, so no textual conflict arose. |
+| D-E14-14 post-augment cap re-check, gated on E14 inputs | **done (M4)** | `GRID_CAP_EXCEEDED_AFTER_AUGMENT`, gated on regions OR components. `plate::component_body` `refusalsAndCaps`: a component past either cap refuses; the same design with an equal-extent box body still succeeds; a region-bearing box refuses the same way; a huge region-body height refuses before integer conversion or allocation. Recorded, accepted: the gate reaches v0.10.0 region-bearing box designs (2026-10-28 list). The Q6 advisor still *projects* the crossing before the solve (see Q6 row). |
+| D-E14-15 no `*_ENGINE_VERSION` bump; `(NO BUMP)` ledger entry | **done** | `types.hpp:267` carries the E14/M0 `(NO BUMP)` block and `types.hpp:287` a second, E14/M4 entry (the cap re-check and three text-only changes: the `LOAD_FACE_UNSUPPORTED` wording, the component clause on `SOURCE_BODY_OVERLAP`, and region-key qualification), both ending with the unchanged next-bump statement. `NATIVE_ENGINE_VERSION` still `native-0.3.0`, `COUPLED_ENGINE_VERSION` still `coupled-0.9.0`; `git diff 88a0354..HEAD -- native` changes no `*_ENGINE_VERSION` constant. |
 | D-E14-16 four eps conventions; each new consumer declares one | **partial** | Declared at each new consumer in M1/M2/M3. **Not independently audited by integration.** Q6 deliberately mirrors the engine's epsilon-free `ceil` (see Q6 row). |
-| D-E14-17 `TbaseAvg`/`Rjc` frozen; drop-recovery fix scheduled M4 | **done (freeze); fix not started** | Byte-freeze dumps carry identical `TbaseAvg`/`Rjc`. Drop-recovery is M4. |
-| D-E14-18 refusal set registered; retire per lane | **done for M0/M1/M2** | `warnings_registry_test` green; all emitted codes registered at their registered severity. M2 chose and gated a rule for where `LOAD_FACE_UNSUPPORTED` still fires (body-owned side faces). |
+| D-E14-17 `TbaseAvg`/`Rjc` frozen; drop-recovery fix scheduled M4 | **done (freeze and fix)** | Freeze: byte-freeze dumps carry identical `TbaseAvg`/`Rjc`, and all seven pre-M4 fixture dumps are byte-identical to base on the final tree. Fix (M4): `finalizeResult` now reads `cellK` per mating face and the track's neighbour index instead of one `ka` and `cell + nxny`; `plate::component_body` `steppedAdjacencyAndRecovery` pins a real two-material stepped solve at 10 K within `10^{-9}` (six 1 mm² faces at 6 W through a 10 K mm²/W interface, so `q'' \cdot R'' \cdot 10^{-6} = 10\ \text{K}`) and a manufactured two-face field at 0.15 K. |
+| D-E14-18 refusal set registered; retire per lane | **done for M0–M4** | `warnings_registry_test` green; all emitted codes registered at their registered severity. M2 chose and gated a rule for where `LOAD_FACE_UNSUPPORTED` still fires (body-owned side faces). M4 retires it for component-owned faces and keeps it, per landed cell, for analytic box bodies and the IHS slab (`plate::component_body` `shapedRegionsAndWetting`: a box body's side face beside a placed component still refuses with one Critical code, the component's own side face is accepted; `plate::load_face` `sideFaceOnABodyRowIsRefused` for a box-only design). M4 added two critical codes, `SOURCE_BODY_COMPONENT_EMPTY` (no voxel centre inside the component at this dx) and `SOURCE_BODY_COMPONENT_INTERSECTS_PLATE` (CAD interference); `SOURCE_BODY_COMPONENT_OUTSIDE_GRID` and the stricter adjacency rule are in the 2026-10-28 list, and the `SOURCE_BODY_COMPONENT_NOT_ADJACENT` registry comment now states that rule. |
 | D-E14-19 `-y`/`-z` mesh-import defaults all frozen | **done, and widened to a FOURTH door** | See the Q1 row — the plan enumerated three doors; a fourth (`--import-stl`) was found and fixed this round. |
 | D-E14-20 web preserves the face key AND refuses to execute it | **done** | `npx vitest run src/store` ⇒ **Test Files 20 passed (20) / Tests 302 passed (302)**, including M2's 11 `faceLoadGuard` cases. `git diff --stat -- src/engine` EMPTY. |
 | D-E14-21 determinism: fixed index order for every new cell set | **done** | `CRYO_HOST_THREADS=1` vs `=4` and a repeat run all byte-equal, `sha256 aa145b720f4206c4aa3e3e75fdf08daa4a9901bc82c2bdbe7db9d71785c215f7` (matches M1's independently-reported hash). `*::determinism_guard` (4 tests) green. |
@@ -321,7 +516,15 @@ package-lock.json` ⇒ EMPTY.
 
 | Item | State | Evidence |
 |---|---|---|
-| (i)–(viii) and the Demo | **NOT STARTED — out of this round** | Explicit scope instruction: M4 is not in this round and was not begun. M3 prepared the ground (`rasterizeMeshInto` with mesh-derived `xyScale`/`denomEps`, documented at the definition); M1's partition already takes an arbitrary cell list, so a component body's non-box cell set works unchanged. |
+| (i) two-component STL (60×60×8 mm plate, flush 20×20×2 mm box beneath) tagged `component = 1` ⇒ cell set EXACTLY EQUAL to the analytic box, `cellCount == 800`, bitEqualF32 solves | **PASS** | `plate::component_body`. `boxEquivalenceAndReplay`: 800 cells and 400 mating faces, cell, mate and lattice sets all equal to the analytic box, `bitEqualF32` on every finite cell, result `cellCount == 800`, `p1-in-matrix`. `assemblySplitMatchesAnalyticBox` runs the real producer chain from a binary STL in mm (`parseSTL`, `scaleMesh`, `splitComponents`, `resolveSourceBodyComponents`): split component 1 is the tagged box, the untagged part alone becomes the plate mesh (same f32 bits), stale analytic `x`/`h` are rewritten from CAD bounds within `10^{-9}`, then the same 800/400/`bitEqualF32`. `cryostudio::component_authoring_input`: `--check-input-vs-lower` MATCH, with the lowering side re-derived from the raw STL. |
+| (ii) derived mating: `matingCells.size() == 400` for the flush box; stepped component equals the hand-enumerated adjacency | **PASS** | `plate::component_body`: flush box 400 faces. `steppedAdjacencyAndRecovery`: a plate at k = 1 everywhere and at k = 0 only where `x \geq 3` gives cells `{7, 8, 13, 14}`, six faces in cell/dir order `{7, 8, 8, 13, 14, 14}` with neighbours `{31, 9, 32, 37, 15, 38}` — four +z and two +x mates, hand-enumerated, which a flat-layer rule cannot describe. |
+| (iii) L-shaped component: hand-counted `cellCount`, `fidelity == "p1-in-matrix"`, energy balance | **PASS** | `shapedRegionsAndWetting`: the L outline places `cellCount == 600` at `p1-in-matrix` with an energy-balance `\text{relError} < 10^{-8}`; a bare L (no material, no interface) is still `p1-in-matrix`, so the component arm alone sets the tier. A component's layer count is its realized k-extent (`componentGeometryEdges`: a 1.2 mm part flush under the plate places one layer and raises `SOURCE_BODY_TOO_THIN` once). |
+| (iv) regions on a component select the hand-enumerated cell set; the region peak exceeds uniform by a realized, pinned margin | **PASS** | `shapedRegionsAndWetting`: the 4×4×2 CAD-local region selects `regionCellCount[0] == 32` and every cell's ownership equals the hand enumeration (stale analytic `x`/`y` do not move it). Half-depth regions: on the lower L a 1 mm region owns exactly the plate-adjacent layer (k = 1); on an upper component (nz = 10) it owns the CAD-top layer k = 9. Over the same 32 published cells the peak goes 309.49603271484375 K → 364.39398193359375 K, a rise of **54.89794921875 K**, pinned at `10^{-6}` relative beside the readable floor of 50 K. `TpeakRegion` stays a test reading, not a result member (clarification above). |
+| (v) refusals: unresolved ⇒ `SOURCE_BODY_COMPONENT_UNRESOLVED` + `droppedPower`; non-adjacent ⇒ `SOURCE_BODY_COMPONENT_NOT_ADJACENT` critical; past the caps ⇒ `GRID_CAP_EXCEEDED_AFTER_AUGMENT` while the equal-extent box still succeeds | **PASS** | `refusalsAndCaps`: out-of-range index, hidden slot and no imported mesh each warn once and drop all 60 W; a detached component refuses `!ok`, and one attached part cannot hide a detached voxel island; lateral protrusion refuses `SOURCE_BODY_COMPONENT_OUTSIDE_GRID`; either cap refuses `GRID_CAP_EXCEEDED_AFTER_AUGMENT` while "equal-extent legacy box still succeeds with same cap" (proving the gate), and a region-bearing box refuses likewise. Added by the audit (`componentGeometryEdges`): `SOURCE_BODY_COMPONENT_EMPTY` for a 0.4 mm part flush under the plate and a 0.8 mm fin between two column centres, while a 0.4 mm part straddling a centre places 400 cells; `SOURCE_BODY_COMPONENT_INTERSECTS_PLATE` for a die spanning z −2 to +2 mm into the plate. |
+| (vi) reported interface drop after the D-E14-17 fix matches the analytic `q'' \cdot R'' \cdot 10^{-6}` to `10^{-9}` on a two-material stepped body | **PASS** | `steppedAdjacencyAndRecovery`: the real stepped solve reports `interfaceDrop` 10 K within `10^{-9}`, and a manufactured two-face field with different material pairs per face recovers 0.15 K within `10^{-9}`, independent of the half-cell conductivity. See the D-E14-17 row. |
+| (vii) byte freeze with `component` absent; `component` round-trips as one integer key after `material` | **PASS (native); web goldens not re-run** | All seven pre-M4 fixture dumps are byte-identical to base (table above). `git diff 88a0354 -- src validation package.json package-lock.json` is empty, so the 48-golden inputs are unchanged; `npm run goldens:check` was not re-run here. `app::app_state` `componentBodyRoundTrips`: the written key order is `{id, x, y, w, d, h, power, material, regions, component}` (`component` last — after `material` as required, and the struct's declaration order and the committed fixture's), the value is one integer token equal to 1, save→load→save is byte-identical, and a malformed index (−1, 1.5, "1", null) leaves the whole array absent instead of becoming an analytic box. `cryostudio::plate_cli_json`: the canonical input dump carries `component` and `sourceBodyComponents` only when set, with null at a hidden or untagged slot's original index. |
+| (viii) thread-count byte-replay; GPU vs CPU `\leq 10^{-3}\ \text{K}` | **CPU half PASS; GPU half passed at `ca4175e`, NOT re-run on the final tree** | CPU: `boxEquivalenceAndReplay` replays the flush-box fixture at widths 8, 32 and 64 against width 1 — field `bitEqualF32`, the f64 scalars, iteration count and interface drop bit-equal (the L-region peaks are pinned at width 1). `cryostudio::component_authoring_e2e`: the assembly solved at 1 and 64 CPU threads dumps byte-identical JSON, and the async solve matches the sync one. GPU: `gpu::plate_component_body_parity` (bottom, top and stepped component, regions on the first two) passed on the RTX 5080 at `ca4175e` per the PR body, with zero published-field difference (2026-10-17 section). The NVIDIA driver on this box does not respond, so it has **not been re-run** on the final tree, which changed the engine after that run. |
+| Demo: an assembly STL whose package component is tagged as a die, solved, with per-body numbers | **CLI PASS; interactive OPEN** | The 2026-10-28 section's assembly run: `MATCH`, 1- and 64-thread dumps `sha256 41236353…0e4`, body `gpu` 800 cells, 100 W, `interfaceDrop` 4.374999377717508 K against the hand-checked 4.375 K. `cryostudio::component_authoring_e2e` pins the same numbers on every run. **OPEN — the owner's DGX Spark interactive walkthrough has not been performed.** |
 
 ## M5 — pre-solve 3-D pick infrastructure
 
@@ -331,7 +534,7 @@ package-lock.json` ⇒ EMPTY.
 | (ii) slab-entry face; ray-starts-inside sentinel | **PASS** | Ray from inside the AABB ⇒ cell 171, dir −1, t == 0.0 exactly; +x slab entry ⇒ dir 1. |
 | (iii) ray-triangle vs `sourceBodyBoxMesh` to 1e-12; grazing ⇒ miss | **PASS** | `cryostudio::pick3d_model` green. **Deviation kept:** the 1e-12 pin is against the **f32-rounded** face plane (`stl.hpp`'s single-rounding pin), not the authored decimal — pinning `0.01` would be off by ~2.2e-10 and fabricated. Grazing ray at 89.9° returns MISS. |
 | (iv) `bodyIndex` absent ⇒ pixel probes byte-unchanged | **PASS** | `cryostudio::render3d` green (`testBodyIndexIsInert`). |
-| (v) picker disabled under `cutoff3d >= 0`, pinned string | **PASS** | `cryostudio::pick3d_model` green; refusal string byte-pinned. **Scoped deliberately:** only the NEW face/owner readout is disabled under a cutoff; the SHIPPED post-solve temperature tooltip keeps running exactly as today (disabling it would be a silent feature removal). |
+| (v) picker disabled under `cutoff3d >= 0`, pinned string | **PASS** | `cryostudio::pick3d_model` green; refusal string byte-pinned. **Scoped deliberately:** only the NEW face/owner readout is disabled under a cutoff; the SHIPPED post-solve temperature tooltip keeps running exactly as today (disabling it would be a silent feature removal). **Refined 2026-10-28:** in the pre-solve CAD preview, which never draws through the z-cutoff, `placementPickCutoff` returns −1 so a cutoff left over from a dropped result no longer switches the picker off; post-solve views keep `state.cutoff3d` (`cryostudio::pick3d_model` `testCutoffRefusal`). |
 | (vi) plate-local readback to 1e-9, agrees with the 2-D editor | **PASS** | u/v == (world − datum)·1e3 to 1e-9 mm on +z, −z and a −x side face; agreement with the 2-D editor discharged by pinning that both paths run `cryo::app::fmtMm` over the SAME plate-local metre offset. |
 | (vii) measured hover cost < 4 ms on the largest assembly | **PASS** | 64-ray sweep over `validation/meshes/cpu-evap.stl` (5,934 triangles, pinned `==`): median **0.0165 ms/pick** = 242× under budget; worst observed 0.0527 ms = 76× under. **The 4 ms budget is the assertion; the realized value is recorded, not asserted** (the box is shared, and five runs already spread 3.3×). Conclusion: brute force stands, M6 needs no BVH. |
 | (viii) `cryostudio::determinism_guard` green | **PASS** | Green in the M5 gate and in the full battery. |
@@ -342,7 +545,16 @@ package-lock.json` ⇒ EMPTY.
 
 | Item | State | Evidence |
 |---|---|---|
-| (i)–(viii) and the Demo | **NOT STARTED — out of this round** | Explicit scope instruction. M5 hands M6, ready and gated: `cursorRay`, `makeCadPreviewCamera`, `pickVoxelFace`, `pickCadSurfaces`, `cadPickOwner` / `CadPlan::sourceBodyFirst` / `CadSurfaceRef::bodyIndex`, `loadFaceInPlaneAxes`, `cadPickReadout` / `voxelPickReadout`. **Two hazards recorded in `pick3d_model.hpp`:** the pre/post-solve side-face datum split (`addedLayers·dx`), and `cadPreviewBounds` not being the datum. **One contract wart:** `LoadPlacementResult::key` for a region is the bare region id, so two bodies with a region called "hot" collide in a keyed lookup — M6 must qualify it or take a minimal contract amendment. M0 also left M6 a **4-arm** `sourceBodyModeNote`, not 5. |
+| (i) pick↔engine agreement over `\geq 200` rays; an overhang reports the disagreement at authoring time | **PASS** | `cryostudio::region_editor_model`. `testPickEngineAgreement`: 294/294 rays (six faces × a 7×7 probe grid) each enter the analytic face and pick the cell `checkLoadPlacement` charges; `testActualSampleAndRecessedOverlay`: 294/294 on the actual generated five-channel sample plate through `pickCadSurfaces` and `pickVoxelFace`. The overhang case refuses at authoring time with a pinned reason. The audit made the check whole-rectangle and engine-complete: with the preview's cell-owner map a rectangle that reaches a hanging die, a component top or the IHS slab is refused (pinned reason; a deeper plate skyline stays legal), and `loadPlanRefusal` mirrors the engine's IHS-coverage and analytic-body plan-view guards (`testOwnerAwareLoadCommit`, `testPlanViewRefusals`). `testRealEnginePlacementRows` runs the real engine, so a reworded warning fails here. |
+| (ii) `regionFromPick` on all six faces with exact mm values; snap/clamp ladder; `withRegionFace`; `withDuplicatedRegion`; `normalizeRegionIds` | **PASS** | `testRegionTransitions`: a per-face table of all six fields with id `region` and 60 W; the +z off-grid snap and the low- and high-edge clamps; `withRegionGeom` on every field, including snap-before-clamp (18.3 mm with a 4.3 mm width gives 15.7 mm, where clamp-then-snap would give 15.5 mm); `withRegionFace` +z → +x u/v; `withDuplicatedRegion` ("hot copy", "hot copy 2", the +2/+2 fallback); `normalizeRegionIds` fills empty ids. `app::loadmap`: ids are unique across bodies (`gpu-1.region-1`, `gpu-2.region-1`; a name another body holds is qualified by the editing body). |
+| (iii) `loadMapPaintPlan` layering plate → IHS → body → region → source with exact mm values and the y flip; 5-arg forward; `applyHeatRegions` advances `plateInputRevision` by exactly 1 | **PASS** | `app::loadmap`: the six-argument plan orders the five layers with exact mm values and the y flip, a +x source gets no row, the five-argument overload paints no region layer and keeps the +x source; `applyHeatRegions` advances `plateInputRevision` by exactly 1 and a stale body index edits nothing. |
+| (iv) gesture: controls drawn before the available-height measurement; an armed tool places instead of orbiting; disarmed, the drag is the shipped orbit; right-drag still orbits | **PASS (model); interactive gesture OPEN** | `testPlacementGestureModel` pins the `placementOrbitDrag` truth table (armed left → no orbit, disarmed left → orbit, right → orbit in both states and wins a two-button drag, a 2-D view never orbits), `placementClickRefusal`, `placementEscapeCancels` (only with the viewport focused or hovered and no text field active), and `placementCommit`'s refusals and outcomes, byte-pinned. By inspection, not by run: `plate_viewport.cpp` draws the authoring controls before `GetContentRegionAvail`, and the image `InvisibleButton` takes `ImGuiButtonFlags_MouseButtonLeft \| ImGuiButtonFlags_MouseButtonRight`. How the drag feels is part of the DGX Spark walkthrough, which has not been performed. |
+| (v) advisory sentences byte-pinned in fixed join order; wrap plans at 340·us and 400·us with every new cell < 340; controls stay enabled | **PASS** | `testRegionTransitions`: whole-string pins for each combination in fixed join order (all five bbox sentences at once, the component-outline sentence "A region selects no cell of the component's voxel outline; the solve drops its watts.", an empty advisory with no regions), the three tool hints and the face-load wetting note; `testComponentOutlineRegions`: the L's notch region reports {32, 0} cells, and overlapped regions are not called empty. `cryostudio::plate_panel_model`: the region header row {120, 101, 37, 65} plans {0, 0, 0, 1} at 340 and {0, 0, 0, 0} at 400, the Q6 advisor pair shares a line at 340 and 400, the Geometry combo is sized from its label, and every cell is < 340. Controls are never disabled (by inspection of `plate_viewport.cpp`). |
+| (vi) result rows present-IFF `loadPlacements`; an unresolved region ⇒ tone Warning naming only fired codes; every new constant `isRegisteredCode` | **PASS** | `cryostudio::results_panel_model`: rows absent when the engine optional is absent and present-empty when empty; an unresolved region row has `tone == Warning` and names only `SOURCE_BODY_REGION_EMPTY`; each row names only the codes whose message quotes its own key (`region "<key>"`, `source "<key>"`), so qualified twins "hot" and "b.hot" stay distinct; `LOAD_FACE_UNWETTED` appears only on a rect row whose source is a face load other than -z; a +z or side-face load gets no junction row. The engine side of that contract is pinned in `plate::heat_region` and `plate::load_face` (the quoted-key wording). `cryostudio::region_editor_model` checks the six placement constants with `isRegisteredCode`. |
+| (vii) `geometry_panel.cpp:71` untouched; fresh-import load face still `NegY` | **PASS** | `git diff 88a0354 -- native/apps/cryostudio/ui/platelab/geometry_panel.cpp` is empty; `cryostudio::window_staging` pins the fresh `--import-stl` default at `-y` and the struct default at `NegZ`. |
+| (viii) `cryostudio::determinism_guard` green; no `*_ENGINE_VERSION` bump | **PASS** | Green in the 185/185 run, over every file under `ui/platelab`; `NATIVE_ENGINE_VERSION` and `COUPLED_ENGINE_VERSION` unchanged (D-E14-15 row). |
+| Demo (owner rule): import an assembly STL, tag a component as a die, click a 60 W hot-spot region onto its top face, click a 30 W load onto the plate's +z face, solve, read both placement rows, confirm the advisory names the wetted-area delta | **OPEN — interactive** | Headless equivalents: the assembly run solves the same fixture (region `hot` 60 W on 100 cells, `top-load` 30 W on 100 cells, `LOAD_FACE_UNWETTED` reporting 100 faces and 0.0001 m²), and `testOwnerAwareLoadCommit` and the region commit pin the gesture results. **OPEN — the owner's DGX Spark interactive walkthrough has not been performed.** |
+| Handed over by M5: `LoadPlacementResult::key` for a region is the bare region id, so two bodies with a "hot" region collide in a keyed lookup | **RESOLVED (2026-10-28)** | The engine qualifies only colliding keys (`<bodyId>.<regionId>`, then `#2`, `#3`); the app makes authored ids unique across bodies; non-colliding designs are byte-identical. `plate::component_body` `regionKeysStayUnique`: a +z rect "hot" plus regions "hot" and "die2.hot" on body "die" and an empty "hot" on "die2" emit the keys `hot`, `die.hot`, `die2.hot`, `die2.hot#2`, the empty region's warning names `region "die2.hot#2"`, and a lone region keeps its bare key. The UI matches each warning on the key it quotes (`cryostudio::results_panel_model`). The two hazards M5 recorded in `pick3d_model.hpp` (the pre/post-solve side-face datum split, and `cadPreviewBounds` not being the datum) are closed: authoring picks CAD surfaces against the plate mesh's bbox min and `checkLoadPlacement` converts that datum itself (D-E14-7 row). |
 
 ## Q1 — unify the STL/CAD import default on `-y` (D-E14-19)
 
@@ -366,7 +578,8 @@ package-lock.json` ⇒ EMPTY.
 | IHS three-added-layers quirk | **DELIBERATE, pinned** | `augmentGridForIhs` uses a plain `ceil(t/dx)` with no epsilon, so 0.9/0.45 = 2.0000000000000004 ⇒ 3 layers. Q6 **mirrors the engine rather than adding an epsilon the engine does not have** — a projection that disagreed with the solve would be worse. |
 | `floorToTwoSigFigs` exactness | **PASS** | Reconstructs through an exact power of ten (45/1e5, not 45·pow(10,−5)); the first `pow()` implementation was one ULP off for 0.00045 and 0.00061, which would make the applied value stop comparing equal to the number the card printed. Bit-compared in the test. |
 | Interactive GUI walkthrough | **NOT DONE** | Smoke-launched only (12 s under `DISPLAY=:1`, no crash). Every card transition is covered by the model ctest, but the recorded walkthrough (the E13/P2 precedent) still needs doing. Carried forward. |
-| Narrow-layout button wrap | **KNOWN GAP** | The card uses two `ImGui::SmallButton` calls without the E5β wrap-aware measurement; at 340·uiScale a long pair ("Use 0.35 mm" + "Keep 0.125 mm") could clip. Carried forward. |
+| ~~Narrow-layout button wrap~~ | **CLOSED 2026-10-28** | `controls_panel.cpp` now measures the second `SmallButton` with `plateSmallButtonWidth` and wraps it with `plateRowWrapBefore`, the E5β idiom. `cryostudio::plate_panel_model`: the pair "Use 0.125 mm" / "Keep 0.125 mm" (about 118 and 128 px) shares a line at 340 and 400 and the second button wraps at 240. |
+| Component flush with the plate's f32 top | **PASS (2026-10-28)** | `recommendVoxelSize`'s component branch applies the engine's f32 edge tolerance (a layer is added only when an overhang exceeds `\Delta x \cdot 10^{-6}`), so a flush component no longer projects a phantom layer: `app::voxel_advisor` projects 28,800 cells (60×60×8) where the ungated projection gave 32,400. |
 
 ## Integration fixes made by the integrator
 
@@ -399,12 +612,20 @@ count) then `region gpu-1.hot 224 cells` (M1's pinned dx=1 mm count).
 | ~~M2 (x) second half: GPU vs CPU ≤ 1e-3 K on a **+z face load**~~ | **CLOSED 2026-09-27** — `gpu::plate_load_face_parity`. See the M2 (x) row and §C3d. |
 | M5 demo: interactive hover walkthrough | Model/headless coverage only. Windows app launch/close succeeded on 2026-10-16, but two Vulkan-window capture timeouts prevented mouse-driven inspection. |
 | Q6 demo: interactive card walkthrough | Model/headless coverage and successful launch/close; the 2026-10-16 capture limitation also prevented this walkthrough. |
-| Supercritical-specific body test | The E7ζ orchestrator got the identical edits and `plate::supercritical_unit` passes, but nothing exercises a body under a **supercritical** run. |
+| ~~Supercritical-specific body test~~ | **CLOSED 2026-10-28** — `plate::load_face` `channelsUpperComponentAllPhases` runs a component body through a coupled supercritical solve (and two-phase and single-phase) on a CoolProp-free rig, and `cryostudio::solver_thread` `checkBodyPowerTableSpan` (CoolProp) builds the supercritical band from a 900 W component body. The rig does not exercise real-fluid property tables (2026-10-28 list). |
 | GPU-backend body+channels parity | Not run; not in M0's acceptance. |
 | ~~LOOP-STATION refusal for bodies+channels~~ | **CLOSED 2026-09-27** — lifted at `native/libs/coupled/src/plate_loop.cpp:185` (the arm is gone; the replacing comment records why). Every other station refusal is untouched and still gated: flooded pool, bath, solve-for, empty branches, missing table. New gate **(m)** in `coupled::plate_loop` (`native/libs/coupled/tests/plate_loop_test.cpp:873-988`): a one-branch/one-station R134a loop whose station is the sample plate carrying ONE 20×20×2 mm die at 100 W and NO rects — `ok`, **zero** loop-level warnings, `plateSolves == 1`, station `duty == plate.channels->duty` (`==`) at **100.00154990134078 W**, `dP == totalDP` at **97.019235297476627 Pa**, `powerRequested == 100.0`, the per-body readout present (`cellCount == 800`, `appliedPower == 100.0`, `grid.nz == 10`, TpeakBody **283.73998136480571 K**, TmatingAvg **282.607380057885 K**, Tmax **283.73998136480571 K**), and `SOURCE_BODY_MODE_UNSUPPORTED` absent. The gate additionally proves the equivalence the refusal was breaking: the station's plate is **bitEqualF32** to the standalone `simulatePlate` run of the same input, with `Tmax`/`Rjc`/duty/body readout `==` and warnings identical in content AND order. `coupled::coupled_golden` (7 cases) and `coupled::coupled_parallel` re-run unchanged. The stale `simulate_prep.hpp:571` comment that still claimed the loop refuses was corrected with it. |
 | ~~D-E14-16 eps-convention audit~~ | **CLOSED 2026-10-16** — independent audit of face loads, regions, body overlap, rasterizer extraction, picking and advisor rounding found no mismatch. See the merge-readiness record above. |
 | Q1 fixture unit mismatch (observation, not a defect) | `native/tests/fixtures/modules/legacy_cli/box-plate.stl` is authored in **metres** (0.060 × 0.050 × 0.020) because the legacy CLI `--mesh` path does not rescale, while `importStlIntoApp` unconditionally applies `scaleMesh(1e-3)`. So that fixture cannot double as an `--import-stl` demo — it collapses sub-voxel to `NO_SOLID_VOXELS`. **Pre-existing and unrelated to the loadFace default**: reproduced identically on the Q1 lane binary without the fourth-door fix. |
 | Plan prose vs M2 (v) | The plan estimates the wetting effect at "about 1.3 %" (a per-face conductance figure); the realized whole-plate Tmax response is **6.30 K**, ~24 % of the junction rise. Somebody should decide whether the prose wants updating. |
+| **DGX Spark interactive walkthrough** (M4 demo, M6 demo, M5 hover, Q6 card) | **OPEN.** The owner's walkthrough has not been performed on any host. The model and headless checks, the CLI assembly run and the 2026-10-16 launch/close on Windows are substitutes, not that gate. It subsumes the M5 and Q6 walkthrough rows above. |
+| **Lateral-protrusion boundary** (`SOURCE_BODY_COMPONENT_OUTSIDE_GRID`) | **OPEN for owner review.** A component must stay inside the plate's XY lattice and is refused, never clipped; extending XY would retranslate every plate-local load and channel datum. Recorded as accepted in the 2026-10-28 list; the boundary itself awaits the owner's decision. |
+| **GPU battery on the final tree** | **NOT RE-RUN.** The NVIDIA driver on the verification box does not respond. `gpu::plate_component_body_parity` and the rest of the battery last ran at `ca4175e` (15/16 on the RTX 5080); the engine, app and UI changed after that. M4 (viii)'s GPU half needs a box with a working driver; the PR touches neither `native/shaders/**` nor `libs/conduction/src/vk/**`, so `scripts/native/run-gpu-gates.ps1` is not otherwise mandatory. |
+| **Web gates on the final tree** | **NOT RE-RUN.** No Node on the verification box. `git diff 88a0354 -- src validation package.json package-lock.json` is empty, so nothing the 2026-10-17 web result ran on has changed. |
+| **`gpu::plate_couple_parity` 0.5 mm byte-replay** | **Inherited, still open.** Fails its 0.5 mm same-device byte-replay assertion; reproduced at base `88a0354` per the PR body, so it is not E14's. Cause not established; the gate and its tolerance are unchanged. Not re-run on the final tree. |
+| **UI copies of engine preflight arithmetic** (audit finding F48, scoped out) | `buildPlacementPreview` still repeats the engine's cap, per-column layer allowance and IHS/box layer counts, and `loadPlanRefusal` repeats the two plan-view load guards (see the 2026-10-28 list). They go when `libs/plate` exports a public preflight. The region predicate copy is already gone (`heatRegionGeometryValid`). |
+| **"Load a mesh…" strings that do not show the empty-plate reason** (audit finding F52, GUI half) | The run, auto-propose and loop tooltips and the load-map note now show `AppState::emptyPlateImportReason` (`038663d`; `cryostudio::plate_panel_model`), and the plate and transient CLIs print it (`cryostudio::component_no_plate_refusal`, `cryostudio::component_no_plate_refusal_transient`). The Geometry and channels hints, the results empty line and the transient gate followed in `5bb7f95` (`cryostudio::plate_panel_model`, `results_panel_model`, `transient_view_model`). Only `AppState::loopRunBlocker` ("no mesh loaded", `app_state.cpp`) still reads as if nothing were imported. Recorded, not fixed. |
+| **`cryostudio::solver_thread` transient race pin is timing-dependent** | Reported by two lanes: `checkTransientMailbox` (cancel A, submit B) failed and then polled for ten minutes or more when the test ran alone on an idle box, and did the same with a binary built before any lane edit; it passed inside the full battery (185/185). Reproduced on 2026-10-28 with MSVC 14.51: run alone, the base `88a0354` binary and the final-tree binary both fail "race pin: the first completion is march A's" and "cancel(A) -> submit(B) leaves A CANCELLED" (a lost cancel lets A march its full 480-step schedule past the test's wait loops). Pre-existing in the transient cancel path, which E14 does not touch; not fixed here. |
 
 ## Demo commands and realized numbers
 
@@ -658,9 +879,9 @@ row is **identical** on both backends.
 | Item | State | Evidence |
 |---|---|---|
 | Q1 `-y` reading + log the native/web/CLI default divergence as a bug | **done, and widened** | Answer 1 implemented across **four** doors (the plan named three). The divergence is no longer a bug to log — it is closed for every door that loads an STL. |
-| Q2 outline fidelity (M4) vs stack fidelity (follow-on epic) | **deferred with M4** | M4 not started this round. |
+| Q2 outline fidelity (M4) vs stack fidelity (follow-on epic) | **done (outline); stack fidelity stays the follow-on epic** | M4 delivered in PR #74 and audited 2026-10-28: a component body places exactly its CAD voxel outline at `p1-in-matrix` fidelity (M4 table). The CAD bonus works through the export-to-STL path (the assembly demo); STEP stays unscheduled (D-E14-12). The owner's walkthrough of the result is still open. |
 | Q3 region power in watts | **done** | D-E14-4; oversubscription refuses (`plate::heat_region`). |
 | Q4 no separate 2-D face-patch region kind | **done** | A one-layer region IS the face patch; no second kind added. |
 | Q5 M0 inside E14 | **done** | M0 merged; two dies on a channelled cold plate demoed in §C1. |
 | Q6 smallest die feature the product must resolve | **tooling done; the TARGET NUMBER is still unset** | The advisor makes the cost of any target computable (§C5), but the owner has not stated the target resolution the product must hit. Still open. |
-| Q7 modal placement tool vs modifier-key gesture | **deferred with M6** | M6 not started; M5 confirms the modal toggle stays the right call (no Workshop interaction state machine is inherited). |
+| Q7 modal placement tool vs modifier-key gesture | **done (modal); interactive confirmation OPEN** | M5 confirmed the modal toggle stays the right call (no Workshop interaction state machine is inherited). M6 ships Orbit / Place region / Place load: an armed left-drag authors, a right-drag always orbits, a disarmed left-drag is the shipped orbit (`cryostudio::region_editor_model` `testPlacementGestureModel`, the `placementOrbitDrag` truth table). How the drag feels has not been tried by hand: the DGX Spark walkthrough has not been performed. |

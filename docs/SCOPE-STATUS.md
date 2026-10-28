@@ -1,8 +1,8 @@
 # Scope status
 
-Current through 2026-08-04; the latest packaged release is Cryo Studio 0.8.0 (`fbbb33f`). This page
-is the reading key for the repository's dated architecture and planning records. It does not
-create a roadmap.
+Current through 2026-10-28; the latest packaged release is Cryo Studio 0.10.0 (`88a0354`), and a
+0.11.0 E14 Preview 1 pre-release (`ca4175e`) is also published. This page is the reading key for the
+repository's dated architecture and planning records. It does not create a roadmap.
 
 ## How to read scope language
 
@@ -23,8 +23,10 @@ must not be read as the current roadmap by themselves.
 
 - **E14 3-D load placement**: PR #71 delivered M0–M3, M5 and the import-default/voxel-advisor
   work. PR #72 incorporated it alongside CPU optimization. M4 component bodies and M6 interactive
-  authoring are now implemented on `feat/e14-completion`; final acceptance remains open as detailed
-  in [the E14 status record](design/e14-load-placement-status.md).
+  authoring are implemented in draft PR #74 (`feat/e14-completion`) and were audited on 2026-10-28;
+  final acceptance remains open (the DGX Spark interactive walkthrough and the owner's review of
+  the lateral-protrusion boundary) as detailed in
+  [the E14 status record](design/e14-load-placement-status.md).
 
 - Adopted execution epics **E1–E5** and **E7–E10** are closed.
 - **E6 is an unadopted, unimplemented product draft.** It now proposes only RP-948-qualified
