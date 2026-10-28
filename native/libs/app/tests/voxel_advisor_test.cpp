@@ -415,5 +415,25 @@ int main() {
     check(exactly(r.recommendedDx, .001) && r.projectedTotalCells == 28'800,
           "a component flush with the plate's f32 top projects no upper layer (60*60*8)");
   }
+  {
+    // The same flush top at dx = 0.25 mm, where the 3.8e-10 m f32 overshoot EXCEEDS dx * 1e-6
+    // (2.5e-10): an absolute-eps test projected a phantom 240 * 240 layer. The plate's own nz
+    // (32) absorbs it, so the engine adds none (component_body_test) and neither may the advisor.
+    // A real 0.5 mm overhang still projects its two layers (the engine's topDim - nz).
+    auto in = baseInput(.001);
+    auto die = body("die", 0, 0, 9, 9, 9, 60);
+    die.component = 0;
+    die.regions = {region("hot", 0, 0, 0, .0005, .0005, .0005, 10)};
+    in.sourceBodies = {die};
+    in.sourceBodyComponents = {cryo::TriangleMesh{{.02f, .02f, .004f, .04f, .04f, .008f}}};
+    const MeshBoundsPair bounds{{{0, 0, 0}, {.06, .06, static_cast<double>(.008f)}}};
+    const auto r = recommendVoxelSize(in, bounds);
+    check(exactly(r.recommendedDx, .00025) && r.projectedTotalCells == 1'843'200,
+          "a component flush with the plate's f32 top projects no upper layer at 0.25 mm (240*240*32)");
+    in.sourceBodyComponents = {cryo::TriangleMesh{{.02f, .02f, .004f, .04f, .04f, .0085f}}};
+    const auto over = recommendVoxelSize(in, bounds);
+    check(exactly(over.recommendedDx, .00025) && over.projectedTotalCells == 1'958'400,
+          "a real 0.5 mm overhang still projects its two upper layers at 0.25 mm (240*240*34)");
+  }
   return exitCode();
 }

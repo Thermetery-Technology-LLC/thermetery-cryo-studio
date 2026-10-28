@@ -487,6 +487,31 @@ void componentGeometryEdges() {
   check(!r.ok && count(r, "SOURCE_BODY_COMPONENT_OUTSIDE_GRID") == 1,
         "a real +y protrusion past the plate lattice still refuses");
 
+  // The +z twin of the max-edge checks above. At dx = 0.25 mm f32(0.008) overshoots the plate's own
+  // nz = 32 lattice top by 3.8e-10 m, MORE than dx·1e-6, so an absolute-eps test read a part flush
+  // with the plate top (an insert in a cut-out) as an overhang and added an empty extra layer.
+  // The plate's rounding absorbs it, so the part adds none; a real 0.5 mm overhang still adds two.
+  {
+    auto top = fixture();
+    top.voxelSize = 0.00025;
+    top.mesh = cp::makeBoxMesh({0, 0, 0}, {0.008, 0.020, 0.008});
+    const auto rightHalf = cp::makeBoxMesh({0.012, 0, 0}, {0.020, 0.020, 0.008});
+    top.mesh.positions.insert(top.mesh.positions.end(), rightHalf.positions.begin(),
+                              rightHalf.positions.end());
+    top.sourceBodyComponents = {top.mesh, cp::makeBoxMesh({0.008, 0.005, 0}, {0.012, 0.015, 0.008})};
+    const auto topVox = cp::voxelize(top.mesh, top.voxelSize);
+    const auto flushTop =
+        cp::augmentGridForBodies(topVox.grid, {&top.sourceBodies[0]}, top.sourceBodyComponents);
+    check(topVox.ok && topVox.grid.nz == 32 && !flushTop.capExceeded && flushTop.addedLayers == 0 &&
+              flushTop.grid.nz == topVox.grid.nz,
+          "component flush with an f32-rounded-up +z plate top adds no empty layer");
+    top.sourceBodyComponents[1] = cp::makeBoxMesh({0.008, 0.005, 0}, {0.012, 0.015, 0.0085});
+    const auto overTop =
+        cp::augmentGridForBodies(topVox.grid, {&top.sourceBodies[0]}, top.sourceBodyComponents);
+    check(!overTop.capExceeded && overTop.addedLayers == 0 && overTop.grid.nz == topVox.grid.nz + 2,
+          "a real 0.5 mm +z overhang still adds its two layers above the plate");
+  }
+
   // No cell centre strictly inside the part: below resolution, not detached. An alignment test,
   // not a thickness threshold: the flush 0.4 mm part below and a 0.8 mm fin between the column
   // centres at x = 20.5 and 21.5 mm are empty, while a 0.4 mm part straddling a centre is not.

@@ -584,7 +584,8 @@ BodyAugmentation augmentComponentBodies(
     const Bounds& bb = bounds[b];
     // The origin is the plate's own f32 bbox minimum, so a flush min edge compares equal. The
     // max edge is tested with the rounding voxelize used to size the plate: f32 can overshoot
-    // nx·dx by up to 1e-6·nx cells, and an edge flush with the plate's must round to nx too.
+    // nx·dx by up to 1e-6·nx cells, and an edge flush with the plate's must round to nx too (+z
+    // as well: a part flush with the plate top must not add an empty layer).
     const double eps = dx * 1e-6;
     if (bb.min[0] < grid.origin[0] - eps || bb.min[1] < grid.origin[1] - eps ||
         boundedGridDim(bb.max[0] - grid.origin[0], dx) > nx ||
@@ -594,9 +595,10 @@ BodyAugmentation augmentComponentBodies(
     }
     meshes[b] = &mesh;
     const double low = grid.origin[2] - bb.min[2];
-    const double high = bb.max[2] - (grid.origin[2] + static_cast<double>(grid.nz) * dx);
     if (low > eps) below = std::max(below, boundedGridDim(low, dx));
-    if (high > eps) above = std::max(above, boundedGridDim(high, dx));
+    const int64_t topDim = boundedGridDim(bb.max[2] - grid.origin[2], dx);
+    if (topDim > static_cast<int64_t>(grid.nz))
+      above = std::max(above, topDim - static_cast<int64_t>(grid.nz));
   }
   const int64_t nz = static_cast<int64_t>(grid.nz) + below + above;
   const int64_t total = boundedGridProduct(nx, ny, nz);
