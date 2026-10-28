@@ -43,6 +43,9 @@ bool engineValidRegion(const cryo::HeatRegionSpec& g) {
          std::isfinite(g.power) && g.w > 0 && g.d > 0 && g.h > 0 && g.z >= 0 && g.power >= 0;
 }
 bool sameValue(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
+constexpr const char* kPlanRefusal =
+    "Load not placed: the solve refuses a rectangle that overlaps the IHS slab edge or a source "
+    "body footprint in plan view. Move or resize it.";
 }  // namespace
 
 void selectPlacementTool(RegionEditorState& editor, PlacementTool tool) {
@@ -319,11 +322,41 @@ PlacementCheck checkLoadPlacement(const cryo::VoxelGridInfo& grid,
   return out;
 }
 
+std::optional<std::string> loadPlanRefusal(const cryo::HeatSourceRect& load,
+    const std::vector<cryo::SourceBodySpec>& bodies, const std::optional<cryo::IhsBlockSpec>& ihs,
+    std::int64_t nx, std::int64_t ny, double dx) {
+  if (!(load.w > 0) || !(load.d > 0)) return std::nullopt;
+  // Copied from simulate_prep.hpp (preparePlate): the IHS coverage loop has no isFaceLoad skip, so
+  // the raw x/y/w/d of a +z or side rect is held to the slab footprint too.
+  if (ihs) {
+    const cryo::plate::SlabCoverage coverage =
+        cryo::plate::rectSlabCoverage(load.x, load.y, load.w, load.d, *ihs);
+    if (coverage == cryo::plate::SlabCoverage::Partial ||
+        (coverage == cryo::plate::SlabCoverage::Inside &&
+         !cryo::plate::ihsLandingContained(nx, ny, dx, load.x, load.y, load.w, load.d, *ihs)))
+      return kPlanRefusal;
+  }
+  // Copied from simulate_prep.hpp: only an underside (-z) rect is tested against an ANALYTIC
+  // body's footprint, and only a body that passes the spec check (a BAD_SOURCE_BODY is skipped).
+  if (load.face && *load.face != cryo::LoadFaceDir::NegZ) return std::nullopt;
+  for (const auto& b : bodies) {
+    if (b.component) continue;  // a component is judged by its mask columns after rasterization
+    const bool okBox = std::isfinite(b.x) && std::isfinite(b.y) && std::isfinite(b.w) &&
+                       std::isfinite(b.d) && std::isfinite(b.h) && b.w > 0 && b.d > 0 && b.h > 0;
+    if (b.id.empty() || !okBox || !std::isfinite(b.power) || b.power < 0) continue;
+    const bool separate = load.x + load.w <= b.x || b.x + b.w <= load.x ||
+                          load.y + load.d <= b.y || b.y + b.d <= load.y;
+    if (!separate) return kPlanRefusal;
+  }
+  return std::nullopt;
+}
+
 PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit& start,
     const CadRayHit& end, const Pick3dOwner& endOwner, bool releasedOverViewport,
     const std::vector<cryo::SourceBodySpec>& bodies,
     const std::vector<cryo::HeatSourceRect>& sources, const Vec3& datum,
-    const std::vector<cryo::TriangleMesh>* components, const PlacementPreview* preview) {
+    const std::vector<cryo::TriangleMesh>* components, const PlacementPreview* preview,
+    bool canPlaceRegion, bool canPlaceLoad) {
   PlacementCommit out;
   const auto gesture = placementGesture(start, end, editor.dragOwner, endOwner,
                                         editor.widthMm, editor.heightMm);
@@ -341,6 +374,7 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
         sourceBodyRegionDatum(body, datum, components), gesture.widthMm, gesture.heightMm,
         editor.thicknessMm, editor.power);
     out.region.id.clear();  // applyHeatRegions' normalizeRegionIds assigns the next free id
+    if (!canPlaceRegion) return {};  // no store to write to: claim nothing was added
     out.kind = PlacementCommit::Kind::Region;
     out.bodyIndex = static_cast<std::size_t>(endOwner.index);
     out.message = "Region added. Refine its dimensions and watts in the body list.";
@@ -355,6 +389,10 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
     return out;
   }
   const auto& grid = preview->grid;
+  if (const auto refusal = loadPlanRefusal(load, bodies, preview->ihs, grid.nx, grid.ny, grid.dx)) {
+    out.message = *refusal;
+    return out;
+  }
   for (const auto& probe : loadGestureProbePoints(gesture, start, end, load, datum, grid.dx)) {
     const auto check = checkLoadPlacement(grid, grid.solid, datum, probe, load,
                                           &preview->cellOwner);
@@ -363,6 +401,7 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
       return out;
     }
   }
+  if (!canPlaceLoad) return {};  // no store to write to: claim nothing was added
   load.label =
       uniqueLoadLabel(sources, "face " + std::string(cryo::toString(*load.face)) + " load");
   out.load = std::move(load);
@@ -460,6 +499,9 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
     }
     return true;
   };
+  // Copied from voxelize.cpp augmentGridForIhs / augmentGridForBodies (their total-cell cap test
+  // and ceil(extent / dx) layer counts) until libs/plate exports them: this only has to reject an
+  // allocation the engine would refuse, before the engine's own augmentation allocates it.
   const std::int64_t cap = std::min(maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
                                     cryo::plate::MAX_STRUCTURAL_CELLS);
   const std::int64_t columns = static_cast<std::int64_t>(preview.grid.nx) * preview.grid.ny;
@@ -480,6 +522,7 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
       refuse("Placement preview needs finite, positive IHS dimensions within the supported grid range.");
       return preview;
     }
+    // copied from voxelize.cpp augmentGridForIhs: addedLayers = max(1, ceil(t / dx))
     const double layers = std::max(1.0, std::ceil(ihs->thicknessMm * 0.001 / preview.grid.dx));
     if (!std::isfinite(layers) || layers > allowedLayers) {
       refuse("Placement preview exceeds the total-cell cap after IHS augmentation.");
@@ -488,6 +531,7 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
     auto slab = cryo::plate::augmentGridForIhs(preview.grid, *ihs);
     preview.grid = std::move(slab.grid);
     preview.addedLayers = slab.addedLayers;
+    preview.ihs = *ihs;
     // Every solid cell in the added bottom layers is the slab's.
     const std::size_t slabCells = static_cast<std::size_t>(columns * slab.addedLayers);
     preview.cellOwner.assign(preview.grid.solid.size(), 0);
@@ -512,6 +556,7 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
   // component arm already performs its own bounded preflight, including mixed box bodies.
   if (std::none_of(bodies.begin(), bodies.end(), [](const auto& b) { return b.component.has_value(); })) {
     for (const auto& body : bodies) {
+      // copied from voxelize.cpp augmentGridForBodies: layers = max(1, ceil(h / dx)) per body
       const double layers = std::max(1.0, std::ceil(body.h / preview.grid.dx));
       if (!std::isfinite(layers) || layers > allowedLayers) {
         preview.ok = false;
@@ -562,6 +607,11 @@ std::vector<std::vector<std::int64_t>> previewRegionCellCounts(
     const auto part = cryo::plate::partitionBodyRegions(g.nx, g.ny, g.dx, preview.addedLayers,
                                                         body, placement.cells,
                                                         placement.regionDatum);
+    // An overlap is a refusal, not a drop: the partition counts a shared cell for the first
+    // region only, so a region wholly inside an earlier one would read 0 and be called empty.
+    // No counts keeps every overlay and falls back to the bbox-only advisory, which already says
+    // "Regions overlap".
+    if (part.overlap) continue;
     out[b].resize(body.regions.size());
     for (std::size_t r = 0; r < body.regions.size(); ++r)
       out[b][r] = part.regionValid[r] != 0 ? part.regionCellCount[r] : -1;
@@ -647,12 +697,14 @@ std::vector<PlacementQuad> placementQuads(
   return out;
 }
 
-PlacementPreviewKey placementPreviewKey(const std::shared_ptr<const cryo::TriangleMesh>& mesh,
-    double voxelSize, const std::vector<cryo::SourceBodySpec>& bodies,
-    const std::vector<int>* hiddenComponents, std::optional<std::int64_t> maxTotalCells,
-    std::optional<std::int64_t> maxSolidCells, const std::optional<cryo::IhsBlockSpec>& ihs) {
+PlacementPreviewKey placementPreviewKey(const std::shared_ptr<const cryo::TriangleMesh>& owner,
+    const cryo::TriangleMesh* mesh, double voxelSize,
+    const std::vector<cryo::SourceBodySpec>& bodies, const std::vector<int>* hiddenComponents,
+    std::optional<std::int64_t> maxTotalCells, std::optional<std::int64_t> maxSolidCells,
+    const std::optional<cryo::IhsBlockSpec>& ihs) {
   PlacementPreviewKey key;
-  key.mesh = mesh;
+  key.mesh = owner;
+  key.meshPtr = mesh;
   key.voxelSize = voxelSize;
   key.maxTotalCells = maxTotalCells;
   key.maxSolidCells = maxSolidCells;
@@ -668,7 +720,10 @@ bool samePlacementPreviewKey(const PlacementPreviewKey& a, const PlacementPrevie
   const auto sameArray = [](const auto& x, const auto& y) {
     return std::equal(x.begin(), x.end(), y.begin(), y.end(), sameValue);
   };
-  if (a.mesh.owner_before(b.mesh) || b.mesh.owner_before(a.mesh)) return false;
+  // Two empty owners compare equal under owner_before, so the raw pointer the preview is built
+  // from is compared as well: an owner-less producer still invalidates on a mesh change.
+  if (a.meshPtr != b.meshPtr || a.mesh.owner_before(b.mesh) || b.mesh.owner_before(a.mesh))
+    return false;
   if (!sameValue(a.voxelSize, b.voxelSize) || a.maxTotalCells != b.maxTotalCells ||
       a.maxSolidCells != b.maxSolidCells || a.ihs.has_value() != b.ihs.has_value() ||
       (a.ihs && !sameArray(*a.ihs, *b.ihs)) || a.hidden != b.hidden ||

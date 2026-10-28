@@ -545,7 +545,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
         // Keyed on what the preview READS, not on plateInputRevision: a label, watts or region
         // keystroke must not re-voxelize on the UI thread.
         const PlacementPreviewKey previewKey = placementPreviewKey(geometry.meshOwner.lock(),
-            deps.voxelSize, bodies, geometry.hiddenBodies, deps.maxTotalCells,
+            geometry.mesh, deps.voxelSize, bodies, geometry.hiddenBodies, deps.maxTotalCells,
             deps.maxSolidCells, deps.ihsBlock);
         const auto currentPreview = [&]() -> const PlacementPreview* {
           return geometry.mesh && cache.placementGrid &&
@@ -620,13 +620,12 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
             if (editor.tool == PlacementTool::Load) ensurePlacementGrid();
             PlacementCommit commit = placementCommit(editor, start, hit, owner,
                 ImGui::IsItemHovered(), bodies, sources, (*geometry.bounds)[0], geometry.bodies,
-                currentPreview());
-            if (commit.kind == PlacementCommit::Kind::Region && deps.placeRegion)
+                currentPreview(), static_cast<bool>(deps.placeRegion),
+                static_cast<bool>(deps.placeLoad));
+            if (commit.kind == PlacementCommit::Kind::Region)
               deps.placeRegion(commit.bodyIndex, std::move(commit.region));
-            else if (commit.kind == PlacementCommit::Kind::Load && deps.placeLoad)
+            else if (commit.kind == PlacementCommit::Kind::Load)
               deps.placeLoad(std::move(commit.load));
-            else if (commit.kind != PlacementCommit::Kind::None)
-              commit.message.clear();  // no store to write to: claim nothing was added
             editor.message = std::move(commit.message);
           }
         }
@@ -684,9 +683,10 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
 
     // E14/M5 — PRE-SOLVE face readout. Hover any face of the CAD preview and read back the
     // owner, the face, and the plate-local u/v in millimetres: exactly the numbers you would
-    // type into the load map. READ-ONLY; authoring is M6. The camera is rebuilt through the
-    // SAME makeCadPreviewCamera the raster used this frame, so the pick cannot drift from the
-    // picture. All the math lives in pick3d_model (ImGui-free, its own ctest).
+    // type into the load map. The readout itself is READ-ONLY; M6 authoring (placementCommit,
+    // above) reuses the same CAD pick and the same plate-bbox datum. The camera is rebuilt
+    // through the SAME makeCadPreviewCamera the raster used this frame, so the pick cannot drift
+    // from the picture. All the math lives in pick3d_model (ImGui-free, its own ctest).
     if (cadPreview && ImGui::IsItemHovered() &&
         !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && size.x > 0 && size.y > 0) {
       std::array<double, 3> mn{};

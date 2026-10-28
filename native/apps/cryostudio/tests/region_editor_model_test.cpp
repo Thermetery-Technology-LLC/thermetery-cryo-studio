@@ -5,11 +5,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
+#include "cryo/app/app_state.hpp"
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "cryo/types.hpp"
 #include "warnings_registry.hpp"
@@ -17,6 +20,7 @@
 #include "ui/platelab/placement_preview.hpp"
 #include "ui/platelab/region_editor_model.hpp"
 #include "ui/platelab/plate_warning_codes.hpp"
+#include "ui/platelab/results_panel_model.hpp"
 
 namespace {
 int failures = 0;
@@ -472,7 +476,7 @@ void testPlacementGestureModel() {
   end.point={datum[0]+0.018,datum[1]+0.029,datum[2]};
   editor.tool=PlacementTool::Region; editor.dragOwner=die; editor.power=60;
   editor.widthMm=5; editor.heightMm=5; editor.thicknessMm=1;
-  auto commit=placementCommit(editor,start,end,die,true,bodies,{},datum,nullptr,nullptr);
+  auto commit=placementCommit(editor,start,end,die,true,bodies,{},datum,nullptr,nullptr,true,true);
   const auto expected=regionFromPick(gpu,5,{datum[0]+0.015,datum[1]+0.027,datum[2]},datum,6,4,1,60);
   check(commit.kind==PlacementCommit::Kind::Region&&commit.bodyIndex==0&&commit.region.id.empty()&&
         near(commit.region.x,expected.x)&&near(commit.region.y,expected.y)&&
@@ -482,31 +486,39 @@ void testPlacementGestureModel() {
   check(commit.message=="Region added. Refine its dimensions and watts in the body list.",
         "region-added message pinned");
   const std::string cancelled="Placement cancelled: keep the drag on the same face.";
-  check(placementCommit(editor,start,end,die,false,bodies,{},datum,nullptr,nullptr).message==
-            cancelled,"a release outside the viewport cancels");
+  check(placementCommit(editor,start,end,die,false,bodies,{},datum,nullptr,nullptr,true,true)
+            .message==cancelled,"a release outside the viewport cancels");
+  // No store callback: the gesture is valid but nothing may be written or claimed. The other
+  // kind's missing callback changes nothing.
+  commit=placementCommit(editor,start,end,die,true,bodies,{},datum,nullptr,nullptr,false,true);
+  check(commit.kind==PlacementCommit::Kind::None&&commit.message.empty(),
+        "no placeRegion callback: no write and no 'Region added' claim");
+  commit=placementCommit(editor,start,end,die,true,bodies,{},datum,nullptr,nullptr,true,false);
+  check(commit.kind==PlacementCommit::Kind::Region&&!commit.message.empty(),
+        "a missing placeLoad callback does not stop a region");
   auto sideEnd=end; sideEnd.dir=1;
-  commit=placementCommit(editor,start,sideEnd,die,true,bodies,{},datum,nullptr,nullptr);
+  commit=placementCommit(editor,start,sideEnd,die,true,bodies,{},datum,nullptr,nullptr,true,true);
   check(commit.kind==PlacementCommit::Kind::None&&commit.message==cancelled,
         "a drag that leaves the face cancels (pinned)");
   const Pick3dOwner goneDie{PickOwnerKind::SourceBody,3,"gone"};
   editor.dragOwner=goneDie;
-  commit=placementCommit(editor,start,end,goneDie,true,bodies,{},datum,nullptr,nullptr);
+  commit=placementCommit(editor,start,end,goneDie,true,bodies,{},datum,nullptr,nullptr,true,true);
   check(commit.kind==PlacementCommit::Kind::None&&
         commit.message=="Placement cancelled: that source body is no longer in the list.",
         "a stale body index never writes and says why");
   editor.tool=PlacementTool::Orbit;
-  commit=placementCommit(editor,start,end,goneDie,true,bodies,{},datum,nullptr,nullptr);
+  commit=placementCommit(editor,start,end,goneDie,true,bodies,{},datum,nullptr,nullptr,true,true);
   check(commit.kind==PlacementCommit::Kind::None&&commit.message.empty(),"Orbit commits nothing");
 
   // Release: a load needs a valid engine preview.
   editor.tool=PlacementTool::Load; editor.dragOwner=plate;
-  commit=placementCommit(editor,start,end,plate,true,{},{},datum,nullptr,nullptr);
+  commit=placementCommit(editor,start,end,plate,true,{},{},datum,nullptr,nullptr,true,true);
   check(commit.kind==PlacementCommit::Kind::None&&
         commit.message=="Placement needs a valid voxel preview at the current voxel size.",
         "no preview, no load");
   PlacementPreview broken;
   broken.error="Placement preview exceeds the cell caps after source-body augmentation.";
-  commit=placementCommit(editor,start,end,plate,true,{},{},datum,nullptr,&broken);
+  commit=placementCommit(editor,start,end,plate,true,{},{},datum,nullptr,&broken,true,true);
   check(commit.message==broken.error,"a refused preview names its own reason");
 
   // uniqueLoadLabel: 3-D loads on one face never share a label.
@@ -538,19 +550,158 @@ void testOwnerAwareLoadCommit() {
   CadRayHit start,end;
   start.hit=end.hit=true; start.dir=end.dir=4;
   start.point={0.0005,0.0018,0}; end.point={0.0035,0.0018,0};
-  auto commit=placementCommit(editor,start,end,plate,true,{die},{},{0,0,0},nullptr,&preview);
+  auto commit=placementCommit(editor,start,end,plate,true,{die},{},{0,0,0},nullptr,&preview,
+                              true,true);
+  check(commit.kind==PlacementCommit::Kind::None&&commit.message==
+            "Load not placed: the solve refuses a rectangle that overlaps the IHS slab edge or a "
+            "source body footprint in plan view. Move or resize it.",
+        "a -z drag across the hanging analytic die refuses on the engine's plan-view guard");
+  // A tagged component is exempt from that guard (the engine judges it by its mask columns after
+  // rasterization), so the cell-owner rule is what refuses the same drag across it.
+  const std::vector<cryo::TriangleMesh> parts{
+      cryo::plate::makeBoxMesh({0.001,0.001,-0.001},{0.003,0.003,0})};
+  auto part=die; part.component=0;
+  const auto partPreview=buildPlacementPreview(tinyPlate,0.001,{part},&parts,nullptr,{},{});
+  check(partPreview.ok&&partPreview.cellOwner.size()==partPreview.grid.solid.size(),
+        "the component preview owns the hanging part's cells");
+  commit=placementCommit(editor,start,end,plate,true,{part},{},{0,0,0},&parts,&partPreview,
+                         true,true);
   check(commit.kind==PlacementCommit::Kind::None&&commit.message==
             "Load not placed: part of the rectangle would land on a source body or the IHS slab, "
             "not on the picked face. Keep the rectangle on one exposed face.",
-        "a -z drag across the hanging die refuses at authoring time");
+        "a -z drag across a hanging component refuses on the cell-owner rule");
   start.point={0.0005,0.0038,0}; end.point={0.0035,0.0038,0};
   cryo::HeatSourceRect existing;
   existing.label="face -z load";
-  commit=placementCommit(editor,start,end,plate,true,{die},{existing},{0,0,0},nullptr,&preview);
+  commit=placementCommit(editor,start,end,plate,true,{die},{existing},{0,0,0},nullptr,&preview,
+                         true,true);
   check(commit.kind==PlacementCommit::Kind::Load&&commit.load.label==std::string("face -z load 2")&&
         commit.load.face==cryo::LoadFaceDir::NegZ&&commit.load.power==30&&
         commit.message=="Load added. The placement rows will report its realized area.",
         "a drag along the exposed edge commits a uniquely labelled load (pinned)");
+  // No placeLoad callback: the same valid drag writes nothing and claims nothing; a refused drag
+  // still says why (the refusal is not a store question), and a missing placeRegion changes
+  // nothing for a load.
+  commit=placementCommit(editor,start,end,plate,true,{die},{existing},{0,0,0},nullptr,&preview,
+                         true,false);
+  check(commit.kind==PlacementCommit::Kind::None&&commit.message.empty(),
+        "no placeLoad callback: no write and no 'Load added' claim");
+  commit=placementCommit(editor,start,end,plate,true,{die},{existing},{0,0,0},nullptr,&preview,
+                         false,true);
+  check(commit.kind==PlacementCommit::Kind::Load,"a missing placeRegion callback does not stop a load");
+  start.point={0.0005,0.0018,0}; end.point={0.0035,0.0018,0};
+  commit=placementCommit(editor,start,end,plate,true,{die},{},{0,0,0},nullptr,&preview,true,false);
+  check(commit.kind==PlacementCommit::Kind::None&&!commit.message.empty(),
+        "a refused load drag says why even without a store callback");
+}
+
+// M6 (i), plan-view half: the engine runs two raw-rectangle guards before any cell exists (the
+// IHS coverage loop and the analytic SOURCE_BODY_RECT_OVERLAP test, simulate_prep.hpp). They
+// refuse rects whose charged cells are all plate-owned, so no cell-owner rule can predict them.
+void testPlanViewRefusals() {
+  const auto plate=cryo::plate::makeBoxMesh({0,0,0},{0.06,0.06,0.008});
+  const std::string planRefusal=
+      "Load not placed: the solve refuses a rectangle that overlaps the IHS slab edge or a source "
+      "body footprint in plan view. Move or resize it.";
+  const Pick3dOwner plateOwner{PickOwnerKind::Plate,-1,{}};
+  const auto commitAt=[&](const PlacementPreview& preview,
+                          const std::vector<cryo::SourceBodySpec>& bodies, int dir,
+                          const Vec3& point, double sizeMm) {
+    RegionEditorState editor;
+    editor.tool=PlacementTool::Load; editor.power=30; editor.dragOwner=plateOwner;
+    editor.widthMm=editor.heightMm=sizeMm;
+    CadRayHit hit; hit.hit=true; hit.dir=dir; hit.point=point;
+    return placementCommit(editor,hit,hit,plateOwner,true,bodies,{},{0,0,0},nullptr,&preview,
+                           true,true);
+  };
+
+  // IHS: a +z rect straddling the slab footprint charges plate cells only (owner 0), yet the
+  // engine's coverage loop has no face skip and refuses it with IHS_PARTIAL_OVERLAP.
+  const cryo::IhsBlockSpec slab{0.02,0.02,0.02,0.02,2};
+  const auto ihsPreview=buildPlacementPreview(plate,0.002,{},nullptr,nullptr,{},{},slab);
+  check(ihsPreview.ok&&ihsPreview.ihs&&ihsPreview.ihs->w==slab.w,
+        "the IHS preview carries its slab for the plan-view guard");
+  const Vec3 straddle{0.02,0.02,0.008};
+  const auto straddleLoad=loadFromPick(5,straddle,{0,0,0},20,20,30);
+  check(near(straddleLoad.x,0.01)&&near(straddleLoad.w,0.02),"the straddling +z rect is 10..30 mm");
+  check(checkLoadPlacement(ihsPreview.grid,ihsPreview.grid.solid,{0,0,0},straddle,straddleLoad,
+                           &ihsPreview.cellOwner).ok,
+        "every cell the straddling +z rect charges is plate-owned: the cell rules accept it");
+  auto commit=commitAt(ihsPreview,{},5,straddle,20);
+  check(commit.kind==PlacementCommit::Kind::None&&commit.message==planRefusal,
+        "a +z rect straddling the IHS slab edge refuses at authoring time");
+  check(commitAt(ihsPreview,{},5,{0.03,0.03,0.008},10).kind==PlacementCommit::Kind::Load,
+        "a +z rect fully inside the slab footprint still commits");
+  check(commitAt(ihsPreview,{},5,{0.05,0.05,0.008},10).kind==PlacementCommit::Kind::Load,
+        "a +z rect fully outside the slab footprint still commits");
+
+  // Analytic die: a -z rect overlapping its footprint in plan view refuses (SOURCE_BODY_RECT_
+  // OVERLAP) even when no loaded column is a die column (die columns start at 21, rect ends at 20).
+  cryo::SourceBodySpec die;
+  die.id="die"; die.x=0.0205; die.y=0.02; die.w=0.01; die.d=0.01; die.h=0.002; die.power=10;
+  const auto bodyPreview=buildPlacementPreview(plate,0.001,{die},nullptr,nullptr,{},{});
+  check(bodyPreview.ok,"analytic die previews");
+  const Vec3 sliver{0.0185,0.0225,0};
+  const auto sliverLoad=loadFromPick(4,sliver,{0,0,0},5,5,30);
+  check(near(sliverLoad.x,0.016)&&near(sliverLoad.y,0.02),"the sliver rect is x 16..21, y 20..25 mm");
+  const auto sliverCheck=checkLoadPlacement(bodyPreview.grid,bodyPreview.grid.solid,{0,0,0},sliver,
+                                            sliverLoad,&bodyPreview.cellOwner);
+  check(sliverCheck.ok&&sliverCheck.chargedCells.size()==25,
+        "no sliver column is a die column: the cell rules accept all 25 plate cells");
+  commit=commitAt(bodyPreview,{die},4,sliver,5);
+  check(commit.kind==PlacementCommit::Kind::None&&commit.message==planRefusal,
+        "a -z rect overlapping an analytic die's footprint refuses at authoring time");
+  check(commitAt(bodyPreview,{die},4,{0.0125,0.0225,0},5).kind==PlacementCommit::Kind::Load,
+        "a -z rect separate from the die footprint still commits");
+  check(commitAt(bodyPreview,{die},5,{0.0255,0.025,0.008},5).kind==PlacementCommit::Kind::Load,
+        "a +z rect over the die footprint is no plan-view overlap (the engine skips face loads)");
+  auto unnamed=die; unnamed.id.clear();
+  check(!loadPlanRefusal(sliverLoad,{unnamed},std::nullopt,60,60,0.001),
+        "the engine skips an invalid body (BAD_SOURCE_BODY), so it refuses nothing");
+  auto tagged=die; tagged.component=0;
+  check(!loadPlanRefusal(sliverLoad,{tagged},std::nullopt,60,60,0.001),
+        "a component body is judged by cell owner after rasterization, not by plan rect");
+}
+
+// F27/F38/F44: the results presenter attaches a placement row's "See:" codes by finding
+// `region "<key>"` / `source "<key>"` in the ENGINE's message text, so this runs the real engine
+// instead of a typed copy of its wording: a reworded engine message fails here, not silently in
+// the panel.
+void testRealEnginePlacementRows() {
+  cryo::PlateSimInput in;
+  in.mesh=cryo::plate::makeBoxMesh({0,0,0},{0.012,0.012,0.006});
+  in.voxelSize=0.001; in.material=cryo::PlateMaterial{"Copper",390.0};
+  in.hCoolant=5000; in.Tcoolant=300; in.wettedMode=cryo::WettedMode::AllExceptBase;
+  cryo::HeatSourceRect top;  // a +z rect hanging half off the plate: quantized footprint
+  top.x=0.010; top.y=0.004; top.w=0.004; top.d=0.004; top.power=100; top.label="overhang";
+  top.face=cryo::LoadFaceDir::PosZ;
+  in.load.sources={top};
+  cryo::SourceBodySpec die;  // a 0.4 mm region at 1 mm voxels selects no cell
+  die.id="die"; die.x=0.004; die.y=0.004; die.w=0.004; die.d=0.004; die.h=0.002; die.power=10;
+  die.regions={{"tiny",0.0018,0.0018,0,0.0004,0.0004,0.002,3}};
+  in.sourceBodies={die};
+  const cryo::PlateSimResult result=cryo::plate::simulatePlate(in,std::nullopt);
+  check(result.ok&&result.loadPlacements&&result.loadPlacements->size()==2,
+        "the real engine solves the +z rect plus empty-region design with two placement rows");
+  if (!result.ok||!result.loadPlacements) return;
+  cryo::app::PlateResultPresentationProvenance provenance;
+  provenance.loadSources=in.load.sources;
+  const auto variant=cryostudio::ui::presentPlateResults(&result,false,&provenance);
+  const auto* ready=std::get_if<cryostudio::ui::PlateResultsReadyView>(&variant);
+  check(ready&&ready->loadPlacements&&ready->loadPlacements->size()==2,
+        "the presenter shows both placement rows");
+  if (!ready||!ready->loadPlacements||ready->loadPlacements->size()!=2) return;
+  const auto tip=[&](std::size_t i) { return (*ready->loadPlacements)[i].tooltip.value_or(""); };
+  const auto has=[&](std::size_t i, const char* code) {
+    return tip(i).find(code)!=std::string::npos;
+  };
+  check((*ready->loadPlacements)[0].label=="overhang (rect)"&&
+        has(0,"LOAD_FOOTPRINT_QUANTIZED")&&has(0,"LOAD_FACE_UNWETTED")&&
+        !has(0,"SOURCE_BODY_REGION_EMPTY"),
+        "the real engine's rect warning is matched to its rect row by the quoted source key");
+  check((*ready->loadPlacements)[1].label=="tiny (region)"&&has(1,"SOURCE_BODY_REGION_EMPTY")&&
+        !has(1,"LOAD_FOOTPRINT_QUANTIZED")&&!has(1,"LOAD_FACE_UNWETTED"),
+        "the real engine's region warning is matched to its region row by the quoted region key");
 }
 
 // F37: the preview re-voxelizes on geometry, never on labels, watts or region rects.
@@ -566,7 +717,7 @@ void testPlacementPreviewKey() {
                        const std::vector<cryo::SourceBodySpec>& bodies,
                        const std::vector<int>* hide, std::optional<std::int64_t> total,
                        const std::optional<cryo::IhsBlockSpec>& ihs) {
-    return placementPreviewKey(m,voxel,bodies,hide,total,std::nullopt,ihs);
+    return placementPreviewKey(m,m.get(),voxel,bodies,hide,total,std::nullopt,ihs);
   };
   const auto base=keyOf(mesh,0.001,{body},&hidden,std::nullopt,noIhs);
   auto edited=body;
@@ -603,6 +754,20 @@ void testPlacementPreviewKey() {
   const auto twin=std::make_shared<const cryo::TriangleMesh>(*mesh);
   check(!samePlacementPreviewKey(base,keyOf(twin,0.001,{body},&hidden,std::nullopt,noIhs)),
         "a re-derived mesh (new owner, same bytes) rebuilds");
+  // An owner-less mesh (a producer that sets geometry.mesh but not meshOwner) leaves both weak
+  // owners empty, so the OWNER compare alone would call every pair 'same'.
+  const cryo::TriangleMesh rawA, rawB;
+  const std::shared_ptr<const cryo::TriangleMesh> orphanA(std::shared_ptr<void>(), &rawA);
+  const std::shared_ptr<const cryo::TriangleMesh> orphanB(std::shared_ptr<void>(), &rawB);
+  check(!samePlacementPreviewKey(keyOf(orphanA,0.001,{body},&hidden,std::nullopt,noIhs),
+                                 keyOf(orphanB,0.001,{body},&hidden,std::nullopt,noIhs)),
+        "two owner-less meshes at different addresses are different keys");
+  check(!samePlacementPreviewKey(keyOf(orphanA,0.001,{body},&hidden,std::nullopt,noIhs),
+                                 keyOf(mesh,0.001,{body},&hidden,std::nullopt,noIhs)),
+        "an owner-less mesh differs from an owned one");
+  check(samePlacementPreviewKey(keyOf(orphanA,0.001,{body},&hidden,std::nullopt,noIhs),
+                                keyOf(orphanA,0.001,{body},&hidden,std::nullopt,noIhs)),
+        "the same owner-less mesh keeps its preview");
   auto nanBody=body; nanBody.x=std::numeric_limits<double>::quiet_NaN();
   const auto nanKey=keyOf(mesh,0.001,{nanBody},&hidden,std::nullopt,noIhs);
   check(samePlacementPreviewKey(nanKey,keyOf(mesh,0.001,{nanBody},&hidden,std::nullopt,noIhs)),
@@ -658,11 +823,29 @@ void testComponentOutlineRegions() {
         "the notch region draws no fabricated overlay");
   auto box=die; box.component.reset();
   check(previewRegionCellCounts(preview,{box})[0].empty(),"analytic boxes get no outline counts");
+  // The same hot spot clicked twice: the engine refuses on overlap and drops nothing. The second
+  // region owns 0 cells of the PARTITION only because the first claimed them; that is not "selects
+  // no cell", and its overlay must stay on screen for the author to fix.
+  auto twin=die;
+  twin.regions={{"a",0,0,0,0.004,0.004,0.002,10},{"a copy",0,0,0,0.004,0.004,0.002,10}};
+  const std::vector<cryo::SourceBodySpec> twins{twin};
+  const auto twinPreview=buildPlacementPreview(plate,0.001,twins,&components,nullptr,{},{});
+  const auto twinCounts=previewRegionCellCounts(twinPreview,twins);
+  check(twinPreview.ok&&twinCounts.size()==1&&twinCounts[0].empty(),
+        "overlapping regions get no per-region counts (the solve refuses before any partition)");
+  const std::string twinAdvisory=regionAdvisory(twin,0.001,&twinCounts[0]);
+  check(twinAdvisory.find("selects no cell")==std::string::npos&&
+        twinAdvisory.find("Regions overlap")!=std::string::npos,
+        "an overlapped region is not called empty; the overlap sentence stands");
+  check(placementQuads(bounds,twins,{},&components,nullptr,nullptr,&twinCounts).size()==
+            placementQuads(bounds,twins,{},&components).size(),
+        "both overlapping regions keep their overlay");
 }
 }
 int main() {
   testPickEngineAgreement(); testActualSampleAndRecessedOverlay(); testRegionTransitions();
-  testPlacementGestureModel(); testOwnerAwareLoadCommit(); testPlacementPreviewKey();
+  testPlacementGestureModel(); testOwnerAwareLoadCommit(); testPlanViewRefusals();
+  testRealEnginePlacementRows(); testPlacementPreviewKey();
   testSourceFace(); testComponentOutlineRegions();
   for (const auto code : {cryostudio::ui::kRegionEmpty, cryostudio::ui::kRegionOverlap,
                           cryostudio::ui::kRegionOversubscribed, cryostudio::ui::kLoadFaceUnsupported,

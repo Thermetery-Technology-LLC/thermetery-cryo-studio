@@ -368,10 +368,14 @@ if(CRYO_BUILD_TESTS)
     tests/number_field_model_test.cpp
     ui/platelab/number_field_model.cpp)
 
+  # results_panel_model + plate_panel_model: the placement-row "See:" codes are matched against
+  # the real engine's message text (testRealEnginePlacementRows), so the presenter runs here.
   add_executable(cryostudio_region_editor_model_test
     tests/region_editor_model_test.cpp ui/platelab/region_editor_model.cpp
-    ui/platelab/pick3d_model.cpp ui/platelab/cad_plan.cpp render3d.cpp)
-  target_include_directories(cryostudio_region_editor_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    ui/platelab/pick3d_model.cpp ui/platelab/cad_plan.cpp render3d.cpp
+    ui/platelab/results_panel_model.cpp ui/platelab/plate_panel_model.cpp)
+  target_include_directories(cryostudio_region_editor_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
   target_link_libraries(cryostudio_region_editor_model_test PRIVATE cryo_plate cryo_app)
   cryo_target_warnings(cryostudio_region_editor_model_test)
   cryo_fp_strict(cryostudio_region_editor_model_test)

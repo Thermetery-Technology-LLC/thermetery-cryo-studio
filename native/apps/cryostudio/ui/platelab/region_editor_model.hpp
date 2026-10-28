@@ -118,11 +118,23 @@ PlacementCheck checkLoadPlacement(const cryo::VoxelGridInfo& grid,
                                    const std::array<double, 3>& pickedPoint,
                                    const cryo::HeatSourceRect& load,
                                    const std::vector<std::int32_t>* cellOwner = nullptr);
+/// The engine's two plan-view guards (simulate_prep.hpp), which test the RAW rectangle before any
+/// cell exists and so cannot be predicted from cell owners: the IHS coverage loop (every rect
+/// with a footprint, face loads included) refuses a partial overlap of the slab footprint or an
+/// edge-flush landing at this voxel size (IHS_PARTIAL_OVERLAP); an analytic body refuses any
+/// non-face rect whose plan rectangle is not separate from its footprint
+/// (SOURCE_BODY_RECT_OVERLAP). `nx`, `ny`, `dx` are the preview grid's columns. The reason the
+/// solve would refuse, or nullopt.
+std::optional<std::string> loadPlanRefusal(const cryo::HeatSourceRect& load,
+    const std::vector<cryo::SourceBodySpec>& bodies, const std::optional<cryo::IhsBlockSpec>& ihs,
+    std::int64_t nx, std::int64_t ny, double dx);
 
 /// The release half of a placement gesture: everything between mouse-up and the store write.
 /// A region keeps an empty id (applyHeatRegions' normalizeRegionIds assigns the next free one);
 /// a load is agreement-checked at both probe points against `preview` and gets a unique label.
 /// `kind` None means nothing is written; `message` is what the viewport shows either way.
+/// `canPlaceRegion` / `canPlaceLoad` say whether the shell can write that kind: without it a
+/// successful gesture commits nothing and claims nothing (None, empty message).
 struct PlacementCommit {
   enum class Kind { None, Region, Load };
   Kind kind{Kind::None};
@@ -135,7 +147,8 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
     const CadRayHit& end, const Pick3dOwner& endOwner, bool releasedOverViewport,
     const std::vector<cryo::SourceBodySpec>& bodies,
     const std::vector<cryo::HeatSourceRect>& sources, const std::array<double, 3>& plateDatum,
-    const std::vector<cryo::TriangleMesh>* components, const PlacementPreview* preview);
+    const std::vector<cryo::TriangleMesh>* components, const PlacementPreview* preview,
+    bool canPlaceRegion, bool canPlaceLoad);
 
 /// Fixed-order advisory sentences; authors can keep editing every field while these are shown.
 /// `regionCells` (one count per region, from previewRegionCellCounts) adds the outline sentence
@@ -177,9 +190,12 @@ std::vector<PlacementQuad> placementQuads(
 
 /// Everything buildPlacementPreview reads, so the viewport re-voxelizes only when one of these
 /// changes and never on a label, id, watts, coolant or region-rect edit. The mesh is compared by
-/// OWNER identity: every mesh, component or hidden-list re-derive allocates a new plate mesh.
+/// OWNER identity (every mesh, component or hidden-list re-derive allocates a new plate mesh) and
+/// by the raw address the preview is built from, which still tells meshes apart when no owner is
+/// set (two empty owners always compare equal).
 struct PlacementPreviewKey {
   std::weak_ptr<const cryo::TriangleMesh> mesh;
+  const cryo::TriangleMesh* meshPtr{nullptr};
   double voxelSize{0};
   std::optional<std::int64_t> maxTotalCells;
   std::optional<std::int64_t> maxSolidCells;
@@ -192,10 +208,11 @@ struct PlacementPreviewKey {
   };
   std::vector<Body> bodies;
 };
-PlacementPreviewKey placementPreviewKey(const std::shared_ptr<const cryo::TriangleMesh>& mesh,
-    double voxelSize, const std::vector<cryo::SourceBodySpec>& bodies,
-    const std::vector<int>* hiddenComponents, std::optional<std::int64_t> maxTotalCells,
-    std::optional<std::int64_t> maxSolidCells, const std::optional<cryo::IhsBlockSpec>& ihs);
+PlacementPreviewKey placementPreviewKey(const std::shared_ptr<const cryo::TriangleMesh>& owner,
+    const cryo::TriangleMesh* mesh, double voxelSize,
+    const std::vector<cryo::SourceBodySpec>& bodies, const std::vector<int>* hiddenComponents,
+    std::optional<std::int64_t> maxTotalCells, std::optional<std::int64_t> maxSolidCells,
+    const std::optional<cryo::IhsBlockSpec>& ihs);
 bool samePlacementPreviewKey(const PlacementPreviewKey& a, const PlacementPreviewKey& b);
 
 }  // namespace cryostudio::ui

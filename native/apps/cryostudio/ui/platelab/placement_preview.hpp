@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "cryo/plate/voxelize.hpp"
@@ -17,11 +18,13 @@ namespace cryostudio::ui {
 
 /// The voxelized plate plus the engine's own IHS / source-body augmentation. `cellOwner` is
 /// empty for a plate-only grid; otherwise it is parallel to `grid.solid`: 0 plate, 1 IHS slab,
-/// 2 + b source body b. `placements` is parallel to the bodies (empty without bodies).
+/// 2 + b source body b. `placements` is parallel to the bodies (empty without bodies). `ihs` is
+/// the slab the preview was built with (loadPlanRefusal's coverage guard reads its footprint).
 struct PlacementPreview : cryo::plate::VoxelizeOutcome {
   std::int64_t addedLayers{0};
   std::vector<cryo::plate::BodyPlacement> placements;
   std::vector<std::int32_t> cellOwner;
+  std::optional<cryo::IhsBlockSpec> ihs;
 };
 
 }  // namespace cryostudio::ui
