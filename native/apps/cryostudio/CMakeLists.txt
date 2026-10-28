@@ -107,6 +107,12 @@ foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp
     target_sources(cryostudio PRIVATE "${_p2}")
   endif()
 endforeach()
+# E14/M6: region_editor_model.cpp asks cryo_conduction's own findLoadedCellsOnFace (faces.hpp, a
+# PRIVATE src header; the symbols come through libcryo_plate) which cells a load charges. Scoped to
+# that one source, so no other app file sees the conduction internals; the region_editor_model
+# ctest compiles the same source in this directory and inherits the property.
+set_source_files_properties(ui/platelab/region_editor_model.cpp PROPERTIES
+  INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/libs/conduction/src")
 
 # TEMPORARY WP-B link stub — deleted at the WP-A merge (delete plate_loop_stub.cpp; this guard
 # then skips itself and nothing else needs editing).
@@ -362,10 +368,14 @@ if(CRYO_BUILD_TESTS)
     tests/number_field_model_test.cpp
     ui/platelab/number_field_model.cpp)
 
+  # results_panel_model + plate_panel_model: the placement-row "See:" codes are matched against
+  # the real engine's message text (testRealEnginePlacementRows), so the presenter runs here.
   add_executable(cryostudio_region_editor_model_test
     tests/region_editor_model_test.cpp ui/platelab/region_editor_model.cpp
-    ui/platelab/pick3d_model.cpp ui/platelab/cad_plan.cpp render3d.cpp)
-  target_include_directories(cryostudio_region_editor_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    ui/platelab/pick3d_model.cpp ui/platelab/cad_plan.cpp render3d.cpp
+    ui/platelab/results_panel_model.cpp ui/platelab/plate_panel_model.cpp)
+  target_include_directories(cryostudio_region_editor_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
   target_link_libraries(cryostudio_region_editor_model_test PRIVATE cryo_plate cryo_app)
   cryo_target_warnings(cryostudio_region_editor_model_test)
   cryo_fp_strict(cryostudio_region_editor_model_test)

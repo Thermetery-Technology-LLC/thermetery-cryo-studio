@@ -266,7 +266,13 @@ PlateResultsView presentPlateResults(
         cryo::app::junctionEstimates(result->grid, result->solid, result->T,
                                      result->grid.origin, provenance->loadSources);
     view.junctions.reserve(junctions.size());
-    for (const cryo::app::JunctionEstimate& junction : junctions) {
+    for (std::size_t si = 0; si < junctions.size(); ++si) {
+      // E14/M6: the estimate walks a -z column (the lowest solid voxel under an XY footprint).
+      // A +z or side-face load is reported by its placement row instead; walking it would read
+      // its in-plane u/v as x/y and print an unrelated temperature under the source's label.
+      const cryo::HeatSourceRect& source = provenance->loadSources[si];
+      if (source.face && *source.face != cryo::LoadFaceDir::NegZ) continue;
+      const cryo::app::JunctionEstimate& junction = junctions[si];
       view.junctions.push_back(row(
           junction.label, junction.columns > 0 ? fmtT(junction.meanT) : kEmDash,
           PlateResultTone::Default,
@@ -361,14 +367,41 @@ PlateResultsView presentPlateResults(
   if (result->loadPlacements) {
     view.loadPlacements.emplace();
     for (const auto& placement : *result->loadPlacements) {
+      // Name ONLY the codes that concern THIS row (the A3/UB-2 rule the body rows follow). The
+      // per-placement codes quote the row's own key (`Heat source "<key>"`, `heat region
+      // "<key>"`), and the engine keeps keys unique within the block, so they are matched on it.
+      // REGION_OVERLAP / REGION_OVERSUBSCRIBED / LOAD_FACE_UNSUPPORTED are refusals: the solve
+      // returns before any placement row exists, so no row can name them. LOAD_FACE_UNWETTED is
+      // one aggregate note caused by the non -z face loads; it belongs to those rect rows.
+      const bool placed = placement.cellCount > 0;
+      const bool region = placement.kind == "region";
+      const std::string quotedKey =
+          std::string(region ? "region \"" : "source \"") + placement.key + "\"";
+      const auto firedForRow = [&](std::string_view code) {
+        for (const cryo::SimWarning& w : result->warnings)
+          if (std::string_view(w.code) == code && w.message.find(quotedKey) != std::string::npos)
+            return true;
+        return false;
+      };
+      const auto faceLoadRow = [&]() {
+        if (region || provenance == nullptr) return false;
+        const auto& sources = provenance->loadSources;
+        for (std::size_t si = 0; si < sources.size(); ++si) {
+          const std::string key = sources[si].label.value_or("rect#" + std::to_string(si));
+          if (key == placement.key && sources[si].face &&
+              *sources[si].face != cryo::LoadFaceDir::NegZ)
+            return true;
+        }
+        return false;
+      };
       std::string codes;
-      for (const auto code : {kRegionEmpty, kRegionOverlap, kRegionOversubscribed,
-                              kLoadFaceUnsupported, kLoadFootprintQuantized, kLoadFaceUnwetted}) {
-        if (!hasWarning(result->warnings, code)) continue;
+      const auto add = [&codes](std::string_view code) {
         if (!codes.empty()) codes += ", ";
         codes += code;
-      }
-      const bool placed = placement.cellCount > 0;
+      };
+      if (region && !placed && firedForRow(kRegionEmpty)) add(kRegionEmpty);
+      if (placed && firedForRow(kLoadFootprintQuantized)) add(kLoadFootprintQuantized);
+      if (hasWarning(result->warnings, kLoadFaceUnwetted) && faceLoadRow()) add(kLoadFaceUnwetted);
       const std::string value = placed
           ? fmt(placement.appliedPower, 1) + " W " + kMiddleDot + " " +
                 fmt(placement.landedArea * 1e6, 2) + " mm" + kSuperscriptTwo

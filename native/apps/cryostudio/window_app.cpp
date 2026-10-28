@@ -646,6 +646,7 @@ cryostudio::ui::PlateViewportDeps makeTransientViewportDeps(ShellState& st) {
 cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) {
   cryostudio::ui::PlateViewportGeometry geometry;
   geometry.mesh = st.app.plate.mesh.get();
+  geometry.meshOwner = st.app.plate.mesh;
   geometry.bodies = &st.app.plate.bodies;
   geometry.hiddenBodies = &st.app.plate.meshImport.hiddenBodies;
   // E13/P2 (D-E13-18, WP-C): the authored 3-D source bodies, drawn as tinted boxes hung under
@@ -1327,6 +1328,11 @@ void drawPlateLabView(ShellState& st) {
                                         st.app.plate.material.k);
     }
     ImGui::EndChild();
+    // E14/M6: the viewport's engine-built preview knows which component regions miss their
+    // outline; the load-map region advisory (drawn below) reads the counts for THIS revision only.
+    st.platelab.previewRegionCells =
+        st.plateViewportCache.regionCellsRevision == st.app.plateInputRevision
+            ? std::optional(st.plateViewportCache.regionCells) : std::nullopt;
 
     ImGui::SameLine(0.0f, kGap);
     // Same fix as "platelab-center" above, for the SAME reason applied to the heat-load-map

@@ -67,6 +67,13 @@ inline constexpr float kLoadMapFieldWidthPx = 64.0f;
 
 float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float suffixGapW,
                         float suffixW);
+/// One ImGui::SmallButton cell: its text plus FramePadding.x on each side (SmallButton zeroes
+/// only the vertical padding).
+float plateSmallButtonWidth(float textW, float framePaddingX);
+/// One ImGui::BeginCombo wide enough for its closed preview: the text, FramePadding.x on each side
+/// and the arrow button (one frame height), never below `minW`. ImGui clips the preview with no
+/// ellipsis, so a fixed width silently drops the tail of a longer label.
+float plateComboWidth(float minW, float textW, float framePaddingX, float frameHeight);
 /// Wrap decision: strict — an exactly-fitting cell stays on the line.
 bool plateRowWrapBefore(float availW, float nextCellW);
 
@@ -366,6 +373,22 @@ std::optional<std::string> sourceBodyDuplicateIdNote(
 /// editor's "TIM layer" checkbox seeds BOTH fields, so this is reachable only from a
 /// hand-authored design file — which is exactly why the note exists.
 std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceView& view);
+
+/// E14/M6: why a TAGGED component body will not be placed, in the engine's own precedence —
+/// the import has no such component (or it is empty), it is hidden (both
+/// SOURCE_BODY_COMPONENT_UNRESOLVED), or an EARLIER body already tags it (SOURCE_BODY_OVERLAP:
+/// the later body is dropped). nullopt for an analytic body or a component that will place.
+std::optional<std::string> sourceBodyComponentNote(const cryo::app::PlateLabState& plate,
+                                                   std::size_t index);
+/// The closed Geometry combo: "Analytic box", or "Assembly component N" plus " (not placed)"
+/// whenever sourceBodyComponentNote has a reason.
+std::string sourceBodyGeometryLabel(const cryo::app::PlateLabState& plate, std::size_t index);
+/// One open-combo entry for body `index`: "Component N", then " (hidden)" and " (tagged by
+/// \"<id>\")" for the first OTHER body already tagging it.
+std::string sourceBodyComponentChoice(const cryo::app::PlateLabState& plate, std::size_t index,
+                                      std::size_t component);
+/// The line under a placed component body: its dimensions are the component's bounds.
+const char* sourceBodyComponentBoundsNote();
 
 // --------------------------------------------------------------------------------------------
 // E14 (D-E14-24) — the voxel-size advisor's OFFER CARD.

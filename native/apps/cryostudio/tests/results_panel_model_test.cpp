@@ -170,6 +170,33 @@ int main() {
   check(std::get<PlateResultsReadyView>(readyVariant).junctions.empty(),
         "mismatched result arrays suppress the junction scan");
 
+  // E14/M6: the junction estimate is a -z column walk. A +z or side-face load is reported by its
+  // placement row and gets NO junction row (its u/v would be read as x/y); the -z rows keep their
+  // positional "source N" fallback labels.
+  result = readyResult();
+  {
+    cryo::HeatSourceRect plain = source;
+    plain.x = 0.0;
+    plain.label = std::nullopt;
+    cryo::HeatSourceRect top = plain;
+    top.face = cryo::LoadFaceDir::PosZ;
+    top.label = "top";
+    cryo::HeatSourceRect side = plain;
+    side.face = cryo::LoadFaceDir::PosX;
+    side.label = "side";
+    cryo::HeatSourceRect bottom = plain;
+    bottom.face = cryo::LoadFaceDir::NegZ;
+    bottom.x = 1.0;
+    provenance.loadSources = {plain, top, side, bottom};
+    const auto faceVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const auto& faceReady = std::get<PlateResultsReadyView>(faceVariant);
+    check(faceReady.junctions.size() == 2 && faceReady.junctions[0].label == "source 1" &&
+              faceReady.junctions[0].value == "6.9 " + kDegree + "C" &&
+              faceReady.junctions[1].label == "source 4" &&
+              faceReady.junctions[1].value == "26.9 " + kDegree + "C",
+          "face loads get no -z junction row; -z rows keep their labels and columns");
+  }
+
   result = readyResult();
   cryo::ContactSourceResult contact;
   contact.label = "";
@@ -921,7 +948,6 @@ int main() {
 
   // E7δ bath readouts. LN2 pot: level/area/duty + boil-off / time-to-dry / CHF margin / superheat.
   result.flooded.reset();
-  const std::string kSuperscriptTwo = "\xC2\xB2";
   cryo::BathResult ln2;
   ln2.family = cryo::BathFamily::NucleatePool;
   ln2.levelFraction = 0.451;
@@ -1189,8 +1215,11 @@ int main() {
     check(std::get<PlateResultsReadyView>(empty).loadPlacements->empty(),
           "present empty placement list stays present empty");
     placementsResult.loadPlacements->push_back({"hot", "region", 0, 0, 0, 0, 0});
-    placementsResult.warnings.push_back({"SOURCE_BODY_REGION_EMPTY", cryo::WarningSeverity::Warning,
-                                         "Region has no cells"});
+    // The engine's own wording (simulate_prep.hpp): the message quotes the row's key.
+    placementsResult.warnings.push_back(
+        {"SOURCE_BODY_REGION_EMPTY", cryo::WarningSeverity::Warning,
+         "Source body \"gpu\": heat region \"hot\" selects no voxel at this grid resolution; its "
+         "60.000000 W are dropped."});
     auto unresolved = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
     const auto& placement = std::get<PlateResultsReadyView>(unresolved).loadPlacements->front();
     check(placement.tone == PlateResultTone::Warning && placement.tooltip &&
@@ -1199,11 +1228,91 @@ int main() {
           "unresolved placement names only actual warning codes");
     placementsResult.loadPlacements->front() = {"+z", "rect", 30, 25, 25e-6, 1200000, 1};
     auto placed = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
-    const auto& ready = std::get<PlateResultsReadyView>(placed);
-    check(ready.loadPlacements->front().value == "30 W " + kMiddleDot + " 25 mm" + kSuperscriptTwo,
+    const auto& placedView = std::get<PlateResultsReadyView>(placed);
+    check(placedView.loadPlacements->front().value ==
+              "30 W " + kMiddleDot + " 25 mm" + kSuperscriptTwo,
           "placement row reports power and landed area");
-    check(ready.main[2].tooltip && ready.main[2].tooltip->find("Aggregate") == 0,
+    check(placedView.main[2].tooltip && placedView.main[2].tooltip->find("Aggregate") == 0,
           "E14 mixed Rjc is identified as aggregate");
+    // F27/F44: a row names only the codes that concern IT. Another region's REGION_EMPTY (still
+    // on the list) must not leak onto a placed rect row.
+    check(placedView.loadPlacements->front().tooltip ==
+              std::optional<std::string>("25 cells; 1 layers; 120 W/cm" + kSuperscriptTwo),
+          "a placed rect row names no code that fired for another placement");
+  }
+  {
+    // Rows: a placed rect on +z, an empty region "hot", a placed region "cold". Warnings: the
+    // region-empty for "hot", a quantization for the rect "+z" and one for an unrelated rect, and
+    // the aggregate face-unwetted note.
+    auto rows = readyResult();
+    rows.loadPlacements.emplace();
+    rows.loadPlacements->push_back({"+z", "rect", 30, 25, 25e-6, 1200000, 1});
+    rows.loadPlacements->push_back({"hot", "region", 0, 0, 0, 0, 0});
+    rows.loadPlacements->push_back({"cold", "region", 5, 4, 4e-6, 1250000, 1});
+    rows.warnings = {
+        {"SOURCE_BODY_REGION_EMPTY", cryo::WarningSeverity::Warning,
+         "Source body \"gpu\": heat region \"hot\" selects no voxel at this grid resolution; its "
+         "10.000000 W are dropped."},
+        {"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+         "Heat source \"+z\" landed on 25 cell(s); the realized area differs from the authored "
+         "footprint by more than 5 %."},
+        {"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+         "Heat source \"other\" landed on 3 cell(s); the realized area differs from the authored "
+         "footprint by more than 5 %."},
+        {"LOAD_FACE_UNWETTED", cryo::WarningSeverity::Info,
+         "Face loads removed 25 wetted face(s) (2.5e-05 m2): a loaded face is no longer a cooled "
+         "face."}};
+    cryo::app::PlateResultPresentationProvenance faceProv;
+    cryo::HeatSourceRect topLoad;
+    topLoad.w = 0.005;
+    topLoad.d = 0.005;
+    topLoad.power = 30.0;
+    topLoad.label = "+z";
+    topLoad.face = cryo::LoadFaceDir::PosZ;
+    faceProv.loadSources = {topLoad};
+    const auto rowsVariant = cryostudio::ui::presentPlateResults(&rows, false, &faceProv);
+    const auto& rowsView = std::get<PlateResultsReadyView>(rowsVariant);
+    const auto tip = [&](std::size_t i) { return rowsView.loadPlacements->at(i).tooltip.value_or(""); };
+    check(tip(0) == "25 cells; 1 layers; 120 W/cm" + kSuperscriptTwo +
+                        ". See: LOAD_FOOTPRINT_QUANTIZED, LOAD_FACE_UNWETTED",
+          "the +z rect names its own quantization and the face-unwetted note, nothing else");
+    check(tip(1) == "0 cells; 0 layers; 0 W/cm" + kSuperscriptTwo + ". See: SOURCE_BODY_REGION_EMPTY",
+          "the empty region names only its own REGION_EMPTY");
+    check(tip(2) == "4 cells; 1 layers; 125 W/cm" + kSuperscriptTwo,
+          "a placed region names nothing that fired for other rows");
+    // Without provenance a rect row cannot tell a face load from a -z one: no unwetted claim.
+    const auto bareVariant = cryostudio::ui::presentPlateResults(&rows, false, nullptr);
+    check(std::get<PlateResultsReadyView>(bareVariant).loadPlacements->at(0).tooltip ==
+              std::optional<std::string>("25 cells; 1 layers; 120 W/cm" + kSuperscriptTwo +
+                                         ". See: LOAD_FOOTPRINT_QUANTIZED"),
+          "without provenance only key-quoted codes are named");
+  }
+  {
+    // F24/F38: two bodies both carry a region "hot". The engine keeps the first key and
+    // qualifies the repeat as "<bodyId>.<regionId>" in the row AND in its messages, so each row
+    // stays distinguishable and names only its own codes ("hot" never matches "b.hot").
+    auto twins = readyResult();
+    twins.loadPlacements.emplace();
+    twins.loadPlacements->push_back({"hot", "region", 5, 4, 4e-6, 1250000, 1});
+    twins.loadPlacements->push_back({"b.hot", "region", 0, 0, 0, 0, 0});
+    twins.warnings = {
+        {"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+         "Heat region \"hot\" lands on 4.000000 mm2 of an authored 5.000000 mm2; the flux the "
+         "solve sees differs from the authored flux by more than 5 % (grid alignment, not "
+         "resolution)."},
+        {"SOURCE_BODY_REGION_EMPTY", cryo::WarningSeverity::Warning,
+         "Source body \"b\": heat region \"b.hot\" selects no voxel at this grid resolution; its "
+         "5.000000 W are dropped."}};
+    const auto twinsVariant = cryostudio::ui::presentPlateResults(&twins, false, nullptr);
+    const auto& twinRows = *std::get<PlateResultsReadyView>(twinsVariant).loadPlacements;
+    check(twinRows.size() == 2 && twinRows[0].label == "hot (region)" &&
+              twinRows[1].label == "b.hot (region)",
+          "colliding region keys arrive qualified and label distinct rows");
+    check(twinRows[0].tooltip.value_or("") ==
+                  "4 cells; 1 layers; 125 W/cm" + kSuperscriptTwo + ". See: LOAD_FOOTPRINT_QUANTIZED" &&
+              twinRows[1].tooltip.value_or("") ==
+                  "0 cells; 0 layers; 0 W/cm" + kSuperscriptTwo + ". See: SOURCE_BODY_REGION_EMPTY",
+          "each qualified region row names only the codes quoting its own key");
   }
   return failures == 0 ? 0 : 1;
 }

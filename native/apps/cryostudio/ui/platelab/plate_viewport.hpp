@@ -62,10 +62,16 @@ struct PlateViewportCache {
   std::optional<std::array<double, 2>> legendRange;
   /// Last uploaded render identity; a mismatch (or nullopt) drives a single re-render + upload.
   std::optional<PlateViewportRenderKey> lastRenderKey;
-  std::shared_ptr<cryo::plate::VoxelizeOutcome> placementGrid;
-  std::uint64_t placementRevision{0};
+  /// The engine-built placement preview, rebuilt only when `placementKey` (what the preview
+  /// reads) changes — a label, watts or region edit never re-voxelizes.
+  std::shared_ptr<PlacementPreview> placementGrid;
+  PlacementPreviewKey placementKey;
   std::optional<std::uint64_t> placementQuadRevision;
   std::vector<PlacementQuad> placementQuadCache;
+  /// previewRegionCellCounts at `regionCellsRevision` (the plateInputRevision they describe);
+  /// the shell hands them to the load-map region advisory.
+  std::vector<std::vector<std::int64_t>> regionCells;
+  std::optional<std::uint64_t> regionCellsRevision;
 };
 
 /// Upload the current 2D slice, 3D surface (with optional CAD overlay), or pre-solve CAD preview

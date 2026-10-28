@@ -140,6 +140,14 @@ float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float su
 
 bool plateRowWrapBefore(float availW, float nextCellW) { return availW < nextCellW; }
 
+float plateSmallButtonWidth(float textW, float framePaddingX) {
+  return textW + 2.0f * framePaddingX;
+}
+
+float plateComboWidth(float minW, float textW, float framePaddingX, float frameHeight) {
+  return std::max(minW, textW + 2.0f * framePaddingX + frameHeight);
+}
+
 std::vector<int> plateRowWrapPlan(float panelW, float itemSpacingW,
                                   const std::vector<float>& cellWidths) {
   std::vector<int> lines;
@@ -711,6 +719,60 @@ std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceV
       "This interface names a TIM thickness or k but not both " + kAdvisoryEmDash +
       " the engine ignores the TIM layer (SOURCE_BODY_TIM_IGNORED). Set both or turn the TIM "
       "layer off.");
+}
+
+std::optional<std::string> sourceBodyComponentNote(const cryo::app::PlateLabState& plate,
+                                                   std::size_t index) {
+  if (index >= plate.sourceBodies.size() || !plate.sourceBodies[index].component)
+    return std::nullopt;
+  const cryo::SourceBodySpec& body = plate.sourceBodies[index];
+  const int c = *body.component;
+  const std::string n = std::to_string(c);
+  // The resolver's order (design_lower resolveSourceBodyComponents, voxelize.cpp): a missing or
+  // empty mesh, then a hidden one, then the placement-order overlap with an earlier body.
+  if (c < 0 || static_cast<std::size_t>(c) >= plate.bodies.size() ||
+      plate.bodies[static_cast<std::size_t>(c)].positions.empty())
+    return "Body \"" + body.id + "\" names assembly component " + n +
+           ", which the current import does not have " + kAdvisoryEmDash +
+           " it is not placed and its power is dropped (SOURCE_BODY_COMPONENT_UNRESOLVED). "
+           "Re-import the assembly or select Analytic box.";
+  const auto& hidden = plate.meshImport.hiddenBodies;
+  if (std::find(hidden.begin(), hidden.end(), c) != hidden.end())
+    return "Body \"" + body.id + "\": component " + n + " is hidden " + kAdvisoryEmDash +
+           " it is not placed and its power is dropped (SOURCE_BODY_COMPONENT_UNRESOLVED). "
+           "Show it in Geometry or select Analytic box.";
+  for (std::size_t j = 0; j < index; ++j) {
+    if (plate.sourceBodies[j].component != body.component) continue;
+    return "Body \"" + body.id + "\" tags component " + n + ", already tagged by \"" +
+           plate.sourceBodies[j].id + "\" " + kAdvisoryEmDash +
+           " the later body is not placed and its power is dropped (SOURCE_BODY_OVERLAP).";
+  }
+  return std::nullopt;
+}
+
+std::string sourceBodyGeometryLabel(const cryo::app::PlateLabState& plate, std::size_t index) {
+  if (index >= plate.sourceBodies.size() || !plate.sourceBodies[index].component)
+    return "Analytic box";
+  return "Assembly component " + std::to_string(*plate.sourceBodies[index].component) +
+         (sourceBodyComponentNote(plate, index) ? " (not placed)" : "");
+}
+
+std::string sourceBodyComponentChoice(const cryo::app::PlateLabState& plate, std::size_t index,
+                                      std::size_t component) {
+  const auto& hidden = plate.meshImport.hiddenBodies;
+  std::string label = "Component " + std::to_string(component);
+  if (std::find(hidden.begin(), hidden.end(), static_cast<int>(component)) != hidden.end())
+    label += " (hidden)";
+  for (std::size_t j = 0; j < plate.sourceBodies.size(); ++j) {
+    if (j == index || plate.sourceBodies[j].component != static_cast<int>(component)) continue;
+    label += " (tagged by \"" + plate.sourceBodies[j].id + "\")";
+    break;
+  }
+  return label;
+}
+
+const char* sourceBodyComponentBoundsNote() {
+  return "Dimensions show the component bounds. Select Analytic box to author dimensions.";
 }
 
 // --------------------------------------------------------------------------------------------

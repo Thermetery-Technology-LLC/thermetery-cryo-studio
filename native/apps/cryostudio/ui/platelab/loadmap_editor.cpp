@@ -700,26 +700,24 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     textColored(kMuted, "Load face");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(110.0f * uiScale());
+    const double plateH = st.plate.meshBounds
+        ? (*st.plate.meshBounds)[1][2] - (*st.plate.meshBounds)[0][2] : plateD;
+    const std::array<double, 3> faceExtent{plateW, plateD, plateH};
     const int currentFace = static_cast<int>(sources[i].face.value_or(cryo::LoadFaceDir::NegZ));
     if (ImGui::BeginCombo("##source_face", cryo::toString(static_cast<cryo::LoadFaceDir>(currentFace)))) {
       for (int face = 0; face < 6; ++face) {
         if (!ImGui::Selectable(cryo::toString(static_cast<cryo::LoadFaceDir>(face)), face == currentFace))
           continue;
-        auto next = sources;
-        next[i].face = face == 4 ? std::nullopt
-                                : std::optional<cryo::LoadFaceDir>(static_cast<cryo::LoadFaceDir>(face));
-        ca::applyLoadSources(st, std::move(next));
+        // One clamped edit: x/y are re-read on the new face's axes and held on that face.
+        ca::applyLoadSources(st, withSourceFace(sources, i, face, faceExtent));
         sources = st.plate.load.sources;
       }
       ImGui::EndCombo();
     }
     const auto faceAxes = loadFaceInPlaneAxes(static_cast<int>(sources[i].face.value_or(cryo::LoadFaceDir::NegZ)));
-    const double plateH = st.plate.meshBounds
-        ? (*st.plate.meshBounds)[1][2] - (*st.plate.meshBounds)[0][2] : plateD;
-    const std::array<double, 3> faceExtent{plateW, plateD, plateH};
     const double faceW = faceExtent[faceAxes[0]], faceD = faceExtent[faceAxes[1]];
     if (sources[i].face && *sources[i].face != cryo::LoadFaceDir::NegZ)
-      ImGui::TextWrapped("%s", "Loaded faces lose coolant contact. The solve reports the wetted-area delta.");
+      ImGui::TextWrapped("%s", faceLoadWettingNote());
     const HeatSourceRect rowSnapshot = sources[i];
 
     // meta line: "{w} × {d} @ ({x}, {y}) — {flux} W/cm²".
@@ -1243,28 +1241,32 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     textColored(kMuted, meta.c_str());
 
     textColored(kMuted, "Geometry");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(190.0f * uiScale());
-    const std::string geometryLabel = bodies[i].component
-        ? "Assembly component " + std::to_string(*bodies[i].component) : "Analytic box";
+    // The closed preview is the not-placed state's on-screen signal and ImGui clips a combo's text
+    // with no ellipsis, so the width follows the label (never under 190 px) and the cell wraps
+    // below "Geometry" when the column cannot hold both.
+    const std::string geometryLabel = sourceBodyGeometryLabel(st.plate, i);
+    const float geometryComboW =
+        plateComboWidth(190.0f * uiScale(), ImGui::CalcTextSize(geometryLabel.c_str()).x,
+                        ImGui::GetStyle().FramePadding.x, ImGui::GetFrameHeight());
+    sameLineWrap(geometryComboW);
+    ImGui::SetNextItemWidth(geometryComboW);
     if (ImGui::BeginCombo("##body_component", geometryLabel.c_str())) {
       if (ImGui::Selectable("Analytic box", !bodies[i].component)) {
         ca::tagSourceBodyComponent(st, i, std::nullopt);
         bodies = st.plate.sourceBodies;
       }
       for (std::size_t component = 0; component < st.plate.bodies.size(); ++component) {
-        const auto& hidden = st.plate.meshImport.hiddenBodies;
-        const bool hiddenComponent = std::find(hidden.begin(), hidden.end(), static_cast<int>(component)) != hidden.end();
-        const std::string label = "Component " + std::to_string(component) +
-                                  (hiddenComponent ? " (hidden)" : "");
+        const std::string label = sourceBodyComponentChoice(st.plate, i, component);
         if (!ImGui::Selectable(label.c_str(), bodies[i].component == static_cast<int>(component))) continue;
         ca::tagSourceBodyComponent(st, i, static_cast<int>(component));
         bodies = st.plate.sourceBodies;
       }
       ImGui::EndCombo();
     }
-    if (bodies[i].component)
-      ImGui::TextWrapped("%s", "Dimensions show the component bounds. Select Analytic box to author dimensions.");
+    // The bounds line holds only for a component that resolves; otherwise the dimensions are
+    // stale and the per-row advisory below says why the body will not be placed.
+    if (bodies[i].component && !sourceBodyComponentNote(st.plate, i))
+      ImGui::TextWrapped("%s", sourceBodyComponentBoundsNote());
 
     // ---- position cells + center ----
     if (!bodies[i].component) {
@@ -1452,6 +1454,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                 sourceBodyThinNote(bodies[i], st.plate.voxelSize))
           amber(*n);
         if (const std::optional<std::string> n = sourceBodyDuplicateIdNote(bodies, i)) amber(*n);
+        if (const std::optional<std::string> n = sourceBodyComponentNote(st.plate, i)) amber(*n);
       }
       if (const std::optional<std::string> n = sourceBodyTimHalfNote(itf)) amber(*n);
     }
@@ -1471,16 +1474,23 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         ca::applyHeatRegions(st, i, regions);
         bodies = st.plate.sourceBodies;
       }
-      sameLineWrap(90.0f * uiScale());
+      // Measured cells, never literals (Gate-β NOTE-1): the watts cell is its field plus the 6-px
+      // suffix gap and "W" (no label item), and each SmallButton gets its own wrap check so
+      // "remove" can never clip past the 340·us column edge.
+      constexpr float kRegionWattsFieldPx = 80.0f;
+      const float us = uiScale();
+      sameLineWrap(plateRowCellWidth(0.0f, 0.0f, kRegionWattsFieldPx * us, 6.0f * us,
+                                     ImGui::CalcTextSize("W").x));
       const auto watts = plateNumberField(ui, "##region_power", bodies[i].regions[ri].power,
-          1, 0.0, std::nullopt, "W", false, 80.0f);
+          1, 0.0, std::nullopt, "W", false, kRegionWattsFieldPx);
       if (watts) {
         regions = bodies[i].regions; regions[ri].power = *watts;
         ca::applyHeatRegions(st, i, std::move(regions)); bodies = st.plate.sourceBodies;
       }
-      sameLineWrap(75.0f * uiScale());
+      const float buttonPadX = ImGui::GetStyle().FramePadding.x;
+      sameLineWrap(plateSmallButtonWidth(ImGui::CalcTextSize("dup").x, buttonPadX));
       if (ImGui::SmallButton("dup")) duplicateRegion = ri;
-      ImGui::SameLine();
+      sameLineWrap(plateSmallButtonWidth(ImGui::CalcTextSize("remove").x, buttonPadX));
       if (ImGui::SmallButton("remove")) removeRegion = ri;
       const int regionFace = nearestRegionFace(bodies[i].regions[ri], bodies[i]);
       ImGui::SetNextItemWidth(100.0f * uiScale());
@@ -1529,7 +1539,12 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ca::applyHeatRegions(st, i, std::move(regions)); bodies = st.plate.sourceBodies;
       invalidatePlateDraftDomain(ui, PlateDraftDomain::LoadMapBodies);
     }
-    const std::string regionNote = regionAdvisory(bodies[i], st.plate.voxelSize);
+    // A tagged component's outline (from the viewport's engine-built preview, this revision
+    // only) tells a region inside its bbox but outside its cells; absent, bbox-only.
+    const std::vector<std::int64_t>* regionCells =
+        ui.previewRegionCells && i < ui.previewRegionCells->size()
+            ? &(*ui.previewRegionCells)[i] : nullptr;
+    const std::string regionNote = regionAdvisory(bodies[i], st.plate.voxelSize, regionCells);
     if (!regionNote.empty()) ImGui::TextWrapped("%s", regionNote.c_str());
     ImGui::PopID();
   }
