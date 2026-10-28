@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
 
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/plate_geometry.hpp"
@@ -469,6 +471,22 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
   PlacementPreview preview;
   static_cast<cryo::plate::VoxelizeOutcome&>(preview) =
       cryo::plate::voxelize(plateMesh, voxelSize, maxTotalCells, maxSolidCells);
+  // A voxel size that trips the solve's cell caps must not take authoring down with it (every
+  // load tint vanished and every drag was refused "Too many solid voxels"). Retry coarser, a fixed
+  // ladder of sizes so the result is deterministic, and remember what was asked for.
+  const auto capRefusal = [](const cryo::plate::VoxelizeOutcome& o) {
+    return !o.ok && std::any_of(o.warnings.begin(), o.warnings.end(), [](const auto& w) {
+      return w.code == "TOO_MANY_SOLID_CELLS" || w.code == "GRID_TOO_LARGE";
+    });
+  };
+  double usedSize = voxelSize;
+  for (int step = 0; step < 16 && capRefusal(preview) && std::isfinite(voxelSize) &&
+                     voxelSize > 0; ++step) {
+    usedSize *= 1.5;
+    static_cast<cryo::plate::VoxelizeOutcome&>(preview) =
+        cryo::plate::voxelize(plateMesh, usedSize, maxTotalCells, maxSolidCells);
+    if (preview.ok) preview.requestedVoxelSize = voxelSize;
+  }
   if (!preview.ok) return preview;
   const auto refuse = [&](const char* reason) {
     preview.ok = false;
@@ -583,10 +601,31 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
   return preview;
 }
 
+std::string placementPreviewNote(const PlacementPreview* preview) {
+  if (!preview) return {};
+  const auto mm = [](double metres) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.3g", metres * 1000.0);
+    return std::string(buf);
+  };
+  if (!preview->ok)
+    return "Placement preview unavailable (" + preview->error +
+           "); loads are drawn on the bounding box and cannot be checked against the surface.";
+  if (preview->requestedVoxelSize)
+    return "Preview shown at " + mm(preview->grid.dx) + " mm: the " +
+           mm(*preview->requestedVoxelSize) +
+           " mm voxel size exceeds a solve cell cap, so the solve will refuse until the voxel "
+           "size or the caps change. Loads stay placeable.";
+  return {};
+}
+
 std::vector<std::vector<std::int64_t>> previewRegionCellCounts(
     const PlacementPreview& preview, const std::vector<cryo::SourceBodySpec>& bodies) {
   std::vector<std::vector<std::int64_t>> out(bodies.size());
-  if (!preview.ok || preview.placements.size() != bodies.size()) return out;
+  // A coarsened preview is not the grid the solve would build: a thin region could read 0 cells
+  // here and be called empty. No counts keeps the bbox-only advisory.
+  if (!preview.ok || preview.requestedVoxelSize || preview.placements.size() != bodies.size())
+    return out;
   const auto& g = preview.grid;
   for (std::size_t b = 0; b < bodies.size(); ++b) {
     const auto& body = bodies[b];
@@ -652,6 +691,25 @@ std::vector<PlacementQuad> placementQuads(
   }
   // A face load follows the engine's skyline, including recessed and stepped faces. Its
   // realized voxel faces are the tint; drawing on the global bbox would invent contact area.
+  // No realized grid (the preview was refused): still draw each face load on the plate's bounding
+  // box so a placed load never vanishes; the rectangle is the authored one, not the skyline.
+  for (const auto& r : sources) if (r.face && !placementGrid) {
+    const int dir = static_cast<int>(*r.face);
+    const auto axes = loadFaceInPlaneAxes(dir);
+    const Vec3 lo = bounds[0], hi = bounds[1];
+    Vec3 base = lo;
+    base[dir / 2] = dir % 2 ? hi[dir / 2] : lo[dir / 2];
+    PlacementQuad q;
+    q.outlineOnly = true;
+    for (int corner = 0; corner < 4; ++corner) {
+      q.points[corner] = base;
+      const double u = (corner == 1 || corner == 2) ? r.w : 0.0;
+      const double v = corner >= 2 ? r.d : 0.0;
+      q.points[corner][axes[0]] = lo[axes[0]] + r.x + u;
+      q.points[corner][axes[1]] = lo[axes[1]] + r.y + v;
+    }
+    out.push_back(q);
+  }
   for (const auto& r : sources) if (r.face && placementGrid) {
     const int dir = static_cast<int>(*r.face);
     const auto axes = loadFaceInPlaneAxes(dir);

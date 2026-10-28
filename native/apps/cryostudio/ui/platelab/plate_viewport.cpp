@@ -335,6 +335,10 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       ImGui::TextWrapped("%s", placementToolHint(editor.tool));
       if (const char* why = pick3dDisabledReason(pickCutoff)) ImGui::TextWrapped("%s", why);
       if (!editor.message.empty()) ImGui::TextWrapped("%s", editor.message.c_str());
+      {
+        const std::string note = placementPreviewNote(cache.placement.grid.get());
+        if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
+      }
       // WantTextInput still reports last frame's active field, so the Escape that cancels a
       // W / size edit here (or a field in another column) never also disarms the tool.
       if (placementEscapeCancels(ImGui::IsKeyPressed(ImGuiKey_Escape, false),
@@ -595,8 +599,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
                                  imagePosition.y + static_cast<float>(screen.sy / kSurfaceHeight) * size.y);
           }
           if (!visible) continue;
-          imgDl->AddQuadFilled(corners[0], corners[1], corners[2], corners[3],
-                               quad.region ? IM_COL32(240, 76, 105, 40) : IM_COL32(255, 181, 64, 60));
+          if (!quad.outlineOnly)
+            imgDl->AddQuadFilled(corners[0], corners[1], corners[2], corners[3],
+                                 quad.region ? IM_COL32(240, 76, 105, 40) : IM_COL32(255, 181, 64, 60));
           imgDl->AddQuad(corners[0], corners[1], corners[2], corners[3],
                          quad.region ? IM_COL32(240, 76, 105, 160) : IM_COL32(255, 181, 64, 180));
         }

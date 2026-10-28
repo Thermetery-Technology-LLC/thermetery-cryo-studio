@@ -159,6 +159,9 @@ int nearestRegionFace(const cryo::HeatRegionSpec& region, const cryo::SourceBody
 struct PlacementQuad {
   std::array<std::array<double, 3>, 4> points{};
   bool region{false};
+  /// The authored rectangle on the plate's bounding box, drawn as an outline only because no
+  /// realized surface was available: it claims no contact area (see placementQuads).
+  bool outlineOnly{false};
 };
 /// Geometry-only engine preview, shared by authoring agreement checks, realized face tints and
 /// the component region cell counts (see placement_preview.hpp).
@@ -167,6 +170,10 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
     const std::vector<cryo::TriangleMesh>* components, const std::vector<int>* hiddenComponents,
     std::optional<std::int64_t> maxTotalCells, std::optional<std::int64_t> maxSolidCells,
     const std::optional<cryo::IhsBlockSpec>& ihs = std::nullopt);
+/// One standing line about the preview, or empty when it is exactly what the solve will build:
+/// said when the preview had to be coarsened (the requested voxel size trips a solve cap, so
+/// placement still works but the solve will refuse) or was refused outright.
+std::string placementPreviewNote(const PlacementPreview* preview);
 /// Per body, the cells the engine's own partition (partitionBodyRegions over the preview's body
 /// cells) gives each region; -1 for a region the engine skips as invalid. Only a component body
 /// PLACED in the preview gets counts — its outline, not its CAD bbox, decides membership. Every

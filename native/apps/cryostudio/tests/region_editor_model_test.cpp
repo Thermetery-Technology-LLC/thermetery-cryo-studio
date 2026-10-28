@@ -167,7 +167,9 @@ void testActualSampleAndRecessedOverlay() {
   check(quads.size()==1,"one resolved recessed face produces one tinted quad");
   if (!quads.empty()) for (const auto& point:quads.front().points)
     check(near(point[2],0.001),"recessed underside tint uses actual 1mm face, never bbox 0mm");
-  check(placementQuads(bounds,{}, {load}).empty(),"no valid voxel preview means no fabricated face tint");
+  const auto bare=placementQuads(bounds,{}, {load});
+  check(bare.size()==1&&bare[0].outlineOnly,
+        "no valid voxel preview: the authored rectangle is outlined, never tinted as contact area");
   auto spanning=load; spanning.x=0; spanning.w=0.002;
   const auto stepped=placementQuads(bounds,{}, {spanning},nullptr,&recessed);
   check(stepped.size()==2&&near(stepped[0].points[0][2],0)&&near(stepped[1].points[0][2],0.001),
@@ -1190,6 +1192,41 @@ void testWarningCodeConstants() {
   check(declarations>=20,"the scan found the header's constants (a wrong path would find none)");
 }
 }
+// A voxel size that trips the solve's solid-cell cap must not take placement down with it: the
+// preview is rebuilt coarser (noted), loads stay drawable, and a refused preview still draws them.
+void testPreviewSurvivesSolveCaps() {
+  const auto plate=cryo::plate::makeBoxMesh({0,0,0},{0.06,0.06,0.008});
+  // 0.25 mm over the default 600k solid cap: the user's report ("Too many solid voxels", every
+  // load tint gone, every drag refused).
+  const auto fine=buildPlacementPreview(plate,0.00025,{},nullptr,nullptr,{},{});
+  check(fine.ok&&fine.requestedVoxelSize&&near(*fine.requestedVoxelSize,0.00025)&&
+        fine.grid.dx>0.00025,"a solve-cap-tripping voxel size still builds a coarser preview");
+  check(placementPreviewNote(&fine).find("0.25 mm")!=std::string::npos,
+        "the coarsened preview says what was asked for");
+  const auto exact=buildPlacementPreview(plate,0.001,{},nullptr,nullptr,{},{});
+  check(exact.ok&&!exact.requestedVoxelSize&&placementPreviewNote(&exact).empty(),
+        "an in-cap voxel size is untouched and silent");
+  cryo::HeatSourceRect load;
+  load.face=cryo::LoadFaceDir::PosZ; load.x=0.01; load.y=0.02; load.w=0.005; load.d=0.005;
+  load.power=30;
+  const std::array<std::array<double,3>,2> bounds{{{0,0,0},{0.06,0.06,0.008}}};
+  const auto withGrid=placementQuads(bounds,{},{load},nullptr,&fine.grid,nullptr,nullptr);
+  check(!withGrid.empty(),"a load is drawn on the coarsened preview");
+  const auto noGrid=placementQuads(bounds,{},{load},nullptr,nullptr,nullptr,nullptr);
+  check(noGrid.size()==1&&noGrid[0].outlineOnly,
+        "without a grid the load is outlined once on the bounding box, not dropped");
+  if (noGrid.size()==1) {
+    const auto& q=noGrid[0];
+    check(near(q.points[0][2],0.008)&&near(q.points[2][2],0.008),"+z load sits on the top plane");
+    check(near(q.points[0][0],0.01)&&near(q.points[2][0],0.015)&&near(q.points[0][1],0.02)&&
+          near(q.points[2][1],0.025),"the bbox quad is the authored rectangle");
+  }
+  cryostudio::ui::PlacementPreview refused;
+  refused.ok=false; refused.error="Mesh bounding box is not finite";
+  check(placementPreviewNote(&refused).find("unavailable")!=std::string::npos&&
+        placementPreviewNote(nullptr).empty(),"a refused preview is explained, none is silent");
+}
+
 int main() {
   testPickEngineAgreement(); testActualSampleAndRecessedOverlay(); testRegionTransitions();
   testPlacementGestureModel(); testOwnerAwareLoadCommit(); testPlanViewRefusals();
@@ -1197,7 +1234,7 @@ int main() {
   testSourceFace(); testComponentOutlineRegions();
   testPlanGuardsAgainstRealEngine(); testAugmentationCapsAgainstRealEngine();
   testRegionPowerSumAgainstRealEngine(); testRegionCellsFollowTheInputsNotTheViewport();
-  testWarningCodeConstants();
+  testWarningCodeConstants(); testPreviewSurvivesSolveCaps();
   for (const auto code : {cryostudio::ui::kRegionEmpty, cryostudio::ui::kRegionOverlap,
                           cryostudio::ui::kRegionOversubscribed, cryostudio::ui::kLoadFaceUnsupported,
                           cryostudio::ui::kLoadFootprintQuantized, cryostudio::ui::kLoadFaceUnwetted})

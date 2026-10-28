@@ -25,6 +25,10 @@ struct PlacementPreview : cryo::plate::VoxelizeOutcome {
   std::vector<cryo::plate::BodyPlacement> placements;
   std::vector<std::int32_t> cellOwner;
   std::optional<cryo::IhsBlockSpec> ihs;
+  /// The voxel size the user asked for, set only when the preview had to be built coarser
+  /// (`grid.dx` is then larger) because the requested size trips a solve cap. Authoring must not
+  /// depend on the solve's caps: the solve still refuses, but loads stay placeable and visible.
+  std::optional<double> requestedVoxelSize;
 };
 
 }  // namespace cryostudio::ui
