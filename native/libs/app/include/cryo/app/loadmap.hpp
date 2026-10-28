@@ -385,10 +385,11 @@ double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
 /// a live import the plate is every visible, untagged component. Call BEFORE the store changes
 /// (`st` still holds the old tags and hidden list): when `nextBodies` / `nextHidden` move that
 /// plane, every side-face rect's z is shifted by the same amount so each load keeps its world
-/// position. ±z rects and every x/y are untouched; no-op without a live import or with no plate
-/// geometry left on either side. Shared by the component tag path (applySourceBodies,
-/// tagSourceBodyComponent) and AppState::setMeshImport, so hiding a component from the Geometry
-/// card moves no load either.
+/// position. ±z rects and every x/y are untouched; no-op without a live import. While no plate
+/// geometry remains the datum is the assembly floor (the lowest z over every component), so the
+/// loads stay put through an empty plate too. Shared by the component tag path
+/// (applySourceBodies, tagSourceBodyComponent) and AppState::setMeshImport, so hiding a
+/// component from the Geometry card moves no load either.
 void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
                              const std::vector<int>& nextHidden);
 

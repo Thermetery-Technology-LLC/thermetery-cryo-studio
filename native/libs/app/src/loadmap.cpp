@@ -807,6 +807,20 @@ std::optional<double> plateBottomZ(const AppState& st,
   return bottom;
 }
 
+/// Lowest z of EVERY imported component in the one array the store holds (hidden and tagged
+/// included). A re-centre shifts it with everything and it ignores which parts are plate, so it is
+/// the stand-in datum while no plate geometry remains (an empty plate has no bottom plane).
+std::optional<double> assemblyFloorZ(const AppState& st) {
+  if (!st.plate.rawImport) return std::nullopt;
+  std::optional<double> floorZ;
+  for (const cryo::TriangleMesh& body : st.plate.bodies)
+    for (std::size_t k = 2; k < body.positions.size(); k += 3) {
+      const double z = static_cast<double>(body.positions[k]);
+      if (!floorZ.has_value() || z < *floorZ) floorZ = z;
+    }
+  return floorZ;
+}
+
 }  // namespace
 
 void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
@@ -815,10 +829,15 @@ void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpe
   // moves the plate's bottom bbox plane, which is the side-face z datum. Carry every side-face
   // rect with it so each load keeps its world position. ±z rects take z from the column walk,
   // and x/y never move: a component outside the plate's XY lattice is refused by the engine
-  // (SOURCE_BODY_COMPONENT_OUTSIDE_GRID) rather than solved.
-  const std::optional<double> before =
+  // (SOURCE_BODY_COMPONENT_OUTSIDE_GRID) rather than solved. While no plate geometry remains
+  // (everything hidden or tagged) the datum is the assembly floor on that side, measured on the
+  // same array, so a hide/show round trip through an empty plate leaves every load where it was.
+  const std::optional<double> floorZ = assemblyFloorZ(st);
+  const std::optional<double> beforePlate =
       plateBottomZ(st, st.plate.sourceBodies, st.plate.meshImport.hiddenBodies);
-  const std::optional<double> after = plateBottomZ(st, nextBodies, nextHidden);
+  const std::optional<double> afterPlate = plateBottomZ(st, nextBodies, nextHidden);
+  const std::optional<double> before = beforePlate.has_value() ? beforePlate : floorZ;
+  const std::optional<double> after = afterPlate.has_value() ? afterPlate : floorZ;
   if (!before.has_value() || !after.has_value() || *after == *before) return;
   const double dz = *after - *before;
   for (cryo::HeatSourceRect& r : st.plate.load.sources) {

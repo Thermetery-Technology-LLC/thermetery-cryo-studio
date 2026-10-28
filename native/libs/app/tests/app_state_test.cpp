@@ -4700,6 +4700,20 @@ void componentDatumCarriesSideLoads() {
   check((*st.plate.meshBounds)[0][2] == mergedBottom &&
             std::abs(st.plate.load.sources[0].y - 0.003) < 1e-15,
         "datum: showing it again restores the datum and the load's original z");
+  // The Geometry card can hide EVERY component. With no plate geometry left the datum is the
+  // assembly floor on that side of the change, so a hide/show round trip THROUGH the empty plate
+  // leaves the load where it was; it used to drift by the 2 mm datum difference.
+  for (const std::vector<int>& hidden :
+       std::vector<std::vector<int>>{{1}, {1, 0}, {0}, std::vector<int>{}}) {
+    hideDie.hiddenBodies = hidden;
+    st.setMeshImport(hideDie);
+    if (hidden.size() == 2)
+      check(!st.plate.mesh && std::abs(st.plate.load.sources[0].y - 0.003) < 1e-15,
+            "datum: hiding every component keeps the +x load at its floor-relative z");
+  }
+  check(std::abs(st.plate.load.sources[0].y - 0.003) < 1e-15 && st.plate.load.sources[1].y == 0.01 &&
+            st.plate.load.sources[0].x == 0.01 && (*st.plate.meshBounds)[0][2] == mergedBottom,
+        "datum: hide/show through an empty plate returns the +x load to its original z");
   // A settings change that hides nothing new (loadFace only) is no datum move.
   const double yBefore = st.plate.load.sources[0].y;
   hideDie.loadFace = LoadFace::PosZ;
