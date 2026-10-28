@@ -87,10 +87,6 @@ std::vector<cryo::HeatRegionSpec> withDuplicatedRegion(
 cryo::HeatSourceRect loadFromPick(int dir, const std::array<double, 3>& worldPoint,
                                  const std::array<double, 3>& plateDatum,
                                  double widthMm, double heightMm, double power);
-/// `base` when no source carries it as a label, else "base 2", "base 3", ...: rect placement
-/// rows, transient profiles and solve-for all address a source by its label.
-std::string uniqueLoadLabel(const std::vector<cryo::HeatSourceRect>& sources,
-                            const std::string& base);
 /// Move source `index` to `face` (4, -z, is stored as no face). The coordinate along the world
 /// axis both faces share is carried over, the remaining slot takes the old face's other axis,
 /// and the rect is then snapped and clamped onto the new face exactly like a typed edit

@@ -215,15 +215,6 @@ cryo::HeatSourceRect loadFromPick(int dir, const Vec3& point, const Vec3& datum,
   return r;
 }
 
-std::string uniqueLoadLabel(const std::vector<cryo::HeatSourceRect>& sources,
-                            const std::string& base) {
-  std::string candidate = base;
-  for (int n = 2; std::any_of(sources.begin(), sources.end(), [&](const auto& s) {
-         return s.label.has_value() && *s.label == candidate;
-       }); ++n) candidate = base + " " + std::to_string(n);
-  return candidate;
-}
-
 std::vector<cryo::HeatSourceRect> withSourceFace(std::vector<cryo::HeatSourceRect> sources,
                                                  std::size_t index, int face,
                                                  const Vec3& plateExtent) {
@@ -396,8 +387,8 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
     }
   }
   if (!canPlaceLoad) return {};  // no store to write to: claim nothing was added
-  load.label =
-      uniqueLoadLabel(sources, "face " + std::string(cryo::toString(*load.face)) + " load");
+  load.label = cryo::app::uniqueSourceLabel(
+      sources, "face " + std::string(cryo::toString(*load.face)) + " load");
   out.load = std::move(load);
   out.kind = PlacementCommit::Kind::Load;
   out.message = "Load added. The placement rows will report its realized area.";

@@ -525,16 +525,16 @@ void testPlacementGestureModel() {
   commit=placementCommit(editor,start,end,plate,true,{},{},datum,nullptr,&broken,true,true);
   check(commit.message==broken.error,"a refused preview names its own reason");
 
-  // uniqueLoadLabel: 3-D loads on one face never share a label.
+  // cryo::app::uniqueSourceLabel: 3-D loads on one face never share a label.
   cryo::HeatSourceRect labelled;
-  check(uniqueLoadLabel({},"face +z load")=="face +z load","first load keeps the base label");
+  check(cryo::app::uniqueSourceLabel({},"face +z load")=="face +z load","first load keeps the base label");
   labelled.label="face +z load";
   std::vector<cryo::HeatSourceRect> taken{labelled};
-  check(uniqueLoadLabel(taken,"face +z load")=="face +z load 2","second load is numbered 2");
+  check(cryo::app::uniqueSourceLabel(taken,"face +z load")=="face +z load 2","second load is numbered 2");
   labelled.label="face +z load 2"; taken.push_back(labelled);
-  check(uniqueLoadLabel(taken,"face +z load")=="face +z load 3","third load is numbered 3");
+  check(cryo::app::uniqueSourceLabel(taken,"face +z load")=="face +z load 3","third load is numbered 3");
   labelled.label="face -x load";
-  check(uniqueLoadLabel({labelled},"face +z load")=="face +z load","other faces do not count");
+  check(cryo::app::uniqueSourceLabel({labelled},"face +z load")=="face +z load","other faces do not count");
 }
 
 // M6 (i) end to end: the preview owns its cells, and a drag across a hanging die refuses while
