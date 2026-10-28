@@ -4,7 +4,9 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -841,12 +843,261 @@ void testComponentOutlineRegions() {
             placementQuads(bounds,twins,{},&components).size(),
         "both overlapping regions keep their overlay");
 }
+
+// ---- C5: the engine-guard COPIES in the placement model, pinned against the REAL engine ---------
+// loadPlanRefusal, the IHS / analytic-body augmentation arithmetic in buildPlacementPreview and
+// regionAdvisory's power sum copy engine rules (simulate_prep.hpp, voxelize.cpp). Each case builds
+// one design, runs cryo::plate::simulatePlate on it, and asserts the UI copy predicts the engine's
+// verdict, so a changed engine rule fails here rather than silently in the panel.
+struct EngineVerdict {
+  bool ok{false};
+  std::set<std::string> codes;
+  bool has(const char* code) const { return codes.count(code) != 0; }
+};
+
+cryo::PlateSimInput engineInput(const cryo::TriangleMesh& mesh, double voxelSize) {
+  cryo::PlateSimInput in;
+  in.mesh=mesh; in.voxelSize=voxelSize; in.material=cryo::PlateMaterial{"Copper",390.0};
+  in.hCoolant=5000; in.Tcoolant=300; in.wettedMode=cryo::WettedMode::AllExceptBase;
+  return in;
+}
+
+EngineVerdict runEngine(const cryo::PlateSimInput& in) {
+  const cryo::PlateSimResult result=cryo::plate::simulatePlate(in,std::nullopt);
+  EngineVerdict verdict;
+  verdict.ok=result.ok;
+  for (const auto& warning:result.warnings) verdict.codes.insert(warning.code);
+  return verdict;
+}
+
+// The two raw-rectangle guards loadPlanRefusal copies: the IHS coverage loop (no face skip, plus
+// the edge-flush landing branch) and the analytic SOURCE_BODY_RECT_OVERLAP test.
+void testPlanGuardsAgainstRealEngine() {
+  const auto plate=cryo::plate::makeBoxMesh({0,0,0},{0.06,0.06,0.008});
+  const double dx=0.002;
+  const auto ihsAgrees=[&](const char* what, const cryo::IhsBlockSpec& slab,
+                           const cryo::HeatSourceRect& rect, bool refused) {
+    auto in=engineInput(plate,dx);
+    in.ihsBlock=slab; in.load.sources={rect};
+    const EngineVerdict engine=runEngine(in);
+    const auto preview=buildPlacementPreview(plate,dx,{},nullptr,nullptr,std::nullopt,
+                                             std::nullopt,slab);
+    const std::string tag=what;
+    check(preview.ok,(tag+": the IHS preview builds").c_str());
+    check(refused ? (!engine.ok&&engine.has("IHS_PARTIAL_OVERLAP"))
+                  : (engine.ok&&!engine.has("IHS_PARTIAL_OVERLAP")),
+          (tag+": the real engine gives the verdict this case is built for").c_str());
+    const bool ui=preview.ok&&
+        loadPlanRefusal(rect,{},slab,preview.grid.nx,preview.grid.ny,preview.grid.dx).has_value();
+    check(ui==refused,(tag+": loadPlanRefusal predicts the engine's IHS verdict").c_str());
+  };
+  const auto rectOn=[&](int dir, double cx, double cy, double sizeMm) {
+    return loadFromPick(dir,{cx,cy,0.008},{0,0,0},sizeMm,sizeMm,30);
+  };
+  const cryo::IhsBlockSpec slab{0.02,0.02,0.02,0.02,2};
+  auto straddle=rectOn(5,0.02,0.02,20);  // x 10..30 mm against a slab at 20..40
+  ihsAgrees("a +z rect straddling the slab",slab,straddle,true);
+  straddle.face.reset();
+  ihsAgrees("a -z rect straddling the slab",slab,straddle,true);
+  ihsAgrees("a +z rect inside the slab",slab,rectOn(5,0.03,0.03,10),false);
+  ihsAgrees("a +z rect outside the slab",slab,rectOn(5,0.05,0.05,10),false);
+  // Edge-flush: the slab's right edge (x = 41 mm) is the centre of column 20 at 2 mm. The slab fill
+  // is eps-exclusive and the landing eps-inclusive, so a rect ending there is continuously Inside
+  // yet lands one column past the slab. This is the `Inside && !ihsLandingContained` branch.
+  const cryo::IhsBlockSpec flushSlab{0.02,0.02,0.021,0.02,2};
+  auto flush=rectOn(5,0.036,0.03,10);
+  check(near(flush.x,0.031)&&near(flush.w,0.01)&&
+            cryo::plate::rectSlabCoverage(flush.x,flush.y,flush.w,flush.d,flushSlab)==
+                cryo::plate::SlabCoverage::Inside&&
+            !cryo::plate::ihsLandingContained(30,30,dx,flush.x,flush.y,flush.w,flush.d,flushSlab),
+          "the edge-flush rect is continuously Inside but its landing is not contained");
+  ihsAgrees("an edge-flush +z rect",flushSlab,flush,true);
+  flush.face.reset();
+  ihsAgrees("an edge-flush -z rect",flushSlab,flush,true);
+  flush.x-=0.001;  // half a voxel inboard
+  ihsAgrees("the same rect nudged half a voxel inboard",flushSlab,flush,false);
+
+  // Analytic die: only a -z rect is tested against its footprint, and only for a valid body.
+  const auto bodyPlate=cryo::plate::makeBoxMesh({0,0,0},{0.036,0.036,0.006});
+  const double bdx=0.001;
+  cryo::SourceBodySpec die;
+  die.id="die"; die.x=0.0205; die.y=0.02; die.w=0.01; die.d=0.01; die.h=0.002; die.power=10;
+  const auto bodyAgrees=[&](const char* what, const cryo::SourceBodySpec& body,
+                            const cryo::HeatSourceRect& rect, bool refused, bool needOk) {
+    auto in=engineInput(bodyPlate,bdx);
+    in.sourceBodies={body}; in.load.sources={rect};
+    std::vector<cryo::TriangleMesh> components;
+    if (body.component) components.push_back(cryo::plate::makeBoxMesh(
+        {0.0205,0.02,-0.002},{0.0305,0.03,0}));
+    for (const auto& mesh:components) in.sourceBodyComponents.push_back(mesh);
+    const EngineVerdict engine=runEngine(in);
+    const std::string tag=what;
+    const bool engineRefuses=!engine.ok&&engine.has("SOURCE_BODY_RECT_OVERLAP");
+    check(engineRefuses==refused&&(refused||!engine.has("SOURCE_BODY_RECT_OVERLAP")),
+          (tag+": the real engine gives the verdict this case is built for").c_str());
+    if (!refused&&needOk) check(engine.ok,(tag+": the real engine solves it").c_str());
+    const auto preview=buildPlacementPreview(bodyPlate,bdx,{body},&components,nullptr,
+                                             std::nullopt,std::nullopt);
+    check(preview.ok,(tag+": the body preview builds").c_str());
+    // A component is judged after rasterization, so its plan rect is never the UI's refusal.
+    const bool ui=preview.ok&&loadPlanRefusal(rect,{body},preview.ihs,preview.grid.nx,
+                                              preview.grid.ny,preview.grid.dx).has_value();
+    check(ui==(refused&&!body.component),(tag+": loadPlanRefusal predicts the engine").c_str());
+  };
+  auto sliver=loadFromPick(4,{0.0185,0.0225,0},{0,0,0},5,5,30);  // x 16..21, y 20..25 mm
+  check(near(sliver.x,0.016)&&near(sliver.y,0.02),"the sliver rect is x 16..21, y 20..25 mm");
+  bodyAgrees("a -z rect over the die's footprint edge",die,sliver,true,false);
+  auto implicit=sliver; implicit.face.reset();
+  bodyAgrees("a rect with no face over the die's footprint edge",die,implicit,true,false);
+  bodyAgrees("a -z rect clear of the die",die,loadFromPick(4,{0.0125,0.0225,0},{0,0,0},5,5,30),
+             false,true);
+  bodyAgrees("a +z rect above the die's footprint",die,
+             loadFromPick(5,{0.0255,0.025,0.006},{0,0,0},5,5,30),false,true);
+  auto unnamed=die; unnamed.id.clear();
+  auto flat=die; flat.w=0;
+  auto negative=die; negative.power=-1;
+  const std::vector<std::pair<const char*,cryo::SourceBodySpec>> invalidDies{
+      {"an unnamed die",unnamed},{"a zero-width die",flat},{"a negative-power die",negative}};
+  for (const auto& [what,body]: invalidDies) {
+    auto in=engineInput(bodyPlate,bdx);
+    in.sourceBodies={body}; in.load.sources={sliver};
+    const EngineVerdict engine=runEngine(in);
+    check(engine.has("BAD_SOURCE_BODY")&&!engine.has("SOURCE_BODY_RECT_OVERLAP"),
+          (std::string(what)+": the real engine skips an invalid body before the overlap test")
+              .c_str());
+    check(!loadPlanRefusal(sliver,{body},std::nullopt,36,36,bdx),
+          (std::string(what)+": loadPlanRefusal skips it too").c_str());
+  }
+  // A component: the sliver clears its columns (no refusal, UI none); a rect across it is refused
+  // by the engine's mask-column test, which the UI predicts from the cell owners instead.
+  auto part=die; part.component=0;
+  bodyAgrees("a -z sliver beside a tagged component",part,sliver,false,true);
+  const auto tinyPlate=cryo::plate::makeBoxMesh({0,0,0},{0.004,0.004,0.002});
+  const std::vector<cryo::TriangleMesh> parts{
+      cryo::plate::makeBoxMesh({0.001,0.001,-0.001},{0.003,0.003,0})};
+  cryo::SourceBodySpec tiny=part;
+  tiny.x=0.001; tiny.y=0.001; tiny.w=0.002; tiny.d=0.002; tiny.h=0.001;
+  auto across=loadFromPick(4,{0.002,0.002,0},{0,0,0},3,3,30);  // x and y 0.5..3.5 mm
+  auto in=engineInput(tinyPlate,0.001);
+  in.sourceBodies={tiny}; in.sourceBodyComponents={parts[0]}; in.load.sources={across};
+  const EngineVerdict engine=runEngine(in);
+  const auto preview=buildPlacementPreview(tinyPlate,0.001,{tiny},&parts,nullptr,{},{});
+  check(!engine.ok&&engine.has("SOURCE_BODY_RECT_OVERLAP"),
+        "the real engine refuses a rect whose columns reach a component");
+  check(preview.ok&&!loadPlanRefusal(across,{tiny},std::nullopt,preview.grid.nx,preview.grid.ny,
+                                     preview.grid.dx)&&
+            !checkLoadPlacement(preview.grid,preview.grid.solid,{0,0,0},{0.0005,0.0005,0},across,
+                                &preview.cellOwner).ok,
+        "the UI refuses the same rect on the cell-owner rule, not the plan-view guard");
+  // IHS and bodies do not compose: the preview refuses what the solve refuses.
+  auto both=engineInput(plate,dx);
+  both.ihsBlock=slab; both.sourceBodies={die};
+  const EngineVerdict bothVerdict=runEngine(both);
+  const auto bothPreview=buildPlacementPreview(plate,dx,{die},nullptr,nullptr,std::nullopt,
+                                               std::nullopt,slab);
+  check(!bothVerdict.ok&&bothVerdict.has("SOURCE_BODY_MODE_UNSUPPORTED")&&!bothPreview.ok,
+        "an IHS slab plus a body is refused by the engine and by the preview");
+}
+
+// The augmentation arithmetic buildPlacementPreview copies (ceil(extent / dx) layers against the
+// total-cell cap), at the exact cap and one cell under it.
+void testAugmentationCapsAgainstRealEngine() {
+  const auto plate=cryo::plate::makeBoxMesh({0,0,0},{0.012,0.012,0.006});
+  const double dx=0.001;
+  const auto vox=cryo::plate::voxelize(plate,dx);
+  check(vox.ok&&vox.grid.nx==12&&vox.grid.ny==12&&vox.grid.nz==6,
+        "the 12 x 12 x 6 mm plate voxelizes to 12 x 12 x 6 cells");
+  const std::int64_t columns=static_cast<std::int64_t>(vox.grid.nx)*vox.grid.ny;
+  const std::int64_t nz=vox.grid.nz;
+  // IHS: the slab adds max(1, ceil(t / dx)) layers. The engine's IHS arm runs no cap of its own, so
+  // the preview's refusal is its own allocation bound: pinned to the engine's layer count only.
+  for (const double thicknessMm : {0.2,1.0,2.0,2.0001,3.5}) {
+    const cryo::IhsBlockSpec slab{0,0,0.012,0.012,thicknessMm};
+    const std::int64_t layers=cryo::plate::augmentGridForIhs(vox.grid,slab).addedLayers;
+    const std::int64_t cap=columns*(nz+layers);
+    const std::string tag="IHS "+std::to_string(thicknessMm)+" mm";
+    const auto at=buildPlacementPreview(plate,dx,{},nullptr,nullptr,cap,std::nullopt,slab);
+    const auto under=buildPlacementPreview(plate,dx,{},nullptr,nullptr,cap-1,std::nullopt,slab);
+    check(at.ok&&at.addedLayers==layers&&at.grid.nz==nz+layers,
+          (tag+": the preview accepts a grid exactly at the cap with the engine's layer count")
+              .c_str());
+    check(!under.ok&&under.error.find("IHS augmentation")!=std::string::npos,
+          (tag+": the preview refuses a grid one cell over the cap").c_str());
+  }
+  // Analytic bodies: with regions the engine caps the grown grid (GRID_CAP_EXCEEDED_AFTER_AUGMENT)
+  // and the preview must agree at the boundary. Without regions the engine's legacy arm has no
+  // such cap, so the preview's refusal is again its own bound, pinned to the layer count.
+  for (const double hMm : {1.0,2.1,3.0}) {
+    cryo::SourceBodySpec die;
+    die.id="die"; die.x=0.004; die.y=0.004; die.w=0.004; die.d=0.004; die.h=hMm*0.001;
+    die.power=10;
+    die.regions={{"r",0,0,0,0.002,0.002,0.001,3}};
+    const std::vector<const cryo::SourceBodySpec*> one{&die};
+    const std::int64_t layers=
+        cryo::plate::augmentGridForBodies(vox.grid,one,{},std::nullopt,std::nullopt)
+            .placements.at(0).layers;
+    const std::int64_t cap=columns*(nz+layers);
+    for (const std::int64_t limit : {cap,cap-1}) {
+      const std::string tag="body h "+std::to_string(hMm)+" mm, cap "+
+                            (limit==cap ? "at" : "one under")+" the grown grid";
+      auto in=engineInput(plate,dx);
+      in.sourceBodies={die}; in.maxTotalCells=limit;
+      const EngineVerdict engine=runEngine(in);
+      const bool engineRefuses=!engine.ok&&engine.has("GRID_CAP_EXCEEDED_AFTER_AUGMENT");
+      check(engineRefuses==(limit<cap),
+            (tag+": the real engine gives the verdict this case is built for").c_str());
+      const auto preview=buildPlacementPreview(plate,dx,{die},nullptr,nullptr,limit,std::nullopt);
+      check(preview.ok==!engineRefuses,(tag+": the preview's cap verdict equals the engine's")
+                                           .c_str());
+      if (preview.ok)
+        check(preview.addedLayers==layers&&preview.placements.at(0).layers==layers,
+              (tag+": the preview's layer count is the engine's").c_str());
+    }
+    auto bare=die;
+    bare.regions.clear();
+    const auto bareAt=buildPlacementPreview(plate,dx,{bare},nullptr,nullptr,cap,std::nullopt);
+    const auto bareUnder=buildPlacementPreview(plate,dx,{bare},nullptr,nullptr,cap-1,std::nullopt);
+    check(bareAt.ok&&bareAt.addedLayers==layers&&!bareUnder.ok,
+          ("body h "+std::to_string(hMm)+" mm without regions: the preview bound sits at the "
+           "engine's layer count").c_str());
+  }
+}
+
+// regionAdvisory's "Region power exceeds" sentence copies the engine's refusal (valid regions only,
+// kRegionPowerSlack): it is shown exactly when the real solve refuses with OVERSUBSCRIBED.
+void testRegionPowerSumAgainstRealEngine() {
+  const auto plate=cryo::plate::makeBoxMesh({0,0,0},{0.012,0.012,0.006});
+  cryo::SourceBodySpec body;
+  body.id="die"; body.x=0.002; body.y=0.002; body.w=0.008; body.d=0.008; body.h=0.002;
+  const auto agree=[&](const char* what, cryo::SourceBodySpec b, double power,
+                       std::vector<cryo::HeatRegionSpec> regions, bool oversubscribed) {
+    b.power=power; b.regions=std::move(regions);
+    auto in=engineInput(plate,0.001);
+    in.sourceBodies={b};
+    const EngineVerdict engine=runEngine(in);
+    const std::string tag=what;
+    check(engine.has("SOURCE_BODY_REGION_OVERSUBSCRIBED")==oversubscribed&&
+              (oversubscribed ? !engine.ok : engine.ok),
+          (tag+": the real engine gives the verdict this case is built for").c_str());
+    check((regionAdvisory(b,0.001).find("Region power exceeds")!=std::string::npos)==
+              oversubscribed,(tag+": the advisory matches the engine's refusal").c_str());
+  };
+  const std::vector<cryo::HeatRegionSpec> pq{{"p",0,0,0,0.004,0.004,0.002,0.1},
+                                            {"q",0.004,0,0,0.004,0.004,0.002,0.2}};
+  agree("0.1 + 0.2 W on a 0.3 W body (inside the slack)",body,0.3,pq,false);
+  agree("0.1 + 0.2 W on a 0.29 W body",body,0.29,pq,true);
+  agree("an invalid region's 200 W on a 100 W body",body,100,
+        {{"bad",0,0,0,0,0.004,0.004,200}},false);
+}
+
 }
 int main() {
   testPickEngineAgreement(); testActualSampleAndRecessedOverlay(); testRegionTransitions();
   testPlacementGestureModel(); testOwnerAwareLoadCommit(); testPlanViewRefusals();
   testRealEnginePlacementRows(); testPlacementPreviewKey();
   testSourceFace(); testComponentOutlineRegions();
+  testPlanGuardsAgainstRealEngine(); testAugmentationCapsAgainstRealEngine();
+  testRegionPowerSumAgainstRealEngine();
   for (const auto code : {cryostudio::ui::kRegionEmpty, cryostudio::ui::kRegionOverlap,
                           cryostudio::ui::kRegionOversubscribed, cryostudio::ui::kLoadFaceUnsupported,
                           cryostudio::ui::kLoadFootprintQuantized, cryostudio::ui::kLoadFaceUnwetted})

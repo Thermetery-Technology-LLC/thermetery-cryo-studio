@@ -321,6 +321,7 @@ std::optional<std::string> loadPlanRefusal(const cryo::HeatSourceRect& load,
   if (!(load.w > 0) || !(load.d > 0)) return std::nullopt;
   // Copied from simulate_prep.hpp (preparePlate): the IHS coverage loop has no isFaceLoad skip, so
   // the raw x/y/w/d of a +z or side rect is held to the slab footprint too.
+  // testPlanGuardsAgainstRealEngine runs the real engine on the same designs.
   if (ihs) {
     const cryo::plate::SlabCoverage coverage =
         cryo::plate::rectSlabCoverage(load.x, load.y, load.w, load.d, *ihs);
@@ -494,8 +495,12 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
     return true;
   };
   // Copied from voxelize.cpp augmentGridForIhs / augmentGridForBodies (their total-cell cap test
-  // and ceil(extent / dx) layer counts) until libs/plate exports them: this only has to reject an
-  // allocation the engine would refuse, before the engine's own augmentation allocates it.
+  // and ceil(extent / dx) layer counts) until libs/plate exports them, so a passive preview
+  // rejects an allocation before the engine's own augmentation makes it. The engine refuses the
+  // grown grid only for bodies WITH regions (GRID_CAP_EXCEEDED_AFTER_AUGMENT); its IHS arm and its
+  // region-less body arm run no such cap, so for those this is the preview's own bound, stricter
+  // than the solve. testAugmentationCapsAgainstRealEngine pins the layer counts and the boundary
+  // against the engine and the region-bearing verdict outright.
   const std::int64_t cap = std::min(maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
                                     cryo::plate::MAX_STRUCTURAL_CELLS);
   const std::int64_t columns = static_cast<std::int64_t>(preview.grid.nx) * preview.grid.ny;
