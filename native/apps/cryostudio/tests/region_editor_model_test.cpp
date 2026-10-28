@@ -1090,6 +1090,66 @@ void testRegionPowerSumAgainstRealEngine() {
         {{"bad",0,0,0,0,0.004,0.004,200}},false);
 }
 
+// C7: the load-map advisory reads the region counts the owner of the advisory refreshes from the
+// cached preview, with NO 3-D authoring state in play (the 2-D section and the heightfield never
+// run the viewport's authoring block).
+void testRegionCellsFollowTheInputsNotTheViewport() {
+  const auto plate=cryo::plate::makeBoxMesh({0,0,0},{0.06,0.06,0.008});
+  cryo::TriangleMesh shape=cryo::plate::makeBoxMesh({0.020,0.020,-0.002},{0.040,0.030,0});
+  const auto wing=cryo::plate::makeBoxMesh({0.020,0.030,-0.002},{0.030,0.040,0});
+  shape.positions.insert(shape.positions.end(),wing.positions.begin(),wing.positions.end());
+  const std::vector<cryo::TriangleMesh> components{shape};
+  cryo::SourceBodySpec die;
+  die.id="die"; die.component=0; die.x=0.02; die.y=0.02; die.w=0.02; die.d=0.02; die.h=0.002;
+  die.power=100;
+  die.regions={{"in",0,0,0,0.004,0.004,0.002,10},{"notch",0.012,0.012,0,0.004,0.004,0.002,10}};
+  const std::vector<cryo::SourceBodySpec> bodies{die};
+  const auto owner=std::make_shared<const cryo::TriangleMesh>(plate);
+  const auto inputsFor=[&](double voxel, const std::vector<cryo::SourceBodySpec>& b) {
+    return makePlacementPreviewInputs(owner,owner.get(),voxel,b,&components,nullptr,std::nullopt,
+                                      std::nullopt,std::nullopt);
+  };
+
+  PlacementPreviewCache cache;
+  check(!regionCellsForAdvisory(cache,7),"nothing cached: no counts for any revision");
+  const auto first=inputsFor(0.001,bodies);
+  refreshRegionCellCounts(cache,first,7);
+  const std::vector<std::vector<std::int64_t>> lShape{{32,0}};
+  check(cache.regionCellsRevision==7&&cache.regionCells==lShape&&cache.grid,
+        "the owner of the advisory gets the L's counts with no authoring or viewport state");
+  const auto counts=regionCellsForAdvisory(cache,7);
+  check(counts&&*counts==lShape&&!regionCellsForAdvisory(cache,8),
+        "the counts are offered for their own revision only");
+  check(counts&&regionAdvisory(die,0.001,&(*counts)[0]).find(
+            "A region selects no cell of the component's voxel outline")==0,
+        "so the notch region is named in every viewport mode");
+  // A region edit moves the revision, not the geometry key: counts follow, nothing re-voxelizes.
+  const PlacementPreview* built=cache.grid.get();
+  auto moved=die;
+  moved.regions[1]={"notch",0.006,0.006,0,0.004,0.004,0.002,10};  // now over the L's body
+  const std::vector<cryo::SourceBodySpec> movedBodies{moved};
+  refreshRegionCellCounts(cache,inputsFor(0.001,movedBodies),8);
+  check(cache.regionCellsRevision==8&&cache.grid.get()==built&&cache.regionCells.size()==1&&
+            cache.regionCells[0].size()==2&&cache.regionCells[0][1]>0,
+        "a region edit refreshes the counts on the cached preview");
+  // A geometry change rebuilds the preview and recomputes the counts at the SAME revision.
+  refreshRegionCellCounts(cache,inputsFor(0.002,movedBodies),8);
+  check(cache.grid&&near(cache.grid->grid.dx,0.002)&&
+            cache.regionCells==previewRegionCellCounts(*cache.grid,movedBodies),
+        "a rebuilt preview recomputes the counts even when the input revision did not move");
+  // No component with regions: nothing is voxelized and the advisory gets an empty (bbox-only) list.
+  auto box=die; box.component.reset();
+  const std::vector<cryo::SourceBodySpec> boxBodies{box};
+  PlacementPreviewCache bare;
+  refreshRegionCellCounts(bare,inputsFor(0.001,boxBodies),3);
+  const auto bareCounts=regionCellsForAdvisory(bare,3);
+  check(!bare.grid&&bareCounts&&bareCounts->empty(),
+        "an analytic body needs no preview and no outline counts");
+  PlacementPreviewInputs none;
+  check(ensurePlacementPreview(bare,none)==nullptr&&currentPlacementPreview(bare,none)==nullptr,
+        "no mesh, no preview");
+}
+
 }
 int main() {
   testPickEngineAgreement(); testActualSampleAndRecessedOverlay(); testRegionTransitions();
@@ -1097,7 +1157,7 @@ int main() {
   testRealEnginePlacementRows(); testPlacementPreviewKey();
   testSourceFace(); testComponentOutlineRegions();
   testPlanGuardsAgainstRealEngine(); testAugmentationCapsAgainstRealEngine();
-  testRegionPowerSumAgainstRealEngine();
+  testRegionPowerSumAgainstRealEngine(); testRegionCellsFollowTheInputsNotTheViewport();
   for (const auto code : {cryostudio::ui::kRegionEmpty, cryostudio::ui::kRegionOverlap,
                           cryostudio::ui::kRegionOversubscribed, cryostudio::ui::kLoadFaceUnsupported,
                           cryostudio::ui::kLoadFootprintQuantized, cryostudio::ui::kLoadFaceUnwetted})

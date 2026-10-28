@@ -215,4 +215,53 @@ PlacementPreviewKey placementPreviewKey(const std::shared_ptr<const cryo::Triang
     const std::optional<cryo::IhsBlockSpec>& ihs);
 bool samePlacementPreviewKey(const PlacementPreviewKey& a, const PlacementPreviewKey& b);
 
+/// Everything buildPlacementPreview reads plus its key, BORROWED from the shell's state for one
+/// frame (nothing is copied). A null `mesh` means there is no plate to preview.
+struct PlacementPreviewInputs {
+  const cryo::TriangleMesh* mesh{nullptr};
+  double voxelSize{0};
+  const std::vector<cryo::SourceBodySpec>* bodies{nullptr};
+  const std::vector<cryo::TriangleMesh>* components{nullptr};
+  const std::vector<int>* hiddenComponents{nullptr};
+  std::optional<std::int64_t> maxTotalCells;
+  std::optional<std::int64_t> maxSolidCells;
+  std::optional<cryo::IhsBlockSpec> ihs;
+  PlacementPreviewKey key;
+};
+PlacementPreviewInputs makePlacementPreviewInputs(
+    const std::shared_ptr<const cryo::TriangleMesh>& owner, const cryo::TriangleMesh* mesh,
+    double voxelSize, const std::vector<cryo::SourceBodySpec>& bodies,
+    const std::vector<cryo::TriangleMesh>* components, const std::vector<int>* hiddenComponents,
+    std::optional<std::int64_t> maxTotalCells, std::optional<std::int64_t> maxSolidCells,
+    const std::optional<cryo::IhsBlockSpec>& ihs);
+
+/// The engine preview shared by the viewport's authoring views and the load-map advisory, kept
+/// until its key changes (a label, watts or region edit never re-voxelizes). `regionCells` is
+/// previewRegionCellCounts at `regionCellsRevision`, the plateInputRevision it describes;
+/// `quadRevision` is the revision the viewport's quad cache was last built for.
+struct PlacementPreviewCache {
+  std::shared_ptr<PlacementPreview> grid;
+  PlacementPreviewKey key;
+  std::optional<std::uint64_t> quadRevision;
+  std::vector<std::vector<std::int64_t>> regionCells;
+  std::optional<std::uint64_t> regionCellsRevision;
+};
+/// The cached preview while it still matches `in`; nullptr otherwise. Never builds.
+const PlacementPreview* currentPlacementPreview(const PlacementPreviewCache& cache,
+                                                const PlacementPreviewInputs& in);
+/// Rebuild the preview when what it reads changed (the quad and region-count caches follow the
+/// new grid), then return it. nullptr without a mesh.
+const PlacementPreview* ensurePlacementPreview(PlacementPreviewCache& cache,
+                                               const PlacementPreviewInputs& in);
+/// Bring `regionCells` to `inputRevision`. Component bodies' region counts come from the
+/// engine's own partition over the preview, and the load-map advisory reads them whatever
+/// viewport mode is showing, so the owner of the advisory calls this each frame — not only the
+/// 3-D authoring views. The preview is built only when some body is a component with regions.
+void refreshRegionCellCounts(PlacementPreviewCache& cache, const PlacementPreviewInputs& in,
+                             std::uint64_t inputRevision);
+/// The counts for the load-map advisory: the cached ones iff they describe `inputRevision`,
+/// otherwise nullopt (the advisory then stays bbox-only rather than read a stale outline).
+std::optional<std::vector<std::vector<std::int64_t>>> regionCellsForAdvisory(
+    const PlacementPreviewCache& cache, std::uint64_t inputRevision);
+
 }  // namespace cryostudio::ui

@@ -90,6 +90,15 @@ CadPlan buildViewportCadPlan(const PlateViewportGeometry& geometry) {
       geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies, geometry.bounds);
 }
 
+// What the placement preview reads, from the shell's geometry and deps (borrowed for the frame).
+PlacementPreviewInputs placementPreviewInputsFor(const PlateViewportGeometry& geometry,
+                                                 const PlateViewportDeps& deps) {
+  return makePlacementPreviewInputs(
+      geometry.meshOwner.lock(), geometry.mesh, deps.voxelSize,
+      geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies, geometry.bodies,
+      geometry.hiddenBodies, deps.maxTotalCells, deps.maxSolidCells, deps.ihsBlock);
+}
+
 // Render-key mode ids: 0 empty / 1 slice2d / 2 voxel3d / 3 voxel3d+CAD overlay / 4 CAD preview /
 // 5 section heightfield (the same 2D section drawn as a rotatable 3D relief — native-only).
 int viewportMode(bool haveResult, bool haveCad, const PlateViewportState& state) {
@@ -219,6 +228,12 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
     default:
       break;  // nothing to draw
   }
+}
+
+void refreshPlateRegionCells(PlateViewportCache& cache, const PlateViewportGeometry& geometry,
+                             const PlateViewportDeps& deps) {
+  refreshRegionCellCounts(cache.placement, placementPreviewInputsFor(geometry, deps),
+                          geometry.inputRevision);
 }
 
 void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
@@ -544,21 +559,12 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
         const auto& sources = geometry.sourceRects ? *geometry.sourceRects : noSources;
         // Keyed on what the preview READS, not on plateInputRevision: a label, watts or region
         // keystroke must not re-voxelize on the UI thread.
-        const PlacementPreviewKey previewKey = placementPreviewKey(geometry.meshOwner.lock(),
-            geometry.mesh, deps.voxelSize, bodies, geometry.hiddenBodies, deps.maxTotalCells,
-            deps.maxSolidCells, deps.ihsBlock);
-        const auto currentPreview = [&]() -> const PlacementPreview* {
-          return geometry.mesh && cache.placementGrid &&
-                         samePlacementPreviewKey(cache.placementKey, previewKey)
-                     ? cache.placementGrid.get() : nullptr;
+        const PlacementPreviewInputs previewInputs = placementPreviewInputsFor(geometry, deps);
+        const auto currentPreview = [&]() {
+          return currentPlacementPreview(cache.placement, previewInputs);
         };
         const auto ensurePlacementGrid = [&]() {
-          if (!geometry.mesh || currentPreview()) return;
-          cache.placementGrid = std::make_shared<PlacementPreview>(
-              buildPlacementPreview(*geometry.mesh, deps.voxelSize, bodies, geometry.bodies,
-                  geometry.hiddenBodies, deps.maxTotalCells, deps.maxSolidCells, deps.ihsBlock));
-          cache.placementKey = previewKey;
-          cache.placementQuadRevision.reset();  // tints and region counts follow the new grid
+          (void)ensurePlacementPreview(cache.placement, previewInputs);
         };
         // Face tints need the realized skyline; component regions need the actual outline.
         if (std::any_of(sources.begin(), sources.end(),
@@ -566,15 +572,15 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
             std::any_of(bodies.begin(), bodies.end(),
                         [](const auto& b) { return b.component && !b.regions.empty(); }))
           ensurePlacementGrid();
+        // The counts the quads (and the load-map advisory, see refreshPlateRegionCells) read.
+        refreshRegionCellCounts(cache.placement, previewInputs, geometry.inputRevision);
         const PlacementPreview* preview = currentPreview();
         const auto* placementGrid = preview && preview->ok ? &preview->grid : nullptr;
-        if (cache.placementQuadRevision != geometry.inputRevision) {
-          cache.regionCells = preview ? previewRegionCellCounts(*preview, bodies)
-                                      : std::vector<std::vector<std::int64_t>>{};
-          cache.regionCellsRevision = geometry.inputRevision;
+        if (cache.placement.quadRevision != geometry.inputRevision) {
           cache.placementQuadCache = placementQuads(*geometry.bounds, bodies, sources,
-              geometry.bodies, placementGrid, geometry.hiddenBodies, &cache.regionCells);
-          cache.placementQuadRevision = geometry.inputRevision;
+              geometry.bodies, placementGrid, geometry.hiddenBodies,
+              &cache.placement.regionCells);
+          cache.placement.quadRevision = geometry.inputRevision;
         }
         imgDl->PushClipRect(imagePosition,
             ImVec2(imagePosition.x + size.x, imagePosition.y + size.y), true);

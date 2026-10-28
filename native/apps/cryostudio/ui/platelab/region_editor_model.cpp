@@ -736,4 +736,65 @@ bool samePlacementPreviewKey(const PlacementPreviewKey& a, const PlacementPrevie
   }
   return true;
 }
+
+PlacementPreviewInputs makePlacementPreviewInputs(
+    const std::shared_ptr<const cryo::TriangleMesh>& owner, const cryo::TriangleMesh* mesh,
+    double voxelSize, const std::vector<cryo::SourceBodySpec>& bodies,
+    const std::vector<cryo::TriangleMesh>* components, const std::vector<int>* hiddenComponents,
+    std::optional<std::int64_t> maxTotalCells, std::optional<std::int64_t> maxSolidCells,
+    const std::optional<cryo::IhsBlockSpec>& ihs) {
+  PlacementPreviewInputs in;
+  in.mesh = mesh;
+  in.voxelSize = voxelSize;
+  in.bodies = &bodies;
+  in.components = components;
+  in.hiddenComponents = hiddenComponents;
+  in.maxTotalCells = maxTotalCells;
+  in.maxSolidCells = maxSolidCells;
+  in.ihs = ihs;
+  in.key = placementPreviewKey(owner, mesh, voxelSize, bodies, hiddenComponents, maxTotalCells,
+                               maxSolidCells, ihs);
+  return in;
+}
+
+const PlacementPreview* currentPlacementPreview(const PlacementPreviewCache& cache,
+                                                const PlacementPreviewInputs& in) {
+  return in.mesh && cache.grid && samePlacementPreviewKey(cache.key, in.key) ? cache.grid.get()
+                                                                              : nullptr;
+}
+
+const PlacementPreview* ensurePlacementPreview(PlacementPreviewCache& cache,
+                                               const PlacementPreviewInputs& in) {
+  if (!in.mesh) return nullptr;
+  if (const PlacementPreview* current = currentPlacementPreview(cache, in)) return current;
+  cache.grid = std::make_shared<PlacementPreview>(buildPlacementPreview(
+      *in.mesh, in.voxelSize, *in.bodies, in.components, in.hiddenComponents, in.maxTotalCells,
+      in.maxSolidCells, in.ihs));
+  cache.key = in.key;
+  // Tints and region counts follow the new grid even when the input revision did not move.
+  cache.quadRevision.reset();
+  cache.regionCellsRevision.reset();
+  return cache.grid.get();
+}
+
+void refreshRegionCellCounts(PlacementPreviewCache& cache, const PlacementPreviewInputs& in,
+                             std::uint64_t inputRevision) {
+  const std::vector<cryo::SourceBodySpec> none;
+  const std::vector<cryo::SourceBodySpec>& bodies = in.bodies ? *in.bodies : none;
+  if (std::any_of(bodies.begin(), bodies.end(),
+                  [](const auto& b) { return b.component && !b.regions.empty(); }))
+    ensurePlacementPreview(cache, in);
+  if (cache.regionCellsRevision == inputRevision) return;
+  const PlacementPreview* preview = currentPlacementPreview(cache, in);
+  cache.regionCells = preview ? previewRegionCellCounts(*preview, bodies)
+                              : std::vector<std::vector<std::int64_t>>{};
+  cache.regionCellsRevision = inputRevision;
+  cache.quadRevision.reset();  // the quads read the counts
+}
+
+std::optional<std::vector<std::vector<std::int64_t>>> regionCellsForAdvisory(
+    const PlacementPreviewCache& cache, std::uint64_t inputRevision) {
+  if (cache.regionCellsRevision != inputRevision) return std::nullopt;
+  return cache.regionCells;
+}
 }  // namespace cryostudio::ui
