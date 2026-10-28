@@ -491,6 +491,59 @@ void channelsUpperComponent() {
             "m4: upper component negative-z TIM interfaces carry the full 100 W");
 }
 
+// M4: a component that DROPS (SOURCE_BODY_OVERLAP against an earlier box body) has already
+// added its room-air rows above the plate, while only the box is placed. The original plate's
+// upper bound must therefore reach the port seal and leak scan whenever bodies are placed, not
+// only when a component is.
+void channelsDroppedUpperComponent() {
+  cryo::PlateSimInput in = channelsInput();
+  // The detached sample's island widens the lattice to x = 75 mm; the 60..65 mm gap beside the
+  // plate lets a component rise past the plate top without touching the plate.
+  in.mesh = cp::generateSamplePlateDetached();
+  in.sourceBodies.push_back(die20(100.0));
+  cryo::SourceBodySpec riser = die20(10.0);
+  riser.id = "riser";
+  riser.component = 0;
+  in.sourceBodies.push_back(riser);
+  cryo::TriangleMesh mesh = cp::makeBoxMesh({0.025, 0.025, -0.002}, {0.030, 0.030, 0});  // in the box
+  const cryo::TriangleMesh column = cp::makeBoxMesh({0.061, 0.010, -0.002}, {0.064, 0.015, 0.010});
+  mesh.positions.insert(mesh.positions.end(), column.positions.begin(), column.positions.end());
+  in.sourceBodyComponents.push_back(mesh);
+  const auto r = cp::simulatePlate(in, std::nullopt, nullptr, {}, spFixtureTable());
+  ct::check(countCode(r, "SOURCE_BODY_OVERLAP") == 1 && r.grid.nz == 12 && r.sourceBodies &&
+                r.sourceBodies->size() == 1 && r.sourceBodies->at(0).id == "gpu",
+            "m4: the riser drops, the box places, and two room-air rows remain above the plate");
+  ct::check(countCode(r, "CHANNEL_PORT_LEAK") == 0,
+            "m4: room air left by a dropped component is not a port leak");
+  ct::check(r.ok && r.channels && r.channels->phase == cryo::ChannelPhase::SinglePhase,
+            "m4: the coupled single-phase path still runs", r.error.value_or(""));
+}
+
+// M4: ports authored to reach ABOVE the plate top (z <= 9.5 mm) beside an upper component. The
+// seal stops at the original plate, so the region air above it stays room air: no unfed pocket,
+// and exactly the wetted area of the same design without the component.
+void channelsTallPortsUpperComponent() {
+  cryo::PlateSimInput plain = channelsInput();
+  std::get<cryo::PortBox>(plain.channels->inlet).max[2] = 0.0095;
+  std::get<cryo::PortBox>(plain.channels->outlet).max[2] = 0.0095;
+  cryo::PlateSimInput in = plain;
+  cryo::SourceBodySpec body = die20(100.0);
+  body.component = 0;
+  body.material = cryo::PlateMaterial{"Silicon", 150.0};
+  in.sourceBodies.push_back(body);
+  in.sourceBodyComponents.push_back(cp::makeBoxMesh({0.020, 0.020, 0.008}, {0.040, 0.040, 0.010}));
+  in.interfaces.push_back({"gpu", "plate", 20.0});
+  const auto base = cp::simulatePlate(plain, std::nullopt, nullptr, {}, spFixtureTable());
+  const auto r = cp::simulatePlate(in, std::nullopt, nullptr, {}, spFixtureTable());
+  ct::check(base.ok && r.ok && r.channels && r.grid.nz == 10, "m4: tall ports solve with and without the component",
+            r.error.value_or(""));
+  ct::check(countCode(r, "CHANNEL_UNFED") == 0 && countCode(r, "CHANNEL_PORT_LEAK") == 0,
+            "m4: region air above the plate is never sealed into an unfed channel pocket");
+  ct::check(r.wettedArea == base.wettedArea,
+            "m4: the component leaves the channel-wetted area unchanged",
+            g12(r.wettedArea) + " vs " + g12(base.wettedArea));
+}
+
 // (iii) body faces are adiabatic under InternalChannels — asserted on the FACE SETS.
 void channelsBodyFacesAdiabatic() {
   cryo::PlateSimInput in = channelsInput();
@@ -637,6 +690,8 @@ int main() {
   // E14/M0 — bodies under channels.
   channelsBodyPlacement();
   channelsUpperComponent();
+  channelsDroppedUpperComponent();
+  channelsTallPortsUpperComponent();
   channelsBodyFacesAdiabatic();
   channelsBodyPerFaceOperator();
   channelsRefusalsThatStay();

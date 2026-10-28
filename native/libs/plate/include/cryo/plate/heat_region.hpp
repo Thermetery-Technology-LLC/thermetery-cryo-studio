@@ -15,7 +15,10 @@
 //   * x/y are BODY-LOCAL, measured from the body's footprint min corner.
 //   * z is measured DOWNWARD from the MATING PLANE — the datum `SourceBodySpec::h` already uses
 //     — so a region survives a body drag and matches a package drawing. Depth index
-//     kd = addedLayers − 1 − k; kd == 0 is the layer touching the plate.
+//     kd = addedLayers − 1 − k; kd == 0 is the layer touching the plate. BOX bodies only.
+//   * E14/M4: a COMPONENT body has no single mating plane, so x/y run from its CAD bbox min
+//     corner and z DOWNWARD from its CAD bbox MAX z (`componentDatum`). For a component above
+//     the plate, z == 0 is the face farthest from the plate, not the mating face.
 //   * Power is absolute WATTS (D-E14-4, owner Q3). Σ over a body's regions must be ≤ the body's
 //     power; oversubscription REFUSES rather than silently renormalising the user's numbers.
 //

@@ -299,7 +299,11 @@ cryo::PlateSimResult simulatePlateForward(
           spargs.addedLayers = addedLayers;
           spargs.cellK = prep.cellK;
           spargs.interfaces = prep.interfaceFaces;
-          if (prep.anyComponentBody) spargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
+          // E14/M4: the original plate's upper bound, passed whenever bodies are placed. A
+          // component grid can carry room-air rows above the plate even when that component
+          // later dropped (SOURCE_BODY_OVERLAP); every other body grid ends at the plate top,
+          // where the bound equals nz and the port seal and leak scan are the shipped ones.
+          spargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
         }
         if (onProgress) spargs.onProgress = onProgress;
         const SinglePhaseCoupleOutcome outcome = runSinglePhaseChannels(spargs);
@@ -366,7 +370,7 @@ cryo::PlateSimResult simulatePlateForward(
           scargs.addedLayers = addedLayers;
           scargs.cellK = prep.cellK;
           scargs.interfaces = prep.interfaceFaces;
-          if (prep.anyComponentBody) scargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
+          scargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
         }
         if (onProgress) scargs.onProgress = onProgress;
         const SupercriticalCoupleOutcome outcome = runSupercriticalChannels(scargs);
@@ -417,7 +421,7 @@ cryo::PlateSimResult simulatePlateForward(
         cargs.addedLayers = addedLayers;
         cargs.cellK = prep.cellK;
         cargs.interfaces = prep.interfaceFaces;
-        if (prep.anyComponentBody) cargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
+        cargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
       }
       if (onProgress) cargs.onProgress = onProgress;
       const CoupleOutcome outcome = runCoupledChannels(cargs);

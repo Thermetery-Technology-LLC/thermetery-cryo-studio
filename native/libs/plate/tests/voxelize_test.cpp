@@ -358,14 +358,14 @@ cryo::TriangleMesh smallBoxMesh() {
 
 void runTwoMeshUnionAssert() {
   const cryo::TriangleMesh big = bigBoxMesh();
-  const cryo::TriangleMesh small = smallBoxMesh();
+  const cryo::TriangleMesh smallBox = smallBoxMesh();
   const size_t n = static_cast<size_t>(kUnionNx * kUnionNy * kUnionNz);
 
   std::vector<uint8_t> maskBig(n, 0), maskSmall(n, 0), maskUnion(n, 0), maskReverse(n, 0);
   const cryo::plate::RasterizeStats sb = cryo::plate::rasterizeMeshInto(
       maskBig, big, 0.0, 0.0, 0.0, kUnionNx, kUnionNy, kUnionNz, kUnionDx);
   const cryo::plate::RasterizeStats ss = cryo::plate::rasterizeMeshInto(
-      maskSmall, small, 0.0, 0.0, 0.0, kUnionNx, kUnionNy, kUnionNz, kUnionDx);
+      maskSmall, smallBox, 0.0, 0.0, 0.0, kUnionNx, kUnionNy, kUnionNz, kUnionDx);
   check(sb.solidCount == kBigBoxSolid, "native: 10 mm box alone in the shared grid == 1000 cells",
         "got " + std::to_string(sb.solidCount));
   check(ss.solidCount == kSmallBoxSolid, "native: 4 mm box alone in the shared grid == 64 cells",
@@ -374,7 +374,7 @@ void runTwoMeshUnionAssert() {
   const cryo::plate::RasterizeStats u1 = cryo::plate::rasterizeMeshInto(
       maskUnion, big, 0.0, 0.0, 0.0, kUnionNx, kUnionNy, kUnionNz, kUnionDx);
   const cryo::plate::RasterizeStats u2 = cryo::plate::rasterizeMeshInto(
-      maskUnion, small, 0.0, 0.0, 0.0, kUnionNx, kUnionNy, kUnionNz, kUnionDx);
+      maskUnion, smallBox, 0.0, 0.0, 0.0, kUnionNx, kUnionNy, kUnionNz, kUnionDx);
   check(u1.solidCount + u2.solidCount == kBigBoxSolid + kSmallBoxSolid,
         "native: two disjoint meshes into one mask == 1000 + 64 newly-set cells",
         "got " + std::to_string(u1.solidCount + u2.solidCount));
@@ -384,7 +384,7 @@ void runTwoMeshUnionAssert() {
   check(maskUnion == orMask, "native: the two-mesh union mask == OR of the two single-mesh masks");
 
   // Order-free: the same two meshes in the other order produce the identical mask.
-  cryo::plate::rasterizeMeshInto(maskReverse, small, 0.0, 0.0, 0.0, kUnionNx, kUnionNy, kUnionNz,
+  cryo::plate::rasterizeMeshInto(maskReverse, smallBox, 0.0, 0.0, 0.0, kUnionNx, kUnionNy, kUnionNz,
                                  kUnionDx);
   cryo::plate::rasterizeMeshInto(maskReverse, big, 0.0, 0.0, 0.0, kUnionNx, kUnionNy, kUnionNz,
                                  kUnionDx);
@@ -393,7 +393,7 @@ void runTwoMeshUnionAssert() {
   // D-E14-13 trap: the 4 mm box in the SHARED grid occupies exactly the cells its own voxelize()
   // grid does, translated by kSmallBoxI0 columns in x. A grid-derived denomEps would make the
   // threshold a function of the company a mesh keeps; a mesh-derived one cannot.
-  const cryo::plate::VoxelizeOutcome own = cryo::plate::voxelize(small, kUnionDx);
+  const cryo::plate::VoxelizeOutcome own = cryo::plate::voxelize(smallBox, kUnionDx);
   check(own.ok && own.grid.nx == 4 && own.grid.ny == 4 && own.grid.nz == 4 &&
             own.solidCount == kSmallBoxSolid,
         "native: the 4 mm box's own voxelize() grid is 4x4x4 with 64 solid");

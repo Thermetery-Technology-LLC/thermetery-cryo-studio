@@ -68,9 +68,14 @@ static bool cellCenterInRegion(const VoxelGrid& grid, const cryo::PortRegion& r,
  *
  * On a closed mesh (ports over solid end walls, cavities already enclosed) the
  * seal changes nothing: the outside fill never reaches those cells regardless.
+ *
+ * E14/M4: with `plateTopLayer` the seal stops below that layer. Room air a component
+ * grid adds above the plate is outside the plate; sealing it would turn it into a
+ * VOID_INTERNAL "channel" that wets the plate's top faces and grows the geodesic.
  */
 std::vector<uint8_t> classifyVoidsSealed(const VoxelGrid& grid, const cryo::PortRegion& inlet,
-                                         const cryo::PortRegion& outlet) {
+                                         const cryo::PortRegion& outlet,
+                                         std::optional<int64_t> plateTopLayer) {
   const int64_t nx = grid.nx;
   const int64_t ny = grid.ny;
   const int64_t nz = grid.nz;
@@ -82,7 +87,8 @@ std::vector<uint8_t> classifyVoidsSealed(const VoxelGrid& grid, const cryo::Port
   // Precompute the seal mask: 1 where a void cell center lies in inlet/outlet.
   // Sealed cells are excluded from the outside flood fill entirely.
   std::vector<uint8_t> sealed(static_cast<size_t>(total), 0);
-  for (int64_t k = 0; k < nz; k++) {
+  const int64_t sealTop = plateTopLayer ? std::min<int64_t>(nz, *plateTopLayer) : nz;
+  for (int64_t k = 0; k < sealTop; k++) {
     for (int64_t j = 0; j < ny; j++) {
       for (int64_t i = 0; i < nx; i++) {
         const int64_t idx = i + nx * j + nxny * k;
@@ -292,6 +298,7 @@ ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t
       for (const int64_t nb : neighbors6(grid, idx)) {
         const std::array<int64_t, 3> ijkn = ijk(grid, nb);
         const int64_t ni = ijkn[0], nj = ijkn[1], nk = ijkn[2];
+        if (plateTopLayer && nk >= *plateTopLayer) continue;  // out of the component-free grid
         if (cellCenterInRegion(grid, region, ni, nj, nk)) {
           leaks = true;
           break;
