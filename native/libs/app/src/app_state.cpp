@@ -2565,6 +2565,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // (unknown/malformed values fall back to identity defaults; only adopt when the key is
   // present, mirroring `'meshImport' in plateIn`). Read straight off the document — the
   // params are app-layer state design_lower never consumes.
+  bool importChanged = false;
   if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object() &&
       df->document()["plate"].contains("meshImport")) {
     const auto& mi = df->document()["plate"]["meshImport"];
@@ -2592,16 +2593,18 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     // Live import pipeline (E4/P1): when the adopted settings differ and an import is live,
     // re-derive so bodies/mesh reflect the file's settings, not the pre-load derivation
     // (web loadDesign parity; geometry itself stays session state).
-    const bool importChanged =
+    importChanged =
         !(s.loadFace == plate.meshImport.loadFace && s.center == plate.meshImport.center &&
           s.hiddenBodies == plate.meshImport.hiddenBodies);
     plate.meshImport = std::move(s);
     if (importChanged) rederivePlateImport(plate);
   }
 
-  // Component tags can change on document load even when import settings did not. Rebuild the
-  // plate-only mesh from the existing indexed components, without re-centering the assembly.
-  if (plate.rawImport) refreshSourceBodyGeometry();
+  // Component tags can change on document load even when the import settings did not (the
+  // re-derive above already separated with the adopted tags when they did). Re-derive the
+  // plate-only split from rawImport with the unchanged settings; that reproduces the same
+  // components, so every index and world transform stays put.
+  if (plate.rawImport && !importChanged) refreshSourceBodyGeometry();
 
   // channels: v3 (E1) — the DesignFile ChannelsUIView is the sanitized field-by-field result
   // (always populated to defaults when the file omitted/malformed them). Web only writes

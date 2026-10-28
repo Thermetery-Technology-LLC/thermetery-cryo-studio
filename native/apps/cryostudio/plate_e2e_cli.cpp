@@ -237,8 +237,9 @@ int runPlateE2eCommand(const Options& opts) {
     // E14/M4: the lowering side re-derives the import from the raw STL instead of borrowing the
     // app's own split (app.plate.bodies / app.plate.mesh). Its components, plate-only mesh and
     // CAD bounds then come from rawImport + the import settings alone, while its source bodies
-    // and tags come from the design file — so a stale split or a slip in the app's tag/hide
-    // bookkeeping can no longer MATCH itself by construction.
+    // and tags come from the design file — so a stale split or a slip in the app's tag
+    // bookkeeping can no longer MATCH itself by construction. The import settings (hidden
+    // list, load face, centring) are still the app's own and reach both sides.
     cryo::app::DerivedImport rederived;
     if (!opts.importStl.empty()) {
       if (!app.plate.mesh || !app.plate.rawImport) {

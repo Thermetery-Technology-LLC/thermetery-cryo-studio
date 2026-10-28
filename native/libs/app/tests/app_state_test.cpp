@@ -4569,6 +4569,17 @@ void componentBodyRoundTrips() {
         "component: selecting the hidden component again shows and binds it (a round trip)");
   check(st.loadDesign(authored).ok && st.plate.mesh->positions == st.plate.bodies[2].positions,
         "component: reopening with unchanged import settings refreshes plate geometry");
+  {  // Settings that DO differ take the load's own re-derive, which separates with the adopted
+     // tags: the session's untagged, unhidden split must not survive the reopen.
+    AppState fresh;
+    fresh.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "assembly.stl");
+    const bool untouched = fresh.plate.meshImport.hiddenBodies.empty() &&
+                           fresh.plate.mesh->positions != fresh.plate.bodies[2].positions;
+    check(untouched && fresh.loadDesign(authored).ok &&
+              fresh.plate.meshImport.hiddenBodies == std::vector<int>{0} &&
+              fresh.plate.mesh->positions == fresh.plate.bodies[2].positions,
+          "component: reopening with CHANGED import settings re-derives plate geometry");
+  }
   // A DIFFERENTLY named import invalidates every split index — tagged as well as hidden — so the
   // tag cannot silently re-bind to whatever part of the new assembly now has index 1.
   st.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "other.stl");
