@@ -70,6 +70,10 @@ float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float su
 /// One ImGui::SmallButton cell: its text plus FramePadding.x on each side (SmallButton zeroes
 /// only the vertical padding).
 float plateSmallButtonWidth(float textW, float framePaddingX);
+/// One ImGui::BeginCombo wide enough for its closed preview: the text, FramePadding.x on each side
+/// and the arrow button (one frame height), never below `minW`. ImGui clips the preview with no
+/// ellipsis, so a fixed width silently drops the tail of a longer label.
+float plateComboWidth(float minW, float textW, float framePaddingX, float frameHeight);
 /// Wrap decision: strict — an exactly-fitting cell stays on the line.
 bool plateRowWrapBefore(float availW, float nextCellW);
 

@@ -1069,6 +1069,28 @@ int main() {
       check(cell < 340, "every header and advisor cell fits the minimum panel width");
   }
   {
+    // F43: the closed Geometry combo shows the not-placed suffix, so it is sized from its label
+    // (DejaVu 15 px advances: "Analytic box" 92.6, "Assembly component 0" 176.2, plus " (not
+    // placed)" 271.9, "Geometry" 74.8; FramePadding.x 4; frame height 21; ItemSpacing.x 8).
+    const auto near = [](float a, float b) { return a - b < 0.01f && b - a < 0.01f; };
+    const float placedW = plateComboWidth(190, 176.2f, 4, 21);
+    const float notPlacedW = plateComboWidth(190, 271.9f, 4, 21);
+    check(plateComboWidth(190, 92.6f, 4, 21) == 190.0f,
+          "a short label keeps the 190 px floor");
+    check(near(placedW, 205.2f) && near(notPlacedW, 300.9f),
+          "the combo is the label text + 2 FramePadding + the arrow button");
+    // The old fixed 190 px left 190 - 21 (arrow) - 4 (left pad) = 165 px of text: it clipped even
+    // the plain label, and the suffix that carries the not-placed state always.
+    check(176.2f > 190.0f - 21.0f - 4.0f && 271.9f > 190.0f - 21.0f - 4.0f &&
+              placedW - 21.0f - 8.0f >= 176.2f && notPlacedW - 21.0f - 8.0f >= 271.9f,
+          "a fixed 190 px clips both labels; the measured width shows them whole");
+    check(plateRowWrapPlan(340, 8, {74.8f, notPlacedW}) == std::vector<int>({0, 1}) &&
+              plateRowWrapPlan(400, 8, {74.8f, notPlacedW}) == std::vector<int>({0, 0}) &&
+              plateRowWrapPlan(340, 8, {74.8f, placedW}) == std::vector<int>({0, 0}),
+          "Geometry row: the wide not-placed combo wraps below its label at 340, not at 400");
+    check(notPlacedW < 340, "the widest combo still fits the minimum panel width");
+  }
+  {
     // F43: a tagged component that will not be placed says so before the solve.
     cryo::app::PlateLabState tagPlate;
     cryo::TriangleMesh part;

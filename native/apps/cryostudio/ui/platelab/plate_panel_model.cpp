@@ -144,6 +144,10 @@ float plateSmallButtonWidth(float textW, float framePaddingX) {
   return textW + 2.0f * framePaddingX;
 }
 
+float plateComboWidth(float minW, float textW, float framePaddingX, float frameHeight) {
+  return std::max(minW, textW + 2.0f * framePaddingX + frameHeight);
+}
+
 std::vector<int> plateRowWrapPlan(float panelW, float itemSpacingW,
                                   const std::vector<float>& cellWidths) {
   std::vector<int> lines;

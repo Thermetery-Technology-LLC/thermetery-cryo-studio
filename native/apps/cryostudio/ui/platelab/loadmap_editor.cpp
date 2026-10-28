@@ -1241,9 +1241,15 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     textColored(kMuted, meta.c_str());
 
     textColored(kMuted, "Geometry");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(190.0f * uiScale());
+    // The closed preview is the not-placed state's on-screen signal and ImGui clips a combo's text
+    // with no ellipsis, so the width follows the label (never under 190 px) and the cell wraps
+    // below "Geometry" when the column cannot hold both.
     const std::string geometryLabel = sourceBodyGeometryLabel(st.plate, i);
+    const float geometryComboW =
+        plateComboWidth(190.0f * uiScale(), ImGui::CalcTextSize(geometryLabel.c_str()).x,
+                        ImGui::GetStyle().FramePadding.x, ImGui::GetFrameHeight());
+    sameLineWrap(geometryComboW);
+    ImGui::SetNextItemWidth(geometryComboW);
     if (ImGui::BeginCombo("##body_component", geometryLabel.c_str())) {
       if (ImGui::Selectable("Analytic box", !bodies[i].component)) {
         ca::tagSourceBodyComponent(st, i, std::nullopt);
