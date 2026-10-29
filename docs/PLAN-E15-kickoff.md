@@ -65,8 +65,8 @@ acetate/formate brines, `MNA` NaCl, `MCA` CaCl₂, …) and a freeze-point outpu
 properties in the tree are the E7 bath's 8-knot table `native/libs/plate/src/bath_ipa_props.cpp`
 (184–300 K, provenance-commented, `AccuracyClass correlation30`, `BathLiquidState{rho, mu, k, cp,
 beta}` — no `h`), used by the slurry bath only. That table is the precedent for a NATIVE table-backed
-fluid source, and the owner's "custom fluid with set params" is the same shape with user-authored
-knots. HEOS has `Water`, `Ethanol` and `Methanol` as pure fluids. **Environment note:** the CoolProp
+fluid source, and the owner's "custom fluid with set params" is the same table generated from
+user-authored constants and slopes. HEOS has `Water`, `Ethanol` and `Methanol` as pure fluids. **Environment note:** the CoolProp
 submodule is NOT checked out in this clone (`git submodule status` → `-ba21c74f…`), so every
 CoolProp-gated ctest named below is a precondition on `git submodule update --init --recursive
 native/third_party/CoolProp` before M0 can be gated on this box.
@@ -184,18 +184,26 @@ receiving end.
   The web preserves the whole `loop` subtree raw already (D-E13-19, vitest-pinned), so no web change.
 - **D-E15-2 A fluid is a SOURCE that resolves, once, into the engine's existing `LiquidPropTable`.**
   New `CoolantFluidSpec` in `cryo/plate_loop.hpp` (cryo_core, no CoolProp): a discriminated
-  `{kind, name, massFraction?, knots?, freezeT?, label?}` with four kinds —
+  `{kind, name, massFraction?, T0?, rho0?, rhoSlope?, cp0?, cpSlope?, k0?, kSlope?, mu0?, muLogSlope?,
+  freezeT?, label?}` with four kinds —
   (a) `coolprop`: a HEOS pure liquid (`Water`, `Ethanol`, `Methanol`), today's path verbatim;
   (b) `incomp`: a CoolProp incompressible fluid or solution with a mass fraction
   (`INCOMP::MEG-30%`, `INCOMP::MPG-40%`, `INCOMP::MEA-20%`, `INCOMP::Water`, …), sampled by `(T, P)`;
   (c) `library`: a native table from a NEW `cryo_props` registry, initially ONE entry — isopropanol,
   PROMOTED from `bath_ipa_props.cpp` (same eight knots, same provenance block, `correlation30`),
   with `h` integrated from `c_p`;
-  (d) `custom`: user-authored knots `\{T_i, \rho_i, \mu_i, k_i, c_{p,i}\}` (≥ 2, ascending T) plus an
-  optional `freezeT`; a CONSTANT-property fluid is the two-knot degenerate. For (c) and (d),
-  `h(T_i) = \sum_{j<i} \tfrac{1}{2}(c_{p,j} + c_{p,j+1})(T_{j+1} - T_j)` with `h(T_0) = 0` — trapezoid
-  on the authored knots, so the march's exact-enthalpy update stays exact and `T(h)` stays
-  monotone. Every kind lands in the SAME `LiquidPropTable` the closure already consumes
+  (d) `custom` (**OWNER DECISION 2026-10-30, Q2: constants plus slopes**): a reference temperature
+  `T_0` and, per property, a value at `T_0` and a slope — `\rho(T) = \rho_0 + \rho'\,(T - T_0)`,
+  `c_p(T) = c_{p,0} + c_p'\,(T - T_0)`, `k(T) = k_0 + k'\,(T - T_0)`, and for viscosity a slope on
+  the LOGARITHM, `\mu(T) = \mu_0\,e^{-b\,(T - T_0)}` (the Andrade form; a linear `\mu` slope crosses
+  zero inside a brine's 40 K operating band, an exponential never does — `b = 0` is a constant),
+  plus an optional `freezeT`. All slopes default to 0, so a constant-property fluid is the
+  all-slopes-zero case. The spec is expanded at prep into the SAME fixed-`N` table as kinds (a)/(b)
+  over the run's span, and `h` is the closed form `h(T) = c_{p,0}\,(T - T_0) + \tfrac{1}{2}c_p'\,(T - T_0)^2`
+  with `h(T_0) = 0`. For (c), `h(T_i) = \sum_{j<i} \tfrac{1}{2}(c_{p,j} + c_{p,j+1})(T_{j+1} - T_j)` —
+  trapezoid on the library knots. Either way the march's exact-enthalpy update stays exact and
+  `T(h)` stays monotone (refused if `c_p(T) \leq 0` anywhere in the span: `COOLANT_TABLE_INVALID`).
+  Every kind lands in the SAME `LiquidPropTable` the closure already consumes
   (`couple.cpp:77`), so `singlePhase/*` is textually untouched by the fluid work.
   **Determinism rule for the property source (the task's named question):** the table is built ONCE
   per run at prep (`preparePlateLoopRun` / `prepareSinglePhaseRun`), with a FIXED knot count
@@ -296,8 +304,8 @@ receiving end.
   bound; a graph with a DX coldplate refuses with `SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR`{crit}
   (the exactly-one-absorber rule, `compile.cpp:252-290`).
 - **D-E15-11 Design file: optional keys on `plate.loop`, present-IFF, absent ⇒ byte-identical.**
-  After `inlet` and before `e0Reference`, in this order: `fluid{kind, name, massFraction?, knots?,
-  freezeT?, label?}`, `lines{supply{…LineSpec…, uaAmbient?, tAmbient?}, return{…}}`, `pump{kind,
+  After `inlet` and before `e0Reference`, in this order: `fluid{kind, name, massFraction?, T0?,
+  rho0?, rhoSlope?, cp0?, cpSlope?, k0?, kSlope?, mu0?, muLogSlope?, freezeT?, label?}`, `lines{supply{…LineSpec…, uaAmbient?, tAmbient?}, return{…}}`, `pump{kind,
   mdot?|volumeFlow?, a0?, a1?, a2?, efficiency?, heatToFluid?}`, `sink{kind, supplyT?, UA?, Tsat?}`.
   `parseLoopConfig` (`app_state.cpp:272-345`) adopts each sub-object ALL-OR-NOTHING (the ihsBlock
   rule: one malformed field ⇒ THAT sub-object absent, the loop otherwise loads — chosen over the
@@ -333,8 +341,9 @@ receiving end.
   "`hCoolant` authored, not derived from the fluid" in that case.
 - **D-E15-15 The Plate Lab UI grows a LOOP panel, not plate knobs.** The existing "Loop of plates"
   card gains four collapsible sections below the topology row — **Fluid** (kind radio: CoolProp
-  liquid / Brine or solution (name + mass-fraction slider 0–60 %) / Library (IPA) / Custom (a knot
-  table editor: T, ρ, μ, k, cₚ rows, add/remove, plus `freezeT`); the row shows `\rho, c_p, \mu, k` at
+  liquid / Brine or solution (name + mass-fraction slider 0–60 %) / Library (IPA) / Custom (`T_0`
+  and a value + slope field per property, the viscosity slope labelled as per-kelvin on `\ln \mu`,
+  plus `freezeT`); the row shows `\rho, c_p, \mu, k` at
   the supply temperature and the freeze point as read-only text), **Pump** (fixed flow in kg/s or
   L/min, or curve coefficients + efficiency + "pump heat to fluid"), **Lines** (supply/return
   length, ID, bends, ambient UA + T), **Chiller** (sink radio: setpoint / evaporator UA / from
@@ -394,9 +403,11 @@ constant review, [F] contracts/numerics/integration.
   and REALIZED (pinned exact at 1e-9 rel on the first run; sanity-checked at M0 against the
   ASHRAE Fundamentals "Physical Properties of Secondary Coolants" freeze-point table for 30 %
   ethylene glycol by mass — the Handbook value is NOT quoted here because it was not opened for
-  this plan); (iii) a `custom` two-knot constant fluid `\{\rho = 1000, \mu = 1e{-}3, k = 0.6, c_p = 4000\}`
-  gives `h(T) = 4000\,(T - T_0)` to `\leq 1e{-}12` rel at every knot and the march's exit temperature
-  equals `T_{in} + Q/(\dot m c_p)` to `\leq 1e{-}9\ \text{K}` on a 1 × 1 loop; (iv) the `library` IPA table
+  this plan); (iii) a `custom` constant fluid `\{\rho_0 = 1000, \mu_0 = 1e{-}3, k_0 = 0.6, c_{p,0} = 4000\}`
+  with every slope 0 gives `h(T) = 4000\,(T - T_0)` to `\leq 1e{-}12` rel at every knot and the march's
+  exit temperature equals `T_{in} + Q/(\dot m c_p)` to `\leq 1e{-}9\ \text{K}` on a 1 × 1 loop; the same
+  fluid with `c_p' = 10` and `b = 0.03` gives `h` matching the closed form to `\leq 1e{-}12` rel and
+  `\mu(T_0 + 20) = \mu_0 e^{-0.6}` to `\leq 1e{-}12` rel at the nearest knot; (iv) the `library` IPA table
   reproduces the eight `bath_ipa_props.cpp` knots EXACTLY (`==` on `\rho, \mu, k, c_p`) and
   `freezeT == 184` (`==`); (v) `INCOMP::Water` vs HEOS `Water` over [275, 350] K: the worst relative
   differences in `\rho`, `c_p` and `\mu` are REALIZED on the first run and pinned as tolerances
@@ -404,13 +415,15 @@ constant review, [F] contracts/numerics/integration.
   cross-backend sanity, tolerance-gated, never byte);
   (vi) refusals: an unknown name ⇒ `COOLANT_FLUID_UNKNOWN`{crit}; a mass fraction outside the
   fluid's fitted range ⇒ `COOLANT_FRACTION_OUT_OF_RANGE`{crit} (read from CoolProp's own bounds,
-  never a hand-typed table); knots not ascending / fewer than 2 / non-finite ⇒ `COOLANT_TABLE_INVALID`{crit};
+  never a hand-typed table); a custom spec whose `\rho`, `k` or `c_p` reaches `\leq 0` inside the span,
+  or any non-finite value ⇒ `COOLANT_TABLE_INVALID`{crit};
   a span clipped by `freezeT` or by the backend's `Tmin`/`Tmax` ⇒ `COOLANT_TABLE_CLIPPED`{warn};
   (vii) `SP_BOILING_ONSET` fires on a Water run whose wall crosses `Tsat` exactly as today and does
   NOT fire on an INCOMP run — `COOLANT_TABLE_CEILING` fires instead at `T_{hi}`; (viii) design file:
   a channels block without `fluid` serializes byte-identical (`--save-roundtrip` doc-preserving=1
   fresh-build=1); `{kind:"incomp", name:"MEG", massFraction:0.3}` round-trips with exactly those
-  bytes after `inletTemperature`; a custom block with three knots round-trips; malformed ⇒ absent
+  bytes after `inletTemperature`; a custom block with `T0`, four values and four slopes
+  round-trips; malformed ⇒ absent
   with the channels block otherwise loading; (ix) `CRYO_HOST_THREADS=1` vs `=4` byte-equal on an
   INCOMP single-phase run; a second in-process run bitEqualF32.
   Gate: `ctest -R "props::(props_parity|sat_interp|inlet_quality|incomp_table|custom_table|library_ipa)|plate::(singlephase_golden_test|singlephase_unit|system|determinism_guard)|app::app_state|cryostudio::(plate_cli_json|save_roundtrip|headless_dispatch|cli_options)"` + the SHA matrix over the seven committed fixtures.
@@ -515,12 +528,14 @@ constant review, [F] contracts/numerics/integration.
   Demo: the M1 loop with a real pump curve: the operating flow, head and shaft power.
 
 - **M5 (ζ) — The loop panel.** [S] the four sections of D-E15-15 in `loop_panel.cpp` with every
-  string in `loop_panel_model.cpp`; [O] the custom-fluid knot editor model (pure, its own ctest
-  rows: add/remove/sort/validate, the `region_editor_model` precedent); [S] results rows + the ΔP
-  breakdown; [S] the Evaporator Inspector rows (if not landed in M3). ~600 lines.
+  string in `loop_panel_model.cpp`; [O] the custom-fluid editor model (pure, its own ctest rows:
+  `T_0` + value/slope pairs, validation, the sign-crossing check, the `region_editor_model`
+  precedent); [S] results rows + the ΔP breakdown; [S] the Evaporator Inspector rows (if not
+  landed in M3). ~600 lines.
   Acceptance: (i) `cryostudio::loop_panel_model` pins every new string, tone and threshold; (ii) the
-  knot editor refuses non-ascending T, surfaces `COOLANT_TABLE_INVALID` text before a run, and
-  produces EXACTLY the `CoolantFluidSpec` the CLI fixture carries (`==` on the struct);
+  custom-fluid editor surfaces `COOLANT_TABLE_INVALID` text before a run when a slope drives
+  `\rho`, `k` or `c_p` through zero inside the authored span, and produces EXACTLY the
+  `CoolantFluidSpec` the CLI fixture carries (`==` on the struct);
   (iii) the fluid readout row at the supply temperature matches the built table's interpolation to
   1e-9 rel; (iv) `cryostudio::determinism_guard` green with the new files; (v) **walkthrough
   (owner rule, recorded in the status doc before any push)**: open the M1 fixture, switch the fluid
@@ -579,14 +594,13 @@ An engine-version bump.
    mailbox, CLI flags and the carried `CoolantState` already exist, and a 1 × 1 loop is the product
    case. Alternative: a separate `plate.coolantLoop` block with its own card, which duplicates the
    inlet resolution site and the run path for no modelling gain.
-2. **The custom-fluid authoring form.** Recommendation: KNOTS ONLY (`T, \rho, \mu, k, c_p` rows,
-   two rows minimum, constants = two equal rows; D-E15-2(d)), with the UI offering a "constant
-   properties" shortcut that writes two rows. Alternative: constants plus linear slopes per property,
-   which is a second schema for the same table and cannot express a viscosity curve.
-3. **Pump in M1.** Recommendation: FIXED FLOW in M1 and the curve in M4 (D-E15-8), because every
-   curve probe is a full loop evaluation and the fixed-flow run is the byte gate the rest of the
-   epic stands on. Alternative: curve from M1, which puts a 40× cost multiplier under the first
-   demo.
+2. **The custom-fluid authoring form.** **ANSWERED 2026-10-30:** *"Constants plus slopes sound a
+   lot better."* ⇒ D-E15-2(d) rewritten: `T_0` plus a value and a slope per property, with the
+   viscosity slope on `\ln \mu` so the curve can never cross zero; expanded into the same fixed-`N`
+   table at prep; `h` in closed form. The knots-only form originally recommended is withdrawn;
+   the knot TABLE survives only as the internal `LiquidPropTable` and as the library kind (c).
+3. **Pump in M1.** **ANSWERED 2026-10-30:** *"We can defer the rest to M4."* ⇒ D-E15-8 stands:
+   fixed flow in M1, the curve, operating-point search and pump heat in M4.
 4. **Initial fluid library.** Recommendation: HEOS `Water`, `Ethanol`, `Methanol`; INCOMP `MEG`,
    `MPG` (glycols), `MEA` (ethanol–water), `MMA` (methanol–water), `MKA` (potassium acetate),
    `MKC` (potassium formate), `MNA` (NaCl), `MCA` (CaCl₂), `INCOMP::Water`; library `IPA`; `custom`.

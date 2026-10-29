@@ -18,7 +18,7 @@ with `-DCRYO_GLSLANG=OFF`; MSVC 14.51 via preset `ci-msvc`. No Node, so `gates:w
 | Item | State | Evidence |
 |---|---|---|
 | D-E15-1 extend `plate.loop` / `PlateLoopSpec::secondary{}` (owner Q1) | not started | |
-| D-E15-2 `CoolantFluidSpec` → one `LiquidPropTable`; table built once at prep; CoolProp-free loop | not started | |
+| D-E15-2 `CoolantFluidSpec` → one `LiquidPropTable`; table built once at prep; CoolProp-free loop; custom = constants + slopes (owner Q2, 2026-10-30) | not started | |
 | D-E15-3 `Tsat` = validity ceiling for dome-less fluids; `freezeT` trailing optional | not started | |
 | D-E15-4 channels-card fluid selector; `channels.fluid` present-IFF | not started | |
 | D-E15-5 topology pump → supply → manifold → return → sink | not started | |
@@ -116,7 +116,7 @@ with `-DCRYO_GLSLANG=OFF`; MSVC 14.51 via preset `ci-msvc`. No Node, so `gates:w
 | Item | State | Evidence |
 |---|---|---|
 | (i) `cryostudio::loop_panel_model` strings/tones/thresholds pinned | not started | |
-| (ii) knot editor validation; spec `==` CLI fixture | not started | |
+| (ii) custom-fluid editor validation (sign crossing); spec `==` CLI fixture | not started | |
 | (iii) fluid readout row 1e-9 | not started | |
 | (iv) `cryostudio::determinism_guard` green | not started | |
 | (v) owner walkthrough recorded before any push | not started | |
