@@ -590,10 +590,11 @@ An engine-version bump.
 
 ## Owner decisions needed before M1 starts
 
-1. **Where the block lives.** Recommendation: EXTEND `plate.loop` (D-E15-1) — the card, run path,
-   mailbox, CLI flags and the carried `CoolantState` already exist, and a 1 × 1 loop is the product
-   case. Alternative: a separate `plate.coolantLoop` block with its own card, which duplicates the
-   inlet resolution site and the run path for no modelling gain.
+1. **Where the block lives.** **ANSWERED 2026-10-30:** *"Trailing field."* ⇒ D-E15-1 stands:
+   `PlateLoopSpec::secondary{}` declared last, the four optional keys inside the existing
+   `plate.loop` object, `effectiveLoopInlet()` deriving the inlet when present,
+   `runSecondaryLoop` wrapping the shipped `runPlateLoop` as its manifold evaluator. The
+   separate `plate.coolantLoop` alternative is withdrawn.
 2. **The custom-fluid authoring form.** **ANSWERED 2026-10-30:** *"Constants plus slopes sound a
    lot better."* ⇒ D-E15-2(d) rewritten: `T_0` plus a value and a slope per property, with the
    viscosity slope on `\ln \mu` so the curve can never cross zero; expanded into the same fixed-`N`

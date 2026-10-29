@@ -1,7 +1,9 @@
 # E15 Secondary Coolant Loop — status record
 
-Kickoff: `docs/PLAN-E15-kickoff.md` (PROPOSED 2026-10-30; adoption pending the owner's five answers
-and the merge of the M0 PR). Planning branch `plan/e15-coolant-loop`, based on the E14 completion
+Kickoff: `docs/PLAN-E15-kickoff.md` (PROPOSED 2026-10-30; owner answered Q1–Q3 on 2026-10-30
+(trailing field; constants + slopes; fixed-flow pump first); Q4 (fluid library) and Q5 (sink
+order) take the recommendations unless the owner says otherwise; adoption pending the merge of
+the M0 PR). Planning branch `plan/e15-coolant-loop`, based on the E14 completion
 head `37bce19` (draft PR #74). No milestone has started; every row below is the skeleton the lanes
 fill with command-verified evidence (a number read from a run on the gating box, a ctest name with
 its pass line, a `cmp`/SHA result), never a lane report copied in.
@@ -17,7 +19,7 @@ with `-DCRYO_GLSLANG=OFF`; MSVC 14.51 via preset `ci-msvc`. No Node, so `gates:w
 
 | Item | State | Evidence |
 |---|---|---|
-| D-E15-1 extend `plate.loop` / `PlateLoopSpec::secondary{}` (owner Q1) | not started | |
+| D-E15-1 extend `plate.loop` / `PlateLoopSpec::secondary{}` (owner Q1 answered 2026-10-30: trailing field) | not started | |
 | D-E15-2 `CoolantFluidSpec` → one `LiquidPropTable`; table built once at prep; CoolProp-free loop; custom = constants + slopes (owner Q2, 2026-10-30) | not started | |
 | D-E15-3 `Tsat` = validity ceiling for dome-less fluids; `freezeT` trailing optional | not started | |
 | D-E15-4 channels-card fluid selector; `channels.fluid` present-IFF | not started | |
