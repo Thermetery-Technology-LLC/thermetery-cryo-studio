@@ -327,13 +327,31 @@ class CoolPropBackend final : public PropsAPI {
   }
 
   // Per-fluid low-level handle (see the header note; dropped on flash failure). Thread-confined.
+  // E15/M0 (D-E15-2, the kind-aware factory): a fluid string carrying CoolProp's own "INCOMP::"
+  // backend prefix builds an incompressible state — the name and an optional bracketed
+  // fraction ("INCOMP::MEG[0.3]") are split by CoolProp's extract_fractions and the fraction is
+  // set in the fluid's own composition basis (mass for the MEG/MPG/… solutions). EVERY other
+  // string takes the shipped `factory("HEOS", fluid)` call unchanged, so no pre-E15 fluid's
+  // handle construction moves (the coupled/conduction goldens are the byte proof).
   CoolProp::AbstractState& stateFor(const std::string& fluid) {
     auto it = stateCache_.find(fluid);
     if (it == stateCache_.end()) {
-      it = stateCache_
-               .emplace(fluid, std::shared_ptr<CoolProp::AbstractState>(
-                                   CoolProp::AbstractState::factory("HEOS", fluid)))
-               .first;
+      static const std::string kIncompPrefix = "INCOMP::";
+      std::shared_ptr<CoolProp::AbstractState> state;
+      if (fluid.compare(0, kIncompPrefix.size(), kIncompPrefix) == 0) {
+        std::vector<double> fractions;
+        const std::string name =
+            CoolProp::extract_fractions(fluid.substr(kIncompPrefix.size()), fractions);
+        state.reset(CoolProp::AbstractState::factory("INCOMP", name));
+        if (!fractions.empty()) {
+          if (state->using_mass_fractions()) state->set_mass_fractions(fractions);
+          else if (state->using_volu_fractions()) state->set_volu_fractions(fractions);
+          else state->set_mole_fractions(fractions);
+        }
+      } else {
+        state.reset(CoolProp::AbstractState::factory("HEOS", fluid));
+      }
+      it = stateCache_.emplace(fluid, std::move(state)).first;
     }
     return *it->second;
   }

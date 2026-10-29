@@ -307,6 +307,21 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // line — detection only, never a floor (the A1 kink lesson); wet suction is a real
       // machine risk so this one is a Warning, not Info. Native-only, parity-exempt.
       {"SUCTION_WET_VAPOR", {kWarn}, "native cycle/warnings.cpp"},  // slhxActive && h1 < hdew(P1) after reverse eps-NTU transfer
+
+      // ---- E15/M0 coolant fluid source (D-E15-2/3): NATIVE-ONLY, no TS emission site — the
+      // anchors are native/libs/props/src/coolant_table.cpp (the builder's refusals/clips) and
+      // native/apps/cryostudio/solver_thread.cpp (the prep-owned remap + the inlet freeze check).
+      // Reachable ONLY from an authored `channels.fluid` / `loop.fluid` object; the implicit Water
+      // default emits none of them (absent ⇒ byte-identical). The two FREEZE codes are registered
+      // here at M0 (D-E15-3 names them for the M1 loop guard; BELOW_FREEZE already fires at the
+      // single-phase prep when the inlet sits at or below the table's freezing point).
+      {"COOLANT_TABLE_CEILING", {kWarn}, "native solver_thread.cpp"},          // dome-less table: wall above the validity ceiling (replaces SP_BOILING_ONSET)
+      {"COOLANT_FREEZE_MARGIN", {kWarn}, "native coupled/secondary_loop (M1)"}, // min loop T within 5 K of freezeT
+      {"COOLANT_BELOW_FREEZE", {kCrit}, "native solver_thread.cpp"},           // inlet / loop T at or below freezeT: refuse
+      {"COOLANT_FLUID_UNKNOWN", {kCrit}, "native coolant_table.cpp"},          // name not in HEOS / INCOMP / the registry
+      {"COOLANT_FRACTION_OUT_OF_RANGE", {kCrit}, "native coolant_table.cpp"},  // INCOMP mass fraction outside CoolProp's fitted [xmin, xmax]
+      {"COOLANT_TABLE_INVALID", {kCrit}, "native coolant_table.cpp"},          // rho/k/cp <= 0 or non-finite inside the span; no usable rows
+      {"COOLANT_TABLE_CLIPPED", {kWarn}, "native coolant_table.cpp"},          // span clipped by freezeT / Tmin / Tmax / the library band
   };
   return kRegistry;
 }

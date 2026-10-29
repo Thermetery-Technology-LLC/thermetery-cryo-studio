@@ -317,6 +317,24 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // checkBodyPowerTableSpan pins both the component and the box-only span).
 // NATIVE_ENGINE_VERSION stays native-0.3.0 and COUPLED_ENGINE_VERSION stays coupled-0.9.0; THE
 // NEXT BUMP statement above is unchanged.
+//
+// (NO BUMP) E15/M0 COOLANT FLUID SOURCE (2026-10-30, e15/alpha, D-E15-2/3/4/12 — the ledger
+// obligation for this increment) — recorded because M0 touches cryo_core (`LiquidPropTable::freezeT`,
+// declared LAST with a {} default) and the single-phase property-table prep. Not a version event by
+// this ledger's own MOVEMENT rule: with no `channels.fluid` key authored, the prep calls
+// `buildCoolantTable` with the implicit `{coolprop, "Water"}` spec, whose arm is the former
+// `buildAppLiquidPropTable` body VERBATIM (same `Q = 0` Tsat read, same `Tsat − 0.5 K` clamp, same
+// 64-knot grid, same per-row drop, same ≥4-valid floor) and leaves `freezeT` absent; the
+// `ChannelFlowSpec::refrigerant` string stays "Water" byte for byte; the plate-loop prep's
+// single-phase arm takes the same route with `inlet.fluid`. The new kinds (INCOMP solution,
+// library isopropanol, custom constants + slopes) are reachable ONLY from an authored `fluid`
+// object, and every new warning (COOLANT_*) is emitted only on that population; the
+// SP_BOILING_ONSET → COOLANT_TABLE_CEILING remap is gated on a dome-less table, which no shipped
+// input builds. Proved, not asserted: the `--dump-plate-json` SHA matrix over the seven committed
+// native/tests/fixtures/*.design.json, the E14 assembly demo and both `--dump-plate-loop-json`
+// loop fixtures is byte-identical before and after (docs/design/e15-coolant-loop-status.md, M0
+// row (i)). NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0
+// and PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
@@ -1645,6 +1663,11 @@ struct LiquidPropTable {
   std::vector<double> mu;   ///< Dynamic viscosity μ(T, pressure), Pa·s.
   std::vector<double> k;    ///< Thermal conductivity k(T, pressure), W/(m·K).
   std::vector<double> cp;   ///< Specific heat cp(T, pressure), J/(kg·K).
+  /// E15/M0 (D-E15-3): the coolant's freezing temperature, K — present IFF the fluid source knows
+  /// one (INCOMP `T_freeze`, the library band floor, an authored custom value); absent for the
+  /// HEOS kind (Water keeps today's bytes). Declared LAST, {} default (the E5α arity rule). Read by
+  /// the E15 loop freeze guard, never by the single-phase closure.
+  std::optional<double> freezeT{};
 };
 
 /// E7ζ supercritical property table for the sCO2 Jackson march (D-E7-26 rev — EXPERIMENTAL). The

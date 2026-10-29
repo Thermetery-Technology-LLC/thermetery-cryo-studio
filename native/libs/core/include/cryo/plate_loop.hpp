@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,6 +33,78 @@ inline constexpr const char* PLATE_LOOP_ENGINE_VERSION = "plate-loop-0.1.0";
 
 /// One fluid, one phase per loop. Supercritical is P2b (refused at the app boundary).
 enum class LoopPhase : std::uint8_t { TwoPhase, SinglePhase };
+
+// --------------------------------------------------------------------------------------------
+// E15/M0 (D-E15-2): a coolant fluid is a SOURCE that resolves, once at prep, into the engine's
+// existing LiquidPropTable. Four kinds feed one table; the closure (singlePhase/*) never learns
+// the fluid's name. cryo_core, CoolProp-free: the builder lives in cryo_props
+// (cryo/coolant_table.hpp). Field order is the design-file / canonical-dump key order.
+// --------------------------------------------------------------------------------------------
+enum class CoolantFluidKind : std::uint8_t {
+  CoolProp,  ///< (a) HEOS pure liquid sampled by (T, P): "Water" (the shipped default), "Ethanol", "Methanol".
+  Incomp,    ///< (b) CoolProp incompressible fluid/solution ("MEG" + massFraction ⇒ INCOMP::MEG-30%).
+  Library,   ///< (c) native knot table from the cryo_props registry ("IPA", promoted from the E7 bath).
+  Custom,    ///< (d) constants + slopes about T0 (owner decision Q2, 2026-10-30).
+};
+
+inline constexpr const char* toString(CoolantFluidKind k) {
+  switch (k) {
+    case CoolantFluidKind::CoolProp: return "coolprop";
+    case CoolantFluidKind::Incomp: return "incomp";
+    case CoolantFluidKind::Library: return "library";
+    case CoolantFluidKind::Custom: return "custom";
+  }
+  return "coolprop";
+}
+
+/// The authored fluid. `name` is the CoolProp / registry name for kinds (a)–(c) and is unused by
+/// (d) (the optional `label` names a custom fluid). Custom (d): `\rho(T) = \rho_0 + \rho'(T-T_0)`,
+/// `c_p(T) = c_{p,0} + c_p'(T-T_0)`, `k(T) = k_0 + k'(T-T_0)`, `\mu(T) = \mu_0 e^{-b(T-T_0)}` with
+/// `b = muLogSlope` (the Andrade form — never crosses zero); every slope defaults to 0 so a
+/// constant-property fluid is the all-slopes-zero case; `h(T) = c_{p,0}(T-T_0) + \tfrac12 c_p'(T-T_0)^2`
+/// in closed form with `h(T_0) = 0`. Every optional is present-IFF authored.
+struct CoolantFluidSpec {
+  CoolantFluidKind kind{CoolantFluidKind::CoolProp};
+  std::string name{"Water"};
+  std::optional<double> massFraction;  ///< (b) solutions only; absent for a pure INCOMP fluid.
+  std::optional<double> T0;            ///< (d) reference temperature, K.
+  std::optional<double> rho0;          ///< (d) kg/m³ at T0.
+  std::optional<double> rhoSlope;      ///< (d) kg/(m³·K); absent ⇒ 0.
+  std::optional<double> cp0;           ///< (d) J/(kg·K) at T0.
+  std::optional<double> cpSlope;       ///< (d) J/(kg·K²); absent ⇒ 0.
+  std::optional<double> k0;            ///< (d) W/(m·K) at T0.
+  std::optional<double> kSlope;        ///< (d) W/(m·K²); absent ⇒ 0.
+  std::optional<double> mu0;           ///< (d) Pa·s at T0.
+  std::optional<double> muLogSlope;    ///< (d) 1/K on ln μ; absent ⇒ 0.
+  std::optional<double> freezeT;       ///< (d) authored freezing point, K.
+  std::optional<std::string> label;    ///< (d) display name.
+  bool operator==(const CoolantFluidSpec&) const = default;
+};
+
+/// The fluid's display / `ChannelFlowSpec::refrigerant` name: the CoolProp name verbatim for (a)
+/// (absent spec ⇒ "Water" byte for byte), CoolProp's own INCOMP syntax for (b)
+/// ("INCOMP::MEG-30%" / "INCOMP::Water"), the registry name for (c), `label` or "custom" for (d).
+inline std::string coolantFluidName(const CoolantFluidSpec& spec) {
+  switch (spec.kind) {
+    case CoolantFluidKind::CoolProp: return spec.name;
+    case CoolantFluidKind::Incomp: {
+      std::string s = "INCOMP::" + spec.name;
+      if (spec.massFraction.has_value()) {
+        // Percent with up to 6 significant decimals, trailing zeros trimmed ("30%", "32.5%").
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "%.6f", *spec.massFraction * 100.0);
+        std::string pct(buf);
+        while (!pct.empty() && pct.back() == '0') pct.pop_back();
+        if (!pct.empty() && pct.back() == '.') pct.pop_back();
+        s += "-" + pct + "%";
+      }
+      return s;
+    }
+    case CoolantFluidKind::Library: return spec.name;
+    case CoolantFluidKind::Custom: return spec.label.value_or("custom");
+  }
+  return spec.name;
+}
 
 /// E0 (uniform-h) station coolant reference (D-E13-13). Inlet ⇒ Tcoolant = the station inlet T
 /// (a 1×1 loop reproduces the plain plate byte-for-byte); Mean ⇒ (T_in + T(P, h_in + Q_est/ṁ))/2.
