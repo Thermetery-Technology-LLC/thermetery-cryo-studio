@@ -378,7 +378,7 @@ if(CRYO_BUILD_TESTS)
     ui/platelab/results_panel_model.cpp ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_region_editor_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
-  target_link_libraries(cryostudio_region_editor_model_test PRIVATE cryo_plate cryo_app)
+  target_link_libraries(cryostudio_region_editor_model_test PRIVATE cryo_plate cryo_app cryo_coolant)  # E15/M0: plate_panel_model.cpp → coolantLibrary()
   cryo_target_warnings(cryostudio_region_editor_model_test)
   cryo_fp_strict(cryostudio_region_editor_model_test)
   add_test(NAME "cryostudio::region_editor_model" COMMAND cryostudio_region_editor_model_test)
@@ -429,7 +429,7 @@ if(CRYO_BUILD_TESTS)
   # cryo_plate for the public cryo/plate/bath_outputs.hpp CHF tone constants (ui F1). Header-only,
   # but the include dir arrives with the link (cryo_app PRIVATE-links cryo_plate, so it does not
   # propagate the include path to this consumer).
-  target_link_libraries(cryostudio_results_panel_model_test PRIVATE cryo_app cryo_plate)
+  target_link_libraries(cryostudio_results_panel_model_test PRIVATE cryo_app cryo_plate cryo_coolant)  # E15/M0: plate_panel_model.cpp → coolantLibrary()
   cryo_target_warnings(cryostudio_results_panel_model_test)
   cryo_fp_strict(cryostudio_results_panel_model_test)
   add_test(NAME "cryostudio::results_panel_model" COMMAND cryostudio_results_panel_model_test)
@@ -1075,6 +1075,19 @@ if(CRYO_BUILD_TESTS)
                      "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_coolant_t4.json"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_coolant.cmake")
     set_tests_properties("cryostudio::plate_e2e_coolant_meg30" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    # The 600 W twin of the same fixture: the wall crosses MEG's Tmax (373.15 K) and the prep-owned
+    # remap must raise exactly COOLANT_TABLE_CEILING (acceptance (vii), the positive half).
+    add_test(NAME "cryostudio::plate_e2e_coolant_ceiling"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-m0-meg30-ceiling.design.json"
+                     "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_coolant_ceiling_t1.json"
+                     "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_coolant_ceiling_t4.json"
+                     -DEXPECT_CEILING=ON
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_coolant.cmake")
+    set_tests_properties("cryostudio::plate_e2e_coolant_ceiling" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 

@@ -28,7 +28,6 @@
 #include "cryo/cycle/cycle.hpp"               // solveSystem (pulls cryo_cycle/cryo_props — CoolProp lane only)
 #include "cryo/coolant_table.hpp"             // E15/M0: buildCoolantTable (the single-phase table builder)
 #include "cryo/plate/channels/satTable.hpp"   // makeSatInterp / SatInterp / SatSample (COOLPROP-free)
-#include "cryo/plate/channels/singlePhase/liquidTable.hpp"  // LiquidInterp (inlet-enthalpy anchor on an authored fluid)
 #include "cryo/plate/channels/supercritical/scTable.hpp"   // buildSupercriticalPropTable / ScPropsSource
 #include "cryo/plate/channels/supercritical/warnings.hpp"  // scSubcriticalPressure / scPropsRange
 #endif
@@ -307,17 +306,19 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
                                   std::to_string(*table.freezeT) + " K — the loop would be frozen."});
       return out;
     }
-    if (Tin < table.T.front() || Tin > table.T.back()) {
+    // Every builder lays its first knot at the span floor, so a table that passed the freeze check
+    // anchors at T_in exactly (T(h_in) = T_in off the low knot, the SAME rule as the Water path);
+    // a clipped floor above T_in cannot anchor the inlet and refuses.
+    if (table.T.front() != Tin || Tin > table.T.back()) {
       out.warnings.push_back({cryo::COOLANT_TABLE_INVALID, cryo::WarningSeverity::Critical,
                               "Coolant " + table.fluid + ": the inlet temperature " +
-                                  std::to_string(Tin) + " K lies outside the usable table span [" +
+                                  std::to_string(Tin) + " K is not the floor of the usable table span [" +
                                   std::to_string(table.T.front()) + ", " +
-                                  std::to_string(table.T.back()) + "] K."});
+                                  std::to_string(table.T.back()) + "] K — the inlet cannot be anchored."});
       return out;
     }
-    cryo::plate::LiquidInterp interp(table);
     cryo::PlateSimInput copied = input;
-    copied.channels->inletEnthalpy = interp.hAtT(Tin);  // == h.front() when the span starts at T_in
+    copied.channels->inletEnthalpy = table.h.front();
     out.input = std::move(copied);
     out.liquidTable = std::move(build.table);
     out.coolantDomeless = build.domeless;
