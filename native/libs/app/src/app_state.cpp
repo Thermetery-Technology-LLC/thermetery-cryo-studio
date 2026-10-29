@@ -19,6 +19,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "coolant_fluid_json.hpp"  // E15/M0: coolantFluidSpecToOjson (channels.fluid)
+
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
 #include "cryo/app/loadmap.hpp"     // totalPlatePower, carrySideLoadsWithDatum
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
@@ -161,6 +163,9 @@ ojson channelsToOjson(const PlateChannelsUI& ch) {
     j["phase"] = std::string(toString(ch.phase));
     j["inletTemperature"] = ch.inletTemperature;
   }
+  // E15/M0 (D-E15-4): the coolant fluid object rides after inletTemperature, present-IFF authored
+  // (absent ⇒ the shipped Water path; every pre-E15 design stays byte-identical).
+  if (ch.fluid.has_value()) j["fluid"] = coolantFluidSpecToOjson(*ch.fluid);
   // E7δ bath UI keys (runtime-only BathSpec re-derived from these). Emitted iff non-default; same
   // order + encoding as the web serializer (JSON.stringify) — bathSeal null mirrors inlet/outlet.
   if (!isDefaultBathConfig(ch)) {
@@ -1557,6 +1562,7 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
     plate.channels.source = ChannelsSource::Manual;
     // E7β singlePhase (default) or E7ζ supercritical; the derive hardcodes the fluid per phase.
     plate.channels.phase = preset->chPhase;
+    plate.channels.fluid.reset();  // E15/M0: presets clear (D-E15-11); the derive is fixed-Water
     plate.channels.inletTemperature = preset->chInletTemperature;
     plate.channels.mdotManual = preset->chMdot;
     plate.channels.inletPressureManual = preset->chInletPressure;
@@ -1824,6 +1830,12 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
                                                    : std::nullopt;
   activePlatePresentationProvenance_ = std::move(provenance);
   PlateRunRequest req{std::move(*input), started->token, std::nullopt, std::nullopt};
+  // E15/M0 (D-E15-4): hand the authored coolant to the prep ONLY on a single-phase channels run
+  // (the typed value persists across a phase switch but never reaches a two-phase or sc prep).
+  if (req.input.channels.has_value() &&
+      req.input.channels->phase.value_or(ChannelPhase::TwoPhase) == ChannelPhase::SinglePhase) {
+    req.coolantFluid = plate.channels.fluid;
+  }
   // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is
   // bound by the attached cycle, so the submit seam re-solves the CYCLE. AUTOMATIC (no toggle) when
   // wettedMode floodedPool ∧ channels.source fromCycle ∧ the pool spec resolved (fromCycle needs a
@@ -1981,7 +1993,8 @@ std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
   if (ui.phase == ChannelPhase::SinglePhase) {
     if (!(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return std::nullopt;
     ChannelFlowSpec spec;
-    spec.refrigerant = "Water";
+    // E15/M0 (D-E15-4): an authored coolant names the spec (its display name); absent ⇒ "Water".
+    spec.refrigerant = ui.fluid.has_value() ? coolantFluidName(*ui.fluid) : "Water";
     spec.mdotTotal = ui.mdotManual;
     spec.inletPressure = ui.inletPressureManual;
     spec.inletEnthalpy = 0;  // worker resolves from inletTemperature via the LiquidPropTable
@@ -2645,6 +2658,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.bathPouredBasis = cv.bathPouredBasis;
     ui.bathPouredValue = cv.bathPouredValue;
     ui.bathSeal = cv.bathSeal;
+    ui.fluid = cv.fluid;                   // E15/M0 coolant fluid (absent ⇒ Water)
     plate.channels = std::move(ui);
   }
 

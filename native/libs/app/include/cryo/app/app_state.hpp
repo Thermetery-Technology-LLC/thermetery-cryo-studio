@@ -131,6 +131,11 @@ struct PlateChannelsUI {
   std::string bathPouredBasis{"volume"};  ///< "volume" | "mass"
   double bathPouredValue{1e-5};       ///< m³ (basis "volume") or kg (basis "mass")
   std::optional<PortRegion> bathSeal;
+  /// E15/M0 (D-E15-4): the single-phase coolant fluid. Absent (default) ⇒ the shipped fixed-Water
+  /// sensible march byte for byte (`spec.refrigerant = "Water"`, no persisted key); present ⇒
+  /// effectiveChannelSpec names it and beginRunPlate hands the spec to the worker prep. Persisted
+  /// as `channels.fluid` after `inletTemperature`, present-IFF. Declared LAST (the arity rule).
+  std::optional<CoolantFluidSpec> fluid;
 };
 
 /// E12β/E12γ jet drive discriminant — the UI half of the engine's THREE-way `nozzleVelocity` XOR
@@ -483,6 +488,10 @@ struct PlateRunRequest {
   /// (exactly beginRunCycle's spec); `commandedChargeKg` mirrors effectiveFloodedSpec's source.
   std::optional<SystemSpec> coupledCycleSpec;
   std::optional<double> commandedChargeKg;
+  /// E15/M0 (D-E15-4): the channels card's authored coolant, present IFF the run is single-phase
+  /// with a non-default fluid; the submit seam hands it to SolverThread::submitPlateAuto whose
+  /// prep builds the table. Absent ⇒ the shipped Water prep, byte-identical. Declared LAST.
+  std::optional<CoolantFluidSpec> coolantFluid{};
 };
 
 /// E13/P2 (D-E13-17): the loop-of-plates run request. A SEPARATE path from PlateRunRequest (which

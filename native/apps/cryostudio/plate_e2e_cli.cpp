@@ -364,11 +364,13 @@ int runPlateE2eCommand(const Options& opts) {
     // supercritical | bath | flooded): a supercritical spec builds its dense CO2 table (or emits
     // the SC_SUBCRITICAL_PRESSURE refusal) and a nucleatePool bath builds its pool SatTable
     // instead of silently degrading (review contracts#1; cap-review MAJOR 1).
-    PlatePrepResult prepared = preparePlateRun(*props, *input);
+    PlatePrepResult prepared = preparePlateRun(
+        *props, *input, plateRun->coolantFluid.has_value() ? &*plateRun->coolantFluid : nullptr);
     solvedInput = prepared.input;
     cryo::PlateSimResult result = cryo::plate::simulatePlate(
         prepared.input, prepared.table, syncBackend.get(), {}, prepared.liquidTable,
         prepared.scTable);
+    remapCoolantWarnings(prepared, result.warnings);  // E15/M0: no-op on the Water path
     for (cryo::SimWarning& warning : prepared.warnings) {
       result.warnings.push_back(std::move(warning));
     }

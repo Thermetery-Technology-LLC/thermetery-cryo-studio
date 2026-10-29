@@ -112,6 +112,12 @@ void compoundSelectors() {
   opts.checkSlhxValidation = true;
   expect(opts, HeadlessCommand::SlhxValidation,
          "--check-slhx-validation selects the SLHX validation gate");
+  // E15/M0: the coolant property-source gate arm.
+  opts = {};
+  opts.checkCoolantTableIn = "fluid.json";
+  opts.checkCoolantTableOut = "table.json";
+  expect(opts, HeadlessCommand::CoolantTable,
+         "--check-coolant-table selects the coolant table gate");
 
   opts = {};
   opts.ws.dumpWorkshop = "scene.json";
@@ -133,6 +139,8 @@ void exactPrecedence() {
   opts.saveRtIn = "in.json";
   opts.checkTransientGoldens = true;
   opts.checkSlhxValidation = true;
+  opts.checkCoolantTableIn = "fluid.json";
+  opts.checkCoolantTableOut = "table.json";
   opts.runTransient = true;
   opts.runPlateHeadless = true;
   opts.dumpGraphLayout = "layout.json";
@@ -160,6 +168,10 @@ void exactPrecedence() {
   expect(opts, HeadlessCommand::SlhxValidation,
          "the SLHX validation gate precedes the transient march");
   opts.checkSlhxValidation = false;
+  // E15/M0: the coolant table gate sits between the SLHX gate and the march.
+  expect(opts, HeadlessCommand::CoolantTable,
+         "the coolant table gate precedes the transient march");
+  opts.checkCoolantTableIn.clear();
   expect(opts, HeadlessCommand::Transient, "the transient march precedes plate E2E");
   opts.runTransient = false;
   expect(opts, HeadlessCommand::PlateE2e, "plate E2E precedes every remaining command");

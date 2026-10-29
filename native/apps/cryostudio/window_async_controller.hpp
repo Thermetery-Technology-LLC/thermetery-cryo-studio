@@ -76,6 +76,8 @@ struct WindowPlateSubmission {
   /// load); absent ⇒ the byte-identical submitPlateAuto path.
   std::optional<cryo::SystemSpec> coupledCycleSpec;
   std::optional<double> commandedChargeKg;
+  /// E15/M0: the authored coolant (PlateRunRequest::coolantFluid), handed to submitPlateAuto.
+  std::optional<cryo::CoolantFluidSpec> coolantFluid{};
 };
 
 /// E13/P2: the loop run's submission — the shell routes it to SolverThread::submitPlateLoop.

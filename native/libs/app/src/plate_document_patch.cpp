@@ -368,6 +368,15 @@ void patchLoop(ojson& target, const ojson& desired) {
   patch.member(desired, "powerScales");
 }
 
+// E15/M0 (D-E15-4/11): the `channels.fluid` object — owned members in the serializer's key order
+// so a foreign member inside the block survives and a newly authored member lands at its anchor.
+void patchCoolantFluid(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"kind", "name", "massFraction", "T0", "rho0", "rhoSlope",
+                                          "cp0", "cpSlope", "k0", "kSlope", "mu0", "muLogSlope",
+                                          "freezeT", "label"};
+  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+
 void patchChannels(ojson& target, const ojson& desired) {
   OrderedPatch patch(target);
   static constexpr const char* kPrefixKeys[] = {
@@ -379,6 +388,7 @@ void patchChannels(ojson& target, const ojson& desired) {
   patch.member(desired, "correlation");
   patch.member(desired, "phase");
   patch.member(desired, "inletTemperature");
+  patch.object(desired, "fluid", patchCoolantFluid);  // E15/M0: after inletTemperature
   static constexpr const char* kBathKeys[] = {
       "bathFamily", "bathFluid", "bathPressure", "bathTemp", "bathPouredBasis",
       "bathPouredValue", "bathLoop"};

@@ -76,7 +76,8 @@ std::optional<WindowPlateSubmission> WindowAsyncController::beginPlateRun(
   if (!run.has_value()) return std::nullopt;
   // v0.5 (D-V5-2): carry the coupled routing decision through to the shell submit seam.
   return WindowPlateSubmission{std::move(run->input), run->token,
-                               std::move(run->coupledCycleSpec), run->commandedChargeKg};
+                               std::move(run->coupledCycleSpec), run->commandedChargeKg,
+                               std::move(run->coolantFluid)};
 }
 
 std::optional<WindowPlateLoopSubmission> WindowAsyncController::beginPlateLoopRun(

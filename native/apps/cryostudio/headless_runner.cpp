@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "builder_layout_cli.hpp"
+#include "coolant_table_cli.hpp"
 #include "credits.hpp"
 #include "cycle_cli.hpp"
 #include "headless_dispatch.hpp"
@@ -42,6 +43,8 @@ std::optional<int> runHeadlessCommand(const Options& opts) {
       return runTransientGoldensCommand(opts);
     case HeadlessCommand::SlhxValidation:
       return runSlhxValidationCommand(opts);
+    case HeadlessCommand::CoolantTable:
+      return runCoolantTableCommand(opts);
     case HeadlessCommand::BuilderLayout:
       return runBuilderLayoutCommand(opts);
     case HeadlessCommand::Workshop:

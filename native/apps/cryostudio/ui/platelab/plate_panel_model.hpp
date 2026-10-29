@@ -148,6 +148,9 @@ struct PlateChannelsValuePatch {
   /// E7β single-phase waterblock: the coolant-phase toggle + the single-phase inlet temperature.
   std::optional<cryo::ChannelPhase> phase;
   std::optional<double> inletTemperature;
+  /// E15/M0 (D-E15-4): the single-phase coolant fluid. The nested optional distinguishes "no
+  /// fluid edit" from "back to the Water default" (inner nullopt), the refrigerantManual pattern.
+  std::optional<std::optional<cryo::CoolantFluidSpec>> fluid;
 };
 
 struct PlateChannelsValueTransition {
@@ -222,6 +225,26 @@ struct ChannelsCardPresentation {
 ChannelsCardPresentation channelsCardPresentation(
     cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
     bool hasMesh, bool hasCycle);
+
+// E15/M0 (D-E15-4): the channels-card coolant selector model — every string lives here (the
+// renderer owns widget order only). One option per cryo::coolantLibrary() row, Water first with
+// `spec` ABSENT (selecting it clears `fluid` ⇒ the shipped path, present-IFF by construction);
+// an INCOMP solution row carries the kDefaultSolutionMassFraction. A custom spec (loaded from a
+// design file; the editor is M5) is never an option: coolantSelectorLabel names it in the combo
+// preview and the options stay selectable to leave it.
+struct CoolantSelectorOption {
+  std::string label;
+  std::optional<cryo::CoolantFluidSpec> spec;  ///< absent ⇒ the Water default (fluid cleared)
+};
+inline constexpr double kDefaultSolutionMassFraction = 0.3;
+std::vector<CoolantSelectorOption> coolantSelectorOptions();
+/// The combo preview for the current fluid: the matching option's label, "Custom: <label>" for a
+/// custom spec, or the spec's display name when it matches no registry row.
+std::string coolantSelectorLabel(const std::optional<cryo::CoolantFluidSpec>& fluid);
+/// True IFF `fluid` is an INCOMP solution (the mass-fraction field is mounted).
+bool coolantTakesMassFraction(const std::optional<cryo::CoolantFluidSpec>& fluid);
+/// The hint under the selector (the Water line keeps the E7β text byte for byte).
+std::string coolantSelectorHint(const std::optional<cryo::CoolantFluidSpec>& fluid);
 
 /// E7δ default poured amount (SI: m³ for "volume", kg for "mass") reseeded when the basis toggles
 /// (mass↔volume conversion needs the fluid density — solver knowledge, not a UI concern). Mirror

@@ -43,6 +43,7 @@ add_executable(cryostudio
   transient_cli.cpp
   transient_pool_context.cpp
   slhx_check_cli.cpp
+  coolant_table_cli.cpp
   plate_visualization.cpp
   gpu_window.cpp
   field_texture.cpp
@@ -144,6 +145,7 @@ target_link_libraries(cryostudio PRIVATE
   volk
   cryo_vulkan_headers
   cryo_plate   # simulatePlate + viz helpers (COOLPROP-free E0/E1; brings cryo_conduction/core/cycle)
+  cryo_coolant # E15/M0: the CoolProp-free coolant registry + custom/library tables (selector, --check-coolant-table)
   cryo_app)    # N5.1: AppState + demos + compile (graph→SystemSpec); COOLPROP-free, ctest-able
 
 # E1 in the app: when CoolProp is built, link the props lane so the app can build a saturation
@@ -395,7 +397,7 @@ if(CRYO_BUILD_TESTS)
     ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_plate_panel_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
-  target_link_libraries(cryostudio_plate_panel_model_test PRIVATE cryo_app cryo_plate)
+  target_link_libraries(cryostudio_plate_panel_model_test PRIVATE cryo_app cryo_plate cryo_coolant)
   cryo_target_warnings(cryostudio_plate_panel_model_test)
   cryo_fp_strict(cryostudio_plate_panel_model_test)
   add_test(NAME "cryostudio::plate_panel_model" COMMAND cryostudio_plate_panel_model_test)
@@ -678,6 +680,23 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::solver_thread" PROPERTIES LABELS "cpu;app")
 
   add_test(NAME "cryostudio::credits" COMMAND cryostudio --credits)
+
+  # E15/M0: --check-coolant-table on the CoolProp-FREE kinds (every build): the custom constant
+  # fluid and the library IPA table. Both verdict lines are pinned.
+  add_test(NAME "cryostudio::coolant_table_custom"
+           COMMAND cryostudio --check-coolant-table
+                   "${CMAKE_SOURCE_DIR}/tests/fixtures/coolant-custom-const.fluid.json"
+                   "${CMAKE_CURRENT_BINARY_DIR}/coolant_table_custom.json")
+  set_tests_properties("cryostudio::coolant_table_custom" PROPERTIES
+    LABELS "app"
+    PASS_REGULAR_EXPRESSION "coolant-table: ok=1 fluid=const-4000 n=64 Tsat=inf freezeT=none warnings=0")
+  add_test(NAME "cryostudio::coolant_table_ipa"
+           COMMAND cryostudio --check-coolant-table
+                   "${CMAKE_SOURCE_DIR}/tests/fixtures/coolant-ipa.fluid.json"
+                   "${CMAKE_CURRENT_BINARY_DIR}/coolant_table_ipa.json")
+  set_tests_properties("cryostudio::coolant_table_ipa" PROPERTIES
+    LABELS "app"
+    PASS_REGULAR_EXPRESSION "coolant-table: ok=1 fluid=IPA n=8 Tsat=300 freezeT=184.000000 warnings=0")
   set_tests_properties("cryostudio::credits" PROPERTIES LABELS "app")
 
   # Real window/device lifetime gate: basic loop, Workshop mount/unmount, interactive GPU-request
@@ -1044,6 +1063,30 @@ if(CRYO_BUILD_TESTS)
         LABELS "app;coolprop"
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
     endif()
+
+    # E15/M0 (D-E15-16): the coolant-fluid CLI gate — the MEG-30 % single-phase channels fixture
+    # through the store path with the authored CoolantFluidSpec, thread byte-replay 1 vs 4 and the
+    # dome-less warning shape (plate_e2e_coolant.cmake).
+    add_test(NAME "cryostudio::plate_e2e_coolant_meg30"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-m0-meg30-channels.design.json"
+                     "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_coolant_t1.json"
+                     "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_coolant_t4.json"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_coolant.cmake")
+    set_tests_properties("cryostudio::plate_e2e_coolant_meg30" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # E15/M0: --check-coolant-table on the MEG-30 % spec (CoolProp lane; the ok=1 verdict with the
+    # realized freeze point is the property-source gate artefact the status table pins).
+    add_test(NAME "cryostudio::coolant_table_meg30"
+             COMMAND cryostudio --check-coolant-table
+                     "${CMAKE_SOURCE_DIR}/tests/fixtures/coolant-meg30.fluid.json"
+                     "${CMAKE_CURRENT_BINARY_DIR}/coolant_table_meg30.json")
+    set_tests_properties("cryostudio::coolant_table_meg30" PROPERTIES
+      LABELS "app;coolprop"
+      PASS_REGULAR_EXPRESSION "coolant-table: ok=1 fluid=INCOMP::MEG-30% n=64")
 
     # App-side GPU wiring gate: the SAME plate-async byte compare with --plate-backend gpu.
     # ONE GPU backend is shared by the sync solve and the SolverThread async solve (injected —

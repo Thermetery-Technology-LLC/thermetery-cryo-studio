@@ -17,6 +17,9 @@ std::optional<HeadlessCommand> selectHeadlessCommand(const Options& opts) {
   // E10β: the fail-closed SLHX validation gate — a dedicated flag with no operands, disjoint
   // from every other family (same posture as TransientGoldens).
   if (opts.checkSlhxValidation) return HeadlessCommand::SlhxValidation;
+  // E15/M0: the coolant property-source gate — two operands, disjoint from every other family
+  // (same posture as SlhxValidation; selected before Transient / PlateE2e).
+  if (!opts.checkCoolantTableIn.empty()) return HeadlessCommand::CoolantTable;
   // E9/α: the transient command owns --run-transient / --dump-transient-json. Selected BEFORE
   // PlateE2e so its distinct flags never fall through to the steady plate runner.
   if (opts.runTransient || !opts.dumpTransientJson.empty()) return HeadlessCommand::Transient;

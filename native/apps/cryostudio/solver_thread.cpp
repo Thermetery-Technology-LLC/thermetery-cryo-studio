@@ -26,7 +26,9 @@
 #include "cryo/coupled/coupled.hpp"           // runCoupledPlate (v0.5 coupled solve-for-power — CoolProp lane)
 #include "cryo/coupled/plate_loop.hpp"        // E13/P2: runPlateLoop (loops of plates — CoolProp lane)
 #include "cryo/cycle/cycle.hpp"               // solveSystem (pulls cryo_cycle/cryo_props — CoolProp lane only)
+#include "cryo/coolant_table.hpp"             // E15/M0: buildCoolantTable (the single-phase table builder)
 #include "cryo/plate/channels/satTable.hpp"   // makeSatInterp / SatInterp / SatSample (COOLPROP-free)
+#include "cryo/plate/channels/singlePhase/liquidTable.hpp"  // LiquidInterp (inlet-enthalpy anchor on an authored fluid)
 #include "cryo/plate/channels/supercritical/scTable.hpp"   // buildSupercriticalPropTable / ScPropsSource
 #include "cryo/plate/channels/supercritical/warnings.hpp"  // scSubcriticalPressure / scPropsRange
 #endif
@@ -186,10 +188,9 @@ constexpr double kScMinSpanK = 60.0;
 // tHi = Tin + max(10, 1.5·ΣP/(ṁ·cp(Tin))).
 constexpr double kSpRangeMargin = 1.5;
 constexpr double kSpMinSpanK = 10.0;
-// liquidTable.ts buildLiquidPropTable constants (DEFAULT_N / TSAT_MARGIN_K / MIN_VALID_POINTS).
-constexpr int kSpTableN = 64;
-constexpr double kSpTsatMarginK = 0.5;
-constexpr int kSpMinValidPoints = 4;
+// liquidTable.ts buildLiquidPropTable constants (DEFAULT_N / TSAT_MARGIN_K / MIN_VALID_POINTS) now
+// live in cryo/coolant_table.hpp (kCoolantTableN / kCoolantTsatMarginK / kCoolantMinValidPoints)
+// beside the builder they parameterize (E15/M0).
 
 // Native-only (E14/M4): the source-body watts the single-phase / supercritical table span counts
 // in ΣP. A tagged component die carries ALL of its power as body power, so a design with a
@@ -209,58 +210,44 @@ double bodyPowerForTableSpan(const cryo::PlateSimInput& input) {
   return total;
 }
 
-// App-layer FAITHFUL port of liquidTable.ts buildLiquidPropTable (the engine module deliberately
-// has no builder — "buildLiquidPropTable stays worker/golden-side" — so the app worker owns this
-// build exactly as the web worker owns the TS one). Unlike the golden test's lossy mirror this
-// keeps ALL the source guards: the Tsat-read refusal, the lo>0 && hi>lo empty-range refusal, the
-// per-temperature props-failure ROW-DROP (all columns together, rows stay aligned), and the
-// ≥kSpMinValidPoints floor. Returns nullopt on any refusal; per the β-review contracts#1 dedup the
-// caller drops the reason (the engine dispatch emits the single terminal SP_PROPS_RANGE).
-std::optional<cryo::LiquidPropTable> buildAppLiquidPropTable(cryo::PropsAPI& props,
-                                                             const std::string& fluid, double tLo,
-                                                             double tHi, double pressure) {
-  double Tsat = 0;
-  try {
-    Tsat = props.props("T", "P", pressure, "Q", 0, fluid);
-  } catch (const std::exception&) {
-    return std::nullopt;  // TS: SP_PROPS_RANGE (dropped by the prep's dedup rule)
-  }
-  const double lo = tLo;
-  const double hi = std::min(tHi, Tsat - kSpTsatMarginK);
-  if (!(lo > 0) || !(hi > lo)) return std::nullopt;  // TS: empty liquid range after clamping
+// The former app-layer buildAppLiquidPropTable (the FAITHFUL port of liquidTable.ts
+// buildLiquidPropTable with every source guard) MOVED VERBATIM to cryo_props as the kind-(a) arm
+// of cryo::buildCoolantTable (libs/props/src/coolant_table.cpp, E15/M0 D-E15-2). The prep below
+// reaches it with {coolprop, channels.refrigerant} when no fluid is authored — the same call,
+// the same table, no warning (the β-review contracts#1 dedup: the engine dispatch emits the
+// single terminal SP_PROPS_RANGE).
 
-  cryo::LiquidPropTable t;
-  t.fluid = fluid;
-  t.pressure = pressure;
-  t.Tsat = Tsat;
-  for (int i = 0; i < kSpTableN; ++i) {
-    const double Ti = lo + ((hi - lo) * i) / (kSpTableN - 1);
-    try {
-      const double hi_ = props.props("H", "T", Ti, "P", pressure, fluid);
-      const double rhoi = props.props("D", "T", Ti, "P", pressure, fluid);
-      const double mui = props.props("V", "T", Ti, "P", pressure, fluid);
-      const double ki = props.props("L", "T", Ti, "P", pressure, fluid);
-      const double cpi = props.props("C", "T", Ti, "P", pressure, fluid);
-      t.T.push_back(Ti);
-      t.h.push_back(hi_);
-      t.rho.push_back(rhoi);
-      t.mu.push_back(mui);
-      t.k.push_back(ki);
-      t.cp.push_back(cpi);
-    } catch (const std::exception&) {
-      // Drop this grid point (all columns together so rows stay aligned) — the TS PropsError path.
+// E15/M0: the cp(T_in) read for the span estimate, per kind. HEOS/INCOMP go through the props
+// door by name; the CoolProp-free kinds read it off a minimum-span build of their own table.
+// Any failure ⇒ 0 (the minimum span still applies — the web PropsError catch).
+double coolantCpAtInlet(cryo::PropsAPI& props, const cryo::CoolantFluidSpec& spec, double Tin,
+                        double P) {
+  try {
+    switch (spec.kind) {
+      case cryo::CoolantFluidKind::CoolProp:
+        return props.props("C", "T", Tin, "P", P, spec.name);
+      case cryo::CoolantFluidKind::Incomp:
+        return props.props("C", "T", Tin, "P", P, cryo::coolantFluidName(spec));
+      case cryo::CoolantFluidKind::Library:
+      case cryo::CoolantFluidKind::Custom: {
+        const cryo::CoolantTableBuild probe =
+            cryo::buildCoolantTable(props, spec, P, Tin, Tin + kSpMinSpanK);
+        return probe.table.has_value() ? probe.table->cp.front() : 0.0;
+      }
     }
+  } catch (const std::exception&) {
+    // Mirror of the web PropsError catch — the minimum span still applies.
   }
-  if (static_cast<int>(t.T.size()) < kSpMinValidPoints) return std::nullopt;
-  return t;
+  return 0.0;
 }
 }  // namespace
 
 // 1:1 port of channelsPrep.ts prepareSinglePhaseRun (see solver_thread.hpp), except that ΣP also
-// counts source-body power when a body is a mesh-backed component (native-only, E14/M4). NEVER
-// throws.
+// counts source-body power when a body is a mesh-backed component (native-only, E14/M4), and
+// (E15/M0) an AUTHORED coolant fluid routes the build through its own kind. NEVER throws.
 SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
-                                            const cryo::PlateSimInput& input) {
+                                            const cryo::PlateSimInput& input,
+                                            const cryo::CoolantFluidSpec* fluid) {
   SinglePhasePrepResult out;
   out.input = input;
   // TS: channels absent OR phase !== 'singlePhase' ⇒ verbatim pass-through.
@@ -270,9 +257,14 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
     return out;
   }
   const cryo::ChannelFlowSpec& channels = *input.channels;
-  const std::string& fluid = channels.refrigerant;
+  // Absent ⇒ the shipped path: channels.refrigerant ("Water") through the HEOS arm.
+  cryo::CoolantFluidSpec spec;
+  if (fluid != nullptr) spec = *fluid;
+  else spec.name = channels.refrigerant;
+  const bool authored = fluid != nullptr;
   // Dedup (β-review contracts#1): every failure path returns a null table with NO warning — the
-  // engine dispatch (simulate.cpp) is the sole emitter of the one critical SP_PROPS_RANGE.
+  // engine dispatch (simulate.cpp) is the sole emitter of the one critical SP_PROPS_RANGE. An
+  // AUTHORED fluid additionally surfaces its builder's own COOLANT_* reason (prep warnings).
   if (!channels.inletTemperature.has_value() || !std::isfinite(*channels.inletTemperature)) {
     return out;
   }
@@ -287,21 +279,48 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
     // designs keep the rect-only span they shipped with).
     totalPower += bodyPowerForTableSpan(input);
     double dTest = 0;
-    try {
-      const double cpIn = props.props("C", "T", Tin, "P", P, fluid);
-      if (channels.mdotTotal > 0 && cpIn > 0) dTest = totalPower / (channels.mdotTotal * cpIn);
-    } catch (const std::exception&) {
-      // Mirror of the web PropsError catch — the minimum span still applies.
-    }
+    const double cpIn = coolantCpAtInlet(props, spec, Tin, P);
+    if (channels.mdotTotal > 0 && cpIn > 0) dTest = totalPower / (channels.mdotTotal * cpIn);
     const double tHi = Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest);
 
-    std::optional<cryo::LiquidPropTable> table = buildAppLiquidPropTable(props, fluid, Tin, tHi, P);
-    if (!table.has_value()) return out;  // build failed ⇒ null table, no warning (dedup)
-    // Resolve inletTemperature → inletEnthalpy off the built table's low knot (T(h_in) = T_in).
+    cryo::CoolantTableBuild build = cryo::buildCoolantTable(props, spec, P, Tin, tHi);
+    if (authored) {
+      for (cryo::SimWarning& w : build.warnings) out.warnings.push_back(std::move(w));
+    }
+    if (!build.table.has_value()) return out;  // build failed ⇒ null table (dedup on Water)
+    cryo::LiquidPropTable& table = *build.table;
+    if (!authored) {
+      // Resolve inletTemperature → inletEnthalpy off the built table's low knot (T(h_in) = T_in).
+      cryo::PlateSimInput copied = input;
+      copied.channels->inletEnthalpy = table.h.front();
+      out.input = std::move(copied);
+      out.liquidTable = std::move(build.table);
+      return out;
+    }
+    // Authored fluid (E15/M0): an inlet at or below the fluid's freezing point refuses
+    // (COOLANT_BELOW_FREEZE, D-E15-3); an inlet the clipped span cannot anchor refuses
+    // (COOLANT_TABLE_INVALID) rather than silently moving the inlet to the table floor.
+    if (table.freezeT.has_value() && Tin <= *table.freezeT) {
+      out.warnings.push_back({cryo::COOLANT_BELOW_FREEZE, cryo::WarningSeverity::Critical,
+                              "Coolant " + table.fluid + ": the inlet temperature " +
+                                  std::to_string(Tin) + " K is at or below the fluid's freezing point " +
+                                  std::to_string(*table.freezeT) + " K — the loop would be frozen."});
+      return out;
+    }
+    if (Tin < table.T.front() || Tin > table.T.back()) {
+      out.warnings.push_back({cryo::COOLANT_TABLE_INVALID, cryo::WarningSeverity::Critical,
+                              "Coolant " + table.fluid + ": the inlet temperature " +
+                                  std::to_string(Tin) + " K lies outside the usable table span [" +
+                                  std::to_string(table.T.front()) + ", " +
+                                  std::to_string(table.T.back()) + "] K."});
+      return out;
+    }
+    cryo::plate::LiquidInterp interp(table);
     cryo::PlateSimInput copied = input;
-    copied.channels->inletEnthalpy = table->h.front();
+    copied.channels->inletEnthalpy = interp.hAtT(Tin);  // == h.front() when the span starts at T_in
     out.input = std::move(copied);
-    out.liquidTable = std::move(table);
+    out.liquidTable = std::move(build.table);
+    out.coolantDomeless = build.domeless;
     return out;
   } catch (const std::exception&) {
     // Any props throw ⇒ no table; the dispatch emits the single terminal SP_PROPS_RANGE (dedup).
@@ -309,6 +328,40 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
     out.liquidTable.reset();
     return out;
   }
+}
+
+void remapCoolantWarnings(const PlatePrepResult& prep, std::vector<cryo::SimWarning>& warnings) {
+  if (!prep.coolantDomeless || !prep.liquidTable.has_value()) return;
+  const cryo::LiquidPropTable& table = *prep.liquidTable;
+  std::vector<cryo::SimWarning> kept;
+  kept.reserve(warnings.size());
+  for (cryo::SimWarning& w : warnings) {
+    if (w.code == "SP_HIGH_EXIT_DT") continue;  // its "subcooling to Tsat" has no meaning here
+    if (w.code == "SP_BOILING_ONSET") {
+      // couple.cpp spBoilingOnset renders "... peak wall temperature %.2f K crossed ..."; carry
+      // that number into the ceiling text when it parses, say "a channel wall" otherwise.
+      double peak = 0;
+      const std::string key = "peak wall temperature ";
+      const std::string::size_type at = w.message.find(key);
+      std::string peakText = "a channel wall temperature";
+      if (at != std::string::npos &&
+          std::sscanf(w.message.c_str() + at + key.size(), "%lf", &peak) == 1) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.2f", peak);
+        peakText = "peak wall temperature " + std::string(buf) + " K";
+      }
+      char ceil[64];
+      std::snprintf(ceil, sizeof(ceil), "%.2f", table.Tsat);
+      w.code = cryo::COOLANT_TABLE_CEILING;
+      w.severity = cryo::WarningSeverity::Warning;
+      w.message = "Single-phase coolant " + table.fluid + ": " + peakText +
+                  " crossed the fluid's property-validity ceiling T = " + ceil +
+                  " K — this fluid has no boiling model; the property fit is extrapolated past "
+                  "its range above the ceiling and h near the hottest bins is unqualified.";
+    }
+    kept.push_back(std::move(w));
+  }
+  warnings = std::move(kept);
 }
 
 // 1:1 port of channelsPrep.ts prepareSupercriticalRun (see solver_thread.hpp), except that ΣP also
@@ -413,7 +466,8 @@ SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
 
 // Unified channels/flooded prep dispatcher (see solver_thread.hpp). Mirror of engine.worker.ts
 // runPlate's phase dispatch. NEVER throws.
-PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input) {
+PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input,
+                                const cryo::CoolantFluidSpec* fluid) {
   PlatePrepResult out;
   if (input.channels.has_value()) {
     // EXHAUSTIVE phase switch (no default, -Werror=switch): a future ChannelPhase fails to compile
@@ -434,10 +488,11 @@ PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput
         // waterblock preset genuinely solves single-phase instead of degrading to E0 with
         // SP_PROPS_RANGE. A failed build still returns a null table and simulatePlate degrades
         // with the single terminal SP_PROPS_RANGE (the β-review contracts#1 dedup).
-        SinglePhasePrepResult sp = prepareSinglePhaseRun(props, input);
+        SinglePhasePrepResult sp = prepareSinglePhaseRun(props, input, fluid);
         out.input = std::move(sp.input);
         out.liquidTable = std::move(sp.liquidTable);
         out.warnings = std::move(sp.warnings);
+        out.coolantDomeless = sp.coolantDomeless;
         return out;
       }
       case cryo::ChannelPhase::TwoPhase: {
@@ -536,8 +591,12 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
       // Mirror of the single-phase prep's PropsError catch — the minimum span still applies.
     }
     const double tHi = Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest);
+    // E15/M0: the same HEOS arm as the plain prep, by name ({coolprop, inlet.fluid}); the loop's
+    // own `fluid` object is M1 (D-E15-11).
+    cryo::CoolantFluidSpec loopFluid;
+    loopFluid.name = inlet.fluid;
     std::optional<cryo::LiquidPropTable> table =
-        buildAppLiquidPropTable(props, inlet.fluid, Tin, tHi, P);
+        cryo::buildCoolantTable(props, loopFluid, P, Tin, tHi).table;
     if (!table.has_value()) {
       return refuse(std::string("preparePlateLoopRun('") + inlet.fluid +
                     "'): the liquid property table could not be built");
@@ -638,11 +697,13 @@ std::optional<SolverThread::Done> SolverThread::takeResult() {
 
 // -- plate-auto mailbox (N7) — sat table built on the worker ---------------------------------
 void SolverThread::submitPlateAuto(cryo::PlateSimInput input,
-                                    std::optional<cryo::app::EngineJobToken> token) {
+                                    std::optional<cryo::app::EngineJobToken> token,
+                                    std::optional<cryo::CoolantFluidSpec> fluid) {
   {
     std::lock_guard<std::mutex> lk(m_);
     pendingAutoInput_ = std::move(input);
     pendingAutoToken_ = token;
+    pendingAutoFluid_ = std::move(fluid);
     hasAutoJob_ = true;  // coalesce: overwrite any prior not-yet-started auto job
     busy_.store(true, std::memory_order_release);
     publishProgress(std::nullopt, {}, token);
@@ -988,6 +1049,7 @@ void SolverThread::run() {
 
     cryo::PlateSimInput autoJob;
     std::optional<cryo::app::EngineJobToken> autoToken;
+    std::optional<cryo::CoolantFluidSpec> autoFluid;  // E15/M0
 
     cryo::PlateSimInput coupledJob;
     cryo::SystemSpec coupledSpec;
@@ -1032,6 +1094,8 @@ void SolverThread::run() {
         doAuto = true;
         autoJob = std::move(pendingAutoInput_);
         autoToken = pendingAutoToken_;
+        autoFluid = std::move(pendingAutoFluid_);
+        pendingAutoFluid_ = std::nullopt;
         pendingAutoToken_ = std::nullopt;
         hasAutoJob_ = false;
       }
@@ -1190,10 +1254,12 @@ void SolverThread::run() {
           // (result.warnings.push(...prep.warnings)). preparePlateRun mirrors the web engine.worker
           // runPlate dispatch (channels-by-phase incl. E7ζ supercritical | flooded), so a
           // supercritical spec builds its sc table instead of silently E0-ing (review contracts#1).
-          PlatePrepResult prep = preparePlateRun(*p, autoJob);
+          PlatePrepResult prep =
+              preparePlateRun(*p, autoJob, autoFluid.has_value() ? &*autoFluid : nullptr);
           cryo::PlateSimResult res =
               cryo::plate::simulatePlate(prep.input, prep.table, conductionBackend(), onProgress,
                                          prep.liquidTable, prep.scTable);
+          remapCoolantWarnings(prep, res.warnings);  // E15/M0: no-op on the Water path
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
           publishEngineDesc();
           result = std::make_shared<cryo::PlateSimResult>(std::move(res));

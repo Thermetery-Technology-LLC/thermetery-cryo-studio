@@ -351,7 +351,7 @@ void submitPlateSubmission(ShellState& st, cryostudio::WindowPlateSubmission&& r
     st.solver.submitPlateCoupled(std::move(run.input), std::move(*run.coupledCycleSpec),
                                  run.commandedChargeKg, run.token);
   } else {
-    st.solver.submitPlateAuto(std::move(run.input), run.token);
+    st.solver.submitPlateAuto(std::move(run.input), run.token, std::move(run.coolantFluid));
   }
 }
 

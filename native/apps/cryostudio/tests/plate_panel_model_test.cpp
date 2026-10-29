@@ -718,6 +718,52 @@ int main() {
             phaseT.next.inletTemperature == 293.15,
         "value patch applies phase + inletTemperature (E7β)");
 
+  // ---- E15/M0 (D-E15-4): the coolant selector model + the fluid value patch ----
+  {
+    const std::vector<CoolantSelectorOption> options = coolantSelectorOptions();
+    check(options.size() == 13 && options.front().label == "Water (R718)" &&
+              !options.front().spec.has_value(),
+          "coolant selector: Water first with an ABSENT spec (the shipped default)");
+    bool megOk = false;
+    for (const CoolantSelectorOption& o : options) {
+      if (o.spec && o.spec->kind == cryo::CoolantFluidKind::Incomp && o.spec->name == "MEG") {
+        megOk = o.spec->massFraction == std::optional<double>(kDefaultSolutionMassFraction) &&
+                o.label == "MEG \xE2\x80\x94 ethylene glycol brine";
+      }
+    }
+    check(megOk, "coolant selector: the MEG row carries the 30 % default fraction + its label");
+    check(coolantSelectorLabel(std::nullopt) == "Water (R718)", "coolant label: absent ⇒ Water (R718)");
+    cryo::CoolantFluidSpec meg;
+    meg.kind = cryo::CoolantFluidKind::Incomp;
+    meg.name = "MEG";
+    meg.massFraction = 0.4;
+    check(coolantSelectorLabel(meg) == "MEG \xE2\x80\x94 ethylene glycol brine",
+          "coolant label: an INCOMP spec shows its registry label at any fraction");
+    check(coolantTakesMassFraction(meg) && !coolantTakesMassFraction(std::nullopt),
+          "coolant: the mass-fraction field mounts on a solution only");
+    cryo::CoolantFluidSpec custom;
+    custom.kind = cryo::CoolantFluidKind::Custom;
+    custom.label = "shop brine";
+    check(coolantSelectorLabel(custom) == "Custom: shop brine", "coolant label: Custom: <label>");
+    custom.label.reset();
+    check(coolantSelectorLabel(custom) == "Custom: unnamed fluid", "coolant label: unlabeled custom");
+    check(coolantSelectorHint(std::nullopt) == "Subcooled water inlet; the die temperature rises above it.",
+          "coolant hint: the Water line keeps the E7β text byte for byte");
+    // The value patch: set, no-op on equal, clear back to the default.
+    cryo::app::PlateChannelsUI fluidState;
+    PlateChannelsValuePatch setFluid;
+    setFluid.fluid.emplace(meg);
+    auto fT = reducePlateChannelsValuePatch(fluidState, setFluid);
+    check(fT.changed && fT.next.fluid == std::optional<cryo::CoolantFluidSpec>(meg),
+          "value patch applies the coolant fluid (E15/M0)");
+    check(!reducePlateChannelsValuePatch(fT.next, setFluid).changed,
+          "value patch: an equal coolant fluid is a no-op");
+    PlateChannelsValuePatch clearFluid;
+    clearFluid.fluid.emplace(std::nullopt);
+    auto cT = reducePlateChannelsValuePatch(fT.next, clearFluid);
+    check(cT.changed && !cT.next.fluid.has_value(), "value patch clears the coolant fluid (Water)");
+  }
+
   // bathPressureFloorNote flags below/near-floor pressures from the engine registry.
   check(bathPressureFloorNote("Water", 500.0).has_value() &&
             bathPressureFloorNote("Water", 800.0).has_value() &&

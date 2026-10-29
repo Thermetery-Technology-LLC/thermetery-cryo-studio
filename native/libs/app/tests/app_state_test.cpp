@@ -4872,6 +4872,127 @@ void heatRegionRoundTrips() {
   }
 }
 
+// E15/M0 (D-E15-4, acceptance (viii)): the `channels.fluid` object. A channels block without it
+// serializes byte-identically (absent ⇒ no key); an INCOMP spec round-trips with exactly
+// {kind, name, massFraction} after inletTemperature; a custom block with T0, four values and four
+// slopes round-trips; a malformed object ⇒ absent with the channels block otherwise loading; the
+// effective single-phase spec names the fluid; a preset clears it.
+void coolantFluidRoundTrips() {
+  // effectiveChannelSpec needs the port pair (the E1 rule); the sample-plate boxes.
+  const cryo::PortRegion kIn{cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.06, 0.008}}};
+  const cryo::PortRegion kOut{cryo::PortBox{{0.056, 0, 0}, {0.0585, 0.06, 0.008}}};
+  // Absent ⇒ no key.
+  {
+    AppState src;
+    src.plate.channels.enabled = true;
+    src.plate.channels.phase = ChannelPhase::SinglePhase;
+    const std::string json = src.serializeDesign();
+    check(json.find("\"fluid\"") == std::string::npos, "fluid: absent emits no key", json);
+  }
+  // INCOMP MEG-30 %: exactly those bytes after inletTemperature.
+  {
+    AppState src;
+    src.plate.channels.enabled = true;
+    src.plate.channels.phase = ChannelPhase::SinglePhase;
+    src.plate.channels.inlet = kIn;
+    src.plate.channels.outlet = kOut;
+    src.plate.channels.inletTemperature = 263.15;
+    cryo::CoolantFluidSpec meg;
+    meg.kind = cryo::CoolantFluidKind::Incomp;
+    meg.name = "MEG";
+    meg.massFraction = 0.3;
+    src.plate.channels.fluid = meg;
+    const std::string json = src.serializeDesign();
+    const std::string want =
+        "\"inletTemperature\": 263.15,\n      \"fluid\": {\n        \"kind\": \"incomp\",\n"
+        "        \"name\": \"MEG\",\n        \"massFraction\": 0.3\n      }";
+    check(json.find(want) != std::string::npos,
+          "fluid: MEG-30% emits exactly {kind,name,massFraction} after inletTemperature", json);
+    AppState re;
+    check(re.loadDesign(json).ok, "fluid: MEG design reloads");
+    check(re.plate.channels.fluid == std::optional<cryo::CoolantFluidSpec>(meg),
+          "fluid: MEG round-trips ==");
+    const std::optional<cryo::ChannelFlowSpec> spec = re.effectiveChannelSpec();
+    check(spec.has_value() && spec->refrigerant == "INCOMP::MEG-30%",
+          "fluid: the effective single-phase spec names INCOMP::MEG-30%");
+    AppState again;
+    check(again.loadDesign(json).ok && again.serializeDesign() == json,
+          "fluid: a second open -> save is byte-identical");
+  }
+  // Custom: T0, four values, four slopes (+ freezeT + label) round-trip.
+  {
+    AppState src;
+    src.plate.channels.enabled = true;
+    src.plate.channels.inlet = kIn;
+    src.plate.channels.outlet = kOut;
+    src.plate.channels.phase = ChannelPhase::SinglePhase;
+    cryo::CoolantFluidSpec c;
+    c.kind = cryo::CoolantFluidKind::Custom;
+    c.name = "custom";
+    c.T0 = 293.15;
+    c.rho0 = 1050;
+    c.rhoSlope = -0.6;
+    c.cp0 = 3600;
+    c.cpSlope = 4.5;
+    c.k0 = 0.42;
+    c.kSlope = 0.0005;
+    c.mu0 = 0.004;
+    c.muLogSlope = 0.03;
+    c.freezeT = 255;
+    c.label = "shop brine";
+    src.plate.channels.fluid = c;
+    const std::string json = src.serializeDesign();
+    check(json.find("\"muLogSlope\": 0.03") != std::string::npos, "fluid: custom slopes emitted", json);
+    AppState re;
+    check(re.loadDesign(json).ok, "fluid: custom design reloads");
+    check(re.plate.channels.fluid == std::optional<cryo::CoolantFluidSpec>(c),
+          "fluid: custom round-trips ==");
+    const std::optional<cryo::ChannelFlowSpec> spec = re.effectiveChannelSpec();
+    check(spec.has_value() && spec->refrigerant == "shop brine",
+          "fluid: custom spec is named by its label");
+    // Malformed (a custom block missing cp0) ⇒ absent, the channels block otherwise loads.
+    std::string doctored = json;
+    const std::string needle = "\"cp0\": 3600";
+    doctored.replace(doctored.find(needle), needle.size(), "\"cpX\": 3600");
+    AppState bad;
+    check(bad.loadDesign(doctored).ok, "fluid: malformed fluid still reloads the design");
+    check(!bad.plate.channels.fluid.has_value(), "fluid: malformed => absent");
+    check(bad.plate.channels.phase == ChannelPhase::SinglePhase && bad.plate.channels.enabled,
+          "fluid: the channels block otherwise loads");
+    const std::optional<cryo::ChannelFlowSpec> wspec = bad.effectiveChannelSpec();
+    check(wspec.has_value() && wspec->refrigerant == "Water", "fluid: absent => Water verbatim");
+  }
+  // An unknown kind ⇒ absent.
+  {
+    AppState src;
+    src.plate.channels.enabled = true;
+    src.plate.channels.phase = ChannelPhase::SinglePhase;
+    cryo::CoolantFluidSpec ipa;
+    ipa.kind = cryo::CoolantFluidKind::Library;
+    ipa.name = "IPA";
+    src.plate.channels.fluid = ipa;
+    std::string json = src.serializeDesign();
+    const std::string needle = "\"kind\": \"library\"";
+    json.replace(json.find(needle), needle.size(), "\"kind\": \"plasma\"");
+    AppState re;
+    check(re.loadDesign(json).ok && !re.plate.channels.fluid.has_value(),
+          "fluid: unknown kind => absent");
+  }
+  // Presets clear (D-E15-11): loading the waterblock preset drops an authored fluid.
+  {
+    AppState s;
+    cryo::CoolantFluidSpec ipa;
+    ipa.kind = cryo::CoolantFluidKind::Library;
+    ipa.name = "IPA";
+    s.plate.channels.fluid = ipa;
+    s.loadPlateDesignPreset("waterblock");
+    check(!s.plate.channels.fluid.has_value(), "fluid: a plate preset clears the authored coolant");
+    check(s.plate.channels.phase == ChannelPhase::SinglePhase,
+          "fluid: the waterblock preset is single-phase");
+  }
+}
+
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -4902,6 +5023,7 @@ void run() {
   bathUiKeysRoundTrip();
   bathLoopEmitAndCoercion();
   supercriticalPhaseRoundTrips();
+  coolantFluidRoundTrips();  // E15/M0
   meshImportDerivation();
   workshopSectionCoupling(designsDir);
   plateLoopPersistence();
@@ -4914,6 +5036,7 @@ void run() {
 }
 
 }  // namespace
+
 
 int main() {
   try {

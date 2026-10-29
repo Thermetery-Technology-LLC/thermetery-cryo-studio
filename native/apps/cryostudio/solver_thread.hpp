@@ -133,10 +133,16 @@ SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
 struct SinglePhasePrepResult {
   cryo::PlateSimInput input;
   std::optional<cryo::LiquidPropTable> liquidTable;  ///< nullopt ⇒ E0 (failed build / bad inputs).
-  std::vector<cryo::SimWarning> warnings;  ///< empty today (the dedup rule); kept for shape parity.
+  std::vector<cryo::SimWarning> warnings;  ///< empty on the Water path (the dedup rule); COOLANT_* on an authored fluid.
+  /// E15/M0 (D-E15-3): true IFF the table was built for a dome-less kind (INCOMP / library /
+  /// custom) — its Tsat is the validity ceiling and remapCoolantWarnings keys on it.
+  bool coolantDomeless{false};
 };
+// E15/M0 (D-E15-2/4): `fluid` is the channels card's authored CoolantFluidSpec; nullptr ⇒ the
+// shipped path — channels.refrigerant ("Water") through the HEOS arm, byte-identical.
 SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
-                                            const cryo::PlateSimInput& input);
+                                            const cryo::PlateSimInput& input,
+                                            const cryo::CoolantFluidSpec* fluid = nullptr);
 
 // Unified channels/flooded prep dispatcher — the native mirror of engine.worker.ts runPlate's
 // phase dispatch (review contracts#1). Both native app seams (the doAuto worker path and the
@@ -155,8 +161,19 @@ struct PlatePrepResult {
   std::optional<cryo::LiquidPropTable> liquidTable;     ///< E7β single-phase path.
   std::optional<cryo::SupercriticalPropTable> scTable;  ///< E7ζ supercritical path.
   std::vector<cryo::SimWarning> warnings;
+  bool coolantDomeless{false};  ///< E15/M0: carried from SinglePhasePrepResult (see there).
 };
-PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
+PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input,
+                                const cryo::CoolantFluidSpec* fluid = nullptr);
+
+// E15/M0 (D-E15-3): the prep-OWNED warning mapping for a dome-less coolant table, applied to the
+// solve's own warnings at BOTH seams (the doAuto worker path and the headless plate_e2e_cli sync
+// path) BEFORE the prep warnings are appended: SP_BOILING_ONSET (the closure's `peakWallT >
+// table.Tsat` test, unchanged) becomes COOLANT_TABLE_CEILING — the wall crossed the fluid's
+// property-validity ceiling, not a boiling point — and SP_HIGH_EXIT_DT (whose text names a
+// subcooling to Tsat) is dropped. A no-op unless prep.coolantDomeless (the Water path is
+// byte-identical). Exposed for cryostudio::solver_thread.
+void remapCoolantWarnings(const PlatePrepResult& prep, std::vector<cryo::SimWarning>& warnings);
 
 // E13/P2 (D-E13-14): the ONE table-build + inlet-resolution site for a loop of plates, beside
 // preparePlateRun because this TU owns buildAppLiquidPropTable. ONE table set per loop:
@@ -206,8 +223,10 @@ class SolverThread {
   // (rebuild-with-CoolProp message). Coalescing: replaces any not-yet-started auto job. The
   // legacy submit()/takeResult() solve path above is byte-preserved (the --solve-async gate is
   // the tripwire); optional source-token metadata is additive.
+  // E15/M0: `fluid` is the channels card's authored coolant (absent ⇒ the shipped Water path).
   void submitPlateAuto(cryo::PlateSimInput input,
-                       std::optional<cryo::app::EngineJobToken> token = std::nullopt);
+                       std::optional<cryo::app::EngineJobToken> token = std::nullopt,
+                       std::optional<cryo::CoolantFluidSpec> fluid = std::nullopt);
   // Poll (UI thread): the most recently finished plate-auto solve since the last call. Reuses
   // the Done shape (result + ownership token).
   std::optional<Done> takePlateAutoResult();
@@ -430,6 +449,7 @@ class SolverThread {
   bool hasAutoJob_{false};
   cryo::PlateSimInput pendingAutoInput_;
   std::optional<cryo::app::EngineJobToken> pendingAutoToken_;
+  std::optional<cryo::CoolantFluidSpec> pendingAutoFluid_;  ///< E15/M0 authored coolant (coalesces with the input).
   bool hasAutoResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneAutoResult_;
   std::optional<cryo::app::EngineJobToken> doneAutoToken_;
