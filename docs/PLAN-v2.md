@@ -1080,3 +1080,48 @@ into the boiling closure) with the one upgrade the jet-boiling literature actual
   population byte-frozen against `main@d260749`, proved with a dump-SHA matrix); new jet
   fixtures additive via the sanctioned missing-file path only; native-first, with the web twin
   landing before any jet golden exists.
+
+## Amendment 2026-10-30 — E15 PROPOSED: secondary coolant loop (pumped single-phase loop, fluid-agnostic)
+
+**E15 is PROPOSED** (not yet adopted): `docs/PLAN-E15-kickoff.md` (decisions D-E15-1..18;
+milestones α fluid source / β closed loop / γ evaporator-UA sink / δ Builder coupling / ε pump
+curve / ζ loop panel; status skeleton `docs/design/e15-coolant-loop-status.md`). Owner's
+objective (2026-10-30): the business builds large sub-ambient water-loop chillers, and neither the
+Builder nor the Plate Lab can represent the pumped secondary coolant between the chiller's
+evaporator and the cold plate without hand-iterating numbers between two panels. Owner's scope
+instruction, verbatim: *"It doesn't have to be brine; we should attempt to add most reasonable
+fluid, such as IPA, regular water, or custom fluid with set params."*
+
+- **What exists (audit in the kickoff, with file references).** The single-phase channel closure
+  (`libs/plate/src/channels/singlePhase/`) is already fluid-agnostic on a `LiquidPropTable`; its
+  feed hard-codes Water (`app_state.cpp:1937`) and the table builder is HEOS-only
+  (`solver_thread.cpp:219-256`). The E13/P2 loop of plates (`cryo/plate_loop.hpp`,
+  `coupled/src/plate_loop.cpp`, the `plate.loop` block, the Loop card) carries a coolant state
+  through stations but has no pump, lines, sink or inventory, and its fluid combo lists only the
+  refrigerant list. The cycle already models a secondary medium at the evaporator
+  (`EvaporatorThermal{UA, mediumInletT, mediumFlowCapacity}`, `singleStage.cpp:121-125`) — typed by
+  hand. Both "Apply to loop" paths write into the DX coldplate node; nothing writes to the
+  Evaporator part. CoolProp's incompressible backend (glycols, alcohol brines, salts, water, with
+  `T_freeze`) is compiled but unreachable through `PropsAPI`; isopropanol exists only as the E7
+  bath's 8-knot table.
+- **What E15 does.** ONE fluid door (`CoolantFluidSpec`: CoolProp liquid / incompressible solution
+  with mass fraction / native library table (IPA) / custom knots) resolving ONCE at prep into the
+  shipped `LiquidPropTable` — the determinism rule for properties: fixed knot count, built from
+  the spec only, the loop CoolProp-free, knots + SHA in the dump. The E13/P2 loop GROWS a trailing
+  optional `secondary{fluid, pump, lines, sink}`: the plate's coolant inlet becomes a DERIVED loop
+  state (pump → supply line → manifold → return line → sink → pump) closed on one scalar
+  (`T_{ret}`) by damped Picard with a data-deterministic mK exit (nothing differentiates through
+  it). Sinks in cost order: setpoint (today's authored inlet, the byte gate), evaporator-UA
+  (`hxHeatFlow`, the Builder's own evaluator), from-cycle (a `withThermalEvaporator` sibling of
+  `withImposedLoad`; `coupled.cpp` untouched). The Evaporator part becomes the receiving end of a
+  NEW apply verb; the DX apply verbs are untouched. Lines reuse `singlePhaseDP`/Churchill with the
+  coolant's `\rho, \mu`; pump fixed-flow first, curve-vs-system-curve by fixed-40 bisection later.
+- **Byte discipline.** Every input opt-in, absent ⇒ byte-identical; `(NO BUMP)` entries in both the
+  `types.hpp` ledger and `PLATE_LOOP_ENGINE_VERSION`'s; proved by SHA matrices over the committed
+  fixtures. Web untouched (`git diff --stat -- src` EMPTY per lane); the `loop` subtree is already
+  preserved raw.
+- **Open owner decisions** (kickoff § "Owner decisions needed before M1 starts"): extend `plate.loop`
+  vs a separate block; custom-fluid authoring as knots only; fixed-flow pump in M1 with the curve
+  in M4; the initial fluid library; standalone UA sink before the Builder binding.
+- **Preconditions recorded:** the CoolProp submodule is not checked out in this clone; the
+  toolchain is at `C:\cryo-toolchain` (CLAUDE.md says `D:`); no Node on the box.

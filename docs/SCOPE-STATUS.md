@@ -1,6 +1,6 @@
 # Scope status
 
-Current through 2026-10-28; the latest packaged release is Cryo Studio 0.10.0 (`88a0354`), and a
+Current through 2026-10-30; the latest packaged release is Cryo Studio 0.10.0 (`88a0354`), and a
 0.11.0 E14 Preview 1 pre-release (`ca4175e`) is also published. This page is the reading key for the
 repository's dated architecture and planning records. It does not create a roadmap.
 
@@ -27,6 +27,14 @@ must not be read as the current roadmap by themselves.
   final acceptance remains open (the DGX Spark interactive walkthrough and the owner's review of
   the lateral-protrusion boundary) as detailed in
   [the E14 status record](design/e14-load-placement-status.md).
+
+- **E15 secondary coolant loop is a PROPOSED epic** (`PLAN-E15-kickoff.md`, 2026-10-30): a
+  pumped single-phase loop between the chiller's evaporator and the cold plate with a
+  fluid-agnostic property source (water, glycol and alcohol brines through CoolProp's
+  incompressible backend, isopropanol from a native table, user-defined knots), grown out of the
+  E13/P2 loop of plates. It is design work only until its status record
+  ([e15-coolant-loop-status.md](design/e15-coolant-loop-status.md)) records adoption; the owner's
+  five decisions in the kickoff precede M1.
 
 - Adopted execution epics **E1–E5** and **E7–E10** are closed.
 - **E6 is an unadopted, unimplemented product draft.** It now proposes only RP-948-qualified
