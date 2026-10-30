@@ -83,22 +83,23 @@
         "temperature": 251.15
       },
       "fluid": {
-        "kind": "library",
-        "name": "IPA"
+        "kind": "incomp",
+        "name": "MCA",
+        "massFraction": 0.28
       },
       "lines": {
         "supply": {
           "length": 6,
-          "innerDiameter": 0.012
+          "innerDiameter": 0.019
         },
         "return": {
           "length": 6,
-          "innerDiameter": 0.012
+          "innerDiameter": 0.019
         }
       },
       "pump": {
         "kind": "fixedFlow",
-        "volumeFlow": 3.3333333333333333e-4
+        "volumeFlow": 5e-4
       },
       "sink": {
         "kind": "evaporatorUA",
@@ -149,8 +150,9 @@
       "phase": "singlePhase",
       "inletTemperature": 251.15,
       "fluid": {
-        "kind": "library",
-        "name": "IPA"
+        "kind": "incomp",
+        "name": "MCA",
+        "massFraction": 0.28
       }
     }
   }

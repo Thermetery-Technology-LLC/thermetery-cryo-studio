@@ -2,7 +2,7 @@
 # plate_e2e_loop_secondary_cycle.cmake — driver for the E15/M3 fromCycle CLI gate
 # (cryostudio::plate_e2e_loop_secondary_cycle).
 #
-# Runs the library-IPA fromCycle-sink loop fixture (the M1 loop — 20 L/min, 2 × 6 m of 12 mm
+# Runs the MCA-28 % brine fromCycle-sink loop fixture (the M1 loop — 30 L/min, 2 × 6 m of 19 mm
 # line — bound to a single-stage R404A chiller in the Builder graph: a 3 cm³/rev compressor, an
 # air condenser, a THERMAL Evaporator (UA 150 W/K) and a 7 K TXV) through the store path
 # (loadDesign → the cycle pre-solve the blocker demands → beginRunPlateLoop with the compiled
@@ -11,9 +11,9 @@
 # CRYO_HOST_THREADS=1 / --cpu-threads 1 and =4 / 4 and byte-compares the canonical loop dumps
 # (acceptance (vi): thread byte-replay), then asserts the dump's shape: the `secondary` block
 # carries the `cycle` readout, `closureIterations` is EXACTLY the pinned EXPECT_ITER (a realized
-# `==` pin), `closureConverged` true, no LOOP_CLOSURE_NOT_CONVERGED, the fluid is the library name,
-# and the 200 W plate still crosses IPA's 300 K validity ceiling (COOLANT_TABLE_CEILING on the
-# station — the M1 demo limitation, kept honest). The first run also carries
+# `==` pin), `closureConverged` true, no LOOP_CLOSURE_NOT_CONVERGED, the fluid is the demo brine,
+# and the 200 W plate stays inside the brine's validity range (NO COOLANT_TABLE_CEILING; owner
+# decision 2026-10-30: "We need a functional demo"). The first run also carries
 # --apply-loop-to-evaporator: the CLI applies the result into the Evaporator part, re-solves the
 # cycle and checks the ARCHITECTURE-v2 §1.2 energy invariant across the seam (acceptance (i),
 # exit 1 on a miss; the "OK" tokens are asserted here). Requires EXE, FIXTURE and EXPECT_ITER;
@@ -84,17 +84,17 @@ endforeach()
 if(NOT dump MATCHES "\"kind\":\"fromCycle\"")
   message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the spec echo does not carry the fromCycle sink")
 endif()
-if(NOT dump MATCHES "\"fluid\":\"IPA\"")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the dump does not name the library fluid IPA")
+if(NOT dump MATCHES "\"fluid\":\"INCOMP::MCA-28%\"")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the dump does not name the demo brine INCOMP::MCA-28%")
 endif()
 if(dump MATCHES "SP_BOILING_ONSET")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: SP_BOILING_ONSET leaked onto a dome-less table")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: SP_BOILING_ONSET leaked onto a dome-less brine table")
 endif()
-if(NOT dump MATCHES "COOLANT_TABLE_CEILING")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the 200 W plate crosses IPA's 300 K validity ceiling and must raise COOLANT_TABLE_CEILING on the station")
+if(dump MATCHES "COOLANT_TABLE_CEILING")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the functional demo must keep the plate wall inside the brine's property-validity range (COOLANT_TABLE_CEILING present)")
 endif()
 if(dump MATCHES "COOLANT_BELOW_FREEZE" OR dump MATCHES "COOLANT_FREEZE_MARGIN")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: no freeze row may fire ~69 K above IPA's freeze point")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: no freeze row may fire on the demo; the brine sits well above its freeze point")
 endif()
 
 # The REFUSAL arm (acceptance (iv)): the same design with the Evaporator part swapped for a DX

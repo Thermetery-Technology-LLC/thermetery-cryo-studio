@@ -2,16 +2,16 @@
 # plate_e2e_loop_secondary_ua.cmake — driver for the E15/M2 evaporator-UA CLI gate
 # (cryostudio::plate_e2e_loop_secondary_ua).
 #
-# Runs the library-IPA evaporatorUA-sink loop fixture (the M1 loop — 20 L/min, 2 × 6 m of 12 mm
+# Runs the MCA-28 % brine evaporatorUA-sink loop fixture (the M1 loop — 30 L/min, 2 × 6 m of 19 mm
 # line — with a 1.2 kW/K evaporator at -22 C = 251.15 K) through the store path (loadDesign →
 # beginRunPlateLoop → preparePlateLoopRun anchored at Tsat → runPlateLoop → the secondary driver's
 # damped Picard + secant closure → finishRunPlateLoop) at CRYO_HOST_THREADS=1 / --cpu-threads 1
 # and =4 / 4 and byte-compares the canonical loop dumps (acceptance (iv)/(vi): the iteration count
 # and every byte are thread-stable), then asserts the dump's shape: the `secondary` block carries
 # the UA fields, `closureIterations` is EXACTLY the pinned EXPECT_ITER (a realized `==` pin),
-# `closureConverged` true, no LOOP_CLOSURE_NOT_CONVERGED, the fluid is the library name, and the
-# 200 W plate still crosses IPA's 300 K validity ceiling (COOLANT_TABLE_CEILING on the station —
-# the M1 demo limitation, kept honest). Requires EXE, FIXTURE and EXPECT_ITER; OUT1/OUT2 are the
+# `closureConverged` true, no LOOP_CLOSURE_NOT_CONVERGED, the fluid is the demo brine, and the
+# 200 W plate stays inside the brine's validity range (NO COOLANT_TABLE_CEILING; owner
+# decision 2026-10-30: "We need a functional demo"). Requires EXE, FIXTURE and EXPECT_ITER; OUT1/OUT2 are the
 # two dump paths.
 # ============================================================================================
 if(NOT EXE OR NOT FIXTURE OR NOT EXPECT_ITER)
@@ -65,20 +65,20 @@ endforeach()
 if(NOT dump MATCHES "\"kind\":\"evaporatorUA\"")
   message(FATAL_ERROR "plate_e2e_loop_secondary_ua: the spec echo does not carry the evaporatorUA sink")
 endif()
-if(NOT dump MATCHES "\"fluid\":\"IPA\"")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: the dump does not name the library fluid IPA")
+if(NOT dump MATCHES "\"fluid\":\"INCOMP::MCA-28%\"")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: the dump does not name the demo brine INCOMP::MCA-28%")
 endif()
 if(dump MATCHES "SP_BOILING_ONSET")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: SP_BOILING_ONSET leaked onto a dome-less table")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: SP_BOILING_ONSET leaked onto a dome-less brine table")
 endif()
-if(NOT dump MATCHES "COOLANT_TABLE_CEILING")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: the 200 W plate crosses IPA's 300 K validity ceiling and must raise COOLANT_TABLE_CEILING on the station")
+if(dump MATCHES "COOLANT_TABLE_CEILING")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: the functional demo must keep the plate wall inside the brine's property-validity range (COOLANT_TABLE_CEILING present)")
 endif()
 if(dump MATCHES "COOLANT_BELOW_FREEZE" OR dump MATCHES "COOLANT_FREEZE_MARGIN")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: no freeze row may fire 67 K above IPA's freeze point")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: no freeze row may fire on the demo; the brine sits well above its freeze point")
 endif()
-if(NOT dump MATCHES "\"freezeT\":184\.0")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: the library table's freezeT (184 K) is not in the dump")
+if(NOT dump MATCHES "\"freezeT\":234.17")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_ua: the MCA-28% table's freezeT (234.17 K) is not in the dump")
 endif()
 
 # The capability REFUSAL arm (acceptance (ii), UA → 0): the same design with UA = 1e-6 W/K must

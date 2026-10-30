@@ -1080,7 +1080,7 @@ if(CRYO_BUILD_TESTS)
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
     endif()
 
-    # E15/M2 (D-E15-7(b)/9): the evaporator-UA CLI gate — the same IPA loop with a 1.2 kW/K
+    # E15/M2 (D-E15-7(b)/9): the evaporator-UA CLI gate — the same MCA-28 % brine loop with a 1.2 kW/K
     # evaporator at -22 C through the store path, the closure's iteration count pinned `==`
     # (EXPECT_ITER, a realized value read on the gating box), thread byte-replay 1 vs 4, the
     # dump shape, and the UA → 0 refusal arm (plate_e2e_loop_secondary_ua.cmake).
@@ -1098,7 +1098,7 @@ if(CRYO_BUILD_TESTS)
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
     endif()
 
-    # E15/M3 (D-E15-7(c)/10): the fromCycle CLI gate — the IPA loop bound to a single-stage R404A
+    # E15/M3 (D-E15-7(c)/10): the fromCycle CLI gate — the MCA-28 % brine loop bound to a single-stage R404A
     # chiller with a thermal Evaporator through the store path, the cycle re-solved per closure
     # iterate, the iteration count pinned `==` (EXPECT_ITER, a realized value read on the gating
     # box), thread byte-replay 1 vs 4, --apply-loop-to-evaporator + the energy-invariant seam
