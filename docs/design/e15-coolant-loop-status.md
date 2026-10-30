@@ -19,24 +19,24 @@ with `-DCRYO_GLSLANG=OFF`; MSVC 14.51 via preset `ci-msvc`. No Node, so `gates:w
 
 | Item | State | Evidence |
 |---|---|---|
-| D-E15-1 extend `plate.loop` / `PlateLoopSpec::secondary{}` (owner Q1 answered 2026-10-30: trailing field) | not started | |
+| D-E15-1 extend `plate.loop` / `PlateLoopSpec::secondary{}` (owner Q1 answered 2026-10-30: trailing field) | **M1 done** | `cryo/plate_loop.hpp` `PlateLoopSpec::secondary{}` declared last; `runPlateLoop`/`runPlateLoopWith` dispatch on `has_value()` (`plate_loop.cpp`); M1 row (i) |
 | D-E15-2 `CoolantFluidSpec` → one `LiquidPropTable`; table built once at prep; CoolProp-free loop; custom = constants + slopes (owner Q2, 2026-10-30) | **M0 done** | `cryo/plate_loop.hpp` CoolantFluidSpec; `cryo/coolant_table.hpp` buildCoolantTable (cryo_props) + cryo_coolant (CoolProp-free registry/IPA/custom); M0 rows (i)–(vi) |
 | D-E15-3 `Tsat` = validity ceiling for dome-less fluids; `freezeT` trailing optional | **M0 done (amended)** | `LiquidPropTable::freezeT` last; ceiling = the fluid's validity bound (recorded deviation); `remapCoolantWarnings`; M0 rows (ii), (vii) |
 | D-E15-4 channels-card fluid selector; `channels.fluid` present-IFF | **M0 done** | `PlateChannelsUI::fluid`, `channelsToOjson` after `inletTemperature`, `design_file.cpp` parse, `patchCoolantFluid`; selector strings in `plate_panel_model`; M0 row (viii), `cryostudio::plate_panel_model` |
-| D-E15-5 topology pump → supply → manifold → return → sink | not started | |
-| D-E15-6 lines via `singlePhaseDP` with coolant `\rho, \mu`; fixed two-pass mean state | not started | |
-| D-E15-7 sinks: setpoint / evaporatorUA / fromCycle | not started | |
-| D-E15-8 pump fixed flow (M1), curve + fixed-40 bisection (M4), pump heat opt-in (owner Q3) | not started | |
-| D-E15-9 closure: one unknown `T_{ret}`, damped Picard + secant, cap 20, mK data-deterministic exit | not started | |
+| D-E15-5 topology pump → supply → manifold → return → sink | **M1 done** | `libs/coupled/src/secondary_loop.cpp`: chillerOut → supply line → the shipped manifold (inner spec, `secondary` reset) → return line → sink; datum = authored `inlet.pressure` as the pump discharge (recorded deviation); M1 rows (ii), (v) |
+| D-E15-6 lines via `singlePhaseDP` with coolant `\rho, \mu`; fixed two-pass mean state | **M1 done** | `libs/coupled/src/secondary_lines.hpp` (header-only, CoolProp-free, under the determinism-guard glob): two passes, `q = heatGain + UA(T_{amb} - \bar T)`, Re / regime / volume / mass; M1 rows (ii)–(iv), (vii) |
+| D-E15-7 sinks: setpoint / evaporatorUA / fromCycle | **M1: setpoint** | `SinkSpec{kind, supplyT?, UA?, Tsat?}`; all three kinds parse/persist; `evaporatorUA` / `fromCycle` refuse (`LOOP_SPEC_INVALID` + pinned blocker strings) until M2/M3; `coupled::secondary_loop` refusal arms, `app::secondary_loop_config` |
+| D-E15-8 pump fixed flow (M1), curve + fixed-40 bisection (M4), pump heat opt-in (owner Q3) | **M1: fixed flow** | `PumpSpec{kind, mdot?, volumeFlow?, a0..a2?, efficiency?, heatToFluid?}`; `volumeFlow` converted once at the table's low knot (`mdot == volumeFlow \cdot \rho_0` pinned `==`); hydraulic / shaft power reported; `curve` and `heatToFluid = true` refuse until M4 (recorded deviation); M1 row (viii) |
+| D-E15-9 closure: one unknown `T_{ret}`, damped Picard + secant, cap 20, mK data-deterministic exit | **M1: trivial fixed point** | setpoint sink ⇒ the supply state is independent of `T_{ret}` ⇒ ONE manifold evaluation IS the fixed point: `closureIterations == 1`, `closureConverged == true` pinned (`coupled::secondary_loop`, the fixture dump); the Picard / secant machinery lands with the evaporatorUA sink (M2) |
 | D-E15-10 Builder coupling targets the Evaporator part; `withThermalEvaporator`; `coupled.cpp` untouched | not started | |
-| D-E15-11 design-file keys after `inlet`; sub-object all-or-nothing; patch chain; presets clear | not started | |
-| D-E15-12 no bump; `(NO BUMP)` entries in `types.hpp` and `plate_loop.hpp` | **M0 half done** | `types.hpp` E15/M0 entry present; `NATIVE_ENGINE_VERSION` native-0.3.0 unchanged; the `plate_loop.hpp` entry is M1's (the loop engine is untouched at M0) |
-| D-E15-13 present-IFF `PlateLoopResult::secondary{}`; canonical dump learns it | not started | |
-| D-E15-14 E0 stations: `Tcoolant` derived, `hCoolant` authored (boundary) | not started | |
+| D-E15-11 design-file keys after `inlet`; sub-object all-or-nothing; patch chain; presets clear | **M1 done** | `libs/core/src/secondary_loop_json.hpp` (lines / pump / sink parse + write; fluid = M0's parser), `parseLoopConfig` / `loopToOjson` (app_state.cpp), `patchLoop` four `patch.object` slots between `inlet` and `e0Reference`; M1 row (ix) |
+| D-E15-12 no bump; `(NO BUMP)` entries in `types.hpp` and `plate_loop.hpp` | **M1 done** | `types.hpp` E15/M0 + E15/M1 entries; `plate_loop.hpp` E15/M1 entry beside `PLATE_LOOP_ENGINE_VERSION`; `NATIVE_ENGINE_VERSION` native-0.3.0, `COUPLED_ENGINE_VERSION` coupled-0.9.0, `PLATE_LOOP_ENGINE_VERSION` plate-loop-0.1.0 unchanged; M1 row (xi) |
+| D-E15-13 present-IFF `PlateLoopResult::secondary{}`; canonical dump learns it | **M1 done** | `SecondaryLoopResult` declared last on `PlateLoopResult`, post-assigned; present IFF the spec opted in AND validation passed (recorded deviation: absent on a refusal, partial on cancel / failure); `canonicalPlateLoop{Spec,Result}Json` learn `secondary` (`cryostudio::plate_cli_json` pins the key set); `tableHash` = the shared `liquidTableKnotHash` |
+| D-E15-14 E0 stations: `Tcoolant` derived, `hCoolant` authored (boundary) | **M1 done** | the driver hands the supply state to the shipped `marchBranch`, which sets `Tcoolant = tRef` exactly as before; `hCoolant` untouched; `coupled::secondary_loop` (a) runs the real sample plate as an E0 station (Tmax 312.86350730890967 K bit-equal to the plain loop) |
 | D-E15-15 loop panel sections; strings in `loop_panel_model` | not started | |
-| D-E15-16 CLI flags + ctests per milestone | **M0 done** | `--check-coolant-table`; `props::{incomp_table,custom_table,library_ipa}`, `cryostudio::{coolant_table_meg30,coolant_table_custom,coolant_table_ipa,plate_e2e_coolant_meg30}` |
-| D-E15-17 determinism (grep guards, thread replay, table SHA in dump) | **M0 done** | `plate::determinism_guard` + `cryostudio::determinism_guard` green; thread byte-replay row (ix); `knotHashFnv1a64` in the table dump (recorded deviation: FNV, not SHA) |
-| D-E15-18 non-goals held (two-phase, transient, graph parts, web) | **M0 held** | `git diff --stat -- src` EMPTY; `singlePhase/*.cpp` untouched (`git diff --stat -- native/libs/plate/src/channels/singlePhase` EMPTY) |
+| D-E15-16 CLI flags + ctests per milestone | **M1 done** | M1: no new flag (`--run-plate-loop` / `--dump-plate-loop-json` carry the `secondary` block); `coupled::secondary_loop` (inside the CoolProp guard, recorded deviation), `app::secondary_loop_config`, `cryostudio::plate_e2e_loop_secondary_setpoint`. M0: `--check-coolant-table`; `props::{incomp_table,custom_table,library_ipa}`, `cryostudio::{coolant_table_meg30,coolant_table_custom,coolant_table_ipa,plate_e2e_coolant_meg30}` |
+| D-E15-17 determinism (grep guards, thread replay, table SHA in dump) | **M1 done** | `coupled::determinism_guard` green with `secondary_loop.cpp` + `secondary_lines.hpp` in its glob; `cryostudio::plate_e2e_loop_secondary_setpoint` byte-replays threads 1 vs 4; the result's `tableHash` is `liquidTableKnotHash` (FNV-1a 64, shared with the M0 CLI dump); M1 row (x) |
+| D-E15-18 non-goals held (two-phase, transient, graph parts, web) | **M1 held** | M1: `SECONDARY_LOOP_SINGLE_PHASE_ONLY` refuses a two-phase inlet; `git diff --stat -- src` EMPTY; `coupled.cpp` / `singlePhase/*.cpp` untouched. M0: `git diff --stat -- src` EMPTY; `singlePhase/*.cpp` untouched (`git diff --stat -- native/libs/plate/src/channels/singlePhase` EMPTY) |
 
 ## M0 (α) — fluid source
 
@@ -61,22 +61,27 @@ below was read from a run on this box; `git diff --stat -- src` is EMPTY.
 
 ## M1 (β) — closed loop, lines, fixed-flow pump, setpoint sink
 
+Lane landed 2026-10-30 on `claude/beta-secondary-loop-f36275` (worktree cut from the M0 head
+`7d1a7f1`; build `dev-w64devkit-full`, `-DCRYO_GLSLANG=OFF`, CoolProp submodule `ba21c74f`,
+w64devkit GCC 16.1). Every number below was read from a run on this box; `git diff --stat -- src`
+is EMPTY.
+
 | Item | State | Evidence |
 |---|---|---|
-| (i) absent ⇒ byte-identical; degenerate secondary ⇒ plain-loop subtree bytes, 1 iteration | not started | |
-| (ii) series exact rise with line gains ≤ 1e-9 K | not started | |
-| (iii) line ΔP == `singlePhaseDP` 1e-12; hand Darcy 2 % | not started | |
-| (iv) inventory `==` | not started | |
-| (v) manifold pressure == pump datum − supply drop | not started | |
-| (vi) freeze margin warn / refuse | not started | |
-| (vii) laminar disclosure on MPG, none on Water | not started | |
-| (viii) cancel + failure shapes | not started | |
-| (ix) design-file round-trip, sub-object rule, presets, stale clear | not started | |
-| (x) thread byte-replay, rerun, `coupled::determinism_guard` | not started | |
-| (xi) `(NO BUMP)` entries present | not started | |
-| Adversarial review before the [F] gate | not started | |
-| Gate command green | not started | |
-| Demo numbers recorded (MEG 30 %, 20 L/min, 2 × 6 m, −15 °C) | not started | |
+| (i) absent ⇒ byte-identical; degenerate secondary ⇒ plain-loop subtree bytes, 1 iteration | **done** | SHA-256 of `--open <fixture> --plate-use-sample --run-plate-loop --dump-plate-loop-json` BEFORE (base `7d1a7f1`, built on this box before the first edit) and AFTER (final tree), identical: `plate-e13-loop-2x1` `43c38881cc227567cff04e32006c643dab1f566cbe6f1b1941be0e3a2d40397f` (1,435,294 B), `plate-e13-loop-series-e0` `55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0` (1,189,341 B) — the M0 record's values. `coupled::secondary_loop` (a): a 1 × 2 E0 loop on the REAL sample plate (CPU conduction, synthetic constant-cp table) with `{sink setpoint 300 K == the authored inlet T, pump fixedFlow 0.05 == mdotTotal, no lines}` reproduces the plain loop's `branches` / `mixedExit` / `totalDuty` subtree field-for-field (every station state, duty, dP, `Tmax` / `TbaseAvg` / `Rjc` / iterations, the f32 field `bitEqualF32`, warnings verbatim) with `secondary.closureIterations == 1` (`==`), `closureConverged`, the plain run carrying NO `secondary` block; `runSecondaryLoop` ≡ `runPlateLoop(secondary)` bit for bit. Realized: totalDuty 400 W, Tmax 312.86350730890967 K, 2 solves. `coupled::plate_loop` PASS unchanged. |
+| (ii) series exact rise with line gains ≤ 1e-9 K | **done** | `coupled::secondary_loop` (b): 1 × 1 E0 station, `Q = 200` W, `\dot m = 0.05`, `c_p = 4000`, supply line 6 m / 12 mm with `q_{gain} = 40` W, return line with 80 W: `T_{sup} - T_{set} = 0.2` K and `T_{ret} - T_{sup} = 1.4` K both within 1e-9 K (realized `T_{sup}` 300.20000000000005, `T_{ret}` 301.59999999999997); `sinkDuty = Q + q_{sup} + q_{ret} = 320` W to 1e-9 rel; the authored gains ride back verbatim. |
+| (iii) line ΔP == `singlePhaseDP` 1e-12; hand Darcy 2 % | **done** | (c): at `Re = 10^5` (`\dot m = 0.94247779607693782` kg/s in 12 mm, `\mu = 10^{-3}`), `lineDrops.supply` == `singlePhaseDP(\dot m, line, \rho(\bar T), \mu(\bar T))` recomputed in the test at the reported `lineMeanTemperature` to 1e-12 rel; realized 322947.9645293575 Pa vs hand Darcy–Weisbach with a 30-iteration Colebrook `f = 0.018639607130237337` giving 323604.29045550927 Pa — 0.20 % apart (gated 2 %); the reported `Re` is `10^5` to 1e-9 rel; no `LINE_LAMINAR`. |
+| (iv) inventory `==` | **done** | (d): a 1 × 2 channels-mock loop (two channels of 1.5e-5 and 2.5e-5 m³ per station) reports `plateVolume == \sum` station channel volumes (`==`, 8e-5 m³), `lineVolume == V_{sup} + V_{ret}` (`==`), and `totalMass == \rho_{sup} V_{sup} + \rho_{ret} V_{ret} + \rho_{plate} V_{plate}` (`==`, every ρ read back through `LiquidInterp` at the reported mean states; the constant-density table interpolates to exactly 1000). |
+| (v) manifold pressure == pump datum − supply drop | **done** | (b): `pumpDischargeP == inlet.pressure` (3e5), station 1's `inlet.pressure == pumpDischargeP - lineDrops.supply` EXACTLY, `supply.pressure` is that value, `pumpDP == \Delta P_{sup} + dP_{common} + \Delta P_{ret}`, `ret.pressure == chillerOut.pressure == pumpDischargeP - pumpDP` (`==`). |
+| (vi) freeze margin warn / refuse | **done** | (i) on the REAL `INCOMP::MEG-30%` table (`freezeT` realized `258.57422213921586` K, the M0 pin): setpoint `T_{freeze} + 3` ⇒ `ok`, exactly ONE `COOLANT_FREEZE_MARGIN`, `freezeMarginK == 3.0` to 1e-9, `freezeT` carried; setpoint `== T_{freeze}` ⇒ `ok == false`, exactly ONE `COOLANT_BELOW_FREEZE`, `plateSolves == 0` (refused before any solve); `T_{freeze} + 8` ⇒ no margin row. The same refusal on a hand-built table (`freezeT` 300 K) in (g). Prep-level (solver_thread.cpp): a setpoint at or below `freezeT` refuses with `COOLANT_BELOW_FREEZE` as the FIRST row (the −15 °C demo below). |
+| (vii) laminar disclosure on MPG, none on Water | **done** | (j): `INCOMP::MPG-40%` at 253 K, 2 × 6 m of 12 mm at 0.05 kg/s ⇒ `Re_{sup} = 114.12034043506009` (< 2300), both lines `laminar`, exactly TWO `LINE_LAMINAR` rows, `\Delta P_{sup}` 26104.308295800329 Pa (and a 0.418 K freeze margin ⇒ `COOLANT_FREEZE_MARGIN`); HEOS Water at 293.15 K, same lines ⇒ `Re_{sup} = 5296.8710969963577` (turbulent), no `LINE_LAMINAR`, no `freezeT` (the M0 kind-(a) deviation). |
+| (viii) cancel + failure shapes | **done** | (f): a cancel polled before station 2 of a 1 × 3 loop ⇒ `cancelled == true`, `ok == false`, `error == "cancelled"`, `plateSolves == 1`, ONE station retained, `secondary` present with the supply line evaluated (`lineDrops.supply > 0`, `lineHeatGain.supply == 40`), `closureConverged == false`, nothing downstream booked; a station failure ⇒ `error` `b1/b1s2: boom`, `plateSolves == 2`, one `LOOP_STATION_FAILED`, `secondary` present, `closureConverged == false`. (g) refusals (two-phase inlet ⇒ `SECONDARY_LOOP_SINGLE_PHASE_ONLY`; no table ⇒ `LOOP_TABLE_MISSING`; evaporatorUA / fromCycle sinks, no `supplyT`, pump curve, `heatToFluid`, `mdot = 0`, a line without a diameter, `uaAmbient` without `tAmbient` ⇒ `LOOP_SPEC_INVALID`) all `plateSolves == 0`, `secondary` ABSENT. (h): `volumeFlow` 1e-4 m³/s ⇒ `mdot == 10^{-4} \cdot \rho_0` (`==`), the manifold ran at it, `pumpShaftW == pumpHydraulicW / 0.5`; no pump block ⇒ the authored ṁ; an ambient-UA line gains `UA (T_{amb} - \bar T)` with `\bar T` the pass-1 mean (1e-9). |
+| (ix) design-file round-trip, sub-object rule, presets, stale clear | **done** | `app::secondary_loop_config`: the loop block's key order is `enabled/branches/stationsPerBranch/inlet/fluid/lines/pump/sink/e0Reference`; `fluid` is the M0 shape; `lines{supply{length, innerDiameter, bendCount, heatGain}, return{length, innerDiameter, uaAmbient, tAmbient}}` (`bendCount` present-IFF non-zero); `pump{kind, volumeFlow, efficiency}`; `sink{kind, supplyT}`; the manual inlet keys persist; reload adopts every value `==` and re-serializes byte-identically; `curve` / `heatToFluid: true` / `evaporatorUA{UA, Tsat}` persist for the later milestones. Sub-object rule: an unknown pump kind, a non-positive diameter, `uaAmbient` without `tAmbient`, a non-numeric member, an unknown sink kind, a non-boolean `heatToFluid` each drop THAT sub-object only (fluid and sink adopt beside a dropped pump). A loop design without the keys clears stale `fluid/lines/pump/sink`; `loadPlateDesignPreset("waterblock")` clears the block. Document-preserving patch: a foreign `zzForeign` member survives, an edited `supplyT` and a newly authored `pump` are written with `pump` INSERTED before `sink` at the serializer's anchor. `app::app_state` PASS unchanged (the shipped blocker strings and order). |
+| (x) thread byte-replay, rerun, `coupled::determinism_guard` | **done** | `cryostudio::plate_e2e_loop_secondary_setpoint`: `CRYO_HOST_THREADS=1 --cpu-threads 1` vs `4 / 4` dumps `cmake -E compare_files` identical; the dump carries `"secondary"`, `"closureIterations":1`, `"closureConverged":true`, `INCOMP::MEG-30%`, no `SP_BOILING_ONSET`. `coupled::secondary_loop` (a): a rerun with a fresh backend and fresh tables is bit-identical on the subtree AND every `secondary` field. `coupled::determinism_guard` PASS (`secondary_loop.cpp` + `secondary_lines.hpp` scanned). |
+| (xi) `(NO BUMP)` entries present | **done** | `cryo/plate_loop.hpp` (beside `PLATE_LOOP_ENGINE_VERSION`) and `cryo/types.hpp` (after the E15/M0 entry) carry the E15/M1 `(NO BUMP)` entries; `NATIVE_ENGINE_VERSION` native-0.3.0, `COUPLED_ENGINE_VERSION` coupled-0.9.0, `PLATE_LOOP_ENGINE_VERSION` plate-loop-0.1.0 unchanged. |
+| Adversarial review before the [F] gate | **done** | 2026-10-30 advisor pass before coding + a fresh-agent adversarial review of the diff (ten findings, all fixed or recorded — see "Review findings" under "Recorded deviations" (M1)); the gate re-ran green after the fixes and both committed loop-fixture SHAs re-read unchanged. |
+| Gate command green | **done** | `ctest -R "coupled::(secondary_loop\|plate_loop\|plate_loop_split\|determinism_guard)\|app::(app_state\|plate_loop_config\|secondary_loop_config)\|cryostudio::(plate_e2e_loop\|plate_cli_json\|cli_options\|headless_dispatch\|save_roundtrip)"` on the final tree: **15/15 PASS** (`coupled::plate_loop` 8.86 s, `coupled::secondary_loop` 0.12 s, `coupled::determinism_guard`, `coupled::plate_loop_split`, `app::app_state`, `app::plate_loop_config`, `app::secondary_loop_config`, `cryostudio::cli_options`, `cryostudio::headless_dispatch`, `cryostudio::headless_dispatch_e2e`, `cryostudio::plate_cli_json`, `cryostudio::save_roundtrip`, `cryostudio::plate_e2e_loop_parallel` 4.85 s, `cryostudio::plate_e2e_loop_series`, `cryostudio::plate_e2e_loop_secondary_setpoint`; total 14.2 s) + both loop-fixture SHAs unchanged (row (i)). `cryostudio::solver_thread` is outside the regex (its pre-existing transient race pin is the E14/M0 record). |
+| Demo numbers recorded (MEG 30 %, 20 L/min, 2 × 6 m, −15 °C) | **done** | Fixture `plate-e15-loop-secondary-setpoint.design.json` (the M0 MEG channels plate, 200 W of bodies, 1 × 1, `volumeFlow` 3.3333e-4 m³/s, 2 × 6 m of 12 mm line, setpoint 263.15 K): `run-plate-loop ok=1 stations=1 dPCommon 8274.4 Pa totalDuty 200.0 W split it=0 solves=1`, dump SHA-256 `a322dd6fc331642272f7471578ad4cda60d93d0597265c1042ce53686c1f2b26` (834,766 B). `secondary`: `mdot` 0.3491648684989568 kg/s (20 L/min at the setpoint density 1047.49 kg/m³), supply 263.15 K at 116734.88 Pa, return 263.3079256441718 K at 25363.337903599415 Pa, `chillerOut` 263.15 K at the same pressure (`== ret.pressure`), `sinkDuty` 200.00011506477196 W, `lineDrops` supply 83265.11737987837 / return 83097.10362351194 Pa, `dPCommon` 8274.44109301027 Pa, `pumpDP` 174636.66209640057 Pa, `pumpHydraulicW` 58.21222069880018 W, `Re` 5692.87 / 5732.64 (turbulent, no `LINE_LAMINAR`), inventory line 1.3571680263507906e-3 m³ + plate 5.6e-6 m³ = 1.4274684776199766 kg, `freezeT` 258.57422213921586 K, `freezeMarginK` 4.575777860784115 ⇒ ONE `COOLANT_FREEZE_MARGIN`, station Tmax 326.4747695076307 K, `closureIterations` 1, `tableHash` `b8912e6c07e7be58`. The kickoff's −15 °C setpoint (258.15 K) sits BELOW the fluid's freeze point: the same design at 258.15 K REFUSES at the prep — `--run-plate-loop: Coolant INCOMP::MEG-30%: the chiller setpoint 258.150000 K is at or below the fluid's freezing point 258.574222 K — the loop would be frozen.` (exit 1, `COOLANT_BELOW_FREEZE` first, the builder's `COOLANT_TABLE_CLIPPED` second) — recorded deviation below. |
 
 ## M2 (γ) — evaporator-UA sink, closure
 
@@ -131,6 +136,89 @@ below was read from a run on this box; `git diff --stat -- src` is EMPTY.
 | Gate command green | not started | |
 
 ## Recorded deviations
+
+M1 (β), 2026-10-30 — each found against the code while the lane landed, none silent:
+
+- **Recorded, accepted: the kickoff's −15 °C demo setpoint is below 30 % MEG's freeze point.**
+  The realized `T_{freeze}` is 258.574 K (−14.58 °C, the M0 pin), so a 258.15 K setpoint is a
+  `COOLANT_BELOW_FREEZE` refusal — which IS the freeze-guard demo. The committed fixture sits at
+  263.15 K (−10 °C, margin 4.58 K, inside the 5 K advisory band, so `COOLANT_FREEZE_MARGIN` fires
+  on the green run); the −15 °C refusal is recorded in the demo row from the same design with the
+  setpoint edited.
+- **Recorded, accepted: `coupled::secondary_loop` is registered INSIDE the CoolProp guard.**
+  D-E15-16 asked for the closure test outside it; `cryo_coupled` itself exists only behind
+  `CRYO_BUILD_COOLPROP`, so the driver has no CoolProp-free link target. The synthetic gates make
+  no CoolProp call; the MEG / MPG / Water gates need `buildCoolantTable`. The light preset keeps
+  `app::secondary_loop_config`, `cryostudio::plate_cli_json` and `coupled::determinism_guard`.
+- **Recorded, accepted: pump heat (`heatToFluid`) is persisted and REFUSED at M1.** The owner's
+  Q3 answer defers "the rest" of the pump to M4 and the kickoff's M4 lane owns `heatToFluid`; a
+  shaft-heat term depends on `pumpDP` from the manifold evaluation, which would make the setpoint
+  closure iterate and break the `closureIterations == 1` pin. The engine refuses `heatToFluid =
+  true` with `LOOP_SPEC_INVALID`, the card string is pinned ("pump heat to the fluid lands in
+  E15/M4 — clear heatToFluid"); `pumpHydraulicW` / `pumpShaftW` (with `efficiency`) ARE reported.
+- **Recorded, accepted: the pump discharge datum is the authored `inlet.pressure`.** D-E15-11's
+  `pump{}` carries no pressure key and the degenerate identity needs the manifold pressure `==`
+  the authored value with no lines; the result block names it `pumpDischargeP` (a field D-E15-13
+  did not list, added so acceptance (v) is an `==` on two reported numbers).
+- **Recorded, accepted: `secondary` is present IFF a `sink` is authored** (the sink closes the
+  loop); `fluid` absent ⇒ `{coolprop, inlet.fluid}`, `pump` absent ⇒ fixed flow at the authored
+  ṁ, `lines` absent ⇒ none. On the result side the block is ABSENT after a validation refusal
+  (nothing was evaluated, `plateSolves == 0`) and PRESENT-but-partial after a cancelled or failed
+  manifold evaluation (supply side filled, `closureConverged == false`).
+- **Recorded, accepted: `volumeFlow` converts in the ENGINE at the table's low knot** (the prep
+  anchors the floor at the setpoint, so the low knot IS the setpoint density D-E15-8 names);
+  `effectiveLoopInlet()` carries the authored ṁ as a placeholder under a `volumeFlow` pump.
+- **Recorded, accepted: the D-E15-9 Picard / secant machinery is NOT in M1.** With the setpoint
+  sink the supply state is independent of the return state, so one manifold evaluation is the
+  exact fixed point by construction; the driver pins `closureIterations == 1` and the iteration
+  lands with the evaporatorUA sink (M2), exactly as D-E15-9's own last sentence says.
+- **Recorded, accepted: the result adds `mdot`, `lineMeanTemperature{}` and `laminar{}`** beyond
+  D-E15-13's list — the converted mass flow, the mean each line's ΔP used (what acceptance (iii)
+  recomputes against), and the regime per line (D-E15-6 "REPORTED").
+- **Recorded, accepted: loop-station plate warnings are NOT remapped** (`SP_BOILING_ONSET` →
+  `COOLANT_TABLE_CEILING`) on a dome-less loop table at M1 — the M0 remap is the single-plate
+  prep's; the loop lane never touches `plate.warnings` (the shipped rule). No committed fixture
+  reaches the ceiling; a follow-up for M2/M5.
+- **Recorded, accepted: the secondary admissions run BEFORE the shipped from-cycle blocker** in
+  `loopRunBlocker()`: a sink on a from-cycle inlet is a design contradiction whatever the cycle
+  state, so it is the first thing named; every shipped string and its order is unchanged
+  (`app::app_state` PASS).
+- **Review findings (fresh-agent adversarial review, 2026-10-30), dispositions:**
+  (1) FIXED — a line LOSING heat drove the state under the table floor where `TfromH` clamps, so
+  the freeze guard read the floor: the guard now extrapolates a below-floor state linearly with
+  the floor-knot `c_p` (`T_{floor} + (h - h_{floor})/c_{p,floor}`), line clamps raise
+  `LOOP_TABLE_RANGE` (deduplicated against the inner row), pinned by `coupled::secondary_loop`
+  (g2) (−400 W supply line ⇒ `freezeMarginK = -1` K, refused, clamp disclosed).
+  (2) FIXED — an INNER validation refusal (duplicate station id, empty branch) attached
+  `secondary` with `closureIterations == 1`; the driver now returns without the block when the
+  manifold refused with `plateSolves == 0` (pinned).
+  (3) FIXED — the prep sized the table span with the shadowed placeholder ṁ under a `volumeFlow`
+  pump; it now estimates `\dot m = \dot V ho(T_{set})` through a kind-aware density read
+  (`coolantRhoAtInlet`, the cp helper's twin); the engine still converts once off the low knot.
+  (4) FIXED — `inlet.temperature` and `sink.supplyT` were two authorities for one state; the
+  driver refuses `LOOP_SPEC_INVALID` when they differ (pinned).
+  (5) FIXED — `chillerOut.pressure` was `P - \sum \Delta P`, an ulp from `ret.pressure`; it is
+  now `ret.pressure` exactly (the sink's ΔP is 0) and the header says so; the pins are `==`.
+  (6) FIXED — a zero-length line with bends dropped pressure through `equivalentLength` but
+  reported `Re = 0`; Re / regime are now reported whenever `\Delta P > 0`.
+  (7) FIXED — line-state clamps now surface as `LOOP_TABLE_RANGE` (see (1)).
+  (8) RECORDED — a post-solve freeze refusal keeps `closureConverged == true` with `ok == false`
+  ("converged, then refused"); `freezeT` / `freezeMarginK` are filled only by a completed
+  evaluation (absent on cancel / failure); the header states both.
+  (9) FIXED (tests) — the e2e regex anchors `"closureIterations":1[,}]`, asserts
+  `COOLANT_FREEZE_MARGIN` and the dumped `freezeT`, and runs a −15 °C REFUSAL arm requiring the
+  `COOLANT_BELOW_FREEZE` text first; the degenerate gate pins `ret == mixedExit` byte for byte
+  and `chillerOut.pressure == ret.pressure`; a two-branch case pins the split on the converted
+  ṁ; the arithmetic-mean ambient term is BOUNDED by the equilibrium exchange
+  `|q| \leq \dot m c_p |T_{amb} - T_{in}|` (recorded model boundary: D-E15-6's mean form is an
+  NTU-small model; the ε-NTU form is a follow-on) and pinned at `UA/(\dot m c_p) = 5`.
+  (10) FIXED — the blocker names what the parser persists but the engine refuses: `mdot` and
+  `volumeFlow` both, a non-positive flow, `efficiency 
+otin (0, 1]`, a negative ambient UA
+  (strings pinned); the engine refuses the both-flows case too. D-E15-8's "supply density"
+  wording vs the setpoint (chiller-out) density the code converts at is recorded here: the two
+  coincide at M1 (no pump heat, the supply line is downstream of the conversion point).
+
 
 M0 (α), 2026-10-30 — each found against the code while the lane landed, none silent:
 
