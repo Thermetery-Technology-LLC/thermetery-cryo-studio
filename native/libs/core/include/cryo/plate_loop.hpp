@@ -421,7 +421,8 @@ struct SecondaryLoopResult {
   std::optional<CoolantState> pumpOutlet;
   std::optional<double> pumpHeatW;
   /// E15/M4 (D-E15-8): the curve pump's operating point, present IFF `pump.kind == curve`. The
-  /// returned run IS the last of `pumpCurveIterations` (== 40, fixed) bisection probes on
+  /// returned run IS the last of `pumpCurveIterations` bisection probes (== 40, fixed; fewer ONLY when a
+  /// cancelled / failed probe ended the search — then the residual is absent) on
   /// `\ln \dot m`; `pumpCurveDP` is `\Delta P_{pump}(\dot m)` off the curve at that probe's
   /// `mdot`, `pumpCurveResidual` is `pumpCurveDP - pumpDP` (Pa, signed: the pump curve minus the
   /// system curve at the reported flow; ABSENT when the reported probe refused before the

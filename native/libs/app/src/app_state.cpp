@@ -2391,10 +2391,12 @@ std::optional<std::string> AppState::loopRunBlocker() const {
       // E15/M4 (D-E15-8): the curve pump runs; its mdot / volumeFlow is the bisection seed
       // (optional — absent, the authored inlet ṁ seeds it). Pump heat needs the curve.
       const bool curve = ui.pump->kind == PumpKind::Curve;
-      if (curve && !(ui.pump->a0.has_value() && *ui.pump->a0 > 0)) {
+      if (curve && !(ui.pump->a0.has_value() && std::isfinite(*ui.pump->a0) && *ui.pump->a0 > 0)) {
         return std::string("pump curve needs a positive shutoff head a0");
       }
-      if (curve && (ui.pump->a1.value_or(0.0) > 0 || ui.pump->a2.value_or(0.0) > 0)) {
+      if (curve && !(ui.pump->a1.value_or(0.0) <= 0 && ui.pump->a2.value_or(0.0) <= 0 &&
+                     std::isfinite(ui.pump->a1.value_or(0.0)) &&
+                     std::isfinite(ui.pump->a2.value_or(0.0)))) {
         return std::string("pump curve must be non-increasing (a1 <= 0, a2 <= 0)");
       }
       if (!curve && ui.pump->heatToFluid.value_or(false)) {

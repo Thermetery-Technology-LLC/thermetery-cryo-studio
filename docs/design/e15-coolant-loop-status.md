@@ -26,7 +26,7 @@ with `-DCRYO_GLSLANG=OFF`; MSVC 14.51 via preset `ci-msvc`. No Node, so `gates:w
 | D-E15-5 topology pump → supply → manifold → return → sink | **M1 done** | `libs/coupled/src/secondary_loop.cpp`: chillerOut → supply line → the shipped manifold (inner spec, `secondary` reset) → return line → sink; datum = authored `inlet.pressure` as the pump discharge (recorded deviation); M1 rows (ii), (v) |
 | D-E15-6 lines via `singlePhaseDP` with coolant `\rho, \mu`; fixed two-pass mean state | **M1 done** | `libs/coupled/src/secondary_lines.hpp` (header-only, CoolProp-free, under the determinism-guard glob): two passes, `q = heatGain + UA(T_{amb} - \bar T)`, Re / regime / volume / mass; M1 rows (ii)–(iv), (vii) |
 | D-E15-7 sinks: setpoint / evaporatorUA / fromCycle | **M3 done (all three)** | M3 `fromCycle`: the Builder's thermal Evaporator is the sink — per closure iterate `solveSystem(withThermalEvaporator(cycleSpec, T_{ret}, C), props)`, `Q_{evap}` is the sink duty, `h_{out} = h_{ret} - Q_{evap}/dot m` (`secondary_loop.cpp` + `cycle_sink.cpp`, M3 rows (i), (iv), (v)); the table floor is the prep's imposed-load `T_e` estimate minus 5 K (recorded deviation). M2 record: `SinkSpec{kind, supplyT?, UA?, Tsat?}`; all three kinds parse/persist; M1 setpoint; M2 `evaporatorUA{UA, Tsat}` = `hxHeatFlow(UA, C, T_{ret} - T_{sat})` with the secant-mean `C` and the table anchored at `T_{sat}` (`secondary_loop.cpp`, M2 rows (i)–(iii)); `fromCycle` refuses (`LOOP_SPEC_INVALID` + pinned blocker string) until M3 |
-| D-E15-8 pump fixed flow (M1), curve + fixed-40 bisection (M4), pump heat opt-in (owner Q3) | **M1: fixed flow** | `PumpSpec{kind, mdot?, volumeFlow?, a0..a2?, efficiency?, heatToFluid?}`; `volumeFlow` converted once at the table's low knot (`mdot == volumeFlow \cdot \rho_0` pinned `==`); hydraulic / shaft power reported; `curve` and `heatToFluid = true` refuse until M4 (recorded deviation); M1 row (viii) |
+| D-E15-8 pump fixed flow (M1), curve + fixed-40 bisection (M4), pump heat opt-in (owner Q3) | **M1: fixed flow; M4: curve + pump heat** | M4: fixed-40 bisection on `\ln \dot m`, `heatToFluid` on the curve pump, `LOOP_PRESSURE_BELOW_FLOOR` (M4 rows; the M1 refusal of both is lifted for the curve). M1: `PumpSpec{kind, mdot?, volumeFlow?, a0..a2?, efficiency?, heatToFluid?}`; `volumeFlow` converted once at the table's low knot (`mdot == volumeFlow \cdot \rho_0` pinned `==`); hydraulic / shaft power reported; `curve` and `heatToFluid = true` refuse until M4 (recorded deviation); M1 row (viii) |
 | D-E15-9 closure: one unknown `T_{ret}`, damped Picard + secant, cap 20, mK data-deterministic exit | **M2 done (exit tightened to 1 µK, recorded)** | M2: the unknown is `h_{ret}` (first iterate = the authored load through the sink law, then damped Picard `\omega = 0.7`, then a secant step with `\omega` halving on a growing residual, cap 20, exit `\lvert T_{ret}^{\prime} - T_{ret} \rvert < 10^{-6}` K AND duty moved < 0.1 %); `LOOP_CLOSURE_NOT_CONVERGED` returns the best iterate; `LOOP_SINK_INCAPABLE` refuses before any solve (M2 rows (ii), (iv)). M1 record:  setpoint sink ⇒ the supply state is independent of `T_{ret}` ⇒ ONE manifold evaluation IS the fixed point: `closureIterations == 1`, `closureConverged == true` pinned (`coupled::secondary_loop`, the fixture dump); the Picard / secant machinery lands with the evaporatorUA sink (M2) |
 | D-E15-10 Builder coupling targets the Evaporator part; `withThermalEvaporator`; `coupled.cpp` untouched | **M3 done** | `cryo/coupled/cycle_sink.hpp` (`withThermalEvaporator`, `cycleHasThermalEvaporator`, `CycleSinkEvaluator`, `makeCycleSinkEvaluator` over the same `makeCachedProps` memo + an exact-key `(T_{ret}, C)` solve memo, `evaporatingTemperatureAtLoad`); `AppState::applySecondaryLoopToEvaporator()` writes `mediumInletT = T_{ret}`, `mediumFlowCapacity = dot m ar c_p`, never `evapDP`; `applyPlateToLoop` / `applyPlateLoopToLoop` / `coupled.cpp` / `coupled_internal.hpp` textually untouched (M3 rows (ii), (iii)); `SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR` registered (row (iv)); the Evaporator Inspector readback rows (`evaporatorLoopReadback`, strings pinned by `cryostudio::builder_view_model`) |
 | D-E15-11 design-file keys after `inlet`; sub-object all-or-nothing; patch chain; presets clear | **M1 done** | `libs/core/src/secondary_loop_json.hpp` (lines / pump / sink parse + write; fluid = M0's parser), `parseLoopConfig` / `loopToOjson` (app_state.cpp), `patchLoop` four `patch.object` slots between `inlet` and `e0Reference`; M1 row (ix) |
@@ -189,19 +189,67 @@ where the INCOMP brine needs them.
 30 L/min trial returned `return.pressure` −26.9 kPa (setpoint) and −60.9 kPa (UA) with
 `ok=1` and no warning. The pump work at M4 touches exactly this ledger; it should refuse or warn
 when any loop state's absolute pressure falls below a floor (vapour pressure, or at least zero).
+**Closed at M4** (2026-10-31): `LOOP_PRESSURE_BELOW_FLOOR` refuses; see the M4 rows, including
+which of these numbers re-ran on the committed fixture.
 
 ## M4 (ε) — pump curve
 
+Branch `claude/e15-m4-pump-curve-a302ac`, cut from the M3 head `df2c9de` (the demo retarget).
+`git diff --stat -- src` is EMPTY. Engine: `libs/coupled/src/secondary_loop.cpp` — the M1–M3
+closure body is extracted VERBATIM into `closeLoopAt(…, ṁ, PumpProbe)`; a fixed-flow pump calls
+it once (the pump discharge is the suction state verbatim, no split warm start), a curve pump
+calls it exactly 40 times. Model, as built:
+
+- System curve `\Delta P_{sys}(\dot m)` = the probe's realized `pumpDP` (supply line + manifold +
+  return line). Pump curve `\Delta P_{pump}(\dot m) = a_0 + a_1\dot m + a_2\dot m^2`, admitted with
+  `a_0 > 0`, `a_1 \leq 0`, `a_2 \leq 0` (absent ⇒ 0; a non-increasing curve, so
+  `f = \Delta P_{pump} - \Delta P_{sys}` is monotone).
+- Bracket on `\ln \dot m`: `[\dot m_s/64,\ \min(64\,\dot m_s,\ \dot m_{runout})]` with the seed
+  `\dot m_s` resolved exactly like a fixed flow (`mdot` | `volumeFlow \cdot \rho_0` |
+  `inlet.mdotTotal`) and the runout `\dot m_{runout} = (a_1 + \sqrt{a_1^2 - 4a_2a_0})/(-2a_2)`
+  (`a_0/(-a_1)` when `a_2 = 0`); a runout below the seed floor moves the floor to
+  `\dot m_{runout}/4096`. Each probe at `\exp(\tfrac{1}{2}(\ln lo + \ln hi))`; `f > 0` raises `lo`.
+  Exactly 40 probes, no early exit; the reported result IS the 40th probe (its ṁ as evaluated), so
+  the root lies within `\ln(4096)/2^{40} = 7.6\times10^{-12}` in `\ln \dot m`. The split is
+  warm-started from the previous probe's branch flows (B > 1, no authored `initialMdot`).
+- Pump heat (`heatToFluid`, curve only): `W_{shaft} = \dot m\,\Delta P_{pump}(\dot m)/(\rho(T_{chillerOut})\,\eta)`
+  off the CURVE head, known before the pass, so the setpoint closure stays ONE evaluation;
+  `h_{pumpOut} = h_{chillerOut} + W_{shaft}/\dot m` at the discharge datum, the supply line's inlet.
+- Result (present-IFF, post-assigned): `pumpCurveDP`, `pumpCurveResidual` (`= pumpCurveDP - pumpDP`),
+  `pumpCurveIterations` IFF curve; `pumpOutlet`, `pumpHeatW` IFF heatToFluid.
+
 | Item | State | Evidence |
 |---|---|---|
-| (i) curves meet 1e-9 after exactly 40 | not started | |
-| (ii) flat curve ≡ fixed flow | not started | |
-| (iii) pump heat `==` | not started | |
-| (iv) no-intersection refusal | not started | |
-| (v) `plateSolves == 40 ×` fixed-flow count | not started | |
-| (vi) replay / rerun | not started | |
-| Adversarial review before the [F] gate | not started | |
-| Gate command green | not started | |
+| (i) curves meet 1e-9 after exactly 40 | **done** | `coupled::secondary_loop` (m): synthetic constant-ρ/μ loop (2 × 6 m of 12 mm, E0 mock), `a_0 = 1.5\,\Delta P_{sys}(0.1)`, seed 0.08 kg/s: `pumpCurveIterations == 40`, `pumpCurveDP == a_0 + a_2\dot m^2` (`==`), residual `9.45e-08` Pa of `12011.85` Pa (`7.9e-12` rel). Real plate (the curve fixture, MCA-28 %): residual `6.357367965392768e-07` Pa of `63657.93468043467` Pa (`1.0e-11` rel), asserted present in the e2e dump with `"pumpCurveIterations":40`. |
+| (ii) flat curve ≡ fixed flow | **done** | (m): flat `a_0 = \Delta P_{sys}(0.1)` seeded at 0.1 kg/s ⇒ `\dot m^* = 0.099999999999243513` (`7.6e-12` rel); the fixed-flow run authored at the realized `\dot m^*` (bit-equal, asserted `==`) gives `sameLoopSubtree` + `sameSecondary` + verbatim warnings BYTE-IDENTICAL (the `plateSolves` field excepted, 40 vs 1 by design). Asserted on 1 × 1 (with B > 1 the warm-started split takes a different iterate path than a cold fixed-flow run; recorded). |
+| (iii) pump heat `==` | **done** | (m), `\eta = 0.5`: `pumpHeatW == (\dot m\,pumpCurveDP/\rho)/\eta` (`==`), `pumpOutlet.enthalpy == chillerOut.enthalpy + pumpHeatW/\dot m` (`==`), `pumpOutlet.pressure == pumpDischargeP`, `T_{pumpOut} = 300.00600592288453` K `= T_{set} + W/(\dot m c_p)` (1e-9); constant ρ/μ ⇒ the heat-on ṁ is the heat-off ṁ bit for bit, and the sink duty rises by `2.4023691538011747` W against `pumpHeatW = 2.4023691538021841` W (`4e-13` W). `pumpHeatW` (curve head) and `pumpShaftW` (system sum) agree to 1e-9 rel. |
+| (iv) no-intersection refusal | **done** | (m): a flat 1 Pa curve ⇒ `PUMP_CURVE_NO_INTERSECTION` FIRST, `ok == false`, `error ==` its message, the last probe kept (`secondary` present, 40 probes, `plateSolves` 40); a flat `10^{12}` Pa curve at a 1 GPa datum (the pump out-heads the system up to the bracket top) refuses the same way. E2e: the curve fixture with a flat 10 Pa curve ⇒ `"pump curve: the system curve lies above the pump curve at every probed flow down to 0.00996755 kg/s (system 276.863 Pa against the curve's 10 Pa…"` first. |
+| (v) `plateSolves == 40 ×` fixed-flow count | **done** | (m): `plateSolves == 40 * fixed.plateSolves` AND evaluator calls `== 40 *` the fixed run's (40 == 40 × 1). E2e: `"plateSolves":40` on the real plate (the setpoint fixed-flow demo books `solves=1`). On an iterating sink (UA / fromCycle) the cost is `\sum` over probes of each closure's evaluations — reported, not pinned (recorded). |
+| (vi) replay / rerun | **done** | E2e `cryostudio::plate_e2e_loop_secondary_curve`: `CRYO_HOST_THREADS=1 --cpu-threads 1` vs `=4 / 4` dumps `compare_files` MATCH, and a second 1-thread run MATCH. Dump SHA-256 `0e82f1f2a506b454982cf864c0a231ea6a486adbc1f3c7c71ab55a05c28bc62f` (834,613 B); heat arm `ab8f8f9e9fba5600425988d4870b58e8db54831ca107cfa568a709427afcac8b` (834,815 B). (m) rerun bit-identical. |
+| Pressure floor (the retarget finding) | **done — refusal** | `LOOP_PRESSURE_BELOW_FLOOR`{crit}, floor 0 Pa (the table carries no vapour-pressure curve; `Tsat` is one point at the table pressure). Two sites: a manifold inlet at or below the floor refuses BEFORE the manifold (supply side kept, `plateSolves` 0 — the shipped lane would otherwise refuse with its own misleading `LOOP_SPEC_INVALID` "loop inlet pressure must be finite and positive" and drop the block); any other loop state (pump suction, manifold outlet, return, station inlets/outlets) refuses post-solve, the freeze-guard shape. E2e, on the setpoint fixture with 12 mm lines: 30 L/min ⇒ `"the supply line drops 203046 Pa of the 200000 Pa pump discharge — the manifold inlet sits at -3045.69 Pa…"` first; 22.5 L/min ⇒ post-solve `"…the pump suction is -58351.5 Pa…"`, `ok=0`. Re-run on the M3 binary (`df2c9de`): the 30 L/min trial gave the lane's `LOOP_SPEC_INVALID` and no `secondary` block; 22.5 L/min gave `ok=1`, return −58351.5 Pa, only station-level `CHANNEL_MARCH_PRESSURE_FLOOR` rows — the silent case, now refused. Synthetic pins in (m) for both sites. Why a refusal: see the deviations. |
+| SHA matrix (absent ⇒ byte-identical) | **done** | `--cpu-threads 1 --dump-plate-loop-json` on the final tree, identical to the recorded values: setpoint `bb1928497f4542224d9b49420ac5f0da3d5371128528268cec786de2e4d415a8`, UA `6b895503a205ae84070270a68000e0023fca6389f3bc87bfd8ba5f3d2b564988`, cycle `5b66a929a505293ef77578f9006ba0cf12833fe954b505007ce49c7e78b0f4ca`, 2x1 `43c38881cc227567cff04e32006c643dab1f566cbe6f1b1941be0e3a2d40397f`, series-e0 `55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0`. |
+| Adversarial review before the [F] gate | **done** | An independent read-only reviewer on the diff `df2c9de..149bc6d`. It confirmed the fixed-flow / setpoint / UA / fromCycle arithmetic order is unchanged, the runout root and the sign convention are right, and no moved-from object is read. Its findings, fixed in the follow-up commit: (1) a search ending on a pressure-floor boundary could report `ok` off the crossing — now a residual guard (`|f| > 10^{-6}\,\Delta P_{pump}` ⇒ `PUMP_CURVE_NO_INTERSECTION`, a guard far above the realized 1e-11), pinned with a no-return-line case; (2) an aborted search dropped the curve fields — the probe count and `pumpCurveDP` are now kept, with no residual, pinned with a failing evaluator at probe 3; (3) an all-floor search led with a false "system above the curve" message over an unevaluated `pumpDP` — the floor row now leads; (4) the runout lost all its digits on a near-linear curve — now the cancellation-free `2a_0/(-a_1 + \sqrt{a_1^2 - 4a_2a_0})`, pinned at `a_2 = 0` and `-10^{-20}`; (5) test gaps — added an evaporatorUA sink under the curve pump and the linear runout branch; (7) an unguarded e2e rewrite — guarded; (8) the app blocker now checks `a_0, a_1, a_2` are finite; the "takes mdot OR volumeFlow" text no longer says "fixed-flow". Recorded, not changed: (6) a fixed-flow design whose supply line already sat below 0 Pa now refuses with `LOOP_PRESSURE_BELOW_FLOOR` (secondary kept) in place of the lane's `LOOP_SPEC_INVALID` (no committed fixture is affected); the runout fix moved the curve dump's last bits (SHA above re-read after the fix). |
+| Gate command green | **done** | Final tree: `ctest -R "coupled::(secondary_loop\|determinism_guard)\|cryostudio::plate_e2e_loop_secondary_curve"` 3/3 PASS (e2e 5.98 s); the combined M1/M2/M3 regex + the new e2e 23/23 PASS (44.85 s; the 22 of the base all pass); `cpu::warnings_registry_test` PASS. Full `ctest -LE gpu -j 4` (pre-fix tree): only the two known pre-existing failures, `cryostudio::bath_string_parity` and `cryostudio::solver_thread` (the latter hung on its transient race pins and was stopped by hand). The light preset was not built. |
+
+**Demo (the brine loop with a real pump curve).** Fixture `plate-e15-loop-secondary-curve.design.json`
+= the MCA-28 % setpoint demo (200 W, 2 × 6 m of 19 mm, −15 °C, 200 kPa discharge) with
+`pump {kind: curve, a0 135000, a2 -187500, efficiency 0.6, volumeFlow 5e-4 (seed)}`:
+`run-plate-loop ok=1 stations=1 dPCommon 19785.1 Pa totalDuty 200.0 W split it=0 solves=40`.
+
+| Quantity | `heatToFluid` absent | `heatToFluid: true` |
+|---|---|---|
+| Operating flow | 0.6168395 kg/s (29.01 L/min at `\rho_0` 1275.85 kg/m³) | 0.6168853 kg/s |
+| Head (`pumpCurveDP`) / system `pumpDP` | 63657.93 / 63657.93 Pa | 63647.35 / 63647.35 Pa |
+| Hydraulic / shaft power | 30.777 / 51.295 W | 30.774 / 51.290 W (`pumpHeatW` 51.2903 W) |
+| Supply temperature (manifold inlet) | 258.1500 K | 258.1804 K (+0.0304 K) |
+| Return temperature | 258.2686 K | 258.2990 K |
+| Sink duty | 200.0005 W | 251.2908 W (+51.2903 W = `pumpHeatW`) |
+| Supply / suction pressure | 178.05 / 136.34 kPa | 178.05 / 136.35 kPa |
+| Line ΔP supply / return, Re (supply) | 21.95 / 21.92 kPa, 5232 | 21.95 / 21.92 kPa, 5238 |
+| Warnings | none | none |
+
+Pump heat warms the brine 0.03 K and lowers its viscosity, which moves the operating point
+4.6e-5 kg/s up the curve.
 
 ## M5 (ζ) — loop panel
 
@@ -217,6 +265,49 @@ when any loop state's absolute pressure falls below a floor (vapour pressure, or
 | Gate command green | not started | |
 
 ## Recorded deviations
+
+M4 (ε), 2026-10-31 — each found against the code while the lane landed, none silent:
+
+- **Recorded, accepted: the pressure floor is a REFUSAL, not a warning.** A negative absolute
+  pressure is not a degraded result: the incompressible table cannot represent it, the brine would
+  flash or cavitate long before it, and every pressure-dependent number downstream (the station
+  channel march clamps at its own numerical floor) is unphysical. The freeze guard sets the
+  precedent: a state the fluid cannot occupy refuses, with the computed block kept so the user
+  sees where. The floor is 0 Pa because no table kind carries a vapour-pressure curve; a
+  vapour-pressure floor needs a `p_{sat}(T)` column on `LiquidPropTable` (an M0-shape change, left as
+  a follow-up).
+- **Recorded, accepted: pump heat is admitted on the CURVE pump only.** A fixed-flow pump's head
+  IS the system ΔP, known only after the pass; adding its heat would make the setpoint closure
+  iterate. The fixed-flow + `heatToFluid` design still refuses (`LOOP_SPEC_INVALID`, new text
+  "…needs the pump curve — a fixed-flow pump's head is known only after the pass"; the app blocker
+  string is "pump heat to the fluid needs the pump curve — clear heatToFluid").
+- **Recorded, accepted: `pumpHeatW` (curve head) and `pumpShaftW` (system sum) are separate
+  fields.** They agree to the operating-point residual (1e-9 rel asserted); `pumpDP`,
+  `pumpHydraulicW` and `pumpShaftW` keep their M1 meaning on every pump kind.
+- **Recorded, accepted: the bracket is `\pm 64\times` about the seed, capped at the runout.** A
+  closed loop has no static head (`\Delta P_{sys} \to 0` as `\dot m \to 0`), so a drooping curve always
+  meets the system somewhere; `PUMP_CURVE_NO_INTERSECTION` is a statement about the bracket (no
+  sign change between the floor and the top), not about the curve alone. With `a_2 < 0` the bracket
+  follows a low runout down (a 10 Pa drooping curve finds a crossing at 3.9e-4 kg/s), so the e2e
+  refusal arm uses a FLAT 10 Pa curve.
+- **Recorded, accepted: a probe whose manifold inlet sits below the pressure floor reads as "too
+  much flow"** (`f \leq 0`, the search moves down). Either the operating point lies lower, or every
+  flow at or above it is below the floor too and the reported 40th probe carries the floor
+  refusal (then `pumpCurveResidual` is absent — no system ΔP was evaluated); if the 40th probe
+  lands just below that boundary, the residual guard refuses it (`PUMP_CURVE_NO_INTERSECTION`),
+  so a floor boundary is never reported as an operating point. A cancelled or failed probe ends
+  the search with its own shape, the cost so far and `pumpCurveIterations` = the probes run.
+- **Recorded, accepted: (ii) and (v) are asserted where they are well defined.** (ii)'s byte
+  identity is on a 1 × 1 loop (B > 1 warm-starts the split, a different iterate path from a cold
+  fixed-flow run); (v)'s `== 40 ×` pin is on the setpoint sink (UA / fromCycle closures take a
+  flow-dependent number of evaluations per probe; their `plateSolves` is the realized sum).
+- **Recorded, accepted: the retarget finding's numbers did not reproduce on the committed
+  fixture.** The exact 12 mm / 30 L/min trial at the M3 head is refused by the shipped lane's
+  inlet check (manifold inlet −3045.69 Pa), not silent; the silent shape (`ok=1`, return −58351.5 Pa)
+  appears at 22.5 L/min. Both are now pinned in the e2e.
+- **Recorded, accepted: the prep's table span is sized at the SEED flow.** Probes far below the
+  operating point may clamp at the table ceiling (their warnings are not reported unless the
+  probe is the 40th); the demo's reported probe carries no warning.
 
 M3 (δ), 2026-10-30 — each found against the code while the lane landed, none silent:
 

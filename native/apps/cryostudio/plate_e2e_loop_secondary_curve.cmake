@@ -10,7 +10,8 @@
 # Then three arms on derived designs:
 #   heat     — heatToFluid: true ⇒ pumpOutlet + pumpHeatW present, still no warning;
 #   floor    — the demo-retarget trial: the SETPOINT fixture (SETPOINT) with 12 mm lines at
-#              30 L/min ⇒ LOOP_PRESSURE_BELOW_FLOOR refuses (exit != 0);
+#              30 L/min ⇒ LOOP_PRESSURE_BELOW_FLOOR refuses before the manifold, and at
+#              22.5 L/min ⇒ it refuses post-solve (return below 0 Pa);
 #   shutoff  — a 10 Pa shutoff head under the system curve ⇒ PUMP_CURVE_NO_INTERSECTION.
 # Requires EXE, FIXTURE, SETPOINT; OUT1/OUT2 are the two dump paths.
 # ============================================================================================
@@ -109,6 +110,22 @@ if(NOT floorDump MATCHES "\"warnings\":\\[{\"code\":\"LOOP_PRESSURE_BELOW_FLOOR\
 endif()
 if(NOT floorDump MATCHES "\"secondary\":")
   message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the 12 mm refusal dropped the secondary block")
+endif()
+# The post-solve half: 12 mm at 22.5 L/min keeps the manifold inlet positive (76.1 kPa) while the
+# return reaches -58.35 kPa — before M4 this returned ok=1 with only station-level channel-march
+# rows. Now the loop refuses with LOOP_PRESSURE_BELOW_FLOOR (the realized suction pressure pinned).
+string(REPLACE "\"volumeFlow\": 5e-4" "\"volumeFlow\": 3.75e-4" spSlow "${spNarrow}")
+if(spSlow STREQUAL spNarrow)
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the 22.5 L/min arm did not rewrite the flow")
+endif()
+file(WRITE "${OUT1}.12mm-22.design.json" "${spSlow}")
+run_loop("${OUT1}.12mm-22.design.json" 1 "${OUT1}.12mm-22.json" rc7 log7 err7)
+file(READ "${OUT1}.12mm-22.json" floorDump2)
+if(rc7 EQUAL 0 OR NOT log7 MATCHES "run-plate-loop ok=0 stations=1")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the 12 mm / 22.5 L/min trial did not refuse post-solve\n${log7}")
+endif()
+if(NOT floorDump2 MATCHES "\"code\":\"LOOP_PRESSURE_BELOW_FLOOR\",\"message\":\"secondary loop: the absolute pressure at the pump suction is -58351.5 Pa")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the 22.5 L/min trial does not carry the post-solve floor row at -58351.5 Pa")
 endif()
 
 # shutoff arm: a FLAT 10 Pa curve sits under the system curve at every probed flow down to the

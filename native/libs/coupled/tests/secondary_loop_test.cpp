@@ -1940,6 +1940,8 @@ void gatePumpCurve() {
     check(flat.ok && flat.secondary.has_value(), "curve (ii): flat curve ok", flat.error.value_or(""));
     if (flat.secondary.has_value()) {
       const double mStar = flat.secondary->mdot;
+      std::printf("[secondary-loop] flat curve mdot*=%s (fixed %s)\n", f17(mStar).c_str(),
+                  f17(mFix).c_str());
       check(std::fabs(mStar - mFix) <= 1e-9 * mFix, "curve (ii): ṁ* within 1e-9 rel of the fixed flow",
             f17(mStar));
       // Bit-equal ṁ: author the realized ṁ* as a fixed flow; every station block must match.
@@ -2016,11 +2018,78 @@ void gatePumpCurve() {
     // floor: those probes read as "too much flow" and the search ends on the floor refusal.
     const cryo::PlateLoopResult r6 = cc::runPlateLoopWith(
         curveLoopSpec(t, curvePump(1e12, 0.0, 0.0, mFix)), tablesOf(t), e0Mock(200));
-    check(!r6.ok && !r6.warnings.empty() && r6.warnings.front().code == "LOOP_PRESSURE_BELOW_FLOOR" &&
-              r6.secondary.has_value() && !r6.secondary->pumpCurveResidual.has_value() &&
+    // Whichever side of the floor boundary probe 40 lands on, it is NEVER an operating point:
+    // below it the floor row leads (no residual), above it PUMP_CURVE_NO_INTERSECTION leads
+    // (the residual guard — review finding 1).
+    const bool floorLed = !r6.warnings.empty() && r6.warnings.front().code == "LOOP_PRESSURE_BELOW_FLOOR" &&
+                          r6.secondary.has_value() && !r6.secondary->pumpCurveResidual.has_value();
+    const bool guardLed = !r6.warnings.empty() &&
+                          r6.warnings.front().code == "PUMP_CURVE_NO_INTERSECTION" &&
+                          r6.warnings.front().message.find("pressure floor") != std::string::npos;
+    check(!r6.ok && (floorLed || guardLed) && r6.secondary.has_value() &&
               r6.secondary->pumpCurveIterations == std::optional<int>(40),
-          "curve (iv''): an infeasible head ends on the pressure-floor refusal (no residual)",
+          "curve (iv''): an infeasible head refuses at the floor boundary, never an operating point",
           r6.warnings.empty() ? "<none>" : r6.warnings.front().code);
+    // The floor-boundary guard pinned directly: no return line and no manifold ΔP, so the
+    // probe just under the boundary passes every post-solve check — only the residual guard
+    // stands between it and a false ok.
+    cryo::PlateLoopSpec noRet = curveLoopSpec(t, curvePump(1e12, 0.0, 0.0, mFix));
+    noRet.secondary->lines->ret.reset();
+    const cryo::PlateLoopResult r7 = cc::runPlateLoopWith(noRet, tablesOf(t), e0Mock(200));
+    check(!r7.ok && !r7.warnings.empty() &&
+              (r7.warnings.front().code == "PUMP_CURVE_NO_INTERSECTION" ||
+               r7.warnings.front().code == "LOOP_PRESSURE_BELOW_FLOOR"),
+          "curve (iv'''): the floor boundary with no downstream drop still refuses",
+          r7.warnings.empty() ? "<ok, no warning>" : r7.warnings.front().code);
+  }
+
+  // A LINEAR curve (a2 = 0, runout a0/−a1) with a near-zero quadratic term: the stable runout
+  // form keeps the bracket finite (review finding 4) and the curves meet.
+  for (const double a2lin : {0.0, -1e-20}) {
+    const double a1 = -(a0 - dpFix) / mFix;
+    const cryo::PlateLoopResult rl = cc::runPlateLoopWith(
+        curveLoopSpec(t, curvePump(a0, a1, a2lin, 0.08)), tablesOf(t), e0Mock(200));
+    check(rl.ok && rl.secondary.has_value() && rl.secondary->pumpCurveResidual.has_value() &&
+              std::fabs(*rl.secondary->pumpCurveResidual) <= 1e-9 * *rl.secondary->pumpCurveDP &&
+              std::isfinite(rl.secondary->mdot),
+          "curve: a linear pump curve (a2 = " + f17(a2lin) + ") meets the system", rl.error.value_or(""));
+  }
+
+  // The evaporatorUA sink under a curve pump: every probe is a full closure; the curves meet.
+  {
+    cryo::PlateLoopSpec ua = curveLoopSpec(t, curvePump(a0, 0.0, a2, 0.08));
+    ua.secondary->sink.kind = cryo::SinkKind::EvaporatorUA;
+    ua.secondary->sink.supplyT.reset();
+    ua.secondary->sink.UA = 400.0;
+    ua.secondary->sink.Tsat = 300.0;
+    const cryo::PlateLoopResult ru = cc::runPlateLoopWith(ua, tablesOf(t), e0Mock(200));
+    check(ru.ok && ru.secondary.has_value() && ru.secondary->closureConverged &&
+              ru.secondary->pumpCurveIterations == std::optional<int>(40) &&
+              std::fabs(*ru.secondary->pumpCurveResidual) <= 1e-9 * *ru.secondary->pumpCurveDP &&
+              ru.plateSolves >= 40,
+          "curve: an evaporatorUA sink under the curve pump converges at the operating point",
+          ru.error.value_or(""));
+  }
+
+  // A probe that FAILS ends the search with its own shape and the curve fields of that probe.
+  {
+    int calls = 0;
+    const cc::PlateLoopStationEvaluator failing = [&calls](const cryo::PlateSimInput&,
+                                                          const cryo::PlateLoopTables&) {
+      ++calls;
+      cryo::PlateSimResult res;
+      res.ok = calls < 3;
+      res.totalPower = 200;
+      if (!res.ok) res.error = "boom";
+      return res;
+    };
+    const cryo::PlateLoopResult rf = cc::runPlateLoopWith(
+        curveLoopSpec(t, curvePump(a0, 0.0, a2, 0.08)), tablesOf(t), failing);
+    check(!rf.ok && rf.plateSolves == 3 && rf.secondary.has_value() &&
+              rf.secondary->pumpCurveIterations == std::optional<int>(3) &&
+              rf.secondary->pumpCurveDP.has_value() && !rf.secondary->pumpCurveResidual.has_value(),
+          "curve: a failed probe ends the search (3 probes, curve fields kept, no residual)",
+          std::to_string(rf.plateSolves));
   }
 
   // Two branches: the warm-started split still meets the curve.

@@ -92,6 +92,9 @@ constexpr int kPumpBisectionIterations = 40;  ///< probes, exactly (the ARCHITEC
 /// The bracket on ln ṁ: [seed / K, min(seed · K, runout)] — ±1.8 decades about the seed; 40
 /// halvings of ln(K²) = 8.3 leave the reported probe within 7.6e-12 of the root in ln ṁ.
 constexpr double kPumpBracketFactor = 64.0;
+/// A GUARD, not the acceptance tier: the 40th probe of a genuine crossing sits ~1e-11 rel off
+/// (realized); a larger residual means the sign change was not the curves meeting.
+constexpr double kPumpResidualTolRel = 1e-6;
 /// The absolute-pressure floor, Pa (no vapour-pressure column on the table; see finishLoop).
 constexpr double kPressureFloorPa = 0.0;
 
@@ -298,7 +301,7 @@ std::vector<cryo::SimWarning> validateSecondary(const cryo::PlateLoopSpec& spec,
     }
     if (p.mdot.has_value() && p.volumeFlow.has_value()) {
       rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
-                       "a fixed-flow pump takes mdot OR volumeFlow, not both"));
+                       "a pump takes mdot OR volumeFlow, not both"));
     }
     if (p.mdot.has_value()) {
       if (!finitePositive(*p.mdot)) {
@@ -1019,10 +1022,10 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
   // (ΔP_pump = 0) when the curve has one.
   const double seed = mdot;
   std::optional<double> runout;
-  if (a2 < 0) {
-    runout = (a1 + std::sqrt(a1 * a1 - 4.0 * a2 * a0)) / (-2.0 * a2);
-  } else if (a1 < 0) {
-    runout = a0 / -a1;
+  if (a2 < 0 || a1 < 0) {
+    // The positive root of a0 + a1 m + a2 m² in the cancellation-free form ((a1 + √D)/(−2 a2)
+    // loses every digit on a near-linear curve; review finding 4); a2 = 0 gives a0/(−a1).
+    runout = 2.0 * a0 / (-a1 + std::sqrt(a1 * a1 - 4.0 * a2 * a0));
   }
   double hi = seed * kPumpBracketFactor;
   const bool hiIsRunout = runout.has_value() && *runout < hi;
@@ -1057,8 +1060,13 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
       continue;
     }
     if (!run.completed || !run.r.secondary.has_value()) {
-      // A cancelled / failed probe ends the search: its own shape, the cost so far.
+      // A cancelled / failed probe ends the search: its own shape, the cost so far, and the
+      // curve fields of THAT probe (the probes run, no residual — review finding 2).
       run.r.plateSolves = solves;
+      if (run.r.secondary.has_value()) {
+        run.r.secondary->pumpCurveDP = lastCurveDP;
+        run.r.secondary->pumpCurveIterations = k + 1;
+      }
       return std::move(run.r);
     }
     lastF = lastCurveDP - run.r.secondary->pumpDP;
@@ -1083,7 +1091,10 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
   s.pumpCurveDP = lastCurveDP;
   s.pumpCurveResidual = lastF;
   s.pumpCurveIterations = kPumpBisectionIterations;
-  if (!sawAbove || (!sawBelow && !hiIsRunout)) {
+  if (!lastF.has_value()) {
+    // The reported probe refused before the manifold: the pressure floor IS the cause and its
+    // row already leads (review finding 3 — no curve statement over an unevaluated system ΔP).
+  } else if (!sawAbove || (!sawBelow && !hiIsRunout)) {
     // No crossing inside the bracket: the system curve sits above the shutoff side at every
     // probe down to the bracket floor, or the pump out-heads the system up to the bracket top.
     const std::string msg =
@@ -1100,6 +1111,21 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
                   "] kg/s; re-seed the pump flow (mdot / volumeFlow) nearer the operating point";
     r.warnings.insert(r.warnings.begin(),
                       W("PUMP_CURVE_NO_INTERSECTION", kCrit, msg));
+    r.ok = false;
+    r.error = r.warnings.front().message;
+  } else if (!(std::fabs(*lastF) <= kPumpResidualTolRel * std::fabs(lastCurveDP))) {
+    // Both signs were seen, yet the 40th probe is not on a crossing (review finding 1): the sign
+    // change was a pressure-floor boundary (the probes above it never reached the manifold),
+    // not the curves meeting — never reported as an operating point.
+    r.warnings.insert(
+        r.warnings.begin(),
+        W("PUMP_CURVE_NO_INTERSECTION", kCrit,
+          "pump curve: the search ended at " + f("%.6g", s.mdot) + " kg/s with the pump curve " +
+              f("%.6g", *lastF) + " Pa off the system curve (curve " + f("%.6g", lastCurveDP) +
+              " Pa, system " + f("%.6g", s.pumpDP) +
+              " Pa) — the flows above it drop the manifold inlet below the pressure floor, so the "
+              "curves do not meet inside the admissible band; raise the discharge pressure or "
+              "widen the lines"));
     r.ok = false;
     r.error = r.warnings.front().message;
   }
