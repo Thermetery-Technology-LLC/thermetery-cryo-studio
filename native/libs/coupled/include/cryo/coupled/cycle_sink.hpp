@@ -61,7 +61,8 @@ using CycleSinkEvaluator = std::function<CycleSinkEval(double mediumInletT, doub
 CycleSinkEvaluator makeCycleSinkEvaluator(const cryo::SystemSpec& cycleSpec, cryo::PropsAPI& props);
 
 /// The evaporating temperature the cycle reaches when its cold loop is made to absorb exactly
-/// `Q` watts (an imposed-load solve — the prep's anchor estimate for the fromCycle sink's table
+/// `Q` watts (an imposed-load solve with the loop's OWN expansion / superheat — NOT the flooded
+/// override of `withImposedLoad` — the prep's anchor estimate for the fromCycle sink's table
 /// floor, D-E15-3: the chiller outlet can never sit below `T_e`, and the coupled `T_e` is set by
 /// the compressor's capacity at the plate's load, not by the Builder's authored medium). nullopt
 /// when the cycle does not solve at that load.

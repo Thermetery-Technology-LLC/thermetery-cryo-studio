@@ -632,16 +632,9 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
         return refuse("from-cycle sink needs the compiled Builder cycle — none was handed to "
                       "the prep");
       }
-      const std::optional<double> teEst =
-          cryo::coupled::evaporatingTemperatureAtLoad(*cycleSpec, totalPower, props);
-      if (!teEst.has_value()) {
-        return refuse("from-cycle sink: the Builder cycle does not solve with its cold loop "
-                      "absorbing the loop's authored load (" + std::to_string(totalPower) +
-                      " W) — change the compressor, the load or the sink");
-      }
-      Tin = *teEst - kFromCycleAnchorMarginK;
-      out.spec.inlet.temperature = Tin;
     }
+    std::optional<double> teEst;  // fromCycle: the imposed-load estimate, solved below once the
+                                  // authored line gains are in totalPower (review finding 2)
     // E15/M1: the loop's own `fluid` object (D-E15-11) when a secondary block is present —
     // absent ⇒ the same HEOS arm as the plain prep, by name ({coolprop, inlet.fluid}), byte for
     // byte (the M0 path, textually the same spec).
@@ -660,6 +653,17 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
           std::isfinite(*ln.ret->line.heatGain) && *ln.ret->line.heatGain > 0) {
         totalPower += *ln.ret->line.heatGain;
       }
+    }
+    if (fromCycle) {
+      // The estimate at the SAME load the span uses (stations + positive authored line gains).
+      teEst = cryo::coupled::evaporatingTemperatureAtLoad(*cycleSpec, totalPower, props);
+      if (!teEst.has_value()) {
+        return refuse("from-cycle sink: the Builder cycle does not solve with its cold loop "
+                      "absorbing the loop's authored load (" + std::to_string(totalPower) +
+                      " W) — change the compressor, the load or the sink");
+      }
+      Tin = *teEst - kFromCycleAnchorMarginK;
+      out.spec.inlet.temperature = Tin;
     }
     double dTest = 0;
     if (secondary) {
@@ -697,7 +701,7 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
     const double tHi = Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest);
     cryo::CoolantTableBuild build = cryo::buildCoolantTable(props, loopFluid, P, Tin, tHi);
     if (fromCycle && build.table.has_value() && build.table->freezeT.has_value() &&
-        Tin <= *build.table->freezeT && *inlet.temperature > *build.table->freezeT) {
+        Tin <= *build.table->freezeT && teEst.has_value() && *teEst > *build.table->freezeT) {
       // E15/M3: the margin reached below the freezing point while the estimate itself sits
       // above it — the floor is raised to just above freezeT (the builder clipped the first
       // table there, so its floor is not Tin) and the table rebuilt ONCE. An estimate at or

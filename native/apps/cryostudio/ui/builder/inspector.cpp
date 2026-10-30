@@ -38,6 +38,7 @@
 #include "cryo/app/condenser_thermal.hpp"
 #include "cryo/app/graph_types.hpp"   // PartData variants, kindOf, partLabel, CondenserMedium
 #include "cryo/app/units.hpp"         // jsRoundTo, jsNumberString, unit converters, fmtT/fmtQ
+#include "cryo/plate_loop.hpp"        // E15/M3: coolantFluidName, SinkKind (the Evaporator readback)
 #include "cryo/types.hpp"             // SystemResult (dew-point echo)
 #include "ui/builder/part_icons.hpp"  // drawPartIcon, partKindColor
 
@@ -388,7 +389,10 @@ void evaporatorEditor(const cryo::app::AppState& app, InspectorUiState& ui,
                                                : app.plate.loop->fluidManual)
           : std::string();
   const std::optional<EvaporatorLoopReadback> readback =
-      evaporatorLoopReadback(app.plate.loopResult.get(), fluid);
+      evaporatorLoopReadback(app.plate.loopResult.get(), fluid,
+                             app.plate.loop.has_value() && app.plate.loop->sink.has_value()
+                                 ? std::optional<cryo::SinkKind>(app.plate.loop->sink->kind)
+                                 : std::nullopt);
   if (readback.has_value()) {
     ImGui::Separator();
     for (const EvaporatorLoopReadbackRow& row : readback->rows) {

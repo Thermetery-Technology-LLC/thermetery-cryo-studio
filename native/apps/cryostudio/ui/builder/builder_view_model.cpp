@@ -11,7 +11,8 @@
 namespace cryostudio::ui {
 
 std::optional<EvaporatorLoopReadback> evaporatorLoopReadback(const cryo::PlateLoopResult* loopResult,
-                                                             const std::string& fluidName) {
+                                                             const std::string& fluidName,
+                                                             std::optional<cryo::SinkKind> sinkKind) {
   if (loopResult == nullptr || !loopResult->secondary.has_value()) return std::nullopt;
   const cryo::SecondaryLoopResult& s = *loopResult->secondary;
   EvaporatorLoopReadback out;
@@ -27,16 +28,21 @@ std::optional<EvaporatorLoopReadback> evaporatorLoopReadback(const cryo::PlateLo
     out.rows.push_back({"Coupled Qevap", cryo::app::fmtQ(s.cycle->Qevap, 1)});
     out.rows.push_back({"Coupled COP", cryo::app::fmtCOP(s.cycle->COP)});
   }
-  const std::string kind = s.cycle.has_value() ? "from-cycle sink"
-                           : s.sinkCapacityRate.has_value() ? "evaporator-UA sink"
-                                                            : "setpoint sink";
+  const cryo::SinkKind k = sinkKind.has_value()        ? *sinkKind
+                           : s.cycle.has_value()           ? cryo::SinkKind::FromCycle
+                           : s.sinkCapacityRate.has_value() ? cryo::SinkKind::EvaporatorUA
+                                                            : cryo::SinkKind::Setpoint;
+  const std::string kind = k == cryo::SinkKind::FromCycle     ? "from-cycle sink"
+                           : k == cryo::SinkKind::EvaporatorUA ? "evaporator-UA sink"
+                                                               : "setpoint sink";
+  const bool bound = k != cryo::SinkKind::Setpoint;
   out.note = "From secondary loop (" + kind + "): " + std::to_string(s.closureIterations) +
              (s.closureIterations == 1 ? " closure evaluation, " : " closure evaluations, ") +
              (s.closureConverged ? "converged" : "NOT converged") +
              (loopResult->ok ? "" : " — the loop run refused") +
-             (s.sinkCapacityRate.has_value()
-                  ? ". Apply writes Return T and Medium ṁ·cp into this part."
-                  : ".");
+             (bound ? ". --apply-loop-to-evaporator writes Return T and Medium ṁ·cp into this "
+                      "part (the panel control lands with the loop panel, M5)."
+                    : ".");
   return out;
 }
 

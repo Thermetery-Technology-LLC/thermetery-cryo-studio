@@ -732,6 +732,12 @@ class AppState {
   int nodeCounter_{1};
   uint64_t activeCycleInputRevision_{0};
   uint64_t activePlateInputRevision_{0};
+  /// E15/M3: the graph compile the fromCycle loop admission reads, cached on cycleInputRevision
+  /// (loopRunBlocker is polled per frame by the Loop card; every physics-relevant graph edit
+  /// advances the revision, so a stale cache is impossible by the header's own rule).
+  mutable uint64_t loopCompileRevision_{~uint64_t{0}};
+  mutable std::optional<CompileOutput> loopCompile_;
+  const CompileOutput& compiledGraphForLoop() const;
   std::optional<PlateResultPresentationProvenance> activePlatePresentationProvenance_;
   /// E13/P2: the per-station provenance captured by beginRunPlateLoop, branch-major. Published
   /// into `plate.loopStationProvenance` by finishRunPlateLoop for the accepted revision.

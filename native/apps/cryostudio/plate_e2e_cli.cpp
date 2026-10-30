@@ -267,15 +267,19 @@ int runPlateE2eCommand(const Options& opts) {
       const cryo::LoopResult& loop = cyc.loops[0];
       const cryo::LoopSpec& loopSpec = rerun->spec.loops[0];
       const double sinkDuty = shared->secondary.has_value() ? shared->secondary->sinkDuty : 0.0;
+      // heatGain_suction enters the cycle's ledger only through an ACTIVE suction line (the
+      // loopModel adds it inside its line-ΔP branch; `lineDrops` is present IFF lines are
+      // active) — review finding 6. A liquid-line gain is not part of the §1.2 invariant.
       double suctionGain = 0.0;
-      if (loopSpec.lines.has_value() && loopSpec.lines->suction.has_value() &&
-          loopSpec.lines->suction->heatGain.has_value()) {
+      if (loop.lineDrops.has_value() && loop.lineDrops->suction > 0 && loopSpec.lines.has_value() &&
+          loopSpec.lines->suction.has_value() && loopSpec.lines->suction->heatGain.has_value()) {
         suctionGain = *loopSpec.lines->suction->heatGain;
       }
       const double seam = std::fabs(loop.Qevap - sinkDuty) / std::fabs(sinkDuty);
       const double ledgerRhs =
           loop.Qevap + loop.Wcomp * (1.0 - loopSpec.compressor.heatLossFraction) + suctionGain;
       const double ledger = std::fabs(loop.Qcond - ledgerRhs) / std::fabs(loop.Qcond);
+      // A NaN (a zero sinkDuty) compares false ⇒ FAIL: the gate is closed, never silently passed.
       const bool seamOk = seam <= 2e-3;
       const bool ledgerOk = ledger <= 2e-3;
       std::printf("plate-e2e: cycle re-solve ok=1 Te=%.17g K COP=%.17g Qevap=%.17g W "

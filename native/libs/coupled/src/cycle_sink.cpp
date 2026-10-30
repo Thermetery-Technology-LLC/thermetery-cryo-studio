@@ -15,7 +15,7 @@
 #include <utility>
 #include <variant>
 
-#include "coupled_internal.hpp"  // detail::kColdLoopIndex, detail::withImposedLoad (textually untouched)
+#include "coupled_internal.hpp"  // detail::kColdLoopIndex (textually untouched; read-only)
 #include "cryo/cycle/cycle.hpp"  // solveSystem
 #include "props_cache.hpp"       // makeCachedProps (libs/props/src — internal header)
 
@@ -78,7 +78,10 @@ CycleSinkEvaluator makeCycleSinkEvaluator(const cryo::SystemSpec& cycleSpec, cry
   state->props = cryo::makeCachedProps(props);
   return [state](double mediumInletT, double mediumFlowCapacity) -> CycleSinkEval {
     // Non-finite keys bypass the memo (NaN poisons ordered containers; no legitimate revisit
-    // carries one) — the RunCache rule.
+    // carries one) — the RunCache rule. On a moving iterate an exact-key hit is rare (the
+    // closure revisits a (T_ret, C) pair only when a step lands exactly where it was); the memo
+    // is byte-neutral and exists for callers that re-probe the same medium state — the M4 pump
+    // curve's fixed-40 bisection reuses ONE evaluator across its probes.
     const bool memoable = std::isfinite(mediumInletT) && std::isfinite(mediumFlowCapacity);
     if (memoable) {
       const auto it = state->memo.find({mediumInletT, mediumFlowCapacity});
@@ -95,9 +98,17 @@ CycleSinkEvaluator makeCycleSinkEvaluator(const cryo::SystemSpec& cycleSpec, cry
 std::optional<double> evaporatingTemperatureAtLoad(const cryo::SystemSpec& cycleSpec, double Q,
                                                    cryo::PropsAPI& props) {
   if (!(std::isfinite(Q) && Q > 0)) return std::nullopt;
+  if (detail::kColdLoopIndex >= cycleSpec.loops.size()) return std::nullopt;
+  // NOT detail::withImposedLoad: that override pins the suction to saturated vapor (`flooded =
+  // true`, the coupled pool's exit), while the thermal evaporator the closure will solve keeps
+  // the loop's own expansion / superheat — the estimate must be the same machine at the load
+  // (review finding 2), so only the evaporator MODE changes here.
+  cryo::SystemSpec spec2 = cycleSpec;
+  cryo::EvaporatorImposedLoad ev;
+  ev.Q = Q;
+  spec2.loops[detail::kColdLoopIndex].evaporator = ev;
   std::unique_ptr<cryo::PropsAPI> memo = cryo::makeCachedProps(props);
-  const cryo::SystemResult cyc =
-      cryo::cycle::solveSystem(detail::withImposedLoad(cycleSpec, Q), *memo);
+  const cryo::SystemResult cyc = cryo::cycle::solveSystem(spec2, *memo);
   if (!cyc.ok || detail::kColdLoopIndex >= cyc.loops.size()) return std::nullopt;
   const double te = cyc.loops[detail::kColdLoopIndex].Te;
   if (!std::isfinite(te)) return std::nullopt;

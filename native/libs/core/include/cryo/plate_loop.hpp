@@ -386,11 +386,15 @@ struct SecondaryLoopResult {
   /// evaporating temperature the chiller outlet can never undercut, the duty the cycle absorbed
   /// (`== sinkDuty` to the closure residual — the ARCHITECTURE-v2 §1.2 energy invariant across
   /// the seam), the condenser duty, the shaft work and the COP. `cycleSolves` counts the cycle
-  /// evaluations the closure RAN (one per manifold evaluation; memo hits are not re-counted).
+  /// evaluator CALLS the closure made (one per manifold evaluation, plus the failed call when a
+  /// later iterate's cycle does not solve; a memo hit inside the evaluator counts as a call).
   /// With a fromCycle sink the three M2 fields above are ALSO present: `sinkCapacityRate` is
   /// `C = \dot m\,\bar c_p` over `[T_e, T_{ret}]` (the secant mean with the previous iterate's
   /// `T_e` as the span floor; the table floor when `T_e` sits below it) and
-  /// `sinkEffectiveness` is `1 - e^{-UA/C}` with the Builder evaporator's UA.
+  /// `sinkEffectiveness` is the REALIZED `Q_{evap}/(C\,(T_{ret} - T_e))` against the dew `T_e`
+  /// (the engine never sees the Builder UA): equal to `1 - e^{-UA/C}` on a glide-free
+  /// refrigerant, above it on a glide blend whose cycle residual uses the mid-glide saturation
+  /// temperature (R404A: 0.271 vs 0.216 on the demo), and not bounded by 1 at a small approach.
   std::optional<SecondaryCycleSink> cycle;
 };
 

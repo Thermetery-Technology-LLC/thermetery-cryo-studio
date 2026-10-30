@@ -801,13 +801,24 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
   s.chillerOut = chosen.chillerOut;
   bookSupplySide(s, chosen.pass.sup);
   if (!converged) {
+    // The UA text is the M2 string verbatim; the fromCycle text names its own likely cause
+    // (a chiller outlet pinned at the table floor = the prep's anchor estimate missed the
+    // coupled T_e — review finding 7).
+    const std::string tail =
+        fromCycle ? (chosen.chillerOut.clamped
+                         ? std::string(" K) — the best iterate is reported; the chiller outlet is pinned "
+                                       "at the table floor, so the prep's evaporating-temperature "
+                                       "estimate missed the coupled T_e (rerun after the Builder "
+                                       "cycle is re-solved with the applied medium)")
+                         : std::string(" K) — the best iterate is reported; the Builder machine may be "
+                                       "unable to hold this load inside the fluid's table band"))
+                  : std::string(" K) — the best iterate is reported; the evaporator-UA sink may be "
+                                "unable to hold this load inside the fluid's table band");
     r.warnings.push_back(W("LOOP_CLOSURE_NOT_CONVERGED", kWarn,
                            "secondary loop closure: the return-state fixed point missed the " +
                                f("%.3g", kClosureTolK) + " K exit after " +
                                std::to_string(evaluations) + " manifold evaluations (best |T_ret' - T_ret| = " +
-                               f("%.6g", chosen.residualK) +
-                               " K) — the best iterate is reported; the evaporator-UA sink may be "
-                               "unable to hold this load inside the fluid's table band"));
+                               f("%.6g", chosen.residualK) + tail));
   }
   finishLoop(sec, table, mdot, chosen.pass, r, s);
   s.closureConverged = converged;

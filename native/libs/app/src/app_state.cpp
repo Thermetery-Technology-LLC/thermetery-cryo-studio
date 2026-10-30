@@ -2304,6 +2304,15 @@ std::optional<PlateLoopInlet> AppState::effectiveLoopInlet() const {
   return inlet;
 }
 
+// E15/M3: the cached graph compile for the fromCycle admission (see app_state.hpp).
+const CompileOutput& AppState::compiledGraphForLoop() const {
+  if (!loopCompile_.has_value() || loopCompileRevision_ != cycleInputRevision) {
+    loopCompile_ = compileGraph(nodes, edges);
+    loopCompileRevision_ = cycleInputRevision;
+  }
+  return *loopCompile_;
+}
+
 // loopRunBlocker: the advisory the Loop card shows and the reason the run refuses. Checked in
 // authoring order (does the block exist ⇒ is it on ⇒ is there geometry ⇒ is the station shape
 // supported ⇒ does the inlet resolve ⇒ do the channels resolve), so the FIRST thing the user has
@@ -2361,7 +2370,7 @@ std::optional<std::string> AppState::loopRunBlocker() const {
               "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick "
               "the setpoint or evaporator-UA sink)");
         }
-        CompileOutput compiled = compileGraph(nodes, edges);
+        const CompileOutput& compiled = compiledGraphForLoop();
         if (!compiled.spec.has_value()) {
           return std::string(
               "from-cycle sink: the Builder graph does not compile — fix the graph first");
@@ -2456,9 +2465,9 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
   // beginRunCycle's spec) — loopRunBlocker already proved it compiles to a thermal evaporator.
   std::optional<SystemSpec> cycleSpec;
   if (spec.secondary.has_value() && spec.secondary->sink.kind == SinkKind::FromCycle) {
-    CompileOutput compiled = compileGraph(nodes, edges);
+    const CompileOutput& compiled = compiledGraphForLoop();
     if (compiled.spec.has_value()) {
-      cycleSpec = std::move(*compiled.spec);
+      cycleSpec = *compiled.spec;
       cycleSpec->ambient = AmbientConditions{ambient.T, ambient.relHumidity};
     }
   }
