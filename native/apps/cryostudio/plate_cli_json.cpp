@@ -6,9 +6,11 @@
 #include <string>
 #include <utility>
 
+#include "coolant_fluid_json.hpp"   // E15/M1: coolantFluidSpecToOjson (the loop's fluid object)
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate_loop.hpp"
 #include "json_adapters.hpp"
+#include "secondary_loop_json.hpp"  // E15/M1: lines / pump / sink writers (the design-file order)
 
 namespace cryostudio {
 
@@ -347,6 +349,25 @@ nlohmann::json canonicalPlateLoopSpecJson(const cryo::PlateLoopSpec& spec) {
   if (spec.inlet.quality.has_value()) inlet["quality"] = *spec.inlet.quality;
   if (spec.inlet.temperature.has_value()) inlet["temperature"] = *spec.inlet.temperature;
   json["inlet"] = std::move(inlet);
+  // E15/M1 (D-E15-11/13): the secondary block, present-IFF authored, in the design-file order
+  // (the ordered_json writers re-parsed into the sorted canonical form — key ORDER inside the
+  // canonical dump is alphabetical like every other object here; the design file keeps the
+  // authored order).
+  if (spec.secondary.has_value()) {
+    const cryo::SecondaryLoopSpec& sec = *spec.secondary;
+    nlohmann::json secJson;
+    if (sec.fluid.has_value()) {
+      secJson["fluid"] = nlohmann::json::parse(cryo::coolantFluidSpecToOjson(*sec.fluid).dump());
+    }
+    if (sec.lines.has_value()) {
+      secJson["lines"] = nlohmann::json::parse(cryo::secondaryLinesSpecToOjson(*sec.lines).dump());
+    }
+    if (sec.pump.has_value()) {
+      secJson["pump"] = nlohmann::json::parse(cryo::pumpSpecToOjson(*sec.pump).dump());
+    }
+    secJson["sink"] = nlohmann::json::parse(cryo::sinkSpecToOjson(sec.sink).dump());
+    json["secondary"] = std::move(secJson);
+  }
   json["e0Reference"] =
       spec.e0Reference == cryo::E0Reference::Mean ? "mean" : "inlet";
   nlohmann::json branches = nlohmann::json::array();
@@ -400,6 +421,56 @@ nlohmann::json canonicalPlateLoopResultJson(const cryo::PlateLoopResult& result)
                         {"stations", std::move(stations)}});
   }
   json["branches"] = std::move(branches);
+  // E15/M1 (D-E15-13): the secondary result block, present-IFF the engine produced it. The
+  // supply / return / chillerOut states use the same carrier as the station states.
+  if (result.secondary.has_value()) {
+    const cryo::SecondaryLoopResult& s = *result.secondary;
+    const auto pair = [](const cryo::SecondaryLinePair& p) {
+      return nlohmann::json{{"supply", p.supply}, {"return", p.ret}};
+    };
+    nlohmann::json sec;
+    sec["supply"] = coolantStateJson(s.supply);
+    sec["return"] = coolantStateJson(s.ret);
+    sec["chillerOut"] = coolantStateJson(s.chillerOut);
+    sec["mdot"] = s.mdot;
+    sec["sinkDuty"] = s.sinkDuty;
+    sec["lineDrops"] = pair(s.lineDrops);
+    sec["lineHeatGain"] = pair(s.lineHeatGain);
+    sec["lineMeanTemperature"] = pair(s.lineMeanTemperature);
+    sec["reynolds"] = pair(s.reynolds);
+    sec["laminar"] = nlohmann::json{{"supply", s.laminar.supply}, {"return", s.laminar.ret}};
+    sec["pumpDischargeP"] = s.pumpDischargeP;
+    sec["pumpDP"] = s.pumpDP;
+    sec["pumpHydraulicW"] = s.pumpHydraulicW;
+    sec["pumpShaftW"] = s.pumpShaftW;
+    sec["inventory"] = nlohmann::json{{"lineVolume", s.inventory.lineVolume},
+                                      {"plateVolume", s.inventory.plateVolume},
+                                      {"totalMass", s.inventory.totalMass}};
+    if (s.freezeT.has_value()) sec["freezeT"] = *s.freezeT;
+    if (s.freezeMarginK.has_value()) sec["freezeMarginK"] = *s.freezeMarginK;
+    sec["closureIterations"] = s.closureIterations;
+    sec["closureConverged"] = s.closureConverged;
+    sec["tableHash"] = s.tableHash;
+    // E15/M2: the evaporatorUA sink's numbers, present IFF the engine set them (the setpoint
+    // block keeps its M1 keys).
+    if (s.sinkCapacityRate.has_value()) sec["sinkCapacityRate"] = *s.sinkCapacityRate;
+    if (s.sinkEffectiveness.has_value()) sec["sinkEffectiveness"] = *s.sinkEffectiveness;
+    if (s.closureResidualK.has_value()) sec["closureResidualK"] = *s.closureResidualK;
+    // E15/M3: the fromCycle sink's cycle readout, present IFF the engine set it.
+    if (s.cycle.has_value()) {
+      sec["cycle"] = nlohmann::json{{"Te", s.cycle->Te},       {"Qevap", s.cycle->Qevap},
+                                    {"Qcond", s.cycle->Qcond}, {"Wcomp", s.cycle->Wcomp},
+                                    {"COP", s.cycle->COP},     {"massFlow", s.cycle->massFlow},
+                                    {"cycleSolves", s.cycle->cycleSolves}};
+    }
+    // E15/M4: pump heat (IFF heatToFluid) and the curve pump's operating point (IFF curve).
+    if (s.pumpOutlet.has_value()) sec["pumpOutlet"] = coolantStateJson(*s.pumpOutlet);
+    if (s.pumpHeatW.has_value()) sec["pumpHeatW"] = *s.pumpHeatW;
+    if (s.pumpCurveDP.has_value()) sec["pumpCurveDP"] = *s.pumpCurveDP;
+    if (s.pumpCurveResidual.has_value()) sec["pumpCurveResidual"] = *s.pumpCurveResidual;
+    if (s.pumpCurveIterations.has_value()) sec["pumpCurveIterations"] = *s.pumpCurveIterations;
+    json["secondary"] = std::move(sec);
+  }
   return json;
 }
 

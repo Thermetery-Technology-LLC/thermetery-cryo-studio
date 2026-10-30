@@ -1,0 +1,6 @@
+{
+  "fluid": { "kind": "library", "name": "IPA" },
+  "pressure": 100000,
+  "tLo": 184,
+  "tHi": 300
+}

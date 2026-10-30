@@ -286,13 +286,13 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   if (input.wettedMode != WettedMode::FloodedPool && input.wettedMode != WettedMode::Bath &&
       ui.enabled && ui.inlet.has_value() && ui.outlet.has_value()) {
     if (ui.phase == ChannelPhase::SinglePhase) {
-      // E7β single-phase waterblock (D-E7-8): fixed Water, inletTemperature + mass flow — it never
-      // reads the cycle/manual source. Mirror of selectEffectiveChannelSpec / effectiveChannelSpec.
+      // Single-phase coolant: use the authored fluid name, or the legacy Water default, just as
+      // AppState::effectiveChannelSpec does. The cycle/manual source does not select this fluid.
       // The caller resolves inletTemperature → inletEnthalpy off a LiquidPropTable (not a SatTable),
       // so needsSatTable stays false; a bare mdot/pressure guard mirrors the web selector's null.
       if (ui.mdotManual > 0 && ui.inletPressureManual > 0) {
         ChannelFlowSpec spec;
-        spec.refrigerant = "Water";
+        spec.refrigerant = ui.fluid.has_value() ? coolantFluidName(*ui.fluid) : "Water";
         spec.mdotTotal = ui.mdotManual;
         spec.inletPressure = ui.inletPressureManual;
         spec.inletEnthalpy = 0.0;

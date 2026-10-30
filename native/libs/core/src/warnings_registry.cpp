@@ -307,6 +307,34 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // line — detection only, never a floor (the A1 kink lesson); wet suction is a real
       // machine risk so this one is a Warning, not Info. Native-only, parity-exempt.
       {"SUCTION_WET_VAPOR", {kWarn}, "native cycle/warnings.cpp"},  // slhxActive && h1 < hdew(P1) after reverse eps-NTU transfer
+
+      // ---- E15/M0 coolant fluid source (D-E15-2/3): NATIVE-ONLY, no TS emission site — the
+      // anchors are native/libs/props/src/coolant_table.cpp (the builder's refusals/clips) and
+      // native/apps/cryostudio/solver_thread.cpp (the prep-owned remap + the inlet freeze check).
+      // Reachable ONLY from an authored `channels.fluid` / `loop.fluid` object; the implicit Water
+      // default emits none of them (absent ⇒ byte-identical). The two FREEZE codes are registered
+      // here at M0 (D-E15-3 names them for the M1 loop guard; BELOW_FREEZE already fires at the
+      // single-phase prep when the inlet sits at or below the table's freezing point).
+      {"COOLANT_TABLE_CEILING", {kWarn}, "native solver_thread.cpp"},          // dome-less table: wall above the validity ceiling (replaces SP_BOILING_ONSET)
+      {"COOLANT_FREEZE_MARGIN", {kWarn}, "native coupled/secondary_loop.cpp"}, // E15/M1: the coldest loop state within 5 K of freezeT
+      {"COOLANT_BELOW_FREEZE", {kCrit}, "native solver_thread.cpp"},           // inlet (prep) / setpoint or coldest loop state (secondary_loop.cpp) at or below freezeT: refuse
+      // ---- E15/M1 secondary coolant loop (D-E15-5/6/18): NATIVE-ONLY, native/libs/coupled/src/
+      // secondary_loop.cpp. Reachable ONLY from a `plate.loop.sink` object (absent ⇒ the shipped
+      // loop of plates, byte-identical).
+      {"LINE_LAMINAR", {kInfo}, "native coupled/secondary_loop.cpp"},                  // a coolant line's Re < 2300 (D-E15-6 disclosure)
+      {"SECONDARY_LOOP_SINGLE_PHASE_ONLY", {kCrit}, "native coupled/secondary_loop.cpp"},  // a secondary block on a two-phase inlet; refuse (D-E15-18)
+      // ---- E15/M2 evaporatorUA sink + the D-E15-9 closure (same TU, same reachability rule).
+      {"LOOP_CLOSURE_NOT_CONVERGED", {kWarn}, "native coupled/secondary_loop.cpp"},  // the return-state fixed point missed the 1 µK exit in 20 evaluations; the best iterate is returned
+      {"LOOP_SINK_INCAPABLE", {kCrit}, "native coupled/secondary_loop.cpp"},         // UA → 0 / the sink cannot reject the authored load inside the table band; refuse before any solve (M3: also a cycle that does not solve at an iterate)
+      // ---- E15/M3 fromCycle sink (D-E15-7(c)/10): the Builder's thermal Evaporator is the sink.
+      {"SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR", {kCrit}, "native coupled/secondary_loop.cpp"},  // the cold loop's absorber is a DX cold plate (imposed load); refuse before any solve
+      // ---- E15/M4 pump curve + the absolute-pressure floor (D-E15-8; same TU, same reachability rule).
+      {"PUMP_CURVE_NO_INTERSECTION", {kCrit}, "native coupled/secondary_loop.cpp"},   // the fixed-40 bisection saw no sign change of ΔP_pump − ΔP_sys inside the bracket; refuse (last probe reported)
+      {"LOOP_PRESSURE_BELOW_FLOOR", {kCrit}, "native coupled/secondary_loop.cpp"},    // a loop state's absolute pressure at or below 0 Pa (drops exceed the pump discharge datum); post-solve refusal
+      {"COOLANT_FLUID_UNKNOWN", {kCrit}, "native coolant_table.cpp"},          // name not in HEOS / INCOMP / the registry
+      {"COOLANT_FRACTION_OUT_OF_RANGE", {kCrit}, "native coolant_table.cpp"},  // INCOMP mass fraction outside CoolProp's fitted [xmin, xmax]
+      {"COOLANT_TABLE_INVALID", {kCrit}, "native coolant_table.cpp"},          // rho/k/cp <= 0 or non-finite inside the span; no usable rows
+      {"COOLANT_TABLE_CLIPPED", {kWarn}, "native coolant_table.cpp"},          // span clipped by freezeT / Tmin / Tmax / the library band
   };
   return kRegistry;
 }

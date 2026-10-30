@@ -248,6 +248,102 @@ int main() {
     resultJson = cryostudio::canonicalPlateLoopResultJson(result);
     check(resultJson.dump().find("\"dPCommon\":null") != std::string::npos,
           "a NaN loop scalar serializes as null");
+
+    // E15/M1 (D-E15-11/13): the secondary block — absent ⇒ no key on either side (the pins
+    // above hold), present ⇒ the spec's four sub-objects and the result's block in sorted order.
+    check(!specJson.contains("secondary") && !resultJson.contains("secondary"),
+          "loop dumps carry no `secondary` key when the spec/result have none");
+    cryo::SecondaryLoopSpec sec;
+    cryo::CoolantFluidSpec fluid;
+    fluid.kind = cryo::CoolantFluidKind::Incomp;
+    fluid.name = "MEG";
+    fluid.massFraction = 0.3;
+    sec.fluid = fluid;
+    cryo::SecondaryLinesSpec lines;
+    cryo::SecondaryLineSpec supply;
+    supply.line.length = 6.0;
+    supply.line.innerDiameter = 0.012;
+    lines.supply = supply;
+    sec.lines = lines;
+    cryo::PumpSpec pump;
+    pump.kind = cryo::PumpKind::FixedFlow;
+    pump.volumeFlow = 3.3333e-4;
+    sec.pump = pump;
+    sec.sink.kind = cryo::SinkKind::Setpoint;
+    sec.sink.supplyT = 263.15;
+    spec.secondary = sec;
+    specJson = cryostudio::canonicalPlateLoopSpecJson(spec);
+    std::vector<std::string> secSpecKeys;
+    for (auto it = specJson.at("secondary").begin(); it != specJson.at("secondary").end(); ++it) {
+      secSpecKeys.push_back(it.key());
+    }
+    check(secSpecKeys == std::vector<std::string>{"fluid", "lines", "pump", "sink"},
+          "loop spec dump: secondary{fluid, lines, pump, sink} present-IFF, sorted");
+    check(specJson.at("secondary").at("fluid").at("name") == "MEG" &&
+              specJson.at("secondary").at("lines").at("supply").at("length") == 6.0 &&
+              !specJson.at("secondary").at("lines").contains("return") &&
+              specJson.at("secondary").at("pump").at("kind") == "fixedFlow" &&
+              specJson.at("secondary").at("sink").at("supplyT") == 263.15,
+          "loop spec dump: the secondary values ride verbatim");
+    spec.secondary->fluid.reset();
+    spec.secondary->lines.reset();
+    spec.secondary->pump.reset();
+    specJson = cryostudio::canonicalPlateLoopSpecJson(spec);
+    secSpecKeys.clear();
+    for (auto it = specJson.at("secondary").begin(); it != specJson.at("secondary").end(); ++it) {
+      secSpecKeys.push_back(it.key());
+    }
+    check(secSpecKeys == std::vector<std::string>{"sink"},
+          "loop spec dump: only the sink is mandatory inside secondary");
+
+    cryo::SecondaryLoopResult sr;
+    sr.supply.pressure = 199000.0;
+    sr.supply.enthalpy = 1.0e4;
+    sr.supply.temperature = 263.3;
+    sr.ret.temperature = 265.0;
+    sr.chillerOut.temperature = 263.15;
+    sr.mdot = 0.35;
+    sr.sinkDuty = 230.0;
+    sr.lineDrops.supply = 1000.0;
+    sr.lineDrops.ret = 1100.0;
+    sr.reynolds.supply = 1500.0;
+    sr.laminar.supply = true;
+    sr.pumpDischargeP = 2e5;
+    sr.pumpDP = 3334.5;
+    sr.inventory.lineVolume = 1.357e-3;
+    sr.inventory.plateVolume = 2.0e-5;
+    sr.inventory.totalMass = 1.45;
+    sr.freezeT = 258.574;
+    sr.freezeMarginK = 4.576;
+    sr.closureIterations = 1;
+    sr.closureConverged = true;
+    sr.tableHash = "b9d9594223ad6f00";
+    result.secondary = sr;
+    resultJson = cryostudio::canonicalPlateLoopResultJson(result);
+    std::vector<std::string> secKeys;
+    for (auto it = resultJson.at("secondary").begin(); it != resultJson.at("secondary").end();
+         ++it) {
+      secKeys.push_back(it.key());
+    }
+    check(secKeys == std::vector<std::string>{"chillerOut", "closureConverged", "closureIterations",
+                                              "freezeMarginK", "freezeT", "inventory", "laminar",
+                                              "lineDrops", "lineHeatGain", "lineMeanTemperature",
+                                              "mdot", "pumpDP", "pumpDischargeP", "pumpHydraulicW",
+                                              "pumpShaftW", "return", "reynolds", "sinkDuty",
+                                              "supply", "tableHash"},
+          "loop result dump: the secondary block's key set is pinned");
+    check(resultJson.at("secondary").at("lineDrops").at("return") == 1100.0 &&
+              resultJson.at("secondary").at("laminar").at("supply") == true &&
+              resultJson.at("secondary").at("closureIterations").is_number_integer() &&
+              resultJson.at("secondary").at("inventory").at("totalMass") == 1.45 &&
+              resultJson.at("secondary").at("tableHash") == "b9d9594223ad6f00",
+          "loop result dump: pairs use supply/return keys, ints stay ints, the hash rides");
+    result.secondary->freezeT.reset();
+    result.secondary->freezeMarginK.reset();
+    resultJson = cryostudio::canonicalPlateLoopResultJson(result);
+    check(!resultJson.at("secondary").contains("freezeT") &&
+              !resultJson.at("secondary").contains("freezeMarginK"),
+          "loop result dump: freezeT / freezeMarginK are present-IFF");
   }
 
   return failures == 0 ? 0 : 1;

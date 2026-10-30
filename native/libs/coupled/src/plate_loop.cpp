@@ -511,6 +511,11 @@ cryo::PlateLoopResult runPlateLoopWith(const cryo::PlateLoopSpec& spec,
                                        const PlateLoopStationEvaluator& evaluate,
                                        const PlateLoopProgressFn& onProgress,
                                        const PlateLoopCancelFn& shouldCancel) {
+  // E15/M1 (D-E15-1): a secondary block routes to the closure driver (secondary_loop.cpp),
+  // which calls back here on an inner spec with `secondary` reset. Absent ⇒ the shipped path.
+  if (spec.secondary.has_value()) {
+    return runSecondaryLoopWith(spec, tables, evaluate, onProgress, shouldCancel);
+  }
   LoopRun run(spec, tables, evaluate, onProgress, shouldCancel);
   return run.execute();
 }

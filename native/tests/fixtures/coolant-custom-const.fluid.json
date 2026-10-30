@@ -1,0 +1,6 @@
+{
+  "fluid": { "kind": "custom", "T0": 300, "rho0": 1000, "cp0": 4000, "k0": 0.6, "mu0": 0.001, "label": "const-4000" },
+  "pressure": 200000,
+  "tLo": 300,
+  "tHi": 340
+}

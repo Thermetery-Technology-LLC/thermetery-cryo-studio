@@ -13,10 +13,29 @@
 #include <string>
 #include <unordered_map>
 #include <variant>
+#include <vector>
 
 #include "cryo/app/builder_interaction.hpp"
+#include "cryo/plate_loop.hpp"  // E15/M3: PlateLoopResult (the Evaporator readback rows)
 
 namespace cryostudio::ui {
+
+/// E15/M3 (D-E15-10): the Evaporator Inspector's READBACK rows when a secondary loop has run —
+/// every string the panel shows, built here (pure, pinned by cryostudio::builder_view_model) so
+/// inspector.cpp only draws. Present IFF `loopResult` carries a `secondary` block.
+struct EvaporatorLoopReadbackRow {
+  std::string label;
+  std::string value;
+};
+struct EvaporatorLoopReadback {
+  std::vector<EvaporatorLoopReadbackRow> rows;
+  std::string note;  ///< the provenance line under the rows ("from secondary loop …")
+};
+/// `sinkKind` is the AUTHORED sink of the loop that produced the result (the result shape alone
+/// cannot tell a failed fromCycle pass from a UA one); absent ⇒ named from the result shape.
+std::optional<EvaporatorLoopReadback> evaporatorLoopReadback(const cryo::PlateLoopResult* loopResult,
+                                                             const std::string& fluidName,
+                                                             std::optional<cryo::SinkKind> sinkKind = {});
 
 // Structural Inspector controls are rendered before some NumRows. ImGui reports the old
 // NumRow's blur later in that same frame, so applying one of these controls immediately would

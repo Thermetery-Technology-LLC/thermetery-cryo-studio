@@ -35,6 +35,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "cryo/plate_loop.hpp"  // E15/M0: CoolantFluidSpec (channels.fluid)
 #include "cryo/types.hpp"
 
 namespace cryo {
@@ -124,6 +125,9 @@ class DesignFile {
     std::string bathPouredBasis{"volume"};           // "volume" | "mass"
     double bathPouredValue{1e-5};
     std::optional<PortRegion> bathSeal;              // nullopt when unset
+    // E15/M0 (D-E15-4): the single-phase coolant fluid; absent ⇒ the shipped Water path. Parsed
+    // all-or-nothing (coolant_fluid_json.hpp); malformed ⇒ absent, the block otherwise loads.
+    std::optional<CoolantFluidSpec> fluid;
   };
   const ChannelsUIView& channelsUI() const { return channelsUI_; }
 

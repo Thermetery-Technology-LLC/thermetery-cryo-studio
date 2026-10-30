@@ -22,6 +22,7 @@ enum class HeadlessCommand {
   Transient,
   TransientGoldens,
   SlhxValidation,
+  CoolantTable,  ///< E15/M0: --check-coolant-table <fluid.json> <out.json>
   BuilderLayout,
   Workshop,
   Cycle,

@@ -359,13 +359,64 @@ void patchLoopInlet(ojson& target, const ojson& desired) {
   patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
 }
 
+// E15/M1 (D-E15-11): the four secondary sub-objects, owned members in the serializer's key order.
+void patchCoolantFluid(ojson& target, const ojson& desired);  // defined below (E15/M0)
+void patchSecondaryLine(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"length",   "innerDiameter", "bendCount", "totalBendAngle",
+                                          "heatGain", "uaAmbient",     "tAmbient"};
+  // E15 swarm review (9): the writer omits a zero bendCount (the model's default); an AUTHORED
+  // `"bendCount": 0` is the same model value, so an unedited save keeps it byte for byte.
+  ojson d = desired;
+  if (!d.contains("bendCount") && target.contains("bendCount") &&
+      target["bendCount"].is_number() && target["bendCount"].get<double>() == 0.0) {
+    d["bendCount"] = target["bendCount"];
+  }
+  patchOwnedMembers(target, d, kKeys, std::size(kKeys));
+}
+void patchSecondaryLines(ojson& target, const ojson& desired) {
+  OrderedPatch patch(target);
+  patch.object(desired, "supply", patchSecondaryLine);
+  patch.object(desired, "return", patchSecondaryLine);
+}
+void patchLoopPump(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"kind", "mdot", "volumeFlow", "a0",
+                                          "a1",   "a2",   "efficiency", "heatToFluid"};
+  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+void patchLoopSink(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"kind", "supplyT", "UA", "Tsat"};
+  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+
 void patchLoop(ojson& target, const ojson& desired) {
   OrderedPatch patch(target);
   static constexpr const char* kShapeKeys[] = {"enabled", "branches", "stationsPerBranch"};
   patch.members(desired, kShapeKeys, std::size(kShapeKeys));
   patch.object(desired, "inlet", patchLoopInlet);
+  // E15/M1 (D-E15-11): the secondary sub-objects sit between `inlet` and `e0Reference` — the
+  // serializer's slot, so a newly authored sink is INSERTED there (the OrderedPatch anchor rule).
+  patch.object(desired, "fluid", patchCoolantFluid);
+  patch.object(desired, "lines", patchSecondaryLines);
+  patch.object(desired, "pump", patchLoopPump);
+  patch.object(desired, "sink", patchLoopSink);
   patch.member(desired, "e0Reference");
   patch.member(desired, "powerScales");
+}
+
+// E15/M0 (D-E15-4/11): the `channels.fluid` object — owned members in the serializer's key order
+// so a foreign member inside the block survives and a newly authored member lands at its anchor.
+void patchCoolantFluid(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"kind", "name", "massFraction", "T0", "rho0", "rhoSlope",
+                                          "cp0", "cpSlope", "k0", "kSlope", "mu0", "muLogSlope",
+                                          "freezeT", "label"};
+  // E15 swarm review (9): a custom fluid authored WITHOUT `name` parses to the display default
+  // "custom", which the writer always emits; an unedited save must not add the key.
+  ojson d = desired;
+  if (!target.contains("name") && d.contains("kind") && d["kind"] == "custom" &&
+      d.contains("name") && d["name"] == "custom") {
+    d.erase("name");
+  }
+  patchOwnedMembers(target, d, kKeys, std::size(kKeys));
 }
 
 void patchChannels(ojson& target, const ojson& desired) {
@@ -379,6 +430,7 @@ void patchChannels(ojson& target, const ojson& desired) {
   patch.member(desired, "correlation");
   patch.member(desired, "phase");
   patch.member(desired, "inletTemperature");
+  patch.object(desired, "fluid", patchCoolantFluid);  // E15/M0: after inletTemperature
   static constexpr const char* kBathKeys[] = {
       "bathFamily", "bathFluid", "bathPressure", "bathTemp", "bathPouredBasis",
       "bathPouredValue", "bathLoop"};

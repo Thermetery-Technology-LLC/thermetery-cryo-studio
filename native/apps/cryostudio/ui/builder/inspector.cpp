@@ -38,6 +38,7 @@
 #include "cryo/app/condenser_thermal.hpp"
 #include "cryo/app/graph_types.hpp"   // PartData variants, kindOf, partLabel, CondenserMedium
 #include "cryo/app/units.hpp"         // jsRoundTo, jsNumberString, unit converters, fmtT/fmtQ
+#include "cryo/plate_loop.hpp"        // E15/M3: coolantFluidName, SinkKind (the Evaporator readback)
 #include "cryo/types.hpp"             // SystemResult (dew-point echo)
 #include "ui/builder/part_icons.hpp"  // drawPartIcon, partKindColor
 
@@ -367,8 +368,9 @@ void condenserEditor(InspectorUiState& ui, const CondenserData& d,
          [d, &patch](double v) { CondenserData c = d; c.subcooling = v; patch(c); });
 }
 
-void evaporatorEditor(InspectorUiState& ui, const EvaporatorData& d,
-                       const std::function<void(const cryo::app::PartData&)>& patch) {
+void evaporatorEditor(const cryo::app::AppState& app, InspectorUiState& ui,
+                      const EvaporatorData& d,
+                      const std::function<void(const cryo::app::PartData&)>& patch) {
   numRow(ui, {.label = "UA", .unit = "W/K", .value = d.UA, .digits = 1, .min = 0.1},
          [d, &patch](double v) { EvaporatorData c = d; c.UA = v; patch(c); });
   numRow(ui, {.label = "Medium inlet", .unit = "°C", .value = d.mediumInletT,
@@ -379,6 +381,27 @@ void evaporatorEditor(InspectorUiState& ui, const EvaporatorData& d,
               .digits = 0,
           .min = 1.0},
          [d, &patch](double v) { EvaporatorData c = d; c.mediumFlowCapacity = v; patch(c); });
+  // E15/M3 (D-E15-10): the secondary-loop readback — read-only rows + the provenance note,
+  // every string from the view model (cryostudio::builder_view_model pins them).
+  const std::string fluid =
+      app.plate.loop.has_value()
+          ? (app.plate.loop->fluid.has_value() ? cryo::coolantFluidName(*app.plate.loop->fluid)
+                                               : app.plate.loop->fluidManual)
+          : std::string();
+  const std::optional<EvaporatorLoopReadback> readback =
+      evaporatorLoopReadback(app.plate.loopResult.get(), fluid,
+                             app.plate.loop.has_value() && app.plate.loop->sink.has_value()
+                                 ? std::optional<cryo::SinkKind>(app.plate.loop->sink->kind)
+                                 : std::nullopt);
+  if (readback.has_value()) {
+    ImGui::Separator();
+    for (const EvaporatorLoopReadbackRow& row : readback->rows) {
+      ImGui::TextDisabled("%s", row.label.c_str());
+      ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.5f);
+      ImGui::TextUnformatted(row.value.c_str());
+    }
+    noteAccent(readback->note);
+  }
 }
 
 void coldPlateEditor(InspectorUiState& ui, const ColdPlateData& d,
@@ -425,7 +448,7 @@ void drawEditor(cryo::app::AppState& app, InspectorUiState& ui, cryo::app::PartN
       condenserEditor(ui, std::get<CondenserData>(data), patch, deferred);
       break;
     case PartKind::Evaporator:
-      evaporatorEditor(ui, std::get<EvaporatorData>(data), patch);
+      evaporatorEditor(app, ui, std::get<EvaporatorData>(data), patch);
       break;
     case PartKind::Coldplate:
       coldPlateEditor(ui, std::get<ColdPlateData>(data), patch, deferred);

@@ -204,17 +204,37 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
       hintText("Must exceed the CO₂ critical pressure — a sub-critical operating pressure is "
                "refused before the solve.");
     } else if (presentation.isSinglePhase) {
-      // ---- Single-phase waterblock fields (fixed Water, inlet T + mass flow) ----
+      // ---- Single-phase coolant fields (E15/M0 fluid selector, inlet T + mass flow) ----
       mutedText("Coolant fluid");
-      hintText("Water (R718)");
+      ImGui::PushID("ch-coolant");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      if (ImGui::BeginCombo("##c", coolantSelectorLabel(channels.fluid).c_str())) {
+        for (const CoolantSelectorOption& opt : coolantSelectorOptions()) {
+          const bool selected = opt.spec == channels.fluid;
+          if (ImGui::Selectable(opt.label.c_str(), selected) && !selected) {
+            valuePatch.fluid.emplace(opt.spec);
+          }
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::PopID();
+      if (coolantTakesMassFraction(channels.fluid)) {
+        mutedText("Mass fraction");
+        if (auto v = plateNumberField(ui, "Coolant mass fraction",
+                                      *channels.fluid->massFraction * 100.0, 1, 0.0, 100.0, "%")) {
+          cryo::CoolantFluidSpec next = *channels.fluid;
+          next.massFraction = *v / 100.0;
+          valuePatch.fluid.emplace(next);
+        }
+      }
 
       mutedText("Inlet temperature");
       if (auto v = plateNumberField(ui, "Single-phase inlet temperature",
-                                    cryo::app::toC(channels.inletTemperature), 1, 0.0, 95.0,
+                                    cryo::app::toC(channels.inletTemperature), 1, -80.0, 95.0,
                                     "°C")) {
         valuePatch.inletTemperature = cryo::app::fromC(*v);
       }
-      hintText("Subcooled water inlet; the die temperature rises above it.");
+      hintText(coolantSelectorHint(channels.fluid));
 
       mutedText("Mass flow ṁ");
       if (auto v = plateNumberField(ui, "Single-phase mass flow",

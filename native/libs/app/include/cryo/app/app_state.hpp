@@ -131,6 +131,11 @@ struct PlateChannelsUI {
   std::string bathPouredBasis{"volume"};  ///< "volume" | "mass"
   double bathPouredValue{1e-5};       ///< m³ (basis "volume") or kg (basis "mass")
   std::optional<PortRegion> bathSeal;
+  /// E15/M0 (D-E15-4): the single-phase coolant fluid. Absent (default) ⇒ the shipped fixed-Water
+  /// sensible march byte for byte (`spec.refrigerant = "Water"`, no persisted key); present ⇒
+  /// effectiveChannelSpec names it and beginRunPlate hands the spec to the worker prep. Persisted
+  /// as `channels.fluid` after `inletTemperature`, present-IFF. Declared LAST (the arity rule).
+  std::optional<CoolantFluidSpec> fluid;
 };
 
 /// E12β/E12γ jet drive discriminant — the UI half of the engine's THREE-way `nozzleVelocity` XOR
@@ -483,6 +488,10 @@ struct PlateRunRequest {
   /// (exactly beginRunCycle's spec); `commandedChargeKg` mirrors effectiveFloodedSpec's source.
   std::optional<SystemSpec> coupledCycleSpec;
   std::optional<double> commandedChargeKg;
+  /// E15/M0 (D-E15-4): the channels card's authored coolant, present IFF the run is single-phase
+  /// with a non-default fluid; the submit seam hands it to SolverThread::submitPlateAuto whose
+  /// prep builds the table. Absent ⇒ the shipped Water prep, byte-identical. Declared LAST.
+  std::optional<CoolantFluidSpec> coolantFluid{};
 };
 
 /// E13/P2 (D-E13-17): the loop-of-plates run request. A SEPARATE path from PlateRunRequest (which
@@ -494,6 +503,11 @@ struct PlateLoopRunRequest {
   /// Branch-major, one per station: the station's SCALED rects, so the results card prints the
   /// powers that station actually ran (never the template's).
   std::vector<PlateResultPresentationProvenance> stationProvenance;
+  /// E15/M3 (D-E15-7(c)/10): the compiled Builder graph (ambient attached, exactly beginRunCycle's
+  /// spec), present IFF the loop's sink is `fromCycle`. The worker's prep anchors the coolant
+  /// table from it and the closure re-solves it per iterate. Absent ⇒ the shipped loop paths,
+  /// byte-identical. Declared LAST.
+  std::optional<SystemSpec> cycleSpec{};
 };
 
 class AppState {
@@ -680,6 +694,13 @@ class AppState {
   /// "Apply to loop" for a loop result: Q = totalDuty, evapDP = dPCommon into the single
   /// cold-plate node (unlink it). Refusal strings are byte-verbatim from applyPlateToLoop.
   ApplyResult applyPlateLoopToLoop();
+  /// E15/M3 (D-E15-10): a SECONDARY loop result into the graph's single thermal Evaporator part:
+  /// `mediumInletT = T_ret` and `mediumFlowCapacity = sinkCapacityRate` (`\dot m \bar c_p`),
+  /// EXACTLY the realized values; the part's UA and every cold-plate node are untouched; marks the
+  /// cycle stale (updateNodeData). Refuses without a converged secondary result that carries a
+  /// capacity rate (an evaporatorUA or fromCycle sink), with no / multiple Evaporator parts. The
+  /// DX apply paths above stay textually untouched (they serve DX cold plates).
+  ApplyResult applySecondaryLoopToEvaporator();
 
   // --- workshop 3D (N8; contract in cryo/app/workshop_state.hpp, W1 implements) ---
   /// The workshop sub-store mirror. loadDesign reifies it via graph_io sanitizeWorkshop;
@@ -711,6 +732,12 @@ class AppState {
   int nodeCounter_{1};
   uint64_t activeCycleInputRevision_{0};
   uint64_t activePlateInputRevision_{0};
+  /// E15/M3: the graph compile the fromCycle loop admission reads, cached on cycleInputRevision
+  /// (loopRunBlocker is polled per frame by the Loop card; every physics-relevant graph edit
+  /// advances the revision, so a stale cache is impossible by the header's own rule).
+  mutable uint64_t loopCompileRevision_{~uint64_t{0}};
+  mutable std::optional<CompileOutput> loopCompile_;
+  const CompileOutput& compiledGraphForLoop() const;
   std::optional<PlateResultPresentationProvenance> activePlatePresentationProvenance_;
   /// E13/P2: the per-station provenance captured by beginRunPlateLoop, branch-major. Published
   /// into `plate.loopStationProvenance` by finishRunPlateLoop for the accepted revision.

@@ -13,6 +13,7 @@
 #include "cryo/plate/stl.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "bath_fluids.hpp"  // cryo::plate bath floor verdict/label (libs/plate/src, reached via CMake)
+#include "cryo/coolant_table.hpp"  // E15/M0: coolantLibrary() (cryo_coolant, CoolProp-free)
 #include "ui/platelab/plate_warning_codes.hpp"
 
 namespace cryostudio::ui {
@@ -328,7 +329,69 @@ PlateChannelsValueTransition reducePlateChannelsValuePatch(
     transition.next.inletTemperature = *patch.inletTemperature;
     transition.changed = true;
   }
+  if (patch.fluid.has_value() && transition.next.fluid != *patch.fluid) {
+    transition.next.fluid = *patch.fluid;
+    transition.changed = true;
+  }
   return transition;
+}
+
+std::vector<CoolantSelectorOption> coolantSelectorOptions() {
+  std::vector<CoolantSelectorOption> out;
+  for (const cryo::CoolantLibraryEntry& e : cryo::coolantLibrary()) {
+    CoolantSelectorOption o;
+    o.label = e.label;
+    if (!(e.kind == cryo::CoolantFluidKind::CoolProp && e.name == "Water")) {
+      cryo::CoolantFluidSpec s;
+      s.kind = e.kind;
+      s.name = e.name;
+      if (e.solution) s.massFraction = kDefaultSolutionMassFraction;
+      o.spec = s;
+    }
+    out.push_back(std::move(o));
+  }
+  return out;
+}
+
+std::string coolantSelectorLabel(const std::optional<cryo::CoolantFluidSpec>& fluid) {
+  // The shipped default (no authored fluid) shows the web hint text verbatim: this literal is the
+  // native half of the bath string-parity gate (bathStringParity.json lists "Water (R718)"), and
+  // plate_panel_model_test pins it equal to the registry's first entry so the two cannot drift.
+  if (!fluid.has_value()) return "Water (R718)";
+  if (fluid->kind == cryo::CoolantFluidKind::Custom) {
+    return "Custom: " + fluid->label.value_or("unnamed fluid");
+  }
+  for (const cryo::CoolantLibraryEntry& e : cryo::coolantLibrary()) {
+    if (e.kind == fluid->kind && e.name == fluid->name) return e.label;
+  }
+  return cryo::coolantFluidName(*fluid);
+}
+
+bool coolantTakesMassFraction(const std::optional<cryo::CoolantFluidSpec>& fluid) {
+  return fluid.has_value() && fluid->kind == cryo::CoolantFluidKind::Incomp &&
+         fluid->massFraction.has_value();
+}
+
+std::string coolantSelectorHint(const std::optional<cryo::CoolantFluidSpec>& fluid) {
+  if (!fluid.has_value()) return "Subcooled water inlet; the die temperature rises above it.";
+  switch (fluid->kind) {
+    case cryo::CoolantFluidKind::CoolProp:
+      return "CoolProp HEOS liquid, sampled at the inlet pressure; boiling onset is checked "
+             "against its saturation temperature.";
+    case cryo::CoolantFluidKind::Incomp:
+      return fluid->massFraction.has_value()
+                 ? "CoolProp incompressible solution fit; the freeze point and the fitted "
+                   "mass-fraction range are read from CoolProp at run time."
+                 : "CoolProp incompressible fluid fit (no dome: the property-validity ceiling "
+                   "replaces the boiling check).";
+    case cryo::CoolantFluidKind::Library:
+      return "Native 8-knot isopropanol table (184–" "300 K, correlation30); the deeply "
+             "subcooled viscosity tail is a VFT extrapolation.";
+    case cryo::CoolantFluidKind::Custom:
+      return "Custom constants + slopes about T0 (editor arrives with the loop panel; edit the "
+             "design file for now).";
+  }
+  return "";
 }
 
 bool samePortRegion(const std::optional<cryo::PortRegion>& a,

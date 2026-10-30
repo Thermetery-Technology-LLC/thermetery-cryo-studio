@@ -43,6 +43,7 @@ add_executable(cryostudio
   transient_cli.cpp
   transient_pool_context.cpp
   slhx_check_cli.cpp
+  coolant_table_cli.cpp
   plate_visualization.cpp
   gpu_window.cpp
   field_texture.cpp
@@ -144,6 +145,7 @@ target_link_libraries(cryostudio PRIVATE
   volk
   cryo_vulkan_headers
   cryo_plate   # simulatePlate + viz helpers (COOLPROP-free E0/E1; brings cryo_conduction/core/cycle)
+  cryo_coolant # E15/M0: the CoolProp-free coolant registry + custom/library tables (selector, --check-coolant-table)
   cryo_app)    # N5.1: AppState + demos + compile (graph→SystemSpec); COOLPROP-free, ctest-able
 
 # E1 in the app: when CoolProp is built, link the props lane so the app can build a saturation
@@ -376,7 +378,7 @@ if(CRYO_BUILD_TESTS)
     ui/platelab/results_panel_model.cpp ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_region_editor_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
-  target_link_libraries(cryostudio_region_editor_model_test PRIVATE cryo_plate cryo_app)
+  target_link_libraries(cryostudio_region_editor_model_test PRIVATE cryo_plate cryo_app cryo_coolant)  # E15/M0: plate_panel_model.cpp → coolantLibrary()
   cryo_target_warnings(cryostudio_region_editor_model_test)
   cryo_fp_strict(cryostudio_region_editor_model_test)
   add_test(NAME "cryostudio::region_editor_model" COMMAND cryostudio_region_editor_model_test)
@@ -395,7 +397,7 @@ if(CRYO_BUILD_TESTS)
     ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_plate_panel_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
-  target_link_libraries(cryostudio_plate_panel_model_test PRIVATE cryo_app cryo_plate)
+  target_link_libraries(cryostudio_plate_panel_model_test PRIVATE cryo_app cryo_plate cryo_coolant)
   cryo_target_warnings(cryostudio_plate_panel_model_test)
   cryo_fp_strict(cryostudio_plate_panel_model_test)
   add_test(NAME "cryostudio::plate_panel_model" COMMAND cryostudio_plate_panel_model_test)
@@ -427,7 +429,7 @@ if(CRYO_BUILD_TESTS)
   # cryo_plate for the public cryo/plate/bath_outputs.hpp CHF tone constants (ui F1). Header-only,
   # but the include dir arrives with the link (cryo_app PRIVATE-links cryo_plate, so it does not
   # propagate the include path to this consumer).
-  target_link_libraries(cryostudio_results_panel_model_test PRIVATE cryo_app cryo_plate)
+  target_link_libraries(cryostudio_results_panel_model_test PRIVATE cryo_app cryo_plate cryo_coolant)  # E15/M0: plate_panel_model.cpp → coolantLibrary()
   cryo_target_warnings(cryostudio_results_panel_model_test)
   cryo_fp_strict(cryostudio_results_panel_model_test)
   add_test(NAME "cryostudio::results_panel_model" COMMAND cryostudio_results_panel_model_test)
@@ -678,6 +680,23 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::solver_thread" PROPERTIES LABELS "cpu;app")
 
   add_test(NAME "cryostudio::credits" COMMAND cryostudio --credits)
+
+  # E15/M0: --check-coolant-table on the CoolProp-FREE kinds (every build): the custom constant
+  # fluid and the library IPA table. Both verdict lines are pinned.
+  add_test(NAME "cryostudio::coolant_table_custom"
+           COMMAND cryostudio --check-coolant-table
+                   "${CMAKE_SOURCE_DIR}/tests/fixtures/coolant-custom-const.fluid.json"
+                   "${CMAKE_CURRENT_BINARY_DIR}/coolant_table_custom.json")
+  set_tests_properties("cryostudio::coolant_table_custom" PROPERTIES
+    LABELS "app"
+    PASS_REGULAR_EXPRESSION "coolant-table: ok=1 fluid=const-4000 n=64 Tsat=inf freezeT=none warnings=0")
+  add_test(NAME "cryostudio::coolant_table_ipa"
+           COMMAND cryostudio --check-coolant-table
+                   "${CMAKE_SOURCE_DIR}/tests/fixtures/coolant-ipa.fluid.json"
+                   "${CMAKE_CURRENT_BINARY_DIR}/coolant_table_ipa.json")
+  set_tests_properties("cryostudio::coolant_table_ipa" PROPERTIES
+    LABELS "app"
+    PASS_REGULAR_EXPRESSION "coolant-table: ok=1 fluid=IPA n=8 Tsat=300 freezeT=184.000000 warnings=0")
   set_tests_properties("cryostudio::credits" PROPERTIES LABELS "app")
 
   # Real window/device lifetime gate: basic loop, Workshop mount/unmount, interactive GPU-request
@@ -1044,6 +1063,116 @@ if(CRYO_BUILD_TESTS)
         LABELS "app;coolprop"
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
     endif()
+
+    # E15/M1 (D-E15-16): the secondary-loop CLI gate — the MEG-30 % setpoint-sink fixture through
+    # the store path with the loop's own fluid, thread byte-replay 1 vs 4 and the dump shape
+    # (plate_e2e_loop_secondary.cmake).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary.cmake")
+      add_test(NAME "cryostudio::plate_e2e_loop_secondary_setpoint"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_t1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_t4.json"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_secondary_setpoint" PROPERTIES
+        LABELS "app;coolprop"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endif()
+
+    # E15/M2 (D-E15-7(b)/9): the evaporator-UA CLI gate — the same MCA-28 % brine loop with a 1.2 kW/K
+    # evaporator at -22 C through the store path, the closure's iteration count pinned `==`
+    # (EXPECT_ITER, a realized value read on the gating box), thread byte-replay 1 vs 4, the
+    # dump shape, and the UA → 0 refusal arm (plate_e2e_loop_secondary_ua.cmake).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_ua.cmake")
+      add_test(NAME "cryostudio::plate_e2e_loop_secondary_ua"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-ua.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_ua_t1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_ua_t4.json"
+                       -DEXPECT_ITER=3
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_ua.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_secondary_ua" PROPERTIES
+        LABELS "app;coolprop"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endif()
+
+    # E15/M3 (D-E15-7(c)/10): the fromCycle CLI gate — the MCA-28 % brine loop bound to a single-stage R404A
+    # chiller with a thermal Evaporator through the store path, the cycle re-solved per closure
+    # iterate, the iteration count pinned `==` (EXPECT_ITER, a realized value read on the gating
+    # box), thread byte-replay 1 vs 4, --apply-loop-to-evaporator + the energy-invariant seam
+    # check, and the DX cold-plate refusal arm (plate_e2e_loop_secondary_cycle.cmake).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_cycle.cmake")
+      add_test(NAME "cryostudio::plate_e2e_loop_secondary_cycle"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-cycle.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_cycle_t1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_cycle_t4.json"
+                       -DEXPECT_ITER=6
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_cycle.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_secondary_cycle" PROPERTIES
+        LABELS "app;coolprop"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endif()
+
+    # E15/M4 (D-E15-8): the pump-curve CLI gate — the MCA-28 % brine setpoint loop with a pump
+    # curve (fixed-40 bisection on ln ṁ), thread byte-replay 1 vs 4 + rerun, the cost pin
+    # (plateSolves == 40), the pump-heat arm, the 12 mm pressure-floor trial on the setpoint
+    # fixture and the shutoff-head refusal (plate_e2e_loop_secondary_curve.cmake).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_curve.cmake")
+      add_test(NAME "cryostudio::plate_e2e_loop_secondary_curve"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-curve.design.json"
+                       "-DSETPOINT=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_curve_t1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_curve_t4.json"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_curve.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_secondary_curve" PROPERTIES
+        LABELS "app;coolprop"
+        TIMEOUT 900
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endif()
+
+    # E15/M0 (D-E15-16): the coolant-fluid CLI gate — the MEG-30 % single-phase channels fixture
+    # through the store path with the authored CoolantFluidSpec, thread byte-replay 1 vs 4 and the
+    # dome-less warning shape (plate_e2e_coolant.cmake).
+    add_test(NAME "cryostudio::plate_e2e_coolant_meg30"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-m0-meg30-channels.design.json"
+                     "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_coolant_t1.json"
+                     "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_coolant_t4.json"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_coolant.cmake")
+    set_tests_properties("cryostudio::plate_e2e_coolant_meg30" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    # The 600 W twin of the same fixture: the wall crosses MEG's Tmax (373.15 K) and the prep-owned
+    # remap must raise exactly COOLANT_TABLE_CEILING (acceptance (vii), the positive half).
+    add_test(NAME "cryostudio::plate_e2e_coolant_ceiling"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-m0-meg30-ceiling.design.json"
+                     "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_coolant_ceiling_t1.json"
+                     "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_coolant_ceiling_t4.json"
+                     -DEXPECT_CEILING=ON
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_coolant.cmake")
+    set_tests_properties("cryostudio::plate_e2e_coolant_ceiling" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # E15/M0: --check-coolant-table on the MEG-30 % spec (CoolProp lane; the ok=1 verdict with the
+    # realized freeze point is the property-source gate artefact the status table pins — the WHOLE
+    # verdict line is matched, Tsat, freezeT and the warning count included; swarm review (11)).
+    add_test(NAME "cryostudio::coolant_table_meg30"
+             COMMAND cryostudio --check-coolant-table
+                     "${CMAKE_SOURCE_DIR}/tests/fixtures/coolant-meg30.fluid.json"
+                     "${CMAKE_CURRENT_BINARY_DIR}/coolant_table_meg30.json")
+    set_tests_properties("cryostudio::coolant_table_meg30" PROPERTIES
+      LABELS "app;coolprop"
+      PASS_REGULAR_EXPRESSION "coolant-table: ok=1 fluid=INCOMP::MEG-30% n=64 Tsat=373\\.1[0-9]* freezeT=258\\.574222 warnings=1")
 
     # App-side GPU wiring gate: the SAME plate-async byte compare with --plate-backend gpu.
     # ONE GPU backend is shared by the sync solve and the SolverThread async solve (injected —

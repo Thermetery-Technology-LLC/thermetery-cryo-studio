@@ -1,0 +1,6 @@
+{
+  "fluid": { "kind": "incomp", "name": "MEG", "massFraction": 0.3 },
+  "pressure": 200000,
+  "tLo": 253,
+  "tHi": 293
+}

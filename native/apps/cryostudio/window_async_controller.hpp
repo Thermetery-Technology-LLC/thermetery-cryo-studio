@@ -76,12 +76,16 @@ struct WindowPlateSubmission {
   /// load); absent ⇒ the byte-identical submitPlateAuto path.
   std::optional<cryo::SystemSpec> coupledCycleSpec;
   std::optional<double> commandedChargeKg;
+  /// E15/M0: the authored coolant (PlateRunRequest::coolantFluid), handed to submitPlateAuto.
+  std::optional<cryo::CoolantFluidSpec> coolantFluid{};
 };
 
 /// E13/P2: the loop run's submission — the shell routes it to SolverThread::submitPlateLoop.
 struct WindowPlateLoopSubmission {
   cryo::PlateLoopSpec spec;
   cryo::app::EngineJobToken token;
+  /// E15/M3: the compiled cycle spec a fromCycle sink carries (PlateLoopRunRequest::cycleSpec).
+  std::optional<cryo::SystemSpec> cycleSpec{};
 };
 
 enum class WindowAsyncNotice {

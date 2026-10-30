@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_set>
 
+#include "coolant_fluid_json.hpp"  // E15/M0: parseCoolantFluidSpec (channels.fluid)
 #include "json_adapters.hpp"
 
 namespace cryo {
@@ -535,6 +536,8 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
           else if (phase == "supercritical") chUI.phase = ChannelPhase::Supercritical;
         }
         chUI.inletTemperature = numIn("inletTemperature", 300.0, 0, 1000);
+        // E15/M0 (D-E15-4): the coolant fluid object, all-or-nothing; absent/malformed ⇒ absent.
+        if (c.contains("fluid")) chUI.fluid = parseCoolantFluidSpec(c["fluid"]);
         // E7ε bath vapor-loop discriminant (mirror sanitizeChannelsUI: absent/malformed ⇒ Open).
         chUI.bathLoop = (c.contains("bathLoop") && c["bathLoop"].is_string() &&
                          c["bathLoop"].get<std::string>() == "closed")

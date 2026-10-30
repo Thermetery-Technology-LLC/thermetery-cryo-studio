@@ -1,0 +1,159 @@
+{
+  "version": 5,
+  "app": "cryo-studio",
+  "nodes": [],
+  "edges": [],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {},
+    "routes": {}
+  },
+  "plate": {
+    "material": {
+      "name": "copper",
+      "k": 390
+    },
+    "hCoolant": 5000,
+    "TcoolantMode": "manual",
+    "TcoolantManual": 251.15,
+    "wettedMode": "internalChannels",
+    "floodLevel": 0.5,
+    "voxelSize": 0.001,
+    "load": {
+      "sources": []
+    },
+    "sourceBodies": [
+      {
+        "id": "gpu-0",
+        "x": 0.012,
+        "y": 0.015,
+        "w": 0.016,
+        "d": 0.03,
+        "h": 0.002,
+        "power": 100,
+        "material": {
+          "name": "silicon",
+          "k": 150
+        }
+      },
+      {
+        "id": "gpu-1",
+        "x": 0.032,
+        "y": 0.015,
+        "w": 0.016,
+        "d": 0.03,
+        "h": 0.002,
+        "power": 100,
+        "material": {
+          "name": "silicon",
+          "k": 150
+        }
+      }
+    ],
+    "interfaces": [
+      {
+        "a": "gpu-0",
+        "b": "plate",
+        "resistance": 5,
+        "timThicknessMm": 0.05,
+        "timK": 4
+      },
+      {
+        "a": "gpu-1",
+        "b": "plate",
+        "resistance": 5,
+        "timThicknessMm": 0.2,
+        "timK": 4
+      }
+    ],
+    "loop": {
+      "enabled": true,
+      "branches": 1,
+      "stationsPerBranch": 1,
+      "inlet": {
+        "source": "manual",
+        "fluid": "Water",
+        "phase": "singlePhase",
+        "mdotTotal": 0.02,
+        "pressure": 200000,
+        "quality": 0.2,
+        "temperature": 251.15
+      },
+      "fluid": {
+        "kind": "incomp",
+        "name": "MCA",
+        "massFraction": 0.28
+      },
+      "lines": {
+        "supply": {
+          "length": 6,
+          "innerDiameter": 0.019
+        },
+        "return": {
+          "length": 6,
+          "innerDiameter": 0.019
+        }
+      },
+      "pump": {
+        "kind": "fixedFlow",
+        "volumeFlow": 5e-4
+      },
+      "sink": {
+        "kind": "evaporatorUA",
+        "UA": 1200,
+        "Tsat": 251.15
+      }
+    },
+    "meshName": "Sample cold plate (procedural)",
+    "meshImport": {
+      "loadFace": "-z",
+      "center": false,
+      "hiddenBodies": []
+    },
+    "channels": {
+      "enabled": true,
+      "source": "manual",
+      "refrigerantManual": "R134a",
+      "mdotManual": 0.02,
+      "inletPressureManual": 200000,
+      "inletQualityManual": 0.2,
+      "inlet": {
+        "shape": "box",
+        "min": [
+          0.0015,
+          0,
+          0
+        ],
+        "max": [
+          0.004,
+          0.06,
+          0.008
+        ]
+      },
+      "outlet": {
+        "shape": "box",
+        "min": [
+          0.056,
+          0,
+          0
+        ],
+        "max": [
+          0.0585,
+          0.06,
+          0.008
+        ]
+      },
+      "correlation": "gungorWinterton",
+      "phase": "singlePhase",
+      "inletTemperature": 251.15,
+      "fluid": {
+        "kind": "incomp",
+        "name": "MCA",
+        "massFraction": 0.28
+      }
+    }
+  }
+}

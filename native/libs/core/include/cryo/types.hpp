@@ -317,6 +317,81 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // checkBodyPowerTableSpan pins both the component and the box-only span).
 // NATIVE_ENGINE_VERSION stays native-0.3.0 and COUPLED_ENGINE_VERSION stays coupled-0.9.0; THE
 // NEXT BUMP statement above is unchanged.
+//
+// (NO BUMP) E15/M0 COOLANT FLUID SOURCE (2026-10-30, e15/alpha, D-E15-2/3/4/12 — the ledger
+// obligation for this increment) — recorded because M0 touches cryo_core (`LiquidPropTable::freezeT`,
+// declared LAST with a {} default) and the single-phase property-table prep. Not a version event by
+// this ledger's own MOVEMENT rule: with no `channels.fluid` key authored, the prep calls
+// `buildCoolantTable` with the implicit `{coolprop, "Water"}` spec, whose arm is the former
+// `buildAppLiquidPropTable` body VERBATIM (same `Q = 0` Tsat read, same `Tsat − 0.5 K` clamp, same
+// 64-knot grid, same per-row drop, same ≥4-valid floor) and leaves `freezeT` absent; the
+// `ChannelFlowSpec::refrigerant` string stays "Water" byte for byte; the plate-loop prep's
+// single-phase arm takes the same route with `inlet.fluid`. The new kinds (INCOMP solution,
+// library isopropanol, custom constants + slopes) are reachable ONLY from an authored `fluid`
+// object, and every new warning (COOLANT_*) is emitted only on that population; the
+// SP_BOILING_ONSET → COOLANT_TABLE_CEILING remap is gated on a dome-less table, which no shipped
+// input builds. Proved, not asserted: the `--dump-plate-json` SHA matrix over the seven committed
+// native/tests/fixtures/*.design.json, the E14 assembly demo and both `--dump-plate-loop-json`
+// loop fixtures is byte-identical before and after (docs/design/e15-coolant-loop-status.md, M0
+// row (i)). NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0
+// and PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
+//
+// (NO BUMP) E15/M1 SECONDARY COOLANT LOOP (2026-10-30, e15/beta, D-E15-1/5/6/7/8/9/11/12/13/14/17
+// — the ledger obligation for this increment, recorded in BOTH ledgers per D-E15-12; the loop
+// ledger's own entry sits at cryo/plate_loop.hpp beside PLATE_LOOP_ENGINE_VERSION). This file is
+// textually UNTOUCHED by M1 apart from this entry: the new types (SecondaryLoopSpec, PumpSpec,
+// SinkSpec, SecondaryLineSpec — a LineSpec plus an ambient pair — and the present-IFF
+// SecondaryLoopResult) live in cryo/plate_loop.hpp as the trailing `secondary{}` fields of
+// PlateLoopSpec / PlateLoopResult. Not a version event: the closure driver is reached ONLY when a
+// design authors `plate.loop.sink`; absent, runPlateLoop / runPlateLoopWith run the shipped
+// orchestration textually unchanged (the dispatch is one `has_value()` branch), so both committed
+// loop fixtures dump SHA-identical before and after. New warning codes LINE_LAMINAR{info} and
+// SECONDARY_LOOP_SINGLE_PHASE_ONLY{crit} are registered; COOLANT_FREEZE_MARGIN gains its emitter.
+// NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0 and
+// PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
+//
+// (NO BUMP) E15/M2 EVAPORATOR-UA SINK AND THE LOOP FIXED POINT (2026-10-30, e15/gamma,
+// D-E15-7(b)/9 — recorded in BOTH ledgers per D-E15-12; the loop ledger's own entry sits at
+// cryo/plate_loop.hpp). This file is textually UNTOUCHED by M2 apart from this entry: the
+// `evaporatorUA` sink and the damped Picard + secant closure live in
+// libs/coupled/src/secondary_loop.cpp and are reached ONLY when a design authors
+// `plate.loop.sink.kind == "evaporatorUA"`; the setpoint path runs the M1 arithmetic in the M1
+// order through a shared single-evaluation helper, so the committed setpoint loop fixture and both
+// E13 loop fixtures dump SHA-identical before and after (docs/design/e15-coolant-loop-status.md,
+// M2 row (v)). SecondaryLoopResult gains three trailing optional fields present IFF the sink is
+// evaporatorUA. New warning codes LOOP_CLOSURE_NOT_CONVERGED{warn} and LOOP_SINK_INCAPABLE{crit}
+// are registered. NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays
+// coupled-0.9.0 and PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement
+// above is unchanged.
+//
+// (NO BUMP) E15/M3 BUILDER COUPLING — THE EVAPORATOR PART IS THE SINK (2026-10-30, e15/delta,
+// D-E15-7(c)/10 — recorded in BOTH ledgers per D-E15-12; the loop ledger's own entry sits at
+// cryo/plate_loop.hpp). This file is textually UNTOUCHED by M3 apart from this entry: the
+// `fromCycle` sink lives in libs/coupled/src/secondary_loop.cpp (the M2 closure with the sink
+// law replaced by a cycle re-solve per iterate through `withThermalEvaporator`, the thermal
+// sibling of `withImposedLoad` in the NEW libs/coupled/src/cycle_sink.cpp — `coupled.cpp` and
+// `coupled_internal.hpp` are textually untouched, the seven plate-coupled goldens byte-frozen)
+// and is reached ONLY when a design authors `plate.loop.sink.kind == "fromCycle"`; the setpoint
+// and evaporatorUA paths run the M1/M2 arithmetic in the M1/M2 order, so the three committed
+// loop fixtures (setpoint, 2x1, series-e0) and the UA fixture dump SHA-identical before and
+// after (docs/design/e15-coolant-loop-status.md, M3 row (iii)). SecondaryLoopResult gains ONE
+// trailing `std::optional<SecondaryCycleSink> cycle` present IFF the sink is fromCycle. New
+// warning code SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR{crit} is registered; LOOP_SINK_INCAPABLE
+// gains a fromCycle emitter (a cycle that does not solve at an iterate). NATIVE_ENGINE_VERSION
+// stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0 and PLATE_LOOP_ENGINE_VERSION
+// stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
+//
+// (NO BUMP) E15/M4 PUMP CURVE, OPERATING POINT, PUMP HEAT, PRESSURE FLOOR (2026-10-31,
+// e15/epsilon, D-E15-8 — recorded in BOTH ledgers per D-E15-12; the loop ledger's own entry
+// sits at cryo/plate_loop.hpp). This file is textually UNTOUCHED by M4 apart from this entry:
+// the fixed-40 bisection on ln ṁ, pump heat (`heatToFluid`, curve pump only) and the
+// absolute-pressure floor live in libs/coupled/src/secondary_loop.cpp and the five new
+// SecondaryLoopResult optionals are present IFF a curve pump / pump heat is authored. The
+// fixed-flow path runs the M1–M3 arithmetic in their order, so every committed loop fixture
+// dumps SHA-identical before and after (docs/design/e15-coolant-loop-status.md, M4). New warning
+// codes PUMP_CURVE_NO_INTERSECTION{crit} and LOOP_PRESSURE_BELOW_FLOOR{crit} are registered.
+// NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0 and
+// PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
@@ -1645,6 +1720,11 @@ struct LiquidPropTable {
   std::vector<double> mu;   ///< Dynamic viscosity μ(T, pressure), Pa·s.
   std::vector<double> k;    ///< Thermal conductivity k(T, pressure), W/(m·K).
   std::vector<double> cp;   ///< Specific heat cp(T, pressure), J/(kg·K).
+  /// E15/M0 (D-E15-3): the coolant's freezing temperature, K — present IFF the fluid source knows
+  /// one (INCOMP `T_freeze`, the library band floor, an authored custom value); absent for the
+  /// HEOS kind (Water keeps today's bytes). Declared LAST, {} default (the E5α arity rule). Read by
+  /// the E15 loop freeze guard, never by the single-phase closure.
+  std::optional<double> freezeT{};
 };
 
 /// E7ζ supercritical property table for the sCO2 Jackson march (D-E7-26 rev — EXPERIMENTAL). The

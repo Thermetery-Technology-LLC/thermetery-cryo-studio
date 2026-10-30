@@ -17,6 +17,7 @@
 #include <sstream>
 #include "cryo/app/app_state.hpp"  // AppState (the waterblock preset app-path assembly)
 #include "cryo/app/loadmap.hpp"    // applyPreset / PresetApplication (E8β meshed-preset app path)
+#include "cryo/plate/channels/singlePhase/warnings.hpp"  // spBoilingOnset / spHighExitDt (E15/M0 remap case)
 #include "cryo/plate/channels/supercritical/scTable.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/stl.hpp"      // meshBounds (E8β plate footprint)
@@ -163,6 +164,106 @@ void checkSupercriticalAppPath() {
 // energy closure). (2) The refusal/fallback semantics are unchanged for absent tables: an
 // unreadable fluid returns a null table and the solve degrades to E0 with exactly one critical
 // SP_PROPS_RANGE (the β dedup discipline).
+// E15/M0 (D-E15-3/4): the prep-owned coolant warning remap and the authored-fluid prep path.
+//   * remapCoolantWarnings on a dome-less prep: SP_BOILING_ONSET becomes COOLANT_TABLE_CEILING
+//     with the peak parsed out of the closure's text; SP_HIGH_EXIT_DT is dropped; every other
+//     warning rides through in order. On a Water (non-dome-less) prep the vector is a byte no-op.
+//   * prepareSinglePhaseRun with an authored MEG-30 % spec at 263.15 K builds the INCOMP table
+//     (64 knots, freezeT present, inlet anchored at h.front()); at 258 K — below the realized
+//     258.574 K freeze point — it refuses with COOLANT_BELOW_FREEZE and no table; the library IPA
+//     spec at 250 K builds a dome-less table whose Tsat is the 300 K band top.
+void checkCoolantPrepAndRemap() {
+  cryo::LiquidPropTable meg;
+  meg.fluid = "INCOMP::MEG-30%";
+  meg.Tsat = 373.15;
+  cryostudio::PlatePrepResult prep;
+  prep.liquidTable = meg;
+  prep.coolantDomeless = true;
+  std::vector<cryo::SimWarning> ws = {
+      {"ENERGY_IMBALANCE", cryo::WarningSeverity::Warning, "x"},
+      cryo::plate::spBoilingOnset(541.24, 373.15),
+      cryo::plate::spHighExitDt(40.0, 110.0),
+      {"SP_PROPS_RANGE", cryo::WarningSeverity::Info, "clamp"},
+  };
+  cryostudio::remapCoolantWarnings(prep, ws);
+  check(ws.size() == 3, "remap: SP_HIGH_EXIT_DT dropped, the rest kept");
+  check(ws.size() == 3 && ws[0].code == "ENERGY_IMBALANCE" && ws[2].code == "SP_PROPS_RANGE",
+        "remap: order preserved around the remapped row");
+  check(ws.size() == 3 && ws[1].code == "COOLANT_TABLE_CEILING" &&
+            ws[1].severity == cryo::WarningSeverity::Warning,
+        "remap: SP_BOILING_ONSET → COOLANT_TABLE_CEILING (warning)");
+  check(ws.size() == 3 &&
+            ws[1].message ==
+                "Single-phase coolant INCOMP::MEG-30%: peak wall temperature 541.24 K crossed the "
+                "fluid's property-validity ceiling T = 373.15 K — this fluid has no boiling model; "
+                "the property fit is extrapolated past its range above the ceiling and h near the "
+                "hottest bins is unqualified.",
+        "remap: byte-pinned ceiling message with the parsed peak");
+  // Water prep: byte no-op.
+  cryostudio::PlatePrepResult water;
+  water.liquidTable = meg;
+  water.coolantDomeless = false;
+  std::vector<cryo::SimWarning> ws2 = {cryo::plate::spBoilingOnset(400.0, 393.36),
+                                       cryo::plate::spHighExitDt(40.0, 93.0)};
+  const std::vector<cryo::SimWarning> before = ws2;
+  cryostudio::remapCoolantWarnings(water, ws2);
+  bool same = ws2.size() == before.size();
+  for (std::size_t i = 0; same && i < ws2.size(); ++i)
+    same = ws2[i].code == before[i].code && ws2[i].severity == before[i].severity &&
+           ws2[i].message == before[i].message;
+  check(same, "remap: a Water prep is a byte no-op");
+
+  // The authored-fluid prep path through the waterblock preset's input.
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  cryo::app::AppState app;
+  app.loadPlateDesignPreset("waterblock");
+  cryo::CoolantFluidSpec spec;
+  spec.kind = cryo::CoolantFluidKind::Incomp;
+  spec.name = "MEG";
+  spec.massFraction = 0.3;
+  app.plate.channels.inletTemperature = 263.15;
+  app.plate.channels.fluid = spec;
+  std::optional<cryo::PlateSimInput> input = app.plateInput();
+  check(input.has_value() && input->channels.has_value() &&
+            input->channels->refrigerant == "INCOMP::MEG-30%",
+        "coolant prep: the effective spec names INCOMP::MEG-30%");
+  if (!input) return;
+  cryostudio::SinglePhasePrepResult sp = cryostudio::prepareSinglePhaseRun(*props, *input, &spec);
+  check(sp.liquidTable.has_value() && sp.liquidTable->T.size() == 64 &&
+            sp.liquidTable->freezeT.has_value() && sp.coolantDomeless,
+        "coolant prep: MEG-30% at 263.15 K builds a 64-knot dome-less table with freezeT");
+  check(sp.liquidTable.has_value() && sp.liquidTable->T.front() == 263.15 &&
+            sp.input.channels->inletEnthalpy == sp.liquidTable->h.front(),
+        "coolant prep: the inlet is anchored at the low knot (h.front())");
+  check(sp.warnings.empty(), "coolant prep: an in-range authored MEG run emits no prep warning");
+  // Below the freeze point: refuse.
+  app.plate.channels.inletTemperature = 258.0;
+  input = app.plateInput();
+  cryostudio::SinglePhasePrepResult frozen =
+      cryostudio::prepareSinglePhaseRun(*props, *input, &spec);
+  check(!frozen.liquidTable.has_value() && hasCode(frozen.warnings, "COOLANT_BELOW_FREEZE"),
+        "coolant prep: an inlet below freezeT refuses with COOLANT_BELOW_FREEZE");
+  // Library IPA at 250 K: dome-less, Tsat = the band top.
+  cryo::CoolantFluidSpec ipa;
+  ipa.kind = cryo::CoolantFluidKind::Library;
+  ipa.name = "IPA";
+  app.plate.channels.inletTemperature = 250.0;
+  app.plate.channels.fluid = ipa;
+  input = app.plateInput();
+  cryostudio::SinglePhasePrepResult lib = cryostudio::prepareSinglePhaseRun(*props, *input, &ipa);
+  check(lib.liquidTable.has_value() && lib.coolantDomeless && lib.liquidTable->Tsat == 300.0 &&
+            lib.liquidTable->T.front() == 250.0 && lib.liquidTable->freezeT == 184.0,
+        "coolant prep: library IPA at 250 K builds a dome-less table with Tsat = 300 K");
+  // Absent spec on the same input (refrigerant "Water" from the preset path) stays the HEOS arm.
+  app.plate.channels.inletTemperature = 300.0;
+  app.plate.channels.fluid.reset();
+  input = app.plateInput();
+  cryostudio::SinglePhasePrepResult water2 = cryostudio::prepareSinglePhaseRun(*props, *input);
+  check(water2.liquidTable.has_value() && !water2.coolantDomeless &&
+            !water2.liquidTable->freezeT.has_value() && water2.warnings.empty(),
+        "coolant prep: the absent path is the HEOS Water arm (no freezeT, no warning)");
+}
+
 void checkSinglePhaseAppPath() {
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
 
@@ -1273,6 +1374,7 @@ int main() {
 #ifdef CRYO_HAVE_COOLPROP
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
+  checkCoolantPrepAndRemap();   // E15/M0 — the authored-fluid prep + the dome-less warning remap
   checkBodyPowerTableSpan();    // E14 — body (component die) watts size the sp/sc tables
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
   checkSolveForAppPath();       // E5γ — session solveFor threads through the real app path

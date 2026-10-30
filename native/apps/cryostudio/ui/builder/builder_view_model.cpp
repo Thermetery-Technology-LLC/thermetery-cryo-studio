@@ -6,8 +6,45 @@
 #include <utility>
 
 #include "cryo/app/condenser_thermal.hpp"
+#include "cryo/app/units.hpp"  // fmtT / fmtMdot / fmtUA / fmtQ / fmtCOP (presentation boundary)
 
 namespace cryostudio::ui {
+
+std::optional<EvaporatorLoopReadback> evaporatorLoopReadback(const cryo::PlateLoopResult* loopResult,
+                                                             const std::string& fluidName,
+                                                             std::optional<cryo::SinkKind> sinkKind) {
+  if (loopResult == nullptr || !loopResult->secondary.has_value()) return std::nullopt;
+  const cryo::SecondaryLoopResult& s = *loopResult->secondary;
+  EvaporatorLoopReadback out;
+  out.rows.push_back({"Supply T", cryo::app::fmtT(s.supply.temperature, 2)});
+  out.rows.push_back({"Return T", cryo::app::fmtT(s.ret.temperature, 2)});
+  out.rows.push_back({"Coolant ṁ", cryo::app::fmtMdot(s.mdot, 1)});
+  out.rows.push_back({"Fluid", fluidName});
+  if (s.sinkCapacityRate.has_value()) {
+    out.rows.push_back({"Medium ṁ·cp", cryo::app::fmtUA(*s.sinkCapacityRate, 1)});
+  }
+  if (s.cycle.has_value()) {
+    out.rows.push_back({"Coupled Te", cryo::app::fmtT(s.cycle->Te, 2)});
+    out.rows.push_back({"Coupled Qevap", cryo::app::fmtQ(s.cycle->Qevap, 1)});
+    out.rows.push_back({"Coupled COP", cryo::app::fmtCOP(s.cycle->COP)});
+  }
+  const cryo::SinkKind k = sinkKind.has_value()        ? *sinkKind
+                           : s.cycle.has_value()           ? cryo::SinkKind::FromCycle
+                           : s.sinkCapacityRate.has_value() ? cryo::SinkKind::EvaporatorUA
+                                                            : cryo::SinkKind::Setpoint;
+  const std::string kind = k == cryo::SinkKind::FromCycle     ? "from-cycle sink"
+                           : k == cryo::SinkKind::EvaporatorUA ? "evaporator-UA sink"
+                                                               : "setpoint sink";
+  const bool bound = k != cryo::SinkKind::Setpoint;
+  out.note = "From secondary loop (" + kind + "): " + std::to_string(s.closureIterations) +
+             (s.closureIterations == 1 ? " closure evaluation, " : " closure evaluations, ") +
+             (s.closureConverged ? "converged" : "NOT converged") +
+             (loopResult->ok ? "" : " — the loop run refused") +
+             (bound ? ". --apply-loop-to-evaporator writes Return T and Medium ṁ·cp into this "
+                      "part (the panel control lands with the loop panel, M5)."
+                    : ".");
+  return out;
+}
 
 std::optional<cryo::app::PartData> applyInspectorDeferredAction(
     const cryo::app::PartData& current, const InspectorDeferredAction& action,

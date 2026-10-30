@@ -97,6 +97,8 @@ Options parseArgs(int argc, char** argv) {
       o.plateCoupled = true;
     } else if (std::strcmp(argv[i], "--plate-solve-for") == 0 && i + 1 < argc) {
       o.plateSolveFor = argv[++i];
+    } else if (std::strcmp(argv[i], "--apply-loop-to-evaporator") == 0) {
+      o.applyLoopToEvaporator = true;
     } else if (std::strcmp(argv[i], "--run-plate-loop") == 0) {
       o.runPlateLoop = true;
     } else if (std::strcmp(argv[i], "--dump-plate-loop-json") == 0 && i + 1 < argc) {
@@ -129,6 +131,9 @@ Options parseArgs(int argc, char** argv) {
       o.genTransientGoldens = true;
     } else if (std::strcmp(argv[i], "--check-slhx-validation") == 0) {
       o.checkSlhxValidation = true;
+    } else if (std::strcmp(argv[i], "--check-coolant-table") == 0 && i + 2 < argc) {
+      o.checkCoolantTableIn = argv[++i];
+      o.checkCoolantTableOut = argv[++i];
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
       o.plateDemo = argv[++i];
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {

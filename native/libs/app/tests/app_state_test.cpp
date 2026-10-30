@@ -30,6 +30,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -4455,6 +4456,237 @@ void applyPlateLoopToLoopBranches() {
   }
 }
 
+// E15/M3 (D-E15-7(c)/10): the fromCycle sink's Builder coupling — the loopRunBlocker admissions
+// (a solved cycle, a compiling graph, a THERMAL absorber), the request's compiled cycle spec, and
+// applySecondaryLoopToEvaporator (acceptance (ii): the Evaporator node carries the realized
+// return temperature and capacity rate EXACTLY, the cold-plate node is byte-untouched, the cycle
+// is stale; the refusal strings follow the applyPlateToLoop shape).
+PlateLoopUI fromCycleLoopUi() {
+  PlateLoopUI ui = manualLoopUi(1, 1);
+  ui.phaseManual = LoopPhase::SinglePhase;
+  ui.fluidManual = "Water";
+  ui.temperatureManual = 300.0;
+  SinkSpec sink;
+  sink.kind = SinkKind::FromCycle;
+  ui.sink = sink;
+  return ui;
+}
+
+/// A single-stage chiller graph: compressor → condenser → txv → (evaporator | coldplate) → compressor.
+void seedChillerGraph(AppState& s, bool thermalEvaporator) {
+  PartNode comp{"comp-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+  PartNode cond{"cond-1", Vec2{100, 0}, defaultPartData(PartKind::Condenser)};
+  PartNode txv{"txv-1", Vec2{200, 0}, defaultPartData(PartKind::Txv)};
+  PartNode abs{thermalEvaporator ? "evap-1" : "plate-1", Vec2{300, 0},
+               defaultPartData(thermalEvaporator ? PartKind::Evaporator : PartKind::Coldplate)};
+  PartEdge e1{"e1", "comp-1", "cond-1", std::nullopt, std::nullopt, std::nullopt};
+  PartEdge e2{"e2", "cond-1", "txv-1", std::nullopt, std::nullopt, std::nullopt};
+  PartEdge e3{"e3", "txv-1", abs.id, std::nullopt, std::nullopt, std::nullopt};
+  PartEdge e4{"e4", abs.id, "comp-1", std::nullopt, std::nullopt, std::nullopt};
+  s.setGraph({comp, cond, txv, abs}, {e1, e2, e3, e4});
+}
+
+std::shared_ptr<SystemResult> solvedCycle(double Te) {
+  auto res = std::make_shared<SystemResult>();
+  res->ok = true;
+  LoopResult loop;
+  loop.loopId = "comp-1";
+  loop.refrigerant = "R134a";
+  loop.Te = Te;
+  res->loops.push_back(loop);
+  return res;
+}
+
+void secondaryLoopFromCycleBlockerAndRequest() {
+  const auto meshed = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    s.engineReady({});
+  };
+  // No solved cycle ⇒ the pinned string, before the graph is even looked at.
+  {
+    AppState s;
+    meshed(s);
+    seedChillerGraph(s, true);
+    s.plate.loop = fromCycleLoopUi();
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>(
+                  "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick "
+                  "the setpoint or evaporator-UA sink)"),
+          "blocker: from-cycle sink without a solved cycle", s.loopRunBlocker().value_or("<none>"));
+    check(!s.beginRunPlateLoop().has_value(), "beginRunPlateLoop refuses with the blocker up");
+  }
+  // A solved cycle but an empty graph ⇒ the compile refusal.
+  {
+    AppState s;
+    meshed(s);
+    s.plate.loop = fromCycleLoopUi();
+    s.cycleResult = solvedCycle(250.0);
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>(
+                  "from-cycle sink: the Builder graph does not compile — fix the graph first"),
+          "blocker: from-cycle sink on a graph that does not compile",
+          s.loopRunBlocker().value_or("<none>"));
+  }
+  // A DX cold plate as the absorber ⇒ SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR named.
+  {
+    AppState s;
+    meshed(s);
+    seedChillerGraph(s, false);
+    s.plate.loop = fromCycleLoopUi();
+    s.cycleResult = solvedCycle(250.0);
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>(
+                  "from-cycle sink needs a thermal Evaporator part as the cold loop's heat "
+                  "absorber (SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR) — the absorber is a DX cold "
+                  "plate; swap it for an Evaporator, or pick the setpoint or evaporator-UA sink"),
+          "blocker: from-cycle sink on a DX cold-plate absorber",
+          s.loopRunBlocker().value_or("<none>"));
+  }
+  // A thermal Evaporator ⇒ runnable; the inlet carries the solved Te as the placeholder anchor;
+  // the request carries the compiled cycle spec with ambient attached; a setpoint sink carries none.
+  {
+    AppState s;
+    meshed(s);
+    seedChillerGraph(s, true);
+    s.plate.loop = fromCycleLoopUi();
+    s.cycleResult = solvedCycle(250.0);
+    check(!s.loopRunBlocker().has_value(), "blocker: from-cycle sink on a thermal Evaporator is runnable",
+          s.loopRunBlocker().value_or("<none>"));
+    const std::optional<PlateLoopInlet> inlet = s.effectiveLoopInlet();
+    check(inlet.has_value() && inlet->temperature == std::optional<double>(250.0) &&
+              inlet->phase == LoopPhase::SinglePhase && inlet->enthalpy == 0.0,
+          "effectiveLoopInlet fromCycle sink: the solved Te rides as the placeholder anchor");
+    std::optional<PlateLoopRunRequest> req = s.beginRunPlateLoop();
+    check(req.has_value(), "beginRunPlateLoop with a from-cycle sink ⇒ a request");
+    if (req.has_value()) {
+      check(req->spec.secondary.has_value() &&
+                req->spec.secondary->sink.kind == SinkKind::FromCycle,
+            "request: the secondary block carries the fromCycle sink");
+      check(req->cycleSpec.has_value() && req->cycleSpec->loops.size() == 1 &&
+                req->cycleSpec->loops[0].evaporator.has_value() &&
+                std::holds_alternative<EvaporatorThermal>(*req->cycleSpec->loops[0].evaporator) &&
+                req->cycleSpec->ambient.has_value() && req->cycleSpec->ambient->T == s.ambient.T,
+            "request: cycleSpec is the compiled graph (thermal evaporator) with ambient attached");
+      const EvaporatorThermal& et =
+          std::get<EvaporatorThermal>(*req->cycleSpec->loops[0].evaporator);
+      const EvaporatorData& ed = std::get<EvaporatorData>(s.nodes[3].data);
+      check(et.UA == ed.UA && et.mediumInletT == ed.mediumInletT &&
+                et.mediumFlowCapacity == ed.mediumFlowCapacity,
+            "request: the compiled evaporator is the node's data verbatim");
+      s.failRunPlateLoop(req->token, "test");
+    }
+    s.plate.loop->sink->kind = SinkKind::Setpoint;
+    s.plate.loop->sink->supplyT = 300.0;
+    std::optional<PlateLoopRunRequest> set = s.beginRunPlateLoop();
+    check(set.has_value() && !set->cycleSpec.has_value(),
+          "request: a setpoint sink carries NO cycleSpec (absent ⇒ the shipped path)");
+    if (set.has_value()) s.failRunPlateLoop(set->token, "test");
+  }
+}
+
+void applySecondaryLoopToEvaporatorBranches() {
+  const auto secondaryResult = [](bool withCapacity, bool converged) {
+    auto res = std::make_shared<PlateLoopResult>();
+    res->ok = true;
+    res->totalDuty = 200.0;
+    res->dPCommon = 5648.9;
+    SecondaryLoopResult s;
+    s.ret.temperature = 253.09057214463661;
+    s.ret.enthalpy = 13138.5;
+    s.supply.temperature = 252.7675004327522;
+    s.mdot = 0.27641361500517464;
+    s.sinkDuty = 200.0000012;
+    s.closureIterations = 6;
+    s.closureConverged = converged;
+    if (withCapacity) {
+      s.sinkCapacityRate = 618.39631361439217;
+      s.sinkEffectiveness = 0.2708817330211654;
+      s.closureResidualK = 9.0e-8;
+    }
+    res->secondary = s;
+    return res;
+  };
+  // No result / no secondary block ⇒ the loop-specific refusal.
+  {
+    AppState s;
+    seedChillerGraph(s, true);
+    const auto r = s.applySecondaryLoopToEvaporator();
+    check(!r.ok && r.reason == "No secondary-loop result to apply — run the loop with a sink first.",
+          "verbatim reason: no secondary-loop result", r.reason);
+    auto plain = std::make_shared<PlateLoopResult>();
+    plain->ok = true;
+    s.plate.loopResult = plain;
+    const auto r2 = s.applySecondaryLoopToEvaporator();
+    check(!r2.ok && r2.reason == "No secondary-loop result to apply — run the loop with a sink first.",
+          "verbatim reason: a plain loop result carries no secondary block", r2.reason);
+  }
+  // A setpoint result (no capacity rate) / an unconverged UA result ⇒ refused.
+  {
+    AppState s;
+    seedChillerGraph(s, true);
+    s.plate.loopResult = secondaryResult(false, true);
+    const auto r = s.applySecondaryLoopToEvaporator();
+    check(!r.ok && r.reason == "The secondary-loop result carries no evaporator capacity rate — run "
+                               "the loop with an evaporator-UA or from-cycle sink to convergence first.",
+          "verbatim reason: setpoint result has no capacity rate", r.reason);
+    s.plate.loopResult = secondaryResult(true, false);
+    const auto r2 = s.applySecondaryLoopToEvaporator();
+    check(!r2.ok && r2.reason.find("to convergence first") != std::string::npos,
+          "an unconverged closure is refused with the same reason", r2.reason);
+  }
+  // Zero / multiple evaporators ⇒ the applyPlateToLoop-shaped refusals.
+  {
+    AppState s;
+    seedChillerGraph(s, false);  // the absorber is a cold plate: no evaporator part
+    s.plate.loopResult = secondaryResult(true, true);
+    const auto r = s.applySecondaryLoopToEvaporator();
+    check(!r.ok && r.reason == "The graph has no evaporator part to receive the loop results.",
+          "verbatim reason: no evaporator", r.reason);
+  }
+  {
+    AppState s;
+    PartNode e1{"evap-1", Vec2{0, 0}, defaultPartData(PartKind::Evaporator)};
+    PartNode e2{"evap-2", Vec2{0, 0}, defaultPartData(PartKind::Evaporator)};
+    s.setGraph({e1, e2}, {});
+    s.plate.loopResult = secondaryResult(true, true);
+    const auto r = s.applySecondaryLoopToEvaporator();
+    check(!r.ok && r.reason == "Multiple evaporator parts in the graph — apply the values manually.",
+          "verbatim reason: multiple evaporators", r.reason);
+  }
+  // Success (acceptance (ii)): the Evaporator node carries T_ret and C EXACTLY, its UA is kept,
+  // a cold-plate node elsewhere in the graph is byte-untouched, the cycle is stale.
+  {
+    AppState s;
+    seedChillerGraph(s, true);
+    PartNode plate{"plate-9", Vec2{500, 0}, defaultPartData(PartKind::Coldplate)};
+    ColdPlateData seed = std::get<ColdPlateData>(plate.data);
+    seed.Q = 123.0;
+    seed.evapDP = 4.5;
+    seed.linkedToPlateLab = false;
+    seed.flooded = true;
+    plate.data = PartData{seed};
+    std::vector<PartNode> nodes = s.nodes;
+    nodes.push_back(plate);
+    s.setGraph(nodes, s.edges);
+    s.cycleResult = solvedCycle(250.0);
+    s.cycleStale = false;
+    const EvaporatorData before = std::get<EvaporatorData>(s.nodes[3].data);
+    s.plate.loopResult = secondaryResult(true, true);
+    const auto r = s.applySecondaryLoopToEvaporator();
+    check(r.ok, "applySecondaryLoopToEvaporator succeeds on a single thermal Evaporator", r.reason);
+    const EvaporatorData& after = std::get<EvaporatorData>(s.nodes[3].data);
+    check(after.mediumInletT == 253.09057214463661 && after.mediumFlowCapacity == 618.39631361439217,
+          "apply writes mediumInletT == T_ret and mediumFlowCapacity == sinkCapacityRate EXACTLY");
+    check(after.UA == before.UA, "apply keeps the part's UA");
+    const ColdPlateData& cp = std::get<ColdPlateData>(s.nodes[4].data);
+    check(cp.Q == 123.0 && cp.evapDP == 4.5 && !cp.linkedToPlateLab && cp.flooded,
+          "apply leaves the cold-plate node byte-untouched (Q, evapDP, link, flooded)");
+    check(s.cycleStale, "apply marks the cycle stale (via updateNodeData)");
+  }
+}
+
 // E14/M4 (D-E14-12, acceptance (vii)): `component` persists as ONE integer key after `material`
 // (emitted last — the struct's declaration order), resolves identically through the app import and
 // both lowering doors, and the app's tag / hide / re-import bookkeeping never moves the component
@@ -4872,6 +5104,127 @@ void heatRegionRoundTrips() {
   }
 }
 
+// E15/M0 (D-E15-4, acceptance (viii)): the `channels.fluid` object. A channels block without it
+// serializes byte-identically (absent ⇒ no key); an INCOMP spec round-trips with exactly
+// {kind, name, massFraction} after inletTemperature; a custom block with T0, four values and four
+// slopes round-trips; a malformed object ⇒ absent with the channels block otherwise loading; the
+// effective single-phase spec names the fluid; a preset clears it.
+void coolantFluidRoundTrips() {
+  // effectiveChannelSpec needs the port pair (the E1 rule); the sample-plate boxes.
+  const cryo::PortRegion kIn{cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.06, 0.008}}};
+  const cryo::PortRegion kOut{cryo::PortBox{{0.056, 0, 0}, {0.0585, 0.06, 0.008}}};
+  // Absent ⇒ no key.
+  {
+    AppState src;
+    src.plate.channels.enabled = true;
+    src.plate.channels.phase = ChannelPhase::SinglePhase;
+    const std::string json = src.serializeDesign();
+    check(json.find("\"fluid\"") == std::string::npos, "fluid: absent emits no key", json);
+  }
+  // INCOMP MEG-30 %: exactly those bytes after inletTemperature.
+  {
+    AppState src;
+    src.plate.channels.enabled = true;
+    src.plate.channels.phase = ChannelPhase::SinglePhase;
+    src.plate.channels.inlet = kIn;
+    src.plate.channels.outlet = kOut;
+    src.plate.channels.inletTemperature = 263.15;
+    cryo::CoolantFluidSpec meg;
+    meg.kind = cryo::CoolantFluidKind::Incomp;
+    meg.name = "MEG";
+    meg.massFraction = 0.3;
+    src.plate.channels.fluid = meg;
+    const std::string json = src.serializeDesign();
+    const std::string want =
+        "\"inletTemperature\": 263.15,\n      \"fluid\": {\n        \"kind\": \"incomp\",\n"
+        "        \"name\": \"MEG\",\n        \"massFraction\": 0.3\n      }";
+    check(json.find(want) != std::string::npos,
+          "fluid: MEG-30% emits exactly {kind,name,massFraction} after inletTemperature", json);
+    AppState re;
+    check(re.loadDesign(json).ok, "fluid: MEG design reloads");
+    check(re.plate.channels.fluid == std::optional<cryo::CoolantFluidSpec>(meg),
+          "fluid: MEG round-trips ==");
+    const std::optional<cryo::ChannelFlowSpec> spec = re.effectiveChannelSpec();
+    check(spec.has_value() && spec->refrigerant == "INCOMP::MEG-30%",
+          "fluid: the effective single-phase spec names INCOMP::MEG-30%");
+    AppState again;
+    check(again.loadDesign(json).ok && again.serializeDesign() == json,
+          "fluid: a second open -> save is byte-identical");
+  }
+  // Custom: T0, four values, four slopes (+ freezeT + label) round-trip.
+  {
+    AppState src;
+    src.plate.channels.enabled = true;
+    src.plate.channels.inlet = kIn;
+    src.plate.channels.outlet = kOut;
+    src.plate.channels.phase = ChannelPhase::SinglePhase;
+    cryo::CoolantFluidSpec c;
+    c.kind = cryo::CoolantFluidKind::Custom;
+    c.name = "custom";
+    c.T0 = 293.15;
+    c.rho0 = 1050;
+    c.rhoSlope = -0.6;
+    c.cp0 = 3600;
+    c.cpSlope = 4.5;
+    c.k0 = 0.42;
+    c.kSlope = 0.0005;
+    c.mu0 = 0.004;
+    c.muLogSlope = 0.03;
+    c.freezeT = 255;
+    c.label = "shop brine";
+    src.plate.channels.fluid = c;
+    const std::string json = src.serializeDesign();
+    check(json.find("\"muLogSlope\": 0.03") != std::string::npos, "fluid: custom slopes emitted", json);
+    AppState re;
+    check(re.loadDesign(json).ok, "fluid: custom design reloads");
+    check(re.plate.channels.fluid == std::optional<cryo::CoolantFluidSpec>(c),
+          "fluid: custom round-trips ==");
+    const std::optional<cryo::ChannelFlowSpec> spec = re.effectiveChannelSpec();
+    check(spec.has_value() && spec->refrigerant == "shop brine",
+          "fluid: custom spec is named by its label");
+    // Malformed (a custom block missing cp0) ⇒ absent, the channels block otherwise loads.
+    std::string doctored = json;
+    const std::string needle = "\"cp0\": 3600";
+    doctored.replace(doctored.find(needle), needle.size(), "\"cpX\": 3600");
+    AppState bad;
+    check(bad.loadDesign(doctored).ok, "fluid: malformed fluid still reloads the design");
+    check(!bad.plate.channels.fluid.has_value(), "fluid: malformed => absent");
+    check(bad.plate.channels.phase == ChannelPhase::SinglePhase && bad.plate.channels.enabled,
+          "fluid: the channels block otherwise loads");
+    const std::optional<cryo::ChannelFlowSpec> wspec = bad.effectiveChannelSpec();
+    check(wspec.has_value() && wspec->refrigerant == "Water", "fluid: absent => Water verbatim");
+  }
+  // An unknown kind ⇒ absent.
+  {
+    AppState src;
+    src.plate.channels.enabled = true;
+    src.plate.channels.phase = ChannelPhase::SinglePhase;
+    cryo::CoolantFluidSpec ipa;
+    ipa.kind = cryo::CoolantFluidKind::Library;
+    ipa.name = "IPA";
+    src.plate.channels.fluid = ipa;
+    std::string json = src.serializeDesign();
+    const std::string needle = "\"kind\": \"library\"";
+    json.replace(json.find(needle), needle.size(), "\"kind\": \"plasma\"");
+    AppState re;
+    check(re.loadDesign(json).ok && !re.plate.channels.fluid.has_value(),
+          "fluid: unknown kind => absent");
+  }
+  // Presets clear (D-E15-11): loading the waterblock preset drops an authored fluid.
+  {
+    AppState s;
+    cryo::CoolantFluidSpec ipa;
+    ipa.kind = cryo::CoolantFluidKind::Library;
+    ipa.name = "IPA";
+    s.plate.channels.fluid = ipa;
+    s.loadPlateDesignPreset("waterblock");
+    check(!s.plate.channels.fluid.has_value(), "fluid: a plate preset clears the authored coolant");
+    check(s.plate.channels.phase == ChannelPhase::SinglePhase,
+          "fluid: the waterblock preset is single-phase");
+  }
+}
+
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -4902,18 +5255,22 @@ void run() {
   bathUiKeysRoundTrip();
   bathLoopEmitAndCoercion();
   supercriticalPhaseRoundTrips();
+  coolantFluidRoundTrips();  // E15/M0
   meshImportDerivation();
   workshopSectionCoupling(designsDir);
   plateLoopPersistence();
   plateLoopInletAndBlocker();
   plateLoopRunPhases();
   applyPlateLoopToLoopBranches();
+  secondaryLoopFromCycleBlockerAndRequest();  // E15/M3
+  applySecondaryLoopToEvaporatorBranches();   // E15/M3
   heatRegionRoundTrips();
   componentBodyRoundTrips();
   componentDatumCarriesSideLoads();
 }
 
 }  // namespace
+
 
 int main() {
   try {

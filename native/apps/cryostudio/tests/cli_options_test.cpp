@@ -109,6 +109,19 @@ int main() {
   }
 
   {
+    // E15/M0: --check-coolant-table takes TWO operands; a missing one leaves both empty.
+    const cryostudio::Options o =
+        parse({"cryostudio", "--check-coolant-table", "fluid.json", "table.json"});
+    check(o.checkCoolantTableIn == "fluid.json" && o.checkCoolantTableOut == "table.json",
+          "--check-coolant-table <in> <out> parsed");
+    check(!o.runPlateHeadless && o.dumpPlateJson.empty() && !o.checkSlhxValidation,
+          "--check-coolant-table sets no other family's flag");
+    const cryostudio::Options one = parse({"cryostudio", "--check-coolant-table", "fluid.json"});
+    check(one.checkCoolantTableIn.empty() && one.checkCoolantTableOut.empty(),
+          "--check-coolant-table with one operand is ignored");
+  }
+
+  {
     for (const char* value : {"0", "1", "32", "64", "256"}) {
       const cryostudio::Options o = parse({"cryostudio", "--cpu-threads", value});
       check(o.parseError.empty() && o.cpuThreads == std::stoi(value),
