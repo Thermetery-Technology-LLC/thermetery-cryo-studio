@@ -316,8 +316,13 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // here at M0 (D-E15-3 names them for the M1 loop guard; BELOW_FREEZE already fires at the
       // single-phase prep when the inlet sits at or below the table's freezing point).
       {"COOLANT_TABLE_CEILING", {kWarn}, "native solver_thread.cpp"},          // dome-less table: wall above the validity ceiling (replaces SP_BOILING_ONSET)
-      {"COOLANT_FREEZE_MARGIN", {kWarn}, "native coupled/secondary_loop (M1)"}, // min loop T within 5 K of freezeT
-      {"COOLANT_BELOW_FREEZE", {kCrit}, "native solver_thread.cpp"},           // inlet / loop T at or below freezeT: refuse
+      {"COOLANT_FREEZE_MARGIN", {kWarn}, "native coupled/secondary_loop.cpp"}, // E15/M1: the coldest loop state within 5 K of freezeT
+      {"COOLANT_BELOW_FREEZE", {kCrit}, "native solver_thread.cpp"},           // inlet (prep) / setpoint or coldest loop state (secondary_loop.cpp) at or below freezeT: refuse
+      // ---- E15/M1 secondary coolant loop (D-E15-5/6/18): NATIVE-ONLY, native/libs/coupled/src/
+      // secondary_loop.cpp. Reachable ONLY from a `plate.loop.sink` object (absent ⇒ the shipped
+      // loop of plates, byte-identical).
+      {"LINE_LAMINAR", {kInfo}, "native coupled/secondary_loop.cpp"},                  // a coolant line's Re < 2300 (D-E15-6 disclosure)
+      {"SECONDARY_LOOP_SINGLE_PHASE_ONLY", {kCrit}, "native coupled/secondary_loop.cpp"},  // a secondary block on a two-phase inlet; refuse (D-E15-18)
       {"COOLANT_FLUID_UNKNOWN", {kCrit}, "native coolant_table.cpp"},          // name not in HEOS / INCOMP / the registry
       {"COOLANT_FRACTION_OUT_OF_RANGE", {kCrit}, "native coolant_table.cpp"},  // INCOMP mass fraction outside CoolProp's fitted [xmin, xmax]
       {"COOLANT_TABLE_INVALID", {kCrit}, "native coolant_table.cpp"},          // rho/k/cp <= 0 or non-finite inside the span; no usable rows

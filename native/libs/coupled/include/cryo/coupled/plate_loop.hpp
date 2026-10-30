@@ -43,9 +43,33 @@ PlateLoopResult runPlateLoop(const PlateLoopSpec& spec, const PlateLoopTables& t
 
 /// Test seam (the stage1_cancel synthetic-predicate precedent): the SAME orchestration with an
 /// injected evaluator, so split/march bookkeeping is pinned analytically without a plate solve.
+/// E15/M1: when `spec.secondary` is present BOTH entry points dispatch to the secondary driver
+/// below (absent ⇒ the shipped orchestration, textually unchanged).
 PlateLoopResult runPlateLoopWith(const PlateLoopSpec& spec, const PlateLoopTables& tables,
                                  const PlateLoopStationEvaluator& evaluate,
                                  const PlateLoopProgressFn& onProgress = {},
                                  const PlateLoopCancelFn& shouldCancel = {});
+
+// --------------------------------------------------------------------------------------------
+// E15/M1 (D-E15-5/6/7/8/9): the SECONDARY coolant loop — pump → supply line → manifold (the
+// shipped runPlateLoop as the evaluator) → return line → sink → pump. Single-phase only
+// (SECONDARY_LOOP_SINGLE_PHASE_ONLY refuses two-phase); the `setpoint` sink and the fixed-flow
+// pump at M1 (evaporatorUA / fromCycle sinks, the pump curve and pump heat are refused with
+// LOOP_SPEC_INVALID until M2/M3/M4). Pure function of (spec, tables, backend) like the loop it
+// wraps; `tables.liquid` is the caller's ONE coolant table (its `freezeT` drives the freeze
+// guard: COOLANT_FREEZE_MARGIN below 5 K, COOLANT_BELOW_FREEZE refuses). The closure (D-E15-9)
+// is a fixed point in the return state; with the setpoint sink the supply state does not depend
+// on it, so exactly ONE manifold evaluation is the fixed point (closureIterations == 1).
+// --------------------------------------------------------------------------------------------
+PlateLoopResult runSecondaryLoop(const PlateLoopSpec& spec, const PlateLoopTables& tables,
+                                 cryo::conduction::ConductionBackend* backend = nullptr,
+                                 const PlateLoopProgressFn& onProgress = {},
+                                 const PlateLoopCancelFn& shouldCancel = {});
+
+/// The injected-evaluator twin (the runPlateLoopWith seam carried through the wrapper).
+PlateLoopResult runSecondaryLoopWith(const PlateLoopSpec& spec, const PlateLoopTables& tables,
+                                     const PlateLoopStationEvaluator& evaluate,
+                                     const PlateLoopProgressFn& onProgress = {},
+                                     const PlateLoopCancelFn& shouldCancel = {});
 
 }  // namespace cryo::coupled

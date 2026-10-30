@@ -29,6 +29,19 @@ namespace cryo {
 /// into ResultProvenance (COUPLED_ENGINE_VERSION sits inside the web caseRunner provenance gate;
 /// this does not). The first change that moves a committed plateLoop fixture takes
 /// "plate-loop-0.2.0" and updates the fixture in the same reviewed change.
+///
+/// (NO BUMP) E15/M1 SECONDARY COOLANT LOOP (2026-10-30, e15/beta, D-E15-1/5/6/7/8/9/11/12/13/14/17
+/// — the loop ledger's own entry, the D-E15-12 obligation). PlateLoopSpec gains ONE trailing
+/// `std::optional<SecondaryLoopSpec> secondary{}` and PlateLoopResult ONE trailing
+/// `std::optional<SecondaryLoopResult> secondary{}`; runPlateLoop / runPlateLoopWith dispatch to
+/// the closure driver (libs/coupled/src/secondary_loop.cpp) ONLY when `secondary` is present —
+/// absent, the shipped orchestration runs textually unchanged with the shipped arguments, which is
+/// why both committed loop fixtures (`plate-e13-loop-2x1`, `plate-e13-loop-series-e0`) dump
+/// SHA-identical before and after (43c38881…397f / 55ba4737…89e0, the M0 record's values, re-read
+/// on the gating box). A degenerate secondary block (setpoint == the authored inlet T, fixed flow
+/// == the authored ṁ, no lines) reproduces the plain loop's branches / mixedExit / totalDuty bytes
+/// through the derived inlet (D-E13-20(e) carried: the setpoint is handed to station 1 verbatim).
+/// `modules/plateLoop/` fixtures untouched; PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0.
 inline constexpr const char* PLATE_LOOP_ENGINE_VERSION = "plate-loop-0.1.0";
 
 /// One fluid, one phase per loop. Supercritical is P2b (refused at the app boundary).
@@ -137,11 +150,100 @@ struct PlateLoopSplitOptions {
   std::optional<double> spreadTol;                  ///< Absent ⇒ 1e-2 (plate_loop_split.hpp).
   std::optional<std::vector<double>> initialMdot;   ///< Warm start; size == branches, finite > 0.
 };
+// --------------------------------------------------------------------------------------------
+// E15/M1 (D-E15-1/5/6/7/8): the SECONDARY coolant loop — the E13/P2 loop of plates GROWN into
+// pump → supply line → manifold (the shipped branch/station tree) → return line → sink → pump.
+// Field order in every struct is the design-file / canonical-dump key order (D-E15-11/13).
+// --------------------------------------------------------------------------------------------
+
+/// One coolant line (D-E15-6): the shipped refrigerant LineSpec (length, innerDiameter, bendCount,
+/// totalBendAngle?, heatGain? — the lumped scalars; `segments` is never read here) plus an optional
+/// ambient conductance. `q_{gain} = heatGain + UA_{amb}(T_{amb} - \bar T)`, either term may be
+/// absent (0). `uaAmbient` needs `tAmbient`. ΔP by `singlePhaseDP` with the coolant's own
+/// `\rho(\bar T), \mu(\bar T)` at the line's arithmetic-mean temperature, fixed two passes.
+struct SecondaryLineSpec {
+  LineSpec line;
+  std::optional<double> uaAmbient;  ///< W/K; absent ⇒ no ambient exchange.
+  std::optional<double> tAmbient;   ///< K; required when uaAmbient is present.
+};
+
+/// Both lines, each present-IFF authored (an absent line is the identity: no ΔP, no gain, no
+/// inventory, the outlet state is the inlet state byte for byte).
+struct SecondaryLinesSpec {
+  std::optional<SecondaryLineSpec> supply;  ///< pump discharge → manifold inlet.
+  std::optional<SecondaryLineSpec> ret;     ///< manifold outlet → sink inlet (key "return").
+};
+
+enum class PumpKind : std::uint8_t { FixedFlow, Curve };
+
+inline constexpr const char* toString(PumpKind k) {
+  switch (k) {
+    case PumpKind::FixedFlow: return "fixedFlow";
+    case PumpKind::Curve: return "curve";
+  }
+  return "fixedFlow";
+}
+
+/// D-E15-8. `fixedFlow` (M1): `mdot` kg/s, OR `volumeFlow` m³/s converted ONCE at the sink
+/// setpoint density off the table's low knot; neither ⇒ the authored `inlet.mdotTotal`. `curve`
+/// (M4): `\Delta P_{pump}(\dot m) = a_0 + a_1 \dot m + a_2 \dot m^2`. `efficiency` scales the
+/// reported shaft power (absent ⇒ 1). `heatToFluid` is PERSISTED at M1 and refused when true
+/// (owner Q3, 2026-10-30: pump heat lands with the curve in M4).
+struct PumpSpec {
+  PumpKind kind{PumpKind::FixedFlow};
+  std::optional<double> mdot;
+  std::optional<double> volumeFlow;
+  std::optional<double> a0;
+  std::optional<double> a1;
+  std::optional<double> a2;
+  std::optional<double> efficiency;
+  std::optional<bool> heatToFluid;
+};
+
+enum class SinkKind : std::uint8_t { Setpoint, EvaporatorUA, FromCycle };
+
+inline constexpr const char* toString(SinkKind k) {
+  switch (k) {
+    case SinkKind::Setpoint: return "setpoint";
+    case SinkKind::EvaporatorUA: return "evaporatorUA";
+    case SinkKind::FromCycle: return "fromCycle";
+  }
+  return "setpoint";
+}
+
+/// D-E15-7. `setpoint{supplyT}` (M1): the chiller holds its outlet at `T_{set}` whatever the duty
+/// (capacity REPORTED as sinkDuty, never enforced). `evaporatorUA{UA, Tsat}` is M2, `fromCycle`
+/// is M3 — both parse and persist at M1 and are refused by the run (LOOP_SPEC_INVALID).
+struct SinkSpec {
+  SinkKind kind{SinkKind::Setpoint};
+  std::optional<double> supplyT;  ///< K (setpoint).
+  std::optional<double> UA;       ///< W/K (evaporatorUA).
+  std::optional<double> Tsat;     ///< K (evaporatorUA).
+};
+
+/// The secondary block (D-E15-5). Present on PlateLoopSpec IFF the design authored a `sink`
+/// (the sink is what closes the loop); `fluid` absent ⇒ `{coolprop, inlet.fluid}` (the shipped
+/// HEOS-by-name table), `pump` absent ⇒ fixed flow at the authored `inlet.mdotTotal`, `lines`
+/// absent ⇒ no lines. The loop pressure DATUM is the authored `inlet.pressure`, read as the pump
+/// discharge; the manifold inlet pressure is `P_{pump} - \Delta P_{sup}`.
+struct SecondaryLoopSpec {
+  std::optional<CoolantFluidSpec> fluid;
+  std::optional<SecondaryLinesSpec> lines;
+  std::optional<PumpSpec> pump;
+  SinkSpec sink;
+};
+
 struct PlateLoopSpec {
   PlateLoopInlet inlet;
   std::vector<PlateLoopBranchSpec> branches;        ///< ≥ 1, parallel off one header.
   E0Reference e0Reference{E0Reference::Inlet};
-  PlateLoopSplitOptions split{};                    ///< Declared LAST, {} default (E5 arity rule).
+  PlateLoopSplitOptions split{};                    ///< {} default (E5 arity rule).
+  /// E15/M1 (D-E15-1): the secondary loop. Absent ⇒ the shipped path with the shipped arguments
+  /// (plate-loop-0.1.0 bytes). When present, `inlet.{mdotTotal, enthalpy, temperature}` carry the
+  /// SINK-side state resolved by the prep (enthalpy at the setpoint off the table's low knot,
+  /// temperature = the setpoint verbatim) and `inlet.pressure` is the pump discharge datum; the
+  /// driver derives the manifold inlet from them. Declared LAST, {} default.
+  std::optional<SecondaryLoopSpec> secondary{};
 };
 
 /// Caller-built tables. TwoPhase ⇒ `sat` (Full columns, [0.4, 1.6]·P_in, 128 knots — the
@@ -178,6 +280,53 @@ struct PlateLoopBranchResult {
   double duty{0};            ///< W, Σ station duty.
   std::vector<PlateLoopStationResult> stations;
 };
+/// E15/M1 (D-E15-13): one value per line, supply then return (key "return").
+struct SecondaryLinePair {
+  double supply{0};
+  double ret{0};
+};
+struct SecondaryLineRegime {
+  bool supply{false};
+  bool ret{false};
+};
+/// Coolant inventory (D-E15-6/13; the recorded E9 follow-on's input). `plateVolume` is Σ station
+/// `channels->channels[i].volume` (the shipped field) — 0 for E0 stations, disclosed.
+struct SecondaryInventory {
+  double lineVolume{0};   ///< m³, supply + return.
+  double plateVolume{0};  ///< m³.
+  double totalMass{0};    ///< kg: `\rho_{sup} V_{sup} + \rho_{ret} V_{ret} + \rho_{plate} V_{plate}`.
+};
+
+/// The secondary block of a loop result (D-E15-13). Present IFF the spec carried `secondary` AND
+/// the run reached its evaluation (a validation refusal — no solve — leaves it absent; a
+/// cancelled or failed manifold evaluation leaves it present with the supply side filled and
+/// `closureConverged == false`). Pressures: `pumpDischargeP` is the datum (the authored
+/// `inlet.pressure`); `supply.pressure == pumpDischargeP - lineDrops.supply` exactly (station 1's
+/// inlet); `ret.pressure == chillerOut.pressure == pumpDischargeP - pumpDP` (the sink's own ΔP is
+/// not modelled); `pumpDP = lineDrops.supply + dPCommon + lineDrops.ret`.
+struct SecondaryLoopResult {
+  CoolantState supply;      ///< Manifold inlet: after the pump and the supply line.
+  CoolantState ret;         ///< Sink inlet: after the return line (key "return").
+  CoolantState chillerOut;  ///< Sink outlet = pump suction (T = the setpoint verbatim).
+  double mdot{0};           ///< kg/s, the pump's realized mass flow (volumeFlow converted once).
+  double sinkDuty{0};       ///< W: `\dot m (h_{ret} - h_{chillerOut})` = plate duty + line gains.
+  SecondaryLinePair lineDrops;            ///< Pa.
+  SecondaryLinePair lineHeatGain;         ///< W into the coolant (negative = loss to ambient).
+  SecondaryLinePair lineMeanTemperature;  ///< K, the fixed-two-pass mean each line's ΔP used.
+  SecondaryLinePair reynolds;             ///< `4 \dot m / (\pi \mu D)` at the mean state; 0 = no line.
+  SecondaryLineRegime laminar;            ///< Re in (0, 2300) ⇒ true (LINE_LAMINAR).
+  double pumpDischargeP{0};  ///< Pa, the loop datum.
+  double pumpDP{0};          ///< Pa, the rise the fixed-flow pump must supply.
+  double pumpHydraulicW{0};  ///< W: `\dot m \Delta P_{pump} / \rho(T_{chillerOut})`.
+  double pumpShaftW{0};      ///< W: hydraulic / efficiency (absent ⇒ 1).
+  SecondaryInventory inventory;
+  std::optional<double> freezeT;        ///< K, present IFF the table knows one.
+  std::optional<double> freezeMarginK;  ///< K, `\min T_{loop} - T_{freeze}`, present IFF freezeT.
+  int closureIterations{0};             ///< Manifold evaluations run (setpoint sink: exactly 1).
+  bool closureConverged{false};
+  std::string tableHash;  ///< FNV-1a 64 of the liquid table's knot bytes (the M0 fingerprint).
+};
+
 struct PlateLoopResult {
   bool ok{false};
   std::optional<std::string> error;   ///< Set IFF !ok ("cancelled" on cooperative cancel).
@@ -194,6 +343,9 @@ struct PlateLoopResult {
   double totalDuty{0};                ///< W, Σ branch duty (ascending order).
   std::vector<SimWarning> warnings;   ///< LOOP_* only; station warnings stay on each `plate`.
   std::string engineVersion{PLATE_LOOP_ENGINE_VERSION};
+  /// E15/M1 (D-E15-13): present-IFF the spec opted in (see SecondaryLoopResult). Post-assigned,
+  /// never in a result literal. Declared LAST, {} default.
+  std::optional<SecondaryLoopResult> secondary{};
 };
 
 }  // namespace cryo

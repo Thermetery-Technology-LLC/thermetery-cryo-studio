@@ -29,6 +29,8 @@
 // ============================================================================================
 #pragma once
 
+#include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <vector>
@@ -38,6 +40,31 @@
 #include "cryo/types.hpp"       // LiquidPropTable, SimWarning
 
 namespace cryo {
+
+/// FNV-1a 64 over the IEEE-754 bytes of every knot column, column-major in the fixed order
+/// T, h, rho, mu, k, cp — a deterministic fingerprint of the table's numbers (no clock, no RNG).
+/// ONE definition (E15/M1): the --check-coolant-table dump's `knotHashFnv1a64` and the secondary
+/// loop result's `tableHash` are this value, so a loop run is reproducible from either dump.
+inline std::uint64_t liquidTableKnotHash(const LiquidPropTable& t) {
+  std::uint64_t h = 1469598103934665603ULL;
+  auto feed = [&h](const std::vector<double>& col) {
+    for (double v : col) {
+      unsigned char bytes[sizeof(double)];
+      std::memcpy(bytes, &v, sizeof(double));
+      for (unsigned char b : bytes) {
+        h ^= b;
+        h *= 1099511628211ULL;
+      }
+    }
+  };
+  feed(t.T);
+  feed(t.h);
+  feed(t.rho);
+  feed(t.mu);
+  feed(t.k);
+  feed(t.cp);
+  return h;
+}
 
 /// liquidTable.ts buildLiquidPropTable constants (DEFAULT_N / TSAT_MARGIN_K / MIN_VALID_POINTS),
 /// moved here from solver_thread.cpp unchanged (the kind-(a) arm is byte-verbatim).

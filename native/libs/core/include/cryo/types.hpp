@@ -335,6 +335,20 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // loop fixtures is byte-identical before and after (docs/design/e15-coolant-loop-status.md, M0
 // row (i)). NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0
 // and PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
+//
+// (NO BUMP) E15/M1 SECONDARY COOLANT LOOP (2026-10-30, e15/beta, D-E15-1/5/6/7/8/9/11/12/13/14/17
+// — the ledger obligation for this increment, recorded in BOTH ledgers per D-E15-12; the loop
+// ledger's own entry sits at cryo/plate_loop.hpp beside PLATE_LOOP_ENGINE_VERSION). This file is
+// textually UNTOUCHED by M1 apart from this entry: the new types (SecondaryLoopSpec, PumpSpec,
+// SinkSpec, SecondaryLineSpec — a LineSpec plus an ambient pair — and the present-IFF
+// SecondaryLoopResult) live in cryo/plate_loop.hpp as the trailing `secondary{}` fields of
+// PlateLoopSpec / PlateLoopResult. Not a version event: the closure driver is reached ONLY when a
+// design authors `plate.loop.sink`; absent, runPlateLoop / runPlateLoopWith run the shipped
+// orchestration textually unchanged (the dispatch is one `has_value()` branch), so both committed
+// loop fixtures dump SHA-identical before and after. New warning codes LINE_LAMINAR{info} and
+// SECONDARY_LOOP_SINGLE_PHASE_ONLY{crit} are registered; COOLANT_FREEZE_MARGIN gains its emitter.
+// NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0 and
+// PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):

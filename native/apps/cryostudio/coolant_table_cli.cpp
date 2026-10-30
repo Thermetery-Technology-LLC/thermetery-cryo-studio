@@ -26,28 +26,9 @@ namespace {
 
 using json = nlohmann::json;
 
-// FNV-1a 64 over the IEEE-754 bytes of every knot column, column-major in the fixed order
-// T, h, rho, mu, k, cp — a deterministic fingerprint of the table's numbers (no clock, no RNG).
-std::uint64_t knotHash(const cryo::LiquidPropTable& t) {
-  std::uint64_t h = 1469598103934665603ULL;
-  auto feed = [&h](const std::vector<double>& col) {
-    for (double v : col) {
-      unsigned char bytes[sizeof(double)];
-      std::memcpy(bytes, &v, sizeof(double));
-      for (unsigned char b : bytes) {
-        h ^= b;
-        h *= 1099511628211ULL;
-      }
-    }
-  };
-  feed(t.T);
-  feed(t.h);
-  feed(t.rho);
-  feed(t.mu);
-  feed(t.k);
-  feed(t.cp);
-  return h;
-}
+// E15/M1: the FNV-1a 64 knot fingerprint is cryo::liquidTableKnotHash (cryo/coolant_table.hpp),
+// shared with the secondary loop result's `tableHash` — one definition, one value.
+std::uint64_t knotHash(const cryo::LiquidPropTable& t) { return cryo::liquidTableKnotHash(t); }
 
 json finiteOrNull(double v) { return std::isfinite(v) ? json(v) : json(nullptr); }
 

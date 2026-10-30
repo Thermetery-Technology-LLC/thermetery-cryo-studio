@@ -8,7 +8,8 @@
 # that option. The app-dev preset (dev-w64devkit-full) has CoolProp ON.
 
 if(CRYO_BUILD_COOLPROP)
-  add_library(cryo_coupled STATIC src/coupled.cpp src/transient_pool.cpp src/plate_loop.cpp)
+  add_library(cryo_coupled STATIC src/coupled.cpp src/transient_pool.cpp src/plate_loop.cpp
+    src/secondary_loop.cpp)  # E15/M1: the secondary coolant loop closure driver
   target_include_directories(cryo_coupled
     PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -87,6 +88,25 @@ if(CRYO_BUILD_COOLPROP)
       cryo_fp_strict(coupled_plate_loop_test)
       add_test(NAME "coupled::plate_loop" COMMAND coupled_plate_loop_test)
       set_tests_properties("coupled::plate_loop" PROPERTIES
+        LABELS "cpu;coupled;coolprop"
+        ENVIRONMENT "${_coupled_test_env}")
+    endif()
+
+    # E15/M1 (D-E15-16) LANE gate: cryo::coupled::runSecondaryLoopWith — the closure driver over
+    # the shipped loop. The analytic cases drive the injected evaluator on a hand-built constant-cp
+    # table (NO CoolProp call); the MEG-30 % / MPG-40 % / Water cases build REAL INCOMP / HEOS
+    # tables through buildCoolantTable (cryo_props). RECORDED DEVIATION from D-E15-16's "registered
+    # outside the guard": cryo_coupled itself only exists behind CRYO_BUILD_COOLPROP, so the driver
+    # has no CoolProp-free link target; the binary therefore lives inside this guard.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/secondary_loop_test.cpp")
+      add_executable(coupled_secondary_loop_test tests/secondary_loop_test.cpp)
+      target_link_libraries(coupled_secondary_loop_test PRIVATE cryo_coupled cryo_props cryo_test_support nlohmann_json)
+      target_include_directories(coupled_secondary_loop_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+      cryo_target_warnings(coupled_secondary_loop_test)
+      cryo_fp_strict(coupled_secondary_loop_test)
+      add_test(NAME "coupled::secondary_loop" COMMAND coupled_secondary_loop_test)
+      set_tests_properties("coupled::secondary_loop" PROPERTIES
         LABELS "cpu;coupled;coolprop"
         ENVIRONMENT "${_coupled_test_env}")
     endif()
