@@ -107,6 +107,14 @@ std::vector<cryo::SimWarning> validateSecondary(const cryo::PlateLoopSpec& spec,
           !(*sec.sink.supplyT > 0)) {
         rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
                          "the setpoint sink needs a finite positive supplyT (K)"));
+      } else if (in.temperature.has_value() && *in.temperature != *sec.sink.supplyT) {
+        // ONE authority for the sink-side state: the prep resolves inlet.enthalpy at the
+        // setpoint and copies the setpoint into inlet.temperature; a caller handing a different
+        // temperature would pair h(T_a) with T_b silently.
+        rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
+                         "secondary loop inlet.temperature (" + f("%.6g", *in.temperature) +
+                             " K) must equal the sink setpoint (" + f("%.6g", *sec.sink.supplyT) +
+                             " K) — the prep resolves the inlet enthalpy at the setpoint"));
       }
       break;
     case cryo::SinkKind::EvaporatorUA:
@@ -135,6 +143,10 @@ std::vector<cryo::SimWarning> validateSecondary(const cryo::PlateLoopSpec& spec,
                                       *p.efficiency <= 1)) {
       rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
                        "pump efficiency must lie in (0, 1] (got " + f("%.6g", *p.efficiency) + ")"));
+    }
+    if (p.mdot.has_value() && p.volumeFlow.has_value()) {
+      rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
+                       "a fixed-flow pump takes mdot OR volumeFlow, not both"));
     }
     if (p.mdot.has_value()) {
       if (!finitePositive(*p.mdot)) {
@@ -281,6 +293,11 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
   // LOOP_* rows, plateSolves, cancelled / error) with the secondary block post-assigned.
   r = std::move(m);
   s.tableHash = hashHex(cryo::liquidTableKnotHash(table));
+  if (!r.ok && !r.cancelled && r.plateSolves == 0) {
+    // The INNER validation refused (duplicate station id, empty branch, an unsupported station):
+    // no solve ran, so the block stays ABSENT exactly as for the driver's own refusals.
+    return r;
+  }
   if (!r.ok) {
     // Cancelled or failed manifold: the supply side is what was computed; nothing downstream.
     s.closureConverged = false;
@@ -300,7 +317,9 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
 
   // 5. The pump closes the pressure ledger; the sink closes the energy ledger.
   s.pumpDP = s.lineDrops.supply + r.dPCommon + s.lineDrops.ret;
-  s.chillerOut.pressure = pPump - s.pumpDP;
+  // The sink's own ΔP is 0 EXACTLY, so the pump suction IS the return-line outlet pressure (the
+  // left-associated chain the states carried) — never a re-summed value an ulp away from it.
+  s.chillerOut.pressure = s.ret.pressure;
   s.sinkDuty = mdot * (s.ret.enthalpy - s.chillerOut.enthalpy);
   {
     cryo::plate::LiquidInterp interp(table);
@@ -334,12 +353,32 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
                                " < 2300 — laminar flow; the Darcy friction factor follows the "
                                "Churchill laminar branch"));
   }
+  // Line-state clamps are disclosed like station clamps (the inner lane's own row is kept; a
+  // second LOOP_TABLE_RANGE is never pushed).
+  if (s.supply.clamped || s.ret.clamped) {
+    bool present = false;
+    for (const cryo::SimWarning& w : r.warnings) present = present || w.code == "LOOP_TABLE_RANGE";
+    if (!present) {
+      r.warnings.push_back(W("LOOP_TABLE_RANGE", kWarn,
+                             "a property-table clamp fired while resolving a coolant line state "
+                             "— the loop left the table band"));
+    }
+  }
   if (table.freezeT.has_value()) {
-    double minT = std::min({s.chillerOut.temperature, s.supply.temperature,
-                            r.mixedExit.temperature, s.ret.temperature});
+    // A state BELOW the table floor (a line losing heat to a colder ambient, a negative
+    // authored gain) carries a T clamped at the floor; the freeze guard must see where the
+    // enthalpy actually sits, so the floor is extrapolated linearly with the floor-knot cp.
+    const auto floorT = [&table](const cryo::CoolantState& st) {
+      if (st.enthalpy < table.h.front() && table.cp.front() > 0) {
+        return table.T.front() + (st.enthalpy - table.h.front()) / table.cp.front();
+      }
+      return st.temperature;
+    };
+    double minT = std::min({floorT(s.chillerOut), floorT(s.supply), floorT(r.mixedExit),
+                            floorT(s.ret)});
     for (const cryo::PlateLoopBranchResult& b : r.branches) {
       for (const cryo::PlateLoopStationResult& st : b.stations) {
-        minT = std::min({minT, st.inlet.temperature, st.outlet.temperature});
+        minT = std::min({minT, floorT(st.inlet), floorT(st.outlet)});
       }
     }
     s.freezeT = *table.freezeT;
@@ -360,7 +399,9 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
     }
   }
 
-  s.closureConverged = true;  // the setpoint fixed point is exact after one evaluation
+  // The fixed point IS reached (one evaluation); a post-solve freeze refusal keeps
+  // closureConverged true and ok false — "converged, then refused on the freeze guard".
+  s.closureConverged = true;
   r.secondary = std::move(s);
   return r;
 }

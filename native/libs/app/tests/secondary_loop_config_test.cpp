@@ -381,6 +381,24 @@ void inletAndBlocker() {
     s.plate.loop->pump->volumeFlow.reset();
     check(s.loopRunBlocker() == std::optional<std::string>("fixed-flow pump needs mdot or volumeFlow"),
           "blocker: fixed-flow pump without a flow", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->pump->volumeFlow = 3.3333333333333333e-4;
+    s.plate.loop->pump->mdot = 0.3;
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>("fixed-flow pump takes mdot or volumeFlow, not both"),
+          "blocker: mdot and volumeFlow both", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->pump->mdot.reset();
+    s.plate.loop->pump->volumeFlow = 0.0;
+    check(s.loopRunBlocker() == std::optional<std::string>("pump flow must be positive"),
+          "blocker: non-positive flow", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->pump->volumeFlow = 3.3333333333333333e-4;
+    s.plate.loop->pump->efficiency = 1.2;
+    check(s.loopRunBlocker() == std::optional<std::string>("pump efficiency must lie in (0, 1]"),
+          "blocker: efficiency out of range", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->pump->efficiency = 0.6;
+    s.plate.loop->lines->ret->uaAmbient = -1.0;
+    check(s.loopRunBlocker() == std::optional<std::string>("line ambient UA must be non-negative"),
+          "blocker: negative ambient UA", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->lines->ret->uaAmbient = 1.5;
     s.plate.loop->pump.reset();
     check(!s.loopRunBlocker().has_value(), "blocker: no pump block ⇒ the authored ṁ, runnable",
           s.loopRunBlocker().value_or("<none>"));

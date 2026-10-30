@@ -180,12 +180,13 @@ cryo::PlateSimInput channelsStationInput(double power) {
 }
 
 /// h = 4000·(T − 250) over 250..350 K at 1 K knots, ρ 1000, μ 1e-3, k 0.6, cp 4000.
-cryo::LiquidPropTable syntheticLiquidTable(std::optional<double> freezeT = std::nullopt) {
+cryo::LiquidPropTable syntheticLiquidTable(std::optional<double> freezeT = std::nullopt,
+                                           int tLo = 250) {
   cryo::LiquidPropTable t;
   t.fluid = "synthetic";
   t.pressure = 2e5;
   t.Tsat = 1e4;
-  for (int i = 0; i <= 100; i++) {
+  for (int i = tLo - 250; i <= 100; i++) {
     const double T = 250.0 + i;
     t.T.push_back(T);
     t.h.push_back(4000.0 * (T - 250.0));
@@ -307,12 +308,13 @@ void gateDegenerateIdentity() {
         "degenerate: absent lines report exactly 0", "");
   check(s.pumpDP == sec.dPCommon, "degenerate: pumpDP == dPCommon (no lines)",
         f17(s.pumpDP) + " vs " + f17(sec.dPCommon));
-  check(sameCoolantState(s.ret, sec.mixedExit) ||
-            (s.ret.enthalpy == sec.mixedExit.enthalpy &&
-             s.ret.temperature == sec.mixedExit.temperature),
-        "degenerate: the return state is the manifold exit (no return line)", "");
+  check(sameCoolantState(s.ret, sec.mixedExit),
+        "degenerate: the return state IS the manifold exit byte for byte (no return line)", "");
+  check(s.chillerOut.pressure == s.ret.pressure,
+        "degenerate: chillerOut.pressure == ret.pressure (sink dP is 0 exactly)", "");
   check(std::fabs(s.sinkDuty - sec.totalDuty) <= 1e-9 * sec.totalDuty,
-        "degenerate: sinkDuty == totalDuty", f17(s.sinkDuty) + " vs " + f17(sec.totalDuty));
+        "degenerate: sinkDuty == totalDuty to 1e-9 rel (m (h_ret - h_set) vs the summed duty)",
+        f17(s.sinkDuty) + " vs " + f17(sec.totalDuty));
   check(s.tableHash.size() == 16, "degenerate: tableHash is 16 hex chars", s.tableHash);
   char hex[32];
   std::snprintf(hex, sizeof(hex), "%016llx",
@@ -395,8 +397,10 @@ void gateSeriesRiseWithLines() {
         "ledger: pumpDP == dP_sup + dPCommon + dP_ret", "");
   check(s.ret.pressure == s.pumpDischargeP - s.lineDrops.supply - r.dPCommon - s.lineDrops.ret,
         "ledger: return pressure closes the loop", "");
-  check(s.chillerOut.pressure == s.pumpDischargeP - s.pumpDP,
-        "ledger: chillerOut pressure == pump suction", "");
+  check(s.chillerOut.pressure == s.ret.pressure,
+        "ledger: chillerOut pressure == the return outlet pressure (exact)", "");
+  check(std::fabs((s.pumpDischargeP - s.chillerOut.pressure) - s.pumpDP) <= 1e-9 * s.pumpDP,
+        "ledger: P - chillerOut.P == pumpDP to round-off", "");
   check(s.lineDrops.supply > 0 && s.lineDrops.ret > 0, "series+lines: the lines drop pressure", "");
   check(s.pumpHydraulicW > 0 && s.pumpShaftW == s.pumpHydraulicW,
         "series+lines: pump power reported; shaft == hydraulic at efficiency 1", "");
@@ -697,6 +701,89 @@ void gateRefusals() {
     cryo::PlateLoopSpec spec = base();
     checkRefusal("setpoint at freezeT (synthetic)", spec, tablesOf(tf), cryo::COOLANT_BELOW_FREEZE);
   }
+  {
+    cryo::PlateLoopSpec spec = base();
+    spec.inlet.temperature = 301.0;  // disagrees with the 300 K setpoint
+    checkRefusal("inlet.temperature != setpoint", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+  }
+  {
+    cryo::PlateLoopSpec spec = base();
+    spec.secondary->pump->volumeFlow = 1e-4;  // both mdot and volumeFlow
+    checkRefusal("mdot and volumeFlow both", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+  }
+  {  // an INNER validation refusal (duplicate station ids) leaves `secondary` absent too
+    cryo::PlateLoopSpec spec = base();
+    spec.branches = {branchOf("b1", {stationOf("dup", samplePlateBase(200)),
+                                     stationOf("dup", samplePlateBase(200))})};
+    checkRefusal("inner refusal: duplicate station id", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+  }
+}
+
+// --------------------------------------------------------------------------------------------
+// (g2) A line LOSING heat drives the state below the table floor: the freeze guard reads the
+//      extrapolated temperature, the clamp is disclosed, and a two-branch manifold splits the
+//      converted ṁ.
+// --------------------------------------------------------------------------------------------
+void gateBelowFloorAndTwoBranches() {
+  {
+    // The table FLOOR is the 300 K setpoint (the prep's anchor rule); freezeT sits 1 K under it.
+    const cryo::LiquidPropTable tf = syntheticLiquidTable(299.0, 300);
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(0.05, 300.0, tf);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(200))})};
+    cryo::SecondaryLoopSpec sec = setpointSecondary(300.0, 0.05);
+    cryo::SecondaryLinesSpec lines;
+    lines.supply = lineOf(6.0, 0.012, -400.0);  // loses 400 W: 2 K below the 300 K floor
+    sec.lines = lines;
+    spec.secondary = sec;
+    const cryo::PlateLoopResult r = cc::runPlateLoopWith(spec, tablesOf(tf), e0Mock(200));
+    check(!r.ok && countCode(r.warnings, cryo::COOLANT_BELOW_FREEZE) == 1,
+          "below floor: a supply line losing 400 W drives the coolant under freezeT ⇒ refused",
+          r.error.value_or("<none>"));
+    check(r.secondary.has_value() && r.secondary->supply.clamped,
+          "below floor: the supply state reports the clamp", "");
+    check(countCode(r.warnings, "LOOP_TABLE_RANGE") == 1,
+          "below floor: exactly one LOOP_TABLE_RANGE for the line clamp", "");
+    check(r.secondary.has_value() && r.secondary->freezeMarginK.has_value() &&
+              std::fabs(*r.secondary->freezeMarginK - (-1.0)) <= 1e-9,
+          "below floor: freezeMarginK is the extrapolated -1 K, not the clamped +1 K",
+          r.secondary.has_value() ? f17(r.secondary->freezeMarginK.value_or(99)) : "<none>");
+  }
+  {
+    const cryo::LiquidPropTable t = syntheticLiquidTable();
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(0.123, 300.0, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", channelsStationInput(200))}),
+                     branchOf("b2", {stationOf("b2s1", channelsStationInput(200))})};
+    cryo::SecondaryLoopSpec sec = setpointSecondary(300.0);
+    cryo::PumpSpec p;
+    p.kind = cryo::PumpKind::FixedFlow;
+    p.volumeFlow = 1e-4;  // 0.1 kg/s
+    sec.pump = p;
+    spec.secondary = sec;
+    const cc::PlateLoopStationEvaluator evaluate = [](const cryo::PlateSimInput& in,
+                                                      const cryo::PlateLoopTables&) {
+      const double m = in.channels->mdotTotal;
+      cryo::PlateChannelsResult chr;
+      chr.duty = 200.0;
+      chr.totalDP = 1e5 * m * m;  // identical branches ⇒ an equal split
+      chr.mixedExitEnthalpy = in.channels->inletEnthalpy + 200.0 / m;
+      cryo::PlateSimResult r;
+      r.ok = true;
+      r.totalPower = 200.0;
+      r.channels = chr;
+      return r;
+    };
+    const cryo::PlateLoopResult r = cc::runPlateLoopWith(spec, tablesOf(t), evaluate);
+    check(r.ok && r.branches.size() == 2, "two branches: ok", r.error.value_or(""));
+    if (!r.ok || r.branches.size() != 2) return;
+    check(std::fabs(r.branches[0].mdot + r.branches[1].mdot - 0.1) <= 1e-12,
+          "two branches: the split conserves the CONVERTED pump flow (0.1 kg/s)",
+          f17(r.branches[0].mdot + r.branches[1].mdot));
+    check(r.secondary.has_value() && r.secondary->mdot == 1e-4 * 1000.0 &&
+              std::fabs((r.secondary->ret.temperature - 300.0) - 400.0 / (0.1 * 4000.0)) <= kSeriesTolK,
+          "two branches: the return rise is Σduty/(m cp) at the converted flow", "");
+  }
 }
 
 // --------------------------------------------------------------------------------------------
@@ -767,6 +854,31 @@ void gatePumpAndAmbient() {
           "ambient UA: q_gain = UA (T_amb - Tbar)", f17(r.secondary->lineHeatGain.supply));
     check(std::fabs((r.secondary->supply.temperature - 300.0) - q / (mdot * 4000.0)) <= kSeriesTolK,
           "ambient UA: the supply rise is q/(m cp)", f17(r.secondary->supply.temperature));
+  }
+  {
+    // The NTU-large bound: UA = 1000 W/K at m cp = 200 W/K against a 320 K ambient can never
+    // move more than the equilibrium 4000 W; the mean-form overshoot is clipped, never reversed.
+    const double mdot = 0.05;
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, 300.0, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(200))})};
+    cryo::SecondaryLoopSpec sec = setpointSecondary(300.0, mdot);
+    cryo::SecondaryLinesSpec lines;
+    lines.supply = lineOf(6.0, 0.012);
+    lines.supply->uaAmbient = 1000.0;
+    lines.supply->tAmbient = 320.0;
+    sec.lines = lines;
+    spec.secondary = sec;
+    const cryo::PlateLoopResult r = cc::runPlateLoopWith(spec, tablesOf(t), e0Mock(200));
+    check(r.ok && r.secondary.has_value(), "ambient UA bound: ok", r.error.value_or(""));
+    if (!r.secondary.has_value()) return;
+    const double qEq = mdot * 4000.0 * 20.0;
+    check(r.secondary->lineHeatGain.supply > 0 && r.secondary->lineHeatGain.supply <= qEq,
+          "ambient UA bound: 0 < q <= m cp (T_amb - T_in), never sign-flipped",
+          f17(r.secondary->lineHeatGain.supply));
+    check(r.secondary->supply.temperature <= 320.0 + 1e-9,
+          "ambient UA bound: the supply never overshoots the ambient",
+          f17(r.secondary->supply.temperature));
   }
 }
 
@@ -909,6 +1021,7 @@ int main() {
   gateInventory();
   gateCancelAndFailureShapes();
   gateRefusals();
+  gateBelowFloorAndTwoBranches();
   gatePumpAndAmbient();
 
   // (i)-(j): REAL CoolProp tables.

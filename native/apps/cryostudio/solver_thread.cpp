@@ -239,6 +239,27 @@ double coolantCpAtInlet(cryo::PropsAPI& props, const cryo::CoolantFluidSpec& spe
   }
   return 0.0;
 }
+
+// E15/M1: the ρ(T_in) twin of coolantCpAtInlet, for the volumeFlow → ṁ span estimate.
+double coolantRhoAtInlet(cryo::PropsAPI& props, const cryo::CoolantFluidSpec& spec, double Tin,
+                         double P) {
+  try {
+    switch (spec.kind) {
+      case cryo::CoolantFluidKind::CoolProp:
+        return props.props("D", "T", Tin, "P", P, spec.name);
+      case cryo::CoolantFluidKind::Incomp:
+        return props.props("D", "T", Tin, "P", P, cryo::coolantFluidName(spec));
+      case cryo::CoolantFluidKind::Library:
+      case cryo::CoolantFluidKind::Custom: {
+        const cryo::CoolantTableBuild probe =
+            cryo::buildCoolantTable(props, spec, P, Tin, Tin + kSpMinSpanK);
+        return probe.table.has_value() ? probe.table->rho.front() : 0.0;
+      }
+    }
+  } catch (const std::exception&) {
+  }
+  return 0.0;
+}
 }  // namespace
 
 // 1:1 port of channelsPrep.ts prepareSinglePhaseRun (see solver_thread.hpp), except that ΣP also
@@ -565,7 +586,8 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
     }
     // SinglePhase: the liquid table is anchored at the AUTHORED inlet temperature — or, for a
     // secondary loop (E15/M1), at the sink SETPOINT, which effectiveLoopInlet carries in the same
-    // field (the coldest state the chiller hands the pump; the supply line can only warm it).
+    // field (the state the chiller hands the pump; a line that LOSES heat drives a state below
+    // the floor, which the driver extrapolates for the freeze guard and discloses as a clamp).
     if (!inlet.temperature.has_value() || !std::isfinite(*inlet.temperature)) {
       return refuse("single-phase loop needs an inlet temperature");
     }
@@ -608,9 +630,18 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
     }
     double dTest = 0;
     if (secondary) {
-      // The kind-aware cp read (INCOMP / library / custom go through their own doors).
+      // The kind-aware cp read (INCOMP / library / custom go through their own doors). A
+      // volumeFlow pump sizes the span with ITS mass flow (volumeFlow × ρ(T_set)), not the
+      // shadowed placeholder the app carries in inlet.mdotTotal; the engine converts once more
+      // off the built table's low knot (the same sample), which is the value the result reports.
       const double cpIn = coolantCpAtInlet(props, loopFluid, Tin, P);
-      if (inlet.mdotTotal > 0 && cpIn > 0) dTest = totalPower * branchCount / (inlet.mdotTotal * cpIn);
+      double mdotEst = inlet.mdotTotal;
+      if (spec.secondary->pump.has_value() && !spec.secondary->pump->mdot.has_value() &&
+          spec.secondary->pump->volumeFlow.has_value() && *spec.secondary->pump->volumeFlow > 0) {
+        const double rhoIn = coolantRhoAtInlet(props, loopFluid, Tin, P);
+        if (rhoIn > 0) mdotEst = *spec.secondary->pump->volumeFlow * rhoIn;
+      }
+      if (mdotEst > 0 && cpIn > 0) dTest = totalPower * branchCount / (mdotEst * cpIn);
     } else {
       try {
         const double cpIn = props.props("C", "T", Tin, "P", P, inlet.fluid);

@@ -300,10 +300,13 @@ struct SecondaryInventory {
 /// The secondary block of a loop result (D-E15-13). Present IFF the spec carried `secondary` AND
 /// the run reached its evaluation (a validation refusal — no solve — leaves it absent; a
 /// cancelled or failed manifold evaluation leaves it present with the supply side filled and
-/// `closureConverged == false`). Pressures: `pumpDischargeP` is the datum (the authored
+/// `closureConverged == false`; `freezeT` / `freezeMarginK` are filled only by a completed
+/// evaluation). A post-solve freeze refusal leaves `closureConverged == true` with `ok == false`
+/// ("converged, then refused"). Pressures: `pumpDischargeP` is the datum (the authored
 /// `inlet.pressure`); `supply.pressure == pumpDischargeP - lineDrops.supply` exactly (station 1's
-/// inlet); `ret.pressure == chillerOut.pressure == pumpDischargeP - pumpDP` (the sink's own ΔP is
-/// not modelled); `pumpDP = lineDrops.supply + dPCommon + lineDrops.ret`.
+/// inlet); `chillerOut.pressure == ret.pressure` exactly (the sink's own ΔP is 0), the
+/// left-associated chain `((P - ΔP_sup) - dPCommon) - ΔP_ret`; `pumpDP = lineDrops.supply +
+/// dPCommon + lineDrops.ret` is the sum (equal to `P - ret.pressure` up to round-off).
 struct SecondaryLoopResult {
   CoolantState supply;      ///< Manifold inlet: after the pump and the supply line.
   CoolantState ret;         ///< Sink inlet: after the return line (key "return").

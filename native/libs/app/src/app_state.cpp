@@ -2336,6 +2336,25 @@ std::optional<std::string> AppState::loopRunBlocker() const {
       if (!ui.pump->mdot.has_value() && !ui.pump->volumeFlow.has_value()) {
         return std::string("fixed-flow pump needs mdot or volumeFlow");
       }
+      if (ui.pump->mdot.has_value() && ui.pump->volumeFlow.has_value()) {
+        return std::string("fixed-flow pump takes mdot or volumeFlow, not both");
+      }
+      if ((ui.pump->mdot.has_value() && !(*ui.pump->mdot > 0)) ||
+          (ui.pump->volumeFlow.has_value() && !(*ui.pump->volumeFlow > 0))) {
+        return std::string("pump flow must be positive");
+      }
+      if (ui.pump->efficiency.has_value() &&
+          !(*ui.pump->efficiency > 0 && *ui.pump->efficiency <= 1)) {
+        return std::string("pump efficiency must lie in (0, 1]");
+      }
+    }
+    if (ui.lines.has_value()) {
+      const auto bad = [](const std::optional<SecondaryLineSpec>& l) {
+        return l.has_value() && l->uaAmbient.has_value() && *l->uaAmbient < 0;
+      };
+      if (bad(ui.lines->supply) || bad(ui.lines->ret)) {
+        return std::string("line ambient UA must be non-negative");
+      }
     }
   }
   if (plate.loop->source == LoopInletSource::FromCycle && !effectiveLoopInlet().has_value()) {

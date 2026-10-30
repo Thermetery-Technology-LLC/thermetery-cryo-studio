@@ -79,7 +79,20 @@ inline SecondaryLineEval evaluateSecondaryLine(const std::optional<cryo::Seconda
   const double tAmb = ls.tAmbient.value_or(in.temperature);
 
   // Pass 1: inlet-state properties → provisional outlet.
-  const double q1 = heatGain + ua * (tAmb - in.temperature);
+  // The ambient term is BOUNDED by the equilibrium exchange: the arithmetic-mean form of
+  // D-E15-6 is an NTU-small model, and past NTU = UA/(m cp) ~ 2 the pass-2 mean would overshoot
+  // the ambient and flip the sign of q. |UA (T_amb - T)| never exceeds m cp |T_amb - T_in| here
+  // (recorded model boundary; cp read at the inlet state).
+  cryo::plate::LiquidInterp inInterp(table);
+  const double cpIn = inInterp.atT(in.temperature).cp;
+  const double qCap = (ua > 0 && cpIn > 0) ? mdot * cpIn * std::fabs(tAmb - in.temperature)
+                                           : 0.0;
+  const auto ambient = [&](double tRef) {
+    double q = ua * (tAmb - tRef);
+    if (ua > 0 && std::fabs(q) > qCap) q = q > 0 ? qCap : -qCap;
+    return q;
+  };
+  const double q1 = heatGain + ambient(in.temperature);
   double tOut1 = in.temperature;
   if (q1 != 0.0) tOut1 = lineStateFromH(in.pressure, in.enthalpy + q1 / mdot, table).temperature;
   const double tBar = 0.5 * (in.temperature + tOut1);
@@ -89,9 +102,12 @@ inline SecondaryLineEval evaluateSecondaryLine(const std::optional<cryo::Seconda
   const cryo::plate::LiquidState mean = interp.atT(tBar);
   e.meanT = tBar;
   e.rhoMean = mean.rho;
-  e.heatGain = heatGain + ua * (tAmb - tBar);
+  e.heatGain = heatGain + ambient(tBar);
   e.dP = cryo::cycle::singlePhaseDP(mdot, ls.line, mean.rho, mean.mu);
-  e.reynolds = ls.line.length > 0 ? lineReynolds(mdot, ls.line.innerDiameter, mean.mu) : 0.0;
+  // Re is reported whenever the line drops pressure — singlePhaseDP's equivalent length counts
+  // bends on a zero-length run too (lineLoss.cpp equivalentLength), so the regime is disclosed
+  // exactly when a friction factor acted.
+  e.reynolds = e.dP > 0 ? lineReynolds(mdot, ls.line.innerDiameter, mean.mu) : 0.0;
   e.laminar = e.reynolds > 0 && e.reynolds < kLaminarRe;
   e.volume = lineVolume(ls.line);
   e.mass = mean.rho * e.volume;
