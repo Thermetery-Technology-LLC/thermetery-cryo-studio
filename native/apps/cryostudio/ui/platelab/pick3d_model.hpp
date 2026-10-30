@@ -113,6 +113,11 @@ struct Pick3dReadout {
 /// tooltip is deliberately left alone.
 const char* pick3dDisabledReason(int cutoff3d);
 
+/// The cutoff a viewport pick must honour. The pre-solve CAD preview never renders through the
+/// z-cutoff and its slider exists only post-solve, so a cutoff left over from a dropped result
+/// is not applied there (-1); the post-solve voxel views keep theirs.
+int placementPickCutoff(bool cadPreview, int cutoff3d);
+
 /// Readout for a PRE-solve CAD hit. `datum` is the plate-local origin the load map measures from
 /// — the mesh bbox MIN corner (`HeatSourceRect::x` is "min-corner x from mesh bbox min"), so the
 /// u/v this prints are exactly the numbers the 2-D editor shows for the same point.
@@ -120,13 +125,16 @@ Pick3dReadout cadPickReadout(const CadPlan& plan, const CadRayHit& hit,
                              const std::vector<cryo::SourceBodySpec>& sourceBodies,
                              const std::array<double, 3>& datum);
 
-/// Readout for a POST-solve voxel hit. `datum` is `grid.origin` (M5 acceptance (vi)).
+/// Readout for a POST-solve voxel hit. The function is datum-agnostic: u/v are
+/// (world - datum)·1e3 (M5 acceptance (vi)). plate_viewport passes the SAME stable datum as
+/// `cadPickReadout`, the plate mesh bbox MIN corner, and falls back to `grid.origin` only when
+/// there are no mesh bounds (no authoring is offered then).
 ///
-/// DATUM HAZARD, recorded (D-E14-7): `augmentGridForBodies` shifts `grid.origin[2]` DOWN by
-/// addedLayers·dx while leaving x/y alone, so the z printed here for a SIDE face is measured
-/// from the augmented grid floor, not from the plate's bottom bbox plane the pre-solve readout
-/// uses. x/y agree in both. M6 must compensate before a side-face rect is authored from a
-/// post-solve pick.
+/// DATUM HAZARD (D-E14-7), resolved at the call site in M6: `augmentGridForBodies` shifts
+/// `grid.origin[2]` DOWN by addedLayers·dx and leaves x/y alone, so passing `grid.origin` would
+/// measure a side face's z from the augmented floor instead of the plate's bottom bbox plane.
+/// Authoring never uses this readout: it picks CAD surfaces against the plate datum, and
+/// `checkLoadPlacement` (region_editor_model) converts that datum to the grid origin itself.
 Pick3dReadout voxelPickReadout(const cryo::VoxelGridInfo& grid, const VoxelFacePick& pick,
                                const std::array<double, 3>& datum, int cutoff3d);
 

@@ -291,6 +291,113 @@ void checkSinglePhaseAppPath() {
   }
 }
 
+// E14/M4 (native-only): the single-phase and supercritical preps size their property tables from
+// the plate's TOTAL power when a body is a mesh-backed COMPONENT — a tagged component die carries
+// all of its watts as body power. The same watts authored as a component body or as a rect must
+// build the SAME table. Before the fix a component-only single-phase design got the 10 K minimum
+// span while its bulk rise here is ~12 K (200 W / (0.004 kg/s * cp)), so the coolant left the
+// table and clamped; a component-only supercritical design got the flat Tin + 100 K band whatever
+// its power. An UNTAGGED analytic box body (region-bearing or not) shipped at v0.10.0 with the
+// rect-only span, so it must keep that span byte-for-byte (absent => byte-identical, no engine
+// bump): the box-only pins below fail if the `component` gate is dropped or widened to `regions`.
+void checkBodyPowerTableSpan() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  const std::optional<cryo::PlateSimInput> base = st.plateInput();
+  check(base.has_value() && base->channels.has_value(),
+        "body table span: the waterblock preset assembles a single-phase input");
+  if (!base.has_value() || !base->channels.has_value()) return;
+  cryo::SourceBodySpec die;
+  die.id = "die";
+  die.x = 0.02;
+  die.y = 0.02;
+  die.w = 0.02;
+  die.d = 0.02;
+  die.h = 0.002;
+  die.power = 200;
+  cryo::SourceBodySpec box = die;  // the same footprint and watts, an untagged analytic box
+  die.component = 1;               // preparePlateRun reads only the watts, so no mesh is needed
+  cryo::PlateSimInput asRect = *base;
+  asRect.channels->mdotTotal = 0.004;
+  asRect.load.sources = {cryo::HeatSourceRect{0.02, 0.02, 0.02, 0.02, 200, std::string("die")}};
+  asRect.sourceBodies.clear();
+  cryo::PlateSimInput asBody = asRect;
+  asBody.load.sources.clear();
+  asBody.sourceBodies = {die};
+  const cryostudio::PlatePrepResult rectPrep = cryostudio::preparePlateRun(*props, asRect);
+  const cryostudio::PlatePrepResult bodyPrep = cryostudio::preparePlateRun(*props, asBody);
+  check(rectPrep.liquidTable.has_value() && bodyPrep.liquidTable.has_value(),
+        "body table span: both single-phase preps build a liquid table");
+  if (rectPrep.liquidTable.has_value() && bodyPrep.liquidTable.has_value()) {
+    const double Tin = *asBody.channels->inletTemperature;
+    const double cpIn =
+        props->props("C", "T", Tin, "P", asBody.channels->inletPressure, "Water");
+    const double span = 1.5 * 200.0 / (asBody.channels->mdotTotal * cpIn);
+    check(span > 10.0 && bodyPrep.liquidTable->T.back() >= Tin + span - 1e-9,
+          "body table span: body watts widen the single-phase span past the 10 K floor");
+    check(bodyPrep.liquidTable->T == rectPrep.liquidTable->T,
+          "body table span: 200 W as a component body builds the 200 W rect's single-phase table");
+
+    // The box-only pins: an untagged box body (with or without regions) keeps the rect-only span,
+    // i.e. the table of the same design with no power at all (the 10 K floor), not the 200 W one.
+    cryo::PlateSimInput noPower = asRect;
+    noPower.load.sources.clear();
+    cryo::PlateSimInput asBox = noPower;
+    asBox.sourceBodies = {box};
+    cryo::PlateSimInput asRegionBox = asBox;
+    asRegionBox.sourceBodies[0].regions = {
+        cryo::HeatRegionSpec{"hot", 0.0, 0.0, 0.0, 0.01, 0.01, 0.001, 100.0}};
+    const cryostudio::PlatePrepResult zeroPrep = cryostudio::preparePlateRun(*props, noPower);
+    const cryostudio::PlatePrepResult boxPrep = cryostudio::preparePlateRun(*props, asBox);
+    const cryostudio::PlatePrepResult regionPrep =
+        cryostudio::preparePlateRun(*props, asRegionBox);
+    check(zeroPrep.liquidTable.has_value() && boxPrep.liquidTable.has_value() &&
+              regionPrep.liquidTable.has_value(),
+          "body table span: the box-only single-phase preps build a liquid table");
+    if (zeroPrep.liquidTable.has_value() && boxPrep.liquidTable.has_value() &&
+        regionPrep.liquidTable.has_value()) {
+      check(std::abs(boxPrep.liquidTable->T.back() - (Tin + 10.0)) < 1e-9 &&
+                boxPrep.liquidTable->T == zeroPrep.liquidTable->T &&
+                boxPrep.liquidTable->T != bodyPrep.liquidTable->T,
+            "body table span: an untagged box body keeps the rect-only 10 K single-phase span");
+      check(regionPrep.liquidTable->T == zeroPrep.liquidTable->T,
+            "body table span: a region-bearing box body keeps the rect-only single-phase span");
+    }
+  }
+
+  cryo::PlateSimInput scRect = supercriticalSampleInput(8e6);
+  cryo::PlateSimInput scBody = scRect;
+  die.power = 900;
+  scBody.load.sources.clear();
+  scBody.sourceBodies = {die};
+  const cryostudio::PlatePrepResult scRectPrep = cryostudio::preparePlateRun(*props, scRect);
+  const cryostudio::PlatePrepResult scBodyPrep = cryostudio::preparePlateRun(*props, scBody);
+  check(scRectPrep.scTable.has_value() && scBodyPrep.scTable.has_value() &&
+            scBodyPrep.scTable->T == scRectPrep.scTable->T,
+        "body table span: 900 W as a component body builds the 900 W rect's supercritical band");
+
+  // Box-only: the same 900 W as an untagged box body (and a region-bearing one) keeps the
+  // rect-only band, which is the zero-power band, and not the 900 W component band.
+  cryo::PlateSimInput scNoPower = scRect;
+  scNoPower.load.sources.clear();
+  cryo::PlateSimInput scBox = scNoPower;
+  box.power = 900;
+  scBox.sourceBodies = {box};
+  cryo::PlateSimInput scRegionBox = scBox;
+  scRegionBox.sourceBodies[0].regions = {
+      cryo::HeatRegionSpec{"hot", 0.0, 0.0, 0.0, 0.01, 0.01, 0.001, 400.0}};
+  const cryostudio::PlatePrepResult scZeroPrep = cryostudio::preparePlateRun(*props, scNoPower);
+  const cryostudio::PlatePrepResult scBoxPrep = cryostudio::preparePlateRun(*props, scBox);
+  const cryostudio::PlatePrepResult scRegionPrep = cryostudio::preparePlateRun(*props, scRegionBox);
+  check(scZeroPrep.scTable.has_value() && scBoxPrep.scTable.has_value() &&
+            scRegionPrep.scTable.has_value() && scBoxPrep.scTable->T == scZeroPrep.scTable->T &&
+            scRegionPrep.scTable->T == scZeroPrep.scTable->T &&
+            scBoxPrep.scTable->T != scBodyPrep.scTable->T,
+        "body table span: an untagged (or region-bearing) box body keeps the rect-only "
+        "supercritical band");
+}
+
 // Cap-review MAJOR 1 (pre-existing, adjacent to the faa2356 sp fix): the native APP path never
 // built the nucleatePool bath SatTable — web routes wettedMode==='bath' → prepareBathRun
 // (engine.worker.ts:75-79), but the native preparePlateRun had NO bath branch, so the shipped
@@ -1166,6 +1273,7 @@ int main() {
 #ifdef CRYO_HAVE_COOLPROP
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
+  checkBodyPowerTableSpan();    // E14 — body (component die) watts size the sp/sc tables
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
   checkSolveForAppPath();       // E5γ — session solveFor threads through the real app path
   checkShowcasePresetAppPaths(); // E7 — the four mode-showcase presets, app path

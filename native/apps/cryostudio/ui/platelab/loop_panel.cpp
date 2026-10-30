@@ -365,7 +365,7 @@ void drawLoopPanel(cryo::app::AppState& st, PlateLabUiState& ui, const PlateLabA
       if (actions.runPlateLoop) actions.runPlateLoop();
     }
     if (!st.plate.mesh && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-      ImGui::SetTooltip("Load a mesh first");
+      panel::wrappedTooltip(noPlateTooltip(st));
     if (!canRun) ImGui::EndDisabled();
 
     if (st.plate.running) {

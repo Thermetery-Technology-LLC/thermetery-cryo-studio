@@ -191,6 +191,24 @@ constexpr int kSpTableN = 64;
 constexpr double kSpTsatMarginK = 0.5;
 constexpr int kSpMinValidPoints = 4;
 
+// Native-only (E14/M4): the source-body watts the single-phase / supercritical table span counts
+// in ΣP. A tagged component die carries ALL of its power as body power, so a design with a
+// mesh-backed component body counts every body's finite positive watts (the plate_loop prep's
+// rule below; regions only split it). Any other body is an analytic box, which v0.10.0 already
+// solved under these channels with the rect-only span: it stays 0 here, so no shipped design's
+// table moves (absent ⇒ byte-identical, no engine bump). Gated on `component`, NOT on `regions`:
+// region-bearing box bodies shipped too.
+double bodyPowerForTableSpan(const cryo::PlateSimInput& input) {
+  const bool anyComponent =
+      std::any_of(input.sourceBodies.begin(), input.sourceBodies.end(),
+                  [](const cryo::SourceBodySpec& b) { return b.component.has_value(); });
+  if (!anyComponent) return 0;
+  double total = 0;
+  for (const cryo::SourceBodySpec& b : input.sourceBodies)
+    if (std::isfinite(b.power) && b.power > 0) total += b.power;
+  return total;
+}
+
 // App-layer FAITHFUL port of liquidTable.ts buildLiquidPropTable (the engine module deliberately
 // has no builder — "buildLiquidPropTable stays worker/golden-side" — so the app worker owns this
 // build exactly as the web worker owns the TS one). Unlike the golden test's lossy mirror this
@@ -238,7 +256,9 @@ std::optional<cryo::LiquidPropTable> buildAppLiquidPropTable(cryo::PropsAPI& pro
 }
 }  // namespace
 
-// 1:1 port of channelsPrep.ts prepareSinglePhaseRun (see solver_thread.hpp). NEVER throws.
+// 1:1 port of channelsPrep.ts prepareSinglePhaseRun (see solver_thread.hpp), except that ΣP also
+// counts source-body power when a body is a mesh-backed component (native-only, E14/M4). NEVER
+// throws.
 SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
                                             const cryo::PlateSimInput& input) {
   SinglePhasePrepResult out;
@@ -263,6 +283,9 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
     double totalPower = 0;
     for (const cryo::HeatSourceRect& s : input.load.sources)
       if (s.power > 0) totalPower += s.power;
+    // Native-only: component-body watts heat the coolant too (bodyPowerForTableSpan; box-only body
+    // designs keep the rect-only span they shipped with).
+    totalPower += bodyPowerForTableSpan(input);
     double dTest = 0;
     try {
       const double cpIn = props.props("C", "T", Tin, "P", P, fluid);
@@ -288,7 +311,9 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
   }
 }
 
-// 1:1 port of channelsPrep.ts prepareSupercriticalRun (see solver_thread.hpp). NEVER throws.
+// 1:1 port of channelsPrep.ts prepareSupercriticalRun (see solver_thread.hpp), except that ΣP also
+// counts source-body power when a body is a mesh-backed component (native-only, E14/M4). NEVER
+// throws.
 SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
                                                 const cryo::PlateSimInput& input) {
   SupercriticalPrepResult out;
@@ -326,6 +351,8 @@ SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
     double totalPower = 0;
     for (const cryo::HeatSourceRect& s : input.load.sources)
       if (s.power > 0) totalPower += s.power;
+    // Native-only: component-body watts too (the single-phase prep's rule above).
+    totalPower += bodyPowerForTableSpan(input);
     // Band top from the ADIABATIC EXIT ENTHALPY (T(H,P) inverse — exact through the cp spike, where
     // a Q/(ṁ·cp_in) estimate collapses); the wall allowance then covers the Jackson wall lookups.
     double tExit = Tin;

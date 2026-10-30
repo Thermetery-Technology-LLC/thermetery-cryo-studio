@@ -376,5 +376,64 @@ int main() {
     check(r.projectedTotalCells == 0 && !r.exceedsCaps, "(9b) ... with no projection");
   }
 
+  {
+    auto in = baseInput(.002);
+    auto bottom = body("bottom", 0, 0, 9, 9, 9, 60);
+    auto top = bottom;
+    bottom.component = 0; top.component = 1;
+    in.sourceBodies = {bottom, top};
+    in.sourceBodyComponents = {cryo::TriangleMesh{{.02f,.02f,-.002f,.04f,.04f,0.f}},
+                              cryo::TriangleMesh{{.02f,.02f,.008f,.04f,.04f,.010f}}};
+    const MeshBoundsPair bounds{{{0,0,0}, {.06,.06,.008}}};
+    const auto r = recommendVoxelSize(in, bounds);
+    // The f32 top vertices span slightly LESS than 2 mm. The advisor's existing round-DOWN
+    // contract consequently offers 0.99 mm; it must not round up past the measured extent.
+    check(exactly(r.recommendedDx, .00099), "component advisor uses CAD extent, not stale box dimensions");
+    check(r.projectedTotalCells == 52'094,
+          "component advisor accounts for BOTH directions from the rounded plate lattice (61*61*14)");
+    const std::vector<std::optional<MeshBoundsPair>> exactBounds{
+        MeshBoundsPair{{{.02,.02,-.002}, {.04,.04,0}}},
+        MeshBoundsPair{{{.02,.02,.008}, {.04,.04,.010}}}};
+    const auto cached = recommendVoxelSize(in, bounds, &exactBounds);
+    check(exactly(cached.recommendedDx, .001) && cached.projectedTotalCells == 43'200,
+          "cached component bounds avoid mesh copies and include both extension directions");
+  }
+  {
+    // f32 noise is not an overhang. The plate's f32 top (0.008f = 0.00800000038 m) rounds to
+    // nz = 8 at dx = 1 mm, so the synthetic lattice top is exactly 0.008; a component flush with
+    // that f32 top overhangs it by 3.8e-10 m, below the engine's dx * 1e-6 gate
+    // (augmentComponentBodies), and the engine adds NO layer. Neither may the advisor:
+    // 60 * 60 * 8 = 28,800, where the ungated projection added a phantom 3,600-cell layer.
+    auto in = baseInput(.001);
+    auto die = body("die", 0, 0, 9, 9, 9, 60);
+    die.component = 0;
+    die.regions = {region("hot", 0, 0, 0, .002, .002, .002, 10)};
+    in.sourceBodies = {die};
+    in.sourceBodyComponents = {cryo::TriangleMesh{{.02f, .02f, .004f, .04f, .04f, .008f}}};
+    const MeshBoundsPair bounds{{{0, 0, 0}, {.06, .06, static_cast<double>(.008f)}}};
+    const auto r = recommendVoxelSize(in, bounds);
+    check(exactly(r.recommendedDx, .001) && r.projectedTotalCells == 28'800,
+          "a component flush with the plate's f32 top projects no upper layer (60*60*8)");
+  }
+  {
+    // The same flush top at dx = 0.25 mm, where the 3.8e-10 m f32 overshoot EXCEEDS dx * 1e-6
+    // (2.5e-10): an absolute-eps test projected a phantom 240 * 240 layer. The plate's own nz
+    // (32) absorbs it, so the engine adds none (component_body_test) and neither may the advisor.
+    // A real 0.5 mm overhang still projects its two layers (the engine's topDim - nz).
+    auto in = baseInput(.001);
+    auto die = body("die", 0, 0, 9, 9, 9, 60);
+    die.component = 0;
+    die.regions = {region("hot", 0, 0, 0, .0005, .0005, .0005, 10)};
+    in.sourceBodies = {die};
+    in.sourceBodyComponents = {cryo::TriangleMesh{{.02f, .02f, .004f, .04f, .04f, .008f}}};
+    const MeshBoundsPair bounds{{{0, 0, 0}, {.06, .06, static_cast<double>(.008f)}}};
+    const auto r = recommendVoxelSize(in, bounds);
+    check(exactly(r.recommendedDx, .00025) && r.projectedTotalCells == 1'843'200,
+          "a component flush with the plate's f32 top projects no upper layer at 0.25 mm (240*240*32)");
+    in.sourceBodyComponents = {cryo::TriangleMesh{{.02f, .02f, .004f, .04f, .04f, .0085f}}};
+    const auto over = recommendVoxelSize(in, bounds);
+    check(exactly(over.recommendedDx, .00025) && over.projectedTotalCells == 1'958'400,
+          "a real 0.5 mm overhang still projects its two upper layers at 0.25 mm (240*240*34)");
+  }
   return exitCode();
 }

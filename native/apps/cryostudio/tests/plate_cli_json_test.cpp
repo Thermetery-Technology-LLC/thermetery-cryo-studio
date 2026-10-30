@@ -45,6 +45,34 @@ int main() {
           "input CLI schema includes flooded charge-inverse data when present");
   }
 
+  // E14/M4: `component` and `sourceBodyComponents` ride the canonical INPUT dump only when set —
+  // --check-input-vs-lower is blind to a lowering that drops or invents either otherwise.
+  {
+    cryo::PlateSimInput input;
+    cryo::SourceBodySpec body;
+    body.id = "gpu";
+    body.power = 10;
+    input.sourceBodies = {body};
+    nlohmann::json json = cryostudio::canonicalPlateInputJson(input);
+    check(!json.at("sourceBodies").at(0).contains("component") &&
+              !json.contains("sourceBodyComponents"),
+          "an untagged body emits no component key and no sourceBodyComponents array");
+
+    cryo::TriangleMesh mesh;
+    mesh.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    input.sourceBodies[0].component = 1;
+    input.sourceBodyComponents = {std::nullopt, mesh};
+    json = cryostudio::canonicalPlateInputJson(input);
+    check(json.at("sourceBodies").at(0).at("component").is_number_integer() &&
+              json.at("sourceBodies").at(0).at("component") == 1,
+          "component emits as one integer");
+    check(json.at("sourceBodyComponents").size() == 2 &&
+              json.at("sourceBodyComponents").at(0).is_null() &&
+              json.at("sourceBodyComponents").at(1).at("positions").size() ==
+                  mesh.positions.size(),
+          "a hidden or untagged slot is null at its ORIGINAL index; a resolved slot is its mesh");
+  }
+
   {
     cryo::PlateSimResult result;
     result.T = {std::numeric_limits<float>::quiet_NaN()};

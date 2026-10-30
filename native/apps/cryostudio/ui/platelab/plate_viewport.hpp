@@ -47,6 +47,12 @@ struct PlateViewportTextureView {
 struct PlateViewportDeps {
   std::function<void(int width, int height, const PlateViewportPixels& pixels)> upload;
   std::function<PlateViewportTextureView()> currentTexture;
+  std::function<void(cryo::HeatSourceRect)> placeLoad;
+  std::function<void(std::size_t, cryo::HeatRegionSpec)> placeRegion;
+  double voxelSize{0.001};
+  std::optional<std::int64_t> maxTotalCells;
+  std::optional<std::int64_t> maxSolidCells;
+  std::optional<cryo::IhsBlockSpec> ihsBlock;
 };
 
 /// Rendering-only cache kept separate from the pure transition model. The weak owner prevents
@@ -56,6 +62,11 @@ struct PlateViewportCache {
   std::optional<std::array<double, 2>> legendRange;
   /// Last uploaded render identity; a mismatch (or nullopt) drives a single re-render + upload.
   std::optional<PlateViewportRenderKey> lastRenderKey;
+  /// The engine-built placement preview, rebuilt only when what it reads changes (a label, watts
+  /// or region edit never re-voxelizes), and the per-region cell counts derived from it per input
+  /// revision. The shell hands the counts to the load-map region advisory.
+  PlacementPreviewCache placement;
+  std::vector<PlacementQuad> placementQuadCache;
 };
 
 /// Upload the current 2D slice, 3D surface (with optional CAD overlay), or pre-solve CAD preview
@@ -63,6 +74,12 @@ struct PlateViewportCache {
 void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
                           const PlateViewportGeometry& geometry, const PlateViewportState& state,
                           const PlateViewportDeps& deps);
+
+/// Bring the cached region cell counts to `geometry.inputRevision` (region_editor_model
+/// refreshRegionCellCounts). The load-map advisory reads them, so the shell calls this each frame
+/// the advisory is shown: whatever the viewport mode, the same region gets the same advisory.
+void refreshPlateRegionCells(PlateViewportCache& cache, const PlateViewportGeometry& geometry,
+                             const PlateViewportDeps& deps);
 
 /// Draw controls, field image, legend, orbit interaction, the 2D per-voxel hover probe, and the
 /// optional heat-flux streamline overlay (`materialK` = plate material conductivity, W/(m·K),

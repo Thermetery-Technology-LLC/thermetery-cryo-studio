@@ -37,6 +37,8 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/loadmap.hpp"
+#include "cryo/plate/design_lower.hpp"
 #include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution / run-gate predicate
 #include "cryo/plate/channels/jetChf.hpp"  // E12ε F5/F7 — the ENGINE verdict on a reloaded spec
 #include "cryo/plate/sample.hpp"    // makeBoxMesh — v0.5 flooded-pool apply-to-loop real run
@@ -676,6 +678,15 @@ void effectiveTcoolantAndLoad() {
     check(s.totalLoad() == 400.0, "totalLoad of the default single source is 400 W");
     s.plate.load.sources.push_back(HeatSourceRect{0, 0, 0.01, 0.01, 150, std::nullopt});
     check(s.totalLoad() == 550.0, "totalLoad sums multiple sources");
+    // Source-body watts are plate power: totalLoad is the total the linked-coldplate Q mirror
+    // writes, so the builder inspector's "Link to Plate Lab" never disagrees with the load map.
+    SourceBodySpec die;
+    die.id = "die";
+    die.power = 120;
+    s.plate.sourceBodies = {die};
+    check(s.totalLoad() == 670.0 &&
+              s.totalLoad() == totalPlatePower(s.plate.load.sources, s.plate.sourceBodies),
+          "totalLoad adds source-body power (rects 550 W + die 120 W)");
   }
 }
 
@@ -4444,6 +4455,280 @@ void applyPlateLoopToLoopBranches() {
   }
 }
 
+// E14/M4 (D-E14-12, acceptance (vii)): `component` persists as ONE integer key after `material`
+// (emitted last — the struct's declaration order), resolves identically through the app import and
+// both lowering doors, and the app's tag / hide / re-import bookkeeping never moves the component
+// body off the part the CAD put it on.
+void componentBodyRoundTrips() {
+  AppState st;
+  SourceBodySpec body;
+  body.id = "gpu"; body.power = 60; body.component = 1;
+  body.material = PlateMaterial{"silicon", 150.0};
+  HeatRegionSpec hot;
+  hot.id = "gpu.hot"; hot.w = 0.001; hot.d = 0.001; hot.h = 0.001; hot.power = 10;
+  body.regions = {hot};
+  st.plate.sourceBodies = {body};
+  const auto saved = st.serializeDesign();
+  {
+    const nlohmann::ordered_json doc = nlohmann::ordered_json::parse(saved);
+    const nlohmann::ordered_json& e = doc.at("plate").at("sourceBodies").at(0);
+    std::vector<std::string> keys;
+    for (auto it = e.begin(); it != e.end(); ++it) keys.push_back(it.key());
+    check(keys == std::vector<std::string>{"id", "x", "y", "w", "d", "h", "power", "material",
+                                           "regions", "component"},
+          "component: emitted LAST, after material and regions (the struct's declaration order)");
+    check(e.at("component").is_number_integer() && e.at("component") == 1,
+          "component: persisted as one integer token");
+  }
+  AppState reopened;
+  check(reopened.loadDesign(saved).ok && reopened.plate.sourceBodies.size() == 1 &&
+        reopened.plate.sourceBodies[0].component == 1, "component: integer persists and reloads");
+  check(reopened.serializeDesign() == saved, "component: save->load->save is byte-identical");
+  reopened.plate.sourceBodies[0].component.reset();
+  check(reopened.serializeDesign().find("\"component\"") == std::string::npos,
+        "component: clearing removes the persisted key");
+  for (const nlohmann::json& bad : {nlohmann::json(-1), nlohmann::json(1.5),
+                                  nlohmann::json("1"), nlohmann::json(nullptr)}) {
+    auto doc = nlohmann::json::parse(saved);
+    doc["plate"]["sourceBodies"][0]["component"] = bad;
+    AppState invalid;
+    check(invalid.loadDesign(doc.dump()).ok && invalid.plate.sourceBodies.empty(),
+          "component: malformed index never silently becomes an analytic box");
+  }
+  // Hidden component zero must not renumber source component one. Plate component two stays
+  // at its existing world coordinates; no merged-bbox translation is introduced by tagging.
+  const TriangleMesh assembly = concatTwo(concatTwo(testBox(.1,.1,.1,.102,.102,.102),
+      testBox(.02,.02,-.002,.04,.04,0)), testBox(0,0,0,.06,.06,.008));
+  st.plate.meshName = "assembly.stl";
+  st.plate.meshImport.hiddenBodies = {0};
+  st.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "assembly.stl");
+  const auto in = st.plateInput();
+  check(in.has_value() && in->sourceBodyComponents.size() == 3 &&
+        !in->sourceBodyComponents[0] && in->sourceBodyComponents[1].has_value(),
+        "component: hidden slots preserve stable original indices");
+  check(st.plate.meshBounds && (*st.plate.meshBounds)[0][2] == 0 &&
+        st.plate.mesh->positions == st.plate.bodies[2].positions,
+        "component: source removed from plate geometry without changing its datum");
+  DesignFile file;
+  const auto authored = st.serializeDesign();
+  check(file.open(authored).ok, "component: authored import document opens");
+  const auto lower = cryo::plate::lowerDesign(file, *st.plate.mesh, &st.plate.bodies,
+                                             &st.plate.meshImport.hiddenBodies);
+  check(lower.ok && lower.input.mesh.positions == in->mesh.positions &&
+        lower.input.sourceBodyComponents[1]->positions == in->sourceBodyComponents[1]->positions,
+        "component: lowerDesign with the app's component list matches plateInput");
+  {  // The legacy --mesh door (legacy_plate_cli.cpp): lowerDesign with NO component list re-splits
+     // the raw override itself (design_lower.cpp's splitComponents branch). That door accepts only
+     // an identity import (-z, no centring, nothing hidden) and must then resolve exactly what the
+     // app's import resolves: the same plate-only mesh, slot layout and CAD bounds.
+    AppState legacy;
+    legacy.plate.sourceBodies = {body};
+    legacy.plate.meshName = "assembly.stl";
+    legacy.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "assembly.stl");
+    const auto appIn = legacy.plateInput();
+    DesignFile legacyFile;
+    check(legacyFile.open(legacy.serializeDesign()).ok, "component: identity import document opens");
+    const auto raw = cryo::plate::lowerDesign(legacyFile, assembly);  // no component list
+    check(appIn.has_value() && raw.ok && raw.input.mesh.positions == appIn->mesh.positions &&
+              raw.input.sourceBodyComponents.size() == 3 &&
+              appIn->sourceBodyComponents.size() == 3 && !raw.input.sourceBodyComponents[0] &&
+              !raw.input.sourceBodyComponents[2] && raw.input.sourceBodyComponents[1] &&
+              appIn->sourceBodyComponents[1] &&
+              raw.input.sourceBodyComponents[1]->positions ==
+                  appIn->sourceBodyComponents[1]->positions,
+          "component: legacy raw --mesh lowering splits the assembly into the app's slots");
+    check(raw.ok && raw.input.sourceBodies.size() == 1 && appIn.has_value() &&
+              appIn->sourceBodies.size() == 1,
+          "component: legacy raw --mesh lowering carries the one body");
+    if (raw.ok && raw.input.sourceBodies.size() == 1 && appIn.has_value() &&
+        appIn->sourceBodies.size() == 1) {
+      const SourceBodySpec& rb = raw.input.sourceBodies[0];
+      const SourceBodySpec& ab = appIn->sourceBodies[0];
+      check(rb.component == 1 && rb.x == ab.x && rb.y == ab.y && rb.w == ab.w && rb.d == ab.d &&
+                rb.h == ab.h && rb.h == 0.0 - static_cast<double>(static_cast<float>(-.002)),
+            "component: legacy raw --mesh lowering rewrites the app's CAD bounds");
+    }
+  }
+  // D-E14-12: "Analytic box" REPLACES the component. The released die is hidden, so the box (it
+  // keeps the die's CAD bounds and hangs from the plate underside) lands in the die's own slot
+  // instead of under a plate-material copy of the die.
+  const auto rev = st.plateInputRevision;
+  tagSourceBodyComponent(st, 0, std::nullopt);
+  check(st.plateInputRevision == rev + 1 &&
+            st.plate.meshImport.hiddenBodies == std::vector<int>{0, 1} &&
+            st.plate.mesh->positions == st.plate.bodies[2].positions &&
+            (*st.plate.meshBounds)[0][2] == 0,
+        "component: Analytic box hides the released component and invalidates exactly once");
+  {
+    const SourceBodySpec& box = st.plate.sourceBodies[0];
+    const auto f = [](double v) { return static_cast<double>(static_cast<float>(v)); };
+    check(!box.component && box.x == f(.02) && box.y == f(.02) && box.w == f(.04) - f(.02) &&
+              box.d == f(.04) - f(.02) && box.h == 0.0 - f(-.002),
+          "component: the box keeps the CAD bounds, i.e. the die's slot under the plate");
+    const auto boxIn = st.plateInput();
+    check(boxIn.has_value() && boxIn->sourceBodyComponents.empty() &&
+              boxIn->mesh.positions == st.plate.bodies[2].positions,
+          "component: the box solve sees the plate alone (no die folded into the plate solid)");
+  }
+  tagSourceBodyComponent(st, 0, 1);
+  check(st.plateInputRevision == rev + 2 &&
+            st.plate.meshImport.hiddenBodies == std::vector<int>{0} &&
+            st.plate.sourceBodies[0].component == 1 &&
+            st.plate.mesh->positions == st.plate.bodies[2].positions,
+        "component: selecting the hidden component again shows and binds it (a round trip)");
+  check(st.loadDesign(authored).ok && st.plate.mesh->positions == st.plate.bodies[2].positions,
+        "component: reopening with unchanged import settings refreshes plate geometry");
+  {  // Settings that DO differ take the load's own re-derive, which separates with the adopted
+     // tags: the session's untagged, unhidden split must not survive the reopen.
+    AppState fresh;
+    fresh.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "assembly.stl");
+    const bool untouched = fresh.plate.meshImport.hiddenBodies.empty() &&
+                           fresh.plate.mesh->positions != fresh.plate.bodies[2].positions;
+    check(untouched && fresh.loadDesign(authored).ok &&
+              fresh.plate.meshImport.hiddenBodies == std::vector<int>{0} &&
+              fresh.plate.mesh->positions == fresh.plate.bodies[2].positions,
+          "component: reopening with CHANGED import settings re-derives plate geometry");
+  }
+  // A DIFFERENTLY named import invalidates every split index — tagged as well as hidden — so the
+  // tag cannot silently re-bind to whatever part of the new assembly now has index 1.
+  st.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "other.stl");
+  check(!st.plate.sourceBodies[0].component && st.plate.meshImport.hiddenBodies.empty() &&
+            st.plate.mesh && st.plate.mesh->positions.size() == 324,
+        "component: a differently named import clears stale tags; every part stays plate");
+  {  // The OTHER door of the same rule: OPENING a design that names a DIFFERENT mesh than the live
+     // import. Its component index names nothing in the live assembly, so the tag is released —
+     // it must not bind to the live part that happens to have index 1 and pull it out of the
+     // plate — while the file's CAD bounds stay as the analytic box. A matching name still binds.
+    nlohmann::json doc = nlohmann::json::parse(authored);
+    doc["plate"]["meshName"] = "b.stl";
+    doc["plate"].erase("meshImport");  // nothing hidden: the whole live import is plate geometry
+    const double savedW = doc["plate"]["sourceBodies"][0]["w"].get<double>();
+    AppState wrong;
+    wrong.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "a.stl");
+    check(wrong.loadDesign(doc.dump()).ok &&
+              wrong.plate.expectedMeshName == std::optional<std::string>("b.stl") &&
+              !wrong.plate.sourceBodies[0].component && wrong.plate.sourceBodies[0].w == savedW &&
+              wrong.plateInput().has_value() && wrong.plateInput()->sourceBodyComponents.empty() &&
+              wrong.plate.mesh && wrong.plate.mesh->positions.size() == 324,
+          "component: opening a design that names a different mesh never binds its tag to the live one");
+    doc["plate"]["meshName"] = "a.stl";
+    AppState same;
+    same.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "a.stl");
+    check(same.loadDesign(doc.dump()).ok && same.plate.sourceBodies[0].component == 1 &&
+              same.plateInput().has_value() && same.plateInput()->sourceBodyComponents.size() == 3 &&
+              same.plateInput()->sourceBodyComponents[1].has_value() &&
+              same.plate.mesh && same.plate.mesh->positions.size() == 216,
+          "component: opening a design that names the live mesh still binds its tag");
+  }
+  {  // D-E14-18: tagging the ONLY visible component leaves no plate geometry although a mesh is
+     // loaded. That is named, never reported as "no mesh"; releasing it never hides the last plate.
+    AppState lone;
+    SourceBodySpec die;
+    die.id = "die"; die.power = 10;
+    lone.plate.sourceBodies = {die};
+    lone.importPlateMesh(std::make_shared<TriangleMesh>(testBox(0, 0, 0, .02, .02, .002)),
+                         "lone.stl");
+    check(lone.emptyPlateImportReason().empty() && AppState{}.emptyPlateImportReason().empty(),
+          "component: no reason while a plate exists, or when nothing was imported");
+    tagSourceBodyComponent(lone, 0, 0);
+    check(lone.plate.rawImport && !lone.plate.mesh && !lone.plateInput() &&
+              lone.emptyPlateImportReason().find("hidden or tagged as a source body") !=
+                  std::string::npos,
+          "component: tagging every visible component names the empty plate");
+    tagSourceBodyComponent(lone, 0, std::nullopt);
+    check(lone.plate.meshImport.hiddenBodies.empty() && lone.plate.mesh &&
+              lone.plate.mesh->positions.size() == 108 && lone.emptyPlateImportReason().empty(),
+          "component: releasing the last plate geometry returns it instead of hiding it");
+  }
+}
+
+// E14 (D-E14-7 / D-E14-13): the side-face z datum is the PLATE's bottom bbox plane, so tagging or
+// releasing a component that hangs below the plate moves it. Every side-face rect is carried with
+// it (each load keeps its world z); ±z rects take z from the column walk and never move.
+void componentDatumCarriesSideLoads() {
+  AppState st;
+  SourceBodySpec die;
+  die.id = "die"; die.power = 50;
+  st.plate.sourceBodies = {die};
+  HeatSourceRect side{0.01, 0.003, 0.02, 0.002, 20, std::string("side")};
+  side.face = LoadFaceDir::PosX;
+  HeatSourceRect top{0.01, 0.01, 0.01, 0.01, 10, std::string("top")};
+  top.face = LoadFaceDir::PosZ;
+  st.plate.load.sources = {side, top};
+  // Component 0 is the 60 x 60 x 8 mm plate, component 1 the 2 mm die flush beneath it.
+  st.importPlateMesh(std::make_shared<TriangleMesh>(concatTwo(testBox(0, 0, 0, .06, .06, .008),
+                                                              testBox(.02, .02, -.002, .04, .04, 0))),
+                     "die.stl");
+  const double mergedBottom = (*st.plate.meshBounds)[0][2];
+  const double worldZ = mergedBottom + st.plate.load.sources[0].y;
+  check(mergedBottom == static_cast<double>(static_cast<float>(-.002)),
+        "datum: before tagging, the plate datum is the die's underside");
+  const auto rev = st.plateInputRevision;
+  tagSourceBodyComponent(st, 0, 1);
+  check((*st.plate.meshBounds)[0][2] == 0.0 &&
+            (*st.plate.meshBounds)[0][2] + st.plate.load.sources[0].y == worldZ &&
+            st.plate.load.sources[0].y == 0.003 + mergedBottom,
+        "datum: tagging the die lifts the datum and carries the +x load down by the same 2 mm");
+  check(st.plate.load.sources[1].y == 0.01 && st.plate.load.sources[0].x == 0.01 &&
+            st.plateInputRevision == rev + 1,
+        "datum: the +z load and every x/y stay put; still exactly one invalidation");
+  // Analytic box hides the die, so the plate datum does not move and neither does the load.
+  tagSourceBodyComponent(st, 0, std::nullopt);
+  check((*st.plate.meshBounds)[0][2] == 0.0 && st.plate.load.sources[0].y == 0.003 + mergedBottom,
+        "datum: replacing the die by its box leaves the datum and the load where they are");
+  // Re-bind, then REMOVE the body: the die is visible, untagged plate again and the datum drops
+  // back to its underside, so the load is carried back up to its original world z.
+  tagSourceBodyComponent(st, 0, 1);
+  applySourceBodies(st, {});
+  check((*st.plate.meshBounds)[0][2] == mergedBottom &&
+            std::abs((*st.plate.meshBounds)[0][2] + st.plate.load.sources[0].y - worldZ) < 1e-15 &&
+            std::abs(st.plate.load.sources[0].y - 0.003) < 1e-15,
+        "datum: removing a tagged body restores the merged datum and the load's original z");
+  // The Geometry card's own hide toggle (setMeshImport) moves the same datum, so it carries the
+  // loads too: the die is plate material again here, and hiding it lifts the datum by 2 mm.
+  MeshImportSettings hideDie = st.plate.meshImport;
+  hideDie.hiddenBodies = {1};
+  st.setMeshImport(hideDie);
+  check((*st.plate.meshBounds)[0][2] == 0.0 &&
+            std::abs(st.plate.load.sources[0].y - (0.003 + mergedBottom)) < 1e-15 &&
+            std::abs((*st.plate.meshBounds)[0][2] + st.plate.load.sources[0].y - worldZ) < 1e-15,
+        "datum: hiding the die from the Geometry card carries the +x load down by the same 2 mm");
+  check(st.plate.load.sources[1].y == 0.01 && st.plate.load.sources[0].x == 0.01,
+        "datum: the Geometry card hide leaves the +z load and every x/y put");
+  hideDie.hiddenBodies.clear();
+  st.setMeshImport(hideDie);
+  check((*st.plate.meshBounds)[0][2] == mergedBottom &&
+            std::abs(st.plate.load.sources[0].y - 0.003) < 1e-15,
+        "datum: showing it again restores the datum and the load's original z");
+  // The Geometry card can hide EVERY component. With no plate geometry left the datum is the
+  // assembly floor on that side of the change, so a hide/show round trip THROUGH the empty plate
+  // leaves the load where it was; it used to drift by the 2 mm datum difference.
+  for (const std::vector<int>& hidden :
+       std::vector<std::vector<int>>{{1}, {1, 0}, {0}, std::vector<int>{}}) {
+    hideDie.hiddenBodies = hidden;
+    st.setMeshImport(hideDie);
+    if (hidden.size() == 2)
+      check(!st.plate.mesh && std::abs(st.plate.load.sources[0].y - 0.003) < 1e-15,
+            "datum: hiding every component keeps the +x load at its floor-relative z");
+  }
+  check(std::abs(st.plate.load.sources[0].y - 0.003) < 1e-15 && st.plate.load.sources[1].y == 0.01 &&
+            st.plate.load.sources[0].x == 0.01 && (*st.plate.meshBounds)[0][2] == mergedBottom,
+        "datum: hide/show through an empty plate returns the +x load to its original z");
+  // A settings change that hides nothing new (loadFace only) is no datum move.
+  const double yBefore = st.plate.load.sources[0].y;
+  hideDie.loadFace = LoadFace::PosZ;
+  st.setMeshImport(hideDie);
+  check(st.plate.load.sources[0].y == yBefore,
+        "datum: a loadFace-only settings change carries nothing");
+  // No live import: nothing to measure, nothing moves.
+  AppState bare;
+  bare.plate.sourceBodies = {die};
+  bare.plate.load.sources = {side};
+  tagSourceBodyComponent(bare, 0, 1);
+  check(bare.plate.load.sources[0].y == 0.003 && bare.plate.sourceBodies[0].component == 1,
+        "datum: without an import the tag is stored verbatim and no load moves");
+}
+
 // E14/M1 (D-E14-3/4, acceptance (ix)): the `regions` read/write/patch triple. Regions live
 // INSIDE a sourceBodies entry, so they inherit the D-E13-9 all-or-nothing rule one level down:
 // one malformed region leaves the WHOLE sourceBodies array absent while the design otherwise
@@ -4502,7 +4787,7 @@ void heatRegionRoundTrips() {
     for (auto it = body.begin(); it != body.end(); ++it) bodyKeys.push_back(it.key());
     check(bodyKeys == std::vector<std::string>{"id", "x", "y", "w", "d", "h", "power", "material",
                                                "regions"},
-          "regions: the block is emitted LAST, after `material` (the struct's declaration order)");
+          "regions: the block is emitted after `material` (the struct's declaration order)");
     std::vector<std::string> regionKeys;
     for (auto it = body.at("regions").at(0).begin(); it != body.at("regions").at(0).end(); ++it)
       regionKeys.push_back(it.key());
@@ -4624,6 +4909,8 @@ void run() {
   plateLoopRunPhases();
   applyPlateLoopToLoopBranches();
   heatRegionRoundTrips();
+  componentBodyRoundTrips();
+  componentDatumCarriesSideLoads();
 }
 
 }  // namespace

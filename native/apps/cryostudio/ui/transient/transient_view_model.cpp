@@ -398,13 +398,17 @@ int estimateTransientSteps(const TransientSpecDraft& draft,
 
 TransientRunGate transientRunGate(const TransientSpecDraft& draft, bool hasMesh, bool hasLoad,
                                   bool materialTransientCapable, bool running,
-                                  const std::optional<std::string>& expectedMeshName) {
+                                  const std::optional<std::string>& expectedMeshName,
+                                  const std::string& emptyImportReason) {
   TransientRunGate gate;
   if (running) gate.reasons.push_back("A transient march is already running");
   // [QW-6] deep-linked reasons: name the surface that fixes the gate, and name the design's
   // saved mesh when the store holds it (geometry_panel's expectedMeshName hint, reused here).
   if (!hasMesh) {
-    if (expectedMeshName.has_value() && !expectedMeshName->empty()) {
+    if (!emptyImportReason.empty()) {
+      gate.reasons.push_back(emptyImportReason +
+                             " (Plate Lab \xE2\x96\xB8 Geometry or Heat load map)");
+    } else if (expectedMeshName.has_value() && !expectedMeshName->empty()) {
       gate.reasons.push_back("No mesh loaded \xE2\x80\x94 import \xE2\x80\x9C" +
                              *expectedMeshName +
                              "\xE2\x80\x9D in Plate Lab \xE2\x96\xB8 Geometry (the design was "

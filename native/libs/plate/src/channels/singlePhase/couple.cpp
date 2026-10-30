@@ -111,7 +111,10 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
 
   // --- geometry: sealed classification, labels, ports, faces ---------------------------------
   progress(16, "classifying voids (sealed ports)");
-  const std::vector<uint8_t> cls = classifyVoidsSealed(grid, spec.inlet, spec.outlet);
+  // E14/M4: the seal stops at the original plate top, so room air above an upper component
+  // stays VOID_OUTSIDE (absent bound ⇒ the shipped seal).
+  const std::vector<uint8_t> cls =
+      classifyVoidsSealed(grid, spec.inlet, spec.outlet, args.plateTopLayer);
 
   cc::GridView gridView{static_cast<int64_t>(grid.nx), static_cast<int64_t>(grid.ny),
                         static_cast<int64_t>(grid.nz), grid.dx, &grid.solid};
@@ -127,7 +130,7 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   ResolvePortsResult ports = resolvePorts(grid, cls, compId, count, spec.inlet, spec.outlet,
                                          // E14/M0 (D-E13-21, fourth breakage): skip the
                                          // body-augment space in the port-leak scan.
-                                         args.addedLayers);
+                                         args.addedLayers, args.plateTopLayer);
   for (auto& w : ports.warnings) warnings.push_back(w);
   for (const auto& w : ports.warnings)
     if (w.severity == cryo::WarningSeverity::Critical) return {false, {}, {}, 0, {}, {}, warnings};

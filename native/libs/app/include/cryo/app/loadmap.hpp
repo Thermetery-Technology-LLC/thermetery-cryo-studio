@@ -65,10 +65,10 @@ PlateFootprint plateFootprint(
 
 /// Pure paint plan for the top-down editor. Entries are already in SVG millimetres, including
 /// the plate-y -> SVG-y flip. Order is the layering contract: plate first, then the translucent
-/// IHS footprint, then the E13 3-D source bodies, then sources in source-index order. The ImGui
-/// adapter consumes this sequence directly so a source always remains legible above its IHS and
-/// above a die footprint.
-enum class LoadMapPaintKind : uint8_t { Plate, Ihs, Body, Source };
+/// IHS footprint, then the E13 3-D source bodies, then (6-arg opt-in only) the E14 heat regions,
+/// then sources in source-index order. The ImGui adapter consumes this sequence directly so a
+/// source always remains legible above its IHS and above a die footprint.
+enum class LoadMapPaintKind : uint8_t { Plate, Ihs, Body, Source, Region };
 struct LoadMapPaintRect {
   LoadMapPaintKind kind{LoadMapPaintKind::Plate};
   double x{0};
@@ -80,10 +80,20 @@ struct LoadMapPaintRect {
   /// Declared LAST with a `{}` default (the E5α arity-stability rule) so the existing positional
   /// brace-init sites stay valid.
   int bodyIndex{-1};
+  int regionIndex{-1};
 };
 std::vector<LoadMapPaintRect> loadMapPaintPlan(
     const std::optional<cryo::IhsBlockSpec>& ihsBlock,
     const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm);
+
+/// Opt-in region layer, after all bodies and before sources. With includeRegions the plan also
+/// omits ±x/±y face sources: they do not lie in this top-down XY view (they are authored in 3-D),
+/// and their sourceIndex simply has no row. Existing overloads omit the region layer and paint
+/// every source.
+std::vector<LoadMapPaintRect> loadMapPaintPlan(
+    const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::SourceBodySpec>& bodies,
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm, bool includeRegions);
 /// E13/P2 (D-E13-18) 5-arg overload: the SAME plan with the body layer between Ihs and Source.
 /// The 3-arg overload forwards here with an empty body vector, so its existing pins are untouched.
 std::vector<LoadMapPaintRect> loadMapPaintPlan(
@@ -311,7 +321,10 @@ cryo::SourceBodySpec centerSourceBody(cryo::SourceBodySpec body, double plateW, 
 /// Duplicate: TILE RIGHT when it fits — x' = snapM(x + w + 2 mm) while x' + w ≤ plateW (dies sit
 /// side by side on a tray, so a +2/+2 diagonal copy would overlap the original and be dropped by
 /// the engine with SOURCE_BODY_OVERLAP) — else the rect +2/+2 rule, snap-clamped. The id is
-/// "{id} copy", made unique by appending " 2", " 3"… .
+/// "{id} copy", made unique by appending " 2", " 3"… . The copy of a component body is an
+/// analytic box at the source's extent (a tagged copy would claim the same voxels and always be
+/// refused as SOURCE_BODY_OVERLAP), and its region ids are re-qualified under the copy's id and
+/// made unique against every other body (normalizeRegionIds).
 std::vector<cryo::SourceBodySpec> withDuplicatedBody(std::vector<cryo::SourceBodySpec> bodies,
                                                      std::size_t idx, double plateW,
                                                      double plateD);
@@ -368,11 +381,49 @@ std::vector<cryo::InterfaceSpec> withBodyInterface(
 double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
                        const std::vector<cryo::SourceBodySpec>& bodies);
 
+/// D-E14-7 datum carry: side-face rect z is authored from the PLATE's bottom bbox plane, and with
+/// a live import the plate is every visible, untagged component. Call BEFORE the store changes
+/// (`st` still holds the old tags and hidden list): when `nextBodies` / `nextHidden` move that
+/// plane, every side-face rect's z is shifted by the same amount so each load keeps its world
+/// position. ±z rects and every x/y are untouched; no-op without a live import. While no plate
+/// geometry remains the datum is the assembly floor (the lowest z over every component), so the
+/// loads stay put through an empty plate too. Shared by the component tag path
+/// (applySourceBodies, tagSourceBodyComponent) and AppState::setMeshImport, so hiding a
+/// component from the Geometry card moves no load either.
+void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
+                             const std::vector<int>& nextHidden);
+
 /// Store one bodies edit: normalize the ids, replace, invalidate ONCE, and mirror
 /// totalPlatePower into the FIRST linked coldplate exactly like applyLoadSources (which means a
 /// linked design also takes updateNodeData's own graph invalidation — the same two-bump shape
-/// applyLoadSources has always had).
+/// applyLoadSources has always had). When the component tags change, the plate-only geometry is
+/// refreshed and every side-face rect's z is carried with the plate's bottom bbox plane (its
+/// datum, D-E14-7; carrySideLoadsWithDatum), so tagging or releasing a component below the plate
+/// moves no load.
 void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next);
+
+/// Empty and repeated region ids ⇒ "region-N" (the first N no row holds), left to right.
+std::vector<cryo::HeatRegionSpec> normalizeRegionIds(std::vector<cryo::HeatRegionSpec> regions);
+/// The engine keys a region's placement row by its id, so ids must be unique across EVERY body.
+/// An id held by an earlier row of this body or by any id in `taken` is qualified by `bodyId`
+/// (the shipped "gpu-1.hot" spelling), and an empty one becomes "{bodyId}.region-N"; an id that
+/// is already unique is kept verbatim.
+std::vector<cryo::HeatRegionSpec> normalizeRegionIds(std::vector<cryo::HeatRegionSpec> regions,
+                                                     const std::string& bodyId,
+                                                     const std::set<std::string>& taken);
+/// Store one body's regions: normalized against every OTHER body's region ids (which are never
+/// rewritten — a loaded design keeps its ids until that body's regions are edited), then
+/// applySourceBodies.
+void applyHeatRegions(AppState& st, std::size_t bodyIndex,
+                      std::vector<cryo::HeatRegionSpec> regions);
+/// Select an imported component or return to the analytic box; invalid indices stay explicit
+/// so the engine reports an unresolved component instead of silently substituting a box.
+/// Selecting a component un-hides it (a body cannot be a hidden component). Returning to the
+/// analytic box HIDES the released component, so the box (already at the component's CAD
+/// bounds, hung from the plate underside) replaces it instead of sitting beside a plate-material
+/// copy of it — unless another body still tags that component, or hiding it would leave no plate
+/// geometry. Either way one invalidation.
+void tagSourceBodyComponent(AppState& st, std::size_t bodyIndex, std::optional<int> component);
 
 /// Store one interfaces edit: replace + invalidate once. NO node write — an interface changes no
 /// power, so mirroring Q here would re-stale the cycle for nothing.
@@ -398,15 +449,23 @@ void endBodyDrag(LoadMapUiState& st);
 // List operations (pure builders — the caller routes results through applyLoadSources)
 // --------------------------------------------------------------------------------------------
 
+/// `base` when no source carries that label, else "base 2", "base 3", … (the first free number).
+/// The engine keys a rect's placement row by its raw label, so the generated labels below never
+/// repeat one; a label the user types by hand is theirs and is never rewritten.
+std::string uniqueSourceLabel(const std::vector<cryo::HeatSourceRect>& sources,
+                              const std::string& base);
+
 /// loadMapModel.withAddedSource: w=min(0.01, plateW), d=min(0.01, plateD), centered+snapped
 /// (max(0, snapM((plateW−w)/2)) — note NO upper clamp, verbatim), power 100,
-/// label "src {n+1}". Caller selects the new last index.
+/// label "src {n+1}" — the next number up when a surviving source already carries it (the web's
+/// count-only label collides after a delete). Caller selects the new last index.
 std::vector<cryo::HeatSourceRect> withAddedSource(std::vector<cryo::HeatSourceRect> sources,
                                                   double plateW, double plateD);
 
 /// loadMapModel.withDuplicatedSource: copy of sources[idx] offset +2 mm on both axes
-/// (snap+clamp like Move), label "{label} copy" — or NO label when the original has none
-/// (verbatim: undefined, not "src N copy"). Caller selects the new last index.
+/// (snap+clamp like Move), label "{label} copy" ("{label} copy 2", … when taken) — or NO label
+/// when the original has none (verbatim: undefined, not "src N copy"). Caller selects the new
+/// last index.
 std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSourceRect> sources,
                                                        int idx, double plateW, double plateD);
 

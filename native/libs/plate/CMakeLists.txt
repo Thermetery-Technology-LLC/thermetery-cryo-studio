@@ -124,7 +124,7 @@ if(CRYO_BUILD_TESTS)
       couple couple_invariants system viz e2e_design presets
       robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers
-      source_body
+      source_body component_body
       heat_region load_face)   # E14 (EXISTS-guarded: lanes drop files without editing this list)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
@@ -141,6 +141,12 @@ if(CRYO_BUILD_TESTS)
       LABELS "cpu;plate"
       ENVIRONMENT "${_plate_test_env}")
   endforeach()
+
+  if(CRYO_BUILD_GPU)
+    add_test(NAME "gpu::plate_component_body_parity" COMMAND plate_component_body_test --gpu)
+    set_tests_properties("gpu::plate_component_body_parity" PROPERTIES
+      LABELS "gpu;plate" SKIP_RETURN_CODE 125 ENVIRONMENT "${_plate_test_env}")
+  endif()
 
   # N4.3 (b)+(c): coupled solve on the GPU-f64 backend vs CPU, cross-backend toleranced. Label
   # "gpu" — runs LOCALLY on the dev GPU only (excluded from CI via the testPreset gpu filter),

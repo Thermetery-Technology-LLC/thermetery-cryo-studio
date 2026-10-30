@@ -13,6 +13,7 @@
 #include "cryo/plate/stl.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "bath_fluids.hpp"  // cryo::plate bath floor verdict/label (libs/plate/src, reached via CMake)
+#include "ui/platelab/plate_warning_codes.hpp"
 
 namespace cryostudio::ui {
 
@@ -140,6 +141,14 @@ float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float su
 
 bool plateRowWrapBefore(float availW, float nextCellW) { return availW < nextCellW; }
 
+float plateSmallButtonWidth(float textW, float framePaddingX) {
+  return textW + 2.0f * framePaddingX;
+}
+
+float plateComboWidth(float minW, float textW, float framePaddingX, float frameHeight) {
+  return std::max(minW, textW + 2.0f * framePaddingX + frameHeight);
+}
+
 std::vector<int> plateRowWrapPlan(float panelW, float itemSpacingW,
                                   const std::vector<float>& cellWidths) {
   std::vector<int> lines;
@@ -212,6 +221,8 @@ std::optional<std::string> savedMeshImportHint(
   return text;
 }
 
+std::string geometryBodyLabel(std::size_t index) { return "Body " + std::to_string(index + 1); }
+
 const std::vector<PlateBodyPresentationRow>& presentPlateBodyRowsCached(
     PlateBodyPresentationCache& cache,
     const std::shared_ptr<const cryo::TriangleMesh>& rawImport,
@@ -241,7 +252,7 @@ const std::vector<PlateBodyPresentationRow>& presentPlateBodyRowsCached(
     const bool hidden = std::find(settings.hiddenBodies.begin(), settings.hiddenBodies.end(),
                                   static_cast<int>(index)) != settings.hiddenBodies.end();
     cache.rows.push_back(PlateBodyPresentationRow{
-        index, "Body " + std::to_string(index + 1), !hidden,
+        index, geometryBodyLabel(index), !hidden,
         cryo::app::fmt(static_cast<double>(body.positions.size() / 9), 0) + " tris" +
             kBodySeparator + cryo::app::fmtMm(bounds.max[0] - bounds.min[0]) +
             kDimensionSeparator + cryo::app::fmtMm(bounds.max[1] - bounds.min[1]) +
@@ -599,6 +610,34 @@ std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
   return std::nullopt;
 }
 
+// --- E14 (D-E14-18) no-plate wording (pure; see the header) -----------------------------------
+
+std::string noPlateTooltip(const cryo::app::AppState& st) {
+  std::string reason = st.emptyPlateImportReason();
+  return reason.empty() ? std::string("Load a mesh first") : reason;
+}
+
+std::string noPlateLoadMapNote(const cryo::app::AppState& st) {
+  const std::string reason = st.emptyPlateImportReason();
+  if (reason.empty())
+    return "No mesh loaded \xE2\x80\x94 editing on a default 60 \xC3\x97 60 mm footprint.";
+  return reason + " Editing on a default 60 \xC3\x97 60 mm footprint.";
+}
+
+std::string noPlateGeometryHint(const cryo::app::AppState& st) {
+  const std::string reason = st.emptyPlateImportReason();
+  return reason.empty()
+             ? std::string("No mesh loaded. Import an STL (base at z-min carries the heat load).")
+             : reason;
+}
+
+std::string noPlateChannelsHint(const cryo::app::AppState& st) {
+  const std::string reason = st.emptyPlateImportReason();
+  return reason.empty()
+             ? std::string("Load a mesh to designate ports and run the per-channel march.")
+             : reason;
+}
+
 // --- E13/P2 (D-E13-18) 3-D source-body advisories (pure; see the header) ----------------------
 
 namespace {
@@ -651,7 +690,10 @@ std::optional<std::string> sourceBodyModeNote(const cryo::app::PlateLabState& pl
 
 std::optional<std::string> sourceBodyRectOverlapNote(
     const cryo::SourceBodySpec& body, const std::vector<cryo::HeatSourceRect>& sources) {
+  // A component's bbox does not describe its actual occupied cells or which side it mates on.
+  if (body.component) return std::nullopt;
   for (const cryo::HeatSourceRect& rect : sources) {
+    if (rect.face && *rect.face != cryo::LoadFaceDir::NegZ) continue;
     if (!(rect.w > 0) || !(rect.d > 0)) continue;  // the engine skips degenerate rects too
     if (footprintsSeparate(rect.x, rect.y, rect.w, rect.d, body.x, body.y, body.w, body.d))
       continue;
@@ -666,8 +708,10 @@ std::optional<std::string> sourceBodyOverlapNote(const std::vector<cryo::SourceB
                                                  std::size_t index) {
   if (index >= bodies.size()) return std::nullopt;
   const cryo::SourceBodySpec& body = bodies[index];
+  if (body.component) return std::nullopt;
   for (std::size_t j = 0; j < index; ++j) {  // only an EARLIER body claims the cells
     const cryo::SourceBodySpec& earlier = bodies[j];
+    if (earlier.component) continue;
     if (footprintsSeparate(earlier.x, earlier.y, earlier.w, earlier.d, body.x, body.y, body.w,
                            body.d))
       continue;
@@ -708,6 +752,76 @@ std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceV
       "layer off.");
 }
 
+std::optional<std::string> sourceBodyComponentNote(const cryo::app::PlateLabState& plate,
+                                                   std::size_t index) {
+  if (index >= plate.sourceBodies.size() || !plate.sourceBodies[index].component)
+    return std::nullopt;
+  const cryo::SourceBodySpec& body = plate.sourceBodies[index];
+  const int c = *body.component;
+  const std::string n = std::to_string(c);
+  // The resolver's order (design_lower resolveSourceBodyComponents, voxelize.cpp): a missing or
+  // empty mesh, then a hidden one, then the placement-order overlap with an earlier body.
+  if (c < 0 || static_cast<std::size_t>(c) >= plate.bodies.size() ||
+      plate.bodies[static_cast<std::size_t>(c)].positions.empty())
+    return "Body \"" + body.id + "\" names assembly component " + n +
+           ", which the current import does not have " + kAdvisoryEmDash +
+           " it is not placed and its power is dropped (" +
+           std::string(kSourceBodyComponentUnresolved) +
+           "). Re-import the assembly or select Analytic box.";
+  const auto& hidden = plate.meshImport.hiddenBodies;
+  // The Geometry card lists this part as "Body c+1"; the note must name the row it sends you to.
+  if (std::find(hidden.begin(), hidden.end(), c) != hidden.end())
+    return "Body \"" + body.id + "\": component " + n + " (listed as " +
+           geometryBodyLabel(static_cast<std::size_t>(c)) + " in Geometry) is hidden " +
+           kAdvisoryEmDash + " it is not placed and its power is dropped (" +
+           std::string(kSourceBodyComponentUnresolved) +
+           "). Show it in Geometry or select Analytic box.";
+  for (std::size_t j = 0; j < index; ++j) {
+    if (plate.sourceBodies[j].component != body.component) continue;
+    return "Body \"" + body.id + "\" tags component " + n + ", already tagged by \"" +
+           plate.sourceBodies[j].id + "\" " + kAdvisoryEmDash +
+           " the later body is not placed and its power is dropped (" +
+           std::string(kSourceBodyOverlap) + ").";
+  }
+  return std::nullopt;
+}
+
+std::string sourceBodyGeometryLabel(const cryo::app::PlateLabState& plate, std::size_t index) {
+  if (index >= plate.sourceBodies.size() || !plate.sourceBodies[index].component)
+    return "Analytic box";
+  return "Assembly component " + std::to_string(*plate.sourceBodies[index].component) +
+         (sourceBodyComponentNote(plate, index) ? " (not placed)" : "");
+}
+
+std::string sourceBodyComponentChoice(const cryo::app::PlateLabState& plate, std::size_t index,
+                                      std::size_t component) {
+  const auto& hidden = plate.meshImport.hiddenBodies;
+  std::string label = "Component " + std::to_string(component);
+  if (std::find(hidden.begin(), hidden.end(), static_cast<int>(component)) != hidden.end())
+    label += " (hidden)";
+  for (std::size_t j = 0; j < plate.sourceBodies.size(); ++j) {
+    if (j == index || plate.sourceBodies[j].component != static_cast<int>(component)) continue;
+    label += " (tagged by \"" + plate.sourceBodies[j].id + "\")";
+    break;
+  }
+  return label;
+}
+
+std::optional<std::string> sourceBodyComponentChoiceNote(const cryo::app::PlateLabState& plate,
+                                                         std::size_t component) {
+  const auto& hidden = plate.meshImport.hiddenBodies;
+  if (std::find(hidden.begin(), hidden.end(), static_cast<int>(component)) == hidden.end())
+    return std::nullopt;
+  return "Hidden in Geometry (listed as " + geometryBodyLabel(component) +
+         "). Selecting it shows the component again.";
+}
+
+const char* sourceBodyComponentBoundsNote() {
+  return "Dimensions show the component bounds. Analytic box hides the component and hangs a "
+         "box of these dimensions from the plate underside (a component above the plate moves "
+         "beneath it); selecting the component again restores it.";
+}
+
 // --------------------------------------------------------------------------------------------
 // E14 (D-E14-24) — the voxel-size advisor's offer card. See plate_panel_model.hpp.
 // --------------------------------------------------------------------------------------------
@@ -737,9 +851,8 @@ VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
   // No mesh, no projection worth quoting (and no runnable solve to advise about).
   if (!plate.meshBounds.has_value()) return card;
 
-  // A probe input, not AppState::plateInput(): this runs every frame and plateInput() copies the
-  // imported mesh by value. The advisor reads exactly these fields, and meshBounds is the same
-  // bbox setPlateMesh cached, so the answer is identical.
+  // A probe input avoids AppState::plateInput()'s imported mesh copy. The presentation cache
+  // calls this only when inputs or offer visibility change, including tagged component bounds.
   cryo::PlateSimInput probe;
   probe.voxelSize = plate.voxelSize;
   probe.load = plate.load;
@@ -747,8 +860,20 @@ VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
   probe.ihsBlock = plate.ihsBlock;
   probe.maxTotalCells = plate.maxTotalCells;
   probe.maxSolidCells = plate.maxSolidCells;
+  // Pass only bounds to the advisor; never copy an assembly's triangle buffers.
+  std::vector<std::optional<cryo::app::MeshBoundsPair>> componentBounds(plate.bodies.size());
+  for (const auto& body : plate.sourceBodies) {
+    if (!body.component || *body.component < 0 ||
+        static_cast<std::size_t>(*body.component) >= plate.bodies.size() ||
+        std::find(plate.meshImport.hiddenBodies.begin(), plate.meshImport.hiddenBodies.end(),
+                  *body.component) != plate.meshImport.hiddenBodies.end()) continue;
+    const auto index = static_cast<std::size_t>(*body.component);
+    if (componentBounds[index] || plate.bodies[index].positions.empty()) continue;
+    const auto bb = cryo::plate::meshBounds(plate.bodies[index]);
+    componentBounds[index] = cryo::app::MeshBoundsPair{bb.min, bb.max};
+  }
   const cryo::app::VoxelSizeRecommendation rec =
-      cryo::app::recommendVoxelSize(probe, plate.meshBounds);
+      cryo::app::recommendVoxelSize(probe, plate.meshBounds, &componentBounds);
   if (!rec.hasRecommendation) return card;
 
   const std::string rd = voxelMmText(rec.recommendedDx);
@@ -790,6 +915,22 @@ VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
   card.applyLabel = "Use " + rd;
   card.dismissLabel = "Keep " + voxelMmText(plate.voxelSize);
   return card;
+}
+
+const VoxelAdvisorCard& cachedVoxelAdvisorCard(VoxelAdvisorPresentationCache& cache,
+    const cryo::app::PlateLabState& plate, std::uint64_t plateInputRevision,
+    const std::optional<std::uint64_t>& dismissedRevision) {
+  const bool sameOwner = !cache.meshOwner.owner_before(plate.mesh) &&
+                        !plate.mesh.owner_before(cache.meshOwner);
+  if (!sameOwner || cache.inputRevision != plateInputRevision ||
+      cache.running != plate.running || cache.dismissedRevision != dismissedRevision) {
+    cache.card = voxelAdvisorCard(plate, plateInputRevision, dismissedRevision);
+    cache.meshOwner = plate.mesh;
+    cache.inputRevision = plateInputRevision;
+    cache.running = plate.running;
+    cache.dismissedRevision = dismissedRevision;
+  }
+  return cache.card;
 }
 
 }  // namespace cryostudio::ui

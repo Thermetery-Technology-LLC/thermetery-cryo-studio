@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
+#include "cryo/app/loadmap.hpp"     // totalPlatePower, carrySideLoadsWithDatum
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
 #include "cryo/plate/design_lower.hpp"    // kSampleMeshName (the E12β pool presets' sentinel mesh)
 #include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
@@ -680,6 +681,9 @@ ojson plateSectionToOjson(const PlateLabState& p) {
         }
         e["regions"] = std::move(regions);
       }
+      // E14/M4 (D-E14-12): the split-component index, ONE integer, emitted LAST (the struct's
+      // declaration order), present-IFF-set.
+      if (b.component.has_value()) e["component"] = *b.component;
       arr.push_back(std::move(e));
     }
     j["sourceBodies"] = std::move(arr);
@@ -1633,10 +1637,30 @@ void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
 // mesh through the SAME field rules setPlateMesh applies (mesh/meshName/meshTriangles/
 // meshBounds/result/expectedMeshName) — inlined rather than calling setPlateMesh, which would
 // immediately wipe the rawImport/bodies/meshImport this action just set.
+static void separateSourceComponents(PlateLabState& plate) {
+  if (!plate.rawImport || std::none_of(plate.sourceBodies.begin(), plate.sourceBodies.end(),
+      [](const auto& b) { return b.component.has_value(); })) return;
+  PlateSimInput input;
+  input.sourceBodies = plate.sourceBodies;
+  cryo::plate::resolveSourceBodyComponents(input, plate.bodies, plate.meshImport.hiddenBodies);
+  const bool any = !input.mesh.positions.empty();
+  plate.mesh = any ? std::make_shared<const TriangleMesh>(std::move(input.mesh)) : nullptr;
+  plate.meshTriangles = any ? static_cast<int>(plate.mesh->positions.size() / 9) : 0;
+  plate.meshBounds = any ? std::optional(meshBoundsOf(*plate.mesh)) : std::nullopt;
+  plate.sourceBodies = std::move(input.sourceBodies);
+}
+
 void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name) {
   const bool keepSettings = (plate.expectedMeshName.has_value() && *plate.expectedMeshName == name) ||
                             (plate.meshName.has_value() && *plate.meshName == name);
-  if (!keepSettings) plate.meshImport = MeshImportSettings{};
+  if (!keepSettings) {
+    plate.meshImport = MeshImportSettings{};
+    // E14/M4: a different mesh invalidates EVERY split-component index — the tagged ones as well
+    // as hiddenBodies. A tagged body falls back to an analytic box at its last resolved CAD
+    // bounds instead of silently re-binding to whichever part of the new assembly now has its
+    // index.
+    for (SourceBodySpec& body : plate.sourceBodies) body.component.reset();
+  }
 
   plate.rawImport = mesh;
   const DerivedImport derived = mesh ? deriveImportedMesh(*mesh, plate.meshImport) : DerivedImport{};
@@ -1647,6 +1671,7 @@ void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const s
   plate.meshName = name;
   plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
+  separateSourceComponents(plate);
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
   resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
@@ -1679,6 +1704,7 @@ static void rederivePlateImport(PlateLabState& plate) {
   plate.mesh = hasMerged ? std::make_shared<const TriangleMesh>(derived.merged) : nullptr;
   plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
+  separateSourceComponents(plate);
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
   // E13/P2: a loop readout must never outlive the plate it was solved on (free function — the
@@ -1688,6 +1714,19 @@ static void rederivePlateImport(PlateLabState& plate) {
   plate.loopStationSelected = 0;
 }
 
+// The full re-derive. With unchanged import settings it reproduces plate.bodies exactly (they are
+// a pure function of rawImport + meshImport), so a pure tag change keeps every component index
+// and world transform; when tagSourceBodyComponent has shown or hidden a component it re-centres
+// exactly as the Geometry card's own toggle (setMeshImport) does, so the session never differs
+// from a reopen of the saved design.
+void AppState::refreshSourceBodyGeometry() { rederivePlateImport(plate); }
+
+std::string AppState::emptyPlateImportReason() const {
+  if (!plate.rawImport || plate.mesh) return std::string();
+  return "Every visible imported component is hidden or tagged as a source body, so no plate "
+         "geometry remains. Leave the plate component visible and untagged.";
+}
+
 void AppState::setMeshImport(const MeshImportSettings& next) {
   MeshImportSettings sanitized;
   sanitized.loadFace = next.loadFace;
@@ -1695,6 +1734,11 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   for (int i : next.hiddenBodies) {
     if (i >= 0 && i < 10000) sanitized.hiddenBodies.push_back(i);
   }
+  // E14 (D-E14-7): hiding or showing a component moves the plate's bottom bbox plane (the
+  // side-face z datum) exactly as tagging one does, so the Geometry card carries the side-face
+  // loads too — each keeps its world position. Measured before the store changes.
+  if (sanitized.hiddenBodies != plate.meshImport.hiddenBodies)
+    carrySideLoadsWithDatum(*this, plate.sourceBodies, sanitized.hiddenBodies);
   plate.meshImport = std::move(sanitized);
   rederivePlateImport(plate);
   ++plateInputRevision;
@@ -1731,6 +1775,9 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   // E13/P0: carry the bodies + interfaces (empty ⇒ byte-identical input).
   in.sourceBodies = plate.sourceBodies;
   in.interfaces = plate.interfaces;
+  if (plate.rawImport) {
+    cryo::plate::resolveSourceBodyComponents(in, plate.bodies, plate.meshImport.hiddenBodies);
+  }
   // D-V4-2: post-assign the grid-cell cap override iff present (absent ⇒ byte-identical input).
   if (plate.maxTotalCells.has_value()) in.maxTotalCells = plate.maxTotalCells;
   // D-V4-7: post-assign the solid-cell cap override iff present (absent ⇒ byte-identical input).
@@ -1910,11 +1957,11 @@ double AppState::effectiveTcoolant() const {
   return plate.tcoolantManual;
 }
 
-// selectTotalLoad: sum of source powers, W.
+// selectTotalLoad: sum of source powers, W. Native-only: source-body watts are plate power too, so
+// this is the SAME total the load-map chip and the linked-coldplate Q mirror read (totalPlatePower
+// — rects alone while the body list is empty, so every pre-E13 design is unchanged).
 double AppState::totalLoad() const {
-  double acc = 0;
-  for (const HeatSourceRect& r : plate.load.sources) acc += r.power;
-  return acc;
+  return totalPlatePower(plate.load.sources, plate.sourceBodies);
 }
 
 // selectEffectiveChannelSpec: assemble the solver-facing ChannelFlowSpec.
@@ -2492,6 +2539,12 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // E13/P0 (D-E13-9): bodies + interfaces are MODELED arrays — load-authoritative both ways (a
   // design without them CLEARS stale ones).
   plate.sourceBodies = pv.sourceBodies;
+  // E14/M4 (F50, the load door): a design that names a DIFFERENT mesh than the live import carries
+  // split indices into THAT mesh. They name nothing here, so release them (a body keeps its saved
+  // CAD bounds as an analytic box) instead of re-binding to whichever live part has the index.
+  // Without a live import the tags are kept and resolve, or clear, at the next import.
+  if (plate.rawImport && pv.meshName.has_value() && pv.meshName != plate.meshName)
+    for (SourceBodySpec& b : plate.sourceBodies) b.component.reset();
   plate.interfaces = pv.interfaces;
   // D-V4-2: maxTotalCells is likewise a MODELED optional — load is authoritative both ways (a
   // design without an override CLEARS a stale one; mirror of the web designAdoption explicit assign).
@@ -2524,6 +2577,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // (unknown/malformed values fall back to identity defaults; only adopt when the key is
   // present, mirroring `'meshImport' in plateIn`). Read straight off the document — the
   // params are app-layer state design_lower never consumes.
+  bool importChanged = false;
   if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object() &&
       df->document()["plate"].contains("meshImport")) {
     const auto& mi = df->document()["plate"]["meshImport"];
@@ -2551,12 +2605,18 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     // Live import pipeline (E4/P1): when the adopted settings differ and an import is live,
     // re-derive so bodies/mesh reflect the file's settings, not the pre-load derivation
     // (web loadDesign parity; geometry itself stays session state).
-    const bool importChanged =
+    importChanged =
         !(s.loadFace == plate.meshImport.loadFace && s.center == plate.meshImport.center &&
           s.hiddenBodies == plate.meshImport.hiddenBodies);
     plate.meshImport = std::move(s);
     if (importChanged) rederivePlateImport(plate);
   }
+
+  // Component tags can change on document load even when the import settings did not (the
+  // re-derive above already separated with the adopted tags when they did). Re-derive the
+  // plate-only split from rawImport with the unchanged settings; that reproduces the same
+  // components, so every index and world transform stays put.
+  if (plate.rawImport && !importChanged) refreshSourceBodyGeometry();
 
   // channels: v3 (E1) — the DesignFile ChannelsUIView is the sanitized field-by-field result
   // (always populated to defaults when the file omitted/malformed them). Web only writes

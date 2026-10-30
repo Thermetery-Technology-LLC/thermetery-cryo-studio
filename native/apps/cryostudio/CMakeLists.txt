@@ -102,11 +102,17 @@ add_executable(cryostudio
 # E13/P2 (WP-A0): lane files, EXISTS-guarded so each lane drops files without editing this list
 # (the libs/app skeleton idiom). loop_panel_model is ImGui-free (its own ctest below).
 foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp
-            ui/platelab/pick3d_model.cpp)   # E14/M5 (ImGui-free; its own ctest below)
+            ui/platelab/pick3d_model.cpp ui/platelab/region_editor_model.cpp)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_p2}")
     target_sources(cryostudio PRIVATE "${_p2}")
   endif()
 endforeach()
+# E14/M6: region_editor_model.cpp asks cryo_conduction's own findLoadedCellsOnFace (faces.hpp, a
+# PRIVATE src header; the symbols come through libcryo_plate) which cells a load charges. Scoped to
+# that one source, so no other app file sees the conduction internals; the region_editor_model
+# ctest compiles the same source in this directory and inherits the property.
+set_source_files_properties(ui/platelab/region_editor_model.cpp PROPERTIES
+  INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/libs/conduction/src")
 
 # TEMPORARY WP-B link stub — deleted at the WP-A merge (delete plate_loop_stub.cpp; this guard
 # then skips itself and nothing else needs editing).
@@ -361,6 +367,21 @@ if(CRYO_BUILD_TESTS)
   add_executable(cryostudio_number_field_model_test
     tests/number_field_model_test.cpp
     ui/platelab/number_field_model.cpp)
+
+  # results_panel_model + plate_panel_model: the placement-row "See:" codes are matched against
+  # the real engine's message text (testRealEnginePlacementRows), so the presenter runs here.
+  add_executable(cryostudio_region_editor_model_test
+    tests/region_editor_model_test.cpp ui/platelab/region_editor_model.cpp
+    ui/platelab/pick3d_model.cpp ui/platelab/cad_plan.cpp render3d.cpp
+    ui/platelab/results_panel_model.cpp ui/platelab/plate_panel_model.cpp)
+  target_include_directories(cryostudio_region_editor_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
+  target_link_libraries(cryostudio_region_editor_model_test PRIVATE cryo_plate cryo_app)
+  cryo_target_warnings(cryostudio_region_editor_model_test)
+  cryo_fp_strict(cryostudio_region_editor_model_test)
+  add_test(NAME "cryostudio::region_editor_model" COMMAND cryostudio_region_editor_model_test)
+  set_tests_properties("cryostudio::region_editor_model" PROPERTIES LABELS "cpu;app")
+
   target_include_directories(cryostudio_number_field_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(cryostudio_number_field_model_test PRIVATE cryo_app)
@@ -877,6 +898,51 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::plate_e2e_import" PROPERTIES
     LABELS "app"
     ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+  add_test(NAME "cryostudio::component_authoring_input"
+    COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-authoring.design.json"
+      --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
+      --check-input-vs-lower)
+  set_tests_properties("cryostudio::component_authoring_input" PROPERTIES LABELS "cpu;app")
+
+  # E14/M4 assembly gate: the same design + STL solved at 1 and 64 CPU threads (byte-compared),
+  # with the documented numbers pinned off the dump — 800 component cells carrying all 100 W, the
+  # 60 W region and the 30 W +z load on 100 cells each, 130 W total, no SOURCE_BODY_* or
+  # POWER_DROPPED warning. A mis-bound or unresolved component is only a warning, so the input
+  # parity above cannot see it (see component_authoring_e2e.cmake). COOLPROP-free.
+  add_test(NAME "cryostudio::component_authoring_e2e"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-authoring.design.json"
+                   "-DSTL=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
+                   "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/component_authoring_1.json"
+                   "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/component_authoring_2.json"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/component_authoring_e2e.cmake")
+  set_tests_properties("cryostudio::component_authoring_e2e" PROPERTIES LABELS "cpu;app")
+
+  # E14 (D-E14-18, refuse loudly): the same assembly with its plate component hidden, so the one
+  # visible component is the tagged die and NO plate geometry remains although an STL is loaded.
+  # The run must name that state, never "no mesh ... pass --plate-use-sample". The exit code is 1
+  # either way, so PASS_REGULAR_EXPRESSION (which ignores it) carries the gate.
+  add_test(NAME "cryostudio::component_no_plate_refusal"
+    COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-no-plate.design.json"
+      --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
+      --run-plate)
+  set_tests_properties("cryostudio::component_no_plate_refusal" PROPERTIES
+    LABELS "cpu;app"
+    PASS_REGULAR_EXPRESSION "hidden or tagged as a source body, so no plate geometry remains"
+    FAIL_REGULAR_EXPRESSION "pass --plate-use-sample")
+
+  # The same refusal through the transient entry point (its own copy of the branch). The
+  # "transient:" prefix in the pass pattern also proves the transient runner, not plate-e2e, ran.
+  add_test(NAME "cryostudio::component_no_plate_refusal_transient"
+    COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-no-plate.design.json"
+      --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
+      --run-transient --transient-duration 5 --transient-dtmax 1)
+  set_tests_properties("cryostudio::component_no_plate_refusal_transient" PROPERTIES
+    LABELS "cpu;app"
+    PASS_REGULAR_EXPRESSION "transient: beginRunPlate returned nullopt: Every visible imported component is hidden or tagged as a source body, so no plate geometry remains"
+    FAIL_REGULAR_EXPRESSION "pass --plate-use-sample")
 
   # N5.1 cycle-in-app gates (COOLPROP-guarded): load a canned demo, compile its graph to a
   # SystemSpec, solve it SYNC and ASYNC (the exe asserts async==sync byte-identical internally),

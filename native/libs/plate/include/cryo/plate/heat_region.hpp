@@ -15,7 +15,10 @@
 //   * x/y are BODY-LOCAL, measured from the body's footprint min corner.
 //   * z is measured DOWNWARD from the MATING PLANE — the datum `SourceBodySpec::h` already uses
 //     — so a region survives a body drag and matches a package drawing. Depth index
-//     kd = addedLayers − 1 − k; kd == 0 is the layer touching the plate.
+//     kd = addedLayers − 1 − k; kd == 0 is the layer touching the plate. BOX bodies only.
+//   * E14/M4: a COMPONENT body has no single mating plane, so x/y run from its CAD bbox min
+//     corner and z DOWNWARD from its CAD bbox MAX z (`componentDatum`). For a component above
+//     the plate, z == 0 is the face farthest from the plate, not the mating face.
 //   * Power is absolute WATTS (D-E14-4, owner Q3). Σ over a body's regions must be ≤ the body's
 //     power; oversubscription REFUSES rather than silently renormalising the user's numbers.
 //
@@ -25,9 +28,11 @@
 // ============================================================================================
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "cryo/types.hpp"
@@ -70,14 +75,28 @@ struct RegionPartition {
 /// the rounding of a Σ written as "700 + 50" against a body power written as "750".
 inline constexpr double kRegionPowerSlack = 1e-12;
 
+/// Whether `g` is usable geometry: finite everywhere, a positive footprint and height, a
+/// non-negative depth and power. A region failing it is skipped (BAD_HEAT_REGION) and its watts
+/// stay with the remainder; the authoring UI calls this too, so its claimed-power sum agrees.
+inline bool heatRegionGeometryValid(const cryo::HeatRegionSpec& g) {
+  return std::isfinite(g.x) && std::isfinite(g.y) && std::isfinite(g.z) &&
+         std::isfinite(g.w) && std::isfinite(g.d) && std::isfinite(g.h) &&
+         std::isfinite(g.power) && g.w > 0 && g.d > 0 && g.h > 0 && g.z >= 0 &&
+         g.power >= 0;
+}
+
 /// Partition `cells` (one PLACED body's voxels, augmented-grid indices, fixed (k, j, i) order)
 /// among `body.regions`. `addedLayers` is the augmentation depth, so the mating layer is
 /// `addedLayers - 1`. Pure: emits no warnings and touches no global state — the caller maps the
 /// flags onto the registered codes. Returns a fully-sized result even for a refusal so the caller
 /// can report WHICH region offended.
+/// For a component outline, componentDatum is its CAD bbox minimum x/y and maximum z in
+/// grid-local metres. Depth runs downward from that maximum; the actual body mask still bounds
+/// membership. Absent keeps every legacy box-region expression unchanged.
 inline RegionPartition partitionBodyRegions(int64_t nx, int64_t ny, double dx, int64_t addedLayers,
                                             const cryo::SourceBodySpec& body,
-                                            const std::vector<int64_t>& cells) {
+                                            const std::vector<int64_t>& cells,
+                                            std::optional<std::array<double, 3>> componentDatum = std::nullopt) {
   RegionPartition out;
   const std::size_t nr = body.regions.size();
   out.regionValid.assign(nr, 0);
@@ -101,17 +120,14 @@ inline RegionPartition partitionBodyRegions(int64_t nx, int64_t ny, double dx, i
   std::vector<Box> boxes(nr);
   for (std::size_t r = 0; r < nr; ++r) {
     const cryo::HeatRegionSpec& g = body.regions[r];
-    const bool okGeom = std::isfinite(g.x) && std::isfinite(g.y) && std::isfinite(g.z) &&
-                        std::isfinite(g.w) && std::isfinite(g.d) && std::isfinite(g.h) &&
-                        std::isfinite(g.power) && g.w > 0 && g.d > 0 && g.h > 0 && g.z >= 0 &&
-                        g.power >= 0;
-    if (!okGeom) continue;  // BAD_HEAT_REGION — skipped; its watts stay with the remainder.
+    // BAD_HEAT_REGION — skipped; its watts stay with the remainder.
+    if (!heatRegionGeometryValid(g)) continue;
     out.regionValid[r] = 1;
     out.claimedPower += g.power;
     // In-plane: the body-local origin plus the body's own min corner, then the eps-EXCLUSIVE
     // centre rule (voxelize.cpp:527-530, character for character).
-    const double ax = body.x + g.x;
-    const double ay = body.y + g.y;
+    const double ax = (componentDatum ? (*componentDatum)[0] : body.x) + g.x;
+    const double ay = (componentDatum ? (*componentDatum)[1] : body.y) + g.y;
     Box b;
     b.i0 = static_cast<int64_t>(std::ceil((ax + eps) / dx - 0.5));
     b.i1 = static_cast<int64_t>(std::floor((ax + g.w - eps) / dx - 0.5));
@@ -123,6 +139,13 @@ inline RegionPartition partitionBodyRegions(int64_t nx, int64_t ny, double dx, i
     const int64_t kd1 = static_cast<int64_t>(std::floor((g.z + g.h - eps) / dx - 0.5));
     b.k1 = addedLayers - 1 - kd0;  // shallowest layer (nearest the plate)
     b.k0 = addedLayers - 1 - kd1;  // deepest layer
+    if (componentDatum) {
+      // A non-planar component has no single mating plane. Its CAD bbox maximum z is the
+      // stable depth datum; membership still intersects the ACTUAL outline's cells.
+      const double top = (*componentDatum)[2] - g.z;
+      b.k0 = static_cast<int64_t>(std::ceil((top - g.h + eps) / dx - 0.5));
+      b.k1 = static_cast<int64_t>(std::floor((top - eps) / dx - 0.5));
+    }
     boxes[r] = b;
   }
 

@@ -133,8 +133,10 @@ struct AugmentedGrid {
 AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs);
 
 /// E13/P0 (D-E13-1/2/3): per-body placement outcome from augmentGridForBodies. `cells` are the
-/// body's voxels (all layers) and `matingCells` its top layer, both in AUGMENTED-grid indices and
-/// fixed (k, j, i) scan order. Only `Placed` bodies have cells.
+/// body's voxels (all layers); `matingCells` has one entry per plate contact face (the top layer
+/// for a legacy box). Both use AUGMENTED-grid indices and fixed (k, j, i) scan order, with
+/// -x,+x,-y,+y,-z,+z direction order when a component cell owns several contacts.
+/// Only `Placed` bodies have cells.
 struct BodyPlacement {
   enum Status : uint8_t {
     Unplaced,   ///< not processed
@@ -142,18 +144,32 @@ struct BodyPlacement {
     NoColumns,  ///< footprint selects no grid column
     NoMating,   ///< a footprint column has no plate solid above it
     NonPlanar,  ///< a footprint column's plate underside is not the bottom bbox plane (P0 limit)
-    Overlap     ///< collides with an earlier body
+    Overlap,    ///< collides with an earlier body
+    ComponentUnresolved,  ///< missing/hidden runtime component mesh
+    ComponentNotAdjacent, ///< a voxel island with no six-neighbour connection to the plate
+    ComponentOutsideGrid, ///< extends outside the plate's XY lattice (never silently clipped)
+    ComponentEmpty,       ///< rasterizes to no voxel (no centre lies strictly inside it at this dx)
+    ComponentIntersectsPlate  ///< claims plate voxels (CAD interference)
   };
   Status status{Unplaced};
-  int64_t layers{0};  ///< ceil(h/dx), ≥ 1
+  /// ceil(h/dx) for a box; the realized k-extent of the rasterized mask for a component. ≥ 1.
+  int64_t layers{0};
+  /// Component bodies: columns whose jitter ladder never balanced (the MESH_PARITY signal).
+  int64_t parityColumns{0};
   std::vector<int64_t> cells;
   std::vector<int64_t> matingCells;
+  /// One entry per derived face, in body-cell then -x,+x,-y,+y,-z,+z order.
+  /// A stepped cell may appear more than once in matingCells; mates are parallel to it.
+  std::vector<int64_t> matingNeighbours{};
+  /// Component region datum: CAD bbox x/y minimum and z maximum, in GRID-local metres.
+  std::optional<std::array<double, 3>> regionDatum{};
 };
 
 struct BodyAugmentation {
   VoxelGrid grid;
   int64_t addedLayers{0};
   std::vector<BodyPlacement> placements;  ///< parallel to the input bodies
+  bool capExceeded{false};
 };
 
 /// E13/P0: hang N source bodies from the plate's underside — extend the grid DOWNWARD by the
@@ -161,7 +177,14 @@ struct BodyAugmentation {
 /// columns (center STRICTLY inside, the slab-fill rule) over the layers directly under the mating
 /// plane. Bodies that cannot be placed are reported via BodyPlacement::status, never silently
 /// dropped. Pointers must outlive the call; the cell lists index the RETURNED grid.
+/// E14/M4: component meshes are resolved by their persisted index, rasterized on the same
+/// lattice and joined by derived six-neighbour contact faces. Whole z layers may be added
+/// above/below; lateral overhang is explicitly refused rather than shifting the plate XY datum.
+/// Only E14 inputs (components or regions) enforce both post-augmentation caps.
 BodyAugmentation augmentGridForBodies(const VoxelGrid& grid,
-                                      const std::vector<const cryo::SourceBodySpec*>& bodies);
+                                      const std::vector<const cryo::SourceBodySpec*>& bodies,
+                                      const std::vector<std::optional<cryo::TriangleMesh>>& components = {},
+                                      std::optional<int64_t> maxTotalCells = std::nullopt,
+                                      std::optional<int64_t> maxSolidCells = std::nullopt);
 
 }  // namespace cryo::plate

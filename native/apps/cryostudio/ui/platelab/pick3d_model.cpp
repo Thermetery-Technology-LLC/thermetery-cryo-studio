@@ -178,6 +178,8 @@ const char* pick3dDisabledReason(int cutoff3d) {
          "name a voxel the view never painted.";
 }
 
+int placementPickCutoff(bool cadPreview, int cutoff3d) { return cadPreview ? -1 : cutoff3d; }
+
 Pick3dReadout cadPickReadout(const CadPlan& plan, const CadRayHit& hit,
                              const std::vector<cryo::SourceBodySpec>& sourceBodies,
                              const Vec3& datum) {

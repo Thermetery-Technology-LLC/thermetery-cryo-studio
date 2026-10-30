@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -140,6 +141,7 @@ struct PlateResultsReadyView {
   /// headline (or the "not placed" warning for an EXCLUDED body) and, when the body carried a
   /// contact interface, its effective R″ + measured drop.
   std::optional<std::vector<PlateResultRow>> sourceBodies;
+  std::optional<std::vector<PlateResultRow>> loadPlacements;
   /// E5γ solve-for-power readout — present IFF the result carried `solveForResult`.
   std::optional<PlateSolveForView> solveFor;
   std::optional<PlateChannelsView> channels;
@@ -156,9 +158,12 @@ struct PlateResultsReadyView {
 using PlateResultsView =
     std::variant<PlateResultsEmptyView, PlateResultsFailedView, PlateResultsReadyView>;
 
+/// `noPlateReason` (AppState::emptyPlateImportReason) replaces "Load a mesh" in the no-result
+/// message when an import left no plate geometry; it is read only for a null result at rest.
 PlateResultsView presentPlateResults(
     const cryo::PlateSimResult* result, bool running,
-    const cryo::app::PlateResultPresentationProvenance* provenance);
+    const cryo::app::PlateResultPresentationProvenance* provenance,
+    std::string_view noPlateReason = {});
 
 struct PlateApplyStatusPresentation {
   std::string text;
@@ -178,6 +183,7 @@ struct PlateResultsPresentationCache {
 const PlateResultsView& presentPlateResultsCached(
     PlateResultsPresentationCache& cache,
     const std::shared_ptr<const cryo::PlateSimResult>& result, bool running,
-    const cryo::app::PlateResultPresentationProvenance* provenance);
+    const cryo::app::PlateResultPresentationProvenance* provenance,
+    std::string_view noPlateReason = {});
 
 }  // namespace cryostudio::ui

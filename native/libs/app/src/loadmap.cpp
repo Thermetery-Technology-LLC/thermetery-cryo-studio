@@ -51,7 +51,7 @@ PlateFootprint plateFootprint(
 std::vector<LoadMapPaintRect> loadMapPaintPlan(
     const std::optional<cryo::IhsBlockSpec>& ihsBlock,
     const std::vector<cryo::SourceBodySpec>& bodies,
-    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm) {
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm, bool includeRegions) {
   std::vector<LoadMapPaintRect> plan;
   plan.reserve(1 + (ihsBlock.has_value() ? 1 : 0) + bodies.size() + sources.size());
   plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Plate, 0, 0, Wmm, Dmm, -1, -1});
@@ -78,8 +78,22 @@ std::vector<LoadMapPaintRect> loadMapPaintPlan(
                                     -1,
                                     static_cast<int>(i)});
   }
+  if (includeRegions) {
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+      const auto& body = bodies[i];
+      for (std::size_t g = 0; g < body.regions.size(); ++g) {
+        const auto& region = body.regions[g];
+        plan.push_back({LoadMapPaintKind::Region, toMm(body.x + region.x),
+                        Dmm - toMm(body.y + region.y + region.d),
+                        std::max(0.1, toMm(region.w)), std::max(0.1, toMm(region.d)),
+                        -1, static_cast<int>(i), static_cast<int>(g)});
+      }
+    }
+  }
   for (std::size_t i = 0; i < sources.size(); ++i) {
     const cryo::HeatSourceRect& s = sources[i];
+    if (includeRegions && s.face && *s.face != cryo::LoadFaceDir::NegZ &&
+        *s.face != cryo::LoadFaceDir::PosZ) continue;  // side faces do not lie in this XY view
     plan.push_back(LoadMapPaintRect{LoadMapPaintKind::Source,
                                     toMm(s.x),
                                     Dmm - toMm(s.y + s.d),
@@ -89,6 +103,13 @@ std::vector<LoadMapPaintRect> loadMapPaintPlan(
                                     -1});
   }
   return plan;
+}
+
+std::vector<LoadMapPaintRect> loadMapPaintPlan(
+    const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+    const std::vector<cryo::SourceBodySpec>& bodies,
+    const std::vector<cryo::HeatSourceRect>& sources, double Wmm, double Dmm) {
+  return loadMapPaintPlan(ihsBlock, bodies, sources, Wmm, Dmm, false);
 }
 
 // The 3-arg overload forwards with no bodies — the pre-E13 plan, byte-identical.
@@ -411,6 +432,22 @@ void applyIhsBlock(AppState& st, std::optional<cryo::IhsBlockSpec> next) {
   st.markPlateInputChanged();
 }
 
+// Generated rect labels never repeat a surviving one: the engine keys a rect's placement row by it.
+namespace {
+bool labelTaken(const std::vector<cryo::HeatSourceRect>& sources, const std::string& label) {
+  return std::any_of(sources.begin(), sources.end(), [&](const cryo::HeatSourceRect& s) {
+    return s.label.has_value() && *s.label == label;
+  });
+}
+}  // namespace
+
+std::string uniqueSourceLabel(const std::vector<cryo::HeatSourceRect>& sources,
+                              const std::string& base) {
+  std::string candidate = base;
+  for (int n = 2; labelTaken(sources, candidate); ++n) candidate = base + " " + std::to_string(n);
+  return candidate;
+}
+
 // --------------------------------------------------------------------------------------------
 // withAddedSource — NO upper clamp on x/y (verbatim).
 // --------------------------------------------------------------------------------------------
@@ -418,7 +455,10 @@ std::vector<cryo::HeatSourceRect> withAddedSource(std::vector<cryo::HeatSourceRe
                                                   double plateW, double plateD) {
   const double w = std::min(0.01, plateW);
   const double d = std::min(0.01, plateD);
-  const std::size_t n = sources.size();  // label uses the pre-append source count
+  // "src {n+1}" from the pre-append source count, or the next number up while that label is taken
+  // (a delete leaves a gap, so the count alone can collide with a surviving label).
+  std::size_t n = sources.size();
+  while (labelTaken(sources, std::string("src ") + std::to_string(n + 1))) ++n;
   cryo::HeatSourceRect r;
   r.x = std::max(0.0, snapM((plateW - w) / 2));
   r.y = std::max(0.0, snapM((plateD - d) / 2));
@@ -442,7 +482,7 @@ std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSou
   copy.x = clamp(snapM(s.x + 0.002), 0, std::max(0.0, plateW - s.w));
   copy.y = clamp(snapM(s.y + 0.002), 0, std::max(0.0, plateD - s.d));
   if (s.label.has_value() && !s.label->empty())
-    copy.label = *s.label + " copy";
+    copy.label = uniqueSourceLabel(sources, *s.label + " copy");
   else
     copy.label = std::nullopt;
   sources.push_back(std::move(copy));
@@ -524,6 +564,19 @@ bool otherBodyKeepsId(const std::vector<cryo::SourceBodySpec>& bodies, std::size
     if (bodies[i].id == id) return true;
   }
   return false;
+}
+
+/// Every region id held by a body OTHER than `skip` (pass bodies.size() for all of them). The
+/// engine keys a region's placement row by its id, so an id must be unique across the WHOLE body
+/// list, not just within its own body.
+std::set<std::string> regionIdsOutside(const std::vector<cryo::SourceBodySpec>& bodies,
+                                       std::size_t skip) {
+  std::set<std::string> ids;
+  for (std::size_t i = 0; i < bodies.size(); ++i) {
+    if (i == skip) continue;
+    for (const cryo::HeatRegionSpec& r : bodies[i].regions) ids.insert(r.id);
+  }
+  return ids;
 }
 
 }  // namespace
@@ -613,6 +666,19 @@ std::vector<cryo::SourceBodySpec> withDuplicatedBody(std::vector<cryo::SourceBod
     candidate = src.id + " copy " + std::to_string(n);
   }
   copy.id = candidate;
+  // A component body's cells come from its mesh, so a tagged copy would claim the original's
+  // voxels and always be refused as SOURCE_BODY_OVERLAP. The copy is an analytic box at the
+  // source's (CAD-resolved) extent, tiled as above.
+  copy.component.reset();
+  // Region ids are unique across the body list: "gpu-1.hot" re-qualifies as "gpu-1 copy.hot",
+  // and any other id the source already holds is made unique by normalizeRegionIds.
+  const std::string srcPrefix = src.id + ".";
+  for (cryo::HeatRegionSpec& r : copy.regions) {
+    if (r.id.size() > srcPrefix.size() && r.id.compare(0, srcPrefix.size(), srcPrefix) == 0)
+      r.id = copy.id + "." + r.id.substr(srcPrefix.size());
+  }
+  copy.regions = normalizeRegionIds(std::move(copy.regions), copy.id,
+                                    regionIdsOutside(bodies, bodies.size()));
   bodies.push_back(std::move(copy));
   return bodies;
 }
@@ -725,10 +791,94 @@ double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
   return acc;
 }
 
-void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next) {
+namespace {
+
+/// The component tags in body order, untagged bodies skipped: what the plate/source split and
+/// the CAD-bounds rewrite depend on. Adding or removing an analytic box leaves it unchanged.
+std::vector<int> componentTags(const std::vector<cryo::SourceBodySpec>& bodies) {
+  std::vector<int> tags;
+  for (const cryo::SourceBodySpec& b : bodies)
+    if (b.component.has_value()) tags.push_back(*b.component);
+  return tags;
+}
+
+/// D-E14-7: side-face rect z is authored from the PLATE's bottom bbox plane, and with a live
+/// import the plate is every visible, untagged component. Measured over the ONE component array
+/// the store holds, so a re-derive that re-centres the assembly (a rigid shift of everything)
+/// never reads as a datum move. nullopt without a live import or with no plate geometry left.
+std::optional<double> plateBottomZ(const AppState& st,
+                                   const std::vector<cryo::SourceBodySpec>& bodies,
+                                   const std::vector<int>& hidden) {
+  if (!st.plate.rawImport) return std::nullopt;
+  std::optional<double> bottom;
+  for (std::size_t i = 0; i < st.plate.bodies.size(); ++i) {
+    const int index = static_cast<int>(i);
+    if (std::find(hidden.begin(), hidden.end(), index) != hidden.end()) continue;
+    if (std::any_of(bodies.begin(), bodies.end(),
+                    [index](const cryo::SourceBodySpec& b) { return b.component == index; }))
+      continue;
+    const std::vector<float>& p = st.plate.bodies[i].positions;
+    for (std::size_t k = 2; k < p.size(); k += 3) {
+      const double z = static_cast<double>(p[k]);
+      if (!bottom.has_value() || z < *bottom) bottom = z;
+    }
+  }
+  return bottom;
+}
+
+/// Lowest z of EVERY imported component in the one array the store holds (hidden and tagged
+/// included). A re-centre shifts it with everything and it ignores which parts are plate, so it is
+/// the stand-in datum while no plate geometry remains (an empty plate has no bottom plane).
+std::optional<double> assemblyFloorZ(const AppState& st) {
+  if (!st.plate.rawImport) return std::nullopt;
+  std::optional<double> floorZ;
+  for (const cryo::TriangleMesh& body : st.plate.bodies)
+    for (std::size_t k = 2; k < body.positions.size(); k += 3) {
+      const double z = static_cast<double>(body.positions[k]);
+      if (!floorZ.has_value() || z < *floorZ) floorZ = z;
+    }
+  return floorZ;
+}
+
+}  // namespace
+
+void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
+                             const std::vector<int>& nextHidden) {
+  // D-E14-7 / D-E14-13: tagging, releasing or hiding a component that reaches below the plate
+  // moves the plate's bottom bbox plane, which is the side-face z datum. Carry every side-face
+  // rect with it so each load keeps its world position. ±z rects take z from the column walk,
+  // and x/y never move: a component outside the plate's XY lattice is refused by the engine
+  // (SOURCE_BODY_COMPONENT_OUTSIDE_GRID) rather than solved. While no plate geometry remains
+  // (everything hidden or tagged) the datum is the assembly floor on that side, measured on the
+  // same array, so a hide/show round trip through an empty plate leaves every load where it was.
+  const std::optional<double> floorZ = assemblyFloorZ(st);
+  const std::optional<double> beforePlate =
+      plateBottomZ(st, st.plate.sourceBodies, st.plate.meshImport.hiddenBodies);
+  const std::optional<double> afterPlate = plateBottomZ(st, nextBodies, nextHidden);
+  const std::optional<double> before = beforePlate.has_value() ? beforePlate : floorZ;
+  const std::optional<double> after = afterPlate.has_value() ? afterPlate : floorZ;
+  if (!before.has_value() || !after.has_value() || *after == *before) return;
+  const double dz = *after - *before;
+  for (cryo::HeatSourceRect& r : st.plate.load.sources) {
+    if (r.face && *r.face != cryo::LoadFaceDir::NegZ && *r.face != cryo::LoadFaceDir::PosZ)
+      r.y -= dz;
+  }
+}
+
+namespace {
+
+/// applySourceBodies with the hidden-component list as a second input, which
+/// tagSourceBodyComponent changes when it binds or releases a component. Invalidates ONCE.
+void storeSourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next,
+                       std::vector<int> hidden) {
   next = normalizeBodyIds(std::move(next));  // never store an empty id (design_file.cpp:349-353)
+  const bool resplit = componentTags(st.plate.sourceBodies) != componentTags(next) ||
+                       hidden != st.plate.meshImport.hiddenBodies;
+  if (resplit) carrySideLoadsWithDatum(st, next, hidden);
   const double newTotal = totalPlatePower(st.plate.load.sources, next);
   st.plate.sourceBodies = std::move(next);
+  st.plate.meshImport.hiddenBodies = std::move(hidden);
+  if (resplit) st.refreshSourceBodyGeometry();
   st.markPlateInputChanged();
   // The applyLoadSources mirror loop verbatim — body power is plate power (loadmap.hpp).
   for (PartNode& n : st.nodes) {
@@ -740,6 +890,77 @@ void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next) {
     st.updateNodeData(n.id, PartData{patched});
     break;
   }
+}
+
+}  // namespace
+
+void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next) {
+  storeSourceBodies(st, std::move(next), st.plate.meshImport.hiddenBodies);
+}
+
+std::vector<cryo::HeatRegionSpec> normalizeRegionIds(std::vector<cryo::HeatRegionSpec> regions) {
+  return normalizeRegionIds(std::move(regions), std::string(), {});
+}
+
+std::vector<cryo::HeatRegionSpec> normalizeRegionIds(std::vector<cryo::HeatRegionSpec> regions,
+                                                     const std::string& bodyId,
+                                                     const std::set<std::string>& taken) {
+  // Never GENERATE an id some row already holds: every non-empty id in play is reserved first.
+  std::set<std::string> reserved = taken;
+  for (const auto& r : regions) if (!r.id.empty()) reserved.insert(r.id);
+  const std::string prefix = bodyId.empty() ? std::string() : bodyId + ".";
+  std::set<std::string> seen = taken;
+  for (auto& r : regions) {
+    if (!r.id.empty() && seen.insert(r.id).second) continue;
+    // A taken name keeps the author's word, qualified by its body ("gpu-2.hot").
+    if (!r.id.empty() && !prefix.empty() && reserved.insert(prefix + r.id).second) {
+      r.id = prefix + r.id;
+      seen.insert(r.id);
+      continue;
+    }
+    for (std::size_t n = 1;; ++n) {
+      const std::string id = prefix + "region-" + std::to_string(n);
+      if (reserved.insert(id).second) { r.id = id; seen.insert(id); break; }
+    }
+  }
+  return regions;
+}
+
+void applyHeatRegions(AppState& st, std::size_t bodyIndex,
+                      std::vector<cryo::HeatRegionSpec> regions) {
+  if (bodyIndex >= st.plate.sourceBodies.size()) return;
+  auto bodies = st.plate.sourceBodies;
+  // Only THIS body's ids are rewritten; other bodies' ids (even repeats a loaded design carries)
+  // are left exactly as authored and only reserve their names here.
+  bodies[bodyIndex].regions = normalizeRegionIds(std::move(regions), bodies[bodyIndex].id,
+                                                 regionIdsOutside(bodies, bodyIndex));
+  applySourceBodies(st, std::move(bodies));
+}
+
+void tagSourceBodyComponent(AppState& st, std::size_t bodyIndex, std::optional<int> component) {
+  if (bodyIndex >= st.plate.sourceBodies.size()) return;
+  auto bodies = st.plate.sourceBodies;
+  const std::optional<int> released = bodies[bodyIndex].component;
+  bodies[bodyIndex].component = component;
+  std::vector<int> hidden = st.plate.meshImport.hiddenBodies;
+  // The body IS the selected component, and a hidden component can be nobody's: selecting one
+  // shows it (this is also how "Analytic box" below is undone).
+  if (component.has_value())
+    hidden.erase(std::remove(hidden.begin(), hidden.end(), *component), hidden.end());
+  // Back to the analytic box: the box (already sized to the component's CAD bounds) REPLACES the
+  // component, so the component is hidden rather than rejoining the plate solid beside its own
+  // box. It stays visible while another body still is that component, or when it is the last
+  // plate geometry the box could hang from.
+  if (!component.has_value() && released.has_value() && *released >= 0 &&
+      static_cast<std::size_t>(*released) < st.plate.bodies.size() &&
+      std::find(hidden.begin(), hidden.end(), *released) == hidden.end() &&
+      std::none_of(bodies.begin(), bodies.end(),
+                   [&](const cryo::SourceBodySpec& b) { return b.component == released; })) {
+    std::vector<int> replaced = hidden;
+    replaced.push_back(*released);
+    if (plateBottomZ(st, bodies, replaced).has_value()) hidden = std::move(replaced);
+  }
+  storeSourceBodies(st, std::move(bodies), std::move(hidden));
 }
 
 void applyInterfaces(AppState& st, std::vector<cryo::InterfaceSpec> next) {

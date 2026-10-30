@@ -108,7 +108,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
   }
 
   if (presentation.showMissingMeshHint) {
-    hintText("Load a mesh to designate ports and run the per-channel march.");
+    hintText(noPlateChannelsHint(st));
   }
 
   if (isBath) {
@@ -322,7 +322,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     // AllowWhenDisabled: the web keeps the title tooltip while disabled (N5.2 precedent).
     if (!presentation.canAutoPropose &&
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("Load a mesh first");
+      wrappedTooltip(noPlateTooltip(st));
     }
     if (!presentation.canAutoPropose) ImGui::EndDisabled();
     ImGui::SameLine();
@@ -935,8 +935,8 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     // field uses, and so a dismiss recorded on a frame that also committed a field edit keys
     // off the POST-edit revision.
     {
-      const VoxelAdvisorCard advisor =
-          voxelAdvisorCard(plate, st.plateInputRevision, ui.voxelAdvisorDismissedRevision);
+      const VoxelAdvisorCard& advisor = cachedVoxelAdvisorCard(ui.voxelAdvisorPresentation,
+          plate, st.plateInputRevision, ui.voxelAdvisorDismissedRevision);
       if (advisor.visible) {
         warnText(advisor.question);
         hintText(advisor.detail);
@@ -945,7 +945,12 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         ImGui::PushID("voxel-advisor");
         if (ImGui::SmallButton(advisor.applyLabel.c_str()))
           voxelAdvisorApply = advisor.applyVoxelSize;
+        // Measured, wrap-aware second button (the Q6 narrow-layout gap): it drops to its own line
+        // rather than clip past the 340·us column edge.
+        const float dismissW = plateSmallButtonWidth(
+            ImGui::CalcTextSize(advisor.dismissLabel.c_str()).x, ImGui::GetStyle().FramePadding.x);
         ImGui::SameLine();
+        if (plateRowWrapBefore(ImGui::GetContentRegionAvail().x, dismissW)) ImGui::NewLine();
         if (ImGui::SmallButton(advisor.dismissLabel.c_str())) voxelAdvisorDismiss = true;
         ImGui::PopID();
       }
@@ -1087,7 +1092,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       runRequested = true;
     }
     if (!plate.mesh && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("Load a mesh first");
+      wrappedTooltip(noPlateTooltip(st));
     }
     if (!canRun) ImGui::EndDisabled();
 

@@ -93,9 +93,21 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
                              {"w", g.w},   {"d", g.d}, {"h", g.h}, {"power", g.power}});
         e["regions"] = std::move(regions);
       }
+      // E14/M4 (D-E14-12): the component index, present-IFF-set, last like the serializer's
+      // key (the dump is a sorted nlohmann::json, so the order here is for the reader only).
+      if (b.component.has_value()) e["component"] = *b.component;
       arr.push_back(std::move(e));
     }
     json["sourceBodies"] = std::move(arr);
+  }
+  // E14/M4: the resolved component meshes, present-IFF some body is tagged (the resolver leaves
+  // the vector empty otherwise), one slot per ORIGINAL split index — a hidden or untagged slot is
+  // null, so the indices --check-input-vs-lower compares stay the persisted ones.
+  if (!input.sourceBodyComponents.empty()) {
+    nlohmann::json components = nlohmann::json::array();
+    for (const auto& c : input.sourceBodyComponents)
+      components.push_back(c ? nlohmann::json{{"positions", c->positions}} : nlohmann::json(nullptr));
+    json["sourceBodyComponents"] = std::move(components);
   }
   if (!input.interfaces.empty()) {
     nlohmann::json arr = nlohmann::json::array();

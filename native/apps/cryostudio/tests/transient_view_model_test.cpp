@@ -379,6 +379,23 @@ int main() {
     check(noload.reasons.size() == 1 &&
               noload.reasons[0].find("Heat load map") != std::string::npos,
           "gate: no-load reason deep-links the Heat load map");
+    // E14 (D-E14-18): an import that left no plate geometry names WHY instead of asking for a mesh
+    // the user has already loaded, with or without a saved mesh name; a mesh that exists never
+    // reads the reason.
+    const std::string emptyImport = "Every visible imported component is hidden or tagged.";
+    for (const auto& savedName :
+         {std::optional<std::string>(), std::optional<std::string>("cold-plate.stl")}) {
+      const TransientRunGate emptied =
+          transientRunGate(d, false, true, true, false, savedName, emptyImport);
+      check(emptied.reasons.size() == 1 &&
+                emptied.reasons[0].find(emptyImport) == 0 &&
+                emptied.reasons[0].find("Geometry") != std::string::npos &&
+                emptied.reasons[0].find("No mesh loaded") == std::string::npos &&
+                !emptied.canRun,
+            "gate: an empty import shows its reason (deep-linked), not 'No mesh loaded'");
+    }
+    check(transientRunGate(d, true, true, true, false, std::nullopt, emptyImport).canRun,
+          "gate: a plate mesh that exists ignores the empty-import reason");
     const TransientRunGate nomat = transientRunGate(d, true, true, false, false);
     check(nomat.reasons.size() == 1 &&
               nomat.reasons[0].find("Plate sim") != std::string::npos,

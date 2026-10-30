@@ -10,10 +10,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
 #include "cryo/types.hpp"  // TriangleMesh
+#include "ui/platelab/region_editor_model.hpp"
 
 namespace cryo {
 struct PlateSimResult;
@@ -67,6 +69,7 @@ struct PlateViewportState {
   /// (orbitPlateHeightfield); resetPlateViewportCamera resets both.
   double hfAz{35.0};
   double hfEl{33.0};
+  RegionEditorState editor;
 };
 
 /// D-V4-9: which filter the viewport image is sampled with. The FLAT 2D section honours "Smooth
@@ -160,6 +163,9 @@ void setPlateViewportLayers(PlateViewportState& state, int layers, int nz);
 /// bodies->data() unchanged while every vertex moved).
 struct PlateViewportGeometry {
   const cryo::TriangleMesh* mesh{nullptr};
+  /// The same mesh's owner, for identities that must survive a re-derive into reused buffers
+  /// (the placement-preview key); never locked into a long-lived reference.
+  std::weak_ptr<const cryo::TriangleMesh> meshOwner;
   const std::vector<cryo::TriangleMesh>* bodies{nullptr};
   const std::vector<int>* hiddenBodies{nullptr};
   /// E13/P2 (D-E13-18): the authored 3-D source bodies, drawn as tinted boxes hung under the
@@ -168,6 +174,7 @@ struct PlateViewportGeometry {
   const std::vector<cryo::SourceBodySpec>* sourceBodies{nullptr};
   std::optional<std::array<std::array<double, 3>, 2>> bounds;
   std::uint64_t inputRevision{0};
+  const std::vector<cryo::HeatSourceRect>* sourceRects{nullptr};
 };
 
 /// Compact identity of what a frame would upload; a change re-renders exactly once (the pre-solve

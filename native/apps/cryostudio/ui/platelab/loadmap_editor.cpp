@@ -34,6 +34,7 @@
 #include "ui/transient/transient_view_model.hpp"  // renameTransientProfileLabel (F-6 rename-carry)
 #include "plate_panel_model.hpp"        // defaultTecStageSpec (E7γ TEC seed, single-sourced)
 #include "plate_panel_widgets.hpp"      // plateNumberField
+#include "region_editor_model.hpp"
 
 namespace cryostudio::ui {
 
@@ -200,7 +201,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
 
   // ---- no-mesh hint ----
   if (!hasMesh) {
-    textColored(kMuted, "No mesh loaded — editing on a default 60 × 60 mm footprint.");
+    // E14 (D-E14-18): an import whose every visible component is hidden or tagged says so; the
+    // reason is a sentence, so it wraps.
+    ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+    ImGui::TextWrapped("%s", noPlateLoadMapNote(st).c_str());
+    ImGui::PopStyleColor();
   }
 
   // ============================================================================
@@ -289,6 +294,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   // move only (resize is a recorded follow-up, D-E13-22).
   for (std::size_t i = 0; i < bodies.size(); ++i) {
     const cryo::SourceBodySpec& b = bodies[i];
+    if (b.component) continue;  // component geometry comes from the imported assembly
     const double bx = ca::toMm(b.x);
     const double by = Dmm - ca::toMm(b.y + b.d);
     const double bw = std::max(0.1, ca::toMm(b.w));
@@ -330,6 +336,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   // Per-source interaction items (rect = move, grip = resize; grip AFTER rect).
   for (std::size_t i = 0; i < sources.size(); ++i) {
     const HeatSourceRect& s = sources[i];
+    if (s.face && static_cast<int>(*s.face) < 4) continue;  // side faces are authored in 3-D
     const double sx = ca::toMm(s.x);
     const double sy = Dmm - ca::toMm(s.y + s.d);
     const double sw = std::max(0.1, ca::toMm(s.w));
@@ -363,6 +370,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // apply-on-activation-frame guard) — a ctrl-toggle even starts no drag at all.
     if (rectAct || gripAct) {
       itemActivated = true;
+      lm.selected = planarSourceSelection(lm.selected, sources);
       const auto [mx, my] = pointerMm();
       ca::beginDrag(lm, sources, static_cast<int>(i),
                     gripAct ? ca::DragMode::Resize : ca::DragMode::Move, ctrl, mx, my);
@@ -410,6 +418,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   if (bgDeact && lm.marquee.has_value()) {
     const auto [mx, my] = pointerMm();
     ca::endMarquee(lm, sources, Dmm, mx, my);
+    lm.selected = planarSourceSelection(lm.selected, sources);
   }
 
   // ---- paint the canvas (uses the possibly-updated snapshot) ----
@@ -421,7 +430,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   // Consume the pure plan in order: plate -> IHS -> 3-D bodies -> sources. This makes overlap
   // deterministic and keeps sources legible above the translucent IHS footprint and the dies.
   for (const ca::LoadMapPaintRect& item :
-       ca::loadMapPaintPlan(st.plate.ihsBlock, bodies, sources, Wmm, Dmm)) {
+       ca::loadMapPaintPlan(st.plate.ihsBlock, bodies, sources, Wmm, Dmm, true)) {
     const ImVec2 a = toScreen(item.x, item.y);
     const ImVec2 b = toScreen(item.x + item.w, item.y + item.d);
     if (item.kind == ca::LoadMapPaintKind::Plate) {
@@ -459,6 +468,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       continue;
     }
 
+    if (item.kind == ca::LoadMapPaintKind::Region) {
+      dl->AddRectFilled(a, b, IM_COL32(240, 76, 105, 95));
+      dl->AddRect(a, b, IM_COL32(250, 130, 145, 220), 0.0f, 0, 1.0f * uiScale());
+      continue;
+    }
     const std::size_t i = static_cast<std::size_t>(item.sourceIndex);
     const HeatSourceRect& s = sources[i];
     const bool sel = lm.selected.count(item.sourceIndex) > 0;  // .selected (multi-select)
@@ -687,6 +701,27 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
 
     // Label/power commits replace the local vector snapshot. Reacquire the row by value before
     // using it below; never retain a vector element reference across applyLoadSources.
+    textColored(kMuted, "Load face");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110.0f * uiScale());
+    const double plateH = st.plate.meshBounds
+        ? (*st.plate.meshBounds)[1][2] - (*st.plate.meshBounds)[0][2] : plateD;
+    const std::array<double, 3> faceExtent{plateW, plateD, plateH};
+    const int currentFace = static_cast<int>(sources[i].face.value_or(cryo::LoadFaceDir::NegZ));
+    if (ImGui::BeginCombo("##source_face", cryo::toString(static_cast<cryo::LoadFaceDir>(currentFace)))) {
+      for (int face = 0; face < 6; ++face) {
+        if (!ImGui::Selectable(cryo::toString(static_cast<cryo::LoadFaceDir>(face)), face == currentFace))
+          continue;
+        // One clamped edit: x/y are re-read on the new face's axes and held on that face.
+        ca::applyLoadSources(st, withSourceFace(sources, i, face, faceExtent));
+        sources = st.plate.load.sources;
+      }
+      ImGui::EndCombo();
+    }
+    const auto faceAxes = loadFaceInPlaneAxes(static_cast<int>(sources[i].face.value_or(cryo::LoadFaceDir::NegZ)));
+    const double faceW = faceExtent[faceAxes[0]], faceD = faceExtent[faceAxes[1]];
+    if (sources[i].face && *sources[i].face != cryo::LoadFaceDir::NegZ)
+      ImGui::TextWrapped("%s", faceLoadWettingNote());
     const HeatSourceRect rowSnapshot = sources[i];
 
     // meta line: "{w} × {d} @ ({x}, {y}) — {flux} W/cm²".
@@ -708,8 +743,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ca::GeomField field;
       double mm;
     } posCells[2] = {
-        {"x min", ca::GeomField::X, ca::toMm(gs.x)},
-        {"y min", ca::GeomField::Y, ca::toMm(gs.y)},
+        {faceAxes[0] == 0 ? "x min" : "y min", ca::GeomField::X, ca::toMm(gs.x)},
+        {faceAxes[1] == 1 ? "y min" : "z min", ca::GeomField::Y, ca::toMm(gs.y)},
     };
     for (int c = 0; c < 2; ++c) {
       if (c > 0) sameLineWrap(numberCellWidth(posCells[c].lbl, "mm"));
@@ -721,7 +756,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ImGui::PopID();
       if (v.has_value()) {
         std::optional<std::vector<HeatSourceRect>> nr = ca::withTypedGeom(
-            sources, static_cast<int>(i), posCells[c].field, *v, plateW, plateD);
+            sources, static_cast<int>(i), posCells[c].field, *v, faceW, faceD);
         if (nr.has_value()) {
           ca::applyLoadSources(st, *nr);
           sources = st.plate.load.sources;
@@ -738,15 +773,15 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // invisible. sameLineWrap drops it to its own line when the panel is truly narrow.
     sameLineWrap(ImGui::CalcTextSize("center").x + 2.0f * ImGui::GetStyle().FramePadding.x);
     if (ImGui::SmallButton("center")) {
-      const double cxMm = ca::toMm((plateW - sources[i].w) / 2.0);
-      const double cyMm = ca::toMm((plateD - sources[i].d) / 2.0);
+      const double cxMm = ca::toMm((faceW - sources[i].w) / 2.0);
+      const double cyMm = ca::toMm((faceD - sources[i].d) / 2.0);
       std::optional<std::vector<HeatSourceRect>> nr = ca::withTypedGeom(
-          sources, static_cast<int>(i), ca::GeomField::X, cxMm, plateW, plateD);
+          sources, static_cast<int>(i), ca::GeomField::X, cxMm, faceW, faceD);
       if (nr.has_value()) {
         ca::applyLoadSources(st, *nr);
         sources = st.plate.load.sources;
       }
-      nr = ca::withTypedGeom(sources, static_cast<int>(i), ca::GeomField::Y, cyMm, plateW, plateD);
+      nr = ca::withTypedGeom(sources, static_cast<int>(i), ca::GeomField::Y, cyMm, faceW, faceD);
       if (nr.has_value()) {
         ca::applyLoadSources(st, *nr);
         sources = st.plate.load.sources;
@@ -777,7 +812,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ImGui::PopID();
       if (v.has_value()) {
         std::optional<std::vector<HeatSourceRect>> nr = ca::withTypedGeom(
-            sources, static_cast<int>(i), sizeCells[c].field, *v, plateW, plateD);
+            sources, static_cast<int>(i), sizeCells[c].field, *v, faceW, faceD);
         if (nr.has_value()) {
           ca::applyLoadSources(st, *nr);
           sources = st.plate.load.sources;
@@ -1209,7 +1244,43 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                              " W/cm²";
     textColored(kMuted, meta.c_str());
 
+    textColored(kMuted, "Geometry");
+    // The closed preview is the not-placed state's on-screen signal and ImGui clips a combo's text
+    // with no ellipsis, so the width follows the label (never under 190 px) and the cell wraps
+    // below "Geometry" when the column cannot hold both.
+    const std::string geometryLabel = sourceBodyGeometryLabel(st.plate, i);
+    const float geometryComboW =
+        plateComboWidth(190.0f * uiScale(), ImGui::CalcTextSize(geometryLabel.c_str()).x,
+                        ImGui::GetStyle().FramePadding.x, ImGui::GetFrameHeight());
+    sameLineWrap(geometryComboW);
+    ImGui::SetNextItemWidth(geometryComboW);
+    if (ImGui::BeginCombo("##body_component", geometryLabel.c_str())) {
+      if (ImGui::Selectable("Analytic box", !bodies[i].component)) {
+        ca::tagSourceBodyComponent(st, i, std::nullopt);
+        bodies = st.plate.sourceBodies;
+      }
+      for (std::size_t component = 0; component < st.plate.bodies.size(); ++component) {
+        const std::string label = sourceBodyComponentChoice(st.plate, i, component);
+        const bool picked =
+            ImGui::Selectable(label.c_str(), bodies[i].component == static_cast<int>(component));
+        // A hidden component's entry says that choosing it shows it again.
+        if (const std::optional<std::string> choiceNote =
+                sourceBodyComponentChoiceNote(st.plate, component);
+            choiceNote && ImGui::IsItemHovered())
+          plate_panel_detail::wrappedTooltip(*choiceNote);
+        if (!picked) continue;
+        ca::tagSourceBodyComponent(st, i, static_cast<int>(component));
+        bodies = st.plate.sourceBodies;
+      }
+      ImGui::EndCombo();
+    }
+    // The bounds line holds only for a component that resolves; otherwise the dimensions are
+    // stale and the per-row advisory below says why the body will not be placed.
+    if (bodies[i].component && !sourceBodyComponentNote(st.plate, i))
+      ImGui::TextWrapped("%s", sourceBodyComponentBoundsNote());
+
     // ---- position cells + center ----
+    if (!bodies[i].component) {
     const struct {
       const char* lbl;
       ca::BodyGeomField field;
@@ -1276,6 +1347,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       }
     }
 
+    }
     // ---- material ----
     {
       const ca::BodyMaterialKind kind = ca::bodyMaterialKind(bodies[i].material);
@@ -1393,9 +1465,98 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                 sourceBodyThinNote(bodies[i], st.plate.voxelSize))
           amber(*n);
         if (const std::optional<std::string> n = sourceBodyDuplicateIdNote(bodies, i)) amber(*n);
+        if (const std::optional<std::string> n = sourceBodyComponentNote(st.plate, i)) amber(*n);
       }
       if (const std::optional<std::string> n = sourceBodyTimHalfNote(itf)) amber(*n);
     }
+
+    // Regions own watts inside the body. All typed lengths are body-local; z is depth below
+    // the body's top datum. Structural edits are applied after the row's drafts commit.
+    textColored(kMuted, "Heat regions (body-local mm)");
+    std::optional<std::size_t> removeRegion, duplicateRegion;
+    for (std::size_t ri = 0; ri < bodies[i].regions.size(); ++ri) {
+      ImGui::PushID(static_cast<int>(ri + 1000));
+      auto regions = bodies[i].regions;
+      char regionId[128];
+      std::snprintf(regionId, sizeof(regionId), "%s", regions[ri].id.c_str());
+      ImGui::SetNextItemWidth(120.0f * uiScale());
+      if (ImGui::InputText("##region_id", regionId, sizeof(regionId))) {
+        regions[ri].id = regionId;
+        ca::applyHeatRegions(st, i, regions);
+        bodies = st.plate.sourceBodies;
+      }
+      // Measured cells, never literals (Gate-β NOTE-1): the watts cell is its field plus the 6-px
+      // suffix gap and "W" (no label item), and each SmallButton gets its own wrap check so
+      // "remove" can never clip past the 340·us column edge.
+      constexpr float kRegionWattsFieldPx = 80.0f;
+      const float us = uiScale();
+      sameLineWrap(plateRowCellWidth(0.0f, 0.0f, kRegionWattsFieldPx * us, 6.0f * us,
+                                     ImGui::CalcTextSize("W").x));
+      const auto watts = plateNumberField(ui, "##region_power", bodies[i].regions[ri].power,
+          1, 0.0, std::nullopt, "W", false, kRegionWattsFieldPx);
+      if (watts) {
+        regions = bodies[i].regions; regions[ri].power = *watts;
+        ca::applyHeatRegions(st, i, std::move(regions)); bodies = st.plate.sourceBodies;
+      }
+      const float buttonPadX = ImGui::GetStyle().FramePadding.x;
+      sameLineWrap(plateSmallButtonWidth(ImGui::CalcTextSize("dup").x, buttonPadX));
+      if (ImGui::SmallButton("dup")) duplicateRegion = ri;
+      sameLineWrap(plateSmallButtonWidth(ImGui::CalcTextSize("remove").x, buttonPadX));
+      if (ImGui::SmallButton("remove")) removeRegion = ri;
+      const int regionFace = nearestRegionFace(bodies[i].regions[ri], bodies[i]);
+      ImGui::SetNextItemWidth(100.0f * uiScale());
+      if (ImGui::BeginCombo("Project to face", cryo::toString(static_cast<cryo::LoadFaceDir>(regionFace)))) {
+        for (int dir = 0; dir < 6; ++dir) {
+          if (!ImGui::Selectable(cryo::toString(static_cast<cryo::LoadFaceDir>(dir)), dir == regionFace)) continue;
+          regions = bodies[i].regions;
+          regions[ri] = withRegionFace(regions[ri], regionFace, dir, bodies[i]);
+          ca::applyHeatRegions(st, i, std::move(regions)); bodies = st.plate.sourceBodies;
+        }
+        ImGui::EndCombo();
+      }
+      const auto r = bodies[i].regions[ri];
+      const double values[]{r.x, r.y, r.z, r.w, r.d, r.h};
+      const char* labels[]{"x", "y", "depth", "w", "d", "h"};
+      for (int f = 0; f < 6; ++f) {
+        if (f > 0) sameLineWrap(numberCellWidth(labels[f], "mm"));
+        ImGui::PushID(f);
+        textColored(kMuted, labels[f]); ImGui::SameLine();
+        const auto value = plateNumberField(ui, "##region_geom", values[f] * 1000, 2,
+            0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+        if (value) {
+          regions = bodies[i].regions;
+          regions[ri] = withRegionGeom(regions[ri], static_cast<RegionGeomField>(f), *value, bodies[i]);
+          ca::applyHeatRegions(st, i, std::move(regions)); bodies = st.plate.sourceBodies;
+        }
+        ImGui::PopID();
+      }
+      ImGui::PopID();
+    }
+    if (removeRegion || duplicateRegion) {
+      auto regions = bodies[i].regions;
+      if (removeRegion) regions.erase(regions.begin() + static_cast<std::ptrdiff_t>(*removeRegion));
+      else regions = withDuplicatedRegion(std::move(regions), *duplicateRegion, bodies[i]);
+      ca::applyHeatRegions(st, i, std::move(regions)); bodies = st.plate.sourceBodies;
+      invalidatePlateDraftDomain(ui, PlateDraftDomain::LoadMapBodies);
+    }
+    if (ImGui::SmallButton("+ Add region")) {
+      auto regions = bodies[i].regions;
+      cryo::HeatRegionSpec r;
+      r.w = std::min(0.005, bodies[i].w); r.d = std::min(0.005, bodies[i].d);
+      r.h = std::min(st.plate.voxelSize, bodies[i].h);
+      double used = 0; for (const auto& existing : regions) used += existing.power;
+      r.power = std::max(0.0, bodies[i].power - used);
+      regions.push_back(r);
+      ca::applyHeatRegions(st, i, std::move(regions)); bodies = st.plate.sourceBodies;
+      invalidatePlateDraftDomain(ui, PlateDraftDomain::LoadMapBodies);
+    }
+    // A tagged component's outline (from the viewport's engine-built preview, this revision
+    // only) tells a region inside its bbox but outside its cells; absent, bbox-only.
+    const std::vector<std::int64_t>* regionCells =
+        ui.previewRegionCells && i < ui.previewRegionCells->size()
+            ? &(*ui.previewRegionCells)[i] : nullptr;
+    const std::string regionNote = regionAdvisory(bodies[i], st.plate.voxelSize, regionCells);
+    if (!regionNote.empty()) ImGui::TextWrapped("%s", regionNote.c_str());
     ImGui::PopID();
   }
   ImGui::PopID();

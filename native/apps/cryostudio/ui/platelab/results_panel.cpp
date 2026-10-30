@@ -210,8 +210,9 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
       state.plate.resultPresentationProvenance.has_value()
           ? &*state.plate.resultPresentationProvenance
           : nullptr;
+  const std::string noPlateReason = state.emptyPlateImportReason();
   const PlateResultsView& presentation = presentPlateResultsCached(
-      ui.resultsPresentation, result, state.plate.running, provenance);
+      ui.resultsPresentation, result, state.plate.running, provenance, noPlateReason);
   const auto* ready = std::get_if<PlateResultsReadyView>(&presentation);
   setPlateChannelsResultsMounted(ui, ready != nullptr && ready->channels.has_value());
 
@@ -305,6 +306,14 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
     }
   }
 
+  if (ready->loadPlacements) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+    panel::mutedText("Load placements");
+    if (ImGui::BeginTable("##res-placements", 2, ImGuiTableFlags_SizingStretchProp)) {
+      drawResultRows(*ready->loadPlacements);
+      ImGui::EndTable();
+    }
+  }
   if (ready->channels.has_value()) drawChannelsResults(state, ui, *ready->channels);
   if (ready->flooded.has_value()) drawFloodedResults(*ready);
   if (ready->jetChf.has_value()) drawJetChfResults(*ready);

@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -132,6 +133,16 @@ int countCode(const cryo::PlateSimResult& r, const std::string& code) {
   for (const cryo::SimWarning& w : r.warnings)
     if (w.code == code) n++;
   return n;
+}
+
+// The results panel (ui/platelab/results_panel_model.cpp, loadPlacements rows) ties a placement
+// row to its warnings by finding `region "<key>"` (a heat region) or `source "<key>"` (a rect)
+// inside the MESSAGE of SOURCE_BODY_REGION_EMPTY / LOAD_FOOTPRINT_QUANTIZED. These pins hold the
+// engine's wording to that contract, so a reworded message fails here and not silently there.
+bool messageHas(const cryo::PlateSimResult& r, const std::string& code, const std::string& needle) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == code && w.message.find(needle) != std::string::npos) return true;
+  return false;
 }
 
 // Shortest-round-trip-ish formatting: realized pins are read off these strings, so 6 decimals
@@ -436,6 +447,8 @@ void realizedFootprintAndJunction() {
               "got " + num(lp->fluxDensity * 55.0 * 1e-6));
     ct::check(countCode(r, "LOAD_FOOTPRINT_QUANTIZED") == 1,
               "rig@1mm: LOAD_FOOTPRINT_QUANTIZED fires once (−6.7 %)");
+    ct::check(messageHas(r, "LOAD_FOOTPRINT_QUANTIZED", "region \"gpu-1.hot\""),
+              "rig@1mm: the region's quantization text carries `region \"<key>\"` (UI match)");
   }
   // The body-mean interfaceDrop is INVARIANT under where inside the body the heat is made: all
   // 100 W still crosses the same 480 mating faces, so Σ G·ΔT·Rf / 480 is unchanged by
@@ -538,6 +551,8 @@ void refusalsAndWarnings() {
     const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
     ct::check(r.ok, "empty-region: the solve proceeds");
     ct::check(countCode(r, "SOURCE_BODY_REGION_EMPTY") == 1, "empty-region: ×1 warning");
+    ct::check(messageHas(r, "SOURCE_BODY_REGION_EMPTY", "region \"tiny\""),
+              "empty-region: the text carries `region \"<key>\"` (the UI row match)");
     ct::check(countCode(r, "POWER_DROPPED") == 1, "empty-region: POWER_DROPPED raised");
     ct::check(r.totalPower == 70.0, "empty-region: 30 W dropped, 70 W applied (`==`)",
               "got " + num(r.totalPower));
@@ -558,6 +573,23 @@ void refusalsAndWarnings() {
     ct::check(r.totalPower == 100.0, "bad-region: nothing dropped — the watts join the remainder");
     ct::check(r.loadPlacements.has_value() && r.loadPlacements->size() == 1,
               "bad-region: only the accepted region gets a row");
+    // The public predicate the partition (and the authoring UI's power sum) shares.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const cryo::HeatRegionSpec ok = region("ok", 0.0, 0.0, 0.0, 0.003, 0.006, 0.003, 30.0);
+    cryo::HeatRegionSpec zeroPower = ok, negZ = ok, negPower = ok, badW = ok, nanX = ok, flat = ok;
+    zeroPower.power = 0.0;
+    negZ.z = -0.001;
+    negPower.power = -1.0;
+    badW.w = 0.0;
+    nanX.x = nan;
+    flat.h = 0.0;
+    ct::check(cp::heatRegionGeometryValid(ok) && cp::heatRegionGeometryValid(zeroPower) &&
+                  !cp::heatRegionGeometryValid(negZ) && !cp::heatRegionGeometryValid(negPower) &&
+                  !cp::heatRegionGeometryValid(badW) && !cp::heatRegionGeometryValid(nanX) &&
+                  !cp::heatRegionGeometryValid(flat) &&
+                  !cp::heatRegionGeometryValid(in.sourceBodies[0].regions[0]) &&  // "bad": w == 0
+                  cp::heatRegionGeometryValid(in.sourceBodies[0].regions[1]),     // "good"
+              "bad-region: heatRegionGeometryValid matches the partition's skip rule");
   }
   {  // Regions + the transient march ⇒ the inherited E13 refusal (D-E14-18: E14 composes no new
      // mode interactions because the wall keys on `!sourceBodies.empty()`, not on body shape).

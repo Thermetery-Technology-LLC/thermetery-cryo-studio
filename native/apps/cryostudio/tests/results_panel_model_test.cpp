@@ -7,7 +7,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
+#include <vector>
 
 #include "ui/platelab/results_panel_model.hpp"
 #include "ui/platelab/plate_warning_codes.hpp"  // UI warning-code constants (ui NOTE 7)
@@ -89,6 +91,31 @@ int main() {
             std::get<PlateResultsEmptyView>(solving).message == "Solving" + kEllipsis,
         "empty states use exact idle/running messages");
 
+  // E14 (D-E14-18): an import that left no plate geometry says why instead of asking for a mesh
+  // the user has already loaded. Only a null result at rest reads the reason, and the cache
+  // follows it when it appears or goes away.
+  const std::string emptyImport = "Every visible imported component is hidden or tagged.";
+  check(std::get<PlateResultsEmptyView>(
+            cryostudio::ui::presentPlateResults(nullptr, false, nullptr, emptyImport)).message ==
+                "No plate result yet. " + emptyImport &&
+            std::get<PlateResultsEmptyView>(
+                cryostudio::ui::presentPlateResults(nullptr, true, nullptr, emptyImport))
+                    .message == "Solving" + kEllipsis,
+        "an empty import's reason replaces 'Load a mesh' in the idle message only");
+  {
+    PlateResultsPresentationCache reasonCache;
+    const std::shared_ptr<const cryo::PlateSimResult> none;
+    const auto message = [&](std::string_view reason) {
+      return std::get<PlateResultsEmptyView>(
+                 cryostudio::ui::presentPlateResultsCached(reasonCache, none, false, nullptr,
+                                                           reason)).message;
+    };
+    check(message("") == "No plate result yet. Load a mesh and run the plate sim." &&
+              message(emptyImport) == "No plate result yet. " + emptyImport &&
+              message("") == "No plate result yet. Load a mesh and run the plate sim.",
+          "the cached empty view tracks the import reason in both directions");
+  }
+
   cryo::PlateSimResult failed;
   failed.ok = false;
   failed.warnings.push_back({"BROKEN", cryo::WarningSeverity::Critical, "bad input"});
@@ -169,6 +196,33 @@ int main() {
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
   check(std::get<PlateResultsReadyView>(readyVariant).junctions.empty(),
         "mismatched result arrays suppress the junction scan");
+
+  // E14/M6: the junction estimate is a -z column walk. A +z or side-face load is reported by its
+  // placement row and gets NO junction row (its u/v would be read as x/y); the -z rows keep their
+  // positional "source N" fallback labels.
+  result = readyResult();
+  {
+    cryo::HeatSourceRect plain = source;
+    plain.x = 0.0;
+    plain.label = std::nullopt;
+    cryo::HeatSourceRect top = plain;
+    top.face = cryo::LoadFaceDir::PosZ;
+    top.label = "top";
+    cryo::HeatSourceRect side = plain;
+    side.face = cryo::LoadFaceDir::PosX;
+    side.label = "side";
+    cryo::HeatSourceRect bottom = plain;
+    bottom.face = cryo::LoadFaceDir::NegZ;
+    bottom.x = 1.0;
+    provenance.loadSources = {plain, top, side, bottom};
+    const auto faceVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const auto& faceReady = std::get<PlateResultsReadyView>(faceVariant);
+    check(faceReady.junctions.size() == 2 && faceReady.junctions[0].label == "source 1" &&
+              faceReady.junctions[0].value == "6.9 " + kDegree + "C" &&
+              faceReady.junctions[1].label == "source 4" &&
+              faceReady.junctions[1].value == "26.9 " + kDegree + "C",
+          "face loads get no -z junction row; -z rows keep their labels and columns");
+  }
 
   result = readyResult();
   cryo::ContactSourceResult contact;
@@ -338,6 +392,26 @@ int main() {
                                                " see: SOURCE_BODY_OUTSIDE_PLATE, "
                                                "SOURCE_BODY_OVERLAP"),
             "E13: two fired codes join in the fixed OUTSIDE/NONPLANAR/OVERLAP order");
+      // E14/M4: a tagged component that is missing or hidden is not placed with its own code (a
+      // WARNING, so the solve ran and this row exists); the row names it instead of pointing at
+      // the list. The four component refusals are Critical, so they only ever reach the Failed
+      // view.
+      cryo::SimWarning unresolved;
+      unresolved.code = std::string(cryostudio::ui::kSourceBodyComponentUnresolved);
+      unresolved.severity = cryo::WarningSeverity::Warning;
+      result.warnings = {unresolved};
+      variant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      check(std::get<PlateResultsReadyView>(variant).sourceBodies->at(0).tooltip ==
+                std::optional<std::string>("not placed " + kEmDash +
+                                           " see: SOURCE_BODY_COMPONENT_UNRESOLVED"),
+            "E14: a missing or hidden component's row names SOURCE_BODY_COMPONENT_UNRESOLVED");
+      result.warnings = {unresolved, overlap};
+      variant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      check(std::get<PlateResultsReadyView>(variant).sourceBodies->at(0).tooltip ==
+                std::optional<std::string>("not placed " + kEmDash +
+                                           " see: SOURCE_BODY_OVERLAP, "
+                                           "SOURCE_BODY_COMPONENT_UNRESOLVED"),
+            "E14: the component code joins after the box exclusion codes");
       result.warnings.clear();
     }
     result.sourceBodies.reset();
@@ -921,7 +995,6 @@ int main() {
 
   // E7δ bath readouts. LN2 pot: level/area/duty + boil-off / time-to-dry / CHF margin / superheat.
   result.flooded.reset();
-  const std::string kSuperscriptTwo = "\xC2\xB2";
   cryo::BathResult ln2;
   ln2.family = cryo::BathFamily::NucleatePool;
   ln2.levelFraction = 0.451;
@@ -1179,5 +1252,193 @@ int main() {
             cache.owner.expired(),
         "clearing the result clears the cache key and tracks running empty state");
 
+  {
+    auto placementsResult = readyResult();
+    auto absent = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
+    check(!std::get<PlateResultsReadyView>(absent).loadPlacements,
+          "placement rows absent when engine optional absent");
+    placementsResult.loadPlacements.emplace();
+    auto empty = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
+    check(std::get<PlateResultsReadyView>(empty).loadPlacements->empty(),
+          "present empty placement list stays present empty");
+    placementsResult.loadPlacements->push_back({"hot", "region", 0, 0, 0, 0, 0});
+    // The engine's own wording (simulate_prep.hpp): the message quotes the row's key.
+    placementsResult.warnings.push_back(
+        {"SOURCE_BODY_REGION_EMPTY", cryo::WarningSeverity::Warning,
+         "Source body \"gpu\": heat region \"hot\" selects no voxel at this grid resolution; its "
+         "60.000000 W are dropped."});
+    auto unresolved = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
+    const auto& placement = std::get<PlateResultsReadyView>(unresolved).loadPlacements->front();
+    check(placement.tone == PlateResultTone::Warning && placement.tooltip &&
+              placement.tooltip->find("SOURCE_BODY_REGION_EMPTY") != std::string::npos &&
+              placement.tooltip->find("SOURCE_BODY_REGION_OVERLAP") == std::string::npos,
+          "unresolved placement names only actual warning codes");
+    placementsResult.loadPlacements->front() = {"+z", "rect", 30, 25, 25e-6, 1200000, 1};
+    auto placed = cryostudio::ui::presentPlateResults(&placementsResult, false, nullptr);
+    const auto& placedView = std::get<PlateResultsReadyView>(placed);
+    check(placedView.loadPlacements->front().value ==
+              "30 W " + kMiddleDot + " 25 mm" + kSuperscriptTwo,
+          "placement row reports power and landed area");
+    check(placedView.main[2].tooltip && placedView.main[2].tooltip->find("Aggregate") == 0,
+          "E14 mixed Rjc is identified as aggregate");
+    // F27/F44: a row names only the codes that concern IT. Another region's REGION_EMPTY (still
+    // on the list) must not leak onto a placed rect row.
+    check(placedView.loadPlacements->front().tooltip ==
+              std::optional<std::string>("25 cells; 1 layers; 120 W/cm" + kSuperscriptTwo),
+          "a placed rect row names no code that fired for another placement");
+  }
+  {
+    // Rows: a placed rect on +z, an empty region "hot", a placed region "cold". Warnings: the
+    // region-empty for "hot", a quantization for the rect "+z" and one for an unrelated rect, and
+    // the aggregate face-unwetted note.
+    auto rows = readyResult();
+    rows.loadPlacements.emplace();
+    rows.loadPlacements->push_back({"+z", "rect", 30, 25, 25e-6, 1200000, 1});
+    rows.loadPlacements->push_back({"hot", "region", 0, 0, 0, 0, 0});
+    rows.loadPlacements->push_back({"cold", "region", 5, 4, 4e-6, 1250000, 1});
+    rows.warnings = {
+        {"SOURCE_BODY_REGION_EMPTY", cryo::WarningSeverity::Warning,
+         "Source body \"gpu\": heat region \"hot\" selects no voxel at this grid resolution; its "
+         "10.000000 W are dropped."},
+        {"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+         "Heat source \"+z\" landed on 25 cell(s); the realized area differs from the authored "
+         "footprint by more than 5 %."},
+        {"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+         "Heat source \"other\" landed on 3 cell(s); the realized area differs from the authored "
+         "footprint by more than 5 %."},
+        {"LOAD_FACE_UNWETTED", cryo::WarningSeverity::Info,
+         "Face loads removed 25 wetted face(s) (2.5e-05 m2): a loaded face is no longer a cooled "
+         "face."}};
+    cryo::app::PlateResultPresentationProvenance faceProv;
+    cryo::HeatSourceRect topLoad;
+    topLoad.w = 0.005;
+    topLoad.d = 0.005;
+    topLoad.power = 30.0;
+    topLoad.label = "+z";
+    topLoad.face = cryo::LoadFaceDir::PosZ;
+    faceProv.loadSources = {topLoad};
+    const auto rowsVariant = cryostudio::ui::presentPlateResults(&rows, false, &faceProv);
+    const auto& rowsView = std::get<PlateResultsReadyView>(rowsVariant);
+    const auto tip = [&](std::size_t i) { return rowsView.loadPlacements->at(i).tooltip.value_or(""); };
+    check(tip(0) == "25 cells; 1 layers; 120 W/cm" + kSuperscriptTwo +
+                        ". See: LOAD_FOOTPRINT_QUANTIZED, LOAD_FACE_UNWETTED",
+          "the +z rect names its own quantization and the face-unwetted note, nothing else");
+    check(tip(1) == "0 cells; 0 layers; 0 W/cm" + kSuperscriptTwo + ". See: SOURCE_BODY_REGION_EMPTY",
+          "the empty region names only its own REGION_EMPTY");
+    check(tip(2) == "4 cells; 1 layers; 125 W/cm" + kSuperscriptTwo,
+          "a placed region names nothing that fired for other rows");
+    // Without provenance a rect row cannot tell a face load from a -z one: no unwetted claim.
+    const auto bareVariant = cryostudio::ui::presentPlateResults(&rows, false, nullptr);
+    check(std::get<PlateResultsReadyView>(bareVariant).loadPlacements->at(0).tooltip ==
+              std::optional<std::string>("25 cells; 1 layers; 120 W/cm" + kSuperscriptTwo +
+                                         ". See: LOAD_FOOTPRINT_QUANTIZED"),
+          "without provenance only key-quoted codes are named");
+  }
+  {
+    // F24/F38: two bodies both carry a region "hot". The engine keeps the first key and
+    // qualifies the repeat as "<bodyId>.<regionId>" in the row AND in its messages, so each row
+    // stays distinguishable and names only its own codes ("hot" never matches "b.hot").
+    auto twins = readyResult();
+    twins.loadPlacements.emplace();
+    twins.loadPlacements->push_back({"hot", "region", 5, 4, 4e-6, 1250000, 1});
+    twins.loadPlacements->push_back({"b.hot", "region", 0, 0, 0, 0, 0});
+    twins.warnings = {
+        {"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+         "Heat region \"hot\" lands on 4.000000 mm2 of an authored 5.000000 mm2; the flux the "
+         "solve sees differs from the authored flux by more than 5 % (grid alignment, not "
+         "resolution)."},
+        {"SOURCE_BODY_REGION_EMPTY", cryo::WarningSeverity::Warning,
+         "Source body \"b\": heat region \"b.hot\" selects no voxel at this grid resolution; its "
+         "5.000000 W are dropped."}};
+    const auto twinsVariant = cryostudio::ui::presentPlateResults(&twins, false, nullptr);
+    const auto& twinRows = *std::get<PlateResultsReadyView>(twinsVariant).loadPlacements;
+    check(twinRows.size() == 2 && twinRows[0].label == "hot (region)" &&
+              twinRows[1].label == "b.hot (region)",
+          "colliding region keys arrive qualified and label distinct rows");
+    check(twinRows[0].tooltip.value_or("") ==
+                  "4 cells; 1 layers; 125 W/cm" + kSuperscriptTwo + ". See: LOAD_FOOTPRINT_QUANTIZED" &&
+              twinRows[1].tooltip.value_or("") ==
+                  "0 cells; 0 layers; 0 W/cm" + kSuperscriptTwo + ". See: SOURCE_BODY_REGION_EMPTY",
+          "each qualified region row names only the codes quoting its own key");
+  }
+  {
+    // C6: the engine keeps the AUTHORED label on rect rows, and the app can produce duplicates (a
+    // deleted-and-re-added "src 2", a source duplicated twice, a free-text rename, an older
+    // design). Two rows keyed "src 2": a +z rect that landed on 30 cells (quantized) and a -z
+    // rect that landed exactly on 25. Keyed on the label alone, the -z row would inherit the +z
+    // row's LOAD_FOOTPRINT_QUANTIZED and, through the shared key, its LOAD_FACE_UNWETTED.
+    const std::string shared =
+        ". Another row shares this name; see the warnings below for codes not attributed here";
+    const auto tipsFor = [&](std::vector<cryo::LoadPlacementResult> placementRows,
+                             std::vector<cryo::SimWarning> warnings,
+                             std::vector<std::optional<cryo::LoadFaceDir>> faces) {
+      auto twins = readyResult();
+      twins.loadPlacements = std::move(placementRows);
+      twins.warnings = std::move(warnings);
+      cryo::app::PlateResultPresentationProvenance twinProv;
+      for (std::size_t i = 0; i < faces.size(); ++i) {
+        cryo::HeatSourceRect source;
+        source.w = 0.005;
+        source.d = 0.005;
+        source.power = 30.0;
+        source.label = twins.loadPlacements->at(i).key;
+        source.face = faces[i];
+        twinProv.loadSources.push_back(source);
+      }
+      const auto variant = cryostudio::ui::presentPlateResults(&twins, false, &twinProv);
+      std::vector<std::string> tips;
+      for (const auto& placementRow : *std::get<PlateResultsReadyView>(variant).loadPlacements)
+        tips.push_back(placementRow.tooltip.value_or(""));
+      return tips;
+    };
+    const cryo::SimWarning quantized30{
+        "LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+        "Heat source \"src 2\" landed on 30 cell(s); the realized area differs from the "
+        "authored footprint by more than 5 %."};
+    const cryo::SimWarning unwetted{
+        "LOAD_FACE_UNWETTED", cryo::WarningSeverity::Info,
+        "Face loads removed 30 wetted face(s): a loaded face is no longer a cooled face."};
+    auto tips = tipsFor({{"src 2", "rect", 30, 30, 30e-6, 1000000, 1},
+                         {"src 2", "rect", 25, 25, 25e-6, 1200000, 1}},
+                        {quantized30, unwetted}, {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::NegZ});
+    check(tips.size() == 2 && tips[1].find("LOAD_FOOTPRINT_QUANTIZED") == std::string::npos &&
+              tips[1].find("LOAD_FACE_UNWETTED") == std::string::npos,
+          "the -z twin names neither the +z twin's quantization nor the face-unwetted note");
+    check(tips.size() == 2 && tips[0].find("See: LOAD_FOOTPRINT_QUANTIZED") != std::string::npos &&
+              tips[0].find("LOAD_FACE_UNWETTED") == std::string::npos,
+          "the +z twin keeps the quantization its own cell count identifies, but not the "
+          "face-unwetted note a -z twin of its name could equally own");
+    check(tips.size() == 2 && tips[0].size() > shared.size() &&
+              tips[0].compare(tips[0].size() - shared.size(), shared.size(), shared) == 0 &&
+              tips[1].compare(tips[1].size() - shared.size(), shared.size(), shared) == 0,
+          "both twins point at the warnings list");
+    // Same name AND same cell count: nothing tells the rows apart, so neither is blamed.
+    tips = tipsFor({{"src 2", "rect", 30, 30, 30e-6, 1000000, 1},
+                    {"src 2", "rect", 30, 30, 30e-6, 1000000, 1}},
+                   {quantized30, unwetted}, {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::PosZ});
+    check(tips.size() == 2 && tips[0].find("LOAD_FOOTPRINT_QUANTIZED") == std::string::npos &&
+              tips[1].find("LOAD_FOOTPRINT_QUANTIZED") == std::string::npos,
+          "indistinguishable twins are attributed no quantization");
+    // A name that happens to contain the engine's own closing quote cannot borrow another row's
+    // message: `Heat source "a" x" landed on 3 cell(s)` is row `a" x`, not row `a`.
+    tips = tipsFor({{"a", "rect", 3, 3, 3e-6, 1000000, 1},
+                    {"a\" x", "rect", 3, 3, 3e-6, 1000000, 1}},
+                   {{"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+                     "Heat source \"a\" x\" landed on 3 cell(s); the realized area differs."}},
+                   {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::PosZ});
+    check(tips.size() == 2 && tips[0].find("See:") == std::string::npos &&
+              tips[1].find("See: LOAD_FOOTPRINT_QUANTIZED") != std::string::npos,
+          "a quote inside a key does not match another row's text");
+    // Unique keys are unaffected: no note, and a row whose key prefixes another's is not confused.
+    tips = tipsFor({{"src 2", "rect", 4, 4, 4e-6, 1000000, 1},
+                    {"src 22", "rect", 4, 4, 4e-6, 1000000, 1}},
+                   {{"LOAD_FOOTPRINT_QUANTIZED", cryo::WarningSeverity::Warning,
+                     "Heat source \"src 22\" landed on 4 cell(s); the realized area differs."}},
+                   {cryo::LoadFaceDir::PosZ, cryo::LoadFaceDir::PosZ});
+    check(tips.size() == 2 && tips[0].find("See:") == std::string::npos &&
+              tips[0].find("Another row") == std::string::npos &&
+              tips[1].find("See: LOAD_FOOTPRINT_QUANTIZED") != std::string::npos,
+          "distinct names keep per-row attribution and carry no shared-name note");
+  }
   return failures == 0 ? 0 : 1;
 }

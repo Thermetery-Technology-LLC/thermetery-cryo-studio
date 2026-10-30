@@ -534,20 +534,221 @@ AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec&
 // A body whose footprint has a column with no plate above it, a recessed (k_mate ≠ addedLayers)
 // mating surface, or an overlap with an earlier body is NOT placed (status says why; the caller
 // warns and books its power). Scan order is fixed (k, j, i) so cell lists are deterministic.
-BodyAugmentation augmentGridForBodies(const VoxelGrid& grid,
-                                      const std::vector<const cryo::SourceBodySpec*>& bodies) {
+namespace {
+
+// Component meshes keep the plate lattice and its XY datum. Extend only whole z layers so
+// every pre-existing plate voxel keeps its world-space centre. The legacy box arm below is
+// reused verbatim; only component inputs enter this producer.
+BodyAugmentation augmentComponentBodies(
+    const VoxelGrid& grid, const std::vector<const cryo::SourceBodySpec*>& bodies,
+    const std::vector<std::optional<cryo::TriangleMesh>>& components,
+    std::optional<int64_t> maxTotalCells, std::optional<int64_t> maxSolidCells) {
+  BodyAugmentation out;
+  out.placements.resize(bodies.size());
+  const int64_t nx = grid.nx, ny = grid.ny, nxny = nx * ny;
+  const double dx = grid.dx;
+  int64_t below = 0, above = 0;
+  std::vector<const cryo::SourceBodySpec*> boxes;
+  std::vector<std::size_t> boxIndices;
+  std::vector<const cryo::TriangleMesh*> meshes(bodies.size(), nullptr);
+  std::vector<Bounds> bounds(bodies.size());
+  for (std::size_t b = 0; b < bodies.size(); ++b) {
+    const cryo::SourceBodySpec& s = *bodies[b];
+    if (!s.component.has_value()) {
+      boxes.push_back(&s);
+      boxIndices.push_back(b);
+      const double depth = std::ceil(s.h / dx);
+      if (!std::isfinite(depth) || depth > static_cast<double>(MAX_STRUCTURAL_CELLS)) {
+        out.capExceeded = true;
+        return out;
+      }
+      below = std::max(below, std::max<int64_t>(1, static_cast<int64_t>(depth)));
+      continue;
+    }
+    const int c = *s.component;
+    BodyPlacement& pl = out.placements[b];
+    if (c < 0 || static_cast<std::size_t>(c) >= components.size() ||
+        !components[static_cast<std::size_t>(c)].has_value() ||
+        components[static_cast<std::size_t>(c)]->positions.empty() ||
+        components[static_cast<std::size_t>(c)]->positions.size() % 9 != 0) {
+      pl.status = BodyPlacement::ComponentUnresolved;
+      continue;
+    }
+    const cryo::TriangleMesh& mesh = *components[static_cast<std::size_t>(c)];
+    if (!std::all_of(mesh.positions.begin(), mesh.positions.end(),
+                     [](float v) { return std::isfinite(v); })) {
+      pl.status = BodyPlacement::ComponentUnresolved;
+      continue;
+    }
+    bounds[b] = meshBounds(mesh.positions);
+    const Bounds& bb = bounds[b];
+    // The origin is the plate's own f32 bbox minimum, so a flush min edge compares equal. The
+    // max edge is tested with the rounding voxelize used to size the plate: f32 can overshoot
+    // nx·dx by up to 1e-6·nx cells, and an edge flush with the plate's must round to nx too (+z
+    // as well: a part flush with the plate top must not add an empty layer).
+    const double eps = dx * 1e-6;
+    if (bb.min[0] < grid.origin[0] - eps || bb.min[1] < grid.origin[1] - eps ||
+        boundedGridDim(bb.max[0] - grid.origin[0], dx) > nx ||
+        boundedGridDim(bb.max[1] - grid.origin[1], dx) > ny) {
+      pl.status = BodyPlacement::ComponentOutsideGrid;
+      continue;
+    }
+    meshes[b] = &mesh;
+    const double low = grid.origin[2] - bb.min[2];
+    if (low > eps) below = std::max(below, boundedGridDim(low, dx));
+    const int64_t topDim = boundedGridDim(bb.max[2] - grid.origin[2], dx);
+    if (topDim > static_cast<int64_t>(grid.nz))
+      above = std::max(above, topDim - static_cast<int64_t>(grid.nz));
+  }
+  const int64_t nz = static_cast<int64_t>(grid.nz) + below + above;
+  const int64_t total = boundedGridProduct(nx, ny, nz);
+  if (total > std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
+    out.capExceeded = true;
+    return out;
+  }
+  out.grid = grid;
+  out.grid.nz = static_cast<int>(nz);
+  out.grid.origin[2] = grid.origin[2] - static_cast<double>(below) * dx;
+  out.grid.solid.assign(static_cast<std::size_t>(total), 0);
+  out.addedLayers = below;
+  const int64_t shift = below * nxny;
+  std::copy(grid.solid.begin(), grid.solid.end(), out.grid.solid.begin() + shift);
+  const std::vector<uint8_t> plateMask = out.grid.solid;
+  for (std::size_t n = 0; n < boxes.size(); ++n) {
+    BodyAugmentation analytic = augmentGridForBodies(grid, {boxes[n]}, {}, maxTotalCells, maxSolidCells);
+    if (analytic.capExceeded) {
+      out.capExceeded = true;
+      return out;
+    }
+    const int64_t delta = (below - analytic.addedLayers) * nxny;
+    BodyPlacement pl = std::move(analytic.placements[0]);
+    for (int64_t& c : pl.cells) c += delta;
+    for (int64_t& c : pl.matingCells) c += delta;
+    for (int64_t& c : pl.matingNeighbours) c += delta;
+    out.placements[boxIndices[n]] = std::move(pl);
+  }
+  const auto neighbours = [nx, ny, nxny, nz](int64_t c) {
+    const int64_t i = c % nx, j = (c / nx) % ny, k = c / nxny;
+    return std::array<int64_t, 6>{i > 0 ? c - 1 : -1, i + 1 < nx ? c + 1 : -1,
+                                  j > 0 ? c - nx : -1, j + 1 < ny ? c + nx : -1,
+                                  k > 0 ? c - nxny : -1, k + 1 < nz ? c + nxny : -1};
+  };
+  for (std::size_t b = 0; b < bodies.size(); ++b) {
+    if (!bodies[b]->component.has_value()) {
+      BodyPlacement& pl = out.placements[b];
+      if (pl.status != BodyPlacement::Placed) continue;
+      if (std::any_of(pl.cells.begin(), pl.cells.end(), [&](int64_t c) {
+            return out.grid.solid[static_cast<std::size_t>(c)] != 0;
+          })) {
+        pl.status = BodyPlacement::Overlap;
+        pl.cells.clear(); pl.matingCells.clear(); pl.matingNeighbours.clear();
+      } else {
+        for (int64_t c : pl.cells) out.grid.solid[static_cast<std::size_t>(c)] = 1;
+      }
+      continue;
+    }
+    if (meshes[b] == nullptr) continue;
+    BodyPlacement& pl = out.placements[b];
+    std::vector<uint8_t> mask(static_cast<std::size_t>(total), 0);
+    pl.parityColumns = rasterizeMeshInto(mask, *meshes[b], out.grid.origin[0], out.grid.origin[1],
+                                         out.grid.origin[2], nx, ny, nz, dx).parityColumns;
+    bool intersectsPlate = false;
+    bool overlap = false;
+    for (int64_t c = 0; c < total; ++c) {
+      if (mask[static_cast<std::size_t>(c)] == 0) continue;
+      if (plateMask[static_cast<std::size_t>(c)] != 0) intersectsPlate = true;
+      else if (out.grid.solid[static_cast<std::size_t>(c)] != 0) overlap = true;
+      pl.cells.push_back(c);
+      for (int64_t mate : neighbours(c)) {
+        if (mate >= 0 && plateMask[static_cast<std::size_t>(mate)] != 0) {
+          pl.matingCells.push_back(c);
+          pl.matingNeighbours.push_back(mate);
+        }
+      }
+    }
+    // No cell centre strictly inside the part (sub-voxel on some axis): below grid resolution,
+    // not a detached island.
+    if (pl.cells.empty()) {
+      pl.status = BodyPlacement::ComponentEmpty;
+      continue;
+    }
+    // Every connected part must meet the plate, not merely one part of a rasterized outline.
+    bool detached = false;
+    std::vector<int64_t> queue;
+    for (int64_t start : pl.cells) {
+      if (mask[static_cast<std::size_t>(start)] != 1) continue;
+      queue.clear();
+      queue.push_back(start);
+      mask[static_cast<std::size_t>(start)] = 2;
+      bool meetsPlate = false;
+      for (std::size_t q = 0; q < queue.size(); ++q) {
+        for (int64_t c : neighbours(queue[q])) {
+          if (c < 0) continue;
+          if (plateMask[static_cast<std::size_t>(c)] != 0) meetsPlate = true;
+          if (mask[static_cast<std::size_t>(c)] == 1) {
+            mask[static_cast<std::size_t>(c)] = 2;
+            queue.push_back(c);
+          }
+        }
+      }
+      if (!meetsPlate) detached = true;
+    }
+    if (intersectsPlate || overlap || detached) {
+      pl.status = intersectsPlate ? BodyPlacement::ComponentIntersectsPlate
+                  : overlap       ? BodyPlacement::Overlap
+                                  : BodyPlacement::ComponentNotAdjacent;
+      pl.cells.clear();
+      pl.matingCells.clear();
+      pl.matingNeighbours.clear();
+      continue;
+    }
+    pl.status = BodyPlacement::Placed;
+    // Realized through-thickness extent, not the CAD bbox: only centres strictly inside the mesh
+    // fill, so ceil(bbox h / dx) can over-count by one. Cells are ascending, hence k-sorted.
+    pl.layers = pl.cells.back() / nxny - pl.cells.front() / nxny + 1;
+    for (int64_t c : pl.cells) out.grid.solid[static_cast<std::size_t>(c)] = 1;
+    pl.regionDatum = std::array<double, 3>{bounds[b].min[0] - out.grid.origin[0],
+                                          bounds[b].min[1] - out.grid.origin[1],
+                                          bounds[b].max[2] - out.grid.origin[2]};
+  }
+  const int64_t solidCount = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1});
+  out.capExceeded = solidCount > maxSolidCells.value_or(MAX_SOLID_CELLS);
+  return out;
+}
+
+}  // namespace
+
+BodyAugmentation augmentGridForBodies(
+    const VoxelGrid& grid, const std::vector<const cryo::SourceBodySpec*>& bodies,
+    const std::vector<std::optional<cryo::TriangleMesh>>& components,
+    std::optional<int64_t> maxTotalCells, std::optional<int64_t> maxSolidCells) {
+  if (std::any_of(bodies.begin(), bodies.end(),
+                  [](const cryo::SourceBodySpec* b) { return b->component.has_value(); }))
+    return augmentComponentBodies(grid, bodies, components, maxTotalCells, maxSolidCells);
   const int64_t nx = grid.nx, ny = grid.ny, nz = grid.nz;
   const double dx = grid.dx;
   const int64_t nxny = nx * ny;
   BodyAugmentation out;
   out.placements.resize(bodies.size());
+  const bool e14Caps = std::any_of(bodies.begin(), bodies.end(),
+                                  [](const cryo::SourceBodySpec* b) { return !b->regions.empty(); });
   int64_t addedLayers = 1;
   for (std::size_t b = 0; b < bodies.size(); ++b) {
+    if (e14Caps && (!std::isfinite(bodies[b]->h / dx) ||
+                    std::ceil(bodies[b]->h / dx) > static_cast<double>(MAX_STRUCTURAL_CELLS))) {
+      out.capExceeded = true;
+      return out;
+    }
     const int64_t layers = std::max<int64_t>(1, static_cast<int64_t>(std::ceil(bodies[b]->h / dx)));
     out.placements[b].layers = layers;
     addedLayers = std::max(addedLayers, layers);
   }
   const int64_t nz2 = nz + addedLayers;
+  if (e14Caps && boundedGridProduct(nx, ny, nz2) >
+                     std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
+    out.capExceeded = true;
+    return out;
+  }
   std::vector<uint8_t> solid2(static_cast<std::size_t>(nxny) * static_cast<std::size_t>(nz2), 0);
   std::copy(grid.solid.begin(), grid.solid.end(),
             solid2.begin() + static_cast<std::ptrdiff_t>(nxny) * static_cast<std::ptrdiff_t>(addedLayers));
@@ -618,7 +819,10 @@ BodyAugmentation augmentGridForBodies(const VoxelGrid& grid,
           const int64_t idx = i + nx * j + nxny * k;
           solid2[static_cast<std::size_t>(idx)] = 1;
           pl.cells.push_back(idx);
-          if (k == addedLayers - 1) pl.matingCells.push_back(idx);
+          if (k == addedLayers - 1) {
+            pl.matingCells.push_back(idx);
+            pl.matingNeighbours.push_back(idx + nxny);
+          }
         }
       }
     }
@@ -631,6 +835,9 @@ BodyAugmentation augmentGridForBodies(const VoxelGrid& grid,
   out.grid.origin = {grid.origin[0], grid.origin[1], grid.origin[2] - static_cast<double>(addedLayers) * dx};
   out.grid.solid = std::move(solid2);
   out.addedLayers = addedLayers;
+  if (e14Caps)
+    out.capExceeded = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1}) >
+                      maxSolidCells.value_or(MAX_SOLID_CELLS);
   return out;
 }
 

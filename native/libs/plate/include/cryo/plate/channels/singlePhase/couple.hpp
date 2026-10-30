@@ -53,6 +53,9 @@ struct SinglePhaseCoupleArgs {
   std::vector<cryo::conduction::InterfaceFace> interfaces;
   /// E14/M2: borrowed per-(cell,dir) load exclusion; null preserves the shipped face set.
   const std::vector<std::uint8_t>* loadFaceMask{nullptr};
+  /// E14/M4: exclusive upper plate layer for the port seal and leak checks. Set whenever bodies
+  /// are placed (== nz unless a component added rows above); absent without bodies.
+  std::optional<int64_t> plateTopLayer{};
 };
 
 struct SinglePhaseCoupleOutcome {

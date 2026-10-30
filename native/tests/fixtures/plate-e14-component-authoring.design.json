@@ -1,0 +1,85 @@
+{
+  "version": 5,
+  "app": "cryo-studio",
+  "nodes": [],
+  "edges": [],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {},
+    "routes": {}
+  },
+  "plate": {
+    "material": {
+      "name": "copper",
+      "k": 390
+    },
+    "hCoolant": 5000,
+    "TcoolantMode": "manual",
+    "TcoolantManual": 250,
+    "wettedMode": "allExceptBase",
+    "voxelSize": 0.001,
+    "load": {
+      "sources": [
+        {
+          "x": 0.005,
+          "y": 0.005,
+          "w": 0.01,
+          "d": 0.01,
+          "power": 30,
+          "label": "top-load",
+          "face": "+z"
+        }
+      ]
+    },
+    "sourceBodies": [
+      {
+        "id": "gpu",
+        "x": 0.02,
+        "y": 0.02,
+        "w": 0.02,
+        "d": 0.02,
+        "h": 0.002,
+        "power": 100,
+        "material": {
+          "name": "silicon",
+          "k": 150
+        },
+        "regions": [
+          {
+            "id": "hot",
+            "x": 0.005,
+            "y": 0.005,
+            "z": 0,
+            "w": 0.01,
+            "d": 0.01,
+            "h": 0.001,
+            "power": 60
+          }
+        ],
+        "component": 1
+      }
+    ],
+    "interfaces": [
+      {
+        "a": "gpu",
+        "b": "plate",
+        "resistance": 5,
+        "timThicknessMm": 0.05,
+        "timK": 4
+      }
+    ],
+    "meshName": "plate-e14-component-assembly.stl",
+    "meshImport": {
+      "loadFace": "-z",
+      "center": false,
+      "hiddenBodies": []
+    },
+    "channels": {
+      "enabled": false,
+      "source": "manual"
+    }
+  }
+}

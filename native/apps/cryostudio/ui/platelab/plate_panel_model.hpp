@@ -67,6 +67,13 @@ inline constexpr float kLoadMapFieldWidthPx = 64.0f;
 
 float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float suffixGapW,
                         float suffixW);
+/// One ImGui::SmallButton cell: its text plus FramePadding.x on each side (SmallButton zeroes
+/// only the vertical padding).
+float plateSmallButtonWidth(float textW, float framePaddingX);
+/// One ImGui::BeginCombo wide enough for its closed preview: the text, FramePadding.x on each side
+/// and the arrow button (one frame height), never below `minW`. ImGui clips the preview with no
+/// ellipsis, so a fixed width silently drops the tail of a longer label.
+float plateComboWidth(float minW, float textW, float framePaddingX, float frameHeight);
 /// Wrap decision: strict — an exactly-fitting cell stays on the line.
 bool plateRowWrapBefore(float availW, float nextCellW);
 
@@ -84,6 +91,10 @@ bool meshImportControlsDisabled(bool hasRawImport,
                                 const cryo::app::MeshImportSettings& settings);
 std::optional<std::string> savedMeshImportHint(
     bool hasRawImport, const cryo::app::MeshImportSettings& settings);
+
+/// The Geometry card's name for imported body `index` (0-based): "Body 1" for index 0. Every
+/// pointer INTO that card (a row label, a note sending the user there) must use it.
+std::string geometryBodyLabel(std::size_t index);
 
 struct PlateBodyPresentationRow {
   std::size_t index{0};
@@ -324,6 +335,21 @@ std::optional<std::string> jetFromCycleDriveNote(cryo::app::JetDrive drive,
 /// pins the six values so a native-only edit fails loudly instead of desyncing from the web (ui#3).
 cryo::TecStageSpec defaultTecStageSpec();
 
+/// E14 (D-E14-18): the disabled Run / Auto-propose / Run-loop tooltip when no plate mesh exists —
+/// AppState::emptyPlateImportReason when an import left no plate geometry (every visible
+/// component hidden or tagged as a source body), otherwise "Load a mesh first".
+std::string noPlateTooltip(const cryo::app::AppState& st);
+/// The Heat load map card's line while no plate mesh exists: the same reason (then the default
+/// footprint the map falls back to) after such an import, otherwise "No mesh loaded — editing on
+/// a default 60 × 60 mm footprint."
+std::string noPlateLoadMapNote(const cryo::app::AppState& st);
+/// The Geometry card's line when it has no mesh to describe: the same reason, otherwise "No mesh
+/// loaded. Import an STL (base at z-min carries the heat load)."
+std::string noPlateGeometryHint(const cryo::app::AppState& st);
+/// The Refrigerant-channels card's hint while no plate mesh exists: the same reason, otherwise
+/// "Load a mesh to designate ports and run the per-channel march."
+std::string noPlateChannelsHint(const cryo::app::AppState& st);
+
 // --------------------------------------------------------------------------------------------
 // E13/P2 (D-E13-18) 3-D source-body ADVISORIES — pre-solve text, never a disabled control.
 //
@@ -367,6 +393,31 @@ std::optional<std::string> sourceBodyDuplicateIdNote(
 /// hand-authored design file — which is exactly why the note exists.
 std::optional<std::string> sourceBodyTimHalfNote(const cryo::app::BodyInterfaceView& view);
 
+/// E14/M6: why a TAGGED component body will not be placed, in the engine's own precedence —
+/// the import has no such component (or it is empty), it is hidden (both
+/// SOURCE_BODY_COMPONENT_UNRESOLVED), or an EARLIER body already tags it (SOURCE_BODY_OVERLAP:
+/// the later body is dropped). These are the RESOLVER's reasons only: nullopt for an analytic
+/// body or a component the resolver accepts. The placement-time refusals (NOT_ADJACENT,
+/// OUTSIDE_GRID, EMPTY, INTERSECTS_PLATE) need the rasterized part and are not predicted here;
+/// they surface as the Failed view's engine message on Solve. A hidden component's note names the
+/// Geometry card's row for it (geometryBodyLabel).
+std::optional<std::string> sourceBodyComponentNote(const cryo::app::PlateLabState& plate,
+                                                   std::size_t index);
+/// The closed Geometry combo: "Analytic box", or "Assembly component N" plus " (not placed)"
+/// whenever sourceBodyComponentNote has a reason.
+std::string sourceBodyGeometryLabel(const cryo::app::PlateLabState& plate, std::size_t index);
+/// One open-combo entry for body `index`: "Component N", then " (hidden)" and " (tagged by
+/// \"<id>\")" for the first OTHER body already tagging it.
+std::string sourceBodyComponentChoice(const cryo::app::PlateLabState& plate, std::size_t index,
+                                      std::size_t component);
+/// The tooltip on a combo entry whose component is hidden: choosing it un-hides the component
+/// (tagSourceBodyComponent), and it names the Geometry card's row. nullopt for a visible component.
+std::optional<std::string> sourceBodyComponentChoiceNote(const cryo::app::PlateLabState& plate,
+                                                         std::size_t component);
+/// The line under a placed component body: its dimensions are the component's bounds, and what
+/// "Analytic box" (hide the component, hang a box from the plate underside) and re-selecting do.
+const char* sourceBodyComponentBoundsNote();
+
 // --------------------------------------------------------------------------------------------
 // E14 (D-E14-24) — the voxel-size advisor's OFFER CARD.
 //
@@ -407,5 +458,18 @@ struct VoxelAdvisorCard {
 VoxelAdvisorCard voxelAdvisorCard(const cryo::app::PlateLabState& plate,
                                   std::uint64_t plateInputRevision,
                                   const std::optional<std::uint64_t>& dismissedRevision);
+
+/// Rebuild only when inputs or offer visibility change. The weak mesh owner invalidates a
+/// reset document even if its input revision is reused, without retaining the old mesh.
+struct VoxelAdvisorPresentationCache {
+  std::weak_ptr<const cryo::TriangleMesh> meshOwner;
+  std::optional<std::uint64_t> inputRevision;
+  bool running{false};
+  std::optional<std::uint64_t> dismissedRevision;
+  VoxelAdvisorCard card;
+};
+const VoxelAdvisorCard& cachedVoxelAdvisorCard(VoxelAdvisorPresentationCache& cache,
+    const cryo::app::PlateLabState& plate, std::uint64_t plateInputRevision,
+    const std::optional<std::uint64_t>& dismissedRevision);
 
 }  // namespace cryostudio::ui

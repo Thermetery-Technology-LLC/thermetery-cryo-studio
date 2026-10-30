@@ -35,6 +35,31 @@ int main() {
         "wetted help is pinned");
   const std::array<std::array<double, 3>, 2> bounds{{{0.0, 0.0, 0.0},
                                                      {0.010, 0.020, 0.030}}};
+  {
+    // E14 (D-E14-18): an import that left no plate geometry names the reason on every run
+    // surface; no import (or a live plate) keeps the plain no-mesh wording.
+    cryo::app::AppState noImport;
+    check(noPlateTooltip(noImport) == "Load a mesh first" &&
+              noPlateLoadMapNote(noImport) ==
+                  "No mesh loaded \xE2\x80\x94 editing on a default 60 \xC3\x97 60 mm footprint.",
+          "no import keeps the plain no-mesh tooltip and load-map line");
+    cryo::app::AppState emptied;
+    emptied.plate.rawImport = std::make_shared<const cryo::TriangleMesh>();  // import, no plate mesh
+    const std::string reason = emptied.emptyPlateImportReason();
+    check(!reason.empty() && noPlateTooltip(emptied) == reason &&
+              noPlateLoadMapNote(emptied) ==
+                  reason + " Editing on a default 60 \xC3\x97 60 mm footprint.",
+          "an import with every component hidden or tagged shows the app's reason instead");
+    // The Geometry card's line and the channels card's hint follow the same rule; each keeps its
+    // own plain wording byte-for-byte when there is no import.
+    check(noPlateGeometryHint(noImport) ==
+                  "No mesh loaded. Import an STL (base at z-min carries the heat load)." &&
+              noPlateChannelsHint(noImport) ==
+                  "Load a mesh to designate ports and run the per-channel march.",
+          "no import keeps the Geometry and channels cards' plain no-mesh wording");
+    check(noPlateGeometryHint(emptied) == reason && noPlateChannelsHint(emptied) == reason,
+          "an import with every component hidden or tagged shows the app's reason on both");
+  }
   check(estimateGridCells(bounds, 0.001) == std::optional<double>(6000.0) &&
             formatGridCells(6000.0) == "6 k" && fromGs(5.0) == 0.005,
         "grid and display-unit helpers are pinned");
@@ -282,6 +307,13 @@ int main() {
     degenerate.w = 0.0;
     check(!sourceBodyRectOverlapNote(die, {degenerate}).has_value(),
           "rectOverlapNote: a degenerate rect is skipped, exactly as the engine skips it");
+    auto topLoad = over;
+    topLoad.face = cryo::LoadFaceDir::PosZ;
+    auto component = die;
+    component.component = 1;
+    check(!sourceBodyRectOverlapNote(die, {topLoad}) &&
+              !sourceBodyRectOverlapNote(component, {over}),
+          "overlap advisory does not invent opposite-face or component-bbox refusals");
 
     // Body-vs-body overlap: only the LATER body is flagged.
     cryo::SourceBodySpec later = die;
@@ -300,6 +332,9 @@ int main() {
     tiled.x = 0.028;  // flush, not overlapping
     check(!sourceBodyOverlapNote({die, tiled}, 1).has_value(),
           "overlapNote: two dies flush side by side are separate");
+    check(!sourceBodyOverlapNote({component, later}, 1) &&
+              !sourceBodyOverlapNote({later, component}, 1),
+          "component outlines require actual occupied-cell overlap, not an XY bbox advisory");
 
     // Thin: 2 mm at dx 1 mm is exactly two layers (fine); 1.5 mm is not.
     check(!sourceBodyThinNote(die, 0.001).has_value(),
@@ -753,17 +788,17 @@ int main() {
     using cryostudio::ui::jetCountFromField;
     using cryostudio::ui::jetFootprintNote;
     using cryostudio::ui::plateFootprintTarget;
-    const std::optional<std::array<std::array<double, 3>, 2>> bounds =
+    const std::optional<std::array<std::array<double, 3>, 2>> jetBounds =
         std::array<std::array<double, 3>, 2>{std::array<double, 3>{-0.03, -0.03, 0.0},
                                              std::array<double, 3>{0.03, 0.03, 0.008}};
-    const cryo::FloodedJetTarget full = plateFootprintTarget(bounds);
+    const cryo::FloodedJetTarget full = plateFootprintTarget(jetBounds);
     check(full.x == 0.0 && full.y == 0.0 && full.w == 0.06 && full.d == 0.06,
           "E12beta: the plate-covering target is {0,0,W,D} in plate-local metres");
     const cryo::FloodedJetTarget none = plateFootprintTarget(std::nullopt);
     check(none.w == 0.0 && none.d == 0.0,
           "E12beta: without mesh bounds no footprint is invented");
 
-    const cryo::app::PlateJetUI seeded = defaultJetUi(bounds);
+    const cryo::app::PlateJetUI seeded = defaultJetUi(jetBounds);
     // The seed IS the struct's own defaults — E1's reference array (N9 / d 1 mm / pitch 5 mm /
     // H 4 mm, inside the 6.2*d potential core) at 1 m/s — plus the covering footprint.
     check(seeded.jets == 9 && seeded.nozzleDiameter == 1e-3 && seeded.pitch == 5e-3 &&
@@ -783,13 +818,13 @@ int main() {
               !jetCountFromField(std::numeric_limits<double>::infinity()).has_value(),
           "E12beta: the jet-count field rejects zero, fractions, overflow and non-finite values");
 
-    check(!jetFootprintNote(full, bounds).has_value(),
+    check(!jetFootprintNote(full, jetBounds).has_value(),
           "E12beta: a covering footprint draws no advisory");
-    check(jetFootprintNote(cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, bounds).has_value(),
+    check(jetFootprintNote(cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, jetBounds).has_value(),
           "E12beta: a zero-extent footprint is called out (no face inside it)");
-    check(jetFootprintNote(cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}, bounds).has_value(),
+    check(jetFootprintNote(cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}, jetBounds).has_value(),
           "E12beta: a footprint reaching past the plate is called out");
-    check(!jetFootprintNote(cryo::FloodedJetTarget{0.01, 0.01, 0.02, 0.02}, bounds).has_value(),
+    check(!jetFootprintNote(cryo::FloodedJetTarget{0.01, 0.01, 0.02, 0.02}, jetBounds).has_value(),
           "E12beta: an INTERIOR sub-rect is legal here — the envelope is the engine's, not the UI's");
 
     // E12ε F7: the note is an ADVISORY, not a gate — the panel keeps the array enabled and lets
@@ -799,11 +834,11 @@ int main() {
     for (const cryo::FloodedJetTarget& warned :
          {cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.0},
           cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}}) {
-      const std::optional<std::string> before = jetFootprintNote(warned, bounds);
+      const std::optional<std::string> before = jetFootprintNote(warned, jetBounds);
       check(before.has_value(), "E12eps F7: the control state IS a warned one");
       cryo::app::AppState ui;
       ui.plate.wettedMode = cryo::WettedMode::FloodedPool;
-      cryo::app::PlateJetUI authored = defaultJetUi(bounds);
+      cryo::app::PlateJetUI authored = defaultJetUi(jetBounds);
       authored.target = warned;
       ui.plate.jet = authored;
       const std::string bytes = ui.serializeDesign();
@@ -815,7 +850,7 @@ int main() {
       check(after.x == warned.x && after.y == warned.y && after.w == warned.w &&
                 after.d == warned.d,
             "E12eps F7: the authored footprint round-trips VERBATIM");
-      check(jetFootprintNote(after, bounds) == before,
+      check(jetFootprintNote(after, jetBounds) == before,
             "E12eps F7: the panel renders the IDENTICAL advisory after the reload");
       check(back.serializeDesign() == bytes,
             "E12eps F7: save→load→save is byte-identical (the state is a fixed point)");
@@ -990,8 +1025,176 @@ int main() {
     bare.voxelSize = 1e-3;
     check(!voxelAdvisorCard(bare, 7, std::nullopt).visible,
           "E14 D-E14-24: an empty design never offers");
+
+    // An unchanged frame must reuse the entire presentation, including component bounds.
+    VoxelAdvisorPresentationCache cache;
+    auto cachedPlate = withBody(0.0008);
+    cachedPlate.mesh = std::make_shared<cryo::TriangleMesh>();
+    cachedPlate.sourceBodies[0].component = 0;
+    cryo::TriangleMesh component;
+    component.positions = {0,0,0,0.016f,0.030f,0.0008f};
+    cachedPlate.bodies = {component};
+    const auto firstOffer = cachedVoxelAdvisorCard(cache,cachedPlate,1,{}).applyVoxelSize;
+    cachedPlate.bodies[0].positions.back() = 0.0006f;
+    check(cachedVoxelAdvisorCard(cache,cachedPlate,1,{}).applyVoxelSize == firstOffer,
+          "advisor cache does not rescan tagged mesh positions on unchanged frames");
+    check(cachedVoxelAdvisorCard(cache,cachedPlate,2,{}).applyVoxelSize < firstOffer,
+          "input revision refreshes tagged bounds and recommendation");
+    cachedPlate.running = true;
+    check(!cachedVoxelAdvisorCard(cache,cachedPlate,2,{}).visible,
+          "advisor cache invalidates when solve starts without a new input revision");
+    cachedPlate.running = false;
+    check(cachedVoxelAdvisorCard(cache,cachedPlate,2,{}).visible,
+          "advisor cache restores the offer after solve ends");
+    check(!cachedVoxelAdvisorCard(cache,cachedPlate,2,2).visible &&
+          cachedVoxelAdvisorCard(cache,cachedPlate,3,2).visible,
+          "advisor cache honors dismissal and the next edit");
+    const std::weak_ptr<const cryo::TriangleMesh> oldOwner = cachedPlate.mesh;
+    cachedPlate.mesh = std::make_shared<cryo::TriangleMesh>();
+    cachedPlate.bodies[0].positions.back() = 0.0008f;
+    check(oldOwner.expired(),"advisor cache never retains an old imported mesh");
+    check(cachedVoxelAdvisorCard(cache,cachedPlate,3,2).applyVoxelSize == firstOffer,
+          "new document mesh owner refreshes a reused input revision");
   }
 
+  {
+    const float geom = plateRowCellWidth(8, 10, kLoadMapFieldWidthPx, 6, 20);
+    const float depth = plateRowCellWidth(32, 10, kLoadMapFieldWidthPx, 6, 20);
+    const std::vector<float> row{geom, geom, depth, geom, geom, geom};
+    check(plateRowWrapPlan(340, 10, row) == std::vector<int>({0,0,1,1,2,2}),
+          "region fields at 340: x/y, depth/w, d/h remain reachable");
+    check(plateRowWrapPlan(400, 10, row) == std::vector<int>({0,0,0,1,1,1}),
+          "region fields at 400: x/y/depth, w/d/h remain reachable");
+    check(depth < 340 && geom < 340, "every region field fits minimum panel width");
+  }
+  {
+    // F32/F47: the region header row (id 120, watts = 80 field + 6 gap + "W", dup, remove) and
+    // the Q6 advisor's button pair, measured as the editors measure them (DejaVu 15 px advances
+    // "W" 15, "dup" 29, "remove" 57, "Use 0.125 mm" 110, "Keep 0.125 mm" 120; FramePadding.x 4;
+    // ItemSpacing.x 8).
+    const float wattsCell = plateRowCellWidth(0, 0, 80, 6, 15);
+    const float dupCell = plateSmallButtonWidth(29, 4);
+    const float removeCell = plateSmallButtonWidth(57, 4);
+    check(wattsCell == 101 && dupCell == 37 && removeCell == 65,
+          "SmallButton cells are text + 2 FramePadding; watts is field + gap + suffix");
+    const std::vector<float> header{120, wattsCell, dupCell, removeCell};
+    check(plateRowWrapPlan(340, 8, header) == std::vector<int>({0,0,0,1}),
+          "region header at 340: remove wraps instead of clipping past the edge");
+    check(plateRowWrapPlan(400, 8, header) == std::vector<int>({0,0,0,0}),
+          "region header at 400: one line");
+    const std::vector<float> advisor{plateSmallButtonWidth(110, 4), plateSmallButtonWidth(120, 4)};
+    check(plateRowWrapPlan(340, 8, advisor) == std::vector<int>({0,0}) &&
+              plateRowWrapPlan(400, 8, advisor) == std::vector<int>({0,0}),
+          "Q6 advisor buttons share a line at both widths");
+    // The measurement is what moves "Keep" down when the pair cannot share a line; the old
+    // unmeasured SameLine kept it on the line and clipped it.
+    check(plateRowWrapPlan(240, 8, advisor) == std::vector<int>({0,1}),
+          "Q6 advisor: a pair wider than the line wraps the second button");
+    for (const float cell : {120.0f, wattsCell, dupCell, removeCell, advisor[0], advisor[1]})
+      check(cell < 340, "every header and advisor cell fits the minimum panel width");
+  }
+  {
+    // F43: the closed Geometry combo shows the not-placed suffix, so it is sized from its label
+    // (DejaVu 15 px advances: "Analytic box" 92.6, "Assembly component 0" 176.2, plus " (not
+    // placed)" 271.9, "Geometry" 74.8; FramePadding.x 4; frame height 21; ItemSpacing.x 8).
+    const auto near = [](float a, float b) { return a - b < 0.01f && b - a < 0.01f; };
+    const float placedW = plateComboWidth(190, 176.2f, 4, 21);
+    const float notPlacedW = plateComboWidth(190, 271.9f, 4, 21);
+    check(plateComboWidth(190, 92.6f, 4, 21) == 190.0f,
+          "a short label keeps the 190 px floor");
+    check(near(placedW, 205.2f) && near(notPlacedW, 300.9f),
+          "the combo is the label text + 2 FramePadding + the arrow button");
+    // The old fixed 190 px left 190 - 21 (arrow) - 4 (left pad) = 165 px of text: it clipped even
+    // the plain label, and the suffix that carries the not-placed state always.
+    check(176.2f > 190.0f - 21.0f - 4.0f && 271.9f > 190.0f - 21.0f - 4.0f &&
+              placedW - 21.0f - 8.0f >= 176.2f && notPlacedW - 21.0f - 8.0f >= 271.9f,
+          "a fixed 190 px clips both labels; the measured width shows them whole");
+    check(plateRowWrapPlan(340, 8, {74.8f, notPlacedW}) == std::vector<int>({0, 1}) &&
+              plateRowWrapPlan(400, 8, {74.8f, notPlacedW}) == std::vector<int>({0, 0}) &&
+              plateRowWrapPlan(340, 8, {74.8f, placedW}) == std::vector<int>({0, 0}),
+          "Geometry row: the wide not-placed combo wraps below its label at 340, not at 400");
+    check(notPlacedW < 340, "the widest combo still fits the minimum panel width");
+  }
+  {
+    // F43: a tagged component that will not be placed says so before the solve.
+    cryo::app::PlateLabState tagPlate;
+    cryo::TriangleMesh part;
+    part.positions = {0, 0, 0, 0.01f, 0, 0, 0, 0.01f, 0};
+    tagPlate.bodies = {part, part};
+    tagPlate.meshImport.hiddenBodies = {1};
+    const auto tagged = [](const char* id, std::optional<int> component) {
+      cryo::SourceBodySpec b;
+      b.id = id;
+      b.component = component;
+      return b;
+    };
+    tagPlate.sourceBodies = {tagged("a", 0), tagged("b", 0), tagged("c", 1), tagged("d", 5),
+                          tagged("e", std::nullopt)};
+    const std::string em = "\xE2\x80\x94";
+    check(!sourceBodyComponentNote(tagPlate, 0) && sourceBodyGeometryLabel(tagPlate, 0) ==
+                                                    "Assembly component 0",
+          "a resolved, first-tagged component has no note");
+    check(sourceBodyComponentNote(tagPlate, 1) ==
+              std::optional<std::string>("Body \"b\" tags component 0, already tagged by \"a\" " +
+                                         em + " the later body is not placed and its power is "
+                                         "dropped (SOURCE_BODY_OVERLAP).") &&
+              sourceBodyGeometryLabel(tagPlate, 1) == "Assembly component 0 (not placed)",
+          "a doubly tagged component names the earlier body");
+    check(sourceBodyComponentNote(tagPlate, 2) ==
+              std::optional<std::string>("Body \"c\": component 1 (listed as Body 2 in Geometry) "
+                                         "is hidden " + em +
+                                         " it is not placed and its power is dropped "
+                                         "(SOURCE_BODY_COMPONENT_UNRESOLVED). Show it in Geometry "
+                                         "or select Analytic box."),
+          "a hidden component is named, with the Geometry card's 1-based row name");
+    // C13: the pointer must match what the Geometry card actually lists for that part (the
+    // card's rows are 0-based component N labelled "Body N+1"), so compare against the real rows.
+    {
+      PlateBodyPresentationCache cardCache;
+      const auto rawImport = std::make_shared<const cryo::TriangleMesh>(part);
+      const auto& cardRows = presentPlateBodyRowsCached(cardCache, rawImport, tagPlate.bodies,
+                                                        tagPlate.meshImport);
+      check(cardRows.size() == 2 && cardRows[1].label == geometryBodyLabel(1) &&
+                cardRows[1].label == "Body 2" && !cardRows[1].visible,
+            "the Geometry card's row for hidden component 1 is 'Body 2', hidden");
+      const std::string note = sourceBodyComponentNote(tagPlate, 2).value_or("");
+      check(note.find("(listed as " + cardRows[1].label + " in Geometry)") != std::string::npos &&
+                note.find("Body 1 in Geometry") == std::string::npos,
+            "the hidden-component note names the card's own label for that part");
+    }
+    check(sourceBodyComponentNote(tagPlate, 3) ==
+              std::optional<std::string>("Body \"d\" names assembly component 5, which the "
+                                         "current import does not have " + em +
+                                         " it is not placed and its power is dropped "
+                                         "(SOURCE_BODY_COMPONENT_UNRESOLVED). Re-import the "
+                                         "assembly or select Analytic box.") &&
+              sourceBodyGeometryLabel(tagPlate, 3) == "Assembly component 5 (not placed)",
+          "a component the import does not have is named");
+    check(!sourceBodyComponentNote(tagPlate, 4) &&
+              sourceBodyGeometryLabel(tagPlate, 4) == "Analytic box",
+          "an analytic body has no component note");
+    check(sourceBodyComponentChoice(tagPlate, 4, 0) == "Component 0 (tagged by \"a\")" &&
+              sourceBodyComponentChoice(tagPlate, 0, 0) == "Component 0 (tagged by \"b\")" &&
+              sourceBodyComponentChoice(tagPlate, 4, 1) == "Component 1 (hidden) (tagged by \"c\")",
+          "combo entries show hidden and already-tagged components");
+    // Analytic box now HIDES the component and hangs the box from the plate underside; the
+    // hint says so, and the hidden combo entry says choosing it shows the component again.
+    check(std::string(sourceBodyComponentBoundsNote()) ==
+              "Dimensions show the component bounds. Analytic box hides the component and hangs "
+              "a box of these dimensions from the plate underside (a component above the plate "
+              "moves beneath it); selecting the component again restores it.",
+          "component bounds note pinned");
+    check(!sourceBodyComponentChoiceNote(tagPlate, 0) &&
+              sourceBodyComponentChoiceNote(tagPlate, 1) ==
+                  std::optional<std::string>(
+                      "Hidden in Geometry (listed as Body 2). Selecting it shows the component "
+                      "again.") &&
+              !sourceBodyComponentChoiceNote(tagPlate, 7),
+          "only a hidden component's combo entry carries the shows-it-again note");
+    tagPlate.bodies.clear();  // a mesh replace clears the split; the tag survives
+    check(sourceBodyComponentNote(tagPlate, 0).has_value(),
+          "a cleared import leaves the tagged body unresolved");
+  }
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

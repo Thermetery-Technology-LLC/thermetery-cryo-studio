@@ -238,7 +238,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       ImGui::EndTable();
     }
   } else {
-    hintText("No mesh loaded. Import an STL (base at z-min carries the heat load).");
+    hintText(noPlateGeometryHint(st));
   }
 
   if (st.plate.expectedMeshName.has_value()) {

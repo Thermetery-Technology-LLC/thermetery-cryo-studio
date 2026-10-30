@@ -589,7 +589,9 @@ class AppState {
   void loadPlateDesignPreset(const std::string& id);
   /// STL-import entry (web importPlateMesh): keeps the current meshImport when `name`
   /// matches expectedMeshName or the current meshName (a saved design's transforms re-apply
-  /// on re-import of its named STL), else resets meshImport to defaults; derives via
+  /// on re-import of its named STL), else resets meshImport to defaults and clears every
+  /// source body's `component` tag (E14/M4: the old split indices name nothing in a different
+  /// mesh, so a tagged body falls back to its analytic box); derives via
   /// deriveImportedMesh; routes the merged mesh through the setPlateMesh invariants
   /// (triangles/bounds from the MERGED mesh — zeros/nullopt when everything is hidden, the
   /// no-mesh runPlate guard then applies). Clears a matching expectedMeshName hint.
@@ -597,8 +599,18 @@ class AppState {
   /// Web setMeshImport: sanitizeMeshImport field rules on the merged patch, then re-derive
   /// from rawImport when present (the re-derivation also resets result — the merged solve
   /// mesh changed); without rawImport stores the settings only (they apply at the next
-  /// import) and leaves the current mesh untouched.
+  /// import) and leaves the current mesh untouched. A changed hidden list also carries the
+  /// side-face loads with the plate's bottom bbox plane (carrySideLoadsWithDatum, D-E14-7).
   void setMeshImport(const MeshImportSettings& next);
+  /// Refresh the plate-only mesh/datum after component tagging (or a tag-driven hide/show): a
+  /// re-derive from rawImport with the current meshImport. Keeps imported component indices
+  /// stable; does not advance the input revision itself.
+  void refreshSourceBodyGeometry();
+  /// E14 (D-E14-18, refuse loudly): a live import can leave NO plate geometry although a mesh is
+  /// loaded — every visible component hidden or tagged as a source body. plateInput() is then
+  /// nullopt exactly as with no mesh, so the run surfaces show THIS reason instead of "load a
+  /// mesh". Empty when a plate mesh exists or nothing was imported.
+  std::string emptyPlateImportReason() const;
   /// Pure plate-input derivation used by beginRunPlate and direct truth-table tests.
   std::optional<PlateSimInput> plateInput() const;
   /// runPlate phase 1: nullopt when no mesh or another job owns the worker. Sets running +
@@ -615,7 +627,7 @@ class AppState {
 
   /// Tcoolant actually used by the plate sim (cycle low-stage Te or manual).
   double effectiveTcoolant() const;
-  /// Total power of the current load map, W.
+  /// Total power of the current load map, W: rects plus source bodies (totalPlatePower).
   double totalLoad() const;
   /// E1: assemble the solver-facing ChannelFlowSpec from the UI state and the cycle result.
   /// nullopt when disabled, ports unset, or the source is unavailable.
@@ -689,7 +701,9 @@ class AppState {
   };
   /// DesignFile::open + graph reification (graph_io) + the designFile.ts/designAdoption.ts load rules (plate
   /// patch, expectedMeshName hint, ambient plausibility, counter advance, result/stale/
-  /// selection reset). The opened document becomes the new backing document.
+  /// selection reset). The opened document becomes the new backing document. With a live import
+  /// whose name differs from the file's meshName the file's source-body `component` tags are
+  /// released (the importPlateMesh rule, other door): they index a different mesh.
   LoadResult loadDesign(const std::string& json);
 
  private:
