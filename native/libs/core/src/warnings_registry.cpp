@@ -328,6 +328,9 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"LOOP_SINK_INCAPABLE", {kCrit}, "native coupled/secondary_loop.cpp"},         // UA → 0 / the sink cannot reject the authored load inside the table band; refuse before any solve (M3: also a cycle that does not solve at an iterate)
       // ---- E15/M3 fromCycle sink (D-E15-7(c)/10): the Builder's thermal Evaporator is the sink.
       {"SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR", {kCrit}, "native coupled/secondary_loop.cpp"},  // the cold loop's absorber is a DX cold plate (imposed load); refuse before any solve
+      // ---- E15/M4 pump curve + the absolute-pressure floor (D-E15-8; same TU, same reachability rule).
+      {"PUMP_CURVE_NO_INTERSECTION", {kCrit}, "native coupled/secondary_loop.cpp"},   // the fixed-40 bisection saw no sign change of ΔP_pump − ΔP_sys inside the bracket; refuse (last probe reported)
+      {"LOOP_PRESSURE_BELOW_FLOOR", {kCrit}, "native coupled/secondary_loop.cpp"},    // a loop state's absolute pressure at or below 0 Pa (drops exceed the pump discharge datum); post-solve refusal
       {"COOLANT_FLUID_UNKNOWN", {kCrit}, "native coolant_table.cpp"},          // name not in HEOS / INCOMP / the registry
       {"COOLANT_FRACTION_OUT_OF_RANGE", {kCrit}, "native coolant_table.cpp"},  // INCOMP mass fraction outside CoolProp's fitted [xmin, xmax]
       {"COOLANT_TABLE_INVALID", {kCrit}, "native coolant_table.cpp"},          // rho/k/cp <= 0 or non-finite inside the span; no usable rows

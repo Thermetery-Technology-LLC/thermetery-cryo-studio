@@ -32,3 +32,11 @@ setpoint density in the engine), `sink` setpoint 258.15 K (−15 °C, the kickof
 `COOLANT_TABLE_CEILING` (asserted by the ctest); the driver's refusal arm re-runs the design at
 184 K and requires `COOLANT_BELOW_FREEZE` first (recorded in
 `docs/design/e15-coolant-loop-status.md`).
+
+`plate-e15-loop-secondary-curve.design.json` (E15/M4, `cryostudio::plate_e2e_loop_secondary_curve`)
+is the MCA-28 % brine setpoint loop (the demo retarget: 2 × 6 m of 19 mm line, −15 °C, 200 W)
+with the fixed-flow pump replaced by a pump CURVE `\Delta P_{pump} = a_0 + a_2 \dot m^2`
+(`a_0` 135 kPa, `a_2` −187.5 kPa·s²/kg², efficiency 0.6; `volumeFlow` 5e-4 m³/s is the bisection
+seed). The operating point is the fixed-40 bisection on `\ln \dot m`; the driver also runs the
+design with `heatToFluid: true`, the 12 mm pressure-floor trial on the setpoint fixture
+(`LOOP_PRESSURE_BELOW_FLOOR`) and a 10 Pa shutoff-head refusal (`PUMP_CURVE_NO_INTERSECTION`).

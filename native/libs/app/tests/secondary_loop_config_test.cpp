@@ -396,15 +396,27 @@ void inletAndBlocker() {
                   "the setpoint or evaporator-UA sink)"),
           "blocker: fromCycle sink", s.loopRunBlocker().value_or("<none>"));
     s.plate.loop->sink->kind = SinkKind::Setpoint;
+    // E15/M4: the curve pump is admitted once its shape is valid; pump heat needs the curve.
     s.plate.loop->pump->kind = PumpKind::Curve;
     check(s.loopRunBlocker() ==
-              std::optional<std::string>("pump curve lands in E15/M4 — pick the fixed-flow pump"),
-          "blocker: pump curve", s.loopRunBlocker().value_or("<none>"));
-    s.plate.loop->pump->kind = PumpKind::FixedFlow;
-    s.plate.loop->pump->heatToFluid = true;
+              std::optional<std::string>("pump curve needs a positive shutoff head a0"),
+          "blocker: pump curve without a0", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->pump->a0 = 135000.0;
+    s.plate.loop->pump->a2 = 1.0;
     check(s.loopRunBlocker() ==
-              std::optional<std::string>("pump heat to the fluid lands in E15/M4 — clear heatToFluid"),
-          "blocker: pump heat", s.loopRunBlocker().value_or("<none>"));
+              std::optional<std::string>("pump curve must be non-increasing (a1 <= 0, a2 <= 0)"),
+          "blocker: rising pump curve", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->pump->a2 = -187500.0;
+    s.plate.loop->pump->heatToFluid = true;
+    check(!s.loopRunBlocker().has_value(), "blocker: a valid curve pump with pump heat runs",
+          s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->pump->a0.reset();
+    s.plate.loop->pump->a2.reset();
+    s.plate.loop->pump->kind = PumpKind::FixedFlow;
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>(
+                  "pump heat to the fluid needs the pump curve — clear heatToFluid"),
+          "blocker: pump heat on a fixed-flow pump", s.loopRunBlocker().value_or("<none>"));
     s.plate.loop->pump->heatToFluid = false;
     s.plate.loop->pump->volumeFlow.reset();
     check(s.loopRunBlocker() == std::optional<std::string>("fixed-flow pump needs mdot or volumeFlow"),

@@ -1117,6 +1117,25 @@ if(CRYO_BUILD_TESTS)
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
     endif()
 
+    # E15/M4 (D-E15-8): the pump-curve CLI gate — the MCA-28 % brine setpoint loop with a pump
+    # curve (fixed-40 bisection on ln ṁ), thread byte-replay 1 vs 4 + rerun, the cost pin
+    # (plateSolves == 40), the pump-heat arm, the 12 mm pressure-floor trial on the setpoint
+    # fixture and the shutoff-head refusal (plate_e2e_loop_secondary_curve.cmake).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_curve.cmake")
+      add_test(NAME "cryostudio::plate_e2e_loop_secondary_curve"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-curve.design.json"
+                       "-DSETPOINT=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_curve_t1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_curve_t4.json"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_curve.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_secondary_curve" PROPERTIES
+        LABELS "app;coolprop"
+        TIMEOUT 900
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endif()
+
     # E15/M0 (D-E15-16): the coolant-fluid CLI gate — the MEG-30 % single-phase channels fixture
     # through the store path with the authored CoolantFluidSpec, thread byte-replay 1 vs 4 and the
     # dome-less warning shape (plate_e2e_coolant.cmake).

@@ -463,6 +463,12 @@ nlohmann::json canonicalPlateLoopResultJson(const cryo::PlateLoopResult& result)
                                     {"COP", s.cycle->COP},     {"massFlow", s.cycle->massFlow},
                                     {"cycleSolves", s.cycle->cycleSolves}};
     }
+    // E15/M4: pump heat (IFF heatToFluid) and the curve pump's operating point (IFF curve).
+    if (s.pumpOutlet.has_value()) sec["pumpOutlet"] = coolantStateJson(*s.pumpOutlet);
+    if (s.pumpHeatW.has_value()) sec["pumpHeatW"] = *s.pumpHeatW;
+    if (s.pumpCurveDP.has_value()) sec["pumpCurveDP"] = *s.pumpCurveDP;
+    if (s.pumpCurveResidual.has_value()) sec["pumpCurveResidual"] = *s.pumpCurveResidual;
+    if (s.pumpCurveIterations.has_value()) sec["pumpCurveIterations"] = *s.pumpCurveIterations;
     json["secondary"] = std::move(sec);
   }
   return json;

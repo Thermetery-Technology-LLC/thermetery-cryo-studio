@@ -380,6 +380,18 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // gains a fromCycle emitter (a cycle that does not solve at an iterate). NATIVE_ENGINE_VERSION
 // stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0 and PLATE_LOOP_ENGINE_VERSION
 // stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
+//
+// (NO BUMP) E15/M4 PUMP CURVE, OPERATING POINT, PUMP HEAT, PRESSURE FLOOR (2026-10-31,
+// e15/epsilon, D-E15-8 — recorded in BOTH ledgers per D-E15-12; the loop ledger's own entry
+// sits at cryo/plate_loop.hpp). This file is textually UNTOUCHED by M4 apart from this entry:
+// the fixed-40 bisection on ln ṁ, pump heat (`heatToFluid`, curve pump only) and the
+// absolute-pressure floor live in libs/coupled/src/secondary_loop.cpp and the five new
+// SecondaryLoopResult optionals are present IFF a curve pump / pump heat is authored. The
+// fixed-flow path runs the M1–M3 arithmetic in their order, so every committed loop fixture
+// dumps SHA-identical before and after (docs/design/e15-coolant-loop-status.md, M4). New warning
+// codes PUMP_CURVE_NO_INTERSECTION{crit} and LOOP_PRESSURE_BELOW_FLOOR{crit} are registered.
+// NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0 and
+// PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):

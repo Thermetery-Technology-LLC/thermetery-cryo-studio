@@ -680,13 +680,19 @@ void gateRefusals() {
   }
   {
     cryo::PlateLoopSpec spec = base();
-    spec.secondary->pump->kind = cryo::PumpKind::Curve;
-    checkRefusal("pump curve (M4)", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    spec.secondary->pump->kind = cryo::PumpKind::Curve;  // E15/M4: the curve's own shape rules
+    checkRefusal("pump curve without a0", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    spec.secondary->pump->a0 = 1e5;
+    spec.secondary->pump->a2 = 10.0;
+    checkRefusal("pump curve rising (a2 > 0)", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    spec.secondary->pump->a2.reset();
+    spec.secondary->pump->a1 = 1.0;
+    checkRefusal("pump curve rising (a1 > 0)", spec, tablesOf(t), "LOOP_SPEC_INVALID");
   }
-  {
+  {  // E15/M4 (recorded deviation): pump heat needs the curve; the fixed-flow pump refuses it
     cryo::PlateLoopSpec spec = base();
     spec.secondary->pump->heatToFluid = true;
-    checkRefusal("pump heat (M4)", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    checkRefusal("pump heat on a fixed-flow pump", spec, tablesOf(t), "LOOP_SPEC_INVALID");
   }
   {
     cryo::PlateLoopSpec spec = base();
@@ -1062,7 +1068,7 @@ void checkSinkLawAndClosure(const std::string& what, const cryo::PlateLoopResult
   check(std::fabs(s.sinkDuty - law) <= 1e-9 * s.sinkDuty,
         what + ": sinkDuty == (1 - e^{-UA/C}) C (T_ret - T_sat) to 1e-9 rel",
         f17(s.sinkDuty) + " vs " + f17(law));
-  const double ledger = r.totalDuty + qGains;  // W_pump,fluid = 0 until M4
+  const double ledger = r.totalDuty + qGains;  // W_pump,fluid = 0 (fixed-flow pump: no pump heat)
   check(std::fabs(s.sinkDuty - ledger) <= 1e-6 * ledger,
         what + ": sinkDuty == totalDuty + Σ q_gain to 1e-6 rel", f17(s.sinkDuty) + " vs " + f17(ledger));
   check(s.closureConverged, what + ": closureConverged", "");
@@ -1820,6 +1826,245 @@ void gateFromCycleReal(cryo::PropsAPI& props) {
 
 }  // namespace
 
+// --------------------------------------------------------------------------------------------
+// (m) E15/M4 — the pump curve, the operating point, pump heat, the absolute-pressure floor.
+//     The synthetic table has constant ρ and μ, so the system curve (2 × 6 m of 12 mm line; the
+//     E0 mock books no manifold ΔP) is a pure function of ṁ and the heat-on / heat-off runs
+//     share their operating point bit for bit.
+// --------------------------------------------------------------------------------------------
+cryo::PlateLoopSpec curveLoopSpec(const cryo::LiquidPropTable& t, cryo::PumpSpec pump,
+                                  double pressure = 2e5, int branches = 1) {
+  cryo::PlateLoopSpec spec;
+  spec.inlet = inletAt(0.05, 300.0, t, pressure);
+  for (int b = 0; b < branches; b++) {
+    const std::string id = "b" + std::to_string(b + 1);
+    spec.branches.push_back(branchOf(id, {stationOf(id + "s1", samplePlateBase(200))}));
+  }
+  cryo::SecondaryLoopSpec sec = setpointSecondary(300.0);
+  cryo::SecondaryLinesSpec lines;
+  lines.supply = lineOf(6.0, 0.012);
+  lines.ret = lineOf(6.0, 0.012);
+  sec.lines = lines;
+  sec.pump = pump;
+  spec.secondary = sec;
+  return spec;
+}
+
+cryo::PumpSpec fixedPump(double mdot) {
+  cryo::PumpSpec p;
+  p.kind = cryo::PumpKind::FixedFlow;
+  p.mdot = mdot;
+  return p;
+}
+
+cryo::PumpSpec curvePump(double a0, double a1, double a2, double seed) {
+  cryo::PumpSpec p;
+  p.kind = cryo::PumpKind::Curve;
+  p.a0 = a0;
+  if (a1 != 0.0) p.a1 = a1;
+  if (a2 != 0.0) p.a2 = a2;
+  p.mdot = seed;
+  return p;
+}
+
+/// An E0 mock that also counts its calls (the realized cost pin).
+cc::PlateLoopStationEvaluator countingE0(double power, int& calls) {
+  return [power, &calls](const cryo::PlateSimInput&, const cryo::PlateLoopTables&) {
+    ++calls;
+    cryo::PlateSimResult r;
+    r.ok = true;
+    r.totalPower = power;
+    return r;
+  };
+}
+
+void gatePumpCurve() {
+  const cryo::LiquidPropTable t = syntheticLiquidTable();
+  const double mFix = 0.1;
+  int fixedCalls = 0;
+  const cryo::PlateLoopResult fixed =
+      cc::runPlateLoopWith(curveLoopSpec(t, fixedPump(mFix)), tablesOf(t), countingE0(200, fixedCalls));
+  check(fixed.ok && fixed.secondary.has_value(), "curve: the fixed-flow reference runs",
+        fixed.error.value_or(""));
+  if (!fixed.secondary.has_value()) return;
+  const double dpFix = fixed.secondary->pumpDP;
+  check(!fixed.secondary->pumpCurveDP.has_value() && !fixed.secondary->pumpOutlet.has_value() &&
+            !fixed.secondary->pumpHeatW.has_value(),
+        "curve: a fixed-flow run carries NO M4 field (absent ⇒ byte-identical)", "");
+
+  // (i) + (v): a real curve through the system curve near ṁ = 0.1.
+  const double a0 = 1.5 * dpFix;
+  const double a2 = -(a0 - dpFix) / (mFix * mFix);
+  int curveCalls = 0;
+  const cryo::PlateLoopResult r = cc::runPlateLoopWith(
+      curveLoopSpec(t, curvePump(a0, 0.0, a2, 0.08)), tablesOf(t), countingE0(200, curveCalls));
+  check(r.ok && r.secondary.has_value(), "curve (i): ok", r.error.value_or(""));
+  if (!r.secondary.has_value()) return;
+  const cryo::SecondaryLoopResult& s = *r.secondary;
+  check(s.pumpCurveIterations == std::optional<int>(40), "curve (i): exactly 40 bisection probes",
+        std::to_string(s.pumpCurveIterations.value_or(-1)));
+  const double curveAtM = a0 + 0.0 * s.mdot + a2 * s.mdot * s.mdot;
+  check(s.pumpCurveDP.has_value() && *s.pumpCurveDP == curveAtM,
+        "curve (i): pumpCurveDP is the curve at the reported ṁ", f17(s.pumpCurveDP.value_or(0)));
+  check(s.pumpCurveResidual.has_value() && *s.pumpCurveResidual == *s.pumpCurveDP - s.pumpDP,
+        "curve (i): pumpCurveResidual == pumpCurveDP - pumpDP (realized)", "");
+  check(std::fabs(*s.pumpCurveDP - s.pumpDP) <= 1e-9 * *s.pumpCurveDP,
+        "curve (i): |ΔP_pump - ΔP_sys| <= 1e-9 ΔP_pump after exactly 40",
+        f17(*s.pumpCurveDP - s.pumpDP) + " Pa of " + f17(*s.pumpCurveDP));
+  check(r.plateSolves == 40 * fixed.plateSolves && curveCalls == 40 * fixedCalls,
+        "curve (v): plateSolves == 40 × the fixed-flow count (realized)",
+        std::to_string(r.plateSolves) + " vs 40 × " + std::to_string(fixed.plateSolves));
+  check(s.closureIterations == 1 && s.closureConverged,
+        "curve: the reported probe's setpoint closure is one evaluation", "");
+  check(!s.pumpOutlet.has_value() && !s.pumpHeatW.has_value(),
+        "curve: no pump-heat fields without heatToFluid", "");
+  std::printf("[secondary-loop] curve mdot=%s pumpDP=%s curveDP=%s residual=%s solves=%d\n",
+              f17(s.mdot).c_str(), f17(s.pumpDP).c_str(), f17(*s.pumpCurveDP).c_str(),
+              f17(*s.pumpCurveResidual).c_str(), r.plateSolves);
+
+  // (vi) rerun bit-identity.
+  {
+    const cryo::PlateLoopResult again =
+        cc::runPlateLoopWith(curveLoopSpec(t, curvePump(a0, 0.0, a2, 0.08)), tablesOf(t), e0Mock(200));
+    check(again.secondary.has_value() && sameLoopSubtree(r, again) &&
+              sameSecondary(s, *again.secondary) && again.secondary->pumpCurveDP == s.pumpCurveDP &&
+              again.secondary->pumpCurveResidual == s.pumpCurveResidual,
+          "curve (vi): rerun bit-identical", "");
+  }
+
+  // (ii) degeneracy: a flat curve at the fixed run's ΔP reproduces the fixed flow.
+  {
+    const cryo::PlateLoopResult flat =
+        cc::runPlateLoopWith(curveLoopSpec(t, curvePump(dpFix, 0.0, 0.0, mFix)), tablesOf(t),
+                             e0Mock(200));
+    check(flat.ok && flat.secondary.has_value(), "curve (ii): flat curve ok", flat.error.value_or(""));
+    if (flat.secondary.has_value()) {
+      const double mStar = flat.secondary->mdot;
+      check(std::fabs(mStar - mFix) <= 1e-9 * mFix, "curve (ii): ṁ* within 1e-9 rel of the fixed flow",
+            f17(mStar));
+      // Bit-equal ṁ: author the realized ṁ* as a fixed flow; every station block must match.
+      cryo::PlateLoopResult ref = cc::runPlateLoopWith(curveLoopSpec(t, fixedPump(mStar)),
+                                                       tablesOf(t), e0Mock(200));
+      check(ref.secondary.has_value() && ref.secondary->mdot == mStar,
+            "curve (ii): the fixed-flow rerun at ṁ* runs at ṁ* bit for bit", "");
+      ref.plateSolves = flat.plateSolves;  // the cost differs by design (40 ×)
+      check(ref.secondary.has_value() && sameLoopSubtree(ref, flat) &&
+                sameSecondary(*ref.secondary, *flat.secondary) &&
+                sameWarningsVerbatim(ref.warnings, flat.warnings),
+            "curve (ii): every station block and the secondary block BYTE-IDENTICAL at bit-equal ṁ",
+            "");
+    }
+  }
+
+  // (iii) pump heat: h after the pump rises by EXACTLY W_shaft/ṁ, the sink duty by W_shaft.
+  {
+    cryo::PumpSpec hp = curvePump(a0, 0.0, a2, 0.08);
+    hp.heatToFluid = true;
+    hp.efficiency = 0.5;
+    cryo::PumpSpec cp0 = curvePump(a0, 0.0, a2, 0.08);
+    cp0.efficiency = 0.5;
+    const cryo::PlateLoopResult off = cc::runPlateLoopWith(curveLoopSpec(t, cp0), tablesOf(t), e0Mock(200));
+    const cryo::PlateLoopResult on = cc::runPlateLoopWith(curveLoopSpec(t, hp), tablesOf(t), e0Mock(200));
+    check(on.ok && on.secondary.has_value() && off.secondary.has_value(), "curve (iii): pump-heat run ok",
+          on.error.value_or(""));
+    if (on.secondary.has_value() && off.secondary.has_value()) {
+      const cryo::SecondaryLoopResult& h = *on.secondary;
+      check(h.pumpOutlet.has_value() && h.pumpHeatW.has_value(),
+            "curve (iii): pumpOutlet + pumpHeatW present IFF heatToFluid", "");
+      if (h.pumpOutlet.has_value() && h.pumpHeatW.has_value()) {
+        check(*h.pumpHeatW == (h.mdot * *h.pumpCurveDP / 1000.0) / 0.5,
+              "curve (iii): pumpHeatW == ṁ ΔP_pump(ṁ) / (ρ η) off the curve head (==)", f17(*h.pumpHeatW));
+        check(h.pumpOutlet->enthalpy == h.chillerOut.enthalpy + *h.pumpHeatW / h.mdot,
+              "curve (iii): h after the pump == h_chillerOut + W_shaft / ṁ (==)", "");
+        check(h.pumpOutlet->pressure == h.pumpDischargeP,
+              "curve (iii): the pump outlet sits at the discharge datum", "");
+        check(std::fabs(h.pumpOutlet->temperature - (300.0 + *h.pumpHeatW / (h.mdot * 4000.0))) <= 1e-9,
+              "curve (iii): T after the pump = T_set + W/(ṁ cp) on the constant-cp fluid",
+              f17(h.pumpOutlet->temperature));
+        check(std::fabs(*h.pumpHeatW - h.pumpShaftW) <= 1e-9 * h.pumpShaftW,
+              "curve (iii): the curve-head shaft power == the system-sum shaft power to 1e-9", "");
+        check(h.mdot == off.secondary->mdot,
+              "curve (iii): constant ρ, μ ⇒ the heat-on operating point is the heat-off one bit for bit", "");
+        const double dDuty = h.sinkDuty - off.secondary->sinkDuty;
+        check(std::fabs(dDuty - *h.pumpHeatW) <= 1e-9 * h.sinkDuty,
+              "curve (iii): the sink duty rises by the pump heat (closure tolerance)",
+              f17(dDuty) + " vs " + f17(*h.pumpHeatW));
+        std::printf("[secondary-loop] pump heat W=%s dDuty=%s Tpump=%s\n", f17(*h.pumpHeatW).c_str(),
+                    f17(dDuty).c_str(), f17(h.pumpOutlet->temperature).c_str());
+      }
+    }
+  }
+
+  // (iv) no intersection: a 1 Pa shutoff head under the system curve at every probed flow.
+  {
+    const cryo::PlateLoopResult r4 = cc::runPlateLoopWith(
+        curveLoopSpec(t, curvePump(1.0, 0.0, 0.0, mFix)), tablesOf(t), e0Mock(200));
+    check(!r4.ok && !r4.warnings.empty() && r4.warnings.front().code == "PUMP_CURVE_NO_INTERSECTION",
+          "curve (iv): a system curve above shutoff head refuses with PUMP_CURVE_NO_INTERSECTION first",
+          r4.warnings.empty() ? "<none>" : r4.warnings.front().code);
+    check(r4.error.has_value() && *r4.error == r4.warnings.front().message && r4.plateSolves == 40 &&
+              r4.secondary.has_value() && r4.secondary->pumpCurveIterations == std::optional<int>(40),
+          "curve (iv): the refusal keeps the last probe (secondary present, 40 solves)", "");
+    // The other side: a flat curve above the system everywhere up to the bracket top (a 1 GPa
+    // discharge datum keeps every probe above the pressure floor).
+    const cryo::PlateLoopResult r5 = cc::runPlateLoopWith(
+        curveLoopSpec(t, curvePump(1e12, 0.0, 0.0, mFix), 1e9), tablesOf(t), e0Mock(200));
+    check(!r5.ok && !r5.warnings.empty() && r5.warnings.front().code == "PUMP_CURVE_NO_INTERSECTION",
+          "curve (iv'): a pump above the system at the bracket top refuses too",
+          r5.warnings.empty() ? "<none>" : r5.warnings.front().code);
+    // At the 200 kPa datum the same pump drives every high probe's manifold inlet below the
+    // floor: those probes read as "too much flow" and the search ends on the floor refusal.
+    const cryo::PlateLoopResult r6 = cc::runPlateLoopWith(
+        curveLoopSpec(t, curvePump(1e12, 0.0, 0.0, mFix)), tablesOf(t), e0Mock(200));
+    check(!r6.ok && !r6.warnings.empty() && r6.warnings.front().code == "LOOP_PRESSURE_BELOW_FLOOR" &&
+              r6.secondary.has_value() && !r6.secondary->pumpCurveResidual.has_value() &&
+              r6.secondary->pumpCurveIterations == std::optional<int>(40),
+          "curve (iv''): an infeasible head ends on the pressure-floor refusal (no residual)",
+          r6.warnings.empty() ? "<none>" : r6.warnings.front().code);
+  }
+
+  // Two branches: the warm-started split still meets the curve.
+  {
+    const cryo::PlateLoopResult r2 = cc::runPlateLoopWith(
+        curveLoopSpec(t, curvePump(a0, 0.0, a2, 0.08), 2e5, 2), tablesOf(t), e0Mock(200));
+    check(r2.ok && r2.secondary.has_value() && r2.secondary->pumpCurveDP.has_value() &&
+              std::fabs(*r2.secondary->pumpCurveResidual) <= 1e-9 * *r2.secondary->pumpCurveDP,
+          "curve: two branches (warm-started split) meet the curve", r2.error.value_or(""));
+  }
+
+  // The absolute-pressure floor (the M4 guard): drops above the discharge datum refuse.
+  {
+    const cryo::PlateLoopResult ref =
+        cc::runPlateLoopWith(curveLoopSpec(t, fixedPump(0.3)), tablesOf(t), e0Mock(200));
+    check(ref.ok && ref.secondary.has_value(), "pressure floor: the 0.3 kg/s reference runs", "");
+    if (!ref.secondary.has_value()) return;
+    const double dSup = ref.secondary->lineDrops.supply;
+    const double dRet = ref.secondary->lineDrops.ret;
+    // Post-solve: the manifold inlet stays positive, the return goes negative.
+    const cryo::PlateLoopResult p = cc::runPlateLoopWith(
+        curveLoopSpec(t, fixedPump(0.3), dSup + 0.5 * dRet), tablesOf(t), e0Mock(200));
+    check(!p.ok && countCode(p.warnings, "LOOP_PRESSURE_BELOW_FLOOR") == 1 && p.secondary.has_value() &&
+              p.secondary->ret.pressure < 0 && p.secondary->supply.pressure > 0 &&
+              p.secondary->closureConverged && p.plateSolves == 1,
+          "pressure floor: a negative return pressure refuses post-solve (converged, then refused)",
+          p.secondary.has_value() ? f17(p.secondary->ret.pressure) : "<no secondary>");
+    check(p.error.has_value() && *p.error == p.warnings.back().message,
+          "pressure floor: error names the floor row", p.error.value_or(""));
+    // Pre-manifold: the supply line alone crosses the floor — refused before any solve, the
+    // supply side kept (the shipped lane's own inlet refusal never surfaces).
+    const cryo::PlateLoopResult q = cc::runPlateLoopWith(
+        curveLoopSpec(t, fixedPump(0.3), 0.5 * dSup), tablesOf(t), e0Mock(200));
+    check(!q.ok && q.plateSolves == 0 && !q.warnings.empty() &&
+              q.warnings.front().code == "LOOP_PRESSURE_BELOW_FLOOR" &&
+              countCode(q.warnings, "LOOP_SPEC_INVALID") == 0 && q.secondary.has_value() &&
+              q.secondary->supply.pressure < 0 && !q.secondary->closureConverged,
+          "pressure floor: a manifold inlet below the floor refuses before the manifold",
+          q.warnings.empty() ? "<none>" : q.warnings.front().code);
+    check(countCode(fixed.warnings, "LOOP_PRESSURE_BELOW_FLOOR") == 0,
+          "pressure floor: a positive-pressure loop carries no floor row", "");
+  }
+}
+
 int main() {
   // (a)-(h): the synthetic table; (a) solves the real sample plate on the CPU engine.
   gateDegenerateIdentity();
@@ -1834,6 +2079,8 @@ int main() {
   gateEvaporatorUA();
   // (l): E15/M3 — the fromCycle sink on an injected analytic cycle.
   gateFromCycleSynthetic();
+  // (m): E15/M4 — the pump curve, pump heat, the pressure floor.
+  gatePumpCurve();
 
   // (i)-(j): REAL CoolProp tables; (l) real: the R404A demo chiller.
   const std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();

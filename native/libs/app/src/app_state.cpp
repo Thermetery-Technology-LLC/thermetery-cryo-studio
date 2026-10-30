@@ -2388,13 +2388,19 @@ std::optional<std::string> AppState::loopRunBlocker() const {
       }
     }
     if (ui.pump.has_value()) {
-      if (ui.pump->kind == PumpKind::Curve) {
-        return std::string("pump curve lands in E15/M4 — pick the fixed-flow pump");
+      // E15/M4 (D-E15-8): the curve pump runs; its mdot / volumeFlow is the bisection seed
+      // (optional — absent, the authored inlet ṁ seeds it). Pump heat needs the curve.
+      const bool curve = ui.pump->kind == PumpKind::Curve;
+      if (curve && !(ui.pump->a0.has_value() && *ui.pump->a0 > 0)) {
+        return std::string("pump curve needs a positive shutoff head a0");
       }
-      if (ui.pump->heatToFluid.value_or(false)) {
-        return std::string("pump heat to the fluid lands in E15/M4 — clear heatToFluid");
+      if (curve && (ui.pump->a1.value_or(0.0) > 0 || ui.pump->a2.value_or(0.0) > 0)) {
+        return std::string("pump curve must be non-increasing (a1 <= 0, a2 <= 0)");
       }
-      if (!ui.pump->mdot.has_value() && !ui.pump->volumeFlow.has_value()) {
+      if (!curve && ui.pump->heatToFluid.value_or(false)) {
+        return std::string("pump heat to the fluid needs the pump curve — clear heatToFluid");
+      }
+      if (!curve && !ui.pump->mdot.has_value() && !ui.pump->volumeFlow.has_value()) {
         return std::string("fixed-flow pump needs mdot or volumeFlow");
       }
       if (ui.pump->mdot.has_value() && ui.pump->volumeFlow.has_value()) {

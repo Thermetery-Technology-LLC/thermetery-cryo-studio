@@ -66,6 +66,19 @@ namespace cryo {
 /// load minus 5 K; solver_thread.cpp), carried in `inlet.temperature`.
 /// `SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR`{crit} is registered. PLATE_LOOP_ENGINE_VERSION stays
 /// plate-loop-0.1.0.
+///
+/// (NO BUMP) E15/M4 PUMP CURVE, OPERATING POINT, PUMP HEAT, PRESSURE FLOOR (2026-10-31,
+/// e15/epsilon, D-E15-8). SecondaryLoopResult gains FIVE trailing optionals: `pumpOutlet` /
+/// `pumpHeatW` present IFF `pump.heatToFluid == true` (curve pump only), `pumpCurveDP` /
+/// `pumpCurveResidual` / `pumpCurveIterations` present IFF `pump.kind == curve` (the residual is
+/// absent when the reported probe refused before the manifold). The fixed-flow path is ONE call
+/// of the extracted closure (`closeLoopAt`, the M1–M3 arithmetic in the M1–M3 order; the pump
+/// discharge is the suction state verbatim without pump heat), so the three E15 demo dumps and
+/// both E13 loop fixtures stay SHA-identical (bb192849…d415a8, 6b895503…564988, 5b66a929…b0f4ca,
+/// 43c38881…397f, 55ba4737…89e0, re-read on the gating box). New codes
+/// `PUMP_CURVE_NO_INTERSECTION`{crit} and `LOOP_PRESSURE_BELOW_FLOOR`{crit}; the floor fires only
+/// on a state at or below 0 Pa absolute, which no committed fixture reaches.
+/// PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0.
 inline constexpr const char* PLATE_LOOP_ENGINE_VERSION = "plate-loop-0.1.0";
 
 /// One fluid, one phase per loop. Supercritical is P2b (refused at the app boundary).
@@ -210,9 +223,12 @@ inline constexpr const char* toString(PumpKind k) {
 
 /// D-E15-8. `fixedFlow` (M1): `mdot` kg/s, OR `volumeFlow` m³/s converted ONCE at the sink
 /// setpoint density off the table's low knot; neither ⇒ the authored `inlet.mdotTotal`. `curve`
-/// (M4): `\Delta P_{pump}(\dot m) = a_0 + a_1 \dot m + a_2 \dot m^2`. `efficiency` scales the
-/// reported shaft power (absent ⇒ 1). `heatToFluid` is PERSISTED at M1 and refused when true
-/// (owner Q3, 2026-10-30: pump heat lands with the curve in M4).
+/// (M4): `\Delta P_{pump}(\dot m) = a_0 + a_1 \dot m + a_2 \dot m^2` (`a_0 > 0`, `a_1, a_2 \leq 0`,
+/// absent ⇒ 0), intersected with the system curve by a fixed-40 bisection on `\ln \dot m`; its
+/// `mdot` / `volumeFlow` (or `inlet.mdotTotal`) is the bracket SEED. `efficiency` scales the
+/// shaft power (absent ⇒ 1). `heatToFluid = true` (M4) adds the shaft power to the fluid at the
+/// pump — admitted on the curve pump only (a fixed-flow pump's head is the system's, known only
+/// after the pass; refused there, recorded).
 struct PumpSpec {
   PumpKind kind{PumpKind::FixedFlow};
   std::optional<double> mdot;
@@ -396,6 +412,23 @@ struct SecondaryLoopResult {
   /// refrigerant, above it on a glide blend whose cycle residual uses the mid-glide saturation
   /// temperature (R404A: 0.271 vs 0.216 on the demo), and not bounded by 1 at a small approach.
   std::optional<SecondaryCycleSink> cycle;
+  /// E15/M4 (D-E15-8): pump heat, present IFF the pump authors `heatToFluid = true` (a curve
+  /// pump — the head is known from the curve BEFORE the pass). `pumpHeatW` is the shaft power
+  /// added to the fluid, `\dot m\,\Delta P_{pump}(\dot m) / (\rho(T_{chillerOut})\,\eta)` with the
+  /// CURVE head (equal to `pumpShaftW`, which reads the system sum, to the operating-point
+  /// residual); `pumpOutlet` is the pump discharge state, `h = h_{chillerOut} + pumpHeatW/\dot m`
+  /// exactly, at `pumpDischargeP` — the supply line's inlet.
+  std::optional<CoolantState> pumpOutlet;
+  std::optional<double> pumpHeatW;
+  /// E15/M4 (D-E15-8): the curve pump's operating point, present IFF `pump.kind == curve`. The
+  /// returned run IS the last of `pumpCurveIterations` (== 40, fixed) bisection probes on
+  /// `\ln \dot m`; `pumpCurveDP` is `\Delta P_{pump}(\dot m)` off the curve at that probe's
+  /// `mdot`, `pumpCurveResidual` is `pumpCurveDP - pumpDP` (Pa, signed: the pump curve minus the
+  /// system curve at the reported flow; ABSENT when the reported probe refused before the
+  /// manifold — its supply line alone took the manifold inlet below the pressure floor).
+  std::optional<double> pumpCurveDP;
+  std::optional<double> pumpCurveResidual;
+  std::optional<int> pumpCurveIterations;
 };
 
 struct PlateLoopResult {
