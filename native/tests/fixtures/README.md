@@ -23,10 +23,12 @@ loop-of-plates designs (`cryostudio::plate_e2e_loop_{parallel,series}`); their
 `--dump-plate-loop-json` SHA-256 is the absent-⇒-byte-identical proof every E15 lane re-reads.
 
 `plate-e15-loop-secondary-setpoint.design.json` (E15/M1, `cryostudio::plate_e2e_loop_secondary_setpoint`)
-is the M0 MEG-30 % channels plate on a SECONDARY coolant loop: `plate.loop` carries the four
-D-E15-11 sub-objects after `inlet` — `fluid` INCOMP MEG 30 %, `lines` 2 × 6 m of 12 mm tube,
-`pump` fixed flow at 20 L/min (`volumeFlow` 3.3333e-4 m³/s, converted at the setpoint density
-in the engine), `sink` setpoint 263.15 K (−10 °C). The kickoff's −15 °C demo setpoint sits
-BELOW the fluid's realized freeze point (258.574 K) and refuses with `COOLANT_BELOW_FREEZE`;
-the committed fixture sits 4.58 K above it so the ctest can require `ok=1` and still exercise
-`COOLANT_FREEZE_MARGIN` (recorded in `docs/design/e15-coolant-loop-status.md`).
+is the M0 channels plate on a SECONDARY coolant loop: `plate.loop` carries the four D-E15-11
+sub-objects after `inlet` — `fluid` library IPA (owner decision 2026-10-30: "IPA for the ease of
+mind so that freeze point isn't a blocker for the demo"; `freezeT` 184 K), `lines` 2 × 6 m of
+12 mm tube, `pump` fixed flow at 20 L/min (`volumeFlow` 3.3333e-4 m³/s, converted at the
+setpoint density in the engine), `sink` setpoint 258.15 K (−15 °C, the kickoff's demo). The
+200 W plate wall crosses IPA's 300 K validity ceiling, so the station carries
+`COOLANT_TABLE_CEILING` (asserted by the ctest); the driver's refusal arm re-runs the design at
+184 K and requires `COOLANT_BELOW_FREEZE` first (recorded in
+`docs/design/e15-coolant-loop-status.md`).

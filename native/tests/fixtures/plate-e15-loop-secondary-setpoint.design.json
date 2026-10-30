@@ -18,7 +18,7 @@
     },
     "hCoolant": 5000,
     "TcoolantMode": "manual",
-    "TcoolantManual": 263.15,
+    "TcoolantManual": 258.15,
     "wettedMode": "internalChannels",
     "floodLevel": 0.5,
     "voxelSize": 0.001,
@@ -80,12 +80,11 @@
         "mdotTotal": 0.02,
         "pressure": 200000,
         "quality": 0.2,
-        "temperature": 263.15
+        "temperature": 258.15
       },
       "fluid": {
-        "kind": "incomp",
-        "name": "MEG",
-        "massFraction": 0.3
+        "kind": "library",
+        "name": "IPA"
       },
       "lines": {
         "supply": {
@@ -103,7 +102,7 @@
       },
       "sink": {
         "kind": "setpoint",
-        "supplyT": 263.15
+        "supplyT": 258.15
       }
     },
     "meshName": "Sample cold plate (procedural)",
@@ -147,11 +146,10 @@
       },
       "correlation": "gungorWinterton",
       "phase": "singlePhase",
-      "inletTemperature": 263.15,
+      "inletTemperature": 258.15,
       "fluid": {
-        "kind": "incomp",
-        "name": "MEG",
-        "massFraction": 0.3
+        "kind": "library",
+        "name": "IPA"
       }
     }
   }

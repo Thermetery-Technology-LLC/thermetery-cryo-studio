@@ -139,6 +139,7 @@ int runPlateE2eCommand(const Options& opts) {
     // Sequential, no cancel predicate — a CLI run is the deterministic reference path.
     cryo::PlateLoopResult loopResult =
         cryo::coupled::runPlateLoop(prep.spec, prep.tables, loopBackend.get());
+    remapLoopCoolantWarnings(prep, loopResult);  // E15/M1: no-op on a HEOS table
     for (cryo::SimWarning& w : prep.warnings) loopResult.warnings.push_back(std::move(w));
     auto shared = std::make_shared<cryo::PlateLoopResult>(std::move(loopResult));
     app.finishRunPlateLoop(loopToken, shared);

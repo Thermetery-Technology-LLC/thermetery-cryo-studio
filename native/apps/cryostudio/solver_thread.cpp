@@ -692,12 +692,23 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
     }
     out.spec.inlet.enthalpy = table->h.front();  // the :278 rule — T(h_in) = T_in at the low knot
     out.tables.liquid = std::move(table);
+    out.coolantDomeless = secondary && build.domeless;
     out.ok = true;
     return out;
   } catch (const std::exception& err) {
     out.tables = cryo::PlateLoopTables{};
     out.ok = false;
     return refuse(std::string("preparePlateLoopRun('") + inlet.fluid + "'): " + err.what());
+  }
+}
+
+void remapLoopCoolantWarnings(const PlateLoopPrepResult& prep, cryo::PlateLoopResult& result) {
+  if (!prep.coolantDomeless || !prep.tables.liquid.has_value()) return;
+  PlatePrepResult shim;
+  shim.liquidTable = prep.tables.liquid;
+  shim.coolantDomeless = true;
+  for (cryo::PlateLoopBranchResult& b : result.branches) {
+    for (cryo::PlateLoopStationResult& st : b.stations) remapCoolantWarnings(shim, st.plate.warnings);
   }
 }
 #endif  // CRYO_HAVE_COOLPROP
@@ -1462,6 +1473,7 @@ void SolverThread::run() {
         } else {
           cryo::PlateLoopResult res = cryo::coupled::runPlateLoop(
               prep.spec, prep.tables, conductionBackend(), onProgress, shouldCancel);
+          remapLoopCoolantWarnings(prep, res);  // E15/M1: no-op on a HEOS table
           // Prep warnings ride AFTER the lane's own (the prepareChannelsRun append discipline).
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
           publishEngineDesc();

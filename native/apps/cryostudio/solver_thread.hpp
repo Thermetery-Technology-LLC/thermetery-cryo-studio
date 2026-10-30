@@ -189,8 +189,16 @@ struct PlateLoopPrepResult {
   cryo::PlateLoopTables tables;
   std::vector<cryo::SimWarning> warnings;    ///< LOOP_TABLE_MISSING (critical) on failure.
   bool ok{false};
+  /// E15/M1: the loop's liquid table is dome-less (`Tsat` is a validity ceiling) — set by the
+  /// secondary-loop prep from the builder's verdict; false on every pre-E15 path. Declared LAST.
+  bool coolantDomeless{false};
 };
 PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::PlateLoopSpec& spec);
+
+// E15/M1: the loop twin of remapCoolantWarnings — applied to EVERY station's own `plate.warnings`
+// (never hoisted) at both seams after runPlateLoop, a no-op unless prep.coolantDomeless (the
+// shipped HEOS loop tables keep their bytes). The loop-level LOOP_* rows are untouched.
+void remapLoopCoolantWarnings(const PlateLoopPrepResult& prep, cryo::PlateLoopResult& result);
 #endif  // CRYO_HAVE_COOLPROP
 
 class SolverThread {

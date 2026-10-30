@@ -2,12 +2,14 @@
 # plate_e2e_loop_secondary.cmake — driver for the E15/M1 secondary-loop CLI gate
 # (cryostudio::plate_e2e_loop_secondary_setpoint).
 #
-# Runs the MEG-30 % setpoint-sink loop fixture through the store path (loadDesign →
+# Runs the library-IPA setpoint-sink loop fixture (owner decision 2026-10-30: IPA so the freeze
+# point is not a blocker for the headline demo at -15 C) through the store path (loadDesign →
 # beginRunPlateLoop → preparePlateLoopRun with the loop's own fluid → runPlateLoop → the
 # secondary driver → finishRunPlateLoop) at CRYO_HOST_THREADS=1 / --cpu-threads 1 and =4 / 4 and
 # byte-compares the canonical loop dumps (acceptance (x): thread byte-replay), then asserts the
-# dump's shape: the `secondary` block is present with closureIterations 1, the fluid is the INCOMP
-# display name, no SP_BOILING_ONSET / SP_HIGH_EXIT_DT leaked (dome-less table). Requires EXE and
+# dump's shape: the `secondary` block is present with closureIterations 1, the fluid is the library
+# name, no SP_BOILING_ONSET / SP_HIGH_EXIT_DT leaked (dome-less table: the 300 K IPA ceiling is
+# crossed by the 200 W plate and must surface as COOLANT_TABLE_CEILING on the station). Requires EXE and
 # FIXTURE; OUT1/OUT2 are the two dump paths.
 # ============================================================================================
 if(NOT EXE OR NOT FIXTURE)
@@ -49,28 +51,30 @@ endif()
 if(NOT dump MATCHES "\"closureConverged\":true")
   message(FATAL_ERROR "plate_e2e_loop_secondary: closureConverged is not true")
 endif()
-if(NOT dump MATCHES "INCOMP::MEG-30%")
-  message(FATAL_ERROR "plate_e2e_loop_secondary: the dump does not name INCOMP::MEG-30%")
+if(NOT dump MATCHES "\"fluid\":\"IPA\"")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the dump does not name the library fluid IPA")
 endif()
 if(dump MATCHES "SP_BOILING_ONSET")
   message(FATAL_ERROR "plate_e2e_loop_secondary: SP_BOILING_ONSET leaked onto a dome-less table")
 endif()
-if(dump MATCHES "COOLANT_BELOW_FREEZE")
-  message(FATAL_ERROR "plate_e2e_loop_secondary: the committed fixture must sit above the freeze point")
+if(dump MATCHES "SP_HIGH_EXIT_DT")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: SP_HIGH_EXIT_DT leaked onto a dome-less table")
 endif()
-if(NOT dump MATCHES "COOLANT_FREEZE_MARGIN")
-  message(FATAL_ERROR "plate_e2e_loop_secondary: the fixture sits inside the 5 K band and must raise COOLANT_FREEZE_MARGIN")
+if(NOT dump MATCHES "COOLANT_TABLE_CEILING")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the 200 W plate crosses IPA's 300 K validity ceiling and must raise COOLANT_TABLE_CEILING on the station")
 endif()
-if(NOT dump MATCHES "\"freezeT\":258\.57")
-  message(FATAL_ERROR "plate_e2e_loop_secondary: the INCOMP table's freezeT (258.57 K) is not in the dump")
+if(dump MATCHES "COOLANT_BELOW_FREEZE" OR dump MATCHES "COOLANT_FREEZE_MARGIN")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: no freeze row may fire 74 K above IPA's freeze point")
+endif()
+if(NOT dump MATCHES "\"freezeT\":184\.0")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the library table's freezeT (184 K) is not in the dump")
 endif()
 
-# The freeze REFUSAL arm: the same design with the setpoint at the kickoff's -15 C (258.15 K,
-# below the realized freeze point) must refuse at the prep with COOLANT_BELOW_FREEZE named FIRST
-# (the builder's COOLANT_TABLE_CLIPPED row must not mask it).
+# The freeze REFUSAL arm: the same design with the setpoint AT IPA's freeze point (184 K) must
+# refuse at the prep with COOLANT_BELOW_FREEZE named FIRST (a builder clip row must not mask it).
 file(READ "${FIXTURE}" design)
-string(REPLACE "\"supplyT\": 263.15" "\"supplyT\": 258.15" design "${design}")
-string(REPLACE "\"temperature\": 263.15" "\"temperature\": 258.15" design "${design}")
+string(REPLACE "\"supplyT\": 258.15" "\"supplyT\": 184" design "${design}")
+string(REPLACE "\"temperature\": 258.15" "\"temperature\": 184" design "${design}")
 set(frozen "${OUT1}.frozen.design.json")
 file(WRITE "${frozen}" "${design}")
 execute_process(
@@ -79,7 +83,7 @@ execute_process(
 if(rc3 EQUAL 0)
   message(FATAL_ERROR "plate_e2e_loop_secondary: the -15 C setpoint below freezeT did not refuse")
 endif()
-if(NOT "${err3}" MATCHES "run-plate-loop: Coolant INCOMP::MEG-30%: the chiller setpoint 258.150000 K is at or below the fluid's freezing point 258.574222 K")
+if(NOT "${err3}" MATCHES "run-plate-loop: Coolant IPA: the chiller setpoint 184.000000 K is at or below the fluid's freezing point 184.000000 K")
   message(FATAL_ERROR "plate_e2e_loop_secondary: the refusal does not name COOLANT_BELOW_FREEZE first:\n${err3}")
 endif()
 string(REGEX MATCH "run-plate-loop ok=1[^\n]*" verdict "${log1}")
