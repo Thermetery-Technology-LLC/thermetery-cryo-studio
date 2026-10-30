@@ -563,12 +563,15 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
       out.ok = true;
       return out;
     }
-    // SinglePhase: the liquid table is anchored at the AUTHORED inlet temperature.
+    // SinglePhase: the liquid table is anchored at the AUTHORED inlet temperature — or, for a
+    // secondary loop (E15/M1), at the sink SETPOINT, which effectiveLoopInlet carries in the same
+    // field (the coldest state the chiller hands the pump; the supply line can only warm it).
     if (!inlet.temperature.has_value() || !std::isfinite(*inlet.temperature)) {
       return refuse("single-phase loop needs an inlet temperature");
     }
     const double Tin = *inlet.temperature;
     const double P = inlet.pressure;
+    const bool secondary = spec.secondary.has_value();
     // Σ over ALL stations of the loop (rects + bodies, finite positives): at the equal split the
     // LONGEST chain rides the whole authored power, so the span is widened by the branch count
     // rather than by one plate's rise (the kSpMinSpanK / kSpRangeMargin policy, one level up).
@@ -584,23 +587,77 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
       }
     }
     const double branchCount = static_cast<double>(std::max<std::size_t>(spec.branches.size(), 1));
-    double dTest = 0;
-    try {
-      const double cpIn = props.props("C", "T", Tin, "P", P, inlet.fluid);
-      if (inlet.mdotTotal > 0 && cpIn > 0) dTest = totalPower * branchCount / (inlet.mdotTotal * cpIn);
-    } catch (const std::exception&) {
-      // Mirror of the single-phase prep's PropsError catch — the minimum span still applies.
-    }
-    const double tHi = Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest);
-    // E15/M0: the same HEOS arm as the plain prep, by name ({coolprop, inlet.fluid}); the loop's
-    // own `fluid` object is M1 (D-E15-11).
+    // E15/M1: the loop's own `fluid` object (D-E15-11) when a secondary block is present —
+    // absent ⇒ the same HEOS arm as the plain prep, by name ({coolprop, inlet.fluid}), byte for
+    // byte (the M0 path, textually the same spec).
     cryo::CoolantFluidSpec loopFluid;
     loopFluid.name = inlet.fluid;
-    std::optional<cryo::LiquidPropTable> table =
-        cryo::buildCoolantTable(props, loopFluid, P, Tin, tHi).table;
+    if (secondary && spec.secondary->fluid.has_value()) loopFluid = *spec.secondary->fluid;
+    if (secondary && spec.secondary->lines.has_value()) {
+      // The lines' authored watts widen the span estimate with the plate power (an ambient UA
+      // term's sign is not known before the table exists; the 1.5× margin covers it).
+      const cryo::SecondaryLinesSpec& ln = *spec.secondary->lines;
+      if (ln.supply.has_value() && ln.supply->line.heatGain.has_value() &&
+          std::isfinite(*ln.supply->line.heatGain) && *ln.supply->line.heatGain > 0) {
+        totalPower += *ln.supply->line.heatGain;
+      }
+      if (ln.ret.has_value() && ln.ret->line.heatGain.has_value() &&
+          std::isfinite(*ln.ret->line.heatGain) && *ln.ret->line.heatGain > 0) {
+        totalPower += *ln.ret->line.heatGain;
+      }
+    }
+    double dTest = 0;
+    if (secondary) {
+      // The kind-aware cp read (INCOMP / library / custom go through their own doors).
+      const double cpIn = coolantCpAtInlet(props, loopFluid, Tin, P);
+      if (inlet.mdotTotal > 0 && cpIn > 0) dTest = totalPower * branchCount / (inlet.mdotTotal * cpIn);
+    } else {
+      try {
+        const double cpIn = props.props("C", "T", Tin, "P", P, inlet.fluid);
+        if (inlet.mdotTotal > 0 && cpIn > 0) dTest = totalPower * branchCount / (inlet.mdotTotal * cpIn);
+      } catch (const std::exception&) {
+        // Mirror of the single-phase prep's PropsError catch — the minimum span still applies.
+      }
+    }
+    const double tHi = Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest);
+    cryo::CoolantTableBuild build = cryo::buildCoolantTable(props, loopFluid, P, Tin, tHi);
+    if (secondary) {
+      // The builder's own rows (COOLANT_* refusals and clips) ride on the loop result.
+      for (cryo::SimWarning& w : build.warnings) out.warnings.push_back(std::move(w));
+      build.warnings.clear();
+    }
+    std::optional<cryo::LiquidPropTable> table = std::move(build.table);
     if (!table.has_value()) {
       return refuse(std::string("preparePlateLoopRun('") + inlet.fluid +
                     "'): the liquid property table could not be built");
+    }
+    if (secondary) {
+      // E15/M1 (D-E15-3): a setpoint at or below the fluid's freezing point refuses HERE, before
+      // the anchor check — a freezeT-clipped table floor would otherwise read as "cannot anchor"
+      // when the honest answer is "frozen". The driver repeats the check for a hand-built table.
+      // The refusal row goes FIRST: the mailbox / CLI name `warnings.front()` as the reason, and
+      // a builder clip (COOLANT_TABLE_CLIPPED, already appended) must not mask it.
+      if (table->freezeT.has_value() && Tin <= *table->freezeT) {
+        out.ok = false;
+        out.warnings.insert(
+            out.warnings.begin(),
+            {cryo::COOLANT_BELOW_FREEZE, cryo::WarningSeverity::Critical,
+             "Coolant " + table->fluid + ": the chiller setpoint " + std::to_string(Tin) +
+                 " K is at or below the fluid's freezing point " +
+                 std::to_string(*table->freezeT) + " K — the loop would be frozen."});
+        return out;
+      }
+      if (table->T.front() != Tin || Tin > table->T.back()) {
+        out.ok = false;
+        out.warnings.insert(
+            out.warnings.begin(),
+            {cryo::COOLANT_TABLE_INVALID, cryo::WarningSeverity::Critical,
+             "Coolant " + table->fluid + ": the chiller setpoint " + std::to_string(Tin) +
+                 " K is not the floor of the usable table span [" +
+                 std::to_string(table->T.front()) + ", " + std::to_string(table->T.back()) +
+                 "] K — the loop cannot be anchored."});
+        return out;
+      }
     }
     out.spec.inlet.enthalpy = table->h.front();  // the :278 rule — T(h_in) = T_in at the low knot
     out.tables.liquid = std::move(table);

@@ -39,7 +39,19 @@ struct PlateLoopUI {
   cryo::E0Reference e0Reference{cryo::E0Reference::Inlet};
   /// Branch-major, size branches·stationsPerBranch; EMPTY ⇒ every scale 1 (the canonical form).
   std::vector<double> powerScales;
+  // E15/M1 (D-E15-11): the secondary-loop sub-objects, persisted as `plate.loop.{fluid, lines,
+  // pump, sink}` AFTER `inlet` and before `e0Reference`, each present-IFF authored and adopted
+  // ALL-OR-NOTHING on load (one malformed member drops THAT sub-object only). `sink` present ⇒
+  // the run carries `PlateLoopSpec::secondary` (the sink closes the loop); the authored manual
+  // inlet keys persist regardless and are SHADOWED by the derived state. Declared LAST.
+  std::optional<cryo::CoolantFluidSpec> fluid;
+  std::optional<cryo::SecondaryLinesSpec> lines;
+  std::optional<cryo::PumpSpec> pump;
+  std::optional<cryo::SinkSpec> sink;
 };
+
+/// E15/M1: the loop runs as a SECONDARY coolant loop IFF a sink is authored (D-E15-11).
+inline bool loopHasSecondary(const PlateLoopUI& ui) { return ui.sink.has_value(); }
 
 inline constexpr int kLoopMaxBranches = 16;
 inline constexpr int kLoopMaxStationsPerBranch = 8;

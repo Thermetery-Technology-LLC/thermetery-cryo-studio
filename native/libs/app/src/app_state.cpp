@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "coolant_fluid_json.hpp"  // E15/M0: coolantFluidSpecToOjson (channels.fluid)
+#include "secondary_loop_json.hpp"  // E15/M1: plate.loop.{lines, pump, sink} parse / write
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
 #include "cryo/app/loadmap.hpp"     // totalPlatePower, carrySideLoadsWithDatum
@@ -346,6 +347,13 @@ std::optional<PlateLoopUI> parseLoopConfig(const ojson& l) {
     }
     ui.powerScales = canonicalPowerScales(std::move(ui.powerScales));
   }
+  // E15/M1 (D-E15-11): the four secondary sub-objects, each adopted ALL-OR-NOTHING — one
+  // malformed member drops THAT sub-object only (the ihsBlock rule, chosen over the E13
+  // whole-block drop so a malformed pump never erases an authored fluid).
+  if (l.contains("fluid")) ui.fluid = cryo::parseCoolantFluidSpec(l["fluid"]);
+  if (l.contains("lines")) ui.lines = cryo::parseSecondaryLinesSpec(l["lines"]);
+  if (l.contains("pump")) ui.pump = cryo::parsePumpSpec(l["pump"]);
+  if (l.contains("sink")) ui.sink = cryo::parseSinkSpec(l["sink"]);
   return ui;
 }
 
@@ -368,6 +376,12 @@ ojson loopToOjson(const PlateLoopUI& ui) {
   in["quality"] = ui.qualityManual;
   in["temperature"] = ui.temperatureManual;
   j["inlet"] = std::move(in);
+  // E15/M1 (D-E15-11): fluid / lines / pump / sink after `inlet`, before `e0Reference`, each
+  // present-IFF authored.
+  if (ui.fluid.has_value()) j["fluid"] = coolantFluidSpecToOjson(*ui.fluid);
+  if (ui.lines.has_value()) j["lines"] = cryo::secondaryLinesSpecToOjson(*ui.lines);
+  if (ui.pump.has_value()) j["pump"] = cryo::pumpSpecToOjson(*ui.pump);
+  if (ui.sink.has_value()) j["sink"] = cryo::sinkSpecToOjson(*ui.sink);
   if (ui.e0Reference == cryo::E0Reference::Mean) j["e0Reference"] = "mean";
   const std::vector<double> scales = canonicalPowerScales(ui.powerScales);
   if (!scales.empty()) {
@@ -2242,6 +2256,21 @@ std::optional<PlateLoopInlet> AppState::effectiveLoopInlet() const {
     inlet.pressure = p4->P;
     inlet.enthalpy = p4->h;
     inlet.temperature = loop.Te;
+  } else if (loopHasSecondary(ui)) {
+    // E15/M1 (D-E15-1/11): the secondary loop DERIVES the inlet. The authored manual keys persist
+    // but are shadowed: fluid = the loop's own fluid object (absent ⇒ the manual HEOS name),
+    // ṁ = the fixed-flow pump's mdot (a volumeFlow converts in the engine off the table's low
+    // knot; absent pump ⇒ the authored ṁ), T = the sink setpoint (the state the prep anchors the
+    // table at), P = the authored pressure read as the pump discharge datum. A secondary block
+    // is single-phase only; a two-phase manual phase is a blocker, not a derivation.
+    if (ui.phaseManual != LoopPhase::SinglePhase) return std::nullopt;
+    inlet.fluid = ui.fluid.has_value() ? coolantFluidName(*ui.fluid) : ui.fluidManual;
+    inlet.phase = LoopPhase::SinglePhase;
+    inlet.mdotTotal = (ui.pump.has_value() && ui.pump->mdot.has_value()) ? *ui.pump->mdot
+                                                                            : ui.mdotManual;
+    inlet.pressure = ui.pressureManual;
+    inlet.enthalpy = 0;  // resolved by preparePlateLoopRun off the built table (at the setpoint)
+    inlet.temperature = ui.sink->supplyT.has_value() ? *ui.sink->supplyT : ui.temperatureManual;
   } else {
     inlet.fluid = ui.fluidManual;
     inlet.phase = ui.phaseManual;
@@ -2271,6 +2300,43 @@ std::optional<std::string> AppState::loopRunBlocker() const {
     return std::string(
         "loop stations must be uniform-h or channels plates — flooded pool and bath are not "
         "supported (P2b)");
+  }
+  // E15/M1 (D-E15-7/8/11/18): the secondary-loop admissions, in authoring order (sink ⇒ inlet
+  // source ⇒ phase ⇒ sink kind ⇒ pump), so the first thing named is the first thing to fix.
+  if (loopHasSecondary(*plate.loop)) {
+    const PlateLoopUI& ui = *plate.loop;
+    if (ui.source == LoopInletSource::FromCycle) {
+      return std::string(
+          "secondary loop needs a manual inlet — the chiller sink feeds the plate, not the "
+          "cycle's cold leg (pick manual, or remove the sink)");
+    }
+    if (ui.phaseManual != LoopPhase::SinglePhase) {
+      return std::string(
+          "secondary loop is single-phase only (SECONDARY_LOOP_SINGLE_PHASE_ONLY) — pick "
+          "singlePhase, or remove the sink");
+    }
+    switch (ui.sink->kind) {
+      case SinkKind::Setpoint:
+        if (!ui.sink->supplyT.has_value()) {
+          return std::string("setpoint sink needs a supply temperature (supplyT)");
+        }
+        break;
+      case SinkKind::EvaporatorUA:
+        return std::string("evaporator-UA sink lands in E15/M2 — pick the setpoint sink");
+      case SinkKind::FromCycle:
+        return std::string("from-cycle sink lands in E15/M3 — pick the setpoint sink");
+    }
+    if (ui.pump.has_value()) {
+      if (ui.pump->kind == PumpKind::Curve) {
+        return std::string("pump curve lands in E15/M4 — pick the fixed-flow pump");
+      }
+      if (ui.pump->heatToFluid.value_or(false)) {
+        return std::string("pump heat to the fluid lands in E15/M4 — clear heatToFluid");
+      }
+      if (!ui.pump->mdot.has_value() && !ui.pump->volumeFlow.has_value()) {
+        return std::string("fixed-flow pump needs mdot or volumeFlow");
+      }
+    }
   }
   if (plate.loop->source == LoopInletSource::FromCycle && !effectiveLoopInlet().has_value()) {
     return std::string(
@@ -2305,6 +2371,16 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
   spec.inlet = *inlet;
   spec.branches = instantiateLoopStations(*input, *plate.loop);
   spec.e0Reference = plate.loop->e0Reference;
+  // E15/M1 (D-E15-1): the secondary block rides IFF a sink is authored (absent ⇒ the shipped
+  // spec, byte for byte).
+  if (loopHasSecondary(*plate.loop)) {
+    SecondaryLoopSpec sec;
+    sec.fluid = plate.loop->fluid;
+    sec.lines = plate.loop->lines;
+    sec.pump = plate.loop->pump;
+    sec.sink = *plate.loop->sink;
+    spec.secondary = std::move(sec);
+  }
 
   // Per-station presentation provenance: the station's OWN scaled rects, so the junction/contact
   // rows print the powers that station ran — never the template's (the D-E13-17 rule).

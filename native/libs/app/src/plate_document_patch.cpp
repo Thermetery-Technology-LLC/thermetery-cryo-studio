@@ -359,11 +359,39 @@ void patchLoopInlet(ojson& target, const ojson& desired) {
   patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
 }
 
+// E15/M1 (D-E15-11): the four secondary sub-objects, owned members in the serializer's key order.
+void patchCoolantFluid(ojson& target, const ojson& desired);  // defined below (E15/M0)
+void patchSecondaryLine(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"length",   "innerDiameter", "bendCount", "totalBendAngle",
+                                          "heatGain", "uaAmbient",     "tAmbient"};
+  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+void patchSecondaryLines(ojson& target, const ojson& desired) {
+  OrderedPatch patch(target);
+  patch.object(desired, "supply", patchSecondaryLine);
+  patch.object(desired, "return", patchSecondaryLine);
+}
+void patchLoopPump(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"kind", "mdot", "volumeFlow", "a0",
+                                          "a1",   "a2",   "efficiency", "heatToFluid"};
+  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+void patchLoopSink(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"kind", "supplyT", "UA", "Tsat"};
+  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+
 void patchLoop(ojson& target, const ojson& desired) {
   OrderedPatch patch(target);
   static constexpr const char* kShapeKeys[] = {"enabled", "branches", "stationsPerBranch"};
   patch.members(desired, kShapeKeys, std::size(kShapeKeys));
   patch.object(desired, "inlet", patchLoopInlet);
+  // E15/M1 (D-E15-11): the secondary sub-objects sit between `inlet` and `e0Reference` — the
+  // serializer's slot, so a newly authored sink is INSERTED there (the OrderedPatch anchor rule).
+  patch.object(desired, "fluid", patchCoolantFluid);
+  patch.object(desired, "lines", patchSecondaryLines);
+  patch.object(desired, "pump", patchLoopPump);
+  patch.object(desired, "sink", patchLoopSink);
   patch.member(desired, "e0Reference");
   patch.member(desired, "powerScales");
 }

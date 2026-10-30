@@ -1064,6 +1064,22 @@ if(CRYO_BUILD_TESTS)
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
     endif()
 
+    # E15/M1 (D-E15-16): the secondary-loop CLI gate — the MEG-30 % setpoint-sink fixture through
+    # the store path with the loop's own fluid, thread byte-replay 1 vs 4 and the dump shape
+    # (plate_e2e_loop_secondary.cmake).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary.cmake")
+      add_test(NAME "cryostudio::plate_e2e_loop_secondary_setpoint"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_t1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_t4.json"
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_secondary_setpoint" PROPERTIES
+        LABELS "app;coolprop"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endif()
+
     # E15/M0 (D-E15-16): the coolant-fluid CLI gate — the MEG-30 % single-phase channels fixture
     # through the store path with the authored CoolantFluidSpec, thread byte-replay 1 vs 4 and the
     # dome-less warning shape (plate_e2e_coolant.cmake).

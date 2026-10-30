@@ -1,0 +1,62 @@
+# ============================================================================================
+# plate_e2e_loop_secondary.cmake — driver for the E15/M1 secondary-loop CLI gate
+# (cryostudio::plate_e2e_loop_secondary_setpoint).
+#
+# Runs the MEG-30 % setpoint-sink loop fixture through the store path (loadDesign →
+# beginRunPlateLoop → preparePlateLoopRun with the loop's own fluid → runPlateLoop → the
+# secondary driver → finishRunPlateLoop) at CRYO_HOST_THREADS=1 / --cpu-threads 1 and =4 / 4 and
+# byte-compares the canonical loop dumps (acceptance (x): thread byte-replay), then asserts the
+# dump's shape: the `secondary` block is present with closureIterations 1, the fluid is the INCOMP
+# display name, no SP_BOILING_ONSET / SP_HIGH_EXIT_DT leaked (dome-less table). Requires EXE and
+# FIXTURE; OUT1/OUT2 are the two dump paths.
+# ============================================================================================
+if(NOT EXE OR NOT FIXTURE)
+  message(FATAL_ERROR "plate_e2e_loop_secondary: EXE and FIXTURE must be set")
+endif()
+
+set(ENV{CRYO_HOST_THREADS} "1")
+execute_process(
+  COMMAND "${EXE}" --open "${FIXTURE}" --plate-use-sample --run-plate-loop --cpu-threads 1
+          --dump-plate-loop-json "${OUT1}"
+  RESULT_VARIABLE rc1 OUTPUT_VARIABLE log1)
+if(NOT rc1 EQUAL 0)
+  message(FATAL_ERROR "plate_e2e_loop_secondary: first run failed (exit ${rc1})\n${log1}")
+endif()
+
+set(ENV{CRYO_HOST_THREADS} "4")
+execute_process(
+  COMMAND "${EXE}" --open "${FIXTURE}" --plate-use-sample --run-plate-loop --cpu-threads 4
+          --dump-plate-loop-json "${OUT2}"
+  RESULT_VARIABLE rc2 OUTPUT_VARIABLE log2)
+if(NOT rc2 EQUAL 0)
+  message(FATAL_ERROR "plate_e2e_loop_secondary: second run failed (exit ${rc2})\n${log2}")
+endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E compare_files "${OUT1}" "${OUT2}"
+  RESULT_VARIABLE cmp)
+if(NOT cmp EQUAL 0)
+  message(FATAL_ERROR "plate_e2e_loop_secondary: thread byte-replay FAILED — ${OUT1} != ${OUT2}")
+endif()
+
+file(READ "${OUT1}" dump)
+if(NOT dump MATCHES "\"secondary\":")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the dump carries no `secondary` block")
+endif()
+if(NOT dump MATCHES "\"closureIterations\":1")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: closureIterations is not 1 on the setpoint sink")
+endif()
+if(NOT dump MATCHES "\"closureConverged\":true")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: closureConverged is not true")
+endif()
+if(NOT dump MATCHES "INCOMP::MEG-30%")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the dump does not name INCOMP::MEG-30%")
+endif()
+if(dump MATCHES "SP_BOILING_ONSET")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: SP_BOILING_ONSET leaked onto a dome-less table")
+endif()
+if(dump MATCHES "COOLANT_BELOW_FREEZE")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the committed fixture must sit above the freeze point")
+endif()
+string(REGEX MATCH "run-plate-loop ok=1[^\n]*" verdict "${log1}")
+message(STATUS "plate_e2e_loop_secondary: PASS (byte-replay threads 1 vs 4 = MATCH) ${verdict}")

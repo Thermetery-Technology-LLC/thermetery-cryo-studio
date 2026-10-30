@@ -100,6 +100,7 @@ if(CRYO_BUILD_TESTS)
       builder_layout builder_interaction plate_material plate_geometry loadmap
       voxel_advisor                     # E14 (D-E14-24)
       plate_loop_config body_material   # E13/P2 (native-only lanes; EXISTS-guarded)
+      secondary_loop_config             # E15/M1 (D-E15-11): plate.loop.{fluid,lines,pump,sink}
       # ---- N8 Workshop 3D (flat tests/<name>_test.cpp; EXISTS-guarded like the sources).
       vec_math workshop_state
       curves routeMath resolveRoute routeSync writeback defaultRoute deckHeights collision
