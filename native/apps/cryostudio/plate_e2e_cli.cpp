@@ -280,14 +280,18 @@ int runPlateE2eCommand(const Options& opts) {
           loop.Qevap + loop.Wcomp * (1.0 - loopSpec.compressor.heatLossFraction) + suctionGain;
       const double ledger = std::fabs(loop.Qcond - ledgerRhs) / std::fabs(loop.Qcond);
       // A NaN (a zero sinkDuty) compares false ⇒ FAIL: the gate is closed, never silently passed.
-      const bool seamOk = seam <= 2e-3;
+      // Swarm review (10): the seam is an invariant ONLY for a fromCycle sink (the loop was solved
+      // against THIS cycle). An evaporatorUA sink used its own UA / Tsat, so the re-solved cycle
+      // need not match its duty: the seam is printed as INFO and only the cycle ledger gates.
+      const bool coupledSink = shared->secondary.has_value() && shared->secondary->cycle.has_value();
+      const bool seamOk = !coupledSink || seam <= 2e-3;
       const bool ledgerOk = ledger <= 2e-3;
       std::printf("plate-e2e: cycle re-solve ok=1 Te=%.17g K COP=%.17g Qevap=%.17g W "
                   "sinkDuty=%.17g W supplyT=%.17g K seam=%.3e %s ledger=%.3e %s "
                   "closureIterations=%d\n",
                   loop.Te, loop.COP, loop.Qevap, sinkDuty,
                   shared->secondary.has_value() ? shared->secondary->supply.temperature : 0.0,
-                  seam, seamOk ? "OK" : "FAIL", ledger, ledgerOk ? "OK" : "FAIL",
+                  seam, !coupledSink ? "INFO" : (seamOk ? "OK" : "FAIL"), ledger, ledgerOk ? "OK" : "FAIL",
                   shared->secondary.has_value() ? shared->secondary->closureIterations : 0);
       if (!seamOk || !ledgerOk) {
         std::fprintf(stderr, "plate-e2e: FAIL — the energy invariant across the seam missed "
@@ -552,7 +556,9 @@ int runPlateE2eCommand(const Options& opts) {
     SolverThread solver;
     solver.setCpuThreadCount(opts.cpuThreads);
     if (syncBackend != nullptr) solver.setInjectedBackend(syncBackend.get());
-    solver.submitPlateAuto(*input);
+    // Swarm review (2): the authored coolant rides the async mailbox exactly as the sync prep
+    // above reads it (and as the window seam passes it).
+    solver.submitPlateAuto(*input, std::nullopt, plateRun->coolantFluid);
     std::optional<SolverThread::Done> done;
     for (int i = 0; i < 20000 && !done; ++i) {
       done = solver.takePlateAutoResult();

@@ -33,6 +33,7 @@
 #include "cryo/cycle/lineLoss.hpp"  // singlePhaseDP (the recomputation in (c))
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/sample.hpp"    // generateSamplePlate
+#include "cryo/plate/simulate.hpp"  // simulatePlate (the INCOMP in-process rerun, (n))
 #include "cryo/props.hpp"           // makeCoolPropBackend
 #include "golden.hpp"
 #include "secondary_lines.hpp"      // kLaminarRe, lineVolume
@@ -2030,17 +2031,26 @@ void gatePumpCurve() {
               r6.secondary->pumpCurveIterations == std::optional<int>(40),
           "curve (iv''): an infeasible head refuses at the floor boundary, never an operating point",
           r6.warnings.empty() ? "<none>" : r6.warnings.front().code);
-    // The floor-boundary guard pinned directly: no return line and no manifold ΔP, so the
-    // probe just under the boundary passes every post-solve check — only the residual guard
-    // stands between it and a false ok.
-    cryo::PlateLoopSpec noRet = curveLoopSpec(t, curvePump(1e12, 0.0, 0.0, mFix));
+    // The floor-boundary residual guard pinned directly (swarm review (3)/(6)): no return line and
+    // no manifold ΔP, at a 210 kPa datum whose deterministic 40th probe lands just UNDER the
+    // floor boundary — it passes every post-solve check (all states positive), so only the
+    // residual guard stands between it and a false ok. (At the 200 kPa datum above, probe 40
+    // lands on the floored side and the floor row leads instead.)
+    cryo::PlateLoopSpec noRet = curveLoopSpec(t, curvePump(1e12, 0.0, 0.0, mFix), 2.1e5);
     noRet.secondary->lines->ret.reset();
     const cryo::PlateLoopResult r7 = cc::runPlateLoopWith(noRet, tablesOf(t), e0Mock(200));
     check(!r7.ok && !r7.warnings.empty() &&
-              (r7.warnings.front().code == "PUMP_CURVE_NO_INTERSECTION" ||
-               r7.warnings.front().code == "LOOP_PRESSURE_BELOW_FLOOR"),
-          "curve (iv'''): the floor boundary with no downstream drop still refuses",
-          r7.warnings.empty() ? "<ok, no warning>" : r7.warnings.front().code);
+              r7.warnings.front().code == "PUMP_CURVE_NO_INTERSECTION" &&
+              r7.warnings.front().message.find("pressure floor") != std::string::npos &&
+              r7.error.has_value() && *r7.error == r7.warnings.front().message &&
+              countCode(r7.warnings, "LOOP_PRESSURE_BELOW_FLOOR") == 0 && r7.secondary.has_value() &&
+              r7.secondary->pumpCurveResidual.has_value() &&
+              *r7.secondary->pumpCurveResidual > 1e-6 * *r7.secondary->pumpCurveDP &&
+              r7.secondary->pumpCurveIterations == std::optional<int>(40) &&
+              r7.secondary->supply.pressure > 0,
+          "curve (iv'''): the residual guard refuses a probe just under the floor boundary",
+          r7.warnings.empty() ? "<ok, no warning>"
+                              : r7.warnings.front().code + " " + r7.warnings.front().message);
   }
 
   // A LINEAR curve (a2 = 0, runout a0/−a1) with a near-zero quadratic term: the stable runout
@@ -2131,7 +2141,61 @@ void gatePumpCurve() {
           q.warnings.empty() ? "<none>" : q.warnings.front().code);
     check(countCode(fixed.warnings, "LOOP_PRESSURE_BELOW_FLOOR") == 0,
           "pressure floor: a positive-pressure loop carries no floor row", "");
+    // Swarm review (1): a station whose channel march clamped its pressure (every loop state
+    // still positive) refuses too — on a FIXED-flow pump.
+    const cc::PlateLoopStationEvaluator floored = [](const cryo::PlateSimInput&,
+                                                     const cryo::PlateLoopTables&) {
+      cryo::PlateSimResult res;
+      res.ok = true;
+      res.totalPower = 200;
+      res.warnings.push_back({"CHANNEL_MARCH_PRESSURE_FLOOR", cryo::WarningSeverity::Critical,
+                              "Channel 0: the pressure march hit its numerical floor"});
+      return res;
+    };
+    const cryo::PlateLoopResult mf =
+        cc::runPlateLoopWith(curveLoopSpec(t, fixedPump(0.1)), tablesOf(t), floored);
+    check(!mf.ok && countCode(mf.warnings, "LOOP_PRESSURE_BELOW_FLOOR") == 1 &&
+              mf.secondary.has_value() && mf.secondary->ret.pressure > 0 &&
+              mf.error.value_or("").find("channel pressure march hit its numerical floor") !=
+                  std::string::npos,
+          "pressure floor: a march-floored station refuses on a fixed-flow pump (states positive)",
+          mf.error.value_or("<no error>"));
   }
+}
+
+// --------------------------------------------------------------------------------------------
+// (n) E15 swarm review (12) — the kickoff's M0 acceptance (ix): a second IN-PROCESS INCOMP
+//     single-phase run is bit-identical. INCOMP::MEG-30% built by buildCoolantTable on REAL
+//     CoolProp, the sample plate's single-phase channels solved twice, the table REBUILT between
+//     the runs (any state cached across builds or solves would perturb the second field).
+// --------------------------------------------------------------------------------------------
+void gateIncompInProcessRerun(cryo::PropsAPI& props) {
+  const cryo::CoolantFluidSpec meg = incomp("MEG", 0.3);
+  const auto solveOnce = [&](cryo::PlateSimResult& out) -> bool {
+    const cryo::CoolantTableBuild b = cryo::buildCoolantTable(props, meg, 2e5, 293.15, 313.15);
+    if (!b.table.has_value()) return false;
+    cryo::PlateSimInput in = channelsStationInput(200);
+    in.channels->refrigerant = cryo::coolantFluidName(meg);
+    in.channels->inletTemperature = 293.15;
+    in.channels->inletEnthalpy = b.table->h.front();
+    in.channels->inletPressure = 2e5;
+    out = cp::simulatePlate(in, std::nullopt, nullptr, {}, b.table);
+    return true;
+  };
+  cryo::PlateSimResult a;
+  cryo::PlateSimResult b;
+  check(solveOnce(a) && solveOnce(b), "INCOMP rerun: both MEG-30% tables built", "");
+  check(a.ok && b.ok && a.channels.has_value() && b.channels.has_value(),
+        "INCOMP rerun: both single-phase channel solves ok", a.error.value_or(""));
+  if (!a.channels.has_value() || !b.channels.has_value()) return;
+  check(ct::bitEqualF32(a.T, b.T) && a.Tmax == b.Tmax && a.iterations == b.iterations,
+        "INCOMP rerun: the temperature field is bitEqualF32 in-process", f17(a.Tmax));
+  check(a.channels->duty == b.channels->duty &&
+            a.channels->mixedExitTemperature == b.channels->mixedExitTemperature &&
+            sameWarningsVerbatim(a.warnings, b.warnings),
+        "INCOMP rerun: duty, mixedExitTemperature and the warnings are identical", "");
+  std::printf("[secondary-loop] INCOMP rerun Tmax=%s duty=%s\n", f17(a.Tmax).c_str(),
+              f17(a.channels->duty).c_str());
 }
 
 int main() {
@@ -2156,5 +2220,7 @@ int main() {
   gateFreezeGuardMeg(*props);
   gateLaminarDisclosure(*props);
   gateFromCycleReal(*props);
+  // (n): swarm review (12) — the INCOMP in-process rerun.
+  gateIncompInProcessRerun(*props);
   return exitCode();
 }

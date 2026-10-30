@@ -2406,7 +2406,7 @@ std::optional<std::string> AppState::loopRunBlocker() const {
         return std::string("fixed-flow pump needs mdot or volumeFlow");
       }
       if (ui.pump->mdot.has_value() && ui.pump->volumeFlow.has_value()) {
-        return std::string("fixed-flow pump takes mdot or volumeFlow, not both");
+        return std::string("a pump takes mdot or volumeFlow, not both");
       }
       if ((ui.pump->mdot.has_value() && !(*ui.pump->mdot > 0)) ||
           (ui.pump->volumeFlow.has_value() && !(*ui.pump->volumeFlow > 0))) {

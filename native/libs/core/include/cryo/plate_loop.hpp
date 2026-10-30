@@ -77,7 +77,8 @@ namespace cryo {
 /// both E13 loop fixtures stay SHA-identical (bb192849…d415a8, 6b895503…564988, 5b66a929…b0f4ca,
 /// 43c38881…397f, 55ba4737…89e0, re-read on the gating box). New codes
 /// `PUMP_CURVE_NO_INTERSECTION`{crit} and `LOOP_PRESSURE_BELOW_FLOOR`{crit}; the floor fires only
-/// on a state at or below 0 Pa absolute, which no committed fixture reaches.
+/// on a state at or below 0 Pa absolute, which no committed fixture reaches (swarm review, 2026-10-31:
+/// also on a station whose channel march clamped its pressure — no new field, the SHAs re-read).
 /// PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0.
 inline constexpr const char* PLATE_LOOP_ENGINE_VERSION = "plate-loop-0.1.0";
 
@@ -221,8 +222,9 @@ inline constexpr const char* toString(PumpKind k) {
   return "fixedFlow";
 }
 
-/// D-E15-8. `fixedFlow` (M1): `mdot` kg/s, OR `volumeFlow` m³/s converted ONCE at the sink
-/// setpoint density off the table's low knot; neither ⇒ the authored `inlet.mdotTotal`. `curve`
+/// D-E15-8. `fixedFlow` (M1): `mdot` kg/s, OR `volumeFlow` m³/s converted ONCE at the table's
+/// low-knot density (the prep's anchor: the setpoint for a setpoint sink, `T_{sat}` for
+/// evaporatorUA, the estimated `T_e - 5` K floor for fromCycle — recorded); neither ⇒ the authored `inlet.mdotTotal`. `curve`
 /// (M4): `\Delta P_{pump}(\dot m) = a_0 + a_1 \dot m + a_2 \dot m^2` (`a_0 > 0`, `a_1, a_2 \leq 0`,
 /// absent ⇒ 0), intersected with the system curve by a fixed-40 bisection on `\ln \dot m`; its
 /// `mdot` / `volumeFlow` (or `inlet.mdotTotal`) is the bracket SEED. `efficiency` scales the
@@ -366,7 +368,8 @@ struct SecondaryLoopResult {
   CoolantState ret;         ///< Sink inlet: after the return line (key "return").
   CoolantState chillerOut;  ///< Sink outlet = pump suction (T = the setpoint verbatim).
   double mdot{0};           ///< kg/s, the pump's realized mass flow (volumeFlow converted once).
-  double sinkDuty{0};       ///< W: `\dot m (h_{ret} - h_{chillerOut})` = plate duty + line gains.
+  double sinkDuty{0};       ///< W: `\dot m (h_{ret} - h_{chillerOut})` = plate duty + line gains
+                            ///< (+ pumpHeatW when a curve pump sets heatToFluid).
   SecondaryLinePair lineDrops;            ///< Pa.
   SecondaryLinePair lineHeatGain;         ///< W into the coolant (negative = loss to ambient).
   SecondaryLinePair lineMeanTemperature;  ///< K, the fixed-two-pass mean each line's ΔP used.

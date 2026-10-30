@@ -261,6 +261,25 @@ void persistence() {
               !s.plate.loop->lines->ret.has_value(),
           "sub-object: a zero-length line with bends is well-formed; `return` stays absent");
   }
+  // E15 swarm review (9): an UNEDITED save is a true no-op on the loop block — a custom fluid
+  // authored without `name` gains no "name": "custom", and an authored "bendCount": 0 survives.
+  {
+    AppState s;
+    const std::string doc = designWithLoop(
+        R"json(, "fluid": {"kind": "custom", "T0": 300, "rho0": 1000, "cp0": 4000, "k0": 0.6, "mu0": 0.001},
+               "lines": {"supply": {"length": 6, "innerDiameter": 0.012, "bendCount": 0}},
+               "sink": {"kind": "setpoint", "supplyT": 300})json");
+    check(s.loadDesign(doc).ok && s.plate.loop.has_value() && s.plate.loop->fluid.has_value(),
+          "idempotent: the unnamed custom fluid + bendCount 0 document loads");
+    const nlohmann::ordered_json before = nlohmann::ordered_json::parse(doc);
+    const nlohmann::ordered_json after = nlohmann::ordered_json::parse(s.serializeDesign());
+    // ordered_json equality is ORDER-sensitive (ordered_map is a vector of pairs).
+    check(after.at("plate").at("loop") == before.at("plate").at("loop"),
+          "idempotent: an unedited save leaves the loop block member-for-member identical");
+    check(!after.at("plate").at("loop").at("fluid").contains("name") &&
+              after.at("plate").at("loop").at("lines").at("supply").contains("bendCount"),
+          "idempotent: no injected name, the authored bendCount 0 kept");
+  }
   // Load authority: a loop design WITHOUT the keys clears stale secondary state; presets clear.
   {
     AppState s;
@@ -424,8 +443,16 @@ void inletAndBlocker() {
     s.plate.loop->pump->volumeFlow = 3.3333333333333333e-4;
     s.plate.loop->pump->mdot = 0.3;
     check(s.loopRunBlocker() ==
-              std::optional<std::string>("fixed-flow pump takes mdot or volumeFlow, not both"),
+              std::optional<std::string>("a pump takes mdot or volumeFlow, not both"),
           "blocker: mdot and volumeFlow both", s.loopRunBlocker().value_or("<none>"));
+    // Swarm review (15): a curve pump's mdot / volumeFlow is its bisection seed — the same text.
+    s.plate.loop->pump->kind = PumpKind::Curve;
+    s.plate.loop->pump->a0 = 135000.0;
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>("a pump takes mdot or volumeFlow, not both"),
+          "blocker: a curve pump with both seeds", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->pump->kind = PumpKind::FixedFlow;
+    s.plate.loop->pump->a0.reset();
     s.plate.loop->pump->mdot.reset();
     s.plate.loop->pump->volumeFlow = 0.0;
     check(s.loopRunBlocker() == std::optional<std::string>("pump flow must be positive"),

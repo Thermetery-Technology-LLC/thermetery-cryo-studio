@@ -318,8 +318,10 @@ std::vector<cryo::SimWarning> validateSecondary(const cryo::PlateLoopSpec& spec,
                          "pump volumeFlow must be finite and positive (got " +
                              f("%.6g", *p.volumeFlow) + " m³/s)"));
       } else if (tables.liquid.has_value() && !tables.liquid->rho.empty()) {
-        // Converted ONCE at the sink setpoint density = the table's low knot (the prep anchors
-        // the table floor at the setpoint; D-E15-8 "at the SUPPLY density, once, at prep").
+        // Converted ONCE at the table's low-knot density (D-E15-8 "once, at prep"): the prep's
+        // anchor — the setpoint (setpoint sink), Tsat (evaporatorUA) or the estimated T_e − 5 K
+        // floor (fromCycle, ~0.18 % denser than the converged suction on the MCA demo; recorded,
+        // swarm review (7)). The exact pump-inlet density is a closure OUTPUT.
         mdot = *p.volumeFlow * tables.liquid->rho.front();
       }
     }
@@ -488,6 +490,19 @@ void bookSupplySide(cryo::SecondaryLoopResult& s, const detail::SecondaryLineEva
   s.laminar.supply = sup.laminar;
 }
 
+/// The first station (ascending branch / station order) whose plate result carries the
+/// channel march's CHANNEL_MARCH_PRESSURE_FLOOR row — its ΔP is clamped, not realized.
+const cryo::PlateLoopStationResult* marchFlooredStation(const cryo::PlateLoopResult& m) {
+  for (const cryo::PlateLoopBranchResult& b : m.branches) {
+    for (const cryo::PlateLoopStationResult& st : b.stations) {
+      for (const cryo::SimWarning& w : st.plate.warnings) {
+        if (w.code == "CHANNEL_MARCH_PRESSURE_FLOOR") return &st;
+      }
+    }
+  }
+  return nullptr;
+}
+
 /// Steps 4–7 of the M1 driver on a COMPLETED pass: the return side, the pump and sink ledgers,
 /// the inventory, the disclosures (laminar, clamp, freeze). Textually the M1 arithmetic.
 void finishLoop(const cryo::SecondaryLoopSpec& sec, const cryo::LiquidPropTable& table,
@@ -617,6 +632,21 @@ void finishLoop(const cryo::SecondaryLoopSpec& sec, const cryo::LiquidPropTable&
                                "loop drops (" + f("%.6g", s.pumpDP) + " Pa) exceed the pump "
                                "discharge pressure " + f("%.6g", s.pumpDischargeP) +
                                " Pa; raise the discharge pressure or widen the lines"));
+    if (r.ok) {
+      r.ok = false;
+      r.error = r.warnings.back().message;
+    }
+  } else if (const cryo::PlateLoopStationResult* fl = marchFlooredStation(r)) {
+    // Swarm review (1): a station's channel march clamps its pressure at half the station
+    // inlet (CHANNEL_MARCH_PRESSURE_FLOOR on the station) and then reports a capped ΔP with
+    // every pressure positive — the loop ledger is blind past that point, so a deficit the
+    // states cannot show refuses here too.
+    r.warnings.push_back(W("LOOP_PRESSURE_BELOW_FLOOR", kCrit,
+                           "secondary loop: station " + fl->id + "'s channel pressure march hit "
+                           "its numerical floor (half its " + f("%.6g", fl->inlet.pressure) +
+                           " Pa inlet) — its pressure drop is clamped, so the loop pressure "
+                           "ledger is not physical; raise the discharge pressure or widen the "
+                           "lines"));
     if (r.ok) {
       r.ok = false;
       r.error = r.warnings.back().message;
@@ -1051,10 +1081,13 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
         closeLoopAt(spec, tables, evaluate, onProgress, shouldCancel, cycleSink, m, pump);
     solves += run.r.plateSolves;
     lastCurveDP = *pump.curveDP;
-    if (run.supplyBelowFloor) {
-      // The supply line alone drops the manifold inlet below the pressure floor: the probe is
-      // read as "too much flow" (f <= 0). Either the operating point lies lower, or every flow
-      // at or above it is below the floor too and the reported probe carries that refusal.
+    if (run.supplyBelowFloor ||
+        (run.completed && marchFlooredStation(run.r) != nullptr)) {
+      // The supply line alone drops the manifold inlet below the pressure floor, or a station's
+      // channel march clamped its pressure (its ΔP is capped, not realized — swarm review (1)):
+      // the probe is read as "too much flow" (f <= 0). Either the operating point lies lower,
+      // or every flow at or above it is floored too and the reported probe carries that
+      // refusal (finishLoop / evaluateLoopOnce booked the LOOP_PRESSURE_BELOW_FLOOR row).
       lastF.reset();
       sawFloor = true;
       lnHi = lnMid;

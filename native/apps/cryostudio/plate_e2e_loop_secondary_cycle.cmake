@@ -87,6 +87,10 @@ endif()
 if(NOT dump MATCHES "\"fluid\":\"INCOMP::MCA-28%\"")
   message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the dump does not name the demo brine INCOMP::MCA-28%")
 endif()
+if(NOT dump MATCHES "\"freezeT\":234.17")
+  # Swarm review (14): the fromCycle table must carry the brine's freeze point like the other two.
+  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the MCA-28% table's freezeT (234.17 K) is not in the dump")
+endif()
 if(dump MATCHES "SP_BOILING_ONSET")
   message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: SP_BOILING_ONSET leaked onto a dome-less brine table")
 endif()
@@ -107,6 +111,7 @@ string(REGEX REPLACE "\"kind\": \"evaporator\",[ \t\r\n]*\"UA\": 150,[ \t\r\n]*\
 set(dx "${OUT1}.dx.design.json")
 file(WRITE "${dx}" "${design}")
 set(dxDump "${OUT1}.dx.json")
+file(REMOVE "${dxDump}")  # swarm review (5): the EXISTS check below must see THIS run
 execute_process(
   COMMAND "${EXE}" --open "${dx}" --plate-use-sample --run-plate-loop
           --dump-plate-loop-json "${dxDump}"
@@ -120,5 +125,26 @@ endif()
 if(EXISTS "${dxDump}")
   message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the DX refusal must happen before any run (a dump was written)")
 endif()
+
+# The evaporatorUA + apply arm (swarm review (10)): the same Builder graph with the loop's sink
+# set to evaporatorUA (UA 1200 W/K, Tsat 251.15 K). The apply writes the part and the cycle
+# re-solves at its OWN Te, so the seam is not an invariant here — it must print as INFO, the
+# cycle's own ledger must still gate OK, and the run must exit 0.
+file(READ "${FIXTURE}" uaSrc)
+string(REPLACE "\"kind\": \"fromCycle\"" "\"kind\": \"evaporatorUA\",\n        \"UA\": 1200,\n        \"Tsat\": 251.15" uaDesign "${uaSrc}")
+if(uaDesign STREQUAL uaSrc)
+  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the UA arm did not rewrite the sink")
+endif()
+file(WRITE "${OUT1}.ua.design.json" "${uaDesign}")
+set(ENV{CRYO_HOST_THREADS} "1")
+execute_process(
+  COMMAND "${EXE}" --open "${OUT1}.ua.design.json" --plate-use-sample --run-plate-loop --cpu-threads 1
+          --apply-loop-to-evaporator
+  RESULT_VARIABLE rc4 OUTPUT_VARIABLE log4 ERROR_VARIABLE err4)
+if(NOT rc4 EQUAL 0 OR NOT log4 MATCHES "plate-e2e: apply-loop-to-evaporator ok " OR
+   NOT log4 MATCHES "plate-e2e: cycle re-solve ok=1 .* seam=[0-9.e+-]+ INFO ledger=[0-9.e+-]+ OK ")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_cycle: the evaporatorUA apply arm did not report the seam as INFO with the ledger OK (exit ${rc4})\n${log4}\n${err4}")
+endif()
+
 string(REGEX MATCH "plate-e2e: cycle re-solve[^\n]*" verdict "${log1}")
 message(STATUS "plate_e2e_loop_secondary_cycle: PASS (byte-replay threads 1 vs 4 = MATCH, closureIterations == ${EXPECT_ITER}) ${verdict}")

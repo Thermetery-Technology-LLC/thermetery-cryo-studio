@@ -9,7 +9,9 @@
 # byte-compares the canonical loop dumps (acceptance (x): thread byte-replay), then asserts the
 # dump's shape: the `secondary` block is present with closureIterations 1, the fluid is the demo
 # brine, no SP_BOILING_ONSET / SP_HIGH_EXIT_DT leaked (dome-less table), and the 200 W plate stays
-# inside the brine's validity range (NO COOLANT_TABLE_CEILING). Requires EXE and
+# inside the brine's validity range (NO COOLANT_TABLE_CEILING). Two derived arms follow: the 230 K
+# freeze refusal, and a library-IPA rerun whose station must carry exactly one COOLANT_TABLE_CEILING
+# (the loop-station remap's positive half). Requires EXE and
 # FIXTURE; OUT1/OUT2 are the two dump paths.
 # ============================================================================================
 if(NOT EXE OR NOT FIXTURE)
@@ -86,5 +88,35 @@ endif()
 if(NOT "${err3}" MATCHES "run-plate-loop: Coolant INCOMP::MCA-28%: the chiller setpoint 230.000000 K is at or below the fluid's freezing point 234.174997 K")
   message(FATAL_ERROR "plate_e2e_loop_secondary: the refusal does not name COOLANT_BELOW_FREEZE first:\n${err3}")
 endif()
+# The loop-station ceiling REMAP arm (swarm review (4)): the same design with library IPA (300 K
+# validity ceiling, dome-less) puts the 200 W wall above the ceiling, so the station must carry
+# exactly ONE COOLANT_TABLE_CEILING and none of the dome-referenced SP_* rows — the positive half
+# of remapLoopCoolantWarnings, which the functional MCA demos never reach.
+file(READ "${FIXTURE}" ipaSrc)  # fresh: the freeze arm above rewrote `design`
+string(REPLACE "\"kind\": \"incomp\",\n        \"name\": \"MCA\",\n        \"massFraction\": 0.28" "\"kind\": \"library\",\n        \"name\": \"IPA\"" ipaDesign "${ipaSrc}")
+if(ipaDesign STREQUAL ipaSrc)
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the IPA remap arm did not rewrite the fluid")
+endif()
+set(ipa "${OUT1}.ipa.design.json")
+file(WRITE "${ipa}" "${ipaDesign}")
+file(REMOVE "${OUT1}.ipa.json")
+set(ENV{CRYO_HOST_THREADS} "1")
+execute_process(
+  COMMAND "${EXE}" --open "${ipa}" --plate-use-sample --run-plate-loop --cpu-threads 1
+          --dump-plate-loop-json "${OUT1}.ipa.json"
+  RESULT_VARIABLE rc4 OUTPUT_VARIABLE log4 ERROR_VARIABLE err4)
+if(NOT rc4 EQUAL 0 OR NOT EXISTS "${OUT1}.ipa.json")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the IPA remap arm failed (exit ${rc4})\n${log4}\n${err4}")
+endif()
+file(READ "${OUT1}.ipa.json" ipaDump)
+string(REGEX MATCHALL "\"code\":\"COOLANT_TABLE_CEILING\"" ceilings "${ipaDump}")
+list(LENGTH ceilings nCeil)
+if(NOT nCeil EQUAL 1)
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the IPA loop station must carry exactly one COOLANT_TABLE_CEILING (got ${nCeil})")
+endif()
+if(ipaDump MATCHES "SP_BOILING_ONSET" OR ipaDump MATCHES "SP_HIGH_EXIT_DT")
+  message(FATAL_ERROR "plate_e2e_loop_secondary: the loop-station remap left an SP_* dome row on the IPA table")
+endif()
+
 string(REGEX MATCH "run-plate-loop ok=1[^\n]*" verdict "${log1}")
 message(STATUS "plate_e2e_loop_secondary: PASS (byte-replay threads 1 vs 4 = MATCH) ${verdict}")

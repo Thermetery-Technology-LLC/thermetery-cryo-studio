@@ -38,6 +38,16 @@ if(NOT cmp EQUAL 0)
   message(FATAL_ERROR "plate_e2e_coolant: thread byte-replay FAILED — ${OUT1} != ${OUT2}")
 endif()
 
+# E15 swarm review (2): the plate-auto worker mailbox with the AUTHORED coolant must reproduce the
+# sync solve byte for byte (--plate-async compares the two canonical results in-process).
+set(ENV{CRYO_HOST_THREADS} "1")
+execute_process(
+  COMMAND "${EXE}" --open "${FIXTURE}" --plate-use-sample --run-plate --plate-async --cpu-threads 1
+  RESULT_VARIABLE rcA OUTPUT_VARIABLE logA ERROR_VARIABLE errA)
+if(NOT rcA EQUAL 0 OR NOT logA MATCHES "plate-e2e: async ok=1; matches sync=1")
+  message(FATAL_ERROR "plate_e2e_coolant: the async (worker) solve with the authored coolant is not byte-identical to sync (exit ${rcA})\n${logA}\n${errA}")
+endif()
+
 file(READ "${OUT1}" dump)
 if(EXPECT_CEILING)
   if(NOT dump MATCHES "COOLANT_TABLE_CEILING")

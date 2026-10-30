@@ -7,24 +7,33 @@
 # (acceptance (vi): thread byte-replay), reruns at 1 thread for bit-equality, and asserts the
 # dump's shape: the operating point after EXACTLY 40 probes, plateSolves == 40 (40 × the
 # setpoint fixed-flow run's 1, acceptance (v)), no warning at all and every pressure positive.
-# Then three arms on derived designs:
+# Then four arms on derived designs (every dump removed before its run, required after):
 #   heat     — heatToFluid: true ⇒ pumpOutlet + pumpHeatW present, still no warning;
 #   floor    — the demo-retarget trial: the SETPOINT fixture (SETPOINT) with 12 mm lines at
 #              30 L/min ⇒ LOOP_PRESSURE_BELOW_FLOOR refuses before the manifold, and at
 #              22.5 L/min ⇒ it refuses post-solve (return below 0 Pa);
-#   shutoff  — a 10 Pa shutoff head under the system curve ⇒ PUMP_CURVE_NO_INTERSECTION.
+#   shutoff  — a 10 Pa shutoff head under the system curve ⇒ PUMP_CURVE_NO_INTERSECTION;
+#   clamp    — zero-length lines at a 30 kPa discharge: the station march clamps ⇒
+#              LOOP_PRESSURE_BELOW_FLOOR (never the curve runout with ok=1).
 # Requires EXE, FIXTURE, SETPOINT; OUT1/OUT2 are the two dump paths.
 # ============================================================================================
 if(NOT EXE OR NOT FIXTURE OR NOT SETPOINT)
   message(FATAL_ERROR "plate_e2e_loop_secondary_curve: EXE, FIXTURE and SETPOINT must be set")
 endif()
 
+# Every run writes a FRESH dump (swarm review (5)): the dump path is removed first and must exist
+# afterwards, and stdout must carry the engine verdict line — a blocker / prep refusal (stderr
+# only, no dump) can never pass on a stale file from an earlier run.
 function(run_loop design threads out rc_var log_var err_var)
+  file(REMOVE "${out}")
   set(ENV{CRYO_HOST_THREADS} "${threads}")
   execute_process(
     COMMAND "${EXE}" --open "${design}" --plate-use-sample --run-plate-loop --cpu-threads ${threads}
             --dump-plate-loop-json "${out}"
     RESULT_VARIABLE rc OUTPUT_VARIABLE log ERROR_VARIABLE err)
+  if(NOT EXISTS "${out}" OR NOT log MATCHES "plate-e2e: run-plate-loop ok=[01] ")
+    message(FATAL_ERROR "plate_e2e_loop_secondary_curve: ${design} did not reach the engine and write ${out} (exit ${rc})\n${log}\n${err}")
+  endif()
   set(${rc_var} "${rc}" PARENT_SCOPE)
   set(${log_var} "${log}" PARENT_SCOPE)
   set(${err_var} "${err}" PARENT_SCOPE)
@@ -144,6 +153,32 @@ endif()
 file(READ "${OUT1}.shutoff.json" shutoffDump)
 if(NOT shutoffDump MATCHES "\"warnings\":\\[{\"code\":\"PUMP_CURVE_NO_INTERSECTION\",\"message\":\"pump curve: the system curve lies above the pump curve")
   message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the shutoff refusal does not name PUMP_CURVE_NO_INTERSECTION first:\n${err6}")
+endif()
+
+foreach(pair "5;${log5}" "6;${log6}")
+  list(GET pair 1 lg)
+  if(NOT lg MATCHES "run-plate-loop ok=0 ")
+    message(FATAL_ERROR "plate_e2e_loop_secondary_curve: a refusal arm did not refuse in the engine\n${lg}")
+  endif()
+endforeach()
+
+# clamp arm (swarm review (1)): the curve fixture with zero-length lines at a 30 kPa discharge.
+# The plate's channel march clamps its pressure at half the station inlet before the true
+# crossing (system 28.4 kPa at 0.754 kg/s, read at a 1 MPa datum), so the clamped station must
+# read as a floor hit — never the curve runout with ok=1 and zero head (the pre-fix result).
+string(REPLACE "\"length\": 6" "\"length\": 0" clampDesign "${design}")
+string(REPLACE "\"pressure\": 200000," "\"pressure\": 30000," clampDesign "${clampDesign}")
+if(clampDesign STREQUAL design)
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamp arm did not rewrite the design")
+endif()
+file(WRITE "${OUT1}.clamp.design.json" "${clampDesign}")
+run_loop("${OUT1}.clamp.design.json" 1 "${OUT1}.clamp.json" rc8 log8 err8)
+file(READ "${OUT1}.clamp.json" clampDump)
+if(rc8 EQUAL 0 OR NOT log8 MATCHES "run-plate-loop ok=0 ")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamped 30 kPa curve run did not refuse\n${log8}")
+endif()
+if(NOT clampDump MATCHES "\"warnings\":\\[{\"code\":\"LOOP_PRESSURE_BELOW_FLOOR\",\"message\":\"secondary loop: station b1s1's channel pressure march hit its numerical floor" OR clampDump MATCHES "\"mdot\":0.8485")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamped run does not lead with the march-floor refusal (or reported the curve runout)")
 endif()
 
 string(REGEX MATCH "run-plate-loop ok=1[^\n]*" verdict "${log1}")

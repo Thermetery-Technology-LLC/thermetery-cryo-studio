@@ -364,7 +364,14 @@ void patchCoolantFluid(ojson& target, const ojson& desired);  // defined below (
 void patchSecondaryLine(ojson& target, const ojson& desired) {
   static constexpr const char* kKeys[] = {"length",   "innerDiameter", "bendCount", "totalBendAngle",
                                           "heatGain", "uaAmbient",     "tAmbient"};
-  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+  // E15 swarm review (9): the writer omits a zero bendCount (the model's default); an AUTHORED
+  // `"bendCount": 0` is the same model value, so an unedited save keeps it byte for byte.
+  ojson d = desired;
+  if (!d.contains("bendCount") && target.contains("bendCount") &&
+      target["bendCount"].is_number() && target["bendCount"].get<double>() == 0.0) {
+    d["bendCount"] = target["bendCount"];
+  }
+  patchOwnedMembers(target, d, kKeys, std::size(kKeys));
 }
 void patchSecondaryLines(ojson& target, const ojson& desired) {
   OrderedPatch patch(target);
@@ -402,7 +409,14 @@ void patchCoolantFluid(ojson& target, const ojson& desired) {
   static constexpr const char* kKeys[] = {"kind", "name", "massFraction", "T0", "rho0", "rhoSlope",
                                           "cp0", "cpSlope", "k0", "kSlope", "mu0", "muLogSlope",
                                           "freezeT", "label"};
-  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+  // E15 swarm review (9): a custom fluid authored WITHOUT `name` parses to the display default
+  // "custom", which the writer always emits; an unedited save must not add the key.
+  ojson d = desired;
+  if (!target.contains("name") && d.contains("kind") && d["kind"] == "custom" &&
+      d.contains("name") && d["name"] == "custom") {
+    d.erase("name");
+  }
+  patchOwnedMembers(target, d, kKeys, std::size(kKeys));
 }
 
 void patchChannels(ojson& target, const ojson& desired) {

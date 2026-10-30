@@ -1164,14 +1164,15 @@ if(CRYO_BUILD_TESTS)
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
     # E15/M0: --check-coolant-table on the MEG-30 % spec (CoolProp lane; the ok=1 verdict with the
-    # realized freeze point is the property-source gate artefact the status table pins).
+    # realized freeze point is the property-source gate artefact the status table pins — the WHOLE
+    # verdict line is matched, Tsat, freezeT and the warning count included; swarm review (11)).
     add_test(NAME "cryostudio::coolant_table_meg30"
              COMMAND cryostudio --check-coolant-table
                      "${CMAKE_SOURCE_DIR}/tests/fixtures/coolant-meg30.fluid.json"
                      "${CMAKE_CURRENT_BINARY_DIR}/coolant_table_meg30.json")
     set_tests_properties("cryostudio::coolant_table_meg30" PROPERTIES
       LABELS "app;coolprop"
-      PASS_REGULAR_EXPRESSION "coolant-table: ok=1 fluid=INCOMP::MEG-30% n=64")
+      PASS_REGULAR_EXPRESSION "coolant-table: ok=1 fluid=INCOMP::MEG-30% n=64 Tsat=373\\.1[0-9]* freezeT=258\\.574222 warnings=1")
 
     # App-side GPU wiring gate: the SAME plate-async byte compare with --plate-backend gpu.
     # ONE GPU backend is shared by the sync solve and the SolverThread async solve (injected —
