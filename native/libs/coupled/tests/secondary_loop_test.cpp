@@ -1775,6 +1775,26 @@ void gateFromCycleReal(cryo::PropsAPI& props) {
                 f17(cp.supply.temperature).c_str(),
                 f17(ua.secondary->supply.temperature - cp.supply.temperature).c_str(),
                 f17(ua.secondary->ret.temperature - cp.ret.temperature).c_str());
+    // The discriminating check for the table-resolution reading: the COUPLED sink on the UA
+    // twin's own table (same floor, Tsat_mid — above the coupled T_e, so no clamp). With the
+    // floor shared, what remains is the coupling itself.
+    cryo::PlateLoopSpec cs2 = specAt(tsatMid, *bu.table, fromCycleSecondary(flow));
+    cs2.inlet.fluid = cryo::coolantFluidName(fluid);
+    cs2.inlet.mdotTotal = flow;
+    const cryo::PlateLoopResult coupled2 = cc::runSecondaryLoopWith(
+        cs2, tablesOf(*bu.table), e0Mock(Q), {}, {}, cc::makeCycleSinkEvaluator(machine, props));
+    check(coupled2.ok && coupled2.secondary.has_value() && coupled2.secondary->closureConverged,
+          std::string(what) + ": coupled run on the UA twin's table converges", coupled2.error.value_or(""));
+    if (coupled2.secondary.has_value()) {
+      check(std::fabs(ua.secondary->supply.temperature - coupled2.secondary->supply.temperature) <= 1e-3 &&
+                std::fabs(ua.secondary->ret.temperature - coupled2.secondary->ret.temperature) <= 1e-3,
+            std::string(what) + ": same-floor standalone vs coupled T_sup / T_ret agree within 1e-3 K",
+            f17(ua.secondary->supply.temperature) + " vs " + f17(coupled2.secondary->supply.temperature));
+      std::printf("[secondary-loop] %s (same floor): dT_sup=%s dT_ret=%s Te=%s\n", what,
+                  f17(ua.secondary->supply.temperature - coupled2.secondary->supply.temperature).c_str(),
+                  f17(ua.secondary->ret.temperature - coupled2.secondary->ret.temperature).c_str(),
+                  coupled2.secondary->cycle.has_value() ? f17(coupled2.secondary->cycle->Te).c_str() : "-");
+    }
   };
   {
     cryo::CoolantFluidSpec ethanol;
