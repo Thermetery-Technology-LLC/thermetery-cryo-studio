@@ -193,7 +193,7 @@ M1 (β), 2026-10-30 — each found against the code while the lane landed, none 
   `secondary` with `closureIterations == 1`; the driver now returns without the block when the
   manifold refused with `plateSolves == 0` (pinned).
   (3) FIXED — the prep sized the table span with the shadowed placeholder ṁ under a `volumeFlow`
-  pump; it now estimates `\dot m = \dot V ho(T_{set})` through a kind-aware density read
+  pump; it now estimates `\dot m = \dot V \rho(T_{set})` through a kind-aware density read
   (`coolantRhoAtInlet`, the cp helper's twin); the engine still converts once off the low knot.
   (4) FIXED — `inlet.temperature` and `sink.supplyT` were two authorities for one state; the
   driver refuses `LOOP_SPEC_INVALID` when they differ (pinned).
