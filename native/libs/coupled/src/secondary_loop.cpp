@@ -93,7 +93,8 @@ constexpr int kPumpBisectionIterations = 40;  ///< probes, exactly (the ARCHITEC
 /// halvings of ln(K²) = 8.3 leave the reported probe within 7.6e-12 of the root in ln ṁ.
 constexpr double kPumpBracketFactor = 64.0;
 /// A GUARD, not the acceptance tier: the 40th probe of a genuine crossing sits ~1e-11 rel off
-/// (realized); a larger residual means the sign change was not the curves meeting.
+/// (realized). Applied ONLY when the search saw a pressure-floor probe (the one spurious sign
+/// source): a B > 1 split exits on its spreadTol, so a genuine crossing may sit a split step off.
 constexpr double kPumpResidualTolRel = 1e-6;
 /// The absolute-pressure floor, Pa (no vapour-pressure column on the table; see finishLoop).
 constexpr double kPressureFloorPa = 0.0;
@@ -1039,6 +1040,7 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
   int solves = 0;
   bool sawAbove = false;  ///< a probe with f > 0 (the pump out-heads the system)
   bool sawBelow = false;  ///< a probe with f <= 0
+  bool sawFloor = false;  ///< a probe refused before the manifold (read as f <= 0)
   double lastCurveDP = 0;
   std::optional<double> lastF;  ///< absent when the probe refused before the manifold
   for (int k = 0; k < kPumpBisectionIterations; k++) {
@@ -1054,6 +1056,7 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
       // read as "too much flow" (f <= 0). Either the operating point lies lower, or every flow
       // at or above it is below the floor too and the reported probe carries that refusal.
       lastF.reset();
+      sawFloor = true;
       lnHi = lnMid;
       sawBelow = true;
       last = std::move(run);
@@ -1113,7 +1116,7 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
                       W("PUMP_CURVE_NO_INTERSECTION", kCrit, msg));
     r.ok = false;
     r.error = r.warnings.front().message;
-  } else if (!(std::fabs(*lastF) <= kPumpResidualTolRel * std::fabs(lastCurveDP))) {
+  } else if (sawFloor && !(std::fabs(*lastF) <= kPumpResidualTolRel * std::fabs(lastCurveDP))) {
     // Both signs were seen, yet the 40th probe is not on a crossing (review finding 1): the sign
     // change was a pressure-floor boundary (the probes above it never reached the manifold),
     // not the curves meeting — never reported as an operating point.
