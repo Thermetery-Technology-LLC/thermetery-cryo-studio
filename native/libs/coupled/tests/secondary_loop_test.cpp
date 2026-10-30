@@ -1289,10 +1289,65 @@ void gateEvaporatorUA() {
     check(!r.ok && r.cancelled && r.secondary.has_value() && !r.secondary->closureConverged,
           "ua cancel: cancelled mid-closure, secondary present, closureConverged false",
           r.error.value_or("<none>"));
-    check(r.secondary.has_value() && r.secondary->closureIterations >= 1 &&
-              r.secondary->closureIterations <= 2 && r.secondary->sinkCapacityRate.has_value() &&
-              !r.secondary->closureResidualK.has_value(),
-          "ua cancel: the interrupted iterate's count and C, no residual", "");
+    // The cancel is polled once before each station solve; evaluation 1 cannot converge on a
+    // 1.5× load, so the cancel always trips on evaluation 2 (`==`, review finding 8).
+    check(r.secondary.has_value() && r.secondary->closureIterations == 2 &&
+              r.secondary->sinkCapacityRate.has_value() && !r.secondary->closureResidualK.has_value(),
+          "ua cancel: interrupted on evaluation 2 with C carried and no residual",
+          r.secondary.has_value() ? std::to_string(r.secondary->closureIterations) : "<none>");
+  }
+  // (iv′) a load the capability estimate cannot see pins the return at the table CEILING:
+  //       authored 3000 W (the sink rejects 3935 W at the 350 K top, so the pre-check passes)
+  //       but the station books 5000 W (needs T_ret = 363.5 K). TfromH clamps both temperatures
+  //       to the top knot, so the TEMPERATURE residual reads 0 there — the closure must still
+  //       refuse to call that converged (review finding 1): cap hit, LOOP_CLOSURE_NOT_CONVERGED,
+  //       the clamp disclosed.
+  {
+    const double mdot = 0.05, UA = 100.0;
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(3000.0))})};
+    spec.secondary = uaSecondary(UA, Tsat, mdot);
+    const cryo::PlateLoopResult r = cc::runPlateLoopWith(spec, tablesOf(t), e0Mock(5000.0));
+    check(r.ok && r.secondary.has_value(), "ua (iv') ceiling: ok (a warning, not a refusal)",
+          r.error.value_or(""));
+    if (r.secondary.has_value()) {
+      check(!r.secondary->closureConverged && r.secondary->closureIterations == 20,
+            "ua (iv') ceiling: NOT converged at the cap (a pinned iterate is never a fixed point)",
+            std::to_string(r.secondary->closureIterations));
+      check(countCode(r.warnings, "LOOP_CLOSURE_NOT_CONVERGED") == 1 &&
+                countCode(r.warnings, "LOOP_TABLE_RANGE") == 1,
+            "ua (iv') ceiling: one LOOP_CLOSURE_NOT_CONVERGED and the clamp disclosed", "");
+      check(r.secondary->ret.clamped, "ua (iv') ceiling: the return state reports the clamp", "");
+      std::printf("[secondary-loop] ua(iv') ceiling it=%d bestRes=%s T_ret=%s h_ret=%s\n",
+                  r.secondary->closureIterations, f17(*r.secondary->closureResidualK).c_str(),
+                  f17(r.secondary->ret.temperature).c_str(), f17(r.secondary->ret.enthalpy).c_str());
+    }
+  }
+  // Signed line gains in the capability estimate: 1000 W authored with a return line LOSING
+  // 400 W is a 600 W load; a sink good for ~700 W at the ceiling must NOT refuse it.
+  {
+    const cryo::LiquidPropTable tf = syntheticLiquidTable(std::nullopt, 300);  // floor == Tsat
+    const double mdot = 0.05;  // C = 200 W/K; UA 17.5 ⇒ eps 0.0837 ⇒ 837 W at the 350 K top
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, tf);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(1000.0))})};
+    cryo::SecondaryLoopSpec sec = uaSecondary(17.5, Tsat, mdot);
+    cryo::SecondaryLinesSpec lines;
+    lines.ret = lineOf(6.0, 0.012, -400.0);
+    sec.lines = lines;
+    spec.secondary = sec;
+    const cryo::PlateLoopResult r = cc::runPlateLoopWith(spec, tablesOf(tf), e0Mock(1000.0));
+    check(r.ok && r.secondary.has_value() && r.secondary->closureConverged,
+          "ua signed gains: a 1000 W station with a 400 W losing return line runs on a 837 W sink",
+          r.error.value_or(""));
+    if (r.secondary.has_value()) {
+      check(std::fabs(r.secondary->sinkDuty - 600.0) <= 1e-6 * 600.0,
+            "ua signed gains: sinkDuty == 600 W", f17(r.secondary->sinkDuty));
+    }
+    cryo::PlateLoopSpec bad = spec;
+    bad.inlet.enthalpy += 1.0;  // not h(Tsat) off the table any more
+    checkRefusal("ua anchor: inlet.enthalpy != h(Tsat)", bad, tablesOf(tf), "LOOP_SPEC_INVALID");
   }
 }
 

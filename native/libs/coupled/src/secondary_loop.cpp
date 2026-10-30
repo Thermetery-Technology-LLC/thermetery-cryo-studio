@@ -102,9 +102,11 @@ std::optional<double> sinkAnchorT(const cryo::SinkSpec& sink) {
   return sink.kind == cryo::SinkKind::EvaporatorUA ? sink.Tsat : sink.supplyT;
 }
 
-/// Σ authored station power (rects + bodies, finite positives) + positive authored line gains —
-/// the same estimate the prep sizes the table span with; the load the sink must reject before a
-/// solve has said otherwise (the ambient-UA terms are not known before the states exist).
+/// Σ authored station power (rects + bodies, finite positives) + the SIGNED authored line gains
+/// (a line that loses heat lowers the load the sink must reject; review finding 4), floored at
+/// 0 — the load the sink must reject before a solve has said otherwise (the ambient-UA terms are
+/// not known before the states exist; a load this estimate cannot see is caught by the closure's
+/// in-band exit test, never declared converged).
 double authoredLoad(const cryo::PlateLoopSpec& spec) {
   double q = 0;
   for (const cryo::PlateLoopBranchSpec& branch : spec.branches) {
@@ -122,12 +124,12 @@ double authoredLoad(const cryo::PlateLoopSpec& spec) {
     const auto gain = [](const std::optional<cryo::SecondaryLineSpec>& l) {
       if (!l.has_value() || !l->line.heatGain.has_value()) return 0.0;
       const double g = *l->line.heatGain;
-      return std::isfinite(g) && g > 0 ? g : 0.0;
+      return std::isfinite(g) ? g : 0.0;
     };
     q += gain(ln.supply);
     q += gain(ln.ret);
   }
-  return q;
+  return std::max(0.0, q);
 }
 
 /// Validation (no solve). Every critical row refuses the whole loop; `mdot` is the resolved
@@ -202,6 +204,18 @@ std::vector<cryo::SimWarning> validateSecondary(const cryo::PlateLoopSpec& spec,
                              f("%.6g", *sec.sink.Tsat) + " K) lies outside the table span [" +
                              f("%.6g", tables.liquid->T.front()) + ", " +
                              f("%.6g", tables.liquid->T.back()) + "] K"));
+      } else if (std::isfinite(in.enthalpy)) {
+        // The anchor enthalpy IS h(Tsat) off this table (the prep's one resolution site): the
+        // secant-mean C, the capability estimate and the outlet form all read it as such, so a
+        // hand-built table that disagrees is refused rather than trusted (review finding 5).
+        cryo::plate::LiquidInterp interp(*tables.liquid);
+        const double hAnchor = interp.hAtT(*sec.sink.Tsat);
+        if (std::fabs(hAnchor - in.enthalpy) > 1e-9 * std::max(1.0, std::fabs(hAnchor))) {
+          rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
+                           "secondary loop inlet.enthalpy (" + f("%.9g", in.enthalpy) +
+                               " J/kg) must be the table's h(Tsat) (" + f("%.9g", hAnchor) +
+                               " J/kg) — the prep resolves the anchor enthalpy at Tsat"));
+        }
       }
       break;
     case cryo::SinkKind::FromCycle:
@@ -500,7 +514,6 @@ struct UaIterate {
   double tRet{0};        ///< T(hRet) off the table
   double C{0};           ///< ṁ c̄p over [Tsat, tRet]
   double eps{0};         ///< 1 − e^{−UA/C}
-  double Q{0};           ///< the sink law at the iterate
   cryo::CoolantState chillerOut;
   LoopPass pass;
   double residualK{0};   ///< |T_ret' − T_ret|
@@ -617,12 +630,13 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
     const double dT = it.tRet - tSat;
     it.C = dT != 0.0 ? mdot * (hK - hSat) / dT : mdot * cpSat;
     it.eps = 1.0 - std::exp(-ua / it.C);
-    it.Q = cryo::cycle::hxHeatFlow(ua, it.C, dT);
-    // The chiller outlet: h_ret − Q/ṁ. The evaporator can never cool the coolant below its own
-    // saturation temperature, so a round-off undercut of the anchor is floored AT the anchor and
-    // carries Tsat verbatim (the ε → 1 limit then IS the setpoint sink at T_set = Tsat).
-    double hOut = hK - it.Q / mdot;
-    if (dT > 0 && hOut < hSat) hOut = hSat;
+    // The chiller outlet: h_ret − Q/ṁ with Q = hxHeatFlow(UA, C, dT) = (1 − e^{−UA/C}) C dT and
+    // C dT = ṁ (h_ret − h_sat) by construction, i.e. EXACTLY h_sat + e^{−UA/C} (h_ret − h_sat) — the
+    // form evaluated here (review finding 3): it never undercuts the anchor by round-off in either
+    // direction, and at ε → 1 it IS h_sat, so the chiller outlet carries Tsat verbatim and the
+    // UA → ∞ limit is the setpoint sink at T_set = Tsat bit for bit. The ledger
+    // sinkDuty = ṁ (h_ret' − h_out) and the law agree to the closure residual.
+    const double hOut = hSat + std::exp(-ua / it.C) * (hK - hSat);
     if (hOut == hSat) {
       it.chillerOut.pressure = pPump;
       it.chillerOut.enthalpy = hSat;
@@ -643,21 +657,27 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
     }
     const double hNew = it.pass.ret.outlet.enthalpy;
     const double rH = hNew - hK;
-    it.residualK = std::fabs(it.pass.ret.outlet.temperature - it.tRet);
+    // The residual is the LARGER of the temperature residual and the enthalpy residual at the
+    // anchor's cp: inside the band the two agree to the cp variation; at a clamped knot the
+    // temperature residual reads 0 while the enthalpy still moves (review finding 1).
+    it.residualK = std::max(std::fabs(it.pass.ret.outlet.temperature - it.tRet),
+                            std::fabs(rH) / cpSat);
     it.dutyEnergy = mdot * (hNew - hOut);
 
     const bool dutySettled =
         evaluations == 1 ||
         std::fabs(it.dutyEnergy - prevDuty) <= kClosureDutyTolRel * std::fabs(it.dutyEnergy);
+    // Convergence is judged on BOTH residuals and never on a clamped return state (review
+    // finding 1): TfromH clamps to the end knots, so an iterate pinned at the table ceiling or
+    // floor reads a zero temperature residual while its enthalpy still moves — that is a stuck
+    // closure (a load the capability estimate could not see), reported through the cap, not a
+    // fixed point.
+    const bool inBand = !it.pass.ret.outlet.clamped && hNew >= hLo && hNew <= hHi;
     const bool improved = !haveBest || it.residualK < best.residualK;
-    if (it.residualK < kClosureTolK && dutySettled) {
+    if (inBand && it.residualK < kClosureTolK && dutySettled) {
       converged = true;
       last = std::move(it);
       break;
-    }
-    if (improved) {
-      best = it;
-      haveBest = true;
     }
 
     // The next iterate: damped Picard on the first step; afterwards a secant step on the
@@ -679,6 +699,10 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
     prevResidualK = it.residualK;
     prevDuty = it.dutyEnergy;
     hK = hNext;
+    if (improved) {  // moved, not copied: every scalar the next step needs was read above
+      best = std::move(it);
+      haveBest = true;
+    }
   }
 
   UaIterate& chosen = converged ? last : best;

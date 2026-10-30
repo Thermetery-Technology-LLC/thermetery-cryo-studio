@@ -347,7 +347,11 @@ struct SecondaryLoopResult {
   /// `C = \dot m\,\bar c_p` with `\bar c_p = (h_{ret} - h(T_{sat}))/(T_{ret} - T_{sat})` (the secant
   /// mean over the sink's maximal span, read off the ONE table; `c_p(T_{sat})` when the span is
   /// empty), `sinkEffectiveness` is `1 - e^{-UA/C}`, and `closureResidualK` is
-  /// `|T_{ret}' - T_{ret}|` of the RETURNED iterate (the last on convergence, the best on a cap hit).
+  /// `\max(|T_{ret}' - T_{ret}|,\ |h_{ret}' - h_{ret}|/c_p(T_{sat}))` of the RETURNED iterate (the
+  /// last on convergence, the best on a cap hit; the enthalpy term keeps a return state pinned at
+  /// a table knot — where both temperatures read the knot — from counting as a fixed point).
+  /// A cancelled / failed pass mid-closure carries the interrupted iterate's `C` and ε but NO
+  /// residual (nothing downstream was evaluated).
   std::optional<double> sinkCapacityRate;   ///< W/K.
   std::optional<double> sinkEffectiveness;  ///< [0, 1].
   std::optional<double> closureResidualK;   ///< K.
