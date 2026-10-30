@@ -6,6 +6,7 @@
 #include <string>
 
 #include "cryo/app/app_state.hpp"  // E12ε F7 — the warning-only footprint's save→reload round trip
+#include "cryo/coolant_table.hpp"  // E15: coolantLibrary() — the bath-parity default-label pin
 #include "cryo/plate/contact_materials.hpp"
 #include "ui/platelab/plate_lab_view_model.hpp"
 
@@ -733,6 +734,8 @@ int main() {
     }
     check(megOk, "coolant selector: the MEG row carries the 30 % default fraction + its label");
     check(coolantSelectorLabel(std::nullopt) == "Water (R718)", "coolant label: absent ⇒ Water (R718)");
+    check(coolantSelectorLabel(std::nullopt) == cryo::coolantLibrary().front().label,
+          "coolant label: the UI default literal equals the registry's first entry (bath string parity)");
     cryo::CoolantFluidSpec meg;
     meg.kind = cryo::CoolantFluidKind::Incomp;
     meg.name = "MEG";

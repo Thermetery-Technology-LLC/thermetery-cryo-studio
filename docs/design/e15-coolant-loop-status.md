@@ -299,6 +299,7 @@ read fire only on states the demos never reach.
 - The M4 gate `coupled::(secondary_loop|determinism_guard)|cryostudio::plate_e2e_loop_secondary_curve` passes 3/3.
 - The combined M1–M4 regex, widened to `plate_e2e_coolant` and `coolant_table`, passes 28/28 (59.0 s).
 - Full `ctest -LE gpu -j 4 -E "cryostudio::solver_thread$" --timeout 900`: 197 of 198 pass. The one failure is the known pre-existing `cryostudio::bath_string_parity`.
+- **Fixed after the dispositions (owner: "Fix it"): `cryostudio::bath_string_parity`.** M0 moved the shipped-default label "Water (R718)" out of the Plate Lab UI sources into the coolant registry, so the parity manifest (`src/ui/platelab/bathStringParity.json`, web tree, untouched) no longer found it in the native UI half. `coolantSelectorLabel(nullopt)` in `plate_panel_model.cpp` now returns the literal, and `cryostudio::plate_panel_model` pins it equal to `coolantLibrary().front().label` so the UI string and the registry cannot drift. Full `ctest -LE gpu -E "cryostudio::solver_thread$"`: 198 of 198 pass.
 - `cryostudio::solver_thread`, run alone with `--timeout 240`, TIMES OUT. It times out identically on the untouched M3 build (`df2c9de`, same command), so this is the known pre-existing transient race pin, not this change.
 - The light preset was not built.
 

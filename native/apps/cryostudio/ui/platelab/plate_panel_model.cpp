@@ -354,7 +354,10 @@ std::vector<CoolantSelectorOption> coolantSelectorOptions() {
 }
 
 std::string coolantSelectorLabel(const std::optional<cryo::CoolantFluidSpec>& fluid) {
-  if (!fluid.has_value()) return cryo::coolantLibrary().front().label;
+  // The shipped default (no authored fluid) shows the web hint text verbatim: this literal is the
+  // native half of the bath string-parity gate (bathStringParity.json lists "Water (R718)"), and
+  // plate_panel_model_test pins it equal to the registry's first entry so the two cannot drift.
+  if (!fluid.has_value()) return "Water (R718)";
   if (fluid->kind == cryo::CoolantFluidKind::Custom) {
     return "Custom: " + fluid->label.value_or("unnamed fluid");
   }
