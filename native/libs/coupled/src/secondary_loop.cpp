@@ -1,5 +1,5 @@
 // ============================================================================================
-// secondary_loop.cpp — E15/M1 (D-E15-5/6/7/8/9/13): the secondary coolant loop closure driver.
+// secondary_loop.cpp — E15/M1+M2 (D-E15-5/6/7/8/9/13): the secondary coolant loop closure driver.
 // See cryo/coupled/plate_loop.hpp (runSecondaryLoop / runSecondaryLoopWith).
 //
 // Topology (D-E15-5): sink → pump → supply line → manifold → return line → sink. The manifold is
@@ -8,24 +8,39 @@
 // the station bookkeeping, so every cancel / failure / warning shape is inherited verbatim).
 //
 // States (CoolantState throughout, the carried-state idiom):
-//   chillerOut : the sink outlet = pump suction. T = the setpoint VERBATIM (D-E13-20(e) carried),
-//                h = inlet.enthalpy (the prep resolved it at the setpoint off the table's low
-//                knot — ONE resolution site), P = P_pump − pumpDP (filled after the evaluation).
+//   chillerOut : the sink outlet = pump suction. Setpoint sink: T = the setpoint VERBATIM
+//                (D-E13-20(e) carried), h = inlet.enthalpy (the prep resolved it at the setpoint
+//                off the table's low knot — ONE resolution site). evaporatorUA sink (M2): h =
+//                h_ret − Q_sink/ṁ, T from the table (T = Tsat verbatim when h lands on the anchor).
+//                P = P_pump − pumpDP (filled after the evaluation).
 //   supply     : after the pump + supply line = the manifold inlet handed to station 1.
 //   mixedExit  : the shipped manifold outlet.
 //   ret        : after the return line = the sink inlet.
 // Pressure datum: the authored inlet.pressure is the pump DISCHARGE (D-E15-5; a fixed-flow pump
 // authors no pressure of its own). The sink's ΔP is not modelled (0).
 //
-// Closure (D-E15-9): the unknown is the return state; the setpoint sink's supply state does not
-// depend on it, so the fixed point is reached by construction after ONE manifold evaluation and
-// closureIterations == 1 is a pin, not a tolerance exit. The damped Picard + secant machinery
-// lands with the evaporatorUA sink (M2); nothing here iterates.
+// Closure (D-E15-9): the unknown is the return state. Setpoint sink: the supply state does not
+// depend on it, so the fixed point is reached by construction after ONE evaluation of
+// evaluateLoopOnce and closureIterations == 1 is a pin, not a tolerance exit — that path is
+// textually the M1 arithmetic in the M1 order (the committed setpoint fixture's byte gate).
+// evaporatorUA sink (M2, D-E15-7(b)): Q_sink = hxHeatFlow(UA, C, T_ret − T_sat) with
+// C = ṁ·c̄p, c̄p = (h_ret − h(T_sat))/(T_ret − T_sat) the secant mean over the sink's maximal span
+// (the prep anchors the table floor at T_sat, so h(T_sat) IS inlet.enthalpy — the same ONE
+// resolution site). The fixed point h_ret = F(h_ret) is found in ENTHALPY (the map is affine on a
+// constant-cp fluid, so the secant is exact after two points): the first evaluation at the
+// estimate h_sat + Q_authored/(ε ṁ), the second a damped Picard step (ω = 0.7), then a secant step
+// whenever two iterates exist and it lands inside the table band, with ω halved on a growing
+// residual (the SAFEGUARD_OMEGA pattern); cap 20 (fixed), exit when |T_ret' − T_ret| < 1 µK (the
+// kickoff's 1 mK, tightened — see kClosureTolK) AND the sink duty moved by less than 0.1 % —
+// permitted because nothing differentiates through this loop (ARCHITECTURE-v2 §8). A cap hit
+// returns the BEST iterate (smallest residual) with
+// LOOP_CLOSURE_NOT_CONVERGED{warn}, the outerNotConverged precedent; closureIterations counts the
+// manifold evaluations RUN and plateSolves sums over them (the honest cost statement).
 //
 // Determinism: pure function of (spec, tables, evaluator); every reduction in array-index order;
-// no rand/chrono/threads (coupled::determinism_guard globs this TU). The freeze guard and the
-// laminar disclosure are the only emitters this TU owns; manifold LOOP_* rows come first, in the
-// order the shipped lane produced them, then this TU's rows.
+// no rand/chrono/threads (coupled::determinism_guard globs this TU). The freeze guard, the
+// laminar disclosure and the closure row are the only emitters this TU owns; manifold LOOP_* rows
+// come first, in the order the shipped lane produced them, then this TU's rows.
 // ============================================================================================
 #include <algorithm>
 #include <cmath>
@@ -36,6 +51,7 @@
 
 #include "cryo/coolant_table.hpp"  // liquidTableKnotHash (header-only, CoolProp-free)
 #include "cryo/coupled/plate_loop.hpp"
+#include "cryo/cycle/hx.hpp"                                 // hxHeatFlow (the shipped ε-NTU)
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"  // LiquidInterp
 #include "cryo/plate/simulate.hpp"                          // simulatePlate
 #include "secondary_lines.hpp"
@@ -50,6 +66,18 @@ constexpr cryo::WarningSeverity kCrit = cryo::WarningSeverity::Critical;
 
 /// D-E15-3: the freeze-margin advisory band, K.
 constexpr double kFreezeMarginK = 5.0;
+
+/// D-E15-9: the closure constants — FIXED, never adaptive.
+constexpr int kClosureCap = 20;            ///< manifold evaluations, hard cap
+/// |T_ret' − T_ret| exit, K. The kickoff's D-E15-9 figure is 1 mK; it is TIGHTENED to 1 µK here
+/// (recorded deviation, E15/M2): the damped Picard step alone leaves a ~0.7 mK residual on the
+/// demo, which puts the reported sink law 3e-4 off the energy ledger (acceptance (i) asks for
+/// 1e-9), while the secant step that follows lands at round-off (8.5e-14 K realized) for ONE
+/// more manifold evaluation. Still a fixed, data-deterministic constant.
+constexpr double kClosureTolK = 1e-6;
+constexpr double kClosureDutyTolRel = 1e-3; ///< AND the sink duty moved by < 0.1 %
+constexpr double kPicardOmega = 0.7;       ///< the damped Picard weight
+constexpr double kOmegaHalving = 0.5;      ///< the safeguard: ω halves on a growing residual
 
 cryo::SimWarning W(const char* code, cryo::WarningSeverity sev, std::string msg) {
   return {code, sev, std::move(msg)};
@@ -67,6 +95,39 @@ std::string hashHex(std::uint64_t h) {
   char hex[32];
   std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
   return std::string(hex);
+}
+
+/// The sink-side anchor temperature: the setpoint, or the evaporator saturation temperature.
+std::optional<double> sinkAnchorT(const cryo::SinkSpec& sink) {
+  return sink.kind == cryo::SinkKind::EvaporatorUA ? sink.Tsat : sink.supplyT;
+}
+
+/// Σ authored station power (rects + bodies, finite positives) + positive authored line gains —
+/// the same estimate the prep sizes the table span with; the load the sink must reject before a
+/// solve has said otherwise (the ambient-UA terms are not known before the states exist).
+double authoredLoad(const cryo::PlateLoopSpec& spec) {
+  double q = 0;
+  for (const cryo::PlateLoopBranchSpec& branch : spec.branches) {
+    for (const cryo::PlateLoopStationSpec& station : branch.stations) {
+      for (const cryo::HeatSourceRect& s : station.input.load.sources) {
+        if (std::isfinite(s.power) && s.power > 0) q += s.power;
+      }
+      for (const cryo::SourceBodySpec& b : station.input.sourceBodies) {
+        if (std::isfinite(b.power) && b.power > 0) q += b.power;
+      }
+    }
+  }
+  if (spec.secondary.has_value() && spec.secondary->lines.has_value()) {
+    const cryo::SecondaryLinesSpec& ln = *spec.secondary->lines;
+    const auto gain = [](const std::optional<cryo::SecondaryLineSpec>& l) {
+      if (!l.has_value() || !l->line.heatGain.has_value()) return 0.0;
+      const double g = *l->line.heatGain;
+      return std::isfinite(g) && g > 0 ? g : 0.0;
+    };
+    q += gain(ln.supply);
+    q += gain(ln.ret);
+  }
+  return q;
 }
 
 /// Validation (no solve). Every critical row refuses the whole loop; `mdot` is the resolved
@@ -100,7 +161,7 @@ std::vector<cryo::SimWarning> validateSecondary(const cryo::PlateLoopSpec& spec,
                          " J/kg)"));
   }
 
-  // Sink (D-E15-7): setpoint at M1.
+  // Sink (D-E15-7): setpoint (M1) and evaporatorUA (M2).
   switch (sec.sink.kind) {
     case cryo::SinkKind::Setpoint:
       if (!sec.sink.supplyT.has_value() || !std::isfinite(*sec.sink.supplyT) ||
@@ -118,8 +179,30 @@ std::vector<cryo::SimWarning> validateSecondary(const cryo::PlateLoopSpec& spec,
       }
       break;
     case cryo::SinkKind::EvaporatorUA:
-      rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
-                       "the evaporatorUA sink lands in E15/M2 — this build runs the setpoint sink"));
+      // The anchor is Tsat (the chiller outlet can never sit below it); UA ≥ 0 is a shape rule,
+      // UA → 0 is a CAPABILITY refusal below (LOOP_SINK_INCAPABLE), never a runaway.
+      if (!sec.sink.UA.has_value() || !std::isfinite(*sec.sink.UA) || *sec.sink.UA < 0) {
+        rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
+                         "the evaporatorUA sink needs a finite non-negative UA (W/K)"));
+      }
+      if (!sec.sink.Tsat.has_value() || !std::isfinite(*sec.sink.Tsat) ||
+          !(*sec.sink.Tsat > 0)) {
+        rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
+                         "the evaporatorUA sink needs a finite positive Tsat (K)"));
+      } else if (in.temperature.has_value() && *in.temperature != *sec.sink.Tsat) {
+        rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
+                         "secondary loop inlet.temperature (" + f("%.6g", *in.temperature) +
+                             " K) must equal the evaporator saturation temperature Tsat (" +
+                             f("%.6g", *sec.sink.Tsat) +
+                             " K) — the prep resolves the inlet enthalpy at Tsat"));
+      } else if (*sec.sink.Tsat < tables.liquid->T.front() ||
+                 *sec.sink.Tsat > tables.liquid->T.back()) {
+        rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
+                         "the evaporator saturation temperature Tsat (" +
+                             f("%.6g", *sec.sink.Tsat) + " K) lies outside the table span [" +
+                             f("%.6g", tables.liquid->T.front()) + ", " +
+                             f("%.6g", tables.liquid->T.back()) + "] K"));
+      }
       break;
     case cryo::SinkKind::FromCycle:
       rows.push_back(W("LOOP_SPEC_INVALID", kCrit,
@@ -205,15 +288,45 @@ std::vector<cryo::SimWarning> validateSecondary(const cryo::PlateLoopSpec& spec,
     checkLine(sec.lines->ret, "return");
   }
 
-  // Freeze pre-check (D-E15-3): a setpoint at or below the fluid's freezing point refuses before
-  // any solve — the coolant would be frozen in the chiller.
-  if (rows.empty() && tables.liquid->freezeT.has_value() && sec.sink.supplyT.has_value() &&
-      *sec.sink.supplyT <= *tables.liquid->freezeT) {
+  // Freeze pre-check (D-E15-3): an anchor (setpoint / Tsat) at or below the fluid's freezing
+  // point refuses before any solve — the coolant would be frozen in the chiller.
+  const std::optional<double> anchor = sinkAnchorT(sec.sink);
+  if (rows.empty() && tables.liquid->freezeT.has_value() && anchor.has_value() &&
+      *anchor <= *tables.liquid->freezeT) {
+    const char* what = sec.sink.kind == cryo::SinkKind::EvaporatorUA
+                           ? ": the evaporator saturation temperature "
+                           : ": the chiller setpoint ";
     rows.push_back(W(cryo::COOLANT_BELOW_FREEZE, kCrit,
-                     "Coolant " + tables.liquid->fluid + ": the chiller setpoint " +
-                         f("%.6f", *sec.sink.supplyT) +
+                     "Coolant " + tables.liquid->fluid + what + f("%.6f", *anchor) +
                          " K is at or below the fluid's freezing point " +
                          f("%.6f", *tables.liquid->freezeT) + " K — the loop would be frozen."));
+  }
+
+  // Capability pre-check (E15/M2, D-E15-7(b)): with the return at the table ceiling the sink
+  // must still reject the authored load, and UA must give a positive effectiveness at all —
+  // otherwise the fixed point sits outside the fluid's modelled band (UA → 0 ⇒ T_ret → ∞) and
+  // the closure would only chase it to the cap. Refused HERE: no solve, `secondary` absent.
+  if (rows.empty() && sec.sink.kind == cryo::SinkKind::EvaporatorUA) {
+    const cryo::LiquidPropTable& t = *tables.liquid;
+    const double tSat = *sec.sink.Tsat;
+    const double ua = *sec.sink.UA;
+    cryo::plate::LiquidInterp interp(t);
+    const double cpSat = interp.atT(tSat).cp;
+    const double cSat = mdot * cpSat;
+    const double eps = cSat > 0 ? 1.0 - std::exp(-ua / cSat) : 0.0;
+    const double qEst = authoredLoad(spec);
+    const double spanTop = t.T.back() - tSat;
+    const double cTop = spanTop > 0 ? mdot * (t.h.back() - in.enthalpy) / spanTop : cSat;
+    const double qCap = cryo::cycle::hxHeatFlow(ua, cTop, spanTop);
+    if (!(eps > 0) || qCap < qEst) {
+      rows.push_back(W("LOOP_SINK_INCAPABLE", kCrit,
+                       "evaporator-UA sink cannot hold the loop: with UA = " + f("%.6g", ua) +
+                           " W/K (effectiveness " + f("%.4g", eps) + " at C = " +
+                           f("%.6g", cSat) + " W/K) the sink rejects at most " +
+                           f("%.6g", qCap) + " W with the return at the table ceiling " +
+                           f("%.6g", t.T.back()) + " K, below the authored load " +
+                           f("%.6g", qEst) + " W — raise UA or the flow, or lower the load"));
+    }
   }
   return rows;
 }
@@ -229,85 +342,65 @@ double plateVolumeOf(const cryo::PlateLoopResult& m) {
   return v;
 }
 
-}  // namespace
+/// ONE pass of the loop from a given sink outlet: pump discharge → supply line → the manifold
+/// (the shipped loop on an inner spec — `secondary` reset, the derived inlet) → return line.
+/// `ret` is evaluated IFF the manifold completed (`manifold.ok`).
+struct LoopPass {
+  detail::SecondaryLineEval sup;
+  cryo::PlateLoopResult manifold;
+  detail::SecondaryLineEval ret;
+};
 
-cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
-                                           const cryo::PlateLoopTables& tables,
-                                           const PlateLoopStationEvaluator& evaluate,
-                                           const PlateLoopProgressFn& onProgress,
-                                           const PlateLoopCancelFn& shouldCancel) {
-  cryo::PlateLoopResult r{};
-  if (!spec.secondary.has_value()) {
-    // Not a secondary spec: the shipped orchestration (the dispatch in plate_loop.cpp is the
-    // production door; this arm only keeps the function total).
-    return runPlateLoopWith(spec, tables, evaluate, onProgress, shouldCancel);
-  }
+LoopPass evaluateLoopOnce(const cryo::PlateLoopSpec& spec, const cryo::PlateLoopTables& tables,
+                          const PlateLoopStationEvaluator& evaluate,
+                          const PlateLoopProgressFn& onProgress,
+                          const PlateLoopCancelFn& shouldCancel, double mdot,
+                          const cryo::CoolantState& chillerOut) {
   const cryo::SecondaryLoopSpec& sec = *spec.secondary;
-
-  // 0. Validation — no solve; `secondary` stays ABSENT on a refusal (nothing was evaluated).
-  double mdot = 0;
-  std::vector<cryo::SimWarning> refusals = validateSecondary(spec, tables, mdot);
-  if (!refusals.empty()) {
-    r.warnings = std::move(refusals);
-    r.ok = false;
-    r.error = r.warnings.front().message;
-    r.plateSolves = 0;
-    return r;
-  }
   const cryo::LiquidPropTable& table = *tables.liquid;
-  const double tSet = *sec.sink.supplyT;
-  const double pPump = spec.inlet.pressure;
-
-  // 1. Sink outlet = pump suction: the setpoint VERBATIM, the prep-resolved enthalpy.
-  cryo::SecondaryLoopResult s{};
-  s.mdot = mdot;
-  s.pumpDischargeP = pPump;
-  s.chillerOut.pressure = pPump;  // the pump rise is booked once pumpDP is known (step 5)
-  s.chillerOut.enthalpy = spec.inlet.enthalpy;
-  s.chillerOut.temperature = tSet;
-
-  // 2. Supply line: pump discharge → manifold inlet.
   const std::optional<cryo::SecondaryLineSpec> noLine;
-  const detail::SecondaryLineEval sup = detail::evaluateSecondaryLine(
-      sec.lines.has_value() ? sec.lines->supply : noLine, mdot, s.chillerOut, table);
+  LoopPass pass;
+
+  // Supply line: pump discharge → manifold inlet.
+  pass.sup = detail::evaluateSecondaryLine(sec.lines.has_value() ? sec.lines->supply : noLine,
+                                           mdot, chillerOut, table);
+
+  // The manifold: the shipped loop on an inner spec — `secondary` reset, the derived inlet.
+  cryo::PlateLoopSpec inner = spec;
+  inner.secondary.reset();
+  inner.inlet.phase = cryo::LoopPhase::SinglePhase;
+  inner.inlet.mdotTotal = mdot;
+  inner.inlet.pressure = pass.sup.outlet.pressure;
+  inner.inlet.enthalpy = pass.sup.outlet.enthalpy;
+  inner.inlet.temperature = pass.sup.outlet.temperature;
+  inner.inlet.quality.reset();
+  pass.manifold = runPlateLoopWith(inner, tables, evaluate, onProgress, shouldCancel);
+  if (!pass.manifold.ok) return pass;
+
+  // Return line: manifold outlet → sink inlet.
+  pass.ret = detail::evaluateSecondaryLine(sec.lines.has_value() ? sec.lines->ret : noLine, mdot,
+                                           pass.manifold.mixedExit, table);
+  return pass;
+}
+
+void bookSupplySide(cryo::SecondaryLoopResult& s, const detail::SecondaryLineEval& sup) {
   s.supply = sup.outlet;
   s.lineDrops.supply = sup.dP;
   s.lineHeatGain.supply = sup.heatGain;
   s.lineMeanTemperature.supply = sup.meanT;
   s.reynolds.supply = sup.reynolds;
   s.laminar.supply = sup.laminar;
+}
 
-  // 3. The manifold: the shipped loop on an inner spec — `secondary` reset, the derived inlet.
-  cryo::PlateLoopSpec inner = spec;
-  inner.secondary.reset();
-  inner.inlet.phase = cryo::LoopPhase::SinglePhase;
-  inner.inlet.mdotTotal = mdot;
-  inner.inlet.pressure = s.supply.pressure;
-  inner.inlet.enthalpy = s.supply.enthalpy;
-  inner.inlet.temperature = s.supply.temperature;
-  inner.inlet.quality.reset();
-  cryo::PlateLoopResult m = runPlateLoopWith(inner, tables, evaluate, onProgress, shouldCancel);
-  s.closureIterations = 1;
-
-  // The result IS the manifold result (branches, split bookkeeping, mixedExit, totalDuty, the
-  // LOOP_* rows, plateSolves, cancelled / error) with the secondary block post-assigned.
-  r = std::move(m);
-  s.tableHash = hashHex(cryo::liquidTableKnotHash(table));
-  if (!r.ok && !r.cancelled && r.plateSolves == 0) {
-    // The INNER validation refused (duplicate station id, empty branch, an unsupported station):
-    // no solve ran, so the block stays ABSENT exactly as for the driver's own refusals.
-    return r;
-  }
-  if (!r.ok) {
-    // Cancelled or failed manifold: the supply side is what was computed; nothing downstream.
-    s.closureConverged = false;
-    r.secondary = std::move(s);
-    return r;
-  }
+/// Steps 4–7 of the M1 driver on a COMPLETED pass: the return side, the pump and sink ledgers,
+/// the inventory, the disclosures (laminar, clamp, freeze). Textually the M1 arithmetic.
+void finishLoop(const cryo::SecondaryLoopSpec& sec, const cryo::LiquidPropTable& table,
+                double mdot, const LoopPass& pass, cryo::PlateLoopResult& r,
+                cryo::SecondaryLoopResult& s) {
+  const detail::SecondaryLineEval& sup = pass.sup;
+  const detail::SecondaryLineEval& ret = pass.ret;
 
   // 4. Return line: manifold outlet → sink inlet.
-  const detail::SecondaryLineEval ret = detail::evaluateSecondaryLine(
-      sec.lines.has_value() ? sec.lines->ret : noLine, mdot, r.mixedExit, table);
   s.ret = ret.outlet;
   s.lineDrops.ret = ret.dP;
   s.lineHeatGain.ret = ret.heatGain;
@@ -354,8 +447,8 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
                                "Churchill laminar branch"));
   }
   // Line-state clamps are disclosed like station clamps (the inner lane's own row is kept; a
-  // second LOOP_TABLE_RANGE is never pushed).
-  if (s.supply.clamped || s.ret.clamped) {
+  // second LOOP_TABLE_RANGE is never pushed). The chiller outlet (M2: a table read) counts too.
+  if (s.supply.clamped || s.ret.clamped || s.chillerOut.clamped) {
     bool present = false;
     for (const cryo::SimWarning& w : r.warnings) present = present || w.code == "LOOP_TABLE_RANGE";
     if (!present) {
@@ -398,10 +491,216 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
                                  f("%.6f", *table.freezeT) + " K (advisory band 5 K)"));
     }
   }
+}
 
-  // The fixed point IS reached (one evaluation); a post-solve freeze refusal keeps
-  // closureConverged true and ok false — "converged, then refused on the freeze guard".
-  s.closureConverged = true;
+/// One iterate of the evaporatorUA closure: the sink evaluated at the return enthalpy `hRet`,
+/// then the pass it produced. Kept whole so the BEST iterate can be returned on a cap hit.
+struct UaIterate {
+  double hRet{0};        ///< the iterate (the unknown)
+  double tRet{0};        ///< T(hRet) off the table
+  double C{0};           ///< ṁ c̄p over [Tsat, tRet]
+  double eps{0};         ///< 1 − e^{−UA/C}
+  double Q{0};           ///< the sink law at the iterate
+  cryo::CoolantState chillerOut;
+  LoopPass pass;
+  double residualK{0};   ///< |T_ret' − T_ret|
+  double dutyEnergy{0};  ///< ṁ (h_ret' − h_chillerOut) — the ledger value the pass closed
+};
+
+}  // namespace
+
+cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
+                                           const cryo::PlateLoopTables& tables,
+                                           const PlateLoopStationEvaluator& evaluate,
+                                           const PlateLoopProgressFn& onProgress,
+                                           const PlateLoopCancelFn& shouldCancel) {
+  cryo::PlateLoopResult r{};
+  if (!spec.secondary.has_value()) {
+    // Not a secondary spec: the shipped orchestration (the dispatch in plate_loop.cpp is the
+    // production door; this arm only keeps the function total).
+    return runPlateLoopWith(spec, tables, evaluate, onProgress, shouldCancel);
+  }
+  const cryo::SecondaryLoopSpec& sec = *spec.secondary;
+
+  // 0. Validation — no solve; `secondary` stays ABSENT on a refusal (nothing was evaluated).
+  double mdot = 0;
+  std::vector<cryo::SimWarning> refusals = validateSecondary(spec, tables, mdot);
+  if (!refusals.empty()) {
+    r.warnings = std::move(refusals);
+    r.ok = false;
+    r.error = r.warnings.front().message;
+    r.plateSolves = 0;
+    return r;
+  }
+  const cryo::LiquidPropTable& table = *tables.liquid;
+  const double pPump = spec.inlet.pressure;
+
+  cryo::SecondaryLoopResult s{};
+  s.mdot = mdot;
+  s.pumpDischargeP = pPump;
+  s.tableHash = hashHex(cryo::liquidTableKnotHash(table));
+
+  // The partial / refused shapes shared by both sinks: an INNER validation refusal (duplicate
+  // station id, empty branch, an unsupported station) ran no solve, so the block stays ABSENT
+  // exactly as for the driver's own refusals; a cancelled or failed manifold keeps the supply
+  // side that was computed and nothing downstream.
+  const auto returnIncomplete = [&](LoopPass&& pass, int evaluations, int solves) {
+    r = std::move(pass.manifold);
+    r.plateSolves = solves;
+    if (!r.ok && !r.cancelled && r.plateSolves == 0) return r;
+    s.closureIterations = evaluations;
+    s.closureConverged = false;
+    bookSupplySide(s, pass.sup);
+    r.secondary = std::move(s);
+    return r;
+  };
+
+  if (sec.sink.kind == cryo::SinkKind::Setpoint) {
+    // ---- Setpoint sink (M1): ONE evaluation IS the fixed point. ------------------------------
+    // 1. Sink outlet = pump suction: the setpoint VERBATIM, the prep-resolved enthalpy.
+    s.chillerOut.pressure = pPump;  // the pump rise is booked once pumpDP is known (step 5)
+    s.chillerOut.enthalpy = spec.inlet.enthalpy;
+    s.chillerOut.temperature = *sec.sink.supplyT;
+
+    // 2–4. Supply line, the manifold, the return line.
+    LoopPass pass =
+        evaluateLoopOnce(spec, tables, evaluate, onProgress, shouldCancel, mdot, s.chillerOut);
+    if (!pass.manifold.ok) return returnIncomplete(std::move(pass), 1, pass.manifold.plateSolves);
+    s.closureIterations = 1;
+    bookSupplySide(s, pass.sup);
+    r = std::move(pass.manifold);
+    // 5–7. The result IS the manifold result (branches, split bookkeeping, mixedExit, totalDuty,
+    // the LOOP_* rows, plateSolves) with the secondary block post-assigned.
+    finishLoop(sec, table, mdot, pass, r, s);
+    // The fixed point IS reached (one evaluation); a post-solve freeze refusal keeps
+    // closureConverged true and ok false — "converged, then refused on the freeze guard".
+    s.closureConverged = true;
+    r.secondary = std::move(s);
+    return r;
+  }
+
+  // ---- evaporatorUA sink (M2, D-E15-7(b)/9): the fixed point on the return enthalpy. ----------
+  const double ua = *sec.sink.UA;
+  const double tSat = *sec.sink.Tsat;
+  const double hSat = spec.inlet.enthalpy;  // h(Tsat): the prep's ONE resolution site
+  const double hLo = table.h.front();
+  const double hHi = table.h.back();
+  double cpSat = 0;
+  {
+    cryo::plate::LiquidInterp interp(table);
+    cpSat = interp.atT(tSat).cp;
+  }
+  // The first iterate: the authored load through the sink law with cp read at the anchor —
+  // exact on a constant-cp fluid whose stations book their authored power (one evaluation).
+  double hK = hSat;
+  {
+    const double cEst = mdot * cpSat;
+    const double epsEst = 1.0 - std::exp(-ua / cEst);  // > 0: validated above
+    hK = std::min(hHi, std::max(hLo, hSat + authoredLoad(spec) / (epsEst * mdot)));
+  }
+
+  UaIterate best;
+  UaIterate last;
+  bool haveBest = false;
+  bool converged = false;
+  int evaluations = 0;
+  int solves = 0;
+  double omega = kPicardOmega;
+  double prevH = 0, prevRH = 0, prevResidualK = 0, prevDuty = 0;
+  while (evaluations < kClosureCap) {
+    UaIterate it;
+    it.hRet = hK;
+    {
+      cryo::plate::LiquidInterp interp(table);
+      it.tRet = interp.TfromH(hK);
+    }
+    const double dT = it.tRet - tSat;
+    it.C = dT != 0.0 ? mdot * (hK - hSat) / dT : mdot * cpSat;
+    it.eps = 1.0 - std::exp(-ua / it.C);
+    it.Q = cryo::cycle::hxHeatFlow(ua, it.C, dT);
+    // The chiller outlet: h_ret − Q/ṁ. The evaporator can never cool the coolant below its own
+    // saturation temperature, so a round-off undercut of the anchor is floored AT the anchor and
+    // carries Tsat verbatim (the ε → 1 limit then IS the setpoint sink at T_set = Tsat).
+    double hOut = hK - it.Q / mdot;
+    if (dT > 0 && hOut < hSat) hOut = hSat;
+    if (hOut == hSat) {
+      it.chillerOut.pressure = pPump;
+      it.chillerOut.enthalpy = hSat;
+      it.chillerOut.temperature = tSat;
+    } else {
+      it.chillerOut = detail::lineStateFromH(pPump, hOut, table);
+    }
+
+    ++evaluations;
+    it.pass = evaluateLoopOnce(spec, tables, evaluate, onProgress, shouldCancel, mdot,
+                               it.chillerOut);
+    solves += it.pass.manifold.plateSolves;
+    if (!it.pass.manifold.ok) {
+      s.sinkCapacityRate = it.C;
+      s.sinkEffectiveness = it.eps;
+      s.chillerOut = it.chillerOut;
+      return returnIncomplete(std::move(it.pass), evaluations, solves);
+    }
+    const double hNew = it.pass.ret.outlet.enthalpy;
+    const double rH = hNew - hK;
+    it.residualK = std::fabs(it.pass.ret.outlet.temperature - it.tRet);
+    it.dutyEnergy = mdot * (hNew - hOut);
+
+    const bool dutySettled =
+        evaluations == 1 ||
+        std::fabs(it.dutyEnergy - prevDuty) <= kClosureDutyTolRel * std::fabs(it.dutyEnergy);
+    const bool improved = !haveBest || it.residualK < best.residualK;
+    if (it.residualK < kClosureTolK && dutySettled) {
+      converged = true;
+      last = std::move(it);
+      break;
+    }
+    if (improved) {
+      best = it;
+      haveBest = true;
+    }
+
+    // The next iterate: damped Picard on the first step; afterwards a secant step on the
+    // residual whenever it is defined and lands inside the table band, with the safeguard —
+    // ω halves and the step falls back to damped Picard — on a growing residual.
+    double hNext;
+    if (evaluations >= 2 && it.residualK > prevResidualK) {
+      omega *= kOmegaHalving;
+      hNext = hK + omega * rH;
+    } else if (evaluations >= 2 && rH != prevRH) {
+      hNext = hK - rH * (hK - prevH) / (rH - prevRH);
+      if (!std::isfinite(hNext) || hNext < hLo || hNext > hHi) hNext = hK + omega * rH;
+    } else {
+      hNext = hK + omega * rH;
+    }
+    hNext = std::min(hHi, std::max(hLo, hNext));
+    prevH = hK;
+    prevRH = rH;
+    prevResidualK = it.residualK;
+    prevDuty = it.dutyEnergy;
+    hK = hNext;
+  }
+
+  UaIterate& chosen = converged ? last : best;
+  r = std::move(chosen.pass.manifold);
+  r.plateSolves = solves;
+  s.closureIterations = evaluations;
+  s.chillerOut = chosen.chillerOut;
+  bookSupplySide(s, chosen.pass.sup);
+  if (!converged) {
+    r.warnings.push_back(W("LOOP_CLOSURE_NOT_CONVERGED", kWarn,
+                           "secondary loop closure: the return-state fixed point missed the " +
+                               f("%.3g", kClosureTolK) + " K exit after " +
+                               std::to_string(evaluations) + " manifold evaluations (best |T_ret' - T_ret| = " +
+                               f("%.6g", chosen.residualK) +
+                               " K) — the best iterate is reported; the evaporator-UA sink may be "
+                               "unable to hold this load inside the fluid's table band"));
+  }
+  finishLoop(sec, table, mdot, chosen.pass, r, s);
+  s.closureConverged = converged;
+  s.sinkCapacityRate = chosen.C;
+  s.sinkEffectiveness = chosen.eps;
+  s.closureResidualK = chosen.residualK;
   r.secondary = std::move(s);
   return r;
 }

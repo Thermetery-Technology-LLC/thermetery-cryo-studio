@@ -1080,6 +1080,24 @@ if(CRYO_BUILD_TESTS)
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
     endif()
 
+    # E15/M2 (D-E15-7(b)/9): the evaporator-UA CLI gate — the same IPA loop with a 1.2 kW/K
+    # evaporator at -22 C through the store path, the closure's iteration count pinned `==`
+    # (EXPECT_ITER, a realized value read on the gating box), thread byte-replay 1 vs 4, the
+    # dump shape, and the UA → 0 refusal arm (plate_e2e_loop_secondary_ua.cmake).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_ua.cmake")
+      add_test(NAME "cryostudio::plate_e2e_loop_secondary_ua"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-ua.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_ua_t1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_ua_t4.json"
+                       -DEXPECT_ITER=3
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_ua.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_secondary_ua" PROPERTIES
+        LABELS "app;coolprop"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endif()
+
     # E15/M0 (D-E15-16): the coolant-fluid CLI gate — the MEG-30 % single-phase channels fixture
     # through the store path with the authored CoolantFluidSpec, thread byte-replay 1 vs 4 and the
     # dome-less warning shape (plate_e2e_coolant.cmake).

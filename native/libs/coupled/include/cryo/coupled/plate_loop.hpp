@@ -53,13 +53,17 @@ PlateLoopResult runPlateLoopWith(const PlateLoopSpec& spec, const PlateLoopTable
 // --------------------------------------------------------------------------------------------
 // E15/M1 (D-E15-5/6/7/8/9): the SECONDARY coolant loop — pump → supply line → manifold (the
 // shipped runPlateLoop as the evaluator) → return line → sink → pump. Single-phase only
-// (SECONDARY_LOOP_SINGLE_PHASE_ONLY refuses two-phase); the `setpoint` sink and the fixed-flow
-// pump at M1 (evaporatorUA / fromCycle sinks, the pump curve and pump heat are refused with
-// LOOP_SPEC_INVALID until M2/M3/M4). Pure function of (spec, tables, backend) like the loop it
-// wraps; `tables.liquid` is the caller's ONE coolant table (its `freezeT` drives the freeze
-// guard: COOLANT_FREEZE_MARGIN below 5 K, COOLANT_BELOW_FREEZE refuses). The closure (D-E15-9)
-// is a fixed point in the return state; with the setpoint sink the supply state does not depend
-// on it, so exactly ONE manifold evaluation is the fixed point (closureIterations == 1).
+// (SECONDARY_LOOP_SINGLE_PHASE_ONLY refuses two-phase); the `setpoint` sink (M1) and the
+// `evaporatorUA` sink (M2, D-E15-7(b): `Q = (1 - e^{-UA/C}) C (T_ret - T_sat)` via the shipped
+// hxHeatFlow, the table anchored at T_sat) with the fixed-flow pump (the fromCycle sink, the
+// pump curve and pump heat are refused with LOOP_SPEC_INVALID until M3/M4). Pure function of
+// (spec, tables, backend) like the loop it wraps; `tables.liquid` is the caller's ONE coolant
+// table (its `freezeT` drives the freeze guard: COOLANT_FREEZE_MARGIN below 5 K,
+// COOLANT_BELOW_FREEZE refuses). The closure (D-E15-9) is a fixed point in the return state;
+// with the setpoint sink the supply state does not depend on it, so exactly ONE manifold
+// evaluation is the fixed point (closureIterations == 1); the evaporatorUA sink iterates it
+// (damped Picard + secant, cap 20, 1 µK exit; LOOP_CLOSURE_NOT_CONVERGED returns the best iterate,
+// LOOP_SINK_INCAPABLE refuses a UA that cannot hold the authored load inside the table band).
 // --------------------------------------------------------------------------------------------
 PlateLoopResult runSecondaryLoop(const PlateLoopSpec& spec, const PlateLoopTables& tables,
                                  cryo::conduction::ConductionBackend* backend = nullptr,

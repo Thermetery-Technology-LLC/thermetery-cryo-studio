@@ -642,6 +642,15 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
         if (rhoIn > 0) mdotEst = *spec.secondary->pump->volumeFlow * rhoIn;
       }
       if (mdotEst > 0 && cpIn > 0) dTest = totalPower * branchCount / (mdotEst * cpIn);
+      // E15/M2 (D-E15-7(b)): under an evaporatorUA sink the anchor is Tsat and the RETURN sits
+      // `Q/(\varepsilon C)` above it, not `Q/C` — the span is widened by `1/\varepsilon` with
+      // `\varepsilon = 1 - e^{-UA/(\dot m c_p)}`. A UA that gives no effectiveness leaves the
+      // estimate alone: the driver refuses it (LOOP_SINK_INCAPABLE) before any solve.
+      if (spec.secondary->sink.kind == cryo::SinkKind::EvaporatorUA &&
+          spec.secondary->sink.UA.has_value() && mdotEst > 0 && cpIn > 0) {
+        const double eps = 1.0 - std::exp(-*spec.secondary->sink.UA / (mdotEst * cpIn));
+        if (std::isfinite(eps) && eps > 0) dTest /= eps;
+      }
     } else {
       try {
         const double cpIn = props.props("C", "T", Tin, "P", P, inlet.fluid);
@@ -668,12 +677,17 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
       // when the honest answer is "frozen". The driver repeats the check for a hand-built table.
       // The refusal row goes FIRST: the mailbox / CLI name `warnings.front()` as the reason, and
       // a builder clip (COOLANT_TABLE_CLIPPED, already appended) must not mask it.
+      // E15/M2: the anchor is named for what it is — the setpoint, or the evaporator saturation
+      // temperature of a UA sink (the setpoint wording is pinned by the M1 e2e refusal arm).
+      const char* anchorName = spec.secondary->sink.kind == cryo::SinkKind::EvaporatorUA
+                                   ? "the evaporator saturation temperature Tsat "
+                                   : "the chiller setpoint ";
       if (table->freezeT.has_value() && Tin <= *table->freezeT) {
         out.ok = false;
         out.warnings.insert(
             out.warnings.begin(),
             {cryo::COOLANT_BELOW_FREEZE, cryo::WarningSeverity::Critical,
-             "Coolant " + table->fluid + ": the chiller setpoint " + std::to_string(Tin) +
+             "Coolant " + table->fluid + ": " + anchorName + std::to_string(Tin) +
                  " K is at or below the fluid's freezing point " +
                  std::to_string(*table->freezeT) + " K — the loop would be frozen."});
         return out;
@@ -683,7 +697,7 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
         out.warnings.insert(
             out.warnings.begin(),
             {cryo::COOLANT_TABLE_INVALID, cryo::WarningSeverity::Critical,
-             "Coolant " + table->fluid + ": the chiller setpoint " + std::to_string(Tin) +
+             "Coolant " + table->fluid + ": " + anchorName + std::to_string(Tin) +
                  " K is not the floor of the usable table span [" +
                  std::to_string(table->T.front()) + ", " + std::to_string(table->T.back()) +
                  "] K — the loop cannot be anchored."});

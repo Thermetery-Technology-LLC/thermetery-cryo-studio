@@ -349,6 +349,20 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // SECONDARY_LOOP_SINGLE_PHASE_ONLY{crit} are registered; COOLANT_FREEZE_MARGIN gains its emitter.
 // NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0 and
 // PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
+//
+// (NO BUMP) E15/M2 EVAPORATOR-UA SINK AND THE LOOP FIXED POINT (2026-10-30, e15/gamma,
+// D-E15-7(b)/9 — recorded in BOTH ledgers per D-E15-12; the loop ledger's own entry sits at
+// cryo/plate_loop.hpp). This file is textually UNTOUCHED by M2 apart from this entry: the
+// `evaporatorUA` sink and the damped Picard + secant closure live in
+// libs/coupled/src/secondary_loop.cpp and are reached ONLY when a design authors
+// `plate.loop.sink.kind == "evaporatorUA"`; the setpoint path runs the M1 arithmetic in the M1
+// order through a shared single-evaluation helper, so the committed setpoint loop fixture and both
+// E13 loop fixtures dump SHA-identical before and after (docs/design/e15-coolant-loop-status.md,
+// M2 row (v)). SecondaryLoopResult gains three trailing optional fields present IFF the sink is
+// evaporatorUA. New warning codes LOOP_CLOSURE_NOT_CONVERGED{warn} and LOOP_SINK_INCAPABLE{crit}
+// are registered. NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays
+// coupled-0.9.0 and PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement
+// above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):

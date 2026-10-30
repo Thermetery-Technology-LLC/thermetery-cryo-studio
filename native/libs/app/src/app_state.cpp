@@ -2269,8 +2269,13 @@ std::optional<PlateLoopInlet> AppState::effectiveLoopInlet() const {
     inlet.mdotTotal = (ui.pump.has_value() && ui.pump->mdot.has_value()) ? *ui.pump->mdot
                                                                             : ui.mdotManual;
     inlet.pressure = ui.pressureManual;
-    inlet.enthalpy = 0;  // resolved by preparePlateLoopRun off the built table (at the setpoint)
-    inlet.temperature = ui.sink->supplyT.has_value() ? *ui.sink->supplyT : ui.temperatureManual;
+    inlet.enthalpy = 0;  // resolved by preparePlateLoopRun off the built table (at the anchor)
+    // The table ANCHOR: the setpoint for a setpoint sink; the evaporator saturation temperature
+    // for an evaporatorUA sink (E15/M2 — the chiller outlet can never sit below Tsat, so the
+    // floor is Tsat and the return state rides above it); the manual key when the sink has none.
+    const std::optional<double> anchor =
+        ui.sink->kind == SinkKind::EvaporatorUA ? ui.sink->Tsat : ui.sink->supplyT;
+    inlet.temperature = anchor.has_value() ? *anchor : ui.temperatureManual;
   } else {
     inlet.fluid = ui.fluidManual;
     inlet.phase = ui.phaseManual;
@@ -2322,7 +2327,19 @@ std::optional<std::string> AppState::loopRunBlocker() const {
         }
         break;
       case SinkKind::EvaporatorUA:
-        return std::string("evaporator-UA sink lands in E15/M2 — pick the setpoint sink");
+        // E15/M2 (D-E15-7(b)): the engine anchors the table at Tsat and refuses a sink that
+        // cannot hold the loop (LOOP_SINK_INCAPABLE); the card only asks for the two numbers.
+        if (!ui.sink->UA.has_value() || !ui.sink->Tsat.has_value()) {
+          return std::string("evaporator-UA sink needs a conductance (UA, W/K) and a saturation "
+                             "temperature (Tsat, K)");
+        }
+        if (!(std::isfinite(*ui.sink->UA) && *ui.sink->UA > 0)) {
+          return std::string("evaporator-UA sink UA must be positive (W/K)");
+        }
+        if (!(std::isfinite(*ui.sink->Tsat) && *ui.sink->Tsat > 0)) {
+          return std::string("evaporator-UA sink Tsat must be positive (K)");
+        }
+        break;
       case SinkKind::FromCycle:
         return std::string("from-cycle sink lands in E15/M3 — pick the setpoint sink");
     }

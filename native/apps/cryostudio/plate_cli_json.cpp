@@ -451,6 +451,11 @@ nlohmann::json canonicalPlateLoopResultJson(const cryo::PlateLoopResult& result)
     sec["closureIterations"] = s.closureIterations;
     sec["closureConverged"] = s.closureConverged;
     sec["tableHash"] = s.tableHash;
+    // E15/M2: the evaporatorUA sink's numbers, present IFF the engine set them (the setpoint
+    // block keeps its M1 keys).
+    if (s.sinkCapacityRate.has_value()) sec["sinkCapacityRate"] = *s.sinkCapacityRate;
+    if (s.sinkEffectiveness.has_value()) sec["sinkEffectiveness"] = *s.sinkEffectiveness;
+    if (s.closureResidualK.has_value()) sec["closureResidualK"] = *s.closureResidualK;
     json["secondary"] = std::move(sec);
   }
   return json;

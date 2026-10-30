@@ -649,12 +649,22 @@ void gateRefusals() {
     cryo::PlateLoopSpec spec = base();
     checkRefusal("no liquid table", spec, cryo::PlateLoopTables{}, "LOOP_TABLE_MISSING");
   }
-  {
+  {  // E15/M2: the evaporatorUA sink's own shape refusals (the capability refusal is in (k))
     cryo::PlateLoopSpec spec = base();
     spec.secondary->sink.kind = cryo::SinkKind::EvaporatorUA;
     spec.secondary->sink.UA = 1200;
-    spec.secondary->sink.Tsat = 250;
-    checkRefusal("evaporatorUA sink (M2)", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    checkRefusal("evaporatorUA without Tsat", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    spec.secondary->sink.Tsat = 300;
+    spec.secondary->sink.UA.reset();
+    checkRefusal("evaporatorUA without UA", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    spec.secondary->sink.UA = -1.0;
+    checkRefusal("evaporatorUA negative UA", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    spec.secondary->sink.UA = 1200;
+    spec.secondary->sink.Tsat = 301.0;  // inlet.temperature (300) disagrees with Tsat
+    checkRefusal("evaporatorUA inlet.temperature != Tsat", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    spec.secondary->sink.Tsat = 240.0;  // below the table floor
+    spec.inlet.temperature = 240.0;
+    checkRefusal("evaporatorUA Tsat outside the table", spec, tablesOf(t), "LOOP_SPEC_INVALID");
   }
   {
     cryo::PlateLoopSpec spec = base();
@@ -1011,6 +1021,281 @@ void gateLaminarDisclosure(cryo::PropsAPI& props) {
   }
 }
 
+// --------------------------------------------------------------------------------------------
+// (k) E15/M2 — the evaporatorUA sink and the D-E15-9 fixed point (acceptance (i)–(iv), (vi))
+//     on the synthetic constant-cp table: the sink law and the energy closure on the realized
+//     values, the UA → ∞ / UA → 0 limits, monotonicity in UA and ṁ, the pinned iteration counts,
+//     the cap hit on a load with no fixed point, and the rerun bit-identity on the real plate.
+// --------------------------------------------------------------------------------------------
+cryo::SecondaryLoopSpec uaSecondary(double UA, double Tsat, std::optional<double> mdot = {}) {
+  cryo::SecondaryLoopSpec s;
+  s.sink.kind = cryo::SinkKind::EvaporatorUA;
+  s.sink.UA = UA;
+  s.sink.Tsat = Tsat;
+  if (mdot.has_value()) {
+    cryo::PumpSpec p;
+    p.kind = cryo::PumpKind::FixedFlow;
+    p.mdot = mdot;
+    s.pump = p;
+  }
+  return s;
+}
+
+/// The hand sink law on the REPORTED values: `(1 - e^{-UA/C}) C (T_ret - T_sat)` with the
+/// reported capacity rate.
+double sinkLaw(double UA, const cryo::SecondaryLoopResult& s, double Tsat) {
+  const double C = s.sinkCapacityRate.value_or(0.0);
+  return (1.0 - std::exp(-UA / C)) * C * (s.ret.temperature - Tsat);
+}
+
+void checkSinkLawAndClosure(const std::string& what, const cryo::PlateLoopResult& r, double UA,
+                            double Tsat, double qGains) {
+  check(r.ok && r.secondary.has_value(), what + ": ok with a secondary block", r.error.value_or(""));
+  if (!r.secondary.has_value()) return;
+  const cryo::SecondaryLoopResult& s = *r.secondary;
+  check(s.sinkCapacityRate.has_value() && s.sinkEffectiveness.has_value() &&
+            s.closureResidualK.has_value(),
+        what + ": the UA fields are present", "");
+  const double law = sinkLaw(UA, s, Tsat);
+  check(std::fabs(s.sinkDuty - law) <= 1e-9 * s.sinkDuty,
+        what + ": sinkDuty == (1 - e^{-UA/C}) C (T_ret - T_sat) to 1e-9 rel",
+        f17(s.sinkDuty) + " vs " + f17(law));
+  const double ledger = r.totalDuty + qGains;  // W_pump,fluid = 0 until M4
+  check(std::fabs(s.sinkDuty - ledger) <= 1e-6 * ledger,
+        what + ": sinkDuty == totalDuty + Σ q_gain to 1e-6 rel", f17(s.sinkDuty) + " vs " + f17(ledger));
+  check(s.closureConverged, what + ": closureConverged", "");
+  check(*s.closureResidualK < 1e-6, what + ": the returned residual is under the 1 uK exit",
+        f17(*s.closureResidualK));
+  check(s.chillerOut.temperature >= Tsat - 1e-12 && s.chillerOut.temperature <= s.ret.temperature,
+        what + ": Tsat <= T_chillerOut <= T_ret", f17(s.chillerOut.temperature));
+  check(std::fabs(*s.sinkEffectiveness - (1.0 - std::exp(-UA / *s.sinkCapacityRate))) <= 1e-15,
+        what + ": sinkEffectiveness == 1 - e^{-UA/C}", "");
+}
+
+void gateEvaporatorUA() {
+  const cryo::LiquidPropTable t = syntheticLiquidTable();
+  const double Tsat = 300.0;
+  const double cp = 4000.0;
+
+  // (i) the sink law + the energy closure with lines; the first iterate is exact when the
+  //     stations book their authored power (closureIterations == 1 pinned).
+  {
+    const double mdot = 0.05, UA = 100.0, Q = 200.0, qSup = 40.0, qRet = 80.0;
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(Q))})};
+    cryo::SecondaryLoopSpec sec = uaSecondary(UA, Tsat, mdot);
+    cryo::SecondaryLinesSpec lines;
+    lines.supply = lineOf(6.0, 0.012, qSup);
+    lines.ret = lineOf(6.0, 0.012, qRet);
+    sec.lines = lines;
+    spec.secondary = sec;
+    const cryo::PlateLoopResult r = cc::runPlateLoopWith(spec, tablesOf(t), e0Mock(Q));
+    checkSinkLawAndClosure("ua (i) lines", r, UA, Tsat, qSup + qRet);
+    if (!r.secondary.has_value()) return;
+    const cryo::SecondaryLoopResult& s = *r.secondary;
+    const double C = mdot * cp;
+    const double eps = 1.0 - std::exp(-UA / C);
+    check(std::fabs(*s.sinkCapacityRate - C) <= 1e-9 * C,
+          "ua (i): C == m cp on the constant-cp table", f17(*s.sinkCapacityRate));
+    check(std::fabs((s.ret.temperature - Tsat) - (Q + qSup + qRet) / (eps * C)) <= kSeriesTolK,
+          "ua (i): T_ret - T_sat == Q_tot/(eps C) to 1e-9 K", f17(s.ret.temperature - Tsat));
+    check(std::fabs((s.chillerOut.temperature - Tsat) - (1.0 - eps) * (s.ret.temperature - Tsat)) <=
+              kSeriesTolK,
+          "ua (i): T_chillerOut - T_sat == (1 - eps)(T_ret - T_sat)", f17(s.chillerOut.temperature));
+    check(s.closureIterations == 1,
+          "ua (i): the authored-load first iterate IS the fixed point (closureIterations == 1)",
+          std::to_string(s.closureIterations));
+    check(r.plateSolves == 1, "ua (i): plateSolves == 1", std::to_string(r.plateSolves));
+    std::printf("[secondary-loop] ua(i) T_ret=%s T_sup=%s T_out=%s C=%s eps=%s it=%d res=%s\n",
+                f17(s.ret.temperature).c_str(), f17(s.supply.temperature).c_str(),
+                f17(s.chillerOut.temperature).c_str(), f17(*s.sinkCapacityRate).c_str(),
+                f17(*s.sinkEffectiveness).c_str(), s.closureIterations,
+                f17(*s.closureResidualK).c_str());
+  }
+  // (i') a station booking 1.5× its authored power: the estimate is off, the damped Picard step
+  //      and ONE secant step close the affine map — closureIterations == 3 pinned, plateSolves
+  //      sums over the evaluations.
+  {
+    const double mdot = 0.05, UA = 100.0;
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(200.0))})};
+    spec.secondary = uaSecondary(UA, Tsat, mdot);
+    const cryo::PlateLoopResult r = cc::runPlateLoopWith(spec, tablesOf(t), e0Mock(300.0));
+    checkSinkLawAndClosure("ua (i') 1.5x", r, UA, Tsat, 0.0);
+    if (!r.secondary.has_value()) return;
+    check(r.secondary->closureIterations == 3,
+          "ua (i'): guess + damped Picard + secant == 3 evaluations (pinned)",
+          std::to_string(r.secondary->closureIterations));
+    check(r.plateSolves == 3, "ua (i'): plateSolves sums over the evaluations",
+          std::to_string(r.plateSolves));
+    const double eps = 1.0 - std::exp(-UA / (mdot * cp));
+    check(std::fabs((r.secondary->ret.temperature - Tsat) - 300.0 / (eps * mdot * cp)) <= kSeriesTolK,
+          "ua (i'): the fixed point is the realized 300 W, not the authored 200 W",
+          f17(r.secondary->ret.temperature - Tsat));
+    std::printf("[secondary-loop] ua(i') it=%d res=%s\n", r.secondary->closureIterations,
+                f17(*r.secondary->closureResidualK).c_str());
+  }
+  // (ii) limits — UA → ∞ (1e12) on the REAL sample plate reproduces the setpoint sink at
+  //      T_set = T_sat: supply within 1e-6 K (realized: the manifold subtree bit for bit, since
+  //      the chiller outlet lands ON the anchor); UA → 0 refuses with LOOP_SINK_INCAPABLE.
+  {
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(0.05, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(200)),
+                                     stationOf("b1s2", samplePlateBase(200))})};
+    spec.secondary = setpointSecondary(Tsat, 0.05);
+    const cryo::PlateLoopResult set = cc::runPlateLoop(spec, tablesOf(t));
+    spec.secondary = uaSecondary(1e12, Tsat, 0.05);
+    const cryo::PlateLoopResult inf = cc::runPlateLoop(spec, tablesOf(t));
+    check(set.ok && inf.ok && set.secondary.has_value() && inf.secondary.has_value(),
+          "ua (ii) UA=1e12: both runs ok", set.error.value_or("") + " / " + inf.error.value_or(""));
+    if (set.secondary.has_value() && inf.secondary.has_value()) {
+      check(std::fabs(inf.secondary->supply.temperature - set.secondary->supply.temperature) <= 1e-6,
+            "ua (ii) UA=1e12: T_sup == the setpoint sink's within 1e-6 K",
+            f17(inf.secondary->supply.temperature) + " vs " + f17(set.secondary->supply.temperature));
+      check(std::fabs(inf.secondary->ret.temperature - set.secondary->ret.temperature) <= 1e-6,
+            "ua (ii) UA=1e12: T_ret == the setpoint sink's within 1e-6 K", "");
+      check(sameLoopSubtree(set, inf),
+            "ua (ii) UA=1e12: the manifold subtree is the setpoint run's BIT FOR BIT", "");
+      check(inf.secondary->closureIterations == 1 && inf.secondary->closureConverged,
+            "ua (ii) UA=1e12: one evaluation", std::to_string(inf.secondary->closureIterations));
+      check(inf.secondary->chillerOut.temperature == Tsat &&
+                inf.secondary->chillerOut.enthalpy == spec.inlet.enthalpy,
+            "ua (ii) UA=1e12: chillerOut sits ON the anchor (T_sat verbatim)", "");
+      check(*inf.secondary->sinkEffectiveness == 1.0, "ua (ii) UA=1e12: effectiveness == 1", "");
+      check(countCode(inf.warnings, "LOOP_TABLE_RANGE") == 0,
+            "ua (ii) UA=1e12: no spurious clamp row", "");
+      check(std::fabs(inf.secondary->sinkDuty - sinkLaw(1e12, *inf.secondary, Tsat)) <=
+                1e-9 * inf.secondary->sinkDuty,
+            "ua (ii) UA=1e12: the sink law holds on the real plate", "");
+      std::printf("[secondary-loop] ua(ii) UA=1e12 T_ret=%s totalDuty=%s solves=%d\n",
+                  f17(inf.secondary->ret.temperature).c_str(), f17(inf.totalDuty).c_str(),
+                  inf.plateSolves);
+      // (vi) rerun bit-identity on the real plate.
+      const cryo::PlateLoopResult again = cc::runPlateLoop(spec, tablesOf(t));
+      check(sameLoopSubtree(inf, again) && again.secondary.has_value() &&
+                sameSecondary(*inf.secondary, *again.secondary) &&
+                again.secondary->sinkCapacityRate == inf.secondary->sinkCapacityRate &&
+                again.secondary->closureResidualK == inf.secondary->closureResidualK,
+            "ua (vi): rerun bit-identical (subtree + secondary block + UA fields)", "");
+    }
+    cryo::PlateLoopSpec zero = spec;
+    zero.secondary = uaSecondary(0.0, Tsat, 0.05);
+    checkRefusal("ua (ii) UA=0", zero, tablesOf(t), "LOOP_SINK_INCAPABLE");
+    zero.secondary = uaSecondary(1e-9, Tsat, 0.05);
+    checkRefusal("ua (ii) UA=1e-9", zero, tablesOf(t), "LOOP_SINK_INCAPABLE");
+    // The capability arm: 10 kW through 100 W/K at 0.05 kg/s needs T_ret − T_sat = 254 K, past
+    // the 350 K table ceiling — refused before any solve, never iterated to the cap.
+    zero.secondary = uaSecondary(100.0, Tsat, 0.05);
+    zero.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(10000.0))})};
+    checkRefusal("ua (ii) load past the table ceiling", zero, tablesOf(t), "LOOP_SINK_INCAPABLE");
+  }
+  // (iii) monotonicity on the realized values: 2× UA strictly lowers T_sup; 2× ṁ at fixed UA
+  //       strictly lowers T_ret − T_sup.
+  {
+    const auto run = [&](double UA, double mdot) {
+      cryo::PlateLoopSpec spec;
+      spec.inlet = inletAt(mdot, Tsat, t);
+      spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(200.0))})};
+      cryo::SecondaryLoopSpec sec = uaSecondary(UA, Tsat, mdot);
+      cryo::SecondaryLinesSpec lines;
+      lines.supply = lineOf(6.0, 0.012, 40.0);
+      lines.ret = lineOf(6.0, 0.012, 80.0);
+      sec.lines = lines;
+      spec.secondary = sec;
+      return cc::runPlateLoopWith(spec, tablesOf(t), e0Mock(200.0));
+    };
+    const cryo::PlateLoopResult a = run(100.0, 0.05);
+    const cryo::PlateLoopResult b = run(200.0, 0.05);
+    const cryo::PlateLoopResult c = run(100.0, 0.10);
+    check(a.ok && b.ok && c.ok && a.secondary.has_value() && b.secondary.has_value() &&
+              c.secondary.has_value(),
+          "ua (iii): the three runs ok", "");
+    if (a.secondary.has_value() && b.secondary.has_value() && c.secondary.has_value()) {
+      check(b.secondary->supply.temperature < a.secondary->supply.temperature,
+            "ua (iii): 2x UA strictly lowers T_sup",
+            f17(b.secondary->supply.temperature) + " vs " + f17(a.secondary->supply.temperature));
+      const double spanA = a.secondary->ret.temperature - a.secondary->supply.temperature;
+      const double spanC = c.secondary->ret.temperature - c.secondary->supply.temperature;
+      check(spanC < spanA, "ua (iii): 2x mdot at fixed UA strictly lowers T_ret - T_sup",
+            f17(spanC) + " vs " + f17(spanA));
+      std::printf("[secondary-loop] ua(iii) T_sup UA100=%s UA200=%s; span m0.05=%s m0.10=%s\n",
+                  f17(a.secondary->supply.temperature).c_str(),
+                  f17(b.secondary->supply.temperature).c_str(), f17(spanA).c_str(),
+                  f17(spanC).c_str());
+    }
+  }
+  // (iv) the cap: a load with NO fixed point — the station books 1000 W while its inlet sits
+  //      below 304 K and 200 W above it, and each branch's fixed point lies on the other side of
+  //      the threshold (T_sup* = 307.7 K for 1000 W, 301.5 K for 200 W at UA 100, ṁ 0.05). The
+  //      iterates can only cross back and forth: 20 evaluations run, the BEST iterate is
+  //      returned with LOOP_CLOSURE_NOT_CONVERGED, ok stays true, the ledger still closes on the
+  //      returned pass, and a rerun is bit-identical.
+  {
+    const double mdot = 0.05, UA = 100.0;
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(200.0))})};
+    spec.secondary = uaSecondary(UA, Tsat, mdot);
+    const cc::PlateLoopStationEvaluator bistable = [](const cryo::PlateSimInput& in,
+                                                      const cryo::PlateLoopTables&) {
+      cryo::PlateSimResult r;
+      r.ok = true;
+      r.totalPower = in.Tcoolant < 304.0 ? 1000.0 : 200.0;
+      return r;
+    };
+    const cryo::PlateLoopResult r = cc::runPlateLoopWith(spec, tablesOf(t), bistable);
+    check(r.ok && r.secondary.has_value(), "ua (iv) cap: ok (a warning, not a refusal)",
+          r.error.value_or(""));
+    if (r.secondary.has_value()) {
+      const cryo::SecondaryLoopResult& s = *r.secondary;
+      check(s.closureIterations == 20, "ua (iv) cap: closureIterations == 20 (the cap)",
+            std::to_string(s.closureIterations));
+      check(r.plateSolves == 20, "ua (iv) cap: plateSolves == 20", std::to_string(r.plateSolves));
+      check(!s.closureConverged, "ua (iv) cap: closureConverged false", "");
+      check(countCode(r.warnings, "LOOP_CLOSURE_NOT_CONVERGED") == 1,
+            "ua (iv) cap: exactly one LOOP_CLOSURE_NOT_CONVERGED", "");
+      check(s.closureResidualK.has_value() && *s.closureResidualK >= 1e-6 &&
+                std::isfinite(*s.closureResidualK),
+            "ua (iv) cap: the reported residual is the best iterate's, above the exit",
+            f17(s.closureResidualK.value_or(-1)));
+      check(std::fabs(s.sinkDuty - r.totalDuty) <= 1e-9 * r.totalDuty,
+            "ua (iv) cap: the ledger closes on the returned pass (sinkDuty == totalDuty)",
+            f17(s.sinkDuty) + " vs " + f17(r.totalDuty));
+      const cryo::PlateLoopResult again = cc::runPlateLoopWith(spec, tablesOf(t), bistable);
+      check(again.secondary.has_value() && sameSecondary(s, *again.secondary) &&
+                again.secondary->closureResidualK == s.closureResidualK &&
+                sameWarningsVerbatim(r.warnings, again.warnings),
+            "ua (iv) cap: rerun bit-identical", "");
+      std::printf("[secondary-loop] ua(iv) cap it=%d bestRes=%s T_ret=%s duty=%s\n",
+                  s.closureIterations, f17(*s.closureResidualK).c_str(),
+                  f17(s.ret.temperature).c_str(), f17(r.totalDuty).c_str());
+    }
+  }
+  // Cancel mid-closure: the M1 shapes inherited through the iteration (secondary present,
+  // closureConverged false, the UA fields of the interrupted iterate, nothing downstream).
+  {
+    const double mdot = 0.05, UA = 100.0;
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(200.0))})};
+    spec.secondary = uaSecondary(UA, Tsat, mdot);
+    int polls = 0;
+    const cc::PlateLoopCancelFn cancelOnSecond = [&polls]() { return ++polls > 1; };
+    const cryo::PlateLoopResult r =
+        cc::runPlateLoopWith(spec, tablesOf(t), e0Mock(300.0), {}, cancelOnSecond);
+    check(!r.ok && r.cancelled && r.secondary.has_value() && !r.secondary->closureConverged,
+          "ua cancel: cancelled mid-closure, secondary present, closureConverged false",
+          r.error.value_or("<none>"));
+    check(r.secondary.has_value() && r.secondary->closureIterations >= 1 &&
+              r.secondary->closureIterations <= 2 && r.secondary->sinkCapacityRate.has_value() &&
+              !r.secondary->closureResidualK.has_value(),
+          "ua cancel: the interrupted iterate's count and C, no residual", "");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1023,6 +1308,8 @@ int main() {
   gateRefusals();
   gateBelowFloorAndTwoBranches();
   gatePumpAndAmbient();
+  // (k): E15/M2 — the evaporatorUA sink and the closure (the real plate for the UA → ∞ limit).
+  gateEvaporatorUA();
 
   // (i)-(j): REAL CoolProp tables.
   const std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();

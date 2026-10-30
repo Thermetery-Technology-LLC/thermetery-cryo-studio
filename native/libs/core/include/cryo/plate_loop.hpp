@@ -42,6 +42,17 @@ namespace cryo {
 /// == the authored ṁ, no lines) reproduces the plain loop's branches / mixedExit / totalDuty bytes
 /// through the derived inlet (D-E13-20(e) carried: the setpoint is handed to station 1 verbatim).
 /// `modules/plateLoop/` fixtures untouched; PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0.
+///
+/// (NO BUMP) E15/M2 EVAPORATOR-UA SINK AND THE LOOP FIXED POINT (2026-10-30, e15/gamma,
+/// D-E15-7(b)/9). SecondaryLoopResult gains THREE trailing `std::optional<double>` fields
+/// (`sinkCapacityRate`, `sinkEffectiveness`, `closureResidualK`), post-assigned ONLY on the
+/// `evaporatorUA` path; the setpoint path is textually the same single evaluation (the shared
+/// `evaluateLoopOnce` helper runs the M1 arithmetic in the M1 order), so the committed
+/// `plate-e15-loop-secondary-setpoint` dump and both E13 loop fixtures stay SHA-identical
+/// (`4626f253…7a43`, `43c38881…397f`, `55ba4737…89e0`, re-read on the gating box). The damped
+/// Picard + secant closure (cap 20, 1 µK exit — the kickoff's mK figure tightened, recorded) runs ONLY for the UA sink; `LOOP_CLOSURE_NOT_CONVERGED`
+/// {warn} and `LOOP_SINK_INCAPABLE`{crit} are registered. PLATE_LOOP_ENGINE_VERSION stays
+/// plate-loop-0.1.0.
 inline constexpr const char* PLATE_LOOP_ENGINE_VERSION = "plate-loop-0.1.0";
 
 /// One fluid, one phase per loop. Supercritical is P2b (refused at the app boundary).
@@ -212,8 +223,11 @@ inline constexpr const char* toString(SinkKind k) {
 }
 
 /// D-E15-7. `setpoint{supplyT}` (M1): the chiller holds its outlet at `T_{set}` whatever the duty
-/// (capacity REPORTED as sinkDuty, never enforced). `evaporatorUA{UA, Tsat}` is M2, `fromCycle`
-/// is M3 — both parse and persist at M1 and are refused by the run (LOOP_SPEC_INVALID).
+/// (capacity REPORTED as sinkDuty, never enforced). `evaporatorUA{UA, Tsat}` (M2): an ε-NTU
+/// evaporator at a FIXED saturation temperature, `Q_{sink} = (1 - e^{-UA/C})\,C\,(T_{ret} - T_{sat})`
+/// (the shipped `hxHeatFlow`), closed by the D-E15-9 fixed point on the return state; the prep
+/// anchors the table floor at `T_{sat}`. `fromCycle` is M3 — parses and persists, refused by the run
+/// (LOOP_SPEC_INVALID).
 struct SinkSpec {
   SinkKind kind{SinkKind::Setpoint};
   std::optional<double> supplyT;  ///< K (setpoint).
@@ -328,6 +342,15 @@ struct SecondaryLoopResult {
   int closureIterations{0};             ///< Manifold evaluations run (setpoint sink: exactly 1).
   bool closureConverged{false};
   std::string tableHash;  ///< FNV-1a 64 of the liquid table's knot bytes (the M0 fingerprint).
+  /// E15/M2 (D-E15-7(b)/9): the evaporatorUA sink's own numbers, present IFF the sink is
+  /// `evaporatorUA` (post-assigned; a setpoint block keeps its M1 bytes). `sinkCapacityRate` is
+  /// `C = \dot m\,\bar c_p` with `\bar c_p = (h_{ret} - h(T_{sat}))/(T_{ret} - T_{sat})` (the secant
+  /// mean over the sink's maximal span, read off the ONE table; `c_p(T_{sat})` when the span is
+  /// empty), `sinkEffectiveness` is `1 - e^{-UA/C}`, and `closureResidualK` is
+  /// `|T_{ret}' - T_{ret}|` of the RETURNED iterate (the last on convergence, the best on a cap hit).
+  std::optional<double> sinkCapacityRate;   ///< W/K.
+  std::optional<double> sinkEffectiveness;  ///< [0, 1].
+  std::optional<double> closureResidualK;   ///< K.
 };
 
 struct PlateLoopResult {

@@ -323,6 +323,9 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // loop of plates, byte-identical).
       {"LINE_LAMINAR", {kInfo}, "native coupled/secondary_loop.cpp"},                  // a coolant line's Re < 2300 (D-E15-6 disclosure)
       {"SECONDARY_LOOP_SINGLE_PHASE_ONLY", {kCrit}, "native coupled/secondary_loop.cpp"},  // a secondary block on a two-phase inlet; refuse (D-E15-18)
+      // ---- E15/M2 evaporatorUA sink + the D-E15-9 closure (same TU, same reachability rule).
+      {"LOOP_CLOSURE_NOT_CONVERGED", {kWarn}, "native coupled/secondary_loop.cpp"},  // the return-state fixed point missed the 1 µK exit in 20 evaluations; the best iterate is returned
+      {"LOOP_SINK_INCAPABLE", {kCrit}, "native coupled/secondary_loop.cpp"},         // UA → 0 / the sink cannot reject the authored load inside the table band; refuse before any solve
       {"COOLANT_FLUID_UNKNOWN", {kCrit}, "native coolant_table.cpp"},          // name not in HEOS / INCOMP / the registry
       {"COOLANT_FRACTION_OUT_OF_RANGE", {kCrit}, "native coolant_table.cpp"},  // INCOMP mass fraction outside CoolProp's fitted [xmin, xmax]
       {"COOLANT_TABLE_INVALID", {kCrit}, "native coolant_table.cpp"},          // rho/k/cp <= 0 or non-finite inside the span; no usable rows

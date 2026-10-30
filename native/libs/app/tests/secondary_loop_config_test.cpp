@@ -359,10 +359,34 @@ void inletAndBlocker() {
               std::optional<std::string>("setpoint sink needs a supply temperature (supplyT)"),
           "blocker: setpoint without supplyT", s.loopRunBlocker().value_or("<none>"));
     s.plate.loop->sink->supplyT = 263.15;
+    // E15/M2: the evaporator-UA sink is admitted once it carries UA > 0 and Tsat > 0.
     s.plate.loop->sink->kind = SinkKind::EvaporatorUA;
     check(s.loopRunBlocker() ==
-              std::optional<std::string>("evaporator-UA sink lands in E15/M2 — pick the setpoint sink"),
-          "blocker: evaporatorUA sink", s.loopRunBlocker().value_or("<none>"));
+              std::optional<std::string>("evaporator-UA sink needs a conductance (UA, W/K) and a "
+                                         "saturation temperature (Tsat, K)"),
+          "blocker: evaporatorUA sink without UA/Tsat", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->sink->UA = 0.0;
+    s.plate.loop->sink->Tsat = 251.15;
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>("evaporator-UA sink UA must be positive (W/K)"),
+          "blocker: evaporatorUA UA 0", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->sink->UA = 1200.0;
+    s.plate.loop->sink->Tsat = 0.0;
+    check(s.loopRunBlocker() ==
+              std::optional<std::string>("evaporator-UA sink Tsat must be positive (K)"),
+          "blocker: evaporatorUA Tsat 0", s.loopRunBlocker().value_or("<none>"));
+    s.plate.loop->sink->Tsat = 251.15;
+    check(!s.loopRunBlocker().has_value(), "blocker: evaporatorUA sink with UA and Tsat is admitted",
+          s.loopRunBlocker().value_or("<none>"));
+    {
+      // effectiveLoopInlet anchors the table at Tsat for the UA sink (E15/M2).
+      const std::optional<PlateLoopInlet> in = s.effectiveLoopInlet();
+      check(in.has_value() && in->temperature == std::optional<double>(251.15),
+            "effectiveLoopInlet secondary: the evaporatorUA sink anchors at Tsat",
+            in.has_value() ? std::to_string(in->temperature.value_or(-1)) : "<none>");
+    }
+    s.plate.loop->sink->UA.reset();
+    s.plate.loop->sink->Tsat.reset();
     s.plate.loop->sink->kind = SinkKind::FromCycle;
     check(s.loopRunBlocker() ==
               std::optional<std::string>("from-cycle sink lands in E15/M3 — pick the setpoint sink"),
