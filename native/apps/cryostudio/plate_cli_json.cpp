@@ -456,6 +456,13 @@ nlohmann::json canonicalPlateLoopResultJson(const cryo::PlateLoopResult& result)
     if (s.sinkCapacityRate.has_value()) sec["sinkCapacityRate"] = *s.sinkCapacityRate;
     if (s.sinkEffectiveness.has_value()) sec["sinkEffectiveness"] = *s.sinkEffectiveness;
     if (s.closureResidualK.has_value()) sec["closureResidualK"] = *s.closureResidualK;
+    // E15/M3: the fromCycle sink's cycle readout, present IFF the engine set it.
+    if (s.cycle.has_value()) {
+      sec["cycle"] = nlohmann::json{{"Te", s.cycle->Te},       {"Qevap", s.cycle->Qevap},
+                                    {"Qcond", s.cycle->Qcond}, {"Wcomp", s.cycle->Wcomp},
+                                    {"COP", s.cycle->COP},     {"massFlow", s.cycle->massFlow},
+                                    {"cycleSolves", s.cycle->cycleSolves}};
+    }
     json["secondary"] = std::move(sec);
   }
   return json;

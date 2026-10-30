@@ -20,7 +20,9 @@
 #include <string>
 
 #include "cryo/conduction.hpp"  // ConductionBackend
+#include "cryo/coupled/cycle_sink.hpp"  // E15/M3: CycleSinkEvaluator (the fromCycle sink seam)
 #include "cryo/plate_loop.hpp"
+#include "cryo/props.hpp"  // PropsAPI (the fromCycle production door)
 
 namespace cryo::coupled {
 
@@ -64,16 +66,35 @@ PlateLoopResult runPlateLoopWith(const PlateLoopSpec& spec, const PlateLoopTable
 // evaluation is the fixed point (closureIterations == 1); the evaporatorUA sink iterates it
 // (damped Picard + secant, cap 20, 1 µK exit; LOOP_CLOSURE_NOT_CONVERGED returns the best iterate,
 // LOOP_SINK_INCAPABLE refuses a UA that cannot hold the authored load inside the table band).
+// E15/M3 (D-E15-7(c)/10): the `fromCycle` sink runs the SAME closure with the sink law replaced
+// by a cycle re-solve per iterate — `cycleSink(T_ret, C)` (cycle_sink.hpp) returns the cold
+// loop's realized Te / Qevap and the chiller outlet is `h_ret − Q_evap/ṁ`. The evaluator is the
+// caller's (the production door below builds it from a compiled SystemSpec + PropsAPI; the lane
+// test injects an analytic cycle). A fromCycle spec reaching a door WITHOUT an evaluator is
+// refused (LOOP_SPEC_INVALID); a spec whose cold loop is a DX cold plate is refused with
+// SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR before any solve.
 // --------------------------------------------------------------------------------------------
 PlateLoopResult runSecondaryLoop(const PlateLoopSpec& spec, const PlateLoopTables& tables,
                                  cryo::conduction::ConductionBackend* backend = nullptr,
                                  const PlateLoopProgressFn& onProgress = {},
                                  const PlateLoopCancelFn& shouldCancel = {});
 
+/// E15/M3 production door for the `fromCycle` sink: `cycleSpec` is the compiled Builder graph
+/// (ambient attached, exactly beginRunCycle's spec) whose cold loop must be a THERMAL evaporator;
+/// `props` is the caller's live backend (wrapped per run in the coupled module's memo).
+PlateLoopResult runSecondaryLoop(const PlateLoopSpec& spec, const PlateLoopTables& tables,
+                                 const cryo::SystemSpec& cycleSpec, cryo::PropsAPI& props,
+                                 cryo::conduction::ConductionBackend* backend = nullptr,
+                                 const PlateLoopProgressFn& onProgress = {},
+                                 const PlateLoopCancelFn& shouldCancel = {});
+
 /// The injected-evaluator twin (the runPlateLoopWith seam carried through the wrapper).
+/// `cycleSink` (E15/M3) is consulted ONLY by a fromCycle sink; the setpoint and evaporatorUA
+/// paths never call it, so every pre-M3 caller is textually and behaviorally unchanged.
 PlateLoopResult runSecondaryLoopWith(const PlateLoopSpec& spec, const PlateLoopTables& tables,
                                      const PlateLoopStationEvaluator& evaluate,
                                      const PlateLoopProgressFn& onProgress = {},
-                                     const PlateLoopCancelFn& shouldCancel = {});
+                                     const PlateLoopCancelFn& shouldCancel = {},
+                                     const CycleSinkEvaluator& cycleSink = {});
 
 }  // namespace cryo::coupled

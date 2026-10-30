@@ -45,6 +45,10 @@ struct Options {
   bool plateCoupled{false};       ///< --plate-coupled (v0.5 coupled solve-for-power, D-V5-6)
   std::string plateSolveFor;      ///< --plate-solve-for LABEL:TJC (TJ in °C; coupled designation)
   bool runPlateLoop{false};       ///< --run-plate-loop (E13/P2 loop of plates, D-E13-17)
+  /// --apply-loop-to-evaporator (E15/M3, D-E15-10): after --run-plate-loop, apply the secondary
+  /// result into the Builder's Evaporator part, re-solve the cycle and check the energy invariant
+  /// across the seam (exit 1 on a miss).
+  bool applyLoopToEvaporator{false};
   std::string dumpPlateLoopJson;  ///< --dump-plate-loop-json <path> (canonical loop spec + result)
   std::string plateBackend;       ///< --plate-backend <cpu|gpu>
   bool runTransient{false};       ///< --run-transient (E9/α forward transient march)

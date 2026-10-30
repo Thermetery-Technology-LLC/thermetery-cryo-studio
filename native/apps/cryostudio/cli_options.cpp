@@ -97,6 +97,8 @@ Options parseArgs(int argc, char** argv) {
       o.plateCoupled = true;
     } else if (std::strcmp(argv[i], "--plate-solve-for") == 0 && i + 1 < argc) {
       o.plateSolveFor = argv[++i];
+    } else if (std::strcmp(argv[i], "--apply-loop-to-evaporator") == 0) {
+      o.applyLoopToEvaporator = true;
     } else if (std::strcmp(argv[i], "--run-plate-loop") == 0) {
       o.runPlateLoop = true;
     } else if (std::strcmp(argv[i], "--dump-plate-loop-json") == 0 && i + 1 < argc) {

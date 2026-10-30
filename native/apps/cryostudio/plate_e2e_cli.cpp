@@ -32,7 +32,8 @@
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "cryo/coupled/coupled.hpp"  // runCoupledPlate (v0.5 coupled solve-for-power)
-#include "cryo/coupled/plate_loop.hpp"  // runPlateLoop (E13/P2 loops of plates)
+#include "cryo/coupled/plate_loop.hpp"  // runPlateLoop (E13/P2 loops of plates) + runSecondaryLoop (E15/M3)
+#include "cryo/cycle/cycle.hpp"         // solveSystem (E15/M3: the fromCycle pre-solve + the apply re-solve)
 #include "cryo/props.hpp"
 #endif
 
@@ -103,6 +104,38 @@ int runPlateE2eCommand(const Options& opts) {
   // beginRunPlate so the plain plate gates below stay textually and behaviorally untouched.
   if (opts.runPlateLoop || !opts.dumpPlateLoopJson.empty()) {
     app.engineReady({});
+#ifdef CRYO_HAVE_COOLPROP
+    // E15/M3 (D-E15-10): a fromCycle sink needs a SOLVED cycle (the loopRunBlocker admission —
+    // the Builder's Te seeds the placeholder anchor and the Inspector readback). The CLI solves
+    // it once here, exactly as the Builder's Run would, before the loop admission.
+    const bool loopSinkFromCycle = app.plate.loop.has_value() && app.plate.loop->sink.has_value() &&
+                                   app.plate.loop->sink->kind == cryo::SinkKind::FromCycle;
+    if (loopSinkFromCycle) {
+      std::optional<cryo::app::CycleRunRequest> cycleRun = app.beginRunCycle();
+      if (!cycleRun.has_value()) {
+        std::fprintf(stderr, "plate-e2e: --run-plate-loop: from-cycle sink — the Builder graph "
+                             "does not compile (%zu error(s))\n",
+                     app.compileErrors.size());
+        for (const std::string& error : app.compileErrors) {
+          std::fprintf(stderr, "  - %s\n", error.c_str());
+        }
+        return 1;
+      }
+      std::unique_ptr<cryo::PropsAPI> cycleProps = cryo::makeCoolPropBackend();
+      auto solved = std::make_shared<cryo::SystemResult>(
+          cryo::cycle::solveSystem(cycleRun->spec, *cycleProps));
+      const bool cycleOk = solved->ok;
+      std::printf("plate-e2e: pre-solve cycle ok=%d Te=%.6g K Qevap=%.6g W COP=%.6g\n",
+                  cycleOk ? 1 : 0, solved->loops.empty() ? 0.0 : solved->loops[0].Te,
+                  solved->loops.empty() ? 0.0 : solved->loops[0].Qevap,
+                  solved->loops.empty() ? 0.0 : solved->loops[0].COP);
+      app.finishRunCycle(cycleRun->token, std::move(solved), {}, /*stay=*/true);
+      if (!cycleOk) {
+        std::fprintf(stderr, "plate-e2e: --run-plate-loop: the Builder cycle did not solve\n");
+        return 1;
+      }
+    }
+#endif
     std::optional<cryo::app::PlateLoopRunRequest> loopRun = app.beginRunPlateLoop();
     if (!loopRun.has_value()) {
       std::fprintf(stderr, "plate-e2e: --run-plate-loop: %s\n",
@@ -127,7 +160,8 @@ int runPlateE2eCommand(const Options& opts) {
           cryo::conduction::BackendPreference::Cpu, opts.cpuThreads);
     }
     std::unique_ptr<cryo::PropsAPI> loopProps = cryo::makeCoolPropBackend();
-    PlateLoopPrepResult prep = preparePlateLoopRun(*loopProps, loopRun->spec);
+    PlateLoopPrepResult prep = preparePlateLoopRun(
+        *loopProps, loopRun->spec, loopRun->cycleSpec ? &*loopRun->cycleSpec : nullptr);
     if (!prep.ok) {
       const std::string message = prep.warnings.empty()
                                       ? std::string("loop property tables could not be built")
@@ -136,9 +170,13 @@ int runPlateE2eCommand(const Options& opts) {
       std::fprintf(stderr, "plate-e2e: --run-plate-loop: %s\n", message.c_str());
       return 1;
     }
-    // Sequential, no cancel predicate — a CLI run is the deterministic reference path.
+    // Sequential, no cancel predicate — a CLI run is the deterministic reference path. E15/M3:
+    // a fromCycle sink takes the cycle door (the compiled graph + the loop's props).
     cryo::PlateLoopResult loopResult =
-        cryo::coupled::runPlateLoop(prep.spec, prep.tables, loopBackend.get());
+        (loopSinkFromCycle && loopRun->cycleSpec.has_value())
+            ? cryo::coupled::runSecondaryLoop(prep.spec, prep.tables, *loopRun->cycleSpec,
+                                              *loopProps, loopBackend.get())
+            : cryo::coupled::runPlateLoop(prep.spec, prep.tables, loopBackend.get());
     remapLoopCoolantWarnings(prep, loopResult);  // E15/M1: no-op on a HEOS table
     for (cryo::SimWarning& w : prep.warnings) loopResult.warnings.push_back(std::move(w));
     auto shared = std::make_shared<cryo::PlateLoopResult>(std::move(loopResult));
@@ -189,6 +227,70 @@ int runPlateE2eCommand(const Options& opts) {
       std::fprintf(stderr, "plate-e2e: FAIL — loop degraded (ok=%d critical=%d)\n",
                    shared->ok ? 1 : 0, loopCritical ? 1 : 0);
       return 1;
+    }
+
+    // ---- E15/M3 (D-E15-10): --apply-loop-to-evaporator — apply, re-solve, check the seam ----
+    // The secondary result's return state goes into the Builder's Evaporator part
+    // (applySecondaryLoopToEvaporator), the cycle is re-solved on the patched graph, and the
+    // ARCHITECTURE-v2 §1.2 energy invariant is checked across the seam on the REALIZED values:
+    // |Q_evap,cycle − sinkDuty| ≤ 0.2 % and Q_cond = Q_evap + W_comp (1 − heatLoss) +
+    // heatGain_suction ± 0.2 %. Exit 1 on a miss.
+    if (opts.applyLoopToEvaporator) {
+      const cryo::app::AppState::ApplyResult applied = app.applySecondaryLoopToEvaporator();
+      if (!applied.ok) {
+        std::fprintf(stderr, "plate-e2e: --apply-loop-to-evaporator: %s\n", applied.reason.c_str());
+        return 1;
+      }
+      const cryo::app::PartNode* evap = nullptr;
+      for (const cryo::app::PartNode& n : app.nodes) {
+        if (cryo::app::kindOf(n.data) == cryo::app::PartKind::Evaporator) evap = &n;
+      }
+      const cryo::app::EvaporatorData& ed = std::get<cryo::app::EvaporatorData>(evap->data);
+      std::printf("plate-e2e: apply-loop-to-evaporator ok mediumInletT=%.17g K "
+                  "mediumFlowCapacity=%.17g W/K cycleStale=%d\n",
+                  ed.mediumInletT, ed.mediumFlowCapacity, app.cycleStale ? 1 : 0);
+      std::optional<cryo::app::CycleRunRequest> rerun = app.beginRunCycle();
+      if (!rerun.has_value()) {
+        std::fprintf(stderr, "plate-e2e: --apply-loop-to-evaporator: the patched graph does not "
+                             "compile\n");
+        return 1;
+      }
+      const cryo::SystemResult cyc = cryo::cycle::solveSystem(rerun->spec, *loopProps);
+      auto cycShared = std::make_shared<cryo::SystemResult>(cyc);
+      app.finishRunCycle(rerun->token, cycShared, {}, /*stay=*/true);
+      if (!cyc.ok || cyc.loops.empty()) {
+        std::fprintf(stderr, "plate-e2e: --apply-loop-to-evaporator: the re-solved cycle failed "
+                             "(%s)\n",
+                     cyc.error.value_or("no error text").c_str());
+        return 1;
+      }
+      const cryo::LoopResult& loop = cyc.loops[0];
+      const cryo::LoopSpec& loopSpec = rerun->spec.loops[0];
+      const double sinkDuty = shared->secondary.has_value() ? shared->secondary->sinkDuty : 0.0;
+      double suctionGain = 0.0;
+      if (loopSpec.lines.has_value() && loopSpec.lines->suction.has_value() &&
+          loopSpec.lines->suction->heatGain.has_value()) {
+        suctionGain = *loopSpec.lines->suction->heatGain;
+      }
+      const double seam = std::fabs(loop.Qevap - sinkDuty) / std::fabs(sinkDuty);
+      const double ledgerRhs =
+          loop.Qevap + loop.Wcomp * (1.0 - loopSpec.compressor.heatLossFraction) + suctionGain;
+      const double ledger = std::fabs(loop.Qcond - ledgerRhs) / std::fabs(loop.Qcond);
+      const bool seamOk = seam <= 2e-3;
+      const bool ledgerOk = ledger <= 2e-3;
+      std::printf("plate-e2e: cycle re-solve ok=1 Te=%.17g K COP=%.17g Qevap=%.17g W "
+                  "sinkDuty=%.17g W supplyT=%.17g K seam=%.3e %s ledger=%.3e %s "
+                  "closureIterations=%d\n",
+                  loop.Te, loop.COP, loop.Qevap, sinkDuty,
+                  shared->secondary.has_value() ? shared->secondary->supply.temperature : 0.0,
+                  seam, seamOk ? "OK" : "FAIL", ledger, ledgerOk ? "OK" : "FAIL",
+                  shared->secondary.has_value() ? shared->secondary->closureIterations : 0);
+      if (!seamOk || !ledgerOk) {
+        std::fprintf(stderr, "plate-e2e: FAIL — the energy invariant across the seam missed "
+                             "0.2 %% (seam %.3e, ledger %.3e)\n",
+                     seam, ledger);
+        return 1;
+      }
     }
     return 0;
 #else

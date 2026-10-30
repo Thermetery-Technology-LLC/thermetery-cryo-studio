@@ -193,7 +193,13 @@ struct PlateLoopPrepResult {
   /// secondary-loop prep from the builder's verdict; false on every pre-E15 path. Declared LAST.
   bool coolantDomeless{false};
 };
-PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::PlateLoopSpec& spec);
+/// E15/M3: `cycleSpec` (the compiled Builder graph) is REQUIRED for a `fromCycle` sink — the prep
+/// anchors the coolant table at the evaporating temperature an imposed-load solve of the cycle
+/// reaches at the loop's authored load, minus kFromCycleAnchorMarginK (the chiller outlet can
+/// never undercut the coupled T_e, and that T_e is set by the compressor's capacity at the load,
+/// not by the Builder's authored medium). Null on every other path (byte-identical).
+PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::PlateLoopSpec& spec,
+                                        const cryo::SystemSpec* cycleSpec = nullptr);
 
 // E15/M1: the loop twin of remapCoolantWarnings — applied to EVERY station's own `plate.warnings`
 // (never hoisted) at both seams after runPlateLoop, a no-op unless prep.coolantDomeless (the
@@ -262,8 +268,11 @@ class SolverThread {
   // backend, publishing per-station progress through the same transport as the plate paths.
   // COOLPROP-off ⇒ an error-shaped PlateLoopResult (rebuild-with-CoolProp message). Coalescing:
   // replaces any not-yet-started loop job. The plate/coupled/transient paths are untouched.
+  // E15/M3: `cycleSpec` rides with a fromCycle sink (PlateLoopRunRequest::cycleSpec) — the
+  // worker's prep anchors the table from it and the closure re-solves it per iterate.
   void submitPlateLoop(cryo::PlateLoopSpec spec,
-                       std::optional<cryo::app::EngineJobToken> token = std::nullopt);
+                       std::optional<cryo::app::EngineJobToken> token = std::nullopt,
+                       std::optional<cryo::SystemSpec> cycleSpec = std::nullopt);
   struct LoopDone {
     std::shared_ptr<const cryo::PlateLoopResult> result;
     std::optional<cryo::app::EngineJobToken> token;
@@ -477,6 +486,7 @@ class SolverThread {
   bool hasLoopJob_{false};
   cryo::PlateLoopSpec pendingLoopSpec_;
   std::optional<cryo::app::EngineJobToken> pendingLoopToken_;
+  std::optional<cryo::SystemSpec> pendingLoopCycleSpec_;  ///< E15/M3: fromCycle sink only
   bool hasLoopResult_{false};
   std::shared_ptr<const cryo::PlateLoopResult> doneLoopResult_;
   std::optional<cryo::app::EngineJobToken> doneLoopToken_;

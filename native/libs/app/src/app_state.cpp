@@ -2273,8 +2273,19 @@ std::optional<PlateLoopInlet> AppState::effectiveLoopInlet() const {
     // The table ANCHOR: the setpoint for a setpoint sink; the evaporator saturation temperature
     // for an evaporatorUA sink (E15/M2 — the chiller outlet can never sit below Tsat, so the
     // floor is Tsat and the return state rides above it); the manual key when the sink has none.
-    const std::optional<double> anchor =
-        ui.sink->kind == SinkKind::EvaporatorUA ? ui.sink->Tsat : ui.sink->supplyT;
+    // E15/M3: a fromCycle sink carries the SOLVED cycle's Te as a placeholder anchor (a
+    // solved cycle is a blocker precondition); the worker's prep REPLACES it with its own
+    // estimate of the coupled evaporating temperature minus a margin (solver_thread.cpp).
+    std::optional<double> anchor;
+    switch (ui.sink->kind) {
+      case SinkKind::Setpoint: anchor = ui.sink->supplyT; break;
+      case SinkKind::EvaporatorUA: anchor = ui.sink->Tsat; break;
+      case SinkKind::FromCycle:
+        if (cycleResult && cycleResult->ok && !cycleResult->loops.empty()) {
+          anchor = cycleResult->loops[0].Te;
+        }
+        break;
+    }
     inlet.temperature = anchor.has_value() ? *anchor : ui.temperatureManual;
   } else {
     inlet.fluid = ui.fluidManual;
@@ -2340,8 +2351,32 @@ std::optional<std::string> AppState::loopRunBlocker() const {
           return std::string("evaporator-UA sink Tsat must be positive (K)");
         }
         break;
-      case SinkKind::FromCycle:
-        return std::string("from-cycle sink lands in E15/M3 — pick the setpoint sink");
+      case SinkKind::FromCycle: {
+        // E15/M3 (D-E15-10): the Builder's thermal Evaporator is the sink. The cycle must have
+        // solved once (the Te placeholder anchor + the readback rows), the graph must compile,
+        // and the cold loop's absorber must be a thermal Evaporator — a DX cold plate compiles
+        // to an imposed load and is refused (SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR).
+        if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) {
+          return std::string(
+              "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick "
+              "the setpoint or evaporator-UA sink)");
+        }
+        CompileOutput compiled = compileGraph(nodes, edges);
+        if (!compiled.spec.has_value()) {
+          return std::string(
+              "from-cycle sink: the Builder graph does not compile — fix the graph first");
+        }
+        const std::vector<LoopSpec>& loops = compiled.spec->loops;
+        const bool thermal = !loops.empty() && loops[0].evaporator.has_value() &&
+                             std::holds_alternative<EvaporatorThermal>(*loops[0].evaporator);
+        if (!thermal) {
+          return std::string(
+              "from-cycle sink needs a thermal Evaporator part as the cold loop's heat absorber "
+              "(SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR) — the absorber is a DX cold plate; "
+              "swap it for an Evaporator, or pick the setpoint or evaporator-UA sink");
+        }
+        break;
+      }
     }
     if (ui.pump.has_value()) {
       if (ui.pump->kind == PumpKind::Curve) {
@@ -2417,6 +2452,16 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
     sec.sink = *plate.loop->sink;
     spec.secondary = std::move(sec);
   }
+  // E15/M3 (D-E15-10): a fromCycle sink carries the compiled graph (ambient attached, exactly
+  // beginRunCycle's spec) — loopRunBlocker already proved it compiles to a thermal evaporator.
+  std::optional<SystemSpec> cycleSpec;
+  if (spec.secondary.has_value() && spec.secondary->sink.kind == SinkKind::FromCycle) {
+    CompileOutput compiled = compileGraph(nodes, edges);
+    if (compiled.spec.has_value()) {
+      cycleSpec = std::move(*compiled.spec);
+      cycleSpec->ambient = AmbientConditions{ambient.T, ambient.relHumidity};
+    }
+  }
 
   // Per-station presentation provenance: the station's OWN scaled rects, so the junction/contact
   // rows print the powers that station ran — never the template's (the D-E13-17 rule).
@@ -2446,7 +2491,8 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
   activePlatePresentationProvenance_ =
       stationProvenance.empty() ? PlateResultPresentationProvenance{} : stationProvenance.front();
 
-  return PlateLoopRunRequest{std::move(spec), started->token, std::move(stationProvenance)};
+  return PlateLoopRunRequest{std::move(spec), started->token, std::move(stationProvenance),
+                             std::move(cycleSpec)};
 }
 
 // finishRunPlateLoop: publish, select the HOTTEST station and ALIAS plate.result into it (the
@@ -2550,6 +2596,37 @@ AppState::ApplyResult AppState::applyPlateLoopToLoop() {
   patched.evapDP = plate.loopResult->dPCommon;
   patched.linkedToPlateLab = false;
   updateNodeData(plates[0]->id, PartData{patched});
+  return {true, {}};
+}
+
+// E15/M3 (D-E15-10): applySecondaryLoopToEvaporator — the secondary loop's return state into the
+// single thermal Evaporator part: mediumInletT = T_ret, mediumFlowCapacity = C = ṁ c̄p (the
+// engine's sinkCapacityRate, EXACTLY). The part's UA stays authored; the cycle's evapDP is NOT
+// written (a refrigerant-side ΔP — the coolant ΔP belongs to the pump). A separate function from
+// the two DX apply paths above (textually untouched); the refusal strings follow their shape.
+AppState::ApplyResult AppState::applySecondaryLoopToEvaporator() {
+  if (!(plate.loopResult && plate.loopResult->ok && plate.loopResult->secondary.has_value())) {
+    return {false, "No secondary-loop result to apply — run the loop with a sink first."};
+  }
+  const SecondaryLoopResult& s = *plate.loopResult->secondary;
+  if (!s.sinkCapacityRate.has_value() || !s.closureConverged) {
+    return {false,
+            "The secondary-loop result carries no evaporator capacity rate — run the loop with an "
+            "evaporator-UA or from-cycle sink to convergence first."};
+  }
+  std::vector<PartNode*> evaporators;
+  for (PartNode& n : nodes) {
+    if (kindOf(n.data) == PartKind::Evaporator) evaporators.push_back(&n);
+  }
+  if (evaporators.size() != 1) {
+    return {false, evaporators.empty()
+                       ? "The graph has no evaporator part to receive the loop results."
+                       : "Multiple evaporator parts in the graph — apply the values manually."};
+  }
+  EvaporatorData patched = std::get<EvaporatorData>(evaporators[0]->data);
+  patched.mediumInletT = s.ret.temperature;
+  patched.mediumFlowCapacity = *s.sinkCapacityRate;
+  updateNodeData(evaporators[0]->id, PartData{patched});
   return {true, {}};
 }
 

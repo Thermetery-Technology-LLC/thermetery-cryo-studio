@@ -84,6 +84,8 @@ struct WindowPlateSubmission {
 struct WindowPlateLoopSubmission {
   cryo::PlateLoopSpec spec;
   cryo::app::EngineJobToken token;
+  /// E15/M3: the compiled cycle spec a fromCycle sink carries (PlateLoopRunRequest::cycleSpec).
+  std::optional<cryo::SystemSpec> cycleSpec{};
 };
 
 enum class WindowAsyncNotice {

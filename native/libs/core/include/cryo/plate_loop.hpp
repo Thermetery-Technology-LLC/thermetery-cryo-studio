@@ -53,6 +53,19 @@ namespace cryo {
 /// Picard + secant closure (cap 20, 1 µK exit — the kickoff's mK figure tightened, recorded) runs ONLY for the UA sink; `LOOP_CLOSURE_NOT_CONVERGED`
 /// {warn} and `LOOP_SINK_INCAPABLE`{crit} are registered. PLATE_LOOP_ENGINE_VERSION stays
 /// plate-loop-0.1.0.
+///
+/// (NO BUMP) E15/M3 BUILDER COUPLING — THE EVAPORATOR PART IS THE SINK (2026-10-30, e15/delta,
+/// D-E15-7(c)/10). SecondaryLoopResult gains ONE trailing `std::optional<SecondaryCycleSink>
+/// cycle` (Te, Qevap, Qcond, Wcomp, COP, massFlow, cycleSolves), post-assigned ONLY on the
+/// `fromCycle` path; the three M2 fields are post-assigned on BOTH the evaporatorUA and the
+/// fromCycle paths (unchanged on UA). The setpoint and UA paths are textually the M1/M2
+/// arithmetic in the M1/M2 order (the fromCycle arm replaces only the sink law inside the
+/// iterate), so the committed `plate-e15-loop-secondary-setpoint` / `-ua` dumps and both E13 loop
+/// fixtures stay SHA-identical (re-read on the gating box, M3 row (iii)). The fromCycle table
+/// floor is the prep's anchor (the imposed-load evaporating temperature at the loop's authored
+/// load minus 5 K; solver_thread.cpp), carried in `inlet.temperature`.
+/// `SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR`{crit} is registered. PLATE_LOOP_ENGINE_VERSION stays
+/// plate-loop-0.1.0.
 inline constexpr const char* PLATE_LOOP_ENGINE_VERSION = "plate-loop-0.1.0";
 
 /// One fluid, one phase per loop. Supercritical is P2b (refused at the app boundary).
@@ -311,6 +324,18 @@ struct SecondaryInventory {
   double totalMass{0};    ///< kg: `\rho_{sup} V_{sup} + \rho_{ret} V_{ret} + \rho_{plate} V_{plate}`.
 };
 
+/// E15/M3: the cold loop's realized numbers at the returned closure iterate (see
+/// SecondaryLoopResult::cycle).
+struct SecondaryCycleSink {
+  double Te{0};        ///< K, evaporating (dew) temperature at Pe.
+  double Qevap{0};     ///< W absorbed by the cycle (the sink duty the cycle booked).
+  double Qcond{0};     ///< W rejected.
+  double Wcomp{0};     ///< W shaft.
+  double COP{0};       ///< Qevap / Wcomp.
+  double massFlow{0};  ///< kg/s refrigerant.
+  int cycleSolves{0};  ///< cycle evaluations run by the closure.
+};
+
 /// The secondary block of a loop result (D-E15-13). Present IFF the spec carried `secondary` AND
 /// the run reached its evaluation (a validation refusal — no solve — leaves it absent; a
 /// cancelled or failed manifold evaluation leaves it present with the supply side filled and
@@ -355,6 +380,19 @@ struct SecondaryLoopResult {
   std::optional<double> sinkCapacityRate;   ///< W/K.
   std::optional<double> sinkEffectiveness;  ///< [0, 1].
   std::optional<double> closureResidualK;   ///< K.
+  /// E15/M3 (D-E15-7(c)/10): the `fromCycle` sink's cycle readout, present IFF the sink is
+  /// `fromCycle` and at least one cycle evaluation ran (post-assigned; the setpoint and
+  /// evaporatorUA blocks keep their M1/M2 bytes). The numbers are the cold loop's REALIZED values
+  /// at the returned iterate (the last on convergence, the best on a cap hit): the floating
+  /// evaporating temperature the chiller outlet can never undercut, the duty the cycle absorbed
+  /// (`== sinkDuty` to the closure residual — the ARCHITECTURE-v2 §1.2 energy invariant across
+  /// the seam), the condenser duty, the shaft work and the COP. `cycleSolves` counts the cycle
+  /// evaluations the closure RAN (one per manifold evaluation; memo hits are not re-counted).
+  /// With a fromCycle sink the three M2 fields above are ALSO present: `sinkCapacityRate` is
+  /// `C = \dot m\,\bar c_p` over `[T_e, T_{ret}]` (the secant mean with the previous iterate's
+  /// `T_e` as the span floor; the table floor when `T_e` sits below it) and
+  /// `sinkEffectiveness` is `1 - e^{-UA/C}` with the Builder evaporator's UA.
+  std::optional<SecondaryCycleSink> cycle;
 };
 
 struct PlateLoopResult {

@@ -84,7 +84,7 @@ std::optional<WindowPlateLoopSubmission> WindowAsyncController::beginPlateLoopRu
     cryo::app::AppState& app) {
   std::optional<cryo::app::PlateLoopRunRequest> run = app.beginRunPlateLoop();
   if (!run.has_value()) return std::nullopt;
-  return WindowPlateLoopSubmission{std::move(run->spec), run->token};
+  return WindowPlateLoopSubmission{std::move(run->spec), run->token, std::move(run->cycleSpec)};
 }
 
 WindowAsyncEffects WindowAsyncController::advance(

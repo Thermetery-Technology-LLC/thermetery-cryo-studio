@@ -503,6 +503,11 @@ struct PlateLoopRunRequest {
   /// Branch-major, one per station: the station's SCALED rects, so the results card prints the
   /// powers that station actually ran (never the template's).
   std::vector<PlateResultPresentationProvenance> stationProvenance;
+  /// E15/M3 (D-E15-7(c)/10): the compiled Builder graph (ambient attached, exactly beginRunCycle's
+  /// spec), present IFF the loop's sink is `fromCycle`. The worker's prep anchors the coolant
+  /// table from it and the closure re-solves it per iterate. Absent ⇒ the shipped loop paths,
+  /// byte-identical. Declared LAST.
+  std::optional<SystemSpec> cycleSpec{};
 };
 
 class AppState {
@@ -689,6 +694,13 @@ class AppState {
   /// "Apply to loop" for a loop result: Q = totalDuty, evapDP = dPCommon into the single
   /// cold-plate node (unlink it). Refusal strings are byte-verbatim from applyPlateToLoop.
   ApplyResult applyPlateLoopToLoop();
+  /// E15/M3 (D-E15-10): a SECONDARY loop result into the graph's single thermal Evaporator part:
+  /// `mediumInletT = T_ret` and `mediumFlowCapacity = sinkCapacityRate` (`\dot m \bar c_p`),
+  /// EXACTLY the realized values; the part's UA and every cold-plate node are untouched; marks the
+  /// cycle stale (updateNodeData). Refuses without a converged secondary result that carries a
+  /// capacity rate (an evaporatorUA or fromCycle sink), with no / multiple Evaporator parts. The
+  /// DX apply paths above stay textually untouched (they serve DX cold plates).
+  ApplyResult applySecondaryLoopToEvaporator();
 
   // --- workshop 3D (N8; contract in cryo/app/workshop_state.hpp, W1 implements) ---
   /// The workshop sub-store mirror. loadDesign reifies it via graph_io sanitizeWorkshop;

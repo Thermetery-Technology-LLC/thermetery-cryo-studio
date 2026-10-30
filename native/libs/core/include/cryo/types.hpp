@@ -363,6 +363,23 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 // are registered. NATIVE_ENGINE_VERSION stays native-0.3.0, COUPLED_ENGINE_VERSION stays
 // coupled-0.9.0 and PLATE_LOOP_ENGINE_VERSION stays plate-loop-0.1.0; THE NEXT BUMP statement
 // above is unchanged.
+//
+// (NO BUMP) E15/M3 BUILDER COUPLING — THE EVAPORATOR PART IS THE SINK (2026-10-30, e15/delta,
+// D-E15-7(c)/10 — recorded in BOTH ledgers per D-E15-12; the loop ledger's own entry sits at
+// cryo/plate_loop.hpp). This file is textually UNTOUCHED by M3 apart from this entry: the
+// `fromCycle` sink lives in libs/coupled/src/secondary_loop.cpp (the M2 closure with the sink
+// law replaced by a cycle re-solve per iterate through `withThermalEvaporator`, the thermal
+// sibling of `withImposedLoad` in the NEW libs/coupled/src/cycle_sink.cpp — `coupled.cpp` and
+// `coupled_internal.hpp` are textually untouched, the seven plate-coupled goldens byte-frozen)
+// and is reached ONLY when a design authors `plate.loop.sink.kind == "fromCycle"`; the setpoint
+// and evaporatorUA paths run the M1/M2 arithmetic in the M1/M2 order, so the three committed
+// loop fixtures (setpoint, 2x1, series-e0) and the UA fixture dump SHA-identical before and
+// after (docs/design/e15-coolant-loop-status.md, M3 row (iii)). SecondaryLoopResult gains ONE
+// trailing `std::optional<SecondaryCycleSink> cycle` present IFF the sink is fromCycle. New
+// warning code SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR{crit} is registered; LOOP_SINK_INCAPABLE
+// gains a fromCycle emitter (a cycle that does not solve at an iterate). NATIVE_ENGINE_VERSION
+// stays native-0.3.0, COUPLED_ENGINE_VERSION stays coupled-0.9.0 and PLATE_LOOP_ENGINE_VERSION
+// stays plate-loop-0.1.0; THE NEXT BUMP statement above is unchanged.
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):

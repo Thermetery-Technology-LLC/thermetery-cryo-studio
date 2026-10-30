@@ -372,7 +372,7 @@ bool startPlateLoopRun(ShellState& st) {
       st.asyncController.beginPlateLoopRun(st.app);
   if (!run.has_value()) return false;
   applyConductionEnginePreference(st);
-  st.solver.submitPlateLoop(std::move(run->spec), run->token);
+  st.solver.submitPlateLoop(std::move(run->spec), run->token, std::move(run->cycleSpec));
   return true;
 }
 
@@ -685,7 +685,7 @@ void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effe
   if (effects.plateLoopSubmission.has_value()) {
     cryostudio::WindowPlateLoopSubmission& run = *effects.plateLoopSubmission;
     applyConductionEnginePreference(st);
-    st.solver.submitPlateLoop(std::move(run.spec), run.token);
+    st.solver.submitPlateLoop(std::move(run.spec), run.token, std::move(run.cycleSpec));
   }
   for (cryostudio::WindowAsyncNotice notice : effects.notices) {
     std::FILE* stream = cryostudio::windowAsyncNoticeIsError(notice) ? stderr : stdout;
