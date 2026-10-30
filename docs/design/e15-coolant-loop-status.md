@@ -25,17 +25,17 @@ with `-DCRYO_GLSLANG=OFF`; MSVC 14.51 via preset `ci-msvc`. No Node, so `gates:w
 | D-E15-4 channels-card fluid selector; `channels.fluid` present-IFF | **M0 done** | `PlateChannelsUI::fluid`, `channelsToOjson` after `inletTemperature`, `design_file.cpp` parse, `patchCoolantFluid`; selector strings in `plate_panel_model`; M0 row (viii), `cryostudio::plate_panel_model` |
 | D-E15-5 topology pump → supply → manifold → return → sink | **M1 done** | `libs/coupled/src/secondary_loop.cpp`: chillerOut → supply line → the shipped manifold (inner spec, `secondary` reset) → return line → sink; datum = authored `inlet.pressure` as the pump discharge (recorded deviation); M1 rows (ii), (v) |
 | D-E15-6 lines via `singlePhaseDP` with coolant `\rho, \mu`; fixed two-pass mean state | **M1 done** | `libs/coupled/src/secondary_lines.hpp` (header-only, CoolProp-free, under the determinism-guard glob): two passes, `q = heatGain + UA(T_{amb} - \bar T)`, Re / regime / volume / mass; M1 rows (ii)–(iv), (vii) |
-| D-E15-7 sinks: setpoint / evaporatorUA / fromCycle | **M1: setpoint** | `SinkSpec{kind, supplyT?, UA?, Tsat?}`; all three kinds parse/persist; `evaporatorUA` / `fromCycle` refuse (`LOOP_SPEC_INVALID` + pinned blocker strings) until M2/M3; `coupled::secondary_loop` refusal arms, `app::secondary_loop_config` |
+| D-E15-7 sinks: setpoint / evaporatorUA / fromCycle | **M2: setpoint + evaporatorUA** | `SinkSpec{kind, supplyT?, UA?, Tsat?}`; all three kinds parse/persist; M1 setpoint; M2 `evaporatorUA{UA, Tsat}` = `hxHeatFlow(UA, C, T_{ret} - T_{sat})` with the secant-mean `C` and the table anchored at `T_{sat}` (`secondary_loop.cpp`, M2 rows (i)–(iii)); `fromCycle` refuses (`LOOP_SPEC_INVALID` + pinned blocker string) until M3 |
 | D-E15-8 pump fixed flow (M1), curve + fixed-40 bisection (M4), pump heat opt-in (owner Q3) | **M1: fixed flow** | `PumpSpec{kind, mdot?, volumeFlow?, a0..a2?, efficiency?, heatToFluid?}`; `volumeFlow` converted once at the table's low knot (`mdot == volumeFlow \cdot \rho_0` pinned `==`); hydraulic / shaft power reported; `curve` and `heatToFluid = true` refuse until M4 (recorded deviation); M1 row (viii) |
-| D-E15-9 closure: one unknown `T_{ret}`, damped Picard + secant, cap 20, mK data-deterministic exit | **M1: trivial fixed point** | setpoint sink ⇒ the supply state is independent of `T_{ret}` ⇒ ONE manifold evaluation IS the fixed point: `closureIterations == 1`, `closureConverged == true` pinned (`coupled::secondary_loop`, the fixture dump); the Picard / secant machinery lands with the evaporatorUA sink (M2) |
+| D-E15-9 closure: one unknown `T_{ret}`, damped Picard + secant, cap 20, mK data-deterministic exit | **M2 done (exit tightened to 1 µK, recorded)** | M2: the unknown is `h_{ret}` (first iterate = the authored load through the sink law, then damped Picard `\omega = 0.7`, then a secant step with `\omega` halving on a growing residual, cap 20, exit `\lvert T_{ret}^{\prime} - T_{ret} \rvert < 10^{-6}` K AND duty moved < 0.1 %); `LOOP_CLOSURE_NOT_CONVERGED` returns the best iterate; `LOOP_SINK_INCAPABLE` refuses before any solve (M2 rows (ii), (iv)). M1 record:  setpoint sink ⇒ the supply state is independent of `T_{ret}` ⇒ ONE manifold evaluation IS the fixed point: `closureIterations == 1`, `closureConverged == true` pinned (`coupled::secondary_loop`, the fixture dump); the Picard / secant machinery lands with the evaporatorUA sink (M2) |
 | D-E15-10 Builder coupling targets the Evaporator part; `withThermalEvaporator`; `coupled.cpp` untouched | not started | |
 | D-E15-11 design-file keys after `inlet`; sub-object all-or-nothing; patch chain; presets clear | **M1 done** | `libs/core/src/secondary_loop_json.hpp` (lines / pump / sink parse + write; fluid = M0's parser), `parseLoopConfig` / `loopToOjson` (app_state.cpp), `patchLoop` four `patch.object` slots between `inlet` and `e0Reference`; M1 row (ix) |
-| D-E15-12 no bump; `(NO BUMP)` entries in `types.hpp` and `plate_loop.hpp` | **M1 done** | `types.hpp` E15/M0 + E15/M1 entries; `plate_loop.hpp` E15/M1 entry beside `PLATE_LOOP_ENGINE_VERSION`; `NATIVE_ENGINE_VERSION` native-0.3.0, `COUPLED_ENGINE_VERSION` coupled-0.9.0, `PLATE_LOOP_ENGINE_VERSION` plate-loop-0.1.0 unchanged; M1 row (xi) |
-| D-E15-13 present-IFF `PlateLoopResult::secondary{}`; canonical dump learns it | **M1 done** | `SecondaryLoopResult` declared last on `PlateLoopResult`, post-assigned; present IFF the spec opted in AND validation passed (recorded deviation: absent on a refusal, partial on cancel / failure); `canonicalPlateLoop{Spec,Result}Json` learn `secondary` (`cryostudio::plate_cli_json` pins the key set); `tableHash` = the shared `liquidTableKnotHash` |
+| D-E15-12 no bump; `(NO BUMP)` entries in `types.hpp` and `plate_loop.hpp` | **M2 done** | `types.hpp` E15/M0 + E15/M1 + E15/M2 entries; `plate_loop.hpp` E15/M1 + E15/M2 entries beside `PLATE_LOOP_ENGINE_VERSION`; `NATIVE_ENGINE_VERSION` native-0.3.0, `COUPLED_ENGINE_VERSION` coupled-0.9.0, `PLATE_LOOP_ENGINE_VERSION` plate-loop-0.1.0 unchanged; M1 row (xi) |
+| D-E15-13 present-IFF `PlateLoopResult::secondary{}`; canonical dump learns it | **M2 done** | M2: `sinkCapacityRate` / `sinkEffectiveness` / `closureResidualK` trailing optionals, present IFF the sink is `evaporatorUA` (the setpoint dump byte-frozen, M2 row (v)). M1: `SecondaryLoopResult` declared last on `PlateLoopResult`, post-assigned; present IFF the spec opted in AND validation passed (recorded deviation: absent on a refusal, partial on cancel / failure); `canonicalPlateLoop{Spec,Result}Json` learn `secondary` (`cryostudio::plate_cli_json` pins the key set); `tableHash` = the shared `liquidTableKnotHash` |
 | D-E15-14 E0 stations: `Tcoolant` derived, `hCoolant` authored (boundary) | **M1 done** | the driver hands the supply state to the shipped `marchBranch`, which sets `Tcoolant = tRef` exactly as before; `hCoolant` untouched; `coupled::secondary_loop` (a) runs the real sample plate as an E0 station (Tmax 312.86350730890967 K bit-equal to the plain loop) |
 | D-E15-15 loop panel sections; strings in `loop_panel_model` | not started | |
-| D-E15-16 CLI flags + ctests per milestone | **M1 done** | M1: no new flag (`--run-plate-loop` / `--dump-plate-loop-json` carry the `secondary` block); `coupled::secondary_loop` (inside the CoolProp guard, recorded deviation), `app::secondary_loop_config`, `cryostudio::plate_e2e_loop_secondary_setpoint`. M0: `--check-coolant-table`; `props::{incomp_table,custom_table,library_ipa}`, `cryostudio::{coolant_table_meg30,coolant_table_custom,coolant_table_ipa,plate_e2e_coolant_meg30}` |
-| D-E15-17 determinism (grep guards, thread replay, table SHA in dump) | **M1 done** | `coupled::determinism_guard` green with `secondary_loop.cpp` + `secondary_lines.hpp` in its glob; `cryostudio::plate_e2e_loop_secondary_setpoint` byte-replays threads 1 vs 4; the result's `tableHash` is `liquidTableKnotHash` (FNV-1a 64, shared with the M0 CLI dump); M1 row (x) |
+| D-E15-16 CLI flags + ctests per milestone | **M2 done** | M2: no new flag; `cryostudio::plate_e2e_loop_secondary_ua` (iteration pin, replay, the UA → 0 refusal arm), `coupled::secondary_loop` (k). M1: no new flag (`--run-plate-loop` / `--dump-plate-loop-json` carry the `secondary` block); `coupled::secondary_loop` (inside the CoolProp guard, recorded deviation), `app::secondary_loop_config`, `cryostudio::plate_e2e_loop_secondary_setpoint`. M0: `--check-coolant-table`; `props::{incomp_table,custom_table,library_ipa}`, `cryostudio::{coolant_table_meg30,coolant_table_custom,coolant_table_ipa,plate_e2e_coolant_meg30}` |
+| D-E15-17 determinism (grep guards, thread replay, table SHA in dump) | **M2 done** | M2: the closure is chrono- / rand-free under the same glob; `cryostudio::plate_e2e_loop_secondary_ua` byte-replays threads 1 vs 4 with the iteration count pinned (M2 rows (iv), (vi)). M1: `coupled::determinism_guard` green with `secondary_loop.cpp` + `secondary_lines.hpp` in its glob; `cryostudio::plate_e2e_loop_secondary_setpoint` byte-replays threads 1 vs 4; the result's `tableHash` is `liquidTableKnotHash` (FNV-1a 64, shared with the M0 CLI dump); M1 row (x) |
 | D-E15-18 non-goals held (two-phase, transient, graph parts, web) | **M1 held** | M1: `SECONDARY_LOOP_SINGLE_PHASE_ONLY` refuses a two-phase inlet; `git diff --stat -- src` EMPTY; `coupled.cpp` / `singlePhase/*.cpp` untouched. M0: `git diff --stat -- src` EMPTY; `singlePhase/*.cpp` untouched (`git diff --stat -- native/libs/plate/src/channels/singlePhase` EMPTY) |
 
 ## M0 (α) — fluid source
@@ -85,16 +85,23 @@ is EMPTY.
 
 ## M2 (γ) — evaporator-UA sink, closure
 
+Lane landed 2026-10-30 on `claude/e15-m2-ua-sink-9da5a8` (worktree cut from the M1 head
+`6912a5d`; build `dev-w64devkit-full`, `-DCRYO_GLSLANG=OFF`, CoolProp submodule `ba21c74f`,
+w64devkit GCC 16.1). Every number below was read from a run on this box; `git diff --stat -- src`
+is EMPTY. Pump heat (`heatToFluid`) stays refused until M4, so `W_{pump,fluid} = 0` in every
+energy-closure row.
+
 | Item | State | Evidence |
 |---|---|---|
-| (i) sink law 1e-9; energy closure 1e-6 | not started | |
-| (ii) `UA → ∞` ≡ setpoint ≤ 1e-6 K; `UA → 0` refuses | not started | |
-| (iii) monotonicity in `UA` and `\dot m` | not started | |
-| (iv) iteration count realized `==` pin; stiff case hits cap | not started | |
-| (v) setpoint fixture bytes unchanged | not started | |
-| (vi) replay / rerun | not started | |
-| Adversarial review before the [F] gate | not started | |
-| Gate command green | not started | |
+| (i) sink law 1e-9; energy closure 1e-6 | **done** | `coupled::secondary_loop` (k)(i): 1 × 1 E0 station, 200 W, `\dot m = 0.05`, `c_p = 4000`, `UA = 100` W/K, `T_{sat} = 300` K, lines 40 W / 80 W: on the REPORTED values `\lvert sinkDuty - (1 - e^{-UA/C})\,C\,(T_{ret} - T_{sat}) \rvert \leq 10^{-9}\,sinkDuty` with `C = sinkCapacityRate` (realized `C = 199.99999999999858`, `\varepsilon = 0.39346934028736869`), `sinkDuty = totalDuty + \sum q_{gain} = 320` W to 1e-6 rel, `T_{ret} - T_{sat} = Q_{tot}/(\varepsilon C) = 4.0663905320589` K and `T_{out} - T_{sat} = (1 - \varepsilon)(T_{ret} - T_{sat})` both to 1e-9 K, `closureIterations == 1` (the authored-load first iterate IS the fixed point; residual 7.3e-15 K), `plateSolves == 1`. (k)(i′): the station books 1.5× its authored power ⇒ guess + damped Picard + ONE secant step: `closureIterations == 3` (`==`), `plateSolves == 3`, the fixed point is the realized 300 W, residual 1.5e-14 K. (k)(ii) on the REAL sample plate: the law holds to 1e-9 at `UA = 10^{12}`. Demo (below): law vs ledger agree to the 8.5e-14 K residual. |
+| (ii) `UA → ∞` ≡ setpoint ≤ 1e-6 K; `UA → 0` refuses | **done** | (k)(ii): a 1 × 2 E0 loop on the REAL sample plate (CPU conduction) with `evaporatorUA{UA = 10^{12}, T_{sat} = 300}` vs `setpoint{300}`: `T_{sup}` and `T_{ret}` equal within 1e-6 K — realized BIT FOR BIT (`sameLoopSubtree` on `branches` / `mixedExit` / `totalDuty`, `chillerOut` ON the anchor: `T = T_{sat}` verbatim, `h = inlet.enthalpy`, `\varepsilon == 1`, no `LOOP_TABLE_RANGE`), `closureIterations == 1`, realized `T_{ret} = 302` K, 400 W, 2 solves. `UA = 0` and `UA = 10^{-9}` refuse with `LOOP_SINK_INCAPABLE` (`plateSolves == 0`, `secondary` ABSENT, `ok == false`); the capability arm: 10 kW through 100 W/K at 0.05 kg/s needs `T_{ret} - T_{sat} = 254` K past the 350 K table top ⇒ refused before any solve. CLI: `cryostudio::plate_e2e_loop_secondary_ua` runs the demo design at `UA = 10^{-6}` W/K ⇒ exit 1, `loop degraded (ok=0 critical=1)`, `LOOP_SINK_INCAPABLE` the FIRST warning row ("… rejects at most 4.885e-05 W with the return at the table ceiling 300 K, below the authored load 200 W"), `plateSolves` 0, no `secondary` block. |
+| (iii) monotonicity in `UA` and `\dot m` | **done** | (k)(iii) on the realized values (E0 200 W + 40/80 W lines): `UA` 100 → 200 W/K at 0.05 kg/s lowers `T_{sup}` 302.66639053205887 → 301.13116273099098 K (strict); `\dot m` 0.05 → 0.10 kg/s at `UA = 100` lowers `T_{ret} - T_{sup}` 1.4000000000000341 → 0.69999999999998863 K (strict). |
+| (iv) iteration count realized `==` pin; stiff case hits cap | **done** | Demo: `closureIterations == 3` pinned in `cryostudio::plate_e2e_loop_secondary_ua` (`-DEXPECT_ITER=3`, regex `"closureIterations":3[,}]`), bit-stable across reruns and `CRYO_HOST_THREADS=1 --cpu-threads 1` vs `4 / 4` (the two dumps `compare_files` identical). Realized residual ladder on the real plate (traced once, instrumentation removed): 1.7428825883882837e-3 K after the authored-load estimate, 6.9953955636492537e-4 K after the damped Picard step, 8.5265128291212022e-14 K after the secant step (the plate's duty is independent of its inlet temperature to 2e-11 W, so the map is affine in `h` and the secant lands at round-off). The cap case (k)(iv): a station booking 1000 W while its inlet is below 304 K and 200 W above it has NO fixed point (`T_{sup}^* = 307.7` K on the 1000 W branch, 301.5 K on the 200 W branch, each on the wrong side of the threshold) ⇒ exactly 20 evaluations, `plateSolves == 20`, `closureConverged == false`, ONE `LOOP_CLOSURE_NOT_CONVERGED`, `ok` true, the BEST iterate returned (realized `closureResidualK = 2.8982858471953441` K, `T_{ret} = 308.23977992973209` K, 1000 W) with its ledger closed (`sinkDuty == totalDuty` to 1e-9), rerun bit-identical. |
+| (v) setpoint fixture bytes unchanged | **done** | SHA-256 of `--open <fixture> --plate-use-sample --run-plate-loop --cpu-threads 1 --dump-plate-loop-json` BEFORE (the M1 head `6912a5d`, the sibling worktree's build) and AFTER (final tree): `plate-e15-loop-secondary-setpoint` `4626f253493d26f0f1ab3a80ed2456a324e5b19fa8f904049828e55e30a27a43` (834,294 B), `plate-e13-loop-2x1` `43c38881cc227567cff04e32006c643dab1f566cbe6f1b1941be0e3a2d40397f` (1,435,294 B), `plate-e13-loop-series-e0` `55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0` (1,189,341 B) — all three identical to the M1 record. The setpoint path runs the M1 arithmetic in the M1 order through the shared `evaluateLoopOnce` / `finishLoop` helpers; the three new result fields are `std::optional`, post-assigned on the UA path only, so the setpoint dump carries no new key. `cryostudio::plate_e2e_loop_secondary_setpoint` PASS unchanged (`"closureIterations":1`). |
+| (vi) replay / rerun | **done** | `cryostudio::plate_e2e_loop_secondary_ua`: threads 1 vs 4 dumps byte-identical (the UA fixture's SHA `b8fd61e4d48bd2aae0007d0186df3b99248456e2b0ee5f5e676f336d3f583e92`, 834,751 B); (k)(ii), (k)(iv) and the pinned-ceiling (k)(iv′) (authored 3000 W, booked 5000 W: 20 evaluations, NOT converged, `LOOP_TABLE_RANGE`, best residual 5.3265329856316672 K — review finding 1): reruns bit-identical on the subtree, every `secondary` field and the three UA fields; `coupled::determinism_guard` PASS (`secondary_loop.cpp` still under its glob; the closure uses no chrono / rand / threads). |
+| Adversarial review before the [F] gate | **done** | 2026-10-30 advisor pass before coding (the enthalpy-space iterate, the secant-mean `C`, the optional fields, the discontinuous-load cap case all adopted) + a fresh-agent adversarial review of the diff — see "Review findings" under "Recorded deviations" (M2); the gate re-ran green after the fixes and the three M1 SHAs re-read unchanged. |
+| Gate command green | **done** | `ctest -R "coupled::(secondary_loop\|determinism_guard)\|cryostudio::plate_e2e_loop_secondary_ua"` **3/3 PASS** (0.49 s) and the M1 regex `ctest -R "coupled::(secondary_loop\|plate_loop\|plate_loop_split\|determinism_guard)\|app::(app_state\|plate_loop_config\|secondary_loop_config)\|cryostudio::(plate_e2e_loop\|plate_cli_json\|cli_options\|headless_dispatch\|save_roundtrip)"` (which now includes the UA e2e) **16/16 PASS** on the final tree + the three loop-fixture SHAs unchanged (row (v)). `cryostudio::solver_thread` is outside both regexes (its pre-existing transient race pin is the E14/M0 record). |
+| Demo numbers recorded (the M1 loop, 1.2 kW/K evaporator at −22 °C) | **done** | Fixture `plate-e15-loop-secondary-ua.design.json` (the M1 IPA loop: 200 W of bodies, 1 × 1, library `IPA`, `volumeFlow` 3.3333e-4 m³/s, 2 × 6 m of 12 mm line; sink `evaporatorUA{UA 1200 W/K, Tsat 251.15 K}`): `run-plate-loop ok=1 stations=1 dPCommon 5740.4 Pa totalDuty 200.0 W split it=0 solves=3`. `secondary`: **supply 251.2045347107852 K (−21.945 °C), return 251.52658639562114 K (−21.623 °C), closureIterations 3**, `closureResidualK` 8.526512829121202e-14 K, `sinkCapacityRate` 621.018335354124 W/K (`\dot m = 0.2752588333333333` kg/s — 20 L/min at the 251.15 K density 825.78 kg/m³ — times the secant-mean `c_p` 2256.1 J/(kg·K)), `sinkEffectiveness` 0.8551867209774946 (`NTU = 1.93`), `sinkDuty` 200.00000121484445 W (`== totalDuty`; the law `\varepsilon C (T_{ret} - T_{sat})` reproduces it to the residual), chillerOut = supply (no supply-line gain) at 39165.68 Pa, `lineDrops` 77562.90 / 77531.06 Pa, `pumpDP` 160834.32 Pa, `pumpHydraulicW` 53.61 W, Re 3170.8 / 3197.6 (turbulent), inventory 1.1250803655754773 kg, `freezeT` 184 K, `freezeMarginK` 67.20, `tableHash` `3a41fb3b8fa2eee4`. **Known demo limitation (carried from M1, kept honest):** IPA's low `k` / `c_p` leave the 200 W plate wall at `Tmax` 515.7813468986903 K, above IPA's 355 K boiling point and the library table's 300 K validity ceiling, so the station carries exactly ONE `COOLANT_TABLE_CEILING` ("peak wall temperature 503.45 K crossed the fluid's property-validity ceiling T = 300.00 K") — the fluid-property model boundary D-E15-3 names, disclosed on the station and asserted PRESENT by the e2e driver, never hidden. The loop-side numbers (supply / return / sink) sit inside the table band. |
 
 ## M3 (δ) — Builder coupling
 
@@ -136,6 +143,112 @@ is EMPTY.
 | Gate command green | not started | |
 
 ## Recorded deviations
+
+M2 (γ), 2026-10-30 — each found against the code while the lane landed, none silent:
+
+- **Recorded, accepted: the closure exit is 1 µK, not the kickoff's 1 mK.** D-E15-9 says
+  "exit when `|T_{ret} - T_{ret}'| < 1\ \text{mK}` AND the duty changes by less than 0.1 %";
+  acceptance (i) asks the REPORTED sink law to hold to `10^{-9}` relative. The two are
+  incompatible: on the demo the damped Picard step alone leaves a 0.70 mK residual, which puts
+  the law `(1 - \varepsilon)\,C\,r / Q \approx 3 \times 10^{-4}` off the energy ledger, while the
+  secant step that follows lands at 8.5e-14 K. `kClosureTolK = 10^{-6}` K (a fixed,
+  data-deterministic constant; the 0.1 % duty clause and the cap of 20 are as written) costs ONE
+  more manifold evaluation on the demo (3 instead of 2); (i) then holds on the realized values
+  because that secant step lands at round-off (the exit alone would bound the law's gap at
+  `(1 - \varepsilon) C \cdot 10^{-6}\,\text{K}/Q`, review finding 2). Owner-visible: the plan text
+  still says mK; this record is the amendment.
+- **Recorded, accepted: the unknown is iterated in ENTHALPY and `C` is the secant mean over
+  `[T_{sat}, T_{ret}]`.** D-E15-7(b) writes `C = \dot m\,\bar c_p` "over `[T_{sup}, T_{ret}]`";
+  `T_{sup}` is downstream of the sink (circular before the first evaluation) and the sink's own
+  span is `[T_{chiller,out}, T_{ret}] \subseteq [T_{sat}, T_{ret}]`. Shipped:
+  `C = \dot m\,(h_{ret} - h(T_{sat}))/(T_{ret} - T_{sat})` read off the ONE table with `h(T_{sat})
+  = inlet.enthalpy` (the prep's resolution site), `c_p(T_{sat})` when the span is empty; the
+  outlet is `h_{out} = h_{ret} - Q/\dot m` (so `sinkDuty = \dot m (h_{ret} - h_{out})` closes the
+  ledger exactly), evaluated as `h_{sat} + e^{-UA/C}(h_{ret} - h_{sat})` (algebraically the same,
+  exact at `\varepsilon = 1` — review finding 3) with `T_{out}` from the table and `T_{sat}`
+  verbatim when `h_{out}` lands on the anchor — the evaporator cannot cool the coolant below its
+  own saturation temperature, and this is what makes the `UA = 10^{12}` limit the setpoint run
+  bit for bit. In `h` the map is affine on a constant-`c_p` fluid, so the secant is exact after
+  two points; the reported `sinkCapacityRate` / `sinkEffectiveness` are what acceptance (i)
+  recomputes the law from.
+- **Recorded, accepted: the prep ANCHORS the table at `T_{sat}` for a UA sink** (`effectiveLoopInlet`
+  carries `inlet.temperature = Tsat`; the driver refuses `inlet.temperature != Tsat` exactly as the
+  setpoint's one-authority rule) and widens the span estimate by `1/\varepsilon` with
+  `\varepsilon = 1 - e^{-UA/(\dot m c_p(T_{sat}))}` — the return sits `Q/(\varepsilon C)` above the
+  anchor, not `Q/C`. A UA near zero makes the estimate huge; the builder clips it to the fluid's
+  band (`COOLANT_TABLE_CLIPPED`, visible in the `UA = 10^{-6}` refusal dump) and the driver then
+  refuses on capability. The prep's two refusal messages name "the evaporator saturation
+  temperature Tsat" for a UA sink; the setpoint wording the M1 e2e arm pins is unchanged.
+- **Recorded, accepted: `LOOP_SINK_INCAPABLE` is a VALIDATION refusal with a data-deterministic
+  estimate.** Refused when `\varepsilon(UA, \dot m c_p(T_{sat})) \leq 0` (UA = 0) or when the sink
+  with the return at the table's TOP knot — `hxHeatFlow(UA, C_{top}, T_{top} - T_{sat})`, `C_{top}`
+  the secant mean to the top — rejects less than the AUTHORED load (Σ station rects + bodies +
+  positive authored line gains, the prep's own estimate; ambient-UA line terms are not known
+  before the states exist). `secondary` absent, `plateSolves == 0`. A load the estimate cannot
+  see (a station booking more than it was authored, an ambient-UA gain) is caught by the closure
+  instead (the cap row).
+- **Recorded, accepted: the "deliberately stiff" cap case is a load with NO fixed point.** A
+  smooth map converges under the secant in ≤ 3 evaluations whatever `C` and `Q` are (damped
+  Picard contracts by `|1 - 0.7\varepsilon| < 1` for every `\varepsilon`, and the secant is exact on
+  an affine map), and a "small `C`, large `Q`" loop that leaves the table band is refused by the
+  capability pre-check before it can iterate. The cap is therefore exercised by a station whose
+  booked power jumps discontinuously with its inlet temperature (1000 W below 304 K, 200 W above —
+  thermal runaway with a threshold), whose two branch fixed points each lie on the other side of
+  the threshold; the iterates can only cross back and forth, 20 evaluations run, the best iterate
+  is returned with `LOOP_CLOSURE_NOT_CONVERGED` and `ok` true. The warning text names the
+  residual and the likely cause.
+- **Recorded, accepted: `closureIterations` counts the manifold evaluations RUN and `plateSolves`
+  SUMS over them** (the D-E15-9 cost statement `iterations \times B \times S`); on a cap hit the
+  returned block is the best iterate's pass (its `branches` / `mixedExit` / `LOOP_*` rows, so no
+  manifold row is duplicated) with `closureIterations == 20`. The three new fields
+  (`sinkCapacityRate`, `sinkEffectiveness`, `closureResidualK`) are present IFF the sink is
+  `evaporatorUA`; a cancelled / failed pass mid-closure carries the interrupted iterate's `C` and
+  `\varepsilon` but no residual (pinned).
+- **Recorded, accepted: the blocker admits a UA sink with `UA > 0` and `Tsat > 0`** (strings
+  pinned: "needs a conductance (UA, W/K) and a saturation temperature (Tsat, K)", "UA must be
+  positive (W/K)", "Tsat must be positive (K)"); the engine's `LOOP_SINK_INCAPABLE` is reached
+  from the CLI with a tiny positive UA. No panel work (M5).
+- **Recorded, accepted: the `volumeFlow` conversion density is `\rho(T_{sat})`, the table's low
+  knot, not the pump-suction density** (D-E15-8 says "the SUPPLY density, once, at prep"). Under
+  a UA sink the pump suction sits at `T_{sat} + (1 - \varepsilon)(T_{ret} - T_{sat})` — 0.055 K
+  above `T_{sat}` on the demo (`\varepsilon = 0.855`), a density difference of 5e-5 relative on
+  IPA; a low-ε design would be off by a few K. The conversion stays one-shot at prep (the
+  D-E15-8 rule); the suction state is reported, so the discrepancy is readable from the dump.
+- **Review findings (fresh-agent adversarial review, 2026-10-30), dispositions:**
+  (1) FIXED (high) — `TfromH` clamps to the end knots, so a return state pinned at the table
+  ceiling (a load the capability estimate cannot see: a station booking more than it was
+  authored, an ambient-UA gain) or at the floor (a losing line with zero load) read a ZERO
+  temperature residual and could be declared converged with `sinkDuty` far from the law.
+  Convergence now requires an unclamped, in-band return state, and the residual is
+  `\max(|T_{ret}' - T_{ret}|,\ |h_{ret}' - h_{ret}|/c_p(T_{sat}))`; the pinned-ceiling case
+  (authored 3000 W, booked 5000 W, sink good for 3935 W at the 350 K top) now runs to the cap
+  with `LOOP_CLOSURE_NOT_CONVERGED` + `LOOP_TABLE_RANGE`, `ret.clamped` true, best residual
+  5.3265329856316672 K (new gate (k)(iv′)).
+  (2) RECORDED (medium) — the 1 µK exit alone bounds the reported law's gap at
+  `(1 - \varepsilon)\,C \cdot 10^{-6}\,\text{K}/Q` (≈ 4.5e-7 relative on the demo), not `10^{-9}`;
+  acceptance (i) is met on the REALIZED residuals because the secant lands at round-off on a map
+  that is affine in `h` (the plate's duty is independent of its inlet temperature to 2e-11 W). A
+  load that varies with temperature would stop at the exit tolerance; `closureResidualK` makes
+  that visible. `sinkCapacityRate` / `sinkEffectiveness` are the iterate's values (the reported
+  `ret` is the evaluated return) — identical to the residual.
+  (3) FIXED — the chiller outlet is `h_{sat} + e^{-UA/C}(h_{ret} - h_{sat})`, algebraically
+  `h_{ret} - Q/\dot m` and exact at `\varepsilon = 1` in BOTH rounding directions (the one-sided
+  floor could miss a one-ulp overshoot and move `T_{out}` off `T_{sat}`); the `UA = 10^{12}`
+  bit-for-bit pin no longer depends on a rounding direction.
+  (4) FIXED — the capability estimate sums SIGNED authored line gains (floored at 0): a 1000 W
+  station with a −400 W return line runs on an 837 W sink (pinned, `sinkDuty = 600` W);
+  ambient-UA terms and over-booked stations remain uncounted, backstopped by (1).
+  (5) FIXED — the driver refuses `inlet.enthalpy \neq h(T_{sat})` off the table
+  (`LOOP_SPEC_INVALID`, 1e-9 relative; pinned), so a hand-built table cannot feed the secant
+  mean a wrong anchor; the density note above records the `\rho` observation.
+  (6) FIXED (docs) — the header states the cancel / failure shape of the three UA fields.
+  (7) FIXED / RECORDED — the best iterate is MOVED after the next step's scalars are read (no
+  per-iterate copy of the station fields); the progress counter restarts per evaluation
+  (recorded: the shipped manifold reports 1/N per pass); the 0.1 % duty clause can cost one
+  identical evaluation when the load moves between the Picard and secant steps (the plan's
+  clause, kept).
+  (8) FIXED (tests) — the cancel pin is `closureIterations == 2`.
+  (9) FIXED (docs) — the D-E15-9 decision row's LaTeX.
 
 M1 (β), 2026-10-30 — each found against the code while the lane landed, none silent:
 
