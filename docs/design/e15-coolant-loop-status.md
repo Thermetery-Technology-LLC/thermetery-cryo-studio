@@ -183,3 +183,9 @@ M0 (α), 2026-10-30 — each found against the code while the lane landed, none 
   secondary-coolants freeze-point table. The Handbook is not available on this box, so the lane
   pinned the CoolProp (Melinder-fit) value and guards it with a 250–265 K plausibility band; the
   owner's read of the Handbook row closes this item.
+
+## PR backlog review follow-up — 2026-10-31
+
+- **PR #76, coolant identity during native lowering — fixed.** `lowerDesign` uses the authored coolant name with the existing Water default, matching the app input. The new CoolProp-free `plate::design_lower_coolant` test covers omitted, HEOS, INCOMP, library, custom and malformed fluid inputs under both inlet-source modes. Compiling the exact PR #76 parsing/lowering sources locally with GCC C++20 and FP contraction disabled gave ten failing identity checks before the fix and zero failures after it.
+
+Validation scope: these corrections were compiled and exercised locally from an exact-source partial snapshot, and each received an independent Sol review. The loop runners use supported injected station evaluators and real orchestration/interpolation/line-loss code. Full native/CoolProp, app, GPU and canonical fixture-dump gates were not rerun in this workspace; those remain the release/merge gates. No existing test expectation or tolerance was weakened.

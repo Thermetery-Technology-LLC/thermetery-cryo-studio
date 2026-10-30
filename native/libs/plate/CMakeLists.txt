@@ -121,7 +121,7 @@ if(CRYO_BUILD_TESTS)
   foreach(_t
       stl voxelize label geodesic
       satTable correlations jet_chf wallFlux march hField flowSplit
-      couple couple_invariants system viz e2e_design presets
+      couple couple_invariants system viz e2e_design design_lower_coolant presets
       robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers
       source_body component_body
