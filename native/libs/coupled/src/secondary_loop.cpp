@@ -1,5 +1,5 @@
 // ============================================================================================
-// secondary_loop.cpp — E15/M1+M2 (D-E15-5/6/7/8/9/13): the secondary coolant loop closure driver.
+// secondary_loop.cpp — E15/M1+M2+M3 (D-E15-5/6/7/8/9/10/13): the secondary coolant loop closure driver.
 // See cryo/coupled/plate_loop.hpp (runSecondaryLoop / runSecondaryLoopWith).
 //
 // Topology (D-E15-5): sink → pump → supply line → manifold → return line → sink. The manifold is

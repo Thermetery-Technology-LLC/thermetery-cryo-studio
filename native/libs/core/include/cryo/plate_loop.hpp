@@ -239,7 +239,7 @@ inline constexpr const char* toString(SinkKind k) {
 /// (capacity REPORTED as sinkDuty, never enforced). `evaporatorUA{UA, Tsat}` (M2): an ε-NTU
 /// evaporator at a FIXED saturation temperature, `Q_{sink} = (1 - e^{-UA/C})\,C\,(T_{ret} - T_{sat})`
 /// (the shipped `hxHeatFlow`), closed by the D-E15-9 fixed point on the return state; the prep
-/// anchors the table floor at `T_{sat}`. `fromCycle` is M3 — parses and persists, refused by the run
+/// anchors the table floor at `T_{sat}`. `fromCycle` (M3, D-E15-7(c)): the Builder's thermal Evaporator is the sink — the cycle is re-solved per closure iterate with `mediumInletT = T_{ret}`, `mediumFlowCapacity = C`, and the cold loop's `Q_{evap}` is the sink duty (no fields of its own; the table floor is the prep's anchor estimate, carried in `inlet.temperature`). The former M1/M2 text: parses and persists, refused by the run
 /// (LOOP_SPEC_INVALID).
 struct SinkSpec {
   SinkKind kind{SinkKind::Setpoint};

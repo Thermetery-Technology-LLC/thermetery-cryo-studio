@@ -57,8 +57,8 @@ PlateLoopResult runPlateLoopWith(const PlateLoopSpec& spec, const PlateLoopTable
 // shipped runPlateLoop as the evaluator) → return line → sink → pump. Single-phase only
 // (SECONDARY_LOOP_SINGLE_PHASE_ONLY refuses two-phase); the `setpoint` sink (M1) and the
 // `evaporatorUA` sink (M2, D-E15-7(b): `Q = (1 - e^{-UA/C}) C (T_ret - T_sat)` via the shipped
-// hxHeatFlow, the table anchored at T_sat) with the fixed-flow pump (the fromCycle sink, the
-// pump curve and pump heat are refused with LOOP_SPEC_INVALID until M3/M4). Pure function of
+// hxHeatFlow, the table anchored at T_sat) and the `fromCycle` sink (M3, below) with the
+// fixed-flow pump (the pump curve and pump heat are refused with LOOP_SPEC_INVALID until M4). Pure function of
 // (spec, tables, backend) like the loop it wraps; `tables.liquid` is the caller's ONE coolant
 // table (its `freezeT` drives the freeze guard: COOLANT_FREEZE_MARGIN below 5 K,
 // COOLANT_BELOW_FREEZE refuses). The closure (D-E15-9) is a fixed point in the return state;

@@ -1,0 +1,207 @@
+{
+  "version": 5,
+  "app": "cryo-studio",
+  "nodes": [
+    {
+      "id": "chiller-comp",
+      "type": "compressor",
+      "position": { "x": 420, "y": 40 },
+      "data": {
+        "kind": "compressor",
+        "refrigerant": "R404A",
+        "displacement": 3.0e-6,
+        "speed": 48.333333333333336,
+        "etaVolumetric": 0.85,
+        "etaVolSlope": 0.02,
+        "etaIsentropic": 0.65,
+        "heatLossFraction": 0.1
+      }
+    },
+    {
+      "id": "chiller-cond",
+      "type": "condenser",
+      "position": { "x": 760, "y": 240 },
+      "data": {
+        "kind": "condenser",
+        "UA": 120,
+        "mediumInletT": 298.15,
+        "mediumFlowCapacity": 500,
+        "subcooling": 3,
+        "medium": "air",
+        "airflow": 0
+      }
+    },
+    {
+      "id": "chiller-txv",
+      "type": "txv",
+      "position": { "x": 420, "y": 440 },
+      "data": { "kind": "txv", "superheat": 7 }
+    },
+    {
+      "id": "chiller-evap",
+      "type": "evaporator",
+      "position": { "x": 80, "y": 240 },
+      "data": {
+        "kind": "evaporator",
+        "UA": 150,
+        "mediumInletT": 285.15,
+        "mediumFlowCapacity": 300
+      }
+    }
+  ],
+  "edges": [
+    { "id": "e-comp-cond", "source": "chiller-comp", "target": "chiller-cond" },
+    { "id": "e-cond-txv", "source": "chiller-cond", "target": "chiller-txv" },
+    { "id": "e-txv-evap", "source": "chiller-txv", "target": "chiller-evap" },
+    { "id": "e-evap-comp", "source": "chiller-evap", "target": "chiller-comp" }
+  ],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {},
+    "routes": {}
+  },
+  "plate": {
+    "material": {
+      "name": "copper",
+      "k": 390
+    },
+    "hCoolant": 5000,
+    "TcoolantMode": "manual",
+    "TcoolantManual": 251.15,
+    "wettedMode": "internalChannels",
+    "floodLevel": 0.5,
+    "voxelSize": 0.001,
+    "load": {
+      "sources": []
+    },
+    "sourceBodies": [
+      {
+        "id": "gpu-0",
+        "x": 0.012,
+        "y": 0.015,
+        "w": 0.016,
+        "d": 0.03,
+        "h": 0.002,
+        "power": 100,
+        "material": {
+          "name": "silicon",
+          "k": 150
+        }
+      },
+      {
+        "id": "gpu-1",
+        "x": 0.032,
+        "y": 0.015,
+        "w": 0.016,
+        "d": 0.03,
+        "h": 0.002,
+        "power": 100,
+        "material": {
+          "name": "silicon",
+          "k": 150
+        }
+      }
+    ],
+    "interfaces": [
+      {
+        "a": "gpu-0",
+        "b": "plate",
+        "resistance": 5,
+        "timThicknessMm": 0.05,
+        "timK": 4
+      },
+      {
+        "a": "gpu-1",
+        "b": "plate",
+        "resistance": 5,
+        "timThicknessMm": 0.2,
+        "timK": 4
+      }
+    ],
+    "loop": {
+      "enabled": true,
+      "branches": 1,
+      "stationsPerBranch": 1,
+      "inlet": {
+        "source": "manual",
+        "fluid": "Water",
+        "phase": "singlePhase",
+        "mdotTotal": 0.02,
+        "pressure": 200000,
+        "quality": 0.2,
+        "temperature": 251.15
+      },
+      "fluid": {
+        "kind": "library",
+        "name": "IPA"
+      },
+      "lines": {
+        "supply": {
+          "length": 6,
+          "innerDiameter": 0.012
+        },
+        "return": {
+          "length": 6,
+          "innerDiameter": 0.012
+        }
+      },
+      "pump": {
+        "kind": "fixedFlow",
+        "volumeFlow": 3.3333333333333333e-4
+      },
+      "sink": {
+        "kind": "fromCycle"
+      }
+    },
+    "meshName": "Sample cold plate (procedural)",
+    "meshImport": {
+      "loadFace": "-z",
+      "center": false,
+      "hiddenBodies": []
+    },
+    "channels": {
+      "enabled": true,
+      "source": "manual",
+      "refrigerantManual": "R134a",
+      "mdotManual": 0.02,
+      "inletPressureManual": 200000,
+      "inletQualityManual": 0.2,
+      "inlet": {
+        "shape": "box",
+        "min": [
+          0.0015,
+          0,
+          0
+        ],
+        "max": [
+          0.004,
+          0.06,
+          0.008
+        ]
+      },
+      "outlet": {
+        "shape": "box",
+        "min": [
+          0.056,
+          0,
+          0
+        ],
+        "max": [
+          0.0585,
+          0.06,
+          0.008
+        ]
+      },
+      "correlation": "gungorWinterton",
+      "phase": "singlePhase",
+      "inletTemperature": 251.15,
+      "fluid": {
+        "kind": "library",
+        "name": "IPA"
+      }
+    }
+  }
+}

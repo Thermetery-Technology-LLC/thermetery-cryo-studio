@@ -301,10 +301,81 @@ void builderLifetime() {
 
 }  // namespace
 
+// E15/M3 (D-E15-10): the Evaporator Inspector readback rows — every string the panel shows,
+// pinned here; present IFF the loop result carries a secondary block; the cycle rows IFF the
+// sink was fromCycle; the note names the sink kind, the evaluation count and the apply scope.
+void evaporatorLoopReadbackRows() {
+  using namespace cryostudio::ui;
+  check(!evaporatorLoopReadback(nullptr, "IPA").has_value(), "readback: no loop result ⇒ none");
+  cryo::PlateLoopResult plain;
+  plain.ok = true;
+  check(!evaporatorLoopReadback(&plain, "IPA").has_value(), "readback: no secondary block ⇒ none");
+
+  cryo::PlateLoopResult r;
+  r.ok = true;
+  cryo::SecondaryLoopResult s;
+  s.supply.temperature = 252.7675004327522;
+  s.ret.temperature = 253.09057214463661;
+  s.mdot = 0.27641361500517464;
+  s.closureIterations = 6;
+  s.closureConverged = true;
+  r.secondary = s;
+  // Setpoint-shaped block: four rows, no apply scope.
+  {
+    const auto rb = evaporatorLoopReadback(&r, "IPA");
+    check(rb.has_value() && rb->rows.size() == 4, "readback setpoint: four rows");
+    if (rb.has_value() && rb->rows.size() == 4) {
+      check(rb->rows[0].label == "Supply T" && rb->rows[0].value == "-20.38 °C", "readback: Supply T");
+      check(rb->rows[1].label == "Return T" && rb->rows[1].value == "-20.06 °C", "readback: Return T");
+      check(rb->rows[2].label == "Coolant ṁ" && rb->rows[2].value == "276.4 g/s", "readback: coolant flow");
+      check(rb->rows[3].label == "Fluid" && rb->rows[3].value == "IPA", "readback: fluid");
+      check(rb->note == "From secondary loop (setpoint sink): 6 closure evaluations, converged.",
+            "readback setpoint: note");
+    }
+  }
+  // fromCycle block: the capacity rate and the three cycle rows, the apply scope in the note.
+  {
+    r.secondary->sinkCapacityRate = 618.39631361439217;
+    cryo::SecondaryCycleSink c;
+    c.Te = 251.89662947475622;
+    c.Qevap = 200.00005583620967;
+    c.COP = 2.5374322019471625;
+    r.secondary->cycle = c;
+    const auto rb = evaporatorLoopReadback(&r, "IPA");
+    check(rb.has_value() && rb->rows.size() == 8, "readback fromCycle: eight rows");
+    if (rb.has_value() && rb->rows.size() == 8) {
+      check(rb->rows[4].label == "Medium ṁ·cp" && rb->rows[4].value == "618.4 W/K", "readback: capacity rate");
+      check(rb->rows[5].label == "Coupled Te" && rb->rows[5].value == "-21.25 °C", "readback: coupled Te");
+      // fmtQ goes through jsNumberString: a whole number prints without a trailing ".0".
+      check(rb->rows[6].label == "Coupled Qevap" && rb->rows[6].value == "200 W", "readback: coupled Qevap");
+      check(rb->rows[7].label == "Coupled COP" && rb->rows[7].value == "2.54", "readback: coupled COP");
+      check(rb->note == "From secondary loop (from-cycle sink): 6 closure evaluations, converged. "
+                        "Apply writes Return T and Medium ṁ·cp into this part.",
+            "readback fromCycle: note");
+    }
+  }
+  // An unconverged, refused UA run: the note says so.
+  {
+    r.secondary->cycle.reset();
+    r.secondary->closureConverged = false;
+    r.secondary->closureIterations = 1;
+    r.ok = false;
+    const auto rb = evaporatorLoopReadback(&r, "MEG-30%");
+    check(rb.has_value() && rb->rows.size() == 5 && rb->rows[3].value == "MEG-30%",
+          "readback UA: five rows with the fluid name");
+    check(rb.has_value() &&
+              rb->note == "From secondary loop (evaporator-UA sink): 1 closure evaluation, NOT "
+                          "converged — the loop run refused. Apply writes Return T and Medium ṁ·cp "
+                          "into this part.",
+          "readback UA refused: note");
+  }
+}
+
 int main() {
   inspectorLifetime();
   deferredInspectorOrdering();
   paletteLayoutContract();
   builderLifetime();
+  evaporatorLoopReadbackRows();  // E15/M3
   return failures == 0 ? 0 : 1;
 }

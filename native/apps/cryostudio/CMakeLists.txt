@@ -1098,6 +1098,25 @@ if(CRYO_BUILD_TESTS)
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
     endif()
 
+    # E15/M3 (D-E15-7(c)/10): the fromCycle CLI gate — the IPA loop bound to a single-stage R404A
+    # chiller with a thermal Evaporator through the store path, the cycle re-solved per closure
+    # iterate, the iteration count pinned `==` (EXPECT_ITER, a realized value read on the gating
+    # box), thread byte-replay 1 vs 4, --apply-loop-to-evaporator + the energy-invariant seam
+    # check, and the DX cold-plate refusal arm (plate_e2e_loop_secondary_cycle.cmake).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_cycle.cmake")
+      add_test(NAME "cryostudio::plate_e2e_loop_secondary_cycle"
+               COMMAND "${CMAKE_COMMAND}"
+                       "-DEXE=$<TARGET_FILE:cryostudio>"
+                       "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-cycle.design.json"
+                       "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_cycle_t1.json"
+                       "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_loop_secondary_cycle_t4.json"
+                       -DEXPECT_ITER=6
+                       -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_cycle.cmake")
+      set_tests_properties("cryostudio::plate_e2e_loop_secondary_cycle" PROPERTIES
+        LABELS "app;coolprop"
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endif()
+
     # E15/M0 (D-E15-16): the coolant-fluid CLI gate — the MEG-30 % single-phase channels fixture
     # through the store path with the authored CoolantFluidSpec, thread byte-replay 1 vs 4 and the
     # dome-less warning shape (plate_e2e_coolant.cmake).

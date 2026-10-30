@@ -24,10 +24,12 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "cryo/coolant_table.hpp"   // buildCoolantTable, liquidTableKnotHash
 #include "cryo/coupled/plate_loop.hpp"
+#include "cryo/cycle/hx.hpp"        // hxHeatFlow (the analytic cycle of (l))
 #include "cryo/cycle/lineLoss.hpp"  // singlePhaseDP (the recomputation in (c))
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/sample.hpp"    // generateSamplePlate
@@ -1351,6 +1353,451 @@ void gateEvaporatorUA() {
   }
 }
 
+// --------------------------------------------------------------------------------------------
+// (l) E15/M3 — the fromCycle sink (D-E15-7(c)/10): the Builder's thermal Evaporator is the sink.
+//     SYNTHETIC: an injected cycle evaluator (the runSecondaryLoopWith seam) — a fixed-T_e
+//     analytic cycle whose law IS hxHeatFlow(UA, C, T_ret − T_e) must reproduce the evaporatorUA
+//     sink's realized states (the "same evaluation" proof), a floating-T_e cycle converges with
+//     the energy ledger closed, the refusal shapes (no evaluator / a failing cycle).
+//     REAL R404A (CoolProp): the energy invariant across the seam (acceptance (i)), the
+//     standalone-vs-coupled agreement (v), the rerun bit-identity (vi), and the production
+//     door's SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR refusal on a DX cold loop (iv).
+// --------------------------------------------------------------------------------------------
+cryo::SecondaryLoopSpec fromCycleSecondary(std::optional<double> mdot = {}) {
+  cryo::SecondaryLoopSpec s;
+  s.sink.kind = cryo::SinkKind::FromCycle;
+  if (mdot.has_value()) {
+    cryo::PumpSpec p;
+    p.kind = cryo::PumpKind::FixedFlow;
+    p.mdot = mdot;
+    s.pump = p;
+  }
+  return s;
+}
+
+/// An analytic "cycle": a fixed evaporating temperature Te and the shipped ε-NTU law with the
+/// given UA — exactly the evaporatorUA sink's law, so the two sinks must agree bit for bit on the
+/// realized states when the UA sink is anchored at the same Te.
+cc::CycleSinkEvaluator fixedTeCycle(double UA, double Te) {
+  return [UA, Te](double tRet, double C) {
+    cc::CycleSinkEval e;
+    e.ok = true;
+    e.Te = Te;
+    e.Qevap = cryo::cycle::hxHeatFlow(UA, C, tRet - Te);
+    e.Qcond = e.Qevap * 1.3;
+    e.Wcomp = e.Qevap * 0.3;
+    e.COP = e.Qevap / e.Wcomp;
+    e.massFlow = 1e-3;
+    return e;
+  };
+}
+
+/// An analytic cycle whose Te FLOATS with the medium (the real coupling shape): the compressor
+/// capacity line Q_c(Te) = Q0 + k (Te − Te0) meets the ε-NTU transfer at the medium (T_ret, C).
+cc::CycleSinkEvaluator floatingTeCycle(double UA, double Q0, double Te0, double k) {
+  return [UA, Q0, Te0, k](double tRet, double C) {
+    // ε C (T_ret − Te) = Q0 + k (Te − Te0)  ⇒  Te = (ε C T_ret − Q0 + k Te0) / (ε C + k)
+    const double eps = 1.0 - std::exp(-UA / C);
+    const double te = (eps * C * tRet - Q0 + k * Te0) / (eps * C + k);
+    cc::CycleSinkEval e;
+    e.ok = true;
+    e.Te = te;
+    e.Qevap = Q0 + k * (te - Te0);
+    e.Wcomp = 0.4 * e.Qevap;
+    e.Qcond = e.Qevap + 0.9 * e.Wcomp;  // heatLoss 0.1
+    e.COP = e.Qevap / e.Wcomp;
+    e.massFlow = 2e-3;
+    return e;
+  };
+}
+
+void gateFromCycleSynthetic() {
+  // The fromCycle driver asks that the anchor BE the table floor (the prep's rule), so the
+  // synthetic grid starts at the anchor here.
+  const cryo::LiquidPropTable t = syntheticLiquidTable(std::nullopt, 300);
+  const double Tsat = 300.0;  // the table floor == the anchor on this grid
+  const double mdot = 0.05, UA = 100.0, Q = 200.0;
+  // (l-a) a fixed-Te cycle reproduces the UA sink's realized states (same law, same anchor).
+  {
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(Q))})};
+    spec.secondary = uaSecondary(UA, Tsat, mdot);
+    const cryo::PlateLoopResult ua = cc::runPlateLoopWith(spec, tablesOf(t), e0Mock(Q));
+    spec.secondary = fromCycleSecondary(mdot);
+    const cryo::PlateLoopResult fc = cc::runSecondaryLoopWith(spec, tablesOf(t), e0Mock(Q), {}, {},
+                                                              fixedTeCycle(UA, Tsat));
+    check(ua.ok && fc.ok && ua.secondary.has_value() && fc.secondary.has_value(),
+          "fromCycle (l-a): both runs ok", ua.error.value_or("") + " / " + fc.error.value_or(""));
+    if (!(ua.secondary.has_value() && fc.secondary.has_value())) return;
+    const cryo::SecondaryLoopResult& a = *ua.secondary;
+    const cryo::SecondaryLoopResult& b = *fc.secondary;
+    // The two closures start from DIFFERENT first iterates (the UA sink knows its ε before the
+    // first evaluation; the fromCycle sink does not and starts at ε = 1), so they reach the same
+    // fixed point along different paths — equal to the closure's round-off, not bit for bit:
+    // the UA sink lands in ONE evaluation (the authored-load guess is exact on constant cp),
+    // the fromCycle sink needs the damped Picard + secant pair (3, pinned).
+    check(std::fabs(a.supply.temperature - b.supply.temperature) <= kSeriesTolK &&
+              std::fabs(a.ret.temperature - b.ret.temperature) <= kSeriesTolK &&
+              std::fabs(a.chillerOut.enthalpy - b.chillerOut.enthalpy) <= 1e-9 * 4000.0,
+          "fromCycle (l-a): supply / return / chiller-out states equal the UA sink's to 1e-9 K",
+          f17(a.supply.temperature) + " vs " + f17(b.supply.temperature));
+    check(a.closureIterations == 1 && b.closureIterations == 3 && b.closureConverged,
+          "fromCycle (l-a): UA lands in 1 evaluation, fromCycle in 3 (pinned)",
+          std::to_string(a.closureIterations) + " vs " + std::to_string(b.closureIterations));
+    check(b.sinkCapacityRate.has_value() &&
+              std::fabs(*b.sinkCapacityRate - *a.sinkCapacityRate) <= 1e-9 * *a.sinkCapacityRate,
+          "fromCycle (l-a): C equals the UA sink's to 1e-9 rel", "");
+    check(std::fabs(b.sinkDuty - a.sinkDuty) <= 1e-9 * a.sinkDuty,
+          "fromCycle (l-a): sinkDuty equals the UA sink's to 1e-9 rel", "");
+    check(b.cycle.has_value() && b.cycle->Te == Tsat &&
+              std::fabs(b.cycle->Qevap - b.sinkDuty) <= 1e-9 * b.sinkDuty &&
+              b.cycle->cycleSolves == b.closureIterations,
+          "fromCycle (l-a): the cycle block carries Te, Qevap == sinkDuty, one cycle solve per "
+          "evaluation",
+          "");
+    check(!a.cycle.has_value(), "fromCycle (l-a): the UA sink carries NO cycle block", "");
+    check(std::fabs(*b.sinkEffectiveness - (1.0 - std::exp(-UA / *b.sinkCapacityRate))) <= 1e-12,
+          "fromCycle (l-a): the realized effectiveness is 1 - e^{-UA/C} on a glide-free cycle",
+          f17(*b.sinkEffectiveness));
+  }
+  // (l-b) a floating-Te cycle: the closure converges, the ledger closes on the realized values
+  //       (Q_evap == sinkDuty == totalDuty + gains; Q_cond == Q_evap + W_comp (1 − 0.1)), the
+  //       count is a realized pin, the rerun is bit-identical.
+  {
+    const double qSup = 30.0;
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(Q))})};
+    cryo::SecondaryLoopSpec sec = fromCycleSecondary(mdot);
+    cryo::SecondaryLinesSpec lines;
+    lines.supply = lineOf(6.0, 0.012, qSup);
+    sec.lines = lines;
+    spec.secondary = sec;
+    // Q_c(Te) = 150 + 15 (Te − 300): at the 230 W load the cycle sits at Te = 305.33 K, above the
+    // floor; the fixed point has T_ret − Te = Q/(ε C).
+    const cc::CycleSinkEvaluator cyc = floatingTeCycle(UA, 150.0, 300.0, 15.0);
+    const cryo::PlateLoopResult r =
+        cc::runSecondaryLoopWith(spec, tablesOf(t), e0Mock(Q), {}, {}, cyc);
+    check(r.ok && r.secondary.has_value() && r.secondary->closureConverged,
+          "fromCycle (l-b): floating-Te cycle converges", r.error.value_or(""));
+    if (!r.secondary.has_value()) return;
+    const cryo::SecondaryLoopResult& s = *r.secondary;
+    check(s.cycle.has_value(), "fromCycle (l-b): cycle block present", "");
+    if (!s.cycle.has_value()) return;
+    const double load = Q + qSup;
+    check(std::fabs(s.cycle->Qevap - s.sinkDuty) <= 1e-9 * load,
+          "fromCycle (l-b): Q_evap,cycle == sinkDuty to 1e-9 rel",
+          f17(s.cycle->Qevap) + " vs " + f17(s.sinkDuty));
+    check(std::fabs(s.sinkDuty - load) <= 1e-9 * load, "fromCycle (l-b): sinkDuty == totalDuty + q_gain",
+          f17(s.sinkDuty));
+    check(std::fabs(s.cycle->Qcond - (s.cycle->Qevap + s.cycle->Wcomp * 0.9)) <=
+              1e-9 * s.cycle->Qcond,
+          "fromCycle (l-b): Q_cond == Q_evap + W_comp (1 - heatLoss) on the readout", "");
+    const double teExpect = 300.0 + (load - 150.0) / 15.0;
+    check(std::fabs(s.cycle->Te - teExpect) <= 1e-7,
+          "fromCycle (l-b): the coupled Te is the capacity line's root at the load", f17(s.cycle->Te));
+    const double eps = 1.0 - std::exp(-UA / *s.sinkCapacityRate);
+    check(std::fabs((s.ret.temperature - s.cycle->Te) - load / (eps * *s.sinkCapacityRate)) <= 1e-7,
+          "fromCycle (l-b): T_ret - Te == Q/(eps C) on the realized values",
+          f17(s.ret.temperature - s.cycle->Te));
+    check(s.chillerOut.temperature >= s.cycle->Te && s.chillerOut.temperature <= s.ret.temperature,
+          "fromCycle (l-b): Te <= T_chillerOut <= T_ret", "");
+    check(*s.closureResidualK < 1e-6, "fromCycle (l-b): residual under the 1 uK exit",
+          f17(*s.closureResidualK));
+    check(s.closureIterations == 3,
+          "fromCycle (l-b): guess + damped Picard + secant == 3 evaluations on the affine map (pinned)",
+          std::to_string(s.closureIterations));
+    std::printf("[secondary-loop] fromCycle(l-b) Te=%s T_ret=%s T_sup=%s C=%s it=%d res=%s\n",
+                f17(s.cycle->Te).c_str(), f17(s.ret.temperature).c_str(),
+                f17(s.supply.temperature).c_str(), f17(*s.sinkCapacityRate).c_str(),
+                s.closureIterations, f17(*s.closureResidualK).c_str());
+    const cryo::PlateLoopResult again =
+        cc::runSecondaryLoopWith(spec, tablesOf(t), e0Mock(Q), {}, {}, cyc);
+    check(again.secondary.has_value() && sameSecondary(s, *again.secondary) &&
+              again.secondary->cycle.has_value() && again.secondary->cycle->Te == s.cycle->Te &&
+              again.secondary->cycle->Qevap == s.cycle->Qevap,
+          "fromCycle (l-b): rerun bit-identical", "");
+  }
+  // (l-c) refusal shapes: no evaluator ⇒ LOOP_SPEC_INVALID (secondary absent); a cycle that
+  //       fails on its FIRST evaluation ⇒ LOOP_SINK_INCAPABLE, secondary absent, plateSolves 0;
+  //       a cycle that fails LATER ⇒ the best iterate reported, ok false, LOOP_SINK_INCAPABLE
+  //       first, the stations retained.
+  {
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(Q))})};
+    spec.secondary = fromCycleSecondary(mdot);
+    checkRefusal("fromCycle (l-c): no cycle evaluator", spec, tablesOf(t), "LOOP_SPEC_INVALID");
+    const cryo::PlateLoopResult direct = cc::runPlateLoopWith(spec, tablesOf(t), e0Mock(Q));
+    check(!direct.ok && !direct.secondary.has_value() &&
+              countCode(direct.warnings, "LOOP_SPEC_INVALID") == 1,
+          "fromCycle (l-c): the evaluator-less production seam refuses the same way", "");
+
+    int calls = 0;
+    const cc::CycleSinkEvaluator failing = [&calls](double, double) {
+      ++calls;
+      cc::CycleSinkEval e;
+      e.ok = false;
+      e.error = "boom";
+      return e;
+    };
+    const cryo::PlateLoopResult first =
+        cc::runSecondaryLoopWith(spec, tablesOf(t), e0Mock(Q), {}, {}, failing);
+    check(!first.ok && !first.secondary.has_value() && first.plateSolves == 0 && calls == 1 &&
+              countCode(first.warnings, "LOOP_SINK_INCAPABLE") == 1 &&
+              first.error.value_or("").find("boom") != std::string::npos,
+          "fromCycle (l-c): a first-evaluation cycle failure is a refusal (secondary absent, no solve)",
+          first.error.value_or(""));
+
+    int n = 0;
+    const cc::CycleSinkEvaluator laterFail = [&n, UA, Tsat](double tRet, double C) {
+      ++n;
+      if (n >= 2) {
+        cc::CycleSinkEval e;
+        e.ok = false;
+        e.error = "later boom";
+        return e;
+      }
+      return fixedTeCycle(UA, Tsat)(tRet, C);
+    };
+    // A 1.5× booking station so the first iterate is NOT the fixed point (a second evaluation runs).
+    const cryo::PlateLoopResult later =
+        cc::runSecondaryLoopWith(spec, tablesOf(t), e0Mock(300.0), {}, {}, laterFail);
+    check(!later.ok && later.secondary.has_value() && later.plateSolves == 1 &&
+              later.secondary->closureIterations == 1 && !later.secondary->closureConverged &&
+              later.branches.size() == 1 && later.secondary->cycle.has_value(),
+          "fromCycle (l-c): a later cycle failure reports the best iterate with ok false",
+          later.error.value_or(""));
+    check(!later.warnings.empty() && later.warnings.front().code == "LOOP_SINK_INCAPABLE" &&
+              countCode(later.warnings, "LOOP_CLOSURE_NOT_CONVERGED") == 1,
+          "fromCycle (l-c): LOOP_SINK_INCAPABLE first, the closure row kept", "");
+  }
+  // (l-d) a chiller outlet that undercuts the table floor is NEVER a fixed point: a cycle whose
+  //       Te sits 3 K below the floor drives the clamp; cap hit, LOOP_CLOSURE_NOT_CONVERGED,
+  //       LOOP_TABLE_RANGE disclosed (the anchor-estimate miss shape).
+  {
+    cryo::PlateLoopSpec spec;
+    spec.inlet = inletAt(mdot, Tsat, t);
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(Q))})};
+    spec.secondary = fromCycleSecondary(mdot);
+    const cryo::PlateLoopResult r = cc::runSecondaryLoopWith(spec, tablesOf(t), e0Mock(Q), {}, {},
+                                                             fixedTeCycle(1e6, Tsat - 3.0));
+    check(r.ok && r.secondary.has_value() && !r.secondary->closureConverged &&
+              r.secondary->closureIterations == 20,
+          "fromCycle (l-d): a below-floor chiller outlet hits the cap, never converged",
+          r.secondary.has_value() ? std::to_string(r.secondary->closureIterations) : "<none>");
+    check(countCode(r.warnings, "LOOP_CLOSURE_NOT_CONVERGED") == 1 &&
+              countCode(r.warnings, "LOOP_TABLE_RANGE") == 1 && r.secondary.has_value() &&
+              r.secondary->chillerOut.clamped,
+          "fromCycle (l-d): the clamp is disclosed once", "");
+  }
+}
+
+/// The demo chiller (the committed fixture's Builder graph): a 3 cm³/rev R404A compressor at
+/// 2900 rpm, an air condenser at 25 °C, a thermal Evaporator (UA 150 W/K) and a 7 K TXV.
+cryo::SystemSpec demoChiller(double evapUA = 150.0) {
+  cryo::SystemSpec spec;
+  spec.kind = cryo::SystemKind::Single;
+  cryo::LoopSpec loop;
+  loop.id = "chiller-comp";
+  loop.refrigerant = "R404A";
+  loop.compressor.displacement = 3.0e-6;
+  loop.compressor.speed = 2900.0 / 60.0;
+  loop.compressor.etaVolumetric = 0.85;
+  loop.compressor.etaVolSlope = 0.02;
+  loop.compressor.etaIsentropic = 0.65;
+  loop.compressor.heatLossFraction = 0.1;
+  cryo::CondenserParams cond;
+  cond.UA = 120.0;
+  cond.mediumInletT = 298.15;
+  cond.mediumFlowCapacity = 500.0;
+  cond.subcooling = 3.0;
+  loop.condenser = cond;
+  cryo::EvaporatorThermal ev;
+  ev.UA = evapUA;
+  ev.mediumInletT = 285.15;
+  ev.mediumFlowCapacity = 300.0;
+  loop.evaporator = cryo::EvaporatorSpec{ev};
+  loop.expansion = cryo::ExpansionTxv{7.0};
+  spec.loops.push_back(loop);
+  spec.ambient = cryo::AmbientConditions{298.15, 0.45};
+  return spec;
+}
+
+void gateFromCycleReal(cryo::PropsAPI& props) {
+  const cryo::SystemSpec chiller = demoChiller();
+  cryo::CoolantFluidSpec ipa;
+  ipa.kind = cryo::CoolantFluidKind::Library;
+  ipa.name = "IPA";
+  const double mdot = 0.27641361500517464;  // the fixture's 20 L/min at the anchor density
+  const double Q = 200.0;
+
+  // withThermalEvaporator keeps the UA and overrides the medium; a DX spec is returned unchanged.
+  {
+    const cryo::SystemSpec over = cc::withThermalEvaporator(chiller, 253.0, 618.0);
+    const auto& ev = std::get<cryo::EvaporatorThermal>(*over.loops[0].evaporator);
+    check(ev.UA == 150.0 && ev.mediumInletT == 253.0 && ev.mediumFlowCapacity == 618.0,
+          "withThermalEvaporator: UA kept, medium overridden", "");
+    check(cc::cycleHasThermalEvaporator(chiller), "cycleHasThermalEvaporator: thermal => true", "");
+    cryo::SystemSpec dx = chiller;
+    cryo::EvaporatorImposedLoad imp;
+    imp.Q = 200.0;
+    dx.loops[0].evaporator = cryo::EvaporatorSpec{imp};
+    check(!cc::cycleHasThermalEvaporator(dx), "cycleHasThermalEvaporator: imposed load => false", "");
+    const cryo::SystemSpec same = cc::withThermalEvaporator(dx, 1.0, 2.0);
+    check(std::holds_alternative<cryo::EvaporatorImposedLoad>(*same.loops[0].evaporator),
+          "withThermalEvaporator: a DX spec is returned unchanged", "");
+  }
+
+  // The prep rule, replicated: the imposed-load Te at the load minus 5 K is the table floor.
+  const std::optional<double> teEst = cc::evaporatingTemperatureAtLoad(chiller, Q, props);
+  check(teEst.has_value(), "fromCycle real: the imposed-load estimate solves", "");
+  if (!teEst.has_value()) return;
+  const double floor = *teEst - 5.0;
+  const cryo::CoolantTableBuild b = cryo::buildCoolantTable(props, ipa, 2e5, floor, floor + 10.0);
+  check(b.table.has_value() && b.table->T.front() == floor,
+        "fromCycle real: IPA table anchored at the floor", "");
+  if (!b.table.has_value()) return;
+  std::printf("[secondary-loop] fromCycle real: Te_est=%s floor=%s\n", f17(*teEst).c_str(),
+              f17(floor).c_str());
+
+  const auto specAt = [&](double tFloor, const cryo::LiquidPropTable& table,
+                          cryo::SecondaryLoopSpec sec) {
+    cryo::PlateLoopSpec spec;
+    spec.inlet.fluid = cryo::coolantFluidName(ipa);
+    spec.inlet.phase = cryo::LoopPhase::SinglePhase;
+    spec.inlet.mdotTotal = mdot;
+    spec.inlet.pressure = 2e5;
+    spec.inlet.enthalpy = table.h.front();
+    spec.inlet.temperature = tFloor;
+    spec.branches = {branchOf("b1", {stationOf("b1s1", samplePlateBase(Q))})};
+    spec.secondary = std::move(sec);
+    return spec;
+  };
+  const cryo::PlateLoopSpec spec = specAt(floor, *b.table, fromCycleSecondary(mdot));
+  const cc::CycleSinkEvaluator cyc = cc::makeCycleSinkEvaluator(chiller, props);
+  const cryo::PlateLoopResult r =
+      cc::runSecondaryLoopWith(spec, tablesOf(*b.table), e0Mock(Q), {}, {}, cyc);
+  check(r.ok && r.secondary.has_value() && r.secondary->closureConverged,
+        "fromCycle real: the R404A chiller closes the IPA loop", r.error.value_or(""));
+  if (!r.secondary.has_value() || !r.secondary->cycle.has_value()) {
+    check(false, "fromCycle real: secondary + cycle blocks present", "");
+    return;
+  }
+  const cryo::SecondaryLoopResult& s = *r.secondary;
+  const cryo::SecondaryCycleSink& c = *s.cycle;
+  // (i) the ARCHITECTURE-v2 §1.2 energy invariant across the seam, on the realized values.
+  check(std::fabs(c.Qevap - s.sinkDuty) <= 2e-3 * s.sinkDuty,
+        "fromCycle real (i): |Q_evap,cycle - sinkDuty| <= 0.2 %",
+        f17(c.Qevap) + " vs " + f17(s.sinkDuty));
+  const double ledger = c.Qevap + c.Wcomp * (1.0 - chiller.loops[0].compressor.heatLossFraction);
+  check(std::fabs(c.Qcond - ledger) <= 2e-3 * c.Qcond,
+        "fromCycle real (i): Q_cond == Q_evap + W_comp (1 - heatLoss) within 0.2 % (no lines)",
+        f17(c.Qcond) + " vs " + f17(ledger));
+  check(c.Te > floor && s.chillerOut.temperature >= c.Te && !s.chillerOut.clamped,
+        "fromCycle real: Te above the floor, chiller outlet above Te, no clamp", f17(c.Te));
+  std::printf(
+      "[secondary-loop] fromCycle real: Te=%s COP=%s Qevap=%s Qcond=%s Wcomp=%s T_sup=%s T_ret=%s "
+      "C=%s eps=%s it=%d res=%s\n",
+      f17(c.Te).c_str(), f17(c.COP).c_str(), f17(c.Qevap).c_str(), f17(c.Qcond).c_str(),
+      f17(c.Wcomp).c_str(), f17(s.supply.temperature).c_str(), f17(s.ret.temperature).c_str(),
+      f17(*s.sinkCapacityRate).c_str(), f17(*s.sinkEffectiveness).c_str(), s.closureIterations,
+      f17(*s.closureResidualK).c_str());
+
+  // (vi) rerun bit-identity through a FRESH evaluator (fresh memos).
+  {
+    const cryo::PlateLoopResult again = cc::runSecondaryLoopWith(
+        spec, tablesOf(*b.table), e0Mock(Q), {}, {}, cc::makeCycleSinkEvaluator(chiller, props));
+    check(again.secondary.has_value() && sameSecondary(s, *again.secondary) &&
+              again.secondary->cycle.has_value() && again.secondary->cycle->Te == c.Te &&
+              again.secondary->cycle->Qevap == c.Qevap && again.secondary->cycle->COP == c.COP,
+          "fromCycle real (vi): rerun bit-identical through fresh memos", "");
+  }
+
+  // (v) standalone vs coupled: the Builder evaporator's UA and the solved evaporator saturation
+  //     temperature typed into an evaporatorUA sink. R404A has temperature glide, and the cycle's
+  //     ε-NTU residual is written against the MID-glide saturation temperature (loopModel.cpp
+  //     TsatE = (Tdew + Tbubble)/2), so that is the Tsat the UA sink must be given; the dew Te the
+  //     readout carries sits glide/2 above it. The two runs anchor their tables at DIFFERENT
+  //     floors (the UA sink at Tsat, the coupled run 5 K under the estimate), so the comparison
+  //     also measures the coolant table's resolution: on the 8-knot IPA library table the span
+  //     endpoints change the segment secants and the agreement is ~1.7 mK (recorded, bounded at
+  //     3 mK here); on a 64-knot CoolProp-sampled fluid (Ethanol) it is well inside the 1e-3 K
+  //     acceptance tier — that is the asserted (v).
+  const auto compareSinks = [&](const cryo::CoolantFluidSpec& fluid, double flow, double tolK,
+                                const char* what) {
+    const cryo::SystemSpec machine = demoChiller();
+    const std::optional<double> te0 = cc::evaporatingTemperatureAtLoad(machine, Q, props);
+    if (!te0.has_value()) {
+      check(false, std::string(what) + ": estimate solves", "");
+      return;
+    }
+    const double fl = *te0 - 5.0;
+    const cryo::CoolantTableBuild bf = cryo::buildCoolantTable(props, fluid, 2e5, fl, fl + 10.0);
+    if (!bf.table.has_value()) {
+      check(false, std::string(what) + ": coupled table built", "");
+      return;
+    }
+    cryo::PlateLoopSpec cs = specAt(fl, *bf.table, fromCycleSecondary(flow));
+    cs.inlet.fluid = cryo::coolantFluidName(fluid);
+    cs.inlet.mdotTotal = flow;
+    const cryo::PlateLoopResult coupled = cc::runSecondaryLoopWith(
+        cs, tablesOf(*bf.table), e0Mock(Q), {}, {}, cc::makeCycleSinkEvaluator(machine, props));
+    if (!(coupled.ok && coupled.secondary.has_value() && coupled.secondary->cycle.has_value())) {
+      check(false, std::string(what) + ": coupled run ok", coupled.error.value_or(""));
+      return;
+    }
+    const cryo::SecondaryLoopResult& cp = *coupled.secondary;
+    const double pe = props.props("P", "T", cp.cycle->Te, "Q", 1.0, "R404A");
+    const double tsatMid = 0.5 * (props.TdewAtP("R404A", pe) + props.TbubbleAtP("R404A", pe));
+    const cryo::CoolantTableBuild bu =
+        cryo::buildCoolantTable(props, fluid, 2e5, tsatMid, tsatMid + 10.0);
+    if (!bu.table.has_value()) {
+      check(false, std::string(what) + ": UA table built at the mid-glide Tsat", "");
+      return;
+    }
+    cryo::PlateLoopSpec uaSpec = specAt(tsatMid, *bu.table, uaSecondary(150.0, tsatMid, flow));
+    uaSpec.inlet.fluid = cryo::coolantFluidName(fluid);
+    uaSpec.inlet.mdotTotal = flow;
+    const cryo::PlateLoopResult ua = cc::runPlateLoopWith(uaSpec, tablesOf(*bu.table), e0Mock(Q));
+    check(ua.ok && ua.secondary.has_value(), std::string(what) + ": the UA twin runs",
+          ua.error.value_or(""));
+    if (!ua.secondary.has_value()) return;
+    check(std::fabs(ua.secondary->supply.temperature - cp.supply.temperature) <= tolK,
+          std::string(what) + ": standalone and coupled T_sup agree",
+          f17(ua.secondary->supply.temperature) + " vs " + f17(cp.supply.temperature));
+    check(std::fabs(ua.secondary->ret.temperature - cp.ret.temperature) <= tolK,
+          std::string(what) + ": ...and T_ret",
+          f17(ua.secondary->ret.temperature) + " vs " + f17(cp.ret.temperature));
+    std::printf("[secondary-loop] %s: Tsat_mid=%s UA T_sup=%s coupled T_sup=%s dT_sup=%s dT_ret=%s\n",
+                what, f17(tsatMid).c_str(), f17(ua.secondary->supply.temperature).c_str(),
+                f17(cp.supply.temperature).c_str(),
+                f17(ua.secondary->supply.temperature - cp.supply.temperature).c_str(),
+                f17(ua.secondary->ret.temperature - cp.ret.temperature).c_str());
+  };
+  {
+    cryo::CoolantFluidSpec ethanol;
+    ethanol.kind = cryo::CoolantFluidKind::CoolProp;
+    ethanol.name = "Ethanol";
+    compareSinks(ethanol, 0.25, 1e-3, "fromCycle real (v) Ethanol");
+    compareSinks(ipa, mdot, 3e-3, "fromCycle real (v) IPA library table");
+  }
+
+  // (iv) the production door refuses a DX cold loop before any solve.
+  {
+    cryo::SystemSpec dx = chiller;
+    cryo::EvaporatorImposedLoad imp;
+    imp.Q = 200.0;
+    dx.loops[0].evaporator = cryo::EvaporatorSpec{imp};
+    const cryo::PlateLoopResult ref = cc::runSecondaryLoop(spec, tablesOf(*b.table), dx, props);
+    check(!ref.ok && !ref.secondary.has_value() && ref.plateSolves == 0 &&
+              countCode(ref.warnings, "SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR") == 1,
+          "fromCycle real (iv): a DX cold loop => SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR, no solve",
+          ref.error.value_or(""));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1365,10 +1812,13 @@ int main() {
   gatePumpAndAmbient();
   // (k): E15/M2 — the evaporatorUA sink and the closure (the real plate for the UA → ∞ limit).
   gateEvaporatorUA();
+  // (l): E15/M3 — the fromCycle sink on an injected analytic cycle.
+  gateFromCycleSynthetic();
 
-  // (i)-(j): REAL CoolProp tables.
+  // (i)-(j): REAL CoolProp tables; (l) real: the R404A demo chiller.
   const std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
   gateFreezeGuardMeg(*props);
   gateLaminarDisclosure(*props);
+  gateFromCycleReal(*props);
   return exitCode();
 }

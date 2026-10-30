@@ -388,8 +388,12 @@ void inletAndBlocker() {
     s.plate.loop->sink->UA.reset();
     s.plate.loop->sink->Tsat.reset();
     s.plate.loop->sink->kind = SinkKind::FromCycle;
+    // E15/M3: the fromCycle sink is admitted; its FIRST admission is a solved cycle (none here).
+    // The thermal-absorber and compile admissions are pinned in app::app_state.
     check(s.loopRunBlocker() ==
-              std::optional<std::string>("from-cycle sink lands in E15/M3 — pick the setpoint sink"),
+              std::optional<std::string>(
+                  "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick "
+                  "the setpoint or evaporator-UA sink)"),
           "blocker: fromCycle sink", s.loopRunBlocker().value_or("<none>"));
     s.plate.loop->sink->kind = SinkKind::Setpoint;
     s.plate.loop->pump->kind = PumpKind::Curve;
