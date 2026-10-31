@@ -1,0 +1,2509 @@
+{
+  "schema": "e16-qualification-1",
+  "sourceCommit": "2b7a675df6589905d6a3d7747a0e5efaf2927655",
+  "workingTreeAtStart": [
+    " M docs/PLAN-E16-kickoff.md",
+    " M docs/design/e16-adaptive-cartesian-status.md",
+    " M docs/design/e16-ui-adaptation.md",
+    " M native/libs/plate/src/adaptive_plate.cpp",
+    " M native/libs/plate/tests/adaptive_pool_test.cpp",
+    "?? docs/design/e16-adversarial-review.md",
+    "?? docs/design/e16-transient-coupled-qualification.md"
+  ],
+  "binarySha256": "4E9C903BCB87713ABE66C3199B119A82E4D2DC864A0EBFDC4A5B3AB798D55B9C",
+  "environment": {
+    "NUMBER_OF_PROCESSORS": "32",
+    "OS": "Windows_NT",
+    "PROCESSOR_ARCHITECTURE": "AMD64",
+    "PROCESSOR_IDENTIFIER": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "compiler": "16.1.0",
+    "cpuThreadsRequested": 1,
+    "physicalMemoryBytes": 51351650304,
+    "pointerBits": 64
+  },
+  "repeats": 3,
+  "comparisonPolicy": "Usability budgets only. No equal-accuracy or speedup claim from cross-method differences.",
+  "memoryScope": "Whole-process high-water counters include fixtures and result serialization.",
+  "workloadBudgets": [
+    {
+      "workload": "sample-e0",
+      "medianSolveMs": 3537.745,
+      "maxProcessPeakBytes": 389390336,
+      "solveBudgetMs": 5000,
+      "processPeakBudgetBytes": 536870912,
+      "resolutionTargetMet": true,
+      "pass": true
+    },
+    {
+      "workload": "contact-assembly",
+      "medianSolveMs": 69.639,
+      "maxProcessPeakBytes": 52506624,
+      "solveBudgetMs": 5000,
+      "processPeakBudgetBytes": 536870912,
+      "resolutionTargetMet": true,
+      "pass": true
+    },
+    {
+      "workload": "curved-cavity",
+      "medianSolveMs": 179.468,
+      "maxProcessPeakBytes": 58281984,
+      "solveBudgetMs": 5000,
+      "processPeakBudgetBytes": 536870912,
+      "resolutionTargetMet": true,
+      "pass": true
+    }
+  ],
+  "failures": [
+    {
+      "method": "cancel",
+      "milliseconds": {
+        "assembly": 1.108,
+        "platePublication": 0.005,
+        "prepareGeometryAndAssignments": 49.557,
+        "totalSolvePath": 54.001,
+        "validation": 2.938
+      },
+      "warnings": [
+        {
+          "code": "E16_CANCELLED",
+          "message": "Diffusion assembly cancelled.",
+          "severity": "critical"
+        }
+      ],
+      "error": "Diffusion assembly cancelled.",
+      "resultFnv1a64": "492202e6c86cd53f"
+    },
+    {
+      "method": "dof-budget",
+      "milliseconds": {
+        "platePublication": 0.004,
+        "prepareGeometryAndAssignments": 49.491,
+        "totalSolvePath": 49.861,
+        "validation": 0.002
+      },
+      "warnings": [
+        {
+          "code": "E16_RESOURCE_LIMIT",
+          "message": "Cell/trace DOF budget exceeded.",
+          "severity": "critical"
+        }
+      ],
+      "error": "Cell/trace DOF budget exceeded.",
+      "resultFnv1a64": "8fb668119356b1ac"
+    },
+    {
+      "method": "mesh-budget",
+      "milliseconds": {
+        "prepareGeometryAndAssignments": 0.435,
+        "totalSolvePath": 0.444
+      },
+      "warnings": [
+        {
+          "code": "E16_RESOURCE_LIMIT",
+          "message": "Adaptive geometry preparation refused. : Cell budget cannot satisfy requested resolution.",
+          "severity": "critical"
+        }
+      ],
+      "error": "Adaptive geometry preparation refused. : Cell budget cannot satisfy requested resolution.",
+      "resultFnv1a64": "e482e0ce15ff9082"
+    }
+  ],
+  "runs": [
+    {
+      "workload": "sample-e0",
+      "method": "auto-default",
+      "repeat": 1,
+      "inputFnv1a64": "e461fda310482ea9",
+      "resultFnv1a64": "a328a35f210b4a8c",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 3551.204
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 415531008,
+        "peakWorkingSetBytes": 389267456,
+        "privateBytesAtRead": 368181248,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 357851136
+      },
+      "resources": {
+        "completedLevels": 4,
+        "dofs": 101303,
+        "iterationsLastLevel": 803,
+        "realizedMaxM": 0.0020000000000000018,
+        "realizedMinM": 0.0002499999999999933,
+        "residualW": 8.161377047332726e-10,
+        "solidLeaves": 22465
+      },
+      "TmaxK": 261.8882932824405,
+      "sourceMeanK": 260.25231352763626,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 199.99999999892415,
+        "relError": 5.379234835345414e-12
+      },
+      "resolution": "targetMet",
+      "resolutionReason": "Physical observables meet the inter-level target",
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.6495389993351,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.1826288867629,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.6332832064761,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "auto-default",
+      "repeat": 2,
+      "inputFnv1a64": "e461fda310482ea9",
+      "resultFnv1a64": "a328a35f210b4a8c",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 3495.424
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 415485952,
+        "peakWorkingSetBytes": 389390336,
+        "privateBytesAtRead": 368189440,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 357916672
+      },
+      "resources": {
+        "completedLevels": 4,
+        "dofs": 101303,
+        "iterationsLastLevel": 803,
+        "realizedMaxM": 0.0020000000000000018,
+        "realizedMinM": 0.0002499999999999933,
+        "residualW": 8.161377047332726e-10,
+        "solidLeaves": 22465
+      },
+      "TmaxK": 261.8882932824405,
+      "sourceMeanK": 260.25231352763626,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 199.99999999892415,
+        "relError": 5.379234835345414e-12
+      },
+      "resolution": "targetMet",
+      "resolutionReason": "Physical observables meet the inter-level target",
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.6495389993351,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.1826288867629,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.6332832064761,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "auto-default",
+      "repeat": 3,
+      "inputFnv1a64": "e461fda310482ea9",
+      "resultFnv1a64": "a328a35f210b4a8c",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 3537.745
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 415498240,
+        "peakWorkingSetBytes": 389337088,
+        "privateBytesAtRead": 368197632,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 357867520
+      },
+      "resources": {
+        "completedLevels": 4,
+        "dofs": 101303,
+        "iterationsLastLevel": 803,
+        "realizedMaxM": 0.0020000000000000018,
+        "realizedMinM": 0.0002499999999999933,
+        "residualW": 8.161377047332726e-10,
+        "solidLeaves": 22465
+      },
+      "TmaxK": 261.8882932824405,
+      "sourceMeanK": 260.25231352763626,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 199.99999999892415,
+        "relError": 5.379234835345414e-12
+      },
+      "resolution": "targetMet",
+      "resolutionReason": "Physical observables meet the inter-level target",
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.6495389993351,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.1826288867629,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.6332832064761,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "adaptive",
+      "repeat": 1,
+      "inputFnv1a64": "04ec0649224fa4da",
+      "resultFnv1a64": "672271911cdf7e5f",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "assembly": 9.204,
+        "diffusionPublication": 2.4,
+        "platePublication": 1.182,
+        "prepareGeometryAndAssignments": 49.233,
+        "setup": 2.258,
+        "solve": 115.652,
+        "totalSolvePath": 183.389,
+        "validation": 2.888
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 87883776,
+        "peakWorkingSetBytes": 85020672,
+        "privateBytesAtRead": 76042240,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 77176832
+      },
+      "resources": {
+        "csrNonzeros": 144866,
+        "estimatedDofs": 19910,
+        "faces": 15890,
+        "freeEquations": 19910,
+        "iterations": 398,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 9871,
+        "residualW": 1.3592653971593133e-9,
+        "solidLeaves": 4020
+      },
+      "TmaxK": 261.9743069139796,
+      "sourceMeanK": 260.41398843748385,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 199.99999999963535,
+        "relError": 1.8232526599604172e-12
+      },
+      "resolution": "notChecked",
+      "resolutionReason": "",
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.9743069139796,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.44607573122147,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.8154710076544,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "adaptive",
+      "repeat": 2,
+      "inputFnv1a64": "04ec0649224fa4da",
+      "resultFnv1a64": "672271911cdf7e5f",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "assembly": 9.144,
+        "diffusionPublication": 2.438,
+        "platePublication": 1.166,
+        "prepareGeometryAndAssignments": 49.504,
+        "setup": 2.337,
+        "solve": 115.696,
+        "totalSolvePath": 183.717,
+        "validation": 2.882
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 87920640,
+        "peakWorkingSetBytes": 84992000,
+        "privateBytesAtRead": 76050432,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 77176832
+      },
+      "resources": {
+        "csrNonzeros": 144866,
+        "estimatedDofs": 19910,
+        "faces": 15890,
+        "freeEquations": 19910,
+        "iterations": 398,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 9871,
+        "residualW": 1.3592653971593133e-9,
+        "solidLeaves": 4020
+      },
+      "TmaxK": 261.9743069139796,
+      "sourceMeanK": 260.41398843748385,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 199.99999999963535,
+        "relError": 1.8232526599604172e-12
+      },
+      "resolution": "notChecked",
+      "resolutionReason": "",
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.9743069139796,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.44607573122147,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.8154710076544,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "adaptive",
+      "repeat": 3,
+      "inputFnv1a64": "04ec0649224fa4da",
+      "resultFnv1a64": "672271911cdf7e5f",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "assembly": 9.181,
+        "diffusionPublication": 2.475,
+        "platePublication": 1.149,
+        "prepareGeometryAndAssignments": 49.133,
+        "setup": 2.264,
+        "solve": 115.552,
+        "totalSolvePath": 183.165,
+        "validation": 2.857
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 87912448,
+        "peakWorkingSetBytes": 84996096,
+        "privateBytesAtRead": 76046336,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 77176832
+      },
+      "resources": {
+        "csrNonzeros": 144866,
+        "estimatedDofs": 19910,
+        "faces": 15890,
+        "freeEquations": 19910,
+        "iterations": 398,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 9871,
+        "residualW": 1.3592653971593133e-9,
+        "solidLeaves": 4020
+      },
+      "TmaxK": 261.9743069139796,
+      "sourceMeanK": 260.41398843748385,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 199.99999999963535,
+        "relError": 1.8232526599604172e-12
+      },
+      "resolution": "notChecked",
+      "resolutionReason": "",
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.9743069139796,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.44607573122147,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.8154710076544,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "uniform",
+      "repeat": 1,
+      "inputFnv1a64": "f3de6df50471e88c",
+      "resultFnv1a64": "edd569b04b41849d",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 14.505,
+        "uniformBackendSolve": 13.053
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13111296,
+        "peakWorkingSetBytes": 12386304,
+        "privateBytesAtRead": 4296704,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 7176192
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          60,
+          60,
+          8
+        ],
+        "iterations": 220,
+        "solidUnknowns": 23200
+      },
+      "TmaxK": 261.86350730895975,
+      "sourceMeanK": 260.0434866196499,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 199.9999995745289,
+        "relError": 2.1273554295930806e-9
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.6243896484375,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.1192321777344,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.5618896484375,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "uniform",
+      "repeat": 2,
+      "inputFnv1a64": "f3de6df50471e88c",
+      "resultFnv1a64": "edd569b04b41849d",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 14.48,
+        "uniformBackendSolve": 13.078
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13148160,
+        "peakWorkingSetBytes": 12361728,
+        "privateBytesAtRead": 4296704,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 7176192
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          60,
+          60,
+          8
+        ],
+        "iterations": 220,
+        "solidUnknowns": 23200
+      },
+      "TmaxK": 261.86350730895975,
+      "sourceMeanK": 260.0434866196499,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 199.9999995745289,
+        "relError": 2.1273554295930806e-9
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.6243896484375,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.1192321777344,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.5618896484375,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "uniform",
+      "repeat": 3,
+      "inputFnv1a64": "f3de6df50471e88c",
+      "resultFnv1a64": "edd569b04b41849d",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 14.561,
+        "uniformBackendSolve": 13.12
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13115392,
+        "peakWorkingSetBytes": 12390400,
+        "privateBytesAtRead": 4292608,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 7176192
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          60,
+          60,
+          8
+        ],
+        "iterations": 220,
+        "solidUnknowns": 23200
+      },
+      "TmaxK": 261.86350730895975,
+      "sourceMeanK": 260.0434866196499,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 199.9999995745289,
+        "relError": 2.1273554295930806e-9
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.6243896484375,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.1192321777344,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.5618896484375,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "reference",
+      "repeat": 1,
+      "inputFnv1a64": "5b568a6274ac54e6",
+      "resultFnv1a64": "8c86cd30cb8d5789",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 232.691,
+        "uniformBackendSolve": 226.746
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 28852224,
+        "peakWorkingSetBytes": 30715904,
+        "privateBytesAtRead": 16965632,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 20549632
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          120,
+          120,
+          16
+        ],
+        "iterations": 453,
+        "solidUnknowns": 185600
+      },
+      "TmaxK": 261.9012961124231,
+      "sourceMeanK": 260.1080772538396,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 200.00000164010302,
+        "relError": 8.200515111411732e-9
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.6415710449219,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.0576171875,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.6822814941406,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "reference",
+      "repeat": 2,
+      "inputFnv1a64": "5b568a6274ac54e6",
+      "resultFnv1a64": "8c86cd30cb8d5789",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 228.394,
+        "uniformBackendSolve": 222.157
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 28815360,
+        "peakWorkingSetBytes": 30715904,
+        "privateBytesAtRead": 16965632,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 20549632
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          120,
+          120,
+          16
+        ],
+        "iterations": 453,
+        "solidUnknowns": 185600
+      },
+      "TmaxK": 261.9012961124231,
+      "sourceMeanK": 260.1080772538396,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 200.00000164010302,
+        "relError": 8.200515111411732e-9
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.6415710449219,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.0576171875,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.6822814941406,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "sample-e0",
+      "method": "reference",
+      "repeat": 3,
+      "inputFnv1a64": "5b568a6274ac54e6",
+      "resultFnv1a64": "8c86cd30cb8d5789",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 230.778,
+        "uniformBackendSolve": 224.589
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 28827648,
+        "peakWorkingSetBytes": 30715904,
+        "privateBytesAtRead": 16961536,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 20549632
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          120,
+          120,
+          16
+        ],
+        "iterations": 453,
+        "solidUnknowns": 185600
+      },
+      "TmaxK": 261.9012961124231,
+      "sourceMeanK": 260.1080772538396,
+      "energyBalance": {
+        "Qin": 200,
+        "Qout": 200.00000164010302,
+        "relError": 8.200515111411732e-9
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.03,
+            0.03,
+            0.001
+          ],
+          "temperatureK": 261.6415710449219,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.01,
+            0.01,
+            0.001
+          ],
+          "temperatureK": 257.0576171875,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.05,
+            0.05,
+            0.001
+          ],
+          "temperatureK": 256.6822814941406,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "auto-default",
+      "repeat": 1,
+      "inputFnv1a64": "e2bdd423da434baa",
+      "resultFnv1a64": "d2f446b4b3c5ff02",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 69.986
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 52580352,
+        "peakWorkingSetBytes": 52506624,
+        "privateBytesAtRead": 46645248,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 48644096
+      },
+      "resources": {
+        "completedLevels": 3,
+        "dofs": 12272,
+        "iterationsLastLevel": 195,
+        "realizedMaxM": 0.002,
+        "realizedMinM": 0.0004999999999999996,
+        "residualW": 7.688570051486866e-10,
+        "solidLeaves": 2784
+      },
+      "TmaxK": 312.78483723421556,
+      "sourceMeanK": 306.53394161038517,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 2.000000000289401,
+        "relError": 1.4470047382530993e-10
+      },
+      "resolution": "targetMet",
+      "resolutionReason": "Physical observables meet the inter-level target",
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.37152822316176,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 311.80989826346257,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "auto-default",
+      "repeat": 2,
+      "inputFnv1a64": "e2bdd423da434baa",
+      "resultFnv1a64": "d2f446b4b3c5ff02",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 69.42
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 52563968,
+        "peakWorkingSetBytes": 52494336,
+        "privateBytesAtRead": 46632960,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 48627712
+      },
+      "resources": {
+        "completedLevels": 3,
+        "dofs": 12272,
+        "iterationsLastLevel": 195,
+        "realizedMaxM": 0.002,
+        "realizedMinM": 0.0004999999999999996,
+        "residualW": 7.688570051486866e-10,
+        "solidLeaves": 2784
+      },
+      "TmaxK": 312.78483723421556,
+      "sourceMeanK": 306.53394161038517,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 2.000000000289401,
+        "relError": 1.4470047382530993e-10
+      },
+      "resolution": "targetMet",
+      "resolutionReason": "Physical observables meet the inter-level target",
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.37152822316176,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 311.80989826346257,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "auto-default",
+      "repeat": 3,
+      "inputFnv1a64": "e2bdd423da434baa",
+      "resultFnv1a64": "d2f446b4b3c5ff02",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 69.639
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 52584448,
+        "peakWorkingSetBytes": 52477952,
+        "privateBytesAtRead": 46637056,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 48627712
+      },
+      "resources": {
+        "completedLevels": 3,
+        "dofs": 12272,
+        "iterationsLastLevel": 195,
+        "realizedMaxM": 0.002,
+        "realizedMinM": 0.0004999999999999996,
+        "residualW": 7.688570051486866e-10,
+        "solidLeaves": 2784
+      },
+      "TmaxK": 312.78483723421556,
+      "sourceMeanK": 306.53394161038517,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 2.000000000289401,
+        "relError": 1.4470047382530993e-10
+      },
+      "resolution": "targetMet",
+      "resolutionReason": "Physical observables meet the inter-level target",
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.37152822316176,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 311.80989826346257,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "adaptive",
+      "repeat": 1,
+      "inputFnv1a64": "823ef8f19d3ab55f",
+      "resultFnv1a64": "b5b36b8586e8dcb1",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "assembly": 0.698,
+        "diffusionPublication": 0.186,
+        "platePublication": 0.102,
+        "prepareGeometryAndAssignments": 4.092,
+        "setup": 0.17,
+        "solve": 1.972,
+        "totalSolvePath": 7.553,
+        "validation": 0.231
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13103104,
+        "peakWorkingSetBytes": 12374016,
+        "privateBytesAtRead": 7917568,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 10567680
+      },
+      "resources": {
+        "csrNonzeros": 10048,
+        "estimatedDofs": 1600,
+        "faces": 1216,
+        "freeEquations": 1600,
+        "iterations": 95,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 1037,
+        "residualW": 7.397053414565794e-10,
+        "solidLeaves": 320
+      },
+      "TmaxK": 312.78647910962343,
+      "sourceMeanK": 306.53531259734535,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 1.9999999999955111,
+        "relError": 2.2444268665822165e-12
+      },
+      "resolution": "notChecked",
+      "resolutionReason": "",
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.4037081876526,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 312.20103738674936,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "adaptive",
+      "repeat": 2,
+      "inputFnv1a64": "823ef8f19d3ab55f",
+      "resultFnv1a64": "b5b36b8586e8dcb1",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "assembly": 0.788,
+        "diffusionPublication": 0.179,
+        "platePublication": 0.117,
+        "prepareGeometryAndAssignments": 4.224,
+        "setup": 0.159,
+        "solve": 1.974,
+        "totalSolvePath": 7.792,
+        "validation": 0.253
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13103104,
+        "peakWorkingSetBytes": 12378112,
+        "privateBytesAtRead": 7921664,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 10575872
+      },
+      "resources": {
+        "csrNonzeros": 10048,
+        "estimatedDofs": 1600,
+        "faces": 1216,
+        "freeEquations": 1600,
+        "iterations": 95,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 1037,
+        "residualW": 7.397053414565794e-10,
+        "solidLeaves": 320
+      },
+      "TmaxK": 312.78647910962343,
+      "sourceMeanK": 306.53531259734535,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 1.9999999999955111,
+        "relError": 2.2444268665822165e-12
+      },
+      "resolution": "notChecked",
+      "resolutionReason": "",
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.4037081876526,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 312.20103738674936,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "adaptive",
+      "repeat": 3,
+      "inputFnv1a64": "823ef8f19d3ab55f",
+      "resultFnv1a64": "b5b36b8586e8dcb1",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "assembly": 0.708,
+        "diffusionPublication": 0.186,
+        "platePublication": 0.108,
+        "prepareGeometryAndAssignments": 4.068,
+        "setup": 0.166,
+        "solve": 1.969,
+        "totalSolvePath": 7.532,
+        "validation": 0.227
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13070336,
+        "peakWorkingSetBytes": 12402688,
+        "privateBytesAtRead": 7913472,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 10575872
+      },
+      "resources": {
+        "csrNonzeros": 10048,
+        "estimatedDofs": 1600,
+        "faces": 1216,
+        "freeEquations": 1600,
+        "iterations": 95,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 1037,
+        "residualW": 7.397053414565794e-10,
+        "solidLeaves": 320
+      },
+      "TmaxK": 312.78647910962343,
+      "sourceMeanK": 306.53531259734535,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 1.9999999999955111,
+        "relError": 2.2444268665822165e-12
+      },
+      "resolution": "notChecked",
+      "resolutionReason": "",
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.4037081876526,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 312.20103738674936,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "uniform",
+      "repeat": 1,
+      "inputFnv1a64": "0c8aee981504560b",
+      "resultFnv1a64": "4d5c19ff8a79eeb8",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 0.379,
+        "uniformBackendSolve": 0.222
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13094912,
+        "peakWorkingSetBytes": 12353536,
+        "privateBytesAtRead": 802816,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 4468736
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          8,
+          8,
+          12
+        ],
+        "iterations": 41,
+        "solidUnknowns": 768
+      },
+      "TmaxK": 312.7745706610011,
+      "sourceMeanK": 311.79705100328385,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 1.9999999912305022,
+        "relError": 4.384748897301449e-9
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.3682861328125,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 311.6046142578125,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "uniform",
+      "repeat": 2,
+      "inputFnv1a64": "0c8aee981504560b",
+      "resultFnv1a64": "4d5c19ff8a79eeb8",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 0.373,
+        "uniformBackendSolve": 0.223
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13070336,
+        "peakWorkingSetBytes": 12386304,
+        "privateBytesAtRead": 806912,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 4468736
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          8,
+          8,
+          12
+        ],
+        "iterations": 41,
+        "solidUnknowns": 768
+      },
+      "TmaxK": 312.7745706610011,
+      "sourceMeanK": 311.79705100328385,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 1.9999999912305022,
+        "relError": 4.384748897301449e-9
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.3682861328125,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 311.6046142578125,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "uniform",
+      "repeat": 3,
+      "inputFnv1a64": "0c8aee981504560b",
+      "resultFnv1a64": "4d5c19ff8a79eeb8",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 0.362,
+        "uniformBackendSolve": 0.219
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13099008,
+        "peakWorkingSetBytes": 12365824,
+        "privateBytesAtRead": 806912,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 4468736
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          8,
+          8,
+          12
+        ],
+        "iterations": 41,
+        "solidUnknowns": 768
+      },
+      "TmaxK": 312.7745706610011,
+      "sourceMeanK": 311.79705100328385,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 1.9999999912305022,
+        "relError": 4.384748897301449e-9
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.3682861328125,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 311.6046142578125,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "reference",
+      "repeat": 1,
+      "inputFnv1a64": "32c8a306e568bad7",
+      "resultFnv1a64": "16b706d71ce44ac0",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 2.186,
+        "uniformBackendSolve": 1.733
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13070336,
+        "peakWorkingSetBytes": 12140544,
+        "privateBytesAtRead": 1650688,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 4993024
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          16,
+          16,
+          24
+        ],
+        "iterations": 85,
+        "solidUnknowns": 6144
+      },
+      "TmaxK": 312.77727974671825,
+      "sourceMeanK": 311.7509932852825,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 2.0000000247072873,
+        "relError": 1.2353643663587377e-8
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.3880310058594,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 311.8023376464844,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "reference",
+      "repeat": 2,
+      "inputFnv1a64": "32c8a306e568bad7",
+      "resultFnv1a64": "16b706d71ce44ac0",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 2.284,
+        "uniformBackendSolve": 1.762
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13070336,
+        "peakWorkingSetBytes": 12148736,
+        "privateBytesAtRead": 1654784,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 4993024
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          16,
+          16,
+          24
+        ],
+        "iterations": 85,
+        "solidUnknowns": 6144
+      },
+      "TmaxK": 312.77727974671825,
+      "sourceMeanK": 311.7509932852825,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 2.0000000247072873,
+        "relError": 1.2353643663587377e-8
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.3880310058594,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 311.8023376464844,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "contact-assembly",
+      "method": "reference",
+      "repeat": 3,
+      "inputFnv1a64": "32c8a306e568bad7",
+      "resultFnv1a64": "16b706d71ce44ac0",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 2.183,
+        "uniformBackendSolve": 1.732
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13053952,
+        "peakWorkingSetBytes": 12152832,
+        "privateBytesAtRead": 1646592,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 4993024
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          16,
+          16,
+          24
+        ],
+        "iterations": 85,
+        "solidUnknowns": 6144
+      },
+      "TmaxK": 312.77727974671825,
+      "sourceMeanK": 311.7509932852825,
+      "energyBalance": {
+        "Qin": 2,
+        "Qout": 2.0000000247072873,
+        "relError": 1.2353643663587377e-8
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.002
+          ],
+          "temperatureK": 306.3880310058594,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            -0.002
+          ],
+          "temperatureK": 311.8023376464844,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "auto-default",
+      "repeat": 1,
+      "inputFnv1a64": "dc5d0d307ddeaa1c",
+      "resultFnv1a64": "d8b38bf945e9a0d4",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 179.705
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 58232832,
+        "peakWorkingSetBytes": 58281984,
+        "privateBytesAtRead": 52310016,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 54333440
+      },
+      "resources": {
+        "completedLevels": 3,
+        "dofs": 13440,
+        "iterationsLastLevel": 312,
+        "realizedMaxM": 0.002,
+        "realizedMinM": 0.0002499999999999985,
+        "residualW": 9.864930895186062e-10,
+        "solidLeaves": 2816
+      },
+      "TmaxK": 301.9107086647379,
+      "sourceMeanK": 301.91157809868093,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.19999999976831348,
+        "relError": 1.158432655357089e-9
+      },
+      "resolution": "targetMet",
+      "resolutionReason": "Physical observables meet the inter-level target",
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.9044055578776,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.9058510171146,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.90523360999896,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "auto-default",
+      "repeat": 2,
+      "inputFnv1a64": "dc5d0d307ddeaa1c",
+      "resultFnv1a64": "d8b38bf945e9a0d4",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 179.468
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 58269696,
+        "peakWorkingSetBytes": 58241024,
+        "privateBytesAtRead": 52305920,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 54333440
+      },
+      "resources": {
+        "completedLevels": 3,
+        "dofs": 13440,
+        "iterationsLastLevel": 312,
+        "realizedMaxM": 0.002,
+        "realizedMinM": 0.0002499999999999985,
+        "residualW": 9.864930895186062e-10,
+        "solidLeaves": 2816
+      },
+      "TmaxK": 301.9107086647379,
+      "sourceMeanK": 301.91157809868093,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.19999999976831348,
+        "relError": 1.158432655357089e-9
+      },
+      "resolution": "targetMet",
+      "resolutionReason": "Physical observables meet the inter-level target",
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.9044055578776,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.9058510171146,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.90523360999896,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "auto-default",
+      "repeat": 3,
+      "inputFnv1a64": "dc5d0d307ddeaa1c",
+      "resultFnv1a64": "d8b38bf945e9a0d4",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 179.265
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 58257408,
+        "peakWorkingSetBytes": 58257408,
+        "privateBytesAtRead": 52310016,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 54333440
+      },
+      "resources": {
+        "completedLevels": 3,
+        "dofs": 13440,
+        "iterationsLastLevel": 312,
+        "realizedMaxM": 0.002,
+        "realizedMinM": 0.0002499999999999985,
+        "residualW": 9.864930895186062e-10,
+        "solidLeaves": 2816
+      },
+      "TmaxK": 301.9107086647379,
+      "sourceMeanK": 301.91157809868093,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.19999999976831348,
+        "relError": 1.158432655357089e-9
+      },
+      "resolution": "targetMet",
+      "resolutionReason": "Physical observables meet the inter-level target",
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.9044055578776,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.9058510171146,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.90523360999896,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "adaptive",
+      "repeat": 1,
+      "inputFnv1a64": "9cb9df9d1eb55df7",
+      "resultFnv1a64": "08c62cbae95914ea",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "assembly": 1.255,
+        "diffusionPublication": 0.386,
+        "platePublication": 0.192,
+        "prepareGeometryAndAssignments": 11.221,
+        "setup": 0.288,
+        "solve": 8.142,
+        "totalSolvePath": 22.142,
+        "validation": 0.468
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 14499840,
+        "peakWorkingSetBytes": 17653760,
+        "privateBytesAtRead": 13049856,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 16302080
+      },
+      "resources": {
+        "csrNonzeros": 18432,
+        "estimatedDofs": 3114,
+        "faces": 2426,
+        "freeEquations": 3114,
+        "iterations": 203,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 4320,
+        "residualW": 8.012052806004423e-10,
+        "solidLeaves": 688
+      },
+      "TmaxK": 301.9231595265437,
+      "sourceMeanK": 301.92410615277464,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.20000000011459698,
+        "relError": 5.729848540081406e-10
+      },
+      "resolution": "notChecked",
+      "resolutionReason": "",
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.9169370151934,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.9183013580689,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.9178431118684,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "adaptive",
+      "repeat": 2,
+      "inputFnv1a64": "9cb9df9d1eb55df7",
+      "resultFnv1a64": "08c62cbae95914ea",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "assembly": 1.251,
+        "diffusionPublication": 0.408,
+        "platePublication": 0.191,
+        "prepareGeometryAndAssignments": 11.261,
+        "setup": 0.295,
+        "solve": 8.176,
+        "totalSolvePath": 22.233,
+        "validation": 0.45
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 14499840,
+        "peakWorkingSetBytes": 17620992,
+        "privateBytesAtRead": 13053952,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 16269312
+      },
+      "resources": {
+        "csrNonzeros": 18432,
+        "estimatedDofs": 3114,
+        "faces": 2426,
+        "freeEquations": 3114,
+        "iterations": 203,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 4320,
+        "residualW": 8.012052806004423e-10,
+        "solidLeaves": 688
+      },
+      "TmaxK": 301.9231595265437,
+      "sourceMeanK": 301.92410615277464,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.20000000011459698,
+        "relError": 5.729848540081406e-10
+      },
+      "resolution": "notChecked",
+      "resolutionReason": "",
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.9169370151934,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.9183013580689,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.9178431118684,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "adaptive",
+      "repeat": 3,
+      "inputFnv1a64": "9cb9df9d1eb55df7",
+      "resultFnv1a64": "08c62cbae95914ea",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "assembly": 1.282,
+        "diffusionPublication": 0.412,
+        "platePublication": 0.2,
+        "prepareGeometryAndAssignments": 11.162,
+        "setup": 0.305,
+        "solve": 8.17,
+        "totalSolvePath": 22.204,
+        "validation": 0.459
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 14503936,
+        "peakWorkingSetBytes": 17588224,
+        "privateBytesAtRead": 13053952,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 16281600
+      },
+      "resources": {
+        "csrNonzeros": 18432,
+        "estimatedDofs": 3114,
+        "faces": 2426,
+        "freeEquations": 3114,
+        "iterations": 203,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 4320,
+        "residualW": 8.012052806004423e-10,
+        "solidLeaves": 688
+      },
+      "TmaxK": 301.9231595265437,
+      "sourceMeanK": 301.92410615277464,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.20000000011459698,
+        "relError": 5.729848540081406e-10
+      },
+      "resolution": "notChecked",
+      "resolutionReason": "",
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.9169370151934,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.9183013580689,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.9178431118684,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "uniform",
+      "repeat": 1,
+      "inputFnv1a64": "ebf6827ab2fbd103",
+      "resultFnv1a64": "3013916e7b4b8ec7",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 1.471,
+        "uniformBackendSolve": 1.216
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13148160,
+        "peakWorkingSetBytes": 12374016,
+        "privateBytesAtRead": 1126400,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 4771840
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          16,
+          16,
+          16
+        ],
+        "iterations": 96,
+        "solidUnknowns": 4048
+      },
+      "TmaxK": 301.80529012610447,
+      "sourceMeanK": 301.80428920628583,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.1999999950470105,
+        "relError": 2.476494759262593e-8
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.797119140625,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.7987060546875,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.7978820800781,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "uniform",
+      "repeat": 2,
+      "inputFnv1a64": "ebf6827ab2fbd103",
+      "resultFnv1a64": "3013916e7b4b8ec7",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 1.504,
+        "uniformBackendSolve": 1.259
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13107200,
+        "peakWorkingSetBytes": 12414976,
+        "privateBytesAtRead": 1122304,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 4771840
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          16,
+          16,
+          16
+        ],
+        "iterations": 96,
+        "solidUnknowns": 4048
+      },
+      "TmaxK": 301.80529012610447,
+      "sourceMeanK": 301.80428920628583,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.1999999950470105,
+        "relError": 2.476494759262593e-8
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.797119140625,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.7987060546875,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.7978820800781,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "uniform",
+      "repeat": 3,
+      "inputFnv1a64": "ebf6827ab2fbd103",
+      "resultFnv1a64": "3013916e7b4b8ec7",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 1.461,
+        "uniformBackendSolve": 1.22
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13107200,
+        "peakWorkingSetBytes": 12390400,
+        "privateBytesAtRead": 1114112,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 4767744
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          16,
+          16,
+          16
+        ],
+        "iterations": 96,
+        "solidUnknowns": 4048
+      },
+      "TmaxK": 301.80529012610447,
+      "sourceMeanK": 301.80428920628583,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.1999999950470105,
+        "relError": 2.476494759262593e-8
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.797119140625,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.7987060546875,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.7978820800781,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "reference",
+      "repeat": 1,
+      "inputFnv1a64": "e03b70ccf21949bf",
+      "resultFnv1a64": "708aa2c7af894d72",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 17.744,
+        "uniformBackendSolve": 16.898
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13148160,
+        "peakWorkingSetBytes": 12378112,
+        "privateBytesAtRead": 3198976,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 6840320
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          32,
+          32,
+          32
+        ],
+        "iterations": 198,
+        "solidUnknowns": 32384
+      },
+      "TmaxK": 301.74508613197116,
+      "sourceMeanK": 301.74400014532677,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.2000000022289133,
+        "relError": 1.1144566380849596e-8
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.7369689941406,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.73858642578125,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.7374267578125,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "reference",
+      "repeat": 2,
+      "inputFnv1a64": "e03b70ccf21949bf",
+      "resultFnv1a64": "708aa2c7af894d72",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 17.701,
+        "uniformBackendSolve": 16.873
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13131776,
+        "peakWorkingSetBytes": 12398592,
+        "privateBytesAtRead": 3207168,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 6840320
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          32,
+          32,
+          32
+        ],
+        "iterations": 198,
+        "solidUnknowns": 32384
+      },
+      "TmaxK": 301.74508613197116,
+      "sourceMeanK": 301.74400014532677,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.2000000022289133,
+        "relError": 1.1144566380849596e-8
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.7369689941406,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.73858642578125,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.7374267578125,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "workload": "curved-cavity",
+      "method": "reference",
+      "repeat": 3,
+      "inputFnv1a64": "e03b70ccf21949bf",
+      "resultFnv1a64": "708aa2c7af894d72",
+      "binaryFnv1a64": "7dc8255a4e6a20c9",
+      "milliseconds": {
+        "totalSolvePath": 17.746,
+        "uniformBackendSolve": 16.904
+      },
+      "processMemory": {
+        "peakPagefileUsageBytes": 13115392,
+        "peakWorkingSetBytes": 12414976,
+        "privateBytesAtRead": 3207168,
+        "scope": "whole process high-water counters, including fixtures/serialization; not solver-only allocations",
+        "workingSetBytesAtRead": 6840320
+      },
+      "resources": {
+        "backendCalls": 1,
+        "grid": [
+          32,
+          32,
+          32
+        ],
+        "iterations": 198,
+        "solidUnknowns": 32384
+      },
+      "TmaxK": 301.74508613197116,
+      "sourceMeanK": 301.74400014532677,
+      "energyBalance": {
+        "Qin": 0.2,
+        "Qout": 0.2000000022289133,
+        "relError": 1.1144566380849596e-8
+      },
+      "resolution": null,
+      "resolutionReason": null,
+      "probes": [
+        {
+          "positionM": [
+            0.008,
+            0.008,
+            0.003
+          ],
+          "temperatureK": 301.7369689941406,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.004,
+            0.004,
+            0.003
+          ],
+          "temperatureK": 301.73858642578125,
+          "validity": 0
+        },
+        {
+          "positionM": [
+            0.012,
+            0.012,
+            0.003
+          ],
+          "temperatureK": 301.7374267578125,
+          "validity": 0
+        }
+      ],
+      "warnings": []
+    }
+  ],
+  "pass": true,
+  "sourceScope": "Committed source 2b7a675 plus then-uncommitted bath-seal work, which none of these three prescribed-cooling fixtures invokes. Exact executable hash below is authoritative for these observations."
+}

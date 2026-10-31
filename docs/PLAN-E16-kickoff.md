@@ -196,6 +196,29 @@ adaptive UI path. Structured diagnostics use stable entity/patch identities rath
 message strings or duplicate display labels. Render sampling, render scale and smoothing never
 change physical discretization or imply additional solved accuracy.
 
+### D-E16-16 — Physical loads use CAD ownership and contextual face editing
+
+2026-10-31 usability amendment: the owner identified that projecting loads from all six faces
+onto one two-dimensional load map obscures their physical meaning, and questioned the map's
+purpose once three-dimensional assignment exists. The implementation direction is a CAD authoring
+view with a Loads inspector. Sources name their physical body and supported face or volume;
+selection and preview show that ownership in the model. Different faces never appear as
+overlapping loads on one unqualified plane.
+
+A two-dimensional editor remains a contextual precision tool for the selected supported face,
+with its own coordinates, dimensions and orientation. It is not a second assignment model or a
+global projection of the entire assembly. The persisted v5 `load.sources` representation stays
+compatible; interface labels and interaction need not retain the global Load Map concept.
+Current six-direction rectangle support does not authorize arbitrary curved CAD-face loading.
+Volume sources retain their body/region semantics and are not flattened into face rectangles.
+
+The owner's subsequent concrete interaction choice is direct manipulation: click a load in CAD,
+drag to position it, and undo the entire drag with one Ctrl+Z action. Right-click the load for
+precise offsets, dimensions, wattage and Delete. Deletion and numeric edits participate in normal
+undo/history. Surface loads retain their face attachment, with the normal coordinate identified
+as the anchor; volume regions expose three independent offsets and dimensions. The inspector
+supports this workflow rather than requiring a separate map step.
+
 ## Capability matrix and rollout contract
 
 All Adaptive rows below are planned and unimplemented. An empty cell of support is not filled by
@@ -315,6 +338,9 @@ must be available for η's end-to-end resource measurements. The final gate orde
 
 - [ ] [S] Finalize the audit's mode/policy, preparation, job and result view models against α.
   Keep physical assignment, manual voxel size, adaptive policy and render quality distinct.
+- [ ] [O] Replace the combined six-face load projection with CAD-based load ownership, a Loads
+  inspector and a contextual selected-face precision editor (D-E16-16). Keep unsupported surface
+  assignments explicit and preserve the existing file representation.
 - [ ] [O] Implement mode persistence/history/lowering; actionable preparation diagnostics;
   physical-coordinate sections/probes; picking/placement queries; adaptive surface/cut extraction;
   validated heat-flux display; engine-owned observables; transient/loop field presentation.

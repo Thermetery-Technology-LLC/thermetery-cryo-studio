@@ -1,8 +1,28 @@
 # E16 UI adaptation audit and θ plan
 
 Planning record, 2026-10-31. Companion to `docs/PLAN-E16-kickoff.md`.
-This document specifies proposed work; it does not report implemented adaptive UI support or
-passing implementation gates.
+The pinned-baseline audit below specifies the original proposed work. The implementation
+addendum records scoped evidence; no final implementation gate is closed by this document.
+
+## Load ownership amendment — 2026-10-31
+
+The owner identified a usability defect in the combined projection of loads from all six faces
+onto one two-dimensional map. θ now replaces that global projection with CAD authoring and a
+Loads inspector showing the source's body, supported face or volume, power and profile.
+Selecting a source highlights its actual physical assignment. A two-dimensional view is an
+optional precision editor for the selected face; other faces and volumetric regions do not
+appear on that plane. This is D-E16-16 in the kickoff.
+
+The owner then specified the preferred editing workflow: click and drag a load directly in CAD,
+undo a complete mouse drag with one Ctrl+Z, and right-click for exact offsets, dimensions,
+wattage or Delete. Numeric edits and deletion share document history. Surface attachments remain
+explicit; three-dimensional volume regions expose all three offsets and dimensions. The Loads
+inspector is a supporting route to these same commands, not a required map-editing step.
+
+Retain v5 load-file compatibility and the existing SI engine/store boundary. Current face
+rectangles use six supported axis directions; choosing an arbitrary curved CAD triangle must
+not imply that the solver supports a new physical source type. Volume sources remain body
+regions. Implementation and workflow evidence for this amendment are still being collected.
 
 ## Evidence baseline and phase placement
 
@@ -137,3 +157,111 @@ the applicable backend phase; θ verifies that their meaning survives presentati
 
 No acceptance row is marked passed by this audit. Implementation evidence belongs in the E16
 status ledger, with the exact tested revision, local commands and observed task outcomes.
+
+
+## θ implementation addendum — 2026-10-31
+
+The working implementation now uses physical Adaptive field adapters, engine-supplied flux and
+aggregate observables, asynchronous revision-scoped preparation, retained completed results,
+explicit CAD/results switching, and supported-face/volume CAD load editing. The historical
+code-audit table remains pinned to the original baseline; it is not a description of the current
+implementation. Exact commands and live pass scope are recorded in
+[e16-adaptive-cartesian-status.md](e16-adaptive-cartesian-status.md#θ-workflow-implementation-and-scoped-live-evidence--2026-10-31).
+
+The Loads inspector lists all physical owners. A collapsed selected-face diagram is optional;
+it does not project side, top, bottom, body volumes or IHS assignments together. Direct CAD
+click/drag and captured right-click context edits use the same document commands/history as the
+inspector. Tangential surface offsets expose their real world axes and the fixed authored
+attachment plane; body-region edits expose body-local X/Y/Z depth and dimensions. An IHS source
+uses the engine's exact authored underside attachment helper and the CAD preview includes the
+actual slab. Imported body components are not presented as freely movable analytic boxes.
+
+Context drafts are bound to the original entity and input revision. A replacement at the same
+array index cannot inherit a stale command. Invalid dimensions, non-finite/negative power and
+out-of-owner load/region bounds prevent application. Escape, Close and popup dismissal discard
+uncommitted numeric edits; an outside drag release does not commit. One completed drag is one
+undo transaction. Geometry preparation remains responsible for unresolved physical geometry,
+including source-body/region validity after a body resize. Acceptance of an edit is not a
+successful preparation or solve.
+
+A collapsed Compare completed runs panel keeps an immutable completed reference, labels each
+run's method/revision/station/frame and actual resolution, and samples both fields at identical
+world probes and section planes with one shared color scale. World bounds, plane, probe and
+scale stay fixed across remeshing or method changes. Display pixels are explicitly separate from
+solved leaves/cells. The legacy Uniform main viewport keeps its index-based behavior; physical
+cross-method stability is provided by this comparison workflow. A temperature difference is
+not labeled physical error or evidence of independent accuracy.
+
+Station thermal inspection excludes global/base authoring overlays and edit hits. Edit
+current/base plate is an explicit separate view, preserving the immutable selected-station
+result. This avoids placing one station's thermal field under another plate's CAD or mutating
+the wrong model. No mesh fingerprint is treated as authority for physical binding.
+
+The live sample journey verified initial Adaptive section rendering, explicit Uniform override,
+method undo/redo, a common physical comparison plane/probe, Save-button persistence, and reopening
+the same embedded geometry/load with the selected method. The then-tested Ctrl+S shortcut did
+not save; its correction and live verification are pending. Broader representative live tasks,
+cancellation/rerun, station/transient journeys, final gates and new-project default activation
+remain pending. The prepared NativeQualifiedDefaults API is tested but not activated by shell
+startup or preset UI calls.
+
+
+## α–θ UI-path reconciliation — 2026-11-01
+
+This audit distinguishes implemented paths, new follow-ups awaiting compilation, and remaining
+acceptance evidence. It does not mark phase checkboxes complete or accept a scope reduction.
+
+| Phase obligation | Concrete path / qualified scope | Remaining evidence or disposition |
+| --- | --- | --- |
+| α physical assignments, compatibility, capability and view contracts | Optional mode/policy preserves absent Uniform behavior; raw web preservation/refusal; native history/load/lowering; typed preparation/job/physical-field contracts. The explicit new-creation policy API is prepared but its shell/preset activation is held. | Parent's final canonical/read-preserve/write/capability gate and final activation decision. |
+| β prepared geometry, diagnostics and inspectable preview | Follow-up now carries immutable geometry-only preparation output in the revision-scoped report. An optional physical section displays actual neutral leaf outlines and a diagnostic location marker; it never supplies a thermal result. Diagnostics select captured source/body/region identities, frame a world location and set physical section coordinates. | Follow-up build/model tests and rendered preparation/refusal/recovery journey are pending. Preview is an inspectable planar mesh section, not a cut-cell or mesh-repair editor. |
+| γ first usable adaptive field path | World probes/sections, sparse/void/excluded validity, one-sided contact semantics, exact boundary-patch thermal surfaces, engine cell flux and patch heat-rate/physical exchange-area readouts; engine source/contact/body observables. Uniform adapter and established Uniform overlays remain. | Parent's numerical/field gates and broader rendered review. Adaptive flux is shown numerically; legacy Uniform raster-derived streamlines are not enabled for Adaptive. |
+| δ refinement/resolution and compare | Actual resolution status remains separate from completion/energy/applicability; completed runs can be kept and compared at fixed physical probes/sections and shared color limits. Geometry preparation does not claim thermal resolution. | Manual user-authored local-refinement UI is deferred for explicit gate disposition; no button claims to create a local request. The corrective action is labeled Review global minimum cell size and focuses actual global controls. Backend physical refinement requests/automatic indicators remain backend-owned. |
+| ε channels/stations | Immutable selected-station field identity is preserved; thermal station inspection removes global CAD/load/body overlays and editing. A separate explicit base-plate authoring view preserves the selected result. | Multi-station live journey and parent engine matrix/energy qualification. The UI does not use mesh-fingerprint equality to authorize binding. |
+| ζ transient frames/scrub | Full adaptive solved replay results flow through the worker with run/topology/frame identity and stale replay rejection; no Uniform vector surrogate. | Representative live scrub journey and parent's time/space/energy gate. Unsupported transient compositions remain explicit. |
+| η resources, cancellation, provenance | Local benchmark observer/harness and scoped cancellation/publication paths exist; actual geometry/unknown counts appear in preparation. No time/memory promise is inferred from those counts. | Parent's frozen workload records, numerical/resource/package gates and reviewed adoption recommendation. |
+| θ ownership, authoring, export and adoption | CAD load drag/context, full owner list, optional single-face diagram, precise surface/volume edit/history/persistence, comparison and authoring/results separation. Follow-up makes new Adaptive CAD loads use physical plate/IHS attachment planes and suppresses inactive Uniform-grid advisories. | Follow-up compilation and complete live task matrix. Steady physical JSON/image export is provided through the CLI workflow; no new steady GUI export button is claimed. GUI transient CSV remains available. New-project activation stays held. |
+
+The physical-load audit found and fixed an additional source-level issue in the follow-up: new
+CAD load placement had still required a legacy voxel preview even while Adaptive was selected.
+Its Adaptive path now validates the supported authored plate/IHS plane and rectangle dimensions
+without reading inactive Uniform voxel budgets. An internal stepped/cavity face is refused
+instead of being reinterpreted as an outer-face assignment. Existing-load context/drag already
+used physical dimensions. These changes await focused tests; they are not folded into the prior
+live comparison evidence.
+
+The following are bounded scope qualifications, requiring final ledger disposition rather than
+silent acceptance: a two-dimensional neutral prepared-mesh section instead of a separate
+three-dimensional mesher application; numeric backend flux readouts instead of new Adaptive
+streamlines; CLI steady field/image export instead of a new GUI export action; and no manual
+local-refinement authoring tool in this increment. They do not waive reproducible CLI export,
+physical-region diagnostics, actual mesh inspection, or the required task outcomes for the
+supported production matrix.
+
+
+For the declared CLI steady-export route, run separate commands against the same saved input
+and binary (the image flag has higher dispatch precedence than the JSON flag):
+
+```powershell
+$e16Exe = './native/build/dev-w64devkit/apps/cryostudio/cryostudio.exe'
+$e16Design = './native/build/dev-w64devkit/e16-workflows/contact-assembly.design.json'
+& $e16Exe --open $e16Design --cpu-threads 1 --run-plate --dump-plate-json './native/build/dev-w64devkit/e16-workflows/contact-result.json'
+& $e16Exe --open $e16Design --cpu-threads 1 --dump-field './native/build/dev-w64devkit/e16-workflows/contact-section.bmp'
+```
+
+This is a reproduction recipe, not a new successful command claim. Preserve the input and binary
+hashes with the outputs. The Adaptive bitmap is a sampled mid-height world-Z section, with its
+physical plane and display dimensions printed by the command; it is not an exported solver
+grid or an accuracy certificate. The canonical JSON carries the physical field/provenance.
+The bitmap alone does not carry all JSON metadata. Existing Uniform bitmap semantics remain
+legacy behavior.
+
+
+The subsequent 2026-11-01 live follow-up verified the neutral prepared leaf section, one-cell
+Adaptive resource refusal, real cell-budget action focus, explicit CAD editing with retained
+Uniform results, new Adaptive face-load creation despite a one-cell inactive Uniform cap,
+and Ctrl+S committing an active precise numeric draft to the opened path. A close/`--open`
+reload retained the chosen Adaptive policy and both sources. Exact counts/pass scope are in
+the status ledger. The earlier Ctrl+S limitation is superseded. The final display-only
+retained-Uniform fallback regression awaits the next build; contact/curved/station/transient
+live journeys are not inferred from this sample evidence.
