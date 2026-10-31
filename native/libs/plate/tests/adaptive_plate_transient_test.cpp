@@ -7,6 +7,29 @@ using namespace cryo::plate;
 namespace {
 int failures=0;
 void check(bool ok,const char* message){if(!ok){++failures;std::cerr<<"FAIL: "<<message<<'\n';}}
+struct ExecutionStats {size_t solves{0},requests{0},uniformSolves{0};};
+class RecordingExecution final:public conduction::adaptive::DiffusionExecutionBackend {
+ public:
+  explicit RecordingExecution(std::shared_ptr<ExecutionStats> stats):stats_(std::move(stats)){}
+  conduction::adaptive::DiffusionLinearResult solve(const conduction::adaptive::DiffusionCsr& csr,
+      const conduction::adaptive::DiffusionLimits&,double target,const std::function<bool()>& cancel)override {
+    ++stats_->solves;check(!csr.rhs.empty()&&target>0,"actual transient invokes executor with assembled free system and target");
+    conduction::adaptive::DiffusionLinearResult result;
+    result.status=cancel&&cancel()?conduction::adaptive::DiffusionStatus::Cancelled:conduction::adaptive::DiffusionStatus::NotConverged;
+    result.message="Recording executor requests deterministic CPU fallback";return result;
+  }
+ private:std::shared_ptr<ExecutionStats> stats_;
+};
+class RecordingBackend final:public conduction::ConductionBackend {
+ public:
+  RecordingBackend(std::shared_ptr<ExecutionStats> stats,std::shared_ptr<RecordingExecution> execution)
+      :stats_(std::move(stats)),execution_(std::move(execution)){}
+  conduction::ConductionSolution solve(const conduction::ConductionProblem&,int)override {++stats_->uniformSolves;return {};}
+  const char* kind()const override{return "gpu";}
+  const std::string& fallbackReason()const override{return reason_;}
+  std::shared_ptr<conduction::adaptive::DiffusionExecutionBackend> adaptiveExecution()override {++stats_->requests;return execution_;}
+ private:std::shared_ptr<ExecutionStats> stats_;std::shared_ptr<RecordingExecution> execution_;std::string reason_;
+};
 TransientInput input() {
   TransientInput in;
   in.plate.mesh=makeBoxMesh({0,0,0},{.008,.008,.004});
@@ -39,6 +62,29 @@ int main() {
   check(result.ok && !result.cancelled && result.adaptiveRun && result.lastStep.adaptive,
         "public transient dispatch returns an immutable physical adaptive run");
   if(!result.ok){std::cerr<<result.error.value_or("unknown")<<'\n';return 1;}
+  {
+    auto stats=std::make_shared<ExecutionStats>();TransientResult retained;
+    std::weak_ptr<RecordingExecution> lifetime;
+    {
+      auto execution=std::make_shared<RecordingExecution>(stats);lifetime=execution;
+      RecordingBackend backend(stats,execution);
+      retained=runTransient(in,settings,{},std::nullopt,&backend);
+      check(retained.ok&&retained.adaptiveRun&&stats->requests==1&&stats->uniformSolves==0,
+            "legacy transient door attaches adaptive execution once without invoking uniform solver");
+      check(stats->solves==retained.timeS.size(),"owned executor reaches actual steady seed and every backward-Euler step");
+      check(equal(result.lastStep,retained.lastStep),"executor fallback retains CPU numeric transient result");
+      check(retained.adaptiveRun->runFingerprint!=result.adaptiveRun->runFingerprint,
+            "non-CPU execution opt-in binds actual execution/fallback identity without changing physical math");
+    }
+    check(!lifetime.expired(),"retained run owns executor after caller backend and handle are destroyed");
+    const size_t before=stats->solves;
+    const auto replayedSeed=replayAdaptivePlateTransient(retained,0);
+    const auto replayedFinal=replayAdaptivePlateTransient(retained,static_cast<int64_t>(retained.timeS.size()-1));
+    check(replayedSeed.ok&&replayedFinal.ok&&stats->solves>before+1&&equal(retained.lastStep,replayedFinal),
+          "seed and between-keyframe replay use recorded owned executor and original numeric snapshot");
+    retained=TransientResult{};
+    check(lifetime.expired(),"executor lifetime ends when the original run snapshot is released");
+  }
   check(result.lastStep.T.empty() && result.keyframes.empty(),"adaptive transient never creates uniform-grid surrogate vectors");
   check(result.timeS.size()==completed.size()+1 && result.energyLedger.size()==result.timeS.size() &&
         result.TjBySource.size()==1 && result.TjBySource[0].TjK.size()==result.timeS.size(),

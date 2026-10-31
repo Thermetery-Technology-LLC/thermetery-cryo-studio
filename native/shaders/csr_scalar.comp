@@ -1,0 +1,18 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+// Same rz/rzOld/pq/alpha/beta/rr slots as classic CG; slot7 is a sticky failure flag.
+// Exact convergence (rz=pq=0) permits inert remaining iterations in a fixed chunk.
+layout(local_size_x=1) in;
+layout(std430,binding=9) buffer ScalBuf { double S[]; };
+layout(push_constant) uniform PC { uint n;uint mode;uint dstA;uint dstB; } pc;
+bool finiteValue(double x) { return !isnan(x)&&!isinf(x); }
+void main() {
+  if(pc.mode==0u) {
+    if(!finiteValue(S[0])||!finiteValue(S[2])||S[0]<0.0lf||S[2]<0.0lf||(S[2]==0.0lf&&S[0]>0.0lf))S[7]=1.0lf;
+    S[3]=S[7]!=0.0lf||S[2]==0.0lf?0.0lf:S[0]/S[2];
+  } else if(pc.mode==1u) {
+    if(!finiteValue(S[0])||!finiteValue(S[1])||S[0]<0.0lf||S[1]<0.0lf)S[7]=1.0lf;
+    S[4]=S[7]!=0.0lf||S[1]==0.0lf?0.0lf:S[0]/S[1];S[1]=S[0];
+  } else { S[1]=S[0];S[4]=0.0lf; } // init / true-residual replacement restart
+  if(!finiteValue(S[3])||!finiteValue(S[4])) { S[7]=1.0lf;S[3]=0.0lf;S[4]=0.0lf; }
+}

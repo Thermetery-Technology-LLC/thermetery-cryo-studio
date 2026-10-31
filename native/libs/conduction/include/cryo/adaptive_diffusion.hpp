@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace cryo::conduction::adaptive {
+class DiffusionExecutionBackend;
 
 // HMM/HFV operator on validated Cartesian box leaves and physical patches.
 // CAD classification belongs to the plate producer. Inputs/outputs use SI;
@@ -45,6 +46,9 @@ struct DiffusionInput {
   std::optional<double> dt;
   std::optional<std::vector<double>> previousCellTemperature;
   DiffusionLimits limits;
+  // Runtime execution ownership only: not an authored input, serialization field
+  // or physical fingerprint. Copies keep the selected executor alive for replay.
+  std::shared_ptr<DiffusionExecutionBackend> execution{};
 };
 struct DiffusionCsr {
   std::vector<size_t> rowOffsets;
@@ -56,6 +60,22 @@ struct DiffusionCsr {
 };
 enum class DiffusionStatus { Complete, Invalid, Unanchored, BudgetExceeded,
                              Cancelled, AllocationFailed, NotConverged };
+struct DiffusionLinearResult {
+  DiffusionStatus status{DiffusionStatus::NotConverged};
+  std::vector<double> freeTemperature;
+  size_t iterations{0};
+  double residual{0}; // diagnostic only; the host independently certifies the candidate
+  std::string deviceName;
+  std::string message;
+};
+class DiffusionExecutionBackend {
+ public:
+  virtual ~DiffusionExecutionBackend() = default;
+  // Synchronous; implementations serialize their own mutable device state.
+  // The matrix is the already validated/eliminated physical HMM system.
+  virtual DiffusionLinearResult solve(const DiffusionCsr&,const DiffusionLimits&,
+      double absoluteTarget,const std::function<bool()>& cancelled) = 0;
+};
 struct DiffusionResult {
   DiffusionStatus status{DiffusionStatus::Invalid};
   std::string message;
@@ -68,6 +88,9 @@ struct DiffusionResult {
   DiffusionCsr system;        // exact Dirichlet elimination, no physics-changing pins
   size_t iterations{0};
   double residual{0};         // recomputed free-equation L2 residual, W
+  std::string executionBackend{"cpu"};
+  std::string executionDevice;
+  std::string executionFallbackReason;
   bool ok() const { return status == DiffusionStatus::Complete; }
 };
 

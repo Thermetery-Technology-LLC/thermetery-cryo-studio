@@ -18,6 +18,7 @@
 #include "cg_cpu.hpp"
 #include "cpu_threads.hpp"
 #include "cryo/conduction.hpp"
+#include "cryo/adaptive_diffusion.hpp"
 #include "thread_pool.hpp"
 
 #include <memory>
@@ -41,6 +42,17 @@ ConductionSolution solveConduction(const ConductionProblem& problem, int threadC
 }
 
 namespace {
+class UnavailableAdaptiveExecution final : public adaptive::DiffusionExecutionBackend {
+ public:
+  explicit UnavailableAdaptiveExecution(std::string reason):reason_(std::move(reason)){}
+  adaptive::DiffusionLinearResult solve(const adaptive::DiffusionCsr&,const adaptive::DiffusionLimits&,
+      double,const std::function<bool()>& cancelled) override {
+    adaptive::DiffusionLinearResult result;
+    result.status=cancelled&&cancelled()?adaptive::DiffusionStatus::Cancelled:adaptive::DiffusionStatus::NotConverged;
+    result.message=reason_;return result;
+  }
+ private:std::string reason_;
+};
 
 class CpuBackend final : public ConductionBackend {
  public:
@@ -74,6 +86,12 @@ class CpuBackend final : public ConductionBackend {
     return "cpu (" + width + ")" + (reason_.empty() ? std::string() : " — " + reason_);
   }
   const std::string& fallbackReason() const override { return reason_; }
+  std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution() override {
+    if(reason_.empty())return {};
+    std::lock_guard<std::mutex> lock(solveMutex_);
+    if(!adaptive_)adaptive_=std::make_shared<UnavailableAdaptiveExecution>(reason_);
+    return adaptive_;
+  }
 
  private:
   std::string reason_;  ///< empty when CPU was the requested preference.
@@ -85,6 +103,7 @@ class CpuBackend final : public ConductionBackend {
   CpuWorkspace workspace_;
   std::mutex solveMutex_;
   AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
+  std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptive_;
 };
 
 // A GPU still owns its normal device buffers and publication handle. The configured CPU
@@ -100,6 +119,7 @@ class DefaultThreadsBackend final : public ConductionBackend {
   std::string describe() const override { return backend_->describe(); }
   const std::string& fallbackReason() const override { return backend_->fallbackReason(); }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return backend_->lastField(); }
+  std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution() override { return backend_->adaptiveExecution(); }
 
  private:
   std::unique_ptr<ConductionBackend> backend_;

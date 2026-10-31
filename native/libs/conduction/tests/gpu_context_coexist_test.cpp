@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "cryo/conduction.hpp"
+#include "cryo/adaptive_gpu.hpp"
 #include "gpu_test_util.hpp"
 
 namespace {
@@ -171,6 +172,19 @@ int main() {
             "the volk window device still responds through the untouched globals");
     }
   }  // backend destroyed here — its device/instance teardown must not touch volk either
+
+  {
+    auto csr=cryo::conduction::adaptive::makeAdaptiveGpuExecutionBackend();
+    cryo::conduction::adaptive::DiffusionCsr problem;
+    problem.rowOffsets={0,2,4};problem.columns={0,1,0,1};problem.values={2,-1,-1,2};problem.rhs={1,0};
+    for(int pass=0;pass<2;++pass) {
+      const auto solved=csr->solve(problem,{},1e-10,{});
+      check(solved.status==cryo::conduction::adaptive::DiffusionStatus::Complete&&solved.freeTemperature.size()==2,
+            "Adaptive CSR GPU solves while volk window device remains alive");
+      check(snapshotUnchanged(),"CSR context creation and solve preserve every snapshotted volk dispatch");
+      check(vkDeviceWaitIdle(windowDevice)==VK_SUCCESS,"volk window remains usable after CSR dispatch");
+    }
+  }
 
   // ---- 3. after backend destruction ----------------------------------------------------------
   check(snapshotUnchanged(), "volk global dispatch is bit-identical after backend destruction");

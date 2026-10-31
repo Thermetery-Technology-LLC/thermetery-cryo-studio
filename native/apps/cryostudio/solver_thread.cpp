@@ -1267,7 +1267,18 @@ cryo::conduction::ConductionBackend* SolverThread::conductionBackend() {
 // per-solve-dynamic on the GPU engine (a mid-session device failure degrades that solve to the
 // CPU engine and fallbackReason_ records it), so the UI line must reflect what actually RAN,
 // not what was built (review 2026-08-10 finding).
-void SolverThread::publishEngineDesc() {
+void SolverThread::publishEngineDesc(const cryo::PlateSimResult* completed,bool adaptiveRequested) {
+  if(completed && completed->adaptive) {
+    const auto& field=*completed->adaptive;
+    std::string desc="Adaptive HMM f64 — "+field.executionBackend;
+    if(field.executionDevice && !field.executionDevice->empty())desc+=" — "+*field.executionDevice;
+    if(field.executionFallbackReason && !field.executionFallbackReason->empty())
+      desc+=" (CPU fallback: "+*field.executionFallbackReason+")";
+    std::lock_guard<std::mutex> lk(engineDescM_);engineDesc_=std::move(desc);return;
+  }
+  if(adaptiveRequested) {
+    std::lock_guard<std::mutex> lk(engineDescM_);engineDesc_="Adaptive — no completed solve";return;
+  }
   cryo::conduction::ConductionBackend* injected = injectedBackend_.load(std::memory_order_acquire);
   cryo::conduction::ConductionBackend* be = injected != nullptr ? injected : backend_.get();
   if (be == nullptr) return;
@@ -1531,7 +1542,7 @@ void SolverThread::run() {
       auto result = std::make_shared<cryo::PlateSimResult>(
           cryo::plate::simulatePlate(plateJob, plateTable, conductionBackend(), onProgress,
               std::nullopt, std::nullopt, [this,plateToken]{return plateCancellationRequested(plateToken);}));
-      publishEngineDesc();
+      publishEngineDesc(result.get(),plateJob.discretization&&plateJob.discretization->mode==cryo::DiscretizationMode::Adaptive);
 
       std::lock_guard<std::mutex> lk(m_);
       if (finishPlateTokenLocked(plateToken)) {
@@ -1584,7 +1595,7 @@ void SolverThread::run() {
                                          [this,autoToken]{return plateCancellationRequested(autoToken);});
           remapCoolantWarnings(prep, res.warnings);  // E15/M0: no-op on the Water path
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
-          publishEngineDesc();
+          publishEngineDesc(&res,autoJob.discretization&&autoJob.discretization->mode==cryo::DiscretizationMode::Adaptive);
           result = std::make_shared<cryo::PlateSimResult>(std::move(res));
         } else {
           result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
@@ -1617,7 +1628,7 @@ void SolverThread::run() {
             cryo::plate::simulatePlate(autoJob, std::nullopt, conductionBackend(), onProgress,
                                       std::nullopt,std::nullopt,
                                       [this,autoToken]{return plateCancellationRequested(autoToken);});
-        publishEngineDesc();
+        publishEngineDesc(&res,autoJob.discretization&&autoJob.discretization->mode==cryo::DiscretizationMode::Adaptive);
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
       }
 
@@ -1659,7 +1670,7 @@ void SolverThread::run() {
         publishProgress(std::nullopt, "solving coupled plate", coupledToken, cryo::app::PlateBackendJobPhase::Solving);
         cryo::PlateSimResult res = cryo::coupled::runCoupledPlate(cargs, *p, conductionBackend(),
                                                                   onProgress, auxProps(), [this,coupledToken]{return plateCancellationRequested(coupledToken);});
-        publishEngineDesc();
+        publishEngineDesc(&res,cargs.input.discretization&&cargs.input.discretization->mode==cryo::DiscretizationMode::Adaptive);
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
       } else {
         result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
@@ -1726,7 +1737,13 @@ void SolverThread::run() {
           remapLoopCoolantWarnings(prep, res);  // E15/M1: no-op on a HEOS table
           // Prep warnings ride AFTER the lane's own (the prepareChannelsRun append discipline).
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
-          publishEngineDesc();
+          const cryo::PlateSimResult* completedAdaptive=nullptr;
+          bool adaptiveRequested=false;
+          for(const auto& branch:prep.spec.branches)for(const auto& station:branch.stations)
+            adaptiveRequested=adaptiveRequested||(station.input.discretization&&station.input.discretization->mode==cryo::DiscretizationMode::Adaptive);
+          for(const auto& branch:res.branches)for(const auto& station:branch.stations)
+            if(station.plate.adaptive)completedAdaptive=&station.plate;
+          publishEngineDesc(completedAdaptive,adaptiveRequested);
           result = std::make_shared<cryo::PlateLoopResult>(std::move(res));
         }
       } else {
@@ -1839,11 +1856,11 @@ void SolverThread::run() {
         publishProgress(0.0, "marching transient...", transientToken);
         if (runInput.plate.discretization &&
             runInput.plate.discretization->mode == cryo::DiscretizationMode::Adaptive)
-          res = cryo::plate::runAdaptivePlateTransient(runInput, transientSpec, onStep, cancellationRequested, seedTable);
+          res = cryo::plate::runAdaptivePlateTransient(runInput, transientSpec, onStep, cancellationRequested, seedTable,conductionBackend());
         else
           res = cryo::plate::runTransient(runInput, transientSpec, onStep, seedTable,
                                           conductionBackend(), 0, poolDyn);
-        publishEngineDesc();
+        publishEngineDesc(&res.lastStep,runInput.plate.discretization&&runInput.plate.discretization->mode==cryo::DiscretizationMode::Adaptive);
       }
       auto shared = std::make_shared<cryo::plate::TransientResult>(std::move(res));
 
@@ -1877,7 +1894,12 @@ void SolverThread::run() {
       // (empty field), never the old design's physics.
       if (hasLastTransient_ && lastTransientResult_ && scrubToken == lastTransientToken_) {
         if (lastTransientResult_->adaptiveRun) {
-          auto replay=cryo::plate::replayAdaptivePlateTransient(*lastTransientResult_,scrubStep);
+          // Replay uses the run's owned executor, independent of the worker's
+          // current preference. Shutdown can interrupt a long remarch safely.
+          auto replay=cryo::plate::replayAdaptivePlateTransient(*lastTransientResult_,scrubStep,[this] {
+            std::lock_guard<std::mutex> lock(m_);return stop_;
+          });
+          publishEngineDesc(&replay,true);
           if (replay.ok) adaptiveResult=std::make_shared<const cryo::PlateSimResult>(std::move(replay));
         } else {
           field = cryo::plate::remarchFieldAtStep(lastTransientInput_, lastTransientSpec_,

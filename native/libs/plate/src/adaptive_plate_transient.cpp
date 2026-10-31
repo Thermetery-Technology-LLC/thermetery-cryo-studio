@@ -79,12 +79,18 @@ double junction(const AdaptivePlatePreparation& prep,const ca::DiffusionResult& 
     peak+=rect.power/assignedArea* *rect.contactResistance*1e-6;
   return peak;
 }
-std::string runFingerprint(const AdaptivePlateTransientRun& run,const std::string& model) {
+std::string runFingerprint(const AdaptivePlateTransientRun& run,const AdaptivePlateField& seed) {
   uint64_t hash=1469598103934665603ULL;
   const auto word=[&](uint64_t value){for(int b=0;b<8;++b){hash^=(value>>(8*b))&255;hash*=1099511628211ULL;}};
   const auto number=[&](double value){word(std::bit_cast<uint64_t>(value==0?0.0:value));};
   const auto text=[&](const std::string& value){word(value.size());for(unsigned char c:value){hash^=c;hash*=1099511628211ULL;}};
-  text(model);text(E16_TRANSIENT_ENGINE_VERSION);
+  text(seed.physicalFingerprint);text(E16_TRANSIENT_ENGINE_VERSION);
+  // Execution is runtime-only. Preserve the existing CPU-absence hash exactly,
+  // while distinguishing GPU opt-in (including an honestly recorded fallback).
+  if(run.preparation.diffusion.execution) {
+    text("adaptive-execution-v1");text(seed.executionBackend);
+    text(seed.executionDevice.value_or(""));text(seed.executionFallbackReason.value_or(""));
+  }
   for(double time:run.schedule.timeS)number(time);
   for(const auto& profile:run.input.profiles) {
     text(profile.label);word(profile.profile.breakpoints.size());
@@ -107,7 +113,8 @@ PlateSimResult stampFrame(PlateSimResult result,const std::string& run,int64_t s
   return result;
 }
 TransientResult run(const TransientInput& input,const TransientSpec& spec,const TransientStepCallback& callback,
-                    const std::function<bool()>& cancelled,const std::optional<SatTable>& table,TransientResult& result) {
+                    const std::function<bool()>& cancelled,const std::optional<SatTable>& table,TransientResult& result,
+                    conduction::ConductionBackend* backend) {
   if(!input.plate.discretization || validateDiscretization(*input.plate.discretization) ||
       input.plate.discretization->mode!=DiscretizationMode::Adaptive || !input.plate.discretization->adaptive)
     return refused(refusal("E16_DISCRETIZATION_INVALID","Adaptive transient requires a valid explicit policy."));
@@ -130,6 +137,7 @@ TransientResult run(const TransientInput& input,const TransientSpec& spec,const 
   auto& prep=context->preparation;
   if(cancelled && cancelled()) {TransientResult stopped;stopped.ok=true;stopped.cancelled=true;return stopped;}
   if(!prep.ok())return refused(prep.refusal.value_or(refusal("TRANSIENT_STEP_FAILED","Adaptive preparation failed.")));
+  prep.diffusion.execution=backend?backend->adaptiveExecution():nullptr;
   const size_t nc=prep.diffusion.mesh->cells.size();
   if(prep.cellCapacity.size()!=nc)
     return refused(refusal("TRANSIENT_MATERIAL_INCAPABLE","Adaptive transient requires actual positive material capacity in every cell."));
@@ -217,7 +225,7 @@ TransientResult run(const TransientInput& input,const TransientSpec& spec,const 
     auto plate=publish(prep,field,powersAt(input,time),context->pool?&*context->pool:nullptr);
     if(!plate.ok){publicationFailure=std::move(plate);return false;}
     if(context->runFingerprint.empty() && plate.adaptive)
-      context->runFingerprint=runFingerprint(*context,plate.adaptive->physicalFingerprint);
+      context->runFingerprint=runFingerprint(*context,*plate.adaptive);
     plate=stampFrame(std::move(plate),context->runFingerprint,static_cast<int64_t>(index),time);
     double peak=std::numeric_limits<double>::quiet_NaN();
     for(size_t i=0;i<prep.input.load.sources.size();++i) {
@@ -289,9 +297,10 @@ TransientResult run(const TransientInput& input,const TransientSpec& spec,const 
 }
 } // namespace
 TransientResult runAdaptivePlateTransient(const TransientInput& input,const TransientSpec& spec,
-    const TransientStepCallback& callback,const std::function<bool()>& cancelled,const std::optional<SatTable>& table) {
+    const TransientStepCallback& callback,const std::function<bool()>& cancelled,const std::optional<SatTable>& table,
+    conduction::ConductionBackend* backend) {
   TransientResult result;
-  try{return run(input,spec,callback,cancelled,table,result);}
+  try{return run(input,spec,callback,cancelled,table,result,backend);}
   catch(const std::bad_alloc&){result.ok=false;result.error="Adaptive transient allocation failed.";result.warnings.push_back({"E16_RESOURCE_LIMIT",WarningSeverity::Critical,*result.error});return result;}
   catch(const std::length_error&){result.ok=false;result.error="Adaptive transient resource limit exceeded.";result.warnings.push_back({"E16_RESOURCE_LIMIT",WarningSeverity::Critical,*result.error});return result;}
 }

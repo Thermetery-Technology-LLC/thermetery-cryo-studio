@@ -63,7 +63,7 @@ cryo::PlateSimResult simulatePlateForward(
     const std::optional<cryo::SupercriticalPropTable>& scTable,
     const std::function<bool()>& cancelled) {
   if (input.discretization && input.discretization->mode == cryo::DiscretizationMode::Adaptive)
-    return simulateAdaptivePlate(input, table, onProgress, liquidTable, scTable, cancelled);
+    return simulateAdaptivePlate(input, table, onProgress, liquidTable, scTable, cancelled, backend);
   const auto progress = [&](double pct, const std::string& note) {
     if (onProgress) onProgress(std::optional<double>(pct), note);
   };

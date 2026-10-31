@@ -289,3 +289,39 @@ bounded live pass scope. `SHA256SUMS.txt` covers 57 staged files; `reports/porta
 records shader-default isolation/restoration, and `reports/live-smoke-scope.json` separates four
 completed packaged UI checks from the partial/interrupted legacy journey. The last verification
 window was deliberately left available after human input; no further UI action or close was sent.
+
+## GPU and object-editor follow-up — 2026-11-01
+
+The owner's subsequent request adds optional Adaptive Vulkan f64 execution and more salient
+object boundaries. Initial CPU-only qualification statements above remain historical; the GPU
+option now executes the same assembled HMM system. Geometry/assembly/publication stay on CPU,
+the CPU default/reference is preserved, and failure retries remain Adaptive with explicit
+backend/device/fallback provenance. Retained transients own their executor for replay.
+
+| Check | Executed result |
+| --- | --- |
+| Strict integrated build | All 625 build actions passed; final alternate-output rebuild also passed. The alternate `native/build/dev-w64devkit/gpu-cards-bin/` output avoids overwriting the executable currently being used by the reviewer. |
+| Full non-GPU and shader suite | 253 tests passed, zero failures, 90.04 seconds. All 29 shader freshness checks are now enabled and pass with pinned glslang 16.3.0; no existing SPIR-V changed. |
+| Mandatory local GPU gates | All 19 tests passed, zero failures/skips, 23.15 seconds; `e16-gpu-final-gates.log`. Includes real CSR hardware, cross-process exact device replay and renderer-dispatch coexistence. |
+| Host/forwarding/replay regressions | 17 focused checks passed in 4.43 seconds: independently audited GPU candidates, byte-exact CPU absence/fallback, malformed-candidate refusal, typed cancellation, pool/channel/coupled forwarding, owned lifetime and replay after backend-wrapper destruction. |
+| Actual Adaptive worker GPU | Curved E0 fixture uses GPU on RX 9070 XT, 688 physical leaves; synchronous and worker canonical results match exactly. `e16-adaptive-worker-gpu.log` and JSON record actual GPU execution. |
+| Actual fallback | Deliberately missing shader directory returns a completed CPU Adaptive field with the same 688-leaf mesh and `E16_GPU_CPU_FALLBACK`; the benchmark refuses to count it as a GPU sample. Strict GPU CLI unavailability keeps its existing exit-125 semantics. |
+| Observed automatic sample | Three processes per backend, same policy and 22,465-leaf mesh, TargetMet on both: medians 3,502.436 ms CPU / 1,087.592 ms GPU; maximum temperature difference 4.0194e-10 K; same-device outputs repeat exactly. Interactive reviewer window remained open, so this is an observation rather than an isolated SLA. |
+| Actual card UI | Clear filled headers/body backgrounds, padded sibling cards, stronger outlines/accent edges and nested body-region groups were rendered. Duplicate/one-step undo passed. Screenshots and unperformed visual steps are recorded in the UI audit. |
+
+The final independent audit caught a direct-executor tiny-norm underflow and early resource
+allocation issue. Both are fixed and covered by the final actual GPU tests: stable host norms
+cannot accept the zero solution for the tiny SPD counterexample, and the shared 512 MiB estimate
+is checked before extra host/device allocations. The outer HMM host certificate already protected
+physical publication. No tolerance was relaxed.
+
+[GPU implementation/evidence](e16-adaptive-gpu.md) and
+[timing observations](e16-gpu-performance-observations.json) give exact hashes and case scope.
+Small fixed meshes can be slower on GPU because of setup/dispatch overhead; no universal speedup
+or cross-device byte identity is claimed. The physical supported-mode matrix is unchanged.
+No web source or web fixture changed in this follow-up; its previously recorded full gate remains
+the evidence for that unchanged tree. No cloud workflow was dispatched.
+
+Human input interrupted the remaining automated GUI interaction. The active window was left
+untouched; an unperformed GPU-checkbox click/solve is not claimed as a live pass. Actual GPU
+worker/CLI, device coexistence and physical/replay tests provide the integration evidence.

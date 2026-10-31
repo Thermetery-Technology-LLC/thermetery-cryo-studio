@@ -1468,6 +1468,19 @@ int main() {
     check(prepared && prepared->token==prepToken && prepared->report.physicalRevision=="revision-B" &&
           !prepareWorker.takePlateAutoResult() && !prepareWorker.takeResult(),
           "Prepare uses a separate token-preserving mailbox without fabricating a thermal result");
+    box.load.sources[0].x=0;
+    const cryo::app::EngineJobToken solveToken{cryo::app::EngineJobKind::Plate,902};
+    prepareWorker.submitPlateAuto(box,solveToken);
+    std::optional<cryostudio::SolverThread::Done> adaptiveDone;
+    for(int n=0;n<2000&&!adaptiveDone;++n) {
+      adaptiveDone=prepareWorker.takePlateAutoResult();
+      if(!adaptiveDone)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto adaptiveDescription=prepareWorker.engineDescription();
+    check(adaptiveDone&&adaptiveDone->token==solveToken&&adaptiveDone->result&&adaptiveDone->result->adaptive&&
+          adaptiveDescription.find("Adaptive HMM f64")!=std::string::npos&&
+          adaptiveDescription.find("cpu")!=std::string::npos&&adaptiveDescription.find("threads")==std::string::npos,
+          "completed Adaptive worker disclosure uses actual operator metadata while preserving generation token");
   }
   checkPlatePublicationCancellation();
   cryostudio::SolverThread solver;

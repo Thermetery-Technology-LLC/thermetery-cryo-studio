@@ -73,6 +73,8 @@ struct AdaptivePlateField {
   int version{1};
   std::string algorithmVersion{"adaptive-hmm-0.1.0"};
   std::string executionBackend{"cpu"}; // actual adaptive operator, independent of a legacy backend request
+  std::optional<std::string> executionDevice;
+  std::optional<std::string> executionFallbackReason;
   std::array<double, 3> domainMin{};
   std::array<double, 3> domainMax{};
   std::string meshFingerprint;

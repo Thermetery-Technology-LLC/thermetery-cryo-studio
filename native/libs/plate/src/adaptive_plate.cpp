@@ -612,6 +612,12 @@ PlateSimResult publishAdaptivePlate(const AdaptivePlatePreparation& p,const ad::
   PlateSimResult r;r.ok=true;r.totalPower=p.appliedPower;r.wettedArea=p.wettedArea;
   r.iterations=static_cast<int>(sol.iterations);r.residual=sol.residual;
   auto field=std::make_shared<AdaptivePlateField>(*p.geometryField);
+  field->executionBackend=sol.executionBackend;
+  if(!sol.executionDevice.empty())field->executionDevice=sol.executionDevice;
+  if(!sol.executionFallbackReason.empty()) {
+    field->executionFallbackReason=sol.executionFallbackReason;
+    r.warnings.push_back({"E16_GPU_CPU_FALLBACK",WarningSeverity::Warning,sol.executionFallbackReason});
+  }
   field->physicalFingerprint=physicalFingerprint(p);
   field->dofs=sol.system.dofs.size();
   r.provenance=ResultProvenance{};
@@ -736,11 +742,12 @@ static PlateSimResult retainAdaptiveFailure(std::optional<PlateSimResult>& last,
 static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const std::optional<SatTable>& table,
     const std::function<void(std::optional<double>,const std::string&)>& progress,
     const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
-    const std::function<bool()>& cancel,std::optional<PlateSimResult>& last) {
+    const std::function<bool()>& cancel,std::optional<PlateSimResult>& last,conduction::ConductionBackend* backend) {
   if(!input.discretization || validateDiscretization(*input.discretization) ||
       input.discretization->mode!=DiscretizationMode::Adaptive)
     return refusal("E16_DISCRETIZATION_INVALID","Adaptive execution requires a valid explicit policy.");
   const auto policy=*input.discretization->adaptive;
+  const auto execution=backend?backend->adaptiveExecution():nullptr;
   if(policy.maxRefinementPasses>20)
     return refusal("E16_RESOURCE_LIMIT","This algorithm supports at most 20 refinement passes. Reduce the explicit pass budget.");
   std::vector<AdaptiveResolutionLevel> levels;
@@ -769,6 +776,7 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
       if(last)return retainFailure(*prep.refusal);
       return *prep.refusal;
     }
+    prep.diffusion.execution=execution;
     if(last && last->adaptive->meshFingerprint==prep.diffusion.mesh->fingerprint)break;
     if(progress)progress(10.0+85.0*pass/(policy.maxRefinementPasses+1),"adaptive solid diffusion");
     PlateSimResult completed;
@@ -869,9 +877,9 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
 PlateSimResult simulateAdaptivePlate(const PlateSimInput& input,const std::optional<SatTable>& table,
     const std::function<void(std::optional<double>,const std::string&)>& progress,
     const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
-    const std::function<bool()>& cancel) {
+    const std::function<bool()>& cancel,conduction::ConductionBackend* backend) {
   std::optional<PlateSimResult> last;
-  try {return simulateAdaptivePlateImpl(input,table,progress,liquidTable,scTable,cancel,last);}
+  try {return simulateAdaptivePlateImpl(input,table,progress,liquidTable,scTable,cancel,last,backend);}
   catch(const std::bad_alloc&) {
     auto failure=refusal("E16_RESOURCE_LIMIT","Adaptive solve allocation failed; any last complete level is retained.");
     if(last)return retainAdaptiveFailure(last,failure);

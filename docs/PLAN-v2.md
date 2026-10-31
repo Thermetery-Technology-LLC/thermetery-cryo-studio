@@ -1236,3 +1236,24 @@ with a creation notice. Existing saved policies are never replaced by these reco
 Final η/θ closure and shell activation are recorded in the
 [status ledger](design/e16-adaptive-cartesian-status.md); the earlier dated "not executable"
 entries describe their original increments, not the present implementation.
+
+## Amendment 2026-11-01 — Adaptive GPU execution and editor object boundaries
+
+Following the owner's request, Adaptive now has optional Vulkan f64 CSR execution. The
+qualified CPU path remains the default/reference; the existing session GPU control applies to
+both discretization methods. Geometry, HMM assembly and physical flux/result reconstruction
+stay on CPU. Device candidates pass an independent host true-residual check. Unavailable or
+failed GPU execution retries the same Adaptive system on CPU with visible provenance;
+cancellation does not trigger that retry. Retained transients own their original executor for
+replay across worker preference changes.
+
+The initial E16 CPU-only adoption statement is superseded for this optional execution path.
+Private per-context dispatch preserves the live window's Vulkan tables. Exact new kernels,
+shader/compiler provenance, resource limits and executed checks are in
+[e16-adaptive-gpu.md](design/e16-adaptive-gpu.md). No hardware-dependent elapsed-time decision
+enters the engine and no default is changed based on these measurements.
+
+The owner also requested stronger visual separation between object editors. Individual surface
+loads, bodies, regions and related groups now have filled headers, padded backgrounds, stronger
+outlines/accent edges and spacing. Existing section frames are more visible. Direct CAD
+commands, physical inputs, history and save behavior remain the same.

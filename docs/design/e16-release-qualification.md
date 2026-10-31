@@ -5,12 +5,16 @@ results and gate disposition live in [the status ledger](e16-adaptive-cartesian-
 The original kickoff remains the historical target; implementation choices below make its
 scope concrete. No measured cold-plate validation or universal accuracy bound is claimed.
 
+The owner's subsequent GPU request adds optional f64 CSR execution, qualified in
+[the GPU follow-up](e16-adaptive-gpu.md). It supersedes the initial CPU-only execution limit
+while preserving the physical capability matrix and CPU default/reference.
+
 ## Qualified implementation boundary
 
 | Surface | Release scope | Boundary |
 | --- | --- | --- |
 | Geometry | Deterministic balanced whole-cell Cartesian hierarchy; exact stored-coordinate welding and edge-conforming subdivision; ownership, contact coverage, component/cavity/Euler checks | No cut cells, arbitrary CAD repair, arbitrary interlocking assembly, or isotopy certificate. Unresolved sheets, gaps, normals and contacts refuse. |
-| Solid solve | CPU f64 HMM cell/trace operator, scalar materials, actual cell volumes, explicit surface watts, body-region watts and aligned contact resistance | No adaptive GPU operator or tensor conductivity. Existing Uniform CPU/GPU execution remains available. |
+| Solid solve | CPU or Vulkan f64 HMM cell/trace operator, scalar materials, actual cell volumes, explicit surface watts, body-region watts and aligned contact resistance | Geometry/assembly/publication remain on CPU; no tensor conductivity. Uniform retains its own CPU/GPU operator. |
 | IHS | Actual inherited-material slab, physical underside source attachment and existing split-TIM junction decoration | The generated slab has perfect matrix contact; arbitrary explicit IHS interface declarations and IHS/body or IHS/pool compositions are outside this release. |
 | Resolution | Geometry plus gradient-variation physical targets; retained earlier targets; three distinct completed meshes, stable physical-observable/topology identities, two small consistent temperature/area changes | Empirical inter-level evidence, never a certified error bound. Budget, oscillation, cancellation and incomplete checks stay visible. |
 | Channels | Conservative physical wall/bin exchange; bounded closed convex monotone ducts; separately exercised SP, TP and experimental SC closures | No branched full CFD, unrestricted curved ducts or channel transients. A completed solid field does not imply coupled convergence. |
@@ -86,9 +90,10 @@ matrix allocation alone. Uniform/manual 1 mm and finer 0.5 mm runs are recorded 
 equal accuracy/topology is not established for those performance pairs, so no speedup claim is
 made. Independent analytical/MMS qualification belongs to γ/ζ, not to cross-method agreement.
 
-Recorded, accepted: performance comparisons establish usability budgets and reproducibility,
-not equal-accuracy superiority. CPU-only Adaptive is selected for this release; an Adaptive GPU
-implementation is deferred. Existing local GPU regression gates still run for Uniform/rendering.
+Recorded, accepted at initial qualification: performance comparisons establish usability budgets
+and reproducibility, not equal-accuracy superiority. CPU-only Adaptive was selected initially.
+The subsequent user-requested GPU follow-up adds optional execution of the same HMM system,
+with separate numerical/replay/coexistence checks. CPU remains the default/reference.
 
 ## Evidence required for final closure
 

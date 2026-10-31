@@ -145,10 +145,11 @@ Determinism rules that gate merges (per-engine):
   fixed-shape reductions so results are byte-identical at any thread count — preserve that
   when touching `libs/conduction/src/thread_pool.hpp`/`cg_cpu.cpp`.
 - Native GPU (Vulkan f64 CG) results are byte-deterministic per device but only
-  tolerance-compared vs CPU (`NATIVE_GATES`, `src/engine/validation/parity.ts`). The
-  conduction Vulkan context loads process-GLOBAL volk dispatch tables — **never create it
-  while the app's GpuWindow is alive** (see `workshop_renderer.hpp` and the ShellState note in
-  `apps/cryostudio/window_app.cpp`); that is why in-app interactive solves stay CPU.
+  tolerance-compared vs CPU (`NATIVE_GATES`, `src/engine/validation/parity.ts`). Conduction
+  owns private per-context Vulkan dispatch and may coexist with the app's GpuWindow.
+  **Never load process-global volk tables from the conduction lane.** Uniform stencil and
+  Adaptive CSR executors have separate operators; Adaptive host validation remains authoritative.
+  Retained transient runs own their execution handle, including across worker preference changes.
 
 ## Validation / goldens
 
@@ -192,7 +193,9 @@ additive-only within an epic. Bench/measured-data comparisons run through
   every registered app test early-returns before the window exists.
 - **Conduction backends** (`native/libs/conduction/`): `makeConductionBackend(Cpu|Gpu)`;
   Gpu degrades to CPU with a `fallbackReason` (D-N6). Injected via the `backend` parameter of
-  `simulatePlate`/`CoupleArgs`; null ⇒ CPU.
+  `simulatePlate`/`CoupleArgs`; null ⇒ CPU. `adaptiveExecution()` supplies a shared-owned f64
+  CSR executor for Adaptive. Runtime execution is excluded from design JSON/physical fingerprints;
+  actual device/fallback metadata belongs to the result. Geometry/assembly remain on CPU.
 
 ## Process conventions
 

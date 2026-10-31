@@ -289,6 +289,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
   // LoadMapEditor.tsx (the src-calc IHS block). Mirror of LoadMapEditor.tsx.
   // ============================================================================
   {
+    const plate_panel_detail::ObjectCard card("##ihs-object", "Heat spreader | IHS");
     // D-E8γ-3: the slab is supported in EVERY wetted mode (the base-wetting restriction is retired).
     const bool ihsActive = st.plate.ihsBlock.has_value();
     bool enabled = ihsActive;
@@ -365,7 +366,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
     if(st.plate.meshBounds)if(const auto attachment=cryo::plate::describePlateSourceAttachment(sources[i],
         (*st.plate.meshBounds)[0],(*st.plate.meshBounds)[1],st.plate.ihsBlock))
       if(attachment->surfaceId=="ihs")attachmentOwner="IHS underside";
-    ImGui::TextWrapped("%s surface load %zu — face %s",attachmentOwner.c_str(),i+1,cryo::toString(static_cast<cryo::LoadFaceDir>(authoredFace)));
+    {
+    const std::string heading="Surface load "+std::to_string(i+1)+" | "+attachmentOwner+" "+
+        cryo::toString(static_cast<cryo::LoadFaceDir>(authoredFace));
+    const plate_panel_detail::ObjectCard card("##surface-load-object",heading);
     if(viewport && ImGui::SmallButton("Select load in CAD")) {
       viewport->adaptiveAuthoring=true;viewport->selectedBodyId.reset();viewport->directEdit={};
       viewport->directEdit.selected=ViewportEditSelection{false,i,0,authoredFace};
@@ -647,6 +651,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
                           "Compose R″ from a TIM/IHS stack and write the single R″ field "
                           "(stateless convenience — inputs are not saved)");
       if (calcOpen) {
+        const plate_panel_detail::ObjectCard stackCard("##contact-stack-object", "Contact stack | TIM / IHS", true);
         // E8β (D-E8-3): mode toggle. Meshed ⇒ the IHS layer feeds the mesh slab thickness and the
         // TIMs write this source's split tim1R/tim2R; lumped ⇒ one R″. Mirror of LoadMapEditor.tsx.
         // D-E8γ-3: the wetted-mode restriction is retired — the slab is supported in every mode.
@@ -823,6 +828,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", "Insert a thermoelectric cooler stage between the die and the plate");
       if (sources[i].tec.has_value()) {
+        const plate_panel_detail::ObjectCard tecCard("##tec-object", "Thermoelectric stage | TEC", true);
         const cryo::TecStageSpec ts = *sources[i].tec;
         // Each committed field patches the tec sub-object; modules ≤ 1 clears (canonical-absent).
         auto commitTec = [&](const cryo::TecStageSpec& t) {
@@ -880,6 +886,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
         }
       }
     }
+    } // Surface-load card closes before the row's stable ID.
     ImGui::PopID();
   }
   ImGui::PopID();
@@ -926,7 +933,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
   for (std::size_t i = 0; i < bodies.size(); ++i) {
     ImGui::PushID(static_cast<int>(i));
 
-    ImGui::TextWrapped("Body volume load — %s",bodies[i].id.c_str());
+    {
+    const plate_panel_detail::ObjectCard bodyCard("##source-body-object",
+        "Source body "+std::to_string(i+1)+" | "+bodies[i].id);
     if(viewport && ImGui::SmallButton("Select body in CAD")) {
       viewport->adaptiveAuthoring=true;viewport->directEdit={};viewport->selectedBodyId=bodies[i].id;
     }
@@ -1215,6 +1224,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
     std::optional<std::size_t> removeRegion, duplicateRegion;
     for (std::size_t ri = 0; ri < bodies[i].regions.size(); ++ri) {
       ImGui::PushID(static_cast<int>(ri + 1000));
+      {
+      const plate_panel_detail::ObjectCard regionCard("##heat-region-object",
+          "Volume region "+std::to_string(ri+1)+" | "+bodies[i].regions[ri].id,true);
       auto regions = bodies[i].regions;
       char regionId[128];
       std::snprintf(regionId, sizeof(regionId), "%s", regions[ri].id.c_str());
@@ -1242,7 +1254,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
       if (ImGui::SmallButton("dup")) duplicateRegion = ri;
       sameLineWrap(plateSmallButtonWidth(ImGui::CalcTextSize("remove").x, buttonPadX));
       if (ImGui::SmallButton("remove")) removeRegion = ri;
-      ImGui::TextWrapped("Body %s — volume region %s",bodies[i].id.c_str(),bodies[i].regions[ri].id.c_str());
+      ImGui::TextWrapped("Owner: %s (body-local coordinates)",bodies[i].id.c_str());
       if(viewport && ImGui::SmallButton("Select region in CAD")) {
         viewport->adaptiveAuthoring=true;viewport->selectedBodyId.reset();viewport->directEdit={};
         viewport->directEdit.selected=ViewportEditSelection{true,ri,i,nearestRegionFace(bodies[i].regions[ri],bodies[i])};
@@ -1276,6 +1288,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
         }
         ImGui::PopID();
       }
+      } // Region card closes before its stable ID.
       ImGui::PopID();
     }
     if (removeRegion || duplicateRegion) {
@@ -1304,6 +1317,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewpo
     const std::string regionNote = regionAdvisory(bodies[i], st.plate.voxelSize, regionCells,
         st.plate.discretization && st.plate.discretization->mode==cryo::DiscretizationMode::Adaptive);
     if (!regionNote.empty()) ImGui::TextWrapped("%s", regionNote.c_str());
+    } // Source-body card closes before the row's stable ID.
     ImGui::PopID();
   }
   ImGui::PopID();

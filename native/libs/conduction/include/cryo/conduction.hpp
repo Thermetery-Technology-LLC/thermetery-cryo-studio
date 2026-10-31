@@ -48,6 +48,7 @@
 #include <vector>
 
 namespace cryo::conduction {
+namespace adaptive { class DiffusionExecutionBackend; }
 
 // --------------------------------------------------------------------------------------------
 // Boundary conditions (mirror fdm.ts RobinFace / NeumannSource)
@@ -251,6 +252,9 @@ class ConductionBackend {
   /// publish copy failed under device-memory pressure; GpuSolveStats::fieldPublishError then
   /// records why). CPU backend: always nullptr.
   virtual std::shared_ptr<GpuFieldHandle> lastField() const { return nullptr; }
+  // Optional owned runtime executor for Adaptive's CSR operator. Keeping this
+  // handle in a transient snapshot outlives worker preference/backend changes.
+  virtual std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution() { return {}; }
 };
 
 /// Build a backend per `preference` (D-N6 degradation ladder):

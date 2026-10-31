@@ -195,6 +195,8 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
         {"requestedPolicy", {{"minCellSize", policy.minCellSize}, {"maxCellSize", policy.maxCellSize},
             {"maxCells", policy.maxCells}, {"maxRefinementPasses", policy.maxRefinementPasses},
             {"temperatureTolerance", policy.temperatureTolerance}}}};
+    if(field.executionDevice)adaptive["executionDevice"]=*field.executionDevice;
+    if(field.executionFallbackReason)adaptive["executionFallbackReason"]=*field.executionFallbackReason;
     adaptive["cells"] = nlohmann::json::array();
     for (const auto& cell : field.cells) {
       nlohmann::json entry{{"min", cell.min}, {"max", cell.max}, {"temperature", cell.temperature},

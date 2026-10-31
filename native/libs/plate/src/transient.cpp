@@ -460,7 +460,7 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
                              cryo::conduction::ConductionBackend* backend, int threadCount,
                              const PoolDynamics* poolDyn) {
   if (input.plate.discretization && input.plate.discretization->mode==DiscretizationMode::Adaptive)
-    return runAdaptivePlateTransient(input,spec,perStep,{},table);
+    return runAdaptivePlateTransient(input,spec,perStep,{},table,backend);
   TransientResult R;
   R.peakTjK = qnan();
   if (auto refusal = simprep::discretizationRefusal(input.plate)) {

@@ -522,7 +522,7 @@ class RunCache {
       : cycleSpec_(cycleSpec), props_(props), cancelled_(std::move(cancelled)) {}
 
   std::optional<cryo::PlateSimResult> initializeAdaptive(const cryo::PlateSimInput& authored,
-                                                       const ProgressFn& progress) {
+                                                       const ProgressFn& progress,cc::ConductionBackend* backend) {
     cancellationCheckpoint(cancelled_);
     if(!authored.discretization || authored.discretization->mode!=cryo::DiscretizationMode::Adaptive)return std::nullopt;
     auto initial=authored;initial.solveFor.reset();initial.warmStart.reset();
@@ -531,6 +531,7 @@ class RunCache {
     auto preparation=cryo::plate::prepareAdaptivePlate(initial,*initial.discretization->adaptive,cancelled_);
     cancellationCheckpoint(cancelled_);
     if(!preparation.ok())return preparation.refusal;
+    preparation.diffusion.execution=backend?backend->adaptiveExecution():nullptr;
     adaptive_=std::move(preparation);return std::nullopt;
   }
   cryo::PlateSimResult plateAt(const cryo::PlateSimInput& candidate,
@@ -994,7 +995,7 @@ static cryo::PlateSimResult runCoupledPlateImpl(const CoupledPlateArgs& args, cr
   // v0.7 run-scoped seedless-cycle funnel + bucketed-sat-table cache (see RunCache): created ONCE per
   // run so every solve of this run, in both modes, shares them.
   RunCache run(cycleSpec, props,cancelled);
-  if(auto refusal=run.initializeAdaptive(input,onProgress))return std::move(*refusal);
+  if(auto refusal=run.initializeAdaptive(input,onProgress,backend))return std::move(*refusal);
 
   // --- D-V6-3 coupled-FORWARD mode -------------------------------------------------------------
   // A forward run does ONE cycle solve and no stage-1 search, so there is nothing to overlap: the

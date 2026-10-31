@@ -455,7 +455,7 @@ class SolverThread {
   cryo::conduction::ConductionBackend* conductionBackend();
   // Re-publish engineDesc_ after a job completes (worker only) — describe() is per-solve-dynamic
   // on the GPU engine (mid-session degradation must reach the UI disclosure line).
-  void publishEngineDesc();
+  void publishEngineDesc(const cryo::PlateSimResult* completed = nullptr, bool adaptiveRequested = false);
   // Lazily create the thread-confined props backend on the worker thread. Returns nullptr when
   // built without CoolProp. Called ONLY from run().
   cryo::PropsAPI* props();

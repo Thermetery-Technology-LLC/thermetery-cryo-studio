@@ -938,7 +938,10 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::EndCombo();
   }
   if (discretization.notice) {
-    warnText(*discretization.notice);
+    // Keep policy refusals visible; explanatory capability copy is optional detail.
+    if (!discretization.canSolve || discretization.uniformControls ||
+        ImGui::CollapsingHeader("Capabilities and limits"))
+      warnText(*discretization.notice);
     if (ImGui::Button("Use Uniform/manual")) discretizationMode = cryo::DiscretizationMode::Uniform;
     hintText("Retained manual voxel size: " + std::to_string(cryo::app::toMm(plate.voxelSize)) + " mm");
     if(plate.discretization && plate.discretization->mode==cryo::DiscretizationMode::Adaptive &&
@@ -1070,16 +1073,16 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
   // ---- Conduction engine (native-only session toggle — ShellState::plateGpuEngine) ----
   // No web twin (mirror discipline retired 2026-08-04; the web engine has no GPU lane). The
-  // preference applies at the next Uniform solve (submitPlateSubmission sets the worker
-  // preference per submit). Adaptive executes on CPU; its Uniform preferences stay retained.
-  // A Uniform request without a float64-capable Vulkan device degrades to the CPU engine
+  // preference applies at the next solve (submitPlateSubmission sets the worker
+  // preference per submit). Both methods use their own physical operator.
+  // A request without a float64-capable Vulkan device degrades to the CPU engine
   // and `engineDesc` discloses what actually ran.
   {
     mutedText("Conduction engine");
     const bool uniformBackend=discretization.uniformControls;
-    ImGui::BeginDisabled(!uniformBackend);
+    ImGui::BeginDisabled(!discretization.canSolve);
     bool gpu = plateGpuEngine;
-    if (checkboxLine("plate-gpu-engine", "GPU (Vulkan f64)", gpu) && uniformBackend) plateGpuEngine = gpu;
+    if (checkboxLine("plate-gpu-engine", "GPU (Vulkan f64)", gpu) && discretization.canSolve) plateGpuEngine = gpu;
     ImGui::EndDisabled();
     if(uniformBackend) {
       hintText("Applies from the next Uniform solve. Needs a float64-capable GPU; falls back to CPU "
@@ -1087,8 +1090,8 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       hintText("GPU solves are deterministic per device; the CPU engine stays the "
                "byte-reproducible reference.");
     } else if(discretization.canSolve) {
-      hintText("Adaptive executes on CPU with one solver thread.");
-      hintText("Uniform GPU preference is retained and applies only to Uniform/manual.");
+      hintText("GPU accelerates the Adaptive linear solve. Geometry and matrix preparation run on CPU.");
+      hintText("A GPU failure retries the same Adaptive problem on CPU and is reported with the result.");
     }
     mutedText("CPU solver threads");
     ImGui::BeginDisabled(!uniformBackend);

@@ -328,6 +328,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"E16_SOLVE_FAILED", {kCrit}, "native adaptive diffusion refusal"},
       {"E16_FIELD_INVALID", {kCrit}, "native adaptive field publication validation"},
       {"E16_RESOLUTION_UNMET", {kWarn}, "native adaptive unmet inter-level target"},
+      {"E16_GPU_CPU_FALLBACK", {kWarn}, "native adaptive GPU execution fallback"},
       {"COOLANT_TABLE_CEILING", {kWarn}, "native solver_thread.cpp"},          // dome-less table: wall above the validity ceiling (replaces SP_BOILING_ONSET)
       {"COOLANT_FREEZE_MARGIN", {kWarn}, "native coupled/secondary_loop.cpp"}, // E15/M1: the coldest loop state within 5 K of freezeT
       {"COOLANT_BELOW_FREEZE", {kCrit}, "native solver_thread.cpp"},           // inlet (prep) / setpoint or coldest loop state (secondary_loop.cpp) at or below freezeT: refuse

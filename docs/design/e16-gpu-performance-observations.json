@@ -1,0 +1,735 @@
+{
+  "scope": "Cold processes; prescribed-cooling fixed 1mm mesh; interactive reviewer window remained open. Observational timings, no controlled performance budget.",
+  "rows": [
+    {
+      "case": "sample-e0",
+      "cpuMs": 183.076,
+      "gpuMs": 162.879,
+      "maxCellDifferenceK": 1.98667748918524e-10,
+      "cells": 4020,
+      "device": "AMD Radeon RX 9070 XT",
+      "cpuInput": "04ec0649224fa4da",
+      "gpuOutput": "65fcffa45e8ae6dc"
+    },
+    {
+      "case": "contact-assembly",
+      "cpuMs": 7.675,
+      "gpuMs": 79.048,
+      "maxCellDifferenceK": 1.7615775504964404e-10,
+      "cells": 320,
+      "device": "AMD Radeon RX 9070 XT",
+      "cpuInput": "823ef8f19d3ab55f",
+      "gpuOutput": "0fb15e9bd0b56013"
+    },
+    {
+      "case": "curved-cavity",
+      "cpuMs": 22.194,
+      "gpuMs": 92.103,
+      "maxCellDifferenceK": 1.4813394955126569e-10,
+      "cells": 688,
+      "device": "AMD Radeon RX 9070 XT",
+      "cpuInput": "9cb9df9d1eb55df7",
+      "gpuOutput": "0dafde9cde2502a8"
+    }
+  ],
+  "automaticSample": {
+    "cpuMs": 3502.436,
+    "gpuMs": 1087.592,
+    "cpuCells": 22465,
+    "gpuCells": 22465,
+    "sameInput": true,
+    "sameMesh": true,
+    "cpuResolution": "targetMet",
+    "gpuResolution": "targetMet",
+    "device": "AMD Radeon RX 9070 XT",
+    "maxCellDifferenceK": 4.0193981476477347e-10
+  },
+  "binarySha256": "02ef7e1ca7af4cce66e4085492fdb4c9d72dd3730c7282319258d57a9d9715a8",
+  "runs": [
+    {
+      "name": "contact-assembly-adaptive-1.json",
+      "inputHash": "823ef8f19d3ab55f",
+      "resultHash": "b5b36b8586e8dcb1",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 0.72,
+        "diffusionPublication": 0.196,
+        "platePublication": 0.103,
+        "prepareGeometryAndAssignments": 4.195,
+        "setup": 0.169,
+        "solve": 1.96,
+        "totalSolvePath": 7.675,
+        "validation": 0.229
+      },
+      "resources": {
+        "csrNonzeros": 10048,
+        "estimatedDofs": 1600,
+        "faces": 1216,
+        "freeEquations": 1600,
+        "iterations": 95,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 1037,
+        "residualW": 7.397053414565794e-10,
+        "solidLeaves": 320
+      },
+      "backend": "cpu",
+      "resolution": "notChecked",
+      "peakBytes": 12402688
+    },
+    {
+      "name": "contact-assembly-adaptive-2.json",
+      "inputHash": "823ef8f19d3ab55f",
+      "resultHash": "b5b36b8586e8dcb1",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 0.716,
+        "diffusionPublication": 0.194,
+        "platePublication": 0.103,
+        "prepareGeometryAndAssignments": 4.201,
+        "setup": 0.166,
+        "solve": 1.953,
+        "totalSolvePath": 7.663,
+        "validation": 0.231
+      },
+      "resources": {
+        "csrNonzeros": 10048,
+        "estimatedDofs": 1600,
+        "faces": 1216,
+        "freeEquations": 1600,
+        "iterations": 95,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 1037,
+        "residualW": 7.397053414565794e-10,
+        "solidLeaves": 320
+      },
+      "backend": "cpu",
+      "resolution": "notChecked",
+      "peakBytes": 12398592
+    },
+    {
+      "name": "contact-assembly-adaptive-3.json",
+      "inputHash": "823ef8f19d3ab55f",
+      "resultHash": "b5b36b8586e8dcb1",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 0.779,
+        "diffusionPublication": 0.202,
+        "platePublication": 0.11,
+        "prepareGeometryAndAssignments": 4.245,
+        "setup": 0.174,
+        "solve": 1.959,
+        "totalSolvePath": 7.815,
+        "validation": 0.241
+      },
+      "resources": {
+        "csrNonzeros": 10048,
+        "estimatedDofs": 1600,
+        "faces": 1216,
+        "freeEquations": 1600,
+        "iterations": 95,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 1037,
+        "residualW": 7.397053414565794e-10,
+        "solidLeaves": 320
+      },
+      "backend": "cpu",
+      "resolution": "notChecked",
+      "peakBytes": 12419072
+    },
+    {
+      "name": "contact-assembly-gpu-1.json",
+      "inputHash": "823ef8f19d3ab55f",
+      "resultHash": "0fb15e9bd0b56013",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 0.726,
+        "diffusionPublication": 0.226,
+        "platePublication": 0.106,
+        "prepareGeometryAndAssignments": 4.307,
+        "setup": 0.158,
+        "solve": 33.517,
+        "totalSolvePath": 79.048,
+        "validation": 0.244
+      },
+      "resources": {
+        "csrNonzeros": 10048,
+        "estimatedDofs": 1600,
+        "faces": 1216,
+        "freeEquations": 1600,
+        "iterations": 100,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 1037,
+        "residualW": 1.0038562025651868e-10,
+        "solidLeaves": 320
+      },
+      "backend": "gpu",
+      "resolution": "notChecked",
+      "peakBytes": 122535936
+    },
+    {
+      "name": "contact-assembly-gpu-2.json",
+      "inputHash": "823ef8f19d3ab55f",
+      "resultHash": "0fb15e9bd0b56013",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 0.722,
+        "diffusionPublication": 0.231,
+        "platePublication": 0.109,
+        "prepareGeometryAndAssignments": 4.201,
+        "setup": 0.169,
+        "solve": 34.224,
+        "totalSolvePath": 78.161,
+        "validation": 0.229
+      },
+      "resources": {
+        "csrNonzeros": 10048,
+        "estimatedDofs": 1600,
+        "faces": 1216,
+        "freeEquations": 1600,
+        "iterations": 100,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 1037,
+        "residualW": 1.0038562025651868e-10,
+        "solidLeaves": 320
+      },
+      "backend": "gpu",
+      "resolution": "notChecked",
+      "peakBytes": 122527744
+    },
+    {
+      "name": "contact-assembly-gpu-3.json",
+      "inputHash": "823ef8f19d3ab55f",
+      "resultHash": "0fb15e9bd0b56013",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 0.747,
+        "diffusionPublication": 0.224,
+        "platePublication": 0.107,
+        "prepareGeometryAndAssignments": 4.302,
+        "setup": 0.167,
+        "solve": 35.348,
+        "totalSolvePath": 79.367,
+        "validation": 0.225
+      },
+      "resources": {
+        "csrNonzeros": 10048,
+        "estimatedDofs": 1600,
+        "faces": 1216,
+        "freeEquations": 1600,
+        "iterations": 100,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 1037,
+        "residualW": 1.0038562025651868e-10,
+        "solidLeaves": 320
+      },
+      "backend": "gpu",
+      "resolution": "notChecked",
+      "peakBytes": 122544128
+    },
+    {
+      "name": "curved-cavity-adaptive-1.json",
+      "inputHash": "9cb9df9d1eb55df7",
+      "resultHash": "08c62cbae95914ea",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 1.274,
+        "diffusionPublication": 0.408,
+        "platePublication": 0.191,
+        "prepareGeometryAndAssignments": 11.235,
+        "setup": 0.31,
+        "solve": 8.114,
+        "totalSolvePath": 22.194,
+        "validation": 0.468
+      },
+      "resources": {
+        "csrNonzeros": 18432,
+        "estimatedDofs": 3114,
+        "faces": 2426,
+        "freeEquations": 3114,
+        "iterations": 203,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 4320,
+        "residualW": 8.012052806004423e-10,
+        "solidLeaves": 688
+      },
+      "backend": "cpu",
+      "resolution": "notChecked",
+      "peakBytes": 17780736
+    },
+    {
+      "name": "curved-cavity-adaptive-2.json",
+      "inputHash": "9cb9df9d1eb55df7",
+      "resultHash": "08c62cbae95914ea",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 1.276,
+        "diffusionPublication": 0.439,
+        "platePublication": 0.197,
+        "prepareGeometryAndAssignments": 11.215,
+        "setup": 0.349,
+        "solve": 8.158,
+        "totalSolvePath": 22.323,
+        "validation": 0.47
+      },
+      "resources": {
+        "csrNonzeros": 18432,
+        "estimatedDofs": 3114,
+        "faces": 2426,
+        "freeEquations": 3114,
+        "iterations": 203,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 4320,
+        "residualW": 8.012052806004423e-10,
+        "solidLeaves": 688
+      },
+      "backend": "cpu",
+      "resolution": "notChecked",
+      "peakBytes": 17797120
+    },
+    {
+      "name": "curved-cavity-adaptive-3.json",
+      "inputHash": "9cb9df9d1eb55df7",
+      "resultHash": "08c62cbae95914ea",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 1.3,
+        "diffusionPublication": 0.408,
+        "platePublication": 0.196,
+        "prepareGeometryAndAssignments": 11.165,
+        "setup": 0.306,
+        "solve": 8.124,
+        "totalSolvePath": 22.163,
+        "validation": 0.47
+      },
+      "resources": {
+        "csrNonzeros": 18432,
+        "estimatedDofs": 3114,
+        "faces": 2426,
+        "freeEquations": 3114,
+        "iterations": 203,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 4320,
+        "residualW": 8.012052806004423e-10,
+        "solidLeaves": 688
+      },
+      "backend": "cpu",
+      "resolution": "notChecked",
+      "peakBytes": 17809408
+    },
+    {
+      "name": "curved-cavity-gpu-1.json",
+      "inputHash": "9cb9df9d1eb55df7",
+      "resultHash": "0dafde9cde2502a8",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 1.29,
+        "diffusionPublication": 0.451,
+        "platePublication": 0.202,
+        "prepareGeometryAndAssignments": 11.372,
+        "setup": 0.306,
+        "solve": 39.569,
+        "totalSolvePath": 92.103,
+        "validation": 0.457
+      },
+      "resources": {
+        "csrNonzeros": 18432,
+        "estimatedDofs": 3114,
+        "faces": 2426,
+        "freeEquations": 3114,
+        "iterations": 210,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 4320,
+        "residualW": 3.142359328920056e-10,
+        "solidLeaves": 688
+      },
+      "backend": "gpu",
+      "resolution": "notChecked",
+      "peakBytes": 129015808
+    },
+    {
+      "name": "curved-cavity-gpu-2.json",
+      "inputHash": "9cb9df9d1eb55df7",
+      "resultHash": "0dafde9cde2502a8",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 1.279,
+        "diffusionPublication": 0.446,
+        "platePublication": 0.209,
+        "prepareGeometryAndAssignments": 11.366,
+        "setup": 0.3,
+        "solve": 40.606,
+        "totalSolvePath": 92.437,
+        "validation": 0.469
+      },
+      "resources": {
+        "csrNonzeros": 18432,
+        "estimatedDofs": 3114,
+        "faces": 2426,
+        "freeEquations": 3114,
+        "iterations": 210,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 4320,
+        "residualW": 3.142359328920056e-10,
+        "solidLeaves": 688
+      },
+      "backend": "gpu",
+      "resolution": "notChecked",
+      "peakBytes": 128978944
+    },
+    {
+      "name": "curved-cavity-gpu-3.json",
+      "inputHash": "9cb9df9d1eb55df7",
+      "resultHash": "0dafde9cde2502a8",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 1.284,
+        "diffusionPublication": 0.432,
+        "platePublication": 0.191,
+        "prepareGeometryAndAssignments": 11.167,
+        "setup": 0.312,
+        "solve": 39.533,
+        "totalSolvePath": 91.744,
+        "validation": 0.451
+      },
+      "resources": {
+        "csrNonzeros": 18432,
+        "estimatedDofs": 3114,
+        "faces": 2426,
+        "freeEquations": 3114,
+        "iterations": 210,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 4320,
+        "residualW": 3.142359328920056e-10,
+        "solidLeaves": 688
+      },
+      "backend": "gpu",
+      "resolution": "notChecked",
+      "peakBytes": 129007616
+    },
+    {
+      "name": "sample-e0-adaptive-1.json",
+      "inputHash": "04ec0649224fa4da",
+      "resultHash": "672271911cdf7e5f",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 9.076,
+        "diffusionPublication": 2.525,
+        "platePublication": 1.163,
+        "prepareGeometryAndAssignments": 49.541,
+        "setup": 2.359,
+        "solve": 114.575,
+        "totalSolvePath": 182.726,
+        "validation": 2.931
+      },
+      "resources": {
+        "csrNonzeros": 144866,
+        "estimatedDofs": 19910,
+        "faces": 15890,
+        "freeEquations": 19910,
+        "iterations": 398,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 9871,
+        "residualW": 1.3592653971593133e-9,
+        "solidLeaves": 4020
+      },
+      "backend": "cpu",
+      "resolution": "notChecked",
+      "peakBytes": 85135360
+    },
+    {
+      "name": "sample-e0-adaptive-2.json",
+      "inputHash": "04ec0649224fa4da",
+      "resultHash": "672271911cdf7e5f",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 9.387,
+        "diffusionPublication": 2.572,
+        "platePublication": 1.213,
+        "prepareGeometryAndAssignments": 49.396,
+        "setup": 2.33,
+        "solve": 114.739,
+        "totalSolvePath": 183.076,
+        "validation": 2.861
+      },
+      "resources": {
+        "csrNonzeros": 144866,
+        "estimatedDofs": 19910,
+        "faces": 15890,
+        "freeEquations": 19910,
+        "iterations": 398,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 9871,
+        "residualW": 1.3592653971593133e-9,
+        "solidLeaves": 4020
+      },
+      "backend": "cpu",
+      "resolution": "notChecked",
+      "peakBytes": 85090304
+    },
+    {
+      "name": "sample-e0-adaptive-3.json",
+      "inputHash": "04ec0649224fa4da",
+      "resultHash": "672271911cdf7e5f",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 9.168,
+        "diffusionPublication": 2.573,
+        "platePublication": 1.26,
+        "prepareGeometryAndAssignments": 50.376,
+        "setup": 2.474,
+        "solve": 114.689,
+        "totalSolvePath": 183.967,
+        "validation": 2.838
+      },
+      "resources": {
+        "csrNonzeros": 144866,
+        "estimatedDofs": 19910,
+        "faces": 15890,
+        "freeEquations": 19910,
+        "iterations": 398,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 9871,
+        "residualW": 1.3592653971593133e-9,
+        "solidLeaves": 4020
+      },
+      "backend": "cpu",
+      "resolution": "notChecked",
+      "peakBytes": 85073920
+    },
+    {
+      "name": "sample-e0-auto-default-1.json",
+      "inputHash": "e461fda310482ea9",
+      "resultHash": "a328a35f210b4a8c",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "totalSolvePath": 3504.945
+      },
+      "resources": {
+        "completedLevels": 4,
+        "dofs": 101303,
+        "iterationsLastLevel": 803,
+        "realizedMaxM": 0.0020000000000000018,
+        "realizedMinM": 0.0002499999999999933,
+        "residualW": 8.161377047332726e-10,
+        "solidLeaves": 22465
+      },
+      "backend": "cpu",
+      "resolution": "targetMet",
+      "peakBytes": 389337088
+    },
+    {
+      "name": "sample-e0-auto-default-2.json",
+      "inputHash": "e461fda310482ea9",
+      "resultHash": "a328a35f210b4a8c",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "totalSolvePath": 3502.436
+      },
+      "resources": {
+        "completedLevels": 4,
+        "dofs": 101303,
+        "iterationsLastLevel": 803,
+        "realizedMaxM": 0.0020000000000000018,
+        "realizedMinM": 0.0002499999999999933,
+        "residualW": 8.161377047332726e-10,
+        "solidLeaves": 22465
+      },
+      "backend": "cpu",
+      "resolution": "targetMet",
+      "peakBytes": 389365760
+    },
+    {
+      "name": "sample-e0-auto-default-3.json",
+      "inputHash": "e461fda310482ea9",
+      "resultHash": "a328a35f210b4a8c",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "totalSolvePath": 3488.996
+      },
+      "resources": {
+        "completedLevels": 4,
+        "dofs": 101303,
+        "iterationsLastLevel": 803,
+        "realizedMaxM": 0.0020000000000000018,
+        "realizedMinM": 0.0002499999999999933,
+        "residualW": 8.161377047332726e-10,
+        "solidLeaves": 22465
+      },
+      "backend": "cpu",
+      "resolution": "targetMet",
+      "peakBytes": 389382144
+    },
+    {
+      "name": "sample-e0-gpu-1.json",
+      "inputHash": "04ec0649224fa4da",
+      "resultHash": "65fcffa45e8ae6dc",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 9.333,
+        "diffusionPublication": 2.493,
+        "platePublication": 1.193,
+        "prepareGeometryAndAssignments": 49.702,
+        "setup": 2.557,
+        "solve": 69.905,
+        "totalSolvePath": 377.367,
+        "validation": 2.829
+      },
+      "resources": {
+        "csrNonzeros": 144866,
+        "estimatedDofs": 19910,
+        "faces": 15890,
+        "freeEquations": 19910,
+        "iterations": 410,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 9871,
+        "residualW": 3.624351412116808e-10,
+        "solidLeaves": 4020
+      },
+      "backend": "gpu",
+      "resolution": "notChecked",
+      "peakBytes": 232341504
+    },
+    {
+      "name": "sample-e0-gpu-2.json",
+      "inputHash": "04ec0649224fa4da",
+      "resultHash": "65fcffa45e8ae6dc",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 9.722,
+        "diffusionPublication": 2.461,
+        "platePublication": 1.292,
+        "prepareGeometryAndAssignments": 49.984,
+        "setup": 2.682,
+        "solve": 53.194,
+        "totalSolvePath": 162.879,
+        "validation": 2.875
+      },
+      "resources": {
+        "csrNonzeros": 144866,
+        "estimatedDofs": 19910,
+        "faces": 15890,
+        "freeEquations": 19910,
+        "iterations": 410,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 9871,
+        "residualW": 3.624351412116808e-10,
+        "solidLeaves": 4020
+      },
+      "backend": "gpu",
+      "resolution": "notChecked",
+      "peakBytes": 196337664
+    },
+    {
+      "name": "sample-e0-gpu-3.json",
+      "inputHash": "04ec0649224fa4da",
+      "resultHash": "65fcffa45e8ae6dc",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "assembly": 9.657,
+        "diffusionPublication": 2.404,
+        "platePublication": 1.254,
+        "prepareGeometryAndAssignments": 50.027,
+        "setup": 2.584,
+        "solve": 54.525,
+        "totalSolvePath": 162.531,
+        "validation": 2.869
+      },
+      "resources": {
+        "csrNonzeros": 144866,
+        "estimatedDofs": 19910,
+        "faces": 15890,
+        "freeEquations": 19910,
+        "iterations": 410,
+        "maxDofs": 600000,
+        "maxNonzeros": 19200000,
+        "partitionLeaves": 9871,
+        "residualW": 3.624351412116808e-10,
+        "solidLeaves": 4020
+      },
+      "backend": "gpu",
+      "resolution": "notChecked",
+      "peakBytes": 196378624
+    },
+    {
+      "name": "sample-e0-gpu-auto-1.json",
+      "inputHash": "e461fda310482ea9",
+      "resultHash": "77d2643acfbbf6ae",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "totalSolvePath": 1088.819
+      },
+      "resources": {
+        "completedLevels": 4,
+        "dofs": 101303,
+        "iterationsLastLevel": 820,
+        "realizedMaxM": 0.0020000000000000018,
+        "realizedMinM": 0.0002499999999999933,
+        "residualW": 5.057575298682815e-10,
+        "solidLeaves": 22465
+      },
+      "backend": "gpu",
+      "resolution": "targetMet",
+      "peakBytes": 500658176
+    },
+    {
+      "name": "sample-e0-gpu-auto-2.json",
+      "inputHash": "e461fda310482ea9",
+      "resultHash": "77d2643acfbbf6ae",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "totalSolvePath": 1083.982
+      },
+      "resources": {
+        "completedLevels": 4,
+        "dofs": 101303,
+        "iterationsLastLevel": 820,
+        "realizedMaxM": 0.0020000000000000018,
+        "realizedMinM": 0.0002499999999999933,
+        "residualW": 5.057575298682815e-10,
+        "solidLeaves": 22465
+      },
+      "backend": "gpu",
+      "resolution": "targetMet",
+      "peakBytes": 500625408
+    },
+    {
+      "name": "sample-e0-gpu-auto-3.json",
+      "inputHash": "e461fda310482ea9",
+      "resultHash": "77d2643acfbbf6ae",
+      "binaryHash": "75ca4482c514df93",
+      "milliseconds": {
+        "totalSolvePath": 1087.592
+      },
+      "resources": {
+        "completedLevels": 4,
+        "dofs": 101303,
+        "iterationsLastLevel": 820,
+        "realizedMaxM": 0.0020000000000000018,
+        "realizedMinM": 0.0002499999999999933,
+        "residualW": 5.057575298682815e-10,
+        "solidLeaves": 22465
+      },
+      "backend": "gpu",
+      "resolution": "targetMet",
+      "peakBytes": 500641792
+    }
+  ],
+  "repeatsPerMethod": 3
+}

@@ -16,6 +16,7 @@
 find_package(Threads REQUIRED)
 
 add_library(cryo_conduction STATIC
+  src/adaptive_gpu.cpp
   src/adaptive_mesh.cpp
   src/adaptive_diffusion.cpp
   src/adaptive_transient.cpp
@@ -40,7 +41,8 @@ if(CRYO_BUILD_GPU)
   target_sources(cryo_conduction PRIVATE
     src/mg_hierarchy.cpp
     src/vk/context.cpp
-    src/vk/cg_gpu.cpp)
+    src/vk/cg_gpu.cpp
+    src/vk/csr_gpu.cpp)
   # PRIVATE: only the gpu ctests reach into src/vk/ headers (they link volk/vma themselves);
   # ordinary consumers see the Vulkan-free public surface.
   target_link_libraries(cryo_conduction PRIVATE volk vma cryo_vma_impl)
@@ -78,6 +80,10 @@ if(CRYO_BUILD_TESTS)
     add_test(NAME "cpu::adaptive_transient" COMMAND adaptive_transient_test)
     set_tests_properties("cpu::adaptive_transient" PROPERTIES LABELS "cpu;adaptive")
   endif()
+
+  cryo_add_conduction_test(adaptive_execution_test tests/adaptive_execution_test.cpp)
+  add_test(NAME "cpu::adaptive_execution" COMMAND adaptive_execution_test)
+  set_tests_properties("cpu::adaptive_execution" PROPERTIES LABELS "cpu;adaptive")
 
   # Analytic anchors (1-D column + slab) — label cpu.
   cryo_add_conduction_test(conduction_anchor_test tests/conduction_anchor_test.cpp)
@@ -185,6 +191,8 @@ if(CRYO_BUILD_TESTS)
         SKIP_RETURN_CODE 125
         ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
     endfunction()
+
+    cryo_add_gpu_test(gpu_adaptive_csr_test "gpu::adaptive_csr" tests/gpu_adaptive_csr_test.cpp)
 
     # GPU vs CPU + golden parity: anchors + plate-e0 (|ΔT|∞ ≤ 1e-3 K, Rjc ±0.05%).
     cryo_add_gpu_test(gpu_cg_parity_test "gpu::cg_parity" tests/gpu_cg_parity_test.cpp)

@@ -2,6 +2,7 @@
 
 #include "cryo/adaptive_diffusion.hpp"
 #include "cryo/types.hpp"
+#include "cryo/conduction.hpp"
 
 #include <functional>
 #include <memory>
@@ -80,6 +81,7 @@ PlateSimResult simulateAdaptivePlate(const PlateSimInput&,
     const std::function<void(std::optional<double>, const std::string&)>& onProgress = {},
     const std::optional<LiquidPropTable>& liquidTable = std::nullopt,
     const std::optional<SupercriticalPropTable>& scTable = std::nullopt,
-    const std::function<bool()>& cancelled = {});
+    const std::function<bool()>& cancelled = {},
+    conduction::ConductionBackend* backend = nullptr);
 
 } // namespace cryo::plate

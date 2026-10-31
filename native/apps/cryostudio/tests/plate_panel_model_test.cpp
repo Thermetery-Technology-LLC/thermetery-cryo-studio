@@ -44,11 +44,11 @@ int main() {
           "E16: method edit persists default policy while retaining manual voxel size");
     const auto unavailable = plateDiscretizationPresentation(state.plate.discretization);
     check(unavailable.canSolve && !unavailable.uniformControls && unavailable.notice &&
-          unavailable.notice->find("executes on CPU") != std::string::npos &&
+           unavailable.notice->find("CPU and Vulkan f64 GPU") != std::string::npos &&
           unavailable.notice->find("three channel phases") != std::string::npos &&
           unavailable.notice->find("Frozen pool/bath") != std::string::npos &&
           unavailable.notice->find("TEC remains unsupported") != std::string::npos,
-          "E16: Adaptive discloses CPU execution and supported/unsupported compositions");
+           "E16: Adaptive discloses CPU/GPU execution and supported/unsupported compositions");
     check(state.undoPlateEdit() && !state.plate.discretization && state.plate.voxelSize == 0.0017,
           "E16: method control participates in normal undo");
     check(state.redoPlateEdit() && state.plate.discretization &&

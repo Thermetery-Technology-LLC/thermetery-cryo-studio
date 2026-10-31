@@ -23,7 +23,7 @@ struct AdaptiveStationCacheStats {
 // Identical immutable physical stations may share a preparation. Results retain
 // resolution NotChecked; fixed mesh is not proof of an adaptive target/error bound.
 // Uniform stations use the existing simulatePlate call unchanged. backend remains
-// caller-owned and is used only by that legacy path.
+// caller-owned; prepared Adaptive stations retain its shared execution handle.
 PlateLoopStationEvaluator makeFixedMeshPlateStationEvaluator(
     const PlateLoopSpec&, conduction::ConductionBackend* backend = nullptr,
     const PlateLoopCancelFn& cancelled = {},

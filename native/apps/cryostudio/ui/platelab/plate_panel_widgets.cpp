@@ -25,7 +25,52 @@ void endCardGroup(ImU32 borderColor) {
   ImGui::EndGroup();
   const ImVec2 mn = ImGui::GetItemRectMin();
   const ImVec2 mx = ImGui::GetItemRectMax();
-  ImGui::GetWindowDrawList()->AddRect(mn, mx, borderColor, 6.0f * cryostudio::ui::uiScale());
+  const bool standardBorder = borderColor == kBorder;
+  const float us = cryostudio::ui::uiScale();
+  ImGui::GetWindowDrawList()->AddRect(mn, mx,
+      standardBorder ? IM_COL32(0x4f, 0x6c, 0x88, 255) : borderColor,
+      6.0f * us, 0, (standardBorder ? 1.25f : 1.0f) * us);
+}
+
+ObjectCard::ObjectCard(const char* id, const std::string& title, bool nested) : nested_(nested) {
+  const float us = cryostudio::ui::uiScale();
+  ImGui::Dummy(ImVec2(0, (nested ? 3.0f : 6.0f) * us));
+  ImGui::BeginGroup();
+  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2((nested ? 8.0f : 10.0f) * us, 7.0f * us));
+  const ImU32 body = nested ? IM_COL32(0x19, 0x27, 0x36, 255) : IM_COL32(0x15, 0x20, 0x2d, 255);
+  ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, nested ? IM_COL32(0x2c, 0x42, 0x55, 255) : IM_COL32(0x2a, 0x46, 0x60, 255));
+  ImGui::PushStyleColor(ImGuiCol_TableBorderStrong, IM_COL32(0x64, 0x8b, 0xa7, 255));
+  ImGui::PushStyleColor(ImGuiCol_TableBorderLight, IM_COL32(0x42, 0x5f, 0x77, 255));
+  ImGui::PushStyleColor(ImGuiCol_TableRowBg, body);
+  ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, body);
+  tableOpen_ = ImGui::BeginTable(id, 1, ImGuiTableFlags_BordersOuter | ImGuiTableFlags_RowBg |
+      ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings);
+  if (tableOpen_) {
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    ImGui::TableNextColumn();
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    ImGui::TextWrapped("%s", title.c_str());
+    ImGui::PopStyleColor();
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+  }
+}
+
+ObjectCard::~ObjectCard() {
+  if (tableOpen_) ImGui::EndTable();
+  ImGui::EndGroup();
+  const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+  const float us = cryostudio::ui::uiScale();
+  if (tableOpen_) {
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRect(mn, mx, IM_COL32(0x64, 0x8b, 0xa7, 255), 3.0f * us, 0, 1.5f * us);
+    draw->AddLine(ImVec2(mn.x + 1.5f * us, mn.y + 2.0f * us),
+        ImVec2(mn.x + 1.5f * us, mx.y - 2.0f * us),
+        nested_ ? IM_COL32(0x82, 0xa6, 0xc0, 255) : IM_COL32(0x53, 0xd7, 0xf0, 255), 3.0f * us);
+  }
+  ImGui::PopStyleColor(5);
+  ImGui::PopStyleVar();
+  ImGui::Dummy(ImVec2(0, (nested_ ? 5.0f : 9.0f) * us));
 }
 
 // .pl-panel h3 / .pl-field > label: both render as small muted text (11-12px --muted in the

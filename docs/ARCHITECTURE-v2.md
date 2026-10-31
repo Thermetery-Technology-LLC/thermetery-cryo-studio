@@ -521,3 +521,15 @@ revision/sequence-scoped preparation, progress, cancellation and publication; th
 derive solver observables or reinterpret old results against a revised model. Prepared geometry
 is neutral preview data, not a solved result. CAD load commands use authored geometry and history,
 independently of either the manual voxel grid or the display raster.
+
+### E16 GPU execution follow-up
+
+`ConductionBackend::adaptiveExecution()` supplies an owned optional CSR executor, separate from
+the Uniform stencil interface. `DiffusionInput.execution` is runtime ownership only and is
+excluded from authored JSON and physical fingerprints. The executor uploads the actual
+eliminated HMM system, runs f64 Jacobi-PCG with fixed reductions/chunks, and returns a candidate.
+The shared host path certifies its true residual and reconstructs the physical field. Actual
+backend/device/fallback data is published with that field. Pool/channel/loop iteration and
+fixed-mesh transient/replay preserve the shared handle; a backend preference reset cannot
+invalidate a retained run. The private Vulkan function table coexists with the window device;
+process-global volk loading remains forbidden in conduction.

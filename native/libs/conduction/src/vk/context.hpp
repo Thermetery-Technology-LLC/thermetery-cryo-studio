@@ -73,6 +73,8 @@ enum class CgKernel : int {
   StencilGf,         // cg_stencil_gf.comp        — q = A·p, per-face
   InitResidualGf,    // cg_init_residual_gf.comp  — r = b − A·x, per-face
   TrueResidualGf,    // cg_true_residual_gf.comp  — (b − A·x)² partials, per-face
+  CsrMatvec,         // generic SPD CSR matvec / honest residual (no uniform stencil or MG)
+  CsrScalar,         // guarded PCG scalars / deterministic residual restart
   Count
 };
 inline constexpr int kCgKernelCount = static_cast<int>(CgKernel::Count);
@@ -199,6 +201,10 @@ class CgContext {
   // build-baked default (CRYO_SPV_DIR_DEFAULT).
   static std::unique_ptr<CgContext> create(std::string& reason, const std::string& spvDir = {});
 
+  // Builds the additional CSR pipelines; ordinary Uniform creation keeps its existing shader set.
+  static std::unique_ptr<CgContext> createCsr(std::string& reason,const std::string& spvDir = {});
+  VkDeviceSize maxStorageBufferRange() const { return maxStorageBufferRange_; }
+
   ~CgContext();
   CgContext(const CgContext&) = delete;
   CgContext& operator=(const CgContext&) = delete;
@@ -241,7 +247,9 @@ class CgContext {
 
  private:
   CgContext() = default;
+  static std::unique_ptr<CgContext> createImpl(std::string&,const std::string&,bool csr);
 
+  VkDeviceSize maxStorageBufferRange_{0};
   VkFns fns_{};
   VkInstance instance_{VK_NULL_HANDLE};
   VkPhysicalDevice physical_{VK_NULL_HANDLE};

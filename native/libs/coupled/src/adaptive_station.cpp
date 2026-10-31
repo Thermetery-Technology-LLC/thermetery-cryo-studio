@@ -37,6 +37,7 @@ struct Cache {
       if(!plate::canRebindAdaptivePlate(entry.authored,input))continue;
       if(!entry.prepared) {
         entry.prepared=plate::prepareAdaptivePlate(entry.authored,*entry.authored.discretization->adaptive,cancelled);
+        if(entry.prepared->ok())entry.prepared->diffusion.execution=backend?backend->adaptiveExecution():nullptr;
         if(stats){++stats->preparations;if(entry.prepared->diffusion.mesh)stats->meshes.emplace_back(entry.stationId,entry.prepared->diffusion.mesh->fingerprint);}
       }
       if(!entry.prepared->ok())return entry.prepared->refusal.value_or(refusal("E16_PREPARATION_INVALID","Fixed-mesh station preparation failed."));

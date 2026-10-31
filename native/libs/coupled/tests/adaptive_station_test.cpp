@@ -1,4 +1,5 @@
 #include "cryo/coupled/adaptive_station.hpp"
+#include "cryo/adaptive_diffusion.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 
@@ -10,6 +11,28 @@ using namespace cryo;
 namespace {
 int failures=0;
 void check(bool good,const char* text){if(!good){++failures;std::cerr<<"FAIL: "<<text<<'\n';}}
+struct ExecutionStats {size_t solves{0},requests{0},uniformSolves{0};};
+class RecordingExecution final:public conduction::adaptive::DiffusionExecutionBackend {
+ public:
+  explicit RecordingExecution(std::shared_ptr<ExecutionStats> stats):stats_(std::move(stats)){}
+  conduction::adaptive::DiffusionLinearResult solve(const conduction::adaptive::DiffusionCsr& csr,
+      const conduction::adaptive::DiffusionLimits&,double target,const std::function<bool()>&)override {
+    ++stats_->solves;check(!csr.rhs.empty()&&target>0,"station executor receives assembled physical free equations");
+    conduction::adaptive::DiffusionLinearResult result;result.status=conduction::adaptive::DiffusionStatus::NotConverged;
+    result.message="Recording executor requests CPU fallback";return result;
+  }
+ private:std::shared_ptr<ExecutionStats> stats_;
+};
+class RecordingBackend final:public conduction::ConductionBackend {
+ public:
+  std::shared_ptr<ExecutionStats> stats=std::make_shared<ExecutionStats>();
+  std::shared_ptr<RecordingExecution> execution=std::make_shared<RecordingExecution>(stats);
+  conduction::ConductionSolution solve(const conduction::ConductionProblem&,int)override {++stats->uniformSolves;return {};}
+  const char* kind()const override{return "gpu";}
+  const std::string& fallbackReason()const override{return reason_;}
+  std::shared_ptr<conduction::adaptive::DiffusionExecutionBackend> adaptiveExecution()override {++stats->requests;return execution;}
+ private:std::string reason_;
+};
 PlateSimInput plate() {
   PlateSimInput p;p.mesh=plate::makeBoxMesh({0,0,0},{0.008,0.008,0.008});p.material={"Copper",390};
   p.hCoolant=500;p.Tcoolant=300;p.wettedMode=WettedMode::AllExceptBase;
@@ -40,7 +63,8 @@ PlateSimInput channelPlate() {
 }
 int main() {
   auto spec=loop();auto stats=std::make_shared<coupled::AdaptiveStationCacheStats>();
-  const auto evaluate=coupled::makeFixedMeshPlateStationEvaluator(spec,nullptr,{},stats);
+  RecordingBackend backend;
+  const auto evaluate=coupled::makeFixedMeshPlateStationEvaluator(spec,&backend,{},stats);
   check(stats->preparations==0,"factory is lazy: loop validation precedes physical preparation");
   auto in=spec.branches[0].stations[0].input;const auto first=evaluate(in,tables());
   check(first.ok&&first.adaptive,"first fixed-mesh real station solves");
@@ -49,6 +73,8 @@ int main() {
   const auto second=evaluate(in,tables());check(second.ok&&second.adaptive,"same physical station rebinds reservoir and rectangle power");
   if(!second.ok&&second.error)std::cerr<<*second.error<<'\n';
   check(stats->preparations==1&&stats->evaluations==2,"multiple operating points prepare exactly one immutable mesh");
+  check(backend.stats->requests==1&&backend.stats->solves==2&&backend.stats->uniformSolves==0,
+        "fixed station attaches owned executor once and rebinds it across operating points");
   if(first.adaptive&&second.adaptive){check(first.adaptive->meshFingerprint==second.adaptive->meshFingerprint,"operating-point probes retain frozen mesh identity");
     check(first.adaptive->physicalFingerprint!=second.adaptive->physicalFingerprint,"accepted boundary/power provenance changes while mesh stays fixed");
     check(second.adaptive->resolution==AdaptiveResolutionState::NotChecked&&second.adaptive->levels.empty(),"fixed station mesh never earns an unchecked resolution target badge");
@@ -70,7 +96,8 @@ int main() {
   const auto production=coupled::runPlateLoop(spec,tables());check(production.ok,"production plate-loop door routes adaptive station through fixed mesh");
   auto series=loop();series.branches[0].stations={{"channel-first",channelPlate()},{"channel-second",channelPlate()}};
   auto seriesStats=std::make_shared<coupled::AdaptiveStationCacheStats>();
-  const auto channelSeries=coupled::runPlateLoopWith(series,tables(),coupled::makeFixedMeshPlateStationEvaluator(series,nullptr,{},seriesStats));
+  RecordingBackend channelBackend;
+  const auto channelSeries=coupled::runPlateLoopWith(series,tables(),coupled::makeFixedMeshPlateStationEvaluator(series,&channelBackend,{},seriesStats));
   check(channelSeries.ok,"real series-channel seam carries pressure/enthalpy through fixed adaptive station meshes");
   if(!channelSeries.ok&&channelSeries.error)std::cerr<<*channelSeries.error<<'\n';
   if(channelSeries.ok){const auto& stations=channelSeries.branches[0].stations;check(stations.size()==2&&stations[0].plate.adaptive&&stations[1].plate.adaptive,
@@ -78,6 +105,8 @@ int main() {
     check(stations[1].inlet.pressure<stations[0].inlet.pressure&&stations[1].inlet.enthalpy>stations[0].inlet.enthalpy,
       "single fixed-pressure liquid table supports the existing pressure-loss / sensible-enthalpy station march");
     check(seriesStats->preparations==1,"structurally identical physical stations share immutable prepared geometry after full checks");}
+  check(channelBackend.stats->requests==1&&channelBackend.stats->solves>2&&channelBackend.stats->uniformSolves==0,
+        "every actual channel closure iteration inherits the station's owned executor");
   spec.secondary=SecondaryLoopSpec{};spec.secondary->sink.kind=SinkKind::EvaporatorUA;
   spec.secondary->sink.UA=20;spec.secondary->sink.Tsat=295;
   // A temperature-dependent capacity and finite load force actual repeated

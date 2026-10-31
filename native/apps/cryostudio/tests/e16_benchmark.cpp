@@ -163,13 +163,14 @@ int main(int argc,char** argv) {
   try {
     const std::string name=argc>1?argv[1]:"sample-e0",method=argc>2?argv[2]:"adaptive";
     auto input=workload(name);
-    const bool automatic=method=="auto-default" || method=="auto-balanced";
+    const bool gpu=method=="gpu" || method=="gpu-auto";
+    const bool automatic=method=="auto-default" || method=="auto-balanced" || method=="gpu-auto";
     if(automatic) {
-      input.discretization->adaptive->minCellSize=method=="auto-default"?.00025:.0005;
+      input.discretization->adaptive->minCellSize=method=="auto-balanced"?.0005:.00025;
       input.discretization->adaptive->maxCells=600000;
     }
     if(method=="uniform" || method=="reference") {input.discretization.reset();input.voxelSize=method=="reference"?.0005:.001;}
-    else if(!automatic && method!="adaptive" && method!="cancel" && method!="dof-budget" && method!="mesh-budget")throw std::runtime_error("unknown method");
+    else if(!automatic && !gpu && method!="adaptive" && method!="cancel" && method!="dof-budget" && method!="mesh-budget")throw std::runtime_error("unknown method");
     if(method=="mesh-budget")input.discretization->adaptive->maxCells=1;
     const auto inputJson=cryostudio::canonicalPlateInputJson(input);
     Json evidence={{"schema","e16-benchmark-1"},{"workload",name},{"method",method},
@@ -179,10 +180,11 @@ int main(int argc,char** argv) {
       {"executionScope",automatic?"public simulatePlate; actual outer adaptive refinement, completed levels and termination evidence":
           input.discretization?"public prepareAdaptivePlate + solveDiffusion + publishAdaptivePlate; one fixed mesh, no automatic resolution loop":"public simulatePlate; legacy Uniform, one CPU thread"}};
     const auto start=Clock::now();
+    auto gpuBackend=gpu?cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu,1):nullptr;
     auto result=std::make_shared<cryo::PlateSimResult>();
     Json times;
     if(automatic) {
-      *result=cryo::plate::simulatePlate(input,std::nullopt);
+      *result=cryo::plate::simulatePlate(input,std::nullopt,gpuBackend.get());
       evidence["adaptiveStageLimit"]="Only total automatic-path time is measured here; fixed-mesh stage profiles are separate runs.";
       if(result->adaptive)evidence["resources"]={{"solidLeaves",result->adaptive->cells.size()},
           {"dofs",result->adaptive->dofs},{"completedLevels",result->adaptive->levels.size()},
@@ -192,10 +194,14 @@ int main(int argc,char** argv) {
       const auto preparing=Clock::now();auto prep=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
       times["prepareGeometryAndAssignments"]=ms(preparing,Clock::now());
       if(prep.ok()) {
+        if(gpuBackend)prep.diffusion.execution=gpuBackend->adaptiveExecution();
         if(method=="dof-budget")prep.diffusion.limits.maxDofs=1;
         bool cancelled=false;std::vector<std::pair<ad::DiffusionStage,Clock::time_point>> stages;
         auto solved=ad::solveDiffusion(prep.diffusion,[&]{return cancelled;},[&](ad::DiffusionStage stage){stages.push_back({stage,Clock::now()});if(method=="cancel" && stage==ad::DiffusionStage::Assembly)cancelled=true;});
-        for(size_t i=1;i<stages.size();++i)times[stageName(stages[i-1].first)]=ms(stages[i-1].second,stages[i].second);
+        for(size_t i=1;i<stages.size();++i) {
+          const auto* key=stageName(stages[i-1].first);
+          times[key]=(times.contains(key)?times[key].get<double>():0)+ms(stages[i-1].second,stages[i].second);
+        }
         evidence["diffusionStatus"]=static_cast<int>(solved.status);
         evidence["resources"]={{"partitionLeaves",prep.partition?prep.partition->cells.size():0},
             {"solidLeaves",prep.diffusion.mesh->cells.size()},{"faces",prep.diffusion.mesh->faces.size()},
@@ -219,6 +225,7 @@ int main(int argc,char** argv) {
     if(argc>3){std::ofstream file(argv[3]);file<<evidence.dump(2)<<'\n';if(!file)throw std::runtime_error("could not write evidence");}
     else std::cout<<evidence.dump(2)<<'\n';
     const bool expectedRefusal=method=="cancel"||method=="dof-budget"||method=="mesh-budget";
+    if(gpu && (!result->adaptive || result->adaptive->executionBackend!="gpu"))return 3;
     return result->ok!=expectedRefusal?0:1;
   } catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 2;}
 }

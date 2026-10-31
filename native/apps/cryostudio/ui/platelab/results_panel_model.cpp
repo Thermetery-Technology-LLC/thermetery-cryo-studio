@@ -277,6 +277,8 @@ PlateResultsView presentPlateResults(
         "Discretization evidence only; this does not validate coolant correlations or the physical model."));
     view.main.push_back(row("Adaptive algorithm", field.algorithmVersion));
     view.main.push_back(row("Adaptive execution", field.executionBackend));
+    if(field.executionDevice)view.main.push_back(row("Compute device",*field.executionDevice));
+    if(field.executionFallbackReason)view.main.push_back(row("Execution fallback",*field.executionFallbackReason));
   }
 
   // D-V6-5: critical-severity warnings on a SUCCESSFUL result ride a banner near the headline.

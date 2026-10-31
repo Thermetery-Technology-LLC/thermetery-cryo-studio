@@ -305,3 +305,38 @@ that last visual step is not claimed as passed. Authoritative legacy loading and
 retained-Uniform fallback have passing automated coverage, while earlier dated journeys cover
 live method switching/undo/save/reopen. Exact artifact/pass scope is in the status ledger and
 `releases/e16-qualification-653ed77/reports/live-smoke-scope.json`.
+
+## Editor boundary follow-up — 2026-11-01
+
+The follow-up working tree based on `d05a571cbc1d7cde92cdda9b24c9d9de14345ceb` adds reusable
+variable-height object cards to the native editor. Distinct filled headers, padded body fills,
+strong outlines, accent edges and spacing separate individual surface loads and source bodies;
+regions, contact-stack controls and active TEC settings use nested cards. IHS and geometry-binding
+review groups have explicit frames, and imported CAD bodies retain a framed list with row lines.
+Stable card IDs are independent of editable object names. Existing mutation commands/history
+remain in place. Outer Plate Sim/Refrigerant/Results frames also use a brighter default outline;
+explicit warning colors retain their previous treatment.
+
+The long valid-Adaptive capability paragraph is now collapsed under Capabilities and limits.
+Policy refusals remain visible. Backend selection/device/fallback wording is owned by the GPU
+integration and was not replaced with a CPU-only claim by this styling change.
+
+Root coordinated the successful all-target build (`native/build/dev-w64devkit/e16-gpu-build.log`)
+and the final app rebuild including outer frames. The inspected executable SHA-256 was
+`1fc278cdc9610fa1673174a4f43e03fd037d64ae1969f4888396b492d3b40421`.
+Actual rendering showed clearly separated adjacent surface-load cards and a body card containing
+its hotspot region, with all region fields wrapping inside the nested boundary. Source duplicate
+and a complete Ctrl+Z undo returned the CAD footprint/card state without a table-ID failure.
+The layout-only fixture was not solved or treated as a qualified physical composition.
+
+Native Sky captures are preserved locally (the capture API returned JPEG):
+
+- `native/build/dev-w64devkit/e16-ui-cards-loads.jpg`
+- `native/build/dev-w64devkit/e16-ui-cards-regions.jpg`
+
+These are real application captures, not generated mockups or visual goldens. The window remained
+1283 by 831 pixels; the attempted narrower resize did not take effect, so no narrower-window pass
+is claimed. Expanded TEC/contact/IHS states were not separately live exercised in this interval.
+Human input was detected during the remaining interaction. Automated input stopped and PID 28996
+was left available untouched. An actual in-app Adaptive GPU solve was therefore not performed or
+claimed here; its worker/coexist/CLI qualification is recorded separately by the GPU owner.

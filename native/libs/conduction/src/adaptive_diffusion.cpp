@@ -344,6 +344,26 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
   const double rhsNorm=norm2(r);
   const double tolerance=std::max(limits.absoluteTolerance,limits.relativeTolerance*rhsNorm);
   if(!std::isfinite(rhsNorm) || !std::isfinite(tolerance))return fail(DiffusionStatus::Invalid,"Residual scaling not representable.");
+  bool deviceComplete=false;
+  if(in.execution) {
+    if(observe)observe(DiffusionStage::Solve);
+    const auto candidate=in.execution->solve(out.system,limits,tolerance,cancel);
+    if(stopped() || candidate.status==DiffusionStatus::Cancelled)
+      return fail(DiffusionStatus::Cancelled,"Adaptive GPU execution cancelled.");
+    if(candidate.status==DiffusionStatus::Complete) {
+      if(candidate.freeTemperature.size()!=ne || candidate.iterations>limits.maxIterations ||
+          !std::all_of(candidate.freeTemperature.begin(),candidate.freeTemperature.end(),[](double value){return std::isfinite(value);}))
+        return fail(DiffusionStatus::Invalid,"Adaptive GPU returned an invalid free-temperature field.");
+      auto residual=multiply(out.system,candidate.freeTemperature);
+      for(size_t i=0;i<ne;++i)residual[i]=out.system.rhs[i]-residual[i];
+      const double checked=norm2(residual);
+      if(std::isfinite(checked) && checked<=tolerance) {
+        x=candidate.freeTemperature;out.iterations=candidate.iterations;out.residual=checked;
+        out.executionBackend="gpu";out.executionDevice=candidate.deviceName;deviceComplete=true;
+      } else out.executionFallbackReason="Adaptive GPU candidate did not meet the independently checked true residual; retried on CPU.";
+    } else out.executionFallbackReason=candidate.message.empty()?"Adaptive GPU execution unavailable; retried on CPU.":candidate.message;
+  }
+  if(!deviceComplete) {
   for(size_t i=0;i<ne;++i)z[i]=r[i]/diagonal[i];
   direction=z;
   double rz=dot(r,z);
@@ -381,6 +401,7 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
   r=std::move(ax);norm=out.residual;
   for(size_t i=0;i<ne;++i)z[i]=r[i]/diagonal[i];
   direction=z;rz=dot(r,z);
+  }
   }
   if(observe)observe(DiffusionStage::Publication);
   std::vector<double> temperatures=prescribed;
