@@ -16,6 +16,7 @@
 find_package(Threads REQUIRED)
 
 add_library(cryo_conduction STATIC
+  src/adaptive_mesh.cpp
   src/assemble.cpp
   src/faces.cpp
   src/cg_cpu.cpp
@@ -57,6 +58,12 @@ if(CRYO_BUILD_TESTS)
     cryo_target_warnings(${name})
     cryo_fp_strict(${name})
   endfunction()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/adaptive_mesh_test.cpp")
+    cryo_add_conduction_test(adaptive_mesh_test tests/adaptive_mesh_test.cpp)
+    add_test(NAME "cpu::adaptive_mesh" COMMAND adaptive_mesh_test)
+    set_tests_properties("cpu::adaptive_mesh" PROPERTIES LABELS "cpu;adaptive")
+  endif()
 
   # Analytic anchors (1-D column + slab) — label cpu.
   cryo_add_conduction_test(conduction_anchor_test tests/conduction_anchor_test.cpp)
