@@ -1,7 +1,7 @@
 // ============================================================================================
 // cryo/app/loadmap.hpp — load-map editor: pure layout + interaction state machine.
 //
-// [F]-OWNED CONTRACT (E3/N7.0). 1:1 behavioral port of
+// Native authoring model, originally ported from
 // src/ui/platelab/loadMapModel.ts — the NON-RENDERING half of LoadMapEditor.tsx, split per
 // D-E3-1 (the N6 canvas precedent): everything here is
 // ctest-able without a window; apps/cryostudio/ui/platelab/loadmap_editor.cpp paints it with
@@ -22,7 +22,7 @@
 // consequence, preserved verbatim: updateNodeData marks the cycle stale even when the total
 // (hence Q) is unchanged — dragging a source on a linked plate re-flags a fresh solve.
 // UX batch (E4/P1.4): multi-select (ctrl toggle, marquee, rigid group drag with the
-// anchor-snapped delta), typed x/y/w/d commits, remove-reindex — same web file, verbatim.
+// continuous delta), exact typed x/y/w/d commits, and remove-reindex.
 // ============================================================================================
 #pragma once
 
@@ -109,6 +109,10 @@ std::vector<LoadMapPaintRect> loadMapPaintPlan(
 /// (loadMapModel.CLICK_EPS_MM).
 inline constexpr double kClickEpsMm = 0.5;
 
+/// Classify native pointer gestures in screen pixels, independent of authored model scale.
+bool loadMapDragPastThreshold(double startXmm, double startYmm, double currentXmm,
+                             double currentYmm, double pixelsPerMm, double thresholdPixels);
+
 enum class DragMode : uint8_t { Move, Resize };
 
 struct DragMember {
@@ -118,7 +122,7 @@ struct DragMember {
 
 /// Mirror of the web DragState ref (UX batch). startX/startY are SVG mm at pointer-down;
 /// `orig` is the GRABBED rect's copy taken at pointer-down (resize math and the group-move
-/// snap anchor are orig-relative — never incremental). members = the rects a Move
+/// movement are orig-relative — never incremental). members = the rects a Move
 /// translates: the grabbed rect alone, or the whole selection when the grab is a member of
 /// a >1 selection (each with its own pointer-down copy). moved flips once the pointer
 /// reaches kClickEpsMm (Euclidean, INCLUSIVE — web `>=`) from start and never unflips.
@@ -196,13 +200,10 @@ std::set<int> reindexAfterRemove(const std::set<int>& selected, int idx);
 void beginDrag(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, int idx,
                DragMode mode, bool ctrl, double pointerXmm, double pointerYmm);
 
-/// Pointer-move while dragging (loadMapModel.dragSources): the full replacement sources array for the
-/// current pointer, updating drag.moved. nullopt when there is no drag or drag.idx >=
-/// sources.size() (the web dead-drag guard). dxM = fromMm(px − startX), dyM = −fromMm(py −
-/// startY) (svg y down, plate y up). Resize (drag.idx only): w = clamp(snapM(orig.w + dxM),
-/// kSnapM, max(kSnapM, plateW − orig.x)), d alike with plateD/orig.y. Move: rigid
-/// translation of every member by groupMoveDelta(orig, members' origs, dxM, dyM) — member
-/// idx >= size skipped, power/label ride along from each member's orig.
+/// Full replacement sources array at the pointer, updating drag.moved. No implicit snap.
+/// Resize edits the grabbed rect within the plate bounds and ignores nonpositive sizes.
+/// Move translates every captured member rigidly by groupMoveDelta; current metadata survives.
+/// Missing drag, invalid index or nonfinite pointer returns nullopt.
 std::optional<std::vector<cryo::HeatSourceRect>> dragSources(
     LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, double pointerXmm,
     double pointerYmm, double plateW, double plateD);
@@ -226,10 +227,8 @@ void moveMarquee(LoadMapUiState& st, double pointerXmm, double pointerYmm);
 void endMarquee(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources,
                 double Dmm, double pointerXmm, double pointerYmm);
 
-/// Typed-geometry commit (loadMapModel.withTypedGeom): `valueMm` in mm, snapped + clamped EXACTLY
-/// like the drag path — X: x = clamp(snapM(fromMm(mm)), 0, max(0, plateW − w)); Y alike with
-/// plateD/d; W: w = clamp(snapM(fromMm(mm)), kSnapM, max(kSnapM, plateW − x)); D alike with
-/// plateD/y. Returns the replacement array; idx out of range ⇒ nullopt.
+/// Exact typed geometry in mm, bounded to the plate. No grid floor or quantization.
+/// Nonpositive sizes keep their previous value; invalid index/nonfinite input returns nullopt.
 enum class GeomField : uint8_t { X, Y, W, D };
 std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
     const std::vector<cryo::HeatSourceRect>& sources, int idx, GeomField f, double valueMm,
@@ -263,13 +262,13 @@ RectSlabClass classifyRectSlab(const cryo::HeatSourceRect& s,
 cryo::IhsBlockSpec defaultIhsBlock(const std::vector<cryo::HeatSourceRect>& sources, double plateW,
                                    double plateD);
 
-/// Typed footprint edit (mm) to the slab, snap+clamp to the plate like withTypedGeom.
+/// Exact typed slab footprint in mm, bounded to the plate like withTypedGeom.
 cryo::IhsBlockSpec withIhsBlockGeom(cryo::IhsBlockSpec block, GeomField f, double valueMm,
                                     double plateW, double plateD);
 /// Center the existing footprint on the plate while preserving w/d/thickness. Oversized extents
 /// land at the corresponding minimum corner (zero), matching the editor's clamp convention.
 cryo::IhsBlockSpec centerIhsBlock(cryo::IhsBlockSpec block, double plateW, double plateD);
-/// Slab-thickness edit (mm, min 0.1 mm floor).
+/// Exact positive finite slab thickness in mm; invalid input keeps the previous value.
 cryo::IhsBlockSpec withIhsBlockThickness(cryo::IhsBlockSpec block, double thicknessMm);
 
 /// Store one IHS-only edit and advance the plate input revision exactly once. Combined
@@ -302,15 +301,13 @@ std::string nextFreeBodyId(const std::vector<cryo::SourceBodySpec>& bodies);
 /// never hold one: applySourceBodies normalizes on every write.
 std::vector<cryo::SourceBodySpec> normalizeBodyIds(std::vector<cryo::SourceBodySpec> bodies);
 
-/// The body "+ Add body" seeds: w = d = min(0.02, plate), h = 2 mm, centered+snapped
-/// (max(0, snapM((plate − w)/2)) — NO upper clamp, withAddedSource verbatim), power 100, material
-/// absent (inherit), id nextFreeBodyId.
+/// Default body: up to 20 mm square, 2 mm tall, centered exactly on the plate, 100 W,
+/// inherited material and nextFreeBodyId.
 cryo::SourceBodySpec defaultSourceBody(const std::vector<cryo::SourceBodySpec>& bodies,
                                        double plateW, double plateD);
 
-/// Typed geometry commit (mm). X/Y/W/D are EXACTLY withIhsBlockGeom (snap → clamp, in that
-/// order); H is clamped to [1e-4, 0.05] m and is deliberately NOT snapped — the 0.5 mm editor
-/// grid is a footprint convention, and a 0.3 mm die would otherwise be unauthorable.
+/// Exact typed body geometry in mm. The footprint stays inside the plate; positive finite
+/// height has no UI cap or floor. The solver owns allocation limits and thin-body warnings.
 cryo::SourceBodySpec withBodyGeom(cryo::SourceBodySpec body, BodyGeomField f, double valueMm,
                                   double plateW, double plateD);
 
@@ -318,9 +315,9 @@ cryo::SourceBodySpec withBodyGeom(cryo::SourceBodySpec body, BodyGeomField f, do
 /// extents land at the min corner).
 cryo::SourceBodySpec centerSourceBody(cryo::SourceBodySpec body, double plateW, double plateD);
 
-/// Duplicate: TILE RIGHT when it fits — x' = snapM(x + w + 2 mm) while x' + w ≤ plateW (dies sit
+/// Duplicate: tile right with a 2 mm gap when it fits (dies sit
 /// side by side on a tray, so a +2/+2 diagonal copy would overlap the original and be dropped by
-/// the engine with SOURCE_BODY_OVERLAP) — else the rect +2/+2 rule, snap-clamped. The id is
+/// the engine with SOURCE_BODY_OVERLAP); otherwise offset 2 mm within bounds. The id is
 /// "{id} copy", made unique by appending " 2", " 3"… . The copy of a component body is an
 /// analytic box at the source's extent (a tagged copy would claim the same voxels and always be
 /// refused as SOURCE_BODY_OVERLAP), and its region ids are re-qualified under the copy's id and
@@ -434,10 +431,8 @@ void beginBodyDrag(LoadMapUiState& st, const std::vector<cryo::SourceBodySpec>& 
                    double pointerXmm, double pointerYmm);
 
 /// Pointer-move while dragging a body: the full replacement array, updating bodyDrag.moved.
-/// nullopt without a drag or past the dead-drag guard (idx >= bodies.size()). dxM =
-/// fromMm(px − startX), dyM = −fromMm(py − startY) (svg y down, plate y up); x =
-/// clamp(snapM(orig.x + dxM), 0, max(0, plateW − w)), y alike — the dragSources Move math for a
-/// one-member group.
+/// Continuous body translation from the pointer-down snapshot, within plate bounds.
+/// SVG y points down; plate y points up. Invalid index/nonfinite pointer returns nullopt.
 std::optional<std::vector<cryo::SourceBodySpec>> dragBody(
     LoadMapUiState& st, const std::vector<cryo::SourceBodySpec>& bodies, double pointerXmm,
     double pointerYmm, double plateW, double plateD);
@@ -455,15 +450,13 @@ void endBodyDrag(LoadMapUiState& st);
 std::string uniqueSourceLabel(const std::vector<cryo::HeatSourceRect>& sources,
                               const std::string& base);
 
-/// loadMapModel.withAddedSource: w=min(0.01, plateW), d=min(0.01, plateD), centered+snapped
-/// (max(0, snapM((plateW−w)/2)) — note NO upper clamp, verbatim), power 100,
-/// label "src {n+1}" — the next number up when a surviving source already carries it (the web's
-/// count-only label collides after a delete). Caller selects the new last index.
+/// Add a source up to 10 mm square, centered exactly on the plate, power 100 W.
+/// Assigns the next free "src N" label. Caller selects the last index.
 std::vector<cryo::HeatSourceRect> withAddedSource(std::vector<cryo::HeatSourceRect> sources,
                                                   double plateW, double plateD);
 
 /// loadMapModel.withDuplicatedSource: copy of sources[idx] offset +2 mm on both axes
-/// (snap+clamp like Move), label "{label} copy" ("{label} copy 2", … when taken) — or NO label
+/// (bounded like Move, preserving precision), label "{label} copy" ("{label} copy 2", … when taken) — or NO label
 /// when the original has none (verbatim: undefined, not "src N copy"). Caller selects the new
 /// last index.
 std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSourceRect> sources,

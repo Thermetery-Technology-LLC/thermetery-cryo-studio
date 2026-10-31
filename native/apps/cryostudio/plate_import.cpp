@@ -3,6 +3,7 @@
 // ============================================================================================
 #include "plate_import.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -17,10 +18,20 @@
 
 namespace cryostudio {
 
-bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std::string& error) {
+bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std::string& error,
+                      bool acceptLegacyBindings) {
+  const bool legacy = !app.plate.rawImport && !app.plate.mesh;
+  const auto savedBodies = app.plate.sourceBodies;
+  const auto savedImport = app.plate.meshImport;
   std::ifstream file(stlPath, std::ios::binary);
   if (!file) {
     error = "cannot open stl: " + stlPath;
+    return false;
+  }
+  std::error_code sizeError;
+  const auto bytesOnDisk = std::filesystem::file_size(stlPath, sizeError);
+  if (sizeError || bytesOnDisk > cryo::app::kMaxGeometryFileBytes) {
+    error = "STL cannot be read or exceeds the 512 MiB safety limit.";
     return false;
   }
   const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)),
@@ -38,9 +49,26 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
   // for plate_e2e_cli / transient_cli / window_staging — still landed the struct identity -z.
   // Mirror geometry_panel.cpp:59-73 EXACTLY: compute the keepSettings test AppState runs
   // internally (app_state.cpp:1630) BEFORE the call, so we know whether this landing is fresh.
-  const bool keepSettings =
+  const bool keepSettings = app.plate.rawImport != nullptr ||
       (app.plate.expectedMeshName.has_value() && *app.plate.expectedMeshName == fileName) ||
       (app.plate.meshName.has_value() && *app.plate.meshName == fileName);
+  if (!cryo::app::validProjectMesh(mesh, error)) return false;
+  const bool hasSavedBindings = !savedImport.hiddenBodies.empty() ||
+      std::any_of(savedBodies.begin(), savedBodies.end(), [](const auto& body) { return body.component.has_value(); });
+  if (acceptLegacyBindings && legacy && hasSavedBindings) {
+    // Validate the prospective component slots before changing AppState, its history,
+    // revision counters, or pending review. Invalid migration is an atomic failure.
+    const auto componentCount = cryo::plate::splitComponents(mesh).size();
+    auto validIndex = [&](int index) { return index >= 0 && static_cast<std::size_t>(index) < componentCount; };
+    for (int index : savedImport.hiddenBodies) if (!validIndex(index)) {
+      error = "Cannot accept legacy bindings: a saved hidden component index is missing.";
+      return false;
+    }
+    for (const auto& body : savedBodies) if (body.component && !validIndex(*body.component)) {
+      error = "Cannot accept legacy bindings: source body \"" + body.id + "\" names a missing component.";
+      return false;
+    }
+  }
   app.importPlateMesh(std::make_shared<cryo::TriangleMesh>(std::move(mesh)), fileName);
   // Only when importPlateMesh itself reset to identity settings above; a design carrying a
   // saved meshImport for this mesh name (e.g. validation/designs/cpu-evap-import.design.json,
@@ -51,6 +79,15 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
     cryo::app::MeshImportSettings next = app.plate.meshImport;
     next.loadFace = cryo::app::LoadFace::NegY;
     app.setMeshImport(next);
+  }
+  if (acceptLegacyBindings && legacy && hasSavedBindings) {
+    // Explicit migration consent, never inferred from a filename.
+    app.plate.sourceBodies = savedBodies;
+    app.setMeshImport(savedImport);
+    for (const auto& body : savedBodies) app.resolveGeometryBinding(body.id);
+    app.resolveGeometryBinding("");
+    app.refreshSourceBodyGeometry();
+    app.plate.geometryImportNotice = "Legacy component indices explicitly accepted for migration. Save this project to embed its geometry.";
   }
   error.clear();
   return true;

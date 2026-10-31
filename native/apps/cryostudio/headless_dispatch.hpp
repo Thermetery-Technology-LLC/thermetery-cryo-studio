@@ -14,6 +14,8 @@ namespace cryostudio {
 
 enum class HeadlessCommand {
   WorkshopSmoke,
+  SurfaceSmoke,
+  PreviewBenchmark,
   FieldDump,
   Surface3dDump,
   LegacyPlateAsync,

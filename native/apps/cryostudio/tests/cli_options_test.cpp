@@ -67,13 +67,14 @@ int main() {
         {"cryostudio", "--plate-use-sample", "--run-plate", "--dump-plate-json", "plate.json",
          "--check-input-vs-lower", "--plate-async", "--plate-backend", "gpu",
          "--plate-demo", "plate-design.json", "--view3d", "0", "--import-stl", "cad.stl",
-         "--check-plate-mesh", "66x66x79,0.1"});
+         "--check-plate-mesh", "66x66x79,0.1", "--accept-legacy-bindings", "--save-plate-project", "embedded.json"});
     check(o.plateUseSample && o.runPlateHeadless && o.plateAsync, "plate switches parsed");
     check(o.checkInputVsLower && o.dumpPlateJson == "plate.json", "plate gates parsed");
     check(o.plateBackend == "gpu" && o.plateDemo == "plate-design.json", "plate mode parsed");
     check(o.view3d == -1, "view3d zero normalizes to full-solid sentinel");
     check(o.importStl == "cad.stl" && o.checkPlateMesh == "66x66x79,0.1",
           "mesh import gates parsed");
+    check(o.acceptLegacyBindings && o.savePlateProject == "embedded.json", "explicit legacy migration and embedded save parsed");
   }
 
   {
@@ -150,5 +151,11 @@ int main() {
     check(ignored.openPath.empty(), "unknown and missing-operand flags remain ignored");
   }
 
+  {
+    const auto surface = parse({"cryostudio", "--surface-smoke"});
+    const auto benchmark = parse({"cryostudio", "--plate-preview-benchmark"});
+    check(surface.surfaceSmoke && !surface.previewBenchmark, "surface smoke flag parses independently");
+    check(benchmark.previewBenchmark && !benchmark.surfaceSmoke, "preview benchmark flag parses independently");
+  }
   return failures == 0 ? 0 : 1;
 }

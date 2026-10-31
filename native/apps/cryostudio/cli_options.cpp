@@ -141,6 +141,10 @@ Options parseArgs(int argc, char** argv) {
       if (o.view3d == 0) o.view3d = -1;
     } else if (std::strcmp(argv[i], "--import-stl") == 0 && i + 1 < argc) {
       o.importStl = argv[++i];
+    } else if (std::strcmp(argv[i], "--accept-legacy-bindings") == 0) {
+      o.acceptLegacyBindings = true;
+    } else if (std::strcmp(argv[i], "--save-plate-project") == 0 && i + 1 < argc) {
+      o.savePlateProject = argv[++i];
     } else if (std::strcmp(argv[i], "--check-plate-mesh") == 0 && i + 1 < argc) {
       o.checkPlateMesh = argv[++i];
     } else if (std::strcmp(argv[i], "--dump-workshop") == 0 && i + 1 < argc) {
@@ -161,6 +165,10 @@ Options parseArgs(int argc, char** argv) {
       o.ws.checkRouteSpec = argv[++i];
     } else if (std::strcmp(argv[i], "--ws-smoke") == 0) {
       o.wsSmoke = true;
+    } else if (std::strcmp(argv[i], "--surface-smoke") == 0) {
+      o.surfaceSmoke = true;
+    } else if (std::strcmp(argv[i], "--plate-preview-benchmark") == 0) {
+      o.previewBenchmark = true;
     }
   }
   return o;

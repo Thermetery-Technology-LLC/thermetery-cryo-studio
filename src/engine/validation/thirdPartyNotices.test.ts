@@ -1,7 +1,7 @@
 /// <reference types="node" />
 /**
  * Fixture-tree self-test for scripts/generate-third-party-notices.mjs
- * (docs/legal/license-posture.md §5, action 5).
+ * (docs/legal/license-posture.md).
  *
  * Builds a tiny fake project root under the OS temp dir for each case — a
  * native/third_party/MANIFEST.json plus license-text files — then runs the

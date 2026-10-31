@@ -72,7 +72,8 @@ class DesignFile {
   /// The plate section keys the native app models (material/hCoolant/TcoolantMode/
   /// TcoolantManual/wettedMode/floodLevel/floodVaporH/voxelSize/load/meshName), if a plate
   /// object was present. meshImport (v5) is app-layer state — the app patches/reads it via
-  /// the document; design_lower never consumes it (geometry is not persisted).
+  /// the document. Optional native plate.geometry is read at the app/standalone lowering seams;
+  /// the core document preserves its geometry and unknown extensions without reifying meshes.
   struct PlateView {
     bool present{false};
     std::optional<PlateMaterial> material;

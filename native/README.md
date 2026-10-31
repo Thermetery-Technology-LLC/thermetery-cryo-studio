@@ -1,9 +1,9 @@
 # Cryo Studio — native (Track C)
 
-The native implementation is the closed C++20/Vulkan/Dear ImGui desktop product together with its
+The native implementation is the open-source C++20/Vulkan/Dear ImGui desktop app together with its
 thermodynamic, cycle, CHT, and validation libraries. It reads web-authored v5 design files,
 preserves unmodelled document keys, and owns its physics, performance work, and feature roadmap
-independently from the open web core.
+independently from the web app.
 As of Cryo Studio 0.8.0 (`fbbb33f`), the native app, cycle, plate, and E10 SLHX components are
 shipped.
 
@@ -14,7 +14,7 @@ Everything here is offline after clone **except CoolProp** (one git submodule; s
 ```
 native/
   CMakeLists.txt        options, third_party, shaders, apps, tests
-  CMakePresets.json     dev-w64devkit{,-debug}, ci-msvc, ci-gcc
+  CMakePresets.json     local Windows and Linux presets, ci-msvc, ci-gcc
   cmake/
     toolchain-w64devkit.cmake   GCC + Ninja from $CRYO_TOOLCHAIN_ROOT
     Warnings.cmake              -Wall -Wextra -Werror (ours), -w (third_party), fp-strict
@@ -23,7 +23,7 @@ native/
     CoolProp.cmake              submodule static lib (EIGEN_MPL2_ONLY, third_party warnings off)
   third_party/          vendored deps + MANIFEST.json (CoolProp is a submodule)
   shaders/              *.comp + compiled/*.comp.spv (glslang 16.3.0, --target-env vulkan1.2)
-  libs/                 core / props / cycle / conduction / plate / app
+  libs/                 core / props / cycle / conduction / plate / coupled / app
   apps/
     smoke/              headless Vulkan and shader smoke checks
     cryostudio/         native desktop application
@@ -78,10 +78,10 @@ The target is only built when `CRYO_BUILD_COOLPROP=ON` **and** `CRYO_BUILD_TESTS
 `cryo_test_support` for the golden loaders/comparators and the cycle/props libs for the solve).
 
 ```powershell
-# from a configured build tree (add -DCRYO_BUILD_COOLPROP=ON at configure time)
+# from native/ after configuring and building dev-w64devkit-full
 $env:CRYO_VALIDATION_DIR = "$PWD\..\validation"   # or rely on the baked default
-.\build\dev-w64devkit\apps\cryoparity\cryoparity.exe --backend cpu --check-determinism
-.\build\dev-w64devkit\apps\cryoparity\cryoparity.exe --backend gpu --check-determinism
+.\build\dev-w64devkit-full\apps\cryoparity\cryoparity.exe --backend cpu --check-determinism
+.\build\dev-w64devkit-full\apps\cryoparity\cryoparity.exe --backend gpu --check-determinism
 ```
 
 Options: `--backend cpu|gpu` (default `cpu`), `--out <path>` (default
@@ -139,7 +139,7 @@ Recompile manually:
 
 ## CI (see `.github/workflows/ci.yml`)
 
-The workflow is `workflow_dispatch` only and runs one non-blocking Windows portability job:
+The workflow is `workflow_dispatch` only. It includes web checks and one non-blocking Windows portability job:
 
 - **native-msvc** (`ci-msvc` preset): `windows-latest` with preinstalled MSVC. It compiles the
   native targets and runs `ctest -LE gpu`, catching MSVC portability failures that the local

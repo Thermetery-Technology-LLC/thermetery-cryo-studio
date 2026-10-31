@@ -471,7 +471,7 @@ describe('parseDesignFile persisted-section presence', () => {
 
   it('E13 (D-E13-19): sourceBodies / interfaces / loop round-trip preserve-but-ignore in the writer slot', () => {
     // An inlined copy of the two-die P1 design fixture's `sourceBodies` + `interfaces` arrays (the
-    // closed-source native app authors and executes these; the web only carries them), plus a
+    // native app authors and executes these; the web only carries them), plus a
     // loop-of-plates card and an UNKNOWN key inside a body that the web must NOT interpret away.
     const sourceBodies = [
       {
@@ -543,7 +543,7 @@ describe('parseDesignFile persisted-section presence', () => {
     expect(design.plate.sourceBodiesRaw).toEqual(sourceBodies);
     expect(design.plate.interfacesRaw).toEqual(interfaces);
     expect(design.plate.loopRaw).toEqual(loop);
-    // Emitted in the closed-source native app's writer order: after `ihsBlock` (itself after
+    // Emitted in the native app's writer order: after `ihsBlock` (itself after
     // `load`), then sourceBodies → interfaces → loop, before `transient` and before `meshName`.
     const at = (key: string) => json.indexOf(`"${key}"`);
     expect(at('sourceBodies')).toBeGreaterThan(at('ihsBlock'));

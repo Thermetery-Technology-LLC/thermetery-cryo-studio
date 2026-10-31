@@ -1126,21 +1126,41 @@ fluid, such as IPA, regular water, or custom fluid with set params."*
 - **Preconditions recorded:** the CoolProp submodule is not checked out in this clone; the
   toolchain is at `C:\cryo-toolchain` (CLAUDE.md says `D:`); no Node on the box.
 
-## Amendment 2026-10-31 — E16 adaptive Cartesian backend direction
+## Amendment 2026-10-31 — native CAD authoring and durable projects
 
-The owner selected adaptive Cartesian discretization as the production direction, with an
-explicit Uniform/manual override retaining the existing voxel solver and user-selected size.
-The execution sketch is recorded in [PLAN-E16-kickoff.md](PLAN-E16-kickoff.md), decisions
-D-E16-1 through D-E16-15 and phases α through θ. Implementation is not started; the
-native-first sequence and algorithm choices require the stated qualification gates.
-Status/evidence lives in [e16-adaptive-cartesian-status.md](design/e16-adaptive-cartesian-status.md).
+The native CAD experience now owns optional embedded STL geometry inside v5 projects,
+revision-aware component identity, explicit review of uncertain source-body mappings and hidden
+components, and grouped Plate Lab undo/redo. The design and validation surface are recorded in
+`docs/design/native-cad-document.md`. Exact geometry retains names, material/power associations,
+visibility and import transforms across filenames and triangle/component reorderings. Changed or
+missing components require explicit remapping instead of silent reassignment or an automatic
+analytic-body solve. The app and standalone lowering restore saved geometry without an external
+STL and refuse unresolved revisions. Legacy web v5 designs and document extensions remain
+readable/preserved. STEP and a CAD kernel are outside this landing; the web engine is unchanged.
 
-Existing designs with no new mode retain uniform execution and absent-field byte behavior.
-Physical assignments outlive meshes; changes from Adaptive to Uniform are explicit. Geometry,
-coarse/fine conservation and consistency, deterministic refinement, coolant exchange and
-fixed-mesh transient qualification are separate gates. STEP import and full CFD are not implied.
-Phase η establishes engineering readiness; phase θ owns UI integration and workflow acceptance.
-The [UI code audit](design/e16-ui-adaptation.md) identifies concrete consumers and task gates
-against CAD PR #83. Shared UI/backend contracts start in α and field adapters accompany γ, ε
-and ζ; θ is not a postponement of all UI work. Both η and θ must pass before the Adaptive
-default is promoted for supported new projects.
+The same batch adds cursor-anchored zoom, pan, standard/orthographic views, physical-resolution
+Plate Lab rendering with an explicit scale control, a draggable world-space ruler, direct
+load/region selection and editing, and continuous precision authoring. It removes the forced
+0.5 mm snap and audited UI-only limits while keeping engine allocation guards. Interaction
+decisions are in `docs/design/native-cad-interaction.md`; command evidence is in
+`docs/design/native-cad-status.md`.
+
+## Amendment 2026-10-31 — GPU-resident native Plate Lab preview
+
+The owner's sample-plate dragging report exposed CPU rasterization behind the native Vulkan
+window. The interactive CAD, thermal surface and temperature relief previews now render from
+persistent device-local geometry on the window's GPU. Camera frames update uniforms without
+rebuilding meshes or uploading full images. Cached geometry/history/placement data remove
+additional repeated CPU work during navigation. Physical framebuffer resolution stays the
+default. CPU headless rendering and thermal solver arithmetic remain unchanged. Architecture,
+failure handling and residency/performance gates are in `docs/design/native-plate-gpu-preview.md`;
+local results are appended to `docs/design/native-cad-status.md`.
+## Amendment 2026-10-31 — open-source web and native
+
+The owner has superseded the closed-native product decision: both implementations are open
+source. The 2026-08-04 retirement of cross-engine mirror discipline and the per-engine
+compatibility, determinism, validation and architecture rules remain in force. The owner confirmed Apache License 2.0 for both implementations; the project grant and
+copyright notice are in `LICENSE` and `NOTICE`. The remote root `LICENSE.txt` is retained
+and contains Apache HTTP Server notices. Third-party components retain their own licenses. The earlier web-only export
+and its proprietary boundary are historical, not the publication model for this repository.
+See `docs/legal/license-posture.md` for the current distribution and notice paths.

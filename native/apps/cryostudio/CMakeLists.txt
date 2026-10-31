@@ -45,6 +45,8 @@ add_executable(cryostudio
   slhx_check_cli.cpp
   coolant_table_cli.cpp
   plate_visualization.cpp
+  plate_surface_scene.cpp
+  plate_preview_benchmark.cpp
   gpu_window.cpp
   field_texture.cpp
   solver_thread.cpp
@@ -71,6 +73,9 @@ add_executable(cryostudio
   ui/platelab/loadmap_editor.cpp
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
+  ui/platelab/viewport_edit_model.cpp
+  ui/platelab/ruler_model.cpp
+  ui/platelab/ruler_overlay.cpp
   ui/platelab/viewport_image_draw.cpp
   ui/platelab/slice_heightfield.cpp
   ui/platelab/streamlines.cpp
@@ -311,6 +316,21 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::streamlines" COMMAND cryostudio_streamlines_test)
   set_tests_properties("cryostudio::streamlines" PROPERTIES LABELS "cpu;app")
 
+  add_executable(cryostudio_plate_surface_scene_test
+    tests/plate_surface_scene_test.cpp plate_surface_scene.cpp render3d.cpp
+    ui/platelab/slice_heightfield.cpp ui/platelab/plate_viewport_model.cpp)
+  target_include_directories(cryostudio_plate_surface_scene_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_surface_scene_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_plate_surface_scene_test)
+  cryo_fp_strict(cryostudio_plate_surface_scene_test)
+  add_test(NAME "cryostudio::plate_surface_scene" COMMAND cryostudio_plate_surface_scene_test)
+  set_tests_properties("cryostudio::plate_surface_scene" PROPERTIES LABELS "cpu;app")
+
+  add_test(NAME "gpu::plate_surface_renderer" COMMAND cryostudio --surface-smoke)
+  set_tests_properties("gpu::plate_surface_renderer" PROPERTIES LABELS "gpu;app" SKIP_RETURN_CODE 125)
+  add_test(NAME "gpu::plate_preview_residency" COMMAND cryostudio --plate-preview-benchmark)
+  set_tests_properties("gpu::plate_preview_residency" PROPERTIES LABELS "gpu;app" SKIP_RETURN_CODE 125 TIMEOUT 180)
+
   # Section-slice + streamlines CROSS-ENGINE byte-parity gate, NATIVE half (section-slice review
   # math MINOR-3 / ui MINOR-2): rebuilds the shared fixture generated from the web modules
   # (src/ui/platelab/sliceStreamlines.parity.json — the same file
@@ -345,6 +365,31 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_render3d_test)
   add_test(NAME "cryostudio::render3d" COMMAND cryostudio_render3d_test)
   set_tests_properties("cryostudio::render3d" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_ruler_model_test
+    tests/ruler_model_test.cpp ui/platelab/ruler_model.cpp)
+  target_include_directories(cryostudio_ruler_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  cryo_target_warnings(cryostudio_ruler_model_test)
+  cryo_fp_strict(cryostudio_ruler_model_test)
+  add_test(NAME "cryostudio::ruler_model" COMMAND cryostudio_ruler_model_test)
+  set_tests_properties("cryostudio::ruler_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_viewport_edit_model_test
+    tests/viewport_edit_model_test.cpp ui/platelab/viewport_edit_model.cpp)
+  target_include_directories(cryostudio_viewport_edit_model_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_viewport_edit_model_test PRIVATE cryo_core)
+  cryo_target_warnings(cryostudio_viewport_edit_model_test)
+  cryo_fp_strict(cryostudio_viewport_edit_model_test)
+  add_test(NAME "cryostudio::viewport_edit_model" COMMAND cryostudio_viewport_edit_model_test)
+  set_tests_properties("cryostudio::viewport_edit_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_import_test tests/plate_import_test.cpp plate_import.cpp)
+  target_include_directories(cryostudio_plate_import_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_import_test PRIVATE cryo_app cryo_plate cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_plate_import_test)
+  cryo_fp_strict(cryostudio_plate_import_test)
+  add_test(NAME "cryostudio::plate_import" COMMAND cryostudio_plate_import_test)
+  set_tests_properties("cryostudio::plate_import" PROPERTIES LABELS "cpu;app")
 
   # E14/M5: the pre-solve 3-D pick model (ray-triangle over CadSurfaceRef, owner attribution, the
   # plate-local u/v readout, the z-cutoff refusal). ImGui-free; links cryo_plate for the STL
@@ -876,11 +921,11 @@ if(CRYO_BUILD_TESTS)
   # N8 e2e gesture gate: the pinned --ws-e2e-dump script (real interaction machine) must
   # reproduce the COMMITTED fixture byte-for-byte, twice (determinism), and the fixture must
   # round-trip through the document-preserving save path. EXISTS-guarded on the fixture.
-  if(EXISTS "${CRYO_VALIDATION_DIR}/designs/native-workshop-edited.design.json")
+  if(EXISTS "${PROJECT_SOURCE_DIR}/tests/fixtures/native-workshop-edited-precision.design.json")
     add_test(NAME "cryostudio::workshop_e2e"
              COMMAND "${CMAKE_COMMAND}"
                      "-DEXE=$<TARGET_FILE:cryostudio>"
-                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/native-workshop-edited.design.json"
+                     "-DFIXTURE=${PROJECT_SOURCE_DIR}/tests/fixtures/native-workshop-edited-precision.design.json"
                      "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/ws_e2e_1.json"
                      "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/ws_e2e_2.json"
                      "-DRT=${CMAKE_CURRENT_BINARY_DIR}/ws_e2e_rt.json"
@@ -921,7 +966,7 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::component_authoring_input"
     COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-authoring.design.json"
       --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
-      --check-input-vs-lower)
+      --accept-legacy-bindings --check-input-vs-lower)
   set_tests_properties("cryostudio::component_authoring_input" PROPERTIES LABELS "cpu;app")
 
   # E14/M4 assembly gate: the same design + STL solved at 1 and 64 CPU threads (byte-compared),
@@ -946,7 +991,7 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::component_no_plate_refusal"
     COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-no-plate.design.json"
       --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
-      --run-plate)
+      --accept-legacy-bindings --run-plate)
   set_tests_properties("cryostudio::component_no_plate_refusal" PROPERTIES
     LABELS "cpu;app"
     PASS_REGULAR_EXPRESSION "hidden or tagged as a source body, so no plate geometry remains"
@@ -957,7 +1002,7 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::component_no_plate_refusal_transient"
     COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-no-plate.design.json"
       --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
-      --run-transient --transient-duration 5 --transient-dtmax 1)
+      --accept-legacy-bindings --run-transient --transient-duration 5 --transient-dtmax 1)
   set_tests_properties("cryostudio::component_no_plate_refusal_transient" PROPERTIES
     LABELS "cpu;app"
     PASS_REGULAR_EXPRESSION "transient: beginRunPlate returned nullopt: Every visible imported component is hidden or tagged as a source body, so no plate geometry remains"

@@ -20,6 +20,7 @@
 #include "bath_fluids.hpp"  // cryo::plate::bathFluidUsesTable (libs/plate/src, reached via CMake)
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/project_file_io.hpp"
 #include "cryo/app/compile.hpp"  // compileGraph (v0.5 --plate-coupled: graph → SystemSpec)
 #include "cryo/conduction.hpp"
 #include "cryo/plate/design_lower.hpp"
@@ -67,10 +68,24 @@ int runPlateE2eCommand(const Options& opts) {
 
   if (!opts.importStl.empty()) {
     std::string importError;
-    if (!importStlIntoApp(app, opts.importStl, importError)) {
+    if (!importStlIntoApp(app, opts.importStl, importError, opts.acceptLegacyBindings)) {
       std::fprintf(stderr, "plate-e2e: import-stl: %s\n", importError.c_str());
       return 1;
     }
+  }
+
+  if (!opts.savePlateProject.empty()) {
+    if (!app.plate.rawImport && !app.plate.mesh) {
+      std::fprintf(stderr, "plate-e2e: no geometry to embed; import an STL or supply sample geometry\n");
+      return 1;
+    }
+    std::string saveError;
+    if (!cryo::app::saveDesignFileAtomic(app, opts.savePlateProject, saveError)) {
+      std::fprintf(stderr, "plate-e2e: cannot save embedded project: %s\n", saveError.c_str());
+      return 1;
+    }
+    if (!opts.runPlateHeadless && !opts.checkInputVsLower && !opts.plateAsync &&
+        opts.dumpPlateJson.empty() && !opts.plateCoupled && !opts.runPlateLoop && opts.dumpPlateLoopJson.empty()) return 0;
   }
 
   if (!opts.checkPlateMesh.empty()) {
@@ -339,7 +354,9 @@ int runPlateE2eCommand(const Options& opts) {
       return 1;
     }
     cryo::DesignFile design;
-    const cryo::DesignOpenResult opened = design.open(designBytes);
+    // Import may have remapped component indices. Compare the post-match authored document,
+    // then independently derive its raw geometry below; original stale indices are not inputs.
+    const cryo::DesignOpenResult opened = design.open(opts.importStl.empty() ? designBytes : app.serializeDesign());
     if (!opened.ok) {
       std::fprintf(stderr, "plate-e2e: lower open: %s\n", opened.error.c_str());
       return 1;

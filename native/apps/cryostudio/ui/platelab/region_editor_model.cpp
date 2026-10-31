@@ -23,8 +23,8 @@ cryo::HeatRegionSpec clampRegion(cryo::HeatRegionSpec r, const cryo::SourceBodyS
   double* pos[] = {&r.x, &r.y, &r.z};
   double* size[] = {&r.w, &r.d, &r.h};
   for (int a = 0; a < 3; ++a) {
-    const double floor = std::min(a == 2 ? 0.0001 : cryo::app::kSnapM, lim[a]);
-    *size[a] = std::clamp(*size[a], std::max(0.0, floor), std::max(0.0, lim[a]));
+    // Exact positive extents are resolved by the solver grid.
+    *size[a] = std::min(*size[a], std::max(0.0, lim[a]));
     *pos[a] = bounded(*pos[a], lim[a] - *size[a]);
   }
   return r;
@@ -46,6 +46,7 @@ constexpr const char* kPlanRefusal =
 void selectPlacementTool(RegionEditorState& editor, PlacementTool tool) {
   editor.tool = tool;
   editor.dragStart.reset();
+  editor.dragMoved = false;
   editor.message.clear();
 }
 
@@ -55,10 +56,11 @@ bool placementEscapeCancels(bool escapePressed, bool viewportFocusedOrHovered,
 }
 
 void clampPlacementFields(RegionEditorState& editor) {
-  editor.power = std::max(0.0, editor.power);
-  editor.widthMm = std::max(0.1, editor.widthMm);
-  editor.heightMm = std::max(0.1, editor.heightMm);
-  editor.thicknessMm = std::max(0.1, editor.thicknessMm);
+  if (!std::isfinite(editor.power) || editor.power < 0) editor.power = 0;
+  // Invalid drafts recover to defaults; valid submillimetre values remain exact.
+  if (!std::isfinite(editor.widthMm) || editor.widthMm <= 0) editor.widthMm = 5;
+  if (!std::isfinite(editor.heightMm) || editor.heightMm <= 0) editor.heightMm = 5;
+  if (!std::isfinite(editor.thicknessMm) || editor.thicknessMm <= 0) editor.thicknessMm = 1;
 }
 
 OrbitDrag placementOrbitDrag(bool viewCanOrbit, bool armed, bool leftDragging,
@@ -80,7 +82,7 @@ const char* placementClickRefusal(PlacementTool tool, const CadRayHit& hit,
 
 PlacementGesture placementGesture(const CadRayHit& start, const CadRayHit& end,
     const Pick3dOwner& startOwner, const Pick3dOwner& endOwner,
-    double defaultWidthMm, double defaultHeightMm) {
+    double defaultWidthMm, double defaultHeightMm, bool screenDragged) {
   PlacementGesture out;
   if (!start.hit || !end.hit || start.dir < 0 || end.dir != start.dir ||
       startOwner.kind != endOwner.kind || startOwner.index != endOwner.index ||
@@ -90,9 +92,10 @@ PlacementGesture placementGesture(const CadRayHit& start, const CadRayHit& end,
   const auto axes = loadFaceInPlaneAxes(start.dir);
   const double du = std::abs(end.point[axes[0]] - start.point[axes[0]]) * 1000;
   const double dv = std::abs(end.point[axes[1]] - start.point[axes[1]]) * 1000;
-  if (du >= 0.5 || dv >= 0.5) {
+  if (screenDragged) {
     out.dragged = true;
-    out.widthMm = std::max(0.5, du); out.heightMm = std::max(0.5, dv);
+    out.widthMm = du > 0 ? du : defaultWidthMm;
+    out.heightMm = dv > 0 ? dv : defaultHeightMm;
     for (const int a : axes) out.point[a] = (start.point[a] + end.point[a]) * 0.5;
   }
   return out;
@@ -112,7 +115,7 @@ std::array<Vec3,2> loadGestureProbePoints(const PlacementGesture& gesture,
     for (auto& point:points) point[axes[a]]=std::clamp(point[axes[a]],low,high);
   }
   // Keep each CAD hit's normal coordinate: a recessed/occluded surface still fails the
-  // first-solid agreement check even when the in-plane rectangle has snapped to the grid.
+  // first-solid agreement check with exact in-plane authoring coordinates.
   return points;
 }
 
@@ -130,14 +133,14 @@ cryo::HeatRegionSpec withRegionGeom(cryo::HeatRegionSpec r, RegionGeomField fiel
                                     double valueMm, const cryo::SourceBodySpec& body) {
   if (!std::isfinite(valueMm)) return r;
   const int f = static_cast<int>(field), a = f % 3;
+  if (f < 0 || f > 5) return r;
   double* pos[] = {&r.x, &r.y, &r.z};
   double* size[] = {&r.w, &r.d, &r.h};
   const double lim = extent(body)[a];
-  const double v = a == 2 ? valueMm * 0.001 : cryo::app::snapM(valueMm * 0.001);
+  const double v = valueMm * 0.001;
   if (f < 3) *pos[a] = bounded(v, lim - *size[a]);
-  else *size[a] = std::clamp(v, std::min(lim, a == 2 ? 0.0001 : cryo::app::kSnapM),
-                                std::max(std::min(lim, a == 2 ? 0.0001 : cryo::app::kSnapM),
-                                         lim - *pos[a]));
+  else if (v > 0 && std::isfinite(lim) && lim - *pos[a] > 0)
+    *size[a] = std::min(v, lim - *pos[a]);
   return r;
 }
 
@@ -146,7 +149,9 @@ cryo::HeatRegionSpec regionFromPick(const cryo::SourceBodySpec& body, int dir,
                                     double widthMm, double heightMm, double thicknessMm,
                                     double power) {
   cryo::HeatRegionSpec r;
-  if (dir < 0 || dir > 5) return r;
+  if (dir < 0 || dir > 5 || !std::isfinite(widthMm) || widthMm <= 0 ||
+      !std::isfinite(heightMm) || heightMm <= 0 ||
+      !std::isfinite(thicknessMm) || thicknessMm <= 0) return r;
   const auto axes = loadFaceInPlaneAxes(dir);
   const int normal = dir / 2;
   const Vec3 center{point[0] - datum[0] - body.x, point[1] - datum[1] - body.y,
@@ -155,12 +160,9 @@ cryo::HeatRegionSpec regionFromPick(const cryo::SourceBodySpec& body, int dir,
   size[axes[0]] = widthMm * 0.001;
   size[axes[1]] = heightMm * 0.001;
   size[normal] = thicknessMm * 0.001;
-  size[0] = cryo::app::snapM(size[0]);
-  size[1] = cryo::app::snapM(size[1]);
   Vec3 pos{};
   for (int a = 0; a < 3; ++a) {
     pos[a] = center[a] - size[a] * 0.5;
-    if (a != 2) pos[a] = cryo::app::snapM(pos[a]);
   }
   const bool highLocal = normal == 2 ? dir % 2 == 0 : dir % 2 != 0;
   // Retain a stepped component's actual clicked depth, rather than jumping to its bbox face.
@@ -194,11 +196,11 @@ std::vector<cryo::HeatRegionSpec> withDuplicatedRegion(
   if (index >= regions.size()) return regions;
   auto r = regions[index];
   r.id = uniqueCopy(regions, r.id);
-  const double tile = cryo::app::snapM(r.x + r.w + 0.002);
+  const double tile = r.x + r.w + 0.002;
   if (tile + r.w <= body.w) r.x = tile;
   else {
-    r.x = bounded(cryo::app::snapM(r.x + 0.002), body.w - r.w);
-    r.y = bounded(cryo::app::snapM(r.y + 0.002), body.d - r.d);
+    r.x = bounded(r.x + 0.002, body.w - r.w);
+    r.y = bounded(r.y + 0.002, body.d - r.d);
   }
   regions.push_back(r);
   return regions;
@@ -206,12 +208,14 @@ std::vector<cryo::HeatRegionSpec> withDuplicatedRegion(
 
 cryo::HeatSourceRect loadFromPick(int dir, const Vec3& point, const Vec3& datum,
                                  double widthMm, double heightMm, double power) {
-  const auto axes = loadFaceInPlaneAxes(dir);
   cryo::HeatSourceRect r;
-  r.w = std::max(cryo::app::kSnapM, cryo::app::snapM(widthMm * 0.001));
-  r.d = std::max(cryo::app::kSnapM, cryo::app::snapM(heightMm * 0.001));
-  r.x = cryo::app::snapM(point[axes[0]] - datum[axes[0]] - r.w * 0.5);
-  r.y = cryo::app::snapM(point[axes[1]] - datum[axes[1]] - r.d * 0.5);
+  if (dir < 0 || dir > 5 || !std::isfinite(widthMm) || widthMm <= 0 ||
+      !std::isfinite(heightMm) || heightMm <= 0) return r;
+  const auto axes = loadFaceInPlaneAxes(dir);
+  r.w = widthMm * 0.001;
+  r.d = heightMm * 0.001;
+  r.x = point[axes[0]] - datum[axes[0]] - r.w * 0.5;
+  r.y = point[axes[1]] - datum[axes[1]] - r.d * 0.5;
   r.power = power;
   r.face = static_cast<cryo::LoadFaceDir>(std::clamp(dir, 0, 5));
   return r;
@@ -346,7 +350,7 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
     bool canPlaceRegion, bool canPlaceLoad) {
   PlacementCommit out;
   const auto gesture = placementGesture(start, end, editor.dragOwner, endOwner,
-                                        editor.widthMm, editor.heightMm);
+                                        editor.widthMm, editor.heightMm, editor.dragMoved);
   if (!releasedOverViewport || !gesture.valid) {
     out.message = "Placement cancelled: keep the drag on the same face.";
     return out;
@@ -360,6 +364,10 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
     out.region = regionFromPick(body, start.dir, gesture.point,
         sourceBodyRegionDatum(body, datum, components), gesture.widthMm, gesture.heightMm,
         editor.thicknessMm, editor.power);
+    if (!cryo::plate::heatRegionGeometryValid(out.region)) {
+      out.message = "Region not placed: dimensions and power must be finite and valid.";
+      return out;
+    }
     out.region.id.clear();  // applyHeatRegions' normalizeRegionIds assigns the next free id
     if (!canPlaceRegion) return {};  // no store to write to: claim nothing was added
     out.kind = PlacementCommit::Kind::Region;
@@ -503,13 +511,8 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
     }
     return true;
   };
-  // Copied from voxelize.cpp augmentGridForIhs / augmentGridForBodies (their total-cell cap test
-  // and ceil(extent / dx) layer counts) until libs/plate exports them, so a passive preview
-  // rejects an allocation before the engine's own augmentation makes it. The engine refuses the
-  // grown grid only for bodies WITH regions (GRID_CAP_EXCEEDED_AFTER_AUGMENT); its IHS arm and its
-  // region-less body arm run no such cap, so for those this is the preview's own bound, stricter
-  // than the solve. testAugmentationCapsAgainstRealEngine pins the layer counts and the boundary
-  // against the engine and the region-bearing verdict outright.
+  // Match voxelize.cpp's total-cell cap and ceil(extent / dx) layer counts before allocating.
+  // Every engine augmentation also enforces these caps; the preview keeps its own explanation.
   const std::int64_t cap = std::min(maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
                                     cryo::plate::MAX_STRUCTURAL_CELLS);
   const std::int64_t columns = static_cast<std::int64_t>(preview.grid.nx) * preview.grid.ny;
@@ -536,7 +539,11 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
       refuse("Placement preview exceeds the total-cell cap after IHS augmentation.");
       return preview;
     }
-    auto slab = cryo::plate::augmentGridForIhs(preview.grid, *ihs);
+    auto slab = cryo::plate::augmentGridForIhs(preview.grid, *ihs, maxTotalCells, maxSolidCells);
+    if (slab.capExceeded) {
+      refuse("Placement preview exceeds the cell caps after IHS augmentation.");
+      return preview;
+    }
     preview.grid = std::move(slab.grid);
     preview.addedLayers = slab.addedLayers;
     preview.ihs = *ihs;
@@ -559,9 +566,8 @@ PlacementPreview buildPlacementPreview(const cryo::TriangleMesh& plateMesh,
     }
     bodyRefs.push_back(&body);
   }
-  // The legacy analytic-body engine path deliberately predates post-augmentation caps.
-  // A passive UI preview must still bound its allocation before entering that path. The
-  // component arm already performs its own bounded preflight, including mixed box bodies.
+  // Explain the analytic-body bound before calling the engine's allocation preflight.
+  // The component arm performs the same bounded preflight, including mixed box bodies.
   if (std::none_of(bodies.begin(), bodies.end(), [](const auto& b) { return b.component.has_value(); })) {
     for (const auto& body : bodies) {
       // copied from voxelize.cpp augmentGridForBodies: layers = max(1, ceil(h / dx)) per body
@@ -656,10 +662,10 @@ std::vector<PlacementQuad> placementQuads(
     const cryo::plate::VoxelGrid* placementGrid, const std::vector<int>* hiddenComponents,
     const std::vector<std::vector<std::int64_t>>* regionCells) {
   std::vector<PlacementQuad> out;
-  const auto box = [&](const Vec3& lo, const Vec3& hi, bool region) {
+  const auto box = [&](const Vec3& lo, const Vec3& hi, std::size_t bi, std::size_t ri) {
     for (int dir = 0; dir < 6; ++dir) {
       const auto axes = loadFaceInPlaneAxes(dir);
-      PlacementQuad q; q.region = region;
+      PlacementQuad q; q.region = true; q.bodyIndex = bi; q.regionIndex = ri; q.dir = dir;
       for (int corner = 0; corner < 4; ++corner) {
         q.points[corner] = lo;
         q.points[corner][dir / 2] = dir % 2 ? hi[dir / 2] : lo[dir / 2];
@@ -686,21 +692,23 @@ std::vector<PlacementQuad> placementQuads(
       const Vec3 lo{bounds[0][0] + b.x + r.x, bounds[0][1] + b.y + r.y,
                      datum[2] - r.z - r.h};
       const Vec3 hi{lo[0] + r.w, lo[1] + r.d, lo[2] + r.h};
-      box(lo, hi, true);
+      box(lo, hi, bi, ri);
     }
   }
   // A face load follows the engine's skyline, including recessed and stepped faces. Its
   // realized voxel faces are the tint; drawing on the global bbox would invent contact area.
   // No realized grid (the preview was refused): still draw each face load on the plate's bounding
   // box so a placed load never vanishes; the rectangle is the authored one, not the skyline.
-  for (const auto& r : sources) if (r.face && !placementGrid) {
-    const int dir = static_cast<int>(*r.face);
+  for (std::size_t si = 0; si < sources.size(); ++si) if (!placementGrid) {
+    const auto& r = sources[si];
+    const int dir = static_cast<int>(r.face.value_or(cryo::LoadFaceDir::NegZ));
+    if (dir < 0 || dir > 5) continue;
     const auto axes = loadFaceInPlaneAxes(dir);
     const Vec3 lo = bounds[0], hi = bounds[1];
     Vec3 base = lo;
     base[dir / 2] = dir % 2 ? hi[dir / 2] : lo[dir / 2];
     PlacementQuad q;
-    q.outlineOnly = true;
+    q.outlineOnly = true; q.sourceIndex = si; q.dir = dir;
     for (int corner = 0; corner < 4; ++corner) {
       q.points[corner] = base;
       const double u = (corner == 1 || corner == 2) ? r.w : 0.0;
@@ -710,8 +718,10 @@ std::vector<PlacementQuad> placementQuads(
     }
     out.push_back(q);
   }
-  for (const auto& r : sources) if (r.face && placementGrid) {
-    const int dir = static_cast<int>(*r.face);
+  for (std::size_t si = 0; si < sources.size(); ++si) if (placementGrid) {
+    const auto& r = sources[si];
+    const int dir = static_cast<int>(r.face.value_or(cryo::LoadFaceDir::NegZ));
+    if (dir < 0 || dir > 5) continue;
     const auto axes = loadFaceInPlaneAxes(dir);
     const auto& g = *placementGrid;
     const cryo::conduction::GridView view{g.nx,g.ny,g.nz,g.dx,&g.solid};
@@ -731,7 +741,7 @@ std::vector<PlacementQuad> placementQuads(
         previous=ijk;
         continue;
       }
-      PlacementQuad q;
+      PlacementQuad q; q.sourceIndex = si; q.dir = dir;
       for (int c = 0; c < 4; ++c) {
         for (int a=0;a<3;++a) q.points[c][a]=g.origin[a]+static_cast<double>(ijk[a])*g.dx;
         if (dir%2) q.points[c][dir/2]+=g.dx;
@@ -760,7 +770,7 @@ PlacementPreviewKey placementPreviewKey(const std::shared_ptr<const cryo::Triang
   if (hiddenComponents) key.hidden = *hiddenComponents;
   key.bodies.reserve(bodies.size());
   for (const auto& b : bodies)
-    key.bodies.push_back({b.component, {b.x, b.y, b.w, b.d, b.h}, !b.regions.empty()});
+    key.bodies.push_back({b.component, {b.x, b.y, b.w, b.d, b.h}});
   return key;
 }
 
@@ -780,14 +790,14 @@ bool samePlacementPreviewKey(const PlacementPreviewKey& a, const PlacementPrevie
   for (std::size_t i = 0; i < a.bodies.size(); ++i) {
     const auto& p = a.bodies[i];
     const auto& q = b.bodies[i];
-    if (p.component != q.component || p.hasRegions != q.hasRegions || !sameArray(p.box, q.box))
+    if (p.component != q.component || !sameArray(p.box, q.box))
       return false;
   }
   return true;
 }
 
 PlacementPreviewInputs makePlacementPreviewInputs(
-    const std::shared_ptr<const cryo::TriangleMesh>& owner, const cryo::TriangleMesh* mesh,
+    const std::weak_ptr<const cryo::TriangleMesh>& owner, const cryo::TriangleMesh* mesh,
     double voxelSize, const std::vector<cryo::SourceBodySpec>& bodies,
     const std::vector<cryo::TriangleMesh>* components, const std::vector<int>* hiddenComponents,
     std::optional<std::int64_t> maxTotalCells, std::optional<std::int64_t> maxSolidCells,
@@ -801,15 +811,34 @@ PlacementPreviewInputs makePlacementPreviewInputs(
   in.maxTotalCells = maxTotalCells;
   in.maxSolidCells = maxSolidCells;
   in.ihs = ihs;
-  in.key = placementPreviewKey(owner, mesh, voxelSize, bodies, hiddenComponents, maxTotalCells,
-                               maxSolidCells, ihs);
+  in.meshOwner = owner;
   return in;
 }
 
 const PlacementPreview* currentPlacementPreview(const PlacementPreviewCache& cache,
                                                 const PlacementPreviewInputs& in) {
-  return in.mesh && cache.grid && samePlacementPreviewKey(cache.key, in.key) ? cache.grid.get()
-                                                                              : nullptr;
+  if (!in.mesh || !cache.grid) return nullptr;
+  const auto& key = cache.key;
+  if (key.meshPtr != in.mesh || key.mesh.owner_before(in.meshOwner) ||
+      in.meshOwner.owner_before(key.mesh) || !sameValue(key.voxelSize, in.voxelSize) ||
+      key.maxTotalCells != in.maxTotalCells || key.maxSolidCells != in.maxSolidCells ||
+      key.ihs.has_value() != in.ihs.has_value()) return nullptr;
+  if (in.ihs) {
+    const auto& slab = *in.ihs;
+    const std::array<double, 5> dimensions{slab.x, slab.y, slab.w, slab.d, slab.thicknessMm};
+    if (!std::equal(dimensions.begin(), dimensions.end(), key.ihs->begin(), sameValue)) return nullptr;
+  }
+  if (in.hiddenComponents ? key.hidden != *in.hiddenComponents : !key.hidden.empty()) return nullptr;
+  const auto bodyCount = in.bodies ? in.bodies->size() : 0;
+  if (bodyCount != key.bodies.size()) return nullptr;
+  for (std::size_t i = 0; i < bodyCount; ++i) {
+    const auto& body = (*in.bodies)[i];
+    const auto& stored = key.bodies[i];
+    const std::array<double, 5> dimensions{body.x, body.y, body.w, body.d, body.h};
+    if (stored.component != body.component ||
+        !std::equal(dimensions.begin(), dimensions.end(), stored.box.begin(), sameValue)) return nullptr;
+  }
+  return cache.grid.get();
 }
 
 const PlacementPreview* ensurePlacementPreview(PlacementPreviewCache& cache,
@@ -819,7 +848,9 @@ const PlacementPreview* ensurePlacementPreview(PlacementPreviewCache& cache,
   cache.grid = std::make_shared<PlacementPreview>(buildPlacementPreview(
       *in.mesh, in.voxelSize, *in.bodies, in.components, in.hiddenComponents, in.maxTotalCells,
       in.maxSolidCells, in.ihs));
-  cache.key = in.key;
+  cache.key = placementPreviewKey(in.meshOwner.lock(), in.mesh, in.voxelSize, *in.bodies,
+      in.hiddenComponents, in.maxTotalCells, in.maxSolidCells, in.ihs);
+  ++cache.builds;
   // Tints and region counts follow the new grid even when the input revision did not move.
   cache.quadRevision.reset();
   cache.regionCellsRevision.reset();

@@ -71,8 +71,9 @@ std::optional<double> parseFloatPrefix(std::string_view raw) {
 }  // namespace
 
 std::string formatNumberFieldValue(double value, int digits) {
-  assert(digits >= 0 && digits <= 100);
+  assert(digits >= -1 && digits <= 100);
   if (!std::isfinite(value)) return {};
+  if (digits == kExactNumberFieldDigits) return cryo::app::jsNumberString(value);
   const std::string fixed = jsToFixed(value, digits);
   char* end = nullptr;
   const double rounded = std::strtod(fixed.c_str(), &end);
@@ -82,7 +83,7 @@ std::string formatNumberFieldValue(double value, int digits) {
 
 NumberFieldBlurResult resolveNumberFieldBlur(std::string_view raw, double currentValue,
                                              const NumberFieldRules& rules) {
-  assert(rules.digits >= 0 && rules.digits <= 100);
+  assert(rules.digits >= -1 && rules.digits <= 100);
   assert(!rules.min.has_value() || !rules.max.has_value() || *rules.min <= *rules.max);
   if (raw == formatNumberFieldValue(currentValue, rules.digits)) {
     return {NumberFieldBlurKind::Unchanged, 0.0};

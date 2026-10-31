@@ -39,10 +39,12 @@
 #include <imgui_impl_vulkan.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -138,6 +140,37 @@ struct HostBuffer {
   }
 };
 
+// Immutable surface geometry lives in device-local memory. Only a changed scene stages a copy.
+bool createDeviceBuffer(VkPhysicalDevice phys, VkDevice device, VkBufferUsageFlags usage,
+                         VkDeviceSize size, HostBuffer& out, std::string& err) {
+  out.destroy(device);
+  VkBufferCreateInfo ci{};
+  ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  ci.size = size;
+  ci.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  if (vkCreateBuffer(device, &ci, nullptr, &out.buffer) != VK_SUCCESS) {
+    err = "surface geometry buffer creation failed";
+    return false;
+  }
+  VkMemoryRequirements requirements{};
+  vkGetBufferMemoryRequirements(device, out.buffer, &requirements);
+  VkMemoryAllocateInfo allocation{};
+  allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  allocation.allocationSize = requirements.size;
+  allocation.memoryTypeIndex = findMemoryType(phys, requirements.memoryTypeBits,
+                                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  if (allocation.memoryTypeIndex == UINT32_MAX ||
+      vkAllocateMemory(device, &allocation, nullptr, &out.memory) != VK_SUCCESS ||
+      vkBindBufferMemory(device, out.buffer, out.memory, 0) != VK_SUCCESS) {
+    err = "surface device-local geometry allocation failed (" + std::to_string(size) + " bytes)";
+    out.destroy(device);
+    return false;
+  }
+  out.size = size;
+  return true;
+}
+
 bool createHostBuffer(VkPhysicalDevice phys, VkDevice device, VkBufferUsageFlags usage,
                       VkDeviceSize size, HostBuffer& out, std::string& err) {
   out.destroy(device);
@@ -165,7 +198,12 @@ bool createHostBuffer(VkPhysicalDevice phys, VkDevice device, VkBufferUsageFlags
     out.destroy(device);
     return false;
   }
-  vkBindBufferMemory(device, out.buffer, out.memory, 0);
+  if (vkBindBufferMemory(device, out.buffer, out.memory, 0) != VK_SUCCESS) {
+    err = "host buffer memory binding failed (" + std::to_string(static_cast<long long>(size)) +
+          " bytes)";
+    out.destroy(device);
+    return false;
+  }
   if (vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped) != VK_SUCCESS) {
     err = "vkMapMemory failed";
     out.destroy(device);
@@ -186,6 +224,9 @@ class WorkshopRendererImpl final : public WorkshopRenderer {
 
   bool resize(int width, int height, std::string& err) override;
   bool render(const DisplayList& list, const WorkshopCamera& camera, std::string& err) override;
+  bool renderSurfaceScene(std::shared_ptr<const SurfaceScene> scene, const OrbitCamera& camera,
+                           std::string& err) override;
+  SurfaceRenderStats surfaceStats() const override { return surfaceStats_; }
   ImTextureID textureId() const override { return reinterpret_cast<ImTextureID>(texId_); }
   bool readback(std::vector<std::array<uint8_t, 4>>& rgba, int& width, int& height,
                 std::string& err) override;
@@ -195,10 +236,13 @@ class WorkshopRendererImpl final : public WorkshopRenderer {
 
   bool initSurfacelessDevice(std::string& err);
   bool initCommon(std::string& err);  // cmd pool, sampler, render pass, layouts, pipeline
-  bool createRenderPass(std::string& err);
+  bool createRenderPass(std::string& err, bool surface = false);
   bool createPipeline(std::string& err);  // descriptors, pipeline layout, graphics pipeline, UBO
   void destroyTargets();
   bool submitAndWait(VkCommandBuffer cb, std::string& err);
+  bool initSurfaceSlots(std::string& err);
+  bool waitSurfaceFrames(std::string& err);
+  bool uploadSurfaceScene(std::shared_ptr<const SurfaceScene> scene, std::string& err);
 
   // ---- device (borrowed from GpuWindow, or owned on the surfaceless path) -------------------
   bool ownsDevice_{false};
@@ -213,11 +257,14 @@ class WorkshopRendererImpl final : public WorkshopRenderer {
   VkCommandPool cmdPool_{VK_NULL_HANDLE};
   VkSampler sampler_{VK_NULL_HANDLE};
   VkRenderPass renderPass_{VK_NULL_HANDLE};
+  VkRenderPass surfaceRenderPass_{VK_NULL_HANDLE};
   VkDescriptorSetLayout setLayout_{VK_NULL_HANDLE};
-  VkDescriptorPool descPool_{VK_NULL_HANDLE};  // own 1-set UBO pool (see header note)
+  VkDescriptorPool descPool_{VK_NULL_HANDLE};  // Workshop UBO + three surface-frame UBOs
   VkDescriptorSet descSet_{VK_NULL_HANDLE};
   VkPipelineLayout pipelineLayout_{VK_NULL_HANDLE};
   VkPipeline pipeline_{VK_NULL_HANDLE};
+  VkPipeline translucentBackPipeline_{VK_NULL_HANDLE};
+  VkPipeline translucentFrontPipeline_{VK_NULL_HANDLE};
   VkFence fence_{VK_NULL_HANDLE};  // long-lived submit fence (reset per submit; see submitAndWait)
 
   // ---- offscreen targets (recreated by resize) -----------------------------------------------
@@ -238,6 +285,23 @@ class WorkshopRendererImpl final : public WorkshopRenderer {
   HostBuffer instanceBuf_;
   HostBuffer indexBuf_;
   HostBuffer uboBuf_;
+  static constexpr std::size_t kSurfaceFrames = 3;
+  struct SurfaceFrame {
+    HostBuffer uniform;
+    VkDescriptorSet descriptor{VK_NULL_HANDLE};
+    VkCommandBuffer command{VK_NULL_HANDLE};
+    VkFence fence{VK_NULL_HANDLE};
+    bool submitted{false};
+  };
+  std::array<SurfaceFrame, kSurfaceFrames> surfaceFrames_{};
+  std::size_t nextSurfaceFrame_{0};
+  std::shared_ptr<const SurfaceScene> surfaceScene_;
+  HostBuffer surfaceVertices_, surfaceIndices_, surfaceInstances_, surfaceStaging_;
+  VkDeviceSize surfaceVertexBytes_{0}, surfaceIndexBytes_{0}, surfaceInstanceBytes_{0};
+  bool surfaceUploadPending_{false};
+  VkFence surfaceStagingFence_{VK_NULL_HANDLE};
+  std::vector<std::uint32_t> surfaceTransparentOrder_;
+  SurfaceRenderStats surfaceStats_;
 };
 
 WorkshopRendererImpl::~WorkshopRendererImpl() {
@@ -248,12 +312,25 @@ WorkshopRendererImpl::~WorkshopRendererImpl() {
     instanceBuf_.destroy(device_);
     indexBuf_.destroy(device_);
     uboBuf_.destroy(device_);
+    surfaceVertices_.destroy(device_);
+    surfaceIndices_.destroy(device_);
+    surfaceInstances_.destroy(device_);
+    surfaceStaging_.destroy(device_);
+    for (auto& frame : surfaceFrames_) {
+      frame.uniform.destroy(device_);
+      if (frame.fence != VK_NULL_HANDLE) vkDestroyFence(device_, frame.fence, nullptr);
+    }
     if (fence_ != VK_NULL_HANDLE) vkDestroyFence(device_, fence_, nullptr);
     if (pipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(device_, pipeline_, nullptr);
+    if (translucentBackPipeline_ != VK_NULL_HANDLE)
+      vkDestroyPipeline(device_, translucentBackPipeline_, nullptr);
+    if (translucentFrontPipeline_ != VK_NULL_HANDLE)
+      vkDestroyPipeline(device_, translucentFrontPipeline_, nullptr);
     if (pipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
     if (descPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, descPool_, nullptr);
     if (setLayout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, setLayout_, nullptr);
     if (renderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, renderPass_, nullptr);
+    if (surfaceRenderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, surfaceRenderPass_, nullptr);
     if (sampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, sampler_, nullptr);
     if (cmdPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(device_, cmdPool_, nullptr);
     if (ownsDevice_) vkDestroyDevice(device_, nullptr);
@@ -414,11 +491,12 @@ bool WorkshopRendererImpl::initCommon(std::string& err) {
     return false;
   }
 
-  return createRenderPass(err) && createPipeline(err);
+  return createRenderPass(err) && createRenderPass(err, true) &&
+         createPipeline(err) && initSurfaceSlots(err);
 }
 
 // ---- classic render pass: RGBA8 color (clear→store) + D32 depth (clear→don't-care) ----------
-bool WorkshopRendererImpl::createRenderPass(std::string& err) {
+bool WorkshopRendererImpl::createRenderPass(std::string& err, bool surface) {
   VkAttachmentDescription atts[2]{};
   atts[0].format = kColorFormat;
   atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
@@ -426,7 +504,8 @@ bool WorkshopRendererImpl::createRenderPass(std::string& err) {
   atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
   atts[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
   atts[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-  atts[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  atts[0].initialLayout = surface ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                  : VK_IMAGE_LAYOUT_UNDEFINED;
   atts[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;  // explicit barrier follows
   atts[1].format = kDepthFormat;
   atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
@@ -434,7 +513,8 @@ bool WorkshopRendererImpl::createRenderPass(std::string& err) {
   atts[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
   atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
   atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-  atts[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  atts[1].initialLayout = surface ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                  : VK_IMAGE_LAYOUT_UNDEFINED;
   atts[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
   VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
@@ -459,7 +539,7 @@ bool WorkshopRendererImpl::createRenderPass(std::string& err) {
   deps[1].dstSubpass = 0;
   deps[1].srcStageMask =
       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-  deps[1].srcAccessMask = 0;
+  deps[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
   deps[1].dstStageMask =
       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
   deps[1].dstAccessMask =
@@ -473,7 +553,8 @@ bool WorkshopRendererImpl::createRenderPass(std::string& err) {
   rpci.pSubpasses = &sub;
   rpci.dependencyCount = 2;
   rpci.pDependencies = deps;
-  if (vkCreateRenderPass(device_, &rpci, nullptr, &renderPass_) != VK_SUCCESS) {
+  VkRenderPass& output = surface ? surfaceRenderPass_ : renderPass_;
+  if (vkCreateRenderPass(device_, &rpci, nullptr, &output) != VK_SUCCESS) {
     err = "vkCreateRenderPass failed";
     return false;
   }
@@ -497,10 +578,10 @@ bool WorkshopRendererImpl::createPipeline(std::string& err) {
     return false;
   }
 
-  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
+  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 + kSurfaceFrames};
   VkDescriptorPoolCreateInfo dpci{};
   dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-  dpci.maxSets = 1;
+  dpci.maxSets = 1 + kSurfaceFrames;
   dpci.poolSizeCount = 1;
   dpci.pPoolSizes = &poolSize;
   if (vkCreateDescriptorPool(device_, &dpci, nullptr, &descPool_) != VK_SUCCESS) {
@@ -653,11 +734,32 @@ bool WorkshopRendererImpl::createPipeline(std::string& err) {
   gpci.subpass = 0;
   const VkResult vr =
       vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeline_);
+  VkResult translucentResult = VK_SUCCESS;
+  if (vr == VK_SUCCESS) {
+    // Render each translucent shell's back faces before its front faces. For a consistently
+    // wound convex shell this is independent of STL triangle order, without sorting/reuploading
+    // triangles on camera frames. Both passes test opaque depth and leave it untouched.
+    // Negative viewport height preserves OpenGL CCW outward winding under Vulkan's signed-area
+    // convention. The opaque Workshop pipeline above remains winding-independent and unchanged.
+    ds.depthWriteEnable = VK_FALSE;
+    rs.cullMode = VK_CULL_MODE_FRONT_BIT;
+    translucentResult = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr,
+                                                   &translucentBackPipeline_);
+    if (translucentResult == VK_SUCCESS) {
+      rs.cullMode = VK_CULL_MODE_BACK_BIT;
+      translucentResult = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr,
+                                                     &translucentFrontPipeline_);
+    }
+  }
   vkDestroyShaderModule(device_, vertMod, nullptr);  // modules not needed past pipeline creation
   vkDestroyShaderModule(device_, fragMod, nullptr);
   if (vr != VK_SUCCESS) {
     err = "vkCreateGraphicsPipelines failed (workshop_lambert)";
     pipeline_ = VK_NULL_HANDLE;
+    return false;
+  }
+  if (translucentResult != VK_SUCCESS) {
+    err = "vkCreateGraphicsPipelines failed (surface transparency)";
     return false;
   }
 
@@ -686,6 +788,146 @@ bool WorkshopRendererImpl::createPipeline(std::string& err) {
   return true;
 }
 
+bool WorkshopRendererImpl::initSurfaceSlots(std::string& err) {
+  for (auto& frame : surfaceFrames_) {
+    if (!createHostBuffer(phys_, device_, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, sizeof(SceneUbo),
+                          frame.uniform, err)) return false;
+    VkDescriptorSetAllocateInfo set{};
+    set.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    set.descriptorPool = descPool_;
+    set.descriptorSetCount = 1;
+    set.pSetLayouts = &setLayout_;
+    if (vkAllocateDescriptorSets(device_, &set, &frame.descriptor) != VK_SUCCESS) {
+      err = "surface uniform descriptor allocation failed";
+      return false;
+    }
+    VkDescriptorBufferInfo buffer{frame.uniform.buffer, 0, sizeof(SceneUbo)};
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = frame.descriptor;
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    write.pBufferInfo = &buffer;
+    vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+    VkCommandBufferAllocateInfo command{};
+    command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    command.commandPool = cmdPool_;
+    command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    command.commandBufferCount = 1;
+    if (vkAllocateCommandBuffers(device_, &command, &frame.command) != VK_SUCCESS) {
+      err = "surface frame command allocation failed";
+      return false;
+    }
+    VkFenceCreateInfo fence{};
+    fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    if (vkCreateFence(device_, &fence, nullptr, &frame.fence) != VK_SUCCESS) {
+      err = "surface frame fence creation failed";
+      return false;
+    }
+  }
+  return true;
+}
+
+bool WorkshopRendererImpl::waitSurfaceFrames(std::string& err) {
+  for (auto& frame : surfaceFrames_) if (frame.submitted) {
+    VkResult result = vkGetFenceStatus(device_, frame.fence);
+    if (result == VK_NOT_READY) {
+      ++surfaceStats_.slotWaits;
+      result = vkWaitForFences(device_, 1, &frame.fence, VK_TRUE, UINT64_MAX);
+    }
+    if (result != VK_SUCCESS) {
+      err = "surface frame completion failed (VkResult " + std::to_string(result) + ")";
+      return false;
+    }
+    frame.submitted = false;
+  }
+  return true;
+}
+
+bool WorkshopRendererImpl::uploadSurfaceScene(std::shared_ptr<const SurfaceScene> scene,
+                                               std::string& err) {
+  if (!scene) { err = "surface render needs an immutable scene owner"; return false; }
+  if (scene->vertices.size() > UINT32_MAX || scene->indices.size() > UINT32_MAX ||
+      scene->draws.size() > UINT32_MAX) {
+    err = "surface geometry exceeds the indexed draw range";
+    return false;
+  }
+  for (const auto& vertex : scene->vertices) {
+    for (int a = 0; a < 3; ++a)
+      if (!std::isfinite(vertex.position[a]) || !std::isfinite(vertex.normal[a]) ||
+          !std::isfinite(vertex.color[a])) {
+        err = "surface vertex contains a non-finite coordinate";
+        return false;
+      }
+  }
+  for (auto index : scene->indices) if (index >= scene->vertices.size()) {
+    err = "surface index lies outside the immutable vertex array";
+    return false;
+  }
+  for (const auto& draw : scene->draws) {
+    if (draw.indexCount % 3 != 0 ||
+        static_cast<std::uint64_t>(draw.firstIndex) + draw.indexCount > scene->indices.size()) {
+      err = "surface draw lies outside the immutable index array";
+      return false;
+    }
+    for (auto value : draw.rgba) if (!std::isfinite(value) || value < 0 || value > 1) {
+      err = "surface tint must be finite and within zero to one";
+      return false;
+    }
+    for (auto value : draw.center) if (!std::isfinite(value)) {
+      err = "surface draw center must be finite";
+      return false;
+    }
+  }
+  if (!std::isfinite(scene->ambient) ||
+      std::any_of(scene->clearColor.begin(), scene->clearColor.end(),
+                    [](float value) { return !std::isfinite(value); })) {
+    err = "surface scene background and lighting must be finite";
+    return false;
+  }
+  // Only scene replacement waits all geometry readers; camera changes never enter this path.
+  if (!waitSurfaceFrames(err)) return false;
+  surfaceScene_.reset();
+  surfaceUploadPending_ = false;
+  surfaceStagingFence_ = VK_NULL_HANDLE;
+  surfaceStaging_.destroy(device_);
+  surfaceVertices_.destroy(device_);
+  surfaceIndices_.destroy(device_);
+  surfaceInstances_.destroy(device_);
+  surfaceVertexBytes_ = scene->vertices.size() * sizeof(SurfaceVertex);
+  surfaceIndexBytes_ = scene->indices.size() * sizeof(std::uint32_t);
+  surfaceInstanceBytes_ = scene->draws.size() * kInstanceFloats * sizeof(float);
+  const VkDeviceSize total = surfaceVertexBytes_ + surfaceIndexBytes_ + surfaceInstanceBytes_;
+  if ((surfaceVertexBytes_ && !createDeviceBuffer(phys_, device_, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+      surfaceVertexBytes_, surfaceVertices_, err)) ||
+      (surfaceIndexBytes_ && !createDeviceBuffer(phys_, device_, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+      surfaceIndexBytes_, surfaceIndices_, err)) ||
+      (surfaceInstanceBytes_ && !createDeviceBuffer(phys_, device_, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+      surfaceInstanceBytes_, surfaceInstances_, err))) return false;
+  if (total) {
+    if (!createHostBuffer(phys_, device_, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, total,
+                          surfaceStaging_, err)) return false;
+    auto* destination = static_cast<unsigned char*>(surfaceStaging_.mapped);
+    if (surfaceVertexBytes_) std::memcpy(destination, scene->vertices.data(), surfaceVertexBytes_);
+    if (surfaceIndexBytes_)
+      std::memcpy(destination + surfaceVertexBytes_, scene->indices.data(), surfaceIndexBytes_);
+    auto* instances = reinterpret_cast<float*>(destination + surfaceVertexBytes_ + surfaceIndexBytes_);
+    for (std::size_t i = 0; i < scene->draws.size(); ++i) {
+      auto* instance = instances + i * kInstanceFloats;
+      std::fill(instance, instance + kInstanceFloats, 0.0f);
+      instance[0] = instance[5] = instance[10] = instance[15] = 1.0f;
+      std::copy(scene->draws[i].rgba.begin(), scene->draws[i].rgba.end(), instance + 16);
+    }
+  }
+  surfaceScene_ = std::move(scene);
+  surfaceUploadPending_ = total > 0;
+  ++surfaceStats_.geometryUploads;
+  surfaceStats_.geometryBytesUploaded += total;
+  return true;
+}
+
 // ---- targets -----------------------------------------------------------------------------------
 
 void WorkshopRendererImpl::destroyTargets() {
@@ -709,6 +951,7 @@ bool WorkshopRendererImpl::resize(int width, int height, std::string& err) {
     err = "resize: non-positive size";
     return false;
   }
+  if (width == w_ && height == h_ && framebuffer_ != VK_NULL_HANDLE) return true;
   vkDeviceWaitIdle(device_);  // targets may be referenced by an in-flight ImGui frame
   destroyTargets();
 
@@ -737,7 +980,7 @@ bool WorkshopRendererImpl::resize(int width, int height, std::string& err) {
     if (mai.memoryTypeIndex == UINT32_MAX ||
         vkAllocateMemory(device_, &mai, nullptr, &memory) != VK_SUCCESS)
       return false;
-    vkBindImageMemory(device_, image, memory, 0);
+    if (vkBindImageMemory(device_, image, memory, 0) != VK_SUCCESS) return false;
     VkImageViewCreateInfo vci{};
     vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vci.image = image;
@@ -1097,6 +1340,210 @@ bool WorkshopRendererImpl::render(const DisplayList& list, const WorkshopCamera&
   return ok;
 }
 
+// Persistent native Plate Lab path. The target shares the app's graphics queue: a fragment-read
+// dependency orders prior ImGui samples before replacement, and the final barrier makes this
+// submission visible to the ImGui pass queued after it. Only slot reuse can wait on the CPU.
+bool WorkshopRendererImpl::renderSurfaceScene(std::shared_ptr<const SurfaceScene> scene,
+    const OrbitCamera& camera, std::string& err) {
+  err.clear();
+  if (!scene || !framebuffer_ || w_ <= 0 || h_ <= 0) {
+    err = "surface render needs a scene and a resized target";
+    return false;
+  }
+  for (auto component : camera.vp) if (!std::isfinite(component) ||
+      std::abs(component) > std::numeric_limits<float>::max()) {
+    err = "surface camera projection contains a non-finite component";
+    return false;
+  }
+  if (std::any_of(camera.view.begin(), camera.view.end(), [](double value) { return !std::isfinite(value); }) ||
+      std::any_of(camera.light.begin(), camera.light.end(), [](double value) {
+        return !std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max();
+      })) {
+    err = "surface camera view and light must be finite";
+    return false;
+  }
+  if (scene != surfaceScene_ && !uploadSurfaceScene(scene, err)) return false;
+  auto& frame = surfaceFrames_[nextSurfaceFrame_];
+  if (frame.submitted) {
+    VkResult completion = vkGetFenceStatus(device_, frame.fence);
+    if (completion == VK_NOT_READY) {
+      ++surfaceStats_.slotWaits;
+      completion = vkWaitForFences(device_, 1, &frame.fence, VK_TRUE, UINT64_MAX);
+    }
+    if (completion != VK_SUCCESS) {
+      err = "surface frame slot wait failed (VkResult " + std::to_string(completion) + ")";
+      return false;
+    }
+    frame.submitted = false;
+  }
+  if (!surfaceUploadPending_ && surfaceStagingFence_ != VK_NULL_HANDLE &&
+      vkGetFenceStatus(device_, surfaceStagingFence_) == VK_SUCCESS) {
+    surfaceStaging_.destroy(device_);
+    surfaceStagingFence_ = VK_NULL_HANDLE;
+  }
+
+  SceneUbo ubo{};
+  // OrbitCamera is row-major OpenGL clip space. GLSL consumes column-major matrices; fold
+  // Vulkan's zero-to-one depth correction into row two, keeping the shared projection intact.
+  for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) {
+    const double value = r == 2 ? 0.5 * camera.vp[8 + c] + 0.5 * camera.vp[12 + c]
+                                : camera.vp[r * 4 + c];
+    ubo.viewProj[c * 4 + r] = static_cast<float>(value);
+  }
+  for (int a = 0; a < 3; ++a) ubo.lightDir[a] = static_cast<float>(-camera.light[a]);
+  ubo.params[0] = std::clamp(scene->ambient, 0.0f, 1.0f);
+  std::memcpy(frame.uniform.mapped, &ubo, sizeof(ubo));
+  surfaceStats_.uniformBytesUploaded += sizeof(ubo);
+
+  if (vkResetCommandBuffer(frame.command, 0) != VK_SUCCESS) {
+    err = "surface command reset failed";
+    return false;
+  }
+  VkCommandBufferBeginInfo begin{};
+  begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (vkBeginCommandBuffer(frame.command, &begin) != VK_SUCCESS) {
+    err = "surface command begin failed";
+    return false;
+  }
+  const VkCommandBuffer command = frame.command;
+  if (surfaceUploadPending_) {
+    VkDeviceSize sourceOffset = 0;
+    const auto copy = [&](const HostBuffer& destination, VkDeviceSize bytes) {
+      if (bytes) {
+        VkBufferCopy region{sourceOffset, 0, bytes};
+        vkCmdCopyBuffer(command, surfaceStaging_.buffer, destination.buffer, 1, &region);
+      }
+      sourceOffset += bytes;
+    };
+    copy(surfaceVertices_, surfaceVertexBytes_);
+    copy(surfaceIndices_, surfaceIndexBytes_);
+    copy(surfaceInstances_, surfaceInstanceBytes_);
+    VkMemoryBarrier geometry{};
+    geometry.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    geometry.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    geometry.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                          0, 1, &geometry, 0, nullptr, 0, nullptr);
+  }
+
+  VkImageMemoryBarrier target{};
+  target.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+  target.srcQueueFamilyIndex = target.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  target.image = colorImage_;
+  target.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  target.oldLayout = rendered_ ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+  target.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  target.srcAccessMask = rendered_ ? VK_ACCESS_SHADER_READ_BIT : 0;
+  target.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  vkCmdPipelineBarrier(command, rendered_ ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                           : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &target);
+
+  VkImageMemoryBarrier depth{};
+  depth.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+  depth.srcQueueFamilyIndex = depth.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  depth.image = depthImage_;
+  depth.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+  depth.oldLayout = rendered_ ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                              : VK_IMAGE_LAYOUT_UNDEFINED;
+  depth.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  depth.srcAccessMask = rendered_ ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0;
+  depth.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+  const VkPipelineStageFlags depthStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+  vkCmdPipelineBarrier(command, rendered_ ? depthStages : VkPipelineStageFlags{VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT},
+      depthStages, 0, 0, nullptr, 0, nullptr, 1, &depth);
+
+  VkClearValue clears[2]{};
+  std::copy(scene->clearColor.begin(), scene->clearColor.end(), clears[0].color.float32);
+  clears[1].depthStencil = {1.0f, 0};
+  VkRenderPassBeginInfo render{};
+  render.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+  // Compatible with the existing framebuffer/pipelines, but initial layouts now name the
+  // explicit transitions above instead of discarding an in-flight sampled image implicitly.
+  render.renderPass = surfaceRenderPass_;
+  render.framebuffer = framebuffer_;
+  render.renderArea = {{0, 0}, {static_cast<std::uint32_t>(w_), static_cast<std::uint32_t>(h_)}};
+  render.clearValueCount = 2;
+  render.pClearValues = clears;
+  vkCmdBeginRenderPass(command, &render, VK_SUBPASS_CONTENTS_INLINE);
+  const VkViewport viewport{0, static_cast<float>(h_), static_cast<float>(w_),
+                             -static_cast<float>(h_), 0, 1};
+  vkCmdSetViewport(command, 0, 1, &viewport);
+  const VkRect2D scissor{{0, 0}, {static_cast<std::uint32_t>(w_), static_cast<std::uint32_t>(h_)}};
+  vkCmdSetScissor(command, 0, 1, &scissor);
+  if (!scene->draws.empty() && !scene->indices.empty()) {
+    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1,
+                              &frame.descriptor, 0, nullptr);
+    const VkBuffer vertices[2] = {surfaceVertices_.buffer, surfaceInstances_.buffer};
+    const VkDeviceSize offsets[2] = {0, 0};
+    vkCmdBindVertexBuffers(command, 0, 2, vertices, offsets);
+    vkCmdBindIndexBuffer(command, surfaceIndices_.buffer, 0, VK_INDEX_TYPE_UINT32);
+    const auto draw = [&](std::size_t index) {
+      const auto& batch = scene->draws[index];
+      if (batch.indexCount)
+        vkCmdDrawIndexed(command, batch.indexCount, 1, batch.firstIndex, 0,
+                           static_cast<std::uint32_t>(index));
+    };
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+    surfaceTransparentOrder_.clear();
+    for (std::size_t index = 0; index < scene->draws.size(); ++index) {
+      const auto& batch = scene->draws[index];
+      if (batch.translucent || batch.rgba[3] < 1)
+        surfaceTransparentOrder_.push_back(static_cast<std::uint32_t>(index));
+      else draw(index);
+    }
+    const auto viewDepth = [&](std::uint32_t index) {
+      const auto& center = scene->draws[index].center;
+      return camera.view[8] * center[0] + camera.view[9] * center[1] +
+             camera.view[10] * center[2] + camera.view[11];
+    };
+    std::sort(surfaceTransparentOrder_.begin(), surfaceTransparentOrder_.end(),
+        [&](std::uint32_t a, std::uint32_t b) {
+          const double da = viewDepth(a), db = viewDepth(b);
+          return da == db ? a < b : da < db;
+        });
+    if (!surfaceTransparentOrder_.empty()) {
+      for (auto index : surfaceTransparentOrder_) {
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, translucentBackPipeline_);
+        draw(index);
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, translucentFrontPipeline_);
+        draw(index);
+      }
+    }
+  }
+  vkCmdEndRenderPass(command);
+  target.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  target.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  target.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  target.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+  vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &target);
+  if (vkEndCommandBuffer(command) != VK_SUCCESS ||
+      vkResetFences(device_, 1, &frame.fence) != VK_SUCCESS) {
+    err = "surface command finalization failed";
+    return false;
+  }
+  VkSubmitInfo submit{};
+  submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  submit.commandBufferCount = 1;
+  submit.pCommandBuffers = &command;
+  const VkResult result = vkQueueSubmit(queue_, 1, &submit, frame.fence);
+  if (result != VK_SUCCESS) {
+    err = "surface queue submission failed (VkResult " + std::to_string(result) + ")";
+    return false;
+  }
+  frame.submitted = true;
+  if (surfaceUploadPending_) surfaceStagingFence_ = frame.fence;
+  surfaceUploadPending_ = false;
+  rendered_ = true;
+  ++surfaceStats_.renderSubmissions;
+  nextSurfaceFrame_ = (nextSurfaceFrame_ + 1) % kSurfaceFrames;
+  return true;
+}
+
 // ---- readback ----------------------------------------------------------------------------------
 
 bool WorkshopRendererImpl::readback(std::vector<std::array<uint8_t, 4>>& rgba, int& width,
@@ -1170,6 +1617,7 @@ bool WorkshopRendererImpl::readback(std::vector<std::array<uint8_t, 4>>& rgba, i
   staging.destroy(device_);
   width = w_;
   height = h_;
+  ++surfaceStats_.readbacks;
   return true;
 }
 
@@ -1292,6 +1740,164 @@ int smokeWorkshopRenderer() {
     return 1;
   }
   std::printf("ws-smoke: PASS\n");
+  return 0;
+}
+
+// GPU regression for the persistent geometry lane. Readback is verification-only: the measured
+// camera loop asserts that no host pixels or geometry bytes transfer while the camera changes.
+int smokeSurfaceRenderer() {
+  std::string error;
+  auto renderer = WorkshopRenderer::createSurfaceless(error);
+  if (!renderer) {
+    std::printf("surface-smoke: SKIP - %s\n", error.c_str());
+    return 125;
+  }
+  const auto fail = [&](const char* message) {
+    std::fprintf(stderr, "surface-smoke: FAIL - %s (%s)\n", message, error.c_str());
+    return 1;
+  };
+  auto scene = std::make_shared<SurfaceScene>();
+  const auto box = smokeBoxMesh(0.025f, 0.018f, 0.006f);
+  for (std::size_t vertex = 0; vertex < box.positions.size() / 3; ++vertex) {
+    SurfaceVertex value;
+    for (int a = 0; a < 3; ++a) {
+      value.position[a] = box.positions[vertex * 3 + a];
+      value.normal[a] = box.normals[vertex * 3 + a];
+    }
+    value.color = {0.85f, 0.35f, 0.12f};
+    scene->vertices.push_back(value);
+  }
+  scene->indices = box.indices;
+  scene->draws.push_back({0, static_cast<std::uint32_t>(scene->indices.size()), {1, 1, 1, 1}, false, {}});
+  // A translucent surface is a separate depth-read/no-write draw, using the same shader pair.
+  const auto firstVertex = static_cast<std::uint32_t>(scene->vertices.size());
+  scene->vertices.push_back({{-0.024f, -0.019f, 0.01f}, {0, 0, 1}, {0.15f, 0.65f, 0.95f}});
+  scene->vertices.push_back({{0.024f, -0.019f, 0.01f}, {0, 0, 1}, {0.15f, 0.65f, 0.95f}});
+  scene->vertices.push_back({{0, 0.018f, 0.01f}, {0, 0, 1}, {0.15f, 0.65f, 0.95f}});
+  const auto firstIndex = static_cast<std::uint32_t>(scene->indices.size());
+  scene->indices.insert(scene->indices.end(), {firstVertex, firstVertex + 1, firstVertex + 2});
+  scene->draws.push_back({firstIndex, 3, {1, 1, 1, 0.35f}, true, {0, 0, 0.01}});
+  const std::weak_ptr<const SurfaceScene> sceneOwner = scene;
+  const int width = 320, height = 240;
+  const OrbitNavigation navigation{1, {}, false, true};
+  const auto originalCamera = makeOrbitCamera({0, 0, 0}, 0.05, width, height, 35, 33, navigation);
+  if (!renderer->resize(width, height, error) ||
+      !renderer->renderSurfaceScene(scene, originalCamera, error)) return fail("first surface frame");
+  int actualWidth = 0, actualHeight = 0;
+  std::vector<std::array<std::uint8_t, 4>> first, second;
+  if (!renderer->readback(first, actualWidth, actualHeight, error) ||
+      actualWidth != width || actualHeight != height) return fail("initial readback dimensions");
+  const std::array<std::uint8_t, 4> background{28, 28, 34, 255};
+  const auto shaded = std::count_if(first.begin(), first.end(),
+                                    [&](const auto& pixel) { return pixel != background; });
+  if (shaded < 100) return fail("geometry did not rasterize");
+  const auto beforeCameraLoop = renderer->surfaceStats();
+  for (int frame = 0; frame < 48; ++frame) {
+    const bool ortho = frame >= 24;
+    const auto camera = makeOrbitCamera({0, 0, 0}, 0.05, width, height, 35 + frame * 3, 33,
+                                         OrbitNavigation{1.0 + frame * 0.005, {}, ortho, true});
+    if (!renderer->renderSurfaceScene(scene, camera, error)) return fail("camera-only frame");
+  }
+  const auto afterCameraLoop = renderer->surfaceStats();
+  if (afterCameraLoop.geometryUploads != 1 ||
+      afterCameraLoop.geometryBytesUploaded != beforeCameraLoop.geometryBytesUploaded ||
+      afterCameraLoop.readbacks != beforeCameraLoop.readbacks ||
+      afterCameraLoop.renderSubmissions != beforeCameraLoop.renderSubmissions + 48 ||
+      afterCameraLoop.uniformBytesUploaded != beforeCameraLoop.uniformBytesUploaded + 48 * sizeof(SceneUbo))
+    return fail("camera-only frame rebuilt geometry or copied pixels");
+  if (!renderer->renderSurfaceScene(scene, originalCamera, error) ||
+      !renderer->readback(second, actualWidth, actualHeight, error) || first != second)
+    return fail("same-camera render changed bytes after camera motion");
+
+  // The renderer owns its scene until replacement, so dropping the caller reference is safe.
+  scene.reset();
+  if (sceneOwner.expired()) return fail("scene owner was not retained");
+  auto retained = sceneOwner.lock();
+  if (!renderer->resize(640, 360, error) || !renderer->renderSurfaceScene(retained,
+      makeOrbitCamera({0, 0, 0}, 0.05, 640, 360, 35, 33, navigation), error))
+    return fail("resize with persistent geometry");
+  if (renderer->surfaceStats().geometryUploads != 1) return fail("target resize reuploaded geometry");
+  auto invalid = std::make_shared<SurfaceScene>(*retained);
+  invalid->indices.push_back(UINT32_MAX);
+  if (renderer->renderSurfaceScene(invalid, originalCamera, error))
+    return fail("invalid immutable geometry was accepted");
+  error.clear();
+  auto replacement = std::make_shared<SurfaceScene>(*retained);
+  if (!renderer->renderSurfaceScene(replacement,
+      makeOrbitCamera({0, 0, 0}, 0.05, 640, 360, 35, 33, navigation), error))
+    return fail("scene replacement");
+  retained.reset();
+  if (!sceneOwner.expired()) return fail("replaced scene owner was retained indefinitely");
+  if (renderer->surfaceStats().geometryUploads != 2) return fail("replacement did not upload exactly once");
+  auto empty = std::make_shared<SurfaceScene>();
+  if (!renderer->renderSurfaceScene(empty,
+      makeOrbitCamera({0, 0, 0}, 0.05, 640, 360, 35, 33, navigation), error) ||
+      !renderer->readback(second, actualWidth, actualHeight, error) ||
+      std::any_of(second.begin(), second.end(), [&](const auto& pixel) { return pixel != background; }))
+    return fail("empty scene did not clear the target");
+
+  auto invalidCamera = originalCamera;
+  invalidCamera.vp[0] = std::numeric_limits<double>::max();
+  if (renderer->renderSurfaceScene(empty, invalidCamera, error))
+    return fail("finite double projection overflowing the GPU float was accepted");
+  error.clear();
+
+  // Distinct opposite-face colors make wrong shell compositing observable. Reverse the entire
+  // triangle stream without changing any winding, then compare at several camera poses. A
+  // single double-sided alpha draw depends on triangle order and fails this regression.
+  auto shell = std::make_shared<SurfaceScene>();
+  const std::array<std::array<float,3>,6> faceColors{{
+      {0.9f,0.1f,0.1f},{0.1f,0.9f,0.9f},{0.1f,0.9f,0.1f},
+      {0.9f,0.1f,0.9f},{0.9f,0.9f,0.1f},{0.1f,0.1f,0.9f}}};
+  for (std::size_t v = 0; v < box.positions.size()/3; ++v) {
+    SurfaceVertex vertex;
+    for (int a = 0; a < 3; ++a) {
+      vertex.position[a] = box.positions[v*3+a];
+      vertex.normal[a] = box.normals[v*3+a];
+    }
+    vertex.color = faceColors[v/4];
+    shell->vertices.push_back(vertex);
+  }
+  shell->indices = box.indices;
+  shell->draws.push_back({0, static_cast<std::uint32_t>(shell->indices.size()),
+                           {1,1,1,0.45f}, true, {}});
+  auto reordered = std::make_shared<SurfaceScene>(*shell);
+  const std::size_t triangles = shell->indices.size()/3;
+  for (std::size_t triangle = 0; triangle < triangles; ++triangle)
+    for (std::size_t corner = 0; corner < 3; ++corner)
+      reordered->indices[triangle*3+corner] = shell->indices[(triangles-triangle-1)*3+corner];
+  const std::array<OrbitCamera,4> shellCameras{
+      makeOrbitCamera({0,0,0},0.05,width,height,0,90,navigation),
+      originalCamera,
+      makeOrbitCamera({0,0,0},0.05,width,height,140,-27,navigation),
+      makeOrbitCamera({0,0,0},0.05,width,height,305,22,OrbitNavigation{1,{},true,true})};
+  std::array<std::vector<std::array<std::uint8_t,4>>,4> shellImages;
+  if (!renderer->resize(width,height,error)) return fail("shell regression target resize");
+  for (std::size_t pose = 0; pose < shellCameras.size(); ++pose)
+    if (!renderer->renderSurfaceScene(shell,shellCameras[pose],error) ||
+        !renderer->readback(shellImages[pose],actualWidth,actualHeight,error))
+      return fail("closed shell render");
+  for (std::size_t pose = 0; pose < shellCameras.size(); ++pose)
+    if (!renderer->renderSurfaceScene(reordered,shellCameras[pose],error) ||
+        !renderer->readback(second,actualWidth,actualHeight,error) || second!=shellImages[pose])
+      return fail("closed shell compositing depends on STL triangle order");
+  // At the exact top view, yellow +Z must blend OVER blue -Z. This also pins which culling
+  // variant draws first under the negative-height viewport, rather than accepting reversed faces.
+  const auto& topPixel = shellImages[0][static_cast<std::size_t>(height/2)*width+width/2];
+  const double frontShade = shell->ambient+(1.0-shell->ambient)*shellCameras[0].light[2];
+  for (std::size_t a = 0; a < 3; ++a) {
+    const double rear = std::round(faceColors[5][a]*shell->ambient*0.45*255+background[a]*0.55);
+    const double expected = std::round(faceColors[4][a]*frontShade*0.45*255+rear*0.55);
+    if (std::abs(topPixel[a]-expected)>2) return fail("closed shell front/back blend order is reversed");
+  }
+  const auto stats = renderer->surfaceStats();
+  std::printf("surface-smoke: PASS - camera frames=48, initial shaded=%lld, submissions=%llu, "
+      "scene uploads=%llu, geometry bytes=%llu, UBO bytes=%llu, readbacks=%llu, slot waits=%llu\n",
+      static_cast<long long>(shaded), static_cast<unsigned long long>(stats.renderSubmissions),
+      static_cast<unsigned long long>(stats.geometryUploads),
+      static_cast<unsigned long long>(stats.geometryBytesUploaded),
+      static_cast<unsigned long long>(stats.uniformBytesUploaded),
+      static_cast<unsigned long long>(stats.readbacks), static_cast<unsigned long long>(stats.slotWaits));
   return 0;
 }
 

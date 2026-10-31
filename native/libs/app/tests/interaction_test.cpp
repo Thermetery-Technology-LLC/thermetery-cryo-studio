@@ -121,7 +121,7 @@ int main() {
               std::optional<WorkshopSelection>(
                   WorkshopSelection{WorkshopSelection::Kind::Part, c1, std::nullopt}),
           "part press selects workshop {Part, id}");
-    check(s.mode == InteractionState::Mode::Orbit, "press enters Orbit until release");
+    check(s.mode == InteractionState::Mode::DragPart, "first part press selects and arms movement");
     handlePointer(s, ctx, pev(PointerEvent::Type::Up, ndc.x, ndc.y));
     check(s.mode == InteractionState::Mode::Idle, "release returns to Idle");
     check(app.selectedNodeId == std::optional<std::string>(c1), "click keeps the selection");
@@ -182,11 +182,16 @@ int main() {
 
   // ---- F: waypoint drag — transient working copy, ONE commit on release -----------------------
   {
-    const Vec3 wpNdc = ndcOf(cam, ctx.aspect, Vec3(startTipX, 0.15, 0));
+    const Vec3 wpNdc = ndcOf(cam, ctx.aspect, Vec3(startTipX + 0.003, 0.15, 0.002));
     handlePointer(s, ctx, pev(PointerEvent::Type::Down, wpNdc.x, wpNdc.y));
     check(s.mode == InteractionState::Mode::DragWaypoint,
           "press on the active waypoint handle arms DragWaypoint");
     check(s.transientWaypoints.size() == 1, "working copy seeded from the route");
+    const Vec3 grab = s.dragGrabOffset;
+    check(std::abs(grab.x) > 0.001, "off-center waypoint press captures its grab offset");
+    const auto original = s.transientWaypoints;
+    handlePointer(s, ctx, pev(PointerEvent::Type::Move, wpNdc.x, wpNdc.y));
+    check(s.transientWaypoints == original, "stationary waypoint press never jumps to cursor");
 
     const Vec3 target = Vec3(-0.9, 0.15, 0.2);
     const Vec3 moveNdc = ndcOf(cam, ctx.aspect, target);
@@ -194,15 +199,15 @@ int main() {
     const TubeRoute* mid = app.workshop.routes.find(e1);
     check(mid != nullptr && near(mid->waypoints[0][0], startTipX),
           "drag move never writes the store");
-    check(!s.transientWaypoints.empty() && near(s.transientWaypoints[0][0], -0.9) &&
-              near(s.transientWaypoints[0][1], 0.15) && near(s.transientWaypoints[0][2], 0.2),
+    check(!s.transientWaypoints.empty() && near(s.transientWaypoints[0][0], -0.9 + grab.x) &&
+              near(s.transientWaypoints[0][1], 0.15) && near(s.transientWaypoints[0][2], 0.2 + grab.z),
           "drag move updates the transient working copy");
 
     handlePointer(s, ctx, pev(PointerEvent::Type::Up, moveNdc.x, moveNdc.y));
     const TubeRoute* done = app.workshop.routes.find(e1);
     check(done != nullptr && done->waypoints.size() == 1 &&
-              near(done->waypoints[0][0], -0.9) && near(done->waypoints[0][1], 0.15) &&
-              near(done->waypoints[0][2], 0.2),
+              near(done->waypoints[0][0], -0.9 + grab.x) && near(done->waypoints[0][1], 0.15) &&
+              near(done->waypoints[0][2], 0.2 + grab.z),
           "release commits the working copy");
     check(done != nullptr && !done->autoRouted, "commit keeps autoRouted = false");
     check(writeback.calls.size() == 2 && writeback.calls[1].op == "schedule" &&
@@ -293,11 +298,16 @@ int main() {
 
   // ---- K: part drag — transient matrix, ONE setTransform on release ---------------------------
   {
-    const Vec3 partNdc = ndcOf(cam, ctx.aspect, Vec3(-1.2, 0.1, 0));
+    const Vec3 partNdc = ndcOf(cam, ctx.aspect, Vec3(-1.17, 0.1, 0.02));
     clickAt(s, ctx, partNdc.x, partNdc.y);  // select first (down-select, idle release)
     check(app.selectedNodeId == std::optional<std::string>(c1), "part selected for the drag");
 
+    app.setSelectedNode(std::nullopt);
     handlePointer(s, ctx, pev(PointerEvent::Type::Down, partNdc.x, partNdc.y));
+    const Vec3 grab = s.dragGrabOffset;
+    const auto original = s.transientMatrix.elements;
+    handlePointer(s, ctx, pev(PointerEvent::Type::Move, partNdc.x, partNdc.y));
+    check(s.transientMatrix.elements == original, "stationary off-center part press never jumps");
     check(s.mode == InteractionState::Mode::DragPart,
           "press on the SELECTED part's body arms DragPart");
     check(s.dragBenchY == 0 && s.dragPrevRotationY == 0, "benchY captured at drag start");
@@ -310,8 +320,8 @@ int main() {
 
     handlePointer(s, ctx, pev(PointerEvent::Type::Up, moveNdc.x, moveNdc.y));
     const PartTransform* done = app.workshop.transforms.find(c1);
-    check(done != nullptr && near(done->position[0], -0.3) && done->position[1] == 0 &&
-              near(done->position[2], 0.3),
+    check(done != nullptr && near(done->position[0], -0.3 + grab.x) && done->position[1] == 0 &&
+              near(done->position[2], 0.3 + grab.z),
           "release commits ONE transform write (x/z from the drag, y pinned to benchY)");
     check(done != nullptr && done->rotationY == 0, "rotationY preserved through the drag");
     check(s.mode == InteractionState::Mode::Idle, "drag ends in Idle");
@@ -357,5 +367,21 @@ int main() {
     check(near(dist1, dist0 * 0.95), "wheel notch dollies by 0.95");
   }
 
+  {
+    cam = *cameraPreset("default");
+    PointerEvent wheel; wheel.type = PointerEvent::Type::Wheel;
+    wheel.ndcX = 0.73; wheel.ndcY = 0.61; wheel.wheel = 3;
+    const auto ray = rayFromCamera(cam, ctx.aspect, wheel.ndcX, wheel.ndcY);
+    const auto hit = pickScene(PickInputs{&app.nodes,&app.edges,&app.workshop},ray);
+    const Vec3 forward = cam.target.clone().sub(cam.position).normalize();
+    const double t = cam.target.clone().sub(ray.origin).dot(forward) / ray.direction.dot(forward);
+    const Vec3 anchor = hit ? hit->point : ray.origin.clone().addScaledVector(ray.direction,t);
+    const auto selection = app.selectedNodeId;
+    handlePointer(s,ctx,wheel);
+    const Vec3 after = ndcOf(cam,ctx.aspect,anchor);
+    check(near(after.x,wheel.ndcX) && near(after.y,wheel.ndcY),
+          "wheel keeps the cursor's surface or target-plane anchor at the same screen pixel");
+    check(app.selectedNodeId == selection,"wheel navigation preserves entity selection");
+  }
   return exitCode();
 }

@@ -1,7 +1,7 @@
 // ============================================================================================
 // plate_viewport_model.hpp — pure state transitions for the native Plate Lab viewport.
 //
-// This owns presentation policy only: slice selection, 2D/3D mode, camera orbit, the z-cutoff
+// This owns presentation policy only: slice selection, 2D/3D mode, camera navigation, the z-cutoff
 // sentinel, and the frame render-key identity (makePlateRenderKey — ImGui-free so it is testable;
 // P2 viz review MAJOR-1). ImGui input and FieldTexture uploads live in plate_viewport.cpp.
 // ============================================================================================
@@ -15,6 +15,9 @@
 #include <vector>
 
 #include "cryo/types.hpp"  // TriangleMesh
+#include "render3d.hpp"
+#include "ui/platelab/ruler_model.hpp"
+#include "ui/platelab/viewport_edit_model.hpp"
 #include "ui/platelab/region_editor_model.hpp"
 
 namespace cryo {
@@ -25,6 +28,30 @@ namespace cryostudio::ui {
 
 /// Section-slice axis (twin of src/ui/platelab/slice.ts SliceAxis). X = side, Y = front, Z = plan.
 enum class SliceAxis { X, Y, Z };
+
+enum class PlateCanvasDrag { None, Orbit, Pan };
+struct PlateCanvasNavigation {
+  /// ImGui button order: left, right, middle. Ownership is fixed by the initial press.
+  std::array<PlateCanvasDrag, 3> buttons{};
+  std::array<std::array<double, 2>, 3> pressedAt{};
+  std::array<std::array<double, 2>, 3> consumedAt{};
+  std::array<bool, 3> passedThreshold{};
+};
+void beginPlateCanvasDrag(PlateCanvasNavigation& navigation, int button, bool pressedInside,
+    bool shift, bool canOrbit, bool leftToolCaptures, std::array<double, 2> screenPosition = {});
+/// Includes release-frame motion. A tool's pre-release capture must be passed even when its
+/// handler has just cleared that capture, so completing an edit never also orbits the camera.
+PlateCanvasDrag consumePlateCanvasDrag(PlateCanvasNavigation& navigation, int button,
+    bool held, bool released, bool leftToolCaptured);
+struct PlateCanvasDragStep {
+  PlateCanvasDrag action{PlateCanvasDrag::None};
+  std::array<double, 2> delta{};
+};
+/// Own screen-coordinate thresholding includes a fast press/release with no held-motion frame;
+/// ImGui's held-only maximum drag distance is deliberately not involved.
+PlateCanvasDragStep advancePlateCanvasDrag(PlateCanvasNavigation& navigation, int button,
+    bool held, bool released, bool leftToolCaptured,
+    const std::array<double, 2>& screenPosition, double thresholdPixels);
 
 struct PlateViewportState {
   int sliceK{0};
@@ -51,8 +78,7 @@ struct PlateViewportState {
   /// screen-px offset of the drawn image from its unzoomed top-left, adjusted on every zoom step
   /// so the point under the cursor stays fixed. Both are pure draw-time transforms of the already-
   /// rendered texture (same pixels), so they are deliberately absent from the render key, like
-  /// showStreamlines/showSmooth above. The 3D surface / CAD preview are unaffected (drag-to-rotate
-  /// only; zoom there is out of scope).
+  /// showStreamlines/showSmooth above. The 3D views use world-space navigation below instead.
   double zoom2d{1.0};
   double panPx2dX{0.0};
   double panPx2dY{0.0};
@@ -69,6 +95,15 @@ struct PlateViewportState {
   /// (orbitPlateHeightfield); resetPlateViewportCamera resets both.
   double hfAz{35.0};
   double hfEl{33.0};
+  cryostudio::OrbitNavigation navigation{1.0, {}, false, true};
+  cryostudio::OrbitNavigation hfNavigation{1.0, {}, false, true};
+  /// Fraction of physical framebuffer pixels rendered. One is native resolution.
+  double renderScale{1.0};
+  PlateRulerState ruler;
+  ViewportEditState directEdit;
+  bool selectThroughSurfaces{false};
+  std::array<double, 2> placementScreenStart{};
+  PlateCanvasNavigation pointerNavigation;
   RegionEditorState editor;
 };
 
@@ -140,6 +175,12 @@ void orbitPlateViewport(PlateViewportState& state, double deltaX, double deltaY)
 /// degrees-per-pixel, same pole clamps) applied to the separate hfAz/hfEl pair.
 void orbitPlateHeightfield(PlateViewportState& state, double deltaX, double deltaY);
 
+/// Physical render pixels for a logical ImGui rectangle, including framebuffer DPI scaling.
+/// Native pixels are preserved unless the user lowers renderScale.
+std::array<int, 2> plateViewportRenderSize(double logicalWidth, double logicalHeight,
+                                          double framebufferScaleX, double framebufferScaleY,
+                                          double renderScale);
+
 /// Apply the --view3d convention: zero leaves the current mode untouched, negative selects the
 /// full solid, and positive values select that many z layers.
 void stagePlateViewport3d(PlateViewportState& state, int requestedLayers);
@@ -175,7 +216,45 @@ struct PlateViewportGeometry {
   std::optional<std::array<std::array<double, 3>, 2>> bounds;
   std::uint64_t inputRevision{0};
   const std::vector<cryo::HeatSourceRect>* sourceRects{nullptr};
+  std::weak_ptr<const cryo::TriangleMesh> rawImportOwner;
+  const cryo::TriangleMesh* rawImport{nullptr};
+  // Orientation and centering still matter when every imported component is hidden.
+  std::array<int, 2> importFrame{};
 };
+
+struct PlateCadBodyShape {
+  std::array<double, 5> box{};
+  std::optional<int> component;
+  bool operator==(const PlateCadBodyShape&) const = default;
+};
+
+/// CAD shell identity excludes loads, power, region labels and camera state. Comparing this
+/// small descriptor must never walk triangle coordinates or copy imported meshes.
+struct PlateCadGeometryKey {
+  const void* mesh{nullptr};
+  const void* rawImport{nullptr};
+  const void* bodies{nullptr};
+  std::size_t bodyCount{0};
+  std::array<int, 2> importFrame{};
+  std::optional<std::array<std::array<double, 3>, 2>> bounds;
+  std::vector<int> hidden;
+  std::vector<PlateCadBodyShape> sourceBodies;
+  bool operator==(const PlateCadGeometryKey&) const = default;
+};
+PlateCadGeometryKey makePlateCadGeometryKey(const PlateViewportGeometry& geometry);
+
+struct PlateSurfaceSceneKey {
+  const void* result{nullptr};
+  std::uint64_t cadRevision{0};
+  int mode{0};
+  int cutoff{-1};
+  int slice{0};
+  SliceAxis sliceAxis{SliceAxis::Z};
+  bool operator==(const PlateSurfaceSceneKey&) const = default;
+};
+/// Camera, pixel size and render scale affect projection, never uploaded geometry.
+PlateSurfaceSceneKey makePlateSurfaceSceneKey(const cryo::PlateSimResult* result,
+    std::uint64_t cadRevision, const PlateViewportState& state, int mode);
 
 /// Compact identity of what a frame would upload; a change re-renders exactly once (the pre-solve
 /// preview's initial paint, a mesh/hidden/camera edit, a mode/overlay toggle, a new field).
@@ -197,6 +276,9 @@ struct PlateViewportRenderKey {
   /// exactly once; inert in every other mode because nothing else reads hfAz/hfEl.
   double hfAz{0.0};
   double hfEl{0.0};
+  cryostudio::OrbitNavigation navigation;
+  int renderWidth{0};
+  int renderHeight{0};
   std::vector<int> hidden;
   bool operator==(const PlateViewportRenderKey&) const = default;
 };
@@ -207,6 +289,7 @@ struct PlateViewportRenderKey {
 PlateViewportRenderKey makePlateRenderKey(const cryo::PlateSimResult* result,
                                           const PlateViewportGeometry& geometry,
                                           std::size_t cadSurfaceCount,
-                                          const PlateViewportState& state, int mode);
+                                          const PlateViewportState& state, int mode,
+                                          int renderWidth = 640, int renderHeight = 480);
 
 }  // namespace cryostudio::ui

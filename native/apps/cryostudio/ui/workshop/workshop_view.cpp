@@ -475,10 +475,10 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
                1.0);
     };
 
-    // LMB press: pointer Down (part selection / drag arm / orbit press). The double-click is
+    // LMB press: selection and entity drag arm. The double-click is
     // LATCHED here and dispatched AFTER the Up click, mirroring the DOM order (click fires
     // before dblclick — the web selects the tube, then the dblclick inserts the waypoint).
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyShift) {
       adapter.leftCaptured = true;
       adapter.doubleClickPending = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
       ws::PointerEvent ev;
@@ -488,28 +488,13 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
       ws::handlePointer(state.interaction, ctx, ev);
     }
 
-    // Pointer moves while captured: feed the machine (transient drag poses); Orbit-mode drags
-    // move the camera here (the machine only tracks the gesture — interaction.cpp pin).
+    // Captured left moves update transient entity poses; camera navigation is separate.
     if (adapter.leftCaptured && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
       ws::PointerEvent ev;
       ev.type = ws::PointerEvent::Type::Move;
       ndcOf(io.MousePos, ev.ndcX, ev.ndcY);
       ev.textFieldActive = textActive;
       ws::handlePointer(state.interaction, ctx, ev);
-
-      if (state.interaction.mode == ws::InteractionState::Mode::Orbit) {
-        const double dx = static_cast<double>(io.MouseDelta.x);
-        const double dy = static_cast<double>(io.MouseDelta.y);
-        if (io.KeyShift) {
-          applyPanDelta(state, dx, dy, static_cast<double>(h));
-        } else {
-          // three OrbitControls: rotateLeft(2π·dx/height), rotateUp(2π·dy/height).
-          ws::OrbitDelta d;
-          d.azimuth = -2.0 * kPi * dx / static_cast<double>(h);
-          d.polar = -2.0 * kPi * dy / static_cast<double>(h);
-          ws::applyOrbit(state.camera, d);
-        }
-      }
     }
 
     // LMB release: Up (click-vs-drag resolution + commits), then the latched DoubleClick.
@@ -530,20 +515,32 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
       adapter.doubleClickPending = false;
     }
 
-    // RMB/MMB drag: view-plane pan (drei OrbitControls buttons).
-    if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
-                    ImGui::IsMouseClicked(ImGuiMouseButton_Middle))) {
-      adapter.panCaptured = true;
+    // RMB orbits; MMB and Shift-drag pan. Navigation never selects or moves an entity.
+    if (hovered && !adapter.leftCaptured) {
+      for (const int button : {ImGuiMouseButton_Left, ImGuiMouseButton_Right, ImGuiMouseButton_Middle}) {
+        if (!ImGui::IsMouseClicked(button)) continue;
+        const auto action = workshopPointerAction(button, io.KeyShift);
+        if (action == WorkshopPointerAction::Select) continue;
+        adapter.navigationButton = button;
+        adapter.panCaptured = action == WorkshopPointerAction::Pan;
+        adapter.orbitCaptured = action == WorkshopPointerAction::Orbit;
+      }
     }
-    if (adapter.panCaptured) {
-      if (ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
-          ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
-        if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f) {
-          applyPanDelta(state, static_cast<double>(io.MouseDelta.x),
-                        static_cast<double>(io.MouseDelta.y), static_cast<double>(h));
+    if (adapter.panCaptured || adapter.orbitCaptured) {
+      if (ImGui::IsMouseDown(adapter.navigationButton)) {
+        const double dx = static_cast<double>(io.MouseDelta.x);
+        const double dy = static_cast<double>(io.MouseDelta.y);
+        if (dx != 0 || dy != 0) {
+          if (adapter.panCaptured) applyPanDelta(state, dx, dy, static_cast<double>(h));
+          else {
+            ws::OrbitDelta delta;
+            delta.azimuth = -2.0 * kPi * dx / static_cast<double>(h);
+            delta.polar = -2.0 * kPi * dy / static_cast<double>(h);
+            ws::applyOrbit(state.camera, delta);
+          }
         }
       } else {
-        adapter.panCaptured = false;
+        adapter.panCaptured = adapter.orbitCaptured = false;
       }
     }
 

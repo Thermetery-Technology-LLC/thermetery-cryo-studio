@@ -10,9 +10,11 @@ need the exact JSON shapes. This page does not repeat it.
 
 `validation/golden/` pins the engine's numeric output: hand-authored inputs
 in `cases/`, machine-generated canonical results in `expected/wasm-cpu/`. A
-`goldens:check` run re-solves every case and byte-compares against the
-committed expected file. If the bytes match, the engine has not drifted since
-the fixture was generated. Full schema and canonicalization details live in
+`goldens:check` run re-solves every case and compares it with the committed
+expected file, using per-case tolerances if a byte comparison fails on a
+different platform or Node major. A byte match pins the full canonical result;
+a tolerance pass checks the selected metrics and enabled flags only. Full
+schema and canonicalization details live in
 `validation/README.md` — link it, don't re-derive it here.
 
 ### Selected foundational cases
@@ -68,7 +70,7 @@ arithmetic that mirrors `groupInteger` in `native/libs/app/src/units.cpp`; the
 ## Regeneration procedure
 
 ```
-npm run goldens:check     # re-solve every case, byte-compare (CI: goldens.test.ts covers this)
+npm run goldens:check     # re-solve every case; compare bytes or off-environment tolerances
 npm run goldens:gen       # rewrite expected/ — refuses unless a version bumped or a file is missing
 ```
 
@@ -81,7 +83,8 @@ messages are mirrored verbatim between `scripts/generate-goldens.mjs` and
 one applies:
 
 - **Committed fixture's `engine` block differs from the current engine
-  version consts** (`CYCLE_ENGINE_VERSION`, `E1_ENGINE_VERSION`):
+  version consts** (`CYCLE_ENGINE_VERSION`, `E1_ENGINE_VERSION`), or a
+  per-path version in result provenance is stale:
 
   > Engine version bumped without regenerating goldens — run 'npm run
   > goldens:gen' and commit the reviewed fixture diff.
@@ -116,8 +119,9 @@ To regenerate on purpose:
 
 1. If you intentionally changed engine numerics, bump
    `CYCLE_ENGINE_VERSION` (`src/engine/cycle/constants.ts`) and/or
-   `E1_ENGINE_VERSION` (`src/engine/plate/channels/couple.ts`) **in the same
-   commit** as the change that caused the drift.
+   `E1_ENGINE_VERSION` (`src/engine/plate/channels/couple.ts`), or the relevant
+   per-path engine version, **in the same commit** as the change that caused
+   the drift.
 2. Run `npm run goldens:gen` and review the fixture diff (below).
 3. To overwrite without a version bump — fixture bootstrap or a pure
    formatting migration only, **never** for a numeric change — pass
@@ -131,8 +135,8 @@ run is a good sanity check that the regeneration itself was deterministic.
 
 Before approving a PR that touches `validation/golden/expected/`:
 
-- [ ] The engine consts (`CYCLE_ENGINE_VERSION` and/or `E1_ENGINE_VERSION`)
-      are bumped **in the same commit** as the fixture diff — a fixture diff
+- [ ] The relevant engine version constants, including per-path versions where
+      applicable, are bumped **in the same commit** as the fixture diff — a fixture diff
       with no version bump in the same commit means an accidental drift
       slipped through, not an intentional change.
 - [ ] The diff is limited to `validation/golden/expected/` (plus the
@@ -152,33 +156,27 @@ Before approving a PR that touches `validation/golden/expected/`:
 
 ### Environment provenance rule (Node major + platform)
 
-Every expected fixture records `nodeMajor` and `platform` — the environment
-that generated it. This exists because V8's `Math.*` implementations drift
-very slightly (ULP-level) between major versions AND between OS builds, and
-the byte-gate has zero tolerance. The byte gate therefore applies only in a
-matching environment; anywhere else (e.g. ubuntu CI checking Windows-born
-fixtures) BOTH gates switch to the tolerance parity gates from `parity.ts`:
-`goldens.test.ts` has always done so, and `scripts/generate-goldens.mjs
---check` does too as of 2026-09-27 — until then it stamped the LIVE
-`nodeMajor`/`platform` into the payload it byte-compared, so off the minting
-box all 48 cases failed on the environment leaf and were reported as numeric
-drift. Add warning-set identity — a genuine cross-platform
-certification using the same machinery the native port will use. Module
-goldens byte-gate only on their generation platform (the native ctest
-consumer reads tolerance metadata, never bytes). CI pins **Node 24**
-(`.github/workflows/ci.yml`) to match the fixtures. If you ever bump the
-Node major the project targets:
+Every expected fixture records the generating `nodeMajor` and `platform`.
+V8 math can vary between Node majors and OS builds. Both check paths reuse
+the recorded provenance in the candidate payload, but their fallback rules
+currently differ:
 
-1. Run `npm run goldens:check` first. If everything still matches, you got
-   lucky — Node's `Math.*` output didn't move for these inputs, and you can
-   bump `nodeMajor` in the fixtures with `--force` (pure metadata change, no
-   numeric review needed).
-2. If it doesn't match, you're in the drift case above: the committed
-   `engine` block hasn't changed, so the message will say "Numeric drift ...
-   without an engine-version bump" even though the real cause is the Node
-   upgrade, not an engine change. Regenerate with `--force`, and record in
-   the commit message that the diff is Node-major-provenance drift, not an
-   engine change, so a future reader isn't misled by the generic message.
+- `goldens.test.ts` checks bytes on the same platform, including when the Node
+  major differs. On a different platform it checks the case's tolerance gates
+  and separately requires identical normalized warning codes.
+- `goldens:check` checks bytes first. If they differ and either platform or
+  Node major differs, it falls back to the case's tolerance gates. Warning
+  comparison in that fallback depends on the gates enabled for the case; it
+  does not separately compare the top-level `warningCodes` array.
+
+Consequently a CLI tolerance pass on a different Node major does not guarantee
+that `npm test` passes on the same platform. A tolerance pass also does not
+assert full-result byte identity. The manually dispatched CI workflow uses
+Node 24; local vitest and ctest remain the gates of record. When changing the
+target Node major, run both checks, inspect any drift, and follow the engine's
+version-bump and regeneration rules for numeric changes. `--force` is reserved
+for fixture bootstrap or reviewed formatting/metadata-only changes, not a
+way to bypass numeric review.
 
 ## Bench campaign how-to
 
@@ -278,8 +276,8 @@ with `Δn`), `passBand`, `adequate`, and `verdict`. Pass `--json <out>` to
 also write the full `AgreementReport` (all per-point data plus the summary
 fields) to a file.
 
-CI runs a fixed smoke invocation against the committed synthetic examples
-after the test step:
+The manually dispatched CI workflow runs a fixed smoke invocation against the
+committed synthetic examples after the test step. It can also be run locally:
 
 ```
 node scripts/validate-bench.mjs compare --kind dpflow \
