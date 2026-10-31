@@ -569,7 +569,13 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
     return refusalResult("Derived adaptive channel convergence diagnostics are not representable; no field was published.","E16_FIELD_INVALID");
   PlateChannelsResult channels;channels.outerIterations=iterations;channels.converged=converged;channels.totalDP=accepted.commonDP;
   double mixedH=0,mixedT=0,mixedSuperheat=0,totalDuty=0,marchedDuty=0,peakWall=-std::numeric_limits<double>::infinity(),peakSbo=0;
-  if(!converged)result.warnings.push_back(outerNotConverged(qResidual,iterations));
+  if(!converged) {
+    auto warning=outerNotConverged(qResidual,iterations);
+    warning.message="Adaptive channel coupling did not converge after "+std::to_string(iterations)+
+        " iterations (relative heat-duty change "+std::to_string(qResidual)+
+        ", wall-temperature change "+std::to_string(wallResidual)+" K). The completed solid iterate is retained.";
+    result.warnings.push_back(std::move(warning));
+  }
   if(!accepted.splitConverged)result.warnings.push_back(splitNotConverged(accepted.spread));
   if(accepted.ratio>1.5)result.warnings.push_back(flowMaldistribution(accepted.ratio));
   if(accepted.ledinegg)result.warnings.push_back(ledineggRisk(0));
@@ -651,8 +657,13 @@ PlateSimResult solveAdaptiveChannels(const AdaptivePlatePreparation& prep,const 
     const std::optional<LiquidPropTable>& liquid,const std::optional<SupercriticalPropTable>& sc,
     const std::function<bool()>& cancel,const std::function<void(std::optional<double>,const std::string&)>& progress) {
   try{return solveChannels(prep,sat,liquid,sc,cancel,progress);}
-  catch(const Refusal& refused){return refusalResult(refused.message);}
-  catch(const std::bad_alloc&){return refusalResult("Adaptive channel allocation failed; no method substitution.");}
-  catch(const std::length_error&){return refusalResult("Adaptive channel allocation limit exceeded; no method substitution.");}
+  catch(const Refusal& refused){
+    const char* code=refused.status==AdaptiveChannelStatus::Cancelled?"E16_CANCELLED":
+        refused.status==AdaptiveChannelStatus::BudgetExceeded || refused.status==AdaptiveChannelStatus::AllocationFailed?"E16_RESOURCE_LIMIT":
+        refused.status==AdaptiveChannelStatus::Invalid?"E16_PREPARATION_INVALID":"E16_ADAPTIVE_UNAVAILABLE";
+    return refusalResult(refused.message,code);
+  }
+  catch(const std::bad_alloc&){return refusalResult("Adaptive channel allocation failed; no method substitution.","E16_RESOURCE_LIMIT");}
+  catch(const std::length_error&){return refusalResult("Adaptive channel allocation limit exceeded; no method substitution.","E16_RESOURCE_LIMIT");}
 }
 } // namespace cryo::plate

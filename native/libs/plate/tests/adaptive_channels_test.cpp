@@ -170,7 +170,9 @@ int main() {
         warning(invalidDiagnostic,"E16_FIELD_INVALID"),
         "finite SC reference enthalpy causing derived deterioration overflow refuses after solid solve without publishing a field");
   const auto noTable=solveAdaptiveChannels(prep,{});check(!noTable.ok&&warning(noTable,"E16_ADAPTIVE_UNAVAILABLE"),"missing phase table refuses without uniform substitution");
-  const auto cancelled=solveAdaptiveChannels(prep,{}, {},supercritical(),[]{return true;});check(!cancelled.ok&&!cancelled.adaptive,"cancelled solve publishes no new result");
+  const auto cancelled=solveAdaptiveChannels(prep,{}, {},supercritical(),[]{return true;});
+  check(!cancelled.ok&&!cancelled.adaptive&&!cancelled.warnings.empty()&&cancelled.warnings.front().code=="E16_CANCELLED",
+        "cancelled solve publishes no new result and retains its typed cancellation cause");
   auto bad=prep;bad.input.channels->outlet=bad.input.channels->inlet;check(!prepareAdaptiveChannels(bad).ok(),"overlapping physical ports refuse");
   auto multiple=input(true);const auto multiPrep=prepareAdaptivePlate(multiple,*multiple.discretization->adaptive);
   check(multiPrep.ok(),"parallel channel plate prepares");
