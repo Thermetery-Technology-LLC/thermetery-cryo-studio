@@ -7,6 +7,7 @@ overhaul address usability alongside the ongoing UI work. This document makes th
 reviewable; it does not certify an algorithm, dependency, numerical target, or completed gate.
 
 Status/evidence: [e16-adaptive-cartesian-status.md](design/e16-adaptive-cartesian-status.md).
+UI code audit and phase θ acceptance: [e16-ui-adaptation.md](design/e16-ui-adaptation.md).
 The native-first implementation sequence below is a proposal within that accepted direction.
 Both native and web are intended for Apache publication under the 2026-10-31 policy amendment;
 the former closed-native and mandatory twin-implementation rules do not apply.
@@ -27,7 +28,7 @@ replacement. Runtime mesh adaptation during a transient is deferred from the ini
 
 No default promotion occurs merely because a linear solver works. The release decision requires
 the capability, numerical, compatibility, resource and final UI/usability audit gates. Phase η
-prepares that decision; the separately appended final UI audit remains a prerequisite.
+prepares that decision; phase θ's UI integration and workflow acceptance remain prerequisites.
 
 ## Current implementation audit
 
@@ -60,7 +61,9 @@ Adaptive to Uniform is an explicit user action. No hidden resolution downgrade o
 
 Absent new configuration means legacy uniform execution, including canonical result-field
 presence and numerical behavior. Old designs do not acquire Adaptive merely by reopening or
-saving. New projects may explicitly select Adaptive only after adoption. Switching modes retains
+saving. Before production adoption, explicit Adaptive selection is available to development and
+qualification workflows. Once η and θ close for the qualified capability matrix, newly created
+eligible projects explicitly persist Adaptive as their default. Switching modes retains
 the inactive manual voxel size and physical assignments. New optional result data appears only
 on its opted-in path. Native still reads web v5 documents and preserves unknown keys.
 
@@ -161,7 +164,7 @@ latter. Adaptive may offer named resource policies, local physical-region refine
 and advanced limits; names such as Detailed must not imply a certified error bound. Show what
 was resolved, unresolved geometry, resource estimates, actual method and refinement evidence.
 Preserve assignments on mode changes, invalidate stale results honestly, and retain completed
-results on cancellation. Detailed UI acceptance is subject to the final UI audit appended after η.
+results on cancellation. Detailed UI acceptance is owned by phase θ and its code audit.
 
 ### D-E16-14 — Evidence before gate closure
 
@@ -170,6 +173,26 @@ closure. Code/solution verification, physical validation and usability evidence 
 All implementation tests and compilation run locally where possible. Cloud CI remains manually
 dispatched only, with no unsolicited runs. Documentation-only planning does not imply any solver
 test has run or passed.
+
+### D-E16-15 — θ owns UI integration and default adoption; contracts start in α
+
+The source audit found uniform-grid assumptions in resolution controls, persistence, sections,
+picking, placement previews, thermal surface extraction, heat-flux display, junction observables,
+job state, transient/loop presentation and exported fields. This is a dedicated phase θ, not
+performance polish inside η. The [UI adaptation audit](design/e16-ui-adaptation.md) records
+source anchors, ownership, concrete tasks and acceptance journeys against CAD PR #83.
+
+Define physical-assignment, preparation-report, solve-job and result-access contracts in α.
+Land usable field/diagnostic adapters with γ, channel/station adapters with ε and frame adapters
+with ζ. θ assembles and verifies the complete workflow; it is not permission to defer every UI
+change until the end. η cannot promote Adaptive independently of θ. Production promotion needs
+both gates plus the qualified capability matrix. Existing CAD improvements remain independently
+shippable and retain the uniform solver.
+
+Engine-owned observables and flux reconstruction must replace uniform-cell calculations on the
+adaptive UI path. Structured diagnostics use stable entity/patch identities rather than matching
+message strings or duplicate display labels. Render sampling, render scale and smoothing never
+change physical discretization or imply additional solved accuracy.
 
 ## Capability matrix and rollout contract
 
@@ -193,14 +216,20 @@ silently routing to Uniform. This matrix is updated with executable evidence at 
 ## Milestones and gates
 
 Tags: [S] specification/design, [O] implementation/operational work, [F] acceptance gate. All
-checkboxes start open. Branch phase names use `codex/e16/alpha` through `codex/e16/eta` or the
-corresponding scoped implementation branches after the approved PR split. These phases are
-dependency order, not a promise of one PR per phase or a calendar estimate.
+checkboxes start open. Branch phase names use `codex/e16/alpha` through `codex/e16/theta` or the
+corresponding scoped implementation branches after the approved PR split. Implementation lanes
+overlap as their contracts become available; these are acceptance scopes, not a requirement to
+finish all code in one phase before starting the next. In particular, θ workflow implementation
+must be available for η's end-to-end resource measurements. The final gate order is η [F] then
+θ [F]. This is not a promise of one PR per phase or a calendar estimate.
 
 ### α — Physical model, compatibility and capability baseline
 
 - [ ] [S] Freeze the physical-assignment boundary, mode/default semantics, schema and capability
   inventory against current source; identify dependencies on ongoing geometry/UI work.
+- [ ] [S] Specify the four UI-facing contracts: physical assignments, preparation diagnostics,
+  revision-scoped solve jobs, and physical result/field access. Include stable entity identities,
+  units, field validity, capability errors and engine-owned observables.
 - [ ] [O] Add adapters and serialization only as needed, preserving the old uniform execution
   path and unknown fields. Add result invalidation and capability reporting at shared app seams.
 - [ ] [O] Record representative designs and baseline outputs/resources without changing physics.
@@ -224,6 +253,8 @@ dependency order, not a promise of one PR per phase or a calendar estimate.
   disconnected-body behavior and supported matrix properties.
 - [ ] [O] Implement CPU steady conduction with explicit areas/volumes, materials, source powers
   and contact jumps. Keep uniform arithmetic unchanged behind its adapter.
+- [ ] [O] Supply physical-position sampling, sections/surfaces, supported flux reconstruction and
+  weighted result observables for the first usable adaptive UI path; preserve the uniform adapter.
 - [ ] [O] Add analytical/manufactured cases, coarse/fine patch tests, material/contact limits,
   singular/insulated cases and independent refined-reference comparisons.
 - [ ] [F] Adversarial review; qualified γ benchmark criteria pass, including conservation and
@@ -246,6 +277,8 @@ dependency order, not a promise of one PR per phase or a calendar estimate.
   enumerate each phase and composition rather than assuming one adapter qualifies all modes.
 - [ ] [O] Integrate through channel preparation/coupling and the station evaluator seam; freeze
   meshes during coupled iteration and reconverge after external refinement.
+- [ ] [O] Carry method, topology and revision identity through per-channel/station presentation;
+  expose unsupported compositions and physical-model warnings through structured diagnostics.
 - [ ] [O] Verify prescribed-cooling solids first, then channel and loop conservation, ports,
   flow bins, pressure/enthalpy transfer and unchanged applicability warnings.
 - [ ] [F] Adversarial review; the qualified ε matrix and complete coupling energy ledger pass;
@@ -257,6 +290,8 @@ dependency order, not a promise of one PR per phase or a calendar estimate.
   transfer and separate spatial/time-step studies. Keep dynamic regridding out of this gate.
 - [ ] [O] Integrate only the declared transient modes using one mesh throughout each run;
   unsupported channel/source-body combinations retain explicit refusals.
+- [ ] [O] Supply the result-access contract for frames and scrub/replay, with topology and run
+  identity so late replays cannot overwrite a different selected run or station.
 - [ ] [O] Verify slab steps/pulses and layered capacity primitives independently of orchestrator
   capabilities; audit energy stored and boundary energy over the complete interval.
 - [ ] [F] Adversarial review; qualified time/space convergence and energy targets pass; scrub
@@ -272,7 +307,29 @@ dependency order, not a promise of one PR per phase or a calendar estimate.
   cancellation, preserved Uniform/manual behavior and complete result provenance.
 - [ ] [F] Adversarial review; numerical/capability/resource/packaging evidence is complete and
   reviewed. Prepare an adoption recommendation; do not promote the default before the final
-  UI/usability audit and its acceptance evidence. Record remaining unsupported modes explicitly.
+  θ UI/workflow gate and its acceptance evidence. Record remaining unsupported modes explicitly.
+
+### θ — UI integration, workflow acceptance and default adoption
+
+- [ ] [S] Finalize the audit's mode/policy, preparation, job and result view models against α.
+  Keep physical assignment, manual voxel size, adaptive policy and render quality distinct.
+- [ ] [O] Implement mode persistence/history/lowering; actionable preparation diagnostics;
+  physical-coordinate sections/probes; picking/placement queries; adaptive surface/cut extraction;
+  validated heat-flux display; engine-owned observables; transient/loop field presentation.
+- [ ] [O] Deliver prepare/run/cancel/check/compare/export workflows with revision-safe completion,
+  stable probes/sections and comparison color scales. Preserve the last complete result with its
+  actual revision and method. Distinguish completion, energy balance, resolution evidence and
+  model applicability. Budget exhaustion never earns a resolution-pass badge.
+- [ ] [O] Exercise the audit's task matrix on a simple plate, curved-channel plate and
+  multi-body/contact assembly, using only supported modes. Include legacy reopen, mode switch,
+  undo/redo, revised geometry review, unresolved-wall recovery, cancel/edit/rerun, transient
+  scrub/loop-station selection, save/reopen and export reproduction.
+- [ ] [F] Adversarial numerical-display and usability review; all task outcomes and affected
+  app/CLI regressions pass with recorded evidence. Require η readiness and the qualified
+  capability matrix before making Adaptive the persisted default for supported newly created
+  designs. Older designs
+  retain Uniform/manual absent-mode semantics; unsupported adaptive modes require an explicit
+  user decision rather than a hidden fallback.
 
 ## Benchmark protocol and provisional criteria
 
@@ -315,7 +372,8 @@ with physical locations and actionable causes; presentation chooses wording and 
 Minimum review journeys include import/revise geometry, resolve an ambiguous binding, place
 load/contact/coolant regions, inspect refinement, solve/cancel, switch to Uniform/manual,
 save/reopen, compare a stable physical probe and distinguish stale from current results. The
-final UI audit will own the complete workflow acceptance list and adoption recommendation.
+θ audit owns the complete workflow acceptance list and adoption recommendation. See
+[e16-ui-adaptation.md](design/e16-ui-adaptation.md) for exact consumers and source evidence.
 
 ## Primary references and dependency research
 

@@ -1131,7 +1131,7 @@ fluid, such as IPA, regular water, or custom fluid with set params."*
 The owner selected adaptive Cartesian discretization as the production direction, with an
 explicit Uniform/manual override retaining the existing voxel solver and user-selected size.
 The execution sketch is recorded in [PLAN-E16-kickoff.md](PLAN-E16-kickoff.md), decisions
-D-E16-1 through D-E16-14 and phases α through η. Implementation is not started; the
+D-E16-1 through D-E16-15 and phases α through θ. Implementation is not started; the
 native-first sequence and algorithm choices require the stated qualification gates.
 Status/evidence lives in [e16-adaptive-cartesian-status.md](design/e16-adaptive-cartesian-status.md).
 
@@ -1139,5 +1139,8 @@ Existing designs with no new mode retain uniform execution and absent-field byte
 Physical assignments outlive meshes; changes from Adaptive to Uniform are explicit. Geometry,
 coarse/fine conservation and consistency, deterministic refinement, coolant exchange and
 fixed-mesh transient qualification are separate gates. STEP import and full CFD are not implied.
-Phase η establishes engineering readiness; a final UI adaptation audit and workflow acceptance
-must pass before the Adaptive default is promoted for supported new projects.
+Phase η establishes engineering readiness; phase θ owns UI integration and workflow acceptance.
+The [UI code audit](design/e16-ui-adaptation.md) identifies concrete consumers and task gates
+against CAD PR #83. Shared UI/backend contracts start in α and field adapters accompany γ, ε
+and ζ; θ is not a postponement of all UI work. Both η and θ must pass before the Adaptive
+default is promoted for supported new projects.

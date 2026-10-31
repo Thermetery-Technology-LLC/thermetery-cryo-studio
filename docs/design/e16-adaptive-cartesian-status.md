@@ -1,6 +1,7 @@
 # E16 adaptive Cartesian — status and evidence
 
 Kickoff: [PLAN-E16-kickoff.md](../PLAN-E16-kickoff.md).
+UI audit: [e16-ui-adaptation.md](e16-ui-adaptation.md).
 
 Direction accepted 2026-10-31: Adaptive as the production direction, with an explicit
 Uniform/manual override preserving the existing voxel solver and user-selected size.
@@ -10,7 +11,8 @@ follow the Apache publication intent; this is not a return to the former closed-
 This record distinguishes source inspection from executable evidence. No adaptive implementation,
 performance experiment, numerical test, full gate battery or UI acceptance test was run for this
 planning change. No phase gate is closed. Phase η prepares adoption; the final UI audit remains
-a separate prerequisite before promoting Adaptive for new projects.
+phase θ prerequisite before promoting Adaptive for new projects. The θ code audit is recorded;
+its implementation and usability acceptance tests have not started.
 
 ## Milestone ledger
 
@@ -23,6 +25,7 @@ a separate prerequisite before promoting Adaptive for new projects.
 | ε | Channel and plate/coolant-loop integration | NOT STARTED | Existing grid-index coupling and injected station evaluator inspected. Requires per-mode conservative physical-patch adapter tests. |
 | ζ | Fixed-mesh transient | NOT STARTED | Existing orchestrator refusals inspected. Requires capacity/energy/time-space convergence and replay tests for the declared adaptive subset. |
 | η | Performance, packaging, adoption readiness | NOT STARTED | No adaptive resource measurements. Requires agreed workload budgets, dependency/package checks and readiness review; final UI audit still required. |
+| θ | UI integration, workflow acceptance, default adoption | NOT STARTED | Source audit recorded in `e16-ui-adaptation.md` against CAD PR #83. Requires the task matrix, numerical-display review, app/CLI regression evidence and η readiness before default promotion. |
 
 ## Read-only audit evidence — 2026-10-31
 
@@ -44,6 +47,21 @@ Paths are repository-relative so another reviewer can reproduce the inspection f
 The source snapshot contains ongoing geometry/UI work. The implementation PRs must record their
 actual base revision and repeat any affected capability inspection. This planning record does
 not claim all observations are immutable across future branches.
+
+## PR split and UI-audit disposition — 2026-10-31
+
+The planning PR targets `main` at `2db65c7e48ea9d17dbef3912674777ade1401dda` independently
+of documentation/publication PR #82 and CAD PR #83. The UI audit pins the CAD source at
+`554c66003d3fd1c10205e3e287036e15b7e31e80`; new CAD files are linked to that commit so the
+audit remains reviewable before #83 merges. The audit justifies a separate θ phase while
+placing shared contracts in α and incremental field adapters in γ, ε and ζ. η alone cannot
+authorize default promotion. No adaptive implementation is included in any of these three PRs.
+
+Planning adversarial review found two ambiguities and both were corrected before this update:
+the new-project default is explicit (development/qualification opt-in precedes production
+adoption; eligible new projects persist Adaptive after η and θ), and implementation lanes may
+overlap so θ workflow delivery can support η measurements. Final gate order is η [F] then θ [F].
+These are planning-review dispositions, not completed implementation or acceptance gates.
 
 ## Gate evidence template
 
