@@ -17,6 +17,7 @@ namespace ad=conduction::adaptive;
 namespace {
 // Same lagged-wall safeguards/tolerances as the shipped flooded/bath closures.
 constexpr double wallTolerance=.05, dutyTolerance=.01, nucleateRelaxation=.4, safeguardRelaxation=.25;
+constexpr int naturalOuterIterations=24; // healthy slow-contraction IPA fixed point; Uniform cap is unchanged
 bool positive(double x){return std::isfinite(x)&&x>0;}
 double exchangeArea(const AdaptivePlatePreparation& prep,size_t face) {
   return prep.geometryField->patches[face].exchangeArea.value_or(prep.diffusion.mesh->faces[face].area);
@@ -67,7 +68,7 @@ double horizontalLength(const AdaptivePlatePreparation& prep,const AdaptivePoolS
   return area/perimeter;
 }
 AdaptivePoolOutcome solve(AdaptivePlatePreparation prep,const std::optional<SatTable>& supplied,
-                         const std::function<bool()>& cancelled) {
+                         const std::function<bool()>& cancelled,const AdaptivePoolObserver& observe) {
   AdaptivePoolOutcome out;out.preparation=std::move(prep);
   auto& p=out.preparation;auto& state=out.state;
   const auto stop=[&]{return cancelled&&cancelled();};
@@ -210,12 +211,13 @@ AdaptivePoolOutcome solve(AdaptivePlatePreparation prep,const std::optional<SatT
   const double vertical=state.levelHeight-floor;
   const double horizontal=natural?horizontalLength(p,state,floor):0;
   if(natural && !positive(horizontal)){fail(out,"E16_GEOMETRY_UNRESOLVED","Natural-convection bath requires one resolved rectangular horizontal cavity floor.");return out;}
+  const int outerLimit=natural?naturalOuterIterations:FLOODED_MAX_OUTER;
   const double prefactor=natural?0:cooperPoolH(state.pr,table->molarMass*1000,1);
   std::vector<double> wall(nf,state.TfluidRef+BATH_NAT_BOOTSTRAP_DT),bestH;
   ad::DiffusionResult best;std::vector<ad::DiffusionBoundary> bestBoundary;
   double bestNorm=std::numeric_limits<double>::infinity(),previousNorm=bestNorm,previousDuty=0;
   int growth=0;bool converged=false;
-  for(int iteration=0;iteration<FLOODED_MAX_OUTER;++iteration) {
+  for(int iteration=0;iteration<outerLimit;++iteration) {
     state.outerIterations=iteration+1;
     if(stop()){fail(out,"E16_CANCELLED","Adaptive pool closure cancelled.");return out;}
     auto h=state.liquidH;
@@ -254,6 +256,7 @@ AdaptivePoolOutcome solve(AdaptivePlatePreparation prep,const std::optional<SatT
     }
     if(norm<bestNorm){bestNorm=norm;best=field;bestH=h;bestBoundary=p.diffusion.boundary;}
     const double dutyChange=std::abs(duty-previousDuty)/std::max(std::abs(duty),1e-12);
+    if(observe)observe({iteration+1,norm,duty,dutyChange});
     if(iteration>0 && norm<wallTolerance && dutyChange<dutyTolerance) {
       converged=true;bestNorm=norm;best=std::move(field);bestH=std::move(h);bestBoundary=p.diffusion.boundary;break;
     }
@@ -262,7 +265,7 @@ AdaptivePoolOutcome solve(AdaptivePlatePreparation prep,const std::optional<SatT
     for(size_t f=0;f<nf;++f)if(p.coolantFace[f])wall[f]+=relaxation*(field.traceA[f]-wall[f]);
     previousNorm=norm;previousDuty=duty;
   }
-  if(!converged)out.warnings.push_back(state.bath?bathOuterNotConverged(bestNorm,FLOODED_MAX_OUTER):floodedOuterNotConverged(bestNorm,FLOODED_MAX_OUTER));
+  if(!converged)out.warnings.push_back(state.bath?bathOuterNotConverged(bestNorm,outerLimit):floodedOuterNotConverged(bestNorm,outerLimit));
   state.closureConverged=converged;state.wallResidual=bestNorm;
   state.liquidH=std::move(bestH);p.diffusion.boundary=std::move(bestBoundary);p.input.Tcoolant=state.TfluidRef;
   for(size_t f=0;f<nf;++f)if(natural&&p.coolantFace[f]&&state.wetFraction[f]>0 &&
@@ -272,7 +275,11 @@ AdaptivePoolOutcome solve(AdaptivePlatePreparation prep,const std::optional<SatT
 } // namespace
 AdaptivePoolOutcome solveAdaptivePool(AdaptivePlatePreparation prep,const std::optional<SatTable>& table,
                                       const std::function<bool()>& cancelled) {
-  try{return solve(std::move(prep),table,cancelled);}
+  return solveAdaptivePool(std::move(prep),table,cancelled,{});
+}
+AdaptivePoolOutcome solveAdaptivePool(AdaptivePlatePreparation prep,const std::optional<SatTable>& table,
+    const std::function<bool()>& cancelled,const AdaptivePoolObserver& observe) {
+  try{return solve(std::move(prep),table,cancelled,observe);}
   catch(const std::bad_alloc&){AdaptivePoolOutcome out;fail(out,"E16_RESOURCE_LIMIT","Adaptive pool allocation failed.");return out;}
   catch(const std::exception& e){AdaptivePoolOutcome out;fail(out,"E16_PREPARATION_INVALID",e.what());return out;}
 }
@@ -290,7 +297,7 @@ PlateSimResult publishAdaptivePool(const AdaptivePlatePreparation& prep,const ad
   auto result=publishAdaptivePlate(prep,solution);
   if(!result.ok)return result;
   if(result.provenance)result.provenance->audits.push_back({AuditLevel::OuterCHT,state.outerIterations,
-      FLOODED_MAX_OUTER,state.wallResidual,state.closureConverged});
+      state.bath&&state.family==BathFamily::NaturalConvection?naturalOuterIterations:FLOODED_MAX_OUTER,state.wallResidual,state.closureConverged});
   result.warnings.insert(result.warnings.end(),warnings.begin(),warnings.end());
   double duty=0,peakFlux=0,peakSuperheat=0;
   for(size_t f=0;f<prep.diffusion.mesh->faces.size();++f)if(prep.coolantFace[f]&&state.wetFraction[f]>0) {

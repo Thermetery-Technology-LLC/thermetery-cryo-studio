@@ -191,9 +191,18 @@ int main() {
     for(size_t c=0;c<shippedPrep.partition->cells.size();++c)
       if(!shippedPrep.solid[c]&&!shippedPrep.exteriorVoid[c])capacity+=shippedPrep.partition->cells[c].volume;
     check(near(capacity,.048*.048*.010),"physical seal retains the entire authored cavity rather than a thin rim-only component");
-    const auto physical=solveAdaptivePool(shippedPrep);
-    check(physical.ok&&near(physical.state.levelHeight,.006+15e-6/(.048*.048)),
+    std::vector<AdaptivePoolIteration> history;
+    const auto physical=solveAdaptivePool(shippedPrep,{}, {},[&](const auto& row){history.push_back(row);});
+    check(physical.ok&&physical.state.closureConverged&&near(physical.state.levelHeight,.006+15e-6/(.048*.048)),
           "actual shipped dry-ice natural bath resolves strict floor and physical poured level");
+    check(!history.empty()&&history.size()<=24&&history.back().wallResidualK<.05&&history.back().relativeDutyChange<.01,
+          "natural bath additional bounded iterations meet unchanged wall and duty tolerances");
+    if(physical.ok) {
+      const auto audited=publishAdaptivePool(physical.preparation,physical.solution,physical.state,physical.warnings);
+      bool correctCap=false;if(audited.provenance)for(const auto& audit:audited.provenance->audits)
+        if(audit.level==AuditLevel::OuterCHT)correctCap=audit.cap==24&&audit.converged;
+      check(correctCap,"natural bath publishes actual fixed24cap and converged OuterCHT audit");
+    }
   }
   return failures?1:0;
 }

@@ -44,6 +44,16 @@ int main(int argc,char** argv) {
     if(done&&done->result) {
       const auto& result=*done->result;
       if(input->wettedMode==cryo::WettedMode::Bath)valid=valid&&result.bath.has_value();
+      if(input->wettedMode==cryo::WettedMode::Bath || input->wettedMode==cryo::WettedMode::FloodedPool) {
+        bool audited=false;
+        if(result.provenance)for(const auto& audit:result.provenance->audits)if(audit.level==cryo::AuditLevel::OuterCHT) {
+          audited=true;valid=valid&&audit.converged;
+          std::cout<<" poolConverged="<<audit.converged<<" outerIterations="<<audit.iterations<<
+              " outerCap="<<audit.cap<<" wallResidualK="<<audit.residual;
+        }
+        valid=valid&&audited&&std::isfinite(result.energyBalance.relError)&&result.energyBalance.relError<=1e-3;
+        std::cout<<" energyRel="<<result.energyBalance.relError;
+      }
       if(input->channels) {
         valid=valid&&result.channels&&result.channels->converged;
         if(result.channels&&result.adaptive) {

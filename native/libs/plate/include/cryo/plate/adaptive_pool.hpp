@@ -29,6 +29,14 @@ struct AdaptivePoolOutcome {
 AdaptivePoolOutcome solveAdaptivePool(AdaptivePlatePreparation,
     const std::optional<SatTable>& table = std::nullopt,
     const std::function<bool()>& cancelled = {});
+struct AdaptivePoolIteration {
+  int iteration{0};
+  double wallResidualK{0}, dutyW{0}, relativeDutyChange{0};
+};
+using AdaptivePoolObserver=std::function<void(const AdaptivePoolIteration&)>;
+// Diagnostic observer only; absent observation leaves numerical decisions unchanged.
+AdaptivePoolOutcome solveAdaptivePool(AdaptivePlatePreparation,const std::optional<SatTable>&,
+    const std::function<bool()>& cancelled,const AdaptivePoolObserver&);
 PlateSimResult publishAdaptivePool(const AdaptivePlatePreparation&,
     const conduction::adaptive::DiffusionResult&, const AdaptivePoolState&,
     const std::vector<SimWarning>& warnings = {});
