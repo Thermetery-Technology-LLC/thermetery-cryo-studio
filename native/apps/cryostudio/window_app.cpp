@@ -35,6 +35,8 @@
 #include "ui/platelab/loop_panel.hpp"      // E13/P2: the native-only Loop card + results section
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "ui/platelab/plate_viewport.hpp"
+#include "ui/platelab/plate_panel_model.hpp"
+#include "cryo/plate/adaptive_plate_transient.hpp"
 #include "ui/transient/transient_panels.hpp"  // E9/α: native-only transient UI (own view-model)
 
 #include "cryo/plate/transient.hpp"  // E9/α: Lane B's PowerProfile + authoritative preset generators
@@ -45,6 +47,7 @@
 #include "window_async_controller.hpp"
 #include "window_frame_renderer.hpp"
 #include "window_staging.hpp"
+#include "window_startup.hpp"
 #include "window_view_transition.hpp"
 #include "workshop_renderer.hpp"           // N8: V1 offscreen instanced-Lambert pipeline
 
@@ -128,6 +131,8 @@ struct ShellState {
   void* hwnd{nullptr};                         // GLFW window HWND, for the native file dialogs
 
   // N5.2 chrome integration ------------------------------------------------------------------
+  cryostudio::WindowDocumentSession document;
+  bool saveDesignRequested{false};
   cryo::app::AppState app;         // the store mirror the chrome bars READ/WRITE (view, cycle, fluids…)
   // Declared after AppState so its destructor stops/joins the worker before AppState is destroyed.
   cryostudio::SolverThread solver;  // N3.3 raw plate + N5.1 cycle + N7 auto-plate
@@ -390,6 +395,8 @@ bool startPlateLoopRun(ShellState& st) {
 // captured input revision inside WindowAsyncController::advance.
 cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
   cryostudio::WindowAsyncEvents events;
+  if(auto done=st.solver.takePlatePreparationResult())
+    (void)st.app.finishPreparePlate(done->token,std::move(done->report));
   if (auto done = st.solver.takePlateAutoResult()) {
     if (done->token.has_value()) {
       events.plate = cryostudio::WindowPlateCompletion{
@@ -422,7 +429,7 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
   if (st.app.plate.running) {
     cryostudio::SolverThread::ProgressSnapshot progress = st.solver.progressSnapshot();
     events.plateProgress = cryostudio::WindowPlateProgress{
-        progress.pct, std::move(progress.note), std::move(progress.token)};
+        progress.pct, std::move(progress.note), std::move(progress.token), progress.phase};
   }
   if (auto boot = st.solver.takeFluids()) {
     events.boot = cryostudio::WindowBootCompletion{
@@ -455,11 +462,12 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
   // serialized design bytes to the chosen path (binary, byte-exact — serializeDesign is document-
   // preserving). The File menu and top bar share this AppState document flow.
   actions.onSaveDesign = [&st]() {
-    std::optional<std::string> path = cryostudio::saveDesignDialog(st.hwnd, dateStampedSaveName());
+    std::optional<std::string> path = st.document.activeDocumentPath;
+    if(!path)path = cryostudio::saveDesignDialog(st.hwnd, dateStampedSaveName());
     if (!path.has_value()) return;
     flushWorkshopWrites(st);
     std::string error;
-    if (!cryo::app::saveDesignFileAtomic(st.app, *path, error)) {
+    if (!cryostudio::saveWindowDesign(st.app, st.document, *path, error)) {
       showFileError(st, error);
       return;
     }
@@ -473,20 +481,12 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
   actions.onLoadDesign = [&st]() {
     std::optional<std::string> path = cryostudio::openDesignDialog(st.hwnd);
     if (!path.has_value()) return;
-    std::ifstream f(std::filesystem::path(std::u8string(path->begin(), path->end())),
-                    std::ios::binary);
-    if (!f) {
-      showFileError(st, "cannot open file: " + *path);
-      return;
-    }
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    // Flush while the old graph is still installed. Otherwise a pending write with a reused edge
-    // id could land in the newly loaded design during the view-transition unmount.
+    // Flush old route writes before adopting the new authoritative document.
     flushWorkshopWrites(st);
-    cryo::app::AppState::LoadResult lr = st.app.loadDesign(ss.str());
-    if (!lr.ok) {
-      showFileError(st, lr.error);
+    std::string error;
+    const bool loaded=cryostudio::openWindowDesign(st.app,st.document,*path,error);
+    if (!loaded) {
+      showFileError(st, error);
     } else {
       st.chrome.loadError.clear();
       // F-3 (review MAJOR): the store is load-authoritative (plate.transient/transientProfiles
@@ -506,6 +506,7 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
     const cryo::app::DemoDesign* demo = cryo::app::findDemo(demoId);
     if (demo == nullptr) return;
     flushWorkshopWrites(st);
+    st.document.activeDocumentPath.reset();
     st.app.setGraph(demo->nodes, demo->edges);  // copies (setGraph is by-value + moves internally)
     // F-3: a demo load replaces the working design the same way a file load does — the shell's
     // transient state must not survive it either.
@@ -617,6 +618,7 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
     view.setSamplerNearest = ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest;
     return view;
   };
+  deps.adaptiveAuthoring=st.app.plate.discretization && st.app.plate.discretization->mode==cryo::DiscretizationMode::Adaptive;
   deps.voxelSize = st.app.plate.voxelSize;
   deps.maxTotalCells = st.app.plate.maxTotalCells;
   deps.maxSolidCells = st.app.plate.maxSolidCells;
@@ -644,6 +646,27 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
     if (index >= regions.size()) return;
     regions[index] = std::move(region);
     cryo::app::applyHeatRegions(st.app, bodyIndex, std::move(regions));
+  };
+  deps.removeLoad = [&st](std::size_t index) {
+    auto sources=st.app.plate.load.sources;if(index>=sources.size())return;
+    sources.erase(sources.begin()+static_cast<std::ptrdiff_t>(index));
+    cryo::app::applyLoadSources(st.app,std::move(sources));
+  };
+  deps.removeRegion = [&st](std::size_t bodyIndex,std::size_t index) {
+    if(bodyIndex>=st.app.plate.sourceBodies.size())return;
+    auto regions=st.app.plate.sourceBodies[bodyIndex].regions;if(index>=regions.size())return;
+    regions.erase(regions.begin()+static_cast<std::ptrdiff_t>(index));
+    cryo::app::applyHeatRegions(st.app,bodyIndex,std::move(regions));
+  };
+  deps.removeBody = [&st](std::size_t index) {
+    if(index>=st.app.plate.sourceBodies.size())return;
+    auto edit=cryo::app::withRemovedBody(st.app.plate.sourceBodies,st.app.plate.interfaces,index);
+    cryo::app::applySourceBodies(st.app,std::move(edit.bodies));
+    cryo::app::applyInterfaces(st.app,std::move(edit.interfaces));
+  };
+  deps.updateBody = [&st](std::size_t index,cryo::SourceBodySpec body) {
+    auto bodies=st.app.plate.sourceBodies;if(index>=bodies.size())return;
+    bodies[index]=std::move(body);cryo::app::applySourceBodies(st.app,std::move(bodies));
   };
   return deps;
 }
@@ -703,16 +726,22 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
   geometry.sourceBodies = &st.app.plate.sourceBodies;
   geometry.sourceRects = &st.app.plate.load.sources;
   geometry.bounds = st.app.plate.meshBounds;
+  geometry.ihs=st.app.plate.ihsBlock;
+  if(st.app.plate.preparationReport) {geometry.preparedGeometry=st.app.plate.preparationReport->geometryPreview;
+    geometry.preparationRevision=st.app.plate.preparationInputRevision;}
   // P2 viz MAJOR-1: the render key needs mesh CONTENT identity, not just allocation identity —
   // a Load-face / Center-on-origin re-derive copy-assigns into the same bodies buffer. Every
   // mesh mutation bumps plateInputRevision (markPlateInputChanged), so it is the truthful signal.
   geometry.inputRevision = st.app.plateInputRevision;
+  geometry.resultInputRevision = st.app.plate.result && st.app.plate.result->ok ?
+      st.app.plate.resultInputRevision : st.app.plate.lastCompletedInputRevision;
+  if (st.app.plate.loopResult) geometry.station = std::to_string(st.app.plate.loopStationSelected);
   return geometry;
 }
 
 void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effects) {
   if (effects.plateResultAccepted && st.app.plate.result) {
-    cryostudio::ui::plateViewportResultArrived(st.plateViewport, st.app.plate.result->grid.nz);
+    cryostudio::ui::plateViewportResultArrived(st.plateViewport, *st.app.plate.result, st.app.plateInputRevision);
     st.plateViewportCache.lastRenderKey.reset();
   }
   if (effects.cycleSubmission.has_value()) {
@@ -725,7 +754,7 @@ void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effe
   // E13/P2: a loop result is published through plate.result's alias into the SELECTED station,
   // so the viewport owes it the same arrival treatment as a plain plate result.
   if (effects.plateLoopResultAccepted && st.app.plate.result) {
-    cryostudio::ui::plateViewportResultArrived(st.plateViewport, st.app.plate.result->grid.nz);
+    cryostudio::ui::plateViewportResultArrived(st.plateViewport, *st.app.plate.result, st.app.plateInputRevision);
     st.plateViewportCache.lastRenderKey.reset();
   }
   if (effects.plateLoopSubmission.has_value()) {
@@ -835,6 +864,7 @@ void resetTransientForDesignLoad(ShellState& st) {
 // here (α posture, recorded in the integration note).
 std::shared_ptr<const cryo::PlateSimResult> adaptScrubbedField(
     const cryo::plate::TransientResult& result, const std::vector<double>& field) {
+  if (result.lastStep.adaptive) return {}; // adaptive replay must publish its own topology/field
   auto adapted = std::make_shared<cryo::PlateSimResult>(result.lastStep);
   adapted->T.resize(field.size());
   for (std::size_t i = 0; i < field.size(); ++i) adapted->T[i] = static_cast<float>(field[i]);
@@ -1223,8 +1253,18 @@ void drainTransientMailboxes(ShellState& st) {
     // F-3: a scrub response is adopted only for the CURRENT adopted result's generation — a
     // re-march of a previous design (or previous run) must never paint this session's viewport.
     if (cryostudio::ui::transientTokenCurrent(sd->token, run.resultGeneration) && run.result &&
-        run.result->ok) {
-      if (sd->field && !sd->field->empty()) {
+        run.result->ok && sd->stepIndex == st.transient.scrubber.selectedStep) {
+      if (sd->adaptiveResult && sd->adaptiveResult->ok && sd->adaptiveResult->adaptive &&
+          run.result->adaptiveRun && run.result->lastStep.adaptive &&
+          sd->adaptiveResult->adaptive->meshFingerprint == run.result->lastStep.adaptive->meshFingerprint) {
+        run.scrubbedResult = sd->adaptiveResult;
+        run.scrubbedStep = static_cast<int>(sd->stepIndex);
+        run.error.reset();
+      } else if (run.result->lastStep.adaptive) {
+        run.error = "Adaptive frame replay is unavailable on the legacy vector scrub path.";
+        st.transient.scrubber.remarchInFlight = false;
+        st.transient.scrubber.pendingScrubStep.reset();
+      } else if (sd->field && !sd->field->empty()) {
         run.scrubbedResult = adaptScrubbedField(*run.result, *sd->field);
         run.scrubbedStep = static_cast<int>(sd->stepIndex);
       } else {
@@ -1241,7 +1281,10 @@ void drainTransientMailboxes(ShellState& st) {
   // worker — adapt it here so the viewport updates immediately (the scrubber's contract).
   if (run.result && run.result->ok) {
     const int sel = st.transient.scrubber.selectedStep;
-    if (sel != run.scrubbedStep) {
+    if (run.result->lastStep.adaptive && sel != run.scrubbedStep) {
+      // Adaptive frames require worker-owned fixed-mesh replay. Never replace a uniform vector.
+      // The scrub controller submits missing frames and keeps the last completed display visible.
+    } else if (sel != run.scrubbedStep) {
       for (const cryo::plate::TransientKeyframe& kf : run.result->keyframes) {
         if (static_cast<int>(kf.stepIndex) == sel) {
           run.scrubbedResult = adaptScrubbedField(*run.result, kf.T);
@@ -1323,6 +1366,7 @@ void drawPlateLabView(ShellState& st) {
     const float kLeftW = (narrow ? 260.0f : 300.0f) * us;
     const float kRightW = (narrow ? 340.0f : 400.0f) * us;
     const float kGap = 10.0f * us;
+    bool prepareRequested=false;
     cryostudio::ui::PlateLabFrameCommands commands;
     cryostudio::ui::PlateLabActions actions = makePlateLabActions(st);
     actions.runPlate = [&commands]() { cryostudio::ui::requestPlateRun(commands); };
@@ -1342,6 +1386,54 @@ void drawPlateLabView(ShellState& st) {
       cryostudio::ui::drawGeometryPanel(st.app, st.platelab, actions, st.persistCamera);
       cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions, st.plateGpuEngine,
                                         st.cpuThreads, st.solver.engineDescription());
+      if(st.app.plate.discretization && st.app.plate.discretization->mode==cryo::DiscretizationMode::Adaptive) {
+        ImGui::BeginDisabled(st.app.plate.running || st.solver.busy());
+        if(ImGui::Button("Prepare / check Adaptive")) prepareRequested=true;
+        ImGui::EndDisabled();
+        ImGui::TextWrapped("Checks geometry and assignments without solving temperatures.");
+      }
+      if(st.app.plate.preparationReport) {
+        const auto& report=*st.app.plate.preparationReport;
+        const bool current=st.app.plate.preparationInputRevision==st.app.plateInputRevision;
+        ImGui::TextWrapped(current ? "Preparation report (current inputs)" : "Preparation report (earlier inputs; prepare again)");
+        if(report.mesh) {
+          ImGui::Text("Leaves: %llu (%llu solid)",static_cast<unsigned long long>(report.mesh->cells),static_cast<unsigned long long>(report.mesh->solidCells));
+          if(report.mesh->estimatedDofs) ImGui::Text("Estimated unknowns: %llu",static_cast<unsigned long long>(*report.mesh->estimatedDofs));
+          if(report.mesh->minCellSize && report.mesh->maxCellSize) ImGui::Text("Actual cells: %.3g .. %.3g mm",*report.mesh->minCellSize*1000,*report.mesh->maxCellSize*1000);
+        }
+        ImGui::TextWrapped(report.completion==cryo::app::PlateSolveCompletion::Completed ?
+            "Geometry prepared. Thermal resolution and physical applicability have not been assessed." : "Preparation refused; review diagnostics.");
+        for(size_t n=0;n<report.diagnostics.size();++n) {
+          const auto& diagnostic=report.diagnostics[n]; ImGui::PushID(static_cast<int>(n));
+          ImGui::TextWrapped("%s: %s",diagnostic.code.c_str(),diagnostic.message.c_str());
+          if(diagnostic.entityId) ImGui::TextWrapped("Entity: %s",diagnostic.entityId->c_str());
+          if(diagnostic.patchId) ImGui::TextWrapped("Patch: %s",diagnostic.patchId->c_str());
+          ImGui::BeginDisabled(!current || st.app.plate.running);
+          for(const auto& action:diagnostic.actions) {
+            const char* label="Review assignment in CAD";
+            switch(action.kind) {
+              case cryo::app::PlateCorrectiveActionKind::ReviewBinding: break;
+              case cryo::app::PlateCorrectiveActionKind::RepairGeometry: label="Review geometry in CAD"; break;
+              case cryo::app::PlateCorrectiveActionKind::RefineRegion: label="Review global minimum cell size"; break;
+              case cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget: label="Review cell budget controls"; break;
+              case cryo::app::PlateCorrectiveActionKind::SelectUniform: label="Select Uniform"; break;
+              case cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel: label="Review physics controls"; break;
+            }
+            if(ImGui::SmallButton(label)) {
+              (void)cryostudio::ui::focusPlatePreparationDiagnostic(st.plateViewport,diagnostic,makePlateViewportGeometry(st));
+              if(action.kind==cryo::app::PlateCorrectiveActionKind::RefineRegion ||
+                 action.kind==cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget ||
+                 action.kind==cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel) st.platelab.focusResolutionControls=true;
+              if(action.kind==cryo::app::PlateCorrectiveActionKind::SelectUniform) {
+                st.app.beginPlateEdit();
+                if(cryostudio::ui::applyPlateDiscretizationMode(st.app.plate,cryo::DiscretizationMode::Uniform)) st.app.markPlateInputChanged();
+                (void)st.app.commitPlateEdit();
+              }
+            }
+          }
+          ImGui::EndDisabled(); ImGui::PopID();
+        }
+      }
       // E13/P2 (D-E13-17): the Loop card sits under the Plate sim + Channels pair it reuses —
       // native-only, so nothing in the web PlateLabView mirrors this position.
       cryostudio::ui::drawLoopPanel(st.app, st.platelab, actions);
@@ -1370,7 +1462,17 @@ void drawPlateLabView(ShellState& st) {
     if (ImGui::BeginChild("platelab-center", ImVec2(centreW, 0), ImGuiChildFlags_None,
                           ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
       const cryostudio::ui::PlateViewportDeps viewportDeps = makePlateViewportDeps(st);
-      cryostudio::ui::drawPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
+      if (st.app.plate.running && st.app.engineCoordinator.active &&
+          st.app.engineCoordinator.active->kind == cryo::app::EngineJobKind::Plate) {
+        if (ImGui::Button("Cancel plate job")) {
+          const auto token=*st.app.engineCoordinator.active;
+          (void)st.solver.requestPlateCancel(token);
+          (void)st.app.cancelRunPlate(token);
+        }
+      }
+      const auto displayedResult=cryostudio::ui::retainedPlateViewportResult(
+          st.app.plate.result,st.app.plate.lastCompletedResult);
+      cryostudio::ui::drawPlateViewport(displayedResult, makePlateViewportGeometry(st),
                                         st.plateViewport, st.plateViewportCache, viewportDeps,
                                         st.app.plate.material.k);
     }
@@ -1407,7 +1509,7 @@ void drawPlateLabView(ShellState& st) {
             "Open the Transient load window (also in the Simulate menu): per-source power "
             "profiles over these load-map sources + a T_j(t) march of this rig.");
       }
-      cryostudio::ui::drawLoadMapEditor(st.app, st.platelab);
+      cryostudio::ui::drawLoadMapEditor(st.app, st.platelab, &st.plateViewport);
       cryostudio::ui::drawPlateResultsPanel(st.app, st.platelab);
       // E13/P2: the loop readout sits below the (station-scoped) Results card whose rows it
       // qualifies — it renders itself only when a loop result is present.
@@ -1415,6 +1517,8 @@ void drawPlateLabView(ShellState& st) {
     }
     ImGui::EndChild();
 
+    if(prepareRequested) if(auto request=st.app.beginPreparePlate())
+      st.solver.submitPlatePreparation(std::move(request->input),request->token,std::to_string(st.app.plateInputRevision));
     if (cryostudio::ui::takePlateRunRequest(commands)) (void)startPlateRun(st);
     if (cryostudio::ui::takePlateLoopRunRequest(commands)) (void)startPlateLoopRun(st);
   }
@@ -1509,6 +1613,11 @@ void drawBuilderWindow(ShellState& st) {
 // AppState document flow (loadDesign / serializeDesign). The legacy plate-design menu path
 // (openDesignInteractive / saveDesignTo) is retired.
 void buildUi(ShellState& st) {
+  // Defer one frame so losing focus commits active numeric/text drafts before serialization.
+  const bool completeSaveRequest=st.saveDesignRequested;
+  if(ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S,false)) {
+    ImGui::ClearActiveID();st.saveDesignRequested=true;
+  }
   // One document edit per completed widget gesture or drag. The app snapshots authored inputs,
   // sharing immutable CAD storage; render, selection and solver state never enter history.
   st.app.beginPlateEdit();
@@ -1539,7 +1648,7 @@ void buildUi(ShellState& st) {
       // Same handlers as the TopBar Load/Save (one document flow, N7): the handler opens the
       // native dialog itself, so the menu item just dispatches.
       if (ImGui::MenuItem("Open design...") && actions.onLoadDesign) actions.onLoadDesign();
-      if (ImGui::MenuItem("Save design...") && actions.onSaveDesign) actions.onSaveDesign();
+      if (ImGui::MenuItem("Save design...", "Ctrl+S") && actions.onSaveDesign) actions.onSaveDesign();
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
@@ -1645,8 +1754,14 @@ void buildUi(ShellState& st) {
     }
     cryostudio::ui::TransientController controller = makeTransientController(st);
     cryostudio::ui::TransientLiveData live = takeTransientLiveData(st);
+    auto transientGeometry=makePlateViewportGeometry(st);
+    transientGeometry.preparedGeometry.reset();transientGeometry.preparationRevision.reset();
+    transientGeometry.resultInputRevision=st.transientRun.submittedPlateInputRevision;
+    transientGeometry.runSequence=st.transientRun.resultGeneration;
+    if(st.transientRun.scrubbedStep>=0) transientGeometry.frame=static_cast<uint64_t>(st.transientRun.scrubbedStep);
+    transientGeometry.station.reset();
     cryostudio::ui::drawTransientWindow(st.app, st.transient, controller, live,
-                                        makePlateViewportGeometry(st), st.transientViewportCache,
+                                        transientGeometry, st.transientViewportCache,
                                         makeTransientViewportDeps(st), st.app.plate.material.k);
   }
   st.transientRun.windowWasOpen = transientFrame.windowWasOpenAfterFrame;
@@ -1683,6 +1798,10 @@ void buildUi(ShellState& st) {
   }
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
     (void)st.app.commitPlateEdit();
+  if(completeSaveRequest && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    st.saveDesignRequested=false;
+    if(actions.onSaveDesign)actions.onSaveDesign();
+  }
 }
 
 }  // namespace
@@ -1830,6 +1949,7 @@ int runWindowSession(const Options& opts) {
     std::fprintf(stderr, "%s\n", staged.error.c_str());
     return 1;
   }
+  app.document.activeDocumentPath=staged.activeDocumentPath;
   app.asyncController.stageStartupRun(staged.startupRun);
   for (const std::string& notice : staged.notices) std::printf("%s\n", notice.c_str());
 

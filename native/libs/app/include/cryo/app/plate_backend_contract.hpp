@@ -8,7 +8,7 @@
 #include "cryo/app/plate_field_view.hpp"
 
 namespace cryo::app {
-// Alpha DTOs for future preparation/worker integration; no existing worker is migrated here.
+// Revision-scoped worker preparation reports and physical field publication identity.
 // Entity/patch IDs belong to the authored physical model, never to temporary mesh cells.
 enum class PlateCorrectiveActionKind { ReviewBinding, RepairGeometry, RefineRegion,
                                        IncreaseCellBudget, SelectUniform, ReviewPhysicalModel };
@@ -25,12 +25,14 @@ struct PlatePreparationDiagnostic {
   std::optional<std::string> patchId;
   std::optional<std::array<double, 3>> worldLocation;  // m
   std::vector<PlateCorrectiveAction> actions;
+  std::string message{};
 };
 struct PlateMeshStatistics {
   uint64_t cells{0};
   uint64_t solidCells{0};
   std::optional<double> minCellSize;  // m, actual mesh
   std::optional<double> maxCellSize;  // m, actual mesh
+  std::optional<uint64_t> estimatedDofs{};
 };
 enum class PlateResolutionStatus { NotAssessed, Unresolved, TargetMet, BudgetExhausted, Unavailable };
 enum class PlatePhysicsApplicability { NotAssessed, WithinDeclaredScope, Warnings, OutsideDeclaredScope };
@@ -44,6 +46,8 @@ struct PlatePreparationReport {
   PlatePhysicsApplicability physics{PlatePhysicsApplicability::NotAssessed};
   PlateSolveCompletion completion{PlateSolveCompletion::NotStarted};
   std::vector<PlatePreparationDiagnostic> diagnostics;
+  // Geometry only: temperatures/fluxes are never interpreted as a solved result.
+  std::shared_ptr<const cryo::AdaptivePlateField> geometryPreview{};
 };
 
 struct PlateBackendJobToken {
@@ -70,6 +74,8 @@ class PlateBackendJobModel {
   // immutable ownership; failures/stale callbacks/cancellation never replace lastCompleted.
   bool complete(const PlateBackendJobToken&, const std::string& currentRevision,
                 const PlateFieldIdentity& identity);
+  // Geometry preparation completes without publishing a temperature field identity.
+  bool completePreparation(const PlateBackendJobToken&, const std::string& currentRevision);
   const std::optional<PlateBackendJobState>& state() const { return state_; }
   const std::shared_ptr<const PlateFieldIdentity>& lastCompleted() const { return lastCompleted_; }
  private:

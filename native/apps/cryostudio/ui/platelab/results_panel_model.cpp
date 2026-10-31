@@ -257,6 +257,28 @@ PlateResultsView presentPlateResults(
       row("Iterations", fmt(static_cast<double>(result->iterations), 0)),
   };
 
+  if (result->adaptive) {
+    const auto& field = *result->adaptive;
+    view.main.push_back(row("Discretization", "Adaptive"));
+    view.main.push_back(row("Solved leaves", std::to_string(field.cells.size())));
+    view.main.push_back(row("Unknowns", std::to_string(field.dofs)));
+    view.main.push_back(row("Realized cell sizes", cryo::app::fmtMm(field.minCellSize, 3) + " to " +
+                            cryo::app::fmtMm(field.maxCellSize, 3)));
+    std::string resolution;
+    switch (field.resolution) {
+      case cryo::AdaptiveResolutionState::NotChecked: resolution = "not checked"; break;
+      case cryo::AdaptiveResolutionState::TargetMet: resolution = "target met"; break;
+      case cryo::AdaptiveResolutionState::BudgetExhausted: resolution = "budget exhausted"; break;
+      case cryo::AdaptiveResolutionState::Unresolved: resolution = "unresolved"; break;
+      case cryo::AdaptiveResolutionState::Cancelled: resolution = "cancelled"; break;
+    }
+    view.main.push_back(row("Resolution check", resolution,
+        field.resolution == cryo::AdaptiveResolutionState::TargetMet ? PlateResultTone::Ok : PlateResultTone::Warning,
+        "Discretization evidence only; this does not validate coolant correlations or the physical model."));
+    view.main.push_back(row("Adaptive algorithm", field.algorithmVersion));
+    view.main.push_back(row("Adaptive execution", field.executionBackend));
+  }
+
   // D-V6-5: critical-severity warnings on a SUCCESSFUL result ride a banner near the headline.
   for (const cryo::SimWarning& w : result->warnings)
     if (w.severity == cryo::WarningSeverity::Critical) view.criticalBanner.push_back(w);
@@ -268,7 +290,7 @@ PlateResultsView presentPlateResults(
   if (provenance != nullptr && provenance->poolFromCycle && result->forwardLoop.has_value())
     view.forwardLoop = presentForwardLoop(*result->forwardLoop, result->totalPower);
 
-  if (provenance != nullptr && !result->solid.empty() &&
+  if (!result->adaptive && provenance != nullptr && !result->solid.empty() &&
       result->T.size() == result->solid.size()) {
     const std::vector<cryo::app::JunctionEstimate> junctions =
         cryo::app::junctionEstimates(result->grid, result->solid, result->T,
@@ -440,8 +462,8 @@ PlateResultsView presentPlateResults(
           ? fmt(placement.appliedPower, 1) + " W " + kMiddleDot + " " +
                 fmt(placement.landedArea * 1e6, 2) + " mm" + kSuperscriptTwo
           : kEmDash + " not placed";
-      std::string tip = std::to_string(placement.cellCount) + " cells; " +
-          std::to_string(placement.depthSpanCells) + " layers; " +
+      std::string tip = std::to_string(placement.cellCount) +
+          (result->adaptive ? " intersected adaptive leaves; " : " cells; " + std::to_string(placement.depthSpanCells) + " layers; ") +
           fmt(placement.fluxDensity / 1e4, 2) + " W/cm" + kSuperscriptTwo;
       if (!codes.empty()) tip += ". See: " + codes;
       if (sharedKey)

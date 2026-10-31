@@ -1,0 +1,78 @@
+#include "solver_thread.hpp"
+#include "cryo/app/app_state.hpp"
+#include <chrono>
+#include <algorithm>
+#include <thread>
+#include <iostream>
+#include <cmath>
+#include <cstdlib>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
+int main(int argc,char** argv) {
+  const std::vector<std::string> presets=argc>1?std::vector<std::string>{argv[1]}:
+      std::vector<std::string>{"ln2-pot","dry-ice-pot","waterblock","novec-immersion","water-vacuum-bath","sco2-block","thermetery-2hp-404a-14900k"};
+  const double minimum=argc>2?std::strtod(argv[2],nullptr):.00025;
+  if(!std::isfinite(minimum)||minimum<=0||minimum>.004)return 2;
+  cryostudio::SolverThread worker;int failures=0;
+  for(const auto& id:presets) {
+    cryo::app::AppState app;app.loadPlateDesignPreset(id,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    auto input=app.plateInput();
+    // Qualification trial only: production creation/load/runtime policies are unchanged.
+    if(argc>2&&input&&input->discretization&&input->discretization->adaptive)input->discretization->adaptive->minCellSize=minimum;
+    if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Adaptive ||
+        !input->discretization->adaptive || input->discretization->adaptive->minCellSize!=minimum ||
+        input->discretization->adaptive->maxRefinementPasses!=4) {
+      std::cerr<<id<<": missing actual authored default policy\n";++failures;continue;
+    }
+    const auto start=std::chrono::steady_clock::now();
+    worker.submitPlateAuto(*input,std::nullopt,app.plate.channels.fluid);
+    std::optional<cryostudio::SolverThread::Done> done;
+    while(!done && std::chrono::steady_clock::now()-start<std::chrono::minutes(5)) {
+      done=worker.takePlateAutoResult();if(!done)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+    bool valid=done&&done->result&&done->result->ok&&done->result->adaptive&&
+        done->result->T.empty()&&std::isfinite(done->result->Tmax);
+    std::cout<<id<<" minCellSize="<<minimum<<" ok="<<valid<<" seconds="<<seconds;
+    if(done&&done->result) {
+      const auto& result=*done->result;
+      if(input->wettedMode==cryo::WettedMode::Bath)valid=valid&&result.bath.has_value();
+      if(input->channels) {
+        valid=valid&&result.channels&&result.channels->converged;
+        if(result.channels&&result.adaptive) {
+          double solidTransfer=0;for(const auto& patch:result.adaptive->patches)
+            if(patch.kind==cryo::AdaptivePatchKind::Coolant)solidTransfer+=patch.heatRateA;
+          const double discrepancy=std::abs(solidTransfer-result.channels->duty)/
+              std::max({std::abs(solidTransfer),std::abs(result.channels->duty),1e-9});
+          valid=valid&&std::isfinite(discrepancy)&&discrepancy<=1e-3&&result.energyBalance.relError<=1e-3;
+          std::cout<<" channelConverged="<<result.channels->converged<<" outerIterations="<<result.channels->outerIterations<<
+              " transferRel="<<discrepancy<<" energyRel="<<result.energyBalance.relError;
+        }
+      }
+      if(result.adaptive)std::cout<<" cells="<<result.adaptive->cells.size()<<" levels="<<result.adaptive->levels.size()<<
+          " resolution="<<static_cast<int>(result.adaptive->resolution)<<" reason="<<result.adaptive->resolutionReason;
+      if(result.error)std::cout<<" error="<<*result.error;
+      for(const auto& warning:result.warnings)std::cout<<" warning="<<warning.code<<" message=["<<warning.message<<"]";
+    }
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX memory{};memory.cb=sizeof(memory);
+    const bool memoryMeasured=GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),sizeof(memory))!=0;
+    valid=valid&&memoryMeasured;
+    if(memoryMeasured)std::cout<<" peakWorkingSetBytes="<<memory.PeakWorkingSetSize;
+    else std::cout<<" peakWorkingSetError="<<GetLastError();
+#endif
+    std::cout<<" processCases="<<presets.size()<<" qualified="<<valid<<std::endl;
+    if(!valid)++failures;
+  }
+  // Excluded template compositions must retain an explicit method choice.
+  for(const auto& id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet"}) {
+    cryo::app::AppState app;app.loadPlateDesignPreset(id,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    if(!app.plate.discretization || app.plate.discretization->mode!=cryo::DiscretizationMode::Uniform)++failures;
+  }
+  return failures?1:0;
+}

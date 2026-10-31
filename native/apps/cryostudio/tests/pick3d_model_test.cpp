@@ -429,6 +429,21 @@ void testHoverBudget() {
 }  // namespace
 
 int main() {
+  {
+    const std::array<std::array<double,3>,2> bounds{{{0,0,0},{.06,.06,.008}}};
+    const cryo::IhsBlockSpec ihs{.01,.02,.03,.02,.5};
+    auto plan=cryostudio::ui::buildCadPlan(nullptr,{}, {},{},bounds,ihs);
+    check(plan.ihsSurface && plan.owned.size()==1 && plan.surfaces.size()==1,
+          "authored IHS adds exact CAD geometry without a solver grid");
+    if(plan.ihsSurface) {
+      const auto owner=cryostudio::ui::cadPickOwner(plan,*plan.ihsSurface,{});
+      check(owner.kind==cryostudio::ui::PickOwnerKind::Plate && owner.id=="IHS slab",
+            "IHS CAD surface is named separately from bare plate and source body");
+      const auto& positions=*plan.surfaces[*plan.ihsSurface].positions;
+      double minimum=0;for(std::size_t offset=2;offset<positions.size();offset+=3)minimum=std::min(minimum,static_cast<double>(positions[offset]));
+      check(std::abs(minimum+.0005)<1e-10,"IHS CAD thickness stays physical rather than rounding to manual voxel size");
+    }
+  }
   testRayTriangleBox();
   testTiltedFacet();
   testGhostSkipped();

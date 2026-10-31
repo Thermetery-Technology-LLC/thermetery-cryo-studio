@@ -1,10 +1,6 @@
-// loadmap_editor.cpp — "Heat load map" card: ImDrawList painter + pointer plumbing.
-// See loadmap_editor.hpp for the binding contract. ALL editor math lives in cryo/app/loadmap.hpp
-// and is consumed here, never re-derived.
-//
-// Card / label / hint strings are byte-verbatim from src/ui/platelab/LoadMapEditor.tsx; colors
-// mirror the .lm-* palette using src/index.css :root hexes (the N5.3 rule; matches
-// ui/results_view.cpp / ui/builder/builder_canvas.cpp).
+// Native Loads inspector: physical ownership, precise values, and CAD selection.
+// Shared app commands own authored mutations; the optional dimensional diagram
+// contains one physical plate face, independent of the CAD authoring workflow.
 #include "loadmap_editor.hpp"
 
 #include "../ui_scale.hpp"
@@ -30,12 +26,14 @@
 #include "cryo/app/plate_geometry.hpp"  // plateFootprint, totalPower, fluxWcm2
 #include "cryo/app/units.hpp"           // toMm, fmt, fmtMm, fmtQ
 #include "cryo/plate/contact_materials.hpp"  // E5β stack calculator (table + breakdown)
+#include "cryo/plate/adaptive_plate.hpp"
 #include "cryo/plate/presets.hpp"       // loadPresets (combo)
 #include "ui/transient/transient_view_model.hpp"  // renameTransientProfileLabel (F-6 rename-carry)
 #include "plate_panel_model.hpp"        // defaultTecStageSpec (E7γ TEC seed, single-sourced)
 #include "number_field_model.hpp"
 #include "plate_panel_widgets.hpp"      // plateNumberField
 #include "region_editor_model.hpp"
+#include "plate_viewport_model.hpp"
 
 namespace cryostudio::ui {
 
@@ -46,30 +44,22 @@ namespace ca = cryo::app;
 
 // src/index.css :root theme values (hex-verbatim). --panel/--panel-2/--border/--text/--muted/
 // --accent/--hot map the .lm-* fills+strokes. rgba() overlays keep the CSS alpha.
-constexpr ImU32 kPanel = IM_COL32(0x11, 0x18, 0x23, 255);   // --panel  (lm-outline fill)
 constexpr ImU32 kPanel2 = IM_COL32(0x18, 0x22, 0x30, 255);  // --panel-2 (lm-svg bg)
 constexpr ImU32 kBorder = IM_COL32(0x24, 0x34, 0x4a, 255);  // --border
 constexpr ImVec4 kText{0xd8 / 255.0f, 0xe4 / 255.0f, 0xef / 255.0f, 1.0f};   // --text
 constexpr ImVec4 kMuted{0x7e / 255.0f, 0x93 / 255.0f, 0xa9 / 255.0f, 1.0f};  // --muted
 constexpr ImVec4 kAccent{0x53 / 255.0f, 0xd7 / 255.0f, 0xf0 / 255.0f, 1.0f}; // --accent
 constexpr ImU32 kText32 = IM_COL32(0xd8, 0xe4, 0xef, 255);
-constexpr ImU32 kAccent32 = IM_COL32(0x53, 0xd7, 0xf0, 255);
 constexpr ImU32 kHot = IM_COL32(0xff, 0x8a, 0x3d, 255);  // --hot (lm-rect stroke)
 // .lm-rect fill rgba(255,138,42, .26); .selected .42.
 constexpr ImU32 kRectFill = IM_COL32(0xff, 0x8a, 0x2a, 66);       // 0.26 * 255 ≈ 66
 constexpr ImU32 kRectFillSel = IM_COL32(0xff, 0x8a, 0x2a, 107);   // 0.42 * 255 ≈ 107
 // IHS footprint: cool cyan and deliberately translucent. It is painted between the plate and
 // source layers, so overlapping orange source rectangles and labels stay authoritative.
-constexpr ImU32 kIhsFill = IM_COL32(0x53, 0xd7, 0xf0, 38);
-constexpr ImU32 kIhsBorder = IM_COL32(0x53, 0xd7, 0xf0, 190);
-constexpr ImU32 kIhsText = IM_COL32(0x9a, 0xe9, 0xf7, 220);
 // E13/P2 3-D source body: the --hot family one layer back from a source rect (fill 46 vs 66),
 // so a die reads as a load without ever outshouting the rect painted over it.
-constexpr ImU32 kBodyFill = IM_COL32(0xff, 0x8a, 0x2a, 46);
-constexpr ImU32 kBodyText = IM_COL32(0xff, 0xc2, 0x94, 210);
 // .lm-marquee fill rgba(90,200,250, .12); stroke --accent (dashed in the web — a thin solid
 // outline here; the dash pattern is a recorded rendering deviation, ImDrawList has no dashes).
-constexpr ImU32 kMarqueeFill = IM_COL32(90, 200, 250, 31);  // 0.12 * 255 ≈ 31
 
 const ca::ColdPlateData* firstLinkedColdplate(const ca::AppState& st) {
   for (const ca::PartNode& n : st.nodes) {
@@ -150,7 +140,7 @@ double bodyTimK(const std::string& pickId) {
 
 }  // namespace
 
-void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
+void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui, PlateViewportState* viewport) {
   enum class StructuralActionKind : std::uint8_t { ApplyPreset, Duplicate, Remove, Add };
   struct StructuralAction {
     StructuralActionKind kind;
@@ -166,8 +156,6 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   const ca::PlateFootprint fp = ca::plateFootprint(st.plate.meshBounds);
   const double plateW = fp.W;
   const double plateD = fp.D;
-  const double Wmm = ca::toMm(plateW);
-  const double Dmm = ca::toMm(plateD);
 
   // E13/P2 (D-E13-18): the queued body list edit — the rect StructuralAction twin. Structural
   // work runs AFTER every row is submitted so it consumes the latest committed state.
@@ -185,7 +173,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   std::optional<BodyStructuralAction> pendingBodyAction;
 
   // ---- panel head (LoadMapEditor) ----
-  textColored(kText, "Heat load map");
+  textColored(kText, "Loads");
+  ImGui::TextWrapped("Assign loads on CAD geometry. Inspect plate-face rectangles and body volumes below. Curved-surface assignment is not supported.");
   if (firstLinkedColdplate(st) != nullptr) {
     const std::string chip = "→ drives Cold plate node (" + ca::fmtQ(total) + ")";
     // E5β: wrap-aware — the chip drops below the heading instead of clipping when narrow
@@ -209,323 +198,39 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     ImGui::PopStyleColor();
   }
 
-  // ============================================================================
-  // SVG canvas mirror. LoadMapLayout maps the mm viewBox into the card width;
-  // height = width·(Dmm+6)/(Wmm+6) (the web intrinsic-aspect sizing).
-  // ============================================================================
-  const double vbW = Wmm + 6;
-  const double vbH = Dmm + 6;
-  float availW = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-  float availH = static_cast<float>(availW * vbH / vbW);
-  const ca::LoadMapLayout L = ca::layoutLoadMap(availW, availH, Wmm, Dmm);
-  const ImVec2 canvasOrigin = ImGui::GetCursorScreenPos();
-
-  // Background item first, allowing later rect/grip items to overlap it (grips submitted last are
-  // hit-tested first — loadmap_editor.hpp). A press on the empty background begins a marquee
-  // (svg onPointerDown = startMarquee); a source press captures that item instead (web:
-  // rect/grip stopPropagation), so the marquee begin is guarded on !itemActivated. Submitted
-  // BEFORE the wheel-zoom block below (bug fix) so SetItemKeyOwner has an item to claim the wheel
-  // for — see there.
-  ImGui::SetNextItemAllowOverlap();
-  ImGui::SetCursorScreenPos(canvasOrigin);
-  ImGui::InvisibleButton("##lm_canvas", ImVec2(availW, availH));
-  const bool bgAct = ImGui::IsItemActivated();
-  const bool bgActive = ImGui::IsItemActive();
-  const bool bgDeact = ImGui::IsItemDeactivated();
-  // Bug fix (live-only shimmer no screenshot can catch): scrolling the wheel over the canvas used
-  // to BOTH zoom the map below AND scroll the enclosing "platelab-right" panel underneath it in
-  // the same gesture — nothing had claimed the wheel, so ImGui's default scroll-the-hovered-
-  // window behavior fired in addition to this card's own zoom handling. Two competing transforms
-  // landing in the same frame reads exactly like the reported doubling while it's live (each
-  // wheel tick jumps the whole card AND rescales the map inside it), yet vanishes on a screenshot
-  // (a still frame only ever shows one consistent, already-composited result). SetItemKeyOwner
-  // (the documented idiom: "Button(...); if (SetItemKeyOwner(...)) {...} to make hovering/
-  // activating a button disable wheel for scrolling", imgui.h) claims MouseWheelY for the
-  // just-submitted canvas item so the panel no longer double-consumes the same wheel event.
-  ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-  bool itemActivated = false;  // a rect/grip took this frame's press
-
-  // Native-only mouse-wheel zoom (no web twin — the SVG has no zoom control): scroll centered on
-  // the cursor, clamped 0.5x-8x. availH above is derived to match the mm viewBox aspect exactly,
-  // so layoutLoadMap's "meet" fit never letterboxes here (L.originX/Y are always 0) — panPx is
-  // therefore the WHOLE effective origin, not an addition to it.
-  if (ImGui::IsMouseHoveringRect(canvasOrigin, ImVec2(canvasOrigin.x + availW, canvasOrigin.y + availH))) {
-    const float wheel = ImGui::GetIO().MouseWheel;
-    if (wheel != 0.0f) {
-      const double oldZoom = ui.loadmapZoom.zoom;
-      const double newZoom =
-          std::clamp(oldZoom * std::pow(1.1, static_cast<double>(wheel)), 0.5, 8.0);
-      if (newZoom != oldZoom) {
-        const ImVec2 mouse = ImGui::GetIO().MousePos;
-        const double oldPxPerMm = L.pxPerMm * oldZoom;
-        const double mmUnderCursorX =
-            (mouse.x - canvasOrigin.x - ui.loadmapZoom.panPxX) / oldPxPerMm - 3.0;
-        const double mmUnderCursorY =
-            (mouse.y - canvasOrigin.y - ui.loadmapZoom.panPxY) / oldPxPerMm - 3.0;
-        const double newPxPerMm = L.pxPerMm * newZoom;
-        ui.loadmapZoom.panPxX =
-            (mouse.x - canvasOrigin.x) - (mmUnderCursorX + 3.0) * newPxPerMm;
-        ui.loadmapZoom.panPxY =
-            (mouse.y - canvasOrigin.y) - (mmUnderCursorY + 3.0) * newPxPerMm;
-        ui.loadmapZoom.zoom = newZoom;
-      }
+  // The optional dimensional context contains ONE physical plate face only. No
+  // body volume, region or opposite/side-face projection is combined with it.
+  if(ImGui::CollapsingHeader("Selected plate-face dimensions")) {
+    const int face=std::clamp(ui.loadFaceContext,0,5);
+    if(ImGui::BeginCombo("Plate face",cryo::toString(static_cast<cryo::LoadFaceDir>(face)))) {
+      for(int dir=0;dir<6;++dir) if(ImGui::Selectable(cryo::toString(static_cast<cryo::LoadFaceDir>(dir)),face==dir))
+        ui.loadFaceContext=dir;
+      ImGui::EndCombo();
     }
+    const int current=std::clamp(ui.loadFaceContext,0,5);
+    const auto axes=loadFaceInPlaneAxes(current);
+    const double plateH=st.plate.meshBounds?(*st.plate.meshBounds)[1][2]-(*st.plate.meshBounds)[0][2]:.008;
+    const std::array<double,3> extent{plateW,plateD,plateH};
+    const double width=ca::toMm(extent[axes[0]]),height=ca::toMm(extent[axes[1]]);
+    const auto indices=plateFaceSourceIndices(sources,current,st.plate.meshBounds,st.plate.ihsBlock);
+    const float available=std::max(1.0f,ImGui::GetContentRegionAvail().x);
+    const float diagramHeight=static_cast<float>(available*(height+6)/(width+6));
+    const auto layout=ca::layoutLoadMap(available,diagramHeight,width,height);
+    const auto origin=ImGui::GetCursorScreenPos();auto* draw=ImGui::GetWindowDrawList();
+    const auto point=[&](double x,double y){return ImVec2(static_cast<float>(origin.x+layout.originX+(x+3)*layout.pxPerMm),static_cast<float>(origin.y+layout.originY+(y+3)*layout.pxPerMm));};
+    draw->AddRectFilled(origin,ImVec2(origin.x+available,origin.y+diagramHeight),kPanel2);
+    draw->AddRect(point(0,0),point(width,height),kBorder);
+    for(const auto index:indices) {
+      const auto& source=sources[index];const double x=ca::toMm(source.x),y=height-ca::toMm(source.y+source.d);
+      const bool selected=lm.selected.contains(static_cast<int>(index));
+      const auto lo=point(x,y),hi=point(x+ca::toMm(source.w),y+ca::toMm(source.d));
+      draw->AddRectFilled(lo,hi,selected?kRectFillSel:kRectFill);draw->AddRect(lo,hi,kHot,0,0,selected?2.0f:1.0f);
+      draw->AddText(lo,kText32,source.label.value_or("source "+std::to_string(index+1)).c_str());
+    }
+    ImGui::Dummy(ImVec2(available,diagramHeight));
+    ImGui::TextWrapped("Plate %s only: %zu surface loads. IHS attachments are excluded. Edit exact face dimensions in the source row; select in CAD for placement.",
+        cryo::toString(static_cast<cryo::LoadFaceDir>(current)),indices.size());
   }
-  const double effPxPerMm = L.pxPerMm * ui.loadmapZoom.zoom;
-  const double effOriginX = ui.loadmapZoom.panPxX;
-  const double effOriginY = ui.loadmapZoom.panPxY;
-
-  // mm → screen px and its inverse (px = origin + (mm − viewMin)·pxPerMm, viewMin = −3). origin/
-  // pxPerMm fold in the zoom above (identity at the 1x/no-pan default), so painting and hit-
-  // testing (drag/resize/marquee below) automatically stay pointer-accurate at any zoom.
-  auto toScreen = [&](double mmX, double mmY) -> ImVec2 {
-    return ImVec2(static_cast<float>(canvasOrigin.x + effOriginX + (mmX + 3.0) * effPxPerMm),
-                  static_cast<float>(canvasOrigin.y + effOriginY + (mmY + 3.0) * effPxPerMm));
-  };
-  auto pointerMm = [&]() -> std::pair<double, double> {
-    const ImVec2 m = ImGui::GetIO().MousePos;
-    return {(m.x - canvasOrigin.x - effOriginX) / effPxPerMm - 3.0,
-            (m.y - canvasOrigin.y - effOriginY) / effPxPerMm - 3.0};
-  };
-
-  // E13/P2 (D-E13-18): per-body MOVE items, submitted BEFORE the rect items so a rect always
-  // wins the press where the two overlap. That overlap is illegal anyway (the solve refuses with
-  // SOURCE_BODY_RECT_OVERLAP), so the ordering only decides which one the user grabs while
-  // fixing it — and the rect is the thing that must stay grabbable. There is no grip: bodies
-  // move only (resize is a recorded follow-up, D-E13-22).
-  for (std::size_t i = 0; i < bodies.size(); ++i) {
-    const cryo::SourceBodySpec& b = bodies[i];
-    if (b.component) continue;  // component geometry comes from the imported assembly
-    const double bx = ca::toMm(b.x);
-    const double by = Dmm - ca::toMm(b.y + b.d);
-    const double bw = std::max(0.1, ca::toMm(b.w));
-    const double bd = std::max(0.1, ca::toMm(b.d));
-
-    ImGui::PushID(10000 + static_cast<int>(i));  // disjoint from the per-source PushID(i) space
-    ImGui::SetNextItemAllowOverlap();
-    ImGui::SetCursorScreenPos(toScreen(bx, by));
-    ImGui::InvisibleButton("##lm_body", ImVec2(static_cast<float>(bw * effPxPerMm),
-                                               static_cast<float>(bd * effPxPerMm)));
-    const bool bodyAct = ImGui::IsItemActivated();
-    const bool bodyActive = ImGui::IsItemActive();
-    const bool bodyDeact = ImGui::IsItemDeactivated();
-    if (bodyAct) {
-      itemActivated = true;  // suppress the background marquee, exactly like a rect press
-      const auto [mx, my] = pointerMm();
-      ca::beginBodyDrag(lm, bodies, static_cast<int>(i), mx, my);
-    }
-    // Sample active motion AND the final release position. A click never writes geometry;
-    // the gesture threshold is measured in pixels so zoom cannot impose a physical size floor.
-    if ((bodyActive || (bodyDeact && ImGui::IsMouseReleased(ImGuiMouseButton_Left))) &&
-        !bodyAct && lm.bodyDrag.has_value() &&
-        lm.bodyDrag->idx == static_cast<int>(i)) {
-      const auto [mx, my] = pointerMm();
-      if (lm.bodyDrag->moved || ca::loadMapDragPastThreshold(lm.bodyDrag->startX,
-            lm.bodyDrag->startY, mx, my, effPxPerMm, ImGui::GetIO().MouseDragThreshold)) {
-        lm.bodyDrag->moved = true;
-        std::optional<std::vector<cryo::SourceBodySpec>> nb =
-            ca::dragBody(lm, bodies, mx, my, plateW, plateD);
-        if (nb.has_value() && ((*nb)[i].x != bodies[i].x || (*nb)[i].y != bodies[i].y)) {
-          ca::applySourceBodies(st, *nb);
-          bodies = st.plate.sourceBodies;  // reflect the update in this frame's paint
-        }
-      }
-    }
-    if (bodyDeact && lm.bodyDrag.has_value() && lm.bodyDrag->idx == static_cast<int>(i))
-      ca::endBodyDrag(lm);
-    ImGui::PopID();
-  }
-
-  // Per-source interaction items (rect = move, grip = resize; grip AFTER rect).
-  for (std::size_t i = 0; i < sources.size(); ++i) {
-    const HeatSourceRect& s = sources[i];
-    if (s.face && static_cast<int>(*s.face) < 4) continue;  // side faces are authored in 3-D
-    const double sx = ca::toMm(s.x);
-    const double sy = Dmm - ca::toMm(s.y + s.d);
-    const double sw = std::max(0.1, ca::toMm(s.w));
-    const double sd = std::max(0.1, ca::toMm(s.d));
-
-    ImGui::PushID(static_cast<int>(i));
-
-    // rect (move)
-    ImGui::SetNextItemAllowOverlap();
-    ImGui::SetCursorScreenPos(toScreen(sx, sy));
-    // Sized with effPxPerMm (not L.pxPerMm) to match toScreen — otherwise a zoomed hit-test rect
-    // would drift from the visually zoomed/painted rect below.
-    ImGui::InvisibleButton("##lm_rect",
-                           ImVec2(static_cast<float>(sw * effPxPerMm),
-                                  static_cast<float>(sd * effPxPerMm)));
-    const bool rectAct = ImGui::IsItemActivated();
-    const bool rectActive = ImGui::IsItemActive();
-    const bool rectDeact = ImGui::IsItemDeactivated();
-
-    // grip (resize) — 2×2 mm at plate-local (x+w, y+d) = svg top-right corner.
-    ImGui::SetCursorScreenPos(toScreen(sx + sw - 1.0, sy - 1.0));
-    ImGui::InvisibleButton("##lm_grip",
-                           ImVec2(static_cast<float>(2.0 * effPxPerMm),
-                                  static_cast<float>(2.0 * effPxPerMm)));
-    const bool gripAct = ImGui::IsItemActivated();
-    const bool gripActive = ImGui::IsItemActive();
-    const bool gripDeact = ImGui::IsItemDeactivated();
-
-    // Start drag on activation: beginDrag dispatches resize / ctrl-toggle /
-    // group-move / single-move and updates the selection; it never applies geometry (the N7
-    // apply-on-activation-frame guard) — a ctrl-toggle even starts no drag at all.
-    if (rectAct || gripAct) {
-      itemActivated = true;
-      lm.selected = planarSourceSelection(lm.selected, sources);
-      const auto [mx, my] = pointerMm();
-      ca::beginDrag(lm, sources, static_cast<int>(i),
-                    gripAct ? ca::DragMode::Resize : ca::DragMode::Move, ctrl, mx, my);
-    }
-
-    // Final release coordinates matter even when no intermediate move frame was delivered.
-    if ((rectActive || gripActive || ((rectDeact || gripDeact) &&
-          ImGui::IsMouseReleased(ImGuiMouseButton_Left))) &&
-        !(rectAct || gripAct) && lm.drag.has_value() &&
-        lm.drag->idx == static_cast<int>(i)) {
-      const auto [mx, my] = pointerMm();
-      if (lm.drag->moved || ca::loadMapDragPastThreshold(lm.drag->startX,
-            lm.drag->startY, mx, my, effPxPerMm, ImGui::GetIO().MouseDragThreshold)) {
-        lm.drag->moved = true;
-        std::optional<std::vector<HeatSourceRect>> nr =
-            ca::dragSources(lm, sources, mx, my, plateW, plateD);
-        const bool changed = nr && std::any_of(lm.drag->members.begin(), lm.drag->members.end(),
-            [&](const auto& member) {
-              const auto index = static_cast<std::size_t>(member.idx);
-              if (member.idx < 0 || index >= sources.size()) return false;
-              const auto& a = (*nr)[index]; const auto& b = sources[index];
-              return a.x != b.x || a.y != b.y || a.w != b.w || a.d != b.d;
-            });
-        if (changed) {
-          ca::applyLoadSources(st, *nr);
-          sources = st.plate.load.sources;  // reflect the update in this frame's paint
-        }
-      }
-    }
-    if ((rectDeact || gripDeact) && lm.drag.has_value() && lm.drag->idx == static_cast<int>(i)) {
-      ca::endDrag(lm);  // clears drag; a no-move group-member click collapses to single-select
-    }
-    ImGui::PopID();
-  }
-
-  // Marquee lifecycle on the background (mirrors loadMapModel transitions). A no-move
-  // endMarquee clears the selection (bare) or preserves it (ctrl-additive); a moved band
-  // replaces / unions via marqueeHits.
-  if (bgAct && !itemActivated) {
-    const auto [mx, my] = pointerMm();
-    ca::beginMarquee(lm, ctrl, mx, my);
-  }
-  if (bgActive && !bgAct && lm.marquee.has_value()) {
-    const auto [mx, my] = pointerMm();
-    if (lm.marquee->moved || ca::loadMapDragPastThreshold(lm.marquee->startX,
-          lm.marquee->startY, mx, my, effPxPerMm, ImGui::GetIO().MouseDragThreshold)) {
-      lm.marquee->moved = true;
-      ca::moveMarquee(lm, mx, my);
-    }
-  }
-  if (bgDeact && lm.marquee.has_value()) {
-    const auto [mx, my] = pointerMm();
-    if (ca::loadMapDragPastThreshold(lm.marquee->startX, lm.marquee->startY, mx, my,
-                                    effPxPerMm, ImGui::GetIO().MouseDragThreshold))
-      lm.marquee->moved = true;
-    ca::endMarquee(lm, sources, Dmm, mx, my);
-    lm.selected = planarSourceSelection(lm.selected, sources);
-  }
-
-  // ---- paint the canvas (uses the possibly-updated snapshot) ----
-  ImDrawList* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(canvasOrigin, ImVec2(canvasOrigin.x + availW, canvasOrigin.y + availH),
-                    kPanel2, 6.0f * uiScale());
-  dl->AddRect(canvasOrigin, ImVec2(canvasOrigin.x + availW, canvasOrigin.y + availH), kBorder,
-              6.0f * uiScale());
-  // Consume the pure plan in order: plate -> IHS -> 3-D bodies -> sources. This makes overlap
-  // deterministic and keeps sources legible above the translucent IHS footprint and the dies.
-  for (const ca::LoadMapPaintRect& item :
-       ca::loadMapPaintPlan(st.plate.ihsBlock, bodies, sources, Wmm, Dmm, true)) {
-    const ImVec2 a = toScreen(item.x, item.y);
-    const ImVec2 b = toScreen(item.x + item.w, item.y + item.d);
-    if (item.kind == ca::LoadMapPaintKind::Plate) {
-      dl->AddRectFilled(a, b, kPanel, static_cast<float>(1.0 * effPxPerMm));
-      dl->AddRect(a, b, kBorder, static_cast<float>(1.0 * effPxPerMm));
-      continue;
-    }
-    if (item.kind == ca::LoadMapPaintKind::Ihs) {
-      const float rounding = static_cast<float>(0.5 * effPxPerMm);
-      dl->AddRectFilled(a, b, kIhsFill, rounding);
-      dl->AddRect(a, b, kIhsBorder, rounding, 0, 1.0f * uiScale());
-      const char* label = "IHS";
-      const ImVec2 ts = ImGui::CalcTextSize(label);
-      const ImVec2 mid = toScreen(item.x + item.w / 2.0, item.y + item.d / 2.0);
-      dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), kIhsText, label);
-      continue;
-    }
-    if (item.kind == ca::LoadMapPaintKind::Body) {
-      // E13/P2: the --hot orange at a LIGHTER fill than a source rect (46 vs 66) — a die reads
-      // as the same family as its load, one layer back.
-      const std::size_t bi = static_cast<std::size_t>(item.bodyIndex);
-      dl->AddRectFilled(a, b, kBodyFill);
-      dl->AddRect(a, b, kHot, 0.0f, 0, 1.5f * uiScale());
-      const std::string label = bodies[bi].id;
-      const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
-      const ImVec2 mid = toScreen(item.x + item.w / 2.0, item.y + item.d / 2.0);
-      dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), kText32, label.c_str());
-      // The height only fits when the footprint is at least two text lines tall; printing it
-      // over a 2 mm sliver would just smear over the id.
-      if ((b.y - a.y) >= ts.y * 2.0f) {
-        const std::string hLine = "h " + ca::fmtMm(bodies[bi].h, 2);
-        const ImVec2 hs = ImGui::CalcTextSize(hLine.c_str());
-        dl->AddText(ImVec2(mid.x - hs.x * 0.5f, mid.y + ts.y * 0.5f), kBodyText, hLine.c_str());
-      }
-      continue;
-    }
-
-    if (item.kind == ca::LoadMapPaintKind::Region) {
-      dl->AddRectFilled(a, b, IM_COL32(240, 76, 105, 95));
-      dl->AddRect(a, b, IM_COL32(250, 130, 145, 220), 0.0f, 0, 1.0f * uiScale());
-      continue;
-    }
-    const std::size_t i = static_cast<std::size_t>(item.sourceIndex);
-    const HeatSourceRect& s = sources[i];
-    const bool sel = lm.selected.count(item.sourceIndex) > 0;  // .selected (multi-select)
-    dl->AddRectFilled(a, b, sel ? kRectFillSel : kRectFill);
-    dl->AddRect(a, b, kHot, 0.0f, 0,
-                (sel ? 2.0f : 1.0f) * uiScale());  // .selected -> heavier accent stroke
-
-    // Centered label — s.label ?? `src {i+1}`: NULLISH coalescing, so an
-    // empty-string label renders BLANK (web behavior; the truthy test is only for
-    // duplicate/junction). N7 review MINOR fix.
-    const std::string label =
-        s.label.has_value() ? *s.label : ("src " + std::to_string(i + 1));
-    const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
-    const ImVec2 mid = toScreen(item.x + item.w / 2.0, item.y + item.d / 2.0);
-    dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), kText32, label.c_str());
-
-    // resize grip (2×2 mm), fill --accent.
-    const ImVec2 g0 = toScreen(item.x + item.w - 1.0, item.y - 1.0);
-    const ImVec2 g1 = toScreen(item.x + item.w + 1.0, item.y + 1.0);
-    dl->AddRectFilled(g0, g1, kAccent32);
-  }
-  // Marquee band, painted last like the web svg child: derived from start..cur.
-  if (lm.marquee.has_value()) {
-    const ca::LoadMapMarquee& mq = *lm.marquee;
-    const ImVec2 a = toScreen(std::min(mq.startX, mq.curX), std::min(mq.startY, mq.curY));
-    const ImVec2 b = toScreen(std::max(mq.startX, mq.curX), std::max(mq.startY, mq.curY));
-    dl->AddRectFilled(a, b, kMarqueeFill);
-    dl->AddRect(a, b, kAccent32, 0.0f, 0, 0.6f);  // thin --accent outline
-  }
-  // advance the ImGui cursor past the canvas (InvisibleButton left it mid-canvas).
-  ImGui::SetCursorScreenPos(ImVec2(canvasOrigin.x, canvasOrigin.y + availH + 8.0f * uiScale()));
-  ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-  ImGui::TextWrapped(
-      "%s", "x/y locate each footprint's lower-left (minimum) corner from the plate's "
-            "lower-left; drag a source's upper-right grip to resize it.");
-  // E13/P2 (D-E13-18) — native-only (no web twin: the web preserves source bodies raw and
-  // neither draws nor solves them).
-  ImGui::TextWrapped("%s",
-                     "3-D bodies paint in the same frame, labelled by id; drag a footprint to "
-                     "move it (no resize grip).");
-  ImGui::PopStyleColor();
 
   // ============================================================================
   // Preset row
@@ -655,6 +360,20 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   for (std::size_t i = 0; i < sources.size(); ++i) {
     ImGui::PushID(static_cast<int>(i));
 
+    const int authoredFace=static_cast<int>(sources[i].face.value_or(cryo::LoadFaceDir::NegZ));
+    std::string attachmentOwner="Plate";
+    if(st.plate.meshBounds)if(const auto attachment=cryo::plate::describePlateSourceAttachment(sources[i],
+        (*st.plate.meshBounds)[0],(*st.plate.meshBounds)[1],st.plate.ihsBlock))
+      if(attachment->surfaceId=="ihs")attachmentOwner="IHS underside";
+    ImGui::TextWrapped("%s surface load %zu — face %s",attachmentOwner.c_str(),i+1,cryo::toString(static_cast<cryo::LoadFaceDir>(authoredFace)));
+    if(viewport && ImGui::SmallButton("Select load in CAD")) {
+      viewport->adaptiveAuthoring=true;viewport->selectedBodyId.reset();viewport->directEdit={};
+      viewport->directEdit.selected=ViewportEditSelection{false,i,0,authoredFace};
+      viewport->directEdit.identity=sources[i].label.value_or("");viewport->directEdit.load=sources[i];
+      viewport->directEdit.revision=st.plateInputRevision;
+      if(st.plate.meshBounds)viewport->directEdit.facePoint[authoredFace/2]=(*st.plate.meshBounds)[authoredFace%2][authoredFace/2];
+      lm.selected={static_cast<int>(i)};ui.loadFaceContext=authoredFace;
+    }
     // label input (controlled: value = s.label ?? '', placeholder `src {i+1}`).
     char buf[128];
     const std::string cur = sources[i].label.value_or("");
@@ -903,7 +622,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                          "slab.");
       ImGui::PopStyleColor();
     }
-    if (slabClass == ca::RectSlabClass::EdgeFlush) {
+    if (slabClass == ca::RectSlabClass::EdgeFlush &&
+        !(st.plate.discretization && st.plate.discretization->mode==cryo::DiscretizationMode::Adaptive)) {
       ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
       ImGui::TextWrapped("%s",
                          "This source is edge-flush with the IHS slab and may refuse at this "
@@ -1182,7 +902,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   // unmount the rect rows' NumberField drafts (and vice versa).
   // ============================================================================
   ImGui::Dummy(ImVec2(0.0f, 6.0f * uiScale()));
-  textColored(kMuted, "3-D source bodies");
+  textColored(kMuted, "Body volume loads");
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip("%s",
                       "Dies as solids hung from the plate underside (E13): a footprint like a "
@@ -1206,6 +926,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   for (std::size_t i = 0; i < bodies.size(); ++i) {
     ImGui::PushID(static_cast<int>(i));
 
+    ImGui::TextWrapped("Body volume load — %s",bodies[i].id.c_str());
+    if(viewport && ImGui::SmallButton("Select body in CAD")) {
+      viewport->adaptiveAuthoring=true;viewport->directEdit={};viewport->selectedBodyId=bodies[i].id;
+    }
     // ---- id + power + dup/× ----
     char idBuf[128];
     const std::string curId = bodies[i].id;
@@ -1338,6 +1062,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         {"w", ca::BodyGeomField::W, ca::toMm(bodySnapshot.w), kExactNumberFieldDigits, 0.0, nullptr},
         {"d", ca::BodyGeomField::D, ca::toMm(bodySnapshot.d), kExactNumberFieldDigits, 0.0, nullptr},
         {"h", ca::BodyGeomField::H, ca::toMm(bodySnapshot.h), kExactNumberFieldDigits, 0.0,
+         st.plate.discretization && st.plate.discretization->mode==cryo::DiscretizationMode::Adaptive ?
+         "Body height below the plate mating plane. Prepare Adaptive to assess geometry and resolution." :
          "Body height below the plate underside (the mating plane). Under 2 voxel layers the "
          "engine warns SOURCE_BODY_TOO_THIN."},
     };
@@ -1475,7 +1201,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
           amber(*n);
         if (const std::optional<std::string> n = sourceBodyOverlapNote(bodies, i)) amber(*n);
         if (const std::optional<std::string> n =
-                sourceBodyThinNote(bodies[i], st.plate.voxelSize))
+                sourceBodyThinNote(bodies[i], st.plate.discretization && st.plate.discretization->mode==cryo::DiscretizationMode::Adaptive?0:st.plate.voxelSize))
           amber(*n);
         if (const std::optional<std::string> n = sourceBodyDuplicateIdNote(bodies, i)) amber(*n);
         if (const std::optional<std::string> n = sourceBodyComponentNote(st.plate, i)) amber(*n);
@@ -1516,9 +1242,16 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       if (ImGui::SmallButton("dup")) duplicateRegion = ri;
       sameLineWrap(plateSmallButtonWidth(ImGui::CalcTextSize("remove").x, buttonPadX));
       if (ImGui::SmallButton("remove")) removeRegion = ri;
+      ImGui::TextWrapped("Body %s — volume region %s",bodies[i].id.c_str(),bodies[i].regions[ri].id.c_str());
+      if(viewport && ImGui::SmallButton("Select region in CAD")) {
+        viewport->adaptiveAuthoring=true;viewport->selectedBodyId.reset();viewport->directEdit={};
+        viewport->directEdit.selected=ViewportEditSelection{true,ri,i,nearestRegionFace(bodies[i].regions[ri],bodies[i])};
+        viewport->directEdit.identity=bodies[i].regions[ri].id;viewport->directEdit.bodyIdentity=bodies[i].id;
+        viewport->directEdit.region=bodies[i].regions[ri];viewport->directEdit.revision=st.plateInputRevision;
+      }
       const int regionFace = nearestRegionFace(bodies[i].regions[ri], bodies[i]);
       ImGui::SetNextItemWidth(100.0f * uiScale());
-      if (ImGui::BeginCombo("Project to face", cryo::toString(static_cast<cryo::LoadFaceDir>(regionFace)))) {
+      if (ImGui::BeginCombo("Align volume to body face", cryo::toString(static_cast<cryo::LoadFaceDir>(regionFace)))) {
         for (int dir = 0; dir < 6; ++dir) {
           if (!ImGui::Selectable(cryo::toString(static_cast<cryo::LoadFaceDir>(dir)), dir == regionFace)) continue;
           regions = bodies[i].regions;
@@ -1568,7 +1301,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const std::vector<std::int64_t>* regionCells =
         ui.previewRegionCells && i < ui.previewRegionCells->size()
             ? &(*ui.previewRegionCells)[i] : nullptr;
-    const std::string regionNote = regionAdvisory(bodies[i], st.plate.voxelSize, regionCells);
+    const std::string regionNote = regionAdvisory(bodies[i], st.plate.voxelSize, regionCells,
+        st.plate.discretization && st.plate.discretization->mode==cryo::DiscretizationMode::Adaptive);
     if (!regionNote.empty()) ImGui::TextWrapped("%s", regionNote.c_str());
     ImGui::PopID();
   }

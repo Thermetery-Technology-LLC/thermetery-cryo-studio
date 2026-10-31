@@ -106,6 +106,7 @@ char worldAxisChar(int axis) { return axis == 1 ? 'y' : axis == 2 ? 'z' : 'x'; }
 
 Pick3dOwner cadPickOwner(const CadPlan& plan, std::size_t surfaceIndex,
                          const std::vector<cryo::SourceBodySpec>& sourceBodies) {
+  if(plan.ihsSurface==surfaceIndex)return {PickOwnerKind::Plate,-1,"IHS slab"};
   Pick3dOwner owner;
   if (surfaceIndex >= plan.surfaces.size()) return owner;
   const CadSurfaceRef& surface = plan.surfaces[surfaceIndex];
@@ -131,7 +132,7 @@ namespace {
 std::string ownerLabel(const Pick3dOwner& owner) {
   switch (owner.kind) {
     case PickOwnerKind::Plate:
-      return "plate";
+      return owner.id.empty()?"plate":owner.id;
     case PickOwnerKind::ImportedComponent:
       return "component " + std::to_string(owner.index);
     case PickOwnerKind::SourceBody:

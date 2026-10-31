@@ -30,11 +30,12 @@ PlateDiscretizationPresentation plateDiscretizationPresentation(
     return presentation;
   }
   if (spec->mode == cryo::DiscretizationMode::Adaptive) {
-    presentation.label = "Adaptive (unavailable)";
+    presentation.label = "Adaptive";
     presentation.uniformControls = false;
-    presentation.canSolve = false;
-    presentation.notice = "Adaptive solving is not available in this build. The policy is saved for development; "
-                          "use Uniform/manual to run this design.";
+    presentation.canSolve = true;
+    presentation.notice = "Adaptive supports prescribed cooling, three channel phases, source bodies and contacts. "
+                          "Frozen pool/bath models are available within their declared scope; TEC remains unsupported. "
+                          "Resolution checks and resource limits are reported with the result.";
   }
   return presentation;
 }

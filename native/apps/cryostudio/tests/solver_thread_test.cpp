@@ -1,4 +1,7 @@
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -55,41 +58,30 @@ void checkDiscretizationBeforeProperties() {
   CountingDiscretizationProps props;
   cryo::PlateSimInput input;
   cryo::DiscretizationSpec method;
-  method.mode = cryo::DiscretizationMode::Adaptive;
-  method.adaptive = cryo::AdaptiveDiscretizationPolicy{};
-  input.discretization = method;
-  input.channels = cryo::ChannelFlowSpec{};
-  for (const auto phase : {cryo::ChannelPhase::TwoPhase, cryo::ChannelPhase::SinglePhase,
-                           cryo::ChannelPhase::Supercritical}) {
-    input.channels->phase = phase;
-    auto prep = cryostudio::preparePlateRun(props, input);
-    check(props.calls == 0 && !prep.table && !prep.liquidTable && !prep.scTable &&
-          prep.input.discretization && prep.warnings.size() == 1 &&
-          prep.warnings[0].code == "E16_ADAPTIVE_UNAVAILABLE",
-          "E16: all channel phase preps refuse adaptive before any property query");
+  method.mode=cryo::DiscretizationMode::Adaptive;
+  method.adaptive=cryo::AdaptiveDiscretizationPolicy{};
+  method.version=2;input.discretization=method;
+  input.channels=cryo::ChannelFlowSpec{};
+  for(const auto phase:{cryo::ChannelPhase::TwoPhase,cryo::ChannelPhase::SinglePhase,
+                       cryo::ChannelPhase::Supercritical}) {
+    input.channels->phase=phase;
+    const auto prep=cryostudio::preparePlateRun(props,input);
+    check(props.calls==0 && prep.warnings.size()==1 &&
+          prep.warnings[0].code=="E16_DISCRETIZATION_INVALID",
+          "E16 malformed policy refuses every channel prep before querying properties");
   }
-  input.channels.reset();
-  input.wettedMode = cryo::WettedMode::FloodedPool;
-  input.flooded = cryo::FloodedPoolSpec{};
-  auto pool = cryostudio::preparePlateRun(props, input);
-  check(props.calls == 0 && pool.warnings.size() == 1 &&
-        pool.warnings[0].code == "E16_ADAPTIVE_UNAVAILABLE",
-        "E16: flooded pool preparation refuses before property queries");
-  input.discretization->version = 2;
-  auto invalid = cryostudio::preparePlateRun(props, input);
-  check(props.calls == 0 && invalid.warnings.size() == 1 &&
-        invalid.warnings[0].code == "E16_DISCRETIZATION_INVALID",
-        "E16: invalid policy refusal precedes property queries");
-  input.discretization = method;
-  cryo::PlateLoopSpec loop;
-  cryo::PlateLoopBranchSpec branch;
-  branch.id = "branch";
-  branch.stations.push_back({"station", input});
-  loop.branches.push_back(branch);
-  auto loopPrep = cryostudio::preparePlateLoopRun(props, loop);
-  check(!loopPrep.ok && props.calls == 0 && loopPrep.warnings.size() == 1 &&
-        loopPrep.warnings[0].code == "E16_ADAPTIVE_UNAVAILABLE",
-        "E16: loop station method is checked before loop table preparation");
+  input.channels.reset();method.version=1;input.discretization=method;
+  const auto supported=cryostudio::preparePlateRun(props,input);
+  check(props.calls==0 && supported.warnings.empty() && supported.input.discretization &&
+        supported.input.discretization->mode==cryo::DiscretizationMode::Adaptive,
+        "E16 valid prescribed-cooling Adaptive request survives preparation without uniform substitution");
+  input.discretization->adaptive->maxCells=0;
+  cryo::PlateLoopSpec loop;cryo::PlateLoopBranchSpec branch;branch.id="branch";
+  branch.stations.push_back({"station",input});loop.branches.push_back(branch);
+  const auto invalidLoop=cryostudio::preparePlateLoopRun(props,loop);
+  check(!invalidLoop.ok && props.calls==0 && invalidLoop.warnings.size()==1 &&
+        invalidLoop.warnings[0].code=="E16_DISCRETIZATION_INVALID",
+        "E16 invalid loop station policy refuses before loop property preparation");
 }
 
 // The E7ζ supercritical (sCO2) sample input the golden case uses (R744 @ 8 MPa, 305 K, 0.015 kg/s,
@@ -1246,8 +1238,35 @@ cryo::PlateSimInput sampleInput() {
 // the F-3 stale-context guard: a scrub is served only when its token matches the retained
 // march's; a mismatched (cross-run-generation) scrub is refused with an EMPTY field.
 // COOLPROP-FREE: an E0 (internalChannels, no channels) rig needs no pool seed table.
+// Synchronize the cancel/resubmit race on real conduction calls, rather than assuming
+// an equilibrium 480-step march remains in flight for a particular wall-clock interval.
+class TransientRaceGateBackend final : public cryo::conduction::ConductionBackend {
+ public:
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu=
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu,1);
+  std::mutex mutex;std::condition_variable cv;
+  bool armed=false,blockedA=false,blockedB=false,releaseA=false,releaseB=false;
+  void arm(){std::lock_guard<std::mutex> lock(mutex);armed=true;blockedA=blockedB=releaseA=releaseB=false;}
+  bool waitForA(){std::unique_lock<std::mutex> lock(mutex);return cv.wait_for(lock,std::chrono::seconds(5),[&]{return blockedA;});}
+  void release(bool second){std::lock_guard<std::mutex> lock(mutex);if(second)releaseB=true;else releaseA=true;cv.notify_all();}
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,int threads) override {
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      if(armed && problem.prevT && !blockedA) {
+        blockedA=true;cv.notify_all();cv.wait(lock,[&]{return releaseA;});
+      } else if(armed && !problem.prevT && blockedA && !blockedB) {
+        blockedB=true;cv.notify_all();cv.wait(lock,[&]{return releaseB;});armed=false;
+      }
+    }
+    return cpu->solve(problem,threads);
+  }
+  const char* kind() const override{return "cpu";}
+  const std::string& fallbackReason() const override{return cpu->fallbackReason();}
+};
 void checkTransientMailbox() {
+  TransientRaceGateBackend raceBackend;
   cryostudio::SolverThread solver;
+  solver.setInjectedBackend(&raceBackend);
   cryo::plate::TransientInput tin;
   tin.plate = sampleInput();
   tin.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};  // transient-capable
@@ -1322,19 +1341,14 @@ void checkTransientMailbox() {
   longSpec.step.dtMaxS = 0.5;  // 480 steps — seconds of march, ample overlap
   const cryo::app::EngineJobToken tokenA{cryo::app::EngineJobKind::Plate, 93};
   const cryo::app::EngineJobToken tokenB{cryo::app::EngineJobKind::Plate, 94};
+  raceBackend.arm();
   solver.submitTransient(tin, longSpec, tokenA);
-  // Wait until A publishes per-step progress (it is genuinely marching).
-  bool marching = false;
-  for (int i = 0; i < 20000 && !marching; ++i) {
-    const cryostudio::SolverThread::ProgressSnapshot p = solver.progressSnapshot();
-    marching = p.token == std::optional(tokenA) && p.pct.has_value() && *p.pct > 0.0;
-    if (!marching) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-  }
-  check(marching, "race pin setup: march A publishes per-step progress");
+  check(raceBackend.waitForA(), "race pin setup: A is inside its first real backward-Euler solve");
   solver.requestTransientCancel();       // aimed at A (records A's sequence)
   solver.submitTransient(tin, spec, tokenB);  // B queues behind A with a NEWER sequence
+  raceBackend.release(false); // A finishes its atomic step, then acknowledges its own cancel
   std::optional<cryostudio::SolverThread::TransientDone> doneA;
-  for (int i = 0; i < 60000 && !doneA; ++i) {
+  for (int i = 0; i < 5000 && !doneA; ++i) {
     doneA = solver.takeTransientResult();
     if (!doneA) std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
@@ -1342,8 +1356,9 @@ void checkTransientMailbox() {
         "race pin: the first completion is march A's");
   check(doneA.has_value() && doneA->cancelled,
         "cancel(A) -> submit(B) leaves A CANCELLED — the submit cannot un-cancel it (N-2)");
+  raceBackend.release(true); // B cannot overwrite the one-slot completion before A was observed
   std::optional<cryostudio::SolverThread::TransientDone> doneB;
-  for (int i = 0; i < 60000 && !doneB; ++i) {
+  for (int i = 0; i < 5000 && !doneB; ++i) {
     doneB = solver.takeTransientResult();
     if (!doneB) std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
@@ -1357,7 +1372,7 @@ void checkTransientMailbox() {
   solver.submitTransient(tin, longSpec, tokenC);
   solver.requestTransientCancel();  // no wait: may land before OR after job capture
   std::optional<cryostudio::SolverThread::TransientDone> doneC;
-  for (int i = 0; i < 60000 && !doneC; ++i) {
+  for (int i = 0; i < 5000 && !doneC; ++i) {
     doneC = solver.takeTransientResult();
     if (!doneC) std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
@@ -1371,9 +1386,90 @@ void checkTransientMailbox() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   check(!solver.busy(), "busy clears after the transient/scrub batch drains");
 }
+class PublicationGateBackend final : public cryo::conduction::ConductionBackend {
+ public:
+  std::unique_ptr<cryo::conduction::ConductionBackend> cpu =
+      cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Cpu,1);
+  std::mutex mutex;std::condition_variable cv;bool entered=false,released=false,blocked=false;
+  cryo::conduction::ConductionSolution solve(const cryo::conduction::ConductionProblem& problem,int threads) override {
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      if(!blocked) {blocked=true;entered=true;cv.notify_all();cv.wait(lock,[&]{return released;});}
+    }
+    return cpu->solve(problem,threads);
+  }
+  const char* kind() const override{return "cpu";}
+  const std::string& fallbackReason() const override{return cpu->fallbackReason();}
+};
+void checkPlatePublicationCancellation() {
+  PublicationGateBackend backend;cryostudio::SolverThread worker;
+  worker.setInjectedBackend(&backend);
+  const cryo::app::EngineJobToken old{cryo::app::EngineJobKind::Plate,201};
+  const cryo::app::EngineJobToken next{cryo::app::EngineJobKind::Plate,202};
+  worker.submitPlateAuto(sampleInput(),old);
+  {
+    std::unique_lock<std::mutex> lock(backend.mutex);
+    check(backend.cv.wait_for(lock,std::chrono::seconds(5),[&]{return backend.entered;}),
+          "E16 cancellation test reaches a real in-flight atomic solve");
+  }
+  check(worker.requestPlateCancel(old),"E16 captured generation accepts scoped cancellation");
+  worker.submitPlateAuto(sampleInput(),next);
+  check(worker.requestPlateCancel(old),"E16 old cancellation still targets only its original solve");
+  check(!worker.requestPlateCancel({cryo::app::EngineJobKind::Plate,203}),
+        "E16 unknown/future token cannot pre-cancel a future job");
+  {std::lock_guard<std::mutex> lock(backend.mutex);backend.released=true;}backend.cv.notify_all();
+  std::optional<cryostudio::SolverThread::Done> done;
+  for(int i=0;i<4000 && !done;++i) {
+    done=worker.takePlateAutoResult();if(!done)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(done && done->token==std::optional(next) && done->result && done->result->ok,
+        "E16 cancelled completion is suppressed while the newer generation publishes normally");
+  check(!worker.requestPlateCancel(old),"E16 retired cancellation token cannot touch a later generation");
+}
 }  // namespace
 
 int main() {
+  {
+    auto input=sampleInput();
+    cryo::DiscretizationSpec policy;policy.mode=cryo::DiscretizationMode::Adaptive;
+    policy.adaptive=cryo::AdaptiveDiscretizationPolicy{};policy.adaptive->maxCells=0;
+    input.discretization=policy;
+    const auto invalid=cryostudio::preparePlateReport(input,"revision-A");
+    check(invalid.completion==cryo::app::PlateSolveCompletion::Failed && !invalid.mesh &&
+          invalid.diagnostics.size()==1 && invalid.diagnostics[0].physicalRevision=="revision-A" &&
+          !invalid.diagnostics[0].actions.empty(),"Prepare refuses invalid schema with revision-scoped corrective diagnostic");
+    auto box=input; box.mesh=cryo::plate::makeBoxMesh({0,0,0},{.008,.008,.008});
+    box.discretization->adaptive->maxCells=50000;box.discretization->adaptive->minCellSize=.002;
+    box.discretization->adaptive->maxCellSize=.004;box.wettedMode=cryo::WettedMode::AllExceptBase;
+    box.load.sources={{0,0,.008,.008,1,"test"}};
+    const auto geometry=cryostudio::preparePlateReport(box,"geometry-revision");
+    check(geometry.completion==cryo::app::PlateSolveCompletion::Completed && geometry.mesh &&
+          geometry.mesh->solidCells>0 && geometry.geometryPreview &&
+          geometry.geometryPreview->cells.size()==geometry.mesh->solidCells && geometry.mesh->estimatedDofs &&
+          *geometry.mesh->estimatedDofs>geometry.mesh->solidCells &&
+          geometry.actualMethod==cryo::app::PlateFieldMethod::Adaptive &&
+          geometry.resolution==cryo::app::PlateResolutionStatus::NotAssessed &&
+          geometry.physics==cryo::app::PlatePhysicsApplicability::NotAssessed,
+          "Prepare reports actual solid leaves and engine unknown estimate without claiming thermal resolution or physics qualification");
+    box.load.sources[0].x=.007;
+    const auto partial=cryostudio::preparePlateReport(box,"partial-revision");
+    check(partial.completion==cryo::app::PlateSolveCompletion::Failed && !partial.diagnostics.empty() &&
+          partial.diagnostics[0].entityId==std::optional<std::string>("source:0") &&
+          partial.diagnostics[0].physicalRevision=="partial-revision" && !partial.diagnostics[0].actions.empty(),
+          "Prepare retains engine source identity and typed corrective actions without parsing warning text");
+    cryostudio::SolverThread prepareWorker;
+    const cryo::app::EngineJobToken prepToken{cryo::app::EngineJobKind::Plate,901};
+    prepareWorker.submitPlatePreparation(input,prepToken,"revision-B");
+    std::optional<cryostudio::SolverThread::PreparationDone> prepared;
+    for(int n=0;n<2000 && !prepared;++n) {
+      prepared=prepareWorker.takePlatePreparationResult();
+      if(!prepared) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(prepared && prepared->token==prepToken && prepared->report.physicalRevision=="revision-B" &&
+          !prepareWorker.takePlateAutoResult() && !prepareWorker.takeResult(),
+          "Prepare uses a separate token-preserving mailbox without fabricating a thermal result");
+  }
+  checkPlatePublicationCancellation();
   cryostudio::SolverThread solver;
   check(!solver.busy(), "a new solver is idle");
 

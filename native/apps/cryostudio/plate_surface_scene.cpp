@@ -162,13 +162,55 @@ void appendCad(SurfaceScene& scene, const std::vector<CadSurfaceRef>& surfaces) 
     scene.draws.push_back(draw);
   }
 }
+
+void appendAdaptivePatches(SurfaceScene& scene, const cryo::AdaptivePlateField& field) {
+  double lo=std::numeric_limits<double>::infinity(),hi=-lo;
+  for(const auto& cell:field.cells) if(!cell.excluded&&std::isfinite(cell.temperature)) {
+    lo=std::min(lo,cell.temperature);hi=std::max(hi,cell.temperature);
+  }
+  const double span=hi>lo?hi-lo:1;
+  const auto firstIndex=static_cast<uint32_t>(scene.indices.size());
+  for(const auto& patch:field.patches) {
+    if(patch.a>=field.cells.size() || patch.b < -1 ||
+       (patch.b>=0 && static_cast<size_t>(patch.b)>=field.cells.size()) || patch.axis>2 ||
+       (patch.direction!=-1&&patch.direction!=1) || !representable(patch.min) ||
+       !representable(patch.max)) continue;
+    const bool aSolid=!field.cells[patch.a].excluded;
+    const bool bSolid=patch.b>=0 && static_cast<size_t>(patch.b)<field.cells.size() &&
+                      !field.cells[static_cast<size_t>(patch.b)].excluded;
+    if(aSolid==bSolid) continue; // no duplicate interior/contact surfaces
+    const int sign=aSolid?patch.direction:-patch.direction;
+    const double t=aSolid?patch.traceA:patch.traceB;
+    const size_t axis=patch.axis;
+    const std::array<size_t,2> axes=axis==0?std::array<size_t,2>{1,2}:
+                                   axis==1?std::array<size_t,2>{0,2}:std::array<size_t,2>{0,1};
+    if(patch.min[axis]!=patch.max[axis] || !(patch.max[axes[0]]>patch.min[axes[0]]) ||
+       !(patch.max[axes[1]]>patch.min[axes[1]])) continue;
+    std::array<Vec3,4> points{patch.min,patch.min,patch.max,patch.min};
+    points[1][axes[0]]=patch.max[axes[0]];
+    points[3][axes[1]]=patch.max[axes[1]];
+    const int canonicalSign=axis==1?-1:1;
+    if(canonicalSign!=sign) std::swap(points[1],points[3]);
+    Vec3 n{};n[axis]=sign;
+    appendQuad(scene,points,n,temperatureColor(t,lo,span));
+  }
+  if(scene.indices.size()>firstIndex) {
+    SurfaceDraw draw;draw.firstIndex=firstIndex;
+    draw.indexCount=static_cast<uint32_t>(scene.indices.size()-firstIndex);
+    for(size_t a=0;a<3;++a) draw.center[a]=field.domainMin[a]+(field.domainMax[a]-field.domainMin[a])*0.5;
+    scene.draws.push_back(draw);
+  }
+}
 }  // namespace
 
 SurfaceScene buildPlateSurfaceScene(const cryo::PlateSimResult* result,
     const std::vector<CadSurfaceRef>& surfaces, PlateSurfaceMode mode, int maxLayers) {
   SurfaceScene scene;
   scene.ambient=mode==PlateSurfaceMode::CadPreview?0.35f:0.32f;
-  if (result&&mode!=PlateSurfaceMode::CadPreview) appendVoxels(scene,*result,maxLayers);
+  if (result&&mode!=PlateSurfaceMode::CadPreview) {
+    if(result->adaptive) appendAdaptivePatches(scene,*result->adaptive);
+    else appendVoxels(scene,*result,maxLayers);
+  }
   if (mode!=PlateSurfaceMode::Temperature) appendCad(scene,surfaces);
   return scene;
 }

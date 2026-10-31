@@ -31,6 +31,7 @@
 #include "cryo/app/units.hpp"
 #include "cryo/plate/viz.hpp"
 #include "cryo/plate/voxelize.hpp"
+#include "cryo/plate/adaptive_plate.hpp"
 
 namespace cryostudio::ui {
 namespace {
@@ -88,7 +89,7 @@ CadPlan buildViewportCadPlan(const PlateViewportGeometry& geometry) {
   return buildCadPlan(
       geometry.mesh, geometry.bodies ? *geometry.bodies : kNoBodies,
       geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden,
-      geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies, geometry.bounds);
+      geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies, geometry.bounds, geometry.ihs);
 }
 
 // What the placement preview reads, from the shell's geometry and deps (borrowed for the frame).
@@ -100,7 +101,7 @@ PlacementPreviewInputs placementPreviewInputsFor(const PlateViewportGeometry& ge
       geometry.hiddenBodies, deps.maxTotalCells, deps.maxSolidCells, deps.ihsBlock);
 }
 
-bool applyViewportEditDraft(ViewportEditState& edit, PlateViewportCache& cache,
+bool applyViewportEditDraft(ViewportEditState& edit, PlateViewportCache&,
     const PlateViewportGeometry& geometry, const PlateViewportDeps& deps) {
   if (!edit.selected || !geometry.bounds || !edit.dirty) return false;
   const auto& bodies = geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies;
@@ -111,25 +112,8 @@ bool applyViewportEditDraft(ViewportEditState& edit, PlateViewportCache& cache,
     deps.updateRegion(edit.selected->bodyIndex, edit.selected->index, edit.region);
   } else {
     if (!deps.updateLoad) return false;
-    const auto* preview = ensurePlacementPreview(cache.placement,
-                                                 placementPreviewInputsFor(geometry, deps));
-    if (!preview || !preview->ok) {
-      edit.message = "Cannot verify this move against the plate surface. Adjust the voxel size or geometry.";
-      return false;
-    }
-    const auto& grid = preview->grid;
-    if (const auto reason = loadPlanRefusal(edit.load, bodies, preview->ihs,
-                                            grid.nx, grid.ny, grid.dx)) {
-      edit.message = *reason;
-      return false;
-    }
-    auto center = edit.facePoint;
-    const auto axes = loadFaceInPlaneAxes(edit.selected->dir);
-    center[axes[0]] = (*geometry.bounds)[0][axes[0]] + edit.load.x + 0.5 * edit.load.w;
-    center[axes[1]] = (*geometry.bounds)[0][axes[1]] + edit.load.y + 0.5 * edit.load.d;
-    const auto check = checkLoadPlacement(grid, grid.solid, (*geometry.bounds)[0], center,
-                                          edit.load, &preview->cellOwner);
-    if (!check.ok) { edit.message = check.reason; return false; }
+    // Exact authored dimensions belong to the physical assignment. Preparation/solve
+    // diagnoses unresolved geometry; a retained manual voxel size cannot block an edit.
     deps.updateLoad(edit.selected->index, edit.load);
   }
   edit.dirty = false;
@@ -137,18 +121,19 @@ bool applyViewportEditDraft(ViewportEditState& edit, PlateViewportCache& cache,
   return true;
 }
 
-void drawViewportEditInspector(PlateViewportState& state, PlateViewportCache& cache,
+bool drawViewportEditInspector(PlateViewportState& state, PlateViewportCache& cache,
     const PlateViewportGeometry& geometry, const PlateViewportDeps& deps) {
   auto& edit = state.directEdit;
   const auto& bodies = geometry.sourceBodies ? *geometry.sourceBodies : kNoSourceBodies;
   const auto& sources = geometry.sourceRects ? *geometry.sourceRects : kNoSources;
-  if (!syncViewportEditSelection(edit, sources, bodies, geometry.inputRevision)) return;
+  if (!syncViewportEditSelection(edit, sources, bodies, geometry.inputRevision)) return false;
+  bool applied=false;
   const bool region = edit.selected->region;
   ImGui::PushID("viewport_edit");
   ImGui::Text("Selected %s: %s", region ? "region" : "load",
                edit.identity.empty() ? "unnamed" : edit.identity.c_str());
   ImGui::SameLine();
-  if (ImGui::SmallButton("Deselect")) { edit = {}; ImGui::PopID(); return; }
+  if (ImGui::SmallButton("Deselect")) { edit = {}; ImGui::PopID(); return false; }
   const auto field = [&](const char* name, double& metres) {
     if (ImGui::GetContentRegionAvail().x < 180 * uiScale()) ImGui::NewLine();
     double mm = metres * 1000;
@@ -161,15 +146,22 @@ void drawViewportEditInspector(PlateViewportState& state, PlateViewportCache& ca
   };
   ImGui::BeginDisabled(edit.drag.has_value());
   if (region) {
-    field("x mm", edit.region.x); ImGui::SameLine(); field("y mm", edit.region.y);
-    ImGui::SameLine(); field("depth mm", edit.region.z);
+    ImGui::TextDisabled("Body-local offsets; Z depth follows the attached body's downward axis.");
+    field("X offset mm", edit.region.x); field("Y offset mm", edit.region.y);
+    field("Z depth mm", edit.region.z);
     field("width mm", edit.region.w); ImGui::SameLine(); field("depth span mm", edit.region.d);
     ImGui::SameLine(); field("thickness mm", edit.region.h);
   } else {
     const auto axes = loadFaceInPlaneAxes(edit.selected->dir);
+    if(geometry.bounds) if(const auto attachment=cryo::plate::describePlateSourceAttachment(edit.load,
+        (*geometry.bounds)[0],(*geometry.bounds)[1],deps.ihsBlock))
+      ImGui::Text("Authored attachment: %s, %c = %.9g mm",attachment->surfaceId.c_str(),worldAxisChar(attachment->axis),attachment->min[attachment->axis]*1000);
     ImGui::TextDisabled("Face %s; u = %c, v = %c", cryo::toString(
         static_cast<cryo::LoadFaceDir>(edit.selected->dir)), worldAxisChar(axes[0]), worldAxisChar(axes[1]));
-    field("u mm", edit.load.x); ImGui::SameLine(); field("v mm", edit.load.y);
+    const std::string u=std::string(1,worldAxisChar(axes[0]))+" offset mm";
+    const std::string v=std::string(1,worldAxisChar(axes[1]))+" offset mm";
+    field(u.c_str(),edit.load.x);field(v.c_str(),edit.load.y);
+    ImGui::TextDisabled("Normal axis %c follows the authored attachment; no free normal offset.",worldAxisChar(edit.selected->dir/2));
     field("width mm", edit.load.w); ImGui::SameLine(); field("height mm", edit.load.d);
   }
   double& watts = region ? edit.region.power : edit.load.power;
@@ -177,10 +169,236 @@ void drawViewportEditInspector(PlateViewportState& state, PlateViewportCache& ca
   if (ImGui::InputDouble("Power W", &watts, 0, 0, "%.17g")) edit.dirty = true;
   ImGui::SameLine();
   ImGui::BeginDisabled(!edit.dirty);
-  if (ImGui::Button("Apply")) (void)applyViewportEditDraft(edit, cache, geometry, deps);
+  if (ImGui::Button("Apply")) applied=applyViewportEditDraft(edit, cache, geometry, deps);
   ImGui::EndDisabled();
   ImGui::EndDisabled();
   if (!edit.message.empty()) ImGui::TextWrapped("%s", edit.message.c_str());
+  ImGui::PopID();
+  return applied;
+}
+
+void drawViewportContextMenu(PlateViewportState& state,PlateViewportCache& cache,
+    const PlateViewportGeometry& geometry,const PlateViewportDeps& deps) {
+  if(!ImGui::BeginPopup("CAD load actions")) {
+    if(state.contextRevision) {
+      const auto& bodies=geometry.sourceBodies?*geometry.sourceBodies:kNoSourceBodies;
+      const auto& sources=geometry.sourceRects?*geometry.sourceRects:kNoSources;
+      (void)discardViewportEditDraft(state.directEdit,sources,bodies,geometry.inputRevision);
+      state.contextRevision.reset();state.contextBodyIndex.reset();
+    }
+    return;
+  }
+  const auto& bodies=geometry.sourceBodies?*geometry.sourceBodies:kNoSourceBodies;
+  const auto& sources=geometry.sourceRects?*geometry.sourceRects:kNoSources;
+  const bool current=state.contextRevision && *state.contextRevision==geometry.inputRevision;
+  if(state.contextBodyIndex) {
+    const auto index=*state.contextBodyIndex;
+    const bool valid=current && index<bodies.size() && bodies[index].id==state.contextBodyDraft.id;
+    if(!valid){ImGui::TextUnformatted("This body changed; close and select it again.");}
+    else {
+      auto& body=state.contextBodyDraft;
+      ImGui::Text("Body volume: %s",body.id.c_str());
+      ImGui::TextWrapped(body.component ? "Imported component geometry is fixed. Revise CAD to move or resize it." :
+          "Attached below the plate mating plane. Z follows the attachment and body thickness; it is not a free translation.");
+      const auto field=[&](const char* name,double& metres){double mm=metres*1000;ImGui::SetNextItemWidth(150*uiScale());if(ImGui::InputDouble(name,&mm,0,0,"%.17g"))metres=mm*.001;};
+      ImGui::BeginDisabled(body.component.has_value());
+      field("X offset mm",body.x);field("Y offset mm",body.y);
+      field("X extent mm",body.w);field("Y extent mm",body.d);field("Z thickness mm",body.h);
+      ImGui::EndDisabled();
+      ImGui::SetNextItemWidth(150*uiScale());ImGui::InputDouble("Power W",&body.power,0,0,"%.17g");
+      const bool finite=std::isfinite(body.x)&&std::isfinite(body.y)&&std::isfinite(body.w)&&std::isfinite(body.d)&&
+          std::isfinite(body.h)&&std::isfinite(body.power)&&body.x>=0&&body.y>=0&&body.w>0&&body.d>0&&body.h>0&&body.power>=0;
+      ImGui::BeginDisabled(!finite || !deps.updateBody);
+      if(ImGui::Button("Apply body edit")){deps.updateBody(index,body);state.contextRevision.reset();ImGui::CloseCurrentPopup();}
+      ImGui::EndDisabled();
+      if(deps.removeBody && ImGui::Button("Delete body")){deps.removeBody(index);state.selectedBodyId.reset();state.contextBodyIndex.reset();state.contextRevision.reset();ImGui::CloseCurrentPopup();}
+    }
+  } else if(!current || !viewportEditContextMatches(state.directEdit,sources,bodies,*state.contextRevision,geometry.inputRevision)) {
+    ImGui::TextUnformatted("This load changed; close and select it again.");
+  } else {
+    if(drawViewportEditInspector(state,cache,geometry,deps)){state.contextRevision.reset();ImGui::CloseCurrentPopup();}
+    const auto selected=state.directEdit.selected;
+    if(selected && ImGui::Button(selected->region?"Delete region":"Delete surface load")) {
+      if(selected->region && deps.removeRegion)deps.removeRegion(selected->bodyIndex,selected->index);
+      else if(!selected->region && deps.removeLoad)deps.removeLoad(selected->index);
+      state.directEdit={};state.contextRevision.reset();ImGui::CloseCurrentPopup();
+    }
+  }
+  if(ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape,false)) {
+    (void)discardViewportEditDraft(state.directEdit,sources,bodies,geometry.inputRevision);
+    state.contextRevision.reset();state.contextBodyIndex.reset();ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
+
+void drawPreparedMeshGeometry(const PlateViewportGeometry& geometry,PlateViewportState& state,PlateViewportCache& cache) {
+  if(!geometry.preparedGeometry){cache.preparedSectionField.reset();cache.preparedSectionRects.clear();return;}
+  ImGui::Checkbox("Inspect prepared mesh geometry",&state.showPreparedMesh);
+  if(!state.showPreparedMesh)return;
+  const bool current=geometry.preparationRevision==geometry.inputRevision;
+  ImGui::TextWrapped(current?"Prepared geometry only; no solved temperature or thermal-resolution claim.":
+      "Earlier-input prepared geometry; prepare again after edits. No solved temperature.");
+  const auto& field=*geometry.preparedGeometry;
+  const auto bounds=plateAdaptiveDisplayBounds(field);
+  for(const auto axis:{SliceAxis::X,SliceAxis::Y,SliceAxis::Z}) {
+    if(axis!=SliceAxis::X)ImGui::SameLine();
+    if(ImGui::RadioButton(axis==SliceAxis::X?"Mesh X":axis==SliceAxis::Y?"Mesh Y":"Mesh Z",state.sliceAxis==axis))state.sliceAxis=axis;
+  }
+  const size_t normal=state.sliceAxis==SliceAxis::X?0:state.sliceAxis==SliceAxis::Y?1:2;
+  const size_t col=normal==0?1:0,row=normal==2?1:2;
+  double plane=platePhysicalSlicePosition(state,bounds),mm=plane*1000;
+  ImGui::SetNextItemWidth(130*uiScale());
+  if(ImGui::InputDouble("Prepared plane mm",&mm,0,0,"%.9g")) {
+    state.physicalSlicePosition[normal]=mm*.001;plane=platePhysicalSlicePosition(state,bounds);
+  }
+  if(cache.preparedSectionField!=geometry.preparedGeometry || cache.preparedSectionAxis!=state.sliceAxis || cache.preparedSectionPlane!=plane) {
+    cache.preparedSectionRects=preparedMeshSection(field,state.sliceAxis,plane);
+    cache.preparedSectionField=geometry.preparedGeometry;cache.preparedSectionAxis=state.sliceAxis;cache.preparedSectionPlane=plane;
+  }
+  const double width=bounds[1][col]-bounds[0][col],height=bounds[1][row]-bounds[0][row];
+  if(!(width>0 && height>0))return;
+  const float fit=static_cast<float>(std::min(ImGui::GetContentRegionAvail().x/width,230*uiScale()/height));
+  const ImVec2 origin=ImGui::GetCursorScreenPos(),size(static_cast<float>(width)*fit,static_cast<float>(height)*fit);
+  auto* draw=ImGui::GetWindowDrawList();draw->AddRectFilled(origin,{origin.x+size.x,origin.y+size.y},IM_COL32(22,26,32,255));
+  draw->PushClipRect(origin,{origin.x+size.x,origin.y+size.y},true);
+  const auto point=[&](double x,double y){return ImVec2(origin.x+static_cast<float>((x-bounds[0][col])/width)*size.x,
+      origin.y+static_cast<float>((bounds[1][row]-y)/height)*size.y);};
+  for(const auto& rectangle:cache.preparedSectionRects) {
+    const auto a=point(rectangle[0],rectangle[3]),b=point(rectangle[2],rectangle[1]);
+    draw->AddRectFilled(a,b,IM_COL32(63,72,82,255));draw->AddRect(a,b,IM_COL32(165,185,200,255));
+  }
+  if(state.diagnosticLocation) {
+    const auto& location=*state.diagnosticLocation;const auto p=point(location[col],location[row]);
+    draw->AddLine({p.x-8,p.y},{p.x+8,p.y},IM_COL32(255,200,55,255),2);
+    draw->AddLine({p.x,p.y-8},{p.x,p.y+8},IM_COL32(255,200,55,255),2);
+  }
+  draw->PopClipRect();ImGui::Dummy(size);
+  ImGui::Text("%zu leaf intersections; geometric cell outlines (not display pixels)",cache.preparedSectionRects.size());
+  if(state.diagnosticLocation)ImGui::Text("Diagnostic world location: %.6g, %.6g, %.6g mm",
+      (*state.diagnosticLocation)[0]*1000,(*state.diagnosticLocation)[1]*1000,(*state.diagnosticLocation)[2]*1000);
+}
+
+const char* comparisonValidity(cryo::app::PlateFieldValidity validity) {
+  switch(validity) {
+    case cryo::app::PlateFieldValidity::Valid:return "valid";
+    case cryo::app::PlateFieldValidity::Outside:return "outside";
+    case cryo::app::PlateFieldValidity::Void:return "void";
+    case cryo::app::PlateFieldValidity::Excluded:return "excluded";
+    case cryo::app::PlateFieldValidity::Unavailable:return "unavailable";
+  }
+  return "unavailable";
+}
+void drawComparisonRunLabel(const char* label,const std::optional<PlateCompletedFieldCapture>& capture) {
+  ImGui::TextUnformatted(label);
+  if(!capture){ImGui::TextDisabled("No completed run kept.");return;}
+  const auto& id=capture->identity;
+  ImGui::Text("%s; input revision %s",id.method==cryo::app::PlateFieldMethod::Adaptive?"Adaptive":"Uniform",
+      capture->inputRevision?std::to_string(*capture->inputRevision).c_str():"unknown");
+  if(id.station)ImGui::Text("Station: %s",id.station->c_str());
+  if(id.frame)ImGui::Text("Frame: %llu",static_cast<unsigned long long>(*id.frame));
+  const auto& result=*capture->result;
+  if(result.adaptive) {
+    const auto& field=*result.adaptive;
+    const char* resolution="not checked";
+    switch(field.resolution) {
+      case cryo::AdaptiveResolutionState::NotChecked:break;
+      case cryo::AdaptiveResolutionState::TargetMet:resolution="target met";break;
+      case cryo::AdaptiveResolutionState::BudgetExhausted:resolution="budget exhausted";break;
+      case cryo::AdaptiveResolutionState::Unresolved:resolution="unresolved";break;
+      case cryo::AdaptiveResolutionState::Cancelled:resolution="cancelled";break;
+    }
+    ImGui::Text("%zu leaves; %.5g .. %.5g mm",field.cells.size(),field.minCellSize*1000,field.maxCellSize*1000);
+    ImGui::Text("Resolution: %s",resolution);
+  } else {
+    ImGui::Text("%d x %d x %d; %.5g mm cells",result.grid.nx,result.grid.ny,result.grid.nz,result.grid.dx*1000);
+    ImGui::TextWrapped("Resolution: manual; not independently assessed");
+  }
+}
+void drawPlateRunComparison(const std::shared_ptr<const cryo::PlateSimResult>& displayed,
+    const PlateViewportGeometry& geometry,PlateViewportState& viewport,PlateViewportCache& cache) {
+  if(!ImGui::CollapsingHeader("Compare completed runs"))return;
+  auto& state=viewport.comparison;
+  bool available=false;
+  if(displayed && displayed->ok) {
+    cryo::app::PlateFieldIdentity identity;
+    identity.method=displayed->adaptive?cryo::app::PlateFieldMethod::Adaptive:cryo::app::PlateFieldMethod::Uniform;
+    identity.physicalRevision=geometry.resultInputRevision?std::to_string(*geometry.resultInputRevision):"unknown";
+    identity.topology=displayed->adaptive?displayed->adaptive->meshFingerprint:"uniform-grid";
+    identity.field="temperature";identity.run="completed:"+std::to_string(reinterpret_cast<uintptr_t>(displayed.get()));
+    identity.station=geometry.station;identity.frame=geometry.frame;
+    if(displayed->adaptive && displayed->adaptive->transientFrame) {
+      identity.run=displayed->adaptive->transientFrame->runFingerprint;
+      if(displayed->adaptive->transientFrame->stepIndex>=0)
+        identity.frame=static_cast<uint64_t>(displayed->adaptive->transientFrame->stepIndex);
+    }
+    available=observePlateComparisonRun(state,displayed,std::move(identity),geometry.resultInputRevision);
+  }
+  ImGui::BeginDisabled(!available);
+  if(ImGui::Button("Keep for comparison"))(void)keepPlateComparisonReference(state);
+  ImGui::EndDisabled();
+  ImGui::TextWrapped("Both runs use the same world probe, section plane and color scale. Samples are display pixels; differences do not establish accuracy.");
+  if(!state.bounds || !state.current)return;
+  ImGui::PushID("completed-comparison");
+  for(size_t axis=0;axis<3;++axis) {
+    double millimetres=state.probe[axis]*1000;
+    const char* label=axis==0?"Probe X mm":axis==1?"Probe Y mm":"Probe Z mm";
+    ImGui::SetNextItemWidth(105*uiScale());
+    if(ImGui::InputDouble(label,&millimetres,0,0,"%.9g"))state.probe[axis]=millimetres*.001;
+
+  }
+  for(const auto axis:{SliceAxis::X,SliceAxis::Y,SliceAxis::Z}) {
+    if(axis!=SliceAxis::X)ImGui::SameLine();
+    if(ImGui::RadioButton(axis==SliceAxis::X?"Plane X":axis==SliceAxis::Y?"Plane Y":"Plane Z",state.axis==axis))state.axis=axis;
+  }
+  double plane=state.plane*1000;ImGui::SetNextItemWidth(130*uiScale());
+  if(ImGui::InputDouble("World plane mm",&plane,0,0,"%.9g"))state.plane=plane*.001;
+  bool negative=state.side==cryo::app::PlateProbeSide::Negative;
+  if(ImGui::Checkbox("Negative contact side",&negative))state.side=negative?cryo::app::PlateProbeSide::Negative:cryo::app::PlateProbeSide::Positive;
+  double low=cryo::app::toC(state.colorDomainK[0]),high=cryo::app::toC(state.colorDomainK[1]);
+  ImGui::SetNextItemWidth(105*uiScale());if(ImGui::InputDouble("Shared min C",&low,0,0,"%.9g"))state.colorDomainK[0]=cryo::app::fromC(low);
+  ImGui::SetNextItemWidth(105*uiScale());if(ImGui::InputDouble("Shared max C",&high,0,0,"%.9g"))state.colorDomainK[1]=cryo::app::fromC(high);
+  ImGui::SliderInt("Display samples",&state.displaySamples,16,96);
+  const PlateComparisonRasterKey key{state.current->result.get(),state.reference?state.reference->result.get():nullptr,
+      state.bounds,state.axis,state.plane,state.side,state.displaySamples};
+  if(!cache.comparisonKey || *cache.comparisonKey!=key) {
+    cache.comparisonSamples=samplePlateRunComparison(state,state.displaySamples,state.displaySamples);
+    cache.comparisonKey=key;
+  }
+  cryo::app::PlatePhysicalProbe probe;probe.position=state.probe;probe.side.fill(state.side);
+  const auto current=state.current->view->probe(probe);
+  const auto reference=state.reference?state.reference->view->probe(probe):cryo::app::PlateFieldSample{};
+  if(current.temperature && reference.temperature)ImGui::Text("Probe difference (displayed - kept): %.9g K",*current.temperature-*reference.temperature);
+  const bool validScale=std::isfinite(state.colorDomainK[0])&&std::isfinite(state.colorDomainK[1])&&state.colorDomainK[1]>=state.colorDomainK[0];
+  if(!validScale)ImGui::TextWrapped("Shared color limits must be finite and ordered.");
+  if(ImGui::BeginTable("physical-comparison",2,ImGuiTableFlags_SizingStretchSame)) {
+    const auto panel=[&](const char* label,const auto& capture,const auto& sample,const auto& section) {
+      ImGui::TableNextColumn();drawComparisonRunLabel(label,capture);
+      if(sample.temperature)ImGui::Text("Probe: %s",cryo::app::fmtT(*sample.temperature,5).c_str());
+      else ImGui::Text("Probe: %s",comparisonValidity(sample.validity));
+      if(!section || section->raster.status!=cryo::app::PlateRasterStatus::Complete)return;
+      const size_t col=state.axis==SliceAxis::X?1:0,row=state.axis==SliceAxis::Z?1:2;
+      const double width=(*state.bounds)[1][col]-(*state.bounds)[0][col],height=(*state.bounds)[1][row]-(*state.bounds)[0][row];
+      const float fit=static_cast<float>(std::min(ImGui::GetContentRegionAvail().x/width,170*uiScale()/height));
+      const ImVec2 size(static_cast<float>(width)*fit,static_cast<float>(height)*fit),origin=ImGui::GetCursorScreenPos();
+      auto* draw=ImGui::GetWindowDrawList();
+      const auto cols=section->raster.section.width,rows=section->raster.section.height;
+      for(size_t y=0;y<rows;++y)for(size_t x=0;x<cols;++x) {
+        const auto& value=section->raster.samples[y*cols+x];ImU32 color=IM_COL32(30,34,42,255);
+        if(validScale && value.validity==cryo::app::PlateFieldValidity::Valid && value.temperature) {
+          const double span=state.colorDomainK[1]-state.colorDomainK[0];
+          const auto rgb=cryo::plate::viz::tempColor(span>0?std::clamp((*value.temperature-state.colorDomainK[0])/span,0.0,1.0):.5);
+          color=IM_COL32(static_cast<int>(rgb[0]*255+.5),static_cast<int>(rgb[1]*255+.5),static_cast<int>(rgb[2]*255+.5),255);
+        }
+        const float x0=origin.x+size.x*static_cast<float>(x)/cols,y0=origin.y+size.y*static_cast<float>(rows-y-1)/rows;
+        draw->AddRectFilled({x0,y0},{origin.x+size.x*static_cast<float>(x+1)/cols,origin.y+size.y*static_cast<float>(rows-y)/rows},color);
+      }
+      ImGui::Dummy(size);
+    };
+    panel("Displayed completed run",state.current,current,cache.comparisonSamples.currentSection);
+    panel("Kept reference",state.reference,reference,cache.comparisonSamples.referenceSection);
+    ImGui::EndTable();
+  }
+  ImGui::TextDisabled("World section bounds and shared scale stay fixed when a new mesh arrives.");
   ImGui::PopID();
 }
 
@@ -203,7 +421,7 @@ bool cadPreviewBounds(const PlateViewportGeometry& geometry, const CadPlan& cad,
   // bounds alone would crop the dies out of the pre-solve preview. Drop z-min by the tallest
   // body; x/y are unchanged because a body's footprint is plate-clamped by the editor.
   const double deepestBody = [&geometry]() {
-    double h = 0.0;
+    double h = geometry.ihs && std::isfinite(geometry.ihs->thicknessMm)?std::max(0.0,geometry.ihs->thicknessMm*.001):0.0;
     if (geometry.sourceBodies == nullptr) return h;
     for (const cryo::SourceBodySpec& b : *geometry.sourceBodies) h = std::max(h, b.h);
     return h;
@@ -285,11 +503,13 @@ const char* sliceAxisChar(SliceAxis axis) {
 }  // namespace
 
 void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
-                          const PlateViewportGeometry& geometry, const PlateViewportState& state,
+                          const PlateViewportGeometry& authoredGeometry, const PlateViewportState& state,
                           const PlateViewportDeps& deps, int renderWidth, int renderHeight,
                           const cryostudio::OrbitCamera* camera) {
+  const auto geometry=plateViewportThermalGeometry(authoredGeometry);
   if (!deps.upload) return;
   const bool haveResult = result && result->ok;
+
   const CadPlan cad = buildViewportCadPlan(geometry);
   const bool haveCad = !cad.surfaces.empty();
   const int mode = viewportMode(haveResult, haveCad, state);
@@ -346,14 +566,223 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
 
 void refreshPlateRegionCells(PlateViewportCache& cache, const PlateViewportGeometry& geometry,
                              const PlateViewportDeps& deps) {
+  if(deps.adaptiveAuthoring)return;
   refreshRegionCellCounts(cache.placement, placementPreviewInputsFor(geometry, deps),
                           geometry.inputRevision);
 }
 
-void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
-                       const PlateViewportGeometry& geometry, PlateViewportState& state,
+namespace {
+void drawAdaptivePlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
+    const PlateViewportGeometry& geometry, PlateViewportState& state, PlateViewportCache& cache,
+    const PlateViewportDeps& deps) {
+  const auto& f=*result->adaptive;
+  const auto bounds=plateAdaptiveDisplayBounds(f);
+  if(cache.adaptiveResult.lock()!=result || !cache.adaptiveField ||
+     cache.adaptiveField->identity().frame!=geometry.frame ||
+     cache.adaptiveField->identity().station!=geometry.station) {
+    cryo::app::PlateFieldIdentity identity;
+    identity.method=cryo::app::PlateFieldMethod::Adaptive;
+    identity.physicalRevision=f.physicalFingerprint.empty()?std::to_string(geometry.inputRevision):f.physicalFingerprint;
+    identity.topology=f.meshFingerprint;identity.field="temperature";
+    identity.run=geometry.runSequence?std::to_string(*geometry.runSequence):
+        "published:"+std::to_string(reinterpret_cast<uintptr_t>(result.get()));
+    identity.station=geometry.station;identity.frame=geometry.frame;
+    const auto built=cryo::app::makeAdaptivePlateFieldView(result,std::move(identity));
+    if(!built.view) { ImGui::TextWrapped("Adaptive field cannot be displayed: invalid stored field or topology.");return; }
+    cache.adaptiveResult=result;cache.adaptiveField=built.view;cache.adaptiveSlice.reset();
+    cache.lastRenderKey.reset();cache.surfaceKey.reset();cache.legendRange.reset();
+    double lo=std::numeric_limits<double>::infinity(),hi=-lo;
+    for(const auto& c:f.cells) if(!c.excluded && std::isfinite(c.temperature)) {
+      lo=std::min(lo,c.temperature);hi=std::max(hi,c.temperature);
+    }
+    if(hi>=lo) cache.legendRange=std::array<double,2>{lo,hi};
+  }
+  ImGui::Text("Adaptive: %zu solved leaves, %llu unknowns",f.cells.size(),
+              static_cast<unsigned long long>(f.dofs));
+  ImGui::TextDisabled("Sections sample the solved field in world coordinates; display pixels add no solved accuracy.");
+  ImGui::Checkbox("3D surface view",&state.view3d);
+  if(state.view3d) {
+    if(!cache.cad.surfaces.empty()) { ImGui::SameLine();ImGui::Checkbox("CAD surface",&state.showCad); }
+    if(ImGui::Button("Reset camera")) resetPlateViewportCamera(state);
+  } else {
+    if(ImGui::RadioButton("X · side",state.sliceAxis==SliceAxis::X)) state.sliceAxis=SliceAxis::X;
+    ImGui::SameLine();if(ImGui::RadioButton("Y · front",state.sliceAxis==SliceAxis::Y)) state.sliceAxis=SliceAxis::Y;
+    ImGui::SameLine();if(ImGui::RadioButton("Z · plan",state.sliceAxis==SliceAxis::Z)) state.sliceAxis=SliceAxis::Z;
+    const size_t axis=state.sliceAxis==SliceAxis::X?0:state.sliceAxis==SliceAxis::Y?1:2;
+    double posMm=platePhysicalSlicePosition(state,bounds)*1000;
+    const double loMm=bounds[0][axis]*1000,hiMm=bounds[1][axis]*1000;
+    if(ImGui::SliderScalar("Section position (mm)",ImGuiDataType_Double,&posMm,&loMm,&hiMm,"%.6f"))
+      state.physicalSlicePosition[axis]=posMm/1000;
+    if(ImGui::RadioButton("Positive contact side",state.physicalProbeSide==cryo::app::PlateProbeSide::Positive))
+      state.physicalProbeSide=cryo::app::PlateProbeSide::Positive;
+    ImGui::SameLine();
+    if(ImGui::RadioButton("Negative contact side",state.physicalProbeSide==cryo::app::PlateProbeSide::Negative))
+      state.physicalProbeSide=cryo::app::PlateProbeSide::Negative;
+    ImGui::SliderInt("Display samples (long side)",&state.physicalSectionPixels,32,512);
+    ImGui::Checkbox("Interpolate display pixels",&state.showSmooth);
+  }
+  const auto avail=ImGui::GetContentRegionAvail();
+  if(avail.x<=0||avail.y<=0) return;
+  const auto fb=ImGui::GetIO().DisplayFramebufferScale;
+  const auto dimensions=plateViewportRenderSize(avail.x,avail.y,fb.x,fb.y,state.renderScale);
+  const int mode=state.view3d?(state.showCad?3:2):1;
+  const auto key=makePlateRenderKey(result.get(),geometry,cache.cad.surfaces.size(),state,mode,
+                                    dimensions[0],dimensions[1]);
+  std::array<double,3> center{};
+  for(size_t a=0;a<3;++a) center[a]=bounds[0][a]+(bounds[1][a]-bounds[0][a])*0.5;
+  const auto camera=cryostudio::makeOrbitCamera(center,
+      std::max({bounds[1][0]-bounds[0][0],bounds[1][1]-bounds[0][1],bounds[1][2]-bounds[0][2]}),
+      dimensions[0],dimensions[1],state.camAz,state.camEl,state.navigation);
+  auto texture=state.view3d?cache.surfaceTexture:
+      deps.currentTexture?deps.currentTexture():PlateViewportTextureView{};
+  if(!cache.lastRenderKey || *cache.lastRenderKey!=key || texture.textureId==ImTextureID{}) {
+    try {
+      if(state.view3d) {
+        if(!deps.renderSurface) { ImGui::TextWrapped("Adaptive surface renderer unavailable. Use a physical section.");return; }
+        const auto sceneKey=makePlateSurfaceSceneKey(result.get(),cache.cadRevision,state,mode);
+        if(!cache.surfaceKey || *cache.surfaceKey!=sceneKey || !cache.surfaceScene ||
+           cache.surfaceResult.lock()!=result) {
+          cache.surfaceScene=std::make_shared<const cryostudio::SurfaceScene>(buildPlateSurfaceScene(
+              result.get(),cache.cad.surfaces,state.showCad?PlateSurfaceMode::TemperatureWithCad:
+                                                         PlateSurfaceMode::Temperature));
+          cache.surfaceKey=sceneKey;cache.surfaceResult=result;
+        }
+        cache.surfaceTexture=deps.renderSurface(cache.surfaceScene,camera,dimensions[0],dimensions[1]);
+        texture=cache.surfaceTexture;
+      } else {
+        const size_t ca=state.sliceAxis==SliceAxis::X?1:0;
+        const size_t ra=state.sliceAxis==SliceAxis::Z?1:2;
+        const double w=bounds[1][ca]-bounds[0][ca],h=bounds[1][ra]-bounds[0][ra];
+        const int side=std::clamp(state.physicalSectionPixels,32,512);
+        const int cols=std::max(1,static_cast<int>(std::round(side*w/std::max(w,h))));
+        const int rows=std::max(1,static_cast<int>(std::round(side*h/std::max(w,h))));
+        cache.adaptiveSlice=extractPlatePhysicalSlice(*cache.adaptiveField,bounds,state.sliceAxis,
+            platePhysicalSlicePosition(state,bounds),cols,rows,state.physicalProbeSide);
+        if(cache.adaptiveSlice->raster.status!=cryo::app::PlateRasterStatus::Complete) {
+          ImGui::TextWrapped("Physical section could not be sampled within the display budget.");return;
+        }
+        const auto& slice=cache.adaptiveSlice->slice;
+        if(deps.upload) deps.upload(slice.cols,slice.rows,colorizeSliceData(slice,cache.legendRange));
+        texture=deps.currentTexture?deps.currentTexture():PlateViewportTextureView{};
+      }
+      cache.lastRenderKey=key;cache.renderError.clear();
+    } catch(const std::exception& e) { cache.renderError=std::string("Adaptive display failed: ")+e.what(); }
+  }
+  if(!cache.renderError.empty()) { ImGui::TextWrapped("%s",cache.renderError.c_str());return; }
+  if(texture.textureId==ImTextureID{} || texture.width<=0 || texture.height<=0) return;
+  const float scale=std::min(avail.x/texture.width,avail.y/texture.height);
+  ImVec2 size(texture.width*scale,texture.height*scale);
+  if(!state.view3d) {
+    const size_t ca=state.sliceAxis==SliceAxis::X?1:0,ra=state.sliceAxis==SliceAxis::Z?1:2;
+    const double w=bounds[1][ca]-bounds[0][ca],h=bounds[1][ra]-bounds[0][ra];
+    const double fit=std::min(avail.x/w,avail.y/h);
+    size=ImVec2(static_cast<float>(w*fit),static_cast<float>(h*fit));
+  }
+  const ImVec2 pos=ImGui::GetCursorScreenPos();
+  auto* draw=ImGui::GetWindowDrawList();
+  drawImageWithSampler(draw,state.view3d||!state.showSmooth?ViewportSampler::Nearest:ViewportSampler::Linear,
+      texture.setSamplerNearest,[&]{draw->AddImage(texture.textureId,pos,ImVec2(pos.x+size.x,pos.y+size.y));});
+  if(cache.legendRange) drawPlateLegend(pos,size,*cache.legendRange);
+  ImGui::InvisibleButton("##adaptive_field",size,ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle|ImGuiButtonFlags_MouseButtonRight);
+  if(ImGui::IsItemHovered()) {
+    const auto mouse=ImGui::GetMousePos();
+    if(state.view3d) {
+      const auto delta=ImGui::GetIO().MouseDelta;
+      if(ImGui::IsMouseDragging(ImGuiMouseButton_Middle)||
+         (ImGui::GetIO().KeyShift&&ImGui::IsMouseDragging(ImGuiMouseButton_Left)))
+        cryostudio::panOrbitNavigation(state.navigation,camera,delta.x*dimensions[0]/size.x,delta.y*dimensions[1]/size.y);
+      else if(ImGui::IsMouseDragging(ImGuiMouseButton_Left)||ImGui::IsMouseDragging(ImGuiMouseButton_Right))
+        orbitPlateViewport(state,delta.x,delta.y);
+      const double wheel=ImGui::GetIO().MouseWheel;
+      if(wheel!=0) cryostudio::zoomOrbitNavigation(state.navigation,camera,dimensions[0],dimensions[1],
+          (mouse.x-pos.x)*dimensions[0]/size.x,(mouse.y-pos.y)*dimensions[1]/size.y,std::pow(1.12,wheel));
+      const auto ray=cryostudio::cursorRay(camera,dimensions[0],dimensions[1],
+          (mouse.x-pos.x)*dimensions[0]/size.x,(mouse.y-pos.y)*dimensions[1]/size.y);
+      const cryo::AdaptivePlatePatch* hit=nullptr;
+      std::array<double,3> point{};
+      double closest=std::numeric_limits<double>::infinity();
+      for(const auto& patch:f.patches) {
+        if(patch.b>=0 || patch.a>=f.cells.size() || f.cells[patch.a].excluded || patch.axis>2 ||
+           ray.dir[patch.axis]==0) continue;
+        const double distance=(patch.min[patch.axis]-ray.origin[patch.axis])/ray.dir[patch.axis];
+        if(!(distance>=0) || distance>=closest) continue;
+        std::array<double,3> candidate{};bool inside=true;
+        for(size_t a=0;a<3;++a) {
+          candidate[a]=a==patch.axis?patch.min[a]:ray.origin[a]+distance*ray.dir[a];
+          if(a!=patch.axis && (candidate[a]<patch.min[a] || candidate[a]>patch.max[a])) inside=false;
+        }
+        if(inside) {closest=distance;hit=&patch;point=candidate;}
+      }
+      if(hit) {
+        ImGui::BeginTooltip();ImGui::Text("x %.6f, y %.6f, z %.6f mm",point[0]*1000,point[1]*1000,point[2]*1000);
+        ImGui::Text("Surface trace: %s",cryo::app::fmtT(hit->traceA,3).c_str());
+        ImGui::Text("Patch outward heat rate: %.6g W",hit->heatRateA);
+        const double physicalArea=hit->exchangeArea.value_or(hit->area);
+        if(physicalArea>0) ImGui::Text("Patch outward heat flux: %.6g W/m2",hit->heatRateA/physicalArea);
+        else ImGui::TextUnformatted("No modeled exchange; heat flux unavailable");
+        ImGui::Text("Exchange area: %.6g m2%s",physicalArea,hit->exchangeArea ? " (physical coolant surface)" : "");
+        const auto& cell=f.cells[hit->a];
+        if(cell.heatFlux) ImGui::Text("Leaf reconstructed heat flux: (%.6g, %.6g, %.6g) W/m2",
+            (*cell.heatFlux)[0],(*cell.heatFlux)[1],(*cell.heatFlux)[2]);
+        ImGui::EndTooltip();
+      }
+    } else if(cache.adaptiveSlice) {
+      const auto& slice=cache.adaptiveSlice->slice;
+      const auto hover=plateSliceHover((mouse.x-pos.x)/size.x,(mouse.y-pos.y)/size.y,slice.cols,slice.rows);
+      if(hover.inside) {
+        const auto& section=cache.adaptiveSlice->raster.section;
+        cryo::app::PlatePhysicalProbe request;request.side=section.side;
+        for(size_t a=0;a<3;++a) request.position[a]=section.origin[a]+
+            (mouse.x-pos.x)/size.x*section.spanU[a]+(1-(mouse.y-pos.y)/size.y)*section.spanV[a];
+        const auto sample=cache.adaptiveField->probe(request);
+        if(sample.temperature) {
+          ImGui::BeginTooltip();ImGui::Text("x %.6f, y %.6f, z %.6f mm",request.position[0]*1000,
+              request.position[1]*1000,request.position[2]*1000);
+          ImGui::Text("%s",cryo::app::fmtT(*sample.temperature,3).c_str());
+          if(sample.heatFlux) ImGui::Text("Leaf reconstructed heat flux: (%.6g, %.6g, %.6g) W/m2",
+              (*sample.heatFlux)[0],(*sample.heatFlux)[1],(*sample.heatFlux)[2]);
+          ImGui::EndTooltip();
+        }
+      }
+    }
+  }
+}
+} // namespace
+
+void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retainedResult,
+                       const PlateViewportGeometry& authoredGeometry, PlateViewportState& state,
                        PlateViewportCache& cache, const PlateViewportDeps& deps, double materialK) {
+  drawPreparedMeshGeometry(authoredGeometry.station && !state.adaptiveAuthoring?
+      plateViewportThermalGeometry(authoredGeometry):authoredGeometry,state,cache);
+  drawPlateRunComparison(retainedResult,authoredGeometry,state,cache);
+  const bool stationView=retainedResult && retainedResult->ok && authoredGeometry.station.has_value();
+  if(stationView) {
+    ImGui::Text("Station result: %s",authoredGeometry.station->c_str());
+    if(ImGui::RadioButton("Station thermal result",!state.adaptiveAuthoring))state.adaptiveAuthoring=false;
+    ImGui::SameLine();if(ImGui::RadioButton("Edit current/base plate",state.adaptiveAuthoring))state.adaptiveAuthoring=true;
+    ImGui::TextWrapped(state.adaptiveAuthoring ?
+        "Editing the current/base plate CAD and assignments. The retained station field is unchanged." :
+        "Station field only. Global/base CAD and load assignments are not overlaid or editable here.");
+  } else if (retainedResult && retainedResult->ok) {
+    if (ImGui::RadioButton("Thermal results", !state.adaptiveAuthoring)) state.adaptiveAuthoring = false;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("CAD authoring", state.adaptiveAuthoring)) state.adaptiveAuthoring = true;
+    if (!state.publishedResultRevision) ImGui::TextDisabled("Retained thermal result; input revision unavailable.");
+    else if (*state.publishedResultRevision != authoredGeometry.inputRevision)
+      ImGui::TextWrapped("Retained thermal result from revision %llu; current design revision %llu. Run again to update.",
+          static_cast<unsigned long long>(*state.publishedResultRevision),
+          static_cast<unsigned long long>(authoredGeometry.inputRevision));
+    if (state.adaptiveAuthoring)
+      ImGui::TextDisabled("Editing authored CAD assignments. The completed thermal result remains retained.");
+  }
+  const bool editingBase=stationView && state.adaptiveAuthoring;
+  auto geometry=stationView && !editingBase?plateViewportThermalGeometry(authoredGeometry):authoredGeometry;
+  if(editingBase)geometry.station.reset();
+  if(authoredGeometry.resultInputRevision)state.publishedResultRevision=authoredGeometry.resultInputRevision;
+  const std::shared_ptr<const cryo::PlateSimResult> result =
+      editingBase || plateViewportUsesCadAuthoring(state, retainedResult.get()) ? nullptr : retainedResult;
   const bool haveResult = result && result->ok;
+  if(!geometry.station && state.directEdit.selected) ImGui::Checkbox("Selection details overlay",&state.selectionInspectorOpen);
   const auto cadKey = makePlateCadGeometryKey(geometry);
   const bool ownerChanged = cache.cadMeshOwner.owner_before(geometry.meshOwner) ||
       geometry.meshOwner.owner_before(cache.cadMeshOwner) ||
@@ -369,6 +798,11 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     if (cadPreviewBounds(geometry, cache.cad, mn, mx)) cache.cadBounds = {{mn, mx}};
     ++cache.cadRevision;
   }
+  if(state.diagnosticNeedsFrame && state.diagnosticLocation && cache.cadBounds && !geometry.station) {
+    for(size_t axis=0;axis<3;++axis)state.navigation.targetOffset[axis]=(*state.diagnosticLocation)[axis]-
+        ((*cache.cadBounds)[0][axis]+(*cache.cadBounds)[1][axis])*.5;
+    state.diagnosticNeedsFrame=false;
+  }
   const CadPlan& cad = cache.cad;
   const bool haveCad = !cad.surfaces.empty();
 
@@ -379,6 +813,14 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     state.directEdit = {};
     cache.rulerGeometry = geometry.meshOwner;
     cache.rulerMesh = geometry.mesh;
+  }
+
+  if (haveResult && result->adaptive) {
+    drawAdaptivePlateViewport(result,geometry,state,cache,deps);
+    return;
+  }
+  if (!retainedResult || !retainedResult->adaptive) {
+    cache.adaptiveField.reset();cache.adaptiveResult.reset();cache.adaptiveSlice.reset();
   }
 
   if (haveResult && cache.legendResult.lock() != result) {
@@ -448,7 +890,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
   const int pickCutoff = placementPickCutoff(mode == 4, state.cutoff3d);
 
   // Authoring controls must precede the available-height measurement below.
-  const bool authoringAvailable = (mode == 2 || mode == 3 || mode == 4) &&
+  const bool authoringAvailable = !geometry.station && (mode == 2 || mode == 3 || mode == 4) &&
                                   (deps.placeLoad || deps.placeRegion);
   if (authoringAvailable) {
     auto& editor = state.editor;
@@ -672,7 +1114,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     ImGui::InvisibleButton("##plate_viewport_image", size,
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                            ImGuiButtonFlags_MouseButtonMiddle);
-    const bool inspectorVisible = state.directEdit.selected && !state.directEdit.drag && !state.ruler.enabled &&
+    const bool inspectorVisible = state.selectionInspectorOpen && state.directEdit.selected && !state.directEdit.drag && !state.ruler.enabled &&
         state.editor.tool == PlacementTool::Orbit && pickCutoff < 0 &&
         (mode == 2 || mode == 3 || mode == 4);
     const ImVec2 inspectorPosition(imagePosition.x + 12 * uiScale(), imagePosition.y + 12 * uiScale());
@@ -753,6 +1195,17 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     if (haveResult && cache.legendRange.has_value())
       drawPlateLegend(imagePosition, size, *cache.legendRange);
 
+    if(state.diagnosticLocation && frameCamera && !geometry.station) {
+      const auto screen=cryostudio::projectScreenPoint(*frameCamera,*state.diagnosticLocation,renderWidth,renderHeight);
+      if(screen.ok) {
+        const ImVec2 p(imagePosition.x+static_cast<float>(screen.sx/renderWidth)*size.x,
+                       imagePosition.y+static_cast<float>(screen.sy/renderHeight)*size.y);
+        imgDl->PushClipRect(imagePosition,{imagePosition.x+size.x,imagePosition.y+size.y},true);
+        imgDl->AddLine({p.x-9,p.y},{p.x+9,p.y},IM_COL32(255,200,55,255),2);
+        imgDl->AddLine({p.x,p.y-9},{p.x,p.y+9},IM_COL32(255,200,55,255),2);
+        imgDl->PopClipRect();
+      }
+    }
     const bool armed = authoringAvailable && state.editor.tool != PlacementTool::Orbit;
     const bool rulerArmed = state.ruler.enabled && !heightfield3d && pickCutoff < 0;
     const bool leftToolHadCapture = state.directEdit.drag.has_value() || state.editor.dragStart.has_value() ||
@@ -781,18 +1234,18 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           (void)ensurePlacementPreview(cache.placement, previewInputs);
         };
         // Face tints need the realized skyline; component regions need the actual outline.
-        if (!sources.empty() ||
+        if (!deps.adaptiveAuthoring && (!sources.empty() ||
             std::any_of(bodies.begin(), bodies.end(),
-                        [](const auto& b) { return b.component && !b.regions.empty(); }))
+                        [](const auto& b) { return b.component && !b.regions.empty(); })))
           ensurePlacementGrid();
         // The counts the quads (and the load-map advisory, see refreshPlateRegionCells) read.
-        refreshRegionCellCounts(cache.placement, previewInputs, geometry.inputRevision);
+        if(!deps.adaptiveAuthoring)refreshRegionCellCounts(cache.placement, previewInputs, geometry.inputRevision);
         const PlacementPreview* preview = currentPreview();
-        const auto* placementGrid = preview && preview->ok ? &preview->grid : nullptr;
+        const auto* placementGrid = !deps.adaptiveAuthoring && preview && preview->ok ? &preview->grid : nullptr;
         if (cache.placement.quadRevision != geometry.inputRevision) {
           cache.placementQuadCache = placementQuads(*geometry.bounds, bodies, sources,
               geometry.bodies, placementGrid, geometry.hiddenBodies,
-              &cache.placement.regionCells);
+              deps.adaptiveAuthoring?nullptr:&cache.placement.regionCells,deps.ihsBlock);
           cache.placement.quadRevision = geometry.inputRevision;
         }
         auto& edit = state.directEdit;
@@ -803,25 +1256,30 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           const auto ray = cryostudio::cursorRay(*placementCamera, renderWidth, renderHeight,
               (mouse.x - imagePosition.x) / size.x * renderWidth,
               (mouse.y - imagePosition.y) / size.y * renderHeight);
-          if (canvasHovered && !ImGui::GetIO().KeyShift &&
-              ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            std::optional<double> nearestSurface;
-            if (!state.selectThroughSurfaces) {
-              nearestSurface = 0.0;
-              if (cadPreview) {
-                const auto surface = pickCadSurfaces(cad.surfaces, ray.origin, ray.dir);
-                if (surface.hit) nearestSurface = surface.t;
-              } else if (haveResult) {
-                const auto surface = cryostudio::pickVoxelFace(ray.origin, ray.dir, result->grid,
-                                                                result->solid, -1);
-                if (surface.cell >= 0) nearestSurface = surface.t;
+          if(canvasHovered && !ImGui::GetIO().KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            const auto hit=pickViewportEditQuad(cache.placementQuadCache,ray);
+            bool opened=false;
+            if(hit && beginViewportEditDrag(edit,*hit,sources,bodies,geometry.inputRevision)) {
+              edit.drag.reset();state.selectedBodyId.reset();state.contextBodyIndex.reset();opened=true;
+            } else {
+              const auto surface=pickCadSurfaces(cad.surfaces,ray.origin,ray.dir);
+              if(surface.hit) {
+                const auto owner=cadPickOwner(cad,surface.surface,bodies);
+                if(owner.kind==PickOwnerKind::SourceBody && owner.index>=0 && static_cast<size_t>(owner.index)<bodies.size()) {
+                  const auto index=static_cast<size_t>(owner.index);state.contextBodyIndex=index;
+                  state.contextBodyDraft=bodies[index];state.selectedBodyId=bodies[index].id;edit={};opened=true;
+                }
               }
             }
-            const auto hit = pickViewportEditQuad(cache.placementQuadCache, ray, nearestSurface,
-                0.51 * (placementGrid ? placementGrid->dx : deps.voxelSize));
+            if(opened){state.contextRevision=geometry.inputRevision;state.pointerNavigation={};ImGui::OpenPopup("CAD load actions");}
+          }
+          if (canvasHovered && !ImGui::GetIO().KeyShift &&
+              ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            const auto hit = pickViewportEditQuad(cache.placementQuadCache,ray);
             if (hit && (hit->selection.region ? static_cast<bool>(deps.updateRegion)
                                               : static_cast<bool>(deps.updateLoad))) {
               if (beginViewportEditDrag(edit, *hit, sources, bodies, geometry.inputRevision)) {
+                state.selectedBodyId.reset();
                 edit.drag->screenStart = {static_cast<double>(mouse.x), static_cast<double>(mouse.y)};
                 leftToolCapturedThisFrame = true;
               }
@@ -904,6 +1362,32 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
                                                                  : IM_COL32(255, 181, 64, 180),
               selected ? 2.5f * uiScale() : 1.0f);
         }
+        if(state.selectedBodyId) {
+          const auto body=std::find_if(bodies.begin(),bodies.end(),[&](const auto& b){return b.id==*state.selectedBodyId;});
+          if(body==bodies.end()) state.selectedBodyId.reset();
+          else {
+            const auto bodyIndex=static_cast<size_t>(body-bodies.begin());
+            for(size_t surfaceIndex=0;surfaceIndex<cad.surfaces.size();++surfaceIndex) {
+              const auto& surface=cad.surfaces[surfaceIndex];
+              const bool matches=surface.bodyIndex && (surfaceIndex>=cad.sourceBodyFirst ?
+                  *surface.bodyIndex==static_cast<int>(bodyIndex) : body->component && *surface.bodyIndex==*body->component);
+              if(!matches || !surface.positions)continue;
+              const auto& vertices=*surface.positions;
+              for(size_t triangle=0;triangle+8<vertices.size();triangle+=9) {
+                ImVec2 points[3];bool visible=true;
+                for(size_t vertex=0;vertex<3;++vertex) {
+                  const auto offset=triangle+vertex*3;
+                  const auto screen=cryostudio::projectScreenPoint(*placementCamera,
+                      {vertices[offset],vertices[offset+1],vertices[offset+2]},renderWidth,renderHeight);
+                  visible &= screen.ok;
+                  points[vertex]=ImVec2(imagePosition.x+static_cast<float>(screen.sx/renderWidth)*size.x,
+                      imagePosition.y+static_cast<float>(screen.sy/renderHeight)*size.y);
+                }
+                if(visible)imgDl->AddTriangle(points[0],points[1],points[2],IM_COL32(90,235,255,255),1.5f*uiScale());
+              }
+            }
+          }
+        }
         imgDl->PopClipRect();
         auto& editor = state.editor;
         if (armed && !rulerArmed && !ImGui::GetIO().KeyShift &&
@@ -937,11 +1421,11 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           if (editor.dragStart && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
             const auto start = *editor.dragStart;
             editor.dragStart.reset();
-            if (editor.tool == PlacementTool::Load) ensurePlacementGrid();
+            if (editor.tool == PlacementTool::Load && !deps.adaptiveAuthoring) ensurePlacementGrid();
             PlacementCommit commit = placementCommit(editor, start, hit, owner,
                 canvasHovered, bodies, sources, (*geometry.bounds)[0], geometry.bodies,
                 currentPreview(), static_cast<bool>(deps.placeRegion),
-                static_cast<bool>(deps.placeLoad));
+                static_cast<bool>(deps.placeLoad),deps.adaptiveAuthoring?geometry.bounds:std::nullopt,deps.ihsBlock);
             if (commit.kind == PlacementCommit::Kind::Region)
               deps.placeRegion(commit.bodyIndex, std::move(commit.region));
             else if (commit.kind == PlacementCommit::Kind::Load)
@@ -1116,7 +1600,12 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
         }
       }
     }
-    if (state.directEdit.selected && !state.directEdit.drag && !state.ruler.enabled &&
+    if(!geometry.station)drawViewportContextMenu(state,cache,geometry,deps);
+    else {
+      state.contextRevision.reset();state.contextBodyIndex.reset();
+      if(ImGui::BeginPopup("CAD load actions")){ImGui::CloseCurrentPopup();ImGui::EndPopup();}
+    }
+    if (!geometry.station && state.selectionInspectorOpen && state.directEdit.selected && !state.directEdit.drag && !state.ruler.enabled &&
         state.editor.tool == PlacementTool::Orbit && pickCutoff < 0 &&
         (mode == 2 || mode == 3 || mode == 4)) {
       const auto savedCursor = ImGui::GetCursorScreenPos();

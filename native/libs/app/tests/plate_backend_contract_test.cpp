@@ -58,6 +58,12 @@ int main() {
         retained->run == "run-1" && jobs.lastCompleted()->run == "run-5",
         "new completion replaces selection without mutating previously retained identity");
 
+  const auto solved=jobs.lastCompleted();
+  const PlateBackendJobToken preparation{6,"revision-4"};
+  check(jobs.begin(preparation) && !jobs.completePreparation(preparation,"older") &&
+        jobs.completePreparation(preparation,"revision-4") && jobs.lastCompleted()==solved &&
+        !jobs.completePreparation(preparation,"revision-4"),
+        "preparation completes once for current revision without publishing a thermal identity");
   PlatePreparationReport report;
   report.physicalRevision = "revision-3";
   report.requestedMethod = PlateFieldMethod::Adaptive;

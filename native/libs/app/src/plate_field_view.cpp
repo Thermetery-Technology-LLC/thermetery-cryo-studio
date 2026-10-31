@@ -1,5 +1,7 @@
 #include "cryo/app/plate_field_view.hpp"
 
+#include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <limits>
 #include <new>
@@ -61,6 +63,7 @@ UniformFieldViewBuild makeUniformPlateFieldView(std::shared_ptr<const cryo::Plat
                                                std::vector<uint8_t> excluded) {
   if (!r) return {{}, UniformFieldError::MissingResult};
   if (!r->ok) return {{}, UniformFieldError::IncompleteResult};
+  if (r->adaptive) return {{}, UniformFieldError::InvalidStorage};
   if (id.method != PlateFieldMethod::Uniform || id.physicalRevision.empty() ||
       id.topology.empty() || id.field.empty() || id.run.empty())
     return {{}, UniformFieldError::InvalidIdentity};
@@ -138,5 +141,181 @@ PlateSectionRaster PlateFieldView::section(const PlatePhysicalSection& s, size_t
   } catch (const std::bad_alloc&) { out.status = PlateRasterStatus::AllocationFailed; }
     catch (const std::length_error&) { out.status = PlateRasterStatus::AllocationFailed; }
   return out;
+}
+} // namespace cryo::app
+
+namespace cryo::app {
+namespace {
+using Point3 = std::array<double, 3>;
+bool inBox(const PlatePhysicalProbe& p, const Point3& lo, const Point3& hi) {
+  for (size_t a = 0; a < 3; ++a) {
+    const double v = p.position[a];
+    if (p.side[a] == PlateProbeSide::Positive ? (v < lo[a] || v >= hi[a])
+                                             : (v <= lo[a] || v > hi[a])) return false;
+  }
+  return true;
+}
+bool validBox(const Point3& lo, const Point3& hi) {
+  if (!finite(lo) || !finite(hi)) return false;
+  for (size_t a = 0; a < 3; ++a)
+    if (!(hi[a] > lo[a]) || !std::isfinite(hi[a] - lo[a])) return false;
+  return true;
+}
+class AdaptiveFieldView final : public PlateFieldView {
+  struct Node {
+    Point3 lo{}, hi{};
+    size_t begin{0}, end{0}, left{0}, right{0};
+  };
+ public:
+  AdaptiveFieldView(std::shared_ptr<const cryo::PlateSimResult> r, PlateFieldIdentity id)
+      : result_(std::move(r)), id_(std::move(id)) {
+    const auto& f = *result_->adaptive;
+    order_.resize(f.cells.size());
+    std::iota(order_.begin(), order_.end(), size_t{0});
+    nodes_.reserve(f.cells.size() * 2);
+    if (!order_.empty()) build(0, order_.size());
+    contacts_.resize(f.cells.size());
+    observations_.reserve(f.patches.size());
+    for (size_t i = 0; i < f.patches.size(); ++i) {
+      const auto& p = f.patches[i];
+      observations_.push_back({p.min, p.max, p.axis, p.direction, p.area, p.traceA, p.traceB,
+                               p.heatRateA, p.heatRateB, p.kind, p.entityId, p.exchangeArea});
+      if (p.kind == cryo::AdaptivePatchKind::Contact) {
+        contacts_[p.a].push_back(i);
+        if (p.b >= 0) contacts_[static_cast<size_t>(p.b)].push_back(i);
+      }
+    }
+  }
+  const PlateFieldIdentity& identity() const noexcept override { return id_; }
+  const std::vector<PlatePhysicalPatchObservation>& patches() const override { return observations_; }
+  PlateFieldSample probe(const PlatePhysicalProbe& request) const override {
+    if (!finite(request.position)) return {};
+    const auto& f = *result_->adaptive;
+    if (!inBox(request, f.domainMin, f.domainMax))
+      return {PlateFieldValidity::Outside, std::nullopt};
+    size_t found = 0, count = 0;
+    if (!nodes_.empty()) locate(0, request, found, count);
+    if (count == 0) return {PlateFieldValidity::Void, std::nullopt};
+    if (count != 1) return {}; // overlapping corrupt leaves must not choose an arbitrary value
+    const auto& c = f.cells[found];
+    if (c.excluded) return {PlateFieldValidity::Excluded, std::nullopt};
+    double temperature = c.temperature;
+    std::optional<double> trace;
+    for (const auto id : contacts_[found]) {
+      const auto& patch = f.patches[id];
+      if (request.position[patch.axis] != patch.min[patch.axis]) continue;
+      bool inside = true;
+      for (size_t a = 0; a < 3; ++a) if (a != patch.axis) {
+        const double v = request.position[a];
+        if (request.side[a] == PlateProbeSide::Positive
+                ? (v < patch.min[a] || v >= patch.max[a])
+                : (v <= patch.min[a] || v > patch.max[a])) inside = false;
+      }
+      if (!inside) continue;
+      const double value = patch.a == found ? patch.traceA : patch.traceB;
+      if (trace && *trace != value) return {}; // intersecting incompatible traces are undefined
+      trace = value;
+    }
+    if (trace) temperature = *trace;
+    if (!std::isfinite(temperature)) return {};
+    PlateFieldSample sample{PlateFieldValidity::Valid, temperature};
+    if (c.heatFlux && finite(*c.heatFlux)) sample.heatFlux = c.heatFlux;
+    sample.bodyId = c.bodyId;
+    return sample;
+  }
+ private:
+  size_t build(size_t begin, size_t end) {
+    const auto& cells = result_->adaptive->cells;
+    Node node;
+    node.begin = begin; node.end = end;
+    node.lo = cells[order_[begin]].min; node.hi = cells[order_[begin]].max;
+    for (size_t i = begin + 1; i < end; ++i) for (size_t a = 0; a < 3; ++a) {
+      node.lo[a] = std::min(node.lo[a], cells[order_[i]].min[a]);
+      node.hi[a] = std::max(node.hi[a], cells[order_[i]].max[a]);
+    }
+    const size_t id = nodes_.size(); nodes_.push_back(node);
+    if (end - begin > 8) {
+      size_t axis = 0;
+      for (size_t a = 1; a < 3; ++a)
+        if (node.hi[a] - node.lo[a] > node.hi[axis] - node.lo[axis]) axis = a;
+      const size_t mid = begin + (end - begin) / 2;
+      std::nth_element(order_.begin() + static_cast<ptrdiff_t>(begin),
+                       order_.begin() + static_cast<ptrdiff_t>(mid),
+                       order_.begin() + static_cast<ptrdiff_t>(end), [&](size_t a, size_t b) {
+        const double x = cells[a].min[axis] + (cells[a].max[axis] - cells[a].min[axis]) * 0.5;
+        const double y = cells[b].min[axis] + (cells[b].max[axis] - cells[b].min[axis]) * 0.5;
+        return x == y ? a < b : x < y;
+      });
+      nodes_[id].left = build(begin, mid);
+      nodes_[id].right = build(mid, end);
+    }
+    return id;
+  }
+  void locate(size_t id, const PlatePhysicalProbe& p, size_t& found, size_t& count) const {
+    const auto& n = nodes_[id];
+    if (count > 1 || !inBox(p, n.lo, n.hi)) return;
+    if (n.left || n.right) { locate(n.left, p, found, count); locate(n.right, p, found, count); return; }
+    const auto& cells = result_->adaptive->cells;
+    for (size_t i = n.begin; i < n.end; ++i) {
+      const auto j = order_[i];
+      if (inBox(p, cells[j].min, cells[j].max)) { found = j; if (++count > 1) return; }
+    }
+  }
+  std::shared_ptr<const cryo::PlateSimResult> result_;
+  PlateFieldIdentity id_;
+  std::vector<size_t> order_;
+  std::vector<Node> nodes_;
+  std::vector<std::vector<size_t>> contacts_;
+  std::vector<PlatePhysicalPatchObservation> observations_;
+};
+} // namespace
+
+AdaptiveFieldViewBuild makeAdaptivePlateFieldView(std::shared_ptr<const cryo::PlateSimResult> r,
+                                                  PlateFieldIdentity id) {
+  if (!r) return {{}, AdaptiveFieldError::MissingResult};
+  if (!r->ok) return {{}, AdaptiveFieldError::IncompleteResult};
+  if (!r->adaptive) return {{}, AdaptiveFieldError::MissingField};
+  const auto& f = *r->adaptive;
+  if (f.cells.empty() || !r->T.empty() || !r->solid.empty()) return {{}, AdaptiveFieldError::InvalidStorage};
+  if (id.method != PlateFieldMethod::Adaptive || id.physicalRevision.empty() || id.run.empty() ||
+      id.field.empty() || id.topology.empty() || id.topology != f.meshFingerprint)
+    return {{}, AdaptiveFieldError::InvalidIdentity};
+  if (f.version != 1 || !validBox(f.domainMin, f.domainMax))
+    return {{}, AdaptiveFieldError::InvalidGeometry};
+  for (const auto& c : f.cells) {
+    if (!validBox(c.min, c.max)) return {{}, AdaptiveFieldError::InvalidGeometry};
+    for (size_t a = 0; a < 3; ++a)
+      if (c.min[a] < f.domainMin[a] || c.max[a] > f.domainMax[a])
+        return {{}, AdaptiveFieldError::InvalidGeometry};
+  }
+  for (const auto& p : f.patches) {
+    if (p.a >= f.cells.size() || p.b < -1 ||
+        (p.b >= 0 && static_cast<size_t>(p.b) >= f.cells.size()) || p.axis > 2 ||
+        (p.direction != -1 && p.direction != 1) || !finite(p.min) || !finite(p.max) ||
+        !(p.area > 0) || !std::isfinite(p.area) ||
+        (p.exchangeArea && (!std::isfinite(*p.exchangeArea) || *p.exchangeArea < 0))) return {{}, AdaptiveFieldError::InvalidStorage};
+    for (size_t a = 0; a < 3; ++a)
+      if (a == p.axis ? p.min[a] != p.max[a] : !(p.max[a] > p.min[a]))
+        return {{}, AdaptiveFieldError::InvalidGeometry};
+    if (p.b >= 0 && static_cast<size_t>(p.b) == p.a)
+      return {{}, AdaptiveFieldError::InvalidStorage};
+    const auto& owner = f.cells[p.a];
+    if (p.min[p.axis] != (p.direction > 0 ? owner.max[p.axis] : owner.min[p.axis]))
+      return {{}, AdaptiveFieldError::InvalidGeometry};
+    for (size_t a = 0; a < 3; ++a) if (a != p.axis)
+      if (p.min[a] < owner.min[a] || p.max[a] > owner.max[a])
+        return {{}, AdaptiveFieldError::InvalidGeometry};
+    if (p.b >= 0) {
+      const auto& neighbor = f.cells[static_cast<size_t>(p.b)];
+      if (p.min[p.axis] != (p.direction > 0 ? neighbor.min[p.axis] : neighbor.max[p.axis]))
+        return {{}, AdaptiveFieldError::InvalidGeometry};
+      for (size_t a = 0; a < 3; ++a) if (a != p.axis)
+        if (p.min[a] < neighbor.min[a] || p.max[a] > neighbor.max[a])
+          return {{}, AdaptiveFieldError::InvalidGeometry};
+    }
+  }
+  try { return {std::make_shared<AdaptiveFieldView>(std::move(r), std::move(id)), AdaptiveFieldError::None}; }
+  catch (const std::bad_alloc&) { return {{}, AdaptiveFieldError::AllocationFailed}; }
+  catch (const std::length_error&) { return {{}, AdaptiveFieldError::AllocationFailed}; }
 }
 } // namespace cryo::app

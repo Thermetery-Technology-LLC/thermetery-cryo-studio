@@ -52,6 +52,13 @@ bool PlateBackendJobModel::canPublish(const PlateBackendJobToken& token,
   return active(token) && state_->phase == PlateBackendJobPhase::Checking &&
          token.physicalRevision == currentRevision;
 }
+bool PlateBackendJobModel::completePreparation(const PlateBackendJobToken& token,
+                                               const std::string& currentRevision) {
+  if (!active(token) || state_->phase != PlateBackendJobPhase::Preparing ||
+      token.physicalRevision != currentRevision) return false;
+  state_->phase = PlateBackendJobPhase::Completed;
+  return true;
+}
 bool PlateBackendJobModel::complete(const PlateBackendJobToken& token,
                                     const std::string& currentRevision,
                                     const PlateFieldIdentity& identity) {

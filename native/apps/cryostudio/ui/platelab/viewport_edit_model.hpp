@@ -54,6 +54,13 @@ bool viewportEditMatches(const ViewportEditSelection& selected, const PlacementQ
 bool syncViewportEditSelection(ViewportEditState& state,
     const std::vector<cryo::HeatSourceRect>& sources,
     const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision);
+// A context command captures one exact authored revision; it cannot retarget after edits.
+bool viewportEditContextMatches(const ViewportEditState&,
+    const std::vector<cryo::HeatSourceRect>&, const std::vector<cryo::SourceBodySpec>&,
+    std::uint64_t capturedRevision, std::uint64_t currentRevision);
+bool discardViewportEditDraft(ViewportEditState&,
+    const std::vector<cryo::HeatSourceRect>&, const std::vector<cryo::SourceBodySpec>&,
+    std::uint64_t currentRevision);
 bool beginViewportEditDrag(ViewportEditState& state, const ViewportEditHit& hit,
     const std::vector<cryo::HeatSourceRect>& sources,
     const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision);

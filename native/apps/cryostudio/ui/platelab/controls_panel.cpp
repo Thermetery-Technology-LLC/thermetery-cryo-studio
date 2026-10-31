@@ -925,12 +925,15 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   // ---- Physical discretization (E16 early workflow; new designs remain legacy Uniform) ----
   const PlateDiscretizationPresentation discretization = plateDiscretizationPresentation(plate.discretization);
   mutedText("Discretization");
+  if(ui.focusResolutionControls){ImGui::SetScrollHereY(.1f);ui.focusResolutionControls=false;}
+  if(plate.creationMethodNotice && plate.discretization && plate.discretization->mode==cryo::DiscretizationMode::Uniform)
+    hintText(*plate.creationMethodNotice);
   ImGui::PushID("plate-discretization");
   ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
   if (ImGui::BeginCombo("##mode", discretization.label)) {
     if (ImGui::Selectable("Uniform/manual", discretization.uniformControls))
       discretizationMode = cryo::DiscretizationMode::Uniform;
-    if (ImGui::Selectable("Adaptive (unavailable)", !discretization.uniformControls))
+    if (ImGui::Selectable("Adaptive", !discretization.uniformControls))
       discretizationMode = cryo::DiscretizationMode::Adaptive;
     ImGui::EndCombo();
   }
@@ -938,7 +941,36 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     warnText(*discretization.notice);
     if (ImGui::Button("Use Uniform/manual")) discretizationMode = cryo::DiscretizationMode::Uniform;
     hintText("Retained manual voxel size: " + std::to_string(cryo::app::toMm(plate.voxelSize)) + " mm");
-    hintText("No adaptive mesh, temperature field or resolution estimate is produced in this build.");
+    if(plate.discretization && plate.discretization->mode==cryo::DiscretizationMode::Adaptive &&
+       plate.discretization->adaptive) {
+      auto& policy=*plate.discretization->adaptive;
+      mutedText("Minimum cell size");
+      if(auto v=plateNumberField(ui,"Minimum cell size",cryo::app::toMm(policy.minCellSize),6,
+                                std::nullopt,std::nullopt,"mm")) {
+        policy.minCellSize=cryo::app::fromMm(*v);inputChanged=true;
+      }
+      mutedText("Maximum cell size");
+      if(auto v=plateNumberField(ui,"Maximum cell size",cryo::app::toMm(policy.maxCellSize),6,
+                                std::nullopt,std::nullopt,"mm")) {
+        policy.maxCellSize=cryo::app::fromMm(*v);inputChanged=true;
+      }
+      mutedText("Cell budget");
+      if(auto v=plateNumberField(ui,"Cell budget",static_cast<double>(policy.maxCells),0,
+                                1.0,9007199254740991.0,"cells")) {
+        policy.maxCells=static_cast<int64_t>(std::round(*v));inputChanged=true;
+      }
+      mutedText("Refinement passes");
+      if(auto v=plateNumberField(ui,"Refinement passes",static_cast<double>(policy.maxRefinementPasses),0,
+                                1.0,9007199254740991.0,"passes")) {
+        policy.maxRefinementPasses=static_cast<int64_t>(std::round(*v));inputChanged=true;
+      }
+      mutedText("Temperature tolerance");
+      if(auto v=plateNumberField(ui,"Temperature tolerance",policy.temperatureTolerance,6,
+                                std::nullopt,std::nullopt,"K")) {
+        policy.temperatureTolerance=*v;inputChanged=true;
+      }
+      hintText("Requested limits; realized cell sizes and thermal resolution are reported separately.");
+    }
   }
   ImGui::PopID();
 
@@ -1132,7 +1164,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     const bool canRun = discretization.canSolve && plate.mesh != nullptr &&
                         st.workerStatus() == cryo::app::WorkerStatus::Ready && !plate.running;
     if (!canRun) ImGui::BeginDisabled();
-    if (ImGui::Button(plate.running ? "Solving…" : "Run plate sim",
+    if (ImGui::Button(plate.preparing ? "Preparing…" : plate.running ? "Solving…" : "Run plate sim",
                       ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
       runRequested = true;
     }

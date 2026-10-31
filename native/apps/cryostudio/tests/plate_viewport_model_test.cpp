@@ -475,5 +475,117 @@ int main() {
           "release-only movement from a press outside the canvas cannot rotate");
   }
 
+  {
+    cryo::AdaptivePlateField field;field.domainMin={0,0,0};field.domainMax={.064,.064,.064};
+    field.cells={{{0,0,0},{.060,.060,.008},280,{},false,"plate"}};
+    const auto bounds=cryostudio::ui::plateAdaptiveDisplayBounds(field);
+    cryostudio::ui::PlateViewportState state;
+    check(bounds[1][2]==.008 && cryostudio::ui::platePhysicalSlicePosition(state,bounds)==.004,
+          "Adaptive initial plane uses occupied physical leaves instead of padded empty cube");
+    state.physicalSlicePosition[2]=.003;
+    check(cryostudio::ui::platePhysicalSlicePosition(state,bounds)==.003,
+          "authored physical section is retained within current solved extent");
+  }
+  {
+    using namespace cryostudio::ui;
+    using namespace cryo::app;
+    auto uniform=std::make_shared<cryo::PlateSimResult>();uniform->ok=true;
+    uniform->grid={2,1,1,1,{0,0,0}};uniform->solid={1,1};uniform->T={280,300};
+    PlateFieldIdentity uniformId{PlateFieldMethod::Uniform,"10","grid-u","temperature","run-u",{}, {}};
+    PlateRunComparison comparison;
+    check(observePlateComparisonRun(comparison,uniform,uniformId,10) && keepPlateComparisonReference(comparison),
+          "a completed Uniform run can be retained as an immutable physical comparison reference");
+    comparison.probe={.25,.5,.5};comparison.plane=.4;comparison.colorDomainK={270,310};
+    const auto worldBounds=comparison.bounds;const auto colors=comparison.colorDomainK;
+    auto adaptive=std::make_shared<cryo::PlateSimResult>();adaptive->ok=true;
+    auto field=std::make_shared<cryo::AdaptivePlateField>();field->domainMin={0,0,0};field->domainMax={2,1,1};
+    field->meshFingerprint="adaptive-comparison";
+    field->cells={{{0,0,0},{1,1,1},282,{},false,"plate"},{{1,0,0},{2,1,1},302,{},false,"plate"}};
+    adaptive->adaptive=field;
+    PlateFieldIdentity adaptiveId{PlateFieldMethod::Adaptive,"11",field->meshFingerprint,"temperature","run-a",{}, {}};
+    check(observePlateComparisonRun(comparison,adaptive,adaptiveId,11),"Adaptive and Uniform share the comparison field-access contract");
+    const auto sampled=samplePlateRunComparison(comparison,2,1);
+    check(sampled.referenceProbe.temperature==280 && sampled.currentProbe.temperature==282 &&
+          sampled.referenceSection && sampled.currentSection &&
+          sampled.referenceSection->raster.section.origin==sampled.currentSection->raster.section.origin &&
+          sampled.referenceSection->raster.section.spanU==sampled.currentSection->raster.section.spanU &&
+          sampled.referenceSection->slice.worldPos==.4 && sampled.currentSection->slice.worldPos==.4,
+          "both methods sample exactly the same world probe and physical section plane");
+    check(comparison.reference->result==uniform && comparison.reference->inputRevision==10 &&
+          comparison.bounds==worldBounds && comparison.colorDomainK==colors && comparison.probe[0]==.25,
+          "new method or mesh never replaces the kept run, coordinates, extent or shared color scale");
+    auto fine=std::make_shared<cryo::PlateSimResult>();fine->ok=true;fine->grid={4,2,2,.5,{0,0,0}};
+    fine->solid.assign(16,1);fine->T.assign(16,290);
+    auto fineId=uniformId;fineId.run="run-fine";fineId.physicalRevision="12";
+    check(observePlateComparisonRun(comparison,fine,fineId,12) && comparison.plane==.4 &&
+          comparison.bounds==worldBounds && comparison.colorDomainK==colors &&
+          samplePlateRunComparison(comparison,2,1).currentProbe.temperature==290,
+          "a different Uniform grid keeps physical comparison controls stable");
+    auto failed=std::make_shared<cryo::PlateSimResult>();
+    check(!observePlateComparisonRun(comparison,failed,fineId,13) &&
+          !observePlateComparisonRun(comparison,{},fineId,14) && comparison.reference->result==uniform,
+          "failed or cancelled attempts cannot overwrite a kept comparison field");
+    PlateViewportState viewport;viewport.comparison=comparison;plateViewportResultArrived(viewport,*fine,12);
+    check(viewport.comparison.reference->result==uniform && viewport.comparison.colorDomainK==colors &&
+          viewport.comparison.plane==.4,"result arrival leaves reference, physical plane and shared scale unchanged");
+    auto station=std::make_shared<cryo::PlateSimResult>(*uniform);station->grid.origin={10,0,0};station->T={320,330};
+    auto stationId=uniformId;stationId.run="run-other-station";stationId.station="branch-b/station-2";stationId.frame=7;
+    check(observePlateComparisonRun(comparison,station,stationId,15) &&
+          comparison.current->identity.station==stationId.station && comparison.current->identity.frame==7 &&
+          samplePlateRunComparison(comparison,2,1).currentProbe.validity==PlateFieldValidity::Outside,
+          "distinct station geometry and frame identity are sampled from the actual retained station field");
+    cryo::TriangleMesh baseMesh;std::vector<cryo::HeatSourceRect> loads(1);
+    std::vector<cryo::SourceBodySpec> bodies(1);PlateViewportGeometry authored;
+    authored.mesh=&baseMesh;authored.sourceRects=&loads;authored.sourceBodies=&bodies;
+    authored.bounds=worldBounds;authored.station=stationId.station;
+    const auto thermal=plateViewportThermalGeometry(authored);
+    check(!thermal.mesh && !thermal.sourceRects && !thermal.sourceBodies && !thermal.bounds &&
+          thermal.station==authored.station && authored.mesh==&baseMesh && authored.sourceRects==&loads,
+          "station thermal inspection strips global authoring overlays without mutating current/base CAD");
+    authored.station.reset();check(plateViewportThermalGeometry(authored).mesh==&baseMesh,
+          "normal current/base plate retains existing Uniform CAD and overlay behavior");
+  }
+  {
+    using namespace cryostudio::ui;
+    cryo::AdaptivePlateField geometryField;geometryField.domainMin={0,0,0};geometryField.domainMax={2,1,1};
+    geometryField.cells={{{0,0,0},{1,1,1},std::nan(""),{},false,"plate"},
+                         {{1,0,0},{2,1,1},std::nan(""),{},false,"die"}};
+    const auto rectangles=preparedMeshSection(geometryField,SliceAxis::Z,.5);
+    check(rectangles==std::vector<std::array<double,4>>({{0,0,1,1},{1,0,2,1}}) &&
+        preparedMeshSection(geometryField,SliceAxis::X,1).size()==1 &&
+        preparedMeshSection(geometryField,SliceAxis::Z,2).empty(),
+        "prepared preview uses actual physical leaf rectangles and side rules without reading temperatures");
+    std::vector<cryo::HeatSourceRect> loads(2);loads[1].face=cryo::LoadFaceDir::PosX;
+    cryo::SourceBodySpec body;body.id="die";body.regions={{"hot",0,0,0,.1,.1,.1,1}};
+    std::vector<cryo::SourceBodySpec> bodies{body};PlateViewportGeometry authored;
+    authored.inputRevision=17;authored.sourceRects=&loads;authored.sourceBodies=&bodies;
+    authored.bounds=std::array<std::array<double,3>,2>{{{0,0,0},{2,1,1}}};
+    PlateViewportState focused;cryo::app::PlatePreparationDiagnostic diagnostic;
+    diagnostic.physicalRevision="17";diagnostic.entityId="source:1";diagnostic.worldLocation=std::array<double,3>{1,.2,.3};
+    check(focusPlatePreparationDiagnostic(focused,diagnostic,authored) && focused.directEdit.selected &&
+        focused.directEdit.selected->index==1 && focused.directEdit.selected->dir==1 && !focused.directEdit.drag &&
+        focused.showPreparedMesh && focused.physicalSlicePosition[2]==.3 && focused.navigation.targetOffset[1]==-.3,
+        "diagnostics select the exact source and frame its world location without creating a result");
+    diagnostic.entityId="hot";check(focusPlatePreparationDiagnostic(focused,diagnostic,authored) &&
+        focused.directEdit.selected && focused.directEdit.selected->region && focused.directEdit.bodyIdentity=="die",
+        "region diagnostics select their owning body/region");
+    diagnostic.entityId="die";check(focusPlatePreparationDiagnostic(focused,diagnostic,authored) &&
+        focused.selectedBodyId=="die","body diagnostics highlight the exact authored owner");
+    cryo::PlateSimResult retainedUniform;retainedUniform.ok=true;
+    auto completedUniform=std::make_shared<const cryo::PlateSimResult>(retainedUniform);
+    auto failedAttempt=std::make_shared<cryo::PlateSimResult>();
+    check(retainedPlateViewportResult({},completedUniform)==completedUniform &&
+        retainedPlateViewportResult(failedAttempt,completedUniform)==completedUniform &&
+        retainedPlateViewportResult(completedUniform,failedAttempt)==completedUniform &&
+        !retainedPlateViewportResult({},failedAttempt),
+        "cleared/failed attempts retain completed Uniform viewport exactly like Adaptive without replacing its owner");
+    PlateViewportState legacyDefault;
+    check(!plateViewportUsesCadAuthoring(legacyDefault,&retainedUniform) &&
+        plateViewportUsesCadAuthoring(focused,&retainedUniform) && !retainedUniform.adaptive,
+        "diagnostic authoring works with a retained Uniform result while its default display stays unchanged");
+    diagnostic.physicalRevision="16";diagnostic.entityId="source:0";
+    check(!focusPlatePreparationDiagnostic(focused,diagnostic,authored) && focused.selectedBodyId=="die",
+        "stale diagnostic cannot focus or retarget a newer assignment");
+  }
   return failures == 0 ? 0 : 1;
 }

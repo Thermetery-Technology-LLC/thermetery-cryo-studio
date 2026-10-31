@@ -135,7 +135,7 @@ WindowAsyncEffects WindowAsyncController::advance(
   if (app.plate.running && events.plateProgress.has_value() &&
       events.plateProgress->token.has_value()) {
     app.setPlateProgress(*events.plateProgress->token, events.plateProgress->pct,
-                         events.plateProgress->note);
+                         events.plateProgress->note, events.plateProgress->phase);
   }
 
   if (events.boot.has_value()) {

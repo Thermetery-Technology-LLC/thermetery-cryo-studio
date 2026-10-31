@@ -38,6 +38,7 @@ struct CadPlan {
   /// bodyIndex`: below this cut the index is a split-COMPONENT index, at or above it an index
   /// into the `sourceBodies` array. Purely descriptive — no renderer reads it.
   std::size_t sourceBodyFirst{0};
+  std::optional<std::size_t> ihsSurface; // exact authored slab, independent of solver cells
 
   CadPlan() = default;
   CadPlan(const CadPlan&) = delete;
@@ -67,7 +68,8 @@ cryo::TriangleMesh sourceBodyBoxMesh(
 CadPlan buildCadPlan(const cryo::TriangleMesh* mesh, const std::vector<cryo::TriangleMesh>& bodies,
                      const std::vector<int>& hiddenBodies,
                      const std::vector<cryo::SourceBodySpec>& sourceBodies,
-                     const std::optional<std::array<std::array<double, 3>, 2>>& bounds);
+                     const std::optional<std::array<std::array<double, 3>, 2>>& bounds,
+                     const std::optional<cryo::IhsBlockSpec>& ihs = std::nullopt);
 
 /// The die tint: the load-map's --hot orange at the CAD surface's own translucency, so a die
 /// reads as the same object in the 2-D map and the 3-D preview.

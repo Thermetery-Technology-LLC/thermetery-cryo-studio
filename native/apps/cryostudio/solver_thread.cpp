@@ -2,6 +2,8 @@
 // solver_thread.cpp — see solver_thread.hpp.
 // ============================================================================================
 #include "solver_thread.hpp"
+#include "cryo/plate/adaptive_plate.hpp"
+#include "cryo/plate/adaptive_plate_transient.hpp"
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "transient_pool_context.hpp"  // E9/β: the SHARED dynamic-pool run-context builder
@@ -33,6 +35,73 @@
 #endif
 
 namespace cryostudio {
+
+// Geometry and assignment checks only: no property query or thermal solve.
+cryo::app::PlatePreparationReport preparePlateReport(const cryo::PlateSimInput& input,
+    const std::string& revision, const std::function<bool()>& cancelled) {
+  using namespace cryo::app;
+  PlatePreparationReport report; report.physicalRevision=revision;
+  report.requestedMethod=PlateFieldMethod::Adaptive; report.completion=PlateSolveCompletion::Failed;
+  if (!input.discretization || input.discretization->mode!=cryo::DiscretizationMode::Adaptive ||
+      cryo::validateDiscretization(*input.discretization)) {
+    PlatePreparationDiagnostic d; d.code="E16_DISCRETIZATION_INVALID";
+    d.message="Prepare requires a valid explicit Adaptive policy.";
+    d.physicalRevision=revision; d.severity=cryo::WarningSeverity::Critical;
+    d.actions.push_back({PlateCorrectiveActionKind::ReviewBinding,{},{}});
+    report.diagnostics.push_back(std::move(d)); return report;
+  }
+  auto prepared=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive,cancelled);
+  for(const auto& source:prepared.preparationDiagnostics) {
+    PlatePreparationDiagnostic d; d.code=source.code; d.message=source.message; d.severity=source.severity;
+    d.physicalRevision=revision; d.entityId=source.entityId; d.patchId=source.patchId; d.worldLocation=source.worldLocation;
+    for(const auto action:source.actions) {
+      PlateCorrectiveActionKind kind=PlateCorrectiveActionKind::ReviewBinding;
+      switch(action) {
+        case cryo::plate::AdaptivePreparationAction::ReviewAssignment: kind=PlateCorrectiveActionKind::ReviewBinding; break;
+        case cryo::plate::AdaptivePreparationAction::RepairGeometry: kind=PlateCorrectiveActionKind::RepairGeometry; break;
+        case cryo::plate::AdaptivePreparationAction::RefineRegion: kind=PlateCorrectiveActionKind::RefineRegion; break;
+        case cryo::plate::AdaptivePreparationAction::IncreaseBudget: kind=PlateCorrectiveActionKind::IncreaseCellBudget; break;
+        case cryo::plate::AdaptivePreparationAction::SelectUniform: kind=PlateCorrectiveActionKind::SelectUniform; break;
+        case cryo::plate::AdaptivePreparationAction::ReviewPhysics: kind=PlateCorrectiveActionKind::ReviewPhysicalModel; break;
+      }
+      d.actions.push_back({kind,source.entityId,source.patchId});
+    }
+    report.diagnostics.push_back(std::move(d));
+  }
+  if(cancelled && cancelled()) { report.completion=PlateSolveCompletion::Cancelled; return report; }
+  if(!prepared.ok()) {
+    if(report.diagnostics.empty() && prepared.refusal) for(const auto& warning:prepared.refusal->warnings) {
+      PlatePreparationDiagnostic d; d.code=warning.code; d.message=warning.message; d.severity=warning.severity; d.physicalRevision=revision;
+      report.diagnostics.push_back(std::move(d));
+    }
+    return report;
+  }
+  report.actualMethod=PlateFieldMethod::Adaptive;
+  PlateMeshStatistics stats;
+  stats.cells=prepared.partition ? prepared.partition->cells.size() : prepared.diffusion.mesh->cells.size();
+  stats.solidCells=prepared.diffusion.mesh->cells.size();
+  stats.minCellSize=prepared.geometryField->minCellSize; stats.maxCellSize=prepared.geometryField->maxCellSize;
+  stats.estimatedDofs=prepared.estimatedDofs; report.mesh=stats;
+  report.geometryPreview=prepared.geometryField;
+  report.completion=PlateSolveCompletion::Completed; return report;
+}
+
+void SolverThread::submitPlatePreparation(cryo::PlateSimInput input,
+    cryo::app::EngineJobToken token, std::string revision) {
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    trackPlateTokenLocked(hasPreparationJob_ ? pendingPreparationToken_ : std::nullopt,token);
+    pendingPreparationInput_=std::move(input); pendingPreparationToken_=token;
+    pendingPreparationRevision_=std::move(revision); hasPreparationJob_=true;
+    busy_.store(true,std::memory_order_release);
+    publishProgress(std::nullopt,"preparing geometry and assignments",token,cryo::app::PlateBackendJobPhase::Preparing);
+  }
+  cv_.notify_one();
+}
+std::optional<SolverThread::PreparationDone> SolverThread::takePlatePreparationResult() {
+  std::lock_guard<std::mutex> lk(m_);
+  auto done=std::move(donePreparation_); donePreparation_.reset(); return done;
+}
 
 #ifdef CRYO_HAVE_COOLPROP
 namespace {
@@ -854,6 +923,41 @@ SolverThread::~SolverThread() {
   if (worker_.joinable()) worker_.join();
 }
 
+void SolverThread::trackPlateTokenLocked(std::optional<cryo::app::EngineJobToken> previous,
+                                         std::optional<cryo::app::EngineJobToken> next) {
+  if (previous) {
+    std::erase(knownPlateTokens_, *previous); std::erase(cancelledPlateTokens_, *previous);
+  }
+  if (next && next->kind == cryo::app::EngineJobKind::Plate &&
+      std::find(knownPlateTokens_.begin(), knownPlateTokens_.end(), *next) == knownPlateTokens_.end())
+    knownPlateTokens_.push_back(*next);
+}
+bool SolverThread::requestPlateCancel(const cryo::app::EngineJobToken& token) {
+  std::lock_guard<std::mutex> lock(m_);
+  if (std::find(knownPlateTokens_.begin(), knownPlateTokens_.end(), token) == knownPlateTokens_.end()) return false;
+  if (std::find(cancelledPlateTokens_.begin(), cancelledPlateTokens_.end(), token) == cancelledPlateTokens_.end())
+    cancelledPlateTokens_.push_back(token);
+  return true;
+}
+bool SolverThread::plateCancellationRequested(std::optional<cryo::app::EngineJobToken> token) const {
+  if (!token) return false;
+  std::lock_guard<std::mutex> lock(m_);
+  return std::find(cancelledPlateTokens_.begin(), cancelledPlateTokens_.end(), *token) != cancelledPlateTokens_.end();
+}
+bool SolverThread::admitPlateToken(std::optional<cryo::app::EngineJobToken> token) {
+  if (!token) return true;
+  std::lock_guard<std::mutex> lock(m_);
+  if (std::find(cancelledPlateTokens_.begin(), cancelledPlateTokens_.end(), *token) == cancelledPlateTokens_.end())
+    return true;
+  (void)finishPlateTokenLocked(token); return false;
+}
+bool SolverThread::finishPlateTokenLocked(std::optional<cryo::app::EngineJobToken> token) {
+  if (!token) return true;
+  const bool cancelled = std::find(cancelledPlateTokens_.begin(), cancelledPlateTokens_.end(), *token) != cancelledPlateTokens_.end();
+  std::erase(knownPlateTokens_, *token); std::erase(cancelledPlateTokens_, *token);
+  return !cancelled;
+}
+
 // -- plate mailbox (N3.3) — UNCHANGED --------------------------------------------------------
 void SolverThread::submit(cryo::PlateSimInput input, std::optional<cryo::SatTable> table,
                            std::optional<cryo::app::EngineJobToken> token) {
@@ -861,6 +965,7 @@ void SolverThread::submit(cryo::PlateSimInput input, std::optional<cryo::SatTabl
     std::lock_guard<std::mutex> lk(m_);
     pendingInput_ = std::move(input);
     pendingTable_ = std::move(table);
+    trackPlateTokenLocked(hasJob_ ? pendingToken_ : std::nullopt, token);
     pendingToken_ = token;
     hasJob_ = true;  // coalesce: overwrite any prior not-yet-started job
     busy_.store(true, std::memory_order_release);
@@ -885,6 +990,7 @@ void SolverThread::submitPlateAuto(cryo::PlateSimInput input,
   {
     std::lock_guard<std::mutex> lk(m_);
     pendingAutoInput_ = std::move(input);
+    trackPlateTokenLocked(hasAutoJob_ ? pendingAutoToken_ : std::nullopt, token);
     pendingAutoToken_ = token;
     pendingAutoFluid_ = std::move(fluid);
     hasAutoJob_ = true;  // coalesce: overwrite any prior not-yet-started auto job
@@ -918,6 +1024,7 @@ void SolverThread::submitPlateCoupled(cryo::PlateSimInput input, cryo::SystemSpe
     pendingCoupledInput_ = std::move(input);
     pendingCoupledSpec_ = std::move(cycleSpec);
     pendingCoupledCharge_ = commandedChargeKg;
+    trackPlateTokenLocked(hasCoupledJob_ ? pendingCoupledToken_ : std::nullopt, token);
     pendingCoupledToken_ = token;
     hasCoupledJob_ = true;  // coalesce: overwrite any prior not-yet-started coupled job
     busy_.store(true, std::memory_order_release);
@@ -946,6 +1053,7 @@ void SolverThread::submitPlateLoop(cryo::PlateLoopSpec spec,
   {
     std::lock_guard<std::mutex> lk(m_);
     pendingLoopSpec_ = std::move(spec);
+    trackPlateTokenLocked(hasLoopJob_ ? pendingLoopToken_ : std::nullopt, token);
     pendingLoopToken_ = token;
     pendingLoopCycleSpec_ = std::move(cycleSpec);
     hasLoopJob_ = true;  // coalesce: overwrite any prior not-yet-started loop job
@@ -1039,7 +1147,8 @@ std::optional<SolverThread::ScrubDone> SolverThread::takeScrubResult() {
   std::lock_guard<std::mutex> lk(m_);
   if (!hasScrubResult_) return std::nullopt;
   hasScrubResult_ = false;
-  ScrubDone d{doneScrubStep_, std::move(doneScrubField_), doneScrubToken_};
+  ScrubDone d{doneScrubStep_, std::move(doneScrubField_), doneScrubToken_,
+              std::move(doneScrubAdaptiveResult_)};
   doneScrubField_.reset();
   doneScrubStep_ = -1;
   doneScrubToken_ = std::nullopt;
@@ -1097,7 +1206,8 @@ SolverThread::ProgressSnapshot SolverThread::progressSnapshot() const {
 
 void SolverThread::publishProgress(
     std::optional<double> pct, std::string note,
-    std::optional<cryo::app::EngineJobToken> token) {
+    std::optional<cryo::app::EngineJobToken> token,
+    std::optional<cryo::app::PlateBackendJobPhase> phase) {
   {
     // Crash-report breadcrumb: record the last solver activity so a crash report can say what
     // stage was running (e.g. "solver 90% final conduction solve"). Diagnostics only.
@@ -1110,7 +1220,8 @@ void SolverThread::publishProgress(
     crash::setBreadcrumb(bc);
   }
   std::lock_guard<std::mutex> lk(progressM_);
-  progress_ = ProgressSnapshot{pct, std::move(note), token};
+  if (!phase && progress_.token == token) phase = progress_.phase;
+  progress_ = ProgressSnapshot{pct, std::move(note), token, phase};
 }
 
 // Lazily create the worker-confined conduction backend per backendPref_ (worker thread only,
@@ -1210,6 +1321,10 @@ void SolverThread::run() {
     // Snapshot which job(s) to run this wake. A cycle and a plate job may both be pending; run
     // cycle first, then plate — each is idempotent so order is immaterial. A boot job is a
     // fluids fetch that piggybacks on the same backend.
+    bool doPreparation=false;
+    cryo::PlateSimInput preparationInput;
+    std::optional<cryo::app::EngineJobToken> preparationToken;
+    std::string preparationRevision;
     bool doBoot = false;
     bool doCycle = false;
     bool doPlate = false;
@@ -1252,10 +1367,15 @@ void SolverThread::run() {
     {
       std::unique_lock<std::mutex> lk(m_);
       cv_.wait(lk, [this] {
-        return stop_ || hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasLoopJob_ || hasCycleJob_ ||
+        return stop_ || hasPreparationJob_ || hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasLoopJob_ || hasCycleJob_ ||
                hasBootJob_ || hasTransientJob_ || hasScrubJob_;
       });
       if (stop_) return;
+      if(hasPreparationJob_) {
+        doPreparation=true; preparationInput=std::move(pendingPreparationInput_);
+        preparationToken=pendingPreparationToken_; preparationRevision=std::move(pendingPreparationRevision_);
+        hasPreparationJob_=false; pendingPreparationToken_.reset();
+      }
       if (hasBootJob_) {
         doBoot = true;
         hasBootJob_ = false;
@@ -1393,28 +1513,39 @@ void SolverThread::run() {
       hasCycleResult_ = true;
     }
 
+    if(doPreparation && admitPlateToken(preparationToken)) {
+      auto report=preparePlateReport(preparationInput,preparationRevision,
+          [this,preparationToken]{return plateCancellationRequested(preparationToken);});
+      std::lock_guard<std::mutex> lk(m_);
+      if(finishPlateTokenLocked(preparationToken) && preparationToken)
+        donePreparation_=PreparationDone{std::move(report),*preparationToken};
+    }
+
     // ---- plate: simulatePlate (N3.3 path — UNCHANGED) --------------------------------------
-    if (doPlate) {
-      publishProgress(std::nullopt, {}, plateToken);
+    if (doPlate && admitPlateToken(plateToken)) {
+      publishProgress(std::nullopt, {}, plateToken, cryo::app::PlateBackendJobPhase::Solving);
       auto onProgress = [this, plateToken](std::optional<double> pct, const std::string& msg) {
-        publishProgress(pct, msg, plateToken);
+        if (!plateCancellationRequested(plateToken)) publishProgress(pct, msg, plateToken);
       };
 
       auto result = std::make_shared<cryo::PlateSimResult>(
-          cryo::plate::simulatePlate(plateJob, plateTable, conductionBackend(), onProgress));
+          cryo::plate::simulatePlate(plateJob, plateTable, conductionBackend(), onProgress,
+              std::nullopt, std::nullopt, [this,plateToken]{return plateCancellationRequested(plateToken);}));
       publishEngineDesc();
 
       std::lock_guard<std::mutex> lk(m_);
-      doneResult_ = std::move(result);
-      doneToken_ = plateToken;
-      hasResult_ = true;
+      if (finishPlateTokenLocked(plateToken)) {
+        doneResult_ = std::move(result);
+        doneToken_ = plateToken;
+        hasResult_ = true;
+      }
     }
 
     // ---- plate-auto: sat table built on the worker (channelsPrep), then simulatePlate ---------
-    if (doAuto) {
-      publishProgress(std::nullopt, {}, autoToken);
+    if (doAuto && admitPlateToken(autoToken)) {
+      publishProgress(std::nullopt, {}, autoToken, cryo::app::PlateBackendJobPhase::Preparing);
       auto onProgress = [this, autoToken](std::optional<double> pct, const std::string& msg) {
-        publishProgress(pct, msg, autoToken);
+        if (!plateCancellationRequested(autoToken)) publishProgress(pct, msg, autoToken);
       };
 
       // A prep (and thus props) is needed when channels are present, OR a flooded pool spec
@@ -1446,9 +1577,11 @@ void SolverThread::run() {
           // supercritical spec builds its sc table instead of silently E0-ing (review contracts#1).
           PlatePrepResult prep =
               preparePlateRun(*p, autoJob, autoFluid.has_value() ? &*autoFluid : nullptr);
+          publishProgress(std::nullopt, "solving plate", autoToken, cryo::app::PlateBackendJobPhase::Solving);
           cryo::PlateSimResult res =
               cryo::plate::simulatePlate(prep.input, prep.table, conductionBackend(), onProgress,
-                                         prep.liquidTable, prep.scTable);
+                                         prep.liquidTable, prep.scTable,
+                                         [this,autoToken]{return plateCancellationRequested(autoToken);});
           remapCoolantWarnings(prep, res.warnings);  // E15/M0: no-op on the Water path
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
           publishEngineDesc();
@@ -1479,23 +1612,28 @@ void SolverThread::run() {
 #endif
       } else {
         // No prep needed ⇒ a plain solve; no props needed (works either build).
+        publishProgress(std::nullopt, "solving plate", autoToken, cryo::app::PlateBackendJobPhase::Solving);
         cryo::PlateSimResult res =
-            cryo::plate::simulatePlate(autoJob, std::nullopt, conductionBackend(), onProgress);
+            cryo::plate::simulatePlate(autoJob, std::nullopt, conductionBackend(), onProgress,
+                                      std::nullopt,std::nullopt,
+                                      [this,autoToken]{return plateCancellationRequested(autoToken);});
         publishEngineDesc();
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
       }
 
       std::lock_guard<std::mutex> lk(m_);
-      doneAutoResult_ = std::move(result);
-      doneAutoToken_ = autoToken;
-      hasAutoResult_ = true;
+      if (finishPlateTokenLocked(autoToken)) {
+        doneAutoResult_ = std::move(result);
+        doneAutoToken_ = autoToken;
+        hasAutoResult_ = true;
+      }
     }
 
     // ---- coupled: runCoupledPlate (cycle re-solves + sat tables + forward E4 on the worker) ----
-    if (doCoupled) {
-      publishProgress(std::nullopt, {}, coupledToken);
+    if (doCoupled && admitPlateToken(coupledToken)) {
+      publishProgress(std::nullopt, {}, coupledToken, cryo::app::PlateBackendJobPhase::Preparing);
       auto onProgress = [this, coupledToken](std::optional<double> pct, const std::string& msg) {
-        publishProgress(pct, msg, coupledToken);
+        if (!plateCancellationRequested(coupledToken)) publishProgress(pct, msg, coupledToken);
       };
       std::shared_ptr<const cryo::PlateSimResult> result;
       if (auto refusal = cryo::plate::plateDiscretizationRefusal(coupledJob)) {
@@ -1518,8 +1656,9 @@ void SolverThread::run() {
         // lazily right here, beside props(), and touched by nobody else. Results are byte-identical
         // to the sequential path (gated by coupled::coupled_parallel); a null aux (CoolProp off, or
         // the second backend failed to build) silently keeps the sequential stage 1.
+        publishProgress(std::nullopt, "solving coupled plate", coupledToken, cryo::app::PlateBackendJobPhase::Solving);
         cryo::PlateSimResult res = cryo::coupled::runCoupledPlate(cargs, *p, conductionBackend(),
-                                                                  onProgress, auxProps());
+                                                                  onProgress, auxProps(), [this,coupledToken]{return plateCancellationRequested(coupledToken);});
         publishEngineDesc();
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
       } else {
@@ -1537,14 +1676,16 @@ void SolverThread::run() {
 #endif
       }
       std::lock_guard<std::mutex> lk(m_);
-      doneCoupledResult_ = std::move(result);
-      doneCoupledToken_ = coupledToken;
-      hasCoupledResult_ = true;
+      if (finishPlateTokenLocked(coupledToken)) {
+        doneCoupledResult_ = std::move(result);
+        doneCoupledToken_ = coupledToken;
+        hasCoupledResult_ = true;
+      }
     }
 
     // ---- loop of plates: build the ONE table set, then march the branches (E13/P2) -----------
-    if (doLoop) {
-      publishProgress(std::nullopt, {}, loopToken);
+    if (doLoop && admitPlateToken(loopToken)) {
+      publishProgress(std::nullopt, {}, loopToken, cryo::app::PlateBackendJobPhase::Preparing);
       std::shared_ptr<const cryo::PlateLoopResult> result;
       if (auto refusal = loopDiscretizationRefusal(loopJob)) {
         result = std::make_shared<cryo::PlateLoopResult>(errorPlateLoopResult(refusal->error.value_or("Discretization refused"),
@@ -1552,12 +1693,12 @@ void SolverThread::run() {
       } else {
 #ifdef CRYO_HAVE_COOLPROP
       auto onProgress = [this, loopToken](std::optional<double> pct, const std::string& msg) {
-        publishProgress(pct, msg, loopToken);
+        if (!plateCancellationRequested(loopToken)) publishProgress(pct, msg, loopToken);
       };
       // Sequence-scoped cancel (the transient contract): polled BETWEEN station solves only — a
       // running simulatePlate is atomic, so a cancel never changes a completed station's bytes.
-      auto shouldCancel = [this, loopSeq]() {
-        return loopCancelSeq_.load(std::memory_order_acquire) >= loopSeq;
+      auto shouldCancel = [this, loopSeq, loopToken]() {
+        return loopCancelSeq_.load(std::memory_order_acquire) >= loopSeq || plateCancellationRequested(loopToken);
       };
       cryo::PropsAPI* p = props();
       if (p != nullptr) {
@@ -1575,6 +1716,7 @@ void SolverThread::run() {
           const bool fromCycle = prep.spec.secondary.has_value() &&
                                  prep.spec.secondary->sink.kind == cryo::SinkKind::FromCycle &&
                                  loopCycleSpec.has_value();
+          publishProgress(std::nullopt, "solving plate loop", loopToken, cryo::app::PlateBackendJobPhase::Solving);
           cryo::PlateLoopResult res =
               fromCycle ? cryo::coupled::runSecondaryLoop(prep.spec, prep.tables, *loopCycleSpec,
                                                           *p, conductionBackend(), onProgress,
@@ -1601,9 +1743,11 @@ void SolverThread::run() {
 #endif
       }
       std::lock_guard<std::mutex> lk(m_);
-      doneLoopResult_ = std::move(result);
-      doneLoopToken_ = loopToken;
-      hasLoopResult_ = true;
+      if (finishPlateTokenLocked(loopToken)) {
+        doneLoopResult_ = std::move(result);
+        doneLoopToken_ = loopToken;
+        hasLoopResult_ = true;
+      }
     }
 
     // ---- transient: build the pool seed table (worker owns props), then march (E9/α) ----------
@@ -1693,8 +1837,12 @@ void SolverThread::run() {
         publishProgress(std::nullopt, "cancelled during setup", transientToken);
       } else {
         publishProgress(0.0, "marching transient...", transientToken);
-        res = cryo::plate::runTransient(runInput, transientSpec, onStep, seedTable,
-                                        conductionBackend(), 0, poolDyn);
+        if (runInput.plate.discretization &&
+            runInput.plate.discretization->mode == cryo::DiscretizationMode::Adaptive)
+          res = cryo::plate::runAdaptivePlateTransient(runInput, transientSpec, onStep, cancellationRequested, seedTable);
+        else
+          res = cryo::plate::runTransient(runInput, transientSpec, onStep, seedTable,
+                                          conductionBackend(), 0, poolDyn);
         publishEngineDesc();
       }
       auto shared = std::make_shared<cryo::plate::TransientResult>(std::move(res));
@@ -1722,20 +1870,27 @@ void SolverThread::run() {
     // ---- scrub: re-march the full field at a series index from the retained last run (E9/α) ---
     if (doScrub) {
       std::vector<double> field;
+      std::shared_ptr<const cryo::PlateSimResult> adaptiveResult;
       // F-3 stale-context guard: serve only a scrub minted for the retained march's run
       // generation (token equality; both-nullopt = legacy token-less pairing). A context
       // retained across a design load answers a new-generation scrub with the refusal shape
       // (empty field), never the old design's physics.
       if (hasLastTransient_ && lastTransientResult_ && scrubToken == lastTransientToken_) {
-        field = cryo::plate::remarchFieldAtStep(lastTransientInput_, lastTransientSpec_,
+        if (lastTransientResult_->adaptiveRun) {
+          auto replay=cryo::plate::replayAdaptivePlateTransient(*lastTransientResult_,scrubStep);
+          if (replay.ok) adaptiveResult=std::make_shared<const cryo::PlateSimResult>(std::move(replay));
+        } else {
+          field = cryo::plate::remarchFieldAtStep(lastTransientInput_, lastTransientSpec_,
                                                 *lastTransientResult_, scrubStep,
                                                 lastTransientTable_, conductionBackend(), 0);
-        publishEngineDesc();
+          publishEngineDesc();
+        }
       }
       auto sharedField = std::make_shared<std::vector<double>>(std::move(field));
       std::lock_guard<std::mutex> lk(m_);
       doneScrubStep_ = scrubStep;
       doneScrubField_ = std::move(sharedField);
+      doneScrubAdaptiveResult_ = std::move(adaptiveResult);
       doneScrubToken_ = scrubToken;
       hasScrubResult_ = true;
     }
@@ -1744,7 +1899,7 @@ void SolverThread::run() {
     // another mailbox was filled while this batch ran; only clear under the mailbox lock.
     {
       std::lock_guard<std::mutex> lk(m_);
-      const bool pending = hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasLoopJob_ ||
+      const bool pending = hasPreparationJob_ || hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasLoopJob_ ||
                            hasCycleJob_ || hasBootJob_ || hasTransientJob_ || hasScrubJob_;
       busy_.store(pending, std::memory_order_release);
     }

@@ -57,6 +57,11 @@ struct PlateViewportDeps {
   std::function<void(std::size_t, cryo::HeatRegionSpec)> placeRegion;
   std::function<void(std::size_t, cryo::HeatSourceRect)> updateLoad;
   std::function<void(std::size_t, std::size_t, cryo::HeatRegionSpec)> updateRegion;
+  std::function<void(std::size_t)> removeLoad;
+  std::function<void(std::size_t,std::size_t)> removeRegion;
+  std::function<void(std::size_t)> removeBody;
+  std::function<void(std::size_t,cryo::SourceBodySpec)> updateBody;
+  bool adaptiveAuthoring{false};
   double voxelSize{0.001};
   std::optional<std::int64_t> maxTotalCells;
   std::optional<std::int64_t> maxSolidCells;
@@ -65,7 +70,24 @@ struct PlateViewportDeps {
 
 /// Rendering-only cache kept separate from the pure transition model. The weak owner prevents
 /// retaining a large old result and also avoids raw-address ABA if an allocator reuses its address.
+struct PlateComparisonRasterKey {
+  const cryo::PlateSimResult* current{nullptr};
+  const cryo::PlateSimResult* reference{nullptr};
+  std::optional<std::array<std::array<double,3>,2>> bounds;
+  SliceAxis axis{SliceAxis::Z};double plane{0};
+  cryo::app::PlateProbeSide side{cryo::app::PlateProbeSide::Positive};int samples{48};
+  bool operator==(const PlateComparisonRasterKey&) const = default;
+};
 struct PlateViewportCache {
+  std::shared_ptr<const cryo::AdaptivePlateField> preparedSectionField;
+  SliceAxis preparedSectionAxis{SliceAxis::Z};
+  double preparedSectionPlane{0};
+  std::vector<std::array<double,4>> preparedSectionRects;
+  std::optional<PlateComparisonRasterKey> comparisonKey;
+  PlateComparisonSamples comparisonSamples;
+  std::weak_ptr<const cryo::PlateSimResult> adaptiveResult;
+  std::shared_ptr<const cryo::app::PlateFieldView> adaptiveField;
+  std::optional<PlatePhysicalSliceData> adaptiveSlice;
   std::optional<PlateCadGeometryKey> cadKey;
   std::weak_ptr<const cryo::TriangleMesh> cadMeshOwner;
   std::weak_ptr<const cryo::TriangleMesh> cadRawOwner;

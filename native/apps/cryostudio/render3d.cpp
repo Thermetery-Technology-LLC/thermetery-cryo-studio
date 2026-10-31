@@ -107,7 +107,8 @@ struct RasterTri {
 // correctly. DoubleSide: faces are lit by |n·light|, drawn regardless of winding.
 void rasterizeCadSurfaces(std::vector<std::array<std::uint8_t, 4>>& img, int w, int h,
                           const OrbitCamera& cam, const std::vector<CadSurfaceRef>& surfaces,
-                          const std::vector<double>* occluderDepth, double depthBias) {
+                          const std::vector<double>* occluderDepth, double depthBias,
+                          std::vector<double>* opaqueDepth = nullptr) {
   if (w <= 0 || h <= 0) return;
   std::vector<RasterTri> tris;
   for (const CadSurfaceRef& s : surfaces) {
@@ -171,6 +172,13 @@ void rasterizeCadSurfaces(std::vector<std::array<std::uint8_t, 4>>& img, int w, 
             const double dist = (e0 * t.d0 + e1 * t.d1 + e2 * t.d2) / denom;
             if (dist > (*occluderDepth)[idx] + depthBias) continue;  // behind the opaque field
           }
+        }
+        if (opaqueDepth) {
+          const double denom=e0+e1+e2;
+          const double dist=cam.orthographic?(e0*t.d0+e1*t.d1+e2*t.d2)/denom:
+              denom/(e0/t.d0+e1/t.d1+e2/t.d2);
+          if (!std::isfinite(dist) || dist>=(*opaqueDepth)[idx]) continue;
+          (*opaqueDepth)[idx]=dist;
         }
         blendOver(img[idx], t.rgb, t.alpha);
       }
@@ -500,6 +508,39 @@ std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimRes
   std::vector<std::array<std::uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
                                                    static_cast<std::size_t>(std::max(0, h)),
                                                bg);
+  if(r.adaptive && w>0 && h>0 && !r.adaptive->cells.empty()) {
+    // Physical adaptive rectangles, with a real depth buffer. This is display
+    // geometry only; no uniform temperatures or voxel indices are invented.
+    const auto& field=*r.adaptive;
+    Vec3 lo=field.cells.front().min,hi=field.cells.front().max;
+    double tlo=std::numeric_limits<double>::infinity(),thi=-tlo;
+    for(const auto& c:field.cells)if(!c.excluded) {
+      for(size_t d=0;d<3;++d){lo[d]=std::min(lo[d],c.min[d]);hi[d]=std::max(hi[d],c.max[d]);}
+      if(std::isfinite(c.temperature)){tlo=std::min(tlo,c.temperature);thi=std::max(thi,c.temperature);}
+    }
+    const double span=thi>tlo?thi-tlo:1;
+    std::vector<std::vector<float>> positions;positions.reserve(field.patches.size());
+    std::vector<CadSurfaceRef> surfaces;surfaces.reserve(field.patches.size());
+    for(const auto& patch:field.patches) {
+      if(patch.b>=0 || patch.a>=field.cells.size() || field.cells[patch.a].excluded || patch.axis>=3)continue;
+      std::array<size_t,2> tangent{};size_t count=0;
+      for(size_t d=0;d<3;++d)if(d!=patch.axis)tangent[count++]=d;
+      std::array<Vec3,4> corners{patch.min,patch.min,patch.max,patch.max};
+      corners[1][tangent[0]]=patch.max[tangent[0]];
+      corners[3][tangent[0]]=patch.min[tangent[0]];
+      auto& vertices=positions.emplace_back();vertices.reserve(18);
+      for(size_t c:{0U,1U,2U,0U,2U,3U})for(double value:corners[c])vertices.push_back(static_cast<float>(value));
+      const auto color=cryo::plate::viz::tempColor((field.cells[patch.a].temperature-tlo)/span);
+      CadSurfaceRef surface;surface.positions=&vertices;surface.tint=std::array<float,4>{
+          static_cast<float>(color[0]),static_cast<float>(color[1]),static_cast<float>(color[2]),1};
+      surfaces.push_back(surface);
+    }
+    const auto cam=camera?*camera:makeCadPreviewCamera(lo,hi,w,h,azimuthDeg,elevationDeg);
+    std::vector<double> depth(img.size(),std::numeric_limits<double>::infinity());
+    rasterizeCadSurfaces(img,w,h,cam,surfaces,nullptr,0,&depth);
+    if(cadOverlay)rasterizeCadSurfaces(img,w,h,cam,*cadOverlay,&depth,0);
+    return img;
+  }
   const int nx = r.grid.nx, ny = r.grid.ny, nz = r.grid.nz;
   if (w <= 0 || h <= 0 || nx <= 0 || ny <= 0 || nz <= 0) return img;
 

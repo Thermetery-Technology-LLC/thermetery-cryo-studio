@@ -120,5 +120,71 @@ int main() {
         "topology identity required");
   fine.reset(); result.reset(); built.view.reset();
   check(fineView->probe(point(10.1)).temperature == 280, "view retains published result ownership");
+
+  auto ar = std::make_shared<cryo::PlateSimResult>(); ar->ok = true;
+  auto af = std::make_shared<cryo::AdaptivePlateField>();
+  af->domainMin = {0,0,0}; af->domainMax = {3,1,1}; af->meshFingerprint = "adaptive-topology";
+  af->cells = {{{0,0,0},{1,1,1},280,std::array<double,3>{7,0,0},false,"plate"},
+               {{1,0,0},{2,1,1},320,std::array<double,3>{7,0,0},false,"die"}};
+  cryo::AdaptivePlatePatch contact;
+  contact.a=0; contact.b=1; contact.axis=0; contact.direction=1;
+  contact.min={1,0,0}; contact.max={1,1,1}; contact.area=1;
+  contact.traceA=285; contact.traceB=315; contact.heatRateA=7; contact.heatRateB=-7;
+  contact.kind=cryo::AdaptivePatchKind::Contact; contact.entityId="plate-die";
+  af->patches.push_back(contact); ar->adaptive=af;
+  auto aid=identity(); aid.method=PlateFieldMethod::Adaptive; aid.topology=af->meshFingerprint;
+  auto ab=makeAdaptivePlateFieldView(ar,aid);
+  check(ab.view && ab.error==AdaptiveFieldError::None && ar->T.empty() && ar->solid.empty(),
+        "adaptive field builds without a fabricated uniform field");
+  if (ab.view) {
+    PlatePhysicalProbe ap{{0.5,0.5,0.5},{}};
+    check(ab.view->probe(ap).temperature==280 && ab.view->probe(ap).heatFlux==std::array<double,3>{7,0,0},
+          "adaptive probe retains solved leaf value and engine flux");
+    ap.position[0]=1;
+    check(ab.view->probe(ap).temperature==315 && ab.view->probe(ap).bodyId=="die",
+          "positive contact side returns engine traceB and body identity");
+    ap.side[0]=PlateProbeSide::Negative;
+    check(ab.view->probe(ap).temperature==285 && ab.view->probe(ap).bodyId=="plate",
+          "negative contact side retains contact jump from engine traceA");
+    ap.position[0]=2.5;
+    check(ab.view->probe(ap).validity==PlateFieldValidity::Void,"adaptive sparse gap remains void");
+    ap.position[0]=4;
+    check(ab.view->probe(ap).validity==PlateFieldValidity::Outside,"adaptive outside domain distinguished");
+    PlatePhysicalSection as{{1,0,0},{0,1,0},{0,0,1},2,2,{}};
+    const auto positive=ab.view->section(as);
+    as.side[0]=PlateProbeSide::Negative;
+    const auto neg=ab.view->section(as);
+    check(positive.samples.size()==4 && positive.samples[0].temperature==315 &&
+          neg.samples[0].temperature==285,"physical contact section preserves one-sided traces");
+    check(ab.view->patches().size()==1 && ab.view->patches()[0].heatRateA==7 &&
+          ab.view->patches()[0].heatRateB==-7 && ab.view->patches()[0].entityId=="plate-die",
+          "physical patch observables are engine supplied, without display differencing");
+  }
+  auto malformed=std::make_shared<cryo::PlateSimResult>(*ar);
+  auto invalidField=std::make_shared<cryo::AdaptivePlateField>(*af);
+  invalidField->cells[0].max[0]=0; malformed->adaptive=invalidField;
+  check(makeAdaptivePlateFieldView(malformed,aid).error==AdaptiveFieldError::InvalidGeometry,
+        "collapsed adaptive leaf refused");
+  invalidField=std::make_shared<cryo::AdaptivePlateField>(*af);
+  invalidField->patches[0].a=99; malformed->adaptive=invalidField;
+  check(makeAdaptivePlateFieldView(malformed,aid).error==AdaptiveFieldError::InvalidStorage,
+        "invalid patch incidence refused");
+  invalidField=std::make_shared<cryo::AdaptivePlateField>(*af);
+  invalidField->cells[0].excluded=true; malformed->adaptive=invalidField;
+  check(makeAdaptivePlateFieldView(malformed,aid).view->probe({{0.5,0.5,0.5},{}}).validity==
+            PlateFieldValidity::Excluded,"adaptive excluded leaves stay distinct from void");
+  af->patches[0].exchangeArea=.25;
+  const auto exchange=makeAdaptivePlateFieldView(ar,aid);
+  check(exchange.view && exchange.view->patches()[0].area==1 &&
+        exchange.view->patches()[0].exchangeArea==.25,"physical exchange measure retained separately from rectangular patch geometry");
+  af->patches[0].exchangeArea=0;
+  check(makeAdaptivePlateFieldView(ar,aid).view!=nullptr,"zero modeled exchange remains a valid physical observation");
+  af->patches[0].exchangeArea=-1;
+  check(makeAdaptivePlateFieldView(ar,aid).error==AdaptiveFieldError::InvalidStorage,
+        "negative physical exchange measure refuses field observation");
+  af->patches[0].exchangeArea.reset();
+  auto wrongIdentity=aid; wrongIdentity.topology="old-topology";
+  check(makeAdaptivePlateFieldView(ar,wrongIdentity).error==AdaptiveFieldError::InvalidIdentity,
+        "stale topology identity refused");
   return failures ? 1 : 0;
 }

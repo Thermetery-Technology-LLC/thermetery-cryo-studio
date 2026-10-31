@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -22,6 +24,7 @@
 
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/plate_field_view.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
@@ -277,6 +280,33 @@ int runFieldDumpCommand(const Options& opts) {
     std::fprintf(stderr, "dump: solve failed\n");
     return 1;
   }
+  if(result.adaptive) {
+    const auto& field=*result.adaptive;
+    if(field.cells.empty()) {std::fprintf(stderr,"dump: adaptive field is empty\n");return 1;}
+    std::array<std::array<double,3>,2> bounds{field.cells.front().min,field.cells.front().max};
+    double low=std::numeric_limits<double>::infinity(),high=-low;
+    for(const auto& cell:field.cells)if(!cell.excluded) {
+      for(size_t d=0;d<3;++d){bounds[0][d]=std::min(bounds[0][d],cell.min[d]);bounds[1][d]=std::max(bounds[1][d],cell.max[d]);}
+      if(std::isfinite(cell.temperature)){low=std::min(low,cell.temperature);high=std::max(high,cell.temperature);}
+    }
+    cryo::app::PlateFieldIdentity identity;
+    identity.method=cryo::app::PlateFieldMethod::Adaptive;identity.physicalRevision=field.physicalFingerprint;
+    identity.topology=field.meshFingerprint;identity.field="cli-result";identity.run="cli";
+    auto view=cryo::app::makeAdaptivePlateFieldView(std::make_shared<const cryo::PlateSimResult>(result),identity);
+    if(!view.view){std::fprintf(stderr,"dump: adaptive physical field validation failed\n");return 1;}
+    const double spanX=bounds[1][0]-bounds[0][0],spanY=bounds[1][1]-bounds[0][1],longest=std::max(spanX,spanY);
+    const int width=std::clamp(static_cast<int>(std::lround(512*spanX/longest)),1,512);
+    const int height=std::clamp(static_cast<int>(std::lround(512*spanY/longest)),1,512);
+    const double plane=bounds[0][2]+.5*(bounds[1][2]-bounds[0][2]);
+    const auto section=ui::extractPlatePhysicalSlice(*view.view,bounds,ui::SliceAxis::Z,plane,width,height);
+    if(section.raster.status!=cryo::app::PlateRasterStatus::Complete ||
+        !writeBmp(opts.dumpFieldPath,width,height,colorizeSliceData(section.slice,std::array<double,2>{low,high}))) {
+      std::fprintf(stderr,"dump: adaptive section write failed\n");return 1;
+    }
+    std::printf("dumped %dx%d display samples at world z=%.9g m to %s (Adaptive, %zu solved leaves)\n",
+        width,height,plane,opts.dumpFieldPath.c_str(),field.cells.size());
+    return 0;
+  }
   const int slice = result.grid.nz / 2;
   const auto pixels = colorizePlateSlice(result, slice);
   if (!writeBmp(opts.dumpFieldPath, result.grid.nx, result.grid.ny, pixels)) {
@@ -311,8 +341,8 @@ int runSurface3dDumpCommand(const Options& opts) {
     std::fprintf(stderr, "dump-3d: BMP write failed\n");
     return 1;
   }
-  std::printf("dumped %dx%d 3D surface-voxel render to %s (Tmax %.2f K)\n", kWidth, kHeight,
-              opts.dump3dPath.c_str(), result.Tmax);
+  std::printf("dumped %dx%d 3D %s render to %s (Tmax %.2f K)\n", kWidth, kHeight,
+              result.adaptive ? "physical adaptive-patch" : "surface-voxel",opts.dump3dPath.c_str(), result.Tmax);
   return 0;
 }
 

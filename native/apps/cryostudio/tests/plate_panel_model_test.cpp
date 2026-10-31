@@ -43,9 +43,11 @@ int main() {
           state.plate.discretization->adaptive && state.plate.voxelSize == 0.0017,
           "E16: method edit persists default policy while retaining manual voxel size");
     const auto unavailable = plateDiscretizationPresentation(state.plate.discretization);
-    check(!unavailable.canSolve && !unavailable.uniformControls && unavailable.notice &&
-          unavailable.notice->find("not available") != std::string::npos,
-          "E16: Adaptive disables solving and uniform resolution controls with actionable reason");
+    check(unavailable.canSolve && !unavailable.uniformControls && unavailable.notice &&
+          unavailable.notice->find("three channel phases") != std::string::npos &&
+          unavailable.notice->find("Frozen pool/bath") != std::string::npos &&
+          unavailable.notice->find("TEC remains unsupported") != std::string::npos,
+          "E16: Adaptive permits qualified solves while disclosing unsupported compositions");
     check(state.undoPlateEdit() && !state.plate.discretization && state.plate.voxelSize == 0.0017,
           "E16: method control participates in normal undo");
     check(state.redoPlateEdit() && state.plate.discretization &&

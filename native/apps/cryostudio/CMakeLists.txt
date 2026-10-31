@@ -100,6 +100,7 @@ add_executable(cryostudio
   workshop_command.cpp
   window_async_controller.cpp
   window_frame_renderer.cpp
+  window_startup.cpp
   window_staging.cpp
   window_view_transition.cpp
   window_app.cpp
@@ -192,6 +193,16 @@ target_compile_definitions(cryostudio PRIVATE
 # credits screen cannot silently drift from third_party/MANIFEST.json. Returns before any GLFW /
 # Vulkan init, so it runs on headless CI too.
 if(CRYO_BUILD_TESTS)
+  # Explicitly invoked eta measurement harness; never a timed correctness ctest.
+  add_executable(cryostudio_e16_benchmark tests/e16_benchmark.cpp plate_cli_json.cpp)
+  target_include_directories(cryostudio_e16_benchmark PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_e16_benchmark PRIVATE cryo_app cryo_plate)
+  if(WIN32)
+    target_link_libraries(cryostudio_e16_benchmark PRIVATE psapi)
+  endif()
+  cryo_target_warnings(cryostudio_e16_benchmark)
+  cryo_fp_strict(cryostudio_e16_benchmark)
+
   # The argv contract is independent of the Vulkan shell. Keep every composable validation flag
   # directly testable so adding another headless mode does not grow an unverified shell contract.
   add_executable(cryostudio_cli_options_test
@@ -254,7 +265,7 @@ if(CRYO_BUILD_TESTS)
     plate_visualization.cpp)
   target_include_directories(cryostudio_plate_visualization_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_plate_visualization_test PRIVATE cryo_plate)
+  target_link_libraries(cryostudio_plate_visualization_test PRIVATE cryo_plate cryo_app)
   cryo_target_warnings(cryostudio_plate_visualization_test)
   cryo_fp_strict(cryostudio_plate_visualization_test)
   add_test(NAME "cryostudio::plate_visualization" COMMAND cryostudio_plate_visualization_test)
@@ -266,7 +277,7 @@ if(CRYO_BUILD_TESTS)
   target_include_directories(cryostudio_plate_viewport_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
   # cryo/types.hpp (TriangleMesh) — the render key moved into the model layer (P2 viz MAJOR-1).
-  target_link_libraries(cryostudio_plate_viewport_model_test PRIVATE cryo_core)
+  target_link_libraries(cryostudio_plate_viewport_model_test PRIVATE cryo_core cryo_app)
   cryo_target_warnings(cryostudio_plate_viewport_model_test)
   cryo_fp_strict(cryostudio_plate_viewport_model_test)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
@@ -281,7 +292,7 @@ if(CRYO_BUILD_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}")
   # cryo_core for cryo/types.hpp via plate_viewport_model.hpp (ViewportSampler); imgui for
   # ImDrawList/ImDrawListSharedData.
-  target_link_libraries(cryostudio_viewport_image_draw_test PRIVATE cryo_core imgui)
+  target_link_libraries(cryostudio_viewport_image_draw_test PRIVATE cryo_core cryo_app imgui)
   cryo_target_warnings(cryostudio_viewport_image_draw_test)
   cryo_fp_strict(cryostudio_viewport_image_draw_test)
   add_test(NAME "cryostudio::viewport_image_draw" COMMAND cryostudio_viewport_image_draw_test)
@@ -298,7 +309,7 @@ if(CRYO_BUILD_TESTS)
     render3d.cpp)
   target_include_directories(cryostudio_slice_heightfield_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_slice_heightfield_test PRIVATE cryo_plate)
+  target_link_libraries(cryostudio_slice_heightfield_test PRIVATE cryo_plate cryo_app)
   cryo_target_warnings(cryostudio_slice_heightfield_test)
   cryo_fp_strict(cryostudio_slice_heightfield_test)
   add_test(NAME "cryostudio::slice_heightfield" COMMAND cryostudio_slice_heightfield_test)
@@ -310,7 +321,7 @@ if(CRYO_BUILD_TESTS)
   target_include_directories(cryostudio_streamlines_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
   # cryo/types.hpp via plate_viewport_model.hpp (PlateSliceData) — pure module, no cryo symbols used.
-  target_link_libraries(cryostudio_streamlines_test PRIVATE cryo_core)
+  target_link_libraries(cryostudio_streamlines_test PRIVATE cryo_core cryo_app)
   cryo_target_warnings(cryostudio_streamlines_test)
   cryo_fp_strict(cryostudio_streamlines_test)
   add_test(NAME "cryostudio::streamlines" COMMAND cryostudio_streamlines_test)
@@ -320,7 +331,7 @@ if(CRYO_BUILD_TESTS)
     tests/plate_surface_scene_test.cpp plate_surface_scene.cpp render3d.cpp
     ui/platelab/slice_heightfield.cpp ui/platelab/plate_viewport_model.cpp)
   target_include_directories(cryostudio_plate_surface_scene_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_plate_surface_scene_test PRIVATE cryo_plate)
+  target_link_libraries(cryostudio_plate_surface_scene_test PRIVATE cryo_plate cryo_app)
   cryo_target_warnings(cryostudio_plate_surface_scene_test)
   cryo_fp_strict(cryostudio_plate_surface_scene_test)
   add_test(NAME "cryostudio::plate_surface_scene" COMMAND cryostudio_plate_surface_scene_test)
@@ -343,7 +354,7 @@ if(CRYO_BUILD_TESTS)
     ui/platelab/streamlines.cpp)
   target_include_directories(cryostudio_slice_streamlines_parity_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_slice_streamlines_parity_test PRIVATE cryo_core nlohmann_json)
+  target_link_libraries(cryostudio_slice_streamlines_parity_test PRIVATE cryo_core cryo_app nlohmann_json)
   cryo_target_warnings(cryostudio_slice_streamlines_parity_test)
   cryo_fp_strict(cryostudio_slice_streamlines_parity_test)
   add_test(NAME "cryostudio::slice_streamlines_parity"
@@ -616,9 +627,18 @@ if(CRYO_BUILD_TESTS)
            COMMAND cryostudio_window_frame_renderer_test)
   set_tests_properties("cryostudio::window_frame_renderer" PROPERTIES LABELS "cpu;app")
 
+  add_executable(cryostudio_window_startup_test tests/window_startup_test.cpp window_startup.cpp)
+  target_include_directories(cryostudio_window_startup_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_window_startup_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_window_startup_test)
+  cryo_fp_strict(cryostudio_window_startup_test)
+  add_test(NAME "cryostudio::window_startup" COMMAND cryostudio_window_startup_test)
+  set_tests_properties("cryostudio::window_startup" PROPERTIES LABELS "cpu;app")
+
   add_executable(cryostudio_window_staging_test
     tests/window_staging_test.cpp
     window_staging.cpp
+    window_startup.cpp
     plate_import.cpp)
   target_include_directories(cryostudio_window_staging_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -700,6 +720,20 @@ if(CRYO_BUILD_TESTS)
                    -DPLATE_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab
                    -P "${CMAKE_SOURCE_DIR}/libs/plate/cmake/DeterminismGuard.cmake")
   set_tests_properties("cryostudio::determinism_guard" PROPERTIES LABELS "determinism;app")
+
+  if(CRYO_BUILD_COOLPROP)
+    add_executable(cryostudio_e16_defaults_test tests/e16_defaults_test.cpp solver_thread.cpp crash_handler.cpp transient_pool_context.cpp)
+    target_include_directories(cryostudio_e16_defaults_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
+    target_link_libraries(cryostudio_e16_defaults_test PRIVATE cryo_plate cryo_app cryo_props cryo_coupled)
+    target_compile_definitions(cryostudio_e16_defaults_test PRIVATE CRYO_HAVE_COOLPROP)
+    if(WIN32)
+      target_link_libraries(cryostudio_e16_defaults_test PRIVATE psapi)
+    endif()
+    cryo_target_warnings(cryostudio_e16_defaults_test)
+    cryo_fp_strict(cryostudio_e16_defaults_test)
+    add_test(NAME "cryostudio::e16_defaults" COMMAND cryostudio_e16_defaults_test)
+    set_tests_properties("cryostudio::e16_defaults" PROPERTIES LABELS "cpu;app;adaptive;coolprop" TIMEOUT 900)
+  endif()
 
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp

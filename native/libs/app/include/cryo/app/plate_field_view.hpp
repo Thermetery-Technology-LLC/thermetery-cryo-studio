@@ -38,6 +38,21 @@ struct PlatePhysicalProbe {
 struct PlateFieldSample {
   PlateFieldValidity validity{PlateFieldValidity::Unavailable};
   std::optional<double> temperature;
+  // Engine reconstruction only; never differentiated from a display raster.
+  std::optional<std::array<double, 3>> heatFlux{};
+  std::optional<std::string> bodyId{};
+};
+
+struct PlatePhysicalPatchObservation {
+  std::array<double, 3> min{}, max{};
+  uint8_t axis{0};
+  int8_t direction{1};
+  double area{0};
+  double traceA{0}, traceB{0};
+  double heatRateA{0}, heatRateB{0};
+  cryo::AdaptivePatchKind kind{cryo::AdaptivePatchKind::Adiabatic};
+  std::string entityId;
+  std::optional<double> exchangeArea{}; // physical coolant exchange area, if engine supplied
 };
 
 // Pixel centres sample origin + u*spanU + v*spanV (u,v in (0,1)).
@@ -64,12 +79,16 @@ class PlateFieldView {
   virtual ~PlateFieldView() = default;
   virtual const PlateFieldIdentity& identity() const noexcept = 0;
   virtual PlateFieldSample probe(const PlatePhysicalProbe&) const = 0;
+  virtual const std::vector<PlatePhysicalPatchObservation>& patches() const {
+    static const std::vector<PlatePhysicalPatchObservation> none;
+    return none;
+  }
   // Piecewise computed samples, NOT a continuous reconstructed temperature field.
   // Any later display interpolation is presentation only and adds no solved accuracy.
   PlateSectionRaster section(const PlatePhysicalSection&, size_t maxSamples = 1'048'576,
                             const std::function<bool()>& cancelled = {}) const;
-  // Flux reconstruction and junction observables are deliberately unavailable here.
-  // Consumers must not infer them by differencing the display raster.
+  // Flux/patch observables are populated only when supplied by the engine.
+  // Consumers must not infer unavailable quantities by differencing the display raster.
 };
 
 enum class UniformFieldError { None, MissingResult, IncompleteResult, InvalidGrid, InvalidStorage,
@@ -85,5 +104,16 @@ struct UniformFieldViewBuild {
 UniformFieldViewBuild makeUniformPlateFieldView(
     std::shared_ptr<const cryo::PlateSimResult> result, PlateFieldIdentity identity,
     std::vector<uint8_t> excluded = {});
+
+enum class AdaptiveFieldError { None, MissingResult, IncompleteResult, MissingField,
+                                InvalidGeometry, InvalidStorage, InvalidIdentity, AllocationFailed };
+struct AdaptiveFieldViewBuild {
+  std::shared_ptr<const PlateFieldView> view;
+  AdaptiveFieldError error{AdaptiveFieldError::None};
+};
+// Same immutable-publication ownership rule as the uniform adapter. Sparse gaps are Void.
+// At an exact contact patch, one-sided probes return engine traceA/traceB, preserving jumps.
+AdaptiveFieldViewBuild makeAdaptivePlateFieldView(
+    std::shared_ptr<const cryo::PlateSimResult> result, PlateFieldIdentity identity);
 
 } // namespace cryo::app

@@ -2,6 +2,7 @@
 // window_staging.cpp — bounded window-startup source and modifier policy.
 // ============================================================================================
 #include "window_staging.hpp"
+#include "window_startup.hpp"
 
 #include <fstream>
 #include <memory>
@@ -54,20 +55,8 @@ StartupSource selectSource(const Options& opts, int& count) {
 }
 
 bool loadDesign(cryo::app::AppState& app, const std::string& path, std::string& error) {
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    error = "cannot open design file: " + path;
-    return false;
-  }
-  std::ostringstream bytes;
-  bytes << file.rdbuf();
-  cryo::app::AppState::LoadResult loaded = app.loadDesign(bytes.str());
-  if (!loaded.ok) {
-    error = "design load: " + loaded.error;
-    return false;
-  }
-  error.clear();
-  return true;
+  WindowDocumentSession session;
+  return openWindowDesign(app,session,path,error);
 }
 
 bool stageDemo(cryo::app::AppState& app, const std::string& id, std::string& error) {
@@ -146,19 +135,22 @@ WindowStagingResult stageWindowStartup(cryo::app::AppState& app, const Options& 
       result.notices.push_back("load-demo: staged '" + opts.loadDemo +
                                "' on the Builder view");
       break;
-    case StartupSource::Open:
-      if (!loadDesign(app, opts.openPath, error)) {
+    case StartupSource::Open: {
+      WindowDocumentSession session;
+      if (!openWindowDesign(app,session, opts.openPath, error)) {
         return failure("open: " + error);
       }
       if (!opts.meshPath.empty() && !importStlIntoApp(app, opts.meshPath, error)) {
         return failure("open: mesh: " + error);
       }
+      result.activeDocumentPath=session.activeDocumentPath;
       app.setView(cryo::app::AppView::Builder);
       result.notices.push_back("open: staged '" + opts.openPath + "' on the Builder view");
       if (!opts.meshPath.empty()) {
         result.notices.push_back("open: imported mesh '" + opts.meshPath + "'");
       }
       break;
+    }
     case StartupSource::None: break;
   }
 

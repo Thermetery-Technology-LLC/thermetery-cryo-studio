@@ -109,6 +109,18 @@ int main() {
   auto removed = bodies; removed[0].regions.clear();
   check(!syncViewportEditSelection(s, sources, removed, 12) && !s.selected,
         "removed objects cannot leave a stale selection");
+  (void)beginViewportEditDrag(s,regionHit,sources,bodies,11);s.drag.reset();
+  check(viewportEditContextMatches(s,sources,bodies,11,11),
+        "context command remains attached to captured region identity and revision");
+  check(!viewportEditContextMatches(s,sources,bodies,11,12),
+        "external edit invalidates context before delete or numeric apply");
+  auto renamed=bodies;renamed[0].regions[0].id="replacement";
+  check(!viewportEditContextMatches(s,sources,renamed,11,11),
+        "context cannot retarget a replacement object at the same array index");
+  s.region.w=.000123456789;s.region.power=99;s.dirty=true;
+  check(discardViewportEditDraft(s,sources,bodies,11) && !s.dirty && !s.drag &&
+        s.region.w==bodies[0].regions[0].w && s.region.power==bodies[0].regions[0].power,
+        "context Close or Escape discards every uncommitted numeric draft");
   if (!failures) std::puts("viewport_edit_model_test: OK");
   return failures ? 1 : 0;
 }

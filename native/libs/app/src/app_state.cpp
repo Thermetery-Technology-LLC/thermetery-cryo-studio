@@ -28,6 +28,7 @@
 #include "cryo/app/loadmap.hpp"     // totalPlatePower, carrySideLoadsWithDatum
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
 #include "cryo/plate/design_lower.hpp"    // kSampleMeshName (the E12β pool presets' sentinel mesh)
+#include "cryo/plate/adaptive_plate.hpp"
 #include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
 #include "cryo/plate/stl.hpp"       // rotateMesh90/translateMesh/splitComponents (deriveImportedMesh)
 #include "cryo/plate/voxelize.hpp"  // voxelize (F10 load-path void-classification guard)
@@ -876,7 +877,7 @@ void copyPlateAuthoring(PlateLabState& target, const PlateLabState& source) {
   CRYO_COPY_PLATE_FIELD(material); CRYO_COPY_PLATE_FIELD(hCoolant);
   CRYO_COPY_PLATE_FIELD(tcoolantMode); CRYO_COPY_PLATE_FIELD(tcoolantManual);
   CRYO_COPY_PLATE_FIELD(wettedMode); CRYO_COPY_PLATE_FIELD(voxelSize);
-  CRYO_COPY_PLATE_FIELD(discretization);
+  CRYO_COPY_PLATE_FIELD(discretization); CRYO_COPY_PLATE_FIELD(creationMethodNotice);
   CRYO_COPY_PLATE_FIELD(load); CRYO_COPY_PLATE_FIELD(expectedMeshName);
   CRYO_COPY_PLATE_FIELD(channels); CRYO_COPY_PLATE_FIELD(floodLevel);
   CRYO_COPY_PLATE_FIELD(floodVaporH); CRYO_COPY_PLATE_FIELD(jet);
@@ -1060,12 +1061,15 @@ DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettin
 // left for the .cpp: material, wettedMode, load). doc_ starts as an empty new-design document
 // whose top-level shape mirrors serializeDesign so serializeDesign works before any load.
 // --------------------------------------------------------------------------------------------
-AppState::AppState() {
+AppState::AppState(PlateCreationPolicy creationPolicy) {
   // Composite plate defaults (header comments defer these to app_state.cpp).
   plate.material = PlateMaterial{"Copper", 390};
   plate.wettedMode = WettedMode::InternalChannels;
   plate.load =
       LoadMap{{HeatSourceRect{0.015, 0.015, 0.03, 0.03, 400, std::string("die")}}};
+
+  if(creationPolicy==PlateCreationPolicy::NativeQualifiedDefaults)
+    plate.discretization=DiscretizationSpec{1,DiscretizationMode::Adaptive,AdaptiveDiscretizationPolicy{}};
 
   // Empty new-design backing document, in serializeDesign's top-level key order so an
   // unedited store already serializes to a valid v5 design. version/app/nodes/edges/ambient/
@@ -1614,7 +1618,7 @@ bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const Triang
 // loadPlateDesignPreset (plateSlice.ts): seed mesh (via setPlateMesh — clears the stale result +
 // resets import state, one revision bump) then the plate config + channels-UI bath keys. Unknown
 // id ⇒ no-op (matches the web find-or-return).
-void AppState::loadPlateDesignPreset(const std::string& id) {
+void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy creationPolicy) {
   const std::vector<PlateDesignPreset>& presets = plateDesignPresets();
   const PlateDesignPreset* preset = nullptr;
   for (const PlateDesignPreset& p : presets) {
@@ -1638,7 +1642,8 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
                      preset->wbChX1, preset->wbChZ0, preset->wbChZ1)),
                  preset->meshName);
   }
-  plate.discretization.reset();  // presets are legacy Uniform, like the web preset adoption
+  plate.discretization.reset();  // legacy preset API keeps absence semantics
+  plate.creationMethodNotice.reset();
   plate.material = preset->material;
   plate.wettedMode = preset->wettedMode;
   plate.load = preset->load;
@@ -1705,6 +1710,18 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
     plate.channels.outlet = preset->chOutlet;
   }
 
+  if(creationPolicy==PlateCreationPolicy::NativeQualifiedDefaults) {
+    const auto input=plateInput();
+    const auto issue=input?cryo::plate::adaptivePlateCapabilityIssue(*input):
+        std::optional<std::string>("Template geometry is unresolved; review its physical assignments.");
+    if(issue) {
+      plate.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
+      plate.creationMethodNotice="This new template uses Uniform/manual: "+*issue;
+    } else {
+      plate.discretization=DiscretizationSpec{1,DiscretizationMode::Adaptive,AdaptiveDiscretizationPolicy{}};
+    }
+  }
+
   // F10 void-classification invariant, enforced in the LOAD path before any solve (regress#3):
   // the shipped presets classify EXACTLY one enclosed cavity at the current voxel size (dx ≤ 2 mm
   // is the supported range). If not — a coarser voxel, or a regressed generator/seal — refuse
@@ -1718,7 +1735,8 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   // sample plate's five bores are enclosed voids that carry no pool at all, so the "exactly one
   // cavity" test would fail on a rig that is perfectly correct. Its geometry is also not
   // parametric (the frozen procedural sample), so there is no generator to regress.
-  if (preset->wettedMode != WettedMode::FloodedPool && plate.mesh &&
+  if ((!plate.discretization || plate.discretization->mode==DiscretizationMode::Uniform) &&
+      preset->wettedMode != WettedMode::FloodedPool && plate.mesh &&
       !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
     constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
     auto r = std::make_shared<PlateSimResult>();
@@ -2088,8 +2106,11 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
   if (!started.has_value()) return std::nullopt;
   engineCoordinator = started->coordinator;
   plate.running = true;
+  plate.preparing = false;
   plate.progress = PlateProgress{std::nullopt, "starting"};
   activePlateInputRevision_ = plateInputRevision;
+  activePlateBackendToken_ = PlateBackendJobToken{started->token.generation, std::to_string(plateInputRevision)};
+  (void)plateBackendJob.begin(*activePlateBackendToken_);
   PlateResultPresentationProvenance provenance;
   provenance.loadSources = input->load.sources;
   if (input->channels.has_value()) {
@@ -2146,6 +2167,33 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
   return req;
 }
 
+std::optional<PlateRunRequest> AppState::beginPreparePlate() {
+  if (!plate.discretization || plate.discretization->mode != DiscretizationMode::Adaptive)
+    return std::nullopt;
+  auto request=beginRunPlate();
+  if(request) {plate.preparing=true;plate.progress=PlateProgress{std::nullopt,"preparing geometry and assignments"};}
+  return request;
+}
+bool AppState::finishPreparePlate(const EngineJobToken& token, PlatePreparationReport report) {
+  if (!plate.preparing || !ownsEngineJob(engineCoordinator,token)) return false;
+  const bool current=plateInputRevision==activePlateInputRevision_ &&
+      report.physicalRevision==std::to_string(activePlateInputRevision_);
+  if (current) {
+    plate.preparationReport=std::move(report);plate.preparationInputRevision=activePlateInputRevision_;
+    if (activePlateBackendToken_) {
+      if(plate.preparationReport->completion==PlateSolveCompletion::Completed)
+        (void)plateBackendJob.completePreparation(*activePlateBackendToken_,std::to_string(plateInputRevision));
+      else if(plate.preparationReport->completion==PlateSolveCompletion::Cancelled)
+        (void)plateBackendJob.cancel(*activePlateBackendToken_);
+      else (void)plateBackendJob.fail(*activePlateBackendToken_);
+    }
+  } else if(activePlateBackendToken_) (void)plateBackendJob.cancel(*activePlateBackendToken_);
+  plate.preparing=false;plate.running=false;plate.progress.reset();
+  engineCoordinator=finishEngineJob(engineCoordinator,token);
+  activePlatePresentationProvenance_.reset();activeLoopStationProvenance_.clear();
+  return current;
+}
+
 // E9/β (D-E9β-6, NATIVE-ONLY): the compiled cycle spec for a DYNAMIC-pool transient march —
 // the beginRunPlate coupled-routing condition minus solveFor AND minus the fromCycle source
 // requirement (a MANUAL pool pressure is the dynamic march's INITIAL CONDITION; the attached
@@ -2183,12 +2231,48 @@ std::optional<double> AppState::commandedChargeKgForColdLoop() const {
 // plateInputRevision must still match, so neither an old generation nor obsolete inputs can
 // overwrite current progress.
 void AppState::setPlateProgress(const EngineJobToken& token, std::optional<double> pct,
-                                const std::string& note) {
+                                const std::string& note, std::optional<PlateBackendJobPhase> phase) {
   if (!ownsEngineJob(engineCoordinator, token) ||
       plateInputRevision != activePlateInputRevision_) {
     return;
   }
   plate.progress = PlateProgress{pct, note};
+  if (phase && activePlateBackendToken_)
+    (void)plateBackendJob.advance(*activePlateBackendToken_, *phase, 0);
+}
+
+bool AppState::plateResultCurrent() const {
+  return plate.result && plate.result->ok && plate.resultInputRevision &&
+         *plate.resultInputRevision == plateInputRevision;
+}
+bool AppState::plateLoopResultCurrent() const {
+  return plate.loopResult && plate.loopResult->ok && plate.loopResultInputRevision &&
+         *plate.loopResultInputRevision == plateInputRevision;
+}
+bool AppState::cancelRunPlate(const EngineJobToken& token) {
+  if (token.kind != EngineJobKind::Plate || !ownsEngineJob(engineCoordinator, token)) return false;
+  if (activePlateBackendToken_) (void)plateBackendJob.cancel(*activePlateBackendToken_);
+  plate.running = false; plate.preparing = false; plate.progress.reset();
+  engineCoordinator = finishEngineJob(engineCoordinator, token);
+  activePlatePresentationProvenance_.reset(); activeLoopStationProvenance_.clear();
+  return true;
+}
+void AppState::completePlateBackendPublication(const EngineJobToken& token, const PlateSimResult* result) {
+  if (!activePlateBackendToken_) return;
+  const auto& backendToken = *activePlateBackendToken_;
+  if (plateInputRevision != activePlateInputRevision_) {
+    (void)plateBackendJob.cancel(backendToken); return;
+  }
+  if (!result || !result->ok) { (void)plateBackendJob.fail(backendToken); return; }
+  (void)plateBackendJob.advance(backendToken, PlateBackendJobPhase::Solving, 0);
+  (void)plateBackendJob.advance(backendToken, PlateBackendJobPhase::Checking, 0);
+  PlateFieldIdentity identity;
+  identity.method = result->adaptive ? PlateFieldMethod::Adaptive : PlateFieldMethod::Uniform;
+  identity.physicalRevision = backendToken.physicalRevision;
+  identity.topology = result->adaptive ? result->adaptive->meshFingerprint :
+      "uniform-revision:" + backendToken.physicalRevision;
+  identity.field = "temperature"; identity.run = std::to_string(token.generation);
+  (void)plateBackendJob.complete(backendToken, std::to_string(plateInputRevision), identity);
 }
 
 // finishRunPlate (plateSlice.ts success completion): the owner always clears running/progress
@@ -2198,7 +2282,14 @@ bool AppState::finishRunPlate(const EngineJobToken& token,
                               std::shared_ptr<const PlateSimResult> result) {
   if (!ownsEngineJob(engineCoordinator, token)) return false;
   const bool currentInput = plateInputRevision == activePlateInputRevision_;
+  completePlateBackendPublication(token, result.get());
   if (currentInput) {
+    plate.resultInputRevision = activePlateInputRevision_;
+    if (result && result->ok) {
+      plate.lastCompletedResult = result;
+      plate.lastCompletedProvenance = activePlatePresentationProvenance_;
+      plate.lastCompletedInputRevision = activePlateInputRevision_;
+    }
     plate.result = std::move(result);
     plate.resultPresentationProvenance = activePlatePresentationProvenance_;
     // E13/P2: a PLAIN plate run supersedes a loop run — clear the loop readout so the results
@@ -2234,7 +2325,9 @@ void AppState::failRunPlate(const EngineJobToken& token, const std::string& mess
   r->residual = kNaN;
   r->warnings = {};
   r->error = message;
+  completePlateBackendPublication(token, r.get());
   if (currentInput) {
+    plate.resultInputRevision = activePlateInputRevision_;
     plate.result = std::move(r);
     plate.resultPresentationProvenance = activePlatePresentationProvenance_;
     resetLoopResult();  // E13/P2: same supersede rule as finishRunPlate
@@ -2453,6 +2546,7 @@ std::optional<BathSpec> AppState::effectiveBathSpec() const {
 // mark stale. Channels path writes channel duty + ΔP; the v0.5 flooded-pool path (no channels)
 // writes totalPower + flooded:true + evapDP 0. Reason strings VERBATIM.
 AppState::ApplyResult AppState::applyPlateToLoop() {
+  if (plate.result && plate.result->ok && !plateResultCurrent()) return {false, "Retained plate result is stale or has no publication revision — run again before applying."};
   if (!(plate.result && plate.result->channels.has_value())) {
     // v0.5 (D-V5-5 δ, Lane E): a flooded-pool run carries no per-channel block, yet a converged
     // pool solve is still applicable — impose its total absorbed power on the coldplate node as a
@@ -2730,6 +2824,8 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
   plate.running = true;
   plate.progress = PlateProgress{std::nullopt, "starting"};
   activePlateInputRevision_ = plateInputRevision;
+  activePlateBackendToken_ = PlateBackendJobToken{started->token.generation, std::to_string(plateInputRevision)};
+  (void)plateBackendJob.begin(*activePlateBackendToken_);
 
   PlateLoopSpec spec;
   spec.inlet = *inlet;
@@ -2795,12 +2891,24 @@ bool AppState::finishRunPlateLoop(const EngineJobToken& token,
                                   std::shared_ptr<const PlateLoopResult> result) {
   if (!ownsEngineJob(engineCoordinator, token)) return false;
   const bool currentInput = plateInputRevision == activePlateInputRevision_;
+  completePlateBackendPublication(token, result && result->ok && loopStationAt(*result, 0) ?
+      &loopStationAt(*result, 0)->plate : nullptr);
   if (currentInput) {
+    plate.loopResultInputRevision = activePlateInputRevision_;
+    if (result && result->ok) {
+      plate.lastCompletedLoopResult = result;
+      plate.lastCompletedLoopInputRevision = activePlateInputRevision_;
+    }
     plate.loopResult = std::move(result);
     plate.loopStationProvenance = activeLoopStationProvenance_;
     plate.loopStationSelected =
         plate.loopResult ? hottestLoopStation(*plate.loopResult) : 0;
     aliasSelectedLoopStation();
+    if (plate.result && plate.result->ok) {
+      plate.lastCompletedResult = plate.result;
+      plate.lastCompletedProvenance = plate.resultPresentationProvenance;
+      plate.lastCompletedInputRevision = activePlateInputRevision_;
+    }
   }
   plate.running = false;
   plate.progress = std::nullopt;
@@ -2814,12 +2922,15 @@ bool AppState::finishRunPlateLoop(const EngineJobToken& token,
 // branches, ok=false, the message) published only for a current input revision.
 void AppState::failRunPlateLoop(const EngineJobToken& token, const std::string& message) {
   if (!ownsEngineJob(engineCoordinator, token)) return;
+  completePlateBackendPublication(token, nullptr);
   const bool currentInput = plateInputRevision == activePlateInputRevision_;
   if (currentInput) {
     auto r = std::make_shared<PlateLoopResult>();
     r->ok = false;
     r->error = message;
     plate.loopResult = std::move(r);
+    plate.loopResultInputRevision = activePlateInputRevision_;
+    plate.resultInputRevision.reset();
     plate.loopStationProvenance.clear();
     plate.loopStationSelected = 0;
     plate.result.reset();
@@ -2860,11 +2971,17 @@ void AppState::aliasSelectedLoopStation() {
     return;
   }
   plate.result = std::shared_ptr<const PlateSimResult>(plate.loopResult, &station->plate);
+  plate.resultInputRevision = plate.loopResultInputRevision;
   const std::size_t sel = static_cast<std::size_t>(plate.loopStationSelected);
   if (sel < plate.loopStationProvenance.size()) {
     plate.resultPresentationProvenance = plate.loopStationProvenance[sel];
   } else {
     plate.resultPresentationProvenance.reset();
+  }
+  if (plate.loopResult == plate.lastCompletedLoopResult && plate.result->ok) {
+    plate.lastCompletedResult = plate.result;
+    plate.lastCompletedProvenance = plate.resultPresentationProvenance;
+    plate.lastCompletedInputRevision = plate.lastCompletedLoopInputRevision;
   }
 }
 
@@ -2872,6 +2989,7 @@ void AppState::aliasSelectedLoopStation() {
 // node. A separate function from applyPlateToLoop (which stays textually untouched); the
 // cold-plate refusal strings are byte-verbatim from it.
 AppState::ApplyResult AppState::applyPlateLoopToLoop() {
+  if (plate.loopResult && plate.loopResult->ok && !plateLoopResultCurrent()) return {false, "Retained plate result is stale or has no publication revision — run again before applying."};
   if (!(plate.loopResult && plate.loopResult->ok)) {
     return {false, "No loop-of-plates result to apply — run the loop first."};
   }
@@ -2898,6 +3016,7 @@ AppState::ApplyResult AppState::applyPlateLoopToLoop() {
 // written (a refrigerant-side ΔP — the coolant ΔP belongs to the pump). A separate function from
 // the two DX apply paths above (textually untouched); the refusal strings follow their shape.
 AppState::ApplyResult AppState::applySecondaryLoopToEvaporator() {
+  if (plate.loopResult && plate.loopResult->ok && !plateLoopResultCurrent()) return {false, "Retained plate result is stale or has no publication revision — run again before applying."};
   if (!(plate.loopResult && plate.loopResult->ok && plate.loopResult->secondary.has_value())) {
     return {false, "No secondary-loop result to apply — run the loop with a sink first."};
   }
@@ -3037,6 +3156,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plate.floodVaporH = pv.floodVaporH.value_or(0.0);
   if (pv.voxelSize.has_value()) plate.voxelSize = *pv.voxelSize;
   plate.discretization = pv.discretization;  // absence clears stale adaptive state
+  plate.creationMethodNotice.reset();
   if (pv.load.has_value()) plate.load = *pv.load;
   // E8/α (D-E8-8): ihsBlock is a MODELED optional — the load is authoritative both ways (a
   // design without a slab CLEARS a stale one, mirror of the web designAdoption explicit assign).
@@ -3244,6 +3364,13 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   } else {
     plate.expectedMeshName = std::nullopt;
   }
+
+  plate.resultInputRevision.reset(); plate.loopResultInputRevision.reset();
+  plate.lastCompletedResult.reset(); plate.lastCompletedProvenance.reset();
+  plate.lastCompletedInputRevision.reset(); plate.lastCompletedLoopResult.reset();
+  plate.lastCompletedLoopInputRevision.reset();
+  plateBackendJob = PlateBackendJobModel{}; activePlateBackendToken_.reset();
+  plate.preparing=false;plate.preparationReport.reset();plate.preparationInputRevision.reset();
 
   // Adopt the opened document as the backing document.
   doc_ = std::move(df);

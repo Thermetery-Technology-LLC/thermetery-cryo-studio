@@ -8,6 +8,7 @@
 #pragma once
 
 #include <string>
+#include <optional>
 #include <vector>
 
 #include "window_startup_run.hpp"
@@ -23,6 +24,7 @@ struct Options;
 struct WindowStagingResult {
   bool ok{false};
   std::string error;
+  std::optional<std::string> activeDocumentPath;
   WindowStartupRun startupRun{WindowStartupRun::None};
   /// Complete stdout marker lines, without trailing newlines.
   std::vector<std::string> notices;
