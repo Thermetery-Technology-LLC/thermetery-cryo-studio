@@ -39,6 +39,7 @@ foreach(_s
     plate_material      # ControlsPanel material catalog/editor policy
     plate_geometry      # N7: src/ui/platelab/geometry.ts port (ported subset — see contract)
     plate_field_view    # E16 physical-coordinate field access, uniform adapter
+    plate_backend_contract # E16 structured preparation and revision-scoped jobs
     loadmap             # N7: LoadMapEditor.tsx non-rendering half (layout/drag/list/preset)
     voxel_advisor       # E14 (D-E14-24): pure recommendVoxelSize offer (native-only)
     plate_loop_config   # E13/P2 (D-E13-17): persisted plate.loop block + station instantiation (native-only)
@@ -100,7 +101,7 @@ if(CRYO_BUILD_TESTS)
   foreach(_t
       graph_types condenser_thermal units demos compile graph_io engine_coordinator app_state geometry_document project_file_io
       result_presentation plate_channel_context ph_scale
-      builder_layout builder_interaction plate_material plate_geometry plate_field_view loadmap
+      builder_layout builder_interaction plate_material plate_geometry plate_field_view plate_backend_contract loadmap
       voxel_advisor                     # E14 (D-E14-24)
       plate_loop_config body_material   # E13/P2 (native-only lanes; EXISTS-guarded)
       secondary_loop_config             # E15/M1 (D-E15-11): plate.loop.{fluid,lines,pump,sink}
