@@ -1,3 +1,10 @@
+> **Current-reading note:** This is a historical E1/E2 panel record, not the current validation
+> policy or an inventory of shipped features. The 2026-08-04 open-core / closed-native decision
+> retired cross-engine warning parity and byte-identical round trips as gates; per-engine
+> determinism and validation remain binding. WebGPU f32 preview remains deferred. See
+> [AGENTS.md](../../AGENTS.md), [scope status](../SCOPE-STATUS.md), and
+> [validation](../validation.md) for the current rules and status.
+>
 > **Provenance.** Authored 2026-07-05 by the E1/E2 design panel (panel seat 3 of 3; verified against
 > code at `C:\Users\Administrator\cryobench` 2026-07-05). Status: **adopted**, with the
 > panel-synthesis corrections listed in `docs/PLAN-E1-native.md` — the corrections are consistent

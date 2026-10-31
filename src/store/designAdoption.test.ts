@@ -335,7 +335,7 @@ describe('planDesignAdoption', () => {
   });
 
   it('E13 (D-E13-19): sourceBodies / interfaces / loop are load-authoritative BOTH ways (adopt by reference, absent clears)', () => {
-    // The two-die P1 fixture's arrays, inlined; the closed-source native app authors and executes
+    // The two-die P1 fixture's arrays, inlined; the native app authors and executes
     // these, the web only carries them. Siblings of `values` on ParsedPlateSection, so the spread
     // cannot carry them — the three explicit assignments are the only thing that does.
     const sourceBodies = [

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * generate-third-party-notices.mjs — aggregate third-party license TEXTS for the
- * packaged native release (docs/legal/license-posture.md §5, action 5).
+ * packaged native release (docs/legal/license-posture.md).
  *
  * Reads native/third_party/MANIFEST.json and emits one THIRD-PARTY-NOTICES.txt
  * containing, per entry: name / version / commit / SPDX id, followed by the
@@ -17,9 +17,8 @@
  * (scripts/native/release.ps1 step 4), where the CoolProp submodule tree is
  * always filled — a notices file with holes must never ship.
  *
- * Scope note: this covers the NATIVE package only. The web app is not
- * distributed outside Thermetery today; if the web bundle ever ships
- * externally, add an equivalent aggregation over the production npm tree.
+ * Scope note: this covers the native package. The web production dependency
+ * notices are generated separately by scripts/generate-web-notices.mjs.
  *
  * Usage:
  *   node scripts/generate-third-party-notices.mjs [--dir <root>] [--out <file>]
@@ -152,8 +151,7 @@ function main() {
     'Cryo Studio — Third-Party Notices',
     '=================================',
     '',
-    'Cryo Studio is proprietary software of Thermetery Technology LLC (see the',
-    'accompanying LICENSE.txt). It includes the third-party components listed',
+    'Cryo Studio includes the third-party components listed',
     'below, which remain governed by their own licenses. The full license text of',
     'each component is reproduced verbatim after its entry, as those licenses',
     'require.',

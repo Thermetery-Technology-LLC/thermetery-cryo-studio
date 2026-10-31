@@ -1155,3 +1155,12 @@ additional repeated CPU work during navigation. Physical framebuffer resolution 
 default. CPU headless rendering and thermal solver arithmetic remain unchanged. Architecture,
 failure handling and residency/performance gates are in `docs/design/native-plate-gpu-preview.md`;
 local results are appended to `docs/design/native-cad-status.md`.
+## Amendment 2026-10-31 — open-source web and native
+
+The owner has superseded the closed-native product decision: both implementations are open
+source. The 2026-08-04 retirement of cross-engine mirror discipline and the per-engine
+compatibility, determinism, validation and architecture rules remain in force. The owner confirmed Apache License 2.0 for both implementations; the project grant and
+copyright notice are in `LICENSE` and `NOTICE`. The remote root `LICENSE.txt` is retained
+and contains Apache HTTP Server notices. Third-party components retain their own licenses. The earlier web-only export
+and its proprietary boundary are historical, not the publication model for this repository.
+See `docs/legal/license-posture.md` for the current distribution and notice paths.

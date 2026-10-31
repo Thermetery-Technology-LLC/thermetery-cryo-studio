@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
+This file provides guidance to coding agents working in this repository.
 
 Cryo Studio: a refrigeration-system builder + steady-state cycle and transient thermal simulator
 (vapor-compression cycles via CoolProp, plus a voxel/FDM cold-plate solver for CAD-imported
@@ -9,8 +9,7 @@ implementations ship from this repo: the web app (Vite + React 19 + TS, `src/`) 
 C++20/Vulkan/ImGui app (`native/`). Architecture docs: `ARCHITECTURE.md` (v1 engine),
 `docs/ARCHITECTURE-v2.md` (workshop/line-loss, cross-cutting rules).
 
-`CLAUDE.md` (for Claude Code) is a byte-identical twin of this file below the header line — any
-edit here must be applied there too.
+`AGENTS.md` and `CLAUDE.md` are byte-identical below the header line; edits must update both.
 
 ## Commands
 
@@ -66,16 +65,13 @@ kill it to unblock the build, escalating as needed: `taskkill /IM cryostudio.exe
 `taskkill /F /IM cryostudio.exe` (or the POSIX equivalents up to `kill -9` / `sudo kill -9`).
 Any in-flight solve in that instance is lost, which is accepted.
 
-## Open core / closed native (the core thing to understand)
+## Open-source web and native implementations
 
-**Policy of record (2026-08-04, user decision — permanently supersedes the former two-engine
-mirror discipline).** The web TypeScript engine + app (`src/`) is the open-source core
-(open-sourcing imminent). The native app (`native/`) is and remains the closed-source product,
-shipping physics, performance work, and features on its own roadmap. The former mirror rules —
-physics lands web-first, 1:1 arithmetic transliteration into `native/libs/`, byte-verbatim UI
-panel twins, twin commits for mirrored files — are retired, as is the "native-only capability
-exception" machinery (native code no longer needs an exception to diverge). Ledger entry:
-`docs/PLAN-v2.md` Amendment 2026-08-04.
+**Policy of record (2026-10-31, user decision):** both the web app (`src/`) and the native app
+(`native/`) are open source. The prior closed-native policy is superseded. The two engines may
+continue to evolve independently: the former web-first physics, 1:1 transliteration, UI twin,
+and twin-commit rules remain retired, and native features need no exception to diverge. See the
+2026-10-31 amendment in `docs/PLAN-v2.md` and `docs/legal/license-posture.md`.
 
 What still binds (per-engine, not cross-engine):
 

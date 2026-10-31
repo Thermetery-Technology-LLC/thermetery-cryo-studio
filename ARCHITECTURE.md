@@ -1,7 +1,7 @@
 # Cryo Studio (formerly CryoBench) — Architecture
 
 > **Scope:** This file preserves the web-v1 architecture baseline. For the current shipped
-> product, open-core / closed-native boundary, and present scope, read
+> product, open-source implementations, and present scope, read
 > [README.md](README.md), [docs/ARCHITECTURE-v2.md](docs/ARCHITECTURE-v2.md), and
 > [docs/SCOPE-STATUS.md](docs/SCOPE-STATUS.md).
 
@@ -24,12 +24,12 @@ against spatially resolved heat loads.
 Unit conversion for display (°C, bar, g/s, mm, cm³/rev) happens ONLY in UI components via `src/ui/units.ts`.
 CoolProp PropsSI natively uses these SI units — never convert around it.
 
-## Module map & ownership
+## Module map
 
-Each module is owned by one agent. **Do not edit files outside your module.** Shared contract files
-(`src/engine/types.ts`, `src/engine/props/api.ts`, `src/engine/worker/protocol.ts`, `src/store/appStore.ts`,
-`src/ui/units.ts`) are read-only for module agents — if a contract is wrong/insufficient, note it in your
-final report instead of editing it. **Never run `npm install`** — all dependencies are preinstalled.
+The owner labels below record the original integration lanes, not permanent editing restrictions.
+Shared contracts require coordinated changes and appropriate validation; follow the current
+contributor instructions in [AGENTS.md](AGENTS.md). **Never run `npm install`** — dependencies
+are preinstalled in the development environment.
 
 | Path | Owner | Contents |
 |---|---|---|
@@ -49,15 +49,15 @@ final report instead of editing it. **Never run `npm install`** — all dependen
 | `src/ui/workshop/` | workshop agent | 3D workshop view: R3F scene, procedural part meshes, tube router, gizmos, live-physics HUD (v2) |
 | `src/data/partsdb/` | data agent | Parts-DB schema + validators + provenance (v2, M5; **schema/provenance only — no real data shipped**) |
 | `src/ui/units.ts` | contracts | SI ↔ display conversions |
-| `.github/workflows/ci.yml` + `scripts/check-bundle.mjs` | shell agent | CI (npm ci → typecheck → lint → test → build → bundle budgets) + workshop-chunk budget check (v2, M0/M5) |
+| `.github/workflows/ci.yml` + `scripts/check-bundle.mjs` | shell agent | Manually dispatched CI checks and workshop-chunk budget check; local gates are the record |
 | `src/engine/plate/channels/` | plate agent | E1 per-channel two-phase march (label/geodesic/satTable/correlations/march/flowSplit/hField/couple); march/split/couple/wall-flux are [F]-tier — see `docs/ARCHITECTURE-v2.md` §7 |
 | `src/engine/cycle/lineSegments.ts` | cycle agent | Distributed line-segment march (E2 Track B; [F], splices into the fixed two-pass) |
-| `src/engine/validation/` + `validation/` | validation lane | Parity gates, bench agreement harness, golden fixtures ([F] spec / [O] impl) |
-| `native/` | native agent | Closed C++20 + Vulkan + Dear ImGui product (workshop + CHT lab); reads web-authored v5 designs but owns its solver roadmap and gates — see `docs/ARCHITECTURE-v2.md` §0, §7–8 |
+| `src/engine/validation/` + `validation/` | validation lane | Tolerance comparisons, bench agreement harness, and web golden fixtures ([F] spec / [O] impl) |
+| `native/` | native agent | Open-source C++20 + Vulkan + Dear ImGui app (workshop + CHT lab); reads web-authored v5 designs but owns its solver roadmap and gates — see `docs/ARCHITECTURE-v2.md` §0, §7–8 |
 
-**Licensing and capability boundary (amended 2026-08-04).** The complete web app and TypeScript
-engine under `src/` are the designated open-source core. The native application under `native/`
-remains closed and may diverge. Solver knowledge still never lives in UI files. Cross-product
+**Licensing and capability boundary (amended 2026-10-31).** The web app and TypeScript engine
+under `src/` and the native application under `native/` are open source under Apache License 2.0.
+The implementations may evolve independently. Solver knowledge never lives in UI files. Cross-product
 obligations are limited to native read-compatibility with web-authored v5 designs and preservation
 of unknown document keys; determinism and golden gates are per engine. See
 `docs/ARCHITECTURE-v2.md` §0 for the policy of record.
