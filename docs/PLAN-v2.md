@@ -1125,3 +1125,19 @@ fluid, such as IPA, regular water, or custom fluid with set params."*
   in M4; the initial fluid library; standalone UA sink before the Builder binding.
 - **Preconditions recorded:** the CoolProp submodule is not checked out in this clone; the
   toolchain is at `C:\cryo-toolchain` (CLAUDE.md says `D:`); no Node on the box.
+
+## Amendment 2026-10-31 — E16 adaptive Cartesian backend direction
+
+The owner selected adaptive Cartesian discretization as the production direction, with an
+explicit Uniform/manual override retaining the existing voxel solver and user-selected size.
+The execution sketch is recorded in [PLAN-E16-kickoff.md](PLAN-E16-kickoff.md), decisions
+D-E16-1 through D-E16-14 and phases α through η. Implementation is not started; the
+native-first sequence and algorithm choices require the stated qualification gates.
+Status/evidence lives in [e16-adaptive-cartesian-status.md](design/e16-adaptive-cartesian-status.md).
+
+Existing designs with no new mode retain uniform execution and absent-field byte behavior.
+Physical assignments outlive meshes; changes from Adaptive to Uniform are explicit. Geometry,
+coarse/fine conservation and consistency, deterministic refinement, coolant exchange and
+fixed-mesh transient qualification are separate gates. STEP import and full CFD are not implied.
+Phase η establishes engineering readiness; a final UI adaptation audit and workflow acceptance
+must pass before the Adaptive default is promoted for supported new projects.
