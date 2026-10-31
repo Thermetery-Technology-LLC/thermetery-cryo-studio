@@ -522,7 +522,7 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
     }
   }
   Closure accepted;conduction::adaptive::DiffusionResult solidResult;
-  std::vector<std::vector<double>> raw;double qResidual=std::numeric_limits<double>::infinity();
+  std::vector<std::vector<double>> raw;double qResidual=std::numeric_limits<double>::infinity(),wallResidual=qResidual;
   bool converged=false;int iterations=0;
   const int maxOuter=std::clamp(spec.maxOuterIterations.value_or(30),2,30);
   for(int outer=0;outer<maxOuter;++outer) {
@@ -540,8 +540,14 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
       physical.diffusion.boundary[f]={conduction::adaptive::DiffusionBoundaryKind::Robin,reservoir[f]/conductance[f],conductance[f]/area};
     }
     auto solved=conduction::adaptive::solveDiffusion(physical.diffusion,cancel);
-    if(!solved.ok())reject(solved.status==conduction::adaptive::DiffusionStatus::Cancelled?AdaptiveChannelStatus::Cancelled:AdaptiveChannelStatus::Invalid,solved.message.c_str());
-    std::vector<std::vector<double>> nextRaw(count);double wallResidual=0;qResidual=0;
+    if(!solved.ok()) {
+      using S=conduction::adaptive::DiffusionStatus;
+      const char* code=solved.status==S::Cancelled?"E16_CANCELLED":
+          solved.status==S::BudgetExceeded || solved.status==S::AllocationFailed?"E16_RESOURCE_LIMIT":
+          solved.status==S::Invalid?"E16_PREPARATION_INVALID":"E16_SOLVE_FAILED";
+      return refusalResult(solved.message,code);
+    }
+    std::vector<std::vector<double>> nextRaw(count);wallResidual=0;qResidual=0;
     for(size_t i=0;i<count;++i) {
       const auto& g=geometry.channels[i];nextRaw[i].assign(Q[i].size(),0);
       for(size_t s=0;s<g.walls.size();++s) {
