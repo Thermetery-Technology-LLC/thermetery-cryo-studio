@@ -1,21 +1,22 @@
 # Cryo Studio (native app)
 
 The native Cryo Studio desktop application — a GLFW + Vulkan + Dear ImGui (docking) window that
-opens a cold-plate design, runs the conjugate-heat-transfer (CHT) solve, and renders the
-temperature field in 2D and 3D. It is the front end to the native CHT lab (`libs/plate`, N4) and
-shares the design-file format with the web builder.
+builds refrigeration systems, runs cycle and cold-plate simulations, and renders plate results.
+It reads web-authored v5 designs and preserves document sections it does not model. The native
+product has its own physics and feature roadmap.
 
 ## Where the executable is
 
-There is **no installer** — it's a from-source build artifact (the `build/` tree is git-ignored):
+The full app-dev build produces this executable (the `build/` tree is git-ignored):
 
 ```
-native/build/dev-w64devkit/apps/cryostudio/cryostudio.exe
+native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe
 ```
 
-It is **self-contained**: it imports only standard Windows system DLLs (`kernel32`, `user32`,
-`gdi32`, `shell32`, `ole32`, `msvcrt`) and loads `vulkan-1.dll` from the GPU driver at runtime. No
-mingw runtime DLLs, no PATH setup — you can double-click it or run it from any shell/any folder.
+The Windows executable needs no MinGW runtime DLLs or PATH setup. Vulkan is loaded from the
+driver at runtime. For a portable package, keep `shaders/compiled` beside the executable for GPU
+conduction; the build-tree executable can use its configured source-tree shader path. The local
+release script packages the executable and shaders together; see [the native build guide](../../README.md).
 
 ## Build
 
@@ -23,32 +24,27 @@ Uses the vendored toolchain at `D:\cryo-toolchain` (w64devkit GCC + CMake + Ninj
 not required locally. From `native/`:
 
 ```powershell
-$bin = "D:\cryo-toolchain\w64devkit\bin"; $env:Path = "$bin;$env:Path"
-
-# Configure once (E0 build — no CoolProp; channels-off designs only):
-cmake --preset dev-w64devkit
-# …or enable the E1 coupled solve (channels → CoolProp saturation table):
-cmake -S . -B build/dev-w64devkit -DCRYO_BUILD_COOLPROP=ON
-
-# Build just the app:
-cmake --build build/dev-w64devkit --target cryostudio
+$env:PATH = "D:\cryo-toolchain\w64devkit\bin;" + $env:PATH
+$env:CRYO_TOOLCHAIN_ROOT = "D:\cryo-toolchain"
+cmake --preset dev-w64devkit-full
+cmake --build build/dev-w64devkit-full --target cryostudio
 ```
 
-`CRYO_BUILD_COOLPROP=ON` links the props lane so a channels-enabled (E1) design can build its
-saturation table and run the coupled solve; without it the app still opens E1 designs but rejects
-the solve with a clear message (E0 designs always work).
+The full preset enables CoolProp, needed for cycle and fluid-property-dependent plate solves.
+Initialize its submodule recursively on a fresh clone as described in the native build guide.
+The lighter `dev-w64devkit` preset omits CoolProp for narrower library work.
 
 ## Run — interactive window
 
 Double-click the exe, or:
 
 ```powershell
-.\build\dev-w64devkit\apps\cryostudio\cryostudio.exe                         # empty Builder document
-.\build\dev-w64devkit\apps\cryostudio\cryostudio.exe --open my.design.json   # load a design
-.\build\dev-w64devkit\apps\cryostudio\cryostudio.exe --open my.design.json --mesh part.stl  # load + import STL
+.\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe                         # empty Builder document
+.\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open my.design.json   # load a design
+.\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open my.design.json --mesh part.stl  # load + import STL
 ```
 
-The four top-level views mirror the web app: **Builder**, **Workshop**, **Plate Lab**, and
+The four top-level views are: **Builder**, **Workshop**, **Plate Lab**, and
 **Results**. The window layout persists to `%APPDATA%\CryoStudio\imgui.ini`. File ▸ Open / Save
 uses native Win32 dialogs; saving preserves document sections that the app does not model.
 
@@ -84,8 +80,8 @@ validation replay; a positive `--cpu-threads` replaces the replay width.
 command, or transfer ownership to `runWindowedApp`. Headless precedence and execution live in
 `headless_dispatch` and `headless_runner`; GLFW/Vulkan/ImGui lifetime stays in `window_app`.
 Window-side worker transitions are isolated in `window_async_controller`, startup source policy in
-`window_staging`, and component enter/exit policy in `window_view_transition`. The mirrored
-`ui/view_registry` / web `viewRegistry.ts` pair owns stable view keys, labels, and dock titles.
+`window_staging`, and component enter/exit policy in `window_view_transition`. The native
+`ui/view_registry` owns stable view keys, labels, and dock titles.
 
 ## Run — scripting and verification
 
@@ -104,15 +100,20 @@ Vulkan/ImGui window, renders the requested number of frames, and then exits clea
 | `--save-roundtrip <in> <out>` | Self-test: open, save (doc-preserving + fresh), re-open, compare. |
 | `--credits` | Print the embedded third-party manifest. |
 | `--cpu-threads N` | CPU solver threads for this session/command; `0` = auto, range `0`–`256`. |
+| `--run-cycle` | Solve a cycle from `--open` or `--load-demo`; `--dump-results-json <path>` writes results. |
+| `--run-plate` | Solve the plate in an `--open` design; `--dump-plate-json <path>` writes results. |
+| `--run-plate-loop` | Solve the plate loop in an `--open` design; `--dump-plate-loop-json <path>` writes results. |
+| `--run-transient` | Run the transient in an `--open` design; `--dump-transient-json <path>` writes results. |
+| `--plate-backend cpu\|gpu` | Request a GPU backend for supported headless plate commands; unavailable GPU returns 125 (skip). |
 
-Example — render the R134a E1 design (needs a `CRYO_BUILD_COOLPROP=ON` build):
+Example — render the R134a E1 design from the repository root (requires the full build):
 
 ```powershell
-.\cryostudio.exe --open ..\..\..\..\validation\designs\plate-e1-sample-r134a.design.json --dump-3d e1.bmp
+.\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open .\validation\designs\plate-e1-sample-r134a.design.json --dump-3d e1.bmp
 ```
 
 ## Status
 
-See [`docs/design/e2-native-app-status.md`](../../../docs/design/e2-native-app-status.md) for the
-DONE / deferred breakdown (the E2E gate, E1 support, viz, and the remaining GPU-render / GPU-solve
-performance refinements).
+The [E2 status record](../../../docs/design/e2-native-app-status.md) documents that milestone,
+not the full current product. See the [project ledger](../../../docs/PLAN-v2.md) for later work
+and decisions.

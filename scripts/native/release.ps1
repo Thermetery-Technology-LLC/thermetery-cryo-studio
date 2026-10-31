@@ -17,8 +17,8 @@
     4. Packages releases/cryostudio-<version>-<sha7>/: cryostudio.exe + shaders/compiled
        (consumed via the exe-relative SPIR-V lookup, vk/context.cpp resolveSpvDir) +
        third-party MANIFEST + THIRD-PARTY-NOTICES.txt (aggregated verbatim license texts,
-       generate-third-party-notices.mjs — fail-closed) + LICENSE.txt (the proprietary
-       notice) + the gate ledgers + RELEASE.json, then zips it.
+       generate-third-party-notices.mjs — fail-closed) + the project LICENSE and NOTICE
+       + the gate ledgers + RELEASE.json, then zips it.
     5. DELETES the temp clone, then smokes the PACKAGED exe on a GPU plate solve — the baked
        SPIR-V default (an absolute path into the now-deleted clone) is gone, so exit 0 proves
        the exe-relative lookup carried the release. Exit 125 (GPU degraded) FAILS the lane on
@@ -153,12 +153,12 @@ Copy-Item (Join-Path $buildDir 'apps\cryostudio\cryostudio.exe') $pkg
 New-Item -ItemType Directory -Force (Join-Path $pkg 'shaders\compiled') | Out-Null
 Copy-Item (Join-Path $src 'native\shaders\compiled\*.spv') (Join-Path $pkg 'shaders\compiled')
 Copy-Item (Join-Path $src 'native\third_party\MANIFEST.json') (Join-Path $pkg 'THIRD-PARTY-MANIFEST.json')
-# License compliance for a package that may leave the building: the proprietary notice itself,
-# plus the aggregated VERBATIM third-party license texts (SPDX ids alone don't satisfy
+# Include the project license and aggregated VERBATIM third-party license texts (SPDX ids alone don't satisfy
 # MIT/BSD/Apache binary-distribution obligations; MPL entries get the 3.2(b) source pointer).
 # The generator FAILS CLOSED on any missing/empty license file — a notices file with holes
-# must never ship (docs/legal/license-posture.md section 5).
+# must never ship (docs/legal/license-posture.md).
 Copy-Item (Join-Path $src 'LICENSE') (Join-Path $pkg 'LICENSE.txt')
+Copy-Item (Join-Path $src 'NOTICE') (Join-Path $pkg 'NOTICE.txt')
 Step 'aggregating third-party license texts -> THIRD-PARTY-NOTICES.txt'
 node (Join-Path $src 'scripts\generate-third-party-notices.mjs') --dir $src --out (Join-Path $pkg 'THIRD-PARTY-NOTICES.txt')
 if ($LASTEXITCODE -ne 0) { Fail 'generate-third-party-notices failed (missing license text in the clone?)' }

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Historical web-only export tooling: its native disclosure boundary is superseded.
+// See docs/legal/license-posture.md before using; its pinned source snapshot is obsolete.
 /**
  * export-web-core.mjs — materialize the "Cryo Studio Web Core" open-source cut
  * from a source ref of the private monorepo, as a STANDALONE GIT REPOSITORY.

@@ -53,8 +53,8 @@ export interface ParsedPlateSection {
   /**
    * E13 (D-E13-19): the OPAQUE `plate.sourceBodies` / `plate.interfaces` / `plate.loop` subtrees
    * (3-D heat-source bodies, their contact interfaces, and the loop-of-plates card — all authored
-   * and executed ONLY by the closed-source native app). The same preserve-but-ignore contract as
-   * `transientRaw`: captured verbatim on parse, re-emitted at the closed-source native app's writer
+   * and executed ONLY by the native app). The same preserve-but-ignore contract as
+   * `transientRaw`: captured verbatim on parse, re-emitted at the native app's writer
    * key position (after `ihsBlock`, before `transient`) so a native → web → native trip is
    * content-preserving; the web engine NEVER interprets them. `undefined` ⇔ the key was absent
    * (pre-E13 designs stay byte-identical).
@@ -566,7 +566,7 @@ export interface DesignSavePlate {
   transientRaw?: PlateInputState['transientRaw'];
   /**
    * E13 (D-E13-19): the opaque native `sourceBodies` / `interfaces` / `loop` subtrees preserved
-   * through a load. Re-emitted at the closed-source native app's writer key positions (after
+   * through a load. Re-emitted at the native app's writer key positions (after
    * `ihsBlock`, before `transient`); `undefined` ⇒ no key (byte-identical).
    */
   sourceBodiesRaw?: PlateInputState['sourceBodiesRaw'];
@@ -617,7 +617,7 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
         load: snapshot.plate.load,
         // E8/α (D-E8-8): present-IFF a slab is set — absent keeps pre-E8 designs byte-identical.
         ihsBlock: snapshot.plate.ihsBlock,
-        // E13 (D-E13-19): the three opaque native-only blocks, re-emitted in the closed-source
+        // E13 (D-E13-19): the three opaque native-only blocks, re-emitted in the
         // native app's writer order (ihsBlock, sourceBodies, interfaces, loop, transient).
         // `undefined` is dropped by JSON.stringify ⇒ pre-E13 designs stay byte-identical. The web
         // NEVER interprets these — it carries them so a native → web → native trip preserves them.

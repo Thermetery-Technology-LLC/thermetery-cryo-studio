@@ -6,13 +6,13 @@ thermodynamic solve backed by CoolProp, and analyze cold plates / evaporators im
 (STL) against spatially resolved heat loads. Engine and store are strict SI; unit conversion is
 isolated to the presentation layer.
 
-The repository has an **open-core / closed-native** product boundary:
+The repository contains two open-source implementations:
 
-- **Web core** (`src/`) — the designated open-source surface (publication is imminent):
+- **Web app** (`src/`) —
   Vite + React 19 + TypeScript, zustand, React Flow, three.js. The 2D graph
-  builder, the 3D "workshop" scene, the cycle/plate solvers, and CoolProp (WASM) all run in a
-  Web Worker.
-- **Native product** (`native/`) — a closed-source C++20 / Vulkan / Dear ImGui Windows desktop
+  builder and 3D "workshop" scene run in the browser; cycle and plate solves use a Web Worker
+  with CoolProp (WASM).
+- **Native app** (`native/`) — a C++20 / Vulkan / Dear ImGui Windows desktop
   app (`cryostudio.exe`, Track C). It reads web-authored v5 design files but owns its physics,
   performance work, UI, and roadmap independently. It includes a Workshop 3D view, Builder
   canvas, Plate Lab, and Results view; see [`native/README.md`](native/README.md) and
@@ -37,17 +37,19 @@ policy and transitional legacy-gate rules live in `AGENTS.md` / `CLAUDE.md`.
   F3 full CFD, out of scope). F-numbers (physics fidelity) are distinct from E-numbers
   (execution epics below) despite sharing digits.
 - [`docs/PLAN-v2.md`](docs/PLAN-v2.md) — the dated planning ledger of record; per-epic kickoff
-  docs live alongside it (from `docs/PLAN-E1-native.md` through `docs/PLAN-E11-kickoff.md`) next to the
+  docs live alongside it (from `docs/PLAN-E1-native.md` through `docs/PLAN-E15-kickoff.md`) next to the
   version-milestone ledgers (`docs/PLAN-v0.4-batch.md`, `PLAN-v0.5-coupled.md`,
   `PLAN-v0.6-two-stage.md`), and command-verified status tables live under
   [`docs/design/`](docs/design/).
 
 ## Status
 
-The latest release is **[0.8.0](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f)** (commit `fbbb33f`). It includes the
-completed **E10** cap-tube suction-line heat-exchanger (SLHX) effectiveness model.
+As of 2026-10-30, the latest packaged release is **0.10.0** (`88a0354`); **0.11.0 E14
+Preview 1** (`ca4175e`) is also published as a pre-release. See the
+[scope status](docs/SCOPE-STATUS.md) for the current roadmap and the
+[release notes](docs/RELEASE-NOTES.md) for user-facing changes.
 
-All adopted execution epics are closed:
+The earlier execution epics E1–E5 and E7–E10 are closed:
 
 - **E1** — plate per-channel two-phase march (the F1 cold-plate).
 - **E2** — native app shell + CHT lab (`cryostudio.exe`, C++20 / Vulkan / Dear ImGui).
@@ -64,19 +66,18 @@ All adopted execution epics are closed:
   + film-boiling regime. Shipped across the **0.7.x** line.
 - **E10** — cap-tube SLHX effectiveness model: signed ε-NTU heat exchange, validated across
   the curated fluid set, visible native results, and explicit approximation / wet-suction
-  warnings. It shipped in **[0.8.0](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f)**. Licensed RP-948 access has since unblocked a
-  held-out UA′ recalibration, but no replacement constant has yet qualified.
+  warnings. Licensed RP-948 access has since unblocked a held-out UA′ recalibration, but no
+  replacement constant has yet qualified.
 
-**E6** is now a narrow proposal for **RP-948-qualified capillary characterization**. It remains an
-**unadopted, unimplemented product draft**, not an active execution milestone. Charge estimation
-and fault attribution are explicitly outside its claims; see the
-[scope ledger](docs/SCOPE-STATUS.md).
+Later work includes E12 jet-impingement CHF, E13 native source bodies and plate loops, and
+E14 3-D load placement. E14's M4/M6 completion remains subject to final acceptance. E6
+(RP-948-qualified capillary characterization), E11 (game layer), and E15 (secondary coolant
+loop) are proposals; see their kickoff and status records for their boundaries and evidence.
 
 Three release batches also landed on their own ledgers: **0.4.x** (correctness + 3D-view
 polish, pool-boiling burnout feasibility), **0.5.x** (coupled solve-for-power honoring loop
 capacity), and **0.6.0** (two-stage solve-for `p = \min(x, y)`). See `docs/PLAN-v2.md`, the
-per-epic status tables under [`docs/design/`](docs/design/), and the
-[0.8.0 release](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f) for release detail.
+per-epic status tables under [`docs/design/`](docs/design/), and the release notes for detail.
 
 ## Development
 
@@ -86,13 +87,14 @@ Web (repo root):
 npm test                      # vitest run (all)
 npm run typecheck             # tsc -b
 npm run lint                  # oxlint
-npm run goldens:check         # byte-compare all golden fixtures
+npm run goldens:check         # check golden fixtures (off-environment tolerance fallback)
 npm run goldens:gen           # regenerate goldens (refuses to overwrite without an engine-version bump)
+npm run gates:web             # typecheck, lint, tests, and golden check
 npm run dev                   # vite dev server
 npm run build                 # tsc -b && vite build
 ```
 
-`npm install` is pre-run — do not re-run it per-agent.
+Install the pinned dependencies with `npm ci` on a fresh checkout.
 
 Native — see [`native/README.md`](native/README.md) for the full build (the only local
 compiler on this box is w64devkit GCC; MSVC-only steps are CI-only) and
@@ -111,5 +113,7 @@ scripts/        Node build/CI helpers (goldens, bundle/license checks, bench val
 
 ## License
 
-Proprietary — see [`LICENSE`](LICENSE). No license is granted to use, copy, modify, or
-distribute this repository without prior written permission from the copyright holder.
+Cryo Studio's web and native implementations are licensed under [Apache License 2.0](LICENSE).
+See [NOTICE](NOTICE) and the [license posture](docs/legal/license-posture.md) for copyright and
+third-party licensing information. The retained [LICENSE.txt](LICENSE.txt) contains Apache HTTP
+Server notices and is not a list of Cryo Studio dependencies.
