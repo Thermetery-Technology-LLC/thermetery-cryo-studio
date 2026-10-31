@@ -25,6 +25,25 @@ void check(bool condition, const char* message) {
 }  // namespace
 
 int main() {
+  {  // E16: the comparison seam cannot hide a method/policy mismatch.
+    cryo::PlateSimInput input;
+    const auto legacy = cryostudio::canonicalPlateInputJson(input);
+    check(!legacy.contains("discretization"), "E16: legacy canonical input omits policy");
+    input.discretization = cryo::DiscretizationSpec{};
+    const auto uniform = cryostudio::canonicalPlateInputJson(input);
+    check(uniform["discretization"] == nlohmann::json({{"version", 1}, {"mode", "uniform"}}),
+          "E16: canonical input exposes explicit Uniform");
+    input.discretization->mode = cryo::DiscretizationMode::Adaptive;
+    input.discretization->adaptive = cryo::AdaptiveDiscretizationPolicy{};
+    const auto adaptive = cryostudio::canonicalPlateInputJson(input);
+    check(adaptive["discretization"]["mode"] == "adaptive" &&
+          adaptive["discretization"]["adaptive"]["maxCells"] == 600000 &&
+          adaptive["discretization"]["adaptive"]["minCellSize"] == 0.00025,
+          "E16: canonical input exposes complete SI Adaptive policy");
+    input.discretization.reset();
+    check(cryostudio::canonicalPlateInputJson(input) == legacy,
+          "E16: removing optional policy restores complete legacy canonical input");
+  }
   {
     cryo::PlateSimInput input;
     const nlohmann::json json = cryostudio::canonicalPlateInputJson(input);
@@ -75,6 +94,29 @@ int main() {
 
   {
     cryo::PlateSimResult result;
+    check(!cryostudio::canonicalPlateResultJson(result).contains("adaptive"),
+          "legacy canonical result omits adaptive field entirely");
+    auto field=std::make_shared<cryo::AdaptivePlateField>();
+    field->domainMin={0,0,0};field->domainMax={1,1,1};field->meshFingerprint="physical-test";
+    field->resolution=cryo::AdaptiveResolutionState::BudgetExhausted;
+    cryo::AdaptivePlateCell cell;cell.min={0,0,0};cell.max={1,1,1};cell.temperature=301;
+    cell.heatFlux=std::array<double,3>{1,2,3};field->cells.push_back(cell);
+    cryo::AdaptiveResolutionLevel level;level.pass=2;level.cells=1;level.maxIndicator=.3;level.markedCells=1;
+    field->levels.push_back(level);result.adaptive=field;
+    auto published=cryostudio::canonicalPlateResultJson(result);
+    check(published["adaptive"]["resolution"]=="budgetExhausted" &&
+          published["adaptive"]["cells"][0]["heatFlux"][2]==3 &&
+          published["adaptive"]["levels"][0]["markedCells"]==1 &&
+          !published["adaptive"]["levels"][0].contains("temperatureChange"),
+          "physical field, unmet target and optional level evidence export faithfully");
+    result.adaptive.reset();
+    field->transientFrame=cryo::AdaptiveTransientFrameIdentity{"run-a",3,.75};result.adaptive=field;
+    published=cryostudio::canonicalPlateResultJson(result);
+    check(published["adaptive"]["transientFrame"]["runFingerprint"]=="run-a" &&
+          published["adaptive"]["transientFrame"]["stepIndex"]==3 &&
+          published["adaptive"]["transientFrame"]["timeS"]==.75,
+          "real adaptive transient run/frame identity survives canonical export");
+    result.adaptive.reset();
     result.T = {std::numeric_limits<float>::quiet_NaN()};
     nlohmann::json json = cryostudio::canonicalPlateResultJson(result);
     check(json.at("error").is_null() && json.at("channels").is_null(),

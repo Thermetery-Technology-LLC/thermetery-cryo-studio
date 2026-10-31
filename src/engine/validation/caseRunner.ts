@@ -1,3 +1,4 @@
+import { assertWebPlateDiscretization } from '../plate/discretization';
 /**
  * Golden-case materialization + solve (M10.1 validation ledger, design §1.1–§1.3).
  *
@@ -140,6 +141,8 @@ export interface SupercriticalTableBuild {
 
 /** Plate input with mesh replaced by a generator reference (triangle soup never embedded). */
 export interface PlateCaseInput {
+  /** E16: retain authored method requests; unsupported modes must refuse before property work. */
+  discretization?: unknown;
   /**
    * `samplePlate` — the 5-bore reference plate. `samplePlateDetached` — the same
    * plate plus a fully detached solid island (no wetted face), the topology that
@@ -323,6 +326,7 @@ function satTableFromJson(j: SatTableJson): SatTable {
  * embedded in a case file, so the mesh always comes from a named generator.
  */
 function buildPlateInput(input: PlateCaseInput): PlateSimInput {
+  assertWebPlateDiscretization(input.discretization);
   const mesh =
     input.generator === 'bathPot'
       ? generateBathPot()
@@ -331,7 +335,7 @@ function buildPlateInput(input: PlateCaseInput): PlateSimInput {
         : input.generator === 'threadripperPlate'
           ? generateThreadripperPlate()
           : generateSamplePlate();
-  return {
+  const plateInput: PlateSimInput = {
     mesh,
     voxelSize: input.voxelSize,
     material: input.material,
@@ -351,6 +355,8 @@ function buildPlateInput(input: PlateCaseInput): PlateSimInput {
     ...(input.solveFor !== undefined ? { solveFor: input.solveFor } : {}),
     ...(input.ihsBlock !== undefined ? { ihsBlock: input.ihsBlock } : {}),
   };
+  if (input.discretization !== undefined) plateInput.discretization = input.discretization;
+  return plateInput;
 }
 
 function materializePlate(

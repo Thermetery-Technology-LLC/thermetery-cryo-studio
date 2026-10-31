@@ -53,6 +53,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -194,6 +195,7 @@ class GpuBackend final : public ConductionBackend {
   }
   const std::string& fallbackReason() const override { return fallbackReason_; }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return lastField_; }
+  std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution() override;
 
   const GpuSolveStats& lastStats() const { return stats_; }
   const CgContext& context() const { return *ctx_; }
@@ -405,6 +407,8 @@ class GpuBackend final : public ConductionBackend {
   /// rides in GpuSolveStats::mgLevels/mgLevelN, which is what the gates assert on.
   std::string degenerateNote_;
   GpuSolveStats stats_;
+  std::mutex adaptiveExecutionMutex_;
+  std::shared_ptr<adaptive::DiffusionExecutionBackend> adaptiveExecution_;
 };
 
 /// Try to stand up the GPU backend: OS-loader per-context dispatch (no volk — see context.hpp)

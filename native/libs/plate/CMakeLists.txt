@@ -31,6 +31,8 @@ add_library(cryo_plate STATIC
   src/stl.cpp
   src/sample.cpp
   src/voxelize.cpp
+  src/adaptive_geometry.cpp
+  src/adaptive_channels.cpp
   src/channels/geodesic.cpp
   src/channels/label.cpp
   # N4.2 physics
@@ -74,12 +76,16 @@ add_library(cryo_plate STATIC
   src/tec.cpp
   # N3.A full plate orchestrator (runPlateSim port)
   src/simulate.cpp
+  src/adaptive_plate.cpp
+  src/adaptive_pool.cpp
+  src/adaptive_rebind.cpp
   # E9 transient composition root and focused deterministic internal units.
   src/transient_profile_schedule.cpp
   src/transient_frames.cpp
   src/transient_pool_dynamics.cpp
   src/transient_step.cpp
   src/transient.cpp
+  src/adaptive_plate_transient.cpp
   # D-V5-1 solve-for FEASIBILITY policy, single-sourced (lifted from simulate.cpp anon ns)
   src/solve_for.cpp
   # N3.1 design → PlateSimInput lowering (store→worker port; consumes cryo_core DesignFile)
@@ -114,17 +120,42 @@ cryo_fp_strict(cryo_plate)
 # --------------------------------------------------------------------------------------------
 if(CRYO_BUILD_TESTS)
   set(_plate_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+  add_executable(plate_adaptive_publication_test tests/adaptive_publication_test.cpp)
+  target_link_libraries(plate_adaptive_publication_test PRIVATE cryo_plate)
+  cryo_target_warnings(plate_adaptive_publication_test)
+  cryo_fp_strict(plate_adaptive_publication_test)
+  add_test(NAME "plate::adaptive_publication" COMMAND plate_adaptive_publication_test)
+  set_tests_properties("plate::adaptive_publication" PROPERTIES LABELS "cpu;plate;adaptive")
+  add_executable(plate_adaptive_rebind_test tests/adaptive_rebind_test.cpp)
+  target_link_libraries(plate_adaptive_rebind_test PRIVATE cryo_plate)
+  cryo_target_warnings(plate_adaptive_rebind_test)
+  cryo_fp_strict(plate_adaptive_rebind_test)
+  add_test(NAME "plate::adaptive_rebind" COMMAND plate_adaptive_rebind_test)
+  set_tests_properties("plate::adaptive_rebind" PROPERTIES LABELS "cpu;plate;adaptive")
+  add_executable(plate_adaptive_pool_test tests/adaptive_pool_test.cpp)
+  target_link_libraries(plate_adaptive_pool_test PRIVATE cryo_plate)
+  cryo_target_warnings(plate_adaptive_pool_test)
+  cryo_fp_strict(plate_adaptive_pool_test)
+  add_test(NAME "plate::adaptive_pool" COMMAND plate_adaptive_pool_test)
+  set_tests_properties("plate::adaptive_pool" PROPERTIES LABELS "cpu;plate;adaptive")
+  add_executable(plate_adaptive_transient_test tests/adaptive_plate_transient_test.cpp)
+  target_link_libraries(plate_adaptive_transient_test PRIVATE cryo_plate)
+  cryo_target_warnings(plate_adaptive_transient_test)
+  cryo_fp_strict(plate_adaptive_transient_test)
+  add_test(NAME "plate::adaptive_transient" COMMAND plate_adaptive_transient_test)
+  set_tests_properties("plate::adaptive_transient" PROPERTIES LABELS "cpu;plate;adaptive")
+
 
   # name -> source file (module-family test binaries). Each real golden test is authored
   # independently of the port (the gate must not be gameable by the executor); a test is wired
   # only once its file exists, so the skeleton builds green before the gates land.
   foreach(_t
-      stl voxelize label geodesic
+      stl voxelize adaptive_geometry adaptive_channels label geodesic
       satTable correlations jet_chf wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design design_lower_coolant presets
       robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers
-      source_body component_body
+      source_body component_body discretization adaptive_plate
       heat_region load_face)   # E14 (EXISTS-guarded: lanes drop files without editing this list)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
@@ -133,6 +164,7 @@ if(CRYO_BUILD_TESTS)
     target_link_libraries(plate_${_t}_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
     target_include_directories(plate_${_t}_test PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/core/src"
       "${CMAKE_SOURCE_DIR}/libs/conduction/src")
     cryo_target_warnings(plate_${_t}_test)
     cryo_fp_strict(plate_${_t}_test)

@@ -27,6 +27,45 @@ int main() {
   using cryo::app::PlateMaterialKind;
   using cryo::app::TcoolantMode;
 
+  {
+    cryo::app::AppState state;
+    state.plate.voxelSize = 0.0017;
+    const auto legacy = plateDiscretizationPresentation(state.plate.discretization);
+    check(legacy.uniformControls && legacy.canSolve && !legacy.notice &&
+          std::string(legacy.label) == "Uniform/manual", "E16: absent policy displays legacy Uniform/manual");
+    check(!applyPlateDiscretizationMode(state.plate, cryo::DiscretizationMode::Uniform) &&
+          !state.plate.discretization, "E16: unchanged legacy Uniform does not invent a persisted key");
+    state.beginPlateEdit();
+    check(applyPlateDiscretizationMode(state.plate, cryo::DiscretizationMode::Adaptive),
+          "E16: method control explicitly authors Adaptive");
+    state.markPlateInputChanged();
+    check(state.commitPlateEdit() && state.plate.discretization &&
+          state.plate.discretization->adaptive && state.plate.voxelSize == 0.0017,
+          "E16: method edit persists default policy while retaining manual voxel size");
+    const auto unavailable = plateDiscretizationPresentation(state.plate.discretization);
+    check(unavailable.canSolve && !unavailable.uniformControls && unavailable.notice &&
+           unavailable.notice->find("CPU and Vulkan f64 GPU") != std::string::npos &&
+          unavailable.notice->find("three channel phases") != std::string::npos &&
+          unavailable.notice->find("Frozen pool/bath") != std::string::npos &&
+          unavailable.notice->find("TEC remains unsupported") != std::string::npos,
+           "E16: Adaptive discloses CPU/GPU execution and supported/unsupported compositions");
+    check(state.undoPlateEdit() && !state.plate.discretization && state.plate.voxelSize == 0.0017,
+          "E16: method control participates in normal undo");
+    check(state.redoPlateEdit() && state.plate.discretization &&
+          state.plate.discretization->mode == cryo::DiscretizationMode::Adaptive,
+          "E16: method redo restores authored Adaptive policy");
+    state.plate.discretization->adaptive->maxCells = 12345;
+    state.beginPlateEdit();
+    check(applyPlateDiscretizationMode(state.plate, cryo::DiscretizationMode::Uniform),
+          "E16: actual recovery action changes Adaptive to Uniform/manual");
+    state.markPlateInputChanged();
+    check(state.commitPlateEdit() && state.plate.discretization->adaptive->maxCells == 12345 &&
+          state.plate.voxelSize == 0.0017 && plateDiscretizationPresentation(state.plate.discretization).canSolve,
+          "E16: Uniform recovery retains inactive policy and manual size");
+    check(applyPlateDiscretizationMode(state.plate, cryo::DiscretizationMode::Adaptive) &&
+          state.plate.discretization->adaptive->maxCells == 12345,
+          "E16: switching back restores retained Adaptive policy without resetting defaults");
+  }
   check(std::string(meshUnitLabel(MeshUnit::Mm)) == "mm (typical CAD export)" &&
             meshUnitFactor(MeshUnit::Mm) == 0.001 && meshUnitFactor(MeshUnit::Inch) == 0.0254 &&
             meshUnitFactor(MeshUnit::M) == 1.0,

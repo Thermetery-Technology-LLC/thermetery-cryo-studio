@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "device": "AMD Radeon RX 9070 XT",
+  "compiler": {
+    "source": "KhronosGroup/glslang tag16.3.0",
+    "sourceArchiveSha256": "622c6c3b119421b9612a58b3e0376ca1e5e70ef2333980c2be47649763b41521",
+    "binarySha256": "827c4370bfdc795b6442f076300d9b5d63959317c79079913256b40d037bd715",
+    "canonicalFlags": [
+      "-V",
+      "--target-env",
+      "vulkan1.2"
+    ],
+    "existingSpirvUnchanged": true,
+    "allFreshByteMatches": 29
+  },
+  "manufacturedCsr": {
+    "unknowns": 257,
+    "iterationsDispatched": 80,
+    "trueResidual": 5.03973e-11,
+    "maxError": 4.55656e-11,
+    "cpuTolerance": 1e-07,
+    "noCpuFallbackAccepted": true,
+    "repeatedDeviceBytes": true,
+    "freshProcessDeviceBytes": true
+  },
+  "sourceBindings": [
+    {
+      "path": "native/libs/conduction/include/cryo/adaptive_gpu.hpp",
+      "sha256": "f4ddd3c4a8395e4824a43dbc21c8e11738cf967be7f3b7d93d4e79f2a6fe5b5b"
+    },
+    {
+      "path": "native/libs/conduction/src/adaptive_gpu.cpp",
+      "sha256": "63f538b8638acc43e452a6a7159624f6dff3e73a678854dfb11cd76b9ced2800"
+    },
+    {
+      "path": "native/libs/conduction/src/vk/csr_gpu.cpp",
+      "sha256": "50fcfdcf22ca3fdb524fc9fbbb4c6c9dbd4cf8374764e7c41683cd3862cb6e9c"
+    },
+    {
+      "path": "native/libs/conduction/src/vk/context.cpp",
+      "sha256": "1fe0736a0b4cc4091de5ab1451ed853a6a3e1752c129f532dfe5b80db912a8c1"
+    },
+    {
+      "path": "native/libs/conduction/src/vk/context.hpp",
+      "sha256": "42ea918270ff2b0de45069a0b4d847e5f3537b0a89b9c82bd86a60ca50e80bb4"
+    },
+    {
+      "path": "native/shaders/csr_matvec.comp",
+      "sha256": "e536630dff4e91c224d5771c216b6994c2350cd769381cfc92170f3f3e3e607b"
+    },
+    {
+      "path": "native/shaders/csr_scalar.comp",
+      "sha256": "488652b3ea63ce11b1a3193f0b378ead15879c3cbcedfd838abb2143f0abcd63"
+    },
+    {
+      "path": "native/shaders/compiled/csr_matvec.comp.spv",
+      "sha256": "298ade21252bef6d80bf246715ce7c173996d7c9b5e42f7e9289f30ba1a9fb62"
+    },
+    {
+      "path": "native/shaders/compiled/csr_scalar.comp.spv",
+      "sha256": "64f32eca3b656f45f011beae3c602f5a3a60402464e9ff95ea3e70fdba2e5d37"
+    },
+    {
+      "path": "native/libs/conduction/tests/gpu_adaptive_csr_test.cpp",
+      "sha256": "f6d2ea115abad34795a03123ddc4c7e9744420a186230d3adab34af2eedd52c2"
+    },
+    {
+      "path": "native/libs/conduction/tests/gpu_context_coexist_test.cpp",
+      "sha256": "64e0009b576f3bdf56da33f59dede99221ce1d09bb4c5daa9b7a07676429fefd"
+    }
+  ],
+  "qualificationLimits": [
+    "No adaptive GPU speedup or performance budget established by these correctness tests.",
+    "Full GPU gate battery, final combined regressions and live GUI GPU workflow remain integration acceptance work.",
+    "Determinism is per device; CPU/device equality is tolerance-based."
+  ],
+  "initialTests": {
+    "gpu::adaptive_csr": "passed",
+    "gpu::context_coexist": "passed",
+    "skipped": 0,
+    "secondsCombined": 0.38,
+    "log": "native/build/dev-w64devkit/e16-gpu-csr-tests.log",
+    "logSha256": "12c00c0435f3e4863b4d4894d3e8d32b2b51224ef0e02106c7de2b54f1bd4716"
+  },
+  "tests": {
+    "gpu::adaptive_csr": "passed",
+    "gpu::context_coexist": "passed",
+    "skipped": 0,
+    "secondsCombined": 0.39,
+    "log": "native/build/dev-w64devkit/e16-gpu-csr-final-audit-tests.log",
+    "logSha256": "4ae74f91a3d4f6977b06544c642fb9da4e206cfeeff10a78ee5918931ebf24e1",
+    "bothTargetsRelinkedAgainstFinalLibrary": true,
+    "concurrency": "Human interactive Vulkan window remained open and untouched; functional evidence only, not performance qualification."
+  },
+  "auditFollowup": {
+    "counterexample": {
+      "rowOffsets": [
+        0,
+        1
+      ],
+      "columns": [
+        0
+      ],
+      "values": [
+        1
+      ],
+      "rhs": [
+        1e-200
+      ],
+      "target": 1e-210
+    },
+    "risk": "Squared residual reductions can underflow and falsely accept zero; outer HMM host certificate already prevented physical publication.",
+    "fix": "Fixed block/tree std::hypot host norm; zero-device-norm/failed-host-audit refuses immediately without spending restart iterations.",
+    "regression": {
+      "status": "NotConverged",
+      "publishedFreeTemperature": false,
+      "iterations": 0,
+      "residual": 1e-200,
+      "actualGpuPassed": true
+    }
+  },
+  "underflowTests": {
+    "gpu::adaptive_csr": "passed",
+    "gpu::context_coexist": "passed",
+    "skipped": 0,
+    "secondsCombined": 0.36,
+    "log": "native/build/dev-w64devkit/e16-gpu-csr-underflow-tests.log",
+    "logSha256": "5e5dac1569863b67ec91fefb631b166f520edbb01346a552f8f1cca6a34a47cf",
+    "concurrency": "Human interactive Vulkan window remained open and untouched; functional evidence only, not performance qualification."
+  },
+  "workingBufferAdmission": {
+    "capBytes": 536870912,
+    "sharedEstimateBeforeDiagonalAndContext": true,
+    "regression": {
+      "callerOwnedValidDiagonalUnknowns": 4500000,
+      "status": "AllocationFailed",
+      "publishedFreeTemperature": false,
+      "deviceNameEmpty": true,
+      "actualGpuTestPassed": true
+    }
+  },
+  "testBinaries": [
+    {
+      "path": "native/build/dev-w64devkit/libs/conduction/gpu_adaptive_csr_test.exe",
+      "sha256": "dabefe1c3dc2820d71120393b91960ab4eefad24116ac5b24e520ce964dd55cd"
+    },
+    {
+      "path": "native/build/dev-w64devkit/libs/conduction/gpu_context_coexist_test.exe",
+      "sha256": "1cca28f275f6db6532031e290ad9ec81217962a2342d17f766822ca30de133b2"
+    }
+  ]
+}

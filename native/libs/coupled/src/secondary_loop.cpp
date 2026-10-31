@@ -62,6 +62,7 @@
 #include "cryo/cycle/hx.hpp"                                 // hxHeatFlow (the shipped ε-NTU)
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"  // LiquidInterp
 #include "cryo/plate/simulate.hpp"                          // simulatePlate
+#include "cryo/coupled/adaptive_station.hpp"
 #include "secondary_lines.hpp"
 
 namespace cryo::coupled {
@@ -1008,6 +1009,7 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
                                            const PlateLoopProgressFn& onProgress,
                                            const PlateLoopCancelFn& shouldCancel,
                                            const CycleSinkEvaluator& cycleSink) {
+  if (auto refusal = plateLoopDiscretizationRefusal(spec)) return std::move(*refusal);
   if (!spec.secondary.has_value()) {
     // Not a secondary spec: the shipped orchestration (the dispatch in plate_loop.cpp is the
     // production door; this arm only keeps the function total).
@@ -1173,10 +1175,7 @@ cryo::PlateLoopResult runSecondaryLoop(const cryo::PlateLoopSpec& spec,
                                        cryo::conduction::ConductionBackend* backend,
                                        const PlateLoopProgressFn& onProgress,
                                        const PlateLoopCancelFn& shouldCancel) {
-  const PlateLoopStationEvaluator evaluate =
-      [backend](const cryo::PlateSimInput& stationInput, const cryo::PlateLoopTables& t) {
-        return cryo::plate::simulatePlate(stationInput, t.sat, backend, {}, t.liquid);
-      };
+  const PlateLoopStationEvaluator evaluate = makeFixedMeshPlateStationEvaluator(spec,backend,shouldCancel);
   return runSecondaryLoopWith(spec, tables, evaluate, onProgress, shouldCancel);
 }
 
@@ -1186,6 +1185,7 @@ cryo::PlateLoopResult runSecondaryLoop(const cryo::PlateLoopSpec& spec,
                                        cryo::conduction::ConductionBackend* backend,
                                        const PlateLoopProgressFn& onProgress,
                                        const PlateLoopCancelFn& shouldCancel) {
+  if (auto refusal = plateLoopDiscretizationRefusal(spec)) return std::move(*refusal);
   // E15/M3 (D-E15-10): the exactly-one-absorber rule — a cold loop that compiles to a DX cold
   // plate (imposedLoad) cannot be the loop's sink. Refused HERE, before any table read or solve
   // (`secondary` absent, plateSolves 0).
@@ -1201,10 +1201,7 @@ cryo::PlateLoopResult runSecondaryLoop(const cryo::PlateLoopSpec& spec,
     r.plateSolves = 0;
     return r;
   }
-  const PlateLoopStationEvaluator evaluate =
-      [backend](const cryo::PlateSimInput& stationInput, const cryo::PlateLoopTables& t) {
-        return cryo::plate::simulatePlate(stationInput, t.sat, backend, {}, t.liquid);
-      };
+  const PlateLoopStationEvaluator evaluate = makeFixedMeshPlateStationEvaluator(spec,backend,shouldCancel);
   const CycleSinkEvaluator cycleSink = makeCycleSinkEvaluator(cycleSpec, props);
   return runSecondaryLoopWith(spec, tables, evaluate, onProgress, shouldCancel, cycleSink);
 }

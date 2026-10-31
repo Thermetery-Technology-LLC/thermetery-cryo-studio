@@ -315,6 +315,20 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // default emits none of them (absent ⇒ byte-identical). The two FREEZE codes are registered
       // here at M0 (D-E15-3 names them for the M1 loop guard; BELOW_FREEZE already fires at the
       // single-phase prep when the inlet sits at or below the table's freezing point).
+      {"E16_DISCRETIZATION_INVALID", {kCrit}, "native discretization validation"},
+      {"E16_ADAPTIVE_FIXED_MESH", {kInfo}, "native coupled fixed-mesh runtime cache"},
+      {"E16_ADAPTIVE_UNAVAILABLE", {kCrit}, "native adaptive capability guard"},
+      {"E16_PREPARATION_INVALID", {kCrit}, "native adaptive physical input validation"},
+      {"E16_GEOMETRY_INVALID", {kCrit}, "native adaptive geometry validation"},
+      {"E16_GEOMETRY_UNRESOLVED", {kCrit}, "native adaptive topology refusal"},
+      {"E16_ASSIGNMENT_INVALID", {kCrit}, "native adaptive physical assignments"},
+      {"E16_ASSIGNMENT_UNRESOLVED", {kCrit}, "native adaptive physical association refusal"},
+      {"E16_RESOURCE_LIMIT", {kCrit}, "native adaptive deterministic resource budget"},
+      {"E16_CANCELLED", {kCrit}, "native adaptive cancelled preparation or execution"},
+      {"E16_SOLVE_FAILED", {kCrit}, "native adaptive diffusion refusal"},
+      {"E16_FIELD_INVALID", {kCrit}, "native adaptive field publication validation"},
+      {"E16_RESOLUTION_UNMET", {kWarn}, "native adaptive unmet inter-level target"},
+      {"E16_GPU_CPU_FALLBACK", {kWarn}, "native adaptive GPU execution fallback"},
       {"COOLANT_TABLE_CEILING", {kWarn}, "native solver_thread.cpp"},          // dome-less table: wall above the validity ceiling (replaces SP_BOILING_ONSET)
       {"COOLANT_FREEZE_MARGIN", {kWarn}, "native coupled/secondary_loop.cpp"}, // E15/M1: the coldest loop state within 5 K of freezeT
       {"COOLANT_BELOW_FREEZE", {kCrit}, "native solver_thread.cpp"},           // inlet (prep) / setpoint or coldest loop state (secondary_loop.cpp) at or below freezeT: refuse

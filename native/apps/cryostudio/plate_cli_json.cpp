@@ -18,6 +18,7 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
   nlohmann::json json;
   json["mesh"] = {{"positions", input.mesh.positions}};
   json["voxelSize"] = input.voxelSize;
+  if (input.discretization) json["discretization"] = *input.discretization;
   json["material"] = input.material;
   json["hCoolant"] = input.hCoolant;
   json["Tcoolant"] = input.Tcoolant;
@@ -162,6 +163,74 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
 nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
   nlohmann::json json;
   json["ok"] = result.ok;
+  if (result.adaptive) {
+    const auto& field = *result.adaptive;
+    const auto resolutionName = [](cryo::AdaptiveResolutionState state) {
+      switch (state) {
+        case cryo::AdaptiveResolutionState::NotChecked: return "notChecked";
+        case cryo::AdaptiveResolutionState::TargetMet: return "targetMet";
+        case cryo::AdaptiveResolutionState::BudgetExhausted: return "budgetExhausted";
+        case cryo::AdaptiveResolutionState::Unresolved: return "unresolved";
+        case cryo::AdaptiveResolutionState::Cancelled: return "cancelled";
+      }
+      return "unresolved";
+    };
+    const auto patchName = [](cryo::AdaptivePatchKind kind) {
+      switch (kind) {
+        case cryo::AdaptivePatchKind::Adiabatic: return "adiabatic";
+        case cryo::AdaptivePatchKind::Coolant: return "coolant";
+        case cryo::AdaptivePatchKind::Ambient: return "ambient";
+        case cryo::AdaptivePatchKind::Source: return "source";
+        case cryo::AdaptivePatchKind::Contact: return "contact";
+      }
+      return "adiabatic";
+    };
+    const auto& policy = field.requestedPolicy;
+    nlohmann::json adaptive{{"version", field.version}, {"algorithmVersion", field.algorithmVersion},
+        {"domainMin", field.domainMin}, {"domainMax", field.domainMax},
+        {"meshFingerprint", field.meshFingerprint}, {"physicalFingerprint", field.physicalFingerprint},
+        {"minCellSize", field.minCellSize}, {"maxCellSize", field.maxCellSize}, {"dofs", field.dofs},
+        {"resolution", resolutionName(field.resolution)},
+        {"resolutionReason", field.resolutionReason}, {"executionBackend",field.executionBackend},
+        {"requestedPolicy", {{"minCellSize", policy.minCellSize}, {"maxCellSize", policy.maxCellSize},
+            {"maxCells", policy.maxCells}, {"maxRefinementPasses", policy.maxRefinementPasses},
+            {"temperatureTolerance", policy.temperatureTolerance}}}};
+    if(field.executionDevice)adaptive["executionDevice"]=*field.executionDevice;
+    if(field.executionFallbackReason)adaptive["executionFallbackReason"]=*field.executionFallbackReason;
+    adaptive["cells"] = nlohmann::json::array();
+    for (const auto& cell : field.cells) {
+      nlohmann::json entry{{"min", cell.min}, {"max", cell.max}, {"temperature", cell.temperature},
+                          {"excluded", cell.excluded}, {"bodyId", cell.bodyId}};
+      if (cell.heatFlux) entry["heatFlux"] = *cell.heatFlux;
+      adaptive["cells"].push_back(std::move(entry));
+    }
+    adaptive["patches"] = nlohmann::json::array();
+    for (const auto& patch : field.patches) {
+      nlohmann::json entry{{"a", patch.a}, {"b", patch.b}, {"axis", patch.axis},
+          {"direction", patch.direction}, {"min", patch.min}, {"max", patch.max}, {"area", patch.area},
+          {"traceA", patch.traceA}, {"traceB", patch.traceB}, {"heatRateA", patch.heatRateA},
+          {"heatRateB", patch.heatRateB}, {"kind", patchName(patch.kind)}, {"entityId", patch.entityId},
+          {"channel", patch.channel}, {"bin", patch.bin}};
+      if(patch.exchangeArea)entry["exchangeArea"]=*patch.exchangeArea;
+      adaptive["patches"].push_back(std::move(entry));
+    }
+    adaptive["levels"] = nlohmann::json::array();
+    if(field.transientFrame) {
+      const auto& frame=*field.transientFrame;
+      adaptive["transientFrame"]={{"runFingerprint",frame.runFingerprint},
+          {"stepIndex",frame.stepIndex},{"timeS",frame.timeS}};
+    }
+    for (const auto& level : field.levels) {
+      nlohmann::json entry{{"pass", level.pass}, {"cells", level.cells}, {"dofs", level.dofs},
+          {"Tmax", level.Tmax}, {"TbaseAvg", level.TbaseAvg}, {"Qout", level.Qout},
+          {"meshFingerprint", level.meshFingerprint}, {"maxIndicator", level.maxIndicator},
+          {"markedCells", level.markedCells}, {"topologyIdentity",level.topologyIdentity},
+          {"wettedArea",level.wettedArea}, {"temperatures",level.temperatures}};
+      if (level.temperatureChange) entry["temperatureChange"] = *level.temperatureChange;
+      adaptive["levels"].push_back(std::move(entry));
+    }
+    json["adaptive"] = std::move(adaptive);
+  }
   json["grid"] = result.grid;
   json["solid"] = result.solid;
   json["T"] = result.T;

@@ -53,6 +53,7 @@
 #include <vector>
 
 #include "cryo/app/engine_coordinator.hpp"
+#include "cryo/app/plate_backend_contract.hpp"
 #include "cryo/conduction.hpp"  // ConductionBackend + BackendPreference (D-N6 factory)
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/transient.hpp"  // E9/α: TransientInput/TransientSpec/TransientResult/runTransient
@@ -154,7 +155,8 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
 //     TwoPhase ⇒ prepareChannelsRun (the two-phase SatTable).
 //   * otherwise ⇒ prepareFloodedRun (the pool SatTable; pass-through when not a resolved pool).
 // The result carries WHICHEVER table the phase produced; the caller passes all three slots into
-// simulatePlate (at most one is engaged). NEVER throws.
+// simulatePlate (at most one is engaged). Invalid/unavailable discretization refuses before
+// property queries with an E16 critical warning; the caller returns that refusal. NEVER throws.
 struct PlatePrepResult {
   cryo::PlateSimInput input;
   std::optional<cryo::SatTable> table;                  ///< two-phase / flooded path.
@@ -183,7 +185,8 @@ void remapCoolantWarnings(const PlatePrepResult& prep, std::vector<cryo::SimWarn
 //   * SinglePhase ⇒ buildAppLiquidPropTable over [T_in, T_in + max(10, 1.5·ΔT_est)] where the
 //     ΔT estimate is widened by the BRANCH COUNT (at the equal split the whole longest chain
 //     must fit the table, not one plate's rise), then inlet.enthalpy = table->h.front().
-// Every refusal is a critical LOOP_TABLE_MISSING with ok = false. NEVER throws.
+// Property refusal is critical LOOP_TABLE_MISSING; method/schema refusal uses an E16 critical
+// warning before querying props. Every refusal sets ok = false. NEVER throws.
 struct PlateLoopPrepResult {
   cryo::PlateLoopSpec spec;                  ///< inlet.enthalpy resolved; stations untouched.
   cryo::PlateLoopTables tables;
@@ -207,12 +210,22 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
 void remapLoopCoolantWarnings(const PlateLoopPrepResult& prep, cryo::PlateLoopResult& result);
 #endif  // CRYO_HAVE_COOLPROP
 
+cryo::app::PlatePreparationReport preparePlateReport(const cryo::PlateSimInput&,
+    const std::string& physicalRevision, const std::function<bool()>& cancelled = {});
+
 class SolverThread {
  public:
   SolverThread();
   ~SolverThread();
   SolverThread(const SolverThread&) = delete;
   SolverThread& operator=(const SolverThread&) = delete;
+
+  struct PreparationDone {
+    cryo::app::PlatePreparationReport report;
+    cryo::app::EngineJobToken token;
+  };
+  void submitPlatePreparation(cryo::PlateSimInput, cryo::app::EngineJobToken, std::string physicalRevision);
+  std::optional<PreparationDone> takePlatePreparationResult();
 
   // -- legacy explicit-sat-table plate mailbox (N3.3) -----------------------------------------
   // Submit a plate job (UI thread). Coalescing: replaces any not-yet-started pending plate job.
@@ -244,6 +257,10 @@ class SolverThread {
   // Poll (UI thread): the most recently finished plate-auto solve since the last call. Reuses
   // the Done shape (result + ownership token).
   std::optional<Done> takePlateAutoResult();
+  // Cancels publication of exactly a known queued/captured plate generation. Running atomic
+  // solver work may finish; an old/unknown token cannot cancel a later job. UI also releases
+  // its claim with AppState::cancelRunPlate. Untokened legacy jobs are unaffected.
+  bool requestPlateCancel(const cryo::app::EngineJobToken& token);
 
   // -- coupled solve-for-power mailbox (v0.5, D-V5-1) — beside the plate-auto mailbox ----------
   // Submit a coupled plate job: the worker runs cryo::coupled::runCoupledPlate, which owns the
@@ -345,6 +362,7 @@ class SolverThread {
     int64_t stepIndex{-1};
     std::shared_ptr<const std::vector<double>> field;  ///< empty ⇒ no keyframe / no last run.
     std::optional<cryo::app::EngineJobToken> token;
+    std::shared_ptr<const cryo::PlateSimResult> adaptiveResult; // physical adaptive frame, never field surrogate
   };
   // Poll (UI thread): the most recently finished scrub re-march since the last call, or nullopt.
   std::optional<ScrubDone> takeScrubResult();
@@ -384,6 +402,7 @@ class SolverThread {
     std::optional<double> pct;  ///< nullopt = unknown/indeterminate.
     std::string note;
     std::optional<cryo::app::EngineJobToken> token;
+    std::optional<cryo::app::PlateBackendJobPhase> phase{};
   };
   /// One coherent copy of the last callback and the job generation that emitted it.
   ProgressSnapshot progressSnapshot() const;
@@ -436,7 +455,7 @@ class SolverThread {
   cryo::conduction::ConductionBackend* conductionBackend();
   // Re-publish engineDesc_ after a job completes (worker only) — describe() is per-solve-dynamic
   // on the GPU engine (mid-session degradation must reach the UI disclosure line).
-  void publishEngineDesc();
+  void publishEngineDesc(const cryo::PlateSimResult* completed = nullptr, bool adaptiveRequested = false);
   // Lazily create the thread-confined props backend on the worker thread. Returns nullptr when
   // built without CoolProp. Called ONLY from run().
   cryo::PropsAPI* props();
@@ -446,15 +465,28 @@ class SolverThread {
   // worker owns BOTH backends and never uses this one for anything else. Called ONLY from run().
   cryo::PropsAPI* auxProps();
   void publishProgress(std::optional<double> pct, std::string note,
-                       std::optional<cryo::app::EngineJobToken> token);
+                       std::optional<cryo::app::EngineJobToken> token,
+                       std::optional<cryo::app::PlateBackendJobPhase> phase = std::nullopt);
+  void trackPlateTokenLocked(std::optional<cryo::app::EngineJobToken> oldPending,
+                             std::optional<cryo::app::EngineJobToken> next);
+  bool finishPlateTokenLocked(std::optional<cryo::app::EngineJobToken> token);
+  bool admitPlateToken(std::optional<cryo::app::EngineJobToken> token);
+  bool plateCancellationRequested(std::optional<cryo::app::EngineJobToken> token) const;
 
   std::thread worker_;
   mutable std::mutex m_;  // guards BOTH mailboxes + BOTH done slots + the boot flags
   std::condition_variable cv_;
   bool stop_{false};
+  std::vector<cryo::app::EngineJobToken> knownPlateTokens_;
+  std::vector<cryo::app::EngineJobToken> cancelledPlateTokens_;
 
   // Legacy explicit-sat-table mailbox; optional token fields tag ownership without changing solve data.
   bool hasJob_{false};
+  bool hasPreparationJob_{false};
+  cryo::PlateSimInput pendingPreparationInput_;
+  std::optional<cryo::app::EngineJobToken> pendingPreparationToken_;
+  std::string pendingPreparationRevision_;
+  std::optional<PreparationDone> donePreparation_;
   cryo::PlateSimInput pendingInput_;
   std::optional<cryo::SatTable> pendingTable_;
   std::optional<cryo::app::EngineJobToken> pendingToken_;
@@ -523,6 +555,7 @@ class SolverThread {
   bool hasScrubResult_{false};
   int64_t doneScrubStep_{-1};
   std::shared_ptr<const std::vector<double>> doneScrubField_;
+  std::shared_ptr<const cryo::PlateSimResult> doneScrubAdaptiveResult_;
   std::optional<cryo::app::EngineJobToken> doneScrubToken_;
   // Retained LAST transient run (worker-thread-only after a march completes) — the pure re-march
   // rebuilds the prep + frozen seed + schedule from (input, spec, table, result), so the scrub

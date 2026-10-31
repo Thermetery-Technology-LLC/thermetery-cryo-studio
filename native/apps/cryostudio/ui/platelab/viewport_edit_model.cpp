@@ -89,6 +89,23 @@ bool syncViewportEditSelection(ViewportEditState& s,
   return true;
 }
 
+bool viewportEditContextMatches(const ViewportEditState& state,
+    const std::vector<cryo::HeatSourceRect>& sources,const std::vector<cryo::SourceBodySpec>& bodies,
+    std::uint64_t captured,std::uint64_t current) {
+  if(captured!=current || state.revision!=captured || !state.selected)return false;
+  auto copy=state;
+  return syncViewportEditSelection(copy,sources,bodies,current);
+}
+
+bool discardViewportEditDraft(ViewportEditState& state,
+    const std::vector<cryo::HeatSourceRect>& sources,const std::vector<cryo::SourceBodySpec>& bodies,
+    std::uint64_t revision) {
+  if(!syncViewportEditSelection(state,sources,bodies,revision))return false;
+  if(state.selected->region)state.region=bodies[state.selected->bodyIndex].regions[state.selected->index];
+  else state.load=sources[state.selected->index];
+  state.drag.reset();state.dirty=false;state.message.clear();return true;
+}
+
 bool beginViewportEditDrag(ViewportEditState& s, const ViewportEditHit& hit,
     const std::vector<cryo::HeatSourceRect>& sources,
     const std::vector<cryo::SourceBodySpec>& bodies, std::uint64_t revision) {

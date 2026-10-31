@@ -9,6 +9,7 @@
 
 if(CRYO_BUILD_COOLPROP)
   add_library(cryo_coupled STATIC src/coupled.cpp src/transient_pool.cpp src/plate_loop.cpp
+    src/adaptive_station.cpp # E16: fixed physical mesh across full station/secondary iteration
     src/secondary_loop.cpp   # E15/M1: the secondary coolant loop closure driver
     src/cycle_sink.cpp)      # E15/M3: withThermalEvaporator + the memoised cycle-sink evaluator
   target_include_directories(cryo_coupled
@@ -23,6 +24,19 @@ if(CRYO_BUILD_COOLPROP)
 
   if(CRYO_BUILD_TESTS)
     set(_coupled_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    add_executable(coupled_adaptive_station_test tests/adaptive_station_test.cpp)
+    target_link_libraries(coupled_adaptive_station_test PRIVATE cryo_coupled)
+    cryo_target_warnings(coupled_adaptive_station_test)
+    cryo_fp_strict(coupled_adaptive_station_test)
+    add_test(NAME "coupled::adaptive_station" COMMAND coupled_adaptive_station_test)
+    set_tests_properties("coupled::adaptive_station" PROPERTIES LABELS "cpu;coupled")
+
+    add_executable(coupled_adaptive_test tests/adaptive_coupled_test.cpp)
+    target_link_libraries(coupled_adaptive_test PRIVATE cryo_coupled cryo_props)
+    cryo_target_warnings(coupled_adaptive_test)
+    cryo_fp_strict(coupled_adaptive_test)
+    add_test(NAME "coupled::adaptive" COMMAND coupled_adaptive_test)
+    set_tests_properties("coupled::adaptive" PROPERTIES LABELS "cpu;coupled;coolprop;adaptive")
 
     # D-V5-6 unit gate: the cascade CHF rig (loop-limited), infeasible-at-zero, loop-generous
     # single-stage, and determinism — REAL CoolProp (makeCoolPropBackend), the real run path. Needs

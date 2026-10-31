@@ -1,3 +1,4 @@
+import { assertWebPlateDiscretization } from './discretization';
 /**
  * Deterministic solve-for-power orchestration layered above the forward plate solver.
  */
@@ -163,6 +164,7 @@ export function runPlateSim(
   liquidTable?: LiquidPropTable | null,
   scTable?: SupercriticalPropTable | null,
 ): PlateSimResult {
+  assertWebPlateDiscretization(input.discretization);
   const spec = input.solveFor;
   if (!spec) return runPlateSimForward(input, onProgress, satTable, liquidTable, scTable);
 

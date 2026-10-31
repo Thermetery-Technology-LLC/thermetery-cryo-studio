@@ -33,6 +33,9 @@
 
 namespace cryo {
 
+void to_json(nlohmann::json& j, const DiscretizationSpec& v);
+void from_json(const nlohmann::json& j, DiscretizationSpec& v);
+
 // ---- enum parsers (unknown string throws) --------------------------------------------------
 WarningSeverity parseWarningSeverity(const std::string& s);
 AccuracyClass parseAccuracyClass(const std::string& s);

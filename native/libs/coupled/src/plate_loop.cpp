@@ -35,6 +35,7 @@
 #include "cryo/plate/channels/satTable.hpp"                // SatInterp / SatSample (CoolProp-free)
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"  // LiquidInterp (CoolProp-free)
 #include "cryo/plate/simulate.hpp"                          // simulatePlate (the station evaluator)
+#include "cryo/coupled/adaptive_station.hpp"
 #include "plate_loop_split.hpp"                             // splitLoopBranches
 
 namespace cryo::coupled {
@@ -506,11 +507,25 @@ cryo::PlateLoopResult LoopRun::execute() {
 
 }  // namespace
 
+std::optional<cryo::PlateLoopResult> plateLoopDiscretizationRefusal(const cryo::PlateLoopSpec& spec) {
+  for (const auto& branch : spec.branches) for (const auto& station : branch.stations) {
+    if (auto refusal = cryo::plate::plateDiscretizationRefusal(station.input)) {
+      cryo::PlateLoopResult result{};
+      result.ok = false;
+      result.error = refusal->error;
+      result.warnings = std::move(refusal->warnings);
+      return result;
+    }
+  }
+  return std::nullopt;
+}
+
 cryo::PlateLoopResult runPlateLoopWith(const cryo::PlateLoopSpec& spec,
                                        const cryo::PlateLoopTables& tables,
                                        const PlateLoopStationEvaluator& evaluate,
                                        const PlateLoopProgressFn& onProgress,
                                        const PlateLoopCancelFn& shouldCancel) {
+  if (auto refusal = plateLoopDiscretizationRefusal(spec)) return std::move(*refusal);
   // E15/M1 (D-E15-1): a secondary block routes to the closure driver (secondary_loop.cpp),
   // which calls back here on an inner spec with `secondary` reset. Absent ⇒ the shipped path.
   if (spec.secondary.has_value()) {
@@ -525,10 +540,7 @@ cryo::PlateLoopResult runPlateLoop(const cryo::PlateLoopSpec& spec,
                                    cryo::conduction::ConductionBackend* backend,
                                    const PlateLoopProgressFn& onProgress,
                                    const PlateLoopCancelFn& shouldCancel) {
-  const PlateLoopStationEvaluator evaluate =
-      [backend](const cryo::PlateSimInput& stationInput, const cryo::PlateLoopTables& t) {
-        return cryo::plate::simulatePlate(stationInput, t.sat, backend, {}, t.liquid);
-      };
+  const PlateLoopStationEvaluator evaluate = makeFixedMeshPlateStationEvaluator(spec,backend,shouldCancel);
   return runPlateLoopWith(spec, tables, evaluate, onProgress, shouldCancel);
 }
 

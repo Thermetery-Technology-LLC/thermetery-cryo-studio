@@ -36,6 +36,7 @@ struct WindowPlateProgress {
   std::optional<double> pct;
   std::string note;
   std::optional<cryo::app::EngineJobToken> token;
+  std::optional<cryo::app::PlateBackendJobPhase> phase{};
 };
 
 /// E13/P2 (D-E13-17): a finished loop-of-plates run, drained beside the plate completion.

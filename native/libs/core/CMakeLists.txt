@@ -16,6 +16,7 @@ target_include_directories(cryo_core_headers INTERFACE
 # consumer sees the same types and the same JSON reader. Strict warnings + deterministic FP.
 add_library(cryo_core STATIC
   src/json_adapters.cpp
+  src/discretization_json.cpp
   src/design_file.cpp
   src/warnings_registry.cpp)
 target_include_directories(cryo_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

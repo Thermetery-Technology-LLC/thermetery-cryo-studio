@@ -713,6 +713,23 @@ void testInteractiveClipRange() {
 }  // namespace
 
 int main() {
+  {
+    cryo::PlateSimResult result;result.ok=true;
+    auto field=std::make_shared<cryo::AdaptivePlateField>();
+    cryo::AdaptivePlateCell cell;cell.min={0,0,0};cell.max={.01,.01,.005};cell.temperature=320;
+    field->cells.push_back(cell);
+    for(uint8_t axis=0;axis<3;++axis)for(int8_t sign:{int8_t{-1},int8_t{1}}) {
+      cryo::AdaptivePlatePatch patch;patch.axis=axis;patch.direction=sign;patch.min=cell.min;patch.max=cell.max;
+      patch.min[axis]=patch.max[axis]=sign<0?cell.min[axis]:cell.max[axis];field->patches.push_back(patch);
+    }
+    result.adaptive=field;
+    const auto pixels=cryostudio::renderSurface3D(result,160,120);
+    const std::array<uint8_t,4> background{28,28,34,255};
+    check(std::count_if(pixels.begin(),pixels.end(),[&](const auto& p){return p!=background;})>100,
+          "adaptive physical exterior patches produce a nonempty software export");
+    check(pixels==cryostudio::renderSurface3D(result,160,120) && result.T.empty() && result.grid.nx==0,
+          "adaptive export repeats without inventing uniform solver storage");
+  }
   testBuildCadPlan();
   testSourceBodyBoxMesh();
   testBuildCadPlanBodies();

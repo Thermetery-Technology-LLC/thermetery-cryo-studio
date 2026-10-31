@@ -1,0 +1,309 @@
+// Geometry adapter tests: whole-cell approximation, not an arbitrary CAD gate.
+#include "cryo/plate/adaptive_geometry.hpp"
+#include "cryo/plate/sample.hpp"
+#include "cryo/plate/voxelize.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <tuple>
+#include <vector>
+
+using namespace cryo::plate;
+namespace {
+int failures=0;
+void check(bool good,const char* text){if(!good){++failures;std::cerr<<"FAIL: "<<text<<'\n';}}
+void append(cryo::TriangleMesh& a,const cryo::TriangleMesh& b,bool reversed=false) {
+  for(size_t t=0;t<b.positions.size();t+=9)for(size_t v=0;v<3;++v)for(size_t d=0;d<3;++d)
+    a.positions.push_back(b.positions[t+(reversed?2-v:v)*3+d]);
+}
+void triangle(cryo::TriangleMesh& m,const std::array<float,3>& a,const std::array<float,3>& b,const std::array<float,3>& c) {
+  for(const auto& p:{a,b,c})for(float x:p)m.positions.push_back(x);
+}
+cryo::TriangleMesh cylinder(size_t n) {
+  cryo::TriangleMesh out;std::vector<std::array<float,3>> low(n),high(n);
+  for(size_t i=0;i<n;++i) {
+    const double angle=2*std::numbers::pi*static_cast<double>(i)/static_cast<double>(n);
+    low[i]={static_cast<float>(std::cos(angle)),static_cast<float>(std::sin(angle)),0};high[i]=low[i];high[i][2]=1;
+  }
+  for(size_t i=0;i<n;++i) {
+    const size_t j=(i+1)%n;
+    triangle(out,low[i],low[j],high[j]);triangle(out,low[i],high[j],high[i]);
+    triangle(out,{0,0,0},low[j],low[i]);triangle(out,{0,0,1},high[i],high[j]);
+  }
+  return out;
+}
+cryo::TriangleMesh throughTunnel(double cx,double cy,double half) {
+  cryo::TriangleMesh out;using Point=std::array<float,3>;
+  const auto p=[](double x,double y,double z){return Point{static_cast<float>(x),static_cast<float>(y),static_cast<float>(z)};};
+  const auto quad=[&](Point a,Point b,Point c,Point d,bool reversed=false){if(reversed){triangle(out,a,c,b);triangle(out,a,d,c);}else{triangle(out,a,b,c);triangle(out,a,c,d);}};
+  const double x0=cx-half,x1=cx+half,y0=cy-half,y1=cy+half;
+  for(double z:{0.,1.}) {
+    const bool reverse=z==0;
+    quad(p(0,0,z),p(1,0,z),p(1,y0,z),p(0,y0,z),reverse);
+    quad(p(0,y1,z),p(1,y1,z),p(1,1,z),p(0,1,z),reverse);
+    quad(p(0,y0,z),p(x0,y0,z),p(x0,y1,z),p(0,y1,z),reverse);
+    quad(p(x1,y0,z),p(1,y0,z),p(1,y1,z),p(x1,y1,z),reverse);
+  }
+  quad(p(0,0,0),p(1,0,0),p(1,0,1),p(0,0,1));
+  quad(p(0,1,0),p(0,1,1),p(1,1,1),p(1,1,0));
+  quad(p(0,0,0),p(0,0,1),p(0,1,1),p(0,1,0));
+  quad(p(1,0,0),p(1,1,0),p(1,1,1),p(1,0,1));
+  quad(p(x0,y0,0),p(x0,y1,0),p(x0,y1,1),p(x0,y0,1));
+  quad(p(x1,y0,0),p(x1,y0,1),p(x1,y1,1),p(x1,y1,0));
+  quad(p(x0,y0,0),p(x0,y0,1),p(x1,y0,1),p(x1,y0,0));
+  quad(p(x0,y1,0),p(x1,y1,0),p(x1,y1,1),p(x0,y1,1));
+  return out;
+}
+cryo::AdaptiveDiscretizationPolicy policy(double min=0.125) {
+  cryo::AdaptiveDiscretizationPolicy p;p.minCellSize=min;p.maxCellSize=0.5;p.maxCells=30000;return p;
+}
+void failed(const GeometryPreparation& p,GeometryStatus status) {
+  check(p.status==status && !p.ok(),"failure/refusal status explicit");
+  check(p.partition.cells.empty() && p.partition.faces.empty() && p.solid.empty(),"failed preparation publishes no partial geometry");
+  if(status!=GeometryStatus::AllocationFailed)check(!p.diagnostics.empty(),"refusal carries structured diagnostic");
+}
+}
+int main() {
+  const auto box=makeBoxMesh({0,0,0},{1,1,1});
+  const auto basic=prepareAdaptiveGeometry(box,policy());
+  check(basic.ok(),"watertight outward box prepares");
+  if(!basic.ok() && !basic.diagnostics.empty())std::cerr<<basic.diagnostics[0].message<<'\n';
+  if(basic.ok()) {
+    check(basic.solidCells==basic.partition.cells.size() && basic.solidComponents==1 && basic.enclosedVoidComponents==0,"full box occupancy and components");
+    check(basic.surfaceCells>0 && basic.triangleQueries>0,"surface/BVH evidence recorded");
+    check(basic.boundaryNormal.size()==basic.partition.faces.size(),"owner-specific CAD normal metadata is full-partition face-sized");
+    for(size_t f=0;f<basic.partition.faces.size();++f)if(basic.partition.faces[f].b<0)
+      check(basic.boundaryNormal[f] && std::abs((*basic.boundaryNormal[f])[basic.partition.faces[f].axis])==1,
+            "axis-aligned cube boundary normals preserve exact exchange area");
+    check(basic.partition.cells.size()==8,"already resolved aligned flat surfaces do not force all exterior leaves to the finest target");
+    double exactVolume=0;for(const auto& c:basic.partition.cells)exactVolume+=c.volume;
+    check(exactVolume==1,"flat-surface optimization preserves exact physical box occupancy/volume");
+    const auto replay=prepareAdaptiveGeometry(box,policy());
+    check(replay.ok() && replay.solid==basic.solid && replay.partition.fingerprint==basic.partition.fingerprint &&
+          replay.triangleQueries==basic.triangleQueries,"geometry preparation deterministic replay");
+    auto translated=box;
+    const std::array<float,3> delta{3,-2,0.5};
+    for(size_t p=0;p<translated.positions.size();++p)translated.positions[p]+=delta[p%3];
+    const auto shifted=prepareAdaptiveGeometry(translated,policy());
+    check(shifted.ok() && shifted.solid==basic.solid && shifted.partition.cells.size()==basic.partition.cells.size(),
+          "anchored dyadic envelope preserves box discretization under exact physical translation");
+    if(shifted.ok())check(shifted.partition.fingerprint!=basic.partition.fingerprint,"translated geometry has distinct world identity");
+  }
+  const auto curved=cylinder(16);
+  const auto curvedResult=prepareAdaptiveGeometry(curved,policy());
+  check(curvedResult.ok(),"closed curved/faceted cylinder prepares");
+  if(!curvedResult.ok() && !curvedResult.diagnostics.empty())std::cerr<<curvedResult.diagnostics[0].message<<'\n';
+  if(curvedResult.ok()) {
+    check(curvedResult.solidCells>0 && curvedResult.solidCells<curvedResult.partition.cells.size() &&
+          curvedResult.solidComponents==1 && curvedResult.enclosedVoidComponents==0,"curved occupancy distinguishes interior/exterior");
+    double volume=0;for(size_t c=0;c<curvedResult.solid.size();++c)if(curvedResult.solid[c])volume+=curvedResult.partition.cells[c].volume;
+    const double polygonArea=8*std::sin(2*std::numbers::pi/16);
+    check(std::abs(volume-polygonArea)<0.3,"whole-cell curved volume has a bounded fixture discrepancy (not a certified error)");
+    double rawArea=0,exchange=0;
+    for(size_t f=0;f<curvedResult.partition.faces.size();++f)if(curvedResult.boundaryNormal[f]) {
+      const auto& face=curvedResult.partition.faces[f];rawArea+=face.area;
+      exchange+=face.area*std::abs((*curvedResult.boundaryNormal[f])[face.axis]);
+    }
+    const double cadArea=32*std::sin(std::numbers::pi/16)+2*polygonArea;
+    check(std::abs(exchange-cadArea)<std::abs(rawArea-cadArea) && std::abs(exchange-cadArea)<0.05*cadArea,
+          "BVH CAD-normal projected measure improves Euclidean cylinder area over raw taxicab area");
+  }
+  // A detached pair of boxes: narrow physical gaps must remain disconnected or
+  // refuse at the requested minimum target, never silently become one body.
+  for(double shift:{0.0,0.03125,0.0625}) {
+    cryo::TriangleMesh pair;
+    append(pair,makeBoxMesh({0,0,0},{0.5+shift,1,1}));
+    append(pair,makeBoxMesh({0.51+shift,0,0},{1,1,1}));
+    const auto gap=prepareAdaptiveGeometry(pair,policy());
+    check((gap.ok() && gap.solidComponents==2) || gap.status==GeometryStatus::Unresolved,
+          "thin gap offset preserves two solids or explicitly refuses");
+    if(!gap.ok())check(!gap.diagnostics.empty(),"unresolved gap has diagnostic");
+  }
+  // A finite wall between two closed cavities. If the wall vanishes, the void
+  // graph would merge; disconnected in-cell sheets must refuse earlier.
+  cryo::TriangleMesh separator=box;
+  append(separator,makeBoxMesh({0.125,0.125,0.125},{0.495,0.875,0.875}),true);
+  append(separator,makeBoxMesh({0.505,0.125,0.125},{0.875,0.875,0.875}),true);
+  const auto thin=prepareAdaptiveGeometry(separator,policy());
+  check((thin.ok() && thin.enclosedVoidComponents==2) || thin.status==GeometryStatus::Unresolved,
+        "thin separator retains two cavities or refuses rather than bridging");
+  cryo::TriangleMesh cavity=box;
+  append(cavity,makeBoxMesh({0.25,0.25,0.25},{0.75,0.75,0.75}),true);
+  const auto hollow=prepareAdaptiveGeometry(cavity,policy(0.0625));
+  check(hollow.ok(),"resolved oriented cavity prepares");
+  if(!hollow.ok() && !hollow.diagnostics.empty())std::cerr<<hollow.diagnostics[0].message<<'\n';
+  if(hollow.ok())check(hollow.enclosedVoidComponents==1 && hollow.surfaceComponents==2,"closed cavity identity retained");
+  const auto resolvedTunnel=prepareAdaptiveGeometry(throughTunnel(0.5,0.5,0.125),policy());
+  check(resolvedTunnel.ok(),"resolved genus-one through tunnel prepares");
+  if(!resolvedTunnel.ok()&&!resolvedTunnel.diagnostics.empty())std::cerr<<resolvedTunnel.diagnostics[0].message<<'\n';
+  if(resolvedTunnel.ok())check(resolvedTunnel.ownerEulerCharacteristic==std::vector<int64_t>{0} && resolvedTunnel.enclosedVoidComponents==0,
+                             "through tunnel retains Euler characteristic zero although no enclosed cavity exists");
+  bool foundLostGenus=false;
+  for(double offset:{0.,0.03125,0.046875}) {
+    const auto narrow=prepareAdaptiveGeometry(throughTunnel(0.3125+offset,0.4375+offset,0.005),policy());
+    if(narrow.ok())check(narrow.ownerEulerCharacteristic==std::vector<int64_t>{0},"tiny through tunnel can publish only with its CAD boundary genus preserved");
+    else {check(narrow.status==GeometryStatus::Unresolved,"subcell through tunnel refuses explicitly instead of silently losing genus");
+      foundLostGenus=foundLostGenus||(!narrow.diagnostics.empty()&&narrow.diagnostics[0].code==GeometryDiagnosticCode::LostTopology);}
+  }
+  check(foundLostGenus,"offset tiny through-hole regression exercises Euler mismatch beyond simple component/cavity counts");
+  // Existing procedural meshes contain exact collinear T-junctions where cap
+  // strips meet larger side triangles. Normalize tessellation without moving a
+  // physical vertex; legacy Uniform generator output remains byte-identical.
+  auto samplePolicy=policy(0.001);samplePolicy.maxCellSize=0.008;samplePolicy.maxCells=600000;
+  const auto sample=generateSamplePlate();const auto sampleBefore=sample.positions;
+  const auto preparedSample=prepareAdaptiveGeometry(sample,samplePolicy);
+  check(preparedSample.ok(),"existing generated SamplePlate conforms and prepares");
+  if(!preparedSample.ok()&&!preparedSample.diagnostics.empty())std::cerr<<preparedSample.diagnostics[0].message<<'\n';
+  check(sample.positions==sampleBefore,"surface normalization leaves original/Uniform mesh bytes unchanged");
+  if(preparedSample.ok())check(preparedSample.normalizedTriangles>sample.positions.size()/9 && preparedSample.enclosedVoidComponents==5,
+                              "exact T-junction subdivision preserves five sample channel cavities");
+  if(preparedSample.ok()) {
+    std::cout<<"procedural SamplePlate resolved-flat partition cells="<<preparedSample.partition.cells.size()<<'\n';
+    check(preparedSample.partition.cells.size()<20000,"resolved flat procedural features avoid globally finest boundary discretization");
+    auto finestPolicy=samplePolicy;finestPolicy.minCellSize=0.00025;
+    const auto finerTarget=prepareAdaptiveGeometry(sample,finestPolicy);
+    check(finerTarget.ok()&&finerTarget.partition.fingerprint==preparedSample.partition.fingerprint,
+          "already represented flat CAD geometry is unchanged when global finest target tightens from1mm to0.25mm");
+    const auto uniform=voxelize(sample,0.001);
+    check(uniform.ok,"legacy sample geometry reference voxelizes");
+    using Key=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
+    std::map<Key,uint8_t> leaves;
+    for(size_t c=0;c<preparedSample.partition.cells.size();++c){const auto& cell=preparedSample.partition.cells[c];
+      leaves.emplace(Key{cell.level,cell.coordinate[0],cell.coordinate[1],cell.coordinate[2]},preparedSample.solid[c]);}
+    if(uniform.ok)for(int k=0;k<uniform.grid.nz;++k)for(int j=0;j<uniform.grid.ny;++j)for(int i=0;i<uniform.grid.nx;++i) {
+      const std::array<double,3> p{uniform.grid.origin[0]+(i+0.5)*uniform.grid.dx,uniform.grid.origin[1]+(j+0.5)*uniform.grid.dx,uniform.grid.origin[2]+(k+0.5)*uniform.grid.dx};
+      bool found=false;uint8_t occupancy=0;
+      for(uint32_t level=0;level<=20;++level){std::array<uint32_t,3> coordinate{};
+        for(size_t d=0;d<3;++d)coordinate[d]=static_cast<uint32_t>(std::floor((p[d]-preparedSample.partition.domain.min[d])/
+          (preparedSample.partition.domain.max[d]-preparedSample.partition.domain.min[d])*(1U<<level)));
+        const auto leaf=leaves.find({level,coordinate[0],coordinate[1],coordinate[2]});if(leaf!=leaves.end()){found=true;occupancy=leaf->second;break;}}
+      const size_t cell=static_cast<size_t>(i+uniform.grid.nx*(j+uniform.grid.ny*k));
+      check(found&&occupancy==uniform.grid.solid[cell],"flat-feature skip preserves every existing1mm sample occupancy probe (test reference only)");
+    }
+  }
+  const auto water=generateWaterblockMesh(0.02,0.02,0.008,0.004,0.002,0.018,0.002,0.006);
+  const auto preparedWater=prepareAdaptiveGeometry(water,samplePolicy);
+  check(preparedWater.ok(),"existing procedural Waterblock conforms and prepares");
+  if(!preparedWater.ok()&&!preparedWater.diagnostics.empty())std::cerr<<preparedWater.diagnostics[0].message<<'\n';
+  auto potPolicy=policy(0.002);potPolicy.maxCellSize=0.008;potPolicy.maxCells=600000;
+  const auto preparedPot=prepareAdaptiveGeometry(generateBathPot(),potPolicy);
+  check(preparedPot.ok(),"existing procedural BathPot conforms and prepares");
+  if(!preparedPot.ok()&&!preparedPot.diagnostics.empty())std::cerr<<preparedPot.diagnostics[0].message<<'\n';
+  for(const auto& corrected:{generateBathPot(),generateBathPotMesh(0.04,0.04,0.024,0.006,0.006)}) {
+    auto legacy=corrected;
+    // Reconstruct the EXACT previous four quad emissions: corrected a,d,c,a,c,b
+    // becomes legacy a,b,c,a,c,d. No horizontal face or original diagonal moves.
+    const size_t base=legacy.positions.size()-72;
+    for(size_t q=0;q<4;++q)std::swap_ranges(legacy.positions.begin()+static_cast<std::ptrdiff_t>(base+q*18+3),
+      legacy.positions.begin()+static_cast<std::ptrdiff_t>(base+q*18+6),legacy.positions.begin()+static_cast<std::ptrdiff_t>(base+q*18+15));
+    const auto newGrid=voxelize(corrected,0.002),oldGrid=voxelize(legacy,0.002);
+    check(newGrid.ok&&oldGrid.ok&&newGrid.grid.solid==oldGrid.grid.solid&&newGrid.solidCount==oldGrid.solidCount&&
+          newGrid.grid.origin==oldGrid.grid.origin&&newGrid.grid.nx==oldGrid.grid.nx&&newGrid.grid.ny==oldGrid.grid.ny&&
+          newGrid.grid.nz==oldGrid.grid.nz&&newGrid.warnings.size()==oldGrid.warnings.size(),
+          "BathPot winding correction leaves exact Uniform voxel input and warning presence unchanged");
+    const auto badEmbedded=prepareAdaptiveGeometry(legacy,potPolicy);
+    check(!badEmbedded.ok()&&!badEmbedded.diagnostics.empty()&&badEmbedded.diagnostics[0].code==GeometryDiagnosticCode::InconsistentOrientation,
+          "legacy embedded pot with inconsistent winding explicitly refuses Adaptive rather than auto-repairing imported geometry");
+  }
+  const std::vector<GeometrySolid> touching{
+    {"plate",box},{"source-component",makeBoxMesh({0.25,0.25,-1},{0.75,0.75,0})}};
+  const auto assembly=prepareAdaptiveGeometry(touching,policy());
+  check(assembly.ok(),"independent touching source/plate meshes prepare without welding contact surfaces");
+  if(!assembly.ok() && !assembly.diagnostics.empty())std::cerr<<assembly.diagnostics[0].message<<'\n';
+  if(assembly.ok()) {
+    check(assembly.ownerIds==std::vector<std::string>{"plate","source-component"},"stable physical owner IDs carried");
+    bool interface=false;
+    for(const auto& face:assembly.partition.faces)if(face.b>=0 && assembly.owner[face.a] &&
+        assembly.owner[static_cast<size_t>(face.b)] && assembly.owner[face.a]!=assembly.owner[static_cast<size_t>(face.b)]) {
+      interface=true;check(face.axis==2 && face.center[2]==0,"cross-owner adjacency lies on actual touching contact plane");
+    }
+    check(interface && assembly.solidComponents==1,"touching owners share exposed interface and one connected union");
+    for(size_t c=0;c<assembly.owner.size();++c)check((assembly.owner[c]!=0)==(assembly.solid[c]!=0),"owner and solid mask agree");
+  }
+  auto overlapping=touching;overlapping[1].mesh=makeBoxMesh({0.25,0.25,-1},{0.75,0.75,0.125});
+  const auto guarded=prepareAdaptiveGeometry(overlapping,policy());
+  failed(guarded,GeometryStatus::Unresolved);
+  check(!guarded.diagnostics.empty() && guarded.diagnostics[0].code==GeometryDiagnosticCode::BodyBoundsOverlap,
+        "positive AABB-overlap unsupported subset diagnosed, not claimed to prove interference");
+  const float sharedPlane=1.5f;
+  const std::vector<GeometrySolid> translatedContact{
+    {"left",makeBoxMesh({1,2,3},{sharedPlane,2.5,3.5})},
+    {"right",makeBoxMesh({sharedPlane,2,3},{2,2.5,3.5})}};
+  const auto exactTranslated=prepareAdaptiveGeometry(translatedContact,policy());
+  check(exactTranslated.ok(),"exact common float32 contact plane remains valid away from world origin");
+  auto oneUlpGap=translatedContact;
+  oneUlpGap[1].mesh=makeBoxMesh({std::nextafter(sharedPlane,INFINITY),2,3},{2,2.5,3.5});
+  const auto gapGuard=prepareAdaptiveGeometry(oneUlpGap,policy());
+  failed(gapGuard,GeometryStatus::Unresolved);
+  check(!gapGuard.diagnostics.empty() && gapGuard.diagnostics[0].code==GeometryDiagnosticCode::UnresolvedContact,
+        "one representable float32 ULP physical gap cannot be bridged by grid-plane quantization tolerance");
+  auto oneUlpOverlap=translatedContact;
+  oneUlpOverlap[1].mesh=makeBoxMesh({std::nextafter(sharedPlane,-INFINITY),2,3},{2,2.5,3.5});
+  const auto overlapGuard=prepareAdaptiveGeometry(oneUlpOverlap,policy());
+  failed(overlapGuard,GeometryStatus::Unresolved);
+  check(!overlapGuard.diagnostics.empty() && overlapGuard.diagnostics[0].code==GeometryDiagnosticCode::BodyBoundsOverlap,
+        "one representable float32 ULP positive interior overlap is refused without tolerance healing");
+  cryo::TriangleMesh pyramid;
+  const std::array<std::array<float,3>,4> base{{{0.1875f,0.1875f,-1},{0.6875f,0.1875f,-1},
+    {0.6875f,0.6875f,-1},{0.1875f,0.6875f,-1}}};
+  const std::array<float,3> tip{0.4375f,0.4375f,0};
+  triangle(pyramid,base[0],base[3],base[2]);triangle(pyramid,base[0],base[2],base[1]);
+  for(size_t i=0;i<4;++i)triangle(pyramid,base[i],base[(i+1)%4],tip);
+  const auto pointed=prepareAdaptiveGeometry(std::vector<GeometrySolid>{{"plate",box},{"pointed-component",pyramid}},policy());
+  failed(pointed,GeometryStatus::Unresolved);
+  check(!pointed.diagnostics.empty()&&pointed.diagnostics[0].code==GeometryDiagnosticCode::UnresolvedContact,
+        "pyramid-tip point contact cannot create a false finite-area interface from voxel adjacency");
+  const auto partial=prepareAdaptiveGeometry(std::vector<GeometrySolid>{{"plate",box},
+    {"partial-component",makeBoxMesh({0.27,0.27,-1},{0.73,0.73,0})}},policy());
+  failed(partial,GeometryStatus::Unresolved);
+  check(!partial.diagnostics.empty()&&partial.diagnostics[0].code==GeometryDiagnosticCode::UnresolvedContact,
+        "nonaligned partial contact coverage refuses until a physical cut-contact adapter is qualified");
+  std::vector<GeometrySolid> layers{
+    {"plate",makeBoxMesh({0,0,0},{0.008,0.008,0.008})},
+    {"body",makeBoxMesh({0.002,0.002,-0.002},{0.006,0.006,0})},
+    {"ihs",makeBoxMesh({0.002,0.002,-0.003},{0.006,0.006,-0.002})}};
+  auto millimetrePolicy=policy(0.00025);millimetrePolicy.maxCellSize=0.004;millimetrePolicy.maxCells=100000;
+  const auto threeLayers=prepareAdaptiveGeometry(layers,millimetrePolicy);
+  check(threeLayers.ok(),"8mm plate plus 2mm source and 1mm IHS prepares in padded cubic domain");
+  if(!threeLayers.ok() && !threeLayers.diagnostics.empty()) {
+    const auto& d=threeLayers.diagnostics[0];std::cerr<<d.message<<" owner="<<d.solidId<<'\n';
+    if(d.region)std::cerr<<"region "<<d.region->min[0]<<','<<d.region->min[1]<<','<<d.region->min[2]<<" -> "
+      <<d.region->max[0]<<','<<d.region->max[1]<<','<<d.region->max[2]<<'\n';
+  }
+  if(threeLayers.ok()) {
+    std::cout<<"8mm/2mm/1mm assembly: partition cells="<<threeLayers.partition.cells.size()
+             <<", active="<<threeLayers.solidCells<<", triangle queries="<<threeLayers.triangleQueries<<'\n';
+    std::array<bool,3> owners{};
+    for(uint32_t owner:threeLayers.owner)if(owner)owners[owner-1]=true;
+    check(owners[0]&&owners[1]&&owners[2],"plate, analytic body and IHS each retain physical owners");
+    const auto& domain=threeLayers.partition.domain;
+    check(domain.max[0]-domain.min[0]==domain.max[1]-domain.min[1] &&
+          domain.max[0]-domain.min[0]==domain.max[2]-domain.min[2],"padded Cartesian root is cubic");
+    check(threeLayers.cadBounds.max[2]<domain.max[2],"domain padding is recorded separately from actual CAD bounds");
+  }
+  auto invalid=box;invalid.positions.resize(invalid.positions.size()-9);
+  failed(prepareAdaptiveGeometry(invalid,policy()),GeometryStatus::Invalid);
+  invalid=box;std::swap_ranges(invalid.positions.begin(),invalid.positions.begin()+3,invalid.positions.begin()+6);
+  failed(prepareAdaptiveGeometry(invalid,policy()),GeometryStatus::Invalid);
+  invalid=box;invalid.positions[0]=NAN;failed(prepareAdaptiveGeometry(invalid,policy()),GeometryStatus::Invalid);
+  invalid=box;std::copy_n(invalid.positions.begin(),3,invalid.positions.begin()+3);
+  failed(prepareAdaptiveGeometry(invalid,policy()),GeometryStatus::Invalid);
+  invalid=box;append(invalid,makeBoxMesh({0.5,0.5,0.5},{1.5,1.5,1.5}));
+  failed(prepareAdaptiveGeometry(invalid,policy()),GeometryStatus::Invalid);
+  invalid={};append(invalid,box,true);failed(prepareAdaptiveGeometry(invalid,policy()),GeometryStatus::Invalid);
+  auto badPolicy=policy();badPolicy.minCellSize=0;failed(prepareAdaptiveGeometry(box,badPolicy),GeometryStatus::Invalid);
+  badPolicy=policy();badPolicy.maxCells=7;failed(prepareAdaptiveGeometry(box,badPolicy),GeometryStatus::BudgetExceeded);
+  GeometryPreparationLimits low;low.maxTriangleQueries=1;
+  failed(prepareAdaptiveGeometry(box,policy(),{}, {},low),GeometryStatus::BudgetExceeded);
+  low={};low.maxTriangles=1;failed(prepareAdaptiveGeometry(box,policy(),{}, {},low),GeometryStatus::BudgetExceeded);
+  failed(prepareAdaptiveGeometry(box,policy(),{},[]{return true;}),GeometryStatus::Cancelled);
+  int observed=0;const auto counted=prepareAdaptiveGeometry(box,policy(),{},[&]{++observed;return false;});
+  check(counted.ok(),"noncancelling execution control preserves preparation");
+  int visited=0;failed(prepareAdaptiveGeometry(box,policy(),{},[&]{return ++visited==observed-1;}),GeometryStatus::Cancelled);
+  return failures?1:0;
+}

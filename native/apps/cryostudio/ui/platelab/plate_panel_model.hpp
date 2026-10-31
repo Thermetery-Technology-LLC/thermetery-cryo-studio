@@ -18,6 +18,17 @@
 
 namespace cryostudio::ui {
 
+struct PlateDiscretizationPresentation {
+  const char* label{"Uniform/manual"};
+  bool uniformControls{true};
+  bool canSolve{true};
+  std::optional<std::string> notice;
+};
+PlateDiscretizationPresentation plateDiscretizationPresentation(
+    const std::optional<cryo::DiscretizationSpec>& spec);
+// Select only the authored method; retained manual voxel size and inactive policy never change.
+bool applyPlateDiscretizationMode(cryo::app::PlateLabState& plate, cryo::DiscretizationMode mode);
+
 enum class MeshUnit : std::uint8_t { Mm, Inch, M };
 
 const char* meshUnitLabel(MeshUnit unit);

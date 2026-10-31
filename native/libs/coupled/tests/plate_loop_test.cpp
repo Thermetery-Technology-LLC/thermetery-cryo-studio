@@ -491,6 +491,38 @@ void checkRefusal(const std::string& what, const cryo::PlateLoopSpec& spec,
 
 void gateRefusals() {
   const cryo::PlateLoopTables tables = syntheticTables();
+  {  // E16: invalid method schema refuses before a custom station evaluator/property read.
+    cryo::PlateLoopSpec spec;
+    cryo::PlateSimInput input;
+    cryo::DiscretizationSpec method;
+    method.mode = cryo::DiscretizationMode::Adaptive;
+    method.adaptive = cryo::AdaptiveDiscretizationPolicy{};
+    method.version = 2;
+    input.discretization = method;
+    spec.branches = {branchOf("b1", {stationOf("b1s1", input)})};
+    int evaluations = 0;
+    const cc::PlateLoopStationEvaluator evaluate = [&](const cryo::PlateSimInput&, const cryo::PlateLoopTables&) {
+      ++evaluations;
+      cryo::PlateSimResult r; r.ok = true; return r;
+    };
+    for (const bool secondary : {false, true}) {
+      if (secondary) spec.secondary = cryo::SecondaryLoopSpec{};
+      const auto r = cc::runPlateLoopWith(spec, {}, evaluate);
+      check(!r.ok && r.plateSolves == 0 && evaluations == 0 && r.warnings.size() == 1 &&
+             r.warnings[0].code == "E16_DISCRETIZATION_INVALID",
+            "E16: loop/secondary method refusal precedes table reads and custom evaluators");
+      const auto direct = cc::runSecondaryLoopWith(spec, {}, evaluate);
+      check(!direct.ok && evaluations == 0 && direct.warnings.size() == 1 &&
+             direct.warnings[0].code == "E16_DISCRETIZATION_INVALID",
+            "E16: direct secondary method refusal precedes table reads and custom evaluators");
+    }
+    spec.branches[0].stations[0].input.discretization->version = 1;
+    spec.branches[0].stations[0].input.discretization->adaptive->maxCells = 9007199254740992LL;
+    const auto invalid = cc::runPlateLoopWith(spec, {}, evaluate);
+    check(!invalid.ok && evaluations == 0 && invalid.warnings.size() == 1 &&
+          invalid.warnings[0].code == "E16_DISCRETIZATION_INVALID",
+          "E16: loop invalid typed budget refuses before injected evaluator");
+  }
 
   {  // FloodedPool station
     cryo::PlateLoopSpec spec;

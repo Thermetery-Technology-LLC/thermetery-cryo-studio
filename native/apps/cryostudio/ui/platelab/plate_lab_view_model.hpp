@@ -93,10 +93,12 @@ struct PlateLabCanvasZoom {
 /// Component-local Plate Lab state. AppState inputs/results and PlateViewportState preferences
 /// deliberately live elsewhere and therefore cannot be reset by the unmount transition.
 struct PlateLabUiState {
+  bool focusResolutionControls{false};
   MeshUnit stlUnit{MeshUnit::Mm};
   /// Geometry-panel error line (STL import / sample failures).
   std::optional<std::string> geoError;
   cryo::app::LoadMapUiState loadmap;
+  int loadFaceContext{4}; // legacy -Z, display-only selected plate face
   /// Heat-load-map canvas zoom/pan (unmount resets with the struct, like the rest of this state).
   PlateLabCanvasZoom loadmapZoom;
   /// E5β stack calculator (per-row open flag + stack inputs; unmount resets with the struct).

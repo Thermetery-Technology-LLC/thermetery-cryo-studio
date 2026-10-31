@@ -37,6 +37,42 @@ namespace cp = cryo::plate;
 
 namespace {
 
+struct CountingDiscretizationProps final : cryo::PropsAPI {
+  int calls{0};
+  double props(const std::string&, const std::string&, double, const std::string&, double,
+               const std::string&) override { ++calls; return 0; }
+  double TdewAtP(const std::string&, double) override { ++calls; return 0; }
+  double TbubbleAtP(const std::string&, double) override { ++calls; return 0; }
+  double PdewAtT(const std::string&, double) override { ++calls; return 0; }
+  double PbubbleAtT(const std::string&, double) override { ++calls; return 0; }
+  double Tcrit(const std::string&) override { ++calls; return 0; }
+  double Pcrit(const std::string&) override { ++calls; return 0; }
+  double Tmin(const std::string&) override { ++calls; return 0; }
+  double Pmin(const std::string&) override { ++calls; return 0; }
+  cryo::SaturationDome saturationDome(const std::string&, int) override { ++calls; return {}; }
+  std::vector<cryo::FluidInfo> fluids() override { ++calls; return {}; }
+};
+void checkDiscretizationBeforeCycle() {
+  CountingDiscretizationProps props;
+  cryo::coupled::CoupledPlateArgs args;
+  cryo::DiscretizationSpec method;
+  method.mode = cryo::DiscretizationMode::Adaptive;
+  method.adaptive = cryo::AdaptiveDiscretizationPolicy{};
+  args.input.discretization = method;
+  for (bool solveFor : {false, true}) {
+    if (solveFor) args.input.solveFor = cryo::SolveForSpec{};
+    const auto r = cryo::coupled::runCoupledPlate(args, props);
+    ct::check(props.calls == 0 && !r.ok && r.T.empty() && r.warnings.size() == 1 &&
+              r.warnings[0].code == "E16_ADAPTIVE_UNAVAILABLE",
+              "E16: coupled forward and inverse refuse adaptive before cycle/property work");
+  }
+  args.input.discretization->adaptive->maxCells = 9007199254740992LL;
+  const auto invalid = cryo::coupled::runCoupledPlate(args, props);
+  ct::check(props.calls == 0 && !invalid.ok && invalid.warnings.size() == 1 &&
+            invalid.warnings[0].code == "E16_DISCRETIZATION_INVALID",
+            "E16: coupled typed invalid budget refuses before cycle/property work");
+}
+
 std::vector<std::uint8_t> readBytes(const std::filesystem::path& p) {
   std::ifstream f(p, std::ios::binary);
   return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -331,6 +367,7 @@ cryo::PlateSimInput jetPlateInput(double power, const char* solveForLabel, doubl
 }  // namespace
 
 int main() {
+  checkDiscretizationBeforeCycle();
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
   const cryo::TriangleMesh mesh = loadRigMesh();
   ct::check(!mesh.positions.empty(), "coupled: rig mesh imported");

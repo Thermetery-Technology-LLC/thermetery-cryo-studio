@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cmath>
 
 namespace cryostudio::ui {
 
@@ -93,9 +94,10 @@ cryo::TriangleMesh sourceBodyBoxMesh(
 CadPlan buildCadPlan(const cryo::TriangleMesh* mesh, const std::vector<cryo::TriangleMesh>& bodies,
                      const std::vector<int>& hiddenBodies,
                      const std::vector<cryo::SourceBodySpec>& sourceBodies,
-                     const std::optional<std::array<std::array<double, 3>, 2>>& bounds) {
+                     const std::optional<std::array<std::array<double, 3>, 2>>& bounds,
+                     const std::optional<cryo::IhsBlockSpec>& ihs) {
   CadPlan plan = buildCadPlan(mesh, bodies, hiddenBodies);
-  if (sourceBodies.empty()) return plan;  // absent ⇒ the 3-arg plan, byte-identical
+  if (sourceBodies.empty() && !ihs) return plan;  // absent ⇒ the 3-arg plan, byte-identical
   // A tagged component is drawn once, with the source-body tint and owner below. Hidden and
   // unresolved components remain honest: no fabricated box substitutes for their missing mesh.
   std::erase_if(plan.surfaces, [&](const CadSurfaceRef& surface) {
@@ -103,8 +105,15 @@ CadPlan buildCadPlan(const cryo::TriangleMesh* mesh, const std::vector<cryo::Tri
       [&](const cryo::SourceBodySpec& b) { return b.component == surface.bodyIndex; });
   });
   // RESERVE BEFORE the first ref is taken: a reallocation would dangle every earlier surface.
-  plan.owned.reserve(sourceBodies.size());
-  plan.surfaces.reserve(plan.surfaces.size() + sourceBodies.size());
+  plan.owned.reserve(sourceBodies.size()+(ihs?1:0));
+  plan.surfaces.reserve(plan.surfaces.size() + sourceBodies.size()+(ihs?1:0));
+  if(ihs && bounds && std::isfinite(ihs->x) && std::isfinite(ihs->y) && std::isfinite(ihs->w) &&
+      std::isfinite(ihs->d) && std::isfinite(ihs->thicknessMm) && ihs->w>0 && ihs->d>0 && ihs->thicknessMm>0) {
+    cryo::SourceBodySpec slab;slab.x=ihs->x;slab.y=ihs->y;slab.w=ihs->w;slab.d=ihs->d;slab.h=ihs->thicknessMm*.001;
+    plan.owned.push_back(sourceBodyBoxMesh(slab,bounds));
+    plan.ihsSurface=plan.surfaces.size();
+    plan.surfaces.push_back({&plan.owned.back().positions,false,std::array<float,4>{.5f,.8f,.9f,.55f}});
+  }
   plan.sourceBodyFirst = plan.surfaces.size();  // E14/M5: the cut bodyIndex is read against
   for (std::size_t b = 0; b < sourceBodies.size(); ++b) {
     if (sourceBodies[b].component) {

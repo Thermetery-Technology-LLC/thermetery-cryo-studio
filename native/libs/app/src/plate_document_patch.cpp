@@ -444,6 +444,19 @@ void patchChannels(ojson& target, const ojson& desired) {
   patch.object(desired, "bathSeal", patchPortRegion);
 }
 
+void patchAdaptivePolicy(ojson& target, const ojson& desired) {
+  OrderedPatch patch(target);
+  static constexpr const char* keys[] = {"minCellSize", "maxCellSize", "maxCells",
+                                        "maxRefinementPasses", "temperatureTolerance"};
+  patch.members(desired, keys, std::size(keys));
+}
+void patchDiscretization(ojson& target, const ojson& desired) {
+  OrderedPatch patch(target);
+  patch.member(desired, "version");
+  patch.member(desired, "mode");
+  patch.object(desired, "adaptive", patchAdaptivePolicy);
+}
+
 }  // namespace
 
 void patchPlateDocumentSection(ojson& target, const ojson& desired) {
@@ -459,6 +472,7 @@ void patchPlateDocumentSection(ojson& target, const ojson& desired) {
   // keys — the OrderedPatch anchor rule.
   patch.object(desired, "jet", patchJet);
   patch.member(desired, "voxelSize");
+  patch.object(desired, "discretization", patchDiscretization);
   // `load` needs label-aware source matching but occupies its normal serializer position, so it
   // runs through the same anchor chain as its neighbors.
   patch.object(desired, "load", patchLoad);

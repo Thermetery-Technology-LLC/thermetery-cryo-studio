@@ -10,6 +10,7 @@
 #include "cryo/app/units.hpp"
 #include "cryo/plate/heat_region.hpp"
 #include "cryo/plate/voxelize.hpp"
+#include "cryo/plate/adaptive_plate.hpp"
 #include "faces.hpp"  // cryo_conduction's private findLoadedCellsOnFace (include dir: CMakeLists)
 #include "ui/platelab/placement_preview.hpp"
 
@@ -117,6 +118,28 @@ std::array<Vec3,2> loadGestureProbePoints(const PlacementGesture& gesture,
   // Keep each CAD hit's normal coordinate: a recessed/occluded surface still fails the
   // first-solid agreement check with exact in-plane authoring coordinates.
   return points;
+}
+
+std::vector<std::size_t> plateFaceSourceIndices(const std::vector<cryo::HeatSourceRect>& sources,int face,
+    const std::optional<std::array<std::array<double,3>,2>>& bounds,
+    const std::optional<cryo::IhsBlockSpec>& ihs) {
+  std::vector<std::size_t> indices;
+  if(face<0 || face>5)return indices;
+  for(std::size_t i=0;i<sources.size();++i)
+    if(static_cast<int>(sources[i].face.value_or(cryo::LoadFaceDir::NegZ))==face) {
+      if(bounds && ihs) {
+        const auto attachment=cryo::plate::describePlateSourceAttachment(sources[i],(*bounds)[0],(*bounds)[1],ihs);
+        if(attachment && attachment->surfaceId!="plate")continue;
+      }
+      indices.push_back(i);
+    }
+  return indices;
+}
+std::set<int> plateFaceSourceSelection(const std::set<int>& selected,
+    const std::vector<cryo::HeatSourceRect>& sources,int face) {
+  std::set<int> visible;
+  for(const auto i:plateFaceSourceIndices(sources,face))if(selected.contains(static_cast<int>(i)))visible.insert(static_cast<int>(i));
+  return visible;
 }
 
 std::set<int> planarSourceSelection(const std::set<int>& selected,
@@ -347,7 +370,9 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
     const std::vector<cryo::SourceBodySpec>& bodies,
     const std::vector<cryo::HeatSourceRect>& sources, const Vec3& datum,
     const std::vector<cryo::TriangleMesh>* components, const PlacementPreview* preview,
-    bool canPlaceRegion, bool canPlaceLoad) {
+    bool canPlaceRegion, bool canPlaceLoad,
+    const std::optional<std::array<std::array<double,3>,2>>& adaptiveBounds,
+    const std::optional<cryo::IhsBlockSpec>& ihs) {
   PlacementCommit out;
   const auto gesture = placementGesture(start, end, editor.dragOwner, endOwner,
                                         editor.widthMm, editor.heightMm, editor.dragMoved);
@@ -378,6 +403,27 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
   if (editor.tool != PlacementTool::Load) return out;
   auto load = loadFromPick(start.dir, gesture.point, datum, gesture.widthMm, gesture.heightMm,
                            editor.power);
+  if(adaptiveBounds) {
+    const auto attachment=cryo::plate::describePlateSourceAttachment(load,(*adaptiveBounds)[0],(*adaptiveBounds)[1],ihs);
+    if(!attachment || !std::isfinite(load.power) || load.power<0 || !(load.w>0 && load.d>0)) {
+      out.message="Load not placed: use finite positive dimensions and nonnegative power.";return out;
+    }
+    const auto axis=attachment->axis;
+    const auto axes=loadFaceInPlaneAxes(start.dir);
+    const double availableU=(*adaptiveBounds)[1][axes[0]]-(*adaptiveBounds)[0][axes[0]];
+    const double availableV=(*adaptiveBounds)[1][axes[1]]-(*adaptiveBounds)[0][axes[1]];
+    if(!std::isfinite(load.x) || !std::isfinite(load.y) || !std::isfinite(load.w) || !std::isfinite(load.d) ||
+       load.x<0 || load.y<0 || load.x+load.w>availableU || load.y+load.d>availableV) {
+      out.message="Load not placed: the rectangle must fit on its supported authored face.";return out;
+    }
+    if(std::abs(start.point[axis]-attachment->min[axis])>1e-9 || std::abs(end.point[axis]-attachment->min[axis])>1e-9) {
+      out.message="Load not placed: this CAD surface is not the supported plate/IHS attachment plane.";return out;
+    }
+    if(!canPlaceLoad)return {};
+    load.label=cryo::app::uniqueSourceLabel(sources,"face "+std::string(cryo::toString(*load.face))+" load");
+    out.load=std::move(load);out.kind=PlacementCommit::Kind::Load;
+    out.message="Physical load added. Prepare Adaptive to assess its assignment and resolution.";return out;
+  }
   if (!preview || !preview->ok) {
     out.message = preview ? preview->error
                           : "Placement needs a valid voxel preview at the current voxel size.";
@@ -406,7 +452,7 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
 }
 
 std::string regionAdvisory(const cryo::SourceBodySpec& body, double voxelSize,
-                           const std::vector<std::int64_t>* regionCells) {
+                           const std::vector<std::int64_t>* regionCells, bool adaptive) {
   if (body.regions.empty()) return {};
   std::string out;
   const auto add = [&](const char* s) { if (!out.empty()) out += " "; out += s; };
@@ -432,10 +478,11 @@ std::string regionAdvisory(const cryo::SourceBodySpec& body, double voxelSize,
   if (power > body.power + cryo::plate::kRegionPowerSlack)
     add("Region power exceeds body power; the solve will refuse this body.");
   if (outside) add("A region extends outside the body; only resolved body cells can receive heat.");
-  if (missesOutline)
+  if (!adaptive && missesOutline)
     add("A region selects no cell of the component's voxel outline; the solve drops its watts.");
-  if (overlap) add("Regions overlap; shared voxel cells will cause the solve to refuse.");
-  if (thin) add("A region is thinner than one voxel and may receive no cells. Use the voxel-size offer.");
+  if (overlap) add(adaptive?"Regions overlap; prepare the physical assignments before solving.":"Regions overlap; shared voxel cells will cause the solve to refuse.");
+  if (!adaptive && thin) add("A region is thinner than one voxel and may receive no cells. Use the voxel-size offer.");
+  if(adaptive)add("Prepare Adaptive to assess physical region containment and resolution.");
   add("Region watts partition body power; the remaining watts heat the rest of the body.");
   return out;
 }
@@ -660,7 +707,8 @@ std::vector<PlacementQuad> placementQuads(
     const std::vector<cryo::HeatSourceRect>& sources,
     const std::vector<cryo::TriangleMesh>* components,
     const cryo::plate::VoxelGrid* placementGrid, const std::vector<int>* hiddenComponents,
-    const std::vector<std::vector<std::int64_t>>* regionCells) {
+    const std::vector<std::vector<std::int64_t>>* regionCells,
+    const std::optional<cryo::IhsBlockSpec>& ihs) {
   std::vector<PlacementQuad> out;
   const auto box = [&](const Vec3& lo, const Vec3& hi, std::size_t bi, std::size_t ri) {
     for (int dir = 0; dir < 6; ++dir) {
@@ -695,11 +743,29 @@ std::vector<PlacementQuad> placementQuads(
       box(lo, hi, bi, ri);
     }
   }
+  // The exact authored IHS is an analytic CAD attachment, not the rounded voxel
+  // augmentation. The engine supplies the shared containment and normal anchor.
+  const auto onIhs=[&](const cryo::HeatSourceRect& source){
+    const auto attachment=cryo::plate::describePlateSourceAttachment(source,bounds[0],bounds[1],ihs);
+    return attachment && attachment->surfaceId=="ihs";
+  };
+  if(ihs)for(std::size_t si=0;si<sources.size();++si) {
+    const auto attachment=cryo::plate::describePlateSourceAttachment(sources[si],bounds[0],bounds[1],ihs);
+    if(!attachment || attachment->surfaceId!="ihs")continue;
+    const int dir=attachment->axis*2+(attachment->direction>0?1:0);
+    const auto axes=loadFaceInPlaneAxes(dir);PlacementQuad quad;quad.sourceIndex=si;quad.dir=dir;
+    for(int corner=0;corner<4;++corner) {
+      quad.points[corner]=attachment->min;
+      if(corner==1 || corner==2)quad.points[corner][axes[0]]=attachment->max[axes[0]];
+      if(corner>=2)quad.points[corner][axes[1]]=attachment->max[axes[1]];
+    }
+    out.push_back(quad);
+  }
   // A face load follows the engine's skyline, including recessed and stepped faces. Its
   // realized voxel faces are the tint; drawing on the global bbox would invent contact area.
   // No realized grid (the preview was refused): still draw each face load on the plate's bounding
   // box so a placed load never vanishes; the rectangle is the authored one, not the skyline.
-  for (std::size_t si = 0; si < sources.size(); ++si) if (!placementGrid) {
+  for (std::size_t si = 0; si < sources.size(); ++si) if (!placementGrid && !onIhs(sources[si])) {
     const auto& r = sources[si];
     const int dir = static_cast<int>(r.face.value_or(cryo::LoadFaceDir::NegZ));
     if (dir < 0 || dir > 5) continue;
@@ -718,7 +784,7 @@ std::vector<PlacementQuad> placementQuads(
     }
     out.push_back(q);
   }
-  for (std::size_t si = 0; si < sources.size(); ++si) if (placementGrid) {
+  for (std::size_t si = 0; si < sources.size(); ++si) if (placementGrid && !onIhs(sources[si])) {
     const auto& r = sources[si];
     const int dir = static_cast<int>(r.face.value_or(cryo::LoadFaceDir::NegZ));
     if (dir < 0 || dir > 5) continue;

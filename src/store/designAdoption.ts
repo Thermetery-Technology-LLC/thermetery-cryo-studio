@@ -57,6 +57,7 @@ export function planDesignAdoption<TPlate extends PlateMeshTransitionState>(
   // trip is content-preserving. Load-authoritative both ways (absent CLEARS a stale block), the
   // ihsBlock rule — it is a sibling of `values` on ParsedPlateSection, not a modeled patch field.
   withPersistedValues.transientRaw = design.plate.transientRaw;
+  withPersistedValues.discretizationRaw = design.plate.discretizationRaw;
   // E13 (D-E13-19): the three native-only blocks ride the same way — siblings of `values`, so the
   // spread cannot carry them; each explicit assignment is load-authoritative both ways (a design
   // without the key CLEARS a stale block — bodies are plate GEOMETRY and must never inherit onto a

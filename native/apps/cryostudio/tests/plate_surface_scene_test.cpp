@@ -214,5 +214,24 @@ void heightfieldGeometry() {
 
 int main() {
   exposedFacesAndBounds();cutsAndVoids();colorsAndSceneStability();cadAppearance();heightfieldGeometry();
+
+  {
+    cryo::PlateSimResult adaptive;adaptive.ok=true;
+    auto field=std::make_shared<cryo::AdaptivePlateField>();
+    field->domainMin={0,0,0};field->domainMax={2,1,1};
+    field->cells={{{0,0,0},{1,1,1},280,{},false,""},{{1,0,0},{2,1,1},320,{},false,"die"}};
+    cryo::AdaptivePlatePatch left;left.a=0;left.axis=0;left.direction=-1;
+    left.min={0,0,0};left.max={0,1,1};left.area=1;left.traceA=280;
+    auto right=left;right.a=1;right.direction=1;right.min={2,0,0};right.max={2,1,1};right.traceA=320;
+    auto contact=left;contact.b=1;contact.direction=1;contact.min={1,0,0};contact.max={1,1,1};
+    contact.kind=cryo::AdaptivePatchKind::Contact;
+    field->patches={left,contact,right};adaptive.adaptive=field;
+    const auto scene=buildPlateSurfaceScene(&adaptive,{},PlateSurfaceMode::Temperature);
+    check(scene.vertices.size()==8 && scene.indices.size()==12,
+          "adaptive surface uses exact exterior patches and omits the internal contact");
+    check(scene.vertices.front().position[0]==0 && scene.vertices.back().position[0]==2 &&
+          scene.vertices.front().normal[0]==-1 && scene.vertices.back().normal[0]==1,
+          "adaptive patch geometry and outward orientation remain physical, without a uniform grid");
+  }
   return failures?1:0;
 }

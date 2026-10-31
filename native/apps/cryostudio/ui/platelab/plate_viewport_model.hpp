@@ -15,6 +15,8 @@
 #include <vector>
 
 #include "cryo/types.hpp"  // TriangleMesh
+#include "cryo/app/plate_field_view.hpp"
+#include "cryo/app/plate_backend_contract.hpp"
 #include "render3d.hpp"
 #include "ui/platelab/ruler_model.hpp"
 #include "ui/platelab/viewport_edit_model.hpp"
@@ -28,6 +30,33 @@ namespace cryostudio::ui {
 
 /// Section-slice axis (twin of src/ui/platelab/slice.ts SliceAxis). X = side, Y = front, Z = plan.
 enum class SliceAxis { X, Y, Z };
+
+struct PlateCompletedFieldCapture {
+  std::shared_ptr<const cryo::PlateSimResult> result;
+  std::shared_ptr<const cryo::app::PlateFieldView> view;
+  cryo::app::PlateFieldIdentity identity;
+  std::optional<uint64_t> inputRevision;
+};
+struct PlateRunComparison {
+  std::optional<PlateCompletedFieldCapture> current;
+  std::optional<PlateCompletedFieldCapture> reference;
+  std::optional<std::array<std::array<double,3>,2>> bounds;
+  std::array<double,3> probe{};
+  SliceAxis axis{SliceAxis::Z};
+  double plane{0}; // world m; independent of either solved mesh
+  std::array<double,2> colorDomainK{0,1};
+  cryo::app::PlateProbeSide side{cryo::app::PlateProbeSide::Positive};
+  int displaySamples{48};
+};
+// Observing a new mesh replaces only the displayed run. An explicit Keep is required
+// to replace the immutable reference; world coordinates and shared scale stay fixed.
+bool observePlateComparisonRun(PlateRunComparison&,std::shared_ptr<const cryo::PlateSimResult>,
+    cryo::app::PlateFieldIdentity,std::optional<uint64_t> inputRevision);
+bool keepPlateComparisonReference(PlateRunComparison&);
+// Display fallback only. This does not change Apply eligibility or document currentness.
+std::shared_ptr<const cryo::PlateSimResult> retainedPlateViewportResult(
+    std::shared_ptr<const cryo::PlateSimResult> current,
+    std::shared_ptr<const cryo::PlateSimResult> lastCompleted);
 
 enum class PlateCanvasDrag { None, Orbit, Pan };
 struct PlateCanvasNavigation {
@@ -54,7 +83,17 @@ PlateCanvasDragStep advancePlateCanvasDrag(PlateCanvasNavigation& navigation, in
     const std::array<double, 2>& screenPosition, double thresholdPixels);
 
 struct PlateViewportState {
+  PlateRunComparison comparison;
+  bool showPreparedMesh{false};
+  bool diagnosticNeedsFrame{false};
+  std::optional<std::array<double,3>> diagnosticLocation;
   int sliceK{0};
+  // Adaptive sections retain physical coordinates across remeshing. Pixel count is display only.
+  std::array<std::optional<double>, 3> physicalSlicePosition{};
+  int physicalSectionPixels{256};
+  cryo::app::PlateProbeSide physicalProbeSide{cryo::app::PlateProbeSide::Positive};
+  bool adaptiveAuthoring{false};
+  std::optional<uint64_t> publishedResultRevision;
   /// Which axis the 2D section cuts along (web SliceView axis selector). Defaults to Z so a fresh
   /// result opens on the historical plan-view slice; sliceK is the scrub index along THIS axis.
   SliceAxis sliceAxis{SliceAxis::Z};
@@ -101,6 +140,11 @@ struct PlateViewportState {
   double renderScale{1.0};
   PlateRulerState ruler;
   ViewportEditState directEdit;
+  bool selectionInspectorOpen{false};
+  std::optional<uint64_t> contextRevision;
+  std::optional<std::size_t> contextBodyIndex;
+  cryo::SourceBodySpec contextBodyDraft;
+  std::optional<std::string> selectedBodyId; // UI identity only; exact authored body id
   bool selectThroughSurfaces{false};
   std::array<double, 2> placementScreenStart{};
   PlateCanvasNavigation pointerNavigation;
@@ -139,9 +183,30 @@ struct PlateSliceData {
   SliceAxis rowAxis{SliceAxis::Y};
   double colOrigin{0.0};  ///< World coord (m) of col 0 voxel-center.
   double rowOrigin{0.0};  ///< World coord (m) of row 0 voxel-center.
+  double colSpacing{0.0}; ///< Display sampling pitch; does not describe solved cell size.
+  double rowSpacing{0.0};
   std::vector<float> values;
   std::optional<std::array<double, 2>> range;  ///< Finite min/max (K); nullopt when all void.
 };
+
+struct PlatePhysicalSliceData {
+  PlateSliceData slice;
+  cryo::app::PlateSectionRaster raster;
+};
+// Samples a world-space plane through either field adapter. No synthetic solver grid is created.
+PlatePhysicalSliceData extractPlatePhysicalSlice(const cryo::app::PlateFieldView& field,
+    const std::array<std::array<double, 3>, 2>& bounds, SliceAxis axis,
+    double worldPosition, int cols, int rows,
+    cryo::app::PlateProbeSide side = cryo::app::PlateProbeSide::Positive);
+struct PlateComparisonSamples {
+  cryo::app::PlateFieldSample currentProbe,referenceProbe;
+  std::optional<PlatePhysicalSliceData> currentSection,referenceSection;
+};
+PlateComparisonSamples samplePlateRunComparison(const PlateRunComparison&,int cols,int rows);
+// Display extent of actual solved leaves, excluding padded empty partition space.
+std::array<std::array<double,3>,2> plateAdaptiveDisplayBounds(const cryo::AdaptivePlateField&);
+double platePhysicalSlicePosition(const PlateViewportState& state,
+    const std::array<std::array<double, 3>, 2>& bounds);
 
 /// Number of slices available along an axis (nx / ny / nz).
 int plateSliceCount(const cryo::VoxelGridInfo& grid, SliceAxis axis);
@@ -187,6 +252,10 @@ void stagePlateViewport3d(PlateViewportState& state, int requestedLayers);
 
 /// Select the middle z slice when a new result arrives.
 void plateViewportResultArrived(PlateViewportState& state, int nz);
+void plateViewportResultArrived(PlateViewportState& state, const cryo::PlateSimResult& result,
+                               uint64_t inputRevision);
+bool plateViewportUsesCadAuthoring(const PlateViewportState& state,
+                                  const cryo::PlateSimResult* result);
 
 /// Convert the -1 full-solid sentinel to the live slider value in [1, max(1, nz)].
 int effectivePlateViewportLayers(const PlateViewportState& state, int nz);
@@ -220,7 +289,23 @@ struct PlateViewportGeometry {
   const cryo::TriangleMesh* rawImport{nullptr};
   // Orientation and centering still matter when every imported component is hidden.
   std::array<int, 2> importFrame{};
+  // Immutable result publication identity, supplied by the owner independently of current CAD.
+  std::optional<uint64_t> resultInputRevision;
+  std::optional<uint64_t> runSequence;
+  std::optional<uint64_t> frame;
+  std::optional<std::string> station;
+  std::optional<cryo::IhsBlockSpec> ihs{};
+  std::shared_ptr<const cryo::AdaptivePlateField> preparedGeometry{};
+  std::optional<uint64_t> preparationRevision{};
 };
+
+// A station result has no authority to bind the global authoring CAD/assignments.
+// Explicit base-plate editing uses the original geometry instead.
+PlateViewportGeometry plateViewportThermalGeometry(PlateViewportGeometry);
+// Geometry-only section: rectangles in col/row world coordinates, no thermal sampling.
+std::vector<std::array<double,4>> preparedMeshSection(const cryo::AdaptivePlateField&,SliceAxis,double);
+bool focusPlatePreparationDiagnostic(PlateViewportState&,const cryo::app::PlatePreparationDiagnostic&,
+    const PlateViewportGeometry&);
 
 struct PlateCadBodyShape {
   std::array<double, 5> box{};
@@ -239,6 +324,7 @@ struct PlateCadGeometryKey {
   std::optional<std::array<std::array<double, 3>, 2>> bounds;
   std::vector<int> hidden;
   std::vector<PlateCadBodyShape> sourceBodies;
+  std::optional<std::array<double,5>> ihs{};
   bool operator==(const PlateCadGeometryKey&) const = default;
 };
 PlateCadGeometryKey makePlateCadGeometryKey(const PlateViewportGeometry& geometry);
@@ -268,6 +354,9 @@ struct PlateViewportRenderKey {
   int mode{0};
   bool showCad{false};
   int sliceK{0};
+  std::array<std::optional<double>, 3> physicalSlicePosition{};
+  int physicalSectionPixels{0};
+  cryo::app::PlateProbeSide physicalProbeSide{cryo::app::PlateProbeSide::Positive};
   SliceAxis sliceAxis{SliceAxis::Z};
   int cutoff3d{-1};
   double camAz{0.0};

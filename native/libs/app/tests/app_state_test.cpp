@@ -1,3 +1,4 @@
+#include "cryo/plate/adaptive_plate.hpp"
 // ============================================================================================
 // app_state_test.cpp (labels cpu;app) — the composed web-store action contract as pure
 // transitions (app_state.hpp). Mirrors the direct graphActions/cycleSlice/plateInput/
@@ -544,6 +545,7 @@ void applyPlateToLoopFloodedPool() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.result = std::make_shared<PlateSimResult>(res);
     s.cycleStale = false;
+    s.plate.resultInputRevision = s.plateInputRevision;
     auto r = s.applyPlateToLoop();
     check(r.ok, "flooded-pool apply: success");
     check(r.reason.empty(), "flooded-pool apply: success reason empty");
@@ -565,6 +567,7 @@ void applyPlateToLoopFloodedPool() {
     auto res = std::make_shared<PlateSimResult>();
     res->ok = false;  // no channels, not converged
     s.plate.result = res;
+    s.plate.resultInputRevision = s.plateInputRevision;
     auto r = s.applyPlateToLoop();
     check(!r.ok, "flooded-pool apply: unconverged pool result fails");
     check(r.reason ==
@@ -580,6 +583,7 @@ void applyPlateToLoopBranches() {
     AppState s;
     PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
     s.setGraph({p}, {});
+    s.plate.resultInputRevision = s.plateInputRevision;
     auto r = s.applyPlateToLoop();
     check(!r.ok, "applyPlateToLoop with no channel result fails");
     check(r.reason ==
@@ -602,6 +606,7 @@ void applyPlateToLoopBranches() {
     PartNode c{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
     s.setGraph({c}, {});
     s.plate.result = plateResultWithChannels(123.0, 456.0);
+    s.plate.resultInputRevision = s.plateInputRevision;
     auto r = s.applyPlateToLoop();
     check(!r.ok, "applyPlateToLoop with no cold-plate fails");
     check(r.reason == "The graph has no cold-plate part to receive the plate results.",
@@ -614,6 +619,7 @@ void applyPlateToLoopBranches() {
     PartNode p2{"coldplate-2", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
     s.setGraph({p1, p2}, {});
     s.plate.result = plateResultWithChannels(123.0, 456.0);
+    s.plate.resultInputRevision = s.plateInputRevision;
     auto r = s.applyPlateToLoop();
     check(!r.ok, "applyPlateToLoop with multiple cold-plates fails");
     check(r.reason == "Multiple cold-plate parts in the graph — apply the values manually.",
@@ -626,6 +632,7 @@ void applyPlateToLoopBranches() {
     s.setGraph({p}, {});
     s.plate.result = plateResultWithChannels(777.0, 8888.0);
     s.cycleStale = false;
+    s.plate.resultInputRevision = s.plateInputRevision;
     auto r = s.applyPlateToLoop();
     check(r.ok, "applyPlateToLoop success");
     check(r.reason.empty(), "success reason is empty");
@@ -4412,6 +4419,7 @@ void applyPlateLoopToLoopBranches() {
     AppState s;
     PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
     s.setGraph({p}, {});
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r = s.applyPlateLoopToLoop();
     check(!r.ok && r.reason == "No loop-of-plates result to apply — run the loop first.",
           "verbatim reason: no loop result", r.reason);
@@ -4429,6 +4437,7 @@ void applyPlateLoopToLoopBranches() {
     PartNode c{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
     s.setGraph({c}, {});
     s.plate.loopResult = okLoopResult(640.0, 1234.5);
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r = s.applyPlateLoopToLoop();
     check(!r.ok && r.reason == "The graph has no cold-plate part to receive the plate results.",
           "verbatim reason: no cold-plate (loop)", r.reason);
@@ -4439,6 +4448,7 @@ void applyPlateLoopToLoopBranches() {
     PartNode p2{"coldplate-2", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
     s.setGraph({p1, p2}, {});
     s.plate.loopResult = okLoopResult(640.0, 1234.5);
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r = s.applyPlateLoopToLoop();
     check(!r.ok && r.reason == "Multiple cold-plate parts in the graph — apply the values manually.",
           "verbatim reason: multiple cold-plates (loop)", r.reason);
@@ -4452,6 +4462,7 @@ void applyPlateLoopToLoopBranches() {
     p.data = PartData{seed};
     s.setGraph({p}, {});
     s.plate.loopResult = okLoopResult(640.0, 1234.5);
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r = s.applyPlateLoopToLoop();
     check(r.ok, "applyPlateLoopToLoop succeeds on a single cold-plate", r.reason);
     const ColdPlateData& patched = std::get<ColdPlateData>(s.nodes[0].data);
@@ -4616,12 +4627,14 @@ void applySecondaryLoopToEvaporatorBranches() {
   {
     AppState s;
     seedChillerGraph(s, true);
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r = s.applySecondaryLoopToEvaporator();
     check(!r.ok && r.reason == "No secondary-loop result to apply — run the loop with a sink first.",
           "verbatim reason: no secondary-loop result", r.reason);
     auto plain = std::make_shared<PlateLoopResult>();
     plain->ok = true;
     s.plate.loopResult = plain;
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r2 = s.applySecondaryLoopToEvaporator();
     check(!r2.ok && r2.reason == "No secondary-loop result to apply — run the loop with a sink first.",
           "verbatim reason: a plain loop result carries no secondary block", r2.reason);
@@ -4631,11 +4644,13 @@ void applySecondaryLoopToEvaporatorBranches() {
     AppState s;
     seedChillerGraph(s, true);
     s.plate.loopResult = secondaryResult(false, true);
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r = s.applySecondaryLoopToEvaporator();
     check(!r.ok && r.reason == "The secondary-loop result carries no evaporator capacity rate — run "
                                "the loop with an evaporator-UA or from-cycle sink to convergence first.",
           "verbatim reason: setpoint result has no capacity rate", r.reason);
     s.plate.loopResult = secondaryResult(true, false);
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r2 = s.applySecondaryLoopToEvaporator();
     check(!r2.ok && r2.reason.find("to convergence first") != std::string::npos,
           "an unconverged closure is refused with the same reason", r2.reason);
@@ -4645,6 +4660,7 @@ void applySecondaryLoopToEvaporatorBranches() {
     AppState s;
     seedChillerGraph(s, false);  // the absorber is a cold plate: no evaporator part
     s.plate.loopResult = secondaryResult(true, true);
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r = s.applySecondaryLoopToEvaporator();
     check(!r.ok && r.reason == "The graph has no evaporator part to receive the loop results.",
           "verbatim reason: no evaporator", r.reason);
@@ -4655,6 +4671,7 @@ void applySecondaryLoopToEvaporatorBranches() {
     PartNode e2{"evap-2", Vec2{0, 0}, defaultPartData(PartKind::Evaporator)};
     s.setGraph({e1, e2}, {});
     s.plate.loopResult = secondaryResult(true, true);
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r = s.applySecondaryLoopToEvaporator();
     check(!r.ok && r.reason == "Multiple evaporator parts in the graph — apply the values manually.",
           "verbatim reason: multiple evaporators", r.reason);
@@ -4678,6 +4695,7 @@ void applySecondaryLoopToEvaporatorBranches() {
     s.cycleStale = false;
     const EvaporatorData before = std::get<EvaporatorData>(s.nodes[3].data);
     s.plate.loopResult = secondaryResult(true, true);
+    s.plate.resultInputRevision = s.plateInputRevision; s.plate.loopResultInputRevision = s.plateInputRevision;
     const auto r = s.applySecondaryLoopToEvaporator();
     check(r.ok, "applySecondaryLoopToEvaporator succeeds on a single thermal Evaporator", r.reason);
     const EvaporatorData& after = std::get<EvaporatorData>(s.nodes[3].data);
@@ -5234,7 +5252,224 @@ void coolantFluidRoundTrips() {
 }
 
 
+void discretizationRoundTrips() {
+  AppState state;
+  state.loadPlateDesignPreset("waterblock");
+  const std::string legacy = state.serializeDesign();
+  check(!nlohmann::json::parse(legacy)["plate"].contains("discretization"),
+        "E16: legacy serialization has no discretization key");
+  check(state.plateInput() && !state.plateInput()->discretization,
+        "E16: absent-mode input stays legacy uniform");
+  const double manualSize = state.plate.voxelSize;
+  DiscretizationSpec adaptive;
+  adaptive.mode = DiscretizationMode::Adaptive;
+  adaptive.adaptive = AdaptiveDiscretizationPolicy{};
+  state.beginPlateEdit();
+  state.plate.discretization = adaptive;
+  state.markPlateInputChanged();
+  check(state.commitPlateEdit(), "E16: changing method is an undoable physical edit");
+  check(state.plateInput() && state.plateInput()->discretization &&
+            state.plateInput()->discretization->mode == DiscretizationMode::Adaptive,
+        "E16: app input carries adaptive without substituting uniform");
+  check(state.undoPlateEdit() && !state.plate.discretization && state.plate.voxelSize == manualSize,
+        "E16: undo restores absent policy and manual voxel size");
+  check(state.redoPlateEdit() && state.plate.discretization &&
+            state.plate.discretization->mode == DiscretizationMode::Adaptive,
+        "E16: redo restores adaptive policy");
+  auto document = nlohmann::json::parse(state.serializeDesign());
+  check(document["plate"]["discretization"]["adaptive"] == nlohmann::json({
+      {"minCellSize", 0.00025}, {"maxCellSize", 0.004}, {"maxCells", 600000},
+      {"maxRefinementPasses", 4}, {"temperatureTolerance", 0.2}}),
+      "E16: defaults persist explicitly in SI");
+  document["plate"]["discretization"]["extension"] = {{"future", 17}};
+  document["plate"]["discretization"]["adaptive"]["vendorBudget"] = 123;
+  document["plate"]["unknownSibling"] = "retained";
+  AppState reopened;
+  check(reopened.loadDesign(document.dump()).ok && reopened.plate.discretization &&
+            reopened.plate.discretization->adaptive->temperatureTolerance == 0.2 &&
+            reopened.plate.voxelSize == manualSize,
+        "E16: adaptive save/reopen retains manual resolution");
+  reopened.plate.discretization->adaptive->temperatureTolerance = 0.1;
+  auto patched = nlohmann::json::parse(reopened.serializeDesign());
+  check(patched["plate"]["discretization"]["extension"]["future"] == 17 &&
+            patched["plate"]["discretization"]["adaptive"]["vendorBudget"] == 123 &&
+            patched["plate"]["unknownSibling"] == "retained" &&
+            patched["plate"]["discretization"]["adaptive"]["temperatureTolerance"] == 0.1,
+        "E16: owned edits preserve foreign policy and plate siblings");
+  reopened.plate.discretization->mode = DiscretizationMode::Uniform;
+  const auto uniformText = reopened.serializeDesign();
+  check(reopened.loadDesign(uniformText).ok && reopened.plate.discretization &&
+            reopened.plate.discretization->mode == DiscretizationMode::Uniform &&
+            reopened.plate.discretization->adaptive && reopened.plate.voxelSize == manualSize,
+        "E16: explicit uniform retains inactive policy and manual resolution");
+  check(reopened.loadDesign(legacy).ok && !reopened.plate.discretization,
+        "E16: legacy open authoritatively clears a previous adaptive policy");
+  DesignFile df;
+  check(df.open(document.dump()).ok, "E16: core opens adaptive design");
+  auto lowered = cryo::plate::lowerDesign(df);
+  check(lowered.ok && lowered.input.discretization &&
+            lowered.input.discretization->mode == DiscretizationMode::Adaptive &&
+            lowered.input.voxelSize == manualSize && lowered.input.mesh.positions == state.plate.mesh->positions,
+        "E16: standalone lowering shares app policy, manual resolution and embedded mesh", lowered.error);
+  const auto validPolicy = document["plate"]["discretization"];
+  std::vector<nlohmann::json> malformed = {nullptr, 7, "adaptive", nlohmann::json::array(),
+      nlohmann::json::object(), {{"version", 2}, {"mode", "uniform"}},
+      {{"version", 4294967297ULL}, {"mode", "uniform"}},
+      {{"version", 1.5}, {"mode", "uniform"}}, {{"version", 1}, {"mode", "future"}},
+      {{"version", 1}, {"mode", "adaptive"}},
+      {{"version", 1}, {"mode", "uniform"}, {"adaptive", nullptr}}};
+  auto bad = validPolicy;
+  for (const char* key : {"minCellSize", "maxCellSize", "maxCells", "maxRefinementPasses", "temperatureTolerance"}) {
+    bad = validPolicy; bad["adaptive"].erase(key); malformed.push_back(bad);
+    bad = validPolicy; bad["adaptive"][key] = 0; malformed.push_back(bad);
+    bad = validPolicy; bad["adaptive"][key] = -1; malformed.push_back(bad);
+    bad = validPolicy; bad["adaptive"][key] = "1"; malformed.push_back(bad);
+  }
+  bad = validPolicy; bad["adaptive"]["maxCells"] = 1.5; malformed.push_back(bad);
+  bad = validPolicy; bad["adaptive"]["maxCells"] = 18446744073709551615ULL; malformed.push_back(bad);
+  bad = validPolicy; bad["adaptive"]["maxRefinementPasses"] = 4.1; malformed.push_back(bad);
+  bad = validPolicy; bad["adaptive"]["minCellSize"] = 0.005; malformed.push_back(bad);
+  for (const auto& policy : malformed) {
+    auto invalid = document;
+    invalid["plate"]["discretization"] = policy;
+    DesignFile refused;
+    const auto result = refused.open(invalid.dump());
+    check(!result.ok && result.error.find("E16_DISCRETIZATION_INVALID") != std::string::npos,
+          "E16: malformed/future policy refuses core open", policy.dump());
+    const auto previous = state.serializeDesign();
+    check(!state.loadDesign(invalid.dump()).ok && state.serializeDesign() == previous,
+          "E16: invalid document open is atomic", policy.dump());
+    df.mutableDocument()["plate"]["discretization"] = policy;
+    const auto refusedLower = cryo::plate::lowerDesign(df);
+    check(!refusedLower.ok && refusedLower.error.find("E16_DISCRETIZATION_INVALID") != std::string::npos,
+          "E16: lowering refuses policy patched after open", policy.dump());
+  }
+  DiscretizationSpec invalidTyped = adaptive;
+  invalidTyped.adaptive->minCellSize = std::numeric_limits<double>::quiet_NaN();
+  check(validateDiscretization(invalidTyped).has_value(), "E16: typed nonfinite policy refuses validation");
+  state.plate.discretization = adaptive;
+  state.loadPlateDesignPreset("waterblock");
+  check(!state.plate.discretization &&
+        !nlohmann::json::parse(state.serializeDesign())["plate"].contains("discretization"),
+        "E16: preset adoption clears an old adaptive policy to legacy Uniform");
+}
+
 void run() {
+  {
+    AppState legacy;
+    check(!legacy.plate.discretization && !PlateLabState{}.discretization,
+          "creation API leaves implicit compatibility and snapshot defaults Uniform/absent");
+    const auto legacyBytes=legacy.serializeDesign();
+    AppState fresh(PlateCreationPolicy::NativeQualifiedDefaults);
+    const auto authored=nlohmann::json::parse(fresh.serializeDesign());
+    check(authored["plate"]["discretization"]==nlohmann::json({{"version",1},{"mode","adaptive"},
+        {"adaptive",{{"minCellSize",.00025},{"maxCellSize",.004},{"maxCells",600000},
+                     {"maxRefinementPasses",4},{"temperatureTolerance",.2}}}}),
+          "explicit native creation authors complete SI Adaptive policy on the first save");
+    AppState reopened;check(reopened.loadDesign(fresh.serializeDesign()).ok &&
+        reopened.plate.discretization && reopened.plate.discretization->mode==DiscretizationMode::Adaptive &&
+        reopened.plate.discretization->adaptive->minCellSize==.00025,
+        "explicit native new-project policy survives save/reopen");
+    check(fresh.loadDesign(legacyBytes).ok && !fresh.plate.discretization &&
+        fresh.serializeDesign()==legacyBytes && !fresh.plate.creationMethodNotice,
+        "legacy open clears authored creation default and preserves absent serialization bytes");
+    for(const auto* id:{"ln2-pot","dry-ice-pot","waterblock","novec-immersion",
+                        "water-vacuum-bath","thermetery-2hp-404a-14900k"}) {
+      AppState preset;preset.plate.voxelSize=.003;
+      preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
+      check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Adaptive &&
+            preset.plate.discretization->adaptive && preset.plate.discretization->adaptive->minCellSize==
+              (std::string(id)=="waterblock"?.0005:.00025) &&
+            preset.plate.voxelSize==.003 && !preset.plate.result && !preset.plate.creationMethodNotice,
+            "qualified new preset authors Adaptive without using retained Uniform voxel classification",id);
+    }
+    for(const auto* id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {
+      AppState preset;preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
+      check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Uniform &&
+            !preset.plate.discretization->adaptive && preset.plate.creationMethodNotice &&
+            !preset.plate.creationMethodNotice->empty(),
+            "unsupported new preset explicitly authors Uniform and discloses engine scope",id);
+      const auto before=preset.serializeDesign();const auto notice=preset.plate.creationMethodNotice;
+      preset.loadPlateDesignPreset("missing",PlateCreationPolicy::NativeQualifiedDefaults);
+      check(preset.serializeDesign()==before && preset.plate.creationMethodNotice==notice,
+            "unknown native preset is a complete no-op including mode and scope notice");
+    }
+    AppState balanced;balanced.loadPlateDesignPreset("waterblock",PlateCreationPolicy::NativeQualifiedDefaults);
+    const auto balancedFile=balanced.serializeDesign();AppState balancedOpen;
+    check(balancedOpen.loadDesign(balancedFile).ok&&balancedOpen.plate.discretization->adaptive->minCellSize==.0005,
+          "new waterblock Balanced policy is authored and survives reopen");
+    balanced.plate.discretization->adaptive->minCellSize=.00025;
+    const auto detailedFile=balanced.serializeDesign();
+    check(balanced.loadDesign(detailedFile).ok&&balanced.plate.discretization->adaptive->minCellSize==.00025,
+          "explicit loaded Detailed waterblock policy is never replaced by template default");
+    AppState sc;sc.loadPlateDesignPreset("sco2-block");const auto explicitSc=sc.plateInput();
+    check(explicitSc&&!cryo::plate::adaptivePlateCapabilityIssue(*explicitSc),
+          "supercritical template creation restriction does not globally refuse qualified explicit Adaptive mode");
+    AppState reference;reference.loadPlateDesignPreset("waterblock");
+    check(!reference.plate.discretization &&
+          !nlohmann::json::parse(reference.serializeDesign())["plate"].contains("discretization"),
+          "default preset API keeps implicit Uniform reference paths unchanged");
+    AppState recovery(PlateCreationPolicy::NativeQualifiedDefaults);recovery.plate.voxelSize=.0017;
+    recovery.plate.discretization->adaptive->maxCells=12345;recovery.markPlateInputChanged();
+    recovery.beginPlateEdit();recovery.plate.discretization->mode=DiscretizationMode::Uniform;
+    recovery.markPlateInputChanged();check(recovery.commitPlateEdit(),"native creation Uniform recovery is one edit");
+    check(recovery.undoPlateEdit() && recovery.plate.discretization->mode==DiscretizationMode::Adaptive &&
+          recovery.plate.discretization->adaptive->maxCells==12345 && recovery.plate.voxelSize==.0017,
+          "undo recovery restores requested Adaptive policy without losing manual size");
+    check(recovery.redoPlateEdit() && recovery.plate.discretization->mode==DiscretizationMode::Uniform &&
+          recovery.plate.discretization->adaptive->maxCells==12345,
+          "redo recovery retains inactive Adaptive policy");
+    AppState manualReopened;check(manualReopened.loadDesign(recovery.serializeDesign()).ok &&
+        manualReopened.plate.discretization->mode==DiscretizationMode::Uniform &&
+        manualReopened.plate.discretization->adaptive->maxCells==12345 && manualReopened.plate.voxelSize==.0017,
+        "explicit Uniform recovery and inactive policy survive reopen");
+  }
+
+  {
+    AppState state;HeatSourceRect load;load.label="scene load";load.x=.001;load.y=.002;
+    load.w=.003;load.d=.004;load.power=5;load.face=LoadFaceDir::PosX;
+    state.plate.load.sources={load};
+    state.beginPlateEdit();
+    // The viewport keeps all intermediate pointer motion in its draft, then applies once.
+    auto moved=state.plate.load.sources;moved[0].x=.00123456789;moved[0].y=.00234567891;
+    applyLoadSources(state,moved);check(state.commitPlateEdit(),"CAD drag publishes one undo transaction");
+    check(state.undoPlateEdit() && state.plate.load.sources[0].x==load.x && !state.canUndoPlateEdit(),
+          "one undo restores the whole mouse drag");
+    check(state.redoPlateEdit() && state.plate.load.sources[0].x==moved[0].x,
+          "redo restores exact continuous drag coordinates");
+    state.beginPlateEdit();auto precise=state.plate.load.sources;precise[0].w=.000123456789;
+    precise[0].d=.000234567891;precise[0].power=7.123456789;applyLoadSources(state,precise);
+    check(state.commitPlateEdit(),"CAD context dimensions and wattage apply as one edit");
+    const auto saved=nlohmann::json::parse(state.serializeDesign());AppState reopened;
+    check(reopened.loadDesign(saved.dump()).ok && reopened.plate.load.sources[0].w==precise[0].w &&
+          reopened.plate.load.sources[0].d==precise[0].d && reopened.plate.load.sources[0].power==precise[0].power &&
+          reopened.plate.load.sources[0].face==LoadFaceDir::PosX,
+          "CAD precise dimensions/power preserve axis face and survive save/reopen");
+    state.beginPlateEdit();applyLoadSources(state,{});check(state.commitPlateEdit(),"CAD delete is undoable");
+    check(state.undoPlateEdit() && state.plate.load.sources.size()==1 && state.plate.load.sources[0].w==precise[0].w,
+          "undo delete restores exact source dimensions and wattage");
+    SourceBodySpec body;body.id="scene body";body.w=.02;body.d=.02;body.h=.004;body.power=20;
+    body.regions={{"scene region",.001,.002,.0003,.003,.004,.001,7}};
+    state.plate.sourceBodies={body};state.markPlateInputChanged();state.beginPlateEdit();
+    auto regions=body.regions;regions[0].x=.00123456789;regions[0].y=.00234567891;regions[0].z=.000345678912;
+    regions[0].w=.003123456789;regions[0].d=.004234567891;regions[0].h=.001345678912;regions[0].power=9.123456789;
+    applyHeatRegions(state,0,regions);check(state.commitPlateEdit(),"CAD volume context is one precise edit");
+    AppState volumeReopened;check(volumeReopened.loadDesign(state.serializeDesign()).ok &&
+        volumeReopened.plate.sourceBodies[0].regions[0].x==regions[0].x &&
+        volumeReopened.plate.sourceBodies[0].regions[0].y==regions[0].y &&
+        volumeReopened.plate.sourceBodies[0].regions[0].z==regions[0].z &&
+        volumeReopened.plate.sourceBodies[0].regions[0].w==regions[0].w &&
+        volumeReopened.plate.sourceBodies[0].regions[0].d==regions[0].d &&
+        volumeReopened.plate.sourceBodies[0].regions[0].h==regions[0].h &&
+        volumeReopened.plate.sourceBodies[0].regions[0].power==regions[0].power,
+        "all three volume offsets, dimensions and wattage persist exactly");
+    state.beginPlateEdit();applyHeatRegions(state,0,{});check(state.commitPlateEdit(),"CAD volume Delete records an edit");
+    check(state.undoPlateEdit() && state.plate.sourceBodies[0].regions.size()==1 &&
+        state.plate.sourceBodies[0].regions[0].power==regions[0].power,
+        "undo volume Delete restores complete body-scoped region");
+
+  }
+
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
 
@@ -5265,6 +5500,7 @@ void run() {
   bathLoopEmitAndCoercion();
   supercriticalPhaseRoundTrips();
   coolantFluidRoundTrips();  // E15/M0
+  discretizationRoundTrips();
   meshImportDerivation();
   workshopSectionCoupling(designsDir);
   plateLoopPersistence();
@@ -5276,6 +5512,49 @@ void run() {
   heatRegionRoundTrips();
   componentBodyRoundTrips();
   componentDatumCarriesSideLoads();
+  {
+    AppState s;s.engineReady({});
+    s.setPlateMesh(std::make_shared<TriangleMesh>(), std::string("publication-test"));
+    const auto first=s.beginRunPlate();
+    auto completed=std::make_shared<PlateSimResult>();completed->ok=true;
+    check(first && s.finishRunPlate(first->token,completed),"E16 accepted completion publishes");
+    check(s.plateResultCurrent() && s.plate.lastCompletedResult==completed,
+          "E16 successful publication records revision and immutable last-completed owner");
+    s.markPlateInputChanged();
+    check(!s.plateResultCurrent() && !s.applyPlateToLoop().ok && s.plate.lastCompletedResult==completed,
+          "E16 edits invalidate Apply while retaining completed physics");
+    const auto cancelled=s.beginRunPlate();
+    check(cancelled && s.cancelRunPlate(cancelled->token),"E16 current generation cancels publication");
+    const auto replacement=s.beginRunPlate();
+    check(replacement && !s.finishRunPlate(cancelled->token,completed) && s.plate.running,
+          "E16 cancelled completion cannot release or overwrite a newer job");
+    check(!s.cancelRunPlate(cancelled->token),"E16 old cancellation cannot affect replacement");
+    auto next=std::make_shared<PlateSimResult>();next->ok=true;
+    check(s.finishRunPlate(replacement->token,next) && s.plate.lastCompletedResult==next,
+          "E16 replacement publishes its own revision");
+    const auto failed=s.beginRunPlate();s.failRunPlate(failed->token,"injected failure");
+    check(s.plate.lastCompletedResult==next && !s.plateResultCurrent(),
+          "E16 failure does not replace last completed immutable field");
+    const auto obsolete=s.beginRunPlate();s.markPlateInputChanged();
+    check(!s.finishRunPlate(obsolete->token,completed) && s.plate.lastCompletedResult==next,
+          "E16 stale inputs cannot replace last completed field");
+    DiscretizationSpec policy;policy.mode=DiscretizationMode::Adaptive;policy.adaptive=AdaptiveDiscretizationPolicy{};
+    s.plate.discretization=policy;s.markPlateInputChanged();
+    const auto prepare=s.beginPreparePlate();
+    PlatePreparationReport report;report.physicalRevision=std::to_string(s.plateInputRevision);
+    report.completion=PlateSolveCompletion::Completed;report.mesh=PlateMeshStatistics{8,8,{},{},{20}};
+    const auto beforePrepare=s.plate.result;
+    check(prepare && s.plate.preparing && s.finishPreparePlate(prepare->token,report) &&
+          s.plate.result==beforePrepare && s.plate.lastCompletedResult==next && !s.plateResultCurrent() &&
+          s.plate.preparationReport->mesh->estimatedDofs==20,
+          "E16 preparation reports geometry without replacing or validating thermal results");
+    const auto stalePrepare=s.beginPreparePlate();s.markPlateInputChanged();
+    check(stalePrepare && !s.finishPreparePlate(stalePrepare->token,report) && !s.plate.running &&
+          s.plate.preparationInputRevision!=s.plateInputRevision,
+          "E16 stale preparation cannot become a current report");
+    check(s.loadDesign(s.serializeDesign()).ok && !s.plate.lastCompletedResult &&
+          !s.plate.resultInputRevision,"E16 new document load clears prior publication ownership");
+  }
 }
 
 }  // namespace

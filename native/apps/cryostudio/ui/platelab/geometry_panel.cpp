@@ -133,9 +133,10 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
   if (ImGui::BeginCombo("##c", "Choose a design…")) {
     for (const cryo::app::PlateDesignPreset& preset : cryo::app::plateDesignPresets()) {
-      // Field-for-field parity with MeshPanel.tsx (ui F3): loadPlateDesignPreset leaves the
-      // import error untouched on the web, so the native mirror must not clear it either.
-      if (ImGui::Selectable(preset.name.c_str(), false)) st.loadPlateDesignPreset(preset.id);
+      // Interactive native creation uses the qualified method policy; implicit reference
+      // APIs and authoritative file loading retain their legacy/default semantics.
+      if (ImGui::Selectable(preset.name.c_str(), false))
+        st.loadPlateDesignPreset(preset.id,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", preset.description.c_str());
     }
     ImGui::EndCombo();
@@ -168,7 +169,8 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       if (found == st.plate.sourceBodies.end()) continue;
       const auto bodyIndex = static_cast<std::size_t>(found - st.plate.sourceBodies.begin());
       ImGui::PushID(binding.bodyId.c_str());
-      mutedText(binding.bodyId.c_str());
+      {
+      const ObjectCard bindingCard("##geometry-binding-object", "Review body | "+binding.bodyId);
       hintText(binding.reason);
       ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
       if (ImGui::BeginCombo("##remap", "Choose revised component…")) {
@@ -188,6 +190,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         cryo::app::tagSourceBodyComponent(st, bodyIndex, std::nullopt);
         st.resolveGeometryBinding(binding.bodyId);
       }
+      } // Binding card closes before the body's stable ID.
       ImGui::PopID();
     }
     if (reviewVisibility) {
@@ -234,11 +237,12 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     const std::vector<PlateBodyPresentationRow>& bodyRows = presentPlateBodyRowsCached(
         ui.bodyPresentation, st.plate.rawImport, st.plate.bodies, st.plate.meshImport);
     if (!bodyRows.empty()) {
-      ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+      const ObjectCard bodiesCard("##cad-bodies-object", "Imported CAD bodies");
       // Applied AFTER the table: setMeshImport re-derives and REPLACES st.plate.bodies and
       // meshImport, so mutating mid-loop would dangle `body`/`hidden` (and the tri/bounds
       // readouts below them) on the click frame.
-      if (ImGui::BeginTable("##bodies", 2, ImGuiTableFlags_SizingStretchProp)) {
+      if (ImGui::BeginTable("##bodies", 2, ImGuiTableFlags_SizingStretchProp |
+          ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
         for (const PlateBodyPresentationRow& body : bodyRows) {
           ImGui::TableNextRow();
           ImGui::TableNextColumn();

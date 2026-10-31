@@ -1036,3 +1036,19 @@ describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
     expect(plate.result?.error).toContain('does not classify exactly one enclosed cavity');
   });
 });
+
+
+it.each([null, {}, { version: 1, mode: 'adaptive' }, { version: 2, mode: 'uniform' }])(
+  'E16 refuses unsupported discretization %j before dispatch and clears stale results', async (raw) => {
+    const harness = createHarness({ plate: { discretizationRaw: raw, result: plateResult } });
+    const coordinator = harness.get().engineCoordinator;
+    await harness.get().runPlate();
+    expect(engine.runPlate).not.toHaveBeenCalled();
+    expect(engine.runCoupledPlate).not.toHaveBeenCalled();
+    expect(harness.get().engineCoordinator).toBe(coordinator);
+    expect(harness.get().plate.result).toMatchObject({ ok: false });
+    expect(harness.get().plate.result?.error).toContain('native-only');
+    expect(harness.get().plate.discretizationRaw).toEqual(raw);
+    expect(harness.get().plate.resultPresentationProvenance).toBeNull();
+  },
+);

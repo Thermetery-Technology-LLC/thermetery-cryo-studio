@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "cryo/app/engine_coordinator.hpp"
+#include "cryo/app/plate_backend_contract.hpp"
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/geometry_document.hpp"
 #include "cryo/app/plate_channel_context.hpp"
@@ -337,6 +338,7 @@ struct PlateLabState {
   TcoolantMode tcoolantMode{TcoolantMode::FromCycle};
   double tcoolantManual{253.15};     ///< K (-20 °C)
   WettedMode wettedMode{};           ///< default internalChannels set in app_state.cpp
+  std::optional<DiscretizationSpec> discretization;
   double voxelSize{1e-3};            ///< m
   LoadMap load{};                    ///< default single 30×30 mm 400 W "die" set in app_state.cpp
   std::shared_ptr<const PlateSimResult> result;
@@ -413,6 +415,19 @@ struct PlateLabState {
   std::vector<std::string> geometryComponentNames;
   std::vector<GeometryUnresolvedBinding> geometryUnresolvedBindings;
   std::string geometryImportNotice;
+  // Publication metadata is runtime only. Last completed immutable physics survives failed,
+  // cancelled and obsolete attempts; opening another document clears it authoritatively.
+  std::optional<uint64_t> resultInputRevision;
+  std::optional<uint64_t> loopResultInputRevision;
+  std::shared_ptr<const PlateSimResult> lastCompletedResult;
+  std::optional<PlateResultPresentationProvenance> lastCompletedProvenance;
+  std::optional<uint64_t> lastCompletedInputRevision;
+  std::shared_ptr<const PlateLoopResult> lastCompletedLoopResult;
+  std::optional<uint64_t> lastCompletedLoopInputRevision;
+  bool preparing{false};
+  std::optional<PlatePreparationReport> preparationReport;
+  std::optional<uint64_t> preparationInputRevision;
+  std::optional<std::string> creationMethodNotice; // runtime scope disclosure, never serialized
 };
 
 // --------------------------------------------------------------------------------------------
@@ -521,9 +536,21 @@ struct PlateLoopRunRequest {
   std::optional<SystemSpec> cycleSpec{};
 };
 
+// Creation is explicit. Readers, compatibility harnesses and history snapshots keep
+// legacy absence semantics; the native shell can opt in after its readiness gate.
+enum class PlateCreationPolicy { LegacyUniform, NativeQualifiedDefaults };
+struct NativePlateCreationMethod {
+  DiscretizationSpec discretization;
+  std::optional<std::string> notice;
+};
+// Initial authored template policy only. Does not rewrite loaded/explicit requests or gate
+// general engine capability; UI consumes this decision rather than duplicating its constants.
+NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput&,const std::string& presetId);
+
+
 class AppState {
  public:
-  AppState();
+  explicit AppState(PlateCreationPolicy = PlateCreationPolicy::LegacyUniform);
   ~AppState();
   AppState(const AppState&) = delete;
   AppState& operator=(const AppState&) = delete;
@@ -606,12 +633,16 @@ class AppState {
   PlateLabState plate;
   /// Monotonic ownership version for every input captured by beginRunPlate().
   uint64_t plateInputRevision{0};
+  PlateBackendJobModel plateBackendJob;
+  bool plateResultCurrent() const;
+  bool plateLoopResultCurrent() const;
   /// Native panels edit typed plate fields directly; call once for each committed input edit.
   void markPlateInputChanged() { ++plateInputRevision; }
   void setPlateMesh(std::shared_ptr<const TriangleMesh> mesh, std::optional<std::string> name);
   /// E7δ: seed the plate slice (mesh + config + channels-UI bath keys) from a parametric design
   /// preset by id (mirror of the web loadPlateDesignPreset store action). Unknown id ⇒ no-op.
-  void loadPlateDesignPreset(const std::string& id);
+  void loadPlateDesignPreset(const std::string& id,
+      PlateCreationPolicy = PlateCreationPolicy::LegacyUniform);
   /// STL import: unique exact component matches preserve names, visibility and source-body
   /// associations across filenames and triangle/component reorderings. Missing or changed
   /// associations become durable review records and block solving until explicitly resolved.
@@ -656,9 +687,15 @@ class AppState {
   /// runPlate phase 1: nullopt when no mesh or another job owns the worker. Sets running +
   /// indeterminate progress and returns the assembled input plus its generation-owned claim.
   std::optional<PlateRunRequest> beginRunPlate();
+  std::optional<PlateRunRequest> beginPreparePlate();
+  bool finishPreparePlate(const EngineJobToken&, PlatePreparationReport);
   /// Publish progress only while `token` owns the plate generation and its input revision matches.
   void setPlateProgress(const EngineJobToken& token, std::optional<double> pct,
-                        const std::string& note);
+                        const std::string& note,
+                        std::optional<PlateBackendJobPhase> phase = std::nullopt);
+  // Publication cancellation is generation scoped. A worker may finish its current atomic
+  // solve, but that completion cannot replace the retained result or a newer job's result.
+  bool cancelRunPlate(const EngineJobToken& token);
   /// The owner always releases; returns true only when its current input revision published.
   bool finishRunPlate(const EngineJobToken& token, std::shared_ptr<const PlateSimResult> result);
   /// Error-shaped PlateSimResult (ok=false, message) publishes only for a current input revision;
@@ -759,6 +796,8 @@ class AppState {
   int nodeCounter_{1};
   uint64_t activeCycleInputRevision_{0};
   uint64_t activePlateInputRevision_{0};
+  std::optional<PlateBackendJobToken> activePlateBackendToken_;
+  void completePlateBackendPublication(const EngineJobToken&, const PlateSimResult*);
   /// E15/M3: the graph compile the fromCycle loop admission reads, cached on cycleInputRevision
   /// (loopRunBlocker is polled per frame by the Loop card; every physics-relevant graph edit
   /// advances the revision, so a stale cache is impossible by the header's own rule).
@@ -776,6 +815,7 @@ class AppState {
   /// stations were solved on a superseded mesh/document must not keep printing).
   void resetLoopResult() {
     plate.loopResult.reset();
+    plate.loopResultInputRevision.reset();
     plate.loopStationProvenance.clear();
     plate.loopStationSelected = 0;
   }

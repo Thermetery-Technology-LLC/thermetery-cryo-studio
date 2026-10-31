@@ -70,6 +70,12 @@ PlacementGesture placementGesture(const CadRayHit& start, const CadRayHit& end,
 std::array<std::array<double, 3>, 2> loadGestureProbePoints(const PlacementGesture& gesture,
     const CadRayHit& start, const CadRayHit& end, const cryo::HeatSourceRect& load,
     const std::array<double, 3>& plateDatum, double voxelSize);
+// Exact face context. Absence is legacy -Z; original indices and other-face selection survive.
+std::vector<std::size_t> plateFaceSourceIndices(const std::vector<cryo::HeatSourceRect>&, int face,
+    const std::optional<std::array<std::array<double,3>,2>>& plateBounds = {},
+    const std::optional<cryo::IhsBlockSpec>& ihs = {});
+std::set<int> plateFaceSourceSelection(const std::set<int>&,
+    const std::vector<cryo::HeatSourceRect>&, int face);
 std::set<int> planarSourceSelection(const std::set<int>& selected,
                                     const std::vector<cryo::HeatSourceRect>& sources);
 
@@ -145,13 +151,15 @@ PlacementCommit placementCommit(const RegionEditorState& editor, const CadRayHit
     const std::vector<cryo::SourceBodySpec>& bodies,
     const std::vector<cryo::HeatSourceRect>& sources, const std::array<double, 3>& plateDatum,
     const std::vector<cryo::TriangleMesh>* components, const PlacementPreview* preview,
-    bool canPlaceRegion, bool canPlaceLoad);
+    bool canPlaceRegion, bool canPlaceLoad,
+    const std::optional<std::array<std::array<double,3>,2>>& adaptiveBounds = {},
+    const std::optional<cryo::IhsBlockSpec>& ihs = {});
 
 /// Fixed-order advisory sentences; authors can keep editing every field while these are shown.
 /// `regionCells` (one count per region, from previewRegionCellCounts) adds the outline sentence
 /// for a component body; absent, the advisory is the bbox-only one.
 std::string regionAdvisory(const cryo::SourceBodySpec& body, double voxelSize,
-                           const std::vector<std::int64_t>* regionCells = nullptr);
+                           const std::vector<std::int64_t>* regionCells = nullptr, bool adaptive = false);
 const char* placementToolHint(PlacementTool tool);
 std::array<double, 3> sourceBodyRegionDatum(const cryo::SourceBodySpec& body,
     std::array<double, 3> plateDatum, const std::vector<cryo::TriangleMesh>* components);
@@ -195,7 +203,8 @@ std::vector<PlacementQuad> placementQuads(
     const std::vector<cryo::TriangleMesh>* components = nullptr,
     const cryo::plate::VoxelGrid* placementGrid = nullptr,
     const std::vector<int>* hiddenComponents = nullptr,
-    const std::vector<std::vector<std::int64_t>>* regionCells = nullptr);
+    const std::vector<std::vector<std::int64_t>>* regionCells = nullptr,
+    const std::optional<cryo::IhsBlockSpec>& ihs = std::nullopt);
 
 /// Everything buildPlacementPreview reads, so the viewport re-voxelizes only when one of these
 /// changes and never on a label, id, watts, coolant or region-rect edit. The mesh is compared by

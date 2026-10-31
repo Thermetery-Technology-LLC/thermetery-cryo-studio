@@ -170,6 +170,15 @@ void testActualSampleAndRecessedOverlay() {
   const auto bare=placementQuads(bounds,{}, {load});
   check(bare.size()==1&&bare[0].outlineOnly,
         "no valid voxel preview: the authored rectangle is outlined, never tinted as contact area");
+  const cryo::IhsBlockSpec slab{0,0,.002,.001,.5};
+  auto slabLoad=load;slabLoad.x=0;slabLoad.y=0;slabLoad.w=.002;slabLoad.d=.001;
+  check(plateFaceSourceIndices({slabLoad},4,bounds,slab).empty(),
+        "plate-face diagram cannot fuse an IHS underside attachment with the bare plate face");
+  const auto slabQuads=placementQuads(bounds,{}, {slabLoad},nullptr,&recessed,nullptr,nullptr,slab);
+  check(slabQuads.size()==1 && !slabQuads[0].outlineOnly,
+        "IHS attachment produces one actual authored slab footprint without duplicate voxel tint");
+  if(!slabQuads.empty())for(const auto& point:slabQuads[0].points)
+    check(point[2]==-.0005,"IHS load anchor uses exact half-mm thickness independent of one-mm preview voxels");
   auto spanning=load; spanning.x=0; spanning.w=0.002;
   const auto stepped=placementQuads(bounds,{}, {spanning},nullptr,&recessed);
   check(stepped.size()==2&&near(stepped[0].points[0][2],0)&&near(stepped[1].points[0][2],0.001),
@@ -533,6 +542,30 @@ void testPlacementGestureModel() {
   broken.error="Placement preview exceeds the cell caps after source-body augmentation.";
   commit=placementCommit(editor,start,end,plate,true,{},{},datum,nullptr,&broken,true,true);
   check(commit.message==broken.error,"a refused preview names its own reason");
+
+  // Adaptive authoring uses supported physical planes, never the inactive manual grid.
+  const std::array<std::array<double,3>,2> physicalBounds{{{0,0,0},{.1,.1,.03}}};
+  auto physicalStart=start,physicalEnd=end;physicalStart.dir=physicalEnd.dir=5;
+  physicalStart.point={.01,.02,.03};physicalEnd.point={.016,.024,.03};
+  commit=placementCommit(editor,physicalStart,physicalEnd,plate,true,{},{},{0,0,0},nullptr,&broken,
+      true,true,physicalBounds);
+  check(commit.kind==PlacementCommit::Kind::Load && near(commit.load.power,editor.power),
+      "Adaptive CAD authoring succeeds despite a refused inactive Uniform preview");
+  physicalStart.point[2]=physicalEnd.point[2]=.02;
+  commit=placementCommit(editor,physicalStart,physicalEnd,plate,true,{},{},{0,0,0},nullptr,nullptr,
+      true,true,physicalBounds);
+  check(commit.kind==PlacementCommit::Kind::None && commit.message.find("attachment plane")!=std::string::npos,
+      "an internal CAD step cannot silently become an outer-face Adaptive load");
+  physicalStart.point[2]=physicalEnd.point[2]=.03;
+  editor.widthMm=1000;editor.dragMoved=false;
+  check(placementCommit(editor,physicalStart,physicalEnd,plate,true,{},{},{0,0,0},nullptr,nullptr,
+      true,true,physicalBounds).kind==PlacementCommit::Kind::None,"Adaptive load must fit its physical face");
+  editor.widthMm=5;
+  cryo::SourceBodySpec adaptiveBody;adaptiveBody.w=adaptiveBody.d=.01;adaptiveBody.h=.001;adaptiveBody.power=10;
+  adaptiveBody.regions={{"hot",0,0,0,.001,.001,.0001,1}};
+  check(regionAdvisory(adaptiveBody,.01,nullptr,true).find("voxel")==std::string::npos &&
+      regionAdvisory(adaptiveBody,.01,nullptr,true).find("Prepare Adaptive")!=std::string::npos,
+      "Adaptive region advice never assesses resolution from inactive Uniform voxel size");
 
   // cryo::app::uniqueSourceLabel: 3-D loads on one face never share a label.
   cryo::HeatSourceRect labelled;
@@ -1277,6 +1310,21 @@ void testExactAuthoringPrecision() {
 }
 
 int main() {
+  {
+    std::vector<cryo::HeatSourceRect> sources(7);
+    for(int face=0;face<6;++face)sources[face].face=static_cast<cryo::LoadFaceDir>(face);
+    const std::set<int> selected{0,1,2,3,4,5,6};
+    for(int face=0;face<6;++face) {
+      auto expected=std::vector<std::size_t>{static_cast<std::size_t>(face)};
+      if(face==4)expected.push_back(6);
+      check(plateFaceSourceIndices(sources,face)==expected,"one physical face retains global authored source indices");
+      const auto visible=plateFaceSourceSelection(selected,sources,face);
+      check(visible.size()==expected.size() && selected.size()==7,
+            "face filtering preserves selection belonging to every other face");
+    }
+    check(plateFaceSourceIndices(sources,-1).empty() && plateFaceSourceIndices(sources,6).empty(),
+          "unknown face context cannot silently show a fused projection");
+  }
   testExactAuthoringPrecision();
   testPickEngineAgreement(); testActualSampleAndRecessedOverlay(); testRegionTransitions();
   testPlacementGestureModel(); testOwnerAwareLoadCommit(); testPlanViewRefusals();

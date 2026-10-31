@@ -4,6 +4,7 @@
 // multiset); message text is report-only.
 // ============================================================================================
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate/adaptive_plate.hpp"
 
 #include <cmath>
 #include <limits>
@@ -59,7 +60,10 @@ cryo::PlateSimResult simulatePlateForward(
     cc::ConductionBackend* backend,
     const std::function<void(std::optional<double>, const std::string&)>& onProgress,
     const std::optional<cryo::LiquidPropTable>& liquidTable,
-    const std::optional<cryo::SupercriticalPropTable>& scTable) {
+    const std::optional<cryo::SupercriticalPropTable>& scTable,
+    const std::function<bool()>& cancelled) {
+  if (input.discretization && input.discretization->mode == cryo::DiscretizationMode::Adaptive)
+    return simulateAdaptivePlate(input, table, onProgress, liquidTable, scTable, cancelled, backend);
   const auto progress = [&](double pct, const std::string& note) {
     if (onProgress) onProgress(std::optional<double>(pct), note);
   };
@@ -586,14 +590,20 @@ cryo::PlateSimResult simulatePlateForward(
 
 }  // namespace
 
+std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::PlateSimInput& input) {
+  return simprep::discretizationRefusal(input);
+}
+
 cryo::PlateSimResult simulatePlate(
     const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
     cc::ConductionBackend* backend,
     const std::function<void(std::optional<double>, const std::string&)>& onProgress,
     const std::optional<cryo::LiquidPropTable>& liquidTable,
-    const std::optional<cryo::SupercriticalPropTable>& scTable) {
+    const std::optional<cryo::SupercriticalPropTable>& scTable,
+    const std::function<bool()>& cancelled) {
+  if (auto refusal = plateDiscretizationRefusal(input)) return std::move(*refusal);
   if (!input.solveFor.has_value())
-    return simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable);
+    return simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable, cancelled);
   const cryo::SolveForSpec& spec = *input.solveFor;
 
   // --- designation validation: the label must match EXACTLY ONE source (mirror index.ts) ----
@@ -604,7 +614,7 @@ cryo::PlateSimResult simulatePlate(
   }
   if (matches.size() != 1 || !std::isfinite(spec.maxJunctionTemp)) {
     cryo::PlateSimResult result =
-        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable);
+        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable, cancelled);
     result.warnings.push_back(W(
         "SOLVEFOR_BAD_SOURCE", WarningSeverity::Critical,
         !std::isfinite(spec.maxJunctionTemp)
@@ -633,7 +643,8 @@ cryo::PlateSimResult simulatePlate(
   for (std::size_t i = 0; i < input.load.sources.size(); ++i)
     if (i != index && input.load.sources[i].power > 0.0) otherPoweredSource = true;
   const bool ambientGradient = input.hAmbient.has_value() && *input.hAmbient > 0.0;
-  const bool affineExact = pureE0 && !otherPoweredSource && !ambientGradient;
+  const bool adaptive = input.discretization && input.discretization->mode == cryo::DiscretizationMode::Adaptive;
+  const bool affineExact = pureE0 && !otherPoweredSource && !ambientGradient && !adaptive;
   const std::string method = affineExact ? "affine" : "bisection";
 
   // D-V4-8: the pool-boiling burnout kind (None ⇒ non-pool ⇒ Tj-only, no bindingConstraint). STATIC
@@ -706,7 +717,7 @@ cryo::PlateSimResult simulatePlate(
     if (warmStartProbes && warmField.has_value())
       work.warmStart = cryo::PlateWarmStart{*warmField};
     const cryo::PlateSimResult r =
-        simulatePlateForward(work, table, backend, {}, liquidTable, scTable);
+        simulatePlateForward(work, table, backend, {}, liquidTable, scTable, cancelled);
     solves++;
     if (warmStartProbes) keepWarm(r);  // pool probes never consume it — skip the copy too
     const double Tj = measureJunction(r, work.load.sources[index]);
@@ -738,7 +749,7 @@ cryo::PlateSimResult simulatePlate(
     // controller's loField replay (coupled.cpp finish), which has no such equivalence gate.
     work.warmStart.reset();
     cryo::PlateSimResult r =
-        simulatePlateForward(work, table, backend, onProgress, liquidTable, scTable);
+        simulatePlateForward(work, table, backend, onProgress, liquidTable, scTable, cancelled);
     solves++;
     const double achieved = measureJunction(r, work.load.sources[index]);
     // The burnout bound was requested (pool mode) but could not be evaluated at the returned solve
@@ -768,7 +779,7 @@ cryo::PlateSimResult simulatePlate(
   // Degenerate designation (non-finite probe / slope): forward at the INPUT powers.
   const auto notConverged = [&](const std::string& why) -> cryo::PlateSimResult {
     cryo::PlateSimResult r =
-        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable);
+        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable, cancelled);
     solves++;
     r.warnings.push_back(W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
                            "solveFor could not determine an allowable power (" + why +

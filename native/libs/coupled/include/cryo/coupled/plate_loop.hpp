@@ -34,6 +34,9 @@ using PlateLoopCancelFn = std::function<bool()>;
 using PlateLoopStationEvaluator =
     std::function<PlateSimResult(const PlateSimInput& stationInput, const PlateLoopTables& tables)>;
 
+/// Check all station methods before touching property tables, closure or injected evaluators.
+std::optional<PlateLoopResult> plateLoopDiscretizationRefusal(const PlateLoopSpec& spec);
+
 /// One deterministic evaluation of the loop: validate → march every branch (series stations,
 /// carried coolant state) → secant-to-common-ΔP split across branches (plate_loop_split.hpp) →
 /// aggregate. `backend` null ⇒ a fresh CPU-f64 engine per station solve. NEVER throws for a

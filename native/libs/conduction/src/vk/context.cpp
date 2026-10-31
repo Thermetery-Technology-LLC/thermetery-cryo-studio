@@ -59,6 +59,7 @@ constexpr const char* kSpvNames[kCgKernelCount] = {
     "mg_prolong_add_w.comp.spv", "mg_prolong_add0.comp.spv", "mg_diag_restrict.comp.spv",
     // E13/P1 per-face fine kernels — recorded instead of the scalar siblings when GF is present.
     "cg_stencil_gf.comp.spv",    "cg_init_residual_gf.comp.spv", "cg_true_residual_gf.comp.spv",
+    "csr_matvec.comp.spv", "csr_scalar.comp.spv",
 };
 
 // Open the OS Vulkan loader once per process and hand out its vkGetInstanceProcAddr. The
@@ -228,7 +229,13 @@ struct DeviceCandidate {
 
 }  // namespace
 
-std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::string& spvDir) {
+std::unique_ptr<CgContext> CgContext::create(std::string& reason,const std::string& spvDir) {
+  return createImpl(reason,spvDir,false);
+}
+std::unique_ptr<CgContext> CgContext::createCsr(std::string& reason,const std::string& spvDir) {
+  return createImpl(reason,spvDir,true);
+}
+std::unique_ptr<CgContext> CgContext::createImpl(std::string& reason,const std::string& spvDir,bool csr) {
   reason.clear();
 
   std::unique_ptr<CgContext> ctx(new CgContext());
@@ -321,6 +328,7 @@ std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::str
   const DeviceCandidate& pick = candidates.front();
   ctx->physical_ = pick.handle;
   ctx->queueFamily_ = pick.queueFamily;
+  ctx->maxStorageBufferRange_=pick.props.limits.maxStorageBufferRange;
   ctx->deviceName_ = pick.props.deviceName;
   ctx->vendorID_ = pick.props.vendorID;
   ctx->deviceID_ = pick.props.deviceID;
@@ -411,7 +419,7 @@ std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::str
 
   // ---- one pipeline per kSpvNames entry, from the COMMITTED SPIR-V ---------------------------
   const std::string dir = resolveSpvDir(spvDir);
-  for (int k = 0; k < kCgKernelCount; k++) {
+  for (int k = 0; k < (csr?kCgKernelCount:static_cast<int>(CgKernel::CsrMatvec)); k++) {
     const std::string path = dir + "/" + kSpvNames[k];
     const std::vector<uint32_t> code = readSpv(path, reason);
     if (code.empty()) return nullptr;

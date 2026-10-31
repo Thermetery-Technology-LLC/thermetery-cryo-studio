@@ -493,3 +493,43 @@ promised. The web golden fixtures gate the web engine, and the native ctest batt
 native app. Cross-engine warning parity and byte-identical round trips are retired as policy;
 legacy comparison code remains until its dismantlement epic. See [AGENTS.md](../AGENTS.md) for
 the current determinism and validation rules.
+
+## 9. Native adaptive Cartesian execution (E16, 2026-11-01)
+
+Native plate input optionally selects Adaptive through the versioned discretization contract.
+Absence retains the existing Uniform path. `simulatePlate` dispatches the selected method;
+changing method is an authored operation, never a hidden execution fallback. Web preserves the
+block but refuses Adaptive execution. Release scope is in
+[e16-release-qualification.md](design/e16-release-qualification.md).
+
+`libs/plate/adaptive_geometry` validates CAD, ownership/contact and topology, then produces a
+balanced whole-cell partition and physical face patches. `adaptive_plate` assigns actual volumes,
+materials, rectangle/body power, contacts and boundary data; `libs/conduction/adaptive_diffusion`
+assembles the HMM cell/trace operator and performs deterministic CPU f64 CG. Geometry and
+solution-driven physical regions refine between complete solves. A logical bath seal receives
+its own bounded collar refinement and leak check before a reservoir is accepted.
+
+`adaptive_channels` maps physical wetted patches to fixed flow bins. Loop/cycle caches validate
+structural rebinding and hold one mesh through a complete search. The generic adaptive
+transient owns actual capacities and compact source schedules; plate orchestration publishes
+real fixed-mesh frames and deterministic replay. Unsupported compositions refuse explicitly.
+
+`AdaptivePlateField` carries leaves, patch traces/heat rates, execution backend, fingerprints and
+resolution/frame evidence. Legacy grid-shaped result buffers stay empty on this opted-in path.
+`libs/app/plate_field_view` supplies physical probing and display sampling. The worker owns
+revision/sequence-scoped preparation, progress, cancellation and publication; the UI does not
+derive solver observables or reinterpret old results against a revised model. Prepared geometry
+is neutral preview data, not a solved result. CAD load commands use authored geometry and history,
+independently of either the manual voxel grid or the display raster.
+
+### E16 GPU execution follow-up
+
+`ConductionBackend::adaptiveExecution()` supplies an owned optional CSR executor, separate from
+the Uniform stencil interface. `DiffusionInput.execution` is runtime ownership only and is
+excluded from authored JSON and physical fingerprints. The executor uploads the actual
+eliminated HMM system, runs f64 Jacobi-PCG with fixed reductions/chunks, and returns a candidate.
+The shared host path certifies its true residual and reconstructs the physical field. Actual
+backend/device/fallback data is published with that field. Pool/channel/loop iteration and
+fixed-mesh transient/replay preserve the shared handle; a backend preference reset cannot
+invalidate a retained run. The private Vulkan function table coexists with the window device;
+process-global volk loading remains forbidden in conduction.

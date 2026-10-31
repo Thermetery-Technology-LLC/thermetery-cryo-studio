@@ -51,6 +51,11 @@ using ProgressFn = std::function<void(std::optional<double>, const std::string&)
 ///     `props`, in the pre-Lane-C order, on the pre-Lane-C single property path. Every existing
 ///     caller (all tests, the headless CLI) takes that path unchanged.
 ///
+/// Cancellation is polled between stages and before/after each atomic cycle solve/table build,
+/// and throughout adaptive preparation/pool/HMM work. With auxProps the predicate must be
+/// thread-safe: both stage-1 searches poll it. A cancellation returns E16_CANCELLED without
+/// publishing a candidate mesh/field. An in-progress cycle Newton solve remains atomic.
+///
 /// Results are IDENTICAL either way: both searches are pure boolean searches over
 /// cycleFeasible(solveSystem(withImposedLoad(spec, Q), props)), which is a deterministic function of
 /// (spec, Q) alone — the property backends are memo/handle caches whose contents never enter a
@@ -60,6 +65,7 @@ using ProgressFn = std::function<void(std::optional<double>, const std::string&)
 cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& props,
                                      cryo::conduction::ConductionBackend* backend = nullptr,
                                      const ProgressFn& onProgress = {},
-                                     cryo::PropsAPI* auxProps = nullptr);
+                                     cryo::PropsAPI* auxProps = nullptr,
+                                     const std::function<bool()>& cancelled = {});
 
 }  // namespace cryo::coupled

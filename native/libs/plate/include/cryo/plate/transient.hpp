@@ -20,6 +20,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -301,7 +302,7 @@ struct TransientStepScalars {
   double TmaxK{0};
   double TbaseAvgK{0};
   double TjPeakK{0};   ///< Max per-source Tj this step (NaN when the rig has no applied source).
-  double residual{0};  ///< CG relative residual of this step's solve.
+  double residual{0};  ///< Uniform: relative CG residual; Adaptive: true free-equation L2 residual, W.
   double qInW{0};      ///< Applied power at this step's end time, W.
   double chfRatio{0};  ///< Frozen-pool CHF diagnostic (NaN when not evaluable / not a pool mode).
 };
@@ -312,8 +313,11 @@ struct TransientStepScalars {
 using TransientStepCallback = std::function<bool(
     int64_t stepIndex, int64_t totalSteps, double tS, const TransientStepScalars& scalars)>;
 
+struct AdaptivePlateTransientRun;
+
 struct TransientResult {
   bool ok{false};
+  std::shared_ptr<const AdaptivePlateTransientRun> adaptiveRun; // E16 physical replay context, absent legacy
   bool cancelled{false};  ///< True ⇒ the callback cancelled; series/keyframes are the completed
                           ///< prefix and lastStep is the finalize of the last completed step.
   /// Scalar series. Length nCompletedSteps + 1: index 0 is the t = 0 SEED state (the steady

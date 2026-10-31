@@ -197,10 +197,10 @@ cryo::TriangleMesh generateBathPot() {
   quad(t, {0, PY, 0}, {0, PY, PZ}, {PX, PY, PZ}, {PX, PY, 0});  // y=PY, +y
   quad(t, {0, 0, 0}, {0, 0, PZ}, {0, PY, PZ}, {0, PY, 0});    // x=0, -x
   quad(t, {PX, 0, 0}, {PX, PY, 0}, {PX, PY, PZ}, {PX, 0, PZ});  // x=PX, +x
-  quad(t, {cx0, cy0, FLOOR}, {cx0, cy0, PZ}, {cx0, cy1, PZ}, {cx0, cy1, FLOOR});  // x=cx0, +x
-  quad(t, {cx1, cy0, FLOOR}, {cx1, cy1, FLOOR}, {cx1, cy1, PZ}, {cx1, cy0, PZ});  // x=cx1, -x
-  quad(t, {cx0, cy0, FLOOR}, {cx1, cy0, FLOOR}, {cx1, cy0, PZ}, {cx0, cy0, PZ});  // y=cy0, +y
-  quad(t, {cx0, cy1, FLOOR}, {cx0, cy1, PZ}, {cx1, cy1, PZ}, {cx1, cy1, FLOOR});  // y=cy1, -y
+  quad(t, {cx0, cy0, FLOOR}, {cx0, cy1, FLOOR}, {cx0, cy1, PZ}, {cx0, cy0, PZ});  // x=cx0, +x
+  quad(t, {cx1, cy0, FLOOR}, {cx1, cy0, PZ}, {cx1, cy1, PZ}, {cx1, cy1, FLOOR});  // x=cx1, -x
+  quad(t, {cx0, cy0, FLOOR}, {cx0, cy0, PZ}, {cx1, cy0, PZ}, {cx1, cy0, FLOOR});  // y=cy0, +y
+  quad(t, {cx0, cy1, FLOOR}, {cx1, cy1, FLOOR}, {cx1, cy1, PZ}, {cx0, cy1, PZ});  // y=cy1, -y
 
   return {std::move(t)};
 }
@@ -226,10 +226,10 @@ cryo::TriangleMesh generateBathPotMesh(double px, double py, double pz, double w
   quad(t, {0, py, 0}, {0, py, pz}, {px, py, pz}, {px, py, 0});
   quad(t, {0, 0, 0}, {0, 0, pz}, {0, py, pz}, {0, py, 0});
   quad(t, {px, 0, 0}, {px, py, 0}, {px, py, pz}, {px, 0, pz});
-  quad(t, {cx0, cy0, floor}, {cx0, cy0, pz}, {cx0, cy1, pz}, {cx0, cy1, floor});
-  quad(t, {cx1, cy0, floor}, {cx1, cy1, floor}, {cx1, cy1, pz}, {cx1, cy0, pz});
-  quad(t, {cx0, cy0, floor}, {cx1, cy0, floor}, {cx1, cy0, pz}, {cx0, cy0, pz});
-  quad(t, {cx0, cy1, floor}, {cx0, cy1, pz}, {cx1, cy1, pz}, {cx1, cy1, floor});
+  quad(t, {cx0, cy0, floor}, {cx0, cy1, floor}, {cx0, cy1, pz}, {cx0, cy0, pz});
+  quad(t, {cx1, cy0, floor}, {cx1, cy0, pz}, {cx1, cy1, pz}, {cx1, cy1, floor});
+  quad(t, {cx0, cy0, floor}, {cx0, cy0, pz}, {cx1, cy0, pz}, {cx1, cy0, floor});
+  quad(t, {cx0, cy1, floor}, {cx1, cy1, floor}, {cx1, cy1, pz}, {cx0, cy1, pz});
 
   return {std::move(t)};
 }

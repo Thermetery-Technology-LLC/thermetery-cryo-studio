@@ -1,6 +1,6 @@
 # E16 kickoff — Adaptive Cartesian thermal backend and resolution workflow
 
-Status: DIRECTION ACCEPTED 2026-10-31; implementation UNSTARTED. The owner selected adaptive
+Status: α–θ COMPLETE for the qualified native release matrix, 2026-11-01. The owner selected adaptive
 Cartesian discretization as the production direction, with an explicit override to the existing
 uniform-voxel solver and its manually selected voxel size. The owner also requested that the
 overhaul address usability alongside the ongoing UI work. This document makes that direction
@@ -8,7 +8,10 @@ reviewable; it does not certify an algorithm, dependency, numerical target, or c
 
 Status/evidence: [e16-adaptive-cartesian-status.md](design/e16-adaptive-cartesian-status.md).
 UI code audit and phase θ acceptance: [e16-ui-adaptation.md](design/e16-ui-adaptation.md).
-The native-first implementation sequence below is a proposal within that accepted direction.
+The native-first implementation sequence below is complete within
+[the bounded release qualification](design/e16-release-qualification.md). The status ledger
+records final local gates, accepted scope and qualified creation-default activation. The first
+increment remains recorded in [e16-alpha-contracts.md](design/e16-alpha-contracts.md) as history.
 Both native and web are intended for Apache publication under the 2026-10-31 policy amendment;
 the former closed-native and mandatory twin-implementation rules do not apply.
 
@@ -30,10 +33,11 @@ No default promotion occurs merely because a linear solver works. The release de
 the capability, numerical, compatibility, resource and final UI/usability audit gates. Phase η
 prepares that decision; phase θ's UI integration and workflow acceptance remain prerequisites.
 
-## Current implementation audit
+## Original implementation audit — planning baseline
 
-The audit below is source inspection, not an executed test report. Older scope ledgers are
-context only; inspect code again when implementation starts.
+The audit below records source inspection before E16 implementation. Final architecture and
+executed evidence are in the release qualification and status ledger; this historical table is
+not a description of the completed Adaptive path.
 
 | Surface | Current implementation and E16 implication |
 | --- | --- |
@@ -194,10 +198,35 @@ adaptive UI path. Structured diagnostics use stable entity/patch identities rath
 message strings or duplicate display labels. Render sampling, render scale and smoothing never
 change physical discretization or imply additional solved accuracy.
 
+### D-E16-16 — Physical loads use CAD ownership and contextual face editing
+
+2026-10-31 usability amendment: the owner identified that projecting loads from all six faces
+onto one two-dimensional load map obscures their physical meaning, and questioned the map's
+purpose once three-dimensional assignment exists. The implementation direction is a CAD authoring
+view with a Loads inspector. Sources name their physical body and supported face or volume;
+selection and preview show that ownership in the model. Different faces never appear as
+overlapping loads on one unqualified plane.
+
+A two-dimensional editor remains a contextual precision tool for the selected supported face,
+with its own coordinates, dimensions and orientation. It is not a second assignment model or a
+global projection of the entire assembly. The persisted v5 `load.sources` representation stays
+compatible; interface labels and interaction need not retain the global Load Map concept.
+Current six-direction rectangle support does not authorize arbitrary curved CAD-face loading.
+Volume sources retain their body/region semantics and are not flattened into face rectangles.
+
+The owner's subsequent concrete interaction choice is direct manipulation: click a load in CAD,
+drag to position it, and undo the entire drag with one Ctrl+Z action. Right-click the load for
+precise offsets, dimensions, wattage and Delete. Deletion and numeric edits participate in normal
+undo/history. Surface loads retain their face attachment, with the normal coordinate identified
+as the anchor; volume regions expose three independent offsets and dimensions. The inspector
+supports this workflow rather than requiring a separate map step.
+
 ## Capability matrix and rollout contract
 
-All Adaptive rows below are planned and unimplemented. An empty cell of support is not filled by
-silently routing to Uniform. This matrix is updated with executable evidence at each gate.
+The table below is the original planning inventory. The executed admitted matrix, explicit
+refusals, template defaults and deferred scope are recorded in
+[release qualification](design/e16-release-qualification.md); unsupported selections never
+silently route to Uniform.
 
 | Capability | Existing uniform baseline | Adaptive target / limitation |
 | --- | --- | --- |
@@ -216,7 +245,7 @@ silently routing to Uniform. This matrix is updated with executable evidence at 
 ## Milestones and gates
 
 Tags: [S] specification/design, [O] implementation/operational work, [F] acceptance gate. All
-checkboxes start open. Branch phase names use `codex/e16/alpha` through `codex/e16/theta` or the
+checkboxes originally started open and now close under the final status evidence. Branch phase names use `codex/e16/alpha` through `codex/e16/theta` or the
 corresponding scoped implementation branches after the approved PR split. Implementation lanes
 overlap as their contracts become available; these are acceptance scopes, not a requirement to
 finish all code in one phase before starting the next. In particular, θ workflow implementation
@@ -225,106 +254,109 @@ must be available for η's end-to-end resource measurements. The final gate orde
 
 ### α — Physical model, compatibility and capability baseline
 
-- [ ] [S] Freeze the physical-assignment boundary, mode/default semantics, schema and capability
+- [x] [S] Freeze the physical-assignment boundary, mode/default semantics, schema and capability
   inventory against current source; identify dependencies on ongoing geometry/UI work.
-- [ ] [S] Specify the four UI-facing contracts: physical assignments, preparation diagnostics,
+- [x] [S] Specify the four UI-facing contracts: physical assignments, preparation diagnostics,
   revision-scoped solve jobs, and physical result/field access. Include stable entity identities,
   units, field validity, capability errors and engine-owned observables.
-- [ ] [O] Add adapters and serialization only as needed, preserving the old uniform execution
+- [x] [O] Add adapters and serialization only as needed, preserving the old uniform execution
   path and unknown fields. Add result invalidation and capability reporting at shared app seams.
-- [ ] [O] Record representative designs and baseline outputs/resources without changing physics.
-- [ ] [F] Adversarial review; old absent-mode canonical results unchanged; v5 read/preserve/save
+- [x] [O] Record representative designs and baseline outputs/resources without changing physics.
+- [x] [F] Adversarial review; old absent-mode canonical results unchanged; v5 read/preserve/save
   and mode-switch/undo/reopen tests pass; no unsupported mode silently executes another method.
 
 ### β — Geometry-driven adaptive representation and preview
 
-- [ ] [S] Compare locally refined whole cells and boundary-aware cells; choose hierarchy,
+- [x] [S] Compare locally refined whole cells and boundary-aware cells; choose hierarchy,
   balancing, fragment handling, contact ownership, indexing limits and deterministic budgets.
-- [ ] [O] Build geometry refinement and diagnostics with physical-region overlays and an
+- [x] [O] Build geometry refinement and diagnostics with physical-region overlays and an
   inspectable mesh preview; no successful thermal-solve claim at this stage.
-- [ ] [O] Establish malformed-input, near-tangent, thin-wall, gap, multi-fragment and curved-channel
+- [x] [O] Establish malformed-input, near-tangent, thin-wall, gap, multi-fragment and curved-channel
   tests, including alignment/rotation sweeps and deterministic mesh fingerprints.
-- [ ] [F] Adversarial review; declared resolved cases retain topology/assignments exactly;
+- [x] [F] Adversarial review; declared resolved cases retain topology/assignments exactly;
   unsupported cases refuse actionably; no lost heat assignment or silently bridged channel.
 
 ### γ — CPU steady conduction, materials and contacts
 
-- [ ] [S] Specify face exchange, coarse/fine consistency, boundary placement, conditioning,
+- [x] [S] Specify face exchange, coarse/fine consistency, boundary placement, conditioning,
   disconnected-body behavior and supported matrix properties.
-- [ ] [O] Implement CPU steady conduction with explicit areas/volumes, materials, source powers
+- [x] [O] Implement CPU steady conduction with explicit areas/volumes, materials, source powers
   and contact jumps. Keep uniform arithmetic unchanged behind its adapter.
-- [ ] [O] Supply physical-position sampling, sections/surfaces, supported flux reconstruction and
+- [x] [O] Supply physical-position sampling, sections/surfaces, supported flux reconstruction and
   weighted result observables for the first usable adaptive UI path; preserve the uniform adapter.
-- [ ] [O] Add analytical/manufactured cases, coarse/fine patch tests, material/contact limits,
+- [x] [O] Add analytical/manufactured cases, coarse/fine patch tests, material/contact limits,
   singular/insulated cases and independent refined-reference comparisons.
-- [ ] [F] Adversarial review; qualified γ benchmark criteria pass, including conservation and
+- [x] [F] Adversarial review; qualified γ benchmark criteria pass, including conservation and
   refinement/offset behavior; CPU replay is thread-count independent; memory failure is honest.
 
 ### δ — Automatic refinement and resolution evidence
 
-- [ ] [S] Qualify geometry and solution indicators, deterministic marking and stopping rules;
+- [x] [S] Qualify geometry and solution indicators, deterministic marking and stopping rules;
   distinguish algebraic residual, mesh change and physical-model uncertainty.
-- [ ] [O] Run refinement between completed steady solves; publish per-level evidence, unmet
+- [x] [O] Run refinement between completed steady solves; publish per-level evidence, unmet
   targets, local refinement requests and resource estimates without wall-clock truth decisions.
-- [ ] [O] Provide cancellable stages and retain the last complete result; make refinement
+- [x] [O] Provide cancellable stages and retain the last complete result; make refinement
   comparisons use stable physical probes/regions rather than cell-by-cell identity.
-- [ ] [F] Adversarial review; independent benchmarks establish useful indicators; no false
+- [x] [F] Adversarial review; independent benchmarks establish useful indicators; no false
   convergence on oscillatory/topology-changing sequences; repeated runs make identical decisions.
 
 ### ε — Channels and plate/coolant loops
 
-- [ ] [S] Specify physical wetted patches, flow-segment mapping and conservative exchange;
+- [x] [S] Specify physical wetted patches, flow-segment mapping and conservative exchange;
   enumerate each phase and composition rather than assuming one adapter qualifies all modes.
-- [ ] [O] Integrate through channel preparation/coupling and the station evaluator seam; freeze
+- [x] [O] Integrate through channel preparation/coupling and the station evaluator seam; freeze
   meshes during coupled iteration and reconverge after external refinement.
-- [ ] [O] Carry method, topology and revision identity through per-channel/station presentation;
+- [x] [O] Carry method, topology and revision identity through per-channel/station presentation;
   expose unsupported compositions and physical-model warnings through structured diagnostics.
-- [ ] [O] Verify prescribed-cooling solids first, then channel and loop conservation, ports,
+- [x] [O] Verify prescribed-cooling solids first, then channel and loop conservation, ports,
   flow bins, pressure/enthalpy transfer and unchanged applicability warnings.
-- [ ] [F] Adversarial review; the qualified ε matrix and complete coupling energy ledger pass;
+- [x] [F] Adversarial review; the qualified ε matrix and complete coupling energy ledger pass;
   no dropped body power, unowned wetted patch or noisy mesh change inside outer convergence.
 
 ### ζ — Fixed-mesh transient
 
-- [ ] [S] Specify variable-volume capacity, boundary updates, replay/keyframes, initial state
+- [x] [S] Specify variable-volume capacity, boundary updates, replay/keyframes, initial state
   transfer and separate spatial/time-step studies. Keep dynamic regridding out of this gate.
-- [ ] [O] Integrate only the declared transient modes using one mesh throughout each run;
+- [x] [O] Integrate only the declared transient modes using one mesh throughout each run;
   unsupported channel/source-body combinations retain explicit refusals.
-- [ ] [O] Supply the result-access contract for frames and scrub/replay, with topology and run
+- [x] [O] Supply the result-access contract for frames and scrub/replay, with topology and run
   identity so late replays cannot overwrite a different selected run or station.
-- [ ] [O] Verify slab steps/pulses and layered capacity primitives independently of orchestrator
+- [x] [O] Verify slab steps/pulses and layered capacity primitives independently of orchestrator
   capabilities; audit energy stored and boundary energy over the complete interval.
-- [ ] [F] Adversarial review; qualified time/space convergence and energy targets pass; scrub
+- [x] [F] Adversarial review; qualified time/space convergence and energy targets pass; scrub
   replay is deterministic and does not substitute interpolated visualization for solved fields.
 
 ### η — Performance, packaging and adoption readiness
 
-- [ ] [S] Agree representative workloads, hardware/resource budgets and the exact supported
+- [x] [S] Agree representative workloads, hardware/resource budgets and the exact supported
   matrix for release. Separate mesh/assembly/solve costs; compare at equal accuracy/topology.
-- [ ] [O] Profile and optimize only demonstrated bottlenecks. If adaptive GPU work is selected,
+- [x] [O] Profile and optimize only demonstrated bottlenecks. If adaptive GPU work is selected,
   qualify it independently and run the mandatory local GPU gates for relevant code changes.
-- [ ] [O] Verify dependency/license notices, clean local build/package behavior, resource failure,
+- [x] [O] Verify dependency/license notices, clean local build/package behavior, resource failure,
   cancellation, preserved Uniform/manual behavior and complete result provenance.
-- [ ] [F] Adversarial review; numerical/capability/resource/packaging evidence is complete and
+- [x] [F] Adversarial review; numerical/capability/resource/packaging evidence is complete and
   reviewed. Prepare an adoption recommendation; do not promote the default before the final
   θ UI/workflow gate and its acceptance evidence. Record remaining unsupported modes explicitly.
 
 ### θ — UI integration, workflow acceptance and default adoption
 
-- [ ] [S] Finalize the audit's mode/policy, preparation, job and result view models against α.
+- [x] [S] Finalize the audit's mode/policy, preparation, job and result view models against α.
   Keep physical assignment, manual voxel size, adaptive policy and render quality distinct.
-- [ ] [O] Implement mode persistence/history/lowering; actionable preparation diagnostics;
+- [x] [O] Replace the combined six-face load projection with CAD-based load ownership, a Loads
+  inspector and a contextual selected-face precision editor (D-E16-16). Keep unsupported surface
+  assignments explicit and preserve the existing file representation.
+- [x] [O] Implement mode persistence/history/lowering; actionable preparation diagnostics;
   physical-coordinate sections/probes; picking/placement queries; adaptive surface/cut extraction;
   validated heat-flux display; engine-owned observables; transient/loop field presentation.
-- [ ] [O] Deliver prepare/run/cancel/check/compare/export workflows with revision-safe completion,
+- [x] [O] Deliver prepare/run/cancel/check/compare/export workflows with revision-safe completion,
   stable probes/sections and comparison color scales. Preserve the last complete result with its
   actual revision and method. Distinguish completion, energy balance, resolution evidence and
   model applicability. Budget exhaustion never earns a resolution-pass badge.
-- [ ] [O] Exercise the audit's task matrix on a simple plate, curved-channel plate and
+- [x] [O] Exercise the audit's task matrix on a simple plate, curved-channel plate and
   multi-body/contact assembly, using only supported modes. Include legacy reopen, mode switch,
   undo/redo, revised geometry review, unresolved-wall recovery, cancel/edit/rerun, transient
   scrub/loop-station selection, save/reopen and export reproduction.
-- [ ] [F] Adversarial numerical-display and usability review; all task outcomes and affected
+- [x] [F] Adversarial numerical-display and usability review; all task outcomes and affected
   app/CLI regressions pass with recorded evidence. Require η readiness and the qualified
   capability matrix before making Adaptive the persisted default for supported newly created
   designs. Older designs
@@ -400,6 +432,10 @@ These sources inform the design; none establishes Cryo Studio accuracy or perfor
 
 ## Open design questions to resolve in the phases
 
+Questions 1–4 are resolved by the release qualification's implementation, scope and CPU resource
+decision. Question 5 remains subsequent physical-validation work; E16 makes numerical
+verification claims only.
+
 1. Which hierarchy and boundary representation satisfy the motivating topology cases within
    practical memory limits? Resolve in β with a small prototype, not framework marketing.
 2. Which estimator, marking strategy and resource policies provide useful, reproducible
@@ -410,5 +446,7 @@ These sources inform the design; none establishes Cryo Studio accuracy or perfor
 5. Which measured cold plates can support subsequent physical validation, including coolant
    uncertainty? Numerical qualification alone does not answer this question.
 
-No implementation deviation is accepted by this planning draft. Any later departure is recorded
-explicitly as "Recorded, accepted: …" with its evidence and effect on the relevant gate.
+The original planning draft accepted no implementation deviation. Final "Recorded, accepted"
+choices and their gate effects are in the release qualification and status ledger: whole cells,
+bounded CPU-first capability, frozen initial transient closures, CLI steady exports and deferred
+manual local-refinement UI. The benchmark evidence and supported matrix qualify those choices.

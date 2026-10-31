@@ -8,6 +8,7 @@
 
 #include "cryo/plate/sample.hpp"  // generateSamplePlate
 #include "cryo/plate/stl.hpp"
+#include "json_adapters.hpp"
 #include "design_file.hpp"        // cryo::DesignFile (core/src is on cryo_core's PUBLIC include path)
 #include "project_geometry_json.hpp"
 
@@ -202,6 +203,15 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
 
   PlateSimInput input;
   const auto& plateDocument = design.document()["plate"];
+  // mutableDocument() may have patched policy after open(); validate again at lowering.
+  if (plateDocument.contains("discretization")) {
+    try {
+      input.discretization = nlohmann::json(plateDocument["discretization"]).get<DiscretizationSpec>();
+    } catch (const std::exception& e) {
+      out.error = std::string("E16_DISCRETIZATION_INVALID: ") + e.what();
+      return out;
+    }
+  }
   std::vector<TriangleMesh> embeddedComponents;
   std::vector<int> embeddedHidden;
   const bool hasEmbedded = plateDocument.is_object() && plateDocument.contains("geometry");

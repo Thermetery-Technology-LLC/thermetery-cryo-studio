@@ -291,6 +291,8 @@ export interface PlateInputState {
    * design-file round-trip. Absent ⇒ byte-identical to pre-E9 designs.
    */
   transientRaw?: unknown;
+  /** E16: lossless native method block; web executes only version-1 uniform. */
+  discretizationRaw?: unknown;
   /**
    * E13 (D-E13-19): the OPAQUE native `plate.sourceBodies` / `plate.interfaces` / `plate.loop`
    * subtrees (3-D heat-source bodies + contact interfaces, and the loop-of-plates card — native-only
@@ -613,5 +615,6 @@ export function derivePlateInput(state: PlateSelectorState): PlateSimInput | nul
   if (plate.maxTotalCells !== undefined) input.maxTotalCells = plate.maxTotalCells;
   // D-V4-7: post-assign the solid-cell cap override iff present (absent ⇒ byte-identical input).
   if (plate.maxSolidCells !== undefined) input.maxSolidCells = plate.maxSolidCells;
+  if (plate.discretizationRaw !== undefined) input.discretization = plate.discretizationRaw;
   return input;
 }

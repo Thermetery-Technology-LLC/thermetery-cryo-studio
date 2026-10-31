@@ -1440,5 +1440,31 @@ int main() {
               tips[1].find("See: LOAD_FOOTPRINT_QUANTIZED") != std::string::npos,
           "distinct names keep per-row attribution and carry no shared-name note");
   }
+
+  {
+    auto adaptive=readyResult(); // deliberately carry bogus uniform data: adaptive must never use it
+    auto field=std::make_shared<cryo::AdaptivePlateField>();
+    field->cells.resize(2);field->dofs=7;field->minCellSize=0.001;field->maxCellSize=0.004;
+    field->resolution=cryo::AdaptiveResolutionState::BudgetExhausted;adaptive.adaptive=field;
+    cryo::ContactSourceResult contact;contact.label="cpu";contact.appliedPower=40;
+    contact.TbaseAvg=290;contact.junctionTemp=301;contact.junctionTempPeak=305;
+    adaptive.contactSources=std::vector<cryo::ContactSourceResult>{contact};
+    cryo::SourceBodyResult body;body.id="die";body.cellCount=2;body.junctionTemp=310;
+    body.TmeanBody=300;adaptive.sourceBodies=std::vector<cryo::SourceBodyResult>{body};
+    adaptive.loadPlacements=std::vector<cryo::LoadPlacementResult>{{"cpu","rect",40,2,0.001,40000,1}};
+    cryo::app::PlateResultPresentationProvenance provenance;
+    cryo::HeatSourceRect source;source.label="cpu";source.w=2;source.d=1;source.power=40;
+    provenance.loadSources={source};
+    const auto view=cryostudio::ui::presentPlateResults(&adaptive,false,&provenance);
+    const auto& ready=std::get<PlateResultsReadyView>(view);
+    check(ready.junctions.empty(),"adaptive presenter refuses grid-derived junction estimates");
+    check(ready.contacts && !ready.contacts->empty() && ready.sourceBodies &&
+          !ready.sourceBodies->empty() && ready.loadPlacements && !ready.loadPlacements->empty(),
+          "adaptive presenter consumes engine contact/body/load aggregates");
+    bool budget=false;
+    for(const auto& item:ready.main) if(item.label=="Resolution check")
+      budget=item.value=="budget exhausted" && item.tone==PlateResultTone::Warning;
+    check(budget,"adaptive budget exhaustion remains separate from successful solve status");
+  }
   return failures == 0 ? 0 : 1;
 }

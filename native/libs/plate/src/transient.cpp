@@ -6,6 +6,7 @@
 // supported thread counts (the conduction backend's D-N5 guarantee).
 // ============================================================================================
 #include "cryo/plate/transient.hpp"
+#include "cryo/plate/adaptive_plate_transient.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -127,6 +128,12 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
                                cc::ConductionBackend* be, int threadCount) {
   MarchContext ctx;
   const cryo::PlateSimInput& pin = input.plate;
+  if (auto refusal = simprep::discretizationRefusal(pin)) {
+    ctx.refused = true;
+    ctx.error = refusal->error.value_or("Discretization refused");
+    ctx.refusal = std::move(*refusal);
+    return ctx;
+  }
 
   // --- schedule (validates spec + profiles, grid-independent caps) -------------------------
   ctx.schedule = buildTransientSchedule(input, spec);
@@ -452,8 +459,17 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
                              const std::optional<cryo::SatTable>& table,
                              cryo::conduction::ConductionBackend* backend, int threadCount,
                              const PoolDynamics* poolDyn) {
+  if (input.plate.discretization && input.plate.discretization->mode==DiscretizationMode::Adaptive)
+    return runAdaptivePlateTransient(input,spec,perStep,{},table,backend);
   TransientResult R;
   R.peakTjK = qnan();
+  if (auto refusal = simprep::discretizationRefusal(input.plate)) {
+    R.ok = false;
+    R.error = refusal->error;
+    R.warnings = refusal->warnings;
+    R.lastStep = std::move(*refusal);
+    return R;
+  }
 
   // Conduction engine: caller-supplied, else a fresh CPU-f64 backend (the simulatePlate rule).
   std::unique_ptr<cc::ConductionBackend> owned;
@@ -963,6 +979,7 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
                                        const std::optional<cryo::SatTable>& table,
                                        cryo::conduction::ConductionBackend* backend,
                                        int threadCount) {
+  if (result.adaptiveRun) return {}; // use replayAdaptivePlateTransient: no uniform-grid surrogate
   if (k < 0 || result.timeS.empty() ||
       k > static_cast<int64_t>(result.timeS.size()) - 1)
     return {};

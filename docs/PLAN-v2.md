@@ -1155,6 +1155,7 @@ additional repeated CPU work during navigation. Physical framebuffer resolution 
 default. CPU headless rendering and thermal solver arithmetic remain unchanged. Architecture,
 failure handling and residency/performance gates are in `docs/design/native-plate-gpu-preview.md`;
 local results are appended to `docs/design/native-cad-status.md`.
+
 ## Amendment 2026-10-31 — open-source web and native
 
 The owner has superseded the closed-native product decision: both implementations are open
@@ -1164,3 +1165,95 @@ copyright notice are in `LICENSE` and `NOTICE`. The remote root `LICENSE.txt` is
 and contains Apache HTTP Server notices. Third-party components retain their own licenses. The earlier web-only export
 and its proprietary boundary are historical, not the publication model for this repository.
 See `docs/legal/license-posture.md` for the current distribution and notice paths.
+
+## Amendment 2026-10-31 — E16 adaptive Cartesian backend direction
+
+The owner selected adaptive Cartesian discretization as the production direction, with an
+explicit Uniform/manual override retaining the existing voxel solver and user-selected size.
+The execution sketch is recorded in [PLAN-E16-kickoff.md](PLAN-E16-kickoff.md), decisions
+D-E16-1 through D-E16-15 and phases α through θ. Implementation is not started; the
+native-first sequence and algorithm choices require the stated qualification gates.
+Status/evidence lives in [e16-adaptive-cartesian-status.md](design/e16-adaptive-cartesian-status.md).
+
+Existing designs with no new mode retain uniform execution and absent-field byte behavior.
+Physical assignments outlive meshes; changes from Adaptive to Uniform are explicit. Geometry,
+coarse/fine conservation and consistency, deterministic refinement, coolant exchange and
+fixed-mesh transient qualification are separate gates. STEP import and full CFD are not implied.
+Phase η establishes engineering readiness; phase θ owns UI integration and workflow acceptance.
+The [UI code audit](design/e16-ui-adaptation.md) identifies concrete consumers and task gates
+against CAD PR #83. Shared UI/backend contracts start in α and field adapters accompany γ, ε
+and ζ; θ is not a postponement of all UI work. Both η and θ must pass before the Adaptive
+default is promoted for supported new projects.
+
+## Amendment 2026-10-31 — E16 implementation started
+
+Following the owner's authorization to work through α–θ, the first increment implements the
+optional version-1 discretization schema, native persistence/history/lowering, web preservation,
+early execution refusals for unavailable Adaptive requests, and explicit native Uniform/manual
+recovery. A physical-position field-access contract has a tested Uniform adapter. In parallel,
+a Cartesian box-partition primitive provides deterministic refinement and explicit face patches.
+The implementation contracts and prototype boundaries are recorded in
+[e16-alpha-contracts.md](design/e16-alpha-contracts.md) and
+[e16-adaptive-mesh.md](design/e16-adaptive-mesh.md).
+
+The status ledger records local native and web checks and live mode/recovery/undo evidence.
+α, β and early θ work are in progress; no phase [F] gate is closed. CAD classification, adaptive
+thermal conduction, coolant coupling, fixed-mesh transient integration and full UI adoption
+remain subsequent work. Adaptive is not yet an executable plate mode or the new-project default.
+
+Parallel work then added structured preparation/job contracts and a box-only hybrid diffusion
+candidate with coarse/fine affine, material/contact, independent heat-balance and manufactured
+solution tests. Three small Uniform baseline workloads have reproducible input/binary/output
+identities. The candidate's definition and limitations are recorded in
+[e16-adaptive-diffusion.md](design/e16-adaptive-diffusion.md), with baseline observations in
+[e16-baseline-workloads.md](design/e16-baseline-workloads.md). These increments do not close
+any phase [F] or enable adaptive CAD/plate execution.
+
+## Amendment 2026-11-01 — E16 native execution and bounded adoption matrix
+
+The native Adaptive path now executes validated whole-cell Cartesian geometry, CPU HMM
+conduction, physical loads/contact, outer resolution checks, admitted channel/loop closures and
+fixed-mesh transient replay. It publishes actual leaves and physical patch traces rather than a
+fabricated Uniform field. The Uniform implementation and legacy absent-mode behavior remain.
+Web preserves native Adaptive specifications and refuses their execution.
+
+The owner's direct-manipulation decision supersedes the global combined-face Load Map: click
+and drag a load in CAD, undo the complete drag once, and right-click for exact offsets,
+dimensions, watts and Delete. The Loads inspector and optional selected-face diagram support
+this workflow. Physical sections, comparisons, engine flux readouts, prepared geometry and
+revision-scoped jobs keep display sampling separate from solved resolution.
+
+[Release qualification](design/e16-release-qualification.md) records the concrete capability
+matrix, CPU/resource envelopes and accepted scope. Whole cells, bounded CAD/contact/channel
+admission, frozen transient coolant closure and CLI steady exports are explicit choices.
+Adaptive GPU, arbitrary CAD repair/CFD, dynamic transient regridding, GUI steady export and a
+manual local-refinement editor remain outside this initial release.
+
+New eligible generic projects use explicitly authored Adaptive policies. The balanced
+waterblock template authors a 0.5 mm minimum; five admitted bath/pool templates use the 0.25 mm
+policy. TEC, jet and the unqualified experimental SC template retain explicit Uniform defaults
+with a creation notice. Existing saved policies are never replaced by these recommendations.
+Final η/θ closure and shell activation are recorded in the
+[status ledger](design/e16-adaptive-cartesian-status.md); the earlier dated "not executable"
+entries describe their original increments, not the present implementation.
+
+## Amendment 2026-11-01 — Adaptive GPU execution and editor object boundaries
+
+Following the owner's request, Adaptive now has optional Vulkan f64 CSR execution. The
+qualified CPU path remains the default/reference; the existing session GPU control applies to
+both discretization methods. Geometry, HMM assembly and physical flux/result reconstruction
+stay on CPU. Device candidates pass an independent host true-residual check. Unavailable or
+failed GPU execution retries the same Adaptive system on CPU with visible provenance;
+cancellation does not trigger that retry. Retained transients own their original executor for
+replay across worker preference changes.
+
+The initial E16 CPU-only adoption statement is superseded for this optional execution path.
+Private per-context dispatch preserves the live window's Vulkan tables. Exact new kernels,
+shader/compiler provenance, resource limits and executed checks are in
+[e16-adaptive-gpu.md](design/e16-adaptive-gpu.md). No hardware-dependent elapsed-time decision
+enters the engine and no default is changed based on these measurements.
+
+The owner also requested stronger visual separation between object editors. Individual surface
+loads, bodies, regions and related groups now have filled headers, padded backgrounds, stronger
+outlines/accent edges and spacing. Existing section frames are more visible. Direct CAD
+commands, physical inputs, history and save behavior remain the same.

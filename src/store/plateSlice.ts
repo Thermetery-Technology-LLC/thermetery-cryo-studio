@@ -1,3 +1,4 @@
+import { webPlateDiscretizationBlock } from '../engine/plate/discretization';
 import type { PlateSimResult, SystemSpec } from '../engine/types';
 import { getEngine } from '../engine/worker/client';
 import { compileGraph } from '../domain/graph/compile';
@@ -218,6 +219,7 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           // label-keyed at the native reader, and every shipped preset labels its single source
           // "die" — so a leaked block silently re-binds to the preset's own die and drives it.
           transientRaw: undefined,
+          discretizationRaw: undefined,
           // E13 (D-E13-19), the same unconditional-seed discipline: the native-only source-body,
           // interface and loop blocks are geometry/topology of the previously loaded design's rig
           // and must NOT ride through onto a preset's plate (no shipped preset carries them ⇒ the
@@ -257,6 +259,16 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
     runPlate: async () => {
       const state = get();
       const { plateInputRevision } = state;
+      const discretizationBlock = webPlateDiscretizationBlock(state.plate.discretizationRaw);
+      if (discretizationBlock !== null) {
+        if (!state.plate.running) set({ plate: {
+          ...state.plate,
+          result: errorResult(discretizationBlock),
+          resultPresentationProvenance: null,
+          progress: null,
+        } });
+        return;
+      }
       const input = derivePlateInput(state);
       if (!input) {
         const faceBlock = selectFaceLoadBlock(state.plate.load);

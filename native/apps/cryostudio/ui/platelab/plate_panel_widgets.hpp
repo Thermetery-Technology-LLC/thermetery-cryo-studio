@@ -41,6 +41,19 @@ inline constexpr ImU32 kBorder = IM_COL32(0x24, 0x34, 0x4a, 255);
 void beginCardGroup();
 void endCardGroup(ImU32 borderColor = kBorder);
 
+/// Variable-height editor card. A single-column table provides background/padding without
+/// introducing a child scroll area. IDs must be stable when the editable title changes.
+class ObjectCard {
+ public:
+  ObjectCard(const char* id, const std::string& title, bool nested = false);
+  ~ObjectCard();
+  ObjectCard(const ObjectCard&) = delete;
+  ObjectCard& operator=(const ObjectCard&) = delete;
+ private:
+  bool tableOpen_{false};
+  bool nested_{false};
+};
+
 void mutedText(const std::string& s);
 void styledWrapped(const std::string& s, ImVec4 color);
 void hintText(const std::string& s);

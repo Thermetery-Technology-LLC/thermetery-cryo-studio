@@ -87,6 +87,7 @@ class DesignFile {
     /// floodLevel's keep-session rule: absence here IS a v5 value, not a pre-schema file).
     std::optional<double> floodVaporH;
     std::optional<double> voxelSize;
+    std::optional<DiscretizationSpec> discretization;
     std::optional<LoadMap> load;
     /// E8/α (D-E8-8): meshed-IHS slab — a MODELED plate-section field (absent ⇒ no slab).
     std::optional<IhsBlockSpec> ihsBlock;

@@ -1,3 +1,4 @@
+import { assertWebPlateDiscretization } from '../plate/discretization';
 /**
  * Public coupled-solver composition root.
  *
@@ -33,6 +34,7 @@ export function runCoupledPlateSim(
   props: PropsAPI,
   onProgress?: (pct: number | null, note: string) => void,
 ): PlateSimResult {
+  assertWebPlateDiscretization(args.input.discretization);
   props = makeCachedProps(props);
   const { input, cycleSpec, commandedChargeKg } = args;
   const spec = input.solveFor;

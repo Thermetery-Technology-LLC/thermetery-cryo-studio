@@ -62,6 +62,15 @@ inline cryo::PlateSimResult emptyResult(std::string error, std::vector<SimWarnin
   return r;
 }
 
+inline std::optional<cryo::PlateSimResult> discretizationRefusal(const cryo::PlateSimInput& input) {
+  if (!input.discretization) return std::nullopt;
+  const auto invalid = cryo::validateDiscretization(*input.discretization);
+  if (!invalid) return std::nullopt;
+  const char* code = "E16_DISCRETIZATION_INVALID";
+  const std::string message = *invalid;
+  return emptyResult(message, {W(code, WarningSeverity::Critical, message)});
+}
+
 inline cryo::PlateSimResult gridResult(const VoxelGrid& grid, std::vector<SimWarning> warnings,
                                        std::string error) {
   cryo::PlateSimResult r = emptyResult(std::move(error), std::move(warnings));
@@ -478,6 +487,10 @@ inline PreparedPlate preparePlate(
     const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
     const std::function<void(double, const std::string&)>& progress) {
   PreparedPlate p;
+  if (auto refusal = discretizationRefusal(input)) {
+    p.refusal = std::move(refusal);
+    return p;
+  }
   std::vector<SimWarning> warnings;
 
   if (input.mesh.positions.empty()) {

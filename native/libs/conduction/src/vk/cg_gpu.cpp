@@ -37,6 +37,7 @@
 // formula evaluated on the device's rr. See cg_gpu.hpp for the documented chunk quantization.
 // ============================================================================================
 #include "cg_gpu.hpp"
+#include "cryo/adaptive_gpu.hpp"
 
 #include <array>
 #include <cctype>   // isspace (mg grammar tokenizer)
@@ -513,6 +514,12 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
 GpuBackend::GpuBackend(std::shared_ptr<CgContext> ctx) : ctx_(std::move(ctx)) {}
 
 GpuBackend::~GpuBackend() { destroyArena(); }
+
+std::shared_ptr<adaptive::DiffusionExecutionBackend> GpuBackend::adaptiveExecution() {
+  std::lock_guard<std::mutex> lock(adaptiveExecutionMutex_);
+  if(!adaptiveExecution_)adaptiveExecution_=adaptive::makeAdaptiveGpuExecutionBackend();
+  return adaptiveExecution_;
+}
 
 ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threadCount) {
   fallbackReason_.clear();  // describe()/fallbackReason() reflect the LAST solve only
