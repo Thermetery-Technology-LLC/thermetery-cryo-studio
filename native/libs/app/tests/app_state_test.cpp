@@ -1,3 +1,4 @@
+#include "cryo/plate/adaptive_plate.hpp"
 // ============================================================================================
 // app_state_test.cpp (labels cpu;app) — the composed web-store action contract as pure
 // transitions (app_state.hpp). Mirrors the direct graphActions/cycleSlice/plateInput/
@@ -5373,14 +5374,16 @@ void run() {
         fresh.serializeDesign()==legacyBytes && !fresh.plate.creationMethodNotice,
         "legacy open clears authored creation default and preserves absent serialization bytes");
     for(const auto* id:{"ln2-pot","dry-ice-pot","waterblock","novec-immersion",
-                        "water-vacuum-bath","sco2-block","thermetery-2hp-404a-14900k"}) {
+                        "water-vacuum-bath","thermetery-2hp-404a-14900k"}) {
       AppState preset;preset.plate.voxelSize=.003;
       preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
       check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Adaptive &&
+            preset.plate.discretization->adaptive && preset.plate.discretization->adaptive->minCellSize==
+              (std::string(id)=="waterblock"?.0005:.00025) &&
             preset.plate.voxelSize==.003 && !preset.plate.result && !preset.plate.creationMethodNotice,
             "qualified new preset authors Adaptive without using retained Uniform voxel classification",id);
     }
-    for(const auto* id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet"}) {
+    for(const auto* id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {
       AppState preset;preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
       check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Uniform &&
             !preset.plate.discretization->adaptive && preset.plate.creationMethodNotice &&
@@ -5391,6 +5394,17 @@ void run() {
       check(preset.serializeDesign()==before && preset.plate.creationMethodNotice==notice,
             "unknown native preset is a complete no-op including mode and scope notice");
     }
+    AppState balanced;balanced.loadPlateDesignPreset("waterblock",PlateCreationPolicy::NativeQualifiedDefaults);
+    const auto balancedFile=balanced.serializeDesign();AppState balancedOpen;
+    check(balancedOpen.loadDesign(balancedFile).ok&&balancedOpen.plate.discretization->adaptive->minCellSize==.0005,
+          "new waterblock Balanced policy is authored and survives reopen");
+    balanced.plate.discretization->adaptive->minCellSize=.00025;
+    const auto detailedFile=balanced.serializeDesign();
+    check(balanced.loadDesign(detailedFile).ok&&balanced.plate.discretization->adaptive->minCellSize==.00025,
+          "explicit loaded Detailed waterblock policy is never replaced by template default");
+    AppState sc;sc.loadPlateDesignPreset("sco2-block");const auto explicitSc=sc.plateInput();
+    check(explicitSc&&!cryo::plate::adaptivePlateCapabilityIssue(*explicitSc),
+          "supercritical template creation restriction does not globally refuse qualified explicit Adaptive mode");
     AppState reference;reference.loadPlateDesignPreset("waterblock");
     check(!reference.plate.discretization &&
           !nlohmann::json::parse(reference.serializeDesign())["plate"].contains("discretization"),

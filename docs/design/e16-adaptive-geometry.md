@@ -65,6 +65,17 @@ distance from the world origin. Interior sheets and nonaligned or curved facets 
 the minimum target. Explicit physical refinement regions can still refine an aligned boundary.
 Component, cavity, contact and Euler checks remain enabled after this optimization.
 
+Logical bath seals also supply a physical refinement request. A flat open rim can already be
+represented exactly while a coarse void leaf at its mouth has its centre below the authored
+seal collar. The centre-mask flood-fill would then leak through that leaf even after a smaller
+minimum target was requested elsewhere. The seal request clips its declared bounds to the CAD
+bounds and targets half the narrowest clipped collar dimension, subject to the current minimum.
+It refines no padding above the CAD, consumes the explicit physical-request budget, and does not
+change centre-mask or rectangular-floor admission rules. Independent procedural tests recover
+23.04 mL for the dry-ice pot and 14.112 mL for the LN2/Novec/water pot geometry, together with
+their floor-plus-four-wall submerged areas. The actual 15 mL dry-ice fixture reaches a liquid
+height of 12.5104167 mm above the base without a false overfill warning.
+
 The isolated aligned-unit-box test uses eight leaves even with a much finer minimum target.
 The procedural five-cavity sample uses 7,183 partition leaves with maximum size 8 mm and minimum
 size 1 mm; changing only the minimum to 0.25 mm gives the identical partition fingerprint.

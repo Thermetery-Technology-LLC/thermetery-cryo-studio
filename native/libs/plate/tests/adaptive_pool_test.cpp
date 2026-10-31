@@ -173,6 +173,17 @@ int main() {
   BathSpec ipa;ipa.family=BathFamily::NaturalConvection;ipa.fluid="IPA";ipa.bathTemp=194.7;
   ipa.poured.volumeM3=15e-6;ipa.seal=PortBox{{.006,.006,.0145},{.054,.054,.042}};shipped.bath=ipa;
   shipped.discretization->adaptive=AdaptiveDiscretizationPolicy{.002,.004,50000,4,.2};
+  for(const auto family:{BathFamily::NaturalConvection,BathFamily::NucleatePool}) {
+    auto coarse=shipped;coarse.bath->family=family;
+    if(family==BathFamily::NucleatePool){coarse.bath->fluid="TESTFLUID";coarse.bath->pressure=3e5;}
+    coarse.discretization->adaptive->minCellSize=.004;
+    const auto unresolved=prepareAdaptivePlate(coarse,*coarse.discretization->adaptive);
+    check(!unresolved.ok()&&unresolved.refusal&&!unresolved.refusal->warnings.empty()&&
+          unresolved.refusal->warnings[0].code=="E16_GEOMETRY_UNRESOLVED",
+          "coarse unresolved logical seal cannot claim ready for natural or nucleate bath");
+    const auto noField=simulatePlate(coarse,table());
+    check(!noField.ok&&!noField.adaptive,"coarse rim-only bath classification cannot publish a false physical field");
+  }
   const auto shippedPrep=prepareAdaptivePlate(shipped,*shipped.discretization->adaptive);
   check(shippedPrep.ok(),"actual dry-ice pot with clipped physical seal collar prepares");
   if(shippedPrep.ok()) {

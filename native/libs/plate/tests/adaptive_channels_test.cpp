@@ -169,7 +169,7 @@ int main() {
   check(!invalidDiagnostic.ok && !invalidDiagnostic.adaptive && !invalidDiagnostic.channels &&
         warning(invalidDiagnostic,"E16_FIELD_INVALID"),
         "finite SC reference enthalpy causing derived deterioration overflow refuses after solid solve without publishing a field");
-  const auto noTable=solveAdaptiveChannels(prep,{});check(!noTable.ok&&warning(noTable,"E16_ADAPTIVE_UNAVAILABLE"),"missing phase table refuses without uniform substitution");
+  const auto noTable=solveAdaptiveChannels(prep,{});check(!noTable.ok&&warning(noTable,"E16_PREPARATION_INVALID"),"missing phase table retains its invalid-input cause without uniform substitution");
   const auto cancelled=solveAdaptiveChannels(prep,{}, {},supercritical(),[]{return true;});
   check(!cancelled.ok&&!cancelled.adaptive&&!cancelled.warnings.empty()&&cancelled.warnings.front().code=="E16_CANCELLED",
         "cancelled solve publishes no new result and retains its typed cancellation cause");
@@ -217,7 +217,7 @@ int main() {
     else for(double& k:hostileTable.k)k=std::numeric_limits<double>::max();
     const auto rejected=solveAdaptiveChannels(hostile,{},hostileTable);
     check(!rejected.ok && !rejected.adaptive && !rejected.channels && rejected.T.empty() &&
-          (warning(rejected,"E16_FIELD_INVALID") || warning(rejected,"E16_ADAPTIVE_UNAVAILABLE")),
+          (warning(rejected,"E16_FIELD_INVALID") || warning(rejected,"E16_PREPARATION_INVALID")),
           "finite but unrepresentable channel data gives typed no-field refusal");
   }
   for(double offset:{0.0,0.0001}) {

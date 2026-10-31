@@ -539,6 +539,14 @@ struct PlateLoopRunRequest {
 // Creation is explicit. Readers, compatibility harnesses and history snapshots keep
 // legacy absence semantics; the native shell can opt in after its readiness gate.
 enum class PlateCreationPolicy { LegacyUniform, NativeQualifiedDefaults };
+struct NativePlateCreationMethod {
+  DiscretizationSpec discretization;
+  std::optional<std::string> notice;
+};
+// Initial authored template policy only. Does not rewrite loaded/explicit requests or gate
+// general engine capability; UI consumes this decision rather than duplicating its constants.
+NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput&,const std::string& presetId);
+
 
 class AppState {
  public:

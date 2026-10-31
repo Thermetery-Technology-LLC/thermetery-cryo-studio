@@ -408,6 +408,19 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
            classification.status==AdaptiveChannelStatus::AllocationFailed || classification.status==AdaptiveChannelStatus::BudgetExceeded?"E16_RESOURCE_LIMIT":
            "E16_GEOMETRY_UNRESOLVED",classification.error);return p;
     }
+    // A partial collar can isolate only a few rim cells while the actual pot
+    // remains open to room air. That is not a smaller valid reservoir. Apply
+    // the same physical-bounds leak check as channel port preparation before
+    // any coolant area, fill volume or thermal field is published.
+    for(size_t c=0;c<classification.sealed.size();++c)if(classification.sealed[c])
+      for(size_t b:classification.adjacency[c])if(classification.outside[b]) {
+        const auto point=center(p.partition->cells[b].bounds);bool inside=true;
+        for(size_t d=0;d<3;++d)inside=inside && point[d]>=plateBounds.min[d] && point[d]<=plateBounds.max[d];
+        if(inside){fail("E16_GEOMETRY_UNRESOLVED","Bath seal collar is not fully resolved across the cavity mouth; refine its physical region.");return p;}
+      }
+    if(classification.components.size()!=1) {
+      fail("E16_GEOMETRY_UNRESOLVED","Adaptive bath requires one connected sealed reservoir; review the seal and cavity geometry.");return p;
+    }
     p.exteriorVoid=classification.outside;
   }
   using PatchSide=std::tuple<size_t,uint8_t,int8_t>;

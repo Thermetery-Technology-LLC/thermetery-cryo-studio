@@ -1061,6 +1061,21 @@ DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettin
 // left for the .cpp: material, wettedMode, load). doc_ starts as an empty new-design document
 // whose top-level shape mirrors serializeDesign so serializeDesign works before any load.
 // --------------------------------------------------------------------------------------------
+NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput& input,const std::string& presetId) {
+  NativePlateCreationMethod result;
+  const auto issue=cryo::plate::adaptivePlateCapabilityIssue(input);
+  if(issue || presetId=="sco2-block") {
+    result.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
+    result.notice=issue?"This new template uses Uniform/manual: "+*issue:
+        "This new experimental supercritical CO2 template uses Uniform/manual: its operating point has not qualified Adaptive coupling within the default budgets. Explicit Adaptive remains available for qualified operating points.";
+  } else {
+    AdaptiveDiscretizationPolicy policy;
+    if(presetId=="waterblock")policy.minCellSize=.0005;
+    result.discretization=DiscretizationSpec{1,DiscretizationMode::Adaptive,policy};
+  }
+  return result;
+}
+
 AppState::AppState(PlateCreationPolicy creationPolicy) {
   // Composite plate defaults (header comments defer these to app_state.cpp).
   plate.material = PlateMaterial{"Copper", 390};
@@ -1712,13 +1727,12 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
 
   if(creationPolicy==PlateCreationPolicy::NativeQualifiedDefaults) {
     const auto input=plateInput();
-    const auto issue=input?cryo::plate::adaptivePlateCapabilityIssue(*input):
-        std::optional<std::string>("Template geometry is unresolved; review its physical assignments.");
-    if(issue) {
-      plate.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
-      plate.creationMethodNotice="This new template uses Uniform/manual: "+*issue;
+    if(input) {
+      const auto method=nativePlateTemplateCreationMethod(*input,id);
+      plate.discretization=method.discretization;plate.creationMethodNotice=method.notice;
     } else {
-      plate.discretization=DiscretizationSpec{1,DiscretizationMode::Adaptive,AdaptiveDiscretizationPolicy{}};
+      plate.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
+      plate.creationMethodNotice="This new template uses Uniform/manual: geometry is unresolved; review its physical assignments.";
     }
   }
 

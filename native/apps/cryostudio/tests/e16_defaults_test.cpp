@@ -15,15 +15,17 @@
 #endif
 int main(int argc,char** argv) {
   const std::vector<std::string> presets=argc>1?std::vector<std::string>{argv[1]}:
-      std::vector<std::string>{"ln2-pot","dry-ice-pot","waterblock","novec-immersion","water-vacuum-bath","sco2-block","thermetery-2hp-404a-14900k"};
-  const double minimum=argc>2?std::strtod(argv[2],nullptr):.00025;
-  if(!std::isfinite(minimum)||minimum<=0||minimum>.004)return 2;
+      std::vector<std::string>{"ln2-pot","dry-ice-pot","waterblock","novec-immersion","water-vacuum-bath","thermetery-2hp-404a-14900k"};
+  const double trialMinimum=argc>2?std::strtod(argv[2],nullptr):.00025;
+  if(!std::isfinite(trialMinimum)||trialMinimum<=0||trialMinimum>.004)return 2;
   cryostudio::SolverThread worker;int failures=0;
   for(const auto& id:presets) {
     cryo::app::AppState app;app.loadPlateDesignPreset(id,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
     auto input=app.plateInput();
     // Qualification trial only: production creation/load/runtime policies are unchanged.
-    if(argc>2&&input&&input->discretization&&input->discretization->adaptive)input->discretization->adaptive->minCellSize=minimum;
+    if(argc>2&&input)input->discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,cryo::AdaptiveDiscretizationPolicy{}};
+    if(argc>2&&input)input->discretization->adaptive->minCellSize=trialMinimum;
+    const double minimum=argc>2?trialMinimum:(id=="waterblock"?.0005:.00025);
     if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Adaptive ||
         !input->discretization->adaptive || input->discretization->adaptive->minCellSize!=minimum ||
         input->discretization->adaptive->maxRefinementPasses!=4) {
@@ -70,7 +72,7 @@ int main(int argc,char** argv) {
     if(!valid)++failures;
   }
   // Excluded template compositions must retain an explicit method choice.
-  for(const auto& id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet"}) {
+  for(const auto& id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {
     cryo::app::AppState app;app.loadPlateDesignPreset(id,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
     if(!app.plate.discretization || app.plate.discretization->mode!=cryo::DiscretizationMode::Uniform)++failures;
   }
