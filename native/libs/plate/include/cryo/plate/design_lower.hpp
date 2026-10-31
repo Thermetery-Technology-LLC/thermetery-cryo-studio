@@ -13,11 +13,11 @@
 //     inletEnthalpy = 0 and inletQuality set; the CALLER resolves the enthalpy from a saturation
 //     table (prepareChannelsRun/buildSatTable — CoolProp-gated, hence `needsSatTable`).
 //
-// Mesh geometry is NOT stored in a design file (only meshName; designFile.ts). ONLY the sample
-// plate's sentinel name ("Sample cold plate (procedural)") is rebuilt via generateSamplePlate();
-// a named STL — or a blank name — is an error (the geometry must be re-imported). The sample is
-// never auto-substituted: the web keeps the in-session mesh and only hints a differing file
-// meshName, so silently swapping in the sample would risk solving the wrong geometry.
+// Native projects may embed a versioned plate.geometry block with SI f32 triangle data. Lowering
+// restores its import transform, visibility and component associations without an external STL,
+// and refuses unresolved revision mappings. Legacy web files still rebuild the procedural sample
+// sentinel or require explicit geometry. An unchecked raw --mesh override cannot replace an
+// embedded imported project; use the revision-aware app/--import-stl path to establish mappings.
 // ============================================================================================
 #pragma once
 
@@ -54,10 +54,9 @@ struct DesignLowerResult {
 /// Returns {ok:false,error} when the design carries no plate section, a required field is
 /// missing/invalid, or the referenced mesh cannot be rebuilt without an STL re-import.
 ///
-/// `meshOverride` supplies the geometry for a design that references an imported (non-sample)
-/// mesh — the app passes a parsed STL here (the design file stores only meshName, not geometry).
-/// It is used ONLY when the design does NOT name the procedural sample (the sentinel always wins,
-/// so an override can't silently replace the built-in sample).
+/// `meshOverride` supplies geometry for legacy files. For embedded imported projects an override
+/// requires an explicit, already verified importedComponents list. With no override the saved raw
+/// mesh is restored. Legacy procedural sample sentinels retain their rebuild behavior.
 DesignLowerResult lowerDesign(const cryo::DesignFile& design,
                               std::optional<cryo::TriangleMesh> meshOverride = std::nullopt,
                               const std::vector<cryo::TriangleMesh>* importedComponents = nullptr,

@@ -146,7 +146,7 @@ void testActualSampleAndRecessedOverlay() {
   dragStart.hit=dragEnd.hit=true; dragStart.dir=dragEnd.dir=5;
   dragStart.point={0.01,0.01,0.008}; dragEnd.point={0.02,0.02,0.008};
   const Pick3dOwner plateOwner{PickOwnerKind::Plate,-1,{}};
-  const auto gesture=placementGesture(dragStart,dragEnd,plateOwner,plateOwner,5,5);
+  const auto gesture=placementGesture(dragStart,dragEnd,plateOwner,plateOwner,5,5,true);
   const auto dragLoad=loadFromPick(5,gesture.point,grid.origin,gesture.widthMm,gesture.heightMm,30);
   const auto probePoints=loadGestureProbePoints(gesture,dragStart,dragEnd,dragLoad,grid.origin,grid.dx);
   check(gesture.dragged&&probePoints[1][0]<0.02&&probePoints[1][1]<0.02,
@@ -186,7 +186,7 @@ void testActualSampleAndRecessedOverlay() {
   const auto tinyPlate=cryo::plate::makeBoxMesh({0,0,0},{0.004,0.004,0.002});
   huge.w=huge.d=0.004; huge.h=0.002;
   const auto solidCapped=buildPlacementPreview(tinyPlate,0.001,{huge},nullptr,nullptr,std::nullopt,40);
-  check(!solidCapped.ok&&solidCapped.error.find("solid-cell cap")!=std::string::npos,
+  check(!solidCapped.ok&&solidCapped.error.find("cell caps")!=std::string::npos,
         "preview enforces post-augmentation solid cap for legacy boxes");
 
   huge.h=0.001; huge.x=1e300;
@@ -273,12 +273,12 @@ void testRegionTransitions() {
           near(r.h,e[5])&&r.id=="region"&&r.power==60,
           "regionFromPick pins exact mm, id and watts on every face");
   }
-  // The snap/clamp ladder on +z: off-grid snaps, a pick near either edge clamps inside the body.
+  // Exact picks on +z are bounded to the body, including points near either edge.
   const auto topPick=[&](double xOffset) {
     return regionFromPick(body,5,{datum[0]+body.x+xOffset,datum[1]+body.y+0.015,datum[2]},
                           datum,4,6,1,60);
   };
-  check(near(topPick(0.0102).x,0.008),"off-grid pick snaps to the 0.5 mm lattice");
+  check(near(topPick(0.0102).x,0.0082),"exact pick position survives");
   check(near(topPick(0.0005).x,0),"pick at the low edge clamps to x = 0");
   check(near(topPick(body.w-0.0005).x,0.016),"pick at the high edge clamps to w - 4 mm");
   cryo::HeatRegionSpec r{"hot",0.001,0.002,0,0.004,0.006,0.001,60};
@@ -292,19 +292,19 @@ void testRegionTransitions() {
   check(near(thin.h,0.0003),"thin region depth retains sub-snap authoring precision");
   // withRegionGeom's whole ladder, mirroring withBodyGeom's (loadmap_test).
   const auto typed=[&](RegionGeomField f, double mm) { return withRegionGeom(r,f,mm,body); };
-  check(near(typed(RegionGeomField::X,7.3).x,0.0075),"typed x snaps to 0.5 mm");
+  check(near(typed(RegionGeomField::X,7.3).x,0.0073),"typed x retains precision");
   check(near(typed(RegionGeomField::Y,-5).y,0)&&near(typed(RegionGeomField::Y,100).y,0.024),
         "typed y clamps to [0, d - region d]");
   check(near(typed(RegionGeomField::Z,2.3).z,0.0023)&&near(typed(RegionGeomField::Z,100).z,0.009),
         "typed depth is unsnapped and clamps to h - region h");
-  check(near(typed(RegionGeomField::W,0.1).w,cryo::app::kSnapM)&&
-        near(typed(RegionGeomField::W,100).w,0.019),"typed w floors at one snap and clamps");
+  check(near(typed(RegionGeomField::W,0.1).w,0.0001)&&
+        near(typed(RegionGeomField::W,100).w,0.019),"typed w retains precision and respects bounds");
   check(near(typed(RegionGeomField::D,100).d,0.028),"typed d clamps to body d - region y");
-  check(near(typed(RegionGeomField::H,0.05).h,0.0001)&&near(typed(RegionGeomField::H,100).h,0.01),
-        "typed h floors at 0.1 mm and clamps to body h");
+  check(near(typed(RegionGeomField::H,0.05).h,0.00005)&&near(typed(RegionGeomField::H,100).h,0.01),
+        "typed h retains precision and clamps to body h");
   auto wide=r; wide.w=0.0043;
   check(near(withRegionGeom(wide,RegionGeomField::X,18.3,body).x,0.0157),
-        "typed x snaps BEFORE it clamps (clamp-then-snap would give 15.5 mm)");
+        "typed x clamps exactly at the body boundary");
   auto copies=withDuplicatedRegion({r},0,body);
   check(near(copies.back().x,0.007)&&copies.back().id=="hot copy","duplicate tiles right");
   copies=withDuplicatedRegion(copies,0,body);
@@ -407,13 +407,20 @@ void testRegionTransitions() {
   start.hit=end.hit=true; start.dir=end.dir=5;
   start.point={0.01,0.02,0.03}; end.point={0.016,0.024,0.03};
   const Pick3dOwner owner{PickOwnerKind::SourceBody,0,"gpu"};
-  const auto drag=placementGesture(start,end,owner,owner,5,5);
+  const auto drag=placementGesture(start,end,owner,owner,5,5,true);
   check(drag.valid && near(drag.widthMm,6) && near(drag.heightMm,4) &&
         near(drag.point[0],0.013) && near(drag.point[1],0.022),"drag rectangle uses same-face midpoint");
   const auto click=placementGesture(start,start,owner,owner,5,3);
   check(click.valid && click.widthMm==5 && click.heightMm==3,"click uses authored default dimensions");
   end.point[2]+=0.002;
-  check(!placementGesture(start,end,owner,owner,5,5).valid,"drag across stepped face cancels");
+  check(!placementGesture(start,end,owner,owner,5,5,true).valid,"drag across stepped face cancels");
+  end=start; end.point[0]+=0.0002; end.point[1]+=0.00013;
+  const auto tinyDrag=placementGesture(start,end,owner,owner,5,3,true);
+  check(tinyDrag.dragged&&near(tinyDrag.widthMm,0.2)&&near(tinyDrag.heightMm,0.13),
+        "a deliberate screen drag authors exact sub-half-millimetre dimensions");
+  const auto pointerClick=placementGesture(start,end,owner,owner,5,3,false);
+  check(!pointerClick.dragged&&pointerClick.widthMm==5&&pointerClick.heightMm==3,
+        "click classification comes from pixels instead of model scale");
   cryo::HeatSourceRect bottom, side, top;
   side.face=cryo::LoadFaceDir::PosX; top.face=cryo::LoadFaceDir::PosZ;
   check(planarSourceSelection({0,1,2},{bottom,side,top})==std::set<int>({0,2}),
@@ -468,8 +475,8 @@ void testPlacementGestureModel() {
         "disarming drops the drag in flight and the last message");
   editor.power=-3; editor.widthMm=0; editor.heightMm=-1; editor.thicknessMm=0.01;
   clampPlacementFields(editor);
-  check(editor.power==0&&editor.widthMm==0.1&&editor.heightMm==0.1&&editor.thicknessMm==0.1,
-        "tool fields floor at 0 W and 0.1 mm");
+  check(editor.power==0&&editor.widthMm==5&&editor.heightMm==5&&editor.thicknessMm==0.01,
+        "tool fields recover invalid dimensions and preserve valid small sizes");
 
   // Release: a region drag on a die's top face writes a region with an EMPTY id.
   cryo::SourceBodySpec gpu;
@@ -480,7 +487,7 @@ void testPlacementGestureModel() {
   start.hit=end.hit=true; start.dir=end.dir=5;
   start.point={datum[0]+0.012,datum[1]+0.025,datum[2]};
   end.point={datum[0]+0.018,datum[1]+0.029,datum[2]};
-  editor.tool=PlacementTool::Region; editor.dragOwner=die; editor.power=60;
+  editor.tool=PlacementTool::Region; editor.dragOwner=die; editor.power=60; editor.dragMoved=true;
   editor.widthMm=5; editor.heightMm=5; editor.thicknessMm=1;
   auto commit=placementCommit(editor,start,end,die,true,bodies,{},datum,nullptr,nullptr,true,true);
   const auto expected=regionFromPick(gpu,5,{datum[0]+0.015,datum[1]+0.027,datum[2]},datum,6,4,1,60);
@@ -550,12 +557,12 @@ void testOwnerAwareLoadCommit() {
         preview.placements.size()==1&&preview.cellOwner[1+4*1]==2&&preview.cellOwner[0]==0,
         "the body preview owns the die's cells (2) apart from the plate (0)");
   RegionEditorState editor;
-  editor.tool=PlacementTool::Load; editor.power=30;
+  editor.tool=PlacementTool::Load; editor.power=30; editor.heightMm=0.5; editor.dragMoved=true;
   const Pick3dOwner plate{PickOwnerKind::Plate,-1,{}};
   editor.dragOwner=plate;
   CadRayHit start,end;
   start.hit=end.hit=true; start.dir=end.dir=4;
-  start.point={0.0005,0.0018,0}; end.point={0.0035,0.0018,0};
+  start.point={0.0005,0.0015,0}; end.point={0.0035,0.0015,0};
   auto commit=placementCommit(editor,start,end,plate,true,{die},{},{0,0,0},nullptr,&preview,
                               true,true);
   check(commit.kind==PlacementCommit::Kind::None&&commit.message==
@@ -576,7 +583,7 @@ void testOwnerAwareLoadCommit() {
             "Load not placed: part of the rectangle would land on a source body or the IHS slab, "
             "not on the picked face. Keep the rectangle on one exposed face.",
         "a -z drag across a hanging component refuses on the cell-owner rule");
-  start.point={0.0005,0.0038,0}; end.point={0.0035,0.0038,0};
+  start.point={0.0005,0.0035,0}; end.point={0.0035,0.0035,0};
   cryo::HeatSourceRect existing;
   existing.label="face -z load";
   commit=placementCommit(editor,start,end,plate,true,{die},{existing},{0,0,0},nullptr,&preview,
@@ -595,7 +602,7 @@ void testOwnerAwareLoadCommit() {
   commit=placementCommit(editor,start,end,plate,true,{die},{existing},{0,0,0},nullptr,&preview,
                          false,true);
   check(commit.kind==PlacementCommit::Kind::Load,"a missing placeRegion callback does not stop a load");
-  start.point={0.0005,0.0018,0}; end.point={0.0035,0.0018,0};
+  start.point={0.0005,0.0015,0}; end.point={0.0035,0.0015,0};
   commit=placementCommit(editor,start,end,plate,true,{die},{},{0,0,0},nullptr,&preview,true,false);
   check(commit.kind==PlacementCommit::Kind::None&&!commit.message.empty(),
         "a refused load drag says why even without a store callback");
@@ -614,7 +621,7 @@ void testPlanViewRefusals() {
                           const std::vector<cryo::SourceBodySpec>& bodies, int dir,
                           const Vec3& point, double sizeMm) {
     RegionEditorState editor;
-    editor.tool=PlacementTool::Load; editor.power=30; editor.dragOwner=plateOwner;
+    editor.tool=PlacementTool::Load; editor.power=30; editor.heightMm=0.5; editor.dragMoved=true; editor.dragOwner=plateOwner;
     editor.widthMm=editor.heightMm=sizeMm;
     CadRayHit hit; hit.hit=true; hit.dir=dir; hit.point=point;
     return placementCommit(editor,hit,hit,plateOwner,true,bodies,{},{0,0,0},nullptr,&preview,
@@ -732,8 +739,8 @@ void testPlacementPreviewKey() {
   const auto withRegion=keyOf(mesh,0.001,{edited},&hidden,std::nullopt,noIhs);
   check(samePlacementPreviewKey(base,keyOf(mesh,0.001,{body},&hidden,std::nullopt,noIhs)),
         "an unchanged frame keeps the preview");
-  check(!samePlacementPreviewKey(base,withRegion),
-        "a body's first region switches the engine caps on: rebuild");
+  check(samePlacementPreviewKey(base,withRegion),
+        "adding the first region keeps geometry cached: augmentation caps apply to all bodies");
   edited.regions[0].id="other"; edited.regions[0].power=1; edited.regions[0].x=0.0005;
   edited.regions.push_back({"second",0,0,0,0.001,0.001,0.001,1});
   check(samePlacementPreviewKey(withRegion,keyOf(mesh,0.001,{edited},&hidden,std::nullopt,noIhs)),
@@ -1013,8 +1020,7 @@ void testAugmentationCapsAgainstRealEngine() {
         "the 12 x 12 x 6 mm plate voxelizes to 12 x 12 x 6 cells");
   const std::int64_t columns=static_cast<std::int64_t>(vox.grid.nx)*vox.grid.ny;
   const std::int64_t nz=vox.grid.nz;
-  // IHS: the slab adds max(1, ceil(t / dx)) layers. The engine's IHS arm runs no cap of its own, so
-  // the preview's refusal is its own allocation bound: pinned to the engine's layer count only.
+  // IHS: the slab adds max(1, ceil(t / dx)) layers, subject to the same engine/preview cell caps.
   for (const double thicknessMm : {0.2,1.0,2.0,2.0001,3.5}) {
     const cryo::IhsBlockSpec slab{0,0,0.012,0.012,thicknessMm};
     const std::int64_t layers=cryo::plate::augmentGridForIhs(vox.grid,slab).addedLayers;
@@ -1028,9 +1034,7 @@ void testAugmentationCapsAgainstRealEngine() {
     check(!under.ok&&under.error.find("IHS augmentation")!=std::string::npos,
           (tag+": the preview refuses a grid one cell over the cap").c_str());
   }
-  // Analytic bodies: with regions the engine caps the grown grid (GRID_CAP_EXCEEDED_AFTER_AUGMENT)
-  // and the preview must agree at the boundary. Without regions the engine's legacy arm has no
-  // such cap, so the preview's refusal is again its own bound, pinned to the layer count.
+  // Analytic bodies use the same engine/preview boundary, with or without regions.
   for (const double hMm : {1.0,2.1,3.0}) {
     cryo::SourceBodySpec die;
     die.id="die"; die.x=0.004; die.y=0.004; die.w=0.004; die.d=0.004; die.h=hMm*0.001;
@@ -1129,6 +1133,21 @@ void testRegionCellsFollowTheInputsNotTheViewport() {
         "so the notch region is named in every viewport mode");
   // A region edit moves the revision, not the geometry key: counts follow, nothing re-voxelizes.
   const PlacementPreview* built=cache.grid.get();
+  const auto* cachedBodies=cache.key.bodies.data();
+  const auto* componentData=components[0].positions.data();
+  for (int frame=0;frame<250;++frame) {
+    const auto frameInputs=inputsFor(0.001,bodies);
+    check(frameInputs.bodies==&bodies&&frameInputs.components==&components&&
+          ensurePlacementPreview(cache,frameInputs)==built,
+          "camera/render frames borrow placement inputs and retain the built geometry");
+  }
+  check(cache.builds==1&&cache.key.bodies.data()==cachedBodies&&
+        components[0].positions.data()==componentData,
+        "unchanged frames neither reconstruct key arrays nor copy/rebuild component geometry");
+  auto unzoned=die; unzoned.regions.clear();
+  const std::vector<cryo::SourceBodySpec> unzonedBodies{unzoned};
+  check(ensurePlacementPreview(cache,inputsFor(0.001,unzonedBodies))==built&&cache.builds==1,
+        "removing the final region does not reconstruct the plate or body voxel grid");
   auto moved=die;
   moved.regions[1]={"notch",0.006,0.006,0,0.004,0.004,0.002,10};  // now over the L's body
   const std::vector<cryo::SourceBodySpec> movedBodies{moved};
@@ -1138,7 +1157,7 @@ void testRegionCellsFollowTheInputsNotTheViewport() {
         "a region edit refreshes the counts on the cached preview");
   // A geometry change rebuilds the preview and recomputes the counts at the SAME revision.
   refreshRegionCellCounts(cache,inputsFor(0.002,movedBodies),8);
-  check(cache.grid&&near(cache.grid->grid.dx,0.002)&&
+  check(cache.grid&&cache.builds==2&&near(cache.grid->grid.dx,0.002)&&
             cache.regionCells==previewRegionCellCounts(*cache.grid,movedBodies),
         "a rebuilt preview recomputes the counts even when the input revision did not move");
   // No component with regions: nothing is voxelized and the advisory gets an empty (bbox-only) list.
@@ -1227,7 +1246,38 @@ void testPreviewSurvivesSolveCaps() {
         placementPreviewNote(nullptr).empty(),"a refused preview is explained, none is silent");
 }
 
+void testExactAuthoringPrecision() {
+  using namespace cryostudio::ui;
+  const std::array<double,3> datum{0.01,0.02,0.03};
+  for (int dir = 0; dir < 6; ++dir) {
+    const auto axes = loadFaceInPlaneAxes(dir);
+    const std::array<double,3> point{0.0123456789,0.0245678912,0.0345678912};
+    const auto load = loadFromPick(dir,point,datum,0.0123456789,0.0234567891,30);
+    check(load.w == 0.0123456789 * 0.001 && load.d == 0.0234567891 * 0.001,
+          "all six picked faces keep exact dimensions below the legacy snap floor");
+    check(near(load.x + load.w * 0.5,point[axes[0]]-datum[axes[0]]) &&
+          near(load.y + load.d * 0.5,point[axes[1]]-datum[axes[1]]),
+          "all six picked faces retain the exact picked center");
+  }
+  cryo::SourceBodySpec body; body.w=body.d=0.02; body.h=0.002; body.power=30;
+  cryo::HeatRegionSpec region{"hot",0.00123,0.00234,0,0.004,0.004,0.001,10};
+  for (const auto field : {RegionGeomField::W,RegionGeomField::D,RegionGeomField::H}) {
+    const auto edited=withRegionGeom(region,field,0.0123456789,body);
+    const double size=field==RegionGeomField::W?edited.w:field==RegionGeomField::D?edited.d:edited.h;
+    check(size==0.0123456789 * 0.001,"every region extent keeps exact positive precision");
+  }
+  body.regions={withRegionGeom(region,RegionGeomField::W,0.0123456789,body)};
+  check(regionAdvisory(body,0.001).find("thinner than one voxel")!=std::string::npos,
+        "subvoxel authoring retains the grid-resolution advisory");
+  cryo::VoxelGridInfo grid; grid.nx=grid.ny=grid.nz=1; grid.dx=0.001;
+  const auto small=loadFromPick(5,{0.0001,0.0001,0.001},{},0.0123456789,0.0123456789,30);
+  const auto checkSmall=checkLoadPlacement(grid,{1},{},{0.0001,0.0001,0.001},small);
+  check(!checkSmall.ok&&checkSmall.chargedCells.empty()&&!checkSmall.reason.empty(),
+        "a precise load selecting no cell is refused with a resolution explanation");
+}
+
 int main() {
+  testExactAuthoringPrecision();
   testPickEngineAgreement(); testActualSampleAndRecessedOverlay(); testRegionTransitions();
   testPlacementGestureModel(); testOwnerAwareLoadCommit(); testPlanViewRefusals();
   testRealEnginePlacementRows(); testPlacementPreviewKey();

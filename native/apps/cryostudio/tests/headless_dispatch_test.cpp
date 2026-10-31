@@ -43,6 +43,7 @@ void modifiersDoNotSelect() {
   opts.plateDemo = "plate-design.json";
   opts.view3d = 7;
   opts.importStl = "cad.stl";
+  opts.acceptLegacyBindings = true;
   opts.ws.checkWorkshop = "scene-golden.json";
   opts.ws.wsCamera = "top";
   opts.ws.autoRoute = true;
@@ -63,6 +64,9 @@ void modifiersDoNotSelect() {
 
 void compoundSelectors() {
   Options opts;
+  opts.savePlateProject = "embedded.json";
+  expect(opts, HeadlessCommand::PlateE2e, "--save-plate-project selects headless project migration");
+  opts = {};
   opts.runPlateHeadless = true;
   expect(opts, HeadlessCommand::PlateE2e, "--run-plate selects plate E2E");
   opts = {};
@@ -133,6 +137,8 @@ void compoundSelectors() {
 void exactPrecedence() {
   Options opts;
   opts.wsSmoke = true;
+  opts.surfaceSmoke = true;
+  opts.previewBenchmark = true;
   opts.dumpFieldPath = "field.bmp";
   opts.dump3dPath = "surface.bmp";
   opts.solveAsync = true;
@@ -150,6 +156,10 @@ void exactPrecedence() {
 
   expect(opts, HeadlessCommand::WorkshopSmoke, "workshop smoke has first priority");
   opts.wsSmoke = false;
+  expect(opts, HeadlessCommand::SurfaceSmoke, "surface smoke precedes preview benchmark");
+  opts.surfaceSmoke = false;
+  expect(opts, HeadlessCommand::PreviewBenchmark, "preview benchmark precedes field dump");
+  opts.previewBenchmark = false;
   expect(opts, HeadlessCommand::FieldDump, "field dump precedes every remaining command");
   opts.dumpFieldPath.clear();
   expect(opts, HeadlessCommand::Surface3dDump, "3D dump precedes every remaining command");

@@ -123,6 +123,12 @@ void patchMeshImport(ojson& target, const ojson& desired) {
   patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
 }
 
+void patchGeometry(ojson& target, const ojson& desired) {
+  static constexpr const char* kKeys[] = {"version", "imported", "sourceName", "positions",
+                                         "componentNames", "unresolvedBindings"};
+  patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+
 void patchIhsBlock(ojson& target, const ojson& desired) {
   static constexpr const char* kKeys[] = {"x", "y", "w", "d", "thicknessMm"};
   patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
@@ -469,6 +475,7 @@ void patchPlateDocumentSection(ojson& target, const ojson& desired) {
   patch.member(desired, "maxSolidCells");
   patch.member(desired, "meshName");
   patch.object(desired, "meshImport", patchMeshImport);
+  patch.object(desired, "geometry", patchGeometry);
   patch.object(desired, "channels", patchChannels);
 }
 

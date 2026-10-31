@@ -96,6 +96,7 @@ cryostudio::OrbitCamera heightfieldCamera(const HeightfieldMesh& mesh, int w, in
 /// degenerate span falls back to the neutral ramp start. Deterministic, host-side, no Vulkan.
 std::vector<std::array<std::uint8_t, 4>> renderSliceHeightfield(
     const HeightfieldMesh& mesh, const std::optional<std::array<double, 2>>& colorRange, int w,
-    int h, double azimuthDeg, double elevationDeg);
+    int h, double azimuthDeg, double elevationDeg,
+    const cryostudio::OrbitCamera* camera = nullptr);
 
 }  // namespace cryostudio::ui

@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <cstdio>   // stderr orphan-profile warning (review F-6)
 #include <limits>
+#include <stdexcept>
+#include <set>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -33,6 +35,7 @@
 #include "graph_io.hpp"             // readGraph/patchGraph/patchAmbient
 #include "json_adapters.hpp"        // to_json for PlateMaterial / LoadMap / PortRegion
 #include "plate_document_patch.hpp"  // ownership-aware merge of the persisted plate section
+#include "geometry_document_json.hpp"
 
 namespace cryo::app {
 
@@ -775,8 +778,11 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   // D-V4-7: the solid-cell cap override — emitted right after `maxTotalCells` (same key order as the
   // web serializeDesignFile), present-IFF-set (absent ⇒ byte-identical, no key).
   if (p.maxSolidCells.has_value()) j["maxSolidCells"] = *p.maxSolidCells;
-  j["meshName"] = p.meshName.has_value() ? ojson(*p.meshName) : ojson(nullptr);
+  const auto& persistedMeshName = !p.mesh && !p.rawImport && p.expectedMeshName ? p.expectedMeshName : p.meshName;
+  j["meshName"] = persistedMeshName.has_value() ? ojson(*persistedMeshName) : ojson(nullptr);
   j["meshImport"] = meshImportToOjson(p.meshImport);
+  if ((p.rawImport && !p.rawImport->positions.empty()) || (p.mesh && !p.mesh->positions.empty()))
+    j["geometry"] = projectGeometryToJson(p);
   j["channels"] = channelsToOjson(p.channels);
   return j;
 }
@@ -847,6 +853,118 @@ std::optional<std::string> firstCompressorRefrigerant(const std::vector<PartNode
   return std::nullopt;
 }
 
+}  // namespace
+
+struct PlateEditHistory {
+  // These PlateLabState values are populated ONLY by copyPlateAuthoring below. Runtime
+  // result/progress/running/provenance and derived body meshes remain empty defaults.
+  std::shared_ptr<const PlateLabState> pending;
+  std::shared_ptr<const PlateLabState> current;
+  uint64_t pendingRevision{0};
+  uint64_t currentRevision{0};
+  std::vector<std::shared_ptr<const PlateLabState>> undo;
+  std::vector<std::shared_ptr<const PlateLabState>> redo;
+  PlateEditHistoryStats stats;
+};
+
+namespace {
+void copyPlateAuthoring(PlateLabState& target, const PlateLabState& source) {
+#define CRYO_COPY_PLATE_FIELD(field) target.field = source.field
+  CRYO_COPY_PLATE_FIELD(mesh); CRYO_COPY_PLATE_FIELD(meshName);
+  CRYO_COPY_PLATE_FIELD(meshTriangles); CRYO_COPY_PLATE_FIELD(meshBounds);
+  CRYO_COPY_PLATE_FIELD(material); CRYO_COPY_PLATE_FIELD(hCoolant);
+  CRYO_COPY_PLATE_FIELD(tcoolantMode); CRYO_COPY_PLATE_FIELD(tcoolantManual);
+  CRYO_COPY_PLATE_FIELD(wettedMode); CRYO_COPY_PLATE_FIELD(voxelSize);
+  CRYO_COPY_PLATE_FIELD(load); CRYO_COPY_PLATE_FIELD(expectedMeshName);
+  CRYO_COPY_PLATE_FIELD(channels); CRYO_COPY_PLATE_FIELD(floodLevel);
+  CRYO_COPY_PLATE_FIELD(floodVaporH); CRYO_COPY_PLATE_FIELD(jet);
+  CRYO_COPY_PLATE_FIELD(solveFor); CRYO_COPY_PLATE_FIELD(ihsBlock);
+  CRYO_COPY_PLATE_FIELD(sourceBodies); CRYO_COPY_PLATE_FIELD(interfaces);
+  CRYO_COPY_PLATE_FIELD(maxTotalCells); CRYO_COPY_PLATE_FIELD(maxSolidCells);
+  CRYO_COPY_PLATE_FIELD(transient); CRYO_COPY_PLATE_FIELD(transientProfiles);
+  CRYO_COPY_PLATE_FIELD(loop); CRYO_COPY_PLATE_FIELD(meshImport);
+  CRYO_COPY_PLATE_FIELD(rawImport); CRYO_COPY_PLATE_FIELD(geometryComponentNames);
+  CRYO_COPY_PLATE_FIELD(geometryUnresolvedBindings); CRYO_COPY_PLATE_FIELD(geometryImportNotice);
+#undef CRYO_COPY_PLATE_FIELD
+}
+
+PlateLabState capturePlateAuthoring(const PlateLabState& source) {
+  PlateLabState snapshot;
+  copyPlateAuthoring(snapshot, source);
+  // Rebuild derived meshes on restore; retaining them would multiply history's memory use.
+  if (snapshot.rawImport) snapshot.mesh.reset();
+  return snapshot;
+}
+
+ojson plateAuthoringKey(const PlateLabState& source) {
+  PlateLabState config = capturePlateAuthoring(source);
+  config.rawImport.reset();
+  config.mesh.reset();
+  config.transientProfiles.clear();  // orphan profiles still participate below, without save warnings
+  ojson key = plateSectionToOjson(config);
+  key["_actualMeshName"] = source.meshName ? ojson(*source.meshName) : ojson(nullptr);
+  key["_expectedMeshName"] = source.expectedMeshName ? ojson(*source.expectedMeshName) : ojson(nullptr);
+  key["_solveFor"] = {source.solveFor.enabled, source.solveFor.label, source.solveFor.maxJunctionTemp};
+  key["_componentNames"] = source.geometryComponentNames;
+  key["_geometryNotice"] = source.geometryImportNotice;
+  key["_unresolved"] = ojson::array();
+  for (const auto& binding : source.geometryUnresolvedBindings)
+    key["_unresolved"].push_back({binding.bodyId, binding.fingerprint, binding.reason});
+  key["_profiles"] = ojson::array();
+  for (const auto& profile : source.transientProfiles)
+    key["_profiles"].push_back({profile.label, profile.breakpoints});
+  return key;
+}
+
+bool samePlateAuthoring(const PlateLabState& a, const PlateLabState& b) {
+  return a.rawImport == b.rawImport && (a.rawImport || a.mesh == b.mesh) &&
+      plateAuthoringKey(a) == plateAuthoringKey(b);
+}
+
+// Physics edits advance plateInputRevision under the store contract. Geometry labels and
+// review messages are UI metadata, compared directly so renaming never needs a solver revision.
+bool samePlateMetadata(const PlateLabState& a, const PlateLabState& b) {
+  return a.rawImport == b.rawImport && (a.rawImport || a.mesh == b.mesh) &&
+      a.meshName == b.meshName && a.expectedMeshName == b.expectedMeshName &&
+      a.geometryComponentNames == b.geometryComponentNames &&
+      a.geometryImportNotice == b.geometryImportNotice &&
+      a.geometryUnresolvedBindings.size() == b.geometryUnresolvedBindings.size() &&
+      std::equal(a.geometryUnresolvedBindings.begin(), a.geometryUnresolvedBindings.end(),
+          b.geometryUnresolvedBindings.begin(), [](const auto& x, const auto& y) {
+            return x.bodyId == y.bodyId && x.fingerprint == y.fingerprint && x.reason == y.reason;
+          });
+}
+
+std::shared_ptr<const PlateLabState> historySnapshot(PlateEditHistory& history,
+                                                    const PlateLabState& source) {
+  ++history.stats.captures;
+  return std::shared_ptr<const PlateLabState>(new PlateLabState(capturePlateAuthoring(source)));
+}
+
+void rememberCurrentPlate(PlateEditHistory& history, const PlateLabState& plate, uint64_t revision) {
+  if (!history.current || history.currentRevision != revision ||
+      !samePlateMetadata(*history.current, plate)) {
+    history.current = historySnapshot(history, plate);
+    history.currentRevision = revision;
+  }
+}
+
+void trimPlateHistory(PlateEditHistory& history) {
+  constexpr std::size_t kEntries = 64;
+  constexpr std::size_t kBytes = 128 * 1024 * 1024;
+  auto geometryBytes = [&]() {
+    std::set<const TriangleMesh*> meshes;
+    std::size_t bytes = 0;
+    auto count = [&](const auto& snapshots) { for (const auto& snapshot : snapshots) {
+      const auto& mesh = snapshot->rawImport ? snapshot->rawImport : snapshot->mesh;
+      if (mesh && meshes.insert(mesh.get()).second) bytes += mesh->positions.size() * sizeof(float);
+    }};
+    count(history.undo); count(history.redo);
+    return bytes;
+  };
+  while (history.undo.size() > kEntries || (history.undo.size() > 1 && geometryBytes() > kBytes))
+    history.undo.erase(history.undo.begin());
+}
 }  // namespace
 
 // loadFaceRotation (web engine/plate/stl.ts table consumed by plateMeshState.ts):
@@ -1646,6 +1764,13 @@ void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
   // else: keep the existing hint (web: `name === expectedMeshName ? null : expectedMeshName`).
   plate.rawImport.reset();
   plate.bodies.clear();
+  plate.geometryComponentNames.clear();
+  plate.geometryUnresolvedBindings.clear();
+  plate.geometryImportNotice.clear();
+  for (auto& body : plate.sourceBodies) if (body.component) {
+    plate.geometryUnresolvedBindings.push_back({body.id, "replaced-geometry", "Geometry was replaced. Remap this source body or explicitly use its saved analytic body."});
+    body.component.reset();
+  }
   plate.meshImport = MeshImportSettings{};
   ++plateInputRevision;
 }
@@ -1671,16 +1796,50 @@ static void separateSourceComponents(PlateLabState& plate) {
 }
 
 void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name) {
-  const bool keepSettings = (plate.expectedMeshName.has_value() && *plate.expectedMeshName == name) ||
-                            (plate.meshName.has_value() && *plate.meshName == name);
-  if (!keepSettings) {
-    plate.meshImport = MeshImportSettings{};
-    // E14/M4: a different mesh invalidates EVERY split-component index — the tagged ones as well
-    // as hiddenBodies. A tagged body falls back to an analytic box at its last resolved CAD
-    // bounds instead of silently re-binding to whichever part of the new assembly now has its
-    // index.
-    for (SourceBodySpec& body : plate.sourceBodies) body.component.reset();
+  std::string meshError;
+  if (mesh && !validProjectMesh(*mesh, meshError)) throw std::invalid_argument(meshError);
+  const bool hadGeometry = plate.rawImport != nullptr;
+  const bool legacyNamed = !hadGeometry && plate.expectedMeshName == std::optional(name);
+  const auto previous = hadGeometry ? cryo::plate::splitComponents(*plate.rawImport) : std::vector<TriangleMesh>{};
+  const auto next = mesh ? cryo::plate::splitComponents(*mesh) : std::vector<TriangleMesh>{};
+  const auto matches = matchGeometryComponents(previous, next);
+  const auto oldHidden = plate.meshImport.hiddenBodies;
+  const auto oldNames = plate.geometryComponentNames;
+  if (!hadGeometry && !legacyNamed) plate.meshImport = MeshImportSettings{};
+  plate.meshImport.hiddenBodies.clear();
+  plate.geometryComponentNames.assign(next.size(), "");
+  auto matchedIndex = [&](int index) {
+    return index >= 0 && static_cast<std::size_t>(index) < matches.size() ? matches[static_cast<std::size_t>(index)] : -1;
+  };
+  auto oldFingerprint = [&](int index) {
+    return index >= 0 && static_cast<std::size_t>(index) < previous.size() ?
+        geometryFingerprint(previous[static_cast<std::size_t>(index)]) : std::string("legacy-unverified");
+  };
+  for (std::size_t i = 0; i < matches.size(); ++i)
+    if (matches[i] >= 0 && i < oldNames.size())
+      plate.geometryComponentNames[static_cast<std::size_t>(matches[i])] = oldNames[i];
+  for (std::size_t i = 0; i < next.size(); ++i)
+    if (plate.geometryComponentNames[i].empty()) plate.geometryComponentNames[i] = "Body " + std::to_string(i + 1);
+  for (int index : oldHidden) {
+    const int target = matchedIndex(index);
+    if (target >= 0) plate.meshImport.hiddenBodies.push_back(target);
+    else plate.geometryUnresolvedBindings.push_back({"", oldFingerprint(index), "A previously hidden component changed or is missing. Review revised visibility."});
   }
+  for (SourceBodySpec& body : plate.sourceBodies) if (body.component.has_value()) {
+    const int target = matchedIndex(*body.component);
+    if (target >= 0) body.component = target;
+    else {
+      plate.geometryUnresolvedBindings.push_back({body.id, oldFingerprint(*body.component),
+          "Source body geometry changed or is missing. Choose its component or explicitly use an analytic body."});
+      body.component.reset();
+    }
+  }
+  const bool allMatched = hadGeometry && previous.size() == next.size() &&
+      std::all_of(matches.begin(), matches.end(), [](int index) { return index >= 0; });
+  plate.geometryImportNotice = allMatched ? "Exact geometry matched. Component assignments and visibility retained." :
+      hadGeometry ? "Geometry revision imported. Exact component matches retained; review changes below." :
+      legacyNamed ? "Legacy design restored. Component assignments require review because the original geometry was not embedded." :
+      "Geometry is embedded when this project is saved.";
 
   plate.rawImport = mesh;
   const DerivedImport derived = mesh ? deriveImportedMesh(*mesh, plate.meshImport) : DerivedImport{};
@@ -1695,9 +1854,34 @@ void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const s
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
   resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
-  if (plate.expectedMeshName.has_value() && *plate.expectedMeshName == name) {
-    plate.expectedMeshName = std::nullopt;
+  plate.expectedMeshName = std::nullopt;
+  ++plateInputRevision;
+}
+
+void AppState::resolveGeometryBinding(const std::string& bodyId) {
+  if (std::erase_if(plate.geometryUnresolvedBindings, [&](const auto& binding) { return binding.bodyId == bodyId; }) > 0)
+    ++plateInputRevision;
+}
+
+bool AppState::hasUnresolvedGeometryBindings() const {
+  return std::any_of(plate.geometryUnresolvedBindings.begin(), plate.geometryUnresolvedBindings.end(), [&](const auto& binding) {
+    return binding.bodyId.empty() || std::any_of(plate.sourceBodies.begin(), plate.sourceBodies.end(),
+        [&](const auto& body) { return body.id == binding.bodyId; });
+  });
+}
+
+void AppState::carryGeometryBindingReview(const std::string& oldId, const std::string& newId) {
+  if (oldId.empty() || oldId == newId) return;
+  const auto previous = plate.geometryUnresolvedBindings;
+  bool copied = false;
+  for (auto binding : previous) if (binding.bodyId == oldId) {
+    binding.bodyId = newId;
+    plate.geometryUnresolvedBindings.push_back(std::move(binding));
+    copied = true;
   }
+  if (!copied) return;
+  if (std::none_of(plate.sourceBodies.begin(), plate.sourceBodies.end(), [&](const auto& body) { return body.id == oldId; }))
+    std::erase_if(plate.geometryUnresolvedBindings, [&](const auto& binding) { return binding.bodyId == oldId; });
   ++plateInputRevision;
 }
 
@@ -1734,6 +1918,93 @@ static void rederivePlateImport(PlateLabState& plate) {
   plate.loopStationSelected = 0;
 }
 
+void AppState::beginPlateEdit() {
+  if (!plateEditHistory_) plateEditHistory_ = std::make_unique<PlateEditHistory>();
+  auto& history = *plateEditHistory_;
+  if (history.pending) return;
+  rememberCurrentPlate(history, plate, plateInputRevision);
+  history.pending = history.current;
+  history.pendingRevision = plateInputRevision;
+}
+
+bool AppState::commitPlateEdit() {
+  if (!plateEditHistory_ || !plateEditHistory_->pending) return false;
+  auto& history = *plateEditHistory_;
+  auto before = std::move(history.pending);
+  if (history.pendingRevision == plateInputRevision && samePlateMetadata(*before, plate)) {
+    ++history.stats.unchangedCommits;
+    return false;
+  }
+  ++history.stats.jsonComparisons;
+  if (samePlateAuthoring(*before, plate)) {
+    history.current = std::move(before);
+    history.currentRevision = plateInputRevision;
+    return false;
+  }
+  history.undo.push_back(std::move(before));
+  history.redo.clear();
+  rememberCurrentPlate(history, plate, plateInputRevision);
+  trimPlateHistory(history);
+  return true;
+}
+
+bool AppState::canUndoPlateEdit() const {
+  return plateEditHistory_ && (!plateEditHistory_->undo.empty() ||
+      (plateEditHistory_->pending && (plateEditHistory_->pendingRevision != plateInputRevision ||
+          !samePlateMetadata(*plateEditHistory_->pending, plate))));
+}
+bool AppState::canRedoPlateEdit() const { return plateEditHistory_ && !plateEditHistory_->redo.empty(); }
+PlateEditHistoryStats AppState::plateEditHistoryStats() const {
+  return plateEditHistory_ ? plateEditHistory_->stats : PlateEditHistoryStats{};
+}
+
+void AppState::cancelPlateEdit() {
+  if (!plateEditHistory_ || !plateEditHistory_->pending) return;
+  auto before = std::move(plateEditHistory_->pending);
+  copyPlateAuthoring(plate, *before);
+  if (!plate.rawImport) plate.bodies.clear();
+  rederivePlateImport(plate);
+  plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
+  applyLoadSources(*this, plate.load.sources);  // restores linked coldplate total power too
+  plateEditHistory_->current = std::move(before);
+  plateEditHistory_->currentRevision = plateInputRevision;
+}
+
+bool AppState::undoPlateEdit() {
+  commitPlateEdit();
+  if (!plateEditHistory_ || plateEditHistory_->undo.empty()) return false;
+  rememberCurrentPlate(*plateEditHistory_, plate, plateInputRevision);
+  plateEditHistory_->redo.push_back(plateEditHistory_->current);
+  auto snapshot = std::move(plateEditHistory_->undo.back());
+  plateEditHistory_->undo.pop_back();
+  copyPlateAuthoring(plate, *snapshot);
+  if (!plate.rawImport) plate.bodies.clear();
+  rederivePlateImport(plate);
+  plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
+  applyLoadSources(*this, plate.load.sources);
+  plateEditHistory_->current = std::move(snapshot);
+  plateEditHistory_->currentRevision = plateInputRevision;
+  return true;
+}
+
+bool AppState::redoPlateEdit() {
+  commitPlateEdit();
+  if (!plateEditHistory_ || plateEditHistory_->redo.empty()) return false;
+  rememberCurrentPlate(*plateEditHistory_, plate, plateInputRevision);
+  plateEditHistory_->undo.push_back(plateEditHistory_->current);
+  auto snapshot = std::move(plateEditHistory_->redo.back());
+  plateEditHistory_->redo.pop_back();
+  copyPlateAuthoring(plate, *snapshot);
+  if (!plate.rawImport) plate.bodies.clear();
+  rederivePlateImport(plate);
+  plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
+  applyLoadSources(*this, plate.load.sources);
+  plateEditHistory_->current = std::move(snapshot);
+  plateEditHistory_->currentRevision = plateInputRevision;
+  trimPlateHistory(*plateEditHistory_);
+  return true;
+}
+
 // The full re-derive. With unchanged import settings it reproduces plate.bodies exactly (they are
 // a pure function of rawImport + meshImport), so a pure tag change keeps every component index
 // and world transform; when tagSourceBodyComponent has shown or hidden a component it re-centres
@@ -1742,6 +2013,7 @@ static void rederivePlateImport(PlateLabState& plate) {
 void AppState::refreshSourceBodyGeometry() { rederivePlateImport(plate); }
 
 std::string AppState::emptyPlateImportReason() const {
+  if (hasUnresolvedGeometryBindings()) return "Geometry revision needs review. Resolve source-body mappings and revised visibility in Geometry before solving.";
   if (!plate.rawImport || plate.mesh) return std::string();
   return "Every visible imported component is hidden or tagged as a source body, so no plate "
          "geometry remains. Leave the plate component visible and untagged.";
@@ -1767,7 +2039,7 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
 // plateInput (web plateInput.ts derivePlateInput): nullopt when no mesh; otherwise assembles
 // PlateSimInput from state (Tcoolant = effectiveTcoolant, optional branches post-assigned).
 std::optional<PlateSimInput> AppState::plateInput() const {
-  if (!plate.mesh) return std::nullopt;
+  if (!plate.mesh || hasUnresolvedGeometryBindings()) return std::nullopt;
 
   PlateSimInput in;
   in.mesh = *plate.mesh;
@@ -2712,12 +2984,21 @@ void AppState::advanceNodeCounter() {
 // sanitized channels, expectedMeshName hint, counter advance, result/stale/compileErrors/
 // selection reset). The opened document becomes the new backing document.
 AppState::LoadResult AppState::loadDesign(const std::string& json) {
+  if (json.size() > kMaxGeometryFileBytes) return {false, "Project file exceeds the 512 MiB safety limit."};
   auto df = std::make_unique<DesignFile>();
   DesignOpenResult opened = df->open(json);
   if (!opened.ok) return {false, opened.error};
 
   graph_io::ReadResult g = graph_io::readGraph(*df);
   if (!g.ok) return {false, g.error};
+  std::optional<ParsedProjectGeometry> embedded;
+  if (df->document().contains("plate") && df->document()["plate"].is_object() &&
+      df->document()["plate"].contains("geometry")) {
+    ParsedProjectGeometry parsed;
+    std::string error;
+    if (!parseProjectGeometry(df->document()["plate"]["geometry"], parsed, error)) return {false, error};
+    embedded = std::move(parsed);
+  }
 
   // Ambient (v2.1+): finite plausible values or keep the current setting.
   double newT = ambient.T;
@@ -2762,8 +3043,6 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // split indices into THAT mesh. They name nothing here, so release them (a body keeps its saved
   // CAD bounds as an analytic box) instead of re-binding to whichever live part has the index.
   // Without a live import the tags are kept and resolve, or clear, at the next import.
-  if (plate.rawImport && pv.meshName.has_value() && pv.meshName != plate.meshName)
-    for (SourceBodySpec& b : plate.sourceBodies) b.component.reset();
   plate.interfaces = pv.interfaces;
   // D-V4-2: maxTotalCells is likewise a MODELED optional — load is authoritative both ways (a
   // design without an override CLEARS a stale one; mirror of the web designAdoption explicit assign).
@@ -2784,6 +3063,38 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plate.transientProfiles.clear();
   plate.jet = std::nullopt;
   plate.loop = std::nullopt;
+  plate.geometryUnresolvedBindings.clear();
+  plate.geometryImportNotice.clear();
+  if (!embedded && plate.mesh) {
+    // A legacy document has no geometry evidence, even when its filename matches.
+    for (auto& body : plate.sourceBodies) if (body.component) {
+      plate.geometryUnresolvedBindings.push_back({body.id, "legacy-unverified", "Legacy component mapping needs confirmation against the current geometry."});
+      body.component.reset();
+    }
+  }
+  if (embedded) {
+    plate.rawImport = embedded->imported ? embedded->mesh : nullptr;
+    plate.mesh = embedded->mesh;
+    plate.meshName = embedded->sourceName.empty() ? pv.meshName : std::optional(embedded->sourceName);
+    plate.geometryComponentNames = embedded->names;
+    plate.geometryUnresolvedBindings = embedded->unresolved;
+    plate.bodies.clear();
+    plate.meshTriangles = static_cast<int>(embedded->mesh->positions.size() / 9);
+    plate.meshBounds = meshBoundsOf(*embedded->mesh);
+    if (embedded->imported) {
+      const auto componentCount = cryo::plate::splitComponents(*embedded->mesh).size();
+      for (auto& body : plate.sourceBodies) if (body.component &&
+          (*body.component < 0 || static_cast<std::size_t>(*body.component) >= componentCount)) {
+        plate.geometryUnresolvedBindings.push_back({body.id, "invalid-saved-index", "Saved component is missing. Remap this source body."});
+        body.component.reset();
+      }
+    } else {
+      for (auto& body : plate.sourceBodies) if (body.component) {
+        plate.geometryUnresolvedBindings.push_back({body.id, "direct-mesh-component", "Saved direct geometry has no imported component mapping. Review this source body."});
+        body.component.reset();
+      }
+    }
+  }
   if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object()) {
     const auto& pobj = df->document()["plate"];
     if (pobj.contains("transient")) plate.transient = parseTransientConfig(pobj["transient"]);
@@ -2827,6 +3138,11 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     importChanged =
         !(s.loadFace == plate.meshImport.loadFace && s.center == plate.meshImport.center &&
           s.hiddenBodies == plate.meshImport.hiddenBodies);
+    if (!embedded && plate.rawImport && !s.hiddenBodies.empty()) {
+      plate.geometryUnresolvedBindings.push_back({"", "legacy-unverified", "Legacy hidden component indices require visibility review."});
+      s.hiddenBodies.clear();
+      importChanged = true;
+    }
     plate.meshImport = std::move(s);
     if (importChanged) rederivePlateImport(plate);
   }
@@ -2836,6 +3152,19 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // plate-only split from rawImport with the unchanged settings; that reproduces the same
   // components, so every index and world transform stays put.
   if (plate.rawImport && !importChanged) refreshSourceBodyGeometry();
+  if (embedded && embedded->imported) {
+    // Saved indices address the saved triangle ordering. Invalid indices are unresolved,
+    // never silently converted into runnable analytic source bodies.
+    for (auto& body : plate.sourceBodies) if (body.component &&
+        (*body.component < 0 || static_cast<std::size_t>(*body.component) >= plate.bodies.size())) {
+      plate.geometryUnresolvedBindings.push_back({body.id, "invalid-saved-index", "Saved component is missing. Remap this source body."});
+      body.component.reset();
+    }
+    rederivePlateImport(plate);
+    plate.geometryComponentNames.resize(plate.bodies.size());
+    for (std::size_t i = 0; i < plate.bodies.size(); ++i)
+      if (plate.geometryComponentNames[i].empty()) plate.geometryComponentNames[i] = "Body " + std::to_string(i + 1);
+  }
 
   // channels: v3 (E1) — the DesignFile ChannelsUIView is the sanitized field-by-field result
   // (always populated to defaults when the file omitted/malformed them). Web only writes
@@ -2913,6 +3242,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
 
   // Adopt the opened document as the backing document.
   doc_ = std::move(df);
+  plateEditHistory_.reset();  // opening another document is an authoritative history boundary
   return {true, {}};
 }
 

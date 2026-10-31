@@ -33,6 +33,7 @@
 #include "cryo/plate/presets.hpp"       // loadPresets (combo)
 #include "ui/transient/transient_view_model.hpp"  // renameTransientProfileLabel (F-6 rename-carry)
 #include "plate_panel_model.hpp"        // defaultTecStageSpec (E7γ TEC seed, single-sourced)
+#include "number_field_model.hpp"
 #include "plate_panel_widgets.hpp"      // plateNumberField
 #include "region_editor_model.hpp"
 
@@ -313,16 +314,18 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       const auto [mx, my] = pointerMm();
       ca::beginBodyDrag(lm, bodies, static_cast<int>(i), mx, my);
     }
-    // Apply on POINTERMOVE only — never on the activation frame, where a zero delta would snap
-    // an off-grid body on a bare click and re-stale a linked cycle (the N7 rule).
-    if (bodyActive && !bodyAct && lm.bodyDrag.has_value() &&
+    // Sample active motion AND the final release position. A click never writes geometry;
+    // the gesture threshold is measured in pixels so zoom cannot impose a physical size floor.
+    if ((bodyActive || (bodyDeact && ImGui::IsMouseReleased(ImGuiMouseButton_Left))) &&
+        !bodyAct && lm.bodyDrag.has_value() &&
         lm.bodyDrag->idx == static_cast<int>(i)) {
-      const ImVec2 md = ImGui::GetIO().MouseDelta;
-      if (md.x != 0.0f || md.y != 0.0f) {
-        const auto [mx, my] = pointerMm();
+      const auto [mx, my] = pointerMm();
+      if (lm.bodyDrag->moved || ca::loadMapDragPastThreshold(lm.bodyDrag->startX,
+            lm.bodyDrag->startY, mx, my, effPxPerMm, ImGui::GetIO().MouseDragThreshold)) {
+        lm.bodyDrag->moved = true;
         std::optional<std::vector<cryo::SourceBodySpec>> nb =
             ca::dragBody(lm, bodies, mx, my, plateW, plateD);
-        if (nb.has_value()) {
+        if (nb.has_value() && ((*nb)[i].x != bodies[i].x || (*nb)[i].y != bodies[i].y)) {
           ca::applySourceBodies(st, *nb);
           bodies = st.plate.sourceBodies;  // reflect the update in this frame's paint
         }
@@ -376,20 +379,25 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                     gripAct ? ca::DragMode::Resize : ca::DragMode::Move, ctrl, mx, my);
     }
 
-    // Web parity (N7 review MAJOR fix): applySources fires on POINTERMOVE only — never on
-    // pointer-down (the activation frame, where dxM=dyM=0 would snap an off-grid preset rect
-    // on a bare select-click and spuriously re-stale a linked cycle) — and on EVERY move
-    // event even when the snapped/clamped geometry is unchanged (the same-value
-    // updateNodeData re-stale is part of the web contract; loadmap_test.cpp pins it).
-    // ImGui mapping: item active, NOT the activation frame, mouse moved this frame.
-    if ((rectActive || gripActive) && !(rectAct || gripAct) && lm.drag.has_value() &&
+    // Final release coordinates matter even when no intermediate move frame was delivered.
+    if ((rectActive || gripActive || ((rectDeact || gripDeact) &&
+          ImGui::IsMouseReleased(ImGuiMouseButton_Left))) &&
+        !(rectAct || gripAct) && lm.drag.has_value() &&
         lm.drag->idx == static_cast<int>(i)) {
-      const ImVec2 md = ImGui::GetIO().MouseDelta;
-      if (md.x != 0.0f || md.y != 0.0f) {
-        const auto [mx, my] = pointerMm();
+      const auto [mx, my] = pointerMm();
+      if (lm.drag->moved || ca::loadMapDragPastThreshold(lm.drag->startX,
+            lm.drag->startY, mx, my, effPxPerMm, ImGui::GetIO().MouseDragThreshold)) {
+        lm.drag->moved = true;
         std::optional<std::vector<HeatSourceRect>> nr =
             ca::dragSources(lm, sources, mx, my, plateW, plateD);
-        if (nr.has_value()) {
+        const bool changed = nr && std::any_of(lm.drag->members.begin(), lm.drag->members.end(),
+            [&](const auto& member) {
+              const auto index = static_cast<std::size_t>(member.idx);
+              if (member.idx < 0 || index >= sources.size()) return false;
+              const auto& a = (*nr)[index]; const auto& b = sources[index];
+              return a.x != b.x || a.y != b.y || a.w != b.w || a.d != b.d;
+            });
+        if (changed) {
           ca::applyLoadSources(st, *nr);
           sources = st.plate.load.sources;  // reflect the update in this frame's paint
         }
@@ -409,14 +417,18 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     ca::beginMarquee(lm, ctrl, mx, my);
   }
   if (bgActive && !bgAct && lm.marquee.has_value()) {
-    const ImVec2 md = ImGui::GetIO().MouseDelta;
-    if (md.x != 0.0f || md.y != 0.0f) {
-      const auto [mx, my] = pointerMm();
+    const auto [mx, my] = pointerMm();
+    if (lm.marquee->moved || ca::loadMapDragPastThreshold(lm.marquee->startX,
+          lm.marquee->startY, mx, my, effPxPerMm, ImGui::GetIO().MouseDragThreshold)) {
+      lm.marquee->moved = true;
       ca::moveMarquee(lm, mx, my);
     }
   }
   if (bgDeact && lm.marquee.has_value()) {
     const auto [mx, my] = pointerMm();
+    if (ca::loadMapDragPastThreshold(lm.marquee->startX, lm.marquee->startY, mx, my,
+                                    effPxPerMm, ImGui::GetIO().MouseDragThreshold))
+      lm.marquee->moved = true;
     ca::endMarquee(lm, sources, Dmm, mx, my);
     lm.selected = planarSourceSelection(lm.selected, sources);
   }
@@ -543,11 +555,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ImGui::EndCombo();
     }
     ImGui::SameLine();
-    // Preset total power (NumberField.tsx: digits 0, min 1, max 100000, suffix "W"). Fixed
+    // Preset total power (NumberField.tsx: digits 0, min 1, no upper bound, suffix "W"). Fixed
     // input width so Apply keeps fitting on the row (N7 gate fix — the fill-width default
     // pushed it past the column edge).
     std::optional<double> committed = plateNumberField(
-        ui, "##lm_preset_pw", lm.presetPower, 0, 1.0, 100000.0, "W", false, 110.0f);
+        ui, "##lm_preset_pw", lm.presetPower, 0, 1.0, std::nullopt, "W", false, 110.0f);
     if (committed.has_value()) lm.presetPower = *committed;
     ImGui::SameLine();
     const bool canApply = !lm.presetId.empty();
@@ -603,7 +615,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         ImGui::PushID(200 + c);
         textColored(kMuted, cells[c].lbl);
         ImGui::SameLine();
-        std::optional<double> v = plateNumberField(ui, "##ihs_geom", cells[c].mm, 1, 0.0,
+        std::optional<double> v = plateNumberField(ui, "##ihs_geom", cells[c].mm, kExactNumberFieldDigits, 0.0,
                                                    std::nullopt, "mm", false, kLoadMapFieldWidthPx);
         ImGui::PopID();
         if (v.has_value() && st.plate.ihsBlock.has_value())
@@ -620,7 +632,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         ImGui::SetTooltip("%s", "IHS slab thickness (the mesh grows down by ceil(t/dx) layers)");
       ImGui::SameLine();
       std::optional<double> tv =
-          plateNumberField(ui, "##ihs_t", st.plate.ihsBlock->thicknessMm, 2, 0.1, std::nullopt,
+          plateNumberField(ui, "##ihs_t", st.plate.ihsBlock->thicknessMm, kExactNumberFieldDigits, 0.0, std::nullopt,
                            "mm", false, kLoadMapFieldWidthPx);
       if (tv.has_value())
         ca::applyIhsBlock(st, ca::withIhsBlockThickness(*st.plate.ihsBlock, *tv));
@@ -677,11 +689,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         lm.selected = {static_cast<int>(i)};
     }
 
-    // power NumberField (digits 1, min 0, max 100000, suffix "W"). Fixed input width so
+    // power NumberField (digits 1, min 0, no upper bound, suffix "W"). Fixed input width so
     // dup/× keep fitting on the row (N7 gate fix).
     ImGui::SameLine();
     std::optional<double> pw = plateNumberField(
-        ui, "##lm_power", sources[i].power, 1, 0.0, 100000.0, "W", false, 108.0f);
+        ui, "##lm_power", sources[i].power, 1, 0.0, std::nullopt, "W", false, 108.0f);
     if (pw.has_value()) {
       std::vector<HeatSourceRect> next = sources;
       next[i].power = *pw;
@@ -733,7 +745,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     textColored(kMuted, meta.c_str());
 
     // Typed x/y and w/d pairs: NumberField digits 1, min 0, suffix "mm", fixed input width —
-    // commits snap+clamp through withTypedGeom exactly like the drag path. Regrouped onto two
+    // commits retain exact precision within the plate bounds. Regrouped onto two
     // explicit lines (position, then size) instead of one width-wrapped run — "w" riding on the
     // x/y line read as confusing; position and size now always start their own line, and R″/
     // TIM1+TIM2 below still wrap onto the size line via sameLineWrap when they fit.
@@ -751,7 +763,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ImGui::PushID(c);
       textColored(kMuted, posCells[c].lbl);
       ImGui::SameLine();
-      std::optional<double> v = plateNumberField(ui, "##lm_geom", posCells[c].mm, 1, 0.0,
+      std::optional<double> v = plateNumberField(ui, "##lm_geom", posCells[c].mm, kExactNumberFieldDigits, 0.0,
                                                  std::nullopt, "mm", false, kLoadMapFieldWidthPx);
       ImGui::PopID();
       if (v.has_value()) {
@@ -766,7 +778,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // "center": one-click x/y so the rect sits centered on the plate footprint — same
     // convention withAddedSource seeds a brand-new source with (loadmap.hpp): x = (plateW −
     // w)/2, y = (plateD − d)/2. Routed through withTypedGeom (not written directly) so it gets
-    // the identical snap+clamp as a typed edit or a drag, using the source's CURRENT w/d.
+    // the same bounds as a typed edit or a drag, using the source's CURRENT w/d.
     // Lives at the END of the position line (wrap-aware) — its first placement rode the
     // name/power row after "×" via plain SameLine, which never wraps: that row is already
     // width-exhausted in the side panel, so the button rendered PAST the right edge, clipped
@@ -807,7 +819,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ImGui::PushID(2 + c);
       textColored(kMuted, sizeCells[c].lbl);
       ImGui::SameLine();
-      std::optional<double> v = plateNumberField(ui, "##lm_geom", sizeCells[c].mm, 1, 0.0,
+      std::optional<double> v = plateNumberField(ui, "##lm_geom", sizeCells[c].mm, kExactNumberFieldDigits, 0.0,
                                                  std::nullopt, "mm", false, kLoadMapFieldWidthPx);
       ImGui::PopID();
       if (v.has_value()) {
@@ -945,8 +957,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "IHS slab thickness");
           ImGui::SameLine();
           std::optional<double> ti = plateNumberField(ui, "##calc_ihs_t", calc.ihsThicknessMm,
-                                                      2, 0.1, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
-          if (ti.has_value()) calc.ihsThicknessMm = *ti;
+                                                      kExactNumberFieldDigits, 0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+          if (ti.has_value() && *ti > 0) calc.ihsThicknessMm = *ti;
           ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
           ImGui::TextWrapped("%s",
                              "The meshed IHS is solved in the grid at the plate material k "
@@ -1207,6 +1219,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
           ca::renameSourceBody(bodies, st.plate.interfaces, i, std::string(idBuf));
       ca::applySourceBodies(st, std::move(edit.bodies));
       ca::applyInterfaces(st, std::move(edit.interfaces));
+      st.carryGeometryBindingReview(curId, st.plate.sourceBodies[i].id);
       bodies = st.plate.sourceBodies;
     }
     // Leaving the field empty is not a state the store may hold (design_file.cpp drops the WHOLE
@@ -1217,7 +1230,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     }
     ImGui::SameLine();
     std::optional<double> bodyPower = plateNumberField(ui, "##body_power", bodies[i].power, 1,
-                                                       0.0, 100000.0, "W", false, 108.0f);
+                                                       0.0, std::nullopt, "W", false, 108.0f);
     if (bodyPower.has_value()) {
       std::vector<cryo::SourceBodySpec> next = bodies;
       next[i].power = *bodyPower;
@@ -1294,7 +1307,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ImGui::PushID(c);
       textColored(kMuted, bodyPos[c].lbl);
       ImGui::SameLine();
-      std::optional<double> v = plateNumberField(ui, "##body_geom", bodyPos[c].mm, 1, 0.0,
+      std::optional<double> v = plateNumberField(ui, "##body_geom", bodyPos[c].mm, kExactNumberFieldDigits, 0.0,
                                                  std::nullopt, "mm", false, kLoadMapFieldWidthPx);
       ImGui::PopID();
       if (v.has_value() && i < bodies.size()) {
@@ -1322,9 +1335,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       double min;
       const char* tip;
     } bodySize[3] = {
-        {"w", ca::BodyGeomField::W, ca::toMm(bodySnapshot.w), 1, 0.0, nullptr},
-        {"d", ca::BodyGeomField::D, ca::toMm(bodySnapshot.d), 1, 0.0, nullptr},
-        {"h", ca::BodyGeomField::H, ca::toMm(bodySnapshot.h), 2, 0.1,
+        {"w", ca::BodyGeomField::W, ca::toMm(bodySnapshot.w), kExactNumberFieldDigits, 0.0, nullptr},
+        {"d", ca::BodyGeomField::D, ca::toMm(bodySnapshot.d), kExactNumberFieldDigits, 0.0, nullptr},
+        {"h", ca::BodyGeomField::H, ca::toMm(bodySnapshot.h), kExactNumberFieldDigits, 0.0,
          "Body height below the plate underside (the mating plane). Under 2 voxel layers the "
          "engine warns SOURCE_BODY_TOO_THIN."},
     };
@@ -1374,9 +1387,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         textColored(kMuted, "k");
         ImGui::SameLine();
         std::optional<double> kv =
-            plateNumberField(ui, "##body_k", bodies[i].material->k, 1, 0.1, 3000.0, "W/(m·K)",
+            plateNumberField(ui, "##body_k", bodies[i].material->k, kExactNumberFieldDigits, 0.0, std::nullopt, "W/(m·K)",
                              false, kLoadMapFieldWidthPx);
-        if (kv.has_value()) {
+        if (kv.has_value() && *kv > 0) {
           ca::applySourceBodies(st, ca::withBodyMaterial(bodies, i,
                                                          ca::bodyMaterialForKind(
                                                              ca::BodyMaterialKind::Custom, *kv)));
@@ -1434,17 +1447,17 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         sameLineWrap(numberCellWidth("t TIM", "mm"));
         textColored(kMuted, "t TIM");
         ImGui::SameLine();
-        std::optional<double> tv = plateNumberField(ui, "##body_tim_t", itf.timThicknessMm, 3,
-                                                    0.001, std::nullopt, "mm", false,
+        std::optional<double> tv = plateNumberField(ui, "##body_tim_t", itf.timThicknessMm, kExactNumberFieldDigits,
+                                                    0.0, std::nullopt, "mm", false,
                                                     kLoadMapFieldWidthPx);
-        if (tv.has_value()) commitInterface(itf.resistance, std::make_pair(*tv, itf.timK));
+        if (tv.has_value() && *tv > 0) commitInterface(itf.resistance, std::make_pair(*tv, itf.timK));
         sameLineWrap(numberCellWidth("k TIM", "W/(m·K)"));
         textColored(kMuted, "k TIM");
         ImGui::SameLine();
-        std::optional<double> kv = plateNumberField(ui, "##body_tim_k", itf.timK, 2, 0.01,
+        std::optional<double> kv = plateNumberField(ui, "##body_tim_k", itf.timK, kExactNumberFieldDigits, 0.0,
                                                     std::nullopt, "W/(m·K)", false,
                                                     kLoadMapFieldWidthPx);
-        if (kv.has_value())
+        if (kv.has_value() && *kv > 0)
           commitInterface(itf.resistance, std::make_pair(itf.timThicknessMm, *kv));
         const std::string eff = "R″ effective = " + ca::fmt(itf.effective, 2) + " K·mm²/W";
         textColored(kMuted, eff.c_str());
@@ -1521,7 +1534,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         if (f > 0) sameLineWrap(numberCellWidth(labels[f], "mm"));
         ImGui::PushID(f);
         textColored(kMuted, labels[f]); ImGui::SameLine();
-        const auto value = plateNumberField(ui, "##region_geom", values[f] * 1000, 2,
+        const auto value = plateNumberField(ui, "##region_geom", values[f] * 1000, kExactNumberFieldDigits,
             0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
         if (value) {
           regions = bodies[i].regions;
@@ -1643,6 +1656,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         if (pendingBodyAction->index < current.size()) {
           ca::applySourceBodies(
               st, ca::withDuplicatedBody(current, pendingBodyAction->index, plateW, plateD));
+          st.carryGeometryBindingReview(current[pendingBodyAction->index].id,
+                                         st.plate.sourceBodies.back().id);
           bodiesChanged = true;
         }
         break;

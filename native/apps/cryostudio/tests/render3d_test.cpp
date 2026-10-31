@@ -611,6 +611,105 @@ void testBodyIndexIsInert() {
   check(tris == 24, "bodyIndex: 2 bodies add 24 triangles across 2 surfaces");
 }
 
+void testNavigationProjection() {
+  using namespace cryostudio;
+  const std::array<double, 3> center{0.02, -0.01, 0.003};
+  const std::array<double, 3> anchor{0.031, -0.017, 0.008};
+  for (const bool ortho : {false, true}) {
+    for (const auto size : {std::array<int, 2>{1600, 900}, {600, 1200}, {3200, 1800}}) {
+      OrbitNavigation nav{1.0, {}, ortho, true};
+      auto cam = makeOrbitCamera(center, 0.06, size[0], size[1], 35, 33, nav);
+      const auto before = projectScreenPoint(cam, anchor, size[0], size[1]);
+      check(before.ok, "navigation: anchor projects before zoom");
+      zoomOrbitNavigation(nav, cam, size[0], size[1], before.sx, before.sy, 1.8, anchor);
+      cam = makeOrbitCamera(center, 0.06, size[0], size[1], 35, 33, nav);
+      const auto after = projectScreenPoint(cam, anchor, size[0], size[1]);
+      check(after.ok && std::abs(after.sx - before.sx) < 1e-8 &&
+            std::abs(after.sy - before.sy) < 1e-8,
+            "navigation: zoom keeps a surface world anchor under cursor at every resolution");
+      const auto ray = cursorRay(cam, size[0], size[1], after.sx, after.sy);
+      const auto v = std::array<double, 3>{anchor[0] - ray.origin[0],
+                                           anchor[1] - ray.origin[1],
+                                           anchor[2] - ray.origin[2]};
+      const auto cross = std::array<double, 3>{v[1]*ray.dir[2] - v[2]*ray.dir[1],
+          v[2]*ray.dir[0] - v[0]*ray.dir[2], v[0]*ray.dir[1] - v[1]*ray.dir[0]};
+      check(std::hypot(cross[0], cross[1], cross[2]) < 1e-12,
+            "navigation: projection and cursor ray agree after zoom");
+      // Pan is calibrated at the target plane, so project the target to check exact pixels.
+      const auto target = cam.target;
+      const auto targetBefore = projectScreenPoint(cam, target, size[0], size[1]);
+      panOrbitNavigation(nav, cam, 43.5, -21.25);
+      const auto panned = makeOrbitCamera(center, 0.06, size[0], size[1], 35, 33, nav);
+      const auto targetAfter = projectScreenPoint(panned, target, size[0], size[1]);
+      check(std::abs(targetAfter.sx - targetBefore.sx - 43.5) < 1e-8 &&
+            std::abs(targetAfter.sy - targetBefore.sy + 21.25) < 1e-8,
+            "navigation: pan moves the target plane with the pointer");
+      // Empty-space zoom uses a point on the target plane instead of snapping to image center.
+      const double px = size[0] * 0.23, py = size[1] * 0.61;
+      const auto fallbackRay = cursorRay(panned, size[0], size[1], px, py);
+      const std::array<double, 3> forward{-panned.view[8], -panned.view[9], -panned.view[10]};
+      double num = 0, den = 0;
+      for (int a = 0; a < 3; ++a) {
+        num += (panned.target[a] - fallbackRay.origin[a]) * forward[a];
+        den += fallbackRay.dir[a] * forward[a];
+      }
+      std::array<double, 3> planePoint{};
+      for (int a = 0; a < 3; ++a)
+        planePoint[a] = fallbackRay.origin[a] + num / den * fallbackRay.dir[a];
+      zoomOrbitNavigation(nav, panned, size[0], size[1], px, py, 0.7);
+      const auto zoomed = makeOrbitCamera(center, 0.06, size[0], size[1], 35, 33, nav);
+      const auto planeAfter = projectScreenPoint(zoomed, planePoint, size[0], size[1]);
+      check(std::abs(planeAfter.sx - px) < 1e-8 && std::abs(planeAfter.sy - py) < 1e-8,
+            "navigation: empty-space zoom remains cursor centered");
+    }
+  }
+  for (const double elevation : {-90.0, 90.0}) {
+    const auto cam = makeOrbitCamera(center, 0.06, 900, 900, 0, elevation,
+                                      OrbitNavigation{1.0, {}, true, true});
+    const auto p = projectScreenPoint(cam, center, 900, 900);
+    check(p.ok && std::abs(p.sx - 450) < 1e-8 && std::abs(p.sy - 450) < 1e-8,
+          "navigation: exact top/bottom views have a valid non-degenerate basis");
+    const auto a = cursorRay(cam, 900, 900, 0, 0);
+    const auto b = cursorRay(cam, 900, 900, 899, 899);
+    check(a.dir == b.dir && a.origin != b.origin, "orthographic picks are parallel rays");
+  }
+  const auto r = solidBlock(5, 5, 3, 0.001);
+  const auto legacy = renderSurface3D(r, 640, 480);
+  const auto defaultCamera = makeOrbitCamera({0.0025, 0.0025, 0.0015}, 0.005, 640, 480, 35, 33);
+  check(legacy == renderSurface3D(r, 640, 480, 35, 33, -1, nullptr, &defaultCamera),
+        "navigation: an explicit default camera preserves the CLI raster bytes");
+}
+
+void testInteractiveClipRange() {
+  using namespace cryostudio;
+  const auto inClip = [](const OrbitCamera& camera, const std::array<double, 3>& world) {
+    std::array<double, 4> clip{};
+    for (int r = 0; r < 4; ++r)
+      clip[r] = camera.vp[r * 4] * world[0] + camera.vp[r * 4 + 1] * world[1] +
+                camera.vp[r * 4 + 2] * world[2] + camera.vp[r * 4 + 3];
+    return std::isfinite(clip[2]) && clip[3] > 0 && clip[2] >= -clip[3] && clip[2] <= clip[3];
+  };
+  for (const double extent : {1e-7, 0.002, 0.2}) for (const bool ortho : {false, true}) {
+    const auto camera = makeOrbitCamera({0, 0, 0}, extent, 1200, 800, 35, 33,
+                                          OrbitNavigation{100, {}, ortho, true});
+    check(camera.nearClip > 0 && camera.nearClip < camera.distance,
+          "interactive near clip scales below the eye distance at high zoom");
+    check(inClip(camera, {0, 0, 0}), "tiny and high-zoom model centers survive GPU clip depth");
+    const std::array<double, 3> back{-0.5 * extent * camera.view[8],
+                                     -0.5 * extent * camera.view[9],
+                                     -0.5 * extent * camera.view[10]};
+    check(inClip(camera, back), "high zoom keeps the model far side within GPU clip depth");
+    check(projectScreenPoint(camera, {0, 0, 0}, 1200, 800).ok,
+          "shared overlay projection supports tiny models with the scaled near clip");
+  }
+  const auto panned = makeOrbitCamera({0, 0, 0}, 0.002, 1200, 800, 0, 0,
+      OrbitNavigation{100, {0, -0.5, 0}, false, true});
+  check(inClip(panned, {0, 0, 0}), "far clip retains distant model geometry after a large target shift");
+  const auto legacy = makeOrbitCamera({0, 0, 0}, 0.002, 640, 480, 35, 33);
+  check(legacy.nearClip == 1e-4 && legacy.farClip == 10.0 * legacy.distance,
+        "CLI camera preserves historical clip constants");
+}
+
 }  // namespace
 
 int main() {
@@ -627,6 +726,8 @@ int main() {
   testPickSurfaceVoxelAlignsWithRender();
   testPickVoxelFace();
   testBodyIndexIsInert();
+  testNavigationProjection();
+  testInteractiveClipRange();
   if (failures == 0) std::printf("render3d_test: OK\n");
   return failures == 0 ? 0 : 1;
 }

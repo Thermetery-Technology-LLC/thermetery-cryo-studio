@@ -410,7 +410,8 @@ void refusalsAndCaps() {
     check(!r.ok && count(r, "GRID_CAP_EXCEEDED_AFTER_AUGMENT") == 1, "component postaugment cap enforced");
     cap.sourceBodies[0].component.reset();
     r = cp::simulatePlate(cap, std::nullopt);
-    check(r.ok, "equal-extent legacy box still succeeds with same cap");
+    check(!r.ok && count(r, "GRID_CAP_EXCEEDED_AFTER_AUGMENT") == 1,
+          "equal-extent legacy box enforces the same post-augmentation cap");
     cap.sourceBodies[0].regions.push_back({"opt-in", 0, 0, 0, 0.001, 0.001, 0.001, 0});
     r = cp::simulatePlate(cap, std::nullopt);
     check(!r.ok && count(r, "GRID_CAP_EXCEEDED_AFTER_AUGMENT") == 1, "region opt-in enforces postaugment caps");

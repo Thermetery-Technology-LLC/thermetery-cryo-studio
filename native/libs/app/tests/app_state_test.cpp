@@ -2811,15 +2811,16 @@ void meshImportDerivation() {
     check(!fresh.plate.expectedMeshName.has_value(),
           "importPlateMesh: matching name clears the expectedMeshName hint");
     check(fresh.plate.meshImport.loadFace == LoadFace::PosZ &&
-              fresh.plate.meshImport.hiddenBodies == std::vector<int>({1}),
-          "importPlateMesh: matching expectedMeshName keeps the saved meshImport");
+              fresh.plate.meshImport.hiddenBodies.empty() && fresh.hasUnresolvedGeometryBindings(),
+          "importPlateMesh: legacy filename preserves orientation but requires visibility review");
+    fresh.resolveGeometryBinding("");
 
     fresh.plate.result = std::make_shared<const PlateSimResult>();
     fresh.plate.resultPresentationProvenance = solvedProvenance("pre-import result");
     fresh.importPlateMesh(raw, "other.stl");
-    check(fresh.plate.meshImport.loadFace == LoadFace::NegZ && !fresh.plate.meshImport.center &&
+    check(fresh.plate.meshImport.loadFace == LoadFace::PosZ && !fresh.plate.meshImport.center &&
               fresh.plate.meshImport.hiddenBodies.empty(),
-          "importPlateMesh: a non-matching name resets meshImport to identity defaults");
+          "importPlateMesh: exact geometry keeps settings despite a filename change");
     check(!fresh.plate.result && !fresh.plate.resultPresentationProvenance.has_value(),
           "importPlateMesh: resets the prior result/provenance pair");
   }
@@ -2912,10 +2913,10 @@ void meshImportDerivation() {
     s.plate.resultPresentationProvenance = solvedProvenance("pre-load result");
     AppState::LoadResult lr = s.loadDesign(json);
     check(lr.ok, "loadDesign(live import): loads", lr.error);
-    check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
-          "loadDesign(live import): file settings adopted");
-    check(s.plate.meshTriangles == 12,
-          "loadDesign(live import): derivation re-run (body 1 hidden)",
+    check(s.plate.meshImport.hiddenBodies.empty() && s.hasUnresolvedGeometryBindings(),
+          "loadDesign(live import): legacy visibility indices require review");
+    check(s.plate.meshTriangles == 24,
+          "loadDesign(live import): unverified legacy indices do not hide a different component",
           std::to_string(s.plate.meshTriangles));
     check(s.plate.bodies.size() == 2, "loadDesign(live import): ghost bodies intact");
     check(!s.plate.expectedMeshName.has_value(),
@@ -2992,9 +2993,12 @@ void meshImportDerivation() {
     AppState s;
     auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
     s.importPlateMesh(raw, "part.stl");
-    const std::string doc =
+    const std::string legacyDoc =
         R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],"plate":{"meshName":"part.stl",)"
         R"("meshImport":{"loadFace":"-z","center":false,"hiddenBodies":[1.0]}}})";
+    auto embeddedDoc = nlohmann::ordered_json::parse(s.serializeDesign());
+    embeddedDoc["plate"]["meshImport"] = nlohmann::ordered_json::parse(legacyDoc)["plate"]["meshImport"];
+    const std::string doc = embeddedDoc.dump();
     AppState::LoadResult lr = s.loadDesign(doc);
     check(lr.ok, "loadDesign(float-token hide): loads", lr.error);
     check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
@@ -4731,9 +4735,13 @@ void componentBodyRoundTrips() {
   // at its existing world coordinates; no merged-bbox translation is introduced by tagging.
   const TriangleMesh assembly = concatTwo(concatTwo(testBox(.1,.1,.1,.102,.102,.102),
       testBox(.02,.02,-.002,.04,.04,0)), testBox(0,0,0,.06,.06,.008));
-  st.plate.meshName = "assembly.stl";
-  st.plate.meshImport.hiddenBodies = {0};
+  st.plate.sourceBodies.clear();
   st.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "assembly.stl");
+  MeshImportSettings importedSettings = st.plate.meshImport;
+  importedSettings.hiddenBodies = {0};
+  st.setMeshImport(importedSettings);
+  st.plate.sourceBodies = {body};
+  st.refreshSourceBodyGeometry();
   const auto in = st.plateInput();
   check(in.has_value() && in->sourceBodyComponents.size() == 3 &&
         !in->sourceBodyComponents[0] && in->sourceBodyComponents[1].has_value(),
@@ -4754,12 +4762,14 @@ void componentBodyRoundTrips() {
      // an identity import (-z, no centring, nothing hidden) and must then resolve exactly what the
      // app's import resolves: the same plate-only mesh, slot layout and CAD bounds.
     AppState legacy;
-    legacy.plate.sourceBodies = {body};
-    legacy.plate.meshName = "assembly.stl";
     legacy.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "assembly.stl");
+    legacy.plate.sourceBodies = {body};
+    legacy.refreshSourceBodyGeometry();
     const auto appIn = legacy.plateInput();
     DesignFile legacyFile;
-    check(legacyFile.open(legacy.serializeDesign()).ok, "component: identity import document opens");
+    auto legacyDocument = nlohmann::ordered_json::parse(legacy.serializeDesign());
+    legacyDocument["plate"].erase("geometry");
+    check(legacyFile.open(legacyDocument.dump()).ok, "component: legacy identity import document opens");
     const auto raw = cryo::plate::lowerDesign(legacyFile, assembly);  // no component list
     check(appIn.has_value() && raw.ok && raw.input.mesh.positions == appIn->mesh.positions &&
               raw.input.sourceBodyComponents.size() == 3 &&
@@ -4821,17 +4831,17 @@ void componentBodyRoundTrips() {
               fresh.plate.mesh->positions == fresh.plate.bodies[2].positions,
           "component: reopening with CHANGED import settings re-derives plate geometry");
   }
-  // A DIFFERENTLY named import invalidates every split index — tagged as well as hidden — so the
-  // tag cannot silently re-bind to whatever part of the new assembly now has index 1.
+  // Exact geometry is its identity; a different filename does not invalidate a proven match.
   st.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "other.stl");
-  check(!st.plate.sourceBodies[0].component && st.plate.meshImport.hiddenBodies.empty() &&
-            st.plate.mesh && st.plate.mesh->positions.size() == 324,
-        "component: a differently named import clears stale tags; every part stays plate");
+  check(st.plate.sourceBodies[0].component == 1 && st.plate.meshImport.hiddenBodies == std::vector<int>{0} &&
+            st.plate.mesh && st.plate.mesh->positions.size() == 108,
+        "component: exact geometry retains component tags under a different filename");
   {  // The OTHER door of the same rule: OPENING a design that names a DIFFERENT mesh than the live
      // import. Its component index names nothing in the live assembly, so the tag is released —
      // it must not bind to the live part that happens to have index 1 and pull it out of the
      // plate — while the file's CAD bounds stay as the analytic box. A matching name still binds.
     nlohmann::json doc = nlohmann::json::parse(authored);
+    doc["plate"].erase("geometry");  // legacy document has no identity evidence
     doc["plate"]["meshName"] = "b.stl";
     doc["plate"].erase("meshImport");  // nothing hidden: the whole live import is plate geometry
     const double savedW = doc["plate"]["sourceBodies"][0]["w"].get<double>();
@@ -4840,17 +4850,16 @@ void componentBodyRoundTrips() {
     check(wrong.loadDesign(doc.dump()).ok &&
               wrong.plate.expectedMeshName == std::optional<std::string>("b.stl") &&
               !wrong.plate.sourceBodies[0].component && wrong.plate.sourceBodies[0].w == savedW &&
-              wrong.plateInput().has_value() && wrong.plateInput()->sourceBodyComponents.empty() &&
+              wrong.hasUnresolvedGeometryBindings() && !wrong.plateInput() &&
               wrong.plate.mesh && wrong.plate.mesh->positions.size() == 324,
-          "component: opening a design that names a different mesh never binds its tag to the live one");
+          "component: legacy document leaves mappings explicitly unresolved against a different live mesh");
     doc["plate"]["meshName"] = "a.stl";
     AppState same;
     same.importPlateMesh(std::make_shared<TriangleMesh>(assembly), "a.stl");
-    check(same.loadDesign(doc.dump()).ok && same.plate.sourceBodies[0].component == 1 &&
-              same.plateInput().has_value() && same.plateInput()->sourceBodyComponents.size() == 3 &&
-              same.plateInput()->sourceBodyComponents[1].has_value() &&
-              same.plate.mesh && same.plate.mesh->positions.size() == 216,
-          "component: opening a design that names the live mesh still binds its tag");
+    check(same.loadDesign(doc.dump()).ok && !same.plate.sourceBodies[0].component &&
+              same.hasUnresolvedGeometryBindings() && !same.plateInput() &&
+              same.plate.mesh && same.plate.mesh->positions.size() == 324,
+          "component: matching legacy filename alone cannot certify a body mapping");
   }
   {  // D-E14-18: tagging the ONLY visible component leaves no plate geometry although a mesh is
      // loaded. That is named, never reported as "no mesh"; releasing it never hides the last plate.

@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -677,9 +678,37 @@ void channelsRefusalsThatStay() {
   }
 }
 
+
+void augmentationAllocationBounds() {
+  cp::VoxelGrid grid; grid.nx=grid.ny=4; grid.nz=1; grid.dx=0.001;
+  grid.solid.assign(16,1);
+  cryo::SourceBodySpec body; body.id="bare"; body.w=body.d=0.004; body.h=0.002; body.power=10;
+  const std::vector<const cryo::SourceBodySpec*> bodies{&body};
+  const auto at=cp::augmentGridForBodies(grid,bodies,{},48,48);
+  ct::check(!at.capExceeded&&at.grid.solid.size()==48&&at.addedLayers==2&&
+            at.placements[0].status==cp::BodyPlacement::Placed,
+            "bare body: exact total/solid cap accepts unchanged placement");
+  const auto below=cp::augmentGridForBodies(grid,bodies,{},47,48);
+  ct::check(below.capExceeded&&below.grid.solid.empty(),
+            "bare body: one cell past total cap refuses before allocation");
+  ct::check(cp::augmentGridForBodies(grid,bodies,{},48,47).capExceeded,
+            "bare body: one cell past solid cap refuses without requiring regions");
+  body.h=std::numeric_limits<double>::max();
+  ct::check(cp::augmentGridForBodies(grid,bodies).capExceeded,
+            "bare body: finite unrepresentable layer count refuses before integer conversion");
+  auto in=baseInput(); in.sourceBodies={body};
+  const auto huge=cp::simulatePlate(in,std::nullopt);
+  ct::check(!huge.ok&&countCode(huge,"GRID_CAP_EXCEEDED_AFTER_AUGMENT")==1,
+            "bare body: real solve reports an allocation refusal for huge authored height");
+  body.h=0.002; body.x=std::numeric_limits<double>::max();
+  ct::check(cp::augmentGridForBodies(grid,bodies).capExceeded,
+            "bare body: finite unrepresentable footprint refuses before integer conversion");
+}
+
 }  // namespace
 
 int main() {
+  augmentationAllocationBounds();
   absentIsAbsent();
   singleBodyPlacement();
   layerMeansAnalytic();

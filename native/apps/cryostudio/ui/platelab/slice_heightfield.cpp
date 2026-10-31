@@ -150,7 +150,7 @@ cryostudio::OrbitCamera heightfieldCamera(const HeightfieldMesh& mesh, int w, in
 
 std::vector<std::array<std::uint8_t, 4>> renderSliceHeightfield(
     const HeightfieldMesh& mesh, const std::optional<std::array<double, 2>>& colorRange, int w,
-    int h, double azimuthDeg, double elevationDeg) {
+    int h, double azimuthDeg, double elevationDeg, const cryostudio::OrbitCamera* camera) {
   // The same cleared background renderSurface3D / renderCadPreview3D use, so toggling between the
   // relief and the surface voxels does not flash a different backdrop.
   const std::array<std::uint8_t, 4> bg{28, 28, 34, 255};
@@ -160,7 +160,7 @@ std::vector<std::array<std::uint8_t, 4>> renderSliceHeightfield(
   if (w <= 0 || h <= 0 || mesh.cols < 2 || mesh.rows < 2 || !mesh.heightRange.has_value())
     return img;
 
-  const cryostudio::OrbitCamera cam = heightfieldCamera(mesh, w, h, azimuthDeg, elevationDeg);
+  const cryostudio::OrbitCamera cam = camera ? *camera : heightfieldCamera(mesh, w, h, azimuthDeg, elevationDeg);
   const double clo = colorRange ? (*colorRange)[0] : 0.0;
   const double cspan =
       (colorRange && (*colorRange)[1] > (*colorRange)[0]) ? (*colorRange)[1] - (*colorRange)[0] : 1.0;

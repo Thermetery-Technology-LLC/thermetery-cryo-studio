@@ -125,12 +125,15 @@ bool ihsLandingContained(int64_t nx, int64_t ny, double dx, double rx, double ry
 struct AugmentedGrid {
   VoxelGrid grid;
   int64_t addedLayers{0};
+  bool capExceeded{false};
 };
 
 /// D-E8-1 voxel-level IHS augmentation: extend the grid DOWNWARD by ceil(t/dx) layers (origin.z
 /// shifts), lift the existing solid mask up, and fill the new bottom layers solid under the slab
 /// footprint (center STRICTLY inside — reproduces the fused-slab ray-cast). Same rule as the web.
-AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs);
+AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs,
+                               std::optional<int64_t> maxTotalCells = std::nullopt,
+                               std::optional<int64_t> maxSolidCells = std::nullopt);
 
 /// E13/P0 (D-E13-1/2/3): per-body placement outcome from augmentGridForBodies. `cells` are the
 /// body's voxels (all layers); `matingCells` has one entry per plate contact face (the top layer
@@ -180,7 +183,7 @@ struct BodyAugmentation {
 /// E14/M4: component meshes are resolved by their persisted index, rasterized on the same
 /// lattice and joined by derived six-neighbour contact faces. Whole z layers may be added
 /// above/below; lateral overhang is explicitly refused rather than shifting the plate XY datum.
-/// Only E14 inputs (components or regions) enforce both post-augmentation caps.
+/// Every augmentation enforces total/solid caps; capExceeded is set before unsafe casts or allocation.
 BodyAugmentation augmentGridForBodies(const VoxelGrid& grid,
                                       const std::vector<const cryo::SourceBodySpec*>& bodies,
                                       const std::vector<std::optional<cryo::TriangleMesh>>& components = {},

@@ -518,6 +518,15 @@ inline PreparedPlate preparePlate(
   // active slab pays for the augmented copy. Absent ⇒ byte-identical. Mirror of plate/index.ts.
   if (input.ihsBlock.has_value()) {
     const cryo::IhsBlockSpec& ib = *input.ihsBlock;
+    // Preflight before coverage's cell-index casts too: exact authored dimensions can be far
+    // larger than the grid, and the legacy UI height ceiling is no longer an allocation guard.
+    AugmentedGrid aug = augmentGridForIhs(vox.grid, ib, input.maxTotalCells, input.maxSolidCells);
+    if (aug.capExceeded) {
+      const std::string msg = "IHS augmentation exceeds the total or solid cell cap or supported grid range; solve refused.";
+      warnings.push_back(W("GRID_CAP_EXCEEDED_AFTER_AUGMENT", WarningSeverity::Critical, msg));
+      p.refusal = gridResult(vox.grid, std::move(warnings), msg);
+      return p;
+    }
     // D-E8γ-3: the D-E8-2 wetted-mode guard is DELETED — all four wetted modes now support a
     // meshed slab, the slab and mounting annulus being adiabatic load-face-region faces
     // (collectBoundaryFaces baseLayers, D-E8γ-1). The coverage / thin-grid guards below stand.
@@ -560,7 +569,6 @@ inline PreparedPlate preparePlate(
     }
     // Augment: extend the grid downward, shift origin.z, fill the slab under the footprint.
     p.ihsT = ib.thicknessMm * 1e-3;
-    AugmentedGrid aug = augmentGridForIhs(vox.grid, ib);
     p.addedLayers = aug.addedLayers;
     p.gridStorage = std::move(aug.grid);
     p.useAugmented = true;

@@ -35,6 +35,7 @@ struct RegionEditorState {
   std::string message;
   std::optional<CadRayHit> dragStart;
   Pick3dOwner dragOwner;
+  bool dragMoved{false};  ///< screen-pixel drag threshold, independent of physical model scale
 };
 
 /// Arm a tool (Orbit disarms) the way the tool radios and Escape do: a drag in flight and the
@@ -44,7 +45,7 @@ void selectPlacementTool(RegionEditorState& editor, PlacementTool tool);
 /// being edited, so cancelling a field edit or a combo elsewhere leaves the tool armed.
 bool placementEscapeCancels(bool escapePressed, bool viewportFocusedOrHovered,
                             bool textInputActive);
-/// The floors the typed tool fields are held to every frame (W >= 0, mm sizes >= 0.1).
+/// Recover invalid/nonpositive tool dimensions to defaults; preserve all positive precision.
 void clampPlacementFields(RegionEditorState& editor);
 
 /// Which mouse button orbits the view this frame. Right-drag always orbits a 3-D view; left-drag
@@ -65,7 +66,7 @@ struct PlacementGesture {
 };
 PlacementGesture placementGesture(const CadRayHit& start, const CadRayHit& end,
     const Pick3dOwner& startOwner, const Pick3dOwner& endOwner,
-    double defaultWidthMm, double defaultHeightMm);
+    double defaultWidthMm, double defaultHeightMm, bool screenDragged = false);
 std::array<std::array<double, 3>, 2> loadGestureProbePoints(const PlacementGesture& gesture,
     const CadRayHit& start, const CadRayHit& end, const cryo::HeatSourceRect& load,
     const std::array<double, 3>& plateDatum, double voxelSize);
@@ -89,7 +90,7 @@ cryo::HeatSourceRect loadFromPick(int dir, const std::array<double, 3>& worldPoi
                                  double widthMm, double heightMm, double power);
 /// Move source `index` to `face` (4, -z, is stored as no face). The coordinate along the world
 /// axis both faces share is carried over, the remaining slot takes the old face's other axis,
-/// and the rect is then snapped and clamped onto the new face exactly like a typed edit
+/// and the exact rect is then clamped onto the new face like a typed edit
 /// (position first, so a stale offset never collapses the size). `plateExtent` is the plate bbox
 /// size (x, y, z).
 std::vector<cryo::HeatSourceRect> withSourceFace(std::vector<cryo::HeatSourceRect> sources,
@@ -162,6 +163,11 @@ struct PlacementQuad {
   /// The authored rectangle on the plate's bounding box, drawn as an outline only because no
   /// realized surface was available: it claims no contact area (see placementQuads).
   bool outlineOnly{false};
+  /// Authored identity shared by selection/highlighting and the existing overlay renderer.
+  std::size_t sourceIndex{0};
+  std::size_t bodyIndex{0};
+  std::size_t regionIndex{0};
+  int dir{-1};
 };
 /// Geometry-only engine preview, shared by authoring agreement checks, realized face tints and
 /// the component region cell counts (see placement_preview.hpp).
@@ -207,7 +213,6 @@ struct PlacementPreviewKey {
   struct Body {
     std::optional<int> component;
     std::array<double, 5> box{};  ///< x, y, w, d, h
-    bool hasRegions{false};       ///< regions switch the engine's post-augmentation caps on
   };
   std::vector<Body> bodies;
 };
@@ -218,8 +223,9 @@ PlacementPreviewKey placementPreviewKey(const std::shared_ptr<const cryo::Triang
     const std::optional<cryo::IhsBlockSpec>& ihs);
 bool samePlacementPreviewKey(const PlacementPreviewKey& a, const PlacementPreviewKey& b);
 
-/// Everything buildPlacementPreview reads plus its key, BORROWED from the shell's state for one
-/// frame (nothing is copied). A null `mesh` means there is no plate to preview.
+/// Everything buildPlacementPreview reads, BORROWED for one frame. Key vectors are constructed
+/// only on cache rebuild; camera/load/region frames never copy component or authoring arrays.
+/// A null `mesh` means there is no plate to preview.
 struct PlacementPreviewInputs {
   const cryo::TriangleMesh* mesh{nullptr};
   double voxelSize{0};
@@ -229,10 +235,10 @@ struct PlacementPreviewInputs {
   std::optional<std::int64_t> maxTotalCells;
   std::optional<std::int64_t> maxSolidCells;
   std::optional<cryo::IhsBlockSpec> ihs;
-  PlacementPreviewKey key;
+  std::weak_ptr<const cryo::TriangleMesh> meshOwner;
 };
 PlacementPreviewInputs makePlacementPreviewInputs(
-    const std::shared_ptr<const cryo::TriangleMesh>& owner, const cryo::TriangleMesh* mesh,
+    const std::weak_ptr<const cryo::TriangleMesh>& owner, const cryo::TriangleMesh* mesh,
     double voxelSize, const std::vector<cryo::SourceBodySpec>& bodies,
     const std::vector<cryo::TriangleMesh>* components, const std::vector<int>* hiddenComponents,
     std::optional<std::int64_t> maxTotalCells, std::optional<std::int64_t> maxSolidCells,
@@ -248,6 +254,7 @@ struct PlacementPreviewCache {
   std::optional<std::uint64_t> quadRevision;
   std::vector<std::vector<std::int64_t>> regionCells;
   std::optional<std::uint64_t> regionCellsRevision;
+  std::uint64_t builds{0};  ///< actual geometry builds, for cache/performance diagnostics
 };
 /// The cached preview while it still matches `in`; nullptr otherwise. Never builds.
 const PlacementPreview* currentPlacementPreview(const PlacementPreviewCache& cache,

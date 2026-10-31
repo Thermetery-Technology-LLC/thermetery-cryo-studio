@@ -9,6 +9,7 @@
 #include "cryo/plate/sample.hpp"  // generateSamplePlate
 #include "cryo/plate/stl.hpp"
 #include "design_file.hpp"        // cryo::DesignFile (core/src is on cryo_core's PUBLIC include path)
+#include "project_geometry_json.hpp"
 
 namespace cryo::plate {
 
@@ -200,6 +201,84 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   }
 
   PlateSimInput input;
+  const auto& plateDocument = design.document()["plate"];
+  std::vector<TriangleMesh> embeddedComponents;
+  std::vector<int> embeddedHidden;
+  const bool hasEmbedded = plateDocument.is_object() && plateDocument.contains("geometry");
+  if (hasEmbedded) {
+    const auto& geometry = plateDocument["geometry"];
+    if (geometry.is_object() && geometry.contains("unresolvedBindings")) {
+      const auto& bindings = geometry["unresolvedBindings"];
+      if (!bindings.is_array() || bindings.size() > kMaxProjectGeometryTriangles) {
+        out.error = "Malformed geometry binding review."; return out;
+      }
+      for (const auto& binding : bindings) {
+        if (!binding.is_object() || !binding.contains("bodyId") || !binding["bodyId"].is_string() ||
+            !binding.contains("fingerprint") || !binding["fingerprint"].is_string() ||
+            !binding.contains("reason") || !binding["reason"].is_string()) {
+          out.error = "Malformed geometry binding review entry."; return out;
+        }
+        const auto id = binding["bodyId"].get<std::string>();
+        if (id.empty() || std::any_of(plate.sourceBodies.begin(), plate.sourceBodies.end(),
+            [&](const auto& body) { return body.id == id; })) {
+          out.error = "Geometry revision needs review in the app before solving."; return out;
+        }
+      }
+    }
+    if (meshOverride && !importedComponents) {
+      out.error = "An embedded project cannot use an unchecked --mesh override. Reimport the revision in the app or use --import-stl to verify its component mappings.";
+      return out;
+    }
+    if (!meshOverride && !importedComponents) {
+      TriangleMesh raw;
+      bool imported = false;
+      if (!readProjectGeometryMesh(geometry, raw, imported, out.error)) return out;
+      if (imported) {
+        std::string face = "-z";
+        bool center = false;
+        if (plateDocument.contains("meshImport") && plateDocument["meshImport"].is_object()) {
+          const auto& settings = plateDocument["meshImport"];
+          if (settings.contains("loadFace") && settings["loadFace"].is_string()) face = settings["loadFace"].get<std::string>();
+          center = settings.contains("center") && settings["center"].is_boolean() && settings["center"].get<bool>();
+          if (settings.contains("hiddenBodies") && settings["hiddenBodies"].is_array())
+            for (const auto& index : settings["hiddenBodies"]) if (index.is_number()) {
+              const double value = index.get<double>();
+              if (std::isfinite(value) && value == std::floor(value) && value >= 0 && value < 10000)
+                embeddedHidden.push_back(static_cast<int>(value));
+            }
+        }
+        if (face == "+z") raw = rotateMesh90(raw,RotAxis::X,2);
+        else if (face == "-y") raw = rotateMesh90(raw,RotAxis::X,1);
+        else if (face == "+y") raw = rotateMesh90(raw,RotAxis::X,3);
+        else if (face == "+x") raw = rotateMesh90(raw,RotAxis::Y,1);
+        else if (face == "-x") raw = rotateMesh90(raw,RotAxis::Y,3);
+        embeddedComponents = splitComponents(raw);
+        auto hidden = [&](std::size_t i) { return std::find(embeddedHidden.begin(), embeddedHidden.end(), static_cast<int>(i)) != embeddedHidden.end(); };
+        for (std::size_t i = 0; i < embeddedComponents.size(); ++i) if (!hidden(i))
+          input.mesh.positions.insert(input.mesh.positions.end(),embeddedComponents[i].positions.begin(),embeddedComponents[i].positions.end());
+        if (center && !input.mesh.positions.empty()) {
+          const auto bounds = meshBounds(input.mesh);
+          const double x = -(bounds.min[0] + bounds.max[0]) / 2;
+          const double y = -(bounds.min[1] + bounds.max[1]) / 2;
+          const double z = -bounds.min[2];
+          if (x != 0 || y != 0 || z != 0) {
+            input.mesh = translateMesh(input.mesh,x,y,z);
+            for (auto& component : embeddedComponents) component = translateMesh(component,x,y,z);
+          }
+        }
+        for (const auto& body : plate.sourceBodies) if (body.component &&
+            (*body.component < 0 || static_cast<std::size_t>(*body.component) >= embeddedComponents.size())) {
+          out.error = "Saved source-body component is missing. Remap it in the app before solving."; return out;
+        }
+      } else {
+        if (std::any_of(plate.sourceBodies.begin(), plate.sourceBodies.end(), [](const auto& body) { return body.component.has_value(); })) {
+          out.error = "Direct project geometry cannot resolve imported source-body component indices."; return out;
+        }
+        input.mesh = std::move(raw);
+      }
+      if (input.mesh.positions.empty()) { out.error = "Embedded geometry has no visible plate components."; return out; }
+    }
+  }
 
   // --- mesh: geometry is not serialized (only meshName). The procedural sample's sentinel name
   //     always rebuilds via generateSamplePlate (the sentinel wins so an override can't silently
@@ -207,7 +286,9 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   //     app imported) provides the geometry; without one, a named STL or a blank name is an error
   //     rather than a silent wrong-geometry solve. ----------------------------------------------
   const std::string meshName = plate.meshName.value_or(std::string{});
-  if (meshName == kSampleMeshName) {
+  if (hasEmbedded && !meshOverride && !importedComponents) {
+    // Embedded geometry above is authoritative, including native procedural meshes.
+  } else if (meshName == kSampleMeshName && !hasEmbedded) {
     input.mesh = generateSamplePlate();
   } else if (meshOverride.has_value()) {
     input.mesh = std::move(*meshOverride);
@@ -247,8 +328,10 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   // ihsBlock (empty stays empty ⇒ byte-identical legacy lowering).
   input.sourceBodies = plate.sourceBodies;
   input.interfaces = plate.interfaces;
-  if (meshName != kSampleMeshName) {
-    if (importedComponents != nullptr) {
+  if (meshName != kSampleMeshName || !embeddedComponents.empty() || importedComponents != nullptr) {
+    if (!embeddedComponents.empty()) {
+      resolveSourceBodyComponents(input, embeddedComponents, embeddedHidden);
+    } else if (importedComponents != nullptr) {
       resolveSourceBodyComponents(input, *importedComponents,
                                   hiddenComponents ? *hiddenComponents : std::vector<int>{});
     } else if (std::any_of(input.sourceBodies.begin(), input.sourceBodies.end(),
