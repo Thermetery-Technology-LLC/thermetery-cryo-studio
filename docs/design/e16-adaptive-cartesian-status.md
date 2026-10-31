@@ -5,27 +5,56 @@ UI audit: [e16-ui-adaptation.md](e16-ui-adaptation.md).
 
 Direction accepted 2026-10-31: Adaptive as the production direction, with an explicit
 Uniform/manual override preserving the existing voxel solver and user-selected size.
-Implementation is UNSTARTED. Native-first execution is the proposed sequence. Both applications
+Implementation is IN PROGRESS on `codex/e16/alpha`. Native-first execution is underway. Both applications
 follow the Apache publication intent; this is not a return to the former closed-native policy.
 
-This record distinguishes source inspection from executable evidence. No adaptive implementation,
-performance experiment, numerical test, full gate battery or UI acceptance test was run for this
-planning change. No phase gate is closed. Phase η prepares adoption; the final UI audit remains
-phase θ prerequisite before promoting Adaptive for new projects. The θ code audit is recorded;
-its implementation and usability acceptance tests have not started.
+This record distinguishes the original source audit from the implementation evidence below.
+The initial compatibility/field adapter and Cartesian partition primitive are implemented;
+an adaptive plate thermal solve is not yet available. No phase [F] gate is closed. Phase η and
+phase θ acceptance remain prerequisites before promoting Adaptive for eligible new projects.
 
 ## Milestone ledger
 
 | Phase | Scope | State | Verified evidence / required next evidence |
 | --- | --- | --- | --- |
-| α | Physical model, schema, compatibility and capabilities | NOT STARTED | Source seams inspected; requires reviewed schema, preservation tests, legacy byte-regression and capability inventory. |
-| β | Geometry-driven adaptive representation/preview | NOT STARTED | No adaptive hierarchy found in the inspected solver. Requires prototype topology, fragment, alignment, diagnostics and determinism evidence. |
+| α | Physical model, schema, compatibility and capabilities | IN PROGRESS | Version-1 optional schema, persistence/history/lowering, web preservation and early capability refusals implemented and tested; Uniform physical field adapter implemented. Full physical assignment/preparation/job adapters, baseline evidence and final gate remain open. |
+| β | Geometry-driven adaptive representation/preview | IN PROGRESS | Deterministic Cartesian box partition and explicit face patches tested. No STL classifier, cut cells, material/contact ownership or CAD topology qualification yet; see `e16-adaptive-mesh.md`. |
 | γ | CPU steady operator, materials/contact | NOT STARTED | Existing uniform operator inspected only. Requires analytical/manufactured, coarse/fine patch, conservation, contact and CPU replay tests. |
 | δ | Automatic refinement/resolution evidence | NOT STARTED | No adaptive estimator qualified. Requires deterministic refinement and independent convergence/offset evidence. |
 | ε | Channel and plate/coolant-loop integration | NOT STARTED | Existing grid-index coupling and injected station evaluator inspected. Requires per-mode conservative physical-patch adapter tests. |
 | ζ | Fixed-mesh transient | NOT STARTED | Existing orchestrator refusals inspected. Requires capacity/energy/time-space convergence and replay tests for the declared adaptive subset. |
 | η | Performance, packaging, adoption readiness | NOT STARTED | No adaptive resource measurements. Requires agreed workload budgets, dependency/package checks and readiness review; final UI audit still required. |
-| θ | UI integration, workflow acceptance, default adoption | NOT STARTED | Source audit recorded in `e16-ui-adaptation.md` against CAD PR #83. Requires the task matrix, numerical-display review, app/CLI regression evidence and η readiness before default promotion. |
+| θ | UI integration, workflow acceptance, default adoption | IN PROGRESS | Mode selector, unavailable-Adaptive disclosure, explicit Uniform recovery/history and Uniform physical-field adapter implemented. Live recovery/undo/redo checked. Adaptive viewers, complete task matrix and η readiness remain open. |
+
+## First implementation increment — 2026-10-31
+
+Parent: local integration `413c31b6bb824b0491745dd1a6da80d0cead4231`, which preserves the three
+independent review branches for PRs #82–#84. Tests below ran against the implementation working
+tree after the final source rebuild, with the build's parent stamp `413c31b`. No cloud workflow
+was dispatched. Contract detail: [e16-alpha-contracts.md](e16-alpha-contracts.md).
+
+| Check | Executed evidence |
+| --- | --- |
+| Native Release build | GCC 16.1.0, CoolProp enabled, strict warnings; final full build passed. Toolchain at `C:/cryo-toolchain`, existing build `native/build/dev-w64devkit`. |
+| Full native non-GPU suite | `ctest --test-dir native/build/dev-w64devkit --output-on-failure -LE gpu --parallel 8`: 209 enabled tests passed, 0 failed, 35.26 seconds. Log: `native/build/dev-w64devkit/e16-alpha-cpu.log`. |
+| New native regressions | `cpu::adaptive_mesh`, `plate::discretization`, `app::plate_field_view` pass; extended app-state, worker, coupled/loop, panel-model and CLI-input tests pass in the full suite. |
+| Local GPU gates | `scripts/native/run-gpu-gates.ps1 -BuildDir native/build/dev-w64devkit -OutDir native/build/dev-w64devkit/e16-alpha-gpu`: 18 passed, 0 failed/skipped, 20.36 seconds. Report: `gpu-413c31b.json` in that directory. |
+| Shader freshness | 27 checks disabled by the existing `CRYO_GLSLANG=OFF` configuration. No shader or committed SPIR-V changes in this increment. |
+| Live native workflow | Loaded sample plate; selected Adaptive and read unavailable disclosure; used Uniform/manual recovery; original 1 mm manual size returned. Ctrl+Z restored Adaptive and Ctrl+Y restored Uniform. Verification window closed afterward. |
+| Full web correctness battery | `gates:web` exited 0: typecheck and lint passed; 134 files / 2,065 tests passed in 749.18 seconds; all 48 golden fixtures match. No engine-version or fixture changes. |
+| Web focused follow-up | The later fixture-case propagation/refusal amendment passed typecheck/lint and 182 tests in seven focused files, including four added case-runner cases. The full-suite count above predates those four cases; they are not claimed as part of that full run. |
+| Dependency setup | Checkout lacked web dependencies; pinned `npm ci` provisioned them. `package.json` and `package-lock.json` are unchanged. No `npm install` was run. |
+
+Adversarial review covered native/web policy preservation and execution refusals, field storage
+and one-sided probing, and the partition primitive. Fixed findings: integral JSON-number
+spelling consistency; pre-property coupled/loop/worker guards; embedded-geometry lowering test
+using its real load path; stable diagnostic tie-breaking; preserved outer mesh endpoints;
+finite positive face areas; and collapsed interior world faces in the Uniform adapter.
+
+The partition tests establish box partition volume/face accounting and face-neighbour balance,
+not thermal conservation or CAD topology. Those β/γ gates remain open. The field adapter has
+not replaced the existing viewport pipeline. This increment does not qualify the full α or θ
+workflow, resolve fluid-model limitations, or enable Adaptive as the production default.
 
 ## Read-only audit evidence — 2026-10-31
 

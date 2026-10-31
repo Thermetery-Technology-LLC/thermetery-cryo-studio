@@ -1,6 +1,6 @@
 # E16 kickoff — Adaptive Cartesian thermal backend and resolution workflow
 
-Status: DIRECTION ACCEPTED 2026-10-31; implementation UNSTARTED. The owner selected adaptive
+Status: DIRECTION ACCEPTED 2026-10-31; implementation IN PROGRESS. The owner selected adaptive
 Cartesian discretization as the production direction, with an explicit override to the existing
 uniform-voxel solver and its manually selected voxel size. The owner also requested that the
 overhaul address usability alongside the ongoing UI work. This document makes that direction
@@ -8,7 +8,9 @@ reviewable; it does not certify an algorithm, dependency, numerical target, or c
 
 Status/evidence: [e16-adaptive-cartesian-status.md](design/e16-adaptive-cartesian-status.md).
 UI code audit and phase θ acceptance: [e16-ui-adaptation.md](design/e16-ui-adaptation.md).
-The native-first implementation sequence below is a proposal within that accepted direction.
+The native-first implementation sequence below is underway following the owner's authorization
+to work through α–θ. The first increment is recorded in
+[e16-alpha-contracts.md](design/e16-alpha-contracts.md); no phase [F] gate is closed by that increment.
 Both native and web are intended for Apache publication under the 2026-10-31 policy amendment;
 the former closed-native and mandatory twin-implementation rules do not apply.
 

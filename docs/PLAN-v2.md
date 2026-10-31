@@ -1184,3 +1184,19 @@ The [UI code audit](design/e16-ui-adaptation.md) identifies concrete consumers a
 against CAD PR #83. Shared UI/backend contracts start in α and field adapters accompany γ, ε
 and ζ; θ is not a postponement of all UI work. Both η and θ must pass before the Adaptive
 default is promoted for supported new projects.
+
+## Amendment 2026-10-31 — E16 implementation started
+
+Following the owner's authorization to work through α–θ, the first increment implements the
+optional version-1 discretization schema, native persistence/history/lowering, web preservation,
+early execution refusals for unavailable Adaptive requests, and explicit native Uniform/manual
+recovery. A physical-position field-access contract has a tested Uniform adapter. In parallel,
+a Cartesian box-partition primitive provides deterministic refinement and explicit face patches.
+The implementation contracts and prototype boundaries are recorded in
+[e16-alpha-contracts.md](design/e16-alpha-contracts.md) and
+[e16-adaptive-mesh.md](design/e16-adaptive-mesh.md).
+
+The status ledger records local native and web checks and live mode/recovery/undo evidence.
+α, β and early θ work are in progress; no phase [F] gate is closed. CAD classification, adaptive
+thermal conduction, coolant coupling, fixed-mesh transient integration and full UI adoption
+remain subsequent work. Adaptive is not yet an executable plate mode or the new-project default.
