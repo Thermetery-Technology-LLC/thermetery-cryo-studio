@@ -33,7 +33,7 @@ PlateDiscretizationPresentation plateDiscretizationPresentation(
     presentation.label = "Adaptive";
     presentation.uniformControls = false;
     presentation.canSolve = true;
-    presentation.notice = "Adaptive supports prescribed cooling, three channel phases, source bodies and contacts. "
+    presentation.notice = "Adaptive executes on CPU. It supports prescribed cooling, three channel phases, source bodies and contacts. "
                           "Frozen pool/bath models are available within their declared scope; TEC remains unsupported. "
                           "Resolution checks and resource limits are reported with the result.";
   }

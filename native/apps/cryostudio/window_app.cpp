@@ -133,7 +133,8 @@ struct ShellState {
   // N5.2 chrome integration ------------------------------------------------------------------
   cryostudio::WindowDocumentSession document;
   bool saveDesignRequested{false};
-  cryo::app::AppState app;         // the store mirror the chrome bars READ/WRITE (view, cycle, fluids…)
+  cryo::app::AppState app{cryo::app::PlateCreationPolicy::NativeQualifiedDefaults};
+  // Native interactive creation opts in; authoritative file loading retains saved/absent modes.
   // Declared after AppState so its destructor stops/joins the worker before AppState is destroyed.
   cryostudio::SolverThread solver;  // N3.3 raw plate + N5.1 cycle + N7 auto-plate
   cryostudio::WindowAsyncController asyncController;

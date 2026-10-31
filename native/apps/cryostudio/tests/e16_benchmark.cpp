@@ -57,7 +57,14 @@ Json resources() {
   return result;
 }
 Json environment() {
-  Json result={{"compiler",__VERSION__},{"pointerBits",8*sizeof(void*)},{"cpuThreadsRequested",1}};
+#ifdef __VERSION__
+  const std::string compiler=__VERSION__;
+#elif defined(_MSC_VER)
+  const std::string compiler="MSVC "+std::to_string(_MSC_VER);
+#else
+  const std::string compiler="C++20 compiler";
+#endif
+  Json result={{"compiler",compiler},{"pointerBits",8*sizeof(void*)},{"cpuThreadsRequested",1}};
   for(const auto* key:{"PROCESSOR_IDENTIFIER","PROCESSOR_ARCHITECTURE","NUMBER_OF_PROCESSORS","OS","COMPUTERNAME"})
     if(const auto* value=std::getenv(key))result[key]=value;
 #ifdef _WIN32

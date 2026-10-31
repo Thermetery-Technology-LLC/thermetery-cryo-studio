@@ -133,9 +133,10 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
   if (ImGui::BeginCombo("##c", "Choose a design…")) {
     for (const cryo::app::PlateDesignPreset& preset : cryo::app::plateDesignPresets()) {
-      // Field-for-field parity with MeshPanel.tsx (ui F3): loadPlateDesignPreset leaves the
-      // import error untouched on the web, so the native mirror must not clear it either.
-      if (ImGui::Selectable(preset.name.c_str(), false)) st.loadPlateDesignPreset(preset.id);
+      // Interactive native creation uses the qualified method policy; implicit reference
+      // APIs and authoritative file loading retain their legacy/default semantics.
+      if (ImGui::Selectable(preset.name.c_str(), false))
+        st.loadPlateDesignPreset(preset.id,cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", preset.description.c_str());
     }
     ImGui::EndCombo();

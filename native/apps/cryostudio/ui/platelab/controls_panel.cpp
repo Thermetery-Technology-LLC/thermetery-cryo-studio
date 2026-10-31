@@ -1070,24 +1070,37 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
   // ---- Conduction engine (native-only session toggle — ShellState::plateGpuEngine) ----
   // No web twin (mirror discipline retired 2026-08-04; the web engine has no GPU lane). The
-  // toggle applies at the NEXT solve (submitPlateSubmission sets the SolverThread preference
-  // per submit); a request without a float64-capable Vulkan device degrades to the CPU engine
+  // preference applies at the next Uniform solve (submitPlateSubmission sets the worker
+  // preference per submit). Adaptive executes on CPU; its Uniform preferences stay retained.
+  // A Uniform request without a float64-capable Vulkan device degrades to the CPU engine
   // and `engineDesc` discloses what actually ran.
   {
     mutedText("Conduction engine");
+    const bool uniformBackend=discretization.uniformControls;
+    ImGui::BeginDisabled(!uniformBackend);
     bool gpu = plateGpuEngine;
-    if (checkboxLine("plate-gpu-engine", "GPU (Vulkan f64)", gpu)) plateGpuEngine = gpu;
-    hintText("Applies from the next solve. Needs a float64-capable GPU; falls back to CPU "
-             "with a note otherwise.");
-    hintText("GPU solves are deterministic per device; the CPU engine stays the "
-             "byte-reproducible reference.");
+    if (checkboxLine("plate-gpu-engine", "GPU (Vulkan f64)", gpu) && uniformBackend) plateGpuEngine = gpu;
+    ImGui::EndDisabled();
+    if(uniformBackend) {
+      hintText("Applies from the next Uniform solve. Needs a float64-capable GPU; falls back to CPU "
+               "with a note otherwise.");
+      hintText("GPU solves are deterministic per device; the CPU engine stays the "
+               "byte-reproducible reference.");
+    } else if(discretization.canSolve) {
+      hintText("Adaptive executes on CPU with one solver thread.");
+      hintText("Uniform GPU preference is retained and applies only to Uniform/manual.");
+    }
     mutedText("CPU solver threads");
+    ImGui::BeginDisabled(!uniformBackend);
     if (auto value = plateNumberField(ui, "CPU solver threads", static_cast<double>(cpuThreads),
-                                      0, 0.0, 256.0, "")) {
+                                      0, 0.0, 256.0, ""); value && uniformBackend) {
       cpuThreads = static_cast<int>(std::floor(*value));
     }
-    hintText("0 = automatic. Applies from the next solve, including CPU fallback.");
-    if (!engineDesc.empty()) hintText("Engine used: " + engineDesc);
+    ImGui::EndDisabled();
+    if(uniformBackend) {
+      hintText("0 = automatic. Applies from the next Uniform solve, including CPU fallback.");
+      if (!engineDesc.empty()) hintText("Engine used: " + engineDesc);
+    } else if(discretization.canSolve) hintText("Uniform CPU thread preference is retained.");
   }
 
   // ---- E5γ Solve for power (mirror of ControlsPanel.tsx) ----
