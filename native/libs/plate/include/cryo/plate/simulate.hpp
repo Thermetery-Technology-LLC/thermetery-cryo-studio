@@ -36,6 +36,7 @@ cryo::PlateSimResult simulatePlate(
     cryo::conduction::ConductionBackend* backend = nullptr,
     const std::function<void(std::optional<double>, const std::string&)>& onProgress = {},
     const std::optional<cryo::LiquidPropTable>& liquidTable = std::nullopt,
-    const std::optional<cryo::SupercriticalPropTable>& scTable = std::nullopt);
+    const std::optional<cryo::SupercriticalPropTable>& scTable = std::nullopt,
+    const std::function<bool()>& cancelled = {});
 
 }  // namespace cryo::plate

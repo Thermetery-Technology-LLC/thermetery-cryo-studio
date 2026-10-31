@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cryo/discretization.hpp"
@@ -55,6 +56,9 @@ struct AdaptiveResolutionLevel {
   std::string meshFingerprint;
   double maxIndicator{0}; // K, flux-gradient activity, not a certified error bound
   uint64_t markedCells{0};
+  std::string topologyIdentity;
+  double wettedArea{0};
+  std::vector<std::pair<std::string,double>> temperatures; // stable physical observable ID, K
 };
 
 // Deterministic run-content identity; the app's sequence token separately identifies an
@@ -68,6 +72,7 @@ struct AdaptiveTransientFrameIdentity {
 struct AdaptivePlateField {
   int version{1};
   std::string algorithmVersion{"adaptive-hmm-0.1.0"};
+  std::string executionBackend{"cpu"}; // actual adaptive operator, independent of a legacy backend request
   std::array<double, 3> domainMin{};
   std::array<double, 3> domainMax{};
   std::string meshFingerprint;
@@ -77,6 +82,7 @@ struct AdaptivePlateField {
   double maxCellSize{0};
   uint64_t dofs{0};
   AdaptiveResolutionState resolution{AdaptiveResolutionState::NotChecked};
+  std::string resolutionReason;
   std::vector<AdaptiveResolutionLevel> levels;
   std::vector<AdaptivePlateCell> cells;
   std::vector<AdaptivePlatePatch> patches;

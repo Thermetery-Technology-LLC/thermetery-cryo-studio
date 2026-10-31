@@ -62,6 +62,7 @@
 #include "cryo/cycle/hx.hpp"                                 // hxHeatFlow (the shipped ε-NTU)
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"  // LiquidInterp
 #include "cryo/plate/simulate.hpp"                          // simulatePlate
+#include "cryo/coupled/adaptive_station.hpp"
 #include "secondary_lines.hpp"
 
 namespace cryo::coupled {
@@ -1174,10 +1175,7 @@ cryo::PlateLoopResult runSecondaryLoop(const cryo::PlateLoopSpec& spec,
                                        cryo::conduction::ConductionBackend* backend,
                                        const PlateLoopProgressFn& onProgress,
                                        const PlateLoopCancelFn& shouldCancel) {
-  const PlateLoopStationEvaluator evaluate =
-      [backend](const cryo::PlateSimInput& stationInput, const cryo::PlateLoopTables& t) {
-        return cryo::plate::simulatePlate(stationInput, t.sat, backend, {}, t.liquid);
-      };
+  const PlateLoopStationEvaluator evaluate = makeFixedMeshPlateStationEvaluator(spec,backend,shouldCancel);
   return runSecondaryLoopWith(spec, tables, evaluate, onProgress, shouldCancel);
 }
 
@@ -1203,10 +1201,7 @@ cryo::PlateLoopResult runSecondaryLoop(const cryo::PlateLoopSpec& spec,
     r.plateSolves = 0;
     return r;
   }
-  const PlateLoopStationEvaluator evaluate =
-      [backend](const cryo::PlateSimInput& stationInput, const cryo::PlateLoopTables& t) {
-        return cryo::plate::simulatePlate(stationInput, t.sat, backend, {}, t.liquid);
-      };
+  const PlateLoopStationEvaluator evaluate = makeFixedMeshPlateStationEvaluator(spec,backend,shouldCancel);
   const CycleSinkEvaluator cycleSink = makeCycleSinkEvaluator(cycleSpec, props);
   return runSecondaryLoopWith(spec, tables, evaluate, onProgress, shouldCancel, cycleSink);
 }

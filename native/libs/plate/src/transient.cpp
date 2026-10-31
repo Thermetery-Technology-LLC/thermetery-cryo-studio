@@ -6,6 +6,7 @@
 // supported thread counts (the conduction backend's D-N5 guarantee).
 // ============================================================================================
 #include "cryo/plate/transient.hpp"
+#include "cryo/plate/adaptive_plate_transient.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -458,6 +459,8 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
                              const std::optional<cryo::SatTable>& table,
                              cryo::conduction::ConductionBackend* backend, int threadCount,
                              const PoolDynamics* poolDyn) {
+  if (input.plate.discretization && input.plate.discretization->mode==DiscretizationMode::Adaptive)
+    return runAdaptivePlateTransient(input,spec,perStep,{},table);
   TransientResult R;
   R.peakTjK = qnan();
   if (auto refusal = simprep::discretizationRefusal(input.plate)) {
@@ -976,6 +979,7 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
                                        const std::optional<cryo::SatTable>& table,
                                        cryo::conduction::ConductionBackend* backend,
                                        int threadCount) {
+  if (result.adaptiveRun) return {}; // use replayAdaptivePlateTransient: no uniform-grid surrogate
   if (k < 0 || result.timeS.empty() ||
       k > static_cast<int64_t>(result.timeS.size()) - 1)
     return {};

@@ -35,6 +35,7 @@
 #include "cryo/plate/channels/satTable.hpp"                // SatInterp / SatSample (CoolProp-free)
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"  // LiquidInterp (CoolProp-free)
 #include "cryo/plate/simulate.hpp"                          // simulatePlate (the station evaluator)
+#include "cryo/coupled/adaptive_station.hpp"
 #include "plate_loop_split.hpp"                             // splitLoopBranches
 
 namespace cryo::coupled {
@@ -539,10 +540,7 @@ cryo::PlateLoopResult runPlateLoop(const cryo::PlateLoopSpec& spec,
                                    cryo::conduction::ConductionBackend* backend,
                                    const PlateLoopProgressFn& onProgress,
                                    const PlateLoopCancelFn& shouldCancel) {
-  const PlateLoopStationEvaluator evaluate =
-      [backend](const cryo::PlateSimInput& stationInput, const cryo::PlateLoopTables& t) {
-        return cryo::plate::simulatePlate(stationInput, t.sat, backend, {}, t.liquid);
-      };
+  const PlateLoopStationEvaluator evaluate = makeFixedMeshPlateStationEvaluator(spec,backend,shouldCancel);
   return runPlateLoopWith(spec, tables, evaluate, onProgress, shouldCancel);
 }
 

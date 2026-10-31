@@ -35,6 +35,7 @@ double qnan() { return std::numeric_limits<double>::quiet_NaN(); }
 // forward result yields NaN, which the orchestrator maps to SOLVEFOR_NOT_CONVERGED. Mirror of
 // measureJunction (index.ts).
 double measureJunction(const cryo::PlateSimResult& r, const cryo::HeatSourceRect& rect) {
+  if (r.adaptive && !r.ok) return qnan();
   // E8/α (D-E8-7 / D-E5-6 addendum): junction-bearing ⇔ lumped R″ present OR on-slab (meshed) —
   // both produce a label-matched contactSources entry whose junctionTemp is the full-precision f64
   // objective. Matching by the ENTRY (not by contactResistance) keeps a meshed source (tim splits

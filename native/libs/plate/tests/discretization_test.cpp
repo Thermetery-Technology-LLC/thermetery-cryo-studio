@@ -31,19 +31,11 @@ void refused(const cryo::PlateSimResult& result, const char* code) {
 int main() {
   cryo::PlateSimInput input;
   input.discretization = adaptive();
-  // Deliberately invalid mesh/boundaries: method refusal must precede geometry/property work.
-  int progressCalls = 0;
-  const auto progress = [&](std::optional<double>, const std::string&) { ++progressCalls; };
-  refused(cryo::plate::simulatePlate(input, std::nullopt, nullptr, progress), "E16_ADAPTIVE_UNAVAILABLE");
-  check(progressCalls == 0, "adaptive refuses before uniform progress/voxelization");
-  input.solveFor = cryo::SolveForSpec{};
-  refused(cryo::plate::simulatePlate(input, std::nullopt), "E16_ADAPTIVE_UNAVAILABLE");
-  input.channels = cryo::ChannelFlowSpec{};
-  refused(cryo::plate::simulatePlate(input, std::nullopt), "E16_ADAPTIVE_UNAVAILABLE");
-  input.wettedMode = cryo::WettedMode::FloodedPool;
-  refused(cryo::plate::simulatePlate(input, std::nullopt), "E16_ADAPTIVE_UNAVAILABLE");
-  input.wettedMode = cryo::WettedMode::Bath;
-  refused(cryo::plate::simulatePlate(input, std::nullopt), "E16_ADAPTIVE_UNAVAILABLE");
+  check(!cryo::plate::plateDiscretizationRefusal(input),
+        "valid Adaptive passes the shared schema guard to physical preparation");
+  // Deliberately invalid material/mesh: an enabled Adaptive request reaches its
+  // own validation and never silently invokes the manual voxel implementation.
+  refused(cryo::plate::simulatePlate(input, std::nullopt), "E16_PREPARATION_INVALID");
   input.discretization->adaptive->temperatureTolerance = std::numeric_limits<double>::infinity();
   refused(cryo::plate::simulatePlate(input, std::nullopt), "E16_DISCRETIZATION_INVALID");
   input.discretization = adaptive(); input.discretization->version = 2;
@@ -51,12 +43,13 @@ int main() {
   input.discretization = adaptive(); input.discretization->adaptive.reset();
   refused(cryo::plate::simulatePlate(input, std::nullopt), "E16_DISCRETIZATION_INVALID");
   input.discretization = adaptive();
+  input.channels = cryo::ChannelFlowSpec{};
   cryo::plate::TransientInput transient;
   transient.plate = input;
   const auto march = cryo::plate::runTransient(transient, cryo::plate::TransientSpec{});
-  refused(march.lastStep, "E16_ADAPTIVE_UNAVAILABLE");
-  check(!march.ok && march.warnings.size() == 1 && march.warnings[0].code == "E16_ADAPTIVE_UNAVAILABLE",
-        "transient refuses adaptive before schedule, channels or pool preparation");
+  refused(march.lastStep, "TRANSIENT_UNSUPPORTED_MODE");
+  check(!march.ok && march.warnings.size() == 1 && march.warnings[0].code == "TRANSIENT_UNSUPPORTED_MODE",
+        "adaptive transient preserves the explicit channel capability refusal");
 
   // Explicit Uniform must execute exactly the legacy arithmetic for a real, loaded solid.
   cryo::PlateSimInput solid;

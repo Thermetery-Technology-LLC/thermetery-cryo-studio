@@ -67,6 +67,8 @@
 //       audit; probe count/order change, so the goldens regenerate again under this version.
 // ============================================================================================
 #include "cryo/coupled/coupled.hpp"
+#include "cryo/plate/adaptive_rebind.hpp"
+#include "cryo/plate/adaptive_pool.hpp"
 #include "cryo/plate/simulate.hpp"
 
 #include <algorithm>
@@ -119,6 +121,11 @@ using detail::turndownFloorOf;
 
 cryo::SimWarning W(const char* code, cryo::WarningSeverity sev, std::string msg) {
   return {code, sev, std::move(msg)};
+}
+
+struct CoupledCancelled {};
+void cancellationCheckpoint(const std::function<bool()>& cancelled) {
+  if(cancelled && cancelled())throw CoupledCancelled{};
 }
 
 // --- v0.7 probe-efficiency constants (mirror of index.ts) ----------------------------------------
@@ -510,29 +517,87 @@ std::optional<cryo::SatTable> buildTableAt(cryo::PropsAPI& props, const std::str
  */
 class RunCache {
  public:
-  RunCache(const cryo::SystemSpec& cycleSpec, cryo::PropsAPI& props)
-      : cycleSpec_(cycleSpec), props_(props) {}
+  RunCache(const cryo::SystemSpec& cycleSpec, cryo::PropsAPI& props,
+           std::function<bool()> cancelled={})
+      : cycleSpec_(cycleSpec), props_(props), cancelled_(std::move(cancelled)) {}
+
+  std::optional<cryo::PlateSimResult> initializeAdaptive(const cryo::PlateSimInput& authored,
+                                                       const ProgressFn& progress) {
+    cancellationCheckpoint(cancelled_);
+    if(!authored.discretization || authored.discretization->mode!=cryo::DiscretizationMode::Adaptive)return std::nullopt;
+    auto initial=authored;initial.solveFor.reset();initial.warmStart.reset();
+    if(progress)progress(std::nullopt,"preparing fixed adaptive mesh for cycle-coupled search");
+    cancellationCheckpoint(cancelled_);
+    auto preparation=cryo::plate::prepareAdaptivePlate(initial,*initial.discretization->adaptive,cancelled_);
+    cancellationCheckpoint(cancelled_);
+    if(!preparation.ok())return preparation.refusal;
+    adaptive_=std::move(preparation);return std::nullopt;
+  }
+  cryo::PlateSimResult plateAt(const cryo::PlateSimInput& candidate,
+      const std::optional<cryo::SatTable>& table,cc::ConductionBackend* backend,
+      const ProgressFn& progress={}) {
+    cancellationCheckpoint(cancelled_);
+    if(!candidate.discretization || candidate.discretization->mode!=cryo::DiscretizationMode::Adaptive) {
+      auto result=cryo::plate::simulatePlate(candidate,table,backend,progress,std::nullopt,std::nullopt,cancelled_);
+      cancellationCheckpoint(cancelled_);return result;
+    }
+    const auto fail=[](const char* code,const std::string& message) {
+      cryo::PlateSimResult result;result.error=message;
+      result.Tmax=result.TbaseAvg=result.Rjc=std::numeric_limits<double>::quiet_NaN();
+      result.warnings.push_back({code,cryo::WarningSeverity::Critical,message});return result;
+    };
+    if(!adaptive_)return fail("E16_PREPARATION_INVALID","Coupled Adaptive execution has no fixed prepared mesh.");
+    auto rebound=cryo::plate::rebindAdaptivePlate(*adaptive_,candidate);
+    if(!rebound.ok())return *rebound.refusal;
+    if(progress)progress(std::nullopt,"solving cycle-coupled adaptive pool on fixed mesh");
+    cancellationCheckpoint(cancelled_);
+    auto pool=cryo::plate::solveAdaptivePool(std::move(rebound),table,cancelled_);
+    cancellationCheckpoint(cancelled_);
+    if(!pool.ok) {
+      auto result=fail("E16_SOLVE_FAILED",pool.error);
+      if(!pool.warnings.empty())result.warnings=std::move(pool.warnings);
+      return result;
+    }
+    auto result=cryo::plate::publishAdaptivePool(pool.preparation,pool.solution,pool.state,pool.warnings);
+    if(result.ok && result.adaptive) {
+      auto field=std::make_shared<cryo::AdaptivePlateField>(*result.adaptive);
+      field->resolution=cryo::AdaptiveResolutionState::NotChecked;field->levels.clear();result.adaptive=std::move(field);
+      result.warnings.push_back({"E16_ADAPTIVE_FIXED_MESH",cryo::WarningSeverity::Info,
+          "Cycle-coupled Adaptive execution reused one authored physical mesh throughout the cycle search; resolution convergence was not assessed."});
+    }
+    if(progress)progress(std::nullopt,"cycle-coupled adaptive pool complete");
+    cancellationCheckpoint(cancelled_);
+    return result;
+  }
 
   /// Cycle solve at an imposed cold-loop load (seedless, memoized — see the class note above).
   cryo::SystemResult cycleAt(double Qtotal) {
-    if (!std::isfinite(Qtotal))
-      return cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
+    cancellationCheckpoint(cancelled_);
+    if (!std::isfinite(Qtotal)) {
+      auto result=cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
+      cancellationCheckpoint(cancelled_);return result;
+    }
     const auto it = cycles_.find(Qtotal);
     if (it != cycles_.end()) return it->second;
     // Move into the map, return the stored entry — one SystemResult copy per miss, not two
     // (adversarial-review polish).
     const auto stored = cycles_.emplace(
         Qtotal, cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_));
+    cancellationCheckpoint(cancelled_);
     return stored.first->second;
   }
 
   /// Bucketed SatTable for a pool spec (nullopt cached too — a fluid whose table fails, fails once).
   std::optional<cryo::SatTable> table(const cryo::FloodedPoolSpec& flooded) {
+    cancellationCheckpoint(cancelled_);
     const double P = flooded.pressure;
     // A non-finite / non-positive pressure never reaches the cache: bucketing it is meaningless
     // (ln P is −∞ or NaN), so build at the raw pressure exactly as pre-v0.7 did — buildSatTable owns
     // the refusal and returns nullopt.
-    if (!(std::isfinite(P) && P > 0)) return buildTableAt(props_, flooded.refrigerant, P);
+    if (!(std::isfinite(P) && P > 0)) {
+      auto result=buildTableAt(props_, flooded.refrigerant, P);
+      cancellationCheckpoint(cancelled_);return result;
+    }
     // CROSS-ENGINE KNIFE EDGE: V8 and MSVC libm may differ by an ulp in log(P),
     // so an exact half-integer quotient can choose adjacent buckets. Their
     // canonical pressures are only 2% apart (about a 1.81% knot offset), and the
@@ -554,13 +619,16 @@ class RunCache {
     // deeply inside the table's range, nowhere near the edge extrapolation the interpolant guards.
     std::optional<cryo::SatTable> built =
         buildTableAt(props_, flooded.refrigerant, std::pow(kSatTableBucketRatio, bucket));
+    cancellationCheckpoint(cancelled_);
     tables_.emplace(key, built);
     return built;
   }
 
  private:
+  std::optional<cryo::plate::AdaptivePlatePreparation> adaptive_; // one owning runtime cache, primary thread only
   const cryo::SystemSpec& cycleSpec_;
   cryo::PropsAPI& props_;
+  std::function<bool()> cancelled_;
   std::map<std::string, std::optional<cryo::SatTable>> tables_;
   std::map<double, cryo::SystemResult> cycles_;  ///< R1/C1: exact-Qtotal cycle-solve memo.
 };
@@ -620,12 +688,17 @@ class RunCache {
 /// predefined-mixture / binary-pair libraries and the parameter-information table. Failures are
 /// swallowed: this is a warm-up, not a probe, and it must not perturb control flow. It is also
 /// result-neutral by the memo argument above — it only pre-populates pure caches.
-void warmAuxProps(cryo::PropsAPI& aux, const cryo::SystemSpec& cycleSpec) {
+void warmAuxProps(cryo::PropsAPI& aux, const cryo::SystemSpec& cycleSpec,
+                  const std::function<bool()>& cancelled) {
   for (const cryo::LoopSpec& loop : cycleSpec.loops) {
     const std::string& fluid = loop.refrigerant;
+    cancellationCheckpoint(cancelled);
     try { (void)aux.Pcrit(fluid); } catch (...) {}
+    cancellationCheckpoint(cancelled);
     try { (void)aux.Tcrit(fluid); } catch (...) {}
+    cancellationCheckpoint(cancelled);
     try { (void)aux.Tmin(fluid); } catch (...) {}
+    cancellationCheckpoint(cancelled);
     try { (void)aux.Pmin(fluid); } catch (...) {}
   }
 }
@@ -644,7 +717,8 @@ struct Stage1Out {
 /// throw; the worker's is captured, the thread is ALWAYS joined, and the capacity exception is
 /// rethrown first — the same exception the sequential code would have surfaced.
 Stage1Out runStage1(const std::function<bool(double)>& cycFeasibleAt,
-                    const cryo::SystemSpec& cycleSpec, double Qref, cryo::PropsAPI* auxProps) {
+                    const cryo::SystemSpec& cycleSpec, double Qref, cryo::PropsAPI* auxProps,
+                    const std::function<bool()>& cancelled) {
   if (auxProps == nullptr) {
     // The pre-Lane-C path, verbatim: capacity then turndown, both on the primary property path.
     const LoopCap cap = loopCapacity(cycFeasibleAt, Qref);
@@ -656,8 +730,9 @@ Stage1Out runStage1(const std::function<bool(double)>& cycFeasibleAt,
   // identical (but disjoint) caches.
   std::unique_ptr<cryo::PropsAPI> auxCached = cryo::makeCachedProps(*auxProps);
   cryo::PropsAPI& aux = *auxCached;
-  warmAuxProps(aux, cycleSpec);
-  RunCache auxRun(cycleSpec, aux);
+  warmAuxProps(aux, cycleSpec,cancelled);
+  cancellationCheckpoint(cancelled);
+  RunCache auxRun(cycleSpec, aux,cancelled);
   const std::function<bool(double)> auxFeasibleAt = [&](double Qtotal) -> bool {
     return cycleFeasible(auxRun.cycleAt(Qtotal), aux);
   };
@@ -790,7 +865,7 @@ ForwardOut forwardAt(const cryo::PlateSimInput& input, RunCache& run,
       poolSource == PoolSource::Loop ? &cyc.loops[kColdLoopIndex] : nullptr, tableOpt);
   cand.solveFor = std::nullopt;
   if (warmStart.has_value()) cand.warmStart = cryo::PlateWarmStart{*warmStart};
-  cryo::PlateSimResult result = cryo::plate::simulatePlate(cand, tableOpt, backend, onProgress);
+  cryo::PlateSimResult result = run.plateAt(cand, tableOpt, backend, onProgress);
   // R2 disclosure, emitted before the curated cycle warnings the callers merge — the resolution
   // happened before the solve, and the warning order says so.
   appendJetFromCycleDisclosure(result, jetInfo);
@@ -870,7 +945,7 @@ cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, RunCache& 
   const std::optional<cryo::SimWarning> jetInfo =
       carryJetSpec(cand.flooded, input, &cold, table);
   cand.solveFor = std::nullopt;
-  cryo::PlateSimResult result = cryo::plate::simulatePlate(cand, table, backend, onProgress);
+  cryo::PlateSimResult result = run.plateAt(cand, table, backend, onProgress);
   appendJetFromCycleDisclosure(result, jetInfo);
   cryo::CoupledForwardLoop fl;
   fl.poolPressure = cold.Pe;
@@ -885,10 +960,21 @@ cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, RunCache& 
 
 }  // namespace
 
-cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& rawProps,
+static cryo::PlateSimResult runCoupledPlateImpl(const CoupledPlateArgs& args, cryo::PropsAPI& rawProps,
                                      cc::ConductionBackend* backend, const ProgressFn& onProgress,
-                                     cryo::PropsAPI* auxProps) {
+                                     cryo::PropsAPI* auxProps,const std::function<bool()>& cancelled) {
   if (auto refusal = cryo::plate::plateDiscretizationRefusal(args.input)) return std::move(*refusal);
+  if (args.input.discretization && args.input.discretization->mode == cryo::DiscretizationMode::Adaptive &&
+      (args.input.wettedMode!=cryo::WettedMode::FloodedPool || args.input.channels || args.input.bath ||
+       !args.input.sourceBodies.empty() || args.input.ihsBlock ||
+       (args.commandedChargeKg && *args.commandedChargeKg>0) ||
+       (args.input.flooded && (args.input.flooded->chargeInverse || args.input.flooded->jet)) ||
+       std::any_of(args.input.load.sources.begin(),args.input.load.sources.end(),[](const auto& source){return source.tec.has_value();}))) {
+    cryo::PlateSimResult result;
+    result.error="Cycle-coupled Adaptive execution currently requires prescribed-level flooded solids without charge inverse, jet, channel, body, IHS or TEC compositions. Select Uniform/manual for those modes.";
+    result.warnings.push_back({"E16_ADAPTIVE_UNAVAILABLE", cryo::WarningSeverity::Critical, *result.error});
+    return result;
+  }
   // Run-scoped props memo (byte-safe: makeCachedProps is purely functional, exact-float keys) —
   // the TS twin shadows its `props` parameter the same way. solveSystem re-wraps per solve, but
   // THIS wrapper spans the whole two-stage search: the ~48 cycle solves and ~19 table builds of
@@ -907,7 +993,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   const std::optional<double>& commandedChargeKg = args.commandedChargeKg;
   // v0.7 run-scoped seedless-cycle funnel + bucketed-sat-table cache (see RunCache): created ONCE per
   // run so every solve of this run, in both modes, shares them.
-  RunCache run(cycleSpec, props);
+  RunCache run(cycleSpec, props,cancelled);
+  if(auto refusal=run.initializeAdaptive(input,onProgress))return std::move(*refusal);
 
   // --- D-V6-3 coupled-FORWARD mode -------------------------------------------------------------
   // A forward run does ONE cycle solve and no stage-1 search, so there is nothing to overlap: the
@@ -965,7 +1052,9 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   };
 
   // --- Q_ref + the reference (seed) pool, for the decoration fallbacks + the stage-1 seed --------
+  cancellationCheckpoint(cancelled);
   ReferenceCtx refCtx = resolveReference(cycleSpec, props);
+  cancellationCheckpoint(cancelled);
   const double Qref = refCtx.Qref;
   SeedPoolCache seedCache{input, run, commandedChargeKg, props, Qref, std::move(refCtx.referenceSolve)};
 
@@ -1039,7 +1128,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     // uniform-flux bootstrap EVALUATION outright — the dominant cost at fine grids. The candidate's own
     // field then becomes the next one's guess. Convergence tests are untouched (types.hpp / flooded).
     if (warmField.has_value()) cand.warmStart = cryo::PlateWarmStart{*warmField};
-    cryo::PlateSimResult pr = cryo::plate::simulatePlate(cand, tableOpt, backend);
+    cryo::PlateSimResult pr = run.plateAt(cand, tableOpt, backend);
     // Pushed onto the PROBE's own result, before the snapshot below: when finish() serves the
     // accepted probe from the R1/C2 replay cache, the returned result already carries exactly one
     // disclosure — the one for the operating point it actually landed on.
@@ -1209,7 +1298,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   // same pure predicate, so they run CONCURRENTLY when the caller handed us a second property
   // backend (see runStage1 for the full design + the byte-identity argument). auxProps null ⇒ the
   // pre-Lane-C sequential pair, unchanged.
-  const Stage1Out stage1 = runStage1(cycFeasibleAt, cycleSpec, Qref, auxProps);
+  const Stage1Out stage1 = runStage1(cycFeasibleAt, cycleSpec, Qref, auxProps,cancelled);
   const LoopCap cap = stage1.cap;
   const double x = cap.x;
   const double tf = stage1.turndownFloor;
@@ -1504,6 +1593,20 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   // (tjResolved, v0.7 amendment 1), or the chfRatio span closed inside the closure's own CHF-margin
   // resolution (chfResolved, 2026-08-17 both engines). The plate binds below the loop ceiling.
   return finish(lo, true, std::nullopt, classify(hiC), capacity, tf);
+}
+
+cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args,cryo::PropsAPI& props,
+    cc::ConductionBackend* backend,const ProgressFn& progress,cryo::PropsAPI* auxiliary,
+    const std::function<bool()>& cancelled) {
+  try {
+    cancellationCheckpoint(cancelled);
+    auto result=runCoupledPlateImpl(args,props,backend,progress,auxiliary,cancelled);
+    cancellationCheckpoint(cancelled);return result;
+  } catch(const CoupledCancelled&) {
+    cryo::PlateSimResult result;result.error="Coupled solve cancelled; no candidate field was published.";
+    result.Tmax=result.TbaseAvg=result.Rjc=result.residual=std::numeric_limits<double>::quiet_NaN();
+    result.warnings.push_back({"E16_CANCELLED",cryo::WarningSeverity::Critical,*result.error});return result;
+  }
 }
 
 }  // namespace cryo::coupled

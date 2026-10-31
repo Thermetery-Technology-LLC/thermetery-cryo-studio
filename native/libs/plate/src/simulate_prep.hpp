@@ -65,11 +65,9 @@ inline cryo::PlateSimResult emptyResult(std::string error, std::vector<SimWarnin
 inline std::optional<cryo::PlateSimResult> discretizationRefusal(const cryo::PlateSimInput& input) {
   if (!input.discretization) return std::nullopt;
   const auto invalid = cryo::validateDiscretization(*input.discretization);
-  if (!invalid && input.discretization->mode != cryo::DiscretizationMode::Adaptive)
-    return std::nullopt;
-  const char* code = invalid ? "E16_DISCRETIZATION_INVALID" : "E16_ADAPTIVE_UNAVAILABLE";
-  const std::string message = invalid ? *invalid :
-      "Adaptive discretization is not available in this build. Select Uniform/manual explicitly to run.";
+  if (!invalid) return std::nullopt;
+  const char* code = "E16_DISCRETIZATION_INVALID";
+  const std::string message = *invalid;
   return emptyResult(message, {W(code, WarningSeverity::Critical, message)});
 }
 

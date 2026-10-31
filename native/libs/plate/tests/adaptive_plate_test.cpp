@@ -1,0 +1,447 @@
+#include "cryo/plate/adaptive_plate.hpp"
+#include "cryo/plate/adaptive_resolution.hpp"
+#include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"
+#include "cryo/plate/stl.hpp"
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <numbers>
+#include <new>
+namespace {
+void check(bool b,const char* m){if(!b){std::cerr<<m<<'\n';std::exit(1);}}
+void close(double a,double b,double eps,const char* m){if(std::abs(a-b)>eps){std::cerr<<m<<": "<<a<<" vs "<<b<<'\n';std::exit(1);}}
+cryo::PlateSimInput fixture() {
+  cryo::PlateSimInput p;
+  cryo::AdaptiveDiscretizationPolicy policy;
+  policy.minCellSize=.002;policy.maxCellSize=.004;policy.maxCells=50000;policy.maxRefinementPasses=2;
+  p.discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,policy};
+  p.mesh=cryo::plate::makeBoxMesh({0,0,0},{.008,.008,.008});
+  p.voxelSize=.003;p.material={"test",10,1000,1000};
+  p.wettedMode=cryo::WettedMode::AllExceptBase;p.hCoolant=1000;p.Tcoolant=300;
+  p.load.sources.push_back({0,0,.008,.008,1,"die",100});
+  return p;
+}
+void resolutionEvidence() {
+  const auto level=[](const char* mesh,double temperature,double area) {
+    cryo::AdaptiveResolutionLevel l;l.meshFingerprint=mesh;l.topologyIdentity="solid:1;cavity:0";
+    l.wettedArea=area;l.temperatures={{"source:die.mean",temperature},{"probe:physical",temperature+1}};
+    return l;
+  };
+  const std::vector<cryo::AdaptiveResolutionLevel> stable{
+    level("mesh0",300,1),level("mesh1",300.008,1.004),level("mesh2",300.012,1.006)};
+  const auto assess=[](const auto& observations){return cryo::plate::assessAdaptiveResolution(observations,.01);};
+  auto valid=assess(stable);
+  check(valid.targetMet && valid.temperatureChange,"three distinct stable physical-observable levels establish empirical target");
+  close(*valid.temperatureChange,.004,1e-12,"reported change uses actual physical observables");
+  auto changed=stable;changed.resize(2);
+  check(!assess(changed).targetMet,"two levels cannot establish resolution target");
+  changed=stable;changed[2].meshFingerprint=changed[0].meshFingerprint;
+  check(!assess(changed).targetMet,"return to an older mesh is not three distinct refinement levels");
+  changed=stable;changed[2].meshFingerprint=changed[1].meshFingerprint;
+  check(!assess(changed).targetMet,"repeated final mesh cannot manufacture refinement evidence");
+  for(size_t i=0;i<3;++i) {
+    changed=stable;changed[i].meshFingerprint.clear();
+    check(!assess(changed).targetMet,"every compared mesh must have an identity");
+    changed=stable;changed[i].topologyIdentity="solid:1;cavity:1";
+    check(!assess(changed).targetMet,"topology must agree across both recent comparisons");
+    changed=stable;changed[i].temperatures[0].first="different physical source";
+    check(!assess(changed).targetMet,"physical observable IDs must agree across all three levels");
+    changed=stable;changed[i].temperatures[0].first.clear();
+    check(!assess(changed).targetMet,"empty observable IDs refuse evidence");
+    changed=stable;changed[i].temperatures[1].first=changed[i].temperatures[0].first;
+    check(!assess(changed).targetMet,"duplicate observable IDs refuse evidence");
+    changed=stable;changed[i].temperatures[0].second=std::numeric_limits<double>::quiet_NaN();
+    check(!assess(changed).targetMet,"nonfinite temperature cannot establish evidence");
+  }
+  changed=stable;changed[2].temperatures[0].second=300.004;
+  check(!assess(changed).targetMet,"subtolerance temperature oscillation must not establish target");
+  changed=stable;changed[0].temperatures[0].second=299.9;
+  check(!assess(changed).targetMet,"older large temperature change cannot be hidden by latest small change");
+  changed=stable;changed[2].wettedArea=1.002;
+  check(!assess(changed).targetMet,"sub-one-percent exchange-area oscillation refuses target");
+  changed=stable;changed[0].wettedArea=.9;
+  check(!assess(changed).targetMet,"area stability is required across both comparisons");
+  changed=stable;changed[2].wettedArea=-1;
+  check(!assess(changed).targetMet,"negative exchange area refuses target");
+  check(!cryo::plate::assessAdaptiveResolution(stable,0).targetMet,"invalid numerical target refuses evidence");
+}
+void retainedPhysicalTargets() {
+  auto input=fixture();auto& policy=*input.discretization->adaptive;
+  policy.minCellSize=.0005;policy.maxRefinementPasses=1;policy.temperatureTolerance=1e-8;
+  input.load.sources={{.002,.002,.004,.004,10,"localized",0}};
+  const auto earlier=cryo::plate::simulatePlate(input,std::nullopt);
+  check(earlier.ok && earlier.adaptive && earlier.adaptive->levels.size()>=2,"earlier localized refinement has complete levels");
+  policy.maxRefinementPasses=3;
+  const auto later=cryo::plate::simulatePlate(input,std::nullopt);
+  check(later.ok && later.adaptive && later.adaptive->meshFingerprint!=earlier.adaptive->meshFingerprint,
+        "later localized refinement produces a distinct completed field");
+  for(size_t i=1;i<later.adaptive->levels.size();++i)
+    check(later.adaptive->levels[i].markedCells>=later.adaptive->levels[i-1].markedCells,
+          "physical refinement request history is monotonic across passes");
+  const auto& before=earlier.adaptive->cells;
+  std::vector<double> activity(before.size(),0);
+  for(const auto& face:earlier.adaptive->patches)if(face.b>=0) {
+    const size_t a=face.a,b=static_cast<size_t>(face.b);
+    if(before[a].bodyId!=before[b].bodyId)continue;
+    double jump=0;
+    for(size_t d=0;d<3;++d)jump=std::hypot(jump,(*before[a].heatFlux)[d]/input.material.k-(*before[b].heatFlux)[d]/input.material.k);
+    for(size_t c:{a,b}) {
+      double width=0;for(size_t d=0;d<3;++d)width=std::max(width,before[c].max[d]-before[c].min[d]);
+      activity[c]=std::max(activity[c],jump*width);
+    }
+  }
+  size_t checked=0;
+  for(size_t c=0;c<before.size();++c)if(activity[c]>policy.temperatureTolerance) {
+    double width=0;for(size_t d=0;d<3;++d)width=std::max(width,before[c].max[d]-before[c].min[d]);
+    const double target=std::max(policy.minCellSize,width*.5);if(!(target<width))continue;
+    ++checked;
+    for(const auto& cell:later.adaptive->cells) {
+      bool overlap=true;double realized=0;
+      for(size_t d=0;d<3;++d) {
+        overlap=overlap && std::min(before[c].max[d],cell.max[d])-std::max(before[c].min[d],cell.min[d])>1e-14;
+        realized=std::max(realized,cell.max[d]-cell.min[d]);
+      }
+      if(overlap)check(realized<=target*(1+1e-10),"later leaves retain earlier physical-box maximum-size requests");
+    }
+  }
+  check(checked>0,"retained-target regression exercises nonzero physical activity requests");
+}
+void ihsThermalComposition() {
+  namespace ad=cryo::conduction::adaptive;
+  auto input=fixture();input.ihsBlock=cryo::IhsBlockSpec{0,0,.008,.008,2};
+  input.discretization->adaptive->minCellSize=.001;
+  input.load.sources.front().contactResistance=999; // superseded by split TIMs on the IHS
+  input.load.sources.front().tim1R=100;input.load.sources.front().tim2R=200;
+  auto prep=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+  if(!prep.ok() && prep.refusal)std::cerr<<prep.refusal->error.value_or("IHS preparation failed")<<'\n';
+  check(prep.ok(),"actual meshed IHS plus split TIM prepares");
+  const auto& mesh=*prep.diffusion.mesh;
+  double topArea=0,lowest=0,highest=0,interfaceArea=0;
+  bool ihsOwner=false;
+  for(size_t c=0;c<mesh.cells.size();++c) {
+    lowest=std::min(lowest,mesh.cells[c].bounds.min[2]);highest=std::max(highest,mesh.cells[c].bounds.max[2]);
+    ihsOwner=ihsOwner || prep.ownerIds[prep.owner[c]-1]=="ihs";
+  }
+  for(size_t f=0;f<mesh.faces.size();++f) {
+    const auto& face=mesh.faces[f];
+    if(face.b>=0 && prep.owner[face.a]!=prep.owner[static_cast<size_t>(face.b)])interfaceArea+=face.area;
+    if(prep.diffusion.boundary[f].kind==ad::DiffusionBoundaryKind::Neumann) {
+      check(prep.ownerIds[prep.owner[face.a]-1]=="ihs" && face.axis==2 && face.direction<0,
+            "source power enters actual IHS underside rather than plate underside");
+      continue;
+    }
+    prep.diffusion.boundary[f]={};
+    if(face.b<0 && face.axis==2 && face.direction>0) {
+      prep.diffusion.boundary[f]={ad::DiffusionBoundaryKind::Robin,300,1000,0};topArea+=face.area;
+    }
+  }
+  check(ihsOwner && interfaceArea>0 && lowest<0,"IHS has solved volume and physical mating interface");
+  close(interfaceArea,topArea,1e-12,"fullfootprint IHS physical contact covers plate cross section");
+  const auto solved=ad::solveDiffusion(prep.diffusion);
+  check(solved.ok(),solved.message.c_str());
+  const auto result=cryo::plate::publishAdaptivePlate(prep,solved);
+  check(result.ok && result.adaptive && result.contactSources && result.contactSources->size()==1,
+        "actual IHS diffusion publishes contact observables");
+  const double expectedBase=300+1/(1000*topArea)+(highest-lowest)/(input.material.k*topArea);
+  close(result.TbaseAvg,expectedBase,2e-5,"IHS layer agrees with independent one-dimensional thermal resistance");
+  const auto& source=result.contactSources->front();
+  check(source.onIhs.value_or(false) && source.spreadRatio && source.tim1R && source.tim2R,
+        "meshed IHS split-TIM metadata is present on the actually attached source");
+  close(*source.spreadRatio,1,1e-6,"fullfootprint IHS spread ratio");
+  close(source.contactResistance,0,0,"on-IHS split TIM supersedes lumped source contact resistance");
+  close(source.junctionTemp,result.TbaseAvg+(100+200 / *source.spreadRatio)*1e-6/topArea,1e-8,
+        "split TIM junction readout uses physical loaded and IHS areas");
+  close(source.junctionTempPeak,source.junctionTemp,2e-5,"one-dimensional fullfootprint IHS peak equals mean");
+  close(result.energyBalance.Qout,1,1e-6,"actual IHS solve preserves applied power");
+  double outwardA=0,outwardB=0;
+  for(size_t f=0;f<mesh.faces.size();++f)if(mesh.faces[f].b>=0 &&
+      prep.owner[mesh.faces[f].a]!=prep.owner[static_cast<size_t>(mesh.faces[f].b)]) {
+    outwardA+=solved.fluxA[f];outwardB+=solved.fluxB[f];
+  }
+  close(std::abs(outwardA),1,1e-6,"IHS interface carries independently evaluated one-watt transfer");
+  close(outwardA+outwardB,0,1e-6,"IHS contact paired fluxes independently balance");
+}
+// Separated cosine-series solution: insulated lateral faces, uniform Robin
+// opposite a finite rectangular Neumann source. Returns source-footprint mean.
+double referenceMean(double lx,double ly,double height,double k,double h,
+                     const cryo::HeatSourceRect& r,int terms) {
+  const auto average=[](int m,double x,double w,double length) {
+    if(!m)return 1.0;
+    const double a=m*std::numbers::pi/length;
+    return (std::sin(a*(x+w))-std::sin(a*x))/(a*w);
+  };
+  double rise=0;
+  for(int m=0;m<terms;++m)for(int n=0;n<terms;++n) {
+    const double bx=average(m,r.x,r.w,lx),by=average(n,r.y,r.d,ly);
+    const double a=m*std::numbers::pi/lx,b=n*std::numbers::pi/ly,lambda=std::hypot(a,b);
+    const double resistance=lambda==0?height/k+1/h:
+        (1+h/(k*lambda)*std::tanh(lambda*height))/(k*lambda*std::tanh(lambda*height)+h);
+    rise+=r.power/(lx*ly)*(m?2:1)*(n?2:1)*bx*bx*by*by*resistance;
+  }
+  return rise;
+}
+void localizedReference() {
+  namespace ad=cryo::conduction::adaptive;
+  for(double offset:{0.0,.00035}) {
+    auto p=fixture();p.material.k=100;p.load.sources={{.003+offset,.004,.004,.005,10,"local",0}};
+    p.mesh=cryo::plate::makeBoxMesh({0,0,0},{.016,.016,.004});
+    const double lx=static_cast<float>(.016),height=static_cast<float>(.004);
+    const auto& source=p.load.sources.front();
+    const double reference=referenceMean(lx,lx,height,100,1000,source,384);
+    close(reference,referenceMean(lx,lx,height,100,1000,source,256),reference*.0001,"independent series truncation");
+    double previousError=1e9;
+    for(double size:{.002,.001,.0005}) {
+      auto policy=*p.discretization->adaptive;policy.minCellSize=size;policy.maxCellSize=.004;
+      p.discretization->adaptive=policy;
+      const auto bounds=cryo::plate::meshBounds(p.mesh);
+      auto prep=cryo::plate::prepareAdaptivePlate(p,policy,{},{{"verification",{bounds.min,bounds.max},size}});
+      if(!prep.ok()){std::cerr<<prep.refusal->error.value_or("local prep")<<'\n';std::exit(1);}
+      const auto& mesh=*prep.diffusion.mesh;
+      for(size_t f=0;f<mesh.faces.size();++f) {
+        const auto& face=mesh.faces[f];
+        if(prep.diffusion.boundary[f].kind==ad::DiffusionBoundaryKind::Neumann)continue;
+        prep.diffusion.boundary[f]={};
+        if(face.b<0 && face.axis==2 && face.direction>0)
+          prep.diffusion.boundary[f]={ad::DiffusionBoundaryKind::Robin,300,1000,0};
+      }
+      auto sol=ad::solveDiffusion(prep.diffusion);
+      check(sol.ok(),sol.message.c_str());
+      auto result=cryo::plate::publishAdaptivePlate(prep,sol);
+      const double error=std::abs(result.TbaseAvg-300-reference)/reference;
+      std::cout<<"localized offset="<<offset<<" h="<<size<<" cells="<<mesh.cells.size()<<" relativeError="<<error<<'\n';
+      check(error<previousError,"localized refinement reduces independent temperature-rise error");
+      previousError=error;
+      close(result.energyBalance.Qout,10,1e-5,"localized independent outward balance");
+    }
+    check(previousError<.02,"finest localized source mean within 2 percent analytical rise");
+  }
+}
+cryo::TriangleMesh annulusMesh() {
+  using P=std::array<double,3>;
+  cryo::TriangleMesh mesh;
+  std::vector<P> outer(64),inner(64);
+  for(size_t i=0;i<64;++i) {
+    const double theta=2*std::numbers::pi*static_cast<double>(i)/64;
+    outer[i]={.004*std::cos(theta),.004*std::sin(theta),0};
+    inner[i]={.002*std::cos(theta),.002*std::sin(theta),0};
+  }
+  const auto top=[](P p){p[2]=.008;return p;};
+  const auto triangle=[&](const P& a,const P& b,const P& c) {
+    for(const auto& p:{a,b,c})for(double v:p)mesh.positions.push_back(static_cast<float>(v));
+  };
+  const auto quad=[&](const P& a,const P& b,const P& c,const P& d){triangle(a,b,c);triangle(a,c,d);};
+  for(size_t i=0;i<64;++i) {
+    const size_t j=(i+1)%64;
+    quad(outer[i],outer[j],top(outer[j]),top(outer[i]));
+    quad(inner[i],top(inner[i]),top(inner[j]),inner[j]);
+    quad(inner[i],inner[j],outer[j],outer[i]);
+    quad(top(outer[i]),top(outer[j]),top(inner[j]),top(inner[i]));
+  }
+  return mesh;
+}
+void radialReference() {
+  namespace ad=cryo::conduction::adaptive;
+  // Independent radial solution: annulus with uniform volumetric generation,
+  // inner Robin cooling and insulated outer wall/end caps. The 64-sided CAD
+  // approximates the analytic circles with less than 0.2% volume/area error.
+  auto input=fixture();input.mesh=annulusMesh();input.material.k=390;
+  input.load.sources.clear();input.Tcoolant=300;input.hCoolant=1000;
+  const double ri=.002,ro=.004,length=.008,power=1;
+  const double generation=power/(std::numbers::pi*(ro*ro-ri*ri)*length);
+  const double exactRise=power/(1000*2*std::numbers::pi*ri*length)+
+      generation/(4*390)*(ri*ri-ro*ro+2*ro*ro*std::log(ro/ri));
+  double firstError=0,lastError=0;
+  for(double h:{.001,.0005,.00025}) {
+    auto policy=*input.discretization->adaptive;policy.minCellSize=h;policy.maxCellSize=.002;policy.maxCells=300000;
+    input.discretization->adaptive=policy;
+    auto prep=cryo::plate::prepareAdaptivePlate(input,policy);
+    if(!prep.ok()){std::cerr<<prep.refusal->error.value_or("radial geometry")<<'\n';std::exit(1);}
+    const auto& mesh=*prep.diffusion.mesh;
+    auto metadata=std::make_shared<cryo::AdaptivePlateField>(*prep.geometryField);
+    prep.wettedArea=0;prep.appliedPower=power;
+    double volume=0;for(const auto& c:mesh.cells)volume+=c.volume;
+    for(size_t c=0;c<mesh.cells.size();++c)prep.diffusion.cellPower[c]=power*mesh.cells[c].volume/volume;
+    for(size_t f=0;f<mesh.faces.size();++f) {
+      prep.diffusion.boundary[f]={};prep.coolantFace[f]=0;
+      const auto& face=mesh.faces[f];auto& patch=metadata->patches[f];
+      const double area=patch.exchangeArea.value_or(face.area);
+      const bool inner=face.b<0 && face.axis!=2 && std::hypot(face.center[0],face.center[1])<.003 && area>0;
+      if(face.b<0)patch.kind=inner?cryo::AdaptivePatchKind::Coolant:cryo::AdaptivePatchKind::Adiabatic;
+      if(inner) {
+        prep.diffusion.boundary[f]={ad::DiffusionBoundaryKind::Robin,300,1000*area/face.area,0};
+        prep.coolantFace[f]=1;prep.wettedArea+=area;
+      }
+    }
+    prep.geometryField=metadata;
+    auto solved=ad::solveDiffusion(prep.diffusion);
+    check(solved.ok(),solved.message.c_str());
+    auto result=cryo::plate::publishAdaptivePlate(prep,solved);
+    const double error=std::abs(result.Tmax-300-exactRise)/exactRise;
+    std::cout<<"radial annulus h="<<h<<" cells="<<mesh.cells.size()<<" relativePeakRiseError="<<error<<'\n';
+    if(h==.001)firstError=error;
+    lastError=error;
+    close(result.energyBalance.Qout,power,1e-5,"curved annulus independent energy balance");
+  }
+  check(lastError<.02 && lastError<firstError,"curved radial finest peak rise meets 2 percent independent analytic target");
+}
+}
+int main() {
+  namespace ad=cryo::conduction::adaptive;
+  resolutionEvidence();
+  retainedPhysicalTargets();
+  ihsThermalComposition();
+  auto input=fixture();
+  {
+    cryo::IhsBlockSpec ihs{0,0,.008,.008,.5};
+    const auto attachment=cryo::plate::describePlateSourceAttachment(input.load.sources[0],{0,0,0},{.008,.008,.008},ihs);
+    check(attachment && attachment->surfaceId=="ihs" && attachment->min[2]==-.0005 && attachment->max[2]==-.0005,
+          "authored source attachment uses exact IHS thickness independent of manual voxel size");
+    auto side=input.load.sources[0];side.face=cryo::LoadFaceDir::PosX;
+    const auto plateSide=cryo::plate::describePlateSourceAttachment(side,{0,0,0},{.008,.008,.008},ihs);
+    check(plateSide && plateSide->surfaceId=="plate" && plateSide->min[0]==.008,
+          "side source attachment keeps its actual plate-face coordinate");
+    side.face=static_cast<cryo::LoadFaceDir>(-1);
+    check(!cryo::plate::describePlateSourceAttachment(side,{0,0,0},{.008,.008,.008},ihs),
+          "invalid uint8 face values refuse authored source attachment");
+  }
+  auto prep=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+  if(!prep.ok()){std::cerr<<prep.refusal->error.value_or("prep failed")<<'\n';return 1;}
+  check(prep.cellCapacity.size()==prep.diffusion.mesh->cells.size(),"actual cell capacity");
+  const auto& mesh=*prep.diffusion.mesh;
+  close(std::accumulate(prep.cellCapacity.begin(),prep.cellCapacity.end(),0.0),.008*.008*.008*1e6,1e-7,"physical stored capacity");
+  double topArea=0;
+  for(size_t f=0;f<mesh.faces.size();++f) {
+    const auto& face=mesh.faces[f];
+    if(prep.diffusion.boundary[f].kind==ad::DiffusionBoundaryKind::Neumann)continue;
+    prep.diffusion.boundary[f]={};
+    if(face.b<0 && face.axis==2 && face.direction>0) {
+      prep.diffusion.boundary[f]={ad::DiffusionBoundaryKind::Robin,300,1000,0};topArea+=face.area;
+    }
+  }
+  const auto sol=ad::solveDiffusion(prep.diffusion);
+  check(sol.ok(),sol.message.c_str());
+  auto result=cryo::plate::publishAdaptivePlate(prep,sol);
+  check(result.ok && result.adaptive && result.T.empty() && result.solid.empty() && result.grid.nx==0,"adaptive true field only");
+  const double height=mesh.cells.back().bounds.max[2]-mesh.cells.front().bounds.min[2];
+  close(result.TbaseAvg,300+1/(1000*topArea)+height/(10*topArea),2e-6,"slab bottom trace resistance");
+  close(result.energyBalance.Qout,1,1e-7,"outward watts");
+  check(result.contactSources && result.loadPlacements,"engine observables");
+  close(result.contactSources->front().junctionTemp,result.TbaseAvg+100e-6/(.008*.008),1e-8,"lumped interface SI conversion");
+  for(const auto& cell:result.adaptive->cells)check(cell.heatFlux.has_value(),"engine flux");
+  auto publicResult=cryo::plate::simulatePlate(input,std::nullopt);
+  check(publicResult.ok && publicResult.adaptive && publicResult.T.empty(),"public adaptive dispatch");
+  auto replay=cryo::plate::simulatePlate(input,std::nullopt);
+  check(replay.adaptive->meshFingerprint==publicResult.adaptive->meshFingerprint && replay.Tmax==publicResult.Tmax,"deterministic plate replay");
+  {
+    auto changed=prep;changed.input.load.sources[0].contactResistance=200;
+    auto decorated=cryo::plate::publishAdaptivePlate(changed,sol);
+    check(decorated.adaptive->physicalFingerprint!=result.adaptive->physicalFingerprint,
+          "junction physics participates in physical result identity");
+    for(bool duringSolve:{false,true}) {
+      bool stopped=false;int preparing=0,solving=0;
+      auto progress=[&](std::optional<double>,const std::string& note) {
+        if(note=="adaptive geometry and physical assignments" && ++preparing==2 && !duringSolve)stopped=true;
+        if(note=="adaptive solid diffusion" && ++solving==2 && duringSolve)stopped=true;
+      };
+      auto retained=cryo::plate::simulatePlate(input,std::nullopt,nullptr,progress,std::nullopt,std::nullopt,[&]{return stopped;});
+      check(retained.ok && retained.adaptive && retained.adaptive->resolution==cryo::AdaptiveResolutionState::Cancelled,
+            "mid-preparation/solve cancellation retains completed field with actual cancelled state");
+      check(!retained.adaptive->levels.empty(),"cancel retained only a complete recorded level");
+    }
+    int geometryPasses=0;
+    const auto allocateFailure=[&](std::optional<double>,const std::string& note) {
+      if(note=="adaptive geometry and physical assignments" && ++geometryPasses==2)throw std::bad_alloc();
+    };
+    const auto retained=cryo::plate::simulatePlate(input,std::nullopt,nullptr,allocateFailure);
+    check(geometryPasses==2 && retained.ok && retained.adaptive &&
+          retained.adaptive->resolution==cryo::AdaptiveResolutionState::BudgetExhausted,
+          "allocation failure at next-level preparation retains completed field with budget state");
+    check(retained.adaptive->levels.size()==1 && !retained.adaptive->cells.empty(),
+          "allocation failure retains only actually completed level and its solved leaves");
+    bool resourceWarning=false;for(const auto& w:retained.warnings)resourceWarning=resourceWarning || w.code=="E16_RESOURCE_LIMIT";
+    check(resourceWarning,"retained allocation failure exposes resource diagnostic");
+    close(retained.energyBalance.Qout,1,1e-6,"allocation-retained completed field keeps physical energy ledger");
+  }
+  input.load.sources[0].x=.007;
+  auto outside=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+  check(!outside.ok() && outside.refusal->warnings[0].code=="E16_ASSIGNMENT_UNRESOLVED","partial load never dropped");
+  input=fixture();input.sourceBodies.push_back({"body",0,0,.008,.008,.004,2,cryo::PlateMaterial{"body",20,2000,500}});
+  input.load.sources.clear();input.interfaces.push_back({"body","plate",100});
+  auto body=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+  if(!body.ok()){std::cerr<<body.refusal->error.value_or("body prep")<<'\n';return 1;}
+  auto bodySol=ad::solveDiffusion(body.diffusion);
+  auto bodyResult=cryo::plate::publishAdaptivePlate(body,bodySol);
+  check(bodyResult.ok && bodyResult.sourceBodies && bodyResult.sourceBodies->size()==1,"body result");
+  close(bodyResult.totalPower,2,1e-12,"volumetric power preservation");
+  close(bodyResult.energyBalance.Qout,2,1e-6,"body energy conservation");
+  const auto& b=bodyResult.sourceBodies->front();
+  close(b.interfaceDrop,2*100e-6/(.008*.008),1e-5,"independent contact flux times resistance");
+  check(b.TpeakBody>b.TmatingAvg,"source body field and contact trace");
+  {
+    auto regional=input;
+    regional.sourceBodies.front().regions.push_back({"hotspot",.002,.002,.001,.002,.002,.002,.5});
+    auto regionPrep=cryo::plate::prepareAdaptivePlate(regional,*regional.discretization->adaptive);
+    check(regionPrep.ok() && regionPrep.regionPlacements.size()==1,"physical volumetric source placement recorded");
+    const auto regionalResult=cryo::plate::publishAdaptivePlate(regionPrep,ad::solveDiffusion(regionPrep.diffusion));
+    check(regionalResult.ok && regionalResult.loadPlacements && regionalResult.loadPlacements->size()==1 &&
+          regionalResult.loadPlacements->front().key=="body.hotspot" && regionalResult.loadPlacements->front().cellCount>0,
+          "adaptive result publishes engine-owned body-region placement");
+    close(regionalResult.loadPlacements->front().appliedPower,.5,1e-12,"regional watts preserved");
+    close(regionalResult.energyBalance.Qout,2,1e-6,"regional plus residual body power fully conserved");
+  }
+  {
+    auto contrast=input;contrast.material.k=400;contrast.sourceBodies[0].material->k=.1;
+    auto layered=cryo::plate::prepareAdaptivePlate(contrast,*contrast.discretization->adaptive);
+    check(layered.ok(),"high-contrast material preparation");
+    const auto& cells=*layered.diffusion.mesh;
+    double topArea=0;
+    for(size_t f=0;f<cells.faces.size();++f) {
+      layered.diffusion.boundary[f]={};
+      if(cells.faces[f].b<0 && cells.faces[f].axis==2 && cells.faces[f].direction>0) {
+        layered.diffusion.boundary[f]={ad::DiffusionBoundaryKind::Robin,300,1000,0};topArea+=cells.faces[f].area;
+      }
+    }
+    auto solution=ad::solveDiffusion(layered.diffusion);
+    check(solution.ok(),solution.message.c_str());
+    auto r=cryo::plate::publishAdaptivePlate(layered,solution);
+    close(r.energyBalance.Qout,2,1e-5,"4000-to-one material contrast energy balance");
+    close(r.TbaseAvg,300+2/(1000*topArea)+2*static_cast<float>(.008)/(400*topArea),1e-4,
+          "plate-side contact trace matches independent layered resistance");
+    close(r.sourceBodies->front().interfaceDrop,2*100e-6/topArea,1e-4,"high-contrast independent contact resistance");
+  }
+  auto cancelled=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive,[]{return true;});
+  check(!cancelled.ok() && !cancelled.geometryField,"no partial preparation on cancellation");
+  input=fixture();input.discretization->adaptive->maxCells=1;
+  auto budget=cryo::plate::simulatePlate(input,std::nullopt);
+  check(!budget.ok && !budget.adaptive && budget.T.empty(),"deterministic mesh budget refusal");
+  {
+    auto multiple=fixture();multiple.discretization->adaptive->minCellSize=.0005;
+    multiple.discretization->adaptive->maxRefinementPasses=3;
+    multiple.load.sources={{.0004,.0004,.0005,.0005,1,"a"},
+                           {.0015,.0015,.0004,.0004,1,"b"}};
+    auto coarsePolicy=*multiple.discretization->adaptive;coarsePolicy.minCellSize=.004;
+    auto coarse=cryo::plate::prepareAdaptivePlate(multiple,coarsePolicy);
+    check(!coarse.ok() && coarse.refusal->warnings.front().code=="E16_GEOMETRY_UNRESOLVED",
+          "source-induced trace overflow requests geometric refinement before advertising readiness");
+    auto refined=cryo::plate::simulatePlate(multiple,std::nullopt);
+    check(refined.ok && refined.adaptive,"automatic refinement resolves source-induced trace overflow");
+  }
+  localizedReference();
+  radialReference();
+  {
+    auto sample=fixture();sample.mesh=cryo::plate::generateSamplePlate();
+    sample.material.k=390;sample.hCoolant=5000;sample.Tcoolant=250;
+    sample.wettedMode=cryo::WettedMode::InternalChannels;
+    sample.load.sources={{.01,.01,.04,.04,200,"sample"}};
+    sample.discretization->adaptive->minCellSize=.001;
+    sample.discretization->adaptive->maxCells=600000;
+    const auto automatic=cryo::plate::simulatePlate(sample,std::nullopt);
+    check(automatic.ok && automatic.adaptive && automatic.adaptive->levels.size()>=2,
+          "graded automatic sample reaches refined completed level with independently checked true residual");
+    for(const auto& w:automatic.warnings)check(w.code!="E16_SOLVE_FAILED","valid graded sample does not stop on recursive/true residual drift");
+  }
+  std::cout<<"adaptive plate preparation, slab, sources/contact, dispatch and failure tests passed\n";
+}
