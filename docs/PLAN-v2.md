@@ -1200,3 +1200,11 @@ The status ledger records local native and web checks and live mode/recovery/und
 α, β and early θ work are in progress; no phase [F] gate is closed. CAD classification, adaptive
 thermal conduction, coolant coupling, fixed-mesh transient integration and full UI adoption
 remain subsequent work. Adaptive is not yet an executable plate mode or the new-project default.
+
+Parallel work then added structured preparation/job contracts and a box-only hybrid diffusion
+candidate with coarse/fine affine, material/contact, independent heat-balance and manufactured
+solution tests. Three small Uniform baseline workloads have reproducible input/binary/output
+identities. The candidate's definition and limitations are recorded in
+[e16-adaptive-diffusion.md](design/e16-adaptive-diffusion.md), with baseline observations in
+[e16-baseline-workloads.md](design/e16-baseline-workloads.md). These increments do not close
+any phase [F] or enable adaptive CAD/plate execution.

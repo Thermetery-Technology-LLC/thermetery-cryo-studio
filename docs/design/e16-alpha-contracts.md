@@ -1,8 +1,8 @@
 # E16 α — implemented compatibility and field-access contracts
 
 2026-10-31. This records the first implementation increment on `codex/e16/alpha`.
-It does not close α's final gate or qualify an adaptive thermal solver. The physical-assignment,
-preparation-diagnostic and solve-job integration contracts still need their complete adapters and
+It does not close α's final gate or qualify an adaptive plate thermal solver. The physical-assignment,
+preparation-diagnostic and solve-job contracts still need their complete application adapters and
 review. See [the kickoff](../PLAN-E16-kickoff.md) and [status ledger](e16-adaptive-cartesian-status.md).
 
 ## Persisted method and policy
@@ -97,11 +97,20 @@ uniform visualization continues through its established path until those adapter
 
 ## Partition prototype relationship
 
+`plate_backend_contract.hpp` now defines structured preparation reports and diagnostics plus a
+pure sequence/revision-scoped job state machine. Completion, resolution and physical applicability
+are separate states. Tests cover superseded cancellation, stale completion and immutable prior
+identities. This contract is not yet wired through the existing worker or result publication.
+
 The independent `cryo::conduction::adaptive::buildMesh` primitive can already partition a closed
 axis-aligned box using physical refinement regions and emit explicit volumes and face patches.
 Its documented scope is [e16-adaptive-mesh.md](e16-adaptive-mesh.md). It has no STL material
 classifier, cut-cell model or thermal operator, and therefore does not make an adaptive plate
 request executable. This separates useful partition testing from an unsupported physics claim.
+
+A separate [box-only hybrid diffusion candidate](e16-adaptive-diffusion.md) now consumes the
+partition for numerical verification. Its small-case results do not supply CAD classification,
+plate orchestration or an executable saved Adaptive request.
 
 ## Remaining α acceptance work
 

@@ -17,13 +17,13 @@ phase θ acceptance remain prerequisites before promoting Adaptive for eligible 
 
 | Phase | Scope | State | Verified evidence / required next evidence |
 | --- | --- | --- | --- |
-| α | Physical model, schema, compatibility and capabilities | IN PROGRESS | Version-1 optional schema, persistence/history/lowering, web preservation and early capability refusals implemented and tested; Uniform physical field adapter implemented. Full physical assignment/preparation/job adapters, baseline evidence and final gate remain open. |
+| α | Physical model, schema, compatibility and capabilities | IN PROGRESS | Version-1 optional schema, persistence/history/lowering, web preservation and early refusals tested; Uniform physical field adapter plus structured preparation and revision-scoped job contracts implemented. Three Uniform baselines recorded. Full physical assignment and application wiring, broader baselines and final gate remain open. |
 | β | Geometry-driven adaptive representation/preview | IN PROGRESS | Deterministic Cartesian box partition and explicit face patches tested. No STL classifier, cut cells, material/contact ownership or CAD topology qualification yet; see `e16-adaptive-mesh.md`. |
-| γ | CPU steady operator, materials/contact | NOT STARTED | Existing uniform operator inspected only. Requires analytical/manufactured, coarse/fine patch, conservation, contact and CPU replay tests. |
+| γ | CPU steady operator, materials/contact | IN PROGRESS | Box-only hybrid HMM candidate passes affine coarse/fine, material/contact, independent heat-balance, SPD and three-level manufactured checks. Not integrated with CAD or plate orchestration; broader numerical/resource qualification and final gate remain open. |
 | δ | Automatic refinement/resolution evidence | NOT STARTED | No adaptive estimator qualified. Requires deterministic refinement and independent convergence/offset evidence. |
 | ε | Channel and plate/coolant-loop integration | NOT STARTED | Existing grid-index coupling and injected station evaluator inspected. Requires per-mode conservative physical-patch adapter tests. |
 | ζ | Fixed-mesh transient | NOT STARTED | Existing orchestrator refusals inspected. Requires capacity/energy/time-space convergence and replay tests for the declared adaptive subset. |
-| η | Performance, packaging, adoption readiness | NOT STARTED | No adaptive resource measurements. Requires agreed workload budgets, dependency/package checks and readiness review; final UI audit still required. |
+| η | Performance, packaging, adoption readiness | IN PROGRESS | Three small Uniform workloads have fixed inputs/binary/output identities and qualified single-run observations. No Adaptive performance comparison or accepted workload budget yet; larger/curved cases, packaging and readiness remain open. |
 | θ | UI integration, workflow acceptance, default adoption | IN PROGRESS | Mode selector, unavailable-Adaptive disclosure, explicit Uniform recovery/history and Uniform physical-field adapter implemented. Live recovery/undo/redo checked. Adaptive viewers, complete task matrix and η readiness remain open. |
 
 ## First implementation increment — 2026-10-31
@@ -55,6 +55,33 @@ The partition tests establish box partition volume/face accounting and face-neig
 not thermal conservation or CAD topology. Those β/γ gates remain open. The field adapter has
 not replaced the existing viewport pipeline. This increment does not qualify the full α or θ
 workflow, resolve fluid-model limitations, or enable Adaptive as the production default.
+
+## Parallel contract and operator-candidate increment — 2026-10-31
+
+The app now has structured preparation diagnostics/reports separating completion, resolution and
+physical applicability, plus a pure sequence/revision-scoped job model. `app::plate_backend_contract`
+tests stale completion, cancellation of later jobs, refinement-stage transitions and immutable
+retention of prior completed identities. Existing workers are not yet migrated to this contract.
+
+The box-only `adaptive_diffusion` candidate uses cell/patch-trace hybrid energies and serial
+Jacobi-PCG. It supports scalar per-cell conductivity, cell watts, Dirichlet/Robin boundaries and
+finite aligned contact resistance. Each side's flux is evaluated independently from its local
+energy. Detail, formulas, limits and measured small-case errors are in
+[e16-adaptive-diffusion.md](e16-adaptive-diffusion.md). No adaptive plate request is enabled.
+
+| Check | Executed evidence |
+| --- | --- |
+| Integrated strict build | Final source build passed with GCC 16.1.0, CoolProp ON, warnings as errors; build stamp `2bf8938` plus this candidate working tree. |
+| Full non-GPU regression | 211 enabled tests passed, 0 failed, 34.33 seconds; command as above, log `native/build/dev-w64devkit/e16-candidate-cpu.log`. Existing 27 shader freshness checks remain disabled. |
+| Independent published-field residual follow-up | Strengthened `cpu::adaptive_diffusion` reconstructs free unknowns from published cell/trace values and independently evaluates CSR residual; rebuilt target and focused ctest passed after the full run. |
+| Candidate numerical tests | Coarse/fine affine and tangential fields, heterogeneous/contact slabs, positive small-system Cholesky pivots, true residual, independent flux/cell balances, deterministic replay, invalid/budget/cancel cases and asymmetric three-level manufactured solution passed. |
+| Uniform baseline workloads | Three one-thread CPU runs exited 0 with fixed binary hashes before/after each run. Source/design/geometry/input/output identities, timings and qualified sampled memory are in [e16-baseline-workloads.md](e16-baseline-workloads.md); no accepted performance budget or speedup is inferred. |
+
+Independent review found no blocking issue within the candidate's declared box-only scope.
+Remaining review requirements include material/aspect-ratio conditioning, observed-order/reference
+criteria, allocation fault injection, peak memory and cancellation-latency qualification. Scalar
+small-case Cholesky tests do not qualify arbitrary geometry or every future operator variant.
+The full γ gate, CAD classification/topology, adaptive orchestration and UI adoption remain open.
 
 ## Read-only audit evidence — 2026-10-31
 
