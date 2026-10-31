@@ -4,10 +4,12 @@ Distilled, developer-facing companion to `docs/PLAN-v2.md`. PLAN-v2 is the bindi
 rationale of record; this document is the "what you need to build against" version: contracts, the
 solver integration rules, the workshop/router data models, and the invariants that must not drift.
 
-> **Current-reading note (0.8.0):** prospective v2 passages below are retained as design history.
-> Current shipped status and scope live in [README.md](../README.md),
-> [SCOPE-STATUS.md](SCOPE-STATUS.md), and the latest plan/status amendments. In particular, E9
-> transients are shipped independently of the still-unadopted F2 bundle.
+> **Current-reading note:** This document combines useful architecture with the historical v2
+> design and delegation plan. Prospective descriptions, old role assignments, and proposed
+> interfaces below are not a current implementation or process specification. For current shipped
+> scope and contributor rules, use [SCOPE-STATUS.md](SCOPE-STATUS.md),
+> [README.md](../README.md), [AGENTS.md](../AGENTS.md), and the latest plan/status amendments.
+> In particular, E9 transients shipped independently of the still-unadopted F2 bundle.
 
 Scope of v2: full 3D workshop (tube routing coupled to physics from day one) + engine line-loss &
 refrigerant-charge model. 2D builder is retained — both views project the **same** graph store.
@@ -20,28 +22,20 @@ refrigerant-charge model. 2D builder is retained — both views project the **sa
 
 ## 0. Cross-cutting rules (do not violate)
 
-> **Amendment 2026-08-04 (user decision):** the two-engine mirror discipline is permanently
-> retired in favor of the **open core / closed native** model — the web core (`src/`) will be
-> open-sourced; the native app stays closed and diverges freely. Mirror/parity language in this
-> document (native-mirror discipline, byte-verbatim twins, cross-engine parity gates, tessellator
-> pinning) is historical. The binding statement of what survives (per-engine determinism,
-> design-file read compatibility, gates of record) lives in `CLAUDE.md` § "Open core / closed
-> native" and `docs/PLAN-v2.md` Amendment 2026-08-04.
+> **Current policy:** the 2026-08-04 amendment retired the two-engine mirror discipline.
+> The 2026-10-31 decision made both web and native open source. Historical mirror/parity
+> language below is not a current policy. Per-engine determinism, design-file compatibility,
+> and gates of record are described in [AGENTS.md](../AGENTS.md) and the dated
+> amendments in [PLAN-v2.md](PLAN-v2.md).
 
 - **Strict SI in engine + store.** Pa, K, J/kg, kg/s, W, m, m³, kg/m³. Display conversion only via
   `src/ui/units.ts`. CoolProp PropsSI is already SI — never convert around it.
-- **Licensing and capability boundary.** The web core (`src/`) is the open-source surface
-  (open-sourcing imminent); the native app (`native/`) is the closed-source product and may
-  diverge freely (Amendment 2026-08-04 above — the former native-mirror discipline and
-  native-only-exception rules are retired). Solver knowledge never lives in UI files, on either
-  side.
-- **Contract files are `[F]`-only** (Fable / integrator tier): `src/engine/types.ts`,
-  `src/store/appStore.ts`, `src/store/appStoreTypes.ts`, `src/store/graphActions.ts`,
-  `src/store/designFile.ts`, `src/store/plateInput.ts`, `src/store/plateMeshState.ts`,
-  `src/store/graphTypes.ts`,
-  `src/domain/graph/compile.ts`,
-  `src/engine/cycle/loopModel.ts`, `worker/protocol.ts`. If a contract is insufficient, report it —
-  don't edit it out of turn.
+- **Engine independence.** Both implementations are open source and may evolve independently;
+  former native-mirror and native-only-exception rules are retired. Solver knowledge never
+  lives in UI files, on either side.
+- **Shared contracts need coordinated changes.** Engine types, worker protocols, graph compilation,
+  and store persistence connect multiple modules. Update their consumers and validate the affected
+  behavior together; the historical `[F]` and `[O]` labels below describe the original work plan.
 - **The app store is a composition root, not a policy owner.** `src/store/appStore.ts` only composes
   the view, graph, cycle, plate, and persistence slices. The action/type re-export surface is retained,
   with one intentional state-API migration: mutable `workerStatus`/`cycleRunning` fields were removed;
@@ -68,7 +62,8 @@ refrigerant-charge model. 2D builder is retained — both views project the **sa
   live window share process-global volk dispatch. Builder layout and the window shell share the single
   `ui/ui_font.cpp` initializer. Whole-result Plate canonicalization remains app-local in
   `plate_cli_json.cpp`; it is not a `cryo_core` adapter.
-- **Never** run `npm install`, start dev servers, or commit/push. Deps preinstalled; integrator commits.
+- **Never run `npm install`** in this pre-provisioned workspace. Follow [AGENTS.md](../AGENTS.md)
+  for current build, run, and validation commands.
 - **No NaN propagation.** Every property call that can fail surfaces as a `SimWarning`, never a NaN.
 
 ---
@@ -446,10 +441,9 @@ RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound; GPU win `\approx 15
 
 1. A WebGPU-capable `SolverBackend` discriminator remains deferred with any future F2 proposal;
    it is not part of the current worker contract.
-2. Field solvers stay pure modules with typed-array I/O (already true) — the sidecar implements the same
-   protocol over IPC.
+2. Web field solvers stay pure modules with typed-array I/O.
 3. The shipped native C++20/Vulkan/ImGui application supersedes the earlier Electron/Tauri
-   sidecar concept. It owns native filesystem, GPU, and approved native-only capability surfaces.
+   sidecar concept. It owns its filesystem, GPU, and native capability surfaces independently.
 4. Plate data model keeps **channel topology** (not just wetted faces) so E1's per-channel march has
    geometry to walk — preserve void connectivity/labels in `PlateSimResult` rather than discarding them.
 
@@ -460,11 +454,12 @@ RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound; GPU win `\approx 15
 Full rationale and milestones: `docs/PLAN-E1-native.md`; panel designs: `docs/design/e1-plate-march.md`,
 `docs/design/superseded-e2-native-program.md`, `docs/design/validation-tiering.md`. These rows extend
 `ARCHITECTURE.md`'s module-ownership table for the E1 channel engine and the native (`native/`)
-program; the licensing-boundary and contract-file rules there are unchanged and apply here too.
+program. Owner and tier labels record the original delegation; current contributor rules and
+the current open-source policy take precedence.
 
 | Path | Owner | Contents |
 |---|---|---|
-| `src/engine/plate/channels/**` | plate agent | E1 per-channel two-phase march: `label.ts`/`geodesic.ts`/`satTable.ts`/`correlations.ts`/`march.ts`/`flowSplit.ts`/`hField.ts`/`couple.ts`. **march/split/couple/wall-flux = [F]** (thermo-critical solver internals, determinism load-bearing); **label/geodesic/satTable/correlations = [O] with [F] constant review** (well-specified pure modules, but transcription errors in correlation constants are silent); closed side (OSS boundary — UI consumes `types.ts` types only). |
+| `src/engine/plate/channels/**` | plate agent | E1 per-channel two-phase march: `label.ts`/`geodesic.ts`/`satTable.ts`/`correlations.ts`/`march.ts`/`flowSplit.ts`/`hField.ts`/`couple.ts`. **march/split/couple/wall-flux = [F]** (thermo-critical solver internals, determinism load-bearing); **label/geodesic/satTable/correlations = [O] with [F] constant review** (well-specified pure modules, but transcription errors in correlation constants are silent). The UI consumes `types.ts` types rather than solver internals; the web engine is open source. |
 | `src/engine/cycle/lineSegments.ts` | cycle agent | Distributed suction/discharge line segment march (Track B). **[F]** — thermo-critical, splices into the existing fixed two-pass in `evalCycleCore`; determinism/FD-smoothness invariants are load-bearing. |
 | `src/engine/validation/**` + `validation/` goldens | validation lane | Parity gates (`parity.ts`), bench agreement metrics (`bench.ts`), golden fixtures + `goldens.test.ts`. **Spec = [F]** (defines what "validated" means publicly, cross-cutting); **impl = [O]** (tests-to-spec once anchors/gates are given). |
 | `native/**` | native agent | C++20 program: CMake build (GLFW+volk+VMA+ImGui docking+ImPlot vendored, all-MIT), Vulkan f64 compute + rendering, ImGui shell, engine (cycle/lineLoss/charge/plate/channels) **native-owned since 2026-08-04** — originally transliterated from the TS engine, which is NO LONGER a golden reference: build new native work against the native gates and the native-owned fixtures, not against `src/` (§0 Amendment 2026-08-04; design-file READ compatibility is the one surviving cross-engine obligation). **contracts/frames/numerics = [F]** (frame/design-file model, CG kernels, CHT coupling loop, the native ctest battery and `native/tests/fixtures/modules/` — thermo-critical and cross-module); **ports = [O] with [F] review** (the historical transliterations, e.g. voxelizer/router/correlation ports; they stay [O] as code, but they are no longer checked against TS goldens). |
@@ -487,15 +482,14 @@ and default to "fixed count" for anything new that sits inside a differentiated 
 | flow-split | damped updates (0.7, ±50% clamp, floor 2%/N), fixed relative FD step (0.001), cap 12; tol-exit allowed on spread `(\max \Delta P_i - \min \Delta P_i)/\max(\overline{\Delta P}, 1 Pa) < 1e-3` | FD'd only by itself; tol-exit is data-deterministic (adopted E1 spec — `PLAN-E1-native.md` flowSplit.ts) |
 | outer CHT | under-relax `\omega = 0.5` fixed on h-field, per-face h clamp [0.25×, 4×]/iter; tol-exit `Q-vector L^\infty change < 1\% \wedge \lvert \Delta T_{max} \rvert < 0.05 K`; cap = `maxOuterIterations` (default 12, clamp [2, 30]); deterministic best-iterate fallback on non-convergence | nothing differentiates through it (adopted E1 spec — couple.ts) |
 | inner CG | existing (tol 1e-6, cap 5000) + fixed tolerance ladder by outer index (early outers 1e-5; final 1e-6) + warm-start from previous outer field | ~5–10× runtime cut; ladder is indexed by outer-iteration count, never by wall-clock → deterministic |
-| all reductions (CPU) | plain forward loops in array-index order; if threads ever added: fixed-tree reduction, thread count from spec not from `navigator.hardwareConcurrency` | byte-identity at any thread count on a given machine and backend (D-N5) |
-| GPU reductions (f32 preview) | two-pass fixed-shape: workgroup partial sums to distinct slots → fixed-order second pass; **no float atomics**; Kahan-compensated accumulation in WGSL dot products (delays f32 CG stagnation ~1 decade) | device-stable determinism |
-| forbidden everywhere | `Date.now`, `Math.random`, adaptive caps, `hardwareConcurrency`-dependent tiling in truth paths | product feature |
+| CPU reductions | web uses ordered loops; native conduction uses fixed-shape blocks independent of worker count | byte-identity at any thread count for native conduction (D-N5) |
+| GPU reductions (proposed f32 preview) | proposed fixed-shape partial sums and ordered reduction; no float atomics | device-stable determinism goal for a future preview |
+| truth paths | no wall-clock or random-dependent solver decisions; preserve fixed reduction shapes across worker counts | deterministic results |
 
 **Cross-cutting determinism scope (unchanged product promise, restated for the native program):**
-truth backends (WASM CPU f64, native CPU-f64, native Vulkan f64) are **byte-identical per backend** —
-same spec → same result JSON on the same backend, every time. GPU/f32 preview paths are
-**device-stable** only (run-to-run stable on one device/driver pair) — cross-device bitwise identity
-is not promised and not chased. **Cross-backend parity is always a tolerance gate, never a byte
-gate** (FMA contraction, libm, vectorization/reduction order legitimately differ across compilers and
-vendors) — see `PREVIEW_GATES`/`SIDECAR_GATES` in `docs/design/validation-tiering.md` §2 (the
-sidecar-era gate constants are adopted unchanged by the native program as `NATIVE_GATES`).
+the web and native engines are deterministic against themselves. Native Vulkan f64 results are
+byte-deterministic per device and tolerance-compared with CPU; cross-device byte identity is not
+promised. The web golden fixtures gate the web engine, and the native ctest battery gates the
+native app. Cross-engine warning parity and byte-identical round trips are retired as policy;
+legacy comparison code remains until its dismantlement epic. See [AGENTS.md](../AGENTS.md) for
+the current determinism and validation rules.

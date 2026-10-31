@@ -1,3 +1,5 @@
+<!-- Historical web-only export asset; superseded by the repository-wide OSS decision. -->
+
 # Cryo Studio Web Core
 
 A refrigeration-system builder and simulator for the browser: assemble

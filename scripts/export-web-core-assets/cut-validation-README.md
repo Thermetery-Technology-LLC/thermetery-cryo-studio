@@ -1,3 +1,5 @@
+<!-- Historical web-only export asset; superseded by the repository-wide OSS decision. -->
+
 # Validation ledger
 
 Committed golden fixtures that pin the web engine's numeric output.

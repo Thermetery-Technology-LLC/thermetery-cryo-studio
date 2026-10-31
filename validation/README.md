@@ -4,9 +4,9 @@ Campaign how-to: ../docs/validation.md
 
 Committed golden fixtures that pin the web engine's numeric output. Legacy
 cross-engine tolerance metadata remains while the retired parity machinery is dismantled. This
-is the M10.1 ledger (design `docs/design/v3alpha-m10-m11.md` §1); the bench
-harness (`validation/bench/`) and the prose how-to (`docs/validation.md`) land
-with M10.2/M10.3.
+originated as the M10.1 ledger (design `docs/design/v3alpha-m10-m11.md` §1).
+The bench harness (`validation/bench/`) and how-to (`docs/validation.md`)
+are available alongside it.
 
 ## Layout
 
@@ -100,37 +100,38 @@ dismantlement epic.
 **Case** (`golden/cases/<caseId>.json`, `cryobench-golden-case-v1`) — hand
 authored, 2-space indent:
 
-- `kind`: `"plate"` | `"cycle"`.
+- `kind`: `"plate"` | `"cycle"` | `"coupled"`.
 - `engine`: `{ cycle, e1 }` version consts at authoring time.
-- `toleranceGates`: cross-backend gates the native ctest reads (the TS side gates
-  by BYTE equality — these are for the tolerance-gate half).
+- `toleranceGates`: per-case numerical gates used for off-environment checks and
+  by the transitional native ctests.
 - `input`:
   - **cycle** — a `SystemSpec` verbatim. `mediumFlowCapacity: "Infinity"` is the
     key-scoped sentinel for a fixed-temperature reservoir (JSON has no Infinity
     literal; the case runner revives it, matching the appStore design-JSON
     convention).
-  - **plate** — mesh replaced by `{ "generator": "samplePlate" }` (triangle soup
-    is never embedded); `channels` verbatim; the synthetic case embeds
-    `satTable` (all columns as number arrays); the real-fluid case carries
-    `satTableBuild: { fluid, pLo, pHi }` — the worker `RANGE_LO_FACTOR`/
-    `RANGE_HI_FACTOR` policy written out so the native side reproduces the build
-    inputs. Absent `channels` ⇒ the E0 conduction path (no table).
+  - **plate** — a `generator` name replaces the mesh; the case can provide
+    channels, flooded-pool or bath inputs and optional solve-for settings.
+    Property tables may be embedded or built from explicit `satTableBuild`,
+    `liquidTableBuild` or `scTableBuild` inputs. See `PlateCaseInput` in
+    `src/engine/validation/caseRunner.ts` for the current fields.
+  - **coupled** — a plate input and `cycleSpec`, with optional
+    `commandedChargeKg`, for the coupled solve-for path.
 
 **Expected** (`golden/expected/wasm-cpu/<caseId>.json`,
 `cryobench-golden-expected-v1`) — machine generated, no indent (size):
 
 - `backend`: `"wasm-cpu"` (the one truth backend this phase).
 - `engine`: `{ cycle, e1 }` at generation time.
-- `nodeMajor`: the Node major that generated it (V8 Math-fn provenance; risk
-  R-1 — a Node major bump means re-running `goldens:check` and, on drift,
-  regenerating with a reviewed metadata-only diff).
+- `nodeMajor`: the Node major that generated it (V8 math-function provenance).
 - `platform`: the OS (`process.platform`) that generated it. **Byte identity
   is a per-environment promise** (policy D3): cross-OS builds of V8 differ by
-  ULPs in `pow`/`log` chains, so on a platform other than the fixture's, BOTH
-  gates — `goldens.test.ts` and `scripts/generate-goldens.mjs --check` — certify
-  with the tolerance parity gates
-  (`NATIVE_GATES`/`CYCLE_NATIVE_GATES` from `parity.ts` — the same machinery
-  the native port uses against these fixtures) plus warning-set identity.
+  ULPs in `pow`/`log` chains. `goldens.test.ts` uses the case's tolerance
+  gates and checks warning-code identity on a different platform; on the same
+  platform it compares bytes even if the Node major differs. The CLI compares
+  bytes first and, if they differ, uses the case's tolerance gates when either
+  platform or Node major differs. Warning comparison in the CLI fallback is
+  limited to the checks enabled by those gates. See `docs/validation.md` for
+  the practical implications.
 - `warningCodes`: sorted unique codes (order-normalized convenience copy).
 - `result`: the canonicalized engine result.
 
@@ -152,18 +153,19 @@ generator and the vitest byte-gate so their output is byte-identical:
 ## Regeneration
 
 ```
-npm run goldens:check     # re-solve every case, byte-compare (CI: goldens.test.ts covers this)
+npm run goldens:check     # re-solve every case; compare bytes or off-environment tolerances
 npm run goldens:gen       # rewrite expected/ — refuses unless a version bumped or a file is missing
 ```
 
 `goldens:gen` (`generate-goldens.mjs --write`) **refuses** to overwrite when the
-fixture's `engine` block still matches the current `CYCLE_ENGINE_VERSION` /
-`E1_ENGINE_VERSION` consts — a numeric change without a version bump is almost
+fixture's `engine` block and applicable per-path provenance versions still
+match the live constants — a numeric change without a version bump is almost
 always an accident. To regenerate on purpose:
 
 1. If you intentionally changed engine numerics, bump `CYCLE_ENGINE_VERSION`
    (`src/engine/cycle/constants.ts`) and/or `E1_ENGINE_VERSION`
-   (`src/engine/plate/channels/couple.ts`) **in the same commit**.
+   (`src/engine/plate/channels/couple.ts`) or the relevant per-path engine
+   version **in the same commit**.
 2. Run `npm run goldens:gen` and review the fixture diff (the gate metadata and
    engine block should change as intended; unexpected numeric churn means a bug).
 3. To overwrite without a version bump (fixture bootstrap or a pure formatting
@@ -176,8 +178,8 @@ same TypeScript. Running `--write` twice is byte-stable.
 
 ## Determinism policy
 
-Truth-backend results are byte-identical per backend. `determinismGuard.test.ts`
-statically forbids `Date.now` / `Math.random` / `navigator.hardwareConcurrency`
-in live code under `src/engine/{cycle,plate,worker,validation}` — the ledger's
-byte-goldens only hold if the solvers and the generator's output path carry no
-runtime non-determinism.
+Truth-backend results are byte-identical within the same environment.
+`determinismGuard.test.ts` checks the engine's cycle, plate, worker, validation
+and coupled directories, `src/engine/format.ts`, and the listed PlateLab
+presentation-math modules for time, randomness, host CPU count and
+locale-dependent formatting. See `docs/validation.md` for details.
