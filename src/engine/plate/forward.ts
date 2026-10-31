@@ -1,3 +1,4 @@
+import { assertWebPlateDiscretization } from './discretization';
 /**
  * Cold-plate forward thermal solver.
  *
@@ -114,6 +115,7 @@ export function runPlateSimForward(
   scTable?: SupercriticalPropTable | null,
   diagnostics?: ForwardPlateDiagnostics,
 ): PlateSimResult {
+  assertWebPlateDiscretization(input.discretization);
   const progress = (pct: number | null, note: string): void => {
     if (onProgress) onProgress(pct, note);
   };

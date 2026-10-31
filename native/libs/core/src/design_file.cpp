@@ -291,6 +291,13 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
   if (data.contains("plate") && data["plate"].is_object()) {
     const auto& p = data["plate"];
     plate.present = true;
+    if (p.contains("discretization")) {
+      try {
+        plate.discretization = nlohmann::json(p["discretization"]).get<DiscretizationSpec>();
+      } catch (const std::exception& e) {
+        return {false, std::string("E16_DISCRETIZATION_INVALID: ") + e.what()};
+      }
+    }
     if (p.contains("material") && p["material"].is_object()) {
       try {
         plate.material = p["material"].get<PlateMaterial>();

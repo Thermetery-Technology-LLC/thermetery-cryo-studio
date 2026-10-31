@@ -18,6 +18,38 @@
 
 namespace cryostudio::ui {
 
+PlateDiscretizationPresentation plateDiscretizationPresentation(
+    const std::optional<cryo::DiscretizationSpec>& spec) {
+  PlateDiscretizationPresentation presentation;
+  if (!spec) return presentation;
+  if (const auto error = cryo::validateDiscretization(*spec)) {
+    presentation.label = "Invalid method policy";
+    presentation.uniformControls = false;
+    presentation.canSolve = false;
+    presentation.notice = *error;
+    return presentation;
+  }
+  if (spec->mode == cryo::DiscretizationMode::Adaptive) {
+    presentation.label = "Adaptive (unavailable)";
+    presentation.uniformControls = false;
+    presentation.canSolve = false;
+    presentation.notice = "Adaptive solving is not available in this build. The policy is saved for development; "
+                          "use Uniform/manual to run this design.";
+  }
+  return presentation;
+}
+
+bool applyPlateDiscretizationMode(cryo::app::PlateLabState& plate, cryo::DiscretizationMode mode) {
+  const auto current = plate.discretization ? plate.discretization->mode : cryo::DiscretizationMode::Uniform;
+  if (current == mode) return false;
+  cryo::DiscretizationSpec next = plate.discretization.value_or(cryo::DiscretizationSpec{});
+  next.mode = mode;
+  if (mode == cryo::DiscretizationMode::Adaptive && !next.adaptive)
+    next.adaptive = cryo::AdaptiveDiscretizationPolicy{};
+  plate.discretization = std::move(next);
+  return true;
+}
+
 namespace {
 bool sameJsNumber(double a, double b) {
   if (std::isnan(a) && std::isnan(b)) return true;

@@ -50,6 +50,8 @@ export interface ParsedPlateSection {
    * (pre-E9 designs stay byte-identical).
    */
   transientRaw?: unknown;
+  /** E16: preserve authored discretization, including future or malformed requests. */
+  discretizationRaw?: unknown;
   /**
    * E13 (D-E13-19): the OPAQUE `plate.sourceBodies` / `plate.interfaces` / `plate.loop` subtrees
    * (3-D heat-source bodies, their contact interfaces, and the loop-of-plates card — all authored
@@ -501,6 +503,7 @@ export function parseDesignFile(json: string): ParseDesignResult {
       // E9/α (D-E9-7): capture the `transient` subtree VERBATIM (JSON.parse preserves key order;
       // the web never touches it). Present-IFF the key existed, so an absent block stays absent.
       transientRaw: 'transient' in plateObject ? plateObject.transient : undefined,
+      discretizationRaw: 'discretization' in plateObject ? plateObject.discretization : undefined,
       // E13 (D-E13-19): the three native-only blocks, captured VERBATIM under the same
       // present-IFF-the-key-existed rule (an absent block stays absent; the web never reads them).
       sourceBodiesRaw: 'sourceBodies' in plateObject ? plateObject.sourceBodies : undefined,
@@ -564,6 +567,7 @@ export interface DesignSavePlate {
    * the native writer's key position (after `ihsBlock`); `undefined` ⇒ no key (byte-identical).
    */
   transientRaw?: PlateInputState['transientRaw'];
+  discretizationRaw?: PlateInputState['discretizationRaw'];
   /**
    * E13 (D-E13-19): the opaque native `sourceBodies` / `interfaces` / `loop` subtrees preserved
    * through a load. Re-emitted at the native app's writer key positions (after
@@ -628,6 +632,7 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
         // position (right after `ihsBlock`, before the cap overrides). `undefined` is dropped by
         // JSON.stringify ⇒ pre-E9 designs stay byte-identical. The web NEVER interprets this.
         transient: snapshot.plate.transientRaw,
+        discretization: snapshot.plate.discretizationRaw,
         // D-V4-2: present-IFF an override is set — undefined is dropped by JSON.stringify, so
         // pre-V4 designs (and any design leaving the default cap) stay byte-identical.
         maxTotalCells: snapshot.plate.maxTotalCells,

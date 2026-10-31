@@ -67,6 +67,7 @@
 //       audit; probe count/order change, so the goldens regenerate again under this version.
 // ============================================================================================
 #include "cryo/coupled/coupled.hpp"
+#include "cryo/plate/simulate.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -887,6 +888,7 @@ cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, RunCache& 
 cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& rawProps,
                                      cc::ConductionBackend* backend, const ProgressFn& onProgress,
                                      cryo::PropsAPI* auxProps) {
+  if (auto refusal = cryo::plate::plateDiscretizationRefusal(args.input)) return std::move(*refusal);
   // Run-scoped props memo (byte-safe: makeCachedProps is purely functional, exact-float keys) —
   // the TS twin shadows its `props` parameter the same way. solveSystem re-wraps per solve, but
   // THIS wrapper spans the whole two-stage search: the ~48 cycle solves and ~19 table builds of

@@ -127,6 +127,12 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
                                cc::ConductionBackend* be, int threadCount) {
   MarchContext ctx;
   const cryo::PlateSimInput& pin = input.plate;
+  if (auto refusal = simprep::discretizationRefusal(pin)) {
+    ctx.refused = true;
+    ctx.error = refusal->error.value_or("Discretization refused");
+    ctx.refusal = std::move(*refusal);
+    return ctx;
+  }
 
   // --- schedule (validates spec + profiles, grid-independent caps) -------------------------
   ctx.schedule = buildTransientSchedule(input, spec);
@@ -454,6 +460,13 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
                              const PoolDynamics* poolDyn) {
   TransientResult R;
   R.peakTjK = qnan();
+  if (auto refusal = simprep::discretizationRefusal(input.plate)) {
+    R.ok = false;
+    R.error = refusal->error;
+    R.warnings = refusal->warnings;
+    R.lastStep = std::move(*refusal);
+    return R;
+  }
 
   // Conduction engine: caller-supplied, else a fresh CPU-f64 backend (the simulatePlate rule).
   std::unique_ptr<cc::ConductionBackend> owned;

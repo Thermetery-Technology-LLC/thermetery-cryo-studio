@@ -29,6 +29,8 @@
 // ============================================================================================
 #pragma once
 
+#include "cryo/discretization.hpp"
+
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -1300,6 +1302,7 @@ struct InterfaceSpec {
 };
 
 struct PlateSimInput {
+  std::optional<DiscretizationSpec> discretization;
   TriangleMesh mesh;
   double voxelSize{0};  ///< Voxel edge length, m (uniform).
   PlateMaterial material;

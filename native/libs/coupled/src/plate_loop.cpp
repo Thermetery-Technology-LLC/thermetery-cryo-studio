@@ -506,11 +506,25 @@ cryo::PlateLoopResult LoopRun::execute() {
 
 }  // namespace
 
+std::optional<cryo::PlateLoopResult> plateLoopDiscretizationRefusal(const cryo::PlateLoopSpec& spec) {
+  for (const auto& branch : spec.branches) for (const auto& station : branch.stations) {
+    if (auto refusal = cryo::plate::plateDiscretizationRefusal(station.input)) {
+      cryo::PlateLoopResult result{};
+      result.ok = false;
+      result.error = refusal->error;
+      result.warnings = std::move(refusal->warnings);
+      return result;
+    }
+  }
+  return std::nullopt;
+}
+
 cryo::PlateLoopResult runPlateLoopWith(const cryo::PlateLoopSpec& spec,
                                        const cryo::PlateLoopTables& tables,
                                        const PlateLoopStationEvaluator& evaluate,
                                        const PlateLoopProgressFn& onProgress,
                                        const PlateLoopCancelFn& shouldCancel) {
+  if (auto refusal = plateLoopDiscretizationRefusal(spec)) return std::move(*refusal);
   // E15/M1 (D-E15-1): a secondary block routes to the closure driver (secondary_loop.cpp),
   // which calls back here on an inner spec with `secondary` reset. Absent ⇒ the shipped path.
   if (spec.secondary.has_value()) {

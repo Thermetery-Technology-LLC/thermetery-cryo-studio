@@ -25,6 +25,25 @@ void check(bool condition, const char* message) {
 }  // namespace
 
 int main() {
+  {  // E16: the comparison seam cannot hide a method/policy mismatch.
+    cryo::PlateSimInput input;
+    const auto legacy = cryostudio::canonicalPlateInputJson(input);
+    check(!legacy.contains("discretization"), "E16: legacy canonical input omits policy");
+    input.discretization = cryo::DiscretizationSpec{};
+    const auto uniform = cryostudio::canonicalPlateInputJson(input);
+    check(uniform["discretization"] == nlohmann::json({{"version", 1}, {"mode", "uniform"}}),
+          "E16: canonical input exposes explicit Uniform");
+    input.discretization->mode = cryo::DiscretizationMode::Adaptive;
+    input.discretization->adaptive = cryo::AdaptiveDiscretizationPolicy{};
+    const auto adaptive = cryostudio::canonicalPlateInputJson(input);
+    check(adaptive["discretization"]["mode"] == "adaptive" &&
+          adaptive["discretization"]["adaptive"]["maxCells"] == 600000 &&
+          adaptive["discretization"]["adaptive"]["minCellSize"] == 0.00025,
+          "E16: canonical input exposes complete SI Adaptive policy");
+    input.discretization.reset();
+    check(cryostudio::canonicalPlateInputJson(input) == legacy,
+          "E16: removing optional policy restores complete legacy canonical input");
+  }
   {
     cryo::PlateSimInput input;
     const nlohmann::json json = cryostudio::canonicalPlateInputJson(input);

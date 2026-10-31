@@ -18,6 +18,7 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
   nlohmann::json json;
   json["mesh"] = {{"positions", input.mesh.positions}};
   json["voxelSize"] = input.voxelSize;
+  if (input.discretization) json["discretization"] = *input.discretization;
   json["material"] = input.material;
   json["hCoolant"] = input.hCoolant;
   json["Tcoolant"] = input.Tcoolant;

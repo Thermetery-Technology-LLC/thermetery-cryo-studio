@@ -1008,6 +1008,7 @@ cryo::PlateLoopResult runSecondaryLoopWith(const cryo::PlateLoopSpec& spec,
                                            const PlateLoopProgressFn& onProgress,
                                            const PlateLoopCancelFn& shouldCancel,
                                            const CycleSinkEvaluator& cycleSink) {
+  if (auto refusal = plateLoopDiscretizationRefusal(spec)) return std::move(*refusal);
   if (!spec.secondary.has_value()) {
     // Not a secondary spec: the shipped orchestration (the dispatch in plate_loop.cpp is the
     // production door; this arm only keeps the function total).
@@ -1186,6 +1187,7 @@ cryo::PlateLoopResult runSecondaryLoop(const cryo::PlateLoopSpec& spec,
                                        cryo::conduction::ConductionBackend* backend,
                                        const PlateLoopProgressFn& onProgress,
                                        const PlateLoopCancelFn& shouldCancel) {
+  if (auto refusal = plateLoopDiscretizationRefusal(spec)) return std::move(*refusal);
   // E15/M3 (D-E15-10): the exactly-one-absorber rule — a cold loop that compiles to a DX cold
   // plate (imposedLoad) cannot be the loop's sink. Refused HERE, before any table read or solve
   // (`secondary` absent, plateSolves 0).

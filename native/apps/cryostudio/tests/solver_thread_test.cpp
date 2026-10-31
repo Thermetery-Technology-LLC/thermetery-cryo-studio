@@ -35,6 +35,63 @@ void check(bool condition, const char* message) {
 }
 
 #ifdef CRYO_HAVE_COOLPROP
+// Unsupported methods must be rejected without even asking a property backend a question.
+struct CountingDiscretizationProps final : cryo::PropsAPI {
+  int calls{0};
+  double props(const std::string&, const std::string&, double, const std::string&, double,
+               const std::string&) override { ++calls; return 0; }
+  double TdewAtP(const std::string&, double) override { ++calls; return 0; }
+  double TbubbleAtP(const std::string&, double) override { ++calls; return 0; }
+  double PdewAtT(const std::string&, double) override { ++calls; return 0; }
+  double PbubbleAtT(const std::string&, double) override { ++calls; return 0; }
+  double Tcrit(const std::string&) override { ++calls; return 0; }
+  double Pcrit(const std::string&) override { ++calls; return 0; }
+  double Tmin(const std::string&) override { ++calls; return 0; }
+  double Pmin(const std::string&) override { ++calls; return 0; }
+  cryo::SaturationDome saturationDome(const std::string&, int) override { ++calls; return {}; }
+  std::vector<cryo::FluidInfo> fluids() override { ++calls; return {}; }
+};
+void checkDiscretizationBeforeProperties() {
+  CountingDiscretizationProps props;
+  cryo::PlateSimInput input;
+  cryo::DiscretizationSpec method;
+  method.mode = cryo::DiscretizationMode::Adaptive;
+  method.adaptive = cryo::AdaptiveDiscretizationPolicy{};
+  input.discretization = method;
+  input.channels = cryo::ChannelFlowSpec{};
+  for (const auto phase : {cryo::ChannelPhase::TwoPhase, cryo::ChannelPhase::SinglePhase,
+                           cryo::ChannelPhase::Supercritical}) {
+    input.channels->phase = phase;
+    auto prep = cryostudio::preparePlateRun(props, input);
+    check(props.calls == 0 && !prep.table && !prep.liquidTable && !prep.scTable &&
+          prep.input.discretization && prep.warnings.size() == 1 &&
+          prep.warnings[0].code == "E16_ADAPTIVE_UNAVAILABLE",
+          "E16: all channel phase preps refuse adaptive before any property query");
+  }
+  input.channels.reset();
+  input.wettedMode = cryo::WettedMode::FloodedPool;
+  input.flooded = cryo::FloodedPoolSpec{};
+  auto pool = cryostudio::preparePlateRun(props, input);
+  check(props.calls == 0 && pool.warnings.size() == 1 &&
+        pool.warnings[0].code == "E16_ADAPTIVE_UNAVAILABLE",
+        "E16: flooded pool preparation refuses before property queries");
+  input.discretization->version = 2;
+  auto invalid = cryostudio::preparePlateRun(props, input);
+  check(props.calls == 0 && invalid.warnings.size() == 1 &&
+        invalid.warnings[0].code == "E16_DISCRETIZATION_INVALID",
+        "E16: invalid policy refusal precedes property queries");
+  input.discretization = method;
+  cryo::PlateLoopSpec loop;
+  cryo::PlateLoopBranchSpec branch;
+  branch.id = "branch";
+  branch.stations.push_back({"station", input});
+  loop.branches.push_back(branch);
+  auto loopPrep = cryostudio::preparePlateLoopRun(props, loop);
+  check(!loopPrep.ok && props.calls == 0 && loopPrep.warnings.size() == 1 &&
+        loopPrep.warnings[0].code == "E16_ADAPTIVE_UNAVAILABLE",
+        "E16: loop station method is checked before loop table preparation");
+}
+
 // The E7ζ supercritical (sCO2) sample input the golden case uses (R744 @ 8 MPa, 305 K, 0.015 kg/s,
 // 900 W), parameterized by the operating pressure so the refusal path can pass a sub-Pcrit value.
 cryo::PlateSimInput supercriticalSampleInput(double inletPressure) {
@@ -1372,6 +1429,7 @@ int main() {
   checkTransientMailbox();  // E9/α — the transient run + scrub mailbox transport (COOLPROP-free)
 
 #ifdef CRYO_HAVE_COOLPROP
+  checkDiscretizationBeforeProperties();
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
   checkCoolantPrepAndRemap();   // E15/M0 — the authored-fluid prep + the dome-less warning remap

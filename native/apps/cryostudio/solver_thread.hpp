@@ -154,7 +154,8 @@ SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
 //     TwoPhase ⇒ prepareChannelsRun (the two-phase SatTable).
 //   * otherwise ⇒ prepareFloodedRun (the pool SatTable; pass-through when not a resolved pool).
 // The result carries WHICHEVER table the phase produced; the caller passes all three slots into
-// simulatePlate (at most one is engaged). NEVER throws.
+// simulatePlate (at most one is engaged). Invalid/unavailable discretization refuses before
+// property queries with an E16 critical warning; the caller returns that refusal. NEVER throws.
 struct PlatePrepResult {
   cryo::PlateSimInput input;
   std::optional<cryo::SatTable> table;                  ///< two-phase / flooded path.
@@ -183,7 +184,8 @@ void remapCoolantWarnings(const PlatePrepResult& prep, std::vector<cryo::SimWarn
 //   * SinglePhase ⇒ buildAppLiquidPropTable over [T_in, T_in + max(10, 1.5·ΔT_est)] where the
 //     ΔT estimate is widened by the BRANCH COUNT (at the equal split the whole longest chain
 //     must fit the table, not one plate's rise), then inlet.enthalpy = table->h.front().
-// Every refusal is a critical LOOP_TABLE_MISSING with ok = false. NEVER throws.
+// Property refusal is critical LOOP_TABLE_MISSING; method/schema refusal uses an E16 critical
+// warning before querying props. Every refusal sets ok = false. NEVER throws.
 struct PlateLoopPrepResult {
   cryo::PlateLoopSpec spec;                  ///< inlet.enthalpy resolved; stations untouched.
   cryo::PlateLoopTables tables;

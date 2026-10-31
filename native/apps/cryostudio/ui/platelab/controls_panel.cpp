@@ -379,6 +379,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   PlateControlIntent controlIntent;
   bool runRequested = false;
   bool inputChanged = false;
+  std::optional<cryo::DiscretizationMode> discretizationMode;
   // E14 (D-E14-24) voxel-size advisor, drained in the epilogue with every other edit.
   std::optional<double> voxelAdvisorApply;
   bool voxelAdvisorDismiss = false;
@@ -921,6 +922,28 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     }
   }
 
+  // ---- Physical discretization (E16 early workflow; new designs remain legacy Uniform) ----
+  const PlateDiscretizationPresentation discretization = plateDiscretizationPresentation(plate.discretization);
+  mutedText("Discretization");
+  ImGui::PushID("plate-discretization");
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  if (ImGui::BeginCombo("##mode", discretization.label)) {
+    if (ImGui::Selectable("Uniform/manual", discretization.uniformControls))
+      discretizationMode = cryo::DiscretizationMode::Uniform;
+    if (ImGui::Selectable("Adaptive (unavailable)", !discretization.uniformControls))
+      discretizationMode = cryo::DiscretizationMode::Adaptive;
+    ImGui::EndCombo();
+  }
+  if (discretization.notice) {
+    warnText(*discretization.notice);
+    if (ImGui::Button("Use Uniform/manual")) discretizationMode = cryo::DiscretizationMode::Uniform;
+    hintText("Retained manual voxel size: " + std::to_string(cryo::app::toMm(plate.voxelSize)) + " mm");
+    hintText("No adaptive mesh, temperature field or resolution estimate is produced in this build.");
+  }
+  ImGui::PopID();
+
+  // Uniform controls never act as an adaptive accuracy/budget control.
+  if (discretization.uniformControls) {
   // ---- Voxel size ----
   {
     mutedText("Voxel size");
@@ -1010,6 +1033,8 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     hintText("Solid cells are the linear solver's unknowns.");
     hintText("The GPU backend handles large solid counts best.");
   }
+
+  }  // Uniform/manual resolution controls
 
   // ---- Conduction engine (native-only session toggle — ShellState::plateGpuEngine) ----
   // No web twin (mirror discipline retired 2026-08-04; the web engine has no GPU lane). The
@@ -1104,7 +1129,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
   // ---- Run button + progress ----
   {
-    const bool canRun = plate.mesh != nullptr &&
+    const bool canRun = discretization.canSolve && plate.mesh != nullptr &&
                         st.workerStatus() == cryo::app::WorkerStatus::Ready && !plate.running;
     if (!canRun) ImGui::BeginDisabled();
     if (ImGui::Button(plate.running ? "Solving…" : "Run plate sim",
@@ -1142,6 +1167,10 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     inputChanged = true;
   }
 
+  // Mode selection joins the panel's ordinary history transaction after field drafts commit.
+  const bool methodChanged = discretizationMode && applyPlateDiscretizationMode(plate, *discretizationMode);
+  inputChanged = methodChanged || inputChanged;
+
   // Reduce against the post-blur state, then publish one semantic transaction for both cards.
   const PlateControlTransition transition =
       reducePlateControlIntent(plateControlSnapshot(plate), controlIntent);
@@ -1150,7 +1179,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   // Dismissal keys off the POST-transaction revision, so dismissing on a frame that also
   // committed an edit still hides the offer until the NEXT edit.
   if (voxelAdvisorDismiss) ui.voxelAdvisorDismissedRevision = st.plateInputRevision;
-  if (transition.structureChanged)
+  if (transition.structureChanged || methodChanged)
     invalidatePlateDraftDomain(ui, PlateDraftDomain::Controls);
   if (runRequested) actions.runPlate();
 }

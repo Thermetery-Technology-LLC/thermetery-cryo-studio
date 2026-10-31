@@ -586,12 +586,17 @@ cryo::PlateSimResult simulatePlateForward(
 
 }  // namespace
 
+std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::PlateSimInput& input) {
+  return simprep::discretizationRefusal(input);
+}
+
 cryo::PlateSimResult simulatePlate(
     const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
     cc::ConductionBackend* backend,
     const std::function<void(std::optional<double>, const std::string&)>& onProgress,
     const std::optional<cryo::LiquidPropTable>& liquidTable,
     const std::optional<cryo::SupercriticalPropTable>& scTable) {
+  if (auto refusal = plateDiscretizationRefusal(input)) return std::move(*refusal);
   if (!input.solveFor.has_value())
     return simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable);
   const cryo::SolveForSpec& spec = *input.solveFor;

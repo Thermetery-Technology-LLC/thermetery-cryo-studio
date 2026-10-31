@@ -315,6 +315,8 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // default emits none of them (absent ⇒ byte-identical). The two FREEZE codes are registered
       // here at M0 (D-E15-3 names them for the M1 loop guard; BELOW_FREEZE already fires at the
       // single-phase prep when the inlet sits at or below the table's freezing point).
+      {"E16_DISCRETIZATION_INVALID", {kCrit}, "native discretization validation"},
+      {"E16_ADAPTIVE_UNAVAILABLE", {kCrit}, "native adaptive capability guard"},
       {"COOLANT_TABLE_CEILING", {kWarn}, "native solver_thread.cpp"},          // dome-less table: wall above the validity ceiling (replaces SP_BOILING_ONSET)
       {"COOLANT_FREEZE_MARGIN", {kWarn}, "native coupled/secondary_loop.cpp"}, // E15/M1: the coldest loop state within 5 K of freezeT
       {"COOLANT_BELOW_FREEZE", {kCrit}, "native solver_thread.cpp"},           // inlet (prep) / setpoint or coldest loop state (secondary_loop.cpp) at or below freezeT: refuse

@@ -608,6 +608,7 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   // emits NO key, so every pre-E12β design is byte-identical.
   if (p.jet.has_value()) j["jet"] = jetToOjson(*p.jet);
   j["voxelSize"] = p.voxelSize;
+  if (p.discretization) j["discretization"] = nlohmann::json(*p.discretization);
   j["load"] = loadMapToOjson(p.load);
   // E9/α (D-E9-7): per-source power profiles ride each LABELED load source's `powerProfile`,
   // appended after that source's existing keys (byte-position-stable; the web preserves it raw via
@@ -875,6 +876,7 @@ void copyPlateAuthoring(PlateLabState& target, const PlateLabState& source) {
   CRYO_COPY_PLATE_FIELD(material); CRYO_COPY_PLATE_FIELD(hCoolant);
   CRYO_COPY_PLATE_FIELD(tcoolantMode); CRYO_COPY_PLATE_FIELD(tcoolantManual);
   CRYO_COPY_PLATE_FIELD(wettedMode); CRYO_COPY_PLATE_FIELD(voxelSize);
+  CRYO_COPY_PLATE_FIELD(discretization);
   CRYO_COPY_PLATE_FIELD(load); CRYO_COPY_PLATE_FIELD(expectedMeshName);
   CRYO_COPY_PLATE_FIELD(channels); CRYO_COPY_PLATE_FIELD(floodLevel);
   CRYO_COPY_PLATE_FIELD(floodVaporH); CRYO_COPY_PLATE_FIELD(jet);
@@ -1636,6 +1638,7 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
                      preset->wbChX1, preset->wbChZ0, preset->wbChZ1)),
                  preset->meshName);
   }
+  plate.discretization.reset();  // presets are legacy Uniform, like the web preset adoption
   plate.material = preset->material;
   plate.wettedMode = preset->wettedMode;
   plate.load = preset->load;
@@ -2044,6 +2047,7 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   PlateSimInput in;
   in.mesh = *plate.mesh;
   in.voxelSize = plate.voxelSize;
+  in.discretization = plate.discretization;
   in.material = plate.material;
   in.hCoolant = plate.hCoolant;
   in.Tcoolant = effectiveTcoolant();
@@ -3032,6 +3036,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // would silently override an adiabatic design with stale session state (web parity).
   plate.floodVaporH = pv.floodVaporH.value_or(0.0);
   if (pv.voxelSize.has_value()) plate.voxelSize = *pv.voxelSize;
+  plate.discretization = pv.discretization;  // absence clears stale adaptive state
   if (pv.load.has_value()) plate.load = *pv.load;
   // E8/α (D-E8-8): ihsBlock is a MODELED optional — the load is authoritative both ways (a
   // design without a slab CLEARS a stale one, mirror of the web designAdoption explicit assign).

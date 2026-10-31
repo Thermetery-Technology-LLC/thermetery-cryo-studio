@@ -5234,6 +5234,108 @@ void coolantFluidRoundTrips() {
 }
 
 
+void discretizationRoundTrips() {
+  AppState state;
+  state.loadPlateDesignPreset("waterblock");
+  const std::string legacy = state.serializeDesign();
+  check(!nlohmann::json::parse(legacy)["plate"].contains("discretization"),
+        "E16: legacy serialization has no discretization key");
+  check(state.plateInput() && !state.plateInput()->discretization,
+        "E16: absent-mode input stays legacy uniform");
+  const double manualSize = state.plate.voxelSize;
+  DiscretizationSpec adaptive;
+  adaptive.mode = DiscretizationMode::Adaptive;
+  adaptive.adaptive = AdaptiveDiscretizationPolicy{};
+  state.beginPlateEdit();
+  state.plate.discretization = adaptive;
+  state.markPlateInputChanged();
+  check(state.commitPlateEdit(), "E16: changing method is an undoable physical edit");
+  check(state.plateInput() && state.plateInput()->discretization &&
+            state.plateInput()->discretization->mode == DiscretizationMode::Adaptive,
+        "E16: app input carries adaptive without substituting uniform");
+  check(state.undoPlateEdit() && !state.plate.discretization && state.plate.voxelSize == manualSize,
+        "E16: undo restores absent policy and manual voxel size");
+  check(state.redoPlateEdit() && state.plate.discretization &&
+            state.plate.discretization->mode == DiscretizationMode::Adaptive,
+        "E16: redo restores adaptive policy");
+  auto document = nlohmann::json::parse(state.serializeDesign());
+  check(document["plate"]["discretization"]["adaptive"] == nlohmann::json({
+      {"minCellSize", 0.00025}, {"maxCellSize", 0.004}, {"maxCells", 600000},
+      {"maxRefinementPasses", 4}, {"temperatureTolerance", 0.2}}),
+      "E16: defaults persist explicitly in SI");
+  document["plate"]["discretization"]["extension"] = {{"future", 17}};
+  document["plate"]["discretization"]["adaptive"]["vendorBudget"] = 123;
+  document["plate"]["unknownSibling"] = "retained";
+  AppState reopened;
+  check(reopened.loadDesign(document.dump()).ok && reopened.plate.discretization &&
+            reopened.plate.discretization->adaptive->temperatureTolerance == 0.2 &&
+            reopened.plate.voxelSize == manualSize,
+        "E16: adaptive save/reopen retains manual resolution");
+  reopened.plate.discretization->adaptive->temperatureTolerance = 0.1;
+  auto patched = nlohmann::json::parse(reopened.serializeDesign());
+  check(patched["plate"]["discretization"]["extension"]["future"] == 17 &&
+            patched["plate"]["discretization"]["adaptive"]["vendorBudget"] == 123 &&
+            patched["plate"]["unknownSibling"] == "retained" &&
+            patched["plate"]["discretization"]["adaptive"]["temperatureTolerance"] == 0.1,
+        "E16: owned edits preserve foreign policy and plate siblings");
+  reopened.plate.discretization->mode = DiscretizationMode::Uniform;
+  const auto uniformText = reopened.serializeDesign();
+  check(reopened.loadDesign(uniformText).ok && reopened.plate.discretization &&
+            reopened.plate.discretization->mode == DiscretizationMode::Uniform &&
+            reopened.plate.discretization->adaptive && reopened.plate.voxelSize == manualSize,
+        "E16: explicit uniform retains inactive policy and manual resolution");
+  check(reopened.loadDesign(legacy).ok && !reopened.plate.discretization,
+        "E16: legacy open authoritatively clears a previous adaptive policy");
+  DesignFile df;
+  check(df.open(document.dump()).ok, "E16: core opens adaptive design");
+  auto lowered = cryo::plate::lowerDesign(df);
+  check(lowered.ok && lowered.input.discretization &&
+            lowered.input.discretization->mode == DiscretizationMode::Adaptive &&
+            lowered.input.voxelSize == manualSize && lowered.input.mesh.positions == state.plate.mesh->positions,
+        "E16: standalone lowering shares app policy, manual resolution and embedded mesh", lowered.error);
+  const auto validPolicy = document["plate"]["discretization"];
+  std::vector<nlohmann::json> malformed = {nullptr, 7, "adaptive", nlohmann::json::array(),
+      nlohmann::json::object(), {{"version", 2}, {"mode", "uniform"}},
+      {{"version", 4294967297ULL}, {"mode", "uniform"}},
+      {{"version", 1.5}, {"mode", "uniform"}}, {{"version", 1}, {"mode", "future"}},
+      {{"version", 1}, {"mode", "adaptive"}},
+      {{"version", 1}, {"mode", "uniform"}, {"adaptive", nullptr}}};
+  auto bad = validPolicy;
+  for (const char* key : {"minCellSize", "maxCellSize", "maxCells", "maxRefinementPasses", "temperatureTolerance"}) {
+    bad = validPolicy; bad["adaptive"].erase(key); malformed.push_back(bad);
+    bad = validPolicy; bad["adaptive"][key] = 0; malformed.push_back(bad);
+    bad = validPolicy; bad["adaptive"][key] = -1; malformed.push_back(bad);
+    bad = validPolicy; bad["adaptive"][key] = "1"; malformed.push_back(bad);
+  }
+  bad = validPolicy; bad["adaptive"]["maxCells"] = 1.5; malformed.push_back(bad);
+  bad = validPolicy; bad["adaptive"]["maxCells"] = 18446744073709551615ULL; malformed.push_back(bad);
+  bad = validPolicy; bad["adaptive"]["maxRefinementPasses"] = 4.1; malformed.push_back(bad);
+  bad = validPolicy; bad["adaptive"]["minCellSize"] = 0.005; malformed.push_back(bad);
+  for (const auto& policy : malformed) {
+    auto invalid = document;
+    invalid["plate"]["discretization"] = policy;
+    DesignFile refused;
+    const auto result = refused.open(invalid.dump());
+    check(!result.ok && result.error.find("E16_DISCRETIZATION_INVALID") != std::string::npos,
+          "E16: malformed/future policy refuses core open", policy.dump());
+    const auto previous = state.serializeDesign();
+    check(!state.loadDesign(invalid.dump()).ok && state.serializeDesign() == previous,
+          "E16: invalid document open is atomic", policy.dump());
+    df.mutableDocument()["plate"]["discretization"] = policy;
+    const auto refusedLower = cryo::plate::lowerDesign(df);
+    check(!refusedLower.ok && refusedLower.error.find("E16_DISCRETIZATION_INVALID") != std::string::npos,
+          "E16: lowering refuses policy patched after open", policy.dump());
+  }
+  DiscretizationSpec invalidTyped = adaptive;
+  invalidTyped.adaptive->minCellSize = std::numeric_limits<double>::quiet_NaN();
+  check(validateDiscretization(invalidTyped).has_value(), "E16: typed nonfinite policy refuses validation");
+  state.plate.discretization = adaptive;
+  state.loadPlateDesignPreset("waterblock");
+  check(!state.plate.discretization &&
+        !nlohmann::json::parse(state.serializeDesign())["plate"].contains("discretization"),
+        "E16: preset adoption clears an old adaptive policy to legacy Uniform");
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -5265,6 +5367,7 @@ void run() {
   bathLoopEmitAndCoercion();
   supercriticalPhaseRoundTrips();
   coolantFluidRoundTrips();  // E15/M0
+  discretizationRoundTrips();
   meshImportDerivation();
   workshopSectionCoupling(designsDir);
   plateLoopPersistence();

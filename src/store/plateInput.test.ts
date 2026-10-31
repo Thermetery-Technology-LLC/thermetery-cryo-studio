@@ -965,3 +965,12 @@ describe('selectEffectiveFloodedSpec — E12beta jet lowering (D-E12-3)', () => 
     });
   });
 });
+
+
+it('E16 lowers raw discretization iff authored, preserving malformed content for refusal', () => {
+  const absent = derivePlateInput(makeState())!;
+  expect(absent).not.toHaveProperty('discretization');
+  for (const raw of [null, { version: 1, mode: 'uniform' }, { version: 2, mode: 'future' }]) {
+    expect(derivePlateInput(makeState({ plate: { discretizationRaw: raw } }))!.discretization).toBe(raw);
+  }
+});

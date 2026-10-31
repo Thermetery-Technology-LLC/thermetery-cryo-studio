@@ -412,3 +412,15 @@ describe('planDesignAdoption', () => {
     expect(cleared.appPatch.plate.jet).toBeUndefined();
   });
 });
+
+
+it('E16 load replaces raw discretization and clears it for a legacy design', () => {
+  const parsed = design();
+  const raw = { version: 1, mode: 'adaptive', future: ['preserved'] };
+  parsed.plate.discretizationRaw = raw;
+  const context = { ambient: { T: 298, relHumidity: 0.5 }, plate: plate() };
+  const adopted = planDesignAdoption(parsed, context).appPatch.plate;
+  expect(adopted.discretizationRaw).toEqual(raw);
+  const legacy = planDesignAdoption(design(), { ...context, plate: adopted }).appPatch.plate;
+  expect(legacy.discretizationRaw).toBeUndefined();
+});

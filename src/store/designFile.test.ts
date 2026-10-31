@@ -1583,3 +1583,30 @@ describe('E7δ.0 single-phase + ε.4 loop channel-UI persistence (design v5, add
     expect(source.tec).toEqual(tec);
   });
 });
+
+
+describe('E16 discretization preservation', () => {
+  it.each([
+    null, [], 'future',
+    { version: 1, mode: 'uniform' },
+    { version: 1, mode: 'adaptive', adaptive: { minCellSize: 0.0002, maxCellSize: 0.004,
+      maxCells: 600000, maxRefinementPasses: 4, temperatureTolerance: 0.2 }, future: { keep: [1, 2] } },
+    { version: 12, mode: 'future', unknown: true },
+  ])('preserves raw authored content %j without normalizing it', (raw) => {
+    const loaded = parsed(designJson({ plate: { discretization: raw } }));
+    expect(loaded.plate.discretizationRaw).toEqual(raw);
+    const snapshot = saveSnapshot();
+    snapshot.plate.discretizationRaw = loaded.plate.discretizationRaw;
+    const saved = serializeDesignFile(snapshot);
+    expect(JSON.parse(saved).plate.discretization).toEqual(raw);
+    expect(parsed(saved).plate.discretizationRaw).toEqual(raw);
+  });
+
+  it('absent raw block keeps the exact legacy save bytes', () => {
+    const snapshot = saveSnapshot();
+    const legacy = serializeDesignFile(snapshot);
+    snapshot.plate.discretizationRaw = undefined;
+    expect(serializeDesignFile(snapshot)).toBe(legacy);
+    expect(JSON.parse(legacy).plate).not.toHaveProperty('discretization');
+  });
+});

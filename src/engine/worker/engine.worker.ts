@@ -2,6 +2,7 @@
 /**
  * Engine worker: owns CoolProp WASM, runs cycle and plate solves off the main thread.
  */
+import { assertWebPlateDiscretization } from '../plate/discretization';
 import { getProps } from '../props';
 import { solveSystem } from '../cycle';
 import { assertNever, runPlateSim } from '../plate';
@@ -39,6 +40,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break;
       }
       case 'runPlate': {
+        assertWebPlateDiscretization(req.input.discretization);
         if (!props) props = await getProps();
         // Prep the property source per path: E7β single-phase channels ⇒ a LiquidPropTable
         // (Water, keyed on T); E1 two-phase channels ⇒ the SatTable; bath ⇒ the nucleatePool
@@ -100,6 +102,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break;
       }
       case 'runCoupledPlate': {
+        assertWebPlateDiscretization(req.input.discretization);
         if (!props) props = await getProps();
         // v0.5 coupled solve-for-power (D-V5-1): the module owns the whole pipeline — per-candidate
         // cycle re-solve + EOS SatTable build + forward E4 plate solve — using the worker's props.

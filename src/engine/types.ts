@@ -816,6 +816,8 @@ export interface IhsBlockSpec {
 }
 
 export interface PlateSimInput {
+  /** E16: raw authored method; unsupported requests refuse before uniform preparation. */
+  discretization?: unknown;
   mesh: TriangleMesh;
   /** Voxel edge length, m (uniform). */
   voxelSize: number;

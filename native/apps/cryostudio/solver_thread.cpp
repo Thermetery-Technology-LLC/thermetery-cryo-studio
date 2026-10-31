@@ -499,6 +499,11 @@ SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
 PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input,
                                 const cryo::CoolantFluidSpec* fluid) {
   PlatePrepResult out;
+  if (auto refusal = cryo::plate::plateDiscretizationRefusal(input)) {
+    out.input = input;
+    out.warnings = std::move(refusal->warnings);
+    return out;
+  }
   if (input.channels.has_value()) {
     // EXHAUSTIVE phase switch (no default, -Werror=switch): a future ChannelPhase fails to compile
     // here rather than silently taking the two-phase branch (the review contracts#1 fix — the
@@ -558,11 +563,24 @@ namespace {
 const char* const kLoopTableMissing = "LOOP_TABLE_MISSING";
 }  // namespace
 
+namespace {
+std::optional<cryo::PlateSimResult> loopDiscretizationRefusal(const cryo::PlateLoopSpec& spec) {
+  for (const auto& branch : spec.branches) for (const auto& station : branch.stations)
+    if (auto refusal = cryo::plate::plateDiscretizationRefusal(station.input)) return refusal;
+  return std::nullopt;
+}
+}  // namespace
+
 // E13/P2 (D-E13-14) — see solver_thread.hpp. NEVER throws.
 PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::PlateLoopSpec& spec,
                                         const cryo::SystemSpec* cycleSpec) {
   PlateLoopPrepResult out;
   out.spec = spec;
+  if (auto refusal = loopDiscretizationRefusal(spec)) {
+    out.ok = false;
+    out.warnings = std::move(refusal->warnings);
+    return out;
+  }
   const auto refuse = [&out](const std::string& message) {
     out.ok = false;
     out.warnings.push_back({kLoopTableMissing, cryo::WarningSeverity::Critical, message});
@@ -1415,7 +1433,9 @@ void SolverThread::run() {
           (autoJob.wettedMode == cryo::WettedMode::FloodedPool && autoJob.flooded.has_value()) ||
           needsBathPrep;
       std::shared_ptr<const cryo::PlateSimResult> result;
-      if (needsPrep) {
+      if (auto refusal = cryo::plate::plateDiscretizationRefusal(autoJob)) {
+        result = std::make_shared<cryo::PlateSimResult>(std::move(*refusal));
+      } else if (needsPrep) {
 #ifdef CRYO_HAVE_COOLPROP
         cryo::PropsAPI* p = props();
         if (p != nullptr) {
@@ -1478,6 +1498,9 @@ void SolverThread::run() {
         publishProgress(pct, msg, coupledToken);
       };
       std::shared_ptr<const cryo::PlateSimResult> result;
+      if (auto refusal = cryo::plate::plateDiscretizationRefusal(coupledJob)) {
+        result = std::make_shared<cryo::PlateSimResult>(std::move(*refusal));
+      } else {
 #ifdef CRYO_HAVE_COOLPROP
       cryo::PropsAPI* p = props();
       if (p != nullptr) {
@@ -1512,6 +1535,7 @@ void SolverThread::run() {
           "coupled solve-for-power unavailable — this shell was built without CoolProp. Rebuild "
           "with CRYO_BUILD_COOLPROP=ON to re-solve the cycle at each candidate load."));
 #endif
+      }
       std::lock_guard<std::mutex> lk(m_);
       doneCoupledResult_ = std::move(result);
       doneCoupledToken_ = coupledToken;
@@ -1522,6 +1546,10 @@ void SolverThread::run() {
     if (doLoop) {
       publishProgress(std::nullopt, {}, loopToken);
       std::shared_ptr<const cryo::PlateLoopResult> result;
+      if (auto refusal = loopDiscretizationRefusal(loopJob)) {
+        result = std::make_shared<cryo::PlateLoopResult>(errorPlateLoopResult(refusal->error.value_or("Discretization refused"),
+                                 std::move(refusal->warnings)));
+      } else {
 #ifdef CRYO_HAVE_COOLPROP
       auto onProgress = [this, loopToken](std::optional<double> pct, const std::string& msg) {
         publishProgress(pct, msg, loopToken);
@@ -1571,6 +1599,7 @@ void SolverThread::run() {
           "loop of plates unavailable — this shell was built without CoolProp. Rebuild with "
           "CRYO_BUILD_COOLPROP=ON."));
 #endif
+      }
       std::lock_guard<std::mutex> lk(m_);
       doneLoopResult_ = std::move(result);
       doneLoopToken_ = loopToken;
@@ -1617,7 +1646,8 @@ void SolverThread::run() {
       cryo::plate::PoolDynamics poolDynStorage;
       const cryo::plate::PoolDynamics* poolDyn = nullptr;
       bool cancelledDuringSetup = cancellationRequested();
-      if (needsPrep && !cancelledDuringSetup) {
+      if (needsPrep && !cancelledDuringSetup &&
+          !cryo::plate::plateDiscretizationRefusal(runInput.plate)) {
 #ifdef CRYO_HAVE_COOLPROP
         cryo::PropsAPI* p = props();
         if (p != nullptr) {

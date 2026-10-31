@@ -124,7 +124,7 @@ if(CRYO_BUILD_TESTS)
       couple couple_invariants system viz e2e_design design_lower_coolant presets
       robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers
-      source_body component_body
+      source_body component_body discretization
       heat_region load_face)   # E14 (EXISTS-guarded: lanes drop files without editing this list)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
@@ -133,6 +133,7 @@ if(CRYO_BUILD_TESTS)
     target_link_libraries(plate_${_t}_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
     target_include_directories(plate_${_t}_test PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/core/src"
       "${CMAKE_SOURCE_DIR}/libs/conduction/src")
     cryo_target_warnings(plate_${_t}_test)
     cryo_fp_strict(plate_${_t}_test)

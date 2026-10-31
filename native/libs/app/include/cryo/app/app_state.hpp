@@ -337,6 +337,7 @@ struct PlateLabState {
   TcoolantMode tcoolantMode{TcoolantMode::FromCycle};
   double tcoolantManual{253.15};     ///< K (-20 °C)
   WettedMode wettedMode{};           ///< default internalChannels set in app_state.cpp
+  std::optional<DiscretizationSpec> discretization;
   double voxelSize{1e-3};            ///< m
   LoadMap load{};                    ///< default single 30×30 mm 400 W "die" set in app_state.cpp
   std::shared_ptr<const PlateSimResult> result;
