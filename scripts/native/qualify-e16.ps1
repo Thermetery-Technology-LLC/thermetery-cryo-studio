@@ -86,5 +86,5 @@ $summary = [ordered]@{
   pass = @($budgets | Where-Object { -not $_.pass }).Count -eq 0
 }
 $summary | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath (Join-Path $destination 'summary.json') -Encoding utf8
-$budgets | Format-Table workload, medianSolveMs, maxProcessPeakBytes, resolutionTargetMet, pass
+$budgets | ForEach-Object { [pscustomobject]$_ } | Format-Table workload, medianSolveMs, maxProcessPeakBytes, resolutionTargetMet, pass
 if (-not $summary.pass) { throw 'E16 named workload budget failed; inspect summary.json' }

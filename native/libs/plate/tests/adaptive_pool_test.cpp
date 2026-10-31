@@ -165,5 +165,24 @@ int main() {
     auto empty=bathPrep;empty.input.bath->poured.volumeM3=0;
     check(!solveAdaptivePool(empty).ok,"empty cavity inventory never invents a coolant level");
   } else std::cerr<<bathPrep.refusal->error.value_or("bath prep")<<'\n';
+  // Actual shipped dry-ice geometry and fractional rim collar: flat-surface optimization
+  // must not leave a coarse mouth cell connected to exterior padding.
+  auto shipped=input();shipped.mesh=generateBathPotMesh(.06,.06,.016,.006,.006);
+  shipped.material={"Copper",390,8960,385};shipped.wettedMode=WettedMode::Bath;shipped.flooded.reset();
+  shipped.load.sources={HeatSourceRect{.02,.02,.02,.02,30,"die"}};
+  BathSpec ipa;ipa.family=BathFamily::NaturalConvection;ipa.fluid="IPA";ipa.bathTemp=194.7;
+  ipa.poured.volumeM3=15e-6;ipa.seal=PortBox{{.006,.006,.0145},{.054,.054,.042}};shipped.bath=ipa;
+  shipped.discretization->adaptive=AdaptiveDiscretizationPolicy{.002,.004,50000,4,.2};
+  const auto shippedPrep=prepareAdaptivePlate(shipped,*shipped.discretization->adaptive);
+  check(shippedPrep.ok(),"actual dry-ice pot with clipped physical seal collar prepares");
+  if(shippedPrep.ok()) {
+    double capacity=0;
+    for(size_t c=0;c<shippedPrep.partition->cells.size();++c)
+      if(!shippedPrep.solid[c]&&!shippedPrep.exteriorVoid[c])capacity+=shippedPrep.partition->cells[c].volume;
+    check(near(capacity,.048*.048*.010),"physical seal retains the entire authored cavity rather than a thin rim-only component");
+    const auto physical=solveAdaptivePool(shippedPrep);
+    check(physical.ok&&near(physical.state.levelHeight,.006+15e-6/(.048*.048)),
+          "actual shipped dry-ice natural bath resolves strict floor and physical poured level");
+  }
   return failures?1:0;
 }

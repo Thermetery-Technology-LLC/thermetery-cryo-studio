@@ -45,6 +45,35 @@ double patchArea(const ad::Face& f,const ad::Box& rect) {
 Point center(const ad::Box& b) {
   Point p{};for(size_t d=0;d<3;++d)p[d]=b.min[d]+(b.max[d]-b.min[d])*.5;return p;
 }
+std::optional<ad::RefinementRegion> bathSealTarget(const PlateSimInput& input,
+    const AdaptiveDiscretizationPolicy& policy,const MeshBounds& bounds) {
+  if(input.wettedMode!=WettedMode::Bath || !input.bath)return std::nullopt;
+  ad::Box box=std::visit([&](const auto& seal) {
+    ad::Box region;
+    for(size_t d=0;d<3;++d) {
+      if constexpr(std::is_same_v<std::decay_t<decltype(seal)>,PortBox>) {
+        region.min[d]=bounds.min[d]+seal.min[d];region.max[d]=bounds.min[d]+seal.max[d];
+      } else {
+        region.min[d]=bounds.min[d]+seal.center[d]-seal.radius;
+        region.max[d]=bounds.min[d]+seal.center[d]+seal.radius;
+      }
+    }
+    return region;
+  },input.bath->seal);
+  double width=std::numeric_limits<double>::infinity();
+  for(size_t d=0;d<3;++d) {
+    if(!std::isfinite(box.min[d]) || !std::isfinite(box.max[d]) || !(box.max[d]>box.min[d]))return std::nullopt;
+    box.min[d]=std::max(box.min[d],bounds.min[d]);box.max[d]=std::min(box.max[d],bounds.max[d]);
+    if(!(box.max[d]>box.min[d]))return std::nullopt;
+    width=std::min(width,box.max[d]-box.min[d]);
+  }
+  // A logical seal still uses the declared cell-centre mask. Resolve its
+  // physical collar even when the surrounding flat CAD is already represented.
+  // Clip to CAD bounds: padding above a tall authored seal needs no fine mesh.
+  const double target=std::max(policy.minCellSize,.5*width);
+  if(!(target<policy.maxCellSize))return std::nullopt;
+  return ad::RefinementRegion{"bath-seal",box,target};
+}
 struct SourceSurface { uint8_t axis; int8_t direction; uint32_t owner; double plane; ad::Box footprint; };
 SourceSurface sourceSurface(const HeatSourceRect& r,const PlateSimInput& input,
                             const MeshBounds& bounds,size_t ownerCount) {
@@ -282,6 +311,7 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
     solids.push_back({"ihs",makeBoxMesh(lo,hi)});materials.push_back(input.material);
   }
   auto physicalRegions=solutionRegions;
+  if(const auto seal=bathSealTarget(input,policy,plateBounds))physicalRegions.push_back(*seal);
   for(size_t s=0;s<input.load.sources.size();++s) {
     const auto& r=input.load.sources[s];
     const auto surface=sourceSurface(r,input,plateBounds,solids.size());
@@ -705,7 +735,9 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
   std::map<RegionKey,double> refinementTargets;
   const size_t sourceRequests=static_cast<size_t>(std::count_if(input.load.sources.begin(),input.load.sources.end(),
       [&](const auto& source){return policy.minCellSize<policy.maxCellSize && .5*std::min(source.w,source.d)<policy.maxCellSize;}));
-  const size_t requestCapacity=8192-std::min<size_t>(8192,sourceRequests);
+  const size_t sealRequests=input.mesh.positions.size()%9==0 &&
+      bathSealTarget(input,policy,meshBounds(input.mesh)).has_value()?1:0;
+  const size_t requestCapacity=8192-std::min<size_t>(8192,sourceRequests+sealRequests);
   const auto retainFailure=[&](const PlateSimResult& failure) {return retainAdaptiveFailure(last,failure);};
   for(uint32_t pass=0;pass<=policy.maxRefinementPasses;++pass) {
     if(cancel && cancel()) {

@@ -1,5 +1,6 @@
 #include "cryo/plate/adaptive_plate.hpp"
 #include "cryo/plate/adaptive_resolution.hpp"
+#include "cryo/plate/adaptive_pool.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/stl.hpp"
@@ -164,6 +165,48 @@ void ihsThermalComposition() {
   close(std::abs(outwardA),1,1e-6,"IHS interface carries independently evaluated one-watt transfer");
   close(outwardA+outwardB,0,1e-6,"IHS contact paired fluxes independently balance");
 }
+void proceduralBathSealMetrics() {
+  for(const std::string fluid:{"IPA","Nitrogen","Novec649","Water"}) {
+    const bool dry=fluid=="IPA";const double width=dry?.06:.04,height=dry?.016:.024,wall=.006,floor=.006;
+    auto input=fixture();input.mesh=cryo::plate::generateBathPotMesh(width,width,height,wall,floor);
+    input.wettedMode=cryo::WettedMode::Bath;input.load.sources={{dry?.02:.014,dry?.02:.014,dry?.02:.012,dry?.02:.012,dry?30.:40.,"die"}};
+    cryo::BathSpec bath;bath.fluid=fluid;bath.family=dry?cryo::BathFamily::NaturalConvection:cryo::BathFamily::NucleatePool;
+    bath.bathTemp=194.7;bath.pressure=101325;bath.poured.volumeM3=dry?15e-6:5e-6;
+    bath.seal=cryo::PortBox{{wall,wall,height-.0015},{width-wall,width-wall,height+.026}};input.bath=bath;
+    input.discretization->adaptive->minCellSize=.001;input.discretization->adaptive->maxCells=600000;
+    const auto prepared=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+    if(!prepared.ok()&&prepared.refusal)std::cerr<<fluid<<": "<<prepared.refusal->error.value_or("")<<'\n';
+    check(prepared.ok(),"shipped procedural bath physical seal prepares");
+    double volume=0,z0=1,z1=-1;
+    for(size_t c=0;c<prepared.solid.size();++c)if(!prepared.solid[c]&&!prepared.exteriorVoid[c]) {
+      const auto& cell=prepared.partition->cells[c];volume+=cell.volume;z0=std::min(z0,cell.bounds.min[2]);z1=std::max(z1,cell.bounds.max[2]);
+    }
+    const double cavityWidth=width-2*wall,cavityHeight=height-floor;
+    close(volume,cavityWidth*cavityWidth*cavityHeight,1e-11,"sealed cavity volume agrees with independent procedural dimensions");
+    close(z0,floor,1e-9,"physical sealed cavity starts at actual six-millimetre floor");
+    close(z1,height,1e-9,"logical seal retains cavity up to authored rim");
+    const double level=floor+.5*cavityHeight;double area=0;
+    for(size_t f=0;f<prepared.coolantFace.size();++f)if(prepared.coolantFace[f]) {
+      const auto& face=prepared.diffusion.mesh->faces[f];const double fraction=face.axis==2?(face.center[2]<=level?1.:0.):
+        std::clamp((level-face.bounds.min[2])/(face.bounds.max[2]-face.bounds.min[2]),0.,1.);
+      area+=prepared.geometryField->patches[f].exchangeArea.value_or(face.area)*fraction;
+    }
+    close(area,cavityWidth*cavityWidth+4*cavityWidth*.5*cavityHeight,1e-9,
+          "submerged CAD exchange area agrees with rectangular floor plus four wetted walls");
+    if(dry) {
+      const auto solved=cryo::plate::solveAdaptivePool(prepared,{});
+      check(solved.ok,"actual dry-ice pot natural bath passes unchanged strict horizontal-floor admission");
+      close(solved.state.levelHeight,floor+15e-6/(cavityWidth*cavityWidth),1e-9,
+            "fifteen-millilitre dry-ice pot inventory gives analytical liquid level");
+      for(const auto& warning:solved.warnings)check(warning.code!="BATH_OVERFILLED","valid dry-ice inventory is not falsely overfilled");
+      std::vector<cryo::conduction::adaptive::RefinementRegion> requests(8192,
+        {"existing",{{0,0,0},{width,width,height}},.002});
+      const auto exhausted=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive,{},requests);
+      check(!exhausted.ok() && exhausted.refusal && exhausted.refusal->warnings.front().code=="E16_RESOURCE_LIMIT",
+            "seal collar consumes physical request budget instead of silently dropping existing targets");
+    }
+  }
+}
 // Separated cosine-series solution: insulated lateral faces, uniform Robin
 // opposite a finite rectangular Neumann source. Returns source-footprint mean.
 double referenceMean(double lx,double ly,double height,double k,double h,
@@ -293,6 +336,7 @@ int main() {
   resolutionEvidence();
   retainedPhysicalTargets();
   ihsThermalComposition();
+  proceduralBathSealMetrics();
   auto input=fixture();
   {
     cryo::IhsBlockSpec ihs{0,0,.008,.008,.5};
