@@ -1208,3 +1208,31 @@ identities. The candidate's definition and limitations are recorded in
 [e16-adaptive-diffusion.md](design/e16-adaptive-diffusion.md), with baseline observations in
 [e16-baseline-workloads.md](design/e16-baseline-workloads.md). These increments do not close
 any phase [F] or enable adaptive CAD/plate execution.
+
+## Amendment 2026-11-01 — E16 native execution and bounded adoption matrix
+
+The native Adaptive path now executes validated whole-cell Cartesian geometry, CPU HMM
+conduction, physical loads/contact, outer resolution checks, admitted channel/loop closures and
+fixed-mesh transient replay. It publishes actual leaves and physical patch traces rather than a
+fabricated Uniform field. The Uniform implementation and legacy absent-mode behavior remain.
+Web preserves native Adaptive specifications and refuses their execution.
+
+The owner's direct-manipulation decision supersedes the global combined-face Load Map: click
+and drag a load in CAD, undo the complete drag once, and right-click for exact offsets,
+dimensions, watts and Delete. The Loads inspector and optional selected-face diagram support
+this workflow. Physical sections, comparisons, engine flux readouts, prepared geometry and
+revision-scoped jobs keep display sampling separate from solved resolution.
+
+[Release qualification](design/e16-release-qualification.md) records the concrete capability
+matrix, CPU/resource envelopes and accepted scope. Whole cells, bounded CAD/contact/channel
+admission, frozen transient coolant closure and CLI steady exports are explicit choices.
+Adaptive GPU, arbitrary CAD repair/CFD, dynamic transient regridding, GUI steady export and a
+manual local-refinement editor remain outside this initial release.
+
+New eligible generic projects use explicitly authored Adaptive policies. The balanced
+waterblock template authors a 0.5 mm minimum; five admitted bath/pool templates use the 0.25 mm
+policy. TEC, jet and the unqualified experimental SC template retain explicit Uniform defaults
+with a creation notice. Existing saved policies are never replaced by these recommendations.
+Final η/θ closure and shell activation are recorded in the
+[status ledger](design/e16-adaptive-cartesian-status.md); the earlier dated "not executable"
+entries describe their original increments, not the present implementation.

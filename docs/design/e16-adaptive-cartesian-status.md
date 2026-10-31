@@ -5,27 +5,28 @@ UI audit: [e16-ui-adaptation.md](e16-ui-adaptation.md).
 
 Direction accepted 2026-10-31: Adaptive as the production direction, with an explicit
 Uniform/manual override preserving the existing voxel solver and user-selected size.
-Implementation is IN PROGRESS on `codex/e16/alpha`. Native-first execution is underway. Both applications
-follow the Apache publication intent; this is not a return to the former closed-native policy.
+Implementation α–θ is COMPLETE for the bounded native-first release matrix on `codex/e16/alpha`.
+Both applications follow the Apache publication policy.
 
 This record distinguishes the original source audit from the implementation evidence below.
-The native adaptive plate solve now executes through the public dispatcher and publishes physical
-leaves and boundary traces. Geometry, coolant, transient and UI integration are being qualified
-in parallel. No phase [F] gate is closed. Phase η and
-phase θ acceptance remain prerequisites before promoting Adaptive for eligible new projects.
+The native adaptive plate solve executes through the public dispatcher and publishes physical
+leaves and boundary traces. All eight [F] gates close under the declared capability matrix and
+recorded scope decisions in [release qualification](e16-release-qualification.md). Qualified
+native creation now explicitly authors Adaptive; existing absent-mode files retain Uniform.
+Earlier dated increments below are historical evidence, not the final gate disposition.
 
 ## Milestone ledger
 
 | Phase | Scope | State | Verified evidence / required next evidence |
 | --- | --- | --- | --- |
-| α | Physical model, schema, compatibility and capabilities | IN PROGRESS | Version-1 optional schema, persistence/history/lowering, web preservation and early refusals tested; Uniform physical field adapter plus structured preparation and revision-scoped job contracts implemented. Three Uniform baselines recorded. Full physical assignment and application wiring, broader baselines and final gate remain open. |
-| β | Geometry-driven adaptive representation/preview | IN PROGRESS | Validated triangle solids, exact edge-conforming subdivision, BVH surface refinement, ownership, active-cell extraction and padded cubic partitions implemented. Thin sheet/gap, curved shell, cavity, component-contact and procedural fixtures tested. No cut-cell or arbitrary CAD repair claim. Preview and broader topology gate remain open. |
-| γ | CPU steady operator, materials/contact | IN PROGRESS | HMM integrated with geometry, exact source-patch footprints, volumetric sources, materials/contact and engine observables. Independent slab, contact and localized finite-source analytical comparisons pass; see `e16-adaptive-plate.md`. Full qualification/review remains open. |
-| δ | Automatic refinement/resolution evidence | IN PROGRESS | Deterministic outer levels and flux-gradient activity marks implemented. Three-level comparisons retain completed fields and separate unmet/cancelled/unresolved states. Activity is not a certified error bound; estimator/resource/offset review remains open. |
-| ε | Channel and plate/coolant-loop integration | IN PROGRESS | Conservative physical-patch/bin coupling for straight rectangular channels passes focused single-phase/two-phase/supercritical checks. Curved-channel qualification and whole-loop fixed-mesh integration remain open. |
-| ζ | Fixed-mesh transient | IN PROGRESS | Actual cell capacities, backward Euler, source schedules, independent energy ledger and immutable physical-field replay integrated. Uniform-h and frozen prescribed pool/bath focused tests pass. Dynamic pool, channels and source-body transients remain explicitly unsupported. Broader gate/review remains open. |
-| η | Performance, packaging, adoption readiness | IN PROGRESS | Three small Uniform workloads have fixed inputs/binary/output identities and qualified single-run observations. No Adaptive performance comparison or accepted workload budget yet; larger/curved cases, packaging and readiness remain open. |
-| θ | UI integration, workflow acceptance, default adoption | IN PROGRESS | Physical adaptive sections/probes/surfaces, engine aggregate readouts, CAD/results view toggle, scoped cancellation, stale Apply protection and physical transient replay implemented. Async preparation reports, full task matrix/live verification and η readiness remain open. No default promotion. |
+| α | Physical model, schema, compatibility and capabilities | COMPLETE | Strict optional schema; native v5 preservation/history/lowering; web preservation/refusal; physical field/preparation/job contracts; legacy canonical regressions and actual mode/save/reopen workflows pass. |
+| β | Geometry-driven adaptive representation/preview | COMPLETE | Bounded CAD/topology/contact admission, deterministic balanced whole cells, physical source/seal targets, neutral inspectable prepared sections; thin/gap/curved/offset/malformed cases and explicit refusals pass. |
+| γ | CPU steady operator, materials/contact | COMPLETE | Independent affine/MMS/slab/material/contact/IHS/annulus checks, localized mean and finite-area peak references, true residual and independently reconstructed flux/energy pass. Final peak supplement is recorded separately below. |
+| δ | Automatic refinement/resolution evidence | COMPLETE | Persistent physical targets, deterministic bounded marking, three distinct compatible meshes and signed observable/area trends; oscillatory/identity/cancel/budget/allocation-retention regressions pass. No certified error-bound claim. |
+| ε | Channel and plate/coolant-loop integration | COMPLETE | Admitted SP/TP/experimental-SC physical adapters, bounded curved ducts, conservative wall/bin transfer, fixed-mesh station/secondary/cycle caches and typed failures pass. The SC template remains explicit Uniform after its failed nominal trial. |
+| ζ | Fixed-mesh transient | COMPLETE | Actual capacities, separate time/space studies, compact schedules, independent energy ledger, immutable physical frames and solved replay pass. Only prescribed/frozen admitted coolant modes qualify. |
+| η | Performance, packaging, adoption readiness | COMPLETE | Three repeated E0 workloads plus eight isolated template runs pass named budgets; tracked-source clean build, local full regression/GPU gates, notices and portable CPU/GPU smoke pass. No equal-accuracy speedup claim. |
+| θ | UI integration, workflow acceptance, default adoption | COMPLETE | CAD load drag/context/undo, Loads inspector, scoped preparation/jobs/results/comparisons/replay, exact save/reopen and tested capability notices; qualified native creation is active. Live and automated task coverage are distinguished below. |
 
 ## First implementation increment — 2026-10-31
 
@@ -230,3 +231,61 @@ Apply/currentness guards remain unchanged. That last amendment is not claimed as
 Both verification windows were closed before releasing the application for the final rebuild.
 This journey does not claim live contact/curved station selection, cancellation/rerun or transient
 scrub, nor does the prepared geometry preview establish a successful new Adaptive thermal solve.
+
+## Final α–θ gate disposition — 2026-11-01
+
+Production source: `653ed776a932f07e80caf5d3f895cff21eea17e7`; subsequent finite-area peak work
+changes tests/documentation only. Combined implementation PR:
+[PR #85](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/pull/85), against
+`main`. The integration includes the still-separate, unmerged PRs #82–#84.
+
+| Executed check | Result / exact scope |
+| --- | --- |
+| Final local Release build | GCC 16.1.0, CoolProp/GPU enabled, strict warnings and floating-point contraction off; all targets pass. Log `native/build/dev-w64devkit/e16-final-653ed77-build.log`. |
+| Final native non-GPU battery | `ctest --test-dir native/build/dev-w64devkit --output-on-failure -LE gpu --parallel 8 --timeout 120`: 223 enabled tests passed, zero failures, 109.91 seconds; `e16-final-653ed77-cpu.log`. |
+| Final local GPU gates | `scripts/native/run-gpu-gates.ps1 -BuildDir native/build/dev-w64devkit -OutDir native/build/dev-w64devkit/e16-653ed77-gpu`: all 18 passed, zero failures/skips, 26.48 seconds. Existing Uniform/rendering support; Adaptive executes on CPU. |
+| Final web correctness | `gates:web` exits zero: typecheck/lint, 135 files / 2,069 tests, 828.37 seconds, all 48 goldens match; `e16-final-web.log`. No legacy engine-version/golden regeneration. |
+| Tracked-source clean build | Offline local clone with 14 recursively exported tracked dependency archives, exact CoolProp/nested pins; full build passes. At `c167041`, all 241 enabled native tests, including all 18 GPU tests, passed serially in 367.73 seconds. |
+| Final-source clean follow-up | Clean clone advanced to `653ed77`; all-target rebuild and 18 affected app/worker/physics/UI/startup/CLI checks pass in 87.66 seconds, including the stricter actual six-template worker matrix. |
+| Independent finite-area peak supplement | Rebuilt final production libraries' `plate_adaptive_plate_test`; focused ctest passes in 2.67 seconds after the full battery. At the finest level, the two offset peak-rise errors are 0.141129% and 0.189342%, below the unchanged 5% criterion; reference truncation is below 0.000461%. This assertion was not retroactively included in the earlier full run. |
+| Named resources/replay | All 36 prescribed-cooling success runs and three deliberate refusal runs pass; nine automatic runs meet resolution targets and same-method canonical outputs replay identically. All eight isolated template runs meet named memory/time/coupling/energy criteria. See both machine-readable evidence files. |
+| License/notice checks | License gate exits zero; native manifest valid, known development-only warning retained. Notice generator includes all 15 components. No new dependency introduced. |
+| Portable package | `releases/e16-qualification-653ed77`: executable, 27 tracked SPIRVs, project LICENSE/NOTICE, manifest and complete third-party notices. Executable SHA-256 `75e5c3b8a80e4fa059f44ea4052318dc9614669a6e3d89cdc1356c3fe439f922`. |
+| Portable execution | Build-time clone shader directory temporarily hidden, override unset, temporary working directory and no toolchain PATH addition. Packaged Adaptive E0 runs CPU, TargetMet, 22,465 leaves, empty legacy grid. Packaged Uniform runs on RX 9070 XT GPU, exit zero, async equals sync; no degraded fallback. Shader source restored in `finally`. |
+| Packaged creation UI | New window visibly selects Adaptive 0.25 mm; waterblock selects Balanced Adaptive 0.5 mm; experimental sCO₂ selects explicit Uniform with its qualification notice. CPU-only execution and retained inactive Uniform preferences are disclosed. |
+
+The 27 existing shader-freshness checks remain disabled because glslang is absent; no shader or
+committed SPIR-V changed. No MSVC/cloud workflow, merge, tag or release upload was performed.
+The package is a local qualification artifact.
+
+Adversarial findings are fixed or bounded in
+[the review](e16-adversarial-review.md). In particular, correct cavity volume and seal ownership
+are checked before any bath Ready/field claim; moments alone do not prove patch tiling; CG uses
+the published solution's true residual; derived physical readouts must remain finite; all
+earlier refinement requests persist; oscillation cannot earn TargetMet; allocation/cancellation
+retains only completed fields; and transient schedules have deterministic payload bounds.
+The final independent review found no remaining blocker in the declared matrix.
+
+Recorded, accepted: task coverage combines executed live journeys with model/worker/CLI tests.
+Direct load selection/drag/single undo, exact numeric context edits, volume contexts, active-draft
+Ctrl+S, save/reopen, physical comparisons, neutral preparation and resource recovery were live
+checked in the dated records above. Revised-geometry binding, cancellation/edit/rerun, station
+identity, transient scrub/replay and retained Uniform selection after undo have automated
+integration coverage. The last supplemental packaged Uniform-after-undo visual step was
+interrupted by human input and was not claimed as a live pass; UI actions stopped. Its model
+regression and the final clean/full batteries passed. The packaged window was left available.
+
+Recorded, accepted: the concrete release scope is
+[e16-release-qualification.md](e16-release-qualification.md). Six Adaptive template defaults
+and three disclosed Uniform defaults are deliberate authored creation policies. Legacy loaded
+absence/settings remain authoritative. Completed fields with unmet spatial targets retain
+their actual warning/status; resource/coupling success does not certify spatial accuracy.
+The local clean build/package and numerical resources establish η readiness; the reviewed UI
+contracts, workflow evidence and packaged creation checks establish θ acceptance and activation.
+
+Portable artifact details: `releases/e16-qualification-653ed77/QUALIFICATION.json` records the
+full production source hash, binary/input/shader identities, clean/final gate sources and the
+bounded live pass scope. `SHA256SUMS.txt` covers 57 staged files; `reports/portability-proof.json`
+records shader-default isolation/restoration, and `reports/live-smoke-scope.json` separates four
+completed packaged UI checks from the partial/interrupted legacy journey. The last verification
+window was deliberately left available after human input; no further UI action or close was sent.

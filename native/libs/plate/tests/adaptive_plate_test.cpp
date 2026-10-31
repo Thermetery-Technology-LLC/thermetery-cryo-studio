@@ -208,9 +208,10 @@ void proceduralBathSealMetrics() {
   }
 }
 // Separated cosine-series solution: insulated lateral faces, uniform Robin
-// opposite a finite rectangular Neumann source. Returns source-footprint mean.
-double referenceMean(double lx,double ly,double height,double k,double h,
-                     const cryo::HeatSourceRect& r,int terms) {
+// opposite a finite rectangular Neumann source. The observation is an
+// independently averaged finite footprint, not a point-temperature maximum.
+double referenceObservation(double lx,double ly,double height,double k,double h,
+                     const cryo::HeatSourceRect& r,const cryo::HeatSourceRect& observation,int terms) {
   const auto average=[](int m,double x,double w,double length) {
     if(!m)return 1.0;
     const double a=m*std::numbers::pi/length;
@@ -219,12 +220,17 @@ double referenceMean(double lx,double ly,double height,double k,double h,
   double rise=0;
   for(int m=0;m<terms;++m)for(int n=0;n<terms;++n) {
     const double bx=average(m,r.x,r.w,lx),by=average(n,r.y,r.d,ly);
+    const double ox=average(m,observation.x,observation.w,lx),oy=average(n,observation.y,observation.d,ly);
     const double a=m*std::numbers::pi/lx,b=n*std::numbers::pi/ly,lambda=std::hypot(a,b);
     const double resistance=lambda==0?height/k+1/h:
         (1+h/(k*lambda)*std::tanh(lambda*height))/(k*lambda*std::tanh(lambda*height)+h);
-    rise+=r.power/(lx*ly)*(m?2:1)*(n?2:1)*bx*bx*by*by*resistance;
+    rise+=r.power/(lx*ly)*(m?2:1)*(n?2:1)*bx*ox*by*oy*resistance;
   }
   return rise;
+}
+double referenceMean(double lx,double ly,double height,double k,double h,
+                     const cryo::HeatSourceRect& r,int terms) {
+  return referenceObservation(lx,ly,height,k,h,r,r,terms);
 }
 void localizedReference() {
   namespace ad=cryo::conduction::adaptive;
@@ -235,6 +241,19 @@ void localizedReference() {
     const auto& source=p.load.sources.front();
     const double reference=referenceMean(lx,lx,height,100,1000,source,384);
     close(reference,referenceMean(lx,lx,height,100,1000,source,256),reference*.0001,"independent series truncation");
+    std::array<cryo::HeatSourceRect,9> observations;
+    double referencePeak=0,peakTruncation=0;
+    for(size_t y=0;y<3;++y)for(size_t x=0;x<3;++x) {
+      auto& observation=observations[y*3+x];observation=source;
+      observation.w=source.w/3;observation.d=source.d/3;
+      observation.x=source.x+x*observation.w;observation.y=source.y+y*observation.d;
+      const double fine=referenceObservation(lx,lx,height,100,1000,source,observation,384);
+      const double coarse=referenceObservation(lx,lx,height,100,1000,source,observation,256);
+      close(fine,coarse,fine*.0001,"finite-area observation independent series truncation below 0.01 percent rise");
+      referencePeak=std::max(referencePeak,fine);peakTruncation=std::max(peakTruncation,std::abs(fine-coarse));
+    }
+    std::cout<<"localized finite-area reference offset="<<offset<<" peakRise="<<referencePeak
+             <<" maxRelativeTruncation="<<peakTruncation/referencePeak<<'\n';
     double previousError=1e9;
     for(double size:{.002,.001,.0005}) {
       auto policy=*p.discretization->adaptive;policy.minCellSize=size;policy.maxCellSize=.004;
@@ -254,7 +273,23 @@ void localizedReference() {
       check(sol.ok(),sol.message.c_str());
       auto result=cryo::plate::publishAdaptivePlate(prep,sol);
       const double error=std::abs(result.TbaseAvg-300-reference)/reference;
-      std::cout<<"localized offset="<<offset<<" h="<<size<<" cells="<<mesh.cells.size()<<" relativeError="<<error<<'\n';
+      double observedPeak=-std::numeric_limits<double>::infinity();
+      for(const auto& observation:observations) {
+        double area=0,weighted=0;
+        for(const auto& [f,sourceArea]:prep.sourcePatchAreas.front()) {
+          (void)sourceArea;const auto& patch=mesh.faces[f];
+          check(patch.axis==2 && patch.direction<0,"finite-area peak samples actual bottom source boundary traces");
+          const double a=std::max(0.,std::min(patch.bounds.max[0],observation.x+observation.w)-std::max(patch.bounds.min[0],observation.x))*
+              std::max(0.,std::min(patch.bounds.max[1],observation.y+observation.d)-std::max(patch.bounds.min[1],observation.y));
+          area+=a;weighted+=a*sol.traceA[f];
+        }
+        close(area,observation.w*observation.d,1e-14,"physical patches completely cover each finite peak observation footprint");
+        observedPeak=std::max(observedPeak,weighted/area-300);
+      }
+      const double peakError=std::abs(observedPeak-referencePeak)/referencePeak;
+      std::cout<<"localized offset="<<offset<<" h="<<size<<" cells="<<mesh.cells.size()<<" relativeError="<<error
+               <<" finiteAreaPeakRiseError="<<peakError<<'\n';
+      if(size==.0005)check(peakError<.05,"finest localized finite-area peak rise within five percent independent analytic reference");
       check(error<previousError,"localized refinement reduces independent temperature-rise error");
       previousError=error;
       close(result.energyBalance.Qout,10,1e-5,"localized independent outward balance");

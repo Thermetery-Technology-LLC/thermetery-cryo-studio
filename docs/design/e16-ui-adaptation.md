@@ -205,6 +205,23 @@ cancellation/rerun, station/transient journeys, final gates and new-project defa
 remain pending. The prepared NativeQualifiedDefaults API is tested but not activated by shell
 startup or preset UI calls.
 
+## Final θ acceptance — 2026-11-01
+
+The [final ledger](e16-adaptive-cartesian-status.md#final-αθ-gate-disposition--2026-11-01)
+supersedes the pending statements in the dated addenda. Qualified native creation and interactive
+preset adoption are active. The packaged app visibly shows generic Adaptive 0.25 mm, balanced
+waterblock Adaptive 0.5 mm, and explicit Uniform for the unqualified SC template with a notice.
+Adaptive execution is disclosed as CPU; inactive Uniform GPU/thread preferences are retained
+and disabled while Adaptive is selected. No UI correlation or solver tuning rule was introduced.
+
+The delivered load workflow is CAD selection/drag, one undo step per complete drag, and a
+captured context editor for exact offsets, dimensions, watts and deletion. Surface normal
+coordinates identify the actual attachment plane; volume regions have independent axes.
+Prepared geometry is neutral, and completed physical fields keep their original identities.
+The release accepts the documented mixture of live journeys and executable model/worker/CLI
+coverage; it does not relabel unperformed visual steps as live passes. Final numerical/resource,
+package and adversarial evidence supports this bounded θ closure.
+
 
 ## α–θ UI-path reconciliation — 2026-11-01
 
@@ -265,3 +282,26 @@ reload retained the chosen Adaptive policy and both sources. Exact counts/pass s
 the status ledger. The earlier Ctrl+S limitation is superseded. The final display-only
 retained-Uniform fallback regression awaits the next build; contact/curved/station/transient
 live journeys are not inferred from this sample evidence.
+
+## Final packaged UI disposition — 2026-11-01
+
+Production code `653ed776a932f07e80caf5d3f895cff21eea17e7` activates the explicit native
+creation policy after the η/θ readiness review. Packaged live checks observed a new native
+window on Adaptive 0.25 mm, the Waterblock template on Balanced Adaptive 0.5 mm, and the
+experimental supercritical CO2 template on explicit Uniform/manual with its unqualified-default-
+operating-point notice. Adaptive execution is disclosed as CPU-only; disabled Uniform GPU/thread
+preferences remain retained. These are creation decisions, not changes to authoritative loaded
+files or to the implicit legacy/reference APIs.
+
+The clean c167041 full battery passed all 241 enabled tests including 18 GPU tests. Final
+653ed77 all-target rebuilding and 18 affected clean checks passed, and the final root batteries
+passed 223 non-GPU and 18 GPU checks. The earlier pending retained-Uniform fallback note is
+superseded by these model/application regressions. The 27 shader-freshness checks remain disabled.
+
+The supplemental packaged legacy journey opened an absent-policy design and restored its
+procedural sample geometry. Before the remaining Uniform selector/after-undo visual step,
+computer use detected human input. UI actions stopped and the window was left available;
+that last visual step is not claimed as passed. Authoritative legacy loading and immutable
+retained-Uniform fallback have passing automated coverage, while earlier dated journeys cover
+live method switching/undo/save/reopen. Exact artifact/pass scope is in the status ledger and
+`releases/e16-qualification-653ed77/reports/live-smoke-scope.json`.

@@ -1,0 +1,402 @@
+{
+  "version": 1,
+  "recordedOn": "2026-11-01",
+  "scope": "Native nominal authored-template worker execution and resource qualification; not physical validation or a universal spatial error bound.",
+  "binary": {
+    "path": "native/build/dev-w64devkit/apps/cryostudio/cryostudio_e16_defaults_qualified_snapshot.exe",
+    "sha256": "06ea42a33d0cedf8cb537fdb4c4b78d583a3ab97134fcdc28bd90efab014f6e1",
+    "hashMatchedBeforeAndAfter": true,
+    "buildParentCommit": "85d80b40c3d2738a6b17743d7d6879c830079d55",
+    "integrationWorkingTree": true
+  },
+  "sourceBindings": [
+    {
+      "path": "native/apps/cryostudio/tests/e16_defaults_test.cpp",
+      "sha256": "8c6070018671bf9c169b7661a4b8e77a3ebbfa70b70d66d1a4f8c429f34eb80b"
+    },
+    {
+      "path": "native/apps/cryostudio/solver_thread.cpp",
+      "sha256": "5dd72bc20665b751878c8fb9fc9e0103668206d8144165dde7fb9be6df99e175"
+    },
+    {
+      "path": "native/libs/app/src/app_state.cpp",
+      "sha256": "d4e247ff9be90b8fac1b29c3ca2c666e1cae532c34d1ee073f96cf97282d5c13"
+    },
+    {
+      "path": "native/libs/app/include/cryo/app/app_state.hpp",
+      "sha256": "2927ee66f9bdec144b418f85badd605871713a5e747a28d3b3c7d6f1d028a975"
+    },
+    {
+      "path": "native/libs/plate/src/adaptive_pool.cpp",
+      "sha256": "c28d274e3a1fe3404778b7f0d5f637aaeaa971187b164e060e9105868bc02e29"
+    },
+    {
+      "path": "native/libs/plate/include/cryo/plate/adaptive_pool.hpp",
+      "sha256": "46c705bf81498b4e681d06240024ba3450ef95fddc57bc624200fbdee485d964"
+    },
+    {
+      "path": "native/libs/plate/src/adaptive_plate.cpp",
+      "sha256": "5fdcd4f8e75046ea6f5a24fa9931589c2bca0079ec82f85b2c15cbee1f948a14"
+    },
+    {
+      "path": "native/libs/plate/src/adaptive_geometry.cpp",
+      "sha256": "1c0d79254aeca4f619dc8d8de7219acb5f311eaeff8e1cb833fc4e93bef7aa3d"
+    },
+    {
+      "path": "native/libs/plate/src/adaptive_channels.cpp",
+      "sha256": "bcfc73f01a5a101723e8d94732ca3c7a928738bea7853b2dedd89b58c14d5e69"
+    },
+    {
+      "path": "native/libs/plate/src/adaptive_rebind.cpp",
+      "sha256": "924807e9998444cdbbd32032e78083980bf1db315ada5707aad5a48d08076ce7"
+    },
+    {
+      "path": "native/libs/plate/src/sample.cpp",
+      "sha256": "4cead92e2f16126ce68bfcf5485f2499ad394299dd6ef20147aa30e10e1bf242"
+    },
+    {
+      "path": "native/libs/conduction/src/adaptive_diffusion.cpp",
+      "sha256": "e7f7b56af723c66cd8cefbe1d05397e9ed4c49e4306292bb52cd20fe9b385dfd"
+    },
+    {
+      "path": "native/libs/conduction/src/adaptive_mesh.cpp",
+      "sha256": "d2b413c8d86d826e31420804a9fa4cc1911b6bd066c12b66b1352d20ce005760"
+    }
+  ],
+  "budgets": {
+    "namedBathPoolV1": {
+      "wallSeconds": 60,
+      "peakWorkingSetBytes": 536870912
+    },
+    "balancedWaterblockV1": {
+      "wallSeconds": 45,
+      "peakWorkingSetBytes": 536870912
+    }
+  },
+  "criteria": {
+    "outerCouplingConvergedRequired": true,
+    "steadyEnergyRelativeTolerance": 0.001,
+    "channelSolidFluidTransferRelativeTolerance": 0.001,
+    "physicalAdaptiveFieldRequired": true,
+    "unmetSpatialTargetAllowed": true,
+    "resourcePassDoesNotCertifySpatialResolution": true,
+    "steadyEnergyDimensionalFloorW": 1e-09
+  },
+  "measurement": {
+    "isolation": "Root explicitly reserved CPU; root/clean builds, tests and GUI held until completion. Sequential separate processes.",
+    "processCasesPerRow": 1,
+    "duration": "steady_clock: worker submission through completed-result polling; excludes process startup and template authoring; poll cadence 5 ms.",
+    "memory": "PSAPI GetProcessMemoryInfo PeakWorkingSetSize, query failure fails qualification; includes whole process.",
+    "overallCommandExitCode": 0,
+    "allRowsInspectedAndAsserted": true,
+    "executionBackend": "cpu",
+    "sourceBindingMode": "SHA-256 of working-tree source bytes at evidence recording; line-ending-sensitive, not Git blob hashes."
+  },
+  "nominalCreationPolicy": {
+    "adaptive": [
+      "ln2-pot",
+      "dry-ice-pot",
+      "waterblock",
+      "novec-immersion",
+      "water-vacuum-bath",
+      "thermetery-2hp-404a-14900k"
+    ],
+    "explicitUniform": [
+      "tec-cold-plate",
+      "thermetery-2hp-404a-14900k-jet",
+      "sco2-block"
+    ],
+    "waterblockMinimumM": 0.0005,
+    "otherAdaptiveMinimumM": 0.00025,
+    "loadedAndExplicitPoliciesRewritten": false
+  },
+  "rows": [
+    {
+      "case": "ln2",
+      "log": "native/build/dev-w64devkit/e16-qualified-ln2.log",
+      "sha256": "e7614d9261d9bfb20a3009b68bb37e41c44d2c83b5fe013352fb36e4e4b54769",
+      "seconds": 1.88709,
+      "peakWorkingSetBytes": 68067328,
+      "poolConverged": 1,
+      "outerIterations": 7,
+      "wallResidualK": 0.0413489,
+      "energyRel": 1.46043e-11,
+      "cells": 4716,
+      "levels": 4,
+      "qualified": 1,
+      "resourcePass": true,
+      "budgetId": "namedBathPoolV1",
+      "authoredPolicy": {
+        "version": 1,
+        "mode": "adaptive",
+        "adaptive": {
+          "minCellSize": 0.00025,
+          "maxCellSize": 0.004,
+          "maxCells": 600000,
+          "maxRefinementPasses": 4,
+          "temperatureTolerance": 0.2
+        }
+      },
+      "spatialTargetMet": false,
+      "resolutionReason": "Temperature change exceeds requested target",
+      "warnings": [
+        "BATH_OPEN_ATMOSPHERE",
+        "E16_RESOLUTION_UNMET"
+      ],
+      "processCases": 1
+    },
+    {
+      "case": "dryice",
+      "log": "native/build/dev-w64devkit/e16-qualified-dryice.log",
+      "sha256": "2a7501507e1ef0ea40dbf5c7760e17b64f0b8db3894195088c10795afbfb91f7",
+      "seconds": 2.24248,
+      "peakWorkingSetBytes": 89075712,
+      "poolConverged": 1,
+      "outerIterations": 13,
+      "wallResidualK": 0.0262359,
+      "energyRel": 1.31043e-11,
+      "cells": 3480,
+      "levels": 3,
+      "qualified": 1,
+      "resourcePass": true,
+      "budgetId": "namedBathPoolV1",
+      "authoredPolicy": {
+        "version": 1,
+        "mode": "adaptive",
+        "adaptive": {
+          "minCellSize": 0.00025,
+          "maxCellSize": 0.004,
+          "maxCells": 600000,
+          "maxRefinementPasses": 4,
+          "temperatureTolerance": 0.2
+        }
+      },
+      "spatialTargetMet": false,
+      "resolutionReason": "Physical temperature observables are oscillating",
+      "warnings": [
+        "BATH_SLURRY_UNCERTAINTY",
+        "E16_RESOLUTION_UNMET"
+      ],
+      "processCases": 1
+    },
+    {
+      "case": "novec",
+      "log": "native/build/dev-w64devkit/e16-qualified-novec.log",
+      "sha256": "1df4805dd4b3fe633d4eedf28d44668e00b594f7707f92f5f0adcac061c932c6",
+      "seconds": 1.41949,
+      "peakWorkingSetBytes": 51990528,
+      "poolConverged": 1,
+      "outerIterations": 7,
+      "wallResidualK": 0.0452682,
+      "energyRel": 2.98213e-11,
+      "cells": 3428,
+      "levels": 4,
+      "qualified": 1,
+      "resourcePass": true,
+      "budgetId": "namedBathPoolV1",
+      "authoredPolicy": {
+        "version": 1,
+        "mode": "adaptive",
+        "adaptive": {
+          "minCellSize": 0.00025,
+          "maxCellSize": 0.004,
+          "maxCells": 600000,
+          "maxRefinementPasses": 4,
+          "temperatureTolerance": 0.2
+        }
+      },
+      "spatialTargetMet": false,
+      "resolutionReason": "Physical temperature observables are oscillating",
+      "warnings": [
+        "COOPER_RANGE",
+        "BATH_CONDENSER_ASSUMED",
+        "E16_RESOLUTION_UNMET"
+      ],
+      "processCases": 1
+    },
+    {
+      "case": "watervac",
+      "log": "native/build/dev-w64devkit/e16-qualified-watervac.log",
+      "sha256": "0c45103b7624d870e5e3886cf7d611f2d536d4eeed71908312b5921d92cca368",
+      "seconds": 2.48051,
+      "peakWorkingSetBytes": 69824512,
+      "poolConverged": 1,
+      "outerIterations": 8,
+      "wallResidualK": 0.0401192,
+      "energyRel": 1.27402e-11,
+      "cells": 5052,
+      "levels": 4,
+      "qualified": 1,
+      "resourcePass": true,
+      "budgetId": "namedBathPoolV1",
+      "authoredPolicy": {
+        "version": 1,
+        "mode": "adaptive",
+        "adaptive": {
+          "minCellSize": 0.00025,
+          "maxCellSize": 0.004,
+          "maxCells": 600000,
+          "maxRefinementPasses": 4,
+          "temperatureTolerance": 0.2
+        }
+      },
+      "spatialTargetMet": false,
+      "resolutionReason": "Temperature change exceeds requested target",
+      "warnings": [
+        "COOPER_RANGE",
+        "BATH_SUBAMBIENT_PUMPED",
+        "BATH_LOWPR_COOPER",
+        "E16_RESOLUTION_UNMET"
+      ],
+      "processCases": 1
+    },
+    {
+      "case": "r404a",
+      "log": "native/build/dev-w64devkit/e16-qualified-r404a.log",
+      "sha256": "3d0e5718b5a4be23edac21aac5e2b7e6b951cf1c23a303b054edb293649b7690",
+      "seconds": 29.6068,
+      "peakWorkingSetBytes": 258301952,
+      "poolConverged": 1,
+      "outerIterations": 8,
+      "wallResidualK": 0.0349364,
+      "energyRel": 5.33744e-12,
+      "cells": 36262,
+      "levels": 3,
+      "qualified": 1,
+      "resourcePass": true,
+      "budgetId": "namedBathPoolV1",
+      "authoredPolicy": {
+        "version": 1,
+        "mode": "adaptive",
+        "adaptive": {
+          "minCellSize": 0.00025,
+          "maxCellSize": 0.004,
+          "maxCells": 600000,
+          "maxRefinementPasses": 4,
+          "temperatureTolerance": 0.2
+        }
+      },
+      "spatialTargetMet": false,
+      "resolutionReason": "Physical refinement request budget exhausted; all earlier requests and the latest completed level are retained.",
+      "warnings": [
+        "FLOODED_CHF_MARGIN",
+        "E16_RESOURCE_LIMIT"
+      ],
+      "processCases": 1
+    },
+    {
+      "case": "waterblock-1",
+      "log": "native/build/dev-w64devkit/e16-qualified-waterblock-1.log",
+      "sha256": "83d3f6f9df6aa8be757e79de2a258f445ae551120d87867cf00404010d447fe9",
+      "seconds": 41.1431,
+      "peakWorkingSetBytes": 184016896,
+      "channelConverged": 1,
+      "outerIterations": 24,
+      "transferRel": 1.42109e-15,
+      "energyRel": 7.39732e-12,
+      "cells": 23306,
+      "levels": 3,
+      "qualified": 1,
+      "resourcePass": true,
+      "budgetId": "balancedWaterblockV1",
+      "authoredPolicy": {
+        "version": 1,
+        "mode": "adaptive",
+        "adaptive": {
+          "minCellSize": 0.0005,
+          "maxCellSize": 0.004,
+          "maxCells": 600000,
+          "maxRefinementPasses": 4,
+          "temperatureTolerance": 0.2
+        }
+      },
+      "spatialTargetMet": false,
+      "resolutionReason": "Temperature change exceeds requested target",
+      "warnings": [
+        "E16_RESOLUTION_UNMET"
+      ],
+      "processCases": 1
+    },
+    {
+      "case": "waterblock-2",
+      "log": "native/build/dev-w64devkit/e16-qualified-waterblock-2.log",
+      "sha256": "48714156d11bf0fa220401464be9c2907b00b5d5a357c4b524a87dd929adc90f",
+      "seconds": 41.1858,
+      "peakWorkingSetBytes": 184000512,
+      "channelConverged": 1,
+      "outerIterations": 24,
+      "transferRel": 1.42109e-15,
+      "energyRel": 7.39732e-12,
+      "cells": 23306,
+      "levels": 3,
+      "qualified": 1,
+      "resourcePass": true,
+      "budgetId": "balancedWaterblockV1",
+      "authoredPolicy": {
+        "version": 1,
+        "mode": "adaptive",
+        "adaptive": {
+          "minCellSize": 0.0005,
+          "maxCellSize": 0.004,
+          "maxCells": 600000,
+          "maxRefinementPasses": 4,
+          "temperatureTolerance": 0.2
+        }
+      },
+      "spatialTargetMet": false,
+      "resolutionReason": "Temperature change exceeds requested target",
+      "warnings": [
+        "E16_RESOLUTION_UNMET"
+      ],
+      "processCases": 1
+    },
+    {
+      "case": "waterblock-3",
+      "log": "native/build/dev-w64devkit/e16-qualified-waterblock-3.log",
+      "sha256": "bae0a1285e79da9c3d00cbdec1722f404e74293797872bde6819001b9c7a12cf",
+      "seconds": 41.0863,
+      "peakWorkingSetBytes": 184033280,
+      "channelConverged": 1,
+      "outerIterations": 24,
+      "transferRel": 1.42109e-15,
+      "energyRel": 7.39732e-12,
+      "cells": 23306,
+      "levels": 3,
+      "qualified": 1,
+      "resourcePass": true,
+      "budgetId": "balancedWaterblockV1",
+      "authoredPolicy": {
+        "version": 1,
+        "mode": "adaptive",
+        "adaptive": {
+          "minCellSize": 0.0005,
+          "maxCellSize": 0.004,
+          "maxCells": 600000,
+          "maxRefinementPasses": 4,
+          "temperatureTolerance": 0.2
+        }
+      },
+      "spatialTargetMet": false,
+      "resolutionReason": "Temperature change exceeds requested target",
+      "warnings": [
+        "E16_RESOLUTION_UNMET"
+      ],
+      "processCases": 1
+    }
+  ],
+  "waterblockRepeats": {
+    "count": 3,
+    "medianSeconds": 41.1431,
+    "minSeconds": 41.0863,
+    "maxSeconds": 41.1858,
+    "maxPeakWorkingSetBytes": 184033280
+  },
+  "environment": {
+    "cpu": "Intel Core i9-13900K",
+    "physicalCores": 24,
+    "logicalProcessors": 32,
+    "os": "Windows 11 IoT Enterprise LTSC, build 26100",
+    "toolchain": "GCC 16.1.0, CMake Release, ffp-contract=off, CoolProp enabled",
+    "basis": "Same local host inventory recorded in docs/design/e16-baseline-workloads.md; no machine/user identifiers retained."
+  }
+}

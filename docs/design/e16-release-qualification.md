@@ -97,3 +97,24 @@ fresh resource rows, scoped live workflows, adversarial dispositions, dependency
 tracked-source clean build/package smoke. The 27 shader-freshness checks disabled by missing
 glslang must remain disclosed; no shader/SPIR-V change is included. No cloud run, release upload,
 tag or merge is part of this qualification.
+
+## Final disposition
+
+The [final status record](e16-adaptive-cartesian-status.md#final-αθ-gate-disposition--2026-11-01)
+closes α–θ for this matrix. Final production source `653ed77` passes 223 non-GPU tests and all
+18 local GPU gates; the full web gate passes 2,069 tests and all 48 goldens. A tracked-source
+clean build/full regression and final-source affected checks pass. The local portable package
+executes Adaptive CPU and Uniform GPU with the baked build-time shader path unavailable.
+
+[Final template evidence](e16-default-workload-evidence.json) records all eight isolated runs.
+Balanced waterblock repeats are 41.1431, 41.1858 and 41.0863 seconds; the worst process peak is
+184,033,280 bytes. All five corrected bath/pool runs meet 60 seconds / 512 MiB, with converged
+outer closures and steady energy defects below 0.1%. Their spatial targets remain honestly
+unmet/budget. The initially slow natural-bath bootstrap has measured healthy contraction;
+an Adaptive-only 24-step budget reaches the unchanged criterion at iteration 13.
+
+Qualified shell/preset creation is active. Packaged GUI checks confirm generic Adaptive
+0.25 mm, balanced waterblock Adaptive 0.5 mm and the disclosed Uniform SC template. Existing
+authoritative-load behavior and manual override/history remain covered. Detailed live versus
+automated coverage, the interrupted supplemental visual step and the 27 disabled shader
+freshness checks are disclosed in the status record.

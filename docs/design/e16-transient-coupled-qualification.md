@@ -230,3 +230,78 @@ It was recorded before the final three fresh waterblock repeats. All nominal cha
 actually converge and meet the .1% independent transfer/energy criteria; a resource pass cannot
 excuse failed coupling. Honest unmet/budget spatial-resolution evidence is allowed and stays
 visible. Corrected-cavity bath worker runs and final waterblock repeats remain required.
+
+## Natural-IPA outer-iteration diagnosis
+
+After the corrected physical seal, the actual dry-ice pot reached .0524757 K wall residual at
+iteration 12, narrowly missing the unchanged .05 K criterion. An observer-only overload preserves
+the existing three-argument API and exposes iteration, wall residual, duty and relative duty change;
+it adds no engine clocks or printing. The actual history was 84.3989, 59.6217, 25.2285, 13.4116,
+6.65757, 3.36327, 1.67585, .839818, .419532, .209893, .104929 and .0524757 K. Duty stayed 30 W
+with changes around 1e-12 after bootstrap. The later residuals contracted by approximately one half.
+
+The Adaptive natural-convection cap is therefore 24, leaving the .05 K wall and 1% relative-duty
+criteria unchanged. The actual case converged at iteration 13 with .0262385 K wall residual and
+3.58e-13 relative duty change. Uniform and Adaptive nucleate-pool caps remain unchanged. The
+published OuterCHT audit reports the actual 24-step cap. The nominal preset harness now requires
+OuterCHT convergence and .1% steady energy for every bath/pool, including R404A, in addition to the
+existing channel convergence and .1% transfer/energy checks. A completed best iterate is not a
+nominal-default qualification pass.
+
+Diagnostic reproduction used a strict standalone compile of the pool object and an actual-pot
+helper against the existing libraries, without invoking Ninja or changing shared build objects.
+Histories are `native/build/dev-w64devkit/e16-pool-diagnostic/history-{12,24}.log`.
+The coordinated harness/pool rebuild and `plate::adaptive_pool` then passed (0.41 seconds,
+root-reported). Final isolated resource runs follow below.
+
+## Final isolated nominal-default evidence — 2026-11-01
+
+Root explicitly released the CPU after the clean suite, and root/clean builds, tests and GUI
+processes were held until completion. Each row below ran in a separate process, sequentially,
+with the actual authored template policy and the worker-owned property preparation. No trial
+minimum override was supplied. The frozen image hash was checked before and after and matched:
+`06ea42a33d0cedf8cb537fdb4c4b78d583a3ab97134fcdc28bd90efab014f6e1`.
+Its parent stamp was `85d80b40c3d2738a6b17743d7d6879c830079d55` plus the final integration
+working tree including the diagnosed natural-iteration change. This is an exact-image evidence
+record, not a claim that the image was built from a completely clean commit.
+
+| Actual nominal template | Seconds | Peak working set bytes | Outer iterations | Relative steady energy defect | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| LN2 pot | 1.88709 | 68,067,328 | 7 | 1.46043e-11 | Converged; resource pass; spatial target remains unmet. |
+| Dry-ice/IPA pot | 2.24248 | 89,075,712 | 13 | 1.31043e-11 | Converged; resource pass; spatial target remains unmet. |
+| Novec immersion | 1.41949 | 51,990,528 | 7 | 2.98213e-11 | Converged; resource pass; spatial target remains unmet. |
+| Water vacuum bath | 2.48051 | 69,824,512 | 8 | 1.27402e-11 | Converged; resource pass; spatial target remains unmet. |
+| R404A pool | 29.6068 | 258,301,952 | 8 | 5.33744e-12 | Converged; resource pass; spatial target remains unmet. |
+| Balanced waterblock, repeat 1 | 41.1431 | 184,016,896 | 24 | 7.39732e-12 | Converged; resource pass; spatial target remains unmet. |
+| Balanced waterblock, repeat 2 | 41.1858 | 184,000,512 | 24 | 7.39732e-12 | Converged; resource pass; spatial target remains unmet. |
+| Balanced waterblock, repeat 3 | 41.0863 | 184,033,280 | 24 | 7.39732e-12 | Converged; resource pass; spatial target remains unmet. |
+
+All five bath/pool cases passed 60 seconds / 512 MiB. All three Balanced waterblock repeats
+passed 45 seconds / 512 MiB; median 41.1431 seconds, observed range 41.0863–41.1858 seconds,
+maximum measured peak 184,033,280 bytes. Each waterblock repeat independently summed coolant
+patch heat against fluid duty with relative defect 1.42109e-15, and published the same 23,306 leaves,
+three levels and 24-iteration coupled convergence. The three-repeat observation is scoped to this
+host/image/workload; it is not a universal latency guarantee.
+
+Dry ice converged in 13 of 24 iterations at .0262359 K wall residual; the nucleate cases converged
+in 7–8 of 12 iterations. Every nominal bath/pool had an actual converged OuterCHT audit and steady
+energy defect below .1%. Slurry idealization, Cooper extrapolation, ideal condenser, pumped-pool
+and R404A CHF-margin warnings remain where applicable. LN2 no longer inherited the spurious
+film/CHF warnings caused by the earlier wrong rim-only cavity. No physical-model warning was
+suppressed to pass qualification.
+
+All eight runs returned a complete physical Adaptive field and `qualified=1`; every observed
+spatial-resolution state remained unmet/budget rather than TargetMet. Oscillating or insufficient
+inter-level evidence was preserved. Passing resource/coupling criteria does not certify the .2 K
+mesh target. SC/TEC/jet remain the three explicit Uniform defaults; explicit qualified Adaptive SC
+adapter operation remains supported separately.
+
+Machine-readable evidence: `native/build/dev-w64devkit/e16-qualified-defaults-summary.json`.
+It contains each exact log SHA-256, duration, process peak, iterations, energy/transfer values,
+leaves/levels and resource-pass assertion. Logs are `e16-qualified-{ln2,dryice,novec,watervac,r404a}.log`
+and `e16-qualified-waterblock-{1,2,3}.log` in that directory. The parser inspected every result and
+asserted `qualified=1` and the pre-recorded resource budget for all eight; the overall sequential
+command exited 0. These final corrected-mask observations supersede all provisional bath timings
+above for default qualification. Earlier failed/refused trials remain recorded rather than erased.
+
+Committed machine-readable evidence: [e16-default-workload-evidence.json](e16-default-workload-evidence.json). It binds the exact frozen image and log hashes, relevant source hashes, measurement scope, pre-recorded budgets and all eight qualified outcomes. It contains repository-relative paths only and no machine or user name. Final combined gates and package acceptance remain owned by the main status ledger.

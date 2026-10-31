@@ -1,4 +1,4 @@
-# E16 final adversarial review — 2026-10-31
+# E16 final adversarial review — 2026-10-31 / 2026-11-01
 
 Scope: independent review of the integrated α compatibility seams, γ physical-patch operator,
 ζ fixed-mesh transient/replay, and the pool/cycle seams they consume. This supplements the
@@ -14,9 +14,9 @@ and acceptance evidence still needed for the selected release matrix.
 | P1 | A face-sized boundary replacement retained for every transient step makes the default-sized schedule grow with faces times steps, independently of the frame budget. A 1.2-million-face, 10,000-step schedule can retain hundreds of GB. | Fixed: `DiffusionNeumannProgram` retains one normalized footprint and endpoint scalar powers per source. The plate stores dt-only steps and one frozen base boundary. Generic schedule payload is checked before the owned replay snapshot; plate program/step payload is estimated before allocation and subtracted from the frame budget. Expanded schedules also have a deterministic cap. Compact/expanded field, flux, ledger and replay bytes agree in a fixture; a 512-cell, 100-step case fits the exact linear payload cap. |
 | P1 | Coupled cycle/inverse searches previously had no scoped cancellation through their run cache. A cancelled worker could continue geometry/probe work and produce a late physical candidate. | Fixed: public defaulted callback after `auxProps`, run-cache checkpoints between stages, callback through geometry/pool/HMM, and a final checkpoint before return. Cancellation emits `E16_CANCELLED` without a candidate field. Tests exercise zero-property pre-cancel, cancellation before preparation, cancellation after one real pool solve, and an unaffected subsequent independently scoped run. One current cycle Newton solve or property-table build remains atomic; cancellation is cooperative rather than a hard real-time deadline. |
 | P2 | Finite hostile property columns can overflow derived CHF; finite poured volume times density can overflow reported bath mass. A property-shape check alone does not establish representability of derived readouts. | Fixed: finite derived CHF, inventory and pool-duty checks; malformed physical-area/mask rejection; publication refuses incomplete/nonrepresentable pool readouts. Regressions cover finite extreme saturation columns, huge finite poured volume, and typed HMM resource failure. |
-| P1, fix under integration | Flat-axis geometry optimization left the dry-ice mouth at a coarse cell whose center lies below the fractional logical seal. Flood classification connected the real cavity to exterior padding and retained only a thin rim component (floor 14 mm, .736 mL) instead of the authored 23.04 mL cavity with 6 mm floor. Natural-bath floor admission correctly refused; nucleate modes could otherwise solve a wrong wetted mask. | Geometry agent reproduced all requested minima giving the same wrong component, then verified local clipped seal-collar refinement restores 23.04 mL, the strict rectangular floor and 12.5104167 mm level for 15 mL. Root is integrating bounded physical-seal refinement. A shipped-geometry regression was added to `adaptive_pool_test.cpp`; actual bath default/resource runs must be repeated after the fix. |
+| P1, fixed; final resource disposition below | Flat-axis geometry optimization left the dry-ice mouth at a coarse cell whose center lies below the fractional logical seal. Flood classification connected the real cavity to exterior padding and retained only a thin rim component (floor 14 mm, .736 mL) instead of the authored 23.04 mL cavity with 6 mm floor. Natural-bath floor admission correctly refused; nucleate modes could otherwise solve a wrong wetted mask. | Geometry agent reproduced all requested minima giving the same wrong component, then verified local clipped seal-collar refinement restores 23.04 mL, the strict rectangular floor and 12.5104167 mm level for 15 mL. Bounded clipped seal refinement and a sealed-to-exterior/connected-reservoir admission guard are integrated. Independent multi-fluid cavity volume/wetted-area checks and the actual-pot regression pass; unresolved coarse natural/nucleate baths cannot claim Ready or publish a field. Final isolated actual-template runs are recorded below. |
 | P2 | Runtime method policy could be lost by explicit allowlists, preset replacement, document patching, or standalone lowering. A policy mismatch could be hidden by an input-versus-lower comparison that omitted the field. | Fixed in α: canonical input includes policy iff present; authoritatively loaded absence clears prior policy; presets reset to absent legacy Uniform; app history and lowering share the strict schema; unknown document siblings survive patching. Tests cover malformed/future objects, integral-number spellings, mode/undo/reopen/lower and inactive manual resolution. |
-| P1, fixed; resource adoption evidence pending | The actual automatic default sample retained only its 2 mm completed level because the refined 1 mm solve reached the recursive CG stopping criterion but failed the true-residual check. Honest refusal prevents false success, but this is a representative automatic-workflow blocker. | Fixed by root in `efc6802`: deterministic true-residual replacement/restart within the original remaining iteration budget, with primitive and actual graded-sample regressions passing (2.36 seconds, root-reported). The sample now completes three levels but reports unmet/budget evidence; a subsequent exploratory exact-binary optimized sample completed at 3.499 seconds / 389 MB process memory with 22,465 leaves and TargetMet after the persistent-target δ fixes (root-reported). Fresh controlled performance repeats and full integration regression remain η work; γ/η must not close from the earlier retained coarse result. |
+| P1, fixed and qualified | The actual automatic default sample retained only its 2 mm completed level because the refined 1 mm solve reached the recursive CG stopping criterion but failed the true-residual check. Honest refusal prevented false success. | Fixed in `efc6802`: deterministic true-residual replacement/restart within the original iteration budget. Final controlled repeats complete four levels with TargetMet, median 3,537.745 ms and worst 389,390,336-byte process peak; canonical outputs replay identically. Full final native/clean regression and numerical references pass. Earlier coarse-only/exploratory timings are historical rather than acceptance evidence. |
 | P2 | A small recursive CG residual can hide a larger residual of the actually published solution. Likewise, shared-face flux assigned by sign would make conservation tests tautological. | Integrated operator independently recomputes the true free-equation residual before success, and each cell side evaluates its flux from its own local energy. Existing operator tests reconstruct the published unknown vector and independently measure residual/balances. These checks do not establish spatial convergence by themselves. |
 
 A further publication review found finite hostile contact/conductivity/temperature inputs could overflow derived junction/flux/resistance observables. The publication section now validates input field arrays and all derived physical observables before returning success; `plate::adaptive_publication` provides counterexamples. The five focused physics tests, including the new publication and actual-transient seed-refusal regressions, passed on 2026-11-01 (1.42 seconds).
@@ -119,3 +119,50 @@ The shared app-tier creation method API and authoritative-load tests prevent thi
 changing existing documents. Named final envelopes are 45 seconds / 512 MiB for waterblock,
 60 seconds / 512 MiB for bath/pool, and the existing 5 seconds / 512 MiB E0 set. Final coupling,
 corrected-mask, repeated-resource, regression and live evidence remain necessary for adoption.
+
+With the correct dry-ice cavity, the default 12-step natural-convection bootstrap budget missed
+the .05 K wall criterion at .0524757 K. The observer history demonstrated monotone healthy
+contraction and stable 30 W duty; an Adaptive-only 24-step cap converged at iteration 13 and
+.0262385 K without changing wall/duty tolerances or the Uniform cap. Nominal preset qualification
+now explicitly requires the OuterCHT convergence audit and .1% steady energy for all bath/pool
+cases, preventing a best-iterate `ok` field from passing that default gate.
+
+## Final review disposition
+
+The final independent source/scope sweep found no remaining blocker in the declared release
+matrix. It identified one verification gap: the localized-source mean check did not separately
+establish the proposed finite-area peak target. A test-only independent nine-subrectangle cosine
+reference now closes it: the two finest offset errors are 0.141129% / 0.189342% against the
+unchanged 5% criterion, with reference truncation below 0.000461%. The rebuilt focused test passes
+after the full native battery; no production numerical source changed for this supplement.
+
+Final source `653ed77` passes all 223 non-GPU and 18 GPU checks, final web correctness passes,
+and the tracked-source clean build, affected final-source checks, isolated resource evidence and
+portable execution proof pass. Qualified creation/CPU disclosure has packaged GUI evidence.
+The [status ledger](e16-adaptive-cartesian-status.md#final-αθ-gate-disposition--2026-11-01)
+reconciles these results and closes the gates. Earlier "pending" entries in this review are
+dated intermediate boundaries, superseded by that disposition and its explicit scope limits.
+
+## Final disposition within the admitted default matrix
+
+The corrected-mask and diagnosed natural-convection implementation passed the final isolated
+worker runs. Five fresh bath/pool cases converged their actual OuterCHT audit, met .1% steady
+energy and stayed within the pre-recorded 60-second / 512 MiB envelope. Three fresh Balanced
+waterblock runs converged in 24 iterations, met independent .1% solid/fluid and steady-energy
+criteria and stayed within 45 seconds / 512 MiB (41.0863–41.1858 seconds; peak at most
+184,033,280 bytes). Root explicitly reserved the CPU for these observations. Exact-image and
+per-log hashes and all values are in the qualification document and its referenced summary.
+
+The sealed-cavity P1 and the nominal natural-coupling budget finding are fixed with physical and
+numerical regressions, not by relaxing geometric or convergence tolerances. The supercritical
+nominal operating point remains unqualified and is intentionally excluded from Adaptive default
+adoption; this is a disclosed supported-matrix boundary, not a hidden fallback. TEC and jet remain
+explicit Uniform defaults. No unresolved reproduced correctness defect remains in this review's
+admitted α/γ/ζ/prescribed-pool subset. This does not qualify arbitrary CAD, dynamic pool/channel/body
+transients, every coolant operating point, or a universal .2 K spatial error bound.
+
+All nominal final runs honestly retained unmet/budget spatial evidence; none was relabeled
+TargetMet. Package, final-tree combined regressions and the full live θ workflow are owned by
+the main acceptance ledger. This review does not independently close those [F] gates.
+
+Committed machine-readable evidence: [e16-default-workload-evidence.json](e16-default-workload-evidence.json). It binds the exact frozen image and log hashes, relevant source hashes, measurement scope, pre-recorded budgets and all eight qualified outcomes. It contains repository-relative paths only and no machine or user name. Final combined gates and package acceptance remain owned by the main status ledger.

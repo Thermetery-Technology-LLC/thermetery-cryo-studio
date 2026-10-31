@@ -40,14 +40,14 @@ and its observation footprint gives the footprint-average temperature rise. The 
 
 Executed focused Release test, GCC 16.1.0, strict floating-point contraction disabled:
 
-| Source x offset | Requested surface target | Active cells | Relative source-mean rise error |
-| --- | --- | --- | --- |
-| 0 mm | 2 mm | 128 | 4.8368% |
-| 0 mm | 1 mm | 1,024 | 1.85124% |
-| 0 mm | 0.5 mm | 8,192 | 0.585146% |
-| 0.35 mm | 2 mm | 128 | 4.89819% |
-| 0.35 mm | 1 mm | 1,024 | 1.73676% |
-| 0.35 mm | 0.5 mm | 8,192 | 0.557136% |
+| Source x offset | Requested surface target | Active cells | Relative source-mean rise error | Relative finite-area peak rise error |
+| --- | --- | --- | --- | --- |
+| 0 mm | 2 mm | 128 | 4.8368% | 3.43267% |
+| 0 mm | 1 mm | 1,024 | 1.85124% | 0.636353% |
+| 0 mm | 0.5 mm | 8,192 | 0.585146% | 0.141129% |
+| 0.35 mm | 2 mm | 128 | 4.89819% | 3.48258% |
+| 0.35 mm | 1 mm | 1,024 | 1.73676% | 0.747874% |
+| 0.35 mm | 0.5 mm | 8,192 | 0.557136% | 0.189342% |
 
 The 16 × 16 × 4 mm slab uses conductivity 100 W/(m K), cooling coefficient 1,000 W/(m² K),
 and a 10 W, 4 × 5 mm source. Geometry and source dimensions stay fixed through refinement.
@@ -56,6 +56,22 @@ This holds the spatial sequence fixed after the resolved-flat-surface optimizati
 grid with its bounding box. The finest tested mean meets the proposed 2% criterion. This does
 not certify arbitrary peak temperatures, curved geometry, coolant correlations or real devices.
 The independently summed outward heat is checked to 0.00001 W in these cases.
+
+The finite-area peak is explicitly the maximum of the nine mean rises on equal subrectangles
+in a fixed three-by-three partition of the source footprint. The independent series uses the
+source cosine average multiplied by each observation-subrectangle cosine average; it does not
+reuse the source-average square for a different observation region. Numerically, every actual
+source boundary patch is clipped against each physical observation rectangle and its solved
+trace temperature is weighted by that intersection area. Coverage of each rectangle is checked.
+The hottest of these nine means is compared with the corresponding analytical maximum, rather
+than with a cell-centre or singular mathematical point maximum.
+
+The analytical finite-area peak rises are approximately 50.5530 K and 50.3497 K at the two
+offsets. The largest 256-versus-384-mode observation difference is below 0.000461% of the peak
+rise, materially below the tested 5% finite-area target. Both finest results pass that unchanged
+target. This additional strict isolated test run passed against the final production libraries;
+it changes test/reference calculations only and does not change the solver or published peak
+definition. It supplements, rather than retroactively enlarges, earlier full-regression runs.
 
 A separate annulus uses 64-sided inner/outer CAD shells, inner Robin cooling, insulated end/outer
 walls and one watt of uniform volume generation. Its circular radial analytical solution is
@@ -96,9 +112,12 @@ evidence belongs to phase η, separately from these deterministic allocation gua
 
 ## Executed integration checks
 
-The focused build and ctest command on the current integration tree passed
+The first focused integration build passed
 `cpu::adaptive_mesh`, `cpu::adaptive_diffusion`, `cpu::adaptive_transient`,
 `plate::adaptive_plate`, and `plate::adaptive_transient`: five tests, no failures, 0.35 seconds.
-Later additions require the next integrated rebuild; this record does not claim that earlier
-execution covered subsequent edits. Pool/channel lanes maintain their own focused evidence
-until the final full native regression run.
+That early run does not cover later additions. On final production source `653ed77`, the full
+native non-GPU battery passed all 223 tests in 109.91 seconds, followed by all 18 local GPU gates
+in 26.48 seconds. The tracked-source clean build had also passed all 241 enabled native tests
+at `c167041`; final-source affected checks passed separately. The later test-only finite-area
+peak supplement was rebuilt and `plate::adaptive_plate` passed in 2.67 seconds. No production
+numerical source changed for that supplement.
