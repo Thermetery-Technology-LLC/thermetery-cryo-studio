@@ -17,6 +17,7 @@
 #include "transient_cli.hpp"
 #include "workshop_command.hpp"
 #include "workshop_renderer.hpp"
+#include "plate_preview_benchmark.hpp"
 
 namespace cryostudio {
 
@@ -27,6 +28,10 @@ std::optional<int> runHeadlessCommand(const Options& opts) {
   switch (*command) {
     case HeadlessCommand::WorkshopSmoke:
       return smokeWorkshopRenderer();
+    case HeadlessCommand::SurfaceSmoke:
+      return smokeSurfaceRenderer();
+    case HeadlessCommand::PreviewBenchmark:
+      return benchmarkPlatePreview();
     case HeadlessCommand::FieldDump:
       return runFieldDumpCommand(opts);
     case HeadlessCommand::Surface3dDump:

@@ -49,6 +49,11 @@ int main() {
   expectFormat(1e-7, 3, "0");
   expectFormat(1e21, 2, "1e+21");
 
+  const NumberFieldRules exact{cryostudio::ui::kExactNumberFieldDigits, std::nullopt, std::nullopt};
+  expectFormat(7.123456789, exact.digits, "7.123456789");
+  expectFormat(0.0123456789, exact.digits, "0.0123456789");
+  expectKind("7.123456789", 7.123456789, exact, NumberFieldBlurKind::Unchanged);
+  expectKind("7.123456789123", 7.123456789, exact, NumberFieldBlurKind::Commit, 7.123456789123);
   const NumberFieldRules d2{2, std::nullopt, std::nullopt};
   expectKind("1", 1.0, d2, NumberFieldBlurKind::Unchanged);
   expectKind("1.00", 1.0, d2, NumberFieldBlurKind::Commit, 1.0);

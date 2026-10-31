@@ -146,5 +146,24 @@ int main() {
           "identity orbit delta leaves the pose (to spherical round-trip precision)");
   }
 
+  {
+    WorkshopCamera cam = *cameraPreset("default");
+    const Vec3 anchor(0.35,0.21,-0.27);
+    const auto project = [&](const Vec3& point) {
+      return applyMatrix4(applyMatrix4(point,viewMatrix(cam)),projectionMatrix(cam,1.7));
+    };
+    const Vec3 before = project(anchor);
+    const double radius = distanceOf(cam);
+    zoomTowardPoint(cam,anchor,0.75);
+    const Vec3 after = project(anchor);
+    check(near(after.x,before.x) && near(after.y,before.y),
+          "anchored zoom preserves off-center anchor screen position");
+    check(near(distanceOf(cam),radius*0.75),"anchored zoom applies the distance factor");
+    zoomTowardPoint(cam,anchor,1e-9);
+    check(near(distanceOf(cam),kOrbitMinDistance),"anchored zoom respects minimum distance");
+    const auto clamped = project(anchor);
+    check(near(clamped.x,before.x) && near(clamped.y,before.y),
+          "clamped anchored zoom also preserves screen position");
+  }
   return exitCode();
 }

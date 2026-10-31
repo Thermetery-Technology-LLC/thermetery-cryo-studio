@@ -95,10 +95,14 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
     if (ImGui::Button("Add profile from static power")) {
       setTransientProfile(store, selLabel,
                           TransientProfile{{0.0, staticW}, {ui.spec.durationS, staticW}});
+      st.markPlateInputChanged();
     }
     ImGui::EndDisabled();
   } else {
-    if (ImGui::SmallButton("Clear profile")) clearTransientProfile(store, selLabel);
+    if (ImGui::SmallButton("Clear profile")) {
+      clearTransientProfile(store, selLabel);
+      st.markPlateInputChanged();
+    }
     ImGui::SameLine();
     panel::hintText("This source overrides its static power with the PWL profile below.");
     panel::hintText(transientPwlInterpolationNote());
@@ -164,7 +168,10 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
       dirty = true;
     }
 
-    if (dirty) setTransientProfile(store, selLabel, std::move(profile));
+    if (dirty) {
+      setTransientProfile(store, selLabel, std::move(profile));
+      st.markPlateInputChanged();
+    }
     }  // maybeProfile guard
   }
 
@@ -224,6 +231,7 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
             ? controller.compilePreset(ui.presetKind, norm, ui.spec.durationS)
             : compilePresetProfileFallback(ui.presetKind, norm, ui.spec.durationS);
     setTransientProfile(store, selLabel, std::move(compiled));
+    st.markPlateInputChanged();
   }
   ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -235,7 +243,10 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
     ImGui::BeginDisabled(unlabeled);
     if (ImGui::Button("Import CSV…")) {
       std::optional<TransientProfile> imported = controller.importCsv();
-      if (imported.has_value()) setTransientProfile(store, selLabel, std::move(*imported));
+      if (imported.has_value()) {
+        setTransientProfile(store, selLabel, std::move(*imported));
+        st.markPlateInputChanged();
+      }
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered())

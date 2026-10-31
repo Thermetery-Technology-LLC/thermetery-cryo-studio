@@ -61,6 +61,18 @@ int64_t boundedGridProduct(int64_t nx, int64_t ny, int64_t nz) {
   return xy * nz;
 }
 
+// Footprint bounds later become integer cell indices. Finite SI values can still overflow
+// those casts after division by dx, including when x + width overflows first.
+bool safeAugmentationFootprint(double x, double y, double w, double d, double dx) {
+  if (!(dx > 0) || !std::isfinite(dx) || !std::isfinite(w) || !std::isfinite(d) ||
+      w <= 0 || d <= 0) return false;
+  for (const double coordinate : {x, y, x + w, y + d}) {
+    const double cell = coordinate / dx;
+    if (!std::isfinite(cell) || std::abs(cell) > MAX_STRUCTURAL_CELLS) return false;
+  }
+  return true;
+}
+
 /** Jitter multipliers (× dx) tried in order until the crossing parity is even. */
 const double JITTERS[6] = {0, 1e-7, -3e-7, 1e-5, -3e-5, 1e-3};
 /** Incommensurate y-jitter factor so diagonal edges are escaped too. */
@@ -487,13 +499,28 @@ bool ihsLandingContained(int64_t nx, int64_t ny, double dx, double rx, double ry
   return i0 >= si0 && i1 <= si1 && j0 >= sj0 && j1 <= sj1;
 }
 
-AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs) {
+AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs,
+                              std::optional<int64_t> maxTotalCells,
+                              std::optional<int64_t> maxSolidCells) {
+  AugmentedGrid out;
   const int64_t nx = grid.nx, ny = grid.ny, nz = grid.nz;
   const double dx = grid.dx;
   const double t = ihs.thicknessMm * 1e-3;
+  const double requestedLayers = std::ceil(t / dx);
+  if (nx <= 0 || ny <= 0 || nz <= 0 || !std::isfinite(t) || t <= 0 ||
+      !std::isfinite(requestedLayers) || requestedLayers > MAX_STRUCTURAL_CELLS ||
+      !safeAugmentationFootprint(ihs.x, ihs.y, ihs.w, ihs.d, dx)) {
+    out.capExceeded = true;
+    return out;
+  }
   const int64_t addedLayers = std::max<int64_t>(1, static_cast<int64_t>(std::ceil(t / dx)));
   const int64_t nz2 = nz + addedLayers;
   const int64_t nxny = nx * ny;
+  if (boundedGridProduct(nx, ny, nz2) >
+      std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
+    out.capExceeded = true;
+    return out;
+  }
   std::vector<uint8_t> solid2(static_cast<std::size_t>(nxny) * static_cast<std::size_t>(nz2), 0);
   // Lift the existing solid mask up by addedLayers (k -> k + addedLayers).
   std::copy(grid.solid.begin(), grid.solid.end(),
@@ -514,7 +541,6 @@ AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec&
       for (int64_t i = i0; i <= i1; ++i)
         solid2[static_cast<std::size_t>(i + nx * j + nxny * k)] = 1;
 
-  AugmentedGrid out;
   out.grid.nx = static_cast<int>(nx);
   out.grid.ny = static_cast<int>(ny);
   out.grid.nz = static_cast<int>(nz2);
@@ -522,6 +548,8 @@ AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec&
   out.grid.origin = {grid.origin[0], grid.origin[1], grid.origin[2] - static_cast<double>(addedLayers) * dx};
   out.grid.solid = std::move(solid2);
   out.addedLayers = addedLayers;
+  out.capExceeded = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1}) >
+                    maxSolidCells.value_or(MAX_SOLID_CELLS);
   return out;
 }
 
@@ -730,12 +758,11 @@ BodyAugmentation augmentGridForBodies(
   const int64_t nxny = nx * ny;
   BodyAugmentation out;
   out.placements.resize(bodies.size());
-  const bool e14Caps = std::any_of(bodies.begin(), bodies.end(),
-                                  [](const cryo::SourceBodySpec* b) { return !b->regions.empty(); });
   int64_t addedLayers = 1;
   for (std::size_t b = 0; b < bodies.size(); ++b) {
-    if (e14Caps && (!std::isfinite(bodies[b]->h / dx) ||
-                    std::ceil(bodies[b]->h / dx) > static_cast<double>(MAX_STRUCTURAL_CELLS))) {
+    if (!std::isfinite(bodies[b]->h / dx) || bodies[b]->h <= 0 ||
+        std::ceil(bodies[b]->h / dx) > static_cast<double>(MAX_STRUCTURAL_CELLS) ||
+        !safeAugmentationFootprint(bodies[b]->x, bodies[b]->y, bodies[b]->w, bodies[b]->d, dx)) {
       out.capExceeded = true;
       return out;
     }
@@ -744,7 +771,7 @@ BodyAugmentation augmentGridForBodies(
     addedLayers = std::max(addedLayers, layers);
   }
   const int64_t nz2 = nz + addedLayers;
-  if (e14Caps && boundedGridProduct(nx, ny, nz2) >
+  if (boundedGridProduct(nx, ny, nz2) >
                      std::min(maxTotalCells.value_or(MAX_TOTAL_CELLS), MAX_STRUCTURAL_CELLS)) {
     out.capExceeded = true;
     return out;
@@ -835,9 +862,8 @@ BodyAugmentation augmentGridForBodies(
   out.grid.origin = {grid.origin[0], grid.origin[1], grid.origin[2] - static_cast<double>(addedLayers) * dx};
   out.grid.solid = std::move(solid2);
   out.addedLayers = addedLayers;
-  if (e14Caps)
-    out.capExceeded = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1}) >
-                      maxSolidCells.value_or(MAX_SOLID_CELLS);
+  out.capExceeded = std::count(out.grid.solid.begin(), out.grid.solid.end(), uint8_t{1}) >
+                    maxSolidCells.value_or(MAX_SOLID_CELLS);
   return out;
 }
 

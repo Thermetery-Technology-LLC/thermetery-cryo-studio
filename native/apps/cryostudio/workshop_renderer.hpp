@@ -23,9 +23,9 @@
 //     from [-3, 2, -2] intensity 0.4 color 0x88bbff — V1 may fold the fill into the ambient
 //     term, recorded deviation; fog/shadows omitted, dpr fixed 1). Bench plane + grid are
 //     drawn by the renderer from constants (scene.hpp: renderer-only chrome).
-//   - Sync: FieldTexture's fence submit-and-wait idiom (render completes before the ImGui
-//     main pass samples the target; "device idle w.r.t. this texture"). No validation layers
-//     on this box — stay on the proven barrier patterns (field_texture.cpp:156-191).
+//   - Sync: the historical Workshop path keeps its fence submit-and-wait behavior. Plate Lab
+//     uses three command/uniform/fence slots and same-queue image barriers before ImGui samples
+//     the target; camera-only rendering does not immediately fence-wait its new submission.
 //   - SURFACELESS path (headless --ws-image): device creation per conduction
 //     vk/context.cpp:89-214 (no surface/swapchain extensions, volk + VMA), rendering into
 //     the same offscreen pass, then readback.
@@ -49,6 +49,8 @@
 
 #include "cryo/app/workshop/camera.hpp"
 #include "cryo/app/workshop/scene.hpp"
+#include "render3d.hpp"
+#include "surface_scene.hpp"
 
 namespace cryostudio {
 
@@ -77,9 +79,16 @@ class WorkshopRenderer {
   /// (Re)create the offscreen RGBA8+D32 targets at this pixel size.
   virtual bool resize(int width, int height, std::string& err) = 0;
 
-  /// Record + submit + fence-wait one frame of the display list under the camera.
+  /// Record + submit + fence-wait one Workshop frame (the historical path).
   virtual bool render(const cryo::app::workshop::DisplayList& list,
                       const cryo::app::workshop::WorkshopCamera& camera, std::string& err) = 0;
+
+  /// Persistent Plate Lab geometry on this renderer's existing graphics device. Only a changed
+  /// immutable scene owner uploads geometry. Camera frames update a small uniform and submit
+  /// without waiting for that frame; bounded frame slots fence their own command/UBO reuse.
+  virtual bool renderSurfaceScene(std::shared_ptr<const SurfaceScene> scene,
+                                   const OrbitCamera& camera, std::string& err) = 0;
+  virtual SurfaceRenderStats surfaceStats() const = 0;
 
   /// The sampled color target for ImGui::Image (valid after a successful resize+render).
   virtual ImTextureID textureId() const = 0;
@@ -92,5 +101,6 @@ class WorkshopRenderer {
 /// Headless, surfaceless renderer determinism smoke. Returns 125 when no suitable Vulkan
 /// device is available so CTest can treat the environment as skipped.
 int smokeWorkshopRenderer();
+int smokeSurfaceRenderer();
 
 }  // namespace cryostudio

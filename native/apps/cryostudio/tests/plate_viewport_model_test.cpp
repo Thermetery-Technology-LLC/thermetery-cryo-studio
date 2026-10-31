@@ -324,5 +324,156 @@ int main() {
           "render key: the flat section and the relief are distinct render identities");
   }
 
+  {
+    using namespace cryostudio::ui;
+    check(plateViewportRenderSize(1280, 720, 1, 1, 1) == std::array<int, 2>{1280, 720},
+          "render resolution defaults to native physical pixels");
+    check(plateViewportRenderSize(1280, 720, 2, 2, 1) == std::array<int, 2>{2560, 1440},
+          "render resolution includes framebuffer DPI");
+    check(plateViewportRenderSize(1280, 720, 2, 2, 0.5) == std::array<int, 2>{1280, 720},
+          "render scale can lower physical resolution");
+    check(plateViewportRenderSize(-1, 0, 0, 0, 1) == std::array<int, 2>{1, 1},
+          "minimized viewport dimensions remain valid");
+    check(plateViewportRenderSize(10000, 5000, 1, 1, 1) == std::array<int, 2>{10000, 5000},
+          "native resolution is not silently reduced by a pixel budget");
+    PlateViewportState state;
+    PlateViewportGeometry geometry;
+    const auto key = makePlateRenderKey(nullptr, geometry, 0, state, 4, 1920, 1080);
+    check(key.renderWidth == 1920 && key.renderHeight == 1080,
+          "render key records actual raster dimensions");
+    check(!(key == makePlateRenderKey(nullptr, geometry, 0, state, 4, 960, 540)),
+          "physical resolution changes invalidate the raster");
+    state.navigation.zoom = 2;
+    check(!(key == makePlateRenderKey(nullptr, geometry, 0, state, 4, 1920, 1080)),
+          "zoom invalidates the raster");
+    state.navigation.zoom = 1;
+    state.navigation.targetOffset[0] = 0.001;
+    check(!(key == makePlateRenderKey(nullptr, geometry, 0, state, 4, 1920, 1080)),
+          "pan invalidates the raster");
+    state.navigation.targetOffset = {};
+    state.navigation.orthographic = true;
+    check(!(key == makePlateRenderKey(nullptr, geometry, 0, state, 4, 1920, 1080)),
+          "projection mode invalidates the raster");
+    state.navigation = {1.0, {}, false, true};
+    state.renderScale = 0.5;
+    check(key == makePlateRenderKey(nullptr, geometry, 0, state, 4, 1920, 1080),
+          "render scale only invalidates when rounded physical dimensions change");
+    const auto flat = makePlateRenderKey(nullptr, geometry, 0, state, 1, 1920, 1080);
+    state.navigation.zoom = 3;
+    check(flat == makePlateRenderKey(nullptr, geometry, 0, state, 1, 960, 540),
+          "3D navigation and canvas resizing do not rerender an unchanged 2D slice");
+    resetPlateViewportCamera(state);
+    check(state.navigation.zoom == 1 && state.navigation.targetOffset == std::array<double, 3>{} &&
+          !state.navigation.orthographic && state.navigation.fitAspect,
+          "reset camera restores fit and perspective");
+  }
+
+  {
+    using namespace cryostudio::ui;
+    std::vector<cryo::SourceBodySpec> bodies(1);
+    bodies[0].x = 0.001; bodies[0].w = 0.01; bodies[0].h = 0.002;
+    PlateViewportGeometry geometry;
+    geometry.sourceBodies = &bodies;
+    const auto cad = makePlateCadGeometryKey(geometry);
+    geometry.inputRevision++;
+    bodies[0].power = 40;
+    bodies[0].id = "renamed";
+    check(cad == makePlateCadGeometryKey(geometry),
+          "power, labels and load revisions do not rebuild CAD geometry");
+    bodies[0].x += 0.001;
+    check(cad != makePlateCadGeometryKey(geometry), "body movement invalidates GPU geometry");
+    bodies[0].x -= 0.001;
+    geometry.importFrame[0] = 2;
+    check(cad != makePlateCadGeometryKey(geometry), "hidden-only import orientation invalidates CAD geometry");
+    PlateViewportState state;
+    const auto scene = makePlateSurfaceSceneKey(nullptr, 9, state, 4);
+    state.camAz = 88; state.camEl = -30;
+    state.navigation.zoom = 3; state.navigation.targetOffset[1] = 0.008;
+    state.navigation.orthographic = true; state.renderScale = 0.5;
+    check(scene == makePlateSurfaceSceneKey(nullptr, 9, state, 4),
+          "camera, projection and render scale reuse persistent GPU geometry");
+    check(scene != makePlateSurfaceSceneKey(nullptr, 10, state, 4), "new CAD revision rebuilds GPU scene");
+    const auto field = makePlateSurfaceSceneKey(nullptr, 9, state, 2);
+    check(field == makePlateSurfaceSceneKey(nullptr, 10, state, 2),
+          "CAD changes do not rebuild a standalone solved voxel surface");
+    state.cutoff3d = 3;
+    check(field != makePlateSurfaceSceneKey(nullptr, 9, state, 2), "cutoff rebuilds exposed GPU faces");
+    const auto relief = makePlateSurfaceSceneKey(nullptr, 9, state, 5);
+    ++state.sliceK;
+    check(relief != makePlateSurfaceSceneKey(nullptr, 9, state, 5), "relief geometry follows slice selection");
+  }
+  {
+    using namespace cryostudio::ui;
+    PlateCanvasNavigation capture;
+    beginPlateCanvasDrag(capture, 0, true, false, true, false);
+    check(consumePlateCanvasDrag(capture, 0, false, true, false) == PlateCanvasDrag::Orbit,
+          "a fast canvas press/release still owns its final orbit motion");
+    check(consumePlateCanvasDrag(capture, 0, false, true, false) == PlateCanvasDrag::None,
+          "release motion is consumed once");
+    beginPlateCanvasDrag(capture, 1, false, false, true, false);
+    check(consumePlateCanvasDrag(capture, 1, true, false, false) == PlateCanvasDrag::None &&
+          consumePlateCanvasDrag(capture, 1, false, true, false) == PlateCanvasDrag::None,
+          "a right drag started outside the canvas never gains camera ownership on entry");
+    beginPlateCanvasDrag(capture, 0, true, false, true, false);
+    check(consumePlateCanvasDrag(capture, 0, false, true, true) == PlateCanvasDrag::None,
+          "pre-release tool capture prevents a finishing edit from also orbiting");
+    beginPlateCanvasDrag(capture, 0, true, false, true, false);
+    check(consumePlateCanvasDrag(capture, 0, true, false, true) == PlateCanvasDrag::None &&
+          consumePlateCanvasDrag(capture, 0, false, true, false) == PlateCanvasDrag::None,
+          "a claimed authoring gesture cannot resume camera navigation after tool release");
+    beginPlateCanvasDrag(capture, 2, true, false, false, true);
+    check(consumePlateCanvasDrag(capture, 2, false, true, true) == PlateCanvasDrag::Pan,
+          "fast middle pan keeps its final release delta even while a tool is armed");
+    beginPlateCanvasDrag(capture, 0, true, true, true, true);
+    check(consumePlateCanvasDrag(capture, 0, false, true, true) == PlateCanvasDrag::Pan,
+          "Shift pan owns the full canvas gesture while ruler or placement is armed");
+    beginPlateCanvasDrag(capture, 0, false, true, true, false);
+    check(consumePlateCanvasDrag(capture, 0, false, true, false) == PlateCanvasDrag::None,
+          "Shift drag started outside the canvas cannot pan on release");
+    beginPlateCanvasDrag(capture, 0, true, false, false, false);
+    check(consumePlateCanvasDrag(capture, 0, false, true, false) == PlateCanvasDrag::None,
+          "an ordinary flat-section left drag does not rotate");
+  }
+
+  {
+    using namespace cryostudio::ui;
+    PlateCanvasNavigation capture;
+    beginPlateCanvasDrag(capture, 0, true, false, true, false, {100, 100});
+    const auto press = advancePlateCanvasDrag(capture, 0, true, false, false, {100, 100}, 6);
+    const auto release = advancePlateCanvasDrag(capture, 0, false, true, false, {140, 120}, 6);
+    check(press.delta == std::array<double, 2>{0, 0} &&
+          release.action == PlateCanvasDrag::Orbit && release.delta == std::array<double, 2>{40, 20},
+          "release-only motion crosses its own pixel threshold and produces the full final delta");
+    PlateViewportState camera;
+    orbitPlateViewport(camera, release.delta[0], release.delta[1]);
+    check(camera.camAz == 51 && camera.camEl == 25,
+          "quick press/up screen motion actually changes both camera angles");
+    check(advancePlateCanvasDrag(capture, 0, false, true, false, {140, 120}, 6).delta ==
+          std::array<double, 2>{0, 0}, "final screen delta cannot be consumed twice");
+    beginPlateCanvasDrag(capture, 0, true, false, true, false, {100, 100});
+    check(advancePlateCanvasDrag(capture, 0, true, false, false, {102, 101}, 6).delta ==
+          std::array<double, 2>{0, 0}, "below-threshold motion does not rotate");
+    check(advancePlateCanvasDrag(capture, 0, true, false, false, {110, 104}, 6).delta ==
+          std::array<double, 2>{10, 4}, "first threshold crossing includes motion since initial press");
+    check(advancePlateCanvasDrag(capture, 0, true, false, false, {112, 105}, 6).delta ==
+          std::array<double, 2>{2, 1}, "later held frames apply only unconsumed screen motion");
+    check(advancePlateCanvasDrag(capture, 0, false, true, false, {115, 108}, 6).delta ==
+          std::array<double, 2>{3, 3}, "mouse-up applies only the unconsumed final motion");
+    for (const int button : {0, 2}) {
+      beginPlateCanvasDrag(capture, button, true, button == 0, true, true, {100, 100});
+      const auto pan = advancePlateCanvasDrag(capture, button, false, true, true, {120, 115}, 6);
+      check(pan.action == PlateCanvasDrag::Pan && pan.delta == std::array<double, 2>{20, 15},
+            "quick middle and Shift pans produce final screen delta with no held-motion update");
+    }
+    beginPlateCanvasDrag(capture, 0, true, false, true, false, {100, 100});
+    const auto tool = advancePlateCanvasDrag(capture, 0, false, true, true, {140, 120}, 6);
+    check(tool.action == PlateCanvasDrag::None && tool.delta == std::array<double, 2>{0, 0},
+          "finishing a tool gesture consumes no camera displacement");
+    beginPlateCanvasDrag(capture, 1, false, false, true, false, {100, 100});
+    const auto outside = advancePlateCanvasDrag(capture, 1, false, true, false, {140, 120}, 6);
+    check(outside.action == PlateCanvasDrag::None && outside.delta == std::array<double, 2>{0, 0},
+          "release-only movement from a press outside the canvas cannot rotate");
+  }
+
   return failures == 0 ? 0 : 1;
 }

@@ -19,7 +19,15 @@ if(NOT EXE OR NOT FIXTURE OR NOT STL)
 endif()
 
 execute_process(
-  COMMAND "${EXE}" --open "${FIXTURE}" --import-stl "${STL}" --check-plate-mesh "66x66x79,2.5"
+  COMMAND "${EXE}" --open "${FIXTURE}" --import-stl "${STL}" --run-plate
+  RESULT_VARIABLE pendingRc ERROR_VARIABLE pendingError OUTPUT_VARIABLE pendingOutput)
+if(pendingRc EQUAL 0 OR NOT pendingError MATCHES "Geometry revision needs review")
+  message(FATAL_ERROR "plate_e2e_import: legacy indices must require explicit migration review: ${pendingError}")
+endif()
+
+execute_process(
+  COMMAND "${EXE}" --open "${FIXTURE}" --import-stl "${STL}" --accept-legacy-bindings
+          --save-plate-project "${OUT1}.design.json" --check-plate-mesh "66x66x79,2.5"
           --run-plate --check-input-vs-lower --plate-async --dump-plate-json "${OUT1}"
   RESULT_VARIABLE rc1)
 if(NOT rc1 EQUAL 0)
@@ -27,7 +35,7 @@ if(NOT rc1 EQUAL 0)
 endif()
 
 execute_process(
-  COMMAND "${EXE}" --open "${FIXTURE}" --import-stl "${STL}" --run-plate
+  COMMAND "${EXE}" --open "${OUT1}.design.json" --run-plate --check-input-vs-lower
           --dump-plate-json "${OUT2}"
   RESULT_VARIABLE rc2)
 if(NOT rc2 EQUAL 0)

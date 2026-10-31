@@ -20,7 +20,15 @@ if(NOT EXE OR NOT FIXTURE OR NOT STL OR NOT OUT1 OR NOT OUT2)
 endif()
 
 execute_process(
-  COMMAND "${EXE}" --open "${FIXTURE}" --import-stl "${STL}" --check-input-vs-lower
+  COMMAND "${EXE}" --open "${FIXTURE}" --import-stl "${STL}" --run-plate
+  RESULT_VARIABLE pendingRc ERROR_VARIABLE pendingError OUTPUT_VARIABLE pendingOutput)
+if(pendingRc EQUAL 0 OR NOT pendingError MATCHES "Geometry revision needs review")
+  message(FATAL_ERROR "component_authoring_e2e: unchecked legacy source bindings must remain unresolved: ${pendingError}")
+endif()
+
+execute_process(
+  COMMAND "${EXE}" --open "${FIXTURE}" --import-stl "${STL}" --accept-legacy-bindings
+          --save-plate-project "${OUT1}.design.json" --check-input-vs-lower
           --run-plate --plate-async --cpu-threads 1 --dump-plate-json "${OUT1}"
   RESULT_VARIABLE rc1)
 if(NOT rc1 EQUAL 0)
@@ -28,7 +36,7 @@ if(NOT rc1 EQUAL 0)
 endif()
 
 execute_process(
-  COMMAND "${EXE}" --open "${FIXTURE}" --import-stl "${STL}" --run-plate --cpu-threads 64
+  COMMAND "${EXE}" --open "${OUT1}.design.json" --run-plate --check-input-vs-lower --cpu-threads 64
           --dump-plate-json "${OUT2}"
   RESULT_VARIABLE rc2)
 if(NOT rc2 EQUAL 0)

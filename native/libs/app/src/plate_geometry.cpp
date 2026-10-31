@@ -43,12 +43,11 @@ bool rectsIntersect(const RectXYWD& a, const RectXYWD& b) {
   return a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.d && a.y + a.d >= b.y;
 }
 
-GroupDelta groupMoveDelta(const cryo::HeatSourceRect& anchor,
+GroupDelta groupMoveDelta(const cryo::HeatSourceRect& /*anchor*/,
                           const std::vector<cryo::HeatSourceRect>& members, double dx, double dy,
                           double plateW, double plateD) {
-  const double dxSnap = snapM(anchor.x + dx) - anchor.x;
-  const double dySnap = snapM(anchor.y + dy) - anchor.y;
-  if (members.empty()) return GroupDelta{dxSnap, dySnap};
+  if (!std::isfinite(dx) || !std::isfinite(dy)) return {};
+  if (members.empty()) return GroupDelta{dx, dy};
   double loX = -std::numeric_limits<double>::infinity();
   double hiX = std::numeric_limits<double>::infinity();
   double loY = -std::numeric_limits<double>::infinity();
@@ -59,7 +58,7 @@ GroupDelta groupMoveDelta(const cryo::HeatSourceRect& anchor,
     loY = std::max(loY, -m.y);
     hiY = std::min(hiY, std::max(0.0, plateD - m.d) - m.y);
   }
-  return GroupDelta{clamp(dxSnap, loX, hiX), clamp(dySnap, loY, hiY)};
+  return GroupDelta{clamp(dx, loX, hiX), clamp(dy, loY, hiY)};
 }
 
 std::vector<int> marqueeHits(const RectXYWD& band,

@@ -120,7 +120,7 @@ WindowStagingResult stageWindowStartup(cryo::app::AppState& app, const Options& 
         app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
                          std::string(cryo::plate::kSampleMeshName));
       }
-      if (!opts.importStl.empty() && !importStlIntoApp(app, opts.importStl, error)) {
+      if (!opts.importStl.empty() && !importStlIntoApp(app, opts.importStl, error, opts.acceptLegacyBindings)) {
         return failure("plate-demo: import-stl: " + error);
       }
       app.setView(cryo::app::AppView::Platelab);

@@ -91,4 +91,17 @@ void applyOrbit(WorkshopCamera& cam, const OrbitDelta& delta) {
   cam.position = cam.target.clone().add(offset);
 }
 
+void zoomTowardPoint(WorkshopCamera& cam, const Vec3& anchor, double factor) {
+  if (!std::isfinite(factor) || factor <= 0 || !std::isfinite(anchor.x) ||
+      !std::isfinite(anchor.y) || !std::isfinite(anchor.z)) return;
+  const double radius = cam.position.clone().sub(cam.target).length();
+  if (!std::isfinite(radius) || radius <= 0) return;
+  const double next = std::fmax(kOrbitMinDistance,
+                                std::fmin(kOrbitMaxDistance, radius * factor));
+  const double applied = next / radius;
+  if (applied == 1) return;
+  cam.position = anchor.clone().addScaledVector(cam.position.clone().sub(anchor), applied);
+  cam.target = anchor.clone().addScaledVector(cam.target.clone().sub(anchor), applied);
+}
+
 }  // namespace cryo::app::workshop

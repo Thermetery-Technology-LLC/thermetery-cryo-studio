@@ -9,12 +9,15 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <imgui.h>
 
 #include "cryo/types.hpp"  // TriangleMesh
 #include "ui/platelab/plate_viewport_model.hpp"
+#include "ui/platelab/cad_plan.hpp"
+#include "surface_scene.hpp"
 
 namespace cryo {
 struct PlateSimResult;
@@ -47,8 +50,13 @@ struct PlateViewportTextureView {
 struct PlateViewportDeps {
   std::function<void(int width, int height, const PlateViewportPixels& pixels)> upload;
   std::function<PlateViewportTextureView()> currentTexture;
+  std::function<PlateViewportTextureView(std::shared_ptr<const cryostudio::SurfaceScene>,
+      const cryostudio::OrbitCamera&, int width, int height)> renderSurface;
+  std::string surfaceUnavailableReason;
   std::function<void(cryo::HeatSourceRect)> placeLoad;
   std::function<void(std::size_t, cryo::HeatRegionSpec)> placeRegion;
+  std::function<void(std::size_t, cryo::HeatSourceRect)> updateLoad;
+  std::function<void(std::size_t, std::size_t, cryo::HeatRegionSpec)> updateRegion;
   double voxelSize{0.001};
   std::optional<std::int64_t> maxTotalCells;
   std::optional<std::int64_t> maxSolidCells;
@@ -58,10 +66,24 @@ struct PlateViewportDeps {
 /// Rendering-only cache kept separate from the pure transition model. The weak owner prevents
 /// retaining a large old result and also avoids raw-address ABA if an allocator reuses its address.
 struct PlateViewportCache {
+  std::optional<PlateCadGeometryKey> cadKey;
+  std::weak_ptr<const cryo::TriangleMesh> cadMeshOwner;
+  std::weak_ptr<const cryo::TriangleMesh> cadRawOwner;
+  CadPlan cad;
+  std::optional<std::array<std::array<double, 3>, 2>> cadBounds;
+  std::uint64_t cadRevision{0};
+  std::optional<PlateSurfaceSceneKey> surfaceKey;
+  std::weak_ptr<const cryo::PlateSimResult> surfaceResult;
+  std::shared_ptr<const cryostudio::SurfaceScene> surfaceScene;
+  PlateViewportTextureView surfaceTexture;
+  std::weak_ptr<const cryo::TriangleMesh> rulerGeometry;
+  const cryo::TriangleMesh* rulerMesh{nullptr};
   std::weak_ptr<const cryo::PlateSimResult> legendResult;
   std::optional<std::array<double, 2>> legendRange;
   /// Last uploaded render identity; a mismatch (or nullopt) drives a single re-render + upload.
   std::optional<PlateViewportRenderKey> lastRenderKey;
+  std::optional<PlateViewportRenderKey> failedRenderKey;
+  std::string renderError;
   /// The engine-built placement preview, rebuilt only when what it reads changes (a label, watts
   /// or region edit never re-voxelizes), and the per-region cell counts derived from it per input
   /// revision. The shell hands the counts to the load-map region advisory.
@@ -73,7 +95,8 @@ struct PlateViewportCache {
 /// through the shell adapter. No-op without an upload callback or anything to draw.
 void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
                           const PlateViewportGeometry& geometry, const PlateViewportState& state,
-                          const PlateViewportDeps& deps);
+                          const PlateViewportDeps& deps, int renderWidth = 640,
+                          int renderHeight = 480, const cryostudio::OrbitCamera* camera = nullptr);
 
 /// Bring the cached region cell counts to `geometry.inputRevision` (region_editor_model
 /// refreshRegionCellCounts). The load-map advisory reads them, so the shell calls this each frame

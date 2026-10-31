@@ -53,19 +53,42 @@ struct CadSurfaceRef {
 // field and the pre-solve/post-solve views orbit identically. Elevation is clamped to [-89, 89]
 // degrees — the native mirror of the web OrbitControls full vertical range (polar 0..pi), guarded
 // a degree off each pole where the z-up lookAt basis degenerates (view dir parallel to +z).
+struct OrbitNavigation {
+  double zoom{1.0};
+  std::array<double, 3> targetOffset{};  // world metres relative to the fitted bounds center
+  bool orthographic{false};
+  bool fitAspect{false};  // interactive fitting; false preserves historical CLI pixels
+  bool operator==(const OrbitNavigation&) const = default;
+};
+
 struct OrbitCamera {
   std::array<double, 16> view;  // row-major, world -> view (camera looks down -z)
   std::array<double, 16> vp;    // proj * view
   std::array<double, 3> eye;    // world-space camera position
   double focalPx;               // pixel focal length, 0.5*h / tan(fovy/2)
   std::array<double, 3> light;  // world-space light direction (normalized)
+  std::array<double, 3> target{};
+  double distance{1.0};
+  bool orthographic{false};
+  double pixelsPerWorld{1.0};  // orthographic scale; perspective uses focalPx / depth
+  double nearClip{1e-4};
+  double farClip{10.0};
 };
 
 // Build the orbit camera for a bounding sphere of the given world-space `center` and `maxExtent`
 // (the largest bbox side), an image of w*h, and the (azimuthDeg around +z, elevationDeg above the
 // xy-plane) orbit. Elevation is clamped to [-89, 89]. Pure; the splat and CAD raster consume it.
 OrbitCamera makeOrbitCamera(const std::array<double, 3>& center, double maxExtent, int w, int h,
-                            double azimuthDeg, double elevationDeg);
+                            double azimuthDeg, double elevationDeg,
+                            const OrbitNavigation& navigation = {});
+
+// Navigation is expressed in render pixels. Dragging moves the scene with the pointer. Zoom
+// keeps the supplied world anchor under the cursor; empty space falls back to the target plane.
+void panOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam,
+                         double deltaX, double deltaY);
+void zoomOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam, int w, int h,
+                          double px, double py, double factor,
+                          std::optional<std::array<double, 3>> anchor = std::nullopt);
 
 // Float-precision projection of a world point through `cam`: pixel coordinates (top-left origin)
 // plus the view-space distance (-view.z, > 0 in front). ok=false when the point is behind the
@@ -176,7 +199,8 @@ std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& 
                                                     double azimuthDeg = 35.0,
                                                     double elevationDeg = 33.0, int maxLayers = -1,
                                                     const std::vector<CadSurfaceRef>* cadOverlay =
-                                                        nullptr);
+                                                        nullptr,
+                                                    const OrbitCamera* camera = nullptr);
 
 // E14/M5: the camera renderCadPreview3D frames the pre-solve preview with, hoisted out of it so
 // the hover PICK and the RASTER share ONE framing by construction (the projection-sharing rule
@@ -194,6 +218,7 @@ std::vector<std::array<uint8_t, 4>> renderCadPreview3D(const std::vector<CadSurf
                                                        const std::array<double, 3>& boundsMin,
                                                        const std::array<double, 3>& boundsMax,
                                                        int w, int h, double azimuthDeg = 35.0,
-                                                       double elevationDeg = 33.0);
+                                                       double elevationDeg = 33.0,
+                                                       const OrbitCamera* camera = nullptr);
 
 }  // namespace cryostudio

@@ -39,11 +39,73 @@ void setPlateViewportCamera(PlateViewportState& state, double azimuthDeg, double
   state.camEl = elevationDeg;
 }
 
+void beginPlateCanvasDrag(PlateCanvasNavigation& navigation, int button, bool pressedInside,
+    bool shift, bool canOrbit, bool leftToolCaptures, std::array<double, 2> screenPosition) {
+  if (button < 0 || button >= 3) return;
+  auto& action = navigation.buttons[button];
+  action = PlateCanvasDrag::None;
+  navigation.pressedAt[button] = navigation.consumedAt[button] = screenPosition;
+  navigation.passedThreshold[button] = false;
+  if (!pressedInside) return;
+  if (button == 2 || (button == 0 && shift)) action = PlateCanvasDrag::Pan;
+  else if (canOrbit && (button == 1 || !leftToolCaptures)) action = PlateCanvasDrag::Orbit;
+}
+
+PlateCanvasDrag consumePlateCanvasDrag(PlateCanvasNavigation& navigation, int button,
+    bool held, bool released, bool leftToolCaptured) {
+  if (button < 0 || button >= 3) return PlateCanvasDrag::None;
+  auto& captured = navigation.buttons[button];
+  if ((!held && !released) ||
+      (button == 0 && leftToolCaptured && captured != PlateCanvasDrag::Pan))
+    captured = PlateCanvasDrag::None;
+  const auto action = captured;
+  if (released) captured = PlateCanvasDrag::None;
+  return action;
+}
+
+PlateCanvasDragStep advancePlateCanvasDrag(PlateCanvasNavigation& navigation, int button,
+    bool held, bool released, bool leftToolCaptured,
+    const std::array<double, 2>& screenPosition, double thresholdPixels) {
+  const auto action = consumePlateCanvasDrag(navigation, button, held, released, leftToolCaptured);
+  PlateCanvasDragStep step{action, {}};
+  if (action == PlateCanvasDrag::None || !std::isfinite(screenPosition[0]) ||
+      !std::isfinite(screenPosition[1])) return step;
+  const auto& start = navigation.pressedAt[button];
+  const double distance = std::hypot(screenPosition[0] - start[0], screenPosition[1] - start[1]);
+  navigation.passedThreshold[button] = navigation.passedThreshold[button] ||
+      distance >= std::max(0.0, thresholdPixels);
+  if (navigation.passedThreshold[button]) {
+    step.delta = {screenPosition[0] - navigation.consumedAt[button][0],
+                   screenPosition[1] - navigation.consumedAt[button][1]};
+    navigation.consumedAt[button] = screenPosition;
+  }
+  return step;
+}
+
 void resetPlateViewportCamera(PlateViewportState& state) {
   setPlateViewportCamera(state, kDefaultAzimuthDeg, kDefaultElevationDeg);
   // The heightfield keeps its own orbit; "Reset camera" means every 3D view in this viewport.
   state.hfAz = kDefaultAzimuthDeg;
   state.hfEl = kDefaultElevationDeg;
+  state.navigation = {1.0, {}, false, true};
+  state.hfNavigation = {1.0, {}, false, true};
+  state.zoom2d = 1.0;
+  state.panPx2dX = state.panPx2dY = 0.0;
+}
+
+std::array<int, 2> plateViewportRenderSize(double logicalWidth, double logicalHeight,
+                                          double framebufferScaleX, double framebufferScaleY,
+                                          double renderScale) {
+  const auto positive = [](double x, double fallback) {
+    return std::isfinite(x) && x > 0 ? x : fallback;
+  };
+  const double scale = std::clamp(positive(renderScale, 1.0), 0.25, 1.0);
+  const auto dimension = [&](double logical, double framebuffer) {
+    const double pixels = positive(logical, 1.0) * positive(framebuffer, 1.0) * scale;
+    return std::max(1, static_cast<int>(std::round(std::min(
+        pixels, static_cast<double>(std::numeric_limits<int>::max())))));
+  };
+  return {dimension(logicalWidth, framebufferScaleX), dimension(logicalHeight, framebufferScaleY)};
 }
 
 void orbitPlateViewport(PlateViewportState& state, double deltaX, double deltaY) {
@@ -177,10 +239,39 @@ PlateSliceHover plateSliceHover(float u, float v, int cols, int rows) {
 // testable — P2 viz review MAJOR-1). Pointer members carry allocation identity; inputRevision
 // carries CONTENT identity (a Load-face / Center-on-origin re-derive copy-assigns new vertices
 // into the same bodies buffer, so bodies->data() alone is a stale key).
+PlateCadGeometryKey makePlateCadGeometryKey(const PlateViewportGeometry& geometry) {
+  PlateCadGeometryKey key;
+  key.mesh = geometry.mesh;
+  key.rawImport = geometry.rawImport;
+  key.bodies = geometry.bodies && !geometry.bodies->empty() ? geometry.bodies->data() : nullptr;
+  key.bodyCount = geometry.bodies ? geometry.bodies->size() : 0;
+  key.importFrame = geometry.importFrame;
+  key.bounds = geometry.bounds;
+  if (geometry.hiddenBodies) key.hidden = *geometry.hiddenBodies;
+  if (geometry.sourceBodies) {
+    key.sourceBodies.reserve(geometry.sourceBodies->size());
+    for (const auto& body : *geometry.sourceBodies)
+      key.sourceBodies.push_back({{body.x, body.y, body.w, body.d, body.h}, body.component});
+  }
+  return key;
+}
+
+PlateSurfaceSceneKey makePlateSurfaceSceneKey(const cryo::PlateSimResult* result,
+    std::uint64_t cadRevision, const PlateViewportState& state, int mode) {
+  PlateSurfaceSceneKey key;
+  key.mode = mode;
+  key.result = mode == 4 ? nullptr : result;
+  key.cadRevision = mode == 3 || mode == 4 ? cadRevision : 0;
+  if (mode == 2 || mode == 3) key.cutoff = state.cutoff3d;
+  if (mode == 5) { key.slice = state.sliceK; key.sliceAxis = state.sliceAxis; }
+  return key;
+}
+
 PlateViewportRenderKey makePlateRenderKey(const cryo::PlateSimResult* result,
                                           const PlateViewportGeometry& geometry,
                                           std::size_t cadSurfaceCount,
-                                          const PlateViewportState& state, int mode) {
+                                          const PlateViewportState& state, int mode,
+                                          int renderWidth, int renderHeight) {
   static const std::vector<int> kNoHidden{};
   PlateViewportRenderKey key;
   key.result = result;
@@ -198,6 +289,11 @@ PlateViewportRenderKey makePlateRenderKey(const cryo::PlateSimResult* result,
   key.camEl = state.camEl;
   key.hfAz = state.hfAz;
   key.hfEl = state.hfEl;
+  if (mode >= 2) {
+    key.navigation = mode == 5 ? state.hfNavigation : state.navigation;
+    key.renderWidth = renderWidth;
+    key.renderHeight = renderHeight;
+  }
   key.hidden = geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden;
   return key;
 }

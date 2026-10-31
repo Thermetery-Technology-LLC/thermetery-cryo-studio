@@ -7,6 +7,8 @@ namespace cryostudio {
 
 std::optional<HeadlessCommand> selectHeadlessCommand(const Options& opts) {
   if (opts.wsSmoke) return HeadlessCommand::WorkshopSmoke;
+  if (opts.surfaceSmoke) return HeadlessCommand::SurfaceSmoke;
+  if (opts.previewBenchmark) return HeadlessCommand::PreviewBenchmark;
   if (!opts.dumpFieldPath.empty()) return HeadlessCommand::FieldDump;
   if (!opts.dump3dPath.empty()) return HeadlessCommand::Surface3dDump;
   if (opts.solveAsync) return HeadlessCommand::LegacyPlateAsync;
@@ -27,7 +29,7 @@ std::optional<HeadlessCommand> selectHeadlessCommand(const Options& opts) {
   // (it reuses the same open/mesh/import prologue) and branches BEFORE the plain plate run.
   if (opts.runPlateHeadless || opts.plateUseSample || !opts.dumpPlateJson.empty() ||
       opts.checkInputVsLower || opts.plateAsync || !opts.checkPlateMesh.empty() ||
-      opts.plateCoupled || opts.runPlateLoop || !opts.dumpPlateLoopJson.empty()) {
+      opts.plateCoupled || opts.runPlateLoop || !opts.dumpPlateLoopJson.empty() || !opts.savePlateProject.empty()) {
     return HeadlessCommand::PlateE2e;
   }
   if (!opts.dumpGraphLayout.empty()) return HeadlessCommand::BuilderLayout;

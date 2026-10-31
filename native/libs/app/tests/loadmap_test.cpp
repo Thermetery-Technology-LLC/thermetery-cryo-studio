@@ -3,14 +3,8 @@
 // transliterated behaviour of src/ui/platelab/loadMapModel.ts (the non-rendering half of
 // LoadMapEditor.tsx):
 //   - layoutLoadMap centering (xMidYMid meet) + plateFootprint default/from-bounds;
-//   - dragSources single-member Move (snap→clamp, incl. a negative-delta case + the plateW−w<0
-//     degenerate that clamps hi to 0, the off-grid snap-before-clamp order pin) and Resize
-//     (floors at kSnapM, ignores the selection), plus the dead-drag guard (idx>=count) —
-//     single-member group drag ≡ the old dragRect expectations (the contract guarantee);
-//   - multi-select: ctrl-click toggle (no drag), rigid anchor-snapped group drag (off-grid
-//     anchor, two rects), no-move collapse-to-single, marquee replace vs ctrl-additive union,
-//     bare vs ctrl background click, reindexAfterRemove;
-//   - withTypedGeom X/Y/W/D snap+clamp edges (mirror commitX/Y/W/D);
+//   - continuous source movement/resizing within plate bounds and invalid-index guards;
+//   - multi-select, marquee, rigid group movement, exact typed geometry and remove/reindex;
 //   - withAddedSource (centered, label "src {n+1}", power 100, NO upper clamp);
 //   - withDuplicatedSource label rules (present+non-empty → "{label} copy"; nullopt/empty → none);
 //   - applyPreset for all three presets (unknown id → nullopt; byte-exact warn on a too-big
@@ -21,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -70,6 +65,47 @@ double coldPlateQ(const AppState& st, const std::string& id) {
 }  // namespace
 
 int main() {
+  {
+    check(!loadMapDragPastThreshold(0, 0, 0, 0, 1000, 6),
+          "stationary press/release never counts as a drag");
+    check(!loadMapDragPastThreshold(0, 0, 0.0059, 0, 1000, 6) &&
+              loadMapDragPastThreshold(0, 0, 0.0061, 0, 1000, 6),
+          "drag threshold is measured in screen pixels, even below 0.5 mm");
+    check(loadMapDragPastThreshold(0, 0, 3, 4, 2, 6) &&
+              loadMapDragPastThreshold(0, 0, 0.003, 0.004, 2000, 6),
+          "equal screen gestures classify identically at different model zooms");
+    check(!loadMapDragPastThreshold(0, 0, 100, 100, 0, 6),
+          "invalid screen scale cannot start a drag");
+  }
+  // Exact authored geometry is independent of the half-millimetre legacy editor grid.
+  {
+    const auto src = std::vector<HeatSourceRect>{rect(0.00123, 0.00234, 0.01, 0.01, 100)};
+    const auto x = withTypedGeom(src, 0, GeomField::X, 7.123456789, 0.06, 0.06);
+    const auto w = withTypedGeom(src, 0, GeomField::W, 0.0123456789, 0.06, 0.06);
+    check(x && x->at(0).x == 7.123456789 / 1000.0, "exact source position survives SI conversion");
+    check(w && w->at(0).w == 0.0123456789 / 1000.0, "exact source width below old floors survives");
+    check(!withTypedGeom(src, 0, GeomField::X, std::numeric_limits<double>::infinity(), 0.06, 0.06),
+          "nonfinite source edit rejected");
+    cryo::IhsBlockSpec slab{0.00123, 0.00234, 0.01, 0.01, 3};
+    check(withIhsBlockGeom(slab, GeomField::W, 0.0123456789, 0.06, 0.06).w ==
+              0.0123456789 / 1000.0, "exact thin slab footprint survives");
+    check(withIhsBlockThickness(slab, 0.0123456789).thicknessMm == 0.0123456789,
+          "exact thin slab thickness survives");
+    check(withIhsBlockThickness(slab, 0).thicknessMm == slab.thicknessMm,
+          "nonpositive slab thickness rejected");
+    auto copies = withDuplicatedSource(src, 0, 0.06, 0.06);
+    check(closeTo(copies.back().x, src[0].x + 0.002, 15), "source duplication keeps exact offset");
+    LoadMapUiState editor;
+    beginDrag(editor, src, 0, DragMode::Move, false, 0, 0);
+    auto moved = dragSources(editor, src, 0, 0, 0.06, 0.06);
+    check(moved && moved->at(0).x == src[0].x && moved->at(0).y == src[0].y,
+          "zero-delta drag preserves exact source geometry");
+    beginDrag(editor, src, 0, DragMode::Resize, false, 0, 0);
+    auto resized = dragSources(editor, src, -9.9876543211, 0, 0.06, 0.06);
+    check(resized && closeTo(resized->at(0).w, 0.0000123456789, 15),
+          "drag can author a positive extent below the old snap floor");
+  }
+
   // ============================================================================
   // layoutLoadMap — native-only xMidYMid meet centering
   // ============================================================================
@@ -113,8 +149,8 @@ int main() {
     beginDrag(st, sources, 0, DragMode::Move, false, 10, 20);
     auto r = dragSources(st, sources, 30, 10, 0.06, 0.06);
     check(r.has_value(), "move+: produces sources");
-    check(r && closeTo(r->at(0).x, clamp(snapM(0.01 + 0.02), 0, 0.05), 9), "move+: x snap+clamp");
-    check(r && closeTo(r->at(0).y, clamp(snapM(0.01 + 0.01), 0, 0.05), 9), "move+: y snap+clamp");
+    check(r && closeTo(r->at(0).x, clamp(0.01 + 0.02, 0, 0.05), 9), "move+: x snap+clamp");
+    check(r && closeTo(r->at(0).y, clamp(0.01 + 0.01, 0, 0.05), 9), "move+: y snap+clamp");
     check(r && r->at(0).power == 100 && r->at(0).label == std::string("die"),
           "move+: power/label ride along");
     check(st.drag.has_value() && st.drag->moved, "move+: pointer past kClickEpsMm -> moved");
@@ -165,7 +201,7 @@ int main() {
   // dragSources — Resize: edits only the grabbed rect's w/d, ignores selection.
   // ============================================================================
   {
-    // Shrink below the floor: o.w=0.01, dxM large-negative -> snapM(neg) clamps up to kSnapM.
+    // A drag through the opposite edge must not introduce a negative physical dimension.
     LoadMapUiState st;
     st.selected = {0, 1};  // pre-existing multi-selection must be left untouched by a resize
     std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt),
@@ -175,8 +211,8 @@ int main() {
     check(st.drag.has_value() && st.drag->members.size() == 1 && st.drag->members[0].idx == 0,
           "resize: members = grabbed rect alone");
     auto r = dragSources(st, sources, -50, 50, 0.06, 0.06);  // dxM=-0.05, dyM=-0.05
-    check(r && r->at(0).w == kSnapM, "resize: w floors at kSnapM");
-    check(r && r->at(0).d == kSnapM, "resize: d floors at kSnapM");
+    check(r && r->at(0).w == sources[0].w, "resize: nonpositive width keeps last valid extent");
+    check(r && r->at(0).d == sources[0].d, "resize: nonpositive depth keeps last valid extent");
     check(r && r->at(0).x == 0.01 && r->at(0).y == 0.01, "resize: x/y unchanged (edits w/d only)");
     check(r && r->at(1).w == 0.01 && r->at(1).x == 0.03, "resize: the other rect is untouched");
   }
@@ -186,8 +222,8 @@ int main() {
     std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt)};
     beginDrag(st, sources, 0, DragMode::Resize, false, 0, 0);
     auto r = dragSources(st, sources, 10, -10, 0.06, 0.06);  // dxM=+0.01, dyM=+0.01
-    check(r && closeTo(r->at(0).w, clamp(snapM(0.02), kSnapM, 0.05), 9), "resize: w snap+clamp hi");
-    check(r && closeTo(r->at(0).d, clamp(snapM(0.02), kSnapM, 0.05), 9), "resize: d snap+clamp hi");
+    check(r && closeTo(r->at(0).w, 0.02, 9), "resize: w snap+clamp hi");
+    check(r && closeTo(r->at(0).d, 0.02, 9), "resize: d snap+clamp hi");
   }
   {
     // A row editor may commit metadata after pointer-down. Pointer movement remains absolute to
@@ -218,8 +254,8 @@ int main() {
     current[1].contactResistance = 22;
 
     auto moved = dragSources(moveState, current, 1.1, -1.1, 0.06, 0.06);
-    check(moved && closeTo(moved->at(0).x, 0.0085, 12) &&
-              closeTo(moved->at(0).y, 0.005, 12) && moved->at(0).w == originals[0].w &&
+    check(moved && closeTo(moved->at(0).x, 0.0084, 12) &&
+              closeTo(moved->at(0).y, 0.0052, 12) && moved->at(0).w == originals[0].w &&
               moved->at(0).d == originals[0].d,
           "move snapshot: pointer-down geometry wins over later geometry edits");
     check(moved && moved->at(0).power == 111 && moved->at(0).label == "edited a" &&
@@ -227,8 +263,8 @@ int main() {
               moved->at(1).power == 222 && moved->at(1).label == "edited b" &&
               moved->at(1).contactResistance == std::optional<double>{22},
           "move snapshot: current metadata survives for every member");
-    check(moved && closeTo(moved->at(1).x, 0.0212, 12) &&
-              closeTo(moved->at(1).y, 0.0209, 12) && moved->at(1).w == originals[1].w &&
+    check(moved && closeTo(moved->at(1).x, 0.0211, 12) &&
+              closeTo(moved->at(1).y, 0.0211, 12) && moved->at(1).w == originals[1].w &&
               moved->at(1).d == originals[1].d,
           "group snapshot: every member keeps its pointer-down geometry");
 
@@ -278,10 +314,8 @@ int main() {
     check(!st.drag.has_value() && st.selected.count(1) == 0, "ctrl-click again: idx 1 toggled OUT");
   }
   {
-    // Rigid group drag with an OFF-GRID anchor: the anchor lands on the 0.5 mm grid, the whole
-    // group shifts by that one delta (relative offsets preserved, power/label ride along).
-    // rect0 anchor x=7.3mm y=4.1mm off-grid; drag +1.1mm both axes -> anchor -> (8.5mm, 5.0mm),
-    // delta = (0.0012, 0.0009). startX=0 px=1.1 -> dxM=+0.0011; startY=0 py=-1.1 -> dyM=+0.0011.
+    // An arbitrary authored anchor moves continuously; every member receives the same delta.
+    // Anchor (7.3,4.1) mm plus (1.1,1.1) mm becomes (8.4,5.2) mm.
     LoadMapUiState st;
     st.selected = {0, 1};  // both selected -> grabbing a member is a group drag
     std::vector<HeatSourceRect> sources{rect(0.0073, 0.0041, 0.01, 0.01, 100, std::string("a")),
@@ -292,12 +326,12 @@ int main() {
     check((st.selected == std::set<int>{0, 1}), "group drag: selection unchanged at drag start");
     auto r = dragSources(st, sources, 1.1, -1.1, 0.06, 0.06);
     check(r.has_value() && st.drag->moved, "group drag: moved past threshold");
-    // anchor snaps onto the grid
-    check(r && closeTo(r->at(0).x, 0.0085, 12), "group drag: anchor x lands 0.0085 (on grid)");
-    check(r && closeTo(r->at(0).y, 0.005, 12), "group drag: anchor y lands 0.005 (on grid)");
+    // The anchor retains the exact pointer delta
+    check(r && closeTo(r->at(0).x, 0.0084, 12), "group drag: anchor x lands 0.0084");
+    check(r && closeTo(r->at(0).y, 0.0052, 12), "group drag: anchor y lands 0.0052");
     // the SAME delta applies to member 1 (rigid: relative offset preserved)
-    check(r && closeTo(r->at(1).x, 0.0212, 12), "group drag: member x = orig + same delta");
-    check(r && closeTo(r->at(1).y, 0.0209, 12), "group drag: member y = orig + same delta");
+    check(r && closeTo(r->at(1).x, 0.0211, 12), "group drag: member x = orig + same delta");
+    check(r && closeTo(r->at(1).y, 0.0211, 12), "group drag: member y = orig + same delta");
     check(r && closeTo((r->at(1).x - r->at(0).x), (0.02 - 0.0073), 12),
           "group drag: rigid (relative x spacing preserved)");
     check(r && r->at(0).power == 100 && r->at(0).label == std::string("a") &&
@@ -327,7 +361,7 @@ int main() {
                                         rect(0.02, 0.02, 0.01, 0.01, 200, std::nullopt)};
     beginDrag(st, sources, 0, DragMode::Move, false, 0, 0);
     auto r = dragSources(st, sources, 0.1, 0, 0.06, 0.06);
-    check(r.has_value() && closeTo(r->at(0).x, 0.0075, 12),
+    check(r.has_value() && closeTo(r->at(0).x, 0.0074, 12),
           "sub-threshold move: replacement geometry is still produced");
     check(st.drag.has_value() && !st.drag->moved,
           "sub-threshold move: moved remains false for click classification");
@@ -407,15 +441,15 @@ int main() {
     // Y in-range.
     auto y = withTypedGeom(src, 0, GeomField::Y, 20, 0.06, 0.06);
     check(y && closeTo(y->at(0).y, 0.02, 9), "typed Y: in-range 20mm -> 0.02");
-    // W floor: 0mm -> snapM(0)=0, clamps up to kSnapM.
+    // A nonpositive typed width is rejected.
     auto wlo = withTypedGeom(src, 0, GeomField::W, 0, 0.06, 0.06);
-    check(wlo && wlo->at(0).w == kSnapM, "typed W: floors at kSnapM");
+    check(wlo && wlo->at(0).w == src[0].w, "typed W: rejects zero width");
     // W clamp hi: 100mm -> clamps to max(kSnapM, plateW - x = 0.05) = 0.05.
     auto whi = withTypedGeom(src, 0, GeomField::W, 100, 0.06, 0.06);
     check(whi && closeTo(whi->at(0).w, 0.05, 9), "typed W: clamps to plateW - x = 0.05");
-    // D floor.
+    // A nonpositive typed depth is rejected.
     auto dlo = withTypedGeom(src, 0, GeomField::D, 0, 0.06, 0.06);
-    check(dlo && dlo->at(0).d == kSnapM, "typed D: floors at kSnapM");
+    check(dlo && dlo->at(0).d == src[0].d, "typed D: rejects zero depth");
     // idx out of range -> nullopt.
     check(!withTypedGeom(src, 3, GeomField::X, 20, 0.06, 0.06).has_value(),
           "typed: idx out of range -> nullopt");
@@ -492,8 +526,8 @@ int main() {
     auto out = withDuplicatedSource(src, 0, 0.06, 0.06);
     check(out.size() == 2, "dup: appends copy");
     const HeatSourceRect& c = out.back();
-    check(closeTo(c.x, clamp(snapM(0.01 + 0.002), 0, 0.05), 9), "dup: x +2mm snap+clamp");
-    check(closeTo(c.y, clamp(snapM(0.01 + 0.002), 0, 0.05), 9), "dup: y +2mm snap+clamp");
+    check(closeTo(c.x, clamp(0.01 + 0.002, 0, 0.05), 9), "dup: x +2mm snap+clamp");
+    check(closeTo(c.y, clamp(0.01 + 0.002, 0, 0.05), 9), "dup: y +2mm snap+clamp");
     check(c.label == std::string("CCD1 copy"), "dup: label '{label} copy'");
     check(c.contactResistance == std::optional<double>{25},
           "dup: contactResistance metadata rides along");
@@ -613,7 +647,7 @@ int main() {
     check(nextFreeBodyId(gapped) == "die 1", "nextFreeBodyId: the FIRST free die N is reused");
   }
   {
-    // withBodyGeom X/Y/W/D — withIhsBlockGeom verbatim (snap BEFORE clamp).
+    // Body edits retain exact dimensions within plate bounds.
     cryo::SourceBodySpec b;
     b.id = "die 1";
     b.x = 0.01;
@@ -621,22 +655,22 @@ int main() {
     b.w = 0.02;
     b.d = 0.02;
     b.h = 0.002;
-    check(closeTo(withBodyGeom(b, BodyGeomField::X, 7.3, 0.06, 0.06).x, 0.0075, 12),
-          "withBodyGeom X: off-grid mm snaps to the 0.5 mm grid");
+    check(closeTo(withBodyGeom(b, BodyGeomField::X, 7.3, 0.06, 0.06).x, 0.0073, 12),
+          "withBodyGeom X: exact typed millimetres survive");
     check(closeTo(withBodyGeom(b, BodyGeomField::X, 100.0, 0.06, 0.06).x, 0.04, 12),
           "withBodyGeom X: clamps to plateW - w");
     check(withBodyGeom(b, BodyGeomField::Y, -5.0, 0.06, 0.06).y == 0.0,
           "withBodyGeom Y: clamps at the plate min corner");
-    check(closeTo(withBodyGeom(b, BodyGeomField::W, 0.1, 0.06, 0.06).w, kSnapM, 12),
-          "withBodyGeom W: floors at the snap step");
+    check(closeTo(withBodyGeom(b, BodyGeomField::W, 0.1, 0.06, 0.06).w, 0.0001, 12),
+          "withBodyGeom W: submillimetre width survives");
     check(closeTo(withBodyGeom(b, BodyGeomField::D, 100.0, 0.06, 0.06).d, 0.05, 12),
           "withBodyGeom D: clamps to plateD - y");
-    // H: clamped to [0.1 mm, 50 mm] and deliberately NOT snapped.
+    // Height has no arbitrary UI floor or ceiling.
     check(withBodyGeom(b, BodyGeomField::H, 0.73, 0.06, 0.06).h == 0.00073,
           "withBodyGeom H: unsnapped (0.73 mm survives the 0.5 mm grid)");
-    check(withBodyGeom(b, BodyGeomField::H, 0.05, 0.06, 0.06).h == 1e-4 &&
-              withBodyGeom(b, BodyGeomField::H, 80.0, 0.06, 0.06).h == 0.05,
-          "withBodyGeom H: clamps to [1e-4, 0.05] m");
+    check(withBodyGeom(b, BodyGeomField::H, 0.05, 0.06, 0.06).h == 0.00005 &&
+              withBodyGeom(b, BodyGeomField::H, 80.0, 0.06, 0.06).h == 0.08,
+          "withBodyGeom H: thin and tall valid dimensions survive");
     const cryo::SourceBodySpec centered = centerSourceBody(b, 0.06, 0.05);
     check(closeTo(centered.x, 0.02, 12) && closeTo(centered.y, 0.015, 12) &&
               centered.w == b.w && centered.h == b.h,
@@ -899,12 +933,12 @@ int main() {
     check(small.has_value() && !st.bodyDrag->moved,
           "dragBody: under kClickEpsMm the gesture is still a click");
     auto moved = dragBody(st, bodies, 13.3, 40.0, 0.06, 0.06);
-    check(moved.has_value() && st.bodyDrag->moved && closeTo((*moved)[0].x, 0.0135, 12) &&
+    check(moved.has_value() && st.bodyDrag->moved && closeTo((*moved)[0].x, 0.0133, 12) &&
               closeTo((*moved)[0].y, 0.01, 12),
-          "dragBody: +3.3 mm snaps to 13.5 mm (snap BEFORE clamp) and flips moved");
+          "dragBody: +3.3 mm is preserved and flips moved");
     auto negative = dragBody(st, bodies, 6.7, 40.0, 0.06, 0.06);
-    check(negative.has_value() && closeTo((*negative)[0].x, 0.0065, 12),
-          "dragBody: a negative delta snaps half-UP like the rect path");
+    check(negative.has_value() && closeTo((*negative)[0].x, 0.0067, 12),
+          "dragBody: the exact negative delta is preserved");
     auto up = dragBody(st, bodies, 10.0, 35.0, 0.06, 0.06);
     check(up.has_value() && closeTo((*up)[0].y, 0.015, 12),
           "dragBody: svg y DOWN is plate y UP (the flip)");

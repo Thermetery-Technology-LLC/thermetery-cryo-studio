@@ -31,6 +31,7 @@
 #include "ui/builder/inspector.hpp"        // N6: drawInspector
 #include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
 #include "cryo/app/loadmap.hpp"
+#include "cryo/app/project_file_io.hpp"
 #include "ui/platelab/loop_panel.hpp"      // E13/P2: the native-only Loop card + results section
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "ui/platelab/plate_viewport.hpp"
@@ -63,9 +64,11 @@
 #include <limits>   // std::numeric_limits (E9/α peak-source attribution)
 #include <ctime>  // std::time/std::strftime — date-stamped default Save filename (UI boundary only)
 #include <fstream>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -110,6 +113,10 @@ PFN_vkVoidFunction imguiVulkanLoader(const char* name, void* user_data) {
 // cryo::app::AppState; the other members are device resources or component-local UI state.
 struct ShellState {
   std::unique_ptr<cryostudio::FieldTexture> fieldTex;
+  std::unique_ptr<cryostudio::WorkshopRenderer> plateSurfaceRenderer;
+  std::unique_ptr<cryostudio::WorkshopRenderer> transientSurfaceRenderer;
+  std::string plateSurfaceError;
+  std::string transientSurfaceError;
   // N7: the plate result is authoritative in app.plate.result (the store). The shell owns the
   // device-bound texture; the pure presentation state and ImGui adapter live in plate_viewport.*.
   // The legacy solve fields (result/hasResult/input/table/srcLabel/design) are retired: the
@@ -264,6 +271,8 @@ struct ShellSessionLifetime {
     (void)vkDeviceWaitIdle(device);
     state.fieldTex.reset();
     state.transientFieldTex.reset();  // E9/α: same lifecycle as fieldTex (seam 2d)
+    state.plateSurfaceRenderer.reset();
+    state.transientSurfaceRenderer.reset();
     state.workshopUi.renderer.reset();
   }
 };
@@ -449,16 +458,9 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
     std::optional<std::string> path = cryostudio::saveDesignDialog(st.hwnd, dateStampedSaveName());
     if (!path.has_value()) return;
     flushWorkshopWrites(st);
-    const std::string bytes = st.app.serializeDesign();
-    std::ofstream out(*path, std::ios::binary);
-    if (!out) {
-      showFileError(st, "cannot create file: " + *path);
-      return;
-    }
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    out.close();
-    if (!out) {
-      showFileError(st, "cannot write file: " + *path);
+    std::string error;
+    if (!cryo::app::saveDesignFileAtomic(st.app, *path, error)) {
+      showFileError(st, error);
       return;
     }
     st.chrome.loadError.clear();
@@ -471,7 +473,8 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
   actions.onLoadDesign = [&st]() {
     std::optional<std::string> path = cryostudio::openDesignDialog(st.hwnd);
     if (!path.has_value()) return;
-    std::ifstream f(*path, std::ios::binary);
+    std::ifstream f(std::filesystem::path(std::u8string(path->begin(), path->end())),
+                    std::ios::binary);
     if (!f) {
       showFileError(st, "cannot open file: " + *path);
       return;
@@ -581,9 +584,23 @@ ImGuiID drawViewDockspace(cryo::app::AppView view) {
 // shell-owned FieldTexture, whose Vulkan descriptor may be recreated by an upload.
 cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
   cryostudio::ui::PlateViewportDeps deps;
+  deps.surfaceUnavailableReason = st.plateSurfaceError;
+  if (st.plateSurfaceRenderer) {
+    deps.renderSurface = [&st](std::shared_ptr<const cryostudio::SurfaceScene> scene,
+        const cryostudio::OrbitCamera& camera, int width, int height) {
+      std::string error;
+      if (!st.plateSurfaceRenderer->resize(width, height, error) ||
+          !st.plateSurfaceRenderer->renderSurfaceScene(std::move(scene), camera, error))
+        throw std::runtime_error(error);
+      return cryostudio::ui::PlateViewportTextureView{
+          st.plateSurfaceRenderer->textureId(), width, height,
+          ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest};
+    };
+  }
   deps.upload = [&st](int width, int height,
                       const cryostudio::ui::PlateViewportPixels& pixels) {
-    if (st.fieldTex) (void)st.fieldTex->upload(width, height, pixels);
+    if (!st.fieldTex || !st.fieldTex->upload(width, height, pixels))
+      throw std::runtime_error("The graphics device could not upload the viewport image.");
   };
   deps.currentTexture = [&st]() {
     if (!st.fieldTex || !st.fieldTex->valid()) {
@@ -615,6 +632,19 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
     regions.push_back(std::move(region));
     cryo::app::applyHeatRegions(st.app, bodyIndex, std::move(regions));
   };
+  deps.updateLoad = [&st](std::size_t index, cryo::HeatSourceRect load) {
+    auto sources = st.app.plate.load.sources;
+    if (index >= sources.size()) return;
+    sources[index] = std::move(load);
+    cryo::app::applyLoadSources(st.app, std::move(sources));
+  };
+  deps.updateRegion = [&st](std::size_t bodyIndex, std::size_t index, cryo::HeatRegionSpec region) {
+    if (bodyIndex >= st.app.plate.sourceBodies.size()) return;
+    auto regions = st.app.plate.sourceBodies[bodyIndex].regions;
+    if (index >= regions.size()) return;
+    regions[index] = std::move(region);
+    cryo::app::applyHeatRegions(st.app, bodyIndex, std::move(regions));
+  };
   return deps;
 }
 
@@ -623,9 +653,23 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
 // (and thrash) one texture while both are visible.
 cryostudio::ui::PlateViewportDeps makeTransientViewportDeps(ShellState& st) {
   cryostudio::ui::PlateViewportDeps deps;
+  deps.surfaceUnavailableReason = st.transientSurfaceError;
+  if (st.transientSurfaceRenderer) {
+    deps.renderSurface = [&st](std::shared_ptr<const cryostudio::SurfaceScene> scene,
+        const cryostudio::OrbitCamera& camera, int width, int height) {
+      std::string error;
+      if (!st.transientSurfaceRenderer->resize(width, height, error) ||
+          !st.transientSurfaceRenderer->renderSurfaceScene(std::move(scene), camera, error))
+        throw std::runtime_error(error);
+      return cryostudio::ui::PlateViewportTextureView{
+          st.transientSurfaceRenderer->textureId(), width, height,
+          ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest};
+    };
+  }
   deps.upload = [&st](int width, int height,
                       const cryostudio::ui::PlateViewportPixels& pixels) {
-    if (st.transientFieldTex) (void)st.transientFieldTex->upload(width, height, pixels);
+    if (!st.transientFieldTex || !st.transientFieldTex->upload(width, height, pixels))
+      throw std::runtime_error("The graphics device could not upload the viewport image.");
   };
   deps.currentTexture = [&st]() {
     if (!st.transientFieldTex || !st.transientFieldTex->valid()) {
@@ -647,6 +691,10 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
   cryostudio::ui::PlateViewportGeometry geometry;
   geometry.mesh = st.app.plate.mesh.get();
   geometry.meshOwner = st.app.plate.mesh;
+  geometry.rawImport = st.app.plate.rawImport.get();
+  geometry.rawImportOwner = st.app.plate.rawImport;
+  geometry.importFrame = {static_cast<int>(st.app.plate.meshImport.loadFace),
+                            st.app.plate.meshImport.center ? 1 : 0};
   geometry.bodies = &st.app.plate.bodies;
   geometry.hiddenBodies = &st.app.plate.meshImport.hiddenBodies;
   // E13/P2 (D-E13-18, WP-C): the authored 3-D source bodies, drawn as tinted boxes hung under
@@ -665,8 +713,7 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
 void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effects) {
   if (effects.plateResultAccepted && st.app.plate.result) {
     cryostudio::ui::plateViewportResultArrived(st.plateViewport, st.app.plate.result->grid.nz);
-    cryostudio::ui::refreshPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
-                                         st.plateViewport, makePlateViewportDeps(st));
+    st.plateViewportCache.lastRenderKey.reset();
   }
   if (effects.cycleSubmission.has_value()) {
     cryostudio::WindowCycleSubmission& run = *effects.cycleSubmission;
@@ -679,8 +726,7 @@ void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effe
   // so the viewport owes it the same arrival treatment as a plain plate result.
   if (effects.plateLoopResultAccepted && st.app.plate.result) {
     cryostudio::ui::plateViewportResultArrived(st.plateViewport, st.app.plate.result->grid.nz);
-    cryostudio::ui::refreshPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
-                                         st.plateViewport, makePlateViewportDeps(st));
+    st.plateViewportCache.lastRenderKey.reset();
   }
   if (effects.plateLoopSubmission.has_value()) {
     cryostudio::WindowPlateLoopSubmission& run = *effects.plateLoopSubmission;
@@ -836,6 +882,7 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     if (!input.has_value()) return;  // run gate already blocks; defensive
     st.transient.spec = cryostudio::ui::normalizeSpecDraft(st.transient.spec);
     st.app.plate.transient = cryostudio::ui::transientConfigFromDraft(st.transient.spec);
+    st.app.markPlateInputChanged();
     cryo::plate::TransientInput tin;
     tin.plate = std::move(*input);
     // E9 (D-E9-6) catalog resolution, TRANSIENT SEAM ONLY (the twin of transient_cli's line):
@@ -1462,6 +1509,27 @@ void drawBuilderWindow(ShellState& st) {
 // AppState document flow (loadDesign / serializeDesign). The legacy plate-design menu path
 // (openDesignInteractive / saveDesignTo) is retired.
 void buildUi(ShellState& st) {
+  // One document edit per completed widget gesture or drag. The app snapshots authored inputs,
+  // sharing immutable CAD storage; render, selection and solver state never enter history.
+  st.app.beginPlateEdit();
+  auto restorePlateHistory = [&](bool redo) {
+    if (!(redo ? st.app.redoPlateEdit() : st.app.undoPlateEdit())) return;
+    ImGui::ClearActiveID();
+    cryostudio::ui::plateLabViewUnmounted(st.platelab);
+    st.plateViewport.directEdit = {};
+    st.plateViewport.editor = {};
+    st.plateViewportCache.lastRenderKey.reset();
+    resetTransientForDesignLoad(st);
+    st.app.beginPlateEdit();
+  };
+  const bool plateHistoryKeys = st.app.view == cryo::app::AppView::Platelab &&
+      !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
+      !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  if (plateHistoryKeys && ImGui::GetIO().KeyCtrl) {
+    if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+      restorePlateHistory(ImGui::GetIO().KeyShift);
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) restorePlateHistory(true);
+  }
   // ChromeActions built first so the File menu and the TopBar dispatch the SAME handlers.
   const cryostudio::ui::ChromeActions actions = makeChromeActions(st);
 
@@ -1472,6 +1540,14 @@ void buildUi(ShellState& st) {
       // native dialog itself, so the menu item just dispatches.
       if (ImGui::MenuItem("Open design...") && actions.onLoadDesign) actions.onLoadDesign();
       if (ImGui::MenuItem("Save design...") && actions.onSaveDesign) actions.onSaveDesign();
+      ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+      const bool available = st.app.view == cryo::app::AppView::Platelab;
+      if (ImGui::MenuItem("Undo plate edit", "Ctrl+Z", false,
+                           available && st.app.canUndoPlateEdit())) restorePlateHistory(false);
+      if (ImGui::MenuItem("Redo plate edit", "Ctrl+Y", false,
+                           available && st.app.canRedoPlateEdit())) restorePlateHistory(true);
       ImGui::EndMenu();
     }
     // [QW-1] v0.7.1: the transient window gets its own menu home — it is a simulation mode,
@@ -1527,8 +1603,7 @@ void buildUi(ShellState& st) {
           cryostudio::ui::resetPlateViewportCamera(st.plateViewport);
           break;
         case cryostudio::WindowViewAction::RefreshPlateViewport:
-          cryostudio::ui::refreshPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
-                                               st.plateViewport, makePlateViewportDeps(st));
+          st.plateViewportCache.lastRenderKey.reset();
           break;
         case cryostudio::WindowViewAction::ResetWorkshopCamera:
           st.workshopUi.camera = cryo::app::workshop::WorkshopCamera{};
@@ -1577,14 +1652,14 @@ void buildUi(ShellState& st) {
   st.transientRun.windowWasOpen = transientFrame.windowWasOpenAfterFrame;
 
   // About / Credits — the embedded third-party manifest (opened from Help > About). License
-  // compliance for the proprietary product: every bundled component is permissive. View-independent
+  // information for bundled components. View-independent
   // (a floating modal-less window), so drawn after the per-view windows.
   if (st.showCredits) {
     const float us = cryostudio::ui::uiScale();
     ImGui::SetNextWindowSize(ImVec2(560.0f * us, 420.0f * us), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("About / Credits", &st.showCredits)) {
-      ImGui::TextUnformatted("Cryo Studio — a Thermetery engineering simulator (proprietary).");
-      ImGui::TextUnformatted("Bundled third-party components (all permissive licenses):");
+      ImGui::TextUnformatted("Cryo Studio — a Thermetery engineering simulator.");
+      ImGui::TextUnformatted("Bundled third-party components:");
       ImGui::Separator();
       if (ImGui::BeginTable("credits", 3,
                             ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY)) {
@@ -1606,6 +1681,8 @@ void buildUi(ShellState& st) {
     }
     ImGui::End();
   }
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
+    (void)st.app.commitPlateEdit();
 }
 
 }  // namespace
@@ -1723,6 +1800,8 @@ int runWindowSession(const Options& opts) {
   // two field viewports never thrash one image while both are visible. Same lifecycle as fieldTex.
   app.transientFieldTex = std::make_unique<cryostudio::FieldTexture>(
       gpu->physicalDevice(), gpu->device(), gpu->queueFamily(), gpu->queue());
+  app.plateSurfaceRenderer = cryostudio::WorkshopRenderer::create(*gpu, app.plateSurfaceError);
+  app.transientSurfaceRenderer = cryostudio::WorkshopRenderer::create(*gpu, app.transientSurfaceError);
   // N8 (U1b): the workshop offscreen renderer shares fieldTex's lifecycle — created after the
   // ImGui Vulkan backend init, reset beside fieldTex before backend shutdown. Creation failure
   // is LOUD but never fatal: the view draws its placeholder note while renderer == nullptr.

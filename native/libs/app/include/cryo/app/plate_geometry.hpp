@@ -21,7 +21,7 @@
 
 namespace cryo::app {
 
-/// Editor snap step: 0.5 mm in meters (geometry.ts SNAP_M).
+/// Explicit snap utility step, 0.5 mm in metres. Authoring does not snap implicitly.
 inline constexpr double kSnapM = 0.0005;
 
 /// Fraction of the longest-axis extent used as the auto-proposed port band thickness
@@ -59,14 +59,9 @@ struct RectXYWD {
 /// under per-axis monotonic remaps, so the plate↔svg y-flip is irrelevant here.
 bool rectsIntersect(const RectXYWD& a, const RectXYWD& b);
 
-/// Rigid group translation delta (geometry.ts groupMoveDelta, verbatim math). Snap is
-/// anchored to the GRABBED rect: dxSnap = snapM(anchor.x + dx) − anchor.x (y alike) — the
-/// anchor lands on the same on-grid target the single-rect move path produces, for on- AND
-/// off-grid anchors (preset-centered sources are generically off-grid); snapping the raw
-/// delta instead would lose the 0.5 mm grid permanently. Then per axis the delta is clamped
-/// to the tightest member constraint — each member keeps x ∈ [0, max(0, plateW − w)] and
-/// y ∈ [0, max(0, plateD − d)] — so a one-member group reproduces a plain move exactly.
-/// Empty members ⇒ the snapped delta unclamped. Inputs in meters.
+/// Continuous rigid group translation, clamped to the tightest member bounds on each axis.
+/// No quantization: an off-grid anchor and a zero delta preserve authored geometry.
+/// Empty members leave the delta unclamped. Inputs in metres; anchor retained for API stability.
 struct GroupDelta {
   double dx{0}, dy{0};
 };

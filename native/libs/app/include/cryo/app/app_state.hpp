@@ -51,6 +51,7 @@
 
 #include "cryo/app/engine_coordinator.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/geometry_document.hpp"
 #include "cryo/app/plate_channel_context.hpp"
 #include "cryo/app/plate_loop_config.hpp"  // E13/P2: persisted plate.loop block + lowering helpers
 #include "cryo/app/plate_transient_config.hpp"  // E9/α: persisted transient config (app-level mirror)
@@ -72,6 +73,12 @@ enum class RotAxis : uint8_t;
 }  // namespace cryo::plate
 
 namespace cryo::app {
+struct PlateEditHistory;
+struct PlateEditHistoryStats {
+  uint64_t captures{0};
+  uint64_t jsonComparisons{0};
+  uint64_t unchangedCommits{0};
+};
 
 // --------------------------------------------------------------------------------------------
 // Enums (mirrors of the appStoreTypes.ts string unions)
@@ -255,9 +262,9 @@ inline std::optional<LoadFace> loadFaceFromString(const std::string& s) {
 }
 
 /// Mesh-import transform params (design v5, E4/P1; mirrors the web MeshImportSettings).
-/// Persisted INSTEAD of geometry (mesh positions are never serialized) and re-applied when
-/// the named STL is re-imported. hiddenBodies = connected-component indices (deterministic
-/// first-triangle order) excluded from the merged solve mesh and the bounding box.
+/// Applied to optional embedded native project geometry, or to a newly imported STL.
+/// hiddenBodies indexes the saved raw mesh's connected components; reimport remaps these
+/// indices only when exact canonical geometry establishes component identity.
 struct MeshImportSettings {
   LoadFace loadFace{LoadFace::NegZ};
   bool center{false};
@@ -319,7 +326,7 @@ struct PlateResultPresentationProvenance {
 };
 
 struct PlateLabState {
-  /// Session geometry — not serialized (v1 contract); shared_ptr for solver-thread handoff.
+  /// Derived solve geometry; native projects embed the raw import or direct mesh on save.
   std::shared_ptr<const TriangleMesh> mesh;
   std::optional<std::string> meshName;
   int meshTriangles{0};
@@ -395,13 +402,17 @@ struct PlateLabState {
   std::vector<PlateResultPresentationProvenance> loopStationProvenance;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
-  /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,
+  /// Import pipeline: the post-unit-scale raw mesh is embedded in native projects. This is the
   /// PRE-transform import the derivation re-runs from when meshImport changes, and the
   /// derived per-body split (ALL bodies, final translation applied — hidden ones included so
   /// the Geometry card can list them). rawImport null ⇒ non-import geometry (sample plate /
   /// legacy setPlateMesh); the card hides the body list.
   std::shared_ptr<const TriangleMesh> rawImport;
   std::vector<TriangleMesh> bodies;
+  /// Durable geometry metadata; component names follow exact geometry through revisions.
+  std::vector<std::string> geometryComponentNames;
+  std::vector<GeometryUnresolvedBinding> geometryUnresolvedBindings;
+  std::string geometryImportNotice;
 };
 
 // --------------------------------------------------------------------------------------------
@@ -601,15 +612,30 @@ class AppState {
   /// E7δ: seed the plate slice (mesh + config + channels-UI bath keys) from a parametric design
   /// preset by id (mirror of the web loadPlateDesignPreset store action). Unknown id ⇒ no-op.
   void loadPlateDesignPreset(const std::string& id);
-  /// STL-import entry (web importPlateMesh): keeps the current meshImport when `name`
-  /// matches expectedMeshName or the current meshName (a saved design's transforms re-apply
-  /// on re-import of its named STL), else resets meshImport to defaults and clears every
-  /// source body's `component` tag (E14/M4: the old split indices name nothing in a different
-  /// mesh, so a tagged body falls back to its analytic box); derives via
-  /// deriveImportedMesh; routes the merged mesh through the setPlateMesh invariants
-  /// (triangles/bounds from the MERGED mesh — zeros/nullopt when everything is hidden, the
-  /// no-mesh runPlate guard then applies). Clears a matching expectedMeshName hint.
+  /// STL import: unique exact component matches preserve names, visibility and source-body
+  /// associations across filenames and triangle/component reorderings. Missing or changed
+  /// associations become durable review records and block solving until explicitly resolved.
+  /// Raw SI geometry is embedded on save; reopening needs no external source file.
   void importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name);
+  /// Explicitly acknowledge a source-body remap (empty id acknowledges revised visibility).
+  void resolveGeometryBinding(const std::string& bodyId);
+  /// Preserve pending geometry review through an authored source-body rename or duplicate.
+  /// Call after storing the body edit; retain the old review while that id still exists.
+  void carryGeometryBindingReview(const std::string& oldId, const std::string& newId);
+  bool hasUnresolvedGeometryBindings() const;
+  /// UI transaction boundary: begin once per gesture, commit when the gesture ends. Authored
+  /// physics writes must advance plateInputRevision (the existing store mutation contract).
+  /// Unchanged frames reuse a snapshot; geometry names/review metadata are compared directly.
+  /// History contains authored state and shared immutable geometry, never solver results.
+  void beginPlateEdit();
+  bool commitPlateEdit();
+  void cancelPlateEdit();
+  bool undoPlateEdit();
+  bool redoPlateEdit();
+  bool canUndoPlateEdit() const;
+  bool canRedoPlateEdit() const;
+  /// Lightweight diagnostics for regression/performance checks; no solver state participates.
+  PlateEditHistoryStats plateEditHistoryStats() const;
   /// Web setMeshImport: sanitizeMeshImport field rules on the merged patch, then re-derive
   /// from rawImport when present (the re-derivation also resets result — the merged solve
   /// mesh changed); without rawImport stores the settings only (they apply at the next
@@ -729,6 +755,7 @@ class AppState {
 
  private:
   std::unique_ptr<DesignFile> doc_;  ///< backing document (document-preserving)
+  std::unique_ptr<PlateEditHistory> plateEditHistory_;
   int nodeCounter_{1};
   uint64_t activeCycleInputRevision_{0};
   uint64_t activePlateInputRevision_{0};

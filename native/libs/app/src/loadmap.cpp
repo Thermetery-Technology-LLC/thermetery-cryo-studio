@@ -1,9 +1,5 @@
-// loadmap.cpp — load-map editor pure layout + interaction (1:1 port of
-// src/ui/platelab/loadMapModel.ts). See loadmap.hpp for the binding contract.
-//
-// Math order is verbatim from the TSX (snapM BEFORE clamp; no re-bracketing of float
-// expressions). User-visible strings (the preset overhang warning) are byte-verbatim, formatted
-// through fmtMm(v, 0) exactly as applyLoadPreset.
+// Native load-map layout and continuous precision authoring.
+// Bounds constrain authoring; the solver voxel grid never quantizes the design.
 #include "cryo/app/loadmap.hpp"
 
 #include <algorithm>
@@ -18,12 +14,28 @@
 #include <vector>
 
 #include "cryo/app/graph_types.hpp"
-#include "cryo/app/plate_geometry.hpp"  // snapM, clamp, totalPower, centerPresetSources, kSnapM
+#include "cryo/app/plate_geometry.hpp"  // clamp, totalPower, centerPresetSources
 #include "cryo/app/units.hpp"           // fromMm, fmtMm
 #include "cryo/plate/contact_materials.hpp"  // E13: contactLayerResistance (the E5 TIM compose)
 #include "cryo/plate/presets.hpp"       // loadPresets, LoadPreset
 
 namespace cryo::app {
+namespace {
+// Reject invalid dimensions instead of inventing a physical size. The solver owns grid limits.
+double boundedSize(double value, double available, double previous) {
+  if (!std::isfinite(value) || value <= 0 || !std::isfinite(available) || available <= 0)
+    return previous;
+  return std::min(value, available);
+}
+}  // namespace
+
+bool loadMapDragPastThreshold(double startXmm, double startYmm, double currentXmm,
+                             double currentYmm, double pixelsPerMm, double thresholdPixels) {
+  if (!std::isfinite(pixelsPerMm) || pixelsPerMm <= 0 ||
+      !std::isfinite(thresholdPixels) || thresholdPixels < 0) return false;
+  const double distance = std::hypot(currentXmm - startXmm, currentYmm - startYmm) * pixelsPerMm;
+  return std::isfinite(distance) && distance > 0 && distance >= thresholdPixels;
+}
 
 // --------------------------------------------------------------------------------------------
 // Native-only layout mirror of the SVG viewBox (-3, -3, Wmm+6, Dmm+6), xMidYMid meet.
@@ -210,6 +222,7 @@ std::optional<std::vector<cryo::HeatSourceRect>> dragSources(
   // Dead-drag guard (`d.idx >= sources.length`).
   if (d.idx < 0 || static_cast<std::size_t>(d.idx) >= sources.size()) return std::nullopt;
 
+  if (!std::isfinite(pointerXmm) || !std::isfinite(pointerYmm)) return std::nullopt;
   const double dxMm = pointerXmm - d.startX;
   const double dyMm = pointerYmm - d.startY;
   if (!d.moved && std::hypot(dxMm, dyMm) >= kClickEpsMm) d.moved = true;
@@ -223,11 +236,11 @@ std::optional<std::vector<cryo::HeatSourceRect>> dragSources(
     cryo::HeatSourceRect r = next[static_cast<std::size_t>(d.idx)];
     r.x = o.x;
     r.y = o.y;
-    r.w = clamp(snapM(o.w + dxM), kSnapM, std::max(kSnapM, plateW - o.x));
-    r.d = clamp(snapM(o.d + dyM), kSnapM, std::max(kSnapM, plateD - o.y));
+    r.w = boundedSize(o.w + dxM, plateW - o.x, r.w);
+    r.d = boundedSize(o.d + dyM, plateD - o.y, r.d);
     next[static_cast<std::size_t>(d.idx)] = r;
   } else {
-    // Rigid group translation: snap anchored to the grabbed rect, clamped to the group.
+    // Rigid group translation, clamped to the group.
     std::vector<cryo::HeatSourceRect> memberOrigs;
     memberOrigs.reserve(d.members.size());
     for (const DragMember& m : d.members) memberOrigs.push_back(m.orig);
@@ -304,15 +317,16 @@ void endMarquee(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sou
 }
 
 // --------------------------------------------------------------------------------------------
-// withTypedGeom — typed geometry, snapped+clamped exactly like the drag path.
+// withTypedGeom — typed geometry, exact values within the plate bounds.
 // --------------------------------------------------------------------------------------------
 std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
     const std::vector<cryo::HeatSourceRect>& sources, int idx, GeomField f, double valueMm,
     double plateW, double plateD) {
   if (idx < 0 || static_cast<std::size_t>(idx) >= sources.size()) return std::nullopt;
+  if (!std::isfinite(valueMm)) return std::nullopt;
   std::vector<cryo::HeatSourceRect> next = sources;
   cryo::HeatSourceRect& s = next[static_cast<std::size_t>(idx)];
-  const double v = snapM(fromMm(valueMm));
+  const double v = fromMm(valueMm);
   switch (f) {
     case GeomField::X:
       s.x = clamp(v, 0, std::max(0.0, plateW - s.w));
@@ -321,10 +335,10 @@ std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
       s.y = clamp(v, 0, std::max(0.0, plateD - s.d));
       break;
     case GeomField::W:
-      s.w = clamp(v, kSnapM, std::max(kSnapM, plateW - s.x));
+      s.w = boundedSize(v, plateW - s.x, s.w);
       break;
     case GeomField::D:
-      s.d = clamp(v, kSnapM, std::max(kSnapM, plateD - s.y));
+      s.d = boundedSize(v, plateD - s.y, s.d);
       break;
   }
   return next;
@@ -398,7 +412,8 @@ cryo::IhsBlockSpec defaultIhsBlock(const std::vector<cryo::HeatSourceRect>& sour
 
 cryo::IhsBlockSpec withIhsBlockGeom(cryo::IhsBlockSpec block, GeomField f, double valueMm,
                                     double plateW, double plateD) {
-  const double v = snapM(fromMm(valueMm));
+  if (!std::isfinite(valueMm)) return block;
+  const double v = fromMm(valueMm);
   switch (f) {
     case GeomField::X:
       block.x = clamp(v, 0, std::max(0.0, plateW - block.w));
@@ -407,10 +422,10 @@ cryo::IhsBlockSpec withIhsBlockGeom(cryo::IhsBlockSpec block, GeomField f, doubl
       block.y = clamp(v, 0, std::max(0.0, plateD - block.d));
       break;
     case GeomField::W:
-      block.w = clamp(v, kSnapM, std::max(kSnapM, plateW - block.x));
+      block.w = boundedSize(v, plateW - block.x, block.w);
       break;
     case GeomField::D:
-      block.d = clamp(v, kSnapM, std::max(kSnapM, plateD - block.y));
+      block.d = boundedSize(v, plateD - block.y, block.d);
       break;
   }
   return block;
@@ -423,7 +438,7 @@ cryo::IhsBlockSpec centerIhsBlock(cryo::IhsBlockSpec block, double plateW, doubl
 }
 
 cryo::IhsBlockSpec withIhsBlockThickness(cryo::IhsBlockSpec block, double thicknessMm) {
-  block.thicknessMm = std::max(0.1, thicknessMm);
+  if (std::isfinite(thicknessMm) && thicknessMm > 0) block.thicknessMm = thicknessMm;
   return block;
 }
 
@@ -460,8 +475,8 @@ std::vector<cryo::HeatSourceRect> withAddedSource(std::vector<cryo::HeatSourceRe
   std::size_t n = sources.size();
   while (labelTaken(sources, std::string("src ") + std::to_string(n + 1))) ++n;
   cryo::HeatSourceRect r;
-  r.x = std::max(0.0, snapM((plateW - w) / 2));
-  r.y = std::max(0.0, snapM((plateD - d) / 2));
+  r.x = std::max(0.0, (plateW - w) / 2);
+  r.y = std::max(0.0, (plateD - d) / 2);
   r.w = w;
   r.d = d;
   r.power = 100;
@@ -471,7 +486,7 @@ std::vector<cryo::HeatSourceRect> withAddedSource(std::vector<cryo::HeatSourceRe
 }
 
 // --------------------------------------------------------------------------------------------
-// withDuplicatedSource — +2 mm offset snap-clamped like Move; label only when the
+// withDuplicatedSource — exact +2 mm offset within bounds; label only when the
 // original label is present AND non-empty (web `s.label ?` truthiness), else undefined.
 // --------------------------------------------------------------------------------------------
 std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSourceRect> sources,
@@ -479,8 +494,8 @@ std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSou
   if (idx < 0 || static_cast<std::size_t>(idx) >= sources.size()) return sources;
   const cryo::HeatSourceRect s = sources[static_cast<std::size_t>(idx)];
   cryo::HeatSourceRect copy = s;
-  copy.x = clamp(snapM(s.x + 0.002), 0, std::max(0.0, plateW - s.w));
-  copy.y = clamp(snapM(s.y + 0.002), 0, std::max(0.0, plateD - s.d));
+  copy.x = clamp(s.x + 0.002, 0, std::max(0.0, plateW - s.w));
+  copy.y = clamp(s.y + 0.002, 0, std::max(0.0, plateD - s.d));
   if (s.label.has_value() && !s.label->empty())
     copy.label = uniqueSourceLabel(sources, *s.label + " copy");
   else
@@ -544,11 +559,6 @@ std::optional<PresetApplication> applyPreset(const std::string& presetId, double
 
 namespace {
 
-/// Body height bounds (m): 0.1 mm floor (a plausible thinned die) and 50 mm ceiling (past that
-/// it is a heat sink, not a die, and the augmented grid would dwarf the plate).
-constexpr double kBodyHeightMinM = 1e-4;
-constexpr double kBodyHeightMaxM = 0.05;
-
 bool bodyIdTaken(const std::vector<cryo::SourceBodySpec>& bodies, const std::string& id) {
   for (const cryo::SourceBodySpec& b : bodies) {
     if (b.id == id) return true;
@@ -604,8 +614,8 @@ cryo::SourceBodySpec defaultSourceBody(const std::vector<cryo::SourceBodySpec>& 
   const double d = std::min(0.02, plateD);
   cryo::SourceBodySpec b;
   b.id = nextFreeBodyId(bodies);
-  b.x = std::max(0.0, snapM((plateW - w) / 2));  // withAddedSource verbatim: NO upper clamp
-  b.y = std::max(0.0, snapM((plateD - d) / 2));
+  b.x = std::max(0.0, (plateW - w) / 2);  // exact centered position
+  b.y = std::max(0.0, (plateD - d) / 2);
   b.w = w;
   b.d = d;
   b.h = 0.002;
@@ -616,12 +626,12 @@ cryo::SourceBodySpec defaultSourceBody(const std::vector<cryo::SourceBodySpec>& 
 
 cryo::SourceBodySpec withBodyGeom(cryo::SourceBodySpec body, BodyGeomField f, double valueMm,
                                   double plateW, double plateD) {
+  if (!std::isfinite(valueMm)) return body;
+  const double v = fromMm(valueMm);
   if (f == BodyGeomField::H) {
-    // Height is NOT snapped to the 0.5 mm footprint grid (see the header): clamp only.
-    body.h = clamp(fromMm(valueMm), kBodyHeightMinM, kBodyHeightMaxM);
+    if (v > 0) body.h = v;
     return body;
   }
-  const double v = snapM(fromMm(valueMm));  // snap BEFORE clamp — withIhsBlockGeom verbatim
   switch (f) {
     case BodyGeomField::X:
       body.x = clamp(v, 0, std::max(0.0, plateW - body.w));
@@ -630,10 +640,10 @@ cryo::SourceBodySpec withBodyGeom(cryo::SourceBodySpec body, BodyGeomField f, do
       body.y = clamp(v, 0, std::max(0.0, plateD - body.d));
       break;
     case BodyGeomField::W:
-      body.w = clamp(v, kSnapM, std::max(kSnapM, plateW - body.x));
+      body.w = boundedSize(v, plateW - body.x, body.w);
       break;
     case BodyGeomField::D:
-      body.d = clamp(v, kSnapM, std::max(kSnapM, plateD - body.y));
+      body.d = boundedSize(v, plateD - body.y, body.d);
       break;
     case BodyGeomField::H:
       break;  // handled above
@@ -653,13 +663,13 @@ std::vector<cryo::SourceBodySpec> withDuplicatedBody(std::vector<cryo::SourceBod
   if (idx >= bodies.size()) return bodies;
   const cryo::SourceBodySpec src = bodies[idx];
   cryo::SourceBodySpec copy = src;
-  // Tile right when the tile fits; else the rect +2/+2 rule, snap-clamped (withDuplicatedSource).
-  const double tiled = snapM(src.x + src.w + 0.002);
+  // Tile right when the tile fits; otherwise offset by 2 mm within plate bounds.
+  const double tiled = src.x + src.w + 0.002;
   if (tiled + src.w <= plateW) {
     copy.x = tiled;
   } else {
-    copy.x = clamp(snapM(src.x + 0.002), 0, std::max(0.0, plateW - src.w));
-    copy.y = clamp(snapM(src.y + 0.002), 0, std::max(0.0, plateD - src.d));
+    copy.x = clamp(src.x + 0.002, 0, std::max(0.0, plateW - src.w));
+    copy.y = clamp(src.y + 0.002, 0, std::max(0.0, plateD - src.d));
   }
   std::string candidate = src.id + " copy";
   for (int n = 2; bodyIdTaken(bodies, candidate); ++n) {
@@ -940,6 +950,7 @@ void applyHeatRegions(AppState& st, std::size_t bodyIndex,
 void tagSourceBodyComponent(AppState& st, std::size_t bodyIndex, std::optional<int> component) {
   if (bodyIndex >= st.plate.sourceBodies.size()) return;
   auto bodies = st.plate.sourceBodies;
+  st.resolveGeometryBinding(bodies[bodyIndex].id);
   const std::optional<int> released = bodies[bodyIndex].component;
   bodies[bodyIndex].component = component;
   std::vector<int> hidden = st.plate.meshImport.hiddenBodies;
@@ -988,6 +999,7 @@ std::optional<std::vector<cryo::SourceBodySpec>> dragBody(
   if (d.idx < 0 || static_cast<std::size_t>(d.idx) >= bodies.size())
     return std::nullopt;  // dead-drag guard (the list shrank mid-gesture)
 
+  if (!std::isfinite(pointerXmm) || !std::isfinite(pointerYmm)) return std::nullopt;
   const double dxMm = pointerXmm - d.startX;
   const double dyMm = pointerYmm - d.startY;
   if (!d.moved && std::hypot(dxMm, dyMm) >= kClickEpsMm) d.moved = true;
@@ -998,8 +1010,8 @@ std::optional<std::vector<cryo::SourceBodySpec>> dragBody(
   cryo::SourceBodySpec& b = next[static_cast<std::size_t>(d.idx)];
   // Geometry is the pointer-down snapshot (never incremental); metadata rides along from the
   // CURRENT row, so a power/material commit mid-drag is not reverted.
-  b.x = clamp(snapM(d.orig.x + dxM), 0, std::max(0.0, plateW - d.orig.w));
-  b.y = clamp(snapM(d.orig.y + dyM), 0, std::max(0.0, plateD - d.orig.d));
+  b.x = clamp(d.orig.x + dxM, 0, std::max(0.0, plateW - d.orig.w));
+  b.y = clamp(d.orig.y + dyM, 0, std::max(0.0, plateD - d.orig.d));
   b.w = d.orig.w;
   b.d = d.orig.d;
   return next;
