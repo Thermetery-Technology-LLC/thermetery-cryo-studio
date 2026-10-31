@@ -30,9 +30,11 @@
 #pragma once
 
 #include "cryo/discretization.hpp"
+#include "cryo/adaptive_field.hpp"
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -1588,6 +1590,8 @@ struct LoadPlacementResult {
 
 struct PlateSimResult {
   bool ok{false};
+  // E16 native opt-in result. Legacy grid/T are empty on adaptive results.
+  std::shared_ptr<const AdaptivePlateField> adaptive;
   VoxelGridInfo grid;
   /// 1 = solid, 0 = void. Length nx·ny·nz, x-fastest (i + nx*(j + ny*k)).
   std::vector<uint8_t> solid;
@@ -1618,6 +1622,8 @@ struct PlateSimResult {
   /// E5/α per-source junction/case readouts. Present IFF any load rect carries
   /// contactResistance (the channels/flooded presence rule) — inputs without it keep
   /// results byte-identical to pre-E5.
+  /// Explicit Adaptive execution publishes all source observables, including R=0,
+  /// so consumers never reconstruct junctions from a nonexistent uniform lattice.
   std::optional<std::vector<ContactSourceResult>> contactSources;
   /// E13/P0 (D-E13-5): per-body readouts. Present IFF the input carried sourceBodies (the
   /// channels/flooded/contactSources presence rule); absent ⇒ byte-identical.

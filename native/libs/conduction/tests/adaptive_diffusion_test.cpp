@@ -171,6 +171,36 @@ int main() {
     for(size_t f=0;f<adaptive->faces.size();++f)if(adaptive->faces[f].b<0)
       check(near(cooled.fluxA[f],3*adaptive->faces[f].area*(cooled.traceA[f]-2)),"Robin flux from trace matches reservoir exchange");
   }
+  // Cavity boundaries and heat-input patches use the same physical-face contract.
+  const auto full=mesh(false);
+  std::vector<uint8_t> occupied(full->cells.size(),1);occupied.front()=0;
+  const auto extracted=extractActiveMesh(*full,occupied);
+  check(extracted.ok(),"active solid subset builds");
+  if(extracted.ok()) {
+    auto cavity=affineInput(std::make_shared<const Mesh>(extracted.mesh),{.3,-.2,.5});
+    const auto solved=solveDiffusion(cavity);
+    check(solved.ok(),"affine solid with exposed cavity solves");
+    if(solved.ok()) {
+      balance(cavity,solved);
+      for(size_t c=0;c<cavity.mesh->cells.size();++c)
+        check(near(solved.cellTemperature[c],affine(center(cavity.mesh->cells[c]),{.3,-.2,.5})),
+              "cavity faces retain affine consistency");
+    }
+  }
+  auto neumann=affineInput(mesh(false),{0,0,0});
+  for(size_t f=0;f<neumann.mesh->faces.size();++f) {
+    const auto& face=neumann.mesh->faces[f];
+    if(face.b<0 && face.axis==0 && face.direction<0)
+      neumann.boundary[f]={DiffusionBoundaryKind::Neumann,0,0,face.area};
+  }
+  const auto heatedBoundary=solveDiffusion(neumann);
+  check(heatedBoundary.ok(),"inward Neumann patch power with independent cooling anchor solves");
+  if(heatedBoundary.ok()) {
+    balance(neumann,heatedBoundary);
+    for(size_t f=0;f<neumann.mesh->faces.size();++f)
+      if(neumann.boundary[f].kind==DiffusionBoundaryKind::Neumann)
+        check(near(heatedBoundary.fluxA[f],-neumann.boundary[f].power),"Neumann sign is outward minus input");
+  }
   // Non-affine, asymmetric manufactured field. These three candidate runs are
   // a convergence sanity check, not a qualified error estimator or gamma gate.
   const auto manufactured=[](const std::array<double,3>& x){
@@ -233,5 +263,42 @@ int main() {
   invalid=robin;invalid.mesh=malformed;invalid.cellPower.clear();failed(solveDiffusion(invalid),DiffusionStatus::Invalid);
   malformed=std::make_shared<Mesh>(*adaptive);malformed->faces.front().center[0]+=0.01;
   invalid=robin;invalid.mesh=malformed;failed(solveDiffusion(invalid),DiffusionStatus::Invalid);
+  // Counterexample: matching area and first moment do not certify a face tiling.
+  // Two central strips double-cover part of x=0 while omitting the top/bottom strips.
+  // They have total area 1 and centroid (y,z)=(.5,.5), so the old moment-only
+  // admission accepted them as a full cube side.
+  const auto cube=buildMesh({{{0,0,0},{1,1,1}},1,1,10,{}});
+  check(cube.ok(),"overlap counterexample cube builds");
+  auto overlapMesh=std::make_shared<Mesh>(cube.mesh);
+  auto left=std::find_if(overlapMesh->faces.begin(),overlapMesh->faces.end(),
+      [](const Face& face){return face.axis==0 && face.direction<0;});
+  if(left!=overlapMesh->faces.end()) {
+    Face first=*left;
+    first.bounds.min={0,0,1.0/6};first.bounds.max={0,.75,5.0/6};
+    first.center={0,.375,.5};first.area=.75*(5.0/6-1.0/6);
+    Face second=first;second.bounds.min[1]=.25;second.bounds.max[1]=1;second.center[1]=.625;
+    *left=first;overlapMesh->faces.push_back(second);
+    DiffusionInput overlapping;overlapping.mesh=overlapMesh;
+    overlapping.boundary.assign(overlapMesh->faces.size(),{DiffusionBoundaryKind::Dirichlet,2,0});
+    failed(solveDiffusion(overlapping),DiffusionStatus::Invalid);
+  } else check(false,"counterexample has its x-negative side");
+  const auto plain=solveDiffusion(robin);
+  std::vector<DiffusionStage> stages;
+  const auto observed=solveDiffusion(robin,{},[&](DiffusionStage stage){stages.push_back(stage);});
+  check(stages==std::vector<DiffusionStage>{DiffusionStage::Validation,DiffusionStage::Assembly,
+        DiffusionStage::Setup,DiffusionStage::Solve,DiffusionStage::Publication,DiffusionStage::Complete},
+        "observer reports entered execution stages in order");
+  check(plain.status==observed.status && plain.cellTemperature==observed.cellTemperature &&
+        plain.traceA==observed.traceA && plain.traceB==observed.traceB && plain.fluxA==observed.fluxA &&
+        plain.fluxB==observed.fluxB && plain.iterations==observed.iterations && plain.residual==observed.residual &&
+        plain.system.values==observed.system.values && plain.system.rhs==observed.system.rhs &&
+        plain.system.columns==observed.system.columns && plain.system.rowOffsets==observed.system.rowOffsets &&
+        plain.system.dofs==observed.system.dofs && plain.meshFingerprint==observed.meshFingerprint,
+        "execution observation leaves every published field and assembled system byte-identical");
+  stages.clear();
+  const auto stopped=solveDiffusion(robin,[]{return true;},[&](DiffusionStage stage){stages.push_back(stage);});
+  check(stopped.status==DiffusionStatus::Cancelled &&
+        stages==std::vector<DiffusionStage>{DiffusionStage::Validation,DiffusionStage::Complete},
+        "early refusal observes no unentered assembly or solve stage");
   return failures?1:0;
 }

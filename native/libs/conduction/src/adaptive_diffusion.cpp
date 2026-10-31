@@ -38,7 +38,8 @@ std::vector<double> multiply(const DiffusionCsr& a,const std::vector<double>& x)
     for(size_t e=a.rowOffsets[i];e<a.rowOffsets[i+1];++e) y[i]+=a.values[e]*x[a.columns[e]];
   return y;
 }
-DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& cancel) {
+DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& cancel,
+                      const DiffusionObserver& observe) {
   const auto stopped=[&]{return cancel && cancel();};
   if(stopped()) return fail(DiffusionStatus::Cancelled,"Diffusion cancelled before validation.");
   if(!in.mesh || in.mesh->cells.empty() || in.mesh->faces.empty() || in.mesh->fingerprint.empty())
@@ -57,6 +58,12 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
       (!in.boundary.empty() && in.boundary.size()!=nf) ||
       (!in.contactResistance.empty() && in.contactResistance.size()!=nf))
     return fail(DiffusionStatus::Invalid,"Field/boundary arrays have the wrong size.");
+  const bool transient = in.cellCapacity.has_value() || in.dt.has_value() ||
+                         in.previousCellTemperature.has_value();
+  if (transient && (!in.cellCapacity || !in.dt || !in.previousCellTemperature ||
+      in.cellCapacity->size() != nc || in.previousCellTemperature->size() != nc ||
+      !std::isfinite(*in.dt) || !(*in.dt > 0)))
+    return fail(DiffusionStatus::Invalid,"Backward Euler requires complete finite cell capacity, step and previous field.");
   if(in.cellConductivity.empty() && (!(in.conductivity>0) || !std::isfinite(in.conductivity)))
     return fail(DiffusionStatus::Invalid,"Conductivity must be finite and positive.");
   size_t ndofs=nc+nf;
@@ -83,6 +90,12 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
     latticeVolume+=cellMeasure;
     k[c]=in.cellConductivity.empty()?in.conductivity:in.cellConductivity[c];
     power[c]=in.cellPower.empty()?0:in.cellPower[c];
+    if (transient) {
+      if (!std::isfinite((*in.cellCapacity)[c]) || !((*in.cellCapacity)[c] > 0) ||
+          !std::isfinite((*in.previousCellTemperature)[c]))
+        return fail(DiffusionStatus::Invalid,"Invalid transient capacity or previous temperature.");
+      anchored[c] = true;
+    }
     if(!(k[c]>0) || !std::isfinite(k[c]) || !std::isfinite(power[c]) ||
         !finitePoint(cell.bounds.min) || !finitePoint(cell.bounds.max) || !(cell.volume>0) || !std::isfinite(cell.volume))
       return fail(DiffusionStatus::Invalid,"Invalid cell conductivity, power or geometry.");
@@ -110,25 +123,30 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
         return fail(DiffusionStatus::Invalid,"Overlapping ancestor/descendant cells.");
     }
   }
-  if(latticeVolume!=(1ULL<<60))return fail(DiffusionStatus::Invalid,"Dyadic leaves do not cover the complete box.");
-  std::set<std::tuple<uint32_t,int64_t,uint8_t,int8_t>> unique;
+  if((mesh.completeDomain && latticeVolume!=(1ULL<<60)) || latticeVolume>(1ULL<<60))
+    return fail(DiffusionStatus::Invalid,"Dyadic leaves do not match the declared domain coverage.");
+  std::set<std::tuple<uint32_t,int64_t,uint8_t,int8_t,std::array<double,3>,std::array<double,3>>> unique;
   for(size_t f=0;f<nf;++f) {
     if(stopped())return fail(DiffusionStatus::Cancelled,"Diffusion face validation cancelled.");
     const auto& face=mesh.faces[f];
     if(face.a>=nc || face.b< -1 || (face.b>=0 && static_cast<uint64_t>(face.b)>=nc) ||
         face.axis>=3 || (face.direction!=1 && face.direction!=-1) || !(face.area>0) ||
         !std::isfinite(face.area) || !finitePoint(face.center) ||
-        !unique.emplace(face.a,face.b,face.axis,face.direction).second)
+        !finitePoint(face.bounds.min) || !finitePoint(face.bounds.max) ||
+        !unique.emplace(face.a,face.b,face.axis,face.direction,face.bounds.min,face.bounds.max).second)
       return fail(DiffusionStatus::Invalid,"Invalid or duplicate physical patch.");
     const auto boundary=in.boundary.empty()?DiffusionBoundary{}:in.boundary[f];
     const double resistance=in.contactResistance.empty()?0:in.contactResistance[f];
     if(!std::isfinite(resistance) || resistance<0 ||
         (boundary.kind!=DiffusionBoundaryKind::Adiabatic && boundary.kind!=DiffusionBoundaryKind::Dirichlet &&
-         boundary.kind!=DiffusionBoundaryKind::Robin)) return fail(DiffusionStatus::Invalid,"Invalid boundary/contact kind.");
+         boundary.kind!=DiffusionBoundaryKind::Robin && boundary.kind!=DiffusionBoundaryKind::Neumann))
+      return fail(DiffusionStatus::Invalid,"Invalid boundary/contact kind.");
     const auto& a=mesh.cells[face.a].bounds;
     const size_t axis=face.axis;
     const double plane=face.direction<0?a.min[axis]:a.max[axis];
     if(face.center[axis]!=plane)return fail(DiffusionStatus::Invalid,"Patch is not on its cell plane.");
+    if (face.bounds.min[axis] != plane || face.bounds.max[axis] != plane)
+      return fail(DiffusionStatus::Invalid,"Patch bounds do not lie on its plane.");
     double area=1;
     fa[f]=nc+f;fb[f]=fa[f];
     if(face.b>=0) {
@@ -143,6 +161,8 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
         if(!(hi>lo) || face.center[d]!=lo+(hi-lo)*0.5)
           return fail(DiffusionStatus::Invalid,"Interior patch centre is not the overlap centre.");
         area*=hi-lo;
+        if (face.bounds.min[d] != lo || face.bounds.max[d] != hi)
+          return fail(DiffusionStatus::Invalid,"Interior patch bounds disagree with overlap.");
       }
       if(resistance>0) {
         if(ndofs==limits.maxDofs)return fail(DiffusionStatus::BudgetExceeded,"Contact trace DOF budget exceeded.");
@@ -151,12 +171,14 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
       unite(face.a,bidx);
       incidence[bidx].push_back({f,fb[f],-1});
     } else {
-      if(resistance!=0 || plane!=(face.direction<0?mesh.domain.min[axis]:mesh.domain.max[axis]))
+      if(resistance!=0 || (mesh.completeDomain &&
+          plane!=(face.direction<0?mesh.domain.min[axis]:mesh.domain.max[axis])))
         return fail(DiffusionStatus::Invalid,"Boundary patch does not match the domain.");
       for(size_t d=0;d<3;++d)if(d!=axis) {
-        if(face.center[d]!=a.min[d]+(a.max[d]-a.min[d])*0.5)
+        const double lo=face.bounds.min[d],hi=face.bounds.max[d];
+        if(!(hi>lo) || lo<a.min[d] || hi>a.max[d] || face.center[d]!=lo+(hi-lo)*0.5)
           return fail(DiffusionStatus::Invalid,"Boundary centre is invalid.");
-        area*=a.max[d]-a.min[d];
+        area*=hi-lo;
       }
       if(boundary.kind==DiffusionBoundaryKind::Dirichlet) {
         if(!std::isfinite(boundary.temperature))return fail(DiffusionStatus::Invalid,"Nonfinite Dirichlet temperature.");
@@ -165,6 +187,8 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
         if(!std::isfinite(boundary.temperature) || !std::isfinite(boundary.h) || boundary.h<0)
           return fail(DiffusionStatus::Invalid,"Robin coefficient/reservoir invalid.");
         if(boundary.h>0)anchored[face.a]=true;
+      } else if(boundary.kind==DiffusionBoundaryKind::Neumann && !std::isfinite(boundary.power)) {
+        return fail(DiffusionStatus::Invalid,"Neumann power is not finite.");
       }
     }
     if(area!=face.area)return fail(DiffusionStatus::Invalid,"Patch area disagrees with geometry.");
@@ -175,6 +199,7 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
   for(size_t c=0;c<nc;++c)if(anchored[c])anchored[find(c)]=true;
   for(size_t c=0;c<nc;++c)if(!anchored[find(c)])
     return fail(DiffusionStatus::Unanchored,"An insulated component has no Dirichlet/positive Robin anchor.");
+  if(observe)observe(DiffusionStage::Assembly);
   std::vector<bool> fixed(ndofs,false);
   std::vector<double> prescribed(ndofs,0);
   for(size_t f=0;f<nf;++f)if(mesh.faces[f].b<0 && !in.boundary.empty() &&
@@ -202,6 +227,13 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
       rows[i].emplace(j,value);++nonzeros;
     } else {found->second+=value;if(!std::isfinite(found->second))badEntry=true;}
   };
+  if (transient) for (size_t c=0;c<nc;++c) {
+    const double mass=(*in.cellCapacity)[c] / *in.dt;
+    if (!(mass>0) || !std::isfinite(mass))
+      return fail(DiffusionStatus::Invalid,"Transient mass coefficient is not representable.");
+    add(c,c,mass);
+    out.system.rhs[equation[c]]+=mass*(*in.previousCellTemperature)[c];
+  }
   // Local Hessians are recomputed for publication, avoiding a second stored
   // per-cell matrix population. Only one bounded (<=25)^2 dense matrix exists.
   const auto localMatrix=[&](size_t c,Local& local)->bool {
@@ -209,6 +241,19 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
     const auto& inc=incidence[c];
     const size_t n=inc.size()+1;
     if(inc.size()<6)return false;
+    // Equal total area and first moments alone can hide overlapping rectangles
+    // balanced by holes elsewhere on the same side. Incidences are bounded by 24,
+    // so reject strict tangential overlap pairwise before using those identities.
+    // No epsilon may erase a real thin patch or authorize double-counted area.
+    for(size_t i=0;i<inc.size();++i)for(size_t j=i+1;j<inc.size();++j) {
+      const auto& a=mesh.faces[inc[i].face];const auto& b=mesh.faces[inc[j].face];
+      if(a.axis!=b.axis || inc[i].sign!=inc[j].sign)continue;
+      bool overlaps=true;
+      for(size_t d=0;d<3;++d)if(d!=a.axis &&
+          !(std::min(a.bounds.max[d],b.bounds.max[d])>std::max(a.bounds.min[d],b.bounds.min[d])))
+        overlaps=false;
+      if(overlaps)return false;
+    }
     local.dofs.clear();local.dofs.push_back(c);
     for(const auto& entry:inc)local.dofs.push_back(entry.dof);
     local.matrix.assign(n*n,0);
@@ -275,6 +320,8 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
         return fail(DiffusionStatus::Invalid,"Robin conductance not representable.");
       add(fa[f],fa[f],g);
       out.system.rhs[equation[fa[f]]]+=g*in.boundary[f].temperature;
+    } else if(face.b<0 && !in.boundary.empty() && in.boundary[f].kind==DiffusionBoundaryKind::Neumann) {
+      out.system.rhs[equation[fa[f]]]+=in.boundary[f].power;
     }
     if(overBudget)return fail(DiffusionStatus::BudgetExceeded,"Sparse interface nonzero budget exceeded.");
     if(badEntry)return fail(DiffusionStatus::Invalid,"Nonrepresentable boundary/interface matrix coefficient.");
@@ -290,6 +337,7 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
     if(!(diagonal[i]>0) || !std::isfinite(diagonal[i]))return fail(DiffusionStatus::Invalid,"Nonpositive Jacobi diagonal.");
     out.system.rowOffsets.push_back(out.system.values.size());
   }
+  if(observe)observe(DiffusionStage::Setup);
   // Release map nodes before allocating Krylov vectors.
   rows.clear();rows.shrink_to_fit();
   std::vector<double> x(ne,0),r=out.system.rhs,z(ne),direction(ne);
@@ -300,6 +348,8 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
   direction=z;
   double rz=dot(r,z);
   double norm=rhsNorm;
+  if(observe)observe(DiffusionStage::Solve);
+  for(;;) {
   while(norm>tolerance && out.iterations<limits.maxIterations) {
     if(stopped())return fail(DiffusionStatus::Cancelled,"Diffusion PCG cancelled.");
     auto ap=multiply(out.system,direction);
@@ -320,8 +370,19 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
   auto ax=multiply(out.system,x);
   for(size_t i=0;i<ne;++i)ax[i]=out.system.rhs[i]-ax[i];
   out.residual=norm2(ax);
-  if(!std::isfinite(out.residual) || out.residual>tolerance)
+  if(!std::isfinite(out.residual))
+    return fail(DiffusionStatus::NotConverged,"True residual is nonfinite.");
+  if(out.residual<=tolerance)break;
+  if(out.iterations>=limits.maxIterations)
     return fail(DiffusionStatus::NotConverged,"True residual did not meet the requested tolerance.");
+  // Recursive CG residuals drift in finite precision. A small recursive norm
+  // alone never certifies this solve: restart from the independently evaluated
+  // true residual, spending the same bounded iteration budget and tolerances.
+  r=std::move(ax);norm=out.residual;
+  for(size_t i=0;i<ne;++i)z[i]=r[i]/diagonal[i];
+  direction=z;rz=dot(r,z);
+  }
+  if(observe)observe(DiffusionStage::Publication);
   std::vector<double> temperatures=prescribed;
   for(size_t i=0;i<ne;++i)temperatures[out.system.dofs[i]]=x[i];
   if(!std::all_of(temperatures.begin(),temperatures.end(),[](double t){return std::isfinite(t);}))
@@ -347,9 +408,14 @@ DiffusionResult solve(const DiffusionInput& in,const std::function<bool()>& canc
 }
 } // namespace
 
-DiffusionResult solveDiffusion(const DiffusionInput& input,const std::function<bool()>& cancelled) {
-  try{return solve(input,cancelled);}
-  catch(const std::bad_alloc&){return fail(DiffusionStatus::AllocationFailed,"Diffusion allocation failed.");}
-  catch(const std::length_error&){return fail(DiffusionStatus::AllocationFailed,"Diffusion container limit exceeded.");}
+DiffusionResult solveDiffusion(const DiffusionInput& input,const std::function<bool()>& cancelled,
+                              const DiffusionObserver& observer) {
+  if(observer)observer(DiffusionStage::Validation);
+  DiffusionResult result;
+  try {result=solve(input,cancelled,observer);}
+  catch(const std::bad_alloc&) {result=fail(DiffusionStatus::AllocationFailed,"Diffusion allocation failed.");}
+  catch(const std::length_error&) {result=fail(DiffusionStatus::AllocationFailed,"Diffusion container limit exceeded.");}
+  if(observer)observer(DiffusionStage::Complete);
+  return result;
 }
 } // namespace cryo::conduction::adaptive

@@ -195,6 +195,20 @@ int main() {
       check(c.bounds.max[0]-c.bounds.min[0]==0.25 && c.bounds.max[0]-c.bounds.min[0]<rounded.minCellSize,
             "realized dyadic cells may be smaller than minimum requested target");
   }
+  // Decimal dyadic targets formerly gained an extra refinement level whenever
+  // individually reconstructed physical faces subtracted to slightly above h.
+  // Translate the same small cube across widely separated representable origins.
+  for(double origin:{0.0,0.000003,1.0,1000000.0,-1000000.0}) {
+    MeshPolicy decimal;decimal.domain={{origin,origin,origin},{origin+0.016,origin+0.016,origin+0.016}};
+    decimal.maxCellSize=decimal.minCellSize=0.002;decimal.maxCells=512;
+    const auto translated=buildMesh(decimal);
+    check(translated.ok() && translated.mesh.cells.size()==512,"translated decimal target does not spuriously over-refine or exceed exact budget");
+    if(translated.ok())for(const auto& cell:translated.mesh.cells)
+      check(cell.level==3,"logical dyadic resolution level independent of world-face subtraction");
+  }
+  auto genuine=uniform();genuine.domain={{1,1,1},{1.016,1.016,1.016}};
+  genuine.maxCellSize=genuine.minCellSize=0.001999;genuine.maxCells=4096;
+  check(buildMesh(genuine).mesh.cells.size()==4096,"materially tighter target still causes another dyadic level");
   // Positive finite volume does not establish representable face areas.
   auto extreme=uniform();extreme.domain={{0,0,0},{1e-200,1e200,1e200}};
   extreme.maxCellSize=extreme.minCellSize=1e200;
@@ -220,5 +234,23 @@ int main() {
   auto duringFaces=buildMesh(localPolicy,[&]{return ++checkpoints==stopAt;});
   failed(duringFaces,BuildStatus::Cancelled);
   check(checkpoints==stopAt, "cancellation reached face construction after preparation");
+  const auto domain=buildMesh(uniform());
+  std::vector<uint8_t> occupancy(domain.mesh.cells.size(),1);
+  occupancy.front()=0;
+  const auto solid=extractActiveMesh(domain.mesh,occupancy);
+  check(solid.ok() && !solid.mesh.completeDomain && solid.mesh.cells.size()+1==domain.mesh.cells.size(),
+        "solid extraction preserves independent adaptive leaves without a fine raster");
+  if(solid.ok()) {
+    bool cavity=false;
+    for(const auto& f:solid.mesh.faces) {
+      check(f.bounds.min[f.axis]==f.center[f.axis] && f.bounds.max[f.axis]==f.center[f.axis],
+            "physical patch bounds remain on their plane");
+      if(f.b<0 && f.center[f.axis]!=domain.mesh.domain.min[f.axis] &&
+          f.center[f.axis]!=domain.mesh.domain.max[f.axis])cavity=true;
+    }
+    check(cavity,"solid/void interfaces become physical cavity boundaries");
+  }
+  failed(extractActiveMesh(domain.mesh,std::vector<uint8_t>(occupancy.size(),0)),BuildStatus::Invalid);
+  failed(extractActiveMesh(domain.mesh,occupancy,[]{return true;}),BuildStatus::Cancelled);
   return failures?1:0;
 }

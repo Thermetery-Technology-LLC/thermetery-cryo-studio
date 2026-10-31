@@ -5,18 +5,21 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace cryo::conduction::adaptive {
 
-// BOX-ONLY HMM/HFV numerical candidate. No CAD classification or production
-// plate capability is implied. Inputs and outputs use SI; no core/app dependency.
-enum class DiffusionBoundaryKind { Adiabatic, Dirichlet, Robin };
+// HMM/HFV operator on validated Cartesian box leaves and physical patches.
+// CAD classification belongs to the plate producer. Inputs/outputs use SI;
+// this numerical module has no core/app dependency.
+enum class DiffusionBoundaryKind { Adiabatic, Dirichlet, Robin, Neumann };
 struct DiffusionBoundary {
   DiffusionBoundaryKind kind{DiffusionBoundaryKind::Adiabatic};
   double temperature{0}; // K: imposed trace or Robin reservoir
   double h{0};           // W/(m^2 K), Robin only; zero is insulating
+  double power{0};       // W into this patch, Neumann only
 };
 struct DiffusionLimits {
   size_t maxDofs{100000};       // cells + all traces, including prescribed traces
@@ -26,7 +29,8 @@ struct DiffusionLimits {
   double absoluteTolerance{1e-10}; // W in free equations
 };
 struct DiffusionInput {
-  // Must be a complete validated box partition from buildMesh, kept immutable.
+  // Immutable topology from buildMesh or extractActiveMesh. This is not a
+  // general mesh parser or an admission API for arbitrary artificial cracks.
   std::shared_ptr<const Mesh> mesh;
   double conductivity{1}; // W/(m K), used when cellConductivity is empty
   std::vector<double> cellConductivity;
@@ -36,6 +40,10 @@ struct DiffusionInput {
   // Face-sized or empty. Zero means perfect/shared trace; positive finite
   // K m^2/W means split traces. Nonzero boundary resistance is invalid.
   std::vector<double> contactResistance;
+  // Backward Euler, all-or-none. Capacity is actual cell J/K, not density.
+  std::optional<std::vector<double>> cellCapacity;
+  std::optional<double> dt;
+  std::optional<std::vector<double>> previousCellTemperature;
   DiffusionLimits limits;
 };
 struct DiffusionCsr {
@@ -65,11 +73,18 @@ struct DiffusionResult {
 
 // Positive scalar k only, aligned material/contact patches, serial Jacobi-PCG.
 // Assembly uses std::map rows and dense per-cell energies; scalability is NOT
-// qualified. No transient, tensor k, cut cells or plate orchestration is supplied.
+// qualified. Optional backward-Euler cell mass is supported; marching/replay
+// lives in adaptive_transient.hpp. No tensor k, cut cells or CAD orchestration.
 // Local energy follows Droniou et al., HMM/HFV, equations 2.16--2.25:
 // https://arxiv.org/pdf/0812.2097 . Boundary/contact energies are explicit terms.
 // Failed/cancelled attempts publish no fields or partially assembled system.
+enum class DiffusionStage { Validation, Assembly, Setup, Solve, Publication, Complete };
+// Optional execution observation only. Called serially when entering a stage; Complete
+// terminates successful and refused attempts. No clocks, percentages or solver decisions.
+// Observers must not throw or mutate inputs. Absent observers preserve the numeric path.
+using DiffusionObserver = std::function<void(DiffusionStage)>;
 DiffusionResult solveDiffusion(const DiffusionInput&,
-                              const std::function<bool()>& cancelled = {});
+                              const std::function<bool()>& cancelled = {},
+                              const DiffusionObserver& observer = {});
 
 } // namespace cryo::conduction::adaptive

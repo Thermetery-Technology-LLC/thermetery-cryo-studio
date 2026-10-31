@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,8 @@ struct MeshPolicy {
   double minCellSize{0};
   int64_t maxCells{600000};
   std::vector<RefinementRegion> regions;
+  // Deterministic geometry adapter callback; absent leaves the box-only policy.
+  std::function<std::optional<double>(const Box&)> refinementTarget{};
 };
 
 struct Cell {
@@ -46,6 +49,7 @@ struct Face {
   int8_t direction{1};
   double area{0};
   std::array<double, 3> center{};
+  Box bounds; // rectangle; equal min/max on axis
 };
 
 struct Mesh {
@@ -53,6 +57,7 @@ struct Mesh {
   std::vector<Cell> cells;  // fixed depth-first x-fastest child order
   std::vector<Face> faces;
   std::string fingerprint; // versioned identity, not an authorization for geometry binding
+  bool completeDomain{true}; // false for a validated solid subset, with cavity boundaries
 };
 
 enum class BuildStatus { Complete, Invalid, BudgetExceeded, Cancelled, AllocationFailed };
@@ -69,5 +74,10 @@ struct MeshBuild {
 // Balances face neighbours to at most one level difference. Budget/cancel failure returns
 // no publishable mesh. Cancellation is execution control and cannot change a completed mesh.
 MeshBuild buildMesh(const MeshPolicy& policy, const std::function<bool()>& cancelled = {});
+
+// Retains active cells and exposes solid/void interfaces as physical boundary patches.
+// The source must be a complete box partition from buildMesh; no uniform raster is created.
+MeshBuild extractActiveMesh(const Mesh& partition, const std::vector<uint8_t>& active,
+                           const std::function<bool()>& cancelled = {});
 
 }  // namespace cryo::conduction::adaptive

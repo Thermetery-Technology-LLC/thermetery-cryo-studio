@@ -18,6 +18,7 @@ find_package(Threads REQUIRED)
 add_library(cryo_conduction STATIC
   src/adaptive_mesh.cpp
   src/adaptive_diffusion.cpp
+  src/adaptive_transient.cpp
   src/assemble.cpp
   src/faces.cpp
   src/cg_cpu.cpp
@@ -70,6 +71,12 @@ if(CRYO_BUILD_TESTS)
     cryo_add_conduction_test(adaptive_diffusion_test tests/adaptive_diffusion_test.cpp)
     add_test(NAME "cpu::adaptive_diffusion" COMMAND adaptive_diffusion_test)
     set_tests_properties("cpu::adaptive_diffusion" PROPERTIES LABELS "cpu;adaptive")
+  endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/adaptive_transient_test.cpp")
+    cryo_add_conduction_test(adaptive_transient_test tests/adaptive_transient_test.cpp)
+    add_test(NAME "cpu::adaptive_transient" COMMAND adaptive_transient_test)
+    set_tests_properties("cpu::adaptive_transient" PROPERTIES LABELS "cpu;adaptive")
   endif()
 
   # Analytic anchors (1-D column + slab) — label cpu.

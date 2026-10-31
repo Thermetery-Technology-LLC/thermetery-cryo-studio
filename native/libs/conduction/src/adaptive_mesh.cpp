@@ -42,8 +42,25 @@ Box physical(const Node& node, const Box& domain) {
   }
   return out;
 }
-double longest(const Box& b) {
-  return std::max({b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]});
+double endpointUlp(double value) {
+  double next=std::nextafter(value,std::numeric_limits<double>::infinity());
+  if(!std::isfinite(next))next=std::nextafter(value,0.0);
+  return std::abs(next-value);
+}
+bool exceedsTarget(const Box& domain,uint32_t level,double target) {
+  // Resolution decisions use the logical dyadic edge, never a subtraction of
+  // individually reconstructed world faces. Endpoint rounding also contributes
+  // at most their ULPs, scaled to this level. This prevents translated decimal
+  // targets gaining a full extra level due only to representational roundoff.
+  // Physical cell volumes/faces are still independently validated before publish.
+  for(size_t d=0;d<3;++d) {
+    const long double edge=std::ldexp(static_cast<long double>(domain.max[d])-domain.min[d],-static_cast<int>(level));
+    const long double coordinateRoundoff=std::ldexp(static_cast<long double>(endpointUlp(domain.min[d]))+
+        endpointUlp(domain.max[d]),-static_cast<int>(level));
+    const long double arithmeticRoundoff=8*std::numeric_limits<double>::epsilon()*edge;
+    if(edge>static_cast<long double>(target)+coordinateRoundoff+arithmeticRoundoff)return true;
+  }
+  return false;
 }
 void leaves(const std::vector<Node>& nodes, uint32_t id, std::vector<uint32_t>& out) {
   if (nodes[id].leaf()) { out.push_back(id); return; }
@@ -106,7 +123,7 @@ std::string fingerprint(const Mesh& mesh) {
   }
   // Formatting integer hex is locale independent (no numeric grouping facet installed).
   constexpr char digits[] = "0123456789abcdef";
-  std::string out = "cartesian-tree-v1:";
+  std::string out = mesh.completeDomain ? "cartesian-tree-v1:" : "cartesian-solid-v1:";
   for (int shift = 60; shift >= 0; shift -= 4) out += digits[(hash >> shift) & 15U];
   return out;
 }
@@ -122,7 +139,7 @@ MeshBuild build(const MeshPolicy& p, const std::function<bool()>& cancelled) {
       !std::isfinite(p.maxCellSize) || p.maxCellSize < p.minCellSize || p.maxCells <= 0 ||
       p.maxCells > static_cast<int64_t>(std::numeric_limits<int32_t>::max()) / 2)
     return fail(BuildStatus::Invalid, "Invalid Cartesian mesh domain, cell sizes or budget.");
-  if (std::ldexp(longest(p.domain), -static_cast<int>(depthLimit)) > p.minCellSize)
+  if (exceedsTarget(p.domain,depthLimit,p.minCellSize))
     return fail(BuildStatus::Invalid, "Requested minimum cell size exceeds the supported tree depth.");
   for (const auto& r : p.regions)
     if (r.entityId.empty() || !validBox(r.bounds) || !std::isfinite(r.maxCellSize) ||
@@ -148,13 +165,22 @@ MeshBuild build(const MeshPolicy& p, const std::function<bool()>& cancelled) {
       const Box b = physical(n, p.domain);
       double target = p.maxCellSize;
       std::string cellEntity;
+      if (p.refinementTarget) {
+        const auto required = p.refinementTarget(b);
+        if (required) {
+          if (!std::isfinite(*required) || *required < p.minCellSize || *required > p.maxCellSize)
+            return fail(BuildStatus::Invalid, "Geometry supplied an invalid refinement target.");
+          target = *required;
+          cellEntity = "geometry";
+        }
+      }
       for (const auto& r : p.regions)
         if (overlap(b, r.bounds) && (r.maxCellSize < target ||
             (r.maxCellSize == target && (cellEntity.empty() || r.entityId < cellEntity)))) {
           target = r.maxCellSize;
           cellEntity = r.entityId;
         }
-      if (longest(b) > target) {
+      if (exceedsTarget(p.domain,n.level,target)) {
         if (!cellEntity.empty() && (limitingEntity.empty() || cellEntity < limitingEntity))
           limitingEntity = cellEntity;
         if (n.level == depthLimit) return fail(BuildStatus::Invalid, "Cartesian tree depth exceeded.", cellEntity);
@@ -217,6 +243,9 @@ MeshBuild build(const MeshPolicy& p, const std::function<bool()>& cancelled) {
           if (d != axis) f.area *= patch.max[d] - patch.min[d];
         }
         f.center[axis] = sign < 0 ? a.bounds.min[axis] : a.bounds.max[axis];
+        f.bounds = patch;
+        f.bounds.min[axis] = f.center[axis];
+        f.bounds.max[axis] = f.center[axis];
         if (!(f.area > 0) || !std::isfinite(f.area) ||
             !std::all_of(f.center.begin(), f.center.end(), [](double v) { return std::isfinite(v); })) {
           validFaces = false;
@@ -254,5 +283,53 @@ MeshBuild buildMesh(const MeshPolicy& policy, const std::function<bool()>& cance
   try { return build(policy, cancelled); }
   catch (const std::bad_alloc&) { return fail(BuildStatus::AllocationFailed, "Insufficient memory for Cartesian preparation."); }
   catch (const std::length_error&) { return fail(BuildStatus::AllocationFailed, "Cartesian allocation exceeds container limits."); }
+}
+
+MeshBuild extractActiveMesh(const Mesh& partition, const std::vector<uint8_t>& active,
+                           const std::function<bool()>& cancelled) {
+  try {
+    if (!partition.completeDomain || partition.cells.size() != active.size() ||
+        partition.fingerprint.empty() || partition.cells.empty())
+      return fail(BuildStatus::Invalid, "Solid extraction requires a completed domain partition.");
+    MeshBuild result;
+    result.mesh.domain = partition.domain;
+    result.mesh.completeDomain = false;
+    std::vector<uint32_t> index(active.size(), noNode);
+    for (size_t i = 0; i < active.size(); ++i) {
+      if (cancelled && cancelled()) return fail(BuildStatus::Cancelled, "Solid extraction cancelled.");
+      if (active[i] > 1) return fail(BuildStatus::Invalid, "Invalid solid classification.");
+      if (active[i]) {
+        index[i] = static_cast<uint32_t>(result.mesh.cells.size());
+        result.mesh.cells.push_back(partition.cells[i]);
+      }
+    }
+    if (result.mesh.cells.empty()) return fail(BuildStatus::Invalid, "No resolved solid cells.");
+    for (const auto& original : partition.faces) {
+      if (cancelled && cancelled()) return fail(BuildStatus::Cancelled, "Solid face extraction cancelled.");
+      if (original.a >= active.size() || original.b < -1 ||
+          (original.b >= 0 && static_cast<uint64_t>(original.b) >= active.size()))
+        return fail(BuildStatus::Invalid, "Invalid partition face during solid extraction.");
+      const bool a = active[original.a] != 0;
+      const bool b = original.b >= 0 && active[static_cast<size_t>(original.b)] != 0;
+      if (!a && !b) continue;
+      Face face = original;
+      if (a) {
+        face.a = index[original.a];
+        face.b = b ? static_cast<int64_t>(index[static_cast<size_t>(original.b)]) : -1;
+      } else {
+        face.a = index[static_cast<size_t>(original.b)];
+        face.b = -1;
+        face.direction = -1;
+      }
+      result.mesh.faces.push_back(face);
+    }
+    result.mesh.fingerprint = fingerprint(result.mesh);
+    result.status = BuildStatus::Complete;
+    return result;
+  } catch (const std::bad_alloc&) {
+    return fail(BuildStatus::AllocationFailed, "Insufficient memory for solid extraction.");
+  } catch (const std::length_error&) {
+    return fail(BuildStatus::AllocationFailed, "Solid extraction exceeds container limits.");
+  }
 }
 }  // namespace cryo::conduction::adaptive
