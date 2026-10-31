@@ -13,6 +13,7 @@ namespace cryostudio {
 
 /// Parse a CAD STL in millimetres, scale to SI, and route it through AppState's transform-aware
 /// import pipeline. Used by Plate E2E and windowed review staging.
-bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std::string& error);
+bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std::string& error,
+                      bool acceptLegacyBindings = false);
 
 }  // namespace cryostudio

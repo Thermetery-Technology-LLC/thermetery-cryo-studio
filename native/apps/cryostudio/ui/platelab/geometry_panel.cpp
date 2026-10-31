@@ -11,6 +11,10 @@
 #include <imgui.h>
 
 #include <cstdint>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -21,6 +25,7 @@
 #include <vector>
 
 #include "cryo/app/plate_geometry.hpp"
+#include "cryo/app/loadmap.hpp"
 #include "cryo/app/units.hpp"
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"        // generateSamplePlate
@@ -46,6 +51,8 @@ void importStlFile(cryo::app::AppState& st, PlateLabUiState& ui, const std::stri
   try {
     std::ifstream f(path, std::ios::binary);
     if (!f) throw std::runtime_error("cannot open file");
+    if (std::filesystem::file_size(path) > cryo::app::kMaxGeometryFileBytes)
+      throw std::runtime_error("STL exceeds the 512 MiB safety limit");
     const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
                                       std::istreambuf_iterator<char>());
     cryo::TriangleMesh mesh = cryo::plate::parseSTL(bytes);
@@ -55,7 +62,7 @@ void importStlFile(cryo::app::AppState& st, PlateLabUiState& ui, const std::stri
     // Mirror the keepSettings test AppState::importPlateMesh runs internally (app_state.cpp) so
     // we know, BEFORE the call, whether this landing is fresh (no saved/prior settings survive
     // it) or a re-import that keeps a matching name's settings.
-    const bool keepSettings =
+    const bool keepSettings = st.plate.rawImport != nullptr ||
         (st.plate.expectedMeshName.has_value() && *st.plate.expectedMeshName == fileName) ||
         (st.plate.meshName.has_value() && *st.plate.meshName == fileName);
     // E4/P1: route through the import pipeline (rotate/split/hide/center) instead of the raw
@@ -148,6 +155,46 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   // The STL import error renders AFTER the preset combo, matching MeshPanel.tsx's
   // [buttons] → [Load design preset] → [error] order (ui F3).
   if (ui.geoError.has_value()) errorText(*ui.geoError);
+  if (!st.plate.geometryImportNotice.empty()) hintText(st.plate.geometryImportNotice);
+  if (st.hasUnresolvedGeometryBindings()) {
+    errorText("Geometry revision needs review before solving.");
+    // Copy because an explicit selection erases its review record and re-derives bodies.
+    const auto pendingBindings = st.plate.geometryUnresolvedBindings;
+    bool reviewVisibility = false;
+    for (const auto& binding : pendingBindings) {
+      if (binding.bodyId.empty()) { reviewVisibility = true; continue; }
+      const auto found = std::find_if(st.plate.sourceBodies.begin(), st.plate.sourceBodies.end(),
+          [&](const auto& body) { return body.id == binding.bodyId; });
+      if (found == st.plate.sourceBodies.end()) continue;
+      const auto bodyIndex = static_cast<std::size_t>(found - st.plate.sourceBodies.begin());
+      ImGui::PushID(binding.bodyId.c_str());
+      mutedText(binding.bodyId.c_str());
+      hintText(binding.reason);
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      if (ImGui::BeginCombo("##remap", "Choose revised component…")) {
+        for (std::size_t i = 0; i < st.plate.bodies.size(); ++i) {
+          const std::string label = i < st.plate.geometryComponentNames.size() ?
+              st.plate.geometryComponentNames[i] : "Body " + std::to_string(i + 1);
+          ImGui::PushID(static_cast<int>(i));
+          if (ImGui::Selectable(label.c_str())) {
+            cryo::app::tagSourceBodyComponent(st, bodyIndex, static_cast<int>(i));
+            st.resolveGeometryBinding(binding.bodyId);
+          }
+          ImGui::PopID();
+        }
+        ImGui::EndCombo();
+      }
+      if (ImGui::Button("Use saved analytic body instead")) {
+        cryo::app::tagSourceBodyComponent(st, bodyIndex, std::nullopt);
+        st.resolveGeometryBinding(binding.bodyId);
+      }
+      ImGui::PopID();
+    }
+    if (reviewVisibility) {
+      hintText("A previously hidden component changed or is missing. Review the body visibility list.");
+      if (ImGui::Button("Accept revised visibility")) st.resolveGeometryBinding("");
+    }
+  }
 
   // E4/P1: load-face / center / body-visibility controls (MeshPanel.tsx additions). Disabled
   // (but visible -- feature discoverable) when there's nothing to transform yet: no import has
@@ -186,7 +233,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
     const std::vector<PlateBodyPresentationRow>& bodyRows = presentPlateBodyRowsCached(
         ui.bodyPresentation, st.plate.rawImport, st.plate.bodies, st.plate.meshImport);
-    if (bodyRows.size() > 1) {
+    if (!bodyRows.empty()) {
       ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
       // Applied AFTER the table: setMeshImport re-derives and REPLACES st.plate.bodies and
       // meshImport, so mutating mid-loop would dangle `body`/`hidden` (and the tri/bounds
@@ -202,7 +249,13 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
                 std::nullopt, std::nullopt, BodyVisibilityIntent{body.index, visible}};
           }
           ImGui::SameLine();
-          ImGui::TextUnformatted(body.label.c_str());
+          if (body.index < st.plate.geometryComponentNames.size()) {
+            std::array<char, 257> name{};
+            std::snprintf(name.data(), name.size(), "%s", st.plate.geometryComponentNames[body.index].c_str());
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::InputText("##name", name.data(), name.size()))
+              st.plate.geometryComponentNames[body.index] = name.data();
+          } else ImGui::TextUnformatted(body.label.c_str());
           ImGui::PopID();
 
           ImGui::TableNextColumn();
@@ -232,6 +285,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     const double dz = b[1][2] - b[0][2];
     if (ImGui::BeginTable("##meshinfo", 2, ImGuiTableFlags_SizingStretchProp)) {
       resRow("File", *st.plate.meshName, kText, st.plate.meshName->c_str(), true);
+      resRow("Project geometry", "Embedded on save");
       resRow("Triangles", cryo::app::fmt(static_cast<double>(st.plate.meshTriangles), 0));
       resRow("Bounding box", cryo::app::fmtMm(dx) + " × " + cryo::app::fmtMm(dy) + " × " +
                                  cryo::app::fmtMm(dz));

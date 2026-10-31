@@ -7,10 +7,9 @@
 // sees; the store is written ONCE on drag end. Native mirrors with an explicit machine so
 // gesture ctests drive it headlessly.
 //
-// States: Idle · Orbit (LMB on empty space / any drag not on an entity) · DragPart (LMB
-// press on the SELECTED part's body, move ≥ drag threshold) · DragWaypoint (same on the
-// active waypoint handle) · plus the PendingConnect port latch (not a drag state — a click
-// mode flag that composes with Idle/Orbit).
+// States: Idle, Select (left press on empty space/tube/port), DragPart and DragWaypoint.
+// The first left press selects and arms movement; the initial grab offset is preserved.
+// PendingConnect is an independent click latch. Right orbit and middle/Shift pan live in the view.
 //
 // Pinned event rules (web sources):
 //   - click part body: select in BOTH stores (selectedNodeId + workshop selected {Part, id});
@@ -68,13 +67,15 @@ struct PendingPort {
 
 /// Interaction machine state (headless-testable; the ImGui view is a thin input adapter).
 struct InteractionState {
-  enum class Mode : uint8_t { Idle, Orbit, DragPart, DragWaypoint } mode{Mode::Idle};
+  enum class Mode : uint8_t { Idle, Select, DragPart, DragWaypoint } mode{Mode::Idle};
   std::optional<PendingPort> pending;   ///< connect-gesture latch
   Mat4 transientMatrix;                 ///< DragPart working pose
   std::vector<std::array<double, 3>> transientWaypoints;  ///< DragWaypoint working copy
   double dragBenchY{0};                 ///< benchY captured at part-drag start
   double dragPrevRotationY{0};
-  /// Press-position NDC captured on pointer down while in Orbit mode — the R3F click-delta
+  bool dragMoved{false};
+  Vec3 dragGrabOffset;  ///< entity origin minus the initial pointer-plane hit
+  /// Press-position NDC captured on every pointer down — the R3F click-delta
   /// mirror (release within kClickNdcThreshold ⇒ click, else camera drag). Added at the
   /// Wave-2 gate to retire U1a's documented dragBenchY/dragPrevRotationY member reuse.
   double pressNdcX{0};

@@ -10,6 +10,9 @@
 
 namespace cryostudio::ui {
 
+/// Shortest decimal spelling that round-trips the stored double, for authored geometry.
+inline constexpr int kExactNumberFieldDigits = -1;
+
 struct NumberFieldRules {
   int digits{3};
   std::optional<double> min;
@@ -23,7 +26,7 @@ struct NumberFieldBlurResult {
   double value{0.0};
 };
 
-/// Exact mirror of `String(Number(value.toFixed(digits)))` for finite JavaScript Numbers.
+/// Fixed display precision for digits >= 0; kExactNumberFieldDigits preserves all precision.
 std::string formatNumberFieldValue(double value, int digits);
 
 /// Resolve one blur against the LATEST value prop. A different textual spelling commits even

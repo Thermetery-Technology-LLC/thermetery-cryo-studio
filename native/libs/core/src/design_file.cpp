@@ -192,6 +192,8 @@ template std::optional<PortRegion> sanitizePortRegion<nlohmann::ordered_json>(
 // DesignFile::open
 // --------------------------------------------------------------------------------------------
 DesignOpenResult DesignFile::open(const std::string& jsonText) {
+  if (jsonText.size() > 512ull * 1024 * 1024)
+    return {false, "Project file exceeds the 512 MiB safety limit."};
   ojson data;
   try {
     data = ojson::parse(jsonText);

@@ -16,14 +16,13 @@
 //     position.
 //   - DRAG MOTION MAPPING: the web drags via PivotControls handle geometry; the native
 //     machine maps a DragPart move to the pointer ray ∩ the bench plane y = dragBenchY (the
-//     part origin follows the pointer) and a DragWaypoint move to the plane through the
+//     initial pointer-to-origin offset is preserved) and a DragWaypoint move to the plane through the
 //     waypoint's drag-start height. Feel-only (U1b may refine); commit semantics identical.
 //   - A press-release without movement past the threshold commits NOTHING (web: no
 //     PivotControls drag ⇒ no onDragEnd): DragPart/DragWaypoint compare the transient
 //     against the seed before writing.
-//   - Orbit-mode camera motion is the view's applyOrbit call (U1b translates ImGui deltas);
-//     the machine only tracks the gesture. Wheel dollies through applyOrbit with factor
-//     0.95^wheel (three OrbitControls zoom scale, feel-only pin).
+//   - Right drag orbits and middle/Shift drag pans in the view. Left presses select and
+//     move entities. Wheel zoom preserves the world point under the cursor.
 //   - TUBE DELETE delegates to tubes::deleteTubeEdge, the shared owner of exists-check →
 //     writeback cancel → graph deletion → selection cleanup ordering.
 // ============================================================================================
@@ -263,11 +262,16 @@ std::optional<Vec3> benchPlaneHit(const InteractionContext& ctx, double ndcX, do
   return ray.origin.clone().addScaledVector(ray.direction, t);
 }
 
-bool isActiveWaypoint(const InteractionContext& ctx, const PickResult& hit) {
-  const auto& sel = ctx.workshop->selected;
-  return sel.has_value() && sel->kind == WorkshopSelection::Kind::Waypoint &&
-         sel->id == hit.id && sel->waypointIndex.has_value() &&
-         *sel->waypointIndex == hit.waypointIndex;
+// World point under the cursor, using visible geometry first and the target view plane on a miss.
+Vec3 zoomAnchor(const InteractionContext& ctx, double ndcX, double ndcY) {
+  if (const auto hit = pickAt(ctx, ndcX, ndcY)) return hit->point;
+  const Ray ray = rayFromCamera(*ctx.camera, ctx.aspect, ndcX, ndcY);
+  const Vec3 normal = ctx.camera->target.clone().sub(ctx.camera->position).normalize();
+  const double denom = ray.direction.dot(normal);
+  if (std::abs(denom) < 1e-12) return ctx.camera->target;
+  const double t = ctx.camera->target.clone().sub(ray.origin).dot(normal) / denom;
+  return std::isfinite(t) && t > 0 ? ray.origin.clone().addScaledVector(ray.direction, t)
+                                  : ctx.camera->target;
 }
 
 }  // namespace
@@ -277,54 +281,62 @@ void handlePointer(InteractionState& s, const InteractionContext& ctx, const Poi
 
   switch (ev.type) {
     case PointerEvent::Type::Down: {
+      s.pressNdcX = ev.ndcX;
+      s.pressNdcY = ev.ndcY;
+      s.dragMoved = false;
       const auto hit = pickAt(ctx, ev.ndcX, ev.ndcY);
 
-      // Press on the SELECTED part's body arms DragPart (contract; the web drags via the
-      // PivotControls mounted on the selected part). Seed = the stored transform (PartGizmo
-      // matrixRef seed); benchY/prevRotationY captured at drag start.
-      if (hit.has_value() && hit->kind == PickResult::Kind::Part &&
-          ctx.app->selectedNodeId.has_value() && *ctx.app->selectedNodeId == hit->id) {
-        if (const PartTransform* t = ctx.workshop->transforms.find(hit->id); t != nullptr) {
-          s.mode = InteractionState::Mode::DragPart;
-          s.transientMatrix = matrixFromTransform(*t);
-          s.dragBenchY = t->position[1];
-          s.dragPrevRotationY = t->rotationY;
-          return;
-        }
-      }
-
-      // Press on the ACTIVE waypoint handle arms DragWaypoint; working copy seeded from the
-      // route at drag start (TubesLayer onDragStart).
-      if (hit.has_value() && hit->kind == PickResult::Kind::Waypoint &&
-          isActiveWaypoint(ctx, *hit)) {
-        if (const TubeRoute* route = ctx.workshop->routes.find(hit->id); route != nullptr) {
-          s.mode = InteractionState::Mode::DragWaypoint;
-          s.transientWaypoints = route->waypoints;
-          return;
-        }
-      }
-
-      // Part selection happens on pointer DOWN (PartGizmo selectOnDown → PartsLayer onSelect:
-      // both stores). Tube/waypoint/nub clicks resolve on Up.
-      if (hit.has_value() && hit->kind == PickResult::Kind::Part) {
+      // The same left press selects and arms movement, independent of prior selection.
+      if (hit && hit->kind == PickResult::Kind::Part) {
         selectPart(ctx, hit->id);
+        if (const PartTransform* t = ctx.workshop->transforms.find(hit->id)) {
+          if (const auto plane = benchPlaneHit(ctx, ev.ndcX, ev.ndcY, t->position[1])) {
+            s.mode = InteractionState::Mode::DragPart;
+            s.transientMatrix = matrixFromTransform(*t);
+            s.dragBenchY = t->position[1];
+            s.dragPrevRotationY = t->rotationY;
+            s.dragGrabOffset = Vec3(t->position[0], t->position[1], t->position[2]).sub(*plane);
+            return;
+          }
+        }
+      }
+      if (hit && hit->kind == PickResult::Kind::Waypoint) {
+        selectWaypoint(ctx, hit->id, hit->waypointIndex);
+        if (const TubeRoute* route = ctx.workshop->routes.find(hit->id);
+            route && hit->waypointIndex >= 0 &&
+            static_cast<std::size_t>(hit->waypointIndex) < route->waypoints.size()) {
+          const auto& point = route->waypoints[static_cast<std::size_t>(hit->waypointIndex)];
+          if (const auto plane = benchPlaneHit(ctx, ev.ndcX, ev.ndcY, point[1])) {
+            s.mode = InteractionState::Mode::DragWaypoint;
+            s.transientWaypoints = route->waypoints;
+            s.dragGrabOffset = Vec3(point[0], point[1], point[2]).sub(*plane);
+            return;
+          }
+        }
       }
 
-      // Everything else: the press starts a (potential) orbit; the release decides click vs
-      // drag. Press NDC captured in the dedicated fields.
-      s.mode = InteractionState::Mode::Orbit;
+      // Empty space, tubes and port nubs resolve selection/connect clicks on release.
+      // A left drag on empty space never rotates the camera.
+      s.mode = InteractionState::Mode::Select;
       s.pressNdcX = ev.ndcX;
       s.pressNdcY = ev.ndcY;
       return;
     }
 
     case PointerEvent::Type::Move: {
+      if ((s.mode == InteractionState::Mode::DragPart ||
+           s.mode == InteractionState::Mode::DragWaypoint) && !s.dragMoved) {
+        if (std::hypot(ev.ndcX - s.pressNdcX, ev.ndcY - s.pressNdcY) <= kClickNdcThreshold)
+          return;
+        s.dragMoved = true;
+      }
       if (s.mode == InteractionState::Mode::DragPart) {
         // Transient only — NO store write mid-gesture (PartGizmo onDrag). The pose follows
         // the pointer's bench-plane hit at the captured height; rotation part untouched.
         if (const auto hit = benchPlaneHit(ctx, ev.ndcX, ev.ndcY, s.dragBenchY);
             hit.has_value()) {
-          s.transientMatrix.setPosition(hit->x, s.dragBenchY, hit->z);
+          s.transientMatrix.setPosition(hit->x + s.dragGrabOffset.x, s.dragBenchY,
+                                        hit->z + s.dragGrabOffset.z);
         }
       } else if (s.mode == InteractionState::Mode::DragWaypoint) {
         const auto& sel = ctx.workshop->selected;
@@ -334,15 +346,22 @@ void handlePointer(InteractionState& s, const InteractionContext& ctx, const Poi
           const std::size_t idx = static_cast<std::size_t>(*sel->waypointIndex);
           const double planeY = s.transientWaypoints[idx][1];
           if (const auto hit = benchPlaneHit(ctx, ev.ndcX, ev.ndcY, planeY); hit.has_value()) {
-            s.transientWaypoints[idx] = {hit->x, planeY, hit->z};
+            s.transientWaypoints[idx] = {hit->x + s.dragGrabOffset.x, planeY,
+                                        hit->z + s.dragGrabOffset.z};
           }
         }
       }
-      // Orbit-mode camera motion is the view's applyOrbit call, not the machine's.
+      // Selection gestures do not move the camera.
       return;
     }
 
     case PointerEvent::Type::Up: {
+      // Fast drags may deliver only a release at the final position; include that last motion.
+      if (s.mode == InteractionState::Mode::DragPart || s.mode == InteractionState::Mode::DragWaypoint) {
+        PointerEvent finalMove = ev;
+        finalMove.type = PointerEvent::Type::Move;
+        handlePointer(s, ctx, finalMove);
+      }
       if (s.mode == InteractionState::Mode::DragPart) {
         // ONE store write per drag (PartGizmo onDragEnd); a press-release that never moved
         // the transient commits nothing (no PivotControls drag ⇒ no onDragEnd).
@@ -375,7 +394,7 @@ void handlePointer(InteractionState& s, const InteractionContext& ctx, const Poi
         return;
       }
 
-      if (s.mode == InteractionState::Mode::Orbit) {
+      if (s.mode == InteractionState::Mode::Select) {
         // Click vs drag: R3F suppresses clicks past the movement threshold (file header).
         const double dx = ev.ndcX - s.pressNdcX;
         const double dy = ev.ndcY - s.pressNdcY;
@@ -418,12 +437,11 @@ void handlePointer(InteractionState& s, const InteractionContext& ctx, const Poi
     }
 
     case PointerEvent::Type::Wheel: {
-      // Dolly along the view ray (drei OrbitControls wheel). Disabled during an entity drag
+      // Zoom about the cursor hit or target plane. Disabled during an entity drag
       // (PivotControls sets controls.enabled = false for the gesture).
-      if (s.mode == InteractionState::Mode::Idle || s.mode == InteractionState::Mode::Orbit) {
-        OrbitDelta delta;
-        delta.dolly = std::pow(kWheelDollyBase, ev.wheel);
-        applyOrbit(*ctx.camera, delta);
+      if (s.mode == InteractionState::Mode::Idle || s.mode == InteractionState::Mode::Select) {
+        zoomTowardPoint(*ctx.camera, zoomAnchor(ctx, ev.ndcX, ev.ndcY),
+                        std::pow(kWheelDollyBase, ev.wheel));
       }
       return;
     }
@@ -438,6 +456,9 @@ void handleKey(InteractionState& s, const InteractionContext& ctx, const KeyEven
 
   if (ev.key == KeyEvent::Key::Escape) {
     // WorkshopView clears selection and the workshopStore-owned pending latch together.
+    s.mode = InteractionState::Mode::Idle;
+    s.transientWaypoints.clear();
+    s.dragMoved = false;
     clearSelections(ctx);
     s.pending = std::nullopt;
     return;

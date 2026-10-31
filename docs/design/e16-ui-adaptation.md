@@ -1,0 +1,139 @@
+# E16 UI adaptation audit and θ plan
+
+Planning record, 2026-10-31. Companion to `docs/PLAN-E16-kickoff.md`.
+This document specifies proposed work; it does not report implemented adaptive UI support or
+passing implementation gates.
+
+## Evidence baseline and phase placement
+
+The audit examines the CAD improvements in [PR #83](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/pull/83),
+branch `codex/cad-project-usability`, at commit
+[`554c66003d3fd1c10205e3e287036e15b7e31e80`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/commit/554c66003d3fd1c10205e3e287036e15b7e31e80).
+The source links below pin that snapshot, including files introduced by the CAD PR, so this
+planning document remains reviewable before that PR merges. A later implementation must
+reconcile line references against its adopted base rather than assuming the snapshot is main.
+
+**θ owns adaptive-grid UI integration and end-to-end adoption.** The audit finds substantial
+dependencies on uniform cell indices, whole-grid arrays, voxel faces, and global voxel spacing;
+changing the resolution selector alone cannot complete the transition. η remains performance
+and engineering readiness. Neither η completion nor the existence of an adaptive solver may
+switch the production default before θ's acceptance gate passes for the declared capability set.
+
+θ is a completion gate, not a reason to postpone the interface work:
+
+- **α:** define physical assignments, preparation diagnostics, job state, field access, and
+  persistence/compatibility contracts; provide test doubles or a uniform adapter for UI work.
+- **β:** expose geometry preparation, topology failures, resolution previews, and actionable
+  diagnostics before a long solve is offered.
+- **γ:** land the first steady adaptive field viewer, world-coordinate sections and probes,
+  backend-owned observables, and the manual-uniform adapter with the conduction work.
+- **δ:** expose refinement comparisons and honest resolution-check outcomes as the numerical
+  capability arrives.
+- **ε:** integrate channel/plate-loop patch identities, station selection, and capability
+  diagnostics without losing the user's physical inspection locations.
+- **ζ:** carry field/topology/run identity through transient display and replay; initially use
+  one fixed adaptive mesh per transient run.
+- **η:** measure the complete prepare/solve/display workflow and meet engineering gates.
+- **θ:** finish workflow composition, adversarial review, task-based acceptance, documentation,
+  and eligible-new-project default adoption. Existing projects retain their selected method.
+
+Implementation lanes overlap: θ's prepare/run/cancel/check/compare workflow is available for η's
+whole-workflow measurements before θ's final acceptance closes. Gate order remains η [F] then
+θ [F], avoiding a dependency cycle between performance measurement and workflow delivery.
+
+## Contracts and ownership
+
+The contracts are conceptual responsibilities, not frozen C++ type names. α determines their
+concrete types and versions. Their numeric inputs and stored state use SI units; presentation
+converts units at the existing boundary.
+
+| Contract | Backend/application responsibility | UI responsibility |
+| --- | --- | --- |
+| Physical model | Stable body, source, contact-pair, wetted-patch and port identities; geometry revision and binding validity; physical coordinates independent of cells. | Select and edit physical entities, preserve precise placement, provide explicit revision review and undo/redo. A remesh never moves or reassigns authored physics. |
+| Resolution policy and capability | Method selection, adaptive policy, manual uniform size, supported compositions, deterministic preparation limits and resource estimates. | Present Adaptive and Uniform choices, retain advanced controls, explain capability failures and offer an explicit supported action. Do not infer solver capability from widget visibility. |
+| Preparation report | Actual mesh statistics, feature/topology checks, resolved/unresolved assignments, structured diagnostics and corrective options tied to entity IDs. | Highlight the affected feature, display useful preparation stages and estimates, and let the user accept an offered change. Display settings do not change the physical mesh. |
+| Solve job | Captured physical-input revision, resolution-policy revision, job identity, progress stages, cancellation checkpoints, completed/partial/failed outcome and publication rules. | Keep authoring/navigation responsive; show meaningful status; prevent a previous run from appearing current; label retained completed results and partial transient results honestly. |
+| Result access | Method and topology identity, field sampling, physical surface/cut extraction, flux reconstruction, weighted observables, conservation/resolution diagnostics, and reproducibility metadata. | Display and compare results at persistent physical positions; distinguish display interpolation from computed resolution; format values without reimplementing physics. |
+
+The adaptive backend owns coarse/fine and material-interface flux reconstruction. The UI must
+not obtain an adaptive heat-flux field by applying the old single-conductivity, uniform-spacing
+finite differences to a display raster. Source/contact averages and junction estimates likewise
+need backend-owned definitions with the appropriate physical weights. Preserve the uniform
+adapter's established outputs where the legacy compatibility contract requires them.
+
+## Code audit and required adaptation
+
+All changes below are proposed. Referenced code describes the pinned baseline, not new E16 work.
+
+| Area | Current dependency and evidence | Required adaptation |
+| --- | --- | --- |
+| Resolution controls and advice | [`controls_panel.cpp:927`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/controls_panel.cpp#L927) exposes one voxel size and grid caps; [`plate_panel_model.cpp:920`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/plate_panel_model.cpp#L920) builds the uniform advisor input. | Present method-specific controls and backend-supplied preparation advice. Keep manual size/caps for uniform mode; derive adaptive estimates from the adaptive preparer. A preset or successful solve is not an accuracy certificate. |
+| Store, history and lowering | [`app_state.hpp:340`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/libs/app/include/cryo/app/app_state.hpp#L340) stores a single voxel size. [`app_state.cpp:610`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/libs/app/src/app_state.cpp#L610), lines 877, 2046 and 3034 cover writing, edit snapshots, solver input and loading. | Store an explicit optional method/policy extension; retain the manual size independently. Update snapshot, revision, load-authoritative clearing, writer and app/CLI lowering together. Method changes are ordinary undoable physical-input edits. |
+| Sections and cut planes | [`plate_viewport_model.hpp:57`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/plate_viewport_model.hpp#L57) stores `sliceK` and `cutoff3d`; [`plate_viewport_model.cpp:156`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/plate_viewport_model.cpp#L156) extracts rectangular slices from uniform-grid arrays. | Store section/cut positions in physical coordinates and sample through result access. Define void masking, material-side sampling at contacts, interpolation policy and out-of-domain behavior. Keep section positions when resolution or method changes. |
+| Picking and placement preview | [`pick3d_model.cpp:196`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/pick3d_model.cpp#L196) reconstructs a pick from a uniform cell index. [`placement_preview.hpp:19`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/placement_preview.hpp#L19) inherits a voxelization outcome and per-cell ownership. | Keep authoring attached to physical geometry, with backend preparation used to assess landing/resolution. Persistent IDs cannot be voxel or adaptive leaf IDs. A solve-budget refusal must not prevent physical editing or silently alter assignment geometry. |
+| GPU thermal surfaces and caching | [`plate_surface_scene.hpp:15`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/plate_surface_scene.hpp#L15) defines exposed voxel cut faces; [`plate_surface_scene.cpp:67`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/plate_surface_scene.cpp#L67) builds them. [`plate_viewport_model.hpp:246`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/plate_viewport_model.hpp#L246) defines scene/render keys. | Consume mesh-independent thermal surface/cut data and key caches on geometry, topology, field and display revisions. Retain the persistent GPU scene infrastructure; camera-only interaction must not rebuild solver-derived geometry. Test coarse/fine boundaries for holes or duplicate faces. |
+| Flux streamlines | [`streamlines.cpp:24`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/streamlines.cpp#L24) reconstructs a flux field from a rectangular temperature raster, one spacing and one conductivity. | Adaptive display consumes a validated backend flux/reconstruction. Keep streamline drawing as presentation, with physical coordinates and explicit sampling validity. Do not extend the legacy stencil into a second adaptive physics implementation in UI files. |
+| Junction readouts and placement diagnostics | [`results_panel_model.cpp:271`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/results_panel_model.cpp#L271) derives junction estimates from loaded voxel columns. At [line 381](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/platelab/results_panel_model.cpp#L381), placement warnings are attributed by message text and labels, with explicit duplicate-label ambiguity. | Consume backend weighted observables. Add structured diagnostic codes, stable entity/patch IDs, physical locations and suggested actions. Keep human messages for explanation, not identity matching. Separate solve completion, heat balance, resolution-check state and model-applicability warnings. |
+| Progress, cancellation and publication | [`solver_thread.hpp:32`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/solver_thread.hpp#L32) records the absence of steady mid-solve cancellation; lines 282–298 describe loop/transient checkpoints. [`app_state.hpp:656`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/libs/app/include/cryo/app/app_state.hpp#L656) guards publication by token/revision. | Add real cancellation checkpoints for adaptive preparation/refinement/steady work, with sequence-scoped ownership. Report preparing/refining/solving/checking stages without fabricated completion percentages. Preserve publication guards and explicitly identify last completed or partial results. |
+| Transient and loop inspection | [`transient_view_model.hpp:329`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/transient/transient_view_model.hpp#L329) reuses viewport state; [`transient_view.cpp:189`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/transient/transient_view.cpp#L189) draws a scrubbed result; [`transient_scrubber.cpp:41`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/ui/transient/transient_scrubber.cpp#L41) matches shown and requested steps. | Attach mesh/field/run identity to frames and selected stations. Use the same physical probe/section API. Keep stale replay rejection; capability presentation must not imply that adaptive meshing adds previously unsupported transient compositions. |
+| CLI/export provenance | [`plate_cli_json.cpp:20`](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/plate_cli_json.cpp#L20) writes voxel size and [line 162](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/blob/554c66003d3fd1c10205e3e287036e15b7e31e80/native/apps/cryostudio/plate_cli_json.cpp#L162) serializes a grid-shaped result. | Add versioned adaptive result metadata, requested and realized policy, physical-input/geometry identity and resolution-check outcome. Preserve the legacy canonical result when adaptive fields are absent. Keep whole-result serialization in the app lane. |
+
+## θ work items
+
+| Item | Kind | Deliverable | Dependency / exit evidence |
+| --- | --- | --- | --- |
+| θ.1 | [S] | Finalize mode/policy persistence and the preparation/job/result view models; document supported combinations and absent-field behavior. | α contracts, β diagnostics, app/CLI lowering and round-trip fixtures. |
+| θ.2 | [O] | Complete physical sections/probes, adaptive surface/cut rendering, picking and placement adapters while retaining the uniform adapter. | γ field access; γ/ε/ζ incremental adapters; pure view-model and geometry tests plus rendered inspection. |
+| θ.3 | [O] | Complete prepare/run/cancel/check/compare workflow, structured feature selection, stored prior-run identity and reproducibility readouts. | δ resolution results, ε station and ζ frame identity; job-race and comparison tests. |
+| θ.4 | [F] | Adversarial numerical-display and usability review, then end-to-end task acceptance and default-adoption decision for the declared capabilities. | η engineering gates plus all θ tasks; findings fixed or explicitly recorded before closure. |
+
+The default decision is separate from reopening an existing design. Development/qualification
+workflows can explicitly select Adaptive before production adoption. After η and θ close for the
+qualified capability matrix, eligible newly created projects persist Adaptive as their default;
+a saved Uniform design stays Uniform. An adaptive failure offers
+a specific resolution/budget correction or explicit Uniform selection. No automatic method
+substitution may present a different calculation as though it were the requested adaptive run.
+
+## Compatibility and scope
+
+Native continues reading web-authored v5 files and preserves unmodeled document extensions.
+The new method/policy block must be optional and versioned. Absence selects the established
+uniform path and leaves its canonical result unchanged. Switching away from Uniform retains
+the user's manual voxel size for a later switch back. Load-authoritative semantics must clear
+stale adaptive state when opening a legacy design, and unknown future versions require explicit
+handling rather than accidental interpretation.
+
+Web numerical AMR is not an E16 prerequisite. α must specify and test the compatibility behavior
+of supported web readers/writers for the native extension: preserve it through supported
+round-trips and disclose an unsupported adaptive request before an explicitly chosen uniform
+web calculation. Do not assume already-distributed older web builds can enforce a new rule.
+Record their compatibility limits. These safeguards do not establish a new cross-engine
+physics-parity requirement.
+
+CAD import, revision review, precise load placement, undo/redo, navigation and persistent GPU
+preview from PR #83 remain useful independently. E16 should adapt their interfaces without
+folding adaptive solver implementation into that CAD delivery. STEP import, general CFD and
+dynamic transient regridding are not implied by these UI tasks.
+
+## Acceptance task suite
+
+Use a simple plate, a curved-channel plate, and a multi-body/contact assembly, supplemented by
+deliberately unresolved and invalid geometry. Fixtures and exact numerical tolerances belong to
+the applicable backend phase; θ verifies that their meaning survives presentation and workflow.
+
+| Task | Required observable outcome |
+| --- | --- |
+| Reopen a legacy project | Uniform mode, manual voxel size, physical assignments and established result behavior are retained. No adaptive field is inserted merely by opening the file. |
+| Switch methods, undo, redo, save and reopen | Physical selections and assignments remain unchanged; each method's settings return correctly; app and CLI lower the same chosen request. |
+| Replace geometry with a revised import | Exact identities retain assignments; unresolved bindings select the affected bodies and require explicit review. Remeshing alone does not trigger reassignment. |
+| Prepare a thin wall, small gap or small heat footprint | The user can locate the unresolved feature and understand the offered action. Budget exhaustion and invalid topology are distinct from material/input errors and from completed-but-unchecked resolution. |
+| Run, cancel, edit and rerun | Stages describe actual work. A cancellation cannot cancel a later job, and an old completion cannot overwrite current results. Any retained last completed result has its original revision/method visible. |
+| Refine and inspect the same location | Sections and probes retain physical coordinates; contact-side semantics are explicit; mesh/display sampling is distinguishable. Coarse/fine faces do not create cracks or double rendering. |
+| Compare adaptive, finer adaptive and uniform runs | Compare identical physical assignments at fixed probes/sections and a shared color scale. Show temperature/heat-rate changes and resolution status; do not label disagreement as measured physical error. |
+| Inspect heat flux and junction/contact quantities | Values come from backend definitions; no single-material uniform-display derivative or voxel-count average is presented as an adaptive physical observable. |
+| Scrub a transient and select loop stations | Displayed field, time/station, topology, provenance and probes agree. Stale replay is rejected; unsupported compositions remain explicit. |
+| Navigate a large prepared/result model | Camera-only frames retain cached GPU geometry. Preparation/solve/display costs and memory are measured separately; a smooth viewport is not evidence of solver speed. |
+| Export and reproduce | Export identifies requested/actual method, policy version, physical-input/geometry identity and resolution-check outcome. Adaptive data do not change absent-field legacy dumps. |
+
+No acceptance row is marked passed by this audit. Implementation evidence belongs in the E16
+status ledger, with the exact tested revision, local commands and observed task outcomes.

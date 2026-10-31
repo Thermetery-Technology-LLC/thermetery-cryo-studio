@@ -181,7 +181,7 @@ void rasterizeCadSurfaces(std::vector<std::array<std::uint8_t, 4>>& img, int w, 
 }  // namespace
 
 OrbitCamera makeOrbitCamera(const Vec3& center, double maxExtent, int w, int h, double azimuthDeg,
-                            double elevationDeg) {
+                            double elevationDeg, const OrbitNavigation& navigation) {
   const int hh = std::max(1, h);
   const double aspect = static_cast<double>(std::max(1, w)) / static_cast<double>(hh);
   const double maxExt = maxExtent > 0 ? maxExtent : 1.0;
@@ -189,29 +189,82 @@ OrbitCamera makeOrbitCamera(const Vec3& center, double maxExtent, int w, int h, 
   const double az = azimuthDeg * kDeg;
   // az=0 looks from -y (the front); elevation is above the xy-plane, now free to go negative so
   // the camera can orbit UNDER the plate to inspect the base/CPU-contact face (BUG 2).
-  const double el = std::clamp(elevationDeg, -kMaxElevationDeg, kMaxElevationDeg) * kDeg;
+  const double pole = navigation.fitAspect ? 90.0 : kMaxElevationDeg;
+  const double el = std::clamp(elevationDeg, -pole, pole) * kDeg;
   const Vec3 dir = normalize({std::sin(az) * std::cos(el), -std::cos(az) * std::cos(el), std::sin(el)});
-  const double dist = 2.3 * maxExt;
-  const Vec3 eye{center[0] + dir[0] * dist, center[1] + dir[1] * dist, center[2] + dir[2] * dist};
+  const double zoom = std::isfinite(navigation.zoom) ? std::clamp(navigation.zoom, 0.05, 100.0) : 1.0;
+  const double aspectFit = navigation.fitAspect ? std::max(1.0, 1.0 / aspect) : 1.0;
+  const double dist = 2.3 * maxExt * aspectFit / zoom;
+  const Vec3 target{center[0] + navigation.targetOffset[0], center[1] + navigation.targetOffset[1],
+                    center[2] + navigation.targetOffset[2]};
+  const Vec3 eye{target[0] + dir[0] * dist, target[1] + dir[1] * dist, target[2] + dir[2] * dist};
   const double fovy = 42.0 * kPi / 180.0;
-  const Mat4 view = lookAt(eye, center, {0, 0, 1});
-  const Mat4 proj = perspective(fovy, aspect, 1e-4, 10.0 * dist);
+  const Vec3 up = std::abs(elevationDeg) >= 89.999 && navigation.fitAspect ? Vec3{0, 1, 0}
+                                                                                      : Vec3{0, 0, 1};
+  const Mat4 view = lookAt(eye, target, up);
+  // Interactive GPU rendering honors clip depth. Scale the near plane with the actual eye
+  // distance and retain the model's far extent while zooming into a surface. The historical
+  // CLI camera keeps its exact constants and operation order.
+  const double nearClip = navigation.fitAspect
+      ? std::max(std::numeric_limits<double>::min(), 0.01 * dist) : 1e-4;
+  const double farClip = navigation.fitAspect
+      ? std::max(10.0 * dist, dist + 10.0 * maxExt + std::hypot(navigation.targetOffset[0],
+          navigation.targetOffset[1], navigation.targetOffset[2])) : 10.0 * dist;
+  Mat4 proj = perspective(fovy, aspect, nearClip, farClip);
   const Mat4 vp = mul(proj, view);
   const double focalPx = 0.5 * hh / std::tan(fovy * 0.5);
+  const double pixelsPerWorld = focalPx / dist;
+  if (navigation.orthographic) {
+    const double halfHeight = dist * std::tan(fovy * 0.5);
+    proj = {1.0 / (halfHeight * aspect), 0, 0, 0, 0, 1.0 / halfHeight, 0, 0,
+            0, 0, -2.0 / (farClip - nearClip), -(farClip + nearClip) / (farClip - nearClip),
+            0, 0, 0, 1};
+  }
   const Vec3 light = normalize({0.4, -0.5, 0.85});
-  return OrbitCamera{view, vp, eye, focalPx, light};
+  return OrbitCamera{view, navigation.orthographic ? mul(proj, view) : vp, eye, focalPx, light,
+                      target, dist, navigation.orthographic, pixelsPerWorld, nearClip, farClip};
+}
+
+void panOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam,
+                         double deltaX, double deltaY) {
+  const double unitsPerPixel = cam.orthographic ? 1.0 / cam.pixelsPerWorld
+                                               : cam.distance / cam.focalPx;
+  for (int a = 0; a < 3; ++a)
+    navigation.targetOffset[a] +=
+        (-cam.view[a] * deltaX + cam.view[4 + a] * deltaY) * unitsPerPixel;
+}
+
+void zoomOrbitNavigation(OrbitNavigation& navigation, const OrbitCamera& cam, int w, int h,
+                          double px, double py, double factor, std::optional<Vec3> anchor) {
+  if (!(factor > 0.0) || !std::isfinite(factor)) return;
+  const double oldZoom = std::clamp(navigation.zoom, 0.05, 100.0);
+  const double newZoom = std::clamp(oldZoom * factor, 0.05, 100.0);
+  if (!anchor) {
+    const CursorRay ray = cursorRay(cam, w, h, px, py);
+    const Vec3 forward{-cam.view[8], -cam.view[9], -cam.view[10]};
+    const double denom = dot(ray.dir, forward);
+    if (std::abs(denom) < 1e-12) return;
+    const double t = dot(sub(cam.target, ray.origin), forward) / denom;
+    anchor = Vec3{ray.origin[0] + t * ray.dir[0], ray.origin[1] + t * ray.dir[1],
+                   ray.origin[2] + t * ray.dir[2]};
+  }
+  const double ratio = oldZoom / newZoom;
+  for (int a = 0; a < 3; ++a)
+    navigation.targetOffset[a] += ((*anchor)[a] - cam.target[a]) * (1.0 - ratio);
+  navigation.zoom = newZoom;
 }
 
 ScreenPoint projectScreenPoint(const OrbitCamera& cam, const Vec3& world, int w, int h) {
   const auto vpos = mulVec(cam.view, world, 1.0);
   const double depth = vpos[2];
-  if (depth >= -1e-6) return {0, 0, 0, false};  // behind the camera
+  if (depth >= -std::min(1e-6, cam.nearClip * 0.1)) return {0, 0, 0, false};
   const auto clip = mulVec(cam.vp, world, 1.0);
   if (clip[3] <= 0) return {0, 0, 0, false};
   const double ndcx = clip[0] / clip[3];
   const double ndcy = clip[1] / clip[3];
   const double sx = (ndcx * 0.5 + 0.5) * w;
   const double sy = (1.0 - (ndcy * 0.5 + 0.5)) * h;
+  if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(depth)) return {0, 0, 0, false};
   return {sx, sy, -depth, true};
 }
 
@@ -234,6 +287,13 @@ CursorRay cursorRay(const OrbitCamera& cam, int w, int h, double px, double py) 
   const Vec3 s{cam.view[0], cam.view[1], cam.view[2]};
   const Vec3 u{cam.view[4], cam.view[5], cam.view[6]};
   const Vec3 f{-cam.view[8], -cam.view[9], -cam.view[10]};
+  if (cam.orthographic) {
+    const double vx = (px - 0.5 * ww) / cam.pixelsPerWorld;
+    const double vy = (0.5 * hh - py) / cam.pixelsPerWorld;
+    return CursorRay{{cam.eye[0] + vx * s[0] + vy * u[0],
+                       cam.eye[1] + vx * s[1] + vy * u[1],
+                       cam.eye[2] + vx * s[2] + vy * u[2]}, f};
+  }
   const double tanHalf = cam.focalPx > 0 ? 0.5 * hh / cam.focalPx : 1.0;
   const double aspect = static_cast<double>(ww) / static_cast<double>(hh);
   const double ndcx = (px / ww) * 2.0 - 1.0;
@@ -434,7 +494,8 @@ std::int32_t pickSurfaceVoxel(const OrbitCamera& cam, const cryo::VoxelGridInfo&
 std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w,
                                                          int h, double azimuthDeg,
                                                          double elevationDeg, int maxLayers,
-                                                         const std::vector<CadSurfaceRef>* cadOverlay) {
+                                                         const std::vector<CadSurfaceRef>* cadOverlay,
+                                                         const OrbitCamera* camera) {
   const std::array<std::uint8_t, 4> bg{28, 28, 34, 255};
   std::vector<std::array<std::uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
                                                    static_cast<std::size_t>(std::max(0, h)),
@@ -461,7 +522,7 @@ std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimRes
   const Vec3 ext{nx * dx, ny * dx, nz * dx};
   const Vec3 center{org[0] + 0.5 * ext[0], org[1] + 0.5 * ext[1], org[2] + 0.5 * ext[2]};
   const double maxExt = std::max({ext[0], ext[1], ext[2]});
-  const OrbitCamera cam = makeOrbitCamera(center, maxExt, w, h, azimuthDeg, elevationDeg);
+  const OrbitCamera cam = camera ? *camera : makeOrbitCamera(center, maxExt, w, h, azimuthDeg, elevationDeg);
   const Mat4 view = cam.view;
   const Mat4 vp = cam.vp;
   const double focalPx = cam.focalPx;
@@ -501,7 +562,7 @@ std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimRes
 
     const auto vpos = mulVec(view, wc, 1.0);
     const double depth = vpos[2];
-    if (depth >= -1e-6) continue;  // behind the camera
+    if (depth >= -std::min(1e-6, cam.nearClip * 0.1)) continue;
 
     const auto clip = mulVec(vp, wc, 1.0);
     if (clip[3] <= 0) continue;
@@ -509,7 +570,8 @@ std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimRes
     const double ndcy = clip[1] / clip[3];
     const int cx = static_cast<int>((ndcx * 0.5 + 0.5) * w);
     const int cy = static_cast<int>((1.0 - (ndcy * 0.5 + 0.5)) * h);
-    int half = static_cast<int>(0.5 * dx * focalPx / (-depth) + 0.5);
+    int half = static_cast<int>(cam.orthographic ? 0.5 * dx * cam.pixelsPerWorld + 0.5
+                                                : 0.5 * dx * focalPx / (-depth) + 0.5);
     if (half < 1) half = 1;
 
     const double shade = 0.32 + 0.68 * std::max(0.0, dot(n, light));
@@ -565,13 +627,13 @@ OrbitCamera makeCadPreviewCamera(const Vec3& boundsMin, const Vec3& boundsMax, i
 
 std::vector<std::array<std::uint8_t, 4>> renderCadPreview3D(
     const std::vector<CadSurfaceRef>& surfaces, const Vec3& boundsMin, const Vec3& boundsMax,
-    int w, int h, double azimuthDeg, double elevationDeg) {
+    int w, int h, double azimuthDeg, double elevationDeg, const OrbitCamera* camera) {
   const std::array<std::uint8_t, 4> bg{28, 28, 34, 255};
   std::vector<std::array<std::uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
                                                    static_cast<std::size_t>(std::max(0, h)),
                                                bg);
   if (w <= 0 || h <= 0 || surfaces.empty()) return img;
-  const OrbitCamera cam =
+  const OrbitCamera cam = camera ? *camera :
       makeCadPreviewCamera(boundsMin, boundsMax, w, h, azimuthDeg, elevationDeg);
   rasterizeCadSurfaces(img, w, h, cam, surfaces, nullptr, 0.0);
   return img;

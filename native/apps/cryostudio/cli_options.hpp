@@ -65,9 +65,13 @@ struct Options {
   std::string plateDemo;          ///< --plate-demo <design.json>, windowed staging.
   int view3d{0};                  ///< --view3d <layers>; -1 means full solid.
   std::string importStl;          ///< --import-stl <stl>, app import pipeline.
+  bool acceptLegacyBindings{false};  ///< --accept-legacy-bindings: explicitly adopt saved indices on first STL migration.
+  std::string savePlateProject;   ///< --save-plate-project <path>: save embedded geometry after import, then exit unless solving requested.
   std::string checkPlateMesh;     ///< --check-plate-mesh <WxDxH,tol>
   workshop::WorkshopCliOptions ws;  ///< Workshop-specific flag family.
   bool wsSmoke{false};              ///< --ws-smoke
+  bool surfaceSmoke{false};         ///< --surface-smoke, persistent Plate Lab GPU renderer gate.
+  bool previewBenchmark{false};     ///< --plate-preview-benchmark, CPU/GPU orbit timing and upload counters.
 };
 
 /// Parse the native shell's flags. Unknown flags and flags missing their operands remain ignored

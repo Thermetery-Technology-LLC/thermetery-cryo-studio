@@ -14,6 +14,7 @@
 // now solves (the load-face-region exclusion makes the slab flanks/underside adiabatic).
 // ============================================================================================
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -292,9 +293,35 @@ void shiftEqualityInvariant() {
   }
 }
 
+
+void augmentationAllocationBounds() {
+  cp::VoxelGrid grid; grid.nx=grid.ny=4; grid.nz=1; grid.dx=0.001;
+  grid.solid.assign(16,1);
+  cryo::IhsBlockSpec slab{0,0,0.004,0.004,2};
+  const auto at=cp::augmentGridForIhs(grid,slab,48,48);
+  ct::check(!at.capExceeded&&at.grid.solid.size()==48&&at.addedLayers==2,
+            "IHS: an exact total/solid cap accepts the unchanged grid");
+  const auto below=cp::augmentGridForIhs(grid,slab,47,48);
+  ct::check(below.capExceeded&&below.grid.solid.empty(),
+            "IHS: one cell past total cap refuses before allocation");
+  ct::check(cp::augmentGridForIhs(grid,slab,48,47).capExceeded,
+            "IHS: one cell past solid cap refuses");
+  slab.thicknessMm=std::numeric_limits<double>::max();
+  ct::check(cp::augmentGridForIhs(grid,slab).capExceeded,
+            "IHS: finite unrepresentable layer count refuses before integer conversion");
+  auto in=baseInput(); in.ihsBlock=slab;
+  const auto huge=cp::simulatePlate(in,std::nullopt);
+  ct::check(!huge.ok&&countCode(huge,"GRID_CAP_EXCEEDED_AFTER_AUGMENT")==1,
+            "IHS: real solve reports an allocation refusal for huge authored thickness");
+  slab.thicknessMm=2; slab.x=std::numeric_limits<double>::max();
+  ct::check(cp::augmentGridForIhs(grid,slab).capExceeded,
+            "IHS: finite unrepresentable footprint refuses before integer conversion");
+}
+
 }  // namespace
 
 int main() {
+  augmentationAllocationBounds();
   provenanceComposition();
   edgeFlushRefusal();
   warningPaths();

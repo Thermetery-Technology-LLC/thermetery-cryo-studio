@@ -28,6 +28,8 @@ foreach(_s
     compile       # src/domain/graph/compile.ts port (error strings verbatim — test contract)
     graph_io      # DesignFile-document graph reification + patch-back (document-preserving)
     app_state     # application state transitions and persistence composition
+    geometry_document # native embedded geometry and revision-aware component identities
+    project_file_io # encode-before-write, atomic native project file replacement
     plate_document_patch # ownership-aware persisted plate merge
     result_presentation # shared Results/Workshop pure presentation selectors
     plate_channel_context # Plate E1 result -> owning cycle/TXV presentation context
@@ -95,7 +97,7 @@ if(CRYO_BUILD_TESTS)
   set(_app_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   foreach(_t
-      graph_types condenser_thermal units demos compile graph_io engine_coordinator app_state
+      graph_types condenser_thermal units demos compile graph_io engine_coordinator app_state geometry_document project_file_io
       result_presentation plate_channel_context ph_scale
       builder_layout builder_interaction plate_material plate_geometry loadmap
       voxel_advisor                     # E14 (D-E14-24)
@@ -142,5 +144,8 @@ if(CRYO_BUILD_TESTS)
   # ceiling because cryo_core cannot include cryo_plate — this test is the functional tie).
   if(TARGET app_app_state_test)
     target_link_libraries(app_app_state_test PRIVATE cryo_plate)
+  endif()
+  if(TARGET app_geometry_document_test)
+    target_link_libraries(app_geometry_document_test PRIVATE cryo_plate)
   endif()
 endif()

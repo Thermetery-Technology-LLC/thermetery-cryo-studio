@@ -22,12 +22,9 @@
 // perspectiveProjection): CPU dumps and picking reproduce the web's three.js numbers; the
 // Vulkan clip-space adaptation (Y flip, [0,1] depth) happens in the renderer only.
 //
-// Orbit gesture semantics (drei OrbitControls parity, U1a): LMB drag orbits (azimuth free,
-// polar clamped to [~0, π/2 − 0.02]), wheel dollies along the view ray clamped to
-// [minDistance, maxDistance], RMB/MMB pan translates target and position together in the
-// view plane. Native camera pose persists per SESSION only unless the shared persistCamera
-// toggle is on (plate_panels precedent — the tooltip already names the workshop); disk
-// persistence stays out of scope (recorded N7 deviation applies).
+// Native navigation: right drag orbits, middle or Shift drag pans. Wheel zoom preserves the
+// cursor's world-space surface hit, or its intersection with the camera target plane on a miss.
+// Camera pose persistence follows the shared persistCamera session preference.
 // ============================================================================================
 #pragma once
 
@@ -68,5 +65,9 @@ struct OrbitDelta {
   double panY{0};
 };
 void applyOrbit(WorkshopCamera& cam, const OrbitDelta& delta);
+
+/// Dolly about a world anchor on the cursor ray, preserving its screen position and camera
+/// orientation. Distance bounds still apply. Nonfinite or nonpositive factors are ignored.
+void zoomTowardPoint(WorkshopCamera& cam, const Vec3& anchor, double factor);
 
 }  // namespace cryo::app::workshop

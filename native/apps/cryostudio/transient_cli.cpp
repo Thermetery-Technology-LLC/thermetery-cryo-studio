@@ -769,7 +769,7 @@ int runTransientCommand(const Options& opts) {
   }
   if (!opts.importStl.empty()) {
     std::string importError;
-    if (!importStlIntoApp(app, opts.importStl, importError)) {
+    if (!importStlIntoApp(app, opts.importStl, importError, opts.acceptLegacyBindings)) {
       std::fprintf(stderr, "transient: import-stl: %s\n", importError.c_str());
       return 1;
     }

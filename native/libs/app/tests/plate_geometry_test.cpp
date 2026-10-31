@@ -303,12 +303,12 @@ int main() {
   // describe('groupMoveDelta')
   // ============================================================================
   {
-    // 'returns the anchor-snapped delta unclamped for an empty selection'
+    // An empty selection leaves the exact delta unclamped.
     const HeatSourceRect anchor{0.01, 0.02, 0.01, 0.01, 100, std::nullopt};
-    // on-grid anchor + grid-multiple deltas => snap is a value-preserving round trip.
+    // The anchor does not impose a movement grid.
     GroupDelta r = groupMoveDelta(anchor, {}, 0.003, -0.002, 0.06, 0.06);
-    check(closeTo(r.dx, 0.003, 12), "groupMoveDelta empty: dx = anchor-snapped 0.003");
-    check(closeTo(r.dy, -0.002, 12), "groupMoveDelta empty: dy = anchor-snapped -0.002");
+    check(closeTo(r.dx, 0.003, 12), "groupMoveDelta empty: dx = exact 0.003");
+    check(closeTo(r.dy, -0.002, 12), "groupMoveDelta empty: dy = exact -0.002");
   }
   {
     // 'single member reproduces the plain single-rect move clamp'
@@ -327,17 +327,13 @@ int main() {
     check(closeTo(near.dy, 0.03, 9), "groupMoveDelta single: dy up to plateD-d-y = 0.03");
   }
   {
-    // 'an OFF-GRID anchor lands on the 0.5 mm grid, matching clamp(snapM(o.x + dxM), ...)'
-    // x = 7.3 mm, drag +1.1 mm: single-rect result = snapM(8.4 mm) = 8.5 mm (ON grid).
+    // An arbitrary authored anchor keeps precision under continuous movement.
     const HeatSourceRect m{0.0073, 0.0041, 0.01, 0.01, 100, std::nullopt};
     GroupDelta r = groupMoveDelta(m, {m}, 0.0011, 0.0011, 0.06, 0.06);
-    check(closeTo(m.x + r.dx, 0.0085, 12), "groupMoveDelta off-grid: x lands 0.0085 (16.8->17)");
-    check(closeTo(m.y + r.dy, 0.005, 12), "groupMoveDelta off-grid: y lands 0.005 (10.4->10)");
-    // and the landing positions are exact grid multiples
-    const double rx = (m.x + r.dx) / 0.0005;
-    const double ry = (m.y + r.dy) / 0.0005;
-    check(closeTo(rx, std::round(rx), 9), "groupMoveDelta off-grid: x is an exact grid multiple");
-    check(closeTo(ry, std::round(ry), 9), "groupMoveDelta off-grid: y is an exact grid multiple");
+    check(closeTo(m.x + r.dx, 0.0084, 12), "group movement preserves exact x delta");
+    check(closeTo(m.y + r.dy, 0.0052, 12), "group movement preserves exact y delta");
+    const auto still = groupMoveDelta(m, {m}, 0, 0, 0.06, 0.06);
+    check(still.dx == 0 && still.dy == 0, "zero-delta group move preserves off-grid anchor");
   }
   {
     // 'clamps to the tightest member on each axis without deforming'
