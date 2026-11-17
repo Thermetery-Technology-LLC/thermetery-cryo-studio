@@ -32,7 +32,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1B.5 | β · Shell integration | [S] | NOT STARTED | — |
 | 1B.6 | β · Docs and [F] review | [S] | NOT STARTED | — |
 | 1C.1 | γ · Stamp plumbing | [O] | DONE (branch `agent/e17/1c.1-stamp-plumbing`, PR pending) | `cryostudio::export_stamp` (tests 1, 2) and `cryostudio::window_async_controller` (test 3) pass; native gate PASSED (only `plate::adaptive_channels` fails); wincross PASSED; plate dump ctests and `cryostudio::workshop_e2e` pass unedited; `release.ps1` edit not executed (Windows only). |
-| 1C.2 | γ · CSV builders | [S] | NOT STARTED | — |
+| 1C.2 | γ · CSV builders | [S] | STOPPED (branch `agent/e17/1c.2-csv-builders`; brief steps 5 and 6 await rulings on decisions 1 and 2) | Brief steps 1 to 4 built: `app::csv_format` (test 4), `cryostudio::transient_results_model` (test 6) and `cryostudio::export_tables` (test 5, partial: cycle tables, plate_summary without channel rows, plate_sources) pass. Not done: sensible-phase helper, channel rows, `plate_channel_march`, the `window_app.cpp` edit. `cryostudio` does not compile until that edit; native and wincross gates not run. |
 | 1C.3 | γ · Headless twin | [S] | NOT STARTED | — |
 | 1C.4 | γ · VTK writer | [S] | NOT STARTED | — |
 | 1C.5 | γ · File > Export menu | [S] | NOT STARTED | — |
@@ -159,3 +159,21 @@ Review fixes, round 2 (2026-11-17, after the approve verdict on `1b8892e`):
 - `admitUserRun` no longer relies on an `assert`. That check was compiled out under `-DNDEBUG`, which `dev-linux-gcc` and `release.ps1` both use. Now, in every build type, a user admission whose token a sweep entry already holds still supersedes older same-kind user entries. It keeps the sweep entry and records no entry of its own. So the run binds nothing, its exports stamp `unavailable`, and `pending_` never holds two entries under one token. 2E's sweep tokens must still never come from AppState's counter (Not verified, as before).
 - New tests. `export_stamp_test.cpp` `invalidUtf8Labels`: a `PlateRunRequest` coolant label and a `PlateLoopRunRequest` secondary-fluid label containing `\xff` both fingerprint without throwing, and a valid secondary label still changes the hash. `window_async_controller_test.cpp` `ledgerSweepTokenCollision`: a sweep entry holds the token AppState mints next. The user run is admitted and accepted, and the test checks four things. The sweep entry keeps the token. The user result binds nothing. The sweep entry survives `advance()`. After a single `releaseLedgerEntry`, no entry is left. With the two source files reverted to `1b8892e` in a scratch build, both tests fail: `FAIL: a PlateLoopRunRequest secondary fluid label with invalid UTF-8 does not throw` and `FAIL: ledger collision: the colliding user run binds nothing (its exports stamp unavailable)`. They pass with the fix, and the source was restored before the gates.
 - `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native`: `native build OK`, `99% tests passed, 1 tests failed out of 244`, `baseline exception still failing (expected on this platform): plate::adaptive_channels`, `native ctest gate PASSED` (log `.gate-logs/native-ctest-20261117-055809.log`). `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3`: `wincross compile check PASSED`.
+
+### 1C.2 — CSV builders (2026-11-17, branch `agent/e17/1c.2-csv-builders`, STOPPED at brief step 5)
+
+Built on `agent/e17-e18-integration` at `32c63f8` in worktree `/home/jiachengliu/cryo-wt/lane3`, preset `dev-linux-gcc`. The brief says to stop at step 5 and at step 6 when it carries no ruling for decision 1 (the sensible-phase rule) or decision 2 (the transient `engine_version`); its "Rulings" section reads "(none yet)". Steps 1 to 4 are done and committed.
+
+Done:
+
+- Step 1: `cryo/app/csv_format.hpp` and `src/csv_format.cpp` (`csvField`, `csvNumber`, `writeStampLines(lines, bom = true)`, plus `csvInt`, `csvBool`, `CsvStampLines`); `app::csv_format` registered in `libs/app/CMakeLists.txt`.
+- Step 2: `transientCsvColumns(seriesK, result)` and `transientMarchCsv(timeS, columns, stampLines)` in `transient_results_model`, no CSV code of its own left; the "[QW-5]" block in `transient_results_model_test.cpp` re-pinned and the test 6 cases added; the Export CSV tooltip says degrees C.
+- Steps 3 and 4: `cycleStatePointsCsv`, `cycleSummaryCsv`, `plateSummaryCsv` (plate, solve_for and warning rows), `plateSourcesCsv` in `export_tables.{hpp,cpp}`; `cryostudio::export_tables` registered (labels `cpu;app`) with a partial test 5.
+
+Not done (no ruling): the sensible-phase helper in `results_panel_model`, the `channels` and `channel<id>` rows of `plate_summary`, `plateChannelMarchCsv`, the rest of test 5 (3-bin two-phase plus 5-bin supercritical march), the `exportCsv` lambda edit in `window_app.cpp`. `ninja -k 0` shows the only failing object is `window_app.cpp` (the old `transientMarchCsv` call), as the brief predicts.
+
+Commands and the output relied on:
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::csv_format|cryostudio::(export_tables|transient_results_model|results_panel_model|export_stamp)' --output-on-failure`: `100% tests passed, 0 tests failed out of 5`.
+- `ninja -C native/build/dev-linux-gcc -j8 -k 0`: one failure, `window_app.cpp.o`, six errors at `window_app.cpp:1027-1036`; `export_tables.cpp` and `transient_results_model.cpp` compiled inside the `cryostudio` target.
+- `gates.sh native` and `wincross.sh`: not run, because the `cryostudio` target does not build until the `window_app.cpp` edit lands. `gates:web`: not needed, nothing under `src/`, `validation/`, `scripts/` or the package files changed.

@@ -12,6 +12,12 @@
 #include <string>
 #include <vector>
 
+#include "cryo/app/csv_format.hpp"
+
+namespace cryo::plate {
+struct TransientResult;
+}
+
 namespace cryostudio::ui {
 
 /// Adapter input — the scalar summary the shell derives from Lane B's TransientResult at the
@@ -101,18 +107,39 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
 std::string previousMarchLine(const TransientResultsSummary& prev);
 
 // --------------------------------------------------------------------------------------------
-// [QW-5] CSV export of the march series (the only CSV affordance was profile IMPORT). Pure
-// text builder, deterministic: header "t_s,<col>,…" then one row per step; values in SI at
-// full round-trip precision (%.17g); a column shorter than the time axis emits blank cells
-// (present-IFF series stay honest); headers containing commas/quotes are RFC-4180-quoted.
-// The shell assembles the columns from the retained run (chart series in K, pool series,
-// γ film fraction with its EXPERIMENTAL marker in the header) and owns the file dialog/write.
+// [QW-5] CSV export of the march series, rebuilt for E17 1C.2 on cryo/app/csv_format.hpp (the
+// only CSV writer; this file has no quoting or number formatting of its own). Pure text
+// builder, deterministic: the stamp block (docs/export-formats.md, table id "transient_march"),
+// then the header "t_s,<col>,..." and one row per step. Screen units with the unit in each
+// header (D-E17-4): every temperature series is converted with toC and ends _C; the pool and
+// film columns keep their names and SI units. Values print as %.17g; a non-finite value and a
+// cell past the end of a short column are empty; headers with commas or quotes are RFC 4180
+// quoted. The shell owns the file dialog and the binary write (std::ios::binary keeps the LF).
 // --------------------------------------------------------------------------------------------
 struct TransientCsvColumn {
-  std::string header;                          ///< raw header text (writer quotes as needed)
-  const std::vector<double>* values{nullptr};  ///< aligned to timeS; may be shorter (blanks)
+  std::string header;         ///< raw header text, unit suffix included (writer quotes as needed)
+  std::vector<double> values; ///< already in the header's unit; aligned to timeS, may be shorter
 };
+
+/// One chart series in kelvin, as the shell retains it (TjChartSeries without the ImGui include):
+/// non-owning, must outlive the transientCsvColumns call only.
+struct TransientCsvSeriesK {
+  std::string label;                          ///< "T_max", a source label, "Pool T_sat"
+  const std::vector<double>* valuesK{nullptr};
+};
+
+/// The columns of the march CSV: each series in degrees C (header = label + "_C"), then, when
+/// `result` is non-null, the pool columns (pool_pressure_Pa, pool_level_frac,
+/// pool_Qevap_pumped_W) IFF poolPressurePa is non-empty and gamma_film_area_frac_EXPERIMENTAL
+/// IFF gammaFilmAreaFrac is non-empty. The columns own their values (a converted copy), so
+/// nothing points into a temporary.
+std::vector<TransientCsvColumn> transientCsvColumns(
+    const std::vector<TransientCsvSeriesK>& seriesK, const cryo::plate::TransientResult* result);
+
+/// stampLines: ordered key/value pairs, written first through writeStampLines (BOM first); the
+/// caller builds them with export_stamp's stampLines(stamp, "transient_march").
 std::string transientMarchCsv(const std::vector<double>& timeS,
-                              const std::vector<TransientCsvColumn>& columns);
+                              const std::vector<TransientCsvColumn>& columns,
+                              const cryo::app::CsvStampLines& stampLines);
 
 }  // namespace cryostudio::ui

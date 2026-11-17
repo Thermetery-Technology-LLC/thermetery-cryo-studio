@@ -42,6 +42,7 @@ add_executable(cryostudio
   plate_cli_json.cpp
   plate_e2e_cli.cpp
   export_stamp.cpp
+  export_tables.cpp
   submission_fingerprint.cpp
   transient_cli.cpp
   transient_pool_context.cpp
@@ -545,7 +546,7 @@ if(CRYO_BUILD_TESTS)
     ui/transient/transient_results_model.cpp)
   target_include_directories(cryostudio_transient_results_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_transient_results_model_test PRIVATE cryo_app)
+  target_link_libraries(cryostudio_transient_results_model_test PRIVATE cryo_app cryo_plate)  # E17 1C.2: transientCsvColumns reads TransientResult
   cryo_target_warnings(cryostudio_transient_results_model_test)
   cryo_fp_strict(cryostudio_transient_results_model_test)
   add_test(NAME "cryostudio::transient_results_model" COMMAND cryostudio_transient_results_model_test)
@@ -692,6 +693,26 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_export_stamp_test)
   add_test(NAME "cryostudio::export_stamp" COMMAND cryostudio_export_stamp_test)
   set_tests_properties("cryostudio::export_stamp" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.2 (test 5): the five File > Export CSV builders. Copies the results_panel_model target
+  # (the panel's sensible-phase helper and bath title live in results_panel_model.cpp and
+  # plate_panel_model.cpp; cryo_plate/cryo_coolant for their headers and symbols) plus the stamp
+  # the builders write: export_stamp.cpp calls build_info(), whose two definitions are the source
+  # property above, so build_info.cpp is compiled here too.
+  add_executable(cryostudio_export_tables_test
+    tests/export_tables_test.cpp
+    export_tables.cpp
+    export_stamp.cpp
+    build_info.cpp
+    ui/platelab/results_panel_model.cpp
+    ui/platelab/plate_panel_model.cpp)
+  target_include_directories(cryostudio_export_tables_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
+  target_link_libraries(cryostudio_export_tables_test PRIVATE cryo_app cryo_plate cryo_coolant)
+  cryo_target_warnings(cryostudio_export_tables_test)
+  cryo_fp_strict(cryostudio_export_tables_test)
+  add_test(NAME "cryostudio::export_tables" COMMAND cryostudio_export_tables_test)
+  set_tests_properties("cryostudio::export_tables" PROPERTIES LABELS "cpu;app")
 
   # E7δ persist#1 / regress#2: the bath spec re-derives identically on the interactive app path
   # and the standalone design-lowering path (input-only --check-input-vs-lower parity; CoolProp-
