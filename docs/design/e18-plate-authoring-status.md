@@ -40,7 +40,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
 | 2C.1 | β · Measurement module | [O] | MERGED (PR #87) | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
 | 2C.2 | β · Uniform integration and codes | [O] | MERGED (PR #94) | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. Review fixes (`c2320df`): the cap clause no longer prints the saturation sentinel and the Adaptive line is an offer; native gate 245 of 245 and wincross re-run. See the evidence log. |
-| 2C.3 | β · Adaptive integration | [O] | NOT STARTED | — |
+| 2C.3 | β · Adaptive integration | [O] | IN REVIEW | 2026-11-17: tests 4 (`plate::adaptive_plate`: straddling fin one THIN_FEATURE_LOST with a Warning diagnostic at x = 2 mm, in-leaf fin refuses E16_GEOMETRY_UNRESOLVED with its prefix kept and `0.4 mm` appended, 0.25 mm one UNRESOLVED) and 5 (`plate::adaptive_rebind`: rebound publish carries LOST once; `cryostudio::solver_thread`: Prepare report Completed with a Warning LOST diagnostic, worldLocation and RefineRegion, found by code; 8 mm box none) pass; negative controls fail them; no stored native golden or fixture changed; native gate 247 of 247; wincross PASSED. See the evidence log. |
 | 2C.4 | β · Headless fixture and e2e | [O] | NOT STARTED | — |
 | 2C.5 | β · Battery, timing, docs | [O] | NOT STARTED | — |
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
@@ -524,3 +524,134 @@ changed; the web engine does not get this feature). Not built in this step: Adap
 the headless fixture and e2e, the PLAN-v2 amendment and release note (2C.3 to 2C.5). The timing of
 the extra measurement inside repeated `preparePlate` calls (solve-for, coupled searches) and the
 false-alarm count on `cpu-evap.stl` are 2C.5's.
+
+### 2C.3 — 2026-11-17
+
+Branch `agent/e18/2c.3-adaptive-integration`, based on `agent/e17-e18-integration` at `3aa23d3`. No
+pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step** (written before any edit). Step 3 of spec 2C
+("Measure-once parameter, partition lookup, diagnostics, publish append, refusal suffix;
+adaptive_plate, adaptive_rebind and solver_thread tests. No edit to preparePlateReport") owns:
+
+- `native/libs/plate/include/cryo/plate/adaptive_plate.hpp` (modify):
+  `AdaptivePlatePreparation::thinWarnings`; a trailing, defaulted
+  `std::shared_ptr<const ThinFeatureMeasurement>` parameter on `prepareAdaptivePlate` (null means
+  measure).
+- `native/libs/plate/src/adaptive_plate.cpp` (modify): measure once per `simulateAdaptivePlate`
+  before the pass loop; classify a successful preparation against `p.partition` and `p.solid`
+  through a `std::map` keyed by (level, i, j, k); Warning `preparationDiagnostics` with
+  `worldLocation` and `RefineRegion`; `publishAdaptivePlate` appends `thinWarnings`; the geometry
+  refusal appends the nearest group's thickness and a minimum cell size after its unchanged text.
+- `native/libs/plate/tests/adaptive_plate_test.cpp` (modify): acceptance test 4 (straddling Lost,
+  in-leaf refusal suffix, 0.25 mm Unresolved).
+- `native/libs/plate/tests/adaptive_rebind_test.cpp` (modify): acceptance test 5, rebound publish
+  carries THIN_FEATURE_LOST once.
+- `native/apps/cryostudio/tests/solver_thread_test.cpp` (modify): acceptance test 5,
+  `preparePlateReport` returns the Warning diagnostic with `worldLocation` and `RefineRegion`,
+  found by code; the existing 8 mm box case has no THIN_FEATURE diagnostic. No edit to
+  `solver_thread.cpp`.
+
+Not this step: `thin_features.{hpp,cpp}`, the registry, `golden.cpp` and their tests (2C.1, 2C.2,
+merged); the fixtures, `plate_e2e_thin.cmake` and its registration (2C.4); the battery timing, the
+`cpu-evap.stl` count, `docs/PLAN-v2.md` and `docs/RELEASE-NOTES.md` (2C.5).
+
+**Built.** `adaptive_plate.hpp`: `AdaptivePlatePreparation::thinWarnings` (`std::vector<SimWarning>`)
+and a trailing `std::shared_ptr<const ThinFeatureMeasurement> thinFeatures = nullptr` on
+`prepareAdaptivePlate` (forward-declared; null means measure). `adaptive_plate.cpp`:
+
+- `simulateAdaptivePlateImpl` calls `measureThinFeatures(input.mesh)` once, before the pass loop,
+  and hands the same `shared_ptr` to every pass. `prepareAdaptivePlateImpl` measures only when
+  given none, and only on first use (a successful preparation or a geometry refusal), so early
+  refusals cost nothing. Rebinding copies the preparation and never measures.
+- A successful preparation classifies against `p.partition` and `p.solid` (`PartitionLeaves`: a
+  `std::map` keyed by (level, i, j, k) of every leaf; a point's index at level `L` is
+  `\lfloor 2^{L}\,\frac{p - d_{min}}{d_{max} - d_{min}} \rfloor`, clamped; `h` is the leaf's longest
+  edge, occupancy its solidity). It stores at most one THIN_FEATURE_LOST and one
+  THIN_FEATURE_UNRESOLVED (Warning) in `thinWarnings`, each naming the thinnest group of its
+  outcome and counting the others, and pushes one `preparationDiagnostics` entry per warning with
+  `severity` Warning, `entityId` "plate", `worldLocation` = that group's location and the
+  `RefineRegion` action. A skipped measurement gives THIN_FEATURE_CHECK_SKIPPED (Info) and an Info
+  diagnostic with no location or action.
+- `publishAdaptivePlate` appends `thinWarnings` to a successful result only. Pool, channels,
+  station, rebind and transient frames publish through it from copies of the preparation.
+- The geometry refusal, for `GeometryStatus::Unresolved` only, appends
+  ` Nearest thin feature: a <t> mm <kind> at (<x>, <y>, <z>) mm; a minimum cell size of <r> mm or finer resolves it (2 cells across).`
+  after its unchanged text. The groups are those kept against the pass's minimum cell size; the
+  nearest is the one with a probe midpoint closest to the refused region (thinnest first on a tie
+  or with no region). Nothing is appended when no feature is thin.
+- `preparePlateReport` (`solver_thread.cpp`) is not edited.
+
+Messages as the tests print them:
+
+- (a) `Thin wall lost by the adaptive mesh: a 0.4 mm wall at (2, 2.667, 3.667) mm is mostly missing from the adaptive mesh at a cell size of 1 mm. A cell size of 0.2 mm or finer resolves it (2 cells across).`
+- (b) `Adaptive geometry preparation refused. plate: Disconnected surface sheets intersect one minimum-resolution leaf; refine to resolve the wall or gap. Nearest thin feature: a 0.4 mm wall at (1.5, 2.667, 3.667) mm; a minimum cell size of 0.2 mm or finer resolves it (2 cells across).`
+- (c) `Thin wall under-resolved: a 0.4 mm wall at (2, 2.667, 3.667) mm spans fewer than 2 cells at a cell size of 0.25 mm. A cell size of 0.2 mm or finer resolves it (2 cells across).`
+
+Commands and the lines relied on (code commit `db4c0aa`):
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: clean build under `-Wall -Wextra -Werror` (no new
+  file, so CMake was not re-run).
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::adaptive|cryostudio::solver_thread|coupled::adaptive' -j 6`:
+  `100% tests passed, 0 tests failed out of 10`. `plate::adaptive_plate` prints the three
+  messages above and `adaptive plate preparation, slab, sources/contact, dispatch and failure tests passed`.
+  Test 4: (a) 4 x 4 x 3 mm base, 0.4 mm fin x 1.8 to 2.2 mm, `minCellSize = maxCellSize = 1` mm:
+  the preparation is ok with exactly one LOST and no UNRESOLVED, its LOST diagnostic is Warning
+  with `worldLocation` x in 1.8 to 2.2 mm and actions `{RefineRegion}`; `simulatePlate` is ok and
+  its warnings hold LOST once. A supplied measurement classifies exactly as one taken in place, a
+  supplied skipped measurement gives CHECK_SKIPPED only (so the supplied one is used, not a fresh
+  one), and neither changes the mesh or physical fingerprint. (b) fin x 1.3 to 1.7 mm: refusal
+  E16_GEOMETRY_UNRESOLVED, message starts `Adaptive geometry preparation refused. plate: `,
+  contains ` Nearest thin feature: a 0.4 mm wall at (1.5, ` and `a minimum cell size of 0.2 mm or finer`;
+  the refusal diagnostic carries the same text and no thin diagnostic is added; `simulatePlate`
+  refuses with the same code and `0.4 mm`. (c) at 0.25 mm: ok, one UNRESOLVED, no LOST. The 8 mm
+  box fixture prepares with no thin warning. Test 5: `plate::adaptive_rebind`, case (a) prepared,
+  rebound with new power and coolant temperature (thin warnings equal the prepared ones),
+  published: LOST once, no UNRESOLVED; the existing 8 x 8 x 4 mm box has none.
+  `cryostudio::solver_thread`, case (a) through `preparePlateReport`: completion Completed, the
+  THIN_FEATURE_LOST diagnostic found by code is Warning, carries the report's revision,
+  `worldLocation` x in 1.8 to 2.2 mm and a RefineRegion action; the existing 8 mm box report has
+  no THIN_FEATURE_* diagnostic.
+- Negative controls (temporary edits, restored from a copy): with the publish append, the
+  diagnostic push and the refusal suffix all removed, `plate::adaptive_rebind` fails
+  `2C: the rebound publish carries THIN_FEATURE_LOST once`, `plate::adaptive_plate` fails on the
+  (a) diagnostic and `cryostudio::solver_thread` fails both diagnostic checks; with only the publish
+  append removed, `plate::adaptive_plate` fails `2C (a): the published result carries THIN_FEATURE_LOST once`;
+  with only the suffix removed, it fails `2C (b): the refusal ends with the measured 0.4 mm and a minimum cell size`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native` on `db4c0aa`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 247`,
+  `Total Test time (real) =  70.61 sec`, `native ctest gate PASSED`
+  (log `native-ctest-20261117-100646.log`; it shows `plate::adaptive_plate`, `plate::adaptive_rebind`,
+  `cryostudio::solver_thread`, `plate::adaptive_channels`, `plate::adaptive_pool`,
+  `coupled::adaptive`, `coupled::adaptive_station`, `cryostudio::e16_defaults` and
+  `plate::thin_features` `Passed`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` on `db4c0aa`:
+  `wincross compile check PASSED` (log `wincross-20261117-100804.log`; it shows
+  `adaptive_plate.cpp.obj`, `adaptive_plate_test.cpp.obj`, `adaptive_rebind_test.cpp.obj` and
+  `solver_thread_test.cpp.obj` built).
+
+**Which existing tests now see the warnings.** A temporary trace in `publishAdaptivePlate` (removed,
+not committed) over the whole battery found THIN_FEATURE_UNRESOLVED on published Adaptive results
+in `coupled::adaptive_station` (1 mm wall at 1 mm), `coupled::adaptive` (8 mm wall at 8 mm),
+`cryostudio::e16_defaults` (2 mm walls at 2 mm; the waterblock's 6 mm walls in 4 mm leaves),
+`plate::adaptive_channels` (1 mm walls, 1.87 mm gaps at 1 mm), `plate::adaptive_plate` (sample
+plate 2 mm floor at 2 mm; the procedural 2 mm walls at 1 mm; the waterblock at 4 mm) and
+`plate::adaptive_pool`; THIN_FEATURE_LOST only in this step's own cases. All pass unedited: none
+asserts an exact Adaptive warning list. Stored native goldens, fixtures and expected files: none
+changed (`git status` clean after the battery apart from this step's files), and none stores an
+Adaptive result. Byte-compared dumps: no headless `cryostudio` run published an Adaptive result
+with a thin warning, so no run-against-rerun dump changed content. The `adaptive-hmm` version
+string is untouched (the result stamps `AdaptivePlateField::algorithmVersion` by name, as before).
+
+For 2C.5 and D-E18-4, not a finding of this step: on the shipped waterblock (`e16_defaults`), the
+published Adaptive result carries THIN_FEATURE_UNRESOLVED for 6 mm walls whose probe midpoints sit
+in 4 mm interior leaves. That follows the rule `t + \epsilon < 2h` with `h` the leaf holding the
+midpoint; the minimum cell size cannot fix it there, which is why the Adaptive text names a local
+"cell size", not a minimum cell size.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not built in this step: the headless fixture and e2e (2C.4); the battery timing, the
+`cpu-evap.stl` count, the PLAN-v2 amendment and the release note (2C.5). The manual GUI script
+(test 10, step 5: the marker on the fin) needs the window and is not executed here.
+
+The last commit on the branch is this docs-only evidence commit.
