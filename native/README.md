@@ -32,7 +32,7 @@ native/
   tests/                determinism, solver, component, and golden-parity ctests
 ```
 
-## Build on this box (the only compiler here is w64devkit GCC 16.1.0)
+## Build on Windows (the only compiler there is w64devkit GCC 16.1.0)
 
 Toolchain lives at `D:\cryo-toolchain`:
 w64devkit 2.8.0 (GCC 16.1.0, CMake 4.3.2, Ninja 1.13.2), glslang 16.3.0,
@@ -62,6 +62,87 @@ built when their configured dependencies are enabled.
 `dev-w64devkit-full` is the CoolProp-enabled app preset. The lighter
 `dev-w64devkit` and debug variants remain useful for narrower library work.
 
+## Build on Linux (aarch64, system GCC)
+
+Linux on aarch64 with the `dev-linux-gcc` preset is a supported build and test platform beside
+Windows x86-64 (decision D-E17-12 in `docs/PLAN-E17-kickoff.md`). The preset uses the distribution
+compiler, with no toolchain file and no `CRYO_TOOLCHAIN_ROOT`. It uses the same cache settings as
+`dev-w64devkit-full` except `CRYO_GLSLANG=OFF` (committed SPIR-V, so no `spirv_current` tests):
+CoolProp on, GPU code on, tests on.
+
+**What the build needs.** Everything else is vendored under `third_party/` (GLFW, Dear ImGui,
+ImPlot, volk, Vulkan-Headers, VulkanMemoryAllocator, nlohmann_json) or is the CoolProp submodule.
+Verified on Ubuntu 24.04 aarch64 (the versions in parentheses are the ones that build here):
+
+- **Compiler.** `build-essential` (GCC 13.3). C++20 and C11; the preset passes no compiler.
+- **CMake and Ninja.** `cmake` (3.28.3) and `ninja-build` (1.11.1). `CMakePresets.json` declares
+  3.24 as its minimum; the generator is Ninja.
+- **Git.** `git` (2.43.0), for the CoolProp submodule.
+- **Python 3.** `python3` (3.12.3). `cmake/CoolProp.cmake` runs CoolProp's
+  `dev/generate_headers.py` at configure time, and only when the generated headers are missing. The
+  script imports the standard library only.
+- **X11 headers.** `libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+  libxext-dev`. The vendored GLFW is built with X11 and without Wayland (`GLFW_BUILD_X11=ON`), and
+  its configure step fails if the Xrandr, Xinerama, XKB, Xcursor, XInput or XShape headers are
+  missing. XKB comes from `libx11-dev` and XShape from `libxext-dev`. `xorg-dev` pulls in all of
+  them.
+- **Vulkan loader.** `libvulkan1`. volk loads it at run time, so no Vulkan SDK and no Vulkan
+  development package is needed to build.
+- **Vulkan driver.** A vendor driver or `mesa-vulkan-drivers`, only for the `gpu`-labelled tests
+  and the window. This machine has the NVIDIA 580 driver (`libnvidia-gl-580`) and Mesa's llvmpipe
+  CPU device, and both report `shaderFloat64`.
+- **ccache** (optional), for the `-DCMAKE_*_COMPILER_LAUNCHER=ccache` flags below.
+
+Not needed, although installed here: `glslang-tools` (the preset leaves glslang off, so the
+committed `.spv` files are used and the `spirv_current` byte-compare tests are disabled).
+`vulkan-tools` gives `vulkaninfo --summary` to check the device. Unverified: other distributions
+and package names, x86-64 Linux, a Wayland-only session, and the oldest CMake and GCC that work.
+Opening the `cryostudio` window needs a display, and no step here opened it.
+
+Commands, from the repository root:
+
+```bash
+git submodule update --init --recursive native/third_party/CoolProp   # once per clone
+cd native
+cmake --preset dev-linux-gcc        # optional: -DCMAKE_C_COMPILER_LAUNCHER=ccache
+                                    #           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+ninja -C build/dev-linux-gcc -j 8   # or: cmake --build --preset dev-linux-gcc -j 8
+ctest --test-dir build/dev-linux-gcc --output-on-failure                       # whole battery
+ctest --test-dir build/dev-linux-gcc -R 'plate::system' --output-on-failure    # one test
+ctest --test-dir build/dev-linux-gcc -L cpu --output-on-failure   # one label (list below)
+ctest --test-dir build/dev-linux-gcc -N                           # list tests, run nothing
+```
+
+The labels are `adaptive app coolprop coupled cpu cycle determinism golden gpu plate props shader
+smoke`; `ctest --print-labels` lists them. `-LE gpu` runs everything except the GPU tests.
+
+The build directory is `build/dev-linux-gcc`, and the app is
+`build/dev-linux-gcc/apps/cryostudio/cryostudio` (no `.exe`). When a `CMakeLists.txt` changes,
+the next `ninja` run re-runs CMake by itself.
+
+What differs from Windows:
+
+- **Web goldens.** The web fixtures were minted on win32/node24 (Windows, x86). `libm`
+  transcendentals can differ in the last bits here, so `npm run goldens:check` falls back to each
+  case's tolerance gate off that environment. A fixture regenerated on Linux must be re-minted on
+  Windows before it merges to main.
+- **Native goldens.** The native transient goldens are native self-goldens made by `cryostudio`
+  on the Windows box. Their floodedPool cases (`plate-e9-dynpool-pulse`, `plate-e9-gamma-film`)
+  use the tolerance tier on every machine, Windows included, unless the build is configured with
+  `-DCRYO_GOLDEN_BYTE_REFERENCE=ON`; the option is OFF by default and stays OFF here. The other
+  native goldens are byte-gated on Linux as well.
+- **GPU tests.** The `gpu`-labelled tests run in this tree. They need a Vulkan device that
+  reports `shaderFloat64` (double precision). A test that finds no such device exits 125, which
+  ctest reports as skipped, not as passed. `scripts/native/run-gpu-gates.ps1` is Windows only.
+- **`long double`.** It is 80-bit x87 on the Windows toolchain and 128-bit IEEE on aarch64, so
+  code that scales a tolerance by `numeric_limits<long double>::epsilon()` behaves differently.
+  See decision D-E17-12 in `docs/PLAN-E17-kickoff.md` for the rule and for platform step P2, the
+  audit. A failure on this platform is a defect to fix, not an exception to record.
+- **`_WIN32` code** is not built or run by the `dev-linux-gcc` preset. Compile-check it with the
+  `check-mingw-cross` preset below. Features the specs call Windows-only have a POSIX
+  implementation behind the same interface, and its tests run here.
+- **Release lane.** `scripts/native/release.ps1` and the `native-msvc` check run only on Windows.
+
 ## Checking the Windows build from Linux (mingw-w64 cross check)
 
 The real Windows toolchain is w64devkit, which runs only on Windows. Any Linux machine with
@@ -74,14 +155,16 @@ cmake --preset check-mingw-cross
 cmake --build --preset check-mingw-cross -j 8
 ```
 
-The build directory is `build/check-mingw-cross`. The preset uses `cmake/toolchain-mingw-cross.cmake`,
-whose header comment explains its three allowances (forwarding headers for mixed-case Windows
-includes, one `-Wno-error=stringop-overflow` for a GCC 13 libstdc++ false positive, and a static
-runtime link). Add `-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache` to the
-configure command to cache objects.
+The build directory is `build/check-mingw-cross`. The preset uses
+`cmake/toolchain-mingw-cross.cmake`, whose header comment explains its three allowances
+(forwarding headers for mixed-case Windows includes, one `-Wno-error=stringop-overflow` for a
+GCC 13 libstdc++ false positive, and a static runtime link). Add
+`-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache` to the configure command
+to cache objects.
 
 What it proves: every target, test included, compiles and links for x86-64 Windows with the
-project's `-Wall -Wextra -Werror` flags, with the `_WIN32` branches selected.
+project's `-Wall -Wextra -Werror` flags, with the `_WIN32` branches selected. The one exception is
+`stringop-overflow`, which the toolchain file leaves a warning instead of an error (see above).
 
 What it does not prove:
 
@@ -161,7 +244,8 @@ Recompile manually:
 
 ## Floating-point / determinism policy (D-N2)
 
-- GCC: `-O2 -std=c++20 -ffp-contract=off`
+- GCC: `-std=c++20 -ffp-contract=off`, with CMake's default Release flags `-O3 -DNDEBUG` (the
+  GCC presets set no optimisation level of their own; read from `build.ninja` of `dev-linux-gcc`)
 - MSVC: `/O2 /std:c++20 /fp:precise` + `cmake/fp_contract_off.h` forced-included
   (`#pragma fp_contract(off)` in every TU)
 - The `canary::fp_contract` ctest asserts `a*b+c` is *not* fused into an FMA — if a build
