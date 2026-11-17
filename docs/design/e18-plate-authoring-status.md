@@ -295,8 +295,8 @@ review: the BVH box padding is now `(4 \cdot 10^{-9} + 10^{-9})\,\mathrm{span}`
 `2 \cdot \mathrm{slack} \cdot \mathrm{span}` an accepted hit can lie outside its triangle's bounds,
 and `testTieRulePermutation` measures a 12 x 12 x 0.4 mm slab twice, the second time with its faces
 reordered (sides, top, bottom; each face keeps its own order, so every tie set keeps its relative
-index order). All 32 bottom probes hit a vertex shared by six top triangles and 32 top probes hit a
-shared bottom edge; the two traversals spend different triangle-test counts (different BVH); the
+index order). All 32 bottom probes hit a vertex shared by six top triangles and 96 of the 288 top
+probes hit a shared bottom edge (both counts asserted); the two traversals spend different triangle-test counts (different BVH); the
 328 probes compare equal after mapping indices back.
 
 Messages as the test prints them:
@@ -357,6 +357,19 @@ content now differs from before this step: `cryostudio::plate_e2e_import`'s two 
 (run against rerun, both carry the new entries, still byte-identical); the spec predicts this
 (native byte gates compare a run with a rerun). `plate::system` and `app::voxel_advisor` see no
 thin warning at all.
+
+Re-run after `fa94e32` (the tie-rule test now asserts the exact 96 edge hits instead of a lower
+bound of 16; no other change):
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 1`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native` on `fa94e32`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`,
+  `Total Test time (real) =  62.54 sec`, `native ctest gate PASSED`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` on `fa94e32`:
+  `wincross compile check PASSED`.
+
+The last commit on the branch is this docs-only evidence commit.
 
 Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
 changed; the web engine does not get this feature). Not built in this step: Adaptive integration,
