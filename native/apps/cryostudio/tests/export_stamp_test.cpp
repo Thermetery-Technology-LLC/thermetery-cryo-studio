@@ -365,6 +365,32 @@ void realStampsAreKnown() {
   stamps.push_back(cryostudio::engineStamp(full));
   stamps.push_back(cryostudio::engineStamp(cryo::PlateSimResult{}));
   stamps.push_back(cryostudio::engineStamp(cryo::SystemResult{}));
+  // [F] ruling 19: a transient result names the transient engine that ran. Uniform (E9) and
+  // adaptive (E16, with the adaptive field on lastStep) results, and one with no provenance.
+  cryo::plate::TransientResult uniformTransient;
+  uniformTransient.provenance = cryo::ResultProvenance{};
+  uniformTransient.provenance->engineVersion = cryo::plate::E9_ENGINE_VERSION;
+  check(cryostudio::engineStamp(uniformTransient) == std::string(cryo::plate::E9_ENGINE_VERSION),
+        "a uniform transient stamps E9_ENGINE_VERSION");
+  cryo::plate::TransientResult adaptiveTransient;
+  adaptiveTransient.provenance = cryo::ResultProvenance{};
+  adaptiveTransient.provenance->engineVersion = cryo::plate::E16_TRANSIENT_ENGINE_VERSION;
+  adaptiveTransient.lastStep.adaptive = std::make_shared<cryo::AdaptivePlateField>();
+  check(cryostudio::engineStamp(adaptiveTransient) ==
+            std::string(cryo::plate::E16_TRANSIENT_ENGINE_VERSION) + ";adaptive=" +
+                cryo::AdaptivePlateField{}.algorithmVersion,
+        "an adaptive transient stamps E16_TRANSIENT_ENGINE_VERSION and the adaptive version");
+  check(cryostudio::engineStamp(cryo::plate::TransientResult{}) ==
+            std::string(cryo::NATIVE_ENGINE_VERSION),
+        "a transient with no provenance stamps NATIVE_ENGINE_VERSION");
+  // lastStep's own provenance is not what a transient names.
+  uniformTransient.lastStep.provenance = cryo::ResultProvenance{};
+  uniformTransient.lastStep.provenance->engineVersion = cryo::plate::E1_ENGINE_VERSION;
+  check(cryostudio::engineStamp(uniformTransient) == std::string(cryo::plate::E9_ENGINE_VERSION),
+        "a transient stamp ignores lastStep's provenance");
+  stamps.push_back(cryostudio::engineStamp(uniformTransient));
+  stamps.push_back(cryostudio::engineStamp(adaptiveTransient));
+  stamps.push_back(cryostudio::engineStamp(cryo::plate::TransientResult{}));
   cryo::PlateLoopResult loop;
   stamps.push_back(cryostudio::engineStamp(loop));
   stamps.push_back(cryostudio::engineStamp(loop, plate(cryo::plate::E1_ENGINE_VERSION)));

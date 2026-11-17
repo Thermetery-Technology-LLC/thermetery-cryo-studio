@@ -14,6 +14,7 @@
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/result_presentation.hpp"
 #include "cryo/app/units.hpp"
+#include "ui/platelab/results_panel_model.hpp"
 
 namespace cryostudio {
 
@@ -132,6 +133,39 @@ std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStam
   summaryRow(out, "plate", "iterations", ca::csvInt(result.iterations), "");
   summaryRow(out, "plate", "residual", num(result.residual), "");
 
+  if (result.channels.has_value()) {
+    const cryo::PlateChannelsResult& ch = *result.channels;
+    summaryRow(out, "channels", "converged", ca::csvBool(ch.converged), "");
+    summaryRow(out, "channels", "total_dP", num(ca::toKPa(ch.totalDP)), "kPa");
+    summaryRow(out, "channels", "duty", num(ch.duty), "W");
+    // Result-level, as the panel's "Mixed exit" row: T when sensible (if the engine set it), else SH.
+    if (ui::isSensiblePhase(ch.phase)) {
+      if (ch.mixedExitTemperature.has_value())
+        summaryRow(out, "channels", "mixed_exit_T", num(ca::toC(*ch.mixedExitTemperature)), "C");
+    } else {
+      summaryRow(out, "channels", "mixed_exit_superheat", num(ch.mixedExitSuperheat), "K");
+    }
+    summaryRow(out, "channels", "outer_iterations", ca::csvInt(ch.outerIterations), "");
+
+    for (const cryo::ChannelResult& c : ch.channels) {
+      const std::string scope = "channel" + std::to_string(c.id);
+      summaryRow(out, scope, "mdot", num(ca::toGs(c.mdot)), "g/s");
+      summaryRow(out, scope, "dP", num(ca::toKPa(c.dP)), "kPa");
+      if (ui::isSensibleChannel(c, ch)) {
+        // The sensible exit is a temperature: the last Tf value; no quality or superheat.
+        summaryRow(out, scope, "exit_T", c.Tf.empty() ? "" : num(ca::toC(c.Tf.back())), "C");
+      } else {
+        if (c.exitQuality.has_value()) summaryRow(out, scope, "exit_quality", num(*c.exitQuality), "");
+        summaryRow(out, scope, "exit_superheat", num(c.exitSuperheat), "K");
+      }
+      summaryRow(out, scope, "dryout", ca::csvBool(c.dryout), "");
+      summaryRow(out, scope, "dryout_margin", num(c.dryoutMarginK), "K");
+      summaryRow(out, scope, "h_mean", num(c.hMean), "W/m2K");
+      summaryRow(out, scope, "charge", num(c.charge * 1e3), "g");
+      summaryRow(out, scope, "length", num(ca::toMm(c.length)), "mm");
+    }
+  }
+
   if (result.solveForResult.has_value()) {
     const cryo::SolveForResult& sf = *result.solveForResult;
     summaryRow(out, "solve_for", "allowable_power", num(sf.allowablePower), "W");
@@ -143,6 +177,31 @@ std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStam
   }
 
   for (const cryo::SimWarning& w : result.warnings) warningRow(out, w, w.message);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+std::string plateChannelMarchCsv(const cryo::PlateSimResult& result, const ExportStamp& stamp,
+                                 bool bom) {
+  std::string out = head(stamp, kTablePlateChannelMarch, bom,
+                         "channel_id,bin,s_mm,T_fluid_C,P_bar,quality,h_W_per_m2K,"
+                         "q_wall_W_per_cm2\n");
+  if (!result.channels.has_value()) return out;
+  // A per-bin vector shorter than s gives an empty field.
+  const auto at = [](const std::vector<double>& v, std::size_t i, double (*convert)(double)) {
+    if (i >= v.size()) return std::string();
+    return ca::csvNumber(convert != nullptr ? convert(v[i]) : v[i]);
+  };
+  for (const cryo::ChannelResult& c : result.channels->channels) {
+    // quality only on a channel that is not sensible (the panel's rule, per channel).
+    const bool sensible = ui::isSensibleChannel(c, *result.channels);
+    for (std::size_t i = 0; i < c.s.size(); ++i) {
+      out += line({ca::csvInt(c.id), ca::csvInt(static_cast<long long>(i)), num(ca::toMm(c.s[i])),
+                   at(c.Tf, i, ca::toC), at(c.P, i, ca::toBar), sensible ? "" : at(c.x, i, nullptr),
+                   at(c.h, i, nullptr),
+                   at(c.qpp, i, [](double w) { return w / 1e4; })});
+    }
+  }
   return out;
 }
 

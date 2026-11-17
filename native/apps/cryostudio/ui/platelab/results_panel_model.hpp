@@ -165,6 +165,24 @@ PlateResultsView presentPlateResults(
     const cryo::app::PlateResultPresentationProvenance* provenance,
     std::string_view noPlateReason = {});
 
+/// The one sensible-phase rule (E17 1C.2, [F] ruling 18), shared by the Plate results panel and
+/// the plate_summary / plate_channel_march exports so screen and file agree.
+///
+/// Decided PER CHANNEL: a channel's own ChannelResult::phase, falling back to the result-level
+/// PlateChannelsResult::phase when the channel carries none. The engine sets both together
+/// (single-phase and supercritical couple), and a two-phase run leaves both absent, so for every
+/// result the engine produces the per-channel answer equals the result-level one.
+std::optional<cryo::ChannelPhase> effectiveChannelPhase(const cryo::ChannelResult& channel,
+                                                        const cryo::PlateChannelsResult& channels);
+
+/// SinglePhase and Supercritical are both "sensible": the exit is a temperature (Tf.back()), there
+/// is no superheat or quality, and dryout is inert. Absent or TwoPhase is not sensible.
+bool isSensiblePhase(const std::optional<cryo::ChannelPhase>& phase);
+
+/// isSensiblePhase(effectiveChannelPhase(channel, channels)).
+bool isSensibleChannel(const cryo::ChannelResult& channel,
+                       const cryo::PlateChannelsResult& channels);
+
 struct PlateApplyStatusPresentation {
   std::string text;
   PlateResultTone tone{PlateResultTone::Default};

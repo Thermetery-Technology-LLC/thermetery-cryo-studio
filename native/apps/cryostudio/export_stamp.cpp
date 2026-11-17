@@ -67,15 +67,32 @@ std::string engineStamp(const cryo::SystemResult& /*result*/) {
   return std::string(cryo::cycle::CYCLE_ENGINE_VERSION);
 }
 
-std::string engineStamp(const cryo::PlateSimResult& result) {
-  if (!result.provenance.has_value()) return std::string(cryo::NATIVE_ENGINE_VERSION);
-  const cryo::ResultProvenance& p = *result.provenance;
+namespace {
+
+/// The plate rule: no provenance (E0) stamps NATIVE_ENGINE_VERSION; otherwise the provenance's
+/// engineVersion plus a suffix for each optional version, and the adaptive algorithmVersion.
+std::string plateRuleStamp(const std::optional<cryo::ResultProvenance>& provenance,
+                           const cryo::AdaptivePlateField* adaptive) {
+  if (!provenance.has_value()) return std::string(cryo::NATIVE_ENGINE_VERSION);
+  const cryo::ResultProvenance& p = *provenance;
   std::string stamp = p.engineVersion;
   if (p.tecEngineVersion.has_value()) stamp += ";tec=" + *p.tecEngineVersion;
   if (p.ihsEngineVersion.has_value()) stamp += ";ihs=" + *p.ihsEngineVersion;
   if (p.coupledEngineVersion.has_value()) stamp += ";coupled=" + *p.coupledEngineVersion;
-  if (result.adaptive) stamp += ";adaptive=" + result.adaptive->algorithmVersion;
+  if (adaptive != nullptr) stamp += ";adaptive=" + adaptive->algorithmVersion;
   return stamp;
+}
+
+}  // namespace
+
+std::string engineStamp(const cryo::PlateSimResult& result) {
+  return plateRuleStamp(result.provenance, result.adaptive.get());
+}
+
+std::string engineStamp(const cryo::plate::TransientResult& result) {
+  // The transient's own provenance (E9_ENGINE_VERSION or E16_TRANSIENT_ENGINE_VERSION), not
+  // lastStep's; the adaptive suffix comes from the last step's field, as for a plate result.
+  return plateRuleStamp(result.provenance, result.lastStep.adaptive.get());
 }
 
 std::string engineStamp(const cryo::PlateLoopResult& result) {

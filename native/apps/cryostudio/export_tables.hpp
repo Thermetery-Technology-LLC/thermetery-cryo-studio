@@ -39,9 +39,17 @@ std::string cycleStatePointsCsv(const cryo::SystemResult& result, const ExportSt
 std::string cycleSummaryCsv(const cryo::SystemResult& result, const ExportStamp& stamp,
                             bool bom = true);
 
-/// Long format: plate, channels, channel<id>, solve_for, warning rows (those present).
+/// Long format: plate, channels, channel<id>, solve_for, warning rows (those present). The
+/// channel rows follow the panel: exit_T for a sensible channel, exit_quality and exit_superheat
+/// for a two-phase one (ui::isSensibleChannel).
 std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStamp& stamp,
                             bool bom = true);
+
+/// One row per channel per bin, in `channels` order, bins 0 to len(s) - 1; no data rows without
+/// channels. `quality` is written per channel: only when that channel is not sensible
+/// (ui::isSensibleChannel, the panel's rule), so a mixed result fills it on the two-phase rows only.
+std::string plateChannelMarchCsv(const cryo::PlateSimResult& result, const ExportStamp& stamp,
+                                 bool bom = true);
 
 /// Rows in kind order: estimate (uniform results only, as the panel), contact, body, placement.
 /// `provenance` may be null (no estimate rows then, as in the panel).

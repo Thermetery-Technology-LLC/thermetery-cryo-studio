@@ -6,10 +6,10 @@
 // (BOM, '# format: cryostudio-export-1', the table line), each header row, row order and units,
 // CSV quoting, empty non-finite fields, and the bom=false file.
 //
-// STATE (step 1C.2, stopped before brief step 5): covers cycle_state_points, cycle_summary,
-// plate_summary (plate, solve_for and warning rows) and plate_sources. The sensible-phase helper,
-// the channels and channel<id> rows of plate_summary and plate_channel_march (the 3-bin two-phase
-// plus 5-bin supercritical case) are added with step 5 once decision 1 is ruled.
+// plate_summary also carries the channels and channel<id> rows, and plate_channel_march is
+// pinned on one result holding a two-phase channel of 3 bins and a supercritical channel of 5
+// bins: 8 data rows, quality on the 3 two-phase rows only (the sensible-phase rule is per channel,
+// [F] ruling 18, shared with the Plate results panel through ui::isSensibleChannel).
 // ============================================================================================
 #include <cmath>
 #include <cstdio>
@@ -23,6 +23,7 @@
 #include "cryo/types.hpp"
 #include "export_stamp.hpp"
 #include "export_tables.hpp"
+#include "ui/platelab/results_panel_model.hpp"
 
 namespace {
 
@@ -57,6 +58,12 @@ std::vector<std::string> body(const std::string& csv) {
 
 bool startsWithEnvelope(const std::string& csv, const std::string& table) {
   return csv.rfind(kBom + "# format: cryostudio-export-1\n# table: " + table + "\n", 0) == 0;
+}
+
+bool hasRow(const std::vector<std::string>& rows, const std::string& prefix) {
+  for (const std::string& r : rows)
+    if (r.rfind(prefix, 0) == 0) return true;
+  return false;
 }
 
 /// Find the data row whose first two cells are scope,quantity.
@@ -353,6 +360,138 @@ int main() {
 
     const std::string noBom = cryostudio::plateSourcesCsv(plate, &prov, stamp, false);
     check(!noBom.empty() && noBom[0] == '#', "sources: bom=false starts with '#'");
+  }
+
+  // ---- channels: plate_summary rows and plate_channel_march --------------------------------
+  {
+    cryo::PlateChannelsResult ch;
+    ch.converged = true;
+    ch.totalDP = 12000.0;
+    ch.duty = 180.0;
+    ch.mixedExitSuperheat = 3.5;
+    ch.outerIterations = 7;
+    // No result-level phase: the supercritical channel carries its own.
+    cryo::ChannelResult two;
+    two.id = 0;
+    two.length = 0.05;
+    two.mdot = 0.002;
+    two.dP = 12000.0;
+    two.exitQuality = 0.6;
+    two.exitSuperheat = 0.0;
+    two.dryout = true;
+    two.dryoutMarginK = -1.5;
+    two.hMean = 8000.0;
+    two.charge = 0.0004;
+    two.s = {0.0, 0.01, 0.02};
+    two.h = {1000.0, 2000.0, 3000.0};
+    two.x = {0.1, 0.2, 0.3};
+    two.P = {3.0e5, 2.9e5, 2.8e5};
+    two.Tf = {273.15, 274.15, 275.15};
+    two.qpp = {1.0e4, 2.0e4, 3.0e4};
+    cryo::ChannelResult sc;
+    sc.id = 1;
+    sc.length = 0.04;
+    sc.mdot = 0.001;
+    sc.dP = 9000.0;
+    sc.hMean = 5000.0;
+    sc.charge = 0.0002;
+    sc.phase = cryo::ChannelPhase::Supercritical;
+    sc.s = {0.0, 0.01, 0.02, 0.03, 0.04};
+    sc.h = {1, 2, 3, 4, 5};
+    sc.x = {0.0, 0.0, 0.0, 0.0, 0.0};  // never written: the channel is sensible
+    sc.P = {8.0e5, 8.0e5, 8.0e5, 8.0e5, 8.0e5};
+    sc.Tf = {300.0, 301.0, 302.0, 303.0, 313.15};
+    sc.qpp = {1.0e4, 1.0e4, 1.0e4, 1.0e4};  // one bin short: the last cell is empty
+    ch.channels = {two, sc};
+    plate.channels = ch;
+    plate.solveForResult.reset();
+
+    // The helper: per channel, falling back to the result level.
+    check(!cryostudio::ui::isSensibleChannel(two, ch), "helper: a channel with no phase is not sensible");
+    check(cryostudio::ui::isSensibleChannel(sc, ch), "helper: a supercritical channel is sensible");
+    cryo::PlateChannelsResult sp = ch;
+    sp.phase = cryo::ChannelPhase::SinglePhase;
+    check(cryostudio::ui::isSensibleChannel(sp.channels[0], sp),
+          "helper: a channel with no phase falls back to the result's phase");
+    check(!cryostudio::ui::isSensiblePhase(cryo::ChannelPhase::TwoPhase) &&
+              !cryostudio::ui::isSensiblePhase(std::nullopt) &&
+              cryostudio::ui::isSensiblePhase(cryo::ChannelPhase::SinglePhase),
+          "helper: TwoPhase and absent are not sensible");
+
+    const std::string summary = cryostudio::plateSummaryCsv(plate, stamp);
+    const std::vector<std::string> rows = body(summary);
+    check(findRow(rows, "channels,converged,") == "channels,converged,true,,", "channels: converged");
+    check(findRow(rows, "channels,total_dP,") == "channels,total_dP,12,kPa,", "channels: total_dP kPa");
+    check(findRow(rows, "channels,duty,") == "channels,duty,180,W,", "channels: duty");
+    check(findRow(rows, "channels,mixed_exit_superheat,") == "channels,mixed_exit_superheat,3.5,K,",
+          "channels: two-phase result-level mixed exit is a superheat");
+    check(!hasRow(rows, "channels,mixed_exit_T,"), "channels: no mixed_exit_T when not sensible");
+    check(findRow(rows, "channels,outer_iterations,") == "channels,outer_iterations,7,,", "channels: iterations");
+    check(findRow(rows, "channel0,exit_quality,") == "channel0,exit_quality,0.59999999999999998,,",
+          "channel0: exit_quality: " + findRow(rows, "channel0,exit_quality,"));
+    check(findRow(rows, "channel0,exit_superheat,") == "channel0,exit_superheat,0,K,", "channel0: exit_superheat");
+    check(!hasRow(rows, "channel0,exit_T,"), "channel0: no exit_T on a two-phase channel");
+    check(findRow(rows, "channel0,mdot,") == "channel0,mdot,2,g/s,", "channel0: mdot in g/s");
+    check(findRow(rows, "channel0,dP,") == "channel0,dP,12,kPa,", "channel0: dP in kPa");
+    check(findRow(rows, "channel0,dryout,") == "channel0,dryout,true,,", "channel0: dryout");
+    check(findRow(rows, "channel0,dryout_margin,") == "channel0,dryout_margin,-1.5,K,", "channel0: margin");
+    check(findRow(rows, "channel0,length,") == "channel0,length,50,mm,", "channel0: length in mm");
+    check(findRow(rows, "channel1,exit_T,") == "channel1,exit_T,40,C,",
+          "channel1: sensible exit is the last Tf in C: " + findRow(rows, "channel1,exit_T,"));
+    check(!hasRow(rows, "channel1,exit_quality,") && !hasRow(rows, "channel1,exit_superheat,"),
+          "channel1: no quality or superheat on a sensible channel");
+    // Order: plate, channels, channel<id>, (solve_for), warning.
+    std::size_t iPlate = 0, iCh = 0, iC0 = 0, iC1 = 0, iWarn = 0;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      if (rows[i].rfind("plate,iterations,", 0) == 0) iPlate = i;
+      if (rows[i].rfind("channels,converged,", 0) == 0) iCh = i;
+      if (rows[i].rfind("channel0,mdot,", 0) == 0) iC0 = i;
+      if (rows[i].rfind("channel1,mdot,", 0) == 0) iC1 = i;
+      if (rows[i].rfind("warning,", 0) == 0) iWarn = i;
+    }
+    check(iPlate < iCh && iCh < iC0 && iC0 < iC1 && iC1 < iWarn, "channels: row order");
+
+    // A sensible result-level mixed exit T, in C.
+    cryo::PlateSimResult sens = plate;
+    sens.channels->phase = cryo::ChannelPhase::SinglePhase;
+    sens.channels->mixedExitTemperature = 310.15;
+    const std::vector<std::string> sRows = body(cryostudio::plateSummaryCsv(sens, stamp));
+    check(findRow(sRows, "channels,mixed_exit_T,") == "channels,mixed_exit_T,37,C,",
+          "channels: sensible mixed_exit_T in C: " + findRow(sRows, "channels,mixed_exit_T,"));
+    check(!hasRow(sRows, "channels,mixed_exit_superheat,"), "channels: no superheat row when sensible");
+    check(findRow(sRows, "channel0,exit_T,") == "channel0,exit_T,2,C,",
+          "channels: the result's phase reaches a channel with none");
+
+    // plate_channel_march
+    const std::string march = cryostudio::plateChannelMarchCsv(plate, stamp);
+    check(startsWithEnvelope(march, "plate_channel_march"), "march: envelope");
+    const std::vector<std::string> m = body(march);
+    check(m[0] == "channel_id,bin,s_mm,T_fluid_C,P_bar,quality,h_W_per_m2K,q_wall_W_per_cm2",
+          "march: header equals the doc");
+    check(m.size() == 1 + 8, "march: 8 data rows (3 + 5 bins)");
+    int filled = 0;
+    for (std::size_t i = 1; i < m.size(); ++i) {
+      std::vector<std::string> cells;
+      std::istringstream in(m[i]);
+      std::string cell;
+      while (std::getline(in, cell, ',')) cells.push_back(cell);
+      if (m[i].back() == ',') cells.push_back("");
+      check(cells.size() == 8, "march: 8 cells in " + m[i]);
+      if (cells.size() != 8) continue;
+      const bool twoPhaseRow = cells[0] == "0";
+      check(cells[5].empty() == !twoPhaseRow, "march: quality filled on two-phase rows only: " + m[i]);
+      if (!cells[5].empty()) ++filled;
+    }
+    check(filled == 3, "march: quality on exactly the 3 two-phase rows");
+    check(m[1] == "0,0,0,0,3,0.10000000000000001,1000,1", "march: first row: " + m[1]);
+    check(m[3] == "0,2,20,2,2.7999999999999998,0.29999999999999999,3000,3", "march: third row: " + m[3]);
+    check(m[4] == "1,0,0,26.850000000000023,8,,1,1", "march: sensible row, empty quality: " + m[4]);
+    check(m[8] == "1,4,40,40,8,,5,", "march: a short vector gives an empty field: " + m[8]);
+    const std::string noBom = cryostudio::plateChannelMarchCsv(plate, stamp, false);
+    check(!noBom.empty() && noBom[0] == '#', "march: bom=false starts with '#'");
+    cryo::PlateSimResult none = plate;
+    none.channels.reset();
+    check(body(cryostudio::plateChannelMarchCsv(none, stamp)).size() == 1, "march: no channels, header only");
   }
 
   if (failures != 0) {
