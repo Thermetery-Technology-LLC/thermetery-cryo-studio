@@ -185,6 +185,13 @@ Not verified here: the Excel list-separator check on a team PC (D-E17-5, the own
 
 Recorded: the draft `docs/specs/drafts/docs/export-formats.md` says `quality` follows `ChannelsResult.phase`; ruling 18 makes it per channel. The draft moves to `docs/export-formats.md` in a later step and should say "per channel" then.
 
+Review round 1 (2026-11-17): approve; the four earlier blocking findings are fixed and the reviewer re-ran the native gate (249 of 249). Remaining items:
+
+- Recorded, accepted: the message of merge commit `35d6095` ends with git's `# Conflicts:` lines instead of the Claude-Session line (it was made with `git commit --no-edit`). The reviewer's fix was to recreate the branch and re-merge. This round's rules forbid amending, rebasing or forcing, and the branch is unpushed but its history is shared with the review record, so the history is left as it is. The merge changes no file beyond the two conflict resolutions already described above. Every commit made after it ends with the Claude-Session line.
+- Carried to the step that owns `window_app.cpp` next (1C.5 or 2E): the `inputs_current` expression in the `exportCsv` lambda copies the [QW-3] stale expression in `takeTransientLiveData`; it should become one helper, for example `transientRunStale(const ShellState&)`, used by both.
+- Carried to the same later step: `export_tables_test.cpp` indexes `rows[...]` and `m[...]` without a size check first, so a builder that returned too few lines would crash the test instead of printing FAIL. It passes today.
+- Carried to the move of the draft to `docs/export-formats.md`: `plate_summary` writes the `mixed_exit_T` row only when the engine set `mixedExitTemperature` (as the panel does); `quality` is per channel with a fallback to the result's phase (ruling 18); the transient `engine_version` follows ruling 19.
+
 ### 1A.1 — Document key and newDesign in AppState (2026-11-17, branch `agent/e17/1a.1-document-key`, pull request opened by the orchestrator)
 
 Built on `agent/e17-e18-integration`. Changed files: `native/libs/app/include/cryo/app/app_state.hpp`, `native/libs/app/src/app_state.cpp`, `native/libs/app/src/graph_io.hpp`, `native/libs/app/src/graph_io.cpp`, `native/libs/app/tests/document_revision_test.cpp` (new), `native/libs/app/CMakeLists.txt`, and the two E17 documents. No UI file, no web file, no existing test was edited, and `serializeDesign` output is unchanged (the existing save and round-trip tests pass unedited).
