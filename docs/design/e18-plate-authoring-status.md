@@ -32,7 +32,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 
 | Step | Scope | Tier | State | Verified evidence |
 | --- | --- | --- | --- | --- |
-| 2B.1 | α · Port frame fix, both engines | [O] | NOT STARTED | — |
+| 2B.1 | α · Port frame fix, both engines | [O] | IN REVIEW | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
 | 2B.2 | α · Ports follow the plate | [O] | NOT STARTED | — |
 | 2B.3 | α · Probe and box sizing | [O] | NOT STARTED | — |
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
@@ -87,3 +87,83 @@ Each step appends one dated subsection here when it has evidence, headed
 every command it ran with the output that proves the row (pass lines, counts, byte or SHA
 comparisons), and says which gates were not run here and why. Entries are append-only; a later
 correction is a new entry.
+
+### 2B.1 — 2026-11-17
+
+Branch `agent/e18/2b.1-port-frame-fix`, from `agent/e17-e18-integration` at `1b864f5`. The pull
+request is opened by the orchestrator after review.
+
+**Step 0, reproduce (before any engine change).** Added `centredImportPortsResolve` to
+`app_state_test.cpp` (spec 2B test 6(a)): the waterblock imported with `meshImport.center = true`,
+auto-proposed ports, Uniform set explicitly, 0.5 mm voxels, a Uniform `simulatePlate` with the
+constant-cp liquid table. On the unfixed code:
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::app_state$' --output-on-failure` →
+  `FAIL: centred import: Uniform solve feeds the channel (no CHANNEL_PORT_* fallback) — CHANNEL_PORT_UNMATCHED CHANNEL_UNFED`.
+  Reproduced.
+
+**After the fix and the bumps.**
+
+- `ctest ... -R 'app::app_state$|plate::label$|plate::singlephase_unit|cryostudio::solver_thread'`
+  → `100% tests passed, 0 tests failed out of 4`. Test 3 (the single-phase stamp check in
+  `solver_thread_test.cpp`, compared with `cryo::E7_SP_ENGINE_VERSION` by name) passes with no
+  edit to that check.
+- Negative control: with `meshMin` forced to (0, 0, 0) in `singlePhase/couple.cpp` only, the
+  same ctest run gave `FAIL: translation: translated run feeds the channel ... CHANNEL_PORT_UNMATCHED`
+  and `FAIL: centred import: Uniform solve feeds the channel ...` (`0% tests passed, 2 tests failed
+  out of 2`). The file was restored and rebuilt before the gates.
+- `npx vitest run` on `label.test.ts`, `plate.test.ts`, `tec/contracts.test.ts`,
+  `singlePhase/couple.test.ts`, `singlePhase/smoke.e2e.test.ts`, `supercritical/smoke.e2e.test.ts`
+  → `Test Files 6 passed (6)`, `Tests 41 passed (41)`.
+
+**Goldens.** Before any code change, `node scripts/generate-goldens.mjs --write --force` wrote
+48 files; they were copied to a scratch directory outside the repo and the tree was restored
+(`git checkout -- validation/golden/expected`, status clean). After the fix and the bumps,
+`npm run goldens:gen` → `Wrote 48 golden(s).` A comparison of each new file against the scratch
+copy, with the three old and new version strings mapped to one token: 0 byte-identical,
+48 version string only, 0 numbers moved. So no number moved because of the fix; every difference
+from the committed win32/node24 files is the platform header, the version strings and the
+platform drift that `goldens:check` already accepted at baseline (31 of 48 through its tolerance
+gate).
+
+Version string only (48), all under `validation/golden/expected/wasm-cpu/`:
+`coupled-cascade-r404a-r1150-chf`, `coupled-loop-infeasible-at-zero`,
+`coupled-singlestage-loopgenerous-junction`, `coupled-singlestage-r290-jet-chf`,
+`coupled-singlestage-r290-jet-fromcycle-chf`, `coupled-sole-source-cascade`,
+`coupled-sole-source-defaultvapor`, `cycle-cascade-r404a-r23-lines`,
+`cycle-single-r134a-seg8-suction`, `cycle-single-r134a-txv-noline`,
+`cycle-single-r290-captube-lines`, `cycle-single-r290-flooded`, `demo1-system`,
+`demo1-workshop-routed`, `demo2-system`, `plate-bath-dryice`, `plate-bath-ln2-overdriven`,
+`plate-bath-ln2-pot`, `plate-bath-novec-closed`, `plate-bath-water-vac`, `plate-e0-a100-contact`,
+`plate-e0-sample-200w`, `plate-e0-solvefor-a100`, `plate-e1-detached-solid`,
+`plate-e1-sample-r134a`, `plate-e1-sample-synthetic`, `plate-e1-solvefor-synthetic`,
+`plate-e8-a100-lidded-ihs`, `plate-e8-aeb-ihs`, `plate-e8-flooded-ihs-r1150`,
+`plate-e8-threadripper-ihs`, `plate-e9-dynpool-pulse`, `plate-e9-gamma-film`,
+`plate-e9-pulse-keyframes`, `plate-e9-step-junction`, `plate-e9-tieback-constant`,
+`plate-flooded-charge`, `plate-flooded-jet-capped-r404a`, `plate-flooded-jet-partialflood-r404a`,
+`plate-flooded-jet-solvefor-chf-r404a`, `plate-flooded-r134a`, `plate-flooded-solvefor-chf-r1150`,
+`plate-sc-sco2-mild`, `plate-sc-sco2`, `plate-sp-waterblock`, `plate-tec-e0`, `plate-tec-flooded`,
+`plate-tec-runaway` (each `.json`).
+
+Numbers moved: none.
+
+All 48 are now minted on linux/node22 and need re-minting on win32/node24 before anything merges
+to main (`node scripts/generate-goldens.mjs --write --force`); listed under "Outstanding for the
+owner" in the kickoff. No hand-authored case, tolerance gate or native module fixture was edited.
+
+**Gates of record.**
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `99% tests passed, 1 tests failed out of 243`, `baseline exception still
+  failing (expected on this platform): plate::adaptive_channels`, `native ctest gate PASSED`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `[763/763] Linking CXX executable apps/cryostudio/cryostudio_design_lower_jet_test.exe`,
+  `wincross compile check PASSED`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 web` → typecheck and
+  lint clean, `Test Files 135 passed (135)`, `Tests 2072 passed (2072)`, `All 48 goldens match. ✓`,
+  `web gates PASSED`. The check compares against the files regenerated here, so it reports no
+  byte differences; against the win32/node24 originals it would be a tolerance gate.
+
+Not run here: GPU gates (no shader or `libs/conduction/src/vk` change), `release.ps1`,
+`run-gpu-gates.ps1` and the `native-msvc` check (owner's Windows machine).
+

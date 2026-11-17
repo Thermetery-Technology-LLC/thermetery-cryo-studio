@@ -51,7 +51,8 @@ import type { VoxelGrid } from '../voxelize';
 import { collectBoundaryFaces } from '../voxelize';
 import { channelGeodesic, type ChannelBins } from './geodesic';
 import { evaluateHField, type ChannelFieldPack, type HFieldResult } from './hField';
-import { classifyVoidsSealed, labelComponents, resolvePorts } from './label';
+import { resolveChannelPorts } from './label';
+import { meshBounds } from '../stl';
 import { marchChannel } from './march';
 import { makeSatInterp } from './satTable';
 import { splitFlow, type SplitResult } from './flowSplit';
@@ -93,7 +94,7 @@ const Q_TOL_REL = 0.01;
 const LADDER_TOL = 1e-5;
 const FINAL_TOL = 1e-6;
 /** E1 (plate per-channel) engine semver — also read by the M10.1 golden ledger. */
-export const E1_ENGINE_VERSION = 'e1-0.2.0';
+export const E1_ENGINE_VERSION = 'e1-0.3.0';
 
 export interface CoupleArgs {
   /** PlateSimInput with `channels` present (caller-checked). */
@@ -190,10 +191,13 @@ export function runCoupledChannels(args: CoupleArgs): CoupleOutcome {
 
   // --- geometry: sealed classification, labels, ports, faces -----------------
   progress(16, 'classifying voids (sealed ports)');
-  const cls = classifyVoidsSealed(grid, spec.inlet, spec.outlet);
+  // E18 2B.1 (spec 2B "Coordinate frame"): ports are plate-local, so resolveChannelPorts shifts
+  // them by the plate mesh's bbox minimum before the seal, label and resolve steps.
+  const resolved = resolveChannelPorts(grid, spec.inlet, spec.outlet, meshBounds(input.mesh).min);
+  const cls = resolved.cls;
   const faces = collectBoundaryFaces(grid, cls, 'internalChannels');
-  const { compId, count } = labelComponents(grid, cls);
-  const ports = resolvePorts(grid, cls, compId, count, spec.inlet, spec.outlet);
+  const { compId, count } = resolved.labeled;
+  const ports = resolved.ports;
   warnings.push(...ports.warnings);
   if (ports.warnings.some((w) => w.severity === 'critical')) return { ok: false, warnings };
   if (ports.fedChannelIds.length === 0) {

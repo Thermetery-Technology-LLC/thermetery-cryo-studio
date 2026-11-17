@@ -143,7 +143,7 @@ void checkSupercriticalAppPath() {
         "app-path channels.phase == supercritical");
   check(hasCode(appResult.warnings, "SC_EXPERIMENTAL"),
         "app-path supercritical result is loudly EXPERIMENTAL (SC_EXPERIMENTAL emitted)");
-  check(appResult.provenance.has_value() && appResult.provenance->engineVersion == "e7-sc-0.1.0",
+  check(appResult.provenance.has_value() && appResult.provenance->engineVersion == std::string(cryo::E7_SC_ENGINE_VERSION),
         "app-path supercritical result stamps the e7-sc provenance");
 
   // --- ENGINE PATH: build the table directly (the golden-test invocation) + simulatePlate --------

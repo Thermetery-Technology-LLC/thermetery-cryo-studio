@@ -13,6 +13,7 @@ import {
   classifyVoidsSealed,
   labelComponents,
   pointInRegion,
+  resolveChannelPorts,
   resolvePorts,
 } from './label';
 
@@ -283,5 +284,60 @@ describe('resolvePorts — determinism', () => {
     expect(Array.from(cls1)).toEqual(Array.from(cls2));
     expect(Array.from(l1.compId)).toEqual(Array.from(l2.compId));
     expect(l1.count).toBe(l2.count);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// E18 2B.1, spec 2B acceptance test 1 (web mirror): ports resolve on an offset grid.
+// A 32×16×8 grid at dx = 2^-10 m (every centre and bound is exact in binary), solid except one
+// enclosed channel along x (i 4..27, j 6..9, k 3..4). Plate-local end-wall boxes reach two cells
+// into the channel at each end. Moving the grid origin to (64dx, 64dx, 16dx), as a centred or
+// offset import does, must not move the result when resolveChannelPorts gets the mesh minimum.
+// ---------------------------------------------------------------------------
+
+describe('resolveChannelPorts — offset grid (E18 2B.1)', () => {
+  const dx = 1 / 1024;
+  function offsetChannelGrid(origin: [number, number, number]): VoxelGrid {
+    const nx = 32;
+    const ny = 16;
+    const nz = 8;
+    const solid = new Uint8Array(nx * ny * nz).fill(1);
+    for (let k = 3; k <= 4; k++)
+      for (let j = 6; j <= 9; j++) for (let i = 4; i <= 27; i++) solid[i + nx * (j + ny * k)] = 0;
+    return { nx, ny, nz, dx, origin, solid };
+  }
+  const inlet: PortRegion = { shape: 'box', min: [2 * dx, 0, 0], max: [6 * dx, 16 * dx, 8 * dx] };
+  const outlet: PortRegion = { shape: 'box', min: [26 * dx, 0, 0], max: [30 * dx, 16 * dx, 8 * dx] };
+  const zero: [number, number, number] = [0, 0, 0];
+  const offset: [number, number, number] = [64 * dx, 64 * dx, 16 * dx];
+
+  it('meshMin (0,0,0) is byte-identical to the unshifted trio', () => {
+    const g = offsetChannelGrid(zero);
+    const r = resolveChannelPorts(g, inlet, outlet, zero);
+    const cls = classifyVoidsSealed(g, inlet, outlet);
+    const { compId, count } = labelComponents(g, cls);
+    const ports = resolvePorts(g, cls, compId, count, inlet, outlet);
+    expect(Array.from(r.cls)).toEqual(Array.from(cls));
+    expect(Array.from(r.labeled.compId)).toEqual(Array.from(compId));
+    expect(r.labeled.count).toBe(count);
+    expect(snapshot(r.ports)).toEqual(snapshot(ports));
+    expect(r.ports.fedChannelIds).toEqual([0]);
+  });
+
+  it('meshMin = origin feeds channel 0 with the mouths of the origin-(0,0,0) run', () => {
+    const ref = resolveChannelPorts(offsetChannelGrid(zero), inlet, outlet, zero);
+    const moved = resolveChannelPorts(offsetChannelGrid(offset), inlet, outlet, offset);
+    expect(moved.ports.fedChannelIds).toEqual([0]);
+    expect(moved.ports.warnings.filter((w) => w.severity === 'critical')).toEqual([]);
+    expect(moved.ports.inletCells[0].length).toBe(ref.ports.inletCells[0].length);
+    expect(moved.ports.outletCells[0].length).toBe(ref.ports.outletCells[0].length);
+    expect(ref.ports.inletCells[0].length).toBeGreaterThan(0);
+    expect(snapshot(moved.ports)).toEqual(snapshot(ref.ports));
+    expect(Array.from(moved.cls)).toEqual(Array.from(ref.cls));
+  });
+
+  it('meshMin = 0 on the offset grid gives CHANNEL_PORT_UNMATCHED (the pre-fix frame)', () => {
+    const r = resolveChannelPorts(offsetChannelGrid(offset), inlet, outlet, zero);
+    expect(r.ports.warnings.map((w) => w.code)).toContain('CHANNEL_PORT_UNMATCHED');
   });
 });

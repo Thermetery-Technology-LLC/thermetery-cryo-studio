@@ -17,6 +17,7 @@ import { runPlateSim } from '../index';
 import { makeBoxMesh } from '../sample';
 import type { PlateSimInput } from '../../types';
 import { provenanceVersionBumped } from '../../validation/caseRunner';
+import { E1_ENGINE_VERSION } from '../channels/couple';
 import { E7_TEC_ENGINE_VERSION } from './version';
 import { TEC_WARNING_CODES } from './warnings';
 
@@ -46,13 +47,13 @@ describe('E7γ.0 TEC contract wiring', () => {
     // Live version on the dedicated key (TEC over an E1/bath base) ⇒ not bumped …
     expect(
       provenanceVersionBumped({
-        result: { provenance: { engineVersion: 'e1-0.2.0', tecEngineVersion: E7_TEC_ENGINE_VERSION } },
+        result: { provenance: { engineVersion: E1_ENGINE_VERSION, tecEngineVersion: E7_TEC_ENGINE_VERSION } },
       }),
     ).toBe(false);
     // … a stale tecEngineVersion IS bumped (so goldens:gen regenerates without --force) …
     expect(
       provenanceVersionBumped({
-        result: { provenance: { engineVersion: 'e1-0.2.0', tecEngineVersion: 'e7-tec-0.0.9' } },
+        result: { provenance: { engineVersion: E1_ENGINE_VERSION, tecEngineVersion: 'e7-tec-0.0.9' } },
       }),
     ).toBe(true);
     // … and the E0-base form where TEC created the block on engineVersion is detected too.

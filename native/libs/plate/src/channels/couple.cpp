@@ -26,6 +26,7 @@
 #include "cryo/plate/channels/geodesic.hpp"
 #include "cryo/plate/channels/hField.hpp"
 #include "cryo/plate/channels/label.hpp"
+#include "cryo/plate/stl.hpp"  // meshBounds — the plate-local port frame (E18 2B.1)
 #include "cryo/plate/channels/march.hpp"
 #include "cryo/plate/channels/satTable.hpp"
 #include "cryo/plate/channels/warnings.hpp"
@@ -121,10 +122,16 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
 
   // --- geometry: sealed classification, labels, ports, faces ---------------------------------
   progress(16, "classifying voids (sealed ports)");
+  // E18 2B.1 (spec 2B "Coordinate frame"): ports are plate-local, so resolveChannelPorts shifts
+  // them by the plate mesh's bbox minimum before the seal, label and resolve steps. The minimum
+  // comes from the mesh, never from grid.origin, which body and IHS layers move.
   // E14/M4: the seal stops at the original plate top, so room air above an upper component
-  // stays VOID_OUTSIDE (absent bound ⇒ the shipped seal).
-  const std::vector<uint8_t> cls =
-      classifyVoidsSealed(grid, spec.inlet, spec.outlet, args.plateTopLayer);
+  // stays VOID_OUTSIDE (absent bound ⇒ the shipped seal). E14/M0 (D-E13-21, fourth breakage):
+  // addedLayers skips the body-augment space in the port-leak scan.
+  ResolveChannelPortsResult resolved =
+      resolveChannelPorts(grid, spec.inlet, spec.outlet, meshBounds(input.mesh).min,
+                          args.addedLayers, args.plateTopLayer);
+  const std::vector<uint8_t>& cls = resolved.cls;
 
   cc::GridView gridView{static_cast<int64_t>(grid.nx), static_cast<int64_t>(grid.ny),
                         static_cast<int64_t>(grid.nz), grid.dx, &grid.solid};
@@ -135,13 +142,9 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
   const cc::BoundaryFaces faces = cc::collectBoundaryFaces(
       gridView, cls, cc::WettedMode::InternalChannels, args.addedLayers, args.loadFaceMask);
 
-  const LabelComponentsResult labeled = labelComponents(grid, cls);
-  const std::vector<int32_t>& compId = labeled.compId;
-  const int32_t count = labeled.count;
-  ResolvePortsResult ports = resolvePorts(grid, cls, compId, count, spec.inlet, spec.outlet,
-                                         // E14/M0 (D-E13-21, fourth breakage): skip the
-                                         // body-augment space in the port-leak scan.
-                                         args.addedLayers, args.plateTopLayer);
+  const std::vector<int32_t>& compId = resolved.labeled.compId;
+  const int32_t count = resolved.labeled.count;
+  ResolvePortsResult& ports = resolved.ports;
   for (auto& w : ports.warnings) warnings.push_back(w);
   for (const auto& w : ports.warnings)
     if (w.severity == cryo::WarningSeverity::Critical) return {false, {}, {}, 0, {}, {}, warnings};
