@@ -46,7 +46,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | P1 | Platform · Curved-section crossing orientation (fixes `plate::adaptive_channels`) | [O] | MERGED (PR #86) | Crossed edges oriented by axial coordinate, and a point-error term added to the convexity tolerance. `plate::adaptive_channels` passes with 3 new swept-duct cases and an L-section refusal case; native gate 243 of 243 with no exception; wincross PASSED. Windows battery still to run (see the P1 entry below). |
 | P2 | Platform · `long double` and epsilon audit | [O] | NOT STARTED | — |
 | P3 | Platform · Linux build and gate documentation | [S] | NOT STARTED | — |
-| P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | NOT STARTED | — |
+| P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | IN REVIEW | `cmake --preset check-mingw-cross` and `cmake --build --preset check-mingw-cross -j 8` build the whole tree (779 of 779 steps, rc 0) with no source change; `dev-linux-gcc` still configures; native gate 246 of 246; wincross PASSED. Compile-only: nothing executed, GCC 13 not 16.1, no MSVC. |
 
 1D.6's run-through is the owner's and the named tester's. An agent fixes the guide from the tester's report, and no agent marks the run-through done.
 
@@ -186,3 +186,18 @@ Mutation families in test 2 (each from a saved baseline, equality checked in bot
 Environment note, not a code defect: the first gate run reported `cryostudio::region_editor_model` failing ("the scan found the header's constants"). That test opens a header through `__FILE__`, and `gates.sh` sets `CCACHE_BASEDIR`, which makes ccache turn `__FILE__` into a path relative to the build directory, so the test could not find the header from ctest's working directory. The object had been rebuilt because `app_state.hpp` changed. Recompiling that one object with `CCACHE_DISABLE=1` made the test pass, and the gate was re-run clean. Any step that changes a header included by `region_editor_model_test` and builds through `gates.sh` on a cold cache can hit the same thing.
 
 Not executed here: nothing in this step is Windows-only; the new code has no `_WIN32` branch, and the cross build compiles it.
+
+### P4 — mingw-w64 cross-compile check in the repo (2026-11-17, branch `agent/e17/p4-mingw-cross-check`, pull request opened by the orchestrator)
+
+Built on `agent/e17-e18-integration`. Changed files: `native/cmake/toolchain-mingw-cross.cmake` (new, adapted from the out-of-repo `/home/jiachengliu/cryo-baseline/toolchain-mingw-cross.cmake`; no path outside the repo; header comment gives the purpose, the Ubuntu package `g++-mingw-w64-x86-64-posix` and the reason for each of the three allowances), `native/CMakePresets.json` (configure and build preset `check-mingw-cross`, no test preset, no existing preset touched), `native/README.md` (new section "Checking the Windows build from Linux"), and this file. No source file, `toolchain-w64devkit.cmake`, `CLAUDE.md` or `AGENTS.md` was edited. `git check-ignore -v native/build/check-mingw-cross` reports `native/.gitignore:2:/build/`, so the new build directory is untracked.
+
+Commands and the lines relied on:
+
+- `cd native && cmake --preset check-mingw-cross -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`: `-- Configuring done (1.6s)`, `-- Build files have been written to: /home/jiachengliu/cryo-wt/lane6/native/build/check-mingw-cross`.
+- `cmake --build --preset check-mingw-cross -j 8` (ccache dir `/home/jiachengliu/.cache/ccache-cryo`), real 2m14s, exit status 0. Last lines: `[777/779] Building CXX object apps/cryostudio/CMakeFiles/cryostudio_design_lower_jet_test.dir/tests/design_lower_jet_test.cpp.obj`, `[778/779] Linking CXX executable apps/cryoparity/cryoparity.exe`, `[779/779] Linking CXX executable apps/cryostudio/cryostudio_design_lower_jet_test.exe`. The step count is 779 here and 763 in the earlier out-of-repo run because the tree has grown since.
+- `cmake --preset dev-linux-gcc ...`: `-- Build files have been written to: .../native/build/dev-linux-gcc` (the existing Linux preset still configures).
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native`, on the committed code (`f8cd3a0`): `native build OK`, `100% tests passed, 0 tests failed out of 246`, `native ctest gate PASSED`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6`: `wincross compile check PASSED` (this wrapper still uses the out-of-repo toolchain file; the in-repo file is exercised by the preset build above).
+- `npm run gates:web`: not run, no file under `src/`, `validation/`, `scripts/` or the package files changed.
+
+Not executed here: the cross-built `.exe` files (cannot run on this host), anything under GCC 16.1 or MSVC. The in-repo preset was run only on Linux aarch64 with Ubuntu's GCC 13.3 mingw-w64; the owner's Windows machine does not need it. `gates.sh` and `wincross.sh` still live outside the repo and are not changed by this step.
