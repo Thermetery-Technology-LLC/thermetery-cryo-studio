@@ -32,14 +32,14 @@ Main at `195252e`, recorded before any E17 or E18 change.
 
 | Step | Scope | Tier | State | Verified evidence |
 | --- | --- | --- | --- | --- |
-| 2B.1 | α · Port frame fix, both engines | [O] | IN REVIEW | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
+| 2B.1 | α · Port frame fix, both engines | [O] | MERGED (PR #89) | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
 | 2B.2 | α · Ports follow the plate | [O] | NOT STARTED | — |
-| 2B.3 | α · Probe and box sizing | [O] | NOT STARTED | — |
+| 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
-| 2C.1 | β · Measurement module | [O] | IN REVIEW | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
-| 2C.2 | β · Uniform integration and codes | [O] | NOT STARTED | — |
+| 2C.1 | β · Measurement module | [O] | MERGED (PR #87) | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
+| 2C.2 | β · Uniform integration and codes | [O] | MERGED (PR #94) | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. Review fixes (`c2320df`): the cap clause no longer prints the saturation sentinel and the Adaptive line is an offer; native gate 245 of 245 and wincross re-run. See the evidence log. |
 | 2C.3 | β · Adaptive integration | [O] | NOT STARTED | — |
 | 2C.4 | β · Headless fixture and e2e | [O] | NOT STARTED | — |
 | 2C.5 | β · Battery, timing, docs | [O] | NOT STARTED | — |
@@ -244,3 +244,283 @@ owner" in the kickoff. No hand-authored case, tolerance gate or native module fi
 Not run here: GPU gates (no shader or `libs/conduction/src/vk` change), `release.ps1`,
 `run-gpu-gates.ps1` and the `native-msvc` check (owner's Windows machine).
 
+### 2B.3 — 2026-11-17
+
+Branch `agent/e18/2b.3-probe-box-sizing`, based on `agent/e17-e18-integration` at `32c63f8`. No
+pull request yet: the orchestrator opens it after review.
+
+Change-table rows this step owns, worked out from build step 3 ("portBoxFromFacePick with
+app::plate_geometry cases"), the kickoff line and the "Picking" section, written down before any
+edit:
+
+- `native/libs/app/include/cryo/app/plate_geometry.hpp` — declare `portBoxFromFacePick` and
+  `PortPickResult`.
+- `native/libs/app/src/plate_geometry.cpp` — implement the inward probe and box sizing.
+- `native/libs/app/tests/plate_geometry_test.cpp` — probe cases on the waterblock mesh (acceptance
+  test 5).
+- `native/libs/app/CMakeLists.txt` — link `app_plate_geometry_test` to `cryo_plate`
+  (`generateWaterblockMesh`).
+
+Left untouched as other steps' rows: `carryPortsWithDatum` and the trigger table (2B.2), the
+viewport tools, `portClickRefusal`, `portCommit` and the overlay (2B.4), the port checks, the
+Adaptive verdict and the Channels card (2B.5), and the web warning, docs and `CLAUDE.md` lines
+(2B.6). The refusals that need the CAD plan (tilted face, source-body owner, IHS slab, overlap with
+the other port) belong to `portClickRefusal` in 2B.4; this step supplies the two the probe itself
+decides ("no void under the point", "a void reaching the opposite face") plus the risk table's
+"geometry unreadable here" for odd crossing parity.
+
+Built: `cryo::app::portBoxFromFacePick(mesh, bounds, face, point, w, h)` returning
+`PortPickResult` (plate-local `std::optional<cryo::PortBox> box`, a `PortPickRefusal` code and its
+one-line `reason`, the merged crossing depths, and the void interval and depth), plus
+`portPickRefusalText` and `kPortProbeMergeM = 1e-7`. `bounds` is the
+`std::array<std::array<double, 3>, 2>` the viewport geometry already carries, `face` is
+`cryo::LoadFaceDir`, and `w` and `h` run along the face's two in-plane axes in ascending world
+order (D-E14-7), as `placementGesture` already measures them. The probe projects each triangle on
+the face plane and tests the axis-aligned ray with 2-D barycentric weights (inclusive down to
+`-10^{-9}`), so a ray through a shared edge is caught and the merge folds the duplicates. The box
+depth is `a + \min\left(\frac{b-a}{2}, \frac{\min(w,h)}{2}\right)` from the face plane. Probe
+refusals: `NoCavity` "No cavity under this point. Pick a face over a channel.", `ThroughPlate` "The
+cavity under this point runs through the plate. Pick a closed channel.", `Unreadable` "Geometry
+unreadable here. Pick a nearby point." (odd crossing count), `InvalidPick` "Pick a point on a plate
+face." (non-finite or non-positive input, degenerate bounds, point off the bbox in the face plane).
+
+Commands and the lines relied on:
+
+- `ninja -C native/build/dev-linux-gcc -j 8` (CMake re-ran for the `CMakeLists.txt` edit): clean
+  build under `-Wall -Wextra -Werror`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::plate_geometry' --output-on-failure` →
+  `1/1 Test #157: app::plate_geometry ... Passed`, `100% tests passed, 0 tests failed out of 1`.
+  The spec's five picks: +z at (5, 10) mm → box x 2.5-7.5, y 7.5-12.5, z 4-8 mm; -x at (y 10, z 4)
+  → x 0-4.5 mm; +z at y = 1 → `NoCavity`; -z at (5, 10) → z 0-4 mm; a slab with a through slot →
+  `ThroughPlate`; all to `\pm 10^{-9}` m. Added cases: an open bore (blind pocket) anchors at the
+  mouth (void [0, 4] mm, box z 6-8 mm); a 2 mm footprint caps the depth (z 5-8 mm); a 30 mm
+  footprint is trimmed to the bbox (x 0-20 mm); the waterblock without its bottom face refuses
+  `Unreadable` with 3 crossings; invalid picks refuse; a centred, lifted copy
+  (`translateMesh` by (-30, -10, 3) mm) gives the same plate-local box to `10^{-8}` m (f32 store
+  rounding); and inlet (5, 10) and outlet (55, 10) boxes probed on either copy feed
+  `fedChannelIds == {0}` with no critical warning through `resolveChannelPorts` on the 0.5 mm
+  voxelization.
+- Negative control: with the crossing merge removed and the depth cap replaced by
+  `a + \frac{b-a}{2}`, the test binary printed `FAIL: probe -x (y 10, z 4): box x 0-4.5 mm ...
+  max(29.999999 ...)`, `FAIL: probe +z down an open bore ... no box` and `FAIL: probe +z, 2 mm
+  footprint ...` (exit 1). The file was restored and the test passed again before the commit.
+
+**Gates of record** (on the committed code, `91991d7`):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`, `native ctest gate PASSED`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `[211/211] Linking CXX executable apps/cryostudio/cryostudio_design_lower_bath_test.exe`,
+  `wincross compile check PASSED`.
+
+Not run: `npm run gates:web` (no change under `src/`, `validation/`, `scripts/` or the package
+files); GPU gates (no shader or `libs/conduction/src/vk` change); `release.ps1`,
+`run-gpu-gates.ps1` and the `native-msvc` check (owner's Windows machine). Not verified here: probe
+robustness on real STEP-derived meshes (the spec's own "Not verified" item); the viewport call site
+is 2B.4's. No [F]-owned contract header changed, so no E18-F1 row. `plate_geometry.hpp` calls
+itself an "[F]-OWNED CONTRACT (E3/N7.0)" in its banner, but the kickoff's E18-F1 lists only
+`app_state.hpp`, `graph_types.hpp` and `types.hpp`, and the spec's change table assigns this
+declaration to 2B; recorded for the [F] review.
+
+**Review fix, 2026-11-17** (`be39c2e`, on top of `19e3b36`). The reviewer approved with one
+should_fix: a pick accepted within `10^{-7}` m outside the bbox cast its ray through the unclamped
+point, so a double pick on the plate's outer edge (x = 60 mm on the waterblock, a few nm past the
+f32 mesh extent) met no triangle and was refused `ThroughPlate`. Changes:
+
+- `plate_geometry.cpp`: the ray now runs through the pick point clamped into the bbox on the two
+  in-plane axes; the footprint is still centred on the unclamped point and clamped on its own.
+- Zero crossings still refuse `ThroughPlate`, not `NoCavity`: the spec's through-slot pick in
+  acceptance test 5 is exactly that case (hole walls parallel to the ray are skipped, the top and
+  bottom faces are cut away, so the ray meets no surface). The code comment now says so.
+- `plate_geometry.hpp`: the 2B.3 block comment says the probe is native-only with no `geometry.ts`
+  counterpart (D-E18-8). Comment only; no declaration changed.
+- `plate_geometry_test.cpp`: +z picks at (60, 10), (5, 20) and (60, 20) mm on the waterblock, each
+  first checked to lie past the f32 bbox max, give crossings [0, 8] mm and refuse `NoCavity`.
+  Negative control: with the ray left unclamped all three cases print `FAIL: probe +z on the bbox
+  max edge ... The cavity under this point runs through the plate.` (exit 1); restored, the test
+  passes.
+
+The reviewer's note on recessed faces (a single ray from the bbox plane sees the air above a
+stepped face as an open bore) follows the spec's Picking text and is left to 2B.4 and the 2B.5
+leak check, as the review says.
+
+**Gates of record** (on `be39c2e`):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`, `native ctest gate PASSED (log:
+  .gate-logs/native-ctest-20261117-065040.log)`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `wincross compile check PASSED`.
+
+### 2C.2 — 2026-11-17
+
+Branch `agent/e18/2c.2-uniform-integration`, based on `agent/e17-e18-integration` at `32c63f8`. No
+pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step** (written before any edit). The spec lists changes by
+file; step 2 ("preparePlate call, registry and registry test, compareWarningSets filter and
+golden_support_test, sheet-plate and samplePlate cases") owns these rows, plus the items carried
+from 2C.1 and its review:
+
+- `native/libs/plate/include/cryo/plate/thin_features.hpp` and `native/libs/plate/src/thin_features.cpp`
+  (modify): the "message text" and "budget" parts the 2C.1 entry deferred, namely the three code
+  names, the Uniform warning text (thinnest group, kind, `t`, location in mm, `h`, recommendation,
+  count of others; the total-cell cap and the Adaptive offer) and THIN_FEATURE_CHECK_SKIPPED; plus
+  the 2C.1 review carry-over that makes the BVH leaf padding cover the ray test's barycentric slack.
+- `native/libs/plate/tests/thin_features_test.cpp` (modify): acceptance test 3 through
+  `simprep::preparePlate` (fin at 1, 0.3 and 0.15 mm, the 0.4 mm sheet refusal, samplePlate at 2 and
+  1 mm), and the 2C.1 review carry-over: a tie-rule test through the public interface (one mesh
+  measured twice, triangle order permuted so the BVH differs, probes hitting shared edges and
+  vertices, hit indices mapped back).
+- `native/libs/plate/src/simulate_prep.hpp` (modify): measure and classify between the `vox.ok`
+  check and the NO_SOLID_VOXELS guard; push the warnings into `prep.warnings`.
+- `native/libs/core/src/warnings_registry.cpp` and `native/tests/warnings_registry_test.cpp`
+  (modify): the three codes and severities; acceptance test 8.
+- `native/tests/support/golden.cpp` and `native/tests/golden_support_test.cpp` (modify): the
+  `compareWarningSets` filter; acceptance test 6 (filter cases).
+
+Not this step: `adaptive_plate.{hpp,cpp}`, `adaptive_plate_test`, `adaptive_rebind_test`,
+`solver_thread_test` (2C.3); the fixtures, `plate_e2e_thin.cmake` and its CMake registration (2C.4);
+`docs/PLAN-v2.md` and `docs/RELEASE-NOTES.md` (2C.5). `native/libs/plate/CMakeLists.txt` and
+`voxel_advisor.cpp` were done in 2C.1 and need no change here.
+
+**Built.** `thin_features.hpp` gains the three code names (`kThinFeatureLostCode`,
+`kThinFeatureUnresolvedCode`, `kThinFeatureCheckSkippedCode`) and
+`uniformThinFeatureWarnings(const PlateSimInput&, const ThinFeatureMeasurement&, const std::vector<ThinFeatureGroup>&)`,
+implemented in `thin_features.cpp`: CHECK_SKIPPED (Info) alone when the budget ran out, else at
+most one LOST and one UNRESOLVED (Warning), each naming the thinnest group of its outcome (kind,
+`t`, location in mm, `h`, the recommendation `\mathrm{floor_{2sf}}\left(\frac{t + \epsilon}{2}\right)`, the
+count of others). When `voxelGridEstimate` over the mesh bounding box at the recommendation exceeds
+the total cell cap (`maxTotalCells`, else `MAX_TOTAL_CELLS`), the text names the cap and offers
+Adaptive only when `adaptivePlateCapabilityIssue` is null. `preparePlate` measures and classifies
+against `vox.grid` between the `vox.ok` check and the NO_SOLID_VOXELS guard. The registry carries
+`THIN_FEATURE_LOST {Warning}`, `THIN_FEATURE_UNRESOLVED {Warning}`, `THIN_FEATURE_CHECK_SKIPPED {Info}`
+beside IHS_THIN_GRID. `compareWarningSets` drops an actual entry whose code starts with
+`THIN_FEATURE_` when the expected side has no entry with that code, and nothing else. From the 2C.1
+review: the BVH box padding is now `(4 \cdot 10^{-9} + 10^{-9})\,\mathrm{span}`
+(`kBvhPadSpanFraction = 4 * kBarycentricSlack + 1e-9`), which covers the
+`2 \cdot \mathrm{slack} \cdot \mathrm{span}` an accepted hit can lie outside its triangle's bounds,
+and `testTieRulePermutation` measures a 12 x 12 x 0.4 mm slab twice, the second time with its faces
+reordered (sides, top, bottom; each face keeps its own order, so every tie set keeps its relative
+index order). All 32 bottom probes hit a vertex shared by six top triangles and 96 of the 288 top
+probes hit a shared bottom edge (both counts asserted); the two traversals spend different triangle-test counts (different BVH); the
+328 probes compare equal after mapping indices back.
+
+Messages as the test prints them:
+
+- fin at 1 mm: `Thin wall lost by the voxel grid: a 0.4 mm wall at (10, 13.33, 5) mm is mostly missing from the voxel grid at a voxel size of 1 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
+- fin at 0.3 mm: `Thin wall under-resolved: a 0.4 mm wall at (10, 13.33, 5) mm spans fewer than 2 voxels at a voxel size of 0.3 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
+- sheet at 1 mm (refusal, before NO_SOLID_VOXELS): `Thin wall lost by the voxel grid: a 0.4 mm wall at (6.667, 13.33, 0.2) mm is mostly missing from the voxel grid at a voxel size of 1 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
+- samplePlate at 2 mm: `Thin wall under-resolved: a 2 mm wall at (1, 7.333, 3.333) mm spans fewer than 2 voxels at a voxel size of 2 mm. A voxel size of 1 mm or finer resolves it (2 cells across).`
+- fin at 1 mm under a 5000-cell cap: `... That voxel size needs 450000 grid cells, over the total cell cap of 5000. Adaptive meshing with a minimum cell size of 0.2 mm refines only near the feature.`
+- a 0.02 mm gap across a 100 x 100 x 5 mm plate at 1 mm (the 0.01 mm recommendation saturates
+  `voxelGridEstimate`): `... That voxel size needs more grid cells than the solver supports, over the total cell cap of 2500000. Adaptive meshing with a minimum cell size of 0.01 mm refines only near the feature.`
+
+(Text as of `c2320df`; the review fixes below changed the Lost wording and the cap clause.)
+
+Commands and the lines relied on (code commit `767586a`):
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: clean build under `-Wall -Wextra -Werror` (no new file,
+  so CMake was not re-run).
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features|golden_support|warnings_registry' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 3`; the test prints the messages above and
+  `plate::thin_features: all checks passed`. Test 3: fin at 1 mm exactly one THIN_FEATURE_LOST
+  naming `0.2 mm`, the `0.4 mm wall` and `at (10, `, no refusal; 0.3 mm exactly one UNRESOLVED;
+  0.15 mm none; the sheet refusal holds NO_SOLID_VOXELS (still last) and THIN_FEATURE_LOST with
+  `0.4 mm wall` and `0.2 mm`; samplePlate one UNRESOLVED at 2 mm and none at 1 mm. Test 6 filter
+  cases: an unexpected THIN_FEATURE_UNRESOLVED is dropped, a non-thin extra (`MESH_PARITY/warning`)
+  still fails, an expected THIN_FEATURE_LOST still reports missing (also when another thin code is
+  present), a near-miss prefix is not dropped. Test 8: the three pairs register and
+  THIN_FEATURE_LOST at Critical is rejected.
+- Negative control, tie rule (temporary edit, restored): choosing the first tied candidate visited
+  instead of the smallest index gave `FAIL: tie: permuted triangle order gives the same probes`
+  and `first differing probe — source 6 hit 52 vs 51`. A second control with zero BVH padding still
+  passes: on these meshes rounding never puts a hit outside its box, so the padding change is the
+  guarantee the `nearest()` comment states, not a fix for an observed miss.
+- Negative control, filter (temporary edit, restored): with the filter disabled,
+  `plate::tec_golden_test`, `plate::flooded_coolprop`, `coupled::coupled_golden` and
+  `cpu::golden_support_test` fail; `plate::system`, `plate::solvefor`, `coupled::plate_loop` and
+  `coupled::plate_loop_split` pass.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native` on `767586a`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`,
+  `Total Test time (real) =  72.68 sec`, `native ctest gate PASSED`. Its log shows
+  `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `plate::flooded_coolprop`,
+  `app::voxel_advisor`, `cryostudio::plate_e2e_import`, `plate::thin_features`,
+  `cpu::golden_support_test` and `cpu::warnings_registry_test` `Passed`. No test or expected file
+  was edited apart from this step's own tests.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` on `767586a`:
+  `wincross compile check PASSED`; its log shows `warnings_registry.cpp.obj`, `golden.cpp.obj`,
+  `golden_support_test.cpp.obj`, `thin_features.cpp.obj`, `simulate.cpp.obj` and
+  `plate_thin_features_test.exe` built.
+
+**Which existing tests now see the warnings.** A temporary stderr trace in `preparePlate` (removed,
+not committed) over the whole battery, GPU-labelled tests included, found THIN_FEATURE_* entries in:
+`plate::thin_features`, `plate::transient` (UNRESOLVED, 2 mm), `plate::solvefor` (UNRESOLVED, 2 mm),
+`plate::tec_golden_test` (UNRESOLVED, 2 mm), `plate::flooded_coolprop` (UNRESOLVED, 3 mm),
+`plate::jet_seam` and `plate::component_body` (UNRESOLVED, 1 mm), `coupled::coupled`,
+`coupled::coupled_parallel` and `coupled::coupled_golden` (UNRESOLVED and LOST, 3 mm),
+`cryostudio::solver_thread`, `cryostudio::transient_golden`, `cryostudio::design_presets`,
+`cryostudio::plate_e2e_import` (LOST and UNRESOLVED, 1 mm, the `cpu-evap.stl` import) and
+`gpu::plate_component_body_parity`. All pass unedited: the web-golden comparisons go through the
+filter, and the rest assert by code or compare a run with a rerun. Stored native goldens, fixtures
+and expected files: none changed (`git status` clean after the battery). Byte-compared dumps whose
+content now differs from before this step: `cryostudio::plate_e2e_import`'s two canonical dumps
+(run against rerun, both carry the new entries, still byte-identical); the spec predicts this
+(native byte gates compare a run with a rerun). `plate::system` and `app::voxel_advisor` see no
+thin warning at all.
+
+Re-run after `fa94e32` (the tie-rule test now asserts the exact 96 edge hits instead of a lower
+bound of 16; no other change):
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 1`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native` on `fa94e32`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`,
+  `Total Test time (real) =  62.54 sec`, `native ctest gate PASSED`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` on `fa94e32`:
+  `wincross compile check PASSED`.
+
+Review fixes, code commit `c2320df` (verdict approve; two should_fix items in the warning text):
+
+- The cap clause printed `voxelGridEstimate`'s saturation sentinel as a count (`needs 2147483648
+  grid cells` on `cryostudio::plate_e2e_import`). When `est.total > MAX_STRUCTURAL_CELLS` it now
+  says `needs more grid cells than the solver supports`. New case in `testUniformWarningText`: a
+  0.02 mm gap across a 100 x 100 x 5 mm plate (estimate at 0.01 mm asserted to saturate) warns
+  once, recommends `0.01 mm`, says `more grid cells than the solver supports` and contains neither
+  `2147483648` nor `2147483647`; the 5000-cell cap case now asserts `needs 450000 grid cells, over`.
+- The Adaptive offer promised a resolution "within the cap" that nothing checks. It now reads
+  `Adaptive meshing with a minimum cell size of X mm refines only near the feature.`; the
+  `cap: the line offers Adaptive` check matches the new text (the edit the review asked for), and
+  a new check rejects `within the cap`.
+- Review note taken: a Lost wall now `is mostly missing from the voxel grid` and a Lost gap
+  `is mostly filled solid`, matching the over-half-of-midpoints rule.
+- Review notes recorded, not changed here: `mmText`'s `%g` exponent form for residues near zero
+  (cosmetic, deterministic); the cap clause checks only the total cap, not `maxSolidCells` or grid
+  augmentation (the spec words it as the total cap; for 2C.5 or later); `golden.hpp`'s doc comment
+  does not mention the THIN_FEATURE_* filter (`golden.hpp` is not in the change table; for 2C.5);
+  a grazing hit whose `s` carries a large rounding error can still make pruning layout-dependent
+  (rare corner); the measurement's per-`preparePlate` cost and the `cpu-evap.stl` false-alarm
+  count (59 LOST gaps, 3 UNRESOLVED walls) are 2C.5's, for D-E18-4.
+
+Commands and the lines relied on:
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features' -V`:
+  `plate::thin_features: all checks passed`, `100% tests passed, 0 tests failed out of 1`.
+- `cryostudio::plate_e2e_import`'s dump after the battery: the LOST line ends `That voxel size needs
+  more grid cells than the solver supports, over the total cell cap of 2500000. Adaptive meshing
+  with a minimum cell size of 0.0092 mm refines only near the feature.`
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native` on `c2320df`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`,
+  `Total Test time (real) =  61.99 sec`, `native ctest gate PASSED`
+  (log `native-ctest-20261117-070410.log`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` on `c2320df`:
+  `wincross compile check PASSED` (log `wincross-20261117-070519.log`).
+- No stored golden, fixture or expected file changed.
+
+The last commit on the branch is this docs-only evidence commit.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed; the web engine does not get this feature). Not built in this step: Adaptive integration,
+the headless fixture and e2e, the PLAN-v2 amendment and release note (2C.3 to 2C.5). The timing of
+the extra measurement inside repeated `preparePlate` calls (solve-for, coupled searches) and the
+false-alarm count on `cpu-evap.stl` are 2C.5's.

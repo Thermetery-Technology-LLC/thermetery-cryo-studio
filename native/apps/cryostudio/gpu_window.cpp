@@ -109,6 +109,7 @@ std::unique_ptr<GpuWindow> GpuWindow::create(int width, int height, const char* 
     reason = "glfwCreateWindow failed";
     return nullptr;
   }
+  w->title_ = title != nullptr ? title : "";
 
   // ---- instance: GLFW-required extensions + surface/win32 ----------------------------------
   uint32_t nGlfwExt = 0;
@@ -273,6 +274,16 @@ void GpuWindow::createOrResizeSwapchain(int fbWidth, int fbHeight) {
 bool GpuWindow::shouldClose() const {
   return glfwWindowShouldClose(glfwWindow_) == GLFW_TRUE;
 }
+
+void GpuWindow::setTitle(const std::string& title) {
+  if (title == title_) return;
+  glfwSetWindowTitle(glfwWindow_, title.c_str());
+  title_ = title;
+}
+
+void GpuWindow::cancelClose() { glfwSetWindowShouldClose(glfwWindow_, GLFW_FALSE); }
+
+void GpuWindow::requestClose() { glfwSetWindowShouldClose(glfwWindow_, GLFW_TRUE); }
 
 GpuWindow::~GpuWindow() {
   if (device_ != VK_NULL_HANDLE) {

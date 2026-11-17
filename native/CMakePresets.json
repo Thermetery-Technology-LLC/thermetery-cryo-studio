@@ -71,6 +71,21 @@
         "CRYO_GLSLANG": "OFF",
         "CRYO_BUILD_COOLPROP": "ON"
       }
+    },
+    {
+      "name": "check-mingw-cross",
+      "displayName": "Linux to Windows cross check (mingw-w64 GCC, Ninja, Release, CoolProp ON)",
+      "description": "Compile-and-link check of the Windows side from a Linux host with Ubuntu's x86_64-w64-mingw32 GCC (package g++-mingw-w64-x86-64-posix). Nothing is executed and there is no test preset. GCC 13, not the w64devkit GCC 16.1, and no MSVC. Same cache variables as dev-linux-gcc.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/check-mingw-cross",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-mingw-cross.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CRYO_BUILD_GPU": "ON",
+        "CRYO_BUILD_TESTS": "ON",
+        "CRYO_GLSLANG": "OFF",
+        "CRYO_BUILD_COOLPROP": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -79,7 +94,8 @@
     { "name": "dev-w64devkit-debug", "configurePreset": "dev-w64devkit-debug" },
     { "name": "ci-msvc",             "configurePreset": "ci-msvc" },
     { "name": "ci-gcc",              "configurePreset": "ci-gcc" },
-    { "name": "dev-linux-gcc",       "configurePreset": "dev-linux-gcc" }
+    { "name": "dev-linux-gcc",       "configurePreset": "dev-linux-gcc" },
+    { "name": "check-mingw-cross",   "configurePreset": "check-mingw-cross" }
   ],
   "testPresets": [
     {

@@ -6,12 +6,19 @@
 // ============================================================================================
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
 
 #include "cryo/app/plate_geometry.hpp"
+#include "cryo/plate/channels/label.hpp"  // resolveChannelPorts — E18 2B.3 probe-feeds case
+#include "cryo/plate/sample.hpp"          // generateWaterblockMesh — E18 2B.3 probe cases
+#include "cryo/plate/stl.hpp"             // meshBounds, translateMesh
+#include "cryo/plate/voxelize.hpp"
 #include "cryo/types.hpp"
 #include "golden.hpp"
 
@@ -32,6 +39,70 @@ bool closeTo(double actual, double expected, int digits) {
 }
 
 bool finiteVal(double v) { return std::isfinite(v); }
+
+// ---- E18 2B.3 probe fixtures ------------------------------------------------------------------
+
+using Bounds = std::array<std::array<double, 3>, 2>;
+using P3 = std::array<double, 3>;
+
+Bounds boundsOf(const cryo::TriangleMesh& m) {
+  const cryo::plate::MeshBounds b = cryo::plate::meshBounds(m);
+  return Bounds{b.min, b.max};
+}
+
+void quadInto(std::vector<float>& t, const P3& a, const P3& b, const P3& c, const P3& d) {
+  for (const P3* v : {&a, &b, &c, &a, &c, &d})
+    for (double x : *v) t.push_back(static_cast<float>(x));
+}
+
+// An X×Y×Z slab with a rectangular hole [hx0,hx1]×[hy0,hy1] cut down from the top face to
+// zFloor. zFloor = 0 makes a through slot (the bottom face gets the same hole); zFloor > 0 makes
+// a blind pocket open at the top (an "open bore" with a floor).
+cryo::TriangleMesh slabWithHole(double X, double Y, double Z, double hx0, double hx1, double hy0,
+                                double hy1, double zFloor) {
+  std::vector<float> t;
+  // outer walls
+  quadInto(t, {0, 0, 0}, {X, 0, 0}, {X, 0, Z}, {0, 0, Z});
+  quadInto(t, {0, Y, 0}, {0, Y, Z}, {X, Y, Z}, {X, Y, 0});
+  quadInto(t, {0, 0, 0}, {0, 0, Z}, {0, Y, Z}, {0, Y, 0});
+  quadInto(t, {X, 0, 0}, {X, Y, 0}, {X, Y, Z}, {X, 0, Z});
+  // a horizontal face at height z with the hole cut out of it
+  const auto ring = [&](double z) {
+    quadInto(t, {0, 0, z}, {X, 0, z}, {X, hy0, z}, {0, hy0, z});
+    quadInto(t, {0, hy1, z}, {X, hy1, z}, {X, Y, z}, {0, Y, z});
+    quadInto(t, {0, hy0, z}, {hx0, hy0, z}, {hx0, hy1, z}, {0, hy1, z});
+    quadInto(t, {hx1, hy0, z}, {X, hy0, z}, {X, hy1, z}, {hx1, hy1, z});
+  };
+  ring(Z);
+  if (zFloor > 0) {
+    quadInto(t, {0, 0, 0}, {0, Y, 0}, {X, Y, 0}, {X, 0, 0});              // full bottom
+    quadInto(t, {hx0, hy0, zFloor}, {hx1, hy0, zFloor}, {hx1, hy1, zFloor},
+             {hx0, hy1, zFloor});                                          // pocket floor
+  } else {
+    ring(0);
+  }
+  // hole walls from zFloor up to the top
+  quadInto(t, {hx0, hy0, zFloor}, {hx1, hy0, zFloor}, {hx1, hy0, Z}, {hx0, hy0, Z});
+  quadInto(t, {hx0, hy1, zFloor}, {hx0, hy1, Z}, {hx1, hy1, Z}, {hx1, hy1, zFloor});
+  quadInto(t, {hx0, hy0, zFloor}, {hx0, hy0, Z}, {hx0, hy1, Z}, {hx0, hy1, zFloor});
+  quadInto(t, {hx1, hy0, zFloor}, {hx1, hy1, zFloor}, {hx1, hy1, Z}, {hx1, hy0, Z});
+  return cryo::TriangleMesh{std::move(t)};
+}
+
+bool boxNear(const PortBox& b, const P3& mn, const P3& mx, double tol) {
+  for (std::size_t i = 0; i < 3; ++i)
+    if (!(std::abs(b.min[i] - mn[i]) <= tol) || !(std::abs(b.max[i] - mx[i]) <= tol)) return false;
+  return true;
+}
+
+std::string boxText(const std::optional<PortBox>& b) {
+  if (!b) return "no box";
+  std::string s = "min(";
+  for (double v : b->min) s += std::to_string(v * 1e3) + " ";
+  s += ") max(";
+  for (double v : b->max) s += std::to_string(v * 1e3) + " ";
+  return s + ") mm";
+}
 
 }  // namespace
 
@@ -388,6 +459,176 @@ int main() {
     // Rendered AABB = { x: 10, y: 60 − 10 = 50, w: 0.1, d: 0.1 }; band grazes only via min extent.
     check(marqueeHits(RectXYWD{10.05, 49, 2, 2}, hair, 60).size() == 1,
           "marqueeHits: hairline source selectable via 0.1 mm min visual extent");
+  }
+
+  // ============================================================================
+  // E18 2B.3 — portBoxFromFacePick (spec 2B acceptance test 5, "Probe builds the expected box")
+  // Waterblock 60×20×8 mm, channel x 2-58, y 7.5-12.5, z 2-6 mm; 5 mm footprint; ±1e-9 m.
+  // ============================================================================
+  {
+    using cryo::LoadFaceDir;
+    constexpr double mm = 1e-3;
+    constexpr double tol = 1e-9;
+    const cryo::TriangleMesh wb = cryo::plate::generateWaterblockMesh(
+        60 * mm, 20 * mm, 8 * mm, 5 * mm, 2 * mm, 58 * mm, 2 * mm, 6 * mm);
+    const Bounds wbB = boundsOf(wb);
+    const double fp = 5 * mm;
+
+    // +z at (5, 10): lid 8→6 mm, void 6→2 mm ⇒ depth 2 + min(2, 2.5) = 4 mm ⇒ z 4-8 mm.
+    const PortPickResult top =
+        portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ, {5 * mm, 10 * mm, 8 * mm}, fp, fp);
+    check(top.box.has_value() && top.refusal == PortPickRefusal::None && top.reason.empty() &&
+              boxNear(*top.box, {2.5 * mm, 7.5 * mm, 4 * mm}, {7.5 * mm, 12.5 * mm, 8 * mm}, tol),
+          "probe +z (5,10): box x 2.5-7.5, y 7.5-12.5, z 4-8 mm", boxText(top.box));
+    check(top.crossings.size() == 4 && std::abs(top.voidStart - 2 * mm) <= tol &&
+              std::abs(top.voidEnd - 6 * mm) <= tol && std::abs(top.depth - 4 * mm) <= tol,
+          "probe +z (5,10): four crossings, void [2, 6] mm below the face, depth 4 mm");
+
+    // -x at (y 10, z 4): wall 0→2 mm, void 2→58 mm ⇒ depth 2 + min(28, 2.5) = 4.5 mm. The ray
+    // passes through the diagonal of the outer -x quad and of the channel end-wall quads, where
+    // one or both triangles may report the hit; either way it must read as 4 crossings.
+    const PortPickResult side =
+        portBoxFromFacePick(wb, wbB, LoadFaceDir::NegX, {0, 10 * mm, 4 * mm}, fp, fp);
+    check(side.box.has_value() &&
+              boxNear(*side.box, {0, 7.5 * mm, 1.5 * mm}, {4.5 * mm, 12.5 * mm, 6.5 * mm}, tol),
+          "probe -x (y 10, z 4): box x 0-4.5 mm (y 7.5-12.5, z 1.5-6.5)", boxText(side.box));
+    check(side.crossings.size() == 4,
+          "probe -x: crossings on quad diagonals read as 4 (0, 2, 58, 60 mm)");
+
+    // +z at y = 1: solid all the way down ⇒ refused "no cavity".
+    const PortPickResult noCav =
+        portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ, {5 * mm, 1 * mm, 8 * mm}, fp, fp);
+    check(!noCav.box && noCav.refusal == PortPickRefusal::NoCavity &&
+              noCav.reason == "No cavity under this point. Pick a face over a channel.",
+          "probe +z at y = 1: refused no cavity", noCav.reason);
+
+    // -z at (5, 10): floor 0→2 mm, void 2→6 mm ⇒ depth 4 mm ⇒ z 0-4 mm.
+    const PortPickResult bottom =
+        portBoxFromFacePick(wb, wbB, LoadFaceDir::NegZ, {5 * mm, 10 * mm, 0}, fp, fp);
+    check(bottom.box.has_value() &&
+              boxNear(*bottom.box, {2.5 * mm, 7.5 * mm, 0}, {7.5 * mm, 12.5 * mm, 4 * mm}, tol),
+          "probe -z (5,10): box z 0-4 mm", boxText(bottom.box));
+
+    // A mesh with a through slot (x 20-40, y 7.5-12.5, open top and bottom) ⇒ refused
+    // "through the plate".
+    const cryo::TriangleMesh slot =
+        slabWithHole(60 * mm, 20 * mm, 8 * mm, 20 * mm, 40 * mm, 7.5 * mm, 12.5 * mm, 0);
+    const PortPickResult through = portBoxFromFacePick(slot, boundsOf(slot), LoadFaceDir::PosZ,
+                                                       {30 * mm, 10 * mm, 8 * mm}, fp, fp);
+    check(!through.box && through.refusal == PortPickRefusal::ThroughPlate &&
+              through.reason ==
+                  "The cavity under this point runs through the plate. Pick a closed channel.",
+          "probe +z over a through slot: refused through the plate", through.reason);
+    // The same slot probed from -z: the first void reaches the far (+z) face, so it refuses too.
+    const PortPickResult throughBelow = portBoxFromFacePick(
+        slot, boundsOf(slot), LoadFaceDir::NegZ, {30 * mm, 10 * mm, 0}, fp, fp);
+    check(throughBelow.refusal == PortPickRefusal::ThroughPlate,
+          "probe -z under a through slot: refused through the plate");
+
+    // ---- beyond the five spec picks: the rest of the sizing rule ----
+
+    // Open bore: a blind pocket (x 20-40, y 7.5-12.5, z 4-8 mm, open at the top). The probe starts
+    // on the bbox plane, so a click down the bore anchors at the mouth: void [0, 4] mm, depth
+    // 0 + min(2, 2.5) = 2 mm ⇒ z 6-8 mm. The ray runs through the pocket floor's quad diagonal
+    // ((20, 7.5)-(40, 12.5) mm), so both of its triangles report the hit and the merge must fold
+    // them into one crossing or parity breaks (the no-merge negative control fails here).
+    const cryo::TriangleMesh pocket =
+        slabWithHole(60 * mm, 20 * mm, 8 * mm, 20 * mm, 40 * mm, 7.5 * mm, 12.5 * mm, 4 * mm);
+    const PortPickResult bore = portBoxFromFacePick(pocket, boundsOf(pocket), LoadFaceDir::PosZ,
+                                                    {30 * mm, 10 * mm, 4 * mm}, fp, fp);
+    check(bore.box.has_value() && bore.crossings.size() == 2 && std::abs(bore.voidStart) <= tol &&
+              std::abs(bore.voidEnd - 4 * mm) <= tol &&
+              boxNear(*bore.box, {27.5 * mm, 7.5 * mm, 6 * mm}, {32.5 * mm, 12.5 * mm, 8 * mm}, tol),
+          "probe +z down an open bore: box anchored at the mouth, z 6-8 mm", boxText(bore.box));
+
+    // Depth cap from the footprint: a 2 mm footprint reaches 2 + min(2, 1) = 3 mm ⇒ z 5-8 mm.
+    const PortPickResult narrow = portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ,
+                                                      {5 * mm, 10 * mm, 8 * mm}, 2 * mm, 2 * mm);
+    check(narrow.box.has_value() &&
+              boxNear(*narrow.box, {4 * mm, 9 * mm, 5 * mm}, {6 * mm, 11 * mm, 8 * mm}, tol),
+          "probe +z, 2 mm footprint: depth capped at min(w,h)/2 past the roof (z 5-8 mm)",
+          boxText(narrow.box));
+
+    // Overhanging footprint: 30 mm wide around x = 5 mm is trimmed to the bbox (x 0-20 mm), not
+    // shifted; w runs along x and h along y on a z face.
+    const PortPickResult wide = portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ,
+                                                    {5 * mm, 10 * mm, 8 * mm}, 30 * mm, fp);
+    check(wide.box.has_value() &&
+              boxNear(*wide.box, {0, 7.5 * mm, 4 * mm}, {20 * mm, 12.5 * mm, 8 * mm}, tol),
+          "probe +z, 30 mm footprint: clamped to the bbox, x 0-20 mm", boxText(wide.box));
+
+    // Odd crossing parity (an open mesh: the waterblock without its bottom face) ⇒ unreadable.
+    cryo::TriangleMesh open = wb;
+    open.positions.erase(open.positions.begin(), open.positions.begin() + 18);
+    const PortPickResult unreadable = portBoxFromFacePick(open, wbB, LoadFaceDir::PosZ,
+                                                          {5 * mm, 10 * mm, 8 * mm}, fp, fp);
+    check(!unreadable.box && unreadable.refusal == PortPickRefusal::Unreadable &&
+              unreadable.reason == "Geometry unreadable here. Pick a nearby point." &&
+              unreadable.crossings.size() == 3,
+          "probe on an open mesh: odd parity refused, geometry unreadable here");
+
+    // Invalid picks: non-positive footprint, a point off the plate in the face plane, NaN.
+    check(portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ, {5 * mm, 10 * mm, 8 * mm}, 0, fp)
+                  .refusal == PortPickRefusal::InvalidPick,
+          "probe: zero-width footprint refused");
+    check(portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ, {70 * mm, 10 * mm, 8 * mm}, fp, fp)
+                  .refusal == PortPickRefusal::InvalidPick,
+          "probe: point outside the bbox in the face plane refused");
+    check(portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ, {kNaN, 10 * mm, 8 * mm}, fp, fp)
+                  .refusal == PortPickRefusal::InvalidPick,
+          "probe: non-finite point refused");
+    // A pick on the bbox max edge given in double precision: x = 60 mm lies a few nm past the f32
+    // mesh extent (the bbox is read back from f32), inside the 1e-7 m acceptance tolerance. The
+    // ray is clamped into the bbox, so it runs down the outer edge through the lid and floor
+    // ([0, 8] mm, solid all the way) and refuses "no cavity", not "through the plate".
+    check(60 * mm > wbB[1][0] && 20 * mm > wbB[1][1],
+          "probe edge picks: the double edge lies past the f32 bbox max (the case is live)");
+    for (const P3& edge : {P3{60 * mm, 10 * mm, 8 * mm}, P3{5 * mm, 20 * mm, 8 * mm},
+                           P3{60 * mm, 20 * mm, 8 * mm}}) {
+      const PortPickResult e = portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ, edge, fp, fp);
+      check(!e.box && e.refusal == PortPickRefusal::NoCavity && e.crossings.size() == 2 &&
+                std::abs(e.crossings[0]) <= tol && std::abs(e.crossings[1] - 8 * mm) <= tol,
+            "probe +z on the bbox max edge: ray clamped, crossings [0, 8] mm, refused no cavity",
+            e.reason);
+    }
+
+    check(std::string(portPickRefusalText(PortPickRefusal::None)).empty(),
+          "portPickRefusalText(None) is empty");
+
+    // Plate-local frame (E18 2B.1): the same picks on a centred, lifted copy give the same
+    // plate-local box. Tolerance 1e-8 m: translateMesh stores each vertex back to f32, which moves
+    // coordinates of up to 30 mm by up to half an f32 ulp (about 1.9e-9 m) each.
+    const P3 shift{-30 * mm, -10 * mm, 3 * mm};
+    const cryo::TriangleMesh moved = cryo::plate::translateMesh(wb, shift[0], shift[1], shift[2]);
+    const Bounds movedB = boundsOf(moved);
+    const PortPickResult movedTop = portBoxFromFacePick(
+        moved, movedB, LoadFaceDir::PosZ, {5 * mm + shift[0], 10 * mm + shift[1], 0}, fp, fp);
+    check(movedTop.box.has_value() && top.box.has_value() &&
+              boxNear(*movedTop.box, top.box->min, top.box->max, 1e-8),
+          "probe on a translated waterblock: same plate-local box", boxText(movedTop.box));
+
+    // The probed boxes are real ports: inlet at (5, 10), outlet at (55, 10) feed channel 0 through
+    // resolveChannelPorts on the 0.5 mm voxelization, in both frames, with no critical warning.
+    for (int frame = 0; frame < 2; ++frame) {
+      const cryo::TriangleMesh& m = frame == 0 ? wb : moved;
+      const Bounds& b = frame == 0 ? wbB : movedB;
+      const P3 off = frame == 0 ? P3{0, 0, 0} : shift;
+      const PortPickResult in = portBoxFromFacePick(m, b, LoadFaceDir::PosZ,
+                                                    {5 * mm + off[0], 10 * mm + off[1], 0}, fp, fp);
+      const PortPickResult out = portBoxFromFacePick(
+          m, b, LoadFaceDir::PosZ, {55 * mm + off[0], 10 * mm + off[1], 0}, fp, fp);
+      const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(m, 0.0005);
+      check(in.box && out.box && vox.ok, "probe feeds: both picks sized and the plate voxelizes");
+      if (!in.box || !out.box || !vox.ok) continue;
+      const cryo::plate::ResolveChannelPortsResult r = cryo::plate::resolveChannelPorts(
+          vox.grid, *in.box, *out.box, cryo::plate::meshBounds(m).min);
+      bool critical = false;
+      for (const cryo::SimWarning& wn : r.ports.warnings)
+        if (wn.severity == cryo::WarningSeverity::Critical) critical = true;
+      check(r.ports.fedChannelIds == std::vector<int32_t>{0} && !critical,
+            frame == 0 ? "probe feeds: probed ports feed channel 0 (origin frame)"
+                       : "probe feeds: probed ports feed channel 0 (translated frame)");
+    }
   }
 
   return exitCode();

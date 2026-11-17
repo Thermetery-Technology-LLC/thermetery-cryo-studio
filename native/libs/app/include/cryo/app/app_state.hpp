@@ -790,10 +790,53 @@ class AppState {
   /// released (the importPlateMesh rule, other door): they index a different mesh.
   LoadResult loadDesign(const std::string& json);
 
+  // --- document state (E17 1A.1, spec 1A "Data model") ---
+  /// One canonical JSON string of exactly what serializeDesign writes, in four named sections:
+  /// graph (graph_io::graphKey, positions included), ambient, workshop
+  /// (graph_io::workshopSectionToOjson) and plate (plateDocumentKey: the plate authoring key
+  /// without the never-saved _solveFor and _geometryNotice; geometry enters as a pointer token,
+  /// rawImport else mesh). A pure function of the document values: nothing is cached, and it
+  /// never reads or bumps cycleInputRevision / plateInputRevision.
+  std::string documentKey() const;
+  /// Remember documentKey() as the saved state (and keep the saved geometry's identity so a
+  /// recycled allocation address can never read clean). loadDesign and newDesign call it; the
+  /// shell calls it after a successful save.
+  void markDocumentSaved();
+  /// Forget the saved state: documentDirty() is true until the next markDocumentSaved. For a
+  /// recovered autosave, whose bytes were never saved to its own path. (A fresh AppState is not
+  /// in this state: the constructor takes the baseline.)
+  void markDocumentUnsaved();
+  /// documentKey() != the key at the last markDocumentSaved (always true after
+  /// markDocumentUnsaved and until the next markDocumentSaved). A freshly constructed AppState
+  /// reads clean: the constructor takes the baseline, like newDesign. The tie that binds the design:
+  /// documentDirty() equals (serializeDesign() != the bytes at the last save). Solver runs,
+  /// view changes and selection changes do not change the key.
+  bool documentDirty() const;
+  /// Replace the open design with an empty one built under `creationPolicy`: nodes, edges,
+  /// ambient, Workshop, the backing document and the plate authoring fields come from a fresh
+  /// AppState; derived plate state (bodies, results, provenance) is dropped; revisions advance,
+  /// job tokens and history reset, nodeCounter_ returns to 1. Like loadDesign it keeps
+  /// engineCoordinator, fluids and plate.running, so a late finishRunPlate for a run started
+  /// before the call is rejected. The new design reads clean (markDocumentSaved).
+  void newDesign(PlateCreationPolicy creationPolicy);
+
  private:
   std::unique_ptr<DesignFile> doc_;  ///< backing document (document-preserving)
   std::unique_ptr<PlateEditHistory> plateEditHistory_;
   int nodeCounter_{1};
+  /// documentKey() at the last markDocumentSaved, taken at the end of construction; nullopt only
+  /// after markDocumentUnsaved (no saved state: always dirty).
+  std::optional<std::string> savedKey_;
+  /// The geometry object the saved key's pointer token names (rawImport else mesh). Weak, so it
+  /// keeps no memory alive; if it has expired the token's address may have been recycled and
+  /// the document reads dirty even when the key strings match.
+  std::weak_ptr<const TriangleMesh> savedGeometry_;
+  bool savedHadGeometry_{false};
+  /// The part of loadDesign's tail that only RESETS state (results, stale flags, selection,
+  /// input revisions, job tokens, edit history), shared by loadDesign and newDesign. It adopts
+  /// nothing: the caller has already installed the new nodes, edges, ambient, Workshop and
+  /// doc_. It does not touch nodeCounter_ (newDesign sets it; loadDesign only raises it).
+  void resetForDocumentReplace();
   uint64_t activeCycleInputRevision_{0};
   uint64_t activePlateInputRevision_{0};
   std::optional<PlateBackendJobToken> activePlateBackendToken_;

@@ -118,7 +118,11 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   }
   clusterWidth += ImGui::CalcTextSize("Demos").x + style.FramePadding.x * 2.0f +
                   ImGui::CalcTextSize("▾").x + style.ItemSpacing.x * 2.0f;
-  clusterWidth += ImGui::CalcTextSize("Save").x + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
+  // E17 1A.2: 'Save*' while modified. The '###save' id keeps the button's identity stable, and
+  // CalcTextSize stops at '##', so the width counts exactly the visible label.
+  const char* saveLabel = actions.modified ? "Save*###save" : "Save###save";
+  clusterWidth += ImGui::CalcTextSize(saveLabel, nullptr, true).x + style.FramePadding.x * 2.0f +
+                  style.ItemSpacing.x;
   clusterWidth += ImGui::CalcTextSize("Load").x + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
   const float runLabelWidth =
       app.cycleRunning()
@@ -172,11 +176,13 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   }
 
   // ---- Save / Load -------------------------------------------------------------------------
-  if (ImGui::Button("Save")) {
+  if (ImGui::Button(saveLabel)) {
     if (actions.onSaveDesign) actions.onSaveDesign();
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Save the current design as a .cryostudio.json file");
+    ImGui::SetTooltip(actions.modified
+                          ? "Save the current design as a .cryostudio.json file (unsaved changes)"
+                          : "Save the current design as a .cryostudio.json file");
   }
   ImGui::SameLine();
 

@@ -18,6 +18,7 @@
 
 #include "cli_options.hpp"
 #include "credits.hpp"
+#include "document_session.hpp"  // E17 1A.2: deferred document actions, save prompt, lifecycle hooks
 #include "gpu_window.hpp"
 #include "field_texture.hpp"
 #include "solver_thread.hpp"
@@ -84,6 +85,11 @@
 #include <direct.h>  // _mkdir
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>  // glfwGetWin32Window → HWND for the native file dialogs
+// <windows.h> pulls in winspool.h, whose DocumentEvent macro (DocumentEventA/W) would rename
+// cryostudio::DocumentEvent below. The printer API is not used here.
+#ifdef DocumentEvent
+#undef DocumentEvent
+#endif
 #endif
 
 namespace {
@@ -132,7 +138,23 @@ struct ShellState {
 
   // N5.2 chrome integration ------------------------------------------------------------------
   cryostudio::WindowDocumentSession document;
-  bool saveDesignRequested{false};
+  // Ctrl+S / Ctrl+Shift+S are deferred one frame (ClearActiveID, then act) like every
+  // PendingAction, so an active numeric/text draft commits before serialization.
+  enum class SaveRequest { None, Save, SaveAs };
+  SaveRequest saveRequest{SaveRequest::None};
+
+  // E17 1A.2 document session (spec 1A "Shell control flow") ---------------------------------
+  // Replace and close requests queue here and resolve on a later frame through the save prompt.
+  // The lifecycle hook lists are registered once in runWindowSession (registerShellDocumentHooks).
+  cryostudio::DocumentSession session;
+  bool closeRequested{false};  ///< the window asked to close this iteration (X, Alt+F4, simulated)
+  bool closeApproved{false};   ///< Close ran (clean, saved or Don't Save): leave the main loop
+  /// The modified marker shown in the title and top bar, re-evaluated at most every 250 ms
+  /// (documentKey cost on large designs) and at once after a replace or save. Prompts and saves
+  /// always evaluate the exact state (documentModified).
+  bool modifiedDisplay{false};
+  double modifiedEvaluatedAt{0.0};
+  bool modifiedRefreshDue{true};
   cryo::app::AppState app{cryo::app::PlateCreationPolicy::NativeQualifiedDefaults};
   // Native interactive creation opts in; authoritative file loading retains saved/absent modes.
   // Declared after AppState so its destructor stops/joins the worker before AppState is destroyed.
@@ -153,6 +175,11 @@ struct ShellState {
   // own field viewport preferences (transient.viewport) + this cache.
   cryostudio::ui::TransientUiState transient;
   cryostudio::ui::PlateViewportCache transientViewportCache;
+  /// E17 1A.2 draft-pending check: the config the editable spec draft lowered to at its last
+  /// seed (design load or replace, window open, undo, Run, Save). The draft is pending, and the
+  /// design reads modified, while transientConfigFromDraft(normalizeSpecDraft(draft)) differs
+  /// from it by transientConfigsEquivalent.
+  cryo::app::PlateTransientConfig transientDraftSeed;
   /// Integration seam 2d: the transient window's scrubbed-field viewport gets its OWN
   /// FieldTexture — the plate-lab viewport owns fieldTex, and sharing one texture would thrash
   /// re-uploads every frame while both windows are visible (each viewport's render key differs).
@@ -447,6 +474,200 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
   return events;
 }
 
+// ---- E17 1A.2: document state, deferred actions and lifecycle hooks -------------------------
+
+// The transient spec draft reaches plate.transient only on Run (or Save). It is pending while it
+// lowers to a different config than at its last seed, compared by value like the staleness check.
+void captureTransientDraftSeed(ShellState& st) {
+  st.transientDraftSeed = cryostudio::ui::transientConfigFromDraft(
+      cryostudio::ui::normalizeSpecDraft(st.transient.spec));
+}
+
+bool transientDraftPending(const ShellState& st) {
+  const cryo::app::PlateTransientConfig current = cryostudio::ui::transientConfigFromDraft(
+      cryostudio::ui::normalizeSpecDraft(st.transient.spec));
+  return !cryostudio::ui::transientConfigsEquivalent(current, st.transientDraftSeed);
+}
+
+// Persist the draft exactly as Run does (normalize, write plate.transient, advance the plate
+// input revision), then take it as the new seed. Run and Save both call this.
+void commitTransientDraft(ShellState& st) {
+  st.transient.spec = cryostudio::ui::normalizeSpecDraft(st.transient.spec);
+  st.app.plate.transient = cryostudio::ui::transientConfigFromDraft(st.transient.spec);
+  st.app.markPlateInputChanged();
+  captureTransientDraftSeed(st);
+}
+
+// The exact modified state the prompt and every save use: the value-based document key, or a
+// transient draft that has not yet been committed.
+bool documentModified(const ShellState& st) {
+  return st.app.documentDirty() || transientDraftPending(st);
+}
+
+// The title/top-bar marker: re-evaluated at most every 250 ms, or at once after a replace/save.
+void refreshModifiedDisplay(ShellState& st) {
+  const double now = ImGui::GetTime();
+  if (!st.modifiedRefreshDue && now - st.modifiedEvaluatedAt < 0.25) return;
+  st.modifiedDisplay = documentModified(st);
+  st.modifiedEvaluatedAt = now;
+  st.modifiedRefreshDue = false;
+}
+
+// Queue a replace or close (the Ctrl+S deferral: ClearActiveID now, act on a later frame). A
+// request while another is pending or the prompt is open is ignored.
+void requestDocumentAction(ShellState& st, cryostudio::PendingAction action,
+                           std::string argument = {}) {
+  if (st.session.request(action, std::move(argument))) ImGui::ClearActiveID();
+}
+
+// The shell's effects for document_session. Every replace path is here, and nowhere else.
+cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
+  cryostudio::DocumentPorts ports;
+  ports.currentPath = [&st]() { return st.document.activeDocumentPath; };
+  // Publish pending Workshop route writes first (debounced 300 ms), so the exact check sees an
+  // edit made just before the request. Publishing early is safe even if the prompt is cancelled.
+  ports.modified = [&st]() {
+    flushWorkshopWrites(st);
+    return documentModified(st);
+  };
+  // Save on Untitled and Save As: the native save dialog, defaulting to the current file name or
+  // a date-stamped name (web handleSave()).
+  ports.chooseSavePath = [&st](cryostudio::SaveMode) {
+    const std::string defaultName = st.document.activeDocumentPath.has_value()
+                                        ? cryostudio::documentDisplayName(st.document.activeDocumentPath)
+                                        : dateStampedSaveName();
+    return cryostudio::saveDesignDialog(st.hwnd, defaultName);
+  };
+  // Publish pending Workshop route writes and commit a pending transient draft (as Run does),
+  // then write through the document-preserving atomic writer, which marks the document saved.
+  ports.writeDesign = [&st](const std::string& path, std::string& error) {
+    flushWorkshopWrites(st);
+    if (transientDraftPending(st)) commitTransientDraft(st);
+    if (!cryostudio::saveWindowDesign(st.app, st.document, path, error)) return false;
+    st.chrome.loadError.clear();
+    return true;
+  };
+  ports.chooseOpenPath = [&st]() { return cryostudio::openDesignDialog(st.hwnd); };
+  ports.replaceDocument = [&st](const cryostudio::PendingRequest& request,
+                                const std::optional<std::string>& path, std::string& error) {
+    switch (request.action) {
+      case cryostudio::PendingAction::Open:
+      case cryostudio::PendingAction::OpenRecent:
+        if (!path.has_value()) return false;
+        return cryostudio::openWindowDesign(st.app, st.document, *path, error);
+      case cryostudio::PendingAction::New:
+        st.app.newDesign(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+        st.document.activeDocumentPath.reset();
+        error.clear();
+        return true;
+      case cryostudio::PendingAction::LoadDemo:
+        return cryostudio::openWindowDemo(st.app, st.document, request.argument, error);
+      case cryostudio::PendingAction::Recover:
+        error = "design recovery is not available yet";  // 1A.4 adds the recovery replace
+        return false;
+      case cryostudio::PendingAction::Close: break;
+    }
+    return false;
+  };
+  ports.approveClose = [&st]() { st.closeApproved = true; };
+  ports.reportError = [&st](const std::string& error) { showFileError(st, error); };
+  return ports;
+}
+
+// The shell's own lifecycle hooks, registered once before the first frame and before any other
+// spec's. beforeDocumentReplace: flushWorkshopWrites first, so the outgoing design's debounced
+// routes are published (replacing the inline calls Open and demo made). afterDocumentReplaced:
+// what Open and plate undo did inline — the shell's transient state, the Plate Lab viewport
+// edits and render key, the banner — then the Builder view.
+void registerShellDocumentHooks(ShellState& st) {
+  st.session.beforeDocumentReplace.push_back(
+      [&st](const cryostudio::DocumentEvent&) { flushWorkshopWrites(st); });
+  st.session.afterDocumentReplaced.push_back([&st](const cryostudio::DocumentEvent&) {
+    st.chrome.loadError.clear();
+    // F-3 (review MAJOR): the store is load-authoritative but the SHELL retains transient
+    // run/scrub/draft state — clear it and invalidate in-flight completions so design A's march
+    // can never present, scrub, or persist inside design B's session.
+    resetTransientForDesignLoad(st);
+    cryostudio::ui::plateLabViewUnmounted(st.platelab);
+    st.plateViewport.directEdit = {};
+    st.plateViewport.editor = {};
+    st.plateViewportCache.lastRenderKey.reset();
+    st.app.setView(cryo::app::AppView::Builder);
+    st.modifiedRefreshDue = true;
+  });
+  st.session.afterDocumentSaved.push_back(
+      [&st](const cryostudio::DocumentEvent&) { st.modifiedRefreshDue = true; });
+}
+
+// Act on a queued request once no widget is active. Close prints its outcome, which the
+// gpu::window_lifecycle e2e reads under --simulate-close-at.
+void resolveDocumentRequest(ShellState& st) {
+  if (!st.session.pending().has_value() || st.session.promptOpen()) return;
+  const cryostudio::PendingAction action = st.session.pending()->action;
+  const cryostudio::ActionOutcome outcome = st.session.resolve(makeDocumentPorts(st));
+  if (action != cryostudio::PendingAction::Close) return;
+  if (outcome == cryostudio::ActionOutcome::Prompted) {
+    std::printf("close: unsaved prompt\n");
+  } else if (outcome == cryostudio::ActionOutcome::Completed) {
+    std::printf("close: clean exit\n");
+  }
+}
+
+// A window close request while the framebuffer is zero-size (minimised): buildUi does not run,
+// so the request cannot wait for a frame. Queue and resolve Close here. A clean design exits at
+// once (taskbar close, logoff); a modified one, or a request already pending, restores the window
+// so the frames that show the prompt or act on the pending request can run.
+void resolveCloseWhileMinimized(ShellState& st, GLFWwindow* window) {
+  st.closeRequested = false;
+  if (st.session.request(cryostudio::PendingAction::Close)) resolveDocumentRequest(st);
+  if (st.session.busy()) glfwRestoreWindow(window);
+}
+
+const char* promptVerb(cryostudio::PendingAction action) {
+  switch (action) {
+    case cryostudio::PendingAction::Close: return "closing";
+    case cryostudio::PendingAction::Open: return "opening another design";
+    case cryostudio::PendingAction::OpenRecent: return "opening another design";
+    case cryostudio::PendingAction::New: return "starting a new design";
+    case cryostudio::PendingAction::LoadDemo: return "loading the demo";
+    case cryostudio::PendingAction::Recover: return "recovering the autosave";
+  }
+  return "continuing";
+}
+
+// The 'Save changes?' modal: Save, Don't Save, Cancel (Escape cancels). Cancel leaves the
+// design, path and view unchanged.
+void drawSavePrompt(ShellState& st) {
+  constexpr const char* kPromptId = "Save changes?";
+  if (!st.session.promptOpen() || !st.session.pending().has_value()) return;
+  const cryostudio::PendingAction action = st.session.pending()->action;
+  if (!ImGui::IsPopupOpen(kPromptId)) ImGui::OpenPopup(kPromptId);
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  std::optional<cryostudio::PromptChoice> choice;
+  if (ImGui::BeginPopupModal(kPromptId, nullptr,
+                             ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+    const std::string name = cryostudio::documentDisplayName(st.document.activeDocumentPath);
+    ImGui::Text("Save changes to %s before %s?", name.c_str(), promptVerb(action));
+    ImGui::Spacing();
+    if (ImGui::Button("Save")) choice = cryostudio::PromptChoice::Save;
+    ImGui::SameLine();
+    if (ImGui::Button("Don't Save")) choice = cryostudio::PromptChoice::DontSave;
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+      choice = cryostudio::PromptChoice::Cancel;
+    if (choice.has_value()) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+  if (!choice.has_value()) return;
+  const cryostudio::ActionOutcome outcome = st.session.answer(*choice, makeDocumentPorts(st));
+  st.modifiedRefreshDue = true;
+  if (action == cryostudio::PendingAction::Close &&
+      outcome == cryostudio::ActionOutcome::Completed) {
+    std::printf("close: exit after prompt\n");
+  }
+}
+
 // Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —
 // std::function over lambdas capturing &st; no per-frame allocation of note): keeps the wiring
 // beside the shell state it mutates and avoids any lifetime coupling to a persistent object.
@@ -459,61 +680,28 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
     (void)startCycleRun(st, /*stay=*/false);
   };
 
-  // onSaveDesign — web handleSave(): native save dialog (date-stamped default) → write the store's
-  // serialized design bytes to the chosen path (binary, byte-exact — serializeDesign is document-
-  // preserving). The File menu and top bar share this AppState document flow.
+  // E17 1A.2: every save and replace goes through document_session, so the save prompt and the
+  // lifecycle hooks see each one. Save writes to the current path (the dialog only on
+  // Untitled); Save As always asks. Both commit a pending transient draft and flush Workshop
+  // route writes before writing (makeDocumentPorts).
   actions.onSaveDesign = [&st]() {
-    std::optional<std::string> path = st.document.activeDocumentPath;
-    if(!path)path = cryostudio::saveDesignDialog(st.hwnd, dateStampedSaveName());
-    if (!path.has_value()) return;
-    flushWorkshopWrites(st);
-    std::string error;
-    if (!cryostudio::saveWindowDesign(st.app, st.document, *path, error)) {
-      showFileError(st, error);
-      return;
-    }
-    st.chrome.loadError.clear();
+    (void)st.session.save(cryostudio::SaveMode::Save, makeDocumentPorts(st));
   };
-
-  // onLoadDesign — web handleFileChosen(): native open dialog → read bytes → AppState::loadDesign.
-  // On failure raise the transient TopBar banner (chrome.loadError + a 6 s ImGui::GetTime deadline,
-  // matching the web setTimeout(…, 6000)); on success clear the banner and switch to Builder
-  // (TopBar.tsx: setView('builder')).
-  actions.onLoadDesign = [&st]() {
-    std::optional<std::string> path = cryostudio::openDesignDialog(st.hwnd);
-    if (!path.has_value()) return;
-    // Flush old route writes before adopting the new authoritative document.
-    flushWorkshopWrites(st);
-    std::string error;
-    const bool loaded=cryostudio::openWindowDesign(st.app,st.document,*path,error);
-    if (!loaded) {
-      showFileError(st, error);
-    } else {
-      st.chrome.loadError.clear();
-      // F-3 (review MAJOR): the store is load-authoritative (plate.transient/transientProfiles
-      // re-read, steady result cleared) but the SHELL retains transient run/scrub/draft state —
-      // clear it and invalidate in-flight completions so design A's march can never present,
-      // scrub, or persist inside design B's session.
-      resetTransientForDesignLoad(st);
-      st.app.setView(cryo::app::AppView::Builder);
-    }
+  actions.onSaveDesignAs = [&st]() {
+    (void)st.session.save(cryostudio::SaveMode::SaveAs, makeDocumentPorts(st));
   };
-
-  // onLoadDemo — web loadDemo(): findDemo(id) → setGraph(copies of the demo nodes/edges) → Builder.
-  // The demo objects are canonical singletons (demos()); pass COPIES so a reload never aliases them
-  // (the web deep-clones via structuredClone). setGraph takes its vectors BY VALUE, so handing it
-  // fresh copies of demo->nodes/edges gives it independent storage to move from.
+  // Open, New, Open Recent and a demo are deferred replaces: the prompt first when modified,
+  // then (Open) the native open dialog, then beforeDocumentReplace, the replace, and
+  // afterDocumentReplaced. A demo is a clean Untitled design (openWindowDemo), not a carry-over.
+  actions.onLoadDesign = [&st]() { requestDocumentAction(st, cryostudio::PendingAction::Open); };
+  actions.onNewDesign = [&st]() { requestDocumentAction(st, cryostudio::PendingAction::New); };
+  actions.onOpenRecent = [&st](const std::string& path) {
+    requestDocumentAction(st, cryostudio::PendingAction::OpenRecent, path);
+  };
   actions.onLoadDemo = [&st](const std::string& demoId) {
-    const cryo::app::DemoDesign* demo = cryo::app::findDemo(demoId);
-    if (demo == nullptr) return;
-    flushWorkshopWrites(st);
-    st.document.activeDocumentPath.reset();
-    st.app.setGraph(demo->nodes, demo->edges);  // copies (setGraph is by-value + moves internally)
-    // F-3: a demo load replaces the working design the same way a file load does — the shell's
-    // transient state must not survive it either.
-    resetTransientForDesignLoad(st);
-    st.app.setView(cryo::app::AppView::Builder);
+    requestDocumentAction(st, cryostudio::PendingAction::LoadDemo, demoId);
   };
+  actions.modified = st.modifiedDisplay;
 
   return actions;
 }
@@ -855,6 +1043,7 @@ void resetTransientForDesignLoad(ShellState& st) {
   // window-open transition does (the draft-holds-no-limit guard applies).
   (void)cryostudio::ui::seedJunctionLimitFromSolveFor(
       st.transient.spec, st.app.plate.solveFor.enabled, st.app.plate.solveFor.maxJunctionTemp);
+  captureTransientDraftSeed(st);  // E17 1A.2: a reseeded draft is not pending
 }
 
 // Adapt a full-grid f64 field (a keyframe or a scrub re-march) to a PlateSimResult the
@@ -911,9 +1100,7 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     if (st.transientRun.running) return;
     std::optional<cryo::PlateSimInput> input = st.app.plateInput();
     if (!input.has_value()) return;  // run gate already blocks; defensive
-    st.transient.spec = cryostudio::ui::normalizeSpecDraft(st.transient.spec);
-    st.app.plate.transient = cryostudio::ui::transientConfigFromDraft(st.transient.spec);
-    st.app.markPlateInputChanged();
+    commitTransientDraft(st);  // normalize, persist to plate.transient, bump the input revision
     cryo::plate::TransientInput tin;
     tin.plate = std::move(*input);
     // E9 (D-E9-6) catalog resolution, TRANSIENT SEAM ONLY (the twin of transient_cli's line):
@@ -1614,10 +1801,29 @@ void drawBuilderWindow(ShellState& st) {
 // AppState document flow (loadDesign / serializeDesign). The legacy plate-design menu path
 // (openDesignInteractive / saveDesignTo) is retired.
 void buildUi(ShellState& st) {
+  // E17 1A.2: the throttled modified marker for the top bar and the title.
+  refreshModifiedDisplay(st);
   // Defer one frame so losing focus commits active numeric/text drafts before serialization.
-  const bool completeSaveRequest=st.saveDesignRequested;
-  if(ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S,false)) {
-    ImGui::ClearActiveID();st.saveDesignRequested=true;
+  // Replace and close requests (PendingAction) reuse the same deferral: whatever is queued at
+  // the start of this frame resolves at its end, so a request made this frame waits one frame.
+  const ShellState::SaveRequest completeSaveRequest = st.saveRequest;
+  const bool resolveQueuedRequest = st.session.busy() && !st.session.promptOpen();
+  if (st.closeRequested) {
+    st.closeRequested = false;
+    requestDocumentAction(st, cryostudio::PendingAction::Close);
+  }
+  // Ctrl+S saves and Ctrl+Shift+S is Save As (the old check ignored Shift); Ctrl+N and Ctrl+O
+  // queue New and Open. None of them act while a request or the prompt is pending.
+  if (ImGui::GetIO().KeyCtrl && !st.session.busy()) {
+    const bool shift = ImGui::GetIO().KeyShift;
+    if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+      ImGui::ClearActiveID();
+      st.saveRequest = shift ? ShellState::SaveRequest::SaveAs : ShellState::SaveRequest::Save;
+    } else if (!shift && ImGui::IsKeyPressed(ImGuiKey_N, false)) {
+      requestDocumentAction(st, cryostudio::PendingAction::New);
+    } else if (!shift && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+      requestDocumentAction(st, cryostudio::PendingAction::Open);
+    }
   }
   // One document edit per completed widget gesture or drag. The app snapshots authored inputs,
   // sharing immutable CAD storage; render, selection and solver state never enter history.
@@ -1633,7 +1839,7 @@ void buildUi(ShellState& st) {
     st.app.beginPlateEdit();
   };
   const bool plateHistoryKeys = st.app.view == cryo::app::AppView::Platelab &&
-      !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
+      !st.session.busy() && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
       !ImGui::IsMouseDown(ImGuiMouseButton_Left);
   if (plateHistoryKeys && ImGui::GetIO().KeyCtrl) {
     if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
@@ -1643,13 +1849,29 @@ void buildUi(ShellState& st) {
   // ChromeActions built first so the File menu and the TopBar dispatch the SAME handlers.
   const cryostudio::ui::ChromeActions actions = makeChromeActions(st);
 
-  // --- MainMenuBar: File (the unified AppState document flow) + Help/About. ---
+  // --- MainMenuBar: File, Edit, Simulate, View, Help (E17 1A.2 owns this order). ---
   if (ImGui::BeginMainMenuBar()) {
     if (ImGui::BeginMenu("File")) {
-      // Same handlers as the TopBar Load/Save (one document flow, N7): the handler opens the
-      // native dialog itself, so the menu item just dispatches.
-      if (ImGui::MenuItem("Open design...") && actions.onLoadDesign) actions.onLoadDesign();
-      if (ImGui::MenuItem("Save design...", "Ctrl+S") && actions.onSaveDesign) actions.onSaveDesign();
+      // E17 1A.2, the agreed order: New, Open, Open Recent, Save, Save As, Export, Exit. Same
+      // handlers as the TopBar Load/Save (one document flow): saves write at once, and replaces
+      // and Exit queue a PendingAction that resolves through the save prompt.
+      const bool idle = !st.session.busy();
+      if (ImGui::MenuItem("New", "Ctrl+N", false, idle) && actions.onNewDesign) actions.onNewDesign();
+      if (ImGui::MenuItem("Open...", "Ctrl+O", false, idle) && actions.onLoadDesign)
+        actions.onLoadDesign();
+      // Open Recent slot: 1A.3 fills this submenu from recent.json (10 entries, newest first)
+      // through actions.onOpenRecent. Disabled until then.
+      if (ImGui::BeginMenu("Open Recent", false)) ImGui::EndMenu();
+      ImGui::Separator();
+      if (ImGui::MenuItem("Save", "Ctrl+S", false, idle) && actions.onSaveDesign) actions.onSaveDesign();
+      if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, idle) && actions.onSaveDesignAs)
+        actions.onSaveDesignAs();
+      ImGui::Separator();
+      // Export slot: spec 1C (1C.5) fills this submenu, after Save As and before Exit.
+      if (ImGui::BeginMenu("Export", false)) ImGui::EndMenu();
+      ImGui::Separator();
+      if (ImGui::MenuItem("Exit", nullptr, false, idle))
+        requestDocumentAction(st, cryostudio::PendingAction::Close);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
@@ -1752,6 +1974,7 @@ void buildUi(ShellState& st) {
       // the seeded value is visible + editable before any Run persists it.
       (void)cryostudio::ui::seedJunctionLimitFromSolveFor(
           st.transient.spec, st.app.plate.solveFor.enabled, st.app.plate.solveFor.maxJunctionTemp);
+      captureTransientDraftSeed(st);  // E17 1A.2: seeding is not an edit
     }
     cryostudio::ui::TransientController controller = makeTransientController(st);
     cryostudio::ui::TransientLiveData live = takeTransientLiveData(st);
@@ -1799,10 +2022,18 @@ void buildUi(ShellState& st) {
   }
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
     (void)st.app.commitPlateEdit();
-  if(completeSaveRequest && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-    st.saveDesignRequested=false;
-    if(actions.onSaveDesign)actions.onSaveDesign();
+  const bool settled = !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  if (completeSaveRequest != ShellState::SaveRequest::None && settled) {
+    st.saveRequest = ShellState::SaveRequest::None;
+    const std::function<void()>& save = completeSaveRequest == ShellState::SaveRequest::SaveAs
+                                            ? actions.onSaveDesignAs
+                                            : actions.onSaveDesign;
+    if (save && !st.session.busy()) save();
   }
+  // E17 1A.2: act on the request queued before this frame (clean: run it; modified: open the
+  // prompt), then draw the prompt while it is open.
+  if (resolveQueuedRequest && settled) resolveDocumentRequest(st);
+  drawSavePrompt(st);
 }
 
 }  // namespace
@@ -1886,6 +2117,8 @@ int runWindowSession(const Options& opts) {
   ShellState app;
   ShellSessionLifetime shellLifetime{app, gpu->device()};
   app.cpuThreads = opts.cpuThreads;
+  // E17 1A.2: the shell's lifecycle hooks go first in each list; later specs append theirs.
+  registerShellDocumentHooks(app);
   // The interactive shell honors --plate-backend gpu (and the Plate Lab's session toggle):
   // the conduction Vulkan context now owns PER-CONTEXT dispatch (vk/context.hpp) — it loads
   // its entry points privately from the OS loader and never reads or writes the process-global
@@ -1953,6 +2186,10 @@ int runWindowSession(const Options& opts) {
   app.document.activeDocumentPath=staged.activeDocumentPath;
   app.asyncController.stageStartupRun(staged.startupRun);
   for (const std::string& notice : staged.notices) std::printf("%s\n", notice.c_str());
+  // E17 1A.2: startup staging is not a hook path. The modified state at launch is whatever the
+  // source left (clean for none, --open, --load-demo and --demo-run; modified for --open --mesh,
+  // --plate-demo with a mesh and --import-stl), and the untouched transient draft is its own seed.
+  captureTransientDraftSeed(app);
 
   // --view3d <layers>: review staging — the viewport opens in 3D with the z-cutoff pre-set (the
   // on-arrival reupload renders through it once the staged solve lands).
@@ -1960,11 +2197,20 @@ int runWindowSession(const Options& opts) {
 
   // ---- main loop ---------------------------------------------------------------------------
   int rendered = 0;
+  bool simulatedClose = false;
   while (true) {
-    if (opts.frameLimited) {
-      if (rendered >= opts.frames) break;
-    } else if (gpu->shouldClose()) {
-      break;
+    // E17 1A.2: leave only once Close has run through the document session (clean, saved, or
+    // Don't Save). A window close request (X, Alt+F4, the taskbar) is withdrawn and queued as
+    // PendingAction::Close instead; a second one while the prompt is open is ignored.
+    if (app.closeApproved) break;
+    if (opts.frameLimited && rendered >= opts.frames) break;
+    if (opts.simulateCloseAt.has_value() && !simulatedClose && rendered >= *opts.simulateCloseAt) {
+      simulatedClose = true;
+      gpu->requestClose();  // hidden --simulate-close-at: the X click, under --frames
+    }
+    if (gpu->shouldClose()) {
+      gpu->cancelClose();
+      app.closeRequested = true;
     }
 
     glfwPollEvents();
@@ -1986,6 +2232,8 @@ int runWindowSession(const Options& opts) {
     // minimized (0-size framebuffer), sleep briefly and skip the frame.
     glfwGetFramebufferSize(gpu->glfwWindow(), &fbW, &fbH);
     if (fbW == 0 || fbH == 0) {
+      if (app.closeRequested) resolveCloseWhileMinimized(app, gpu->glfwWindow());
+      if (app.closeApproved) continue;  // the loop head leaves
       if (cryostudio::zeroExtentAction(opts.frameLimited) ==
           cryostudio::ZeroExtentAction::Wait) {
         glfwWaitEventsTimeout(0.05);
@@ -2014,6 +2262,10 @@ int runWindowSession(const Options& opts) {
     ImGui::NewFrame();
 
     buildUi(app);
+    // E17 1A.2: '<file>*', 'Untitled*' (and 1A.4's '<file> (recovered)*'), then ' - Cryo Studio'.
+    // setTitle reaches GLFW only when the text changes.
+    gpu->setTitle(cryostudio::formatWindowTitle(app.document.activeDocumentPath,
+                                                app.modifiedDisplay));
 
     ImGui::Render();
     ImDrawData* drawData = ImGui::GetDrawData();
