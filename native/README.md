@@ -17,6 +17,7 @@ native/
   CMakePresets.json     local Windows and Linux presets, ci-msvc, ci-gcc
   cmake/
     toolchain-w64devkit.cmake   GCC + Ninja from $CRYO_TOOLCHAIN_ROOT
+    toolchain-mingw-cross.cmake Linux->Windows compile-only check (Ubuntu mingw-w64 GCC 13)
     Warnings.cmake              -Wall -Wextra -Werror (ours), -w (third_party), fp-strict
     fp_contract_off.h           MSVC forced-include: #pragma fp_contract(off)
     CompileShaders.cmake        glslang recompile + spirv_current byte-compare (skips w/o glslang)
@@ -60,6 +61,35 @@ built when their configured dependencies are enabled.
 `CRYO_TOOLCHAIN_ROOT` is authoritative; scripts and presets derive tool paths from it.
 `dev-w64devkit-full` is the CoolProp-enabled app preset. The lighter
 `dev-w64devkit` and debug variants remain useful for narrower library work.
+
+## Checking the Windows build from Linux (mingw-w64 cross check)
+
+The real Windows toolchain is w64devkit, which runs only on Windows. Any Linux machine with
+Ubuntu's mingw-w64 can still compile and link the whole tree for Windows, so the `#ifdef _WIN32`
+branches do not go unbuilt until someone reaches a Windows box. The packages are
+`g++-mingw-w64-x86-64-posix` (the posix-thread variant) and `cmake`, `ninja-build`. From `native/`:
+
+```bash
+cmake --preset check-mingw-cross
+cmake --build --preset check-mingw-cross -j 8
+```
+
+The build directory is `build/check-mingw-cross`. The preset uses `cmake/toolchain-mingw-cross.cmake`,
+whose header comment explains its three allowances (forwarding headers for mixed-case Windows
+includes, one `-Wno-error=stringop-overflow` for a GCC 13 libstdc++ false positive, and a static
+runtime link). Add `-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache` to the
+configure command to cache objects.
+
+What it proves: every target, test included, compiles and links for x86-64 Windows with the
+project's `-Wall -Wextra -Werror` flags, with the `_WIN32` branches selected.
+
+What it does not prove:
+
+- **Nothing is executed.** The `.exe` files cannot run on the build host, so there is no test
+  preset. Windows behaviour is still checked only by running the battery on Windows.
+- **It is GCC 13, not the w64devkit GCC 16.1** that the shipped build uses, so a diagnostic or
+  language-conformance difference between the two can still show up only on Windows.
+- **It is not MSVC.** The `native-msvc` check is the only second-compiler gate.
 
 ## Transitional parity tooling (`cryoparity`)
 
