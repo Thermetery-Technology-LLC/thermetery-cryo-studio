@@ -39,7 +39,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
 | 2C.1 | β · Measurement module | [O] | IN REVIEW | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
-| 2C.2 | β · Uniform integration and codes | [O] | IN REVIEW | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. See the evidence log. |
+| 2C.2 | β · Uniform integration and codes | [O] | IN REVIEW | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. Review fixes (`c2320df`): the cap clause no longer prints the saturation sentinel and the Adaptive line is an offer; native gate 245 of 245 and wincross re-run. See the evidence log. |
 | 2C.3 | β · Adaptive integration | [O] | NOT STARTED | — |
 | 2C.4 | β · Headless fixture and e2e | [O] | NOT STARTED | — |
 | 2C.5 | β · Battery, timing, docs | [O] | NOT STARTED | — |
@@ -301,11 +301,15 @@ probes hit a shared bottom edge (both counts asserted); the two traversals spend
 
 Messages as the test prints them:
 
-- fin at 1 mm: `Thin wall lost by the voxel grid: a 0.4 mm wall at (10, 13.33, 5) mm holds no voxel at a voxel size of 1 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
+- fin at 1 mm: `Thin wall lost by the voxel grid: a 0.4 mm wall at (10, 13.33, 5) mm is mostly missing from the voxel grid at a voxel size of 1 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
 - fin at 0.3 mm: `Thin wall under-resolved: a 0.4 mm wall at (10, 13.33, 5) mm spans fewer than 2 voxels at a voxel size of 0.3 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
-- sheet at 1 mm (refusal, before NO_SOLID_VOXELS): `Thin wall lost by the voxel grid: a 0.4 mm wall at (6.667, 13.33, 0.2) mm holds no voxel at a voxel size of 1 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
+- sheet at 1 mm (refusal, before NO_SOLID_VOXELS): `Thin wall lost by the voxel grid: a 0.4 mm wall at (6.667, 13.33, 0.2) mm is mostly missing from the voxel grid at a voxel size of 1 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
 - samplePlate at 2 mm: `Thin wall under-resolved: a 2 mm wall at (1, 7.333, 3.333) mm spans fewer than 2 voxels at a voxel size of 2 mm. A voxel size of 1 mm or finer resolves it (2 cells across).`
-- fin at 1 mm under a 5000-cell cap: `... That voxel size needs 450000 grid cells, over the total cell cap of 5000. Adaptive with a minimum cell size of 0.2 mm resolves it within the cap.`
+- fin at 1 mm under a 5000-cell cap: `... That voxel size needs 450000 grid cells, over the total cell cap of 5000. Adaptive meshing with a minimum cell size of 0.2 mm refines only near the feature.`
+- a 0.02 mm gap across a 100 x 100 x 5 mm plate at 1 mm (the 0.01 mm recommendation saturates
+  `voxelGridEstimate`): `... That voxel size needs more grid cells than the solver supports, over the total cell cap of 2500000. Adaptive meshing with a minimum cell size of 0.01 mm refines only near the feature.`
+
+(Text as of `c2320df`; the review fixes below changed the Lost wording and the cap clause.)
 
 Commands and the lines relied on (code commit `767586a`):
 
@@ -368,6 +372,43 @@ bound of 16; no other change):
   `Total Test time (real) =  62.54 sec`, `native ctest gate PASSED`.
 - `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` on `fa94e32`:
   `wincross compile check PASSED`.
+
+Review fixes, code commit `c2320df` (verdict approve; two should_fix items in the warning text):
+
+- The cap clause printed `voxelGridEstimate`'s saturation sentinel as a count (`needs 2147483648
+  grid cells` on `cryostudio::plate_e2e_import`). When `est.total > MAX_STRUCTURAL_CELLS` it now
+  says `needs more grid cells than the solver supports`. New case in `testUniformWarningText`: a
+  0.02 mm gap across a 100 x 100 x 5 mm plate (estimate at 0.01 mm asserted to saturate) warns
+  once, recommends `0.01 mm`, says `more grid cells than the solver supports` and contains neither
+  `2147483648` nor `2147483647`; the 5000-cell cap case now asserts `needs 450000 grid cells, over`.
+- The Adaptive offer promised a resolution "within the cap" that nothing checks. It now reads
+  `Adaptive meshing with a minimum cell size of X mm refines only near the feature.`; the
+  `cap: the line offers Adaptive` check matches the new text (the edit the review asked for), and
+  a new check rejects `within the cap`.
+- Review note taken: a Lost wall now `is mostly missing from the voxel grid` and a Lost gap
+  `is mostly filled solid`, matching the over-half-of-midpoints rule.
+- Review notes recorded, not changed here: `mmText`'s `%g` exponent form for residues near zero
+  (cosmetic, deterministic); the cap clause checks only the total cap, not `maxSolidCells` or grid
+  augmentation (the spec words it as the total cap; for 2C.5 or later); `golden.hpp`'s doc comment
+  does not mention the THIN_FEATURE_* filter (`golden.hpp` is not in the change table; for 2C.5);
+  a grazing hit whose `s` carries a large rounding error can still make pruning layout-dependent
+  (rare corner); the measurement's per-`preparePlate` cost and the `cpu-evap.stl` false-alarm
+  count (59 LOST gaps, 3 UNRESOLVED walls) are 2C.5's, for D-E18-4.
+
+Commands and the lines relied on:
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features' -V`:
+  `plate::thin_features: all checks passed`, `100% tests passed, 0 tests failed out of 1`.
+- `cryostudio::plate_e2e_import`'s dump after the battery: the LOST line ends `That voxel size needs
+  more grid cells than the solver supports, over the total cell cap of 2500000. Adaptive meshing
+  with a minimum cell size of 0.0092 mm refines only near the feature.`
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native` on `c2320df`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`,
+  `Total Test time (real) =  61.99 sec`, `native ctest gate PASSED`
+  (log `native-ctest-20261117-070410.log`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` on `c2320df`:
+  `wincross compile check PASSED` (log `wincross-20261117-070519.log`).
+- No stored golden, fixture or expected file changed.
 
 The last commit on the branch is this docs-only evidence commit.
 
