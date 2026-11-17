@@ -18,7 +18,8 @@
 // afterDocumentReplaced. Every successful Save or Save As runs afterDocumentSaved after the write,
 // which marks the document saved. A cancelled prompt or dialog runs no hook. A failed replace runs
 // the before hooks only, so before hooks must leave the current design valid. A failed save runs
-// none. Close and Exit run no replace hook. Hooks run in registration order; the shell registers
+// none. Close and Exit run no replace hook. A hook may register further hooks while it runs; they
+// take effect from the next event. Hooks run in registration order; the shell registers
 // flushWorkshopWrites as the first before hook. 1B clears its history in the replace path, 2E
 // registers its sweep cancel and sidecar handlers, 2F resets its Plate Lab UI fields, 1C may
 // register too.

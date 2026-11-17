@@ -524,7 +524,12 @@ void requestDocumentAction(ShellState& st, cryostudio::PendingAction action,
 cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
   cryostudio::DocumentPorts ports;
   ports.currentPath = [&st]() { return st.document.activeDocumentPath; };
-  ports.modified = [&st]() { return documentModified(st); };
+  // Publish pending Workshop route writes first (debounced 300 ms), so the exact check sees an
+  // edit made just before the request. Publishing early is safe even if the prompt is cancelled.
+  ports.modified = [&st]() {
+    flushWorkshopWrites(st);
+    return documentModified(st);
+  };
   // Save on Untitled and Save As: the native save dialog, defaulting to the current file name or
   // a date-stamped name (web handleSave()).
   ports.chooseSavePath = [&st](cryostudio::SaveMode) {
@@ -606,6 +611,16 @@ void resolveDocumentRequest(ShellState& st) {
   } else if (outcome == cryostudio::ActionOutcome::Completed) {
     std::printf("close: clean exit\n");
   }
+}
+
+// A window close request while the framebuffer is zero-size (minimised): buildUi does not run,
+// so the request cannot wait for a frame. Queue and resolve Close here. A clean design exits at
+// once (taskbar close, logoff); a modified one, or a request already pending, restores the window
+// so the frames that show the prompt or act on the pending request can run.
+void resolveCloseWhileMinimized(ShellState& st, GLFWwindow* window) {
+  st.closeRequested = false;
+  if (st.session.request(cryostudio::PendingAction::Close)) resolveDocumentRequest(st);
+  if (st.session.busy()) glfwRestoreWindow(window);
 }
 
 const char* promptVerb(cryostudio::PendingAction action) {
@@ -1824,7 +1839,7 @@ void buildUi(ShellState& st) {
     st.app.beginPlateEdit();
   };
   const bool plateHistoryKeys = st.app.view == cryo::app::AppView::Platelab &&
-      !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
+      !st.session.busy() && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
       !ImGui::IsMouseDown(ImGuiMouseButton_Left);
   if (plateHistoryKeys && ImGui::GetIO().KeyCtrl) {
     if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
@@ -2217,6 +2232,8 @@ int runWindowSession(const Options& opts) {
     // minimized (0-size framebuffer), sleep briefly and skip the frame.
     glfwGetFramebufferSize(gpu->glfwWindow(), &fbW, &fbH);
     if (fbW == 0 || fbH == 0) {
+      if (app.closeRequested) resolveCloseWhileMinimized(app, gpu->glfwWindow());
+      if (app.closeApproved) continue;  // the loop head leaves
       if (cryostudio::zeroExtentAction(opts.frameLimited) ==
           cryostudio::ZeroExtentAction::Wait) {
         glfwWaitEventsTimeout(0.05);

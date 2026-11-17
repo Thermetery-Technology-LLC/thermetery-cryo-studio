@@ -108,7 +108,10 @@ ActionOutcome DocumentSession::run(const DocumentPorts& ports) {
 
 void DocumentSession::fire(const std::vector<DocumentHook>& hooks,
                            const DocumentEvent& event) const {
-  for (const DocumentHook& hook : hooks) {
+  // Iterate a copy: a hook may register another hook in the same list while it runs (the new
+  // hook runs from the next event on).
+  const std::vector<DocumentHook> snapshot = hooks;
+  for (const DocumentHook& hook : snapshot) {
     if (hook) hook(event);
   }
 }

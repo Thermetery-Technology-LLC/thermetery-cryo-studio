@@ -439,6 +439,24 @@ void lifecycleHooks() {
     ordered.resolve(quiet.ports());
     check(calls == std::vector<int>{1, 2}, "before hooks run in registration order");
   }
+
+  {  // a hook that registers another hook in the same list: the new one runs from the next event
+    DocumentSession growing;
+    std::vector<int> calls;
+    growing.afterDocumentReplaced.push_back([&](const DocumentEvent&) {
+      calls.push_back(1);
+      for (int i = 0; i < 8; ++i)  // enough to force the vector to reallocate
+        growing.afterDocumentReplaced.push_back([&](const DocumentEvent&) { calls.push_back(2); });
+    });
+    FakeShell quiet;
+    growing.request(PendingAction::New);
+    growing.resolve(quiet.ports());
+    check(calls == std::vector<int>{1}, "a hook registered while hooks run waits for the next event");
+    calls.clear();
+    growing.request(PendingAction::New);
+    growing.resolve(quiet.ports());
+    check(calls.size() == 9 && calls.front() == 1, "the registered hooks run on the next event");
+  }
 }
 
 }  // namespace
