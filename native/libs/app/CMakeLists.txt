@@ -150,4 +150,9 @@ if(CRYO_BUILD_TESTS)
   if(TARGET app_geometry_document_test)
     target_link_libraries(app_geometry_document_test PRIVATE cryo_plate)
   endif()
+  # E18 2B.3: the port-probe cases build their meshes with cryo::plate::generateWaterblockMesh and
+  # check the probed boxes through cryo::plate::resolveChannelPorts on a voxelized plate.
+  if(TARGET app_plate_geometry_test)
+    target_link_libraries(app_plate_geometry_test PRIVATE cryo_plate)
+  endif()
 endif()
