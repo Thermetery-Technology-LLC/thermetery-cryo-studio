@@ -447,3 +447,54 @@ export function resolvePorts(
 
   return { fedChannelIds, inletCells, outletCells, warnings };
 }
+
+/** The three port-resolution results, from one call (E18 2B.1). */
+export interface ResolveChannelPortsResult {
+  /** classifyVoidsSealed output (CELL_SOLID / VOID_OUTSIDE / VOID_INTERNAL per cell). */
+  cls: Uint8Array;
+  /** labelComponents output over `cls`. */
+  labeled: { compId: Int32Array; count: number };
+  /** resolvePorts output (fed channels, mouths, warnings). */
+  ports: ResolvePortsResult;
+}
+
+/** E18 2B.1: a plate-local port region moved into the mesh frame (adds meshMin; radius kept). */
+function shiftPortRegion(r: PortRegion, meshMin: readonly [number, number, number]): PortRegion {
+  if (r.shape === 'box') {
+    return {
+      shape: 'box',
+      min: [r.min[0] + meshMin[0], r.min[1] + meshMin[1], r.min[2] + meshMin[2]],
+      max: [r.max[0] + meshMin[0], r.max[1] + meshMin[1], r.max[2] + meshMin[2]],
+    };
+  }
+  return {
+    shape: 'sphere',
+    center: [r.center[0] + meshMin[0], r.center[1] + meshMin[1], r.center[2] + meshMin[2]],
+    radius: r.radius,
+  };
+}
+
+/**
+ * E18 2B.1 (spec 2B "Coordinate frame"): the one place a solver path resolves channel ports.
+ * Mirror of native cryo::plate::resolveChannelPorts (channels/label.cpp).
+ *
+ * Ports are PLATE-LOCAL: stored relative to the plate mesh's bounding-box minimum. The voxel grid
+ * is in the mesh frame, so the caller passes `meshMin` = meshBounds(plate mesh).min (never
+ * grid.origin, which a grid augment such as the IHS slab moves). Each region is shifted into the mesh frame (a box's
+ * min and max, a sphere's centre; the radius is unchanged), then classifyVoidsSealed,
+ * labelComponents and resolvePorts run exactly as before. A mesh whose minimum is (0,0,0) gives
+ * byte-identical results to the unshifted trio, because adding 0 leaves every coordinate unchanged.
+ */
+export function resolveChannelPorts(
+  grid: VoxelGrid,
+  inlet: PortRegion,
+  outlet: PortRegion,
+  meshMin: readonly [number, number, number],
+): ResolveChannelPortsResult {
+  const inletMesh = shiftPortRegion(inlet, meshMin);
+  const outletMesh = shiftPortRegion(outlet, meshMin);
+  const cls = classifyVoidsSealed(grid, inletMesh, outletMesh);
+  const labeled = labelComponents(grid, cls);
+  const ports = resolvePorts(grid, cls, labeled.compId, labeled.count, inletMesh, outletMesh);
+  return { cls, labeled, ports };
+}

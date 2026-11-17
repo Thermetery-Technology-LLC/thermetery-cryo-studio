@@ -182,6 +182,89 @@ void runCase(const std::string& caseId) {
   check(wrep.pass, caseId + ": warning multiset identity", wrep.describe());
 }
 
+// ---- E18 2B.1, spec 2B acceptance test 1: ports resolve on an offset grid ---------------------
+// A 32×16×8 grid at dx = 2^-10 m (every centre and bound below is exact in binary), solid except
+// one enclosed channel along x (i 4..27, j 6..9, k 3..4). The plate-local end-wall boxes reach
+// two cells into the channel at each end. Moving the grid origin to (64dx, 64dx, 16dx), as a
+// centred or offset import does, must not move the result when resolveChannelPorts is given the
+// mesh minimum; given (0,0,0) instead, the ports land off the grid and resolve to nothing.
+cryo::plate::VoxelGrid offsetChannelGrid(const std::array<double, 3>& origin) {
+  cryo::plate::VoxelGrid g;
+  g.nx = 32;
+  g.ny = 16;
+  g.nz = 8;
+  g.dx = 1.0 / 1024.0;
+  g.origin = origin;
+  g.solid.assign(static_cast<std::size_t>(g.nx * g.ny * g.nz), 1);
+  for (int k = 3; k <= 4; ++k)
+    for (int j = 6; j <= 9; ++j)
+      for (int i = 4; i <= 27; ++i)
+        g.solid[static_cast<std::size_t>(i + g.nx * (j + g.ny * k))] = 0;
+  return g;
+}
+
+bool hasCritical(const std::vector<cryo::SimWarning>& ws) {
+  for (const cryo::SimWarning& w : ws)
+    if (w.severity == cryo::WarningSeverity::Critical) return true;
+  return false;
+}
+
+bool hasCode(const std::vector<cryo::SimWarning>& ws, const std::string& code) {
+  for (const cryo::SimWarning& w : ws)
+    if (w.code == code) return true;
+  return false;
+}
+
+void offsetGridPortsResolve() {
+  const double dx = 1.0 / 1024.0;
+  cryo::PortBox inlet;
+  inlet.min = {2 * dx, 0, 0};
+  inlet.max = {6 * dx, 16 * dx, 8 * dx};
+  cryo::PortBox outlet;
+  outlet.min = {26 * dx, 0, 0};
+  outlet.max = {30 * dx, 16 * dx, 8 * dx};
+  const std::array<double, 3> zero{0, 0, 0};
+  const std::array<double, 3> offset{64 * dx, 64 * dx, 16 * dx};
+
+  // Reference: the grid at the origin. resolveChannelPorts with meshMin 0 is the shipped trio.
+  const cryo::plate::VoxelGrid g0 = offsetChannelGrid(zero);
+  const cryo::plate::ResolveChannelPortsResult ref =
+      cryo::plate::resolveChannelPorts(g0, inlet, outlet, zero);
+  const RunOutput trio = runPipeline(g0, inlet, outlet);
+  check(u8Equal(ref.cls, trio.cls) && i32Equal(ref.labeled.compId, trio.compId) &&
+            ref.labeled.count == trio.count && i32Equal(ref.ports.fedChannelIds, trio.fedChannelIds) &&
+            arrayOfArraysEqual(ref.ports.inletCells, trio.inletCells) &&
+            arrayOfArraysEqual(ref.ports.outletCells, trio.outletCells),
+        "offset grid: meshMin (0,0,0) is byte-identical to the unshifted trio");
+  check(ref.ports.fedChannelIds == std::vector<int32_t>{0} && !hasCritical(ref.ports.warnings),
+        "offset grid: origin-(0,0,0) run feeds channel 0");
+
+  // The same plate with its mesh minimum at the offset: ports shifted by meshMin.
+  const cryo::plate::VoxelGrid g1 = offsetChannelGrid(offset);
+  const cryo::plate::ResolveChannelPortsResult moved =
+      cryo::plate::resolveChannelPorts(g1, inlet, outlet, offset);
+  check(moved.ports.fedChannelIds == std::vector<int32_t>{0},
+        "offset grid: meshMin = origin feeds channel 0");
+  check(!hasCritical(moved.ports.warnings), "offset grid: meshMin = origin raises no critical warning");
+  const bool countsEqual =
+      moved.ports.inletCells.size() == 1 && ref.ports.inletCells.size() == 1 &&
+      moved.ports.outletCells.size() == 1 && ref.ports.outletCells.size() == 1 &&
+      moved.ports.inletCells[0].size() == ref.ports.inletCells[0].size() &&
+      moved.ports.outletCells[0].size() == ref.ports.outletCells[0].size() &&
+      !ref.ports.inletCells[0].empty() && !ref.ports.outletCells[0].empty();
+  check(countsEqual, "offset grid: mouth counts equal the origin-(0,0,0) run");
+  check(u8Equal(moved.cls, ref.cls) && i32Equal(moved.labeled.compId, ref.labeled.compId) &&
+            arrayOfArraysEqual(moved.ports.inletCells, ref.ports.inletCells) &&
+            arrayOfArraysEqual(moved.ports.outletCells, ref.ports.outletCells),
+        "offset grid: classification and mouths equal the origin-(0,0,0) run cell for cell");
+
+  // The pre-fix frame: plate-local ports read against the offset grid without the shift.
+  const cryo::plate::ResolveChannelPortsResult unshifted =
+      cryo::plate::resolveChannelPorts(g1, inlet, outlet, zero);
+  check(hasCode(unshifted.ports.warnings, "CHANNEL_PORT_UNMATCHED"),
+        "offset grid: meshMin = 0 on the offset grid gives CHANNEL_PORT_UNMATCHED");
+}
+
 }  // namespace
 
 int main() {
@@ -189,6 +272,7 @@ int main() {
     const std::vector<std::string> ids = listModuleCaseIds("label");
     check(!ids.empty(), "label: at least one module golden case found");
     for (const std::string& id : ids) runCase(id);
+    offsetGridPortsResolve();  // E18 2B.1, spec 2B test 1
   } catch (const std::exception& ex) {
     fail("label_test threw", ex.what());
   }

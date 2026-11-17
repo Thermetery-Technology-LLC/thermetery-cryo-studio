@@ -40,11 +40,14 @@
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/loadmap.hpp"
+#include "cryo/app/plate_geometry.hpp"  // proposePorts — E18 2B.1 centred-import case
+#include "cryo/plate/channels/label.hpp"  // resolveChannelPorts — E18 2B.1 centred-import case
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution / run-gate predicate
 #include "cryo/plate/channels/jetChf.hpp"  // E12ε F5/F7 — the ENGINE verdict on a reloaded spec
 #include "cryo/plate/sample.hpp"    // makeBoxMesh — v0.5 flooded-pool apply-to-loop real run
 #include "cryo/plate/simulate.hpp"  // simulatePlate — v0.5 flooded-pool apply-to-loop real run
+#include "cryo/plate/stl.hpp"       // meshBounds — E18 2B.1 centred-import case
 #include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS — pins the D-V4-2 reader saturation
 #include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
 #include "golden.hpp"
@@ -4901,6 +4904,79 @@ void componentBodyRoundTrips() {
   }
 }
 
+// E18 2B.1 (spec 2B acceptance test 6(a)): ports are plate-local (bbox minimum subtracted), so a
+// centred import, whose mesh minimum is negative in x and y, must still feed the channel in a
+// Uniform solve. Before the frame fix the voxel path read the ports against the raw mesh minimum:
+// the inlet band landed mid-channel, the outlet band fell off the grid, and the couple returned
+// CHANNEL_PORT_UNMATCHED and the uniform-h fallback.
+cryo::LiquidPropTable centredImportLiquidTable() {
+  // The singlephase_unit_test fixture: constant cp, so no CoolProp is needed.
+  cryo::LiquidPropTable t;
+  t.fluid = "Water";
+  t.pressure = 1e5;
+  t.Tsat = 372.76;
+  for (int i = 0; i < 8; ++i) {
+    const double Ti = 290.0 + 70.0 * i / 7.0;
+    t.T.push_back(Ti);
+    t.h.push_back(4180.0 * (Ti - 290.0));
+    t.rho.push_back(1000.0 - 0.5 * (Ti - 290.0));
+    t.mu.push_back(1e-3);
+    t.k.push_back(0.6);
+    t.cp.push_back(4180.0);
+  }
+  return t;
+}
+
+void centredImportPortsResolve() {
+  AppState s;
+  s.loadPlateDesignPreset("waterblock");
+  s.importPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateWaterblockMesh(
+                        0.06, 0.02, 0.008, 0.005, 0.002, 0.058, 0.002, 0.006)),
+                    "waterblock.stl");
+  MeshImportSettings next = s.plate.meshImport;
+  next.center = true;
+  s.setMeshImport(next);
+  check(s.plate.meshBounds.has_value(), "centred import: bounds computed");
+  if (!s.plate.meshBounds) return;
+  const auto& b = *s.plate.meshBounds;
+  check(b[0][0] < 0 && b[0][1] < 0 && b[0][2] == 0, "centred import: mesh minimum is negative in x and y");
+  const auto ports = cryo::app::proposePorts(b[0], b[1]);
+  check(ports.has_value(), "centred import: auto-propose yields ports");
+  if (!ports) return;
+  s.plate.channels.inlet = ports->inlet;
+  s.plate.channels.outlet = ports->outlet;
+  s.plate.voxelSize = 0.0005;
+  // New designs default to Adaptive; this case pins the Uniform (voxel) path explicitly.
+  s.plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+  s.markPlateInputChanged();
+  const std::optional<PlateSimInput> in = s.plateInput();
+  check(in.has_value() && in->channels.has_value(), "centred import: plateInput carries channels");
+  if (!in || !in->channels) return;
+
+  // The spec's form: resolveChannelPorts on voxelize(plateInput()->mesh, 0.5 mm).
+  const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(in->mesh, 0.0005);
+  check(vox.ok, "centred import: waterblock voxelizes at 0.5 mm");
+  if (!vox.ok) return;
+  const cryo::plate::ResolveChannelPortsResult resolved = cryo::plate::resolveChannelPorts(
+      vox.grid, in->channels->inlet, in->channels->outlet, cryo::plate::meshBounds(in->mesh).min);
+  bool critical = false;
+  for (const SimWarning& w : resolved.ports.warnings)
+    if (w.severity == WarningSeverity::Critical) critical = true;
+  check(resolved.ports.fedChannelIds == std::vector<int32_t>{0} && !critical,
+        "centred import: resolveChannelPorts feeds channel 0 with no critical warning");
+
+  const cryo::PlateSimResult r =
+      cryo::plate::simulatePlate(*in, std::nullopt, nullptr, {}, centredImportLiquidTable());
+  bool portWarning = false;
+  std::string codes;
+  for (const SimWarning& w : r.warnings) {
+    codes += w.code + " ";
+    if (w.code.rfind("CHANNEL_PORT_", 0) == 0 || w.code == "CHANNEL_NONE_FED") portWarning = true;
+  }
+  check(r.ok && !portWarning && r.channels.has_value(),
+        "centred import: Uniform solve feeds the channel (no CHANNEL_PORT_* fallback)", codes);
+}
+
 // E14 (D-E14-7 / D-E14-13): the side-face z datum is the PLATE's bottom bbox plane, so tagging or
 // releasing a component that hangs below the plate moves it. Every side-face rect is carried with
 // it (each load keeps its world z); ±z rects take z from the column walk and never move.
@@ -5512,6 +5588,7 @@ void run() {
   heatRegionRoundTrips();
   componentBodyRoundTrips();
   componentDatumCarriesSideLoads();
+  centredImportPortsResolve();  // E18 2B.1, spec 2B test 6(a)
   {
     AppState s;s.engineReady({});
     s.setPlateMesh(std::make_shared<TriangleMesh>(), std::string("publication-test"));

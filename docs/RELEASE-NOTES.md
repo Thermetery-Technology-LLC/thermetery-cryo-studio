@@ -9,6 +9,27 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **Coolant ports now land where they are drawn on a centred, rotated or offset import, in
+  Uniform/manual and headless solves (E18 2B.1, BOTH builds — web and native; engine versions
+  `e1-0.3.0`, `e7-sp-0.3.0`, `e7-sc-0.2.0`).** Inlet and outlet regions are stored relative to
+  the plate's bounding-box minimum, and the Adaptive solve already read them that way. The
+  Uniform (voxel) solve, including `--run-plate`, read them against the raw mesh minimum instead,
+  so the two agreed only when the plate mesh started at (0, 0, 0). On a mesh centred on the
+  origin, turned onto another load face, or simply imported away from the origin, the ports
+  missed the channel mouths and the run fell back to the uniform-h solve with
+  `CHANNEL_PORT_UNMATCHED` or `CHANNEL_PORT_LEAK`. Both engines now resolve ports through one
+  function, `resolveChannelPorts`, that shifts them by the plate mesh minimum first. **Numbers
+  change** for a Uniform or headless design that has channel ports and a plate mesh minimum other
+  than (0, 0, 0): it now solves the channel it was drawn on. A design whose mesh starts at the
+  origin, which includes every shipped preset and golden case, gives the same numbers as before,
+  and only its engine version string changes. Adaptive results do not change. The two-phase
+  (E1), single-phase (E7-SP) and supercritical (E7-SC) engine versions are bumped on both
+  engines, so earlier runs read as made by an older engine; per D-E18-2 there is no one-time
+  notice when such a design is opened. The native single-phase stamp is now an alias of the
+  shared `E7_SP_ENGINE_VERSION` instead of a second copy of the string. Web golden expected
+  files were regenerated on the Linux aarch64 build machine (version strings only) and are
+  re-minted on win32/node24 before this reaches main.
+
 - **Plate Lab's IHS, transient, and voxel controls now behave as labeled (issues #61-#63;
   native transient engine `e9-0.2.0`).** Meshed-IHS footprints are visible beneath their heat
   sources in the load map, both footprint coordinate pairs are explicitly lower-left corners,

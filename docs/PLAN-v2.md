@@ -1308,3 +1308,41 @@ a platform track, P1 to P4. P1 fixes `plate::adaptive_channels`, whose cause is 
 that tolerates no 1-ulp error in its input points: it passes on 80-bit x87 `long double` by luck and
 fails on aarch64's 128-bit type. The kickoffs also record the top-tier model's rulings on the places
 where the specs, the Overview and the Software plan disagree, pending the owner's confirmation.
+
+## Amendment 2026-11-17 — E18 2B.1: the plate-local port frame and three engine bumps
+
+E18, milestone α, step 2B.1 ([spec 2B](specs/2B-click-to-place-ports.md), "Coordinate frame" and
+"Engine versions"). Decisions cited: D-E18-2 (release notes plus the run-history "engine updated"
+status tell users that numbers changed; no one-time notice, per the [F] ruling of 2026-11-17) and
+D-E18-10.
+
+**Frame decision.** Channel ports (`ChannelFlowSpec` inlet and outlet) are plate-local: metres
+from the plate mesh's bounding-box minimum. Every port writer already assumed this, and the
+Adaptive path already subtracted the minimum. The Uniform voxel path did not: it tested ports
+against `grid.origin`, the raw mesh minimum, so ports on a centred, load-face-rotated or offset
+import missed the channel mouths and the couple fell back to uniform h. Both engines now resolve
+ports through one function, `resolveChannelPorts(grid, inlet, outlet, meshMin, addedLayers,
+plateTopLayer)` in `channels/label` (the web form has no layer arguments). It shifts a box's
+bounds or a sphere's centre by `meshMin`, then runs `classifyVoidsSealed`, `labelComponents` and
+`resolvePorts` and returns all three results. The three native and three web couple
+orchestrators (E1 two-phase, E7-SP single-phase, E7-SC supercritical) call it with
+`meshMin = meshBounds(input.mesh).min`, never `grid.origin`, which body and IHS layers move. A
+mesh whose minimum is (0, 0, 0) gives byte-identical port resolution, because adding 0 changes
+no coordinate. Out of scope and unchanged: the bath seal and the preset void checks, whose
+meshes start at the origin.
+
+**Engine versions.** Each stamped version string now has one definition: the native
+`E7_SP_ENGINE_VERSION_NATIVE` is an alias of `cryo::E7_SP_ENGINE_VERSION` in `types.hpp`. The
+fix moves results, so E1 goes from `e1-0.2.0` to `e1-0.3.0` (native `channels/couple.hpp`, web
+`channels/couple.ts`, and the `TS_E1_ENGINE_VERSION` mirror in `types.hpp`), E7-SP from
+`e7-sp-0.2.0` to `e7-sp-0.3.0`, and E7-SC from `e7-sc-0.1.0` to `e7-sc-0.2.0`, on both engines.
+2D later moves only the native single-phase version; the web stays at the 2B value. The
+`types.hpp` change is listed in the E18-F1 [F] work item.
+
+**Goldens.** All 48 web expected files were regenerated with `npm run goldens:gen` on the Linux
+aarch64 build machine. Compared against a regeneration of the same tree before the fix, every
+file differs only in its engine version strings: no golden number moved, as expected, because
+every golden case with ports uses a mesh whose minimum is (0, 0, 0). The files now record
+linux/node22 and must be re-minted on win32/node24 (`node scripts/generate-goldens.mjs --write
+--force`) before anything merges to main. The native module fixtures keep their engine labels;
+the native couple test ignores them.

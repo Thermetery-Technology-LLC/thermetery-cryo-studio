@@ -18,6 +18,7 @@
 #include "cryo/plate/channels/singlePhase/warnings.hpp"
 #include "cryo/plate/sample.hpp"     // generateSamplePlate (couple/dispatch coverage, CoolProp-free)
 #include "cryo/plate/simulate.hpp"   // simulatePlate (the full sp dispatch, synthetic fixture table)
+#include "cryo/plate/stl.hpp"        // translateMesh, meshBounds (E18 2B.1 translation case)
 #include "cryo/types.hpp"
 #include "golden.hpp"
 
@@ -263,6 +264,59 @@ void testWarningsBytePinned() {
             "spPropsRangeClamp: byte-pinned message");
 }
 
+// E18 2B.1, spec 2B acceptance test 2: the Uniform solve is invariant to translating the mesh when
+// the plate-local ports stay the same. Every dimension is a multiple of 2^-10 m and the voxel is
+// 2^-11 m, so the translated f32 vertices are exact and both grids rasterize the same cells. Before
+// the frame fix the translated run read the ports against the raw mesh minimum, matched nothing and
+// fell back to uniform h.
+void testTranslationInvariance() {
+  const double u = 1.0 / 1024.0;
+  cryo::PlateSimInput base = buildSpInput(200.0, 0.01, 300.0);
+  base.mesh = cp::generateWaterblockMesh(64 * u, 20 * u, 8 * u, 4 * u, 2 * u, 62 * u, 2 * u, 6 * u);
+  base.voxelSize = u / 2;
+  cryo::PortBox inlet;
+  inlet.min = {1 * u, 0, 0};
+  inlet.max = {4 * u, 20 * u, 8 * u};
+  cryo::PortBox outlet;
+  outlet.min = {60 * u, 0, 0};
+  outlet.max = {63 * u, 20 * u, 8 * u};
+  base.channels->inlet = inlet;
+  base.channels->outlet = outlet;
+  base.load.sources[0].x = 24 * u;
+  base.load.sources[0].y = 4 * u;
+  base.load.sources[0].w = 16 * u;
+  base.load.sources[0].d = 12 * u;
+
+  cryo::PlateSimInput moved = base;
+  moved.mesh = cp::translateMesh(base.mesh, 1.0 / 16.0, 1.0 / 32.0, 1.0 / 64.0);
+  const cp::MeshBounds mb = cp::meshBounds(moved.mesh);
+  ct::check(mb.min[0] == 1.0 / 16.0 && mb.min[1] == 1.0 / 32.0 && mb.min[2] == 1.0 / 64.0,
+            "translation: translated mesh minimum is exact");
+
+  const cryo::PlateSimResult r0 = cp::simulatePlate(base, std::nullopt, nullptr, {}, fixtureTable());
+  const cryo::PlateSimResult r1 = cp::simulatePlate(moved, std::nullopt, nullptr, {}, fixtureTable());
+  for (const cryo::PlateSimResult* r : {&r0, &r1}) {
+    std::string codes;
+    bool portCode = false;
+    for (const cryo::SimWarning& w : r->warnings) {
+      codes += w.code + " ";
+      if (w.code.rfind("CHANNEL_PORT_", 0) == 0 || w.code == "CHANNEL_NONE_FED") portCode = true;
+    }
+    ct::check(r->ok && r->channels.has_value() && !portCode,
+              std::string("translation: ") + (r == &r0 ? "origin" : "translated") +
+                  " run feeds the channel (no CHANNEL_PORT_* / CHANNEL_NONE_FED)",
+              codes);
+  }
+  if (!r0.channels || !r1.channels) return;
+  const double relT = std::abs(r1.Tmax - r0.Tmax) / std::abs(r0.Tmax);
+  const double relP = std::abs(r1.channels->totalDP - r0.channels->totalDP) / std::abs(r0.channels->totalDP);
+  ct::check(r0.channels->totalDP > 0, "translation: total pressure drop is positive");
+  ct::check(relT < 1e-9, "translation: Tmax invariant to 1e-9 relative",
+            "Tmax0=" + std::to_string(r0.Tmax) + " Tmax1=" + std::to_string(r1.Tmax));
+  ct::check(relP < 1e-9, "translation: total pressure drop invariant to 1e-9 relative",
+            "dP0=" + std::to_string(r0.channels->totalDP) + " dP1=" + std::to_string(r1.channels->totalDP));
+}
+
 }  // namespace
 
 int main() {
@@ -274,5 +328,6 @@ int main() {
   testSpPropsRangeEmission();
   testCoupleClampEmission();
   testWarningsBytePinned();
+  testTranslationInvariance();  // E18 2B.1, spec 2B test 2
   return ct::exitCode();
 }

@@ -9,4 +9,4 @@
  * validation provenance gate can reference it before the engine (β.1) exists, and so importing
  * the version never drags in the whole single-phase solver.
  */
-export const E7_SP_ENGINE_VERSION = 'e7-sp-0.2.0';
+export const E7_SP_ENGINE_VERSION = 'e7-sp-0.3.0';

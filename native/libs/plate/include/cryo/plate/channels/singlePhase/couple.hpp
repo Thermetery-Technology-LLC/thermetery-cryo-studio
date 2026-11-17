@@ -28,8 +28,10 @@
 
 namespace cryo::plate {
 
-/// E7β single-phase engine semver (mirror of E7_SP_ENGINE_VERSION; stamped present-IFF-sp).
-inline constexpr const char* E7_SP_ENGINE_VERSION_NATIVE = "e7-sp-0.2.0";
+/// E7β single-phase engine semver, stamped present-IFF-sp. E18 2B.1: an ALIAS of
+/// cryo::E7_SP_ENGINE_VERSION (types.hpp) with no literal of its own, so each stamped version string
+/// has one definition and a types.hpp bump reaches the native single-phase stamp.
+inline constexpr const char* E7_SP_ENGINE_VERSION_NATIVE = cryo::E7_SP_ENGINE_VERSION;
 
 struct SinglePhaseCoupleArgs {
   cryo::PlateSimInput input;

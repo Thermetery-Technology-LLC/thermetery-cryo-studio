@@ -336,7 +336,7 @@ closes when every row of that milestone in the status table carries verified evi
 
 Spec: [2B-click-to-place-ports.md](specs/2B-click-to-place-ports.md).
 
-- [ ] [O] 2B.1 — Port frame fix, both engines — alias the native single-phase stamp to `types.hpp`, add `resolveChannelPorts` and use it at the six native and web couple call sites, bump E1, E7-SP and E7-SC on both engines and regenerate what moves. Tests: 1 Ports resolve on an offset grid (`plate::label`); 2 Solve invariant to translation (`plate::singlephase_unit`); 4 Web mirror and goldens (`label.test.ts`, `npm run gates:web`); 6(a) centred import (`app::app_state`); the full native ctest battery; also 3 Single-phase stamp has one definition (`cryostudio::solver_thread`). Needs: nothing. Lands before 2D touches `singlePhase/couple.cpp`.
+- [x] [O] 2B.1 — Port frame fix, both engines — alias the native single-phase stamp to `types.hpp`, add `resolveChannelPorts` and use it at the six native and web couple call sites, bump E1, E7-SP and E7-SC on both engines and regenerate what moves. Tests: 1 Ports resolve on an offset grid (`plate::label`); 2 Solve invariant to translation (`plate::singlephase_unit`); 4 Web mirror and goldens (`label.test.ts`, `npm run gates:web`); 6(a) centred import (`app::app_state`); the full native ctest battery; also 3 Single-phase stamp has one definition (`cryostudio::solver_thread`). Needs: nothing. Lands before 2D touches `singlePhase/couple.cpp`.
 - [ ] [O] 2B.2 — Ports follow the plate — `carryPortsWithDatum` at both datum sites, the carry trigger table comment, and ports cleared with a notice on a load-face change. Tests: 6(b) datum carry and 6(c) load face (`app::app_state`). Needs: nothing.
 - [ ] [O] 2B.3 — Probe and box sizing — `portBoxFromFacePick`, the inward CAD probe that sizes a port box from a face pick. Tests: 5 Probe builds the expected box (`app::plate_geometry`). Needs: nothing.
 - [ ] [O] 2B.4 — Viewport tools and overlay — Place inlet and Place outlet tools, click refusals, port commit, `placePort` wiring and the port wireframe. Tests: 7 Refusals, refusal cases (`cryostudio::port_placement_model`). Needs: 1B's `markUserEdit` (1B.1), so one pick is one undo step.
@@ -463,6 +463,7 @@ changes `graph_types.hpp`.
 
 | Step | Header | Declarations added or changed | Reviewed |
 | --- | --- | --- | --- |
+| 2B.1 | `native/libs/core/include/cryo/types.hpp` | Values only, no declaration added or renamed: `TS_E1_ENGINE_VERSION` `"e1-0.2.0"` → `"e1-0.3.0"`; `E7_SP_ENGINE_VERSION` `"e7-sp-0.2.0"` → `"e7-sp-0.3.0"`; `E7_SC_ENGINE_VERSION` `"e7-sc-0.1.0"` → `"e7-sc-0.2.0"`. `E7_SP_ENGINE_VERSION` is now also the single definition behind `cryo::plate::E7_SP_ENGINE_VERSION_NATIVE` (an alias in `singlePhase/couple.hpp`, not an [F] header). | — |
 
 - [ ] [F] E18-F1 — the phase's single [F] work item. The top-tier model reviews each header diff
   above as its row is added, before that step merges, and runs the phase-2 adversarial review after
@@ -572,6 +573,9 @@ rig time and the run itself.
 - Run `scripts/native/release.ps1`, `scripts/native/run-gpu-gates.ps1` and the `native-msvc` check on
   the Windows machine before anything merges to main, and cut the release at phase-2 close.
 - Re-mint on win32/node24 every web golden expected file regenerated here, starting with 2B.1's.
+- 2B.1 regenerated all 48 web expected files under `validation/golden/expected/wasm-cpu/` on
+  linux/node22 (engine version strings only; no number moved). All 48 need re-minting on
+  win32/node24 before anything merges to main: `node scripts/generate-goldens.mjs --write --force`.
 - Confirm on the Windows build the native byte-gated outputs first minted here: 2D.5's native
   self-golden and the E15 loop-fixture SHAs re-recorded in 2D.6.
 - Fill in the web gate baseline row in the status table.

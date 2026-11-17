@@ -13,6 +13,7 @@ import { findLoadedCells, voxelize } from '../../voxelize';
 import { runSinglePhaseChannels } from './couple';
 import { runPlateSim } from '../../index';
 import { fixtureTable } from './liquidTable.test';
+import { E7_SP_ENGINE_VERSION } from './version';
 
 /** Codes that only the two-phase boiling path can emit — must NEVER appear on the sp path. */
 const BOILING_CODES = ['DRYOUT_RISK', 'LEDINEGG_RISK', 'CORRELATION_RANGE', 'KANDLIKAR_FFL_FALLBACK'];
@@ -93,7 +94,7 @@ describe('runSinglePhaseChannels (sample plate, fixture LiquidPropTable)', () =>
     expect(out.warnings.filter((w) => w.severity === 'critical')).toEqual([]);
 
     expect(out.sol.ok).toBe(true);
-    expect(out.provenance.engineVersion).toBe('e7-sp-0.2.0');
+    expect(out.provenance.engineVersion).toBe(E7_SP_ENGINE_VERSION);
     expect(out.provenance.deterministic).toBe('byte');
   });
 

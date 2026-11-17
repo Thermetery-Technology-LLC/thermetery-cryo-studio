@@ -31,7 +31,8 @@
 namespace cryo::plate {
 
 /// E1 (plate per-channel) engine semver — also read by the golden ledger (algorithm identity).
-inline constexpr const char* E1_ENGINE_VERSION = "e1-0.2.0";
+/// e1-0.3.0 (E18 2B.1): ports resolve in the plate-local frame (resolveChannelPorts).
+inline constexpr const char* E1_ENGINE_VERSION = "e1-0.3.0";
 
 /// One per-outer-evaluation observation (the golden-gated trajectory triple).
 struct OuterEvaluationStep {

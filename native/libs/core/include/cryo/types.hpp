@@ -50,7 +50,7 @@ namespace cryo {
 /// backend/engineVersion by contract — Gate C1 amendment — but ports reference these when
 /// reasoning about fixture provenance).
 inline constexpr const char* TS_CYCLE_ENGINE_VERSION = "cycle-2.2.0";
-inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.2.0";
+inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.3.0";
 /// E7α bath engine version (D-E7-15) — stamped onto ResultProvenance.engineVersion ONLY when
 /// the bath path runs (present-IFF-bath-solved); NEVER into the frozen golden `engine` block.
 /// Mirror of src/engine/plate/bath/version.ts (E7_BATH_ENGINE_VERSION).
@@ -59,7 +59,7 @@ inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.3.0";
 /// ResultProvenance.engineVersion ONLY when the single-phase path runs (present-IFF-single-phase);
 /// NEVER into the frozen golden `engine` block. Mirror of
 /// src/engine/plate/channels/singlePhase/version.ts (E7_SP_ENGINE_VERSION).
-inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-0.2.0";
+inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-0.3.0";
 /// E7γ TEC engine version (D-E7-15) — stamped onto ResultProvenance ONLY when the TEC path runs
 /// (present-IFF any rect carries `tec`): as `engineVersion` when the base stamps no provenance
 /// (E0/flooded), else as `tecEngineVersion` beside the base version (E1/bath). NEVER into the
@@ -70,7 +70,7 @@ inline constexpr const char* E7_TEC_ENGINE_VERSION = "e7-tec-0.2.0";
 /// (present-IFF-solve-produced-result; the SC_SUBCRITICAL_PRESSURE refusal carries neither this
 /// nor SC_EXPERIMENTAL); NEVER into the frozen golden `engine` block. Mirror of
 /// src/engine/plate/channels/supercritical/version.ts (E7_SC_ENGINE_VERSION).
-inline constexpr const char* E7_SC_ENGINE_VERSION = "e7-sc-0.1.0";
+inline constexpr const char* E7_SC_ENGINE_VERSION = "e7-sc-0.2.0";
 /// E8/α meshed-IHS engine version (D-E8-4) — stamped onto ResultProvenance.engineVersion ONLY
 /// when an ihsBlock is active (present-IFF-ihsBlock-active); an active slab CREATES the block on
 /// the E0 base (the TEC-on-E0 precedent). NEVER into the frozen golden `engine` block. Mirror of
