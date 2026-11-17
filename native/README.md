@@ -62,12 +62,13 @@ built when their configured dependencies are enabled.
 `dev-w64devkit-full` is the CoolProp-enabled app preset. The lighter
 `dev-w64devkit` and debug variants remain useful for narrower library work.
 
-## Build on Linux (aarch64 and x86-64, system GCC)
+## Build on Linux (aarch64, system GCC)
 
 Linux on aarch64 with the `dev-linux-gcc` preset is a supported build and test platform beside
 Windows x86-64 (decision D-E17-12 in `docs/PLAN-E17-kickoff.md`). The preset uses the distribution
-compiler, with no toolchain file and no `CRYO_TOOLCHAIN_ROOT`. It builds the same targets as
-`dev-w64devkit-full`: CoolProp on, GPU code on, tests on, committed SPIR-V (`CRYO_GLSLANG=OFF`).
+compiler, with no toolchain file and no `CRYO_TOOLCHAIN_ROOT`. It uses the same cache settings as
+`dev-w64devkit-full` except `CRYO_GLSLANG=OFF` (committed SPIR-V, so no `spirv_current` tests):
+CoolProp on, GPU code on, tests on.
 
 **What the build needs.** Everything else is vendored under `third_party/` (GLFW, Dear ImGui,
 ImPlot, volk, Vulkan-Headers, VulkanMemoryAllocator, nlohmann_json) or is the CoolProp submodule.
@@ -95,8 +96,8 @@ Verified on Ubuntu 24.04 aarch64 (the versions in parentheses are the ones that 
 Not needed, although installed here: `glslang-tools` (the preset leaves glslang off, so the
 committed `.spv` files are used and the `spirv_current` byte-compare tests are disabled).
 `vulkan-tools` gives `vulkaninfo --summary` to check the device. Unverified: other distributions
-and package names, a Wayland-only session, and the oldest CMake and GCC that work. Opening the
-`cryostudio` window needs a display, and no step here opened it.
+and package names, x86-64 Linux, a Wayland-only session, and the oldest CMake and GCC that work.
+Opening the `cryostudio` window needs a display, and no step here opened it.
 
 Commands, from the repository root:
 
@@ -116,16 +117,20 @@ The labels are `adaptive app coolprop coupled cpu cycle determinism golden gpu p
 smoke`; `ctest --print-labels` lists them. `-LE gpu` runs everything except the GPU tests.
 
 The build directory is `build/dev-linux-gcc`, and the app is
-`build/dev-linux-gcc/apps/cryostudio/cryostudio` (no `.exe`). If you add a source or test file, run
-the `cmake --preset` line again so that CMake sees the new file.
+`build/dev-linux-gcc/apps/cryostudio/cryostudio` (no `.exe`). When a `CMakeLists.txt` changes,
+the next `ninja` run re-runs CMake by itself.
 
 What differs from Windows:
 
-- **Goldens.** The golden fixtures were minted on win32/node24 (Windows, x86). A golden pinned
-  byte for byte there can differ in the last bits here, because `libm` transcendentals differ, so
-  the tests that carry a tolerance tier (the transient goldens, and `npm run goldens:check` on the
-  web side) are tolerance-gated on Linux. `CRYO_GOLDEN_BYTE_REFERENCE` stays OFF. A fixture
-  regenerated on Linux must be re-minted on Windows before it merges to main.
+- **Web goldens.** The web fixtures were minted on win32/node24 (Windows, x86). `libm`
+  transcendentals can differ in the last bits here, so `npm run goldens:check` falls back to each
+  case's tolerance gate off that environment. A fixture regenerated on Linux must be re-minted on
+  Windows before it merges to main.
+- **Native goldens.** The native transient goldens are native self-goldens made by `cryostudio`
+  on the Windows box. Their floodedPool cases (`plate-e9-dynpool-pulse`, `plate-e9-gamma-film`)
+  use the tolerance tier on every machine, Windows included, unless the build is configured with
+  `-DCRYO_GOLDEN_BYTE_REFERENCE=ON`; the option is OFF by default and stays OFF here. The other
+  native goldens are byte-gated on Linux as well.
 - **GPU tests.** The `gpu`-labelled tests run in this tree. They need a Vulkan device that
   reports `shaderFloat64` (double precision). A test that finds no such device exits 125, which
   ctest reports as skipped, not as passed. `scripts/native/run-gpu-gates.ps1` is Windows only.

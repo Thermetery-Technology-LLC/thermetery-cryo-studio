@@ -48,8 +48,8 @@ ctest --test-dir build\dev-w64devkit-full --output-on-failure
 ctest --test-dir build\dev-w64devkit-full -R "plate::system"   # single test; labels: -L cpu|plate|app|coolprop|gpu
 ```
 
-Native on Linux (aarch64 or x86-64, system GCC; supported platform per D-E17-12; the packages it
-needs are listed in `native/README.md`, "Build on Linux"):
+Native on Linux (aarch64, system GCC; x86-64 unverified; supported platform per D-E17-12; the
+packages it needs are listed in `native/README.md`, "Build on Linux"):
 
 ```bash
 git submodule update --init --recursive native/third_party/CoolProp   # once per clone
@@ -62,15 +62,17 @@ ctest --test-dir build/dev-linux-gcc -R 'plate::system'   # single test; labels:
 
 `cmake --preset check-mingw-cross` then `cmake --build --preset check-mingw-cross -j 8`, from
 `native/`, compile-check the `_WIN32` branches from Linux (compile only, nothing runs; see
-`native/README.md`). On Linux, native goldens minted on win32/node24 fall back to their tolerance
-tier, and `gpu` tests need a Vulkan device with `shaderFloat64`.
+`native/README.md`). Web `goldens:check` falls back to each case's tolerance gate off
+win32/node24. Natively, the floodedPool transient goldens use their tolerance tier on every
+machine unless `-DCRYO_GOLDEN_BYTE_REFERENCE=ON`, and the other native goldens stay byte-gated.
+`gpu` tests need a Vulkan device with `shaderFloat64`.
 
 **Running the apps.** Web: `npm run dev` (Vite, port 5173; launch config `cryobench-dev` in
 `.claude/launch.json` — prefer the preview harness over a bare shell so HMR + the console are
 visible). Native: run the built `native/build/<preset>/apps/cryostudio/cryostudio.exe` (no `.exe`
-on Linux) — it is self-contained (no PATH/DLL setup, double-clickable). Most verification never opens the window:
-the `--run-plate`/`--plate-async`/`--dump-plate-json`/`--check-*` headless flags (below) are the
-ctest surface.
+on Linux) — it is self-contained (no PATH/DLL setup, double-clickable). Most verification never
+opens the window: the `--run-plate`/`--plate-async`/`--dump-plate-json`/`--check-*` headless flags
+(below) are the ctest surface.
 
 `gpu`-labeled ctests run locally only; `scripts/native/run-gpu-gates.ps1` is mandatory for PRs
 touching `native/shaders/**` or `libs/conduction/src/vk/**`. Fresh clones need
