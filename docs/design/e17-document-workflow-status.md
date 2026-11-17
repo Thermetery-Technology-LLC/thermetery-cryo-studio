@@ -19,7 +19,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 
 | Step | Scope | Tier | State | Verified evidence |
 | --- | --- | --- | --- | --- |
-| 1A.1 | α · Document key and newDesign in AppState | [S] | DONE on branch `agent/e17/1a.1-document-key`, awaiting review and merge | `app::document_revision` passes (tests 1, 2 and 3 plus 22 mutation rows, each `documentDirty() == (serializeDesign() != baseline bytes)`); native battery 243 of 244 pass, `plate::adaptive_channels` the one baseline exception; wincross passes. `gates:web` not run (no web file changed). |
+| 1A.1 | α · Document key and newDesign in AppState | [S] | IN REVIEW | `app::document_revision` passes (tests 1, 2 and 3 plus 22 mutation rows, each `documentDirty() == (serializeDesign() != baseline bytes)`); native battery 243 of 244 pass, `plate::adaptive_channels` the one baseline exception; wincross passes. `gates:web` not run (no web file changed). |
 | 1A.2 | α · Prompt, title, New, Save As, Exit, demo, lifecycle hooks | [O] | NOT STARTED | — |
 | 1A.3 | α · Recent files and state dir | [S] | NOT STARTED | — |
 | 1A.4 | α · Autosave and recovery | [O] | NOT STARTED | — |

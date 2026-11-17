@@ -15,6 +15,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <new>
 #include <string>
 #include <variant>
 #include <vector>
@@ -81,8 +82,9 @@ void testDirtyIsValueBased() {
   AppState s(PlateCreationPolicy::NativeQualifiedDefaults);
   const DemoDesign* demo = findDemo("r290-chiller-1kw");
   check(demo != nullptr, "demo available");
+  check(!s.documentDirty(), "a freshly constructed AppState reads clean");
   s.setGraph(demo->nodes, demo->edges);
-  check(s.documentDirty(), "a design that was never marked saved reads dirty");
+  check(s.documentDirty(), "an edit to a fresh AppState reads dirty");
   const uint64_t cycleRevBefore = s.cycleInputRevision;
   const uint64_t plateRevBefore = s.plateInputRevision;
   s.markDocumentSaved();
@@ -131,6 +133,15 @@ void testDirtyIsValueBased() {
   check(w.documentDirty(), "markDocumentUnsaved reads dirty with no edit");
   w.markDocumentSaved();
   check(!w.documentDirty(), "markDocumentSaved clears it again");
+
+  // A fresh AppState is clean under both creation policies and agrees with newDesign.
+  AppState legacy(PlateCreationPolicy::LegacyUniform);
+  check(!legacy.documentDirty(), "a fresh LegacyUniform AppState reads clean");
+  AppState u(PlateCreationPolicy::NativeQualifiedDefaults);
+  u.markDocumentUnsaved();
+  check(u.documentDirty(), "markDocumentUnsaved on a fresh AppState reads dirty");
+  u.newDesign(PlateCreationPolicy::NativeQualifiedDefaults);
+  check(!u.documentDirty(), "newDesign reads clean, like a fresh AppState");
 }
 
 struct Family {
@@ -239,27 +250,52 @@ void testMutationFamilies() {
   }
 }
 
-void testNewDesignDropsInFlightWork() {
-  AppState s(PlateCreationPolicy::NativeQualifiedDefaults);
+// A state with a plate run in flight, nodeCounter_ already grown by an addPart made BEFORE the
+// run began (an edit after beginRunPlate would bump plateInputRevision and reject the late
+// finish by itself, which would prove nothing about newDesign).
+struct InFlight {
+  AppState s{PlateCreationPolicy::NativeQualifiedDefaults};
+  PlateRunRequest run;
+};
+
+std::unique_ptr<InFlight> makeInFlight() {
+  auto f = std::make_unique<InFlight>();
+  AppState& s = f->s;
   FluidInfo fluid;
   fluid.name = "R290";
   fluid.label = "R-290";
   s.engineReady({fluid});
   s.loadPlateDesignPreset("waterblock", PlateCreationPolicy::NativeQualifiedDefaults);
+  s.addPart(PartKind::Txv, Vec2{1, 2});  // grow nodeCounter_
   s.beginPlateEdit();
   s.plate.voxelSize *= 2;
   s.markPlateInputChanged();
   check(s.commitPlateEdit() && s.canUndoPlateEdit(), "one voxelSize edit committed");
   const auto run = s.beginRunPlate();
   check(run.has_value() && s.plate.running, "a plate run is in flight");
+  f->run = *run;
+  return f;
+}
+
+void testNewDesignDropsInFlightWork() {
+  auto ok = std::make_shared<PlateSimResult>();
+  ok->ok = true;
+
+  // Control: the identical state without newDesign accepts the late finish. This is what makes
+  // the rejection below attributable to newDesign and nothing else.
+  {
+    auto c = makeInFlight();
+    check(c->s.finishRunPlate(c->run.token, ok), "control: without newDesign the finish is accepted");
+    check(c->s.plate.result != nullptr, "control: the finished run published its result");
+  }
+
+  auto f = makeInFlight();
+  AppState& s = f->s;
   const uint64_t revisionBefore = s.plateInputRevision;
-  s.addPart(PartKind::Txv, Vec2{1, 2});  // grow nodeCounter_
 
   s.newDesign(PlateCreationPolicy::NativeQualifiedDefaults);
 
-  auto ok = std::make_shared<PlateSimResult>();
-  ok->ok = true;
-  check(!s.finishRunPlate(run->token, ok), "a late finishRunPlate for the old run is rejected");
+  check(!s.finishRunPlate(f->run.token, ok), "a late finishRunPlate for the old run is rejected");
   check(s.plate.result == nullptr, "the old run published nothing");
   AppState fresh(PlateCreationPolicy::NativeQualifiedDefaults);
   check(s.serializeDesign() == fresh.serializeDesign(),
@@ -283,18 +319,45 @@ void testNewDesignDropsInFlightWork() {
         "newDesign honours the creation policy it is given");
 }
 
-void testGeometryAddressReuse() {
-  // The key names geometry by address. Free the saved mesh, import another: whatever address the
-  // allocator hands out, the design must not read clean.
-  AppState s(PlateCreationPolicy::NativeQualifiedDefaults);
-  s.importPlateMesh(shared(twoBoxes(0)), "a.stl");
-  s.markDocumentSaved();
-  const std::string savedBytes = s.serializeDesign();
-  for (int i = 0; i < 64; ++i) {
-    s.importPlateMesh(shared(twoBoxes(0.001 * (i + 1))), "b.stl");
-    check(s.documentDirty(), "a different imported mesh never reads clean");
+// A mesh constructed in caller-owned storage, owned by a shared_ptr whose deleter only runs the
+// destructor. Two meshes built in turn in one buffer have the same address by construction.
+struct FixedSlot {
+  alignas(TriangleMesh) unsigned char storage[sizeof(TriangleMesh)];
+  std::shared_ptr<const TriangleMesh> make(TriangleMesh m) {
+    return std::shared_ptr<const TriangleMesh>(
+        new (storage) TriangleMesh(std::move(m)), [](const TriangleMesh* p) { p->~TriangleMesh(); });
   }
-  (void)savedBytes;
+};
+
+void testGeometryAddressReuse() {
+  // The key names geometry by address. Save with mesh A, release every owner of A, build a
+  // different mesh B at A's exact address and import it under the same name: every string in the
+  // key matches, so only the expired weak_ptr guard can make the document read dirty.
+  FixedSlot slot;
+  AppState s(PlateCreationPolicy::NativeQualifiedDefaults);
+  auto a = slot.make(twoBoxes(0));
+  const TriangleMesh* addressOfA = a.get();
+  s.importPlateMesh(a, "a.stl");
+  a.reset();
+  s.markDocumentSaved();
+  check(!s.documentDirty(), "clean after saving with mesh A");
+  const std::string savedKey = s.documentKey();
+
+  s.setPlateMesh(nullptr, std::nullopt);  // the last owner of A goes
+  check(s.plate.rawImport == nullptr && s.plate.mesh == nullptr, "every owner of mesh A is gone");
+  auto b = slot.make(twoBoxes(0.004));
+  check(b.get() == addressOfA, "mesh B was built at mesh A's address");
+  s.importPlateMesh(b, "a.stl");
+  b.reset();
+  check(s.documentKey() == savedKey,
+        "the key strings are equal: the address token cannot tell A from B");
+  check(s.documentDirty(), "a different mesh at a recycled address reads dirty");
+
+  // Saving again re-anchors the guard on the live mesh B: clean, and dirty again once B is gone.
+  s.markDocumentSaved();
+  check(!s.documentDirty(), "clean after saving with mesh B");
+  s.setPlateMesh(nullptr, std::nullopt);
+  check(s.documentDirty(), "removing the saved mesh reads dirty");
 }
 
 void testNonFiniteKeys() {

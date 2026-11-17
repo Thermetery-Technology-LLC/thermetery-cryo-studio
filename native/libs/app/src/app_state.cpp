@@ -1121,6 +1121,12 @@ AppState::AppState(PlateCreationPolicy creationPolicy) {
   // open() sanitizes + adopts the document (no nodes ⇒ trivially valid). This wires the typed
   // views so a later serializeDesign patches a well-formed base.
   doc_->open(doc.dump());
+
+  // E17 1A.1 ([F] ruling 2026-11-17): a freshly constructed AppState reads clean, the same as
+  // after newDesign. Last statement of the only constructor, so every member documentKey()
+  // reads (nodes, edges, ambient, workshop, plate) is initialised. It needs no engine, no
+  // props and no geometry, and for an empty design it serializes a few hundred bytes.
+  markDocumentSaved();
 }
 
 AppState::~AppState() = default;
