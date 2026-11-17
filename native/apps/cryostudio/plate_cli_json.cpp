@@ -5,6 +5,7 @@
 
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "coolant_fluid_json.hpp"   // E15/M1: coolantFluidSpecToOjson (the loop's fluid object)
 #include "cryo/plate/simulate.hpp"
@@ -14,9 +15,16 @@
 
 namespace cryostudio {
 
-nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
+namespace {
+// E17 1C.1: a mesh positions array under the requested encoding (Omit ⇒ []).
+nlohmann::json positionsJson(const std::vector<float>& positions, MeshEncoding meshes) {
+  return meshes == MeshEncoding::Full ? nlohmann::json(positions) : nlohmann::json::array();
+}
+}  // namespace
+
+nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input, MeshEncoding meshes) {
   nlohmann::json json;
-  json["mesh"] = {{"positions", input.mesh.positions}};
+  json["mesh"] = {{"positions", positionsJson(input.mesh.positions, meshes)}};
   json["voxelSize"] = input.voxelSize;
   if (input.discretization) json["discretization"] = *input.discretization;
   json["material"] = input.material;
@@ -109,7 +117,8 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
   if (!input.sourceBodyComponents.empty()) {
     nlohmann::json components = nlohmann::json::array();
     for (const auto& c : input.sourceBodyComponents)
-      components.push_back(c ? nlohmann::json{{"positions", c->positions}} : nlohmann::json(nullptr));
+      components.push_back(c ? nlohmann::json{{"positions", positionsJson(c->positions, meshes)}}
+                            : nlohmann::json(nullptr));
     json["sourceBodyComponents"] = std::move(components);
   }
   if (!input.interfaces.empty()) {
@@ -407,7 +416,7 @@ nlohmann::json coolantStateJson(const cryo::CoolantState& s) {
 }
 }  // namespace
 
-nlohmann::json canonicalPlateLoopSpecJson(const cryo::PlateLoopSpec& spec) {
+nlohmann::json canonicalPlateLoopSpecJson(const cryo::PlateLoopSpec& spec, MeshEncoding meshes) {
   nlohmann::json json;
   nlohmann::json inlet{{"fluid", spec.inlet.fluid},
                        {"phase", spec.inlet.phase == cryo::LoopPhase::SinglePhase ? "singlePhase"
@@ -443,7 +452,8 @@ nlohmann::json canonicalPlateLoopSpecJson(const cryo::PlateLoopSpec& spec) {
   for (const cryo::PlateLoopBranchSpec& branch : spec.branches) {
     nlohmann::json stations = nlohmann::json::array();
     for (const cryo::PlateLoopStationSpec& station : branch.stations) {
-      stations.push_back({{"id", station.id}, {"input", canonicalPlateInputJson(station.input)}});
+      stations.push_back(
+          {{"id", station.id}, {"input", canonicalPlateInputJson(station.input, meshes)}});
     }
     branches.push_back({{"id", branch.id}, {"stations", std::move(stations)}});
   }

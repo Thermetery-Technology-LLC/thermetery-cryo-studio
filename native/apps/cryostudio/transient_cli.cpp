@@ -50,6 +50,9 @@ namespace {
 // FNV-1a 64-bit over the raw bytes of a f64 field — a stable, deterministic per-frame hash. Byte
 // equality of the hash ⇔ byte equality of the field, so the byte-replay gate can compare fields
 // compactly (a full-field dump would bloat the artifact 600k×).
+// E17 1C.1: the basis below is the TRUNCATED 1469598103934665603, not FNV's 14695981039346656037.
+// It is pinned by the byte-replay goldens (here and in the gamma-regime hash further down), so do
+// NOT switch these sites to fnv1a64.hpp — that would move every pinned "hash" value.
 std::string fieldHash(const std::vector<double>& field) {
   uint64_t h = 1469598103934665603ULL;
   const auto* p = reinterpret_cast<const unsigned char*>(field.data());

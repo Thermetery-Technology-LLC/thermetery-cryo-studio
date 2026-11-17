@@ -28,6 +28,7 @@ configure_file(
 
 add_executable(cryostudio
   main.cpp
+  build_info.cpp
   builder_layout_cli.cpp
   cli_options.cpp
   crash_handler.cpp
@@ -40,6 +41,8 @@ add_executable(cryostudio
   plate_import.cpp
   plate_cli_json.cpp
   plate_e2e_cli.cpp
+  export_stamp.cpp
+  submission_fingerprint.cpp
   transient_cli.cpp
   transient_pool_context.cpp
   slhx_check_cli.cpp
@@ -126,6 +129,14 @@ set_source_files_properties(ui/platelab/region_editor_model.cpp PROPERTIES
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_loop_stub.cpp")
   target_sources(cryostudio PRIVATE plate_loop_stub.cpp)
 endif()
+
+# E17 1C.1 (D-E17-7): the compiled build identity. native/CMakeLists.txt computes CRYO_GIT_SHA and
+# the CRYO_APP_VERSION cache variable before this directory; they are defined on build_info.cpp
+# only (a source property of this directory), so every target here that compiles it — cryostudio
+# and the export_stamp test — gets the same identity without recompiling the rest of the app
+# when the commit changes.
+set_source_files_properties(build_info.cpp PROPERTIES COMPILE_DEFINITIONS
+  "CRYO_APP_VERSION=\"${CRYO_APP_VERSION}\";CRYO_GIT_SHA=\"${CRYO_GIT_SHA}\"")
 
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
 if(WIN32)
@@ -594,9 +605,12 @@ if(CRYO_BUILD_TESTS)
 
   add_executable(cryostudio_window_async_controller_test
     tests/window_async_controller_test.cpp
-    window_async_controller.cpp)
+    window_async_controller.cpp
+    submission_fingerprint.cpp   # E17 1C.1: the run ledger fingerprints at admission
+    plate_cli_json.cpp)
   target_include_directories(cryostudio_window_async_controller_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
   target_link_libraries(cryostudio_window_async_controller_test PRIVATE cryo_app cryo_plate)
   cryo_target_warnings(cryostudio_window_async_controller_test)
   cryo_fp_strict(cryostudio_window_async_controller_test)
@@ -659,6 +673,25 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_cli_json_test)
   add_test(NAME "cryostudio::plate_cli_json" COMMAND cryostudio_plate_cli_json_test)
   set_tests_properties("cryostudio::plate_cli_json" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.1: the export stamp — FNV vectors, the submission envelope hash, MeshEncoding, mesh
+  # descriptors, the compiled build identity (build_info.cpp carries the two definitions), the
+  # engineStamp/ResultProvenance member-count pin and knownEngineVersions. cryo_plate brings the
+  # libs/plate and (PUBLIC) libs/cycle headers the version constants live in.
+  add_executable(cryostudio_export_stamp_test
+    tests/export_stamp_test.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_export_stamp_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_export_stamp_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_export_stamp_test)
+  cryo_fp_strict(cryostudio_export_stamp_test)
+  add_test(NAME "cryostudio::export_stamp" COMMAND cryostudio_export_stamp_test)
+  set_tests_properties("cryostudio::export_stamp" PROPERTIES LABELS "cpu;app")
 
   # E7δ persist#1 / regress#2: the bath spec re-derives identically on the interactive app path
   # and the standalone design-lowering path (input-only --check-input-vs-lower parity; CoolProp-

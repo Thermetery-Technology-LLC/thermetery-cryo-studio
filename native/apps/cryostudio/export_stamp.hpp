@@ -1,0 +1,72 @@
+// ============================================================================================
+// export_stamp.hpp — the stamp every File > Export file carries (E17 1C.1).
+//
+// ExportStamp is the value; stampLines() turns it into the ordered '# key: value' pairs that
+// csv_format's writeStampLines (step 1C.2) writes. engineStamp() is the ONLY engine stamp (exports
+// write it as engine_version; spec 2E compares it for "stale: engine updated"), and
+// knownEngineVersions() lists every engine version constant this build defines. Constants are
+// referenced by name, never copied as literals. docs/export-formats.md is the byte contract.
+// ============================================================================================
+#pragma once
+
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace cryo {
+struct SystemResult;
+struct PlateSimResult;
+struct PlateLoopResult;
+}  // namespace cryo
+
+namespace cryostudio {
+
+/// The export format id, written first in every stamp block.
+inline constexpr const char* kExportFormatId = "cryostudio-export-1";
+/// input_hash / mesh value when no value exists (transient input hash, a missing ledger entry).
+inline constexpr const char* kStampUnavailable = "unavailable";
+/// mesh value of the cycle tables.
+inline constexpr const char* kStampMeshNone = "none";
+
+struct ExportStamp {
+  std::string appVersion;     ///< build_info appVersion().
+  std::string commit;         ///< build_info gitCommit(): 40 hex or "unknown".
+  std::string engineVersion;  ///< engineStamp(result).
+  std::string inputHash{kStampUnavailable};  ///< "fnv1a64:<16 hex>" or "unavailable".
+  bool inputsCurrent{false};
+  std::string mesh{kStampUnavailable};       ///< meshDescriptor(result), "none" or "unavailable".
+  std::optional<std::string> station;        ///< "<branch id>/<station id>" (loop runs only).
+  std::string exportedUtc;                   ///< YYYY-MM-DDTHH:MM:SSZ.
+};
+
+/// An ExportStamp with appVersion and commit filled from build_info; the rest left default.
+ExportStamp buildIdentityStamp();
+
+/// The stamp block as ordered key/value pairs: format, table, app_version, commit,
+/// engine_version, input_hash, inputs_current, mesh, station (only when set), exported_utc.
+std::vector<std::pair<std::string, std::string>> stampLines(const ExportStamp& stamp,
+                                                            const std::string& tableId);
+
+/// Cycle results carry no version: the exporting build's CYCLE_ENGINE_VERSION.
+std::string engineStamp(const cryo::SystemResult& result);
+/// No provenance (E0): NATIVE_ENGINE_VERSION. Otherwise provenance.engineVersion, then
+/// ";tec=", ";ihs=", ";coupled=" for each optional version present, then ";adaptive=" with the
+/// adaptive field's algorithmVersion. Every optional ResultProvenance version is named here; a
+/// new one fails export_stamp_test's member-count pin until it is.
+std::string engineStamp(const cryo::PlateSimResult& result);
+/// The loop run's own version (PlateLoopResult::engineVersion).
+std::string engineStamp(const cryo::PlateLoopResult& result);
+/// A loop station's plate table: "plate-loop=<loop engineVersion>;" + engineStamp(station).
+std::string engineStamp(const cryo::PlateLoopResult& loop, const cryo::PlateSimResult& station);
+
+/// Every engine version constant this build defines, without duplicates. Each ';'-separated
+/// component of an engineStamp(), with any "key=" prefix stripped, is one of these.
+std::vector<std::string> knownEngineVersions();
+
+/// The mesh stamp of a plate result (numbers are %.6g):
+///   uniform nx=<nx> ny=<ny> nz=<nz> dx_mm=<v> solid_cells=<count of solid == 1>
+///   adaptive leaves=<cells> min_cell_mm=<v> max_cell_mm=<v> resolution=<state>
+std::string meshDescriptor(const cryo::PlateSimResult& result);
+
+}  // namespace cryostudio

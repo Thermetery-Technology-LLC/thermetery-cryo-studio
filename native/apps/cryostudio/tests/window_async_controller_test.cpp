@@ -11,6 +11,7 @@
 #include "cryo/app/demos.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
+#include "submission_fingerprint.hpp"
 #include "window_async_controller.hpp"
 
 namespace {
@@ -455,6 +456,268 @@ void plateLoopRunContract() {
   }
 }
 
+// ---- E17 1C.1 run ledger (spec 1C acceptance test 3) -----------------------------------------
+
+void sampleMesh(AppState& app) {
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+}
+
+/// The fingerprint the headless CLI computes: the PlateRunRequest beginRunPlate returns on an
+/// AppState identical to the controller's, fingerprinted directly.
+std::string directPlateFingerprint() {
+  AppState twin;
+  ready(twin);
+  sampleMesh(twin);
+  std::optional<cryo::app::PlateRunRequest> request = twin.beginRunPlate();
+  check(request.has_value(), "ledger: the twin AppState admits the same plate run");
+  return request.has_value() ? cryostudio::submissionFingerprint(*request) : std::string();
+}
+
+std::shared_ptr<cryo::PlateSimResult> okPlate() {
+  auto r = std::make_shared<cryo::PlateSimResult>();
+  r->ok = true;
+  return r;
+}
+
+void ledgerStartupAndUserPlateRuns() {
+  const std::string direct = directPlateFingerprint();
+  check(!direct.empty(), "ledger: the direct fingerprint exists");
+
+  for (const bool startup : {true, false}) {
+    AppState app;
+    ready(app);
+    sampleMesh(app);
+    WindowAsyncController controller;
+    std::optional<cryostudio::WindowPlateSubmission> submission;
+    if (startup) {
+      controller.stageStartupRun(cryostudio::WindowStartupRun::DemoPlate);
+      submission = controller.advance(app, {}).plateSubmission;
+    } else {
+      submission = controller.beginPlateRun(app);
+    }
+    check(submission.has_value(), "ledger: the plate run is admitted");
+    if (!submission.has_value()) continue;
+    const std::optional<cryostudio::RunLedgerEntry> entry =
+        controller.runLedgerEntry(submission->token);
+    check(entry.has_value(), startup ? "ledger: a startup-staged run gets an entry at admission"
+                                     : "ledger: a user run gets an entry at admission");
+    if (!entry.has_value()) continue;
+    check(entry->kind == cryostudio::RunLedgerKind::Plate, "ledger: the entry kind is Plate");
+    check(!entry->sweep, "ledger: an admitted run is not sweep-owned");
+    check(entry->token == submission->token, "ledger: the entry is keyed by the full token");
+    check(entry->fingerprint == direct,
+          "ledger: the admission fingerprint equals the directly computed one");
+
+    auto solved = okPlate();
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{solved, submission->token};
+    auto effects = controller.advance(app, std::move(done));
+    check(effects.plateResultAccepted, "ledger: the completion is accepted");
+    check(controller.publishedFingerprint(app.plate.result) == std::optional<std::string>(direct),
+          "ledger: publishedFingerprint resolves plate.result after acceptance");
+    check(controller.publishedFingerprint(app.plate.lastCompletedResult) ==
+              std::optional<std::string>(direct),
+          "ledger: publishedFingerprint resolves the retained lastCompletedResult");
+    check(!controller.runLedgerEntry(submission->token).has_value(),
+          "ledger: binding consumes the pending entry");
+
+    // A rejected (obsolete-revision) completion binds nothing and drops its entry.
+    auto stale = controller.beginPlateRun(app);
+    check(stale.has_value(), "ledger: a second plate run is admitted");
+    if (!stale.has_value()) continue;
+    check(controller.runLedgerEntry(stale->token).has_value(), "ledger: the second run is pending");
+    app.markPlateInputChanged();
+    auto staleResult = okPlate();
+    WindowAsyncEvents staleDone;
+    staleDone.plate = WindowPlateCompletion{staleResult, stale->token};
+    auto staleEffects = controller.advance(app, std::move(staleDone));
+    check(!staleEffects.plateResultAccepted, "ledger: the obsolete completion is rejected");
+    check(!controller.publishedFingerprint(staleResult).has_value(),
+          "ledger: a rejected completion binds nothing");
+    check(!controller.runLedgerEntry(stale->token).has_value(),
+          "ledger: a rejected completion drops its pending entry");
+    check(controller.publishedFingerprint(app.plate.result) == std::optional<std::string>(direct),
+          "ledger: the earlier published entry survives a rejected completion");
+  }
+}
+
+void ledgerFailedRunsAndSupersede() {
+  AppState app;
+  ready(app);
+  sampleMesh(app);
+  WindowAsyncController controller;
+  auto failed = controller.beginPlateRun(app);
+  check(failed.has_value(), "ledger: the failing run is admitted");
+  if (!failed.has_value()) return;
+  WindowAsyncEvents events;
+  events.plate = WindowPlateCompletion{nullptr, failed->token};
+  controller.advance(app, std::move(events));
+  check(app.plate.result && !app.plate.result->ok, "ledger: the failure published an error result");
+  check(!controller.publishedFingerprint(app.plate.result).has_value(),
+        "ledger: a failed completion's error result is not bound");
+  check(!controller.runLedgerEntry(failed->token).has_value(),
+        "ledger: a failed completion drops its pending entry");
+
+  // A run whose completion never reaches advance() is superseded by the next same-kind admission.
+  auto orphan = controller.beginPlateRun(app);
+  check(orphan.has_value(), "ledger: the orphaned run is admitted");
+  if (!orphan.has_value()) return;
+  app.failRunPlate(orphan->token, "released outside the controller");
+  auto next = controller.beginPlateRun(app);
+  check(next.has_value(), "ledger: the next plate run is admitted");
+  check(!controller.runLedgerEntry(orphan->token).has_value(),
+        "ledger: a new admission drops the older pending entry of the same job kind");
+  if (next.has_value()) {
+    check(controller.runLedgerEntry(next->token).has_value(), "ledger: the new entry is pending");
+  }
+}
+
+void ledgerSweepPoints() {
+  AppState app;
+  ready(app);
+  sampleMesh(app);
+  WindowAsyncController controller;
+  const EngineJobToken sweepToken{EngineJobKind::Plate, 1000};
+  const std::string sweepFp = "fnv1a64:00000000000000aa";
+  check(controller.admitWithFingerprint(sweepToken, cryostudio::RunLedgerKind::Plate, sweepFp),
+        "ledger: admitWithFingerprint admits a sweep point");
+  check(!controller.admitWithFingerprint(sweepToken, cryostudio::RunLedgerKind::Plate, sweepFp),
+        "ledger: admitting the same token twice returns false");
+  check(!app.plate.running, "ledger: sweep admission leaves plate.running false");
+  check(app.workerStatus() == WorkerStatus::Ready, "ledger: sweep admission claims no job");
+  const auto sweepEntry = controller.runLedgerEntry(sweepToken);
+  check(sweepEntry.has_value() && sweepEntry->sweep && sweepEntry->fingerprint == sweepFp &&
+            sweepEntry->kind == cryostudio::RunLedgerKind::Plate,
+        "ledger: the sweep entry is readable through runLedgerEntry");
+
+  // An accepted user plate completion neither drops nor binds the sweep entry.
+  auto user = controller.beginPlateRun(app);
+  check(user.has_value(), "ledger: a user plate run is admitted beside the sweep entry");
+  if (!user.has_value()) return;
+  const std::optional<cryostudio::RunLedgerEntry> userEntry = controller.runLedgerEntry(user->token);
+  check(controller.runLedgerEntry(sweepToken).has_value(),
+        "ledger: a user admission keeps the sweep entry");
+  WindowAsyncEvents done;
+  done.plate = WindowPlateCompletion{okPlate(), user->token};
+  auto effects = controller.advance(app, std::move(done));
+  check(effects.plateResultAccepted, "ledger: the user completion is accepted");
+  check(userEntry.has_value() && controller.publishedFingerprint(app.plate.result) ==
+                                     std::optional<std::string>(userEntry->fingerprint),
+        "ledger: the user result binds the user's fingerprint");
+  check(controller.publishedFingerprint(app.plate.result) != std::optional<std::string>(sweepFp),
+        "ledger: no owner binds the sweep entry");
+  check(controller.runLedgerEntry(sweepToken).has_value(),
+        "ledger: the sweep entry survives advance()");
+  check(controller.releaseLedgerEntry(sweepToken), "ledger: releaseLedgerEntry removes it");
+  check(!controller.runLedgerEntry(sweepToken).has_value(), "ledger: the sweep entry is gone");
+  check(!controller.releaseLedgerEntry(sweepToken), "ledger: a second release finds nothing");
+}
+
+void ledgerCycleAndLoopOwners() {
+  {
+    AppState app;
+    ready(app);
+    loadDemoGraph(app);
+    WindowAsyncController controller;
+    auto submission = controller.beginCycleRun(app, /*stay=*/true, []() {});
+    check(submission.has_value(), "ledger: the cycle run is admitted");
+    if (submission.has_value()) {
+      const auto entry = controller.runLedgerEntry(submission->token);
+      check(entry.has_value() && entry->kind == cryostudio::RunLedgerKind::Cycle,
+            "ledger: a cycle run gets an entry of kind Cycle");
+      auto result = std::make_shared<cryo::SystemResult>();
+      result->ok = true;
+      WindowAsyncEvents events;
+      events.cycle = WindowCycleCompletion{result, {}, submission->token};
+      controller.advance(app, std::move(events));
+      check(entry.has_value() && controller.publishedFingerprint(app.cycleResult) ==
+                                     std::optional<std::string>(entry->fingerprint),
+            "ledger: a published cycleResult resolves to its run's fingerprint");
+    }
+  }
+  {
+    AppState app;
+    ready(app);
+    auto mesh = std::make_shared<cryo::TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    app.setPlateMesh(mesh, std::string("plate.stl"));
+    cryo::app::PlateLoopUI ui;
+    ui.enabled = true;
+    ui.branches = 1;
+    ui.stationsPerBranch = 1;
+    ui.source = cryo::app::LoopInletSource::Manual;
+    ui.fluidManual = "R134a";
+    ui.phaseManual = cryo::LoopPhase::TwoPhase;
+    ui.mdotManual = 0.02;
+    ui.pressureManual = 3e5;
+    ui.qualityManual = 0.2;
+    ui.temperatureManual = 300.0;
+    app.plate.loop = ui;
+    WindowAsyncController controller;
+    auto sub = controller.beginPlateLoopRun(app);
+    check(sub.has_value(), "ledger: the loop run is admitted");
+    if (!sub.has_value()) return;
+    const auto entry = controller.runLedgerEntry(sub->token);
+    check(entry.has_value() && entry->kind == cryostudio::RunLedgerKind::PlateLoop,
+          "ledger: a loop run gets an entry of kind PlateLoop");
+    auto result = std::make_shared<cryo::PlateLoopResult>();
+    result->ok = true;
+    cryo::PlateLoopBranchResult branch;
+    branch.id = "b1";
+    cryo::PlateLoopStationResult station;
+    station.id = "b1s1";
+    station.plate.ok = true;
+    branch.stations.push_back(station);
+    result->branches.push_back(branch);
+    WindowAsyncEvents events;
+    events.plateLoop = WindowPlateLoopCompletion{result, sub->token};
+    controller.advance(app, std::move(events));
+    const std::optional<std::string> fp =
+        entry.has_value() ? std::optional<std::string>(entry->fingerprint) : std::nullopt;
+    check(fp.has_value() && controller.publishedFingerprint(app.plate.loopResult) == fp,
+          "ledger: plate.loopResult resolves to the loop fingerprint");
+    check(fp.has_value() && controller.publishedFingerprint(app.plate.result) == fp,
+          "ledger: the loop station alias in plate.result resolves by owner equivalence");
+  }
+}
+
+void ledgerKeepsSixPublishedOwners() {
+  AppState app;
+  ready(app);
+  sampleMesh(app);
+  WindowAsyncController controller;
+  std::vector<std::shared_ptr<cryo::PlateSimResult>> held;
+  for (int i = 0; i < 7; ++i) {
+    auto sub = controller.beginPlateRun(app);
+    check(sub.has_value(), "ledger: capacity fixture admits a run");
+    if (!sub.has_value()) return;
+    held.push_back(okPlate());
+    WindowAsyncEvents events;
+    events.plate = WindowPlateCompletion{held.back(), sub->token};
+    controller.advance(app, std::move(events));
+  }
+  check(!controller.publishedFingerprint(held[0]).has_value(),
+        "ledger: the seventh live owner evicts the oldest");
+  for (std::size_t i = 1; i < held.size(); ++i) {
+    check(controller.publishedFingerprint(held[i]).has_value(),
+          "ledger: the six newest owners stay published");
+  }
+  // Expired owners go first: drop one middle owner, publish one more, the rest survive.
+  const std::weak_ptr<cryo::PlateSimResult> expired = held[3];
+  held[3].reset();
+  check(expired.expired(), "ledger: the dropped owner has expired");
+  auto sub = controller.beginPlateRun(app);
+  check(sub.has_value(), "ledger: one more run is admitted");
+  if (!sub.has_value()) return;
+  held.push_back(okPlate());
+  WindowAsyncEvents events;
+  events.plate = WindowPlateCompletion{held.back(), sub->token};
+  controller.advance(app, std::move(events));
+  check(controller.publishedFingerprint(held[1]).has_value(),
+        "ledger: an expired entry is evicted before the oldest live one");
+}
+
 void noticeContract() {
   check(!cryostudio::windowAsyncNoticeIsError(WindowAsyncNotice::DemoRunStarted),
         "started cycle notice is stdout");
@@ -483,6 +746,11 @@ int main() {
   missingTransportPayloadsFailOwnedRuns();
   tokenlessCompletionsFailLoudAndReleaseOwnership();
   plateLoopRunContract();
+  ledgerStartupAndUserPlateRuns();
+  ledgerFailedRunsAndSupersede();
+  ledgerSweepPoints();
+  ledgerCycleAndLoopOwners();
+  ledgerKeepsSixPublishedOwners();
   noticeContract();
   return failures == 0 ? 0 : 1;
 }

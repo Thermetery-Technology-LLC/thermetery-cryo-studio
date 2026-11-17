@@ -8,6 +8,7 @@
 // ============================================================================================
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
@@ -114,8 +115,26 @@ struct WindowAsyncEffects {
   std::vector<WindowAsyncNotice> notices;
 };
 
+/// E17 1C.1 run ledger: which run a ledger entry belongs to.
+enum class RunLedgerKind { Cycle, Plate, PlateLoop };
+
+/// A pending ledger entry, keyed by the FULL EngineJobToken (plate and loop runs both claim
+/// EngineJobKind::Plate, so a per-kind slot would collide). `fingerprint` is the
+/// submissionFingerprint() taken at admission ("fnv1a64:<16 hex>"). `sweep` marks an entry 2E's
+/// sweep router admitted through admitWithFingerprint: advance() never binds or drops it.
+struct RunLedgerEntry {
+  cryo::app::EngineJobToken token;
+  RunLedgerKind kind{RunLedgerKind::Plate};
+  std::string fingerprint;
+  bool sweep{false};
+};
+
 class WindowAsyncController {
  public:
+  /// At most this many published {owner, kind, fingerprint} entries are kept; expired owners are
+  /// evicted first, then the oldest.
+  static constexpr std::size_t kPublishedLedgerCapacity = 6;
+
   /// Arm the one legal review-staging run selected by stageWindowStartup().
   void stageStartupRun(WindowStartupRun run);
 
@@ -132,13 +151,53 @@ class WindowAsyncController {
   /// Apply one frame's worker events in the historical order: plate completion, plate progress,
   /// boot, startup latches, then cycle completion. `beforeStartupCycleRun` flushes debounced
   /// Workshop writes only when a staged cycle is actually about to compile.
+  ///
+  /// E17 1C.1 ledger: each begin*Run above fingerprints the request at admission, before it is
+  /// moved into the submission, and a user or startup-staged admission drops any older non-sweep
+  /// pending entry of the same job kind. advance() binds an accepted completion's entry to the
+  /// owner it published (plate.result, plate.loopResult, or cycleResult when its pointer
+  /// changed) and drops a failed or rejected one. Binding and dropping run at the END of the
+  /// advance() call, so an entry stays readable through runLedgerEntry() while that call builds
+  /// its effects.
   WindowAsyncEffects advance(
       cryo::app::AppState& app, WindowAsyncEvents events,
       std::function<void()> beforeStartupCycleRun = {});
 
+  /// The admission fingerprint of the run that published `owner`, matched by owner equivalence
+  /// (std::owner_less), so a loop station alias and a retained lastCompletedResult both resolve.
+  /// nullopt when no published entry holds that owner (exports then write "unavailable").
+  std::optional<std::string> publishedFingerprint(const std::shared_ptr<const void>& owner) const;
+
+  /// The pending entry for `token` (user, startup-staged or sweep), if any.
+  std::optional<RunLedgerEntry> runLedgerEntry(const cryo::app::EngineJobToken& token) const;
+
+  /// Spec 2E's sweep points: add a sweep-owned pending entry without touching AppState (no
+  /// begin*Run, so plate.running stays false). Returns false when `token` is already pending.
+  /// The entry is never bound to an owner; 2E removes it through releaseLedgerEntry().
+  bool admitWithFingerprint(const cryo::app::EngineJobToken& token, RunLedgerKind kind,
+                            std::string fingerprint);
+
+  /// Remove the pending entry for `token`. Returns whether one existed.
+  bool releaseLedgerEntry(const cryo::app::EngineJobToken& token);
+
  private:
+  struct PublishedLedgerEntry {
+    std::weak_ptr<const void> owner;
+    RunLedgerKind kind{RunLedgerKind::Plate};
+    std::string fingerprint;
+  };
+
+  void admitUserRun(const cryo::app::EngineJobToken& token, RunLedgerKind kind,
+                    std::string fingerprint);
+  void bindPending(const cryo::app::EngineJobToken& token, std::shared_ptr<const void> owner);
+  void dropPending(const cryo::app::EngineJobToken& token);
+
   CycleCompletionPolicy cycleCompletion_;
   WindowStartupRun startupRun_{WindowStartupRun::None};
+  std::vector<RunLedgerEntry> pending_;
+  std::vector<PublishedLedgerEntry> published_;  ///< oldest first
+  /// Tokens whose completion the running advance() call consumes (cleared when it returns).
+  std::vector<cryo::app::EngineJobToken> consuming_;
 };
 
 }  // namespace cryostudio
