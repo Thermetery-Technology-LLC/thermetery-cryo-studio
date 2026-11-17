@@ -1,0 +1,183 @@
+# Export file formats (File > Export)
+
+Contract for spec 1C, native app only. Two writers that follow this page must produce byte-identical files from the same result, stamp and export time. Format id: `cryostudio-export-1`.
+
+## Rules for every CSV file
+
+- Every CSV in the app is written through `csv_format` (`native/libs/app/include/cryo/app/csv_format.hpp`) and carries the stamp block below. Other specs (2E run history and sweep, 2D dP split rows) follow this page.
+- UTF-8 with a byte-order mark (EF BB BF). LF line endings, including after the last line. Comma separator, `.` decimal mark. No current writer turns the BOM off. The `bom` option exists for an external schema that cannot take one, such as the bench predicted CSV.
+- RFC 4180 quoting: a field is quoted only when it contains a comma, a double quote, CR or LF. An embedded quote is doubled.
+- Real numbers: `%.17g` of the value after unit conversion. Counts, ids, bins and iterations: `%lld`. Booleans: `true` or `false`.
+- A non-finite value or an absent optional value is an empty field.
+- Units: every GUI CSV uses screen units, named in each header or in the `unit` column. Headless SI dumps owned by other specs are not GUI exports.
+- Conversions use `native/libs/app/include/cryo/app/units.hpp` (`toC`, `toBar`, `toKPa`, `toKJkg`, `toGs`, `toMm`), plus: m2 to cm2 times 1e4, m2 to mm2 times 1e6, W/m2 to W/cm2 divided by 1e4, kg to g times 1e3.
+- Temperature differences stay in K. Power is always W (the screen switches to kW at 10 kW; files do not).
+- Unit strings: `C`, `K`, `bar`, `kPa`, `g/s`, `W`, `cm2`, `mm`, `K/W`, `W/m2K`, `g`, `%`, and empty for dimensionless values.
+- Stamp lines start with `#` and have the form `# key: value`. Readers that need a plain table skip them (pandas: `comment='#'`). Excel opens the file by double-click only when the Windows list separator is a comma; otherwise use Data > From Text/CSV with comma and `.`.
+- Versioning: adding a column or a long-format row is additive and keeps `cryostudio-export-1`. Removing or renaming one bumps the format id.
+- Default file name: the table id with `_` replaced by `-`, then `-YYYY-MM-DD.csv`. Headless `--export-dir <dir>` (the directory must exist; files are overwritten) writes `<table id>.csv` and `temperature_field.vtk`.
+
+## Stamp block
+
+The BOM is followed by these lines in this order, then the header row:
+
+```
+# format: cryostudio-export-1
+# table: <table id>
+# app_version: <CRYO_APP_VERSION, or dev>
+# commit: <CRYO_GIT_SHA: 40 hex, or unknown>
+# engine_version: <see below>
+# input_hash: fnv1a64:<16 lowercase hex>   (or: unavailable)
+# inputs_current: true|false
+# mesh: <see below>
+# station: <branch id>/<station id>       (plate tables from a loop run only)
+# exported_utc: YYYY-MM-DDTHH:MM:SSZ
+```
+
+exported_utc is the wall clock in the GUI and the `--export-time` value headless.
+
+`releaseLine()` (build_info) is `Cryo Studio <app_version> (<commit, first 12>)`; with no commit it ends `(unknown)`. The PNG footer and the VTK title start with it. About (spec 1D) shows it through `aboutReleaseLine(identity, name)`, with `releaseLine()` as the identity.
+
+engine_version is `engineStamp(result)` from export_stamp, the same string spec 2E stores:
+
+- Cycle tables: `CYCLE_ENGINE_VERSION` from `native/libs/cycle/include/cryo/cycle/constants.hpp`. SystemResult carries no version, so this is the exporting build's constant. `TS_CYCLE_ENGINE_VERSION` in `cryo/types.hpp` is a different string and is not used.
+- Plate tables: `provenance.engineVersion`, then `;tec=<v>`, `;ihs=<v>`, `;coupled=<v>` for each optional version present, then `;adaptive=<algorithmVersion>` for adaptive results. With no provenance block (E0 results) it is `NATIVE_ENGINE_VERSION`, the default of `ResultProvenance::engineVersion`. A loop run prefixes `plate-loop=<PlateLoopResult.engineVersion>;`.
+- Transient: the seed plate rule above.
+- Every optional version field of `ResultProvenance` is listed. A new field is added here and in `engineStamp` in the same PR. Spec 2D adds `channelsEngineVersion` this way, as `;channels=<v>` after `;coupled=<v>`.
+- `knownEngineVersions()` in export_stamp lists every version constant the build defines. Each `;`-separated component of an engine_version, without its `key=` prefix, is one of them. Spec 2E uses the list for its engine-updated check.
+
+mesh (numbers are `%.6g`):
+
+- Uniform: `uniform nx=<nx> ny=<ny> nz=<nz> dx_mm=<v> solid_cells=<count of solid == 1>`. Example: `uniform nx=40 ny=30 nz=6 dx_mm=0.5 solid_cells=7000`.
+- Adaptive: `adaptive leaves=<cells.size()> min_cell_mm=<v> max_cell_mm=<v> resolution=<notChecked|targetMet|budgetExhausted|unresolved|cancelled>`. Example: `adaptive leaves=1 min_cell_mm=1 max_cell_mm=1 resolution=notChecked`.
+- Cycle tables: `none`. Transient: `unavailable`.
+
+inputs_current:
+
+- Cycle: the result is ok and `AppState::cycleStale` is false.
+- Plate: `plateResultCurrent()`; loop: `plateLoopResultCurrent()`; a retained `lastCompletedResult`: false.
+- Transient: the QW-3 stale expression is false.
+- This is a revision rule, not an input compare. An undo then redo back to identical inputs still writes false. When spec 2E lands, cycle and plate inputs_current become `submissionFingerprint` equality between the result's run and the current inputs, computed at export time. A retained `lastCompletedResult` is then compared the same way. Loop, loop-station and transient exports keep the revision rule.
+
+input_hash: FNV-1a 64-bit (offset basis 14695981039346656037, prime 1099511628211). `submissionFingerprint()` computes it when `WindowAsyncController` admits the run, user or startup-staged, before the request is moved into the submission. Headless runs call it on the request from `beginRunPlate`, `beginRunPlateLoop` or `beginRunCycle`. It runs over this byte stream:
+
+1. Mesh buffers as raw little-endian float32 bytes: `mesh.positions`, then each non-null `sourceBodyComponents[i]->positions` in ascending i. A loop run does this for every station input, in branch order and then station order. A cycle run has no buffers.
+2. The compact `nlohmann::json::dump()` (sorted keys) of the envelope object. Keys are written only when present:
+   - `kind`: `plate`, `plateLoop` or `cycle`.
+   - `input`: `canonicalPlateInputJson(input, MeshEncoding::Omit)` (plate). `spec`: `canonicalPlateLoopSpecJson(spec, MeshEncoding::Omit)` (loop) or `nlohmann::json(spec)` of the submitted `SystemSpec` (cycle). With `Omit`, every `positions` array is written as `[]`.
+   - `coolantFluid`: `coolantFluidSpecToOjson`, re-parsed as `nlohmann::json`.
+   - `coupledCycleSpec`: `nlohmann::json(SystemSpec)`.
+   - `commandedChargeKg`: number.
+   - `cycleSpec` (loop with a fromCycle sink): `nlohmann::json(SystemSpec)`.
+
+Runtime choices (CPU or GPU backend, thread count) are not inputs. Transient exports write `unavailable`: there is no canonical transient input yet.
+
+## cycle_state_points
+
+Header: `loop_index,loop_id,refrigerant,point_id,label,P_bar,T_C,h_kJ_per_kg,s_kJ_per_kgK,rho_kg_per_m3,quality`
+
+One row per StatePoint: loops in `SystemResult.loops` order, points in `statePoints` order. `quality` is empty for single-phase points.
+
+## cycle_summary
+
+Header: `scope,quantity,value,unit,note`
+
+- `system`: net_capacity W; system_COP; compressor_power W (sum of Wcomp); cascade_Q W (cascade only); iterations; residual.
+- `loop<i>:<loopId>`: Te C; Tc C; Pe bar; Pc bar; mass_flow g/s; pressure_ratio; discharge_T C; suction_superheat K; subcooling K; Q_suction_HX W (if present); evap_outlet_superheat K, TevapOut minus Te (if present); COP; Q_evap W; W_comp W; Q_cond W.
+- `warning`: one row per `collectDisplayWarnings` entry. quantity is the code, value is info, warning or critical, unit is empty, note is `<source>: <message>`.
+
+## plate_summary
+
+Header: `scope,quantity,value,unit,note`
+
+- `plate`: T_max C; T_max_x, T_max_y, T_max_z mm; T_base_avg C; R_jc K/W; dT_to_coolant K (Rjc times totalPower, as on screen); total_power W; wetted_area cm2; energy_balance % (relError times 100); Q_in W; Q_out W; iterations; residual.
+- `channels` (if present): converged; total_dP kPa; duty W; mixed_exit_T C (single-phase or supercritical) or mixed_exit_superheat K (two-phase); outer_iterations.
+- `channel<id>`: mdot g/s; dP kPa; exit_quality (two-phase, if present); exit_superheat K (two-phase); exit_T C, the last Tf value (single-phase or supercritical); dryout; dryout_margin K; h_mean W/m2K; charge g; length mm.
+- `solve_for` (if present): allowable_power W; achieved_junction_T C; converged; solves.
+- `warning`: quantity is the code, value is the severity, note is the message.
+
+Which rows appear follows the Plate results panel model, so screen and file agree. New panel rows are added here as additive rows. Spec 2D's pressure-drop split adds `channel<id>` rows `dP_friction`, `dP_ports` and `dP_accel`, each in kPa, directly after that channel's `length` row.
+
+## plate_channel_march
+
+Header: `channel_id,bin,s_mm,T_fluid_C,P_bar,quality,h_W_per_m2K,q_wall_W_per_cm2`
+
+One row per channel per bin, in `channels` order, for bins 0 to len(s) minus 1. A per-bin vector shorter than `s` gives an empty field. `quality` is written only when `ChannelsResult.phase` is absent or TwoPhase; it is empty for SinglePhase and Supercritical.
+
+## plate_sources
+
+Header: `kind,key,applied_power_W,cell_count,T_base_avg_C,T_junction_avg_C,T_junction_peak_C,T_mean_C,T_mating_avg_C,R_contact_Kmm2_per_W,interface_drop_K,landed_area_mm2,flux_W_per_cm2,depth_cells,note`
+
+Rows appear in kind order: estimate, contact, body, placement. Columns not listed for a kind are empty.
+
+- `estimate` (uniform results; the rows the panel shows from `junctionEstimates`): key, cell_count (columns), T_junction_avg_C (meanT).
+- `contact`: key (the label, or `source <n>` counting from 1), applied_power_W, T_base_avg_C, T_junction_avg_C (junctionTemp), T_junction_peak_C, R_contact_Kmm2_per_W. note is `on IHS` when onIhs is set.
+- `body`: key (id), applied_power_W, cell_count, T_junction_peak_C (junctionTemp), T_mean_C, T_mating_avg_C, R_contact_Kmm2_per_W (interfaceR), interface_drop_K. note is the fidelity, or `not placed` when cellCount is 0.
+- `placement`: key `<key> (<kind>)`, applied_power_W, cell_count, landed_area_mm2, flux_W_per_cm2, depth_cells.
+
+## transient_march
+
+The stamp block, then `t_s` and the columns from `transientCsvColumns`. Every temperature series is converted with `toC` and its suffix is `_C`, not `_K`. Pool and film columns keep their names and SI units. Non-finite cells are empty (they were `nan` before format 1).
+
+## Temperature field: legacy VTK, binary
+
+ParaView opens it with File > Open. Coordinates are in mm and temperature in degrees C. Binary payloads are big-endian, and an LF follows each binary block.
+
+- Line 1: `# vtk DataFile Version 3.0`
+- Line 2: `<releaseLine()> <input_hash> units=mm,C`, truncated to 255 bytes
+- Line 3: `BINARY`
+
+Uniform result (cells in the solver's x-fastest order `i + n_x\,(j + n_y\,k)`, which is also VTK's order):
+
+```
+DATASET STRUCTURED_POINTS
+DIMENSIONS <nx+1> <ny+1> <nz+1>
+ORIGIN <origin x mm> <origin y mm> <origin z mm>
+SPACING <dx_mm> <dx_mm> <dx_mm>
+CELL_DATA <nx*ny*nz>
+SCALARS T_C float 1
+LOOKUP_TABLE default
+<float32 per cell: float(double(T) - 273.15); NaN for void>
+SCALARS solid unsigned_char 1
+LOOKUP_TABLE default
+<one byte per cell: solid>
+```
+
+ORIGIN and SPACING use `%.17g`.
+
+Adaptive result (N = non-excluded cells, in `cells` order; points are not shared between cells):
+
+```
+DATASET UNSTRUCTURED_GRID
+POINTS <8N> double
+<per cell, mm, from min (x0,y0,z0) and max (x1,y1,z1): (x0,y0,z0) (x1,y0,z0) (x0,y1,z0) (x1,y1,z0) (x0,y0,z1) (x1,y0,z1) (x0,y1,z1) (x1,y1,z1)>
+CELLS <N> <9N>
+<int32 per cell c: 8, 8c, 8c+1, ..., 8c+7>
+CELL_TYPES <N>
+<int32 11 per cell>
+CELL_DATA <N>
+SCALARS T_C double 1
+LOOKUP_TABLE default
+<float64 per cell: temperature - 273.15>
+SCALARS is_body unsigned_char 1
+LOOKUP_TABLE default
+<one byte per cell: 1 when bodyId is not empty>
+VECTORS heat_flux_W_per_cm2 double
+<3 float64 per cell: heatFlux / 1e4; block written only when every cell has heatFlux>
+```
+
+## Images: PNG
+
+- Window image: the work area below the main menu bar.
+- Plate viewport image: the Plate viewport child window only.
+
+Both are 8-bit RGB, encoded by stb_image_write. The capture frame draws a one-line footer at the bottom of the captured area:
+
+`<releaseLine()> | result: <cycle|plate|none> | <input_hash> | <mesh> | <exported_utc>`
+
+Which result stamps the image:
+
+- Plate viewport image: the result the viewport draws, `retainedPlateViewportResult(plate.result, plate.lastCompletedResult)`.
+- Window image: the active view's result. Builder and Results use the cycle result; Platelab uses the viewport rule above; any other view, or no result, writes `result: none` and omits hash and mesh.
+
+Legends, axes and labels are whatever the screen shows.
