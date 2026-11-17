@@ -2082,8 +2082,25 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   // E14 (D-E14-7): hiding or showing a component moves the plate's bottom bbox plane (the
   // side-face z datum) exactly as tagging one does, so the Geometry card carries the side-face
   // loads too — each keeps its world position. Measured before the store changes.
-  if (sanitized.hiddenBodies != plate.meshImport.hiddenBodies)
+  // E18 2B (carry trigger table, loadmap.hpp): the same hide/show moves the plate's bbox minimum,
+  // which the plate-local ports are measured from, so the ports are carried beside the loads.
+  if (sanitized.hiddenBodies != plate.meshImport.hiddenBodies) {
     carrySideLoadsWithDatum(*this, plate.sourceBodies, sanitized.hiddenBodies);
+    carryPortsWithDatum(*this, plate.sourceBodies, sanitized.hiddenBodies);
+  }
+  // E18 2B: a load-face change rotates a live import, so plate-local ports no longer name the
+  // same place. They are cleared (not rotated; spec 2B "Out of scope") with a notice, and Ctrl+Z
+  // restores them with the old load face. A centre toggle is a rigid shift and moves nothing.
+  // Without a live import nothing rotates now (the settings apply at the next import), so the
+  // ports stay.
+  if (plate.rawImport && sanitized.loadFace != plate.meshImport.loadFace &&
+      (plate.channels.inlet.has_value() || plate.channels.outlet.has_value())) {
+    plate.channels.inlet.reset();
+    plate.channels.outlet.reset();
+    plate.geometryImportNotice =
+        "Load face changed, so the plate was rotated and the inlet and outlet ports were cleared. "
+        "Place them again, or undo to restore them.";
+  }
   plate.meshImport = std::move(sanitized);
   rederivePlateImport(plate);
   ++plateInputRevision;
