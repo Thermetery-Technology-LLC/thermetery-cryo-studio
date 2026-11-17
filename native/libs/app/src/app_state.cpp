@@ -899,7 +899,12 @@ PlateLabState capturePlateAuthoring(const PlateLabState& source) {
   return snapshot;
 }
 
-ojson plateAuthoringKey(const PlateLabState& source) {
+// The plate section of documentKey (E17 1A.1): everything the plate part of serializeDesign
+// writes, plus the metadata that rides the saved geometry block, minus the two runtime-only
+// fields plateAuthoringKey adds back (`_solveFor`, `_geometryNotice`: never saved). Geometry is
+// not serialized here (that would walk megabytes per key); it enters as a pointer token, the
+// samePlateAuthoring rule: rawImport, else mesh.
+ojson plateDocumentKey(const PlateLabState& source) {
   PlateLabState config = capturePlateAuthoring(source);
   config.rawImport.reset();
   config.mesh.reset();
@@ -907,15 +912,22 @@ ojson plateAuthoringKey(const PlateLabState& source) {
   ojson key = plateSectionToOjson(config);
   key["_actualMeshName"] = source.meshName ? ojson(*source.meshName) : ojson(nullptr);
   key["_expectedMeshName"] = source.expectedMeshName ? ojson(*source.expectedMeshName) : ojson(nullptr);
-  key["_solveFor"] = {source.solveFor.enabled, source.solveFor.label, source.solveFor.maxJunctionTemp};
   key["_componentNames"] = source.geometryComponentNames;
-  key["_geometryNotice"] = source.geometryImportNotice;
   key["_unresolved"] = ojson::array();
   for (const auto& binding : source.geometryUnresolvedBindings)
     key["_unresolved"].push_back({binding.bodyId, binding.fingerprint, binding.reason});
   key["_profiles"] = ojson::array();
   for (const auto& profile : source.transientProfiles)
     key["_profiles"].push_back({profile.label, profile.breakpoints});
+  const TriangleMesh* geometry = source.rawImport ? source.rawImport.get() : source.mesh.get();
+  key["_geometry"] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(geometry));
+  return key;
+}
+
+ojson plateAuthoringKey(const PlateLabState& source) {
+  ojson key = plateDocumentKey(source);
+  key["_solveFor"] = {source.solveFor.enabled, source.solveFor.label, source.solveFor.maxJunctionTemp};
+  key["_geometryNotice"] = source.geometryImportNotice;
   return key;
 }
 
@@ -3345,39 +3357,54 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // the Workshop view next mounts, exactly like the web's subscription.
   WorkshopFileSection ws = graph_io::sanitizeWorkshop(*df, g.nodes, g.edges);
 
-  // Commit graph + ambient + resets (designAdoption.ts app patch).
+  // Commit graph + ambient (designAdoption.ts app patch). The resets that belong to every
+  // document replace follow in resetForDocumentReplace.
   nodes = std::move(g.nodes);
   edges = std::move(g.edges);
   ambient.T = newT;
   ambient.relHumidity = newRH;
+
+  // Workshop mirror (designAdoption.ts workshop patch): adopt the sanitized section. The web
+  // leaves the stale collision list for the next routeSync pass to replace; natively it is
+  // cleared (resetForDocumentReplace) so stale cross-design collisions never paint tubes
+  // (recorded deviation, pinned by the workshop_state.hpp coupling contract).
+  workshop.transforms = std::move(ws.transforms);
+  workshop.routes = std::move(ws.routes);
+
+  // Mesh stays session state (geometry not serialized): keep current mesh/name/tris/bounds;
+  // surface the file's meshName as a hint when it differs.
+  if (fileMeshName.has_value() && fileMeshName != plate.meshName) {
+    plate.expectedMeshName = fileMeshName;
+  } else {
+    plate.expectedMeshName = std::nullopt;
+  }
+
+  resetForDocumentReplace();
+
+  // keep node id counter ahead of loaded ids.
+  advanceNodeCounter();
+
+  // Adopt the opened document as the backing document.
+  doc_ = std::move(df);
+  markDocumentSaved();  // the baseline is taken after the adoption rules above (spec 1A)
+  return {true, {}};
+}
+
+// resetForDocumentReplace (E17 1A.1): the reset lines of loadDesign's tail, factored out so
+// newDesign runs the same ones. Resets only; the callers adopt the new document first.
+void AppState::resetForDocumentReplace() {
   cycleResult.reset();
   cycleStale = false;
   compileErrors.clear();
   selectedNodeId = std::nullopt;
   invalidateGraphInputs();
 
-  // Workshop mirror (designAdoption.ts workshop patch): adopt the sanitized section, reset the
-  // selection. The web leaves the stale collision list for the next routeSync pass to
-  // replace; natively it is cleared here so stale cross-design collisions never paint tubes
-  // (recorded deviation, pinned by the workshop_state.hpp coupling contract).
-  workshop.transforms = std::move(ws.transforms);
-  workshop.routes = std::move(ws.routes);
   workshop.selected = std::nullopt;
   workshop.collisions.clear();
 
-  // keep node id counter ahead of loaded ids.
-  advanceNodeCounter();
-
-  // Mesh stays session state (geometry not serialized): keep current mesh/name/tris/bounds;
-  // surface the file's meshName as a hint when it differs.
   plate.result.reset();
   plate.resultPresentationProvenance.reset();
   resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
-  if (fileMeshName.has_value() && fileMeshName != plate.meshName) {
-    plate.expectedMeshName = fileMeshName;
-  } else {
-    plate.expectedMeshName = std::nullopt;
-  }
 
   plate.resultInputRevision.reset(); plate.loopResultInputRevision.reset();
   plate.lastCompletedResult.reset(); plate.lastCompletedProvenance.reset();
@@ -3386,10 +3413,62 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plateBackendJob = PlateBackendJobModel{}; activePlateBackendToken_.reset();
   plate.preparing=false;plate.preparationReport.reset();plate.preparationInputRevision.reset();
 
-  // Adopt the opened document as the backing document.
-  doc_ = std::move(df);
-  plateEditHistory_.reset();  // opening another document is an authoritative history boundary
-  return {true, {}};
+  plateEditHistory_.reset();  // replacing the document is an authoritative history boundary
+}
+
+// --------------------------------------------------------------------------------------------
+// Document state (E17 1A.1): a value key of what serializeDesign writes, and newDesign.
+// --------------------------------------------------------------------------------------------
+std::string AppState::documentKey() const {
+  ojson amb = ojson::object();
+  amb["T"] = ambient.T;
+  amb["relHumidity"] = ambient.relHumidity;
+  std::string key = "{\"graph\":";
+  key += graph_io::graphKey(nodes, edges, /*includePositions=*/true);
+  key += ",\"ambient\":";
+  key += amb.dump();
+  key += ",\"workshop\":";
+  key += graph_io::workshopSectionToOjson(WorkshopFileSection{workshop.transforms, workshop.routes}).dump();
+  key += ",\"plate\":";
+  key += plateDocumentKey(plate).dump();
+  key += "}";
+  return key;
+}
+
+void AppState::markDocumentSaved() {
+  savedKey_ = documentKey();
+  const std::shared_ptr<const TriangleMesh>& geometry = plate.rawImport ? plate.rawImport : plate.mesh;
+  savedHadGeometry_ = static_cast<bool>(geometry);
+  savedGeometry_ = geometry;
+}
+
+void AppState::markDocumentUnsaved() {
+  savedKey_.reset();
+  savedGeometry_.reset();
+  savedHadGeometry_ = false;
+}
+
+bool AppState::documentDirty() const {
+  if (!savedKey_) return true;
+  // The key names geometry by address. If the saved object is gone its address may have been
+  // recycled by a different mesh, so equal strings prove nothing: read dirty.
+  if (savedHadGeometry_ && savedGeometry_.expired()) return true;
+  return documentKey() != *savedKey_;
+}
+
+void AppState::newDesign(PlateCreationPolicy creationPolicy) {
+  AppState fresh(creationPolicy);
+  nodes = std::move(fresh.nodes);
+  edges = std::move(fresh.edges);
+  ambient = fresh.ambient;
+  workshop = std::move(fresh.workshop);
+  // copyPlateAuthoring leaves derived plate state alone: drop the old document's split bodies.
+  copyPlateAuthoring(plate, fresh.plate);
+  plate.bodies.clear();
+  doc_ = std::move(fresh.doc_);
+  resetForDocumentReplace();
+  nodeCounter_ = 1;  // loadDesign only ever raises it; a new design starts over
+  markDocumentSaved();
 }
 
 }  // namespace cryo::app

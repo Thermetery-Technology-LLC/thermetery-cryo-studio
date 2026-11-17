@@ -211,6 +211,10 @@ bool lineMatchesDoc(const ojson& docLine, const LineSpec& line) {
   return docLine == lineToOjson(line);
 }
 
+}  // namespace
+
+// ---- exported builders (declared in graph_io.hpp; shared with graphKey and 1B) -------------
+
 // Build a fresh document node object with the web key order: {id, type, position, data}.
 // data starts with `kind`, then the per-kind fields in defaultPartData order. Used only for
 // APPENDED nodes (existing ones are patched in place).
@@ -269,6 +273,8 @@ ojson buildNodeObject(const PartNode& n) {
   node["data"] = std::move(data);
   return node;
 }
+
+namespace {
 
 // Patch the modelled fields of an EXISTING document node object in place (id/type untouched;
 // unknown data/node keys preserved). position.x/y and the per-kind data fields are
@@ -343,6 +349,8 @@ void patchNodeObject(ojson& node, const PartNode& n) {
       n.data);
 }
 
+}  // namespace
+
 // Build a fresh document edge object with the web key order:
 // {id, source, sourceHandle?, target, targetHandle?, [data]}. sourceHandle/targetHandle are
 // emitted only when the PartEdge carries them (absent ⇔ key absent, defaults applied at use
@@ -361,6 +369,8 @@ ojson buildEdgeObject(const PartEdge& e) {
   }
   return edge;
 }
+
+namespace {
 
 // Patch an EXISTING document edge object in place: source/target/handles compare-then-written,
 // and the line <-> data.line mapping applied (add/replace/remove data.line per PartEdge.line).
@@ -391,6 +401,50 @@ void patchEdgeObject(ojson& edge, const PartEdge& e) {
 }
 
 }  // namespace
+
+// --------------------------------------------------------------------------------------------
+// graphKey (E17 1A.1) — value key of the builder graph, built from the same builders the save
+// path uses for appended objects. Values only: no cache, no revision.
+// --------------------------------------------------------------------------------------------
+namespace {
+
+// JSON has no spelling for +/-inf or NaN: dump() writes null for all three, so two distinct
+// values (a fixed-T reservoir's +inf mediumFlowCapacity, a NaN) would share a key. Spell them.
+void spellNonFinite(ojson& obj) {
+  for (auto& el : obj.items()) {
+    ojson& v = el.value();
+    if (v.is_structured()) {
+      spellNonFinite(v);
+    } else if (v.is_number_float()) {
+      const double d = v.template get<double>();
+      if (std::isnan(d)) v = "NaN";
+      else if (std::isinf(d)) v = d > 0 ? "Infinity" : "-Infinity";
+    }
+  }
+}
+
+}  // namespace
+
+std::string graphKey(const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges,
+                     bool includePositions) {
+  ojson key = ojson::object();
+  ojson ns = ojson::array();
+  for (const PartNode& n : nodes) {
+    ojson o = buildNodeObject(n);
+    if (!includePositions) o.erase("position");
+    spellNonFinite(o);
+    ns.push_back(std::move(o));
+  }
+  ojson es = ojson::array();
+  for (const PartEdge& e : edges) {
+    ojson o = buildEdgeObject(e);
+    spellNonFinite(o);
+    es.push_back(std::move(o));
+  }
+  key["nodes"] = std::move(ns);
+  key["edges"] = std::move(es);
+  return key.dump();
+}
 
 // --------------------------------------------------------------------------------------------
 // readGraph
@@ -664,19 +718,10 @@ WorkshopFileSection sanitizeWorkshop(const cryo::DesignFile& df,
 }
 
 // --------------------------------------------------------------------------------------------
-// patchWorkshop (two-step guard pinned in workshop_state.hpp)
+// workshopSectionToOjson (E17 1A.1; factored out of patchWorkshop step b, body unchanged)
 // --------------------------------------------------------------------------------------------
-void patchWorkshop(cryo::DesignFile& df, const WorkshopFileSection& section,
-                   const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges) {
-  // (a) Reify-compare guard: when the document's CURRENT workshop subtree already sanitizes
-  // to exactly `section`, leave the subtree completely untouched. Unvisited designs stay
-  // byte-identical INCLUDING malformed junk the sanitizer would drop (the
-  // design_roundtrip_test fixture) — a recorded deviation from the web, which re-emits the
-  // sanitized store on every save; the junk still drops the moment the state actually
-  // changes (step b below), which is web parity for every edited file.
-  if (sanitizeWorkshop(df, nodes, edges) == section) return;
-
-  // (b) Desired subtree in the web serializeDesignFile shape: exactly
+ojson workshopSectionToOjson(const WorkshopFileSection& section) {
+  // Exactly
   // {transforms, routes} in that order, records in state insertion order, transform objects
   // {position, rotationY}, route objects {waypoints, gaugeId, autoRouted}.
   ojson transforms = ojson::object();
@@ -699,6 +744,24 @@ void patchWorkshop(cryo::DesignFile& df, const WorkshopFileSection& section,
   ojson desired = ojson::object();
   desired["transforms"] = std::move(transforms);
   desired["routes"] = std::move(routes);
+  return desired;
+}
+
+// --------------------------------------------------------------------------------------------
+// patchWorkshop (two-step guard pinned in workshop_state.hpp)
+// --------------------------------------------------------------------------------------------
+void patchWorkshop(cryo::DesignFile& df, const WorkshopFileSection& section,
+                   const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges) {
+  // (a) Reify-compare guard: when the document's CURRENT workshop subtree already sanitizes
+  // to exactly `section`, leave the subtree completely untouched. Unvisited designs stay
+  // byte-identical INCLUDING malformed junk the sanitizer would drop (the
+  // design_roundtrip_test fixture) — a recorded deviation from the web, which re-emits the
+  // sanitized store on every save; the junk still drops the moment the state actually
+  // changes (step b below), which is web parity for every edited file.
+  if (sanitizeWorkshop(df, nodes, edges) == section) return;
+
+  // (b) Desired subtree in the web serializeDesignFile shape (workshopSectionToOjson).
+  ojson desired = workshopSectionToOjson(section);
 
   // Assign iff different (nlohmann numeric-aware deep compare) so semantically-equal original
   // integer/float tokens survive (the writeNumIfChanged precedent); create the key when

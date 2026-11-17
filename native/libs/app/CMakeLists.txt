@@ -99,7 +99,7 @@ if(CRYO_BUILD_TESTS)
   set(_app_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   foreach(_t
-      graph_types condenser_thermal units demos compile graph_io engine_coordinator app_state geometry_document project_file_io
+      graph_types condenser_thermal units demos compile graph_io engine_coordinator app_state geometry_document document_revision project_file_io
       result_presentation plate_channel_context ph_scale
       builder_layout builder_interaction plate_material plate_geometry plate_field_view plate_backend_contract loadmap
       voxel_advisor                     # E14 (D-E14-24)

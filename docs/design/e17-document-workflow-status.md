@@ -19,7 +19,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 
 | Step | Scope | Tier | State | Verified evidence |
 | --- | --- | --- | --- | --- |
-| 1A.1 | α · Document key and newDesign in AppState | [S] | NOT STARTED | — |
+| 1A.1 | α · Document key and newDesign in AppState | [S] | DONE on branch `agent/e17/1a.1-document-key`, awaiting review and merge | `app::document_revision` passes (tests 1, 2 and 3 plus 22 mutation rows, each `documentDirty() == (serializeDesign() != baseline bytes)`); native battery 243 of 244 pass, `plate::adaptive_channels` the one baseline exception; wincross passes. `gates:web` not run (no web file changed). |
 | 1A.2 | α · Prompt, title, New, Save As, Exit, demo, lifecycle hooks | [O] | NOT STARTED | — |
 | 1A.3 | α · Recent files and state dir | [S] | NOT STARTED | — |
 | 1A.4 | α · Autosave and recovery | [O] | NOT STARTED | — |
@@ -67,3 +67,22 @@ Diagnosed by an [O] agent on main at `195252e` with instrumented copies built ou
 - Verified fix, in scratch copies only: orienting each crossed edge by its axial coordinate, id as tie-break, makes the whole test pass under quad, emulated x87 and `double`, with no tiny non-zero turn left. Not yet run on the Windows machine. No test exercises the nonconvex refusal with a truly concave section.
 - Related and not investigated: `adaptive_geometry.cpp` also scales tolerances by `\epsilon_{ld}`, which is about `10^{15}` tighter here than on x87. This is platform step P2.
 - The other Adaptive tests are sound regression gates here: `ctest -R adaptive` passes 12 of 13, and box-cavity sections have exact wall coordinates.
+
+### 1A.1 — Document key and newDesign in AppState (2026-11-17, branch `agent/e17/1a.1-document-key`, pull request opened by the orchestrator)
+
+Built on `agent/e17-e18-integration`. Changed files: `native/libs/app/include/cryo/app/app_state.hpp`, `native/libs/app/src/app_state.cpp`, `native/libs/app/src/graph_io.hpp`, `native/libs/app/src/graph_io.cpp`, `native/libs/app/tests/document_revision_test.cpp` (new), `native/libs/app/CMakeLists.txt`, and the two E17 documents. No UI file, no web file, no existing test was edited, and `serializeDesign` output is unchanged (the existing save and round-trip tests pass unedited).
+
+Commands and the lines relied on:
+
+- `cd native && cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache` then `ninja -C build/dev-linux-gcc -j 8 app_document_revision_test`: builds with `-Wall -Wextra -Werror`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::document_revision' --output-on-failure`: `1/1 Test #149: app::document_revision ... Passed`.
+- Test sensitivity check (scratch edit, reverted): with `documentDirty()` forced to return false the test printed `FAIL: a move to P1 reads dirty`, `FAIL: the committed plate edit reads dirty` and a `FAIL: <family>: documentDirty() equals (serializeDesign() != baseline bytes)` line for every mutating family.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane1 native`: `native build OK`, `99% tests passed, 1 tests failed out of 244`, `baseline exception still failing (expected on this platform): plate::adaptive_channels`, `native ctest gate PASSED`. `app::document_revision`, `app::app_state`, `app::geometry_document`, `app::graph_io`, `app::workshop_state`, `app::project_file_io` and the design round-trip tests passed with no edit.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane1`: `wincross compile check PASSED`.
+- `npm run gates:web`: not run, no file under `src/`, `validation/`, `scripts/` or the package files changed.
+
+Mutation families in test 2 (each from a saved baseline, equality checked in both directions and the byte change asserted so no row is vacuous): addPart, moveNode, deleteNode, updateNodeData, deleteEdge, clearGraph, workshop route write, setAmbient, setEdgeLine, workshop transform write (existing and new node), load-rect edit, component rename, importPlateMesh (empty plate and replacing a mesh), transient profile edit on a labelled source, plate.loop edit, voxelSize, solveFor toggle, view and selection, a published plate result, and an input-revision bump. The last four change no saved byte and leave the design clean. Every family held; none needed a special case.
+
+Environment note, not a code defect: the first gate run reported `cryostudio::region_editor_model` failing ("the scan found the header's constants"). That test opens a header through `__FILE__`, and `gates.sh` sets `CCACHE_BASEDIR`, which makes ccache turn `__FILE__` into a path relative to the build directory, so the test could not find the header from ctest's working directory. The object had been rebuilt because `app_state.hpp` changed. Recompiling that one object with `CCACHE_DISABLE=1` made the test pass, and the gate was re-run clean. Any step that changes a header included by `region_editor_model_test` and builds through `gates.sh` on a cold cache can hit the same thing.
+
+Not executed here: nothing in this step is Windows-only; the new code has no `_WIN32` branch, and the cross build compiles it.
