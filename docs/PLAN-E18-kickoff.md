@@ -327,6 +327,12 @@ Added after wave 1 (2B.1 and 2C.1 merged):
 14. Web mesh minimum. The web couples take the mesh minimum from a mesh that still includes component-tagged source bodies, which native strips. On such designs the web port frame can differ from native. 2B.6's web warning owns this.
 15. Process, from wave 1. An implementer sets its status row to IN REVIEW and does not tick its kickoff checkbox. The orchestrator ticks the checkbox and writes MERGED with the pull request number when the step merges. Gates are run on the committed tree, after the code commit.
 
+Added after wave 2 (2B.3 and 2C.2 merged):
+
+16. Contract headers. A header whose own banner comment says it is [F]-owned counts as a contract header, as well as the three this kickoff lists. Any change to one gets an E18-F1 row and an [F] review. Today those are `plate_geometry.hpp`, `chrome_state.hpp`, `ph_diagram.hpp`, `results_view.hpp`, `plate_panels.hpp`, `loop_panel.hpp` and `presets.hpp`.
+17. Adaptive version string. Platform step P2 moves `AdaptivePlateField::algorithmVersion` to `adaptive-hmm-0.1.1`. Where spec 2D says Adaptive stamps `adaptive-hmm-0.1.0`, read it as the value at the time the spec was written. 2D refers to the constant by name and pins no literal.
+18. Carried to 2C.5 from 2C.2's review: the saturated cap clause is redundant, the cap clause checks the total cap only, `mmText` can print an exponent, and the `golden.hpp` comment does not mention the `THIN_FEATURE_*` filter.
+
 ## Milestones
 
 Each line is one build step and one pull request. "Tests" names the acceptance tests of the spec by
@@ -344,7 +350,7 @@ Spec: [2B-click-to-place-ports.md](specs/2B-click-to-place-ports.md).
 
 - [x] [O] 2B.1 — Port frame fix, both engines — alias the native single-phase stamp to `types.hpp`, add `resolveChannelPorts` and use it at the six native and web couple call sites, bump E1, E7-SP and E7-SC on both engines and regenerate what moves. Tests: 1 Ports resolve on an offset grid (`plate::label`); 2 Solve invariant to translation (`plate::singlephase_unit`); 4 Web mirror and goldens (`label.test.ts`, `npm run gates:web`); 6(a) centred import (`app::app_state`); the full native ctest battery; also 3 Single-phase stamp has one definition (`cryostudio::solver_thread`). Needs: nothing. Lands before 2D touches `singlePhase/couple.cpp`.
 - [ ] [O] 2B.2 — Ports follow the plate — `carryPortsWithDatum` at both datum sites, the carry trigger table comment, and ports cleared with a notice on a load-face change. Tests: 6(b) datum carry and 6(c) load face (`app::app_state`). Needs: nothing.
-- [ ] [O] 2B.3 — Probe and box sizing — `portBoxFromFacePick`, the inward CAD probe that sizes a port box from a face pick. Tests: 5 Probe builds the expected box (`app::plate_geometry`). Needs: nothing.
+- [x] [O] 2B.3 — Probe and box sizing — `portBoxFromFacePick`, the inward CAD probe that sizes a port box from a face pick. Tests: 5 Probe builds the expected box (`app::plate_geometry`). Needs: nothing.
 - [ ] [O] 2B.4 — Viewport tools and overlay — Place inlet and Place outlet tools, click refusals, port commit, `placePort` wiring and the port wireframe. Tests: 7 Refusals, refusal cases (`cryostudio::port_placement_model`). Needs: 1B's `markUserEdit` (1B.1), so one pick is one undo step.
 - [ ] [O] 2B.5 — Checks and Channels card — Uniform port-check cache, Adaptive prepare verdict, typed port fields, status line, and the generator lock on every port writer, dormant until 2A. Tests: 8 Adaptive prepare verdict (`cryostudio::solver_thread`); 9 Typed field reducer and 10 Generator lock (`cryostudio::plate_panel_model`); also 7 Uniform check cases (`cryostudio::port_placement_model`). Needs: 1B, for typed-field undo. Must merge before 2A.4.
 - [ ] [S] 2B.6 — Web warning, docs, manual pass — web frame-warning flag and card text, release note, PLAN-v2 amendment, CLAUDE.md and AGENTS.md lines, confirmation of the E18-F1 row, manual GUI script. Tests: 11 Web frame warning (vitest); 12 Manual GUI script. Needs: 1A.6 (the combined rule block) and 1A's Save for manual step 9; adds the port labels to `docs/user/getting-started.md` if 1D.3 has merged.
@@ -360,7 +366,7 @@ diff is in E18-F1.
 Spec: [2C-thin-feature-warning.md](specs/2C-thin-feature-warning.md).
 
 - [x] [O] 2C.1 — Measurement module — `thin_features.{hpp,cpp}` with paired ray probes, grouping and the Lost or Unresolved rule; `kMinCellsAcross = 2`; `floorToTwoSigFigs` moved out of the voxel advisor. Tests: 1 Fin measured as one group and 2 Gap, rotated fin, plain box, determinism (`plate::thin_features`); `app::voxel_advisor` stays green. Needs: nothing. Lands early, because 2A.4 calls this header.
-- [ ] [O] 2C.2 — Uniform integration and codes — measure in `preparePlate` before the NO_SOLID_VOXELS guard, register the three codes, add the `compareWarningSets` filter. Tests: 3 Uniform Lost, Unresolved, clean, refusal (`plate::thin_features`); 6 Parity filter (`golden_support_test`); 8 Registry (`warnings_registry_test`). Needs: nothing. Must exist before 2D's web tie-back lands in 2D.5.
+- [x] [O] 2C.2 — Uniform integration and codes — measure in `preparePlate` before the NO_SOLID_VOXELS guard, register the three codes, add the `compareWarningSets` filter. Tests: 3 Uniform Lost, Unresolved, clean, refusal (`plate::thin_features`); 6 Parity filter (`golden_support_test`); 8 Registry (`warnings_registry_test`). Needs: nothing. Must exist before 2D's web tie-back lands in 2D.5.
 - [ ] [O] 2C.3 — Adaptive integration — measure once per simulate, classify against the partition, Warning diagnostics with location, publish append and refusal suffix, with no edit to `preparePlateReport`. Tests: 4 Adaptive straddle, in-leaf refusal, unresolved (`plate::adaptive_plate`); 5 Adaptive bypass paths (`adaptive_rebind_test`, `cryostudio::solver_thread`). Needs: nothing.
 - [ ] [O] 2C.4 — Headless fixture and e2e — thin-fin STL and design fixtures and `plate_e2e_thin.cmake`. Tests: 9 Headless end-to-end (`cryostudio::plate_e2e_thin`). Needs: nothing.
 - [ ] [O] 2C.5 — Battery, timing, docs — full local ctest, fixes to tests that assert exact warning lists, timing and false-alarm count on `cpu-evap.stl`, PLAN-v2 amendment and release note. Tests: 6 existing gates (`plate::system`, `plate::tec_golden`, coupled golden and `app::voxel_advisor` with no expected-file edits); the full native ctest battery. Needs: nothing.
@@ -470,6 +476,7 @@ changes `graph_types.hpp`.
 | Step | Header | Declarations added or changed | Reviewed |
 | --- | --- | --- | --- |
 | 2B.1 | `native/libs/core/include/cryo/types.hpp` | Values only, no declaration added or renamed: `TS_E1_ENGINE_VERSION` `"e1-0.2.0"` → `"e1-0.3.0"`; `E7_SP_ENGINE_VERSION` `"e7-sp-0.2.0"` → `"e7-sp-0.3.0"`; `E7_SC_ENGINE_VERSION` `"e7-sc-0.1.0"` → `"e7-sc-0.2.0"`. `E7_SP_ENGINE_VERSION` is now also the single definition behind `cryo::plate::E7_SP_ENGINE_VERSION_NATIVE` (an alias in `singlePhase/couple.hpp`, not an [F] header). | [F] 2026-11-17: accepted. Three version constants change value only; `E7_SP_ENGINE_VERSION_NATIVE` becomes an alias of the one definition. |
+| 2B.3 | `native/libs/app/include/cryo/app/plate_geometry.hpp` (marked an [F]-owned contract in its own banner) | Added, native-only: `portBoxFromFacePick`, `PortPickResult`, `PortPickRefusal`, `portPickRefusalText` and `kPortProbeMergeM`. Nothing existing changed. | [F] 2026-11-17: accepted. |
 
 - [ ] [F] E18-F1 — the phase's single [F] work item. The top-tier model reviews each header diff
   above as its row is added, before that step merges, and runs the phase-2 adversarial review after
