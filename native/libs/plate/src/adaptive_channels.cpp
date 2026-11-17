@@ -108,20 +108,34 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
   size_t triangleQueries=0;
   const auto sectionAt=[&](double coordinate)->Section {
     std::map<std::pair<size_t,size_t>,size_t> crossing;std::vector<std::array<long double,2>> points;
-    std::vector<std::vector<size_t>> links;
+    std::vector<std::vector<size_t>> links;long double pointScale=0; // max |u|,|v| over endpoints of crossed edges
     // Avoid an exact vertex section while keeping displacement at one double ULP.
     for(const auto& tri:shell.triangles)for(size_t id:tri)if(vertices[id][axis]==coordinate)coordinate=std::nextafter(coordinate,shell.bounds.max[axis]);
     for(const auto& tri:shell.triangles) {
       checkpoint(cancel);if(++triangleQueries>5'000'000)reject(AdaptiveChannelStatus::BudgetExceeded,"Physical curved-channel section query budget exceeded.");
       std::vector<size_t> cut;
       for(size_t edge=0;edge<3;++edge) {
-        size_t a=tri[edge],b=tri[(edge+1)%3];if(a>b)std::swap(a,b);
+        // Orient every crossed edge from its lower axial end (vertex id only
+        // breaks ties, and an edge with equal axial ends never crosses). The
+        // crossing is interpolated from endpoint a, so edges whose endpoint
+        // coordinates coincide (the rungs and diagonals of one ruled wall
+        // quad) evaluate the identical expression and give bit-identical
+        // points in any long double format. Ordering by id alone interpolated
+        // some of them from the opposite end: equal in exact arithmetic, one
+        // ulp apart after rounding, which the turn test below read as a real
+        // concave corner (aarch64 binary128 failed plate::adaptive_channels;
+        // x87 passed by luck). The orientation is a function of the unordered
+        // pair, so the (a,b) crossing key stays unique per edge.
+        size_t a=tri[edge],b=tri[(edge+1)%3];
+        if(vertices[a][axis]>vertices[b][axis]||(vertices[a][axis]==vertices[b][axis]&&a>b))std::swap(a,b);
         const double xa=vertices[a][axis],xb=vertices[b][axis];
         if(!((xa<coordinate&&xb>coordinate)||(xb<coordinate&&xa>coordinate)))continue;
         const auto key=std::pair{a,b};auto it=crossing.find(key);
         if(it==crossing.end()) {
           const long double fraction=(static_cast<long double>(coordinate)-xa)/(static_cast<long double>(xb)-xa);
           const std::array<long double,2> p{vertices[a][u]+fraction*(static_cast<long double>(vertices[b][u])-vertices[a][u]),vertices[a][v]+fraction*(static_cast<long double>(vertices[b][v])-vertices[a][v])};
+          pointScale=std::max({pointScale,std::abs(static_cast<long double>(vertices[a][u])),std::abs(static_cast<long double>(vertices[b][u])),
+                               std::abs(static_cast<long double>(vertices[a][v])),std::abs(static_cast<long double>(vertices[b][v]))});
           const size_t id=points.size();points.push_back(p);links.emplace_back();it=crossing.emplace(key,id).first;
         }
         cut.push_back(it->second);
@@ -139,7 +153,23 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
     for(size_t i=0;i<loop.size();++i){const auto& a=points[loop[i]];const auto& b=points[loop[(i+1)%loop.size()]];const auto& c=points[loop[(i+2)%loop.size()]];const long double cross=a[0]*b[1]-b[0]*a[1];twiceArea+=cross;cx+=(a[0]+b[0])*cross;cy+=(a[1]+b[1])*cross;
       const long double turn=(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);
       const long double roundoff=512*std::numeric_limits<long double>::epsilon()*(std::abs((b[0]-a[0])*(c[1]-b[1]))+std::abs((b[1]-a[1])*(c[0]-b[0])));
-      if(std::abs(turn)>roundoff){if(turnSign!=0 && turn*turnSign<0)reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel section is nonconvex; branch/pocket topology is unqualified.");turnSign=turn;}}
+      // roundoff covers rounding inside the turn only; pointError covers the
+      // error already in the points. Each coordinate p=pa+f*(pb-pa) takes six
+      // roundings (pb-pa, coordinate-xa, xb-xa, the quotient, the product, the
+      // sum), so |p'-p| <= eps*(|p|+5|f*(pb-pa)|) <= 11*eps*S to first order,
+      // with S=pointScale (|p|<=S, |pb-pa|<=2S). Moving a, b and c by at most d
+      // per coordinate moves the exact turn by at most 2d*(|b-a|_1+|c-b|_1)+8d^2,
+      // i.e. 22*eps*S*(|b-a|_1+|c-b|_1). 64 leaves about 3x margin. This matters
+      // where orientation alone cannot make collinear points bit-identical: a
+      // tilted but exactly coplanar wall measured up to 0.48*eps*S*(...) and was
+      // refused with binary128, x87 and double alike. A real reflex corner turns
+      // by about the product of its two section edges (2.5e-7 to 5.6e-7 m^2 in
+      // L-shaped ducts with 1 to 1.5 mm arms): over 1e30 times roundoff+pointError
+      // with binary128, 1e15 with x87 and 1e12 with double, so real concavity is
+      // still refused.
+      const long double pointError=64*std::numeric_limits<long double>::epsilon()*pointScale*
+        (std::abs(b[0]-a[0])+std::abs(b[1]-a[1])+std::abs(c[0]-b[0])+std::abs(c[1]-b[1]));
+      if(std::abs(turn)>roundoff+pointError){if(turnSign!=0 && turn*turnSign<0)reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel section is nonconvex; branch/pocket topology is unqualified.");turnSign=turn;}}
     if(twiceArea==0)reject(AdaptiveChannelStatus::UnsupportedTopology,"Zero-area curved channel section.");
     Section out;out.center[axis]=coordinate;out.center[u]=static_cast<double>(cx/(3*twiceArea));out.center[v]=static_cast<double>(cy/(3*twiceArea));out.area=static_cast<double>(std::abs(twiceArea)*0.5);return out;
   };
