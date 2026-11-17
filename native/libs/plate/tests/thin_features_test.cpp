@@ -458,7 +458,8 @@ void testTieRulePermutation() {
   }
   ct::check(across == nb + nt, "tie: every face triangle probes across the slab", std::to_string(across));
   ct::check(onVertex == nb, "tie: every bottom probe hits a shared top vertex", std::to_string(onVertex));
-  ct::check(onEdge >= 16, "tie: top probes hit shared bottom edges", std::to_string(onEdge));
+  // 96 of the 288 top centroids have a coordinate sum of 3 within their 3 mm bottom square.
+  ct::check(onEdge == 96, "tie: 96 top probes hit a shared bottom edge", std::to_string(onEdge));
 
   // Map B back to A's indices and order, then require identical measurements.
   std::vector<cryo::plate::ThinFeatureProbe> mapped = B.probes;
