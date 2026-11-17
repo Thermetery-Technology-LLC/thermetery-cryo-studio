@@ -44,7 +44,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1D.5 | δ · Packaging and release notes | [S] | NOT STARTED | — |
 | 1D.6 | δ · New-user run-through | [S] | NOT STARTED | — |
 | P1 | Platform · Curved-section crossing orientation (fixes `plate::adaptive_channels`) | [O] | BUILT, awaiting review | Crossed edges oriented by axial coordinate, and a point-error term added to the convexity tolerance. `plate::adaptive_channels` passes with 3 new swept-duct cases and an L-section refusal case; native gate 243 of 243 with no exception; wincross PASSED. Windows battery still to run (see the P1 entry below). |
-| P2 | Platform · `long double` and epsilon audit | [O] | NOT STARTED | — |
+| P2 | Platform · `long double` and epsilon audit | [O] | IN REVIEW | No `long double` left in numerical code: Adaptive geometry and curved sections run in a portable double-double, refinement is decided exactly; `algorithmVersion` is `adaptive-hmm-0.1.1`; new tests fail on the old code with x87 and `double`; native gate 245 of 245, wincross PASSED. Audit: [e17-long-double-audit.md](e17-long-double-audit.md). |
 | P3 | Platform · Linux build and gate documentation | [S] | NOT STARTED | — |
 | P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | NOT STARTED | — |
 
@@ -159,3 +159,37 @@ Review fixes, round 2 (2026-11-17, after the approve verdict on `1b8892e`):
 - `admitUserRun` no longer relies on an `assert`. That check was compiled out under `-DNDEBUG`, which `dev-linux-gcc` and `release.ps1` both use. Now, in every build type, a user admission whose token a sweep entry already holds still supersedes older same-kind user entries. It keeps the sweep entry and records no entry of its own. So the run binds nothing, its exports stamp `unavailable`, and `pending_` never holds two entries under one token. 2E's sweep tokens must still never come from AppState's counter (Not verified, as before).
 - New tests. `export_stamp_test.cpp` `invalidUtf8Labels`: a `PlateRunRequest` coolant label and a `PlateLoopRunRequest` secondary-fluid label containing `\xff` both fingerprint without throwing, and a valid secondary label still changes the hash. `window_async_controller_test.cpp` `ledgerSweepTokenCollision`: a sweep entry holds the token AppState mints next. The user run is admitted and accepted, and the test checks four things. The sweep entry keeps the token. The user result binds nothing. The sweep entry survives `advance()`. After a single `releaseLedgerEntry`, no entry is left. With the two source files reverted to `1b8892e` in a scratch build, both tests fail: `FAIL: a PlateLoopRunRequest secondary fluid label with invalid UTF-8 does not throw` and `FAIL: ledger collision: the colliding user run binds nothing (its exports stamp unavailable)`. They pass with the fix, and the source was restored before the gates.
 - `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native`: `native build OK`, `99% tests passed, 1 tests failed out of 244`, `baseline exception still failing (expected on this platform): plate::adaptive_channels`, `native ctest gate PASSED` (log `.gate-logs/native-ctest-20261117-055809.log`). `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3`: `wincross compile check PASSED`.
+
+### P2 — `long double` and epsilon audit (2026-11-17, branch `agent/e17/p2-long-double-audit`, pull request opened by the orchestrator)
+
+Built on `agent/e17-e18-integration` at `32c63f8` in worktree `/home/jiachengliu/cryo-wt/lane5`, preset `dev-linux-gcc`. The audit, with one row per site, the fixes and the residual risks, is [e17-long-double-audit.md](e17-long-double-audit.md). Code commit `be1aff3`; this entry is the docs-only evidence commit after it.
+
+Inventory: `long double` was used only in `libs/plate/src/adaptive_geometry.cpp`, `libs/plate/src/adaptive_channels.cpp` and `libs/conduction/src/adaptive_mesh.cpp` (plus two comments in `thin_features`). Every arithmetic site was classified width-dependent. No `L`-suffixed literal, `numeric_limits<long double>` or `long double` libm call exists elsewhere under `native/libs` or `native/apps`.
+
+Measurement (scratch harness outside the repo, `/tmp/claude-1000/-home-jiachengliu/e9e91850-8b21-486d-ad81-fdb6115caf12/scratchpad/p2-audit/`). The three files were compiled with `long double` aliased to binary128, to emulated x87 (Boost `cpp_bin_float<64>` with x87's exponent range), to `double` and to the new double-double, and linked ahead of the worktree libraries into the 69 test executables that contain them. That gives 112 ctests, each logging hashes of every geometry, channel and mesh result, plus an 80-case probe of rotated and translated procedural meshes.
+
+- Original code, corpus: all 112 pass in every format. Against binary128, x87 changes 7 of 14 channel records (centreline only). `double` changes 15 geometry records (normals) and 11 channel records (centreline, axial edges, bin and exchange areas; `L` by up to 22 ulps, `cadVolume` by up to 5).
+- Original code, probe: x87 changes 4 of 80 outcomes and `double` changes 9. A Waterblock rotated by `(10^{-3}, 2\times10^{-3}, 3\times10^{-3})` rad prepares on binary128 and is refused with "Surface triangles intersect beyond their permitted shared edge/vertex." on x87 and `double`. The cause is line 117's shared-vertex excuse: `|1-t|` came out at 906 to `1.1\times10^{5}\,eps` in `double` and `6.3\times10^{4}` to `2.3\times10^{5}\,eps` in x87, where the exact value is 0.
+- Domain anchoring search: of 4 million near-lattice CAD minima, the published `domain.min` differs from binary128 by one ulp in 133 cases on x87 and 452,324 on `double`. Double-double differs in none.
+- Refinement threshold search (`exceedsTarget`): x87 and `double` disagree with binary128 at constructed near-threshold targets. The new exact rule equals binary128 on all 74,231 targets searched.
+- Double-double accuracy against a 400-bit reference, 2,000,000 operand pairs: at most `1.30u^2` (+), `1.32u^2` (−), `1.83u^2` (×), `1.58u^2` (÷), `2.37u^2` (√), with `u=2^{-53}`. The bound used is `16u^2=2^{-102}`.
+- New code: the production sources, run through the same logging, are identical to the original binary128 build on all 387 corpus records (the new tests included) and on all 135 probe records.
+
+Mutation runs: the original source in each format, linked with the new tests.
+
+| Test | binary128 | x87 | `double` | this change |
+| --- | --- | --- | --- | --- |
+| `plate::adaptive_geometry` (rotated Waterblock prepares; rotated cylinder never `SelfIntersection`; `DoubleDouble` checks) | pass | FAIL (Waterblock, cylinder) | FAIL (Waterblock, cylinder) | pass |
+| `plate::adaptive_channels` (curved centreline points are the correctly rounded section centroids) | pass | FAIL (3 points) | FAIL (250 points) | pass |
+| `cpu::adaptive_mesh` (two near-threshold 4 mm cubes refine to 512 cells) | pass | FAIL (second cube) | FAIL (both) | pass |
+
+Version: `AdaptivePlateField::algorithmVersion` moves to `adaptive-hmm-0.1.1`, the single bump for P1 and P2. `git grep` finds no test, fixture or golden pinning `adaptive-hmm-0.1.0`. `export_stamp`, `plate_cli_json`, the results panel and the plate provenance read the field. The P1 entry above, spec 2D and the E16 evidence files keep `0.1.0` as records.
+
+Gate commands and results (on the committed code, `be1aff3`):
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'adaptive|e16|geometry' -j 6` before the commit: `100% tests passed, 0 tests failed out of 17`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native`: `native build OK`, `100% tests passed, 0 tests failed out of 245`, `native ctest gate PASSED (log: /home/jiachengliu/cryo-wt/lane5/.gate-logs/native-ctest-20261117-073718.log)`. In that run `plate::adaptive_channels` passed in 1.28 s, `plate::adaptive_geometry` in 0.64 s, `cpu::adaptive_mesh` in 0.01 s and `cryostudio::e16_defaults` in 59.67 s.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5`: `[583/583] Linking CXX executable apps/cryostudio/cryostudio_design_lower_jet_test.exe`, `wincross compile check PASSED`. The log shows `adaptive_mesh.cpp`, `adaptive_geometry.cpp`, `adaptive_channels.cpp` and their tests compiled with mingw-w64. Compile and link only; nothing executed.
+- `gates:web`: not run. No file under `src/`, `validation/`, `scripts/` or the package files changed.
+
+Not executed here: the battery on the Windows machine, and the `native-msvc` check. x87 and `double` were emulated, not run. Geometry preparation is about 7 times slower in double-double than in hardware `double` (0.62 s against 0.09 s for `plate::adaptive_geometry`), while it is faster than this machine's software binary128 (0.89 s). The cost against hardware x87 on Windows is unmeasured. To re-record on Windows after P1 and P2 merge: run the native battery, and treat any locally kept Adaptive output (exports, Adaptive `--dump-plate-json`, an E16 `qualify-e16.ps1` summary) as superseded by `adaptive-hmm-0.1.1`. Curved-channel centrelines there can move by one `double` ulp, and rotated CAD that x87 refused can now prepare. Nothing in the repo is byte-pinned to these values.
