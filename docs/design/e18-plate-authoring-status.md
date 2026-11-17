@@ -34,7 +34,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | --- | --- | --- | --- | --- |
 | 2B.1 | α · Port frame fix, both engines | [O] | IN REVIEW | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
 | 2B.2 | α · Ports follow the plate | [O] | NOT STARTED | — |
-| 2B.3 | α · Probe and box sizing | [O] | NOT STARTED | — |
+| 2B.3 | α · Probe and box sizing | [O] | IN REVIEW | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
@@ -244,3 +244,80 @@ owner" in the kickoff. No hand-authored case, tolerance gate or native module fi
 Not run here: GPU gates (no shader or `libs/conduction/src/vk` change), `release.ps1`,
 `run-gpu-gates.ps1` and the `native-msvc` check (owner's Windows machine).
 
+### 2B.3 — 2026-11-17
+
+Branch `agent/e18/2b.3-probe-box-sizing`, based on `agent/e17-e18-integration` at `32c63f8`. No
+pull request yet: the orchestrator opens it after review.
+
+Change-table rows this step owns, worked out from build step 3 ("portBoxFromFacePick with
+app::plate_geometry cases"), the kickoff line and the "Picking" section, written down before any
+edit:
+
+- `native/libs/app/include/cryo/app/plate_geometry.hpp` — declare `portBoxFromFacePick` and
+  `PortPickResult`.
+- `native/libs/app/src/plate_geometry.cpp` — implement the inward probe and box sizing.
+- `native/libs/app/tests/plate_geometry_test.cpp` — probe cases on the waterblock mesh (acceptance
+  test 5).
+- `native/libs/app/CMakeLists.txt` — link `app_plate_geometry_test` to `cryo_plate`
+  (`generateWaterblockMesh`).
+
+Left untouched as other steps' rows: `carryPortsWithDatum` and the trigger table (2B.2), the
+viewport tools, `portClickRefusal`, `portCommit` and the overlay (2B.4), the port checks, the
+Adaptive verdict and the Channels card (2B.5), and the web warning, docs and `CLAUDE.md` lines
+(2B.6). The refusals that need the CAD plan (tilted face, source-body owner, IHS slab, overlap with
+the other port) belong to `portClickRefusal` in 2B.4; this step supplies the two the probe itself
+decides ("no void under the point", "a void reaching the opposite face") plus the risk table's
+"geometry unreadable here" for odd crossing parity.
+
+Built: `cryo::app::portBoxFromFacePick(mesh, bounds, face, point, w, h)` returning
+`PortPickResult` (plate-local `std::optional<cryo::PortBox> box`, a `PortPickRefusal` code and its
+one-line `reason`, the merged crossing depths, and the void interval and depth), plus
+`portPickRefusalText` and `kPortProbeMergeM = 1e-7`. `bounds` is the
+`std::array<std::array<double, 3>, 2>` the viewport geometry already carries, `face` is
+`cryo::LoadFaceDir`, and `w` and `h` run along the face's two in-plane axes in ascending world
+order (D-E14-7), as `placementGesture` already measures them. The probe projects each triangle on
+the face plane and tests the axis-aligned ray with 2-D barycentric weights (inclusive down to
+`-10^{-9}`), so a ray through a shared edge is caught and the merge folds the duplicates. The box
+depth is `a + \min\left(\frac{b-a}{2}, \frac{\min(w,h)}{2}\right)` from the face plane. Probe
+refusals: `NoCavity` "No cavity under this point. Pick a face over a channel.", `ThroughPlate` "The
+cavity under this point runs through the plate. Pick a closed channel.", `Unreadable` "Geometry
+unreadable here. Pick a nearby point." (odd crossing count), `InvalidPick` "Pick a point on a plate
+face." (non-finite or non-positive input, degenerate bounds, point off the bbox in the face plane).
+
+Commands and the lines relied on:
+
+- `ninja -C native/build/dev-linux-gcc -j 8` (CMake re-ran for the `CMakeLists.txt` edit): clean
+  build under `-Wall -Wextra -Werror`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::plate_geometry' --output-on-failure` →
+  `1/1 Test #157: app::plate_geometry ... Passed`, `100% tests passed, 0 tests failed out of 1`.
+  The spec's five picks: +z at (5, 10) mm → box x 2.5-7.5, y 7.5-12.5, z 4-8 mm; -x at (y 10, z 4)
+  → x 0-4.5 mm; +z at y = 1 → `NoCavity`; -z at (5, 10) → z 0-4 mm; a slab with a through slot →
+  `ThroughPlate`; all to `\pm 10^{-9}` m. Added cases: an open bore (blind pocket) anchors at the
+  mouth (void [0, 4] mm, box z 6-8 mm); a 2 mm footprint caps the depth (z 5-8 mm); a 30 mm
+  footprint is trimmed to the bbox (x 0-20 mm); the waterblock without its bottom face refuses
+  `Unreadable` with 3 crossings; invalid picks refuse; a centred, lifted copy
+  (`translateMesh` by (-30, -10, 3) mm) gives the same plate-local box to `10^{-8}` m (f32 store
+  rounding); and inlet (5, 10) and outlet (55, 10) boxes probed on either copy feed
+  `fedChannelIds == {0}` with no critical warning through `resolveChannelPorts` on the 0.5 mm
+  voxelization.
+- Negative control: with the crossing merge removed and the depth cap replaced by
+  `a + \frac{b-a}{2}`, the test binary printed `FAIL: probe -x (y 10, z 4): box x 0-4.5 mm ...
+  max(29.999999 ...)`, `FAIL: probe +z down an open bore ... no box` and `FAIL: probe +z, 2 mm
+  footprint ...` (exit 1). The file was restored and the test passed again before the commit.
+
+**Gates of record** (on the committed code, `91991d7`):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`, `native ctest gate PASSED`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `[211/211] Linking CXX executable apps/cryostudio/cryostudio_design_lower_bath_test.exe`,
+  `wincross compile check PASSED`.
+
+Not run: `npm run gates:web` (no change under `src/`, `validation/`, `scripts/` or the package
+files); GPU gates (no shader or `libs/conduction/src/vk` change); `release.ps1`,
+`run-gpu-gates.ps1` and the `native-msvc` check (owner's Windows machine). Not verified here: probe
+robustness on real STEP-derived meshes (the spec's own "Not verified" item); the viewport call site
+is 2B.4's. No [F]-owned contract header changed, so no E18-F1 row. `plate_geometry.hpp` calls
+itself an "[F]-OWNED CONTRACT (E3/N7.0)" in its banner, but the kickoff's E18-F1 lists only
+`app_state.hpp`, `graph_types.hpp` and `types.hpp`, and the spec's change table assigns this
+declaration to 2B; recorded for the [F] review.
