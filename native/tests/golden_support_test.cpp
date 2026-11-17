@@ -5,7 +5,7 @@
 //   - ulpDistance: zero, monotonicity, sign/NaN/Inf sentinels
 //   - approxEqual rel/abs tolerance and NaN==NaN
 //   - compareF64Arrays first-fail + worst-offender reporting
-//   - compareWarningSets missing/extra multiset reporting
+//   - compareWarningSets missing/extra multiset reporting, and its THIN_FEATURE_* filter (E18/2C)
 //   - real discovery + load of a committed system golden and a native module reference fixture
 // ============================================================================================
 #include <cmath>
@@ -161,6 +161,59 @@ static void run() {
     check(compareWarningSets(e2, a2).pass, "compareWarningSets order-independent");
     // Empty == empty.
     check(compareWarningSets({}, {}).pass, "compareWarningSets empty");
+  }
+
+  // ---- compareWarningSets THIN_FEATURE_* filter (E18 / spec 2C acceptance test 6) ----
+  {
+    using P = std::pair<std::string, std::string>;
+    const std::vector<P> expected{{"NO_LOAD", "info"}};
+    // An unexpected thin-feature entry is dropped; the rest still has to match.
+    auto dropped = compareWarningSets(
+        expected, {{"NO_LOAD", "info"}, {"THIN_FEATURE_UNRESOLVED", "warning"}});
+    check(dropped.pass && dropped.extra.empty(),
+          "filter: unexpected THIN_FEATURE_UNRESOLVED is dropped", dropped.describe());
+    auto droppedAll = compareWarningSets(
+        expected, {{"THIN_FEATURE_LOST", "warning"}, {"NO_LOAD", "info"},
+                   {"THIN_FEATURE_CHECK_SKIPPED", "info"}, {"THIN_FEATURE_LOST", "warning"}});
+    check(droppedAll.pass, "filter: every unexpected THIN_FEATURE_* entry is dropped",
+          droppedAll.describe());
+    check(compareWarningSets({}, {{"THIN_FEATURE_LOST", "warning"}}).pass,
+          "filter: thin extra against an empty expected set is dropped");
+    // A non-thin extra still fails, with or without a thin extra beside it.
+    auto other = compareWarningSets(
+        expected, {{"NO_LOAD", "info"}, {"THIN_FEATURE_UNRESOLVED", "warning"},
+                   {"MESH_PARITY", "warning"}});
+    check(!other.pass && other.extra.size() == 1 && other.extra[0] == "MESH_PARITY/warning" &&
+              other.missing.empty(),
+          "filter: a non-thin extra still fails", other.describe());
+    // A near-miss prefix is not filtered.
+    auto prefix = compareWarningSets({}, {{"THIN_FEATURES_X", "warning"}, {"IHS_THIN_GRID", "warning"}});
+    check(!prefix.pass && prefix.extra.size() == 2, "filter: only the THIN_FEATURE_ prefix is dropped",
+          prefix.describe());
+    // An expected thin code is still required, and compared like any other once expected.
+    const std::vector<P> expectThin{{"NO_LOAD", "info"}, {"THIN_FEATURE_LOST", "warning"}};
+    auto missing = compareWarningSets(expectThin, {{"NO_LOAD", "info"}});
+    check(!missing.pass && missing.missing.size() == 1 &&
+              missing.missing[0] == "THIN_FEATURE_LOST/warning",
+          "filter: an expected thin code still reports missing", missing.describe());
+    auto missingBesideOther = compareWarningSets(
+        expectThin, {{"NO_LOAD", "info"}, {"THIN_FEATURE_UNRESOLVED", "warning"}});
+    check(!missingBesideOther.pass && missingBesideOther.missing.size() == 1 &&
+              missingBesideOther.extra.empty(),
+          "filter: another thin code does not stand in for the expected one",
+          missingBesideOther.describe());
+    check(compareWarningSets(expectThin, {{"THIN_FEATURE_LOST", "warning"}, {"NO_LOAD", "info"}}).pass,
+          "filter: an expected thin code that is present matches");
+    auto wrongSeverity = compareWarningSets(expectThin, {{"NO_LOAD", "info"},
+                                                         {"THIN_FEATURE_LOST", "critical"}});
+    check(!wrongSeverity.pass && wrongSeverity.missing.size() == 1 && wrongSeverity.extra.size() == 1,
+          "filter: an expected thin code at another severity is not dropped",
+          wrongSeverity.describe());
+    auto doubled = compareWarningSets(expectThin, {{"NO_LOAD", "info"},
+                                                   {"THIN_FEATURE_LOST", "warning"},
+                                                   {"THIN_FEATURE_LOST", "warning"}});
+    check(!doubled.pass && doubled.extra.size() == 1, "filter: an expected thin code counts like any other",
+          doubled.describe());
   }
 
   // ---- real discovery + load: a committed SYSTEM golden ----

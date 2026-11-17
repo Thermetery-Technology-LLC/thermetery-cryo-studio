@@ -12,9 +12,13 @@
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <limits>
 #include <numeric>
+#include <string>
 #include <utility>
+
+#include "cryo/plate/adaptive_plate.hpp"  // adaptivePlateCapabilityIssue (the Adaptive offer)
 
 namespace cryo::plate {
 namespace {
@@ -25,6 +29,14 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 /// Barycentric slack of the ray/triangle test, so a ray through a shared edge hits at least one
 /// of the two triangles (the tie rule then picks the smaller index).
 constexpr double kBarycentricSlack = 1e-9;
+/// BVH box padding as a fraction of the bbox span. An accepted hit is the affine combination
+/// sum(l_i p_i) with sum(l_i) = 1 and every l_i >= -kBarycentricSlack, so at most two weights
+/// are negative and the point leaves the triangle's bounds by at most 2 kBarycentricSlack times
+/// the triangle's extent per axis (never more than the span). The padding takes twice that, plus
+/// 1e-9 of the span for the rounding of the slab and ray tests, so every hit lies inside the
+/// padded box of every node on its path: no box is pruned while it still holds a hit, and the
+/// nearest() result is a function of the hit set alone, as its comment says.
+constexpr double kBvhPadSpanFraction = 4.0 * kBarycentricSlack + 1e-9;
 /// A ray is parallel to a triangle when |cos| between them is below this.
 constexpr double kParallelCos = 1e-12;
 constexpr std::size_t kLeafSize = 8;
@@ -371,7 +383,7 @@ ThinFeatureMeasurement measureThinFeatures(const cryo::TriangleMesh& mesh,
   if (!(span > 0)) return m;
   const double floorDistance = 64.0 * static_cast<double>(FLT_EPSILON) * span;
   const double tieEps = 64.0 * DBL_EPSILON * span;
-  const Bvh bvh(tris, 1e-9 * span);
+  const Bvh bvh(tris, kBvhPadSpanFraction * span);
   Bvh::Scratch scratch;
 
   try {
@@ -510,6 +522,101 @@ std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement&
     return ThinFeatureCell{dx, grid.solid[idx] != 0};
   };
   return classifyThinFeatures(measurement, lookup);
+}
+
+
+// ---- Warning text (2C.2) ----------------------------------------------------------------------
+namespace {
+
+/// Metres as millimetres for message text: three significant figures for a size, four for a
+/// coordinate. snprintf in the "C" locale the engine runs in; -0 prints as 0.
+std::string mmText(double metres, int sigFigs) {
+  char buf[48];
+  std::snprintf(buf, sizeof buf, "%.*g", sigFigs, metres * 1e3 + 0.0);
+  return buf;
+}
+
+std::string locationText(const std::array<double, 3>& p) {
+  return "(" + mmText(p[0], 4) + ", " + mmText(p[1], 4) + ", " + mmText(p[2], 4) + ") mm";
+}
+
+const char* kindWord(ThinFeatureKind k) { return k == ThinFeatureKind::Wall ? "wall" : "gap"; }
+
+/// Mesh bounding-box extents exactly as voxelize() derives them (float coordinates widened).
+std::array<double, 3> meshExtents(const cryo::TriangleMesh& mesh) {
+  std::array<double, 3> lo{kInf, kInf, kInf}, hi{-kInf, -kInf, -kInf};
+  for (std::size_t i = 0; i + 3 <= mesh.positions.size(); i += 3)
+    for (std::size_t a = 0; a < 3; ++a) {
+      const double v = static_cast<double>(mesh.positions[i + a]);
+      lo[a] = std::min(lo[a], v);
+      hi[a] = std::max(hi[a], v);
+    }
+  std::array<double, 3> ext{};
+  for (std::size_t a = 0; a < 3; ++a) ext[a] = hi[a] >= lo[a] ? hi[a] - lo[a] : 0.0;
+  return ext;
+}
+
+/// One warning for the thinnest of `groups` (all Lost or all Unresolved, thinnest first).
+cryo::SimWarning uniformWarning(const cryo::PlateSimInput& input,
+                                const std::vector<const ThinFeatureGroup*>& groups, bool lost) {
+  const ThinFeatureGroup& g = *groups.front();
+  const std::string kind = kindWord(g.kind);
+  const std::string h = mmText(g.cellSize, 3);
+  const std::string rec = mmText(g.recommendedCellSize, 3);
+  std::string msg;
+  if (lost) {
+    msg = "Thin " + kind + " lost by the voxel grid: a " + mmText(g.thickness, 3) + " mm " + kind +
+          " at " + locationText(g.location) +
+          (g.kind == ThinFeatureKind::Wall ? " is mostly missing from the voxel grid" : " is mostly filled solid") +
+          " at a voxel size of " + h + " mm.";
+  } else {
+    msg = "Thin " + kind + " under-resolved: a " + mmText(g.thickness, 3) + " mm " + kind + " at " +
+          locationText(g.location) + " spans fewer than " + std::to_string(kMinCellsAcross) +
+          " voxels at a voxel size of " + h + " mm.";
+  }
+  msg += " A voxel size of " + rec + " mm or finer resolves it (" +
+         std::to_string(kMinCellsAcross) + " cells across).";
+  const std::size_t others = groups.size() - 1;
+  if (others > 0)
+    msg += " " + std::to_string(others) + (others == 1 ? " other thin feature is" : " other thin features are") +
+           (lost ? " also lost" : " also under-resolved") + "; the same voxel size resolves " +
+           (others == 1 ? "it." : "them.");
+  const int64_t cap = input.maxTotalCells.value_or(MAX_TOTAL_CELLS);
+  const VoxelGridEstimate est = voxelGridEstimate(meshExtents(input.mesh), g.recommendedCellSize);
+  if (g.recommendedCellSize > 0 && est.total > cap) {
+    // voxelGridEstimate saturates at MAX_STRUCTURAL_CELLS + 1: that value is a sentinel, not a
+    // count, so the text never prints it.
+    const std::string need = est.total > MAX_STRUCTURAL_CELLS
+                                 ? "more grid cells than the solver supports"
+                                 : std::to_string(est.total) + " grid cells";
+    msg += " That voxel size needs " + need + ", over the total cell cap of " + std::to_string(cap) + ".";
+    // An offer, not a guarantee: Adaptive has its own refinement passes and cell limits.
+    if (!adaptivePlateCapabilityIssue(input))
+      msg += " Adaptive meshing with a minimum cell size of " + rec + " mm refines only near the feature.";
+  }
+  return {lost ? kThinFeatureLostCode : kThinFeatureUnresolvedCode, cryo::WarningSeverity::Warning,
+          std::move(msg)};
+}
+
+}  // namespace
+
+std::vector<cryo::SimWarning> uniformThinFeatureWarnings(const cryo::PlateSimInput& input,
+                                                         const ThinFeatureMeasurement& measurement,
+                                                         const std::vector<ThinFeatureGroup>& groups) {
+  std::vector<cryo::SimWarning> out;
+  if (measurement.skipped) {
+    out.push_back({kThinFeatureCheckSkippedCode, cryo::WarningSeverity::Info,
+                   "Thin-feature check skipped: the mesh needs more than " +
+                       std::to_string(measurement.triangleTests) +
+                       " ray-triangle tests. Walls, fins and gaps under " +
+                       std::to_string(kMinCellsAcross) + " voxels across are not reported."});
+    return out;
+  }
+  std::vector<const ThinFeatureGroup*> lost, unresolved;
+  for (const ThinFeatureGroup& g : groups) (g.lost ? lost : unresolved).push_back(&g);
+  if (!lost.empty()) out.push_back(uniformWarning(input, lost, true));
+  if (!unresolved.empty()) out.push_back(uniformWarning(input, unresolved, false));
+  return out;
 }
 
 }  // namespace cryo::plate

@@ -11,12 +11,15 @@
 //   samplePlate the reference sample plate (2 mm floor).
 //
 // Acceptance test 1 (Fin measured as one group) and test 2 (Gap, rotated fin, plain box,
-// determinism) of spec 2C run here in full. Test 3 runs through simprep::preparePlate and lands
-// in step 2C.2; this file covers the module half of it: the same meshes and voxel sizes
-// classified against the Uniform voxelizer's own grid (Lost at 1 mm, Unresolved at 0.3 mm, none
-// at 0.15 mm, sheet Lost at 1 mm, samplePlate Unresolved at 2 mm and silent at 1 mm), with no
-// warning code or message text. Also: the budget (skip, no partial groups), floorToTwoSigFigs
-// (the moved advisor rule) and the generic cell-lookup overload.
+// determinism) of spec 2C run here in full. Test 3 (Uniform Lost, Unresolved, clean, refusal)
+// runs in two halves: the module half (step 2C.1) classifies the same meshes against the Uniform
+// voxelizer's own grid, and the integration half (step 2C.2) runs them through
+// simprep::preparePlate and reads the warning codes and text off the prepared warnings or the
+// refusal (fin: one THIN_FEATURE_LOST naming 0.2 mm at 1 mm, one UNRESOLVED at 0.3 mm, none at
+// 0.15 mm; sheet: NO_SOLID_VOXELS beside THIN_FEATURE_LOST; samplePlate: UNRESOLVED at 2 mm, none
+// at 1 mm). Also: the cap/Adaptive text, CHECK_SKIPPED, the budget (skip, no partial groups),
+// floorToTwoSigFigs (the moved advisor rule), the generic cell-lookup overload, and the
+// nearest-hit tie rule under a permuted triangle order (2C.1 review carry-over).
 // ============================================================================================
 #include <array>
 #include <cfloat>
@@ -28,10 +31,14 @@
 #include <string>
 #include <vector>
 
+#include <algorithm>
+#include <tuple>
+
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/thin_features.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "golden.hpp"
+#include "simulate_prep.hpp"
 
 namespace ct = cryo::testing;
 using cryo::plate::ThinFeatureCell;
@@ -387,6 +394,340 @@ void testDegenerate() {
   ct::check(m.probes.empty() && m.triangleCount == 2, "degenerate / NaN triangles: no probe");
 }
 
+// ---- Tie rule: the chosen hit does not depend on triangle order or BVH layout -----------------
+// A 12 x 12 x 0.4 mm slab whose bottom face is tiled in 3 mm squares split along the anti-diagonal
+// and whose top face is tiled in 1 mm squares split along the diagonal. Every bottom centroid,
+// (x0 + 1, y0 + 1) or (x0 + 2, y0 + 2) mm, lands on a VERTEX of the top tiling (six triangles meet
+// there), and the top centroids at (x0 + 2/3, y0 + 1/3) and (x0 + 1/3, y0 + 2/3) mm with a sum of
+// coordinates divisible by 3 land on a bottom anti-diagonal EDGE: the barycentric slack makes the
+// ray hit every triangle at the shared point, at distances equal to rounding, and the tie rule
+// picks the smallest index. The second measurement moves the faces into another order (sides, then
+// top, then bottom) while keeping each face's own triangle order, so every tie set keeps its
+// relative index order and the rule must pick the same triangle; but bottom and top triangles
+// whose bounding-box midpoints tie now sort the other way, so the BVH leaves differ.
+void testTieRulePermutation() {
+  const double L = 12 * kMm, t = 0.4 * kMm;
+  Soup bottom, top, sides;
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) {
+      const double x0 = 3 * i * kMm, y0 = 3 * j * kMm, x1 = x0 + 3 * kMm, y1 = y0 + 3 * kMm;
+      bottom.tri({x0, y0, 0}, {x0, y1, 0}, {x1, y0, 0});  // -z
+      bottom.tri({x1, y0, 0}, {x0, y1, 0}, {x1, y1, 0});
+    }
+  for (int i = 0; i < 12; ++i)
+    for (int j = 0; j < 12; ++j) {
+      const double x0 = i * kMm, y0 = j * kMm, x1 = x0 + kMm, y1 = y0 + kMm;
+      top.tri({x0, y0, t}, {x1, y0, t}, {x1, y1, t});  // +z
+      top.tri({x0, y0, t}, {x1, y1, t}, {x0, y1, t});
+    }
+  sides.quad({0, 0, 0}, {L, 0, 0}, {L, 0, t}, {0, 0, t});  // -y
+  sides.quad({L, L, 0}, {0, L, 0}, {0, L, t}, {L, L, t});  // +y
+  sides.quad({0, L, 0}, {0, 0, 0}, {0, 0, t}, {0, L, t});  // -x
+  sides.quad({L, 0, 0}, {L, L, 0}, {L, L, t}, {L, 0, t});  // +x
+
+  Soup a;  // bottom, top, sides
+  for (const Soup* f : {&bottom, &top, &sides}) a.v.insert(a.v.end(), f->v.begin(), f->v.end());
+  Soup b;  // sides, top, bottom: each face keeps its own order
+  for (const Soup* f : {&sides, &top, &bottom}) b.v.insert(b.v.end(), f->v.begin(), f->v.end());
+  const std::size_t nb = bottom.v.size() / 3, nt = top.v.size() / 3, ns = sides.v.size() / 3;
+  // origOf[index in b] = index in a.
+  std::vector<std::size_t> origOf;
+  for (std::size_t k = 0; k < ns; ++k) origOf.push_back(nb + nt + k);
+  for (std::size_t k = 0; k < nt; ++k) origOf.push_back(nb + k);
+  for (std::size_t k = 0; k < nb; ++k) origOf.push_back(k);
+
+  const cryo::TriangleMesh ma = a.mesh(), mb = b.mesh();
+  ct::check(signedVolume(ma) > 0, "tie fixture: slab is outward-wound", std::to_string(signedVolume(ma)));
+  const ThinFeatureMeasurement A = cryo::plate::measureThinFeatures(ma);
+  const ThinFeatureMeasurement B = cryo::plate::measureThinFeatures(mb);
+  ct::check(!A.skipped && !B.skipped, "tie: both measured");
+
+  // Every bottom and top triangle sends one wall probe across the slab; count the ones whose
+  // hit point sits on a shared vertex or edge of the opposite tiling (the tie cases).
+  std::size_t onVertex = 0, onEdge = 0, across = 0;
+  for (const auto& p : A.probes) {
+    if (p.source >= nb + nt || p.kind != ThinFeatureKind::Wall) continue;
+    ++across;
+    const double x = p.midpoint[0] / kMm, y = p.midpoint[1] / kMm;
+    if (p.source < nb) {
+      onVertex += std::abs(x - std::round(x)) < 1e-6 && std::abs(y - std::round(y)) < 1e-6;
+    } else {
+      const double sum = x - 3 * std::floor(x / 3) + y - 3 * std::floor(y / 3);
+      onEdge += std::abs(sum - 3) < 1e-6;
+    }
+  }
+  ct::check(across == nb + nt, "tie: every face triangle probes across the slab", std::to_string(across));
+  ct::check(onVertex == nb, "tie: every bottom probe hits a shared top vertex", std::to_string(onVertex));
+  // 96 of the 288 top centroids have a coordinate sum of 3 within their 3 mm bottom square.
+  ct::check(onEdge == 96, "tie: 96 top probes hit a shared bottom edge", std::to_string(onEdge));
+
+  // Map B back to A's indices and order, then require identical measurements.
+  std::vector<cryo::plate::ThinFeatureProbe> mapped = B.probes;
+  for (auto& p : mapped) {
+    p.source = origOf[p.source];
+    p.hit = origOf[p.hit];
+  }
+  std::stable_sort(mapped.begin(), mapped.end(), [](const auto& x, const auto& y) {
+    return std::tie(x.source, x.kind) < std::tie(y.source, y.kind);
+  });
+  ct::check(!A.probes.empty() && mapped == A.probes,
+            "tie: permuted triangle order gives the same probes (hits mapped back)",
+            std::to_string(A.probes.size()) + " vs " + std::to_string(mapped.size()));
+  std::size_t firstDiff = A.probes.size();
+  for (std::size_t i = 0; i < std::min(A.probes.size(), mapped.size()); ++i)
+    if (!(A.probes[i] == mapped[i])) {
+      firstDiff = i;
+      break;
+    }
+  if (firstDiff < A.probes.size() && firstDiff < mapped.size())
+    ct::fail("tie: first differing probe",
+             "source " + std::to_string(A.probes[firstDiff].source) + " hit " +
+                 std::to_string(A.probes[firstDiff].hit) + " vs " + std::to_string(mapped[firstDiff].hit));
+  ct::check(A.tolerance == B.tolerance, "tie: same tolerance");
+  bool areas = A.triangleArea.size() == B.triangleArea.size();
+  for (std::size_t k = 0; areas && k < B.triangleArea.size(); ++k)
+    areas = B.triangleArea[k] == A.triangleArea[origOf[k]];
+  ct::check(areas, "tie: same triangle areas under the permutation");
+  // The layouts really differ: the traversal spends a different number of triangle tests.
+  ct::check(A.triangleTests != B.triangleTests, "tie: the permuted mesh builds a different BVH",
+            std::to_string(A.triangleTests) + " vs " + std::to_string(B.triangleTests));
+  // And the grouping agrees once mapped back: one Lost wall (the 0.4 mm slab at 1 mm voxels,
+  // every triangle of both faces) with the same minimum thickness. Its `location` is not compared:
+  // among probes of equal thickness classifyThinFeatures names the one with the smallest SOURCE
+  // index, which is a property of the triangle order by contract, not of the hit choice.
+  const auto ga = cryo::plate::classifyThinFeatures(A, uniformCells(1 * kMm, false));
+  auto gb = cryo::plate::classifyThinFeatures(B, uniformCells(1 * kMm, false));
+  for (auto& g : gb) {
+    for (auto& tri : g.triangles) tri = origOf[tri];
+    std::sort(g.triangles.begin(), g.triangles.end());
+  }
+  ct::check(ga.size() == 1 && gb.size() == 1 && ga[0].triangles == gb[0].triangles &&
+                ga[0].thickness == gb[0].thickness,
+            "tie: same group under the permutation", std::to_string(ga.size()) + "/" + std::to_string(gb.size()));
+}
+
+// ---- Acceptance test 3 (integration half): simprep::preparePlate ----------------------------
+cryo::PlateSimInput plateInput(cryo::TriangleMesh mesh, double dx) {
+  cryo::PlateSimInput in;
+  in.mesh = std::move(mesh);
+  in.voxelSize = dx;
+  in.material = cryo::PlateMaterial{"Copper", 390.0};
+  in.hCoolant = 5000.0;
+  in.Tcoolant = 300.0;
+  in.wettedMode = cryo::WettedMode::AllExceptBase;
+  return in;
+}
+
+struct Prepared {
+  bool refused{false};
+  std::vector<cryo::SimWarning> warnings;
+};
+
+Prepared prepare(const cryo::PlateSimInput& in) {
+  cryo::plate::simprep::PreparedPlate p =
+      cryo::plate::simprep::preparePlate(in, std::nullopt, [](double, const std::string&) {});
+  Prepared out;
+  out.refused = p.refusal.has_value();
+  out.warnings = out.refused ? p.refusal->warnings : p.warnings;
+  return out;
+}
+
+std::vector<const cryo::SimWarning*> withCode(const Prepared& p, const std::string& code) {
+  std::vector<const cryo::SimWarning*> out;
+  for (const auto& w : p.warnings)
+    if (w.code == code) out.push_back(&w);
+  return out;
+}
+
+std::size_t thinCount(const Prepared& p) {
+  std::size_t n = 0;
+  for (const auto& w : p.warnings) n += w.code.rfind("THIN_FEATURE_", 0) == 0 ? 1 : 0;
+  return n;
+}
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+std::string codes(const Prepared& p) {
+  std::string s;
+  for (const auto& w : p.warnings) s += w.code + " ";
+  return s;
+}
+
+void testUniformPreparePlate() {
+  using cryo::plate::kThinFeatureLostCode;
+  using cryo::plate::kThinFeatureUnresolvedCode;
+  const cryo::TriangleMesh fin = finSoup().mesh();
+
+  // 1 mm: one THIN_FEATURE_LOST naming the 0.4 mm wall near x = 10 mm and 0.2 mm.
+  const Prepared p1 = prepare(plateInput(fin, 1 * kMm));
+  ct::check(!p1.refused, "test 3: fin @1 mm prepares (no refusal)", codes(p1));
+  const auto lost1 = withCode(p1, kThinFeatureLostCode);
+  ct::check(lost1.size() == 1 && thinCount(p1) == 1, "test 3: fin @1 mm gives exactly one THIN_FEATURE_LOST",
+            codes(p1));
+  if (lost1.size() == 1) {
+    const cryo::SimWarning& w = *lost1[0];
+    ct::check(w.severity == cryo::WarningSeverity::Warning, "test 3: THIN_FEATURE_LOST is a Warning");
+    ct::check(has(w.message, "0.2 mm"), "test 3: the LOST message names 0.2 mm", w.message);
+    ct::check(has(w.message, "0.4 mm wall"), "test 3: the LOST message names the 0.4 mm wall", w.message);
+    ct::check(has(w.message, "at (10, "), "test 3: the LOST message locates the fin at x = 10 mm", w.message);
+    ct::check(has(w.message, "voxel size of 1 mm"), "test 3: the LOST message names the 1 mm voxel", w.message);
+    ct::check(!has(w.message, "cap") && !has(w.message, "other thin"),
+              "test 3: no cap text and no other group at 1 mm", w.message);
+    std::printf("fin @1 mm: %s\n", w.message.c_str());
+  }
+
+  // 0.3 mm: one THIN_FEATURE_UNRESOLVED.
+  const Prepared p03 = prepare(plateInput(fin, 0.3 * kMm));
+  const auto unres = withCode(p03, kThinFeatureUnresolvedCode);
+  ct::check(!p03.refused && unres.size() == 1 && thinCount(p03) == 1,
+            "test 3: fin @0.3 mm gives exactly one THIN_FEATURE_UNRESOLVED", codes(p03));
+  if (unres.size() == 1) {
+    ct::check(unres[0]->severity == cryo::WarningSeverity::Warning, "test 3: UNRESOLVED is a Warning");
+    ct::check(has(unres[0]->message, "0.2 mm") && has(unres[0]->message, "0.3 mm"),
+              "test 3: the UNRESOLVED message names 0.3 mm voxels and 0.2 mm", unres[0]->message);
+    std::printf("fin @0.3 mm: %s\n", unres[0]->message.c_str());
+  }
+
+  // 0.15 mm: none.
+  const Prepared p015 = prepare(plateInput(fin, 0.15 * kMm));
+  ct::check(!p015.refused && thinCount(p015) == 0, "test 3: fin @0.15 mm gives no THIN_FEATURE warning",
+            codes(p015));
+
+  // Sheet: the refusal holds NO_SOLID_VOXELS and THIN_FEATURE_LOST.
+  const Prepared sheet =
+      prepare(plateInput(cryo::plate::makeBoxMesh({0, 0, 0}, {20 * kMm, 20 * kMm, 0.4 * kMm}), 1 * kMm));
+  const auto sheetLost = withCode(sheet, kThinFeatureLostCode);
+  ct::check(sheet.refused && withCode(sheet, "NO_SOLID_VOXELS").size() == 1 && sheetLost.size() == 1,
+            "test 3: sheet @1 mm refuses with NO_SOLID_VOXELS and THIN_FEATURE_LOST", codes(sheet));
+  if (sheetLost.size() == 1) {
+    ct::check(has(sheetLost[0]->message, "0.4 mm wall") && has(sheetLost[0]->message, "0.2 mm"),
+              "test 3: the sheet refusal names the thickness and a voxel size", sheetLost[0]->message);
+    std::printf("sheet @1 mm: %s\n", sheetLost[0]->message.c_str());
+  }
+  // The thin warning sits before the refusal's own code (measured before the guard).
+  if (sheet.warnings.size() >= 2)
+    ct::check(sheet.warnings.back().code == "NO_SOLID_VOXELS", "test 3: NO_SOLID_VOXELS stays the last entry",
+              codes(sheet));
+
+  // samplePlate: UNRESOLVED at 2 mm, none at 1 mm.
+  const cryo::TriangleMesh sample = cryo::plate::generateSamplePlate();
+  const Prepared s2 = prepare(plateInput(sample, 2 * kMm));
+  ct::check(withCode(s2, kThinFeatureUnresolvedCode).size() == 1 && withCode(s2, kThinFeatureLostCode).empty(),
+            "test 3: samplePlate @2 mm gives THIN_FEATURE_UNRESOLVED and no LOST", codes(s2));
+  for (const auto* w : withCode(s2, kThinFeatureUnresolvedCode))
+    std::printf("samplePlate @2 mm: %s\n", w->message.c_str());
+  const Prepared s1 = prepare(plateInput(sample, 1 * kMm));
+  ct::check(thinCount(s1) == 0, "test 3: samplePlate @1 mm gives no THIN_FEATURE warning", codes(s1));
+
+  // Determinism: the same input prepares to the same warnings, text included.
+  const Prepared again = prepare(plateInput(fin, 1 * kMm));
+  bool same = again.warnings.size() == p1.warnings.size();
+  for (std::size_t i = 0; same && i < again.warnings.size(); ++i)
+    same = again.warnings[i].code == p1.warnings[i].code && again.warnings[i].message == p1.warnings[i].message &&
+           again.warnings[i].severity == p1.warnings[i].severity;
+  ct::check(same, "test 3: a rerun gives the same warnings, text included");
+}
+
+// The cap clause and the Adaptive offer of the Uniform text, and CHECK_SKIPPED.
+void testUniformWarningText() {
+  using cryo::plate::uniformThinFeatureWarnings;
+  const cryo::TriangleMesh fin = finSoup().mesh();
+  const ThinFeatureMeasurement m = cryo::plate::measureThinFeatures(fin);
+
+  // A 5000-cell cap admits the 1 mm grid but not the 0.2 mm one: the line says so and, with no
+  // TEC, IHS pool or source body in the composition, offers Adaptive.
+  cryo::PlateSimInput capped = plateInput(fin, 1 * kMm);
+  capped.maxTotalCells = 5000;
+  const Prepared pc = prepare(capped);
+  const auto lostCapped = withCode(pc, cryo::plate::kThinFeatureLostCode);
+  ct::check(!pc.refused && lostCapped.size() == 1, "cap: fin @1 mm under a 5000-cell cap still warns", codes(pc));
+  if (lostCapped.size() == 1) {
+    const std::string& msg = lostCapped[0]->message;
+    ct::check(has(msg, "total cell cap of 5000"), "cap: the line names the total cell cap", msg);
+    ct::check(has(msg, "Adaptive meshing with a minimum cell size of 0.2 mm refines only near the feature"),
+              "cap: the line offers Adaptive", msg);
+    ct::check(!has(msg, "within the cap"), "cap: the Adaptive offer promises nothing about the cap", msg);
+    ct::check(has(msg, "needs 450000 grid cells, over"), "cap: an unsaturated estimate prints its count", msg);
+    std::printf("fin @1 mm, cap 5000: %s\n", msg.c_str());
+  }
+  // A TEC source makes adaptivePlateCapabilityIssue non-null: no Adaptive offer.
+  cryo::PlateSimInput tec = capped;
+  cryo::HeatSourceRect rect;
+  rect.x = 1 * kMm;
+  rect.y = 1 * kMm;
+  rect.w = 5 * kMm;
+  rect.d = 5 * kMm;
+  rect.power = 10;
+  rect.tec = cryo::TecStageSpec{};
+  tec.load.sources.push_back(rect);
+  const auto vox = cryo::plate::voxelize(fin, 1 * kMm);
+  const auto tecWarnings = uniformThinFeatureWarnings(tec, m, cryo::plate::classifyThinFeatures(m, vox.grid));
+  ct::check(tecWarnings.size() == 1 && has(tecWarnings[0].message, "total cell cap of 5000") &&
+                !has(tecWarnings[0].message, "Adaptive"),
+            "cap: an Adaptive-unsupported composition gets no Adaptive offer",
+            tecWarnings.empty() ? "" : tecWarnings[0].message);
+  // A recommendation fine enough to saturate voxelGridEstimate (a 0.02 mm gap across a
+  // 100 x 100 x 5 mm plate wants 0.01 mm cells: 5e10 in all, past MAX_STRUCTURAL_CELLS) while the
+  // 1 mm grid stays under the solid-cell cap: the line never prints the sentinel.
+  {
+    const double L = 100 * kMm, H = 5 * kMm, g0 = 49.99 * kMm, g1 = 50.01 * kMm;
+    Soup gs = boxSoup({0, 0, 0}, {g0, L, H});
+    const Soup upper = boxSoup({g1, 0, 0}, {L, L, H});
+    gs.v.insert(gs.v.end(), upper.v.begin(), upper.v.end());
+    const cryo::TriangleMesh gapMesh = gs.mesh();
+    const ThinFeatureMeasurement mg = cryo::plate::measureThinFeatures(gapMesh);
+    const auto gapVox = cryo::plate::voxelize(gapMesh, 1 * kMm);
+    ct::check(gapVox.ok, "saturate: the 1 mm grid voxelizes");
+    const auto gapWarnings = uniformThinFeatureWarnings(plateInput(gapMesh, 1 * kMm), mg,
+                                                        cryo::plate::classifyThinFeatures(mg, gapVox.grid));
+    const cryo::plate::VoxelGridEstimate sat = cryo::plate::voxelGridEstimate({L, L, H}, 0.01 * kMm);
+    ct::check(sat.total > cryo::plate::MAX_STRUCTURAL_CELLS, "saturate: the test's estimate does saturate");
+    ct::check(gapWarnings.size() == 1, "saturate: a 0.02 mm gap in a 100 mm plate warns once at 1 mm");
+    for (const cryo::SimWarning& w : gapWarnings) {
+      ct::check(has(w.message, "0.01 mm"), "saturate: the line recommends 0.01 mm", w.message);
+      ct::check(has(w.message, "more grid cells than the solver supports"),
+                "saturate: the line says the grid is past what the solver supports", w.message);
+      ct::check(!has(w.message, "2147483648") && !has(w.message, "2147483647"),
+                "saturate: the sentinel never appears in the text", w.message);
+      std::printf("gap 0.02 mm in a 100 mm plate @1 mm: %s\n", w.message.c_str());
+    }
+  }
+  // The default cap admits the 0.2 mm grid: no cap clause.
+  const auto plain = uniformThinFeatureWarnings(plateInput(fin, 1 * kMm), m,
+                                                cryo::plate::classifyThinFeatures(m, vox.grid));
+  ct::check(plain.size() == 1 && !has(plain[0].message, "cap"), "cap: none under the default cap");
+
+  // Two thin features: the thinnest is named and the other counted.
+  Soup s = finSoup();
+  const Soup second = extrudeXZ({{14 * kMm, 3 * kMm}, {14.6 * kMm, 3 * kMm}, {14.6 * kMm, 9 * kMm}, {14 * kMm, 9 * kMm}},
+                                {{14 * kMm, 3 * kMm, 14.6 * kMm, 9 * kMm}}, 0, 20 * kMm);
+  s.v.insert(s.v.end(), second.v.begin(), second.v.end());
+  const cryo::TriangleMesh two = s.mesh();
+  const ThinFeatureMeasurement m2 = cryo::plate::measureThinFeatures(two);
+  const auto twoWarnings =
+      uniformThinFeatureWarnings(plateInput(two, 1 * kMm), m2, cryo::plate::classifyThinFeatures(m2, uniformCells(1 * kMm, false)));
+  ct::check(twoWarnings.size() == 1 && has(twoWarnings[0].message, "0.4 mm wall") &&
+                has(twoWarnings[0].message, "1 other thin feature is also lost"),
+            "text: the thinnest group is named and the other counted",
+            twoWarnings.empty() ? "" : twoWarnings[0].message);
+
+  // Budget spent: CHECK_SKIPPED (Info) only, no partial groups.
+  const ThinFeatureMeasurement cut = cryo::plate::measureThinFeatures(fin, 100);
+  const auto skipped = uniformThinFeatureWarnings(plateInput(fin, 1 * kMm), cut,
+                                                  cryo::plate::classifyThinFeatures(cut, vox.grid));
+  ct::check(skipped.size() == 1 && skipped[0].code == cryo::plate::kThinFeatureCheckSkippedCode &&
+                skipped[0].severity == cryo::WarningSeverity::Info && has(skipped[0].message, "100 "),
+            "skip: one THIN_FEATURE_CHECK_SKIPPED Info, nothing else",
+            skipped.empty() ? "" : skipped[0].message);
+  // Nothing thin: no warning.
+  const cryo::TriangleMesh box = cryo::plate::makeBoxMesh({0, 0, 0}, {20 * kMm, 20 * kMm, 3 * kMm});
+  const ThinFeatureMeasurement mb = cryo::plate::measureThinFeatures(box);
+  ct::check(uniformThinFeatureWarnings(plateInput(box, 1 * kMm), mb,
+                                       cryo::plate::classifyThinFeatures(mb, cryo::plate::voxelize(box, 1 * kMm).grid))
+                .empty(),
+            "text: a clean box gives no warning");
+}
+
 }  // namespace
 
 int main() {
@@ -401,6 +742,9 @@ int main() {
   testSamplePlate();
   testBudget();
   testDegenerate();
+  testTieRulePermutation();
+  testUniformPreparePlate();
+  testUniformWarningText();
   if (ct::exitCode() == 0) std::printf("plate::thin_features: all checks passed\n");
   return ct::exitCode();
 }

@@ -83,6 +83,13 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"IHS_TIM_SPLIT_IGNORED", {kWarn}, "plate/ihs/warnings.ts"},        // split TIMs / lumped R″ mismatch placement
       {"IHS_THIN_GRID", {kWarn}, "plate/ihs/warnings.ts"},               // slab < 2 voxel layers
 
+      // ---- E18 / spec 2C thin-feature check (D-E18-4): native thin_features.cpp (native-only) ----
+      // Once per result, like IHS_THIN_GRID. Measured on the plate mesh; LOST = the grid dropped
+      // (or filled) a feature under 2 cells across, UNRESOLVED = it survives with fewer than 2.
+      {"THIN_FEATURE_LOST", {kWarn}, "native thin_features.cpp"},          // t + tol < 2h, wrong occupancy
+      {"THIN_FEATURE_UNRESOLVED", {kWarn}, "native thin_features.cpp"},    // t + tol < 2h, feature survives
+      {"THIN_FEATURE_CHECK_SKIPPED", {kInfo}, "native thin_features.cpp"}, // triangle-test budget spent
+
       // ---- E13/P0 source bodies (D-E13-1..5): native simulate_prep.hpp (native-only) ----
       // MODE_UNSUPPORTED / RECT_OVERLAP refuse the solve; the rest are once per offending body.
       {"SOURCE_BODY_MODE_UNSUPPORTED", {kCrit}, "native simulate_prep.hpp"},  // bodies + IHS/channels/TEC/solve-for/flooded/bath

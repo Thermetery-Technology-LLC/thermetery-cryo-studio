@@ -24,6 +24,15 @@
 // under h^2 of surface area, and calls a group LOST when over half its probe midpoints sit in a
 // cell of the wrong occupancy (void for a wall, solid for a gap), UNRESOLVED otherwise.
 //
+// WARNINGS (registered in warnings_registry.cpp beside IHS_THIN_GRID, once per result like it):
+// THIN_FEATURE_LOST {Warning}, THIN_FEATURE_UNRESOLVED {Warning}, THIN_FEATURE_CHECK_SKIPPED
+// {Info}. Each message names the thinnest group of its code (kind, t, location in mm, h, the
+// recommended cell size, the count of others); that recommendation resolves every thicker group.
+// uniformThinFeatureWarnings builds the Uniform text, which also names the total cell cap when
+// the recommended voxel size would exceed it and then offers Adaptive only when
+// adaptivePlateCapabilityIssue returns null. preparePlate (simulate_prep.hpp) calls it between the
+// vox.ok check and the NO_SOLID_VOXELS guard, so that refusal carries the warning too.
+//
 // THE RESOLUTION RULE. kMinCellsAcross and floorToTwoSigFigs are the one resolution rule shared
 // by every spec: a feature of thickness t is resolved by a cell no larger than
 // floorToTwoSigFigs((t + tolerance) / kMinCellsAcross). The E14 voxel advisor and 2A's wall hint
@@ -39,6 +48,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "cryo/plate/voxelize.hpp"  // VoxelGrid
@@ -55,6 +65,12 @@ inline constexpr std::size_t kThinFeatureTriangleTestBudget = 20'000'000;
 
 /// A hit counts only when dot(source normal, hit normal) <= -kThinFeatureOpposingCos (30 degrees).
 inline constexpr double kThinFeatureOpposingCos = 0.866;
+
+/// Warning codes (warnings_registry.cpp). LOST and UNRESOLVED are Warning (D-E18-4); a skipped
+/// check is Info. At most one of each per result.
+inline constexpr const char* kThinFeatureLostCode = "THIN_FEATURE_LOST";
+inline constexpr const char* kThinFeatureUnresolvedCode = "THIN_FEATURE_UNRESOLVED";
+inline constexpr const char* kThinFeatureCheckSkippedCode = "THIN_FEATURE_CHECK_SKIPPED";
 
 /// Quantize DOWN to 2 significant figures, never above the input; 0 for a non-positive or
 /// non-finite input. Moved unchanged from the E14 voxel advisor (D-E14-24): the reconstruction
@@ -142,5 +158,16 @@ std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement&
 /// Classify against a Uniform voxel grid: h = grid.dx, occupancy = grid.solid.
 std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement& measurement,
                                                    const VoxelGrid& grid);
+
+/// The Uniform solve's thin-feature warnings for `groups` (classifyThinFeatures against the
+/// solve's voxel grid) in this order: THIN_FEATURE_CHECK_SKIPPED (Info) when the measurement was
+/// skipped, else at most one THIN_FEATURE_LOST and one THIN_FEATURE_UNRESOLVED (Warning), each
+/// describing the thinnest group of its kind of outcome and counting the others. When the
+/// recommended voxel size would build a grid over the total cell cap (input.maxTotalCells, else
+/// MAX_TOTAL_CELLS; voxelGridEstimate over the mesh bounding box), the text says so and offers
+/// Adaptive only when adaptivePlateCapabilityIssue(input) is null. Empty when nothing is thin.
+std::vector<cryo::SimWarning> uniformThinFeatureWarnings(
+    const cryo::PlateSimInput& input, const ThinFeatureMeasurement& measurement,
+    const std::vector<ThinFeatureGroup>& groups);
 
 }  // namespace cryo::plate
