@@ -33,7 +33,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | Step | Scope | Tier | State | Verified evidence |
 | --- | --- | --- | --- | --- |
 | 2B.1 | α · Port frame fix, both engines | [O] | MERGED (PR #89) | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
-| 2B.2 | α · Ports follow the plate | [O] | IN REVIEW | 2026-11-17: `carryPortsWithDatum` in `loadmap` (ports shift with the plate bbox minimum on all three axes) called beside `carrySideLoadsWithDatum` in `storeSourceBodies` and `AppState::setMeshImport`; the carry trigger table comment in `loadmap.hpp`; a load-face change on a live import clears both ports with `geometryImportNotice`, undo restores them. Acceptance test 6(b) and 6(c) pass in `app::app_state` (negative control fails them); native battery 247/247; wincross PASSED. See the evidence log. |
+| 2B.2 | α · Ports follow the plate | [O] | IN REVIEW | 2026-11-17: `carryPortsWithDatum` in `loadmap` (ports shift with the plate bbox minimum on all three axes) called beside `carrySideLoadsWithDatum` in `storeSourceBodies` and `AppState::setMeshImport`; the carry trigger table comment in `loadmap.hpp`; a load-face change on a live import clears both ports with `geometryImportNotice`, undo restores them. Acceptance test 6(b) and 6(c) pass in `app::app_state` (negative control fails them); native battery 247/247; wincross PASSED. Review fixes (`cd8aa18`): the port sentence is neutral and appended to an existing import notice; legacy-migration carry recorded as a follow-up. See the evidence log. |
 | 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
@@ -565,8 +565,9 @@ Built:
   hidden list change (tagging, releasing, `applySourceBodies`).
 - `AppState::setMeshImport`: a changed hidden list calls it beside `carrySideLoadsWithDatum`; a
   changed load face on a live import, with a port set, clears both ports and sets
-  `geometryImportNotice` to "Load face changed, so the plate was rotated and the inlet and outlet
-  ports were cleared. Place them again, or undo to restore them." A centre toggle moves nothing.
+  `geometryImportNotice` (as first built: "Load face changed, so the plate was rotated and the
+  inlet and outlet ports were cleared. Place them again, or undo to restore them."; changed in
+  review, see "Review fixes" below). A centre toggle moves nothing.
 - The carry trigger table comment in `loadmap.hpp`: the datum shift row (`carryPortsWithDatum` and
   `carrySideLoadsWithDatum`), 2A's generator resize row (`carryFootprintByCentre`, plate centre,
   D-E18-1, marked not built yet), the load-face row (ports cleared with a notice) and the centre
@@ -632,3 +633,52 @@ GUI path (the Geometry card's hide toggle and load-face selector showing the not
 test 12 is 2B.6's manual script. No [F]-owned contract header changed, so no E18-F1 row:
 `loadmap.hpp` carries no [F] banner, and `app_state.hpp` is untouched (its `setMeshImport` doc
 comment still names only the side-face carry).
+
+**Review fixes — 2026-11-17** (reviewer verdict approve; two should-fix findings):
+
+1. Fresh import over a design with ports. The GUI (`geometry_panel.cpp`) and headless
+   (`plate_import.cpp`) import paths apply the `-y` load-face default through `setMeshImport`
+   right after `importPlateMesh`, so the clear runs there too: loading the waterblock preset and
+   importing a new STL clears the preset's ports. The clear is kept (the ports were authored
+   against other geometry), but the notice was wrong: it replaced "Geometry is embedded when this
+   project is saved." with a claim that the user rotated the plate, and offered an undo that, in
+   the GUI, rolls back the whole import. In `cd8aa18` the sentence is now "The load face changed,
+   so the inlet and outlet ports were cleared; place them again." and is appended (after one
+   space) to a non-empty `geometryImportNotice` instead of replacing it. New case in
+   `loadFaceChangeClearsPorts`: waterblock preset with ports, fresh `importPlateMesh`, then
+   `setMeshImport` with `-y`; the ports are cleared, the notice starts with the import notice and
+   carries the port sentence, and does not say "rotated". Negative control: with `setMeshImport`
+   from `833c50d` the case printed `FAIL: load face (fresh import): the import notice is kept and a
+   neutral port sentence appended — Load face changed, so the plate was rotated ...`. If the owner
+   would rather keep ports on a fresh import, that is a change at the two import call sites, not in
+   this step.
+2. Legacy-bindings migration (`plate_import.cpp`, `--accept-legacy-bindings`). It runs
+   `importPlateMesh` (which empties the hidden list) and then restores the saved hidden list with
+   `app.setMeshImport(savedImport)`, which now also calls `carryPortsWithDatum`; the saved ports
+   were authored with that hidden list already applied, so the carry moves them (reviewer's probe:
+   inlet min x 0.002 m became -0.010 m). The same call has carried side-face loads wrongly since
+   E14, and a migration that also resets the load face would now clear the ports. Not fixed here:
+   `plate_import.cpp` is not in 2B's change table. **Proposed follow-up for the orchestrator or
+   [F]** (like E18-FU1): in the legacy branch restore `savedImport` without the carry or the clear
+   (assign `app.plate.meshImport = savedImport`, then `refreshSourceBodyGeometry`, as `loadDesign`
+   does), with a `plate_import_test` case that has a saved port, a saved side-face load and a saved
+   hidden list. The `cpu-evap-import` fixture has no ports, so `cryostudio::plate_e2e_import` does
+   not catch it.
+
+Notes taken: 6(b) now also isolates the port in its dirty check (a saved state, then
+`carryPortsWithDatum` with a hidden list that is never stored, reads dirty; putting the ports back
+reads clean). Spec open question 1 (clear or rotate) still needs [F]'s provisional ruling at
+merge; nothing for the implementer.
+
+Commands on `cd8aa18` (working tree clean):
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::app_state$' --output-on-failure` →
+  `100% tests passed, 0 tests failed out of 1`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 247`, `Total Test time (real) =
+  68.26 sec`, `native ctest gate PASSED (log: .gate-logs/native-ctest-20261117-100858.log)`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `[84/84] Linking CXX executable libs/app/app_app_state_test.exe`, `wincross compile check
+  PASSED` (log `wincross-20261117-101011.log`).
+
+The last commit on the branch is the docs-only commit that adds this paragraph.
