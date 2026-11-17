@@ -59,26 +59,40 @@ class Bvh {
     if (!order_.empty()) build(0, order_.size());
   }
 
-  /// Nearest triangle hit by the ray o + s d (d unit) with s > floor. Ties within tieEps go to
-  /// the smaller triangle index. Returns kNone when nothing is hit.
+  /// Reusable traversal state, so a probe allocates nothing once the vectors have grown.
+  struct Scratch {
+    std::vector<std::size_t> stack;
+    std::vector<std::pair<double, std::size_t>> candidates; ///< (s, triangle) near the minimum.
+  };
+
+  /// Nearest triangle hit by the ray o + s d (d unit) with s > floor. Among every hit whose
+  /// distance is within tieEps of the minimum hit distance, the smallest triangle index wins, and
+  /// `bestT` is that triangle's own distance. The window is anchored on the true minimum, never on
+  /// the running choice, so the answer is a function of the hit set alone: neither the traversal
+  /// order nor the BVH layout can change it. Returns kNone when nothing is hit.
   std::size_t nearest(const P3& o, const P3& d, double floor, double tieEps, std::size_t budget,
-                      std::size_t& tests, double& bestT) const {
+                      std::size_t& tests, double& bestT, Scratch& scratch) const {
     bestT = kInf;
-    std::size_t best = kNone;
-    if (nodes_.empty()) return best;
-    std::vector<std::size_t> stack{0};
+    if (nodes_.empty()) return kNone;
+    double minT = kInf;
+    auto& stack = scratch.stack;
+    auto& candidates = scratch.candidates;
+    stack.clear();
+    candidates.clear();
+    stack.push_back(0);
     while (!stack.empty()) {
       const std::size_t id = stack.back();
       stack.pop_back();
       const Node& node = nodes_[id];
       double entry = 0;
-      if (!slab(o, d, node.lo, node.hi, entry) || entry > bestT + tieEps) continue;
+      // A pruned box cannot hold a hit within the final window: the minimum only decreases.
+      if (!slab(o, d, node.lo, node.hi, entry) || entry > minT + tieEps) continue;
       if (node.left != kNone) {
         double el = kInf, er = kInf;
         const bool hl = slab(o, d, nodes_[node.left].lo, nodes_[node.left].hi, el);
         const bool hr = slab(o, d, nodes_[node.right].lo, nodes_[node.right].hi, er);
         // Push the farther child first so the nearer one is visited first; equal entries visit
-        // the left child first. Order changes only the work, never the answer.
+        // the left child first. The order changes the work (and so the test count), not the hit.
         if (hl && hr) {
           if (el <= er) {
             stack.push_back(node.right);
@@ -100,13 +114,24 @@ class Bvh {
         ++tests;
         double s = 0;
         if (!intersect(tris_[t], o, d, s) || !(s > floor)) continue;
-        if (best == kNone || s < bestT - tieEps) {
-          bestT = s;
-          best = t;
-        } else if (s <= bestT + tieEps && t < best) {
-          bestT = s;
-          best = t;
+        if (s > minT + tieEps) continue;
+        if (s < minT) {
+          minT = s;
+          // Drop the candidates the lower minimum has pushed out of the window.
+          candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+                                          [&](const std::pair<double, std::size_t>& c) {
+                                            return c.first > minT + tieEps;
+                                          }),
+                           candidates.end());
         }
+        candidates.emplace_back(s, t);
+      }
+    }
+    std::size_t best = kNone;
+    for (const auto& [s, t] : candidates) {
+      if (best == kNone || t < best) {
+        best = t;
+        bestT = s;
       }
     }
     return best;
@@ -347,6 +372,7 @@ ThinFeatureMeasurement measureThinFeatures(const cryo::TriangleMesh& mesh,
   const double floorDistance = 64.0 * static_cast<double>(FLT_EPSILON) * span;
   const double tieEps = 64.0 * DBL_EPSILON * span;
   const Bvh bvh(tris, 1e-9 * span);
+  Bvh::Scratch scratch;
 
   try {
     for (std::size_t t = 0; t < n; ++t) {
@@ -359,7 +385,7 @@ ThinFeatureMeasurement measureThinFeatures(const cryo::TriangleMesh& mesh,
         const P3 d{sign * tri.normal[0], sign * tri.normal[1], sign * tri.normal[2]};
         double s = 0;
         const std::size_t hit =
-            bvh.nearest(o, d, floorDistance, tieEps, maxTriangleTests, m.triangleTests, s);
+            bvh.nearest(o, d, floorDistance, tieEps, maxTriangleTests, m.triangleTests, s, scratch);
         if (hit == kNone) continue;
         if (!(dot(tri.normal, tris[hit].normal) <= -kThinFeatureOpposingCos)) continue;
         ThinFeatureProbe probe;

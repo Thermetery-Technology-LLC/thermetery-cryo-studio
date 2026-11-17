@@ -98,9 +98,11 @@ Built: `native/libs/plate/include/cryo/plate/thin_features.hpp` and `src/thin_fe
 `kMinCellsAcross = 2`, `floorToTwoSigFigs`), the CMake entries, the new test
 `native/libs/plate/tests/thin_features_test.cpp` (ctest `plate::thin_features`, labels
 `cpu;plate`), and `native/libs/app/src/voxel_advisor.cpp` calling `cryo::plate::floorToTwoSigFigs`
-in place of its local copy, moved byte for byte (same arithmetic, same exact power-of-ten
-reconstruction). The kept-probe rule is `t + \epsilon < k_{min}\,h` with `k_{min} = 2`; the
-recommendation is `\lfloor (t + \epsilon)/2 \rfloor_{2\,sf}`.
+in place of its local copy, moved with identical arithmetic (`pow10` renamed `exactPow10`,
+`positiveFinite` inlined; same exact power-of-ten reconstruction). The kept-probe rule is
+`t + \epsilon < k_{min}\,h` with `k_{min} = 2`; the recommendation is
+`\mathrm{floor_{2sf}}\left(\frac{t + \epsilon}{2}\right)`, where `floorToTwoSigFigs` is the floor
+to two significant figures.
 
 Commands and the lines relied on:
 
@@ -138,6 +140,26 @@ and did not resolve from the test's working directory. Recompiling that one obje
 `CCACHE_BASEDIR` put the absolute path back, the test passed, and the second gate run above passed.
 No source was changed for it. Any worktree whose objects are compiled under the gate wrapper can
 hit the same failure.
+
+Review fixes, 2026-11-17 (review of `aee7f49`). The 2C.1 checkbox in `docs/PLAN-E18-kickoff.md` is
+unticked again: ticking it is for whoever merges the step. The nearest-hit tie rule in
+`thin_features.cpp` is now anchored on the minimum hit distance, not on the running choice: among
+every hit with `s \leq s_{min} + \epsilon_{tie}` the smallest triangle index wins, so the chosen hit is
+a function of the hit set alone and no longer of the traversal order or the BVH layout. The
+traversal stack and the candidate list are reused across probes instead of allocated per ray.
+Re-run after the fixes:
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features|app::voxel_advisor|plate::determinism'`:
+  `100% tests passed, 0 tests failed out of 3`.
+- The reviewer's scratch edge-case probe, relinked against the new library, gives the same results
+  as before (translated fin Lost at 0.2 mm, subdivided fin one group of 40 triangles, two fins with a
+  0.3 mm gap one Lost Gap and two Unresolved Walls, stacked boxes zero groups, budget 0 skipped with
+  0 tests).
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native`: `native build OK`,
+  `99% tests passed, 1 tests failed out of 244`, `Total Test time (real) =  69.32 sec`,
+  `baseline exception still failing (expected on this platform): plate::adaptive_channels`,
+  `native ctest gate PASSED`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4`: `wincross compile check PASSED`.
 
 Not run: the web gate (no file under `src/`, `validation/`, `scripts/` or the package files
 changed). Not built in this step: warning codes, message text, `preparePlate` and Adaptive
