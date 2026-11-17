@@ -33,7 +33,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | Step | Scope | Tier | State | Verified evidence |
 | --- | --- | --- | --- | --- |
 | 2B.1 | α · Port frame fix, both engines | [O] | MERGED (PR #89) | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
-| 2B.2 | α · Ports follow the plate | [O] | IN REVIEW | 2026-11-17: `carryPortsWithDatum` in `loadmap` (ports shift with the plate bbox minimum on all three axes) called beside `carrySideLoadsWithDatum` in `storeSourceBodies` and `AppState::setMeshImport`; the carry trigger table comment in `loadmap.hpp`; a load-face change on a live import clears both ports with `geometryImportNotice`, undo restores them. Acceptance test 6(b) and 6(c) pass in `app::app_state` (negative control fails them); native battery 247/247; wincross PASSED. Review fixes (`cd8aa18`): the port sentence is neutral and appended to an existing import notice; legacy-migration carry recorded as a follow-up. See the evidence log. |
+| 2B.2 | α · Ports follow the plate | [O] | IN REVIEW | 2026-11-17: `carryPortsWithDatum` in `loadmap` (ports shift with the plate bbox minimum on all three axes) called beside `carrySideLoadsWithDatum` in `storeSourceBodies` and `AppState::setMeshImport`; the carry trigger table comment in `loadmap.hpp`; a load-face change on a live import clears both ports with `geometryImportNotice`, undo restores them. Acceptance test 6(b) and 6(c) pass in `app::app_state` (negative control fails them); native battery 247/247; wincross PASSED. Review fixes (`cd8aa18`): the port sentence is neutral and appended to an existing import notice; legacy-migration carry recorded as a follow-up. Round 2 (`b9499e5`): the sentence is not appended a second time. See the evidence log. |
 | 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
@@ -680,5 +680,35 @@ Commands on `cd8aa18` (working tree clean):
 - `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
   `[84/84] Linking CXX executable libs/app/app_app_state_test.exe`, `wincross compile check
   PASSED` (log `wincross-20261117-101011.log`).
+
+The last commit on the branch is the docs-only commit that adds this paragraph.
+
+**Review fixes, round 2 — 2026-11-17** (reviewer verdict approve; one should-fix finding):
+
+1. The port sentence repeated. `geometryImportNotice` is reset only by `importPlateMesh`,
+   `loadDesign` and the rebind path, so re-placing the ports and changing the load face a second
+   time appended the same sentence again. In `b9499e5` `setMeshImport` appends it only when the
+   notice does not already contain it. The fresh-import case of `loadFaceChangeClearsPorts` now
+   checks the sentence appears once after the `-y` clear, then re-places auto-proposed ports,
+   changes the load face to `+x`, and checks that both ports are cleared and the notice is
+   unchanged, with the sentence exactly once. Negative control: with `setMeshImport` from `cd8aa18`
+   the case printed `FAIL: load face (repeat): the port sentence appears exactly once — Geometry is
+   embedded when this project is saved. The load face changed, so the inlet and outlet ports were
+   cleared; place them again. The load face changed, so the inlet and outlet ports were cleared;
+   place them again.`; the fix was restored and the test passed again before the commit.
+
+Still open for the orchestrator or [F] at merge, unchanged: the legacy-migration follow-up (item 2
+of round 1) and the provisional ruling on spec open question 1.
+
+Commands on `b9499e5` (working tree clean):
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::app_state$' --output-on-failure` →
+  `100% tests passed, 0 tests failed out of 1`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 247`, `Total Test time (real) =
+  60.89 sec`, `native ctest gate PASSED (log: .gate-logs/native-ctest-20261117-101508.log)`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `[84/84] Linking CXX executable libs/app/app_app_state_test.exe`, `wincross compile check
+  PASSED` (log `wincross-20261117-101614.log`).
 
 The last commit on the branch is the docs-only commit that adds this paragraph.
