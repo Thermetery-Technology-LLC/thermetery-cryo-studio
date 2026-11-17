@@ -15,13 +15,13 @@ All three assume setup items 1 and 3 of the plan are done. The gates must pass o
 
 Every session adds a row to a status table, and 1A.1 and 2B.1 each add to an [F] work item. Expect small merge conflicts in those documents.
 
-## What is mine in these briefs
+## What the briefs add to the specs
 
-Each brief follows its spec. The parts below are my own reading or choice, so check them before sending.
+Each brief follows its spec. The parts below are the drafting agent's own reading or choice, so check them before sending.
 
 | Choice | Why | Brief |
 | --- | --- | --- |
-| Which rows of the change table belong to step 1 | The specs list changes by file, not by step. I split them from each step's text. | All three |
+| Which rows of the change table belong to step 1 | The specs list changes by file, not by step. The agent split them from each step's text. | All three |
 | The version bumps are recorded in step 1, not step 6 | Results change when 2B.1 merges, and the plan puts 2B.6 after gate 1. The 2B.6 brief should extend these entries, not add second ones. | 2B.1 |
 | The session reproduces the bug before fixing it | The spec inferred the bug from the code and did not run it. | 2B.1 |
 | A fixture whose mesh starts at (0,0,0) should change only in its version string | Ports are tested against world-space cell centres, so a zero shift changes nothing. It lets the session tell a real change from a mistake. | 2B.1 |

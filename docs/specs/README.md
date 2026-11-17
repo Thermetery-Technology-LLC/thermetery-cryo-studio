@@ -31,7 +31,7 @@ The plan, the Overview, the reference case and the gap review are also Claude do
 - Reference case for the ANSYS twin: https://claude.ai/artifact/247r8iHivG9AvmoULahGgb
 - Gap review: https://claude.ai/artifact/F34UtWYeYDFWsHoUtyY32S
 
-The spec files here were spot-checked against the doc's spec tabs on 2026-11-16, and they match. Agents read the files here. If you change a spec in one place, change it in the other.
+The spec files here were spot-checked against the doc's spec tabs on 2026-11-16, but not compared in full. The size lines of 2B and 2F, one paragraph of 1C, and the new release-line step in the getting-started draft all match. The rules from the last round of corrections appear in 2D and 2E. Agents read the files here. If you change a spec in one place, change it in the other.
 
 ## Where things stand
 
