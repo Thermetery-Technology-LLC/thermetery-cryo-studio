@@ -99,3 +99,11 @@ Recorded, accepted (differences from the spec text, none changing the design):
 - A new admission also replaces a pending entry with the same token. It does not drop an older same-kind entry whose completion the running `advance()` call is consuming, so that entry stays readable until the call ends.
 
 Not executed here: `scripts/native/release.ps1` (Windows only, consequence 2). Its edit passes `-DCRYO_APP_VERSION=$Version` to both `cmake --preset` calls, and is unrun until the owner's release lane.
+
+Review fixes (2026-11-17, after the approve verdict on `84e100c`):
+
+- The kickoff checkbox for 1C.1 is back to `[ ]`. The brief's file list does not include `docs/PLAN-E17-kickoff.md`; the orchestrator ticks it at merge.
+- `submissionFingerprint` serialises its envelope (and the coolant-fluid round trip) with `error_handler_t::replace`, so invalid UTF-8 in a label no longer throws at admission after AppState has claimed the job. For valid UTF-8 the bytes equal the strict `dump()`; `cryostudio::export_stamp` and `cryostudio::workshop_e2e` pass unchanged.
+- `admitUserRun` no longer removes a sweep-owned entry with the same token, and asserts that no sweep entry holds the token it admits. 2E must draw sweep tokens that AppState never mints; this stays open in the spec's Not verified list.
+- Recorded, accepted (review notes, no change): the mesh buffers are hashed without length framing, as the draft `docs/export-formats.md` step 1 specifies (a contract change for the spec owner before any `input_hash` is pinned); the six-entry published ledger is shared by cycle, plate and loop owners, as the spec's capacity rule says; the UI-thread fingerprint time on a 2-million-triangle import is not measured and is carried to gate γ.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native`: `native build OK`, `99% tests passed, 1 tests failed out of 244`, `baseline exception still failing (expected on this platform): plate::adaptive_channels`, `native ctest gate PASSED`. `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3`: `wincross compile check PASSED`.
