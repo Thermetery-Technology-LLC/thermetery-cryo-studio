@@ -129,6 +129,8 @@ std::optional<ProposedPorts> proposePorts(const std::array<double, 3>& boundsMin
 //   InvalidPick   — non-finite or non-positive inputs, degenerate bounds, or a point outside
 //                   the bbox in the face plane.
 // No clock, no randomness, fixed triangle order: a rerun is bit-stable.
+// Native-only: no src/ui/platelab/geometry.ts counterpart (web click-to-place is out of scope,
+// D-E18-8), so this block sits outside the ported subset the banner above describes.
 // --------------------------------------------------------------------------------------------
 
 /// Probe crossings closer than this along the ray merge into one (metres).

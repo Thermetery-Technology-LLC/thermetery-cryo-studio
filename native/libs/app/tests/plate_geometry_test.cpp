@@ -577,6 +577,21 @@ int main() {
     check(portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ, {kNaN, 10 * mm, 8 * mm}, fp, fp)
                   .refusal == PortPickRefusal::InvalidPick,
           "probe: non-finite point refused");
+    // A pick on the bbox max edge given in double precision: x = 60 mm lies a few nm past the f32
+    // mesh extent (the bbox is read back from f32), inside the 1e-7 m acceptance tolerance. The
+    // ray is clamped into the bbox, so it runs down the outer edge through the lid and floor
+    // ([0, 8] mm, solid all the way) and refuses "no cavity", not "through the plate".
+    check(60 * mm > wbB[1][0] && 20 * mm > wbB[1][1],
+          "probe edge picks: the double edge lies past the f32 bbox max (the case is live)");
+    for (const P3& edge : {P3{60 * mm, 10 * mm, 8 * mm}, P3{5 * mm, 20 * mm, 8 * mm},
+                           P3{60 * mm, 20 * mm, 8 * mm}}) {
+      const PortPickResult e = portBoxFromFacePick(wb, wbB, LoadFaceDir::PosZ, edge, fp, fp);
+      check(!e.box && e.refusal == PortPickRefusal::NoCavity && e.crossings.size() == 2 &&
+                std::abs(e.crossings[0]) <= tol && std::abs(e.crossings[1] - 8 * mm) <= tol,
+            "probe +z on the bbox max edge: ray clamped, crossings [0, 8] mm, refused no cavity",
+            e.reason);
+    }
+
     check(std::string(portPickRefusalText(PortPickRefusal::None)).empty(),
           "portPickRefusalText(None) is empty");
 

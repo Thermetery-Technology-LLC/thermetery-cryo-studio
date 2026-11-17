@@ -232,7 +232,13 @@ PortPickResult portBoxFromFacePick(const cryo::TriangleMesh& mesh,
   const double D = bmax[A(axis)] - bmin[A(axis)];
   const double plane = positiveFace ? bmax[A(axis)] : bmin[A(axis)];
   const double sign = positiveFace ? 1.0 : -1.0;
-  std::vector<double> raw = probeCrossings(mesh, axis, ua, va, pu, pv, plane, sign);
+  // The ray runs through the pick point clamped into the bbox. A pick accepted within the merge
+  // tolerance outside the bbox (a double on the plate's outer edge, where the mesh is f32) would
+  // otherwise miss every triangle and read as air from face to face. The footprint above stays
+  // centred on the unclamped point; it is clamped to the bbox on its own.
+  const double ru = clamp(pu, bmin[A(ua)], bmax[A(ua)]);
+  const double rv = clamp(pv, bmin[A(va)], bmax[A(va)]);
+  std::vector<double> raw = probeCrossings(mesh, axis, ua, va, ru, rv, plane, sign);
   std::sort(raw.begin(), raw.end());
   // Keep crossings inside [0, D] (within the merge tolerance), clamped onto it, then merge each
   // run whose members lie within kPortProbeMergeM of the run's first member into that first one.
@@ -248,7 +254,13 @@ PortPickResult portBoxFromFacePick(const cryo::TriangleMesh& mesh,
   if (n % 2 != 0) return refusePortPick(std::move(out), PortPickRefusal::Unreadable);
 
   // Non-solid intervals: [0, c0], [c1, c2], ..., [c(n-1), D]. The last one is open to the
-  // opposite face; the first non-empty one decides.
+  // opposite face; the first non-empty one decides. n == 0 (the ray met no surface) is the single
+  // interval [0, D] and refuses ThroughPlate on purpose: a through slot or hole whose walls run
+  // parallel to the ray (skipped by probeCrossings) and whose top and bottom faces are cut away
+  // gives exactly zero crossings, and spec 2B acceptance test 5 refuses it "through the plate".
+  // A real pick comes from a CAD hit on a face, so its ray meets at least that face. The one way
+  // such a pick could miss it, a point a few nm past the f32 mesh edge, is closed by the clamp
+  // above.
   double a = 0;
   double b = 0;
   bool found = false;
