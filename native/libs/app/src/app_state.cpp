@@ -2095,14 +2095,17 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   // ports stay. The sentence is appended to any notice already shown (a fresh import's -y default
   // arrives here right after importPlateMesh set its own notice), and names no cause the user may
   // not have taken: on that path the user changed nothing, and undo rolls back the whole import.
+  // The notice persists until the next import or load, so a second clear (ports re-placed, load
+  // face changed again) must not append the same sentence twice.
   if (plate.rawImport && sanitized.loadFace != plate.meshImport.loadFace &&
       (plate.channels.inlet.has_value() || plate.channels.outlet.has_value())) {
     plate.channels.inlet.reset();
     plate.channels.outlet.reset();
-    const char* const portsCleared =
+    const std::string portsCleared =
         "The load face changed, so the inlet and outlet ports were cleared; place them again.";
     if (plate.geometryImportNotice.empty()) plate.geometryImportNotice = portsCleared;
-    else plate.geometryImportNotice += std::string(" ") + portsCleared;
+    else if (plate.geometryImportNotice.find(portsCleared) == std::string::npos)
+      plate.geometryImportNotice += " " + portsCleared;
   }
   plate.meshImport = std::move(sanitized);
   rederivePlateImport(plate);

@@ -5194,6 +5194,38 @@ void loadFaceChangeClearsPorts() {
             after.find("rotated") == std::string::npos,
         "load face (fresh import): the import notice is kept and a neutral port sentence appended", after);
 
+  // Review round 2: the notice outlives the clear, so re-placing the ports and changing the load
+  // face again clears them again but must not repeat the sentence.
+  const std::string sentence =
+      "The load face changed, so the inlet and outlet ports were cleared; place them again.";
+  const auto occurrences = [&sentence](const std::string& text) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(sentence); at != std::string::npos; at = text.find(sentence, at + 1)) ++n;
+    return n;
+  };
+  check(occurrences(fresh.plate.geometryImportNotice) == 1,
+        "load face (fresh import): the port sentence appears once after the first clear",
+        fresh.plate.geometryImportNotice);
+  check(fresh.plate.meshBounds.has_value(), "load face (repeat): the rotated import has bounds");
+  if (fresh.plate.meshBounds) {
+    const auto again = cryo::app::proposePorts((*fresh.plate.meshBounds)[0], (*fresh.plate.meshBounds)[1]);
+    check(again.has_value(), "load face (repeat): auto-propose yields ports again");
+    if (again) {
+      fresh.plate.channels.inlet = again->inlet;
+      fresh.plate.channels.outlet = again->outlet;
+      fresh.markPlateInputChanged();
+      const std::string noticeBeforeRepeat = fresh.plate.geometryImportNotice;
+      MeshImportSettings repeatFace = fresh.plate.meshImport;
+      repeatFace.loadFace = LoadFace::PosX;
+      fresh.setMeshImport(repeatFace);
+      check(!fresh.plate.channels.inlet && !fresh.plate.channels.outlet,
+            "load face (repeat): a second load-face change clears the re-placed ports");
+      check(occurrences(fresh.plate.geometryImportNotice) == 1 &&
+                fresh.plate.geometryImportNotice == noticeBeforeRepeat,
+            "load face (repeat): the port sentence appears exactly once", fresh.plate.geometryImportNotice);
+    }
+  }
+
   // Without a live import nothing rotates now (the settings apply at the next import): ports stay.
   AppState bare;
   bare.plate.channels.inlet = ports->inlet;
