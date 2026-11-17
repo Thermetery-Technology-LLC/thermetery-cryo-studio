@@ -56,6 +56,12 @@ std::vector<std::string> body(const std::string& csv) {
   return std::vector<std::string>(all.begin() + static_cast<std::ptrdiff_t>(i), all.end());
 }
 
+/// Bounds-checked line read: a builder that returned too few lines makes the check print FAIL
+/// instead of crashing the test.
+std::string at(const std::vector<std::string>& v, std::size_t i) {
+  return i < v.size() ? v[i] : std::string("<missing line ") + std::to_string(i) + ">";
+}
+
 bool startsWithEnvelope(const std::string& csv, const std::string& table) {
   return csv.rfind(kBom + "# format: cryostudio-export-1\n# table: " + table + "\n", 0) == 0;
 }
@@ -153,15 +159,15 @@ int main() {
     check(csv.find("# inputs_current: false\n") != std::string::npos, "points: inputs_current");
     const std::vector<std::string> rows = body(csv);
     check(rows.size() == 1 + 3, "points: header + 3 state point rows over both loops");
-    check(rows[0] == "loop_index,loop_id,refrigerant,point_id,label,P_bar,T_C,h_kJ_per_kg,"
+    check(at(rows, 0) == "loop_index,loop_id,refrigerant,point_id,label,P_bar,T_C,h_kJ_per_kg,"
                      "s_kJ_per_kgK,rho_kg_per_m3,quality",
           "points: header equals the doc");
-    check(rows[1] == "0,low,R23,1,suction,2,-13.149999999999977,400,2,9.5,",
-          "points: row 1 in screen units, quality empty for single-phase: " + rows[1]);
-    check(rows[2] == "0,low,R23,4,evap in,2,-23.149999999999977,200,1,40,0.25",
-          "points: row 2 carries the quality: " + rows[2]);
-    check(rows[3].rfind("1,\"high, stage \"\"2\"\"\",R290,1,suction,1,", 0) == 0,
-          "points: the second loop has loop_index 1 and a quoted id: " + rows[3]);
+    check(at(rows, 1) == "0,low,R23,1,suction,2,-13.149999999999977,400,2,9.5,",
+          "points: row 1 in screen units, quality empty for single-phase: " + at(rows, 1));
+    check(at(rows, 2) == "0,low,R23,4,evap in,2,-23.149999999999977,200,1,40,0.25",
+          "points: row 2 carries the quality: " + at(rows, 2));
+    check(at(rows, 3).rfind("1,\"high, stage \"\"2\"\"\",R290,1,suction,1,", 0) == 0,
+          "points: the second loop has loop_index 1 and a quoted id: " + at(rows, 3));
     check(cryostudio::cycleStatePointsCsv(r, stamp) == csv, "points: deterministic");
     const std::string noBom = cryostudio::cycleStatePointsCsv(r, stamp, false);
     check(!noBom.empty() && noBom[0] == '#', "points: bom=false starts with '#'");
@@ -174,7 +180,7 @@ int main() {
     const std::string csv = cryostudio::cycleSummaryCsv(r, stamp);
     check(startsWithEnvelope(csv, "cycle_summary"), "summary: envelope");
     const std::vector<std::string> rows = body(csv);
-    check(rows[0] == "scope,quantity,value,unit,note", "summary: header equals the doc");
+    check(at(rows, 0) == "scope,quantity,value,unit,note", "summary: header equals the doc");
     check(findRow(rows, "system,net_capacity,") == "system,net_capacity,1500,W,",
           "summary: net_capacity in W");
     check(findRow(rows, "system,compressor_power,") == "system,compressor_power,1200,W,",
@@ -233,7 +239,7 @@ int main() {
     const std::string csv = cryostudio::plateSummaryCsv(plate, stamp);
     check(startsWithEnvelope(csv, "plate_summary"), "plate: envelope");
     const std::vector<std::string> rows = body(csv);
-    check(rows[0] == "scope,quantity,value,unit,note", "plate: header equals the doc");
+    check(at(rows, 0) == "scope,quantity,value,unit,note", "plate: header equals the doc");
     check(findRow(rows, "plate,T_max,") == "plate,T_max,76.850000000000023,C,", "plate: T_max in C");
     check(findRow(rows, "plate,T_max_x,") == "plate,T_max_x,1,mm,", "plate: T_max_x in mm");
     check(findRow(rows, "plate,T_max_y,") == "plate,T_max_y,2,mm,", "plate: T_max_y in mm");
@@ -331,26 +337,26 @@ int main() {
     const std::string csv = cryostudio::plateSourcesCsv(plate, &prov, stamp);
     check(startsWithEnvelope(csv, "plate_sources"), "sources: envelope");
     const std::vector<std::string> rows = body(csv);
-    check(rows[0] == "kind,key,applied_power_W,cell_count,T_base_avg_C,T_junction_avg_C,"
+    check(at(rows, 0) == "kind,key,applied_power_W,cell_count,T_base_avg_C,T_junction_avg_C,"
                      "T_junction_peak_C,T_mean_C,T_mating_avg_C,R_contact_Kmm2_per_W,"
                      "interface_drop_K,landed_area_mm2,flux_W_per_cm2,depth_cells,note",
           "sources: header equals the doc");
     // estimate rows: the PosZ face load is skipped, as the panel skips it.
-    check(rows[1] == "estimate,\"die \"\"A\"\", left\",,2,,31.850000000000023,,,,,,,,,",
-          "sources: estimate row, label quoted: " + rows[1]);
-    check(rows[2] == "estimate,source 3,,2,,31.850000000000023,,,,,,,,,",
-          "sources: the unlabelled estimate keeps its source index: " + rows[2]);
-    check(rows[3] == "contact,\"die \"\"A\"\", left\",100,,56.850000000000023,66.850000000000023,"
+    check(at(rows, 1) == "estimate,\"die \"\"A\"\", left\",,2,,31.850000000000023,,,,,,,,,",
+          "sources: estimate row, label quoted: " + at(rows, 1));
+    check(at(rows, 2) == "estimate,source 3,,2,,31.850000000000023,,,,,,,,,",
+          "sources: the unlabelled estimate keeps its source index: " + at(rows, 2));
+    check(at(rows, 3) == "contact,\"die \"\"A\"\", left\",100,,56.850000000000023,66.850000000000023,"
                      "71.850000000000023,,,20,,,,,on IHS",
-          "sources: contact row with the quoted label: " + rows[3]);
-    check(rows[4] == "contact,source 2,50,,,61.850000000000023,62.850000000000023,,,0,,,,,",
-          "sources: unlabelled contact counts from 1, NaN base is empty: " + rows[4]);
-    check(rows[5] == "body,die1,80,12,,,69.850000000000023,67.850000000000023,64.850000000000023,"
+          "sources: contact row with the quoted label: " + at(rows, 3));
+    check(at(rows, 4) == "contact,source 2,50,,,61.850000000000023,62.850000000000023,,,0,,,,,",
+          "sources: unlabelled contact counts from 1, NaN base is empty: " + at(rows, 4));
+    check(at(rows, 5) == "body,die1,80,12,,,69.850000000000023,67.850000000000023,64.850000000000023,"
                      "15,1.5,,,,p0-geometry",
-          "sources: body row: " + rows[5]);
-    check(rows[6] == "body,die2,0,0,,,,,,,,,,,not placed", "sources: unplaced body: " + rows[6]);
-    check(rows[7] == "placement,die1.top (region),80,12,,,,,,,,20,400,3,",
-          "sources: placement row in mm2 and W/cm2: " + rows[7]);
+          "sources: body row: " + at(rows, 5));
+    check(at(rows, 6) == "body,die2,0,0,,,,,,,,,,,not placed", "sources: unplaced body: " + at(rows, 6));
+    check(at(rows, 7) == "placement,die1.top (region),80,12,,,,,,,,20,400,3,",
+          "sources: placement row in mm2 and W/cm2: " + at(rows, 7));
     check(rows.size() == 8, "sources: header + 2 estimate + 2 contact + 2 body + 1 placement");
 
     // No provenance: no estimate rows. Adaptive results: none either, and no depth cells.
@@ -466,7 +472,7 @@ int main() {
     const std::string march = cryostudio::plateChannelMarchCsv(plate, stamp);
     check(startsWithEnvelope(march, "plate_channel_march"), "march: envelope");
     const std::vector<std::string> m = body(march);
-    check(m[0] == "channel_id,bin,s_mm,T_fluid_C,P_bar,quality,h_W_per_m2K,q_wall_W_per_cm2",
+    check(at(m, 0) == "channel_id,bin,s_mm,T_fluid_C,P_bar,quality,h_W_per_m2K,q_wall_W_per_cm2",
           "march: header equals the doc");
     check(m.size() == 1 + 8, "march: 8 data rows (3 + 5 bins)");
     int filled = 0;
@@ -475,7 +481,7 @@ int main() {
       std::istringstream in(m[i]);
       std::string cell;
       while (std::getline(in, cell, ',')) cells.push_back(cell);
-      if (m[i].back() == ',') cells.push_back("");
+      if (!m[i].empty() && m[i].back() == ',') cells.push_back("");
       check(cells.size() == 8, "march: 8 cells in " + m[i]);
       if (cells.size() != 8) continue;
       const bool twoPhaseRow = cells[0] == "0";
@@ -483,10 +489,10 @@ int main() {
       if (!cells[5].empty()) ++filled;
     }
     check(filled == 3, "march: quality on exactly the 3 two-phase rows");
-    check(m[1] == "0,0,0,0,3,0.10000000000000001,1000,1", "march: first row: " + m[1]);
-    check(m[3] == "0,2,20,2,2.7999999999999998,0.29999999999999999,3000,3", "march: third row: " + m[3]);
-    check(m[4] == "1,0,0,26.850000000000023,8,,1,1", "march: sensible row, empty quality: " + m[4]);
-    check(m[8] == "1,4,40,40,8,,5,", "march: a short vector gives an empty field: " + m[8]);
+    check(at(m, 1) == "0,0,0,0,3,0.10000000000000001,1000,1", "march: first row: " + at(m, 1));
+    check(at(m, 3) == "0,2,20,2,2.7999999999999998,0.29999999999999999,3000,3", "march: third row: " + at(m, 3));
+    check(at(m, 4) == "1,0,0,26.850000000000023,8,,1,1", "march: sensible row, empty quality: " + at(m, 4));
+    check(at(m, 8) == "1,4,40,40,8,,5,", "march: a short vector gives an empty field: " + at(m, 8));
     const std::string noBom = cryostudio::plateChannelMarchCsv(plate, stamp, false);
     check(!noBom.empty() && noBom[0] == '#', "march: bom=false starts with '#'");
     cryo::PlateSimResult none = plate;
