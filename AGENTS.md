@@ -25,12 +25,17 @@ npm run goldens:gen           # regenerate goldens (refuses to overwrite without
 npm run gates:web             # web CORRECTNESS battery in gate order (typecheck→lint→test→goldens); ~15 min
 ```
 
+A fresh clone has no `node_modules` (dependencies are preinstalled on the Windows box, and `npm
+install` stays forbidden everywhere). On a fresh clone, including the Linux build machine, run
+`npm ci`: it installs exactly what `package-lock.json` pins and does not change it. On Linux,
+`goldens:check` is a tolerance gate for the fixtures minted on win32/node24.
+
 `npm test` alone does not typecheck (vitest transpiles without checking), which is how a type error
 confined to a test file sat red on `main` — `pretest` now runs `tsc -b` for exactly that reason. Run
 `gates:web` before closing a gate. It is the CORRECTNESS half only: `check:licenses`, `build`,
 `check:bundle` and `bench:validate` run CI-side (`.github/workflows/ci.yml`).
 
-Native (PowerShell; the only local compiler is w64devkit GCC — **PATH must include the
+Native on Windows (PowerShell; the compiler there is w64devkit GCC — **PATH must include the
 toolchain bin in a shell whose children inherit it**, or g++ dies with `cannot execute 'as'`):
 
 ```powershell
@@ -43,10 +48,27 @@ ctest --test-dir build\dev-w64devkit-full --output-on-failure
 ctest --test-dir build\dev-w64devkit-full -R "plate::system"   # single test; labels: -L cpu|plate|app|coolprop|gpu
 ```
 
+Native on Linux (aarch64 or x86-64, system GCC; supported platform per D-E17-12; the packages it
+needs are listed in `native/README.md`, "Build on Linux"):
+
+```bash
+git submodule update --init --recursive native/third_party/CoolProp   # once per clone
+cd native
+cmake --preset dev-linux-gcc               # CoolProp ON, committed SPIR-V, same FP policy
+ninja -C build/dev-linux-gcc -j 8
+ctest --test-dir build/dev-linux-gcc --output-on-failure
+ctest --test-dir build/dev-linux-gcc -R 'plate::system'   # single test; labels: -L cpu|plate|app|coolprop|gpu
+```
+
+`cmake --preset check-mingw-cross` then `cmake --build --preset check-mingw-cross -j 8`, from
+`native/`, compile-check the `_WIN32` branches from Linux (compile only, nothing runs; see
+`native/README.md`). On Linux, native goldens minted on win32/node24 fall back to their tolerance
+tier, and `gpu` tests need a Vulkan device with `shaderFloat64`.
+
 **Running the apps.** Web: `npm run dev` (Vite, port 5173; launch config `cryobench-dev` in
 `.claude/launch.json` — prefer the preview harness over a bare shell so HMR + the console are
-visible). Native: run the built `native/build/<preset>/apps/cryostudio/cryostudio.exe` — it is
-self-contained (no PATH/DLL setup, double-clickable). Most verification never opens the window:
+visible). Native: run the built `native/build/<preset>/apps/cryostudio/cryostudio.exe` (no `.exe`
+on Linux) — it is self-contained (no PATH/DLL setup, double-clickable). Most verification never opens the window:
 the `--run-plate`/`--plate-async`/`--dump-plate-json`/`--check-*` headless flags (below) are the
 ctest surface.
 

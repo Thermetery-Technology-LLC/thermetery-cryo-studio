@@ -5,7 +5,7 @@
     {
       "name": "dev-w64devkit",
       "displayName": "Local w64devkit GCC (Ninja, Release)",
-      "description": "The only compiler on the box. -O2 -std=c++20 -ffp-contract=off, GPU on.",
+      "description": "The only compiler on the box. CMake's default Release flags (-O3 -DNDEBUG) plus -std=c++20 -ffp-contract=off, GPU on.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/dev-w64devkit",
       "toolchainFile": "${sourceDir}/cmake/toolchain-w64devkit.cmake",
@@ -61,7 +61,7 @@
     {
       "name": "dev-linux-gcc",
       "displayName": "Native Linux GCC (Ninja, Release, CoolProp ON)",
-      "description": "Native aarch64/x86_64 Linux build with the system GCC (no w64devkit toolchain file). Same FP/determinism policy (-O2 -std=c++20 -ffp-contract=off). Committed .spv (no glslang). CoolProp on so the full app + cryoparity build. NOTE: golden byte-parity was seeded on Windows/x86 and may diverge here on transcendentals; the transient goldens fall back to their numeric-tolerance tier.",
+      "description": "Native aarch64/x86_64 Linux build with the system GCC (no w64devkit toolchain file). Same FP/determinism policy (CMake's default Release flags -O3 -DNDEBUG, plus -std=c++20 -ffp-contract=off). Committed .spv (no glslang). CoolProp on so the full app + cryoparity build. NOTE: golden byte-parity was seeded on Windows/x86 and may diverge here on transcendentals; the transient goldens fall back to their numeric-tolerance tier.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/dev-linux-gcc",
       "cacheVariables": {
