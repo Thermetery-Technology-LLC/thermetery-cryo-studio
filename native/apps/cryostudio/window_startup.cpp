@@ -1,5 +1,6 @@
 #include "window_startup.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/demos.hpp"
 #include "cryo/app/project_file_io.hpp"
 #include <filesystem>
 #include <fstream>
@@ -28,12 +29,22 @@ bool openWindowDesign(cryo::app::AppState& app,WindowDocumentSession& session,
     session.activeDocumentPath=fullPath;error.clear();return true;
   } catch(const std::exception& e) {error="design open: "+std::string(e.what());return false;}
 }
-bool saveWindowDesign(const cryo::app::AppState& app,WindowDocumentSession& session,
+bool saveWindowDesign(cryo::app::AppState& app,WindowDocumentSession& session,
                       const std::string& path,std::string& error) {
   try {
     const auto fullPath=destination(path);
     if(!cryo::app::saveDesignFileAtomic(app,fullPath,error))return false;
+    app.markDocumentSaved();
     session.activeDocumentPath=fullPath;error.clear();return true;
   } catch(const std::exception& e) {error="design save: "+std::string(e.what());return false;}
+}
+bool openWindowDemo(cryo::app::AppState& app,WindowDocumentSession& session,
+                    const std::string& demoId,std::string& error) {
+  const cryo::app::DemoDesign* demo=cryo::app::findDemo(demoId);
+  if(demo==nullptr){error="unknown demo id '"+demoId+"'";return false;}
+  app.newDesign(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  app.setGraph(demo->nodes,demo->edges);  // copies: the demo designs are canonical singletons
+  app.markDocumentSaved();
+  session.activeDocumentPath.reset();error.clear();return true;
 }
 } // namespace cryostudio

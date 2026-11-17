@@ -7,6 +7,7 @@
 // ============================================================================================
 #pragma once
 
+#include <optional>
 #include <string>
 
 #include "workshop_cli.hpp"
@@ -72,12 +73,17 @@ struct Options {
   bool wsSmoke{false};              ///< --ws-smoke
   bool surfaceSmoke{false};         ///< --surface-smoke, persistent Plate Lab GPU renderer gate.
   bool previewBenchmark{false};     ///< --plate-preview-benchmark, CPU/GPU orbit timing and upload counters.
+  /// Hidden --simulate-close-at N (E17 1A.2): under --frames, raise a window close request once N
+  /// frames have been presented, so the save-prompt interception runs without a human. N is an
+  /// integer >= 0; the flag requires --frames (parseError otherwise).
+  std::optional<int> simulateCloseAt;
 };
 
 /// Parse the native shell's flags. Unknown flags and flags missing their operands remain ignored
 /// for backward compatibility, except --cpu-threads, whose operand is required and must be an
-/// integer in [0, 256] (parseError on failure). An invalid --plate-backend exits 2, matching
-/// the historical command-line behavior.
+/// integer in [0, 256] (parseError on failure), and --simulate-close-at, whose operand is
+/// required, must be an integer >= 0 and needs --frames somewhere on the line (parseError on
+/// failure). An invalid --plate-backend exits 2, matching the historical command-line behavior.
 Options parseArgs(int argc, char** argv);
 
 }  // namespace cryostudio

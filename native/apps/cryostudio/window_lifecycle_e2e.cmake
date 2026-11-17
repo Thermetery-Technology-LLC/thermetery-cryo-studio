@@ -76,3 +76,41 @@ run_window_failure(open_error "open: cannot open design file"
                    --open __cryostudio_missing_design__ --frames 2)
 run_window_failure(staging_conflict "window startup: choose at most one"
                    --demo-run r290-chiller-1kw --load-demo r290-chiller-1kw --frames 2)
+
+# E17 1A.2 (spec 1A acceptance test 9, close cases): hidden --simulate-close-at N raises a window
+# close request once N frames are presented. The shell withdraws it and queues Close through the
+# document session: a modified design (here --open --mesh, which starts modified) opens the
+# 'Save changes?' prompt and keeps rendering until --frames ends; a clean one (--open alone)
+# exits at once. `required` and `forbidden` are ;-lists of stdout markers.
+function(run_window_close_case name required forbidden)
+  execute_process(
+    COMMAND "${EXE}" ${ARGN}
+    RESULT_VARIABLE _rc
+    OUTPUT_VARIABLE _stdout
+    ERROR_VARIABLE _stderr
+    TIMEOUT 20)
+  if(NOT "${_rc}" STREQUAL "0")
+    message(FATAL_ERROR "${name}: exit ${_rc}\nstdout:\n${_stdout}\nstderr:\n${_stderr}")
+  endif()
+  foreach(_marker IN LISTS required)
+    string(FIND "${_stdout}" "${_marker}" _found)
+    if(_found EQUAL -1)
+      message(FATAL_ERROR "${name}: stdout marker '${_marker}' missing\n${_stdout}\n${_stderr}")
+    endif()
+  endforeach()
+  foreach(_marker IN LISTS forbidden)
+    string(FIND "${_stdout}" "${_marker}" _found)
+    if(NOT _found EQUAL -1)
+      message(FATAL_ERROR "${name}: unexpected stdout marker '${_marker}'\n${_stdout}")
+    endif()
+  endforeach()
+endfunction()
+
+run_window_close_case(close_unsaved
+                      "close: unsaved prompt;rendered 8 frames;shutdown clean"
+                      "close: clean exit"
+                      --open "${OPEN_DESIGN}" --mesh "${OPEN_MESH}" --frames 8 --simulate-close-at 2)
+run_window_close_case(close_clean
+                      "close: clean exit;shutdown clean"
+                      "close: unsaved prompt;rendered 8 frames"
+                      --open "${OPEN_DESIGN}" --frames 8 --simulate-close-at 2)

@@ -14,7 +14,6 @@
 #include "plate_import.hpp"
 
 #include "cryo/app/app_state.hpp"
-#include "cryo/app/demos.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 
@@ -59,15 +58,11 @@ bool loadDesign(cryo::app::AppState& app, const std::string& path, std::string& 
   return openWindowDesign(app,session,path,error);
 }
 
+// E17 1A.2: a staged demo is the same clean Untitled document replace as the menu's demo
+// (openWindowDemo), so --load-demo and --demo-run start unmodified.
 bool stageDemo(cryo::app::AppState& app, const std::string& id, std::string& error) {
-  const cryo::app::DemoDesign* demo = cryo::app::findDemo(id);
-  if (demo == nullptr) {
-    error = "unknown demo id '" + id + "'";
-    return false;
-  }
-  app.setGraph(demo->nodes, demo->edges);
-  error.clear();
-  return true;
+  WindowDocumentSession session;
+  return openWindowDemo(app, session, id, error);
 }
 
 }  // namespace
@@ -140,6 +135,9 @@ WindowStagingResult stageWindowStartup(cryo::app::AppState& app, const Options& 
       if (!openWindowDesign(app,session, opts.openPath, error)) {
         return failure("open: " + error);
       }
+      // E17 1A.2: no rebase after the mesh import. loadDesign took the saved baseline; the
+      // imported mesh is not in that file, so --open --mesh starts modified (as do --plate-demo
+      // with the sample mesh and --import-stl, which change the loaded plate the same way).
       if (!opts.meshPath.empty() && !importStlIntoApp(app, opts.meshPath, error)) {
         return failure("open: mesh: " + error);
       }

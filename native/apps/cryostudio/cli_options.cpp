@@ -21,6 +21,14 @@ double parseDoubleArg(const char* s) {
   if (res.ec != std::errc() || res.ptr != last) return 0.0;
   return v;
 }
+
+// Strict non-negative decimal integer: digits only, no sign, no blanks, no trailing text.
+bool parseNonNegativeInt(const char* first, int& value) {
+  const char* last = first + std::strlen(first);
+  if (first == last || *first < '0' || *first > '9') return false;
+  const auto parsed = std::from_chars(first, last, value);
+  return parsed.ec == std::errc() && parsed.ptr == last && value >= 0;
+}
 }  // namespace
 
 Options parseArgs(int argc, char** argv) {
@@ -169,7 +177,24 @@ Options parseArgs(int argc, char** argv) {
       o.surfaceSmoke = true;
     } else if (std::strcmp(argv[i], "--plate-preview-benchmark") == 0) {
       o.previewBenchmark = true;
+    } else if (std::strcmp(argv[i], "--simulate-close-at") == 0) {
+      // E17 1A.2, hidden verification flag (not in the README): strict like --cpu-threads.
+      if (i + 1 >= argc) {
+        o.parseError = "--simulate-close-at: expected a frame count (an integer >= 0)";
+        return o;
+      }
+      const char* first = argv[++i];
+      int value = 0;
+      if (!parseNonNegativeInt(first, value)) {
+        o.parseError = "--simulate-close-at: expected a frame count (an integer >= 0), got '" +
+                       std::string(first) + "'";
+        return o;
+      }
+      o.simulateCloseAt = value;
     }
+  }
+  if (o.simulateCloseAt.has_value() && !o.frameLimited) {
+    o.parseError = "--simulate-close-at requires --frames";
   }
   return o;
 }

@@ -3,6 +3,7 @@
 // ============================================================================================
 #include <cstdio>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -149,6 +150,35 @@ int main() {
     const cryostudio::Options ignored =
         parse({"cryostudio", "--unknown", "value", "--open"});
     check(ignored.openPath.empty(), "unknown and missing-operand flags remain ignored");
+  }
+
+  {
+    // E17 1A.2: hidden --simulate-close-at N, which requires --frames (either order).
+    const cryostudio::Options none = parse({"cryostudio", "--frames", "8"});
+    check(!none.simulateCloseAt.has_value() && none.parseError.empty(),
+          "simulate-close-at is absent by default");
+    const cryostudio::Options after =
+        parse({"cryostudio", "--frames", "8", "--simulate-close-at", "2"});
+    check(after.parseError.empty() && after.simulateCloseAt == std::optional<int>{2} &&
+              after.frameLimited && after.frames == 8,
+          "--frames then --simulate-close-at parses");
+    const cryostudio::Options before =
+        parse({"cryostudio", "--simulate-close-at", "0", "--open", "d.json", "--frames", "8"});
+    check(before.parseError.empty() && before.simulateCloseAt == std::optional<int>{0} &&
+              before.openPath == "d.json",
+          "--simulate-close-at before --frames parses, and parsing continues");
+    const cryostudio::Options noFrames = parse({"cryostudio", "--simulate-close-at", "2"});
+    check(!noFrames.parseError.empty() &&
+              noFrames.parseError.find("requires --frames") != std::string::npos,
+          "--simulate-close-at without --frames is rejected");
+    check(!parse({"cryostudio", "--frames", "8", "--simulate-close-at"}).parseError.empty(),
+          "--simulate-close-at requires an operand");
+    for (const char* value : {"-1", "+2", "2.5", "2x", "", " 2", "999999999999999999999",
+                              "--frames"}) {
+      const cryostudio::Options o =
+          parse({"cryostudio", "--frames", "8", "--simulate-close-at", value});
+      check(!o.parseError.empty(), "--simulate-close-at rejects a malformed frame count");
+    }
   }
 
   {

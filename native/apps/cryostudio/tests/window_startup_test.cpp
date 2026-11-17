@@ -1,6 +1,8 @@
 #include "window_startup.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/demos.hpp"
 #include "cryo/app/project_file_io.hpp"
+#include "cryo/plate/sample.hpp"
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
@@ -47,6 +49,55 @@ int main() {
         "direct existing-file save preserves unknown root and plate keys");
   check(cryostudio::openWindowDesign(app,session,utf8(legacyFile),error)&&!app.plate.discretization&&
         app.plateInput()&&!app.plateInput()->discretization,"legacy file authoritatively clears prior/startup Adaptive and executes Uniform");
-  std::error_code ignored;fs::remove(file,ignored);fs::remove(legacyFile,ignored);fs::remove(invalidFile,ignored);
+
+  // ---- E17 1A.2, spec 1A acceptance test 4: Save, Save As and demo ---------------------------
+  const auto saveAsFile=fs::temp_directory_path()/"cryo-window-startup-save-as.design.json";
+  const auto missingDir=fs::temp_directory_path()/"cryo-window-startup-missing-dir"/"nested";
+  std::error_code ignored;fs::remove(saveAsFile,ignored);fs::remove_all(missingDir.parent_path(),ignored);
+  {
+    cryo::app::AppState doc(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    cryostudio::WindowDocumentSession docSession;
+    check(cryostudio::openWindowDesign(doc,docSession,utf8(file),error)&&!doc.documentDirty(),
+          "test 4: an opened file reads clean");
+    const std::string firstBytes=read(file);
+    doc.setAmbient(305.0,std::nullopt);
+    check(doc.documentDirty(),"test 4: an ambient edit reads dirty");
+    check(cryostudio::saveWindowDesign(doc,docSession,utf8(saveAsFile),error)&&error.empty(),
+          "test 4: Save As to a second path succeeds");
+    check(read(file)==firstBytes,"test 4: Save As leaves the first file byte-unchanged");
+    check(docSession.activeDocumentPath&&*docSession.activeDocumentPath==utf8(fs::absolute(saveAsFile).lexically_normal()),
+          "test 4: after Save As the path is the second file");
+    check(!doc.documentDirty(),"test 4: a successful save marks the document saved");
+    check(nlohmann::json::parse(read(saveAsFile))["ambient"]["T"]==305.0,"test 4: the second file holds the edit");
+
+    doc.setAmbient(306.0,std::nullopt);
+    const auto pathBefore=docSession.activeDocumentPath;
+    check(!cryostudio::saveWindowDesign(doc,docSession,utf8(missingDir/"x.design.json"),error)&&!error.empty(),
+          "test 4: a save into a missing directory fails with an error");
+    check(doc.documentDirty(),"test 4: after the failed save the design stays dirty");
+    check(docSession.activeDocumentPath==pathBefore,"test 4: after the failed save the path is unchanged");
+    check(!fs::exists(missingDir),"test 4: the failed save creates no directory");
+  }
+  {
+    cryo::app::AppState doc(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    cryostudio::WindowDocumentSession docSession;
+    docSession.activeDocumentPath=utf8(saveAsFile);
+    doc.setAmbient(310.0,std::nullopt);
+    doc.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),std::string("sample"));
+    check(doc.ambient.T==310.0&&doc.plate.mesh!=nullptr&&doc.documentDirty(),"test 4: demo fixture has ambient 310 K and a plate mesh");
+    check(!cryostudio::openWindowDemo(doc,docSession,"__no_such_demo__",error)&&
+          error=="unknown demo id '__no_such_demo__'"&&doc.ambient.T==310.0&&doc.plate.mesh&&docSession.activeDocumentPath,
+          "test 4: an unknown demo id changes nothing");
+    check(cryostudio::openWindowDemo(doc,docSession,"r290-chiller-1kw",error)&&error.empty(),"test 4: openWindowDemo succeeds");
+    check(!docSession.activeDocumentPath.has_value(),"test 4: after the demo the path is empty");
+    check(!doc.documentDirty(),"test 4: after the demo the design is clean");
+    check(doc.ambient.T==298.15,"test 4: after the demo ambient.T is 298.15 K");
+    check(doc.plate.mesh==nullptr&&doc.plate.rawImport==nullptr,"test 4: after the demo plate.mesh is null");
+    check(!doc.nodes.empty()&&!doc.edges.empty(),"test 4: the demo graph is loaded");
+    cryo::app::AppState fresh(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+    fresh.setGraph(cryo::app::findDemo("r290-chiller-1kw")->nodes,cryo::app::findDemo("r290-chiller-1kw")->edges);
+    check(doc.serializeDesign()==fresh.serializeDesign(),"test 4: nothing of the previous design carries over");
+  }
+  fs::remove(file,ignored);fs::remove(legacyFile,ignored);fs::remove(invalidFile,ignored);fs::remove(saveAsFile,ignored);
   return failures?1:0;
 }

@@ -186,3 +186,27 @@ Mutation families in test 2 (each from a saved baseline, equality checked in bot
 Environment note, not a code defect: the first gate run reported `cryostudio::region_editor_model` failing ("the scan found the header's constants"). That test opens a header through `__FILE__`, and `gates.sh` sets `CCACHE_BASEDIR`, which makes ccache turn `__FILE__` into a path relative to the build directory, so the test could not find the header from ctest's working directory. The object had been rebuilt because `app_state.hpp` changed. Recompiling that one object with `CCACHE_DISABLE=1` made the test pass, and the gate was re-run clean. Any step that changes a header included by `region_editor_model_test` and builds through `gates.sh` on a cold cache can hit the same thing.
 
 Not executed here: nothing in this step is Windows-only; the new code has no `_WIN32` branch, and the cross build compiles it.
+
+### 1A.2 — Prompt, title, New, Save As, Exit, demo, lifecycle hooks (2026-11-17, branch `agent/e17/1a.2-save-prompt`, pull request opened by the orchestrator)
+
+Built on `agent/e17-e18-integration` at `c2294ce` in worktree `/home/jiachengliu/cryo-wt/lane1`, preset `dev-linux-gcc`.
+
+Change-table rows this step builds, worked out from the step text, the kickoff line and the spec's "Shell control flow", "Document lifecycle hooks" and "User interface" sections before any edit:
+
+| File | Part built in 1A.2 | Left for a later step |
+| --- | --- | --- |
+| `native/apps/cryostudio/document_session.hpp`, `.cpp` (add) | `PendingAction`, `DocumentEvent`, the three lifecycle hook lists, the prompt policy (deferred request, clean runs, modified prompts, Save / Don't Save / Cancel), the Save and Save As path with `afterDocumentSaved`, the title formatter | recent list (1A.3); autosave scheduler and writer, its writer-delay test hook, recovery scan and lock (1A.4) |
+| `native/apps/cryostudio/tests/document_session_test.cpp` (add) | policy, title and lifecycle hook cases (tests 6 and 7) | recent-list part of test 6 (1A.3); the autosave case of test 7 and test 8 (1A.4) |
+| `native/apps/cryostudio/window_startup.hpp`, `.cpp` | `saveWindowDesign` takes `AppState&` and calls `markDocumentSaved`; `openWindowDemo` | — |
+| `native/apps/cryostudio/window_staging.cpp` | `stageDemo` uses `openWindowDemo`; no rebase after the mesh import | — |
+| `native/apps/cryostudio/window_app.cpp` | File menu in the agreed order with the Open Recent and Export slots, shortcuts, deferred `PendingAction`, the prompt modal, title refresh, draft-pending check, hook registration (`flushWorkshopWrites` before; transient, viewport and view reset after), close interception, `--simulate-close-at` | Open Recent entries (1A.3); recovery modal, autosave tick and shutdown cleanup (1A.4); Export submenu contents (1C.5) |
+| `native/apps/cryostudio/gpu_window.hpp`, `.cpp` | `setTitle`, `cancelClose`, `requestClose` | — |
+| `native/apps/cryostudio/ui/chrome_state.hpp` | `onNewDesign`, `onSaveDesignAs`, `onOpenRecent`, `modified` | — |
+| `native/apps/cryostudio/ui/top_bar.cpp` | `Save*###save` label and width | — |
+| `native/apps/cryostudio/cli_options.hpp`, `.cpp`, `tests/cli_options_test.cpp` | `simulateCloseAt`, hidden `--simulate-close-at N` (requires `--frames`), its parse and rejection cases | `stateDir` and `--state-dir` (1A.3) |
+| `native/apps/cryostudio/tests/window_startup_test.cpp` | Save As, failed save and demo cases (test 4) | — |
+| `native/apps/cryostudio/tests/window_staging_test.cpp` | modified-at-start cases per startup source (test 5) | — |
+| `native/apps/cryostudio/window_lifecycle_e2e.cmake` | the simulated-close cases of test 9 | the recovery-scan case (1A.4) |
+| `native/apps/cryostudio/CMakeLists.txt` | `document_session.cpp` in `cryostudio`; `cryostudio_document_session_test` (labels `cpu;app`) | — |
+
+Not this step: the `native/libs/app` rows (1A.1, merged), `native/apps/cryostudio/README.md`, `CLAUDE.md`, `AGENTS.md`, `docs/PLAN-v2.md` and `docs/RELEASE-NOTES.md` (1A.6), and the four web rows (1A.5).
