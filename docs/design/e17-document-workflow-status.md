@@ -20,7 +20,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | Step | Scope | Tier | State | Verified evidence |
 | --- | --- | --- | --- | --- |
 | 1A.1 | α · Document key and newDesign in AppState | [S] | MERGED (PR #90) | `app::document_revision` passes (tests 1, 2 and 3 plus 22 mutation rows, each `documentDirty() == (serializeDesign() != baseline bytes)`); native battery 243 of 244 pass, `plate::adaptive_channels` the one baseline exception; wincross passes. `gates:web` not run (no web file changed). |
-| 1A.2 | α · Prompt, title, New, Save As, Exit, demo, lifecycle hooks | [O] | IN REVIEW | `cryostudio::document_session` (tests 6 and 7 without the recent-list and autosave parts), `cryostudio::window_startup` (4), `cryostudio::window_staging` (5), `cryostudio::cli_options` and the two close cases of `gpu::window_lifecycle` (9) pass; native gate 247 of 247; wincross PASSED (re-run after the review fixes in `4b1912c`). Recovery case of 9, recent list and autosave are 1A.3 and 1A.4. |
+| 1A.2 | α · Prompt, title, New, Save As, Exit, demo, lifecycle hooks | [O] | MERGED (PR #91) | `cryostudio::document_session` (tests 6 and 7 without the recent-list and autosave parts), `cryostudio::window_startup` (4), `cryostudio::window_staging` (5), `cryostudio::cli_options` and the two close cases of `gpu::window_lifecycle` (9) pass; native gate 247 of 247; wincross PASSED (re-run after the review fixes in `4b1912c`). Recovery case of 9, recent list and autosave are 1A.3 and 1A.4. |
 | 1A.3 | α · Recent files and state dir | [S] | NOT STARTED | — |
 | 1A.4 | α · Autosave and recovery | [O] | NOT STARTED | — |
 | 1A.5 | α · Web minimum | [S] | NOT STARTED | — |
@@ -46,7 +46,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | P1 | Platform · Curved-section crossing orientation (fixes `plate::adaptive_channels`) | [O] | MERGED (PR #86) | Crossed edges oriented by axial coordinate, and a point-error term added to the convexity tolerance. `plate::adaptive_channels` passes with 3 new swept-duct cases and an L-section refusal case; native gate 243 of 243 with no exception; wincross PASSED. Windows battery still to run (see the P1 entry below). |
 | P2 | Platform · `long double` and epsilon audit | [O] | NOT STARTED | — |
 | P3 | Platform · Linux build and gate documentation | [S] | NOT STARTED | — |
-| P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | IN REVIEW | `cmake --preset check-mingw-cross` and `cmake --build --preset check-mingw-cross -j 8` build the whole tree (779 of 779 steps, rc 0) with no source change; `dev-linux-gcc` still configures; native gate 246 of 246; wincross PASSED. Compile-only: nothing executed, GCC 13 not 16.1, no MSVC. |
+| P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | MERGED (PR #92) | `cmake --preset check-mingw-cross` and `cmake --build --preset check-mingw-cross -j 8` build the whole tree (779 of 779 steps, rc 0) with no source change; `dev-linux-gcc` still configures; native gate 246 of 246; wincross PASSED. Compile-only: nothing executed, GCC 13 not 16.1, no MSVC. |
 
 1D.6's run-through is the owner's and the named tester's. An agent fixes the guide from the tester's report, and no agent marks the run-through done.
 
