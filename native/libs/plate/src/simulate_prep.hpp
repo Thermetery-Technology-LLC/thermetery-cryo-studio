@@ -30,6 +30,7 @@
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed (E7α bath interior cavity)
 #include "cryo/plate/contact_materials.hpp"  // ContactLayer, contactLayerResistance (E13/P1 TIM)
 #include "cryo/plate/heat_region.hpp"     // E14/M1 (D-E14-3): partitionBodyRegions
+#include "cryo/plate/thin_features.hpp"   // E18/2C: measureThinFeatures, uniformThinFeatureWarnings
 #include "cryo/plate/voxelize.hpp"        // voxelize, VoxelGrid, IHS helpers
 #include "cryo/types.hpp"
 #include "faces.hpp"    // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, ...}
@@ -519,6 +520,15 @@ inline PreparedPlate preparePlate(
   if (!vox.ok) {
     p.refusal = emptyResult(vox.error, std::move(warnings));
     return p;
+  }
+  // E18 / spec 2C (D-E18-4): thin-feature check. Measure the plate mesh itself (grid-independent)
+  // and classify against the grid this solve just built, BEFORE the NO_SOLID_VOXELS guard so a
+  // plate thinner than one voxel refuses with THIN_FEATURE_LOST beside it. Warning/Info only, once
+  // per code; temperatures and every numeric result field are untouched.
+  {
+    const ThinFeatureMeasurement thin = measureThinFeatures(input.mesh);
+    for (auto& w : uniformThinFeatureWarnings(input, thin, classifyThinFeatures(thin, vox.grid)))
+      warnings.push_back(std::move(w));
   }
   if (vox.solidCount == 0) {
     warnings.push_back(W("NO_SOLID_VOXELS", WarningSeverity::Critical, "No solid voxels."));

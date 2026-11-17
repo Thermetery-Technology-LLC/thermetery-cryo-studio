@@ -462,13 +462,27 @@ std::string WarningSetReport::describe() const {
   return os.str();
 }
 
+// E18 / spec 2C (recorded deviation of the retired parity gate): the native-only thin-feature
+// check adds THIN_FEATURE_* warnings that the web engine, and so every web-authored golden, never
+// emits. An ACTUAL entry whose code starts with THIN_FEATURE_ is dropped when the expected side
+// holds no entry with that code (at any severity), and nothing else is filtered: every other extra
+// still fails, and a thin code the expected side does list is compared like any other (so it is
+// still reported missing, or extra beyond the expected count). 2D's web tie-back reuses this same
+// comparison and adds no filter of its own.
 WarningSetReport compareWarningSets(
     const std::vector<std::pair<std::string, std::string>>& expected,
     const std::vector<std::pair<std::string, std::string>>& actual) {
   WarningSetReport rep;
   std::map<std::string, int> counts;
-  for (const auto& p : expected) counts[pairKey(p)] += 1;
-  for (const auto& p : actual) counts[pairKey(p)] -= 1;
+  std::set<std::string> expectedCodes;
+  for (const auto& p : expected) {
+    counts[pairKey(p)] += 1;
+    expectedCodes.insert(p.first);
+  }
+  for (const auto& p : actual) {
+    if (p.first.rfind("THIN_FEATURE_", 0) == 0 && expectedCodes.count(p.first) == 0) continue;
+    counts[pairKey(p)] -= 1;
+  }
   // Deterministic order: std::map iterates keys sorted.
   for (const auto& [key, n] : counts) {
     if (n > 0) {
