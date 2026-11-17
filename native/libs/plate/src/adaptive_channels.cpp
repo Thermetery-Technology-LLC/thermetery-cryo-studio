@@ -1,5 +1,7 @@
 #include "cryo/plate/adaptive_channels.hpp"
 
+#include "double_double.hpp"
+
 #include "cryo/plate/channels/flowSplit.hpp"
 #include "cryo/plate/channels/hField.hpp"
 #include "cryo/plate/channels/label.hpp"
@@ -29,6 +31,10 @@ namespace cryo::plate {
 namespace {
 using Box=conduction::adaptive::Box;
 using Face=conduction::adaptive::Face;
+// CAD shell volumes and curved-channel sections are evaluated in portable
+// double-double, never long double, so they are bit-identical on every
+// platform (E17 P2, D-E17-12, docs/design/e17-long-double-audit.md).
+using Real=detail::DoubleDouble;
 constexpr size_t maxChannels=128,maxSegments=2'000'000,maxPartitionCells=1'000'000;
 struct Refusal {AdaptiveChannelStatus status;std::string message;};
 [[noreturn]] void reject(AdaptiveChannelStatus status,const char* message){throw Refusal{status,message};}
@@ -77,12 +83,12 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
   for(const auto& [edge,list]:edgeTriangles){(void)edge;if(list.size()!=2){for(size_t t:list)closed[t]=0;}else{adjacent[list[0]].push_back(list[1]);adjacent[list[1]].push_back(list[0]);}}
   std::vector<CadShell> matches;
   for(size_t start=0;start<triangles.size();++start)if(!visited[start]) {
-    CadShell shell;std::vector<size_t> stack{start};bool manifold=true;long double signedVolume=0;
+    CadShell shell;std::vector<size_t> stack{start};bool manifold=true;Real signedVolume=0;
     bool first=true;
     while(!stack.empty()){checkpoint(cancel);const size_t t=stack.back();stack.pop_back();if(visited[t])continue;visited[t]=1;manifold=manifold&&closed[t];shell.triangles.push_back(triangles[t]);
       auto a=vertices[triangles[t][0]],b=vertices[triangles[t][1]],c=vertices[triangles[t][2]];
       for(size_t d=0;d<3;++d){a[d]-=origin[d];b[d]-=origin[d];c[d]-=origin[d];}
-      signedVolume+=(static_cast<long double>(a[0])*(static_cast<long double>(b[1])*c[2]-static_cast<long double>(b[2])*c[1])+static_cast<long double>(a[1])*(static_cast<long double>(b[2])*c[0]-static_cast<long double>(b[0])*c[2])+static_cast<long double>(a[2])*(static_cast<long double>(b[0])*c[1]-static_cast<long double>(b[1])*c[0]))/6;
+      signedVolume+=(static_cast<Real>(a[0])*(static_cast<Real>(b[1])*c[2]-static_cast<Real>(b[2])*c[1])+static_cast<Real>(a[1])*(static_cast<Real>(b[2])*c[0]-static_cast<Real>(b[0])*c[2])+static_cast<Real>(a[2])*(static_cast<Real>(b[0])*c[1]-static_cast<Real>(b[1])*c[0]))/6;
       for(size_t v:triangles[t]){if(first){shell.bounds.min=shell.bounds.max=vertices[v];first=false;}else for(size_t d=0;d<3;++d){shell.bounds.min[d]=std::min(shell.bounds.min[d],vertices[v][d]);shell.bounds.max[d]=std::max(shell.bounds.max[d],vertices[v][d]);}}
       for(size_t next:adjacent[t])if(!visited[next])stack.push_back(next);
     }
@@ -107,8 +113,8 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
   }
   size_t triangleQueries=0;
   const auto sectionAt=[&](double coordinate)->Section {
-    std::map<std::pair<size_t,size_t>,size_t> crossing;std::vector<std::array<long double,2>> points;
-    std::vector<std::vector<size_t>> links;long double pointScale=0; // max |u|,|v| over endpoints of crossed edges
+    std::map<std::pair<size_t,size_t>,size_t> crossing;std::vector<std::array<Real,2>> points;
+    std::vector<std::vector<size_t>> links;Real pointScale=0; // max |u|,|v| over endpoints of crossed edges
     // Avoid an exact vertex section while keeping displacement at one double ULP.
     for(const auto& tri:shell.triangles)for(size_t id:tri)if(vertices[id][axis]==coordinate)coordinate=std::nextafter(coordinate,shell.bounds.max[axis]);
     for(const auto& tri:shell.triangles) {
@@ -120,7 +126,7 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
         // crossing is interpolated from endpoint a, so edges whose endpoint
         // coordinates coincide (the rungs and diagonals of one ruled wall
         // quad) evaluate the identical expression and give bit-identical
-        // points in any long double format. Ordering by id alone interpolated
+        // points. Ordering by id alone interpolated
         // some of them from the opposite end: equal in exact arithmetic, one
         // ulp apart after rounding, which the turn test below read as a real
         // concave corner (aarch64 binary128 failed plate::adaptive_channels;
@@ -132,10 +138,10 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
         if(!((xa<coordinate&&xb>coordinate)||(xb<coordinate&&xa>coordinate)))continue;
         const auto key=std::pair{a,b};auto it=crossing.find(key);
         if(it==crossing.end()) {
-          const long double fraction=(static_cast<long double>(coordinate)-xa)/(static_cast<long double>(xb)-xa);
-          const std::array<long double,2> p{vertices[a][u]+fraction*(static_cast<long double>(vertices[b][u])-vertices[a][u]),vertices[a][v]+fraction*(static_cast<long double>(vertices[b][v])-vertices[a][v])};
-          pointScale=std::max({pointScale,std::abs(static_cast<long double>(vertices[a][u])),std::abs(static_cast<long double>(vertices[b][u])),
-                               std::abs(static_cast<long double>(vertices[a][v])),std::abs(static_cast<long double>(vertices[b][v]))});
+          const Real fraction=(static_cast<Real>(coordinate)-xa)/(static_cast<Real>(xb)-xa);
+          const std::array<Real,2> p{vertices[a][u]+fraction*(static_cast<Real>(vertices[b][u])-vertices[a][u]),vertices[a][v]+fraction*(static_cast<Real>(vertices[b][v])-vertices[a][v])};
+          pointScale=std::max({pointScale,detail::abs(static_cast<Real>(vertices[a][u])),detail::abs(static_cast<Real>(vertices[b][u])),
+                               detail::abs(static_cast<Real>(vertices[a][v])),detail::abs(static_cast<Real>(vertices[b][v]))});
           const size_t id=points.size();points.push_back(p);links.emplace_back();it=crossing.emplace(key,id).first;
         }
         cut.push_back(it->second);
@@ -149,29 +155,31 @@ void curvedCenterline(AdaptiveChannelGeometry& channel,const TriangleMesh& mesh,
     std::vector<size_t> loop;size_t current=0,previous=std::numeric_limits<size_t>::max();
     do {if(loop.size()>=points.size())reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel section contour repeats before closing.");loop.push_back(current);const auto& list=links[current];const size_t next=list[0]==previous?list[1]:list[0];previous=current;current=next;}while(current!=0);
     if(loop.size()!=points.size())reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel forks or contains multiple section contours.");
-    long double twiceArea=0,cx=0,cy=0,turnSign=0;
-    for(size_t i=0;i<loop.size();++i){const auto& a=points[loop[i]];const auto& b=points[loop[(i+1)%loop.size()]];const auto& c=points[loop[(i+2)%loop.size()]];const long double cross=a[0]*b[1]-b[0]*a[1];twiceArea+=cross;cx+=(a[0]+b[0])*cross;cy+=(a[1]+b[1])*cross;
-      const long double turn=(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);
-      const long double roundoff=512*std::numeric_limits<long double>::epsilon()*(std::abs((b[0]-a[0])*(c[1]-b[1]))+std::abs((b[1]-a[1])*(c[0]-b[0])));
+    Real twiceArea=0,cx=0,cy=0,turnSign=0;
+    for(size_t i=0;i<loop.size();++i){const auto& a=points[loop[i]];const auto& b=points[loop[(i+1)%loop.size()]];const auto& c=points[loop[(i+2)%loop.size()]];const Real cross=a[0]*b[1]-b[0]*a[1];twiceArea+=cross;cx+=(a[0]+b[0])*cross;cy+=(a[1]+b[1])*cross;
+      const Real turn=(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);
+      const Real roundoff=512*Real::relativeError*(detail::abs((b[0]-a[0])*(c[1]-b[1]))+detail::abs((b[1]-a[1])*(c[0]-b[0])));
       // roundoff covers rounding inside the turn only; pointError covers the
-      // error already in the points. Each coordinate p=pa+f*(pb-pa) takes six
-      // roundings (pb-pa, coordinate-xa, xb-xa, the quotient, the product, the
-      // sum), so |p'-p| <= eps*(|p|+5|f*(pb-pa)|) <= 11*eps*S to first order,
-      // with S=pointScale (|p|<=S, |pb-pa|<=2S). Moving a, b and c by at most d
-      // per coordinate moves the exact turn by at most 2d*(|b-a|_1+|c-b|_1)+8d^2,
-      // i.e. 22*eps*S*(|b-a|_1+|c-b|_1). 64 leaves about 3x margin. This matters
-      // where orientation alone cannot make collinear points bit-identical: a
-      // tilted but exactly coplanar wall measured up to 0.48*eps*S*(...) and was
-      // refused with binary128, x87 and double alike. A real reflex corner turns
-      // by about the product of its two section edges (2.5e-7 to 5.6e-7 m^2 in
-      // L-shaped ducts with 1 to 1.5 mm arms): over 1e30 times roundoff+pointError
-      // with binary128, 1e15 with x87 and 1e12 with double, so real concavity is
-      // still refused.
-      const long double pointError=64*std::numeric_limits<long double>::epsilon()*pointScale*
-        (std::abs(b[0]-a[0])+std::abs(b[1]-a[1])+std::abs(c[0]-b[0])+std::abs(c[1]-b[1]));
-      if(std::abs(turn)>roundoff+pointError){if(turnSign!=0 && turn*turnSign<0)reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel section is nonconvex; branch/pocket topology is unqualified.");turnSign=turn;}}
+      // error already in the points. eps=Real::relativeError bounds the
+      // relative error of one DoubleDouble operation. Each coordinate
+      // p=pa+f*(pb-pa) takes six roundings (pb-pa, coordinate-xa, xb-xa, the
+      // quotient, the product, the sum), so |p'-p| <= eps*(|p|+5|f*(pb-pa)|)
+      // <= 11*eps*S to first order, with S=pointScale (|p|<=S, |pb-pa|<=2S).
+      // Moving a, b and c by at most d per coordinate moves the exact turn by
+      // at most 2d*(|b-a|_1+|c-b|_1)+8d^2, i.e. 22*eps*S*(|b-a|_1+|c-b|_1). 64
+      // leaves about 3x margin. This matters where orientation alone cannot
+      // make collinear points bit-identical: a tilted but exactly coplanar wall
+      // measured up to 0.034*eps*S*(...) in DoubleDouble on the repo's swept
+      // ducts (P1 measured up to 0.48 in binary128 and double over 60 diamond
+      // variants) and was refused until the term was added. A real reflex corner turns by about the product of its two
+      // section edges (2.5e-7 to 5.6e-7 m^2 in L-shaped ducts with 1 to 1.5 mm
+      // arms): over 1e27 times roundoff+pointError, so real concavity is still
+      // refused. Both constants are the same on every platform (E17 P2).
+      const Real pointError=64*Real::relativeError*pointScale*
+        (detail::abs(b[0]-a[0])+detail::abs(b[1]-a[1])+detail::abs(c[0]-b[0])+detail::abs(c[1]-b[1]));
+      if(detail::abs(turn)>roundoff+pointError){if(turnSign!=0 && turn*turnSign<0)reject(AdaptiveChannelStatus::UnsupportedTopology,"Curved channel section is nonconvex; branch/pocket topology is unqualified.");turnSign=turn;}}
     if(twiceArea==0)reject(AdaptiveChannelStatus::UnsupportedTopology,"Zero-area curved channel section.");
-    Section out;out.center[axis]=coordinate;out.center[u]=static_cast<double>(cx/(3*twiceArea));out.center[v]=static_cast<double>(cy/(3*twiceArea));out.area=static_cast<double>(std::abs(twiceArea)*0.5);return out;
+    Section out;out.center[axis]=coordinate;out.center[u]=static_cast<double>(cx/(3*twiceArea));out.center[v]=static_cast<double>(cy/(3*twiceArea));out.area=static_cast<double>(detail::abs(twiceArea)*0.5);return out;
   };
   // Topology cannot change between consecutive triangle-vertex axial events;
   // inspect every event interval, not only a few regularly spaced samples.

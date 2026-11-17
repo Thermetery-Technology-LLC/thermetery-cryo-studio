@@ -71,7 +71,10 @@ struct AdaptiveTransientFrameIdentity {
 
 struct AdaptivePlateField {
   int version{1};
-  std::string algorithmVersion{"adaptive-hmm-0.1.0"};
+  // 0.1.1 (E17 P1 + P2): curved-section convexity tolerance and crossing
+  // orientation; geometry, curved sections and mesh refinement no longer use
+  // long double, so acceptance and published values match on every platform.
+  std::string algorithmVersion{"adaptive-hmm-0.1.1"};
   std::string executionBackend{"cpu"}; // actual adaptive operator, independent of a legacy backend request
   std::optional<std::string> executionDevice;
   std::optional<std::string> executionFallbackReason;

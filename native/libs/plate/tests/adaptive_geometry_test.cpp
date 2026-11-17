@@ -2,6 +2,7 @@
 #include "cryo/plate/adaptive_geometry.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/voxelize.hpp"
+#include "double_double.hpp"
 
 #include <algorithm>
 #include <array>
@@ -285,6 +286,58 @@ int main() {
     check(domain.max[0]-domain.min[0]==domain.max[1]-domain.min[1] &&
           domain.max[0]-domain.min[0]==domain.max[2]-domain.min[2],"padded Cartesian root is cubic");
     check(threeLayers.cadBounds.max[2]<domain.max[2],"domain padding is recorded separately from actual CAD bounds");
+  }
+  // E17 P2 (D-E17-12): the predicates no longer run in long double. A
+  // Waterblock rotated by a few milliradians prepared with binary128 (Linux
+  // aarch64) and was refused as self-intersecting with x87 (Windows w64devkit)
+  // and double (MSVC): at a vertex shared by two non-coplanar triangles the
+  // crossing parameter t is exactly 0, binary128 computed it exactly, and x87 or
+  // double rounding exceeded the 4*eps excuse for the shared vertex. A rotated
+  // faceted cylinder is likewise a valid solid; it may refuse for resolution,
+  // never as self-intersecting.
+  const auto rotated=[](const cryo::TriangleMesh& mesh,double ax,double ay,double az) {
+    cryo::TriangleMesh out=mesh;
+    for(size_t i=0;i<mesh.positions.size();i+=3) {
+      double x=mesh.positions[i],y=mesh.positions[i+1],z=mesh.positions[i+2];
+      double x1=x*std::cos(az)-y*std::sin(az),y1=x*std::sin(az)+y*std::cos(az);x=x1;y=y1;
+      double z1=z*std::cos(ay)-x*std::sin(ay);x1=z*std::sin(ay)+x*std::cos(ay);x=x1;z=z1;
+      y1=y*std::cos(ax)-z*std::sin(ax);z1=y*std::sin(ax)+z*std::cos(ax);y=y1;z=z1;
+      out.positions[i]=static_cast<float>(x);out.positions[i+1]=static_cast<float>(y);out.positions[i+2]=static_cast<float>(z);
+    }
+    return out;
+  };
+  auto rotatedPolicy=policy(0.001);rotatedPolicy.maxCellSize=0.008;rotatedPolicy.maxCells=400000;
+  const auto tilted=prepareAdaptiveGeometry(rotated(water,1e-3,2e-3,3e-3),rotatedPolicy);
+  check(tilted.ok(),"Waterblock rotated by a few milliradians prepares on every platform (no long double predicate)");
+  if(!tilted.ok() && !tilted.diagnostics.empty())std::cerr<<"rotated Waterblock: "<<tilted.diagnostics[0].message<<'\n';
+  if(tilted.ok() && preparedWater.ok())check(tilted.solidComponents==preparedWater.solidComponents && tilted.enclosedVoidComponents==preparedWater.enclosedVoidComponents &&
+                                            tilted.ownerEulerCharacteristic==preparedWater.ownerEulerCharacteristic,"rotated Waterblock keeps the axis-aligned topology");
+  cryo::TriangleMesh smallCylinder=cylinder(24);
+  for(size_t p=0;p<smallCylinder.positions.size();++p)smallCylinder.positions[p]*=p%3==2?0.006f:0.004f;
+  auto cylinderPolicy=policy(0.0005);cylinderPolicy.maxCellSize=0.004;cylinderPolicy.maxCells=400000;
+  const auto tiltedCylinder=prepareAdaptiveGeometry(rotated(smallCylinder,0.2,0.1,0.7),cylinderPolicy);
+  check(tiltedCylinder.ok() || (!tiltedCylinder.diagnostics.empty() &&
+        tiltedCylinder.diagnostics[0].code!=GeometryDiagnosticCode::SelfIntersection && tiltedCylinder.status!=GeometryStatus::Invalid),
+        "rotated faceted cylinder is never reported as self-intersecting");
+  if(!tiltedCylinder.ok() && !tiltedCylinder.diagnostics.empty())std::cout<<"rotated cylinder: "<<tiltedCylinder.diagnostics[0].message<<'\n';
+  {
+    // DoubleDouble, the predicates' arithmetic: properties that do not depend
+    // on any wider type. Its measured error against a 400-bit reference is in
+    // docs/design/e17-long-double-audit.md.
+    using detail::DoubleDouble;
+    const DoubleDouble one(1),tiny(std::ldexp(1.0,-80));
+    check(static_cast<double>(((one+tiny)-one)/tiny)==1,"double-double keeps 2^-80 beside 1 exactly");
+    const DoubleDouble third=one/3,root=detail::sqrt(DoubleDouble(2));
+    check(detail::abs(third*3-one)<=2*DoubleDouble::relativeError && detail::abs(root*root-2)<=8*DoubleDouble::relativeError,
+          "double-double division and square root stay within the documented relative error");
+    // (1+2^-30)^2 = 1 + 2^-29 + 2^-60: exact as a double-double, not as a double.
+    const DoubleDouble square=DoubleDouble(1+std::ldexp(1.0,-30))*(1+std::ldexp(1.0,-30));
+    check(square.hi==1+std::ldexp(1.0,-29) && square.lo==std::ldexp(1.0,-60),"double-double products of two doubles are exact");
+    check(std::signbit(static_cast<double>(DoubleDouble(-0.0)*DoubleDouble(5))) && !std::signbit(static_cast<double>(DoubleDouble(3)-DoubleDouble(3))) &&
+          std::signbit(static_cast<double>(DoubleDouble(-0.0)+DoubleDouble(-0.0))) && !std::signbit(static_cast<double>(detail::abs(DoubleDouble(-0.0)))),
+          "double-double zero signs follow IEEE double");
+    check(!detail::isfinite(DoubleDouble::infinity()) && DoubleDouble(1e300)<DoubleDouble::infinity() &&
+          std::min(DoubleDouble::infinity(),DoubleDouble(2))==DoubleDouble(2),"infinity sentinel compares as IEEE");
   }
   auto invalid=box;invalid.positions.resize(invalid.positions.size()-9);
   failed(prepareAdaptiveGeometry(invalid,policy()),GeometryStatus::Invalid);

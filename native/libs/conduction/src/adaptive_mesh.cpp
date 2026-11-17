@@ -1,8 +1,10 @@
 #include "cryo/adaptive_mesh.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -47,18 +49,46 @@ double endpointUlp(double value) {
   if(!std::isfinite(next))next=std::nextafter(value,0.0);
   return std::abs(next-value);
 }
+// Sign of the exact sum of a few doubles: Shewchuk's grow-expansion with
+// zero elimination keeps a nonoverlapping expansion of increasing magnitude
+// (every TwoSum is error-free), so its largest nonzero component carries the
+// sign. Plain IEEE double operations only: the same answer on every platform.
+// Exact unless a term underflows, which domain coordinates in metres never do.
+int exactSumSign(std::initializer_list<double> terms) {
+  std::array<double,8> expansion{};size_t size=0;
+  for(double q:terms) {
+    size_t kept=0;
+    for(size_t i=0;i<size;++i) {
+      const double x=expansion[i],s=q+x,bb=s-q,error=(q-(s-bb))+(x-bb);
+      if(error!=0)expansion[kept++]=error;
+      q=s;
+    }
+    expansion[kept++]=q;size=kept;
+  }
+  for(size_t i=size;i-->0;)if(expansion[i]!=0)return expansion[i]>0?1:-1;
+  return 0;
+}
 bool exceedsTarget(const Box& domain,uint32_t level,double target) {
   // Resolution decisions use the logical dyadic edge, never a subtraction of
   // individually reconstructed world faces. Endpoint rounding also contributes
   // at most their ULPs, scaled to this level. This prevents translated decimal
   // targets gaining a full extra level due only to representational roundoff.
   // Physical cell volumes/faces are still independently validated before publish.
+  //
+  // The test is edge > target + coordinateRoundoff + 8*eps*edge with
+  // edge = (max-min)*2^-level and coordinateRoundoff = (ulp(min)+ulp(max))*2^-level,
+  // decided EXACTLY (E17 P2, D-E17-12). It used to be evaluated in long double,
+  // whose width differs by platform (x87, binary128, double), so a target within
+  // about 1e-16 relative of the threshold refined one level more on one platform
+  // than on another. Scaled by 2^level (exact) and with 8*eps = 2^-49, the test
+  // is the sign of a sum of seven doubles, all exact: max - min - max*2^-49
+  // + min*2^-49 - target*2^level - ulp(min) - ulp(max) > 0.
+  constexpr double arithmeticRoundoff=8*std::numeric_limits<double>::epsilon();
+  static_assert(arithmeticRoundoff==0x1p-49);
   for(size_t d=0;d<3;++d) {
-    const long double edge=std::ldexp(static_cast<long double>(domain.max[d])-domain.min[d],-static_cast<int>(level));
-    const long double coordinateRoundoff=std::ldexp(static_cast<long double>(endpointUlp(domain.min[d]))+
-        endpointUlp(domain.max[d]),-static_cast<int>(level));
-    const long double arithmeticRoundoff=8*std::numeric_limits<double>::epsilon()*edge;
-    if(edge>static_cast<long double>(target)+coordinateRoundoff+arithmeticRoundoff)return true;
+    const double lo=domain.min[d],hi=domain.max[d];
+    if(exactSumSign({hi,-lo,-std::ldexp(hi,-49),std::ldexp(lo,-49),-std::ldexp(target,static_cast<int>(level)),
+                     -endpointUlp(lo),-endpointUlp(hi)})>0)return true;
   }
   return false;
 }
