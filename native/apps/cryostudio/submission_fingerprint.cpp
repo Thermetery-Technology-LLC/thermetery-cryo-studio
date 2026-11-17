@@ -32,7 +32,9 @@ void hashMeshBuffers(Fnv1a64& h, const cryo::PlateSimInput& input) {
 }
 
 std::string finish(Fnv1a64& h, const nlohmann::json& envelope) {
-  h.update(envelope.dump());
+  // The replace handler keeps a label with invalid UTF-8 from throwing at admission, after AppState
+  // has claimed the engine job; for valid UTF-8 the bytes equal the default strict dump().
+  h.update(envelope.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
   return "fnv1a64:" + h.hex();
 }
 
@@ -48,7 +50,8 @@ std::string submissionFingerprint(const cryo::PlateSimInput& input,
   envelope["kind"] = "plate";
   envelope["input"] = canonicalPlateInputJson(input, MeshEncoding::Omit);
   if (coolantFluid.has_value()) {
-    envelope["coolantFluid"] = nlohmann::json::parse(cryo::coolantFluidSpecToOjson(*coolantFluid).dump());
+    envelope["coolantFluid"] = nlohmann::json::parse(cryo::coolantFluidSpecToOjson(*coolantFluid).dump(
+        -1, ' ', false, nlohmann::ordered_json::error_handler_t::replace));
   }
   if (coupledCycleSpec.has_value()) envelope["coupledCycleSpec"] = nlohmann::json(*coupledCycleSpec);
   if (commandedChargeKg.has_value()) envelope["commandedChargeKg"] = *commandedChargeKg;

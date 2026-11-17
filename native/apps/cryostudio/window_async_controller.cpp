@@ -4,6 +4,7 @@
 #include "window_async_controller.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <utility>
 
 #include "submission_fingerprint.hpp"
@@ -253,8 +254,12 @@ void WindowAsyncController::admitUserRun(const cryo::app::EngineJobToken& token,
   // A new admission supersedes any older non-sweep pending entry of the same JOB kind (plate and
   // loop share EngineJobKind::Plate). An entry whose completion the current advance() call is
   // consuming stays until that call settles it. The token itself is replaced, never duplicated.
+  // A sweep-owned entry is never touched here: 2E must draw sweep tokens that AppState never mints.
+  assert(std::none_of(pending_.begin(), pending_.end(),
+                      [&](const RunLedgerEntry& e) { return e.sweep && e.token == token; }) &&
+         "a user admission reused a sweep-owned token");
   std::erase_if(pending_, [&](const RunLedgerEntry& e) {
-    if (e.token == token) return true;
+    if (e.token == token) return !e.sweep;
     if (e.sweep || e.token.kind != token.kind) return false;
     return std::find(consuming_.begin(), consuming_.end(), e.token) == consuming_.end();
   });
