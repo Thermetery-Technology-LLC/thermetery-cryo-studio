@@ -4977,6 +4977,266 @@ void centredImportPortsResolve() {
         "centred import: Uniform solve feeds the channel (no CHANNEL_PORT_* fallback)", codes);
 }
 
+// E18 2B.2 (spec 2B acceptance test 6(b)): ports are plate-local, so when tagging or hiding a
+// component moves the plate's bbox minimum, carryPortsWithDatum shifts them by the same amount and
+// each keeps its world position: port + plate bbox minimum is unchanged.
+std::array<double, 3> portAnchor(const std::optional<PortRegion>& port) {
+  if (!port) return {std::nan(""), std::nan(""), std::nan("")};
+  if (const auto* box = std::get_if<PortBox>(&*port)) return box->min;
+  return std::get<PortSphere>(*port).center;
+}
+
+std::array<double, 3> plateSolveMin(const AppState& s) {
+  const std::optional<PlateSimInput> in = s.plateInput();
+  if (!in || in->mesh.positions.empty()) return {std::nan(""), std::nan(""), std::nan("")};
+  return cryo::plate::meshBounds(in->mesh).min;
+}
+
+bool worldUnchanged(const std::array<double, 3>& before, const std::array<double, 3>& min,
+                    const std::array<double, 3>& port, double tol) {
+  for (std::size_t a = 0; a < 3; ++a)
+    if (!(std::abs(min[a] + port[a] - before[a]) <= tol)) return false;
+  return true;
+}
+
+void portsFollowTheDatum() {
+  AppState s;
+  SourceBodySpec die;
+  die.id = "die"; die.power = 50;
+  s.plate.sourceBodies = {die};
+  // Component 0 is the 60 x 40 x 8 mm plate, component 1 a die below it that also overhangs the
+  // plate's -x and -y sides (so tagging it moves the minimum on all three axes), component 2 a
+  // bracket beside the plate's -x side (hidden from the Geometry card below).
+  s.importPlateMesh(std::make_shared<TriangleMesh>(concatTwo(
+                        concatTwo(testBox(0, 0, 0, .06, .04, .008),
+                                  testBox(-.005, -.004, -.002, .015, .012, 0)),
+                        testBox(-.012, .01, .001, -.002, .03, .006))),
+                    "plate-die-bracket.stl");
+  check(s.plate.bodies.size() == 3, "ports datum: three components imported", std::to_string(s.plate.bodies.size()));
+  if (s.plate.bodies.size() != 3) return;
+  s.plate.channels.enabled = true;
+  s.plate.channels.inlet = PortRegion{PortBox{{0.002, 0.015, 0.002}, {0.006, 0.025, 0.006}}};
+  s.plate.channels.outlet = PortRegion{PortSphere{{0.055, 0.02, 0.004}, 0.002}};
+  const PortRegion outletBefore = *s.plate.channels.outlet;
+  s.markPlateInputChanged();
+  const std::array<double, 3> min0 = plateSolveMin(s);
+  check(min0[0] == static_cast<double>(-.012f) && min0[1] == static_cast<double>(-.004f) &&
+            min0[2] == static_cast<double>(-.002f),
+        "ports datum: untagged, the plate minimum is the die's and bracket's corner");
+  std::array<double, 3> inletWorld{}, outletWorld{};
+  for (std::size_t a = 0; a < 3; ++a) {
+    inletWorld[a] = min0[a] + portAnchor(s.plate.channels.inlet)[a];
+    outletWorld[a] = min0[a] + portAnchor(s.plate.channels.outlet)[a];
+  }
+  const double inletWidth = std::get<PortBox>(*s.plate.channels.inlet).max[0] -
+                            std::get<PortBox>(*s.plate.channels.inlet).min[0];
+
+  // Tag the die: it leaves the plate, whose minimum rises 2 mm in z and moves +4 mm in y; x stays
+  // at the bracket's -12 mm.
+  s.markDocumentSaved();
+  tagSourceBodyComponent(s, 0, 1);
+  const std::array<double, 3> min1 = plateSolveMin(s);
+  check(min1[0] == min0[0] && min1[1] == 0.0 && min1[2] == 0.0,
+        "ports datum: tagging the die moves the plate minimum in y and z");
+  check(worldUnchanged(inletWorld, min1, portAnchor(s.plate.channels.inlet), 1e-12) &&
+            worldUnchanged(outletWorld, min1, portAnchor(s.plate.channels.outlet), 1e-12),
+        "ports datum (6b): tagging the die leaves port + plate bbox minimum unchanged to 1e-12 m");
+  check(std::abs(std::get<PortBox>(*s.plate.channels.inlet).max[0] -
+                 std::get<PortBox>(*s.plate.channels.inlet).min[0] - inletWidth) < 1e-15 &&
+            std::get<PortSphere>(*s.plate.channels.outlet).radius == 0.002,
+        "ports datum: a carry moves a port and never resizes it");
+  check(s.documentDirty(), "ports datum: a carried port is a saved-value change (document dirty)");
+  {
+    // Isolate the port: a saved state whose only change is a carried port (the hidden list that
+    // would move the datum is passed but never stored) still reads dirty.
+    // The ports are put back afterwards, so the walk below starts from the same state.
+    const auto savedChannels = s.plate.channels;
+    s.markDocumentSaved();
+    const auto inletBefore = portAnchor(s.plate.channels.inlet);
+    carryPortsWithDatum(s, s.plate.sourceBodies, std::vector<int>{2});
+    check(portAnchor(s.plate.channels.inlet) != inletBefore && s.plate.meshImport.hiddenBodies.empty() &&
+              s.documentDirty(),
+          "ports datum: a carried port alone makes the document dirty");
+    s.plate.channels = savedChannels;
+    check(!s.documentDirty(), "ports datum: putting the ports back returns to the saved document");
+  }
+
+  // Hide the bracket from the Geometry card: the minimum moves +12 mm in x, the ports follow.
+  MeshImportSettings hide = s.plate.meshImport;
+  hide.hiddenBodies = {2};
+  s.setMeshImport(hide);
+  const std::array<double, 3> min2 = plateSolveMin(s);
+  check(min2[0] == 0.0 && min2[1] == 0.0 && min2[2] == 0.0,
+        "ports datum: hiding the bracket moves the plate minimum in x");
+  check(worldUnchanged(inletWorld, min2, portAnchor(s.plate.channels.inlet), 1e-12) &&
+            worldUnchanged(outletWorld, min2, portAnchor(s.plate.channels.outlet), 1e-12),
+        "ports datum: hiding a component keeps every port's world position to 1e-12 m");
+
+  // Show it, release the die: back to the first datum, so the ports return to their first values.
+  hide.hiddenBodies.clear();
+  s.setMeshImport(hide);
+  tagSourceBodyComponent(s, 0, std::nullopt);  // the analytic box hides the die
+  hide = s.plate.meshImport;
+  check(hide.hiddenBodies == std::vector<int>{1}, "ports datum: releasing the die hides it");
+  hide.hiddenBodies.clear();
+  s.setMeshImport(hide);
+  const std::array<double, 3> min3 = plateSolveMin(s);
+  check(min3 == min0 && worldUnchanged(inletWorld, min3, portAnchor(s.plate.channels.inlet), 1e-12) &&
+            worldUnchanged(outletWorld, min3, portAnchor(s.plate.channels.outlet), 1e-12),
+        "ports datum: the round trip returns the datum and every port's world position");
+  const PortSphere& outletAfter = std::get<PortSphere>(*s.plate.channels.outlet);
+  const PortSphere& outletFirst = std::get<PortSphere>(outletBefore);
+  check(std::abs(outletAfter.center[0] - outletFirst.center[0]) < 1e-15 &&
+            std::abs(outletAfter.center[1] - outletFirst.center[1]) < 1e-15 &&
+            std::abs(outletAfter.center[2] - outletFirst.center[2]) < 1e-15,
+        "ports datum: the round trip returns the plate-local values");
+
+  // A centred import re-centres on every hide; the datum is measured on one component array, so
+  // only the plate-relative shift moves the ports (the plate component is the fixed reference).
+  MeshImportSettings centred = s.plate.meshImport;
+  centred.center = true;
+  const std::array<double, 3> portBeforeCentre = portAnchor(s.plate.channels.inlet);
+  s.setMeshImport(centred);
+  check(portAnchor(s.plate.channels.inlet) == portBeforeCentre,
+        "ports datum: a centre toggle moves no port (a rigid shift)");
+  auto plateComponentMin = [&]() { return cryo::plate::meshBounds(s.plate.bodies[0]).min; };
+  std::array<double, 3> relBefore{};
+  const std::array<double, 3> minC = plateSolveMin(s);
+  for (std::size_t a = 0; a < 3; ++a)
+    relBefore[a] = minC[a] + portAnchor(s.plate.channels.inlet)[a] - plateComponentMin()[a];
+  centred.hiddenBodies = {2};
+  s.setMeshImport(centred);
+  const std::array<double, 3> minD = plateSolveMin(s);
+  bool relKept = true;
+  for (std::size_t a = 0; a < 3; ++a)
+    relKept = relKept && std::abs(minD[a] + portAnchor(s.plate.channels.inlet)[a] -
+                                  plateComponentMin()[a] - relBefore[a]) < 1e-9;
+  check(minD[0] != minC[0] && relKept,
+        "ports datum: on a centred import a hide keeps the port fixed to the plate (f32 re-centre)");
+}
+
+// E18 2B.2 (spec 2B acceptance test 6(c)): a load-face change rotates the plate, so setMeshImport
+// clears both ports and sets geometryImportNotice; undo restores them.
+void loadFaceChangeClearsPorts() {
+  AppState s;
+  s.loadPlateDesignPreset("waterblock");
+  s.importPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateWaterblockMesh(
+                        0.06, 0.02, 0.008, 0.005, 0.002, 0.058, 0.002, 0.006)),
+                    "waterblock.stl");
+  check(s.plate.meshBounds.has_value(), "load face: waterblock imported");
+  if (!s.plate.meshBounds) return;
+  const auto ports = cryo::app::proposePorts((*s.plate.meshBounds)[0], (*s.plate.meshBounds)[1]);
+  check(ports.has_value(), "load face: auto-propose yields ports");
+  if (!ports) return;
+  s.plate.channels.inlet = ports->inlet;
+  s.plate.channels.outlet = ports->outlet;
+  s.markPlateInputChanged();
+  const std::string noticeBefore = s.plate.geometryImportNotice;
+  const auto sameRegion = [](const std::optional<PortRegion>& a, const PortRegion& b) {
+    return a && portAnchor(a) == portAnchor(b) && a->index() == b.index() &&
+           (!std::holds_alternative<PortBox>(b) || std::get<PortBox>(*a).max == std::get<PortBox>(b).max);
+  };
+
+  // A centre toggle is a rigid shift: the ports stay, no notice.
+  MeshImportSettings next = s.plate.meshImport;
+  next.center = true;
+  s.setMeshImport(next);
+  check(sameRegion(s.plate.channels.inlet, ports->inlet) && sameRegion(s.plate.channels.outlet, ports->outlet) &&
+            s.plate.geometryImportNotice == noticeBefore,
+        "load face: a centre toggle leaves both ports and the notice alone");
+
+  s.markDocumentSaved();
+  s.beginPlateEdit();
+  next = s.plate.meshImport;
+  next.loadFace = LoadFace::PosZ;
+  s.setMeshImport(next);
+  check(s.commitPlateEdit(), "load face: the change is one undo step");
+  check(!s.plate.channels.inlet && !s.plate.channels.outlet && !s.plate.geometryImportNotice.empty() &&
+            s.plate.geometryImportNotice != noticeBefore,
+        "load face (6c): both ports cleared, geometryImportNotice set", s.plate.geometryImportNotice);
+  check(s.documentDirty(), "load face: cleared ports are a saved-value change (document dirty)");
+
+  check(s.undoPlateEdit(), "load face: undo applies");
+  check(s.plate.meshImport.loadFace == LoadFace::NegZ && sameRegion(s.plate.channels.inlet, ports->inlet) &&
+            sameRegion(s.plate.channels.outlet, ports->outlet) && s.plate.geometryImportNotice == noticeBefore,
+        "load face (6c): undo restores the load face, both ports and the notice");
+  check(!s.documentDirty(), "load face: undo returns to the saved document");
+
+  // With no ports set a load-face change has nothing to clear and adds no notice.
+  s.plate.channels.inlet.reset();
+  s.plate.channels.outlet.reset();
+  next = s.plate.meshImport;
+  next.loadFace = LoadFace::PosX;
+  s.setMeshImport(next);
+  check(s.plate.geometryImportNotice == noticeBefore, "load face: no ports, no notice");
+
+  // Review follow-up: a FRESH import over a design with ports (the GUI and headless import paths
+  // then apply the -y load-face default through setMeshImport). The ports are cleared, but the
+  // import's own notice is kept and the port sentence is appended to it, not put in its place.
+  AppState fresh;
+  fresh.loadPlateDesignPreset("waterblock");
+  check(fresh.plate.channels.inlet.has_value() && fresh.plate.channels.outlet.has_value(),
+        "load face (fresh import): the waterblock preset carries ports");
+  fresh.importPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateWaterblockMesh(
+                            0.06, 0.02, 0.008, 0.005, 0.002, 0.058, 0.002, 0.006)),
+                        "fresh-import.stl");
+  const std::string importNotice = fresh.plate.geometryImportNotice;
+  check(!importNotice.empty() && fresh.plate.meshImport.loadFace == LoadFace::NegZ,
+        "load face (fresh import): importPlateMesh sets its notice and the identity load face", importNotice);
+  MeshImportSettings defaultFace = fresh.plate.meshImport;
+  defaultFace.loadFace = LoadFace::NegY;
+  fresh.setMeshImport(defaultFace);
+  const std::string& after = fresh.plate.geometryImportNotice;
+  check(!fresh.plate.channels.inlet && !fresh.plate.channels.outlet,
+        "load face (fresh import): the -y default clears the ports");
+  check(after.size() > importNotice.size() && after.compare(0, importNotice.size(), importNotice) == 0 &&
+            after.find("ports were cleared") != std::string::npos &&
+            after.find("rotated") == std::string::npos,
+        "load face (fresh import): the import notice is kept and a neutral port sentence appended", after);
+
+  // Review round 2: the notice outlives the clear, so re-placing the ports and changing the load
+  // face again clears them again but must not repeat the sentence.
+  const std::string sentence =
+      "The load face changed, so the inlet and outlet ports were cleared; place them again.";
+  const auto occurrences = [&sentence](const std::string& text) {
+    std::size_t n = 0;
+    for (std::size_t at = text.find(sentence); at != std::string::npos; at = text.find(sentence, at + 1)) ++n;
+    return n;
+  };
+  check(occurrences(fresh.plate.geometryImportNotice) == 1,
+        "load face (fresh import): the port sentence appears once after the first clear",
+        fresh.plate.geometryImportNotice);
+  check(fresh.plate.meshBounds.has_value(), "load face (repeat): the rotated import has bounds");
+  if (fresh.plate.meshBounds) {
+    const auto again = cryo::app::proposePorts((*fresh.plate.meshBounds)[0], (*fresh.plate.meshBounds)[1]);
+    check(again.has_value(), "load face (repeat): auto-propose yields ports again");
+    if (again) {
+      fresh.plate.channels.inlet = again->inlet;
+      fresh.plate.channels.outlet = again->outlet;
+      fresh.markPlateInputChanged();
+      const std::string noticeBeforeRepeat = fresh.plate.geometryImportNotice;
+      MeshImportSettings repeatFace = fresh.plate.meshImport;
+      repeatFace.loadFace = LoadFace::PosX;
+      fresh.setMeshImport(repeatFace);
+      check(!fresh.plate.channels.inlet && !fresh.plate.channels.outlet,
+            "load face (repeat): a second load-face change clears the re-placed ports");
+      check(occurrences(fresh.plate.geometryImportNotice) == 1 &&
+                fresh.plate.geometryImportNotice == noticeBeforeRepeat,
+            "load face (repeat): the port sentence appears exactly once", fresh.plate.geometryImportNotice);
+    }
+  }
+
+  // Without a live import nothing rotates now (the settings apply at the next import): ports stay.
+  AppState bare;
+  bare.plate.channels.inlet = ports->inlet;
+  bare.plate.channels.outlet = ports->outlet;
+  MeshImportSettings bareNext = bare.plate.meshImport;
+  bareNext.loadFace = LoadFace::PosY;
+  bare.setMeshImport(bareNext);
+  check(sameRegion(bare.plate.channels.inlet, ports->inlet) && bare.plate.geometryImportNotice.empty(),
+        "load face: without a live import the ports stay");
+}
+
 // E14 (D-E14-7 / D-E14-13): the side-face z datum is the PLATE's bottom bbox plane, so tagging or
 // releasing a component that hangs below the plate moves it. Every side-face rect is carried with
 // it (each load keeps its world z); ±z rects take z from the column walk and never move.
@@ -5589,6 +5849,8 @@ void run() {
   componentBodyRoundTrips();
   componentDatumCarriesSideLoads();
   centredImportPortsResolve();  // E18 2B.1, spec 2B test 6(a)
+  portsFollowTheDatum();        // E18 2B.2, spec 2B test 6(b)
+  loadFaceChangeClearsPorts();  // E18 2B.2, spec 2B test 6(c)
   {
     AppState s;s.engineReady({});
     s.setPlateMesh(std::make_shared<TriangleMesh>(), std::string("publication-test"));

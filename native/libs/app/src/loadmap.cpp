@@ -3,12 +3,14 @@
 #include "cryo/app/loadmap.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <optional>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -812,42 +814,84 @@ std::vector<int> componentTags(const std::vector<cryo::SourceBodySpec>& bodies) 
   return tags;
 }
 
-/// D-E14-7: side-face rect z is authored from the PLATE's bottom bbox plane, and with a live
-/// import the plate is every visible, untagged component. Measured over the ONE component array
+/// Fold one component's vertices into a running per-axis minimum (f32 store values widened to
+/// double, exactly as meshBounds reads them in the solve).
+void foldMinimum(std::optional<std::array<double, 3>>& acc, const cryo::TriangleMesh& body) {
+  const std::vector<float>& p = body.positions;
+  for (std::size_t k = 0; k + 2 < p.size(); k += 3) {
+    if (!acc.has_value()) acc = std::array<double, 3>{static_cast<double>(p[k]),
+                                                      static_cast<double>(p[k + 1]),
+                                                      static_cast<double>(p[k + 2])};
+    for (std::size_t a = 0; a < 3; ++a) {
+      const double v = static_cast<double>(p[k + a]);
+      if (v < (*acc)[a]) (*acc)[a] = v;
+    }
+  }
+}
+
+/// D-E14-7 / E18 2B: the PLATE's bbox minimum, the datum both side-face loads (its z) and ports
+/// (all three axes) are authored from. With a live import the plate is every visible, untagged
+/// component (resolveSourceBodyComponents' own selection). Measured over the ONE component array
 /// the store holds, so a re-derive that re-centres the assembly (a rigid shift of everything)
 /// never reads as a datum move. nullopt without a live import or with no plate geometry left.
-std::optional<double> plateBottomZ(const AppState& st,
-                                   const std::vector<cryo::SourceBodySpec>& bodies,
-                                   const std::vector<int>& hidden) {
+std::optional<std::array<double, 3>> plateBoundsMin(const AppState& st,
+                                                    const std::vector<cryo::SourceBodySpec>& bodies,
+                                                    const std::vector<int>& hidden) {
   if (!st.plate.rawImport) return std::nullopt;
-  std::optional<double> bottom;
+  std::optional<std::array<double, 3>> lowest;
   for (std::size_t i = 0; i < st.plate.bodies.size(); ++i) {
     const int index = static_cast<int>(i);
     if (std::find(hidden.begin(), hidden.end(), index) != hidden.end()) continue;
     if (std::any_of(bodies.begin(), bodies.end(),
                     [index](const cryo::SourceBodySpec& b) { return b.component == index; }))
       continue;
-    const std::vector<float>& p = st.plate.bodies[i].positions;
-    for (std::size_t k = 2; k < p.size(); k += 3) {
-      const double z = static_cast<double>(p[k]);
-      if (!bottom.has_value() || z < *bottom) bottom = z;
-    }
+    foldMinimum(lowest, st.plate.bodies[i]);
   }
-  return bottom;
+  return lowest;
 }
 
-/// Lowest z of EVERY imported component in the one array the store holds (hidden and tagged
+/// The z of plateBoundsMin: the plate's bottom bbox plane, the side-face z datum.
+std::optional<double> plateBottomZ(const AppState& st,
+                                   const std::vector<cryo::SourceBodySpec>& bodies,
+                                   const std::vector<int>& hidden) {
+  const std::optional<std::array<double, 3>> lowest = plateBoundsMin(st, bodies, hidden);
+  return lowest.has_value() ? std::optional<double>((*lowest)[2]) : std::nullopt;
+}
+
+/// Minimum of EVERY imported component in the one array the store holds (hidden and tagged
 /// included). A re-centre shifts it with everything and it ignores which parts are plate, so it is
-/// the stand-in datum while no plate geometry remains (an empty plate has no bottom plane).
-std::optional<double> assemblyFloorZ(const AppState& st) {
+/// the stand-in datum while no plate geometry remains (an empty plate has no bbox).
+std::optional<std::array<double, 3>> assemblyMin(const AppState& st) {
   if (!st.plate.rawImport) return std::nullopt;
-  std::optional<double> floorZ;
-  for (const cryo::TriangleMesh& body : st.plate.bodies)
-    for (std::size_t k = 2; k < body.positions.size(); k += 3) {
-      const double z = static_cast<double>(body.positions[k]);
-      if (!floorZ.has_value() || z < *floorZ) floorZ = z;
-    }
-  return floorZ;
+  std::optional<std::array<double, 3>> lowest;
+  for (const cryo::TriangleMesh& body : st.plate.bodies) foldMinimum(lowest, body);
+  return lowest;
+}
+
+/// The z of assemblyMin: the assembly floor.
+std::optional<double> assemblyFloorZ(const AppState& st) {
+  const std::optional<std::array<double, 3>> lowest = assemblyMin(st);
+  return lowest.has_value() ? std::optional<double>((*lowest)[2]) : std::nullopt;
+}
+
+/// Move one plate-local port by -shift, so plate minimum + port is unchanged when the minimum
+/// moves by +shift. A box moves its min and max, a sphere its centre; nothing else changes.
+void shiftPort(std::optional<cryo::PortRegion>& port, const std::array<double, 3>& shift) {
+  if (!port.has_value()) return;
+  std::visit(
+      [&shift](auto& region) {
+        using Region = std::decay_t<decltype(region)>;
+        for (std::size_t a = 0; a < 3; ++a) {
+          if (shift[a] == 0.0) continue;
+          if constexpr (std::is_same_v<Region, cryo::PortBox>) {
+            region.min[a] -= shift[a];
+            region.max[a] -= shift[a];
+          } else {
+            region.center[a] -= shift[a];
+          }
+        }
+      },
+      *port);
 }
 
 }  // namespace
@@ -875,6 +919,31 @@ void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpe
   }
 }
 
+void carryPortsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
+                         const std::vector<int>& nextHidden) {
+  // E18 2B (carry trigger table, loadmap.hpp): ports are plate-local, relative to the plate's bbox
+  // minimum, and resolveChannelPorts adds that minimum back in the solve. Tagging, releasing or
+  // hiding a component can move the minimum on any axis (a die hanging below, a bracket beside),
+  // so each port is shifted by the change and keeps its world position. The datum falls back to
+  // the assembly minimum while no plate geometry remains, as carrySideLoadsWithDatum's does, so a
+  // round trip through an empty plate leaves the ports where they were. No generator check here:
+  // spec 2A adds that guard inside this function in its own pull request.
+  PlateChannelsUI& ch = st.plate.channels;
+  if (!ch.inlet.has_value() && !ch.outlet.has_value()) return;
+  const std::optional<std::array<double, 3>> assembly = assemblyMin(st);
+  const std::optional<std::array<double, 3>> beforePlate =
+      plateBoundsMin(st, st.plate.sourceBodies, st.plate.meshImport.hiddenBodies);
+  const std::optional<std::array<double, 3>> afterPlate =
+      plateBoundsMin(st, nextBodies, nextHidden);
+  const std::optional<std::array<double, 3>> before = beforePlate.has_value() ? beforePlate : assembly;
+  const std::optional<std::array<double, 3>> after = afterPlate.has_value() ? afterPlate : assembly;
+  if (!before.has_value() || !after.has_value() || *after == *before) return;
+  const std::array<double, 3> shift{(*after)[0] - (*before)[0], (*after)[1] - (*before)[1],
+                                    (*after)[2] - (*before)[2]};
+  shiftPort(ch.inlet, shift);
+  shiftPort(ch.outlet, shift);
+}
+
 namespace {
 
 /// applySourceBodies with the hidden-component list as a second input, which
@@ -884,7 +953,10 @@ void storeSourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next,
   next = normalizeBodyIds(std::move(next));  // never store an empty id (design_file.cpp:349-353)
   const bool resplit = componentTags(st.plate.sourceBodies) != componentTags(next) ||
                        hidden != st.plate.meshImport.hiddenBodies;
-  if (resplit) carrySideLoadsWithDatum(st, next, hidden);
+  if (resplit) {
+    carrySideLoadsWithDatum(st, next, hidden);
+    carryPortsWithDatum(st, next, hidden);  // E18 2B: ports keep their world position too
+  }
   const double newTotal = totalPlatePower(st.plate.load.sources, next);
   st.plate.sourceBodies = std::move(next);
   st.plate.meshImport.hiddenBodies = std::move(hidden);

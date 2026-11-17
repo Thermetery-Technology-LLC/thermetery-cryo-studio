@@ -390,13 +390,51 @@ double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
 void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
                              const std::vector<int>& nextHidden);
 
+// --------------------------------------------------------------------------------------------
+// CARRY TRIGGER TABLE (E18, spec 2B "Carry trigger table"; 2B owns this rule). Authored plate
+// items are plate-local: loads and ports are measured from the PLATE's bounding-box minimum (the
+// plate is every visible, untagged component of a live import), and
+// cryo::plate::resolveChannelPorts is the one place ports become world coordinates. Every function
+// that keeps an item in place when the plate frame moves lives in loadmap.hpp/.cpp or in
+// plate_geometry, and is listed here. No carry function moves an item a second time.
+//
+//   Trigger                               What happens                     Where
+//   ------------------------------------  -------------------------------  ----------------------------
+//   Datum shift: tagging, releasing or    Ports shift by the change of     carryPortsWithDatum and
+//   hiding a component (storeSourceBodies the plate bbox minimum on all    carrySideLoadsWithDatum,
+//   via applySourceBodies and             three axes; side-face loads      both called before the store
+//   tagSourceBodyComponent; the hidden    shift z with the plate's bottom  changes
+//   list in AppState::setMeshImport)      plane (D-E14-7)
+//   Generator resize (2A)                 Loads anchored at the plate      2A's carryFootprintByCentre
+//                                         centre for top and bottom faces  (not built yet)
+//                                         (D-E18-1)
+//   Load-face rotation                    Both ports cleared, with         AppState::setMeshImport
+//   (AppState::setMeshImport loadFace)    geometryImportNotice; Ctrl+Z
+//                                         restores them
+//   Centre toggle                         Nothing moves: a rigid shift     (none)
+//   (AppState::setMeshImport center)      of the whole assembly
+// --------------------------------------------------------------------------------------------
+
+/// E18 2B (spec "Data model and datum"): ports (plate.channels.inlet / .outlet) are plate-local,
+/// relative to the plate's bbox minimum. Call BEFORE the store changes (`st` still holds the old
+/// tags and hidden list), with the same arguments as carrySideLoadsWithDatum: when `nextBodies` /
+/// `nextHidden` move that minimum, each port (a box's min and max, a sphere's centre) is shifted by
+/// the change on all three axes, so it keeps its world position. Both minima are measured over the
+/// ONE component array the store holds, so a re-centre (a rigid shift of everything) never reads as
+/// a datum move. While no plate geometry remains the datum is the assembly minimum (every component),
+/// so a hide/show round trip through an empty plate leaves the ports where they were. No-op without
+/// a live import. A derived writer: it never marks an edit or bumps the input revision itself.
+void carryPortsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
+                         const std::vector<int>& nextHidden);
+
 /// Store one bodies edit: normalize the ids, replace, invalidate ONCE, and mirror
 /// totalPlatePower into the FIRST linked coldplate exactly like applyLoadSources (which means a
 /// linked design also takes updateNodeData's own graph invalidation — the same two-bump shape
 /// applyLoadSources has always had). When the component tags change, the plate-only geometry is
 /// refreshed and every side-face rect's z is carried with the plate's bottom bbox plane (its
 /// datum, D-E14-7; carrySideLoadsWithDatum), so tagging or releasing a component below the plate
-/// moves no load.
+/// moves no load. The ports are carried with the plate's bbox minimum the same way
+/// (carryPortsWithDatum, E18 2B).
 void applySourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next);
 
 /// Empty and repeated region ids ⇒ "region-N" (the first N no row holds), left to right.
