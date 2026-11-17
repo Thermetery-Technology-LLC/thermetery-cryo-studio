@@ -13,6 +13,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -97,6 +98,72 @@ struct ProposedPorts {
 };
 std::optional<ProposedPorts> proposePorts(const std::array<double, 3>& boundsMin,
                                           const std::array<double, 3>& boundsMax);
+
+// --------------------------------------------------------------------------------------------
+// E18 2B.3 (spec 2B "Picking"): size a port box from a click on a plate face.
+//
+// The probe is a CAD ray cast, not a voxel pass: Adaptive builds no placement preview grid and
+// no UI voxel pass runs, so the mesh itself is the only thing that knows where the cavity is.
+// It starts on the picked face's BBOX PLANE (not at the clicked triangle), above the footprint
+// centre, and runs inward along the face normal to the opposite bbox plane. Every triangle the
+// ray crosses gives a depth; depths closer than kPortProbeMergeM merge (a ray through a shared
+// edge or vertex hits each triangle that owns it). Parity then splits the ray into alternating
+// non-solid and solid intervals, starting non-solid at the face plane:
+//   [0, c0] [c0, c1] [c1, c2] ... [c(n-1), D]   (non-solid, solid, non-solid, ...).
+// The first non-solid interval longer than the merge tolerance is the void [a, b]. A closed lid
+// gives c0 = 0, so the void is [c1, c2]; an open bore gives c0 > 0, so the void is [0, c0] and a
+// click straight down a bore still anchors the box at the mouth.
+//
+// Box: in-plane it spans the w × h footprint centred on `point`, clamped to the bbox; along the
+// normal it runs from the face plane to depth a + min((b − a)/2, min(w, h)/2). So the box reaches
+// halfway into the cavity, never deeper than half the footprint's short side past its roof.
+// Coordinates are PLATE-LOCAL (bounds min subtracted), the frame every port writer uses and
+// cryo::plate::resolveChannelPorts moves to world space (E18 2B.1).
+//
+// Refusals the probe decides (portClickRefusal in the viewport model adds the ones that need the
+// CAD plan: tilted face, source-body owner, IHS slab, overlap with the other port):
+//   NoCavity      — solid all the way down (or empty), no void under the point;
+//   ThroughPlate  — the first void runs out of the opposite face (a through slot or hole);
+//   Unreadable    — an odd crossing count, so inside and outside cannot be told apart
+//                   (an open mesh, or a ray grazing a silhouette edge);
+//   InvalidPick   — non-finite or non-positive inputs, degenerate bounds, or a point outside
+//                   the bbox in the face plane.
+// No clock, no randomness, fixed triangle order: a rerun is bit-stable.
+// --------------------------------------------------------------------------------------------
+
+/// Probe crossings closer than this along the ray merge into one (metres).
+inline constexpr double kPortProbeMergeM = 1e-7;
+
+enum class PortPickRefusal : std::uint8_t { None, InvalidPick, NoCavity, ThroughPlate, Unreadable };
+
+/// The one-line reason shown for a refusal; empty for None.
+const char* portPickRefusalText(PortPickRefusal refusal);
+
+struct PortPickResult {
+  /// The sized box, plate-local metres. Set iff refusal == None.
+  std::optional<cryo::PortBox> box;
+  PortPickRefusal refusal{PortPickRefusal::None};
+  /// portPickRefusalText(refusal): empty iff the box is set.
+  std::string reason;
+  /// Merged crossing depths along the inward normal, metres from the face plane, ascending.
+  /// Filled whenever the probe ran (also on NoCavity / ThroughPlate / Unreadable).
+  std::vector<double> crossings;
+  /// The void interval [voidStart, voidEnd] and the box depth, metres from the face plane.
+  /// Meaningful iff the box is set.
+  double voidStart{0};
+  double voidEnd{0};
+  double depth{0};
+};
+
+/// Size a port box from a pick on `face` of the plate mesh. `mesh` and `point` are in the mesh
+/// (world) frame; `bounds` is the plate mesh bbox {min, max}; `w` and `h` (metres) are the
+/// footprint along the face's two in-plane axes in ascending world order (axis x ⇒ (y, z),
+/// axis y ⇒ (x, z), axis z ⇒ (x, y), the D-E14-7 convention). Only the in-plane coordinates of
+/// `point` are read. See the block comment above.
+PortPickResult portBoxFromFacePick(const cryo::TriangleMesh& mesh,
+                                   const std::array<std::array<double, 3>, 2>& bounds,
+                                   cryo::LoadFaceDir face, const std::array<double, 3>& point,
+                                   double w, double h);
 
 struct JunctionEstimate {
   std::string label;
