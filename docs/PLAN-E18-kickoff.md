@@ -1,0 +1,616 @@
+# E18 kickoff — Plate authoring, corrected coolant model and run history (roadmap phase 2)
+
+Status: OPENED 2026-11-17. No step has been built yet. Steps with no phase-1 prerequisite start
+alongside E17.
+
+Status table: [e18-plate-authoring-status.md](design/e18-plate-authoring-status.md).
+Specs: [docs/specs/](specs/README.md). Overview: [overview.md](specs/plan/overview.md).
+Software plan: [software-plan.md](specs/plan/software-plan.md). Reference case:
+[reference-case-ansys-twin.md](specs/plan/reference-case-ansys-twin.md). Phase 1 is E17:
+[PLAN-E17-kickoff.md](PLAN-E17-kickoff.md).
+
+On 2026-11-17 the owner (Jiacheng Liu) instructed that the phase-1 and phase-2 plan be executed by
+coding agents. E18 builds the six phase-2 specs. Spec IDs (2A to 2F) and step IDs (2B.1 and so on)
+are the primary labels. The Greek milestone tags follow landing order: α = 2B, β = 2C, γ = 2D,
+δ = 2A, ε = 2E, ζ = 2F. Work-item tiers follow the header of section 4 of
+[PLAN-v2.md](PLAN-v2.md): [S] is Sonnet, [O] is Opus and [F] is the top-tier model, which owns the
+contract headers and mentors an [S] or [O] agent that is stuck after two attempts.
+
+| Tag | Spec | Engineer-days in the spec |
+| --- | --- | --- |
+| α | [2B · Click-to-place ports](specs/2B-click-to-place-ports.md) | 10 to 14.5 |
+| β | [2C · Thin-feature warning](specs/2C-thin-feature-warning.md) | 10.5 to 13.5 |
+| γ | [2D · Corrected coolant pressure drop and laminar heat transfer](specs/2D-corrected-coolant-pressure-drop-and-laminar-heat-transfer.md) | 13 to 18 |
+| δ | [2A · Parametric cold-plate generator](specs/2A-parametric-cold-plate-generator.md) | 15.25 to 21 |
+| ε | [2E · Run history and one-input sweep](specs/2E-run-history-and-one-input-sweep.md) | 15 to 22 |
+| ζ | [2F · Coolant loop panel](specs/2F-coolant-loop-panel.md) | 12.5 to 17.5 |
+
+The day figures show relative weight. They are not a forecast of agent time, and this document
+gives no calendar dates.
+
+## Outcome and scope
+
+When E18 closes, a user of the desktop app can do the following.
+
+- Build a parallel-bore or serpentine cold plate from typed dimensions with "New cold plate",
+  change any dimension and re-solve without a CAD round trip, save it with its parameters and solve
+  the saved file headless (2A).
+- Place the inlet and outlet by clicking a plate face or typing coordinates, see the port check in
+  both Uniform and Adaptive mode, and undo a pick in one step. Uniform solves of centred, rotated or
+  offset imports put ports where the user placed them, because the frame bug is fixed on both
+  engines (2B).
+- See a warning, with location, thickness and a resolving cell size, when a fin, wall or coolant
+  gap vanished in meshing or spans fewer than two cells (2C).
+- Get single-phase channel pressure drop from the true flow area and duct shape, with developing
+  flow and port losses, and laminar heat transfer that depends on duct shape and entrance length.
+  The results panel shows the pressure-drop split per channel. This is native only; the web app
+  keeps `Nu = 4.36` (2D).
+- Read a run history of key results for every accepted plate or cycle solve, with deltas against a
+  pinned baseline and a current or stale status that survives reopening, and run a one-input sweep
+  with progress, cancel, a table, a plot and CSV, in the window or headless (2E).
+- Author, validate and read the pumped secondary coolant loop from a "Chiller loop" mode on the
+  Plate Lab "Loop of plates" card, which is E15's unbuilt milestone M5 (2F).
+
+E18 also runs the first pass of roadmap gate 2 against an ANSYS twin and files the bench pack, so
+the bench comparison can run as soon as hardware exists (see [Gate 2](#gate-2)).
+
+E18 leaves out the following. Each spec's "Out of scope" section has the full list.
+
+- Pin-fin, skived-fin, U-flow and headered-manifold plates; physical port bores and fittings;
+  plate generation in the web app (2A).
+- More than one inlet or outlet per plate and header flow-split physics (CP-08); pressure-driven
+  port boundaries; port picking in the web app (2B).
+- Sub-grid fin-array models, mesh repair, a per-feature thin-feature card and a web port of the
+  thin check (2C).
+- Turn, header, contraction and expansion losses (follow-up 2D-B); equal flow split within one
+  connected cavity; user loss coefficients, roughness and calibration multipliers; a web port of the
+  corrected model (2D).
+- Two-input sweeps; recording or sweeping loop-of-plates, solve-for, coupled and transient runs;
+  any web history or sweep UI (2E).
+- Pump, chiller or line parts in the Builder graph; a system-curve plot; pump-curve fitting from
+  datasheet points; web execution of any loop (2F).
+
+The Overview lists what is still open after both phases. E18 does not close these:
+
+- The flow sweep may refuse plates on the adaptive mesh, which is the default for new designs.
+- The coolant loop gets a setup panel, but no sweep and no CSV export of its results.
+- Serpentine pressure drop stays a lower bound until turn and header losses are added.
+- The web app keeps the old pressure-drop and heat-transfer model, so one file gives different
+  numbers in each app.
+- The web app gets no autosave, undo, export, plate generator or port picking.
+- A plate still has one inlet and one outlet.
+- Run history skips loop, coupled and transient runs.
+
+## Execution environment and gates of record
+
+**Build machine.** Linux aarch64 with GCC 13.3, CMake 3.28, Ninja 1.11 and Node 22.22. The native
+preset is `dev-linux-gcc` (Release, CoolProp ON, GPU ON, glslang OFF, build directory
+`native/build/dev-linux-gcc`). This is not the Windows box that [CLAUDE.md](../CLAUDE.md)
+describes.
+
+**Baseline.** On main at `195252e`, the native ctest battery passes 242 of 243 tests in 79 s,
+GPU-labelled tests included. `plate::adaptive_channels` fails before any change, with "Curved
+channel section is nonconvex; branch/pocket topology is unqualified". It is the one recorded
+baseline exception. A step that changes the outcome of that test records why in its evidence. The
+web gate baseline is recorded by the kickoff owner in the status table.
+
+**Gates of record.** The native ctest battery gates native changes and `npm run gates:web` gates web
+changes, both run locally. Cloud CI is not dispatched, and `npm install` is never run. No phase-2
+change table touches `native/shaders/**` or `native/libs/conduction/src/vk/**`.
+
+Three consequences of the build machine are recorded:
+
+1. Code inside `_WIN32` branches (for example the save dialog that 2E's sweep CSV export uses) is
+   compile-checked by a mingw-w64 cross build where that works. It is never executed here. 1A
+   states that autosave and recovery are Windows only, so the part of 2E's test 7 that runs 1A's
+   autosave writer is recorded as not executed if it cannot run here, never as passed.
+2. `scripts/native/release.ps1`, `scripts/native/run-gpu-gates.ps1` and the `native-msvc` check
+   cannot run here. They stay with the owner's Windows machine and run there before anything merges
+   to main.
+3. Web golden expected files are minted on win32/node24. Here `goldens:check` is a tolerance gate,
+   not a byte gate. Any expected file regenerated here must be re-minted on win32/node24 before it
+   merges to main. 2B.1 is the phase-2 step that regenerates web goldens.
+
+The `dev-linux-gcc` preset carries its own note that golden byte parity was seeded on Windows/x86
+and may diverge here. Native byte-gated outputs first minted on this machine, namely 2D.5's native
+self-golden and the E15 loop-fixture SHAs that 2D.6 re-records, are therefore listed as outstanding
+for confirmation on the owner's Windows build (see [Outstanding for the owner](#outstanding-for-the-owner)).
+
+**Engine versions.** A step that changes solver output bumps the engine version and regenerates
+the goldens in the same commit. 2B owns this rule: each stamped version string has one definition,
+so 2B.1 first makes `E7_SP_ENGINE_VERSION_NATIVE` an alias of `cryo::E7_SP_ENGINE_VERSION`. Bumps
+land in order. 2B.1 bumps E1, E7-SP and E7-SC on both engines (proposed `e1-0.3.0`,
+`e7-sp-0.3.0`, `e7-sc-0.2.0`). Then 2D bumps the desktop single-phase engine only, to
+`e7-sp-native-1.0.0`, and the web stays at the 2B value. A warning-text change on a byte-gated
+fixture counts as a numeric change. 2C, 2A, 2E and 2F plan no bump.
+
+**Branches and pull requests.** Each build step is one pull request from a branch named
+`agent/e18/<step-id-lowercase>-<short-slug>`, for example `agent/e18/2b.1-port-frame-fix`, into the
+integration branch `agent/e17-e18-integration`. Nothing merges to main without the owner.
+
+**How a step runs.** The agent receives the spec file, the step ID and a stop rule, using the brief
+template in the Software plan. It changes only the files that step lists in the spec's change table.
+It is done when the acceptance tests the step names pass, the local gates pass, and its status-table
+row carries the command output. It stops and reports when the spec and the code disagree, and does
+not work around the disagreement. A second agent checks each pull request against its spec step
+before the owner reads it. An [S] or [O] agent that fails twice files a stuck report, and the [F]
+model amends the spec or takes over. `validation/` changes stay additive within the epic.
+
+## Decisions of record
+
+The nine decisions below are the Overview's "Before phase 2" decisions. They are grouped by the
+landing order of the phase-2 specs that the Overview's "Blocks" column names (2B, 2C, 2D, then 2E),
+and the two decisions that the Software plan files under "the web notes in phase 2" and "validation
+track" come last. Each decision states the Overview's recommendation and adds nothing to it; where a
+spec differs, a separate note says so, and the specs' own answers are in D-E18-10. Each was accepted by default on 2026-11-17 under the
+owner's instruction to execute the plan, and the owner may amend any of them. Where a
+recommendation contains a check only a person can do, the decision stays accepted and the check is
+listed as outstanding for the owner. D-E18-10 resolves each spec's own open questions.
+
+The phase-1 decisions recorded in the [E17 kickoff](PLAN-E17-kickoff.md) also bind E18 where the
+Overview's "Blocks" column names a phase-2 spec: D-E17-4 (CSV units), D-E17-5 (the CSV delimiter)
+and D-E17-8 (exporting a stale result) bind 2E.
+
+Each spec's dated PLAN-v2 amendment heads its entry with E18 and cites the decisions whose "Blocks"
+line names that spec.
+
+### D-E18-1 — Where loads anchor when a generated plate is resized
+
+The plate centre, with a notice when a load overhangs.
+
+- Blocks: 2A (2A.3) and 2B (the carry trigger table, 2B.2).
+- Status: accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The
+  owner may amend it.
+- Outstanding for the owner: nothing.
+
+### D-E18-2 — How users learn that solver numbers changed
+
+Release notes, plus an "engine updated" status on run-history rows.
+
+- Blocks: 2B (the 2B.1 and 2B.6 release notes), 2D (the 2D.7 release notes) and 2E (the 2E.2
+  engine-updated check).
+- Status: accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The
+  owner may amend it.
+- Outstanding for the owner: 2B's open question 2 recommends a one-time notice on top of this,
+  which the Overview does not mention and 2D's "Out of scope" excludes. The owner decides whether
+  that notice ships; see the 2B row under D-E18-10.
+
+### D-E18-3 — Block Run when the port check fails
+
+Do not block. Show the verdict on the Channels card.
+
+- Blocks: 2B (2B.5).
+- Status: accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The
+  owner may amend it.
+- Outstanding for the owner: nothing.
+
+### D-E18-4 — Thin-feature severity and threshold
+
+Warning level, and two cells across a coolant gap. Revisit after counting false alarms on a real
+plate.
+
+- Blocks: 2A (the two-cell hint in 2A.4) and 2C (all steps).
+- Status: accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The
+  owner may amend it.
+- Outstanding for the owner: the revisit. 2C's risks table asks for the false-alarm count on
+  `cpu-evap.stl` to be recorded before merge; the owner reads it and decides whether to change the
+  severity or the threshold.
+
+### D-E18-5 — Serpentine plates and turn losses
+
+Keep serpentines on the uniform grid and label their pressure drop a lower bound. Use a
+parallel-channel plate for gate 2. Schedule turn losses early in phase 3.
+
+- Blocks: 2A (the serpentine creation method, 2A.3) and 2D (the lower-bound label, 2D.7).
+- Status: accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The
+  owner may amend it.
+- Outstanding for the owner: schedule the turn losses (2D's follow-up 2D-B) when phase 3 is planned.
+
+### D-E18-6 — Approve the new duct-shape and entrance model on the desktop while the web keeps `Nu = 4.36`
+
+Approve it with a dated plan amendment. Use the H1 wall condition (uniform heat input along the
+channel) and a fixed port loss coefficient for now.
+
+- Blocks: 2D.
+- Status: accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The
+  owner may amend it. 2D.7 writes the dated amendment.
+- Outstanding for the owner: nothing.
+
+### D-E18-7 — Run history scope
+
+A run does not mark the design modified. Cap history at 500 records. Record coolant-loop runs in a
+later follow-up.
+
+- Blocks: 1A (in E17), 2E (2E.1 and 2E.3) and 2F (no loop rows in history).
+- Status: accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The
+  owner may amend it.
+- Outstanding for the owner: nothing.
+
+### D-E18-8 — Web app parity for phase 2 features
+
+Keep-and-note only. Check that the web refuses a generated plate it has no geometry for.
+
+- Blocks: 2A (2A.5), 2B (2B.6), 2C (no web change), 2D (the 2D.7 web tooltip sentence) and 2F
+  (2F.7).
+- Status: accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The
+  owner may amend it.
+- Outstanding for the owner: nothing. The refusal check is 2A's acceptance test 9, run in 2A.5.
+
+### D-E18-9 — Reference case for gate 2
+
+Start with an ANSYS twin of the default parallel-channel plate at eight flows and three loads, the
+least the bench harness accepts. Add a bench pressure-drop sweep when rig time allows.
+
+The draft [reference-case sheet](specs/plan/reference-case-ansys-twin.md) carries this out.
+
+- Blocks: 1C (in E17), 2A, 2D, 2E and the validation track (V1 to V7).
+- Status: accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The
+  owner may amend it.
+- Outstanding for the owner: name the ANSYS engineer; settle the sheet's open items (end wall,
+  heater position, whether load and flow change together, the twin's rig and sensor-layout names,
+  the case-temperature definition, the pass bands and the size of the request); freeze the sheet and
+  send it; arrange the ANSYS time; add the bench pressure-drop sweep when rig time allows.
+
+### D-E18-10 — Each spec's open questions take that spec's recommendation
+
+Every question in the "Open questions" section of 2A to 2F is resolved to the answer that spec
+recommends. Where a spec gives no recommendation, or its recommendation leaves part of the question
+unanswered, that part stays open for the owner. A step builds what its spec's design section says,
+and an agent whose step needs an answer that the spec does not give stops and reports. This decision was accepted by default on 2026-11-17 under the owner's instruction to
+execute the plan, and the owner may amend any row. Where a row repeats D-E18-1 to D-E18-9, the
+numbered decision governs. Nothing in this table is outstanding for the owner except where a row
+says "open for the owner".
+
+| Spec | Question | Recommended answer | Step it affects |
+| --- | --- | --- | --- |
+| 2A | 1. Should loads anchor to the plate centre, the minimum corner, or a per-load choice? | The plate centre for top and bottom faces, with the overhang notice, consistent with 2B's carry trigger table (D-E18-1). | 2A.3 |
+| 2A | 2. Should portDiameter later drive a real bore through the cover, or stay as metadata for 2D and 2F? | None in the spec. Open for the owner. The spec's "Out of scope" excludes physical port bores in phase 2. | 2A.1 |
+| 2A | 3. Should serpentines stay Uniform-only, or should an Adaptive multi-pass qualification epic be scheduled? | Keep serpentines Uniform-only with pressure drop labelled a lower bound, use a parallel-bore plate for gate 2, and schedule 2D-B early in phase 3 (D-E18-5). | 2A.3 |
+| 2A | 4. Should the web stay preserve-only, or get a TypeScript generator later? | Preserve-and-note only, with the web refusing to solve a generator design that has no geometry (D-E18-8). | 2A.5 |
+| 2A | 5. Which epic number does this take? | One owner assigns numbers at kickoff in landing order; 2A does not assume E17. Assigned here: E18, milestone δ. | 2A.6 |
+| 2B | 1. On a load-face change, is clearing ports with a notice acceptable, or must they be rotated with the plate? | None in the spec. Open for the owner. The spec's design clears them with a notice, and its "Out of scope" excludes transforming them through a load-face change. | 2B.2 |
+| 2B | 2. Should loading a Uniform design whose mesh minimum is non-zero and that has ports show a one-time notice that results changed? | Release notes plus 2E's engine-updated status; add a one-time notice only for Uniform designs with a non-zero mesh minimum and ports. The Overview's D-E18-2 names only release notes and the run-history status, 2D's "Out of scope" excludes a one-time notice on opening designs, and no 2B build step names one. The notice part is open for the owner; until the owner decides, no step builds it. | 2B.6 |
+| 2B | 3. Should Run be blocked when the port check fails? | Do not block; show the verdict on the Channels card (D-E18-3). | 2B.5 |
+| 2B | 4. Is web click-to-place wanted later? | Preserve-and-note only for phase 2 (D-E18-8). | 2B.6 |
+| 2B | 5. Should multi-port support (CP-08) be a phase-3 spec? | None in the spec. Open for the owner. | None in E18 (out of scope) |
+| 2C | 1. Should THIN_FEATURE_LOST be Critical? | Keep Warning for phase 2, so plate-e2e exit codes and the 2A defaults stay quiet; revisit after the false-alarm count on `cpu-evap.stl` (D-E18-4). | 2C.2 |
+| 2C | 2. Should coolant gaps need 3 cells across instead of 2? | Keep two cells for phase 2; revisit after the false-alarm count on `cpu-evap.stl` (D-E18-4). | 2C.1 |
+| 2C | 3. Later: a per-feature card with Show and Apply, or feed the measurement into the E14 advisor? | None in the spec. Open for the owner. | None in E18 (out of scope) |
+| 2C | 4. Should the web app get the check in a later phase? | Preserve-and-note only for phase 2; port the thin check to the web later. | None in E18 (no web change in 2C) |
+| 2C | 5. Which epic and decision number does the 2C PLAN-v2 amendment carry? | One owner assigns numbers at kickoff in landing order. Assigned here: E18, D-E18-4. | 2C.5 |
+| 2D | 1. Approve superseding D-E7-8 natively while the web keeps `Nu = 4.36`? | Approve it with a PLAN-v2 amendment (D-E18-6). | 2D.3, 2D.7 |
+| 2D | 2. Schedule 2D-B (turns, headers, area changes), and which bend-K source for mm laminar channels? | Keep serpentines Uniform-only and labelled as a lower bound, use a parallel-bore plate for gate 2, and schedule 2D-B early in phase 3 (D-E18-5). The recommendation names no bend-K source; that part is open for the owner when 2D-B is planned. | 2D.7 |
+| 2D | 3. Fixed plenum port K, or editable per-port K? | A fixed K now; an editable K adds design-file keys and touches 2B's port model. | 2D.2 |
+| 2D | 4. H1 as the point value, or the midpoint of T and H1? | H1, with the stated lower bound. | 2D.3 |
+| 2D | 5. Calibration multipliers now, or after bench data (CP-09)? | None in the spec. Open for the owner. The spec's "Out of scope" excludes calibration multipliers, and the Software plan settles the question with bench data in V7. | V7 |
+| 2E | 1. Should a new run count as an unsaved change in 1A? | No; a run does not mark the design modified, and 1A agrees (D-E18-7). | 2E.3 |
+| 2E | 2. Is 500 records the right cap, and should sweep points count against it? | Cap at 500 records (D-E18-7). The recommendation does not say whether sweep points count; that part is open for the owner. | 2E.1 |
+| 2E | 3. Should Save As, or a "share" action, bundle the history into one file (CPJ-05)? | No bundling yet. | 2E.3 |
+| 2E | 4. Should loop-of-plates runs be recorded in a follow-up? | Record loop runs and sweep the pump flow in a phase-3 follow-up, unless gate 2 uses the loop (D-E18-7). Gate 2's reference case is a single parallel-channel plate (D-E18-9), so it does not. | 2E.3, 2E.5 |
+| 2E | 5. Should a read-only history view be ported to the web app later? | None in the spec. Open for the owner. | None in E18 (out of scope) |
+| 2F | 1. Does the owner accept the web note as a recorded deviation from the E15 "src untouched" non-goal? | Accept it and ship it as a separate PR. | 2F.7 |
+| 2F | 2. Is coefficient-only pump-curve entry acceptable for M5? | Coefficient-only for now. | 2F.3 |
+| 2F | 3. Do pump and chiller Builder parts stay deferred despite SYS-09? | They stay deferred. | None in E18 (out of scope) |
+| 2F | 4. Should 2E record loop-of-plates runs and sweep the pump flow in phase 2? | A phase-3 follow-up, unless gate 2 uses the loop (D-E18-7). Gate 2's reference case is a single plate (D-E18-9), so it does not. | 2E.3, 2F.8 |
+
+2F.8 says that any new D-E15 number comes from the kickoff numbering owner. E18 assigns none: 2F
+records its deviations in [e15-coolant-loop-status.md](design/e15-coolant-loop-status.md) as its
+spec says, and cites D-E18-10 for the resolved questions.
+
+Recorded, accepted: 2A.6's change table adds its own kickoff and status files
+(`docs/PLAN-E<n>-kickoff.md`, `docs/design/e<n>-coldplate-generator-status.md`) and a PLAN-v2
+amendment "opening the epic". Under the rule of one kickoff and one status table per epic, 2A.6
+instead fills its rows in this kickoff and in
+[e18-plate-authoring-status.md](design/e18-plate-authoring-status.md), and its amendment records 2A
+inside E18.
+
+## [F] rulings, 2026-11-17
+
+The kickoff check found places where the specs, the Overview and the Software plan disagree. So that no step stalls, the top-tier model ruled as follows. Each ruling stands until the owner amends it.
+
+1. Platform. [D-E17-12](PLAN-E17-kickoff.md) applies to E18. Linux aarch64 is a supported platform by the owner's decision of 2026-11-17: features get POSIX implementations whose tests execute here, platform failures are fixed and not excepted, and numerical code may not depend on the width of `long double`. Where this document calls `plate::adaptive_channels` a baseline exception, read "until platform step P1 merges".
+2. 2D.4 needs 2B.1 only, as the Software plan reads it.
+3. One-time results-changed notice (2B question 2). Not built. D-E18-2 stands: release notes, plus the "engine updated" status on run-history rows.
+4. 2A.6 writes into this kickoff and its status table, and creates no kickoff of its own.
+5. The `types.hpp` row in E18-F1 is added by 2B.1, when the header changes, and confirmed by 2B.6.
+6. 2D.5 needs 2C.1 to 2C.5 merged and the 2C.6 hand-off run done.
+7. 2A.3 needs 2B.2 (the carry trigger table and `carryPortsWithDatum`), as spec 2A says, as well as 2A.1 and 2A.2.
+8. Byte gates on this machine. A test that byte-compares against a file minted on Windows is a tolerance gate here. A native golden first minted here (2D.5, and the E15 loop SHAs re-recorded in 2D.6) follows the repo's per-environment rule and is listed for a confirming run or a re-mint on the owner's Windows machine.
+9. Questions with no recommendation in a spec. When a step reaches one, [F] decides it provisionally, records the decision in this list with the reason, and the step proceeds. The owner confirms or amends it afterwards. This replaces "open for the owner" as a blocking state in D-E18-10.
+10. Lanes. 2C runs as a fourth lane from the start, as the Software plan allows, so 2C.1 starts alongside 1A.1, 2B.1 and 1C.1.
+11. The reference case's thermal resistance is `R_{jc} = \frac{\bar{T}_{heater} - T_{inlet}}{Q}`. V3 confirms from the code which result field carries it before the predict bridge uses it.
+12. Evidence and gate commands: as E17 ruling 10.
+
+## Milestones
+
+Each line is one build step and one pull request. "Tests" names the acceptance tests of the spec by
+their number in that spec. Tests listed first are the ones the spec's build step names; tests after
+"also" are this kickoff's mapping of the spec's "Acceptance tests" section onto the step that builds
+the code they test. "Needs" lists the prerequisite steps the spec states; within one spec the steps
+land in number order, and the cross-lane waits from the Software plan are in
+[Landing order and shared files](#landing-order-and-shared-files). A milestone gate
+closes when every row of that milestone in the status table carries verified evidence. It is not an
+[F] gate; the phase-2 [F] gate is the adversarial review under [E18-F1](#e18-f1--contract-header-changes).
+
+### α — 2B Click-to-place ports
+
+Spec: [2B-click-to-place-ports.md](specs/2B-click-to-place-ports.md).
+
+- [ ] [O] 2B.1 — Port frame fix, both engines — alias the native single-phase stamp to `types.hpp`, add `resolveChannelPorts` and use it at the six native and web couple call sites, bump E1, E7-SP and E7-SC on both engines and regenerate what moves. Tests: 1 Ports resolve on an offset grid (`plate::label`); 2 Solve invariant to translation (`plate::singlephase_unit`); 4 Web mirror and goldens (`label.test.ts`, `npm run gates:web`); 6(a) centred import (`app::app_state`); the full native ctest battery; also 3 Single-phase stamp has one definition (`cryostudio::solver_thread`). Needs: nothing. Lands before 2D touches `singlePhase/couple.cpp`.
+- [ ] [O] 2B.2 — Ports follow the plate — `carryPortsWithDatum` at both datum sites, the carry trigger table comment, and ports cleared with a notice on a load-face change. Tests: 6(b) datum carry and 6(c) load face (`app::app_state`). Needs: nothing.
+- [ ] [O] 2B.3 — Probe and box sizing — `portBoxFromFacePick`, the inward CAD probe that sizes a port box from a face pick. Tests: 5 Probe builds the expected box (`app::plate_geometry`). Needs: nothing.
+- [ ] [O] 2B.4 — Viewport tools and overlay — Place inlet and Place outlet tools, click refusals, port commit, `placePort` wiring and the port wireframe. Tests: 7 Refusals, refusal cases (`cryostudio::port_placement_model`). Needs: 1B's `markUserEdit` (1B.1), so one pick is one undo step.
+- [ ] [O] 2B.5 — Checks and Channels card — Uniform port-check cache, Adaptive prepare verdict, typed port fields, status line, and the generator lock on every port writer, dormant until 2A. Tests: 8 Adaptive prepare verdict (`cryostudio::solver_thread`); 9 Typed field reducer and 10 Generator lock (`cryostudio::plate_panel_model`); also 7 Uniform check cases (`cryostudio::port_placement_model`). Needs: 1B, for typed-field undo. Must merge before 2A.4.
+- [ ] [S] 2B.6 — Web warning, docs, manual pass — web frame-warning flag and card text, release note, PLAN-v2 amendment, CLAUDE.md and AGENTS.md lines, confirmation of the E18-F1 row, manual GUI script. Tests: 11 Web frame warning (vitest); 12 Manual GUI script. Needs: 1A.6 (the combined rule block) and 1A's Save for manual step 9; adds the port labels to `docs/user/getting-started.md` if 1D.3 has merged.
+
+Gate α: tests 1 to 12 pass with evidence in the status table. The native battery shows no failure
+beyond the baseline exception. `npm run gates:web` passes, with `goldens:check` as a tolerance gate
+here, and every web expected file that 2B.1 regenerated is listed for re-minting on win32/node24.
+The version bumps are in `docs/RELEASE-NOTES.md` and a dated PLAN-v2 amendment. The `types.hpp`
+diff is in E18-F1.
+
+### β — 2C Thin-feature warning
+
+Spec: [2C-thin-feature-warning.md](specs/2C-thin-feature-warning.md).
+
+- [ ] [O] 2C.1 — Measurement module — `thin_features.{hpp,cpp}` with paired ray probes, grouping and the Lost or Unresolved rule; `kMinCellsAcross = 2`; `floorToTwoSigFigs` moved out of the voxel advisor. Tests: 1 Fin measured as one group and 2 Gap, rotated fin, plain box, determinism (`plate::thin_features`); `app::voxel_advisor` stays green. Needs: nothing. Lands early, because 2A.4 calls this header.
+- [ ] [O] 2C.2 — Uniform integration and codes — measure in `preparePlate` before the NO_SOLID_VOXELS guard, register the three codes, add the `compareWarningSets` filter. Tests: 3 Uniform Lost, Unresolved, clean, refusal (`plate::thin_features`); 6 Parity filter (`golden_support_test`); 8 Registry (`warnings_registry_test`). Needs: nothing. Must exist before 2D's web tie-back lands in 2D.5.
+- [ ] [O] 2C.3 — Adaptive integration — measure once per simulate, classify against the partition, Warning diagnostics with location, publish append and refusal suffix, with no edit to `preparePlateReport`. Tests: 4 Adaptive straddle, in-leaf refusal, unresolved (`plate::adaptive_plate`); 5 Adaptive bypass paths (`adaptive_rebind_test`, `cryostudio::solver_thread`). Needs: nothing.
+- [ ] [O] 2C.4 — Headless fixture and e2e — thin-fin STL and design fixtures and `plate_e2e_thin.cmake`. Tests: 9 Headless end-to-end (`cryostudio::plate_e2e_thin`). Needs: nothing.
+- [ ] [O] 2C.5 — Battery, timing, docs — full local ctest, fixes to tests that assert exact warning lists, timing and false-alarm count on `cpu-evap.stl`, PLAN-v2 amendment and release note. Tests: 6 existing gates (`plate::system`, `plate::tec_golden`, coupled golden and `app::voxel_advisor` with no expected-file edits); the full native ctest battery. Needs: nothing.
+- [ ] [O] 2C.6 — Hand-off check with 2D — run 2D's self-golden input on a tree with 2C before 2D.5 first commits that golden, and confirm any THIN_FEATURE entries are in it. Tests: 7 2D native self-golden hand-off. Needs: only 2D's golden input; the Software plan runs it after 2D.4 and before 2D.5. It is not a prerequisite of 2C.
+
+Gate β: tests 1 to 9 pass, test 7 at the hand-off, and test 10 (thermal engineer GUI script), which
+no step names, is recorded. Temperatures and every numeric result field are unchanged, so there is
+no version bump. The timing and the false-alarm count on `cpu-evap.stl` are recorded for D-E18-4.
+
+### γ — 2D Corrected coolant pressure drop and laminar heat transfer
+
+Spec: [2D-corrected-coolant-pressure-drop-and-laminar-heat-transfer.md](specs/2D-corrected-coolant-pressure-drop-and-laminar-heat-transfer.md).
+
+- [ ] [O] 2D.1 — Duct module — `singlePhase/duct.{hpp,cpp}` with the duct shape, laminar friction, `Nu_{H1}` and `Nu_{T}`, apparent friction and `singlePhaseDuctNu`, with no caller yet, so every gate stays byte-identical. Tests: 1 Formula check values and 2 Shape from fixtures (`plate::duct`). Needs: nothing.
+- [ ] [O] 2D.2 — Momentum rewrite — the march charges apparent friction from the duct shape, port losses and mid-flux acceleration; single-phase pins break from here. Tests: 3 March identities (`plate::singlephase_unit`). Needs: nothing.
+- [ ] [O] 2D.3 — h field and transition — `liquidH` calls `singlePhaseDuctNu` with bin edges. Tests: `ctest -L plate` passes except the single-phase pins. Needs: nothing.
+- [ ] [O] 2D.4 — Result plumbing — duct shapes in both orchestrators, `ChannelResult::dPParts`, `ResultProvenance::channelsEngineVersion`, the native-only version `e7-sp-native-1.0.0`, JSON adapters, and `;channels=` in 1C's `engineStamp` with the member-count pin moved from 8 to 9. Tests: 5 Engine stamp covers channelsEngineVersion (`export_stamp_test`); the `plate_cli_json` presence-rule cases. Needs: 2B.1 (the spec says "2B merged"; the Software plan reads that as 2B.1) and 1C.1.
+- [ ] [O] 2D.5 — Self-golden — byte-gated native self-golden `plate-sp-waterblock.json` that fails when missing and is generated only when missing; `cryostudio::solver_thread` re-pinned from it. Tests: 4 Native self-golden (`plate::singlephase_golden_test`). Needs: 2C.1 to 2C.5 merged and the 2C.6 hand-off run.
+- [ ] [O] 2D.6 — Re-pins and qualification — curve cmake, both EXPECT_ITER pins, the ceiling fixture, the flow-split convergence check, the E16 Waterblock three-process rerun, and re-dumped loop fixtures with the E15 SHAs and walkthrough values re-recorded. Tests: 8 Loop and coolant e2e; 10 E16 Waterblock qualification. Needs: 2D.5. Lands before 2F.
+- [ ] [O] 2D.7 — UI, release notes, docs, review — model chip and tooltip, pressure-drop split row, channel-table units, string-manifest entry deleted, web tooltip sentence, split rows in 1C's `plate_summary`, `docs/export-formats.md`, `docs/design/sp-duct-model.md`, PLAN-v2 amendment and the D-E7-8 annotation. Tests: 6 Plate summary split rows (`export_tables_test`); 7 Other paths unchanged (`ctest -L plate`, `-L app`, `npm run gates:web`); also 9 Results presentation and 11 Manual GUI check. Needs: 1C.2 for the export rows, and 1D.3 if `docs/user` quotes the old chip.
+
+Gate γ: tests 1 to 11 pass. Native single-phase results stamp `e7-sp-native-1.0.0` and the web stays
+at the 2B value with no web expected-file change. Two-phase, supercritical, bath, E0 and transient
+results pass unedited. The E15 loop SHAs and walkthrough values are re-recorded with the platform
+they were minted on. The `types.hpp` diff is in E18-F1. V5 runs as soon as 2D.6 merges.
+
+### δ — 2A Parametric cold-plate generator
+
+Spec: [2A-parametric-cold-plate-generator.md](specs/2A-parametric-cold-plate-generator.md).
+
+- [ ] [O] 2A.1 — Generator core — `cold_plate_generator.{hpp,cpp}`: `ColdPlateSpec`, the breakpoint-grid cavity emitter, role-derived port bands, validation and JSON parse and write, with no app wiring. Tests: 1 Adaptive qualification is pinned, 2 Uniform classification and ports follow resize, and 3 Geometry, determinism and validation (`plate::cold_plate_generator`). Needs: nothing.
+- [ ] [O] 2A.2 — File block and lowering — `plate.generator` writer and patch, `loadDesign` reset and adoption, regeneration in lowering, and `copyPlateAuthoring`. Tests: 5 Document-state registry row (`document_revision_test`); 6 Save, reopen and lowering parity (`app::geometry_document`). Needs: 1A (the spec and the Software plan both say "1A"); the parts it names, the mutation-family test and the `documentDirty` contract, land in 1A.1.
+- [ ] [O] 2A.3 — Create, apply and carry — `createColdPlate`, `applyColdPlateGenerator`, `carryFootprintByCentre`, the generator guard inside `carryPortsWithDatum`, creation-method ids, the generalised void invariant and clear-on-replace. Tests: 4 Edit keeps loads, ports, mode and undo (`app::cold_plate_state`). Needs: 1B's `markUserEdit` (1B.1) and 2B.2 (carry trigger table and `carryPortsWithDatum`).
+- [ ] [O] 2A.4 — Native UI — "New cold plate" button, "Cold plate parameters" card, Detach and Regenerate, and `generatorActive` passed to 2B's lock. Tests: 7 Card presentation (`cryostudio::plate_panel_model`). Needs: 2B.5 and 2C.1.
+- [ ] [O] 2A.5 — Web preservation — `generatorRaw` plumbing, the desktop-only note, the `runPlate` refusal and Run disabled while the block is set. Tests: 9 Web preserves and clears the block (vitest). Needs: nothing.
+- [ ] [O] 2A.6 — End-to-end gate and docs — generated serpentine fixture, `plate_e2e_generator.cmake` and its two registrations, CAD note, PLAN-v2 amendment, new labels in `docs/user/getting-started.md`, and 2A's rows in this kickoff and the E18 status table. Tests: 8 Headless end-to-end (`cryostudio::plate_e2e_generator_mesh`, `cryostudio::plate_e2e_generator`); 10 Manual build and iterate. Needs: 2A.3 and 2A.4, and 1D.3 for the guide labels.
+
+Gate δ: tests 1 to 10 pass. A file without the generator block saves byte-identical, so no golden is
+regenerated and no version is bumped. The web refuses a generated plate without geometry
+(D-E18-8). The default parallel plate's dimensions are checked against the reference-case sheet,
+which is one of V1's open items. The `app_state.hpp` diffs are in E18-F1.
+
+### ε — 2E Run history and one-input sweep
+
+Spec: [2E-run-history-and-one-input-sweep.md](specs/2E-run-history-and-one-input-sweep.md).
+2E-a (2E.1 to 2E.4, history) may merge before 2E-b (2E.5 to 2E.7, sweep).
+
+- [ ] [O] 2E.1 — RunRecord module — `run_record.{hpp,cpp}`: extractors, deltas, CSV rows written through 1C's `csv_format` and stamp lines, and the `.cryoruns` sidecar JSON with merge and caps. Tests: 1 Record extraction, deltas, CSV and 2 Sidecar round-trip and limits (`app::run_record`). Needs: 1C.2 (`csv_format`).
+- [ ] [O] 2E.2 — Fingerprints — const `plateRunInputs()` and `cycleRunInputs()` on AppState, `run_fingerprint` current-state hashes, the engine-updated check, and 1C's `inputs_current` switched to fingerprint equality for plate and cycle exports. Tests: 3 Const run inputs equal the request (`app::app_state`); 4 Fingerprint equals submission (`cryostudio::run_fingerprint`); 1C's `export_stamp` test. Needs: 1C.1 and 2D.4 (`channelsEngineVersion` in the stamp).
+- [ ] [O] 2E.3 — Recording and persistence (2E-a) — records built from 1C's per-token ledger, `effects.recordedRuns`, `run_history_session` as handlers for 1A's lifecycle hooks, and direct adoption after startup staging. Tests: 6 Controller recording, recording cases (`cryostudio::window_async_controller`); 7 History session adopt and merge (`cryostudio::run_history_session`). Needs: 1A.2 (hooks) and 1C.1 (ledger); test 7 also runs 1A.4's autosave writer, which 1A makes Windows-only (see consequence 1 above).
+- [ ] [O] 2E.4 — History UI (2E-a) — `drawRunHistory` in Plate Lab below the warning list and in the Results view, baseline deltas and stale-cause text. Tests: none named by the step; test 10 (engineer walkthrough) covers it. Needs: nothing beyond 2E.3.
+- [ ] [O] 2E.5 — SweepRunner (2E-b) — sweep plan, spacing, applicability, patch functions, direct coordinator claim, admission through 1C's `admitWithFingerprint`, ledger release, cancel and intercepts. Tests: 5 Sweep patch equals manual edit (`cryostudio::sweep_runner`); 6 Controller sweep routing (`cryostudio::window_async_controller`). Needs: 1C.1 (admission API).
+- [ ] [O] 2E.6 — Sweep window — Simulate > Sweep… after "Transient load…", with node picker, progress, table, plot and CSV in screen units. Tests: none named by the step; test 10 covers it. Needs: 1A.2 (menu). It is the last of the fixed menu edits.
+- [ ] [O] 2E.7 — Headless sweep and docs — `--sweep`, `--sweep-node` and `--dump-sweep-csv` with SI CSV, the `sweep_e2e` ctests and the app README. Tests: 8 Headless plate sweep (`cryostudio::sweep_plate_e0`); 9 Headless cycle sweep (`cryostudio::sweep_cycle_demo1`). Needs: nothing beyond 2E.5.
+
+Gate ε: tests 1 to 10 pass, test 10 being the engineer walkthrough. A run leaves the design-file
+bytes unchanged, and neither headless paths nor autosave write a sidecar. The `app_state.hpp` diff is
+in E18-F1.
+
+### ζ — 2F Coolant loop panel
+
+Spec: [2F-coolant-loop-panel.md](specs/2F-coolant-loop-panel.md).
+
+- [ ] [O] 2F.1 — Issue extraction and shared constant — pure `secondaryLoopIssues`, `loopRunBlocker` delegation, the parser invariants and `kCoolantFreezeMarginK`. Tests: 1 Issues equal the run gate (`app::secondary_loop_config`, `app::app_state`); the six-fixture SHA re-dump of test 10. Needs: 2D (2D.6) for the SHA re-dump.
+- [ ] [O] 2F.2 — Panel model — chiller-loop toggle transitions, the loop's own coolant options and label, section and button views, all strings. Tests: 2 Chiller toggle rules, 5 Every fluid row is explicit and 6 Panel authoring reproduces the CLI fixture (`cryostudio::loop_panel_model`); also 3, toggle cases (`app::app_state`). Needs: 1B's `markUserEdit` (1B.1).
+- [ ] [O] 2F.3 — Authoring renderer — the Fluid, Pump, Lines and Chiller sections, hidden shadowed inlet fields, the pump-discharge relabel and the notes. Tests: none named by the step; test 12 (engineer walkthrough) covers it. Needs: nothing.
+- [ ] [O] 2F.4 — Custom-fluid editor — draft model, verdict, ceiling and UI. Tests: 7 Custom-fluid editor (`coolant_fluid_editor_model_test`). Needs: nothing.
+- [ ] [O] 2F.5 — Property preview — `previewCoolant`, the coalescing preview mailbox, window polling, and the reset of the new UI fields in `afterDocumentReplaced`. Tests: 8 Preview equals the prep table (`cryostudio::coolant_preview`); also 4 Document replace resets loop UI state (`cryostudio::plate_lab_view_model`). Needs: 1A.2 (`afterDocumentReplaced`).
+- [ ] [O] 2F.6 — Results, plot and Apply — secondary result rows, the pressure-drop bar, the pump-curve plot, the button switch, the Evaporator Apply button and the Builder note. Tests: 9 Results and buttons (`cryostudio::loop_panel_model`) and the pinned builder-note cases in `builder_view_model_test`; also 3, Apply case (`app::app_state`). Needs: 1B, which marks `applySecondaryLoopToEvaporator`.
+- [ ] [S] 2F.7 — Web note (separate PR) — `selectNativeLoopNote` and the note beside Run. Tests: 11 Web loop note (vitest); `npm run gates:web`. Needs: nothing.
+- [ ] [O] 2F.8 — Docs, review, walkthrough — E15 status M5 rows and deviations, PLAN-v2 amendment, E15 kickoff status line, `docs/SCOPE-STATUS.md` and README, review findings and the recorded walkthrough. Tests: 12 Engineer walkthrough, recorded; also 10 No engine bytes move. Needs: 2D, so walkthrough values are recorded after 2D.
+
+Gate ζ: tests 1 to 12 pass. No `*_ENGINE_VERSION` changes and `PLATE_LOOP_ENGINE_VERSION` stays
+`plate-loop-0.1.0`. The six loop SHAs equal the values 2D.6 recorded. The web-note deviation is
+recorded (D-E18-10, 2F question 1). The `app_state.hpp` diff is in E18-F1.
+
+## Validation track
+
+The validation track turns the specs' tools into an answer for gate 2. It comes from the Software
+plan, which sizes it at 5 to 7 engineer-days plus ANSYS and rig time.
+
+- [ ] Owner — V1 — Reference case: one sheet, one STL and one test matrix. The agent draft is [reference-case-ansys-twin.md](specs/plan/reference-case-ansys-twin.md). Waits for: the owner settling the sheet's open items and naming the ANSYS engineer. Once 2A.1 exists, an agent checks every dimension against the generator's default parallel plate.
+- [ ] Owner (ANSYS engineer) — V2 — ANSYS twin: 8 pressure-drop points and 3 load points, plus one finer-mesh repeat per model, returned in the two bench CSV layouts, marked as a twin. Waits for: V1 frozen and sent, and ANSYS time.
+- [ ] Agent [O] — V3 — Predict bridge: run the desktop app headless at each test-matrix point and write `test_id,predicted_dP_Pa` and `test_id,predicted_Rjc_K_per_W` with a `# source:` line naming the engine version and commit. The first version uses today's flags (`--open`, `--run-plate`, `--dump-plate-json`) and moves to `--sweep` and `--dump-sweep-csv` after 2E.7. It must use the desktop engine. The agent first confirms from the code that the app imports the reference STL and that the headless flags dump one solve per point. Waits for: 1C.3 and V1.
+- [ ] Agent [O], owner reads — V4 — First comparison of today's model against the twin with `node scripts/validate-bench.mjs compare`. It proves the path and records the gap 2D has to close. Waits for: V2 and V3.
+- [ ] Agent [O], owner reads — V5 — Twin comparison with the corrected model. This is gate 2, first pass. The report is filed under `validation/reports/`. Waits for: 2D.6, V2 and V3; it runs as soon as 2D.6 merges.
+- [ ] Agent [O] — V6 — Bench pack: rig metadata from `rig-metadata-template.csv`, measured-CSV templates with `test_id` values filled in, the sensor-layout map, and the predicted CSVs, committed before any measurement. Waits for: 2E.7.
+- [ ] Owner and the rig — V7 — Bench campaign. This is gate 2, final. Waits for: hardware, a bench plate and rig time.
+
+## E18-F1 — contract header changes
+
+[F] owns three contract headers: `native/libs/app/include/cryo/app/app_state.hpp`,
+`native/libs/app/include/cryo/app/graph_types.hpp` and `native/libs/core/include/cryo/types.hpp`. A
+step that changes one of them keeps its implementing tier. In the same pull request it appends one
+row to the table below with its header diff, and the [F] model reviews that diff and fills in the
+Reviewed column. Rows are append-only. 2B's spec places its entry in 2B.6; under this rule 2B.1
+appends it and 2B.6 confirms it.
+
+The specs expect these entries: 2B.1 bumps `TS_E1_ENGINE_VERSION`, `E7_SP_ENGINE_VERSION` and
+`E7_SC_ENGINE_VERSION` in `types.hpp`; 2D.4 adds `ChannelDpParts`, `ChannelResult::dPParts`,
+`ResultProvenance::channelsEngineVersion` and the native-only E7-SP version to `types.hpp`; 2A.2 and
+2A.3 add `ColdPlateGeneratorBlock`, `PlateLabState::generator`, `generatorNotice` and the four
+generator mutators to `app_state.hpp`; 2E.2 adds `plateRunInputs()` and `cycleRunInputs()` to
+`app_state.hpp`; 2F.1 adds `AppState::secondaryLoopIssues()` to `app_state.hpp`. No phase-2 spec
+changes `graph_types.hpp`.
+
+| Step | Header | Declarations added or changed | Reviewed |
+| --- | --- | --- | --- |
+
+- [ ] [F] E18-F1 — the phase's single [F] work item. The top-tier model reviews each header diff
+  above as its row is added, before that step merges, and runs the phase-2 adversarial review after
+  the last change to the shared headers and before phase 2 closes. The review covers every row
+  above, 2B's frame fix and version bumps, and 2D's model change. Each finding is fixed or recorded
+  ("Recorded, accepted: …") before the gate closes, and the findings go in the status table's
+  evidence log.
+
+The [F] model also mentors any [S] or [O] agent that is stuck after two attempts: the stuck agent
+files a stuck-report, and the mentor amends the step or takes it over, recording the change in the
+status table.
+
+## Landing order and shared files
+
+Each lane is one agent session at a time. A lane moves on as soon as its own work merges, and a gate
+does not hold the next step back. The lanes come from the Software plan; the prerequisites come from
+the specs.
+
+| Lane | E18 steps in order | What a step waits for from another lane |
+| --- | --- | --- |
+| 1. Document and shell | After E17's lane-1 rows (through the release cut and 1D.6): 2B.4, 2B.5, 2B.6, 2A.3, 2A.4 | 2B.4 waits for 2B.1 to 2B.3 (lane 2). 2A.3 waits for 2A.1 and 2A.2 (lane 3) and 2B.2 (lane 2). 2A.4 waits for 2C.1 (lane 2). |
+| 2. Solver | Starts alongside E17: 2B.1, 2B.2, 2B.3, 2C.1 to 2C.5, 2D.1 to 2D.4, 2C.6, 2D.5 to 2D.7, 2F.1 to 2F.8 | 2D.4 waits for 1C.1 (lane 3). 2D.7 waits for 1C.2. 2F.2 and 2F.6 wait for 1B, and 2F.5 for 1A (lane 1). |
+| 3. Data and validation | After E17's 1C.1 to 1C.4, 1D.1 and 1D.4: V3, V4, 2A.1, 2A.2, 2E.1 to 2E.7, V5, 2A.5, 2A.6, V6 | V3 waits for V1. V4 waits for V2. 2A.2 waits for 1A. 2E.2 waits for 2D.4 (lane 2). 2E.3 waits for 1A.2. V5 waits for 2D.6. 2A.6 waits for 2A.3 and 2A.4 (lane 1). |
+
+2C has no prerequisites. If the owner can review a fourth session, 2C.1 starts at once and 2D
+follows 2B.3 directly in lane 2. A gate does not hold the next row back: lane 1 moves on to 2B.4
+once its own E17 work has merged, without waiting for gate 1 to pass.
+
+Before starting a step, the agent compares its change table with the open pull requests. Changes to
+`native/apps/cryostudio/window_app.cpp`, `native/libs/app/src/app_state.cpp` and
+`native/libs/app/include/cryo/app/app_state.hpp` never run side by side: a second change to any of
+them starts only after the first has merged. The menu edits in `window_app.cpp` merge in a fixed
+order: 1A.2, 1B.5, 1C.5, 1C.6, 1D.2, then 2E.6.
+
+`docs/specs/tools/hotfiles.py` lists the files that three or more specs change. The ones a phase-2
+spec touches are:
+
+| File | Specs that change it |
+| --- | --- |
+| `native/apps/cryostudio/CMakeLists.txt` | 1A, 1C, 1D, 2A, 2B, 2C, 2D, 2E, 2F |
+| `native/apps/cryostudio/window_app.cpp` | 1A, 1B, 1C, 1D, 2A, 2B, 2E, 2F |
+| `docs/PLAN-v2.md` | 1A, 1B, 2A, 2B, 2C, 2D, 2F |
+| `native/libs/app/src/app_state.cpp` | 1A, 1B, 2A, 2B, 2E, 2F |
+| `native/libs/app/CMakeLists.txt` | 1A, 1B, 1C, 2A, 2B, 2E |
+| `native/libs/app/include/cryo/app/app_state.hpp` | 1A, 1B, 2A, 2E, 2F |
+| `native/apps/cryostudio/README.md` | 1A, 1B, 1C, 1D, 2E |
+| `docs/RELEASE-NOTES.md` | 1A, 1D, 2B, 2C, 2D |
+| `native/libs/plate/CMakeLists.txt` | 2A, 2C, 2D |
+| `native/libs/app/tests/app_state_test.cpp` | 2B, 2E, 2F |
+| `native/apps/cryostudio/ui/platelab/plate_viewport.cpp` | 1C, 2B, 2E |
+| `native/apps/cryostudio/ui/platelab/plate_panel_model.cpp` | 2A, 2B, 2F |
+| `native/apps/cryostudio/tests/solver_thread_test.cpp` | 2B, 2C, 2D |
+| `native/apps/cryostudio/tests/plate_panel_model_test.cpp` | 1D, 2A, 2B |
+| `native/apps/cryostudio/tests/export_stamp_test.cpp` | 1C, 2D, 2E |
+| `native/apps/cryostudio/tests/cli_options_test.cpp` | 1A, 1C, 2E |
+| `native/apps/cryostudio/export_stamp.hpp` | 1C, 2D, 2E |
+| `native/apps/cryostudio/cli_options.cpp` | 1A, 1C, 2E |
+| `docs/export-formats.md` | 1C, 2D, 2E |
+| `CLAUDE.md` and `AGENTS.md` | 1A, 1B, 2B |
+
+Within phase 2, these pairs also change the same file and are ordered by the lanes above:
+`singlePhase/couple.cpp`, `singlephase_unit_test.cpp` and `types.hpp` (2B then 2D);
+`adaptive_plate.cpp` (2C then 2D); `loadmap.{hpp,cpp}`, `controls_panel.cpp` and
+`plate_panel_model.hpp` (2B then 2A); `solver_thread.cpp` and `plate_lab_view_model.hpp` (2B then
+2F); `results_panel.cpp` and `export_stamp.cpp` (2D and 2E); `e15-coolant-loop-status.md` (2D then
+2F); and `src/store/plateInput.ts` and `src/ui/platelab/ControlsPanel.tsx` (2A and 2F). The build
+lists, the plan ledger and the release notes mostly gain lines, so their conflicts are quick to
+resolve.
+
+## Gate 2
+
+Roadmap gate 2 asks that a simple plate match a bench measurement or an ANSYS twin. The comparison
+uses the bench harness, `node scripts/validate-bench.mjs compare --kind dpflow|rjc`. Its pass bands
+are a mean relative error within 15 % for pressure drop and within 25 % for thermal resistance
+(`PASS_BAND` in `src/engine/validation/bench.ts`). Thermal resistance is the heater's area-average
+temperature less the coolant inlet temperature, divided by the load:
+`R_{jc} = \frac{\bar{T}_{heater} - T_{in}}{Q}`.
+
+**First pass, against the ANSYS twin (V5).** It needs 2B.1 to 2B.3, all of 2C, 2D through 2D.6,
+1C.1 to 1C.3, the predict bridge (V3) and the twin results (V2). V5 starts with the harness bands
+above and records the raw error next to each verdict. A twin has no sensor noise, so a tighter band
+may be right later; that is the owner's call. Agreement with a twin shows that two models agree; it
+does not close gate 2. From the owner it still needs: the ANSYS engineer named, the reference case
+settled, frozen and sent, the ANSYS time for 13 solves, the reading of V4 and V5, and the decision
+on whether to tighten the bands.
+
+**Final, against the bench (V7).** It needs a rig, a bench plate and rig time, plus the bench pack
+(V6) with predictions committed before any measurement. The pressure-drop sweep runs first, with
+water, at 8 or more points over a 3x flow range, compared with `--kind dpflow`. Only when that
+passes is thermal resistance measured at 3 or more loads and compared with `--kind rjc`, under the
+same harness bands. The measured CSVs and the report are filed, and then 2D's open question on
+calibration multipliers is settled with real data. From the owner it still needs: the hardware, the
+choice of a bench plate (the reference sheet notes its plate's estimated 17 to 155 Pa total pressure
+drop is small for a bench transducer, and that a bench plate needs real manifolds and fittings), the
+rig time and the run itself.
+
+## Outstanding for the owner
+
+- Confirm or amend the [F] rulings of 2026-11-17, above the milestones.
+- Name the ANSYS engineer. Naming the gate-1 tester and the feedback owner, the release cut after
+  phase 1 and the gate-1 run-through (1D.6) are listed in the E17 kickoff.
+- Settle the reference-case sheet's open items, freeze it and send it (V1, D-E18-9).
+- Arrange ANSYS time for the 13 twin solves (V2), and read the V4 and V5 comparisons.
+- Decide whether the twin pass bands should be tighter than the harness's 15 % and 25 %.
+- Provide the hardware, a bench plate and rig time for the bench campaign (V7), and settle the
+  calibration-multiplier question with its data.
+- Run `scripts/native/release.ps1`, `scripts/native/run-gpu-gates.ps1` and the `native-msvc` check on
+  the Windows machine before anything merges to main, and cut the release at phase-2 close.
+- Re-mint on win32/node24 every web golden expected file regenerated here, starting with 2B.1's.
+- Confirm on the Windows build the native byte-gated outputs first minted here: 2D.5's native
+  self-golden and the E15 loop-fixture SHAs re-recorded in 2D.6.
+- Fill in the web gate baseline row in the status table.
+- Answer the spec questions that D-E18-10 leaves open for the owner: 2A question 2, 2B questions 1
+  and 5, the one-time notice in 2B question 2, 2C question 3, the bend-K source in 2D question 2,
+  2D question 5, whether sweep points count against 2E's cap (question 2), and 2E question 5.
+  Meanwhile the steps build what each spec's design section says, and no step builds the one-time
+  notice until you decide it.
+- Read the false-alarm count from 2C.5 and decide whether to revisit D-E18-4.
+- Schedule 2D-B, turn and header losses, when phase 3 is planned (D-E18-5).
+- Run the manual GUI scripts (2B test 12, 2C test 10, 2D test 11, 2A test 10, 2E test 10, 2F test
+  12) wherever this machine cannot open the app window.
+- Merge the integration branch to main.
+
+## Not verified
+
+- Nothing in E18 has been built or run. The specs were cross-checked three times but not checked
+  again after the last round of corrections.
+- The step-to-test mapping above is a reading of each spec's build steps. Some tests are named by no
+  step (2C test 10, 2E test 10 and the walkthroughs that cover 2E.4, 2E.6 and 2F.3); they are placed
+  at the milestone gate or the closing step.
+- The lanes, their order and the reading of 2D.4's "2B merged" as 2B.1 come from the Software plan,
+  not the specs.
+- The baseline facts come from the owner's instruction. The ctest command line in the status table
+  is reconstructed from the `dev-linux-gcc` preset.
+- Whether a mingw-w64 cross build of the `_WIN32` branches works on this machine was not checked.
+- Whether the native app opens its window on this machine, so that the manual GUI scripts can run
+  here, was not checked. The scripts name `cryostudio.exe`, and 2F's names the `dev-w64devkit-full`
+  preset.
+- Whether native byte-gated outputs are identical between this aarch64 build and the Windows build
+  was not checked; the preset note says they may diverge.
+- The E16 Waterblock envelope (45 s and 512 MiB, 2D test 10) was qualified on the Windows box. A
+  measurement here is not directly comparable.
+- Whether `plate::adaptive_channels`, failing at baseline, interacts with 2A.1's Adaptive
+  qualification test or with 2D's edits to `adaptive_channels.cpp` was not checked.
+- The plate result's Rjc is `R_{jc} = \frac{T_{base,avg} - T_{coolant}}{P_{total}}` in `types.hpp`. Whether
+  `T_{coolant}` equals the channel inlet temperature in channel mode, as the gate-2 definition
+  needs, was not checked; V3 confirms it from the code before the bridge is trusted.
+- V1 assumes the app's STL import loads the reference plate, and V3 assumes today's headless flags
+  can run one plate solve per point. Neither was run.
+- E18's opening is recorded in the dated amendment of 2026-11-17 at the end of
+  [PLAN-v2.md](PLAN-v2.md), "E17 and E18 opened: roadmap phases 1 and 2".

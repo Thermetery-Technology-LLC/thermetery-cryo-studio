@@ -1,0 +1,334 @@
+# E17 kickoff — Document workflow: save, undo, export and guides (roadmap phase 1)
+
+Status: OPENED 2026-11-17. No step has been built yet. The owner (Jiacheng Liu) instructed on 2026-11-17 that the phase 1 and 2 plan be executed by coding agents. E17 is roadmap phase 1, made of specs 1A to 1D. Phase 2 is E18 and has its own kickoff.
+
+- Status table and evidence: [e17-document-workflow-status.md](design/e17-document-workflow-status.md)
+- Build specs: [docs/specs/](specs/README.md), with [1A](specs/1A-save-prompt-save-as-and-autosave.md), [1B](specs/1B-undo-and-redo-in-every-view.md), [1C](specs/1C-export-menu-tables-images-and-fields.md) and [1D](specs/1D-guides-and-feedback-forms.md)
+- [Overview](specs/plan/overview.md): spec sizes, shared mechanisms, the open decisions and the gate check
+- [Software plan](specs/plan/software-plan.md): lanes, session rules, validation track and checkpoints
+
+Spec IDs (1A to 1D) and step IDs (1A.1 and so on) are the primary labels in this epic. The Greek milestone tags follow landing order: α is 1A, β is 1B, γ is 1C and δ is 1D. Tiers follow `docs/PLAN-v2.md` section 4: [S] is Sonnet, [O] is Opus, and [F] is the top-tier model, which owns the contract headers and mentors any [S] or [O] agent that is stuck after two attempts.
+
+## Outcome and scope
+
+When E17 closes, a thermal engineer using the native app has a design that behaves like a document. The title bar shows unsaved changes, and Close, Exit, Open, Open Recent, New or a demo asks before discarding them. File holds New, Open, Open Recent, Save, Save As, Export and Exit. A timed autosave is offered back after a crash. One undo history covers Builder, the inspector, ambient, Workshop moves and tube routes, and Plate Lab, with each menu item naming its action. File > Export writes CSV tables, a PNG of the window or the plate viewport, and a legacy VTK temperature field for ParaView, each stamped with app version, commit, engine version, input hash and mesh size. A new Help menu opens a getting-started guide and a SolidWorks export guide, and two GitHub issue forms collect usability reports and "went back to SolidWorks or ANSYS" reports. About shows a release line that matches the export stamps. Gate 1 asks whether a new user can solve a plate from the guide.
+
+The web app gets only a leave-page prompt and a confirm before Load or a demo replaces a modified design (D-E17-2).
+
+E17 leaves out the following, taken from each spec's "Out of scope" section:
+
+- 1A: web autosave to IndexedDB; an emergency save from the crash handler; rolling backups and several autosave generations; several open documents; the headless writers `--save-roundtrip` and `--save-plate-project`; the cancel-button placement and stale-result notice from CPJ-07; the historical status rows in `docs/design/e2-native-app-status.md`.
+- 1B: web undo and redo; a prompt before replacing an occupied port, or carrying the old route to the new wire (the rest of HVJ-04); a demo load as an undo step; history for the transient draft before Run; undo of selection, camera or dock layout; a history panel; history saved across sessions; time-based merging of repeated clicks.
+- 1C: web export; a unit preference; copying a table to the clipboard; HTML or PDF reports; STL or STEP export; result persistence in the design file; the loop-of-plates summary, which 2F owns; cycle line drops, charge and P1/P2 rows, and the flooded, bath, TEC, forward-loop and secondary-coolant-loop blocks; a transient input hash and transient field frames; any change to the existing `--dump-*` outputs.
+- 1D: an installer, code signing and an update check; STEP or other CAD import; a unit plausibility warning or `--stl-unit` flag; a web Help link or web guide; a reference manual and guides for Builder, Workshop and Transient; renaming "Refrigerant channels" and a context-aware Run; the full text of the second worked example; a liquid cold-plate starting mode, which is 2A.
+
+One item on the Overview's "Still open after both phases" list concerns phase 1: the web app gets no autosave, undo or export. The other items on that list belong to phase 2. 1B also leaves the rest of HVJ-04, a prompt before replacing an occupied port, to phase 3 (D-E17-11, 1B question 1).
+
+## Execution environment and gates of record
+
+The build machine for this execution is Linux aarch64 with GCC 13.3, CMake 3.28, Ninja 1.11 and Node 22.22. The native preset is `dev-linux-gcc` (build directory `native/build/dev-linux-gcc`). This is not the Windows w64devkit box that `CLAUDE.md` describes. The local gates of record on this machine are the native ctest battery on that preset and `npm run gates:web`. Cloud CI stays `workflow_dispatch` only, and no step dispatches it. The repo rule against `npm install` still holds.
+
+The native baseline on main at `195252e` on this machine is 242 of 243 ctests passing in 79 s, GPU-labelled tests included. `plate::adaptive_channels` fails before any change, with "Curved channel section is nonconvex; branch/pocket topology is unqualified", and is the one recorded baseline exception. A step passes the native gate when the battery is green apart from that one test. The web gate baseline is recorded in the status table by the kickoff owner.
+
+D-E17-12, decided by the owner later the same day, makes this platform a supported target and changes two things in this section. Platform step P1 fixes `plate::adaptive_channels`, and once it merges the native gate is the whole battery with no exception. Features the specs call Windows only get POSIX implementations whose acceptance tests execute here, so consequence 1 below covers the `_WIN32` branches alone and no longer excuses a test from running.
+
+Three consequences of the machine follow, and every step records them where they apply:
+
+1. Code inside `_WIN32` branches is compile-checked by a mingw-w64 cross build where that works, and is never executed here. In E17 this covers 1A's autosave lock (`CreateFileW` share 0), the `_wgetenv` state-folder lookup, the case-insensitive recent-list de-duplication, 1D's `openExternal` and `executableDirectory`, and the Windows file dialogs. 1A states that autosave and recovery are Windows only, so the recovery cases of acceptance tests 8 and 9 in 1A cannot pass here as written. A step that cannot execute an acceptance test here says so in its status row and does not mark the test passed.
+2. `scripts/native/release.ps1`, `scripts/native/run-gpu-gates.ps1` and the `native-msvc` check cannot run here. They stay with the owner's Windows machine and run there before anything merges to main. In E17 this affects 1C.1 (its `release.ps1` edit), 1D.5 (a full release lane run), the release cut and the gate-1 run-through.
+3. Web golden expected files are minted on win32/node24, so `goldens:check` here is a tolerance gate. Any expected file regenerated here must be re-minted on win32/node24 before it merges to main. No E17 spec bumps an engine version or regenerates a golden: 1A and 1B change no design-file field, and 1C keeps `--dump-*` output and the goldens byte-identical.
+
+The manual GUI scripts in the specs (1A test 11, 1B test 11, 1C test 12) are written for `cryostudio.exe` on Windows, and 1A's uses Task Manager. They are outstanding for the owner's Windows machine unless a person runs an equivalent here and records it.
+
+## Decisions of record
+
+Decisions D-E17-1 to D-E17-10 are the ten "Before phase 1" decisions in the [Overview](specs/plan/overview.md#before-phase-1), in the order of the Software plan's "Before work starts on" table. Each decision states the Overview's recommendation and adds nothing to it; where a spec words the answer differently, a separate note says so, and the specs' own answers are in D-E17-11. Each was accepted by default on 2026-11-17 under the owner's instruction to execute the plan, and the owner may amend any of them. Where a recommendation contains a check only a person can do, the decision stays accepted and the check is listed as outstanding for the owner.
+
+### D-E17-1 — Autosave interval, and where a recovered design saves
+
+A fixed 60 s floor. A recovered design opens as Untitled, with the original path offered by Save As.
+
+1A's open question 1 words the interval as "the fixed adaptive floor", `\max(60\ \mathrm{s},\ 50\, t_{\mathrm{serialize}})`. That keeps the 60 s floor and has no user setting, so this kickoff reads it as the spec's form of the same decision. If the owner meant a flat 60 s interval, 1A.4 needs that said before it merges.
+
+- Blocks: 1A (1A.4).
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding: none.
+
+### D-E17-2 — Web app scope in phase 1
+
+A leave-page prompt and a confirm only. No web autosave or undo yet.
+
+- Blocks: 1A (1A.5), 1B.
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding: none.
+
+### D-E17-3 — Undo details
+
+A notice when undo acts in another view, a depth of 64 steps, and a transient Run as one step.
+
+- Blocks: 1B (1B.1, 1B.5).
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding: none.
+
+### D-E17-4 — Units in exported CSV files
+
+Screen units (°C, bar, kPa, g/s, mm) with the unit in every header. Headless dumps stay in SI.
+
+- Blocks: 1C (1C.2), 2E.
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding: none.
+
+### D-E17-5 — CSV delimiter for the team's Excel locale
+
+Comma only. Check the list separator on one team PC before 1C merges.
+
+- Blocks: 1C (1C.2, 1C.5), 2E.
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding for the owner: check the list separator on one team PC before 1C merges.
+
+### D-E17-6 — Coordinates in the exported 3-D field
+
+Metres, with an explicit units line. The ANSYS twin for gate 2 is the main consumer.
+
+The specs disagree with this decision in two places: 1C's "Field export" section says "Coordinates are mm", and the drafted format contract (`docs/specs/drafts/docs/export-formats.md`) writes `units=mm,C` with mm origins and spacing. 1C's own open question 2 recommends metres. Under this decision 1C.4 writes metres and the committed `docs/export-formats.md` states metres.
+
+- Blocks: 1C (1C.4).
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding: none.
+
+### D-E17-7 — What version the app shows
+
+The compiled version and commit are the identity. The release name is shown as a supplement.
+
+- Blocks: 1C (1C.1), 1D (1D.2).
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding: none as a decision. `release.ps1` runs only on the owner's Windows machine (consequence 2).
+
+### D-E17-8 — Exporting a result whose inputs have since changed
+
+Allow it, stamped as not current.
+
+- Blocks: 1C (1C.1, 1C.5), 2E.
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding: none.
+
+### D-E17-9 — Where engineers file feedback
+
+Settle repository visibility, GitHub accounts and a triage owner before the forms ship. The forms are useless to engineers without accounts.
+
+- Blocks: 1D (1D.1).
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding for the owner: settle repository visibility (1D's open question 1 notes that `CLAUDE.md` calls the apps open source while `release.ps1:196` calls the repo private); settle GitHub accounts for the engineers; name the triage owner. All three come before the forms ship.
+
+### D-E17-10 — Customer geometry in issue attachments
+
+Forbid it in the forms. Route geometry through an internal share.
+
+- Blocks: 1D (1D.1).
+- Status: accepted by default, 2026-11-17, under the owner's instruction to execute the plan. The owner may amend it.
+- Outstanding for the owner: name the internal share that takes geometry, so the forms and the triage owner can point to it.
+
+### D-E17-11 — Each spec's open questions stand at its recommendation
+
+Every question in the "Open questions" sections of 1A to 1D is resolved to that spec's recommended answer, except 1D question 2, for which the spec gives no recommendation. That one stays open for the owner, and an agent whose step needs the answer before the owner gives it stops and reports. Accepted by default on 2026-11-17 under the owner's instruction to execute the plan; the owner may amend any row. Several rows repeat D-E17-1 to D-E17-10, and where they overlap the numbered decision governs.
+
+| Spec | Question | Recommended answer | Step it affects |
+| --- | --- | --- | --- |
+| 1A | 1. Is a 60 s autosave floor acceptable, or is a user setting required? | Use the fixed adaptive floor, `\max(60\ \mathrm{s},\ 50\, t_{\mathrm{serialize}})` (D-E17-1). | 1A.4 |
+| 1A | 2. Should a recovered design stay Untitled, or keep its original file as the Ctrl+S target? | Recover as Untitled, show the original path in the title, and offer it as the Save As default; 2E's sidecar merge then handles history (D-E17-1). | 1A.4 |
+| 1A | 3. Is `beforeunload` plus confirm enough for the web in phase 1, or is IndexedDB autosave required? | `beforeunload` plus confirm only; do not count HVJ-04 as closed on the web (D-E17-2). | 1A.5 |
+| 1A | 4. Native demos now reset plate and Workshop. Should the web match in this phase, or keep its carry-over? | Keep the web carry-over and record it (D-E17-2). | 1A.5 |
+| 1B | 1. Is undo enough for HVJ-04 in phase 1, or must the port-replacement prompt or route carry-over also ship? | Undo is enough; defer the HVJ-04 prompt to phase 3. | 1B.1 |
+| 1B | 2. Should undo switch to the view where the edit was made instead of showing a notice? | Keep the notice (D-E17-3). | 1B.5 |
+| 1B | 3. Is a depth of 64 steps enough, or should it be higher, for example 200? | Keep depth 64 (D-E17-3). | 1B.1 |
+| 1B | 4. Should a transient Run, which persists the draft, count as an undo step? | Keep a transient Run as one plate step (D-E17-3). | 1B.1, 1B.5 |
+| 1B | 5. Does the web get any undo in phase 1? | No; `beforeunload` plus confirm only (1A), keep the web demo carry-over and record it, and do not count HVJ-04 as closed on the web (D-E17-2). | 1A.5 |
+| 1C | 1. Should the transient CSV switch to °C now, breaking `*_K` readers? | Switch now, behind the format line, with screen units and the unit in every header for all GUI CSVs (D-E17-4). | 1C.2 |
+| 1C | 2. VTK coordinates in mm (screen) or m (ANSYS load mapping)? | m with an explicit units line, because gate 2's ANSYS twin is the main consumer and ParaView rescales easily (D-E17-6). | 1C.4 |
+| 1C | 3. Who owns the app version: `release.ps1` defaults to 0.1.0? | The compiled version and commit are the identity, the `RELEASE.json` name is a supplement, and `release.ps1` is the only setter (D-E17-7). | 1C.1 |
+| 1C | 4. Allow exporting a stale result with `inputs_current: false`, or block it? | Allow it, and stamp it from the fingerprint compare once 2E lands (D-E17-8). | 1C.1, 1C.5 |
+| 1C | 5. Is comma CSV acceptable on the team's Excel locale, or is a `.tsv` option needed? | Comma only for phase 1; check one team PC's list separator before 1C merges (D-E17-5). | 1C.2, 1C.5 |
+| 1D | 1. Is the GitHub repository public or private, and do all engineers get accounts? If not, which tracker takes reports? | Settle this before 1D step 1, because the forms are useless to engineers without accounts (D-E17-9). | 1D.1 |
+| 1D | 2. Should the GitHub fallback for guide links target main or the release tag? | None in the spec, which notes only that a tag needs the release name, which `releaseName` now provides. Open for the owner. | 1D.2 |
+| 1D | 3. Who triages the two forms, how often, and should the monthly observed session (PRC-02) file under the same labels? | Name one triage owner and hold a weekly review (D-E17-9). | 1D.1 |
+| 1D | 4. May issue attachments contain customer or proprietary geometry? | Forbid it in the forms and route geometry through an internal share (D-E17-10). | 1D.1 |
+
+### D-E17-12 — Linux aarch64 is a supported build and test platform
+
+Owner directive, 2026-11-17: "I don't mind that we add ARM64 compatibility, even adding that as part of the goal." Decided: Linux on aarch64 with the `dev-linux-gcc` preset is a supported platform for the native app, alongside Windows x86-64. This is the owner's decision, not a default acceptance, and it applies to E18 as well.
+
+What it changes:
+
+- A failure on this platform is a defect to fix, not an exception to record. Platform step P1 fixes the `plate::adaptive_channels` baseline failure. Once P1 merges, the native gate is the whole battery with no exception.
+- A feature the specs describe with Windows APIs gets a POSIX implementation in the same step, behind the same interface, and its acceptance tests execute here. This overrides the specs wherever they say "Windows only". The mappings are: the state folder is `--state-dir`, else `$XDG_STATE_HOME/CryoStudio`, else `$HOME/.local/state/CryoStudio`; the autosave session lock is an exclusive, non-blocking `flock` on the lock file, held for the life of the session; `openExternal` runs `xdg-open` without a shell; `executableDirectory` reads `/proc/self/exe`; the recent list compares paths case-sensitively off Windows, as 1A already says.
+- Windows behaviour stays exactly as the specs give it. The `_WIN32` branches are compile-checked here by the mingw-w64 cross build and executed only on the owner's Windows machine.
+- Numerical code may not depend on the width of `long double`, which is 80-bit x87 on the Windows toolchain and 128-bit IEEE on aarch64. Platform step P2 audits this.
+
+Blocks: 1A.3, 1A.4, 1D.2, 2E.3 and the platform steps P1 to P4. Status: DECIDED by the owner, 2026-11-17.
+
+## [F] rulings, 2026-11-17
+
+The kickoff check found places where the specs, the Overview and the Software plan disagree. So that no step stalls, the top-tier model ruled as follows. Each ruling stands until the owner amends it, and all are listed under "Outstanding for the owner" for confirmation.
+
+1. Autosave interval (D-E17-1). The Overview says a fixed 60 s floor. Spec 1A, question 1, says `\max(60\,\mathrm{s},\ 50\,t_{serialize})`. Ruling: build 1A's form. It equals 60 s for any design that serializes in under 1.2 s, and it keeps autosave from dominating a slow save.
+2. Field coordinates (D-E17-6). 1C's "Field export" section and the drafted `export-formats.md` say millimetres, and the decision says metres. Ruling: metres. 1C.4 writes metres and corrects both texts.
+3. 1C step order. 1C.2, 1C.3 and 1C.4 build on 1C.1 and run after it. 1C.3 lands `cryostudio::export_e2e_plate` without the VTK line check, and 1C.4 adds that check when it adds the writer.
+4. 1B.2 runs after 1A.2, because its test 2 needs 1A's save path and `afterDocumentSaved`.
+5. Menu bar. The order is File, Edit, Simulate, View, Help. 1A owns the order and keeps today's View menu.
+6. Quoted-label sentence. 1D.3 adds its one sentence inside 1A's "document state" block in `CLAUDE.md` and mirrors it in `AGENTS.md`.
+7. Phase-1 adversarial review. It runs with 1B.6 and covers 1A and 1B. Any E17-F1 row added later is reviewed by [F] before gate 1.
+8. Questions with no recommendation in a spec. When a step reaches one, [F] decides it provisionally, records the decision in this list with the reason, and the step proceeds. The owner confirms or amends it afterwards. This replaces "open for the owner" as a blocking state in D-E17-11.
+9. Acceptance tests that name Windows-only behaviour run here against the POSIX implementation that D-E17-12 requires. A test that truly cannot execute here is reported as not executed, never as passed.
+10. Evidence and gate commands. A step fills its ledger row and appends its evidence-log entry in its own pull request. On the build machine the gates are run through three wrappers kept outside the repo in `/home/jiachengliu/cryo-baseline/`: `gates.sh <worktree> native|web|all` (preset build, ctest battery, `npm run gates:web`) and `wincross.sh <worktree>` (mingw-w64 compile check of the whole tree). Platform step P4 brings the cross-compile check into the repo.
+
+## Milestones
+
+Each line is one build step, one branch named `agent/e17/<step-id-lowercase>-<short-slug>` (see the branch table below) and one pull request into `agent/e17-e18-integration`. The tests named are the spec's acceptance tests, numbered as in the spec. Tests listed first are the ones the spec's build step names; tests after "also" are this kickoff's mapping of the spec's "Acceptance tests" section onto the step that builds the code they test. "Needs" gives the spec's ordering sentences for the step; within one spec the steps land in number order, as the Software plan's lanes run them, and the cross-lane waits from the Software plan are in the lane table below. A step is done when its tests pass, the local gates pass against the baseline, and its status row carries the command output. Stop and report if the spec and the code disagree.
+
+[O] marks steps judged clearly beyond [S]: 1A.2 (the deferred-action and close-interception control flow that every later replace path hooks into), 1A.4 (a background writer, a cross-process lock and crash recovery), 1B.1 (the history core every view relies on), 1B.2 (byte-exact document restore), 1B.4 (solve publication and staleness after undo), 1C.1 (build identity plus a token-keyed run ledger that 2E reuses) and 1C.6 (Vulkan swapchain capture that only a manual script checks).
+
+### α — 1A Save prompt, Save As and autosave ([spec](specs/1A-save-prompt-save-as-and-autosave.md))
+
+- [ ] [S] 1A.1 — Document key and newDesign in AppState — Export `buildNodeObject` and `buildEdgeObject`, add `graph_io::graphKey`, `plateDocumentKey`, `workshopSectionToOjson`, the value-based dirty members, `resetForDocumentReplace` and `newDesign`, with no UI change; its `app_state.hpp` diff goes in E17-F1. Tests: `app::document_revision` (1 dirty is value-based, 2 every mutation family, 3 newDesign drops in-flight work). Needs: nothing.
+- [ ] [O] 1A.2 — Prompt, title, New, Save As, Exit, demo, lifecycle hooks — `document_session` with `PendingAction` and the three lifecycle hook lists, GpuWindow title and close hooks, deferred actions and the save prompt, the draft-pending check, `openWindowDemo`, and the File menu in the agreed order with an Export slot. Tests: `cryostudio::window_startup` (4), `cryostudio::window_staging` (5) and the close cases of `gpu::window_lifecycle` through `--simulate-close-at` (9); also `cryostudio::document_session` prompt, title and hook cases (6, 7). Needs: 1A.1. The spec says it merges before 1B's Edit menu and 1C's Export submenu.
+- [ ] [S] 1A.3 — Recent files and state dir — `recent.json` with 10 entries, the Open Recent submenu, `--state-dir`, and the `_wgetenv` lookup of the default state folder. Tests: none named by the step; also the recent-list part of `cryostudio::document_session` (6) and the `--state-dir` cases the change table adds to `cryostudio::cli_options`. Needs: 1A.2.
+- [ ] [O] 1A.4 — Autosave and recovery — the scheduler on the D-E17-1 interval, the writer worker and its delete ordering, the session lock and meta file, the startup scan and the Recover, Discard or Later modal, with a log line per autosave. Tests: a serialize timing on the largest validation design with geometry, recorded before merge; also `cryostudio::document_session` autosave, orphan and delete-during-write cases (8) and the recovery cases of `gpu::window_lifecycle` (9). Needs: 1A.2, 1A.3.
+- [ ] [S] 1A.5 — Web minimum — `src/store/documentBaseline.ts`, TopBar confirms before the file picker and a demo, and a `beforeunload` guard in `App.tsx`. Tests: `src/store/documentBaseline.test.ts` (10) and `npm run gates:web`. Needs: nothing.
+- [ ] [S] 1A.6 — Docs, ledger and manual pass — the cryostudio README, the combined "document state" rule block in `CLAUDE.md` mirrored byte for byte in `AGENTS.md` in one commit, the dated `docs/PLAN-v2.md` amendment, the release-notes entry, and the manual script. Tests: the thermal engineer walk-through (11, manual GUI). Needs: 1A.1 to 1A.5.
+
+Gate α: all six steps merged into the integration branch; 1A's tests 1 to 10 pass here, with the recovery and lock cases executed against the POSIX implementation D-E17-12 requires and the `_WIN32` branches compile-checked; the native battery matches the baseline; `gates:web` passes for 1A.5; 1A.1's E17-F1 row is filled; the 1A.4 timing is recorded. The manual walk-through (test 11) stays outstanding for the owner's Windows machine until run.
+
+### β — 1B Undo and redo in every view ([spec](specs/1B-undo-and-redo-in-every-view.md))
+
+- [ ] [O] 1B.1 — History core with graph, ambient and plate slices — `DocumentHistory` and `DocumentSnapshot` in new `edit_history` files, `markUserEdit` in the AppState mutators and the three apply methods, commit and restore, the history serial, the bounds, and the plate wrappers; its `app_state.hpp` diff goes in E17-F1. Tests: `app::edit_history` graph cases (3 rewire onto an occupied port, 4 coalescing, 8 bounds and serial without its demo-replace part), and `app::geometry_document` and `app::app_state` green with no edit (part of 10). Needs: nothing; the spec says "No 1A prerequisite".
+- [ ] [O] 1B.2 — Document subtree preservation — `docGeneration_`, a copy-on-change doc slice and write-back on restore, so an undone delete returns the node at its old index with its unknown keys. Tests: `app::edit_history` byte-equality with a save between edit and undo (1) and undo to the save point reads clean (2). Needs: 1B.1 and 1A.1 (`documentDirty`); test 2 also uses 1A's save path and `afterDocumentSaved`, which land in 1A.2.
+- [ ] [S] 1B.3 — Workshop slice and settled lines — the workshop slice, explicit marks in `interaction.cpp` and `tube_inspector.cpp`, and a synchronous settle on restore. Tests: `app::interaction` gesture cases (7) and the `app::edit_history` settled-line case (5). Needs: 1B.1.
+- [ ] [O] 1B.4 — Restore order and staleness — `RestoreReport`, plate-first restore order, the physics key against the layout key, and explicit revision bumps, so a layout undo leaves results and running solves alone. Tests: `app::edit_history` solves after layout and physics undo (6). Needs: 1B.1 and 1A.1 (`graph_io::graphKey`).
+- [ ] [S] 1B.5 — Shell integration — the Edit menu with labelled Undo and Redo, the three shortcuts in every view, a flush before each marked commit, the restore lambda, `builderEditRestored` and the cross-view notice. Tests: `cryostudio::builder_view_model` (9), the replace-boundary case of `app::edit_history` (8), and the manual undo walk-through (11). Needs: 1A.2 (File menu and replace hooks), 1A.1 (`newDesign`) and 1B.1 to 1B.4. The spec says it merges after 1A and before 1C's Export submenu (1C.5) and 1D.
+- [ ] [S] 1B.6 — Docs and [F] review — the README "Editing and undo" section, the dated `docs/PLAN-v2.md` amendment, and the `markUserEdit` sentences inside 1A's combined `CLAUDE.md` and `AGENTS.md` block; the E17-F1 adversarial review runs with this step. Tests: no acceptance test; the review's findings are fixed or recorded. Needs: 1B.1 to 1B.5 and 1A.6 (the rule block).
+
+Gate β: all six steps merged; 1B's tests 1 to 10 pass here; the native battery matches the baseline; the 1B rows of E17-F1 are filled and reviewed; the adversarial review has run and its findings are fixed or recorded. The manual walk-through (test 11) stays outstanding for the owner's Windows machine until run.
+
+### γ — 1C Export menu: tables, images and fields ([spec](specs/1C-export-menu-tables-images-and-fields.md))
+
+- [ ] [O] 1C.1 — Stamp plumbing — CMake defines `CRYO_GIT_SHA` before `apps/cryostudio` and adds `CRYO_APP_VERSION`, `release.ps1` passes it, and the step adds `build_info`, `fnv1a64.hpp`, the `MeshEncoding` parameter, `submissionFingerprint`, `engineStamp`, `knownEngineVersions` and the token-keyed run ledger in `WindowAsyncController`. Tests: `cryostudio::export_stamp` (1, 2), `cryostudio::window_async_controller` (3), and the existing plate dump ctests byte-unchanged. Needs: nothing.
+- [ ] [S] 1C.2 — CSV builders — `cryo/app/csv_format.hpp` in libs/app, the five `export_tables` builders, the named sensible-phase row helper in `results_panel_model`, and `transientCsvColumns` in °C with the stamp. Tests: `app::csv_format` (4), `cryostudio::export_tables` (5), `cryostudio::transient_results_model` (6). Needs: the spec says "No prerequisite", but the stamp lines and the transient stamp come from 1C.1, which lands first in lane 3; this kickoff treats 1C.1 as a prerequisite and records the gap under "Not verified".
+- [ ] [S] 1C.3 — Headless twin — `--export-dir` and `--export-time` on `--run-plate`, `--run-plate-loop` and `--run-cycle`, exporting through the same builders, with the README flag rows. Tests: `cryostudio::cli_options` (9), `cryostudio::export_e2e_plate` (10), `cryostudio::export_e2e_cycle` (11). Needs: the spec says "No prerequisite", but the step exports through 1C.1's stamp and 1C.2's builders, and the `temperature_field.vtk` check in test 10 needs 1C.4, which the Software plan runs after 1C.3. This kickoff treats 1C.1 and 1C.2 as prerequisites; 1C.3 either lands after 1C.4 or records that check as not yet executable.
+- [ ] [S] 1C.4 — VTK writer — legacy binary VTK, `STRUCTURED_POINTS` for uniform results and `VTK_VOXEL` cells for adaptive ones, written by the CLI as `temperature_field.vtk`, with coordinates in metres under D-E17-6. Tests: `cryostudio::export_field_vtk` (7). Needs: the spec says "No prerequisite", but the VTK title uses 1C.1's release line, so this kickoff treats 1C.1 as a prerequisite.
+- [ ] [S] 1C.5 — File > Export menu — the Export submenu after Save As, with enable rules, tooltips, dialogs and writes for the CSV, VTK and transient items. Tests: no automated test is named for this step; the engineer walkthrough (12) covers it. Needs: 1A.2 and 1B.5 (merge order) and 1C.1 to 1C.4.
+- [ ] [O] 1C.6 — PNG capture (own PR) — vendored `stb_image_write` 1.16 with its license entries, `TRANSFER_SRC` on the swapchain, the copy between two barriers, `vk_buffers`, a format-aware crop, the footer, and the two PNG menu items. Tests: `cryostudio::png_write` (8) and the engineer walkthrough (12). Needs: nothing for the capture plumbing; 1C.5 for the menu items.
+
+Gate γ: all six steps merged; 1C's tests 1 to 11 pass here; existing `--dump-*` output is byte-identical to the baseline on this machine and no golden expected file changes; the native battery matches the baseline; the stb license entries are in place. The engineer walkthrough (test 12) and the Excel list-separator check (D-E17-5) stay outstanding for the owner until done.
+
+### δ — 1D Guides and feedback forms ([spec](specs/1D-guides-and-feedback-forms.md))
+
+- [ ] [S] 1D.1 — Issue forms — the two forms and `config.yml` under `.github/ISSUE_TEMPLATE/`, with the vitest form checks. Tests: issue-form structure in `src/docs/userGuides.test.ts` (4), and both forms appearing on the New issue page once on the default branch. Needs: nothing in code; the owner's labels and the D-E17-9 check before the forms ship.
+- [ ] [S] 1D.2 — Help menu, opener, About release line — the `ui/help_links` table, `openExternal` and `executableDirectory`, the Help items, the Open link fallback window, and the About release line with "Copy release line". Tests: `cryostudio::help_docs` table, target, release-name and release-line cases (1); also the `gpu::window_lifecycle` build smoke (8). Needs: 1C.1 (`build_info::releaseLine()` and the version wiring). The spec says it merges after 1A's File menu (1A.2), 1B's Edit menu (1B.5) and 1C's Export submenu (1C.5); the Software plan's fixed menu order also puts it after 1C.6.
+- [ ] [S] 1D.3 — Guides and README (after 1A, 1B and step 2 merge) — `docs/user/getting-started.md` and `docs/user/solidworks-export.md` with labels as 1A and 1B left them, the README links, the `help_docs` label check and the vitest word and link checks. Tests: guide labels exist in native sources (2) and guide length, links and README (3). Needs: 1A, 1B and 1D.2.
+- [ ] [S] 1D.4 — Importer and Waterblock pins — `plate_import`, `plate_panel_model` and `e16_defaults` assertions; run `e16_defaults` once and tighten the exit band to the measured value plus or minus 0.02 K. Tests: `cryostudio::plate_import` (5), `cryostudio::plate_panel_model` (6), `cryostudio::e16_defaults` (7). Needs: nothing.
+- [ ] [S] 1D.5 — Packaging and release notes — `release.ps1` copies `docs/user` into the package, the `RELEASE.json` note is reworded, and the release-notes entry is added. Tests: one full local release lane run, which needs the owner's Windows machine. Needs: 1C.1 and 1D.3.
+- [ ] [S] 1D.6 — New-user run-through — the owner's named tester follows the getting-started guide from the release package; the [S] work is fixing the guide from the tester's report. The run-through itself is the owner's and is never marked done by an agent. Tests: new user solves a plate from the guide (9). Needs: a release cut after 1A, 1B and 1C land, 1D.3, 1D.5 and the named tester.
+
+Gate δ is gate 1, below.
+
+### Platform track — Linux aarch64 (D-E17-12)
+
+- [ ] [O] P1 — Curved-section crossing orientation — fix the `plate::adaptive_channels` failure. In the `sectionAt` lambda of `curvedCenterline` (`native/libs/plate/src/adaptive_channels.cpp`), each crossed triangle edge is ordered by vertex id and interpolated from the lower-id endpoint. Two crossings on one ruled wall can then differ by 1 ulp, and the convexity check rejects them, because its tolerance covers the rounding of the turn product and not error in the points. Orient each crossed edge by its axial coordinate, with the id as the tie-break, so collinear crossings are bit-identical in any `long double` format. Add a test that a truly concave section is still refused, if one can be built. The solver change is reviewed by [F]. Tests: `plate::adaptive_channels` and the whole battery. Needs: nothing. The diagnosis is in the status table's evidence log.
+- [ ] [O] P2 — `long double` and epsilon audit — list every use of `long double`, and of a tolerance scaled by `numeric_limits<long double>::epsilon()`, under `native/libs`. Classify each as independent of the type's width or dependent on it, then fix or record each dependent one. `adaptive_geometry.cpp` is the known case. Needs: P1.
+- [ ] [S] P3 — Linux build and gate documentation — `native/README.md` and the Commands section of `CLAUDE.md`, mirrored in `AGENTS.md`, gain the Linux commands for the `dev-linux-gcc` preset beside the PowerShell ones. Needs: P1.
+- [ ] [S] P4 — mingw-w64 cross-compile check in the repo — add the cross toolchain file and a compile-only configure preset, so any Linux machine can compile the `_WIN32` branches. Needs: nothing.
+
+Gate P: the native battery passes on this machine with no exception, and P2's list has no dependent item that is neither fixed nor recorded.
+
+## E17-F1 — contract header changes
+
+The [F]-owned contract headers are `native/libs/app/include/cryo/app/app_state.hpp`, `native/libs/app/include/cryo/app/graph_types.hpp` and `native/libs/core/include/cryo/types.hpp`. A step that changes one of them keeps its implementing tier, but it appends one row per header to the table below in its own pull request, and the top-tier model reviews that diff before the step merges. The reviewer fills the Reviewed column with the reviewer, the date and the verdict. Rows are append-only. From the change tables, phase 1 expects rows from 1A.1 and from 1B (both on `app_state.hpp`); no phase-1 spec lists a change to `graph_types.hpp` or `types.hpp`.
+
+The [F] model also mentors any [S] or [O] agent that is stuck after two attempts. The stuck agent files a stuck-report (what it tried, the failing test, its hypothesis), and the mentor amends the step or takes it over, recording the change in the status table.
+
+| Step | Header | Declarations added or changed | Reviewed |
+| --- | --- | --- | --- |
+
+- [ ] [F] Adversarial review before gate 1. It runs with step 1B.6, as the Software plan places it. It covers every row of the table above, 1A's value-based dirty rule (`documentDirty()` equals "serialized bytes differ from the saved bytes"), the lifecycle hooks, the undo step rule, and the "document state" block in `CLAUDE.md` and `AGENTS.md`. Findings are fixed or recorded ("Recorded, accepted: …") before gate 1 closes. A row added to the table after the review is reviewed the same way before gate 1 closes.
+
+## Landing order and shared files
+
+The Software plan runs three lanes, each one agent session at a time. E17 occupies lane 1 and the start of lane 3; lane 2 holds only phase-2 steps. A lane moves on as soon as its own step merges, and a gate does not hold the next step back.
+
+| Lane | E17 steps, in order | Waits on the other lane |
+| --- | --- | --- |
+| 1, document and shell | 1A.1, 1A.2, 1A.3, 1A.4, 1A.5, 1A.6, 1B.1, 1B.2, 1B.3, 1B.4, 1B.5, 1B.6, 1C.5, 1C.6, 1D.2, 1D.3, 1D.5, release cut (owner), 1D.6 | 1C.5 waits for 1C.1 to 1C.4; 1D.2 waits for 1C.1 |
+| 3, data and validation | 1C.1, 1C.2, 1C.3, 1C.4, 1D.1, 1D.4 | 1D.1 waits for the owner's GitHub labels |
+
+1B.1 has no 1A prerequisite and may start earlier as a fourth session if the owner can review one. Lane 3 continues into the validation track and phase 2, which are not E17 work items.
+
+Branches, one per step:
+
+| Step | Branch | Step | Branch |
+| --- | --- | --- | --- |
+| 1A.1 | `agent/e17/1a.1-document-key` | 1C.1 | `agent/e17/1c.1-stamp-plumbing` |
+| 1A.2 | `agent/e17/1a.2-save-prompt` | 1C.2 | `agent/e17/1c.2-csv-builders` |
+| 1A.3 | `agent/e17/1a.3-recent-files` | 1C.3 | `agent/e17/1c.3-headless-twin` |
+| 1A.4 | `agent/e17/1a.4-autosave` | 1C.4 | `agent/e17/1c.4-vtk-writer` |
+| 1A.5 | `agent/e17/1a.5-web-minimum` | 1C.5 | `agent/e17/1c.5-export-menu` |
+| 1A.6 | `agent/e17/1a.6-docs-ledger` | 1C.6 | `agent/e17/1c.6-png-capture` |
+| 1B.1 | `agent/e17/1b.1-history-core` | 1D.1 | `agent/e17/1d.1-issue-forms` |
+| 1B.2 | `agent/e17/1b.2-doc-preservation` | 1D.2 | `agent/e17/1d.2-help-menu` |
+| 1B.3 | `agent/e17/1b.3-workshop-slice` | 1D.3 | `agent/e17/1d.3-guides` |
+| 1B.4 | `agent/e17/1b.4-restore-order` | 1D.4 | `agent/e17/1d.4-importer-pins` |
+| 1B.5 | `agent/e17/1b.5-shell-integration` | 1D.5 | `agent/e17/1d.5-packaging` |
+| 1B.6 | `agent/e17/1b.6-docs-review` | 1D.6 | `agent/e17/1d.6-guide-fixes` |
+
+Every step is one pull request into `agent/e17-e18-integration`. Nothing merges to main without the owner.
+
+The menu edits in `native/apps/cryostudio/window_app.cpp` merge in a fixed order: 1A.2, 1B.5, 1C.5, 1C.6, 1D.2, and then 2E.6 in phase 2. Two changes to `window_app.cpp`, `native/libs/app/src/app_state.cpp` or `native/libs/app/include/cryo/app/app_state.hpp` never run side by side; they run one after the other. Before a step starts, its agent compares the step's files with the open pull requests. The specs list changes by file, not by step, so the following is this kickoff's reading of which steps touch those three files: `window_app.cpp` in 1A.2, 1A.3, 1A.4, 1B.5, 1C.2 (the transient export calls `transientCsvColumns`), 1C.5, 1C.6 and 1D.2; `app_state.cpp` in 1A.1, 1B.1, 1B.2 and 1B.4; `app_state.hpp` in 1A.1 and 1B.1. So 1C.2 in lane 3 does not run beside a lane-1 step that edits `window_app.cpp`, and 1B.1 as a fourth session does not run beside 1A.1.
+
+The other shared files (`native/apps/cryostudio/CMakeLists.txt`, `native/libs/app/CMakeLists.txt`, `docs/PLAN-v2.md`, `docs/RELEASE-NOTES.md` and the cryostudio README) mostly gain lines, so their conflicts are resolved at merge. `docs/PLAN-v2.md` amendments stay append-only. `CLAUDE.md` and `AGENTS.md` change only together and byte-identical below the header line.
+
+## Gate 1
+
+The pass rule is the Overview's: a new user solves a plate from the guide in 10 minutes, the solve is converged, and the energy balance is within 1 %. 1D's acceptance test 9 adds that Mixed exit T reads 29.0 to 29.4 °C (28.0 to 28.2 °C at 40 g/s), that the guide opens from the package's docs folder, and that the filed issue's version line matches the About line and the export stamp. The gate also needs the adversarial review in E17-F1 closed, and δ's tests 1 to 8 passing here.
+
+What gate 1 still needs from the owner:
+
+- a named tester who has not used the app, on a PC checked first for a Vulkan driver;
+- the release cut with `scripts/native/release.ps1` on the Windows machine, after 1A, 1B and 1C land, with the package carrying `docs/user`;
+- the GitHub labels and the D-E17-9 settlement, so the tester can file the usability form;
+- the run-through itself (1D.6) and the owner's reading of its result.
+
+## Outstanding for the owner
+
+- Confirm or amend the [F] rulings of 2026-11-17, above the milestones.
+- After P1 and P2 merge, run the native battery on the Windows machine. P1 can move curved-channel section points by 1 ulp there, so a byte-pinned Adaptive result may need re-recording.
+- Amend any of D-E17-1 to D-E17-11 you disagree with.
+- Answer 1D's open question 2, whether the guide links' GitHub fallback targets main or the release tag, before 1D.2 merges; the spec gives no recommendation.
+- Check the Windows list separator on one team PC before 1C merges to main (D-E17-5).
+- Settle repository visibility and engineers' GitHub accounts, or name the tracker that takes reports instead (D-E17-9).
+- Name the feedback triage owner (D-E17-9).
+- Name the internal share for customer geometry (D-E17-10).
+- Create the labels `usability`, `went-back` and `feedback` with `gh label create` before 1D.1 ships.
+- Name the gate-1 tester.
+- Cut the release with `scripts/native/release.ps1`, including the 1D.5 release lane run.
+- Run the gate-1 run-through (1D.6) with the tester.
+- On the Windows machine, before anything from E17 merges to main: run `release.ps1`, the `native-msvc` check, and `scripts/native/run-gpu-gates.ps1` where a step requires it; execute the `_WIN32` paths (autosave lock and recovery, `_wgetenv`, recent-list case folding, `openExternal`); run the manual GUI scripts (1A test 11, 1B test 11, 1C test 12).
+- Re-mint on win32/node24 any web golden expected file regenerated on this machine (none is expected in E17).
+- Plan-wide items that are not E17 steps but stay open: name the ANSYS engineer; freeze and send the reference case; the ANSYS twin results (V2) and the comparisons that need them (V4, V5); the bench campaign (V7).
+
+## Not verified
+
+This kickoff rests on the following, none of which was built or run for it:
+
+- The native baseline (242 of 243, `plate::adaptive_channels` the one failure, 79 s) is taken from the owner's kickoff instruction and was not re-run for this document.
+- The mapping of acceptance tests and files to steps is this kickoff's reading. The specs list changes by file, not by step, and the briefs README says the same of the first three briefs.
+- The [O] tier choices are a judgement against the owner's rule of [S] unless clearly beyond it.
+- No mingw-w64 cross-build preset exists in `native/CMakePresets.json`; `x86_64-w64-mingw32-g++` is installed on this machine, but whether the tree cross-compiles was not tried.
+- How each parallel worktree gets its web dependencies without `npm install` (the Software plan's setup item 1) is not settled here.
+- E17's opening is recorded in the dated `docs/PLAN-v2.md` amendment of 2026-11-17, "E17 and E18 opened: roadmap phases 1 and 2", appended at the end of [PLAN-v2.md](PLAN-v2.md).
+- The specs were not checked again after their third cross-check's corrections, and several places still disagree with each other or with the plan:
+  - The Overview recommends "a fixed 60 s floor" for autosave; 1A's open question 1 says "the fixed adaptive floor", `\max(60\ \mathrm{s},\ 50\, t_{\mathrm{serialize}})`. D-E17-1 reads the second as the spec's form of the first.
+  - The Overview gives the menu bar as File, Edit, Simulate, Help; 1A keeps View between Simulate and Help. This kickoff follows 1A, the spec that owns the order.
+  - 1C's "Field export" section and the drafted format contract say millimetres; D-E17-6 says metres.
+  - 1C.2, 1C.3 and 1C.4 say "No prerequisite", yet use 1C.1's stamp, and 1C.3's test 10 checks the VTK file that 1C.4 adds while the Software plan runs 1C.3 first.
+  - 1B.2's text names only 1A's `documentDirty()`, but its test 2 also needs 1A's save path and `afterDocumentSaved` from 1A.2.
+  - 1D.3 hands a quoted-label sentence to 1A's `CLAUDE.md` block, but 1A.6 lands first and no change table in 1A, 1B or 1D lists that sentence.
+  - The adversarial review is placed with 1B.6 by the Software plan, mentioned in 1A.6 as well, and steps 1C and 1D land after it.

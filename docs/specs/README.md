@@ -7,7 +7,7 @@ This folder holds the build specs for roadmap phases 1 and 2, the plan for build
 | Path | What it is |
 | --- | --- |
 | `1A-*.md` to `2F-*.md` | The ten specs. Each has build steps, acceptance tests and a change table. |
-| `briefs/` | Briefs for the first step of each lane: 1A.1, 2B.1 and 1C.1. Fill the four blanks first; `briefs/README.md` lists them. |
+| `briefs/` | Briefs for the first step of each lane: 1A.1, 2B.1 and 1C.1. Their blanks were filled at kickoff; `briefs/README.md` says with what. |
 | `plan/software-plan.md` | The plan: three lanes of build steps, the validation track and the checkpoints. |
 | `plan/overview.md` | Spec sizes, shared mechanisms, the 19 open decisions with a recommendation each, and the gate check. |
 | `plan/reference-case-ansys-twin.md` | Draft sheet asking the ANSYS engineer for 13 solves. Not sent yet. |
@@ -38,23 +38,25 @@ The spec files here were spot-checked against the doc's spec tabs on 2026-11-16,
 | Item | State |
 | --- | --- |
 | Specs | Written and cross-checked three times. Not checked again after the last round of corrections. |
-| Plan | Done. The open decisions stand at their recommended answers unless changed. |
-| Briefs | 1A.1, 2B.1 and 1C.1 drafted, then checked against the code by a second agent. Four blanks to fill. |
+| Plan | Done. The open decisions stand at their recommended answers, accepted by default on 2026-11-17 under the owner's instruction to execute the plan. The owner may amend them. |
+| Kickoff | Done on 2026-11-17 as E17 ([kickoff](../PLAN-E17-kickoff.md)) and E18 ([kickoff](../PLAN-E18-kickoff.md)), with a status table for each. |
+| Briefs | 1A.1, 2B.1 and 1C.1 drafted, checked against the code by a second agent, and their blanks filled at kickoff. |
+| Build machine | Linux aarch64 (GCC 13.3, Node 22.22), preset `dev-linux-gcc`. Native baseline is 242 of 243 ctests, with one recorded exception, `plate::adaptive_channels`. The web baseline passes: 2069 tests, and all 48 goldens match, 31 of them through the off-environment tolerance gate. Linux aarch64 is a supported platform by the owner's decision of 2026-11-17 (D-E17-12), so the one native exception is being fixed, not kept. |
 | Reference case | Draft. Its open items are at the end of the sheet. |
-| Code | Not changed. No gates run, because the machine used so far had no toolchain. |
+| Code | Not changed. No build step has been started or built, and no gate has been run for E17 or E18. |
 
 ## Next steps
 
-These are the six setup items from `plan/software-plan.md`:
+Still with the owner:
 
-1. On the build machine, run `npm run gates:web` and the native `ctest` on main. Keep the output as the baseline.
-2. Accept or change the open decisions in `plan/overview.md`.
-3. Kickoff: assign epic and decision numbers, and add the kickoff doc, the dated `docs/PLAN-v2.md` amendment and the status tables. This folder is the spec commit.
-4. Name a gate-1 tester, the ANSYS engineer and an owner for feedback.
-5. Settle the reference case's open items and send it.
-6. Create the GitHub labels that step 1D.1 needs.
+1. Name the gate-1 tester, the ANSYS engineer and an owner for feedback.
+2. Settle the reference case's open items, freeze it and send it.
+3. Create the GitHub labels that step 1D.1 needs, if they do not exist yet.
+4. Run Windows verification: `release.ps1`, `run-gpu-gates.ps1`, the `native-msvc` check and the `_WIN32` paths, before anything merges to main, and re-mint on win32/node24 any web golden expected file regenerated on the build machine.
+5. Record the web gate baseline (`npm run gates:web` on main) in the status tables.
+6. Later in the plan: the release cut, the gate-1 run-through (1D.6) with the named tester, the ANSYS twin results (V2), reading the comparisons that need them (V4, V5), and the bench campaign (V7). All are open.
 
-Then fill the briefs' blanks and start the three sessions.
+Then start the three sessions from the briefs, on the branches they name.
 
 ## Working preferences for Claude sessions
 

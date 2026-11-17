@@ -1,19 +1,21 @@
 # Briefs for the first three sessions
 
+The blanks in the three briefs were filled at kickoff on 2026-11-17. `<KICKOFF_DOC>` is `docs/PLAN-E17-kickoff.md` for 1A.1 and 1C.1 and `docs/PLAN-E18-kickoff.md` for 2B.1. `<STATUS_TABLE>` is `docs/design/e17-document-workflow-status.md` for the E17 briefs and `docs/design/e18-plate-authoring-status.md` for 2B.1. `<BRANCH>` is `agent/e17/1a.1-document-key`, `agent/e17/1c.1-stamp-plumbing` and `agent/e18/2b.1-port-frame-fix`. Each pull request targets `agent/e17-e18-integration`.
+
 Each brief starts one session, one per lane: 1A.1, 2B.1 and 1C.1. The three steps share no source file, so the sessions can run at the same time. A brief names the step's files, what must hold at the end, the tests that prove it, and when to stop. Paste one whole brief as the session's task.
 
 ## Before sending
 
-All three assume setup items 1 and 3 of the plan are done. The gates must pass on the build machine, and the specs, the kickoff doc and the status tables must be in the repo. Then fill four blanks in each brief.
+All three assume setup items 1 and 3 of the plan are done. Setup item 3 is done: the specs, the kickoff docs and the status tables are in the repo. Setup item 1 is half done: the native baseline on the build machine is 242 of 243 ctests, with `plate::adaptive_channels` the one recorded baseline exception, and the web gate baseline is still pending. The briefs had four blanks, filled at kickoff as follows.
 
-| Blank | What goes there | Comes from |
+| Blank | What went there | Comes from |
 | --- | --- | --- |
-| `docs/specs/` | The folder that holds the ten spec files. It is already right if this folder stays where it is. | This commit |
-| `<KICKOFF_DOC>` | The kickoff doc that holds the phase's [F] work item. The repo has none for these phases yet. | Kickoff |
-| `<STATUS_TABLE>` | The status table file for the phase, under `docs/design/`. | Kickoff |
-| `<BRANCH>` | The branch name, which carries the epic number. | Kickoff |
+| `docs/specs/` | The folder that holds the ten spec files. It was already right. | This commit |
+| `<KICKOFF_DOC>` | The kickoff doc that holds the phase's [F] work item: `docs/PLAN-E17-kickoff.md` (E17-F1) or `docs/PLAN-E18-kickoff.md` (E18-F1). | Kickoff |
+| `<STATUS_TABLE>` | The status table file for the phase: `docs/design/e17-document-workflow-status.md` or `docs/design/e18-plate-authoring-status.md`. | Kickoff |
+| `<BRANCH>` | The step branch, `agent/e17/...` or `agent/e18/...`, with its pull request into `agent/e17-e18-integration`. | Kickoff |
 
-Every session adds a row to a status table, and 1A.1 and 2B.1 each add to an [F] work item. Expect small merge conflicts in those documents.
+Every session fills its step's row in a status table and adds an evidence-log entry, and 1A.1 and 2B.1 each add a row to an [F] work item. Expect small merge conflicts in those documents.
 
 ## What the briefs add to the specs
 

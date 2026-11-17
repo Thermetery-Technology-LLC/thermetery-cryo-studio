@@ -1257,3 +1257,54 @@ The owner also requested stronger visual separation between object editors. Indi
 loads, bodies, regions and related groups now have filled headers, padded backgrounds, stronger
 outlines/accent edges and spacing. Existing section frames are more visible. Direct CAD
 commands, physical inputs, history and save behavior remain the same.
+
+## Amendment 2026-11-17 — E17 and E18 opened: roadmap phases 1 and 2
+
+The owner instructed on 2026-11-17 that the phase 1 and 2 plan be executed by coding agents.
+Phase 1 opens as E17 and phase 2 as E18. The ten build specs are in [specs/](specs/README.md),
+with the [Overview](specs/plan/overview.md) and the [Software plan](specs/plan/software-plan.md).
+Each epic has one kickoff and one status table: [E17](PLAN-E17-kickoff.md) with
+[e17-document-workflow-status.md](design/e17-document-workflow-status.md), and
+[E18](PLAN-E18-kickoff.md) with [e18-plate-authoring-status.md](design/e18-plate-authoring-status.md).
+
+The nineteen open decisions in the Overview are accepted by default at their recommended answers,
+under the owner's instruction to execute the plan. They are recorded as D-E17-1 to D-E17-10 and
+D-E18-1 to D-E18-9, and the owner may amend any of them. Each kickoff adds one further decision
+(D-E17-11, D-E18-10) that takes the specs' own open questions at their recommendations; a question
+the spec leaves without a recommendation stays open for the owner. Where a recommendation holds a
+check only a person can make, the decision stays accepted and the check is listed as outstanding.
+
+Spec IDs and step IDs stay the primary labels, and the Greek tags follow landing order. E17: α is
+1A, β is 1B, γ is 1C, δ is 1D. E18: α is 2B, β is 2C, γ is 2D, δ is 2A, ε is 2E, ζ is 2F. Step
+branches are `agent/e17/...` and `agent/e18/...`. Each step is one pull request into the
+integration branch `agent/e17-e18-integration`, and nothing merges to main without the owner.
+
+Phase 1 build steps are [S] unless clearly beyond that, in which case [O]. Phase 2 build steps are
+[O], except documentation-only or web-note steps, which may be [S]. A step that changes an
+[F]-owned contract header keeps its implementing tier, and its header diff is listed in the epic's
+single [F] work item and reviewed by the top-tier model. The adversarial review before each gate
+is [F].
+
+The build machine is Linux aarch64 (GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22), native preset
+`dev-linux-gcc`. Native ctest at `195252e` passes 242 of 243 tests, and `plate::adaptive_channels`
+is the recorded baseline exception. The web gate baseline (`npm run gates:web` on main) passes, with
+2069 tests and all 48 goldens matching, 31 of them through the off-environment tolerance gate. No
+build step has been started. Three consequences follow. Code in `_WIN32` branches is
+compile-checked by a mingw-w64 cross build where that works, and is never executed here.
+`release.ps1`, `run-gpu-gates.ps1` and the `native-msvc` check stay with the owner's Windows
+machine before anything merges to main. Web goldens are minted on win32/node24, so `goldens:check`
+here is a tolerance gate, and any expected file regenerated here is re-minted there before merge.
+
+These stay with the owner and are not done: naming the gate-1 tester, the ANSYS engineer and the
+feedback owner; freezing and sending the reference case; the release cut; the gate-1 run-through
+(1D.6); the ANSYS twin results (V2) and the comparisons that need them (V4, V5); and the bench
+campaign (V7).
+
+Later the same day the owner made Linux aarch64 a supported platform (D-E17-12): "I don't mind that
+we add ARM64 compatibility, even adding that as part of the goal." A failure on this platform is
+fixed, not excepted; features the specs call Windows only get POSIX implementations whose tests
+execute here; and numerical code may not depend on the width of `long double`. The E17 kickoff adds
+a platform track, P1 to P4. P1 fixes `plate::adaptive_channels`, whose cause is a convexity check
+that tolerates no 1-ulp error in its input points: it passes on 80-bit x87 `long double` by luck and
+fails on aarch64's 128-bit type. The kickoffs also record the top-tier model's rulings on the places
+where the specs, the Overview and the Software plan disagree, pending the owner's confirmation.
