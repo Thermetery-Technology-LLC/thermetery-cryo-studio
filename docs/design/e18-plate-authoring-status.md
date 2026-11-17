@@ -33,7 +33,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | Step | Scope | Tier | State | Verified evidence |
 | --- | --- | --- | --- | --- |
 | 2B.1 | α · Port frame fix, both engines | [O] | MERGED (PR #89) | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
-| 2B.2 | α · Ports follow the plate | [O] | NOT STARTED | — |
+| 2B.2 | α · Ports follow the plate | [O] | IN REVIEW | 2026-11-17: `carryPortsWithDatum` in `loadmap` (ports shift with the plate bbox minimum on all three axes) called beside `carrySideLoadsWithDatum` in `storeSourceBodies` and `AppState::setMeshImport`; the carry trigger table comment in `loadmap.hpp`; a load-face change on a live import clears both ports with `geometryImportNotice`, undo restores them. Acceptance test 6(b) and 6(c) pass in `app::app_state` (negative control fails them); native battery 247/247; wincross PASSED. See the evidence log. |
 | 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
@@ -524,3 +524,111 @@ changed; the web engine does not get this feature). Not built in this step: Adap
 the headless fixture and e2e, the PLAN-v2 amendment and release note (2C.3 to 2C.5). The timing of
 the extra measurement inside repeated `preparePlate` calls (solve-for, coupled searches) and the
 false-alarm count on `cpu-evap.stl` are 2C.5's.
+
+### 2B.2 — 2026-11-17
+
+Branch `agent/e18/2b.2-ports-follow-plate`, based on `agent/e17-e18-integration` at `3aa23d3`. No
+pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step** (worked out from build step 2, the kickoff line and
+the "Data model and datum" and "Carry trigger table" sections, written down before any edit):
+
+- `native/libs/app/include/cryo/app/loadmap.hpp`: declare `carryPortsWithDatum(AppState&,
+  nextBodies, nextHidden)`, the same arguments as `carrySideLoadsWithDatum`, and add the carry
+  trigger table comment.
+- `native/libs/app/src/loadmap.cpp`: implement it and call it in `storeSourceBodies` beside
+  `carrySideLoadsWithDatum`. No generator check (2A adds that guard in its own pull request).
+- `native/libs/app/src/app_state.cpp`: `setMeshImport` carries ports on hide/show and clears both
+  ports with a notice on a load-face change.
+- `native/libs/app/tests/app_state_test.cpp`: the datum-carry and load-face cases (acceptance test
+  6, parts (b) and (c)); part (a) is 2B.1's and already there.
+
+Left to other steps: `resolveChannelPorts` and the version bumps (2B.1, merged), the probe (2B.3,
+merged), the viewport tools, refusals and overlay (2B.4), the port checks, the Adaptive verdict,
+the Channels card and the generator lock (2B.5), and the web warning and docs (2B.6). No
+[F]-owned contract header is in this step's rows.
+
+Built:
+
+- `cryo::app::carryPortsWithDatum(AppState&, nextBodies, nextHidden)`, declared in `loadmap.hpp`
+  beside `carrySideLoadsWithDatum` with the same arguments. Called before the store changes: it
+  measures the plate's bbox minimum (every visible, untagged component, the selection
+  `resolveSourceBodyComponents` makes for the solve) over the one component array the store holds,
+  for the old and the new tag and hidden lists, and shifts each port by the difference (a box's min
+  and max, a sphere's centre; a radius or box size never changes). While no plate geometry remains
+  the datum is the minimum of every component, as for the side-face loads. No-op without a live
+  import or without ports. No generator guard. It never marks an edit or bumps the revision: its
+  callers already do.
+- In `loadmap.cpp`, `plateBottomZ` and `assemblyFloorZ` are now the z of two new three-axis helpers
+  (`plateBoundsMin`, `assemblyMin`), over the same vertices, so the side-face carry is unchanged.
+- `storeSourceBodies` calls it beside `carrySideLoadsWithDatum` when the component tags or the
+  hidden list change (tagging, releasing, `applySourceBodies`).
+- `AppState::setMeshImport`: a changed hidden list calls it beside `carrySideLoadsWithDatum`; a
+  changed load face on a live import, with a port set, clears both ports and sets
+  `geometryImportNotice` to "Load face changed, so the plate was rotated and the inlet and outlet
+  ports were cleared. Place them again, or undo to restore them." A centre toggle moves nothing.
+- The carry trigger table comment in `loadmap.hpp`: the datum shift row (`carryPortsWithDatum` and
+  `carrySideLoadsWithDatum`), 2A's generator resize row (`carryFootprintByCentre`, plate centre,
+  D-E18-1, marked not built yet), the load-face row (ports cleared with a notice) and the centre
+  toggle row (nothing moves), and "No carry function moves an item a second time."
+
+Resolved here, small: the spec says `setMeshImport` "clears both ports and sets
+`geometryImportNotice`" on a load-face change. It does so only with a live import (without one
+`setMeshImport` stores the settings and rotates nothing, and `importPlateMesh` resets them on a
+first import) and only when a port is set (so no notice says ports were cleared when there were
+none). Both cases are pinned by the test. The spec's open question 1 (clear or rotate) has no
+recommendation and D-E18-10 lists it open for the owner; this step builds the spec's design text,
+which clears.
+
+Tests added to `app_state_test.cpp`, beside 2B.1's `centredImportPortsResolve`:
+
+- `portsFollowTheDatum` (6(b)): a plate, a die below it that also overhangs `-x` and `-y`, and a
+  bracket beside it, imported as three components; a box inlet and a sphere outlet. Tagging the die
+  moves the solve mesh minimum (`meshBounds(plateInput()->mesh).min`) in y and z, and port + minimum
+  is unchanged to `10^{-12}` m for both ports; the box keeps its size and the sphere its radius;
+  `documentDirty()` is true after the carry with nothing else called. Hiding the bracket from the
+  Geometry card moves the minimum in x, and the ports follow to `10^{-12}` m. Showing it, releasing
+  the die and showing the die return the datum and the ports to their first values. A centre toggle
+  moves no port; on a centred import a hide re-centres the assembly and the port stays fixed to the
+  plate component to `10^{-9}` m (f32 re-centre rounding).
+- `loadFaceChangeClearsPorts` (6(c)): the waterblock imported with auto-proposed ports. A centre
+  toggle leaves the ports and the notice alone. Inside `beginPlateEdit`/`commitPlateEdit` (1B's
+  `markUserEdit` does not exist on this branch) the load face changes to `+z`: one undo step, both
+  ports cleared, the notice set and different from before, `documentDirty()` true.
+  `undoPlateEdit` restores the load face, both ports exactly and the earlier notice, and
+  `documentDirty()` is false again. With no ports set a load-face change adds no notice; without a
+  live import the ports stay.
+
+Commands and the lines relied on:
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: clean build under `-Wall -Wextra -Werror`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::app_state$' --output-on-failure` →
+  `1/1 Test #148: app::app_state ... Passed`, `100% tests passed, 0 tests failed out of 1`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::'` → `100% tests passed, 0 tests failed out
+  of 47`.
+- Negative control: with `carryPortsWithDatum` returning at once and the load-face clear disabled,
+  `app::app_state` printed `FAIL: ports datum (6b): tagging the die leaves port + plate bbox minimum
+  unchanged to 1e-12 m`, `FAIL: ports datum: hiding a component keeps every port's world position
+  to 1e-12 m`, `FAIL: ports datum: on a centred import a hide keeps the port fixed to the plate
+  (f32 re-centre)` and `FAIL: load face (6c): both ports cleared, geometryImportNotice set`
+  (`0% tests passed, 1 tests failed out of 1`). Both files were restored and the test passed again
+  before the commit.
+
+**Gates of record** (on the committed code, `106dfc4`, with the working tree clean):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 247`, `Total Test time (real) =
+  93.14 sec`, `native ctest gate PASSED (log: .gate-logs/native-ctest-20261117-095822.log)`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `[330/330] Linking CXX executable apps/cryostudio/cryostudio_design_lower_jet_test.exe`,
+  `wincross compile check PASSED` (log `wincross-20261117-100003.log`).
+
+The last commit on the branch is this docs-only evidence commit.
+
+Not run: `npm run gates:web` (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed); GPU gates (no shader or `libs/conduction/src/vk` change); `release.ps1`,
+`run-gpu-gates.ps1` and the `native-msvc` check (owner's Windows machine). Not verified here: the
+GUI path (the Geometry card's hide toggle and load-face selector showing the notice); acceptance
+test 12 is 2B.6's manual script. No [F]-owned contract header changed, so no E18-F1 row:
+`loadmap.hpp` carries no [F] banner, and `app_state.hpp` is untouched (its `setMeshImport` doc
+comment still names only the side-face carry).
