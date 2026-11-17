@@ -31,6 +31,7 @@
 // A non-finite hi is propagated with lo=0 so infinity sentinels compare
 // correctly.
 #include <cmath>
+#include <stdexcept>
 
 namespace cryo::plate::detail {
 
@@ -120,5 +121,80 @@ inline DoubleDouble sqrt(const DoubleDouble& a) {
   const DoubleDouble residual=a-DoubleDouble(root)*root;
   return DoubleDouble(root)+residual.hi/(2*root);
 }
+
+// Exact arithmetic for the few geometric decisions that must not depend on
+// rounding at all (the shared-vertex and shared-edge excuses in
+// adaptive_geometry.cpp). A value is a nonoverlapping expansion: an unevaluated
+// sum of doubles in increasing magnitude, none zero (Shewchuk, "Adaptive
+// precision floating-point arithmetic and fast robust geometric predicates",
+// Discrete Comput. Geom. 18, 1997: Grow-Expansion and Scale-Expansion with zero
+// elimination, Theorems 10 and 19). Every TwoSum and TwoProduct above is
+// error-free, so sums, differences and products are EXACT, and the sign of
+// the value is the sign of its largest component. Nothing is measured or
+// bounded here: the result is the exact sign, the same on every platform.
+// Valid while no product underflows or overflows: coordinates in metres stay
+// far inside both limits (a product of four float differences needs about
+// 2^-900 or 2^+900 to fail).
+class Expansion {
+ public:
+  // Largest expansion the callers build: a 3x3 determinant of differences,
+  // each difference two terms, is at most 3*2*2*(2*2*2*2) = 192 terms.
+  static constexpr int capacity = 192;
+
+  Expansion() = default;
+  explicit Expansion(double value) {if(value!=0)c_[n_++]=value;}
+  // a - b exactly, as at most two terms.
+  static Expansion difference(double a,double b) {
+    double s,e;DoubleDouble::twoSum(a,-b,s,e);Expansion x;
+    if(e!=0)x.c_[x.n_++]=e;
+    if(s!=0)x.c_[x.n_++]=s;
+    return x;
+  }
+  int sign() const {return n_==0?0:(c_[n_-1]>0?1:-1);}
+  int size() const {return n_;}
+
+  friend Expansion operator-(const Expansion& a) {Expansion r;r.n_=a.n_;for(int i=0;i<a.n_;++i)r.c_[i]=-a.c_[i];return r;}
+  friend Expansion operator+(const Expansion& a,const Expansion& b) {
+    const Expansion& large=a.n_>=b.n_?a:b;const Expansion& small=a.n_>=b.n_?b:a;
+    Expansion r;r.n_=large.n_;for(int i=0;i<large.n_;++i)r.c_[i]=large.c_[i];
+    for(int j=0;j<small.n_;++j)r.grow(small.c_[j]);
+    return r;
+  }
+  friend Expansion operator-(const Expansion& a,const Expansion& b) {return a+(-b);}
+  friend Expansion operator*(const Expansion& a,const Expansion& b) {
+    const Expansion& large=a.n_>=b.n_?a:b;const Expansion& small=a.n_>=b.n_?b:a;
+    Expansion r;for(int j=0;j<small.n_;++j)r=r+large.scaled(small.c_[j]);
+    return r;
+  }
+
+ private:
+  double c_[capacity];
+  int n_{0};
+
+  void push(double value) {
+    // The capacity bounds every caller's expression by construction; reaching
+    // it is a programming error, reported as an allocation failure.
+    if(n_==capacity)throw std::length_error("exact expansion capacity");
+    c_[n_++]=value;
+  }
+  // Grow-Expansion with zero elimination: this += b, in place.
+  void grow(double b) {
+    double q=b;int kept=0;
+    for(int i=0;i<n_;++i){double s,e;DoubleDouble::twoSum(q,c_[i],s,e);if(e!=0)c_[kept++]=e;q=s;}
+    n_=kept;if(q!=0)push(q);
+  }
+  // Scale-Expansion with zero elimination: this * b.
+  Expansion scaled(double b) const {
+    Expansion r;if(n_==0 || b==0)return r;
+    double q,low;DoubleDouble::twoProduct(c_[0],b,q,low);if(low!=0)r.push(low);
+    for(int i=1;i<n_;++i) {
+      double high,product,sum,e;DoubleDouble::twoProduct(c_[i],b,high,product);
+      DoubleDouble::twoSum(q,product,sum,e);if(e!=0)r.push(e);
+      DoubleDouble::fastTwoSum(high,sum,q,e);if(e!=0)r.push(e);
+    }
+    if(q!=0)r.push(q);
+    return r;
+  }
+};
 
 }  // namespace cryo::plate::detail

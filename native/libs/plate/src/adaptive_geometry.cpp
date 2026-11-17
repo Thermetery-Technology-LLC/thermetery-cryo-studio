@@ -21,12 +21,12 @@ using Box=conduction::adaptive::Box;
 // Every predicate below runs in portable double-double, never long double
 // (E17 P2, D-E17-12, docs/design/e17-long-double-audit.md). long double was
 // 64-bit x87 on Windows, binary128 on Linux aarch64 and double under MSVC, and
-// the tolerances below were scaled by its epsilon: a rotated Waterblock
-// prepared on Linux and was refused as self-intersecting with x87 and double,
-// because a shared-vertex crossing parameter that binary128 computed exactly
-// carried x87/double rounding larger than the epsilon-scaled tolerance.
-// DoubleDouble is about 106 bits on every platform, so float CAD coordinate
-// differences and their products stay exact, and eps is one constant.
+// the tolerances below were scaled by its epsilon, so the same CAD was
+// accepted on one platform and refused on another. DoubleDouble is about 106
+// bits on every platform and eps is one constant, so every decision is the same
+// everywhere; it is not exact arithmetic. The shared-vertex and shared-edge
+// excuses in incidentOverlap, which no tolerance can decide for valid CAD at
+// small rotations, use exact expansion signs instead (orientation3/2 below).
 using Real=detail::DoubleDouble;
 using V=std::array<Real,3>;
 constexpr size_t none=std::numeric_limits<size_t>::max();
@@ -99,34 +99,98 @@ bool triangleTriangle(const Triangle& a,const Triangle& b) {
   for(const auto& x:f)if(separates(cross(m,x)))return false;
   return true;
 }
+// Exact signs on the CAD coordinates (E17 P2 review, [F] ruling 21). Every
+// Triangle::p component is a float widened to a double-double with lo == 0, so
+// .hi is the exact coordinate. A difference of two coordinates is an exact
+// two-term expansion and products and sums of expansions are exact
+// (detail::Expansion), so these signs are the signs of the true real-number
+// determinants: no tolerance, no rounding, the same on every platform.
+using Exact=detail::Expansion;
+Exact exactDifference(const V& p,const V& q,size_t d){return Exact::difference(p[d].hi,q[d].hi);}
+// Sign of (b-a).((c-a)x(d-a)): zero exactly when the four points are coplanar.
+int orientation3(const V& a,const V& b,const V& c,const V& d) {
+  std::array<Exact,3> x,y,z;
+  for(size_t k=0;k<3;++k){x[k]=exactDifference(b,a,k);y[k]=exactDifference(c,a,k);z[k]=exactDifference(d,a,k);}
+  const Exact c0=y[1]*z[2]-y[2]*z[1],c1=y[2]*z[0]-y[0]*z[2],c2=y[0]*z[1]-y[1]*z[0];
+  return (x[0]*c0+x[1]*c1+x[2]*c2).sign();
+}
+// Sign of the 2-D orientation of a, b, c projected onto the (u, v) plane.
+int orientation2(const V& a,const V& b,const V& c,size_t u,size_t v) {
+  return (exactDifference(b,a,u)*exactDifference(c,a,v)-exactDifference(b,a,v)*exactDifference(c,a,u)).sign();
+}
+// The axis to drop when projecting a triangle onto a coordinate plane: the
+// largest component of its normal. That component is at least |n|/sqrt(3), far
+// above the double-double rounding of n, so its exact value is nonzero and the
+// projected triangle is nondegenerate (its doubled area is that component).
+size_t dominantAxis(const V& normal) {
+  size_t drop=0;for(size_t d=1;d<3;++d)if(detail::abs(normal[d])>detail::abs(normal[drop]))drop=d;return drop;
+}
 bool incidentOverlap(const Triangle& a,const Triangle& b) {
   std::vector<size_t> shared;
   for(size_t i=0;i<3;++i)for(size_t j=0;j<3;++j)if(a.v[i]==b.v[j])shared.push_back(i);
   if(shared.empty())return triangleTriangle(a,b);
   if(shared.size()==3)return true;
   const V n=cross(sub(a.p[1],a.p[0]),sub(a.p[2],a.p[0]));
+  if(shared.size()==2) {
+    // Shared edge PQ, free vertices x (of a) and y (of b), decided exactly. If y
+    // is off a's plane (exact orientation nonzero) the planes are distinct and
+    // meet in the line PQ, and each triangle meets that line only in its edge
+    // PQ, so the triangles meet only in the shared edge: no overlap. If y is
+    // exactly in a's plane, the triangles overlap beyond PQ iff x and y lie on
+    // the same side of PQ (a fold), which in the plane is the sign of a 2-D
+    // orientation in the dominant projection (nondegenerate, see dominantAxis;
+    // neither sign is zero because both triangles are nondegenerate).
+    size_t x=0,y=0;
+    for(size_t i=0;i<3;++i)if(i!=shared[0] && i!=shared[1])x=i;
+    for(size_t j=0;j<3;++j)if(b.v[j]!=a.v[shared[0]] && b.v[j]!=a.v[shared[1]])y=j;
+    if(orientation3(a.p[0],a.p[1],a.p[2],b.p[y])!=0)return false;
+    const size_t drop=dominantAxis(n),u=(drop+1)%3,v=(drop+2)%3;
+    const V& p=a.p[shared[0]];const V& q=a.p[shared[1]];
+    return orientation2(p,q,a.p[x],u,v)==orientation2(p,q,b.p[y],u,v);
+  }
   const auto coplanar=[&]{for(const auto& p:b.p){const auto delta=sub(p,a.p[0]);
     if(detail::abs(dot(n,delta))>eps*detail::sqrt(dot(n,n)*dot(delta,delta)))return false;}return true;}();
-  if(shared.size()==2) {
-    if(!coplanar)return false; // distinct planes intersect only on the shared edge
-    const auto edge=sub(a.p[shared[1]],a.p[shared[0]]);V x{},y{};
-    for(size_t i=0;i<3;++i)if(i!=shared[0] && i!=shared[1])x=sub(a.p[i],a.p[shared[0]]);
-    for(size_t j=0;j<3;++j)if(b.v[j]!=a.v[shared[0]] && b.v[j]!=a.v[shared[1]])y=sub(b.p[j],a.p[shared[0]]);
-    return dot(cross(edge,x),cross(edge,y))>0;
-  }
-  // Two triangles sharing one vertex must not share any other point. Check each
+  // Two triangles sharing one vertex S must not share any other point. Check each
   // edge against the opposite triangle; noncoplanar plane intersections suffice.
+  //
+  // An edge SP incident to S is decided exactly, never by its crossing
+  // parameter t (E17 P2 review, [F] ruling 21). The old excuse, |t| <= 4 eps or
+  // |t-1| <= 4 eps, assumed t evaluated exactly to 0 or 1 at S; t is a ratio of
+  // triple products of float differences that need more than 106 bits, and
+  // valid CAD at small rotations was refused on every format. Derivation: the
+  // line through S and P meets the target's plane, which contains S. If P is
+  // off that plane (exact orientation of the target's vertices and P nonzero),
+  // the line crosses the plane only at S, so the edge meets the target only at
+  // S: excused. If P is exactly in the plane, the edge lies in the plane and
+  // overlaps the target beyond S iff the direction SP lies in the target's
+  // closed corner at S, between the rays ST1 and ST2: with o12, o1, o2 the
+  // exact 2-D orientations of (S,T1,T2), (S,T1,P), (S,T2,P) in the dominant
+  // projection, SP is in the corner iff o1*o12 >= 0 and o2*o12 <= 0. A
+  // direction along ST1 or ST2 is an overlapping edge and is refused. The edge
+  // opposite S never contains S and keeps the barycentric test below.
+  const auto inCorner=[&](const Triangle& target,const V& s,const V& p) {
+    size_t k=0;while(target.v[k]!=a.v[shared[0]])++k;
+    const V& t1=target.p[(k+1)%3];const V& t2=target.p[(k+2)%3];
+    const size_t drop=dominantAxis(target.normal),u=(drop+1)%3,v=(drop+2)%3;
+    const int o12=orientation2(s,t1,t2,u,v),o1=orientation2(s,t1,p,u,v),o2=orientation2(s,t2,p,u,v);
+    return o1*o12>=0 && o2*o12<=0;
+  };
   const auto crosses=[&](const Triangle& source,const Triangle& target) {
     const auto e=sub(target.p[1],target.p[0]),f=sub(target.p[2],target.p[0]);
     for(size_t i=0;i<3;++i) {
+      const bool commonStart=source.v[i]==a.v[shared[0]],commonEnd=source.v[(i+1)%3]==a.v[shared[0]];
+      if(commonStart || commonEnd) {
+        const V& s=commonStart?source.p[i]:source.p[(i+1)%3];const V& p=commonStart?source.p[(i+1)%3]:source.p[i];
+        if(orientation3(target.p[0],target.p[1],target.p[2],p)!=0)continue;
+        if(inCorner(target,s,p))return true;
+        continue;
+      }
       const auto direction=sub(source.p[(i+1)%3],source.p[i]),offset=sub(source.p[i],target.p[0]);
       const auto p=cross(direction,f);const Real determinant=dot(e,p);
       if(determinant==0)continue;
       const auto q=cross(offset,e);
       const Real u=dot(offset,p)/determinant,v=dot(direction,q)/determinant,t=dot(f,q)/determinant;
       if(u< -eps || v< -eps || u+v>1+eps || t< -eps || t>1+eps)continue;
-      const bool commonStart=source.v[i]==a.v[shared[0]],commonEnd=source.v[(i+1)%3]==a.v[shared[0]];
-      if((commonStart && detail::abs(t)<=4*eps) || (commonEnd && detail::abs(t-1)<=4*eps))continue;
       return true;
     }
     return false;
@@ -348,8 +412,18 @@ TriangleMesh conformEdges(Geometry& g,const TriangleMesh& input) {
       std::vector<std::pair<Real,size_t>> interior;
       for(auto it=first;it!=last;++it) {
         const size_t id=*it;if(id==a || id==b)continue;g.query();
-        const V offset=sub(points[id],points[a]),orthogonal=cross(direction,offset);
-        if(orthogonal[0]!=0 || orthogonal[1]!=0 || orthogonal[2]!=0)continue; // exact, never a heal tolerance
+        const V offset=sub(points[id],points[a]);
+        // Exact, never a heal tolerance. A double-double difference of two
+        // floats is exact. When every difference is a single double (lo == 0,
+        // the usual case) the products and the difference of two products in
+        // cross() are exact too, so the zero test is exact; otherwise the
+        // exact expansion signs decide (E17 P2 review).
+        bool singleDoubles=true;for(size_t d=0;d<3;++d)singleDoubles=singleDoubles && direction[d].lo==0 && offset[d].lo==0;
+        bool collinear;
+        if(singleDoubles){const V orthogonal=cross(direction,offset);collinear=orthogonal[0]==0 && orthogonal[1]==0 && orthogonal[2]==0;}
+        else collinear=orientation2(points[a],points[b],points[id],1,2)==0 && orientation2(points[a],points[b],points[id],2,0)==0 &&
+                       orientation2(points[a],points[b],points[id],0,1)==0;
+        if(!collinear)continue;
         const Real s=dot(offset,direction)/dot(direction,direction);
         if(s>0 && s<1)interior.emplace_back(s,id);
       }
