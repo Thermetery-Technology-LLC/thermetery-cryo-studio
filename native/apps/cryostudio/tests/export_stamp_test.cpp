@@ -7,6 +7,7 @@
 // ============================================================================================
 #include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <set>
@@ -152,6 +153,50 @@ void envelopeHash() {
   cryo::app::PlateRunRequest charged = fixtureRequest();
   charged.commandedChargeKg = 0.2;
   check(cryostudio::submissionFingerprint(charged) != first, "commandedChargeKg changes the hash");
+}
+
+/// A user string with invalid UTF-8 (a coolant label) must fingerprint without throwing: the
+/// fingerprint runs at admission, after AppState has claimed the engine job.
+void invalidUtf8Labels() {
+  const std::string badLabel = "pump \xff loop";
+
+  cryo::app::PlateRunRequest plate = fixtureRequest();
+  plate.coolantFluid = cryo::CoolantFluidSpec{};
+  plate.coolantFluid->label = badLabel;
+  std::string plateFp;
+  try {
+    plateFp = cryostudio::submissionFingerprint(plate);
+  } catch (const std::exception&) {
+    check(false, "a PlateRunRequest coolantFluid label with invalid UTF-8 does not throw");
+  }
+  check(plateFp.rfind("fnv1a64:", 0) == 0,
+        "a PlateRunRequest coolantFluid label with invalid UTF-8 still fingerprints");
+
+  cryo::app::PlateLoopRunRequest loop;
+  cryo::PlateLoopBranchSpec branch;
+  branch.id = "b1";
+  cryo::PlateLoopStationSpec station;
+  station.id = "b1s1";
+  station.input = fixtureRequest().input;
+  branch.stations.push_back(station);
+  loop.spec.branches.push_back(branch);
+  loop.spec.secondary = cryo::SecondaryLoopSpec{};
+  loop.spec.secondary->fluid = cryo::CoolantFluidSpec{};
+  loop.spec.secondary->fluid->label = badLabel;
+  std::string loopFp;
+  try {
+    loopFp = cryostudio::submissionFingerprint(loop);
+  } catch (const std::exception&) {
+    check(false, "a PlateLoopRunRequest secondary fluid label with invalid UTF-8 does not throw");
+  }
+  check(loopFp.rfind("fnv1a64:", 0) == 0,
+        "a PlateLoopRunRequest secondary fluid label with invalid UTF-8 still fingerprints");
+
+  // Valid UTF-8 keeps the strict dump's bytes, so the label still reaches the hash.
+  cryo::app::PlateLoopRunRequest validLoop = loop;
+  validLoop.spec.secondary->fluid->label = "pump loop";
+  check(cryostudio::submissionFingerprint(validLoop) != loopFp,
+        "the secondary fluid label is an input");
 }
 
 void meshEncoding() {
@@ -344,6 +389,7 @@ void realStampsAreKnown() {
 int main() {
   fnvVectors();
   envelopeHash();
+  invalidUtf8Labels();
   meshEncoding();
   meshDescriptors();
   buildIdentity();

@@ -4,7 +4,6 @@
 #include "window_async_controller.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <utility>
 
 #include "submission_fingerprint.hpp"
@@ -255,14 +254,18 @@ void WindowAsyncController::admitUserRun(const cryo::app::EngineJobToken& token,
   // loop share EngineJobKind::Plate). An entry whose completion the current advance() call is
   // consuming stays until that call settles it. The token itself is replaced, never duplicated.
   // A sweep-owned entry is never touched here: 2E must draw sweep tokens that AppState never mints.
-  assert(std::none_of(pending_.begin(), pending_.end(),
-                      [&](const RunLedgerEntry& e) { return e.sweep && e.token == token; }) &&
-         "a user admission reused a sweep-owned token");
+  // If one does collide anyway (in any build type), the sweep entry keeps the token and this user
+  // run is not recorded, so it binds nothing and its exports stamp "unavailable" rather than the
+  // pending_ list holding two entries under one token.
+  const bool sweepHoldsToken =
+      std::any_of(pending_.begin(), pending_.end(),
+                  [&](const RunLedgerEntry& e) { return e.sweep && e.token == token; });
   std::erase_if(pending_, [&](const RunLedgerEntry& e) {
     if (e.token == token) return !e.sweep;
     if (e.sweep || e.token.kind != token.kind) return false;
     return std::find(consuming_.begin(), consuming_.end(), e.token) == consuming_.end();
   });
+  if (sweepHoldsToken) return;
   pending_.push_back(RunLedgerEntry{token, kind, std::move(fingerprint), /*sweep=*/false});
 }
 

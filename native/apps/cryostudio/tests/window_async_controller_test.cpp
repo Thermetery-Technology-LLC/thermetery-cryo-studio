@@ -614,6 +614,51 @@ void ledgerSweepPoints() {
   check(!controller.releaseLedgerEntry(sweepToken), "ledger: a second release finds nothing");
 }
 
+/// A user admission whose token a sweep entry already holds (a 2E contract violation) keeps the
+/// sweep entry, records no second entry under that token, and binds nothing on completion.
+void ledgerSweepTokenCollision() {
+  AppState app;
+  ready(app);
+  sampleMesh(app);
+  WindowAsyncController controller;
+  auto first = controller.beginPlateRun(app);
+  check(first.has_value(), "ledger collision: the first user run is admitted");
+  if (!first.has_value()) return;
+  WindowAsyncEvents firstDone;
+  firstDone.plate = WindowPlateCompletion{okPlate(), first->token};
+  controller.advance(app, std::move(firstDone));
+  const std::optional<std::string> firstFp = controller.publishedFingerprint(app.plate.result);
+  check(firstFp.has_value(), "ledger collision: the first run binds its fingerprint");
+
+  // AppState advances the generation by one per admitted job.
+  const EngineJobToken collide{EngineJobKind::Plate, first->token.generation + 1};
+  const std::string sweepFp = "fnv1a64:00000000000000bb";
+  check(controller.admitWithFingerprint(collide, cryostudio::RunLedgerKind::Plate, sweepFp),
+        "ledger collision: the sweep entry is admitted");
+  auto user = controller.beginPlateRun(app);
+  check(user.has_value() && user->token == collide,
+        "ledger collision: the next user run mints the sweep entry's token");
+  if (!user.has_value() || !(user->token == collide)) return;
+
+  const auto pending = controller.runLedgerEntry(collide);
+  check(pending.has_value() && pending->sweep && pending->fingerprint == sweepFp,
+        "ledger collision: the sweep entry keeps the token");
+
+  auto solved = okPlate();
+  WindowAsyncEvents done;
+  done.plate = WindowPlateCompletion{solved, user->token};
+  auto effects = controller.advance(app, std::move(done));
+  check(effects.plateResultAccepted, "ledger collision: the user completion is accepted");
+  check(!controller.publishedFingerprint(solved).has_value(),
+        "ledger collision: the colliding user run binds nothing (its exports stamp unavailable)");
+  const auto after = controller.runLedgerEntry(collide);
+  check(after.has_value() && after->sweep && after->fingerprint == sweepFp,
+        "ledger collision: the sweep entry survives the user completion");
+  check(controller.releaseLedgerEntry(collide), "ledger collision: release removes the sweep entry");
+  check(!controller.runLedgerEntry(collide).has_value(),
+        "ledger collision: no second entry was held under the token");
+}
+
 void ledgerCycleAndLoopOwners() {
   {
     AppState app;
@@ -749,6 +794,7 @@ int main() {
   ledgerStartupAndUserPlateRuns();
   ledgerFailedRunsAndSupersede();
   ledgerSweepPoints();
+  ledgerSweepTokenCollision();
   ledgerCycleAndLoopOwners();
   ledgerKeepsSixPublishedOwners();
   noticeContract();
