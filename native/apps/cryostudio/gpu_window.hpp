@@ -72,6 +72,18 @@ class GpuWindow {
   // True once the app should stop (window close requested).
   bool shouldClose() const;
 
+  // E17 1A.2: document-aware window chrome and close interception.
+  // setTitle wraps glfwSetWindowTitle and calls it only when `title` differs from the caption
+  // last set, so the shell may pass the formatted title every frame.
+  void setTitle(const std::string& title);
+  // Withdraw a pending close request (glfwSetWindowShouldClose false). The shell calls it when
+  // the user clicks X, Alt+F4 or the taskbar close, then queues PendingAction::Close so the
+  // save prompt can run first.
+  void cancelClose();
+  // Raise a close request exactly as the window manager would (glfwSetWindowShouldClose true).
+  // --simulate-close-at uses it to exercise the interception path under --frames.
+  void requestClose();
+
   // A pending swapchain rebuild was requested (resize / VK_SUBOPTIMAL / OUT_OF_DATE). The
   // frame loop consults + clears this via takeRebuildRequest().
   void requestRebuild() { swapchainRebuild_ = true; }
@@ -100,6 +112,7 @@ class GpuWindow {
   ImGui_ImplVulkanH_Window window_{};
 
   std::string deviceName_;
+  std::string title_;  // caption last passed to GLFW (create() or setTitle())
 };
 
 }  // namespace cryostudio

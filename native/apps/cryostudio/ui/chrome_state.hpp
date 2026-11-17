@@ -34,9 +34,14 @@ struct ChromeState {
 /// Shell-provided actions the top bar invokes (web: store actions / file input handlers).
 struct ChromeActions {
   std::function<void()> onRun;         ///< runCycle analogue (disabled unless Ready && !running)
-  std::function<void()> onSaveDesign;  ///< native save dialog + AppState::serializeDesign
-  std::function<void()> onLoadDesign;  ///< native open dialog + AppState::loadDesign
+  std::function<void()> onSaveDesign;  ///< Save: the current path, else the save dialog
+  std::function<void()> onLoadDesign;  ///< Open: queues PendingAction::Open (prompt, then dialog)
   std::function<void(const std::string& demoId)> onLoadDemo;  ///< TopBar.loadDemo(demoId)
+  // E17 1A.2 (spec 1A): the File menu's document actions and the modified marker.
+  std::function<void()> onNewDesign;     ///< New: queues PendingAction::New
+  std::function<void()> onSaveDesignAs;  ///< Save As: always the save dialog
+  std::function<void(const std::string& path)> onOpenRecent;  ///< queues OpenRecent (1A.3 menu)
+  bool modified{false};  ///< unsaved changes: the top bar shows 'Save*'
 };
 
 // Draw the top chrome band (brand, view tabs, Demos dropdown, Save/Load, Run + spinner,

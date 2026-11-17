@@ -33,6 +33,7 @@ add_executable(cryostudio
   cli_options.cpp
   crash_handler.cpp
   credits.cpp
+  document_session.cpp
   cycle_cli.cpp
   headless_app_source.cpp
   headless_dispatch.cpp
@@ -648,6 +649,18 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_window_startup_test)
   add_test(NAME "cryostudio::window_startup" COMMAND cryostudio_window_startup_test)
   set_tests_properties("cryostudio::window_startup" PROPERTIES LABELS "cpu;app")
+
+  # E17 1A.2: the ImGui-free document policy — deferred actions, the save prompt, the three
+  # lifecycle hook lists and the window title (spec 1A tests 6 and 7).
+  add_executable(cryostudio_document_session_test
+    tests/document_session_test.cpp
+    document_session.cpp)
+  target_include_directories(cryostudio_document_session_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  cryo_target_warnings(cryostudio_document_session_test)
+  cryo_fp_strict(cryostudio_document_session_test)
+  add_test(NAME "cryostudio::document_session" COMMAND cryostudio_document_session_test)
+  set_tests_properties("cryostudio::document_session" PROPERTIES LABELS "cpu;app")
 
   add_executable(cryostudio_window_staging_test
     tests/window_staging_test.cpp

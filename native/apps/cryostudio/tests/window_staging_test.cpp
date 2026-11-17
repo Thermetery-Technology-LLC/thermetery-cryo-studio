@@ -12,6 +12,9 @@
 
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
+#include "cryo/plate/design_lower.hpp"
+
+#include <nlohmann/json.hpp>
 
 namespace {
 
@@ -32,17 +35,23 @@ bool contains(const std::string& value, const std::string& part) {
 struct TemporaryFiles {
   fs::path design = fs::temp_directory_path() / "cryostudio_window_staging_test.design.json";
   fs::path mesh = fs::temp_directory_path() / "cryostudio_window_staging_test.stl";
+  // E17 1A.2: a plate design that names the procedural sample mesh (no embedded geometry), so
+  // --plate-demo attaches the sample after loading it.
+  fs::path sampleDesign =
+      fs::temp_directory_path() / "cryostudio_window_staging_test.sample.design.json";
 
   TemporaryFiles() {
     std::error_code ignored;
     fs::remove(design, ignored);
     fs::remove(mesh, ignored);
+    fs::remove(sampleDesign, ignored);
   }
 
   ~TemporaryFiles() {
     std::error_code ignored;
     fs::remove(design, ignored);
     fs::remove(mesh, ignored);
+    fs::remove(sampleDesign, ignored);
   }
 };
 
@@ -325,6 +334,90 @@ int main() {
           "import door: re-import of the same name succeeds");
     check(app.plate.meshImport.loadFace == cryo::app::LoadFace::PosZ,
           "import door: a RE-import keeps the saved loadFace (+z), never forcing -y");
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // E17 1A.2, spec 1A acceptance test 5: the modified state each startup source leaves. --open,
+  // --load-demo and --demo-run start clean; --open --mesh, --plate-demo with the sample mesh and
+  // --import-stl start modified (no rebase after a geometry change the file does not hold).
+  // ------------------------------------------------------------------------------------------
+  {
+    nlohmann::json sample = nlohmann::json::parse(seed.serializeDesign());
+    sample["plate"]["meshName"] = cryo::plate::kSampleMeshName;
+    check(writeText(files.sampleDesign, sample.dump()), "sample-mesh plate design fixture writes");
+  }
+
+  {
+    cryo::app::AppState app;
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, cryostudio::Options{});
+    check(staged.ok && !app.documentDirty(), "test 5: plain launch (no source) is clean");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.openPath = files.design.string();
+    opts.selectNode = "demo1-comp";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && staged.activeDocumentPath.has_value() && !app.documentDirty(),
+          "test 5: --open D is clean (view and selection are not document state)");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.openPath = files.design.string();
+    opts.meshPath = files.mesh.string();
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.plate.rawImport != nullptr && app.documentDirty(),
+          "test 5: --open D --mesh M is dirty");
+  }
+
+  {
+    cryo::app::AppState app;
+    app.setAmbient(310.0, std::nullopt);
+    cryostudio::Options opts;
+    opts.loadDemo = "r290-chiller-1kw";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && !staged.activeDocumentPath.has_value() && !app.documentDirty(),
+          "test 5: --load-demo is clean");
+    check(app.ambient.T == 298.15 && !app.nodes.empty(),
+          "test 5: --load-demo is a new design plus the demo graph (no carry-over)");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.demoRun = "r290-chiller-1kw";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && !app.documentDirty(), "test 5: --demo-run is clean");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.plateDemo = files.sampleDesign.string();
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.plate.mesh != nullptr &&
+              app.plate.meshName == std::optional<std::string>{cryo::plate::kSampleMeshName},
+          "test 5: --plate-demo attaches the sample mesh");
+    check(app.documentDirty(), "test 5: --plate-demo with the sample mesh is dirty");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.plateDemo = files.design.string();
+    opts.importStl = files.mesh.string();
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.documentDirty(), "test 5: --plate-demo --import-stl is dirty");
   }
 
   return failures == 0 ? 0 : 1;
