@@ -39,7 +39,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
 | 2C.1 | β · Measurement module | [O] | IN REVIEW | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
-| 2C.2 | β · Uniform integration and codes | [O] | NOT STARTED | — |
+| 2C.2 | β · Uniform integration and codes | [O] | IN REVIEW | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. See the evidence log. |
 | 2C.3 | β · Adaptive integration | [O] | NOT STARTED | — |
 | 2C.4 | β · Headless fixture and e2e | [O] | NOT STARTED | — |
 | 2C.5 | β · Battery, timing, docs | [O] | NOT STARTED | — |
@@ -276,3 +276,90 @@ Not this step: `adaptive_plate.{hpp,cpp}`, `adaptive_plate_test`, `adaptive_rebi
 `solver_thread_test` (2C.3); the fixtures, `plate_e2e_thin.cmake` and its CMake registration (2C.4);
 `docs/PLAN-v2.md` and `docs/RELEASE-NOTES.md` (2C.5). `native/libs/plate/CMakeLists.txt` and
 `voxel_advisor.cpp` were done in 2C.1 and need no change here.
+
+**Built.** `thin_features.hpp` gains the three code names (`kThinFeatureLostCode`,
+`kThinFeatureUnresolvedCode`, `kThinFeatureCheckSkippedCode`) and
+`uniformThinFeatureWarnings(const PlateSimInput&, const ThinFeatureMeasurement&, const std::vector<ThinFeatureGroup>&)`,
+implemented in `thin_features.cpp`: CHECK_SKIPPED (Info) alone when the budget ran out, else at
+most one LOST and one UNRESOLVED (Warning), each naming the thinnest group of its outcome (kind,
+`t`, location in mm, `h`, the recommendation `\mathrm{floor_{2sf}}\left(\frac{t + \epsilon}{2}\right)`, the
+count of others). When `voxelGridEstimate` over the mesh bounding box at the recommendation exceeds
+the total cell cap (`maxTotalCells`, else `MAX_TOTAL_CELLS`), the text names the cap and offers
+Adaptive only when `adaptivePlateCapabilityIssue` is null. `preparePlate` measures and classifies
+against `vox.grid` between the `vox.ok` check and the NO_SOLID_VOXELS guard. The registry carries
+`THIN_FEATURE_LOST {Warning}`, `THIN_FEATURE_UNRESOLVED {Warning}`, `THIN_FEATURE_CHECK_SKIPPED {Info}`
+beside IHS_THIN_GRID. `compareWarningSets` drops an actual entry whose code starts with
+`THIN_FEATURE_` when the expected side has no entry with that code, and nothing else. From the 2C.1
+review: the BVH box padding is now `(4 \cdot 10^{-9} + 10^{-9})\,\mathrm{span}`
+(`kBvhPadSpanFraction = 4 * kBarycentricSlack + 1e-9`), which covers the
+`2 \cdot \mathrm{slack} \cdot \mathrm{span}` an accepted hit can lie outside its triangle's bounds,
+and `testTieRulePermutation` measures a 12 x 12 x 0.4 mm slab twice, the second time with its faces
+reordered (sides, top, bottom; each face keeps its own order, so every tie set keeps its relative
+index order). All 32 bottom probes hit a vertex shared by six top triangles and 32 top probes hit a
+shared bottom edge; the two traversals spend different triangle-test counts (different BVH); the
+328 probes compare equal after mapping indices back.
+
+Messages as the test prints them:
+
+- fin at 1 mm: `Thin wall lost by the voxel grid: a 0.4 mm wall at (10, 13.33, 5) mm holds no voxel at a voxel size of 1 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
+- fin at 0.3 mm: `Thin wall under-resolved: a 0.4 mm wall at (10, 13.33, 5) mm spans fewer than 2 voxels at a voxel size of 0.3 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
+- sheet at 1 mm (refusal, before NO_SOLID_VOXELS): `Thin wall lost by the voxel grid: a 0.4 mm wall at (6.667, 13.33, 0.2) mm holds no voxel at a voxel size of 1 mm. A voxel size of 0.2 mm or finer resolves it (2 cells across).`
+- samplePlate at 2 mm: `Thin wall under-resolved: a 2 mm wall at (1, 7.333, 3.333) mm spans fewer than 2 voxels at a voxel size of 2 mm. A voxel size of 1 mm or finer resolves it (2 cells across).`
+- fin at 1 mm under a 5000-cell cap: `... That voxel size needs 450000 grid cells, over the total cell cap of 5000. Adaptive with a minimum cell size of 0.2 mm resolves it within the cap.`
+
+Commands and the lines relied on (code commit `767586a`):
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: clean build under `-Wall -Wextra -Werror` (no new file,
+  so CMake was not re-run).
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features|golden_support|warnings_registry' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 3`; the test prints the messages above and
+  `plate::thin_features: all checks passed`. Test 3: fin at 1 mm exactly one THIN_FEATURE_LOST
+  naming `0.2 mm`, the `0.4 mm wall` and `at (10, `, no refusal; 0.3 mm exactly one UNRESOLVED;
+  0.15 mm none; the sheet refusal holds NO_SOLID_VOXELS (still last) and THIN_FEATURE_LOST with
+  `0.4 mm wall` and `0.2 mm`; samplePlate one UNRESOLVED at 2 mm and none at 1 mm. Test 6 filter
+  cases: an unexpected THIN_FEATURE_UNRESOLVED is dropped, a non-thin extra (`MESH_PARITY/warning`)
+  still fails, an expected THIN_FEATURE_LOST still reports missing (also when another thin code is
+  present), a near-miss prefix is not dropped. Test 8: the three pairs register and
+  THIN_FEATURE_LOST at Critical is rejected.
+- Negative control, tie rule (temporary edit, restored): choosing the first tied candidate visited
+  instead of the smallest index gave `FAIL: tie: permuted triangle order gives the same probes`
+  and `first differing probe — source 6 hit 52 vs 51`. A second control with zero BVH padding still
+  passes: on these meshes rounding never puts a hit outside its box, so the padding change is the
+  guarantee the `nearest()` comment states, not a fix for an observed miss.
+- Negative control, filter (temporary edit, restored): with the filter disabled,
+  `plate::tec_golden_test`, `plate::flooded_coolprop`, `coupled::coupled_golden` and
+  `cpu::golden_support_test` fail; `plate::system`, `plate::solvefor`, `coupled::plate_loop` and
+  `coupled::plate_loop_split` pass.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native` on `767586a`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`,
+  `Total Test time (real) =  72.68 sec`, `native ctest gate PASSED`. Its log shows
+  `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `plate::flooded_coolprop`,
+  `app::voxel_advisor`, `cryostudio::plate_e2e_import`, `plate::thin_features`,
+  `cpu::golden_support_test` and `cpu::warnings_registry_test` `Passed`. No test or expected file
+  was edited apart from this step's own tests.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` on `767586a`:
+  `wincross compile check PASSED`; its log shows `warnings_registry.cpp.obj`, `golden.cpp.obj`,
+  `golden_support_test.cpp.obj`, `thin_features.cpp.obj`, `simulate.cpp.obj` and
+  `plate_thin_features_test.exe` built.
+
+**Which existing tests now see the warnings.** A temporary stderr trace in `preparePlate` (removed,
+not committed) over the whole battery, GPU-labelled tests included, found THIN_FEATURE_* entries in:
+`plate::thin_features`, `plate::transient` (UNRESOLVED, 2 mm), `plate::solvefor` (UNRESOLVED, 2 mm),
+`plate::tec_golden_test` (UNRESOLVED, 2 mm), `plate::flooded_coolprop` (UNRESOLVED, 3 mm),
+`plate::jet_seam` and `plate::component_body` (UNRESOLVED, 1 mm), `coupled::coupled`,
+`coupled::coupled_parallel` and `coupled::coupled_golden` (UNRESOLVED and LOST, 3 mm),
+`cryostudio::solver_thread`, `cryostudio::transient_golden`, `cryostudio::design_presets`,
+`cryostudio::plate_e2e_import` (LOST and UNRESOLVED, 1 mm, the `cpu-evap.stl` import) and
+`gpu::plate_component_body_parity`. All pass unedited: the web-golden comparisons go through the
+filter, and the rest assert by code or compare a run with a rerun. Stored native goldens, fixtures
+and expected files: none changed (`git status` clean after the battery). Byte-compared dumps whose
+content now differs from before this step: `cryostudio::plate_e2e_import`'s two canonical dumps
+(run against rerun, both carry the new entries, still byte-identical); the spec predicts this
+(native byte gates compare a run with a rerun). `plate::system` and `app::voxel_advisor` see no
+thin warning at all.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed; the web engine does not get this feature). Not built in this step: Adaptive integration,
+the headless fixture and e2e, the PLAN-v2 amendment and release note (2C.3 to 2C.5). The timing of
+the extra measurement inside repeated `preparePlate` calls (solve-for, coupled searches) and the
+false-alarm count on `cpu-evap.stl` are 2C.5's.
