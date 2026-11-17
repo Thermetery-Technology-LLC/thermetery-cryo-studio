@@ -5,10 +5,12 @@
 #include "cryo/plate/adaptive_resolution.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/stl.hpp"
+#include "cryo/plate/thin_features.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <limits>
 #include <map>
@@ -187,6 +189,134 @@ std::string physicalFingerprint(const AdaptivePlatePreparation& p) {
   }
   std::ostringstream out;out<<"physical-e16-v1-"<<std::hex<<std::setw(16)<<std::setfill('0')<<h;return out.str();
 }
+
+// ---- Spec 2C: thin features against the Adaptive partition ----------------------------------
+// The plate mesh is measured once (thin_features.hpp) and classified against the partition a
+// preparation actually built: h is the longest edge of the leaf holding a probe midpoint and the
+// occupancy is that leaf's solidity. Warnings are appended only after success; refusals keep their
+// text as a prefix. Nothing here feeds the physical model or its fingerprint.
+
+/// Leaves of a complete partition by (level, i, j, k): the dyadic index each leaf carries.
+struct PartitionLeaves {
+  const ad::Mesh& mesh;
+  const std::vector<uint8_t>& solid;
+  std::map<std::array<uint32_t,4>,size_t> index;
+  uint32_t maxLevel{0};
+  PartitionLeaves(const ad::Mesh& m,const std::vector<uint8_t>& s):mesh(m),solid(s) {
+    for(size_t c=0;c<m.cells.size();++c) {
+      const auto& cell=m.cells[c];
+      index.emplace(std::array<uint32_t,4>{cell.level,cell.coordinate[0],cell.coordinate[1],cell.coordinate[2]},c);
+      maxLevel=std::max(maxLevel,cell.level);
+    }
+  }
+  std::optional<ThinFeatureCell> operator()(const Point& p) const {
+    Point fraction{};
+    for(size_t d=0;d<3;++d) {
+      const double span=mesh.domain.max[d]-mesh.domain.min[d];
+      if(!(span>0))return std::nullopt;
+      fraction[d]=(p[d]-mesh.domain.min[d])/span;
+      // A point on the domain's outer face (to rounding) belongs to the boundary leaf.
+      if(!(fraction[d]>=-1e-12 && fraction[d]<=1+1e-12))return std::nullopt;
+    }
+    for(uint32_t level=0;level<=maxLevel;++level) {
+      const double n=std::ldexp(1.0,static_cast<int>(level));
+      std::array<uint32_t,4> key{level,0,0,0};
+      for(size_t d=0;d<3;++d)key[d+1]=static_cast<uint32_t>(std::clamp(std::floor(fraction[d]*n),0.0,n-1));
+      const auto found=index.find(key);
+      if(found==index.end())continue;
+      const auto& b=mesh.cells[found->second].bounds;double h=0;
+      for(size_t d=0;d<3;++d)h=std::max(h,b.max[d]-b.min[d]);
+      return ThinFeatureCell{h,solid[found->second]!=0};
+    }
+    return std::nullopt;
+  }
+};
+
+/// Metres as millimetres for message text, as the Uniform text prints them (thin_features.cpp).
+std::string thinMm(double metres,int sigFigs) {
+  char buf[48];std::snprintf(buf,sizeof buf,"%.*g",sigFigs,metres*1e3+0.0);return buf;
+}
+std::string thinLocation(const Point& p) {
+  return "("+thinMm(p[0],4)+", "+thinMm(p[1],4)+", "+thinMm(p[2],4)+") mm";
+}
+const char* thinKind(ThinFeatureKind k) {return k==ThinFeatureKind::Wall?"wall":"gap";}
+std::string thinResolves(const ThinFeatureGroup& g) {
+  return thinMm(g.recommendedCellSize,3)+" mm or finer resolves it ("+std::to_string(kMinCellsAcross)+" cells across).";
+}
+
+/// One warning for the thinnest of `groups` (all Lost or all Unresolved, thinnest first).
+SimWarning adaptiveThinWarning(const std::vector<const ThinFeatureGroup*>& groups,bool lost) {
+  const ThinFeatureGroup& g=*groups.front();
+  const std::string kind=thinKind(g.kind);
+  std::string msg=lost?
+      "Thin "+kind+" lost by the adaptive mesh: a "+thinMm(g.thickness,3)+" mm "+kind+" at "+thinLocation(g.location)+
+          (g.kind==ThinFeatureKind::Wall?" is mostly missing from the adaptive mesh":" is mostly filled solid")+
+          " at a cell size of "+thinMm(g.cellSize,3)+" mm.":
+      "Thin "+kind+" under-resolved: a "+thinMm(g.thickness,3)+" mm "+kind+" at "+thinLocation(g.location)+
+          " spans fewer than "+std::to_string(kMinCellsAcross)+" cells at a cell size of "+thinMm(g.cellSize,3)+" mm.";
+  // h is the leaf actually holding the feature, which the maximum cell size, the refinement
+  // regions or a coarse pass may set as well as the minimum cell size: name the local size only.
+  msg+=" A cell size of "+thinResolves(g);
+  const size_t others=groups.size()-1;
+  if(others>0)
+    msg+=" "+std::to_string(others)+(others==1?" other thin feature is":" other thin features are")+
+        (lost?" also lost":" also under-resolved")+"; the same cell size resolves "+(others==1?"it.":"them.");
+  return {lost?kThinFeatureLostCode:kThinFeatureUnresolvedCode,WarningSeverity::Warning,std::move(msg)};
+}
+
+/// Classify a successful preparation: thinWarnings (at most one per code) and one diagnostic
+/// per warning, located on the thinnest group of its code, with the RefineRegion action.
+void classifyAdaptiveThinFeatures(AdaptivePlatePreparation& p,const ThinFeatureMeasurement& m) {
+  if(m.skipped) {
+    SimWarning w{kThinFeatureCheckSkippedCode,WarningSeverity::Info,
+        "Thin-feature check skipped: the mesh needs more than "+std::to_string(m.triangleTests)+
+        " ray-triangle tests. Walls, fins and gaps under "+std::to_string(kMinCellsAcross)+
+        " cells across are not reported."};
+    AdaptivePreparationDiagnostic diagnostic;diagnostic.code=w.code;diagnostic.message=w.message;
+    diagnostic.severity=w.severity;diagnostic.entityId="plate";
+    p.preparationDiagnostics.push_back(std::move(diagnostic));p.thinWarnings.push_back(std::move(w));
+    return;
+  }
+  const PartitionLeaves leaves(*p.partition,p.solid);
+  const auto groups=classifyThinFeatures(m,[&leaves](const Point& x){return leaves(x);});
+  std::vector<const ThinFeatureGroup*> lost,unresolved;
+  for(const auto& g:groups)(g.lost?lost:unresolved).push_back(&g);
+  for(const bool isLost:{true,false}) {
+    const auto& set=isLost?lost:unresolved;
+    if(set.empty())continue;
+    auto w=adaptiveThinWarning(set,isLost);
+    AdaptivePreparationDiagnostic diagnostic;diagnostic.code=w.code;diagnostic.message=w.message;
+    diagnostic.severity=w.severity;diagnostic.entityId="plate";diagnostic.worldLocation=set.front()->location;
+    diagnostic.actions={AdaptivePreparationAction::RefineRegion};
+    p.preparationDiagnostics.push_back(std::move(diagnostic));p.thinWarnings.push_back(std::move(w));
+  }
+}
+
+/// The geometry refusal's suffix: the thin feature nearest the refused region (thinnest first
+/// on a tie, or with no region), kept against the minimum cell size. Empty when none is thin.
+std::string thinRefusalSuffix(const ThinFeatureMeasurement& m,double minCellSize,const std::optional<ad::Box>& region) {
+  if(m.skipped || !positive(minCellSize))return {};
+  const auto groups=classifyThinFeatures(m,[minCellSize](const Point&){return std::optional<ThinFeatureCell>(ThinFeatureCell{minCellSize,true});});
+  if(groups.empty())return {};
+  const auto distance=[&](const Point& x) {
+    double s=0;
+    for(size_t d=0;d<3;++d){const double e=std::max({region->min[d]-x[d],0.0,x[d]-region->max[d]});s+=e*e;}
+    return s;
+  };
+  const ThinFeatureGroup* nearest=&groups.front();
+  if(region) {
+    double best=std::numeric_limits<double>::infinity();
+    for(const auto& g:groups) {
+      double closest=std::numeric_limits<double>::infinity();
+      for(const auto& probe:m.probes)
+        if(probe.kind==g.kind && std::binary_search(g.triangles.begin(),g.triangles.end(),probe.source))
+          closest=std::min(closest,distance(probe.midpoint));
+      if(closest<best){best=closest;nearest=&g;}
+    }
+  }
+  const auto& g=*nearest;
+  return " Nearest thin feature: a "+thinMm(g.thickness,3)+" mm "+thinKind(g.kind)+" at "+thinLocation(g.location)+"; a minimum cell size of "+thinResolves(g);
+}
 } // namespace
 
 std::optional<PlateSourceAttachment> describePlateSourceAttachment(const HeatSourceRect& source,
@@ -220,8 +350,14 @@ std::optional<std::string> adaptivePlateCapabilityIssue(const PlateSimInput& inp
 
 static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& input,
     const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
-    const std::vector<ad::RefinementRegion>& solutionRegions) {
+    const std::vector<ad::RefinementRegion>& solutionRegions,std::shared_ptr<const ThinFeatureMeasurement> thin) {
   AdaptivePlatePreparation p;p.input=input;
+  // Spec 2C: measured on first use only (a successful preparation or a geometry refusal), and
+  // never when the caller passed its once-per-simulate measurement.
+  const auto thinFeatures=[&]()->const ThinFeatureMeasurement& {
+    if(!thin)thin=std::make_shared<const ThinFeatureMeasurement>(measureThinFeatures(input.mesh));
+    return *thin;
+  };
   const auto fail=[&](const std::string& code,const std::string& message,const std::string& entity="") {
     p.refusal=refusal(code,message);
     AdaptivePreparationDiagnostic diagnostic;diagnostic.code=code;diagnostic.message=message;
@@ -327,6 +463,9 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
   if(!g.ok()) {
     std::string message="Adaptive geometry preparation refused.";
     if(!g.diagnostics.empty())message+=" "+g.diagnostics.front().solidId+": "+g.diagnostics.front().message;
+    if(g.status==GeometryStatus::Unresolved)
+      message+=thinRefusalSuffix(thinFeatures(),policy.minCellSize,
+          g.diagnostics.empty()?std::nullopt:g.diagnostics.front().region);
     fail(g.status==GeometryStatus::BudgetExceeded || g.status==GeometryStatus::AllocationFailed?"E16_RESOURCE_LIMIT":
          g.status==GeometryStatus::Cancelled?"E16_CANCELLED":
          g.status==GeometryStatus::Unresolved?"E16_GEOMETRY_UNRESOLVED":"E16_GEOMETRY_INVALID",message);
@@ -579,13 +718,14 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
   p.diffusion.limits.maxIterations=static_cast<size_t>(std::max(1,input.maxIterations.value_or(10000)));
   p.diffusion.limits.relativeTolerance=1e-11;p.diffusion.limits.absoluteTolerance=1e-9;
   field->physicalFingerprint=physicalFingerprint(p);p.geometryField=std::move(field);
+  classifyAdaptiveThinFeatures(p,thinFeatures());
   return p;
 }
 
 AdaptivePlatePreparation prepareAdaptivePlate(const PlateSimInput& input,
     const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
-    const std::vector<ad::RefinementRegion>& solutionRegions) {
-  try {return prepareAdaptivePlateImpl(input,policy,cancel,solutionRegions);}
+    const std::vector<ad::RefinementRegion>& solutionRegions,std::shared_ptr<const ThinFeatureMeasurement> thinFeatures) {
+  try {return prepareAdaptivePlateImpl(input,policy,cancel,solutionRegions,std::move(thinFeatures));}
   catch(const std::bad_alloc&) {
     AdaptivePlatePreparation p;p.refusal=refusal("E16_RESOURCE_LIMIT","Adaptive physical preparation allocation failed; no partial model was published.");return p;
   } catch(const std::length_error&) {
@@ -713,6 +853,7 @@ PlateSimResult publishAdaptivePlate(const AdaptivePlatePreparation& p,const ad::
   if(r.loadPlacements)for(const auto& placement:*r.loadPlacements)
     valid=valid&&std::isfinite(placement.appliedPower)&&std::isfinite(placement.landedArea)&&std::isfinite(placement.fluxDensity);
   if(!valid)return refusal("E16_FIELD_INVALID","Derived adaptive physical observables are not representable; no field was published.");
+  r.warnings.insert(r.warnings.end(),p.thinWarnings.begin(),p.thinWarnings.end()); // spec 2C, success only
   r.adaptive=std::move(field);return r;
 }
 
@@ -759,6 +900,8 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
       bathSealTarget(input,policy,meshBounds(input.mesh)).has_value()?1:0;
   const size_t requestCapacity=8192-std::min<size_t>(8192,sourceRequests+sealRequests);
   const auto retainFailure=[&](const PlateSimResult& failure) {return retainAdaptiveFailure(last,failure);};
+  // Spec 2C: the plate mesh is fixed for the whole run; measure it once and classify each pass.
+  const auto thinFeatures=std::make_shared<const ThinFeatureMeasurement>(measureThinFeatures(input.mesh));
   for(uint32_t pass=0;pass<=policy.maxRefinementPasses;++pass) {
     if(cancel && cancel()) {
       if(last)return retainFailure(refusal("E16_CANCELLED","Adaptive refinement cancelled; the last completed level is retained."));
@@ -770,7 +913,7 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     for(const auto& [bounds,target]:refinementTargets)
       solutionRegions.push_back({"solution:"+std::to_string(solutionRegions.size()),{bounds.first,bounds.second},std::max(current.minCellSize,target)});
     if(progress)progress(5.0+85.0*pass/(policy.maxRefinementPasses+1),"adaptive geometry and physical assignments");
-    auto prep=prepareAdaptivePlate(input,current,cancel,solutionRegions);
+    auto prep=prepareAdaptivePlate(input,current,cancel,solutionRegions,thinFeatures);
     if(!prep.ok()) {
       if(prep.refusal && prep.refusal->warnings.front().code=="E16_GEOMETRY_UNRESOLVED" && current.minCellSize>policy.minCellSize && pass<policy.maxRefinementPasses)continue;
       if(last)return retainFailure(*prep.refusal);

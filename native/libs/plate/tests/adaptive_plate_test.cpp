@@ -4,6 +4,10 @@
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/stl.hpp"
+#include "cryo/plate/thin_features.hpp"
+#include <algorithm>
+#include <array>
+#include <memory>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -365,9 +369,121 @@ void radialReference() {
   }
   check(lastError<.02 && lastError<firstError,"curved radial finest peak rise meets 2 percent independent analytic target");
 }
+// ---- Spec 2C acceptance test 4: Adaptive straddle, in-leaf refusal, unresolved ---------------
+// A 4 x 4 x 3 mm base with a 0.4 mm fin 2 mm tall (y 0-4 mm, z 3-5 mm), one watertight extruded
+// shell, minCellSize = maxCellSize. The partition is anchored on the plate's minimum corner, so at
+// 1 mm the leaf faces sit on whole millimetres.
+cryo::TriangleMesh adaptiveFinMesh(double x0Mm,double x1Mm) {
+  const double a=x0Mm*1e-3,b=x1Mm*1e-3,w=.004,h=.003,top=.005;
+  const std::vector<std::array<double,2>> profile{{0,0},{a,0},{b,0},{w,0},{w,h},{b,h},{b,top},{a,top},{a,h},{0,h}};
+  const std::vector<std::array<double,4>> caps{{0,0,a,h},{a,0,b,h},{b,0,w,h},{a,h,b,top}};
+  std::vector<std::array<double,3>> v;
+  const auto quad=[&](const std::array<double,3>& p0,const std::array<double,3>& p1,
+                      const std::array<double,3>& p2,const std::array<double,3>& p3) {
+    for(const auto* q:{&p0,&p1,&p2,&p0,&p2,&p3})v.push_back(*q);
+  };
+  for(size_t i=0;i<profile.size();++i) {
+    const auto& p=profile[i];const auto& q=profile[(i+1)%profile.size()];
+    quad({p[0],0,p[1]},{p[0],w,p[1]},{q[0],w,q[1]},{q[0],0,q[1]});
+  }
+  for(const auto& r:caps) {
+    quad({r[0],0,r[1]},{r[2],0,r[1]},{r[2],0,r[3]},{r[0],0,r[3]});
+    quad({r[0],w,r[1]},{r[0],w,r[3]},{r[2],w,r[3]},{r[2],w,r[1]});
+  }
+  cryo::TriangleMesh m;
+  for(const auto& p:v)for(double x:p)m.positions.push_back(static_cast<float>(x));
+  return m;
+}
+cryo::PlateSimInput adaptiveFinInput(double x0Mm,double x1Mm,double cell) {
+  cryo::PlateSimInput p;
+  cryo::AdaptiveDiscretizationPolicy policy;
+  policy.minCellSize=policy.maxCellSize=cell;policy.maxCells=200000;policy.maxRefinementPasses=2;
+  p.discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,policy};
+  p.mesh=adaptiveFinMesh(x0Mm,x1Mm);p.material={"Copper",390,8960,385};
+  p.wettedMode=cryo::WettedMode::AllExceptBase;p.hCoolant=1000;p.Tcoolant=300;
+  p.load.sources.push_back({0,0,.004,.004,1,"die"});
+  return p;
+}
+size_t countCode(const std::vector<cryo::SimWarning>& warnings,const char* code) {
+  return static_cast<size_t>(std::count_if(warnings.begin(),warnings.end(),[&](const auto& w){return w.code==code;}));
+}
+const cryo::plate::AdaptivePreparationDiagnostic* findDiagnostic(const cryo::plate::AdaptivePlatePreparation& p,const char* code) {
+  for(const auto& d:p.preparationDiagnostics)if(d.code==code)return &d;
+  return nullptr;
+}
+void thinFeatureAdaptive() {
+  using cryo::plate::kThinFeatureLostCode;using cryo::plate::kThinFeatureUnresolvedCode;
+  {  // (a) fin x 1.8-2.2 mm at 1 mm: it straddles the leaf face x = 2 mm and vanishes.
+    const auto input=adaptiveFinInput(1.8,2.2,.001);
+    const auto prep=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+    if(!prep.ok() && prep.refusal)std::cerr<<prep.refusal->error.value_or("refused")<<'\n';
+    check(prep.ok(),"2C (a): the straddling fin prepares (the fin vanishes silently from the partition)");
+    check(countCode(prep.thinWarnings,kThinFeatureLostCode)==1 && countCode(prep.thinWarnings,kThinFeatureUnresolvedCode)==0,
+          "2C (a): the preparation holds exactly one THIN_FEATURE_LOST");
+    const auto* d=findDiagnostic(prep,kThinFeatureLostCode);
+    check(d && d->severity==cryo::WarningSeverity::Warning && d->worldLocation &&
+          (*d->worldLocation)[0]>=.0018 && (*d->worldLocation)[0]<=.0022,
+          "2C (a): Warning THIN_FEATURE_LOST diagnostic located on the fin (x within 1.8-2.2 mm)");
+    check(d && d->actions==std::vector<cryo::plate::AdaptivePreparationAction>{cryo::plate::AdaptivePreparationAction::RefineRegion},
+          "2C (a): the diagnostic offers RefineRegion");
+    check(d && d->message.find("0.4 mm wall")!=std::string::npos && d->message.find("0.2 mm")!=std::string::npos &&
+          d->message.find("cell size of 1 mm")!=std::string::npos,
+          "2C (a): the text names the 0.4 mm wall, the 1 mm cell and the 0.2 mm resolving cell size");
+    std::cout<<"2C (a) "<<d->message<<'\n';
+    const auto result=cryo::plate::simulatePlate(input,std::nullopt);
+    check(result.ok && result.adaptive,"2C (a): the Adaptive solve completes");
+    check(countCode(result.warnings,kThinFeatureLostCode)==1 && countCode(result.warnings,kThinFeatureUnresolvedCode)==0,
+          "2C (a): the published result carries THIN_FEATURE_LOST once");
+    // Measure-once parameter: a supplied measurement is used, never re-measured.
+    auto supplied=std::make_shared<cryo::plate::ThinFeatureMeasurement>(cryo::plate::measureThinFeatures(input.mesh));
+    const auto again=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive,{},{},supplied);
+    check(again.ok() && again.thinWarnings.size()==prep.thinWarnings.size() &&
+          again.thinWarnings.front().message==prep.thinWarnings.front().message,
+          "2C (a): a supplied measurement classifies exactly as a measurement taken in place");
+    auto skipped=std::make_shared<cryo::plate::ThinFeatureMeasurement>();skipped->skipped=true;skipped->triangleTests=7;
+    const auto marked=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive,{},{},skipped);
+    check(marked.ok() && marked.thinWarnings.size()==1 && marked.thinWarnings.front().code==cryo::plate::kThinFeatureCheckSkippedCode &&
+          marked.thinWarnings.front().severity==cryo::WarningSeverity::Info,
+          "2C (a): the supplied measurement is the one classified (a skipped one gives CHECK_SKIPPED only)");
+    check(marked.diffusion.mesh->fingerprint==prep.diffusion.mesh->fingerprint &&
+          marked.geometryField->physicalFingerprint==prep.geometryField->physicalFingerprint,
+          "2C (a): the thin check never changes the physical model");
+  }
+  {  // (b) fin x 1.3-1.7 mm at 1 mm: both sheets cut one minimum leaf, so the geometry refuses.
+    const auto input=adaptiveFinInput(1.3,1.7,.001);
+    const auto prep=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+    check(!prep.ok() && prep.refusal && prep.refusal->warnings.front().code=="E16_GEOMETRY_UNRESOLVED",
+          "2C (b): the in-leaf fin refuses with E16_GEOMETRY_UNRESOLVED");
+    const std::string& message=prep.refusal->warnings.front().message;
+    std::cout<<"2C (b) "<<message<<'\n';
+    check(message.rfind("Adaptive geometry preparation refused. plate: ",0)==0,"2C (b): the refusal keeps its prefix");
+    const auto suffix=message.find(" Nearest thin feature: a 0.4 mm wall at (1.5, ");
+    check(suffix!=std::string::npos && message.find("a minimum cell size of 0.2 mm or finer",suffix)!=std::string::npos,
+          "2C (b): the refusal ends with the measured 0.4 mm and a minimum cell size");
+    check(prep.preparationDiagnostics.size()==1 && prep.preparationDiagnostics.front().message==message &&
+          !findDiagnostic(prep,kThinFeatureLostCode),"2C (b): no thin diagnostic on a refusal; its diagnostic carries the suffix");
+    const auto result=cryo::plate::simulatePlate(input,std::nullopt);
+    check(!result.ok && result.warnings.front().code=="E16_GEOMETRY_UNRESOLVED" &&
+          result.warnings.front().message.find("0.4 mm")!=std::string::npos,"2C (b): the solve refuses with the same suffix");
+  }
+  {  // (c) fin x 1.8-2.2 mm at 0.25 mm: two leaf centres inside the fin; it survives under-resolved.
+    const auto input=adaptiveFinInput(1.8,2.2,.00025);
+    const auto result=cryo::plate::simulatePlate(input,std::nullopt);
+    check(result.ok && result.adaptive,"2C (c): the 0.25 mm Adaptive solve completes");
+    check(countCode(result.warnings,kThinFeatureUnresolvedCode)==1 && countCode(result.warnings,kThinFeatureLostCode)==0,
+          "2C (c): one THIN_FEATURE_UNRESOLVED and no LOST");
+    for(const auto& w:result.warnings)if(w.code==kThinFeatureUnresolvedCode)std::cout<<"2C (c) "<<w.message<<'\n';
+  }
+  {  // The plain 8 mm box fixture has no thin feature.
+    const auto input=fixture();
+    const auto prep=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+    check(prep.ok() && prep.thinWarnings.empty(),"2C: the 8 mm box has no thin warning");
+  }
+}
 }
 int main() {
   namespace ad=cryo::conduction::adaptive;
+  thinFeatureAdaptive();
   resolutionEvidence();
   retainedPhysicalTargets();
   ihsThermalComposition();

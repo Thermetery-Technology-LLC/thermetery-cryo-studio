@@ -12,6 +12,8 @@
 
 namespace cryo::plate {
 
+struct ThinFeatureMeasurement;  // cryo/plate/thin_features.hpp (spec 2C)
+
 struct PlateSourceAttachment {
   uint8_t axis{2};
   int8_t direction{-1};
@@ -64,14 +66,24 @@ struct AdaptivePlatePreparation {
   size_t estimatedDofs{0};
   std::string topologyIdentity;
   std::vector<AdaptivePreparationDiagnostic> preparationDiagnostics;
+  // Spec 2C: THIN_FEATURE_* result warnings of this preparation's partition (at most one per
+  // code), set only on success. publishAdaptivePlate appends them to every published result, so
+  // copies (rebinding, pool, channels, station, transient frames) carry them unchanged.
+  std::vector<SimWarning> thinWarnings;
   std::optional<PlateSimResult> refusal;
   bool ok() const { return !refusal && diffusion.mesh && geometryField; }
 };
 
+// `thinFeatures` is the plate mesh's thin-feature measurement (measureThinFeatures(input.mesh)).
+// Null means measure here; simulateAdaptivePlate measures once and passes it to every pass. A
+// successful preparation classifies it against its own partition (thinWarnings plus Warning
+// diagnostics with worldLocation and RefineRegion); an E16_GEOMETRY_UNRESOLVED refusal appends
+// the nearest thin feature's thickness and a minimum cell size after its unchanged text.
 AdaptivePlatePreparation prepareAdaptivePlate(
     const PlateSimInput&, const AdaptiveDiscretizationPolicy&,
     const std::function<bool()>& cancelled = {},
-    const std::vector<conduction::adaptive::RefinementRegion>& solutionRegions = {});
+    const std::vector<conduction::adaptive::RefinementRegion>& solutionRegions = {},
+    std::shared_ptr<const ThinFeatureMeasurement> thinFeatures = nullptr);
 
 PlateSimResult publishAdaptivePlate(const AdaptivePlatePreparation&,
     const conduction::adaptive::DiffusionResult&);
