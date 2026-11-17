@@ -32,6 +32,13 @@
 #include <string>
 #include <vector>
 
+// <windows.h> (winspool.h) defines DocumentEvent as a macro for DocumentEventA/W. A translation
+// unit that includes windows.h before this header keeps the name this way; one that includes it
+// after must #undef DocumentEvent itself (window_app.cpp does, after glfw3native.h).
+#ifdef DocumentEvent
+#undef DocumentEvent
+#endif
+
 namespace cryostudio {
 
 /// A deferred document action. Close covers the window's X, Alt+F4 and File > Exit.

@@ -85,6 +85,11 @@
 #include <direct.h>  // _mkdir
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>  // glfwGetWin32Window → HWND for the native file dialogs
+// <windows.h> pulls in winspool.h, whose DocumentEvent macro (DocumentEventA/W) would rename
+// cryostudio::DocumentEvent below. The printer API is not used here.
+#ifdef DocumentEvent
+#undef DocumentEvent
+#endif
 #endif
 
 namespace {
