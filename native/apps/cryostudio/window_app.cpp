@@ -18,6 +18,8 @@
 
 #include "cli_options.hpp"
 #include "credits.hpp"
+#include "export_stamp.hpp"  // E17 1C.2: the transient CSV stamp
+#include "export_tables.hpp"  // E17 1C.2: kTableTransientMarch
 #include "document_session.hpp"  // E17 1A.2: deferred document actions, save prompt, lifecycle hooks
 #include "gpu_window.hpp"
 #include "field_texture.hpp"
@@ -1202,25 +1204,51 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
   };
   // [QW-5] CSV EXPORT of the adopted march's series — the transient counterpart of the
   // profile-import affordance (the export gap the audit flagged, T4). Columns: the chart
-  // series (T_max + per-source T_j + Pool T_sat, in K), the pool per-step state when the
-  // march ran dynamic, and the γ film fraction when enabled (its EXPERIMENTAL marker rides
-  // the column header). SI units, %.17g round-trip precision, built by the pure
-  // transientMarchCsv (ctest-pinned).
+  // series (T_max + per-source T_j + Pool T_sat, in degrees C), the pool per-step state when
+  // the march ran dynamic (SI), and the γ film fraction when enabled (its EXPERIMENTAL marker
+  // rides the column header). %.17g round-trip precision and the E17 stamp block, built by the
+  // pure transientCsvColumns + transientMarchCsv (ctest-pinned).
   controller.exportCsv = [&st]() {
     ShellState::TransientRunState& run = st.transientRun;
     if (!run.result || !run.result->ok || run.timeS.empty()) return;  // UI gates this too
-    std::vector<cryostudio::ui::TransientCsvColumn> cols;
-    for (const cryostudio::ui::TjChartSeries& s : run.series)
-      cols.push_back({s.label + "_K", &s.valuesK});
     const cryo::plate::TransientResult& r = *run.result;
-    if (!r.poolPressurePa.empty()) {
-      cols.push_back({"pool_pressure_Pa", &r.poolPressurePa});
-      cols.push_back({"pool_level_frac", &r.poolLevelFraction});
-      cols.push_back({"pool_Qevap_pumped_W", &r.poolQevapPumpedW});
+    std::vector<cryostudio::ui::TransientCsvSeriesK> seriesK;
+    seriesK.reserve(run.series.size());
+    for (const cryostudio::ui::TjChartSeries& s : run.series)
+      seriesK.push_back({s.label, &s.valuesK});
+    const std::vector<cryostudio::ui::TransientCsvColumn> cols =
+        cryostudio::ui::transientCsvColumns(seriesK, &r);
+
+    // The stamp (E17 1C.2): identity from the build, engine_version from the transient's own
+    // provenance, input_hash and mesh "unavailable" (no canonical transient input yet), and
+    // inputs_current = NOT the [QW-3] stale expression of takeTransientLiveData, read from the
+    // same ShellState fields (a run the shell has a summary for, not running, with a snapshot).
+    cryostudio::ExportStamp exportStamp = cryostudio::buildIdentityStamp();
+    exportStamp.engineVersion = cryostudio::engineStamp(r);
+    bool stale = false;
+    if (!run.running && run.haveSubmittedSnapshot && (run.haveSummary || run.error.has_value())) {
+      const cryo::app::PlateTransientConfig current = cryostudio::ui::transientConfigFromDraft(
+          cryostudio::ui::normalizeSpecDraft(st.transient.spec));
+      stale = st.app.plateInputRevision != run.submittedPlateInputRevision ||
+              !cryostudio::ui::transientConfigsEquivalent(current, run.submittedConfig) ||
+              !cryostudio::ui::transientProfileStoresEquivalent(st.app.plate.transientProfiles,
+                                                                run.submittedProfiles);
     }
-    if (!r.gammaFilmAreaFrac.empty())
-      cols.push_back({"gamma_film_area_frac_EXPERIMENTAL", &r.gammaFilmAreaFrac});
-    const std::string csv = cryostudio::ui::transientMarchCsv(run.timeS, cols);
+    exportStamp.inputsCurrent = !stale;
+    {
+      const std::time_t utcNow = std::time(nullptr);
+      std::tm utc{};
+#ifdef _WIN32
+      gmtime_s(&utc, &utcNow);
+#else
+      gmtime_r(&utcNow, &utc);
+#endif
+      char utcText[24] = {0};
+      std::strftime(utcText, sizeof(utcText), "%Y-%m-%dT%H:%M:%SZ", &utc);
+      exportStamp.exportedUtc = utcText;
+    }
+    const std::string csv = cryostudio::ui::transientMarchCsv(
+        run.timeS, cols, cryostudio::stampLines(exportStamp, cryostudio::kTableTransientMarch));
 
     std::time_t now = std::time(nullptr);
     std::tm tmv{};

@@ -74,12 +74,13 @@ PlateChannelsView presentChannels(
     const cryo::PlateChannelsResult& channels,
     const cryo::app::PlateResultPresentationProvenance* provenance) {
   PlateChannelsView view;
+  // Result-level phase: the rows and the accuracy hint. E7ζ: the supercritical march is sensible
+  // too (exit TEMPERATURE, no superheat/quality).
   const bool isSinglePhase =
       channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::SinglePhase;
-  // E7ζ: the supercritical march is sensible too (exit TEMPERATURE, no superheat/quality).
   const bool isSupercritical =
       channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::Supercritical;
-  const bool isSensible = isSinglePhase || isSupercritical;
+  const bool isSensible = isSensiblePhase(channels.phase);
   view.rows.push_back(row("Plate duty", fmtQ(channels.duty)));
 
   const std::optional<cryo::app::PlateChannelCycleContext> context =
@@ -119,21 +120,28 @@ PlateChannelsView presentChannels(
   view.table.reserve(channels.channels.size());
   for (const cryo::ChannelResult& channel : channels.channels) {
     // E7β single-phase / E7ζ supercritical: exit column is the sensible exit temperature
-    // (Tf.back()); dryout is inert.
+    // (Tf.back()); dryout is inert. Decided per channel (the shared rule, effectiveChannelPhase),
+    // which equals the result-level answer for every engine result.
+    const std::optional<cryo::ChannelPhase> phase = effectiveChannelPhase(channel, channels);
+    const bool sensible = isSensiblePhase(phase);
+    const bool channelSupercritical =
+        phase.has_value() && *phase == cryo::ChannelPhase::Supercritical;
+    const bool channelSinglePhase =
+        phase.has_value() && *phase == cryo::ChannelPhase::SinglePhase;
     const std::string exit =
-        isSensible
+        sensible
             ? fmt(channel.Tf.empty() ? std::nan("") : channel.Tf.back(), 1) + " K"
         : channel.exitQuality.has_value()
             ? "x " + fmt(*channel.exitQuality, 2)
             : "SH " + fmt(channel.exitSuperheat, 1) + " K";
-    const bool dryoutChip = !isSensible && channel.dryout;
+    const bool dryoutChip = !sensible && channel.dryout;
     view.table.push_back(PlateChannelTableRow{
         std::to_string(channel.id), fmt(cryo::app::toGs(channel.mdot), 2),
         fmt(channel.dP / 1e3, 1), exit,
         dryoutChip ? "dryout" : kEmDash,
         channel.dryout ? PlateResultTone::Warning : PlateResultTone::Default,
-        isSupercritical ? "supercritical — no dryout"
-        : isSinglePhase ? "single-phase — no dryout"
+        channelSupercritical ? "supercritical — no dryout"
+        : channelSinglePhase ? "single-phase — no dryout"
                         : "dryout margin " + fmt(channel.dryoutMarginK, 1) + " K",
         dryoutChip, fmt(channel.hMean, 0), fmt(channel.charge * 1e3, 3)});
   }
@@ -232,6 +240,21 @@ std::string noResultMessage(bool running, std::string_view noPlateReason) {
 }
 
 }  // namespace
+
+std::optional<cryo::ChannelPhase> effectiveChannelPhase(const cryo::ChannelResult& channel,
+                                                        const cryo::PlateChannelsResult& channels) {
+  return channel.phase.has_value() ? channel.phase : channels.phase;
+}
+
+bool isSensiblePhase(const std::optional<cryo::ChannelPhase>& phase) {
+  return phase.has_value() && (*phase == cryo::ChannelPhase::SinglePhase ||
+                               *phase == cryo::ChannelPhase::Supercritical);
+}
+
+bool isSensibleChannel(const cryo::ChannelResult& channel,
+                       const cryo::PlateChannelsResult& channels) {
+  return isSensiblePhase(effectiveChannelPhase(channel, channels));
+}
 
 PlateResultsView presentPlateResults(
     const cryo::PlateSimResult* result, bool running,

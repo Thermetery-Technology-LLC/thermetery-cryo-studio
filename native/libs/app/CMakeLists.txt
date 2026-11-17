@@ -24,6 +24,7 @@ foreach(_s
     graph_types   # PART_PORTS/defaultPartData/kindOf tables ([F], with the contract headers)
     condenser_thermal # pure condenser editor state machine (web domain mirror)
     units         # src/ui/units.ts port (display-only conversions + en-US formatting)
+    csv_format    # E17 1C.2: the one CSV writer (dependency-free, beside units)
     demos         # src/store/demos.ts port (2 canned designs, verbatim)
     compile       # src/domain/graph/compile.ts port (error strings verbatim — test contract)
     graph_io      # DesignFile-document graph reification + patch-back (document-preserving)
@@ -99,7 +100,7 @@ if(CRYO_BUILD_TESTS)
   set(_app_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   foreach(_t
-      graph_types condenser_thermal units demos compile graph_io engine_coordinator app_state geometry_document document_revision project_file_io
+      graph_types condenser_thermal units csv_format demos compile graph_io engine_coordinator app_state geometry_document document_revision project_file_io
       result_presentation plate_channel_context ph_scale
       builder_layout builder_interaction plate_material plate_geometry plate_field_view plate_backend_contract loadmap
       voxel_advisor                     # E14 (D-E14-24)

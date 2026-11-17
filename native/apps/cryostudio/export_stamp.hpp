@@ -19,6 +19,9 @@ struct SystemResult;
 struct PlateSimResult;
 struct PlateLoopResult;
 }  // namespace cryo
+namespace cryo::plate {
+struct TransientResult;
+}  // namespace cryo::plate
 
 namespace cryostudio {
 
@@ -55,6 +58,11 @@ std::string engineStamp(const cryo::SystemResult& result);
 /// adaptive field's algorithmVersion. Every optional ResultProvenance version is named here; a
 /// new one fails export_stamp_test's member-count pin until it is.
 std::string engineStamp(const cryo::PlateSimResult& result);
+/// A transient march ([F] ruling 19): the plate rule applied to the transient's own provenance,
+/// so the export names the transient engine that ran (E9_ENGINE_VERSION, or
+/// E16_TRANSIENT_ENGINE_VERSION for an adaptive march); NATIVE_ENGINE_VERSION when the result has
+/// no provenance. The ";adaptive=" suffix is taken from lastStep's adaptive field when present.
+std::string engineStamp(const cryo::plate::TransientResult& result);
 /// The loop run's own version (PlateLoopResult::engineVersion).
 std::string engineStamp(const cryo::PlateLoopResult& result);
 /// A loop station's plate table: "plate-loop=<loop engineVersion>;" + engineStamp(station).
