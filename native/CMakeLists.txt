@@ -188,13 +188,9 @@ cryo_finalize_shaders()
 # ============================================================================================
 add_subdirectory(apps/smoke)
 
-# N3.0 native application shell (GLFW + Vulkan + Dear ImGui docking). GPU-only — the window
-# needs a Vulkan surface + swapchain, so it is guarded on CRYO_BUILD_GPU.
-if(CRYO_BUILD_GPU)
-  add_subdirectory(apps/cryostudio)
-endif()
-
-# ---- git sha for the parity ledger (C1 hardening) ------------------------------------------
+# ---- build identity: git sha (C1 hardening) + app version (E17 1C.1) -----------------------
+# Computed BEFORE add_subdirectory(apps/cryostudio) so both cryostudio (build_info: the export
+# stamp, About and issue-form release line) and cryoparity (the parity ledger) see it.
 # Computed once at configure time and passed to cryoparity as -DCRYO_GIT_SHA (design D-N7 /
 # C1-hardening: "prefer a -DCRYO_GIT_SHA compile definition wired in CMake with a fallback
 # 'unknown'"). The CLI keeps a runtime ../.git read as a secondary fallback. find_package(Git)
@@ -213,6 +209,17 @@ if(GIT_FOUND)
   endif()
 endif()
 message(STATUS "cryo: CRYO_GIT_SHA = ${CRYO_GIT_SHA}")
+
+# E17 1C.1 (D-E17-7): the compiled app version. "dev" for every local build; release.ps1 is the
+# only setter (-DCRYO_APP_VERSION=$Version on both of its cmake --preset calls).
+set(CRYO_APP_VERSION "dev" CACHE STRING "Cryo Studio app version compiled into build_info (release.ps1 sets it)")
+message(STATUS "cryo: CRYO_APP_VERSION = ${CRYO_APP_VERSION}")
+
+# N3.0 native application shell (GLFW + Vulkan + Dear ImGui docking). GPU-only — the window
+# needs a Vulkan surface + swapchain, so it is guarded on CRYO_BUILD_GPU.
+if(CRYO_BUILD_GPU)
+  add_subdirectory(apps/cryostudio)
+endif()
 
 # cryoparity guards itself on CRYO_BUILD_COOLPROP + CRYO_BUILD_TESTS (see its CMakeLists).
 add_subdirectory(apps/cryoparity)

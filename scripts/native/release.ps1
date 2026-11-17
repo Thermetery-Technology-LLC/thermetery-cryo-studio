@@ -109,11 +109,13 @@ $srcNative = Join-Path $src 'native'
 $buildDir = Join-Path $srcNative 'build\dev-w64devkit-full'
 Step 'configure (dev-w64devkit-full)'
 Push-Location $srcNative
+# E17 1C.1 (D-E17-7): this lane is the ONLY setter of CRYO_APP_VERSION (the compiled app version
+# build_info stamps into exports and About); every other configure keeps the 'dev' default.
 if ($ByteReference) {
   Write-Host '  (byte-reference tier ARMED: cryostudio::transient_golden byte-gates all five plate-e9-* cases)'
-  cmake --preset dev-w64devkit-full -DCRYO_GOLDEN_BYTE_REFERENCE=ON | Out-Null
+  cmake --preset dev-w64devkit-full -DCRYO_GOLDEN_BYTE_REFERENCE=ON "-DCRYO_APP_VERSION=$Version" | Out-Null
 } else {
-  cmake --preset dev-w64devkit-full | Out-Null
+  cmake --preset dev-w64devkit-full "-DCRYO_APP_VERSION=$Version" | Out-Null
 }
 if ($LASTEXITCODE -ne 0) { Pop-Location; Fail 'configure failed' }
 Step 'build (all targets)'

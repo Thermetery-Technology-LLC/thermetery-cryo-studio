@@ -3,7 +3,10 @@
 // ============================================================================================
 #include "window_async_controller.hpp"
 
+#include <algorithm>
 #include <utility>
+
+#include "submission_fingerprint.hpp"
 
 namespace cryostudio {
 
@@ -67,6 +70,8 @@ std::optional<WindowCycleSubmission> WindowAsyncController::beginCycleRun(
     domesWanted.push_back(loop.refrigerant);
   }
   cycleCompletion_.started(run->token, stay);
+  // E17 1C.1: fingerprint at admission, before the request is moved into the submission.
+  admitUserRun(run->token, RunLedgerKind::Cycle, submissionFingerprint(*run));
   return WindowCycleSubmission{std::move(run->spec), std::move(domesWanted), run->token};
 }
 
@@ -74,6 +79,7 @@ std::optional<WindowPlateSubmission> WindowAsyncController::beginPlateRun(
     cryo::app::AppState& app) {
   std::optional<cryo::app::PlateRunRequest> run = app.beginRunPlate();
   if (!run.has_value()) return std::nullopt;
+  admitUserRun(run->token, RunLedgerKind::Plate, submissionFingerprint(*run));
   // v0.5 (D-V5-2): carry the coupled routing decision through to the shell submit seam.
   return WindowPlateSubmission{std::move(run->input), run->token,
                                std::move(run->coupledCycleSpec), run->commandedChargeKg,
@@ -84,6 +90,7 @@ std::optional<WindowPlateLoopSubmission> WindowAsyncController::beginPlateLoopRu
     cryo::app::AppState& app) {
   std::optional<cryo::app::PlateLoopRunRequest> run = app.beginRunPlateLoop();
   if (!run.has_value()) return std::nullopt;
+  admitUserRun(run->token, RunLedgerKind::PlateLoop, submissionFingerprint(*run));
   return WindowPlateLoopSubmission{std::move(run->spec), run->token, std::move(run->cycleSpec)};
 }
 
@@ -91,12 +98,21 @@ WindowAsyncEffects WindowAsyncController::advance(
     cryo::app::AppState& app, WindowAsyncEvents events,
     std::function<void()> beforeStartupCycleRun) {
   WindowAsyncEffects effects;
+  // E17 1C.1: ledger outcomes of the completions this call consumes, applied at the END of the
+  // call (null owner ⇒ drop), so every consumed entry stays readable while effects are built.
+  std::vector<std::pair<cryo::app::EngineJobToken, std::shared_ptr<const void>>> settled;
+  const auto settle = [this, &settled](const cryo::app::EngineJobToken& token,
+                                       std::shared_ptr<const void> owner) {
+    settled.emplace_back(token, std::move(owner));
+    consuming_.push_back(token);
+  };
 
   if (events.plateCompletionTokenMissing) {
     effects.notices.push_back(WindowAsyncNotice::PlateCompletionTokenMissing);
     const std::optional<cryo::app::EngineJobToken> active = app.engineCoordinator.active;
     if (active.has_value() && active->kind == cryo::app::EngineJobKind::Plate) {
       app.failRunPlate(*active, "plate solve completion missing ownership token");
+      settle(*active, nullptr);
     }
   }
 
@@ -107,6 +123,7 @@ WindowAsyncEffects WindowAsyncController::advance(
     const std::optional<cryo::app::EngineJobToken> active = app.engineCoordinator.active;
     if (active.has_value() && active->kind == cryo::app::EngineJobKind::Plate) {
       app.failRunPlateLoop(*active, "loop solve completion missing ownership token");
+      settle(*active, nullptr);
     }
   }
 
@@ -115,8 +132,12 @@ WindowAsyncEffects WindowAsyncController::advance(
     if (doneLoop.result) {
       effects.plateLoopResultAccepted =
           app.finishRunPlateLoop(doneLoop.token, std::move(doneLoop.result));
+      settle(doneLoop.token, effects.plateLoopResultAccepted
+                                 ? std::shared_ptr<const void>(app.plate.loopResult)
+                                 : nullptr);
     } else {
       app.failRunPlateLoop(doneLoop.token, "loop solve produced no result");
+      settle(doneLoop.token, nullptr);
     }
   }
 
@@ -125,8 +146,11 @@ WindowAsyncEffects WindowAsyncController::advance(
     if (done.result) {
       effects.plateResultAccepted =
           app.finishRunPlate(done.token, std::move(done.result));
+      settle(done.token, effects.plateResultAccepted ? std::shared_ptr<const void>(app.plate.result)
+                                                     : nullptr);
     } else {
       app.failRunPlate(done.token, "plate solve produced no result");
+      settle(done.token, nullptr);
     }
   }
 
@@ -181,6 +205,7 @@ WindowAsyncEffects WindowAsyncController::advance(
     if (active.has_value() && active->kind == cryo::app::EngineJobKind::Cycle) {
       (void)cycleCompletion_.consume(*active);
       app.failRunCycle(*active, "cycle solve completion missing ownership token");
+      settle(*active, nullptr);
     }
   }
 
@@ -196,14 +221,106 @@ WindowAsyncEffects WindowAsyncController::advance(
       // Missing sidecar state is an internal invariant breach. Fail safe by retaining the current
       // view instead of silently adopting the TopBar's navigate-to-Results policy.
       const bool stay = invocationStay.value_or(true);
+      // finishRunCycle reports no acceptance; a changed cycleResult pointer is the publication.
+      const std::shared_ptr<const cryo::SystemResult> before = app.cycleResult;
       app.finishRunCycle(done.token, std::move(done.result), std::move(done.domes), stay);
+      const bool published = app.cycleResult && app.cycleResult != before;
+      settle(done.token, published ? std::shared_ptr<const void>(app.cycleResult) : nullptr);
     } else {
       (void)cycleCompletion_.consume(done.token);
       app.failRunCycle(done.token, "cycle solve produced no result");
+      settle(done.token, nullptr);
     }
   }
 
+  for (auto& [token, owner] : settled) {
+    if (owner) {
+      bindPending(token, std::move(owner));
+    } else {
+      dropPending(token);
+    }
+  }
+  consuming_.clear();
   return effects;
+}
+
+// --------------------------------------------------------------------------------------------
+// E17 1C.1 run ledger
+// --------------------------------------------------------------------------------------------
+
+void WindowAsyncController::admitUserRun(const cryo::app::EngineJobToken& token,
+                                         RunLedgerKind kind, std::string fingerprint) {
+  // A new admission supersedes any older non-sweep pending entry of the same JOB kind (plate and
+  // loop share EngineJobKind::Plate). An entry whose completion the current advance() call is
+  // consuming stays until that call settles it. The token itself is replaced, never duplicated.
+  // A sweep-owned entry is never touched here: 2E must draw sweep tokens that AppState never mints.
+  // If one does collide anyway (in any build type), the sweep entry keeps the token and this user
+  // run is not recorded, so it binds nothing and its exports stamp "unavailable" rather than the
+  // pending_ list holding two entries under one token.
+  const bool sweepHoldsToken =
+      std::any_of(pending_.begin(), pending_.end(),
+                  [&](const RunLedgerEntry& e) { return e.sweep && e.token == token; });
+  std::erase_if(pending_, [&](const RunLedgerEntry& e) {
+    if (e.token == token) return !e.sweep;
+    if (e.sweep || e.token.kind != token.kind) return false;
+    return std::find(consuming_.begin(), consuming_.end(), e.token) == consuming_.end();
+  });
+  if (sweepHoldsToken) return;
+  pending_.push_back(RunLedgerEntry{token, kind, std::move(fingerprint), /*sweep=*/false});
+}
+
+void WindowAsyncController::bindPending(const cryo::app::EngineJobToken& token,
+                                        std::shared_ptr<const void> owner) {
+  auto it = std::find_if(pending_.begin(), pending_.end(), [&](const RunLedgerEntry& e) {
+    return e.token == token && !e.sweep;
+  });
+  if (it == pending_.end()) return;
+  PublishedLedgerEntry entry{owner, it->kind, std::move(it->fingerprint)};
+  pending_.erase(it);
+  // One entry per owner: a re-publication of the same owner replaces its entry.
+  std::erase_if(published_, [&](const PublishedLedgerEntry& e) {
+    return !e.owner.owner_before(owner) && !owner.owner_before(e.owner);
+  });
+  published_.push_back(std::move(entry));
+  while (published_.size() > kPublishedLedgerCapacity) {
+    auto expired = std::find_if(published_.begin(), published_.end(),
+                                [](const PublishedLedgerEntry& e) { return e.owner.expired(); });
+    published_.erase(expired != published_.end() ? expired : published_.begin());
+  }
+}
+
+void WindowAsyncController::dropPending(const cryo::app::EngineJobToken& token) {
+  std::erase_if(pending_,
+                [&](const RunLedgerEntry& e) { return e.token == token && !e.sweep; });
+}
+
+std::optional<std::string> WindowAsyncController::publishedFingerprint(
+    const std::shared_ptr<const void>& owner) const {
+  if (!owner) return std::nullopt;
+  for (auto it = published_.rbegin(); it != published_.rend(); ++it) {
+    if (it->owner.expired()) continue;
+    if (!it->owner.owner_before(owner) && !owner.owner_before(it->owner)) return it->fingerprint;
+  }
+  return std::nullopt;
+}
+
+std::optional<RunLedgerEntry> WindowAsyncController::runLedgerEntry(
+    const cryo::app::EngineJobToken& token) const {
+  for (const RunLedgerEntry& e : pending_) {
+    if (e.token == token) return e;
+  }
+  return std::nullopt;
+}
+
+bool WindowAsyncController::admitWithFingerprint(const cryo::app::EngineJobToken& token,
+                                                 RunLedgerKind kind, std::string fingerprint) {
+  if (runLedgerEntry(token).has_value()) return false;
+  pending_.push_back(RunLedgerEntry{token, kind, std::move(fingerprint), /*sweep=*/true});
+  return true;
+}
+
+bool WindowAsyncController::releaseLedgerEntry(const cryo::app::EngineJobToken& token) {
+  return std::erase_if(pending_, [&](const RunLedgerEntry& e) { return e.token == token; }) > 0;
 }
 
 }  // namespace cryostudio
