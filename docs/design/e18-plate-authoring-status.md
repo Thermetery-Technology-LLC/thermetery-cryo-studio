@@ -655,3 +655,39 @@ changed). Not built in this step: the headless fixture and e2e (2C.4); the batte
 (test 10, step 5: the marker on the fin) needs the window and is not executed here.
 
 The last commit on the branch is this docs-only evidence commit.
+
+**Review follow-up (2026-11-17).** The review approved `db4c0aa` and `f06026d`. No code changed in
+response:
+
+- should_fix, `adaptive_plate_test.cpp:432` and `:457` (unguarded `d->message` and
+  `prep.refusal->warnings.front()`): not applied. The file's `check()` (line 19) calls
+  `std::exit(1)` on failure, so neither read runs after a failed check. Negative control (a
+  temporary edit, restored from a copy): with the THIN_FEATURE_LOST `preparationDiagnostics`
+  push removed, `plate::adaptive_plate` exits `Failed` and prints
+  `2C (a): Warning THIN_FEATURE_LOST diagnostic located on the fin (x within 1.8-2.2 mm)`. It does
+  not crash.
+- Carried to 2C.5 with ruling 18: the `mmText` exponent fix must also reach `thinMm` and
+  `thinLocation` in `adaptive_plate.cpp`, which copy the private formatters in `thin_features.cpp`.
+  The better fix is one formatter exported from `thin_features.hpp` and called by both paths.
+- Carried to 2C.5's timing: `thinRefusalSuffix` finds the nearest group in
+  `O(G \cdot P \log P)` on every Unresolved refusal, including the discarded intermediate passes. It
+  also counts probes that classification dropped as thicker. The fix is one triangle-to-group
+  index and a single pass over the probes. Neither the measurement in
+  `simulateAdaptivePlateImpl` nor the lazy one in `prepareAdaptivePlateImpl` can be cancelled.
+  If the timing shows this matters, add a cancel check between BVH batches.
+- For D-E18-4: on Adaptive, `h` is the leaf holding the probe midpoint, usually the coarse
+  interior leaf. Walls with `t < 2 h_{max}` are reported UNRESOLVED even when finer surface leaves
+  resolve them (the waterblock's 6 mm walls in 4 mm leaves). The options are to sample `h` along
+  the probe or to name the maximum cell size in the Adaptive action.
+- Optional: the straddling-fin mesh builder is copied in three test targets
+  (`adaptive_plate_test.cpp`, `adaptive_rebind_test.cpp`, `solver_thread_test.cpp`). 2C.4's
+  fixture may replace the copies.
+
+Gates re-run on `f06026d`, whose code is unchanged since `db4c0aa`:
+
+- `gates.sh ... native`: `native build OK`, `100% tests passed, 0 tests failed out of 247`,
+  `Total Test time (real) =  63.42 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261117-101721.log`).
+- `wincross.sh`: `wincross compile check PASSED` (log `wincross-20261117-101826.log`).
+
+The commit that records this follow-up is docs-only.
