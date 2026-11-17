@@ -267,6 +267,19 @@ std::unique_ptr<InFlight> makeInFlight() {
   s.engineReady({fluid});
   s.loadPlateDesignPreset("waterblock", PlateCreationPolicy::NativeQualifiedDefaults);
   s.addPart(PartKind::Txv, Vec2{1, 2});  // grow nodeCounter_
+  // Derived plate state of the old document that newDesign must drop: split bodies of an imported
+  // mesh, and a completed earlier run (lastCompletedResult). Without these the "no derived state
+  // survives" check below would be vacuous for both.
+  s.importPlateMesh(shared(twoBoxes(0)), "x.stl");
+  check(!s.plate.bodies.empty(), "the in-flight state carries split bodies");
+  {
+    const auto earlier = s.beginRunPlate();
+    check(earlier.has_value(), "an earlier plate run began");
+    auto done = std::make_shared<PlateSimResult>();
+    done->ok = true;
+    check(earlier && s.finishRunPlate(earlier->token, done), "the earlier plate run completed");
+    check(s.plate.lastCompletedResult != nullptr, "the in-flight state carries a completed result");
+  }
   s.beginPlateEdit();
   s.plate.voxelSize *= 2;
   s.markPlateInputChanged();
