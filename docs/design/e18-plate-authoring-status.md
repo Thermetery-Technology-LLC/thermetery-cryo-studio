@@ -34,7 +34,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | --- | --- | --- | --- | --- |
 | 2B.1 | α · Port frame fix, both engines | [O] | IN REVIEW | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
 | 2B.2 | α · Ports follow the plate | [O] | NOT STARTED | — |
-| 2B.3 | α · Probe and box sizing | [O] | IN REVIEW | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. See the evidence log. |
+| 2B.3 | α · Probe and box sizing | [O] | IN REVIEW | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
@@ -321,3 +321,33 @@ is 2B.4's. No [F]-owned contract header changed, so no E18-F1 row. `plate_geomet
 itself an "[F]-OWNED CONTRACT (E3/N7.0)" in its banner, but the kickoff's E18-F1 lists only
 `app_state.hpp`, `graph_types.hpp` and `types.hpp`, and the spec's change table assigns this
 declaration to 2B; recorded for the [F] review.
+
+**Review fix, 2026-11-17** (`be39c2e`, on top of `19e3b36`). The reviewer approved with one
+should_fix: a pick accepted within `10^{-7}` m outside the bbox cast its ray through the unclamped
+point, so a double pick on the plate's outer edge (x = 60 mm on the waterblock, a few nm past the
+f32 mesh extent) met no triangle and was refused `ThroughPlate`. Changes:
+
+- `plate_geometry.cpp`: the ray now runs through the pick point clamped into the bbox on the two
+  in-plane axes; the footprint is still centred on the unclamped point and clamped on its own.
+- Zero crossings still refuse `ThroughPlate`, not `NoCavity`: the spec's through-slot pick in
+  acceptance test 5 is exactly that case (hole walls parallel to the ray are skipped, the top and
+  bottom faces are cut away, so the ray meets no surface). The code comment now says so.
+- `plate_geometry.hpp`: the 2B.3 block comment says the probe is native-only with no `geometry.ts`
+  counterpart (D-E18-8). Comment only; no declaration changed.
+- `plate_geometry_test.cpp`: +z picks at (60, 10), (5, 20) and (60, 20) mm on the waterblock, each
+  first checked to lie past the f32 bbox max, give crossings [0, 8] mm and refuse `NoCavity`.
+  Negative control: with the ray left unclamped all three cases print `FAIL: probe +z on the bbox
+  max edge ... The cavity under this point runs through the plate.` (exit 1); restored, the test
+  passes.
+
+The reviewer's note on recessed faces (a single ray from the bbox plane sees the air above a
+stepped face as an open bore) follows the spec's Picking text and is left to 2B.4 and the 2B.5
+leak check, as the review says.
+
+**Gates of record** (on `be39c2e`):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 245`, `native ctest gate PASSED (log:
+  .gate-logs/native-ctest-20261117-065040.log)`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `wincross compile check PASSED`.
