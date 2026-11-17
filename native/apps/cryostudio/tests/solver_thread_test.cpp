@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -11,6 +13,7 @@
 
 #include "cryo/app/engine_coordinator.hpp"
 #include "cryo/plate/sample.hpp"
+#include "cryo/plate/thin_features.hpp"  // kThinFeatureLostCode (spec 2C acceptance test 5)
 #include "solver_thread.hpp"
 
 #ifdef CRYO_HAVE_COOLPROP
@@ -35,6 +38,47 @@ void check(bool condition, const char* message) {
   if (condition) return;
   std::fprintf(stderr, "FAIL: %s\n", message);
   failures++;
+}
+
+// Spec 2C acceptance test 5: a 4 x 4 x 3 mm base with a 0.4 mm fin (x 1.8-2.2 mm, z 3-5 mm),
+// one watertight extruded shell; at minCellSize = maxCellSize = 1 mm the fin straddles a leaf face.
+cryo::TriangleMesh straddlingFinMesh() {
+  const double a = .0018, b = .0022, w = .004, h = .003, top = .005;
+  const std::vector<std::array<double, 2>> profile{{0, 0}, {a, 0}, {b, 0}, {w, 0}, {w, h},
+                                                   {b, h}, {b, top}, {a, top}, {a, h}, {0, h}};
+  const std::vector<std::array<double, 4>> caps{{0, 0, a, h}, {a, 0, b, h}, {b, 0, w, h}, {a, h, b, top}};
+  std::vector<std::array<double, 3>> v;
+  const auto quad = [&](const std::array<double, 3>& p0, const std::array<double, 3>& p1,
+                        const std::array<double, 3>& p2, const std::array<double, 3>& p3) {
+    for (const auto* q : {&p0, &p1, &p2, &p0, &p2, &p3}) v.push_back(*q);
+  };
+  for (size_t i = 0; i < profile.size(); ++i) {
+    const auto& p = profile[i];
+    const auto& q = profile[(i + 1) % profile.size()];
+    quad({p[0], 0, p[1]}, {p[0], w, p[1]}, {q[0], w, q[1]}, {q[0], 0, q[1]});
+  }
+  for (const auto& r : caps) {
+    quad({r[0], 0, r[1]}, {r[2], 0, r[1]}, {r[2], 0, r[3]}, {r[0], 0, r[3]});
+    quad({r[0], w, r[1]}, {r[0], w, r[3]}, {r[2], w, r[3]}, {r[2], w, r[1]});
+  }
+  cryo::TriangleMesh m;
+  for (const auto& p : v)
+    for (double x : p) m.positions.push_back(static_cast<float>(x));
+  return m;
+}
+
+/// The report's diagnostic with `code`, found by code: 2B's port verdict may also be appended.
+const cryo::app::PlatePreparationDiagnostic* reportDiagnostic(const cryo::app::PlatePreparationReport& report,
+                                                              const std::string& code) {
+  for (const auto& d : report.diagnostics)
+    if (d.code == code) return &d;
+  return nullptr;
+}
+
+bool anyThinDiagnostic(const cryo::app::PlatePreparationReport& report) {
+  for (const auto& d : report.diagnostics)
+    if (d.code.rfind("THIN_FEATURE_", 0) == 0) return true;
+  return false;
 }
 
 #ifdef CRYO_HAVE_COOLPROP
@@ -1451,6 +1495,24 @@ int main() {
           geometry.resolution==cryo::app::PlateResolutionStatus::NotAssessed &&
           geometry.physics==cryo::app::PlatePhysicsApplicability::NotAssessed,
           "Prepare reports actual solid leaves and engine unknown estimate without claiming thermal resolution or physics qualification");
+    check(!anyThinDiagnostic(geometry), "2C: the 8 mm box Prepare report has no THIN_FEATURE diagnostic");
+    {
+      auto fin = box;
+      fin.mesh = straddlingFinMesh();
+      fin.discretization->adaptive->minCellSize = fin.discretization->adaptive->maxCellSize = .001;
+      fin.load.sources = {{0, 0, .004, .004, 1, "test"}};
+      const auto thin = cryostudio::preparePlateReport(fin, "thin-revision");
+      const auto* d = reportDiagnostic(thin, cryo::plate::kThinFeatureLostCode);
+      check(thin.completion == cryo::app::PlateSolveCompletion::Completed && thin.mesh,
+            "2C: the straddling-fin Prepare report completes");
+      check(d && d->severity == cryo::WarningSeverity::Warning && d->physicalRevision == "thin-revision" &&
+                d->worldLocation && (*d->worldLocation)[0] >= .0018 && (*d->worldLocation)[0] <= .0022,
+            "2C: Prepare reports a Warning THIN_FEATURE_LOST diagnostic located on the fin");
+      check(d && std::any_of(d->actions.begin(), d->actions.end(), [](const cryo::app::PlateCorrectiveAction& a) {
+              return a.kind == cryo::app::PlateCorrectiveActionKind::RefineRegion;
+            }),
+            "2C: the THIN_FEATURE_LOST diagnostic carries the RefineRegion action");
+    }
     box.load.sources[0].x=.007;
     const auto partial=cryostudio::preparePlateReport(box,"partial-revision");
     check(partial.completion==cryo::app::PlateSolveCompletion::Failed && !partial.diagnostics.empty() &&
