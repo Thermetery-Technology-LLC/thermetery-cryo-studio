@@ -244,3 +244,35 @@ owner" in the kickoff. No hand-authored case, tolerance gate or native module fi
 Not run here: GPU gates (no shader or `libs/conduction/src/vk` change), `release.ps1`,
 `run-gpu-gates.ps1` and the `native-msvc` check (owner's Windows machine).
 
+
+### 2C.2 — 2026-11-17
+
+Branch `agent/e18/2c.2-uniform-integration`, based on `agent/e17-e18-integration` at `32c63f8`. No
+pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step** (written before any edit). The spec lists changes by
+file; step 2 ("preparePlate call, registry and registry test, compareWarningSets filter and
+golden_support_test, sheet-plate and samplePlate cases") owns these rows, plus the items carried
+from 2C.1 and its review:
+
+- `native/libs/plate/include/cryo/plate/thin_features.hpp` and `native/libs/plate/src/thin_features.cpp`
+  (modify): the "message text" and "budget" parts the 2C.1 entry deferred, namely the three code
+  names, the Uniform warning text (thinnest group, kind, `t`, location in mm, `h`, recommendation,
+  count of others; the total-cell cap and the Adaptive offer) and THIN_FEATURE_CHECK_SKIPPED; plus
+  the 2C.1 review carry-over that makes the BVH leaf padding cover the ray test's barycentric slack.
+- `native/libs/plate/tests/thin_features_test.cpp` (modify): acceptance test 3 through
+  `simprep::preparePlate` (fin at 1, 0.3 and 0.15 mm, the 0.4 mm sheet refusal, samplePlate at 2 and
+  1 mm), and the 2C.1 review carry-over: a tie-rule test through the public interface (one mesh
+  measured twice, triangle order permuted so the BVH differs, probes hitting shared edges and
+  vertices, hit indices mapped back).
+- `native/libs/plate/src/simulate_prep.hpp` (modify): measure and classify between the `vox.ok`
+  check and the NO_SOLID_VOXELS guard; push the warnings into `prep.warnings`.
+- `native/libs/core/src/warnings_registry.cpp` and `native/tests/warnings_registry_test.cpp`
+  (modify): the three codes and severities; acceptance test 8.
+- `native/tests/support/golden.cpp` and `native/tests/golden_support_test.cpp` (modify): the
+  `compareWarningSets` filter; acceptance test 6 (filter cases).
+
+Not this step: `adaptive_plate.{hpp,cpp}`, `adaptive_plate_test`, `adaptive_rebind_test`,
+`solver_thread_test` (2C.3); the fixtures, `plate_e2e_thin.cmake` and its CMake registration (2C.4);
+`docs/PLAN-v2.md` and `docs/RELEASE-NOTES.md` (2C.5). `native/libs/plate/CMakeLists.txt` and
+`voxel_advisor.cpp` were done in 2C.1 and need no change here.
