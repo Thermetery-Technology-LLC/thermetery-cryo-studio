@@ -19,7 +19,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 
 | Step | Scope | Tier | State | Verified evidence |
 | --- | --- | --- | --- | --- |
-| 1A.1 | α · Document key and newDesign in AppState | [S] | IN REVIEW | `app::document_revision` passes (tests 1, 2 and 3 plus 22 mutation rows, each `documentDirty() == (serializeDesign() != baseline bytes)`); native battery 243 of 244 pass, `plate::adaptive_channels` the one baseline exception; wincross passes. `gates:web` not run (no web file changed). |
+| 1A.1 | α · Document key and newDesign in AppState | [S] | MERGED (PR #90) | `app::document_revision` passes (tests 1, 2 and 3 plus 22 mutation rows, each `documentDirty() == (serializeDesign() != baseline bytes)`); native battery 243 of 244 pass, `plate::adaptive_channels` the one baseline exception; wincross passes. `gates:web` not run (no web file changed). |
 | 1A.2 | α · Prompt, title, New, Save As, Exit, demo, lifecycle hooks | [O] | NOT STARTED | — |
 | 1A.3 | α · Recent files and state dir | [S] | NOT STARTED | — |
 | 1A.4 | α · Autosave and recovery | [O] | NOT STARTED | — |
@@ -31,7 +31,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1B.4 | β · Restore order and staleness | [O] | NOT STARTED | — |
 | 1B.5 | β · Shell integration | [S] | NOT STARTED | — |
 | 1B.6 | β · Docs and [F] review | [S] | NOT STARTED | — |
-| 1C.1 | γ · Stamp plumbing | [O] | DONE (branch `agent/e17/1c.1-stamp-plumbing`, PR pending) | `cryostudio::export_stamp` (tests 1, 2) and `cryostudio::window_async_controller` (test 3) pass; native gate PASSED (only `plate::adaptive_channels` fails); wincross PASSED; plate dump ctests and `cryostudio::workshop_e2e` pass unedited; `release.ps1` edit not executed (Windows only). |
+| 1C.1 | γ · Stamp plumbing | [O] | MERGED (PR #88) | `cryostudio::export_stamp` (tests 1, 2) and `cryostudio::window_async_controller` (test 3) pass; native gate PASSED (only `plate::adaptive_channels` fails); wincross PASSED; plate dump ctests and `cryostudio::workshop_e2e` pass unedited; `release.ps1` edit not executed (Windows only). |
 | 1C.2 | γ · CSV builders | [S] | NOT STARTED | — |
 | 1C.3 | γ · Headless twin | [S] | NOT STARTED | — |
 | 1C.4 | γ · VTK writer | [S] | NOT STARTED | — |
@@ -43,7 +43,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1D.4 | δ · Importer and Waterblock pins | [S] | NOT STARTED | — |
 | 1D.5 | δ · Packaging and release notes | [S] | NOT STARTED | — |
 | 1D.6 | δ · New-user run-through | [S] | NOT STARTED | — |
-| P1 | Platform · Curved-section crossing orientation (fixes `plate::adaptive_channels`) | [O] | BUILT, awaiting review | Crossed edges oriented by axial coordinate, and a point-error term added to the convexity tolerance. `plate::adaptive_channels` passes with 3 new swept-duct cases and an L-section refusal case; native gate 243 of 243 with no exception; wincross PASSED. Windows battery still to run (see the P1 entry below). |
+| P1 | Platform · Curved-section crossing orientation (fixes `plate::adaptive_channels`) | [O] | MERGED (PR #86) | Crossed edges oriented by axial coordinate, and a point-error term added to the convexity tolerance. `plate::adaptive_channels` passes with 3 new swept-duct cases and an L-section refusal case; native gate 243 of 243 with no exception; wincross PASSED. Windows battery still to run (see the P1 entry below). |
 | P2 | Platform · `long double` and epsilon audit | [O] | NOT STARTED | — |
 | P3 | Platform · Linux build and gate documentation | [S] | NOT STARTED | — |
 | P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | NOT STARTED | — |
