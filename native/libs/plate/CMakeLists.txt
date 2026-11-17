@@ -33,6 +33,8 @@ add_library(cryo_plate STATIC
   src/voxelize.cpp
   src/adaptive_geometry.cpp
   src/adaptive_channels.cpp
+  # E18/2C thin-feature measurement (paired ray probes on the plate mesh, grid-independent)
+  src/thin_features.cpp
   src/channels/geodesic.cpp
   src/channels/label.cpp
   # N4.2 physics
@@ -156,7 +158,8 @@ if(CRYO_BUILD_TESTS)
       robin flooded flooded_golden level jet_seam
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers
       source_body component_body discretization adaptive_plate
-      heat_region load_face)   # E14 (EXISTS-guarded: lanes drop files without editing this list)
+      heat_region load_face   # E14 (EXISTS-guarded: lanes drop files without editing this list)
+      thin_features)          # E18/2C
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

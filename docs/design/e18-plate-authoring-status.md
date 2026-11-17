@@ -38,7 +38,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
-| 2C.1 | β · Measurement module | [O] | NOT STARTED | — |
+| 2C.1 | β · Measurement module | [O] | IN REVIEW | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
 | 2C.2 | β · Uniform integration and codes | [O] | NOT STARTED | — |
 | 2C.3 | β · Adaptive integration | [O] | NOT STARTED | — |
 | 2C.4 | β · Headless fixture and e2e | [O] | NOT STARTED | — |
@@ -87,3 +87,58 @@ Each step appends one dated subsection here when it has evidence, headed
 every command it ran with the output that proves the row (pass lines, counts, byte or SHA
 comparisons), and says which gates were not run here and why. Entries are append-only; a later
 correction is a new entry.
+
+### 2C.1 — 2026-11-17
+
+Branch `agent/e18/2c.1-measurement-module`, based on `agent/e17-e18-integration` at `1b864f5`. No
+pull request yet: the orchestrator opens it after review.
+
+Built: `native/libs/plate/include/cryo/plate/thin_features.hpp` and `src/thin_features.cpp`
+(`ThinFeatureMeasurement`, `ThinFeatureGroup`, `measureThinFeatures`, `classifyThinFeatures`,
+`kMinCellsAcross = 2`, `floorToTwoSigFigs`), the CMake entries, the new test
+`native/libs/plate/tests/thin_features_test.cpp` (ctest `plate::thin_features`, labels
+`cpu;plate`), and `native/libs/app/src/voxel_advisor.cpp` calling `cryo::plate::floorToTwoSigFigs`
+in place of its local copy, moved byte for byte (same arithmetic, same exact power-of-ten
+reconstruction). The kept-probe rule is `t + \epsilon < k_{min}\,h` with `k_{min} = 2`; the
+recommendation is `\lfloor (t + \epsilon)/2 \rfloor_{2\,sf}`.
+
+Commands and the lines relied on:
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`
+  then `ninja -C native/build/dev-linux-gcc -j 8`: clean build, no warning under `-Wall -Wextra -Werror`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features|app::voxel_advisor|plate::determinism' --output-on-failure`:
+  `plate::thin_features ... Passed`, `plate::determinism_guard ... Passed`, `app::voxel_advisor ... Passed`.
+  The test prints `plate::thin_features: all checks passed`. It covers test 1 (one Wall group holding
+  both fin side faces, minimum `t` within `10^{-8}` m of `4.0 \times 10^{-4}` m, location x in 9.8 to
+  10.2 mm), test 2 (one Gap group at `3.0 \times 10^{-4}` m within `10^{-8}` m; rotated fin within 1 %
+  of 0.4 mm; zero groups for the 20 x 20 x 3 mm box; two measurements of the fin compare equal), and
+  the module half of test 3 classified against `voxelize()`'s own grid: fin Lost at 1 mm with a
+  0.2 mm recommendation, Unresolved at 0.3 mm, silent at 0.15 mm; the 0.4 mm sheet Lost at 1 mm with
+  no solid voxel; samplePlate Unresolved (none Lost, thinnest 2 mm) at 2 mm and silent at 1 mm. Also
+  the budget (half the needed tests gives `skipped` with no probes; exactly enough completes) and
+  `floorToTwoSigFigs` bit-exact cases.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native`:
+  `native build OK`, `99% tests passed, 1 tests failed out of 244`, `Total Test time (real) =  75.25 sec`,
+  `baseline exception still failing (expected on this platform): plate::adaptive_channels`,
+  `native ctest gate PASSED`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4`: `wincross compile check PASSED`;
+  its log shows `src/thin_features.cpp.obj`, `plate_thin_features_test.exe`, `voxel_advisor.cpp.obj` and
+  `app_voxel_advisor_test.dir/tests/voxel_advisor_test.cpp.obj` built.
+- Scratch timing, not a gate: `cpu-evap.stl` (5934 triangles, scaled to metres) measures in 0.03 s with
+  671,043 of the 20,000,000 triangle tests and 7178 probes. Classified against its own 1 mm grid it
+  gives 70 groups, most of them 0.019 mm Lost gaps between coincident-but-separate faces of the
+  assembly. That count is for 2C.5 and D-E18-4, not a finding of this step.
+
+Environment note. The first native gate run failed `cryostudio::region_editor_model` ("the scan
+found the header's constants"). It is not caused by this change: that test builds a path from
+`__FILE__`, and its object in this worktree's build tree (compiled at 05:10, before this step began)
+had been compiled through ccache with `CCACHE_BASEDIR=/home/jiachengliu/cryo-wt`, which the gate
+wrapper exports, so `__FILE__` was the relative `../../apps/cryostudio/tests/region_editor_model_test.cpp`
+and did not resolve from the test's working directory. Recompiling that one object without
+`CCACHE_BASEDIR` put the absolute path back, the test passed, and the second gate run above passed.
+No source was changed for it. Any worktree whose objects are compiled under the gate wrapper can
+hit the same failure.
+
+Not run: the web gate (no file under `src/`, `validation/`, `scripts/` or the package files
+changed). Not built in this step: warning codes, message text, `preparePlate` and Adaptive
+integration (tests 3 to 9 via `simprep::preparePlate` and later), which belong to 2C.2 to 2C.6.
