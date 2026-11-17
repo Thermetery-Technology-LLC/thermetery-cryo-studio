@@ -1,5 +1,7 @@
 #include "cryo/plate/adaptive_geometry.hpp"
 
+#include "double_double.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -16,12 +18,22 @@
 namespace cryo::plate {
 namespace {
 using Box=conduction::adaptive::Box;
-using V=std::array<long double,3>;
+// Every predicate below runs in portable double-double, never long double
+// (E17 P2, D-E17-12, docs/design/e17-long-double-audit.md). long double was
+// 64-bit x87 on Windows, binary128 on Linux aarch64 and double under MSVC, and
+// the tolerances below were scaled by its epsilon, so the same CAD was
+// accepted on one platform and refused on another. DoubleDouble is about 106
+// bits on every platform and eps is one constant, so every decision is the same
+// everywhere; it is not exact arithmetic. The shared-vertex and shared-edge
+// excuses in incidentOverlap, which no tolerance can decide for valid CAD at
+// small rotations, use exact expansion signs instead (orientation3/2 below).
+using Real=detail::DoubleDouble;
+using V=std::array<Real,3>;
 constexpr size_t none=std::numeric_limits<size_t>::max();
-constexpr long double eps=128*std::numeric_limits<long double>::epsilon();
+constexpr Real eps{128*Real::relativeError};
 V sub(const V& a,const V& b){return {a[0]-b[0],a[1]-b[1],a[2]-b[2]};}
 V cross(const V& a,const V& b){return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};}
-long double dot(const V& a,const V& b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+Real dot(const V& a,const V& b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
 V point(const std::array<double,3>& p){return {p[0],p[1],p[2]};}
 struct Triangle {std::array<V,3> p;std::array<size_t,3> v;std::array<size_t,3> adjacent{none,none,none};Box bounds;size_t shell{none};V normal{};};
 struct Abort {
@@ -40,12 +52,12 @@ bool triangleBox(const Triangle& t,const Box& box) {
   // Separating-axis theorem: box axes, triangle normal, nine edge/axis crosses.
   // Independent generic implementation; Akenine-Moller, JGT 2001:
   // https://fileadmin.cs.lth.se/cs/Personal/Tomas_Akenine-Moller/pubs/tribox.pdf
-  V center{},half{};for(size_t d=0;d<3;++d){half[d]=(static_cast<long double>(box.max[d])-box.min[d])/2;center[d]=box.min[d]+half[d];}
+  V center{},half{};for(size_t d=0;d<3;++d){half[d]=(static_cast<Real>(box.max[d])-box.min[d])/2;center[d]=box.min[d]+half[d];}
   std::array<V,3> p;for(size_t i=0;i<3;++i)p[i]=sub(t.p[i],center);
   const auto separates=[&](const V& axis) {
-    const long double radius=std::abs(axis[0])*half[0]+std::abs(axis[1])*half[1]+std::abs(axis[2])*half[2];
-    const long double a=dot(axis,p[0]),b=dot(axis,p[1]),c=dot(axis,p[2]);
-    const long double tolerance=eps*std::max({radius,std::abs(a),std::abs(b),std::abs(c)});
+    const Real radius=detail::abs(axis[0])*half[0]+detail::abs(axis[1])*half[1]+detail::abs(axis[2])*half[2];
+    const Real a=dot(axis,p[0]),b=dot(axis,p[1]),c=dot(axis,p[2]);
+    const Real tolerance=eps*std::max({radius,detail::abs(a),detail::abs(b),detail::abs(c)});
     return std::min({a,b,c})>radius+tolerance || std::max({a,b,c})< -radius-tolerance;
   };
   const std::array<V,3> axes{V{1,0,0},V{0,1,0},V{0,0,1}};
@@ -56,14 +68,14 @@ bool triangleBox(const Triangle& t,const Box& box) {
   return true;
 }
 bool edgeBox(const V& a,const V& b,const Box& box) {
-  long double lo=0,hi=1;
-  long double scale=0;
-  for(size_t d=0;d<3;++d)scale=std::max({scale,std::abs(b[d]-a[d]),static_cast<long double>(box.max[d])-box.min[d]});
-  const long double tolerance=64*std::numeric_limits<double>::epsilon()*scale;
+  Real lo=0,hi=1;
+  Real scale=0;
+  for(size_t d=0;d<3;++d)scale=std::max({scale,detail::abs(b[d]-a[d]),static_cast<Real>(box.max[d])-box.min[d]});
+  const Real tolerance=64*std::numeric_limits<double>::epsilon()*scale;
   for(size_t d=0;d<3;++d) {
-    const long double delta=b[d]-a[d];
+    const Real delta=b[d]-a[d];
     if(delta==0){if(a[d]<box.min[d]-tolerance || a[d]>box.max[d]+tolerance)return false;continue;}
-    long double u=(box.min[d]-tolerance-a[d])/delta,v=(box.max[d]+tolerance-a[d])/delta;
+    Real u=(box.min[d]-tolerance-a[d])/delta,v=(box.max[d]+tolerance-a[d])/delta;
     if(u>v)std::swap(u,v);
     lo=std::max(lo,u);hi=std::min(hi,v);if(lo>hi)return false;
   }
@@ -74,9 +86,9 @@ bool triangleTriangle(const Triangle& a,const Triangle& b) {
   for(size_t i=0;i<3;++i){p[i]=sub(a.p[i],a.p[0]);q[i]=sub(b.p[i],a.p[0]);}
   for(size_t i=0;i<3;++i){e[i]=sub(p[(i+1)%3],p[i]);f[i]=sub(q[(i+1)%3],q[i]);}
   const auto separates=[&](const V& axis) {
-    long double pmin=dot(axis,p[0]),pmax=pmin,qmin=dot(axis,q[0]),qmax=qmin;
+    Real pmin=dot(axis,p[0]),pmax=pmin,qmin=dot(axis,q[0]),qmax=qmin;
     for(size_t i=1;i<3;++i){const auto u=dot(axis,p[i]),v=dot(axis,q[i]);pmin=std::min(pmin,u);pmax=std::max(pmax,u);qmin=std::min(qmin,v);qmax=std::max(qmax,v);}
-    const long double tolerance=eps*std::max({std::abs(pmin),std::abs(pmax),std::abs(qmin),std::abs(qmax)});
+    const Real tolerance=eps*std::max({detail::abs(pmin),detail::abs(pmax),detail::abs(qmin),detail::abs(qmax)});
     return pmin>qmax+tolerance || qmin>pmax+tolerance;
   };
   const V n=cross(e[0],e[1]),m=cross(f[0],f[1]);
@@ -87,34 +99,98 @@ bool triangleTriangle(const Triangle& a,const Triangle& b) {
   for(const auto& x:f)if(separates(cross(m,x)))return false;
   return true;
 }
+// Exact signs on the CAD coordinates (E17 P2 review, [F] ruling 21). Every
+// Triangle::p component is a float widened to a double-double with lo == 0, so
+// .hi is the exact coordinate. A difference of two coordinates is an exact
+// two-term expansion and products and sums of expansions are exact
+// (detail::Expansion), so these signs are the signs of the true real-number
+// determinants: no tolerance, no rounding, the same on every platform.
+using Exact=detail::Expansion;
+Exact exactDifference(const V& p,const V& q,size_t d){return Exact::difference(p[d].hi,q[d].hi);}
+// Sign of (b-a).((c-a)x(d-a)): zero exactly when the four points are coplanar.
+int orientation3(const V& a,const V& b,const V& c,const V& d) {
+  std::array<Exact,3> x,y,z;
+  for(size_t k=0;k<3;++k){x[k]=exactDifference(b,a,k);y[k]=exactDifference(c,a,k);z[k]=exactDifference(d,a,k);}
+  const Exact c0=y[1]*z[2]-y[2]*z[1],c1=y[2]*z[0]-y[0]*z[2],c2=y[0]*z[1]-y[1]*z[0];
+  return (x[0]*c0+x[1]*c1+x[2]*c2).sign();
+}
+// Sign of the 2-D orientation of a, b, c projected onto the (u, v) plane.
+int orientation2(const V& a,const V& b,const V& c,size_t u,size_t v) {
+  return (exactDifference(b,a,u)*exactDifference(c,a,v)-exactDifference(b,a,v)*exactDifference(c,a,u)).sign();
+}
+// The axis to drop when projecting a triangle onto a coordinate plane: the
+// largest component of its normal. That component is at least |n|/sqrt(3), far
+// above the double-double rounding of n, so its exact value is nonzero and the
+// projected triangle is nondegenerate (its doubled area is that component).
+size_t dominantAxis(const V& normal) {
+  size_t drop=0;for(size_t d=1;d<3;++d)if(detail::abs(normal[d])>detail::abs(normal[drop]))drop=d;return drop;
+}
 bool incidentOverlap(const Triangle& a,const Triangle& b) {
   std::vector<size_t> shared;
   for(size_t i=0;i<3;++i)for(size_t j=0;j<3;++j)if(a.v[i]==b.v[j])shared.push_back(i);
   if(shared.empty())return triangleTriangle(a,b);
   if(shared.size()==3)return true;
   const V n=cross(sub(a.p[1],a.p[0]),sub(a.p[2],a.p[0]));
-  const auto coplanar=[&]{for(const auto& p:b.p){const auto delta=sub(p,a.p[0]);
-    if(std::abs(dot(n,delta))>eps*std::sqrt(dot(n,n)*dot(delta,delta)))return false;}return true;}();
   if(shared.size()==2) {
-    if(!coplanar)return false; // distinct planes intersect only on the shared edge
-    const auto edge=sub(a.p[shared[1]],a.p[shared[0]]);V x{},y{};
-    for(size_t i=0;i<3;++i)if(i!=shared[0] && i!=shared[1])x=sub(a.p[i],a.p[shared[0]]);
-    for(size_t j=0;j<3;++j)if(b.v[j]!=a.v[shared[0]] && b.v[j]!=a.v[shared[1]])y=sub(b.p[j],a.p[shared[0]]);
-    return dot(cross(edge,x),cross(edge,y))>0;
+    // Shared edge PQ, free vertices x (of a) and y (of b), decided exactly. If y
+    // is off a's plane (exact orientation nonzero) the planes are distinct and
+    // meet in the line PQ, and each triangle meets that line only in its edge
+    // PQ, so the triangles meet only in the shared edge: no overlap. If y is
+    // exactly in a's plane, the triangles overlap beyond PQ iff x and y lie on
+    // the same side of PQ (a fold), which in the plane is the sign of a 2-D
+    // orientation in the dominant projection (nondegenerate, see dominantAxis;
+    // neither sign is zero because both triangles are nondegenerate).
+    size_t x=0,y=0;
+    for(size_t i=0;i<3;++i)if(i!=shared[0] && i!=shared[1])x=i;
+    for(size_t j=0;j<3;++j)if(b.v[j]!=a.v[shared[0]] && b.v[j]!=a.v[shared[1]])y=j;
+    if(orientation3(a.p[0],a.p[1],a.p[2],b.p[y])!=0)return false;
+    const size_t drop=dominantAxis(n),u=(drop+1)%3,v=(drop+2)%3;
+    const V& p=a.p[shared[0]];const V& q=a.p[shared[1]];
+    return orientation2(p,q,a.p[x],u,v)==orientation2(p,q,b.p[y],u,v);
   }
-  // Two triangles sharing one vertex must not share any other point. Check each
+  const auto coplanar=[&]{for(const auto& p:b.p){const auto delta=sub(p,a.p[0]);
+    if(detail::abs(dot(n,delta))>eps*detail::sqrt(dot(n,n)*dot(delta,delta)))return false;}return true;}();
+  // Two triangles sharing one vertex S must not share any other point. Check each
   // edge against the opposite triangle; noncoplanar plane intersections suffice.
+  //
+  // An edge SP incident to S is decided exactly, never by its crossing
+  // parameter t (E17 P2 review, [F] ruling 21). The old excuse, |t| <= 4 eps or
+  // |t-1| <= 4 eps, assumed t evaluated exactly to 0 or 1 at S; t is a ratio of
+  // triple products of float differences that need more than 106 bits, and
+  // valid CAD at small rotations was refused on every format. Derivation: the
+  // line through S and P meets the target's plane, which contains S. If P is
+  // off that plane (exact orientation of the target's vertices and P nonzero),
+  // the line crosses the plane only at S, so the edge meets the target only at
+  // S: excused. If P is exactly in the plane, the edge lies in the plane and
+  // overlaps the target beyond S iff the direction SP lies in the target's
+  // closed corner at S, between the rays ST1 and ST2: with o12, o1, o2 the
+  // exact 2-D orientations of (S,T1,T2), (S,T1,P), (S,T2,P) in the dominant
+  // projection, SP is in the corner iff o1*o12 >= 0 and o2*o12 <= 0. A
+  // direction along ST1 or ST2 is an overlapping edge and is refused. The edge
+  // opposite S never contains S and keeps the barycentric test below.
+  const auto inCorner=[&](const Triangle& target,const V& s,const V& p) {
+    size_t k=0;while(target.v[k]!=a.v[shared[0]])++k;
+    const V& t1=target.p[(k+1)%3];const V& t2=target.p[(k+2)%3];
+    const size_t drop=dominantAxis(target.normal),u=(drop+1)%3,v=(drop+2)%3;
+    const int o12=orientation2(s,t1,t2,u,v),o1=orientation2(s,t1,p,u,v),o2=orientation2(s,t2,p,u,v);
+    return o1*o12>=0 && o2*o12<=0;
+  };
   const auto crosses=[&](const Triangle& source,const Triangle& target) {
     const auto e=sub(target.p[1],target.p[0]),f=sub(target.p[2],target.p[0]);
     for(size_t i=0;i<3;++i) {
+      const bool commonStart=source.v[i]==a.v[shared[0]],commonEnd=source.v[(i+1)%3]==a.v[shared[0]];
+      if(commonStart || commonEnd) {
+        const V& s=commonStart?source.p[i]:source.p[(i+1)%3];const V& p=commonStart?source.p[(i+1)%3]:source.p[i];
+        if(orientation3(target.p[0],target.p[1],target.p[2],p)!=0)continue;
+        if(inCorner(target,s,p))return true;
+        continue;
+      }
       const auto direction=sub(source.p[(i+1)%3],source.p[i]),offset=sub(source.p[i],target.p[0]);
-      const auto p=cross(direction,f);const long double determinant=dot(e,p);
+      const auto p=cross(direction,f);const Real determinant=dot(e,p);
       if(determinant==0)continue;
       const auto q=cross(offset,e);
-      const long double u=dot(offset,p)/determinant,v=dot(direction,q)/determinant,t=dot(f,q)/determinant;
+      const Real u=dot(offset,p)/determinant,v=dot(direction,q)/determinant,t=dot(f,q)/determinant;
       if(u< -eps || v< -eps || u+v>1+eps || t< -eps || t>1+eps)continue;
-      const bool commonStart=source.v[i]==a.v[shared[0]],commonEnd=source.v[(i+1)%3]==a.v[shared[0]];
-      if((commonStart && std::abs(t)<=4*eps) || (commonEnd && std::abs(t-1)<=4*eps))continue;
       return true;
     }
     return false;
@@ -123,7 +199,7 @@ bool incidentOverlap(const Triangle& a,const Triangle& b) {
   // Coplanar vertex fans: a small cone immediately around the shared vertex
   // can overlap without crossing the opposite edge. Project to the dominant
   // plane and test nonshared vertices and proper segment intersections.
-  size_t drop=0;for(size_t d=1;d<3;++d)if(std::abs(n[d])>std::abs(n[drop]))drop=d;
+  size_t drop=0;for(size_t d=1;d<3;++d)if(detail::abs(n[d])>detail::abs(n[drop]))drop=d;
   const size_t u=(drop+1)%3,v=(drop+2)%3;
   const auto orient=[&](const V& p,const V& q,const V& r){return (q[u]-p[u])*(r[v]-p[v])-(q[v]-p[v])*(r[u]-p[u]);};
   const auto contains=[&](const V& p,const Triangle& t){const auto x=orient(t.p[0],t.p[1],p),y=orient(t.p[1],t.p[2],p),z=orient(t.p[2],t.p[0],p);return (x>=0&&y>=0&&z>=0)||(x<=0&&y<=0&&z<=0);};
@@ -144,7 +220,7 @@ class Geometry {
   std::vector<std::vector<size_t>> vertexTriangles;
   std::vector<BvhNode> tree;
   std::vector<size_t> order;
-  std::vector<long double> shellVolume;
+  std::vector<Real> shellVolume;
   std::vector<size_t> sourceIds;
   Box domain;
   size_t queries{0};
@@ -185,87 +261,87 @@ class Geometry {
     for(size_t id:list) {
       const auto& triangle=triangles[id];bool onBoundary=false;
       for(size_t axis=0;axis<3;++axis) {
-        const long double plane=triangle.p[0][axis];
+        const Real plane=triangle.p[0][axis];
         if(triangle.p[1][axis]!=plane || triangle.p[2][axis]!=plane)continue;
         const float cad=static_cast<float>(plane);
         const double cadUlp=std::abs(static_cast<double>(std::nextafter(cad,std::numeric_limits<float>::infinity()))-cad);
         const double width=box.max[axis]-box.min[axis];
         const double tolerance=std::min(4*cadUlp,64*std::numeric_limits<float>::epsilon()*width)+
           32*std::numeric_limits<double>::epsilon()*width;
-        if(std::abs(plane-box.min[axis])<=tolerance || std::abs(plane-box.max[axis])<=tolerance){onBoundary=true;break;}
+        if(detail::abs(plane-box.min[axis])<=tolerance || detail::abs(plane-box.max[axis])<=tolerance){onBoundary=true;break;}
       }
       if(!onBoundary)return false;
     }
     return true;
   }
-  long double boxDistance(const V& p,const Box& box)const {
-    long double distance=0;for(size_t d=0;d<3;++d){const long double delta=std::max({static_cast<long double>(box.min[d])-p[d],p[d]-box.max[d],0.0L});distance+=delta*delta;}return distance;
+  Real boxDistance(const V& p,const Box& box)const {
+    Real distance=0;for(size_t d=0;d<3;++d){const Real delta=std::max({static_cast<Real>(box.min[d])-p[d],p[d]-box.max[d],Real(0)});distance+=delta*delta;}return distance;
   }
-  long double triangleDistance(const V& p,const Triangle& triangle)const {
-    const V offset=sub(p,triangle.p[0]);const long double height=dot(offset,triangle.normal);
+  Real triangleDistance(const V& p,const Triangle& triangle)const {
+    const V offset=sub(p,triangle.p[0]);const Real height=dot(offset,triangle.normal);
     V foot{};for(size_t d=0;d<3;++d)foot[d]=p[d]-height*triangle.normal[d];
     bool inside=true;
     for(size_t edge=0;edge<3;++edge)
       if(dot(cross(sub(triangle.p[(edge+1)%3],triangle.p[edge]),sub(foot,triangle.p[edge])),triangle.normal)<0)inside=false;
     if(inside)return height*height;
-    long double distance=std::numeric_limits<long double>::infinity();
+    Real distance=Real::infinity();
     for(size_t edge=0;edge<3;++edge){const auto direction=sub(triangle.p[(edge+1)%3],triangle.p[edge]),relative=sub(p,triangle.p[edge]);
-      const long double t=std::clamp(dot(relative,direction)/dot(direction,direction),0.0L,1.0L);V delta{};for(size_t d=0;d<3;++d)delta[d]=relative[d]-t*direction[d];distance=std::min(distance,dot(delta,delta));}
+      const Real t=std::clamp(dot(relative,direction)/dot(direction,direction),Real(0),Real(1));V delta{};for(size_t d=0;d<3;++d)delta[d]=relative[d]-t*direction[d];distance=std::min(distance,dot(delta,delta));}
     return distance;
   }
-  void nearest(size_t nodeId,const V& p,long double& best,size_t& found,size_t& ambiguous) {
+  void nearest(size_t nodeId,const V& p,Real& best,size_t& found,size_t& ambiguous) {
     checkpoint();const auto& node=tree[nodeId];
-    if(std::isfinite(best) && boxDistance(p,node.bounds)>best+eps*best)return;
+    if(detail::isfinite(best) && boxDistance(p,node.bounds)>best+eps*best)return;
     if(node.left!=none) {
-      const long double left=boxDistance(p,tree[node.left].bounds),right=boxDistance(p,tree[node.right].bounds);
+      const Real left=boxDistance(p,tree[node.left].bounds),right=boxDistance(p,tree[node.right].bounds);
       if(left<=right){nearest(node.left,p,best,found,ambiguous);nearest(node.right,p,best,found,ambiguous);}
       else {nearest(node.right,p,best,found,ambiguous);nearest(node.left,p,best,found,ambiguous);}return;
     }
     for(size_t i=node.begin;i<node.end;++i) {
-      const size_t id=order[i];query();const long double distance=triangleDistance(p,triangles[id]);
-      const long double tolerance=eps*std::max(distance,best);
+      const size_t id=order[i];query();const Real distance=triangleDistance(p,triangles[id]);
+      const Real tolerance=eps*std::max(distance,best);
       if(found==none || distance<best-tolerance){best=distance;found=id;ambiguous=none;}
-      else if(std::abs(distance-best)<=tolerance) {
+      else if(detail::abs(distance-best)<=tolerance) {
         if(dot(triangles[id].normal,triangles[found].normal)<1-128*std::numeric_limits<double>::epsilon())ambiguous=id<found?found:id;
         if(id<found)found=id;
       }
     }
   }
   std::array<double,3> normalAt(const std::array<double,3>& p,const Box& region) {
-    long double best=std::numeric_limits<long double>::infinity();size_t found=none,ambiguous=none;
+    Real best=Real::infinity();size_t found=none,ambiguous=none;
     nearest(0,point(p),best,found,ambiguous);
-    if(found==none || !std::isfinite(best))stop(GeometryStatus::Unresolved,GeometryDiagnosticCode::AmbiguousClassification,"No finite owner-specific CAD boundary normal.",{},region);
+    if(found==none || !detail::isfinite(best))stop(GeometryStatus::Unresolved,GeometryDiagnosticCode::AmbiguousClassification,"No finite owner-specific CAD boundary normal.",{},region);
     if(ambiguous!=none)stop(GeometryStatus::Unresolved,GeometryDiagnosticCode::AmbiguousClassification,"Nearest owner-specific CAD boundary normal is ambiguous at a physical edge/corner.",{found,ambiguous},region);
     const auto& n=triangles[found].normal;return {static_cast<double>(n[0]),static_cast<double>(n[1]),static_cast<double>(n[2])};
   }
-  long double planarCoverage(const Box& patch,size_t axis,double plane) {
+  Real planarCoverage(const Box& patch,size_t axis,double plane) {
     Box search=patch;search.min[axis]=search.max[axis]=plane;
     std::vector<size_t> list;candidates(0,search,list);
-    const size_t u=(axis+1)%3,v=(axis+2)%3;long double total=0;
+    const size_t u=(axis+1)%3,v=(axis+2)%3;Real total=0;
     for(size_t id:list) {
       query();const auto& tri=triangles[id];
       if(tri.p[0][axis]!=plane || tri.p[1][axis]!=plane || tri.p[2][axis]!=plane)continue;
       std::vector<V> polygon(tri.p.begin(),tri.p.end());
       for(size_t tangent:{u,v})for(int side:{0,1}) {
-        const long double limit=side==0?patch.min[tangent]:patch.max[tangent];std::vector<V> clipped;
+        const Real limit=side==0?patch.min[tangent]:patch.max[tangent];std::vector<V> clipped;
         for(size_t p=0;p<polygon.size();++p) {
           const auto& a=polygon[p];const auto& b=polygon[(p+1)%polygon.size()];
           const bool ia=side==0?a[tangent]>=limit:a[tangent]<=limit,ib=side==0?b[tangent]>=limit:b[tangent]<=limit;
           if(ia)clipped.push_back(a);
-          if(ia!=ib){const long double fraction=(limit-a[tangent])/(b[tangent]-a[tangent]);V point{};for(size_t d=0;d<3;++d)point[d]=a[d]+fraction*(b[d]-a[d]);clipped.push_back(point);}
+          if(ia!=ib){const Real fraction=(limit-a[tangent])/(b[tangent]-a[tangent]);V point{};for(size_t d=0;d<3;++d)point[d]=a[d]+fraction*(b[d]-a[d]);clipped.push_back(point);}
         }
         polygon=std::move(clipped);
       }
-      long double twice=0;
+      Real twice=0;
       for(size_t p=0;p<polygon.size();++p){const auto& a=polygon[p];const auto& b=polygon[(p+1)%polygon.size()];
         twice+=(a[u]-patch.min[u])*(b[v]-patch.min[v])-(b[u]-patch.min[u])*(a[v]-patch.min[v]);}
-      total+=std::abs(twice)*0.5;
+      total+=detail::abs(twice)*0.5;
     }
     return total;
   }
   bool rayBox(const V& origin,const V& direction,const Box& box)const {
-    long double lo=0,hi=std::numeric_limits<long double>::infinity();
-    for(size_t d=0;d<3;++d){long double a=(box.min[d]-origin[d])/direction[d],b=(box.max[d]-origin[d])/direction[d];if(a>b)std::swap(a,b);lo=std::max(lo,a);hi=std::min(hi,b);if(lo>hi)return false;}
+    Real lo=0,hi=Real::infinity();
+    for(size_t d=0;d<3;++d){Real a=(box.min[d]-origin[d])/direction[d],b=(box.max[d]-origin[d])/direction[d];if(a>b)std::swap(a,b);lo=std::max(lo,a);hi=std::min(hi,b);if(lo>hi)return false;}
     return true;
   }
   void ray(size_t nodeId,const V& origin,const V& direction,int& winding,bool& ambiguous) {
@@ -274,21 +350,21 @@ class Geometry {
     for(size_t i=node.begin;i<node.end;++i) {
       const auto& t=triangles[order[i]];if(!rayBox(origin,direction,t.bounds))continue;query();
       const auto e=sub(t.p[1],t.p[0]),f=sub(t.p[2],t.p[0]),p=cross(direction,f),offset=sub(origin,t.p[0]);
-      const long double determinant=dot(e,p);
-      const long double scale=std::sqrt(dot(e,e)*dot(f,f)*dot(direction,direction));
-      if(std::abs(determinant)<=eps*scale)continue;
+      const Real determinant=dot(e,p);
+      const Real scale=detail::sqrt(dot(e,e)*dot(f,f)*dot(direction,direction));
+      if(detail::abs(determinant)<=eps*scale)continue;
       const auto q=cross(offset,e);
-      const long double u=dot(offset,p)/determinant,v=dot(direction,q)/determinant,distance=dot(f,q)/determinant;
+      const Real u=dot(offset,p)/determinant,v=dot(direction,q)/determinant,distance=dot(f,q)/determinant;
       if(u< -eps || v< -eps || u+v>1+eps || distance<0)continue;
-      if(u<=eps || v<=eps || 1-u-v<=eps || distance<=eps*std::sqrt(dot(offset,offset)+dot(e,e)+dot(f,f))) {ambiguous=true;continue;}
+      if(u<=eps || v<=eps || 1-u-v<=eps || distance<=eps*detail::sqrt(dot(offset,offset)+dot(e,e)+dot(f,f))) {ambiguous=true;continue;}
       winding+=determinant<0?1:-1;
     }
   }
   uint8_t inside(const std::array<double,3>& position) {
     // No point jitter: ambiguous edge/vertex rays try another direction while
     // preserving the requested physical position. Two valid casts must agree.
-    const std::array<V,7> directions{V{1,0.3713906763541037L,0.6947465906068658L},V{0.219438L,1,0.597813L},
-      V{0.751239L,0.321781L,1},V{-1,0.467139L,0.891731L},V{0.413789L,-1,0.671329L},V{0.531719L,0.819317L,-1},V{1,0.1415926535897932L,0.7182818284590452L}};
+    const std::array<V,7> directions{V{1,0.3713906763541037,0.6947465906068658},V{0.219438,1,0.597813},
+      V{0.751239,0.321781,1},V{-1,0.467139,0.891731},V{0.413789,-1,0.671329},V{0.531719,0.819317,-1},V{1,0.1415926535897932,0.7182818284590452}};
     int classification=-1,valid=0;
     for(const auto& direction:directions) {
       int winding=0;bool ambiguous=false;ray(0,point(position),direction,winding,ambiguous);
@@ -319,7 +395,7 @@ TriangleMesh conformEdges(Geometry& g,const TriangleMesh& input) {
   TriangleMesh normalized;normalized.positions.reserve(input.positions.size());
   const auto emit=[&](size_t a,size_t b,size_t c,size_t source) {
     if(g.sourceIds.size()==g.limits.maxTriangles)stop(GeometryStatus::BudgetExceeded,GeometryDiagnosticCode::UnsupportedComplexity,"Conforming triangle subdivision exceeds preparation budget.",{source});
-    for(size_t id:{a,b,c})for(long double value:points[id])normalized.positions.push_back(static_cast<float>(value));
+    for(size_t id:{a,b,c})for(Real value:points[id])normalized.positions.push_back(static_cast<float>(value));
     g.sourceIds.push_back(source);
   };
   for(size_t t=0;t<nt;++t) {
@@ -329,16 +405,26 @@ TriangleMesh conformEdges(Geometry& g,const TriangleMesh& input) {
     std::vector<size_t> polygon;
     for(size_t edge=0;edge<3;++edge) {
       const size_t a=tri[edge],b=tri[(edge+1)%3];const V direction=sub(points[b],points[a]);
-      size_t axis=0;for(size_t d=1;d<3;++d)if(std::abs(direction[d])>std::abs(direction[axis]))axis=d;
-      const auto& ordering=sorted[axis];const long double lo=std::min(points[a][axis],points[b][axis]),hi=std::max(points[a][axis],points[b][axis]);
-      const auto first=std::lower_bound(ordering.begin(),ordering.end(),lo,[&](size_t id,long double x){return points[id][axis]<x;});
-      const auto last=std::upper_bound(first,ordering.end(),hi,[&](long double x,size_t id){return x<points[id][axis];});
-      std::vector<std::pair<long double,size_t>> interior;
+      size_t axis=0;for(size_t d=1;d<3;++d)if(detail::abs(direction[d])>detail::abs(direction[axis]))axis=d;
+      const auto& ordering=sorted[axis];const Real lo=std::min(points[a][axis],points[b][axis]),hi=std::max(points[a][axis],points[b][axis]);
+      const auto first=std::lower_bound(ordering.begin(),ordering.end(),lo,[&](size_t id,Real x){return points[id][axis]<x;});
+      const auto last=std::upper_bound(first,ordering.end(),hi,[&](Real x,size_t id){return x<points[id][axis];});
+      std::vector<std::pair<Real,size_t>> interior;
       for(auto it=first;it!=last;++it) {
         const size_t id=*it;if(id==a || id==b)continue;g.query();
-        const V offset=sub(points[id],points[a]),orthogonal=cross(direction,offset);
-        if(orthogonal[0]!=0 || orthogonal[1]!=0 || orthogonal[2]!=0)continue; // exact, never a heal tolerance
-        const long double s=dot(offset,direction)/dot(direction,direction);
+        const V offset=sub(points[id],points[a]);
+        // Exact, never a heal tolerance. A double-double difference of two
+        // floats is exact. When every difference is a single double (lo == 0,
+        // the usual case) the products and the difference of two products in
+        // cross() are exact too, so the zero test is exact; otherwise the
+        // exact expansion signs decide (E17 P2 review).
+        bool singleDoubles=true;for(size_t d=0;d<3;++d)singleDoubles=singleDoubles && direction[d].lo==0 && offset[d].lo==0;
+        bool collinear;
+        if(singleDoubles){const V orthogonal=cross(direction,offset);collinear=orthogonal[0]==0 && orthogonal[1]==0 && orthogonal[2]==0;}
+        else collinear=orientation2(points[a],points[b],points[id],1,2)==0 && orientation2(points[a],points[b],points[id],2,0)==0 &&
+                       orientation2(points[a],points[b],points[id],0,1)==0;
+        if(!collinear)continue;
+        const Real s=dot(offset,direction)/dot(direction,direction);
         if(s>0 && s<1)interior.emplace_back(s,id);
       }
       polygon.push_back(a);std::sort(interior.begin(),interior.end());for(const auto& [s,id]:interior){(void)s;polygon.push_back(id);}
@@ -393,7 +479,7 @@ void validate(Geometry& g,const TriangleMesh& input) {
     const auto normal=cross(sub(t.p[1],t.p[0]),sub(t.p[2],t.p[0]));
     if(dot(normal,normal)==0 || t.v[0]==t.v[1] || t.v[1]==t.v[2] || t.v[0]==t.v[2])
       stop(GeometryStatus::Invalid,GeometryDiagnosticCode::InvalidTriangle,"Degenerate triangle.",{id});
-    const long double magnitude=std::sqrt(dot(normal,normal));for(size_t d=0;d<3;++d)t.normal[d]=normal[d]/magnitude;
+    const Real magnitude=detail::sqrt(dot(normal,normal));for(size_t d=0;d<3;++d)t.normal[d]=normal[d]/magnitude;
     for(size_t d=0;d<3;++d){t.bounds.min[d]=static_cast<double>(std::min({t.p[0][d],t.p[1][d],t.p[2][d]}));t.bounds.max[d]=static_cast<double>(std::max({t.p[0][d],t.p[1][d],t.p[2][d]}));}
     g.domain=id==0?t.bounds:uniteBox(g.domain,t.bounds);
     for(size_t edge=0;edge<3;++edge) {
@@ -426,7 +512,7 @@ void validate(Geometry& g,const TriangleMesh& input) {
     }
     if(g.shellVolume[shell]==0)stop(GeometryStatus::Invalid,GeometryDiagnosticCode::InconsistentOrientation,"Closed shell has zero signed volume.",{id});
   }
-  if(std::none_of(g.shellVolume.begin(),g.shellVolume.end(),[](long double volume){return volume>0;}))
+  if(std::none_of(g.shellVolume.begin(),g.shellVolume.end(),[](Real volume){return volume>0;}))
     stop(GeometryStatus::Invalid,GeometryDiagnosticCode::InconsistentOrientation,"No outward-oriented solid shell.");
   g.order.resize(count);std::iota(g.order.begin(),g.order.end(),0);g.build(0,count);
   // Reject intersections beyond the permitted shared vertex/edge. Extended
@@ -550,16 +636,16 @@ GeometryPreparation prepare(const std::vector<std::pair<std::string,const Triang
   // Anchor to authored plate coordinates, not the arbitrary world origin. A
   // downward snap can conservatively add padding when f32 CAD lies just below
   // a requested lattice coordinate; it never moves or clips that geometry.
-  long double required=0;
+  Real required=0;
   for(size_t d=0;d<3;++d) {
-    const long double anchor=bodies.front().domain.min[d],h=policy.minCellSize;
-    const long double steps=std::floor((static_cast<long double>(cadBounds.min[d])-anchor)/h);
+    const Real anchor=bodies.front().domain.min[d],h=policy.minCellSize;
+    const Real steps=detail::floor((static_cast<Real>(cadBounds.min[d])-anchor)/h);
     domain.min[d]=static_cast<double>(anchor+steps*h);
     if(domain.min[d]>cadBounds.min[d])domain.min[d]=std::nextafter(domain.min[d],-std::numeric_limits<double>::infinity());
-    required=std::max(required,static_cast<long double>(cadBounds.max[d])-domain.min[d]);
+    required=std::max(required,static_cast<Real>(cadBounds.max[d])-domain.min[d]);
   }
   double span=policy.minCellSize;
-  while(static_cast<long double>(span)<required && std::isfinite(span))span=std::ldexp(span,1);
+  while(static_cast<Real>(span)<required && std::isfinite(span))span=std::ldexp(span,1);
   if(!std::isfinite(span))stop(GeometryStatus::Invalid,GeometryDiagnosticCode::InvalidPolicy,"Padded cubic domain is not representable.");
   for(size_t d=0;d<3;++d) {
     domain.max[d]=domain.min[d]+span;
@@ -629,7 +715,7 @@ GeometryPreparation prepare(const std::vector<std::pair<std::string,const Triang
         // pyramid tip can touch it at one point while its whole-cell leaf has
         // a positive face area. BOTH owners must actually cover this rectangle
         // with coplanar CAD triangles. Partial cut contacts remain unqualified.
-        long double areaRoundoff=64*std::numeric_limits<double>::epsilon()*face.area;
+        Real areaRoundoff=64*std::numeric_limits<double>::epsilon()*face.area;
         for(size_t d=0;d<3;++d)if(d!=face.axis) {
           double coordinateUlp=0;
           for(double value:{face.bounds.min[d],face.bounds.max[d]}) {
@@ -638,11 +724,11 @@ GeometryPreparation prepare(const std::vector<std::pair<std::string,const Triang
           }
           const double capped=std::min(coordinateUlp,8*std::numeric_limits<float>::epsilon()*policy.minCellSize);
           const size_t other=3-face.axis-d;
-          areaRoundoff+=2*static_cast<long double>(capped)*(face.bounds.max[other]-face.bounds.min[other]);
+          areaRoundoff+=2*static_cast<Real>(capped)*(face.bounds.max[other]-face.bounds.min[other]);
         }
         for(uint32_t owner:{out.owner[face.a],out.owner[b]}) {
-          const long double covered=bodies[owner-1].planarCoverage(face.bounds,face.axis,contactPlane);
-          if(std::abs(covered-face.area)>areaRoundoff)
+          const Real covered=bodies[owner-1].planarCoverage(face.bounds,face.axis,contactPlane);
+          if(detail::abs(covered-face.area)>areaRoundoff)
             throw Abort{GeometryStatus::Unresolved,{GeometryDiagnosticCode::UnresolvedContact,
               "Owner CAD surfaces do not cover the shared planar contact patch; point/edge contacts and partial cut contacts cannot become finite-area whole-cell interfaces.",
               {},face.bounds,out.ownerIds[owner-1]}};
@@ -665,7 +751,7 @@ GeometryPreparation prepare(const std::vector<std::pair<std::string,const Triang
   }
   size_t expectedVoids=0;
   for(size_t b=0;b<bodies.size();++b) {
-    const size_t expectedSolids=static_cast<size_t>(std::count_if(bodies[b].shellVolume.begin(),bodies[b].shellVolume.end(),[](long double v){return v>0;}));
+    const size_t expectedSolids=static_cast<size_t>(std::count_if(bodies[b].shellVolume.begin(),bodies[b].shellVolume.end(),[](Real v){return v>0;}));
     expectedVoids+=bodies[b].shellVolume.size()-expectedSolids;
     if(ownerComponents[b]!=expectedSolids) {
       try {stop(GeometryStatus::Unresolved,GeometryDiagnosticCode::LostTopology,"A body's whole-cell components disagree with its oriented shells; refine instead of erasing/bridging a feature.");}

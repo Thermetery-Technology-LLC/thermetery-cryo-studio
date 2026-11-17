@@ -1,7 +1,11 @@
 #include "cryo/plate/adaptive_channels.hpp"
 #include "cryo/plate/sample.hpp"
+#include "double_double.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -228,6 +232,38 @@ int main() {
       double accounted=0;for(double A:channel.bins.A)accounted+=A*channel.bins.ds;
       check(near(accounted,channel.bins.volume,1e-12),"curved equal-arclength bins conserve actual adaptive void volume");
       std::cout<<"curved length="<<channel.bins.L<<" m, authored reference="<<referenceLength<<" m\n";
+      // E17 P2 (D-E17-12): each section of this duct is the rectangle between
+      // the interpolated side walls a(x), b(x) and z=0.007f..0.009f, so its
+      // exact centroid is ((a(x)+b(x))/2, (z0+z1)/2). Sections now run in
+      // double-double on every platform, and the published centreline is that
+      // exact centroid correctly rounded. With long double sections, x87
+      // (Windows) published some of these coordinates one double ulp off.
+      // The reference is exact and shares no arithmetic with the code under
+      // test (which uses DoubleDouble): with t=(x-x0)/(x1-x0), F=a0+b0 and
+      // G=a1+b1, the centroid is y=N/M with N=F(x1-x0)+(x-x0)(G-F) and
+      // M=2(x1-x0), and a double c is its correct rounding iff the exact signs
+      // of N-hM at the two half-ulp neighbours h of c bracket zero. Expansion
+      // sums and products are error-free (Shewchuk 1997).
+      size_t roundedWrong=0;
+      using detail::Expansion;
+      const auto correctlyRounded=[](double c,const Expansion& n,const Expansion& m) {
+        const double below=c-std::nextafter(c,-INFINITY),above=std::nextafter(c,INFINITY)-c;
+        const int low=(n-(Expansion(c)-Expansion(below/2))*m).sign(),high=(n-(Expansion(c)+Expansion(above/2))*m).sign();
+        const bool even=(std::bit_cast<uint64_t>(c)&1)==0;
+        return (low>0 || (low==0 && even)) && (high<0 || (high==0 && even));
+      };
+      for(size_t j=1;j+1<channel.centerline.size();++j) {
+        const auto& p=channel.centerline[j];
+        const auto ring=[](size_t i){const double t=static_cast<double>(i)/8,y=0.008+0.0015*std::sin(std::numbers::pi*t);
+          return std::array<float,3>{static_cast<float>(0.002+0.012*t),static_cast<float>(y-0.001),static_cast<float>(y+0.001)};};
+        size_t i=0;while(i<7 && !(p[0]<=ring(i+1)[0]))++i;
+        const auto lo=ring(i),hi=ring(i+1);
+        const Expansion width=Expansion::difference(hi[0],lo[0]),first=Expansion(lo[1])+Expansion(lo[2]),last=Expansion(hi[1])+Expansion(hi[2]);
+        const Expansion n=first*width+Expansion::difference(p[0],lo[0])*(last-first),m=Expansion(2)*width;
+        if(!correctlyRounded(p[1],n,m) || !correctlyRounded(p[2],Expansion(0.007f)+Expansion(0.009f),Expansion(2)))++roundedWrong;
+      }
+      check(roundedWrong==0,"curved centreline points are the correctly rounded section centroids on every platform");
+      if(roundedWrong)std::cerr<<"curved centreline points not correctly rounded: "<<roundedWrong<<'\n';
       for(const auto phase:{cryo::ChannelPhase::SinglePhase,cryo::ChannelPhase::TwoPhase,cryo::ChannelPhase::Supercritical}) {
         auto phasePrep=curvedPrep;phasePrep.input.channels->phase=phase;
         std::optional<cryo::SatTable> sat;std::optional<cryo::LiquidPropTable> liq;std::optional<cryo::SupercriticalPropTable> critical;
