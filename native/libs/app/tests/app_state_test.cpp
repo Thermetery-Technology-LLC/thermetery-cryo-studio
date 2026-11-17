@@ -5046,6 +5046,20 @@ void portsFollowTheDatum() {
             std::get<PortSphere>(*s.plate.channels.outlet).radius == 0.002,
         "ports datum: a carry moves a port and never resizes it");
   check(s.documentDirty(), "ports datum: a carried port is a saved-value change (document dirty)");
+  {
+    // Isolate the port: a saved state whose only change is a carried port (the hidden list that
+    // would move the datum is passed but never stored) still reads dirty.
+    // The ports are put back afterwards, so the walk below starts from the same state.
+    const auto savedChannels = s.plate.channels;
+    s.markDocumentSaved();
+    const auto inletBefore = portAnchor(s.plate.channels.inlet);
+    carryPortsWithDatum(s, s.plate.sourceBodies, std::vector<int>{2});
+    check(portAnchor(s.plate.channels.inlet) != inletBefore && s.plate.meshImport.hiddenBodies.empty() &&
+              s.documentDirty(),
+          "ports datum: a carried port alone makes the document dirty");
+    s.plate.channels = savedChannels;
+    check(!s.documentDirty(), "ports datum: putting the ports back returns to the saved document");
+  }
 
   // Hide the bracket from the Geometry card: the minimum moves +12 mm in x, the ports follow.
   MeshImportSettings hide = s.plate.meshImport;
@@ -5155,6 +5169,30 @@ void loadFaceChangeClearsPorts() {
   next.loadFace = LoadFace::PosX;
   s.setMeshImport(next);
   check(s.plate.geometryImportNotice == noticeBefore, "load face: no ports, no notice");
+
+  // Review follow-up: a FRESH import over a design with ports (the GUI and headless import paths
+  // then apply the -y load-face default through setMeshImport). The ports are cleared, but the
+  // import's own notice is kept and the port sentence is appended to it, not put in its place.
+  AppState fresh;
+  fresh.loadPlateDesignPreset("waterblock");
+  check(fresh.plate.channels.inlet.has_value() && fresh.plate.channels.outlet.has_value(),
+        "load face (fresh import): the waterblock preset carries ports");
+  fresh.importPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateWaterblockMesh(
+                            0.06, 0.02, 0.008, 0.005, 0.002, 0.058, 0.002, 0.006)),
+                        "fresh-import.stl");
+  const std::string importNotice = fresh.plate.geometryImportNotice;
+  check(!importNotice.empty() && fresh.plate.meshImport.loadFace == LoadFace::NegZ,
+        "load face (fresh import): importPlateMesh sets its notice and the identity load face", importNotice);
+  MeshImportSettings defaultFace = fresh.plate.meshImport;
+  defaultFace.loadFace = LoadFace::NegY;
+  fresh.setMeshImport(defaultFace);
+  const std::string& after = fresh.plate.geometryImportNotice;
+  check(!fresh.plate.channels.inlet && !fresh.plate.channels.outlet,
+        "load face (fresh import): the -y default clears the ports");
+  check(after.size() > importNotice.size() && after.compare(0, importNotice.size(), importNotice) == 0 &&
+            after.find("ports were cleared") != std::string::npos &&
+            after.find("rotated") == std::string::npos,
+        "load face (fresh import): the import notice is kept and a neutral port sentence appended", after);
 
   // Without a live import nothing rotates now (the settings apply at the next import): ports stay.
   AppState bare;

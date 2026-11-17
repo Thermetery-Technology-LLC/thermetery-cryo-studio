@@ -2092,14 +2092,17 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   // same place. They are cleared (not rotated; spec 2B "Out of scope") with a notice, and Ctrl+Z
   // restores them with the old load face. A centre toggle is a rigid shift and moves nothing.
   // Without a live import nothing rotates now (the settings apply at the next import), so the
-  // ports stay.
+  // ports stay. The sentence is appended to any notice already shown (a fresh import's -y default
+  // arrives here right after importPlateMesh set its own notice), and names no cause the user may
+  // not have taken: on that path the user changed nothing, and undo rolls back the whole import.
   if (plate.rawImport && sanitized.loadFace != plate.meshImport.loadFace &&
       (plate.channels.inlet.has_value() || plate.channels.outlet.has_value())) {
     plate.channels.inlet.reset();
     plate.channels.outlet.reset();
-    plate.geometryImportNotice =
-        "Load face changed, so the plate was rotated and the inlet and outlet ports were cleared. "
-        "Place them again, or undo to restore them.";
+    const char* const portsCleared =
+        "The load face changed, so the inlet and outlet ports were cleared; place them again.";
+    if (plate.geometryImportNotice.empty()) plate.geometryImportNotice = portsCleared;
+    else plate.geometryImportNotice += std::string(" ") + portsCleared;
   }
   plate.meshImport = std::move(sanitized);
   rederivePlateImport(plate);
