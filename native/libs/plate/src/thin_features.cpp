@@ -567,7 +567,7 @@ cryo::SimWarning uniformWarning(const cryo::PlateSimInput& input,
   if (lost) {
     msg = "Thin " + kind + " lost by the voxel grid: a " + mmText(g.thickness, 3) + " mm " + kind +
           " at " + locationText(g.location) +
-          (g.kind == ThinFeatureKind::Wall ? " holds no voxel" : " is filled solid") +
+          (g.kind == ThinFeatureKind::Wall ? " is mostly missing from the voxel grid" : " is mostly filled solid") +
           " at a voxel size of " + h + " mm.";
   } else {
     msg = "Thin " + kind + " under-resolved: a " + mmText(g.thickness, 3) + " mm " + kind + " at " +
@@ -584,10 +584,15 @@ cryo::SimWarning uniformWarning(const cryo::PlateSimInput& input,
   const int64_t cap = input.maxTotalCells.value_or(MAX_TOTAL_CELLS);
   const VoxelGridEstimate est = voxelGridEstimate(meshExtents(input.mesh), g.recommendedCellSize);
   if (g.recommendedCellSize > 0 && est.total > cap) {
-    msg += " That voxel size needs " + std::to_string(est.total) +
-           " grid cells, over the total cell cap of " + std::to_string(cap) + ".";
+    // voxelGridEstimate saturates at MAX_STRUCTURAL_CELLS + 1: that value is a sentinel, not a
+    // count, so the text never prints it.
+    const std::string need = est.total > MAX_STRUCTURAL_CELLS
+                                 ? "more grid cells than the solver supports"
+                                 : std::to_string(est.total) + " grid cells";
+    msg += " That voxel size needs " + need + ", over the total cell cap of " + std::to_string(cap) + ".";
+    // An offer, not a guarantee: Adaptive has its own refinement passes and cell limits.
     if (!adaptivePlateCapabilityIssue(input))
-      msg += " Adaptive with a minimum cell size of " + rec + " mm resolves it within the cap.";
+      msg += " Adaptive meshing with a minimum cell size of " + rec + " mm refines only near the feature.";
   }
   return {lost ? kThinFeatureLostCode : kThinFeatureUnresolvedCode, cryo::WarningSeverity::Warning,
           std::move(msg)};

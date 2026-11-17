@@ -644,7 +644,10 @@ void testUniformWarningText() {
   if (lostCapped.size() == 1) {
     const std::string& msg = lostCapped[0]->message;
     ct::check(has(msg, "total cell cap of 5000"), "cap: the line names the total cell cap", msg);
-    ct::check(has(msg, "Adaptive with a minimum cell size of 0.2 mm"), "cap: the line offers Adaptive", msg);
+    ct::check(has(msg, "Adaptive meshing with a minimum cell size of 0.2 mm refines only near the feature"),
+              "cap: the line offers Adaptive", msg);
+    ct::check(!has(msg, "within the cap"), "cap: the Adaptive offer promises nothing about the cap", msg);
+    ct::check(has(msg, "needs 450000 grid cells, over"), "cap: an unsaturated estimate prints its count", msg);
     std::printf("fin @1 mm, cap 5000: %s\n", msg.c_str());
   }
   // A TEC source makes adaptivePlateCapabilityIssue non-null: no Adaptive offer.
@@ -663,6 +666,32 @@ void testUniformWarningText() {
                 !has(tecWarnings[0].message, "Adaptive"),
             "cap: an Adaptive-unsupported composition gets no Adaptive offer",
             tecWarnings.empty() ? "" : tecWarnings[0].message);
+  // A recommendation fine enough to saturate voxelGridEstimate (a 0.02 mm gap across a
+  // 100 x 100 x 5 mm plate wants 0.01 mm cells: 5e10 in all, past MAX_STRUCTURAL_CELLS) while the
+  // 1 mm grid stays under the solid-cell cap: the line never prints the sentinel.
+  {
+    const double L = 100 * kMm, H = 5 * kMm, g0 = 49.99 * kMm, g1 = 50.01 * kMm;
+    Soup gs = boxSoup({0, 0, 0}, {g0, L, H});
+    const Soup upper = boxSoup({g1, 0, 0}, {L, L, H});
+    gs.v.insert(gs.v.end(), upper.v.begin(), upper.v.end());
+    const cryo::TriangleMesh gapMesh = gs.mesh();
+    const ThinFeatureMeasurement mg = cryo::plate::measureThinFeatures(gapMesh);
+    const auto gapVox = cryo::plate::voxelize(gapMesh, 1 * kMm);
+    ct::check(gapVox.ok, "saturate: the 1 mm grid voxelizes");
+    const auto gapWarnings = uniformThinFeatureWarnings(plateInput(gapMesh, 1 * kMm), mg,
+                                                        cryo::plate::classifyThinFeatures(mg, gapVox.grid));
+    const cryo::plate::VoxelGridEstimate sat = cryo::plate::voxelGridEstimate({L, L, H}, 0.01 * kMm);
+    ct::check(sat.total > cryo::plate::MAX_STRUCTURAL_CELLS, "saturate: the test's estimate does saturate");
+    ct::check(gapWarnings.size() == 1, "saturate: a 0.02 mm gap in a 100 mm plate warns once at 1 mm");
+    for (const cryo::SimWarning& w : gapWarnings) {
+      ct::check(has(w.message, "0.01 mm"), "saturate: the line recommends 0.01 mm", w.message);
+      ct::check(has(w.message, "more grid cells than the solver supports"),
+                "saturate: the line says the grid is past what the solver supports", w.message);
+      ct::check(!has(w.message, "2147483648") && !has(w.message, "2147483647"),
+                "saturate: the sentinel never appears in the text", w.message);
+      std::printf("gap 0.02 mm in a 100 mm plate @1 mm: %s\n", w.message.c_str());
+    }
+  }
   // The default cap admits the 0.2 mm grid: no cap clause.
   const auto plain = uniformThinFeatureWarnings(plateInput(fin, 1 * kMm), m,
                                                 cryo::plate::classifyThinFeatures(m, vox.grid));
