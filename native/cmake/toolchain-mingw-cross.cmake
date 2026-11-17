@@ -9,8 +9,9 @@
 # and proves nothing about MSVC. Use it through the `check-mingw-cross` presets.
 #
 # Packages (Ubuntu): g++-mingw-w64-x86-64-posix (it pulls in gcc-mingw-w64-x86-64-posix,
-# binutils-mingw-w64-x86-64 and mingw-w64-x86-64-dev). The posix-thread variant is required
-# because the sources use std::thread, std::mutex and <filesystem>.
+# binutils-mingw-w64-x86-64 and mingw-w64-x86-64-dev). This file names the -posix compilers,
+# so the posix-thread variant is required. It is the variant this check was verified with; the
+# win32 thread variant was not tried on the whole tree.
 #
 # The three allowances below are the only differences from a plain mingw cross build. None of
 # them needs a source change.
@@ -26,22 +27,25 @@ set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 
 # Allowance 1: forwarding headers for mixed-case Windows includes. The mingw-w64 headers on
 # Linux are all lower-case, and the file system is case-sensitive, but some sources (CoolProp
-# includes "Windows.h") use the Windows SDK spelling. The loop writes one forwarding header per
+# includes "Windows.h") use the Windows SDK spelling. Only Windows.h is used in the tree today;
+# the other spellings are kept as future-proofing. The loop writes one forwarding header per
 # spelling into the build directory and puts that directory on the system include path.
+# file(CONFIGURE) leaves an unchanged file untouched, so a reconfigure does not make ninja
+# rebuild everything (the compiler's dependency files list -isystem headers).
 set(_cryo_shim "${CMAKE_BINARY_DIR}/winshim")
-file(MAKE_DIRECTORY "${_cryo_shim}")
 foreach(_h Windows:windows Shlobj:shlobj ShlObj:shlobj Shellapi:shellapi ShellAPI:shellapi
            WinSock2:winsock2 Winsock2:winsock2 WS2tcpip:ws2tcpip)
   string(REPLACE ":" ";" _p "${_h}")
   list(GET _p 0 _from)
   list(GET _p 1 _to)
-  file(WRITE "${_cryo_shim}/${_from}.h" "#include <${_to}.h>\n")
+  file(CONFIGURE OUTPUT "${_cryo_shim}/${_from}.h" CONTENT "#include <${_to}.h>\n" @ONLY)
 endforeach()
 
-# Allowance 2: GCC 13 at the Release optimisation level reports a false-positive -Wstringop-overflow inside
-# libstdc++'s vector::push_back, reached from native/libs/app/src/workshop/primitives.cpp. The
-# project builds its own code with -Werror (cmake/Warnings.cmake), so keep the warning visible
-# and stop it from failing the build. Every other warning stays an error.
+# Allowance 2: GCC 13 at -O3 (CMake's default Release flags) reports a false-positive
+# -Wstringop-overflow inside libstdc++'s vector::push_back, reached from
+# native/libs/app/src/workshop/primitives.cpp. The project builds its own code with -Werror
+# (cmake/Warnings.cmake), so keep the warning visible and stop it from failing the build. Every
+# other warning stays an error.
 set(CMAKE_C_FLAGS_INIT   "-isystem ${_cryo_shim} -Wno-error=stringop-overflow")
 set(CMAKE_CXX_FLAGS_INIT "-isystem ${_cryo_shim} -Wno-error=stringop-overflow")
 

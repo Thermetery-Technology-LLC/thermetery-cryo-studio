@@ -17,6 +17,7 @@ native/
   CMakePresets.json     local Windows and Linux presets, ci-msvc, ci-gcc
   cmake/
     toolchain-w64devkit.cmake   GCC + Ninja from $CRYO_TOOLCHAIN_ROOT
+    toolchain-mingw-cross.cmake Linux->Windows compile-only check (Ubuntu mingw-w64 GCC 13)
     Warnings.cmake              -Wall -Wextra -Werror (ours), -w (third_party), fp-strict
     fp_contract_off.h           MSVC forced-include: #pragma fp_contract(off)
     CompileShaders.cmake        glslang recompile + spirv_current byte-compare (skips w/o glslang)
