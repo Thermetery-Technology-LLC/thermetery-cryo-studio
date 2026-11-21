@@ -12,6 +12,8 @@ void run() {
   body.id = "chip"; body.component = 9999; body.power = 10;
   seed.plate.sourceBodies = {body};
   seed.plate.meshName = "plate-e14-component-assembly.stl";
+  seed.plate.channels.inlet = cryo::PortBox{{0.002, 0.015, 0.002}, {0.006, 0.025, 0.006}};
+  seed.plate.channels.outlet = cryo::PortBox{{0.050, 0.015, 0.002}, {0.054, 0.025, 0.006}};
   const auto design = seed.serializeDesign();
   const auto source = (cryo::testing::nativeFixturesRoot() / "plate-e14-component-assembly.stl").string();
   cryo::app::AppState app;
@@ -38,9 +40,31 @@ void run() {
 
   auto valid = nlohmann::ordered_json::parse(design);
   valid["plate"]["sourceBodies"][0]["component"] = 1;
+  const std::string migrationNotice =
+      "Legacy component indices explicitly accepted for migration. Save this project to embed its geometry.";
   check(app.loadDesign(valid.dump()).ok && cryostudio::importStlIntoApp(app, source, error, true) &&
       !app.hasUnresolvedGeometryBindings() && app.plate.sourceBodies[0].component == 1,
       "an explicitly accepted, valid legacy migration restores the saved mapping");
+  check(app.plate.channels.inlet && app.plate.channels.outlet &&
+      app.plate.geometryImportNotice == migrationNotice,
+      "migration with the saved load face retains both ports and gives the migration notice alone",
+      app.plate.geometryImportNotice);
+
+  // A different STL name takes the fresh import path, which applies the -y load face first.
+  // Explicit migration then restores the saved load face and mapping.
+  valid["plate"]["meshName"] = "previous-export.stl";
+  cryo::app::AppState renamed;
+  check(renamed.loadDesign(valid.dump()).ok && renamed.plate.channels.inlet &&
+      renamed.plate.channels.outlet, "legacy design with a renamed STL opens with its saved ports");
+  check(cryostudio::importStlIntoApp(renamed, source, error, true) &&
+      !renamed.hasUnresolvedGeometryBindings() && renamed.plate.sourceBodies[0].component == 1 &&
+      renamed.plate.meshImport.loadFace == seed.plate.meshImport.loadFace &&
+      !renamed.plate.channels.inlet && !renamed.plate.channels.outlet,
+      "migration restores the mapping and saved load face and clears both ports", error);
+  check(renamed.plate.geometryImportNotice == migrationNotice +
+      " The load face changed, so the inlet and outlet ports were cleared; place them again.",
+      "migration keeps the port-clear sentence after the migration notice",
+      renamed.plate.geometryImportNotice);
 }
 }
 int main() {

@@ -55,7 +55,8 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
   if (!cryo::app::validProjectMesh(mesh, error)) return false;
   const bool hasSavedBindings = !savedImport.hiddenBodies.empty() ||
       std::any_of(savedBodies.begin(), savedBodies.end(), [](const auto& body) { return body.component.has_value(); });
-  if (acceptLegacyBindings && legacy && hasSavedBindings) {
+  const bool migrateLegacyBindings = acceptLegacyBindings && legacy && hasSavedBindings;
+  if (migrateLegacyBindings) {
     // Validate the prospective component slots before changing AppState, its history,
     // revision counters, or pending review. Invalid migration is an atomic failure.
     const auto componentCount = cryo::plate::splitComponents(mesh).size();
@@ -70,6 +71,11 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
     }
   }
   app.importPlateMesh(std::make_shared<cryo::TriangleMesh>(std::move(mesh)), fileName);
+  if (migrateLegacyBindings) {
+    // Either load-face change below can append a port-clear sentence to this notice.
+    app.plate.geometryImportNotice =
+        "Legacy component indices explicitly accepted for migration. Save this project to embed its geometry.";
+  }
   // Only when importPlateMesh itself reset to identity settings above; a design carrying a
   // saved meshImport for this mesh name (e.g. validation/designs/cpu-evap-import.design.json,
   // which stores loadFace -y + hidden frame) keeps its stored loadFace untouched. The STRUCT
@@ -80,14 +86,13 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
     next.loadFace = cryo::app::LoadFace::NegY;
     app.setMeshImport(next);
   }
-  if (acceptLegacyBindings && legacy && hasSavedBindings) {
+  if (migrateLegacyBindings) {
     // Explicit migration consent, never inferred from a filename.
     app.plate.sourceBodies = savedBodies;
     app.setMeshImport(savedImport);
     for (const auto& body : savedBodies) app.resolveGeometryBinding(body.id);
     app.resolveGeometryBinding("");
     app.refreshSourceBodyGeometry();
-    app.plate.geometryImportNotice = "Legacy component indices explicitly accepted for migration. Save this project to embed its geometry.";
   }
   error.clear();
   return true;
