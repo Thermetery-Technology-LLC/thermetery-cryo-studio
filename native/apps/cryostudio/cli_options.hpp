@@ -90,6 +90,8 @@ Options parseArgs(int argc, char** argv);
 #ifdef _WIN32
 /// Read only --state-dir's operand from the wide argv supplied by the process entry point.
 Options parseArgs(int argc, char** argv, int wideArgc, const wchar_t* const* wideArgv);
+/// Tokenize the process command line before encoding arguments for the legacy narrow flags.
+Options parseWindowsCommandLine(const wchar_t* commandLine);
 #endif
 
 }  // namespace cryostudio

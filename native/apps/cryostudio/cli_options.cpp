@@ -10,7 +10,11 @@
 #include <string_view>
 
 #ifdef _WIN32
+#include <memory>
+#include <utility>
+#include <vector>
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 namespace cryostudio {
@@ -36,13 +40,13 @@ bool parseNonNegativeInt(const char* first, int& value) {
 }
 
 #ifdef _WIN32
-std::string utf8StateDir(const wchar_t* path) {
-  const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, nullptr, 0,
-                                       nullptr, nullptr);
-  if (size <= 1) return {};
+std::optional<std::string> encodeWindowsArgument(const wchar_t* arg, UINT codePage, DWORD flags) {
+  const int size = WideCharToMultiByte(codePage, flags, arg, -1, nullptr, 0, nullptr, nullptr);
+  if (size == 0) return std::nullopt;
   std::string result(static_cast<std::size_t>(size), '\0');
-  if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, result.data(), size,
-                           nullptr, nullptr)) return {};
+  if (!WideCharToMultiByte(codePage, flags, arg, -1, result.data(), size, nullptr, nullptr)) {
+    return std::nullopt;
+  }
   result.pop_back();
   return result;
 }
@@ -50,6 +54,35 @@ std::string utf8StateDir(const wchar_t* path) {
 }  // namespace
 
 #ifdef _WIN32
+Options parseWindowsCommandLine(const wchar_t* commandLine) {
+  int argc = 0;
+  std::unique_ptr<wchar_t*, decltype(&LocalFree)> wideArgv(
+      CommandLineToArgvW(commandLine, &argc), LocalFree);
+  if (!wideArgv || argc < 1) {
+    Options error;
+    error.parseError = "could not read the Windows command line";
+    return error;
+  }
+
+  // Convert each token after splitting. Converting the whole command line to the ANSI code
+  // page first can turn fullwidth punctuation into ASCII quoting or escape syntax.
+  std::vector<std::string> storage;
+  storage.reserve(static_cast<std::size_t>(argc));
+  for (int i = 0; i < argc; ++i) {
+    auto arg = encodeWindowsArgument(wideArgv.get()[i], CP_ACP, 0);
+    if (!arg) {
+      Options error;
+      error.parseError = "could not encode a Windows command-line argument";
+      return error;
+    }
+    storage.push_back(std::move(*arg));
+  }
+  std::vector<char*> argv;
+  argv.reserve(storage.size());
+  for (auto& arg : storage) argv.push_back(arg.data());
+  return parseArgs(argc, argv.data(), argc, wideArgv.get());
+}
+
 Options parseArgs(int argc, char** argv) {
   return parseArgs(argc, argv, 0, nullptr);
 }
@@ -94,11 +127,12 @@ Options parseArgs(int argc, char** argv) {
           o.parseError = "--state-dir: could not read the directory argument from Windows";
           return o;
         }
-        o.stateDir = utf8StateDir(wideArgv[i + 1]);
-        if (o.stateDir.empty()) {
+        auto encoded = encodeWindowsArgument(wideArgv[i + 1], CP_UTF8, WC_ERR_INVALID_CHARS);
+        if (!encoded || encoded->empty()) {
           o.parseError = "--state-dir: expected a nonempty UTF-16 directory path";
           return o;
         }
+        o.stateDir = std::move(*encoded);
       } else
 #endif
       {

@@ -226,6 +226,16 @@ int main() {
                                {L"cryostudio", L"--state-dir", unpairedSurrogate});
     check(!invalid.parseError.empty(), "state-dir rejects invalid UTF-16");
   }
+  {
+    const auto options = cryostudio::parseWindowsCommandLine(
+        L"cryostudio --state-dir \"\uff0d\uff0dbegin \uff02end\uff3c\" --frames 2 --cpu-threads 4 "
+        L"--open \"legacy file.design.json\"");
+    check(options.parseError.empty() &&
+              options.stateDir == "\xef\xbc\x8d\xef\xbc\x8d" "begin \xef\xbc\x82" "end\xef\xbc\xbc" &&
+              options.frameLimited && options.frames == 2 && options.cpuThreads == 4 &&
+              options.openPath == "legacy file.design.json",
+          "Windows tokenizes before conversion so Unicode punctuation cannot change argument boundaries");
+  }
 #endif
 
   {
