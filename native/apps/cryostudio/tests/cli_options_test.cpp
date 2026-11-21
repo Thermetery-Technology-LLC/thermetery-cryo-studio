@@ -209,6 +209,13 @@ int main() {
     check(wide.parseError.empty() && wide.stateDir == "\xc3\x89 folder" &&
               wide.openPath == "design.json",
           "only the state-dir operand uses the aligned UTF-16 argument");
+    const auto bestFit = parse({"cryostudio", "--state-dir", "--recent"},
+                               {L"cryostudio", L"--state-dir", L"\uff0d\uff0drecent"});
+    check(bestFit.parseError.empty() && bestFit.stateDir == "\xef\xbc\x8d\xef\xbc\x8drecent",
+          "state-dir validates the original wide operand even when narrowing resembles an option");
+    const auto nextFlag = parse({"cryostudio", "--state-dir", "relative"},
+                                {L"cryostudio", L"--state-dir", L"--frames"});
+    check(!nextFlag.parseError.empty(), "state-dir rejects an actual wide option as its operand");
     const auto mismatch = parse({"cryostudio", "--state-dir", "folder"},
                                 {L"cryostudio", L"--open", L"other"});
     check(!mismatch.parseError.empty(), "state-dir rejects a mismatched wide flag");

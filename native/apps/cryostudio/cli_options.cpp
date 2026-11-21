@@ -82,12 +82,10 @@ Options parseArgs(int argc, char** argv) {
       o.frames = std::atoi(argv[++i]);
       if (o.frames < 0) o.frames = 0;
     } else if (std::strcmp(argv[i], "--state-dir") == 0) {
-      if (i + 1 >= argc || argv[i + 1][0] == '\0' ||
-          std::string_view(argv[i + 1]).starts_with("--")) {
+      if (i + 1 >= argc) {
         o.parseError = "--state-dir: expected a directory path";
         return o;
       }
-      o.stateDir = argv[i + 1];
 #ifdef _WIN32
       if (wideArgc != 0 || wideArgv != nullptr) {
         if (!wideArgv || wideArgc != argc || !wideArgv[i] ||
@@ -101,8 +99,16 @@ Options parseArgs(int argc, char** argv) {
           o.parseError = "--state-dir: expected a nonempty UTF-16 directory path";
           return o;
         }
-      }
+      } else
 #endif
+      {
+        const std::string_view operand(argv[i + 1]);
+        if (operand.empty() || operand.starts_with("--")) {
+          o.parseError = "--state-dir: expected a directory path";
+          return o;
+        }
+        o.stateDir = operand;
+      }
       ++i;
     } else if (std::strcmp(argv[i], "--dump-field") == 0 && i + 1 < argc) {
       o.dumpFieldPath = argv[++i];
