@@ -1,12 +1,17 @@
 // ============================================================================================
-// document_session_test.cpp — spec 1A acceptance tests 6 (prompt policy and title) and 7
-// (lifecycle hooks), on the ImGui-free policy with fake ports. The recent-list part of test 6
-// lands with 1A.3, and the autosave part of test 7 and test 8 with 1A.4.
+// document_session_test.cpp — spec 1A acceptance tests 6 (prompt, title and recent files)
+// and 7 (lifecycle hooks). Autosave-related tests land with 1A.4.
 // ============================================================================================
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "document_session.hpp"
 
@@ -20,6 +25,7 @@ using cryostudio::DocumentSession;
 using cryostudio::PendingAction;
 using cryostudio::PendingRequest;
 using cryostudio::PromptChoice;
+using cryostudio::RecentFiles;
 using cryostudio::SaveMode;
 using cryostudio::SaveOutcome;
 
@@ -459,12 +465,124 @@ void lifecycleHooks() {
   }
 }
 
+std::string utf8(const std::filesystem::path& path) {
+  const auto text = path.u8string();
+  return std::string(text.begin(), text.end());
+}
+
+void stateDirectory(const std::filesystem::path& root) {
+  const auto override = root / u8"\u00c9tat local";
+  check(cryostudio::resolveStateDirectory(utf8(override), false) == override &&
+            cryostudio::resolveStateDirectory(utf8(override), true) == override,
+        "an explicit UTF-8 state directory overrides ambient and frame-limited modes");
+  check(cryostudio::resolveStateDirectory({}, true).empty(),
+        "frame-limited mode ignores ambient recent state without an override");
+#ifdef _WIN32
+  const wchar_t* previous = _wgetenv(L"APPDATA");
+  const std::wstring saved = previous ? previous : L"";
+  check(_wputenv_s(L"APPDATA", override.c_str()) == 0, "set wide APPDATA fixture");
+  check(cryostudio::resolveStateDirectory({}, false) == override / "CryoStudio",
+        "default state directory reads the wide APPDATA value");
+  check(_wputenv_s(L"APPDATA", saved.c_str()) == 0, "restore APPDATA fixture");
+#else
+  // Environment changes are local to this test process.
+  check(setenv("XDG_STATE_HOME", override.c_str(), 1) == 0, "set XDG state fixture");
+  check(cryostudio::resolveStateDirectory({}, false) == override / "CryoStudio",
+        "default state directory prefers XDG_STATE_HOME");
+  check(unsetenv("XDG_STATE_HOME") == 0 && setenv("HOME", root.c_str(), 1) == 0,
+        "set HOME state fallback fixture");
+  check(cryostudio::resolveStateDirectory({}, false) == root / ".local/state/CryoStudio",
+        "default state directory falls back to HOME");
+#endif
+}
+
+void recentFiles() {
+  namespace fs = std::filesystem;
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto root = fs::temp_directory_path() / ("cryostudio-recent-test-" + std::to_string(suffix));
+  if (!fs::create_directory(root)) {
+    check(false, "create a fresh temporary recent-file test root");
+    return;
+  }
+  struct Cleanup {
+    const fs::path& root;
+    ~Cleanup() { std::error_code ignored; fs::remove_all(root, ignored); }
+  } cleanup{root};
+
+  stateDirectory(root);
+  const auto state = root / u8"\u00c9tat local";
+  RecentFiles recent;
+  recent.load(state);
+  check(recent.paths().empty() && !fs::exists(state), "loading absent auxiliary state is read-only");
+  std::string error;
+  for (int i = 0; i < 11; ++i) {
+    const auto path = root / ("design-" + std::to_string(i) + ".json");
+    check(recent.record(utf8(path), error), "record recent path: " + error);
+  }
+  check(recent.paths().size() == 10 && recent.paths().front() == utf8(root / "design-10.json") &&
+            recent.paths().back() == utf8(root / "design-1.json"), "newest ten paths kept in order");
+
+  const auto upper = root / u8"\u00c9preuve.json";
+  const auto lower = root / u8"\u00e9preuve.json";
+  std::ofstream(lower) << "malformed design";
+  check(recent.record(utf8(upper), error) && recent.record(utf8(lower), error),
+        "record two case-related UTF-8 paths");
+  check(recent.paths().size() == 10 && recent.paths().front() == utf8(lower),
+        "newest Unicode path remains first");
+#ifdef _WIN32
+  check(recent.paths()[1] == utf8(root / "design-10.json"),
+        "Windows ordinal case comparison deduplicates a non-ASCII spelling");
+#else
+  check(recent.paths()[1] == utf8(upper), "POSIX compares Unicode paths case-sensitively");
+#endif
+
+  RecentFiles reopened;
+  reopened.load(state);
+  check(reopened.paths() == recent.paths(), "recent.json reloads exact UTF-8 paths in order");
+  check(reopened.removeMissing(utf8(lower), error) && reopened.paths() == recent.paths(),
+        "a failed open of an existing malformed design retains its entry");
+  fs::remove(lower);
+  check(reopened.removeMissing(utf8(lower), error) && reopened.paths().size() == 9,
+        "a confirmed missing design is removed");
+  recent.load(state);
+  check(recent.paths() == reopened.paths(), "removal is persisted");
+
+  const auto alias = root / "folder" / ".." / upper.filename();
+  const auto last = root / "last.json";
+  std::string nulPath = utf8(root / "invalid.json");
+  nulPath.append("\0suffix", 7);
+  std::ofstream(state / "recent.json") << nlohmann::json::array({
+      utf8(alias), "relative.json", 4, nulPath, utf8(upper), utf8(lower), utf8(last)}).dump();
+  recent.load(state);
+  std::vector<std::string> expected{utf8(upper)};
+#ifndef _WIN32
+  expected.push_back(utf8(lower));
+#endif
+  expected.push_back(utf8(last));
+  check(recent.paths() == expected,
+        "mixed recent.json skips invalid paths, normalizes aliases, and keeps the newest spelling");
+
+  std::ofstream(state / "recent.json") << "{broken";
+  recent.load(state);
+  check(recent.paths().empty(), "a malformed recent.json starts with an empty list");
+  const auto blocked = root / "state-file";
+  std::ofstream(blocked) << "occupied";
+  recent.load(blocked);
+  check(!recent.record(utf8(lower), error) && !error.empty() &&
+            recent.paths() == std::vector<std::string>{utf8(lower)} && fs::is_regular_file(blocked),
+        "persistence failure retains the in-memory entry and reports the file error");
+  recent.load({});
+  check(recent.record(utf8(lower), error) && recent.paths().empty(),
+        "disabled recent state ignores path updates");
+}
+
 }  // namespace
 
 int main() {
   promptPolicy();
   titles();
   lifecycleHooks();
-  if (failures == 0) std::printf("document_session: prompt policy, titles and hooks pass\n");
+  recentFiles();
+  if (failures == 0) std::printf("document_session: prompt policy, titles, hooks and recent files pass\n");
   return failures == 0 ? 0 : 1;
 }
