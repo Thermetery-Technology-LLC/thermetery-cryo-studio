@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
+#include <utility>
 namespace {
 int failures=0;
 void check(bool ok,const char* message){if(!ok){++failures;std::cerr<<"FAIL: "<<message<<'\n';}}
@@ -83,7 +85,11 @@ int main() {
     cryostudio::WindowDocumentSession docSession;
     docSession.activeDocumentPath=utf8(saveAsFile);
     doc.setAmbient(310.0,std::nullopt);
-    doc.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),std::string("sample"));
+    // Separate the mesh and control block allocations to avoid a GCC 16 false positive
+    // when it inlines the shared-pointer disposers for the mesh and JSON output adapter.
+    std::shared_ptr<const cryo::TriangleMesh> sampleMesh =
+        std::make_unique<cryo::TriangleMesh>(cryo::plate::generateSamplePlate());
+    doc.setPlateMesh(std::move(sampleMesh),std::string("sample"));
     check(doc.ambient.T==310.0&&doc.plate.mesh!=nullptr&&doc.documentDirty(),"test 4: demo fixture has ambient 310 K and a plate mesh");
     check(!cryostudio::openWindowDemo(doc,docSession,"__no_such_demo__",error)&&
           error=="unknown demo id '__no_such_demo__'"&&doc.ambient.T==310.0&&doc.plate.mesh&&docSession.activeDocumentPath,
