@@ -404,7 +404,10 @@ ThinFeatureMeasurement measureThinFeatures(const cryo::TriangleMesh& mesh,
         probe.kind = kind;
         probe.thickness = s;
         const double half = 0.5 * s;
-        for (std::size_t a = 0; a < 3; ++a) probe.midpoint[a] = o[a] + d[a] * half;
+        for (std::size_t a = 0; a < 3; ++a) {
+          probe.halfSegment[a] = d[a] * half;
+          probe.midpoint[a] = o[a] + probe.halfSegment[a];
+        }
         probe.source = t;
         probe.hit = hit;
         m.probes.push_back(probe);
@@ -418,10 +421,10 @@ ThinFeatureMeasurement measureThinFeatures(const cryo::TriangleMesh& mesh,
   return m;
 }
 
-std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement& m,
-                                                   const ThinFeatureCellLookup& cellAt) {
+std::vector<ThinFeatureGroup> classifyThinFeatureProbes(const ThinFeatureMeasurement& m,
+                                                       const ThinFeatureProbeLookup& selectProbe) {
   std::vector<ThinFeatureGroup> out;
-  if (m.skipped || m.probes.empty() || !cellAt) return out;
+  if (m.skipped || m.probes.empty() || !selectProbe) return out;
   const std::size_t n = m.triangleCount;
   const bool haveAdjacency = m.adjacencyOffset.size() == n + 1;
 
@@ -433,9 +436,8 @@ std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement&
   for (std::size_t i = 0; i < m.probes.size(); ++i) {
     const ThinFeatureProbe& p = m.probes[i];
     if (p.source >= n || p.hit >= n) continue;
-    const std::optional<ThinFeatureCell> cell = cellAt(p.midpoint);
+    const std::optional<ThinFeatureCell> cell = selectProbe(p);
     if (!cell || !(cell->size > 0) || !std::isfinite(cell->size)) continue;
-    if (!(p.thickness + m.tolerance < static_cast<double>(kMinCellsAcross) * cell->size)) continue;
     kept.push_back({i, *cell});
   }
   if (kept.empty()) return out;
@@ -500,6 +502,19 @@ std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement&
     return a.triangles.front() < b.triangles.front();
   });
   return out;
+}
+
+std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement& measurement,
+                                                   const ThinFeatureCellLookup& cellAt) {
+  if (!cellAt) return {};
+  return classifyThinFeatureProbes(measurement, [&](const ThinFeatureProbe& probe)
+      -> std::optional<ThinFeatureCell> {
+    auto cell = cellAt(probe.midpoint);
+    if (!cell ||
+        !(probe.thickness + measurement.tolerance < static_cast<double>(kMinCellsAcross) * cell->size))
+      return std::nullopt;
+    return cell;
+  });
 }
 
 std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement& measurement,

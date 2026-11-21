@@ -17,12 +17,13 @@
 // A private BVH (the stable-sort midpoint split of adaptive_geometry.cpp) bounds the work; a
 // triangle-test budget stops the pass with `skipped` set and no probes at all.
 //
-// CLASSIFY (per grid). classifyThinFeatures keeps the probes with
+// CLASSIFY (per grid). Uniform classifyThinFeatures keeps the probes with
 //     t + tolerance < kMinCellsAcross * h,
 // h being the size of the cell that holds the probe midpoint, joins each kept probe's source and
 // hit triangles and their edge-adjacent flagged triangles (per kind) by union-find, drops groups
 // under h^2 of surface area, and calls a group LOST when over half its probe midpoints sit in a
 // cell of the wrong occupancy (void for a wall, solid for a gap), UNRESOLVED otherwise.
+// Adaptive selects probes against the leaves crossed by the segment and reuses the grouping.
 //
 // WARNINGS (registered in warnings_registry.cpp beside IHS_THIN_GRID, once per result like it):
 // THIN_FEATURE_LOST {Warning}, THIN_FEATURE_UNRESOLVED {Warning}, THIN_FEATURE_CHECK_SKIPPED
@@ -89,6 +90,7 @@ struct ThinFeatureProbe {
   std::array<double, 3> midpoint{};   ///< Halfway along the probe, m (mesh frame).
   std::size_t source{0};              ///< Triangle index the probe starts on.
   std::size_t hit{0};                 ///< Triangle index the probe ends on.
+  std::array<double, 3> halfSegment{}; ///< Signed half-length vector from midpoint toward hit, m.
   friend bool operator==(const ThinFeatureProbe&, const ThinFeatureProbe&) = default;
 };
 
@@ -132,7 +134,7 @@ struct ThinFeatureGroup {
   bool lost{false};
   double thickness{0};                ///< Minimum probe thickness t, m.
   std::array<double, 3> location{};   ///< Midpoint of the thinnest probe, m (mesh frame).
-  double cellSize{0};                 ///< h of the cell holding `location`, m.
+  double cellSize{0};                 ///< Local cell size reported for the thinnest probe, m.
   /// floorToTwoSigFigs((thickness + tolerance) / kMinCellsAcross), m: the cell size that
   /// resolves this group and every thicker one.
   double recommendedCellSize{0};
@@ -158,6 +160,12 @@ std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement&
 /// Classify against a Uniform voxel grid: h = grid.dx, occupancy = grid.solid.
 std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement& measurement,
                                                    const VoxelGrid& grid);
+
+/// Group probes selected by a partition-specific rule. A kept probe supplies its local
+/// cell size for the area filter and readout, and its midpoint occupancy for the Lost test.
+using ThinFeatureProbeLookup = std::function<std::optional<ThinFeatureCell>(const ThinFeatureProbe&)>;
+std::vector<ThinFeatureGroup> classifyThinFeatureProbes(const ThinFeatureMeasurement& measurement,
+                                                       const ThinFeatureProbeLookup& selectProbe);
 
 /// The Uniform solve's thin-feature warnings for `groups` (classifyThinFeatures against the
 /// solve's voxel grid) in this order: THIN_FEATURE_CHECK_SKIPPED (Info) when the measurement was

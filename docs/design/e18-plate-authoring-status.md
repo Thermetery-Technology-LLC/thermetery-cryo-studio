@@ -42,7 +42,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.1 | β · Measurement module | [O] | MERGED (PR #87) | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
 | 2C.2 | β · Uniform integration and codes | [O] | MERGED (PR #94) | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. Review fixes (`c2320df`): the cap clause no longer prints the saturation sentinel and the Adaptive line is an offer; native gate 245 of 245 and wincross re-run. See the evidence log. |
 | 2C.3 | β · Adaptive integration | [O] | MERGED (PR #97) | 2026-11-17: tests 4 (`plate::adaptive_plate`: straddling fin one THIN_FEATURE_LOST with a Warning diagnostic at x = 2 mm, in-leaf fin refuses E16_GEOMETRY_UNRESOLVED with its prefix kept and `0.4 mm` appended, 0.25 mm one UNRESOLVED) and 5 (`plate::adaptive_rebind`: rebound publish carries LOST once; `cryostudio::solver_thread`: Prepare report Completed with a Warning LOST diagnostic, worldLocation and RefineRegion, found by code; 8 mm box none) pass; negative controls fail them; no stored native golden or fixture changed; native gate 247 of 247; wincross PASSED. See the evidence log. |
-| 2C.3b | β · Adaptive two-cell rule counts leaves along the probe ([F] ruling 21) | [O] | NOT STARTED | — |
+| 2C.3b | β · Adaptive two-cell rule counts leaves along the probe ([F] ruling 21) | [O] | IN REVIEW | 2026-11-21: five targeted Windows checks passed. Restoring the midpoint classifier reproduces the warning on the multi-leaf fin and fails the new assertion. The default Waterblock is clean on both the current Windows baseline and the candidate. Full integration gates pending. See the evidence log. |
 | 2C.4 | β · Headless fixture and e2e | [O] | NOT STARTED | — |
 | 2C.5 | β · Battery, timing, docs | [O] | NOT STARTED | — |
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
@@ -909,3 +909,48 @@ audit workspace:
 - `git diff --check` in the step worktree passed.
 
 The full native gate remains to be recorded for the candidate.
+
+### 2C.3b — 2026-11-21
+
+Branch `agent/e18/2c.3b-probe-leaf-count`, based on integration `8904c276`. Implements kickoff
+ruling 21. Adaptive counts the distinct leaves crossed by a positive-length portion of each
+probe. The minimal threshold is two leaves. A surviving feature with a one-leaf probe is
+under-resolved. Loss still uses the existing midpoint-occupancy majority so the straddling
+fin stays LOST when it vanishes. The message reports the smallest crossed leaf for the
+representative probe. Uniform uses the existing thickness threshold, area filter, and warning
+rules. The classifier remains outside thermal assembly and result fingerprints.
+
+Targeted Windows evidence used the existing `dev-w64devkit-full` Ninja commands and archives
+from integration `8904c276`, with an overlay in the local evidence directory. The overlay
+recompiles the plate translation units using the updated probe layout and relinks the test
+executables. The baseline worktree and build metadata are unchanged. Logs are in the local
+`e17-e18-evidence/2c3b/` directory.
+
+- `plate_adaptive_plate_test.exe` exited 0 and printed
+  `adaptive plate preparation, slab, sources/contact, dispatch and failure tests passed`.
+  The 1 mm straddling fin still emits one LOST with its location, refinement action and
+  0.2 mm recommendation. The in-leaf disconnected-sheet case still refuses with the same
+  prefix and measured thickness. The surviving 0.25 mm-grid fin now emits no thin warning
+  because its probes cross at least two leaves. The test also covers one traversed leaf
+  with endpoint and parallel face touches, reversed probe direction, a graded coarse/fine
+  wall, a lost gap that names the smaller leaf, and a one-leaf minority probe in a feature
+  that survives the loss test.
+- The old-classifier control relinks that same test with `adaptive_plate.cpp` from
+  `8904c276`, compiled against the updated probe layout. It exits 1 at
+  `2C ruling 21: the surviving 0.25 mm-grid fin spans at least two leaves and no longer warns`.
+- `plate_adaptive_rebind_test.exe` and `plate_thin_features_test.exe` exit 0. The
+  `cryostudio_solver_thread_test.exe` exits 0 with the Prepare-report LOST check intact.
+- `cryostudio_e16_defaults_test.exe waterblock` exits 0 for candidate and exact integration
+  baseline. Both report `qualified=1`, 23,306 cells, three levels, 24 channel iterations,
+  `transferRel=1.42109e-15` and `energyRel=7.39732e-12`. The captured output is identical
+  after removing elapsed time and peak working set. Neither Windows run emits a thin warning.
+  The false warning recorded in 2C.3's earlier Linux evidence did not reproduce on
+  `8904c276` on this Windows machine. The new Waterblock assertion guards the default,
+  and the fin control demonstrates the changed verdict on this platform.
+- Review checked the translated-coordinate boundary convention. For the reviewed double
+  example the physical split is `0.00096374999999999998` m, its normalized position is
+  `0.12499999999999996`, and both point lookup and parallel probe routing pick the lower
+  child. This arithmetic check is separate from the origin-centered integration fixture.
+
+Full candidate ctest and combined integration gates remain pending. No golden or expected
+result files changed. The 2C.5 battery and timing remain separate.
