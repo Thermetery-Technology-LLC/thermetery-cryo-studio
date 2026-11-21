@@ -7,6 +7,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace cryostudio {
 
@@ -29,9 +34,30 @@ bool parseNonNegativeInt(const char* first, int& value) {
   const auto parsed = std::from_chars(first, last, value);
   return parsed.ec == std::errc() && parsed.ptr == last && value >= 0;
 }
+
+#ifdef _WIN32
+std::string utf8StateDir(const wchar_t* path) {
+  const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, nullptr, 0,
+                                       nullptr, nullptr);
+  if (size <= 1) return {};
+  std::string result(static_cast<std::size_t>(size), '\0');
+  if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, result.data(), size,
+                           nullptr, nullptr)) return {};
+  result.pop_back();
+  return result;
+}
+#endif
 }  // namespace
 
+#ifdef _WIN32
 Options parseArgs(int argc, char** argv) {
+  return parseArgs(argc, argv, 0, nullptr);
+}
+
+Options parseArgs(int argc, char** argv, int wideArgc, const wchar_t* const* wideArgv) {
+#else
+Options parseArgs(int argc, char** argv) {
+#endif
   Options o;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--cpu-threads") == 0) {
@@ -55,6 +81,29 @@ Options parseArgs(int argc, char** argv) {
       o.frameLimited = true;
       o.frames = std::atoi(argv[++i]);
       if (o.frames < 0) o.frames = 0;
+    } else if (std::strcmp(argv[i], "--state-dir") == 0) {
+      if (i + 1 >= argc || argv[i + 1][0] == '\0' ||
+          std::string_view(argv[i + 1]).starts_with("--")) {
+        o.parseError = "--state-dir: expected a directory path";
+        return o;
+      }
+      o.stateDir = argv[i + 1];
+#ifdef _WIN32
+      if (wideArgc != 0 || wideArgv != nullptr) {
+        if (!wideArgv || wideArgc != argc || !wideArgv[i] ||
+            std::wstring_view(wideArgv[i]) != L"--state-dir" || !wideArgv[i + 1] ||
+            std::wstring_view(wideArgv[i + 1]).starts_with(L"--")) {
+          o.parseError = "--state-dir: could not read the directory argument from Windows";
+          return o;
+        }
+        o.stateDir = utf8StateDir(wideArgv[i + 1]);
+        if (o.stateDir.empty()) {
+          o.parseError = "--state-dir: expected a nonempty UTF-16 directory path";
+          return o;
+        }
+      }
+#endif
+      ++i;
     } else if (std::strcmp(argv[i], "--dump-field") == 0 && i + 1 < argc) {
       o.dumpFieldPath = argv[++i];
     } else if (std::strcmp(argv[i], "--dump-3d") == 0 && i + 1 < argc) {

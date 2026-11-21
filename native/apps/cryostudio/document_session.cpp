@@ -3,12 +3,62 @@
 // ============================================================================================
 #include "document_session.hpp"
 
-#include <filesystem>
+#include <algorithm>
+#include <cstdlib>
+#include <exception>
+#include <fstream>
 #include <utility>
+
+#include <nlohmann/json.hpp>
+
+#include "cryo/app/project_file_io.hpp"
+
+#ifdef _WIN32
+#include <windows.h>
+#ifdef DocumentEvent
+#undef DocumentEvent
+#endif
+#endif
 
 namespace cryostudio {
 
 namespace {
+
+constexpr std::size_t kRecentFileLimit = 10;
+
+std::filesystem::path pathFromUtf8(const std::string& path) {
+  return std::filesystem::path(std::u8string(path.begin(), path.end()));
+}
+
+std::string pathToUtf8(const std::filesystem::path& path) {
+  const auto utf8 = path.u8string();
+  return std::string(utf8.begin(), utf8.end());
+}
+
+std::optional<std::string> normalizedRecentPath(const std::string& value) {
+  if (value.find('\0') != std::string::npos) return std::nullopt;
+  try {
+    const auto native = pathFromUtf8(value);
+    if (native.is_absolute()) return pathToUtf8(native.lexically_normal().make_preferred());
+  } catch (const std::filesystem::filesystem_error&) {
+    // A malformed stored path cannot block opening the application.
+  }
+  return std::nullopt;
+}
+
+bool sameRecentPath(const std::string& first, const std::string& second) {
+#ifdef _WIN32
+  const auto firstPath = pathFromUtf8(first);
+  const auto secondPath = pathFromUtf8(second);
+  return CompareStringOrdinal(firstPath.c_str(), -1, secondPath.c_str(), -1, TRUE) == CSTR_EQUAL;
+#else
+  return first == second;
+#endif
+}
+
+void eraseRecentPath(std::vector<std::string>& paths, const std::string& path) {
+  std::erase_if(paths, [&](const std::string& entry) { return sameRecentPath(entry, path); });
+}
 
 std::optional<std::string> currentPathOf(const DocumentPorts& ports) {
   return ports.currentPath ? ports.currentPath() : std::nullopt;
@@ -19,6 +69,94 @@ void report(const DocumentPorts& ports, const std::string& error, const char* fa
 }
 
 }  // namespace
+
+std::filesystem::path resolveStateDirectory(const std::string& overridePath, bool frameLimited) {
+  if (!overridePath.empty()) return pathFromUtf8(overridePath);
+  if (frameLimited) return {};
+#ifdef _WIN32
+  if (const wchar_t* appdata = _wgetenv(L"APPDATA"); appdata && *appdata) {
+    return std::filesystem::path(appdata) / "CryoStudio";
+  }
+#else
+  if (const char* xdg = std::getenv("XDG_STATE_HOME"); xdg && *xdg) {
+    return std::filesystem::path(xdg) / "CryoStudio";
+  }
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    return std::filesystem::path(home) / ".local" / "state" / "CryoStudio";
+  }
+#endif
+  return {};
+}
+
+void RecentFiles::load(const std::filesystem::path& stateDirectory) {
+  paths_.clear();
+  file_.clear();
+  if (stateDirectory.empty()) return;
+  file_ = stateDirectory / "recent.json";
+  std::ifstream input(file_, std::ios::binary);
+  if (!input) return;
+  const auto saved = nlohmann::json::parse(input, nullptr, false);
+  if (!saved.is_array()) return;
+
+  for (const auto& item : saved) {
+    if (!item.is_string()) continue;
+    auto normalized = normalizedRecentPath(item.get_ref<const std::string&>());
+    if (normalized && std::ranges::none_of(paths_, [&](const std::string& entry) {
+          return sameRecentPath(entry, *normalized);
+        })) {
+      paths_.push_back(std::move(*normalized));
+      if (paths_.size() == kRecentFileLimit) break;
+    }
+  }
+}
+
+bool RecentFiles::record(const std::string& path, std::string& error) {
+  error.clear();
+  if (file_.empty()) return true;
+  try {
+    auto normalized = normalizedRecentPath(path);
+    if (!normalized) {
+      error = "expected a valid absolute document path";
+      return false;
+    }
+    // Validate before changing the list, so one unrepresentable path cannot poison later writes.
+    (void)nlohmann::json(*normalized).dump();
+    eraseRecentPath(paths_, *normalized);
+    paths_.insert(paths_.begin(), std::move(*normalized));
+    if (paths_.size() > kRecentFileLimit) paths_.pop_back();
+    return persist(error);
+  } catch (const std::exception& exception) {
+    error = exception.what();
+    return false;
+  }
+}
+
+bool RecentFiles::removeMissing(const std::string& path, std::string& error) {
+  error.clear();
+  if (paths_.empty()) return true;
+  try {
+    std::error_code statusError;
+    if (std::filesystem::status(pathFromUtf8(path), statusError).type() !=
+        std::filesystem::file_type::not_found) return true;
+    const auto before = paths_.size();
+    eraseRecentPath(paths_, path);
+    return paths_.size() == before || persist(error);
+  } catch (const std::exception& exception) {
+    error = exception.what();
+    return false;
+  }
+}
+
+bool RecentFiles::persist(std::string& error) const {
+  std::error_code directoryError;
+  std::filesystem::create_directories(file_.parent_path(), directoryError);
+  if (directoryError) {
+    error = directoryError.message();
+    return false;
+  }
+  const auto bytes = nlohmann::json(paths_).dump(2);
+  return cryo::app::writeProjectFileAtomic(pathToUtf8(file_), bytes + '\n', error);
+}
 
 bool DocumentSession::request(PendingAction action, std::string argument) {
   if (pending_.has_value()) return false;
@@ -130,10 +268,9 @@ std::optional<DocumentEventKind> documentEventKind(PendingAction action) {
 
 std::string documentDisplayName(const std::optional<std::string>& path) {
   if (!path.has_value() || path->empty()) return "Untitled";
-  const std::filesystem::path native(std::u8string(path->begin(), path->end()));
-  const std::u8string name = native.filename().u8string();
+  const std::string name = pathToUtf8(pathFromUtf8(*path).filename());
   if (name.empty()) return "Untitled";
-  return std::string(name.begin(), name.end());
+  return name;
 }
 
 std::string formatWindowTitle(const std::optional<std::string>& documentPath, bool modified,

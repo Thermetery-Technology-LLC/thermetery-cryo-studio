@@ -4,6 +4,11 @@
 #include <cstdio>
 #include <optional>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#endif
+
 #include "cli_options.hpp"
 #include "crash_handler.hpp"
 #include "headless_runner.hpp"
@@ -12,7 +17,14 @@
 int main(int argc, char** argv) {
   // First thing, before any thread exists: crash reports land in %APPDATA%\CryoStudio\crashes.
   cryostudio::crash::installCrashHandler("cryostudio crashlog build " __DATE__ " " __TIME__);
+#ifdef _WIN32
+  int wideArgc = 0;
+  wchar_t** wideArgv = CommandLineToArgvW(GetCommandLineW(), &wideArgc);
+  const cryostudio::Options opts = cryostudio::parseArgs(argc, argv, wideArgv ? wideArgc : -1, wideArgv);
+  if (wideArgv) LocalFree(wideArgv);
+#else
   const cryostudio::Options opts = cryostudio::parseArgs(argc, argv);
+#endif
   if (!opts.parseError.empty()) {
     std::fprintf(stderr, "%s\n", opts.parseError.c_str());
     return 2;

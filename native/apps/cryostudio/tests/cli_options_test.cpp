@@ -19,11 +19,21 @@ void check(bool condition, const char* message) {
   ++failures;
 }
 
-cryostudio::Options parse(std::initializer_list<std::string> args) {
+cryostudio::Options parse(std::initializer_list<std::string> args
+#ifdef _WIN32
+                          , std::initializer_list<const wchar_t*> wideArgs = {}
+#endif
+) {
   std::vector<std::string> storage(args);
   std::vector<char*> argv;
   argv.reserve(storage.size());
   for (std::string& arg : storage) argv.push_back(arg.data());
+#ifdef _WIN32
+  if (wideArgs.size()) {
+    return cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data(),
+                                 static_cast<int>(wideArgs.size()), wideArgs.begin());
+  }
+#endif
   return cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
 }
 
@@ -33,6 +43,7 @@ int main() {
   {
     const cryostudio::Options o = parse({"cryostudio"});
     check(!o.frameLimited && o.frames == 0, "default frame mode");
+    check(o.stateDir.empty(), "default state directory has no override");
     check(o.camAz == 35.0 && o.camEl == 33.0, "default camera");
     check(o.plateBackend.empty() && o.view3d == 0, "default plate options");
     check(o.cpuThreads == 0 && o.parseError.empty(), "CPU solver width defaults to auto");
@@ -180,6 +191,35 @@ int main() {
       check(!o.parseError.empty(), "--simulate-close-at rejects a malformed frame count");
     }
   }
+
+  {
+    const auto override = parse({"cryostudio", "--frames", "2", "--state-dir", "state folder"});
+    check(override.parseError.empty() && override.stateDir == "state folder" &&
+              override.frameLimited && override.frames == 2,
+          "state-dir preserves a quoted path and works with frame-limited mode");
+    check(!parse({"cryostudio", "--state-dir"}).parseError.empty() &&
+              !parse({"cryostudio", "--state-dir", ""}).parseError.empty() &&
+              !parse({"cryostudio", "--state-dir", "--frames", "2"}).parseError.empty(),
+          "state-dir requires a nonempty path argument");
+  }
+#ifdef _WIN32
+  {
+    const auto wide = parse({"cryostudio", "--state-dir", "? folder", "--open", "design.json"},
+                            {L"cryostudio", L"--state-dir", L"\u00c9 folder", L"--open", L"ignored"});
+    check(wide.parseError.empty() && wide.stateDir == "\xc3\x89 folder" &&
+              wide.openPath == "design.json",
+          "only the state-dir operand uses the aligned UTF-16 argument");
+    const auto mismatch = parse({"cryostudio", "--state-dir", "folder"},
+                                {L"cryostudio", L"--open", L"other"});
+    check(!mismatch.parseError.empty(), "state-dir rejects a mismatched wide flag");
+    const auto shortWide = parse({"cryostudio", "--state-dir", "folder"}, {L"cryostudio"});
+    check(!shortWide.parseError.empty(), "state-dir rejects a mismatched wide argument count");
+    const wchar_t unpairedSurrogate[] = {static_cast<wchar_t>(0xd800), L'\0'};
+    const auto invalid = parse({"cryostudio", "--state-dir", "folder"},
+                               {L"cryostudio", L"--state-dir", unpairedSurrogate});
+    check(!invalid.parseError.empty(), "state-dir rejects invalid UTF-16");
+  }
+#endif
 
   {
     const auto surface = parse({"cryostudio", "--surface-smoke"});

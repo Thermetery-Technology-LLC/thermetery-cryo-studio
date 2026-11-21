@@ -24,10 +24,11 @@
 // registers its sweep cancel and sidecar handlers, 2F resets its Plate Lab UI fields, 1C may
 // register too.
 //
-// 1A.3 adds the recent list here and 1A.4 the autosave scheduler, writer, recovery scan and lock.
+// The shell also owns a list of recently opened and saved paths, persisted separately from designs.
 // ============================================================================================
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -41,6 +42,25 @@
 #endif
 
 namespace cryostudio {
+
+/// Resolve the window session's state root. A frame-limited run needs an explicit override.
+std::filesystem::path resolveStateDirectory(const std::string& overridePath, bool frameLimited);
+
+/// The ten newest interactive document paths. An empty state directory disables the list.
+class RecentFiles {
+ public:
+  void load(const std::filesystem::path& stateDirectory);
+  const std::vector<std::string>& paths() const { return paths_; }
+  bool record(const std::string& path, std::string& error);
+  /// Forget a case-matched entry only when its target is confirmed missing.
+  bool removeMissing(const std::string& path, std::string& error);
+
+ private:
+  bool persist(std::string& error) const;
+
+  std::filesystem::path file_;
+  std::vector<std::string> paths_;
+};
 
 /// A deferred document action. Close covers the window's X, Alt+F4 and File > Exit.
 enum class PendingAction { Close, Open, OpenRecent, New, LoadDemo, Recover };
