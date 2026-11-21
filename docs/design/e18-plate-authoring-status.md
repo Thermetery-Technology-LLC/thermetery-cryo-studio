@@ -924,5 +924,11 @@ executables. The baseline worktree and build metadata are unchanged. Logs are in
   `0.12499999999999996`, and both point lookup and parallel probe routing pick the lower
   child. This arithmetic check is separate from the origin-centered integration fixture.
 
-Full candidate ctest and combined integration gates remain pending. No golden or expected
-result files changed. The 2C.5 battery and timing remain separate.
+PR #102 remains IN REVIEW. Combined Windows verification at local commit `b919cb22`
+incorporates the reviewed heads of PRs #100–#103. The Release build succeeds, and
+`ctest --test-dir build/dev-w64devkit-full --output-on-failure` records 260 passed,
+17 GPU skips and one failure, `gpu::window_lifecycle`, in 388.42 seconds (exit 8).
+Vulkan sees no physical device; Windows reports RTX 5080 error 43. This is a combined
+run, not a standalone full-battery claim for this branch. GPU/window and POSIX
+verification remain pending. The local evidence is in `e17-e18-evidence/combined-ctest.log`.
+No golden or expected result files changed. The 2C.5 battery and timing remain separate.
