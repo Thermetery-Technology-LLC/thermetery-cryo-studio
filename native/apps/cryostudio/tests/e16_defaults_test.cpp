@@ -69,7 +69,12 @@ int main(int argc,char** argv) {
       if(result.adaptive)std::cout<<" cells="<<result.adaptive->cells.size()<<" levels="<<result.adaptive->levels.size()<<
           " resolution="<<static_cast<int>(result.adaptive->resolution)<<" reason="<<result.adaptive->resolutionReason;
       if(result.error)std::cout<<" error="<<*result.error;
-      for(const auto& warning:result.warnings)std::cout<<" warning="<<warning.code<<" message=["<<warning.message<<"]";
+      for(const auto& warning:result.warnings) {
+        std::cout<<" warning="<<warning.code<<" message=["<<warning.message<<"]";
+        // E18 2C.3b: the default Waterblock's walls cross fine surface leaves even where
+        // a probe midpoint is in a coarse interior leaf. An override is its own trial.
+        if(id=="waterblock" && argc<=2 && warning.code.rfind("THIN_FEATURE_",0)==0)valid=false;
+      }
     }
 #ifdef _WIN32
     PROCESS_MEMORY_COUNTERS_EX memory{};memory.cb=sizeof(memory);
