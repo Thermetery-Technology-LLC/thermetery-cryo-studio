@@ -34,7 +34,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | --- | --- | --- | --- | --- |
 | 2B.1 | α · Port frame fix, both engines | [O] | MERGED (PR #89) | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
 | 2B.2 | α · Ports follow the plate | [O] | MERGED (PR #96) | 2026-11-17: `carryPortsWithDatum` in `loadmap` (ports shift with the plate bbox minimum on all three axes) called beside `carrySideLoadsWithDatum` in `storeSourceBodies` and `AppState::setMeshImport`; the carry trigger table comment in `loadmap.hpp`; a load-face change on a live import clears both ports with `geometryImportNotice`, undo restores them. Acceptance test 6(b) and 6(c) pass in `app::app_state` (negative control fails them); native battery 247/247; wincross PASSED. Review fixes (`cd8aa18`): the port sentence is neutral and appended to an existing import notice; legacy-migration carry recorded as a follow-up. Round 2 (`b9499e5`): the sentence is not appended a second time. See the evidence log. |
-| 2B.2b | α · Follow-up E18-FU2: legacy-bindings migration keeps the port notice | [O] | NOT STARTED | — |
+| 2B.2b | α · Follow-up E18-FU2: legacy-bindings migration keeps the port notice | [O] | IN REVIEW | Windows focused regression exits 1 with the baseline importer on the missing notice and 0 with the candidate. See the evidence log. |
 | 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
@@ -881,3 +881,31 @@ Gates re-run on `f06026d`, whose code is unchanged since `db4c0aa`:
 - `wincross.sh`: `wincross compile check PASSED` (log `wincross-20261117-101826.log`).
 
 The commit that records this follow-up is docs-only.
+
+### 2B.2b — Preserve the migration port notice (2026-11-21)
+
+`importStlIntoApp` sets the legacy-bindings migration notice before either call to
+`setMeshImport` can change the load face. `setMeshImport` appends the existing port-clear
+sentence when it clears authored ports. The import still validates and restores the same
+component mapping and load face. This follows [F] ruling 20, which scopes the follow-up to the
+notice. The earlier 2B.2 review proposed changing how geometry and port positions are restored.
+
+`plate_import_test` loads a legacy design with saved ports and a valid source component
+binding. A matching STL filename keeps both ports and displays the migration notice alone.
+A different filename takes the fresh-import path, which clears the ports when applying the
+default load face. Explicit migration restores the saved load face and component binding and
+displays the migration notice followed by the port-clear sentence exactly once.
+
+Windows w64devkit Release verification compiled the candidate test and linked it twice against
+the same eleven static archives built from integration `8904c276`. Commands from the local
+audit workspace:
+
+- `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\e17-e18-evidence\2b2b\verify-regression.ps1`
+  compiled and linked both controls. It recorded the complete commands and results in
+  `e17-e18-evidence/2b2b/regression.log`.
+- `& .\e17-e18-evidence\2b2b\plate_import_baseline.exe` exited 1 with one failure,
+  `migration keeps the port-clear sentence after the migration notice`.
+- `& .\e17-e18-evidence\2b2b\plate_import_candidate.exe` exited 0.
+- `git diff --check` in the step worktree passed.
+
+The full native gate remains to be recorded for the candidate.
