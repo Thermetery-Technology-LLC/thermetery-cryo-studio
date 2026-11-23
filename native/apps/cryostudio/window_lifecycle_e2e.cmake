@@ -6,11 +6,16 @@ endif()
 
 # E17 1A.3: every case below runs with APPDATA, XDG_STATE_HOME and HOME pointing into a scratch
 # folder, so no case can write into the developer's real state folder if the frame-limited rule
-# regresses. The folder has a fixed name and is wiped here, so a failed run leaves nothing behind
-# that the next run does not remove.
-set(_env_root "${CMAKE_CURRENT_BINARY_DIR}/window-env")
+# regresses. The folder name is random per run, so concurrent runs from one build tree do not wipe
+# each other; it is removed at the end, and a failed run leaves only its own folder behind.
+string(RANDOM LENGTH 8 ALPHABET "0123456789abcdef" _env_suffix)
+set(_env_root "${CMAKE_CURRENT_BINARY_DIR}/window-env-${_env_suffix}")
 file(REMOVE_RECURSE "${_env_root}")
 file(MAKE_DIRECTORY "${_env_root}/appdata" "${_env_root}/xdg" "${_env_root}/home")
+# An X11 session may authenticate through ~/.Xauthority; keep it reachable once HOME moves.
+if(NOT DEFINED ENV{XAUTHORITY} AND EXISTS "$ENV{HOME}/.Xauthority")
+  set(ENV{XAUTHORITY} "$ENV{HOME}/.Xauthority")
+endif()
 set(ENV{APPDATA} "${_env_root}/appdata")
 set(ENV{XDG_STATE_HOME} "${_env_root}/xdg")
 set(ENV{HOME} "${_env_root}/home")

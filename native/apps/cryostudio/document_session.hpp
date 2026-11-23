@@ -149,8 +149,9 @@ class DocumentSession {
   bool request(PendingAction action, std::string argument = {});
   /// Queue Open Recent for `path`, unless its file is gone: then the entry is dropped from
   /// `recent`, the error goes to ports.reportError, nothing is queued, no prompt opens and no
-  /// hook runs. Returns true only when the request was queued.
-  bool requestOpenRecent(const std::string& path, RecentFiles& recent, const DocumentPorts& ports);
+  /// hook runs. Returns true only when the request was queued. `path` is a copy on purpose: the
+  /// caller may hand in a reference into recent.paths(), which this call can erase from.
+  bool requestOpenRecent(std::string path, RecentFiles& recent, const DocumentPorts& ports);
 
   /// True while a request is queued or the prompt is open.
   bool busy() const { return pending_.has_value(); }

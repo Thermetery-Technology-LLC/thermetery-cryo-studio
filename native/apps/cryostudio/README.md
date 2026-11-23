@@ -52,8 +52,9 @@ uses native Win32 dialogs; saving preserves document sections that the app does 
 Selecting one uses the same unsaved-changes prompt as **Open**. Cryo Studio stores the list in
 `recent.json` under `%APPDATA%\CryoStudio` on Windows, or `$XDG_STATE_HOME/CryoStudio` on Linux
 with `$HOME/.local/state/CryoStudio` as the fallback (a relative `XDG_STATE_HOME` or `HOME` is
-ignored). A selected entry whose file is gone is reported and dropped without the prompt. Pass `--state-dir <dir>` to use a different
-folder. Window smoke tests using `--frames` access the list only when given `--state-dir`.
+ignored). A selected entry whose file is gone is reported and dropped without the prompt. Pass
+`--state-dir <dir>` to use a different folder. Window smoke tests using `--frames` access the list
+only when given `--state-dir`.
 
 Window startup accepts at most one source: `--open <design.json>`, `--load-demo <id>`,
 `--demo-run <id>`, or `--plate-demo <design.json>`. `--demo-run` and `--plate-demo` also submit

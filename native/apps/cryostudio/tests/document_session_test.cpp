@@ -630,6 +630,13 @@ void damagedRecentFiles(const std::filesystem::path& root) {
     std::ofstream(state / "recent.json", std::ios::binary) << "[\"" << utf8(first) << "\",\"\xc0\xaf\"]";
     recent.load(state);
     check(recent.paths() == std::vector<std::string>{utf8(first)}, "an overlong UTF-8 entry is dropped");
+    // A genuine U+FFFD in a valid UTF-8 file is a real path character and survives a round trip.
+    const std::string withReplacement = utf8(root) + "/odd-\xEF\xBF\xBD.json";
+    std::ofstream(state / "recent.json", std::ios::binary)
+        << nlohmann::json::array({withReplacement}).dump();
+    recent.load(state);
+    check(recent.paths() == std::vector<std::string>{withReplacement},
+          "a genuine U+FFFD in valid UTF-8 is kept, not dropped as repair debris");
   }
 
   {  // an unparseable file gives an empty list, and the next record replaces it
@@ -734,6 +741,33 @@ void staleEntryBeforePrompt(const std::filesystem::path& root) {
   RecentFiles reloaded;
   reloaded.load(state);
   check(reloaded.paths() == recent.paths(), "dropping a stale entry is persisted");
+
+  // The window menu used to hand in a reference into recent.paths(). A stale entry that is not
+  // the last row must be dropped without reading the vector it erases from (ASan container-overflow
+  // when this was a const reference and the caller kept iterating).
+  {
+    const auto goneA = root / "gone-a.json";
+    const auto goneB = root / "gone-b.json";
+    RecentFiles aliased;
+    aliased.load(root / "alias-state");
+    check(aliased.record(utf8(alive), error) && aliased.record(utf8(goneB), error) &&
+              aliased.record(utf8(goneA), error),
+          "record alias fixture");
+    check(aliased.paths().front() == utf8(goneA), "the stale entry is the first row");
+    std::vector<std::string> aliasReports;
+    auto aliasPorts = shell.ports();
+    aliasPorts.reportError = [&](const std::string& text) { aliasReports.push_back(text); };
+    check(!session.requestOpenRecent(aliased.paths()[0], aliased, aliasPorts),
+          "a stale entry passed by reference into the list is not queued");
+    check(aliased.paths() == std::vector<std::string>{utf8(goneB), utf8(alive)} &&
+              aliasReports.size() == 1 && aliasReports[0].find("gone-a.json") != std::string::npos &&
+              !session.busy(),
+          "dropping the aliased first row leaves the other rows intact and names the right file");
+    std::string removeError;
+    check(aliased.removeMissing(aliased.paths()[0], removeError) &&
+              aliased.paths() == std::vector<std::string>{utf8(alive)},
+          "removeMissing given a reference into the list erases that entry only");
+  }
 
   // A live entry still goes through the prompt and the hooks, in order.
   check(session.requestOpenRecent(utf8(alive), recent, ports), "a live entry is queued");

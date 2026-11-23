@@ -60,7 +60,9 @@ bool sameRecentPath(const std::string& first, const std::string& second) {
 #endif
 }
 
-void eraseRecentPath(std::vector<std::string>& paths, const std::string& path) {
+// `path` is taken by value: callers may pass a reference into `paths` itself, and erase_if moves
+// the elements the predicate compares against.
+void eraseRecentPath(std::vector<std::string>& paths, std::string path) {
   std::erase_if(paths, [&](const std::string& entry) { return sameRecentPath(entry, path); });
 }
 
@@ -172,13 +174,16 @@ void RecentFiles::load(const std::filesystem::path& stateDirectory) {
       keepFile_ = true;
       return;
     }
-    const auto saved = nlohmann::json::parse(replaceInvalidUtf8(bytes), nullptr, false);
+    const std::string cleaned = replaceInvalidUtf8(bytes);
+    const bool repaired = cleaned != bytes;
+    const auto saved = nlohmann::json::parse(cleaned, nullptr, false);
     if (!saved.is_array()) return;
 
     for (const auto& item : saved) {
       if (!item.is_string()) continue;
       const auto& text = item.get_ref<const std::string&>();
-      if (text.find(kReplacementChar) != std::string::npos) continue;
+      // Only a repaired file loses its U+FFFD entries; a genuine U+FFFD in valid UTF-8 round-trips.
+      if (repaired && text.find(kReplacementChar) != std::string::npos) continue;
       auto normalized = normalizedRecentPath(text);
       if (normalized && std::ranges::none_of(paths_, [&](const std::string& entry) {
             return sameRecentPath(entry, *normalized);
@@ -268,7 +273,7 @@ bool RecentFiles::persist(std::string& error) const {
   return cryo::app::writeProjectFileAtomic(pathToUtf8(file_), bytes + '\n', error);
 }
 
-bool DocumentSession::requestOpenRecent(const std::string& path, RecentFiles& recent,
+bool DocumentSession::requestOpenRecent(std::string path, RecentFiles& recent,
                                         const DocumentPorts& ports) {
   if (pending_.has_value()) return false;
   if (RecentFiles::targetMissing(path)) {

@@ -1912,14 +1912,16 @@ void buildUi(ShellState& st) {
         actions.onLoadDesign();
       if (ImGui::BeginMenu("Open Recent", idle && !st.recentFiles.paths().empty())) {
         int index = 0;
+        // Act after the loop: a stale entry is dropped from the list being iterated.
+        std::optional<std::string> chosen;
         for (const auto& path : st.recentFiles.paths()) {
           ImGui::PushID(index++);
           // Render the path verbatim, including any hashes reserved by ImGui label syntax.
           const ImVec2 textPosition = ImGui::GetCursorScreenPos();
           const ImVec2 textSize = ImGui::CalcTextSize(path.c_str());
           if (ImGui::Selectable("##recentPath", false, ImGuiSelectableFlags_SpanAvailWidth,
-                                 textSize) && actions.onOpenRecent) {
-            actions.onOpenRecent(path);
+                                 textSize) && actions.onOpenRecent && !chosen) {
+            chosen = path;
           }
           if (ImGui::IsItemVisible()) {
             ImGui::GetWindowDrawList()->AddText(textPosition, ImGui::GetColorU32(ImGuiCol_Text),
@@ -1928,6 +1930,7 @@ void buildUi(ShellState& st) {
           ImGui::PopID();
         }
         ImGui::EndMenu();
+        if (chosen) actions.onOpenRecent(*chosen);
       }
       ImGui::Separator();
       if (ImGui::MenuItem("Save", "Ctrl+S", false, idle) && actions.onSaveDesign) actions.onSaveDesign();
