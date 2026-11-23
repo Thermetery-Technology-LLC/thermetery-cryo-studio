@@ -536,10 +536,12 @@ void stateDirectory(const std::filesystem::path& root) {
 #endif
 }
 
+#ifndef _WIN32
 std::string readAll(const std::filesystem::path& file) {
   std::ifstream in(file, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
+#endif
 
 // Ruling 28: reading the list never stops or blocks startup, and a recent.json that is not a
 // regular file is left alone. Negative control: against the old load() body the directory case
