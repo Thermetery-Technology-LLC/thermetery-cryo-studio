@@ -71,17 +71,15 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
     }
   }
   app.importPlateMesh(std::make_shared<cryo::TriangleMesh>(std::move(mesh)), fileName);
-  if (migrateLegacyBindings) {
-    // Either load-face change below can append a port-clear sentence to this notice.
-    app.plate.geometryImportNotice =
-        "Legacy component indices explicitly accepted for migration. Save this project to embed its geometry.";
-  }
   // Only when importPlateMesh itself reset to identity settings above; a design carrying a
   // saved meshImport for this mesh name (e.g. validation/designs/cpu-evap-import.design.json,
   // which stores loadFace -y + hidden frame) keeps its stored loadFace untouched. The STRUCT
   // default MeshImportSettings::loadFace stays NegZ — this is a call-site override, not a
   // change to the absent/identity value.
-  if (!keepSettings) {
+  // E18 2B.2b ([F] ruling 20, E18-FU2): skipped on the legacy migration, which restores the saved
+  // settings below in its place. Through setMeshImport this default would clear the saved ports (a
+  // load-face change on a live import) only for the saved face to come straight back.
+  if (!keepSettings && !migrateLegacyBindings) {
     cryo::app::MeshImportSettings next = app.plate.meshImport;
     next.loadFace = cryo::app::LoadFace::NegY;
     app.setMeshImport(next);
@@ -89,10 +87,21 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
   if (migrateLegacyBindings) {
     // Explicit migration consent, never inferred from a filename.
     app.plate.sourceBodies = savedBodies;
-    app.setMeshImport(savedImport);
+    // E18 2B.2b ([F] ruling 20): restore the saved import settings as loadDesign adopts them
+    // (assign, then re-derive below), not through setMeshImport, which treats them as a user edit.
+    // The saved ports and side-face loads were authored against exactly these settings, so they keep
+    // their saved values: no datum carry for the hidden list importPlateMesh emptied, and no port
+    // clear for a load face that only returns to its saved value. savedImport was sanitised by
+    // loadDesign (every caller loads the design first) and its hidden indices were checked against
+    // the component count above; the revision bump is the one setMeshImport would make.
+    app.plate.meshImport = savedImport;
+    app.markPlateInputChanged();
     for (const auto& body : savedBodies) app.resolveGeometryBinding(body.id);
     app.resolveGeometryBinding("");
     app.refreshSourceBodyGeometry();
+    // Nothing above carries or clears, so this replaces importPlateMesh's legacy notice whole.
+    app.plate.geometryImportNotice =
+        "Legacy component indices explicitly accepted for migration. Save this project to embed its geometry.";
   }
   error.clear();
   return true;
