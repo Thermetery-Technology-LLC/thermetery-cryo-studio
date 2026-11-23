@@ -839,6 +839,16 @@ in 4 mm interior leaves. That follows the rule `t + \epsilon < 2h` with `h` the 
 midpoint; the minimum cell size cannot fix it there, which is why the Adaptive text names a local
 "cell size", not a minimum cell size.
 
+**Correction, 2026-11-23.** Two statements in this entry are wrong about the Waterblock.
+Verification of PR #102 measured every Adaptive thin-feature group on the integration tip at
+`8904c27`: the shipped Waterblock's published pass carries no thin-feature warning. In
+`cryostudio::e16_defaults` the 6 mm walls reported in 4 mm leaves belong to the four pool presets
+(`ln2-pot`, `dry-ice-pot`, `novec-immersion`, `water-vacuum-bath`), whose probes cross a 2 mm leaf
+for 2 mm and a 4 mm leaf for 4 mm, and the 2 mm walls reported at 2 mm belong to
+`thermetery-2hp-404a-14900k`. Read "the waterblock's 6 mm walls in 4 mm leaves" above and below as
+"the pool presets' 6 mm walls". [F] ruling 21 was first written on the wrong statement and was
+amended on 2026-11-23.
+
 Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
 changed). Not built in this step: the headless fixture and e2e (2C.4); the battery timing, the
 `cpu-evap.stl` count, the PLAN-v2 amendment and the release note (2C.5). The manual GUI script
