@@ -48,6 +48,14 @@ The four top-level views are: **Builder**, **Workshop**, **Plate Lab**, and
 **Results**. The window layout persists to `%APPDATA%\CryoStudio\imgui.ini`. File ▸ Open / Save
 uses native Win32 dialogs; saving preserves document sections that the app does not model.
 
+**File ▸ Open Recent** lists the ten most recently opened or saved design files, newest first.
+Selecting one uses the same unsaved-changes prompt as **Open**. Cryo Studio stores the list in
+`recent.json` under `%APPDATA%\CryoStudio` on Windows, or `$XDG_STATE_HOME/CryoStudio` on Linux
+with `$HOME/.local/state/CryoStudio` as the fallback (a relative `XDG_STATE_HOME` or `HOME` is
+ignored). A selected entry whose file is gone is reported and dropped without the prompt. Pass
+`--state-dir <dir>` to use a different folder. Window smoke tests using `--frames` access the list
+only when given `--state-dir`.
+
 Window startup accepts at most one source: `--open <design.json>`, `--load-demo <id>`,
 `--demo-run <id>`, or `--plate-demo <design.json>`. `--demo-run` and `--plate-demo` also submit
 the corresponding solve after engine boot. `--mesh` is the transform-aware STL import modifier
@@ -91,6 +99,7 @@ Vulkan/ImGui window, renders the requested number of frames, and then exits clea
 | Flag | Effect |
 |---|---|
 | `--frames N` | Open the window, render N frames, then exit 0 (render-loop smoke test). |
+| `--state-dir <dir>` | Override the window session's state directory for Open Recent. |
 | `--dump-field <out.bmp>` | Solve, write the colorized 2D mid-z slice as a BMP. |
 | `--dump-3d <out.bmp>` | Solve, write the 3D surface-voxel render as a BMP. |
 | `--cam <az> <el>` | Camera azimuth/elevation (deg) for `--dump-3d` + the interactive default. |

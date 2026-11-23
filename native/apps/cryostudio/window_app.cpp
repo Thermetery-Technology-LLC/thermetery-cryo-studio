@@ -70,7 +70,6 @@
 #include <limits>   // std::numeric_limits (E9/α peak-source attribution)
 #include <ctime>  // std::time/std::strftime — date-stamped default Save filename (UI boundary only)
 #include <fstream>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -149,6 +148,7 @@ struct ShellState {
   // Replace and close requests queue here and resolve on a later frame through the save prompt.
   // The lifecycle hook lists are registered once in runWindowSession (registerShellDocumentHooks).
   cryostudio::DocumentSession session;
+  cryostudio::RecentFiles recentFiles;
   bool closeRequested{false};  ///< the window asked to close this iteration (X, Alt+F4, simulated)
   bool closeApproved{false};   ///< Close ran (clean, saved or Don't Save): leave the main loop
   /// The modified marker shown in the title and top bar, re-evaluated at most every 250 ms
@@ -364,6 +364,13 @@ void showFileError(ShellState& st, std::string error) {
   st.chrome.loadErrorUntil = ImGui::GetTime() + 6.0;
 }
 
+void recordRecentFile(ShellState& st, const std::optional<std::string>& path) {
+  std::string error;
+  if (path && !st.recentFiles.record(*path, error)) {
+    showFileError(st, "Open Recent: cannot save recent.json: " + error);
+  }
+}
+
 // Start a cycle run with the caller's navigation policy. The worker carries the generation token;
 // the shell retains `stay` beside that token so a tab switch while solving cannot rewrite intent.
 bool startCycleRun(ShellState& st, bool stay) {
@@ -556,7 +563,14 @@ cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
       case cryostudio::PendingAction::Open:
       case cryostudio::PendingAction::OpenRecent:
         if (!path.has_value()) return false;
-        return cryostudio::openWindowDesign(st.app, st.document, *path, error);
+        if (cryostudio::openWindowDesign(st.app, st.document, *path, error)) return true;
+        if (request.action == cryostudio::PendingAction::OpenRecent) {
+          std::string recentError;
+          if (!st.recentFiles.removeMissing(*path, recentError)) {
+            error += "\nOpen Recent: cannot save recent.json: " + recentError;
+          }
+        }
+        return false;
       case cryostudio::PendingAction::New:
         st.app.newDesign(cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
         st.document.activeDocumentPath.reset();
@@ -584,7 +598,7 @@ cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
 void registerShellDocumentHooks(ShellState& st) {
   st.session.beforeDocumentReplace.push_back(
       [&st](const cryostudio::DocumentEvent&) { flushWorkshopWrites(st); });
-  st.session.afterDocumentReplaced.push_back([&st](const cryostudio::DocumentEvent&) {
+  st.session.afterDocumentReplaced.push_back([&st](const cryostudio::DocumentEvent& event) {
     st.chrome.loadError.clear();
     // F-3 (review MAJOR): the store is load-authoritative but the SHELL retains transient
     // run/scrub/draft state — clear it and invalidate in-flight completions so design A's march
@@ -596,9 +610,15 @@ void registerShellDocumentHooks(ShellState& st) {
     st.plateViewportCache.lastRenderKey.reset();
     st.app.setView(cryo::app::AppView::Builder);
     st.modifiedRefreshDue = true;
+    if (event.kind == cryostudio::DocumentEventKind::Open ||
+        event.kind == cryostudio::DocumentEventKind::OpenRecent) {
+      recordRecentFile(st, event.newPath);
+    }
   });
-  st.session.afterDocumentSaved.push_back(
-      [&st](const cryostudio::DocumentEvent&) { st.modifiedRefreshDue = true; });
+  st.session.afterDocumentSaved.push_back([&st](const cryostudio::DocumentEvent& event) {
+    st.modifiedRefreshDue = true;
+    recordRecentFile(st, event.newPath);
+  });
 }
 
 // Act on a queued request once no widget is active. Close prints its outcome, which the
@@ -698,7 +718,10 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
   actions.onLoadDesign = [&st]() { requestDocumentAction(st, cryostudio::PendingAction::Open); };
   actions.onNewDesign = [&st]() { requestDocumentAction(st, cryostudio::PendingAction::New); };
   actions.onOpenRecent = [&st](const std::string& path) {
-    requestDocumentAction(st, cryostudio::PendingAction::OpenRecent, path);
+    // A stale entry is reported and dropped here, before the prompt and the before hooks.
+    if (st.session.requestOpenRecent(path, st.recentFiles, makeDocumentPorts(st))) {
+      ImGui::ClearActiveID();
+    }
   };
   actions.onLoadDemo = [&st](const std::string& demoId) {
     requestDocumentAction(st, cryostudio::PendingAction::LoadDemo, demoId);
@@ -1887,9 +1910,28 @@ void buildUi(ShellState& st) {
       if (ImGui::MenuItem("New", "Ctrl+N", false, idle) && actions.onNewDesign) actions.onNewDesign();
       if (ImGui::MenuItem("Open...", "Ctrl+O", false, idle) && actions.onLoadDesign)
         actions.onLoadDesign();
-      // Open Recent slot: 1A.3 fills this submenu from recent.json (10 entries, newest first)
-      // through actions.onOpenRecent. Disabled until then.
-      if (ImGui::BeginMenu("Open Recent", false)) ImGui::EndMenu();
+      if (ImGui::BeginMenu("Open Recent", idle && !st.recentFiles.paths().empty())) {
+        int index = 0;
+        // Act after the loop: a stale entry is dropped from the list being iterated.
+        std::optional<std::string> chosen;
+        for (const auto& path : st.recentFiles.paths()) {
+          ImGui::PushID(index++);
+          // Render the path verbatim, including any hashes reserved by ImGui label syntax.
+          const ImVec2 textPosition = ImGui::GetCursorScreenPos();
+          const ImVec2 textSize = ImGui::CalcTextSize(path.c_str());
+          if (ImGui::Selectable("##recentPath", false, ImGuiSelectableFlags_SpanAvailWidth,
+                                 textSize) && actions.onOpenRecent && !chosen) {
+            chosen = path;
+          }
+          if (ImGui::IsItemVisible()) {
+            ImGui::GetWindowDrawList()->AddText(textPosition, ImGui::GetColorU32(ImGuiCol_Text),
+                                                path.c_str());
+          }
+          ImGui::PopID();
+        }
+        ImGui::EndMenu();
+        if (chosen) actions.onOpenRecent(*chosen);
+      }
       ImGui::Separator();
       if (ImGui::MenuItem("Save", "Ctrl+S", false, idle) && actions.onSaveDesign) actions.onSaveDesign();
       if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, idle) && actions.onSaveDesignAs)
@@ -2145,6 +2187,7 @@ int runWindowSession(const Options& opts) {
   ShellState app;
   ShellSessionLifetime shellLifetime{app, gpu->device()};
   app.cpuThreads = opts.cpuThreads;
+  app.recentFiles.load(cryostudio::resolveStateDirectory(opts.stateDir, opts.frameLimited));
   // E17 1A.2: the shell's lifecycle hooks go first in each list; later specs append theirs.
   registerShellDocumentHooks(app);
   // The interactive shell honors --plate-backend gpu (and the Plate Lab's session toggle):
@@ -2212,6 +2255,7 @@ int runWindowSession(const Options& opts) {
     return 1;
   }
   app.document.activeDocumentPath=staged.activeDocumentPath;
+  recordRecentFile(app, staged.activeDocumentPath);
   app.asyncController.stageStartupRun(staged.startupRun);
   for (const std::string& notice : staged.notices) std::printf("%s\n", notice.c_str());
   // E17 1A.2: startup staging is not a hook path. The modified state at launch is whatever the

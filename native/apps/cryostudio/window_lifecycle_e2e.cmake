@@ -4,6 +4,22 @@ if(NOT DEFINED EXE OR NOT DEFINED OPEN_DESIGN OR NOT DEFINED OPEN_MESH)
   message(FATAL_ERROR "EXE, OPEN_DESIGN, and OPEN_MESH are required")
 endif()
 
+# E17 1A.3: every case below runs with APPDATA, XDG_STATE_HOME and HOME pointing into a scratch
+# folder, so no case can write into the developer's real state folder if the frame-limited rule
+# regresses. The folder name is random per run, so concurrent runs from one build tree do not wipe
+# each other; it is removed at the end, and a failed run leaves only its own folder behind.
+string(RANDOM LENGTH 8 ALPHABET "0123456789abcdef" _env_suffix)
+set(_env_root "${CMAKE_CURRENT_BINARY_DIR}/window-env-${_env_suffix}")
+file(REMOVE_RECURSE "${_env_root}")
+file(MAKE_DIRECTORY "${_env_root}/appdata" "${_env_root}/xdg" "${_env_root}/home")
+# An X11 session may authenticate through ~/.Xauthority; keep it reachable once HOME moves.
+if(NOT DEFINED ENV{XAUTHORITY} AND EXISTS "$ENV{HOME}/.Xauthority")
+  set(ENV{XAUTHORITY} "$ENV{HOME}/.Xauthority")
+endif()
+set(ENV{APPDATA} "${_env_root}/appdata")
+set(ENV{XDG_STATE_HOME} "${_env_root}/xdg")
+set(ENV{HOME} "${_env_root}/home")
+
 function(run_window_case name expected_stdout expected_stderr)
   execute_process(
     COMMAND "${EXE}" ${ARGN}
@@ -114,3 +130,32 @@ run_window_close_case(close_clean
                       "close: clean exit;shutdown clean"
                       "close: unsaved prompt;rendered 8 frames"
                       --open "${OPEN_DESIGN}" --frames 8 --simulate-close-at 2)
+
+# E17 1A.3: staged Open records a path only when the frame-limited run opts into session state.
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef _recent_id)
+set(_recent_root "${CMAKE_CURRENT_BINARY_DIR}/window-recent-${_recent_id}")
+set(_recent_override "${_recent_root}/récent 状態")
+if(EXISTS "${_recent_root}")
+  message(FATAL_ERROR "Recent state fixture path already exists: ${_recent_root}")
+endif()
+run_window_case(open_without_recent_state "open: staged" ""
+                --open "${OPEN_DESIGN}" --frames 2)
+run_window_case(open_with_recent_state "open: staged" ""
+                --state-dir "${_recent_override}" --open "${OPEN_DESIGN}" --frames 2)
+file(READ "${_recent_override}/recent.json" _recent_json)
+string(JSON _recent_count LENGTH "${_recent_json}")
+string(JSON _recent_path GET "${_recent_json}" 0)
+file(TO_CMAKE_PATH "${_recent_path}" _recent_path)
+cmake_path(NORMAL_PATH OPEN_DESIGN OUTPUT_VARIABLE _recent_expected)
+if(NOT _recent_count EQUAL 1 OR NOT "${_recent_path}" STREQUAL "${_recent_expected}")
+  message(FATAL_ERROR "Staged Open did not record its path in the state override: ${_recent_json}")
+endif()
+file(REMOVE_RECURSE "${_recent_root}")
+# No case, frame-limited without --state-dir, may have created a state folder at any default.
+foreach(_ambient "${_env_root}/appdata/CryoStudio" "${_env_root}/xdg/CryoStudio"
+                 "${_env_root}/home/.local/state/CryoStudio" "${_env_root}/home/CryoStudio")
+  if(EXISTS "${_ambient}")
+    message(FATAL_ERROR "A frame-limited run wrote to ambient recent state: ${_ambient}")
+  endif()
+endforeach()
+file(REMOVE_RECURSE "${_env_root}")

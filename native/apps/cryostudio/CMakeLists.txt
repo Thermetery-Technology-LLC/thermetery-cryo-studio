@@ -651,13 +651,13 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::window_startup" COMMAND cryostudio_window_startup_test)
   set_tests_properties("cryostudio::window_startup" PROPERTIES LABELS "cpu;app")
 
-  # E17 1A.2: the ImGui-free document policy — deferred actions, the save prompt, the three
-  # lifecycle hook lists and the window title (spec 1A tests 6 and 7).
+  # E17 1A.2–3: ImGui-free document policy and recent files (spec 1A tests 6 and 7).
   add_executable(cryostudio_document_session_test
     tests/document_session_test.cpp
     document_session.cpp)
   target_include_directories(cryostudio_document_session_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_document_session_test PRIVATE cryo_app nlohmann_json)
   cryo_target_warnings(cryostudio_document_session_test)
   cryo_fp_strict(cryostudio_document_session_test)
   add_test(NAME "cryostudio::document_session" COMMAND cryostudio_document_session_test)

@@ -24,10 +24,11 @@
 // registers its sweep cancel and sidecar handlers, 2F resets its Plate Lab UI fields, 1C may
 // register too.
 //
-// 1A.3 adds the recent list here and 1A.4 the autosave scheduler, writer, recovery scan and lock.
+// The shell also owns a list of recently opened and saved paths, persisted separately from designs.
 // ============================================================================================
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -41,6 +42,38 @@
 #endif
 
 namespace cryostudio {
+
+/// Resolve the window session's state root. A frame-limited run needs an explicit override.
+/// Empty means disabled. Creates nothing; an override is returned as given. Off Windows the
+/// default is an absolute $XDG_STATE_HOME/CryoStudio, else an absolute $HOME/.local/state/CryoStudio
+/// (a relative value of either variable is ignored). 1A.4's autosave folder, lock and recovery
+/// scan live under this folder.
+std::filesystem::path resolveStateDirectory(const std::string& overridePath, bool frameLimited);
+
+/// The ten newest interactive document paths. An empty state directory disables the list.
+/// recent.json is a bare JSON array of absolute UTF-8 paths, newest first. Reading it never
+/// throws and never blocks: only a regular file is opened, a partly valid list keeps its valid
+/// entries, and an unparseable file gives an empty list that the next record replaces. recent.json
+/// is written only when the path is absent or a regular file; a directory, FIFO or other object
+/// there is left alone and the list lives in memory for the session.
+class RecentFiles {
+ public:
+  void load(const std::filesystem::path& stateDirectory);
+  const std::vector<std::string>& paths() const { return paths_; }
+  bool record(const std::string& path, std::string& error);
+  /// Forget a case-matched entry only when its target is confirmed missing.
+  bool removeMissing(const std::string& path, std::string& error);
+  /// True only when a status check confirms `path` is absent (not on a permission error).
+  static bool targetMissing(const std::string& path);
+
+ private:
+  bool persist(std::string& error) const;
+
+  std::filesystem::path file_;
+  std::vector<std::string> paths_;
+  // load() found recent.json unreadable (or not a regular file): never replace it this session.
+  bool keepFile_{false};
+};
 
 /// A deferred document action. Close covers the window's X, Alt+F4 and File > Exit.
 enum class PendingAction { Close, Open, OpenRecent, New, LoadDemo, Recover };
@@ -114,6 +147,11 @@ class DocumentSession {
   /// Queue an action. Returns false, and changes nothing, while another request is pending or
   /// the prompt is open.
   bool request(PendingAction action, std::string argument = {});
+  /// Queue Open Recent for `path`, unless its file is gone: then the entry is dropped from
+  /// `recent`, the error goes to ports.reportError, nothing is queued, no prompt opens and no
+  /// hook runs. Returns true only when the request was queued. `path` is a copy on purpose: the
+  /// caller may hand in a reference into recent.paths(), which this call can erase from.
+  bool requestOpenRecent(std::string path, RecentFiles& recent, const DocumentPorts& ports);
 
   /// True while a request is queued or the prompt is open.
   bool busy() const { return pending_.has_value(); }

@@ -19,6 +19,7 @@ struct Options {
   int cpuThreads{0};          ///< --cpu-threads 0..256; 0 selects automatic CPU solver width.
   bool frameLimited{false};   ///< --frames was supplied (windowed render-loop verification).
   int frames{0};              ///< --frames N, clamped to non-negative.
+  std::string stateDir;       ///< --state-dir <dir>, UTF-8 window-session override.
   std::string dumpFieldPath;  ///< --dump-field <bmp>
   std::string dump3dPath;     ///< --dump-3d <bmp>
   std::string openPath;       ///< --open <design.json>
@@ -83,7 +84,14 @@ struct Options {
 /// for backward compatibility, except --cpu-threads, whose operand is required and must be an
 /// integer in [0, 256] (parseError on failure), and --simulate-close-at, whose operand is
 /// required, must be an integer >= 0 and needs --frames somewhere on the line (parseError on
-/// failure). An invalid --plate-backend exits 2, matching the historical command-line behavior.
+/// failure). --state-dir requires a path. An invalid --plate-backend exits 2, matching the
+/// historical command-line behavior.
 Options parseArgs(int argc, char** argv);
+#ifdef _WIN32
+/// Read only --state-dir's operand from the wide argv supplied by the process entry point.
+Options parseArgs(int argc, char** argv, int wideArgc, const wchar_t* const* wideArgv);
+/// Tokenize the process command line before encoding arguments for the legacy narrow flags.
+Options parseWindowsCommandLine(const wchar_t* commandLine);
+#endif
 
 }  // namespace cryostudio
