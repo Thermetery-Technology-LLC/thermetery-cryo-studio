@@ -21,7 +21,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | --- | --- | --- | --- | --- |
 | 1A.1 | α · Document key and newDesign in AppState | [S] | MERGED (PR #90) | `app::document_revision` passes (tests 1, 2 and 3 plus 22 mutation rows, each `documentDirty() == (serializeDesign() != baseline bytes)`); native battery 243 of 244 pass, `plate::adaptive_channels` the one baseline exception; wincross passes. `gates:web` not run (no web file changed). |
 | 1A.2 | α · Prompt, title, New, Save As, Exit, demo, lifecycle hooks | [O] | MERGED (PR #91) | `cryostudio::document_session` (tests 6 and 7 without the recent-list and autosave parts), `cryostudio::window_startup` (4), `cryostudio::window_staging` (5), `cryostudio::cli_options` and the two close cases of `gpu::window_lifecycle` (9) pass; native gate 247 of 247; wincross PASSED (re-run after the review fixes in `4b1912c`). Recovery case of 9, recent list and autosave are 1A.3 and 1A.4. |
-| 1A.3 | α · Recent files and state dir | [S] | IN REVIEW | PR #103 plus the verification-fix commits on `agent/e17/1a.3-recent-files`. Linux (dev-linux-gcc, this machine): native gate PASSED, 249 of 249; `wincross.sh` PASSED; `cryostudio::document_session`, `cryostudio::cli_options` and `gpu::window_lifecycle` pass, with new cases for a directory and a FIFO at `recent.json`, a partly valid list, an unparseable file, a relative `XDG_STATE_HOME` or `HOME`, an ASCII case twin and a stale entry. Negative control: the directory case fails and the FIFO case hangs (killed by `alarm`) against the old `load()`. Windows evidence is the other session's (w64devkit GCC 16.1, RTX 5080 driver 621.01): standalone parser and session tests, and `gpu::window_lifecycle` passing after `066f1ea`. The `_WIN32` branches compile under wincross only. Accepted deviations: `main.cpp` builds the Windows argument list with `CommandLineToArgvW` (ruling 29), and the README Open Recent and `--state-dir` text moved forward from 1A.6. `gates:web` not run (no web file changed). |
+| 1A.3 | α · Recent files and state dir | [S] | MERGED (PR #103) | PR #103 plus the verification-fix commits on `agent/e17/1a.3-recent-files`. Linux (dev-linux-gcc, this machine): native gate PASSED, 249 of 249; `wincross.sh` PASSED; `cryostudio::document_session`, `cryostudio::cli_options` and `gpu::window_lifecycle` pass, with new cases for a directory and a FIFO at `recent.json`, a partly valid list, an unparseable file, a relative `XDG_STATE_HOME` or `HOME`, an ASCII case twin and a stale entry. Negative control: the directory case fails and the FIFO case hangs (killed by `alarm`) against the old `load()`. Windows evidence is the other session's (w64devkit GCC 16.1, RTX 5080 driver 621.01): standalone parser and session tests, and `gpu::window_lifecycle` passing after `066f1ea`. The `_WIN32` branches compile under wincross only. Accepted deviations: `main.cpp` builds the Windows argument list with `CommandLineToArgvW` (ruling 29), and the README Open Recent and `--state-dir` text moved forward from 1A.6. `gates:web` not run (no web file changed). |
 | 1A.4 | α · Autosave and recovery | [O] | NOT STARTED | — |
 | 1A.5 | α · Web minimum | [S] | NOT STARTED | — |
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
@@ -406,3 +406,33 @@ Two independent reviews of PR #103 (findings kept at `/home/jiachengliu/cryo-bas
 - Accepted deviations. `main.cpp` builds the Windows argument list from `GetCommandLineW` through `parseWindowsCommandLine`, which changes how every Windows flag is tokenized (ruling 29; the spec asked for `_wgetenv` and missed the command line). The README Open Recent and `--state-dir` text was written in 1A.3 although spec 1A assigns the README to 1A.6; 1A.6 extends it with the autosave location.
 - Not executed here: the `_WIN32` branches (`_wgetenv`, `CompareStringOrdinal`, the wide command line, the Windows-only test cases) beyond the wincross compile; the Open Recent submenu and the stale-entry path in a GUI (the policy is unit-tested through `requestOpenRecent`, the deferred-selection fix is shown only by the loop-shape ASan probe, the menu is not driven); the manual walk-through.
 
+### Verification of PRs #100 to #103 on Linux aarch64 (2026-11-23)
+
+The second session (ruling 27) opened PRs #100 to #103 against the integration branch on 2026-11-21
+with Windows evidence. They were verified here on 2026-11-23. This entry covers the E17 pair, #100
+and #103, and the GPU test that failed on Windows; the E18 pair is in the E18 status file.
+
+- Gates on each head as opened (`dc28b3f`, `f06ea52`, `84e05fe`, `066f1ea`): `100% tests passed, 0
+  tests failed out of 249` and `wincross compile check PASSED` on every one. The four merged
+  together: the same two results, and `npm run gates:web` passes (135 files, 2,072 tests, goldens
+  check).
+- Review: one Opus verifier per pull request (two for #103: spec and defects), then a second agent
+  that tried to refute each blocking finding. None of the ten blocking findings was refuted. Full
+  output: `/home/jiachengliu/cryo-baseline/verify-100-103/` on the build machine.
+- #100 (GCC 16 `-Werror=array-bounds` false positive in `window_startup_test.cpp`): test-only, read
+  by [F], merged as opened.
+- #103 (1A.3): sound with fixes. Blocking: `recent.json` as a directory aborted startup (exit 134)
+  and a FIFO hung it. The fixes, rulings 28 and 29, and the gates are in the 1A.3 entry above.
+  Merged after the fix commits; the fix review ran two rounds.
+- `gpu::plate_couple_parity` on Windows (the 0.5 mm self-rerun byte identity that failed there after
+  the driver update): not reproduced here and not caused by the integration branch as far as this
+  machine can show. No GPU, shader or conduction source differs between main at `195252e` and the
+  integration tip; both builds give the same final-temperature hash, trajectory hash and per-solve
+  CG counts on this path; the test passed 52 of 52 runs, some under load. Two weaknesses that
+  predate E17 could produce the Windows result: `GpuBackend::solve` falls back to the CPU for one
+  solve without the test checking `fallbackReason()`, and the readbacks into the staging buffers
+  have no transfer-to-host memory barrier, which a unified-memory machine cannot show. The settling
+  run is listed under "Outstanding for the owner" in the E17 kickoff.
+- After the fixes, on the integration tree with all four merged: `100% tests passed, 0 tests failed
+  out of 249` (log `native-ctest-20261123-111630.log`) and `wincross compile check PASSED`. The web
+  gate was not re-run: no fix touched `src/`, `validation/`, `scripts/` or the package files.
