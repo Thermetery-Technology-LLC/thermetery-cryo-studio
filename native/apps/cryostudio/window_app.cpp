@@ -718,7 +718,10 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
   actions.onLoadDesign = [&st]() { requestDocumentAction(st, cryostudio::PendingAction::Open); };
   actions.onNewDesign = [&st]() { requestDocumentAction(st, cryostudio::PendingAction::New); };
   actions.onOpenRecent = [&st](const std::string& path) {
-    requestDocumentAction(st, cryostudio::PendingAction::OpenRecent, path);
+    // A stale entry is reported and dropped here, before the prompt and the before hooks.
+    if (st.session.requestOpenRecent(path, st.recentFiles, makeDocumentPorts(st))) {
+      ImGui::ClearActiveID();
+    }
   };
   actions.onLoadDemo = [&st](const std::string& demoId) {
     requestDocumentAction(st, cryostudio::PendingAction::LoadDemo, demoId);

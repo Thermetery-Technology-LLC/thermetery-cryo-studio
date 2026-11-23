@@ -4,6 +4,17 @@ if(NOT DEFINED EXE OR NOT DEFINED OPEN_DESIGN OR NOT DEFINED OPEN_MESH)
   message(FATAL_ERROR "EXE, OPEN_DESIGN, and OPEN_MESH are required")
 endif()
 
+# E17 1A.3: every case below runs with APPDATA, XDG_STATE_HOME and HOME pointing into a scratch
+# folder, so no case can write into the developer's real state folder if the frame-limited rule
+# regresses. The folder has a fixed name and is wiped here, so a failed run leaves nothing behind
+# that the next run does not remove.
+set(_env_root "${CMAKE_CURRENT_BINARY_DIR}/window-env")
+file(REMOVE_RECURSE "${_env_root}")
+file(MAKE_DIRECTORY "${_env_root}/appdata" "${_env_root}/xdg" "${_env_root}/home")
+set(ENV{APPDATA} "${_env_root}/appdata")
+set(ENV{XDG_STATE_HOME} "${_env_root}/xdg")
+set(ENV{HOME} "${_env_root}/home")
+
 function(run_window_case name expected_stdout expected_stderr)
   execute_process(
     COMMAND "${EXE}" ${ARGN}
@@ -122,14 +133,8 @@ set(_recent_override "${_recent_root}/récent 状態")
 if(EXISTS "${_recent_root}")
   message(FATAL_ERROR "Recent state fixture path already exists: ${_recent_root}")
 endif()
-file(MAKE_DIRECTORY "${_recent_root}/ambient")
-set(ENV{APPDATA} "${_recent_root}/ambient")
-set(ENV{XDG_STATE_HOME} "${_recent_root}/ambient")
 run_window_case(open_without_recent_state "open: staged" ""
                 --open "${OPEN_DESIGN}" --frames 2)
-if(EXISTS "${_recent_root}/ambient/CryoStudio/recent.json")
-  message(FATAL_ERROR "A frame-limited run wrote to ambient recent state")
-endif()
 run_window_case(open_with_recent_state "open: staged" ""
                 --state-dir "${_recent_override}" --open "${OPEN_DESIGN}" --frames 2)
 file(READ "${_recent_override}/recent.json" _recent_json)
@@ -141,3 +146,11 @@ if(NOT _recent_count EQUAL 1 OR NOT "${_recent_path}" STREQUAL "${_recent_expect
   message(FATAL_ERROR "Staged Open did not record its path in the state override: ${_recent_json}")
 endif()
 file(REMOVE_RECURSE "${_recent_root}")
+# No case, frame-limited without --state-dir, may have created a state folder at any default.
+foreach(_ambient "${_env_root}/appdata/CryoStudio" "${_env_root}/xdg/CryoStudio"
+                 "${_env_root}/home/.local/state/CryoStudio" "${_env_root}/home/CryoStudio")
+  if(EXISTS "${_ambient}")
+    message(FATAL_ERROR "A frame-limited run wrote to ambient recent state: ${_ambient}")
+  endif()
+endforeach()
+file(REMOVE_RECURSE "${_env_root}")
