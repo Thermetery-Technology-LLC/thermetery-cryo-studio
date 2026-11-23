@@ -69,11 +69,19 @@ int main(int argc,char** argv) {
       if(result.adaptive)std::cout<<" cells="<<result.adaptive->cells.size()<<" levels="<<result.adaptive->levels.size()<<
           " resolution="<<static_cast<int>(result.adaptive->resolution)<<" reason="<<result.adaptive->resolutionReason;
       if(result.error)std::cout<<" error="<<*result.error;
+      size_t unresolved=0;
       for(const auto& warning:result.warnings) {
         std::cout<<" warning="<<warning.code<<" message=["<<warning.message<<"]";
-        // E18 2C.3b: the default Waterblock's walls cross fine surface leaves even where
-        // a probe midpoint is in a coarse interior leaf. An override is its own trial.
-        if(id=="waterblock" && argc<=2 && warning.code.rfind("THIN_FEATURE_",0)==0)valid=false;
+        if(warning.code=="THIN_FEATURE_UNRESOLVED")++unresolved;
+      }
+      // E18 2C.3b ([F] ruling 21, amended): Adaptive counts cell widths along the probe. The pool
+      // presets' 6 mm walls cross a 2 mm leaf for 2 mm and a 4 mm leaf for 4 mm (S = 2.0) and are
+      // resolved; the 14900k plate's 2 mm wall lies in 2 mm leaves (S = 1.0) and is not. An
+      // override of the minimum cell size is its own trial and pins nothing.
+      if(argc<=2) {
+        if(id=="ln2-pot" || id=="dry-ice-pot" || id=="novec-immersion" || id=="water-vacuum-bath")
+          valid=valid&&unresolved==0;
+        if(id=="thermetery-2hp-404a-14900k")valid=valid&&unresolved==1;
       }
     }
 #ifdef _WIN32
