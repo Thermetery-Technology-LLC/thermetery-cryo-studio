@@ -34,7 +34,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | --- | --- | --- | --- | --- |
 | 2B.1 | α · Port frame fix, both engines | [O] | MERGED (PR #89) | 2026-11-17: bug reproduced first (centred waterblock, Uniform solve → `CHANNEL_PORT_UNMATCHED`); `resolveChannelPorts` in both engines; `plate::label`, `plate::singlephase_unit`, `app::app_state`, `cryostudio::solver_thread` pass; native battery 242/243 (only `plate::adaptive_channels`, the baseline exception); wincross PASSED; `gates:web` PASSED (2072 tests, all 48 goldens match). All 48 web expected files regenerated: version strings only, numbers moved in none. They are now minted on linux/node22 and all 48 need re-minting on win32/node24 before anything merges to main. See the evidence log. |
 | 2B.2 | α · Ports follow the plate | [O] | MERGED (PR #96) | 2026-11-17: `carryPortsWithDatum` in `loadmap` (ports shift with the plate bbox minimum on all three axes) called beside `carrySideLoadsWithDatum` in `storeSourceBodies` and `AppState::setMeshImport`; the carry trigger table comment in `loadmap.hpp`; a load-face change on a live import clears both ports with `geometryImportNotice`, undo restores them. Acceptance test 6(b) and 6(c) pass in `app::app_state` (negative control fails them); native battery 247/247; wincross PASSED. Review fixes (`cd8aa18`): the port sentence is neutral and appended to an existing import notice; legacy-migration carry recorded as a follow-up. Round 2 (`b9499e5`): the sentence is not appended a second time. See the evidence log. |
-| 2B.2b | α · Follow-up E18-FU2: legacy-bindings migration keeps the port notice | [O] | NOT STARTED | — |
+| 2B.2b | α · Follow-up E18-FU2: legacy-bindings migration restores the saved import settings | [O] | IN REVIEW | 2026-11-23, to [F] ruling 20 as amended: the migration in `plate_import.cpp` assigns the saved `meshImport` as `loadDesign` does, and skips the `-y` default, so saved ports and side-face loads come back bit for bit and the notice is the migration notice alone; `cryostudio::plate_import` (5 legacy designs, plate section equal to the embedded-geometry `loadDesign`) fails 12 checks on the PR #101 importer and passes; CLI save keeps ports and loads exactly; native battery 249/249; wincross PASSED. The 2026-11-21 notice-only entry is superseded in part. See the evidence log. |
 | 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | NOT STARTED | — |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
@@ -891,3 +891,195 @@ Gates re-run on `f06026d`, whose code is unchanged since `db4c0aa`:
 - `wincross.sh`: `wincross compile check PASSED` (log `wincross-20261117-101826.log`).
 
 The commit that records this follow-up is docs-only.
+
+### 2B.2b — Preserve the migration port notice (2026-11-21)
+
+*Superseded in part by [F] ruling 20 as amended on 2026-11-23; see the 2B.2b entry of 2026-11-23 below for which statements no longer hold.*
+
+`importStlIntoApp` sets the legacy-bindings migration notice before either call to
+`setMeshImport` can change the load face. `setMeshImport` appends the existing port-clear
+sentence when it clears authored ports. The import still validates and restores the same
+component mapping and load face. This follows [F] ruling 20, which scopes the follow-up to the
+notice. The earlier 2B.2 review proposed changing how geometry and port positions are restored.
+
+`plate_import_test` loads a legacy design with saved ports and a valid source component
+binding. A matching STL filename keeps both ports and displays the migration notice alone.
+A different filename takes the fresh-import path, which clears the ports when applying the
+default load face. Explicit migration restores the saved load face and component binding and
+displays the migration notice followed by the port-clear sentence exactly once.
+
+Windows w64devkit Release verification compiled the candidate test and linked it twice against
+the same eleven static archives built from integration `8904c276`. Commands from the local
+audit workspace:
+
+- `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\e17-e18-evidence\2b2b\verify-regression.ps1`
+  compiled and linked both controls. It recorded the complete commands and results in
+  `e17-e18-evidence/2b2b/regression.log`.
+- `& .\e17-e18-evidence\2b2b\plate_import_baseline.exe` exited 1 with one failure,
+  `migration keeps the port-clear sentence after the migration notice`.
+- `& .\e17-e18-evidence\2b2b\plate_import_candidate.exe` exited 0.
+- `git diff --check` in the step worktree passed.
+
+PR #101 remains IN REVIEW. Combined Windows verification at local commit `b919cb22`
+incorporates the reviewed heads of PRs #100–#103. The Release build succeeds, and
+`ctest --test-dir build/dev-w64devkit-full --output-on-failure` records 260 passed,
+17 GPU skips and one failure, `gpu::window_lifecycle`, in 388.42 seconds (exit 8).
+Vulkan sees no physical device; Windows reports RTX 5080 error 43. This is a combined
+run, not a standalone full-battery claim for this branch. GPU/window and POSIX
+verification remain pending. The local evidence is in `e17-e18-evidence/combined-ctest.log`.
+
+### 2B.2b — 2026-11-23
+
+Follow-up E18-FU2, rebuilt to [F] ruling 20 as amended on 2026-11-23. Branch
+`agent/e18/2b.2b-port-notice` (PR #101's branch, after the merge of the integration branch at
+`d97f701`); the code commit is `56bf0a4`. No pull request is opened from here: the orchestrator
+updates PR #101 after review. The verifier's findings are in
+`/home/jiachengliu/cryo-baseline/verify-100-103/findings-v101.md`; the unreviewed local build
+`local/2b.2b-migration-port-notice-opus` (`345bdc0`) was the candidate, and its change is adopted
+here after review.
+
+**Built** (`native/apps/cryostudio/plate_import.cpp` only; nothing in `libs/app`):
+
+- On the migration path (`migrateLegacyBindings`, PR #101's name for
+  `acceptLegacyBindings && legacy && hasSavedBindings`) the `-y` fresh-import default is skipped.
+  Through `setMeshImport` it was a load-face change on a live import, so it cleared both ports,
+  and the saved face then came straight back.
+- The saved settings are restored by assignment, `app.plate.meshImport = savedImport`, then
+  `markPlateInputChanged()` and the existing `refreshSourceBodyGeometry()`, as `loadDesign` adopts
+  them, instead of `setMeshImport(savedImport)`. So neither the datum carry (`carrySideLoadsWithDatum`,
+  `carryPortsWithDatum`) nor ruling 19's load-face clear runs.
+- The migration notice is set once, at the end of the migration block, where it was before PR #101.
+  PR #101 moved it ahead of the `setMeshImport` calls so that the port sentence survived. Nothing
+  is cleared now, so that move has no effect and is reverted. Only PR #101's variable name is kept.
+
+**What `setMeshImport` did on this path, against what the migration now does.** `setMeshImport`
+(`app_state.cpp`) does six things:
+
+1. It filters hidden indices to `[0, 10000)`. `loadDesign` applies the same filter when it adopts
+   `meshImport`, and the migration already refuses any hidden index outside the STL's component
+   count before it changes state, which is stricter.
+2. It carries ports and side-face loads when the hidden list changes. This is the defect, and it
+   is dropped.
+3. It clears both ports when the load face changes on a live import. The final face equals the
+   saved face, so this is dropped too.
+4. It assigns the settings. The migration now assigns them directly.
+5. It re-derives the import. `refreshSourceBodyGeometry()` calls the same `rederivePlateImport`.
+6. It bumps `plateInputRevision`. The migration calls `markPlateInputChanged()`.
+
+`setMeshImport` touches no undo history, no document key and no saved baseline, so the migration
+loses nothing else. Every caller reaches `importStlIntoApp` after `loadDesign`:
+`plate_e2e_cli.cpp:58-71`, `transient_cli.cpp:762-775` and `window_staging.cpp` (the `--plate-demo`
+path after its `loadDesign`; `--open` with `--mesh` passes no consent). In each, `--plate-use-sample`
+or the sample mesh sets a mesh first, which makes `legacy` false. `savedImport` is therefore always
+a `loadDesign`-sanitised value or the identity default.
+
+**Undo after a migration** (temporary diagnostic in the test binary, removed before the commit):
+none of the three callers opens a plate edit, so the migration leaves no undo entry, as
+`loadDesign` leaves none. `canUndoPlateEdit()` reads 0, `undoPlateEdit()` returns false and
+nothing changes. If an edit were pending, the whole migration would commit as one step. Undo would
+then return to the legacy state (no geometry, the same ports and loads, clean), and redo would
+bring back the migrated state with the ports unchanged (inlet min z 0.001, load y 0.002 throughout).
+Neither contradicts the ruling, so no change was made. `documentDirty()` reads 1 after a migration,
+which is correct because the geometry is not yet saved.
+
+**Tests** (`native/apps/cryostudio/tests/plate_import_test.cpp`). PR #101's renamed-STL case,
+which asserted that both ports are cleared and that the port sentence follows the migration notice,
+is replaced; the amended ruling makes it wrong. The atomic-failure cases (a missing source
+component and a missing hidden component) are kept unchanged. `migrationRestoresSavedSettings` runs
+five legacy designs on `plate-e14-component-assembly.stl` (component 0 is the 60 x 60 x 8 mm plate;
+component 1 is the die, which hangs 2 mm below it). Each design has a box inlet, a sphere outlet
+and a `+x` side-face load:
+
+- (i) same STL name, die hidden, saved `-z`;
+- (ii) renamed STL in the shape of `validation/designs/cpu-evap-import.design.json`: saved `-y`,
+  centred, die hidden;
+- (iii) same STL name with the die bound as source body `chip`; renamed STL with the die bound and
+  saved `+z`; renamed STL with the die hidden and bound and saved `-y`.
+
+Each case checks the following:
+
+- the saved settings and mapping are restored;
+- both ports and the side-face load equal their saved values bit for bit;
+- the notice equals the migration notice exactly, with no port sentence;
+- `plateInputRevision` advanced (v);
+- (iv) the plate section of `serializeDesign()` equals the plate section `loadDesign` gives for the
+  same legacy JSON with the `geometry` block a fresh import of the same STL writes (the raw import,
+  independent of the settings). The geometry, `meshName`, `meshImport`, channels and loads are all
+  included, and the derived mesh bounds, body count and triangle count must match too.
+
+(vi), the atomic failure, is covered by the kept cases. Paths outside the migration are checked as
+unchanged:
+
+- a fresh import still lands with `-y`;
+- without consent, a renamed legacy STL still takes the fresh path, so `-y` clears the ports with
+  the port sentence and leaves the binding for review;
+- after a migration, an interactive `setMeshImport` to `+x` still clears both ports and appends the
+  port sentence once after the migration notice (ruling 19).
+
+Commands and the lines relied on:
+
+- Negative control, with the test built against PR #101's importer (`git show
+  HEAD:native/apps/cryostudio/plate_import.cpp` at `d97f701`, then restored):
+  `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::plate_import$' --output-on-failure`
+  gives `0% tests passed, 1 tests failed out of 1` with 12 failures. They include, for case (i),
+  `FAIL: migration (same STL name, die hidden, saved -z): both saved ports are kept bit for bit,
+  neither carried nor cleared`, `FAIL: ... the saved side-face load is kept bit for bit, not
+  carried` and `FAIL: ... the plate section equals loadDesign of the same design with its geometry
+  embedded — differing keys: channels load`. For each renamed case with ports they include
+  `... both saved ports are kept bit for bit ...` and `... the notice is the migration notice alone
+  ... — Legacy component indices explicitly accepted for migration. Save this project to embed its
+  geometry. The load face changed, so the inlet and outlet ports were cleared; place them again.`
+  The same-name die-bound case passes there, as the verifier found (no datum shift).
+- Second control, with the assignment kept and the `-y` skip removed: 6 failures, the ports and the
+  plate section of the three renamed cases. Both halves of the change are therefore needed.
+- After the fix: `ninja -C native/build/dev-linux-gcc -j 8` built clean.
+  `ctest ... -R 'cryostudio::plate_import|app::app_state|cryostudio::plate_e2e' --output-on-failure`
+  gives `100% tests passed, 0 tests failed out of 13`.
+- End to end, with the verifier's legacy designs (`legacy_same.design.json`,
+  `legacy_renamed.design.json` in `.../scratchpad/v101/`):
+  `cryostudio --open <legacy> --import-stl native/tests/fixtures/plate-e14-component-assembly.stl
+  --accept-legacy-bindings --save-plate-project <out>` exits 0 for both. In the saved files the
+  inlet (`min [0.002, 0.002, 0.001]`, `max [0.006, 0.006, 0.004]`), the outlet (centre
+  `[0.05, 0.05, 0.003]`, radius 0.002), the `+x` load (`x 0.01`, `y 0.002`) and `meshImport`
+  (`-z`, hidden `[1]`) equal the originals as parsed doubles, and a geometry block is embedded.
+  With PR #101's binary the verifier recorded inlet z `[-0.0010000000949949026,
+  0.0019999999050050975]` and load y `-9.499490256914545e-11` for the same name, and null ports for
+  the renamed STL.
+
+**Gates of record**, on the committed code `56bf0a4` with the working tree clean:
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` gives
+  `native build OK`, `100% tests passed, 0 tests failed out of 249`, `Total Test time (real) =
+  59.63 sec` and `native ctest gate PASSED` (log `native-ctest-20261123-104803.log`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` gives
+  `[9/9] Linking CXX executable apps/cryostudio/cryostudio_plate_import_test.exe` and
+  `wincross compile check PASSED` (log `wincross-20261123-104909.log`).
+- The web gate was not run, because nothing under `src/`, `validation/`, `scripts/` or the package
+  files changed.
+
+**Statements in the 2026-11-21 entry that the amended ruling supersedes.** Kept above as recorded:
+
+- "This follows [F] ruling 20, which scopes the follow-up to the notice." This was the ruling's
+  first form, now withdrawn. The amended ruling restores the saved settings, and the notice
+  follows from that.
+- "A different filename takes the fresh-import path, which clears the ports when applying the
+  default load face," and "displays the migration notice followed by the port-clear sentence
+  exactly once." Under the migration the `-y` default is now skipped, the ports are kept and the
+  notice is the migration notice alone. The clear still happens without consent, and the test
+  checks it there.
+- The Windows focused regression (baseline exits 1 on the missing notice, candidate exits 0) proved
+  the first form. The test it ran has been replaced, so it is no longer evidence for this step.
+- Still valid: the atomic-failure behaviour, the restored mapping and load face, and the record of
+  the combined Windows run, which was not a standalone claim for this branch.
+
+**Recorded:**
+
+- The side-face load shift on this path predates E18. `setMeshImport` has carried side-face loads
+  with the datum since E14 (D-E14-7), and the port shift arrived with 2B.2. This step fixes both.
+- One residual risk, carried from the verifier: behaviour that a later step adds to `setMeshImport`
+  (for example 2A's generator guard) will not reach this path, as it does not reach `loadDesign`.
+
+**Not verified here:** the owner's Windows w64devkit run of this branch (only the wincross compile
+check ran), MSVC, and the GUI. No GUI path calls `importStlIntoApp` with consent today.
+
+The commit that records this entry is docs-only.
