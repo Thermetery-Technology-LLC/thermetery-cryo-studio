@@ -42,7 +42,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.1 | β · Measurement module | [O] | MERGED (PR #87) | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
 | 2C.2 | β · Uniform integration and codes | [O] | MERGED (PR #94) | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. Review fixes (`c2320df`): the cap clause no longer prints the saturation sentinel and the Adaptive line is an offer; native gate 245 of 245 and wincross re-run. See the evidence log. |
 | 2C.3 | β · Adaptive integration | [O] | MERGED (PR #97) | 2026-11-17: tests 4 (`plate::adaptive_plate`: straddling fin one THIN_FEATURE_LOST with a Warning diagnostic at x = 2 mm, in-leaf fin refuses E16_GEOMETRY_UNRESOLVED with its prefix kept and `0.4 mm` appended, 0.25 mm one UNRESOLVED) and 5 (`plate::adaptive_rebind`: rebound publish carries LOST once; `cryostudio::solver_thread`: Prepare report Completed with a Warning LOST diagnostic, worldLocation and RefineRegion, found by code; 8 mm box none) pass; negative controls fail them; no stored native golden or fixture changed; native gate 247 of 247; wincross PASSED. See the evidence log. |
-| 2C.3b | β · Adaptive two-cell rule counts cell widths along the probe ([F] ruling 21, amended) | [O] | IN REVIEW | 2026-11-23 (Linux, `a03cc9c`): Adaptive unresolved when `S + \epsilon / h_{min} < 2`, `S = \sum_i \ell_i / h_i`; test 4(c) restored (one UNRESOLVED, `S = 1.6`); Uniform/Adaptive parity for 1.1-cell straddles and one- and two-cell aligned walls moved by whole leaves and off a non-zero origin; e16 pins the four pool presets silent (`S = 1.999999`, `t = 5.999997` mm) and 14900k warning once (`S = 1`); e16 output identical to the PR #102 head apart from thin warnings and time; native gate 249 of 249; wincross PASSED. The 2026-11-21 leaf-count evidence is superseded. See the evidence log. |
+| 2C.3b | β · Adaptive two-cell rule counts cell widths along the probe ([F] ruling 21, amended) | [O] | IN REVIEW | 2026-11-23 (Linux, `a03cc9c`): Adaptive unresolved when `S + \epsilon / h_{min} < 2`, `S = \sum_i \ell_i / h_i`; test 4(c) restored (one UNRESOLVED, `S = 1.6`); Uniform/Adaptive parity for 1.1-cell straddles and one- and two-cell aligned walls moved by whole leaves and off a non-zero origin; e16 pins the four pool presets silent (`S = 1.999999`, `t = 5.999997` mm) and 14900k warning once (`S = 1`); e16 output identical to the PR #102 head apart from thin warnings and time; native gate 249 of 249; wincross PASSED. Review fixes `266dd34`: the mixed-probe test again guards the second-pass LOST path (mutation-checked), the 14900k pin checks its text, aligned-wall Uniform parity at both origins; native gate 249 of 249, wincross PASSED. The 2026-11-21 leaf-count evidence is superseded. See the evidence log. |
 | 2C.4 | β · Headless fixture and e2e | [O] | NOT STARTED | — |
 | 2C.5 | β · Battery, timing, docs | [O] | NOT STARTED | — |
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
@@ -1094,3 +1094,31 @@ the spec wording (a THIN_FEATURE text change relative to PR #102, none relative 
 tip apart from naming `h_{min}`).
 
 The last commit on the branch is this docs-only evidence commit.
+
+**Review fixes, 2026-11-23** (code commit `266dd34`, on top of `a4f9de9`; no rule change):
+
+- The mixed-probe test from PR #102 again covers the path it was written for. Its two solid-midpoint
+  probes are now `segment(Wall, -fineSize, coarseSize)` (`S = 2.0`, resolved), so in the midpoint pass
+  all three probes still form one group that is not lost, and only the void-midpoint probe enters the
+  second pass, where its group is majority void (`lost == true`). The test expects exactly one
+  THIN_FEATURE_UNRESOLVED. Mutation check (temporary, not committed): reporting a second-pass group
+  with `lost` set as LOST (`adaptiveThinWarning(set, isLost || set.front().lost)`) makes
+  `plate::adaptive_plate` fail at
+  `2C ruling 21: a feature that is not majority LOST warns UNRESOLVED once, though its only unresolved probe has a void midpoint`;
+  restored, it passes.
+- `cryostudio::e16_defaults`: the 14900k pin also requires the UNRESOLVED text to contain
+  "a 2 mm wall" and "spans fewer than 2 cells at a cell size of 2 mm".
+- The one-cell and two-cell aligned-wall parity now runs Uniform at the offset origin as well as at
+  0: one UNRESOLVED and silent respectively, the same verdicts as Adaptive.
+- The `crossedBy` comment says the reverse-probe bit identity holds under exact negation; a reverse
+  measured from the other face is protected by the tolerance term instead.
+
+`plate_adaptive_plate_test` wall time after: 4.85, 4.80, 4.78 s (load average about 13), against
+4.75 to 4.89 s at `a03cc9c`; the three added Uniform solves at 0.25 mm are within noise.
+`/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native` on `266dd34`:
+`native build OK`, `100% tests passed, 0 tests failed out of 249`, `Total Test time (real) =  74.80 sec`,
+`native ctest gate PASSED` (log `native-ctest-20261123-111006.log`).
+`/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` on `266dd34`:
+`wincross compile check PASSED` (log `wincross-20261123-111128.log`). The web gate was not run (no
+change under `src/`, `validation/`, `scripts/` or the package files). The last commit on the branch
+is the docs-only commit that adds this paragraph.
