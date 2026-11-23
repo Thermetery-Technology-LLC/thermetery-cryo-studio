@@ -192,23 +192,48 @@ std::string physicalFingerprint(const AdaptivePlatePreparation& p) {
 
 // ---- Spec 2C: thin features against the Adaptive partition ----------------------------------
 // The plate mesh is measured once (thin_features.hpp) and classified against the partition a
-// preparation actually built: h is the longest edge of the leaf holding a probe midpoint and the
-// occupancy is that leaf's solidity. Warnings are appended only after success; refusals keep their
-// text as a prefix. Nothing here feeds the physical model or its fingerprint.
+// preparation actually built. A surviving feature is unresolved when the cell widths its probe
+// segment spans, `S = \sum_i \ell_i / h_i`, plus the tolerance term, come to fewer than
+// kMinCellsAcross ([F] ruling 21, amended 2026-11-23); on leaves of one size this is the Uniform
+// rule t + tol < 2h. Midpoint occupancy still identifies lost features. Warnings are appended
+// only after success; refusals keep their text as a prefix. Nothing here feeds the physical
+// model or its fingerprint.
 
 /// Leaves of a complete partition by (level, i, j, k): the dyadic index each leaf carries.
 struct PartitionLeaves {
+  using Key = std::array<uint32_t,4>;
+  static constexpr double parameterRoundoff=16*std::numeric_limits<double>::epsilon();
+  static constexpr double infinity=std::numeric_limits<double>::infinity();
+
+  /// What a probe segment crosses. `cells` is S, accumulated leaf by leaf in ascending order
+  /// along the (canonically oriented) segment. `minSize` is h_min: the smallest leaf crossed over
+  /// a length greater than the measurement tolerance, so a float32 sliver past a leaf face adds
+  /// its tiny share to S but never names the cell size. `anySize` is the smallest leaf crossed
+  /// at all, the readout only when no crossing is longer than the tolerance.
+  struct ProbeSpan {
+    bool crossed{false};
+    double cells{0};
+    double minSize{infinity};
+    double anySize{infinity};
+    double cellSize() const {return std::isfinite(minSize)?minSize:anySize;}
+  };
+
   const ad::Mesh& mesh;
   const std::vector<uint8_t>& solid;
-  std::map<std::array<uint32_t,4>,size_t> index;
+  std::map<Key,size_t> index;
   uint32_t maxLevel{0};
   PartitionLeaves(const ad::Mesh& m,const std::vector<uint8_t>& s):mesh(m),solid(s) {
     for(size_t c=0;c<m.cells.size();++c) {
       const auto& cell=m.cells[c];
-      index.emplace(std::array<uint32_t,4>{cell.level,cell.coordinate[0],cell.coordinate[1],cell.coordinate[2]},c);
+      index.emplace(Key{cell.level,cell.coordinate[0],cell.coordinate[1],cell.coordinate[2]},c);
       maxLevel=std::max(maxLevel,cell.level);
     }
   }
+  double cellSize(size_t leaf) const {
+    const auto& box=mesh.cells[leaf].bounds;
+    return std::max({box.max[0]-box.min[0],box.max[1]-box.min[1],box.max[2]-box.min[2]});
+  }
+
   std::optional<ThinFeatureCell> operator()(const Point& p) const {
     Point fraction{};
     for(size_t d=0;d<3;++d) {
@@ -220,15 +245,97 @@ struct PartitionLeaves {
     }
     for(uint32_t level=0;level<=maxLevel;++level) {
       const double n=std::ldexp(1.0,static_cast<int>(level));
-      std::array<uint32_t,4> key{level,0,0,0};
+      Key key{level,0,0,0};
       for(size_t d=0;d<3;++d)key[d+1]=static_cast<uint32_t>(std::clamp(std::floor(fraction[d]*n),0.0,n-1));
       const auto found=index.find(key);
       if(found==index.end())continue;
-      const auto& b=mesh.cells[found->second].bounds;double h=0;
-      for(size_t d=0;d<3;++d)h=std::max(h,b.max[d]-b.min[d]);
-      return ThinFeatureCell{h,solid[found->second]!=0};
+      return ThinFeatureCell{cellSize(found->second),solid[found->second]!=0};
     }
     return std::nullopt;
+  }
+
+  // Measured endpoints are on the CAD inside the root partition. At each octree node, split
+  // their parameter interval by its three dyadic child planes and visit only the children
+  // traversed for positive length, in ascending parameter order. A probe parallel to a plane
+  // uses the same normalized coordinate and tie convention as point lookup. Intervals caused
+  // only by roundoff at a shared edge/corner do not count. At a leaf the segment adds
+  // (length inside the leaf) / (leaf size) to S. The walk stops once S reaches `stopAt`: the
+  // probe is then resolved whatever else it crosses.
+  void cross(const ThinFeatureProbe& probe,const Key& key,double begin,double end,double length,
+             double tolerance,double stopAt,ProbeSpan& span) const {
+    if(const auto leaf=index.find(key);leaf!=index.end()) {
+      const double h=cellSize(leaf->second);
+      const double inside=(end-begin)*length;
+      span.crossed=true;
+      span.cells+=inside/h;
+      span.anySize=std::min(span.anySize,h);
+      if(inside>tolerance)span.minSize=std::min(span.minSize,h);
+      return;
+    }
+    if(key[0]>=maxLevel)return;
+
+    std::array<double,5> cuts{begin,end,end,end,end};
+    Point splitParameters{};
+    for(size_t d=0;d<3;++d) {
+      const double fraction=std::ldexp(static_cast<double>(key[d+1])+.5,-static_cast<int>(key[0]));
+      const double width=mesh.domain.max[d]-mesh.domain.min[d];
+      if(probe.halfSegment[d]==0) {
+        const double position=(probe.midpoint[d]-mesh.domain.min[d])/width;
+        splitParameters[d]=position>=fraction?-infinity:infinity;
+        continue;
+      }
+      const double plane=mesh.domain.min[d]+width*fraction;
+      splitParameters[d]=(plane-probe.midpoint[d])/probe.halfSegment[d];
+      cuts[d+1]=std::clamp(splitParameters[d],begin,end);
+    }
+    std::sort(cuts.begin(),cuts.end());
+    for(size_t i=1;i<cuts.size() && span.cells<stopAt;++i) {
+      if(cuts[i]-cuts[i-1]<=parameterRoundoff)continue;
+      const double parameter=std::midpoint(cuts[i-1],cuts[i]);
+      Key child{key[0]+1,0,0,0};
+      for(size_t d=0;d<3;++d) {
+        const bool high=probe.halfSegment[d]>=0?parameter>=splitParameters[d]:parameter<splitParameters[d];
+        child[d+1]=2*key[d+1]+static_cast<uint32_t>(high);
+      }
+      cross(probe,child,cuts[i-1],cuts[i],length,tolerance,stopAt,span);
+    }
+  }
+
+  /// The cell widths `given` spans (see ProbeSpan). `stopAt` ends the walk early once S reaches
+  /// it; pass infinity for a full walk (the readout of a lost feature). A segment and its
+  /// reverse are walked in one orientation (first non-zero component of halfSegment positive),
+  /// so both accumulate S in the same order and give the same bits. That bit identity holds
+  /// under exact negation (same midpoint, halfSegment negated); a reverse measured from the
+  /// other face carries its own rounding, and the tolerance term, not bit identity, keeps its
+  /// verdict.
+  ProbeSpan crossedBy(const ThinFeatureProbe& given,double tolerance,double stopAt) const {
+    if(given.halfSegment==Point{})return {};
+    ThinFeatureProbe probe=given;
+    for(const double component:probe.halfSegment) {
+      if(component==0)continue;
+      if(component<0)for(double& c:probe.halfSegment)c=-c;
+      break;
+    }
+    const auto& half=probe.halfSegment;
+    const double length=std::sqrt(half[0]*half[0]+half[1]*half[1]+half[2]*half[2]);
+    if(!(length>0) || !std::isfinite(length))return {};
+    // Clip endpoint roundoff at the outer box before assigning intervals to leaves.
+    double begin=-1,end=1;
+    for(size_t d=0;d<3;++d) {
+      const double middle=probe.midpoint[d],half=probe.halfSegment[d];
+      if(!std::isfinite(middle) || !std::isfinite(half))return {};
+      if(half==0) {
+        if(middle<mesh.domain.min[d] || middle>mesh.domain.max[d])return {};
+        continue;
+      }
+      const double a=(mesh.domain.min[d]-middle)/half;
+      const double b=(mesh.domain.max[d]-middle)/half;
+      begin=std::max(begin,std::min(a,b));
+      end=std::min(end,std::max(a,b));
+    }
+    ProbeSpan span;
+    if(end-begin>parameterRoundoff)cross(probe,Key{},begin,end,length,tolerance,stopAt,span);
+    return span;
   }
 };
 
@@ -245,8 +352,8 @@ std::string thinResolves(const ThinFeatureGroup& g) {
 }
 
 /// One warning for the thinnest of `groups` (all Lost or all Unresolved, thinnest first).
-SimWarning adaptiveThinWarning(const std::vector<const ThinFeatureGroup*>& groups,bool lost) {
-  const ThinFeatureGroup& g=*groups.front();
+SimWarning adaptiveThinWarning(const std::vector<ThinFeatureGroup>& groups,bool lost) {
+  const ThinFeatureGroup& g=groups.front();
   const std::string kind=thinKind(g.kind);
   std::string msg=lost?
       "Thin "+kind+" lost by the adaptive mesh: a "+thinMm(g.thickness,3)+" mm "+kind+" at "+thinLocation(g.location)+
@@ -254,8 +361,9 @@ SimWarning adaptiveThinWarning(const std::vector<const ThinFeatureGroup*>& group
           " at a cell size of "+thinMm(g.cellSize,3)+" mm.":
       "Thin "+kind+" under-resolved: a "+thinMm(g.thickness,3)+" mm "+kind+" at "+thinLocation(g.location)+
           " spans fewer than "+std::to_string(kMinCellsAcross)+" cells at a cell size of "+thinMm(g.cellSize,3)+" mm.";
-  // h is the leaf actually holding the feature, which the maximum cell size, the refinement
-  // regions or a coarse pass may set as well as the minimum cell size: name the local size only.
+  // h is h_min, the smallest leaf the thinnest probe crosses over more than the tolerance. The
+  // maximum cell size, the refinement regions or a coarse pass may set it as well as the
+  // minimum cell size: name the local size only.
   msg+=" A cell size of "+thinResolves(g);
   const size_t others=groups.size()-1;
   if(others>0)
@@ -277,16 +385,53 @@ void classifyAdaptiveThinFeatures(AdaptivePlatePreparation& p,const ThinFeatureM
     p.preparationDiagnostics.push_back(std::move(diagnostic));p.thinWarnings.push_back(std::move(w));
     return;
   }
+  if(m.probes.empty())return;
   const PartitionLeaves leaves(*p.partition,p.solid);
-  const auto groups=classifyThinFeatures(m,[&leaves](const Point& x){return leaves(x);});
-  std::vector<const ThinFeatureGroup*> lost,unresolved;
-  for(const auto& g:groups)(g.lost?lost:unresolved).push_back(&g);
+  // The cell-width sum only changes the under-resolution rule. A fin can still vanish across two
+  // void leaves, so retain the existing midpoint-occupancy and grouping test for loss.
+  auto midpointGroups=classifyThinFeatures(m,[&leaves](const Point& x){return leaves(x);});
+  std::vector<ThinFeatureGroup> lost;
+  std::vector<uint8_t> lostKinds(m.triangleCount,0);
+  const auto kindBit=[](ThinFeatureKind kind){return uint8_t{1}<<static_cast<unsigned>(kind);};
+  for(auto& group:midpointGroups) {
+    if(!group.lost)continue;
+    for(size_t triangle:group.triangles)lostKinds[triangle]|=kindBit(group.kind);
+    lost.push_back(std::move(group));
+  }
+  if(!lost.empty()) {
+    auto& first=lost.front();
+    // The group keeps the first thinnest probe in measurement order. Find the same probe
+    // to report h_min, the smallest leaf it crossed, rather than the leaf at its midpoint.
+    for(const auto& probe:m.probes) {
+      if(probe.kind!=first.kind || probe.thickness!=first.thickness || probe.midpoint!=first.location ||
+          !std::binary_search(first.triangles.begin(),first.triangles.end(),probe.source))continue;
+      const auto span=leaves.crossedBy(probe,m.tolerance,PartitionLeaves::infinity);
+      if(span.crossed)first.cellSize=span.cellSize();
+      break;
+    }
+  }
+  // [F] ruling 21: unresolved when S + tol / h_min < kMinCellsAcross. On leaves of one size h,
+  // S = t / h and this is the Uniform rule t + tol < kMinCellsAcross * h.
+  constexpr double cellsAcross=static_cast<double>(kMinCellsAcross);
+  const auto unresolved=classifyThinFeatureProbes(m,[&](const ThinFeatureProbe& probe)
+      ->std::optional<ThinFeatureCell> {
+    const auto cell=leaves(probe.midpoint);
+    const auto bit=kindBit(probe.kind);
+    if(!cell || ((lostKinds[probe.source]|lostKinds[probe.hit])&bit))return std::nullopt;
+    const auto span=leaves.crossedBy(probe,m.tolerance,cellsAcross);
+    if(!span.crossed || !(span.cells<cellsAcross))return std::nullopt;
+    const double h=span.cellSize();
+    if(!(span.cells+m.tolerance/h<cellsAcross))return std::nullopt;
+    return ThinFeatureCell{h,cell->solid};
+  });
+  // The second pass keeps only the probes under two cell widths, a different denominator. Its
+  // midpoint majority cannot turn a feature into LOST after the original grouping says it survives.
   for(const bool isLost:{true,false}) {
     const auto& set=isLost?lost:unresolved;
     if(set.empty())continue;
     auto w=adaptiveThinWarning(set,isLost);
     AdaptivePreparationDiagnostic diagnostic;diagnostic.code=w.code;diagnostic.message=w.message;
-    diagnostic.severity=w.severity;diagnostic.entityId="plate";diagnostic.worldLocation=set.front()->location;
+    diagnostic.severity=w.severity;diagnostic.entityId="plate";diagnostic.worldLocation=set.front().location;
     diagnostic.actions={AdaptivePreparationAction::RefineRegion};
     p.preparationDiagnostics.push_back(std::move(diagnostic));p.thinWarnings.push_back(std::move(w));
   }

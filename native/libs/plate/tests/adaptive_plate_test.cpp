@@ -15,6 +15,9 @@
 #include <numeric>
 #include <numbers>
 #include <new>
+#include <string>
+#include <tuple>
+#include <utility>
 namespace {
 void check(bool b,const char* m){if(!b){std::cerr<<m<<'\n';std::exit(1);}}
 void close(double a,double b,double eps,const char* m){if(std::abs(a-b)>eps){std::cerr<<m<<": "<<a<<" vs "<<b<<'\n';std::exit(1);}}
@@ -373,7 +376,7 @@ void radialReference() {
 // A 4 x 4 x 3 mm base with a 0.4 mm fin 2 mm tall (y 0-4 mm, z 3-5 mm), one watertight extruded
 // shell, minCellSize = maxCellSize. The partition is anchored on the plate's minimum corner, so at
 // 1 mm the leaf faces sit on whole millimetres.
-cryo::TriangleMesh adaptiveFinMesh(double x0Mm,double x1Mm) {
+cryo::TriangleMesh adaptiveFinMesh(double x0Mm,double x1Mm,const std::array<double,3>& origin={}) {
   const double a=x0Mm*1e-3,b=x1Mm*1e-3,w=.004,h=.003,top=.005;
   const std::vector<std::array<double,2>> profile{{0,0},{a,0},{b,0},{w,0},{w,h},{b,h},{b,top},{a,top},{a,h},{0,h}};
   const std::vector<std::array<double,4>> caps{{0,0,a,h},{a,0,b,h},{b,0,w,h},{a,h,b,top}};
@@ -391,15 +394,17 @@ cryo::TriangleMesh adaptiveFinMesh(double x0Mm,double x1Mm) {
     quad({r[0],w,r[1]},{r[0],w,r[3]},{r[2],w,r[3]},{r[2],w,r[1]});
   }
   cryo::TriangleMesh m;
-  for(const auto& p:v)for(double x:p)m.positions.push_back(static_cast<float>(x));
+  // `origin` translates the whole shell before float32 rounding; the partition stays anchored
+  // on the plate's minimum corner, so leaf faces keep their place relative to the fin.
+  for(const auto& p:v)for(size_t d=0;d<3;++d)m.positions.push_back(static_cast<float>(p[d]+origin[d]));
   return m;
 }
-cryo::PlateSimInput adaptiveFinInput(double x0Mm,double x1Mm,double cell) {
+cryo::PlateSimInput adaptiveFinInput(double x0Mm,double x1Mm,double cell,const std::array<double,3>& origin={}) {
   cryo::PlateSimInput p;
   cryo::AdaptiveDiscretizationPolicy policy;
   policy.minCellSize=policy.maxCellSize=cell;policy.maxCells=200000;policy.maxRefinementPasses=2;
   p.discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,policy};
-  p.mesh=adaptiveFinMesh(x0Mm,x1Mm);p.material={"Copper",390,8960,385};
+  p.mesh=adaptiveFinMesh(x0Mm,x1Mm,origin);p.material={"Copper",390,8960,385};
   p.wettedMode=cryo::WettedMode::AllExceptBase;p.hCoolant=1000;p.Tcoolant=300;
   p.load.sources.push_back({0,0,.004,.004,1,"die"});
   return p;
@@ -467,12 +472,18 @@ void thinFeatureAdaptive() {
           result.warnings.front().message.find("0.4 mm")!=std::string::npos,"2C (b): the solve refuses with the same suffix");
   }
   {  // (c) fin x 1.8-2.2 mm at 0.25 mm: two leaf centres inside the fin; it survives under-resolved.
+    // [F] ruling 21: its probes cross two 0.25 mm leaves for 0.2 mm each, S = 1.6 cell widths.
     const auto input=adaptiveFinInput(1.8,2.2,.00025);
     const auto result=cryo::plate::simulatePlate(input,std::nullopt);
     check(result.ok && result.adaptive,"2C (c): the 0.25 mm Adaptive solve completes");
     check(countCode(result.warnings,kThinFeatureUnresolvedCode)==1 && countCode(result.warnings,kThinFeatureLostCode)==0,
           "2C (c): one THIN_FEATURE_UNRESOLVED and no LOST");
-    for(const auto& w:result.warnings)if(w.code==kThinFeatureUnresolvedCode)std::cout<<"2C (c) "<<w.message<<'\n';
+    for(const auto& w:result.warnings)if(w.code==kThinFeatureUnresolvedCode) {
+      std::cout<<"2C (c) "<<w.message<<'\n';
+      check(w.message.find("0.4 mm wall")!=std::string::npos &&
+            w.message.find("spans fewer than 2 cells at a cell size of 0.25 mm")!=std::string::npos,
+            "2C (c): the text names the 0.4 mm wall, two cells and the 0.25 mm cell");
+    }
   }
   {  // The plain 8 mm box fixture has no thin feature.
     const auto input=fixture();
@@ -480,10 +491,246 @@ void thinFeatureAdaptive() {
     check(prep.ok() && prep.thinWarnings.empty(),"2C: the 8 mm box has no thin warning");
   }
 }
+
+// [F] ruling 21 (amended 2026-11-23): on Adaptive a surviving feature is unresolved when the cell
+// widths its probe spans, S = sum(length in leaf / leaf size), plus tol / h_min, come to fewer than
+// kMinCellsAcross. Synthetic probes exercise the leaf walk; h_min ignores crossings under tol.
+void adaptiveProbeCellWidths() {
+  using cryo::plate::AdaptivePlatePreparation;
+  using cryo::plate::kThinFeatureLostCode;
+  using cryo::plate::kThinFeatureUnresolvedCode;
+  using cryo::plate::ThinFeatureKind;
+  using cryo::plate::ThinFeatureMeasurement;
+  using cryo::plate::ThinFeatureProbe;
+  namespace ad=cryo::conduction::adaptive;
+  // The tolerance measureThinFeatures gives the 8 mm fixture: 4 FLT_EPSILON times its largest
+  // coordinate, about 3.8e-9 m.
+  const double tolerance=4.0*static_cast<double>(std::numeric_limits<float>::epsilon())*.008;
+  const auto measureProbe=[tolerance](ThinFeatureProbe probe) {
+    auto measured=std::make_shared<ThinFeatureMeasurement>();
+    measured->tolerance=tolerance;
+    measured->triangleCount=2;
+    measured->triangleArea={16e-6,16e-6};
+    probe.hit=1;
+    measured->probes.push_back(probe);
+    return measured;
+  };
+  const auto onlyUnresolved=[](const AdaptivePlatePreparation& p,const std::string& text) {
+    const auto* diagnostic=findDiagnostic(p,kThinFeatureUnresolvedCode);
+    return p.ok() && diagnostic && p.thinWarnings.size()==1 &&
+        countCode(p.thinWarnings,kThinFeatureUnresolvedCode)==1 && diagnostic->message.find(text)!=std::string::npos;
+  };
+  {  // Supply a wall probe in a solid leaf to exercise the success classifier independently
+    // of the geometry gate, which already refuses the actual one-leaf fin in case (b).
+    auto input=fixture();
+    auto& policy=*input.discretization->adaptive;
+    policy.maxCellSize=policy.minCellSize;
+    const auto base=cryo::plate::prepareAdaptivePlate(input,policy);
+    check(base.ok() && base.partition,"2C ruling 21: solid-leaf fixture preparation");
+    const auto solid=std::find(base.solid.begin(),base.solid.end(),1);
+    check(solid!=base.solid.end(),"2C ruling 21: solid-leaf fixture has a solid leaf");
+    const auto& box=base.partition->cells[static_cast<size_t>(solid-base.solid.begin())].bounds;
+    ThinFeatureProbe probe;
+    for(size_t axis=0;axis<3;++axis)probe.midpoint[axis]=std::midpoint(box.min[axis],box.max[axis]);
+    probe.midpoint[1]=box.max[1];  // On a shared leaf face for the entire segment.
+    probe.halfSegment[0]=.5*(box.max[0]-box.min[0]);  // Both endpoints touch leaf faces.
+    probe.thickness=2*probe.halfSegment[0];
+    auto measured=measureProbe(probe);
+    const auto single=cryo::plate::prepareAdaptivePlate(input,policy,{},{},measured);
+    check(onlyUnresolved(single,"spans fewer than 2 cells at a cell size of 2 mm"),
+          "2C ruling 21: a probe one leaf long on a shared face spans one cell width");
+    const std::string message=single.thinWarnings.front().message;
+    measured->probes.front().halfSegment[0]*=-1;
+    const auto reverse=cryo::plate::prepareAdaptivePlate(input,policy,{},{},measured);
+    check(reverse.ok() && reverse.thinWarnings.size()==1 && reverse.thinWarnings.front().message==message,
+          "2C ruling 21: reversing the wall probe preserves the verdict and readout");
+
+    // A probe exactly one leaf long stays one cell width whatever float32 rounding does at the
+    // far face: the leaf count of the first form of ruling 21 flipped on a 1e-10 m overshoot.
+    const auto& domain=base.partition->domain;
+    const auto inner=std::find_if(base.partition->cells.begin(),base.partition->cells.end(),[&](const ad::Cell& c) {
+      return base.solid[static_cast<size_t>(&c-base.partition->cells.data())] && c.bounds.max[0]<domain.max[0]-1e-6;
+    });
+    check(inner!=base.partition->cells.end(),"2C ruling 21: solid leaf with a neighbour on +x");
+    const auto& leaf=inner->bounds;
+    for(const double overshoot:{0.0,1e-10,-1e-10,1e-12}) {
+      ThinFeatureProbe exact;
+      const double x0=leaf.min[0],x1=leaf.max[0]+overshoot;
+      for(size_t d=0;d<3;++d)exact.midpoint[d]=std::midpoint(leaf.min[d],leaf.max[d]);
+      exact.midpoint[0]=std::midpoint(x0,x1);
+      exact.halfSegment[0]=.5*(x1-x0);
+      exact.thickness=x1-x0;
+      auto one=measureProbe(exact);
+      const auto forward=cryo::plate::prepareAdaptivePlate(input,policy,{},{},one);
+      check(onlyUnresolved(forward,"spans fewer than 2 cells at a cell size of 2 mm"),
+            "2C ruling 21: a probe one leaf long is unresolved for overshoot 0, +1e-10, -1e-10 and +1e-12 m");
+      one->probes.front().halfSegment[0]*=-1;
+      const auto backward=cryo::plate::prepareAdaptivePlate(input,policy,{},{},one);
+      check(backward.ok() && backward.thinWarnings.size()==1 &&
+            backward.thinWarnings.front().message==forward.thinWarnings.front().message,
+            "2C ruling 21: the reversed one-leaf probe gives the same verdict and text");
+    }
+  }
+  {  // Use a coarse/fine interface in the solid interior: 2 mm leaves inside the refinement
+    // region, 4 mm leaves outside it.
+    const auto input=fixture();
+    const auto& policy=*input.discretization->adaptive;
+    const std::vector<ad::RefinementRegion> region{{"test",{{.001,.001,.001},{.003,.003,.003}},.002}};
+    const AdaptivePlatePreparation base=cryo::plate::prepareAdaptivePlate(input,policy,{},region);
+    check(base.ok() && base.partition,"2C ruling 21: graded fixture preparation");
+    const auto& cells=base.partition->cells;
+    const auto& faces=base.partition->faces;
+    const auto interface=std::find_if(faces.begin(),faces.end(),[&](const ad::Face& face) {
+      if(face.b<0 || !base.solid[face.a] || !base.solid[static_cast<size_t>(face.b)])return false;
+      return cells[face.a].level!=cells[static_cast<size_t>(face.b)].level;
+    });
+    check(interface!=faces.end(),"2C ruling 21: graded fixture has an interior coarse/fine face");
+    const auto& a=cells[interface->a];
+    const auto& b=cells[static_cast<size_t>(interface->b)];
+    const bool coarseOnA=a.level<b.level;
+    const auto& fine=(coarseOnA?b:a).bounds;
+    const auto& coarse=(coarseOnA?a:b).bounds;
+    const size_t axis=interface->axis;
+    const double fineSize=fine.max[axis]-fine.min[axis];
+    const double coarseSize=coarse.max[axis]-coarse.min[axis];
+    check(fineSize==.002 && coarseSize==.004,"2C ruling 21: the graded interface joins a 2 mm and a 4 mm leaf");
+    const double towardCoarse=static_cast<double>(coarseOnA?-interface->direction:interface->direction);
+    // A segment along `axis` from `fromFace` to `toFace`, signed distances from the interface
+    // plane toward the coarse leaf, through the face centre.
+    const auto segment=[&](ThinFeatureKind kind,double fromFace,double toFace) {
+      ThinFeatureProbe probe;
+      probe.kind=kind;
+      const double x0=interface->center[axis]+fromFace*towardCoarse,x1=interface->center[axis]+toFace*towardCoarse;
+      probe.midpoint=interface->center;
+      probe.midpoint[axis]=std::midpoint(x0,x1);
+      probe.halfSegment[axis]=.5*(x1-x0);
+      probe.thickness=std::abs(x1-x0);
+      return probe;
+    };
+    // 0.5 mm in the 2 mm leaf and 1.5 mm in the 4 mm leaf: S = 0.25 + 0.375 = 0.625.
+    auto probe=segment(ThinFeatureKind::Gap,-.25*fineSize,.75*fineSize);  // midpoint in the coarse leaf
+    const auto lost=cryo::plate::prepareAdaptivePlate(input,policy,{},region,measureProbe(probe));
+    check(lost.ok() && lost.thinWarnings.size()==1 && lost.thinWarnings.front().code==kThinFeatureLostCode &&
+          lost.thinWarnings.front().message.find("is mostly filled solid at a cell size of 2 mm")!=std::string::npos,
+          "2C ruling 21: a lost gap reports the crossed fine leaf instead of its coarse midpoint leaf");
+    probe.kind=ThinFeatureKind::Wall;
+    const auto wall=cryo::plate::prepareAdaptivePlate(input,policy,{},region,measureProbe(probe));
+    check(onlyUnresolved(wall,"a 2 mm wall")&&onlyUnresolved(wall,"spans fewer than 2 cells at a cell size of 2 mm"),
+          "2C ruling 21: a 2 mm wall crossing a 2 mm leaf for 0.5 mm and a 4 mm leaf for 1.5 mm (S = 0.625) is unresolved");
+
+    // 2 mm in the 2 mm leaf plus 4 mm in the 4 mm leaf: S = 2.0 exactly, resolved by the same
+    // tie rule Uniform applies at t = 2h. This is the pool presets' 6 mm wall.
+    for(const double sign:{1.0,-1.0}) {
+      auto graded=segment(ThinFeatureKind::Wall,-fineSize,coarseSize);
+      graded.halfSegment[axis]*=sign;
+      const auto resolved=cryo::plate::prepareAdaptivePlate(input,policy,{},region,measureProbe(graded));
+      check(resolved.ok() && resolved.thinWarnings.empty(),
+            "2C ruling 21: a 6 mm wall spanning a 2 mm and a 4 mm leaf (S = 2.0) does not warn, either direction");
+    }
+    // The coarse leaf exactly, overshooting 1e-10 m into the fine leaf: S = 1 + 5e-8, and the
+    // sliver, shorter than the tolerance, never names the 2 mm leaf as the cell size.
+    std::string sliverText;
+    for(const double sign:{1.0,-1.0}) {
+      auto sliver=segment(ThinFeatureKind::Wall,-1e-10,coarseSize);
+      sliver.halfSegment[axis]*=sign;
+      const auto p=cryo::plate::prepareAdaptivePlate(input,policy,{},region,measureProbe(sliver));
+      check(onlyUnresolved(p,"spans fewer than 2 cells at a cell size of 4 mm"),
+            "2C ruling 21: a sub-tolerance sliver into a finer leaf does not set h_min");
+      if(sign>0)sliverText=p.thinWarnings.front().message;
+      else check(p.thinWarnings.front().message==sliverText,"2C ruling 21: the reversed sliver probe reads the same");
+    }
+
+    // Two probes preserve the feature in the old occupancy majority. A third probe whose
+    // midpoint lands in void still belongs to a feature that survives the loss test. The two
+    // solid-midpoint probes span S = 2.0 and are resolved, so the void-midpoint probe enters the
+    // second pass alone: its group there is majority void, and must still be reported UNRESOLVED.
+    probe=segment(ThinFeatureKind::Wall,-fineSize,coarseSize);
+    const auto empty=std::find(base.solid.begin(),base.solid.end(),0);
+    check(empty!=base.solid.end(),"2C ruling 21: graded fixture also has padding void");
+    const auto& voidBox=cells[static_cast<size_t>(empty-base.solid.begin())].bounds;
+    ThinFeatureProbe oneLeaf;
+    for(size_t d=0;d<3;++d)oneLeaf.midpoint[d]=std::midpoint(voidBox.min[d],voidBox.max[d]);
+    oneLeaf.halfSegment[axis]=.125*(voidBox.max[axis]-voidBox.min[axis]);
+    oneLeaf.thickness=2*oneLeaf.halfSegment[axis];
+    oneLeaf.hit=3;
+    probe.source=1;
+    probe.hit=3;
+    auto mixed=std::make_shared<ThinFeatureMeasurement>();
+    mixed->tolerance=tolerance;
+    mixed->triangleCount=4;
+    mixed->triangleArea={16e-6,16e-6,16e-6,16e-6};
+    mixed->probes={oneLeaf,probe};
+    probe.source=2;
+    probe.halfSegment[axis]*=-1;
+    mixed->probes.push_back(probe);
+    const auto partial=cryo::plate::prepareAdaptivePlate(input,policy,{},region,mixed);
+    check(partial.ok() && partial.thinWarnings.size()==1 &&
+          partial.thinWarnings.front().code==kThinFeatureUnresolvedCode,
+          "2C ruling 21: a feature that is not majority LOST warns UNRESOLVED once, though its "
+          "only unresolved probe has a void midpoint");
+  }
+}
+
+// The same fin geometry on both paths at the same cell size h (Adaptive minCellSize =
+// maxCellSize = h, Uniform voxelSize = h): the thin-feature codes must agree.
+void adaptiveUniformThinParity() {
+  using cryo::plate::kThinFeatureLostCode;
+  using cryo::plate::kThinFeatureUnresolvedCode;
+  struct Codes {size_t lost{0},unresolved{0};std::string message;};
+  const auto adaptive=[](double x0,double x1,double h,const std::array<double,3>& origin) {
+    const auto input=adaptiveFinInput(x0,x1,h,origin);
+    const auto prep=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+    if(!prep.ok() && prep.refusal)std::cerr<<prep.refusal->error.value_or("refused")<<'\n';
+    check(prep.ok(),"2C ruling 21: the parity fin prepares on Adaptive");
+    Codes c{countCode(prep.thinWarnings,kThinFeatureLostCode),countCode(prep.thinWarnings,kThinFeatureUnresolvedCode),{}};
+    for(const auto& w:prep.thinWarnings)if(w.code==kThinFeatureUnresolvedCode)c.message=w.message;
+    return c;
+  };
+  const auto uniform=[](double x0,double x1,double h,const std::array<double,3>& origin={}) {
+    auto input=adaptiveFinInput(x0,x1,h,origin);
+    input.discretization.reset();input.voxelSize=h;
+    const auto result=cryo::plate::simulatePlate(input,std::nullopt);
+    check(result.ok,"2C ruling 21: the parity fin solves on Uniform");
+    return Codes{countCode(result.warnings,kThinFeatureLostCode),countCode(result.warnings,kThinFeatureUnresolvedCode),{}};
+  };
+  const std::array<double,3> zero{},offset{.0123,-.0047,.0311};
+  // 1.1 cells thick, straddling a leaf face: S = 1.1 on Adaptive, t + tol < 2h on Uniform.
+  for(const auto& [x0,x1,h,text]:{std::tuple{1.8625,2.1375,.00025,"a 0.275 mm wall"},std::tuple{1.45,2.55,.001,"a 1.1 mm wall"}}) {
+    const auto a=adaptive(x0,x1,h,zero);
+    const auto u=uniform(x0,x1,h);
+    std::cout<<"2C ruling 21 straddle h="<<h<<": "<<a.message<<'\n';
+    check(a.unresolved==1 && a.lost==0 && u.unresolved==1 && u.lost==0 && a.message.find(text)!=std::string::npos &&
+          a.message.find(h==.001?"cell size of 1 mm":"cell size of 0.25 mm")!=std::string::npos,
+          "2C ruling 21: a 1.1-cell wall straddling a leaf face warns UNRESOLVED on Adaptive exactly as on Uniform");
+  }
+  // Exactly one cell thick and aligned to leaf faces, moved by whole leaves and with a domain
+  // origin that is not zero: the float32 position of the faces must not change the verdict.
+  for(const auto& [x0,x1]:{std::pair{2.0,2.25},std::pair{2.25,2.5},std::pair{1.5,1.75}}) {
+    for(const auto& origin:{zero,offset}) {
+      const auto u=uniform(x0,x1,.00025,origin);
+      check(u.unresolved==1 && u.lost==0,"2C ruling 21: a one-cell aligned wall warns on Uniform wherever it sits");
+      const auto a=adaptive(x0,x1,.00025,origin);
+      check(a.unresolved==1 && a.lost==0 && a.message.find("a 0.25 mm wall")!=std::string::npos &&
+            a.message.find("spans fewer than 2 cells at a cell size of 0.25 mm")!=std::string::npos,
+            "2C ruling 21: a one-cell aligned wall warns UNRESOLVED on Adaptive wherever it sits");
+    }
+  }
+  // Exactly two cells thick and aligned: silent on both paths, also when moved by whole leaves.
+  for(const auto& [x0,x1]:{std::pair{1.5,2.0},std::pair{2.0,2.5},std::pair{2.25,2.75}}) {
+    for(const auto& origin:{zero,offset}) {
+      const auto u=uniform(x0,x1,.00025,origin);
+      check(u.unresolved==0 && u.lost==0,"2C ruling 21: a two-cell aligned wall is silent on Uniform wherever it sits");
+      const auto a=adaptive(x0,x1,.00025,origin);
+      check(a.unresolved==0 && a.lost==0,"2C ruling 21: a two-cell aligned wall is silent on Adaptive wherever it sits");
+    }
+  }
+}
 }
 int main() {
   namespace ad=cryo::conduction::adaptive;
   thinFeatureAdaptive();
+  adaptiveProbeCellWidths();
+  adaptiveUniformThinParity();
   resolutionEvidence();
   retainedPhysicalTargets();
   ihsThermalComposition();

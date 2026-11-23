@@ -69,7 +69,23 @@ int main(int argc,char** argv) {
       if(result.adaptive)std::cout<<" cells="<<result.adaptive->cells.size()<<" levels="<<result.adaptive->levels.size()<<
           " resolution="<<static_cast<int>(result.adaptive->resolution)<<" reason="<<result.adaptive->resolutionReason;
       if(result.error)std::cout<<" error="<<*result.error;
-      for(const auto& warning:result.warnings)std::cout<<" warning="<<warning.code<<" message=["<<warning.message<<"]";
+      size_t unresolved=0;
+      std::string unresolvedText;
+      for(const auto& warning:result.warnings) {
+        std::cout<<" warning="<<warning.code<<" message=["<<warning.message<<"]";
+        if(warning.code=="THIN_FEATURE_UNRESOLVED"){++unresolved;unresolvedText=warning.message;}
+      }
+      // E18 2C.3b ([F] ruling 21, amended): Adaptive counts cell widths along the probe. The pool
+      // presets' 6 mm walls cross a 2 mm leaf for 2 mm and a 4 mm leaf for 4 mm (S = 2.0) and are
+      // resolved; the 14900k plate's 2 mm wall lies in 2 mm leaves (S = 1.0) and is not. An
+      // override of the minimum cell size is its own trial and pins nothing.
+      if(argc<=2) {
+        if(id=="ln2-pot" || id=="dry-ice-pot" || id=="novec-immersion" || id=="water-vacuum-bath")
+          valid=valid&&unresolved==0;
+        if(id=="thermetery-2hp-404a-14900k")
+          valid=valid&&unresolved==1&&unresolvedText.find("a 2 mm wall")!=std::string::npos&&
+              unresolvedText.find("spans fewer than 2 cells at a cell size of 2 mm")!=std::string::npos;
+      }
     }
 #ifdef _WIN32
     PROCESS_MEMORY_COUNTERS_EX memory{};memory.cb=sizeof(memory);
