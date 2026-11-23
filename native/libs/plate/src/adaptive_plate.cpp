@@ -304,7 +304,10 @@ struct PartitionLeaves {
   /// The cell widths `given` spans (see ProbeSpan). `stopAt` ends the walk early once S reaches
   /// it; pass infinity for a full walk (the readout of a lost feature). A segment and its
   /// reverse are walked in one orientation (first non-zero component of halfSegment positive),
-  /// so both accumulate S in the same order and give the same bits.
+  /// so both accumulate S in the same order and give the same bits. That bit identity holds
+  /// under exact negation (same midpoint, halfSegment negated); a reverse measured from the
+  /// other face carries its own rounding, and the tolerance term, not bit identity, keeps its
+  /// verdict.
   ProbeSpan crossedBy(const ThinFeatureProbe& given,double tolerance,double stopAt) const {
     if(given.halfSegment==Point{})return {};
     ThinFeatureProbe probe=given;

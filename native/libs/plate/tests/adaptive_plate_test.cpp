@@ -641,8 +641,10 @@ void adaptiveProbeCellWidths() {
     }
 
     // Two probes preserve the feature in the old occupancy majority. A third probe whose
-    // midpoint lands in void still belongs to a feature that survives the loss test.
-    probe=segment(ThinFeatureKind::Wall,-.25*fineSize,.75*fineSize);
+    // midpoint lands in void still belongs to a feature that survives the loss test. The two
+    // solid-midpoint probes span S = 2.0 and are resolved, so the void-midpoint probe enters the
+    // second pass alone: its group there is majority void, and must still be reported UNRESOLVED.
+    probe=segment(ThinFeatureKind::Wall,-fineSize,coarseSize);
     const auto empty=std::find(base.solid.begin(),base.solid.end(),0);
     check(empty!=base.solid.end(),"2C ruling 21: graded fixture also has padding void");
     const auto& voidBox=cells[static_cast<size_t>(empty-base.solid.begin())].bounds;
@@ -664,7 +666,8 @@ void adaptiveProbeCellWidths() {
     const auto partial=cryo::plate::prepareAdaptivePlate(input,policy,{},region,mixed);
     check(partial.ok() && partial.thinWarnings.size()==1 &&
           partial.thinWarnings.front().code==kThinFeatureUnresolvedCode,
-          "2C ruling 21: a feature that is not majority LOST warns UNRESOLVED once");
+          "2C ruling 21: a feature that is not majority LOST warns UNRESOLVED once, though its "
+          "only unresolved probe has a void midpoint");
   }
 }
 
@@ -683,8 +686,8 @@ void adaptiveUniformThinParity() {
     for(const auto& w:prep.thinWarnings)if(w.code==kThinFeatureUnresolvedCode)c.message=w.message;
     return c;
   };
-  const auto uniform=[](double x0,double x1,double h) {
-    auto input=adaptiveFinInput(x0,x1,h);
+  const auto uniform=[](double x0,double x1,double h,const std::array<double,3>& origin={}) {
+    auto input=adaptiveFinInput(x0,x1,h,origin);
     input.discretization.reset();input.voxelSize=h;
     const auto result=cryo::plate::simulatePlate(input,std::nullopt);
     check(result.ok,"2C ruling 21: the parity fin solves on Uniform");
@@ -703,9 +706,9 @@ void adaptiveUniformThinParity() {
   // Exactly one cell thick and aligned to leaf faces, moved by whole leaves and with a domain
   // origin that is not zero: the float32 position of the faces must not change the verdict.
   for(const auto& [x0,x1]:{std::pair{2.0,2.25},std::pair{2.25,2.5},std::pair{1.5,1.75}}) {
-    const auto u=uniform(x0,x1,.00025);
-    check(u.unresolved==1 && u.lost==0,"2C ruling 21: a one-cell aligned wall warns on Uniform");
     for(const auto& origin:{zero,offset}) {
+      const auto u=uniform(x0,x1,.00025,origin);
+      check(u.unresolved==1 && u.lost==0,"2C ruling 21: a one-cell aligned wall warns on Uniform wherever it sits");
       const auto a=adaptive(x0,x1,.00025,origin);
       check(a.unresolved==1 && a.lost==0 && a.message.find("a 0.25 mm wall")!=std::string::npos &&
             a.message.find("spans fewer than 2 cells at a cell size of 0.25 mm")!=std::string::npos,
@@ -714,9 +717,9 @@ void adaptiveUniformThinParity() {
   }
   // Exactly two cells thick and aligned: silent on both paths, also when moved by whole leaves.
   for(const auto& [x0,x1]:{std::pair{1.5,2.0},std::pair{2.0,2.5},std::pair{2.25,2.75}}) {
-    const auto u=uniform(x0,x1,.00025);
-    check(u.unresolved==0 && u.lost==0,"2C ruling 21: a two-cell aligned wall is silent on Uniform");
     for(const auto& origin:{zero,offset}) {
+      const auto u=uniform(x0,x1,.00025,origin);
+      check(u.unresolved==0 && u.lost==0,"2C ruling 21: a two-cell aligned wall is silent on Uniform wherever it sits");
       const auto a=adaptive(x0,x1,.00025,origin);
       check(a.unresolved==0 && a.lost==0,"2C ruling 21: a two-cell aligned wall is silent on Adaptive wherever it sits");
     }
