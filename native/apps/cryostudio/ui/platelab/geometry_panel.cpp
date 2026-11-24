@@ -27,6 +27,7 @@
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/units.hpp"
+#include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.4: ColdPlatePattern, ColdPlateSpec
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"        // generateSamplePlate
 #include "cryo/plate/stl.hpp"           // parseSTL, scaleMesh
@@ -83,6 +84,165 @@ void importStlFile(cryo::app::AppState& st, PlateLabUiState& ui, const std::stri
   }
 }
 
+// E18 / spec 2A (step 2A.4): the "Cold plate parameters" card's state. The panel model is pure;
+// this is the one place that keeps what the card needs between frames: the refused draft (an
+// invalid spec never replaces the plate, and the card keeps what the user typed) and the
+// generator status, which generates the plate and may voxelize it, so it is recomputed only when
+// an input it reads changes. The cache holds the meshes it was computed for, so a freed and
+// reallocated mesh can never look unchanged.
+struct ColdPlateCardState {
+  ColdPlateCardDraft draft;
+  bool haveStatus{false};
+  std::shared_ptr<const cryo::TriangleMesh> mesh;
+  std::shared_ptr<const cryo::TriangleMesh> rawImport;
+  double voxelSize{0};
+  std::optional<cryo::DiscretizationMode> mode;
+  cryo::WettedMode wettedMode{};
+  std::optional<cryo::PortRegion> inlet;
+  std::optional<cryo::PortRegion> outlet;
+  std::string blockText;
+  cryo::app::AppState::ColdPlateGeneratorStatus status;
+};
+
+ColdPlateCardState& coldPlateCardState() {
+  static ColdPlateCardState state;
+  return state;
+}
+
+const cryo::app::AppState::ColdPlateGeneratorStatus& cachedColdPlateStatus(
+    ColdPlateCardState& cs, const cryo::app::AppState& st) {
+  const cryo::app::PlateLabState& p = st.plate;
+  std::optional<cryo::DiscretizationMode> mode;
+  if (p.discretization) mode = p.discretization->mode;
+  std::string blockText = coldPlateBlockText(p.generator);
+  const bool same = cs.haveStatus && cs.mesh == p.mesh && cs.rawImport == p.rawImport &&
+                    cs.voxelSize == p.voxelSize && cs.mode == mode &&
+                    cs.wettedMode == p.wettedMode && samePortRegion(cs.inlet, p.channels.inlet) &&
+                    samePortRegion(cs.outlet, p.channels.outlet) && cs.blockText == blockText;
+  if (!same) {
+    cs.haveStatus = true;
+    cs.mesh = p.mesh;
+    cs.rawImport = p.rawImport;
+    cs.voxelSize = p.voxelSize;
+    cs.mode = mode;
+    cs.wettedMode = p.wettedMode;
+    cs.inlet = p.channels.inlet;
+    cs.outlet = p.channels.outlet;
+    cs.blockText = std::move(blockText);
+    cs.status = st.coldPlateGeneratorStatus();
+  }
+  return cs.status;
+}
+
+void drawColdPlateCard(cryo::app::AppState& st, PlateLabUiState& ui) {
+  ColdPlateCardState& cs = coldPlateCardState();
+  dropStaleColdPlateDraft(cs.draft, st.plate.generator);
+  if (!st.plate.generator) return;
+  const cryo::app::AppState::ColdPlateGeneratorStatus& status = cachedColdPlateStatus(cs, st);
+
+  ColdPlateCardInput input;
+  input.block = *st.plate.generator;
+  input.draft = cs.draft.spec;  // dropStaleColdPlateDraft kept it only for this block
+  const auto& disc = st.plate.discretization;
+  input.adaptive = disc && disc->mode == cryo::DiscretizationMode::Adaptive;
+  input.cellSize = input.adaptive ? (disc->adaptive ? disc->adaptive->minCellSize : 0.0)
+                                  : st.plate.voxelSize;
+  input.plateMatchesParameters = status.matchesParameters;
+  input.hasMesh = st.plate.mesh != nullptr;
+  input.plateIsSample = input.hasMesh && !st.plate.rawImport &&
+                        st.plate.meshName == std::optional<std::string>(cryo::plate::kSampleMeshName);
+  input.voidRefusal = status.voidRefusal;
+  input.notice = st.plate.generatorNotice;
+  const ColdPlateCardPresentation card = coldPlateCardPresentation(input);
+
+  std::optional<cryo::plate::ColdPlateSpec> attempt;
+  bool detach = false;
+  bool regenerate = false;
+  {
+    const ObjectCard object("##cold-plate-parameters", card.title);
+    if (card.readOnly) {
+      warnText(card.readOnlyReason);
+    } else {
+      mutedText(card.patternLabel);
+      const std::optional<cryo::plate::ColdPlateSpec> base =
+          coldPlateEditBase(cs.draft, st.plate.generator);
+      bool errorShown = false;
+      for (const ColdPlateCardField& field : card.fields) {
+        ImGui::PushID(static_cast<int>(field.field));
+        mutedText(field.label);
+        if (const std::optional<double> v = plateNumberField(
+                ui, "##cold-plate-field", field.value, field.digits, std::nullopt, std::nullopt,
+                field.unit.c_str(), !field.enabled, -1.0f, field.limits.c_str());
+            v.has_value() && base.has_value()) {
+          attempt = withColdPlateField(attempt.value_or(*base), field.field, *v);
+        }
+        if (field.error) {
+          errorText(*field.error);
+          errorShown = true;
+        }
+        ImGui::PopID();
+      }
+      for (const ColdPlateCardChoice& choice : card.choices) {
+        ImGui::PushID(100 + static_cast<int>(choice.field));
+        mutedText(choice.label);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (!choice.enabled) ImGui::BeginDisabled();
+        const std::string& current = choice.options[static_cast<std::size_t>(choice.selected)];
+        if (ImGui::BeginCombo("##choice", current.c_str())) {
+          for (std::size_t i = 0; i < choice.options.size(); ++i) {
+            const bool selected = static_cast<int>(i) == choice.selected;
+            if (ImGui::Selectable(choice.options[i].c_str(), selected) && !selected &&
+                base.has_value()) {
+              attempt = withColdPlateChoice(attempt.value_or(*base), choice.field,
+                                            static_cast<int>(i));
+            }
+          }
+          ImGui::EndCombo();
+        }
+        if (!choice.enabled) ImGui::EndDisabled();
+        ImGui::PopID();
+      }
+      if (card.error && !errorShown) errorText(*card.error);
+      if (!card.readouts.empty() &&
+          ImGui::BeginTable("##cold-plate-readouts", 2, ImGuiTableFlags_SizingStretchProp)) {
+        for (const ColdPlateCardReadout& r : card.readouts) resRow(r.label, r.value);
+        ImGui::EndTable();
+      }
+      if (card.twoCellHint) warnText(*card.twoCellHint);
+      if (card.adaptiveCellNote) hintText(*card.adaptiveCellNote);
+      if (card.serpentineNotice) hintText(*card.serpentineNotice);
+      hintText(card.portHint);
+    }
+    if (card.voidRefusal) errorText(*card.voidRefusal);
+    if (card.notice) hintText(*card.notice);
+    if (card.canDetach) {
+      if (ImGui::Button(card.detachLabel.c_str())) detach = true;
+      if (ImGui::IsItemHovered()) wrappedTooltip(card.detachTooltip);
+    }
+    if (card.showRegenerate) {
+      ImGui::SameLine();
+      if (ImGui::Button(card.regenerateLabel.c_str())) regenerate = true;
+      if (ImGui::IsItemHovered()) wrappedTooltip(card.regenerateTooltip);
+    }
+  }
+  // Mutations after the card closes: each is one user mutator, so the shell's transaction makes
+  // it one undo step. An invalid spec changes nothing; the card keeps it as the draft. An attempt
+  // that is the stored spec (a value typed back after a refusal) calls no mutator: no empty undo
+  // step, the result kept; only the refused draft goes.
+  if (attempt && coldPlateEditOutcome(st.plate.generator, *attempt) ==
+                     ColdPlateEditOutcome::Unchanged) {
+    cs.draft = ColdPlateCardDraft{};
+  } else if (attempt) {
+    const bool refused = st.applyColdPlateGenerator(*attempt).has_value();
+    recordColdPlateEdit(cs.draft, st.plate.generator, *attempt, refused);
+  } else if (regenerate) {
+    (void)st.regenerateColdPlate();
+  } else if (detach) {
+    st.detachColdPlateGenerator();
+    cs.draft = ColdPlateCardDraft{};
+  }
+}
+
 void useSamplePlate(cryo::app::AppState& st, PlateLabUiState& ui) {
   ui.geoError = std::nullopt;
   try {
@@ -125,6 +285,22 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   if (ImGui::Button("Use sample plate", ImVec2(btnW, 0.0f))) {
     useSamplePlate(st, ui);
   }
+  // E18 / spec 2A (step 2A.4): "New cold plate" (Parallel or Serpentine), one undo step.
+  if (ImGui::Button("New cold plate", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
+    ImGui::OpenPopup("##new-cold-plate");
+  if (ImGui::IsItemHovered())
+    wrappedTooltip("Build a liquid cold plate from typed dimensions, with ports, single-phase "
+                   "water and a die. Parallel bores solve on Adaptive; a serpentine on Uniform.");
+  if (ImGui::BeginPopup("##new-cold-plate")) {
+    std::optional<cryo::plate::ColdPlatePattern> pattern;
+    if (ImGui::Selectable("Parallel")) pattern = cryo::plate::ColdPlatePattern::Parallel;
+    if (ImGui::Selectable("Serpentine")) pattern = cryo::plate::ColdPlatePattern::Serpentine;
+    ImGui::EndPopup();
+    if (pattern) {
+      ui.geoError = std::nullopt;
+      st.createColdPlate(*pattern);
+    }
+  }
 
   // E7δ: parametric design presets (MeshPanel.tsx "Load design preset"). A one-shot combo that
   // seeds the mesh + bath cooling mode + interior cavity seal.
@@ -157,6 +333,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   // [buttons] → [Load design preset] → [error] order (ui F3).
   if (ui.geoError.has_value()) errorText(*ui.geoError);
   if (!st.plate.geometryImportNotice.empty()) hintText(st.plate.geometryImportNotice);
+  drawColdPlateCard(st, ui);  // E18 2A.4: only while plate.generator is set
   if (st.hasUnresolvedGeometryBindings()) {
     errorText("Geometry revision needs review before solving.");
     // Copy because an explicit selection erases its review record and re-derives bodies.

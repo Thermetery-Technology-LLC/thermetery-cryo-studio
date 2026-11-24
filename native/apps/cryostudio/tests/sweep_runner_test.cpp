@@ -24,6 +24,7 @@
 #include "coolant_fluid_json.hpp"  // cryo_core src: coolantFluidSpecToOjson
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/run_record.hpp"
+#include "cryo/plate/cold_plate_generator.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "golden.hpp"         // cryo::testing::validationRoot
@@ -669,12 +670,68 @@ void runnerBasics() {
 
 }  // namespace
 
+// ---- E18 ruling 39 (v): a generated plate that fails the void invariant ------------------------
+// beginRunPlate refuses it; the sweep, which submits through plateRunInputs(), refuses it with
+// the same text and submits no point.
+void generatedVoidRefusal() {
+  const std::vector<SweepField> plateFields{SweepField::HeatLoad, SweepField::ChannelMdot,
+                                            SweepField::InletT, SweepField::CoolantT,
+                                            SweepField::HCoolant};
+  AppState s;
+  s.engineReady({});
+  s.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+  s.plate.discretization =
+      cryo::DiscretizationSpec{1, cryo::DiscretizationMode::Uniform, std::nullopt};
+  s.plate.voxelSize = 0.0005;
+  s.markPlateInputChanged();
+  check(!s.coldPlateGeneratorStatus().voidRefusal, "void sweep: 8 bores at 0.5 mm hold");
+  for (SweepField f : plateFields) {
+    const auto why = cryostudio::plateSweepRefusal(s, f);
+    check(!why.has_value() || why->find("enclosed") == std::string::npos,
+          std::string("void sweep: a plate that holds is not refused for voids: ") +
+              cryostudio::sweepFieldName(f));
+  }
+  // The cell size alone makes the plate fail (no edit of the plate).
+  s.plate.voxelSize = 0.0025;
+  s.markPlateInputChanged();
+  const std::optional<std::string> voids = s.coldPlateGeneratorStatus().voidRefusal;
+  check(voids.has_value() && s.plateRunInputs().has_value(),
+        "void sweep: 2.5 mm cells fail the invariant while plateRunInputs() still lowers");
+  for (SweepField f : plateFields) {
+    check(voids.has_value() && cryostudio::plateSweepRefusal(s, f) == voids,
+          std::string("void sweep: refused with Run's text: ") + cryostudio::sweepFieldName(f));
+  }
+  SweepPlan plan;
+  plan.field = SweepField::HeatLoad;
+  plan.from = 10.0;
+  plan.to = 30.0;
+  plan.points = 3;
+  std::string refusal;
+  const auto resultBefore = s.plate.result;
+  const auto revisionBefore = s.plateInputRevision;
+  check(!SweepRunner::create(s, plan, refusal).has_value() && voids && refusal == *voids,
+        "void sweep: the runner refuses the sweep with Run's text, so no point is submitted");
+  check(s.plate.result == resultBefore && s.plateInputRevision == revisionBefore &&
+            !s.plate.running,
+        "void sweep: the refusal leaves plate.result and the revision alone");
+  // Run refuses the same state with the same text.
+  check(!s.beginRunPlate() && s.plate.result && !s.plate.result->ok &&
+            s.plate.result->error == voids,
+        "void sweep: beginRunPlate refuses the same state with the same text");
+  // Detach: the plate is no longer generated, so the invariant no longer applies.
+  s.detachColdPlateGenerator();
+  const auto after = cryostudio::plateSweepRefusal(s, SweepField::HeatLoad);
+  check(!after.has_value() || after->find("enclosed") == std::string::npos,
+        "void sweep: a detached plate is not refused for voids");
+}
+
 int main() {
   spacingAndPlan();
   heatLoadPatches();
   coolantPatches();
   channelPatches();
   plateRefusals();
+  generatedVoidRefusal();
   cyclePatches();
   runnerBasics();
   if (failures != 0) {

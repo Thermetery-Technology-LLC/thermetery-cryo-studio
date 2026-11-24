@@ -12,7 +12,9 @@
 
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
+#include "cryo/plate/cold_plate_generator.hpp"
 #include "cryo/plate/design_lower.hpp"
+#include "cryo/plate/sample.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -418,6 +420,38 @@ int main() {
     const cryostudio::WindowStagingResult staged =
         cryostudio::stageWindowStartup(app, opts);
     check(staged.ok && app.documentDirty(), "test 5: --plate-demo --import-stl is dirty");
+  }
+
+  {
+    // E18 [F] ruling 35 (2A.4): a design that names the sample, carries a generator block and
+    // embeds no geometry. --plate-demo stages it with the sample as the plate and the block kept,
+    // and a save after the staging writes the block back.
+    const fs::path generatorDesign =
+        fs::temp_directory_path() / "cryostudio_window_staging_test.generator.design.json";
+    cryo::app::AppState author;
+    author.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+    nlohmann::ordered_json document = nlohmann::ordered_json::parse(author.serializeDesign());
+    document["plate"].erase("geometry");
+    document["plate"]["meshName"] = cryo::plate::kSampleMeshName;
+    check(writeText(generatorDesign, document.dump()), "generator sentinel fixture writes");
+    cryo::app::AppState app;
+    app.createColdPlate(cryo::plate::ColdPlatePattern::Serpentine);  // a session mesh first
+    const auto sessionMesh = app.plate.mesh;
+    cryostudio::Options opts;
+    opts.plateDemo = generatorDesign.string();
+    const cryostudio::WindowStagingResult staged = cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.plate.generator.has_value() && app.plate.generator->spec.has_value(),
+          "ruling 35: --plate-demo keeps the generator block of a sample-sentinel design");
+    check(app.plate.mesh != nullptr && app.plate.mesh != sessionMesh &&
+              app.plate.mesh->positions == cryo::plate::generateSamplePlate().positions &&
+              app.plate.meshName == std::optional<std::string>{cryo::plate::kSampleMeshName},
+          "ruling 35: the sample is the plate, never the session mesh");
+    const nlohmann::ordered_json saved = nlohmann::ordered_json::parse(app.serializeDesign());
+    check(saved["plate"].contains("generator") &&
+              saved["plate"]["generator"] == document["plate"]["generator"],
+          "ruling 35: a save after --plate-demo staging writes the block back");
+    std::error_code ignored;
+    fs::remove(generatorDesign, ignored);
   }
 
   return failures == 0 ? 0 : 1;
