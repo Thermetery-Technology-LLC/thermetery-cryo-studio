@@ -1710,8 +1710,10 @@ Not verified here (GUI, for the Windows session). In `cryostudio`, Plate Lab:
 1. Load the Waterblock design preset (Uniform/manual via the legacy preset path, or select
    Uniform/manual). The Channels card shows, under "Port regions", "inlet" and "outlet" each with a
    "min x y z mm" and a "max x y z mm" row of three fields (inlet 1.5 0 0 / 4 20 8), and under the buttons the green line "1 channel fed".
-2. Type 2 in the inlet "max x" field (x min is 1.5) and press Enter: the field returns to 4,
-   "The inlet x max must be above its x min." shows in amber, and Edit > Undo has nothing new.
+2. Type 1 in the inlet "max x" field (x min is 1.5; 1.5 itself, equal to min, is refused too) and
+   press Enter: the field returns to 4, "The inlet x max must be above its x min." shows in amber,
+   and Edit > Undo has nothing new. (Corrected in the round-2 fixes: this step first said 2, which
+   is above 1.5 and is accepted.)
 3. Type 7 in the inlet "max x" field and press Enter: the field keeps 7, the wireframe grows,
    the amber line goes, and the status re-checks ("1 channel fed"). Ctrl+Z once: back to 4;
    Ctrl+Y: 7 again.
@@ -1810,8 +1812,12 @@ Commands. `ninja -C native/build/dev-linux-gcc -j 8` (no warnings; no new file, 
   `native build OK`, `100% tests passed, 0 tests failed out of 255`, `Total Test time (real) =
   67.39 sec`, `native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-022802.log)`.
 - `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
-  `wincross compile check PASSED` (log `wincross-20261124-022914.log`, `CRYO_GIT_SHA =
-  09f30a6...`, ends `[37/37] Linking CXX executable apps/cryostudio/cryostudio.exe`).
+  `wincross compile check PASSED` (log `wincross-20261124-022914.log`, written at 02:29:26, after
+  the 02:27:59 code commit `09f30a6`, on a clean tree; it rebuilt the changed objects, among them
+  `plate_panel_model.cpp.obj`, `results_panel.cpp.obj` and `window_app.cpp.obj`, and ends `[37/37]
+  Linking CXX executable apps/cryostudio/cryostudio.exe`. The run reused the configured build
+  directory, so the log carries no `CRYO_GIT_SHA` line; corrected in the round-2 fixes, which first
+  quoted one).
 
 Not run: `npm run gates:web` (no change under `src/`, `validation/`, `scripts/` or the package
 files). No [F]-owned contract header changed.
@@ -1821,6 +1827,37 @@ Not verified here (GUI), added to the list above:
 9. Select Adaptive, set the channels to two-phase from cycle with no cycle solved (or a manual flow
    of 0), press Prepare / check Adaptive: the Channels status line reads "Prepare / check Adaptive
    checks the ports once the channel flow is set.", never "both ports feed the channels."
-10. Type 2 in the inlet "max x" field (refused, amber line), then Ctrl+Z: the amber line goes. Again
-    refuse a value, then pick a new inlet in the viewport, or load the Waterblock preset: the amber
-    line goes each time.
+10. Type 7 in the inlet "max x" field and press Enter (accepted: one undo step). Type 1 in the same
+    field and press Enter: the field returns to 7 and the amber line shows. Press Ctrl+Z: the
+    inlet max x goes back to 4 and the amber line goes. Again type 1 (refused, amber line), then
+    pick a new inlet in the viewport, or load the Waterblock preset: the amber line goes each
+    time. (Corrected in the round-2 fixes: this step first typed 2, which is accepted, and pressed
+    Ctrl+Z with no earlier undo step, which changes nothing.)
+
+#### 2B.5 round-2 review fixes — 2026-11-24
+
+The round-2 review of `758a84d` approved the step with one should-fix and two notes, all in the
+records. This addendum is a docs-only commit; no code changed since `09f30a6`.
+
+- Should-fix, fixed. GUI checks 2 and 10 typed 2 into the inlet "max x" field, which is above the
+  1.5 mm min and so accepted (`withPortField` rejects only when max is not above min). Both now type
+  1. Check 10 first commits an accepted edit (max x = 7), so the Ctrl+Z after the refused 1 has an
+  undo step to take back; on an empty history Ctrl+Z changes nothing and the amber line would stay.
+- Note, fixed. The wincross line of the round-1 fixes quoted a `CRYO_GIT_SHA` that its log does not
+  hold (CMake prints it only when it configures; that run reused the configured build directory).
+  It now cites what the log shows: its time after the code commit, the rebuilt objects and the final
+  link line.
+- Note, recorded, no change. `portFieldRejection(st, edit)` records the stored ports and
+  `plateInputRevision`, while an accepted field writes into `intent.ports` and the store takes it
+  after the card returns. If one port field is accepted and another refused in the same frame, the
+  refusal is recorded against the old ports, and the next frame's `dropStalePortFieldRejection`
+  drops it, so the amber line shows for one frame only. ImGui commits one focused field per frame,
+  so reaching this needs two fields to commit at once; the refused value still changes and marks
+  nothing, only its message is lost.
+
+**Gates of record.** The code is the same as `09f30a6` and `758a84d`. The reviewer re-ran both
+gates on `758a84d`: `native build OK`, `100% tests passed, 0 tests failed out of 255`, `Total Test
+time (real) = 59.33 sec`, `native ctest gate PASSED (log:
+.gate-logs/native-ctest-20261124-023141.log)`; and `wincross compile check PASSED` (log
+`wincross-20261124-023245.log`). Not run: `npm run gates:web` (no change under `src/`,
+`validation/`, `scripts/` or the package files).
