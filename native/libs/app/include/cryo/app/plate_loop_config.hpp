@@ -81,11 +81,12 @@ struct SecondaryLoopContext {
 
 /// The secondary-loop issues of `ui`, in the run gate's order: Chiller (inlet source, phase,
 /// sink), then Pump, then Lines, with today's loopRunBlocker strings byte for byte, followed by
-/// the line invariants the design-file parser enforces (`secondary_loop_json.hpp`): a finite
-/// length >= 0, a finite inner diameter > 0, a finite bend count >= 0, finite optional numbers, and
-/// `uaAmbient` only with `tAmbient`. A value that breaks one of those would be dropped on reload
-/// (the whole `lines` object goes), so it is an issue before it can be saved. EMPTY when `ui`
-/// carries no sink (no secondary loop: fluid, lines and pump are then ignored by the run).
+/// the invariants the design-file parser enforces (`secondary_loop_json.hpp`), again Chiller,
+/// Pump, Lines: every set sink and pump number finite, and per line a finite length >= 0, a
+/// finite inner diameter > 0, a finite bend count >= 0, finite optional numbers, and `uaAmbient`
+/// only with `tAmbient`. A value that breaks one of those would be dropped on reload (the whole
+/// `sink`, `pump` or `lines` object goes), so it is an issue before it can be saved. EMPTY when
+/// `ui` carries no sink (no secondary loop: fluid, lines and pump are then ignored by the run).
 /// Independent checks are all listed; a check that presupposes another is skipped when that one
 /// fails, so the FIRST issue is always the string the early-return gate gave.
 std::vector<LoopIssue> secondaryLoopIssues(const PlateLoopUI& ui, const SecondaryLoopContext& ctx);

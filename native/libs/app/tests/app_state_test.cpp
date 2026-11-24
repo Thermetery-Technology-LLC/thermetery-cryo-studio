@@ -4787,6 +4787,53 @@ void secondaryLoopIssuesEqualRunGate() {
     }
   }
 
+  // E18 2F.1 review: a non-finite pump or sink number is an issue, and the reload shows why —
+  // the parser drops the whole pump or sink object (a dropped sink silently turns the chiller
+  // loop into a plain loop).
+  {
+    struct ObjRow {
+      const char* name;
+      void (*edit)(AppState&);
+      LoopSection section;
+      const char* text;
+      bool dropsPump;  ///< else the reload drops the sink
+    };
+    const ObjRow objRows[] = {
+        {"+inf pump mdot",
+         [](AppState& s) { s.plate.loop->pump->mdot = std::numeric_limits<double>::infinity(); },
+         LoopSection::Pump, "pump values must be finite numbers", true},
+        {"NaN sink supplyT",
+         [](AppState& s) {
+           s.plate.loop->sink->supplyT = std::numeric_limits<double>::quiet_NaN();
+         },
+         LoopSection::Chiller, "chiller sink values must be finite numbers", false},
+    };
+    for (const ObjRow& row : objRows) {
+      const std::string name = std::string("2F.1 issues [") + row.name + "]: ";
+      AppState s;
+      meshedUniformH(s);
+      s.plate.loop = secondarySetpointLoopUi();
+      row.edit(s);
+      const std::vector<LoopIssue> issues = s.secondaryLoopIssues();
+      check(issues == std::vector<LoopIssue>{LoopIssue{row.section, row.text}},
+            name + "exactly the finiteness issue", issues.empty() ? "<none>" : issues.front().text);
+      check(s.loopRunBlocker() == std::optional<std::string>(row.text),
+            name + "loopRunBlocker() is that issue", s.loopRunBlocker().value_or("<none>"));
+      check(!s.beginRunPlateLoop().has_value(), name + "the run refuses");
+      AppState re;
+      check(re.loadDesign(s.serializeDesign()).ok && re.plate.loop.has_value(),
+            name + "the save reloads");
+      if (!re.plate.loop.has_value()) continue;
+      if (row.dropsPump) {
+        check(!re.plate.loop->pump.has_value() && re.plate.loop->sink.has_value(),
+              name + "the reload drops the pump — the value the issue blocks would be lost");
+      } else {
+        check(!re.plate.loop->sink.has_value() && !loopHasSecondary(*re.plate.loop),
+              name + "the reload drops the sink — the chiller loop would reload as a plain loop");
+      }
+    }
+  }
+
   // The parser's boundary values are NOT issues: a zero-length line, zero bends and an ambient
   // UA of 0 with its temperature reload as authored.
   {

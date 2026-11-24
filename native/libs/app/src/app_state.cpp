@@ -3239,8 +3239,9 @@ const CompileOutput& AppState::compiledGraphForLoop() const {
 }
 
 // E18 2F.1: the context the pure secondaryLoopIssues needs. The graph is compiled only for a
-// fromCycle sink once a cycle has solved — the same condition under which the shipped gate
-// compiled it — so a setpoint or UA loop never pays for a compile.
+// fromCycle sink with a solved cycle (the shipped gate additionally skipped the compile after an
+// inlet-source or phase refusal; the compile is cached), so a setpoint or UA loop never pays for
+// a compile.
 std::vector<LoopIssue> AppState::secondaryLoopIssues() const {
   if (!plate.loop.has_value()) return {};
   const PlateLoopUI& ui = *plate.loop;

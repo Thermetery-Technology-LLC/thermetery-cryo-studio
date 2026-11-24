@@ -630,6 +630,46 @@ void pureIssues() {
     ui.lines->ret->tAmbient = std::numeric_limits<double>::quiet_NaN();
     only(ui, none, LoopSection::Lines, "return line values must be finite numbers", "NaN tAmbient");
   }
+  // E18 2F.1 review: the pump and sink numbers parsePumpSpec / parseSinkSpec would drop on reload.
+  // Each is listed AFTER the gate's checks, so a row the shipped gate refused keeps its first issue;
+  // a value an earlier check already names is not flagged twice.
+  {
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    PlateLoopUI ui = fullSecondaryUi();
+    ui.pump->volumeFlow = inf;  // +inf passes "pump flow must be positive"
+    only(ui, none, LoopSection::Pump, "pump values must be finite numbers", "+inf volumeFlow");
+    ui = fullSecondaryUi();
+    ui.pump->a1 = nan;  // left over on a fixed-flow pump
+    only(ui, none, LoopSection::Pump, "pump values must be finite numbers",
+         "NaN a1 on a fixed-flow pump");
+    ui = fullSecondaryUi();
+    ui.pump->volumeFlow = nan;  // already "pump flow must be positive": not flagged twice
+    only(ui, none, LoopSection::Pump, "pump flow must be positive", "NaN volumeFlow named once");
+    ui = fullSecondaryUi();
+    ui.sink->supplyT = nan;
+    only(ui, none, LoopSection::Chiller, "chiller sink values must be finite numbers",
+         "NaN supplyT");
+    ui = fullSecondaryUi();
+    ui.sink->UA = inf;  // left over on a setpoint sink
+    only(ui, none, LoopSection::Chiller, "chiller sink values must be finite numbers",
+         "+inf UA on a setpoint sink");
+    ui = fullSecondaryUi();
+    ui.sink->kind = SinkKind::EvaporatorUA;
+    ui.sink->UA = inf;
+    ui.sink->Tsat = 253.15;  // the UA check already names it: not flagged twice
+    only(ui, none, LoopSection::Chiller, "evaporator-UA sink UA must be positive (W/K)",
+         "+inf UA on a UA sink named once");
+    // The first issue stays the gate's: a NaN supplyT behind a pump refusal lists the pump first.
+    ui = fullSecondaryUi();
+    ui.sink->supplyT = nan;
+    ui.pump->efficiency = 1.2;
+    const std::vector<LoopIssue> got = secondaryLoopIssues(ui, none);
+    check(got == std::vector<LoopIssue>{
+                     {LoopSection::Pump, "pump efficiency must lie in (0, 1]"},
+                     {LoopSection::Chiller, "chiller sink values must be finite numbers"}},
+          "pure issues: a sink finiteness issue follows the gate's pump refusal", texts(got));
+  }
   // Independent issues are all listed, in the gate's section order (Chiller, Pump, Lines), so
   // the first is the string the early-return gate gave.
   {

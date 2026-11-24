@@ -219,10 +219,7 @@ std::vector<LoopIssue> secondaryLoopIssues(const PlateLoopUI& ui, const Secondar
     }
   }
 
-  // ---- Lines: the shipped ambient-UA check, then the parser invariants (E18 2F.1). Every
-  // invariant mirrors one drop rule of parseSecondaryLineSpec (secondary_loop_json.hpp): the
-  // writer emits a non-finite number as null, which the parser refuses, so finiteness is part of
-  // each rule.
+  // ---- Lines: the shipped ambient-UA check — the gate's last check.
   if (ui.lines.has_value()) {
     const auto badUa = [](const std::optional<cryo::SecondaryLineSpec>& l) {
       return l.has_value() && l->uaAmbient.has_value() && *l->uaAmbient < 0;
@@ -230,6 +227,43 @@ std::vector<LoopIssue> secondaryLoopIssues(const PlateLoopUI& ui, const Secondar
     if (badUa(ui.lines->supply) || badUa(ui.lines->ret)) {
       add(LoopSection::Lines, "line ambient UA must be non-negative");
     }
+  }
+
+  // ---- The parser invariants (E18 2F.1), all AFTER the gate's checks, so an input the shipped
+  // gate refused keeps its first issue, and an input it let through gains only these. Each one
+  // mirrors a drop rule of secondary_loop_json.hpp: the writer emits a non-finite number as null,
+  // which optNum refuses, so the parser drops the whole pump / sink / lines object on reload.
+  const auto nonFinite = [](const std::optional<double>& v) {
+    return v.has_value() && !std::isfinite(*v);
+  };
+  // Chiller (parseSinkSpec): every set sink number must be finite. An evaporator-UA sink with
+  // both UA and Tsat already had them checked positive-and-finite above, so it is not re-flagged.
+  {
+    const cryo::SinkSpec& sink = *ui.sink;
+    const bool uaPairChecked = sink.kind == cryo::SinkKind::EvaporatorUA &&
+                               sink.UA.has_value() && sink.Tsat.has_value();
+    if (nonFinite(sink.supplyT) ||
+        (!uaPairChecked && (nonFinite(sink.UA) || nonFinite(sink.Tsat)))) {
+      add(LoopSection::Chiller, "chiller sink values must be finite numbers");
+    }
+  }
+  // Pump (parsePumpSpec): every set pump number must be finite. Already flagged above, and not
+  // re-flagged here: a curve pump's a0/a1/a2 (the curve checks require finiteness), efficiency
+  // (NaN and ±inf fall outside (0, 1]) and a NaN or -inf flow (not > 0). Left: +inf flow, and
+  // a0/a1/a2 left over on a fixed-flow pump.
+  if (ui.pump.has_value()) {
+    const cryo::PumpSpec& p = *ui.pump;
+    const auto plusInf = [](const std::optional<double>& v) {
+      return v.has_value() && std::isinf(*v) && *v > 0;
+    };
+    const bool curve = p.kind == cryo::PumpKind::Curve;
+    if (plusInf(p.mdot) || plusInf(p.volumeFlow) ||
+        (!curve && (nonFinite(p.a0) || nonFinite(p.a1) || nonFinite(p.a2)))) {
+      add(LoopSection::Pump, "pump values must be finite numbers");
+    }
+  }
+  // Lines (parseSecondaryLineSpec): finiteness is part of each rule.
+  if (ui.lines.has_value()) {
     const auto invariants = [&add](const std::optional<cryo::SecondaryLineSpec>& l,
                                    const std::string& name) {
       if (!l.has_value()) return;
