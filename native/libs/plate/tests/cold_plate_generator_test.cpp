@@ -8,12 +8,19 @@
 // Acceptance test 2 (Uniform classification and ports follow resize): each default plate through
 // voxelize(0.5 mm), classifyVoidsSealed, labelComponents and resolvePorts gives 8 (Parallel) or 1
 // (Serpentine) components, every one fed, no CHANNEL_PORT_LEAK or CHANNEL_PORT_UNMATCHED; after a
-// resize to 100 x 70 mm every mouth centre lies in its own band and in no other.
+// resize to 100 x 70 mm every mouth centre lies in its own band and in no other. E18 [F] ruling 27
+// adds plates whose extent is not a whole number of cells, so the grid has a layer of outside cells
+// past a face: the default plates at 0.7 mm cells, widthY 59.7 mm and heightZ 10.2 mm at 0.5 mm,
+// and a 0.5 mm end wall on an 80.2 mm length at 0.5 mm. Each must give no CHANNEL_PORT_LEAK, no
+// CHANNEL_PORT_UNMATCHED and every component fed, and the bands must be the mouth section padded
+// by kPortBandPad.
 // Acceptance test 3 (Geometry, determinism and validation): watertight and consistently oriented
 // (every directed edge once, its reverse once; V - E + F = 2 per shell; outer shell positive,
 // each cavity negative), bbox minimum exactly (0,0,0), signed volume within 1e-9 relative of a
 // reference built from float-narrowed breakpoints, byte-equal regeneration, named errors with an
 // empty mesh, parse(write(spec)) == spec, and version 99 kept verbatim.
+// Messages print a length that breaks a limit on the failing side of the limit, never with an
+// exponent.
 //
 // Thin features (spec 2C, rulings 21 and 22): the Uniform 0.5 mm grids of both default plates and
 // of the 30 x 20 x 6 mm plates are classified here and must be silent (every wall and gap is at
@@ -329,6 +336,50 @@ void uniformClassification(const ColdPlateSpec& s, int expectedComponents, const
               ports.warnings.size(), groups.size());
 }
 
+/// Ruling 27: a plate whose extent is not a whole number of cells has a layer of outside cells past
+/// a face. The bands must still seal every mouth without touching that layer.
+void portCase(const ColdPlateSpec& s, double cell, int expectedComponents, const std::string& tag) {
+  const GeneratedColdPlate g = generateColdPlate(s);
+  check(g.ok(), tag + ": generates");
+  const VoxelizeOutcome vox = voxelize(g.mesh, cell);
+  check(vox.ok, tag + ": voxelize ok");
+  if (!vox.ok) return;
+  const cryo::PortRegion inlet{g.inlet}, outlet{g.outlet};
+  const std::vector<uint8_t> cls = classifyVoidsSealed(vox.grid, inlet, outlet);
+  const LabelComponentsResult labeled = labelComponents(vox.grid, cls);
+  const ResolvePortsResult ports = resolvePorts(vox.grid, cls, labeled.compId, labeled.count, inlet, outlet);
+  check(labeled.count == expectedComponents, tag + ": component count " + std::to_string(labeled.count) +
+                                                 " == " + std::to_string(expectedComponents));
+  check(ports.fedChannelIds.size() == static_cast<std::size_t>(labeled.count), tag + ": every component fed");
+  check(!hasCode(ports.warnings, "CHANNEL_PORT_LEAK"), tag + ": no CHANNEL_PORT_LEAK");
+  check(!hasCode(ports.warnings, "CHANNEL_PORT_UNMATCHED"), tag + ": no CHANNEL_PORT_UNMATCHED");
+  // The grid really has an outside layer past a face (the case is not on the lattice).
+  const double ext[3] = {s.lengthX, s.widthY, s.heightZ};
+  const long long n[3] = {static_cast<long long>(vox.grid.nx), static_cast<long long>(vox.grid.ny),
+                          static_cast<long long>(vox.grid.nz)};
+  bool offLattice = false;
+  for (int a = 0; a < 3; ++a)
+    offLattice = offLattice || vox.grid.origin[a] + (static_cast<double>(n[a]) - 0.5) * vox.grid.dx > ext[a];
+  check(offLattice, tag + ": the last cell centre of some axis lies outside the plate");
+  std::string codes;
+  for (const auto& w : ports.warnings) codes += " " + w.code;
+  std::printf("  %s: cell %.1f mm, grid %lldx%lldx%lld, %d components, %zu fed, warnings:%s\n", tag.c_str(),
+              cell * 1e3, n[0], n[1], n[2], labeled.count, ports.fedChannelIds.size(),
+              codes.empty() ? " none" : codes.c_str());
+}
+
+/// Ruling 27's band: x from the mouth kBandIntoChannel (2 mm) into the channel, y over the
+/// channels fed, z over the channel depth, each bound padded outward by kPortBandPad.
+void checkBand(const cryo::PortBox& b, double xLo, double xHi, double yLo, double yHi, double zLo, double zHi,
+               const std::string& tag) {
+  const double tol = 1e-15;
+  const auto near = [&](double a, double e) { return std::abs(a - e) <= tol; };
+  check(near(b.min[0], xLo - kPortBandPad) && near(b.max[0], xHi + kPortBandPad) &&
+            near(b.min[1], yLo - kPortBandPad) && near(b.max[1], yHi + kPortBandPad) &&
+            near(b.min[2], zLo - kPortBandPad) && near(b.max[2], zHi + kPortBandPad),
+        tag + ": band is the mouth section padded by kPortBandPad");
+}
+
 void acceptance2() {
   std::printf("test 2: Uniform classification and ports follow resize\n");
   for (ColdPlatePattern pattern : {ColdPlatePattern::Parallel, ColdPlatePattern::Serpentine}) {
@@ -359,6 +410,46 @@ void acceptance2() {
       uniformClassification(small(pattern, n), pattern == ColdPlatePattern::Parallel ? n : 1,
                             std::string(pattern == ColdPlatePattern::Parallel ? "30x20x6 parallel N=" : "30x20x6 serpentine N=") +
                                 std::to_string(n));
+
+  // E18 [F] ruling 27: the band geometry, then the plates whose grid has an outside layer.
+  {
+    const ColdPlateSpec par = defaultColdPlateSpec(ColdPlatePattern::Parallel);
+    const GeneratedColdPlate g = generateColdPlate(par);
+    // 7 mm side walls, 8 channels at 6 mm pitch: y in [7, 53] mm; floor 3 mm, depth 4 mm.
+    checkBand(g.inlet, 5 * kMm, 7 * kMm, 7 * kMm, 53 * kMm, 3 * kMm, 7 * kMm, "default parallel inlet");
+    checkBand(g.outlet, 73 * kMm, 75 * kMm, 7 * kMm, 53 * kMm, 3 * kMm, 7 * kMm, "default parallel outlet");
+    const ColdPlateSpec ser = defaultColdPlateSpec(ColdPlatePattern::Serpentine);
+    const GeneratedColdPlate gs = generateColdPlate(ser);
+    // 8 passes from xMin/yMin: inlet on channel 0 ([7, 11] mm), outlet on channel 7 ([49, 53] mm),
+    // both at the xMin end.
+    checkBand(gs.inlet, 5 * kMm, 7 * kMm, 7 * kMm, 11 * kMm, 3 * kMm, 7 * kMm, "default serpentine inlet");
+    checkBand(gs.outlet, 5 * kMm, 7 * kMm, 49 * kMm, 53 * kMm, 3 * kMm, 7 * kMm, "default serpentine outlet");
+    const ColdPlateSpec one = small(ColdPlatePattern::Serpentine, 1);
+    const GeneratedColdPlate g1 = generateColdPlate(one);
+    // One pass: side walls 8 mm, y in [8, 12] mm; floor 2 mm, depth 2 mm; outlet at the far end.
+    checkBand(g1.inlet, 5 * kMm, 7 * kMm, 8 * kMm, 12 * kMm, 2 * kMm, 4 * kMm, "one-pass serpentine inlet");
+    checkBand(g1.outlet, 23 * kMm, 25 * kMm, 8 * kMm, 12 * kMm, 2 * kMm, 4 * kMm, "one-pass serpentine outlet");
+  }
+  for (ColdPlatePattern pattern : {ColdPlatePattern::Parallel, ColdPlatePattern::Serpentine}) {
+    const bool parallel = pattern == ColdPlatePattern::Parallel;
+    const std::string name = parallel ? "parallel" : "serpentine";
+    const int components = parallel ? 8 : 1;
+    portCase(defaultColdPlateSpec(pattern), 0.7 * kMm, components, "default " + name + " at 0.7 mm");
+    ColdPlateSpec narrow = defaultColdPlateSpec(pattern);
+    narrow.widthY = 59.7 * kMm;
+    portCase(narrow, kCell, components, name + " widthY 59.7 mm");
+    ColdPlateSpec tall = defaultColdPlateSpec(pattern);
+    tall.heightZ = 10.2 * kMm;
+    portCase(tall, kCell, components, name + " heightZ 10.2 mm");
+    // A 0.5 mm end wall on an 80.2 mm length: the grid's last x layer (centre 80.25 mm) is outside,
+    // past the far end. The serpentine takes its inlet at xMax, so with 8 passes both its ports sit
+    // at that far end; from xMin both would sit at x = 0, where there is no outside layer.
+    ColdPlateSpec thinEnd = defaultColdPlateSpec(pattern);
+    thinEnd.endWall = 0.5 * kMm;
+    thinEnd.lengthX = 80.2 * kMm;
+    if (!parallel) thinEnd.inletEnd = ColdPlateInletEnd::XMax;
+    portCase(thinEnd, kCell, components, name + " endWall 0.5 mm, lengthX 80.2 mm");
+  }
 }
 
 // ---- acceptance test 3 -----------------------------------------------------------------------
@@ -498,6 +589,69 @@ void acceptance3() {
           c.name + ": message says \"" + c.mustSay + "\" (got \"" + e->message + "\")");
     std::printf("  %s -> %s\n", c.name.c_str(), e->message.c_str());
   }
+  // A length that breaks a limit reads on the failing side of the printed limit, never with an
+  // exponent (the 2A.1 review: %.4g printed 0.49999999 mm as 0.5 and 5e6 m as 5e+09).
+  const auto lengthText = [](const std::string& message, const std::string& before) {
+    const std::size_t at = message.find(before);
+    if (at == std::string::npos) return std::string("<missing>");
+    const std::size_t from = at + before.size();
+    return message.substr(from, message.find(" mm", from) - from);
+  };
+  const auto plain = [](const std::string& t) {
+    return !t.empty() && t.find_first_not_of("-0123456789.") == std::string::npos;
+  };
+  struct Printed {
+    std::string name;
+    std::function<void(ColdPlateSpec&)> edit;
+    std::string before;
+    std::string expected;
+  };
+  const std::vector<Printed> printed{
+      {"cover just under 0.5 mm", [](ColdPlateSpec& s) { s.coverThickness = 0.49999999 * kMm; },
+       "Cover thickness is ", "0.49999999"},
+      {"end wall just under 0.5 mm", [](ColdPlateSpec& s) { s.endWall = 0.4999999 * kMm; }, "End wall is ",
+       "0.4999999"},
+      {"width just under one channel", [](ColdPlateSpec& s) { s.channelCount = 1; s.widthY = 4.99999 * kMm; },
+       "Width is ", "4.99999"},
+      {"width just under 8 channels", [](ColdPlateSpec& s) { s.widthY = 46.999999 * kMm; },
+       "but the plate is ", "46.999999"},
+      {"length just over 1 m", [](ColdPlateSpec& s) { s.lengthX = 1.0000001; }, "Length is ", "1000.0001"},
+      {"length 5000 km", [](ColdPlateSpec& s) { s.lengthX = 5e6; }, "Length is ", "5000000000"},
+      {"length 1e300 m", [](ColdPlateSpec& s) { s.heightZ = 1e300; }, "Height is ",
+       "1" + std::string(303, '0')},
+      {"channel width 2 nm", [](ColdPlateSpec& s) { s.channelWidth = 2e-9; }, "Channel width is ", "0.000002"},
+      {"channel depth 1e-300 m", [](ColdPlateSpec& s) { s.channelDepth = 1e-300; }, "Channel depth is ", "0"},
+      {"port diameter -1e-300 m", [](ColdPlateSpec& s) { s.portDiameter = -1e-300; }, "Port diameter is ", "0"},
+      {"port diameter -2 mm", [](ColdPlateSpec& s) { s.portDiameter = -2 * kMm; }, "Port diameter is ", "-2"},
+  };
+  for (const Printed& c : printed) {
+    ColdPlateSpec s = par;
+    c.edit(s);
+    const auto e = validateColdPlateSpec(s);
+    check(e.has_value(), c.name + ": invalid");
+    if (!e) continue;
+    const std::string t = lengthText(e->message, c.before);
+    check(t == c.expected, c.name + ": prints " + c.expected + " (got " + t + ")");
+    check(plain(t), c.name + ": no exponent");
+    std::printf("  %s -> %s\n", c.name.c_str(), t.size() > 40 ? (t.substr(0, 12) + "... (" + std::to_string(t.size()) + " digits)").c_str() : e->message.c_str());
+  }
+  // Every invalid case above, too, prints its lengths in plain fixed notation.
+  for (const Invalid& c : invalid) {
+    ColdPlateSpec s = par;
+    c.edit(s);
+    const auto e = validateColdPlateSpec(s);
+    if (!e) continue;
+    std::size_t at = 0;
+    bool ok = true;
+    while ((at = e->message.find(" mm", at)) != std::string::npos) {
+      std::size_t from = e->message.rfind(' ', at - 1);
+      const std::string t = e->message.substr(from + 1, at - from - 1);
+      if (t.find_first_of("0123456789") != std::string::npos) ok = ok && plain(t);
+      at += 3;
+    }
+    check(ok, c.name + ": every length in plain fixed notation");
+  }
+
   // Limits are inclusive: walls of exactly 0.5 mm and channels of exactly 6 mm generate.
   ColdPlateSpec edge = par;
   edge.finThickness = kMinGeneratedWall;

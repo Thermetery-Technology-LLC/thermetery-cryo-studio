@@ -6,10 +6,10 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -24,16 +24,85 @@ using ojson = nlohmann::ordered_json;
 /// exactly the limit is accepted although the derived subtraction rounds a few ulps below it.
 constexpr double kLengthTolerance = 1e-12;
 
-/// Port band depths, m: 0.5 mm into the end wall and 2 mm into the channel, the waterblock band.
-constexpr double kBandIntoWall = 0.5e-3;
+/// Port band depth into the channel from the mouth, m (E18 [F] ruling 27: the band does not reach
+/// into the end wall).
 constexpr double kBandIntoChannel = 2e-3;
 
-/// Lengths in user messages: mm, four significant figures (the engine's mm text style).
-std::string mm(double metres) {
-  char buf[48];
-  std::snprintf(buf, sizeof buf, "%.4g", metres * 1e3 + 0.0);
-  return buf;
+/// Most decimal places a length in a message carries: below 5e-16 mm a value reads as 0.
+constexpr int kMaxMmDecimals = 15;
+
+/// Drops trailing fractional zeros and a bare point, and reads "-0" as "0".
+std::string stripZeros(std::string t) {
+  if (t.find('.') != std::string::npos) {
+    while (t.back() == '0') t.pop_back();
+    if (t.back() == '.') t.pop_back();
+  }
+  if (t == "-0") t = "0";
+  return t;
 }
+
+/// `v` in fixed notation with `sig` significant figures and at most kMaxMmDecimals decimals,
+/// never with an exponent. Built from std::to_chars, so the text depends neither on the C locale
+/// nor on the C runtime's printf.
+std::string fixedText(double v, int sig) {
+  if (!std::isfinite(v)) return std::isnan(v) ? "nan" : (v > 0 ? "inf" : "-inf");
+  if (v == 0) return "0";
+  char buf[64];
+  const auto res = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::scientific, sig - 1);
+  const std::string s(buf, res.ptr);  // "[-]D[.DDD]e[+-]XX"
+  const bool neg = s[0] == '-';
+  const std::size_t ePos = s.find('e');
+  std::string digits;
+  for (std::size_t i = neg ? 1 : 0; i < ePos; ++i)
+    if (s[i] != '.') digits.push_back(s[i]);
+  int exp = 0;
+  const char* ep = s.data() + ePos + 1;
+  if (*ep == '+') ++ep;
+  std::from_chars(ep, s.data() + s.size(), exp);
+  const int nd = static_cast<int>(digits.size());
+  const int decimals = nd - 1 - exp;
+  if (decimals > kMaxMmDecimals) {
+    const int fewer = nd - (decimals - kMaxMmDecimals);
+    if (fewer >= 1) return fixedText(v, fewer);
+    const auto r = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed, kMaxMmDecimals);
+    return stripZeros(std::string(buf, r.ptr));
+  }
+  const int intDigits = exp + 1;  // digits before the point
+  std::string out;
+  if (intDigits <= 0)
+    out = "0." + std::string(static_cast<std::size_t>(-intDigits), '0') + digits;
+  else if (intDigits >= nd)
+    out = digits + std::string(static_cast<std::size_t>(intDigits - nd), '0');
+  else
+    out = digits.substr(0, static_cast<std::size_t>(intDigits)) + "." +
+          digits.substr(static_cast<std::size_t>(intDigits));
+  return stripZeros(neg ? "-" + out : out);
+}
+
+double readBack(const std::string& t) {
+  double v = 0;
+  std::from_chars(t.data(), t.data() + t.size(), v);
+  return v;
+}
+
+/// Lengths in user messages: mm, four significant figures, fixed notation.
+std::string mm(double metres) { return fixedText(metres * 1e3 + 0.0, 4); }
+
+/// `metres` as mm text that reads strictly below (`above` false) or above (`above` true) the text
+/// mm(limit): four significant figures, or more when four would round onto or past the limit, so
+/// a value that breaks a limit never reads as the limit.
+std::string mmPast(double metres, double limit, bool above) {
+  const double lim = readBack(mm(limit));
+  std::string t;
+  for (int sig = 4; sig <= 17; ++sig) {
+    t = fixedText(metres * 1e3 + 0.0, sig);
+    const double r = readBack(t);
+    if (above ? r > lim : r < lim) break;
+  }
+  return t;
+}
+std::string mmBelow(double metres, double limit) { return mmPast(metres, limit, false); }
+std::string mmAbove(double metres, double limit) { return mmPast(metres, limit, true); }
 
 const char* fieldLabel(ColdPlateField f) {
   switch (f) {
@@ -196,10 +265,11 @@ void emitCavity(std::vector<float>& t, const CavityGrid& g, float z0, float z1) 
     }
 }
 
-/// x extent of the port band at a mouth on the xMin (mouth at e0) or xMax (mouth at e1) end.
+/// x extent of the port band at a mouth on the xMin (mouth at e0) or xMax (mouth at e1) end:
+/// kBandIntoChannel into the channel, padded outward by kPortBandPad.
 std::array<double, 2> bandX(bool atXMax, double e0, double e1) {
-  if (atXMax) return {e1 - kBandIntoChannel, e1 + kBandIntoWall};
-  return {e0 - kBandIntoWall, e0 + kBandIntoChannel};
+  if (atXMax) return {e1 - kBandIntoChannel - kPortBandPad, e1 + kPortBandPad};
+  return {e0 - kPortBandPad, e0 + kBandIntoChannel + kPortBandPad};
 }
 
 // ---- JSON helpers ------------------------------------------------------------------------------
@@ -305,7 +375,7 @@ std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec& s) 
     const auto& [field, value] = lengths[i];
     if (value > kMaxGeneratedExtent)
       return makeError(K::TooLarge, field,
-                       std::string(fieldLabel(field)) + " is " + mm(value) +
+                       std::string(fieldLabel(field)) + " is " + mmAbove(value, kMaxGeneratedExtent) +
                            " mm; the generator builds plates up to " + mm(kMaxGeneratedExtent) +
                            " mm. Enter " + mm(kMaxGeneratedExtent) + " mm or less.");
   }
@@ -315,33 +385,33 @@ std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec& s) 
                          "; a cold plate needs at least 1 channel.");
   if (belowFloor(s.channelWidth, kMinGeneratedWall))
     return makeError(K::ChannelTooSmall, F::ChannelWidth,
-                     "Channel width is " + mm(s.channelWidth) + " mm; the generator needs at least " +
+                     "Channel width is " + mmBelow(s.channelWidth, kMinGeneratedWall) + " mm; the generator needs at least " +
                          minWall + " mm. Widen the channels to " + minWall + " mm or more.");
   if (belowFloor(s.channelDepth, kMinGeneratedWall))
     return makeError(K::ChannelTooSmall, F::ChannelDepth,
-                     "Channel depth is " + mm(s.channelDepth) + " mm; the generator needs at least " +
+                     "Channel depth is " + mmBelow(s.channelDepth, kMinGeneratedWall) + " mm; the generator needs at least " +
                          minWall + " mm. Deepen the channels to " + minWall + " mm or more.");
   if (s.channelCount > 1 && belowFloor(s.finThickness, kMinGeneratedWall))
     return makeError(K::WallTooThin, F::FinThickness,
-                     "Fin thickness is " + mm(s.finThickness) +
+                     "Fin thickness is " + mmBelow(s.finThickness, kMinGeneratedWall) +
                          " mm; the generator needs at least " + minWall +
                          " mm of solid between channels. Increase the fin thickness to " + minWall +
                          " mm or more.");
   if (belowFloor(s.coverThickness, kMinGeneratedWall))
     return makeError(K::WallTooThin, F::CoverThickness,
-                     "Cover thickness is " + mm(s.coverThickness) +
+                     "Cover thickness is " + mmBelow(s.coverThickness, kMinGeneratedWall) +
                          " mm; the generator needs at least " + minWall +
                          " mm over the channels. Increase the cover thickness to " + minWall +
                          " mm or more.");
   if (belowFloor(s.endWall, kMinGeneratedWall))
     return makeError(K::WallTooThin, F::EndWall,
-                     "End wall is " + mm(s.endWall) + " mm; the generator needs at least " + minWall +
+                     "End wall is " + mmBelow(s.endWall, kMinGeneratedWall) + " mm; the generator needs at least " + minWall +
                          " mm at each end of the channels. Increase the end wall to " + minWall +
                          " mm or more.");
   const ColdPlateDerived d = deriveColdPlate(s);
   if (belowFloor(d.floor, kMinGeneratedWall))
     return makeError(K::WallTooThin, F::HeightZ,
-                     "The floor under the channels is " + mm(d.floor) + " mm (height " +
+                     "The floor under the channels is " + mmBelow(d.floor, kMinGeneratedWall) + " mm (height " +
                          mm(s.heightZ) + " mm less channel depth " + mm(s.channelDepth) +
                          " mm and cover " + mm(s.coverThickness) +
                          " mm); the generator needs at least " + minWall +
@@ -352,7 +422,8 @@ std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec& s) 
     const int fit = maxChannelsThatFit(s, s.channelCount - 1);
     if (fit == 0)
       return makeError(K::PlateTooNarrow, F::WidthY,
-                       "Width is " + mm(s.widthY) + " mm, too narrow for one " +
+                       "Width is " + mmBelow(s.widthY, s.channelWidth + 2.0 * kMinGeneratedWall) +
+                           " mm, too narrow for one " +
                            mm(s.channelWidth) + " mm channel with " + minWall +
                            " mm side walls. Widen the plate to at least " +
                            mm(s.channelWidth + 2.0 * kMinGeneratedWall) +
@@ -363,13 +434,14 @@ std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec& s) 
     return makeError(K::TooManyChannels, F::ChannelCount,
                      std::to_string(s.channelCount) + " channels need " + mm(needed) +
                          " mm of width with " + minWall + " mm side walls, but the plate is " +
-                         mm(s.widthY) + " mm wide. At most " + std::to_string(fit) +
+                         mmBelow(s.widthY, needed) + " mm wide. At most " + std::to_string(fit) +
                          " fit: reduce the channel count to " + std::to_string(fit) +
                          ", or widen the plate, or narrow the channels or fins.");
   }
   if (belowFloor(d.channelLength, kMinGeneratedChannelLength))
     return makeError(K::ChannelTooShort, F::LengthX,
-                     "The channels are " + mm(d.channelLength) + " mm long (length " +
+                     "The channels are " + mmBelow(d.channelLength, kMinGeneratedChannelLength) +
+                         " mm long (length " +
                          mm(s.lengthX) + " mm less two " + mm(s.endWall) +
                          " mm end walls); the generator needs at least " +
                          mm(kMinGeneratedChannelLength) +
@@ -379,11 +451,13 @@ std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec& s) 
                          " mm, or reduce the end walls.");
   if (s.pattern == ColdPlatePattern::Serpentine && s.channelCount > 1) {
     // A turn reaches w into the channel run from one end; the port band at the other end of the
-    // same pass reaches kBandIntoChannel. Keep kMinGeneratedWall of fin between the two.
+    // same pass reaches kBandIntoChannel (plus kPortBandPad). Keep kMinGeneratedWall of fin, less
+    // that 1 micrometre pad, between the two.
     const double needed = s.channelWidth + kBandIntoChannel + kMinGeneratedWall;
     if (belowFloor(d.channelLength, needed))
       return makeError(K::TurnTooClose, F::LengthX,
-                       "The serpentine channels are " + mm(d.channelLength) + " mm long and each " +
+                       "The serpentine channels are " + mmBelow(d.channelLength, needed) +
+                           " mm long and each " +
                            mm(s.channelWidth) + " mm turn would reach into a " +
                            mm(kBandIntoChannel) + " mm port band. Increase the length to at least " +
                            mm(2.0 * s.endWall + needed) + " mm, or narrow the channels.");
@@ -447,16 +521,21 @@ GeneratedColdPlate generateColdPlate(const ColdPlateSpec& s) {
       serpentine ? ((n % 2 == 1) ? !inletAtXMax : inletAtXMax) : !inletAtXMax;
   const std::array<double, 2> inX = bandX(inletAtXMax, e0, e1);
   const std::array<double, 2> outX = bandX(outletAtXMax, e0, e1);
-  std::array<double, 2> inY{0.0, s.widthY}, outY{0.0, s.widthY};
+  // y: the channels each band feeds (all of them, or a serpentine's end pass); z: the channel
+  // depth. Every bound padded outward by kPortBandPad (ruling 27).
+  const std::size_t last = static_cast<std::size_t>(n - 1);
+  std::array<double, 2> inY{y0[0], y1[last]}, outY{y0[0], y1[last]};
   if (serpentine && n > 1) {
     const std::size_t kin = static_cast<std::size_t>(passChannel(0));
     const std::size_t kout = static_cast<std::size_t>(passChannel(n - 1));
-    const double half = s.finThickness / 2.0;
-    inY = {y0[kin] - half, y1[kin] + half};
-    outY = {y0[kout] - half, y1[kout] + half};
+    inY = {y0[kin], y1[kin]};
+    outY = {y0[kout], y1[kout]};
   }
-  out.inlet = cryo::PortBox{{inX[0], inY[0], 0.0}, {inX[1], inY[1], s.heightZ}};
-  out.outlet = cryo::PortBox{{outX[0], outY[0], 0.0}, {outX[1], outY[1], s.heightZ}};
+  const double zLo = d.floor - kPortBandPad;
+  const double zHi = d.floor + s.channelDepth + kPortBandPad;
+  out.inlet = cryo::PortBox{{inX[0], inY[0] - kPortBandPad, zLo}, {inX[1], inY[1] + kPortBandPad, zHi}};
+  out.outlet =
+      cryo::PortBox{{outX[0], outY[0] - kPortBandPad, zLo}, {outX[1], outY[1] + kPortBandPad, zHi}};
   out.minFeature = d.minFeature;
   return out;
 }

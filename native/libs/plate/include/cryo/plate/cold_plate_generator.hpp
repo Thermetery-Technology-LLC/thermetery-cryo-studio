@@ -26,16 +26,21 @@
 // cavity faces): the orientation the voxelizer's signed crossings and the thin-feature probes read.
 // The result is watertight: each directed edge is used once and its reverse once.
 //
-// PORTS are derived from roles, never stored: a band x in [e - 0.5 mm, e + 2 mm] at a mouth at
-// x = e on the xMin end, mirrored ([e - 2 mm, e + 0.5 mm]) on the xMax end, like the waterblock
-// preset's bands. Parallel bands span the full y and z of the plate; a serpentine band spans its
-// end pass plus or minus fin/2 in y (the full y for a one-pass serpentine, which is a straight
-// channel) and the full z. Ports are plate-local (relative to the bbox minimum, which is the
-// origin here), as spec 2B's resolveChannelPorts reads them. They follow every resize by
-// construction. Known limit, recorded in the 2A.1 evidence for [F]: a band that reaches the outer
-// boundary (full y for Parallel, full z for both) meets the void layer Uniform voxelize adds when
-// W or H is not a whole number of cells and the last cell centre falls outside the plate, and
-// resolvePorts' 6-adjacency leak scan then reports CHANNEL_PORT_LEAK on a sealed plate.
+// PORTS are derived from roles, never stored, and cover the mouth section of the cavity and
+// nothing more (E18 [F] ruling 27, which amends spec 2A's design). In x a band runs from the mouth
+// at x = e 2 mm into the channel ([e, e + 2 mm] on the xMin end, [e - 2 mm, e] on the xMax end).
+// In y it spans the channels it feeds: every channel for Parallel and for a one-pass serpentine
+// (a straight channel), the end pass for a serpentine with more passes. In z it spans the channel
+// depth, [floor, floor + d]. Each bound is then moved outward by kPortBandPad. Both engines select
+// port cells by cell centre (pointInRegion), so a band still selects every void cell of its mouths,
+// and a band cell is beside an outside cell only when a wall is thinner than one cell and the grid
+// misses it, which is a true leak in the voxel model. The first form of 2A.1 followed the spec
+// (Parallel over the full y and z, a serpentine over its end pass plus or minus fin/2, both 0.5 mm
+// into the end wall) and chose the full z for a serpentine; those bands reached the layer of
+// outside cells Uniform voxelize adds past a face whose extent is not a whole number of cells, and
+// resolvePorts then reported CHANNEL_PORT_LEAK on a sealed plate. Ports are plate-local (relative
+// to the bbox minimum, which is the origin here), as spec 2B's resolveChannelPorts reads them.
+// They follow every resize by construction.
 //
 // VALIDATION never repairs. validateColdPlateSpec returns the first failing rule in a fixed order
 // (version, choices, finiteness, size, count, channel section, fin, cover, end wall, floor, side
@@ -53,7 +58,9 @@
 //    channelDepth, finThickness, coverThickness, endWall, portDiameter, inletEnd, firstPass}
 // in that key order, firstPass for a serpentine only. parseColdPlateSpec reads it; a block it
 // cannot read as version 1 (another version, a missing or mistyped key) yields no spec and keeps
-// the block's text verbatim so the app can write it back unchanged.
+// the block's text verbatim so the app can write it back unchanged. Lengths in error messages are
+// mm in fixed notation, never with an exponent; a value that breaks a limit is printed with as many
+// significant figures as it takes to read on the failing side of the limit as printed.
 //
 // Determinism: double arithmetic only (no long double, D-E17-12), fixed loops and orders, no
 // clocks, no threads. The same spec gives the same bytes on every platform.
@@ -79,6 +86,10 @@ inline constexpr double kMaxGeneratedExtent = 1.0;
 
 /// Shortest channel length (L - 2 endWall) accepted, m: below it the two port bands overlap.
 inline constexpr double kMinGeneratedChannelLength = 6e-3;
+
+/// Outward pad on every port-band bound, m (1 micrometre): well above the float32 rounding of the
+/// mesh (about 0.03 micrometre at 1 m) and far below any cell. E18 [F] ruling 27.
+inline constexpr double kPortBandPad = 1e-6;
 
 /// The ColdPlateSpec version this build reads and writes.
 inline constexpr int kColdPlateSpecVersion = 1;
@@ -140,7 +151,9 @@ struct ColdPlateSpecError {
 
 /// Derived dimensions, m. Meaningful only for a spec that validates.
 struct ColdPlateDerived {
-  double pitch{0};          ///< channelWidth + finThickness.
+  /// channelWidth + finThickness. It has no meaning for one channel (there is no fin, and the fin
+  /// is not validated then), so a readout should hide it when channelCount is 1 (step 2A.4).
+  double pitch{0};
   double floor{0};          ///< heightZ - channelDepth - coverThickness.
   double sideWall{0};       ///< (widthY - N channelWidth - (N - 1) finThickness) / 2.
   double channelLength{0};  ///< lengthX - 2 endWall.
@@ -182,7 +195,10 @@ struct ColdPlateSpecParse {
 /// by validateColdPlateSpec, not here. Unknown keys are ignored.
 ColdPlateSpecParse parseColdPlateSpec(const nlohmann::ordered_json& block);
 
-/// The block for `spec`, keys in the design-file order above.
+/// The block for `spec`, keys in the design-file order above. A Parallel spec does not keep
+/// firstPass through write and parse: the block has no firstPass key and parse gives YMin, so a
+/// Parallel spec with YMax reads back unequal. Dirty and key comparisons (step 2A.2) compare
+/// written blocks, not ColdPlateSpec values.
 nlohmann::ordered_json writeColdPlateSpec(const ColdPlateSpec& spec);
 
 }  // namespace cryo::plate
