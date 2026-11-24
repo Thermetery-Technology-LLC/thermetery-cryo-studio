@@ -49,6 +49,7 @@ std::string fixtureText() {
 void loadFixture(AppState& s) {
   const auto r = s.loadDesign(fixtureText());
   if (!r.ok) fail("fixture loads", r.error);
+  settleWorkshopRoutes(s);  // E17 1B.3 (WIP, see the stop report): the spec's settled start
 }
 
 const PartNode* findNode(const AppState& s, const std::string& id) {
@@ -493,6 +494,7 @@ std::string fixtureWithVendorNote() {
 void loadVendorFixture(AppState& s) {
   const auto r = s.loadDesign(fixtureWithVendorNote());
   if (!r.ok) fail("vendor fixture loads", r.error);
+  settleWorkshopRoutes(s);  // E17 1B.3 (WIP, see the stop report): the spec's settled start
 }
 
 std::string readFileBytes(const std::filesystem::path& path) {
