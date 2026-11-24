@@ -55,7 +55,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2D.7 | γ · UI, release notes, docs, review | [O] | NOT STARTED | — |
 | 2A.1 | δ · Generator core | [O] | IN REVIEW | 2026-11-24 (Linux, `f7e0fdf`, then `6b883e9` for E18 [F] ruling 27, then `3a8dc61` for the re-review, then `accb9a8` for the round-2 review): `cold_plate_generator.{hpp,cpp}` with `ColdPlateSpec`, the float breakpoint-grid emitter, role-derived bands bounded to the mouth section and padded by `kPortBandPad` (1 µm), named validation errors printed in fixed notation, each breaking value and its limit at a shared figure count so the value reads on the failing side and the printed limit passes, a length within 1 pm of zero as 0, and the JSON block; `plate::cold_plate_generator` passes tests 1 (unedited: Adaptive parallel N = 1 to 3 and three larger plates qualify with one channel per bore, the 3-pass serpentine refuses `UnsupportedTopology`), 2 (Uniform 8 and 1 components, all fed, no leak or unmatched, also on eight plates off the cell lattice that the old bands failed in seven of; mouths in their bands after 100 x 70 mm) and 3 (geometry, byte-equal regeneration, mesh hash pins unmoved, 14 named errors, 11 message-format, 6 derived-limit, 2 zero-floor and 3 channel-width cases, JSON); negative controls fail it; native battery 256/256; wincross PASSED. Three per-environment hash pins for Windows. See the evidence log. |
 | 2A.2 | δ · File block and lowering | [O] | IN REVIEW | 2026-11-24 (Linux, `4456e0c`): `plate.generator` (`ColdPlateGeneratorBlock`: a version-1 spec or the verbatim text) written after `meshImport` and before `geometry`, patched in place with unknown keys kept, reset and adopted by `loadDesign`, copied by `copyPlateAuthoring`; a block with no embedded geometry regenerates the plate in `loadDesign` and `lowerDesign`, embedded geometry wins with a Regenerate notice, an unreadable block is kept verbatim and lowering refuses it without geometry; tests 5 (`app::document_revision`: two family rows plus the commit, undo, block-only and Parallel-firstPass cases) and 6 (`app::geometry_document`: key order, byte-equal app and lowering meshes, version-99 subtree byte-equal, both patterns) pass, and negative controls fail them; absent block: 29 committed designs save byte-identical and 27 solve to byte-identical dumps against the 2A.1 binary; native battery 256/256; wincross PASSED. Review fixes (`ed1d9ce`): a replaced unreadable or serpentine block is written whole, the app follows lowering's sample-sentinel precedence, lowering names the version from its JSON text; native battery 256/256 and wincross PASSED again. See the evidence log. |
-| 2A.3 | δ · Create, apply and carry | [O] | IN REVIEW | 2026-11-24 (Linux, `516b712`): `createColdPlate` (default spec, single-phase water, derived bands, a centred 200 W die only when the plate has no load, creation ids `cold-plate-parallel` Adaptive 0.5 mm and `cold-plate-serpentine` Uniform 0.5 mm with a notice) and `applyColdPlateGenerator` (invalid spec returns its error and changes nothing; one `setPlateMesh` bump; bands re-derived; `carryFootprintByCentre` in `loadmap` moves top/bottom loads, the IHS block and analytic bodies by half the footprint change and names overhanging and side-face loads); one `markUserEdit` each; generator guard in `carryPortsWithDatum`; clear in `setPlateMesh` and `importPlateMesh`; the void invariant generalised to N components; `app::cold_plate_state` (test 4) passes and five negative controls fail it; native battery 257/257; wincross PASSED. See the evidence log. |
+| 2A.3 | δ · Create, apply and carry | [O] | IN REVIEW | 2026-11-24 (Linux, `516b712`): `createColdPlate` (default spec, single-phase water, derived bands, a centred 200 W die only when the plate has no load, creation ids `cold-plate-parallel` Adaptive 0.5 mm and `cold-plate-serpentine` Uniform 0.5 mm with a notice) and `applyColdPlateGenerator` (invalid spec returns its error and changes nothing; one `setPlateMesh` bump; bands re-derived; `carryFootprintByCentre` in `loadmap` moves top/bottom loads, the IHS block and analytic bodies by half the footprint change and names overhanging and side-face loads); one `markUserEdit` each; generator guard in `carryPortsWithDatum`; clear in `setPlateMesh` and `importPlateMesh`; the void invariant generalised to N components; `app::cold_plate_state` (test 4) passes and five negative controls fail it; native battery 257/257; wincross PASSED. Review fix (`76973d4`): `copyPlateAuthoring` drops `generatorNotice`, so undo, redo and cancel leave no stale notice (new check in test 4); battery 257/257 and wincross PASSED again. Follow-ups for [F] or 2A.4/2A.6 are listed in the evidence log. See the evidence log. |
 | 2A.4 | δ · Native UI | [O] | NOT STARTED | — |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
@@ -2494,4 +2494,51 @@ battery's byte-gated goldens and e2e dumps pass unedited. Not run: the web gate 
 the owner's Windows build; the GUI path (2A.4 adds the button and card). E18-F1 row added for the
 two `app_state.hpp` declarations.
 
-The last commit on the branch is this docs-only evidence commit.
+**Review fixes (2026-11-24, after the approving review of `e6e0c2d`).** Code commit `76973d4`.
+
+- should_fix, stale notice across undo and redo: `copyPlateAuthoring` (the helper every restore
+  path calls: `restoreFromHistory`, `cancelPlateEdit`, `newDesign`) now resets
+  `generatorNotice` after copying the authored fields. The notice describes the edit or load that
+  wrote it, so any state a copy lands on drops it. The reset sits in that helper, on 2A.2's line,
+  and not in `restoreFromHistory`, whose plate branch the 1B lane (`agent/e17/1b.5-shell-integration`)
+  rewrites; this keeps the two branches free of a conflict. Consequences, accepted: redo does not
+  bring back the notice the redone edit produced, and undo does not bring back a notice that apply
+  cleared (for example `loadDesign`'s Regenerate mismatch notice), because the history keeps no
+  notice. 2A.4's card re-derives what it needs from the block. New check in
+  `app::cold_plate_state`: narrow an 80 mm plate to 60 mm with an "edge" load at x = 0, commit;
+  the notice names "edge"; undo gives the 80 mm plate and no notice; redo gives no notice. Negative
+  control (the reset removed, rebuilt, run, file copied back): `FAIL: notice: undo leaves no
+  overhang notice on the restored plate — Loads keep their offset from the plate centre; "edge"
+  now overhangs the plate.` and `FAIL: notice: redo brings back no stale notice`.
+- note, stale comment: the 2B sentence "No generator check here: spec 2A adds that guard..." above
+  the guard in `carryPortsWithDatum` is deleted.
+- note, component-body skip: the comment in `carryFootprintByCentre` now says that on the apply
+  path `setPlateMesh` has already untagged every component body, so those bodies are carried as
+  analytic boxes and the skip serves only a direct call.
+
+Left open for [F], the owner or a later step (notes, no change here):
+
+- Decision 2 (the die rule): on a fresh design `createColdPlate` keeps the default 30 x 30 mm 400 W
+  "die" at (15, 15) mm and adds no 200 W centred die. Needs owner or [F] confirmation; the
+  alternative is a one-line change in `createColdPlate`.
+- Sample staging after a sentinel load (`window_staging.cpp`, `plate_e2e_cli.cpp`,
+  `transient_cli.cpp`): `setPlateMesh(sample)` now drops a block that `loadDesign` kept, so a save
+  on those paths loses it. For [F] or 2A.6: keep the block on those staging paths, or reword
+  2A.2's sentinel notice for them.
+- Decision 4: `createColdPlate` keeps the previous design's IHS block, source bodies, interfaces,
+  jet, loop, transient and material. For 2A.6's headless test or [F]: whether "seeds the plate
+  once" should clear them as `loadPlateDesignPreset` does.
+- Known limitation: the invariant's refusal lives in `plate.result`, which undo and redo reset, so
+  a redone edit that failed the invariant shows no refusal, and a later `voxelSize` change does not
+  re-check. Same as the preset invariant today; 2A.4 may re-run the check if the card needs it.
+
+Gates on `76973d4`: `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native`
+→ `native build OK`, `100% tests passed, 0 tests failed out of 257`,
+`Total Test time (real) =  55.13 sec`, `native ctest gate PASSED` (log
+`native-ctest-20261124-065118.log`, `app::cold_plate_state ... Passed 0.04 sec`);
+`/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` →
+`wincross compile check PASSED` (log `wincross-20261124-065218.log`, incremental: it rebuilt
+`app_state.cpp`, `loadmap.cpp` and the test). Not run: the web gate (nothing under `src/`,
+`validation/`, `scripts/` or the package files changed). No `app_state.hpp` change in the fix.
+
+The last commit on the branch is the docs-only commit that records these review fixes.
