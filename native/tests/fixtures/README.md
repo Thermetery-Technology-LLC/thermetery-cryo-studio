@@ -58,3 +58,10 @@ Uniform at a 1 mm voxel, `wettedMode` `allExceptBase`, manual coolant temperatur
 fin falls between voxel centres and the run raises one `THIN_FEATURE_LOST` (Warning) that names a
 0.2 mm voxel; at 0.2 mm the run is silent. The test compares two runs with each other; no expected
 output is stored.
+
+The design names its mesh without embedding it, so opening it in the window and importing
+`plate-2c-thin-fin.stl` (spec 2C's manual GUI script, test 10) shows the import notice "Legacy design
+restored. Component assignments require review because the original geometry was not embedded."
+That is expected: the design has no source body and no hidden body, so nothing is pending review and
+the run is not blocked (`AppState::importPlateMesh`, the `legacyNamed` branch). The headless
+driver does not assert the notice.

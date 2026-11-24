@@ -703,9 +703,11 @@ class AppState {
   PlateEditHistoryStats plateEditHistoryStats() const;
 
   // --- document edit history (E17 1B.1, spec 1B "Undo and redo in every view") ---
-  // One linear history for the whole design (graph, ambient and plate slices; 1B.2 and 1B.3 add
-  // the doc companion and the workshop slice). The shell opens a transaction per frame and
-  // commits it when no gesture is in progress. Headless paths open none, so nothing records.
+  // One linear history for the whole design (graph, ambient and plate slices, and since 1B.2
+  // the doc companion: the backing document's nodes, edges and workshop subtrees, copied only
+  // when docGeneration_ moved and written back on restore, so an undo returns the saved bytes;
+  // 1B.3 adds the workshop slice). The shell opens a transaction per frame and commits it when
+  // no gesture is in progress. Headless paths open none, so nothing records.
   //
   // Recording rule: user mutators call markUserEdit themselves (moveNode, deleteNode,
   // deleteEdge, onConnect, addPart, updateNodeData, setAmbient, and first thing in the three
@@ -903,6 +905,10 @@ class AppState {
 
  private:
   std::unique_ptr<DesignFile> doc_;  ///< backing document (document-preserving)
+  /// E17 1B.2: advances whenever doc_ may have changed: serializeDesign (which patches it, hence
+  /// mutable), loadDesign and newDesign (which replace it), and a history restore (which writes
+  /// the doc companion back). The history copies doc_'s subtrees only when it moved.
+  mutable uint64_t docGeneration_{0};
   /// E17 1B.1: the document undo history (always allocated; empty until the first begin).
   std::unique_ptr<DocumentHistory> history_;
   /// Shared body of undoEdit and redoEdit.

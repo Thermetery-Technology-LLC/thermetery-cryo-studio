@@ -183,6 +183,9 @@ void drawTubeInspector(ca::AppState& app, ca::tubes::RouteWriteback* writeback,
       TubeGaugeChangePlan plan = planTubeGaugeChange(TubeGaugeChangeInput{
           edgeId, *edge, *route, *gaugeIntent, app.nodes, app.workshop.transforms});
       TubeGaugeChangeAdapter adapter;
+      // E17 1B.3: a user edit; the first label wins, and the write below is the store write
+      // it names. Outside a document transaction this is a no-op.
+      app.markUserEdit("Change tube gauge");
       adapter.setRoute = [&app](const std::string& changedEdgeId,
                                 const ca::TubeRoute& changedRoute) {
         ca::setRoute(app.workshop, changedEdgeId, changedRoute);
@@ -199,6 +202,8 @@ void drawTubeInspector(ca::AppState& app, ca::tubes::RouteWriteback* writeback,
     }
   }
   if (deleteIntent) {
+    // E17 1B.3: before deleteTubeEdge, whose AppState::deleteEdge would mark "Delete wire".
+    app.markUserEdit("Delete tube");
     ca::tubes::deleteTubeEdge(app, app.workshop, edgeId, writeback);
   }
 }

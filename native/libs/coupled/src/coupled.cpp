@@ -94,6 +94,7 @@
 #include "cryo/plate/channels/satTable.hpp"  // E12γ: SatInterp — rhoF(P_pool) for the jet resolution
 #include "cryo/plate/simulate.hpp"    // simulatePlate (forward E4 solve when solveFor is nullopt)
 #include "cryo/plate/solve_for.hpp"   // measureJunction / measureBurnout / withDesignatedPower (D-V5-1)
+#include "cryo/plate/thin_features.hpp"  // ThinFeatureMeasurementCache (2C.5b: one measurement per run)
 
 namespace cryo::coupled {
 
@@ -539,7 +540,10 @@ class RunCache {
       const ProgressFn& progress={}) {
     cancellationCheckpoint(cancelled_);
     if(!candidate.discretization || candidate.discretization->mode!=cryo::DiscretizationMode::Adaptive) {
-      auto result=cryo::plate::simulatePlate(candidate,table,backend,progress,std::nullopt,std::nullopt,cancelled_);
+      // Step 2C.5b: every candidate solves the same plate mesh, so the run shares one
+      // thin-feature measurement (thinFeatures_); the warnings are the same bytes without it.
+      auto result=cryo::plate::simulatePlate(candidate,table,backend,progress,std::nullopt,std::nullopt,cancelled_,
+                                             &thinFeatures_);
       cancellationCheckpoint(cancelled_);return result;
     }
     const auto fail=[](const char* code,const std::string& message) {
@@ -632,6 +636,9 @@ class RunCache {
   std::function<bool()> cancelled_;
   std::map<std::string, std::optional<cryo::SatTable>> tables_;
   std::map<double, cryo::SystemResult> cycles_;  ///< R1/C1: exact-Qtotal cycle-solve memo.
+  /// Step 2C.5b: the thin-feature measurement of the run's one plate mesh, taken by the first
+  /// Uniform candidate and reused by the rest (spec 2C's risks table). Primary thread only.
+  cryo::plate::ThinFeatureMeasurementCache thinFeatures_;
 };
 
 // =================================================================================================

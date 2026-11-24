@@ -20,21 +20,35 @@
 // at 1 mm). Also: the cap/Adaptive text, CHECK_SKIPPED, the budget (skip, no partial groups),
 // floorToTwoSigFigs (the moved advisor rule), the generic cell-lookup overload, and the
 // nearest-hit tie rule under a permuted triangle order (2C.1 review carry-over).
+//
+// Step 2C.5b: the measurement cache (its key, a different mesh or cell size never served a stale
+// entry, warnings byte-identical with and without it on cpu-evap.stl and the 2C.4 thin-fin
+// fixture, one measurement per solve-for), the one mm formatter (no exponent form), the saturated
+// cap sentence that names no cap, and the cap clause that checks the total cap only.
 // ============================================================================================
 #include <array>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <tuple>
 
 #include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"
+#include "cryo/plate/stl.hpp"
 #include "cryo/plate/thin_features.hpp"
 #include "cryo/plate/voxelize.hpp"
 #include "golden.hpp"
@@ -689,6 +703,11 @@ void testUniformWarningText() {
                 "saturate: the line says the grid is past what the solver supports", w.message);
       ct::check(!has(w.message, "2147483648") && !has(w.message, "2147483647"),
                 "saturate: the sentinel never appears in the text", w.message);
+      // 2C.5b ([F] ruling 18): past the structural limit is past every cap, so the sentence
+      // names no cap; the Adaptive offer still follows it.
+      ct::check(has(w.message, "That voxel size needs more grid cells than the solver supports. Adaptive meshing"),
+                "saturate: the sentence ends at the solver limit and names no cap", w.message);
+      ct::check(!has(w.message, "total cell cap"), "saturate: no redundant cap clause", w.message);
       std::printf("gap 0.02 mm in a 100 mm plate @1 mm: %s\n", w.message.c_str());
     }
   }
@@ -728,6 +747,327 @@ void testUniformWarningText() {
             "text: a clean box gives no warning");
 }
 
+// ---- Step 2C.5b: the cache, the one formatter, the cap clause -----------------------------------
+namespace dt = cryo::plate::detail;
+using cryo::plate::ThinFeatureMeasurementCache;
+
+std::vector<std::uint8_t> readBytes(const std::filesystem::path& p) {
+  std::ifstream f(p, std::ios::binary);
+  ct::check(static_cast<bool>(f), "2C.5b: the mesh file opens", p.string());
+  return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+/// cpu-evap.stl as the coupled rig and 2C.5's false-alarm count read it: mm to m, rotated for load
+/// face -y, body 0 hidden (coupled_test.cpp loadRigMesh).
+cryo::TriangleMesh cpuEvapMesh() {
+  const cryo::TriangleMesh raw = cryo::plate::scaleMesh(
+      cryo::plate::parseSTL(readBytes(ct::validationRoot() / "meshes" / "cpu-evap.stl")), 0.001);
+  const cryo::TriangleMesh rotated = cryo::plate::rotateMesh90(raw, cryo::plate::RotAxis::X, 1);
+  const std::vector<cryo::TriangleMesh> comps = cryo::plate::splitComponents(rotated);
+  cryo::TriangleMesh merged;
+  for (std::size_t i = 1; i < comps.size(); ++i)
+    merged.positions.insert(merged.positions.end(), comps[i].positions.begin(), comps[i].positions.end());
+  return merged;
+}
+
+/// The 2C.4 fixture in its own frame (its design saves load face -z and no centring), mm to m.
+cryo::TriangleMesh thinFinFixtureMesh() {
+  return cryo::plate::scaleMesh(
+      cryo::plate::parseSTL(readBytes(ct::nativeFixturesRoot() / "plate-2c-thin-fin.stl")), 0.001);
+}
+
+Prepared prepareWith(const cryo::PlateSimInput& in, ThinFeatureMeasurementCache& cache) {
+  cryo::plate::simprep::PreparedPlate p =
+      cryo::plate::simprep::preparePlate(in, std::nullopt, [](double, const std::string&) {}, &cache);
+  Prepared out;
+  out.refused = p.refusal.has_value();
+  out.warnings = out.refused ? p.refusal->warnings : p.warnings;
+  return out;
+}
+
+/// Same entries in the same order, code, severity and text byte for byte.
+bool sameWarnings(const std::vector<cryo::SimWarning>& a, const std::vector<cryo::SimWarning>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (a[i].code != b[i].code || a[i].severity != b[i].severity || a[i].message != b[i].message) return false;
+  return true;
+}
+
+std::size_t thinEntries(const std::vector<cryo::SimWarning>& w) {
+  std::size_t n = 0;
+  for (const auto& x : w) n += x.code.rfind("THIN_FEATURE_", 0) == 0 ? 1 : 0;
+  return n;
+}
+
+std::uint64_t measured() { return dt::thinFeatureMeasurementCount(); }
+
+/// Bit identity of two fields (void cells hold NaN, which == never matches).
+template <class T>
+bool sameBits(const std::vector<T>& a, const std::vector<T>& b) {
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+
+// (c) One formatter, never an exponent. Values where %g prints fixed notation keep its bytes, so no
+// existing message changes; the others print the same rounded digits in fixed notation.
+void testMmText() {
+  using cryo::plate::thinFeatureMmText;
+  struct Case {
+    double metres;
+    int sig;
+    std::string want;
+  };
+  const Case cases[] = {
+      {0.4e-3, 3, "0.4"},
+      {13.3333e-3, 4, "13.33"},
+      {10e-3, 4, "10"},
+      {0.0, 4, "0"},
+      {-0.0, 4, "0"},
+      {0.9994, 3, "999"},
+      {0.0999999, 3, "100"},
+      {1e-7, 3, "0.0001"},                                             // X = -4: %g's own fixed form
+      {1.2e-9, 4, "0.0000012"},                                        // %g: 1.2e-06
+      {-3.456789e-8, 4, "-0.00003457"},                                // %g: -3.457e-05
+      {2.7105054e-20, 4, "0." + std::string(16, '0') + "2711"},        // %g: 2.711e-17
+      {12.3456, 4, "12350"},                                           // %g: 1.235e+04
+      {1.0, 3, "1000"},                                                // %g: 1e+03
+      {0.9996, 3, "1000"},                                             // rounds up into %g's exponent range
+      {-123456.0, 4, "-123500000"},                                    // %g: -1.235e+08
+  };
+  for (const Case& c : cases) {
+    const std::string got = thinFeatureMmText(c.metres, c.sig);
+    ct::check(got == c.want, "2C.5b mm text: " + c.want, got);
+  }
+  ct::check(thinFeatureMmText(std::numeric_limits<double>::infinity(), 3) == "inf",
+            "2C.5b mm text: a non-finite value prints as %g prints it");
+  ct::check(cryo::plate::thinFeatureLocationText({1.2e-9, 13.3333e-3, -12.3456}) == "(0.0000012, 13.33, -12350) mm",
+            "2C.5b mm text: the location uses the same formatter", cryo::plate::thinFeatureLocationText({1.2e-9, 13.3333e-3, -12.3456}));
+  // A sweep over 60 decades: never an exponent, and byte-equal to %g wherever %g has none.
+  std::size_t fixedForm = 0, rewritten = 0;
+  for (int k = -30; k <= 30; ++k)
+    for (const double m : {1.0, 1.5, 2.345, 7.77777, 9.99, 9.995, 9.9996})
+      for (const int sig : {3, 4})
+        for (const double sign : {1.0, -1.0}) {
+          const double metres = sign * m * std::pow(10.0, k);
+          char g[48];
+          std::snprintf(g, sizeof g, "%.*g", sig, metres * 1e3 + 0.0);
+          const std::string got = thinFeatureMmText(metres, sig);
+          ct::check(got.find_first_of("eE") == std::string::npos, "2C.5b mm text: no exponent", got);
+          if (std::string(g).find_first_of("eE") == std::string::npos) {
+            ++fixedForm;
+            ct::check(got == g, "2C.5b mm text: byte-equal to %g in its fixed range", got + " vs " + g);
+          } else {
+            ++rewritten;
+            // The same value: parsing the fixed text gives what %g's rounded text gives.
+            ct::check(std::strtod(got.c_str(), nullptr) == std::strtod(g, nullptr),
+                      "2C.5b mm text: the fixed form carries %g's rounded value", got + " vs " + g);
+          }
+        }
+  ct::check(fixedForm > 0 && rewritten > 0, "2C.5b mm text: the sweep covers both ranges");
+  // A Uniform warning on a fin centred on x = 0, where the probe midpoint's x is a rounding residue.
+  Soup centred = finSoup();
+  for (D3& v : centred.v) v[0] -= 10 * kMm;
+  const Prepared pc = prepare(plateInput(centred.mesh(), 1 * kMm));
+  for (const auto* w : withCode(pc, cryo::plate::kThinFeatureLostCode)) {
+    const std::size_t open = w->message.find("at ("), close = w->message.find(") mm", open);
+    const std::string location = open == std::string::npos ? "" : w->message.substr(open, close - open);
+    ct::check(!location.empty() && location.find_first_of("eE") == std::string::npos,
+              "2C.5b mm text: a centred fin's location prints without an exponent", w->message);
+    std::printf("2C.5b centred fin @1 mm: %s\n", w->message.c_str());
+  }
+}
+
+// The cache's key: everything the measurement reads (the bits of mesh.positions and the budget).
+void testMeasurementCache() {
+  const cryo::TriangleMesh fin = finSoup().mesh();
+  ThinFeatureMeasurementCache cache;
+  const std::uint64_t start = measured();
+  // One mesh at three cell sizes: measured once, and every preparation still classifies against
+  // its own grid, so each gives the uncached warnings for its size (LOST, UNRESOLVED, none).
+  std::size_t thinSeen = 0;
+  for (const double dx : {1 * kMm, 0.3 * kMm, 0.15 * kMm}) {
+    const Prepared plain = prepare(plateInput(fin, dx));
+    const Prepared cached = prepareWith(plateInput(fin, dx), cache);
+    ct::check(plain.refused == cached.refused && sameWarnings(plain.warnings, cached.warnings),
+              "2C.5b cache: a different cell size is classified afresh (same warnings as uncached)", mm(dx));
+    thinSeen += thinEntries(cached.warnings);
+  }
+  ct::check(thinSeen == 2, "2C.5b cache: LOST at 1 mm, UNRESOLVED at 0.3 mm, none at 0.15 mm");
+  ct::check(cache.measurements() == 1 && cache.reuses() == 2, "2C.5b cache: one mesh, three sizes, one measurement",
+            std::to_string(cache.measurements()) + "/" + std::to_string(cache.reuses()));
+  ct::check(measured() - start == 4, "2C.5b cache: three uncached preparations measured three times, the cache once",
+            std::to_string(measured() - start));
+  // A different mesh is a miss and gets its own warnings (the sheet refuses beside LOST).
+  const cryo::TriangleMesh sheet = cryo::plate::makeBoxMesh({0, 0, 0}, {20 * kMm, 20 * kMm, 0.4 * kMm});
+  const Prepared sheetPlain = prepare(plateInput(sheet, 1 * kMm));
+  const Prepared sheetCached = prepareWith(plateInput(sheet, 1 * kMm), cache);
+  ct::check(cache.measurements() == 2 && sheetCached.refused && sameWarnings(sheetPlain.warnings, sheetCached.warnings),
+            "2C.5b cache: a different mesh measures afresh, never the stale entry");
+  // One entry: going back to the fin measures again; then it is held.
+  const auto a = cache.measure(fin);
+  const auto b = cache.measure(fin);
+  ct::check(cache.measurements() == 3 && a.get() == b.get() && a->probes == cryo::plate::measureThinFeatures(fin).probes, "2C.5b cache: one entry, replaced on a miss");
+  // One float one ulp away, and the same value with another sign bit, are different keys.
+  cryo::TriangleMesh nudged = fin;
+  nudged.positions[0] = std::nextafter(nudged.positions[0], 1.0f);
+  const auto n1 = cache.measure(nudged);
+  ct::check(cache.measurements() == 4 && n1->probes == cryo::plate::measureThinFeatures(nudged).probes,
+            "2C.5b cache: a one-ulp change of one coordinate is a miss, measured from the new mesh");
+  cryo::TriangleMesh signed0 = fin;
+  std::size_t zero = 0;
+  while (zero < signed0.positions.size() && signed0.positions[zero] != 0.0f) ++zero;
+  ct::check(zero < signed0.positions.size(), "2C.5b cache: the fin has a zero coordinate");
+  cache.measure(fin);
+  signed0.positions[zero] = -0.0f;
+  cache.measure(signed0);
+  ct::check(cache.measurements() == 6, "2C.5b cache: -0 and +0 are different keys (bytes, not values)");
+  // The budget is in the key.
+  const auto cut = cache.measure(signed0, 100);
+  ct::check(cache.measurements() == 7 && cut->skipped, "2C.5b cache: a different budget is a miss");
+  cache.measure(signed0, 100);
+  ct::check(cache.measurements() == 7 && cache.reuses() == 4, "2C.5b cache: the same key with that budget is a hit");
+  // The key is a copy: editing the caller's mesh in place after a lookup is a miss.
+  ThinFeatureMeasurementCache local;
+  cryo::TriangleMesh edited = fin;
+  local.measure(edited);
+  edited.positions[4] += 1e-3f;
+  local.measure(edited);
+  ct::check(local.measurements() == 2 && local.reuses() == 0, "2C.5b cache: an in-place edit of the mesh is a miss");
+  // The test switch: off, every lookup measures and nothing is held.
+  dt::setThinFeatureCacheForTesting(false);
+  ThinFeatureMeasurementCache off;
+  off.measure(fin);
+  off.measure(fin);
+  dt::setThinFeatureCacheForTesting(true);
+  ct::check(off.measurements() == 2 && off.reuses() == 0, "2C.5b cache: the test switch forces a fresh measurement");
+}
+
+// Warnings byte-identical with and without the cache on cpu-evap.stl and the 2C.4 fixture.
+void testCachedPreparationsMatch() {
+  struct MeshCase {
+    const char* name;
+    cryo::TriangleMesh mesh;
+    std::vector<double> sizes;
+  };
+  const MeshCase meshes[] = {{"cpu-evap.stl", cpuEvapMesh(), {1 * kMm, 2 * kMm, 3 * kMm}},
+                             {"plate-2c-thin-fin.stl", thinFinFixtureMesh(), {1 * kMm, 0.3 * kMm, 0.2 * kMm}}};
+  for (const MeshCase& mc : meshes) {
+    ct::check(!mc.mesh.positions.empty(), std::string("2C.5b: ") + mc.name + " loads");
+    ThinFeatureMeasurementCache cache;
+    std::size_t thin = 0;
+    for (const double dx : mc.sizes) {
+      const Prepared plain = prepare(plateInput(mc.mesh, dx));
+      const Prepared cached = prepareWith(plateInput(mc.mesh, dx), cache);
+      ct::check(plain.refused == cached.refused && sameWarnings(plain.warnings, cached.warnings),
+                std::string("2C.5b: ") + mc.name + " warnings byte-identical with and without the cache at " + mm(dx));
+      thin += thinEntries(cached.warnings);
+      for (const auto& w : cached.warnings)
+        if (w.code.rfind("THIN_FEATURE_", 0) == 0)
+          std::printf("2C.5b %s @%s: %s %s\n", mc.name, mm(dx).c_str(), w.code.c_str(), w.message.c_str());
+    }
+    ct::check(thin > 0, std::string("2C.5b: ") + mc.name + " raises thin warnings to compare");
+    ct::check(cache.measurements() == 1 && cache.reuses() == mc.sizes.size() - 1,
+              std::string("2C.5b: ") + mc.name + " measured once for every size");
+  }
+}
+
+cryo::HeatSourceRect source(double x, double y, double w, double d, double power, const char* label) {
+  cryo::HeatSourceRect r;
+  r.x = x;
+  r.y = y;
+  r.w = w;
+  r.d = d;
+  r.power = power;
+  r.label = label;
+  return r;
+}
+
+// One solve-for, several probes, one measurement; the result unchanged by the cache.
+void solveForCase(const char* name, const cryo::PlateSimInput& in) {
+  std::uint64_t c0 = measured();
+  const cryo::PlateSimResult byDefault = cryo::plate::simulatePlate(in, std::nullopt);
+  const std::uint64_t measuredDefault = measured() - c0;
+  ThinFeatureMeasurementCache cache;
+  c0 = measured();
+  const cryo::PlateSimResult withCache =
+      cryo::plate::simulatePlate(in, std::nullopt, nullptr, {}, std::nullopt, std::nullopt, {}, &cache);
+  const std::uint64_t measuredCache = measured() - c0;
+  dt::setThinFeatureCacheForTesting(false);
+  c0 = measured();
+  const cryo::PlateSimResult off = cryo::plate::simulatePlate(in, std::nullopt);
+  const std::uint64_t measuredOff = measured() - c0;
+  dt::setThinFeatureCacheForTesting(true);
+  const int solves = off.solveForResult ? off.solveForResult->solves : -1;
+  std::printf("2C.5b solve-for %s: solves=%d measurements default=%llu cache=%llu off=%llu thin=%zu\n", name, solves,
+              static_cast<unsigned long long>(measuredDefault), static_cast<unsigned long long>(measuredCache),
+              static_cast<unsigned long long>(measuredOff), thinEntries(off.warnings));
+  ct::check(off.ok && solves >= 3, std::string("2C.5b solve-for ") + name + ": several probes", std::to_string(solves));
+  ct::check(thinEntries(off.warnings) > 0, std::string("2C.5b solve-for ") + name + ": the result carries thin warnings");
+  ct::check(measuredOff == static_cast<std::uint64_t>(solves),
+            std::string("2C.5b solve-for ") + name + ": without the cache every preparation measures");
+  ct::check(measuredDefault == 1, std::string("2C.5b solve-for ") + name + ": one measurement by default");
+  ct::check(measuredCache == 1 && cache.measurements() == 1 &&
+                cache.reuses() == static_cast<std::size_t>(solves) - 1,
+            std::string("2C.5b solve-for ") + name + ": a caller's cache serves every probe after the first");
+  for (const cryo::PlateSimResult* r : {&byDefault, &withCache}) {
+    ct::check(sameWarnings(r->warnings, off.warnings),
+              std::string("2C.5b solve-for ") + name + ": warnings byte-identical with and without the cache");
+    ct::check(sameBits(r->T, off.T) && sameBits(std::vector<double>{r->Tmax, r->Rjc}, std::vector<double>{off.Tmax, off.Rjc}) &&
+                  r->solveForResult && off.solveForResult &&
+                  r->solveForResult->solves == off.solveForResult->solves &&
+                  r->solveForResult->allowablePower == off.solveForResult->allowablePower &&
+                  r->solveForResult->achievedJunctionTemp == off.solveForResult->achievedJunctionTemp,
+              std::string("2C.5b solve-for ") + name + ": field and allowable power unchanged by the cache");
+  }
+}
+
+void testSolveForMeasuresOnce() {
+  {  // The 2C.4 fixture at 1 mm (one THIN_FEATURE_LOST), two powered sources: the bisection path.
+    cryo::PlateSimInput in = plateInput(thinFinFixtureMesh(), 1 * kMm);
+    in.Tcoolant = 253.15;
+    in.load.sources = {source(5 * kMm, 5 * kMm, 10 * kMm, 10 * kMm, 50, "die"),
+                       source(14 * kMm, 14 * kMm, 4 * kMm, 4 * kMm, 5, "aux")};
+    in.solveFor = cryo::SolveForSpec{"die", 300.0};
+    solveForCase("thin fin @1 mm", in);
+  }
+  {  // cpu-evap.stl at 3 mm: 2C.5's plate-only solve-for (sf_evap), 19 solves before the cache.
+    cryo::PlateSimInput in = plateInput(cpuEvapMesh(), 3 * kMm);
+    in.hCoolant = 6000;
+    in.Tcoolant = 253.15;
+    in.load.sources = {source(0.02, 0.0165, 0.026, 0.033, 340, "GPU die"),
+                       source(0.01125, 0.0155, 0.00775, 0.011, 10, "HBM1"),
+                       source(0.047, 0.0155, 0.00775, 0.011, 10, "HBM4")};
+    in.solveFor = cryo::SolveForSpec{"GPU die", 358.15};
+    solveForCase("cpu-evap @3 mm", in);
+  }
+  {  // A forward solve without a cache keeps the behaviour before it: one measurement per call.
+    const std::uint64_t c0 = measured();
+    cryo::plate::simulatePlate(plateInput(finSoup().mesh(), 1 * kMm), std::nullopt);
+    cryo::plate::simulatePlate(plateInput(finSoup().mesh(), 1 * kMm), std::nullopt);
+    ct::check(measured() - c0 == 2, "2C.5b: a forward solve with no cache measures in place, every call");
+  }
+}
+
+// (b) The cap clause checks the total cap only. A recommendation inside the total cap but over the
+// solid-cell cap gets no cap clause; voxelize refuses that grid with its own solid-cell message.
+void testCapClauseTotalOnly() {
+  const cryo::TriangleMesh fin = finSoup().mesh();
+  cryo::PlateSimInput in = plateInput(fin, 1 * kMm);
+  in.maxSolidCells = 2000;  // the 1 mm grid fits (1,200 solid cells), the 0.2 mm one does not
+  const Prepared p = prepare(in);
+  const auto lost = withCode(p, cryo::plate::kThinFeatureLostCode);
+  ct::check(!p.refused && lost.size() == 1, "2C.5b cap: the fin warns under a 2000-cell solid cap", codes(p));
+  for (const auto* w : lost) {
+    ct::check(has(w->message, "0.2 mm or finer") && !has(w->message, "cap") && !has(w->message, "Adaptive"),
+              "2C.5b cap: the solid cap adds no clause (total cap only)", w->message);
+    std::printf("2C.5b fin @1 mm, solid cap 2000: %s\n", w->message.c_str());
+  }
+  const auto fine = cryo::plate::voxelize(fin, 0.2 * kMm, std::nullopt, in.maxSolidCells);
+  bool solidRefusal = false;
+  for (const auto& w : fine.warnings) solidRefusal = solidRefusal || w.code == "TOO_MANY_SOLID_CELLS";
+  ct::check(!fine.ok && solidRefusal, "2C.5b cap: the recommended grid is refused by voxelize's own solid-cell check",
+            fine.error);
+}
+
 }  // namespace
 
 int main() {
@@ -745,6 +1085,11 @@ int main() {
   testTieRulePermutation();
   testUniformPreparePlate();
   testUniformWarningText();
+  testMmText();
+  testMeasurementCache();
+  testCachedPreparationsMatch();
+  testSolveForMeasuresOnce();
+  testCapClauseTotalOnly();
   if (ct::exitCode() == 0) std::printf("plate::thin_features: all checks passed\n");
   return ct::exitCode();
 }

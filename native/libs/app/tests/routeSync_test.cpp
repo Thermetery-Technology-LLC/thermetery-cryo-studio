@@ -97,7 +97,7 @@ struct PassResult {
 
 /// Run one pass and return what got scheduled/cancelled/committed.
 PassResult runPass(const PartEdge& edge, const TubeRoute& route,
-                   const OrderedRecord<PartTransform>& transforms) {
+                   const OrderedRecord<PartTransform>& transforms, bool regenerateAutoRoutes = true) {
   SpyWriteback wb;
   std::vector<std::pair<std::string, TubeRoute>> setRouteCalls;
   const std::vector<PartEdge> edges = {edge};
@@ -113,6 +113,7 @@ PassResult runPass(const PartEdge& edge, const TubeRoute& route,
   };
   args.writeback = &wb;
   args.nowMs = 0;
+  args.regenerateAutoRoutes = regenerateAutoRoutes;
   // setCollisions left empty — the web suite omits it (optional member).
   syncRoutesToEngine(args);
   return {std::move(wb.scheduled), std::move(wb.cancelled), std::move(setRouteCalls)};
@@ -198,6 +199,42 @@ int main() {
     const PassResult r = runPass(edge, autoRoute(), transformsMoved());
     check(r.scheduled.size() == 1, "auto move: schedules a writeback");
     check(r.setRouteCalls.size() == 1, "auto move: dogleg regenerated + committed");
+  }
+
+  {
+    // E17 [F] ruling 35: regenerateAutoRoutes=false keeps a stale auto route's waypoints and
+    // never calls setRoute, yet the rest of the pass runs (a differing line is still written,
+    // a matching one is cancelled).
+    const TubeRoute stale = settledAuto(transformsT0());  // doglegged for T0, auto-routed
+    check(stale.autoRouted && !stale.waypoints.empty(), "ruling 35: fixture is a settled auto route");
+    PartEdge edge = edgeBase();
+    edge.line = derivedSpec(stale, transformsT0());
+
+    // The flag defaults to true and then regenerates (the existing behaviour).
+    check(RouteSyncArgs{}.regenerateAutoRoutes, "ruling 35: the flag defaults to true");
+    check(runPass(edge, stale, transformsMoved()).setRouteCalls.size() == 1,
+          "ruling 35: default regenerates the stale auto route");
+
+    // Flag false, condenser moved: waypoints stay, setRoute is not called, the line that
+    // differs from the stored route's derived line is still scheduled.
+    const PassResult kept = runPass(edge, stale, transformsMoved(), false);
+    check(kept.setRouteCalls.empty(), "ruling 35: false keeps the stale waypoints, no setRoute");
+    check(kept.scheduled.size() == 1, "ruling 35: false still schedules a differing line");
+    // The scheduled line is the one derived from the STORED waypoints (the manual-route twin).
+    TubeRoute frozen = stale;
+    frozen.autoRouted = false;
+    const PassResult twin = runPass(edge, frozen, transformsMoved());
+    if (kept.scheduled.size() == 1 && twin.scheduled.size() == 1) {
+      check(lineSpecEquals(deriveLineSpec(kept.scheduled[0].geometry, kept.scheduled[0].gauge),
+                           deriveLineSpec(twin.scheduled[0].geometry, twin.scheduled[0].gauge)),
+            "ruling 35: false derives the line from the stored waypoints");
+    }
+
+    // Flag false, unmoved: the line already matches the stored route, so it is cancelled.
+    const PassResult same = runPass(edge, stale, transformsT0(), false);
+    check(same.scheduled.empty() && same.setRouteCalls.empty() &&
+              same.cancelled == std::vector<std::string>{"e1"},
+          "ruling 35: false with a matching line cancels and writes nothing");
   }
 
   // ---- lineSpecEquals ----------------------------------------------------------------------

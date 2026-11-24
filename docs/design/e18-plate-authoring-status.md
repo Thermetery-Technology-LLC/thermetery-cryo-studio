@@ -37,33 +37,34 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2B.2b | α · Follow-up E18-FU2: legacy-bindings migration restores the saved import settings | [O] | MERGED (PR #101) | 2026-11-23, to [F] ruling 20 as amended: the migration in `plate_import.cpp` assigns the saved `meshImport` as `loadDesign` does, and skips the `-y` default, so saved ports and side-face loads come back bit for bit and the notice is the migration notice alone; `cryostudio::plate_import` (5 legacy designs, plate section equal to the embedded-geometry `loadDesign`) fails 12 checks on the PR #101 importer and passes; CLI save keeps ports and loads exactly; native battery 249/249; wincross PASSED. The 2026-11-21 notice-only entry is superseded in part. See the evidence log. |
 | 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | MERGED (PR #105) | 2026-11-24 (`c7d9e77`): `PlacementTool::Inlet` and `::Outlet` with their hints; `port_placement_model` (`PortEnd`, `portClickRefusal`, `portCommit`, `applyPortPlacement`, `portWireframeEdges`); radios, hidden W field, release dispatch and 12-edge wireframe in the viewport; `placePort` wired in `window_app.cpp` beside `placeLoad`, `channelsAuthorable` from a `generatorActive` fixed at false. Test 7 refusal cases pass in `cryostudio::port_placement_model` (source body, IHS slab through a real CAD pick, overlap with the other port), plus one pick in one shell transaction = one undo step labelled "Place outlet" whose undo restores the ports, and a refused pick marks nothing; negative control fails 9 checks; native battery 251/251; wincross PASSED. GUI checks not run here. See the evidence log. |
-| 2B.5 | α · Checks and Channels card | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2B.5 | α · Checks and Channels card | [O] | MERGED (PR #111) | 2026-11-24 (`782298e`): Uniform `checkPorts` (`resolveChannelPorts` on the placement preview, body layers only when a body is placed) with its `PortCheckCache` in `PlateLabUiState` and the shell refresh; Prepare / check Adaptive appends the `prepareAdaptiveChannels` verdict (Critical, the code `solveAdaptiveChannels` uses) and fails the report; typed port NumberFields through `withPortField` (one committed field = one undo step, max not above min refused unmarked); dormant generator lock (`generatorActive` default false, `canEditPorts`, Detach tooltip); ruling 24 early return and Orbit hint. Test 7 Uniform cases in `cryostudio::port_placement_model`, test 8 in `cryostudio::solver_thread`, tests 9 and 10 in `cryostudio::plate_panel_model` pass; negative controls fail 17 checks; native battery 255/255; wincross PASSED. GUI checks not run here. Review fixes 2026-11-24 (`09f30a6`): the Adaptive line stays neutral when the prepared input carries no channels, and a refused port value is dropped once the ports or revision change; native 255/255 and wincross PASSED on `09f30a6`. See the evidence log. |
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
 | 2C.1 | β · Measurement module | [O] | MERGED (PR #87) | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
 | 2C.2 | β · Uniform integration and codes | [O] | MERGED (PR #94) | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. Review fixes (`c2320df`): the cap clause no longer prints the saturation sentinel and the Adaptive line is an offer; native gate 245 of 245 and wincross re-run. See the evidence log. |
 | 2C.3 | β · Adaptive integration | [O] | MERGED (PR #97) | 2026-11-17: tests 4 (`plate::adaptive_plate`: straddling fin one THIN_FEATURE_LOST with a Warning diagnostic at x = 2 mm, in-leaf fin refuses E16_GEOMETRY_UNRESOLVED with its prefix kept and `0.4 mm` appended, 0.25 mm one UNRESOLVED) and 5 (`plate::adaptive_rebind`: rebound publish carries LOST once; `cryostudio::solver_thread`: Prepare report Completed with a Warning LOST diagnostic, worldLocation and RefineRegion, found by code; 8 mm box none) pass; negative controls fail them; no stored native golden or fixture changed; native gate 247 of 247; wincross PASSED. See the evidence log. |
 | 2C.3b | β · Adaptive two-cell rule counts cell widths along the probe ([F] ruling 21, amended) | [O] | MERGED (PR #102) | 2026-11-23 (Linux, `a03cc9c`): Adaptive unresolved when `S + \epsilon / h_{min} < 2`, `S = \sum_i \ell_i / h_i`; test 4(c) restored (one UNRESOLVED, `S = 1.6`); Uniform/Adaptive parity for 1.1-cell straddles and one- and two-cell aligned walls moved by whole leaves and off a non-zero origin; e16 pins the four pool presets silent (`S = 1.999999`, `t = 5.999997` mm) and 14900k warning once (`S = 1`); e16 output identical to the PR #102 head apart from thin warnings and time; native gate 249 of 249; wincross PASSED. Review fixes `266dd34`: the mixed-probe test again guards the second-pass LOST path (mutation-checked), the 14900k pin checks its text, aligned-wall Uniform parity at both origins; native gate 249 of 249, wincross PASSED. The 2026-11-21 leaf-count evidence is superseded. See the evidence log. |
 | 2C.4 | β · Headless fixture and e2e | [O] | MERGED (PR #108) | 2026-11-24 (Linux, `c5c9d4e`): `cryostudio::plate_e2e_thin` passes (both runs exit 0; one THIN_FEATURE_LOST at Warning naming the 0.4 mm wall at (10, 13.33, 5) mm, 1 mm voxels and 0.2 mm; no other thin code; 20 x 20 x 9 grid; the two dumps byte-identical); the STL is one watertight 36-triangle shell (every directed edge paired, `V - E + F = 2`, signed volume 1248 mm³); negative controls (0.2 mm voxel, design without the saved `-z` load face) fail it; native battery 250/250; wincross PASSED. See the evidence log. |
-| 2C.5 | β · Battery, timing, docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
-| 2D.1 | γ · Duct module | [O] | IN REVIEW | 2026-11-24 (Linux, `ad16eb4`): `singlePhase/duct.{hpp,cpp}` with no caller; every spec 2D check value recomputed by hand and reproduced; `plate::duct` passes tests 1 and 2 (Shah-London table within 0.5 %, circle apparent friction within 3 % of Shah 1978, Leveque 1.302 and 1.490, rectangular thermal entry within 10 % of an independent H1 Graetz solve, transition continuous and nondecreasing, circle, square and parallel-plate limits, straight fixture `\alpha = 0.8`, serpentine and branched shapes); 9 mutations each fail it; native battery 256/256 with no golden or pin touched; wincross PASSED. `singlePhaseDuctNu` takes `Dh` as well (spec deviation). Review fixes `9eab9ee` (2026-11-24): `+\infty` at `x_b \leq 0` on every Re branch, ASCII tooltip minus, true fixed-`x^*` transition dip recorded for [F] (ruling 9); native 256/256 and wincross PASSED on `9eab9ee`. See the evidence log. |
+| 2C.5 | β · Battery, timing, docs | [O] | MERGED (PR #114) | 2026-11-24 (Linux aarch64, `f8212a9`; review fixes `847ebe1`, gates re-run 255/255): native battery 255/255 with no test or expected file edited (test 6: `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass); no test asserts an exact warning list the thin codes break, and without the `compareWarningSets` filter exactly four fail; `cpu-evap.stl` at 1 mm: 62 groups, 3 real features and 59 sub-0.02 mm rim slivers, and both warnings name a sliver; cost crosses spec 2C's 5 percent line in repeated preparations (11.1 to 11.2 percent of the coupled searches, 6.8 to 8.2 percent of a 1 mm solve-for, 81 to 83 percent at 3 mm; Adaptive 0.08 percent), mitigation not built, follow-up step 2C.5b ([F] ruling 28); both warnings also offer Adaptive, which refuses the mesh; driver reads warnings with `string(JSON)` (ruling 25); PLAN-v2 amendment and release note; wincross PASSED. See the evidence log. |
+| 2C.6 | β · Hand-off check with 2D | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2D.1 | γ · Duct module | [O] | MERGED (PR #112) | 2026-11-24 (Linux, `ad16eb4`): `singlePhase/duct.{hpp,cpp}` with no caller; every spec 2D check value recomputed by hand and reproduced; `plate::duct` passes tests 1 and 2 (Shah-London table within 0.5 %, circle apparent friction within 3 % of Shah 1978, Leveque 1.302 and 1.490, rectangular thermal entry within 10 % of an independent H1 Graetz solve, transition continuous and nondecreasing, circle, square and parallel-plate limits, straight fixture `\alpha = 0.8`, serpentine and branched shapes); 9 mutations each fail it; native battery 256/256 with no golden or pin touched; wincross PASSED. `singlePhaseDuctNu` takes `Dh` as well (spec deviation). Review fixes `9eab9ee` (2026-11-24): `+\infty` at `x_b \leq 0` on every Re branch, ASCII tooltip minus, true fixed-`x^*` transition dip recorded for [F] (ruling 9); native 256/256 and wincross PASSED on `9eab9ee`. See the evidence log. |
 | 2D.2 | γ · Momentum rewrite | [O] | IN REVIEW | 2026-11-24 (Linux, `a4ce1ab`): the single-phase march charges apparent friction from the duct shape, plenum port losses (`K_{in} = 0.5`, `K_{out} = 1.0` at `G_c = \dot{m}/A_c`) and mid-flux acceleration, with `dpFriction`, `dpPorts`, `dpAccel` and a trailing `const DuctShape* duct` (null is `ductShapeFromBins(bins, 0)`, which both orchestrators use until 2D.4); a hand-computed march and the test 3 identities pass in `plate::singlephase_unit` (7 mutations each fail it); native battery 253/256, the 3 failures exactly the single-phase pins 2D.5 and 2D.6 re-record (ruling 26: `plate::singlephase_golden_test` dP 29.1 to 62.6 Pa, `cryostudio::solver_thread` totalDP 29.11 to 62.57 Pa, the curve suction -58351.5 to -69428.3 Pa); wincross PASSED. See the evidence log. |
 | 2D.3 | γ · h field and transition | [O] | IN REVIEW | 2026-11-24 (Linux, `13c3d9d`): `liquidH` calls `singlePhaseDuctNu` over each bin's edges `[j\,\Delta s, (j+1)\,\Delta s]`, and `SinglePhaseFieldPack` gains a trailing `const DuctShape* duct` (null is `ductShapeFromBins(bins, 0)`, as in the march); a hand-computed h profile (Re 1000, 3000, 6000), the fully developed limit, entrance decay, continuity at 2300 and 4000 and bin-count cases pass in `plate::singlephase_unit` (6 mutations each fail it); native battery 249/256, the 7 failures all native single-phase numbers moved by h (ruling 26): the 3 of 2D.2 (now also Tmax, Rjc and hMean), `cryostudio::plate_e2e_coolant_ceiling`, and 3 outside the spec's re-pin rows, for [F]: `plate::source_body`, `props::custom_table` and `cryostudio::plate_e2e_loop_secondary_setpoint`; the curve test's clamp arm now leads with the floor-boundary `PUMP_CURVE_NO_INTERSECTION`; wincross PASSED. See the evidence log. |
 | 2D.4 | γ · Result plumbing | [O] | IN REVIEW | 2026-11-24 (Linux, `256897b`): Uniform passes `ductShapeFromBins(bins, dx)` and Adaptive `ductShapeFromBins(bins, 0)` to the march and the h field; `ChannelResult::dPParts` present only on an unfloored single-phase channel (ruling 30(c)), parts summing to dP; `ResultProvenance::channelsEngineVersion` on Adaptive single-phase results; `E7_SP_ENGINE_VERSION` = `e7-sp-native-1.0.0` (native only); `engineStamp` writes `;channels=` after `;coupled=` and before `;adaptive=`, member-count pin 8 to 9. `cryostudio::export_stamp` (spec test 5) and `cryostudio::plate_cli_json` (presence rules, real solves) pass, and each of 10 mutations fails one or both. Non-single-phase results byte-identical: 868 audited non-single-phase solves across the battery hash-identical before and after, 8 CLI dumps and 12 export files identical. Native battery 249/256, the 7 failures the same tests as 2D.3 (ruling 26, 30(d)), each with its pinned, 2D.3 and current value in the log; on the waterblock the port loss rose 3.74 %, `Nu_{H1}` fell 2.11 % and the Lévêque coefficient 0.48 %, as predicted; wincross PASSED. See the evidence log. |
-| 2D.5 | γ · Self-golden | [O] | NOT STARTED | — |
-| 2D.6 | γ · Re-pins and qualification | [O] | NOT STARTED | — |
+| 2D.5 | γ · Self-golden | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2D.6 | γ · Re-pins and qualification | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2C.5b | β · Thin-measurement cache and carried engine notes ([F] ruling 28) | [O] | MERGED (PR #115) | 2026-11-24 (Linux aarch64, `2bb506f`): `ThinFeatureMeasurementCache` through a trailing `preparePlate` parameter; a 19-probe solve-for and a cycle-coupled search each measure once; warnings byte-identical with and without the cache; check share of the coupled searches on `cpu-evap.stl` 11.4 % to 3.2 %; four of ruling 18's engine items fixed, one kept with its reason. Native 256 of 256 and wincross on the step branch. |
 | 2D.7 | γ · UI, release notes, docs, review | [O] | NOT STARTED | — |
 | 2A.1 | δ · Generator core | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2A.2 | δ · File block and lowering | [O] | NOT STARTED | — |
-| 2A.3 | δ · Create, apply and carry | [O] | NOT STARTED | — |
+| 2A.2 | δ · File block and lowering | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2A.3 | δ · Create, apply and carry | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2A.4 | δ · Native UI | [O] | NOT STARTED | — |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
-| 2E.1 | ε · RunRecord module | [O] | NOT STARTED | — |
+| 2E.1 | ε · RunRecord module | [O] | MERGED (PR #116) | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
 | 2E.2 | ε · Fingerprints | [O] | NOT STARTED | — |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | NOT STARTED | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
-| 2E.5 | ε · SweepRunner (2E-b) | [O] | NOT STARTED | — |
+| 2E.5 | ε · SweepRunner (2E-b) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
 | 2E.7 | ε · Headless sweep and docs | [O] | NOT STARTED | — |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | NOT STARTED | — |
@@ -1570,6 +1571,298 @@ half of the GUI script (step 5).
 
 The last commit on the branch is this docs-only evidence commit.
 
+### 2B.5 — 2026-11-24
+
+Branch `agent/e18/2b.5-checks-channels-card`, from `agent/e17-e18-integration` at `c2ed9e0` (2B.1 to
+2B.4 and 1B.1 merged). Code commit `782298e`; this entry is the docs-only commit after it, and the
+last commit on the branch. No pull request: the orchestrator opens it after review. Linux session,
+aarch64, GCC 13.3, `dev-linux-gcc`.
+
+Change-table rows this step takes, written down before any edit:
+
+- `port_placement_model.hpp` and `.cpp`: the PortCheck cache, `checkPorts` and the status text, in
+  the section 2B.4 left marked at the end of the header; and, from [F] ruling 24, the early return
+  in `applyPortPlacement`.
+- `tests/port_placement_model_test.cpp`: the Uniform check cases of acceptance test 7.
+- `plate_lab_view_model.hpp`: `PlateLabUiState` holds the PortCheck cache.
+- `solver_thread.cpp` and `tests/solver_thread_test.cpp`: the Adaptive verdict, acceptance test 8.
+- `plate_panel_model.hpp` and `.cpp`, `controls_panel.cpp`, `tests/plate_panel_model_test.cpp`:
+  `withPortField`, the typed NumberFields and status line (test 9); the generator lock in
+  `channelsCardPresentation` (test 10).
+- `window_app.cpp`: the port-check refresh only.
+- `region_editor_model.cpp` and the Orbit hint's pinned copy in `tests/region_editor_model_test.cpp`
+  ([F] ruling 24); nothing else in that test changed.
+
+Not taken: release notes, PLAN-v2, `CLAUDE.md`, `AGENTS.md` and `src/` (2B.6; web half on hold under
+E17 ruling 31); the shell's edit transaction and Edit menu in `window_app.cpp` (1B.5);
+`apps/cryostudio/CMakeLists.txt` needed no change (both test targets already link what they use).
+
+What was built.
+
+- `checkPorts(preview, plateMesh, inlet, outlet)` runs `cryo::plate::resolveChannelPorts` on the
+  placement preview grid with `meshMin = meshBounds(plateMesh).min`, the couples' frame. As
+  `simulate.cpp` does under `prep.bodiesActive`, it passes `addedLayers` and `plateTopLayer` only
+  when a body is Placed in the preview; `plateTopLayer` is `addedLayers` plus the plate-only grid's
+  `nz`, taken from `voxelGridEstimate` because the preview keeps only the augmented grid. An IHS
+  preview runs at zero layers with no top bound, as the solve does.
+- Status text (`portCheckStatus`): the Critical warnings' engine text, byte for byte, joined by a
+  space; otherwise "1 channel fed" / "N channels fed" (or "No channel is fed by both port
+  regions."), followed by the other warnings' text. `placementPreviewNote` rides with it when the
+  preview was coarsened.
+- `PortCheckCache` (in `PlateLabUiState::portCheck`) is keyed on the preview grid (owner and
+  address), inlet, outlet, wetted mode, channels enabled and method, never on `plateInputRevision`.
+  `refreshPortCheck` re-runs only on a key change; `uniformPortCheckWanted` limits it to Uniform,
+  channels on, InternalChannels, both ports set. The shell calls it next to the region-cell refresh,
+  building the preview through the viewport's own `PlacementPreviewCache` (same inputs, so no second
+  voxelization). It writes no `AppState`, marks nothing and never claims the Engine Coordinator.
+  The card shows the cached verdict only when `currentPortCheck` says it describes the ports shown.
+- Adaptive: `preparePlateReport` runs `prepareAdaptiveChannels(prepared, cancelled)` after a
+  successful `prepareAdaptivePlate` when `input.channels` is set (the solve's own condition). A
+  refusal appends one Critical `PlatePreparationDiagnostic` with the engine's text and the code
+  `solveAdaptiveChannels` gives that status (`E16_ADAPTIVE_UNAVAILABLE`, `E16_PREPARATION_INVALID`,
+  `E16_RESOURCE_LIMIT`), and the report is Failed. A cancel gives Cancelled. The mesh statistics and
+  the geometry preview stay in the failed report. `adaptivePortStatus` gives the card's Adaptive
+  line from the current report.
+- `withPortField(st, intent, end, field, valueMm)`: writes `valueMm / 1000.0` into a copy of the
+  port (from `intent.ports` when an earlier field set it this frame), refuses max not above min, a
+  radius not above zero, a non-finite value or a field of the other shape (rejected, nothing written,
+  nothing marked), and otherwise marks `"Edit inlet port"` / `"Edit outlet port"` and sets
+  `intent.ports`, which the panel's existing epilogue publishes in the frame's transaction.
+- Channels card: each readout becomes NumberFields (box min and max x, y, z; an old file's sphere
+  centre x, y, z and radius, in mm); a refused value shows its reason under the fields; the status
+  line under the buttons. `channelsCardPresentation(..., generatorActive = false)` echoes the flag
+  and sets `canEditPorts`; when true, Auto-propose, Clear and every typed field are disabled and show
+  `kPortGeneratorLockTooltip`. The call in `drawChannelsCard` keeps the default, and
+  `makePlateViewportGeometry` keeps 2B.4's `generatorActive = false`, so the lock is dormant.
+- Ruling 24: `applyPortPlacement` returns before marking when the picked box equals the stored
+  PortBox; the Orbit hint now reads "Drag to rotate. Choose Place region, Place load, Place inlet or
+  Place outlet to author on a face."
+
+Commands and the lines relied on.
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: no warnings under `-Wall -Wextra -Werror` (no new
+  source or test file, so CMake did not re-run).
+- `ctest --test-dir native/build/dev-linux-gcc -R 'port_placement_model|region_editor_model|plate_panel_model|plate_lab_view_model|solver_thread$|determinism_guard|plate_viewport_model|results_panel_model' --output-on-failure`
+  → `100% tests passed, 0 tests failed out of 10`.
+- Acceptance test 7, Uniform cases (`cryostudio::port_placement_model`), on the Waterblock preset at
+  its 1 mm voxel: preset ports → `fedChannels == 1`, no warning, status `"1 channel fed"`; inlet
+  moved to y 0-2 mm → status byte-equal to `"The inlet port region matched no channel cell (and could
+  not be snapped to one)."` (the label.cpp CHANNEL_PORT_UNMATCHED text) and the warnings equal
+  `resolveChannelPorts`' own; an IHS slab preview (20 × 10 mm, 2 mm) → fed count, warnings and status
+  equal `resolveChannelPorts(..., 0, nullopt)`. Also: a die hung under the plate → equals the call
+  with `addedLayers` and `addedLayers + nz`, still "1 channel fed" (zero layers there reads LEAK on
+  both flush-bottom ports); a coarsened preview carries its note; the cache re-runs only on a port,
+  grid or applicability change (a watts edit does not), and runs nothing for Adaptive, channels off,
+  a bath, a missing port or no preview; the Adaptive status lines; re-picking the stored box marks
+  nothing, keeps `plateInputRevision` and pushes no step.
+- Acceptance test 8 (`cryostudio::solver_thread`), CoolProp-free: the Waterblock preset under
+  `PlateCreationPolicy::NativeQualifiedDefaults` (Adaptive, `minCellSize` 0.5 mm) → Completed, with
+  the same diagnostics as the input without channels and none Critical or `E16_*`; inlet moved to
+  y 0-2 mm → Failed, exactly one Critical diagnostic, last, message `"An internal cavity is not fed by
+  both physical ports; no uniform-h substitution is permitted."` (adaptive_channels.cpp, now line
+  313; the spec's :275 is the same text before the file moved), code and text equal to
+  `solveAdaptiveChannels`' refusal on the same preparation (`E16_ADAPTIVE_UNAVAILABLE`); mesh and
+  geometry preview kept; a cancelled Prepare carries no verdict. This also settles the spec's
+  not-verified point: the 0.5 mm leaves put centres in the preset port boxes.
+- Acceptance test 9 (`cryostudio::plate_panel_model`): inlet x max = 7 mm stores `7.0/1000.0`
+  exactly in `intent.ports` and, after the panel's publish, in the store; inside one
+  `beginPlateEdit` / `commitPlateEdit` it marks, pushes exactly one step labelled "Edit inlet port",
+  and an idle frame adds none; x max = 2 mm on a box with x min 3 mm is rejected with "The inlet x
+  max must be above its x min.", leaves `intent.ports` empty, the region, `plateInputRevision` and
+  the history unchanged, and marks nothing; undo restores the port; two fields in one frame are one
+  step; sphere centre and radius fields; a zero radius, a box field on a sphere, min = max and NaN are
+  refused.
+- Acceptance test 10 (`cryostudio::plate_panel_model`): InternalChannels, mesh, both ports, the
+  default argument → the eleven existing fields equal the pre-2B.5 rules for that card and
+  `canEditPorts` is true; `generatorActive = true` → `canAutoPropose`, `canClearPorts` and
+  `canEditPorts` false and nothing else changes; the tooltip text is pinned.
+- Negative controls (scratch copies, restored, nothing committed): with the body layers dropped, the
+  early return disabled, the `markUserEdit` call removed from `withPortField`, the max-above-min check
+  disabled, the lock ignored and the Adaptive verdict skipped, the three tests printed 6, 8 and 3
+  failures (exit 1), among them `FAIL: the preset ports still feed the channel with a die hung below:
+  The inlet port region touches a void that stays connected to the exterior ...`, `FAIL: re-picking
+  the stored box marks nothing`, `FAIL: 2B.5: one committed typed field is exactly one undo step,
+  "Edit inlet port"`, `FAIL: 2B.5 test 10: an active generator disables Auto-propose, Clear and the
+  typed fields` and `FAIL: 2B.5: the moved inlet fails the Prepare report`. Restored: the three pass.
+- Cost of the Uniform check (a scratch harness, not committed; `resolveChannelPorts` on the
+  Waterblock voxelized finer): 0.10 ms at 9,600 cells, 0.77 ms at 76,800, 2.29 ms at 229,448 and
+  12.70 ms at 614,400 cells (542,720 solid, near the 600,000 solid cap). It runs only when the key
+  changes, never per frame. A grid at the 2.5 M total-cell cap was not measured; by the linear trend
+  it would be near the spec's 50 ms mark, which is when the spec moves it to a preparation mailbox.
+
+**Gates of record** (on the committed code, `782298e`):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 255`, `Total Test time (real) =
+  59.79 sec`, `native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-021454.log)`. The log
+  shows `cryostudio::port_placement_model`, `region_editor_model`, `plate_panel_model`,
+  `plate_lab_view_model`, `determinism_guard`, `solver_thread` and the `window_*` tests Passed.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `wincross compile check PASSED` (log `wincross-20261124-021608.log`).
+
+Not run: `npm run gates:web` (no change under `src/`, `validation/`, `scripts/` or the package
+files); GPU gates (no shader or `libs/conduction/src/vk` change); `release.ps1`, `run-gpu-gates.ps1`
+and the `native-msvc` check (owner's Windows machine). No [F]-owned contract header changed, so no
+E18-F1 row: `port_placement_model.hpp`, `plate_panel_model.hpp` and `plate_lab_view_model.hpp` carry
+no [F] banner, and `app_state.hpp`, `types.hpp` and `plate_panels.hpp` are unchanged.
+
+Not verified here (GUI, for the Windows session). In `cryostudio`, Plate Lab:
+
+1. Load the Waterblock design preset (Uniform/manual via the legacy preset path, or select
+   Uniform/manual). The Channels card shows, under "Port regions", "inlet" and "outlet" each with a
+   "min x y z mm" and a "max x y z mm" row of three fields (inlet 1.5 0 0 / 4 20 8), and under the buttons the green line "1 channel fed".
+2. Type 1 in the inlet "max x" field (x min is 1.5; 1.5 itself, equal to min, is refused too) and
+   press Enter: the field returns to 4, "The inlet x max must be above its x min." shows in amber,
+   and Edit > Undo has nothing new. (Corrected in the round-2 fixes: this step first said 2, which
+   is above 1.5 and is accepted.)
+3. Type 7 in the inlet "max x" field and press Enter: the field keeps 7, the wireframe grows,
+   the amber line goes, and the status re-checks ("1 channel fed"). Ctrl+Z once: back to 4;
+   Ctrl+Y: 7 again.
+4. Set the inlet "max y" to 2 (min y is already 0) and press Enter: the status turns amber and reads "The
+   inlet port region matched no channel cell (and could not be snapped to one)." Run is still
+   enabled; a run falls back with CHANNEL_PORT_UNMATCHED.
+5. Select Adaptive and press Prepare / check Adaptive: the report is refused with
+   `E16_ADAPTIVE_UNAVAILABLE: An internal cavity is not fed by both physical ports; no uniform-h
+   substitution is permitted.` and the Channels status line shows the same text. Auto-propose, then
+   Prepare / check Adaptive again: "Prepare / check Adaptive: both ports feed the channels."
+6. Load a design with sphere ports (an old file): the card shows "centre x y z mm" and "radius"
+   fields; a radius of 0 is refused with "The inlet radius must be above zero."
+7. With no tool armed, the 3-D view's hint reads "Drag to rotate. Choose Place region, Place load,
+   Place inlet or Place outlet to author on a face."
+8. Not reachable until 2A passes `generatorActive`: Auto-propose, Clear and every port field
+   disabled with the tooltip "Detach the generator to edit ports".
+
+Decisions within the spec, recorded.
+
+- The Adaptive verdict keeps the prepared mesh statistics and geometry preview in the failed report,
+  because the geometry did prepare; `adaptivePortStatus` uses that to tell a port refusal (mesh
+  present, verdict last) from a refusal before the port check. No `entityId` was added to the
+  diagnostic.
+- The code is mapped from `AdaptiveChannelStatus` in `solver_thread.cpp` by the same table
+  `solveAdaptiveChannels` uses (adaptive_channels.cpp is not in this step's files); the test pins the
+  two equal on the moved inlet.
+- The card shows the cached Uniform verdict only when it describes the ports shown
+  (`currentPortCheck`); on the frame a field commits, the line is absent until the shell's refresh
+  the same frame, so the card never shows a stale verdict for new ports.
+- Typed fields round to three decimals of a millimetre (shortest spelling, as every NumberField); `withPortField` adds a sphere-shape guard and a
+  non-finite guard beside the spec's max-above-min rule.
+- `PlateLabUiState::portFieldRejection` (beside the cache) holds the refused field's reason with
+  the plate revision and ports it was refused against, and the card drops it once either changes
+  (amended by the review fixes below; first written as "until the next accepted port edit,
+  Auto-propose or Clear").
+
+#### 2B.5 review fixes — 2026-11-24
+
+The review of `782298e` asked for changes (one blocking, one should-fix, four notes). Code commit
+`09f30a6`; this addendum is the docs-only commit after it, and the last commit on the branch. Same
+change-table rows as above; no new file.
+
+- Blocking, fixed. `preparePlateReport` checks the ports only when `input.channels` is set, and
+  `AppState::effectiveChannelSpec()` leaves it unset with channels on and both ports placed in common
+  states (two-phase from a cycle not yet solved, a manual flow or pressure of zero), so a Completed
+  report there carried no port verdict while the card read "both ports feed the channels."
+  `adaptivePortStatus(report, current, portsChecked)` now takes whether the prepared input carried
+  channels and, when it did not, returns "Prepare / check Adaptive checks the ports once the channel
+  flow is set." whatever the report says. `drawPortCheckStatus` passes
+  `st.effectiveChannelSpec().has_value()`: `plateInput()` sets `channels` from exactly that, and every
+  input it reads advances `plateInputRevision` (`finishRunCycle` and `failRunCycle` included), so at
+  the revision `current` requires it is what the report was prepared with. `PlatePreparationReport`
+  lives in `plate_backend_contract.hpp`, not this step's file, so the flag is derived rather than
+  recorded on the report. New case `testAdaptiveStatusWithoutChannelFlow` in
+  `cryostudio::port_placement_model`: Completed, Failed, no report and an earlier report with
+  `portsChecked` false all read the neutral line; and the reviewer's state (Waterblock preset,
+  TwoPhase, FromCycle, no cycle) has channels on with both ports, `plateInput()->channels` absent, and
+  a Completed report reads no pass. Negative control (scratch edit, restored): with the neutral return
+  disabled the test prints 5 failures, among them `FAIL: a completed report without a channel flow is
+  not a pass` and `FAIL: the card's status for that state is not the pass text`.
+- Should-fix, fixed. The refused-value message outlived Ctrl+Z, a viewport pick and a design or
+  preset load. It is now a `PortFieldRejection` (message, `plateInputRevision`, inlet, outlet) built by
+  `portFieldRejection(st, edit)`, and `dropStalePortFieldRejection(rejection, st)` clears it in
+  `drawChannelsCard` before the fields draw when the revision moved or either stored port differs. A
+  refusal itself changes neither, so the message stays until something real happens. Test 9's block in
+  `cryostudio::plate_panel_model` now checks the message stays while nothing changed and is dropped by
+  Ctrl+Z, by a stored port changed without a revision bump, and by a revision bump alone. Negative
+  control (scratch edit, restored): with the drop disabled, 3 failures, `FAIL: 2B.5: Ctrl+Z drops the
+  refusal the restored port no longer matches`, `FAIL: 2B.5: a changed stored port drops the
+  refusal`, `FAIL: 2B.5: a plate revision change drops the refusal`.
+- Note, fixed. The IHS "(control) the IHS case is meaningful" check lost its `|| ihs.fedChannels ==
+  1` clause, which always passed; it now asserts the with-layers and zero-layer verdicts differ, and
+  passes (the zero-layer IHS preview reads two CHANNEL_PORT_LEAK warnings, the with-layers one none).
+- Note, for the owner (no change in 2B.5). Because the check mirrors `simulate.cpp` (zero layers for
+  an IHS slab), the Waterblock's flush-bottom preset ports under an IHS slab read CHANNEL_PORT_LEAK on
+  both ports, and the Uniform solve falls back the same way; the card now shows it. It belongs with
+  E18-FU1 (bath seal and IHS frame).
+- Note, recorded. For resource refusals only the code is guaranteed equal between Prepare and the
+  Adaptive run: on AllocationFailed Prepare's text is `prepareAdaptiveChannels`' "Adaptive channel
+  allocation failed." while the run refuses with "Adaptive channel allocation failed; no method
+  substitution." (both `E16_RESOURCE_LIMIT`). Test 8 pins code and text for the not-fed refusal only.
+- Note, recorded. Cost at the cap, measured by the reviewer (`resolveChannelPorts` at -O3 on this
+  machine, the Waterblock voxelized finer, caps raised): 4.5 ms at 614 k cells, 9.1 ms at 1.2 M,
+  18.3 ms at 2.34 M and 17.2 ms at 2.50 M. That is well under the spec's 50 ms mark, so the check stays
+  on the UI thread; the linear extrapolation above was pessimistic. The shell now builds the placement
+  preview on the UI thread for any Uniform design with channels and both ports (before 2B.5 only
+  authoring views with loads or component regions did), and only when the geometry key changes.
+
+Commands. `ninja -C native/build/dev-linux-gcc -j 8` (no warnings; no new file, CMake not re-run);
+`ctest ... -R 'cryostudio::(port_placement_model|solver_thread|plate_panel_model|region_editor_model|plate_lab_view_model)$'`
+→ `100% tests passed, 0 tests failed out of 5`.
+
+**Gates of record** (on the committed code, `09f30a6`):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 255`, `Total Test time (real) =
+  67.39 sec`, `native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-022802.log)`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `wincross compile check PASSED` (log `wincross-20261124-022914.log`, written at 02:29:26, after
+  the 02:27:59 code commit `09f30a6`, on a clean tree; it rebuilt the changed objects, among them
+  `plate_panel_model.cpp.obj`, `results_panel.cpp.obj` and `window_app.cpp.obj`, and ends `[37/37]
+  Linking CXX executable apps/cryostudio/cryostudio.exe`. The run reused the configured build
+  directory, so the log carries no `CRYO_GIT_SHA` line; corrected in the round-2 fixes, which first
+  quoted one).
+
+Not run: `npm run gates:web` (no change under `src/`, `validation/`, `scripts/` or the package
+files). No [F]-owned contract header changed.
+
+Not verified here (GUI), added to the list above:
+
+9. Select Adaptive, set the channels to two-phase from cycle with no cycle solved (or a manual flow
+   of 0), press Prepare / check Adaptive: the Channels status line reads "Prepare / check Adaptive
+   checks the ports once the channel flow is set.", never "both ports feed the channels."
+10. Type 7 in the inlet "max x" field and press Enter (accepted: one undo step). Type 1 in the same
+    field and press Enter: the field returns to 7 and the amber line shows. Press Ctrl+Z: the
+    inlet max x goes back to 4 and the amber line goes. Again type 1 (refused, amber line), then
+    pick a new inlet in the viewport, or load the Waterblock preset: the amber line goes each
+    time. (Corrected in the round-2 fixes: this step first typed 2, which is accepted, and pressed
+    Ctrl+Z with no earlier undo step, which changes nothing.)
+
+#### 2B.5 round-2 review fixes — 2026-11-24
+
+The round-2 review of `758a84d` approved the step with one should-fix and two notes, all in the
+records. This addendum is a docs-only commit; no code changed since `09f30a6`.
+
+- Should-fix, fixed. GUI checks 2 and 10 typed 2 into the inlet "max x" field, which is above the
+  1.5 mm min and so accepted (`withPortField` rejects only when max is not above min). Both now type
+  1. Check 10 first commits an accepted edit (max x = 7), so the Ctrl+Z after the refused 1 has an
+  undo step to take back; on an empty history Ctrl+Z changes nothing and the amber line would stay.
+- Note, fixed. The wincross line of the round-1 fixes quoted a `CRYO_GIT_SHA` that its log does not
+  hold (CMake prints it only when it configures; that run reused the configured build directory).
+  It now cites what the log shows: its time after the code commit, the rebuilt objects and the final
+  link line.
+- Note, recorded, no change. `portFieldRejection(st, edit)` records the stored ports and
+  `plateInputRevision`, while an accepted field writes into `intent.ports` and the store takes it
+  after the card returns. If one port field is accepted and another refused in the same frame, the
+  refusal is recorded against the old ports, and the next frame's `dropStalePortFieldRejection`
+  drops it, so the amber line shows for one frame only. ImGui commits one focused field per frame,
+  so reaching this needs two fields to commit at once; the refused value still changes and marks
+  nothing, only its message is lost.
+
+**Gates of record.** The code is the same as `09f30a6` and `758a84d`. The reviewer re-ran both
+gates on `758a84d`: `native build OK`, `100% tests passed, 0 tests failed out of 255`, `Total Test
+time (real) = 59.33 sec`, `native ctest gate PASSED (log:
+.gate-logs/native-ctest-20261124-023141.log)`; and `wincross compile check PASSED` (log
+`wincross-20261124-023245.log`). Not run: `npm run gates:web` (no change under `src/`,
+`validation/`, `scripts/` or the package files).
+
 ### 2D.1 — 2026-11-24
 
 Branch `agent/e18/2d.1-duct-module` on this Linux aarch64 machine, based on
@@ -2476,3 +2769,575 @@ Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the pa
 changed). Not verified here: the tests on the owner's Windows build; supercritical and bath designs
 through the CLI (no design file in the repo reaches them headless; the in-process audit covers the
 golden tests' solves).
+
+### Wave 7 merge on Linux aarch64 (2026-11-24)
+
+2B.5 and 2D.1 merged into `agent/e17-e18-integration` with 1B.2 of E17. On the combined tree:
+
+- `gates.sh native`: `100% tests passed, 0 tests failed out of 256` (log `native-ctest-20261124-032526.log`).
+- `wincross.sh`: `wincross compile check PASSED`.
+- The web gate was not run: no file under `src/`, `validation/`, `scripts/` or the package files changed.
+
+Not merged: 2D.2 and 2D.3 are approved and held on their lane ([F] ruling 26); 2A.1 goes back for the port bands of ruling 27; 2C.5 is built and waits for its review, with the cache of ruling 28 as step 2C.5b.
+
+### 2C.5 — 2026-11-24
+
+Branch `agent/e18/2c.5-battery-timing-docs` on this Linux aarch64 machine, based on
+`agent/e17-e18-integration` at `c2ed9e0`. Code and documents commit `f8212a9`. No pull request yet:
+the orchestrator opens it after review. Every timing below is from Linux aarch64 on a machine that
+other lanes were building and testing on at the same time (1-minute load average 10 to 31). Each is
+given as the minimum and the range of at least five runs.
+
+**Change-table rows that belong to this step:** `docs/PLAN-v2.md` and `docs/RELEASE-NOTES.md`; the
+tests that assert exact warning lists (none needed an edit, see below); and, carried by [F] rulings
+18, 22 and 25, `native/tests/fixtures/README.md`, `native/apps/cryostudio/plate_e2e_thin.cmake` and
+the doc comment in `native/tests/support/golden.hpp`. No engine code changed. The web app is not
+changed by spec 2C, and nothing under `src/`, `validation/`, `scripts/` or the package files
+changed, so the web gate was not run.
+
+**Battery.** `ninja -C native/build/dev-linux-gcc -j 8` then
+`ctest --test-dir native/build/dev-linux-gcc -j 8 --output-on-failure` on the integration tip before
+any edit: `100% tests passed, 0 tests failed out of 255`. No test asserts an exact warning list that
+the thin codes break. To find which tests see them, a temporary trace in `preparePlate` and
+`publishAdaptivePlate` (not committed; removed with `git checkout` before the code commit) ran over
+the whole battery. Uniform results carry `THIN_FEATURE_*` in `coupled_coupled_test` (LOST and
+UNRESOLVED at 3 mm, the `cpu-evap.stl` rig), `coupled_golden_test`, `coupled_parallel_test` and
+`plate_flooded_coolprop_test` (UNRESOLVED at 3 mm), `plate_solvefor_test`, `plate_transient_test`,
+`plate_tec_golden_test`, `cryostudio_design_presets_test` and `cryostudio_solver_thread_test`
+(UNRESOLVED at 2 mm, the sample plate's floor), `plate_component_body_test` and `plate_jet_seam_test`
+(UNRESOLVED at 1 mm), `cryostudio` (the `cpu-evap.stl` import and the thin fin) and this spec's own
+tests. Published Adaptive results carry them in `coupled_adaptive_station_test`,
+`coupled_adaptive_test`, `cryostudio_e16_defaults_test`, `plate_adaptive_channels_test`,
+`plate_adaptive_plate_test`, `plate_adaptive_pool_test` and `plate_adaptive_rebind_test`. All pass
+unedited: they assert by code, compare a run with a rerun, or compare with web goldens through the
+`compareWarningSets` filter. Negative control (temporary edit to `golden.cpp`, restored from a copy,
+`git diff` empty afterwards): with the filter line disabled the battery gives
+`98% tests passed, 5 tests failed out of 255`, namely `cpu::golden_support_test`,
+`plate::flooded_coolprop`, `plate::tec_golden_test`, `coupled::coupled_golden` and
+`plate::determinism_guard` (the last from the trace's `<chrono>` include, not the filter): the same
+four filter dependants as 2C.2's control. Acceptance test 6: `plate::system`,
+`plate::tec_golden_test`, `coupled::coupled_golden` and `app::voxel_advisor` pass with no expected
+file edited.
+
+**False alarms on `cpu-evap.stl`** (D-E18-4). The trace's group dump on
+`cryostudio --open validation/designs/cpu-evap-import.design.json --import-stl validation/meshes/cpu-evap.stl --accept-legacy-bindings --run-plate`
+(1 mm, body 0 hidden, 3,862 triangles, `\epsilon = 3.77 \times 10^{-8}` m) gives 62 groups:
+
+| Group | Thickness | Where (solved frame) | Verdict at 1 mm | Reading |
+| --- | --- | --- | --- | --- |
+| 58 gaps | 0.0184 to 0.0190 mm | around the 55 mm rim, z 0 to 7 mm, 2 or 4 triangles each | LOST | sliver, artifact |
+| 1 wall | 0.0136 mm | the same rim, 214 triangles | UNRESOLVED | sliver, artifact |
+| 1 gap | 1.19 mm | x -0.6 to 0.6, y 18 to 27.5, z 1.4 to 2.6 mm, 152 probes | LOST | real passage, filled solid |
+| 1 wall | 1.41 mm | z 0 to 1.5 mm, 31 triangles | UNRESOLVED | real floor |
+| 1 wall | 1.48 mm | z 69 to 79 mm, 136 triangles | UNRESOLVED | real wall |
+
+The two warnings the run publishes each name a sliver as the thinnest feature
+(`a 0.0184 mm gap at (-0.6133, 27.48, 5.372) mm`, recommendation 0.0092 mm, and
+`a 0.0136 mm wall at (-21.05, -17.66, 6) mm`, recommendation 0.0068 mm, both with the
+cell-cap sentence) and count the three real features among "58 other" and "2 other". So 59 of 62
+groups, and the leading feature of 2 of 2 messages, are sub-0.02 mm slivers; whether they are export
+artifacts or mating faces of the assembly is for the owner to confirm against the CAD model. At 2 mm
+and at 3 mm (plate-only scratch run, below) the same 59 slivers appear with 1 Unresolved 2.33 mm gap
+and Unresolved walls of 3 mm (49 at 2 mm, 48 at 3 mm) and 3.73 to 3.75 mm (4), real features under
+two cells at those sizes, beside the 1.41 and 1.48 mm walls. Adaptive
+refuses this mesh with `E16_GEOMETRY_INVALID` ("Surface triangles intersect beyond their permitted
+shared edge/vertex.") at a 0.5 to 4 mm policy, so there is no Adaptive count; the shipped presets'
+Adaptive counts are 2C.3b's (pools silent, `thermetery-2hp-404a-14900k` one UNRESOLVED).
+
+**Cost.** Instrumented build (the trace above plus a `CRYO_THIN_OFF` switch that skips the Uniform
+check), A/B runs alternating on and off with the order flipped each round, 7 rounds each unless
+noted (harness `abtime.py` in the session scratchpad). "Check" is the in-process time of measure,
+classify and message.
+
+| Workload | Check per run | Run with check | Run without | Check share (in-process) | A/B, minima |
+| --- | --- | --- | --- | --- | --- |
+| `cpu-evap.stl` 1 mm Uniform, `--plate-backend cpu`, whole process | 15.4 ms (to 28.1) | 0.311 s (to 0.445) | 0.287 s (to 0.370) | 4.54 to 8.75 % | 7.59 % |
+| the same, `--plate-backend gpu` | 15.2 ms (to 15.3) | 0.375 s (to 0.446) | 0.368 s (to 0.406) | 3.43 to 4.07 % | 1.94 % |
+| `cpu-evap.stl` Adaptive (refused) | 15.3 ms (to 27.9) | 0.102 s (to 0.130) | not separable | 14.96 to 21.85 % | – |
+| `coupled_coupled_test` (215 preparations, 65 on `cpu-evap.stl` at 3 mm) | 0.976 s (to 0.992) | 15.27 s (to 15.69) | 14.24 s (to 14.65) | 6.32 to 6.41 % | 6.78 % |
+| its 64 consecutive `cpu-evap.stl` preparations (5 runs, trace timestamps) | 0.952 s (to 0.959) | 8.49 s span (to 8.66) | – | 11.1 to 11.2 % | – |
+| plate-only solve-for on the rig, 3 mm (19 solves) | 0.290 s (to 0.423) | 0.350 s (to 0.511) | 0.051 s (to 0.106) | 81.15 to 83.11 % | 85.39 % |
+| the same at 1 mm | 0.308 s (to 0.518) | 4.28 s (to 6.33) | 3.97 s (to 6.85) | 6.85 to 8.18 % | 7.22 % |
+| `cryostudio_e16_defaults_test` (Adaptive presets, 5 runs) | 41.5 ms (to 60.5) | 53.28 s (to 74.37) | – | 0.076 to 0.081 % | – |
+
+The refused Adaptive run has no valid A/B because the switch did not cover the Adaptive
+measurement; its in-process figure stands. The solve-for rows come from a scratch program outside the
+repo (`sf_evap.cpp`: the coupled test's mesh derivation, the GPU die and two HBM sources,
+`allExceptBase`, manual coolant, `solveFor` on the GPU die at 85 °C) because a design file does not
+save `solveFor`. One measurement of `cpu-evap.stl` is 666,954 triangle tests and 4,802 probes. Two
+items carried to this timing: `thinRefusalSuffix` costs at most 37 µs per refusal (14 refusals across
+`-L 'plate|app'`, 140 probes at most), so its `O(G \cdot P \log P)` search does not matter at these
+sizes; and `plate_adaptive_plate_test` takes 2.88 to 2.95 s on the clean build ([F] ruling 22 noted
+about 1.3 s added by 2C.3b's preparations).
+
+**Spec 2C's risk threshold is crossed.** The risks table says: above 5 percent of run time, pass a
+cached measurement through a trailing `preparePlate` parameter, as for Adaptive. Every repeated
+preparation measures the same mesh again, so the coupled searches on `cpu-evap.stl` spend 11.1 to
+11.2 percent in the check and a 3 mm plate-only solve-for about 82 percent. The cache needs edits to
+`preparePlate` and to its callers in the solve-for and coupled orchestrators (`simulate.cpp`,
+`coupled.cpp`), which are outside 2C's change table and outside this step, whose task forbids engine
+changes. It is not built; this step stopped on it and reported it to [F], and [F] ruling 28 makes
+it follow-up step 2C.5b. A single 1 mm CPU run spends 4.5 to 8.8 percent on the check (A/B minima
+7.6 percent; 3.4 to 4.1 percent on the GPU backend); the spec's 5 percent line concerns repeated
+preparations, and a cache would not reduce a single run.
+
+**[F] rulings carried to 2C.5.**
+
+- Ruling 25, the driver's warning regex: fixed. `plate_e2e_thin.cmake` reads `result.warnings` with
+  `string(JSON ... LENGTH/GET)` and checks code, severity and message per entry. Controls with a
+  fake executable that copies a crafted dump (scratch `fake-*.sh`): a valid dump whose first warning
+  is `see note [1] first` failed the old driver (`expected exactly one THIN_FEATURE_LOST, got 0`) and
+  passes the new one; a dump with a bracket after the LOST entry and a critical warning after that
+  passed the old driver (`-- plate_e2e_thin: PASS`) and fails the new one
+  (`a critical warning would raise the red banner: FAKE_CRIT`). 2C.4's two real controls still fail
+  as before: the 0.2 mm design with `expected exactly one THIN_FEATURE_LOST, got 0`, the design
+  without `meshName` and `meshImport` on the location pattern.
+- Ruling 25, the fixtures README: the thin-fin section now says that opening the design in the
+  window and importing the STL shows "Legacy design restored. Component assignments require review
+  because the original geometry was not embedded.", that nothing is pending review, and that the
+  headless driver does not assert it (read from `AppState::importPlateMesh`, not run in the window).
+- Ruling 22: the Adaptive Lost text naming `h_{min}`, and the pool walls at `S = 1.999999` depending
+  on the tolerance term exactly as Uniform's tie at `t = 2h` does, are recorded in the PLAN-v2
+  amendment; the `plate_adaptive_plate_test` time is above. The merge note is the orchestrator's;
+  this entry is appended whole at the end of the file.
+- Ruling 18: the `golden.hpp` comment is done (comment only; an E18-F1 row records it in case the
+  banner's "[F]-AUTHORED SPEC" counts as [F]-owned). Not done, because each is engine code and this
+  step changes none: the redundant saturated cap clause, the cap clause checking only the total cap,
+  `mmText`'s `%g` exponent form and its Adaptive copies `thinMm` and `thinLocation`, the Adaptive
+  measurement taken before the early refusals and the first cancel check (on `cpu-evap.stl` a refused
+  Adaptive run spends 15 to 22 percent of its time on it), and the refusal suffix added when the
+  refusal names a source body or the IHS slab. They stay open for [F].
+
+**Documents.** `docs/PLAN-v2.md`: "Amendment 2026-11-24 — E18 2C: the thin-feature warning", appended
+at the end, citing D-E18-4, D-E18-2 and D-E18-10, with the codes, the rule `t + \epsilon < 2h`, the
+Adaptive sum `S + \epsilon / h_{min} < 2` and Lost text, "Recorded, accepted:" for the
+`compareWarningSets` filter, and the count and cost above. `docs/RELEASE-NOTES.md`: one entry at the
+top of "Unreleased", newest first as the file asks. No web change.
+
+**Gates on `f8212a9`.**
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native`: `native build OK`,
+  `100% tests passed, 0 tests failed out of 255`, `Total Test time (real) =  55.92 sec`,
+  `native ctest gate PASSED` (log `native-ctest-20261124-022705.log`; it shows `plate::system`,
+  `coupled::coupled_golden`, `plate::tec_golden_test`, `app::voxel_advisor`,
+  `cpu::golden_support_test`, `plate::thin_features`, `plate::adaptive_plate`,
+  `cryostudio::plate_e2e_import` and `cryostudio::plate_e2e_thin` `Passed`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4`:
+  `wincross compile check PASSED` (log `wincross-20261124-022809.log`).
+- Web gate: not run (no change under `src/`, `validation/`, `scripts/` or the package files).
+
+Not verified here: the Windows timing (the owner's machine; x87 and MinGW may differ); the
+Windows battery for this head; whether the 59 slivers are export artifacts or assembly mating faces
+(needs the CAD model); acceptance test 10, the GUI script, including the Legacy notice in the window.
+
+The last commit on the branch is this docs-only evidence commit.
+
+**Review fixes, 2026-11-24** (commit `847ebe1`, on the approved review of `0de7457`). The three
+should-fix findings and four notes:
+
+- PLAN-v2 amendment: "14.5 to 28 ms" was wrong; the per-run minima in the cost table above are
+  15.2 ms (GPU), 15.3 ms (Adaptive) and 15.4 ms (CPU), so the sentence now reads 15.2 to 28 ms.
+  The false-alarm paragraph adds that both `cpu-evap.stl` messages also offer Adaptive meshing at
+  the recommended minimum cell size, which this mesh cannot take (re-run on this head: both
+  messages end "Adaptive meshing with a minimum cell size of 0.0092 mm (0.0068 mm) refines only
+  near the feature."; Adaptive refuses the mesh with `E16_GEOMETRY_INVALID`). The offer follows
+  the spec's composition-only rule, so it is a false-alarm burden for the owner, not a 2C.2 defect.
+  The cache sentence now names follow-up step 2C.5b ([F] ruling 28) instead of "listed for [F]".
+- Release note: the repeated cost is stated on the shipped 3,862-triangle `cpu-evap.stl` and
+  attributed to coarse grids (a 3 mm plate-only solve-for about 7 times slower, 0.35 s against
+  0.05 s; a 1 mm one about 7 percent; coupled searches about 11 percent of their time; a single
+  1 mm run 3 to 9 percent), with 2C.5b named; "where the design supports it, offers Adaptive"
+  now says the offer does not check the mesh, and the `cpu-evap.stl` sentence says Adaptive
+  refuses it.
+- This entry's single-run sentence now gives the CPU figures (4.5 to 8.8 percent, A/B minima 7.6)
+  and says the 5 percent line concerns repeated preparations; `THIN_FEATURE_*` is in a code span
+  here and in the E18-F1 row.
+- `plate_e2e_thin.cmake`: `if(criticalCodes)` became `if(NOT criticalCodes STREQUAL "")`. Control
+  (fake executable copying the real dump plus a critical warning whose code is `NO`): the old
+  driver printed `plate_e2e_thin: PASS`, the new one fails with
+  `a critical warning would raise the red banner: NO`.
+
+Gates on `847ebe1`: `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native`
+gives `native build OK`, `100% tests passed, 0 tests failed out of 255`,
+`Total Test time (real) =  57.74 sec`, `native ctest gate PASSED` (log
+`native-ctest-20261124-033009.log`; `plate::system`, `plate::tec_golden_test`,
+`coupled::coupled_golden`, `app::voxel_advisor` and `cryostudio::plate_e2e_thin` `Passed`).
+`/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` gives
+`wincross compile check PASSED` (log `wincross-20261124-033111.log`; no compiled file changed, so
+ninja had no work). Web gate not run: nothing under `src/`, `validation/`, `scripts/` or the
+package files changed.
+
+The last commit on the branch is this docs-only evidence commit.
+
+### 2C.5b — 2026-11-24
+
+**Summary.** 2026-11-24 (Linux aarch64, code `2bb506f`): the thin-feature measurement is cached across the repeated preparations of one solve-for and one cycle-coupled search (one measurement each, warnings byte-identical with the cache on and off on `cpu-evap.stl` and the 2C.4 thin fin), the five [F] ruling 18 items are fixed or kept with a test, the coupled `cpu-evap.stl` span falls from 11.35–11.48 to 3.23–3.27 percent check and the 3 mm solve-for from 0.352–0.377 s to 0.068–0.090 s; native battery 255/255, wincross PASSED.
+
+Branch `agent/e18/2c.5b-thin-measurement-cache`, based on `agent/e18/2c.5-battery-timing-docs` at
+`b218aa1`. Code commit `2bb506f`. No pull request: the orchestrator opens it after review. The
+status row and the kickoff line for 2C.5b are on the integration branch already ([F] ruling 28), so
+this entry adds neither.
+
+**Files.** `thin_features.{hpp,cpp}`, `simulate_prep.hpp` (`preparePlate`), `simulate.{hpp,cpp}`,
+`adaptive_plate.{hpp,cpp}`, `libs/coupled/src/coupled.cpp`, and the tests `thin_features_test.cpp`,
+`adaptive_plate_test.cpp` and `libs/coupled/tests/coupled_test.cpp`. No [F]-owned header changed
+(`types.hpp` is untouched; none of the headers above carries an [F] banner), so there is no E18-F1
+row. No golden, fixture, expected file or existing assertion changed; the new checks are additions.
+
+**Part 1, the cache.** `ThinFeatureMeasurementCache` in `thin_features.hpp` holds one measurement as
+a `shared_ptr<const ThinFeatureMeasurement>`, the shape in which Adaptive already passes a measurement
+to `prepareAdaptivePlate`. `preparePlate` takes it as a trailing `ThinFeatureMeasurementCache*`
+(null: `measureThinFeatures` in place, the code before the cache). `simulatePlate` and
+`simulateAdaptivePlate` gain the same trailing defaulted parameter. The solve-for controller in
+`simulatePlate` passes one cache, the caller's or its own, to every probe, the verification replay
+and the fallback forward solves; `RunCache` in `coupled.cpp` owns one and passes it to every Uniform
+candidate of the run. Only the measurement is cached: classification and text run per preparation
+against that preparation's grid and input.
+
+The key. `measureThinFeatures(mesh, maxTriangleTests)` reads `mesh.positions` (the triangles, the
+tolerance from the largest coordinate, and the edge adjacency welded on exact float coordinates)
+and the budget, and nothing else: no other input field and no grid. `TriangleMesh` has no other
+field. So the key is the exact bytes of `mesh.positions` (element count and every float's bit
+pattern, compared with `memcmp` against a copy taken at the miss) plus `maxTriangleTests`. A
+different mesh, a one-ulp change, `-0` against `+0`, an in-place edit of the caller's mesh after the
+lookup, or another budget is a miss that measures afresh and replaces the single entry. A different
+cell size is not in the key because the measurement does not read it; it reuses the measurement and
+is classified against its own grid. Test-only aids in `namespace detail` (not reachable from a design
+field, flag or UI, after P5's switch): `thinFeatureMeasurementCount()` and
+`setThinFeatureCacheForTesting(bool)`, which makes every lookup measure and hold nothing. They sit in
+the public header because `coupled_coupled_test` has no plate `src/` include path. No clock, no
+`hardware_concurrency`, no `long double`; the two process-wide atomics feed no result.
+
+**Part 2, [F] ruling 18.**
+
+- (a) The saturated cap clause: fixed. Past `MAX_STRUCTURAL_CELLS` the sentence is now
+  "That voxel size needs more grid cells than the solver supports." with no cap after it; the
+  counted case keeps ", over the total cell cap of N". Text only, on no goldened or pinned path
+  (the `cpu-evap.stl` dumps of `cryostudio::plate_e2e_import` are compared run against rerun);
+  which warnings a design gets is unchanged. `testUniformWarningText` adds two checks.
+- (b) The cap clause checks the total cap only: kept, documented on `uniformThinFeatureWarnings`.
+  The total cap is decided exactly from the bounding box (`voxelGridEstimate`); the solid-cell cap,
+  IHS and body augmentation would need a voxelization at the recommended size, which costs more than
+  the measurement this step removes, or a volume estimate that can be wrong either way, and
+  `voxelize` refuses that grid with its own message. `testCapClauseTotalOnly`: the fin at 1 mm with
+  `maxSolidCells = 2000` warns LOST naming 0.2 mm with no cap clause and no Adaptive offer, and
+  `voxelize` at 0.2 mm refuses with TOO_MANY_SOLID_CELLS. No warning set changes.
+- (c) One formatter: `thinFeatureMmText` and `thinFeatureLocationText` exported from
+  `thin_features.hpp`, used by the Uniform text and by `thinMm` and `thinLocation` in
+  `adaptive_plate.cpp`. Where `%g` prints fixed notation the bytes are `%g`'s, so no existing
+  message changes; where it would print an exponent the same rounded digits are written in fixed
+  notation (`1.2e-06` mm becomes `0.0000012`, `1.235e+04` becomes `12350`). `testMmText`: 15 fixed
+  cases and a sweep over 61 decades, both signs, 3 and 4 figures: never an exponent, byte-equal to
+  `%g` in its fixed range, the same value where rewritten.
+- (d) The Adaptive measurement order: fixed. `simulateAdaptivePlateImpl` no longer measures before
+  the pass loop. A holder is filled at the first pass that classifies a successful preparation or
+  writes a refusal suffix, and later passes reuse it; a pass whose `E16_GEOMETRY_UNRESOLVED`
+  refusal will be retried finer (and so never read) builds no suffix. `thinFeatureMeasureOrder` in
+  `plate::adaptive_plate`: a TEC design refused before geometry measures 0 times, an at-once cancel
+  0, a completed run 1 (with its LOST), the final in-leaf refusal 1 (with its suffix), an Adaptive
+  solve-for of 17 probes 1, and a caller's cache serves a second run.
+- (e) The refusal suffix: fixed. It is added only when the refusal is about the plate's own
+  geometry: the front diagnostic names `plate`, or names no solid while the plate is the only solid.
+  A refusal naming a source body or the IHS slab, or one that cannot be attributed among several
+  solids, keeps its text. Test: the in-leaf fin with an overlapping component body refuses
+  `Adaptive geometry preparation refused. chip: Body AABBs have overlapping interiors; ...` with no
+  "Nearest thin feature" and no measurement; test 4(b) keeps its plate suffix.
+
+**Commands and the lines relied on** (`ninja -C native/build/dev-linux-gcc -j 8`; no new file, so
+CMake was not re-run):
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features' --output-on-failure` and the
+  binary's output: `2C.5b solve-for thin fin @1 mm: solves=19 measurements default=1 cache=1 off=19 thin=1`,
+  `2C.5b solve-for cpu-evap @3 mm: solves=19 measurements default=1 cache=1 off=19 thin=2`, the
+  `cpu-evap.stl` messages at 1, 2 and 3 mm and the thin-fin messages at 1 and 0.3 mm (identical with
+  and without the cache), `plate::thin_features: all checks passed`. Each solve-for result's
+  warnings, field bits, Tmax, Rjc, solves, allowable power and achieved junction temperature are
+  equal with the default, a caller's cache and the cache forced off.
+- `plate_adaptive_plate_test`: `2C.5b Adaptive solve-for: solves=17 measurements=1` and the (e) message above.
+- `coupled_coupled_test` (case (b2), the loop-generous rig on `cpu-evap.stl` at 3 mm):
+  `coupled 2C.5b: measurements with the cache 1, without 8, solves 8`; warnings (both thin codes),
+  field bits, allowable power and solves equal.
+- `ctest ... -L 'plate|coupled' -j 8` before the commit: `100% tests passed, 0 tests failed out of 67`.
+- Negative controls (temporary edits, restored from copies, `git status` clean afterwards): a key that
+  ignores the positions fails `a different mesh measures afresh, never the stale entry` and six other
+  key checks; `%g` restored fails every `2C.5b mm text` rewrite case; the old saturated sentence fails
+  `saturate: no redundant cap clause`; a solve-for without its own cache fails
+  `one measurement by default` for both meshes and the Adaptive solve-for (`measurements=17`); the
+  suffix on every refusal fails `no plate thin-feature suffix on a body refusal`; the eager Adaptive
+  measurement fails `a run refused before geometry measures nothing`; `RunCache` passing no cache
+  prints `measurements with the cache 8, without 8` and fails `one search measures the plate mesh once`.
+
+**Timings** (2C.5's method: seven rounds, the cache on and forced off alternating with the order
+flipped each round, minimum to maximum; Linux aarch64 with other lanes building and testing,
+1-minute load 15.7 to 26.7). A temporary build (not committed; the three files restored with
+`git checkout` before the gates) added a per-`preparePlate` trace line (check time = lookup or
+measurement plus classification and text, and a timestamp) and an environment switch for the
+cache; harness `abcache.py`, `sf_evap.cpp` and `ad_evap.cpp` in the session scratchpad. "Before"
+is the cache forced off, which measures at every preparation as the code before this step did.
+`coupled_coupled_test` was timed as of 2C.5 (its file at `b218aa1`), so the workload is the one
+2C.5 timed.
+
+| Workload | Before (cache off) | After (cache on) |
+| --- | --- | --- |
+| `coupled::coupled`, its 64 consecutive `cpu-evap.stl` preparations (3 mm) | 64 measurements; check 0.971 to 0.976 s of an 8.50 to 8.58 s span: 11.35 to 11.48 % | 16 measurements, one per search; check 0.252 to 0.256 s of 7.76 to 7.86 s: 3.23 to 3.27 % |
+| the whole `coupled_coupled_test` | 215 measurements; 15.30 to 15.38 s, check 6.46 to 6.50 % | 54 measurements; 14.55 to 14.69 s, check 1.84 to 1.86 % |
+| plate-only solve-for on the rig, 3 mm (19 solves) | 0.352 to 0.377 s; check 0.298 to 0.314 s, 83.4 to 84.9 % | 0.068 to 0.090 s; check 0.018 to 0.031 s, 26.5 to 35.4 % |
+| the same at 1 mm (19 solves) | 3.23 to 5.53 s; check 0.288 to 0.394 s, 7.13 to 8.92 % | 3.26 to 3.91 s; check 0.018 to 0.031 s, 0.48 to 0.82 % |
+
+2C.5's figures for the same rows were 11.1 to 11.2 %, 6.32 to 6.41 %, 81.15 to 83.11 % and 6.85 to
+8.18 %. The 1 mm wall times overlap: the saving (about 0.28 s) is inside the run-to-run noise at this
+load. After the cache the 3 mm solve-for still spends 26 to 35 percent on its one measurement, which
+is the floor for a run of 0.07 s; it is no longer repeated. A refused Adaptive run on `cpu-evap.stl`
+(`E16_GEOMETRY_INVALID`, policy 0.5 to 4 mm) measured once before this step (15.3 to 27.9 ms, 15 to
+22 percent of the run in 2C.5) and now measures 0 times (7 runs, `measurements=0`, 0.075 to 0.104 s
+in process).
+
+**Gates on `2bb506f`.**
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native`: `native build OK`,
+  `100% tests passed, 0 tests failed out of 255`, `Total Test time (real) =  56.02 sec`,
+  `native ctest gate PASSED` (log `native-ctest-20261124-035844.log`; it shows `plate::thin_features`,
+  `plate::adaptive_plate`, `plate::adaptive_rebind`, `plate::solvefor`, `plate::system`,
+  `plate::tec_golden_test`, `coupled::coupled`, `coupled::coupled_golden`, `app::voxel_advisor`,
+  `cryostudio::solver_thread`, `cryostudio::e16_defaults`, `cryostudio::plate_e2e_import`,
+  `cryostudio::plate_e2e_thin` and `plate::determinism_guard` `Passed`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4`:
+  `wincross compile check PASSED` (log `wincross-20261124-035952.log`).
+- Web gate: not run (nothing under `src/`, `validation/`, `scripts/` or the package files changed).
+
+**Documents.** `docs/PLAN-v2.md`: a dated paragraph appended to the 2C amendment with the before and
+after timings. `docs/RELEASE-NOTES.md`: one paragraph under the 2C entry (speed, and the three wording
+fixes of (a), (c) and (e)).
+
+**Not done here, and why.** The E15 station evaluators (`plate_loop.cpp`, `secondary_loop.cpp`) also
+call `simulatePlate` repeatedly on one mesh; they are outside the callers this step names and can
+pass a cache through the same parameter later. The cache stores a copy of the positions (36 bytes
+per triangle, about 7 MB at the 200,000-triangle Adaptive budget) for the life of one solve-for or
+search.
+
+Not verified here: the Windows timing (the owner's machine; MinGW `printf` exponent digits are
+parsed, not assumed, by the formatter, but it has not run there); the Windows battery for this head;
+acceptance test 10 (the GUI script).
+
+The last commit on the branch is this docs-only evidence commit.
+
+### 2E.1 — 2026-11-24
+
+Branch `agent/e18/2e.1-run-record` on this Linux aarch64 machine, based on
+`agent/e17-e18-integration` at `364d624`. No pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step** (written before any code was edited). Spec 2E lists
+its changes by file; of its table, step 1 owns exactly these four rows:
+
+- `native/libs/app/include/cryo/app/run_record.hpp` (add): RunRecord, RunMetric, RunHistory,
+  extractors, deltas, status, `runRecordsCsv` rows for 1C's `csv_format`, JSON and file read/write.
+- `native/libs/app/src/run_record.cpp` (add): the implementation, clock-free.
+- `native/libs/app/tests/run_record_test.cpp` (add): acceptance tests 1 and 2 (`app::run_record`).
+- `native/libs/app/CMakeLists.txt` (modify): `run_record` in the source list and the test list.
+
+Not this step: the `app_state.hpp` accessors and `run_fingerprint` (2E.2), recording, the session
+and the lifecycle hooks (2E.3), any UI (2E.4, 2E.6), the sweep (2E.5), the CLI and
+`docs/export-formats.md` (2E.7 and 2E.2). No [F]-owned header changes, so no E18-F1 row.
+
+Code commit `740249f`. The commit after it is docs-only (this entry and the ledger row). Review
+round 1 fixes are code commit `da496b9`, followed by a docs-only commit; see "Review round 1" at
+the end of this entry.
+
+**What 1C provides, and how this step uses it.** Read from the 1C.1 and 1C.2 entries in
+[e17-document-workflow-status.md](e17-document-workflow-status.md) and checked against the code:
+`csv_format` gives `csvField`, `csvNumber` (`%.17g`, empty for a non-finite value), `csvInt`,
+`csvBool`, `writeStampLines(lines, bom = true)` and `CsvStampLines` (E17 ruling 20). `export_stamp`
+(`stampLines`, `engineStamp`, `knownEngineVersions`) and the per-token ledger
+(`RunLedgerEntry {token, kind, fingerprint, sweep}`) are in `apps/cryostudio`, which `libs/app`
+cannot include, so the module takes the stamp pairs, the fingerprint, the engine stamp and the
+known-version list as arguments. Every CSV byte goes through `csv_format`; the module has no
+formatter of its own.
+
+**Names chosen** (the spec gives `RunRecord`, `RunMetric{key, value, unit}`, `RunHistory`,
+`recordFromPlate`, `recordFromCycle` and `runRecordsCsv`; the rest are this step's, kept small):
+
+- `RunKind {Plate, Cycle}`; `RunRecordMeta {id, label, createdUtc, inputFp, engineStamp, backend}`,
+  what the shell supplies; `RunRecord recordFromPlate(const cryo::PlateSimResult&, const RunRecordMeta&)`
+  and `RunRecord recordFromCycle(const cryo::SystemResult&, const RunRecordMeta&)`.
+- `std::optional<double> runMetricDelta(record, baseline, key)`,
+  `std::vector<RunMetricDelta> runRecordDeltas(record, baseline)`, `findRunRecord(history, id)`.
+- `RunStatus {Current, InputsChanged, EngineUpdated}`,
+  `runRecordStatus(record, currentInputFp, knownEngineVersions)`, `runStatusText(status)`.
+- `RunCsvUnits {Screen, SI}`,
+  `std::string runRecordsCsv(records, statuses, stampLines, units, sweepValueUnit = "")`,
+  `kRunRecordsTableId` (`run_records`), `kRunRecordsPerRow` (`per-row`).
+- Sidecar: `runHistorySidecarPath`, `runHistoryToJson`, `runHistoryFromJson`, `readRunHistoryFile`
+  returning `RunHistoryLoad {history, state, error, writable()}` with
+  `RunHistoryFileState {Missing, Ok, Newer, TooLarge, Unreadable}`, `mergeRunHistory(onDisk,
+  inMemory, RunHistoryEdits {removedIds, baselineCleared})`, `capRunHistory`, and
+  `writeRunHistoryFile(path, inMemory, edits)` returning `RunHistoryWrite {ok, error, merged}`.
+  Constants `kRunHistoryFormat` (`cryo-runs`), `kRunHistoryVersion` (1),
+  `kRunHistoryMaxRecords` (500), `kRunHistoryMaxFileBytes` (64 MiB).
+
+**What a record holds.** Plate: `Tmax`, `TbaseAvg`, `Rjc`, `dT_coolant` (`Rjc` times `totalPower`,
+as on screen), `totalPower`, `Tj:<label>` per contact source (`junctionTemp`; `Tj:source <n>`,
+counting from 1, when a source has no label or repeats one; if a label already spells that
+fallback, ` #2`, ` #3`, ... is appended until the key is unique, so no two sources share a key),
+`dP` (`channels.totalDP`) when
+channels are present, `Tout` only when `mixedExitTemperature` has a value. Cycle: `netCapacity`,
+`systemCOP`, then `loop<i>_Wcomp`, `_Pe`, `_Pc`, `_Te`, `_Tc`, `_dischargeT` and `_massFlow` for
+each loop in `SystemResult.loops` order from 0. Units are SI symbols (`K`, `Pa`, `W`, `K/W`,
+`kg/s`, empty). A result that is not ok gives an error row with no metrics. Warning codes are kept
+in order; a cycle's come from `SystemResult.warnings` only, which `buildSystemResult`
+(`libs/cycle/src/report.cpp`) already fills with the system's codes followed by every loop's, so
+`loops[].warnings` is not read a second time.
+
+**Engine versions and 2D's `channelsEngineVersion`.** Spec 2E stores 1C's `engineStamp(result)` as
+an opaque string, and a row reads "stale: engine updated" when any `;`-separated component of it,
+with its `key=` prefix stripped, is not in `knownEngineVersions()`. That is what
+`runRecordStatus` does, with the list passed in. When 2D.4 adds
+`ResultProvenance::channelsEngineVersion`, `engineStamp` gains `;channels=<v>` and
+`knownEngineVersions()` gains the constant, both in `export_stamp` (2D and 2E.2); this module
+needs no change, and its test already covers a `channels=` component the list does not hold.
+Records written before that carry no `channels=` component and stay current as long as every
+component they do carry is still known; 2D's planned bump of the desktop single-phase version
+(`e7-sp-native-1.0.0`) makes older single-phase rows read "stale: engine updated", as D-E18-2
+intends.
+
+**Choices where the spec is silent** (recorded for the reviewer):
+
+- Status precedence: "stale: engine updated" wins over "stale: inputs changed", because restoring
+  the inputs cannot make such a row current. An empty fingerprint on either side reads "inputs
+  changed".
+- Screen units follow D-E17-4 and the draft export rules by key: absolute temperatures in C,
+  keys starting `dT` stay K, keys starting `dP` in kPa and other pressures in bar, `kg/s` in g/s,
+  power in W; `/` in a header suffix is written `_per_` (`Rjc_K_per_W`, as 1C writes
+  `h_kJ_per_kg`). The CSV columns are `id, kind, label, created_utc, status, engine_version,
+  input_hash, backend, ok, error, sweep_id, sweep_field, sweep_value[_<unit>]`, one column per
+  metric key (the union over the records, in order of first appearance), then `warnings` (codes
+  joined by `;`). `runRecordsCsv` writes `table: run_records`, `per-row` for `engine_version`,
+  `input_hash` and `inputs_current`, and `mesh: unavailable` over whatever the caller's stamp
+  pairs hold. The sweep value's unit is a parameter, because a record stores the swept field's
+  name but not its unit and the field names belong to 2E.5.
+- An unreadable sidecar (not `cryo-runs`, no valid version, malformed or truncated, a duplicate id,
+  an unknown kind, a directory or an I/O error) gives an empty history and a status-line error, and
+  a write over it is refused with the file left byte for byte. Overwriting would destroy a history
+  that may be recoverable by hand; the in-memory history is kept for the session. A record that
+  fails to parse fails the whole file for the same reason: skipping it would drop it on the next
+  write.
+- A newer version is read-only and read record by record: each record that parses as version 1
+  is shown, the others are skipped, and a baseline whose record is skipped is dropped. Skipping is
+  safe there because the file is never written. A file over 64 MiB is not read at all. Neither is
+  ever written.
+- When a write is refused (Newer, TooLarge, Unreadable), `RunHistoryWrite.merged` is the
+  in-memory history unchanged and `ok` is false. The refusal lasts as long as the file is there, so
+  the rows recorded in that session are lost at exit unless the user moves or deletes the file.
+  Carried to 2E.3 and 2E.4: the status line for Unreadable and TooLarge must tell the user to move
+  or delete the `.cryoruns` file to resume saving history.
+- Unknown keys: the reader ignores unknown keys, as the spec says, but a merge rewrites on-disk
+  records through `RunRecord`, so an unknown key inside a version-1 record is not preserved on the
+  next write. Nothing writes such keys today; a later additive key in a record therefore needs a
+  version bump (which makes older builds treat the file as read-only) rather than riding in
+  version 1.
+- Merge: a write keeps every on-disk record unless the in-memory history deleted it since adoption
+  (`RunHistoryEdits::removedIds`), and an in-memory record replaces the on-disk one with its id.
+  Without the edit list a merge would bring back a deleted record or an unpinned baseline. The
+  baseline is the in-memory one, else the file's unless `baselineCleared`; a baseline that names no
+  record is dropped. The merged records are ordered by `createdUtc` (stable), so the bytes depend
+  only on the records.
+- The cap evicts by `createdUtc`, then position, and never the baseline. Sweep points count against
+  the 500 records: spec 2E's design text caps records with no exception. D-E18-10 leaves "should
+  sweep points count" open for the owner, so this is provisional and changes only
+  `capRunHistory`. Under E18 [F] ruling 9 the provisional ruling is [F]'s to record in the rulings
+  list of `docs/PLAN-E18-kickoff.md`; this step does not edit that file (the reviewer carried it to
+  the orchestrator for merge).
+- Canonical JSON: `nlohmann::json` (sorted keys), two-space indent, an LF at the end, an absent
+  optional is an absent key, non-finite numbers spelled `"NaN"`, `"Infinity"`, `"-Infinity"`, and
+  invalid UTF-8 replaced rather than thrown on (as `submissionFingerprint` does).
+
+**Commands and output relied on.**
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`,
+  `ninja -C native/build/dev-linux-gcc -j 8` (no warning or error), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'app::run_record' --output-on-failure`:
+  `1/1 Test #154: app::run_record ... Passed`, `100% tests passed, 0 tests failed out of 1`.
+- Test 1 in `run_record_test.cpp`: no-channels has no `dP` or `Tout`, two-phase has `dP` and no
+  `Tout`, single-phase has both; `\Delta T_{max}` equals `B.T_{max} - A.T_{max}` bit for bit;
+  plate against cycle gives no delta, also when a cycle record carries a key named `Tmax`; a NaN
+  `Rjc` gives an empty cell; the file starts with the BOM and the stamp lines with
+  `table: run_records`, `per-row` three times and `mesh: unavailable`; GUI headers `Tmax_C`,
+  `dP_kPa`, `loop0_Pe_bar`, `loop0_massFlow_g_per_s`, `dT_coolant_K`; headless headers `Tmax_K`,
+  `dP_Pa`, `loop0_Pe_Pa` with `%.17g` values.
+- Test 2: 501 records with baseline = record 1 and NaN, `+\infty`, `-\infty` and `-0` metrics
+  write and read back as 500 records with record 1 present and record 2 evicted; every finite
+  value bit for bit, the non-finite ones in the same class; the same records written twice give
+  the same bytes; the cap at 499, 500 and 501 records; an extra unknown on-disk record survives
+  the merge; a version-2 file is read-only and its bytes are unchanged after a write attempt; a
+  truncated file gives an empty history and an error and is not overwritten; the read cap at
+  `64 \cdot 2^{20} - 1`, `64 \cdot 2^{20}` and `64 \cdot 2^{20} + 1` bytes (valid JSON padded
+  with trailing spaces): the first two read, the third is read-only, not loaded, and unchanged
+  after a write attempt.
+- Negative controls, each a scratch edit of `run_record.cpp` rebuilt and run, then restored (`cmp`
+  equal to the committed file): the cap may evict the baseline (5 FAILs, "record 1 (the baseline)
+  is present"); the merge drops on-disk records (6, "the extra on-disk record survives the
+  merge"); writes ignore the file state (6, "version 2 bytes unchanged after a write attempt");
+  NaN written as a number (15); the stamp's per-row values not written (91); deltas ignore the
+  kind (2, "same key, other kind: no delta"); metric cells through `std::to_string` instead of
+  `csvNumber` (10); inputs-changed checked before engine-updated (1).
+- Clock-free: `grep -nE 'chrono|time\(|rand|random|system_clock|gmtime|localtime'` over
+  `run_record.{hpp,cpp}` matches only the two comments that say the module has none.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` on `740249f`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  57.61 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-033436.log`; it shows `app::run_record ... Passed 1.09 sec`). No existing
+  test, golden, fixture or dump file changed; the only edit to an existing file is the two list
+  entries in `libs/app/CMakeLists.txt`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` on `740249f`:
+  `wincross compile check PASSED` (log `wincross-20261124-033542.log`; it compiles `run_record.cpp`
+  and `run_record_test.cpp` and links `app_run_record_test.exe`). Nothing was executed on Windows.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: the test on the owner's Windows build, where paths go through
+`std::u8string` as in `writeProjectFileAtomic`; the module's callers, which arrive in 2E.2 to 2E.7.
+
+**Review round 1 (2026-11-24), code commit `da496b9`.**
+
+- Blocking, fixed: `recordFromCycle` read `loops[].warnings` after `SystemResult.warnings`, but
+  `buildSystemResult` (`libs/cycle/src/report.cpp`, "Aggregate loop warnings so a system-level
+  consumer misses nothing") already copies every loop warning into the system list, so each loop
+  code appeared twice in the record, the sidecar and the CSV `warnings` column. It now reads
+  `SystemResult.warnings` only. The test fixture `cycleTwoLoops()` now has the real shape
+  (`HIGH_DISCHARGE_TEMP` on loop 1 and aggregated into `s.warnings` after `SYS_W`), and the test
+  asserts `warningCodes == {"SYS_W", "HIGH_DISCHARGE_TEMP"}` with no duplicate.
+- Should-fix, fixed: the fallback key `Tj:source <n>` is checked against the keys already used,
+  with ` #2`, ` #3`, ... appended until unique. New case: sources labelled `source 2`, unlabelled,
+  labelled `source 2 #2`, unlabelled give `Tj:source 2`, `Tj:source 2 #2`, `Tj:source 3`,
+  `Tj:source 4`, each holding its own junction temperature and each with a delta.
+- Notes: newer-version files are read record by record (new case: a version-2 file whose middle
+  record has kind `transient` shows the other two and drops the baseline that named it);
+  `RunHistoryWrite.merged` on refusal, the Unreadable / TooLarge status-line carry-forward and the
+  unknown-key behaviour are stated above and in the header; the sweep-point cap ruling is left to
+  [F]; the evidence-log merge conflict with the integration branch is the orchestrator's at merge
+  (rebuild from whole sections, E18 ruling 22).
+- `ninja -C native/build/dev-linux-gcc -j 8`, then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'app::run_record' --output-on-failure`:
+  `1/1 Test #154: app::run_record ... Passed`, `100% tests passed, 0 tests failed out of 1`.
+- Negative controls, one scratch build of `run_record.cpp` with all three fixes reverted, run,
+  then restored from a copy and rebuilt (passes again): `FAIL: fallback key collides with a label:
+  disambiguated`, `FAIL: each junction temperature kept under its own key`, `FAIL: cycle warning
+  codes: SystemResult.warnings once, loop codes not doubled`, `FAIL: warning codes joined by ';'
+  — expected "SYS_W;HIGH_DISCHARGE_TEMP" got "SYS_W;HIGH_DISCHARGE_TEMP;HIGH_DISCHARGE_TEMP"`,
+  `FAIL: version 2: the unparsable record is skipped, the others shown — 0`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` on `da496b9`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  60.19 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-034502.log`; `app::run_record ... Passed 1.00 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` on `da496b9`:
+  `wincross compile check PASSED` (log `wincross-20261124-034606.log`).
+- Still no existing test, golden, fixture or dump changed; the round touched only
+  `run_record.{hpp,cpp}`, `run_record_test.cpp` and this file.
+
+### Wave 8 merge on Linux aarch64 (2026-11-24)
+
+2C.5, 2C.5b and 2E.1 merged into `agent/e17-e18-integration` with 1B.3 of E17. On the combined tree:
+
+- `gates.sh native`: `100% tests passed, 0 tests failed out of 257` (log `native-ctest-20261124-060008.log`).
+- `wincross.sh`: `wincross compile check PASSED`.
+- The web gate was not run: no file under `src/`, `validation/`, `scripts/` or the package files changed.
+
+Not merged: 2D.4 is approved and held on its lane with 2D.2 and 2D.3 ([F] ruling 26). The account's usage limit ended the wave early: 2A.1's last fix was committed and not yet reviewed, 2E.5 had not started, and 2A.2 and 2A.3 wait for 2A.1. They continue in the next wave.
