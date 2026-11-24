@@ -617,6 +617,19 @@ void coolantPreviewView() {
             v.rows.size() == 7 && v.rows[0].label == "Sampled at" &&
             v.messages.size() == 1 && v.messages[0] == "COOLANT_TABLE_CLIPPED: clipped",
         "2F.5: a setpoint below freezeT is shown as refused; the builder rows are listed");
+  // A fromCycle sink previews at the solved Te, which is not the run anchor: its critical advisory
+  // must not say flatly that Run refuses it.
+  cryostudio::ui::CoolantPreviewRequest cycleReq = edited;
+  cycleReq.anchor = CoolantPreviewAnchor::SolvedCycleTe;
+  state.wanted = cycleReq;
+  v = presentLoopCoolantPreview(cycleReq, state);
+  check(v.advisory.has_value() && v.advisoryCritical &&
+            v.advisory->find("The solved cycle Te") != std::string::npos &&
+            v.advisory->find("if its own evaporator anchor is also there") != std::string::npos &&
+            v.advisory->find("Run refuses it") == std::string::npos &&
+            v.advisory->find("COOLANT_BELOW_FREEZE") != std::string::npos,
+        "2F.5: a fromCycle solved Te at or below freezeT does not claim Run refuses it");
+  state.wanted = edited;
   CoolantPreview heos = p;
   heos.freezeT.reset();
   heos.ceilingT.reset();

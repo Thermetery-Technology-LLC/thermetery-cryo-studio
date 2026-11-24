@@ -959,9 +959,18 @@ LoopCoolantPreviewView presentLoopCoolantPreview(const std::optional<CoolantPrev
   if (p.freezeT.has_value()) {
     const double margin = current->anchorK - *p.freezeT;
     if (current->anchorK <= *p.freezeT) {
-      view.advisory = capitalized(anchorName) + " " + fmtT(current->anchorK, 2) +
-                      " is at or below the freezing point " + fmtT(*p.freezeT, 2) +
-                      ": Run refuses it (COOLANT_BELOW_FREEZE).";
+      if (current->anchor == CoolantPreviewAnchor::SolvedCycleTe) {
+        // The run does not anchor a fromCycle loop at the solved Te (it uses its own estimate minus
+        // a margin), so it may still run: do not claim that Run refuses it.
+        view.advisory = capitalized(anchorName) + " " + fmtT(current->anchorK, 2) +
+                        " is at or below the freezing point " + fmtT(*p.freezeT, 2) +
+                        ": Run refuses the loop if its own evaporator anchor is also there "
+                        "(COOLANT_BELOW_FREEZE).";
+      } else {
+        view.advisory = capitalized(anchorName) + " " + fmtT(current->anchorK, 2) +
+                        " is at or below the freezing point " + fmtT(*p.freezeT, 2) +
+                        ": Run refuses it (COOLANT_BELOW_FREEZE).";
+      }
       view.advisoryCritical = true;
     } else if (margin < cryo::kCoolantFreezeMarginK) {
       view.advisory = "Within " + fmt(cryo::kCoolantFreezeMarginK, 0) +
