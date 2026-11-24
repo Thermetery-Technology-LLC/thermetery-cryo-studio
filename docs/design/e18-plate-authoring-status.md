@@ -75,7 +75,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2F.5 | ζ · Property preview | [O] | MERGED (PR #142) | 2026-11-24 (Linux, `4d1a34d`): `previewCoolant` beside `preparePlateLoopRun` (the prep's builder, floor and span: knot 0, freezeT, ceiling, COOLANT_* rows); a coalescing ticketed preview mailbox (`submitCoolantPreview`/`takeCoolantPreview`/`discardCoolantPreview`; error preview without CoolProp; never sets `busy()`, no claim); CoolProp-free UI-thread route for library and custom fluids; `PlateLabUiState::coolantPreview`, per-frame poll in `window_app.cpp`, Fluid-section display; `resetLoopUiOnDocumentReplace` in the `afterDocumentReplaced` hook. Test 8 passes in the new `cryostudio::coolant_preview` (bit-equal to the prep's knot 0, 255 K and 0.9 refusals, replay hash equal), test 4 in `cryostudio::plate_lab_view_model`; negative controls fail both. Review fix `8c9d0b1` (fromCycle advisory no longer claims Run refuses). Native 268/268, wincross PASSED, test 10 regex 22/22; no engine file, no [F] header; nothing seen on screen. See the evidence log. |
 | 2F.6 | ζ · Results, plot and Apply | [O] | MERGED (PR #143) | 2026-11-24 (Linux, `2ba1e43`): `presentLoopSecondaryResults` (D-E15-13 rows, stacked supply line / plates / return line ΔP bar, curve rows IFF `pumpCurveDP`, sampled pump-curve plot), `fmtLoopDeltaP` (2D.7 Pa/kPa rule), `presentEvaporatorApplyStatus`; renderer draws them and switches the buttons; Evaporator Apply taken in `window_app.cpp` with `evaporatorApplyStatus` (reset on replace); Builder note names the button and keeps the flag. Tests 9 (`cryostudio::loop_panel_model`), 3 Apply case (`app::app_state`), builder-note pins; native 268/268, wincross PASSED. |
 | 2F.7 | ζ · Web note (separate PR) | [S] | ON HOLD (E17 [F] ruling 31) | — |
-| 2F.8 | ζ · Docs, review, walkthrough | [O] | IN REVIEW | 2026-11-24 (Linux, code `68b1961`): ruling 43's findings fixed with tests (Reynolds row reads the engine's `laminar` flags, `kLineLaminarReynolds` deleted; a non-finite blur is Invalid; one `kEditCoolantLabel`; `loopFieldShownText` owns the shown text; four comments); E15 M5 rows, deviations and the test 12 script (NOT RUN, headless CLI values labelled) in the E15 status record; PLAN-v2 amendment (E15 adopted), E15 kickoff status line, SCOPE-STATUS, README. Test 10: regex 22/22, `solver_thread` passes, the six loop SHAs and the heat arm equal 2D.6's at 1 and 4 threads. Native 273/273, wincross PASSED. No [F] header, no engine file, nothing under `src/`, `validation/`, `scripts/`, and `plate_panel_model.cpp` unchanged. See the evidence log. |
+| 2F.8 | ζ · Docs, review, walkthrough | [O] | IN REVIEW | 2026-11-24 (Linux, code `d733105`; round 2 fixed the E15 status paragraph, README wrap and a link-contract comment): ruling 43's findings fixed with tests (Reynolds row reads the engine's `laminar` flags, `kLineLaminarReynolds` deleted; a non-finite blur is Invalid; one `kEditCoolantLabel`; `loopFieldShownText` owns the shown text; four comments); E15 M5 rows, deviations and the test 12 script (NOT RUN, headless CLI values labelled) in the E15 status record; PLAN-v2 amendment (E15 adopted), E15 kickoff status line, SCOPE-STATUS, README. Test 10: regex 22/22, `solver_thread` passes, the six loop SHAs and the heat arm equal 2D.6's at 1 and 4 threads. Native 273/273, wincross PASSED. No [F] header, no engine file, nothing under `src/`, `validation/`, `scripts/`, and `plate_panel_model.cpp` unchanged. See the evidence log. |
 | V1 | Validation · Reference case: sheet, STL and test matrix | Owner | NOT STARTED | 2026-11-24: the agent check the step line asks for is done. Every dimension of the sheet equals the generator's default parallel plate, and the heater equals the die New cold plate adds. The step itself is the owner's and stays open. See the evidence log. |
 | V2 | Validation · ANSYS twin: 8 pressure-drop and 3 load points | Owner (ANSYS engineer) | NOT STARTED | — |
 | V3 | Validation · Predict bridge into the harness's predicted CSVs | [O] | NOT STARTED | — |
@@ -7530,11 +7530,18 @@ links `ui/platelab/number_field_model.cpp` into `cryostudio_loop_panel_model_tes
 `formatNumberFieldValue`). Nothing under `src/`, `validation/` or `scripts/` changed, and
 `plate_panel_model.cpp` did not change, so the web gate was not run. No [F]-owned header changed.
 
-**Gates, on `68b1961`.**
+**Review round 2 (docs and one comment).** Code commit `d733105` follows the review: the E15 status
+record's Kickoff paragraph now says ADOPTED (it still read "adoption pending"), README's paragraph
+is rewrapped, and the link-contract comment in `loop_panel_model.hpp` names the
+`number_field_model.cpp` dependency (comment only; no code change). The gates below were re-run on
+`d733105`; the test 10 and walkthrough results above are of `68b1961` and the code is unchanged
+since.
+
+**Gates, on `d733105`.**
 
 - `/home/jiachengliu/cryo-baseline/gates.sh <worktree> native`: `native build OK`,
   `100% tests passed, 0 tests failed out of 273`, `native ctest gate PASSED` (log
-  `native-ctest-20261124-140250.log`).
+  `native-ctest-20261124-141628.log`).
 - `/home/jiachengliu/cryo-baseline/wincross.sh <worktree>`: `wincross compile check PASSED`.
 - Web gate not run: no web-read file changed.
 
