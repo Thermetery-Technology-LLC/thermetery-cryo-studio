@@ -61,7 +61,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
 | 2E.1 | ε · RunRecord module | [O] | MERGED (PR #116) | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
-| 2E.2 | ε · Fingerprints | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.2 | ε · Fingerprints | [O] | IN REVIEW | 2026-11-24 (Linux, code `4c148fc`): const `AppState::plateRunInputs()` and `cycleRunInputs()` (new `PlateRunInputs`), with `beginRunPlate` and `beginRunCycle` built from them; `run_fingerprint` (current plate and cycle hashes over 1C's `submissionFingerprint`, a revision-pair cache, `engineUpdated`, `currentRunStatus`); `fingerprintInputsCurrent` in export_stamp; the sweep snapshot reads `plateRunInputs()` and its coolant-rule copy is gone. Test 3 passes in `app::app_state`, test 4 in the new `cryostudio::run_fingerprint` (89 checks; the three fixtures' current hashes equal the ledger's), the inputs_current cases in `cryostudio::export_stamp`; `cryostudio::sweep_runner` passes unedited; three negative controls fail the three tests. Native battery 261/261 on `4c148fc`; wincross PASSED. E18-F1 row added. The window export handlers (1C.5) do not exist yet, so nothing in the app calls the new rule; see the evidence log. |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
 | 2E.5 | ε · SweepRunner (2E-b) | [O] | MERGED (PR #122) | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
@@ -5167,3 +5167,171 @@ code the clamp arm leads with there); acceptance test 11 (manual GUI, 2D.7).
 The union merge of this file kept two copies of five evidence sections and of the 2C.5b row, because the chain's lane had merged the integration branch once before. Each second copy was compared with the first, was identical, and was removed (`7dc3d45`).
 
 Native single-phase results change with this merge: the engine version is `e7-sp-native-1.0.0`, and the web engine stays at `e7-sp-0.3.0`.
+
+### 2E.2 — 2026-11-24
+
+Branch `agent/e18/2e.2-fingerprints` on this Linux aarch64 machine, created from
+`agent/e17-e18-integration` at `49784c8` (2D.4 merged, so `channelsEngineVersion` and the
+`;channels=` member are in the stamp). No pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step.** Spec 2E lists changes by file; build step 2 owns:
+
+- `native/libs/app/include/cryo/app/app_state.hpp` (modify, [F]): `PlateRunInputs`,
+  `AppState::plateRunInputs() const` and `AppState::cycleRunInputs() const`. Row added to E18-F1.
+- `native/libs/app/src/app_state.cpp` (modify): the two accessors; `beginRunPlate` and
+  `beginRunCycle` build their requests from them. `beginRunCycle` still writes `compileErrors`.
+- `native/libs/app/tests/app_state_test.cpp` (modify): acceptance test 3.
+- `native/apps/cryostudio/run_fingerprint.{hpp,cpp}` (add) and
+  `native/apps/cryostudio/tests/run_fingerprint_test.cpp` (add): acceptance test 4.
+- `native/apps/cryostudio/export_stamp.{hpp,cpp}` and `tests/export_stamp_test.cpp` (modify):
+  `fingerprintInputsCurrent` and its cases.
+- `native/apps/cryostudio/CMakeLists.txt` (modify): `run_fingerprint.cpp` in the app sources and
+  the export_stamp test, and the `run_fingerprint` test binary.
+- `docs/export-formats.md` (modify): see "Differences from the spec" below.
+- Carried by [F] ruling 36: `native/apps/cryostudio/sweep_runner.cpp` (the one switch) and the doc
+  comment of `plateSweepBase` in `sweep_runner.hpp`.
+
+Not this step: `window_app.cpp` (1C.5 owns the export handlers that will call the new rule), the
+recording and session files (2E.3), any UI (2E.4, 2E.6) and the headless sweep (2E.7).
+
+**What was built.**
+
+- `PlateRunInputs` is a `PlateRunRequest` without its token, in its field order.
+  `plateRunInputs()` holds the coolant-fluid rule (the authored coolant on a single-phase channels
+  run only) and the coupled routing (From-cycle flooded pool: `coupledCycleSpec` compiled with
+  ambient, `commandedChargeKg`). `cycleRunInputs()` returns `compileGraph(nodes, edges)` with the
+  ambient attached to the spec and does not write `compileErrors`. `beginRunPlate` now calls
+  `plateRunInputs()` before its claim and moves the four fields into the request;
+  `beginRunCycle` calls `cycleRunInputs()`, copies the errors and claims. The coupled routing in
+  `plateRunInputs()` compiles through `cycleRunInputs()`, so the ambient attach exists once. The
+  only change of order is that the coupled compile now runs before the claim instead of after it;
+  it reads nothing the claim writes.
+- `currentPlateFingerprint(app)` and `currentCycleFingerprint(app)` call 1C's
+  `submissionFingerprint` over the accessors' output (the cycle one through the
+  `CycleRunRequest` overload with a default token, which is not hashed). They return nullopt when
+  there is no plate input or the graph does not compile. `RunFingerprintCache` keys on the
+  AppState's address and its revision pair and counts its computations. `engineUpdated(stamp)`
+  asks 2E.1's `runRecordStatus` with an empty fingerprint, so the component rule exists once.
+  `currentRunStatus(record, app[, cache])` is `runRecordStatus` with the current hash of the
+  record's kind.
+- `fingerprintInputsCurrent(resultFp, currentFp)` in export_stamp is true exactly when both are
+  present, non-empty and equal.
+- `plateSweepBase` takes `input` and `coolantFluid` from `plateRunInputs()`; the copied rule and
+  its comment are gone.
+
+**Commands and the output relied on.**
+
+```
+cd native && cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+ninja -C native/build/dev-linux-gcc -j 8
+ctest --test-dir native/build/dev-linux-gcc -R 'app::app_state$|cryostudio::run_fingerprint|cryostudio::export_stamp|cryostudio::sweep_runner|cryostudio::window_async_controller' --output-on-failure
+  1/5 Test #151: app::app_state ........................   Passed
+  2/5 Test #230: cryostudio::window_async_controller ...   Passed
+  3/5 Test #231: cryostudio::sweep_runner ..............   Passed
+  4/5 Test #238: cryostudio::export_stamp ..............   Passed
+  5/5 Test #239: cryostudio::run_fingerprint ...........   Passed
+CRYO_VALIDATION_DIR=validation native/build/dev-linux-gcc/apps/cryostudio/cryostudio_run_fingerprint_test
+  plate-e0-sample-200w.design.json: ledger fnv1a64:dd6c7aaf95a8d61b, current fnv1a64:dd6c7aaf95a8d61b
+  plate-e1-sample-r134a.design.json: ledger fnv1a64:c5a347c6a8e349ab, current fnv1a64:c5a347c6a8e349ab
+  plate-flooded.design.json: ledger fnv1a64:cb88fc52347d5595, current fnv1a64:cb88fc52347d5595
+  run_fingerprint: 89 checks, 0 failures
+```
+
+Gates, on the committed code tree `4c148fc`:
+
+```
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native
+  native build OK
+  100% tests passed, 0 tests failed out of 261
+  Total Test time (real) =  71.76 sec
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-073155.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6
+  [698/698] Linking CXX executable apps/cryostudio/cryostudio_design_lower_bath_test.exe
+  wincross compile check PASSED
+```
+
+The web gate was not run: nothing under `src/`, `validation/`, `scripts/` or the package files
+changed.
+
+**Acceptance test 3** (`app::app_state`, `constRunInputsEqualTheRequest`). (a) A flooded
+From-cycle pool on the r290-chiller-1kw graph with a solved loop, a 450 g commanded charge and
+ambient 301.5 K: the accessor carries the coupled spec (ambient 301.5 K) and 0.45 kg. (b) The E1
+fixture switched to single phase with MEG 30 percent: the accessor carries the coolant. (b') The
+same coolant on the two-phase E1 run: no coolant. In each, two accessor calls leave
+`plate.running`, `engineCoordinator.active`, `compileErrors` and both revisions unchanged, and then
+`beginRunPlate`'s request equals the accessor field by field: every `PlateSimInput` field
+(doubles bit for bit, structs through the cryo_core JSON adapters), `coolantFluid`,
+`coupledCycleSpec` (its `to_json` dump) and `commandedChargeKg`. (c) demo1 with ambient 296 K and
+a sentinel in `compileErrors`: `cycleRunInputs()` leaves the five fields unchanged, attaches the
+ambient, and its spec's `to_json` dump equals `beginRunCycle`'s, which then writes the (empty)
+errors. (c') A graph that does not compile: the accessor reports the errors without writing them;
+`beginRunCycle` writes the same errors and claims nothing. No mesh gives no run inputs.
+
+**Acceptance test 4** (`cryostudio::run_fingerprint`). The current plate hash equals the ledger
+fingerprint of the `beginPlateRun` token on plate-e0-sample-200w, plate-e1-sample-r134a and
+plate-flooded, before and during the run, and admission moves no revision; demo1's current cycle
+hash equals its `beginCycleRun` token's. On E1 (with the r290 graph attached and Tcoolant From
+cycle), cycle results published through `beginCycleRun` and `advance` with Te 261.5 K and then
+255 K give different plate hashes, and 261.5 K again gives the first one. On demo1 `moveNode`
+leaves the cycle hash and `updateNodeData` (condenser `mediumInletT` plus 5 K) changes it. On E0 a
+published run's row (built with `recordFromPlate` from the ledger fingerprint and 1C's
+`engineStamp`) is current; a load edit committed as one undo step makes it "stale: inputs
+changed"; undo restores the original hash; and after undo and after redo
+`fingerprintInputsCurrent(publishedFingerprint(owner), currentPlateFingerprint(app))` equals the
+row's "current" status (true, then false), where the owner is `plate.result` or else the retained
+`lastCompletedResult`. A copy of the row whose stamp adds `;tec=e7-tec-99.0.0-not-built` reads
+"stale: engine updated". Also: every `knownEngineVersions()` entry, a stamp with 2D's `;channels=`
+member, the E0 stamp and the cycle stamp are not updated; an unknown version, one unknown member,
+and an empty stamp are; the cache computes once per revision pair, recomputes on a plate or ambient
+change, and a second AppState is a different key.
+
+**export_stamp** (1C's test, extended): the truth table of `fingerprintInputsCurrent`; a plate run
+on the sample mesh is current after the run, stays current after a revision bump with no change of
+value (where `plateResultCurrent()` reads false), is not current with `hCoolant` doubled, is current
+again when it is restored (the result is retained as `lastCompletedResult`), and is not current with
+no mesh; a cycle run on the r290 demo is current, not current at ambient plus 5 K, and current again
+when the ambient is restored while `cycleStale` is still true; and a loop station's fingerprint
+differs from the plate hash of the same input. The existing cases are unedited.
+
+**Negative controls**, each built and run, then reverted before the commit:
+(1) `plateRunInputs()` drops the coolant and `beginRunPlate` re-adds it, and `beginRunPlate`
+strips the coupled spec's ambient: `app::app_state` fails 4 checks, among them "2E.2 (b) single-phase
+MEG: coolantFluid matches the request" and "2E.2 (a) flooded From-cycle: coupledCycleSpec matches
+the request (ambient included)". (2) `fingerprintInputsCurrent` always true:
+`cryostudio::export_stamp` fails 8 checks and `cryostudio::run_fingerprint` fails "E0: after the
+edit the row reads 'stale: inputs changed' and inputs_current is false" and "E0: after redo
+inputs_current equals the row's 'current' status". (3) the cache keyed without the plate revision:
+`cryostudio::run_fingerprint` fails "cache: a revision change recomputes the plate hash".
+
+**Requests unchanged.** Every plate dump, golden and self-golden ctest in the battery runs through
+`beginRunPlate` or `beginRunCycle` (`plate_e2e_cli.cpp`, `transient_cli.cpp`, `cycle_cli.cpp`), and
+the battery passes with no expected file touched.
+
+**Differences from the spec, resolved here.**
+
+- `docs/export-formats.md` does not exist yet: the committed contract is still the draft
+  `docs/specs/drafts/docs/export-formats.md`, which a later 1C step moves. The "inputs_current"
+  section of the draft records the split: plate and cycle by fingerprint equality, computed at
+  export time, a retained `lastCompletedResult` the same way; loop, loop-station and transient
+  by the revision rule with its undo and redo caveat; and the headless exports, whose just-solved
+  result is current under both rules.
+- 1C's window export handlers (1C.5) are not built, so the spec's "1C's export handlers here call
+  currentPlateFingerprint or currentCycleFingerprint" has no caller to change. The rule is
+  `fingerprintInputsCurrent` in export_stamp, documented for 1C.5 to call with
+  `publishedFingerprint(owner)` and the current hash at export time. The headless CLIs
+  (`plate_e2e_cli.cpp`, `cycle_cli.cpp`, not in 2E's change table) keep `plateResultCurrent()` and
+  the async result, which read true for the result they export.
+- The spec names no return types. `plateRunInputs()` returns `std::optional<PlateRunInputs>`, a new
+  struct; `cycleRunInputs()` returns `CompileOutput` (the errors ride with the spec, so
+  `beginRunCycle` can still copy them). The current-state functions return
+  `std::optional<std::string>`. The cache is a class, `RunFingerprintCache`, with the two free
+  functions computing on demand. `currentRunStatus` and `engineUpdated` are names added here.
+- The sweep runner change also rewrites the doc comment of `plateSweepBase` in `sweep_runner.hpp`,
+  which still described the copied rule.
+
+**Not verified.** The window: nothing in the app shell calls the new functions yet (1C.5 and 2E.3
+or 2E.4 do). The hash time on a large embedded mesh, and so the frame cost of a panel that misses
+the cache. The cache relies on the AppState rule that every input a Run submits advances a
+revision; a direct field write that skips `markPlateInputChanged` would be served a stale hash
+until the next bump (the free functions do not have this exposure). The Windows build ran compile
+only.
