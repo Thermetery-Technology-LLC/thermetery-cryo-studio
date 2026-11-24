@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>  // std::atof (--plate-solve-for TJC parse)
+#include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -27,9 +29,12 @@
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "design_file.hpp"
+#include "export_stamp.hpp"
+#include "export_tables.hpp"
 #include "plate_cli_json.hpp"
 #include "plate_import.hpp"
 #include "solver_thread.hpp"
+#include "submission_fingerprint.hpp"
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "cryo/coupled/coupled.hpp"  // runCoupledPlate (v0.5 coupled solve-for-power)
@@ -40,7 +45,75 @@
 
 namespace cryostudio {
 
+namespace {
+
+// ---- E17 1C.3: --export-dir / --export-time ------------------------------------------------
+// The headless twin of File > Export. Every file comes from a 1C.2 builder (default bom) with a
+// stamp built from the sources named at each call site; the CLI formats nothing itself.
+
+/// The wall clock in UTC as YYYY-MM-DDTHH:MM:SSZ, used only when --export-time is absent (the
+/// same code as window_app.cpp's exportCsv lambda). The _WIN32 branch is compile-checked only.
+std::string utcNowText() {
+  const std::time_t utcNow = std::time(nullptr);
+  std::tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &utcNow);
+#else
+  gmtime_r(&utcNow, &utc);
+#endif
+  char utcText[24] = {0};
+  std::strftime(utcText, sizeof(utcText), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return utcText;
+}
+
+/// The identity stamp with exported_utc set; the caller fills the run-specific fields.
+ExportStamp exportStampBase(const Options& opts) {
+  ExportStamp stamp = buildIdentityStamp();
+  stamp.exportedUtc = opts.exportTime.empty() ? utcNowText() : opts.exportTime;
+  return stamp;
+}
+
+/// Writes `content` unchanged to <dir>/<tableId>.csv (binary: the builders emit LF and the BOM).
+bool writeExportFile(const std::string& dir, const char* tableId, const std::string& content) {
+  const std::string path = dir + '/' + tableId + ".csv";
+  std::ofstream output(path, std::ios::binary);
+  if (!output) {
+    std::fprintf(stderr, "plate-e2e: cannot open export file '%s'\n", path.c_str());
+    return false;
+  }
+  output << content;
+  output.flush();
+  if (!output) {
+    std::fprintf(stderr, "plate-e2e: export write failed for '%s'\n", path.c_str());
+    return false;
+  }
+  std::printf("plate-e2e: wrote %s\n", path.c_str());
+  return true;
+}
+
+/// The three plate tables of one ok result. `stamp` is the run's stamp (the table id is added by
+/// each builder); 1C.4 adds temperature_field.vtk beside these.
+bool exportPlateTables(const std::string& dir, const cryo::PlateSimResult& result,
+                       const cryo::app::PlateResultPresentationProvenance* provenance,
+                       const ExportStamp& stamp) {
+  return writeExportFile(dir, kTablePlateSummary, plateSummaryCsv(result, stamp)) &&
+         writeExportFile(dir, kTablePlateChannelMarch, plateChannelMarchCsv(result, stamp)) &&
+         writeExportFile(dir, kTablePlateSources, plateSourcesCsv(result, provenance, stamp));
+}
+
+bool checkExportDir(const Options& opts) {
+  if (opts.exportDir.empty()) return true;
+  std::error_code ec;
+  if (std::filesystem::is_directory(std::filesystem::path(opts.exportDir), ec)) return true;
+  std::fprintf(stderr, "plate-e2e: --export-dir '%s' is not an existing directory\n",
+               opts.exportDir.c_str());
+  return false;
+}
+
+}  // namespace
+
 int runPlateE2eCommand(const Options& opts) {
+  if (!checkExportDir(opts)) return 1;
   if (opts.openPath.empty()) {
     std::fprintf(stderr, "plate-e2e: --open <design.json> is required\n");
     return 1;
@@ -158,6 +231,10 @@ int runPlateE2eCommand(const Options& opts) {
       return 1;
     }
     const cryo::app::EngineJobToken loopToken = loopRun->token;
+    // E17 1C.3: the input hash is the request's, taken before anything else uses it (never
+    // prep.spec).
+    const std::string loopFingerprint =
+        opts.exportDir.empty() ? std::string() : submissionFingerprint(*loopRun);
 #ifdef CRYO_HAVE_COOLPROP
     // The same backend policy as the plain path: CPU unless --plate-backend gpu, which SKIPs
     // (125) rather than silently degrading.
@@ -225,6 +302,34 @@ int runPlateE2eCommand(const Options& opts) {
         return 1;
       }
       std::printf("plate-e2e: wrote %s\n", opts.dumpPlateLoopJson.c_str());
+    }
+
+    // E17 1C.3: export the station tables of an ok loop run, beside the dump and BEFORE the
+    // degraded gate and --apply-loop-to-evaporator (finishRunCycle bumps plateInputRevision, so
+    // plateLoopResultCurrent() reads false after it). The station is the one finishRunPlateLoop
+    // aliased into app.plate.result (the hottest), numbered branch-major.
+    if (!opts.exportDir.empty() && shared->ok && app.plate.loopResult && app.plate.result &&
+        app.plate.result->ok) {
+      ExportStamp stamp = exportStampBase(opts);
+      stamp.engineVersion = engineStamp(*app.plate.loopResult, *app.plate.result);
+      stamp.inputHash = loopFingerprint;
+      stamp.inputsCurrent = app.plateLoopResultCurrent();
+      stamp.mesh = meshDescriptor(*app.plate.result);
+      int flat = 0;
+      for (const cryo::PlateLoopBranchResult& branch : app.plate.loopResult->branches) {
+        for (const cryo::PlateLoopStationResult& station : branch.stations) {
+          if (flat++ == app.plate.loopStationSelected) stamp.station = branch.id + "/" + station.id;
+        }
+      }
+      if (!stamp.station.has_value()) {
+        std::fprintf(stderr, "plate-e2e: export: the selected loop station %d does not exist\n",
+                     app.plate.loopStationSelected);
+        return 1;
+      }
+      const cryo::app::PlateResultPresentationProvenance* provenance =
+          app.plate.resultPresentationProvenance ? &*app.plate.resultPresentationProvenance
+                                                  : nullptr;
+      if (!exportPlateTables(opts.exportDir, *app.plate.result, provenance, stamp)) return 1;
     }
 
     bool loopCritical = false;
@@ -342,6 +447,10 @@ int runPlateE2eCommand(const Options& opts) {
                  "--plate-use-sample)\n");
     return 1;
   }
+  // E17 1C.3: the input hash is the request's (as the window ledger hashes at admission), never
+  // solvedInput, prepared.input or the --plate-coupled override.
+  const std::string plateFingerprint =
+      opts.exportDir.empty() ? std::string() : submissionFingerprint(*plateRun);
   std::optional<cryo::PlateSimInput> input = plateRun->input;
   const cryo::app::EngineJobToken token = plateRun->token;
 
@@ -550,6 +659,21 @@ int runPlateE2eCommand(const Options& opts) {
       return 1;
     }
     std::printf("plate-e2e: wrote %s\n", opts.dumpPlateJson.c_str());
+  }
+
+  // E17 1C.3: export an ok result beside the dump, before the degraded gate (an ok result with a
+  // critical warning is exported and the command still exits 1 below). A stale result is never
+  // refused (D-E17-8); inputs_current says so.
+  if (!opts.exportDir.empty() && sync->ok) {
+    ExportStamp stamp = exportStampBase(opts);
+    stamp.engineVersion = engineStamp(*sync);
+    stamp.inputHash = plateFingerprint;
+    stamp.inputsCurrent = app.plateResultCurrent();
+    stamp.mesh = meshDescriptor(*sync);
+    const cryo::app::PlateResultPresentationProvenance* provenance =
+        app.plate.resultPresentationProvenance ? &*app.plate.resultPresentationProvenance
+                                                : nullptr;
+    if (!exportPlateTables(opts.exportDir, *sync, provenance, stamp)) return 1;
   }
 
   bool critical = false;

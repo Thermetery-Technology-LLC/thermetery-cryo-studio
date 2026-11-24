@@ -1186,6 +1186,33 @@ if(CRYO_BUILD_TESTS)
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+    # E17 1C.3 (spec 1C tests 10 and 11): the headless twin of File > Export. One driver
+    # (export_e2e.cmake, CMake commands only) for both; each test has its own output root because
+    # gates.sh runs ctest in parallel. The plate test's temperature_field.vtk check arrives with
+    # the VTK writer in step 1C.4 ([F] ruling 3).
+    add_test(NAME "cryostudio::export_e2e_plate"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DMODE=plate"
+                     "-DFIXTURE_E1=${CRYO_VALIDATION_DIR}/designs/plate-e1-sample-r134a.design.json"
+                     "-DFIXTURE_E0=${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
+                     "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/export_e2e_plate"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/export_e2e.cmake")
+    set_tests_properties("cryostudio::export_e2e_plate" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    add_test(NAME "cryostudio::export_e2e_cycle"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DMODE=cycle"
+                     "-DFIXTURE_CYCLE=${CRYO_VALIDATION_DIR}/designs/demo2-cascade.json"
+                     "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/export_e2e_cycle"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/export_e2e.cmake")
+    set_tests_properties("cryostudio::export_e2e_cycle" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
     add_test(NAME "cryostudio::plate_e2e_flooded"
              COMMAND "${CMAKE_COMMAND}"
                      "-DEXE=$<TARGET_FILE:cryostudio>"

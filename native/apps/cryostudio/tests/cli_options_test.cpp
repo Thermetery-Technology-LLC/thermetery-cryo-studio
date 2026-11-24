@@ -239,6 +239,77 @@ int main() {
 #endif
 
   {
+    // E17 1C.3: --export-dir and --export-time, strict, and tied to a run flag.
+    auto has = [](const cryostudio::Options& o, const char* what) {
+      return o.parseError.find(what) != std::string::npos;
+    };
+    const char* const kTime = "2026-01-01T00:00:00Z";
+    const cryostudio::Options none = parse({"cryostudio", "--run-plate"});
+    check(none.parseError.empty() && none.exportDir.empty() && none.exportTime.empty(),
+          "export flags are absent by default");
+    for (const char* run : {"--run-plate", "--run-plate-loop", "--run-cycle"}) {
+      const cryostudio::Options o =
+          parse({"cryostudio", run, "--export-dir", "out", "--export-time", kTime});
+      check(o.parseError.empty() && o.exportDir == "out" && o.exportTime == kTime,
+            "--export-dir and --export-time parse beside each run flag");
+    }
+    const cryostudio::Options dirOnly = parse({"cryostudio", "--run-cycle", "--export-dir", "d"});
+    check(dirOnly.parseError.empty() && dirOnly.exportDir == "d" && dirOnly.exportTime.empty(),
+          "--export-dir alone is accepted with a run flag (wall-clock time)");
+    const cryostudio::Options order =
+        parse({"cryostudio", "--export-dir", "d", "--export-time", kTime, "--run-cycle"});
+    check(order.parseError.empty() && order.exportDir == "d" && order.runCycle,
+          "export flags before the run flag parse (flag order does not matter)");
+
+    const cryostudio::Options noRun = parse({"cryostudio", "--export-dir", "d"});
+    check(has(noRun, "--run-plate"), "--export-dir without a run flag is rejected");
+    const cryostudio::Options noRunTime =
+        parse({"cryostudio", "--export-dir", "d", "--export-time", kTime});
+    check(has(noRunTime, "--run-plate"), "--export-time without a run flag is rejected");
+    const cryostudio::Options noDir = parse({"cryostudio", "--run-plate", "--export-time", kTime});
+    check(has(noDir, "--export-time requires --export-dir"),
+          "--export-time without --export-dir is rejected");
+
+    const cryostudio::Options noDirOperand = parse({"cryostudio", "--run-plate", "--export-dir"});
+    check(has(noDirOperand, "--export-dir: expected"), "--export-dir requires an operand");
+    const cryostudio::Options flagAsDir =
+        parse({"cryostudio", "--run-plate", "--export-dir", "--export-time", kTime});
+    check(has(flagAsDir, "--export-dir: expected"),
+          "--export-dir rejects an operand that starts with --");
+    const cryostudio::Options flagAsTime =
+        parse({"cryostudio", "--run-plate", "--export-dir", "d", "--export-time", "--run-cycle"});
+    check(has(flagAsTime, "--export-time: expected"),
+          "--export-time rejects an operand that starts with --");
+    const cryostudio::Options emptyDir = parse({"cryostudio", "--run-plate", "--export-dir", ""});
+    check(has(emptyDir, "--export-dir: expected"), "--export-dir rejects an empty operand");
+    const cryostudio::Options noTimeOperand =
+        parse({"cryostudio", "--run-plate", "--export-dir", "d", "--export-time"});
+    check(has(noTimeOperand, "--export-time: expected"), "--export-time requires an operand");
+    const cryostudio::Options emptyTime =
+        parse({"cryostudio", "--run-plate", "--export-dir", "d", "--export-time", ""});
+    check(has(emptyTime, "--export-time: expected"), "--export-time rejects an empty operand");
+
+    for (const char* bad :
+         {"2026-01-01", "2026-01-01T00:00:00", "2026-01-01 00:00:00Z", "2026-01-01T00:00:00z",
+          "2026-01-01T00:00:00+00:00", "2026-1-1T00:00:00Z", "2026-13-01T00:00:00Z",
+          "2026-00-01T00:00:00Z", "2026-01-00T00:00:00Z", "2026-01-32T00:00:00Z",
+          "2026-01-01T24:00:00Z", "2026-01-01T00:60:00Z", "2026-01-01T00:00:60Z",
+          "2026/01/01T00:00:00Z", "2026-01-01T00:00:00Zx", " 2026-01-01T00:00:00Z",
+          "+026-01-01T00:00:00Z", "2026-01-01T0a:00:00Z", "not-a-time"}) {
+      const cryostudio::Options o =
+          parse({"cryostudio", "--run-plate", "--export-dir", "d", "--export-time", bad});
+      check(has(o, "--export-time: expected") && !has(o, "--run-plate"),
+            "--export-time rejects a malformed time, naming the flag");
+    }
+    for (const char* good : {"1970-01-01T00:00:00Z", "2026-12-31T23:59:59Z",
+                             "2026-02-31T12:30:45Z"}) {  // no calendar check
+      const cryostudio::Options o =
+          parse({"cryostudio", "--run-cycle", "--export-dir", "d", "--export-time", good});
+      check(o.parseError.empty() && o.exportTime == good, "--export-time accepts the exact form");
+    }
+  }
+
+  {
     const auto surface = parse({"cryostudio", "--surface-smoke"});
     const auto benchmark = parse({"cryostudio", "--plate-preview-benchmark"});
     check(surface.surfaceSmoke && !surface.previewBenchmark, "surface smoke flag parses independently");
