@@ -12,6 +12,7 @@
 // already does). Since E18 2F.6 a consumer also links ui/platelab/results_panel_model.cpp (and the
 // plate_panel_model.cpp it needs, with cryo_plate and libs/plate/src): an Evaporator Apply refusal
 // is presented through presentPlateApplyStatus.
+// Since E18 2F.8 a consumer also links ui/platelab/number_field_model.cpp: loopFieldShownText formats with formatNumberFieldValue.
 //
 // E18 2F.2 (spec 2F, "Panel model"): the chiller-loop toggle, the loop's own coolant options and
 // label, the Fluid / Pump / Lines / Chiller section views, the Apply button view and their

@@ -1,9 +1,9 @@
 # E15 Secondary Coolant Loop — status record
 
-Kickoff: `docs/PLAN-E15-kickoff.md` (PROPOSED 2026-10-30; owner answered Q1–Q3 on 2026-10-30
+Kickoff: `docs/PLAN-E15-kickoff.md` (proposed 2026-10-30, ADOPTED as recorded 2026-11-24 in the
+PLAN-v2 amendment "E15 adopted; M5 built by E18 2F"; owner answered Q1–Q3 on 2026-10-30
 (trailing field; constants + slopes; fixed-flow pump first); Q4 (fluid library) and Q5 (sink
-order) take the recommendations unless the owner says otherwise; adoption pending the merge of
-the M0 PR). Planning branch `plan/e15-coolant-loop`, based on the E14 completion
+order) took the recommendations; the M0 to M4 stack is on `main`). Planning branch `plan/e15-coolant-loop`, based on the E14 completion
 head `37bce19` (draft PR #74). M0 to M4 have landed as stacked draft PRs #76–#80 (see the rows below; the swarm-review dispositions close the record). M5 was built on 2026-11-24 by E18 spec 2F, steps 2F.1 to 2F.6, on the E17/E18 integration branch; its web note (2F.7) is on hold and its walkthrough has not been run (see the M5 rows). Every row carries
 command-verified evidence (a number read from a run on the gating box, a ctest name with
 its pass line, a `cmp`/SHA result), never a lane report copied in.
