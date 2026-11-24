@@ -84,6 +84,8 @@ std::vector<std::string> knownEngineVersions();
 /// lastCompletedResult compares the same way. Loop and loop-station exports keep the revision
 /// rule (plateLoopResultCurrent()) and transient exports the QW-3 stale expression: there is no
 /// loop or transient current-state hash.
+/// It does not read result.ok: the caller stamps only ok results (spec 1C disables the export of
+/// an ok=false result), as the revision rules it replaces required ok.
 bool fingerprintInputsCurrent(const std::optional<std::string>& resultFingerprint,
                               const std::optional<std::string>& currentFingerprint);
 

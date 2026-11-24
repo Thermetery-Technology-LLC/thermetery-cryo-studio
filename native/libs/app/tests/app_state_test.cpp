@@ -3516,8 +3516,11 @@ void beginRunPlateCoupledRouting() {
 
 std::string jsonDump(const nlohmann::json& j) { return j.dump(); }
 
-/// Every PlateSimInput field compared on its own: doubles bit for bit, structs through their
-/// cryo_core JSON adapters, the rest member by member.
+/// Every PlateSimInput field compared on its own, down to every nested member: doubles bit for
+/// bit, structs through their cryo_core JSON adapters where one exists (DiscretizationSpec,
+/// PlateMaterial, LoadMap, ChannelFlowSpec, IhsBlockSpec, PortRegion), the rest member by member
+/// (FloodedPoolSpec with its chargeInverse and jet, BathSpec, SolveForSpec, SourceBodySpec with
+/// its regions, InterfaceSpec, warmStart->T element by element, sourceBodyComponents).
 void expectSameRunInput(const PlateSimInput& a, const PlateSimInput& b, const std::string& what) {
   const auto same = [&](bool equal, const char* field) {
     check(equal, what + ": input." + field + " matches the request");
@@ -3551,6 +3554,18 @@ void expectSameRunInput(const PlateSimInput& a, const PlateSimInput& b, const st
            "flooded.chargeInverse");
     }
     same(a.flooded->jet.has_value() == b.flooded->jet.has_value(), "flooded.jet presence");
+    if (a.flooded->jet && b.flooded->jet) {
+      const FloodedJetSpec& ja = *a.flooded->jet;
+      const FloodedJetSpec& jb = *b.flooded->jet;
+      same(ja.jets == jb.jets && bits(ja.nozzleDiameter, jb.nozzleDiameter) &&
+               optDouble(ja.nozzleVelocity, jb.nozzleVelocity) &&
+               optDouble(ja.volumetricFlow, jb.volumetricFlow) && ja.fromCycle == jb.fromCycle &&
+               optDouble(ja.circulationRatio, jb.circulationRatio) && bits(ja.pitch, jb.pitch) &&
+               bits(ja.standoff, jb.standoff) && bits(ja.target.x, jb.target.x) &&
+               bits(ja.target.y, jb.target.y) && bits(ja.target.w, jb.target.w) &&
+               bits(ja.target.d, jb.target.d) && optDouble(ja.chfMultiplier, jb.chfMultiplier),
+           "flooded.jet");
+    }
   }
   same(jsonDump(a.load) == jsonDump(b.load), "load");
   same(optDouble(a.hAmbient, b.hAmbient), "hAmbient");
@@ -3562,9 +3577,16 @@ void expectSameRunInput(const PlateSimInput& a, const PlateSimInput& b, const st
   same(a.channels.has_value() == b.channels.has_value() &&
            (!a.channels || jsonDump(*a.channels) == jsonDump(*b.channels)),
        "channels");
-  same(a.bath.has_value() == b.bath.has_value() &&
-           (!a.bath || (a.bath->family == b.bath->family && a.bath->fluid == b.bath->fluid)),
-       "bath");
+  same(a.bath.has_value() == b.bath.has_value(), "bath presence");
+  if (a.bath && b.bath) {
+    same(a.bath->family == b.bath->family && a.bath->fluid == b.bath->fluid &&
+             a.bath->loop == b.bath->loop && optDouble(a.bath->pressure, b.bath->pressure) &&
+             optDouble(a.bath->bathTemp, b.bath->bathTemp) &&
+             optDouble(a.bath->poured.volumeM3, b.bath->poured.volumeM3) &&
+             optDouble(a.bath->poured.massKg, b.bath->poured.massKg) &&
+             jsonDump(a.bath->seal) == jsonDump(b.bath->seal),
+         "bath");
+  }
   same(a.solveFor.has_value() == b.solveFor.has_value() &&
            (!a.solveFor || (a.solveFor->label == b.solveFor->label &&
                             bits(a.solveFor->maxJunctionTemp, b.solveFor->maxJunctionTemp))),
@@ -3574,18 +3596,38 @@ void expectSameRunInput(const PlateSimInput& a, const PlateSimInput& b, const st
        "ihsBlock");
   bool bodies = a.sourceBodies.size() == b.sourceBodies.size();
   for (std::size_t i = 0; bodies && i < a.sourceBodies.size(); ++i) {
-    bodies = a.sourceBodies[i].id == b.sourceBodies[i].id &&
-             bits(a.sourceBodies[i].power, b.sourceBodies[i].power) &&
-             a.sourceBodies[i].regions.size() == b.sourceBodies[i].regions.size();
+    const SourceBodySpec& ba = a.sourceBodies[i];
+    const SourceBodySpec& bb = b.sourceBodies[i];
+    bodies = ba.id == bb.id && bits(ba.x, bb.x) && bits(ba.y, bb.y) && bits(ba.w, bb.w) &&
+             bits(ba.d, bb.d) && bits(ba.h, bb.h) && bits(ba.power, bb.power) &&
+             ba.material.has_value() == bb.material.has_value() &&
+             (!ba.material || jsonDump(*ba.material) == jsonDump(*bb.material)) &&
+             ba.component == bb.component && ba.regions.size() == bb.regions.size();
+    for (std::size_t r = 0; bodies && r < ba.regions.size(); ++r) {
+      const HeatRegionSpec& ra = ba.regions[r];
+      const HeatRegionSpec& rb = bb.regions[r];
+      bodies = ra.id == rb.id && bits(ra.x, rb.x) && bits(ra.y, rb.y) && bits(ra.z, rb.z) &&
+               bits(ra.w, rb.w) && bits(ra.d, rb.d) && bits(ra.h, rb.h) &&
+               bits(ra.power, rb.power);
+    }
   }
   same(bodies, "sourceBodies");
   bool interfaces = a.interfaces.size() == b.interfaces.size();
   for (std::size_t i = 0; interfaces && i < a.interfaces.size(); ++i) {
     interfaces = a.interfaces[i].a == b.interfaces[i].a && a.interfaces[i].b == b.interfaces[i].b &&
-                 bits(a.interfaces[i].resistance, b.interfaces[i].resistance);
+                 bits(a.interfaces[i].resistance, b.interfaces[i].resistance) &&
+                 optDouble(a.interfaces[i].timThicknessMm, b.interfaces[i].timThicknessMm) &&
+                 optDouble(a.interfaces[i].timK, b.interfaces[i].timK);
   }
   same(interfaces, "interfaces");
   same(a.warmStart.has_value() == b.warmStart.has_value(), "warmStart presence");
+  if (a.warmStart && b.warmStart) {
+    bool field = a.warmStart->T.size() == b.warmStart->T.size();
+    for (std::size_t i = 0; field && i < a.warmStart->T.size(); ++i) {
+      field = bits(a.warmStart->T[i], b.warmStart->T[i]);
+    }
+    same(field, "warmStart.T");
+  }
   bool components = a.sourceBodyComponents.size() == b.sourceBodyComponents.size();
   for (std::size_t i = 0; components && i < a.sourceBodyComponents.size(); ++i) {
     components = a.sourceBodyComponents[i].has_value() == b.sourceBodyComponents[i].has_value() &&
