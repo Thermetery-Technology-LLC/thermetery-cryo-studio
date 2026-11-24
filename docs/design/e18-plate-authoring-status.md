@@ -63,7 +63,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.1 | ε · RunRecord module | [O] | MERGED (PR #116) | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
 | 2E.2 | ε · Fingerprints | [O] | MERGED (PR #131) | 2026-11-24 (Linux, code `4c148fc`): const `AppState::plateRunInputs()` and `cycleRunInputs()` (new `PlateRunInputs`), with `beginRunPlate` and `beginRunCycle` built from them; `run_fingerprint` (current plate and cycle hashes over 1C's `submissionFingerprint`, a revision-pair cache, `engineUpdated`, `currentRunStatus`); `fingerprintInputsCurrent` in export_stamp; the sweep snapshot reads `plateRunInputs()` and its coolant-rule copy is gone. Test 3 passes in `app::app_state`, test 4 in the new `cryostudio::run_fingerprint` (89 checks; the three fixtures' current hashes equal the ledger's), the inputs_current cases in `cryostudio::export_stamp`; `cryostudio::sweep_runner` passes unedited; three negative controls fail the three tests. Native battery 261/261 on `4c148fc`; wincross PASSED. E18-F1 row added. The window export handlers (1C.5) do not exist yet, so nothing in the app calls the new rule. Review round 1 (`886d4cc`): test 3 compares every nested run-input member; the ok-only caller of `fingerprintInputsCurrent` is stated; battery 261/261 and wincross PASSED on `886d4cc`. See the evidence log. |
 | 2E.2b | ε · Exports read the fingerprint rule ([F] ruling 38) | [O] | IN REVIEW | 2026-11-24 (Linux, code `376204f`): `exportStampFor` stamps cycle and plain plate exports by `fingerprintInputsCurrent` against `currentCycleFingerprint` / `currentPlateFingerprint` (undo back to the run's inputs reads true again; no ledger entry reads false); loop station keeps `plateLoopResultCurrent()`; E17 ruling 39 loop tooltip; `cryostudio::export_tables` pins it; native gate 263/263, wincross PASSED. |
-| 2E.3 | ε · Recording and persistence (2E-a) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.3 | ε · Recording and persistence (2E-a) | [O] | IN REVIEW | 2026-11-24 (Linux, `707ef1b`): `effects.recordedRuns` built from the ledger entry (accepted plate by `finishRunPlate`'s bool; plate and cycle failures and cycle results by pointer change; settled sweep points), new `run_history_session.{hpp,cpp}` registered on 1A's three hooks and adopted after startup staging, and [F] ruling 32's reading rules in `readRunHistoryFile` (0-byte file is no history; orphan version-1 baseline dropped). Test 6 recording cases pass in `cryostudio::window_async_controller`, test 7 passes in `cryostudio::run_history_session` apart from its autosave case (1A.4 not built; not executed); 13 negative controls fail them. Native battery 264/264 and wincross PASSED on `707ef1b`. See the evidence log. |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
 | 2E.5 | ε · SweepRunner (2E-b) | [O] | MERGED (PR #122) | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
@@ -5805,3 +5805,125 @@ loop station. (iii) A failed station's stamp now carries its station name.
 **Not verified here.** The Windows run of the menu (only the cross-compile ran); that a window
 export after an undo shows `inputs_current: true` end to end (checked through `exportStampFor` and
 2E.2's ledger test, not through the window).
+
+### 2E.3 — 2026-11-24
+
+Branch `agent/e18/2e.3-recording-persistence` on this Linux aarch64 machine, created from
+`agent/e18/2e.2b-export-fingerprint-rule` (which contains the integration branch at `13b9df1`).
+Code commit `707ef1b`; this evidence entry is the last, docs-only commit. No pull request: the
+orchestrator opens it after review. An earlier agent on this step stopped before writing anything;
+this build started clean.
+
+**Files.** Spec 2E's change-table rows for step 3:
+`native/apps/cryostudio/run_history_session.{hpp,cpp}` (add),
+`native/apps/cryostudio/tests/run_history_session_test.cpp` (add, acceptance test 7),
+`native/apps/cryostudio/window_async_controller.{hpp,cpp}` (the `effects.recordedRuns` half and
+pointer-based acceptance), `native/apps/cryostudio/tests/window_async_controller_test.cpp` (the
+recording cases of test 6, as new functions `recordingCases` and `recordingCycleSweepPoint`; no
+existing check edited), `native/apps/cryostudio/window_app.cpp` (ShellState history, hook
+registration, adoption after startup staging, appending each frame's records),
+`native/apps/cryostudio/CMakeLists.txt` (`run_history_session.cpp` in the app and the new
+`cryostudio::run_history_session` test, labels `cpu;app`) and `native/apps/cryostudio/README.md`
+(the run-history and sidecar paragraph that 2E.7 left to this step). Outside step 3's rows, for
+[F] ruling 32 as the task brief scopes it: `native/libs/app/src/run_record.cpp` and one comment in
+`native/libs/app/include/cryo/app/run_record.hpp` (2E.1's files, see "Differences"). No [F]-owned
+header changed, so no E18-F1 row. No engine byte moved; no golden changed.
+
+**Recording (`WindowAsyncController::advance`).** Each record is built from the token's ledger
+entry: `inputFp` is the entry's fingerprint and `engineStamp` is 1C's `engineStamp(result)`.
+
+- Plate: an accepted completion (`finishRunPlate` returns true) gives `recordFromPlate` over the
+  published `plate.result`. A completion with no result and a plate token-missing event go through
+  `failRunPlate`; a record is emitted only when `plate.result` changed (the failure was published).
+- Cycle: a completion whose `cycleResult` pointer changed gives `recordFromCycle`; a failure (no
+  result, or token missing) is recorded only when `failRunCycle` changed `cycleResult`.
+- Sweep points: every index in `effects.sweepPointsSettled` (from `advance` and from `beginSweep`)
+  gives `sweepPointRecord(sweep, k, {}, "sweep-<n>")`, n counting this controller's sweeps. A
+  point lost to a token-missing event is an error row carrying its admission fingerprint; a cycle
+  point whose patched graph does not compile is an error row with no fingerprint.
+- Nothing for an obsolete or cancelled completion, a loop-of-plates run (D-E18-7), or a run whose
+  token has no ledger entry of its kind (a record could not be validated by hash).
+- `id`, `label`, `createdUtc` and `backend` are left empty. The shell fills `backend` for plate
+  rows from the session's engine preference and passes the records with `utcNowText()` to
+  `RunHistorySession::append`, which assigns ids, makes `sweepId` unique per session and persists.
+
+**Session (`RunHistorySession`, names chosen here).** `adopt(path)` reads `<path>.cryoruns`
+(nullopt clears: New, demo, an Untitled Recover); `append(records, createdUtc)` assigns
+`<prefix>-<n>` ids (prefix `runRecordIdPrefix(utc, nonce)` = compact UTC plus 8 hex digits from
+`std::random_device`, set once per window session), caps the in-memory history at 500 and
+persists; `pin`, `unpin`, `rename`, `remove` persist (for 2E.4); `persist()` writes through 2E.1's
+`writeRunHistoryFile` and adopts the merged result; `savedTo(path)` follows Save and Save As.
+Edits (removed ids, an unpinned baseline) are passed only to the sidecar the history adopted, so a
+sidecar it never adopted is merged whole. Hook handlers: `beforeDocumentReplace` calls the shell's
+sweep cancel (`cancelSweep` plus `SolverThread::requestPlateCancel` for a plate point),
+`afterDocumentReplaced` adopts `event.newPath`, `afterDocumentSaved` calls `savedTo`.
+`registerRunHistoryHooks(session, history, cancelSweep)` is called right after the shell's own
+hooks; `adopt(staged.activeDocumentPath)` runs right after `stageWindowStartup`.
+
+**[F] ruling 32, reading and session state.** `readRunHistoryFile` reads a 0-byte file as `Ok`
+with an empty history, so the next write replaces it; the strict version-1 parser drops a
+`baselineId` that names no record. The session keeps `fileState()` and `sidecarBlocked()` for an
+Unreadable, TooLarge or Newer file, including one that became so after adoption (a failed write
+re-reads the file to learn its state), and `statusLine()` reads `<reader's error>. Runs recorded
+now are not saved; move or delete <sidecar path> to save run history again.` Such a file is never
+written; the rows stay in memory and are saved once the file is gone. 2E.4 draws the line.
+
+**Staged results.** A staged `--demo-run` or `--plate-demo` run is admitted through
+`beginCycleRun` / `beginPlateRun` inside `advance()`, so it has a ledger entry, its completion
+emits exactly one record, and its published result has a published fingerprint equal to the
+record's `inputFp` (checked for DemoPlate in `recordingCases`). With 2E.2b, its export therefore
+stamps `inputs_current` by the fingerprint rule. `--open` staging publishes no result. Its record
+lives in memory only: both staged-run sources are Untitled designs.
+
+**Commands and output relied on.**
+
+```
+cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+ninja -C native/build/dev-linux-gcc -j 8
+ctest --test-dir native/build/dev-linux-gcc -R 'run_history_session|window_async_controller|run_record'
+  100% tests passed, 0 tests failed out of 3
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native     (on 707ef1b)
+  native build OK
+  100% tests passed, 0 tests failed out of 264
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-113110.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6        (on 707ef1b)
+  wincross compile check PASSED
+```
+
+Window smoke on `707ef1b` (DISPLAY :1): `cryostudio --open <copy of plate-e0-sample-200w> --frames
+20 --state-dir <tmp>` exits 0 and writes no `.cryoruns`; with a sidecar present its SHA-256 is the
+same before and after (`465e5af1…`), so adoption never writes. `--plate-demo <copy> --frames 300`
+prints `plate-demo: Run fired` and `shutdown clean` and writes no sidecar (Untitled).
+
+**Negative controls** (each mutation built, the named test failed, the file restored): 0-byte rule
+off; orphan-baseline drop off; accepted plate not recorded; settled sweep points not recorded
+(both tests fail); plate failure recorded without the pointer check (the obsolete failure case);
+cycle failure recorded without the pointer check; cycle result recorded without the pointer check;
+plate `inputFp` not taken from the ledger; `beforeDocumentReplace` not cancelling the sweep; edits
+not passed to the adopted sidecar (a deleted record comes back); the save hook off; `adopt` not
+clearing the history; a write attempt not learning a blocked state.
+
+**Test 7, autosave case: not built and not executed.** The spec's last action, "run 1A's
+autosave writer", and its check "Autosave creates no `*.cryoruns` file" need 1A.4, which is
+reserved for the owner's Windows machine and not built. No stand-in writer was written. Whichever
+of 1A.4 and 2E.3 merges second adds that case to `run_history_session_test.cpp` (consequence 1
+under "Execution environment and gates of record" in the E18 kickoff). The rest of test 7 passes.
+
+**Differences from the spec and the task text.**
+
+1. `run_record.cpp` (2E.1's file) carries the two reading rules of [F] ruling 32. Building them in
+   the session alone would have needed a second sidecar writer, because `writeRunHistoryFile`
+   refuses a 0-byte file as Unreadable. Their checks are in `run_history_session_test.cpp`;
+   `run_record_test.cpp` is unchanged.
+2. Sweep points are recorded (spec test 6, "including each sweep point"; ruling 32: they count
+   against the cap), as error rows when lost or not compiled.
+3. Solve-for and coupled plate runs started from Plate Lab's Run are recorded like any plate run
+   (they go through `beginPlateRun` and carry their own fingerprint); the spec puts recording them
+   out of scope without saying they must be skipped. Loop-of-plates runs are not recorded.
+4. Record ids, the per-session prefix and the sweep-id rewrite are this step's choices; the spec
+   names no id format.
+
+**Not verified here.** A real Plate Lab Run writing a sidecar row in the window (no GUI
+interaction here; the record path is covered by the controller test and the shell's append is
+three lines); the Windows side (cross-compiled only); test 7's autosave case (above); the
+engineer walkthrough (test 10, needs 2E.4's panel).
