@@ -891,21 +891,41 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
 
   // Authoring controls must precede the available-height measurement below.
   const bool authoringAvailable = !geometry.station && (mode == 2 || mode == 3 || mode == 4) &&
-                                  (deps.placeLoad || deps.placeRegion);
+                                  (deps.placeLoad || deps.placeRegion || deps.placePort);
+  // E18 2B: a port tool left armed after channels went off (placePort unset) or the generator
+  // lock engaged disarms, like Escape.
+  const bool portToolsEnabled = deps.placePort && geometry.channelsAuthorable;
+  if (portEndForTool(state.editor.tool) && !portToolsEnabled)
+    selectPlacementTool(state.editor, PlacementTool::Orbit);
   if (authoringAvailable) {
     auto& editor = state.editor;
-    for (const auto tool : {PlacementTool::Orbit, PlacementTool::Region, PlacementTool::Load}) {
+    for (const auto tool : {PlacementTool::Orbit, PlacementTool::Region, PlacementTool::Load,
+                            PlacementTool::Inlet, PlacementTool::Outlet}) {
+      const bool portTool = portEndForTool(tool).has_value();
+      if (portTool && !deps.placePort) continue;
       if (tool != PlacementTool::Orbit) ImGui::SameLine();
       const char* label = tool == PlacementTool::Orbit ? "Select / orbit" :
-                          tool == PlacementTool::Region ? "Place region" : "Place load";
+                          tool == PlacementTool::Region ? "Place region" :
+                          tool == PlacementTool::Load ? "Place load" :
+                          tool == PlacementTool::Inlet ? "Place inlet" : "Place outlet";
+      const bool locked = portTool && !geometry.channelsAuthorable;
+      if (locked) ImGui::BeginDisabled();
       if (ImGui::RadioButton(label, editor.tool == tool)) {
         selectPlacementTool(editor, tool);
         cancelViewportEditDrag(state.directEdit);
       }
+      if (locked) {
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+          ImGui::SetTooltip("%s", kPortGeneratorLockTooltip);
+      }
     }
     if (editor.tool != PlacementTool::Orbit) {
-      ImGui::SetNextItemWidth(92.0f * uiScale());
-      ImGui::InputDouble("W##placement", &editor.power, 0, 0, "%.1f");
+      // Port tools reuse the shared footprint and hide the W field (a port carries no power).
+      if (!portEndForTool(editor.tool)) {
+        ImGui::SetNextItemWidth(92.0f * uiScale());
+        ImGui::InputDouble("W##placement", &editor.power, 0, 0, "%.1f");
+      }
       ImGui::SetNextItemWidth(92.0f * uiScale());
       ImGui::InputDouble("width mm", &editor.widthMm, 0, 0, "%.17g");
       ImGui::SetNextItemWidth(92.0f * uiScale());
@@ -1362,6 +1382,24 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
                                                                  : IM_COL32(255, 181, 64, 180),
               selected ? 2.5f * uiScale() : 1.0f);
         }
+        // E18 2B: each port as a 12-edge wireframe (inlet blue, outlet orange), plate-local
+        // ports offset by the bounds min, projected like the load quads above.
+        for (const auto& [port, colour] :
+             {std::pair{&geometry.inlet, IM_COL32(70, 150, 255, 255)},
+              std::pair{&geometry.outlet, IM_COL32(255, 150, 40, 255)}}) {
+          if (!*port) continue;
+          for (const auto& edge : portWireframeEdges(**port, (*geometry.bounds)[0])) {
+            const auto a = cryostudio::projectScreenPoint(*placementCamera, edge[0], renderWidth, renderHeight);
+            const auto b = cryostudio::projectScreenPoint(*placementCamera, edge[1], renderWidth, renderHeight);
+            if (!a.ok || !b.ok) continue;
+            imgDl->AddLine(
+                ImVec2(imagePosition.x + static_cast<float>(a.sx / renderWidth) * size.x,
+                       imagePosition.y + static_cast<float>(a.sy / renderHeight) * size.y),
+                ImVec2(imagePosition.x + static_cast<float>(b.sx / renderWidth) * size.x,
+                       imagePosition.y + static_cast<float>(b.sy / renderHeight) * size.y),
+                colour, 2.0f * uiScale());
+          }
+        }
         if(state.selectedBodyId) {
           const auto body=std::find_if(bodies.begin(),bodies.end(),[&](const auto& b){return b.id==*state.selectedBodyId;});
           if(body==bodies.end()) state.selectedBodyId.reset();
@@ -1398,10 +1436,18 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
               static_cast<double>(mouse.y - imagePosition.y) / size.y * renderHeight);
           const auto hit = pickCadSurfaces(cad.surfaces, ray.origin, ray.dir);
           const auto owner = cadPickOwner(cad, hit.surface, bodies);
+          const auto portEnd = portEndForTool(editor.tool);
           if (canvasHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             editor.message.clear();
-            if (const char* why = placementClickRefusal(editor.tool, hit, owner)) {
-              editor.message = why;
+            // Port presses refuse through portClickRefusal alone (port_placement_model).
+            const std::optional<std::string> why = portEnd
+                ? portClickRefusal(*portEnd, hit, owner, cad.ihsSurface)
+                : [&]() -> std::optional<std::string> {
+                    const char* reason = placementClickRefusal(editor.tool, hit, owner);
+                    return reason ? std::optional<std::string>(reason) : std::nullopt;
+                  }();
+            if (why) {
+              editor.message = *why;
             } else {
               editor.dragStart = hit;
               leftToolCapturedThisFrame = true;
@@ -1418,7 +1464,16 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
           }
           // Every decision between mouse-up and the store write lives in placementCommit
           // (region_editor_model, its own ctest); this only feeds it and dispatches the result.
-          if (editor.dragStart && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+          if (editor.dragStart && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && portEnd) {
+            // Port tools: every decision lives in portCommit (port_placement_model, its ctest).
+            const auto start = *editor.dragStart;
+            editor.dragStart.reset();
+            PortCommit commit = portCommit(editor, start, hit, owner, canvasHovered,
+                geometry.mesh, geometry.bounds, cad.ihsSurface, geometry.inlet, geometry.outlet,
+                static_cast<bool>(deps.placePort));
+            if (commit.place) deps.placePort(commit.end, commit.box);
+            editor.message = std::move(commit.message);
+          } else if (editor.dragStart && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
             const auto start = *editor.dragStart;
             editor.dragStart.reset();
             if (editor.tool == PlacementTool::Load && !deps.adaptiveAuthoring) ensurePlacementGrid();

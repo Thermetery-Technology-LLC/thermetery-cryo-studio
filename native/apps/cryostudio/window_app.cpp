@@ -848,6 +848,14 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
     regions.push_back(std::move(region));
     cryo::app::applyHeatRegions(st.app, bodyIndex, std::move(regions));
   };
+  // E18 2B: Place inlet / Place outlet, offered only with channels on in InternalChannels. A user
+  // mutator: applyPortPlacement marks the frame's document transaction (markUserEdit, E17 1B), so
+  // one pick is one undo step; a refused pick never reaches it.
+  if (cryostudio::ui::portToolsOffered(st.app.plate.channels.enabled, st.app.plate.wettedMode)) {
+    deps.placePort = [&st](cryostudio::ui::PortEnd end, cryo::PortBox box) {
+      cryostudio::ui::applyPortPlacement(st.app, end, box);
+    };
+  }
   deps.updateLoad = [&st](std::size_t index, cryo::HeatSourceRect load) {
     auto sources = st.app.plate.load.sources;
     if (index >= sources.size()) return;
@@ -950,6 +958,14 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
   geometry.resultInputRevision = st.app.plate.result && st.app.plate.result->ok ?
       st.app.plate.resultInputRevision : st.app.plate.lastCompletedInputRevision;
   if (st.app.plate.loopResult) geometry.station = std::to_string(st.app.plate.loopStationSelected);
+  // E18 2B: the ports drawn as wireframes, while the port tools are offered.
+  if (cryostudio::ui::portToolsOffered(st.app.plate.channels.enabled, st.app.plate.wettedMode)) {
+    geometry.inlet = st.app.plate.channels.inlet;
+    geometry.outlet = st.app.plate.channels.outlet;
+  }
+  // Generator lock (spec 2B): 2A passes plate.generator.has_value(); until then it is dormant.
+  const bool generatorActive = false;
+  geometry.channelsAuthorable = !generatorActive;
   return geometry;
 }
 

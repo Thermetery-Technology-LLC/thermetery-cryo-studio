@@ -17,6 +17,7 @@
 #include "cryo/types.hpp"  // TriangleMesh
 #include "ui/platelab/plate_viewport_model.hpp"
 #include "ui/platelab/cad_plan.hpp"
+#include "ui/platelab/port_placement_model.hpp"
 #include "surface_scene.hpp"
 
 namespace cryo {
@@ -55,6 +56,10 @@ struct PlateViewportDeps {
   std::string surfaceUnavailableReason;
   std::function<void(cryo::HeatSourceRect)> placeLoad;
   std::function<void(std::size_t, cryo::HeatRegionSpec)> placeRegion;
+  /// E18 2B: write a picked port (plate-local box) into that end; a user mutator, so it marks
+  /// the open transaction (applyPortPlacement). Set by the shell only while the port tools are
+  /// offered (portToolsOffered); unset hides Place inlet / Place outlet.
+  std::function<void(PortEnd, cryo::PortBox)> placePort;
   std::function<void(std::size_t, cryo::HeatSourceRect)> updateLoad;
   std::function<void(std::size_t, std::size_t, cryo::HeatRegionSpec)> updateRegion;
   std::function<void(std::size_t)> removeLoad;
