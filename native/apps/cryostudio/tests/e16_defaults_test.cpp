@@ -6,6 +6,8 @@
 #include <iostream>
 #include <cmath>
 #include <cstdlib>
+#include <sstream>
+#include <iomanip>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -13,6 +15,18 @@
 #include <windows.h>
 #include <psapi.h>
 #endif
+namespace {
+// 1D test 7: the Waterblock template's coolant temperature rise, mixed exit T minus the 300 K inlet
+// (the preset's chInletTemperature). Spec 1D's first band was 2.33 to 2.45 K; the hand check is
+// 200 / (0.020 * 4180.6) = 2.3920 K. The centre is the value measured on this machine, rounded to
+// four decimals. It is a PER-ENVIRONMENT pin (E18 [F] ruling 8): measured on Linux aarch64, GCC 13.3,
+// preset dev-linux-gcc, engine e7-sp-native-1.0.0, tree 49784c8, 2026-11-24, full precision
+// exitRiseK=2.3923367888969 (mixedExitT=302.392336788897 K, duty=199.99999999869 W). It awaits the
+// confirming run on the owner's Windows machine; if Windows differs by more than the band, the
+// owner decides what happens to it.
+constexpr double kWaterblockExitRiseK=2.3923;
+constexpr double kWaterblockExitBandK=0.02;
+}
 int main(int argc,char** argv) {
   const std::vector<std::string> presets=argc>1?std::vector<std::string>{argv[1]}:
       std::vector<std::string>{"ln2-pot","dry-ice-pot","waterblock","novec-immersion","water-vacuum-bath","thermetery-2hp-404a-14900k"};
@@ -64,6 +78,24 @@ int main(int argc,char** argv) {
           valid=valid&&std::isfinite(discrepancy)&&discrepancy<=1e-3&&result.energyBalance.relError<=1e-3;
           std::cout<<" channelConverged="<<result.channels->converged<<" outerIterations="<<result.channels->outerIterations<<
               " transferRel="<<discrepancy<<" energyRel="<<result.energyBalance.relError;
+          // 1D test 7: the numbers the user guides quote for the Waterblock template (default run only;
+          // a minimum-cell override is its own trial and pins nothing).
+          if(id=="waterblock"&&argc<=2) {
+            const double inletK=300.0;  // the preset's chInletTemperature
+            const bool hasExit=result.channels->mixedExitTemperature.has_value();
+            const double duty=result.channels->duty;
+            const double exitK=hasExit?*result.channels->mixedExitTemperature:std::nan("");
+            const double rise=exitK-inletK;
+            std::ostringstream pinned;pinned<<std::setprecision(15)<<" duty="<<duty<<" mixedExitT="<<exitK<<
+                " exitRiseK="<<rise<<" totalPower="<<result.totalPower;
+            std::cout<<pinned.str();
+            if(!hasExit){std::cerr<<id<<": mixedExitTemperature is absent\n";valid=false;}
+            if(!(std::abs(duty-200.0)<=0.4)){std::cerr<<id<<": duty "<<duty<<" W is not within 0.4 W of 200 W\n";valid=false;}
+            if(result.totalPower!=200.0){std::cerr<<id<<": totalPower "<<result.totalPower<<" W is not exactly 200 W\n";valid=false;}
+            if(!(std::abs(rise-kWaterblockExitRiseK)<=kWaterblockExitBandK)){
+              std::cerr<<id<<": exit rise "<<rise<<" K is outside "<<kWaterblockExitRiseK<<" +/- "<<kWaterblockExitBandK<<" K\n";valid=false;
+            }
+          }
         }
       }
       if(result.adaptive)std::cout<<" cells="<<result.adaptive->cells.size()<<" levels="<<result.adaptive->levels.size()<<
