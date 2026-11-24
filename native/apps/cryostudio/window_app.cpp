@@ -17,6 +17,7 @@
 #include "window_app.hpp"
 
 #include "cli_options.hpp"
+#include "build_info.hpp"  // E17 1D.2: the About release line
 #include "credits.hpp"
 #include "export_field_vtk.hpp"  // E17 1C.5: File > Export > Temperature field (temperatureFieldVtk)
 #include "export_stamp.hpp"  // E17 1C.2: the transient CSV stamp
@@ -26,6 +27,7 @@
 #include "field_texture.hpp"
 #include "solver_thread.hpp"
 #include "transient_cli.hpp"  // E9/α: shared app→engine transient lowering (CLI + shell, one def)
+#include "ui/help_links.hpp"  // E17 1D.2: Help items, targets, the About release line
 #include "ui/export_menu_model.hpp"  // E17 1C.5: File > Export items, enable rules, stamps
 #include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
 #include "ui/ui_scale.hpp"      // session UI scale (Windows display-scale mirror)
@@ -138,6 +140,12 @@ struct ShellState {
   cryostudio::ui::PlateViewportState plateViewport;
   cryostudio::ui::PlateViewportCache plateViewportCache;
   bool showCredits{false};                     // Help > About toggles the Credits window
+  // E17 1D.2: Help. A click touches no AppState field (no undo entry, no dirty flag).
+  std::string helpFallback;  // non-empty: the address no opener could open; the 'Open link' window shows it
+  std::string exeDir{cryostudio::executableDirectory()};  // where docs/ and RELEASE.json live
+  // The About line, cached at startup: build_info::releaseLine() plus the RELEASE.json name.
+  std::string releaseLine{cryostudio::ui::aboutReleaseLine(cryostudio::releaseLine(),
+                                                           cryostudio::ui::releaseName(exeDir))};
   void* hwnd{nullptr};                         // GLFW window HWND, for the native file dialogs
 
   // N5.2 chrome integration ------------------------------------------------------------------
@@ -668,6 +676,16 @@ const char* promptVerb(cryostudio::PendingAction action) {
     case cryostudio::PendingAction::Recover: return "recovering the autosave";
   }
   return "continuing";
+}
+
+// E17 1D.2: open a Help item. The local guide when it sits beside the exe, else its URL; a local
+// file the system cannot open (no .md association) is retried as its URL; if nothing opens, the
+// address goes to the 'Open link' window so the user can copy it.
+void openHelpLink(ShellState& st, const cryostudio::ui::HelpLink& link) {
+  const std::string target = cryostudio::ui::resolveHelpTarget(link, st.exeDir, cryostudio::fileExists);
+  if (cryostudio::openExternal(target)) return;
+  if (target != link.url && cryostudio::openExternal(link.url)) return;
+  st.helpFallback = link.url;
 }
 
 // The 'Save changes?' modal: Save, Don't Save, Cancel (Escape cancels). Cancel leaves the
@@ -2218,6 +2236,11 @@ void buildUi(ShellState& st) {
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
+      // E17 1D.2: guides and issue forms from the table, then About / Credits.
+      for (const cryostudio::ui::HelpLink& link : cryostudio::ui::helpLinks()) {
+        if (ImGui::MenuItem(link.label)) openHelpLink(st, link);
+      }
+      ImGui::Separator();
       ImGui::MenuItem("About / Credits", nullptr, &st.showCredits);
       ImGui::EndMenu();
     }
@@ -2314,6 +2337,10 @@ void buildUi(ShellState& st) {
     const float us = cryostudio::ui::uiScale();
     ImGui::SetNextWindowSize(ImVec2(560.0f * us, 420.0f * us), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("About / Credits", &st.showCredits)) {
+      // E17 1D.2: first line; the issue forms ask for it (ImGui text is not selectable, so a button).
+      ImGui::TextUnformatted(st.releaseLine.c_str());
+      ImGui::SameLine();
+      if (ImGui::Button("Copy release line")) ImGui::SetClipboardText(st.releaseLine.c_str());
       ImGui::TextUnformatted("Cryo Studio — a Thermetery engineering simulator.");
       ImGui::TextUnformatted("Bundled third-party components:");
       ImGui::Separator();
@@ -2336,6 +2363,21 @@ void buildUi(ShellState& st) {
       }
     }
     ImGui::End();
+  }
+  // E17 1D.2: the address no opener could open, selectable, with a Copy link button.
+  if (!st.helpFallback.empty()) {
+    const float us = cryostudio::ui::uiScale();
+    bool open = true;
+    ImGui::SetNextWindowSize(ImVec2(520.0f * us, 0.0f), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Open link", &open, ImGuiWindowFlags_NoCollapse)) {
+      ImGui::TextWrapped("Cryo Studio could not open this address. Copy it into a browser.");
+      std::string address = st.helpFallback;  // InputText wants a writable buffer; ReadOnly never writes
+      ImGui::SetNextItemWidth(-1.0f);
+      ImGui::InputText("##helpAddress", address.data(), address.size() + 1, ImGuiInputTextFlags_ReadOnly);
+      if (ImGui::Button("Copy link")) ImGui::SetClipboardText(st.helpFallback.c_str());
+    }
+    ImGui::End();
+    if (!open) st.helpFallback.clear();
   }
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
     (void)commitDocumentEditFlushed(st);

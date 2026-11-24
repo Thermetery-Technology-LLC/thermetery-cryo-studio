@@ -3,6 +3,116 @@
 // ============================================================================================
 #include "win32_dialog.hpp"
 
+#include <cstddef>
+#include <vector>
+
+// ---- E17 1D.2: the pure decision of what openExternal may open (both platforms) ----------------
+namespace cryostudio {
+namespace {
+
+bool iequalsPrefix(const std::string& s, const char* prefix) {
+  std::size_t i = 0;
+  for (; prefix[i] != '\0'; ++i) {
+    if (i >= s.size()) return false;
+    char a = s[i], b = prefix[i];
+    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+    if (a != b) return false;
+  }
+  return true;
+}
+
+bool isUrlByte(unsigned char c) {
+  if (c <= 0x20 || c >= 0x7F) return false;  // controls, space, DEL and every non-ASCII byte
+  switch (c) {
+    case '"': case '\'': case '`': case '\\': case '<': case '>': case '^': case '|': case '{': case '}':
+      return false;
+    default:
+      return true;
+  }
+}
+
+#ifdef _WIN32
+constexpr bool kWindowsPaths = true;
+#else
+constexpr bool kWindowsPaths = false;
+#endif
+
+bool isAbsolutePath(const std::string& p) {
+  if (p.empty()) return false;
+  if (p[0] == '/') return true;
+  if (!kWindowsPaths) return false;
+  if (p[0] == '\\') return true;
+  const bool drive = p.size() >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) &&
+                     p[1] == ':' && (p[2] == '\\' || p[2] == '/');
+  return drive;
+}
+
+// Path components without empty and "." parts. Backslash separates only on Windows; on Linux it is
+// an ordinary file name byte.
+std::vector<std::string> pathParts(const std::string& p) {
+  std::vector<std::string> parts;
+  std::string cur;
+  auto flush = [&] {
+    if (!cur.empty() && cur != ".") parts.push_back(cur);
+    cur.clear();
+  };
+  for (char c : p) {
+    if (c == '/' || (kWindowsPaths && c == '\\')) flush();
+    else cur.push_back(c);
+  }
+  flush();
+  return parts;
+}
+
+bool sameName(const std::string& a, const std::string& b) {
+  if (!kWindowsPaths) return a == b;
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    char x = a[i], y = b[i];
+    if (x >= 'A' && x <= 'Z') x = static_cast<char>(x - 'A' + 'a');
+    if (y >= 'A' && y <= 'Z') y = static_cast<char>(y - 'A' + 'a');
+    if (x != y) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+std::optional<OpenPlan> planOpenExternal(const std::string& target, const std::string& exeDir,
+                                         const std::function<bool(const std::string&)>& exists) {
+  if (target.empty()) return std::nullopt;
+  for (unsigned char c : target) {
+    if (c < 0x20 || c == 0x7F) return std::nullopt;  // newline, NUL, escape ...
+  }
+  const bool http = iequalsPrefix(target, "http://");
+  const bool https = iequalsPrefix(target, "https://");
+  if (http || https) {
+    if (target.size() <= (https ? 8u : 7u)) return std::nullopt;  // no host
+    for (unsigned char c : target) {
+      if (!isUrlByte(c)) return std::nullopt;
+    }
+    return OpenPlan{OpenPlan::Kind::Url, target};
+  }
+  // Not a web URL: only an existing file strictly below the executable's directory.
+  if (exeDir.empty() || !isAbsolutePath(target) || !isAbsolutePath(exeDir) || !exists) return std::nullopt;
+  const std::vector<std::string> base = pathParts(exeDir);
+  const std::vector<std::string> parts = pathParts(target);
+  for (const std::string& part : parts) {
+    if (part == "..") return std::nullopt;
+  }
+  for (const std::string& part : base) {
+    if (part == "..") return std::nullopt;
+  }
+  if (parts.size() <= base.size()) return std::nullopt;
+  for (std::size_t i = 0; i < base.size(); ++i) {
+    if (!sameName(parts[i], base[i])) return std::nullopt;
+  }
+  if (!exists(target)) return std::nullopt;
+  return OpenPlan{OpenPlan::Kind::File, target};
+}
+
+}  // namespace cryostudio
+
 #ifdef _WIN32
 
 #include <windows.h>
@@ -110,6 +220,48 @@ std::optional<std::string> saveDesignDialog(void* owner, const std::string& defa
   return saveFileDialog(owner, defaultName, kDesignFilters, "json");
 }
 
+// ---- E17 1D.2 (Windows): the exe directory and the shell opener --------------------------------
+
+bool fileExists(const std::string& utf8Path) {
+  const std::wstring w = toWide(utf8Path);
+  if (w.empty()) return false;
+  const DWORD attrs = GetFileAttributesW(w.c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+std::string executableDirectory() {
+  std::wstring buf(1024, L'\0');
+  for (;;) {
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0) return {};
+    if (n < buf.size()) {
+      buf.resize(n);
+      break;
+    }
+    if (buf.size() >= 32768) return {};
+    buf.resize(buf.size() * 2);  // truncated: grow and ask again
+  }
+  const std::size_t cut = buf.find_last_of(L"\\/");
+  if (cut == std::wstring::npos || cut == 0) return {};
+  buf.resize(cut);
+  return toUtf8(buf.c_str());
+}
+
+bool openExternal(const std::string& target) {
+  const auto plan = planOpenExternal(target, executableDirectory(), fileExists);
+  if (!plan) return false;
+  const std::wstring wide = toWide(plan->target);
+  if (wide.empty()) return false;
+  // COM per call on the UI thread, as runDialog does (ShellExecute may need an apartment for
+  // shell extensions); RPC_E_CHANGED_MODE is tolerated and COM is released only if this call
+  // initialised it. The target is the one lpFile string; no parameters, no shell command line.
+  const HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+  const bool didInit = SUCCEEDED(hrInit);
+  const HINSTANCE r = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if (didInit) CoUninitialize();
+  return reinterpret_cast<INT_PTR>(r) > 32;
+}
+
 }  // namespace cryostudio
 
 #else  // !_WIN32
@@ -119,8 +271,13 @@ std::optional<std::string> saveDesignDialog(void* owner, const std::string& defa
 // line). `owner` is unused: the GTK dialog is its own top-level window. A missing zenity, a user
 // cancel, or empty output all map to nullopt, matching the Win32 "cancelled/failed" contract.
 
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <chrono>
+#include <thread>
 
 namespace cryostudio {
 namespace {
@@ -206,6 +363,78 @@ std::optional<std::string> saveDesignDialog(void* owner, const std::string& defa
       {"All files", "*.*"},
   };
   return saveFileDialog(owner, defaultName, kDesignFilters, "json");
+}
+
+// ---- E17 1D.2 (Linux): the exe directory and xdg-open, without a shell -------------------------
+
+bool fileExists(const std::string& utf8Path) {
+  struct stat st {};
+  return !utf8Path.empty() && ::stat(utf8Path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+std::string executableDirectory() {
+  std::string buf(1024, '\0');
+  for (;;) {
+    const ssize_t n = ::readlink("/proc/self/exe", buf.data(), buf.size());
+    if (n <= 0) return {};
+    if (static_cast<std::size_t>(n) < buf.size()) {
+      buf.resize(static_cast<std::size_t>(n));
+      break;
+    }
+    if (buf.size() >= 65536) return {};
+    buf.resize(buf.size() * 2);
+  }
+  const std::size_t cut = buf.find_last_of('/');
+  if (cut == std::string::npos || cut == 0) return {};
+  buf.resize(cut);
+  return buf;
+}
+
+bool openExternalWith(const std::string& program, const std::string& target,
+                      const std::string& exeDir, int timeoutMs) {
+  const auto plan = planOpenExternal(target, exeDir, fileExists);
+  if (!plan || program.empty()) return false;
+  // argv = {program, target}: the target is exactly one argument and no shell parses it.
+  std::vector<char*> argv = {const_cast<char*>(program.c_str()), const_cast<char*>(plan->target.c_str()),
+                             nullptr};
+  const int devNull = ::open("/dev/null", O_RDWR);
+  const pid_t pid = fork();
+  if (pid < 0) {
+    if (devNull >= 0) ::close(devNull);
+    return false;
+  }
+  if (pid == 0) {  // child: no terminal I/O, then exec the opener
+    if (devNull >= 0) {
+      dup2(devNull, STDIN_FILENO);
+      dup2(devNull, STDOUT_FILENO);
+      dup2(devNull, STDERR_FILENO);
+      if (devNull > STDERR_FILENO) ::close(devNull);
+    }
+    execvp(argv[0], argv.data());
+    _exit(127);  // opener not installed
+  }
+  if (devNull >= 0) ::close(devNull);
+  // xdg-open normally returns within milliseconds. Wait a bounded time for its status so a missing
+  // opener or "no handler" reaches the caller; a still-running opener (a browser it started in the
+  // foreground) counts as success and is reaped by a detached thread.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  for (;;) {
+    int status = 0;
+    const pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (r < 0) return false;
+    if (std::chrono::steady_clock::now() >= deadline) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  std::thread([pid] {
+    int status = 0;
+    waitpid(pid, &status, 0);
+  }).detach();
+  return true;
+}
+
+bool openExternal(const std::string& target) {
+  return openExternalWith("xdg-open", target, executableDirectory());
 }
 
 }  // namespace cryostudio

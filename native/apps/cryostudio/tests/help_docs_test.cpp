@@ -1,0 +1,295 @@
+// ============================================================================================
+// help_docs_test.cpp — E17 1D.2, spec 1D acceptance test 1 (the Help table, target resolution,
+// the release name and the About release line), plus the decision and the act of openExternal.
+//
+// argv[1] is the repository root (${CMAKE_SOURCE_DIR}/..). Nothing here opens a browser or a
+// document: the decision (planOpenExternal) is pure, and the Linux act (openExternalWith) is run
+// with a recording script in place of xdg-open.
+//
+// Test 2 (every bold span of docs/user/*.md equals a source literal) belongs to step 1D.3, which
+// ships those guides. The two existence checks below on docs/user and .github/ISSUE_TEMPLATE run
+// once a directory exists (1D.3 and 1D.1 create them) and are skipped, with a printed note, while
+// it does not; 1D.3 makes the docs/user one unconditional.
+// ============================================================================================
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "build_info.hpp"
+#include "golden.hpp"
+#include "ui/help_links.hpp"
+#include "win32_dialog.hpp"
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
+namespace fs = std::filesystem;
+using cryo::testing::check;
+using namespace cryostudio;
+using namespace cryostudio::ui;
+
+namespace {
+
+bool startsWith(const std::string& s, const std::string& prefix) { return s.compare(0, prefix.size(), prefix) == 0; }
+
+void writeFile(const fs::path& p, const std::string& bytes) {
+  fs::create_directories(p.parent_path());
+  std::ofstream f(p, std::ios::binary | std::ios::trunc);
+  f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+std::string readFile(const fs::path& p) {
+  std::ifstream f(p, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+void tableCases(const fs::path& repo) {
+  const auto& links = helpLinks();
+  std::set<std::string> labels;
+  for (const HelpLink& l : links) labels.insert(l.label);
+  check(links.size() == 4 && labels.size() == 4, "1D test 1: 4 unique labels");
+  check(std::string(links[0].label) == "Getting started guide" && std::string(links[1].label) == "Exporting from SolidWorks" &&
+            std::string(links[2].label) == "Report a usability problem\xE2\x80\xA6" &&
+            std::string(links[3].label) == "I went back to SolidWorks or ANSYS\xE2\x80\xA6",
+        "1D test 1: the labels and their order are the spec's");
+  const std::string repoUrl = kRepoUrl;
+  check(repoUrl == "https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio", "1D test 1: kRepoUrl");
+  const bool haveGuides = fs::is_directory(repo / "docs" / "user");
+  const bool haveForms = fs::is_directory(repo / ".github" / "ISSUE_TEMPLATE");
+  if (!haveGuides) std::cout << "note: docs/user does not exist yet (step 1D.3); guide files not checked\n";
+  if (!haveForms) std::cout << "note: .github/ISSUE_TEMPLATE does not exist yet (step 1D.1); form files not checked\n";
+  for (const HelpLink& l : links) {
+    const std::string label = std::string("1D test 1: '") + l.label + "' ";
+    check(startsWith(l.url, repoUrl + "/"), label + "has a URL under kRepoUrl", l.url);
+    const std::string local = l.localFile;
+    const std::string url = l.url;
+    const auto pos = url.find("template=");
+    if (!local.empty()) {
+      check(pos == std::string::npos, label + "a guide carries no template parameter");
+      check(url == repoUrl + "/blob/main/docs/user/" + local, label + "URL is the blob/main page of its file", url);
+      if (haveGuides) check(fs::exists(repo / "docs" / "user" / local), label + "localFile exists under docs/user", local);
+    } else {
+      check(pos != std::string::npos && url.find("/issues/new?template=") != std::string::npos,
+            label + "a form URL is issues/new?template=<file>", url);
+      if (pos != std::string::npos) {
+        const std::string tmpl = url.substr(pos + 9);
+        check(tmpl.size() > 4 && tmpl.substr(tmpl.size() - 4) == ".yml" && tmpl.find('&') == std::string::npos,
+              label + "the template is one .yml file name", tmpl);
+        if (haveForms) check(fs::exists(repo / ".github" / "ISSUE_TEMPLATE" / tmpl), label + "its template exists", tmpl);
+      }
+    }
+  }
+}
+
+void resolveCases() {
+  const auto& links = helpLinks();
+  std::vector<std::string> asked;
+  auto always = [&](const std::string& p) { asked.push_back(p); return true; };
+  auto never = [&](const std::string& p) { asked.push_back(p); return false; };
+#ifdef _WIN32
+  const std::string sep = "\\";
+#else
+  const std::string sep = "/";
+#endif
+  const std::string exe = "/opt/cryo studio";
+  const std::string want = exe + sep + "docs" + sep + "getting-started.md";
+  check(resolveHelpTarget(links[0], exe, always) == want, "1D test 1: a guide resolves to <exeDir>/docs/<file> when it exists", resolveHelpTarget(links[0], exe, always));
+  check(!asked.empty() && asked.front() == want, "1D test 1: exists() was asked about exactly that path");
+  check(resolveHelpTarget(links[0], exe, never) == links[0].url, "1D test 1: a missing local file falls back to the URL");
+  check(resolveHelpTarget(links[0], "", always) == links[0].url, "1D test 1: an unknown exe directory gives the URL");
+  check(resolveHelpTarget(links[0], exe + sep, always) == want, "1D test 1: a trailing separator on exeDir is not doubled");
+  check(resolveHelpTarget(links[1], exe, always) == exe + sep + "docs" + sep + "solidworks-export.md",
+        "1D test 1: the second guide resolves the same way");
+  asked.clear();
+  check(resolveHelpTarget(links[2], exe, always) == links[2].url && resolveHelpTarget(links[3], exe, always) == links[3].url,
+        "1D test 1: a form always resolves to its URL, even if exists() says yes");
+  check(asked.empty(), "1D test 1: a form never asks exists()");
+  check(resolveHelpTarget(links[0], exe, nullptr) == links[0].url, "1D test 1: no exists() callback gives the URL");
+}
+
+void releaseNameCases(const fs::path& work) {
+  const fs::path withBom = work / "bom", bad = work / "bad", none = work / "none", notObject = work / "array";
+  const fs::path noName = work / "noname", numName = work / "numname", empty = work / "emptyname", plain = work / "plain";
+  writeFile(withBom / "RELEASE.json", std::string("\xEF\xBB\xBF") + "{\"name\":\"cryo-studio-0.4.0-win64\",\"version\":\"0.4.0\",\"sha\":\"abc\"}");
+  writeFile(plain / "RELEASE.json", "{\"version\":\"1\",\"name\":\"plain \xC3\xA9\"}");
+  writeFile(bad / "RELEASE.json", "{\"name\": \"cut off");
+  writeFile(notObject / "RELEASE.json", "[\"name\"]");
+  writeFile(noName / "RELEASE.json", "{\"version\":\"1\"}");
+  writeFile(numName / "RELEASE.json", "{\"name\":7}");
+  writeFile(empty / "RELEASE.json", "{\"name\":\"\"}");
+  fs::create_directories(none);
+  const auto a = releaseName(withBom.string());
+  check(a && *a == "cryo-studio-0.4.0-win64", "1D test 1: releaseName reads the name behind a UTF-8 BOM", a ? *a : "nullopt");
+  const auto b = releaseName(plain.string());
+  check(b && *b == "plain \xC3\xA9", "1D test 1: releaseName reads a plain file and keeps UTF-8", b ? *b : "nullopt");
+  check(!releaseName(bad.string()), "1D test 1: a malformed RELEASE.json gives nullopt");
+  check(!releaseName(none.string()), "1D test 1: no RELEASE.json gives nullopt");
+  check(!releaseName((work / "no-such-dir").string()), "1D test 1: a missing directory gives nullopt");
+  check(!releaseName(""), "1D test 1: an empty directory gives nullopt");
+  check(!releaseName(notObject.string()) && !releaseName(noName.string()) && !releaseName(numName.string()) &&
+            !releaseName(empty.string()),
+        "1D test 1: not an object, no name, a non-string name and an empty name give nullopt");
+}
+
+void releaseLineCases() {
+  const std::string identity = releaseLine();
+  check(startsWith(identity, "Cryo Studio "), "1D test 1: build_info::releaseLine() starts 'Cryo Studio '", identity);
+  const std::string bare = aboutReleaseLine(identity, std::nullopt);
+  check(bare == "Release: " + identity && startsWith(bare, "Release: Cryo Studio "),
+        "1D test 1: aboutReleaseLine without a name is 'Release: ' + the identity unchanged", bare);
+  const std::string named = aboutReleaseLine(identity, std::string("cryo-studio-0.4.0-win64"));
+  check(named == "Release: " + identity + " (cryo-studio-0.4.0-win64)" && startsWith(named, "Release: Cryo Studio "),
+        "1D test 1: with a name the line ends ' (<name>)'", named);
+  check(aboutReleaseLine(identity, std::string()) == bare, "1D test 1: an empty name adds nothing");
+}
+
+// The decision of what may be opened. No process is started.
+void planCases() {
+  const std::string exe =
+#ifdef _WIN32
+      "C:\\Program Files\\Cryo Studio";
+  const std::string inside = exe + "\\docs\\getting-started.md";
+  const std::string outside = "C:\\Program Files\\Cryo Studio-evil\\docs\\x.md";
+#else
+      "/opt/cryo studio";
+  const std::string inside = exe + "/docs/getting-started.md";
+  const std::string outside = "/opt/cryo studio-evil/docs/x.md";
+#endif
+  auto yes = [](const std::string&) { return true; };
+  auto no = [](const std::string&) { return false; };
+  auto plan = [&](const std::string& t, bool exists = true) {
+    return planOpenExternal(t, exe, exists ? std::function<bool(const std::string&)>(yes) : std::function<bool(const std::string&)>(no));
+  };
+  for (const HelpLink& l : helpLinks()) {
+    const auto p = plan(l.url);
+    check(p && p->kind == OpenPlan::Kind::Url && p->target == l.url, std::string("1D test 1: the table URL is accepted whole: ") + l.url);
+  }
+  const auto file = plan(inside);
+  check(file && file->kind == OpenPlan::Kind::File && file->target == inside,
+        "1D test 1: an existing file under the exe directory, with a space in the directory name, is accepted unchanged");
+  check(!plan(inside, false), "1D test 1: the same file is refused when it does not exist");
+
+  const std::vector<std::string> refused = {
+      "",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "ftp://example.com/x",
+      "http://",
+      "https://",
+      "https:/example.com",
+      "https://example.com/a b",
+      "https://example.com/\"x",
+      "https://example.com/'x",
+      "https://example.com/`id`",
+      "https://example.com/a\\b",
+      "https://example.com/<x>",
+      "https://example.com/a|b",
+      "https://example.com/\n--help",
+      std::string("https://example.com/a\0b", 23),
+      "https://example.com/caf\xC3\xA9",
+      "-help",
+      "--version",
+      "docs/getting-started.md",
+      "getting-started.md",
+      exe,
+      exe + "/",
+      exe + "/docs/../../evil.md",
+      exe + "/../evil.md",
+      outside,
+      "/etc/passwd",
+      "/",
+      exe + "/docs/a\nb.md",
+  };
+  for (const std::string& t : refused) {
+    std::string shown = t;
+    for (char& c : shown)
+      if (static_cast<unsigned char>(c) < 0x20) c = '?';
+    check(!plan(t), "1D test 1: refused: [" + shown + "]");
+  }
+  // Characters a shell would act on are plain bytes of the one argument when they sit in a file
+  // name under the exe directory (the decision only constrains where the file is).
+#ifndef _WIN32
+  const std::string hostile = exe + "/docs/a b';touch pwn;'$(touch pwn2)`touch pwn3`\"&|.md";
+  const auto h = plan(hostile);
+  check(h && h->target == hostile, "1D test 1: spaces, quotes and shell characters in an exe-relative file name are kept as one string");
+  check(plan("HTTPS://example.com/a?b=1&c=2;d")->kind == OpenPlan::Kind::Url, "1D test 1: the scheme is case-insensitive; & and ; are inert URL bytes");
+#endif
+}
+
+#ifndef _WIN32
+// The Linux act, with a recording script in place of xdg-open.
+void spawnCases(const fs::path& work) {
+  const fs::path exe = work / "exe dir";
+  const fs::path doc = exe / "docs" / "we ird';touch pwn;'$(touch pwn2)`touch pwn3`\"&|.md";
+  writeFile(doc, "# x\n");
+  const fs::path out = work / "argv.out";
+  const fs::path script = work / "fake-opener.sh";
+  auto makeScript = [&](const std::string& body) {
+    writeFile(script, "#!/bin/sh\n" + body);
+    chmod(script.c_str(), 0755);
+  };
+  const std::string record = "printf '%s' \"$#\" > '" + out.string() + "'\nprintf '%s' \"$1\" > '" + out.string() + ".arg'\n";
+  const std::string urlWith = "https://example.com/a?b=1&c=2;d=$(id)&e=$HOME";  // legal URL bytes, no spaces
+  makeScript(record);
+  check(openExternalWith(script.string(), doc.string(), exe.string()), "1D test 1: the opener is started for an exe-relative file");
+  check(readFile(out) == "1", "1D test 1: the opener receives exactly one argument", readFile(out));
+  check(readFile(out.string() + ".arg") == doc.string(), "1D test 1: that argument is the path byte for byte (spaces, quotes, ; $ ` & |)");
+  check(!fs::exists(work / "pwn") && !fs::exists(work / "pwn2") && !fs::exists(work / "pwn3") && !fs::exists(fs::current_path() / "pwn") &&
+            !fs::exists(exe / "docs" / "pwn") && !fs::exists(exe / "pwn"),
+        "1D test 1: no shell ran the shell characters in the file name");
+  fs::remove(out);
+  fs::remove(out.string() + ".arg");
+  check(openExternalWith(script.string(), urlWith, exe.string()), "1D test 1: the opener is started for a URL");
+  check(readFile(out) == "1" && readFile(out.string() + ".arg") == urlWith,
+        "1D test 1: a URL with & ; $( ) $HOME reaches the opener as one argument, unexpanded");
+  fs::remove(out);
+  fs::remove(out.string() + ".arg");
+  // Refused targets never start the opener.
+  check(!openExternalWith(script.string(), "file:///etc/passwd", exe.string()) &&
+            !openExternalWith(script.string(), (work / "outside.md").string(), exe.string()) &&
+            !openExternalWith(script.string(), (exe / "docs" / "missing.md").string(), exe.string()) &&
+            !openExternalWith(script.string(), "https://example.com/a b", exe.string()),
+        "1D test 1: refused targets return false");
+  check(!fs::exists(out), "1D test 1: and the opener was not started for any of them");
+  // Failure reporting.
+  makeScript("exit 3\n");
+  check(!openExternalWith(script.string(), "https://example.com/", exe.string()), "1D test 1: an opener that exits non-zero is reported as failure");
+  check(!openExternalWith((work / "no-such-opener").string(), "https://example.com/", exe.string()),
+        "1D test 1: a missing opener program is reported as failure");
+  makeScript("sleep 1\n");
+  check(openExternalWith(script.string(), "https://example.com/", exe.string(), 100),
+        "1D test 1: an opener still running after the wait counts as started");
+}
+#endif
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  const fs::path repo = argc > 1 ? fs::path(argv[1]) : fs::path("..");
+  const fs::path work = fs::current_path() / "help_docs_test_work";
+  std::error_code ec;
+  fs::remove_all(work, ec);
+  fs::create_directories(work);
+
+  tableCases(repo);
+  resolveCases();
+  releaseNameCases(work);
+  releaseLineCases();
+  planCases();
+
+  const std::string dir = executableDirectory();
+  check(!dir.empty() && fs::path(dir).is_absolute(), "1D test 1: executableDirectory() is an absolute directory", dir);
+#ifndef _WIN32
+  const std::string self = argc > 0 ? fs::path(argv[0]).filename().string() : "";
+  check(!dir.empty() && fileExists(dir + "/" + self), "1D test 1: this test's own binary is in executableDirectory()", dir + "/" + self);
+  spawnCases(work);
+#endif
+  fs::remove_all(work, ec);
+  return cryo::testing::exitCode();
+}
