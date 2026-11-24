@@ -13,8 +13,14 @@
 #              30 L/min ⇒ LOOP_PRESSURE_BELOW_FLOOR refuses before the manifold, and at
 #              22.5 L/min ⇒ it refuses post-solve (return below 0 Pa);
 #   shutoff  — a 10 Pa shutoff head under the system curve ⇒ PUMP_CURVE_NO_INTERSECTION;
-#   clamp    — zero-length lines at a 30 kPa discharge: the station march clamps ⇒
-#              LOOP_PRESSURE_BELOW_FLOOR (never the curve runout with ok=1).
+#   clamp    — zero-length lines at a 30 kPa discharge: the station march clamps and the search
+#              closes on the pressure-floor boundary ⇒ the run refuses (ok=0, 40 probes, never
+#              the curve runout), led by EITHER the march-floor LOOP_PRESSURE_BELOW_FLOOR row
+#              (no pumpCurveResidual in the dump) OR the floor-boundary PUMP_CURVE_NO_INTERSECTION
+#              row (its message names the pressure floor). Which of the two leads is the side of
+#              the boundary the 40th bisection probe lands on (a 1 Pa discharge change flips it),
+#              so the arm accepts the refusal CLASS, as unit check "curve (iv'')" does — E18 [F]
+#              ruling 34 (2026-11-24). Any other first code, or an operating point, fails.
 # Requires EXE, FIXTURE, SETPOINT; OUT1/OUT2 are the two dump paths.
 # ============================================================================================
 if(NOT EXE OR NOT FIXTURE OR NOT SETPOINT)
@@ -170,6 +176,15 @@ endforeach()
 # The plate's channel march clamps its pressure at half the station inlet before the true
 # crossing (system 28.4 kPa at 0.754 kg/s, read at a 1 MPa datum), so the clamped station must
 # read as a floor hit — never the curve runout with ok=1 and zero head (the pre-fix result).
+# E18 [F] ruling 34 (2026-11-24): the pump out-heads the system at every completed flow, so the
+# bisection closes on the pressure-floor boundary from both sides and the leading code is the side
+# probe 40 lands on — below it the probe floors and its march-floor LOOP_PRESSURE_BELOW_FLOOR row
+# leads with no curve residual; above it the probe completes and the residual guard leads with
+# PUMP_CURVE_NO_INTERSECTION naming the pressure floor. Measured on Linux aarch64 under the 2D
+# single-phase model: 30000 Pa leads with the curve row, 30001 Pa with the floor row. This is the
+# loop engine's E15 behaviour (unit check "curve (iv'')" accepts either, (iv'')/(iv''') pin each
+# side with a mock), so the arm checks the refusal class, not one side; the discharge is NOT tuned
+# to pick a side. Spec 2D test 8's "same first code" reads, for this arm, as the same class.
 string(REPLACE "\"length\": 6" "\"length\": 0" clampDesign "${design}")
 string(REPLACE "\"pressure\": 200000," "\"pressure\": 30000," clampDesign "${clampDesign}")
 if(clampDesign STREQUAL design)
@@ -181,9 +196,38 @@ file(READ "${OUT1}.clamp.json" clampDump)
 if(rc8 EQUAL 0 OR NOT log8 MATCHES "run-plate-loop ok=0 ")
   message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamped 30 kPa curve run did not refuse\n${log8}")
 endif()
-if(NOT clampDump MATCHES "\"warnings\":\\[{\"code\":\"LOOP_PRESSURE_BELOW_FLOOR\",\"message\":\"secondary loop: station b1s1's channel pressure march hit its numerical floor" OR clampDump MATCHES "\"mdot\":0.8485")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamped run does not lead with the march-floor refusal (or reported the curve runout)")
+if(clampDump MATCHES "\"mdot\":0.8485")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamped run reported the curve runout")
 endif()
+if(NOT clampDump MATCHES "\"pumpCurveIterations\":40[,}]")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamped refusal did not keep the 40-probe search")
+endif()
+# The LOOP-level warning array: the result's keys are sorted, so its own "warnings" is the last
+# array before "spec" (every earlier one is a station plate's, which carries only CHANNEL_* codes).
+string(FIND "${clampDump}" "\"spec\":{" specAt)
+if(specAt LESS 0)
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamp dump has no spec block")
+endif()
+string(SUBSTRING "${clampDump}" 0 ${specAt} clampResult)
+string(FIND "${clampResult}" "\"warnings\":[" loopWarnAt REVERSE)
+if(loopWarnAt LESS 0)
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamped refusal carries no loop warning array")
+endif()
+string(SUBSTRING "${clampResult}" ${loopWarnAt} -1 clampLoopWarn)
+string(REGEX MATCH "^\"warnings\":\\[{\"code\":\"[A-Z_]*\"" clampFirst "${clampLoopWarn}")
+if(clampLoopWarn MATCHES "^\"warnings\":\\[{\"code\":\"LOOP_PRESSURE_BELOW_FLOOR\",\"message\":\"secondary loop: station b1s1's channel pressure march hit its numerical floor")
+  # Probe 40 floored: its own row leads and no probe residual is reported (unit (iv''), floorLed).
+  if(clampDump MATCHES "\"pumpCurveResidual\":")
+    message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamp arm leads with the march-floor row but the dump carries a pumpCurveResidual")
+  endif()
+  set(clampSide "LOOP_PRESSURE_BELOW_FLOOR (march floor, no residual)")
+elseif(clampLoopWarn MATCHES "^\"warnings\":\\[{\"code\":\"PUMP_CURVE_NO_INTERSECTION\",\"message\":\"pump curve: [^\"]*pressure floor")
+  # Probe 40 completed just under the boundary: the residual guard leads (unit (iv''), guardLed).
+  set(clampSide "PUMP_CURVE_NO_INTERSECTION (floor-boundary residual guard)")
+else()
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the clamped run leads with neither the march-floor LOOP_PRESSURE_BELOW_FLOOR row nor the floor-boundary PUMP_CURVE_NO_INTERSECTION row (first: ${clampFirst})")
+endif()
+message(STATUS "plate_e2e_loop_secondary_curve: clamp arm refuses, led by ${clampSide}")
 
 string(REGEX MATCH "run-plate-loop ok=1[^\n]*" verdict "${log1}")
 message(STATUS "plate_e2e_loop_secondary_curve: PASS (byte-replay threads 1 vs 4 = MATCH, rerun = MATCH) ${verdict}")
