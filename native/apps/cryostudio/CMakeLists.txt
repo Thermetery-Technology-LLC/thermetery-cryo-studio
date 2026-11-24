@@ -516,6 +516,8 @@ if(CRYO_BUILD_TESTS)
     add_executable(cryostudio_loop_panel_model_test
       tests/loop_panel_model_test.cpp
       ui/platelab/loop_panel_model.cpp
+      # E18 2F.8: loopFieldShownText formats with the plate field's formatNumberFieldValue.
+      ui/platelab/number_field_model.cpp
       ui/platelab/results_panel_model.cpp
       ui/platelab/plate_panel_model.cpp)
     # E18 2F.2: the chiller-loop panel adds cryo_coolant (coolantLibrary(), CoolProp-free) and
@@ -1080,6 +1082,7 @@ if(CRYO_BUILD_TESTS)
     # so the results presenter (with the plate_panel_model it reads its bath title from) links too.
     add_executable(cryostudio_coolant_preview_test tests/coolant_preview_test.cpp solver_thread.cpp
       crash_handler.cpp transient_pool_context.cpp ui/platelab/loop_panel_model.cpp
+      ui/platelab/number_field_model.cpp
       ui/platelab/plate_lab_view_model.cpp ui/platelab/results_panel_model.cpp
       ui/platelab/plate_panel_model.cpp)
     target_include_directories(cryostudio_coolant_preview_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"

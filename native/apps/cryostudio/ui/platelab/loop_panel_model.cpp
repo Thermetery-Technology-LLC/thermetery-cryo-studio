@@ -17,6 +17,7 @@
 #include "cryo/app/units.hpp"
 #include "cryo/coolant_table.hpp"    // cryo_coolant: coolantLibrary() (CoolProp-free)
 #include "secondary_loop_json.hpp"   // cryo_core src: the lines / pump / sink parser and writer
+#include "ui/platelab/number_field_model.hpp"  // formatNumberFieldValue (loopFieldShownText)
 #include "ui/platelab/plate_warning_codes.hpp"  // kLoopLedineggRisk (ui NOTE 7)
 
 namespace cryostudio::ui {
@@ -327,7 +328,6 @@ LoopCommit commitLoop(AppState& st, const PlateLoopUI& candidate, const char* la
   return out;
 }
 
-const char* const kEditCoolantLabel = "Edit coolant";
 const char* const kEditPumpLabel = "Edit pump";
 const char* const kEditLinesLabel = "Edit loop lines";
 const char* const kEditChillerLabel = "Edit chiller";
@@ -806,6 +806,11 @@ LoopApplyButtonsView presentLoopApplyButtons(const std::optional<PlateLoopUI>& l
   return view;
 }
 
+std::string loopFieldShownText(const LoopNumberField& field) {
+  return field.value.has_value() ? formatNumberFieldValue(*field.value, field.digits)
+                                 : std::string();
+}
+
 LoopFieldBlur resolveLoopFieldBlur(std::string_view raw, std::string_view shown,
                                    const LoopNumberField& field) {
   if (raw == shown) return {};
@@ -820,7 +825,7 @@ LoopFieldBlur resolveLoopFieldBlur(std::string_view raw, std::string_view shown,
   const char* begin = text.c_str();
   char* end = nullptr;
   const double parsed = std::strtod(begin, &end);
-  if (end == begin) return {LoopFieldBlurKind::Invalid, std::nullopt};
+  if (end == begin || !std::isfinite(parsed)) return {LoopFieldBlurKind::Invalid, std::nullopt};
   return {LoopFieldBlurKind::Commit, parsed};
 }
 
@@ -991,8 +996,6 @@ LoopCoolantPreviewView presentLoopCoolantPreview(const std::optional<CoolantPrev
 namespace {
 
 constexpr double kLitresPerM3 = 1e3;
-/// Re below this is laminar in a line (secondary_lines' LINE_LAMINAR rule, Re in (0, 2300)).
-constexpr double kLineLaminarReynolds = 2300.0;
 /// Headroom above the largest plotted ΔP and past the operating flow on the curve plot.
 constexpr double kCurvePlotHeadroom = 1.1;
 /// Without a runout (a flat curve) the plot spans twice the operating flow.
@@ -1003,8 +1006,6 @@ constexpr double kCurvePlotMinSpan = 1.25;
 std::string watts1(double w) { return fmt(w, 1) + " W"; }
 
 std::string reynoldsText(double re) { return re > 0 ? fmt(re, 0) : kEmDash; }
-
-bool isLaminar(double re) { return re > 0 && re < kLineLaminarReynolds; }
 
 }  // namespace
 
@@ -1042,14 +1043,15 @@ std::optional<LoopSecondaryResultsView> presentLoopSecondaryResults(
                           PlateResultTone::Default,
                           "Heat into the coolant from the ambient and the authored gain; negative is "
                           "a loss to the ambient."));
-  const bool laminar = isLaminar(s.reynolds.supply) || isLaminar(s.reynolds.ret);
+  // The engine decides the regime (secondary_lines' LINE_LAMINAR rule); the panel only reads it.
+  const bool laminar = s.laminar.supply || s.laminar.ret;
   view.rows.push_back(row("Reynolds",
                           "supply " + reynoldsText(s.reynolds.supply) + kSeparator + "return " +
                               reynoldsText(s.reynolds.ret),
                           laminar ? PlateResultTone::Warning : PlateResultTone::Default,
-                          laminar ? std::string("A line runs laminar (Re below 2300, "
-                                                "LINE_LAMINAR): its heat transfer and pressure "
-                                                "drop follow the laminar laws.")
+                          laminar ? std::string("A line runs laminar (LINE_LAMINAR): its heat "
+                                                "transfer and pressure drop follow the laminar "
+                                                "laws.")
                                   : std::string("At each line's mean temperature; " + kEmDash +
                                                 " means no line.")));
   view.rows.push_back(row("Inventory", fmt(s.inventory.totalMass, 2) + " kg",

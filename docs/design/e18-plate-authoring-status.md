@@ -75,7 +75,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2F.5 | ζ · Property preview | [O] | MERGED (PR #142) | 2026-11-24 (Linux, `4d1a34d`): `previewCoolant` beside `preparePlateLoopRun` (the prep's builder, floor and span: knot 0, freezeT, ceiling, COOLANT_* rows); a coalescing ticketed preview mailbox (`submitCoolantPreview`/`takeCoolantPreview`/`discardCoolantPreview`; error preview without CoolProp; never sets `busy()`, no claim); CoolProp-free UI-thread route for library and custom fluids; `PlateLabUiState::coolantPreview`, per-frame poll in `window_app.cpp`, Fluid-section display; `resetLoopUiOnDocumentReplace` in the `afterDocumentReplaced` hook. Test 8 passes in the new `cryostudio::coolant_preview` (bit-equal to the prep's knot 0, 255 K and 0.9 refusals, replay hash equal), test 4 in `cryostudio::plate_lab_view_model`; negative controls fail both. Review fix `8c9d0b1` (fromCycle advisory no longer claims Run refuses). Native 268/268, wincross PASSED, test 10 regex 22/22; no engine file, no [F] header; nothing seen on screen. See the evidence log. |
 | 2F.6 | ζ · Results, plot and Apply | [O] | MERGED (PR #143) | 2026-11-24 (Linux, `2ba1e43`): `presentLoopSecondaryResults` (D-E15-13 rows, stacked supply line / plates / return line ΔP bar, curve rows IFF `pumpCurveDP`, sampled pump-curve plot), `fmtLoopDeltaP` (2D.7 Pa/kPa rule), `presentEvaporatorApplyStatus`; renderer draws them and switches the buttons; Evaporator Apply taken in `window_app.cpp` with `evaporatorApplyStatus` (reset on replace); Builder note names the button and keeps the flag. Tests 9 (`cryostudio::loop_panel_model`), 3 Apply case (`app::app_state`), builder-note pins; native 268/268, wincross PASSED. |
 | 2F.7 | ζ · Web note (separate PR) | [S] | ON HOLD (E17 [F] ruling 31) | — |
-| 2F.8 | ζ · Docs, review, walkthrough | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2F.8 | ζ · Docs, review, walkthrough | [O] | IN REVIEW | 2026-11-24 (Linux, code `d733105`; round 2 fixed the E15 status paragraph, README wrap and a link-contract comment): ruling 43's findings fixed with tests (Reynolds row reads the engine's `laminar` flags, `kLineLaminarReynolds` deleted; a non-finite blur is Invalid; one `kEditCoolantLabel`; `loopFieldShownText` owns the shown text; four comments); E15 M5 rows, deviations and the test 12 script (NOT RUN, headless CLI values labelled) in the E15 status record; PLAN-v2 amendment (E15 adopted), E15 kickoff status line, SCOPE-STATUS, README. Test 10: regex 22/22, `solver_thread` passes, the six loop SHAs and the heat arm equal 2D.6's at 1 and 4 threads. Native 273/273, wincross PASSED. No [F] header, no engine file, nothing under `src/`, `validation/`, `scripts/`, and `plate_panel_model.cpp` unchanged. See the evidence log. |
 | V1 | Validation · Reference case: sheet, STL and test matrix | Owner | NOT STARTED | 2026-11-24: the agent check the step line asks for is done. Every dimension of the sheet equals the generator's default parallel plate, and the heater equals the die New cold plate adds. The step itself is the owner's and stays open. See the evidence log. |
 | V2 | Validation · ANSYS twin: 8 pressure-drop and 3 load points | Owner (ANSYS engineer) | NOT STARTED | — |
 | V3 | Validation · Predict bridge into the harness's predicted CSVs | [O] | NOT STARTED | — |
@@ -7437,3 +7437,114 @@ build's tests (compile only).
 - `gates.sh web`: 135 test files and 2070 tests passed; all 48 goldens match (log `gates-web-20261124-133816.log`). It was run because 2F.4 changed `native/apps/cryostudio/ui/platelab/plate_panel_model.cpp`, which two web tests read, and 2A.6 added a design under `validation/designs/` (E17 ruling 43 gives the rule).
 
 No file outside this status file conflicted. The union merge left no repeated section or row here. One formula in the 2F.6 entry was rewritten as LaTeX with this record.
+
+### 2F.8 — 2026-11-24
+
+Branch `agent/e18/2f.8-docs-review-walkthrough` from `agent/e17-e18-integration` at `11496fa`.
+Code commit `68b1961`; this entry and the documents are the docs-only commit after it. Linux
+aarch64, GCC 13.3, preset `dev-linux-gcc`.
+
+**Review findings carried by ruling 43, fixed.**
+
+- (a) `presentLoopSecondaryResults` decides the Reynolds row's Warning tone from
+  `SecondaryLoopResult::laminar.supply || laminar.ret`; `kLineLaminarReynolds` and `isLaminar` are
+  deleted, and the hint names `LINE_LAMINAR` without the 2300 threshold. New test block in
+  `cryostudio::loop_panel_model`: Re 1850 with both flags false is not warned; Re 4100 with
+  `laminar.ret` true is warned and the hint has no "2300".
+- (b) `resolveLoopFieldBlur` answers Invalid when `strtod` reads a non-finite number; tested with
+  `1e999`, `-1e999`, `inf`, `nan` and `  INFINITY`. The header comment now says what it parses
+  (`strtod` after leading spaces and tabs, trailing text ignored, a non-finite result Invalid) and
+  that it is not the plate field's `parseFloatPrefix`: `strtod` also reads hexadecimal.
+- (c) `kEditCoolantLabel` is one `inline constexpr` in `loop_panel_model.hpp`, used by the panel
+  setters and by `commitCustomFluid`; both file-local definitions are gone.
+- (d) New `loopFieldShownText(const LoopNumberField&)` in the model (`formatNumberFieldValue` at the
+  field's digits, "" for an absent key). `loop_panel.cpp` draws it and passes it as `shown`; the
+  test's blur helper uses it in place of `std::to_string`, so re-entering the shown "6" is checked
+  as Unchanged (and "6.0" as a Commit that the setter finds unchanged).
+- (e) Comments: `kCustomFluidLabelMaxBytes` (79 is the longest label accepted; the parser refuses 80
+  or more), the `spanText` example (now the built text), `yLabel` ("ΔP" with no unit; `yMaxLabel`
+  carries it), and the `afterDocumentReplaced` comment in `window_app.cpp` (names the undrained
+  Apply request; rewrapped to its neighbours' width).
+- Not changed, as the brief says: `chillerSinkStash` is still wiped on a plate-changing undo and on
+  leaving Plate Lab.
+
+Negative control (source restored and rebuilt afterwards): with the `isfinite` check removed and the
+Reynolds tone back on a `Re < 2300` rule, `cryostudio_loop_panel_model_test` fails 7 checks: the five
+`blur: a non-finite number is invalid: …` rows, `2F.8: Re 1850 with both laminar flags false is not
+warned` and `2F.8: Re 4100 with laminar.ret true is warned, and the hint names no threshold`.
+
+**Acceptance test 10.** On the native gate's build of `68b1961`:
+
+```
+ctest --test-dir native/build/dev-linux-gcc -R "cryostudio::(loop_panel_model|plate_panel_model|results_panel_model|plate_lab_view_model|builder_view_model|coolant_fluid_editor_model|coolant_preview|e16_defaults|save_roundtrip|determinism_guard|plate_e2e_loop.*)|app::(app_state|loadmap|plate_loop_config|secondary_loop_config)|coupled::(secondary_loop|determinism_guard)" -j 4
+100% tests passed, 0 tests failed out of 22
+ctest --test-dir native/build/dev-linux-gcc -R "^cryostudio::solver_thread$"
+1/1 Test #255: cryostudio::solver_thread ........   Passed    3.79 sec
+```
+
+`solver_thread` passed alone, with no timeout. The re-dump, with the 2D.6 command
+(`CRYO_HOST_THREADS=N … --open <fixture> --plate-use-sample --run-plate-loop --cpu-threads N
+--dump-plate-loop-json <out>`, `N` = 1 and 4; the heat arm is the curve fixture with
+`"heatToFluid": true` after `"efficiency": 0.6`). Each 1-thread dump is `cmp`-equal to its 4-thread
+dump, and every SHA-256 and size equals the value 2D.6 recorded:
+
+| Fixture | SHA-256 | Bytes |
+|---|---|---|
+| `plate-e15-loop-secondary-setpoint` | `3185170b88e45e28e3a730dfd461915ba71e5f3dcdad1a833ec2967ec26ab0d3` | 834,744 |
+| `plate-e15-loop-secondary-ua` | `c9c3bd121277a8d11a4735a845aea4c23ce8297bb56925b1bb75c9aa45ed367c` | 837,328 |
+| `plate-e15-loop-secondary-cycle` | `2b2eb63e5e0063425080a246f9eaf26df3da4d6b2b68e239351f8043bed2f88e` | 835,928 |
+| `plate-e15-loop-secondary-curve` | `16b43eaa6366dde743730e89d08ae253629cf809398a475374b81f765a6522c7` | 835,018 |
+| curve, `heatToFluid: true` | `9444392d8aacbec95db2af23c9038773e3273b701a3caacb780bb9daf58a8203` | 835,180 |
+| `plate-e13-loop-series-e0` | `55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0` | 1,189,341 |
+| `plate-e13-loop-2x1` | `0b0cf7f852dcad7815228a778e3470a1ff3885425f7768cd4ab286279a6904dc` | 1,435,328 |
+
+`git diff agent/e17-e18-integration` touches no file under `native/libs` and no `*_ENGINE_VERSION`.
+The E15 M5 gate command (`cryostudio::(loop_panel_model|plate_panel_model|results_panel_model|plate_lab_view_model|determinism_guard)|app::(app_state|loadmap)`)
+reads `100% tests passed, 0 tests failed out of 7`.
+
+**Acceptance test 12, the engineer walkthrough: NOT RUN.** It is the owner's. Its script, with the
+values to record and an empty "On screen" column, is in `docs/design/e15-coolant-loop-status.md`,
+"M5 walkthrough (spec 2F test 12)". The same cases were run headless from the CLI and are labelled
+as such there, never as seen on screen: setpoint fixture supply / return 258.150 / 258.265 K, pump
+82.1 kPa / 41.0 W, margin 23.98 K, no warnings; setpoint 237.15 K runs with
+`COOLANT_FREEZE_MARGIN` (2.975 K) and both lines `LINE_LAMINAR` (Re 2128 / 2141); setpoint 233.15 K
+refuses with the `COOLANT_BELOW_FREEZE` text; cycle fixture with `--apply-loop-to-evaporator`:
+`mediumInletT=252.98058457107925 K`, re-solved `Te=251.89657209831239 K COP=2.5374282497615361`,
+`seam=6.527e-08 OK`.
+
+**Documents.** `e15-coolant-loop-status.md`: header sentence, the M5 rows, "M5 recorded deviations"
+and the walkthrough. `PLAN-v2.md`: the appended amendment "E15 adopted; M5 built by E18 2F"; it
+carries no decision number (E18 assigns no D-E15 number). `PLAN-E15-kickoff.md`: the status line.
+`SCOPE-STATUS.md`: E15 is adopted, not PROPOSED. `README.md`: E15 leaves the proposals sentence and
+joins the later-work sentence. No rule is added to `CLAUDE.md` or `AGENTS.md`. No `docs/user` guide
+exists, so none quotes the Builder note.
+
+**Adversarial review.** Spec 2F's step 8 names one. It is the single phase-2 review under E18-F1,
+which the [F] session runs on its own; it is not part of this step, and no review findings of this
+step's own are written into the documents.
+
+**Files.** Code: `loop_panel_model.{hpp,cpp}`, `loop_panel.cpp`, `coolant_fluid_editor_model.{hpp,cpp}`,
+`window_app.cpp`, `tests/loop_panel_model_test.cpp`, and `apps/cryostudio/CMakeLists.txt`, which
+links `ui/platelab/number_field_model.cpp` into `cryostudio_loop_panel_model_test` and
+`cryostudio_coolant_preview_test` (both compile `loop_panel_model.cpp`, which now calls
+`formatNumberFieldValue`). Nothing under `src/`, `validation/` or `scripts/` changed, and
+`plate_panel_model.cpp` did not change, so the web gate was not run. No [F]-owned header changed.
+
+**Review round 2 (docs and one comment).** Code commit `d733105` follows the review: the E15 status
+record's Kickoff paragraph now says ADOPTED (it still read "adoption pending"), README's paragraph
+is rewrapped, and the link-contract comment in `loop_panel_model.hpp` names the
+`number_field_model.cpp` dependency (comment only; no code change). The gates below were re-run on
+`d733105`; the test 10 and walkthrough results above are of `68b1961` and the code is unchanged
+since.
+
+**Gates, on `d733105`.**
+
+- `/home/jiachengliu/cryo-baseline/gates.sh <worktree> native`: `native build OK`,
+  `100% tests passed, 0 tests failed out of 273`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-141628.log`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh <worktree>`: `wincross compile check PASSED`.
+- Web gate not run: no web-read file changed.
+
+**Not verified.** Nothing of 2F was drawn or seen on screen, here or anywhere; the walkthrough is
+the owner's, on Windows. The headless values are Linux aarch64 values (E18 [F] ruling 8). The
+`_WIN32` paths compile under wincross and are not executed.

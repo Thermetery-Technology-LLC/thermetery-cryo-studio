@@ -1,10 +1,10 @@
 # E15 Secondary Coolant Loop — status record
 
-Kickoff: `docs/PLAN-E15-kickoff.md` (PROPOSED 2026-10-30; owner answered Q1–Q3 on 2026-10-30
+Kickoff: `docs/PLAN-E15-kickoff.md` (proposed 2026-10-30, ADOPTED as recorded 2026-11-24 in the
+PLAN-v2 amendment "E15 adopted; M5 built by E18 2F"; owner answered Q1–Q3 on 2026-10-30
 (trailing field; constants + slopes; fixed-flow pump first); Q4 (fluid library) and Q5 (sink
-order) take the recommendations unless the owner says otherwise; adoption pending the merge of
-the M0 PR). Planning branch `plan/e15-coolant-loop`, based on the E14 completion
-head `37bce19` (draft PR #74). M0 to M4 have landed as stacked draft PRs #76–#80 (see the rows below; the swarm-review dispositions close the record); M5 has not started. Every row carries
+order) took the recommendations; the M0 to M4 stack is on `main`). Planning branch `plan/e15-coolant-loop`, based on the E14 completion
+head `37bce19` (draft PR #74). M0 to M4 have landed as stacked draft PRs #76–#80 (see the rows below; the swarm-review dispositions close the record). M5 was built on 2026-11-24 by E18 spec 2F, steps 2F.1 to 2F.6, on the E17/E18 integration branch; its web note (2F.7) is on hold and its walkthrough has not been run (see the M5 rows). Every row carries
 command-verified evidence (a number read from a run on the gating box, a ctest name with
 its pass line, a `cmp`/SHA result), never a lane report copied in.
 
@@ -340,16 +340,102 @@ The 200 W MEG-30 % fixture reads `Tmax 308.30 K Rjc 0.1919 K/W 45 iters`, no war
 
 ## M5 (ζ) — loop panel
 
+Built by E18 spec 2F ([2F-coolant-loop-panel.md](../specs/2F-coolant-loop-panel.md)), steps 2F.1
+to 2F.6, on the integration branch `agent/e17-e18-integration` (PRs #130, #137, #140, #141, #142,
+#143), with the review fixes of step 2F.8. Built and tested on Linux aarch64 (GCC 13.3, preset
+`dev-linux-gcc`); the command output behind each row is in the 2F entries of
+[e18-plate-authoring-status.md](e18-plate-authoring-status.md). Nothing of 2F has been seen on
+screen by anyone: every layout, label, plot and click is untested until the walkthrough below runs.
+Step 2F.7, the web note, is on hold under E17 [F] ruling 31, so `src/` is untouched.
+
 | Item | State | Evidence |
 |---|---|---|
-| (i) `cryostudio::loop_panel_model` strings/tones/thresholds pinned | not started | |
-| (ii) custom-fluid editor validation (sign crossing); spec `==` CLI fixture | not started | |
-| (iii) fluid readout row 1e-9 | not started | |
-| (iv) `cryostudio::determinism_guard` green | not started | |
-| (v) owner walkthrough recorded before any push | not started | |
-| (vi) no `*_ENGINE_VERSION` bump | not started | |
-| Adversarial review before the gate (the [O] knot-editor model) | not started | |
-| Gate command green | not started | |
+| (i) `cryostudio::loop_panel_model` strings/tones/thresholds pinned | done (2F.2, 2F.3, 2F.6, 2F.8) | Spec 2F tests 2, 5, 6 and 9 pass in `cryostudio::loop_panel_model`: the chiller toggle rules, an explicit fluid on every row, panel authoring that reproduces the CLI fixture's `plate.loop` as a JSON value, the result rows, the ΔP bar (shares sum to 1 within 1e-12), the curve rows and the button switch. 2F.8 removed the one solver threshold the model repeated: the Reynolds row now reads the engine's `laminar.supply` and `laminar.ret`. |
+| (ii) custom-fluid editor validation (sign crossing); spec `==` CLI fixture | done (2F.4) | Spec 2F test 7 in `cryostudio::coolant_fluid_editor_model` (CoolProp-free): the values of `coolant-custom-const.fluid.json` give a spec `==` `parseCoolantFluidSpec` of the fixture, ceiling 320 K; `rhoSlope` −50 at anchor 300 K gives no message and at 315 K a text with `COOLANT_TABLE_INVALID`. A failing draft is never committed. |
+| (iii) fluid readout row 1e-9 | done (2F.5), read as below | Spec 2F test 8 in `cryostudio::coolant_preview`: the preview's `\rho`, `c_p`, `\mu`, `k` and freezing point equal `tables.liquid` knot 0 of `preparePlateLoopRun`, bit for bit, at the setpoint, which is stricter than 1e-9 relative. The preview reads the table at its anchor (knot 0), not at a run's supply temperature. |
+| (iv) `cryostudio::determinism_guard` green | done | Passes in spec 2F test 10 and in the M5 gate command below, on the 2F.8 tree. |
+| (v) owner walkthrough recorded before any push | **NOT RUN** | The script is below, as spec 2F test 12 amends it. The owner runs it on Windows (`cryostudio.exe`, preset `dev-w64devkit-full`). The 2F steps were pushed to the integration branch before it ran; nothing goes to main without the owner. |
+| (vi) no `*_ENGINE_VERSION` bump | done | No 2F step changed an engine version; `PLATE_LOOP_ENGINE_VERSION` stays `plate-loop-0.1.0`. On the 2F.8 tree the six loop fixtures and the curve heat arm re-dump to the SHA-256 values of "E18 2D re-record" above, at 1 and 4 threads (spec 2F test 10). |
+| Adversarial review before the gate (the [O] knot-editor model) | not run in 2F | The one phase-2 adversarial review runs under E18-F1, by the [F] session; it covers 2F. Each 2F step was also reviewed against its spec before it landed (E18 [F] ruling 43 records the findings, and 2F.8 fixed the ones it carried). |
+| Gate command green | done (Linux aarch64) | `ctest -R "cryostudio::(loop_panel_model\|plate_panel_model\|results_panel_model\|plate_lab_view_model\|determinism_guard)\|app::(app_state\|loadmap)"`: `100% tests passed, 0 tests failed out of 7` on the 2F.8 tree. |
+
+### M5 recorded deviations (spec 2F, 2026-11-24)
+
+No D-E15 number is assigned for these; E18 assigns none, and spec 2F's open questions take its
+recommendations under D-E18-10.
+
+- **Recorded, accepted: the secondary admission checks moved** from `AppState::loopRunBlocker` to
+  the pure `secondaryLoopIssues` in `libs/app` (2F.1). Every existing blocker string is byte for
+  byte the same; the run gate returns the first issue. The parser's line invariants are issues too,
+  so the panel refuses a value a reload would drop.
+- **Recorded, accepted: the web note breaks the "src untouched" non-goal** (D-E18-10, spec 2F
+  question 1). The note is step 2F.7, which is on hold under E17 [F] ruling 31 (the owner may retire
+  the web app). Until it runs, `src/` stays untouched.
+- **Recorded, accepted: the walkthrough uses the committed MCA-28 % fixtures.** The planned 40 %
+  MPG at −25 °C sits below that brine's freezing point (the record above has a 0.418 K margin at
+  253 K), so the kickoff's (v) script could not run as written.
+- **Recorded, accepted: the mass fraction is a number field** checked against CoolProp's fitted
+  range, not a 0 to 60 % slider.
+- **Recorded, accepted: pump curves are entered as coefficients only** (spec 2F question 2), and
+  pump and chiller Builder parts stay deferred (question 3, D-E15-1).
+- **Recorded, accepted: how the panel is wired** (E18 [F] ruling 43). The Evaporator Apply press
+  is a frame request in `PlateLabUiState` that `window_app.cpp` drains; the pump-curve plot draws
+  the authored pump's coefficients, because `PlateLoopResult` does not carry them, and only while
+  the result is current; `solver_thread.hpp` includes `ui/platelab/loop_panel_model.hpp` for the
+  plain-data preview type.
+- **Recorded, accepted: the custom-fluid editor checks a fromCycle loop at the authored inlet
+  temperature**, while the run anchors near the imposed-load estimate, so a fluid can pass the
+  editor and be refused by the run. The span line says so; the engine stays the authority.
+- **Recorded, today's behaviour: the chiller sink stash is wiped** with the rest of
+  `PlateLabUiState` on a plate-changing undo and on leaving Plate Lab, so turning the chiller loop
+  on again after either creates a default sink, not the stashed one.
+- **Recorded, open: `pollCoolantPreview` in `window_app.cpp` is not run by a test**, and a click on
+  "Use this fluid" straight after typing the last value may need a second click, which nobody has
+  seen on screen.
+
+### M5 walkthrough (spec 2F test 12) — NOT RUN
+
+The owner's, in `cryostudio.exe` (preset `dev-w64devkit-full`). Record each value as read on
+screen in the "On screen" column, with the date, the build commit and the machine. The "Headless
+value" column comes from the CLI on Linux aarch64 at the 2F.8 tree (E18 [F] ruling 8: a
+per-environment value); it is what the panel should show, and nobody has seen it on screen.
+
+1. Open `native/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json`, then Plate Lab.
+2. Read the Loop card's sections.
+3. Run loop.
+4. Set the setpoint to −36 °C and read the advisory before running; run. Set −40 °C and Run.
+5. Press Ctrl+Z until the setpoint reads −15 °C.
+6. Open `plate-e15-loop-secondary-cycle.design.json`, solve the cycle, Run loop, press the
+   Evaporator Apply button ("Apply return T and ṁ·cp to Evaporator part"), read the Evaporator's
+   Inspector, then re-solve the cycle.
+
+| Step | Value to record | Headless value (CLI, not seen on screen) | On screen |
+|---|---|---|---|
+| 2 | Fluid | MCA 28 % (fixture `fluid` incomp MCA, mass fraction 0.28) | not run |
+| 2 | Freezing point | 234.175 K (dump `freezeT` 234.174997 K) | not run |
+| 2 | Pump flow | 30 L/min (fixture `volumeFlow` 0.0005 m³/s) | not run |
+| 2 | Lines | 2 × 6 m of 19 mm | not run |
+| 2 | Setpoint | −15 °C (258.15 K) | not run |
+| 2 | Refrigerant inlet fields | hidden | not run |
+| 3 | Supply / return T | 258.150 / 258.265 K | not run |
+| 3 | Pump ΔP / pump power | 82.1 kPa / 41.0 W (2D values; pre-2D 67.5 kPa / 33.7 W) | not run |
+| 3 | Freeze margin | 23.98 K | not run |
+| 3 | Reynolds supply / return | 5411 / 5433, both turbulent (`laminar` false) | not run |
+| 3 | Warnings; Apply button | none; no Apply button (setpoint sink) | not run |
+| 4 | −36 °C: advisory before the run | panel only, no headless value | not run |
+| 4 | −36 °C: run | runs; `COOLANT_FREEZE_MARGIN` ("sits only 2.975 K above the fluid's freezing point 234.174997 K (advisory band 5 K)"); both lines `LINE_LAMINAR` (Re 2128 / 2141), so the Reynolds row is a warning | not run |
+| 4 | −40 °C: Run | refused before any solve: `COOLANT_BELOW_FREEZE`, "the chiller setpoint 233.150000 K is at or below the fluid's freezing point 234.174997 K — the loop would be frozen." | not run |
+| 5 | Setpoint after Ctrl+Z | −15 °C | not run |
+| 6 | Evaporator Medium inlet | 252.981 K (`mediumInletT` 252.98058457107925 K; `mediumFlowCapacity` 1739.52 W/K) | not run |
+| 6 | Re-solved Te | 251.897 K (251.89657209831239 K) | not run |
+| 6 | COP | 2.537 (2.5374282497615361) | not run |
+
+Headless commands, from the repository root on the binary the native gate built: steps 3 and 6 are
+the "E18 2D re-record" command above on the setpoint and cycle fixtures (step 6 adds
+`--apply-loop-to-evaporator`, which applies, re-solves the cycle and checks the energy seam:
+`seam=6.527e-08 OK`). Step 4 runs copies of the setpoint fixture with `supplyT` 237.15 K and
+233.15 K. Step 2's numbers are the fixture's fields and the dump's `freezeT`; how the panel words
+them is untested.
 
 ## Swarm review dispositions (2026-10-31)
 

@@ -29,8 +29,6 @@ const std::string kSquared = "\xC2\xB2";    // ²
 const std::string kRho = "\xCF\x81";        // ρ
 const std::string kMu = "\xCE\xBC";         // μ
 const std::string kMiddot = "\xC2\xB7";     // ·
-// The undo label every coolant setter uses (loop_panel_model's kEditCoolantLabel).
-const char* const kEditCoolantLabel = "Edit coolant";
 
 std::optional<double>& member(CustomFluidDraft& d, CustomFluidField f) {
   switch (f) {

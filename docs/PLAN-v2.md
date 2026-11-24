@@ -1571,3 +1571,37 @@ version-1 block keeps the old block's unknown keys (any pattern) and, Parallel o
 hand-written `firstPass`, because the file cannot tell a replacement from an edit. The new on-screen labels go into
 `docs/user/getting-started.md` with step 1D.3, which creates that guide (ruling 42). Spec 2A's
 test 10, the manual build-and-iterate script, is the owner's and has not been run.
+
+## Amendment 2026-11-24 — E15 adopted; M5 built by E18 2F
+
+E15, the secondary coolant loop, is adopted. Its adoption gate (the kickoff's status line) was the
+owner's answers to its questions and the merge of the M0 PR. The owner answered Q1 to Q3 on
+2026-10-30 and Q4 and Q5 took their recommendations; M0 to M4 reached `main` as the stack that
+PR #80 merged on 2026-10-31. The amendment of 2026-10-30 above recorded E15 as PROPOSED, and it
+stands as the record of that day. This amendment adds no decision number: E18 assigns no new
+D-E15 number, and spec 2F cites D-E18-10 for the open questions it settled.
+
+**State of the milestones.** M0 (fluid source), M1 (closed loop, lines, fixed-flow pump, setpoint
+sink), M2 (evaporator-UA sink and closure), M3 (Builder coupling) and M4 (pump curve) are on
+`main`, each with its rows in [e15-coolant-loop-status.md](design/e15-coolant-loop-status.md).
+E18 2D replaced the plate's single-phase march inside every loop, so the E15 loop-fixture SHAs and
+walkthrough values were re-recorded on Linux aarch64 (2D.6) and stay per-environment pins until
+the owner's Windows build reproduces them. M5 (the loop panel) is E18 milestone ζ, spec
+[2F](specs/2F-coolant-loop-panel.md): steps 2F.1 to 2F.6 built it on the integration branch
+`agent/e17-e18-integration`, and 2F.8 fixed the review findings E18 [F] ruling 43 carried to it.
+The Plate Lab "Loop of plates" card gains a Chiller loop mode with Fluid, Pump, Lines and Chiller
+sections, a custom-fluid editor, a property preview, the secondary result rows with a ΔP bar and a
+pump-curve plot, and the Evaporator Apply button. No engine version moved: the six loop fixtures
+re-dump to the 2D.6 values. None of M5 is on `main` yet.
+
+**What is not done.** Step 2F.7, the web note, is on hold under E17 [F] ruling 31, so `src/` is
+untouched. The M5 walkthrough (spec 2F test 12) has not been run: nothing of 2F has been seen on
+screen by anyone, and the status record holds its script with the headless CLI values of the same
+cases. The phase-2 adversarial review that covers 2F runs under E18-F1, by the [F] session.
+
+**Deviations from the E15 kickoff**, each recorded in the status record under "M5 recorded
+deviations": the secondary admission checks move from the run gate into a pure function in
+`libs/app` with their strings unchanged; the web note would break the "src untouched" non-goal
+(accepted under D-E18-10, on hold); the walkthrough uses the committed MCA-28 % fixtures, because
+40 % MPG at −25 °C is below that brine's freezing point; the mass fraction is a number field and not
+a slider; pump curves are entered as coefficients; pump and chiller Builder parts stay deferred.

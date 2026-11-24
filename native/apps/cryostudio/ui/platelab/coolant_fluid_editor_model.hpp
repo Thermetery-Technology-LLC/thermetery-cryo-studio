@@ -39,7 +39,7 @@ namespace cryostudio::ui {
 
 /// The span the verdict checks above the anchor, K: the prep's minimum single-phase table span.
 inline constexpr double kCustomFluidCheckSpanK = 10.0;
-/// The parser refuses a label of this many bytes or more (coolant_fluid_json.hpp).
+/// The longest label, in bytes, the parser accepts (coolant_fluid_json.hpp refuses 80 or more).
 inline constexpr std::size_t kCustomFluidLabelMaxBytes = 79;
 
 /// The editor's working copy. Every member is in the stored SI unit (K, kg/m³, J/(kg·K), W/(m·K),
@@ -122,7 +122,7 @@ struct CustomFluidEditorView {
   std::string labelText;   ///< the typed label ("" when absent)
   std::string labelHint;   ///< shown under the name box
   std::vector<CustomFluidFieldView> fields;
-  std::string spanText;    ///< "Checked over [a, b] K (the setpoint + 10 K)."
+  std::string spanText;    ///< e.g. "Checked over [258.15, 268.15] K: the chiller setpoint plus 10 K."
   CustomFluidVerdict verdict;
   std::string commitButton;  ///< "Use this fluid"
   std::string cancelButton;  ///< "Cancel"
