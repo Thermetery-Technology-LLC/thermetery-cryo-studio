@@ -66,7 +66,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | MERGED (PR #134) | 2026-11-24 (Linux, `707ef1b`, review fixes `958648b`): `effects.recordedRuns` built from the ledger entry (accepted plate by `finishRunPlate`'s bool; plate and cycle failures and cycle results by pointer change; settled sweep points; solve-for, coupled and loop runs excluded per spec 2E's Out of scope), new `run_history_session.{hpp,cpp}` registered on 1A's three hooks and adopted after startup staging, and [F] ruling 32's reading rules in `readRunHistoryFile` (0-byte file is no history; orphan version-1 baseline dropped). Test 6 recording cases pass in `cryostudio::window_async_controller`, test 7 passes in `cryostudio::run_history_session` apart from its autosave case (1A.4 not built; not executed); 13 negative controls fail them. Native battery 264/264 and wincross PASSED on `707ef1b` and again on `958648b`. See the evidence log. |
 | 2E.4 | ε · History UI (2E-a) | [O] | IN REVIEW | 2026-11-24 (Linux, code `54e5eda`, `684e40a`): `drawRunHistory` (`ui/run_history_panel.{hpp,cpp}`, drawing only) in Plate Lab below the warning list in every results state and in the Results view; pure `ui/run_history_panel_model.{hpp,cpp}` (rows, status chip, stale cause through 2E.2's `currentRunStatus`, screen-unit metrics and signed deltas, same-kind baseline, sweep group rows, enabled actions, `applyRunHistoryAction`); 2E.1's screen-unit rule made public as `runMetricScreenUnit` (CSV unchanged). New `cryostudio::run_history_panel_model` (111 checks; 5 negative controls fail it). Every action is a sidecar write, not a document edit. Review round 1 (`9b4aaf0`): the Plate viewport prints the stale cause by the same fingerprint rule instead of revision numbers (`retainedResultNote`, `PlateViewportDeps::retainedResultFacts`). Native battery 267/267 and wincross PASSED on `382c658` (round 2 reworded the baseline note only). On-screen drawing not verified (test 10 is the owner's). See the evidence log. |
 | 2E.5 | ε · SweepRunner (2E-b) | [O] | MERGED (PR #122) | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
-| 2E.6 | ε · Sweep window | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.6 | ε · Sweep window | [O] | IN REVIEW | 2026-11-24 (Linux, code `466fcb5`, `1118224`): Simulate > Sweep… after "Transient load…"; `ui/sweep_panel.{hpp,cpp}` (drawing only) over the pure `ui/sweep_panel_model.{hpp,cpp}` (form units and validity, applicability through sweep_runner's refusals, Run's void-check text, status and ruling-36 Cancel wording, table, plot, screen-unit CSV with 1C's stamp); ruling 38 (a) to (g) as their own commit; new ctests `cryostudio::sweep_panel_model` and `cryostudio::sweep_cli`; native gate 269/269 and wincross pass. Nothing on screen was exercised (test 10 is the owner's). |
 | 2E.7 | ε · Headless sweep and docs | [O] | MERGED (PR #129) | 2026-11-24 (Linux, `42c4701`): `--sweep FIELD,FROM,TO,N`, `--sweep-node`, `--dump-sweep-csv` (`sweep_cli.{hpp,cpp}`, strict parsing in `cli_options`, `HeadlessCommand::Sweep` before PlateE2e and Cycle) drive the window's `WindowAsyncController` sweep against a live `SolverThread` and write one SI `run_records` CSV through `runRecordsCsv`. Tests 8 and 9 pass in `cryostudio::sweep_plate_e0` and `cryostudio::sweep_cycle_demo1` (`sweep_e2e.cmake`): CSV byte-identical across two runs and 1 / 4 threads, every row equal at `%.17g` and by input hash to a plain run of the hand-edited design, failure, refusal and option arms, no sidecar; 6 negative controls fail them. Native battery 262/262 and wincross PASSED on `42c4701`. See the evidence log. |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | MERGED (PR #130) | 2026-11-24 (Linux, `e350ca1`): pure `secondaryLoopIssues(ui, SecondaryLoopContext)` in `plate_loop_config` returns section-tagged issues (Chiller, Pump, Lines) in the gate's order with every existing string byte for byte, plus the parser's line invariants; `AppState::secondaryLoopIssues()` builds the fromCycle context and `loopRunBlocker` returns the first issue; `kCoolantFreezeMarginK` in `coolant_table.hpp`, read by `secondary_loop.cpp`, message unchanged. Test 1 passes in `app::app_state` (16 rows on a meshed uniform-h plate, each invariant row dropped by save and reload, every other row's `lines` kept) and `app::secondary_loop_config` (pure rows per section); a negative control fails both. Test 10 regex 20/20; the six loop fixtures and the curve heat arm re-dump to the SHAs 2D.6 recorded, 1 = 4 threads. Native battery 260/260; wincross PASSED. `app_state.hpp` row in E18-F1. Review fix (`c50a046`): non-finite pump and sink numbers are Pump and Chiller issues after the gate's checks, with pure and save-and-reload rows; SHAs re-dumped equal; native 260/260, wincross PASSED on `c50a046`. See the evidence log. |
 | 2F.2 | ζ · Panel model | [O] | MERGED (PR #137) | 2026-11-24 (Linux, `359a6ac`, review fixes `c273c4a`): `loop_panel_model` gains the pure `enableChillerLoop`/`disableChillerLoop` transitions (caller-owned sink stash), `loopCoolantOptions()` with an explicit spec on every row, `loopCoolantLabel` (legacy inlet name), the four section views, the Apply button view, every string, and setters that are user mutators (one mark, one write, one revision; a value the reload would drop is refused). Tests 2, 5, 6 and the setters' one-undo-step rule pass in `cryostudio::loop_panel_model`; test 3 toggle cases in `app::app_state`. Native 263/263; wincross PASSED. No [F] header changed. See the evidence log. |
@@ -6716,3 +6716,94 @@ delete confirmation, group expansion and the status line were not seen or clicke
 interaction here); the engineer walkthrough (spec test 10) is the owner's. The Windows side
 (cross-compiled only). The frame cost of a section open over a large embedded mesh (the hash is
 cached by revision pair).
+
+### 2E.6 — 2026-11-24
+
+Branch `agent/e18/2e.6-sweep-window` from `agent/e18/2e.4-history-ui` (2E.5 and 2E.7 merged
+there). Code commits: `466fcb5` (E18 [F] ruling 38, the seven headless-sweep corrections, a commit
+of its own) and `1118224` (the Sweep window). No [F]-owned header changed, so no E18-F1 row.
+
+**Ruling 38, one commit (`466fcb5`).**
+
+- (a) `sweep_cli.cpp`'s poll loop is bounded per point by the sibling CLIs' bound (`--run-cycle`
+  and `--plate-async`: 20000 polls 5 ms apart). The count restarts on every completion; a point
+  with none stops the sweep through `cancelSweep` (plus `requestPlateCancel` for a plate point),
+  the CSV is still written and the exit code is 1. `SweepPollBound`, `kSweepPollLimit`,
+  `kSweepPollIntervalMs` in `sweep_cli.hpp`.
+- (b) One verdict, `sweepPointVerdict`, drives both the "point k of N ... ok=" line and the
+  summary count, so an ok record with a Critical warning now prints `ok=0` with the warning code.
+- (c) `plateDegraded` became `sweepPlateDegradedReason(result, channelsExpected)` with the third
+  `--run-plate` condition, channels expected but absent in the result (`channelsExpected` from the
+  snapshot input: no plate field adds or removes channels).
+- (d) A `--sweep-node` id the design does not hold exits 2 with "sweep: --sweep-node: the design
+  has no node '<id>'".
+- (e) `--mesh`, `--frames`, `--select`, `--demo-run`, `--plate-demo`, `--check-layout`,
+  `--transient-duration`, `--transient-dtmax`, `--transient-gamma`, `--open-transient` (added; it
+  is ignored on a sweep line too) and `--check-workshop` are refused by `parseArgs` on a `--sweep`
+  line: "--sweep does not use <flag> (...); remove it". The flag is noted when parsed, so a 0
+  operand is caught as well.
+- (f) Test 9 now checks that `loop0_Pc_Pa` rises strictly between neighbouring rows (with
+  `systemCOP` falling strictly, as before) instead of a `netCapacity_W` difference of solver noise.
+- (g) The README says the export-format link is the draft and that the final
+  `docs/export-formats.md` does not exist yet; the unit of `hCoolant` is
+  `\mathrm{W\,m^{-2}\,K^{-1}}`.
+
+Tests: new `cryostudio::sweep_cli` (`tests/sweep_cli_test.cpp`, header-only helpers, no worker)
+for (a) to (c); new cases in `cli_options_test.cpp` for (e), each flag before and after the sweep
+flags, and without `--sweep` no sweep message; `sweep_e2e.cmake` for (d) (cycle mode), (e)
+(`--mesh` in plate mode) and (f). (a), (b) and (c) have no end-to-end case: no fixture here makes
+the worker withhold a completion, raise a Critical warning on an ok plate point, or drop channels.
+
+**The window (`1118224`).** `window_app.cpp`: Simulate > Sweep… after "Transient load…" (the menu
+order of 1A.2, 1B.5, 1C.5, 1C.6, 1D.2, then 2E.6); `ShellState::sweepWindow`, `sweepPointUtc`
+(when each point settled, filled from `effects.sweepPointsSettled`) and `sweepsBegun`; three
+actions: Run calls `beginSweep` with the Workshop flush and passes `WindowSweepBegin::effects` to
+`applyWindowAsyncEffects`, Cancel calls `cancelSweep` and `requestPlateCancel` with its token,
+Export writes the model's CSV through `saveFileDialog` and `writeExportBytes`. The CSV stamp is
+built as 2E.7's is: `buildIdentityStamp` with `exportedUtc` from the clock, `stampLines(..., run_records)`,
+and `runRecordsCsv` writes table, the per-row lines and mesh over it; the status column is
+2E.2's `currentRunStatus` against the open document, so it is each row's `inputs_current`. The
+window is drawn when open in any view.
+
+`ui/sweep_panel_model` (ctest `cryostudio::sweep_panel_model`, 114 checks): form units and the SI
+plan (°C, g/s, rpm, W, `\mathrm{W\,m^{-2}\,K^{-1}}`); defaults around the design's value (the
+200 W sample gives 100 to 300 W, demo1's condenser 15 to 35 °C); the node picker; applicability is
+sweep_runner's `plateSweepRefusal` / `cycleSweepRefusal` (asserted equal), read through
+`SweepRefusalCache` keyed by the revision pair, field and node (asserted: one computation per
+state); verdict order running, plan, refusal, busy; the generated plate that fails the void check
+shows Run's text in the form and `beginSweep` refuses with the same text and takes no claim
+(rulings 39, 40); Cancel's label and tooltip never say the solve stopped and the cycle tooltip and
+cancelled-cycle line say the solver still finishes the point (ruling 36); status headlines; table
+rows (pending, running, ok, failed, cancelled) in screen units; the plot skips failed, cancelled
+and NaN points; the CSV has the BOM and stamp, `Tmax_C` and `sweep_value_W` headers, Tmax 50 at
+323.15 K, a blank NaN cell and the status column; "Cycle held fixed" for a plate sweep that reads
+the cycle; the no-effect and stopped texts.
+
+Choices where the spec is silent: applicability is shown for the selected field only (each plate
+check lowers the input and, for a generated plate, voxelizes it, so the combo does not check all
+five); Run is disabled while the coordinator is busy; Export is offered once a point settled and
+the sweep is not running; `sweep_id` is "sweep-<n>" counted by the window, which need not equal
+the history's sweep id; rows carry `created_utc` from when the point settled.
+
+Deviations, recorded: the compressor-speed column in the CSV keeps 2E.1's `runMetricScreenUnit`,
+so its header is `sweep_value_rev_per_s` while the form, table and plot show rpm (2E.1's file was
+not changed). The README gained one paragraph on the window.
+
+Commands and output, on `1118224`:
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: no errors, no warnings.
+- `ctest -R 'cryostudio::(sweep|cli_options|headless_dispatch)'`: 7 of 7 passed (on `466fcb5`).
+- `ctest -R sweep_panel_model`: "sweep_panel_model: 114 checks, 0 failures".
+- `/home/jiachengliu/cryo-baseline/gates.sh <wt> native`: "native build OK", "100% tests passed,
+  0 tests failed out of 269", "native ctest gate PASSED".
+- `/home/jiachengliu/cryo-baseline/wincross.sh <wt>`: "wincross compile check PASSED".
+- Web gate not run: nothing under `src/`, `validation/`, `scripts/`, the package files or the
+  native files E17 ruling 43 lists changed.
+
+Not verified: everything on screen. The window was never opened here: its layout, the combos,
+the inputs, the Cancel tooltip, the table, the plot at real DPI, the save dialog and the file it
+writes from the GUI were not seen or clicked; the engineer walkthrough (spec test 10) is the
+owner's. A sweep in the window against a live worker (the headless sweep tests cover the same
+controller path). The `_WIN32` save dialog (cross-compiled only). The poll-bound timeout, the
+Critical-warning line and the missing-channels case end to end (unit-tested only).
+
