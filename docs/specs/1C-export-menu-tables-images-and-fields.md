@@ -59,7 +59,7 @@ csv_format lives in libs/app as cryo/app/csv_format.hpp, beside cryo/app/units.h
 
 ### Field export
 
-export_field_vtk.{hpp,cpp} writes legacy VTK binary: STRUCTURED_POINTS for uniform grids, an UNSTRUCTURED_GRID of VTK_VOXEL cells for adaptive results. Legacy binary is one short writer, ParaView reads it, and NaN survives. Coordinates are mm, temperature °C.
+export_field_vtk.{hpp,cpp} writes legacy VTK binary: STRUCTURED_POINTS for uniform grids, an UNSTRUCTURED_GRID of VTK_VOXEL cells for adaptive results. Legacy binary is one short writer, ParaView reads it, and NaN survives. Coordinates are metres, as the result stores them (D-E17-6), and temperature is °C; the title carries `units=m,C`.
 
 ### Image export
 

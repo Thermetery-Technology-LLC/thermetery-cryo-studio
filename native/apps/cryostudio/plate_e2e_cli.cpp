@@ -29,6 +29,7 @@
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "design_file.hpp"
+#include "export_field_vtk.hpp"
 #include "export_stamp.hpp"
 #include "export_tables.hpp"
 #include "plate_cli_json.hpp"
@@ -73,9 +74,11 @@ ExportStamp exportStampBase(const Options& opts) {
   return stamp;
 }
 
-/// Writes `content` unchanged to <dir>/<tableId>.csv (binary: the builders emit LF and the BOM).
-bool writeExportFile(const std::string& dir, const char* tableId, const std::string& content) {
-  const std::string path = dir + '/' + tableId + ".csv";
+/// Writes `content` unchanged to <dir>/<fileName> (binary: the CSV builders emit LF and the BOM,
+/// and the VTK payload holds every byte value; text mode on Windows would corrupt it).
+bool writeExportFile(const std::string& dir, const std::string& fileName,
+                     const std::string& content) {
+  const std::string path = dir + '/' + fileName;
   std::ofstream output(path, std::ios::binary);
   if (!output) {
     std::fprintf(stderr, "plate-e2e: cannot open export file '%s'\n", path.c_str());
@@ -91,14 +94,27 @@ bool writeExportFile(const std::string& dir, const char* tableId, const std::str
   return true;
 }
 
-/// The three plate tables of one ok result. `stamp` is the run's stamp (the table id is added by
-/// each builder); 1C.4 adds temperature_field.vtk beside these.
+/// The three plate tables and temperature_field.vtk of one ok result. `stamp` is the run's stamp
+/// (the table id is added by each CSV builder; the VTK reads its input_hash only). The one VTK
+/// writer is temperatureFieldVtk (export_field_vtk.hpp).
 bool exportPlateTables(const std::string& dir, const cryo::PlateSimResult& result,
                        const cryo::app::PlateResultPresentationProvenance* provenance,
                        const ExportStamp& stamp) {
-  return writeExportFile(dir, kTablePlateSummary, plateSummaryCsv(result, stamp)) &&
-         writeExportFile(dir, kTablePlateChannelMarch, plateChannelMarchCsv(result, stamp)) &&
-         writeExportFile(dir, kTablePlateSources, plateSourcesCsv(result, provenance, stamp));
+  const auto csvName = [](const char* tableId) { return std::string(tableId) + ".csv"; };
+  if (!writeExportFile(dir, csvName(kTablePlateSummary), plateSummaryCsv(result, stamp)) ||
+      !writeExportFile(dir, csvName(kTablePlateChannelMarch), plateChannelMarchCsv(result, stamp)) ||
+      !writeExportFile(dir, csvName(kTablePlateSources),
+                       plateSourcesCsv(result, provenance, stamp)))
+    return false;
+  const std::optional<std::string> vtk = temperatureFieldVtk(result, stamp);
+  if (!vtk) {
+    std::fprintf(stderr,
+                 "plate-e2e: export: the result has no temperature field to write to %s "
+                 "(no adaptive field, and no uniform grid with T and solid of nx*ny*nz entries)\n",
+                 kFieldVtkFileName);
+    return false;
+  }
+  return writeExportFile(dir, kFieldVtkFileName, *vtk);
 }
 
 bool checkExportDir(const Options& opts) {
