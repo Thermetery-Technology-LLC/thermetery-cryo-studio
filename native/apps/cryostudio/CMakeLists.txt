@@ -44,6 +44,7 @@ add_executable(cryostudio
   plate_e2e_cli.cpp
   export_stamp.cpp
   export_tables.cpp
+  export_field_vtk.cpp
   submission_fingerprint.cpp
   transient_cli.cpp
   transient_pool_context.cpp
@@ -743,6 +744,23 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::export_tables" COMMAND cryostudio_export_tables_test)
   set_tests_properties("cryostudio::export_tables" PROPERTIES LABELS "cpu;app")
 
+  # E17 1C.4 (test 7): the legacy-VTK field writer. Pure (result + stamp in, bytes out), so no
+  # solver and no CoolProp: it reads one stamp field and releaseLine(), hence export_stamp.cpp and
+  # build_info.cpp (the identity definitions) as in the export_stamp target. cryo_app brings
+  # cryo/app/units.hpp (toC); cryo_plate the types and version headers.
+  add_executable(cryostudio_export_field_vtk_test
+    tests/export_field_vtk_test.cpp
+    export_field_vtk.cpp
+    export_stamp.cpp
+    build_info.cpp)
+  target_include_directories(cryostudio_export_field_vtk_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_export_field_vtk_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_export_field_vtk_test)
+  cryo_fp_strict(cryostudio_export_field_vtk_test)
+  add_test(NAME "cryostudio::export_field_vtk" COMMAND cryostudio_export_field_vtk_test)
+  set_tests_properties("cryostudio::export_field_vtk" PROPERTIES LABELS "cpu;app")
+
   # E7δ persist#1 / regress#2: the bath spec re-derives identically on the interactive app path
   # and the standalone design-lowering path (input-only --check-input-vs-lower parity; CoolProp-
   # free, no solve). cryo_app supplies AppState; cryo_plate supplies lowerDesign; plate_cli_json.cpp
@@ -1188,8 +1206,9 @@ if(CRYO_BUILD_TESTS)
 
     # E17 1C.3 (spec 1C tests 10 and 11): the headless twin of File > Export. One driver
     # (export_e2e.cmake, CMake commands only) for both; each test has its own output root because
-    # gates.sh runs ctest in parallel. The plate test's temperature_field.vtk check arrives with
-    # the VTK writer in step 1C.4 ([F] ruling 3).
+    # gates.sh runs ctest in parallel. The plate test also checks temperature_field.vtk (step 1C.4,
+    # [F] ruling 3): written in all three directories, byte-equal across the two e1 runs, line 4
+    # 'DATASET STRUCTURED_POINTS', and line 2 ending with the CSV input_hash and ' units=m,C'.
     add_test(NAME "cryostudio::export_e2e_plate"
              COMMAND "${CMAKE_COMMAND}"
                      "-DEXE=$<TARGET_FILE:cryostudio>"

@@ -121,10 +121,10 @@ The stamp block, then `t_s` and the columns from `transientCsvColumns`. Every te
 
 ## Temperature field: legacy VTK, binary
 
-ParaView opens it with File > Open. Coordinates are in mm and temperature in degrees C. Binary payloads are big-endian, and an LF follows each binary block.
+ParaView opens it with File > Open. Coordinates are in metres, as the result stores them, and temperature is in degrees C. Binary payloads are big-endian, and an LF follows each binary block.
 
 - Line 1: `# vtk DataFile Version 3.0`
-- Line 2: `<releaseLine()> <input_hash> units=mm,C`, truncated to 255 bytes
+- Line 2: `<releaseLine()> <input_hash> units=m,C`, truncated to 255 bytes
 - Line 3: `BINARY`
 
 Uniform result (cells in the solver's x-fastest order `i + n_x\,(j + n_y\,k)`, which is also VTK's order):
@@ -132,8 +132,8 @@ Uniform result (cells in the solver's x-fastest order `i + n_x\,(j + n_y\,k)`, w
 ```
 DATASET STRUCTURED_POINTS
 DIMENSIONS <nx+1> <ny+1> <nz+1>
-ORIGIN <origin x mm> <origin y mm> <origin z mm>
-SPACING <dx_mm> <dx_mm> <dx_mm>
+ORIGIN <origin x m> <origin y m> <origin z m>
+SPACING <dx m> <dx m> <dx m>
 CELL_DATA <nx*ny*nz>
 SCALARS T_C float 1
 LOOKUP_TABLE default
@@ -150,7 +150,7 @@ Adaptive result (N = non-excluded cells, in `cells` order; points are not shared
 ```
 DATASET UNSTRUCTURED_GRID
 POINTS <8N> double
-<per cell, mm, from min (x0,y0,z0) and max (x1,y1,z1): (x0,y0,z0) (x1,y0,z0) (x0,y1,z0) (x1,y1,z0) (x0,y0,z1) (x1,y0,z1) (x0,y1,z1) (x1,y1,z1)>
+<per cell, m, from min (x0,y0,z0) and max (x1,y1,z1): (x0,y0,z0) (x1,y0,z0) (x0,y1,z0) (x1,y1,z0) (x0,y0,z1) (x1,y0,z1) (x0,y1,z1) (x1,y1,z1)>
 CELLS <N> <9N>
 <int32 per cell c: 8, 8c, 8c+1, ..., 8c+7>
 CELL_TYPES <N>

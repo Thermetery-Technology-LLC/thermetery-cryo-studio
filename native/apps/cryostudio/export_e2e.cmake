@@ -3,8 +3,8 @@
 # cryostudio::export_e2e_plate and cryostudio::export_e2e_cycle.
 #
 # The headless twin of File > Export: --export-dir / --export-time on --run-plate and --run-cycle
-# write the result tables through the same builders the menu uses. CMake commands only (no shell
-# tools), so the same ctest runs on Windows.
+# write the result tables (and, for a plate, temperature_field.vtk) through the same builders the
+# menu uses. CMake commands only (no shell tools), so the same ctest runs on Windows.
 #
 # Required: EXE ($<TARGET_FILE:cryostudio>), OUT_ROOT (a directory unique to the test; it is
 # removed and recreated here), MODE (plate | cycle).
@@ -97,8 +97,52 @@ if(MODE STREQUAL "plate")
   if(NOT utc STREQUAL EXPORT_TIME)
     message(FATAL_ERROR "export_e2e: exported_utc '${utc}' is not the --export-time value")
   endif()
-  # temperature_field.vtk is not checked here: the VTK writer is step 1C.4, which adds that
-  # check when it adds the writer ([F] ruling 3).
+  # temperature_field.vtk (step 1C.4, [F] ruling 3). require_files appends ".csv", so it is checked
+  # here. The file is legacy VTK with a binary payload that holds NUL bytes: it is never read as
+  # text. file(STRINGS ... LIMIT_COUNT 4) reads the four text header lines and stops there.
+  foreach(run e1_a e1_b e0)
+    if(NOT EXISTS "${OUT_ROOT}/${run}/temperature_field.vtk")
+      message(FATAL_ERROR "export_e2e: ${OUT_ROOT}/${run}/temperature_field.vtk was not written")
+    endif()
+  endforeach()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E compare_files
+            "${OUT_ROOT}/e1_a/temperature_field.vtk" "${OUT_ROOT}/e1_b/temperature_field.vtk"
+    RESULT_VARIABLE cmp)
+  if(NOT cmp EQUAL 0)
+    message(FATAL_ERROR "export_e2e: temperature_field.vtk differs between the two e1 runs")
+  endif()
+  foreach(run e1_a e0)
+    file(STRINGS "${OUT_ROOT}/${run}/temperature_field.vtk" vtk_head LIMIT_COUNT 4)
+    list(LENGTH vtk_head vtk_head_n)
+    if(NOT vtk_head_n EQUAL 4)
+      message(FATAL_ERROR "export_e2e: ${run} temperature_field.vtk has no four-line text header")
+    endif()
+    list(GET vtk_head 0 vtk_line1)
+    list(GET vtk_head 3 vtk_line4)
+    if(NOT vtk_line1 STREQUAL "# vtk DataFile Version 3.0")
+      message(FATAL_ERROR "export_e2e: ${run} temperature_field.vtk line 1 is '${vtk_line1}'")
+    endif()
+    if(NOT vtk_line4 STREQUAL "DATASET STRUCTURED_POINTS")
+      message(FATAL_ERROR "export_e2e: ${run} temperature_field.vtk line 4 is '${vtk_line4}', not DATASET STRUCTURED_POINTS")
+    endif()
+  endforeach()
+  # Line 2 ties the field to the tables of the same run: <releaseLine()> <input_hash> units=m,C.
+  file(STRINGS "${OUT_ROOT}/e1_a/temperature_field.vtk" vtk_head LIMIT_COUNT 4)
+  list(GET vtk_head 1 vtk_title)
+  string(LENGTH "${hash_a}" hash_a_len)
+  string(LENGTH " units=m,C" units_len)
+  string(LENGTH "${vtk_title}" title_len)
+  math(EXPR tail_len "${hash_a_len} + ${units_len}")
+  if(title_len LESS tail_len)
+    message(FATAL_ERROR "export_e2e: temperature_field.vtk title '${vtk_title}' is too short")
+  endif()
+  math(EXPR tail_start "${title_len} - ${tail_len}")
+  string(SUBSTRING "${vtk_title}" ${tail_start} ${tail_len} vtk_title_tail)
+  if(NOT vtk_title_tail STREQUAL "${hash_a} units=m,C")
+    message(FATAL_ERROR
+      "export_e2e: temperature_field.vtk title '${vtk_title}' does not end with '${hash_a} units=m,C'")
+  endif()
   message(STATUS "export_e2e plate: PASS (input_hash ${hash_a})")
 
 elseif(MODE STREQUAL "cycle")
