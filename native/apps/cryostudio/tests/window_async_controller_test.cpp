@@ -957,8 +957,12 @@ void sweepPlateRouting() {
         "sweep: all points done reads Finished");
   check(controller.sweep()->settledCount() == 3, "sweep: three points kept");
   for (std::size_t k = 0; k < 3; ++k) {
-    check(controller.sweep()->points()[k].plateResult == results[k],
-          "sweep: each point holds its own result");
+    const auto& record = controller.sweep()->points()[k].record;
+    check(record.has_value() && record->ok && !record->metrics.empty() &&
+              record->metrics.front().key == "Tmax" &&
+              record->metrics.front().value == results[k]->Tmax &&
+              record->inputFp == controller.sweep()->points()[k].fingerprint,
+          "sweep: each point keeps its own key results");
   }
   check(noSweepEntries(controller), "sweep: after the sweep no sweep token is in the ledger");
 
@@ -980,6 +984,15 @@ void sweepPlateRouting() {
           "sweep: the lost point is an error row and the sweep stops");
     check(noSweepEntries(controller), "sweep: the lost point's ledger entry is released");
     check(!effects.plateSubmission.has_value(), "sweep: no point follows a lost one");
+
+    // The lost point's real completion arriving later is discarded by the sweep router.
+    WindowAsyncEvents late;
+    late.plate = WindowPlateCompletion{okPlateAt(399), begun.effects.plateSubmission->token};
+    cryostudio::WindowAsyncEffects lateEffects = controller.advance(app, std::move(late));
+    check(!lateEffects.plateResultAccepted && lateEffects.notices.empty() &&
+              lateEffects.sweepPointsSettled.empty() && PublishedState::of(app) == before &&
+              !app.engineCoordinator.active.has_value(),
+          "sweep: a lost point's late completion is discarded");
   }
 
   // Non-sweep runs behave as before beside a stopped sweep: a normal run, a current failure, an
@@ -1235,9 +1248,13 @@ void sweepCycleRouting() {
   check(controller.sweep()->state() == cryostudio::SweepState::Finished &&
             controller.sweep()->settledCount() == 3,
         "cycle sweep: three points kept");
-  check(controller.sweep()->points()[1].cycleResult &&
-            controller.sweep()->points()[1].cycleResult->netCapacity == 910,
-        "cycle sweep: each point holds its own result");
+  {
+    const auto& record = controller.sweep()->points()[1].record;
+    check(record.has_value() && record->kind == cryo::app::RunKind::Cycle &&
+              !record->metrics.empty() && record->metrics.front().key == "netCapacity" &&
+              record->metrics.front().value == 910,
+          "cycle sweep: each point keeps its own key results");
+  }
 
   // Token missing during a cycle point: released without failRunCycle.
   begun = controller.beginSweep(app, plan, []() {});

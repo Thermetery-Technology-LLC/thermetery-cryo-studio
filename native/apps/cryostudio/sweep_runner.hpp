@@ -135,7 +135,7 @@ std::optional<cryo::SystemSpec> patchCycleSpec(const CycleSweepBase& base, Sweep
 enum class SweepPointStatus {
   Pending,    ///< not run (yet)
   Running,    ///< submitted; owns `token`
-  Done,       ///< completed; plateResult or cycleResult set (it may carry ok = false)
+  Done,       ///< completed; `record` set (it may carry ok = false)
   Failed,     ///< error row: no result, `error` set
   Cancelled,  ///< was running when the sweep was cancelled; its result is discarded
 };
@@ -146,8 +146,12 @@ struct SweepPoint {
   std::optional<cryo::app::EngineJobToken> token;
   /// 1C's submission fingerprint, read back from the run ledger entry of `token`.
   std::string fingerprint;
-  std::shared_ptr<const cryo::PlateSimResult> plateResult;
-  std::shared_ptr<const cryo::SystemResult> cycleResult;
+  /// Done points only: the point's key results, taken at completion so the full result (a plate
+  /// result's nx*ny*nz temperature field, up to tens of MB) is not kept for every point.
+  /// recordFromPlate / recordFromCycle with inputFp = `fingerprint` and engineStamp = 1C's
+  /// engineStamp(result); id, label, createdUtc and backend are empty (sweepPointRecord fills
+  /// them). It may carry ok = false with its error.
+  std::optional<cryo::app::RunRecord> record;
   std::string error;
 };
 
@@ -198,6 +202,7 @@ class SweepRunner {
   /// An error row: the point produced no result. Pending or Running points only.
   void markFailed(std::size_t k, std::string error);
   /// Done with a result. `fingerprint` is the ledger entry's (it replaces the admission copy).
+  /// Only the point's record is kept; the result itself is not retained.
   void completePlate(std::size_t k, std::shared_ptr<const cryo::PlateSimResult> result,
                      std::string fingerprint);
   void completeCycle(std::size_t k, std::shared_ptr<const cryo::SystemResult> result,
@@ -226,10 +231,11 @@ class SweepRunner {
 /// "Engine busy; k of N points kept".
 std::string sweepEngineBusyText(std::size_t kept, std::size_t total);
 
-/// The history record of point k (Done or Failed): recordFromPlate / recordFromCycle over its
-/// result, inputFp = the point's ledger fingerprint, sweepId, sweepField (its name) and
-/// sweepValue set. `meta` supplies id, label, createdUtc, engineStamp and backend (its inputFp is
-/// ignored). A Failed point gives an error row with no metrics.
+/// The history record of point k (Done or Failed): the point's stored record (recordFromPlate /
+/// recordFromCycle over its result, inputFp = the point's ledger fingerprint, engineStamp = 1C's
+/// engineStamp(result)) with sweepId, sweepField (its name) and sweepValue set. `meta` supplies
+/// id, label, createdUtc and backend; its inputFp is ignored, and its engineStamp is used only for
+/// a Failed point, which has no result. A Failed point gives an error row with no metrics.
 cryo::app::RunRecord sweepPointRecord(const SweepRunner& sweep, std::size_t k,
                                       const cryo::app::RunRecordMeta& meta,
                                       const std::string& sweepId);

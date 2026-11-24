@@ -10,6 +10,7 @@
 
 #include "cryo/app/compile.hpp"
 #include "cryo/app/loadmap.hpp"  // totalPlatePower
+#include "export_stamp.hpp"      // 1C's engineStamp(result)
 
 namespace cryostudio {
 
@@ -436,16 +437,32 @@ void SweepRunner::completePlate(std::size_t k, std::shared_ptr<const cryo::Plate
                                 std::string fingerprint) {
   SweepPoint& p = points_.at(k);
   p.status = SweepPointStatus::Done;
-  p.plateResult = std::move(result);
   p.fingerprint = std::move(fingerprint);
+  if (!result) {
+    p.status = SweepPointStatus::Failed;
+    p.error = "plate solve produced no result";
+    return;
+  }
+  cryo::app::RunRecordMeta meta;
+  meta.inputFp = p.fingerprint;
+  meta.engineStamp = engineStamp(*result);
+  p.record = cryo::app::recordFromPlate(*result, meta);
 }
 
 void SweepRunner::completeCycle(std::size_t k, std::shared_ptr<const cryo::SystemResult> result,
                                 std::string fingerprint) {
   SweepPoint& p = points_.at(k);
   p.status = SweepPointStatus::Done;
-  p.cycleResult = std::move(result);
   p.fingerprint = std::move(fingerprint);
+  if (!result) {
+    p.status = SweepPointStatus::Failed;
+    p.error = "cycle solve produced no result";
+    return;
+  }
+  cryo::app::RunRecordMeta meta;
+  meta.inputFp = p.fingerprint;
+  meta.engineStamp = engineStamp(*result);
+  p.record = cryo::app::recordFromCycle(*result, meta);
 }
 
 void SweepRunner::finishIfDone() {
@@ -480,21 +497,14 @@ void SweepRunner::stop(std::string reason, std::string pointError) {
 }
 
 bool SweepRunner::noEffect() const {
-  std::optional<cryo::app::RunRecord> first;
+  const cryo::app::RunRecord* first = nullptr;
   std::size_t compared = 0;
   for (const SweepPoint& p : points_) {
-    if (p.status != SweepPointStatus::Done) continue;
-    cryo::app::RunRecord r;
-    if (p.plateResult && p.plateResult->ok) {
-      r = cryo::app::recordFromPlate(*p.plateResult, {});
-    } else if (p.cycleResult && p.cycleResult->ok) {
-      r = cryo::app::recordFromCycle(*p.cycleResult, {});
-    } else {
-      continue;
-    }
-    if (r.metrics.empty()) continue;
-    if (!first.has_value()) {
-      first = std::move(r);
+    if (p.status != SweepPointStatus::Done || !p.record.has_value()) continue;
+    const cryo::app::RunRecord& r = *p.record;
+    if (!r.ok || r.metrics.empty()) continue;
+    if (first == nullptr) {
+      first = &r;
     } else if (!sameMetrics(*first, r)) {
       return false;
     }
@@ -515,10 +525,13 @@ cryo::app::RunRecord sweepPointRecord(const SweepRunner& sweep, std::size_t k,
   cryo::app::RunRecordMeta m = meta;
   m.inputFp = p.fingerprint;
   cryo::app::RunRecord record;
-  if (p.plateResult) {
-    record = cryo::app::recordFromPlate(*p.plateResult, m);
-  } else if (p.cycleResult) {
-    record = cryo::app::recordFromCycle(*p.cycleResult, m);
+  if (p.record.has_value()) {
+    record = *p.record;
+    record.id = m.id;
+    record.label = m.label;
+    record.createdUtc = m.createdUtc;
+    record.inputFp = m.inputFp;
+    record.backend = m.backend;
   } else {
     record.id = m.id;
     record.kind = sweep.target() == SweepTarget::Plate ? cryo::app::RunKind::Plate

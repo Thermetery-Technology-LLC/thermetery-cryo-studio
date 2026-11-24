@@ -491,6 +491,9 @@ void WindowAsyncController::loseSweepPoint(cryo::app::AppState& app,
   sweep.markFailed(k, message);
   (void)releaseLedgerEntry(token);
   app.engineCoordinator = cryo::app::finishEngineJob(app.engineCoordinator, token);
+  // A late real completion of the lost point is discarded by the sweep router, as a cancelled
+  // point's is, rather than reaching AppState's finish / fail guards.
+  retireSweepToken(token);
   effects.sweepPointsSettled.push_back(k);
   // The worker lost track of this point; the sweep stops rather than run on past it.
   sweep.stop("Stopped: " + message + "; " + std::to_string(sweep.settledCount()) + " of " +

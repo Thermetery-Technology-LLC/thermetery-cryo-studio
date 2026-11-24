@@ -29,6 +29,7 @@
 #include "golden.hpp"         // cryo::testing::validationRoot
 #include "json_adapters.hpp"  // cryo_core src: to_json(SystemSpec)
 #include "plate_cli_json.hpp"
+#include "export_stamp.hpp"
 #include "sweep_runner.hpp"
 
 namespace {
@@ -568,6 +569,21 @@ void cyclePatches() {
 
 // ---- runner -----------------------------------------------------------------------------------
 
+/// Point 0's record rebuilt now equals `expected` (built while the result was alive).
+bool sweepPointRecordStable(const SweepRunner& runner, const cryo::app::RunRecordMeta& meta,
+                            const cryo::app::RunRecord& expected) {
+  const cryo::app::RunRecord again = cryostudio::sweepPointRecord(runner, 0, meta, "sweep-1");
+  if (again.metrics.size() != expected.metrics.size()) return false;
+  for (std::size_t i = 0; i < again.metrics.size(); ++i) {
+    if (again.metrics[i].key != expected.metrics[i].key ||
+        again.metrics[i].value != expected.metrics[i].value) {
+      return false;
+    }
+  }
+  return again.ok == expected.ok && again.engineStamp == expected.engineStamp &&
+         again.inputFp == expected.inputFp;
+}
+
 void runnerBasics() {
   auto app = loadFixture("plate-e0-sample-200w.design.json");
   SweepPlan plan;
@@ -612,13 +628,34 @@ void runnerBasics() {
             rec0.sweepField == std::optional<std::string>("heatLoad") &&
             rec0.sweepValue == std::optional<double>(100) && !rec0.metrics.empty(),
         "a done point's record carries its fingerprint and sweep fields");
+  check(rec0.id == "rec-1" && rec0.label == "sweep" && rec0.createdUtc == "2026-11-24T00:00:00Z" &&
+            rec0.backend == "cpu" && rec0.kind == cryo::app::RunKind::Plate,
+        "a done point's record takes id, label, createdUtc and backend from meta");
+  check(rec0.engineStamp == cryostudio::engineStamp(*r) && rec0.engineStamp != "native=x",
+        "a done point's record carries engineStamp(result), taken at completion");
+  check(runner->points()[0].record.has_value() &&
+            runner->points()[0].record->metrics.size() ==
+                cryo::app::recordFromPlate(*r, {}).metrics.size() &&
+            runner->points()[0].record->metrics.front().value == 350,
+        "a done point keeps recordFromPlate's key results, not the full result");
+  r.reset();
+  check(sweepPointRecordStable(*runner, meta, rec0),
+        "the point's record does not depend on the result staying alive");
   const cryo::app::RunRecord rec1 = cryostudio::sweepPointRecord(*runner, 1, meta, "sweep-1");
   check(!rec1.ok && rec1.error == std::optional<std::string>("boom") && rec1.metrics.empty(),
         "a failed point's record is an error row");
+  check(rec1.engineStamp == "native=x" && !runner->points()[1].record.has_value(),
+        "a failed point has no record of its own; its row takes meta's engineStamp");
 
+  auto r2 = std::make_shared<cryo::PlateSimResult>();
+  r2->ok = true;
+  r2->Tmax = 350;
+  r2->TbaseAvg = 340;
+  r2->Rjc = 0.1;
+  r2->totalPower = 100;
   const cryo::app::EngineJobToken t2{cryo::app::EngineJobKind::Plate, 8};
   runner->markRunning(2, t2, "fnv1a64:0000000000000002");
-  runner->completePlate(2, r, "fnv1a64:0000000000000002");
+  runner->completePlate(2, r2, "fnv1a64:0000000000000002");
   check(runner->noEffect(), "two identical ok results read 'no effect'");
   runner->cancel();
   check(runner->state() == cryostudio::SweepState::Cancelled && !runner->nextPending().has_value(),

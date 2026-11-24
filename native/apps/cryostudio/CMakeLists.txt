@@ -627,6 +627,8 @@ if(CRYO_BUILD_TESTS)
     tests/window_async_controller_test.cpp
     window_async_controller.cpp
     sweep_runner.cpp             # E18 2E.5: the controller owns the live sweep
+    export_stamp.cpp             # E18 2E.5: a sweep point keeps engineStamp(result), not the result
+    build_info.cpp               # the identity definitions export_stamp.cpp calls
     submission_fingerprint.cpp   # E17 1C.1: the run ledger fingerprints at admission
     plate_cli_json.cpp)
   target_include_directories(cryostudio_window_async_controller_test PRIVATE
@@ -640,11 +642,14 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::window_async_controller" PROPERTIES LABELS "cpu;app")
 
   # E18 2E.5 (spec 2E test 5): sweep patches equal the manual edit, applicability and spacing.
-  # plate_cli_json for canonicalPlateInputJson, libs/core/src for to_json(SystemSpec), and
-  # cryo_test_support for the validation/designs fixtures.
+  # plate_cli_json for canonicalPlateInputJson, libs/core/src for to_json(SystemSpec),
+  # export_stamp + build_info for the engineStamp a completed point keeps, and cryo_test_support
+  # for the validation/designs fixtures.
   add_executable(cryostudio_sweep_runner_test
     tests/sweep_runner_test.cpp
     sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
     plate_cli_json.cpp)
   target_include_directories(cryostudio_sweep_runner_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
