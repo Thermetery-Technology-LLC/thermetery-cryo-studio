@@ -510,6 +510,132 @@ void heatToFluidStaysReachable() {
         "mass fraction: a pure INCOMP fluid is left alone");
 }
 
+/// E18 2F.3: what the authoring renderer asks of the model. The blur verdict, the kind rows, the
+/// card message, and the renderer's field path (blur, then the setter, inside one shell
+/// transaction): a field committed on blur is exactly one undo step, an unchanged or refused
+/// value is none.
+void rendererSupport() {
+  using namespace cryostudio::ui;
+  using K = LoopFieldBlurKind;
+  LoopNumberField present{"Length", "m", 1.0, 2};
+  LoopNumberField absent{"Heat gain", "W", std::nullopt, 1};
+  LoopNumberField fixed{"Mass fraction", "%", 30.0, 1};
+  fixed.clearable = false;
+  check(resolveLoopFieldBlur("1.00", "1.00", present).kind == K::Unchanged,
+        "blur: the shown text is unchanged");
+  check(resolveLoopFieldBlur("", "", absent).kind == K::Unchanged &&
+            resolveLoopFieldBlur("   ", "", absent).kind == K::Unchanged,
+        "blur: emptied over an absent key is unchanged");
+  check(resolveLoopFieldBlur("", "1.00", present).kind == K::Clear &&
+            !resolveLoopFieldBlur("", "1.00", present).value.has_value(),
+        "blur: emptied over an authored key clears it");
+  check(resolveLoopFieldBlur("", "30.0", fixed).kind == K::Invalid,
+        "blur: emptied over a field that is not clearable is invalid");
+  check(resolveLoopFieldBlur("abc", "1.00", present).kind == K::Invalid &&
+            resolveLoopFieldBlur("-", "1.00", present).kind == K::Invalid,
+        "blur: no number is invalid");
+  const LoopFieldBlur prefix = resolveLoopFieldBlur("  3.5x", "1.00", present);
+  check(prefix.kind == K::Commit && prefix.value == std::optional<double>(3.5),
+        "blur: a number prefix after spaces commits (parseFloat)");
+  const LoopFieldBlur sci = resolveLoopFieldBlur("1e3", "", absent);
+  check(sci.kind == K::Commit && sci.value == std::optional<double>(1000.0),
+        "blur: a value over an absent key commits");
+  check(!fixed.clearable && present.clearable, "blur: fields are clearable by default");
+
+  check(loopPumpKindAt(0) == cryo::PumpKind::FixedFlow && loopPumpKindAt(1) == cryo::PumpKind::Curve &&
+            loopPumpKindAt(7) == cryo::PumpKind::FixedFlow,
+        "kinds: pump rows");
+  check(loopSinkKindAt(0) == cryo::SinkKind::Setpoint &&
+            loopSinkKindAt(1) == cryo::SinkKind::EvaporatorUA &&
+            loopSinkKindAt(2) == cryo::SinkKind::FromCycle &&
+            loopSinkKindAt(-1) == cryo::SinkKind::Setpoint,
+        "kinds: sink rows");
+
+  // The renderer's path over a real document history.
+  cryo::app::AppState st;
+  st.plate.loop = enabledLoop();
+  std::optional<cryo::SinkSpec> stash;
+  std::optional<LoopCardMessage> message;
+  const auto depth = [&] { return st.editHistoryStats().undoDepth; };
+  const auto frame = [&](auto&& body) {
+    st.beginDocumentEdit();
+    const LoopCommit out = body();
+    recordLoopCommit(message, out, st.plateInputRevision);
+    st.commitDocumentEdit();
+    return out;
+  };
+  // loopNumberRow: blur, then the setter only on Commit or Clear.
+  const auto blurLine = [&](const std::string& raw, LoopLineField which,
+                            const LoopNumberField& view) {
+    const std::string shown = view.value.has_value() ? std::to_string(*view.value) : std::string();
+    const LoopFieldBlur blur = resolveLoopFieldBlur(raw, shown, view);
+    return frame([&] {
+      if (blur.kind != K::Commit && blur.kind != K::Clear) return LoopCommit{};
+      return setLoopLineNumber(st, LoopLineEnd::Supply, which, blur.value);
+    });
+  };
+  const auto supplyView = [&] { return presentLoopChillerCard(st).lines.supply; };
+  frame([&] { return setChillerLoop(st, stash, true); });
+  frame([&] { return addLoopLine(st, LoopLineEnd::Supply); });
+  const std::size_t d0 = depth();
+  const std::uint64_t r0 = st.plateInputRevision;
+
+  LoopCommit c = blurLine("6", LoopLineField::Length, supplyView().length);
+  check(c.changed && depth() == d0 + 1 && st.plateInputRevision == r0 + 1 &&
+            st.plate.loop->lines->supply->line.length == 6.0,
+        "field: a length committed on blur is exactly one undo step");
+  check(st.undoLabel() == "Edit loop lines", "field: the step's label", st.undoLabel());
+  c = blurLine("6", LoopLineField::Length, supplyView().length);
+  check(!c.changed && depth() == d0 + 1 && st.plateInputRevision == r0 + 1,
+        "field: the same value again is no step");
+  c = blurLine("0", LoopLineField::InnerDiameter, supplyView().innerDiameter);
+  check(!c.changed && c.refusal.has_value() && depth() == d0 + 1 &&
+            st.plateInputRevision == r0 + 1 &&
+            st.plate.loop->lines->supply->line.innerDiameter == kLoopDefaultLineDiameterM,
+        "field: a refused bore is no step and writes nothing");
+  const std::optional<LoopCardMessage> shownRefusal =
+      visibleLoopCardMessage(message, st.plateInputRevision);
+  check(shownRefusal.has_value() && shownRefusal->refusal &&
+            shownRefusal->text == "supply line inner diameter must be positive (m)",
+        "message: the refusal is shown with its issue text");
+  c = blurLine("xyz", LoopLineField::Length, supplyView().length);
+  check(!c.changed && depth() == d0 + 1, "field: an invalid text is no step");
+  c = blurLine("", LoopLineField::HeatGain, supplyView().heatGain);
+  check(!c.changed && depth() == d0 + 1, "field: an empty optional key stays absent, no step");
+  c = blurLine("12.5", LoopLineField::HeatGain, supplyView().heatGain);
+  check(c.changed && depth() == d0 + 2 &&
+            st.plate.loop->lines->supply->line.heatGain == std::optional<double>(12.5),
+        "field: setting an optional key is one step");
+  check(!visibleLoopCardMessage(message, st.plateInputRevision).has_value(),
+        "message: the next edit hides the refusal");
+  c = blurLine("", LoopLineField::HeatGain, supplyView().heatGain);
+  check(c.changed && depth() == d0 + 3 && !st.plate.loop->lines->supply->line.heatGain.has_value(),
+        "field: emptying an optional key clears it in one step");
+  c = blurLine("", LoopLineField::Length, supplyView().length);
+  check(!c.changed && c.refusal.has_value() && depth() == d0 + 3,
+        "field: emptying the length is refused, no step");
+
+  // The disable notice: shown until the next revision (here, the undo of the disable).
+  c = frame([&] { return setChillerLoop(st, stash, false); });
+  const std::optional<LoopCardMessage> notice =
+      visibleLoopCardMessage(message, st.plateInputRevision);
+  check(c.changed && depth() == d0 + 4 && notice.has_value() && !notice->refusal &&
+            notice->text == chillerLoopDisabledNotice(),
+        "message: disabling shows the notice");
+  st.undoEdit();
+  check(st.plate.loop->sink.has_value() &&
+            !visibleLoopCardMessage(message, st.plateInputRevision).has_value(),
+        "message: undo restores the sink and hides the notice");
+  // A call that did nothing keeps the slot; a plain change clears it.
+  std::optional<LoopCardMessage> slot = LoopCardMessage{"x", true, 7};
+  recordLoopCommit(slot, LoopCommit{}, 8);
+  check(slot.has_value() && slot->revision == 7, "message: a no-op keeps the slot");
+  LoopCommit changed;
+  changed.changed = true;
+  recordLoopCommit(slot, changed, 8);
+  check(!slot.has_value(), "message: a plain change clears the slot");
+}
+
 }  // namespace
 
 int main() {
@@ -748,6 +874,7 @@ int main() {
   droppedFluidIsRefused();
   cardAndButtonViews();
   heatToFluidStaysReachable();
+  rendererSupport();
 
   if (failures == 0) std::printf("loop_panel_model_test: all checks passed\n");
   return failures == 0 ? 0 : 1;

@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
@@ -211,6 +212,9 @@ struct LoopNumberField {
   std::string unit;
   std::optional<double> value;
   int digits{2};
+  /// E18 2F.3: an emptied field passes nullopt to its setter (which clears the key, or refuses
+  /// with the issue text). False only where the setter takes no "clear" (the mass fraction).
+  bool clearable{true};
 };
 
 struct LoopFluidSectionView {
@@ -316,5 +320,49 @@ struct LoopApplyButtonsView {
   std::string evaporatorApplyTooltip;
 };
 LoopApplyButtonsView presentLoopApplyButtons(const std::optional<cryo::app::PlateLoopUI>& loop);
+
+// ============================================================================================
+// E18 2F.3 — what the authoring renderer (loop_panel.cpp) needs beyond the views above
+// ============================================================================================
+
+/// One blur of a section number field. The renderer shows `shown` in the text box while the
+/// field is not being edited ("" for an absent key, else the value at the field's digits) and
+/// hands the edited text back here when the box loses focus.
+///  - Unchanged: the text equals `shown`, or the box was emptied over an absent key. No setter.
+///  - Invalid: no number could be read, or the box was emptied over a field that is not
+///    clearable. No setter; the box reverts to `shown`.
+///  - Clear: emptied over an authored, clearable key. The setter gets nullopt.
+///  - Commit: a number (strtod prefix, after leading spaces: the JS parseFloat rule the plate
+///    NumberField uses). The setter gets it; a value it refuses comes back as LoopCommit::refusal.
+enum class LoopFieldBlurKind : std::uint8_t { Unchanged, Invalid, Clear, Commit };
+struct LoopFieldBlur {
+  LoopFieldBlurKind kind{LoopFieldBlurKind::Unchanged};
+  std::optional<double> value;  ///< set IFF kind == Commit
+};
+LoopFieldBlur resolveLoopFieldBlur(std::string_view raw, std::string_view shown,
+                                   const LoopNumberField& field);
+
+/// The kind behind a row of LoopPumpSectionView::kindChoices / LoopChillerSectionView::kindChoices
+/// (an index outside the list maps to the first row).
+cryo::PumpKind loopPumpKindAt(int index);
+cryo::SinkKind loopSinkKindAt(int index);
+
+/// The one-line message the card shows under the chiller sections: the refusal of the last
+/// refused value, or the notice of the last disable. It belongs to the plateInputRevision it was
+/// recorded at and is shown only while that revision stands, so the next edit by any route
+/// (another field, undo, redo, a design load) hides it. Non-persisted UI state
+/// (PlateLabUiState::loopCardMessage); never part of plate.loop or of an undo step.
+struct LoopCardMessage {
+  std::string text;
+  bool refusal{false};          ///< a refusal (warning tone) rather than a notice
+  std::uint64_t revision{0};    ///< plateInputRevision after the commit
+};
+/// Record one setter's result: a refusal or a notice replaces the slot; a plain change clears it;
+/// a call that did nothing leaves it as it is.
+void recordLoopCommit(std::optional<LoopCardMessage>& slot, const LoopCommit& commit,
+                      std::uint64_t revisionAfter);
+/// The slot's message while its revision is current, else nullopt.
+std::optional<LoopCardMessage> visibleLoopCardMessage(const std::optional<LoopCardMessage>& slot,
+                                                      std::uint64_t revisionNow);
 
 }  // namespace cryostudio::ui
