@@ -33,7 +33,7 @@
         "w": 0.016,
         "d": 0.03,
         "h": 0.002,
-        "power": 300,
+        "power": 600,
         "material": {
           "name": "silicon",
           "k": 150
@@ -46,7 +46,7 @@
         "w": 0.016,
         "d": 0.03,
         "h": 0.002,
-        "power": 300,
+        "power": 600,
         "material": {
           "name": "silicon",
           "k": 150
@@ -79,7 +79,7 @@
       "enabled": true,
       "source": "manual",
       "refrigerantManual": "R134a",
-      "mdotManual": 0.02,
+      "mdotManual": 0.04,
       "inletPressureManual": 200000,
       "inletQualityManual": 0.2,
       "inlet": {

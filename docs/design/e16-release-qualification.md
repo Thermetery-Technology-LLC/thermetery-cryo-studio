@@ -118,6 +118,22 @@ outer closures and steady energy defects below 0.1%. Their spatial targets remai
 unmet/budget. The initially slow natural-bath bootstrap has measured healthy contraction;
 an Adaptive-only 24-step budget reaches the unchanged criterion at iteration 13.
 
+**Waterblock rerun after E18 2D (2026-11-24).** E18 step 2D.6 reran the balanced waterblock under
+the corrected single-phase model (`e7-sp-native-1.0.0`: duct-shape friction and `Nu`, thermal
+entrance, port losses), because a higher entrance `h` could add outer iterations. Host: Linux
+aarch64 (20 cores, GCC 13.3, `dev-linux-gcc` Release), not the i9-13900K above, with other build
+lanes running, so the timings are not comparable with the Windows repeats and the protocol's
+"after concurrent compilation/tests stop" did not hold. Five fresh processes of
+`cryostudio_e16_defaults_test waterblock` (0.5 mm authored policy), each under `/usr/bin/time -v`:
+29.8449, 28.3777, 29.4032, 27.9838 and 28.7959 seconds (minimum 27.9838, median 28.7959, spread
+1.8611), worst maximum resident set 203,644 KiB (208,531,456 bytes; resident set stands in for the
+Windows peak working set, which the test reads only on `_WIN32`). Every run: coupling converged in
+24 outer iterations (as on Windows before 2D), solid/fluid transfer discrepancy
+`3.43 \times 10^{-13}`, steady energy discrepancy `4.80 \times 10^{-12}`, 23,670 cells on 3
+levels, `qualified=1`, the one `E16_RESOLUTION_UNMET` warning as before. Within the 45 s / 512 MiB
+envelope on this host; the Windows repeat is outstanding for the owner. Machine-readable rows are
+under `e18Step2D6WaterblockRerun` in the [template evidence](e16-default-workload-evidence.json).
+
 Qualified shell/preset creation is active. Packaged GUI checks confirm generic Adaptive
 0.25 mm, balanced waterblock Adaptive 0.5 mm and the disclosed Uniform SC template. Existing
 authoritative-load behavior and manual override/history remain covered. Detailed live versus
