@@ -147,6 +147,9 @@ double singlePhaseDuctNu(double Re, double Pr, const DuctShape& shape, double Dh
                          double xB) {
   if (Re <= kDuctReLaminar) return ductLaminarNu(Re, Pr, shape, Dh, xA, xB);
   const double nL = ductLaminarNu(kDuctReLaminar, Pr, shape, Dh, xA, xB);
+  // The entrance singularity (x_b <= 0) gives +inf on every Re branch; the rewritten blend below
+  // would turn it into inf - inf = NaN, so it returns here.
+  if (!std::isfinite(nL)) return nL;
   if (Re <= kDuctReTurbulent) {
     const double t = (Re - kDuctReLaminar) / (kDuctReTurbulent - kDuctReLaminar);
     // (1 - t) N_L + t max(N_L, Gn(4000)), written as N_L + t (max - N_L): the same value, exact at

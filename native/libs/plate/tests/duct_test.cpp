@@ -240,6 +240,9 @@ void testPorts() {
   rel(cp::ductPortLossDP(G, 1000.0, 980.0), 0.5 * G * G / 2000.0 + 1.0 * G * G / 1960.0, 1e-15,
       "ports: entrance at rho_in, exit at rho_out");
   check(cp::ductPortLossDP(0.0, rho, rho) == 0.0, "ports: no flow, no loss");
+  // The tooltip is shown by Plate Lab, whose font does not load U+2212 MINUS SIGN.
+  check(std::strstr(cp::kDuctModelTooltip, "\xE2\x88\x92") == nullptr,
+        "tooltip uses an ASCII hyphen, not U+2212");
 }
 
 // --- Test 1e: Leveque entrance and laminar Nu ----------------------------------------------
@@ -334,10 +337,12 @@ void testTransition() {
       }
       check(nondecreasing, "Nu nondecreasing in Re over 2000-5000 at x* = 1e-3" + tag);
       // The local value at x* = 1e-3 held fixed as Re varies (the point moves with Re) is
-      // nondecreasing too for liquids (Pr >= 2). Below 2300 it is constant (Re cancels from x*), so
-      // a relative slack of 1e-14 absorbs the rounding of that cancellation. For Pr < 2 it dips by
-      // up to 1.4e-4 just above 2300, because Gnielinski(4000, Pr) then sits close to N_L; that is
-      // outside the liquid range and recorded in the 2D.1 evidence.
+      // nondecreasing too for Pr >= 2 at this x*. Below 2300 it is constant (Re cancels from x*),
+      // so a relative slack of 1e-14 absorbs the rounding of that cancellation. For Pr < 1.5 it
+      // falls in total by up to 11 % (plates, Pr 0.7) over 2000-5000, because N_L falls as
+      // x*_2300 = x* Re / 2300 grows while Gnielinski(4000, Pr) sits close to it; at x* = 1e-4 it
+      // falls by 13-23 % for Pr 1-3. The fixed bin above is the reading the h field uses; the
+      // figures are recorded in the 2D.1 evidence for [F].
       if (Pr >= 2) {
         nondecreasing = true;
         prev = -1;
@@ -358,6 +363,13 @@ void testTransition() {
       check(cp::singlePhaseDuctNu(1e4, Pr, s, Dh, 0.0, 1e-7) ==
                 cp::ductLaminarNu(2300, Pr, s, Dh, 0.0, 1e-7),
             "turbulent at the inlet is floored by the laminar entrance value" + tag);
+      // The entrance singularity (x_b = 0) is +inf on every Re branch, the transition band
+      // included (no inf - inf there).
+      for (double ReS : {2000.0, 3000.0, 4000.0, 5000.0}) {
+        check(cp::singlePhaseDuctNu(ReS, Pr, s, Dh, 0.0, 0.0) ==
+                  std::numeric_limits<double>::infinity(),
+              "x_b = 0 gives +inf at Re " + num(ReS) + tag);
+      }
     }
   }
 }

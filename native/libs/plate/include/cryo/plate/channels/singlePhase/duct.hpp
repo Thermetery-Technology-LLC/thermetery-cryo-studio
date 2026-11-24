@@ -81,7 +81,7 @@ inline constexpr const char* kDuctModelTooltip =
     "Single-phase h uses the laminar Nusselt number for the channel's duct shape and thermal "
     "entrance length (Shah and London 1978; Lévêque entrance term blended as in Muzychka and "
     "Yovanovich), and friction includes developing flow and the inlet and outlet port losses. "
-    "Uncertainty: h +5 %/−20 % (one-sided heating in a low-conductivity plate can fall below "
+    "Uncertainty: h +5 %/-20 % (one-sided heating in a low-conductivity plate can fall below "
     "that), friction ±15 %, port losses ±50 %, transition Re 2300–4000 ±25 %. Turn and header "
     "losses are not included, so ΔP is a lower bound for serpentine and manifold plates.";
 
