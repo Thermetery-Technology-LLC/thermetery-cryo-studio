@@ -26,10 +26,10 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1A.5 | α · Web minimum | [S] | ON HOLD ([F] ruling 31) | — |
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
 | 1B.1 | β · History core with graph, ambient and plate slices | [O] | MERGED (PR #104) | New `app::edit_history` passes (tests 3 and 4, test 8 without the demo replace, the Recording rules, restore staleness, plate wrappers); `app::geometry_document`, `app::app_state`, `cryostudio::plate_panel_model` and `cryostudio::plate_import` pass with no test edited (part of 10); native gate 250 of 250; wincross passes. Route check of test 3 deferred to 1B.3. `gates:web` not run (no web file changed). |
-| 1B.2 | β · Document subtree preservation | [O] | NOT STARTED | — |
-| 1B.3 | β · Workshop slice and settled lines | [S] | NOT STARTED | — |
-| 1B.4 | β · Restore order and staleness | [O] | NOT STARTED | — |
-| 1B.5 | β · Shell integration | [S] | NOT STARTED | — |
+| 1B.2 | β · Document subtree preservation | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 1B.3 | β · Workshop slice and settled lines | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 1B.4 | β · Restore order and staleness | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 1B.5 | β · Shell integration | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1B.6 | β · Docs and [F] review | [S] | NOT STARTED | — |
 | 1C.1 | γ · Stamp plumbing | [O] | MERGED (PR #88) | `cryostudio::export_stamp` (tests 1, 2) and `cryostudio::window_async_controller` (test 3) pass; native gate PASSED (only `plate::adaptive_channels` fails); wincross PASSED; plate dump ctests and `cryostudio::workshop_e2e` pass unedited; `release.ps1` edit not executed (Windows only). |
 | 1C.2 | γ · CSV builders | [S] | MERGED (PR #95) | `app::csv_format` (test 4), `cryostudio::export_tables` (test 5), `cryostudio::transient_results_model` (test 6), `cryostudio::results_panel_model` and `cryostudio::export_stamp` pass; native gate PASSED (`100% tests passed, 0 tests failed out of 249`, no baseline exception); wincross PASSED. Rulings 18 to 20 applied. Excel list-separator check (D-E17-5) and the `_WIN32` `gmtime_s` branch at runtime not verified here. |
