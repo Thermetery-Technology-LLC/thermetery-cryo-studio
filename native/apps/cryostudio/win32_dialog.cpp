@@ -414,6 +414,9 @@ bool openExternalWith(const std::string& program, const std::string& target,
       dup2(devNull, STDIN_FILENO);
       dup2(devNull, STDOUT_FILENO);
       dup2(devNull, STDERR_FILENO);
+      // If the parent had a stdio descriptor closed, open() may have returned one of 0-2 itself: dup2 onto
+      // itself keeps O_CLOEXEC, so clear it or that stdio descriptor vanishes at exec.
+      if (devNull <= STDERR_FILENO) fcntl(devNull, F_SETFD, 0);
     }
     // The opener must not inherit any parent descriptor (a session lock held by flock would outlive
     // the app): close everything from 3 up, close_range first, a loop where it is unavailable.

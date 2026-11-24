@@ -18,7 +18,7 @@ constexpr char kSep = '\\';
 constexpr char kSep = '/';
 #endif
 
-// Doc targets are the blob/main pages (open question 2 of spec 1D, decided by E17 [F] ruling 40:
+// Doc targets are the blob/main pages (open question 2 of spec 1D, decided provisionally by E17 [F] ruling 40:
 // main, as built; a release-tag target would need only the URL strings here).
 #define CRYO_REPO "https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio"
 const std::array<HelpLink, 4> kLinks = {{

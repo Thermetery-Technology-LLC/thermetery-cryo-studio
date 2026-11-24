@@ -270,7 +270,6 @@ void spawnCases(const fs::path& work) {
             !openExternalWith(script.string(), "https://example.com/a b", exe.string()),
         "1D test 1: refused targets return false");
   check(!fs::exists(out), "1D test 1: and the opener was not started for any of them");
-  // Failure reporting.
   // The opener inherits no descriptor but 0, 1 and 2, even one that is not close-on-exec.
   {
     const int leak = ::open("/dev/null", O_RDONLY);  // deliberately without O_CLOEXEC
@@ -290,6 +289,7 @@ void spawnCases(const fs::path& work) {
     if (high >= 0) ::close(high);
     fs::remove(out.string() + ".fds");
   }
+  // Failure reporting.
   makeScript("exit 3\n");
   check(!openExternalWith(script.string(), "https://example.com/", exe.string()), "1D test 1: an opener that exits non-zero is reported as failure");
   check(!openExternalWith((work / "no-such-opener").string(), "https://example.com/", exe.string()),
