@@ -4,10 +4,13 @@
 #include "cli_options.hpp"
 
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <string_view>
+#include <utility>
 
 #ifdef _WIN32
 #include <memory>
@@ -67,6 +70,100 @@ bool isExportTime(const char* s) {
   const int day = two(8);
   return month >= 1 && month <= 12 && day >= 1 && day <= 31 && two(11) <= 23 && two(14) <= 59 &&
          two(17) <= 59;
+}
+
+// E18 2E.7: a finite real, the whole of `text` (std::from_chars: '.' decimal by construction).
+bool parseFiniteReal(std::string_view text, double& value) {
+  if (text.empty()) return false;
+  const char* first = text.data();
+  const char* last = first + text.size();
+  const auto parsed = std::from_chars(first, last, value);
+  return parsed.ec == std::errc() && parsed.ptr == last && std::isfinite(value);
+}
+
+// E18 2E.7: FIELD,FROM,TO,N — exactly four comma-separated parts, a non-empty field, two finite
+// reals and a non-negative integer. Shape only: the sweep command checks the field name, N's
+// range and the value domain against sweep_runner before any solve.
+bool parseSweepOperand(std::string_view operand, SweepOption& sweep) {
+  std::string_view parts[4];
+  std::size_t count = 0;
+  std::size_t begin = 0;
+  while (true) {
+    const std::size_t comma = operand.find(',', begin);
+    const std::string_view part =
+        operand.substr(begin, comma == std::string_view::npos ? std::string_view::npos
+                                                               : comma - begin);
+    if (count == 4) return false;
+    parts[count++] = part;
+    if (comma == std::string_view::npos) break;
+    begin = comma + 1;
+  }
+  if (count != 4 || parts[0].empty()) return false;
+  SweepOption parsed;
+  parsed.field = std::string(parts[0]);
+  if (!parseFiniteReal(parts[1], parsed.from) || !parseFiniteReal(parts[2], parsed.to)) {
+    return false;
+  }
+  const std::string points(parts[3]);
+  if (!parseNonNegativeInt(points.c_str(), parsed.points)) return false;
+  sweep = std::move(parsed);
+  return true;
+}
+
+// E18 2E.7: a strict path operand (present, non-empty, not the next flag).
+bool takePathOperand(int argc, char** argv, int& i, std::string& out) {
+  if (i + 1 >= argc || argv[i + 1][0] == '\0' ||
+      std::string_view(argv[i + 1]).starts_with("--")) {
+    return false;
+  }
+  out = argv[++i];
+  return true;
+}
+
+// E18 2E.7: the first flag on a --sweep line that selects or extends another command, or
+// nullptr. A sweep writes only its CSV, so a second run or a second output is refused rather
+// than silently dropped.
+const char* sweepConflict(const Options& o) {
+  const std::pair<bool, const char*> conflicts[] = {
+      {o.runPlateHeadless, "--run-plate"},
+      {o.runCycle, "--run-cycle"},
+      {o.runPlateLoop, "--run-plate-loop"},
+      {o.runTransient, "--run-transient"},
+      {!o.dumpPlateJson.empty(), "--dump-plate-json"},
+      {!o.dumpPlateLoopJson.empty(), "--dump-plate-loop-json"},
+      {!o.dumpTransientJson.empty(), "--dump-transient-json"},
+      {!o.dumpResultsJson.empty(), "--dump-results-json"},
+      {o.plateAsync, "--plate-async"},
+      {o.plateCoupled, "--plate-coupled"},
+      {!o.plateSolveFor.empty(), "--plate-solve-for"},
+      {o.applyLoopToEvaporator, "--apply-loop-to-evaporator"},
+      {o.checkInputVsLower, "--check-input-vs-lower"},
+      {!o.checkPlateMesh.empty(), "--check-plate-mesh"},
+      {!o.savePlateProject.empty(), "--save-plate-project"},
+      {!o.checkGolden.empty(), "--check-golden"},
+      {!o.checkSpec.empty(), "--check-spec"},
+      {!o.loadDemo.empty(), "--load-demo"},
+      {!o.exportDir.empty(), "--export-dir"},
+      {o.solveAsync, "--solve-async"},
+      {!o.saveRtIn.empty(), "--save-roundtrip"},
+      {!o.dumpFieldPath.empty(), "--dump-field"},
+      {!o.dump3dPath.empty(), "--dump-3d"},
+      {!o.dumpGraphLayout.empty(), "--dump-graph-layout"},
+      {o.checkTransientGoldens, "--check-transient-goldens"},
+      {o.checkSlhxValidation, "--check-slhx-validation"},
+      {!o.checkCoolantTableIn.empty(), "--check-coolant-table"},
+      {o.ws.anyHeadless(), "--dump-workshop, --ws-image or --ws-e2e-dump"},
+      {o.ws.autoRoute, "--auto-route"},
+      {!o.ws.checkRouteSpec.empty(), "--check-route-spec"},
+      {o.wsSmoke, "--ws-smoke"},
+      {o.surfaceSmoke, "--surface-smoke"},
+      {o.previewBenchmark, "--plate-preview-benchmark"},
+      {o.printCredits, "--credits"},
+  };
+  for (const auto& [set, flag] : conflicts) {
+    if (set) return flag;
+  }
+  return nullptr;
 }
 }  // namespace
 
@@ -319,11 +416,62 @@ Options parseArgs(int argc, char** argv) {
         return o;
       }
       o.exportTime = value;
+    } else if (std::strcmp(argv[i], "--sweep") == 0) {
+      // E18 2E.7: strict like --export-dir; the operand's shape is checked here.
+      std::string operand;
+      if (!takePathOperand(argc, argv, i, operand)) {
+        o.parseError = "--sweep: expected FIELD,FROM,TO,N (for example heatLoad,100,300,5)";
+        return o;
+      }
+      SweepOption sweep;
+      if (!parseSweepOperand(operand, sweep)) {
+        o.parseError = "--sweep: expected FIELD,FROM,TO,N (for example heatLoad,100,300,5), got '" +
+                       operand + "'";
+        return o;
+      }
+      o.sweep = std::move(sweep);
+    } else if (std::strcmp(argv[i], "--sweep-node") == 0) {
+      if (!takePathOperand(argc, argv, i, o.sweepNode)) {
+        o.parseError = "--sweep-node: expected a node id";
+        return o;
+      }
+    } else if (std::strcmp(argv[i], "--dump-sweep-csv") == 0) {
+      if (!takePathOperand(argc, argv, i, o.dumpSweepCsv)) {
+        o.parseError = "--dump-sweep-csv: expected an output file path";
+        return o;
+      }
     }
   }
   if (o.simulateCloseAt.has_value() && !o.frameLimited) {
     o.parseError = "--simulate-close-at requires --frames";
     return o;
+  }
+  // E18 2E.7: the sweep flags. Checked before the export rules below, because a sweep takes
+  // --export-time without --export-dir.
+  if (!o.sweep.has_value()) {
+    if (!o.sweepNode.empty()) {
+      o.parseError = "--sweep-node requires --sweep";
+      return o;
+    }
+    if (!o.dumpSweepCsv.empty()) {
+      o.parseError = "--dump-sweep-csv requires --sweep";
+      return o;
+    }
+  } else {
+    if (const char* conflict = sweepConflict(o)) {
+      o.parseError = std::string("--sweep cannot be combined with ") + conflict +
+                     " (a sweep writes only its --dump-sweep-csv file)";
+      return o;
+    }
+    if (o.openPath.empty()) {
+      o.parseError = "--sweep requires --open <design.json>";
+      return o;
+    }
+    if (o.dumpSweepCsv.empty()) {
+      o.parseError = "--sweep requires --dump-sweep-csv <out.csv>";
+      return o;
+    }
+    return o;  // --export-time stands alone on a sweep line (exported_utc of the CSV)
   }
   if ((!o.exportDir.empty() || !o.exportTime.empty()) &&
       !(o.runPlateHeadless || o.runPlateLoop || o.runCycle)) {
