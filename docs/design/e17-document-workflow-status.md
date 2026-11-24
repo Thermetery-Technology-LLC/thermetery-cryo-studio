@@ -27,7 +27,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
 | 1B.1 | β · History core with graph, ambient and plate slices | [O] | MERGED (PR #104) | New `app::edit_history` passes (tests 3 and 4, test 8 without the demo replace, the Recording rules, restore staleness, plate wrappers); `app::geometry_document`, `app::app_state`, `cryostudio::plate_panel_model` and `cryostudio::plate_import` pass with no test edited (part of 10); native gate 250 of 250; wincross passes. Route check of test 3 deferred to 1B.3. `gates:web` not run (no web file changed). |
 | 1B.2 | β · Document subtree preservation | [O] | MERGED (PR #110) | `app::edit_history` passes tests 1 (delete, save, undo gives S0 byte for byte with `demo1-cond` 2nd and `vendorNote` kept; redo gives S1) and 2 (dirty after the delete, clean after undo with the saved bytes, dirty after redo, through `saveDesignFileAtomic` then `markDocumentSaved`); the 1B.1 cases pass unedited; native gate 255 of 255; wincross passes. The settle before S0 waits for 1B.3's helper. `gates:web` not run (no web file changed). |
-| 1B.3 | β · Workshop slice and settled lines | [S] | IN REVIEW (Linux session, 2026-11-24) | `app::edit_history` passes test 5 (two drags, undo, every line settled; the unflushed case passes only with the settle), the route part of test 3, test 4's tick through the real debounced writeback, the ruling-35 case and the fixture fixpoint check; `app::interaction` passes test 7 (insert waypoint, move tube route, delete waypoint, part drag, gauge change, connect, delete tube, no-move press); `app::routeSync` has the new flag case; negative controls fail as expected; native gate 255 of 255; wincross passes. Builds [F] ruling 35 (`RouteSyncArgs::regenerateAutoRoutes`). `gates:web` not run (no web file changed). |
+| 1B.3 | β · Workshop slice and settled lines | [S] | MERGED (PR #113) | `app::edit_history` passes test 5 (two drags, undo, every line settled; the unflushed case passes only with the settle), the route part of test 3, test 4's tick through the real debounced writeback, the ruling-35 case and the fixture fixpoint check; `app::interaction` passes test 7 (insert waypoint, move tube route, delete waypoint, part drag, gauge change, connect, delete tube, no-move press); `app::routeSync` has the new flag case; negative controls fail as expected; native gate 255 of 255; wincross passes. Builds [F] ruling 35 (`RouteSyncArgs::regenerateAutoRoutes`). `gates:web` not run (no web file changed). |
 | 1B.4 | β · Restore order and staleness | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1B.5 | β · Shell integration | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1B.6 | β · Docs and [F] review | [S] | NOT STARTED | — |
@@ -713,3 +713,13 @@ Not verified here.
 - Whether a Workshop part drag always ends in one commit (the spec's "Not verified"): the tests drive the machine headlessly, one transaction per gesture.
 - `tube_inspector.cpp`'s marks at run time (read only; the gauge case emulates them).
 - The Windows battery and MSVC; wincross compiled the tree, nothing executed.
+
+### Wave 8 merge on Linux aarch64 (2026-11-24)
+
+1B.3 merged into `agent/e17-e18-integration` with 2C.5, 2C.5b and 2E.1 of E18. On the combined tree:
+
+- `gates.sh native`: `100% tests passed, 0 tests failed out of 257` (log `native-ctest-20261124-060008.log`).
+- `wincross.sh`: `wincross compile check PASSED`.
+- The web gate was not run: no file under `src/`, `validation/`, `scripts/` or the package files changed.
+
+The account's usage limit ended the wave early: 1B.4 was built and not yet reviewed, and 1B.5 had not started. Both continue in the next wave.
