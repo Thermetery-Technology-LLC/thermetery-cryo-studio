@@ -1590,7 +1590,7 @@ changed, so the web gate was not run.
 any edit: `100% tests passed, 0 tests failed out of 255`. No test asserts an exact warning list that
 the thin codes break. To find which tests see them, a temporary trace in `preparePlate` and
 `publishAdaptivePlate` (not committed; removed with `git checkout` before the code commit) ran over
-the whole battery. Uniform results carry THIN_FEATURE_* in `coupled_coupled_test` (LOST and
+the whole battery. Uniform results carry `THIN_FEATURE_*` in `coupled_coupled_test` (LOST and
 UNRESOLVED at 3 mm, the `cpu-evap.stl` rig), `coupled_golden_test`, `coupled_parallel_test` and
 `plate_flooded_coolprop_test` (UNRESOLVED at 3 mm), `plate_solvefor_test`, `plate_transient_test`,
 `plate_tec_golden_test`, `cryostudio_design_presets_test` and `cryostudio_solver_thread_test`
@@ -1666,8 +1666,10 @@ preparation measures the same mesh again, so the coupled searches on `cpu-evap.s
 11.2 percent in the check and a 3 mm plate-only solve-for about 82 percent. The cache needs edits to
 `preparePlate` and to its callers in the solve-for and coupled orchestrators (`simulate.cpp`,
 `coupled.cpp`), which are outside 2C's change table and outside this step, whose task forbids engine
-changes. It is not built; this step stops on it and reports it to [F]. The single-run figures
-(3.4 to 8.8 percent) are within noise of the line on this loaded machine.
+changes. It is not built; this step stopped on it and reported it to [F], and [F] ruling 28 makes
+it follow-up step 2C.5b. A single 1 mm CPU run spends 4.5 to 8.8 percent on the check (A/B minima
+7.6 percent; 3.4 to 4.1 percent on the GPU backend); the spec's 5 percent line concerns repeated
+preparations, and a cache would not reduce a single run.
 
 **[F] rulings carried to 2C.5.**
 

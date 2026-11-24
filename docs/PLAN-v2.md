@@ -1419,15 +1419,21 @@ any voxel size here could resolve; the owner can confirm against the CAD model. 
 run shows name a sliver as their thinnest feature, with a recommendation of 0.0092 or 0.0068 mm and
 the sentence that this exceeds the cell cap, and count the real features among the others. Adaptive
 refuses this mesh (E16_GEOMETRY_INVALID, intersecting surface triangles), so it has no Adaptive count.
-The owner decides whether this changes the severity or the threshold.
+Both messages also offer Adaptive meshing at that minimum cell size, which this mesh cannot take:
+Adaptive refuses it with E16_GEOMETRY_INVALID. The offer follows the spec's rule, which judges the
+design's composition and not the mesh, so on the one real shipped plate the default run warns twice
+and recommends an action that fails. The owner decides whether this changes the severity, the
+threshold or the Adaptive offer.
 
 The cost crosses the 5 percent line that spec 2C's risks table sets for repeated preparations.
-One measurement of `cpu-evap.stl` takes 14.5 to 28 ms. It is 4.5 to 8.8 percent of a single 1 mm
+One measurement of `cpu-evap.stl` takes 15.2 to 28 ms (the minima of the per-run figures to the
+largest single run). It is 4.5 to 8.8 percent of a single 1 mm
 Uniform run on the CPU backend and 3.4 to 4.1 percent on the GPU backend, but every preparation
 measures again: 11.1 to 11.2 percent of the cycle-coupled searches on `cpu-evap.stl` in
 `coupled::coupled` (3 mm voxels), 6.8 to 8.2 percent of a plate-only solve-for at 1 mm, and 81 to 83
 percent of the same solve-for at 3 mm. On Adaptive the check is 0.076 to 0.081 percent of
 `cryostudio::e16_defaults`. The spec's mitigation, a measurement cached across preparations through
 a trailing `preparePlate` parameter as Adaptive already does, needs engine edits beyond 2C's change
-table (the solve-for and coupled orchestrators) and is not built in 2C.5; it is listed for [F]. The
-Windows timing is not measured.
+table (the solve-for and coupled orchestrators) and is not built in 2C.5; it is follow-up step
+2C.5b ([F] ruling 28 of the E18 kickoff), which re-times the three repeated cases. The Windows
+timing is not measured.

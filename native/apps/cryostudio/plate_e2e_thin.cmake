@@ -88,7 +88,7 @@ if(NOT lostSeverity STREQUAL "warning")
   message(FATAL_ERROR "plate_e2e_thin: THIN_FEATURE_LOST has severity '${lostSeverity}', expected warning")
 endif()
 
-if(criticalCodes)
+if(NOT criticalCodes STREQUAL "")
   message(FATAL_ERROR "plate_e2e_thin: a critical warning would raise the red banner: ${criticalCodes}")
 endif()
 if(NOT dump MATCHES "\"grid\":\\{\"dx\":0\\.001,\"nx\":20,\"ny\":20,\"nz\":9,")
