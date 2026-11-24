@@ -56,6 +56,7 @@ add_library(cryo_plate STATIC
   src/channels/singlePhase/flowSplit.cpp
   src/channels/singlePhase/warnings.cpp
   src/channels/singlePhase/couple.cpp
+  src/channels/singlePhase/duct.cpp
   # E7ζ supercritical sCO2 channel mode (src/engine/plate/channels/supercritical/*.ts — EXPERIMENTAL)
   src/channels/supercritical/scTable.cpp
   src/channels/supercritical/jackson.cpp
@@ -159,6 +160,7 @@ if(CRYO_BUILD_TESTS)
       singlephase_unit supercritical_unit solvefor ihs transient transient_helpers
       source_body component_body discretization adaptive_plate
       heat_region load_face   # E14 (EXISTS-guarded: lanes drop files without editing this list)
+      duct                    # E18/2D
       thin_features)          # E18/2C
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
