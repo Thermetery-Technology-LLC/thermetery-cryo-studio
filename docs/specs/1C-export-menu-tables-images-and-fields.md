@@ -1,6 +1,6 @@
 # 1C · Export menu: tables, images and fields
 
-cryostudio.exe gets a File > Export submenu. It writes the cycle and plate result tables as CSV, the window or the plate viewport as PNG, and the 3-D temperature field as a legacy VTK file that ParaView opens. Every file carries a stamp (app version, commit, engine version, input hash, mesh size) and uses screen units. An engineer can put results in a report or post-process them without retyping numbers or using developer flags.
+cryostudio.exe gets a File > Export submenu. It writes the cycle and plate result tables as CSV, the window or the plate viewport as PNG, and the 3-D temperature field as a legacy VTK file that ParaView opens. Every CSV carries a stamp (app version, commit, engine version, input hash, mesh size) and uses screen units; the PNG footer names the commit and the input hash; the VTK title carries the release line and the input hash, and the field is in metres and °C (D-E17-6). An engineer can put results in a report or post-process them without retyping numbers or using developer flags.
 
 **Size:** L, 11.5 to 15 engineer-days. **Depends on:** 1A, 1B.
 
