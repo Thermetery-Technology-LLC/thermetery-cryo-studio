@@ -180,6 +180,12 @@ through the window's sweep controller (`WindowAsyncController`) and solver worke
 file, its results and its run history are never changed, and a headless sweep never reads or
 writes a `.cryoruns` file.
 
+In the window, Simulate > Sweep… runs the same sweep through the same controller: a form in
+screen units (W, g/s, °C, `\mathrm{W\,m^{-2}\,K^{-1}}`, rpm) with a node picker for cycle fields,
+the progress with Cancel, a table and a plot of the settled points, and Export CSV, which writes
+the same columns in screen units (`Tmax_C`, `sweep_value_W`) with each row's status against the
+open design. Its points join the run history like any other run.
+
 | FIELD | Swept input (SI) | Needs |
 |---|---|---|
 | `heatLoad` | total heat load, W: every load rectangle and source body (with its heat regions) is scaled by the same factor | a plate with a load above 0 W |
