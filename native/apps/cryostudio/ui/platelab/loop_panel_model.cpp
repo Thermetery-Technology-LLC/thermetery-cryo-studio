@@ -852,4 +852,135 @@ std::optional<LoopCardMessage> visibleLoopCardMessage(const std::optional<LoopCa
   return std::nullopt;
 }
 
+// ============================================================================================
+// E18 2F.5 — the coolant property preview
+// ============================================================================================
+
+std::optional<CoolantPreviewRequest> coolantPreviewRequest(const cryo::app::AppState& st) {
+  if (!st.plate.loop.has_value()) return std::nullopt;
+  const PlateLoopUI& loop = *st.plate.loop;
+  if (!loop.sink.has_value()) return std::nullopt;
+  CoolantPreviewRequest request;
+  // The prep's rule (preparePlateLoopRun): the loop's own fluid object, else the HEOS liquid
+  // named by the inlet fluid.
+  if (loop.fluid.has_value()) {
+    request.fluid = *loop.fluid;
+  } else {
+    request.fluid = cryo::CoolantFluidSpec{};
+    request.fluid.name = loop.fluidManual;
+  }
+  request.pressure = loop.pressureManual;
+  // The anchor rule of AppState::effectiveLoopInlet: the setpoint, the evaporator Tsat, or the
+  // solved cycle's Te for a fromCycle sink (the manual temperature when the sink has none).
+  std::optional<double> anchor;
+  switch (loop.sink->kind) {
+    case cryo::SinkKind::Setpoint:
+      request.anchor = CoolantPreviewAnchor::Setpoint;
+      anchor = loop.sink->supplyT.value_or(loop.temperatureManual);
+      break;
+    case cryo::SinkKind::EvaporatorUA:
+      request.anchor = CoolantPreviewAnchor::EvaporatorTsat;
+      anchor = loop.sink->Tsat.value_or(loop.temperatureManual);
+      break;
+    case cryo::SinkKind::FromCycle:
+      request.anchor = CoolantPreviewAnchor::SolvedCycleTe;
+      if (st.cycleResult && st.cycleResult->ok && !st.cycleResult->loops.empty()) {
+        anchor = st.cycleResult->loops[0].Te;
+      }
+      break;
+  }
+  if (!anchor.has_value() || !std::isfinite(*anchor) || *anchor <= 0) return std::nullopt;
+  if (!std::isfinite(request.pressure) || request.pressure <= 0) return std::nullopt;
+  request.anchorK = *anchor;
+  return request;
+}
+
+namespace {
+
+const char* previewAnchorName(CoolantPreviewAnchor anchor) {
+  switch (anchor) {
+    case CoolantPreviewAnchor::Setpoint: return "the chiller setpoint";
+    case CoolantPreviewAnchor::EvaporatorTsat: return "the evaporator saturation temperature Tsat";
+    case CoolantPreviewAnchor::SolvedCycleTe: return "the solved cycle Te";
+  }
+  return "the chiller setpoint";
+}
+
+std::string capitalized(std::string text) {
+  if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 32);
+  return text;
+}
+
+}  // namespace
+
+LoopCoolantPreviewView presentLoopCoolantPreview(const std::optional<CoolantPreviewRequest>& current,
+                                                 const CoolantPreviewState& state) {
+  LoopCoolantPreviewView view;
+  if (!current.has_value()) return view;
+  view.show = true;
+  const std::string anchorName = previewAnchorName(current->anchor);
+  view.title = "Properties at " + anchorName;
+  view.anchorLine = fmtT(current->anchorK, 2) + ", " + fmtP(current->pressure, 2);
+  if (current->anchor == CoolantPreviewAnchor::SolvedCycleTe) {
+    view.anchorNote =
+        "Read at the solved cycle Te, which is not the run anchor: the run anchors at its own "
+        "estimate of the coupled evaporating temperature minus a margin, so its properties "
+        "differ.";
+  }
+  // Only the preview of exactly this request is shown; anything else waits (never stale numbers).
+  if (!(state.wanted == current) || !state.shown.has_value() ||
+      !(state.shown->fluid == current->fluid && state.shown->pressure == current->pressure &&
+        state.shown->anchorK == current->anchorK)) {
+    view.pendingNote = state.workerBusy ? "The property preview updates after the current run."
+                                        : "Reading properties\xE2\x80\xA6";
+    return view;
+  }
+  const CoolantPreview& p = *state.shown;
+  if (p.unavailable.has_value()) {
+    view.messages.push_back(*p.unavailable);
+    return view;
+  }
+  if (p.knot.has_value()) {
+    const CoolantPreviewKnot& k = *p.knot;
+    if (k.T != current->anchorK) {
+      view.rows.push_back({"Sampled at", fmtT(k.T, 2) + " (the floor of the fluid's usable range)"});
+    }
+    view.rows.push_back({"Density", fmt(k.rho, 1) + " kg/m\xC2\xB3"});
+    view.rows.push_back({"Specific heat cp", fmt(k.cp / 1000.0, 3) + " kJ/(kg\xC2\xB7K)"});
+    view.rows.push_back({"Viscosity", fmt(k.mu * 1000.0, 3) + " mPa\xC2\xB7s"});
+    view.rows.push_back({"Conductivity", fmt(k.k, 4) + " W/(m\xC2\xB7K)"});
+    view.rows.push_back({"Freezing point", p.freezeT.has_value()
+                                               ? fmtT(*p.freezeT, 2)
+                                               : std::string("not known (no freeze guard)")});
+    if (p.ceilingT.has_value() && std::isfinite(*p.ceilingT)) {
+      view.rows.push_back({"Validity ceiling", fmtT(*p.ceilingT, 2)});
+    }
+  }
+  if (p.freezeT.has_value()) {
+    const double margin = current->anchorK - *p.freezeT;
+    if (current->anchorK <= *p.freezeT) {
+      if (current->anchor == CoolantPreviewAnchor::SolvedCycleTe) {
+        // The run does not anchor a fromCycle loop at the solved Te (it uses its own estimate minus
+        // a margin), so it may still run: do not claim that Run refuses it.
+        view.advisory = capitalized(anchorName) + " " + fmtT(current->anchorK, 2) +
+                        " is at or below the freezing point " + fmtT(*p.freezeT, 2) +
+                        ": Run refuses the loop if its own evaporator anchor is also there "
+                        "(COOLANT_BELOW_FREEZE).";
+      } else {
+        view.advisory = capitalized(anchorName) + " " + fmtT(current->anchorK, 2) +
+                        " is at or below the freezing point " + fmtT(*p.freezeT, 2) +
+                        ": Run refuses it (COOLANT_BELOW_FREEZE).";
+      }
+      view.advisoryCritical = true;
+    } else if (margin < cryo::kCoolantFreezeMarginK) {
+      view.advisory = "Within " + fmt(cryo::kCoolantFreezeMarginK, 0) +
+                      " K of freezing: " + anchorName + " sits " + fmt(margin, 2) +
+                      " K above the freezing point. The run warns COOLANT_FREEZE_MARGIN when a "
+                      "loop state falls inside this band.";
+    }
+  }
+  for (const cryo::SimWarning& w : p.rows) view.messages.push_back(w.code + ": " + w.message);
+  return view;
+}
+
 }  // namespace cryostudio::ui

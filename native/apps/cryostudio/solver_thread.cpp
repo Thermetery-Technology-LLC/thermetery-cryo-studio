@@ -23,6 +23,9 @@
 // plate_panel_model precedent). Included UNCONDITIONALLY: the doAuto needsPrep predicate consults
 // bathFluidUsesTable on every build so a CoolProp-off dry-ice/Novec pot keeps its props-less solve.
 #include "bath_fluids.hpp"
+// E18 2F.5: the coolant table types and the CoolProp-free library/custom builders (cryo_coolant)
+// behind the UI-thread property preview, in every configuration.
+#include "cryo/coolant_table.hpp"
 
 #ifdef CRYO_HAVE_COOLPROP
 #include <cmath>  // std::isfinite, std::nan
@@ -136,6 +139,70 @@ void SolverThread::submitPlatePreparation(cryo::PlateSimInput input,
 std::optional<SolverThread::PreparationDone> SolverThread::takePlatePreparationResult() {
   std::lock_guard<std::mutex> lk(m_);
   auto done=std::move(donePreparation_); donePreparation_.reset(); return done;
+}
+
+// -- E18 2F.5: the coolant property preview (both routes share the knot-0 extraction) ----------
+namespace {
+/// The preview span: the prep's minimum span (kSpMinSpanK below; static_assert'ed equal there).
+/// Knot 0 sits at the span floor whatever the top, so the preview's knot 0 is the prep's.
+constexpr double kCoolantPreviewSpanK = 10.0;
+
+ui::CoolantPreview coolantPreviewShell(const cryo::CoolantFluidSpec& spec, double pressure,
+                                       double anchorK) {
+  ui::CoolantPreview out;
+  out.fluid = spec;
+  out.pressure = pressure;
+  out.anchorK = anchorK;
+  out.fluidName = cryo::coolantFluidName(spec);
+  return out;
+}
+
+ui::CoolantPreview coolantPreviewUnavailable(const cryo::CoolantFluidSpec& spec, double pressure,
+                                             double anchorK, std::string why) {
+  ui::CoolantPreview out = coolantPreviewShell(spec, pressure, anchorK);
+  out.unavailable = std::move(why);
+  return out;
+}
+
+ui::CoolantPreview coolantPreviewFromBuild(const cryo::CoolantFluidSpec& spec, double pressure,
+                                           double anchorK, cryo::CoolantTableBuild build) {
+  ui::CoolantPreview out = coolantPreviewShell(spec, pressure, anchorK);
+  out.rows = std::move(build.warnings);
+  if (build.table.has_value() && !build.table->T.empty()) {
+    const cryo::LiquidPropTable& t = *build.table;
+    out.fluidName = t.fluid;
+    out.knot = ui::CoolantPreviewKnot{t.T.front(), t.rho.front(), t.cp.front(), t.mu.front(),
+                                      t.k.front()};
+    out.freezeT = t.freezeT;
+    if (build.domeless) out.ceilingT = t.Tsat;
+  }
+  return out;
+}
+
+bool coolantPreviewInputsFinite(double pressure, double anchorK) {
+  return std::isfinite(pressure) && pressure > 0 && std::isfinite(anchorK) && anchorK > 0;
+}
+constexpr const char* kCoolantPreviewNotFinite =
+    "Property preview needs a finite, positive loop pressure and anchor temperature.";
+}  // namespace
+
+std::optional<ui::CoolantPreview> previewCoolantWithoutProps(const cryo::CoolantFluidSpec& spec,
+                                                             double pressure, double anchorK) {
+  if (ui::coolantPreviewOnWorker(spec)) return std::nullopt;
+  if (!coolantPreviewInputsFinite(pressure, anchorK)) {
+    return coolantPreviewUnavailable(spec, pressure, anchorK, kCoolantPreviewNotFinite);
+  }
+  try {
+    const double tHi = anchorK + kCoolantPreviewSpanK;
+    return coolantPreviewFromBuild(
+        spec, pressure, anchorK,
+        spec.kind == cryo::CoolantFluidKind::Library
+            ? cryo::buildLibraryCoolantTable(spec, pressure, anchorK, tHi)
+            : cryo::buildCustomCoolantTable(spec, pressure, anchorK, tHi));
+  } catch (const std::exception& e) {
+    return coolantPreviewUnavailable(spec, pressure, anchorK,
+                                     std::string("Property preview failed: ") + e.what());
+  }
 }
 
 #ifdef CRYO_HAVE_COOLPROP
@@ -898,6 +965,24 @@ void remapLoopCoolantWarnings(const PlateLoopPrepResult& prep, cryo::PlateLoopRe
     for (cryo::PlateLoopStationResult& st : b.stations) remapCoolantWarnings(shim, st.plate.warnings);
   }
 }
+
+static_assert(kCoolantPreviewSpanK == kSpMinSpanK,
+              "the property preview spans the prep's minimum table span");
+
+ui::CoolantPreview previewCoolant(cryo::PropsAPI& props, const cryo::CoolantFluidSpec& spec,
+                                  double pressure, double anchorK) {
+  if (!coolantPreviewInputsFinite(pressure, anchorK)) {
+    return coolantPreviewUnavailable(spec, pressure, anchorK, kCoolantPreviewNotFinite);
+  }
+  try {
+    return coolantPreviewFromBuild(
+        spec, pressure, anchorK,
+        cryo::buildCoolantTable(props, spec, pressure, anchorK, anchorK + kSpMinSpanK));
+  } catch (const std::exception& e) {
+    return coolantPreviewUnavailable(spec, pressure, anchorK,
+                                     std::string("Property preview failed: ") + e.what());
+  }
+}
 #endif  // CRYO_HAVE_COOLPROP
 
 namespace {
@@ -1234,6 +1319,41 @@ std::optional<SolverThread::BootDone> SolverThread::takeFluids() {
   return d;
 }
 
+// -- coolant property preview mailbox (E18 2F.5) -----------------------------------------------
+std::uint64_t SolverThread::submitCoolantPreview(cryo::CoolantFluidSpec spec, double pressure,
+                                                 double anchorK) {
+  std::uint64_t ticket = 0;
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    pendingPreviewSpec_ = std::move(spec);
+    pendingPreviewPressure_ = pressure;
+    pendingPreviewAnchorK_ = anchorK;
+    ticket = ++previewTicketSeq_;
+    pendingPreviewTicket_ = ticket;
+    hasPreviewJob_ = true;  // coalesce: overwrite any prior not-yet-started preview
+    // Not a run: busy_ and the progress transport are left alone.
+  }
+  cv_.notify_one();
+  return ticket;
+}
+
+std::optional<SolverThread::CoolantPreviewDone> SolverThread::takeCoolantPreview() {
+  std::lock_guard<std::mutex> lk(m_);
+  if (!hasPreviewResult_) return std::nullopt;
+  hasPreviewResult_ = false;
+  CoolantPreviewDone d = std::move(donePreview_);
+  donePreview_ = CoolantPreviewDone{};
+  return d;
+}
+
+void SolverThread::discardCoolantPreview() {
+  std::lock_guard<std::mutex> lk(m_);
+  hasPreviewJob_ = false;
+  pendingPreviewSpec_ = cryo::CoolantFluidSpec{};
+  hasPreviewResult_ = false;
+  donePreview_ = CoolantPreviewDone{};
+}
+
 SolverThread::ProgressSnapshot SolverThread::progressSnapshot() const {
   std::lock_guard<std::mutex> lk(progressM_);
   return progress_;
@@ -1379,6 +1499,11 @@ void SolverThread::run() {
     bool doLoop = false;
     bool doTransient = false;
     bool doScrub = false;
+    bool doPreview = false;  // E18 2F.5: display only — not a run (never sets busy_)
+    cryo::CoolantFluidSpec previewSpec;
+    double previewPressure = 0;
+    double previewAnchorK = 0;
+    std::uint64_t previewTicket = 0;
 
     cryo::PlateSimInput plateJob;
     std::optional<cryo::SatTable> plateTable;
@@ -1414,9 +1539,18 @@ void SolverThread::run() {
       std::unique_lock<std::mutex> lk(m_);
       cv_.wait(lk, [this] {
         return stop_ || hasPreparationJob_ || hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasLoopJob_ || hasCycleJob_ ||
-               hasBootJob_ || hasTransientJob_ || hasScrubJob_;
+               hasBootJob_ || hasTransientJob_ || hasScrubJob_ || hasPreviewJob_;
       });
       if (stop_) return;
+      if (hasPreviewJob_) {
+        doPreview = true;
+        previewSpec = std::move(pendingPreviewSpec_);
+        previewPressure = pendingPreviewPressure_;
+        previewAnchorK = pendingPreviewAnchorK_;
+        previewTicket = pendingPreviewTicket_;
+        pendingPreviewSpec_ = cryo::CoolantFluidSpec{};
+        hasPreviewJob_ = false;
+      }
       if(hasPreparationJob_) {
         doPreparation=true; preparationInput=std::move(pendingPreparationInput_);
         preparationToken=pendingPreparationToken_; preparationRevision=std::move(pendingPreparationRevision_);
@@ -1492,7 +1626,34 @@ void SolverThread::run() {
       }
     }
 
-    busy_.store(true, std::memory_order_relaxed);
+    // A batch that holds only a property preview is not a run: busy_ stays as it is (false
+    // unless a submit raised it since, which the end-of-batch recompute keeps).
+    if (doPreparation || doBoot || doCycle || doPlate || doAuto || doCoupled || doLoop ||
+        doTransient || doScrub) {
+      busy_.store(true, std::memory_order_relaxed);
+    }
+
+    // ---- coolant property preview (E18 2F.5): display only, first in the batch (it is cheap,
+    // and the run that follows rebuilds its own table, which the replay test pins) ------------
+    if (doPreview) {
+#ifdef CRYO_HAVE_COOLPROP
+      cryo::PropsAPI* p = props();
+      ui::CoolantPreview preview =
+          p != nullptr
+              ? previewCoolant(*p, previewSpec, previewPressure, previewAnchorK)
+              : coolantPreviewUnavailable(
+                    previewSpec, previewPressure, previewAnchorK,
+                    "Property preview unavailable — the CoolProp backend failed to initialize.");
+#else
+      ui::CoolantPreview preview = coolantPreviewUnavailable(
+          previewSpec, previewPressure, previewAnchorK,
+          "Property preview unavailable — this shell was built without CoolProp. Rebuild with "
+          "CRYO_BUILD_COOLPROP=ON.");
+#endif
+      std::lock_guard<std::mutex> lk(m_);
+      donePreview_ = CoolantPreviewDone{previewTicket, std::move(preview)};
+      hasPreviewResult_ = true;
+    }
 
     // ---- boot: publish the curated fluid list once -----------------------------------------
     if (doBoot) {

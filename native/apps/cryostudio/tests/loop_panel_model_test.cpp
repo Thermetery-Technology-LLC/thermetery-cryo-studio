@@ -514,6 +514,141 @@ void heatToFluidStaysReachable() {
 /// card message, and the renderer's field path (blur, then the setter, inside one shell
 /// transaction): a field committed on blur is exactly one undo step, an unchanged or refused
 /// value is none.
+// ---- E18 2F.5: the property preview request and its presentation (CoolProp-free: the numbers are
+// synthetic; cryostudio::coolant_preview checks the real ones against the prep table).
+void coolantPreviewView() {
+  using cryostudio::ui::CoolantPreview;
+  using cryostudio::ui::CoolantPreviewAnchor;
+  using cryostudio::ui::CoolantPreviewKnot;
+  using cryostudio::ui::CoolantPreviewState;
+  using cryostudio::ui::coolantPreviewRequest;
+  using cryostudio::ui::presentLoopCoolantPreview;
+  cryo::app::AppState st;
+  check(!coolantPreviewRequest(st).has_value(), "2F.5: no loop block, no preview request");
+  st.plate.loop = enabledLoop();
+  st.plate.loop->fluidManual = "R134a";
+  st.plate.loop->pressureManual = 2e5;
+  check(!coolantPreviewRequest(st).has_value(), "2F.5: a loop without a sink asks for no preview");
+  st.plate.loop->sink = cryo::SinkSpec{cryo::SinkKind::Setpoint, 237.15, {}, {}};
+  auto req = coolantPreviewRequest(st);
+  check(req.has_value() && req->fluid.kind == cryo::CoolantFluidKind::CoolProp &&
+            req->fluid.name == "R134a" && req->pressure == 2e5 && req->anchorK == 237.15 &&
+            req->anchor == CoolantPreviewAnchor::Setpoint,
+        "2F.5: fluid absent ⇒ the HEOS liquid named by the inlet fluid, at the setpoint and the "
+        "loop pressure (the prep's rule)");
+  cryo::CoolantFluidSpec mca;
+  mca.kind = cryo::CoolantFluidKind::Incomp;
+  mca.name = "MCA";
+  mca.massFraction = 0.28;
+  st.plate.loop->fluid = mca;
+  st.plate.loop->sink = cryo::SinkSpec{cryo::SinkKind::EvaporatorUA, {}, 400.0, 250.0};
+  req = coolantPreviewRequest(st);
+  check(req.has_value() && req->fluid == mca && req->anchorK == 250.0 &&
+            req->anchor == CoolantPreviewAnchor::EvaporatorTsat,
+        "2F.5: an evaporator-UA sink previews at Tsat");
+  st.plate.loop->sink = cryo::SinkSpec{cryo::SinkKind::FromCycle, {}, {}, {}};
+  check(!coolantPreviewRequest(st).has_value(), "2F.5: fromCycle without a solved cycle: no request");
+  auto cycle = std::make_shared<cryo::SystemResult>();
+  cycle->ok = true;
+  cycle->loops.emplace_back();
+  cycle->loops[0].Te = 251.9;
+  st.cycleResult = cycle;
+  req = coolantPreviewRequest(st);
+  check(req.has_value() && req->anchorK == 251.9 && req->anchor == CoolantPreviewAnchor::SolvedCycleTe,
+        "2F.5: fromCycle previews at the solved cycle Te");
+  const auto fromCycleView = presentLoopCoolantPreview(req, CoolantPreviewState{});
+  check(fromCycleView.show && fromCycleView.anchorNote.has_value() &&
+            fromCycleView.anchorNote->find("not the run anchor") != std::string::npos,
+        "2F.5: the fromCycle preview says it is not at the run anchor");
+  st.plate.loop->pressureManual = std::nan("");
+  check(!coolantPreviewRequest(st).has_value(), "2F.5: a non-finite pressure asks for no preview");
+
+  // Presentation. MCA 28 % at −36 °C: the walkthrough's advisory case (freeze about 234.17 K).
+  cryostudio::ui::CoolantPreviewRequest r;
+  r.fluid = mca;
+  r.pressure = 2e5;
+  r.anchorK = 237.15;
+  check(!presentLoopCoolantPreview(std::nullopt, CoolantPreviewState{}).show,
+        "2F.5: no request, no preview block");
+  CoolantPreviewState state;
+  auto v = presentLoopCoolantPreview(r, state);
+  check(v.show && v.rows.empty() && v.pendingNote.has_value() &&
+            v.title == "Properties at the chiller setpoint",
+        "2F.5: before its result arrives the block shows a pending note and no numbers");
+  state.workerBusy = true;
+  v = presentLoopCoolantPreview(r, state);
+  check(v.pendingNote.has_value() &&
+            v.pendingNote->find("updates after the current run") != std::string::npos,
+        "2F.5: while a run holds the worker the note says the preview updates after the run");
+  state.workerBusy = false;
+  CoolantPreview p;
+  p.fluid = r.fluid;
+  p.pressure = r.pressure;
+  p.anchorK = r.anchorK;
+  p.knot = CoolantPreviewKnot{237.15, 1281.5, 2702.0, 0.0213, 0.512};
+  p.freezeT = 234.17;
+  p.ceilingT = 313.15;
+  state.wanted = r;
+  state.shown = p;
+  v = presentLoopCoolantPreview(r, state);
+  check(!v.pendingNote.has_value() && v.rows.size() == 6 && v.rows[0].label == "Density" &&
+            v.rows[0].value == "1,281.5 kg/m\xC2\xB3" &&
+            v.rows[2].value == "21.3 mPa\xC2\xB7s" &&
+            v.rows[4].value == "-38.98 \xC2\xB0" "C" &&
+            v.rows[4].label == "Freezing point" && v.rows[5].label == "Validity ceiling",
+        "2F.5: density, cp, viscosity, conductivity, freeze point and ceiling rows");
+  check(v.advisory.has_value() && !v.advisoryCritical &&
+            v.advisory->find("Within 5 K of freezing") != std::string::npos &&
+            v.advisory->find("2.98 K") != std::string::npos,
+        "2F.5: a setpoint within 5 K of freezing gets the advisory before any run");
+  cryostudio::ui::CoolantPreviewRequest edited = r;
+  edited.anchorK = 233.15;
+  v = presentLoopCoolantPreview(edited, state);
+  check(v.rows.empty() && v.pendingNote.has_value(),
+        "2F.5: an edit not yet previewed shows the pending note, never the old numbers");
+  state.wanted = edited;
+  p.anchorK = 233.15;
+  p.knot->T = 234.17;  // the builder clipped the floor up to freezeT
+  p.rows.push_back({cryo::COOLANT_TABLE_CLIPPED, cryo::WarningSeverity::Warning, "clipped"});
+  state.shown = p;
+  v = presentLoopCoolantPreview(edited, state);
+  check(v.advisory.has_value() && v.advisoryCritical &&
+            v.advisory->find("COOLANT_BELOW_FREEZE") != std::string::npos &&
+            v.rows.size() == 7 && v.rows[0].label == "Sampled at" &&
+            v.messages.size() == 1 && v.messages[0] == "COOLANT_TABLE_CLIPPED: clipped",
+        "2F.5: a setpoint below freezeT is shown as refused; the builder rows are listed");
+  // A fromCycle sink previews at the solved Te, which is not the run anchor: its critical advisory
+  // must not say flatly that Run refuses it.
+  cryostudio::ui::CoolantPreviewRequest cycleReq = edited;
+  cycleReq.anchor = CoolantPreviewAnchor::SolvedCycleTe;
+  state.wanted = cycleReq;
+  v = presentLoopCoolantPreview(cycleReq, state);
+  check(v.advisory.has_value() && v.advisoryCritical &&
+            v.advisory->find("The solved cycle Te") != std::string::npos &&
+            v.advisory->find("if its own evaporator anchor is also there") != std::string::npos &&
+            v.advisory->find("Run refuses it") == std::string::npos &&
+            v.advisory->find("COOLANT_BELOW_FREEZE") != std::string::npos,
+        "2F.5: a fromCycle solved Te at or below freezeT does not claim Run refuses it");
+  state.wanted = edited;
+  CoolantPreview heos = p;
+  heos.freezeT.reset();
+  heos.ceilingT.reset();
+  heos.rows.clear();
+  heos.knot->T = heos.anchorK;
+  state.shown = heos;
+  v = presentLoopCoolantPreview(edited, state);
+  check(!v.advisory.has_value() && v.rows.size() == 5 &&
+            v.rows[4].value.find("not known") != std::string::npos,
+        "2F.5: no freeze point (HEOS): no advisory, the row says so");
+  CoolantPreview off = heos;
+  off.knot.reset();
+  off.unavailable = "Property preview unavailable — no CoolProp";
+  state.shown = off;
+  v = presentLoopCoolantPreview(edited, state);
+  check(v.rows.empty() && v.messages.size() == 1 && !v.pendingNote.has_value(),
+        "2F.5: an error preview shows its message and no numbers");
+}
+
 void rendererSupport() {
   using namespace cryostudio::ui;
   using K = LoopFieldBlurKind;
@@ -875,6 +1010,9 @@ int main() {
   cardAndButtonViews();
   heatToFluidStaysReachable();
   rendererSupport();
+
+  // ---- E18 2F.5.
+  coolantPreviewView();
 
   if (failures == 0) std::printf("loop_panel_model_test: all checks passed\n");
   return failures == 0 ? 0 : 1;

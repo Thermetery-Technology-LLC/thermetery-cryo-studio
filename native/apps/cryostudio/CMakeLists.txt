@@ -993,6 +993,24 @@ if(CRYO_BUILD_TESTS)
     cryo_fp_strict(cryostudio_e16_defaults_test)
     add_test(NAME "cryostudio::e16_defaults" COMMAND cryostudio_e16_defaults_test)
     set_tests_properties("cryostudio::e16_defaults" PROPERTIES LABELS "cpu;app;adaptive;coolprop" TIMEOUT 900)
+
+    # E18 2F.5 (spec 2F acceptance test 8, modelled on e16_defaults): previewCoolant against
+    # preparePlateLoopRun, the replay check, the preview mailbox through a real SolverThread, and
+    # the window's poll sequence over an AppState (a preview is not a run and not an edit).
+    # loop_panel_model / plate_lab_view_model supply the request, the identity rules and the
+    # presenter (loop_panel_model needs cryo_coolant and cryo_core's private src headers).
+    add_executable(cryostudio_coolant_preview_test tests/coolant_preview_test.cpp solver_thread.cpp
+      crash_handler.cpp transient_pool_context.cpp ui/platelab/loop_panel_model.cpp
+      ui/platelab/plate_lab_view_model.cpp)
+    target_include_directories(cryostudio_coolant_preview_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${CMAKE_SOURCE_DIR}/libs/plate/src" "${CMAKE_SOURCE_DIR}/libs/core/src")
+    target_link_libraries(cryostudio_coolant_preview_test PRIVATE cryo_plate cryo_app cryo_props
+      cryo_coupled cryo_coolant)
+    target_compile_definitions(cryostudio_coolant_preview_test PRIVATE CRYO_HAVE_COOLPROP)
+    cryo_target_warnings(cryostudio_coolant_preview_test)
+    cryo_fp_strict(cryostudio_coolant_preview_test)
+    add_test(NAME "cryostudio::coolant_preview" COMMAND cryostudio_coolant_preview_test)
+    set_tests_properties("cryostudio::coolant_preview" PROPERTIES LABELS "cpu;app;coolprop" TIMEOUT 600)
   endif()
 
   add_executable(cryostudio_solver_thread_test
@@ -1007,7 +1025,8 @@ if(CRYO_BUILD_TESTS)
   endif()
   target_include_directories(cryostudio_solver_thread_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
-  target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)
+  # E18 2F.5: cryo_coolant for the CoolProp-free preview route (previewCoolantWithoutProps).
+  target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app cryo_coolant)
   if(CRYO_BUILD_COOLPROP)
     # v0.5 (D-V5-1): the coupled mailbox (submitPlateCoupled) references cryo::coupled::runCoupledPlate.
     target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_props cryo_coupled)

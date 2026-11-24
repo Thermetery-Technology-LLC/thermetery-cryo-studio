@@ -59,6 +59,7 @@
 #include "cryo/plate/transient.hpp"  // E9/α: TransientInput/TransientSpec/TransientResult/runTransient
 #include "cryo/plate_loop.hpp"  // E13/P2: PlateLoopSpec/Tables/Result (plain core types, CoolProp-free)
 #include "cryo/props.hpp"  // PropsAPI, SaturationDome, FluidInfo (contract types — no CoolProp linkage)
+#include "ui/platelab/loop_panel_model.hpp"  // E18 2F.5: ui::CoolantPreview (plain data, no ImGui)
 
 namespace cryostudio {
 
@@ -208,7 +209,25 @@ PlateLoopPrepResult preparePlateLoopRun(cryo::PropsAPI& props, const cryo::Plate
 // (never hoisted) at both seams after runPlateLoop, a no-op unless prep.coolantDomeless (the
 // shipped HEOS loop tables keep their bytes). The loop-level LOOP_* rows are untouched.
 void remapLoopCoolantWarnings(const PlateLoopPrepResult& prep, cryo::PlateLoopResult& result);
+
+// E18 2F.5 (spec 2F, "Custom editor and property preview"): the Loop card's property preview,
+// beside preparePlateLoopRun because it reads the SAME table: buildCoolantTable(props, spec, P,
+// anchor, anchor + kSpMinSpanK) — the prep's own builder, floor and minimum span — and returns its
+// knot 0 (the state the prep anchors the run at; the knot grid starts at the floor, so knot 0 does
+// not depend on the span top), its freezeT, its validity ceiling when dome-less, and the builder's
+// COOLANT_* rows. It adds no refusal of its own: the card decides the freeze advisory from
+// (anchor, freezeT). NEVER throws. Display only: called on the worker by the preview mailbox (the
+// worker owns PropsAPI), never by a run.
+ui::CoolantPreview previewCoolant(cryo::PropsAPI& props, const cryo::CoolantFluidSpec& spec,
+                                  double pressure, double anchorK);
 #endif  // CRYO_HAVE_COOLPROP
+
+// E18 2F.5: the CoolProp-FREE preview route, built in every configuration: library and custom
+// fluids, whose builders (cryo_coolant) need no PropsAPI, are previewed on the calling (UI)
+// thread over the same [anchor, anchor + 10 K] span. nullopt for the CoolProp and INCOMP kinds,
+// which only the worker may preview (ui::coolantPreviewOnWorker).
+std::optional<ui::CoolantPreview> previewCoolantWithoutProps(const cryo::CoolantFluidSpec& spec,
+                                                             double pressure, double anchorK);
 
 cryo::app::PlatePreparationReport preparePlateReport(const cryo::PlateSimInput&,
     const std::string& physicalRevision, const std::function<bool()>& cancelled = {});
@@ -396,6 +415,31 @@ class SolverThread {
   // Poll (UI thread): the fluid list published by a boot job since the last call, or nullopt.
   std::optional<BootDone> takeFluids();
 
+  // -- coolant property preview mailbox (E18 2F.5) ---------------------------------------------
+  // Submit a preview of (spec, pressure, anchor) for the Loop card (UI thread). The worker runs
+  // previewCoolant on its own PropsAPI ("the worker owns props"); without CoolProp, or if the
+  // backend failed to start, it publishes an error preview (`unavailable` set). Coalescing, like
+  // the plate, plate-auto and cycle mailboxes: a newer request replaces a waiting one. Returns the
+  // request's ticket (monotone per SolverThread, never reused), which the completion carries; the
+  // card shows a completion only when its ticket is the one it waits for (acceptCoolantPreview).
+  // A preview is NOT a run: no engine claim, no token, no progress, and it never sets busy(), so
+  // the Run buttons and the progress line ignore it. It is serviced between runs: while a run
+  // holds the worker the request waits, and the card says so. The job holds only values (its
+  // spec copy and the worker's own props), so shutdown (a waiting preview is discarded with the
+  // mailbox) and a worker preference change (a preview never touches the conduction backend)
+  // leave nothing behind that could touch freed state.
+  std::uint64_t submitCoolantPreview(cryo::CoolantFluidSpec spec, double pressure, double anchorK);
+  struct CoolantPreviewDone {
+    std::uint64_t ticket{0};
+    ui::CoolantPreview preview;
+  };
+  // Poll (UI thread): the most recently finished preview since the last call, or nullopt.
+  std::optional<CoolantPreviewDone> takeCoolantPreview();
+  // Drop a waiting preview request and an untaken completion (UI thread): the document-replace
+  // hook calls it so nothing of the old design's preview is computed or kept. A preview already
+  // running finishes; its completion carries an old ticket and is dropped by the card.
+  void discardCoolantPreview();
+
   /// True from the moment submit returns until the active batch and queued mailboxes drain.
   bool busy() const { return busy_.load(std::memory_order_acquire); }
   struct ProgressSnapshot {
@@ -582,6 +626,16 @@ class SolverThread {
   std::shared_ptr<const cryo::SystemResult> doneCycleResult_;
   std::map<std::string, cryo::SaturationDome> doneCycleDomes_;
   std::optional<cryo::app::EngineJobToken> doneCycleToken_;
+
+  // coolant property preview mailbox (E18 2F.5) — values only; never sets busy_
+  bool hasPreviewJob_{false};
+  cryo::CoolantFluidSpec pendingPreviewSpec_;
+  double pendingPreviewPressure_{0};
+  double pendingPreviewAnchorK_{0};
+  std::uint64_t pendingPreviewTicket_{0};
+  std::uint64_t previewTicketSeq_{0};  ///< newest minted ticket (under m_)
+  bool hasPreviewResult_{false};
+  CoolantPreviewDone donePreview_;
 
   // boot / fluids (N5.1)
   bool hasBootJob_{false};
