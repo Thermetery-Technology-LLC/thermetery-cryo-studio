@@ -64,7 +64,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.2 | ε · Fingerprints | [O] | NOT STARTED | — |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | NOT STARTED | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
-| 2E.5 | ε · SweepRunner (2E-b) | [O] | IN REVIEW | 2026-11-24 (Linux, `f4e721f`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (385 checks, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f`; wincross PASSED. The plate snapshot copies beginRunPlate's coolantFluid rule until 2E.2's `plateRunInputs()` exists. See the evidence log. |
+| 2E.5 | ε · SweepRunner (2E-b) | [O] | IN REVIEW | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
 | 2E.7 | ε · Headless sweep and docs | [O] | NOT STARTED | — |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | NOT STARTED | — |
@@ -1836,7 +1836,7 @@ returns on an identical state, field by field, on E0, E1 Manual two-phase, E1 si
 `INCOMP::MEG-30%` and E1 supercritical. When 2E.2 lands, `plateSweepBase` should call
 `plateRunInputs()` and the copy goes. Cycle sweeps need nothing from 2E.2: the spec has each point
 run `compileGraph(copy, edges)` plus ambient. Nothing from 2E.3 is needed: the sweep keeps its own
-points (fingerprint, result, error), and `sweepPointRecord` builds a point's RunRecord for 2E.3
+points (fingerprint, record, error), and `sweepPointRecord` builds a point's RunRecord for 2E.3
 and 2E.6 to emit.
 
 **Names chosen** (the spec gives `SweepPlan`, `SweepField`, `SweepRunner`, `admitWithFingerprint`,
@@ -1854,7 +1854,7 @@ and 2E.6 to emit.
   `patchPlateInput`; `CycleSweepBase {nodes, edges, ambient}`, `cycleSweepBase`,
   `cycleSweepRefusal`, `patchCycleSpec`.
 - `SweepRunner::create(app, plan, refusal)`, `SweepPoint {value, status, token, fingerprint,
-  plateResult, cycleResult, error}`, `SweepPointStatus {Pending, Running, Done, Failed,
+  record, error}` (review round 1; it held `plateResult` and `cycleResult` before), `SweepPointStatus {Pending, Running, Done, Failed,
   Cancelled}`, `SweepState {Running, Finished, Cancelled, Stopped}`, `progressText()` ("point k of
   N"), `noEffect()`, `sweepEngineBusyText`, `sweepPointRecord(sweep, k, meta, sweepId)`.
 - Controller: `beginSweep(app, plan, beforeCompile)` returning `WindowSweepBegin {refusal,
@@ -1913,7 +1913,8 @@ to `applyWindowAsyncEffects`. No [F]-owned header changes, so no E18-F1 row.
   `ninja -C native/build/dev-linux-gcc -j 8` (no warning or error), then
   `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(sweep_runner|window_async_controller)' --output-on-failure`:
   `100% tests passed, 0 tests failed out of 2`. The binary prints
-  `sweep_runner: all 385 checks passed`.
+  `sweep_runner: all 385 checks passed` (the review counted 386 on the same test file; 391 after
+  review round 1, see below).
 - Test 5 in `sweep_runner_test.cpp`, every comparison a byte comparison of
   `canonicalPlateInputJson(…, MeshEncoding::Full)` or `nlohmann::json(SystemSpec)` dumps:
   `heatLoad` 100 to 300 W in 5 on `plate-e0-sample-200w` against `applyLoadSources`, and on E0
@@ -1985,10 +1986,71 @@ without `plateBackendJob` behaves like a normal Run (read from the code: a norma
 same `submitPlateAuto` path and `plateBackendJob` is display state only, so Adaptive is not
 refused); the sweep window, the `--sweep` CLI and recording.
 
-Carried to 2E.2: `plateSweepBase` calls `plateRunInputs()` once it exists, and the copied
-coolantFluid rule goes. Carried to 2E.3: record sweep points from `effects.sweepPointsSettled`
+Carried to whichever of 2E.2 and 2E.5 lands second (review round 1): switch `plateSweepBase` to
+`plateRunInputs()` and delete the copied coolantFluid rule at `sweep_runner.cpp` (the block under
+"Until spec 2E's const AppState::plateRunInputs() (step 2E.2) exists"), so spec 2E's routing
+rules exist once. Merge checklist for 2E.5: if 2E.2 has merged first, make this switch on 2E.5's
+branch before it merges; if 2E.5 merges first, 2E.2's implementer makes it. Carried to 2E.3: record sweep points from `effects.sweepPointsSettled`
 with `sweepPointRecord`, and call `cancelSweep` from the `beforeDocumentReplace` handler. Carried
 to 2E.6: pass `WindowSweepBegin::effects` to `applyWindowAsyncEffects`, call
 `SolverThread::requestPlateCancel` with the token `cancelSweep` returns, and show `stopReason()`.
 Carried to 2E.7: the CLI parses field names with `sweepFieldFromName` and runs points through
 `SweepRunner::create` and `plateInputFor` / `cycleSpecFor`.
+Carried to 2E.6 (review round 1): word Cancel so that it is clear the running cycle point is
+not kept (its result is dropped although the worker finishes it).
+
+**Review round 1 (2026-11-24), code commit `f66b9f4`.** The review approved `17bbad1` with two
+should-fix findings and four notes.
+
+- Should fix, memory: every `SweepPoint` kept its full `PlateSimResult` (with the nx·ny·nz
+  temperature field `T`) or `SystemResult` until the next sweep, so a 50-point sweep on a large
+  plate held about 1 GB. Fixed: `completePlate` / `completeCycle` build the point's RunRecord at
+  completion (`recordFromPlate` / `recordFromCycle`, `inputFp` = the ledger fingerprint,
+  `engineStamp` = 1C's `engineStamp(result)` from `export_stamp`) and drop the result.
+  `SweepPoint::record` replaces `plateResult` and `cycleResult`. `sweepPointRecord` copies that
+  record and fills `id`, `label`, `createdUtc` and `backend` from `meta`; `meta.engineStamp` is
+  now used only for a Failed point, which has no result. `noEffect()` compares the stored metrics
+  and no longer rebuilds records. `export_stamp.cpp` and `build_info.cpp` join the
+  `sweep_runner` and `window_async_controller` test binaries (the `cryostudio` target already
+  compiles both). The step's own sweep checks that read `points()[k].plateResult` and
+  `points()[1].cycleResult` now read `points()[k].record` (Tmax and netCapacity, kind,
+  `inputFp`); no pre-existing controller case changed. New checks in `sweep_runner_test.cpp`: a
+  Done point's record takes id, label, createdUtc and backend from `meta` and carries
+  `engineStamp(result)`, not `meta`'s; it holds `recordFromPlate`'s key results; it is unchanged
+  after the caller's last reference to the result is dropped; a Failed point has no record and
+  its row takes `meta`'s stamp.
+- Should fix, carry-forward: the switch to `plateRunInputs()` was assigned to 2E.2, which may land
+  first. Fixed above: whichever of 2E.2 and 2E.5 lands second makes it, with a 2E.5 merge
+  checklist line.
+- Note, check count: the binary printed 386 for the review, not the 385 written down. The count
+  is now 391 and is written from this round's run.
+- Note, lost token: `loseSweepPoint` now retires the lost token, so a late real completion of that
+  point is discarded by the sweep router like a cancelled one. New check: after a plate
+  token-missing event, the lost point's late completion publishes nothing, raises no notice,
+  settles no point and claims nothing. Negative control: with the retire line removed the check
+  still passes, because AppState's finish guard also drops a token it does not own; the change is
+  defence in depth and the check pins the outcome, not the path. A loop-mailbox token-missing
+  event still stops a running plate sweep (the spec's wording, kept).
+- Note, cycle cancel: kept as built. Cancel releases the claim at once, so the coordinator reads
+  idle while the worker finishes a cancelled cycle point; a user run submitted then queues behind
+  it on the worker, and spec 2F's preview would read the coordinator as idle in that window. This
+  matches how plate cancel already behaves. Recorded here for the owner; 2E.6 words Cancel
+  accordingly (carried above).
+- Note, heat regions: kept as built (regions scale with their body; see "Choices where the spec
+  is silent"). For the owner to confirm, as a ruling-9 provisional decision, so that 2E.7 and the
+  manual walkthrough agree.
+
+Commands and output, on `f66b9f4`:
+
+- `ninja -C native/build/dev-linux-gcc -j 8` (after the cmake re-run for the two new sources in
+  the test targets), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(sweep_runner|window_async_controller)$' -V`:
+  `sweep_runner: all 391 checks passed`, `100% tests passed, 0 tests failed out of 2`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 257`,
+  `Total Test time (real) =  57.24 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-062919.log`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2`:
+  `wincross compile check PASSED` (log `wincross-20261124-063021.log`).
+- Still no [F]-owned header, `window_app.cpp`, existing test, golden, fixture or dump changed. The
+  commit after `f66b9f4` is docs-only.
