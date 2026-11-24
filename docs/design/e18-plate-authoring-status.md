@@ -1427,7 +1427,7 @@ The warning as the dump carries it:
 
 Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files changed).
 Not verified here: the test on the owner's Windows build; acceptance test 10 (the GUI script), whose
-step 1 on this design shows the import notice "Legacy design restored. Component assignments require
+step 1 on this design should show, by reading `AppState::importPlateMesh` (`legacyNamed`) and not by running it, the import notice "Legacy design restored. Component assignments require
 review because the original geometry was not embedded." because the design names a mesh it does not
 embed (a notice only: the headless run is not blocked and nothing is pending review); the Adaptive
 half of the GUI script (step 5).
