@@ -26,6 +26,7 @@
 // ============================================================================================
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -390,6 +391,29 @@ double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
 void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
                              const std::vector<int>& nextHidden);
 
+/// What carryFootprintByCentre did that the user must be told: the labels of the loads that now
+/// overhang the plate (top- and bottom-face loads after the shift, a load pushed fully off the
+/// plate included) and of the side-face loads it did not move. An unlabelled load is named
+/// "load N" (its 1-based place in plate.load.sources). Both in plate.load.sources order.
+struct FootprintCarryReport {
+  std::vector<std::string> overhanging;
+  std::vector<std::string> unmoved;
+};
+
+/// E18 / spec 2A (step 2A.3): the generator-resize row of the carry trigger table below
+/// (D-E18-1). The plate's footprint changes from `oldSize` to `newSize` ({x extent, y extent},
+/// m, both plate-local from the bbox minimum), so the plate centre moves by half the change.
+/// Every top- or bottom-face load (face absent, -z or +z), the IHS block and every analytic source
+/// body (no component tag) is shifted by that much in x and y, so each keeps its offset from the
+/// plate centre; sizes, z, power and every other field are unchanged. Side-face loads stay where
+/// they are and are reported. Runs once per applied generator edit (applyColdPlateGenerator),
+/// after the new mesh is in place; no other carry function moves these items on that edit
+/// (carryPortsWithDatum returns at once while plate.generator is set, and
+/// carrySideLoadsWithDatum is idle without a live import). A derived writer: it never marks an
+/// edit or bumps the input revision.
+FootprintCarryReport carryFootprintByCentre(AppState& st, const std::array<double, 2>& oldSize,
+                                            const std::array<double, 2>& newSize);
+
 // --------------------------------------------------------------------------------------------
 // CARRY TRIGGER TABLE (E18, spec 2B "Carry trigger table"; 2B owns this rule). Authored plate
 // items are plate-local: loads and ports are measured from the PLATE's bounding-box minimum (the
@@ -405,9 +429,12 @@ void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpe
 //   via applySourceBodies and             three axes; side-face loads      both called before the store
 //   tagSourceBodyComponent; the hidden    shift z with the plate's bottom  changes
 //   list in AppState::setMeshImport)      plane (D-E14-7)
-//   Generator resize (2A)                 Loads anchored at the plate      2A's carryFootprintByCentre
-//                                         centre for top and bottom faces  (not built yet)
-//                                         (D-E18-1)
+//   Generator resize (2A: one applied     Top- and bottom-face loads, the  carryFootprintByCentre,
+//   applyColdPlateGenerator edit)         IHS block and analytic bodies    called once per apply;
+//                                         keep their offset from the plate carryPortsWithDatum
+//                                         centre (D-E18-1); side-face      returns at once while
+//                                         loads stay and are listed; ports plate.generator is set
+//                                         are re-derived, never carried
 //   Load-face rotation                    Both ports cleared, with         AppState::setMeshImport
 //   (AppState::setMeshImport loadFace)    geometryImportNotice; Ctrl+Z
 //                                         restores them
@@ -424,6 +451,9 @@ void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpe
 /// a datum move. While no plate geometry remains the datum is the assembly minimum (every component),
 /// so a hide/show round trip through an empty plate leaves the ports where they were. No-op without
 /// a live import. A derived writer: it never marks an edit or bumps the input revision itself.
+/// E18 2A (generator guard): returns at once while plate.generator is set, because a generated
+/// plate's ports are derived from its parameters (applyColdPlateGenerator writes them) and a
+/// carry would move them off the channel mouths.
 void carryPortsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
                          const std::vector<int>& nextHidden);
 

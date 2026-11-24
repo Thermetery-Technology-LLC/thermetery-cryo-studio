@@ -109,6 +109,7 @@ if(CRYO_BUILD_TESTS)
       graph_types condenser_thermal units csv_format demos compile graph_io engine_coordinator app_state geometry_document document_revision project_file_io
       edit_history                      # E17 1B.1: the document undo history
       run_record                        # E18 2E.1: run history records and the sidecar
+      cold_plate_state                  # E18 2A.3: create, apply and carry (spec 2A test 4)
       result_presentation plate_channel_context ph_scale
       builder_layout builder_interaction plate_material plate_geometry plate_field_view plate_backend_contract loadmap
       voxel_advisor                     # E14 (D-E14-24)
@@ -158,6 +159,10 @@ if(CRYO_BUILD_TESTS)
   endif()
   if(TARGET app_geometry_document_test)
     target_link_libraries(app_geometry_document_test PRIVATE cryo_plate)
+  endif()
+  # E18 2A.3: the cold-plate state test calls generateColdPlate and generateSamplePlate directly.
+  if(TARGET app_cold_plate_state_test)
+    target_link_libraries(app_cold_plate_state_test PRIVATE cryo_plate)
   endif()
   # E18 2B.3: the port-probe cases build their meshes with cryo::plate::generateWaterblockMesh and
   # check the probed boxes through cryo::plate::resolveChannelPorts on a voxelized plate.

@@ -1,0 +1,486 @@
+// ============================================================================================
+// app::cold_plate_state — E18 / spec 2A acceptance test 4, "Edit keeps loads, ports, mode and
+// undo" (step 2A.3): createColdPlate, applyColdPlateGenerator, carryFootprintByCentre, the
+// generator guard in carryPortsWithDatum, the creation methods, the generalised void invariant
+// and clear-on-replace.
+// ============================================================================================
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "cryo/app/app_state.hpp"
+#include "cryo/app/loadmap.hpp"
+#include "cryo/plate/cold_plate_generator.hpp"
+#include "cryo/plate/design_lower.hpp"  // kSampleMeshName
+#include "cryo/plate/sample.hpp"
+#include "golden.hpp"
+
+using namespace cryo;
+using namespace cryo::app;
+using cryo::plate::ColdPlatePattern;
+using cryo::plate::ColdPlateSpec;
+using cryo::testing::check;
+using cryo::testing::fail;
+using cryo::testing::validationRoot;
+
+namespace {
+
+std::string readFile(const std::filesystem::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  std::ostringstream s;
+  s << in.rdbuf();
+  return s.str();
+}
+
+std::string str(double v) {
+  std::ostringstream s;
+  s.precision(17);
+  s << v;
+  return s.str();
+}
+
+TriangleMesh testBox(double x0, double y0, double z0, double x1, double y1, double z1) {
+  const std::array<std::array<double, 3>, 8> c{{
+      {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+      {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+  }};
+  const int faces[6][4] = {
+      {0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7},
+  };
+  TriangleMesh mesh;
+  auto push = [&](int i) {
+    for (int a = 0; a < 3; a++)
+      mesh.positions.push_back(static_cast<float>(c[static_cast<size_t>(i)][static_cast<size_t>(a)]));
+  };
+  for (const auto& f : faces) {
+    push(f[0]); push(f[1]); push(f[2]);
+    push(f[0]); push(f[2]); push(f[3]);
+  }
+  return mesh;
+}
+
+TriangleMesh concatTwo(const TriangleMesh& a, const TriangleMesh& b) {
+  TriangleMesh m = a;
+  m.positions.insert(m.positions.end(), b.positions.begin(), b.positions.end());
+  return m;
+}
+
+bool sameBox(const std::optional<PortRegion>& port, const PortBox& box) {
+  if (!port) return false;
+  const PortBox* b = std::get_if<PortBox>(&*port);
+  return b && b->min == box.min && b->max == box.max;
+}
+
+bool sameRegion(const std::optional<PortRegion>& a, const std::optional<PortRegion>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a) return true;
+  if (a->index() != b->index()) return false;
+  if (const PortBox* x = std::get_if<PortBox>(&*a)) {
+    const PortBox& y = std::get<PortBox>(*b);
+    return x->min == y.min && x->max == y.max;
+  }
+  const PortSphere& x = std::get<PortSphere>(*a);
+  const PortSphere& y = std::get<PortSphere>(*b);
+  return x.center == y.center && x.radius == y.radius;
+}
+
+// The band 2A.1 emits under E18 [F] ruling 27: the mouth section of the cavity, 2 mm into the
+// channel, padded by kPortBandPad on every bound. Checked by value, not only against the generator.
+bool bandIs(const std::optional<PortRegion>& port, std::array<double, 3> lo, std::array<double, 3> hi) {
+  if (!port) return false;
+  const PortBox* b = std::get_if<PortBox>(&*port);
+  if (!b) return false;
+  const double pad = cryo::plate::kPortBandPad;
+  for (std::size_t a = 0; a < 3; ++a)
+    if (std::abs(b->min[a] - (lo[a] - pad)) > 1e-15 || std::abs(b->max[a] - (hi[a] + pad)) > 1e-15)
+      return false;
+  return true;
+}
+
+std::array<double, 2> centreOffset(const HeatSourceRect& r, const ColdPlateSpec& spec) {
+  return {r.x + r.w / 2 - spec.lengthX / 2, r.y + r.d / 2 - spec.widthY / 2};
+}
+
+const HeatSourceRect* findLoad(const AppState& s, const std::string& label) {
+  for (const HeatSourceRect& r : s.plate.load.sources)
+    if (r.label == std::optional<std::string>(label)) return &r;
+  return nullptr;
+}
+
+// ---- Acceptance test 4, the edit, the revision, one undo step, the mode, undo ---------------
+void editKeepsLoadsPortsModeAndUndo() {
+  AppState s;
+  s.createColdPlate(ColdPlatePattern::Parallel);
+  const ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel);
+  check(s.plate.generator && s.plate.generator->spec == spec && s.plate.generator->verbatim.empty(),
+        "create: the block holds the default Parallel spec");
+  check(s.plate.mesh != nullptr && s.plate.meshName == std::optional<std::string>("Cold plate"),
+        "create: the generated mesh is the plate, named Cold plate");
+  const HeatSourceRect* found = findLoad(s, "die");
+  check(found != nullptr && s.plate.load.sources.size() == 1, "create: the design's own die is kept (a load exists)");
+  if (!found || !s.plate.mesh) return;
+  const HeatSourceRect dieBefore = *found;
+  const HeatSourceRect* die = &dieBefore;
+
+  // Set the wetted mode away from InternalChannels: an edit must not touch it.
+  s.plate.wettedMode = WettedMode::AllExceptBase;
+  s.markPlateInputChanged();
+  const std::array<double, 2> offset0 = centreOffset(*die, spec);
+  const std::shared_ptr<const TriangleMesh> oldMesh = s.plate.mesh;
+  const std::optional<PortRegion> oldInlet = s.plate.channels.inlet;
+  const PlateChannelsUI channelsBefore = s.plate.channels;
+  const uint64_t rev0 = s.plateInputRevision;
+  const std::size_t depth0 = s.editHistoryStats().undoDepth;
+
+  // geometry_document_test's transaction pattern: begin, one committed field, commit, undo.
+  ColdPlateSpec longer = spec;
+  longer.lengthX = 0.1;
+  s.beginPlateEdit();
+  const auto error = s.applyColdPlateGenerator(longer);
+  check(!error.has_value(), "apply: lengthX 100 mm validates", error ? error->message : "");
+  check(s.hasPendingUserEdit(), "apply: the user mutator marks the open transaction");
+  check(s.plateInputRevision == rev0 + 1, "apply: the plate input revision rose by exactly 1",
+        std::to_string(s.plateInputRevision - rev0));
+  check(s.commitPlateEdit(), "apply: the commit pushes a step");
+  check(s.editHistoryStats().undoDepth == depth0 + 1 && s.undoLabel() == "Edit cold plate",
+        "apply: exactly one undo step was recorded, labelled Edit cold plate",
+        std::to_string(s.editHistoryStats().undoDepth - depth0) + " " + s.undoLabel());
+  check(s.plateInputRevision == rev0 + 1, "apply: the commit adds no revision bump");
+
+  const HeatSourceRect* moved = findLoad(s, "die");
+  check(moved != nullptr, "apply: the die is still there");
+  if (moved) {
+    const std::array<double, 2> offset1 = centreOffset(*moved, longer);
+    check(std::abs(offset1[0] - offset0[0]) <= 1e-15 && std::abs(offset1[1] - offset0[1]) <= 1e-15,
+          "apply: the die centre to plate centre offset is unchanged",
+          str(offset0[0]) + "," + str(offset0[1]) + " -> " + str(offset1[0]) + "," + str(offset1[1]));
+    check(moved->w == die->w && moved->d == die->d && moved->power == 400,
+          "apply: the carry moves the die and never resizes it");
+  }
+  const auto generated = cryo::plate::generateColdPlate(longer);
+  check(sameBox(s.plate.channels.inlet, generated.inlet) && sameBox(s.plate.channels.outlet, generated.outlet),
+        "apply: channels.inlet and channels.outlet equal the generated bands");
+  // Ruling 27's band for the 100 mm plate: x from the 5 mm end wall 2 mm in, y over the eight
+  // channels (7 to 53 mm), z over the channel depth (3 to 7 mm); the outlet at the xMax mouth.
+  check(bandIs(s.plate.channels.inlet, {0.005, 0.007, 0.003}, {0.007, 0.053, 0.007}),
+        "apply: the inlet is the mouth section of the cavity padded by 1 um (ruling 27)");
+  check(bandIs(s.plate.channels.outlet, {0.093, 0.007, 0.003}, {0.095, 0.053, 0.007}),
+        "apply: the outlet is the far mouth section padded by 1 um (ruling 27)");
+  check(s.plate.wettedMode == WettedMode::AllExceptBase, "apply: wettedMode is still AllExceptBase");
+  check(s.plate.channels.enabled == channelsBefore.enabled && s.plate.channels.source == channelsBefore.source &&
+            s.plate.channels.phase == channelsBefore.phase &&
+            s.plate.channels.mdotManual == channelsBefore.mdotManual &&
+            s.plate.channels.inletTemperature == channelsBefore.inletTemperature &&
+            s.plate.channels.inletPressureManual == channelsBefore.inletPressureManual,
+        "apply: the channel settings other than the ports are untouched");
+  check(s.plate.generator && s.plate.generator->spec == longer && s.plate.mesh != oldMesh,
+        "apply: the block and the mesh follow the edit");
+  check(!s.plate.result, "apply: AllExceptBase runs no void invariant and refuses nothing");
+
+  // Undo restores lengthX 80 mm and the old mesh pointer.
+  check(s.undoPlateEdit(), "undo: the step undoes");
+  check(s.plate.generator && s.plate.generator->spec && s.plate.generator->spec->lengthX == 0.08,
+        "undo: lengthX is 80 mm again");
+  check(s.plate.mesh == oldMesh, "undo: the old mesh pointer is restored");
+  check(sameRegion(s.plate.channels.inlet, oldInlet), "undo: the old inlet band is restored");
+  const HeatSourceRect* back = findLoad(s, "die");
+  check(back && back->x == die->x && back->y == die->y, "undo: the die is back where it was");
+  check(s.plate.wettedMode == WettedMode::AllExceptBase, "undo: wettedMode is still AllExceptBase");
+
+  // An invalid spec never replaces the plate, marks nothing and pushes no step.
+  const uint64_t rev1 = s.plateInputRevision;
+  const std::size_t depth1 = s.editHistoryStats().undoDepth;
+  ColdPlateSpec bad = spec;
+  bad.finThickness = 0;
+  s.beginPlateEdit();
+  const auto refused = s.applyColdPlateGenerator(bad);
+  check(refused && refused->kind == cryo::plate::ColdPlateSpecErrorKind::WallTooThin &&
+            refused->field == cryo::plate::ColdPlateField::FinThickness,
+        "invalid: fin 0 returns its named error");
+  check(!s.hasPendingUserEdit() && !s.commitPlateEdit() && s.editHistoryStats().undoDepth == depth1,
+        "invalid: no mark and no undo step");
+  check(s.plate.mesh == oldMesh && s.plateInputRevision == rev1 && s.plate.generator->spec == spec,
+        "invalid: the plate, the revision and the block are unchanged");
+
+  // Derived writes never mark: a carry, alone in a transaction, leaves it unmarked.
+  s.beginPlateEdit();
+  carryFootprintByCentre(s, {0.08, 0.06}, {0.08, 0.06});
+  check(!s.hasPendingUserEdit(), "derived: carryFootprintByCentre never marks");
+  check(!s.commitPlateEdit(), "derived: a zero carry pushes no step");
+}
+
+// ---- The carry rule: top/bottom loads, overhang, side faces, IHS block, analytic bodies -----
+void carryByCentre() {
+  AppState s;
+  s.createColdPlate(ColdPlatePattern::Parallel);
+  const ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel);
+  HeatSourceRect edge{0.0, 0.02, 0.01, 0.01, 10, std::string("edge")};
+  HeatSourceRect top{0.035, 0.025, 0.01, 0.01, 5, std::nullopt};
+  top.face = LoadFaceDir::PosZ;
+  HeatSourceRect side{0.01, 0.002, 0.01, 0.004, 3, std::string("side")};
+  side.face = LoadFaceDir::PosX;
+  s.plate.load.sources.push_back(edge);
+  s.plate.load.sources.push_back(top);
+  s.plate.load.sources.push_back(side);
+  s.plate.ihsBlock = IhsBlockSpec{0.02, 0.01, 0.04, 0.04, 2.0};
+  SourceBodySpec body;
+  body.id = "gpu"; body.x = 0.03; body.y = 0.02; body.w = 0.02; body.d = 0.02; body.h = 0.002;
+  body.power = 50;
+  s.plate.sourceBodies = {body};
+
+  // Shrink 80 -> 60 mm in x and grow 60 -> 70 mm in y: the centre moves -10 mm and +5 mm.
+  ColdPlateSpec resized = spec;
+  resized.lengthX = 0.06;
+  resized.widthY = 0.07;
+  s.applyColdPlateGenerator(resized);
+  const auto& src = s.plate.load.sources;
+  check(src.size() == 4, "carry: no load is dropped, an overhanging one included");
+  if (src.size() != 4) return;
+  check(std::abs(src[1].x - (-0.01)) < 1e-15 && std::abs(src[1].y - 0.025) < 1e-15,
+        "carry: the edge load moves with the centre and now overhangs -x", str(src[1].x));
+  check(std::abs(src[2].x - 0.025) < 1e-15 && std::abs(src[2].y - 0.03) < 1e-15,
+        "carry: a +z load moves the same way");
+  check(src[3].x == side.x && src[3].y == side.y && src[3].w == side.w && src[3].d == side.d,
+        "carry: the side-face load is not moved");
+  check(s.plate.ihsBlock && std::abs(s.plate.ihsBlock->x - 0.01) < 1e-15 &&
+            std::abs(s.plate.ihsBlock->y - 0.015) < 1e-15 && s.plate.ihsBlock->w == 0.04 &&
+            s.plate.ihsBlock->thicknessMm == 2.0,
+        "carry: the IHS block keeps its offset from the centre");
+  check(s.plate.sourceBodies.size() == 1 && std::abs(s.plate.sourceBodies[0].x - 0.02) < 1e-15 &&
+            std::abs(s.plate.sourceBodies[0].y - 0.025) < 1e-15 && s.plate.sourceBodies[0].h == 0.002,
+        "carry: the analytic source body keeps its offset from the centre");
+  const std::string notice = s.plate.generatorNotice.value_or("");
+  check(notice.find("\"edge\" now overhangs") != std::string::npos &&
+            notice.find("Side-face loads were not moved: \"side\"") != std::string::npos &&
+            notice.find("die") == std::string::npos && notice.find("load 3") == std::string::npos,
+        "carry: the notice names the overhanging load and the unmoved side-face load only", notice);
+
+  // The report itself, and an unlabelled load named by its place; a load pushed fully off is kept.
+  AppState t;
+  t.createColdPlate(ColdPlatePattern::Parallel);
+  t.plate.load.sources = {HeatSourceRect{0.075, 0.0, 0.005, 0.01, 1, std::nullopt}};
+  const FootprintCarryReport report = carryFootprintByCentre(t, {0.08, 0.06}, {0.02, 0.06});
+  check(report.overhanging == std::vector<std::string>{"load 1"} && report.unmoved.empty() &&
+            t.plate.load.sources.size() == 1 && std::abs(t.plate.load.sources[0].x - 0.045) < 1e-15,
+        "carry: a load pushed fully off the plate is kept and listed as load 1");
+  // Flush with an edge is not an overhang.
+  t.plate.load.sources = {HeatSourceRect{0.0, 0.0, 0.08, 0.06, 1, std::string("full")}};
+  check(carryFootprintByCentre(t, {0.08, 0.06}, {0.08, 0.06}).overhanging.empty(),
+        "carry: a load flush with every edge does not overhang");
+
+  // A component body is placed by its mesh, never by the carry.
+  t.plate.sourceBodies = {body};
+  t.plate.sourceBodies[0].component = 0;
+  carryFootprintByCentre(t, {0.08, 0.06}, {0.1, 0.06});
+  check(t.plate.sourceBodies[0].x == body.x, "carry: a component-tagged body is not moved");
+
+  // No overhang and no side load: no notice (a stale one is cleared by the apply).
+  AppState u;
+  u.createColdPlate(ColdPlatePattern::Parallel);
+  u.plate.generatorNotice = "stale";
+  ColdPlateSpec wider = spec;
+  wider.widthY = 0.07;
+  u.applyColdPlateGenerator(wider);
+  check(!u.plate.generatorNotice, "carry: nothing to report leaves no notice");
+
+  // Undo and redo never leave a stale notice: an overhanging edit, undone, shows none; redone,
+  // none either (the history keeps no notice). Review fix, E18 2A.3.
+  AppState v;
+  v.createColdPlate(ColdPlatePattern::Parallel);
+  v.plate.load.sources = {HeatSourceRect{0.0, 0.02, 0.01, 0.01, 10, std::string("edge")}};
+  v.markPlateInputChanged();
+  ColdPlateSpec narrower = spec;
+  narrower.lengthX = 0.06;
+  v.beginPlateEdit();
+  check(!v.applyColdPlateGenerator(narrower).has_value(), "notice: the narrowing edit validates");
+  check(v.commitPlateEdit(), "notice: the narrowing edit is one step");
+  check(v.plate.generatorNotice && v.plate.generatorNotice->find("\"edge\" now overhangs") != std::string::npos,
+        "notice: the narrowing edit names the overhanging load", v.plate.generatorNotice.value_or(""));
+  check(v.undoPlateEdit() && v.plate.generator && v.plate.generator->spec &&
+            v.plate.generator->spec->lengthX == 0.08,
+        "notice: the edit undoes to the 80 mm plate");
+  check(!v.plate.generatorNotice, "notice: undo leaves no overhang notice on the restored plate",
+        v.plate.generatorNotice.value_or(""));
+  check(v.redoPlateEdit() && !v.plate.generatorNotice, "notice: redo brings back no stale notice");
+}
+
+// ---- The guard in carryPortsWithDatum (2B's datum-carry case) -------------------------------
+void datumCarryGuard() {
+  auto build = [](AppState& s) {
+    SourceBodySpec die;
+    die.id = "die"; die.power = 50;
+    s.plate.sourceBodies = {die};
+    // 2B's case: a 60 x 40 x 8 mm plate, a die below it overhanging -x and -y, a bracket beside it.
+    s.importPlateMesh(std::make_shared<TriangleMesh>(concatTwo(
+                          concatTwo(testBox(0, 0, 0, .06, .04, .008),
+                                    testBox(-.005, -.004, -.002, .015, .012, 0)),
+                          testBox(-.012, .01, .001, -.002, .03, .006))),
+                      "plate-die-bracket.stl");
+    s.plate.channels.enabled = true;
+    s.plate.channels.inlet = PortRegion{PortBox{{0.002, 0.015, 0.002}, {0.006, 0.025, 0.006}}};
+    s.plate.channels.outlet = PortRegion{PortSphere{{0.055, 0.02, 0.004}, 0.002}};
+  };
+  std::vector<SourceBodySpec> tagged;
+  {
+    AppState s;
+    build(s);
+    check(s.plate.bodies.size() == 3, "guard: three components imported");
+    s.plate.generator = ColdPlateGeneratorBlock{cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel), {}};
+    const auto inlet = s.plate.channels.inlet;
+    const auto outlet = s.plate.channels.outlet;
+    tagged = s.plate.sourceBodies;
+    tagged[0].component = 1;  // the die tagged: the plate minimum moves in y and z
+    carryPortsWithDatum(s, tagged, s.plate.meshImport.hiddenBodies);
+    check(sameRegion(s.plate.channels.inlet, inlet) && sameRegion(s.plate.channels.outlet, outlet),
+          "guard: with plate.generator set, carryPortsWithDatum leaves both ports unchanged");
+  }
+  {
+    AppState s;
+    build(s);
+    check(!s.plate.generator, "guard: the import leaves no generator");
+    const auto inlet = s.plate.channels.inlet;
+    const auto outlet = s.plate.channels.outlet;
+    carryPortsWithDatum(s, tagged, s.plate.meshImport.hiddenBodies);
+    check(!sameRegion(s.plate.channels.inlet, inlet) && !sameRegion(s.plate.channels.outlet, outlet),
+          "guard: with plate.generator cleared, the same call moves both ports");
+  }
+}
+
+// ---- Creation methods, the generalised invariant and the seeding -----------------------------
+void creationAndInvariant() {
+  {
+    AppState s;
+    s.plate.load.sources.clear();
+    const uint64_t rev0 = s.plateInputRevision;
+    s.createColdPlate(ColdPlatePattern::Parallel);
+    check(s.plateInputRevision == rev0 + 1, "create: one revision bump");
+    check(s.plate.discretization && s.plate.discretization->mode == DiscretizationMode::Adaptive &&
+              s.plate.discretization->adaptive && s.plate.discretization->adaptive->minCellSize == 0.0005 &&
+              !s.plate.creationMethodNotice,
+          "create parallel: cold-plate-parallel gives Adaptive with minCellSize 0.5 mm");
+    check(s.plate.wettedMode == WettedMode::InternalChannels && s.plate.channels.enabled &&
+              s.plate.channels.source == ChannelsSource::Manual &&
+              s.plate.channels.phase == ChannelPhase::SinglePhase && !s.plate.channels.fluid &&
+              s.plate.channels.inletTemperature == 300 && s.plate.channels.mdotManual == 0.02 &&
+              s.plate.channels.inletPressureManual == 2e5,
+          "create: InternalChannels with Manual single-phase water at 300 K, 0.02 kg/s, 2e5 Pa");
+    const auto& src = s.plate.load.sources;
+    check(src.size() == 1 && src[0].label == std::optional<std::string>("die") && src[0].power == 200 &&
+              src[0].w == 0.02 && src[0].d == 0.02 && std::abs(src[0].x - 0.03) < 1e-15 &&
+              std::abs(src[0].y - 0.02) < 1e-15,
+          "create: with no load, a centred 20 x 20 mm 200 W die is added");
+    const auto generated = cryo::plate::generateColdPlate(cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel));
+    check(sameBox(s.plate.channels.inlet, generated.inlet) && sameBox(s.plate.channels.outlet, generated.outlet),
+          "create: the ports are the derived bands");
+    check(s.plateInput().has_value(), "create: the plate lowers to a solve input");
+  }
+  {
+    AppState s;
+    s.createColdPlate(ColdPlatePattern::Serpentine);
+    check(s.plate.discretization && s.plate.discretization->mode == DiscretizationMode::Uniform &&
+              s.plate.voxelSize == 0.0005 && s.plate.creationMethodNotice &&
+              s.plate.creationMethodNotice->find("serpentine") != std::string::npos &&
+              s.plate.creationMethodNotice->find("lower bound") != std::string::npos,
+          "create serpentine: Uniform at 0.5 mm with a notice (D-E18-5)", s.plate.creationMethodNotice.value_or(""));
+    check(!s.plate.result, "create serpentine: the void invariant holds (one channel) and nothing is refused");
+    ColdPlateSpec edited = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Serpentine);
+    edited.channelCount = 5;
+    check(!s.applyColdPlateGenerator(edited) && !s.plate.result,
+          "apply serpentine: five passes still classify one channel at 0.5 mm");
+  }
+  {
+    // Parallel under Uniform: 8 bores at 0.5 mm hold; at 2.5 mm the 2 mm fins are lost, the bores
+    // merge, and the failed-result refusal is set.
+    AppState s;
+    s.createColdPlate(ColdPlatePattern::Parallel);
+    s.plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+    s.plate.voxelSize = 0.0005;
+    ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel);
+    spec.coverThickness = 0.004;
+    spec.heightZ = 0.011;
+    check(!s.applyColdPlateGenerator(spec) && !s.plate.result,
+          "invariant: Parallel under Uniform at 0.5 mm classifies channelCount (8) channels");
+    s.plate.voxelSize = 0.0025;
+    spec.coverThickness = 0.003;
+    spec.heightZ = 0.01;
+    check(!s.applyColdPlateGenerator(spec), "invariant: the spec itself is valid");
+    check(s.plate.result && !s.plate.result->ok && s.plate.result->error &&
+              s.plate.result->error->find("8 enclosed channels") != std::string::npos,
+          "invariant: at 2.5 mm the refusal names the 8 channels it expected",
+          s.plate.result && s.plate.result->error ? *s.plate.result->error : "");
+    check(s.plate.generator && s.plate.generator->spec == spec, "invariant: the refused plate keeps its block");
+  }
+}
+
+// ---- Clear-on-replace, undo past create, the legacy load -------------------------------------
+void clearOnReplaceAndLegacy() {
+  {
+    AppState s;
+    s.createColdPlate(ColdPlatePattern::Parallel);
+    s.plate.generatorNotice = "notice";
+    s.setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+    check(!s.plate.generator && !s.plate.generatorNotice, "replace: setPlateMesh clears the block and its notice");
+  }
+  {
+    AppState s;
+    s.createColdPlate(ColdPlatePattern::Serpentine);
+    s.importPlateMesh(std::make_shared<const TriangleMesh>(testBox(0, 0, 0, .05, .04, .01)), "block.stl");
+    check(!s.plate.generator && !s.plate.generatorNotice, "replace: importPlateMesh clears the block");
+  }
+  {
+    AppState s;
+    s.createColdPlate(ColdPlatePattern::Parallel);
+    s.loadPlateDesignPreset("waterblock");
+    check(!s.plate.generator, "replace: a preset load clears the block");
+  }
+  {
+    // Undo past createColdPlate restores the previous mesh and leaves no generator.
+    AppState s;
+    s.setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+    const auto sample = s.plate.mesh;
+    s.beginPlateEdit();
+    s.createColdPlate(ColdPlatePattern::Parallel);
+    check(s.commitPlateEdit() && s.undoLabel() == "New cold plate", "create: one undo step labelled New cold plate");
+    check(s.undoPlateEdit() && s.plate.mesh == sample && !s.plate.generator,
+          "undo past create: the previous mesh is back and no generator remains");
+    check(s.redoPlateEdit() && s.plate.generator && s.plate.mesh != sample, "redo: the cold plate is back");
+  }
+  {
+    // A legacy design (no generator block) opened over a generated plate.
+    AppState s;
+    s.createColdPlate(ColdPlatePattern::Parallel);
+    const std::string legacy = readFile(validationRoot() / "designs" / "plate-e0-sample-200w.design.json");
+    check(!legacy.empty() && legacy.find("\"generator\"") == std::string::npos,
+          "legacy: the fixture has no generator block");
+    check(s.loadDesign(legacy).ok, "legacy: the design loads");
+    check(!s.plate.generator && !s.plate.generatorNotice, "legacy: generator is absent after the load");
+    check(s.serializeDesign().find("\"generator\"") == std::string::npos,
+          "legacy: serializeDesign has no \"generator\"");
+  }
+}
+
+}  // namespace
+
+int main() {
+  try {
+    editKeepsLoadsPortsModeAndUndo();
+    carryByCentre();
+    datumCarryGuard();
+    creationAndInvariant();
+    clearOnReplaceAndLegacy();
+  } catch (const std::exception& e) {
+    fail("cold_plate_state_test threw", e.what());
+  }
+  if (cryo::testing::exitCode() == 0) std::printf("app::cold_plate_state: all checks passed\n");
+  return cryo::testing::exitCode();
+}

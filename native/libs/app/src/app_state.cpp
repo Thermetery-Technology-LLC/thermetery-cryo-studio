@@ -899,6 +899,11 @@ void copyPlateAuthoring(PlateLabState& target, const PlateLabState& source) {
   CRYO_COPY_PLATE_FIELD(rawImport); CRYO_COPY_PLATE_FIELD(geometryComponentNames);
   CRYO_COPY_PLATE_FIELD(geometryUnresolvedBindings); CRYO_COPY_PLATE_FIELD(geometryImportNotice);
 #undef CRYO_COPY_PLATE_FIELD
+  // generatorNotice describes the edit or load that wrote it (a carry's overhang list, a load's
+  // Regenerate notice). Copying authored fields lands on another state (undo, redo, cancel, a
+  // fresh design), for which that text is stale, so it is dropped here, once for every caller
+  // (E18 2A.3 review). The history keeps no notice, so redo does not bring one back.
+  target.generatorNotice.reset();
 }
 
 PlateLabState capturePlateAuthoring(const PlateLabState& source) {
@@ -1166,13 +1171,19 @@ DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettin
 NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput& input,const std::string& presetId) {
   NativePlateCreationMethod result;
   const auto issue=cryo::plate::adaptivePlateCapabilityIssue(input);
-  if(issue || presetId=="sco2-block") {
+  // E18 / spec 2A (2A.3): the two generated cold plates. "cold-plate-parallel" is separate
+  // straight bores, which Adaptive qualifies (spec 2A test 1), at the waterblock's 0.5 mm minimum
+  // cell. "cold-plate-serpentine" is one multi-pass void, which Adaptive refuses (several section
+  // contours), so it is created Uniform with a notice (D-E18-5); createColdPlate sets 0.5 mm.
+  const bool serpentine=presetId=="cold-plate-serpentine";
+  if(issue || presetId=="sco2-block" || serpentine) {
     result.discretization=DiscretizationSpec{1,DiscretizationMode::Uniform,std::nullopt};
     result.notice=issue?"This new template uses Uniform/manual: "+*issue:
+        serpentine?"This new serpentine cold plate uses Uniform/manual at 0.5 mm: Adaptive coupling does not qualify a multi-pass channel, so the solve is coarser and slower than a parallel-bore plate's. Its pressure drop leaves out the turn losses and is a lower bound.":
         "This new experimental supercritical CO2 template uses Uniform/manual: its operating point has not qualified Adaptive coupling within the default budgets. Explicit Adaptive remains available for qualified operating points.";
   } else {
     AdaptiveDiscretizationPolicy policy;
-    if(presetId=="waterblock")policy.minCellSize=.0005;
+    if(presetId=="waterblock" || presetId=="cold-plate-parallel")policy.minCellSize=.0005;
     result.discretization=DiscretizationSpec{1,DiscretizationMode::Adaptive,policy};
   }
   return result;
@@ -1722,18 +1733,13 @@ namespace {
 // seals its enclosed channel with the two ports and is an open slab, so only count == 1 with interior
 // cells is required. false when voxelization fails. Mirror of designPresets.ts
 // presetVoidClassificationHolds.
-bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const TriangleMesh& mesh,
-                                   double voxelSize) {
-  PortRegion sealA;
-  PortRegion sealB;
-  const bool isBath = preset.wettedMode == WettedMode::Bath;
-  if (isBath) {
-    sealA = bathPotSeal(preset.px, preset.py, preset.pz, preset.wall);
-    sealB = sealA;
-  } else {
-    sealA = preset.chInlet;
-    sealB = preset.chOutlet;
-  }
+//
+// E18 / spec 2A (2A.3) generalises the count: a generated cold plate seals its channels with its
+// derived inlet and outlet bands and must classify exactly `expectedComponents` enclosed cavities
+// (channelCount separate bores for Parallel, one multi-pass void for Serpentine). The presets keep
+// expecting exactly one, through the wrapper below, unchanged.
+bool voidClassificationHolds(const TriangleMesh& mesh, double voxelSize, const PortRegion& sealA,
+                             const PortRegion& sealB, int expectedComponents, bool sealed) {
   const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(mesh, voxelSize);
   if (!vox.ok) return false;
   const std::vector<std::uint8_t> cls = cryo::plate::classifyVoidsSealed(vox.grid, sealA, sealB);
@@ -1743,8 +1749,39 @@ bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const Triang
     if (c == 2) ++internal;       // VOID_INTERNAL=2 (channels/label.hpp)
     else if (c == 1) ++outside;   // VOID_OUTSIDE=1
   }
-  if (cryo::plate::labelComponents(vox.grid, cls).count != 1 || internal == 0) return false;
-  return isBath ? outside == 0 : true;  // sealed pot has no reachable exterior void; open slab does
+  if (cryo::plate::labelComponents(vox.grid, cls).count != expectedComponents || internal == 0)
+    return false;
+  return sealed ? outside == 0 : true;  // sealed pot has no reachable exterior void; open slab does
+}
+
+bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const TriangleMesh& mesh,
+                                   double voxelSize) {
+  const bool isBath = preset.wettedMode == WettedMode::Bath;
+  if (isBath) {
+    const PortRegion seal = bathPotSeal(preset.px, preset.py, preset.pz, preset.wall);
+    return voidClassificationHolds(mesh, voxelSize, seal, seal, 1, true);
+  }
+  return voidClassificationHolds(mesh, voxelSize, preset.chInlet, preset.chOutlet, 1, false);
+}
+
+// The failed-result refusal the F10 load-path guard sets: no solve has run and the error says
+// why. Shared by loadPlateDesignPreset and the generated cold plate (E18 2A.3).
+std::shared_ptr<PlateSimResult> voidClassificationRefusal(std::string error) {
+  constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  auto r = std::make_shared<PlateSimResult>();
+  r->ok = false;
+  r->grid = VoxelGridInfo{0, 0, 0, 0, {0, 0, 0}};
+  r->Tmax = kNaN;
+  r->TmaxLocation = {0, 0, 0};
+  r->TbaseAvg = kNaN;
+  r->Rjc = kNaN;
+  r->totalPower = 0;
+  r->wettedArea = 0;
+  r->energyBalance = PlateSimResult::EnergyBalance{0, 0, kNaN};
+  r->iterations = 0;
+  r->residual = kNaN;
+  r->error = std::move(error);
+  return r;
 }
 
 }  // namespace
@@ -1871,23 +1908,10 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
   if ((!plate.discretization || plate.discretization->mode==DiscretizationMode::Uniform) &&
       preset->wettedMode != WettedMode::FloodedPool && plate.mesh &&
       !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
-    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-    auto r = std::make_shared<PlateSimResult>();
-    r->ok = false;
-    r->grid = VoxelGridInfo{0, 0, 0, 0, {0, 0, 0}};
-    r->Tmax = kNaN;
-    r->TmaxLocation = {0, 0, 0};
-    r->TbaseAvg = kNaN;
-    r->Rjc = kNaN;
-    r->totalPower = 0;
-    r->wettedArea = 0;
-    r->energyBalance = PlateSimResult::EnergyBalance{0, 0, kNaN};
-    r->iterations = 0;
-    r->residual = kNaN;
-    r->error = "Design preset \"" + preset->name +
-               "\" does not classify exactly one enclosed cavity at the current voxel size; the "
-               "wetted set would be wrong. Adjust the voxel size (supported <= 2 mm) before solving.";
-    plate.result = std::move(r);
+    plate.result = voidClassificationRefusal(
+        "Design preset \"" + preset->name +
+        "\" does not classify exactly one enclosed cavity at the current voxel size; the "
+        "wetted set would be wrong. Adjust the voxel size (supported <= 2 mm) before solving.");
   }
 }
 
@@ -1926,6 +1950,11 @@ void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
     body.component.reset();
   }
   plate.meshImport = MeshImportSettings{};
+  // E18 / spec 2A (2A.3), clear-on-replace: the generator block describes the mesh it built, so a
+  // replaced mesh drops it and its notice. applyColdPlateGenerator re-assigns the block after
+  // this call; the preset loader, "Use sample plate" and the CLI sample staging leave it cleared.
+  plate.generator.reset();
+  plate.generatorNotice.reset();
   ++plateInputRevision;
 }
 
@@ -2009,7 +2038,151 @@ void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const s
   plate.resultPresentationProvenance.reset();
   resetLoopResult();  // E13/P2: a loop readout must never outlive the plate it was solved on
   plate.expectedMeshName = std::nullopt;
+  plate.generator.reset();  // E18 2A.3, clear-on-replace: an imported mesh is not generated
+  plate.generatorNotice.reset();
   ++plateInputRevision;
+}
+
+// --------------------------------------------------------------------------------------------
+// E18 / spec 2A (step 2A.3): create, apply and carry. Both mutators are user mutators (one
+// markUserEdit each, so one committed edit is one undo step, which restores the old block and the
+// old mesh pointer through copyPlateAuthoring). Everything they derive (the port bands, the
+// carry, the creation method, the invariant's refusal) is a derived write and marks nothing.
+// --------------------------------------------------------------------------------------------
+namespace {
+
+constexpr const char* kColdPlateMeshName = "Cold plate";
+
+// generatorNotice for one carry: loads that now overhang the plate and side-face loads that were
+// not moved (spec 2A "Geometry and stable identities"). nullopt when neither list has a name.
+std::optional<std::string> footprintCarryNotice(const FootprintCarryReport& report) {
+  auto list = [](const std::vector<std::string>& names) {
+    std::string text;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      if (i > 0) text += ", ";
+      text += "\"" + names[i] + "\"";
+    }
+    return text;
+  };
+  std::string notice;
+  if (!report.overhanging.empty())
+    notice = "Loads keep their offset from the plate centre; " + list(report.overhanging) +
+             (report.overhanging.size() == 1 ? " now overhangs" : " now overhang") +
+             " the plate.";
+  if (!report.unmoved.empty()) {
+    if (!notice.empty()) notice += " ";
+    notice += "Side-face loads were not moved: " + list(report.unmoved) + ".";
+  }
+  if (notice.empty()) return std::nullopt;
+  return notice;
+}
+
+}  // namespace
+
+// The part of create and apply after validation: replace the mesh (setPlateMesh clears the block
+// and bumps the input revision once), then assign the block and the derived ports with no second
+// bump, and carry when an old footprint is given. A private helper so neither public mutator
+// calls the other (each marks once, with its own label).
+static void installGeneratedColdPlate(AppState& st, const cryo::plate::ColdPlateSpec& spec,
+                                      cryo::plate::GeneratedColdPlate generated, std::string name,
+                                      std::optional<std::array<double, 2>> oldFootprint) {
+  st.setPlateMesh(std::make_shared<const TriangleMesh>(std::move(generated.mesh)), std::move(name));
+  st.plate.generator = ColdPlateGeneratorBlock{spec, {}};
+  st.plate.channels.inlet = PortRegion{generated.inlet};
+  st.plate.channels.outlet = PortRegion{generated.outlet};
+  if (oldFootprint.has_value()) {
+    const FootprintCarryReport report =
+        carryFootprintByCentre(st, *oldFootprint, {spec.lengthX, spec.widthY});
+    st.plate.generatorNotice = footprintCarryNotice(report);
+  }
+}
+
+// The generalised void invariant (the F10 load-path guard) on a generated plate: under Uniform
+// with InternalChannels it must classify channelCount enclosed cavities (Parallel) or one
+// (Serpentine) at the current voxel size, else the failed-result refusal is set. Only a channel
+// solve reads the sealed cavity (the E12β pool exemption's reasoning), so under another wetted
+// mode the generator still rebuilds the mesh and ports and nothing is refused.
+static void checkGeneratedVoids(AppState& st, const cryo::plate::ColdPlateSpec& spec) {
+  const bool uniform = !st.plate.discretization ||
+                       st.plate.discretization->mode == DiscretizationMode::Uniform;
+  if (!uniform || st.plate.wettedMode != WettedMode::InternalChannels || !st.plate.mesh ||
+      !st.plate.channels.inlet || !st.plate.channels.outlet)
+    return;
+  const int expected =
+      spec.pattern == cryo::plate::ColdPlatePattern::Parallel ? spec.channelCount : 1;
+  if (voidClassificationHolds(*st.plate.mesh, st.plate.voxelSize, *st.plate.channels.inlet,
+                              *st.plate.channels.outlet, expected, false))
+    return;
+  const std::string cavities = expected == 1 ? std::string("one enclosed channel")
+                                             : std::to_string(expected) + " enclosed channels";
+  st.plate.result = voidClassificationRefusal(
+      "The cold plate does not classify exactly " + cavities +
+      " at the current voxel size; the wetted set would be wrong. Reduce the voxel size before "
+      "solving.");
+}
+
+void AppState::createColdPlate(cryo::plate::ColdPlatePattern pattern) {
+  markUserEdit("New cold plate");
+  const cryo::plate::ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(pattern);
+  cryo::plate::GeneratedColdPlate generated = cryo::plate::generateColdPlate(spec);
+  if (!generated.ok()) return;  // the default specs always generate (plate::cold_plate_generator)
+  // Seed the plate once (the waterblock preset's channel keys): single-phase water, Manual.
+  plate.wettedMode = WettedMode::InternalChannels;
+  plate.channels.enabled = true;
+  plate.channels.source = ChannelsSource::Manual;
+  plate.channels.phase = ChannelPhase::SinglePhase;
+  plate.channels.fluid.reset();  // the fixed-Water derive, as the presets seed it (D-E15-11)
+  plate.channels.inletTemperature = 300;
+  plate.channels.mdotManual = 0.02;
+  plate.channels.inletPressureManual = 2e5;
+  if (plate.load.sources.empty()) {
+    HeatSourceRect die;
+    die.x = (spec.lengthX - 0.02) / 2;
+    die.y = (spec.widthY - 0.02) / 2;
+    die.w = 0.02;
+    die.d = 0.02;
+    die.power = 200;
+    die.label = "die";
+    plate.load.sources.push_back(die);
+  }
+  installGeneratedColdPlate(*this, spec, std::move(generated), kColdPlateMeshName, std::nullopt);
+  const std::string id = pattern == cryo::plate::ColdPlatePattern::Parallel
+                             ? "cold-plate-parallel"
+                             : "cold-plate-serpentine";
+  if (const std::optional<PlateSimInput> input = plateInput()) {
+    const NativePlateCreationMethod method = nativePlateTemplateCreationMethod(*input, id);
+    plate.discretization = method.discretization;
+    plate.creationMethodNotice = method.notice;
+  } else {
+    plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+    plate.creationMethodNotice = "This new template uses Uniform/manual: geometry is unresolved; "
+                                 "review its physical assignments.";
+  }
+  // Uniform at 0.5 mm (kMinGeneratedWall, the thinnest wall the generator builds), whether the
+  // method chose it (a serpentine, D-E18-5) or a capability issue forced it.
+  if (plate.discretization->mode == DiscretizationMode::Uniform)
+    plate.voxelSize = cryo::plate::kMinGeneratedWall;
+  checkGeneratedVoids(*this, spec);
+}
+
+std::optional<cryo::plate::ColdPlateSpecError> AppState::applyColdPlateGenerator(
+    const cryo::plate::ColdPlateSpec& spec) {
+  cryo::plate::GeneratedColdPlate generated = cryo::plate::generateColdPlate(spec);
+  if (!generated.ok()) return generated.error;  // an invalid spec never replaces the plate
+  markUserEdit("Edit cold plate");
+  // The old footprint the carry measures from: the old parameters while a readable block is set,
+  // else the replaced mesh's bounding box (loads are plate-local either way).
+  std::optional<std::array<double, 2>> oldFootprint;
+  if (plate.generator && plate.generator->spec) {
+    oldFootprint = std::array<double, 2>{plate.generator->spec->lengthX, plate.generator->spec->widthY};
+  } else if (plate.meshBounds) {
+    const auto& b = *plate.meshBounds;
+    oldFootprint = std::array<double, 2>{b[1][0] - b[0][0], b[1][1] - b[0][1]};
+  }
+  std::string name = plate.generator && plate.meshName ? *plate.meshName : kColdPlateMeshName;
+  installGeneratedColdPlate(*this, spec, std::move(generated), std::move(name), oldFootprint);
+  checkGeneratedVoids(*this, spec);
+  return std::nullopt;
 }
 
 void AppState::resolveGeometryBinding(const std::string& bodyId) {
@@ -3901,7 +4074,6 @@ void AppState::newDesign(PlateCreationPolicy creationPolicy) {
   // copyPlateAuthoring leaves derived plate state alone: drop the old document's split bodies.
   copyPlateAuthoring(plate, fresh.plate);
   plate.bodies.clear();
-  plate.generatorNotice = std::nullopt;  // UI state outside copyPlateAuthoring (E18 2A.2)
   doc_ = std::move(fresh.doc_);
   ++docGeneration_;  // E17 1B.2
   resetForDocumentReplace();
