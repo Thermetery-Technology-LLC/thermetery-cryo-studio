@@ -298,14 +298,17 @@ Options parseArgs(int argc, char** argv) {
       }
       o.simulateCloseAt = value;
     } else if (std::strcmp(argv[i], "--export-dir") == 0) {
-      // E17 1C.3: strict like --simulate-close-at. The directory itself is checked by the run.
-      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+      // E17 1C.3: strict like --state-dir (an operand starting with "--" is the next flag, not a
+      // path). The directory itself is checked by the run.
+      if (i + 1 >= argc || argv[i + 1][0] == '\0' ||
+          std::string_view(argv[i + 1]).starts_with("--")) {
         o.parseError = "--export-dir: expected a directory path";
         return o;
       }
       o.exportDir = argv[++i];
     } else if (std::strcmp(argv[i], "--export-time") == 0) {
-      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+      if (i + 1 >= argc || argv[i + 1][0] == '\0' ||
+          std::string_view(argv[i + 1]).starts_with("--")) {
         o.parseError = "--export-time: expected YYYY-MM-DDTHH:MM:SSZ (UTC)";
         return o;
       }

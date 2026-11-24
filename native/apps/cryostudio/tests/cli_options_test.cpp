@@ -272,6 +272,14 @@ int main() {
 
     const cryostudio::Options noDirOperand = parse({"cryostudio", "--run-plate", "--export-dir"});
     check(has(noDirOperand, "--export-dir: expected"), "--export-dir requires an operand");
+    const cryostudio::Options flagAsDir =
+        parse({"cryostudio", "--run-plate", "--export-dir", "--export-time", kTime});
+    check(has(flagAsDir, "--export-dir: expected"),
+          "--export-dir rejects an operand that starts with --");
+    const cryostudio::Options flagAsTime =
+        parse({"cryostudio", "--run-plate", "--export-dir", "d", "--export-time", "--run-cycle"});
+    check(has(flagAsTime, "--export-time: expected"),
+          "--export-time rejects an operand that starts with --");
     const cryostudio::Options emptyDir = parse({"cryostudio", "--run-plate", "--export-dir", ""});
     check(has(emptyDir, "--export-dir: expected"), "--export-dir rejects an empty operand");
     const cryostudio::Options noTimeOperand =
