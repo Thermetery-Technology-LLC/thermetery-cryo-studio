@@ -1567,7 +1567,7 @@ seeds, which is where a Windows difference is most likely.
 Recorded, open for the owner: spec 2A question 2 (whether `portDiameter` later drives a real bore);
 what New cold plate does with the loads and blocks of the design it replaces (ruling 35(e) and (f));
 and ruling 35's carried item, which 2A.4 and 2A.6 leave as built: New cold plate over a readable
-Parallel block keeps the old block's unknown keys and a hand-written `firstPass`, because the file
-cannot tell a replacement from an edit. The new on-screen labels go into
+version-1 block keeps the old block's unknown keys (any pattern) and, Parallel over Parallel only, a
+hand-written `firstPass`, because the file cannot tell a replacement from an edit. The new on-screen labels go into
 `docs/user/getting-started.md` with step 1D.3, which creates that guide (ruling 42). Spec 2A's
 test 10, the manual build-and-iterate script, is the owner's and has not been run.

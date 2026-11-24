@@ -149,6 +149,8 @@ if(SOLVE)
 endif()
 
 # ---- mesh only (no CoolProp): open, save, reopen, save, compare ------------------------------
+# --check-plate-mesh is passed as spec 2A words it but is NOT evaluated here (plate_e2e_cli.cpp
+# returns after a save with no run flag); the extents are checked below from the saved positions.
 execute_process(
   COMMAND "${EXE}" --open "${FIXTURE}" --save-plate-project "${OUT1}.design.json"
           --check-plate-mesh "80x60x10,0.001"

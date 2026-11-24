@@ -675,9 +675,9 @@ rig time and the run itself.
   As built, a fresh design keeps its default 400 W die at the corner of the new plate, and the IHS block,
   source bodies, interfaces, jet, loop, transient and material of the previous plate stay.
 - From ruling 35, carried to 2A.4 or 2A.6 and left as built by both: decide whether New cold plate
-  over a design that holds a readable Parallel block should write a fresh block. Today it keeps the
-  old block's unknown keys and a hand-written `firstPass`, because the writer cannot tell a
-  replacement from an edit; the CAD note records it as known behaviour.
+  over a design that holds a readable version-1 block should write a fresh block. Today it keeps the
+  old block's unknown keys (any pattern) and, Parallel over Parallel only, a hand-written `firstPass`,
+  because the writer cannot tell a replacement from an edit; the CAD note records it as known behaviour.
 - Schedule 2D-B, turn and header losses, when phase 3 is planned (D-E18-5).
 - Run the manual GUI scripts (2B test 12, 2C test 10, 2D test 11, 2A test 10, 2E test 10, 2F test
   12) wherever this machine cannot open the app window.

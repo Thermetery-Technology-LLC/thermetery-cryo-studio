@@ -84,11 +84,12 @@ byte-identically to every design before it, so no golden or engine version moved
 
 Known behaviour, open for the owner (E18 ruling 35, carried to 2A.4 or 2A.6; 2A.4 left it as it
 is and 2A.6 changes no behaviour). New cold plate over a design that already holds a readable
-Parallel block keeps the old block's unknown keys and a hand-written `firstPass`, because the
+version-1 block keeps that block's unknown keys, whatever the old and new patterns, because the
 writer cannot tell a replacement from an edit of the same block: the file shows one block either
-way. A serpentine, version-99 or unreadable block that is replaced is written whole, so only a
-Parallel-to-Parallel replacement carries the old keys. Unknown keys mean nothing to this build, and
-a Parallel block's `firstPass` is ignored when read.
+way. A hand-written `firstPass` is also kept, but only when a Parallel block replaces a Parallel
+block; whenever either block is a serpentine, `firstPass` is rewritten or dropped. A version-99 or
+unreadable block that is replaced is written whole. Unknown keys mean nothing to this build, and a
+Parallel block's `firstPass` is ignored when read.
 
 ## Revision matching and review
 

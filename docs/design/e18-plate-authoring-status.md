@@ -6628,10 +6628,16 @@ open and lowering precedence, unreadable blocks, edits, ports, web) and its evid
 recording 2A inside E18 (ruling 4). The E18 kickoff's "Outstanding for the owner" gains the Windows
 check of the 2A.6 pins and the ruling 35 replacement decision; the 2A.6 checkbox is not ticked.
 
-**Ruling 35's carried item** (a readable Parallel block replaced by New cold plate keeps the old
-block's unknown keys and its hand-written `firstPass`). 2A.4 left it as built (its evidence, item 4).
-Still open; behaviour not changed here. Recorded as known behaviour in the CAD note and as an owner
-item in the kickoff.
+**Ruling 35's carried item** (a readable version-1 block replaced by New cold plate keeps the old
+block's unknown keys, whatever the patterns, and, Parallel over Parallel only, its hand-written
+`firstPass`). 2A.4 left it as built (its evidence, item 4). Still open; behaviour not changed here.
+Recorded as known behaviour in the CAD note and as an owner item in the kickoff. Correction from the
+2A.6 review: ruling 35, the 2A.2 evidence ("unknown keys are kept for an edit to the same block
+only") and the `generatorReplacedBlock` comment in `geometry_document_test.cpp` say the narrower
+thing. `patchGenerator` replaces the block whole only when the old or the new block cannot be read
+as version 1; a probe with a readable serpentine block carrying an unknown key, then
+`createColdPlate(Parallel)`, kept the key. The test comment is not this step's file; the owner
+decides with the ruling-35 item whether to change the writer or correct the comment and add a case.
 
 **Labels for 1D.3** (ruling 42), the on-screen strings of 2A.4, as in the source:
 
