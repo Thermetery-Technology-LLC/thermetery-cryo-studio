@@ -1251,6 +1251,37 @@ if(CRYO_BUILD_TESTS)
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_thin.cmake")
   set_tests_properties("cryostudio::plate_e2e_thin" PROPERTIES LABELS "app")
 
+  # E18 spec 2A acceptance test 8 (step 2A.6): the generated serpentine fixture (a generator block,
+  # no embedded geometry, Uniform 0.5 mm, single-phase water) through the headless CLI. One driver
+  # (plate_e2e_generator.cmake) for both. The mesh test is COOLPROP-free: open (the plate is
+  # regenerated from its parameters), save, check the block, the geometry and the 80 x 60 x 10 mm
+  # extents, reopen and save byte-identically, and match the pinned SHA-256 of the save. The solve
+  # test (CoolProp: single-phase water) also checks the extents and input-vs-lower in the exe,
+  # solves the fixture and its reopened save to byte-identical dumps with no CHANNEL_PORT_LEAK, and
+  # matches both pins. The pins are per-environment (Linux aarch64); see the driver's header.
+  add_test(NAME "cryostudio::plate_e2e_generator_mesh"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-generated-serpentine.design.json"
+                   "-DEXPECTED=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-generated-serpentine.sha256"
+                   "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_mesh_1.json"
+                   "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_mesh_2.json"
+                   "-DSOLVE=OFF"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_generator.cmake")
+  set_tests_properties("cryostudio::plate_e2e_generator_mesh" PROPERTIES LABELS "cpu;app;plate")
+  if(CRYO_BUILD_COOLPROP)
+    add_test(NAME "cryostudio::plate_e2e_generator"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-generated-serpentine.design.json"
+                     "-DEXPECTED=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-generated-serpentine.sha256"
+                     "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_1.json"
+                     "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_generator_2.json"
+                     "-DSOLVE=ON"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_generator.cmake")
+    set_tests_properties("cryostudio::plate_e2e_generator" PROPERTIES LABELS "app;plate;coolprop")
+  endif()
+
   # E18 spec 2E test 8: the headless one-input sweep on the E0 sample, heat load 100 to 300 W in
   # 5 points, through the window's sweep controller against a live SolverThread. The driver
   # (sweep_e2e.cmake) byte-compares the SI CSV across two runs and 1 / 4 threads, solves every
