@@ -64,7 +64,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.2 | ε · Fingerprints | [O] | NOT STARTED | — |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | NOT STARTED | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
-| 2E.5 | ε · SweepRunner (2E-b) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.5 | ε · SweepRunner (2E-b) | [O] | IN REVIEW | 2026-11-24 (Linux, `f4e721f`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (385 checks, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f`; wincross PASSED. The plate snapshot copies beginRunPlate's coolantFluid rule until 2E.2's `plateRunInputs()` exists. See the evidence log. |
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
 | 2E.7 | ε · Headless sweep and docs | [O] | NOT STARTED | — |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | NOT STARTED | — |
@@ -1781,3 +1781,214 @@ changed). Not verified here: the test on the owner's Windows build, where paths 
   `wincross compile check PASSED` (log `wincross-20261124-034606.log`).
 - Still no existing test, golden, fixture or dump changed; the round touched only
   `run_record.{hpp,cpp}`, `run_record_test.cpp` and this file.
+
+### 2E.5 — 2026-11-24
+
+Branch `agent/e18/2e.5-sweep-runner` on this Linux aarch64 machine, created from 2E.1's last
+commit `2e1de42` (the 2E.1 work is on this lane; 2E.2 to 2E.4 are not built). No pull request yet:
+the orchestrator opens it after review.
+
+**Change-table rows that belong to this step** (written before any code was edited). Spec 2E
+lists its changes by file; step 5 owns these rows of its table, in part where a row is shared:
+
+- `native/apps/cryostudio/sweep_runner.hpp` (add): SweepPlan, SweepField, applicability rules,
+  patch functions, state machine.
+- `native/apps/cryostudio/sweep_runner.cpp` (add): the implementation.
+- `native/apps/cryostudio/tests/sweep_runner_test.cpp` (add): acceptance test 5, patch
+  equivalence, applicability and spacing (`cryostudio::sweep_runner`).
+- `native/apps/cryostudio/window_async_controller.hpp` (modify): the sweep-owned tokens. Its
+  `effects.recordedRuns` half is 2E.3's.
+- `native/apps/cryostudio/window_async_controller.cpp` (modify): sweep-point admission through
+  1C's `admitWithFingerprint`, ledger reads through `runLedgerEntry` and removal through
+  `releaseLedgerEntry`, sweep routing and the token-missing intercepts. Record emission and
+  pointer-based acceptance are 2E.3's.
+- `native/apps/cryostudio/tests/window_async_controller_test.cpp` (modify): the sweep-point
+  admission and sweep routing cases of acceptance test 6. The recording cases are 2E.3's.
+- `native/apps/cryostudio/CMakeLists.txt` (modify): `sweep_runner.cpp` in the app sources and the
+  controller test, and the `sweep_runner` test binary. The other two test binaries and the e2e
+  registrations are 2E.2's, 2E.3's and 2E.7's.
+
+Not this step: `window_app.cpp` (the Sweep window and its menu item are 2E.6, the
+`run_history_session` hooks 2E.3), the `--sweep` CLI and its ctests (2E.7), run history (2E.3,
+2E.4), the `app_state.hpp` accessors and `run_fingerprint` (2E.2).
+
+Code commit `f4e721f`. The commit after it is docs-only (this entry and the ledger row).
+
+**What 1C provides, and how this step uses it.** Read from the 1C.1 entry in
+[e17-document-workflow-status.md](e17-document-workflow-status.md) and checked against the code:
+`WindowAsyncController::admitWithFingerprint(token, kind, fingerprint)` adds a sweep-owned pending
+entry and refuses a token already pending; `runLedgerEntry(token)` reads any pending entry;
+`releaseLedgerEntry(token)` removes it; `advance()` never binds or drops a sweep entry; the field
+overload `submissionFingerprint(input, coupledCycleSpec, commandedChargeKg, coolantFluid)` and
+`submissionFingerprint(CycleRunRequest)` (the token is not hashed). Sweep tokens come from
+`startEngineJob` on `app.engineCoordinator`, the counter every AppState admission uses, so a sweep
+token is never minted again for a user run (the collision 1C's review guarded against cannot
+arise).
+
+**Is anything from 2E.2 or 2E.3 missing?** One thing, worked around without building it. The spec
+has plate sweeps snapshot `AppState::plateRunInputs()`, which is 2E.2's [F] work item and does not
+exist on this lane or on the integration branch. The sweep needs only the input and
+`coolantFluid` from it: `coupledCycleSpec` and `commandedChargeKg` are always absent because a
+From-cycle flooded pool (the coupled case) is refused. So `plateSweepBase` takes `plateInput()`
+(public and const) and copies beginRunPlate's three-line coolantFluid rule (the authored coolant on
+a single-phase channels run only). The test compares the snapshot with what `beginRunPlate`
+returns on an identical state, field by field, on E0, E1 Manual two-phase, E1 single-phase on
+`INCOMP::MEG-30%` and E1 supercritical. When 2E.2 lands, `plateSweepBase` should call
+`plateRunInputs()` and the copy goes. Cycle sweeps need nothing from 2E.2: the spec has each point
+run `compileGraph(copy, edges)` plus ambient. Nothing from 2E.3 is needed: the sweep keeps its own
+points (fingerprint, result, error), and `sweepPointRecord` builds a point's RunRecord for 2E.3
+and 2E.6 to emit.
+
+**Names chosen** (the spec gives `SweepPlan`, `SweepField`, `SweepRunner`, `admitWithFingerprint`,
+`runLedgerEntry`, `releaseLedgerEntry`; the rest are this step's):
+
+- `SweepField {HeatLoad, ChannelMdot, InletT, CoolantT, HCoolant, CondenserInletT,
+  EvaporatorInletT, CompressorSpeed, ColdPlateQ}`, `SweepTarget {Plate, Cycle}`,
+  `sweepFieldName` (`heatLoad`, `channelMdot`, `inletT`, `coolantT`, `hCoolant`,
+  `condenserInletT`, `evaporatorInletT`, `compressorSpeed`, `coldPlateQ`; spec 2E's tests use
+  `heatLoad` and `condenserInletT`), `sweepFieldFromName`, `sweepFieldUnit` (the SI unit for
+  `runRecordsCsv`'s `sweepValueUnit`: `W`, `kg/s`, `K`, `W/m2K`, `rev/s`).
+- `SweepPlan {field, from, to, points, nodeId}`, `kSweepMinPoints` 2, `kSweepMaxPoints` 50,
+  `sweepPlanError`, `sweepPointValues(from, to, points)`.
+- `PlateSweepBase {input, coolantFluid, baseTotalPower}`, `plateSweepBase`, `plateSweepRefusal`,
+  `patchPlateInput`; `CycleSweepBase {nodes, edges, ambient}`, `cycleSweepBase`,
+  `cycleSweepRefusal`, `patchCycleSpec`.
+- `SweepRunner::create(app, plan, refusal)`, `SweepPoint {value, status, token, fingerprint,
+  plateResult, cycleResult, error}`, `SweepPointStatus {Pending, Running, Done, Failed,
+  Cancelled}`, `SweepState {Running, Finished, Cancelled, Stopped}`, `progressText()` ("point k of
+  N"), `noEffect()`, `sweepEngineBusyText`, `sweepPointRecord(sweep, k, meta, sweepId)`.
+- Controller: `beginSweep(app, plan, beforeCompile)` returning `WindowSweepBegin {refusal,
+  effects}`, `cancelSweep(app)` returning the plate token for `SolverThread::requestPlateCancel`,
+  `sweep()`, `sweepOwnsToken(token)`, and `WindowAsyncEffects::sweepPointsSettled` (indices of the
+  points settled in that call, for 2E.3's recording and 2E.6's table).
+
+**Choices where the spec is silent** (recorded for the reviewer):
+
+- Heat load. The swept value is the total power; every rect and source-body power is multiplied by
+  `value / base`, where the base is rects plus bodies. A body's heat regions are scaled with it,
+  because regions partition the body's power: scaling the body alone would move power between the
+  regions and the unclaimed cells, or leave the regions above the body total. At the base total
+  the factor is exactly 1, so that point's input is the authored one byte for byte (the 200 W row
+  of test 8 relies on it).
+- Plan domain: every value finite; `channelMdot`, the temperatures and `compressorSpeed` strictly
+  above 0 (with `channelMdot` at 0 `effectiveChannelSpec` drops the channels, so a patch could not
+  equal the manual edit); `heatLoad`, `hCoolant` and `coldPlateQ` not negative. A cycle field
+  needs a node id.
+- Applicability is decided once, at start, from the app: no plate input (the import reason or
+  "Load a plate mesh"), solve-for, and a flooded pool with the From-cycle source (whether or not
+  the loop has solved) refuse every plate field. `channelMdot` needs channels in the run and is
+  refused for two-phase From-cycle; `inletT` needs single-phase or supercritical; `coolantT` and
+  `hCoolant` are refused with channels, a pool or a bath; `heatLoad` is refused at a 0 W base.
+  Cycle fields: the node must exist and be of the field's kind, a cold plate must not be linked,
+  and the graph must compile. Loop and transient runs are not offered at all: the sweep only runs
+  the plain plate path (`submitPlateAuto` through `submitPlateSubmission`) or the cycle path.
+- A point whose patched graph does not compile becomes an error row without a claim, and the
+  sweep goes on to the next point.
+- Cancel releases the running point's claim and ledger entry at once for both kinds, marks the
+  point Cancelled (not kept) and retires its token; when the late completion arrives it is
+  discarded before any AppState call. For a cycle point the worker cannot stop, so the sweep stops
+  at that point and its result is dropped. That makes Cancel and the document-replace cancel of
+  2E.3 the same operation, which test 7 needs ("no point reaches the new history"). The retired
+  list holds 16 tokens.
+- A token-missing event while a sweep point owns the coordinator (plate, loop or cycle mailbox)
+  raises the existing notice, makes the point an error row, releases it, and stops the sweep with
+  "Stopped: <message>; k of N points kept". Running on past a lost point would hide a worker
+  fault.
+- "k of N points kept" counts Done and Failed points (the rows the table keeps).
+- A refused admission burns the token it drew (the claim is taken and released), so a later user
+  run never mints a token that a stale ledger entry holds.
+- A sweep point asks the worker for no saturation domes (`domesWanted` empty), and a sweep point's
+  cycle completion consults no navigation policy, so the view never changes.
+- `noEffect()` is true when at least two points completed with ok results whose metrics
+  (`recordFromPlate` / `recordFromCycle`) are bitwise identical.
+
+**Not changed:** `window_app.cpp`. The shell already submits `effects.plateSubmission` and
+`effects.cycleSubmission` through `submitPlateSubmission` and `submitCycle`, so a sweep point
+needs no shell line; 2E.6 calls `beginSweep` and `cancelSweep` and passes `WindowSweepBegin::effects`
+to `applyWindowAsyncEffects`. No [F]-owned header changes, so no E18-F1 row.
+
+**Commands and output relied on.**
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`,
+  `ninja -C native/build/dev-linux-gcc -j 8` (no warning or error), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(sweep_runner|window_async_controller)' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 2`. The binary prints
+  `sweep_runner: all 385 checks passed`.
+- Test 5 in `sweep_runner_test.cpp`, every comparison a byte comparison of
+  `canonicalPlateInputJson(…, MeshEncoding::Full)` or `nlohmann::json(SystemSpec)` dumps:
+  `heatLoad` 100 to 300 W in 5 on `plate-e0-sample-200w` against `applyLoadSources`, and on E0
+  with a 50 W source body holding a 20 W region against `applySourceBodies` plus
+  `applyLoadSources`; `coolantT` against Manual tcoolant, on E0 and on a From-cycle Tcoolant
+  state with a solved loop; `hCoolant` against `plate.hCoolant`; `channelMdot` against
+  `mdotManual` on `plate-e1-sample-r134a` (Manual two-phase), single-phase `INCOMP::MEG-30%` and
+  supercritical; `inletT` against `inletTemperature` on the last two. Cycle, against
+  `updateNodeData` plus `beginRunCycle` on `demo1-r290-chiller`: `condenserInletT` 288.15 to
+  308.15 K on `demo1-cond`, `compressorSpeed`, `coldPlateQ` (unlinked `demo1-plate`), and
+  `evaporatorInletT` on demo1 with its cold plate replaced by an evaporator (no shipped fixture
+  has one). Refused: `hCoolant` on E1, `channelMdot` on From-cycle two-phase, solve-for, a
+  From-cycle flooded pool, a linked cold-plate Q (`demo2-cascade`), a 0 W base, a node of the
+  wrong kind, a missing node, a graph that does not compile. Spacing: 100 to 300 in 5 gives
+  100, 150, 200, 250, 300 with the last bit-equal to 300; 273.15 to 0.001 in 7, where the formula
+  alone gives `0.0009999999999763531`, ends on 0.001 exactly.
+- Test 6, sweep cases, in `window_async_controller_test.cpp` (the 16 existing cases unedited; a
+  `check(bool, const std::string&)` overload was added beside the existing one): three heat-load
+  points with completions on a state holding a published plate result and a cycle result. After
+  every `advance()` the published state (plate.result, lastCompletedResult, cycleResult, both
+  revisions, plate.running, progress, cycleStale, compileErrors, plateBackendJob, the view) is
+  unchanged, `engineCoordinator.active` is set until the last point, each entry is sweep-owned with
+  1C's fingerprint of the submitted input, which equals the patched snapshot, the 400 W point (the
+  base load) hashes as the user run, each released entry is gone and none was bound. Then a
+  token-missing event during a point (notice raised, no error result published, point an error
+  row, sweep stopped, nothing claimed), a normal plate run, a current failure, an obsolete
+  completion, a cycle run and a staged DemoPlate run, each as before. Cancel at the start, in the
+  middle (point 3 of 4) and at the last point: the plate token is returned, the claim and entry
+  go at once, the settled points stay, a user run is admitted, the late completion publishes
+  nothing and the user run then publishes. Refused admission at the start ("Engine busy; 0 of 3
+  points kept"), in the middle by a taken ledger token ("Engine busy; 1 of 3 points kept") and by
+  an engine failure, a second sweep while one runs, an invalid plan. A cycle sweep: Workshop flush
+  once, entries hash the point's SystemSpec, the view and cycleResult unchanged, no
+  navigation-policy notice, token-missing and cancel as for the plate.
+- Negative controls, each a scratch edit rebuilt and run, then restored (`cmp` equal to the
+  committed file, both tests pass again): routing disabled (`FAIL: sweep: a point's completion is
+  not a plate publication`); the plate completion keeps its ledger entry (`FAIL: sweep: after the
+  sweep no sweep token is in the ledger`); the next point not admitted in the same call (`FAIL:
+  sweep: the coordinator is claimed after every advance() until the last point`); token-missing
+  calls `failRunPlate` (`FAIL: sweep: token-missing on a point calls no failRunPlate`); cancel keeps
+  the claim and entry (`FAIL: cancel at the start: the claim is released at once`); a refused
+  admission keeps the claim (`FAIL: refused mid-sweep: the claim is released`); the snapshot
+  without the coolantFluid rule (`FAIL: E1 single-phase MEG snapshot: snapshot coolantFluid equals
+  the request's`); regions not scaled (`FAIL: E0 + body heatLoad 100.000000`); ambient not attached
+  (`FAIL: demo1-r290-chiller.json condenserInletT 288.150000`); the last point not set to `to`
+  (`FAIL: first point is 'from', last is 'to' exactly (273.15 to 0.001 in 7)`); the `channelMdot`
+  patch dropped; the evaporator patch dropped. A first spacing case (0.1 to 0.7) did not catch the
+  last-point control, because the formula lands on 0.7 there; it was replaced by the 273.15 to
+  0.001 case.
+- Clock-free and random-free: `grep -nE 'chrono|rand\(|random|time\(|system_clock'` over
+  `sweep_runner.{hpp,cpp}` and `window_async_controller.cpp` matches only the two comments that say
+  the module has none.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` on `f4e721f`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 257`,
+  `Total Test time (real) =  69.19 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-061657.log`; `cryostudio::window_async_controller ... Passed 0.01 sec`,
+  `cryostudio::sweep_runner ... Passed 0.02 sec`). No existing test, golden, fixture or dump
+  changed.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` on `f4e721f`:
+  `wincross compile check PASSED` (log `wincross-20261124-061815.log`; it compiles
+  `sweep_runner.cpp` into `cryostudio`, the controller test and the sweep_runner test). Nothing was
+  executed on Windows.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: a sweep against a live `SolverThread` (the tests drive `advance()`
+with completions, as the existing controller tests do; the shell seams are 2E.6's and the real
+solves are 2E.7's headless tests); whether an Adaptive plate point through `submitPlateAuto`
+without `plateBackendJob` behaves like a normal Run (read from the code: a normal Run takes the
+same `submitPlateAuto` path and `plateBackendJob` is display state only, so Adaptive is not
+refused); the sweep window, the `--sweep` CLI and recording.
+
+Carried to 2E.2: `plateSweepBase` calls `plateRunInputs()` once it exists, and the copied
+coolantFluid rule goes. Carried to 2E.3: record sweep points from `effects.sweepPointsSettled`
+with `sweepPointRecord`, and call `cancelSweep` from the `beforeDocumentReplace` handler. Carried
+to 2E.6: pass `WindowSweepBegin::effects` to `applyWindowAsyncEffects`, call
+`SolverThread::requestPlateCancel` with the token `cancelSweep` returns, and show `stopReason()`.
+Carried to 2E.7: the CLI parses field names with `sweepFieldFromName` and runs points through
+`SweepRunner::create` and `plateInputFor` / `cycleSpecFor`.
