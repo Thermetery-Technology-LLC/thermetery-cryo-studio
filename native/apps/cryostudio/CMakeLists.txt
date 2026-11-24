@@ -787,16 +787,23 @@ if(CRYO_BUILD_TESTS)
   # view-model (ui/export_menu_model.cpp: items, enable rules, tooltips, default names and the
   # cycle and plate stamps) and its checks, a block at the end of the test; the model reads an
   # AppState (cryo_app) and the stamp sources above, and nothing from ImGui or the window.
+  # E18 2E.2b: exportStampFor reads the fingerprint rule, so run_fingerprint.cpp and what it
+  # hashes with (submission_fingerprint.cpp, plate_cli_json.cpp; libs/core/src for the JSON
+  # adapters) are compiled here, as in the export_stamp target.
   add_executable(cryostudio_export_tables_test
     tests/export_tables_test.cpp
     export_tables.cpp
     export_stamp.cpp
     build_info.cpp
+    run_fingerprint.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp
     ui/export_menu_model.cpp
     ui/platelab/results_panel_model.cpp
     ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_export_tables_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
   target_link_libraries(cryostudio_export_tables_test PRIVATE cryo_app cryo_plate cryo_coolant)
   cryo_target_warnings(cryostudio_export_tables_test)
   cryo_fp_strict(cryostudio_export_tables_test)

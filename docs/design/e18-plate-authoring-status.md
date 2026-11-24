@@ -62,7 +62,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
 | 2E.1 | ε · RunRecord module | [O] | MERGED (PR #116) | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
 | 2E.2 | ε · Fingerprints | [O] | MERGED (PR #131) | 2026-11-24 (Linux, code `4c148fc`): const `AppState::plateRunInputs()` and `cycleRunInputs()` (new `PlateRunInputs`), with `beginRunPlate` and `beginRunCycle` built from them; `run_fingerprint` (current plate and cycle hashes over 1C's `submissionFingerprint`, a revision-pair cache, `engineUpdated`, `currentRunStatus`); `fingerprintInputsCurrent` in export_stamp; the sweep snapshot reads `plateRunInputs()` and its coolant-rule copy is gone. Test 3 passes in `app::app_state`, test 4 in the new `cryostudio::run_fingerprint` (89 checks; the three fixtures' current hashes equal the ledger's), the inputs_current cases in `cryostudio::export_stamp`; `cryostudio::sweep_runner` passes unedited; three negative controls fail the three tests. Native battery 261/261 on `4c148fc`; wincross PASSED. E18-F1 row added. The window export handlers (1C.5) do not exist yet, so nothing in the app calls the new rule. Review round 1 (`886d4cc`): test 3 compares every nested run-input member; the ok-only caller of `fingerprintInputsCurrent` is stated; battery 261/261 and wincross PASSED on `886d4cc`. See the evidence log. |
-| 2E.2b | ε · Exports read the fingerprint rule ([F] ruling 38) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.2b | ε · Exports read the fingerprint rule ([F] ruling 38) | [O] | IN REVIEW | 2026-11-24 (Linux, code `376204f`): `exportStampFor` stamps cycle and plain plate exports by `fingerprintInputsCurrent` against `currentCycleFingerprint` / `currentPlateFingerprint` (undo back to the run's inputs reads true again; no ledger entry reads false); loop station keeps `plateLoopResultCurrent()`; E17 ruling 39 loop tooltip; `cryostudio::export_tables` pins it; native gate 263/263, wincross PASSED. |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
 | 2E.5 | ε · SweepRunner (2E-b) | [O] | MERGED (PR #122) | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
@@ -5725,3 +5725,83 @@ changed.
 No code file conflicted. The union merge left no repeated section or row in this file (checked by listing repeated `###` headings and repeated step rows).
 
 Two usage-limit stops ended waves 12 and 13 early. 2D.7 and 1C.6 are built and committed on their branches and wait for review; 2F.2 and 2E.3 are restarted; 2A.4 is decided in ruling 39 and waits for its fix.
+
+### 2E.2b — 2026-11-24
+
+Branch `agent/e18/2e.2b-export-fingerprint-rule` on this Linux aarch64 machine, created from
+`agent/e17-e18-integration`. Code commit `376204f`; this evidence entry is the last, docs-only
+commit. No pull request: the orchestrator opens it after review.
+
+**Files.** `native/apps/cryostudio/ui/export_menu_model.{hpp,cpp}`,
+`native/apps/cryostudio/tests/export_tables_test.cpp`, `native/apps/cryostudio/CMakeLists.txt`
+(the `cryostudio_export_tables_test` target now compiles `run_fingerprint.cpp` and what it
+hashes with: `submission_fingerprint.cpp`, `plate_cli_json.cpp`, and `libs/core/src` on its
+include path, as the `export_stamp` target does). `window_app.cpp` is unchanged: `exportStampOf`
+already passes `publishedFingerprint(owner)`. No [F]-owned header changed. No engine byte moved.
+
+**What changed.**
+
+1. `exportStampFor`: the two cycle items stamp `inputs_current = cycleResult->ok &&
+   fingerprintInputsCurrent(inputHash, currentCycleFingerprint(app))`; the plain plate items
+   `plate.result->ok && fingerprintInputsCurrent(inputHash, currentPlateFingerprint(app))`. The
+   current-state fingerprint is computed at export time. A loop station keeps
+   `plateLoopResultCurrent()` (now also gated on the station's own `ok`, so a result that is not
+   ok is never current, as before); the transient item is untouched. The "2E.2 replaces this"
+   comment is gone and the header comment of `export_menu_model.hpp` states the rule.
+2. Results published with no ledger entry (`inputHash` nullopt, stamped `unavailable` and, now,
+   `inputs_current false`). In the window every published cycle or plate result goes through
+   `WindowAsyncController` (`settle` then `bindPending`), and that includes the startup-staged
+   runs: `--demo-run` and `--plate-demo` staging only sets `startupRun`, and `advance()` admits
+   them through `beginCycleRun` / `beginPlateRun`, which fingerprint at admission. The paths that
+   can publish without an entry are: (a) a user run whose token collides with a token a sweep
+   already holds (`admitUserRun` returns without recording, by design); (b) a live owner evicted
+   from the published ledger once it holds more than `kPublishedLedgerCapacity` (6) owners with
+   none expired; (c) a loop station, whose `plate.result` resolves to the loop run's entry, but the
+   loop-station item does not read the fingerprint. The headless CLIs (`plate_e2e_cli.cpp`,
+   `cycle_cli.cpp`) call `finishRun*` without a controller and stamp their own exports with the
+   revision rule; they do not call `exportStampFor` and are not this step's files. `--open` staging
+   loads a design, which holds no results, so it publishes nothing. No fingerprint is invented
+   for any of these; adoption after startup staging is 2E.3's.
+3. E17 ruling 39: `plateExport` tests the loop station first. A station whose own plate result
+   has `ok=false` (or whose loop is not ok) gets "The last plate loop run failed, ... run the loop
+   again." and is stamped as a loop station.
+
+**Tests** (`cryostudio::export_tables`, new `fingerprintRuleChecks()`): demo 0 of
+`cryo/app/demos.hpp` for the cycle and the procedural sample plate with one 100 W source for the
+plate, the run's fingerprint taken as the current one at run time (2E.2's `run_fingerprint` test
+proves it equals the ledger's). Cycle: current when they match; a node move stays current; false
+after a condenser edit; true again after `undoEdit()` while `cycleStale` is true (the revision rule
+would say false); false after redo; false with no fingerprint (and `unavailable`); a failed result
+is never current. Plate: current when they match; a `markPlateInputChanged()` bump with unchanged
+inputs stays current; false after a source-power edit; true again after editing back; false with
+no fingerprint; a failed result is never current. Loop station: current with no or a foreign
+fingerprint while `plateLoopResultCurrent()`; false after a bump that leaves the plate hash, so it
+follows the loop's rule. Ruling 39: a failed station in an ok loop disables the four plate items
+with the loop wording. Rewritten (in scope): the 1C.5 cases that pinned the revision rule with
+made-up hashes (cycle stale, cycle stamp field `inputs_current`, plate current and plate stale,
+owner equivalence), now checking the fingerprint rule.
+
+**Commands and the lines relied on.**
+
+```
+ninja -C native/build/dev-linux-gcc -j 8                      -> [318/318] Linking ... (no errors)
+ctest --test-dir native/build/dev-linux-gcc -R 'export_|run_fingerprint' --output-on-failure
+                                                              -> 100% tests passed, 0 tests failed out of 6
+/home/jiachengliu/cryo-baseline/gates.sh <wt> native          -> native build OK
+                                                                 100% tests passed, 0 tests failed out of 263
+                                                                 native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-111231.log)
+/home/jiachengliu/cryo-baseline/wincross.sh <wt>              -> wincross compile check PASSED (log: .gate-logs/wincross-20261124-111339.log)
+```
+
+Web gate not run: nothing under `src/`, `validation/`, `scripts/` or the package files changed.
+
+**Differences from the task text.** (i) For the plate, an undo is not the case tested: `undoEdit()`
+resets `plate.result` when it restores the plate slice (its documented rule), so after a plate undo
+there is no plate result to export; the plate's "back to the run's inputs" case edits the load back
+instead, and the undo case is the cycle's. (ii) The loop-station stamp is gated on the station's own
+`ok`, keeping "a result that is not ok is never current" now that a failed station is classed as a
+loop station. (iii) A failed station's stamp now carries its station name.
+
+**Not verified here.** The Windows run of the menu (only the cross-compile ran); that a window
+export after an undo shows `inputs_current: true` end to end (checked through `exportStampFor` and
+2E.2's ledger test, not through the window).
