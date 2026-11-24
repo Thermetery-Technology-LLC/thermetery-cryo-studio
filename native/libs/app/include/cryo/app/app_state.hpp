@@ -455,7 +455,8 @@ struct PlateLabState {
   std::optional<ColdPlateGeneratorBlock> generator;
   /// E18 / spec 2A: runtime notice about the generator block (an embedded plate that differs
   /// from its parameters, an unsupported version, parameters that cannot be generated). UI
-  /// state: never serialized and not copied by copyPlateAuthoring.
+  /// state: never serialized. copyPlateAuthoring does not copy it and resets it on its target,
+  /// so undo, redo, a cancelled edit and New all drop it.
   std::optional<std::string> generatorNotice;
   /// Import pipeline: the post-unit-scale raw mesh is embedded in native projects. This is the
   /// PRE-transform import the derivation re-runs from when meshImport changes, and the

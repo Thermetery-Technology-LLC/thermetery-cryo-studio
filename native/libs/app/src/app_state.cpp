@@ -3990,7 +3990,6 @@ void AppState::newDesign(PlateCreationPolicy creationPolicy) {
   // copyPlateAuthoring leaves derived plate state alone: drop the old document's split bodies.
   copyPlateAuthoring(plate, fresh.plate);
   plate.bodies.clear();
-  plate.generatorNotice = std::nullopt;  // UI state outside copyPlateAuthoring (E18 2A.2)
   doc_ = std::move(fresh.doc_);
   resetForDocumentReplace();
   nodeCounter_ = 1;  // loadDesign only ever raises it; a new design starts over
