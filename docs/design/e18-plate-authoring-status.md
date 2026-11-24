@@ -67,7 +67,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.5 | ε · SweepRunner (2E-b) | [O] | MERGED (PR #122) | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
 | 2E.7 | ε · Headless sweep and docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2F.1 | ζ · Issue extraction and shared constant | [O] | IN REVIEW | 2026-11-24 (Linux, `e350ca1`): pure `secondaryLoopIssues(ui, SecondaryLoopContext)` in `plate_loop_config` returns section-tagged issues (Chiller, Pump, Lines) in the gate's order with every existing string byte for byte, plus the parser's line invariants; `AppState::secondaryLoopIssues()` builds the fromCycle context and `loopRunBlocker` returns the first issue; `kCoolantFreezeMarginK` in `coolant_table.hpp`, read by `secondary_loop.cpp`, message unchanged. Test 1 passes in `app::app_state` (16 rows on a meshed uniform-h plate, each invariant row dropped by save and reload, every other row's `lines` kept) and `app::secondary_loop_config` (pure rows per section); a negative control fails both. Test 10 regex 20/20; the six loop fixtures and the curve heat arm re-dump to the SHAs 2D.6 recorded, 1 = 4 threads. Native battery 260/260; wincross PASSED. `app_state.hpp` row in E18-F1. See the evidence log. |
+| 2F.1 | ζ · Issue extraction and shared constant | [O] | IN REVIEW | 2026-11-24 (Linux, `e350ca1`): pure `secondaryLoopIssues(ui, SecondaryLoopContext)` in `plate_loop_config` returns section-tagged issues (Chiller, Pump, Lines) in the gate's order with every existing string byte for byte, plus the parser's line invariants; `AppState::secondaryLoopIssues()` builds the fromCycle context and `loopRunBlocker` returns the first issue; `kCoolantFreezeMarginK` in `coolant_table.hpp`, read by `secondary_loop.cpp`, message unchanged. Test 1 passes in `app::app_state` (16 rows on a meshed uniform-h plate, each invariant row dropped by save and reload, every other row's `lines` kept) and `app::secondary_loop_config` (pure rows per section); a negative control fails both. Test 10 regex 20/20; the six loop fixtures and the curve heat arm re-dump to the SHAs 2D.6 recorded, 1 = 4 threads. Native battery 260/260; wincross PASSED. `app_state.hpp` row in E18-F1. Review fix (`c50a046`): non-finite pump and sink numbers are Pump and Chiller issues after the gate's checks, with pure and save-and-reload rows; SHAs re-dumped equal; native 260/260, wincross PASSED on `c50a046`. See the evidence log. |
 | 2F.2 | ζ · Panel model | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2F.3 | ζ · Authoring renderer | [O] | NOT STARTED | — |
 | 2F.4 | ζ · Custom-fluid editor | [O] | NOT STARTED | — |
@@ -5264,4 +5264,47 @@ reaches a save" is read as: every value a reload would drop is flagged before th
 save and reload of each row proves; `serializeDesign` itself does not refuse, and the panel's refusal
 to commit a flagged value is 2F.2's. (e) Pump and sink numbers the parser would also drop when
 non-finite (an infinite `mdot`, a NaN `supplyT`) are outside the spec's invariant list and are not
-added. Not verified here: the Windows values of the SHAs (ruling 8).
+added. Superseded by the review fix below. Not verified here: the Windows values of the SHAs
+(ruling 8).
+
+**Review fix — 2026-11-24, code commit `c50a046`.** The review (approve, one should_fix) found that
+deviation (e) leaves values the reload drops unflagged: `parsePumpSpec` and `parseSinkSpec` drop the
+whole pump or sink for any set number that is not finite, and a dropped sink reloads the chiller
+loop as a plain loop. `secondaryLoopIssues` now adds two invariants after every check of the shipped
+gate (after the ambient-UA check), so an input the gate refused keeps its first issue and an input
+it let through gains only these: Chiller "chiller sink values must be finite numbers" when a set
+`supplyT`, `UA` or `Tsat` is not finite, and Pump "pump values must be finite numbers" when a set
+pump number is not finite. A value an earlier check already names is not flagged twice: an
+evaporator-UA sink's `UA` and `Tsat` when both are set (the positive checks require finiteness), a
+curve pump's `a0`, `a1`, `a2`, any `efficiency`, and a NaN or `-inf` flow. What remains to flag is a
+`+inf` flow, `a0`/`a1`/`a2` left over on a fixed-flow pump, any non-finite `supplyT`, and `UA`/`Tsat`
+otherwise. The issue list therefore runs Chiller, Pump, Lines for the gate's checks and again
+Chiller, Pump, Lines for the parser invariants. New rows: `app::secondary_loop_config` `pureIssues`
+(+inf `volumeFlow`, NaN `a1` on a fixed-flow pump, NaN `volumeFlow` named once, NaN `supplyT`,
+`+inf` UA on a setpoint sink, `+inf` UA on a UA sink named once, and a NaN `supplyT` behind an
+efficiency refusal listed Pump then Chiller); `app::app_state` `secondaryLoopIssuesEqualRunGate`
+(+inf pump `mdot` and NaN sink `supplyT` on the meshed uniform-h plate: exactly that issue, the
+blocker equals it, the run refuses, and the reload drops the pump, or the sink so the loop is no
+longer secondary). Negative control: with the pump message altered, both tests fail 4 checks; source
+restored. Also changed: the comment on the compile condition in `AppState::secondaryLoopIssues`
+(review note 1). No `[F]`-owned header changed; `plate_loop_config.hpp`'s doc comment names the two
+new invariants.
+
+SHA re-dump on the binary the native gate built from `c50a046`, same command as above, at 1 and 4
+threads: all seven dumps equal the table above in SHA-256 and bytes, each 1-thread dump `cmp`-equal
+to its 4-thread dump.
+
+Gates on `c50a046`: `/home/jiachengliu/cryo-baseline/gates.sh <worktree> native`: `native build
+OK`, `100% tests passed, 0 tests failed out of 260`, `native ctest gate PASSED` (log
+`native-ctest-20261124-074100.log`); `/home/jiachengliu/cryo-baseline/wincross.sh <worktree>`:
+`wincross compile check PASSED`. Web gate not run: nothing under `src/`, `validation/`, `scripts/`
+or the package files changed.
+
+Carried to 2F.2 from the review. (a) The stricter half of test 1's pass condition: a panel-model test
+that a flagged value (line, pump or sink) is never committed to `plate.loop`, recorded as closing the
+carried half of test 1 (review note 4; deviation (d) above). (b) "`<line> line values must be finite
+numbers`" and the new pump and sink finiteness texts do not name the field; they are pinned in no e2e
+test, so 2F.2 may name it before the panel shows them (review note 3). Recorded, not done: the base
+block of the app_state rows checks no issue and no blocker but not that `beginRunPlateLoop()`
+succeeds (review note 2, optional); the blocker-equals-first-issue check already ties the refusal to
+the issue.
