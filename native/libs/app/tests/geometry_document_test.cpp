@@ -243,22 +243,57 @@ void generatorReplacedBlock() {
 
 void generatorSampleSentinel() {
   // A hand-edited design naming the sample sentinel with a block and no geometry: lowering takes
-  // the sample branch first (spec 2A), and the app follows the same precedence.
+  // the sample branch first (spec 2A), and the app follows the same precedence. E18 [F] ruling 35
+  // (2A.4): one rule for every path. The sample is the plate, a mesh left from the session is never
+  // kept, the block is kept and written back on save, and the notice says the sample is used.
   AppState source;
   seedGenerated(source, cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Parallel));
   ojson document = ojson::parse(source.serializeDesign());
   document["plate"].erase("geometry");
   document["plate"]["meshName"] = cryo::plate::kSampleMeshName;
-  AppState state;
-  check(state.loadDesign(document.dump()).ok && state.plate.generator && state.plate.generator->spec &&
-        !state.plate.mesh && state.plate.generatorNotice &&
-        state.plate.expectedMeshName == std::optional<std::string>(cryo::plate::kSampleMeshName),
-        "sample sentinel: the app does not regenerate; the sample is the expected mesh and a notice is raised");
-  check(ojson::parse(state.serializeDesign())["plate"]["generator"] == document["plate"]["generator"],
-        "sample sentinel: the block is written back");
+  const std::vector<float> sample = cryo::plate::generateSamplePlate().positions;
+  const auto sentinelCase = [&](AppState& state, const std::string& what) {
+    check(state.loadDesign(document.dump()).ok && state.plate.generator && state.plate.generator->spec,
+          "sample sentinel (" + what + "): the design loads and the block is adopted");
+    check(state.plate.mesh && sameBytes(state.plate.mesh->positions, sample) && !state.plate.rawImport &&
+              state.plate.meshName == std::optional<std::string>(cryo::plate::kSampleMeshName) &&
+              !state.plate.expectedMeshName,
+          "sample sentinel (" + what + "): the sample is the plate, with no re-import hint");
+    check(state.plate.generatorNotice &&
+              state.plate.generatorNotice->find("the sample plate is used") != std::string::npos,
+          "sample sentinel (" + what + "): the notice says the sample is used");
+    check(!state.documentDirty(), "sample sentinel (" + what + "): the loaded design reads clean");
+    const ojson saved = ojson::parse(state.serializeDesign());
+    check(saved["plate"]["generator"] == document["plate"]["generator"] &&
+              saved["plate"]["meshName"] == cryo::plate::kSampleMeshName,
+          "sample sentinel (" + what + "): the block is written back on save");
+    // The shell's sample staging (--plate-demo, --plate-use-sample) leaves that plate alone.
+    const auto meshBefore = state.plate.mesh;
+    const auto revisionBefore = state.plateInputRevision;
+    state.stageSamplePlate();
+    check(state.plate.generator && state.plate.mesh == meshBefore &&
+              state.plateInputRevision == revisionBefore &&
+              ojson::parse(state.serializeDesign())["plate"]["generator"] == document["plate"]["generator"],
+          "sample sentinel (" + what + "): sample staging keeps the plate and the block");
+  };
+  AppState fresh;
+  sentinelCase(fresh, "fresh state");
+  // A session mesh loaded first is never kept for this design.
+  AppState session;
+  seedGenerated(session, cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Serpentine));
+  const auto sessionMesh = session.plate.mesh;
+  sentinelCase(session, "session mesh loaded first");
+  check(session.plate.mesh != sessionMesh, "sample sentinel: the session's mesh is replaced by the sample");
   std::string error;
-  check(sameBytes(lowered(document.dump(), &error), cryo::plate::generateSamplePlate().positions),
+  check(sameBytes(lowered(document.dump(), &error), sample),
         "sample sentinel: lowering solves the sample plate " + error);
+  // Staging the sample over any other plate still replaces it and drops its block (clear-on-replace).
+  AppState generated;
+  seedGenerated(generated, cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Parallel));
+  generated.stageSamplePlate();
+  check(!generated.plate.generator && generated.plate.mesh &&
+            sameBytes(generated.plate.mesh->positions, sample),
+        "sample staging over a generated plate replaces it and drops the block");
 }
 
 void run() {

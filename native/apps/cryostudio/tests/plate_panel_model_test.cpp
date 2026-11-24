@@ -9,7 +9,10 @@
 
 #include "cryo/app/app_state.hpp"  // E12ε F7 — the warning-only footprint's save→reload round trip
 #include "cryo/coolant_table.hpp"  // E15: coolantLibrary() — the bath-parity default-label pin
+#include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.4: test 7
 #include "cryo/plate/contact_materials.hpp"
+
+#include <nlohmann/json.hpp>
 #include "ui/platelab/plate_lab_view_model.hpp"
 
 namespace {
@@ -1452,6 +1455,175 @@ int main() {
     check(std::string(cryostudio::ui::kPortGeneratorLockTooltip) ==
               "Detach the generator to edit ports",
           "2B.5: the lock tooltip text");
+  }
+
+  {
+    // E18 / spec 2A acceptance test 7, "Card presentation" (step 2A.4): coldPlateCardPresentation
+    // on the default spec, on finThickness 0, and on finThickness 0.75 mm at 0.5 mm cells.
+    using cryo::plate::ColdPlateField;
+    using cryo::plate::ColdPlatePattern;
+    const cryo::plate::ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel);
+    const auto readout = [](const ColdPlateCardPresentation& p, const std::string& label) {
+      for (const auto& r : p.readouts) if (r.label == label) return r.value;
+      return std::string("(absent)");
+    };
+    const auto fieldOf = [](const ColdPlateCardPresentation& p, ColdPlateField f) {
+      for (const auto& x : p.fields) if (x.field == f) return x;
+      return ColdPlateCardField{};
+    };
+    ColdPlateCardInput input;
+    input.block = cryo::app::ColdPlateGeneratorBlock{spec, {}};
+    input.cellSize = 0.5e-3;
+    const ColdPlateCardPresentation card = coldPlateCardPresentation(input);
+    check(card.title == "Cold plate parameters" && !card.readOnly && card.patternLabel == "Parallel bores",
+          "2A.4 test 7: the default Parallel card is editable");
+    check(readout(card, "Pitch") == "6 mm" && readout(card, "Floor") == "3 mm" &&
+              readout(card, "Side wall") == "7 mm",
+          "2A.4 test 7: readouts are pitch 6 mm, floor 3 mm, side wall 7 mm — " + readout(card, "Pitch") +
+              ", " + readout(card, "Floor") + ", " + readout(card, "Side wall"));
+    check(readout(card, "Channel length") == "70 mm" && readout(card, "Thinnest feature") == "2 mm",
+          "2A.4: channel length and the thinnest feature read out");
+    check(!card.error && !card.twoCellHint && !card.serpentineNotice && !card.showRegenerate &&
+              card.canDetach && !card.voidRefusal,
+          "2A.4 test 7: the default spec shows no error and no hint");
+    check(card.fields.size() == 10 && card.fields[0].label == "Length" && card.fields[0].unit == "mm" &&
+              card.fields[0].value == 80.0 && fieldOf(card, ColdPlateField::ChannelCount).unit.empty() &&
+              fieldOf(card, ColdPlateField::ChannelCount).digits == 0 &&
+              fieldOf(card, ColdPlateField::ChannelCount).value == 8.0 &&
+              fieldOf(card, ColdPlateField::CoverThickness).value == 3.0,
+          "2A.4: ten fields, labels and units, values in mm and the count");
+    check(fieldOf(card, ColdPlateField::FinThickness).limits == "at least 0.5 mm with more than one channel" &&
+              fieldOf(card, ColdPlateField::LengthX).limits ==
+                  "up to 1,000 mm; the channels (length less two end walls) at least 6 mm",
+          "2A.4: limits text comes from the generator's constants — " +
+              fieldOf(card, ColdPlateField::LengthX).limits);
+    check(card.choices.size() == 1 && card.choices[0].field == ColdPlateField::InletEnd &&
+              card.choices[0].selected == 0,
+          "2A.4: a Parallel plate offers the inlet end only");
+    check(card.portHint.find("not bored ports") != std::string::npos, "2A.4: the port bands are explained");
+
+    // finThickness 0: the generator's error under the fin field, naming 0.5 mm.
+    cryo::plate::ColdPlateSpec noFin = spec;
+    noFin.finThickness = 0;
+    input.draft = noFin;
+    const ColdPlateCardPresentation finZero = coldPlateCardPresentation(input);
+    const ColdPlateCardField fin = fieldOf(finZero, ColdPlateField::FinThickness);
+    check(finZero.error && finZero.errorField == ColdPlateField::FinThickness && fin.error &&
+              fin.error->find("0.5 mm") != std::string::npos && fin.value == 0.0,
+          "2A.4 test 7: the fin-0 error names 0.5 mm and the field keeps the draft — " +
+              finZero.error.value_or(""));
+    check(*finZero.error == cryo::plate::validateColdPlateSpec(noFin)->message,
+          "2A.4: the card shows the generator's own message");
+    check(finZero.readouts.empty() && !finZero.twoCellHint && !finZero.showRegenerate,
+          "2A.4: an invalid draft shows no readouts and no hint");
+    input.draft.reset();
+
+    // finThickness 0.75 mm at 0.5 mm cells: the two-cell hint, no error.
+    cryo::plate::ColdPlateSpec thinFin = spec;
+    thinFin.finThickness = 0.75e-3;
+    input.block = cryo::app::ColdPlateGeneratorBlock{thinFin, {}};
+    const ColdPlateCardPresentation thin = coldPlateCardPresentation(input);
+    check(!thin.error && thin.twoCellHint &&
+              thin.twoCellHint->find("0.75 mm") != std::string::npos &&
+              thin.twoCellHint->find("fewer than 2 cells of 0.5 mm") != std::string::npos &&
+              thin.twoCellHint->find("0.37 mm") != std::string::npos,
+          "2A.4 test 7: the 0.75 mm fin shows the two-cell hint and no error — " +
+              thin.twoCellHint.value_or("(none)"));
+    input.cellSize = 0.3e-3;
+    check(!coldPlateCardPresentation(input).twoCellHint, "2A.4: at 0.3 mm cells the fin is resolved");
+    input.cellSize = 0.5e-3;
+
+    // One channel: the pitch means nothing and is hidden.
+    cryo::plate::ColdPlateSpec one = spec;
+    one.channelCount = 1;
+    input.block = cryo::app::ColdPlateGeneratorBlock{one, {}};
+    const ColdPlateCardPresentation single = coldPlateCardPresentation(input);
+    check(!single.error && readout(single, "Pitch") == "(absent)" && readout(single, "Floor") == "3 mm",
+          "2A.4: with one channel the pitch is hidden");
+
+    // Serpentine: D-E18-5's notice and the first-pass choice.
+    const cryo::plate::ColdPlateSpec serp = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Serpentine);
+    input.block = cryo::app::ColdPlateGeneratorBlock{serp, {}};
+    const ColdPlateCardPresentation serpCard = coldPlateCardPresentation(input);
+    check(serpCard.patternLabel == "Serpentine" && serpCard.serpentineNotice &&
+              serpCard.serpentineNotice->find("Uniform") != std::string::npos &&
+              serpCard.serpentineNotice->find("lower bound") != std::string::npos &&
+              serpCard.choices.size() == 2 && serpCard.choices[1].field == ColdPlateField::FirstPass,
+          "2A.4: a serpentine carries D-E18-5's notice and the first-pass choice");
+
+    // Adaptive: a note that its graded cells can still warn.
+    input.block = cryo::app::ColdPlateGeneratorBlock{spec, {}};
+    input.adaptive = true;
+    const ColdPlateCardPresentation adaptive = coldPlateCardPresentation(input);
+    check(adaptive.adaptiveCellNote && !adaptive.twoCellHint, "2A.4: Adaptive adds the graded-cell note");
+    input.adaptive = false;
+
+    // Regenerate only for a plate that differs from valid parameters.
+    input.plateMatchesParameters = false;
+    check(coldPlateCardPresentation(input).showRegenerate, "2A.4: a mismatch offers Regenerate");
+    input.block = cryo::app::ColdPlateGeneratorBlock{noFin, {}};
+    check(!coldPlateCardPresentation(input).showRegenerate && coldPlateCardPresentation(input).error,
+          "2A.4: invalid parameters from a file show their error and offer no Regenerate");
+    input.plateMatchesParameters = true;
+
+    // A block this build cannot read: read-only, and it says why.
+    nlohmann::ordered_json future = cryo::plate::writeColdPlateSpec(spec);
+    future["version"] = 99;
+    input.block = cryo::app::ColdPlateGeneratorBlock{std::nullopt, future.dump()};
+    const ColdPlateCardPresentation readOnly = coldPlateCardPresentation(input);
+    check(readOnly.readOnly && readOnly.fields.empty() && readOnly.choices.empty() &&
+              readOnly.readOnlyReason.find("version 99") != std::string::npos &&
+              readOnly.readOnlyReason.find("read-only") != std::string::npos &&
+              readOnly.readOnlyReason.find("embedded mesh is used") != std::string::npos && readOnly.canDetach,
+          "2A.4: an unreadable block is read-only and says why — " + readOnly.readOnlyReason);
+    input.hasMesh = false;
+    const std::string noPlate = coldPlateCardPresentation(input).readOnlyReason;
+    check(noPlate.find("embedded mesh is used") == std::string::npos &&
+              noPlate.find("there is none to solve") != std::string::npos,
+          "2A.4: without a plate the reason does not claim an embedded mesh — " + noPlate);
+    input.hasMesh = true;
+
+    // Field edits in display units, and the refused draft's life.
+    const auto wider = withColdPlateField(spec, ColdPlateField::WidthY, 70.0);
+    check(wider.widthY == 70.0 / 1000.0 && withColdPlateField(spec, ColdPlateField::ChannelCount, 10.0).channelCount == 10 &&
+              withColdPlateField(spec, ColdPlateField::ChannelCount,
+                                 std::numeric_limits<double>::quiet_NaN()).channelCount == 0 &&
+              withColdPlateChoice(spec, ColdPlateField::InletEnd, 1).inletEnd ==
+                  cryo::plate::ColdPlateInletEnd::XMax,
+          "2A.4: withColdPlateField converts mm and counts; withColdPlateChoice sets a choice");
+    std::optional<cryo::app::ColdPlateGeneratorBlock> stored = cryo::app::ColdPlateGeneratorBlock{spec, {}};
+    ColdPlateCardDraft draft;
+    recordColdPlateEdit(draft, stored, noFin, true);
+    dropStaleColdPlateDraft(draft, stored);
+    check(draft.spec == noFin && coldPlateEditBase(draft, stored) == noFin,
+          "2A.4: a refused edit is kept as the draft and the next edit starts from it");
+    recordColdPlateEdit(draft, stored, spec, false);
+    check(!draft.spec && coldPlateEditBase(draft, stored) == spec, "2A.4: an accepted edit clears the draft");
+    recordColdPlateEdit(draft, stored, noFin, true);
+    stored = cryo::app::ColdPlateGeneratorBlock{wider, {}};  // undo, redo or a load changed the block
+    dropStaleColdPlateDraft(draft, stored);
+    check(!draft.spec, "2A.4: the draft is dropped once the stored block changes");
+    recordColdPlateEdit(draft, stored, noFin, true);
+    dropStaleColdPlateDraft(draft, std::nullopt);
+    check(!draft.spec, "2A.4: Detach drops the draft");
+
+    // Through AppState: an invalid edit never replaces the plate; the card keeps the draft.
+    cryo::app::AppState app;
+    app.createColdPlate(ColdPlatePattern::Parallel);
+    const auto meshBefore = app.plate.mesh;
+    ColdPlateCardDraft live;
+    const auto attempt = withColdPlateField(*app.plate.generator->spec, ColdPlateField::FinThickness, 0.0);
+    recordColdPlateEdit(live, app.plate.generator, attempt,
+                        app.applyColdPlateGenerator(attempt).has_value());
+    dropStaleColdPlateDraft(live, app.plate.generator);
+    check(app.plate.mesh == meshBefore && live.spec == attempt,
+          "2A.4: a refused card edit keeps the plate and the user's draft");
+    ColdPlateCardInput liveInput;
+    liveInput.block = *app.plate.generator;
+    liveInput.draft = live.spec;
+    liveInput.cellSize = 0.5e-3;
+    check(fieldOf(coldPlateCardPresentation(liveInput), ColdPlateField::FinThickness).error.has_value(),
+          "2A.4: the card shows the error under the field it names");
   }
 
   if (failures != 0) {

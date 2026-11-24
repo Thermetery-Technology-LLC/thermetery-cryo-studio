@@ -767,8 +767,9 @@ int runTransientCommand(const Options& opts) {
   }
 
   if (opts.plateUseSample) {
-    app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
-                     std::string(cryo::plate::kSampleMeshName));
+    // E18 [F] ruling 35 (2A.4): keeps a generator design's block when loadDesign already
+    // staged the sample that design names.
+    app.stageSamplePlate();
   }
   if (!opts.importStl.empty()) {
     std::string importError;
@@ -786,6 +787,11 @@ int runTransientCommand(const Options& opts) {
     if (!emptyImport.empty()) {
       std::fprintf(stderr, "transient: beginRunPlate returned nullopt: %s\n",
                    emptyImport.c_str());
+      return 1;
+    }
+    // E18 2A.4: a generated plate that fails the void invariant is refused at Run; name it.
+    if (const auto refusal = app.coldPlateGeneratorStatus().voidRefusal) {
+      std::fprintf(stderr, "transient: beginRunPlate returned nullopt: %s\n", refusal->c_str());
       return 1;
     }
     std::fprintf(stderr,

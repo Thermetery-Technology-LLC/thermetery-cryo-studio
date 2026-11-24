@@ -723,6 +723,43 @@ class AppState {
   /// and a failure sets the failed-result refusal.
   std::optional<cryo::plate::ColdPlateSpecError> applyColdPlateGenerator(
       const cryo::plate::ColdPlateSpec& spec);
+  /// E18 / spec 2A (step 2A.4): "Detach". A user mutator (marks through markUserEdit). Drops
+  /// plate.generator and generatorNotice and keeps everything else: the mesh, its name, the loads
+  /// and the ports, which become ordinary authored ports again (2B's tools return, starting from
+  /// the derived bands). The solve input does not change; plateInputRevision still advances once,
+  /// as for every authored plate write. Does nothing when no generator block is set.
+  void detachColdPlateGenerator();
+  /// E18 / spec 2A (step 2A.4): "Regenerate", offered when the plate differs from its parameters
+  /// (an embedded mesh that loadDesign kept, or the procedural sample a design names). A user
+  /// mutator (marks through markUserEdit). Rebuilds the plate from the readable block exactly as
+  /// applyColdPlateGenerator does, except that the footprint change is measured from the
+  /// replaced mesh's bounding box, so loads keep their offset from the centre of the plate they
+  /// were placed on (carryFootprintByCentre, D-E18-1). Returns the validation error, and changes
+  /// nothing, when the parameters cannot be generated; does nothing and returns nullopt when no
+  /// readable block is set.
+  std::optional<cryo::plate::ColdPlateSpecError> regenerateColdPlate();
+  /// E18 / spec 2A (step 2A.4, E18 [F] ruling 35): the shell's sample staging (--plate-demo,
+  /// --plate-use-sample). Makes the procedural sample the plate through setPlateMesh, except when
+  /// a generator block is set and the plate already is the sample under its sentinel name: that
+  /// is a design that names the sample and embeds no geometry, which loadDesign has staged, and
+  /// staging it again would only drop the block. Then nothing changes and the block is kept and
+  /// written back on save.
+  void stageSamplePlate();
+  /// E18 / spec 2A (step 2A.4): what the card shows and Run needs to know about the generator.
+  struct ColdPlateGeneratorStatus {
+    /// The block reads as version 1 (plate.generator->spec is set).
+    bool readable{false};
+    /// The plate is the one its parameters generate (no import, positions byte-equal).
+    bool matchesParameters{false};
+    /// The generalised void invariant's refusal on the current state (spec 2A: channelCount
+    /// enclosed cavities for Parallel, one for Serpentine, with the bands as seals). Set only for
+    /// a plate that matches its parameters, under Uniform with InternalChannels and both ports.
+    std::optional<std::string> voidRefusal;
+  };
+  /// Derived from the current state alone (no cache, no history), so the card and Run agree after
+  /// undo, redo and a change of the cell size or method. Generates the plate when a readable block
+  /// is set and voxelizes it when the invariant applies. All false and empty without a generator.
+  ColdPlateGeneratorStatus coldPlateGeneratorStatus() const;
   /// Explicitly acknowledge a source-body remap (empty id acknowledges revised visibility).
   void resolveGeometryBinding(const std::string& bodyId);
   /// Preserve pending geometry review through an authored source-body rename or duplicate.
@@ -817,6 +854,8 @@ class AppState {
   std::optional<PlateSimInput> plateInput() const;
   /// runPlate phase 1: nullopt when no mesh or another job owns the worker. Sets running +
   /// indeterminate progress and returns the assembled input plus its generation-owned claim.
+  /// E18 2A.4: also nullopt, with the refusal published as the failed plate.result, when a
+  /// generated plate fails the void invariant (coldPlateGeneratorStatus().voidRefusal).
   std::optional<PlateRunRequest> beginRunPlate();
   std::optional<PlateRunRequest> beginPreparePlate();
   bool finishPreparePlate(const EngineJobToken&, PlatePreparationReport);
@@ -875,6 +914,7 @@ class AppState {
   std::optional<std::string> loopRunBlocker() const;
   /// runPlateLoop phase 1: nullopt when loopRunBlocker() fires, the inlet does not resolve, or
   /// the coordinator refuses. Claims the SAME EngineJobKind::Plate slot as beginRunPlate.
+  /// E18 2A.4: refuses a generated plate that fails the void invariant as beginRunPlate does.
   std::optional<PlateLoopRunRequest> beginRunPlateLoop();
   /// The owner always releases; publishes only for the captured input revision. On publish the
   /// HOTTEST station is selected and `plate.result` is ALIASED into it (shared_ptr aliasing).

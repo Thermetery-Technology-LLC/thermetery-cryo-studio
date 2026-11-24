@@ -101,8 +101,9 @@ WindowStagingResult stageWindowStartup(cryo::app::AppState& app, const Options& 
       }
       if (app.plate.expectedMeshName.has_value() &&
           *app.plate.expectedMeshName == cryo::plate::kSampleMeshName) {
-        app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
-                         std::string(cryo::plate::kSampleMeshName));
+        // E18 [F] ruling 35 (2A.4): keeps a generator design's block when loadDesign already
+        // staged the sample that design names.
+        app.stageSamplePlate();
       }
       if (!opts.importStl.empty() && !importStlIntoApp(app, opts.importStl, error, opts.acceptLegacyBindings)) {
         return failure("plate-demo: import-stl: " + error);

@@ -973,8 +973,9 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
     geometry.inlet = st.app.plate.channels.inlet;
     geometry.outlet = st.app.plate.channels.outlet;
   }
-  // Generator lock (spec 2B): 2A passes plate.generator.has_value(); until then it is dormant.
-  const bool generatorActive = false;
+  // Generator lock (spec 2B): while a 2A generator drives the plate it is the only port writer
+  // (E18 2A.4 passes plate.generator.has_value(); Detach gives the port tools back).
+  const bool generatorActive = st.app.plate.generator.has_value();
   geometry.channelsAuthorable = !generatorActive;
   return geometry;
 }

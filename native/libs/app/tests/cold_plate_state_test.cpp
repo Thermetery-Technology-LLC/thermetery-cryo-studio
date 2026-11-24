@@ -2,7 +2,9 @@
 // app::cold_plate_state — E18 / spec 2A acceptance test 4, "Edit keeps loads, ports, mode and
 // undo" (step 2A.3): createColdPlate, applyColdPlateGenerator, carryFootprintByCentre, the
 // generator guard in carryPortsWithDatum, the creation methods, the generalised void invariant
-// and clear-on-replace.
+// and clear-on-replace. Step 2A.4 adds Detach and Regenerate (each one marked undo step), and the
+// void invariant re-derived from the current state so Run agrees with it after undo, redo and a
+// cell-size change (E18 [F] ruling 35).
 // ============================================================================================
 #include <array>
 #include <cmath>
@@ -22,6 +24,8 @@
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"
 #include "golden.hpp"
+
+#include <nlohmann/json.hpp>
 
 using namespace cryo;
 using namespace cryo::app;
@@ -469,6 +473,196 @@ void clearOnReplaceAndLegacy() {
   }
 }
 
+// ---- 2A.4: Detach keeps the mesh, loads and ports and drops the block -----------------------
+void detachKeepsPlate() {
+  AppState s;
+  s.createColdPlate(ColdPlatePattern::Parallel);
+  const auto mesh = s.plate.mesh;
+  const auto inlet = s.plate.channels.inlet;
+  const auto outlet = s.plate.channels.outlet;
+  const auto loads = s.plate.load.sources;
+  const auto name = s.plate.meshName;
+  const uint64_t rev0 = s.plateInputRevision;
+  const std::size_t depth0 = s.editHistoryStats().undoDepth;
+  s.plate.generatorNotice = "a stale notice";
+  s.beginPlateEdit();
+  s.detachColdPlateGenerator();
+  check(s.hasPendingUserEdit(), "detach: the user mutator marks the open transaction");
+  check(s.commitPlateEdit() && s.editHistoryStats().undoDepth == depth0 + 1 &&
+            s.undoLabel() == "Detach cold plate",
+        "detach: exactly one undo step, labelled Detach cold plate", s.undoLabel());
+  check(!s.plate.generator && !s.plate.generatorNotice, "detach: the block and its notice are gone");
+  check(s.plate.mesh == mesh && s.plate.meshName == name, "detach: the mesh and its name are kept");
+  check(sameRegion(s.plate.channels.inlet, inlet) && sameRegion(s.plate.channels.outlet, outlet),
+        "detach: the ports (the derived bands) are kept");
+  check(s.plate.load.sources.size() == loads.size() && s.plate.load.sources[0].x == loads[0].x &&
+            s.plate.load.sources[0].y == loads[0].y && s.plate.load.sources[0].power == loads[0].power,
+        "detach: the loads are kept");
+  check(s.plateInputRevision == rev0 + 1, "detach: one revision bump (an authored plate write)");
+  const std::string saved = s.serializeDesign();
+  check(saved.find("\"generator\"") == std::string::npos && saved.find("\"geometry\"") != std::string::npos,
+        "detach: the save has no generator block and still embeds the plate");
+  check(s.undoPlateEdit() && s.plate.generator && s.plate.generator->spec && s.plate.mesh == mesh,
+        "detach: undo brings the block back on the same mesh");
+  check(s.redoPlateEdit() && !s.plate.generator && s.plate.mesh == mesh, "detach: redo drops it again");
+  // No block: nothing to detach, nothing marked.
+  s.beginPlateEdit();
+  s.detachColdPlateGenerator();
+  check(!s.hasPendingUserEdit() && !s.commitPlateEdit(), "detach: without a block it does nothing");
+}
+
+// ---- 2A.4: Regenerate rebuilds the plate from the block --------------------------------------
+void regenerateRebuilds() {
+  const ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel);
+  AppState author;
+  author.createColdPlate(ColdPlatePattern::Parallel);
+  const nlohmann::ordered_json document = nlohmann::ordered_json::parse(author.serializeDesign());
+  {
+    // Embedded geometry with a 3 mm cover, parameters with a 4 mm cover: the embedded plate wins
+    // on open and Regenerate rebuilds it from the parameters.
+    nlohmann::ordered_json edited = document;
+    edited["plate"]["generator"]["coverThickness"] = 0.004;
+    ColdPlateSpec thick = spec;
+    thick.coverThickness = 0.004;
+    AppState s;
+    check(s.loadDesign(edited.dump()).ok && s.plate.generator && s.plate.generator->spec == thick &&
+              s.plate.generatorNotice,
+          "regenerate: the mismatched design opens on its embedded plate with a notice");
+    const auto embedded = s.plate.mesh;
+    const auto status0 = s.coldPlateGeneratorStatus();
+    check(status0.readable && !status0.matchesParameters && !status0.voidRefusal,
+          "regenerate: the status reports the mismatch");
+    const HeatSourceRect* die0 = findLoad(s, "die");
+    check(die0 != nullptr, "regenerate: the die is loaded");
+    const HeatSourceRect dieBefore = die0 ? *die0 : HeatSourceRect{};
+    const uint64_t rev0 = s.plateInputRevision;
+    const std::size_t depth0 = s.editHistoryStats().undoDepth;
+    s.beginPlateEdit();
+    const auto error = s.regenerateColdPlate();
+    check(!error && s.hasPendingUserEdit(), "regenerate: the parameters generate and the mutator marks");
+    check(s.commitPlateEdit() && s.editHistoryStats().undoDepth == depth0 + 1 &&
+              s.undoLabel() == "Regenerate cold plate",
+          "regenerate: exactly one undo step, labelled Regenerate cold plate", s.undoLabel());
+    const auto generated = cryo::plate::generateColdPlate(thick);
+    check(s.plate.mesh && s.plate.mesh != embedded && s.plate.mesh->positions == generated.mesh.positions,
+          "regenerate: the mesh is the one the parameters build");
+    check(sameBox(s.plate.channels.inlet, generated.inlet) && sameBox(s.plate.channels.outlet, generated.outlet),
+          "regenerate: the ports are the derived bands");
+    check(s.plateInputRevision == rev0 + 1, "regenerate: one revision bump");
+    check(s.plate.generator && s.plate.generator->spec == thick, "regenerate: the block is unchanged");
+    check(!s.plate.generatorNotice, "regenerate: the mismatch notice is gone");
+    check(s.plate.meshName == std::optional<std::string>("Cold plate"), "regenerate: the name is kept");
+    const HeatSourceRect* die1 = findLoad(s, "die");
+    check(die1 && die1->x == dieBefore.x && die1->y == dieBefore.y,
+          "regenerate: same footprint, so the die does not move");
+    const auto status1 = s.coldPlateGeneratorStatus();
+    check(status1.readable && status1.matchesParameters, "regenerate: the plate now matches its parameters");
+    check(s.undoPlateEdit() && s.plate.mesh == embedded && s.plate.generator->spec == thick &&
+              !s.coldPlateGeneratorStatus().matchesParameters,
+          "regenerate: undo restores the embedded plate");
+  }
+  {
+    // A different footprint: the loads keep their offset from the centre of the plate they were
+    // placed on (the embedded 80 x 60 mm plate), not from the old parameters.
+    nlohmann::ordered_json edited = document;
+    edited["plate"]["generator"]["lengthX"] = 0.1;
+    AppState s;
+    check(s.loadDesign(edited.dump()).ok, "regenerate footprint: the design loads");
+    const HeatSourceRect* die0 = findLoad(s, "die");
+    const HeatSourceRect dieBefore = die0 ? *die0 : HeatSourceRect{};
+    // Centres measured on the float meshes themselves (the carry's own frame).
+    const auto oldBounds = *s.plate.meshBounds;
+    const double offset0 = dieBefore.x + dieBefore.w / 2 - (oldBounds[1][0] - oldBounds[0][0]) / 2;
+    check(!s.regenerateColdPlate(), "regenerate footprint: the parameters generate");
+    const auto newBounds = *s.plate.meshBounds;
+    const HeatSourceRect* die1 = findLoad(s, "die");
+    const double offset1 =
+        die1 ? die1->x + die1->w / 2 - (newBounds[1][0] - newBounds[0][0]) / 2 : 1.0;
+    check(die1 && std::abs(offset1 - offset0) <= 1e-15 && die1->y == dieBefore.y &&
+              std::abs(die1->x - (dieBefore.x + 0.01)) <= 1e-8,
+          "regenerate footprint: the die keeps its offset from the plate centre (moves 10 mm)",
+          die1 ? str(offset0) + " -> " + str(offset1) : "none");
+  }
+  {
+    // The sample a design names (ruling 35): Regenerate replaces it and names the plate.
+    nlohmann::ordered_json edited = document;
+    edited["plate"].erase("geometry");
+    edited["plate"]["meshName"] = cryo::plate::kSampleMeshName;
+    AppState s;
+    check(s.loadDesign(edited.dump()).ok && s.plate.mesh &&
+              s.plate.mesh->positions == cryo::plate::generateSamplePlate().positions &&
+              !s.coldPlateGeneratorStatus().matchesParameters,
+          "regenerate sample: the sample is the plate and differs from the parameters");
+    check(!s.regenerateColdPlate() && s.plate.mesh &&
+              s.plate.mesh->positions == cryo::plate::generateColdPlate(spec).mesh.positions &&
+              s.plate.meshName == std::optional<std::string>("Cold plate") && s.plate.generator,
+          "regenerate sample: the generated plate replaces the sample and the block stays");
+  }
+  {
+    // Parameters that cannot be generated: an error, and nothing changes or marks.
+    nlohmann::ordered_json edited = document;
+    edited["plate"]["generator"]["finThickness"] = 0;
+    AppState s;
+    check(s.loadDesign(edited.dump()).ok && s.plate.mesh, "regenerate invalid: the design loads its embedded plate");
+    const auto mesh = s.plate.mesh;
+    const uint64_t rev0 = s.plateInputRevision;
+    s.beginPlateEdit();
+    const auto error = s.regenerateColdPlate();
+    check(error && error->kind == cryo::plate::ColdPlateSpecErrorKind::WallTooThin &&
+              !s.hasPendingUserEdit() && !s.commitPlateEdit(),
+          "regenerate invalid: the named error, no mark, no step");
+    check(s.plate.mesh == mesh && s.plateInputRevision == rev0, "regenerate invalid: the plate is unchanged");
+  }
+  {
+    AppState s;
+    s.beginPlateEdit();
+    check(!s.regenerateColdPlate() && !s.hasPendingUserEdit() && !s.commitPlateEdit(),
+          "regenerate: without a block it does nothing");
+  }
+}
+
+// ---- 2A.4 (ruling 35, third item): the void invariant follows the state, and Run agrees -------
+void voidInvariantFollowsState() {
+  AppState s;
+  s.engineReady({});
+  s.createColdPlate(ColdPlatePattern::Parallel);
+  s.plate.discretization = DiscretizationSpec{1, DiscretizationMode::Uniform, std::nullopt};
+  s.plate.voxelSize = 0.0005;
+  s.markPlateInputChanged();
+  check(!s.coldPlateGeneratorStatus().voidRefusal, "invariant: 8 bores at 0.5 mm hold");
+  // A cell-size change alone (no apply): the status refuses and so does Run.
+  s.beginPlateEdit();
+  s.plate.voxelSize = 0.0025;
+  s.markPlateInputChanged();
+  s.commitPlateEdit();
+  const auto coarse = s.coldPlateGeneratorStatus();
+  check(coarse.matchesParameters && coarse.voidRefusal &&
+            coarse.voidRefusal->find("8 enclosed channels") != std::string::npos,
+        "invariant: a cell-size change to 2.5 mm is refused without an edit of the plate");
+  check(!s.beginRunPlate(), "invariant: Run refuses the coarse plate");
+  check(s.plate.result && !s.plate.result->ok && s.plate.result->error == coarse.voidRefusal &&
+            !s.plate.running,
+        "invariant: Run publishes the refusal and starts nothing");
+  // Undo the cell size: the invariant holds again and Run starts.
+  check(s.undoPlateEdit() && s.plate.voxelSize == 0.0005 && !s.coldPlateGeneratorStatus().voidRefusal,
+        "invariant: undo of the cell size clears the refusal");
+  {
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && s.plate.running, "invariant: Run starts on the restored cell size");
+    if (run) s.cancelRunPlate(run->token);
+  }
+  // Redo: plate.result is reset by the restore, but the status (and Run) still refuse.
+  check(s.redoPlateEdit() && s.plate.voxelSize == 0.0025, "invariant: redo restores 2.5 mm");
+  check(s.coldPlateGeneratorStatus().voidRefusal.has_value() && !s.beginRunPlate(),
+        "invariant: after redo the status and Run both refuse");
+  // A plate that does not match its parameters is not held to their count.
+  s.plate.voxelSize = 0.0005;
+  s.markPlateInputChanged();
+  s.setPlateMesh(std::make_shared<const TriangleMesh>(testBox(0, 0, 0, .05, .04, .01)), std::string("box"));
+  check(!s.coldPlateGeneratorStatus().readable && !s.coldPlateGeneratorStatus().voidRefusal,
+        "invariant: no block, no status");
+}
+
 }  // namespace
 
 int main() {
@@ -478,6 +672,9 @@ int main() {
     datumCarryGuard();
     creationAndInvariant();
     clearOnReplaceAndLegacy();
+    detachKeepsPlate();
+    regenerateRebuilds();
+    voidInvariantFollowsState();
   } catch (const std::exception& e) {
     fail("cold_plate_state_test threw", e.what());
   }

@@ -2102,23 +2102,48 @@ static void installGeneratedColdPlate(AppState& st, const cryo::plate::ColdPlate
 // (Serpentine) at the current voxel size, else the failed-result refusal is set. Only a channel
 // solve reads the sealed cavity (the E12β pool exemption's reasoning), so under another wetted
 // mode the generator still rebuilds the mesh and ports and nothing is refused.
-static void checkGeneratedVoids(AppState& st, const cryo::plate::ColdPlateSpec& spec) {
-  const bool uniform = !st.plate.discretization ||
-                       st.plate.discretization->mode == DiscretizationMode::Uniform;
-  if (!uniform || st.plate.wettedMode != WettedMode::InternalChannels || !st.plate.mesh ||
-      !st.plate.channels.inlet || !st.plate.channels.outlet)
-    return;
+//
+// E18 2A.4 (E18 [F] ruling 35, third carried item): the check is a function of the current state
+// (generatedVoidRefusal), not a record kept in plate.result. apply and create still publish its
+// refusal at once, as the spec says, and coldPlateGeneratorStatus() re-derives it for the card
+// and for Run, so undo, redo and a later change of the cell size or method are checked again.
+static std::optional<std::string> generatedVoidRefusal(const PlateLabState& plate,
+                                                       const cryo::plate::ColdPlateSpec& spec) {
+  const bool uniform =
+      !plate.discretization || plate.discretization->mode == DiscretizationMode::Uniform;
+  if (!uniform || plate.wettedMode != WettedMode::InternalChannels || !plate.mesh ||
+      !plate.channels.inlet || !plate.channels.outlet)
+    return std::nullopt;
   const int expected =
       spec.pattern == cryo::plate::ColdPlatePattern::Parallel ? spec.channelCount : 1;
-  if (voidClassificationHolds(*st.plate.mesh, st.plate.voxelSize, *st.plate.channels.inlet,
-                              *st.plate.channels.outlet, expected, false))
-    return;
+  if (voidClassificationHolds(*plate.mesh, plate.voxelSize, *plate.channels.inlet,
+                              *plate.channels.outlet, expected, false))
+    return std::nullopt;
   const std::string cavities = expected == 1 ? std::string("one enclosed channel")
                                              : std::to_string(expected) + " enclosed channels";
-  st.plate.result = voidClassificationRefusal(
-      "The cold plate does not classify exactly " + cavities +
-      " at the current voxel size; the wetted set would be wrong. Reduce the voxel size before "
-      "solving.");
+  return "The cold plate does not classify exactly " + cavities +
+         " at the current voxel size; the wetted set would be wrong. Reduce the voxel size "
+         "before solving.";
+}
+
+static void checkGeneratedVoids(AppState& st, const cryo::plate::ColdPlateSpec& spec) {
+  if (std::optional<std::string> refusal = generatedVoidRefusal(st.plate, spec))
+    st.plate.result = voidClassificationRefusal(std::move(*refusal));
+}
+
+AppState::ColdPlateGeneratorStatus AppState::coldPlateGeneratorStatus() const {
+  ColdPlateGeneratorStatus out;
+  if (!plate.generator || !plate.generator->spec) return out;
+  out.readable = true;
+  if (!plate.mesh || plate.rawImport) return out;
+  const cryo::plate::GeneratedColdPlate generated =
+      cryo::plate::generateColdPlate(*plate.generator->spec);
+  if (!generated.ok() || generated.mesh.positions != plate.mesh->positions) return out;
+  out.matchesParameters = true;
+  // Only the plate the parameters build is held to their channel count: an embedded mesh that
+  // differs (or the sample a design names) is solved as it stands, like any other mesh.
+  out.voidRefusal = generatedVoidRefusal(plate, *plate.generator->spec);
+  return out;
 }
 
 void AppState::createColdPlate(cryo::plate::ColdPlatePattern pattern) {
@@ -2183,6 +2208,68 @@ std::optional<cryo::plate::ColdPlateSpecError> AppState::applyColdPlateGenerator
   installGeneratedColdPlate(*this, spec, std::move(generated), std::move(name), oldFootprint);
   checkGeneratedVoids(*this, spec);
   return std::nullopt;
+}
+
+// Run's side of the invariant (E18 2A.4): a generated plate that fails it is not solved. The
+// refusal is published as the failed result, exactly as apply publishes it, and the caller takes
+// no claim on the engine. Absent generator: nothing is generated or voxelized.
+static bool refuseGeneratedVoidsAtRun(AppState& st) {
+  if (!st.plate.generator) return false;
+  std::optional<std::string> refusal = st.coldPlateGeneratorStatus().voidRefusal;
+  if (!refusal) return false;
+  st.plate.result = voidClassificationRefusal(std::move(*refusal));
+  st.plate.resultPresentationProvenance.reset();
+  return true;
+}
+
+void AppState::detachColdPlateGenerator() {
+  if (!plate.generator) return;
+  markUserEdit("Detach cold plate");
+  // The mesh, its name, the loads and the ports stay as they are: the ports were the derived
+  // bands and are now ordinary authored ports. Nothing the solve reads changes, but the block is
+  // authored plate state, and under the store contract every authored plate write advances the
+  // revision (the history's cheap unchanged-check reads it), so it moves once.
+  plate.generator.reset();
+  plate.generatorNotice.reset();
+  ++plateInputRevision;
+}
+
+std::optional<cryo::plate::ColdPlateSpecError> AppState::regenerateColdPlate() {
+  if (!plate.generator || !plate.generator->spec) return std::nullopt;
+  const cryo::plate::ColdPlateSpec spec = *plate.generator->spec;
+  cryo::plate::GeneratedColdPlate generated = cryo::plate::generateColdPlate(spec);
+  if (!generated.ok()) return generated.error;  // never replaces the plate
+  markUserEdit("Regenerate cold plate");
+  // The plate being replaced is not the one the parameters build, so the carry measures from the
+  // mesh actually there: loads keep their offset from the centre of the plate they were placed
+  // on. Both footprints are read from float meshes (the replaced one and the generated one), so
+  // the shift is their difference and a plate that differs from its parameters only inside its
+  // footprint moves nothing; the carry takes it as an old footprint against the spec's. With no
+  // mesh there is nothing to carry from.
+  std::optional<std::array<double, 2>> oldFootprint;
+  if (plate.meshBounds && !generated.mesh.positions.empty()) {
+    const auto& b = *plate.meshBounds;
+    const auto g = meshBoundsOf(generated.mesh);
+    oldFootprint = std::array<double, 2>{
+        spec.lengthX + ((b[1][0] - b[0][0]) - (g[1][0] - g[0][0])),
+        spec.widthY + ((b[1][1] - b[0][1]) - (g[1][1] - g[0][1]))};
+  }
+  // An import's file name or the sample's sentinel no longer names the plate.
+  const bool keepName = plate.meshName && !plate.rawImport &&
+                        *plate.meshName != cryo::plate::kSampleMeshName;
+  std::string name = keepName ? *plate.meshName : std::string(kColdPlateMeshName);
+  installGeneratedColdPlate(*this, spec, std::move(generated), std::move(name), oldFootprint);
+  checkGeneratedVoids(*this, spec);
+  return std::nullopt;
+}
+
+void AppState::stageSamplePlate() {
+  if (plate.generator && plate.mesh && !plate.rawImport &&
+      plate.meshName == std::optional<std::string>(cryo::plate::kSampleMeshName) &&
+      plate.mesh->positions == cryo::plate::generateSamplePlate().positions)
+    return;  // loadDesign staged the sample the design names; keep the block (ruling 35)
+  setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateSamplePlate()),
+               std::string(cryo::plate::kSampleMeshName));
 }
 
 void AppState::resolveGeometryBinding(const std::string& bodyId) {
@@ -2658,6 +2745,7 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
   if (!input.has_value()) return std::nullopt;
   const auto started = startEngineJob(engineCoordinator, EngineJobKind::Plate);
   if (!started.has_value()) return std::nullopt;
+  if (refuseGeneratedVoidsAtRun(*this)) return std::nullopt;  // E18 2A.4: the claim is not taken
   engineCoordinator = started->coordinator;
   plate.running = true;
   plate.preparing = false;
@@ -3375,6 +3463,7 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
   if (!input.has_value()) return std::nullopt;
   const auto started = startEngineJob(engineCoordinator, EngineJobKind::Plate);
   if (!started.has_value()) return std::nullopt;
+  if (refuseGeneratedVoidsAtRun(*this)) return std::nullopt;  // E18 2A.4: the claim is not taken
   engineCoordinator = started->coordinator;
   plate.running = true;
   plate.progress = PlateProgress{std::nullopt, "starting"};
@@ -3697,10 +3786,14 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // one exception is a design whose meshName is the procedural sample's sentinel: lowerDesign
   // takes the sample branch before the generator branch (spec 2A places it there), so the app
   // follows the same precedence and the sample is the plate both solve (only a hand-edited file
-  // can carry both; the block is still adopted and written back, with a notice).
+  // can carry both). E18 [F] ruling 35 (2A.4): one rule for every path. The app stages the sample
+  // itself, so a mesh left from the session is never kept; the block is adopted and written back
+  // on save; the notice says the sample is used; and the shell's sample staging
+  // (stageSamplePlate) leaves that plate and its block alone.
   const bool sampleSentinel = !embedded && df->plate().meshName.has_value() &&
                               *df->plate().meshName == cryo::plate::kSampleMeshName;
   const bool plateFromGenerator = generatorParse.has_value() && !embedded && !sampleSentinel;
+  const bool plateIsNamedSample = generatorParse.has_value() && !embedded && sampleSentinel;
 
   // Ambient (v2.1+): finite plausible values or keep the current setting.
   double newT = ambient.T;
@@ -3773,7 +3866,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plate.generatorNotice = std::nullopt;
   plate.geometryUnresolvedBindings.clear();
   plate.geometryImportNotice.clear();
-  if (!embedded && !plateFromGenerator && plate.mesh) {
+  if (!embedded && !plateFromGenerator && !plateIsNamedSample && plate.mesh) {
     // A legacy document has no geometry evidence, even when its filename matches.
     for (auto& body : plate.sourceBodies) if (body.component) {
       plate.geometryUnresolvedBindings.push_back({body.id, "legacy-unverified", "Legacy component mapping needs confirmation against the current geometry."});
@@ -3821,8 +3914,20 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
                                 "embedded plate is used; Regenerate rebuilds it from the parameters.";
       }
     } else if (sampleSentinel) {
-      // The sample sentinel wins, as in lowerDesign: the mesh follows the ordinary meshName hint
-      // (the shell stages the sample), and the parameters are kept for Regenerate.
+      // The sample sentinel wins, as in lowerDesign: the sample is the plate (direct geometry,
+      // so a saved component tag has nothing to bind to), never the session's mesh, and the
+      // parameters are kept for Regenerate. meshName is the sentinel, so no re-import hint.
+      plate.rawImport.reset();
+      plate.bodies.clear();
+      plate.geometryComponentNames.clear();
+      plate.mesh = std::make_shared<const TriangleMesh>(cryo::plate::generateSamplePlate());
+      plate.meshName = std::string(cryo::plate::kSampleMeshName);
+      plate.meshTriangles = static_cast<int>(plate.mesh->positions.size() / 9);
+      plate.meshBounds = meshBoundsOf(*plate.mesh);
+      for (auto& body : plate.sourceBodies) if (body.component) {
+        plate.geometryUnresolvedBindings.push_back({body.id, "direct-mesh-component", "Saved direct geometry has no imported component mapping. Review this source body."});
+        body.component.reset();
+      }
       plate.generatorNotice = "The design names the procedural sample plate and embeds no plate "
                               "geometry, so the sample plate is used, not its cold plate "
                               "parameters; Regenerate rebuilds the plate from the parameters.";

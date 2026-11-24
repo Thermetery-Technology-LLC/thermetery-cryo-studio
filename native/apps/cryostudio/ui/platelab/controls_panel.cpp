@@ -182,7 +182,8 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
   // regardless of channels.enabled — so the card shows just that, always visible,
   // instead of the enable-gated march UI. Mirrors ChannelsCard.tsx.
   const ChannelsCardPresentation presentation =
-      channelsCardPresentation(st.plate.wettedMode, channels, hasMesh, hasCycle);
+      channelsCardPresentation(st.plate.wettedMode, channels, hasMesh, hasCycle,
+                               /*generatorActive=*/st.plate.generator.has_value());  // E18 2A.4
   const bool isFlooded = presentation.isFlooded;
   const bool isBath = presentation.isBath;
   const bool enabledAtFrameStart = channels.enabled;
