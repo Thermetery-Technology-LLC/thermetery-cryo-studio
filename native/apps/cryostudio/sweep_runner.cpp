@@ -172,19 +172,15 @@ std::vector<double> sweepPointValues(double from, double to, int points) {
 // ---- plate ------------------------------------------------------------------------------------
 
 std::optional<PlateSweepBase> plateSweepBase(const AppState& app) {
-  std::optional<cryo::PlateSimInput> input = app.plateInput();
-  if (!input.has_value()) return std::nullopt;
+  // Spec 2E: the snapshot is plateRunInputs(), the request fields beginRunPlate submits (E18
+  // 2E.2), so the coolantFluid rule exists only in AppState.
+  std::optional<cryo::app::PlateRunInputs> run = app.plateRunInputs();
+  if (!run.has_value()) return std::nullopt;
   PlateSweepBase base;
-  // beginRunPlate's coolantFluid rule: the authored coolant rides a single-phase channels run
-  // only. Until spec 2E's const AppState::plateRunInputs() (step 2E.2) exists, this is the one
-  // copy of that rule outside AppState; the sweep_runner test compares it with beginRunPlate.
-  if (input->channels.has_value() &&
-      input->channels->phase.value_or(cryo::ChannelPhase::TwoPhase) ==
-          cryo::ChannelPhase::SinglePhase) {
-    base.coolantFluid = app.plate.channels.fluid;
-  }
-  base.baseTotalPower = cryo::app::totalPlatePower(input->load.sources, input->sourceBodies);
-  base.input = std::move(*input);
+  base.coolantFluid = std::move(run->coolantFluid);
+  base.baseTotalPower =
+      cryo::app::totalPlatePower(run->input.load.sources, run->input.sourceBodies);
+  base.input = std::move(run->input);
   return base;
 }
 

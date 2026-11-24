@@ -54,9 +54,12 @@ std::vector<std::pair<std::string, std::string>> stampLines(const ExportStamp& s
 /// Cycle results carry no version: the exporting build's CYCLE_ENGINE_VERSION.
 std::string engineStamp(const cryo::SystemResult& result);
 /// No provenance (E0): NATIVE_ENGINE_VERSION. Otherwise provenance.engineVersion, then
-/// ";tec=", ";ihs=", ";coupled=" for each optional version present, then ";adaptive=" with the
-/// adaptive field's algorithmVersion. Every optional ResultProvenance version is named here; a
-/// new one fails export_stamp_test's member-count pin until it is.
+/// ";tec=", ";ihs=", ";coupled=", ";channels=" for each optional version present, then
+/// ";adaptive=" with the adaptive field's algorithmVersion. Every optional ResultProvenance version
+/// is named here; a new one fails export_stamp_test's member-count pin until it is.
+/// channelsEngineVersion (E18 spec 2D) is present only when Adaptive single-phase channels ran, so
+/// such a stamp reads <algorithmVersion>;channels=<E7_SP_ENGINE_VERSION>;adaptive=<algorithmVersion>
+/// and every other stamp is unchanged.
 std::string engineStamp(const cryo::PlateSimResult& result);
 /// A transient march ([F] ruling 19): the plate rule applied to the transient's own provenance,
 /// so the export names the transient engine that ran (E9_ENGINE_VERSION, or
@@ -71,6 +74,20 @@ std::string engineStamp(const cryo::PlateLoopResult& loop, const cryo::PlateSimR
 /// Every engine version constant this build defines, without duplicates. Each ';'-separated
 /// component of an engineStamp(), with any "key=" prefix stripped, is one of these.
 std::vector<std::string> knownEngineVersions();
+
+/// inputs_current of a plate or cycle export (E18 2E.2, D-E17-8): true exactly when the result's
+/// admission fingerprint and the current-state fingerprint are both present and equal. The
+/// caller passes WindowAsyncController::publishedFingerprint(owner) for the exported result
+/// (plate.result, a retained plate.lastCompletedResult, or cycleResult) and
+/// currentPlateFingerprint / currentCycleFingerprint (run_fingerprint) computed at export time.
+/// An undo back to the run's inputs therefore reads true again, and a retained
+/// lastCompletedResult compares the same way. Loop and loop-station exports keep the revision
+/// rule (plateLoopResultCurrent()) and transient exports the QW-3 stale expression: there is no
+/// loop or transient current-state hash.
+/// It does not read result.ok: the caller stamps only ok results (spec 1C disables the export of
+/// an ok=false result), as the revision rules it replaces required ok.
+bool fingerprintInputsCurrent(const std::optional<std::string>& resultFingerprint,
+                              const std::optional<std::string>& currentFingerprint);
 
 /// The mesh stamp of a plate result (numbers are %.6g):
 ///   uniform nx=<nx> ny=<ny> nz=<nz> dx_mm=<v> solid_cells=<count of solid == 1>

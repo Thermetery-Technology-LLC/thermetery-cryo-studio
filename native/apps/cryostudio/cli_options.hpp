@@ -14,6 +14,16 @@
 
 namespace cryostudio {
 
+/// E18 2E.7: the operand of --sweep FIELD,FROM,TO,N, checked for shape only. The field name, the
+/// point count range and the value domain are checked by the sweep command (sweep_cli.cpp)
+/// against sweep_runner's rules, before any solve.
+struct SweepOption {
+  std::string field;  ///< sweep_runner's sweepFieldName, e.g. heatLoad, condenserInletT.
+  double from{0};     ///< SI, finite.
+  double to{0};       ///< SI, finite.
+  int points{0};      ///< N, a non-negative integer.
+};
+
 struct Options {
   std::string parseError;     ///< Invalid strict option; main reports it and exits 2.
   int cpuThreads{0};          ///< --cpu-threads 0..256; 0 selects automatic CPU solver width.
@@ -84,8 +94,17 @@ struct Options {
   std::string exportDir;
   /// --export-time <YYYY-MM-DDTHH:MM:SSZ> (E17 1C.3): the exact 20-character UTC instant written
   /// verbatim as exported_utc, so two runs give the same bytes. Empty when absent (the run
-  /// command then reads the wall clock). Requires --export-dir.
+  /// command then reads the wall clock). Requires --export-dir, or --sweep (E18 2E.7), where it
+  /// is written as exported_utc and created_utc of the sweep CSV.
   std::string exportTime;
+  /// E18 2E.7: --sweep FIELD,FROM,TO,N — the headless one-input sweep of an --open design.
+  /// Absent when the flag is absent.
+  std::optional<SweepOption> sweep;
+  /// --sweep-node <node id>: the Builder node a cycle sweep field edits. Requires --sweep.
+  std::string sweepNode;
+  /// --dump-sweep-csv <out.csv>: where the sweep writes its SI CSV. Requires --sweep, which
+  /// requires it.
+  std::string dumpSweepCsv;
 };
 
 /// Parse the native shell's flags. Unknown flags and flags missing their operands remain ignored
@@ -97,6 +116,14 @@ struct Options {
 /// calendar check), and both need one of --run-plate, --run-plate-loop or --run-cycle on the
 /// line, --export-time also --export-dir (parseError otherwise). An invalid --plate-backend
 /// exits 2, matching the historical command-line behavior.
+///
+/// E18 2E.7: --sweep, --sweep-node and --dump-sweep-csv are strict. --sweep needs an operand of
+/// the shape FIELD,FROM,TO,N (a non-empty field, two finite reals, a non-negative integer),
+/// --open and --dump-sweep-csv; --sweep-node and --dump-sweep-csv need --sweep. A sweep line may
+/// carry the plate-source modifiers (--plate-use-sample, --import-stl, --accept-legacy-bindings,
+/// --plate-backend, --cpu-threads) and --export-time; any flag that selects or extends another
+/// run (--run-plate, --run-cycle, --export-dir, ...) is refused with a parseError that names it.
+/// With --sweep, --export-time no longer needs --export-dir.
 Options parseArgs(int argc, char** argv);
 #ifdef _WIN32
 /// Read only --state-dir's operand from the wide argv supplied by the process entry point.

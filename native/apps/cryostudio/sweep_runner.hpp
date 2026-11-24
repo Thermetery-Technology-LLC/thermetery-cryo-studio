@@ -95,8 +95,8 @@ struct PlateSweepBase {
   double baseTotalPower{0};  ///< W, rects plus source bodies of `input` (heatLoad's base).
 };
 
-/// The snapshot: app.plateInput() and the coolantFluid rule of beginRunPlate (the authored
-/// coolant on a single-phase channels run only). nullopt when there is no plate input.
+/// The snapshot: the input and coolantFluid of app.plateRunInputs(), the fields beginRunPlate
+/// submits. nullopt when there is no plate input.
 std::optional<PlateSweepBase> plateSweepBase(const cryo::app::AppState& app);
 
 /// Why `field` cannot be swept on this plate design, or nullopt.

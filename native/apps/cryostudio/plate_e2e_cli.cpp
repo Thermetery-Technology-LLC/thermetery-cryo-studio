@@ -95,8 +95,8 @@ bool writeExportFile(const std::string& dir, const std::string& fileName,
 }
 
 /// The three plate tables and temperature_field.vtk of one ok result. `stamp` is the run's stamp
-/// (the table id is added by each CSV builder; the VTK reads its input_hash only). The one VTK
-/// writer is temperatureFieldVtk (export_field_vtk.hpp).
+/// (the table id is added by each CSV builder; the VTK reads its input hash and inputs_current).
+/// The one VTK writer is temperatureFieldVtk (export_field_vtk.hpp).
 bool exportPlateTables(const std::string& dir, const cryo::PlateSimResult& result,
                        const cryo::app::PlateResultPresentationProvenance* provenance,
                        const ExportStamp& stamp) {

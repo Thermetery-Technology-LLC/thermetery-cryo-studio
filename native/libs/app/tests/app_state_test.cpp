@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -51,6 +52,7 @@
 #include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS — pins the D-V4-2 reader saturation
 #include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
 #include "golden.hpp"
+#include "json_adapters.hpp"  // cryo_core src: to_json for the run-input field compare (E18 2E.2)
 
 namespace fs = std::filesystem;
 using namespace cryo;
@@ -3505,6 +3507,324 @@ void beginRunPlateCoupledRouting() {
   }
 }
 
+// ---- E18 2E.2, spec 2E acceptance test 3: const run inputs equal the request -----------------
+// plateRunInputs() and cycleRunInputs() are const accessors over exactly what beginRunPlate and
+// beginRunCycle submit (the requests are built from them). On a flooded From-cycle state with a
+// solved cycle, on a single-phase channels state with a non-default coolant, and on demo1, the
+// accessor's output matches the request field by field, and the accessor calls leave
+// plate.running, engineCoordinator.active, compileErrors and both revisions unchanged.
+
+std::string jsonDump(const nlohmann::json& j) { return j.dump(); }
+
+/// Every PlateSimInput field compared on its own, down to every nested member: doubles bit for
+/// bit, structs through their cryo_core JSON adapters where one exists (DiscretizationSpec,
+/// PlateMaterial, LoadMap, ChannelFlowSpec, IhsBlockSpec, PortRegion), the rest member by member
+/// (FloodedPoolSpec with its chargeInverse and jet, BathSpec, SolveForSpec, SourceBodySpec with
+/// its regions, InterfaceSpec, warmStart->T element by element, sourceBodyComponents).
+void expectSameRunInput(const PlateSimInput& a, const PlateSimInput& b, const std::string& what) {
+  const auto same = [&](bool equal, const char* field) {
+    check(equal, what + ": input." + field + " matches the request");
+  };
+  const auto optDouble = [](const std::optional<double>& x, const std::optional<double>& y) {
+    return x.has_value() == y.has_value() && (!x.has_value() || std::memcmp(&*x, &*y, sizeof(double)) == 0);
+  };
+  const auto bits = [](double x, double y) { return std::memcmp(&x, &y, sizeof(double)) == 0; };
+  same(a.discretization.has_value() == b.discretization.has_value() &&
+           (!a.discretization || jsonDump(*a.discretization) == jsonDump(*b.discretization)),
+       "discretization");
+  same(a.mesh.positions == b.mesh.positions, "mesh.positions");
+  same(bits(a.voxelSize, b.voxelSize), "voxelSize");
+  same(jsonDump(a.material) == jsonDump(b.material), "material");
+  same(bits(a.hCoolant, b.hCoolant), "hCoolant");
+  same(bits(a.Tcoolant, b.Tcoolant), "Tcoolant");
+  same(a.wettedMode == b.wettedMode, "wettedMode");
+  same(optDouble(a.floodLevel, b.floodLevel), "floodLevel");
+  same(optDouble(a.floodVaporH, b.floodVaporH), "floodVaporH");
+  same(a.flooded.has_value() == b.flooded.has_value(), "flooded presence");
+  if (a.flooded && b.flooded) {
+    same(a.flooded->refrigerant == b.flooded->refrigerant, "flooded.refrigerant");
+    same(bits(a.flooded->pressure, b.flooded->pressure), "flooded.pressure");
+    same(a.flooded->chargeInverse.has_value() == b.flooded->chargeInverse.has_value(),
+         "flooded.chargeInverse presence");
+    if (a.flooded->chargeInverse && b.flooded->chargeInverse) {
+      same(bits(a.flooded->chargeInverse->commandedKg, b.flooded->chargeInverse->commandedKg) &&
+               bits(a.flooded->chargeInverse->externalInventoryKg,
+                    b.flooded->chargeInverse->externalInventoryKg) &&
+               bits(a.flooded->chargeInverse->mdotTotal, b.flooded->chargeInverse->mdotTotal),
+           "flooded.chargeInverse");
+    }
+    same(a.flooded->jet.has_value() == b.flooded->jet.has_value(), "flooded.jet presence");
+    if (a.flooded->jet && b.flooded->jet) {
+      const FloodedJetSpec& ja = *a.flooded->jet;
+      const FloodedJetSpec& jb = *b.flooded->jet;
+      same(ja.jets == jb.jets && bits(ja.nozzleDiameter, jb.nozzleDiameter) &&
+               optDouble(ja.nozzleVelocity, jb.nozzleVelocity) &&
+               optDouble(ja.volumetricFlow, jb.volumetricFlow) && ja.fromCycle == jb.fromCycle &&
+               optDouble(ja.circulationRatio, jb.circulationRatio) && bits(ja.pitch, jb.pitch) &&
+               bits(ja.standoff, jb.standoff) && bits(ja.target.x, jb.target.x) &&
+               bits(ja.target.y, jb.target.y) && bits(ja.target.w, jb.target.w) &&
+               bits(ja.target.d, jb.target.d) && optDouble(ja.chfMultiplier, jb.chfMultiplier),
+           "flooded.jet");
+    }
+  }
+  same(jsonDump(a.load) == jsonDump(b.load), "load");
+  same(optDouble(a.hAmbient, b.hAmbient), "hAmbient");
+  same(optDouble(a.Tambient, b.Tambient), "Tambient");
+  same(a.maxIterations == b.maxIterations, "maxIterations");
+  same(optDouble(a.tolerance, b.tolerance), "tolerance");
+  same(a.maxTotalCells == b.maxTotalCells, "maxTotalCells");
+  same(a.maxSolidCells == b.maxSolidCells, "maxSolidCells");
+  same(a.channels.has_value() == b.channels.has_value() &&
+           (!a.channels || jsonDump(*a.channels) == jsonDump(*b.channels)),
+       "channels");
+  same(a.bath.has_value() == b.bath.has_value(), "bath presence");
+  if (a.bath && b.bath) {
+    same(a.bath->family == b.bath->family && a.bath->fluid == b.bath->fluid &&
+             a.bath->loop == b.bath->loop && optDouble(a.bath->pressure, b.bath->pressure) &&
+             optDouble(a.bath->bathTemp, b.bath->bathTemp) &&
+             optDouble(a.bath->poured.volumeM3, b.bath->poured.volumeM3) &&
+             optDouble(a.bath->poured.massKg, b.bath->poured.massKg) &&
+             jsonDump(a.bath->seal) == jsonDump(b.bath->seal),
+         "bath");
+  }
+  same(a.solveFor.has_value() == b.solveFor.has_value() &&
+           (!a.solveFor || (a.solveFor->label == b.solveFor->label &&
+                            bits(a.solveFor->maxJunctionTemp, b.solveFor->maxJunctionTemp))),
+       "solveFor");
+  same(a.ihsBlock.has_value() == b.ihsBlock.has_value() &&
+           (!a.ihsBlock || jsonDump(*a.ihsBlock) == jsonDump(*b.ihsBlock)),
+       "ihsBlock");
+  bool bodies = a.sourceBodies.size() == b.sourceBodies.size();
+  for (std::size_t i = 0; bodies && i < a.sourceBodies.size(); ++i) {
+    const SourceBodySpec& ba = a.sourceBodies[i];
+    const SourceBodySpec& bb = b.sourceBodies[i];
+    bodies = ba.id == bb.id && bits(ba.x, bb.x) && bits(ba.y, bb.y) && bits(ba.w, bb.w) &&
+             bits(ba.d, bb.d) && bits(ba.h, bb.h) && bits(ba.power, bb.power) &&
+             ba.material.has_value() == bb.material.has_value() &&
+             (!ba.material || jsonDump(*ba.material) == jsonDump(*bb.material)) &&
+             ba.component == bb.component && ba.regions.size() == bb.regions.size();
+    for (std::size_t r = 0; bodies && r < ba.regions.size(); ++r) {
+      const HeatRegionSpec& ra = ba.regions[r];
+      const HeatRegionSpec& rb = bb.regions[r];
+      bodies = ra.id == rb.id && bits(ra.x, rb.x) && bits(ra.y, rb.y) && bits(ra.z, rb.z) &&
+               bits(ra.w, rb.w) && bits(ra.d, rb.d) && bits(ra.h, rb.h) &&
+               bits(ra.power, rb.power);
+    }
+  }
+  same(bodies, "sourceBodies");
+  bool interfaces = a.interfaces.size() == b.interfaces.size();
+  for (std::size_t i = 0; interfaces && i < a.interfaces.size(); ++i) {
+    interfaces = a.interfaces[i].a == b.interfaces[i].a && a.interfaces[i].b == b.interfaces[i].b &&
+                 bits(a.interfaces[i].resistance, b.interfaces[i].resistance) &&
+                 optDouble(a.interfaces[i].timThicknessMm, b.interfaces[i].timThicknessMm) &&
+                 optDouble(a.interfaces[i].timK, b.interfaces[i].timK);
+  }
+  same(interfaces, "interfaces");
+  same(a.warmStart.has_value() == b.warmStart.has_value(), "warmStart presence");
+  if (a.warmStart && b.warmStart) {
+    bool field = a.warmStart->T.size() == b.warmStart->T.size();
+    for (std::size_t i = 0; field && i < a.warmStart->T.size(); ++i) {
+      field = bits(a.warmStart->T[i], b.warmStart->T[i]);
+    }
+    same(field, "warmStart.T");
+  }
+  bool components = a.sourceBodyComponents.size() == b.sourceBodyComponents.size();
+  for (std::size_t i = 0; components && i < a.sourceBodyComponents.size(); ++i) {
+    components = a.sourceBodyComponents[i].has_value() == b.sourceBodyComponents[i].has_value() &&
+                 (!a.sourceBodyComponents[i] ||
+                  a.sourceBodyComponents[i]->positions == b.sourceBodyComponents[i]->positions);
+  }
+  same(components, "sourceBodyComponents");
+}
+
+std::string specDumpOrAbsent(const std::optional<SystemSpec>& spec) {
+  return spec.has_value() ? nlohmann::json(*spec).dump() : std::string("absent");
+}
+
+struct RunSideEffects {
+  bool running;
+  bool active;
+  std::vector<std::string> compileErrors;
+  uint64_t cycleRevision;
+  uint64_t plateRevision;
+};
+
+RunSideEffects sideEffectsOf(const AppState& s) {
+  return RunSideEffects{s.plate.running, s.engineCoordinator.active.has_value(), s.compileErrors,
+                        s.cycleInputRevision, s.plateInputRevision};
+}
+
+void expectNoSideEffects(const RunSideEffects& before, const AppState& s, const std::string& what) {
+  check(s.plate.running == before.running, what + ": plate.running unchanged");
+  check(s.engineCoordinator.active.has_value() == before.active,
+        what + ": engineCoordinator.active unchanged");
+  check(s.compileErrors == before.compileErrors, what + ": compileErrors unchanged");
+  check(s.cycleInputRevision == before.cycleRevision &&
+            s.plateInputRevision == before.plateRevision,
+        what + ": both revisions unchanged");
+}
+
+/// plateRunInputs() then beginRunPlate(): the accessor is side-effect free and every request
+/// field equals the accessor's.
+void expectPlateRunInputsEqualRequest(AppState& s, const std::string& what) {
+  const RunSideEffects before = sideEffectsOf(s);
+  const std::optional<PlateRunInputs> run = s.plateRunInputs();
+  const std::optional<PlateRunInputs> again = s.plateRunInputs();
+  expectNoSideEffects(before, s, what + " (plateRunInputs)");
+  check(before.active == false && before.running == false, what + ": nothing runs before");
+  check(run.has_value() && again.has_value(), what + ": plateRunInputs returns the run's inputs");
+  const std::optional<PlateRunRequest> req = s.beginRunPlate();
+  check(req.has_value(), what + ": beginRunPlate admits the run");
+  check(s.plate.running && s.engineCoordinator.active.has_value(),
+        what + ": beginRunPlate (not the accessor) claims and sets running");
+  if (!run.has_value() || !req.has_value()) return;
+  expectSameRunInput(run->input, req->input, what);
+  check(run->coolantFluid == req->coolantFluid, what + ": coolantFluid matches the request");
+  check(specDumpOrAbsent(run->coupledCycleSpec) == specDumpOrAbsent(req->coupledCycleSpec),
+        what + ": coupledCycleSpec matches the request (ambient included)");
+  check(run->commandedChargeKg == req->commandedChargeKg,
+        what + ": commandedChargeKg matches the request");
+  check(specDumpOrAbsent(again->coupledCycleSpec) == specDumpOrAbsent(run->coupledCycleSpec) &&
+            again->coolantFluid == run->coolantFluid,
+        what + ": a second accessor call returns the same fields");
+}
+
+void loadE2E2Fixture(AppState& s, const fs::path& designsDir, const std::string& name) {
+  std::ifstream in(designsDir / name, std::ios::binary);
+  std::stringstream text;
+  text << in.rdbuf();
+  const AppState::LoadResult loaded = s.loadDesign(text.str());
+  check(loaded.ok, "2E.2 fixture loads: " + name, loaded.error);
+  if (s.plate.expectedMeshName.has_value() &&
+      *s.plate.expectedMeshName == cryo::plate::kSampleMeshName) {
+    s.setPlateMesh(std::make_shared<TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  }
+  s.engineReady({});
+}
+
+void constRunInputsEqualTheRequest(const fs::path& designsDir) {
+  // (a) A flooded From-cycle pool with a solved cycle: the coupled routing attaches the compiled
+  // spec (ambient included) and the commanded charge.
+  {
+    const DemoDesign* demo = findDemo("r290-chiller-1kw");
+    check(demo != nullptr, "2E.2: r290-chiller-1kw demo present");
+    if (demo != nullptr) {
+      AppState s;
+      auto mesh = std::make_shared<TriangleMesh>(cryo::plate::generateSamplePlate());
+      s.setPlateMesh(mesh, std::string(cryo::plate::kSampleMeshName));
+      std::vector<PartNode> nodes = demo->nodes;
+      for (PartNode& n : nodes) {
+        if (n.id == "demo1-comp") std::get<CompressorData>(n.data).refrigerantCharge = 450.0;
+      }
+      s.setGraph(nodes, demo->edges);
+      s.plate.wettedMode = WettedMode::FloodedPool;
+      s.plate.channels.source = ChannelsSource::FromCycle;
+      s.plate.tcoolantMode = TcoolantMode::FromCycle;
+      auto res = std::make_shared<SystemResult>();
+      res->ok = true;
+      LoopResult loop;
+      loop.loopId = "demo1-comp";
+      loop.refrigerant = "R290";
+      loop.Pe = 2.8e5;
+      loop.Te = 263.15;
+      res->loops.push_back(loop);
+      s.cycleResult = res;
+      s.setAmbient(301.5, 0.4);
+      s.markPlateInputChanged();
+      s.engineReady({});
+      const std::optional<PlateRunInputs> run = s.plateRunInputs();
+      check(run && run->input.flooded.has_value() && run->coupledCycleSpec.has_value() &&
+                run->commandedChargeKg == std::optional<double>(0.45) &&
+                !run->coolantFluid.has_value(),
+            "2E.2 (a): the flooded From-cycle inputs carry the coupled spec and the charge");
+      check(run && run->coupledCycleSpec && run->coupledCycleSpec->ambient.has_value() &&
+                run->coupledCycleSpec->ambient->T == 301.5,
+            "2E.2 (a): the coupled spec carries the ambient");
+      expectPlateRunInputsEqualRequest(s, "2E.2 (a) flooded From-cycle");
+    }
+  }
+  // (b) Single-phase channels on a non-default coolant (E1 fixture switched to single phase).
+  {
+    AppState s;
+    loadE2E2Fixture(s, designsDir, "plate-e1-sample-r134a.design.json");
+    s.plate.channels.phase = ChannelPhase::SinglePhase;
+    s.plate.channels.inletTemperature = 300;
+    cryo::CoolantFluidSpec meg;
+    meg.kind = cryo::CoolantFluidKind::Incomp;
+    meg.name = "MEG";
+    meg.massFraction = 0.3;
+    s.plate.channels.fluid = meg;
+    s.markPlateInputChanged();
+    const std::optional<PlateRunInputs> run = s.plateRunInputs();
+    check(run && run->input.channels.has_value() &&
+              run->coolantFluid == std::optional<cryo::CoolantFluidSpec>(meg) &&
+              !run->coupledCycleSpec.has_value(),
+          "2E.2 (b): single-phase channels carry the authored coolant");
+    expectPlateRunInputsEqualRequest(s, "2E.2 (b) single-phase MEG");
+  }
+  // (b') The same coolant on a two-phase run never reaches the prep.
+  {
+    AppState s;
+    loadE2E2Fixture(s, designsDir, "plate-e1-sample-r134a.design.json");
+    cryo::CoolantFluidSpec meg;
+    meg.kind = cryo::CoolantFluidKind::Incomp;
+    meg.name = "MEG";
+    meg.massFraction = 0.3;
+    s.plate.channels.fluid = meg;
+    s.markPlateInputChanged();
+    const std::optional<PlateRunInputs> run = s.plateRunInputs();
+    check(run && !run->coolantFluid.has_value(),
+          "2E.2 (b'): a two-phase run carries no coolantFluid");
+    expectPlateRunInputsEqualRequest(s, "2E.2 (b') two-phase");
+  }
+  // No plate input: the accessor is nullopt exactly when plateInput() is.
+  {
+    AppState s;
+    s.engineReady({});
+    check(!s.plateRunInputs().has_value() && !s.plateInput().has_value(),
+          "2E.2: no mesh gives no run inputs");
+  }
+  // (c) demo1: cycleRunInputs() then beginRunCycle().
+  {
+    AppState s;
+    loadE2E2Fixture(s, designsDir, "demo1-r290-chiller.json");
+    s.setAmbient(296.0, 0.55);
+    s.compileErrors = {"sentinel"};
+    const RunSideEffects before = sideEffectsOf(s);
+    const CompileOutput out = s.cycleRunInputs();
+    expectNoSideEffects(before, s, "2E.2 (c) cycleRunInputs");
+    check(out.spec.has_value() && out.errors.empty(), "2E.2 (c): demo1 compiles");
+    check(out.spec && out.spec->ambient.has_value() && out.spec->ambient->T == 296.0 &&
+              out.spec->ambient->relHumidity == std::optional<double>(0.55),
+          "2E.2 (c): cycleRunInputs attaches the ambient");
+    const std::optional<CycleRunRequest> req = s.beginRunCycle();
+    check(req.has_value(), "2E.2 (c): beginRunCycle admits the run");
+    check(req && out.spec && nlohmann::json(req->spec).dump() == nlohmann::json(*out.spec).dump(),
+          "2E.2 (c): the cycle spec matches the request, ambient included");
+    check(s.compileErrors == out.errors, "2E.2 (c): beginRunCycle still writes compileErrors");
+  }
+  // (c') A graph that does not compile: the accessor reports the errors without writing them;
+  // beginRunCycle writes the same errors and admits nothing.
+  {
+    AppState s;
+    s.engineReady({});
+    const DemoDesign* demo = findDemo("r290-chiller-1kw");
+    if (demo != nullptr) {
+      std::vector<PartNode> nodes = demo->nodes;
+      nodes.pop_back();
+      s.setGraph(nodes, {});
+    }
+    s.compileErrors.clear();
+    const CompileOutput out = s.cycleRunInputs();
+    check(!out.spec.has_value() && !out.errors.empty() && s.compileErrors.empty(),
+          "2E.2 (c'): cycleRunInputs reports compile errors without writing compileErrors");
+    check(!s.beginRunCycle().has_value() && s.compileErrors == out.errors &&
+              !s.engineCoordinator.active.has_value(),
+          "2E.2 (c'): beginRunCycle writes the same errors and claims nothing");
+  }
+}
+
 // ---- N8/W1: workshop section coupling (loadDesign reify + serializeDesign patch guard) ------
 void workshopSectionCoupling(const fs::path& designsDir) {
   using ojson = nlohmann::ordered_json;
@@ -4601,6 +4921,257 @@ void secondaryLoopFromCycleBlockerAndRequest() {
     check(set.has_value() && !set->cycleSpec.has_value(),
           "request: a setpoint sink carries NO cycleSpec (absent ⇒ the shipped path)");
     if (set.has_value()) s.failRunPlateLoop(set->token, "test");
+  }
+}
+
+// E18 2F.1 (spec 2F, acceptance test 1, "Issues equal the run gate"): every row runs on a meshed
+// uniform-h plate (channels off), and loopRunBlocker() is the first secondaryLoopIssues() entry,
+// whose section and text are pinned (the pre-existing strings byte for byte). Each parser-
+// invariant row is then saved and reloaded: the parser drops the whole `lines` object for it, and
+// every other row's `lines` survives unchanged, so the issue list flags exactly the values a save
+// would lose (the Loop card refuses to commit a flagged value; 2F.2).
+PlateLoopUI secondarySetpointLoopUi() {
+  PlateLoopUI ui = manualLoopUi(1, 1);
+  ui.phaseManual = LoopPhase::SinglePhase;
+  ui.fluidManual = "Water";
+  SinkSpec sink;
+  sink.kind = SinkKind::Setpoint;
+  sink.supplyT = 263.15;
+  ui.sink = sink;
+  PumpSpec pump;
+  pump.kind = PumpKind::FixedFlow;
+  pump.mdot = 0.3;
+  ui.pump = pump;
+  SecondaryLinesSpec lines;
+  lines.supply = SecondaryLineSpec{};
+  lines.supply->line.length = 6.0;
+  lines.supply->line.innerDiameter = 0.019;
+  lines.supply->line.bendCount = 4.0;
+  lines.ret = SecondaryLineSpec{};
+  lines.ret->line.length = 6.0;
+  lines.ret->line.innerDiameter = 0.019;
+  lines.ret->uaAmbient = 1.5;
+  lines.ret->tAmbient = 298.15;
+  ui.lines = lines;
+  return ui;
+}
+
+void secondaryLoopIssuesEqualRunGate() {
+  struct Row {
+    const char* name;
+    void (*edit)(AppState&);
+    LoopSection section;
+    const char* text;
+    bool invariant;  ///< a parser-invariant row: the reload drops `lines`
+  };
+  const Row rows[] = {
+      {"both mdot and volumeFlow",
+       [](AppState& s) { s.plate.loop->pump->volumeFlow = 3.3333333333333333e-4; },
+       LoopSection::Pump, "a pump takes mdot or volumeFlow, not both", false},
+      {"curve a0 <= 0",
+       [](AppState& s) {
+         s.plate.loop->pump->kind = PumpKind::Curve;
+         s.plate.loop->pump->a0 = 0.0;
+         s.plate.loop->pump->a2 = -187500.0;
+       },
+       LoopSection::Pump, "pump curve needs a positive shutoff head a0", false},
+      {"curve a1 > 0",
+       [](AppState& s) {
+         s.plate.loop->pump->kind = PumpKind::Curve;
+         s.plate.loop->pump->a0 = 135000.0;
+         s.plate.loop->pump->a1 = 1.0;
+       },
+       LoopSection::Pump, "pump curve must be non-increasing (a1 <= 0, a2 <= 0)", false},
+      {"heatToFluid on fixed flow",
+       [](AppState& s) { s.plate.loop->pump->heatToFluid = true; }, LoopSection::Pump,
+       "pump heat to the fluid needs the pump curve — clear heatToFluid", false},
+      {"efficiency 1.2", [](AppState& s) { s.plate.loop->pump->efficiency = 1.2; },
+       LoopSection::Pump, "pump efficiency must lie in (0, 1]", false},
+      {"UA sink without Tsat",
+       [](AppState& s) {
+         s.plate.loop->sink->kind = SinkKind::EvaporatorUA;
+         s.plate.loop->sink->UA = 1200.0;
+       },
+       LoopSection::Chiller,
+       "evaporator-UA sink needs a conductance (UA, W/K) and a saturation temperature (Tsat, K)",
+       false},
+      {"fromCycle sink without a cycle",
+       [](AppState& s) {
+         seedChillerGraph(s, true);
+         s.plate.loop->sink->kind = SinkKind::FromCycle;
+       },
+       LoopSection::Chiller,
+       "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick the "
+       "setpoint or evaporator-UA sink)",
+       false},
+      {"fromCycle sink on a graph that does not compile",
+       [](AppState& s) {
+         s.plate.loop->sink->kind = SinkKind::FromCycle;
+         s.cycleResult = solvedCycle(250.0);
+       },
+       LoopSection::Chiller,
+       "from-cycle sink: the Builder graph does not compile — fix the graph first", false},
+      {"fromCycle sink on a DX cold plate",
+       [](AppState& s) {
+         seedChillerGraph(s, false);
+         s.plate.loop->sink->kind = SinkKind::FromCycle;
+         s.cycleResult = solvedCycle(250.0);
+       },
+       LoopSection::Chiller,
+       "from-cycle sink needs a thermal Evaporator part as the cold loop's heat absorber "
+       "(SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR) — the absorber is a DX cold plate; swap it for "
+       "an Evaporator, or pick the setpoint or evaporator-UA sink",
+       false},
+      {"from-cycle inlet with a sink",
+       [](AppState& s) { s.plate.loop->source = LoopInletSource::FromCycle; },
+       LoopSection::Chiller,
+       "secondary loop needs a manual inlet — the chiller sink feeds the plate, not the cycle's "
+       "cold leg (pick manual, or remove the sink)",
+       false},
+      {"negative ambient UA", [](AppState& s) { s.plate.loop->lines->ret->uaAmbient = -1.0; },
+       LoopSection::Lines, "line ambient UA must be non-negative", false},
+      {"ID 0", [](AppState& s) { s.plate.loop->lines->supply->line.innerDiameter = 0.0; },
+       LoopSection::Lines, "supply line inner diameter must be positive (m)", true},
+      {"uaAmbient without tAmbient",
+       [](AppState& s) { s.plate.loop->lines->ret->tAmbient.reset(); }, LoopSection::Lines,
+       "return line ambient UA needs an ambient temperature (tAmbient, K)", true},
+      {"negative length", [](AppState& s) { s.plate.loop->lines->ret->line.length = -1.0; },
+       LoopSection::Lines, "return line length must be zero or more (m)", true},
+      {"negative bend count",
+       [](AppState& s) { s.plate.loop->lines->supply->line.bendCount = -1.0; },
+       LoopSection::Lines, "supply line bend count must be zero or more", true},
+      {"non-finite heat gain",
+       [](AppState& s) {
+         s.plate.loop->lines->supply->line.heatGain = std::numeric_limits<double>::infinity();
+       },
+       LoopSection::Lines, "supply line values must be finite numbers", true},
+  };
+
+  const auto meshedUniformH = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    s.plate.channels.enabled = false;  // uniform-h: the coolant is the plate's hCoolant
+    s.engineReady({});
+  };
+
+  // The base loop is clean: no issue, no blocker, and its lines survive a reload.
+  {
+    AppState s;
+    meshedUniformH(s);
+    s.plate.loop = secondarySetpointLoopUi();
+    check(s.secondaryLoopIssues().empty() && !s.loopRunBlocker().has_value(),
+          "2F.1 issues: the base setpoint loop has no issue and runs",
+          s.loopRunBlocker().value_or("<none>"));
+  }
+
+  for (const Row& row : rows) {
+    const std::string name = std::string("2F.1 issues [") + row.name + "]: ";
+    AppState s;
+    meshedUniformH(s);
+    s.plate.loop = secondarySetpointLoopUi();
+    row.edit(s);
+    const std::vector<LoopIssue> issues = s.secondaryLoopIssues();
+    check(!issues.empty(), name + "at least one issue");
+    if (issues.empty()) continue;
+    check(issues.front().section == row.section, name + "the first issue carries its section",
+          issues.front().text);
+    check(issues.front().text == row.text, name + "the first issue's text, byte for byte",
+          issues.front().text);
+    check(s.loopRunBlocker() == std::optional<std::string>(issues.front().text),
+          name + "loopRunBlocker() == issues.front().text", s.loopRunBlocker().value_or("<none>"));
+    check(!s.beginRunPlateLoop().has_value(), name + "the run refuses");
+
+    // Save, then reload: the parser keeps `lines` IFF the row raised no Lines invariant.
+    const bool lineInvariant =
+        std::any_of(issues.begin(), issues.end(), [](const LoopIssue& i) {
+          return i.section == LoopSection::Lines &&
+                 i.text != "line ambient UA must be non-negative";
+        });
+    check(lineInvariant == row.invariant,
+          name + (row.invariant ? "a parser-invariant issue is raised"
+                                : "no parser-invariant issue is raised"));
+    const std::string saved = s.serializeDesign();
+    AppState re;
+    check(re.loadDesign(saved).ok && re.plate.loop.has_value(), name + "the save reloads");
+    if (!re.plate.loop.has_value()) continue;
+    if (row.invariant) {
+      check(!re.plate.loop->lines.has_value(),
+            name + "the reload drops `lines` — the value the issue blocks would be lost");
+    } else {
+      const nlohmann::ordered_json before = nlohmann::ordered_json::parse(saved);
+      const nlohmann::ordered_json after = nlohmann::ordered_json::parse(re.serializeDesign());
+      check(re.plate.loop->lines.has_value() &&
+                after.at("plate").at("loop").at("lines") == before.at("plate").at("loop").at("lines"),
+            name + "`lines` survives the reload unchanged");
+    }
+  }
+
+  // E18 2F.1 review: a non-finite pump or sink number is an issue, and the reload shows why —
+  // the parser drops the whole pump or sink object (a dropped sink silently turns the chiller
+  // loop into a plain loop).
+  {
+    struct ObjRow {
+      const char* name;
+      void (*edit)(AppState&);
+      LoopSection section;
+      const char* text;
+      bool dropsPump;  ///< else the reload drops the sink
+    };
+    const ObjRow objRows[] = {
+        {"+inf pump mdot",
+         [](AppState& s) { s.plate.loop->pump->mdot = std::numeric_limits<double>::infinity(); },
+         LoopSection::Pump, "pump values must be finite numbers", true},
+        {"NaN sink supplyT",
+         [](AppState& s) {
+           s.plate.loop->sink->supplyT = std::numeric_limits<double>::quiet_NaN();
+         },
+         LoopSection::Chiller, "chiller sink values must be finite numbers", false},
+    };
+    for (const ObjRow& row : objRows) {
+      const std::string name = std::string("2F.1 issues [") + row.name + "]: ";
+      AppState s;
+      meshedUniformH(s);
+      s.plate.loop = secondarySetpointLoopUi();
+      row.edit(s);
+      const std::vector<LoopIssue> issues = s.secondaryLoopIssues();
+      check(issues == std::vector<LoopIssue>{LoopIssue{row.section, row.text}},
+            name + "exactly the finiteness issue", issues.empty() ? "<none>" : issues.front().text);
+      check(s.loopRunBlocker() == std::optional<std::string>(row.text),
+            name + "loopRunBlocker() is that issue", s.loopRunBlocker().value_or("<none>"));
+      check(!s.beginRunPlateLoop().has_value(), name + "the run refuses");
+      AppState re;
+      check(re.loadDesign(s.serializeDesign()).ok && re.plate.loop.has_value(),
+            name + "the save reloads");
+      if (!re.plate.loop.has_value()) continue;
+      if (row.dropsPump) {
+        check(!re.plate.loop->pump.has_value() && re.plate.loop->sink.has_value(),
+              name + "the reload drops the pump — the value the issue blocks would be lost");
+      } else {
+        check(!re.plate.loop->sink.has_value() && !loopHasSecondary(*re.plate.loop),
+              name + "the reload drops the sink — the chiller loop would reload as a plain loop");
+      }
+    }
+  }
+
+  // The parser's boundary values are NOT issues: a zero-length line, zero bends and an ambient
+  // UA of 0 with its temperature reload as authored.
+  {
+    AppState s;
+    meshedUniformH(s);
+    s.plate.loop = secondarySetpointLoopUi();
+    s.plate.loop->lines->supply->line.length = 0.0;
+    s.plate.loop->lines->supply->line.bendCount = 0.0;
+    s.plate.loop->lines->ret->uaAmbient = 0.0;
+    check(s.secondaryLoopIssues().empty() && !s.loopRunBlocker().has_value(),
+          "2F.1 issues: the parser's boundary values raise no issue",
+          s.loopRunBlocker().value_or("<none>"));
+    AppState re;
+    check(re.loadDesign(s.serializeDesign()).ok && re.plate.loop.has_value() &&
+              re.plate.loop->lines.has_value() && re.plate.loop->lines->supply.has_value() &&
+              re.plate.loop->lines->supply->line.length == 0.0 &&
+              re.plate.loop->lines->ret->uaAmbient == std::optional<double>(0.0),
+          "2F.1 issues: the boundary values survive a reload");
   }
 }
 
@@ -5823,6 +6394,7 @@ void run() {
   beginRunPlateFloodedAssembly();
   beginRunPlateChargeInverseAssembly();
   beginRunPlateCoupledRouting();
+  constRunInputsEqualTheRequest(designsDir);  // E18 2E.2, spec 2E test 3
   loadDesignFixtures(designsDir);
   ambientPlausibility();
   loadDesignRejects();
@@ -5844,6 +6416,7 @@ void run() {
   plateLoopRunPhases();
   applyPlateLoopToLoopBranches();
   secondaryLoopFromCycleBlockerAndRequest();  // E15/M3
+  secondaryLoopIssuesEqualRunGate();          // E18 2F.1, spec 2F test 1
   applySecondaryLoopToEvaporatorBranches();   // E15/M3
   heatRegionRoundTrips();
   componentBodyRoundTrips();

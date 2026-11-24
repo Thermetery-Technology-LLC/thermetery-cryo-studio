@@ -46,6 +46,7 @@ add_executable(cryostudio
   export_tables.cpp
   export_field_vtk.cpp
   submission_fingerprint.cpp
+  run_fingerprint.cpp
   transient_cli.cpp
   transient_pool_context.cpp
   slhx_check_cli.cpp
@@ -60,6 +61,7 @@ add_executable(cryostudio
   save_roundtrip_cli.cpp
   win32_dialog.cpp
   ui/top_bar.cpp
+  ui/export_menu_model.cpp
   ui/status_bar.cpp
   ui/results_view.cpp
   ui/ph_diagram.cpp
@@ -106,6 +108,7 @@ add_executable(cryostudio
   workshop_cli.cpp
   workshop_command.cpp
   sweep_runner.cpp
+  sweep_cli.cpp
   window_async_controller.cpp
   window_frame_renderer.cpp
   window_startup.cpp
@@ -740,6 +743,7 @@ if(CRYO_BUILD_TESTS)
     export_stamp.cpp
     build_info.cpp
     submission_fingerprint.cpp
+    run_fingerprint.cpp          # E18 2E.2: plate and cycle inputs_current by fingerprint
     plate_cli_json.cpp)
   target_include_directories(cryostudio_export_stamp_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -750,16 +754,45 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::export_stamp" COMMAND cryostudio_export_stamp_test)
   set_tests_properties("cryostudio::export_stamp" PROPERTIES LABELS "cpu;app")
 
+  # E18 2E.2 (spec 2E test 4): the current-state fingerprint equals the ledger fingerprint of the
+  # beginPlateRun token on three fixtures, moves with the inputs it covers, and agrees with
+  # inputs_current after undo and redo; the engine-updated check. The controller (and the sweep
+  # runner and export stamp it links) supplies the ledger; cryo_test_support the fixtures.
+  add_executable(cryostudio_run_fingerprint_test
+    tests/run_fingerprint_test.cpp
+    run_fingerprint.cpp
+    window_async_controller.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_run_fingerprint_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_run_fingerprint_test PRIVATE cryo_app cryo_plate
+                        cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_run_fingerprint_test)
+  cryo_fp_strict(cryostudio_run_fingerprint_test)
+  add_test(NAME "cryostudio::run_fingerprint" COMMAND cryostudio_run_fingerprint_test)
+  set_tests_properties("cryostudio::run_fingerprint" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
   # E17 1C.2 (test 5): the five File > Export CSV builders. Copies the results_panel_model target
   # (the panel's sensible-phase helper and bath title live in results_panel_model.cpp and
   # plate_panel_model.cpp; cryo_plate/cryo_coolant for their headers and symbols) plus the stamp
   # the builders write: export_stamp.cpp calls build_info(), whose two definitions are the source
-  # property above, so build_info.cpp is compiled here too.
+  # property above, so build_info.cpp is compiled here too. E17 1C.5 adds the File > Export
+  # view-model (ui/export_menu_model.cpp: items, enable rules, tooltips, default names and the
+  # cycle and plate stamps) and its checks, a block at the end of the test; the model reads an
+  # AppState (cryo_app) and the stamp sources above, and nothing from ImGui or the window.
   add_executable(cryostudio_export_tables_test
     tests/export_tables_test.cpp
     export_tables.cpp
     export_stamp.cpp
     build_info.cpp
+    ui/export_menu_model.cpp
     ui/platelab/results_panel_model.cpp
     ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_export_tables_test PRIVATE
@@ -771,7 +804,8 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::export_tables" PROPERTIES LABELS "cpu;app")
 
   # E17 1C.4 (test 7): the legacy-VTK field writer. Pure (result + stamp in, bytes out), so no
-  # solver and no CoolProp: it reads one stamp field and releaseLine(), hence export_stamp.cpp and
+  # solver and no CoolProp: it reads two stamp fields (inputHash, and since 1C.5 inputsCurrent, which
+  # adds a token to the title of a stale result) and releaseLine(), hence export_stamp.cpp and
   # build_info.cpp (the identity definitions) as in the export_stamp target. cryo_app brings
   # cryo/app/units.hpp (toC); cryo_plate the types and version headers.
   add_executable(cryostudio_export_field_vtk_test
@@ -1138,6 +1172,21 @@ if(CRYO_BUILD_TESTS)
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_thin.cmake")
   set_tests_properties("cryostudio::plate_e2e_thin" PROPERTIES LABELS "app")
 
+  # E18 spec 2E test 8: the headless one-input sweep on the E0 sample, heat load 100 to 300 W in
+  # 5 points, through the window's sweep controller against a live SolverThread. The driver
+  # (sweep_e2e.cmake) byte-compares the SI CSV across two runs and 1 / 4 threads, solves every
+  # row's hand-edited design with a plain --run-plate and requires the same numbers and input
+  # hash, checks the failure and refusal arms, and that no .cryoruns sidecar was written.
+  # COOLPROP-free: E0.
+  add_test(NAME "cryostudio::sweep_plate_e0"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DMODE=plate"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
+                   "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/sweep_e2e_plate"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/sweep_e2e.cmake")
+  set_tests_properties("cryostudio::sweep_plate_e0" PROPERTIES LABELS "cpu;app")
+
   add_test(NAME "cryostudio::component_authoring_input"
     COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-authoring.design.json"
       --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
@@ -1213,6 +1262,20 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cryostudio::cycle_demo2" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # E18 spec 2E test 9: the headless cycle sweep, demo1's condenser inlet 288.15 to 308.15 K in
+    # 5 points; every row is checked against a plain --run-cycle of the hand-edited design
+    # (sweep_e2e.cmake, MODE=cycle).
+    add_test(NAME "cryostudio::sweep_cycle_demo1"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DMODE=cycle"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/demo1-r290-chiller.json"
+                     "-DNODE=demo1-cond"
+                     "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/sweep_e2e_cycle"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/sweep_e2e.cmake")
+    set_tests_properties("cryostudio::sweep_cycle_demo1" PROPERTIES
+      LABELS "app;coolprop")
 
     # N8 workshop_route_cycle gate of record: demo1 auto-routed by the NATIVE workshop
     # (syncToGraph + routeSync + writeback), spec-gated against the WEB-generated golden case
@@ -1332,6 +1395,10 @@ if(CRYO_BUILD_TESTS)
     # evaporator at -22 C through the store path, the closure's iteration count pinned `==`
     # (EXPECT_ITER, a realized value read on the gating box), thread byte-replay 1 vs 4, the
     # dump shape, and the UA → 0 refusal arm (plate_e2e_loop_secondary_ua.cmake).
+    # EXPECT_ITER=3 re-read by E18 2D.6 (2026-11-24, Linux aarch64) under the 2D single-phase model
+    # (e7-sp-native-1.0.0): still 3. The closure iterates the return enthalpy against the sink law,
+    # and the plate enters it only through its duty, which is the 200 W load either way; the plate's
+    # ΔP and h move the pressures and the wall, not the energy the loop carries.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_ua.cmake")
       add_test(NAME "cryostudio::plate_e2e_loop_secondary_ua"
                COMMAND "${CMAKE_COMMAND}"
@@ -1351,6 +1418,9 @@ if(CRYO_BUILD_TESTS)
     # iterate, the iteration count pinned `==` (EXPECT_ITER, a realized value read on the gating
     # box), thread byte-replay 1 vs 4, --apply-loop-to-evaporator + the energy-invariant seam
     # check, and the DX cold-plate refusal arm (plate_e2e_loop_secondary_cycle.cmake).
+    # EXPECT_ITER=6 re-read by E18 2D.6 (2026-11-24, Linux aarch64) under the 2D single-phase model
+    # (e7-sp-native-1.0.0): still 6, for the same reason as the UA pin: the cycle sink sees the
+    # plate only through its 200 W duty, so the coupled Picard and secant steps are unchanged.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_cycle.cmake")
       add_test(NAME "cryostudio::plate_e2e_loop_secondary_cycle"
                COMMAND "${CMAKE_COMMAND}"
@@ -1397,8 +1467,12 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cryostudio::plate_e2e_coolant_meg30" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
-    # The 600 W twin of the same fixture: the wall crosses MEG's Tmax (373.15 K) and the prep-owned
+    # The 1200 W twin of the same fixture: the wall crosses MEG's Tmax (373.15 K) and the prep-owned
     # remap must raise exactly COOLANT_TABLE_CEILING (acceptance (vii), the positive half).
+    # E18 2D.6: the twin was 600 W at 0.02 kg/s; under the 2D model (e7-sp-native-1.0.0) that wall
+    # stays under 373.15 K (die 398.23 K, no ceiling), so power and flow both double: the peak wall
+    # is 426.39 K, and the bulk rise (8.24 K) stays inside the 10 K minimum table span, which
+    # box-only body power does not widen (a higher power alone at 0.02 kg/s raises SP_PROPS_RANGE).
     add_test(NAME "cryostudio::plate_e2e_coolant_ceiling"
              COMMAND "${CMAKE_COMMAND}"
                      "-DEXE=$<TARGET_FILE:cryostudio>"

@@ -6,6 +6,8 @@
 #include "cryo/plate/channels/hField.hpp"
 #include "cryo/plate/channels/label.hpp"
 #include "cryo/plate/channels/march.hpp"
+#include "cryo/plate/channels/singlePhase/couple.hpp"  // E7_SP_ENGINE_VERSION_NATIVE (E18 2D.4)
+#include "cryo/plate/channels/singlePhase/duct.hpp"    // DuctShape, ductShapeFromBins (E18 2D.4)
 #include "cryo/plate/channels/singlePhase/flowSplit.hpp"
 #include "cryo/plate/channels/singlePhase/hField.hpp"
 #include "cryo/plate/channels/singlePhase/warnings.hpp"
@@ -440,6 +442,9 @@ bool saturationTable(const SatTable& t) {
 struct FluidChannel {
   std::vector<double> P,h,T,G,x;
   double exitH{0},exitP{0},exitT{0},exitSuperheat{0},dP{0},charge{0};
+  // E18 2D.4: the single-phase march's dP parts as charged (0 on the two-phase and supercritical
+  // marches, which have no split).
+  double dpFriction{0},dpPorts{0},dpAccel{0};
   std::optional<double> exitQuality;
   bool pressureFloored{false};
 };
@@ -456,6 +461,7 @@ template<class March> FluidChannel fluidState(const March& m) {
   FluidChannel c;c.P=m.P;c.h=m.h;c.G=m.G;c.exitH=m.exit.h;c.exitP=m.exit.P;c.dP=m.dP;c.charge=m.charge;c.pressureFloored=m.pressureFloored;
   if constexpr(std::is_same_v<March,MarchResult>){c.T=m.Tf;c.x=m.x;c.exitSuperheat=m.exit.superheat;c.exitQuality=m.exit.quality;c.exitT=c.T.empty()?0:c.T.back();}
   else {c.T=m.T;c.exitT=m.exit.T;}
+  if constexpr(std::is_same_v<March,SinglePhaseMarchResult>){c.dpFriction=m.dpFriction;c.dpPorts=m.dpPorts;c.dpAccel=m.dpAccel;}
   return c;
 }
 template<class Split> void copySplit(Closure& closure,const Split& split) {
@@ -509,6 +515,10 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
       faceCell[i].push_back(static_cast<int32_t>(cell));faceBin[i].push_back(segment.bin);}
     areas[i]=g.bins.volume/g.bins.L;
   }
+  // E18 2D.4 (spec 2D "Duct shape"): one duct shape per channel, extraLength 0 (the cut-cell L
+  // already spans the channel), borrowed by the single-phase march and h field.
+  std::vector<DuctShape> ducts;
+  if(phase==ChannelPhase::SinglePhase)for(const auto& g:geometry.channels)ducts.push_back(ductShapeFromBins(g.bins,0.0));
   std::vector<double> lastMdot;
   const auto closureAt=[&]()->Closure {
     checkpoint(cancel);Closure out;SplitOptions options;if(!lastMdot.empty())options.initialMdot=lastMdot;
@@ -520,9 +530,9 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
       const auto hf=evaluateHField(packs,opts);out.correlationRange=hf.correlationRangeHit;out.kandFallback=hf.kandlikarFallback;
       for(const auto& c:hf.channels){out.h.push_back(c.h);out.Tf.push_back(c.Tf);out.dryout.push_back(c.dryout);}
     } else if(phase==ChannelPhase::SinglePhase) {
-      auto split=splitFlowSinglePhase(spec.mdotTotal,areas,[&](int channel,double mdot){checkpoint(cancel);const size_t i=static_cast<size_t>(channel);return marchSinglePhaseChannel({mdot,&geometry.channels[i].bins,spec.inletPressure,inletH,Q[i],liquidInterp.get(),pFloor});},options);
+      auto split=splitFlowSinglePhase(spec.mdotTotal,areas,[&](int channel,double mdot){checkpoint(cancel);const size_t i=static_cast<size_t>(channel);return marchSinglePhaseChannel({mdot,&geometry.channels[i].bins,spec.inletPressure,inletH,Q[i],liquidInterp.get(),pFloor,&ducts[i]});},options);
       copySplit(out,split);std::vector<SinglePhaseFieldPack> packs;
-      for(size_t i=0;i<count;++i)packs.push_back({&geometry.channels[i].bins,&split.results[i],&faceCell[i],&faceBin[i]});
+      for(size_t i=0;i<count;++i)packs.push_back({&geometry.channels[i].bins,&split.results[i],&faceCell[i],&faceBin[i],&ducts[i]});
       const auto hf=evaluateSinglePhaseHField(packs,{liquidInterp.get()});for(const auto& c:hf.channels){out.h.push_back(c.h);out.Tf.push_back(c.Tf);}
     } else {
       auto split=splitFlowSupercritical(spec.mdotTotal,areas,[&](int channel,double mdot){checkpoint(cancel);const size_t i=static_cast<size_t>(channel);return marchSupercriticalChannel({mdot,&geometry.channels[i].bins,spec.inletPressure,inletH,Q[i],scInterp.get(),pFloor});},options);
@@ -645,6 +655,10 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
       const auto& d=accepted.dryout[i];c.dryout=d.flag;c.dryoutS=d.onsetS;c.dryoutMarginK=d.marginK;
       if(d.flag)result.warnings.push_back(dryoutRisk(static_cast<int>(i),d.onsetS,d.exitOnly,d.marginK));
     } else c.phase=phase;
+    // E18 2D.4 ([F] ruling 30(c)): the single-phase dP split, post-assigned only where the floor did
+    // not act and the drop was not clamped at zero, so the three parts sum to c.dP.
+    if(phase==ChannelPhase::SinglePhase && !fluid.pressureFloored && spec.inletPressure-fluid.exitP>=0)
+      c.dPParts=ChannelDpParts{fluid.dpFriction,fluid.dpPorts,fluid.dpAccel};
     if(fluid.pressureFloored)result.warnings.push_back(marchPressureFloor(static_cast<int>(i)));
     mixedH+=c.mdot*fluid.exitH;mixedT+=c.mdot*fluid.exitT;mixedSuperheat+=c.mdot*fluid.exitSuperheat;
     marchedDuty+=c.mdot*(fluid.exitH-inletH);
@@ -691,9 +705,16 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
     finite=finite&&std::isfinite(c.length)&&std::isfinite(c.volume)&&std::isfinite(c.avgHydraulicDiameter)&&
         std::isfinite(c.mdot)&&std::isfinite(c.dP)&&finiteOptional(c.exitQuality)&&std::isfinite(c.exitSuperheat)&&
         finiteOptional(c.dryoutS)&&std::isfinite(c.dryoutMarginK)&&std::isfinite(c.hMean)&&std::isfinite(c.charge)&&
-        finiteVector(c.s)&&finiteVector(c.h)&&finiteVector(c.x)&&finiteVector(c.P)&&finiteVector(c.Tf)&&finiteVector(c.qpp);
+        finiteVector(c.s)&&finiteVector(c.h)&&finiteVector(c.x)&&finiteVector(c.P)&&finiteVector(c.Tf)&&finiteVector(c.qpp)&&
+        (!c.dPParts||(std::isfinite(c.dPParts->friction)&&std::isfinite(c.dPParts->ports)&&std::isfinite(c.dPParts->acceleration)));
   if(!finite)return refusalResult("Derived adaptive channel observables are not representable; no field was published.","E16_FIELD_INVALID");
-  result.channels=std::move(channels);return result;
+  result.channels=std::move(channels);
+  // E18 2D.4 (spec 2D "Placement and versioning"): Adaptive keeps its algorithmVersion in
+  // engineVersion and names the single-phase closure beside it, present IFF single-phase channels
+  // ran (the tecEngineVersion precedent). Stamped here, not in adaptive_plate.cpp, so the fixed-mesh
+  // loop-station evaluator (libs/coupled adaptive_station.cpp) stamps it as well.
+  if(phase==ChannelPhase::SinglePhase && result.provenance)result.provenance->channelsEngineVersion=E7_SP_ENGINE_VERSION_NATIVE;
+  return result;
 }
 } // namespace
 

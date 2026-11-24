@@ -198,6 +198,60 @@ void exactPrecedence() {
   expect(opts, std::nullopt, "clearing every selector reaches the windowed shell");
 }
 
+// E18 2E.7: the sweep family. Each of its three flags selects the sweep on its own (the command
+// reports a missing --sweep), and the sweep is selected BEFORE PlateE2e and Cycle, which share
+// --open and the plate-source modifiers with it; the dedicated gates and the transient march stay
+// ahead of it, as they are ahead of PlateE2e. parseArgs refuses these combinations on a real
+// command line; this pins the order for an Options value built directly.
+void sweepPrecedence() {
+  Options opts;
+  opts.sweep = cryostudio::SweepOption{"heatLoad", 100, 300, 5};
+  expect(opts, HeadlessCommand::Sweep, "--sweep selects the sweep");
+  opts = {};
+  opts.sweepNode = "demo1-cond";
+  expect(opts, HeadlessCommand::Sweep, "--sweep-node selects the sweep");
+  opts = {};
+  opts.dumpSweepCsv = "out.csv";
+  expect(opts, HeadlessCommand::Sweep, "--dump-sweep-csv selects the sweep");
+
+  opts = {};
+  opts.sweep = cryostudio::SweepOption{"heatLoad", 100, 300, 5};
+  opts.openPath = "design.json";
+  opts.plateUseSample = true;
+  opts.importStl = "cad.stl";
+  opts.plateBackend = "gpu";
+  opts.cpuThreads = 4;
+  opts.exportTime = "2026-01-01T00:00:00Z";
+  expect(opts, HeadlessCommand::Sweep,
+         "the sweep keeps its plate-source modifiers (--plate-use-sample selects PlateE2e alone)");
+
+  opts.runPlateHeadless = true;
+  opts.runPlateLoop = true;
+  opts.dumpPlateJson = "plate.json";
+  opts.savePlateProject = "embedded.json";
+  opts.dumpGraphLayout = "layout.json";
+  opts.ws.dumpWorkshop = "workshop.json";
+  opts.runCycle = true;
+  opts.printCredits = true;
+  expect(opts, HeadlessCommand::Sweep, "the sweep precedes PlateE2e, BuilderLayout, Workshop, "
+                                       "Cycle and Credits");
+
+  opts.runTransient = true;
+  expect(opts, HeadlessCommand::Transient, "the transient march precedes the sweep");
+  opts.runTransient = false;
+  opts.checkCoolantTableIn = "fluid.json";
+  opts.checkCoolantTableOut = "table.json";
+  expect(opts, HeadlessCommand::CoolantTable, "the coolant table gate precedes the sweep");
+  opts.checkCoolantTableIn.clear();
+  opts.checkCoolantTableOut.clear();
+  opts.saveRtIn = "in.json";
+  expect(opts, HeadlessCommand::SaveRoundTrip, "save round-trip precedes the sweep");
+  opts.saveRtIn.clear();
+  expect(opts, HeadlessCommand::Sweep, "clearing the earlier selectors reaches the sweep again");
+  opts.sweep.reset();
+  expect(opts, HeadlessCommand::PlateE2e, "without the sweep flags PlateE2e is selected");
+}
+
 }  // namespace
 
 int main() {
@@ -205,5 +259,6 @@ int main() {
   modifiersDoNotSelect();
   compoundSelectors();
   exactPrecedence();
+  sweepPrecedence();
   return failures == 0 ? 0 : 1;
 }

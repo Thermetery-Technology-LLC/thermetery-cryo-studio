@@ -2,6 +2,11 @@
 #include "cryo/app/app_state.hpp"
 #include "golden.hpp"
 #include <nlohmann/json.hpp>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <variant>
@@ -127,6 +132,92 @@ void migrationRestoresSavedSettings(const MigrationCase& c, const std::string& s
         label + "the derived plate mesh matches the reference");
 }
 
+// 1D test 5. A binary STL written byte by byte (little endian from the bit pattern, so the bytes do
+// not depend on the host), in binary mode, whose 80-byte header starts with "solid" the way some
+// CAD exporters write it. Coordinates are authored in millimetres.
+struct Box { std::array<float, 3> lo, hi; };
+
+void putU32(std::string& out, std::uint32_t v) {
+  for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(static_cast<unsigned char>((v >> (8 * i)) & 0xFFu)));
+}
+void putF32(std::string& out, float f) { putU32(out, std::bit_cast<std::uint32_t>(f)); }
+
+void putBox(std::string& out, const Box& b) {
+  auto corner = [&](int i) { return std::array<float, 3>{(i & 1) ? b.hi[0] : b.lo[0], (i & 2) ? b.hi[1] : b.lo[1], (i & 4) ? b.hi[2] : b.lo[2]}; };
+  // Six faces as corner-index quads; two triangles each (12 per box). The normal is zero.
+  static const int quads[6][4] = {{0, 1, 3, 2}, {4, 6, 7, 5}, {0, 4, 5, 1}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3}};
+  for (const auto& q : quads)
+    for (const auto& tri : {std::array<int, 3>{q[0], q[1], q[2]}, std::array<int, 3>{q[0], q[2], q[3]}}) {
+      for (int i = 0; i < 3; ++i) putF32(out, 0.0f);
+      for (int v : tri) for (float c : corner(v)) putF32(out, c);
+      out.push_back('\0'); out.push_back('\0');
+    }
+}
+
+std::string solidHeaderStl(const std::vector<Box>& boxes) {
+  std::string out("solid", 5);
+  out.append(75, ' ');
+  putU32(out, static_cast<std::uint32_t>(12 * boxes.size()));
+  for (const auto& b : boxes) putBox(out, b);
+  return out;
+}
+
+// Writes the file under the test's own working directory (one per worktree under ctest), removes it
+// afterwards whether or not the case passed.
+struct TempStl {
+  std::filesystem::path path;
+  explicit TempStl(const std::string& bytes, const char* name) : path(std::filesystem::current_path() / name) {
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  }
+  ~TempStl() { std::error_code ec; std::filesystem::remove(path, ec); }
+};
+
+void solidHeaderAndBodies() {
+  using cryo::testing::check;
+  const Box big{{0, 0, 0}, {60, 20, 8}};
+  {
+    const Box small{{24, 5, 9}, {36, 15, 10}};  // clear of the big box: 1 mm gap above its top face
+    const auto bytes = solidHeaderStl({big, small});
+    check(bytes.size() == 84 + 50 * 24 && bytes.size() == 1284, "1D test 5: the file has the 84 + 50 n byte layout");
+    TempStl file(bytes, "plate_import_test_1d5_disjoint.stl");
+    cryo::app::AppState app;
+    std::string error;
+    const bool ok = cryostudio::importStlIntoApp(app, file.path.string(), error);
+    check(ok, "1D test 5 case 1: a binary STL whose header starts with \"solid\" imports", error);
+    if (ok) {
+      check(app.plate.bodies.size() == 2 && app.plate.geometryComponentNames.size() == 2 &&
+                app.plate.geometryComponentNames[0] == "Body 1" && app.plate.geometryComponentNames[1] == "Body 2",
+            "1D test 5 case 1: two disjoint boxes become \"Body 1\" and \"Body 2\"",
+            "bodies=" + std::to_string(app.plate.bodies.size()));
+      check(app.plate.meshImport.loadFace == cryo::app::LoadFace::NegY, "1D test 5 case 1: a new import lands with load face -y");
+      // NegY: (x, y, z) -> (x, -z, y); the union is 60 x 20 x 10 mm authored, so 60 x 10 x 20 mm after.
+      check(app.plate.meshBounds.has_value(), "1D test 5 case 1: the import records its bounds");
+      if (app.plate.meshBounds) {
+        const auto& b = *app.plate.meshBounds;
+        const double want[3] = {0.060, 0.010, 0.020};
+        for (int a = 0; a < 3; ++a)
+          check(cryo::testing::approxEqual(b[1][a] - b[0][a], want[a], 1e-6),
+                "1D test 5 case 1: merged extent on axis " + std::to_string(a) + " matches the authored union after the -y turn",
+                std::to_string(b[1][a] - b[0][a]) + " vs " + std::to_string(want[a]));
+      }
+    }
+  }
+  {
+    const Box small{{60, 20, 8}, {72, 30, 9}};  // shares exactly one corner with the big box
+    TempStl file(solidHeaderStl({big, small}), "plate_import_test_1d5_corner.stl");
+    cryo::app::AppState app;
+    std::string error;
+    const bool ok = cryostudio::importStlIntoApp(app, file.path.string(), error);
+    check(ok, "1D test 5 case 2: the corner-touching STL imports", error);
+    check(ok && app.plate.bodies.size() == 1,
+          "1D test 5 case 2: parts that touch at one exact corner merge into one body",
+          "bodies=" + std::to_string(app.plate.bodies.size()));
+    check(ok && app.plate.geometryComponentNames.size() == 1 && app.plate.geometryComponentNames[0] == "Body 1",
+          "1D test 5 case 2: the merged body is named \"Body 1\"");
+  }
+}
+
 void run() {
   using cryo::testing::check;
   cryo::app::AppState seed;
@@ -208,6 +299,7 @@ void run() {
       {"renamed STL, die hidden and bound, saved -y", other, F::NegY, false, {1}, true},
   };
   for (const auto& c : cases) migrationRestoresSavedSettings(c, source, embeddedGeometry);
+  solidHeaderAndBodies();
 }
 }
 int main() {

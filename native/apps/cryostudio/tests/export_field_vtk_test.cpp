@@ -5,8 +5,9 @@
 // cell). Pins the three header lines, the title (releaseLine(), the input hash, "units=m,C"),
 // DIMENSIONS, the metre ORIGIN and SPACING as stored (%.17g), the big-endian float32 T_C with NaN
 // for the void cell, the solid bytes, the adaptive CELLS / CELL_TYPES / VTK_VOXEL block and the
-// first point in metres, determinism (stamp fields other than inputHash do not matter) and the
-// nullopt refusals. The adaptive field is a default-constructed AdaptivePlateField: no version
+// first point in metres, determinism (exportedUtc does not matter; inputsCurrent changes line 2
+// only, [F] ruling 33), the title rule of fieldVtkTitle (the stale token, the 255-byte cut that
+// shortens only the release line) and the nullopt refusals. The adaptive field is a default-constructed AdaptivePlateField: no version
 // string is pinned here.
 // ============================================================================================
 #include <array>
@@ -206,10 +207,23 @@ int main() {
   {
     const std::optional<std::string> again = uniformFieldVtk(uni, stamp);
     check(again.has_value() && uv.has_value() && *again == *uv, "uniform: two writes differ");
-    const cryostudio::ExportStamp later = stampWith(kHash, "2031-12-31T23:59:59Z", false);
+    const cryostudio::ExportStamp later = stampWith(kHash, "2031-12-31T23:59:59Z", true);
     const std::optional<std::string> laterBytes = uniformFieldVtk(uni, later);
     check(laterBytes.has_value() && uv.has_value() && *laterBytes == *uv,
-          "uniform: exportedUtc or inputsCurrent changed the bytes");
+          "uniform: exportedUtc changed the bytes");
+    // [F] ruling 33: a stale result changes line 2 and nothing after it.
+    const std::optional<std::string> staleBytes =
+        uniformFieldVtk(uni, stampWith(kHash, "2026-01-01T00:00:00Z", false));
+    check(staleBytes.has_value() && uv.has_value(), "uniform: stale writer returned nullopt");
+    if (staleBytes && uv) {
+      const std::size_t lineTwoEnd = uv->find('\n', uv->find('\n') + 1);
+      const std::size_t staleLineTwoEnd = staleBytes->find('\n', staleBytes->find('\n') + 1);
+      check(lineTwoEnd != std::string::npos && staleLineTwoEnd != std::string::npos &&
+                lineAt(*staleBytes, 1) == lineAt(*uv, 1) + " inputs_current=false" &&
+                staleBytes->substr(staleLineTwoEnd) == uv->substr(lineTwoEnd) &&
+                *staleBytes != *uv,
+            "uniform: inputsCurrent false changed more than line 2");
+    }
     const std::optional<std::string> otherHash =
         uniformFieldVtk(uni, stampWith("fnv1a64:ffffffffffffffff", "2026-01-01T00:00:00Z", true));
     check(otherHash.has_value() && uv.has_value() && *otherHash != *uv,
@@ -331,8 +345,58 @@ int main() {
   // Adaptive determinism.
   {
     const std::optional<std::string> again =
-        adaptiveFieldVtk(ad, stampWith(kHash, "2031-12-31T23:59:59Z", false));
+        adaptiveFieldVtk(ad, stampWith(kHash, "2031-12-31T23:59:59Z", true));
     check(again.has_value() && av.has_value() && *again == *av, "adaptive: bytes depend on the stamp's time");
+    const std::optional<std::string> stale =
+        adaptiveFieldVtk(ad, stampWith(kHash, "2026-01-01T00:00:00Z", false));
+    check(stale.has_value() && av.has_value(), "adaptive: stale writer returned nullopt");
+    if (stale && av) {
+      const std::size_t lineTwoEnd = av->find('\n', av->find('\n') + 1);
+      const std::size_t staleLineTwoEnd = stale->find('\n', stale->find('\n') + 1);
+      check(lineTwoEnd != std::string::npos && staleLineTwoEnd != std::string::npos &&
+                lineAt(*stale, 1) == lineAt(*av, 1) + " inputs_current=false" &&
+                stale->substr(staleLineTwoEnd) == av->substr(lineTwoEnd) && *stale != *av,
+            "adaptive: inputsCurrent false changed more than line 2");
+    }
+  }
+
+  // ---- The title (fieldVtkTitle, [F] ruling 33) ----
+  {
+    using cryostudio::fieldVtkTitle;
+    const cryostudio::ExportStamp current = stampWith(kHash, "2026-01-01T00:00:00Z", true);
+    const cryostudio::ExportStamp stale = stampWith(kHash, "2026-01-01T00:00:00Z", false);
+    check(fieldVtkTitle("rel 1.2", current) == "rel 1.2 " + kHash + " units=m,C",
+          "title: a current result is the release line, the hash and the units token");
+    check(fieldVtkTitle("rel 1.2", stale) == "rel 1.2 " + kHash + " units=m,C inputs_current=false",
+          "title: a stale result ends with ' units=m,C inputs_current=false'");
+    check(fieldVtkTitle(cryostudio::releaseLine(), current) ==
+              cryostudio::releaseLine() + " " + kHash + " units=m,C",
+          "title: the compiled release line is not cut");
+    // A 300-byte release line: only the release line gives way, so the title is exactly 255 bytes
+    // and ends with the whole hash and tokens.
+    const std::string longRelease(300, 'r');
+    const std::string unavailable = cryostudio::kStampUnavailable;
+    for (const std::string& hash : {kHash, unavailable}) {
+      for (const bool isCurrent : {true, false}) {
+        const cryostudio::ExportStamp st = stampWith(hash, "2026-01-01T00:00:00Z", isCurrent);
+        const std::string tail = " " + hash + " units=m,C" + (isCurrent ? "" : " inputs_current=false");
+        const std::string title = fieldVtkTitle(longRelease, st);
+        const std::string label = "title: 300-byte release line, hash " + hash +
+                                  (isCurrent ? ", current" : ", stale");
+        check(title.size() == 255, label + ": " + std::to_string(title.size()) + " bytes");
+        check(title.size() >= tail.size() && title.compare(title.size() - tail.size(), tail.size(), tail) == 0,
+              label + ": the hash and tokens are not whole at the end");
+        check(title.compare(0, 255 - tail.size(), longRelease, 0, 255 - tail.size()) == 0,
+              label + ": the release line was not cut from its end");
+      }
+    }
+    // The writer's own line 2 is the function's value, whatever the result.
+    check(lineAt(*uniformFieldVtk(uniformResult(300.0), stale), 1) ==
+              fieldVtkTitle(cryostudio::releaseLine(), stale),
+          "title: the writer's line 2 is fieldVtkTitle(releaseLine(), stamp)");
+    // A hash so long that even an empty release line leaves no room: today's cut at 255 bytes.
+    const cryostudio::ExportStamp huge = stampWith(std::string(400, 'h'), "2026-01-01T00:00:00Z", true);
+    check(fieldVtkTitle("rel", huge).size() == 255, "title: an oversize hash keeps the 255-byte cut");
   }
 
   if (failures != 0) {

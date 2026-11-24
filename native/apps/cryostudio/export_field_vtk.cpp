@@ -17,6 +17,8 @@ namespace {
 
 /// Token after the input hash in line 2; ties the file's units to its stamp.
 constexpr const char* kUnitsToken = "units=m,C";
+/// Token at the end of line 2 of a result whose inputs changed since the run ([F] ruling 33).
+constexpr const char* kNotCurrentToken = "inputs_current=false";
 /// VTK readers take at most 256 characters of title.
 constexpr std::size_t kMaxTitleBytes = 255;
 
@@ -60,14 +62,25 @@ std::string number17(double v) {
   return buffer;
 }
 
-/// Lines 1 to 3. The title is releaseLine(), the input hash and the units token, cut to 255 bytes.
+/// Lines 1 to 3, the title from fieldVtkTitle with the build's releaseLine().
 std::string header(const ExportStamp& stamp) {
-  std::string title = releaseLine() + " " + stamp.inputHash + " " + kUnitsToken;
-  if (title.size() > kMaxTitleBytes) title.resize(kMaxTitleBytes);
-  return "# vtk DataFile Version 3.0\n" + title + "\nBINARY\n";
+  return "# vtk DataFile Version 3.0\n" + fieldVtkTitle(releaseLine(), stamp) + "\nBINARY\n";
 }
 
 }  // namespace
+
+std::string fieldVtkTitle(const std::string& releaseLine, const ExportStamp& stamp) {
+  std::string tail = " " + stamp.inputHash + " " + kUnitsToken;
+  if (!stamp.inputsCurrent) tail += std::string(" ") + kNotCurrentToken;
+  // Only the release line gives way: the hash, the units token and the inputs_current token stay
+  // whole. A hash so long that even an empty release line leaves no room keeps the plain cut.
+  if (tail.size() > kMaxTitleBytes) {
+    std::string title = releaseLine + tail;
+    title.resize(kMaxTitleBytes);
+    return title;
+  }
+  return releaseLine.substr(0, kMaxTitleBytes - tail.size()) + tail;
+}
 
 std::optional<std::string> uniformFieldVtk(const cryo::PlateSimResult& result,
                                            const ExportStamp& stamp) {

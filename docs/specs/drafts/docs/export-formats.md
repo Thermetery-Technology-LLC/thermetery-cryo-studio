@@ -15,7 +15,7 @@ Contract for spec 1C, native app only. Two writers that follow this page must pr
 - Unit strings: `C`, `K`, `bar`, `kPa`, `g/s`, `W`, `cm2`, `mm`, `K/W`, `W/m2K`, `g`, `%`, and empty for dimensionless values.
 - Stamp lines start with `#` and have the form `# key: value`. Readers that need a plain table skip them (pandas: `comment='#'`). Excel opens the file by double-click only when the Windows list separator is a comma; otherwise use Data > From Text/CSV with comma and `.`.
 - Versioning: adding a column or a long-format row is additive and keeps `cryostudio-export-1`. Removing or renaming one bumps the format id.
-- Default file name: the table id with `_` replaced by `-`, then `-YYYY-MM-DD.csv`. Headless `--export-dir <dir>` (the directory must exist; files are overwritten) writes `<table id>.csv` and `temperature_field.vtk`.
+- Default file name: the table id with `_` replaced by `-`, then `-YYYY-MM-DD.csv`. Headless `--export-dir <dir>` (the directory must exist; files are overwritten) writes `<table id>.csv` and `temperature_field.vtk`. The window's File > Export uses the same rule for the VTK: `temperature-field-YYYY-MM-DD.vtk`.
 
 ## Stamp block
 
@@ -54,10 +54,10 @@ mesh (numbers are `%.6g`):
 
 inputs_current:
 
-- Cycle: the result is ok and `AppState::cycleStale` is false.
-- Plate: `plateResultCurrent()`; loop: `plateLoopResultCurrent()`; a retained `lastCompletedResult`: false.
-- Transient: the QW-3 stale expression is false.
-- This is a revision rule, not an input compare. An undo then redo back to identical inputs still writes false. When spec 2E lands, cycle and plate inputs_current become `submissionFingerprint` equality between the result's run and the current inputs, computed at export time. A retained `lastCompletedResult` is then compared the same way. Loop, loop-station and transient exports keep the revision rule.
+- Cycle and plate (spec 2E, step 2E.2): fingerprint equality. `fingerprintInputsCurrent` in export_stamp is true exactly when the result's admission fingerprint (`WindowAsyncController::publishedFingerprint(owner)`, the `input_hash` of the run that published it) and the current-state fingerprint are both present and equal. The current-state fingerprint is `currentPlateFingerprint(app)` or `currentCycleFingerprint(app)` from run_fingerprint: 1C's `submissionFingerprint` over `AppState::plateRunInputs()` or over the spec of `AppState::cycleRunInputs()`, which is what a Run would submit now. It is computed at export time, not taken from a cache. An undo back to the run's inputs therefore writes true again, and an export agrees with the run-history row of the same run. A retained `lastCompletedResult` is compared the same way. A state with no plate input, or a graph that does not compile, has no current fingerprint and writes false. The rule does not read the result's ok flag: only an ok result is exported (an ok=false result's export is disabled), as the revision rules it replaces required ok.
+- Headless `--export-dir` exports the result the command has just solved from the inputs it holds, so it writes true for that result. The CLIs read `plateResultCurrent()` and the async cycle result, which give the same value there.
+- Loop and loop-station: the revision rule, `plateLoopResultCurrent()`. run_fingerprint has no loop hash, and a station aliased into `plate.result` carries its loop run's fingerprint, never a plate one. An undo then redo back to identical inputs still writes false.
+- Transient: the QW-3 stale expression is false. This is a revision rule too, with the same undo and redo caveat; no canonical transient input exists.
 
 input_hash: FNV-1a 64-bit (offset basis 14695981039346656037, prime 1099511628211). `submissionFingerprint()` computes it when `WindowAsyncController` admits the run, user or startup-staged, before the request is moved into the submission. Headless runs call it on the request from `beginRunPlate`, `beginRunPlateLoop` or `beginRunCycle`. It runs over this byte stream:
 
@@ -124,7 +124,7 @@ The stamp block, then `t_s` and the columns from `transientCsvColumns`. Every te
 ParaView opens it with File > Open. Coordinates are in metres, as the result stores them, and temperature is in degrees C. Binary payloads are big-endian, and an LF follows each binary block.
 
 - Line 1: `# vtk DataFile Version 3.0`
-- Line 2: `<releaseLine()> <input_hash> units=m,C`, truncated to 255 bytes
+- Line 2: `<releaseLine()> <input_hash> units=m,C`, then ` inputs_current=false` when the result's inputs changed since the run (D-E17-8; a current result's line is unchanged). At most 255 bytes: when the title would be longer, only the release line is shortened, from its end, so the hash, the units token and the `inputs_current=false` token are always whole.
 - Line 3: `BINARY`
 
 Uniform result (cells in the solver's x-fastest order `i + n_x\,(j + n_y\,k)`, which is also VTK's order):

@@ -46,14 +46,14 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.4 | β · Headless fixture and e2e | [O] | MERGED (PR #108) | 2026-11-24 (Linux, `c5c9d4e`): `cryostudio::plate_e2e_thin` passes (both runs exit 0; one THIN_FEATURE_LOST at Warning naming the 0.4 mm wall at (10, 13.33, 5) mm, 1 mm voxels and 0.2 mm; no other thin code; 20 x 20 x 9 grid; the two dumps byte-identical); the STL is one watertight 36-triangle shell (every directed edge paired, `V - E + F = 2`, signed volume 1248 mm³); negative controls (0.2 mm voxel, design without the saved `-z` load face) fail it; native battery 250/250; wincross PASSED. See the evidence log. |
 | 2C.5 | β · Battery, timing, docs | [O] | MERGED (PR #114) | 2026-11-24 (Linux aarch64, `f8212a9`; review fixes `847ebe1`, gates re-run 255/255): native battery 255/255 with no test or expected file edited (test 6: `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass); no test asserts an exact warning list the thin codes break, and without the `compareWarningSets` filter exactly four fail; `cpu-evap.stl` at 1 mm: 62 groups, 3 real features and 59 sub-0.02 mm rim slivers, and both warnings name a sliver; cost crosses spec 2C's 5 percent line in repeated preparations (11.1 to 11.2 percent of the coupled searches, 6.8 to 8.2 percent of a 1 mm solve-for, 81 to 83 percent at 3 mm; Adaptive 0.08 percent), mitigation not built, follow-up step 2C.5b ([F] ruling 28); both warnings also offer Adaptive, which refuses the mesh; driver reads warnings with `string(JSON)` (ruling 25); PLAN-v2 amendment and release note; wincross PASSED. See the evidence log. |
 | 2C.5b | β · Thin-measurement cache and carried engine notes ([F] ruling 28) | [O] | MERGED (PR #115) | 2026-11-24 (Linux aarch64, `2bb506f`): `ThinFeatureMeasurementCache` through a trailing `preparePlate` parameter; a 19-probe solve-for and a cycle-coupled search each measure once; warnings byte-identical with and without the cache; check share of the coupled searches on `cpu-evap.stl` 11.4 % to 3.2 %; four of ruling 18's engine items fixed, one kept with its reason. Native 256 of 256 and wincross on the step branch. |
-| 2C.6 | β · Hand-off check with 2D | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2C.6 | β · Hand-off check with 2D | [O] | MERGED (PR #126) | 2026-11-24 (Linux, on `d967c6e`, all of 2C in the tree): the `plate-sp-waterblock` golden input, run before the golden existed, gives `ok=1`, a 60 x 60 x 8 grid and no warning at all, so no `THIN_FEATURE_*` entry belongs in the first golden (`"warnings":[]`). Why: the thinnest feature is a 2 mm wall (floor, cover, end walls; probe `t = 2.00000009` mm, `\epsilon = 2.86 \times 10^{-8}` m), and at `h = 1` mm the rule `t + \epsilon < 2h` keeps no probe (0 groups); controls at 1.5 and 2.1 mm voxels raise `THIN_FEATURE_UNRESOLVED` on that wall, so the check runs on this path. See the evidence log. |
 | 2D.1 | γ · Duct module | [O] | MERGED (PR #112) | 2026-11-24 (Linux, `ad16eb4`): `singlePhase/duct.{hpp,cpp}` with no caller; every spec 2D check value recomputed by hand and reproduced; `plate::duct` passes tests 1 and 2 (Shah-London table within 0.5 %, circle apparent friction within 3 % of Shah 1978, Leveque 1.302 and 1.490, rectangular thermal entry within 10 % of an independent H1 Graetz solve, transition continuous and nondecreasing, circle, square and parallel-plate limits, straight fixture `\alpha = 0.8`, serpentine and branched shapes); 9 mutations each fail it; native battery 256/256 with no golden or pin touched; wincross PASSED. `singlePhaseDuctNu` takes `Dh` as well (spec deviation). Review fixes `9eab9ee` (2026-11-24): `+\infty` at `x_b \leq 0` on every Re branch, ASCII tooltip minus, true fixed-`x^*` transition dip recorded for [F] (ruling 9); native 256/256 and wincross PASSED on `9eab9ee`. See the evidence log. |
-| 2D.2 | γ · Momentum rewrite | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2D.3 | γ · h field and transition | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2D.4 | γ · Result plumbing | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2D.5 | γ · Self-golden | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2D.6 | γ · Re-pins and qualification | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2D.7 | γ · UI, release notes, docs, review | [O] | NOT STARTED | — |
+| 2D.2 | γ · Momentum rewrite | [O] | MERGED (PR #123) | 2026-11-24 (Linux, `a4ce1ab`): the single-phase march charges apparent friction from the duct shape, plenum port losses (`K_{in} = 0.5`, `K_{out} = 1.0` at `G_c = \dot{m}/A_c`) and mid-flux acceleration, with `dpFriction`, `dpPorts`, `dpAccel` and a trailing `const DuctShape* duct` (null is `ductShapeFromBins(bins, 0)`, which both orchestrators use until 2D.4); a hand-computed march and the test 3 identities pass in `plate::singlephase_unit` (7 mutations each fail it); native battery 253/256, the 3 failures exactly the single-phase pins 2D.5 and 2D.6 re-record (ruling 26: `plate::singlephase_golden_test` dP 29.1 to 62.6 Pa, `cryostudio::solver_thread` totalDP 29.11 to 62.57 Pa, the curve suction -58351.5 to -69428.3 Pa); wincross PASSED. See the evidence log. |
+| 2D.3 | γ · h field and transition | [O] | MERGED (PR #124) | 2026-11-24 (Linux, `13c3d9d`): `liquidH` calls `singlePhaseDuctNu` over each bin's edges `[j\,\Delta s, (j+1)\,\Delta s]`, and `SinglePhaseFieldPack` gains a trailing `const DuctShape* duct` (null is `ductShapeFromBins(bins, 0)`, as in the march); a hand-computed h profile (Re 1000, 3000, 6000), the fully developed limit, entrance decay, continuity at 2300 and 4000 and bin-count cases pass in `plate::singlephase_unit` (6 mutations each fail it); native battery 249/256, the 7 failures all native single-phase numbers moved by h (ruling 26): the 3 of 2D.2 (now also Tmax, Rjc and hMean), `cryostudio::plate_e2e_coolant_ceiling`, and 3 outside the spec's re-pin rows, for [F]: `plate::source_body`, `props::custom_table` and `cryostudio::plate_e2e_loop_secondary_setpoint`; the curve test's clamp arm now leads with the floor-boundary `PUMP_CURVE_NO_INTERSECTION`; wincross PASSED. See the evidence log. |
+| 2D.4 | γ · Result plumbing | [O] | MERGED (PR #125) | 2026-11-24 (Linux, `256897b`): Uniform passes `ductShapeFromBins(bins, dx)` and Adaptive `ductShapeFromBins(bins, 0)` to the march and the h field; `ChannelResult::dPParts` present only on an unfloored single-phase channel (ruling 30(c)), parts summing to dP; `ResultProvenance::channelsEngineVersion` on Adaptive single-phase results; `E7_SP_ENGINE_VERSION` = `e7-sp-native-1.0.0` (native only); `engineStamp` writes `;channels=` after `;coupled=` and before `;adaptive=`, member-count pin 8 to 9. `cryostudio::export_stamp` (spec test 5) and `cryostudio::plate_cli_json` (presence rules, real solves) pass, and each of 10 mutations fails one or both. Non-single-phase results byte-identical: 868 audited non-single-phase solves across the battery hash-identical before and after, 8 CLI dumps and 12 export files identical. Native battery 249/256, the 7 failures the same tests as 2D.3 (ruling 26, 30(d)), each with its pinned, 2D.3 and current value in the log; on the waterblock the port loss rose 3.74 %, `Nu_{H1}` fell 2.11 % and the Lévêque coefficient 0.48 %, as predicted; wincross PASSED. See the evidence log. |
+| 2D.5 | γ · Self-golden | [O] | MERGED (PR #126) | 2026-11-24 (Linux aarch64, `4565656`): `plate::singlephase_golden_test` byte-gates `validation/golden/expected/native-sp/plate-sp-waterblock.json` (whole canonical result, 698991 bytes, `e7-sp-native-1.0.0` in its provenance; missing file fails, `--gen` writes missing only and refuses to overwrite) and keeps the web tie-back on mixed exit T (`1.7 \times 10^{-6}` K off), mdot and warning codes; generated by `--gen` in two processes, byte-identical (SHA-256 `4eb8771e…`); deleted, one-byte and refusal controls behave; `cryostudio::solver_thread` re-pinned from it (dP 29.12 to 63.46 Pa, hMean 628.5 to 2277.6, Tmax 367.20 to 325.16 K, Rjc 0.324 to 0.110 K/W); native battery 252/257, the 5 failures exactly the 2D.6 pins (ruling 26, 30(d)); wincross PASSED. Review fix-up `b475184` (uncovered-member guard now covers `solveForFloodedChf`; CoolProp named in the per-environment note): golden bytes unchanged, native battery again 252/257 with the same 5 step-6 pins, wincross PASSED. Per-environment pin until the Windows build reproduces it ([F] rulings 8, 30; a Windows mismatch is an owner decision). See the evidence log. |
+| 2D.6 | γ · Re-pins and qualification | [O] | MERGED (PR #127) | 2026-11-24 (Linux, `b9e99bc` and `db0054b`): curve suction re-pinned -58351.5 to -69907.4 Pa; both EXPECT_ITER pins hold (3, 6) with reasons; ceiling twin 1200 W at 0.04 kg/s (wall 426.39 K, ceiling fires; power alone hits the 10 K table span); IPA arm 2 x 300 W (wall 340.81 K); `plate::source_body` `5 \times 10^{-7}` to `3 \times 10^{-6}` and `props::custom_table` `10^{-7}` to `10^{-5}` K, each far inside the solver's own limit; flow split converged everywhere; six loop fixtures re-dumped, 1 = 4 threads, SHAs and walkthrough values in the E15 status; E16 Waterblock 5 fresh processes 27.98 to 29.84 s, 204 MiB, converged (test 10 passes here). Clamp arm to [F] ruling 34: its first code is the side of the floor boundary the 40th probe lands on (30000 Pa curve row, 30001 Pa floor row), so it accepts the refusal class, as unit (iv'') does (`ok=0`, 40 probes, no runout; march-floor `LOOP_PRESSURE_BELOW_FLOOR` with no residual, or `PUMP_CURVE_NO_INTERSECTION` naming the pressure floor; any other code fails, shown); no engine change; test 8 passes under the ruling's reading; native battery 257/257 on `db0054b`, wincross PASSED. See the evidence log. |
+| 2D.7 | γ · UI, release notes, docs, review | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2A.1 | δ · Generator core | [O] | MERGED (PR #119) | 2026-11-24 (Linux, `f7e0fdf`, then `6b883e9` for E18 [F] ruling 27, then `3a8dc61` for the re-review, then `accb9a8` for the round-2 review): `cold_plate_generator.{hpp,cpp}` with `ColdPlateSpec`, the float breakpoint-grid emitter, role-derived bands bounded to the mouth section and padded by `kPortBandPad` (1 µm), named validation errors printed in fixed notation, each breaking value and its limit at a shared figure count so the value reads on the failing side and the printed limit passes, a length within 1 pm of zero as 0, and the JSON block; `plate::cold_plate_generator` passes tests 1 (unedited: Adaptive parallel N = 1 to 3 and three larger plates qualify with one channel per bore, the 3-pass serpentine refuses `UnsupportedTopology`), 2 (Uniform 8 and 1 components, all fed, no leak or unmatched, also on eight plates off the cell lattice that the old bands failed in seven of; mouths in their bands after 100 x 70 mm) and 3 (geometry, byte-equal regeneration, mesh hash pins unmoved, 14 named errors, 11 message-format, 6 derived-limit, 2 zero-floor and 3 channel-width cases, JSON); negative controls fail it; native battery 256/256; wincross PASSED. Three per-environment hash pins for Windows. See the evidence log. |
 | 2A.2 | δ · File block and lowering | [O] | MERGED (PR #120) | 2026-11-24 (Linux, `4456e0c`): `plate.generator` (`ColdPlateGeneratorBlock`: a version-1 spec or the verbatim text) written after `meshImport` and before `geometry`, patched in place with unknown keys kept, reset and adopted by `loadDesign`, copied by `copyPlateAuthoring`; a block with no embedded geometry regenerates the plate in `loadDesign` and `lowerDesign`, embedded geometry wins with a Regenerate notice, an unreadable block is kept verbatim and lowering refuses it without geometry; tests 5 (`app::document_revision`: two family rows plus the commit, undo, block-only and Parallel-firstPass cases) and 6 (`app::geometry_document`: key order, byte-equal app and lowering meshes, version-99 subtree byte-equal, both patterns) pass, and negative controls fail them; absent block: 29 committed designs save byte-identical and 27 solve to byte-identical dumps against the 2A.1 binary; native battery 256/256; wincross PASSED. Review fixes (`ed1d9ce`): a replaced unreadable or serpentine block is written whole, the app follows lowering's sample-sentinel precedence, lowering names the version from its JSON text; native battery 256/256 and wincross PASSED again. See the evidence log. |
 | 2A.3 | δ · Create, apply and carry | [O] | MERGED (PR #121) | 2026-11-24 (Linux, `516b712`): `createColdPlate` (default spec, single-phase water, derived bands, a centred 200 W die only when the plate has no load, creation ids `cold-plate-parallel` Adaptive 0.5 mm and `cold-plate-serpentine` Uniform 0.5 mm with a notice) and `applyColdPlateGenerator` (invalid spec returns its error and changes nothing; one `setPlateMesh` bump; bands re-derived; `carryFootprintByCentre` in `loadmap` moves top/bottom loads, the IHS block and analytic bodies by half the footprint change and names overhanging and side-face loads); one `markUserEdit` each; generator guard in `carryPortsWithDatum`; clear in `setPlateMesh` and `importPlateMesh`; the void invariant generalised to N components; `app::cold_plate_state` (test 4) passes and five negative controls fail it; native battery 257/257; wincross PASSED. Review fix (`76973d4`): `copyPlateAuthoring` drops `generatorNotice`, so undo, redo and cancel leave no stale notice (new check in test 4); battery 257/257 and wincross PASSED again. Follow-ups for [F] or 2A.4/2A.6 are listed in the evidence log. See the evidence log. |
@@ -61,21 +61,22 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
 | 2E.1 | ε · RunRecord module | [O] | MERGED (PR #116) | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
-| 2E.2 | ε · Fingerprints | [O] | NOT STARTED | — |
-| 2E.3 | ε · Recording and persistence (2E-a) | [O] | NOT STARTED | — |
+| 2E.2 | ε · Fingerprints | [O] | MERGED (PR #131) | 2026-11-24 (Linux, code `4c148fc`): const `AppState::plateRunInputs()` and `cycleRunInputs()` (new `PlateRunInputs`), with `beginRunPlate` and `beginRunCycle` built from them; `run_fingerprint` (current plate and cycle hashes over 1C's `submissionFingerprint`, a revision-pair cache, `engineUpdated`, `currentRunStatus`); `fingerprintInputsCurrent` in export_stamp; the sweep snapshot reads `plateRunInputs()` and its coolant-rule copy is gone. Test 3 passes in `app::app_state`, test 4 in the new `cryostudio::run_fingerprint` (89 checks; the three fixtures' current hashes equal the ledger's), the inputs_current cases in `cryostudio::export_stamp`; `cryostudio::sweep_runner` passes unedited; three negative controls fail the three tests. Native battery 261/261 on `4c148fc`; wincross PASSED. E18-F1 row added. The window export handlers (1C.5) do not exist yet, so nothing in the app calls the new rule. Review round 1 (`886d4cc`): test 3 compares every nested run-input member; the ok-only caller of `fingerprintInputsCurrent` is stated; battery 261/261 and wincross PASSED on `886d4cc`. See the evidence log. |
+| 2E.2b | ε · Exports read the fingerprint rule ([F] ruling 38) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.3 | ε · Recording and persistence (2E-a) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
 | 2E.5 | ε · SweepRunner (2E-b) | [O] | MERGED (PR #122) | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
-| 2E.7 | ε · Headless sweep and docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2F.1 | ζ · Issue extraction and shared constant | [O] | NOT STARTED | — |
-| 2F.2 | ζ · Panel model | [O] | NOT STARTED | — |
+| 2E.7 | ε · Headless sweep and docs | [O] | MERGED (PR #129) | 2026-11-24 (Linux, `42c4701`): `--sweep FIELD,FROM,TO,N`, `--sweep-node`, `--dump-sweep-csv` (`sweep_cli.{hpp,cpp}`, strict parsing in `cli_options`, `HeadlessCommand::Sweep` before PlateE2e and Cycle) drive the window's `WindowAsyncController` sweep against a live `SolverThread` and write one SI `run_records` CSV through `runRecordsCsv`. Tests 8 and 9 pass in `cryostudio::sweep_plate_e0` and `cryostudio::sweep_cycle_demo1` (`sweep_e2e.cmake`): CSV byte-identical across two runs and 1 / 4 threads, every row equal at `%.17g` and by input hash to a plain run of the hand-edited design, failure, refusal and option arms, no sidecar; 6 negative controls fail them. Native battery 262/262 and wincross PASSED on `42c4701`. See the evidence log. |
+| 2F.1 | ζ · Issue extraction and shared constant | [O] | MERGED (PR #130) | 2026-11-24 (Linux, `e350ca1`): pure `secondaryLoopIssues(ui, SecondaryLoopContext)` in `plate_loop_config` returns section-tagged issues (Chiller, Pump, Lines) in the gate's order with every existing string byte for byte, plus the parser's line invariants; `AppState::secondaryLoopIssues()` builds the fromCycle context and `loopRunBlocker` returns the first issue; `kCoolantFreezeMarginK` in `coolant_table.hpp`, read by `secondary_loop.cpp`, message unchanged. Test 1 passes in `app::app_state` (16 rows on a meshed uniform-h plate, each invariant row dropped by save and reload, every other row's `lines` kept) and `app::secondary_loop_config` (pure rows per section); a negative control fails both. Test 10 regex 20/20; the six loop fixtures and the curve heat arm re-dump to the SHAs 2D.6 recorded, 1 = 4 threads. Native battery 260/260; wincross PASSED. `app_state.hpp` row in E18-F1. Review fix (`c50a046`): non-finite pump and sink numbers are Pump and Chiller issues after the gate's checks, with pure and save-and-reload rows; SHAs re-dumped equal; native 260/260, wincross PASSED on `c50a046`. See the evidence log. |
+| 2F.2 | ζ · Panel model | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2F.3 | ζ · Authoring renderer | [O] | NOT STARTED | — |
 | 2F.4 | ζ · Custom-fluid editor | [O] | NOT STARTED | — |
 | 2F.5 | ζ · Property preview | [O] | NOT STARTED | — |
 | 2F.6 | ζ · Results, plot and Apply | [O] | NOT STARTED | — |
 | 2F.7 | ζ · Web note (separate PR) | [S] | ON HOLD (E17 [F] ruling 31) | — |
 | 2F.8 | ζ · Docs, review, walkthrough | [O] | NOT STARTED | — |
-| V1 | Validation · Reference case: sheet, STL and test matrix | Owner | NOT STARTED | — |
+| V1 | Validation · Reference case: sheet, STL and test matrix | Owner | NOT STARTED | 2026-11-24: the agent check the step line asks for is done. Every dimension of the sheet equals the generator's default parallel plate, and the heater equals the die New cold plate adds. The step itself is the owner's and stays open. See the evidence log. |
 | V2 | Validation · ANSYS twin: 8 pressure-drop and 3 load points | Owner (ANSYS engineer) | NOT STARTED | — |
 | V3 | Validation · Predict bridge into the harness's predicted CSVs | [O] | NOT STARTED | — |
 | V4 | Validation · First comparison, today's model against the twin | [O], owner reads | NOT STARTED | — |
@@ -3956,6 +3957,1774 @@ Commands and output, on `f66b9f4`:
 Two merges needed a hand resolution, both in a test list where each side had added one name: `native/libs/plate/CMakeLists.txt` (2A.1 beside 2D.1's `duct`) and `native/libs/app/CMakeLists.txt` (2A.3 beside 2E.1's `run_record`). Both sides' names are kept. The 2A.3 branch carries one commit from the [F] read, `20251ae`, which the review did not see; this gate run covers it.
 
 Not merged: 2D.2 to 2D.5 are approved and held on their lane ([F] ruling 26); 2D.6 resumed under ruling 34.
+
+### 2D.2 — 2026-11-24
+
+Branch `agent/e18/2d.2-momentum-rewrite` on this Linux aarch64 machine, based on
+`agent/e18/2d.1-duct-module` at `c767a00` (E18 ruling 26: 2D.2 to 2D.6 are one chain on this lane
+and merge together). No pull request: the orchestrator opens it after review. Code commit
+`a4ce1ab`; the last commit on the branch is this docs-only evidence commit.
+
+**What the march does with no shape passed (the split for steps 2 to 4).** Spec 2D, "Duct shape":
+"`SinglePhaseMarchInput` and `SinglePhaseFieldPack` gain a trailing `const DuctShape* duct`; null
+means `ductShapeFromBins(bins, 0)`." So the spec determines it. In this step neither orchestrator
+passes a shape (couple.cpp and adaptive_channels.cpp are step 4's rows and are untouched), and
+both runs use `ductShapeFromBins(bins, 0)`:
+
+- Adaptive: this is already the spec's final shape (Adaptive passes extraLength 0), so step 4's
+  pointer changes no Adaptive number.
+- Uniform: `A_c = V / L` until step 4 passes `ductShapeFromBins(bins, dx)`, `A_c = V / (L + dx)`.
+  Step 4 then lowers `A_c` by `\frac{L}{L + dx}`, which raises the port loss by
+  `\left(\frac{L + dx}{L}\right)^2` and moves `\gamma`, `\alpha` and `fRe_D` slightly (on the
+  sample-plate channels, `L = 54` mm and `dx = 1` mm, the port loss rises `3.7\,\%`). Per-bin A,
+  `D_h`, G and Re are not affected by either.
+- `SinglePhaseFieldPack` and the h field are step 3's rows; h does not change in this step (every
+  `hMean` pin still passes, see below).
+
+**Change-table rows that belong to this step** (written before any edit):
+`native/libs/plate/include/cryo/plate/channels/singlePhase/march.hpp` (input gains
+`const DuctShape* duct`; result gains `dpFriction`, `dpPorts`, `dpAccel`; header text),
+`native/libs/plate/src/channels/singlePhase/march.cpp` (friction, ports, mid-flux acceleration;
+the `lineLoss` include goes; header text) and `native/libs/plate/tests/singlephase_unit_test.cpp`
+(momentum identities and parts tests, spec acceptance test 3). Nothing else is edited. No pinned
+test, golden, fixture or expected file is edited and no engine version moves (step 4 bumps it).
+No contract header is touched (march.hpp carries no [F] banner), so no E18-F1 row.
+
+**Interface.** `SinglePhaseMarchInput` gains the trailing `const DuctShape* duct{nullptr}` (the
+aggregate initialiser at `adaptive_channels.cpp:523` stays valid; GCC 13 and mingw-w64 raise no
+`-Wmissing-field-initializers` for a member with a default initialiser). `SinglePhaseMarchResult`
+gains `double dpFriction`, `dpPorts`, `dpAccel` (Pa). `march.cpp` now includes `duct.hpp` in
+place of `cryo/cycle/lineLoss.hpp` and `cryo/types.hpp`.
+
+**The march, as built** (spec 2D "Momentum" and "Formulas"). For bin `j` with
+`x_a = j\,\Delta s`, `x_b = (j + 1)\,\Delta s`, `G_j = \dot{m} / A_j`,
+`Re_j = \frac{G_j D_{h,j}}{\mu_j}` and the bin-start state `\rho_j, \mu_j = f(h_j)`:
+
+- friction `\Delta p_{f,j} = \left(F(x_b) - F(x_a)\right) \frac{G_j^2}{2 \rho_j D_{h,j}}`, with
+  `F(x) = \sqrt{13.76^2 w^2 \frac{x D_h}{Re} + (f_{fd}\,x)^2}` and
+  `f_{fd} = f_{Churchill}\left(Re \frac{64}{fRe_D}, \frac{1.5 \times 10^{-6}}{D_h}\right)` from the
+  2D.1 module (`ductApparentFrictionProduct`);
+- ports `\Delta p_{in} = K_{in} \frac{G_c^2}{2 \rho_{in}}`, charged in bin 0's step, and
+  `\Delta p_{out} = K_{out} \frac{G_c^2}{2 \rho_{out}}` after the last bin, `G_c = \dot{m} / A_c`,
+  `K_{in} = 0.5`, `K_{out} = 1.0` (fixed K, spec 2D open question 3);
+- acceleration `\Delta p_{acc,j} = \frac{1}{2}(G_j + G_{j+1})\left(\frac{G_{j+1}}{\rho_{j+1}} - \frac{G_j}{\rho_j}\right)`,
+  `G_{j+1} = \dot{m} / A_{\min(j+1, n-1)}` and `\rho_{j+1} = \rho(h_j + Q_j / \dot{m})` as before;
+- `P_{j+1} = P_j - \Delta p_{in}[j = 0] - \Delta p_{f,j} - \Delta p_{acc,j}`, floored at
+  `p_{floor}` after every bin and again after `P_{exit} = P_n - \Delta p_{out}`;
+  `\Delta p = \max(0, p_{in} - P_{exit})` as before. The parts are accumulated as charged, so
+  `\Delta p_f + \Delta p_{ports} + \Delta p_{acc} = \Delta p` whenever nothing was floored.
+
+**Hand recomputation before any code** (`march_hand.py` in the session scratchpad, Python, no repo
+code). Duct: 2 x 2 mm square, `A = 4 \times 10^{-6}` m², `D_h = 2 \times 10^{-3}` m, 10 bins of
+5 mm (`L = 50` mm), `\dot{m} = 2 \times 10^{-3}` kg/s, inlet 300 K and `2 \times 10^5` Pa; fluid
+the singlephase_unit fixture table, `h = 4180\,(T - 290)`, `\rho = 1000 - 0.5\,(T - 290)`,
+`\mu = 10^{-3}` Pa s.
+
+- Shape: `A_c = \frac{V}{L} = 4 \times 10^{-6}` m², `\gamma = \frac{A_c}{D_{h,c}^2} = 1`,
+  `\alpha = 1`, `fRe_D = 56.9184`.
+- `G = G_c = 500` kg/(m² s), `Re = \frac{G D_h}{\mu} = 1000`, `w = 1`,
+  `f_{fd} = 0.0569184000000772` (`= fRe_D / Re` to `10^{-12}`),
+  `F(L) = 5.19932886499998 \times 10^{-3}` m.
+- Adiabatic, `\rho = 995`: `\Delta p_f = F(L) \frac{G^2}{2 \rho D_h} = 326.591009108039` Pa;
+  `\Delta p_{in} = 0.5 \frac{G_c^2}{2\rho} = 62.8140703517588`,
+  `\Delta p_{out} = 1.0 \frac{G_c^2}{2\rho} = 125.628140703518`,
+  `\Delta p_{ports} = 188.442211055276` Pa; `\Delta p_{acc} = 0`;
+  `\Delta p = 515.033220163314` Pa, equal to the closed form
+  `F(L) \frac{G^2}{2 \rho D_h} + 1.5 \frac{G^2}{2 \rho} = 515.033220163315`.
+- Heated, 10 W per bin (100 W): `T_{out} = 311.961722488038` K, `\rho_{out} = 989.019138755981`;
+  `\Delta p_f = 327.241525752982`, `\Delta p_{ports} = 189.201917767158`,
+  `\Delta p_{acc} = 1.51941342376233` (closed form `G^2 \left(\frac{1}{\rho_{out}} - \frac{1}{\rho_{in}}\right) = 1.5194134237623`),
+  `\Delta p = 517.962856943923` Pa. For direction, the old model on the same duct (round pipe of
+  diameter `D_h`, `G^2/\rho` acceleration): friction 256.622 Pa, acceleration 1.519 Pa, no ports.
+- Bin count, 10, 20 and 40 bins over the same 50 mm: adiabatic `\Delta p` 515.033220163314,
+  515.033220163343, 515.033220163314; heated `\Delta p_{acc}` 1.51941342376233 at all three;
+  heated `\Delta p` 517.962856943923, 518.005932714412, 518.028305259271 (friction at the local
+  `\rho_j`, not bin-count independent, as the formula says).
+
+`plate::singlephase_unit` asserts these numbers against the built march to `10^{-9}` relative
+(`testMarchHandCase`).
+
+**March identities (acceptance test 3, `testMarchIdentities`)**, all on synthetic bins with the
+fixture table, `\rho` varying with T:
+
+- parts sum to `\Delta p` to `10^{-9}` in every unfloored case below;
+- adiabatic constant area: `\Delta p = F(L) \frac{G^2}{2\rho D_h} + 1.5 \frac{G^2}{2\rho}` to
+  `10^{-9}`, friction telescopes to `F(L)`, `\Delta p_{acc} = 0` exactly;
+- heated constant area: `\Delta p_{acc} = G^2 \left(\frac{1}{\rho_{out}} - \frac{1}{\rho_{in}}\right)`
+  to `10^{-9}`; friction, ports and acceleration all positive; ports use `\rho_{in}` and
+  `\rho_{out}`;
+- constant density (the fixture table with `\rho = 995`), heated: `|\Delta p_{acc}| \leq 10^{-12} \frac{G^2}{\rho}`;
+- adiabatic area step (half the bins at `A_2` = 2 and 8 mm²): `\Delta p_{acc} = \frac{G_2^2 - G_1^2}{2\rho}`
+  (Bernoulli) to `10^{-12}`, positive in the contraction and negative in the expansion; ports
+  referenced to `G_c = \dot{m} / A_c` with `A_c = V / L`, not a bin area;
+- ports: `\Delta p_{ports}` equals `ductPortLossDP(G_c, \rho_{in}, \rho_{out})` bit for bit and
+  `K_{in} \frac{G_c^2}{2\rho_{in}} + K_{out} \frac{G_c^2}{2\rho_{out}}` to `10^{-12}`, so a zero
+  coefficient leaves no port loss, and `\Delta p - \Delta p_{ports} = \Delta p_f + \Delta p_{acc}`
+  (the `K = 0` march);
+- long duct, 200 bins over 2 m at Re 100 (`x^+ = \frac{L}{D_h Re} = 10`): the outlet bin's
+  friction equals `f_{fd} \Delta s \frac{G^2}{2 \rho D_h}` to `10^{-5}`, the total lies above and
+  within 1 % of `f_{fd} L \frac{G^2}{2 \rho D_h}`, and `f_{fd} Re = fRe_D` to `10^{-9}`;
+- bin-count independence (10, 20, 40 bins): the adiabatic constant-area `\Delta p` and the heated
+  port loss to `10^{-12}`, the heated acceleration to `10^{-9}`;
+- the duct pointer: `nullptr` and `&ductShapeFromBins(bins, 0)` give bit-identical results; a
+  passed `ductShapeFromBins(bins, \Delta s)` scales the port loss by
+  `\left(\frac{L + \Delta s}{L}\right)^2` to `10^{-12}`; reruns are bit-identical (the existing
+  determinism check now also compares the three parts);
+- floor: with `p_{floor} = p_{in} - 400` Pa, the outlet port takes the exit below the floor, so the
+  exit is floored, `\Delta p = 400` Pa and the parts as charged exceed it.
+
+Negative controls, one at a time on the march and restored after (number of failing checks):
+the old `G^2/\rho` acceleration (2, the area-step checks: at constant area the two forms agree),
+entrance K 1.0 (11), `G_c` from bin 0's area (3), `F(x_b)` in place of the increment (10), the
+outlet port at the inlet density (3), no floor after the outlet port (1), the null shape built
+with extraLength `\Delta s` (21).
+
+**Tests that now fail (hand-off to steps 5 and 6).** Every failure is a native single-phase pin
+that spec 2D's change table re-records in step 5 or 6. Values from the gate run and from
+temporary prints added and removed again (the tree was restored and rebuilt; `git status` clean):
+
+1. `plate::singlephase_golden_test` (step 5 re-gates it on the native self-golden): the web-oracle
+   per-channel dP gate (`10^{-2}` relative) on `plate-sp-waterblock`. Pinned (web): ch0 to ch4
+   29.116020, 29.106392, 29.103133, 29.108276, 29.119069 Pa. Now: 62.574505, 62.568081,
+   62.565891, 62.569367, 62.576591 Pa. Tmax, TbaseAvg, Rjc, the mixed exit T, mdot and the
+   warning codes still pass. Reason it rose, ch0: ports add 28.00 Pa
+   (`1.5 \frac{G_c^2}{2\rho}`, `G_c = \frac{0.004}{2.074 \times 10^{-5}} = 192.9` kg/(m² s));
+   friction is 30.65 Pa (developing flow on a 54 mm channel at Re 348, `\alpha = 0.642`,
+   `fRe_D = 59.2`), against about 21.3 Pa before; acceleration is 3.92 Pa, half the old `G^2/\rho`
+   difference (about 7.8 Pa, from the end bins' areas).
+2. `cryostudio::solver_thread` (step 5 re-pins it from the self-golden), the "sp golden pin" block
+   (`solver_thread_test.cpp:469` and `:472-479`, `5 \times 10^{-4}` relative). Pinned: totalDP
+   29.11057797533087 Pa; per-channel dP 29.11601997044636, 29.10639218246797, 29.10313291210332,
+   29.10827618034091, 29.1190685396723 Pa. Now: totalDP 62.570886966880209 Pa; per-channel dP
+   62.574504740769044, 62.568081001023529, 62.56589136418188, 62.569366920448374,
+   62.576590932963882 Pa. Same reason as 1. The Tmax, TbaseAvg, Rjc, mixed exit T, mdot and hMean
+   pins in the same block still pass (hMean 628.5425784998703 and the rest unchanged to the
+   printed digits: h is step 3's).
+3. `cryostudio::plate_e2e_loop_secondary_curve` (step 6 re-records it), the suction pressure of
+   the 12 mm / 22.5 L/min post-solve floor arm (`plate_e2e_loop_secondary_curve.cmake:136`).
+   Pinned: -58351.5 Pa. Now: -69428.3 Pa ("the loop drops (269428 Pa) exceed the pump discharge
+   pressure 200000 Pa"). Reason: the plate in the loop runs the single-phase march, whose ΔP
+   rose by the port losses and the developing-flow friction, so the suction pressure falls
+   further. The test stops at its first failure, so the later arms were run by a copy of the
+   script in the scratchpad with only this number changed: every arm passed, ending
+   `PASS (byte-replay threads 1 vs 4 = MATCH, rerun = MATCH) run-plate-loop ok=1 stations=1 dPCommon 30200.7 Pa totalDuty 200.0 W split it=0 spread 0.000e+00 solves=40`.
+   So `dPCommon` has moved too (the E15 status pins 5369.2 Pa on another fixture; step 6
+   re-dumps those).
+
+Still passing unedited, of the pins the change table names: both EXPECT_ITER pins
+(`cryostudio::plate_e2e_loop_secondary_ua`, `EXPECT_ITER=3`, and
+`cryostudio::plate_e2e_loop_secondary_cycle`, `EXPECT_ITER=6`), `cryostudio::plate_e2e_coolant_ceiling`,
+`cryostudio::plate_e2e_loop_secondary_setpoint` and `coupled::plate_loop_split`. Step 6 still
+re-checks them after step 3 changes h. No two-phase, supercritical, bath, E0, transient or
+Adaptive test failed.
+
+**Commands and output relied on.**
+
+- `python3 -I march_hand.py` (scratchpad): the numbers above.
+- `ninja -C native/build/dev-linux-gcc -j 8` (no warnings), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'plate::singlephase_unit' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 1`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native` on `a4ce1ab`:
+  `native build OK`, `99% tests passed, 3 tests failed out of 256`,
+  `Total Test time (real) =  54.14 sec`; serial rerun `0% tests passed, 3 tests failed out of 3`;
+  `NATIVE CTEST FAILED. Unexpected failures: cryostudio::plate_e2e_loop_secondary_curve cryostudio::solver_thread plate::singlephase_golden_test`
+  (logs `native-ctest-20261124-024131.log` and `native-ctest-rerun-20261124-024131.log`). The
+  three are exactly the expected set above (ruling 26), so the gate passes for this step.
+  `plate::singlephase_unit ... Passed`, `props::custom_table ... Passed`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5` on `a4ce1ab`:
+  `wincross compile check PASSED` (log `wincross-20261124-024405.log`).
+
+**Choices and deviations** (also in the report):
+
+- The inlet port loss is charged inside bin 0's step, so `P[0]` stays the inlet (plenum)
+  pressure as before and the existing per-step floor covers it. The spec says "port losses at
+  bin 0 and after the last bin" and names only the outlet port as a new floor point, which this
+  reading satisfies.
+- When the pressure floor acts, the three parts are reported as charged and their sum exceeds the
+  floored `\Delta p`. The spec does not say how a floored channel's split is shown; steps 4 and 7,
+  whose split rows must sum to the channel ΔP, need to decide it (scale, omit, or show as charged
+  with the existing `marchPressureFloor` warning).
+- "No port loss with a zero coefficient": K is fixed (open question 3) and the input takes no K,
+  so the test proves that the port part is exactly the two K terms (and that removing it leaves
+  friction plus acceleration), rather than running the march with K = 0.
+- `G_c = \dot{m} / A_c` is infinite if a channel's `L + extraLength` is zero; geodesic channels
+  always have `L > 0`, so it is not guarded.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: the test on the owner's Windows build.
+
+### 2D.3 — 2026-11-24
+
+Branch `agent/e18/2d.3-h-field` on this Linux aarch64 machine, based on
+`agent/e18/2d.2-momentum-rewrite` at `f15721a` (E18 ruling 26: 2D.2 to 2D.6 are one chain on this
+lane and merge together). No pull request: the orchestrator opens it after review. Code commit
+`13c3d9d`; the last commit on the branch is this docs-only evidence commit.
+
+**What `liquidH` does with no shape passed (the split for steps 3 and 4).** Spec 2D, "Duct shape":
+"`SinglePhaseMarchInput` and `SinglePhaseFieldPack` gain a trailing `const DuctShape* duct`; null
+means `ductShapeFromBins(bins, 0)`." So the spec determines it, and the h field reads the same shape
+as the march. In this step neither orchestrator passes a shape (couple.cpp and adaptive_channels.cpp
+are step 4's rows and are untouched):
+
+- Adaptive: `ductShapeFromBins(bins, 0)` is already the spec's final shape, so step 4's pointer moves
+  no Adaptive h.
+- Uniform: `A_c = V / L` until step 4 passes `ductShapeFromBins(bins, dx)`, `A_c = V / (L + dx)`.
+  That lowers `\gamma` by `\frac{L}{L + dx}` and so moves `\alpha`, `Nu_{H1}` and the Lévêque
+  coefficient `(fRe_D / 64)^{1/3}`. On the waterblock channels (`L = 54` mm, `dx = 1` mm,
+  `\alpha = 0.642`): `\gamma` 1.0499 to 1.0308, `\alpha` 0.642 to 0.705, `Nu_{H1}` `-2.1\,\%`, the
+  Lévêque coefficient `-0.48\,\%`. Per-bin A, `D_h`, G and Re are not affected.
+
+**Change-table rows that belong to this step** (written before any edit):
+`native/libs/plate/include/cryo/plate/channels/singlePhase/hField.hpp` (pack gains the duct pointer;
+D-E7-8 header note superseded) and `native/libs/plate/src/channels/singlePhase/hField.cpp`
+(`liquidH` calls `singlePhaseDuctNu` with the bin edges). The task adds the h-field unit cases; they
+go in `native/libs/plate/tests/singlephase_unit_test.cpp` (`plate::singlephase_unit`, a row of this
+spec), as new functions only: no existing check is edited. No pinned test, golden, fixture or
+expected file is edited and no engine version moves (step 4 bumps it). hField.hpp carries no [F]
+banner and no contract header is touched, so no E18-F1 row.
+
+**Interface.** `SinglePhaseFieldPack` gains the trailing `const DuctShape* duct{nullptr}`; the
+aggregate initialiser at `adaptive_channels.cpp:525` (`{&bins, &result, &faceCell, &faceBin}`)
+stays valid. `hField.cpp` includes `duct.hpp` in place of `correlations.hpp`; `singlePhaseNu` stays
+for the two-phase, supercritical and line callers. The per-bin memo now holds the bin's h rather
+than its liquid state: every face of a bin had the same inputs before as well, the property lookup
+still happens once per bin at the first face of that bin, in face order, so the interpolator's clamp
+flags are set in the same order.
+
+**The field, as built** (spec 2D "Heat transfer" and "Formulas", D-E18-6, open question 4 at H1).
+For bin `j` with edges `x_a = j\,\Delta s`, `x_b = (j + 1)\,\Delta s` (the march's edges), the bin's
+`G_j` and `D_{h,j}`, and the liquid state at the bin temperature `T_j`:
+
+- `Re_j = \frac{G_j D_{h,j}}{\mu_j}`, `Pr_j = \frac{c_{p,j} \mu_j}{k_j}`,
+  `h_j = \frac{Nu_j\,k_j}{D_{h,j}}`, `Nu_j = \mathrm{singlePhaseDuctNu}(Re_j, Pr_j, \mathrm{shape}, D_{h,j}, x_a, x_b)`;
+- laminar, `Re \leq 2300`: `Nu = Nu_{lam} = \left(Nu_{H1}^5 + Nu_{Lev}^5\right)^{1/5}`,
+  `Nu_{Lev} = 1.302 \left(\frac{fRe_D}{64}\right)^{1/3} (D_h\,Re\,Pr)^{1/3}\,\frac{1.5\,(x_b^{2/3} - x_a^{2/3})}{x_b - x_a}`;
+- transition, `2300 < Re \leq 4000`: `N_L = Nu_{lam}(2300)`, `t = \frac{Re - 2300}{1700}`,
+  `Nu = (1 - t) N_L + t \max(N_L, Nu_{Gn}(4000, Pr))`;
+- turbulent, `Re > 4000`: `Nu = \max(Nu_{Gn}(Re, Pr), N_L)`, with
+  `Nu_{Gn} = \frac{(f/8)(Re - 1000) Pr}{1 + 12.7 \sqrt{f/8}\,(Pr^{2/3} - 1)}`, `f = (0.79 \ln Re - 1.64)^{-2}`.
+
+Every face of bin `j` carries `h_j`; faces with bin `-1` take the last bin, as before.
+`Nu_{H1}` is the point value (open question 4): the stated lower bound is `Nu_T / Nu_{H1}` = 0.825 on
+the square, carried by `kDuctHUncertaintyDown` in duct.hpp.
+
+**Hand recomputation before any code** (`hprofile.py` in the session scratchpad, Python, no repo
+code). Channel: the 2D.2 hand duct, 2 x 2 mm square, `A = 4 \times 10^{-6}` m²,
+`D_h = 2 \times 10^{-3}` m, 10 bins of 5 mm; the singlephase_unit fixture table, `\mu = 10^{-3}`
+Pa s, `k = 0.6` W/(m K), `c_p = 4180` J/(kg K), so `Pr = 6.96667` and h does not depend on T.
+
+- Shape: `\gamma = \frac{A}{D_h^2} = 1`, `\alpha = 1`, `fRe_D = 56.9184`, `Nu_{H1} = 3.610224`;
+  fully developed `h = \frac{Nu_{H1} k}{D_h} = 1083.0672` W/(m² K) (D-E7-8 gave
+  `\frac{4.36 \times 0.6}{0.002} = 1308` in every laminar bin).
+- `\dot{m} = 2` g/s, `G = 500`, `Re = 1000`: `C = 1.302 \left(\frac{56.9184}{64}\right)^{1/3} (D_h Re Pr)^{1/3} = 3.01292` `m^{1/3}`;
+  per bin `Nu_{Lev}`, `Nu`, `h`:
+
+  | bin | `x_a`–`x_b` (mm) | `Nu_{Lev}` | `Nu` | h, W/(m² K) |
+  | --- | --- | --- | --- | --- |
+  | 0 | 0–5 | 26.42945 | 26.42970 | 7928.91093569906 |
+  | 1 | 5–10 | 15.52469 | 15.52680 | 4658.03962962907 |
+  | 2 | 10–15 | 13.02134 | 13.02560 | 3907.67978780550 |
+  | 3 | 15–20 | 11.62257 | 11.62928 | 3488.78528628762 |
+  | 4 | 20–25 | 10.68214 | 10.69154 | 3207.46329546948 |
+  | 5 | 25–30 | 9.98794 | 10.00024 | 3000.07084393204 |
+  | 6 | 30–35 | 9.44532 | 9.46068 | 2838.20336363100 |
+  | 7 | 35–40 | 9.00436 | 9.02295 | 2706.88363610014 |
+  | 8 | 40–45 | 8.63579 | 8.65773 | 2597.31952789829 |
+  | 9 | 45–50 | 8.32105 | 8.34648 | 2503.94432059621 |
+
+- `\dot{m} = 6` g/s, `Re = 3000` (transition, `t = 0.41176`), `Nu_{Gn}(4000) = 31.65509`: bin 0
+  `N_L = 34.88712` is above it, so `Nu = N_L`, h = 10466.136265943567; bins 1 to 9 blend, h =
+  7526.81358321253, 6943.80229210483, 6618.11337621579, 6399.20429976731, 6237.66458590319,
+  6111.44351732467, 6008.91520886127, 5923.25558818258, 5850.14452323359.
+- `\dot{m} = 12` g/s, `Re = 6000`: `Nu_{Gn}(6000) = 48.60221` is above every bin's `N_L` (34.887
+  at most), h = 14580.664354551493 in every bin.
+- Long duct, 200 bins of 10 mm, `Re = 10`: inlet bin `x^* = \frac{x}{D_h Re Pr} = 0.0718`,
+  `Nu_{Lev} = 4.51937`, `Nu = 4.78124` (1.324 `Nu_{H1}`), h = 1434.372825067552; outlet bin
+  `x^* = 14.35`, `Nu = 3.610267`, h = 1083.0800736487574 (`Nu_{H1}` to `1.2 \times 10^{-5}`).
+
+`plate::singlephase_unit` asserts all of these against the built field to `10^{-9}` relative,
+through the real march (adiabatic and heated, which agree because h does not depend on T here).
+
+**h-field unit cases** (`plate::singlephase_unit`, the four the task names):
+
+- fully developed limit (`testHFieldLimitAndEntrance`): with three shapes passed through the
+  pointer (the bins' square, a 4:1 rectangle, the circle) the outlet h of the long duct equals
+  `\frac{Nu_{H1} k}{D_h}` of that shape to `10^{-4}`, and to `10^{-12}` with the Lévêque term made
+  negligible (`Re = 10^{-9}`); every bin's h equals `singlePhaseDuctNu(Re, Pr, shape, D_h, j\,\Delta s, (j+1)\,\Delta s)\,k / D_h`
+  bit for bit; null and `&ductShapeFromBins(bins, 0)` are bit-identical; a passed circle gives a
+  higher h than the square; reruns are bit-identical;
+- entrance (`testHFieldLimitAndEntrance`): h is above the fully developed value in every bin and
+  falls strictly along the channel, for all three shapes;
+- transition (`testHFieldTransition`): h at `Re (1 \pm 10^{-10})` equals h at `Re` to `10^{-9}` in
+  every bin at 2300 and at 4000; h is nondecreasing in Re from 2000 to 5000 (steps of 10) in every
+  fixed bin (the bin reading 2D.1 recorded for [F] under ruling 9: the field evaluates each bin's own
+  edges); at Re 3000 the inlet bin keeps `N_L` where it is above `Nu_{Gn}(4000)`;
+- bin count (`testHFieldBinCount`): `Nu_{Lev}` is a bin-edge average of `x^{-1/3}`, so it
+  telescopes. Backing it out of h, `Nu_{Lev} = (Nu^5 - Nu_{H1}^5)^{1/5}`, the mean over each coarse
+  bin's sub-bins equals the coarse bin's value to `10^{-10}` for 20, 40 and 80 bins against 10; each
+  coarse bin's h lies strictly inside its sub-bins' range (the only bin-count effect is the
+  nonlinear `n = 5` blend inside each bin); in the fully developed tail the outlet h of 100 and 200
+  bins agrees to `10^{-4}`.
+
+Negative controls, one at a time on `hField.cpp` and restored after (failing checks): `x_a` at the
+bin centre (49), the local value at the bin centre (48), `x_b` one bin late (49), the duct pointer
+ignored (9), laminar `Nu_{lam}` at every Re, no transition (41), Nu = 4.36 below Re 2300 (41); a
+no-op edit as control (0).
+
+**Tests that now fail.** Values from the gate run and from temporary prints added to the tests and
+removed again; the "before" values are the 2D.2 tip (`f15721a`), rebuilt for the purpose and then
+restored (`git status` clean). Each is a native single-phase number that moved because h rose: on
+these laminar channels the entrance term lifts the bin-mean Nu well above 4.36 (high-Pr coolants
+most, since `Nu_{Lev} \propto (Re\,Pr)^{1/3}`), so walls and dies run cooler.
+
+The three 2D.2 already listed (re-pinned in steps 5 and 6), with the new values:
+
+1. `plate::singlephase_golden_test` (web oracle, `plate-sp-waterblock`; step 5). Pinned (web): Tmax
+   367.200559 K, TbaseAvg 364.803498 K, Rjc 0.324017 K/W, ch0 to ch4 dP 29.116020, 29.106392,
+   29.103133, 29.108276, 29.119069 Pa. Now: Tmax 325.077097 K, TbaseAvg 321.941707 K, Rjc 0.109709
+   K/W, dP 62.500996, 62.488726, 62.484396, 62.491003, 62.505044 Pa (2D.2: 62.574505 to 62.576591).
+   Tmax, TbaseAvg and Rjc are new failures in this test: h rose, so they fell. The mixed exit T
+   (302.392335 against 302.392337 K), mdot and the warning codes still pass.
+2. `cryostudio::solver_thread` "sp golden pin" (step 5). Pinned: Tmax 367.2005589477206, TbaseAvg
+   364.8034981538483, Rjc 0.32401749076924147, totalDP 29.11057797533087, per-channel dP
+   29.116020 to 29.119069, per-channel hMean 628.5425784998703, 628.5762157325089,
+   628.5876036480203, 628.5696421344641, 628.5319518145499. Now: Tmax 325.07709709070843,
+   TbaseAvg 321.94170749672219, Rjc 0.10970853748361094, totalDP 62.49403378056649, per-channel dP
+   62.500996387389023, 62.488725994044216, 62.48439622859587, 62.49100319025456,
+   62.505043873679824, hMean 2288.7054701018524, 2289.2693789811283, 2289.4684867826418,
+   2289.1652754763882, 2288.5214278094695 (3.64 times; 2D.2 left hMean unchanged). The mixed exit T
+   (302.39233503404546) and per-channel mdot (0.0039990 to 0.0040008, 2D.2 exactly 0.004) still pass.
+   dP fell slightly from 2D.2 because the cooler, more entrance-loaded heat input shifts the bin
+   temperatures and so `\rho` and `\mu`; the channels now differ in h, so the split moves by up to
+   `2 \times 10^{-4}`.
+3. `cryostudio::plate_e2e_loop_secondary_curve` (step 6). The 22.5 L/min floor arm: pinned
+   -58351.5 Pa, now -69426.4 Pa (2D.2: -69428.3). Run past it by a scratchpad copy of the script,
+   every later arm passes except the last, the clamp arm (30 kPa curve, zero-length lines): it still
+   refuses with `ok=0`, but its first code is now `PUMP_CURVE_NO_INTERSECTION` ("the search ended at
+   0.350472 kg/s ... the flows above it drop the manifold inlet below the pressure floor"), where
+   the script pins `LOOP_PRESSURE_BELOW_FLOOR` (march floor) and 2D.2 still passed it. Reason: the
+   40-probe bisection converges onto the march-floor boundary; whether its last probe lands just
+   above the boundary (floored, the floor row leads) or just below it (the floor-boundary form of
+   `PUMP_CURVE_NO_INTERSECTION` leads) depends on the boundary's exact flow, which the plate model
+   sets. Both are the same refusal. Spec test 8 asks the refusal arms to refuse "with the same first
+   code", so step 6, which owns "recheck refusal arms", decides it.
+
+New in this step:
+
+4. `cryostudio::plate_e2e_coolant_ceiling` (step 6 re-records the fixture: "raise power only if the
+   600 W case no longer crosses 373.15 K"). The 600 W MEG-30 % twin no longer raises
+   `COOLANT_TABLE_CEILING`: before, the peak wetted wall was 541.24 K (die Tmax 578.27 K, Rjc 0.4977
+   K/W, 180 iterations); now die Tmax is 397.90 K (Rjc 0.1908 K/W, 54 iterations) and no
+   `SP_BOILING_ONSET` fires, so the wetted wall stays below 373.15 K. Run past it by a scratchpad
+   copy: thread byte-replay, the async match and every later check pass.
+
+Three more that the spec's change table does not list, each failing only on a native single-phase
+number that moved with h. They belong with the step 6 re-pins, but no step of spec 2D owns their
+files, so **for [F]**:
+
+5. `plate::source_body` (`native/libs/plate/tests/source_body_test.cpp:464`), the realized coupled
+   energy-balance pin `kChannelsEnergyRelErrorMax = 5e-7` on the single-phase M0 rig. Before:
+   relError `1.17667870256 \times 10^{-7}` (Qout 100.000011767 W, die Tmax 335.48 K). Now:
+   `6.55314290015 \times 10^{-7}` (Qout 99.9999344686 W, Tmax 323.98 K). Reason: Qout is
+   `\sum h A (T_w - T_f)` from the final field, so a given wall residual of the converged outer loop
+   (and the float32 rounding of the result field the pin's comment names) is multiplied by h, which
+   rose. It stays five orders inside the 1 % the outer loop promises. Every other check passes.
+6. `props::custom_table` (`native/libs/props/tests/custom_table_test.cpp:158`), the realized Picard
+   residual pin "`T_{exit} = T_{in} + \frac{duty}{\dot{m} c_p}` to `10^{-7}` K". Before:
+   `4.49967 \times 10^{-9}` K. Now: `1.24614 \times 10^{-6}` K (got 309.99999790635428, wantWall
+   309.9999991524914). Same reason: duty is extracted from the final conduction field and scales
+   with h at a given outer-loop wall residual (tolerance 0.05 K). The coolant-side identity (`10^{-9}`
+   K) and every other check pass.
+7. `cryostudio::plate_e2e_loop_secondary_setpoint` (`native/apps/cryostudio/plate_e2e_loop_secondary.cmake:115`),
+   the IPA remap arm: "the 200 W wall above IPA's 300 K ceiling" no longer holds, so the station
+   carries no `COOLANT_TABLE_CEILING` (pinned exactly one). Die Tmax of that arm: before 378.73 K,
+   now 298.07 K. Everything before it passes (thread byte-replay, `closureIterations` 1, the freeze
+   refusal); the main dump's `dPCommon` is 34832.2 Pa (2D.2: 34833.2). Like item 4, the arm needs a
+   higher power or a lower-ceiling fluid.
+
+Still passing unedited: both EXPECT_ITER pins (`cryostudio::plate_e2e_loop_secondary_ua`
+`EXPECT_ITER=3`, `cryostudio::plate_e2e_loop_secondary_cycle` `EXPECT_ITER=6`),
+`coupled::plate_loop_split`, `cryostudio::e16_defaults` (the Adaptive Waterblock), `plate::system`,
+`plate::adaptive_channels`, `plate::hField` and every two-phase, supercritical, bath, E0 and
+transient test. `ctest -L plate`: 2 failures, `plate::singlephase_golden_test` and
+`plate::source_body` (items 1 and 5).
+
+**Commands and output relied on.**
+
+- `python3 -I hprofile.py` (scratchpad): the numbers above.
+- `ninja -C native/build/dev-linux-gcc -j 8` (no warnings), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'plate::singlephase_unit' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 1`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native` on `13c3d9d`:
+  `native build OK`, `97% tests passed, 7 tests failed out of 256`,
+  `Total Test time (real) =  57.00 sec`; serial rerun `0% tests passed, 7 tests failed out of 7`;
+  `NATIVE CTEST FAILED. Unexpected failures: cryostudio::plate_e2e_coolant_ceiling cryostudio::plate_e2e_loop_secondary_curve cryostudio::plate_e2e_loop_secondary_setpoint cryostudio::solver_thread plate::singlephase_golden_test plate::source_body props::custom_table`
+  (logs `native-ctest-20261124-025817.log`, `native-ctest-rerun-20261124-025817.log`);
+  `plate::singlephase_unit ... Passed`, `plate::duct ... Passed`. The seven are items 1 to 7 above.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5` on `13c3d9d`:
+  `wincross compile check PASSED` (log `wincross-20261124-025935.log`).
+
+**Choices and deviations** (also in the report):
+
+- The h-field cases are in `singlephase_unit_test.cpp` (new functions only), not a new test file,
+  so the CMake test list is not touched.
+- `singlePhaseDuctNu` takes `D_h` (the 2D.1 signature, pending [F] in 2D.7); the field passes the
+  bin's `D_h`, the same length as Re and `h = Nu\,k / D_h`.
+- The memo holds the bin's h (bit-identical to evaluating each face).
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: the test on the owner's Windows build; the peak wetted wall of the
+ceiling twin after the change (no result field carries it; inferred from the absent
+`SP_BOILING_ONSET`).
+
+### 2D.4 — 2026-11-24
+
+Branch `agent/e18/2d.4-result-plumbing` on this Linux aarch64 machine, based on
+`agent/e18/2d.3-h-field` at `76ca59b` (E18 ruling 26: 2D.2 to 2D.6 are one chain on this lane and
+merge together). No pull request: the orchestrator opens it after review. Code commit `256897b`;
+the last commit on the branch is this docs-only evidence commit.
+
+**Prerequisites checked in the code, not taken from the spec.** 2B.1:
+`cryo::plate::E7_SP_ENGINE_VERSION_NATIVE` is an alias of `cryo::E7_SP_ENGINE_VERSION`
+(`singlePhase/couple.hpp:34`), the joint bump left both at `e7-sp-0.3.0` (`types.hpp:62`,
+`src/engine/plate/channels/singlePhase/version.ts:12`), and `couple.cpp` resolves ports through
+`resolveChannelPorts` with the plate mesh minimum (`couple.cpp:121`). 1C: `export_stamp.{hpp,cpp}`
+and `tests/export_stamp_test.cpp` exist; `engineStamp(PlateSimResult)` appends `;tec=`, `;ihs=`,
+`;coupled=` and `;adaptive=`; `knownEngineVersions()` lists the constants by name, including
+`E7_SP_ENGINE_VERSION_NATIVE`, so `e7-sp-native-1.0.0` enters it with no literal edit; the
+member-count pin read 8. The canonical plate dump (`plate_cli_json.cpp`) writes the channels
+through `to_json(ChannelResult)` and does not write the provenance block.
+
+**Change-table rows that belong to this step** (written before any edit):
+`native/libs/plate/src/channels/singlePhase/couple.cpp` (shape per ChannelGeom with extraLength dx,
+passed to the march and the h field, `dPParts` post-assigned),
+`native/libs/plate/src/adaptive_channels.cpp` (shapes per channel with extraLength 0, FluidChannel
+parts, `dPParts`), `native/libs/plate/src/adaptive_plate.cpp` (stamp `channelsEngineVersion`; see
+the deviations: the stamp went into `adaptive_channels.cpp` and this file is untouched),
+`native/libs/core/include/cryo/types.hpp` ([F]-owned; E18-F1 row added),
+`native/libs/core/src/json_adapters.cpp`, `native/apps/cryostudio/export_stamp.{hpp,cpp}`,
+`native/apps/cryostudio/tests/export_stamp_test.cpp` and
+`native/apps/cryostudio/tests/plate_cli_json_test.cpp`. Not this step: `export_tables` and its test,
+`docs/export-formats.md`, the results panel, the string manifest, the web tooltip and every
+documentation row (2D.7); the self-golden and the `solver_thread` re-pin (2D.5); every other re-pin
+and the E16 rerun (2D.6). No pinned test, golden, fixture or expected file is edited.
+
+**What changed.**
+
+- Shapes: Uniform builds `ChannelGeom::duct = ductShapeFromBins(bins, dx)` once per channel, right
+  after `channelGeodesic`, and passes `&duct` as `SinglePhaseMarchInput::duct` and
+  `SinglePhaseFieldPack::duct`. Adaptive builds `ductShapeFromBins(bins, 0)` once per channel
+  (single-phase only) and passes it through the two aggregate initialisers.
+- `types.hpp`: `struct ChannelDpParts { double friction, ports, acceleration; }`,
+  `std::optional<ChannelDpParts> ChannelResult::dPParts` (last member),
+  `std::optional<std::string> ResultProvenance::channelsEngineVersion` (after
+  `coupledEngineVersion`), and `E7_SP_ENGINE_VERSION` from `e7-sp-0.3.0` to `e7-sp-native-1.0.0`,
+  its comment saying the web mirror is broken on purpose. `E7_SP_ENGINE_VERSION_NATIVE` stays the
+  alias, so Uniform single-phase results stamp the new value as `engineVersion` and nothing else
+  holds a copy.
+- `dPParts` (ruling 30(c)): post-assigned on a single-phase channel when the march's
+  `pressureFloored` is false and `p_{in} - P_{exit} \geq 0` (the drop was not clamped at zero),
+  so wherever it is present `\Delta p_f + \Delta p_{ports} + \Delta p_{acc} = \Delta p` to
+  rounding. A floored channel keeps `CHANNEL_MARCH_PRESSURE_FLOOR` and has no split. The march's
+  `dpFriction`, `dpPorts` and `dpAccel` are unchanged (as charged). Adaptive's `FluidChannel`
+  gains `dpFriction`, `dpPorts`, `dpAccel`, copied only from `SinglePhaseMarchResult`, and the
+  derived-observable finiteness check covers the split.
+- `channelsEngineVersion`: set to `E7_SP_ENGINE_VERSION_NATIVE` at the end of Adaptive
+  `solveChannels` when the phase is single-phase; `engineVersion` keeps the Adaptive
+  `algorithmVersion`.
+- `json_adapters.cpp`: `writeOpt`/`readOpt` for `dPParts` (object `{friction, ports,
+  acceleration}`) and for `channelsEngineVersion`; absent means no key.
+- `engineStamp`: `;channels=<v>` after `;coupled=` and before `;adaptive=`, documented in the
+  header.
+
+**Tests.**
+
+- Spec test 5, `cryostudio::export_stamp`: the member-count pin reads 9 (`static_assert` and
+  runtime check) and the ninth member is named; the sentinel stamp is now
+  `sentinel-base;tec=…;ihs=…;coupled=…;channels=sentinel-channels;adaptive=…`; a real Adaptive
+  single-phase solve (the `adaptive_channels_test` box, synthetic CoolProp-free table) stamps
+  `adaptive-hmm-0.1.1;channels=e7-sp-native-1.0.0;adaptive=adaptive-hmm-0.1.1`, with a coupled
+  version added `;channels=` sits between `;coupled=` and `;adaptive=`; a real Adaptive two-phase
+  solve stamps `adaptive-hmm-0.1.1;adaptive=adaptive-hmm-0.1.1`; a Uniform single-phase stamp is
+  `e7-sp-native-1.0.0`; `e7-sp-native-1.0.0` is in `knownEngineVersions()` and every component of
+  every stamp is known.
+- Presence rules, `cryostudio::plate_cli_json`, on real solves with synthetic tables: (1) Uniform
+  single-phase on the sample plate: every channel carries `dPParts`, the parts sum to dP to
+  `10^{-9}` relative (ch0 7.5866814 Pa = 5.51140393 + 1.82336966 + 0.251907809), the dump gains
+  exactly the `dPParts` key with the same values, it round-trips through `from_json`,
+  `engineVersion` is `e7-sp-native-1.0.0` and `channelsEngineVersion` is absent; the port part lies
+  in the band that `A_c = \frac{V}{L + dx}` gives, which excludes `A_c = \frac{V}{L}`. (2) The same
+  plate at a 10 Pa inlet (floor 5 Pa inside every channel): `CHANNEL_MARCH_PRESSURE_FLOOR`, no
+  `dPParts` member and no dump key on any channel, each still a single-phase channel with a dP.
+  (3) Adaptive single-phase: split present and summing, port part in the `A_c = \frac{V}{L}` band,
+  `engineVersion` the algorithmVersion, `channelsEngineVersion` `e7-sp-native-1.0.0`, the provenance
+  JSON gains exactly that key and reads it back. (4) Adaptive two-phase and supercritical: no split,
+  no `channelsEngineVersion`, channel dump keys equal to the pre-2D key set. (5) E0, Uniform and
+  Adaptive: neither field, channels null. (6) A default `ChannelResult` and `ResultProvenance` dump
+  the pre-2D key sets.
+- Negative controls, one at a time and restored after (failing checks in plate_cli_json /
+  export_stamp): `engineStamp` without `;channels=` (0 / 5); the Uniform split ignoring the floor
+  (10 / 0); `channelsEngineVersion` on every phase (5 / 1); no `writeOpt` for `dPParts` (6 / 0); the
+  Adaptive split on every phase (6 / 0); Uniform extraLength 0 (5 / 0); Adaptive extraLength 1 mm
+  (1 / 0); the Uniform shape not passed to the march (5 / 0); no `readOpt` for
+  `channelsEngineVersion` (1 / 0); `;channels=` after `;adaptive=` (0 / 3). Not covered by a test of
+  this step: dropping the shape from the Uniform h-field pack alone; it moves h, which the 2D.5
+  self-golden and the `solver_thread` re-pin gate.
+
+**Absent means byte-identical** (non-single-phase paths). Three checks, the tree restored after
+each (`git status` clean, rebuilt):
+
+- Every plate solve of the whole battery: a temporary wrapper around `simulatePlate` (scratchpad
+  patch to `simulate.cpp`, never committed) appended, per call, the process command line, the
+  phase, Uniform or Adaptive, and an FNV-1a hash of the serialized warnings, channels
+  (`to_json(PlateChannelsResult)`), provenance (`to_json(ResultProvenance)`), Tmax, TbaseAvg, Rjc
+  and the T field. The battery ran with it on the 2D.3 tip (`76ca59b`) and on `256897b`: 1090 and
+  1099 solves (the 9 extra are the new cases of the two edited tests). Leaving out single-phase
+  results and the two edited tests, the 868 solves (762 Uniform with no channels result, among
+  them the E0, flooded, bath and TEC solves and refusals; 75 Uniform two-phase; 13 Uniform
+  supercritical; 18 Adaptive with no channels) are the same multiset of (command line, hash)
+  before and after. Every single-phase hash changed, as expected.
+- CLI dumps and exports, 2D.3 tip against `256897b`, `cmp`: `--dump-plate-json` of
+  `plate-e0-sample-200w`, `plate-e1-sample-r134a`, `plate-flooded`, `plate-2c-thin-fin` and
+  `plate-e14-m0-dies-channels`, `--dump-plate-loop-json` of `plate-e13-loop-2x1` and
+  `plate-e13-loop-series-e0`, `--dump-transient-json` of `plate-e9-transient-gpu`: all 8 identical
+  (for example e1 SHA-256 `51cde12528cf4242…`, transient `23f1e93958f256d1…`); `--export-dir` of
+  the E1, E0 and flooded designs: all 12 files (`plate_summary`, `plate_channel_march`,
+  `plate_sources`, `temperature_field.vtk`) identical.
+- Adaptive single-phase numbers do not move: on the `plate_cli_json` Adaptive case, passing
+  `&ducts[i]` and passing `nullptr` (temporary edit) print the same Tmax 300.37729893210388 K, dP
+  1522.3393741977052 Pa, hMean 10580.793020784027 and first-bin h to 17 digits; with extraLength 0
+  the shape is the one the null pointer builds (2D.2 and 2D.3 test that identity bit for bit).
+
+**Tests that fail now (hand-off to steps 5 and 6).** The same seven as 2D.3, no new one. The only
+change from 2D.3 is the Uniform shape's extraLength (dx in place of 0): with a temporary switch
+back to 0 the golden run reproduced the 2D.3 values exactly (dP 62.500996 Pa, Tmax 325.077097 K).
+Values from the gate run, the test output and temporary prints removed again:
+
+1. `plate::singlephase_golden_test` (step 5). Pinned (web): Tmax 367.200559 K, TbaseAvg 364.803498
+   K, Rjc 0.324017 K/W, ch0 to ch4 dP 29.116020, 29.106392, 29.103133, 29.108276, 29.119069 Pa.
+   2D.3: Tmax 325.077097, TbaseAvg 321.941707, Rjc 0.109709, dP 62.500996, 62.488726, 62.484396,
+   62.491003, 62.505044. Now: Tmax 325.164837 K, TbaseAvg 322.026562 K, Rjc 0.110133 K/W, dP
+   63.463736, 63.451645, 63.447377, 63.453894, 63.467735 Pa. Mixed exit T, mdot and the warning
+   codes still pass.
+2. `cryostudio::solver_thread`, "sp golden pin" (step 5). Pinned: Tmax 367.2005589477206, TbaseAvg
+   364.8034981538483, Rjc 0.32401749076924147, totalDP 29.11057797533087, per-channel dP
+   29.11601997044636 to 29.1190685396723, hMean 628.5425784998703 to 628.5319518145499. 2D.3: Tmax
+   325.07709709070843, TbaseAvg 321.94170749672219, Rjc 0.10970853748361094, totalDP
+   62.49403378056649, hMean 2288.7054701018524 to 2288.5214278094695. Now: Tmax 325.16483697722964,
+   TbaseAvg 322.02656150720105, Rjc 0.11013280753600525, totalDP 63.456878022166428, per-channel
+   dP 63.463736448204145, 63.451644698507152, 63.447376930940663, 63.453893945523305,
+   63.467735007579904, hMean 2277.5580006941132, 2278.1109922225914, 2278.3062681669348,
+   2278.0087187699446, 2277.3771915062262. Mixed exit T 302.39233509649534 and per-channel mdot
+   (0.0039991 to 0.0040008) still pass.
+3. `cryostudio::plate_e2e_loop_secondary_curve` (step 6). The 22.5 L/min floor arm: pinned
+   -58351.5 Pa, 2D.3 -69426.4 Pa, now -69907.4 Pa ("the loop drops (269907 Pa) exceed the pump
+   discharge pressure 200000 Pa"). Run past it by a scratchpad copy of the script: every later arm
+   passes except the clamp arm, which still refuses with `ok=0` and still leads with the
+   floor-boundary `PUMP_CURVE_NO_INTERSECTION` (search ended at 0.349454 kg/s, 2D.3 0.350472),
+   ruling 30(d) for step 6; with that check relaxed the script ends
+   `PASS (byte-replay threads 1 vs 4 = MATCH, rerun = MATCH) run-plate-loop ok=1 stations=1 dPCommon 30738.1 Pa totalDuty 200.0 W split it=0 spread 0.000e+00 solves=40`
+   (2D.2: dPCommon 30200.7 Pa).
+4. `cryostudio::plate_e2e_coolant_ceiling` (step 6): the 600 W MEG-30 % twin still raises no
+   `COOLANT_TABLE_CEILING` (pinned: raised). Die Tmax 398.23 K, Rjc 0.1914 K/W, 54 iterations, no
+   warning (2D.3: 397.90 K, 0.1908 K/W, 54). With the expectation off the script passes:
+   `PASS (byte-replay threads 1 vs 4 = MATCH) run-plate ok=1 Tmax 398.23 K Rjc 0.1914 K/W 54 iters`.
+   The dump carries `dPParts` (ch0 136.019 Pa = 104.935 + 27.366 + 3.718).
+5. `plate::source_body` (ruling 30(d), step 6): realized coupled energy balance pinned below
+   `5 \times 10^{-7}`; 2D.3 `6.55314290015 \times 10^{-7}`, now `6.56427686039 \times 10^{-7}`.
+6. `props::custom_table` (ruling 30(d), step 6): Picard residual pinned at `10^{-7}` K; 2D.3
+   `1.24614 \times 10^{-6}` K, now `1.235 \times 10^{-6}` K (T_exit 309.99999790587316 K, duty
+   199.99998281902305 W); the coolant-side identity still holds to 0.
+7. `cryostudio::plate_e2e_loop_secondary_setpoint` (ruling 30(d), step 6): the IPA remap arm
+   expects one `COOLANT_TABLE_CEILING` and gets 0; its die Tmax is 298.15 K (2D.3 298.07 K). The
+   main dump's `dPCommon` is 35630.9 Pa (2D.3 34832.2 Pa).
+
+**The step 2 and 3 predictions** (waterblock channels, `L = 54` mm, `dx = 1` mm), read from the
+shapes the orchestrator now builds (`ductShapeFromBins(bins, 0)` and `(bins, dx)`, temporary print)
+and the march parts:
+
+| Quantity | extraLength 0 (2D.3) | extraLength dx (2D.4) | Change | Predicted | Held |
+| --- | --- | --- | --- | --- | --- |
+| `A_c`, m² | `2.07407 \times 10^{-5}` | `2.03636 \times 10^{-5}` | `\frac{54}{55}` | | |
+| `\gamma`, `\alpha` | 1.0500, 0.6417 | 1.0309, 0.7048 | | 1.0499 to 1.0308, 0.642 to 0.705 | yes |
+| port loss, ch0, Pa | 27.9941 | 29.0408 | +3.739 % | +3.7 % (`(\frac{55}{54})^2 = 1.03738`) | yes |
+| `Nu_{H1}` | 3.82734 | 3.74648 | -2.113 % | -2.1 % | yes |
+| Lévêque coefficient `(\frac{fRe_D}{64})^{1/3}` | `fRe_D` 59.2271 | `fRe_D` 58.3747 | -0.482 % | -0.48 % | yes |
+| friction, ch0, Pa | 30.5886 | 30.5046 | -0.27 % | | |
+| acceleration, ch0, Pa | 3.9182 | 3.9183 | 0 | | |
+| dP, ch0, Pa | 62.5010 | 63.4637 | +1.54 % | | |
+| hMean, ch0 | 2288.705 | 2277.558 | -0.49 % | | |
+
+Tmax rose 0.088 K, from the lower h.
+
+Still passing unedited: both EXPECT_ITER pins (`cryostudio::plate_e2e_loop_secondary_ua`,
+`cryostudio::plate_e2e_loop_secondary_cycle`), `coupled::plate_loop_split`,
+`cryostudio::e16_defaults`, `plate::adaptive_channels`, `plate::singlephase_unit`, `plate::duct`,
+`plate::system` and every two-phase, supercritical, bath, E0 and transient test.
+
+**Commands and output relied on.**
+
+- `ninja -C native/build/dev-linux-gcc -j 8` (no warnings), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(plate_cli_json|export_stamp)$' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 2`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native` on `256897b`:
+  `native build OK`, `97% tests passed, 7 tests failed out of 256`,
+  `Total Test time (real) =  56.85 sec`; serial rerun `0% tests passed, 7 tests failed out of 7`;
+  `NATIVE CTEST FAILED. Unexpected failures: cryostudio::plate_e2e_coolant_ceiling cryostudio::plate_e2e_loop_secondary_curve cryostudio::plate_e2e_loop_secondary_setpoint cryostudio::solver_thread plate::singlephase_golden_test plate::source_body props::custom_table`
+  (logs `native-ctest-20261124-034015.log`, `native-ctest-rerun-20261124-034015.log`);
+  `cryostudio::plate_cli_json ... Passed`, `cryostudio::export_stamp ... Passed`,
+  `plate::singlephase_unit ... Passed`, `plate::duct ... Passed`. The seven are items 1 to 7 above,
+  so the gate passes for this step (ruling 26 and ruling 30(d)).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5` on `256897b`:
+  `wincross compile check PASSED` (log `wincross-20261124-034136.log`).
+- The byte checks above: the audit patch, `cli.sh` and `compare.py` in the session scratchpad;
+  `compare.py`: `non-single-phase solves (excluding the two edited tests): before 868 after 868`,
+  `identical multiset: True`.
+
+**Choices and deviations** (also in the report):
+
+- `channelsEngineVersion` is stamped in `adaptive_channels.cpp` (`solveChannels`), not in
+  `adaptive_plate.cpp`, which the change table names: the fixed-mesh loop-station evaluator
+  (`libs/coupled/src/adaptive_station.cpp`) calls `solveAdaptiveChannels` directly, so a stamp in
+  `adaptive_plate.cpp` would miss Adaptive single-phase loop stations. `adaptive_plate.cpp` is not
+  edited.
+- `dPParts` is also withheld when the march's drop was clamped at zero (`p_{in} < P_{exit}`), the
+  one other case where the parts would not sum to `ChannelResult::dP`. With positive friction and
+  port parts it needs a strong net expansion from bin 0 to the last bin; no fixture reaches it.
+- The `dPParts` JSON adapter pair is file-local in `json_adapters.cpp` (found by ADL);
+  `json_adapters.hpp` is not in the change table and is not edited.
+- The test cases use synthetic CoolProp-free property tables (the singlephase_unit and
+  adaptive_channels_test fixtures) so the presence rules run on real solves in the two app tests.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: the tests on the owner's Windows build; supercritical and bath designs
+through the CLI (no design file in the repo reaches them headless; the in-process audit covers the
+golden tests' solves).
+
+### 2C.6 — 2026-11-24
+
+Branch `agent/e18/2d.5-self-golden` on this Linux aarch64 machine (spec 2C step 6 is run on 2D's
+lane, just before 2D.5 first commits its golden). The tree is the merge `d967c6e`, which holds all
+of spec 2C: 2C.1 to 2C.5 and 2C.5b ([F] rulings 28 and 33). No pull request: the orchestrator
+opens it with 2D.5 after review. This step changes no file of its own; its evidence is this entry
+and its status row, committed with 2D.5's evidence.
+
+**The run, before the golden existed.** The golden's input is `plate-sp-waterblock` (sample plate,
+1 mm Uniform voxels, Water at 0.02 kg/s, 200 W). It was run twice before
+`validation/golden/expected/native-sp/plate-sp-waterblock.json` existed:
+
+- A scratch probe (session scratchpad `c6/probe.cpp`, linked against this build's libraries, never
+  committed) builds the input and the liquid table exactly as `singlephase_golden_test` does and
+  calls `simulatePlate`: `solve voxel 0.001 m: ok=1 grid 60x60x8, 0 warning(s)`.
+- The 2D.5 test, built and run with the golden absent: its only failure is the missing file
+  (`FAIL: plate-sp-waterblock — missing committed native self-golden …`), its tie-back passes, and
+  it prints `0 warning(s)`.
+
+So the run produces no `THIN_FEATURE_*` entry, and no warning at all. The first golden carries
+`"warnings":[]`, and the web tie-back's `compareWarningSets` has nothing to filter (the web
+expected file's `warningCodes` is `[]` too).
+
+**Why none, from the plate and the two-cell rule.** The same probe measured the mesh
+(`measureThinFeatures(generateSamplePlate())`): `skipped=0 triangles=80 tests=5370
+tolerance=2.86102e-08 m probes=140 (wall 80, gap 60)`. The wall probes are 2 mm (48 probes: the
+floor `z` 0 to 2 mm, the cover `z` 6 to 8 mm and the two end walls `x` 0 to 2 mm and 58 to 60 mm),
+3 mm and 4 mm (the outer side walls), 7 mm (the fins between the 5 mm channels at 12 mm pitch) and
+60 mm; the gap probes are 4 mm (channel height), 5 mm (channel width) and 56 mm (channel length).
+The thinnest probe is a wall of `t = 2.00000009` mm (the float32 corners of the mesh put every 2 mm
+wall at or just above 2 mm). Uniform flags a probe when `t + \epsilon < k\,h` with `k = 2`
+(`kMinCellsAcross`) and `h = 1` mm, and `2.00000009 + 0.0000286 \geq 2`, so no probe is kept: the
+margin is `2h - (t + \epsilon) = -2.87 \times 10^{-8}` m, and `classifyThinFeatures` against the
+solve's 60 x 60 x 8 grid returns 0 groups. The 2 mm walls sit exactly at the two-cell tie, so the
+result depends on the voxel size, not on chance: the same input at 1.5 mm and at 2.1 mm voxels
+(controls) raises `THIN_FEATURE_UNRESOLVED` naming `a 2 mm wall at (1, 7.333, 3.333) mm` and
+recommending 1 mm, which shows the check runs on this input path. At the golden's 1 mm the wall is
+two cells across and resolved.
+
+Not run: the web gate (no file under `src/`, `validation/` apart from the native golden of 2D.5,
+`scripts/` or the package files changed). Not verified here: the same run on the Windows build;
+the measurement is double arithmetic over float32 corners, so a different result there is not
+expected.
+
+### 2D.5 — 2026-11-24
+
+Branch `agent/e18/2d.5-self-golden` on this Linux aarch64 machine, which begins with the merge
+`d967c6e` of the integration branch into the 2D chain (2C.5 and 2C.5b in the tree, [F] ruling
+28). No pull request: 2D.2 to 2D.6 merge together ([F] ruling 26) and the orchestrator opens it.
+Code commit `4565656`; the last commit on the branch is this docs-only evidence commit.
+
+**Change-table rows that belong to this step** (written before any edit):
+`native/libs/plate/tests/singlephase_golden_test.cpp` (byte-gate the native self-golden, fail when
+missing, `--gen` writes missing only; keep the web tie-back on mixed exit T, mdot and the warning
+codes through the 2C-filtered `compareWarningSets`), `validation/golden/expected/native-sp/plate-sp-waterblock.json`
+(add, additive) and `native/apps/cryostudio/tests/solver_thread_test.cpp` (re-pin from the new
+self-golden). Not this step: the curve cmake, both EXPECT_ITER pins, the ceiling fixture,
+`plate::source_body`, `props::custom_table` and `plate_e2e_loop_secondary_setpoint` (2D.6, [F]
+ruling 30(d)); every UI, export and documentation row (2D.7). No source file under `native/libs`,
+`native/apps` or `src/`, and no web expected file, changed. No [F]-owned header changed.
+
+**How the golden is stored, generated and gated.** It follows the native self-golden convention of
+`cryostudio::transient_golden` (`transient_cli.cpp`, `expected/native-transient/`):
+
+- Content: the whole Uniform result as canonical JSON, one compact line plus a trailing LF
+  (`nlohmann::json` default object, so keys are sorted at every depth; NaN void voxels as `null`;
+  optionals present only when set). The keys are the web expected file's `result` keys exactly
+  (`Rjc`, `T`, `TbaseAvg`, `Tmax`, `TmaxLocation`, `channels`, `energyBalance`, `grid`,
+  `iterations`, `ok`, `provenance`, `residual`, `solid`, `totalPower`, `warnings`, `wettedArea`),
+  written through the `cryo_core` adapters for warnings (message text included), channels (with
+  `dPParts`) and provenance (with `engineVersion`). The serializer is test-local, because the lane
+  rule keeps whole-result adapters out of `cryo_core` and a `libs/plate` test cannot link the app's
+  `canonicalPlateResultJson`. The test fails if the result carries any member this form does not
+  cover (Adaptive field, flooded, contact sources, bodies, placements, bath, TEC, solve-for,
+  forward loop, flooded-CHF solve-for), so the byte gate cannot be blind to one. The last of these,
+  `solveForFloodedChf`, was added in the review fix-up below.
+- Gate: a byte compare against `validation/golden/expected/native-sp/<caseId>.json`, with no
+  tolerance tier on any machine. A missing file fails and names the generate command;
+  `plate_singlephase_golden_test --gen` writes a missing file only and, when the file exists, says
+  it refuses to overwrite it and byte-checks it. The provenance must stamp
+  `E7_SP_ENGINE_VERSION_NATIVE`, and the stamp is inside the bytes, so a version bump without
+  regeneration fails too.
+- Web tie-back kept (spec 2D, change table): mixed exit T within the case's `dTmaxK` (0.001 K) of
+  the web oracle, per-channel mdot within `mdotRelTol` (`5 \times 10^{-4}`), the warning-code
+  multiset through `compareWarningSets`, and the structural single-phase checks (ok, channel count,
+  phase, `exitQuality` null, superheat 0). Dropped: Tmax, TbaseAvg, Rjc and per-channel dP against
+  the web, which spec 2D moves on purpose and the self-golden now gates.
+- Origin: minted on Linux aarch64 (GCC 13.3, glibc) by the test's own `--gen`. It was not edited
+  by hand. `std::cbrt` and `std::pow`, which the duct correlations use, are not correctly rounded by
+  every C library, and neither are the `exp`, `log` and `pow` inside CoolProp Water, which seed the
+  liquid property table the test builds (the `D-E9beta-libm` precedent in `transient_cli.cpp`:
+  CoolProp-seeded goldens differ by ULPs between machines). So the bytes are a per-environment pin
+  until the Windows build reproduces them ([F] rulings 8 and 30), and a Windows mismatch is more
+  likely than the duct correlations alone suggest. The test's header comment says the same.
+
+**Generation in two separate processes.** From `native/build/dev-linux-gcc`:
+
+- `CRYO_VALIDATION_DIR=/home/jiachengliu/cryo-wt/lane5/validation libs/plate/plate_singlephase_golden_test --gen`:
+  `native-sp: plate-sp-waterblock: WROTE missing expected (698991 bytes) …/validation/golden/expected/native-sp/plate-sp-waterblock.json`,
+  `byte-match (698991 bytes)`, exit 0.
+- The same binary in a second process against a scratch copy of `validation/`
+  (`CRYO_VALIDATION_DIR=<scratchpad>/gen2/validation … --gen`): `WROTE missing expected (698991 bytes)`,
+  exit 0.
+- `cmp` of the two files: identical; `sha256sum`: both
+  `4eb8771efd969d7372f69b4867046e461afe45032acb6d268c18f269d541587a`. LF endings, no CR, trailing
+  newline.
+
+**Acceptance test 4 and its negative controls.**
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::singlephase_golden_test' -V`:
+  `native-sp: plate-sp-waterblock: byte-match (698991 bytes)`,
+  `engine e7-sp-native-1.0.0, Tmax 325.16483697722964 K, … 0 warning(s)`,
+  `Test #126: plate::singlephase_golden_test ...   Passed`.
+- Mixed exit T: native 302.39233509649534 K, web 302.3923367900877 K, difference
+  `1.69 \times 10^{-6}` K, inside 0.001 K. Per-channel mdot: largest relative difference from the
+  web `2.32 \times 10^{-4}`.
+- The committed file deleted and the gate run: `FAIL: plate-sp-waterblock — missing committed
+  native self-golden …/native-sp/plate-sp-waterblock.json (generate it with`
+  `plate_singlephase_golden_test --gen` `and commit it)`, `0% tests passed, 1 tests failed out of 1`;
+  restored with `git checkout`, `100% tests passed`.
+- `--gen` with the file present (scratch copy, mtime set to 2020-01-01 first): `--gen refuses to
+  overwrite the existing … byte-checking it`, `byte-match`, exit 0; SHA-256 and mtime unchanged.
+- One byte changed in the scratch copy, the stamp `e7-sp-native-1.0.0` to `1.0.1`: `canonical dump
+  differs from the committed native self-golden at byte 641271`, exit 1. One digit of the first `T`
+  value changed: fails at byte 33, exit 1. The file deleted from the scratch copy: the missing-file
+  failure, exit 1.
+
+**Headline numbers of the golden against the values the old web-tied pins held** (the web oracle
+`expected/wasm-cpu/plate-sp-waterblock.json`, engine `e7-sp-0.3.0`, which the old test and the old
+`solver_thread` pins gated):
+
+| Quantity | Old pin (web, `e7-sp-0.3.0`) | Self-golden (`e7-sp-native-1.0.0`) | Change |
+| --- | --- | --- | --- |
+| Per-channel dP, Pa | 29.103 to 29.119 (ch0 29.116020) | 63.447 to 63.468 (ch0 63.463736) | x 2.180 |
+| friction part, Pa | not split (ruling 30: about 21.3 Pa of the old drop) | 30.461 to 30.515 (ch0 30.504627) | |
+| ports part, Pa | none (no port loss in the old model) | 29.036 to 29.063 (ch0 29.040823) | |
+| acceleration part, Pa | not split | 3.917 to 3.924 (ch0 3.918287) | |
+| Total dP (`totalDP`), Pa | 29.110578 | 63.456878 | x 2.180 |
+| Mean h (per channel `hMean`), W/m²K | 628.53 to 628.59 (mean 628.56) | 2277.38 to 2278.31 (mean 2277.87) | x 3.624 |
+| Peak temperature Tmax, K | 367.200559 | 325.164837 | -42.036 K |
+| Heated-base mean TbaseAvg, K | 364.803498 | 322.026562 | -42.777 K |
+| Junction-to-coolant `R_{jc} = \frac{\bar{T}_{base} - T_{in}}{Q}`, K/W | 0.324017 | 0.110133 | x 0.340 (-66.0 %) |
+| Mixed exit T, K | 302.392337 | 302.392335 | `-1.7 \times 10^{-6}` K |
+
+In every channel the three parts sum to dP within `1.4 \times 10^{-10}` Pa. The CG solve took 53
+iterations (web 170) and the outer CHT loop 4 (web 2), both converged; energy balance relative
+error `8.54 \times 10^{-7}`. These agree with the 2D.4 entry's "now" values for
+`plate::singlephase_golden_test` and `cryostudio::solver_thread` to every printed digit: nothing in
+the engine moved between 2D.4 and this step (2C.5 and 2C.5b change no result byte, ruling 33).
+
+**`cryostudio::solver_thread` re-pin.** The "sp golden pin" block (spec :419-437, now
+`solver_thread_test.cpp` :495-560) takes its literals from the golden: Tmax 325.16483697722964,
+TbaseAvg 322.02656150720105, Rjc 0.11013280753600525, mixed exit T 302.39233509649534, totalDP
+63.45687802216643, per-channel dP 63.463736448204145, 63.45164469850715, 63.44737693094066,
+63.453893945523305, 63.467735007579904, and hMean 2277.558000694113, 2278.1109922225914,
+2278.306268166935, 2278.0087187699446, 2277.377191506226. The tolerances (0.001 K, `5 \times
+10^{-4}` relative) and the per-channel mdot pin (0.004 kg/s, which still holds) are unchanged; the
+comment names the golden, keeps the old web values for the reader and says to re-copy the literals
+when the golden is regenerated. With the old literals the test failed (2D.4 entry, item 2); now
+`cryostudio::solver_thread ... Passed`.
+
+**Gates on `4565656`.**
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native`:
+  `native build OK`, `98% tests passed, 5 tests failed out of 257`,
+  `Total Test time (real) =  57.81 sec`; serial rerun `0% tests passed, 5 tests failed out of 5`;
+  `NATIVE CTEST FAILED. Unexpected failures: cryostudio::plate_e2e_coolant_ceiling cryostudio::plate_e2e_loop_secondary_curve cryostudio::plate_e2e_loop_secondary_setpoint plate::source_body props::custom_table`
+  (logs `native-ctest-20261124-061436.log`, `native-ctest-rerun-20261124-061436.log`). Passed among
+  others: `plate::singlephase_golden_test`, `cryostudio::solver_thread`, both EXPECT_ITER pins
+  (`cryostudio::plate_e2e_loop_secondary_ua`, `cryostudio::plate_e2e_loop_secondary_cycle`),
+  `plate::thin_features`, `cryostudio::plate_e2e_thin`, `cryostudio::plate_cli_json`,
+  `cryostudio::export_stamp`, `plate::singlephase_unit`, `plate::duct`. The five failures are
+  exactly the step-6 pins of ruling 26 and ruling 30(d), each with the value it pinned and the
+  value it sees now (unchanged from 2D.4):
+  1. `cryostudio::plate_e2e_loop_secondary_curve`: pinned suction -58351.5 Pa on the 22.5 L/min
+     arm; the dump now reads `the absolute pressure at the pump suction is -69907.4 Pa … the loop
+     drops (269907 Pa)`.
+  2. `cryostudio::plate_e2e_coolant_ceiling`: pinned a `COOLANT_TABLE_CEILING` warning; the 600 W
+     twin now raises none (Tmax 398.230268450528 K, Rjc 0.19138876762967535 K/W, 54 iterations,
+     `warnings []`).
+  3. `plate::source_body`: pinned coupled energy balance below `5 \times 10^{-7}`; now
+     `relError=6.56427686039e-07`.
+  4. `props::custom_table`: pinned Picard residual `10^{-7}` K; now `|T - T(duty)| 1.235e-06 K`
+     (T_exit 309.99999790587316 K, duty 199.99998281902305 W).
+  5. `cryostudio::plate_e2e_loop_secondary_setpoint`: pinned one `COOLANT_TABLE_CEILING` on the
+     IPA station; now `got 0`.
+
+  `plate::singlephase_golden_test` and `cryostudio::solver_thread`, which failed before this step,
+  pass. So the gate passes for this step.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5`:
+  `wincross compile check PASSED` (log `wincross-20261124-061608.log`).
+
+**Choices and deviations** (also in the report):
+
+- The golden holds the result alone, with no `caseId`, `platform` or engine wrapper, as the
+  native-transient goldens do; the engine version is inside it, in `provenance`. A wrapper with a
+  platform field would break the byte gate across machines.
+- `nlohmann::json::dump` writes doubles with its own round-trip digits, which are sometimes one
+  digit longer than the shortest form (`40151.522859604724` where JavaScript writes
+  `40151.52285960472`); the value is the same double. This is the native canonical form of every
+  native golden and dump, and the gate compares bytes the same serializer writes.
+- The structural tie-back checks (ok, channel count, phase, `exitQuality` null, superheat 0) are
+  kept beside the three the change table names; they are not numbers 2D moves.
+- `validation/README.md` and the `native/README.md` golden note are not in the change table and
+  were not edited; neither lists `expected/native-transient/` either. The golden's origin is
+  recorded in the test header and here.
+
+Not run: the web gate (no file under `src/`, `scripts/` or the package files changed; the one
+`validation/` change is the additive native golden, which no web gate reads). Not verified here:
+that the Windows build reproduces the golden's bytes. On the owner's Windows machine (w64devkit,
+PowerShell, PATH set as in `CLAUDE.md`):
+`cd native; cmake --preset dev-w64devkit-full; ninja -C build\dev-w64devkit-full; ctest --test-dir build\dev-w64devkit-full -R "plate::singlephase_golden_test" --output-on-failure`.
+It passes when the log shows `native-sp: plate-sp-waterblock: byte-match (698991 bytes)`. If it
+reports a byte difference, the gate is not loosened, but the file is not simply re-minted on
+Windows either: there is one file, so a Windows re-mint would make this Linux machine, the E18
+gate of record, fail `plate::singlephase_golden_test` (and `cryostudio::solver_thread`, whose
+literals come from it). That case is an owner decision, for the kickoff's "Outstanding for the
+owner" list: a per-platform golden, or the `CRYO_GOLDEN_BYTE_REFERENCE` tolerance tier the
+transient golden uses (which this golden deliberately does not have, as 2D.5's task asked).
+
+**Review fix-up, 2026-11-24.** The reviewer approved and raised one should_fix and three notes.
+
+- should_fix: `checkNoUncoveredMembers` did not check `PlateSimResult::solveForFloodedChf`, the
+  last member of the struct (`types.hpp`), so the claim above was not quite true. The test now also
+  requires `!r.solveForFloodedChf.has_value()`. Every member of `PlateSimResult` is now either
+  serialized by the canonical form (`ok`, `grid`, `solid`, `T`, `Tmax`, `TmaxLocation`,
+  `TbaseAvg`, `Rjc`, `totalPower`, `wettedArea`, `energyBalance`, `iterations`, `residual`,
+  `warnings`, `error`, `channels`, `provenance`) or required absent (`adaptive`, `flooded`,
+  `contactSources`, `sourceBodies`, `loadPlacements`, `bath`, `tecStages`, `solveForResult`,
+  `forwardLoop`, `solveForFloodedChf`). The golden's bytes did not change (the member is unset on
+  this path): `plate::singlephase_golden_test` still reports `byte-match (698991 bytes)`.
+- note: the per-environment surface now names the CoolProp Water table build as well as `cbrt` and
+  `pow`, in the test header and in the Origin item above.
+- note: what happens to the Linux gate if Windows does not reproduce the bytes is recorded above as
+  an owner decision (per-platform golden or `CRYO_GOLDEN_BYTE_REFERENCE`), not a re-mint. Adding it
+  to the kickoff's "Outstanding for the owner" list is for the orchestrator or `[F]`; the kickoff is
+  not this step's file.
+- note: the mdot tie-back's `relOk` uses `max(1, |e|)`, which makes it effectively absolute for
+  mdot of about 0.004 kg/s. This is the pre-existing comparison the spec keeps unchanged; the
+  measured difference (`2.3 \times 10^{-4}` relative) passes either way. Left for a later step.
+
+Gates on the fix-up commit `b475184` (this evidence commit changes docs only):
+
+- `gates.sh … native`: `native build OK`, `98% tests passed, 5 tests failed out of 257`,
+  `Total Test time (real) =  59.25 sec`; serial rerun `0% tests passed, 5 tests failed out of 5`;
+  `NATIVE CTEST FAILED. Unexpected failures: cryostudio::plate_e2e_coolant_ceiling cryostudio::plate_e2e_loop_secondary_curve cryostudio::plate_e2e_loop_secondary_setpoint plate::source_body props::custom_table`
+  (log `.gate-logs/native-ctest-20261124-062630.log`). The same five step-6 pins as before, on the
+  same moved values: `curve` lacks the post-solve floor row at -58351.5 Pa on the 22.5 L/min
+  trial; `coolant_ceiling`'s 600 W twin no longer raises `COOLANT_TABLE_CEILING`; `setpoint`'s
+  IPA loop station carries 0 ceilings where 1 is pinned; `source_body` relError
+  `6.56427686039e-07` against `5 \times 10^{-7}`; `custom_table` `|T - T(duty)| 1.235e-06 K`
+  against `10^{-7}` K. Neither EXPECT_ITER pin fails; `plate::singlephase_golden_test` and
+  `cryostudio::solver_thread` pass.
+- `wincross.sh`: `wincross compile check PASSED` (log `.gate-logs/wincross-20261124-062743.log`).
+
+### 2D.6 — 2026-11-24
+
+Branch `agent/e18/2d.6-repins-qualification`, cut from `agent/e18/2d.5-self-golden` at `0221797`,
+on this Linux aarch64 machine. No pull request: 2D.2 to 2D.6 merge together ([F] ruling 26) and the
+orchestrator opens it. Code commits `b9e99bc` (re-pins, fixtures) and `db0054b` (the clamp arm under
+E18 [F] ruling 34); the last commit on the branch is the docs-only evidence commit. A first session
+stopped on its stop rule for item (4) of [F] ruling 30(d), the clamp arm of
+`cryostudio::plate_e2e_loop_secondary_curve` (its record is kept below); [F] ruling 34 decided it, a
+second session changed the arm to the ruling's form, and the native battery passes 257/257.
+
+**Change-table rows of this step** (written before any edit): `plate_e2e_loop_secondary_curve.cmake`
+(re-record the suction pressure, recheck the refusal arms), `native/apps/cryostudio/CMakeLists.txt`
+(both EXPECT_ITER pins with reasons), `plate-e15-m0-meg30-ceiling.design.json` (raise power only if
+600 W no longer crosses 373.15 K), `docs/design/e15-coolant-loop-status.md` (re-recorded SHAs and
+walkthrough values), `docs/design/e16-default-workload-evidence.json` and
+`docs/design/e16-release-qualification.md` (Waterblock rerun). By [F] ruling 30(d), also
+`native/libs/plate/tests/source_body_test.cpp`, `native/libs/props/tests/custom_table_test.cpp` and
+`native/apps/cryostudio/plate_e2e_loop_secondary.cmake` (the setpoint test's IPA arm). Not this
+step: `docs/RELEASE-NOTES.md` and every UI, export and documentation row (2D.7). No engine file, no
+file under `src/`, no web expected file and no [F]-owned header changed.
+
+**Item (4), the clamp arm: why the first session stopped.** The arm runs the curve fixture with zero-length
+lines at a 30 kPa discharge and requires `LOOP_PRESSURE_BELOW_FLOOR` (the march-floor form) as the
+first warning. It now leads with the floor-boundary form of `PUMP_CURVE_NO_INTERSECTION` ("the
+search ended at 0.349454 kg/s with the pump curve 99164.3 Pa off the system curve … the flows
+above it drop the manifold inlet below the pressure floor"), `ok=0`. The refusal logic, in
+`runSecondaryLoopWith` (`libs/coupled/src/secondary_loop.cpp`):
+
+- A probe whose station march clamps (or whose supply line drops the manifold inlet to the floor)
+  is read as "too much flow": `lnHi = lnMid`, `sawFloor = true`, `lastF` cleared.
+- After the 40 probes, if the last probe was such a floored probe (`lastF` absent), nothing is
+  added and that probe's own `LOOP_PRESSURE_BELOW_FLOOR` row leads (swarm review finding 3).
+- If the last probe completed (`f > 0`), the search saw both signs and saw a floor, and
+  `|f| > 10^{-6}` of the head, so `PUMP_CURVE_NO_INTERSECTION` is inserted first (finding 1).
+
+On this arm the pump out-heads the system at every completed flow (the true crossing, 0.754 kg/s,
+lies inside the floored band), so the bisection always closes on the floor boundary from both
+sides, and the 40th probe lies within half the final bracket of it (the bracket is
+`[0.00997, 0.8485]` kg/s, so `\ln(0.8485/0.00997)/2^{40} = 4.0 \times 10^{-12}` in `\ln \dot{m}`), on one side or the
+other. Which side
+is the 40th binary digit of the boundary's position in the bracket. The two branches describe the
+same situation with two codes, so the leading code is arbitrary at the boundary by the solver's own
+logic. Measured (scratch copies of the arm, the discharge pressure varied, one process each):
+
+| Discharge, Pa | First code | Search ended at, kg/s |
+|---|---|---|
+| 29990 | `LOOP_PRESSURE_BELOW_FLOOR` | 0.3493925 |
+| 29995 | `LOOP_PRESSURE_BELOW_FLOOR` | 0.3494234 |
+| 29999 | `PUMP_CURVE_NO_INTERSECTION` | 0.3494482 |
+| 30000 (the arm) | `PUMP_CURVE_NO_INTERSECTION` | 0.3494544 |
+| 30001 | `LOOP_PRESSURE_BELOW_FLOOR` | 0.3494606 |
+| 30005 | `LOOP_PRESSURE_BELOW_FLOOR` | 0.3494853 |
+| 30010 | `PUMP_CURVE_NO_INTERSECTION` | 0.3495163 |
+| 30020 | `LOOP_PRESSURE_BELOW_FLOOR` | 0.3495782 |
+| 30050 | `PUMP_CURVE_NO_INTERSECTION` | 0.3497637 |
+| 30100 | `PUMP_CURVE_NO_INTERSECTION` | 0.3500728 |
+| 31000 | `PUMP_CURVE_NO_INTERSECTION` | 0.3555890 |
+| 35000 | `LOOP_PRESSURE_BELOW_FLOOR` | 0.3790718 |
+
+A 1 Pa change of the discharge flips the code, so no fixture of this kind is "off the boundary".
+The only way to make one code lead with margin by moving the fixture is to put the floor boundary
+below the bracket floor (`\dot{m}_s/64 = 0.00997` kg/s), so that every probe floors; that needs a
+discharge below about 200 Pa (at 200 Pa and 500 Pa the boundary is still inside the bracket, at
+0.0158 and 0.0307 kg/s, and the code is again `PUMP_CURVE_NO_INTERSECTION`), which is not a
+physical fixture and would test the all-floor branch instead of the clamp the arm was written for.
+Before 2D the arm passed because the 40th probe happened to land on the floored side. The first
+session put two options to [F]: one leading code in the engine, or an arm that accepts either code.
+
+**Item (4) decided: E18 [F] ruling 34, and the arm's new form (`db0054b`).** Ruling 34 reproduced
+the flip on this build (29995 Pa floor row, 30000 Pa curve row, 30001 Pa floor row, 30010 Pa curve
+row), found it to be the loop engine's recorded E15 behaviour and not something spec 2D introduced
+(unit check "curve (iv'')" in `native/libs/coupled/tests/secondary_loop_test.cpp` accepts either code
+at a floor boundary; (iv'') and (iv''') pin each side with a mock evaluator), and decided: no engine
+change in 2D; the arm takes the unit test's form; spec 2D test 8's "refusal arms refuse with the
+same first code" is read, for this arm, as the same refusal class. The shutoff arm and the two floor
+arms keep their single code. The arm in `plate_e2e_loop_secondary_curve.cmake` now checks, in order:
+
+1. the run exits non-zero and the engine line reads `run-plate-loop ok=0` (kept);
+2. the dump does not carry the curve runout `"mdot":0.8485` (kept) and keeps the 40-probe search
+   (`"pumpCurveIterations":40`, as unit (iv'') checks);
+3. the loop-level warning array (the result's last `"warnings":[` before `"spec":{`, since the
+   result's keys are sorted; earlier arrays are station plates' and carry only `CHANNEL_*` codes)
+   leads with either
+   - the march-floor row `LOOP_PRESSURE_BELOW_FLOOR` "secondary loop: station b1s1's channel
+     pressure march hit its numerical floor", and then the dump must carry no `pumpCurveResidual`
+     (unit (iv''), `floorLed`); or
+   - `PUMP_CURVE_NO_INTERSECTION` whose message (the text up to its closing quote) contains
+     "pressure floor" (unit (iv''), `guardLed`);
+4. anything else fails, naming the first code. The arm prints which side it saw.
+
+The discharge stays 30 kPa; it is not tuned to pick a side. Its comment and the script's header
+comment say what the arm accepts and why, citing ruling 34. No file under `native/libs/coupled`, and
+no other engine file, changed.
+
+Both sides shown, by hand, with the clamp design (curve fixture, `"length": 0`, discharge as given),
+`CRYO_HOST_THREADS=1 native/build/dev-linux-gcc/apps/cryostudio/cryostudio --open <design> --plate-use-sample --run-plate-loop --cpu-threads 1 --dump-plate-loop-json <out>`:
+
+| Discharge, Pa | Exit | Engine line | Loop warning array leads with | `pumpCurveResidual` | Search ended at, kg/s |
+|---|---|---|---|---|---|
+| 30000 (the arm) | 1 | `ok=0 stations=1 dPCommon 12938.5 Pa … solves=40` | `PUMP_CURVE_NO_INTERSECTION` "pump curve: the search ended at 0.349454 kg/s with the pump curve 99164.3 Pa off the system curve (curve 112103 Pa, system 12938.5 Pa) — the flows above it drop the manifold inlet below the pressure floor, …" | 99164.26010829794 | 0.34945438651884725 |
+| 30001 | 1 | `ok=0 stations=1 dPCommon 12939.0 Pa … solves=40` | `LOOP_PRESSURE_BELOW_FLOOR` "secondary loop: station b1s1's channel pressure march hit its numerical floor (half its 30001 Pa inlet) — …" (the station plate carries `CHANNEL_MARCH_PRESSURE_FLOOR`) | absent | 0.3494605759717345 |
+
+Both dumps carry `"pumpCurveIterations":40` and neither carries the runout. The whole script then
+passes at both: the committed arm (30000 Pa) prints
+`clamp arm refuses, led by PUMP_CURVE_NO_INTERSECTION (floor-boundary residual guard)`, and a
+scratch copy of the script with the arm's discharge at 30001 Pa prints
+`clamp arm refuses, led by LOOP_PRESSURE_BELOW_FLOOR (march floor, no residual)`, each followed by
+the script's `PASS` line.
+
+The arm still fails when it should (scratch copies, not committed):
+
+- pointed at a design that completes with an operating point (the clamp arm writes the unmodified
+  curve fixture): `the clamped 30 kPa curve run did not refuse` with the engine line
+  `run-plate-loop ok=1 stations=1 dPCommon 30738.1 Pa …`;
+- pointed at a refusal of another form (the clamp arm writes the shutoff design, which exits 1 with
+  `ok=0` and 40 probes but leads with "the system curve lies above the pump curve"):
+  `the clamped run leads with neither the march-floor LOOP_PRESSURE_BELOW_FLOOR row nor the
+  floor-boundary PUMP_CURVE_NO_INTERSECTION row (first: "warnings":[{"code":"PUMP_CURVE_NO_INTERSECTION")`.
+
+**Re-pins** (old value, new value and the reason for the direction):
+
+| Test or fixture | Old | New | Why it moved this way |
+|---|---|---|---|
+| `plate_e2e_loop_secondary_curve`, 22.5 L/min floor arm, pump suction | -58351.5 Pa | -69907.4 Pa | The lines keep their model (supply drop and the 76.1 kPa manifold inlet unchanged); the plate's drop rises from about 10.8 to 22.3 kPa with the duct-shape friction, developing-flow term and port losses, so the suction falls by the same 11.6 kPa. |
+| `plate_e2e_loop_secondary_ua`, `EXPECT_ITER` | 3 | 3 (re-read, reason added) | The closure iterates the return enthalpy against the sink law; the plate enters only through its 200 W duty, which 2D does not change. |
+| `plate_e2e_loop_secondary_cycle`, `EXPECT_ITER` | 6 | 6 (re-read, reason added) | Same: the cycle sink sees the plate only through its duty. |
+| `plate-e15-m0-meg30-ceiling.design.json` | 2 × 300 W at 0.02 kg/s (peak wall 541.24 K before 2D, under 373.15 K after it: die 398.23 K, no warning) | 2 × 600 W at 0.04 kg/s (peak wall 426.39 K, one `COOLANT_TABLE_CEILING`) | 2D raises h, so the wall falls. Power alone cannot restore it: the box-body table span is the 10 K minimum (`kSpMinSpanK`; `bodyPowerForTableSpan` counts only component bodies), and at 2 × 400 W and 0.02 kg/s the bulk reaches the table top and `SP_PROPS_RANGE` fires (the script forbids it). Doubling power and flow keeps the bulk rise at 8.24 K. |
+| `plate_e2e_loop_secondary_setpoint`, IPA arm | 2 × 100 W (die 378.73 K before 2D, 298.15 K after: no ceiling) | 2 × 300 W in the arm's derived design (peak wall 340.81 K, one `COOLANT_TABLE_CEILING`, no `SP_*` row) | Same cause. The arm raises the load inside the script; the committed setpoint fixture is unchanged, because its main run must stay below the brine ceiling and its dump SHA is recorded. At 2 × 200 W the wall is 313.38 K; 2 × 150 W does not cross. |
+| `plate::source_body`, `kChannelsEnergyRelErrorMax` | `5 \times 10^{-7}` (realized `1.17667870256 \times 10^{-7}`) | `3 \times 10^{-6}` (realized `6.56427686039 \times 10^{-7}` m0, `4.70938024648 \times 10^{-7}` m4) | Below. |
+| `props::custom_table`, Picard residual | `10^{-7}` K (realized `4.5 \times 10^{-9}` K) | `10^{-5}` K (realized `1.235 \times 10^{-6}` K) | Below. |
+| `plate_e2e_loop_secondary_curve`, clamp arm, first refusal row | `LOOP_PRESSURE_BELOW_FLOOR` (march floor) only | either that row with no `pumpCurveResidual`, or `PUMP_CURVE_NO_INTERSECTION` naming the pressure floor; always `ok=0`, 40 probes, no runout ([F] ruling 34) | Not a moved number: the leading code is the side of the floor boundary the 40th probe lands on, and 2D moved the boundary (30000 Pa now gives the curve row, 30001 Pa the floor row). The E15 engine behaviour, accepted by unit (iv''); the discharge is not tuned. |
+
+`plate::source_body`. The quantity is `relError = |Q_{in} - Q_{out}| / Q_{in}` from
+`simulate_prep.hpp`, where `Q_{out} = \sum h A (T - T_f)` runs over the final solve's own Robin
+faces. So it is the flux imbalance the final conduction solve leaves. The solver's own limits for
+it: the final CG stops at `FINAL_TOL = 10^{-6}` relative residual (`singlePhase/couple.cpp`;
+realized `9.14 \times 10^{-7}`, 65 iterations), and `simulate_prep.hpp` raises `ENERGY_IMBALANCE`
+above `10^{-2}`. The realized `6.56 \times 10^{-7}` is inside both, 15,000 times inside the
+`10^{-2}` limit, and no `ENERGY_IMBALANCE` fires. Why it rose: the residual is relative to `|b|`,
+whose Robin terms `h A T_f` grow with h, and this rig's channel h rose from about 630 W/m²K under
+`Nu = 4.36` to 1325.5 W/m²K, so the absolute imbalance the same relative residual allows grows.
+Where inside that envelope the CG stop lands is not a fixed multiple of it (here 5.6 times the old
+value). Re-pinned at 4.6 times the larger realized value, in the existing comment's style. The
+test's old comment says the outer Picard gates `Q_{out}`; it does not (the final solve's Robin set
+defines it), and the new comment says so.
+
+`props::custom_table`. The quantity is `|T_{exit} - (T_{in} + \frac{duty}{\dot{m} c_p})|`: `duty`
+comes from the final field and the exit enthalpy from the accepted iterate's march. The solver's
+own tolerance is the outer loop's convergence criterion: per-channel relative duty change below
+`Q_{TOL} = 10^{-2}` (`Q_TOL_REL`) and wall change below 0.05 K (`W_TOL_K`), both in
+`singlePhase/couple.cpp`. On this rig 1 % of the 200 W duty is `\frac{2\,W}{\dot{m} c_p} = 0.1` K
+of exit temperature; the realized `1.235 \times 10^{-6}` K (duty 199.99998281902305 W against a
+march heat of 199.99995811746 W, 6 outer iterations, converged, wall change 0.0358 K) is
+80,000 times inside it. Why it rose: the march heat is the damped duty of ladder solves stopped at
+`LADDER_TOL = 10^{-5}` and `duty` comes from the final solve at `10^{-6}`; each solve's flux
+imbalance is relative to `|b|`, whose Robin terms grow with h (1404.4 W/m²K now, about 630 before).
+Re-pinned at `10^{-5}` K, an order above the realized value, as the old comment did. The
+coolant-side identity (`10^{-9}` K) is unchanged and holds to 0.
+
+The realized values came from temporary prints in the two tests (reverted before the commit):
+`TMPDIAG relError 6.56427686039e-07 Qin 100 Qout 99.9999343572 cgRes 9.14263e-07 cgIt 65 Tmax
+324.044401 outer 4`, `TMPDIAG duty 199.99998281902305 hmixQ 199.99995811746339 outer 6 conv 1`,
+the `outerCHT` audit residuals 0.0351 and 0.0358 K, and with the constant set to 0 for one run:
+`m4: upper component coupled energy balance — 4.70938024648e-07`.
+
+**Flow-split convergence check.** The single-phase split is the finite-difference Newton balance
+of `splitFlowSinglePhase`, audited against a cap of 12. Native self-golden
+(`plate-sp-waterblock.json`): `flowSplit` audit converged in 2 iterations, spread
+`3.21 \times 10^{-4}`. CLI dumps carry no audits, so for them the check is the warning the same flag
+raises (`CHANNEL_SPLIT_NOT_CONVERGED`, `couple.cpp`, when `aSplit.converged` is false): absent from
+every station of the seven loop dumps below, the two coolant dumps and the IPA arm dump; the
+loop-level `splitConverged` is `true` in all seven loop dumps. `plate::flowSplit` and
+`coupled::plate_loop_split` pass in the battery.
+
+**Re-dumped loop fixtures** (the E15 record's command, never edited by hand), recorded in
+`docs/design/e15-coolant-loop-status.md`, "E18 2D re-record":
+`CRYO_HOST_THREADS=N native/build/dev-linux-gcc/apps/cryostudio/cryostudio --open native/tests/fixtures/<name>.design.json --plate-use-sample --run-plate-loop --cpu-threads N --dump-plate-loop-json <out>`
+at N = 1 and 4; every pair `cmp`-identical. SHA-256: setpoint `3185170b88e45e28e3a730dfd461915ba71e5f3dcdad1a833ec2967ec26ab0d3`, UA
+`c9c3bd121277a8d11a4735a845aea4c23ce8297bb56925b1bb75c9aa45ed367c`, cycle
+`2b2eb63e5e0063425080a246f9eaf26df3da4d6b2b68e239351f8043bed2f88e`, curve
+`16b43eaa6366dde743730e89d08ae253629cf809398a475374b81f765a6522c7`, curve heat arm
+`9444392d8aacbec95db2af23c9038773e3273b701a3caacb780bb9daf58a8203`, series-e0
+`55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0` (unchanged: E0 stations) and
+2x1 `0b0cf7f852dcad7815228a778e3470a1ff3885425f7768cd4ab286279a6904dc` (two-phase, not moved by
+2D; the aarch64 value of the x86-64 `43c38881…`). The walkthrough values: plate ΔP 21.1 to
+35.6 kPa (setpoint), 22.3 to 39.4 (UA), 22.1 to 38.4 (cycle); pump ΔP 67.5 to 82.1, 72.8 to 89.9
+and 71.7 to 88.1 kPa; return pressure 132.5 to 117.9, 127.2 to 110.1 and 128.3 to 111.9 kPa; peak
+T 284.05 to 282.40, 286.67 to 277.07 and 284.52 to 278.25 K; line drops, supply state, Reynolds
+numbers, freeze margins, inventories and the cycle readout unchanged; the curve demo's operating
+point 0.6168395 to 0.5850010 kg/s at head 70832.59 Pa. 2F has not merged, so the six E15 and E13
+dumps are the whole set.
+
+**Acceptance test 8 on this tree.** `plate_e2e_loop_secondary_{setpoint,ua,cycle}` and
+`plate_e2e_coolant_{meg30,ceiling}` pass (1-vs-4-thread dumps byte-identical, ceiling arms raise
+`COOLANT_TABLE_CEILING`); `plate_e2e_loop_secondary_curve` passes (byte replay and rerun, the
+40-probe shape, the heat arm, both floor arms with the new pin and their single
+`LOOP_PRESSURE_BELOW_FLOOR` code, the shutoff arm, which leads with `PUMP_CURVE_NO_INTERSECTION` as
+before, and the clamp arm under [F] ruling 34). Passes, with the clamp arm's "same first code" read
+as the same refusal class (ruling 34); every other refusal arm keeps its single first code.
+
+**Acceptance test 10, E16 Waterblock qualification.** Five fresh processes of
+`native/build/dev-linux-gcc/apps/cryostudio/cryostudio_e16_defaults_test waterblock` (binary
+SHA-256 `7f147143…d8457f`, built from `0221797`, unchanged after the gate rebuild), each under
+`/usr/bin/time -v`, with other lanes building (load average 10.8 to 22.2): 29.8449, 28.3777,
+29.4032, 27.9838, 28.7959 s; minimum 27.9838 s, median 28.7959 s, spread 1.8611 s; maximum resident
+set 203,092 to 203,644 KiB (worst 208,531,456 bytes). Every run `qualified=1`,
+`channelConverged=1 outerIterations=24 transferRel=3.43334e-13 energyRel=4.80327e-12 cells=23670
+levels=3`, `E16_RESOLUTION_UNMET` only. Each is within 45 s and 512 MiB: passes on this host.
+Recorded in `e16-release-qualification.md` and under `e18Step2D6WaterblockRerun` in
+`e16-default-workload-evidence.json`. The outer-iteration count equals the pre-2D Windows record
+(24), so the entrance-peaked h added no outer iterations.
+
+**Per-environment pins first minted here** ([F] ruling 8), for the Windows session (w64devkit,
+PowerShell, PATH as in `CLAUDE.md`, from `native/` after `cmake --preset dev-w64devkit-full` and
+`ninja -C build\dev-w64devkit-full`):
+
+1. The curve suction `-69907.4 Pa`, and the realized values behind the ceiling arms (426.39 K and
+   340.81 K) and the two residual pins: `ctest --test-dir build\dev-w64devkit-full -R "cryostudio::plate_e2e_loop_secondary_(curve|setpoint)|cryostudio::plate_e2e_coolant_ceiling|plate::source_body|props::custom_table" --output-on-failure`
+   (the whole curve test must pass, its floor arm with the -69907.4 Pa pin).
+2. `EXPECT_ITER` 3 and 6: `ctest --test-dir build\dev-w64devkit-full -R "cryostudio::plate_e2e_loop_secondary_(ua|cycle)" --output-on-failure`.
+3. The E15 dump SHAs: for each fixture,
+   `$env:CRYO_HOST_THREADS=1; build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open tests\fixtures\<name>.design.json --plate-use-sample --run-plate-loop --cpu-threads 1 --dump-plate-loop-json <out>; Get-FileHash <out> -Algorithm SHA256`,
+   compared with the "E18 2D re-record" table; a difference is recorded there as the Windows value,
+   as the E14 record does for the 2x1 plate dump, not a re-mint of this machine's values.
+4. The Waterblock timing: three fresh processes of
+   `build\dev-w64devkit-full\apps\cryostudio\cryostudio_e16_defaults_test.exe waterblock` on the
+   i9-13900K host with nothing else running; each at most 45 s and 512 MiB (`peakWorkingSetBytes`).
+5. The curve test's clamp arm ([F] ruling 34): on Windows it may lead with either code, the
+   march-floor `LOOP_PRESSURE_BELOW_FLOOR` or the floor-boundary `PUMP_CURVE_NO_INTERSECTION` (the
+   side of the boundary probe 40 lands on need not match this machine's), and it passes with both.
+   Record which one the `-V` line `clamp arm refuses, led by …` names, from item 1's command with
+   `-V`; it is not a mismatch either way. Only another first code, `ok=1` or the runout fails.
+
+**Commands and output relied on.**
+
+- `ninja -C native/build/dev-linux-gcc -j 8` (no warnings), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'plate::source_body|props::custom_table'`:
+  `100% tests passed, 0 tests failed out of 2`; `-R cryostudio::plate_e2e_loop_secondary_setpoint`:
+  `Passed`; `-R 'cryostudio::plate_e2e_coolant_(ceiling|meg30)' -V`:
+  `plate_e2e_coolant: PASS (byte-replay threads 1 vs 4 = MATCH) run-plate ok=1 Tmax 500.33 K Rjc 0.1647 K/W 54 iters`
+  and `… Tmax 308.30 K Rjc 0.1919 K/W 45 iters`; `-R cryostudio::plate_e2e_loop_secondary_ua -V`:
+  `PASS (byte-replay threads 1 vs 4 = MATCH, closureIterations == 3)`; `_cycle`:
+  `PASS (byte-replay threads 1 vs 4 = MATCH, closureIterations == 6) … seam=6.527e-08 OK ledger=0.000e+00 OK`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native` on `b9e99bc`:
+  `native build OK`, `99% tests passed, 1 tests failed out of 257`,
+  `Total Test time (real) =  55.68 sec`; serial rerun `0% tests passed, 1 tests failed out of 1`;
+  `NATIVE CTEST FAILED. Unexpected failures: cryostudio::plate_e2e_loop_secondary_curve` with
+  `plate_e2e_loop_secondary_curve.cmake:185 … the clamped run does not lead with the march-floor refusal`
+  (logs `.gate-logs/native-ctest-20261124-064456.log`, `.gate-logs/native-ctest-rerun-20261124-064456.log`).
+  Passed among others: `plate::source_body`, `props::custom_table`,
+  `cryostudio::plate_e2e_coolant_ceiling`, `cryostudio::plate_e2e_coolant_meg30`,
+  `cryostudio::plate_e2e_loop_secondary_{setpoint,ua,cycle}`, `plate::flowSplit`,
+  `plate::singlephase_golden_test`, `cryostudio::solver_thread`, `cryostudio::e16_defaults`. So of
+  the five step-6 failures 2D.5 handed on, four pass and one remains, the clamp arm.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5` on `b9e99bc`:
+  `wincross compile check PASSED` (log `.gate-logs/wincross-20261124-064610.log`).
+- The scratch arms, dumps and timing logs: the session scratchpad (`s6/`), not committed.
+
+Second session, on `db0054b` (the clamp arm under [F] ruling 34):
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: `no work to do` (the change is a ctest script). Then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::plate_e2e_loop_secondary_curve' -V`:
+  `clamp arm refuses, led by PUMP_CURVE_NO_INTERSECTION (floor-boundary residual guard)`,
+  `PASS (byte-replay threads 1 vs 4 = MATCH, rerun = MATCH) run-plate-loop ok=1 stations=1 dPCommon 30738.1 Pa totalDuty 200.0 W split it=0 spread 0.000e+00 solves=40`,
+  `100% tests passed, 0 tests failed out of 1`.
+- The two sides and the two negative controls: scratch copies of the script run with
+  `cmake -DEXE=… -DFIXTURE=… -DSETPOINT=… -DOUT1=… -DOUT2=… -P <copy>` and the hand runs above
+  (session scratchpad `clamp/`, not committed). 30001 Pa copy: exit 0 with
+  `clamp arm refuses, led by LOOP_PRESSURE_BELOW_FLOOR (march floor, no residual)`; the two
+  negative copies: exit 1 with the messages quoted above.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native` on `db0054b`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 257`,
+  `Total Test time (real) =  57.55 sec`, `native ctest gate PASSED`, with
+  `cryostudio::plate_e2e_loop_secondary_curve ... Passed 10.11 sec` (log
+  `.gate-logs/native-ctest-20261124-065652.log`). No rerun was needed; no test fails, no exception.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5` on `db0054b`:
+  `wincross compile check PASSED` (log `.gate-logs/wincross-20261124-065759.log`).
+
+**Choices and deviations** (also in the report):
+
+- The ceiling fixture doubles the flow as well as the power; spec 2D says "raise power only".
+  Power alone cannot cross 373.15 K inside the 10 K table span (see the table). Spec 2D's risk
+  table allows retuning "fixture flow or power".
+- `plate_e2e_loop_secondary.cmake` is not in spec 2D's change table; [F] ruling 30(d) gives this
+  step its IPA arm. The arm's load rises in the derived design, not in the committed fixture.
+- The flow-split check is recorded evidence and adds no test: the change table gives it no file,
+  and the CLI dumps carry no audits.
+- The spec's EXPECT_ITER lines (:1173, :1192) are now `CMakeLists.txt` :1316 and :1335.
+- The E16 rerun timed five processes (the task asks for at least three) on a loaded Linux host,
+  with resident set in place of the Windows peak working set; the protocol's isolation did not hold.
+- Spec 2D test 8 says the refusal arms "refuse with the same first code". For the clamp arm this is
+  read as the same refusal class ([F] ruling 34): the arm accepts either of two first rows. The
+  ceiling fixture's flow change and the IPA arm's in-script load are accepted by ruling 34, subject
+  to review.
+- The clamp arm also checks `"pumpCurveIterations":40`, which unit (iv'') checks on both sides and
+  the main run already pins; the arm did not check it before.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: every item of the per-environment list on Windows (including which
+code the clamp arm leads with there); acceptance test 11 (manual GUI, 2D.7).
+
+### 2D chain merge on Linux aarch64 (2026-11-24)
+
+2D.2, 2D.3, 2D.4, 2D.5 with 2C.6, and 2D.6 merged into `agent/e17-e18-integration` together ([F] rulings 26 and 37). On the combined tree, which also holds wave 9's steps:
+
+- `gates.sh native`: `100% tests passed, 0 tests failed out of 260` (log `native-ctest-20261124-070718.log`).
+- `wincross.sh`: `wincross compile check PASSED`.
+- The web gate was not run. The one change under `validation/` is the new native golden `validation/golden/expected/native-sp/plate-sp-waterblock.json`, and no web check reads that folder (ruling 37 lists what was checked).
+
+The union merge of this file kept two copies of five evidence sections and of the 2C.5b row, because the chain's lane had merged the integration branch once before. Each second copy was compared with the first, was identical, and was removed (`7dc3d45`).
+
+Native single-phase results change with this merge: the engine version is `e7-sp-native-1.0.0`, and the web engine stays at `e7-sp-0.3.0`.
+
+### V1 — agent check of the sheet against the generator (2026-11-24)
+
+The V1 step line asks that, once 2A.1 exists, an agent checks every dimension of the reference-case sheet (`docs/specs/plan/reference-case-ansys-twin.md`) against the generator's default parallel plate. Done on the integration branch at `fb6844e`, by reading `defaultColdPlateSpec` and `generateColdPlate` in `native/libs/plate/src/cold_plate_generator.cpp`, `deriveColdPlate`'s formulas, the check "default derived: pitch 6, floor 3, side wall 7, length 70, min feature 2 mm" in `cold_plate_generator_test.cpp` (it passes in the battery), and `AppState::createColdPlate` in `native/libs/app/src/app_state.cpp`. No solve was run.
+
+| Sheet | Generator default | Same |
+| --- | --- | --- |
+| Length along x, 80 mm | `lengthX = 0.08` | yes |
+| Width along y, 60 mm | `widthY = 0.06` | yes |
+| Height along z, 10 mm | `heightZ = 0.01` | yes |
+| 8 straight channels along x, closed, no manifolds | `channelCount = 8`; Parallel emits 8 separate rectangles and no header | yes |
+| Channel width 4 mm, depth 4 mm | `channelWidth = 0.004`, `channelDepth = 0.004` | yes |
+| Fin 2 mm, pitch 6 mm | `finThickness = 0.002`; pitch is width plus fin, 6 mm | yes |
+| Cover 3 mm, floor 3 mm | `coverThickness = 0.003`; floor is height less depth less cover, 3 mm | yes |
+| Side wall 7 mm | derived: (60 less 8 x 4 less 7 x 2) / 2, 7 mm | yes |
+| End wall 5 mm, channel length 70 mm | `endWall = 0.005`; length is 80 less 2 x 5, 70 mm | yes |
+| Origin at a bottom corner; channels at x 5 to 75 mm, z 3 to 7 mm, channel k at y from 7 + 6(k - 1) mm | origin at the bounding-box minimum; cavity from `endWall` to `lengthX - endWall`, from the floor to floor plus depth, first channel at the side wall | yes |
+| Heater 20 x 20 mm, centred, x 30 to 50 mm and y 20 to 40 mm, 200 W (TW-R02) | New cold plate's die: 20 x 20 mm at ((80 - 20) / 2, (60 - 20) / 2) mm, 200 W | yes |
+| Water in at 300 K, 0.020 kg/s (TW-R02), 2 bar | New cold plate seeds 300 K, 0.02 kg/s, `2 \times 10^{5}` Pa, single-phase Water | yes |
+| Copper, 390 W/m K | default `PlateMaterial{"Copper", 390}` | yes |
+| Inlet at x = 5 mm, outlet at x = 75 mm | `inletEnd = XMin`; the outlet band is at the other end | yes |
+
+So the sheet's open item "End wall" can be closed: 5 mm is the generator's default, and the item "Heater position" matches what the app builds.
+
+Two points for the design file that V3 will run:
+
+- New cold plate adds the centred 200 W die only when the design has no load. A fresh design keeps its default 30 x 30 mm, 400 W die at (15, 15) mm ([F] ruling 35(e)). The reference design must set the heater explicitly.
+- The plate is symmetric in z (floor and cover both 3 mm), so the sheet's "bottom face" and the app's load face give the same problem.
+
+Not checked: the STL, which V1 does not have yet. The generator can produce it; 2A.6 builds the headless path that writes and solves a generated plate. Not checked either: the Reynolds numbers and estimates in the sheet's run matrix against a solve, which is V3's work.
+
+### 2E.7 — 2026-11-24
+
+Branch `agent/e18/2e.7-headless-sweep` on this Linux aarch64 machine, created from
+`agent/e17-e18-integration` at `b8a6c6a` (2E.1 and 2E.5 merged; 2E.2 to 2E.4 and 2E.6 not built).
+No pull request: the orchestrator opens it after review. Code commit `42c4701`; the commit after it
+is docs-only (this entry and the ledger row).
+
+**Change-table rows that belong to this step** (spec 2E lists changes by file; step 7 owns these,
+in part where a row is shared):
+
+- `native/apps/cryostudio/cli_options.{hpp,cpp}` (modify): `SweepOption`, `Options::sweep`,
+  `sweepNode`, `dumpSweepCsv`; parse `--sweep`, `--sweep-node`, `--dump-sweep-csv`.
+- `native/apps/cryostudio/headless_dispatch.{hpp,cpp}` (modify): `HeadlessCommand::Sweep`, selected
+  before PlateE2e and Cycle.
+- `native/apps/cryostudio/headless_runner.cpp` (modify): dispatch to `runSweepCommand`.
+- `native/apps/cryostudio/sweep_cli.{hpp,cpp}` (add): the headless entry point; SI CSV only.
+- `native/apps/cryostudio/sweep_e2e.cmake` (add): the ctest driver, with the no-sidecar check.
+- `native/apps/cryostudio/CMakeLists.txt` (modify): `sweep_cli.cpp` in the app and the two e2e
+  registrations. The other test binaries in that row are 2E.2's and 2E.3's.
+- `native/apps/cryostudio/tests/cli_options_test.cpp`, `tests/headless_dispatch_test.cpp`
+  (modify): the new flags and the sweep precedence, as new blocks; no existing check edited.
+- `native/apps/cryostudio/README.md` (modify): the three flags, `--export-time` on a sweep, and a
+  "One-input sweep (headless)" section. The `.cryoruns` sidecar itself is documented with 2E.3,
+  which builds it; this section says only that a headless sweep never reads or writes one.
+
+Not this step and not changed: `window_app.cpp`, `main.cpp`, the Sweep window and its menu item
+(2E.6), run history and its UI (2E.3, 2E.4), fingerprints and `app_state.hpp` (2E.2), `CLAUDE.md`
+and `AGENTS.md`. No [F]-owned header changed, so no E18-F1 row. `docs/export-formats.md` is in
+spec 2E's change table for the `run_records` section, but the file does not exist on the
+integration branch (only `docs/specs/drafts/docs/export-formats.md`); it was not created here, and
+the README links the draft.
+
+**How the command runs.** `runSweepCommand` validates the options, opens the design with the
+plate-e2e prologue (`loadHeadlessAppSource`, then `--plate-use-sample` or `--import-stl`), calls
+`engineReady({})` and the window's `WindowAsyncController::beginSweep`, and then runs the window's
+frame loop without a window: it drains the `SolverThread` plate-auto and cycle mailboxes into
+`WindowAsyncEvents` (token-missing flags included, as `takeWindowAsyncEvents` does), calls
+`advance()`, and submits the next point's `effects.plateSubmission` / `cycleSubmission` to the
+same mailboxes `applyWindowAsyncEffects` uses. Each point is therefore claimed, fingerprinted,
+admitted through `admitWithFingerprint`, solved on the worker, routed before any AppState call and
+released exactly as in the window. Records come from `sweepPointRecord`; the CSV from
+`runRecordsCsv(records, {}, stampLines(buildIdentityStamp() + exported_utc), RunCsvUnits::SI,
+sweepFieldUnit(field))`, so every byte goes through 1C's `csv_format` (D-E17-4 SI headless,
+D-E17-5 comma).
+
+**Choices where the spec is silent** (recorded for the reviewer):
+
+- No clock value and no machine path in the CSV: `exported_utc` is `unavailable` and `created_utc`
+  is empty, unless `--export-time` is given, which is then written to both. `--export-time` is
+  therefore accepted on a sweep line without `--export-dir` (the export-formats draft: "the
+  `--export-time` value headless"). Row ids are `headless-<k>` (k from 1), `sweep_id` is
+  `headless`, labels are `point k of N`, `backend` is the requested engine (`cpu` or `gpu`; empty
+  for a cycle), never the device name.
+- The `status` column is empty headless: a status compares a row with the live document, which a
+  dump does not have. Each row carries its own `engine_version` and `input_hash`.
+- `--sweep` requires `--open` and `--dump-sweep-csv`; `--sweep-node` and `--dump-sweep-csv` require
+  `--sweep`; any flag that selects or extends another run (`--run-plate`, `--run-cycle`,
+  `--export-dir`, `--load-demo`, ...) beside `--sweep` is a parse error naming that flag. The
+  operand's shape (four parts, finite reals via `from_chars`, a non-negative integer N) is checked
+  in `parseArgs`; the field name, N's range, the domain and `--sweep-node` against the field's
+  target are checked by the command against sweep_runner's own rules, also before any file is
+  read. All of these exit 2, as `parseError` does.
+- Exit codes follow `--run-plate`: the CSV is written first, then 1 when any point failed, solved
+  not ok or (plate) carries a Critical warning; the severity is read off the result in the poll
+  adapter, before the controller keeps only the record. A sweep the design cannot run (for example
+  `inletT` with no channels) is refused before any solve with exit 1 and no file. 125 when
+  `--plate-backend gpu` finds no device (that backend is injected into the worker, as
+  `--plate-async` does; CPU uses the window's preference path).
+- Rows are the settled points (Done or Failed); a stopped sweep (refused admission or a lost
+  token, neither of which can happen headless) keeps its settled rows and exits 1.
+- Selection order: Sweep sits immediately before PlateE2e, after the dedicated gates and the
+  transient march, as PlateE2e does; `parseArgs` refuses every such combination anyway.
+
+**The two ctests** (`sweep_e2e.cmake`, CMake commands only):
+
+- `cryostudio::sweep_plate_e0` (`cpu;app`): `--open plate-e0-sample-200w.design.json
+  --plate-use-sample --sweep heatLoad,100,300,5 --dump-sweep-csv ...` at `CRYO_HOST_THREADS=1
+  --cpu-threads 1`, at 4 and 4, and again at 1: exit 0, five `ok=1` point lines, each CSV removed
+  before its run and required after it, the three files byte-identical. The CSV starts with the
+  BOM and the stamp block (`table: run_records`, three `per-row` lines, `mesh: unavailable`,
+  `exported_utc: unavailable`), has SI headers (`sweep_value_W`, `Tmax_K`, `TbaseAvg_K`,
+  `Rjc_K_per_W`, `dT_coolant_K`, `totalPower_W`), no date-time text and none of the fixture, output
+  or exe paths. Rows 100, 150, 200, 250, 300 W; Tmax rises strictly. For every row, the design with
+  its one source's power set by hand to the row's own `sweep_value_W` text (the 200 W row: the
+  fixture unedited) is solved with `--run-plate --dump-plate-json --export-dir`: Tmax, TbaseAvg,
+  Rjc and totalPower in the CSV equal the dump's (each text normalized through CMake's JSON reader
+  and writer at 17 significant digits, so equal text means the same double, and a one-ulp
+  difference shows), and the row's `input_hash` equals the plain run's `plate_summary.csv` stamp.
+  Arms: `--export-time` writes the time into `exported_utc` and every `created_utc` and changes
+  nothing else; `hCoolant,5000,0,2` writes the file with row 2 `ok=false`, an error and blank
+  metric cells, and exits 1; `inletT` on E0 is refused (exit 1, no file, "sweep: refused: ");
+  `--run-plate` beside `--sweep`, N = 1, an unknown field, `--sweep-node` on a plate field and a
+  missing `--dump-sweep-csv` exit 2, name the option, run no point and write no file; no
+  `*.cryoruns` beside the fixture, the hand-edited copies or the outputs.
+- `cryostudio::sweep_cycle_demo1` (`app;coolprop`, inside the CoolProp guard):
+  `--open demo1-r290-chiller.json --sweep condenserInletT,288.15,308.15,5 --sweep-node demo1-cond`,
+  the same three runs and byte comparison (the cycle solve has no thread-count dependence, and the
+  files are byte-identical at 1 and 4 threads). Rows 288.15 to 308.15 K (each the double of its
+  decimal literal); `netCapacity_W` differs between every pair of neighbours (spec test 9), and
+  `systemCOP` falls strictly. For every row the design with `demo1-cond`'s `mediumInletT` set by
+  hand (the 298.15 K row, the middle one: the fixture unedited, checked) is solved with
+  `--run-cycle --dump-results-json --export-dir`: `netCapacity`, `systemCOP` and loop 0's `Wcomp`,
+  `Pe`, `Pc`, `Te`, `Tc`, `dischargeT` and `massFlow` equal at 17 significant digits, and
+  `input_hash` equals `cycle_summary.csv`'s. Arms: `condenserInletT,298.15,398.15,3` writes the
+  file with row 3 `ok=false` (398.15 K is above R290's critical temperature; the solver reports
+  NO_CONVERGENCE) and exits 1; `coldPlateQ` on the condenser is refused (exit 1, no file); a cycle
+  field without `--sweep-node` and `--run-cycle` beside `--sweep` exit 2 naming the option; no
+  sidecar.
+
+**Commands and output relied on.**
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`,
+  `ninja -C native/build/dev-linux-gcc -j 8` (no warning or error), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(cli_options|headless_dispatch|headless_dispatch_e2e|sweep_plate_e0|sweep_cycle_demo1|sweep_runner|window_async_controller)$' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 7` (`sweep_plate_e0 ... Passed 1.68 sec`,
+  `sweep_cycle_demo1 ... Passed 0.84 sec`).
+- The plate sweep's CSV on this machine, row 3 (200 W): `Tmax_K` 261.86350730895975,
+  `TbaseAvg_K` 260.04348661964991, `Rjc_K_per_W` 0.05021743309824956, input hash
+  `fnv1a64:dd6c7aaf95a8d61b`; the plain `--run-plate --dump-plate-json` gives `"Tmax":
+  261.86350730895975`. The cycle's middle row: `netCapacity_W` 1000.0000000243607, `systemCOP`
+  2.6892125579383692, matching the plain `--run-cycle` dump; `netCapacity_W` moves by about
+  `1.3 \times 10^{-9}` W per 5 K step, because demo1's 1000 W cold-plate load fixes the
+  evaporator duty (spec 2E's "Not verified" asked whether it moves by more than solver noise: it
+  does not; systemCOP is the response, 3.29 to 2.24).
+- Negative controls, each a scratch edit rebuilt and run, then restored (`cmp` equal to the
+  committed file, tests pass again): the heat-load factor times `1 + 2^{-52}` in `patchPlateInput`
+  (`FAIL ... row 0 (100 W) TbaseAvg_K: sweep CSV 255.02174330973867 != plain`); ambient not
+  attached in `patchCycleSpec` (`row 0 input_hash fnv1a64:baff15baff81c374 != the plain run's`:
+  ambient is advisory in the solver, so only the hash catches it); no CSV when a point failed
+  (both tests fail on the failure arm); a fixed date-time in `exported_utc` (both fail: "carries a
+  clock value"); Sweep selected after Workshop instead of before PlateE2e
+  (`cryostudio_headless_dispatch_test`: 3 FAILs); `--plate-coupled` dropped from the conflict list
+  (`FAIL: --plate-coupled beside --sweep: got ''`).
+- Manual check, not a ctest (the spec's two tests are E0 and the cycle): an E1 channel sweep
+  through the worker's CoolProp prep, `--open plate-e1-sample-r134a.design.json --plate-use-sample
+  --sweep channelMdot,0.004,0.006,3`, exit 0 in 3.7 s; its 0.005 kg/s row equals a plain
+  `--run-plate` of the design with `mdotManual` 0.005 in Tmax, TbaseAvg, Rjc, totalPower and
+  `channels.totalDP`, and in input hash (`fnv1a64:060722f6af8aca49`).
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` on `42c4701`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 262`,
+  `Total Test time (real) =  61.72 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-072000.log`; `cryostudio::sweep_plate_e0 ... Passed 2.68 sec`,
+  `cryostudio::sweep_cycle_demo1 ... Passed 0.83 sec`, `cryostudio::cli_options ... Passed`,
+  `cryostudio::headless_dispatch ... Passed`). No existing test, golden, fixture or dump changed.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` on `42c4701`:
+  `wincross compile check PASSED` (log `wincross-20261124-072109.log`; it compiles
+  `sweep_cli.cpp` into `cryostudio.exe` and the extended option and dispatch tests). Nothing was
+  executed on Windows.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed).
+
+**Per-environment pins (E18 [F] ruling 8), for the Windows session.** Every numeric comparison is
+between a sweep row and a plain run made in the same test, so none is an absolute pin. Three
+outcomes were first seen here and are confirmed by
+`ctest --test-dir native\build\dev-w64devkit-full -R "cryostudio::sweep_(plate_e0|cycle_demo1)" --output-on-failure`:
+the CSV is byte-identical between 1 and 4 threads (plate and cycle); demo1's `netCapacity_W`
+differs between neighbouring rows although the steps are about `10^{-9}` W; the 398.15 K
+condenser point solves not ok.
+
+**Not verified here:** a sweep with `--plate-backend gpu` (no `gpu`-labelled sweep test; the
+injection copies `--plate-async`); an Adaptive plate or an `--import-stl` sweep through the CLI;
+the `_WIN32` side of the parser with the new flags (compile-checked only); the tests on the owner's
+Windows build; cancel against a live worker (the CLI never cancels; 2E.6 wires Cancel); the E1
+channel sweep beyond the one manual comparison above.
+
+### 2F.1 — 2026-11-24
+
+Branch `agent/e18/2f.1-loop-issues` from `agent/e17-e18-integration` at `49784c8`. Code commit
+`e350ca1`. Linux aarch64, GCC 13.3, preset `dev-linux-gcc`.
+
+**What changed.** `native/libs/app/include/cryo/app/plate_loop_config.hpp` declares `LoopSection`
+(`Fluid`, `Pump`, `Lines`, `Chiller`), `LoopIssue {section, text}`, `SecondaryLoopContext
+{cycleSolved, graphCompiles, thermalEvaporator}` and `secondaryLoopIssues(ui, ctx)`;
+`plate_loop_config.cpp` implements it with the admission code moved out of
+`AppState::loopRunBlocker` and each string unchanged. The gate returned at the first failing check;
+the function lists every independent failing check in the same order, and skips a check whose
+precondition failed (the evaporator-UA "needs UA and Tsat" check, and the fromCycle chain of
+solved cycle, compiling graph and thermal absorber), so its first entry is the string the gate
+gave for every input. The parser invariants follow the shipped ambient-UA check, per line
+(supply, then return): length finite and at least 0, inner diameter finite and above 0, bend count
+finite and at least 0, the optional numbers finite, and `uaAmbient` only with `tAmbient`. Each
+mirrors a drop rule of `parseSecondaryLineSpec`; the writer emits a non-finite number as `null`,
+which the parser refuses, so finiteness belongs to each rule. `AppState::secondaryLoopIssues()`
+(the one `app_state.hpp` addition, row in E18-F1) compiles the graph only for a fromCycle sink with
+a solved cycle (the old gate also skipped the compile after an inlet-source or phase refusal; the
+compile is cached). `loopRunBlocker`'s secondary
+branch returns `issues.front().text`. `kCoolantFreezeMarginK = 5.0` sits in `coolant_table.hpp`
+beside `COOLANT_FREEZE_MARGIN` with the E15/M5 (NO BUMP) note; `secondary_loop.cpp` drops its
+file-local `kFreezeMarginK` and compares against the shared constant; the message, with its literal
+"advisory band 5 K", is unchanged. No `*_ENGINE_VERSION` changes; `PLATE_LOOP_ENGINE_VERSION` stays
+`plate-loop-0.1.0`.
+
+**Acceptance test 1.** `app::app_state`, `secondaryLoopIssuesEqualRunGate`: 16 rows on a meshed
+plate with channels off, each from a clean setpoint loop (fixed-flow pump, two 6 m lines of 19 mm):
+both mdot and volumeFlow, curve `a0 = 0`, curve `a1 = 1`, heatToFluid on fixed flow, efficiency
+1.2, UA sink without Tsat, fromCycle without a cycle, fromCycle on a graph that does not compile,
+fromCycle on a DX cold plate, fromCycle inlet with a sink, negative ambient UA, and the invariant
+rows ID 0, uaAmbient without tAmbient, length −1, bend count −1, and an infinite heat gain. Each
+row checks the first issue's section and text against a literal, `loopRunBlocker() ==
+issues.front().text`, and that the run refuses. Each row is then saved and reloaded: for the five
+invariant rows the reload has no `lines`, and for the other eleven `lines` reloads unchanged, so a
+line value the issue list does not flag never loses data on a save. The parser's boundary values
+(length 0, bends 0, ambient UA 0 with its temperature) raise no issue and reload as authored.
+`app::secondary_loop_config`, `pureIssues`: the pure function row by row per section, no sink ⇒
+empty, UA 0 and Tsat 0 both listed in order, the fromCycle chain under each context, and a
+five-issue input listed Chiller, Chiller, Pump, Lines, Lines whose AppState list and gate agree.
+The existing blocker pins in both files pass unedited.
+
+Negative control (source restored afterwards): with the solved-cycle check disabled and the
+ambient-UA issue tagged Pump, `app::app_state` and `app::secondary_loop_config` fail 6 checks,
+among them `2F.1 issues [fromCycle sink without a cycle]: the first issue's text, byte for byte`,
+`2F.1 issues [negative ambient UA]: the first issue carries its section` and the shipped
+`blocker: from-cycle sink without a solved cycle`.
+
+**Acceptance test 10 (the 2F.1 part).** The spec's regex, run before the commit on the same sources:
+
+```
+ctest --test-dir native/build/dev-linux-gcc -R "cryostudio::(loop_panel_model|plate_panel_model|results_panel_model|plate_lab_view_model|builder_view_model|coolant_fluid_editor_model|coolant_preview|e16_defaults|save_roundtrip|determinism_guard|plate_e2e_loop.*)|app::(app_state|loadmap|plate_loop_config|secondary_loop_config)|coupled::(secondary_loop|determinism_guard)" -j 4
+100% tests passed, 0 tests failed out of 20
+```
+
+`coolant_fluid_editor_model` and `coolant_preview` do not exist yet (2F.4, 2F.5). The SHA re-dump,
+with the command 2D.6 recorded under "E18 2D re-record" in `docs/design/e15-coolant-loop-status.md`,
+run from the repository root on the binary the native gate built from `e350ca1`, for each fixture
+at `N = 1` and `N = 4`:
+`CRYO_HOST_THREADS=N native/build/dev-linux-gcc/apps/cryostudio/cryostudio --open <fixture> --plate-use-sample --run-plate-loop --cpu-threads N --dump-plate-loop-json <out>`.
+The heat arm is the curve fixture with `"heatToFluid": true` after `"efficiency": 0.6`, as
+`plate_e2e_loop_secondary_curve.cmake` writes it.
+
+| Fixture | SHA-256 (1 thread, `cmp` equal to 4 threads) | Bytes | Recorded by 2D.6 |
+|---|---|---|---|
+| `plate-e15-loop-secondary-setpoint` | `3185170b88e45e28e3a730dfd461915ba71e5f3dcdad1a833ec2967ec26ab0d3` | 834,744 | equal |
+| `plate-e15-loop-secondary-ua` | `c9c3bd121277a8d11a4735a845aea4c23ce8297bb56925b1bb75c9aa45ed367c` | 837,328 | equal |
+| `plate-e15-loop-secondary-cycle` | `2b2eb63e5e0063425080a246f9eaf26df3da4d6b2b68e239351f8043bed2f88e` | 835,928 | equal |
+| `plate-e15-loop-secondary-curve` | `16b43eaa6366dde743730e89d08ae253629cf809398a475374b81f765a6522c7` | 835,018 | equal |
+| curve, `heatToFluid: true` | `9444392d8aacbec95db2af23c9038773e3273b701a3caacb780bb9daf58a8203` | 835,180 | equal |
+| `plate-e13-loop-series-e0` | `55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0` | 1,189,341 | equal |
+| `plate-e13-loop-2x1` | `0b0cf7f852dcad7815228a778e3470a1ff3885425f7768cd4ab286279a6904dc` | 1,435,328 | equal |
+
+Verdict lines, unchanged from 2D.6's: setpoint `ok=1 stations=1 dPCommon 35630.9 Pa totalDuty
+200.0 W … solves=1`, UA `dPCommon 39424.8 Pa … solves=3`, cycle `dPCommon 38444.0 Pa … solves=6`,
+curve `dPCommon 30738.1 Pa … solves=40`, heat arm `dPCommon 30730.6 Pa … solves=40`. These are
+Linux aarch64 values (E18 [F] ruling 8). No engine byte moved, so nothing is re-recorded.
+
+**Gates, on `e350ca1`.**
+
+- `/home/jiachengliu/cryo-baseline/gates.sh <worktree> native`: `native build OK`,
+  `100% tests passed, 0 tests failed out of 260`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-072607.log`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh <worktree>`: `wincross compile check PASSED`.
+- Web gate not run: nothing under `src/`, `validation/`, `scripts/` or the package files changed.
+
+**Decided in the step, for review.** (a) The inlet-source and phase admissions are tagged Chiller,
+following the spec's edge case for a fromCycle inlet with a sink; no issue is tagged Fluid yet.
+(b) With no sink the function returns no issue, even for lines that break an invariant, because the
+run ignores fluid, lines and pump without a sink and `loopRunBlocker` consults the list only on its
+secondary branch. (c) Finiteness of the line numbers is checked as part of the invariants (one
+"values must be finite numbers" issue per line for the optional numbers). (d) "No invariant row
+reaches a save" is read as: every value a reload would drop is flagged before the save, which the
+save and reload of each row proves; `serializeDesign` itself does not refuse, and the panel's refusal
+to commit a flagged value is 2F.2's. (e) Pump and sink numbers the parser would also drop when
+non-finite (an infinite `mdot`, a NaN `supplyT`) are outside the spec's invariant list and are not
+added. Superseded by the review fix below. Not verified here: the Windows values of the SHAs
+(ruling 8).
+
+**Review fix — 2026-11-24, code commit `c50a046`.** The review (approve, one should_fix) found that
+deviation (e) leaves values the reload drops unflagged: `parsePumpSpec` and `parseSinkSpec` drop the
+whole pump or sink for any set number that is not finite, and a dropped sink reloads the chiller
+loop as a plain loop. `secondaryLoopIssues` now adds two invariants after every check of the shipped
+gate (after the ambient-UA check), so an input the gate refused keeps its first issue and an input
+it let through gains only these: Chiller "chiller sink values must be finite numbers" when a set
+`supplyT`, `UA` or `Tsat` is not finite, and Pump "pump values must be finite numbers" when a set
+pump number is not finite. A value an earlier check already names is not flagged twice: an
+evaporator-UA sink's `UA` and `Tsat` when both are set (the positive checks require finiteness), a
+curve pump's `a0`, `a1`, `a2`, any `efficiency`, and a NaN or `-inf` flow. What remains to flag is a
+`+inf` flow, `a0`/`a1`/`a2` left over on a fixed-flow pump, any non-finite `supplyT`, and `UA`/`Tsat`
+otherwise. The issue list therefore runs Chiller, Pump, Lines for the gate's checks and again
+Chiller, Pump, Lines for the parser invariants. New rows: `app::secondary_loop_config` `pureIssues`
+(+inf `volumeFlow`, NaN `a1` on a fixed-flow pump, NaN `volumeFlow` named once, NaN `supplyT`,
+`+inf` UA on a setpoint sink, `+inf` UA on a UA sink named once, and a NaN `supplyT` behind an
+efficiency refusal listed Pump then Chiller); `app::app_state` `secondaryLoopIssuesEqualRunGate`
+(+inf pump `mdot` and NaN sink `supplyT` on the meshed uniform-h plate: exactly that issue, the
+blocker equals it, the run refuses, and the reload drops the pump, or the sink so the loop is no
+longer secondary). Negative control: with the pump message altered, both tests fail 4 checks; source
+restored. Also changed: the comment on the compile condition in `AppState::secondaryLoopIssues`
+(review note 1). No `[F]`-owned header changed; `plate_loop_config.hpp`'s doc comment names the two
+new invariants.
+
+SHA re-dump on the binary the native gate built from `c50a046`, same command as above, at 1 and 4
+threads: all seven dumps equal the table above in SHA-256 and bytes, each 1-thread dump `cmp`-equal
+to its 4-thread dump.
+
+Gates on `c50a046`: `/home/jiachengliu/cryo-baseline/gates.sh <worktree> native`: `native build
+OK`, `100% tests passed, 0 tests failed out of 260`, `native ctest gate PASSED` (log
+`native-ctest-20261124-074100.log`); `/home/jiachengliu/cryo-baseline/wincross.sh <worktree>`:
+`wincross compile check PASSED`. Web gate not run: nothing under `src/`, `validation/`, `scripts/`
+or the package files changed.
+
+Carried to 2F.2 from the review. (a) The stricter half of test 1's pass condition: a panel-model test
+that a flagged value (line, pump or sink) is never committed to `plate.loop`, recorded as closing the
+carried half of test 1 (review note 4; deviation (d) above). (b) "`<line> line values must be finite
+numbers`" and the new pump and sink finiteness texts do not name the field; they are pinned in no e2e
+test, so 2F.2 may name it before the panel shows them (review note 3). Recorded, not done: the base
+block of the app_state rows checks no issue and no blocker but not that `beginRunPlateLoop()`
+succeeds (review note 2, optional); the blocker-equals-first-issue check already ties the refusal to
+the issue.
+
+### 2E.2 — 2026-11-24
+
+Branch `agent/e18/2e.2-fingerprints` on this Linux aarch64 machine, created from
+`agent/e17-e18-integration` at `49784c8` (2D.4 merged, so `channelsEngineVersion` and the
+`;channels=` member are in the stamp). No pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step.** Spec 2E lists changes by file; build step 2 owns:
+
+- `native/libs/app/include/cryo/app/app_state.hpp` (modify, [F]): `PlateRunInputs`,
+  `AppState::plateRunInputs() const` and `AppState::cycleRunInputs() const`. Row added to E18-F1.
+- `native/libs/app/src/app_state.cpp` (modify): the two accessors; `beginRunPlate` and
+  `beginRunCycle` build their requests from them. `beginRunCycle` still writes `compileErrors`.
+- `native/libs/app/tests/app_state_test.cpp` (modify): acceptance test 3.
+- `native/apps/cryostudio/run_fingerprint.{hpp,cpp}` (add) and
+  `native/apps/cryostudio/tests/run_fingerprint_test.cpp` (add): acceptance test 4.
+- `native/apps/cryostudio/export_stamp.{hpp,cpp}` and `tests/export_stamp_test.cpp` (modify):
+  `fingerprintInputsCurrent` and its cases.
+- `native/apps/cryostudio/CMakeLists.txt` (modify): `run_fingerprint.cpp` in the app sources and
+  the export_stamp test, and the `run_fingerprint` test binary.
+- `docs/export-formats.md` (modify): see "Differences from the spec" below.
+- Carried by [F] ruling 36: `native/apps/cryostudio/sweep_runner.cpp` (the one switch) and the doc
+  comment of `plateSweepBase` in `sweep_runner.hpp`.
+
+Not this step: `window_app.cpp` (1C.5 owns the export handlers that will call the new rule), the
+recording and session files (2E.3), any UI (2E.4, 2E.6) and the headless sweep (2E.7).
+
+**What was built.**
+
+- `PlateRunInputs` is a `PlateRunRequest` without its token, in its field order.
+  `plateRunInputs()` holds the coolant-fluid rule (the authored coolant on a single-phase channels
+  run only) and the coupled routing (From-cycle flooded pool: `coupledCycleSpec` compiled with
+  ambient, `commandedChargeKg`). `cycleRunInputs()` returns `compileGraph(nodes, edges)` with the
+  ambient attached to the spec and does not write `compileErrors`. `beginRunPlate` now calls
+  `plateRunInputs()` before its claim and moves the four fields into the request;
+  `beginRunCycle` calls `cycleRunInputs()`, copies the errors and claims. The coupled routing in
+  `plateRunInputs()` compiles through `cycleRunInputs()`, so the ambient attach exists once. The
+  only change of order is that the coupled compile now runs before the claim instead of after it;
+  it reads nothing the claim writes.
+- `currentPlateFingerprint(app)` and `currentCycleFingerprint(app)` call 1C's
+  `submissionFingerprint` over the accessors' output (the cycle one through the
+  `CycleRunRequest` overload with a default token, which is not hashed). They return nullopt when
+  there is no plate input or the graph does not compile. `RunFingerprintCache` keys on the
+  AppState's address and its revision pair and counts its computations. `engineUpdated(stamp)`
+  asks 2E.1's `runRecordStatus` with an empty fingerprint, so the component rule exists once.
+  `currentRunStatus(record, app[, cache])` is `runRecordStatus` with the current hash of the
+  record's kind.
+- `fingerprintInputsCurrent(resultFp, currentFp)` in export_stamp is true exactly when both are
+  present, non-empty and equal.
+- `plateSweepBase` takes `input` and `coolantFluid` from `plateRunInputs()`; the copied rule and
+  its comment are gone.
+
+**Commands and the output relied on.**
+
+```
+cd native && cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+ninja -C native/build/dev-linux-gcc -j 8
+ctest --test-dir native/build/dev-linux-gcc -R 'app::app_state$|cryostudio::run_fingerprint|cryostudio::export_stamp|cryostudio::sweep_runner|cryostudio::window_async_controller' --output-on-failure
+  1/5 Test #151: app::app_state ........................   Passed
+  2/5 Test #230: cryostudio::window_async_controller ...   Passed
+  3/5 Test #231: cryostudio::sweep_runner ..............   Passed
+  4/5 Test #238: cryostudio::export_stamp ..............   Passed
+  5/5 Test #239: cryostudio::run_fingerprint ...........   Passed
+CRYO_VALIDATION_DIR=validation native/build/dev-linux-gcc/apps/cryostudio/cryostudio_run_fingerprint_test
+  plate-e0-sample-200w.design.json: ledger fnv1a64:dd6c7aaf95a8d61b, current fnv1a64:dd6c7aaf95a8d61b
+  plate-e1-sample-r134a.design.json: ledger fnv1a64:c5a347c6a8e349ab, current fnv1a64:c5a347c6a8e349ab
+  plate-flooded.design.json: ledger fnv1a64:cb88fc52347d5595, current fnv1a64:cb88fc52347d5595
+  run_fingerprint: 89 checks, 0 failures
+```
+
+Gates, on the committed code tree `4c148fc`:
+
+```
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native
+  native build OK
+  100% tests passed, 0 tests failed out of 261
+  Total Test time (real) =  71.76 sec
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-073155.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6
+  [698/698] Linking CXX executable apps/cryostudio/cryostudio_design_lower_bath_test.exe
+  wincross compile check PASSED
+```
+
+The web gate was not run: nothing under `src/`, `validation/`, `scripts/` or the package files
+changed.
+
+**Acceptance test 3** (`app::app_state`, `constRunInputsEqualTheRequest`). (a) A flooded
+From-cycle pool on the r290-chiller-1kw graph with a solved loop, a 450 g commanded charge and
+ambient 301.5 K: the accessor carries the coupled spec (ambient 301.5 K) and 0.45 kg. (b) The E1
+fixture switched to single phase with MEG 30 percent: the accessor carries the coolant. (b') The
+same coolant on the two-phase E1 run: no coolant. In each, two accessor calls leave
+`plate.running`, `engineCoordinator.active`, `compileErrors` and both revisions unchanged, and then
+`beginRunPlate`'s request equals the accessor field by field: every `PlateSimInput` field
+(doubles bit for bit, structs through the cryo_core JSON adapters), `coolantFluid`,
+`coupledCycleSpec` (its `to_json` dump) and `commandedChargeKg`. (c) demo1 with ambient 296 K and
+a sentinel in `compileErrors`: `cycleRunInputs()` leaves the five fields unchanged, attaches the
+ambient, and its spec's `to_json` dump equals `beginRunCycle`'s, which then writes the (empty)
+errors. (c') A graph that does not compile: the accessor reports the errors without writing them;
+`beginRunCycle` writes the same errors and claims nothing. No mesh gives no run inputs.
+
+**Acceptance test 4** (`cryostudio::run_fingerprint`). The current plate hash equals the ledger
+fingerprint of the `beginPlateRun` token on plate-e0-sample-200w, plate-e1-sample-r134a and
+plate-flooded, before and during the run, and admission moves no revision; demo1's current cycle
+hash equals its `beginCycleRun` token's. On E1 (with the r290 graph attached and Tcoolant From
+cycle), cycle results published through `beginCycleRun` and `advance` with Te 261.5 K and then
+255 K give different plate hashes, and 261.5 K again gives the first one. On demo1 `moveNode`
+leaves the cycle hash and `updateNodeData` (condenser `mediumInletT` plus 5 K) changes it. On E0 a
+published run's row (built with `recordFromPlate` from the ledger fingerprint and 1C's
+`engineStamp`) is current; a load edit committed as one undo step makes it "stale: inputs
+changed"; undo restores the original hash; and after undo and after redo
+`fingerprintInputsCurrent(publishedFingerprint(owner), currentPlateFingerprint(app))` equals the
+row's "current" status (true, then false), where the owner is `plate.result` or else the retained
+`lastCompletedResult`. A copy of the row whose stamp adds `;tec=e7-tec-99.0.0-not-built` reads
+"stale: engine updated". Also: every `knownEngineVersions()` entry, a stamp with 2D's `;channels=`
+member, the E0 stamp and the cycle stamp are not updated; an unknown version, one unknown member,
+and an empty stamp are; the cache computes once per revision pair, recomputes on a plate or ambient
+change, and a second AppState is a different key.
+
+**export_stamp** (1C's test, extended): the truth table of `fingerprintInputsCurrent`; a plate run
+on the sample mesh is current after the run, stays current after a revision bump with no change of
+value (where `plateResultCurrent()` reads false), is not current with `hCoolant` doubled, is current
+again when it is restored (the result is retained as `lastCompletedResult`), and is not current with
+no mesh; a cycle run on the r290 demo is current, not current at ambient plus 5 K, and current again
+when the ambient is restored while `cycleStale` is still true; and a loop station's fingerprint
+differs from the plate hash of the same input. The existing cases are unedited.
+
+**Negative controls**, each built and run, then reverted before the commit:
+(1) `plateRunInputs()` drops the coolant and `beginRunPlate` re-adds it, and `beginRunPlate`
+strips the coupled spec's ambient: `app::app_state` fails 4 checks, among them "2E.2 (b) single-phase
+MEG: coolantFluid matches the request" and "2E.2 (a) flooded From-cycle: coupledCycleSpec matches
+the request (ambient included)". (2) `fingerprintInputsCurrent` always true:
+`cryostudio::export_stamp` fails 8 checks and `cryostudio::run_fingerprint` fails "E0: after the
+edit the row reads 'stale: inputs changed' and inputs_current is false" and "E0: after redo
+inputs_current equals the row's 'current' status". (3) the cache keyed without the plate revision:
+`cryostudio::run_fingerprint` fails "cache: a revision change recomputes the plate hash".
+
+**Requests unchanged.** Every plate dump, golden and self-golden ctest in the battery runs through
+`beginRunPlate` or `beginRunCycle` (`plate_e2e_cli.cpp`, `transient_cli.cpp`, `cycle_cli.cpp`), and
+the battery passes with no expected file touched.
+
+**Differences from the spec, resolved here.**
+
+- `docs/export-formats.md` does not exist yet: the committed contract is still the draft
+  `docs/specs/drafts/docs/export-formats.md`, which a later 1C step moves. The "inputs_current"
+  section of the draft records the split: plate and cycle by fingerprint equality, computed at
+  export time, a retained `lastCompletedResult` the same way; loop, loop-station and transient
+  by the revision rule with its undo and redo caveat; and the headless exports, whose just-solved
+  result is current under both rules.
+- 1C's window export handlers (1C.5) are not built, so the spec's "1C's export handlers here call
+  currentPlateFingerprint or currentCycleFingerprint" has no caller to change. The rule is
+  `fingerprintInputsCurrent` in export_stamp, documented for 1C.5 to call with
+  `publishedFingerprint(owner)` and the current hash at export time. The headless CLIs
+  (`plate_e2e_cli.cpp`, `cycle_cli.cpp`, not in 2E's change table) keep `plateResultCurrent()` and
+  the async result, which read true for the result they export.
+- The spec names no return types. `plateRunInputs()` returns `std::optional<PlateRunInputs>`, a new
+  struct; `cycleRunInputs()` returns `CompileOutput` (the errors ride with the spec, so
+  `beginRunCycle` can still copy them). The current-state functions return
+  `std::optional<std::string>`. The cache is a class, `RunFingerprintCache`, with the two free
+  functions computing on demand. `currentRunStatus` and `engineUpdated` are names added here.
+- The sweep runner change also rewrites the doc comment of `plateSweepBase` in `sweep_runner.hpp`,
+  which still described the copied rule.
+
+**Not verified.** The window: nothing in the app shell calls the new functions yet (1C.5 and 2E.3
+or 2E.4 do). The hash time on a large embedded mesh, and so the frame cost of a panel that misses
+the cache. The cache relies on the AppState rule that every input a Run submits advances a
+revision; a direct field write that skips `markPlateInputChanged` would be served a stale hash
+until the next bump (the free functions do not have this exposure). The Windows build ran compile
+only.
+
+**Review round 1 — 2026-11-24.** Verdict approve, one should_fix and five notes. Fixes in
+`886d4cc`:
+
+- Should fix (test 3 compared some nested members only partly). `expectSameRunInput` now compares
+  `flooded->jet` member by member (jets, nozzleDiameter, the three drives, circulationRatio, pitch,
+  standoff, the target rect, chfMultiplier); every `BathSpec` member (family, fluid, loop,
+  pressure, bathTemp, both poured amounts, the seal through the `PortRegion` adapter); every
+  `SourceBodySpec` member (id, x, y, w, d, h, power, material through the `PlateMaterial` adapter,
+  component) and every member of each region; the `InterfaceSpec` TIM members; and
+  `warmStart->T` element by element, bit for bit. The helper's comment lists what goes through an
+  adapter and what is compared member by member. The current fixtures leave these fields absent
+  or empty, as the reviewer noted, so the test's results do not change; the compare now catches a
+  future divergence in them.
+- Note (`fingerprintInputsCurrent` does not read ok). The header comment and the export-formats
+  draft state that the caller stamps only ok results (spec 1C disables the export of an ok=false
+  result), as the revision rules it replaces required ok. No signature change.
+- Notes left for the orchestrator and later steps, no change here: record in a ruling that 1C.5's
+  plate and cycle export handlers stamp `inputs_current` with
+  `fingerprintInputsCurrent(publishedFingerprint(owner), currentPlate/CycleFingerprint(app))` at
+  export time; 2E.4 and 1C.5 flush the Workshop (`beforeCompile()`) or accept the gap before they
+  read the current cycle hash; on a 2E.7 merge conflict in `plateSweepBase`'s doc comment, keep
+  this step's comment; 2E.3 and 2E.4 use `RunFingerprintCache` only where the panel's writes go
+  through the AppState mutators.
+
+Gates, on the committed code tree `886d4cc`:
+
+```
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native
+  native build OK
+  100% tests passed, 0 tests failed out of 261
+  Total Test time (real) =  56.77 sec
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-074412.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6
+  wincross compile check PASSED
+```
+
+The web gate was not run: nothing under `src/`, `validation/`, `scripts/` or the package files
+changed.
+
+### Wave 12 and 13 merge on Linux aarch64 (2026-11-24)
+
+2E.7 (PR #129), 2F.1 (PR #130) and 2E.2 (PR #131) merged into `agent/e17-e18-integration`, with 1C.5 and 1D.4 of E17 ([F] ruling 38). On the combined tree:
+
+- `gates.sh native`: `100% tests passed, 0 tests failed out of 263` (log `native-ctest-20261124-105902.log`).
+- `wincross.sh`: `wincross compile check PASSED`.
+- The web gate was not run: nothing under `src/`, `validation/`, `scripts/` or the package files changed (`git diff --stat ae941a4..ef51f75` over those paths is empty).
+
+No code file conflicted. The union merge left no repeated section or row in this file (checked by listing repeated `###` headings and repeated step rows).
+
+Two usage-limit stops ended waves 12 and 13 early. 2D.7 and 1C.6 are built and committed on their branches and wait for review; 2F.2 and 2E.3 are restarted; 2A.4 is decided in ruling 39 and waits for its fix.
 
 ### 2A.4 — 2026-11-24
 

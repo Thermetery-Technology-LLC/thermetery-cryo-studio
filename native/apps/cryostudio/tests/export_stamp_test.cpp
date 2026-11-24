@@ -4,6 +4,17 @@
 //      PlateRunRequest, MeshEncoding Full/Omit, mesh descriptors, the compiled build identity.
 //   2. Engine stamp covers provenance: the ResultProvenance member-count pin, sentinels for every
 //      optional version, the no-provenance and SystemResult stamps, knownEngineVersions().
+// E18 2D.4, spec 2D acceptance test 5 (engine stamp covers channelsEngineVersion): the pin reads 9
+// and names channelsEngineVersion, its sentinel appears after ;coupled= and before ;adaptive=, a
+// real Adaptive single-phase result stamps ;channels=e7-sp-native-1.0.0, a real Adaptive two-phase
+// result and a Uniform single-phase result stamp no ;channels= part, and the native version is in
+// knownEngineVersions().
+// E18 2E.2 (spec 2E "Validity"): plate and cycle inputs_current move from the revision rule to
+// fingerprint equality (fingerprintInputsCurrent over the run's admission fingerprint and the
+// current-state fingerprint of run_fingerprint). A revision bump with no change of value stays
+// current, a changed input is not, and restoring it is current again, for plate.result, a
+// retained lastCompletedResult and cycleResult. Loop exports keep the revision rule: a loop
+// station's fingerprint never equals a plate current-state hash.
 // ============================================================================================
 #include <cstddef>
 #include <cstdio>
@@ -20,16 +31,21 @@
 #include "build_info.hpp"
 #include "cryo/adaptive_field.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/demos.hpp"
 #include "cryo/cycle/constants.hpp"
 #include "cryo/plate/adaptive_plate_transient.hpp"
 #include "cryo/plate/channels/couple.hpp"
 #include "cryo/plate/channels/singlePhase/couple.hpp"
+#include "cryo/plate/design_lower.hpp"  // kSampleMeshName
+#include "cryo/plate/sample.hpp"    // makeBoxMesh (E18 2D.4 real Adaptive stamps)
+#include "cryo/plate/simulate.hpp"  // simulatePlate (E18 2D.4)
 #include "cryo/plate/transient.hpp"
 #include "cryo/plate_loop.hpp"
 #include "cryo/types.hpp"
 #include "export_stamp.hpp"
 #include "fnv1a64.hpp"
 #include "plate_cli_json.hpp"
+#include "run_fingerprint.hpp"
 #include "submission_fingerprint.hpp"
 
 namespace {
@@ -295,12 +311,16 @@ void stampLineOrder() {
 
 void provenanceMemberCountPin() {
   // Today's members at types.hpp ResultProvenance: backend, precisionF64, deterministicByte,
-  // engineVersion, tecEngineVersion, ihsEngineVersion, coupledEngineVersion, audits. A new field
-  // changes the count and fails here until engineStamp names it and this pin moves (spec 2D
-  // moves it to 9 with channelsEngineVersion).
-  static_assert(aggregateMemberCount<cryo::ResultProvenance>() == 8,
+  // engineVersion, tecEngineVersion, ihsEngineVersion, coupledEngineVersion,
+  // channelsEngineVersion (E18 spec 2D), audits. A new field changes the count and fails here
+  // until engineStamp names it and this pin moves.
+  static_assert(aggregateMemberCount<cryo::ResultProvenance>() == 9,
                 "ResultProvenance gained a member: name it in engineStamp, then move this pin");
-  check(aggregateMemberCount<cryo::ResultProvenance>() == 8, "ResultProvenance has 8 members");
+  check(aggregateMemberCount<cryo::ResultProvenance>() == 9, "ResultProvenance has 9 members");
+  // The ninth is channelsEngineVersion: naming it fails to compile if it is renamed or removed.
+  cryo::ResultProvenance named;
+  named.channelsEngineVersion = std::string("named");
+  check(named.channelsEngineVersion.has_value(), "the ninth member is channelsEngineVersion");
 }
 
 void sentinelsAllAppear() {
@@ -310,17 +330,20 @@ void sentinelsAllAppear() {
   r.provenance->tecEngineVersion = "sentinel-tec";
   r.provenance->ihsEngineVersion = "sentinel-ihs";
   r.provenance->coupledEngineVersion = "sentinel-coupled";
+  r.provenance->channelsEngineVersion = "sentinel-channels";
   auto field = std::make_shared<cryo::AdaptivePlateField>();
   field->algorithmVersion = "sentinel-adaptive";
   r.adaptive = field;
   const std::string stamp = cryostudio::engineStamp(r);
   const std::vector<std::string> parts = stampComponents(stamp);
   for (const char* s : {"sentinel-base", "sentinel-tec", "sentinel-ihs", "sentinel-coupled",
-                        "sentinel-adaptive"}) {
+                        "sentinel-channels", "sentinel-adaptive"}) {
     check(contains(parts, s), "every provenance sentinel appears in the engine stamp");
   }
+  check(stamp.find(";channels=sentinel-channels") != std::string::npos,
+        "channelsEngineVersion is written as ;channels=<v>");
   check(stamp == "sentinel-base;tec=sentinel-tec;ihs=sentinel-ihs;coupled=sentinel-coupled;"
-                 "adaptive=sentinel-adaptive",
+                 "channels=sentinel-channels;adaptive=sentinel-adaptive",
         "the engine stamp follows the documented key order");
 }
 
@@ -361,6 +384,7 @@ void realStampsAreKnown() {
   full.provenance->tecEngineVersion = cryo::E7_TEC_ENGINE_VERSION;
   full.provenance->ihsEngineVersion = cryo::E8_IHS_ENGINE_VERSION;
   full.provenance->coupledEngineVersion = cryo::COUPLED_ENGINE_VERSION;
+  full.provenance->channelsEngineVersion = cryo::E7_SP_ENGINE_VERSION;
   full.adaptive = std::make_shared<cryo::AdaptivePlateField>();
   stamps.push_back(cryostudio::engineStamp(full));
   stamps.push_back(cryostudio::engineStamp(cryo::PlateSimResult{}));
@@ -410,6 +434,253 @@ void realStampsAreKnown() {
   }
 }
 
+// ---- spec 2D acceptance test 5, on real solves (CoolProp-free tables) -------------------------
+
+// The adaptive_channels_test box: one straight 6 x 2 x 2 mm cavity (inward winding), Adaptive.
+cryo::PlateSimInput adaptiveChannelInput(bool singlePhase) {
+  cryo::PlateSimInput in;
+  in.mesh = cryo::plate::makeBoxMesh({0, 0, 0}, {0.008, 0.008, 0.008});
+  const cryo::TriangleMesh box = cryo::plate::makeBoxMesh({0.001, 0.003, 0.003}, {0.007, 0.005, 0.005});
+  for (std::size_t t = 0; t < box.positions.size(); t += 9)
+    for (std::size_t v = 0; v < 3; ++v)
+      for (std::size_t d = 0; d < 3; ++d) in.mesh.positions.push_back(box.positions[t + (2 - v) * 3 + d]);
+  in.material = {"Copper", 390};
+  in.hCoolant = 1000;
+  in.Tcoolant = 300;
+  in.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::HeatSourceRect source;
+  source.x = 0;
+  source.y = 0;
+  source.w = 0.008;
+  source.d = 0.008;
+  source.power = 0.2;
+  in.load.sources = {source};
+  cryo::ChannelFlowSpec channel;
+  channel.mdotTotal = 0.005;
+  channel.inletPressure = 300000;
+  channel.inlet = cryo::PortBox{{0.0005, 0.0025, 0.0025}, {0.002, 0.0055, 0.0055}};
+  channel.outlet = cryo::PortBox{{0.006, 0.0025, 0.0025}, {0.0075, 0.0055, 0.0055}};
+  channel.maxOuterIterations = 30;
+  if (singlePhase) {
+    channel.refrigerant = "Water";
+    channel.inletTemperature = 300;
+    channel.phase = cryo::ChannelPhase::SinglePhase;
+  } else {
+    channel.refrigerant = "R134a";
+    channel.inletQuality = 0.1;
+  }
+  in.channels = channel;
+  cryo::AdaptiveDiscretizationPolicy policy;
+  policy.minCellSize = 0.001;
+  policy.maxCellSize = 0.002;
+  policy.maxCells = 50000;
+  cryo::DiscretizationSpec spec;
+  spec.mode = cryo::DiscretizationMode::Adaptive;
+  spec.adaptive = policy;
+  in.discretization = spec;
+  return in;
+}
+
+cryo::LiquidPropTable liquidTable() {
+  cryo::LiquidPropTable t;
+  t.fluid = "Water";
+  t.pressure = 300000;
+  t.Tsat = 373;
+  for (double T : {290., 300., 310., 330., 380.}) {
+    t.T.push_back(T);
+    t.h.push_back(4180 * (T - 290));
+    t.rho.push_back(1000);
+    t.mu.push_back(0.001);
+    t.k.push_back(0.6);
+    t.cp.push_back(4180);
+  }
+  return t;
+}
+
+cryo::SatTable saturationTable() {
+  cryo::SatTable t;
+  t.fluid = "R134a";
+  t.Pcrit = 4e6;
+  t.Tcrit = 374;
+  t.molarMass = 0.102;
+  for (double P : {200000., 300000., 400000., 500000.}) {
+    t.P.push_back(P);
+    t.Tbubble.push_back(260);
+    t.Tdew.push_back(260);
+    t.hF.push_back(200000);
+    t.hG.push_back(400000);
+    t.rhoF.push_back(1200);
+    t.rhoG.push_back(15);
+    t.muF.push_back(0.0002);
+    t.muG.push_back(0.00001);
+    t.kF.push_back(0.1);
+    t.kG.push_back(0.02);
+    t.cpF.push_back(2000);
+    t.cpG.push_back(1000);
+    t.sigma.push_back(0.01);
+  }
+  return t;
+}
+
+void channelsStampOnRealResults() {
+  const std::string native = "e7-sp-native-1.0.0";
+  check(std::string(cryo::E7_SP_ENGINE_VERSION) == native &&
+            std::string(cryo::plate::E7_SP_ENGINE_VERSION_NATIVE) == native,
+        "the native single-phase version is e7-sp-native-1.0.0, one definition");
+  check(contains(cryostudio::knownEngineVersions(), native),
+        "e7-sp-native-1.0.0 is in knownEngineVersions()");
+  const std::string algorithm = cryo::AdaptivePlateField{}.algorithmVersion;
+
+  // Adaptive single-phase: <algorithmVersion>;channels=e7-sp-native-1.0.0;adaptive=<algorithmVersion>.
+  cryo::PlateSimResult sp =
+      cryo::plate::simulatePlate(adaptiveChannelInput(true), std::nullopt, nullptr, {}, liquidTable());
+  check(sp.ok && sp.adaptive != nullptr, "adaptive single-phase solve completes");
+  const std::string spStamp = cryostudio::engineStamp(sp);
+  std::printf("adaptive single-phase engine stamp: %s\n", spStamp.c_str());
+  check(spStamp == algorithm + ";channels=" + native + ";adaptive=" + algorithm,
+        "an Adaptive single-phase stamp names ;channels=e7-sp-native-1.0.0 before ;adaptive=");
+  for (const std::string& part : stampComponents(spStamp))
+    check(contains(cryostudio::knownEngineVersions(), part),
+          "every component of the Adaptive single-phase stamp is a known engine version");
+  // After any ;coupled= part: the same result with a coupled version beside it.
+  if (sp.provenance) {
+    cryo::PlateSimResult coupled = sp;
+    coupled.provenance->coupledEngineVersion = cryo::COUPLED_ENGINE_VERSION;
+    const std::string c = cryostudio::engineStamp(coupled);
+    const std::size_t coupledAt = c.find(";coupled="), channelsAt = c.find(";channels="),
+                      adaptiveAt = c.find(";adaptive=");
+    check(coupledAt != std::string::npos && channelsAt != std::string::npos &&
+              adaptiveAt != std::string::npos && coupledAt < channelsAt && channelsAt < adaptiveAt,
+          ";channels= sits after ;coupled= and before ;adaptive=");
+  }
+
+  // Adaptive two-phase: no ;channels= part.
+  const cryo::PlateSimResult tp =
+      cryo::plate::simulatePlate(adaptiveChannelInput(false), saturationTable(), nullptr, {});
+  check(tp.ok && tp.adaptive != nullptr, "adaptive two-phase solve completes");
+  const std::string tpStamp = cryostudio::engineStamp(tp);
+  std::printf("adaptive two-phase engine stamp: %s\n", tpStamp.c_str());
+  check(tpStamp.find(";channels=") == std::string::npos && tpStamp == algorithm + ";adaptive=" + algorithm,
+        "an Adaptive two-phase stamp has no ;channels= part");
+
+  // Uniform single-phase stamps the native version as its engineVersion, with no ;channels= part.
+  cryo::PlateSimResult uniform;
+  uniform.provenance = cryo::ResultProvenance{};
+  uniform.provenance->engineVersion = cryo::plate::E7_SP_ENGINE_VERSION_NATIVE;
+  check(cryostudio::engineStamp(uniform) == native, "a Uniform single-phase stamp is e7-sp-native-1.0.0");
+}
+
+// ---- E18 2E.2: inputs_current by fingerprint equality ----------------------------------------
+
+void fingerprintInputsCurrentTruthTable() {
+  using cryostudio::fingerprintInputsCurrent;
+  const std::optional<std::string> a("fnv1a64:0123456789abcdef");
+  const std::optional<std::string> b("fnv1a64:fedcba9876543210");
+  check(fingerprintInputsCurrent(a, a), "inputs_current: equal fingerprints are current");
+  check(!fingerprintInputsCurrent(a, b), "inputs_current: different fingerprints are not");
+  check(!fingerprintInputsCurrent(std::nullopt, a),
+        "inputs_current: a result with no published fingerprint is not current");
+  check(!fingerprintInputsCurrent(a, std::nullopt),
+        "inputs_current: a state with no current fingerprint is not current");
+  check(!fingerprintInputsCurrent(std::nullopt, std::nullopt),
+        "inputs_current: neither fingerprint present is not current");
+  check(!fingerprintInputsCurrent(std::string(), std::string()),
+        "inputs_current: two empty fingerprints are not current");
+}
+
+void plateInputsCurrentByFingerprint() {
+  cryo::app::AppState app;
+  app.engineReady({});
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  std::optional<cryo::app::PlateRunRequest> request = app.beginRunPlate();
+  check(request.has_value(), "plate inputs_current: the run is admitted");
+  if (!request.has_value()) return;
+  // What the ledger stores at admission and publishedFingerprint returns for the result.
+  const std::optional<std::string> published = cryostudio::submissionFingerprint(*request);
+  auto result = std::make_shared<cryo::PlateSimResult>();
+  result->ok = true;
+  check(app.finishRunPlate(request->token, result), "plate inputs_current: the result publishes");
+  check(cryostudio::fingerprintInputsCurrent(published, cryostudio::currentPlateFingerprint(app)),
+        "plate inputs_current: true right after the run");
+  check(app.plateResultCurrent(), "plate inputs_current: the revision rule agrees after the run");
+
+  // A revision bump that changes no value: the revision rule said false; the fingerprint is equal.
+  app.markPlateInputChanged();
+  check(!app.plateResultCurrent(), "plate inputs_current: the revision rule reads a bump as stale");
+  check(cryostudio::fingerprintInputsCurrent(published, cryostudio::currentPlateFingerprint(app)),
+        "plate inputs_current: a bump with no change of value stays current");
+
+  // A changed input is not current; restoring the value (an undo) is current again, for the
+  // retained lastCompletedResult as well (it carries the same admission fingerprint).
+  const double h0 = app.plate.hCoolant;
+  app.plate.hCoolant = h0 * 2.0;
+  app.markPlateInputChanged();
+  check(!cryostudio::fingerprintInputsCurrent(published, cryostudio::currentPlateFingerprint(app)),
+        "plate inputs_current: a changed hCoolant is not current");
+  app.plate.hCoolant = h0;
+  app.markPlateInputChanged();
+  check(cryostudio::fingerprintInputsCurrent(published, cryostudio::currentPlateFingerprint(app)),
+        "plate inputs_current: restoring hCoolant is current again");
+  check(!app.plateResultCurrent() && app.plate.lastCompletedResult == result,
+        "plate inputs_current: the revision rule still says false and the result is retained");
+
+  // No plate input now: nothing is current.
+  app.setPlateMesh(nullptr, std::nullopt);
+  check(!cryostudio::currentPlateFingerprint(app).has_value(),
+        "plate inputs_current: no mesh gives no current fingerprint");
+  check(!cryostudio::fingerprintInputsCurrent(published, cryostudio::currentPlateFingerprint(app)),
+        "plate inputs_current: no plate input is not current");
+}
+
+void cycleInputsCurrentByFingerprint() {
+  cryo::app::AppState app;
+  app.engineReady({});
+  const cryo::app::DemoDesign* demo = cryo::app::findDemo("r290-chiller-1kw");
+  check(demo != nullptr, "cycle inputs_current: the r290-chiller-1kw demo exists");
+  if (demo == nullptr) return;
+  app.setGraph(demo->nodes, demo->edges);
+  std::optional<cryo::app::CycleRunRequest> request = app.beginRunCycle();
+  check(request.has_value(), "cycle inputs_current: the run is admitted");
+  if (!request.has_value()) return;
+  const std::optional<std::string> published = cryostudio::submissionFingerprint(*request);
+  auto result = std::make_shared<cryo::SystemResult>();
+  result->ok = true;
+  app.finishRunCycle(request->token, result, {}, /*stay=*/true);
+  check(app.cycleResult == result && !app.cycleStale, "cycle inputs_current: the result publishes");
+  check(cryostudio::fingerprintInputsCurrent(published, cryostudio::currentCycleFingerprint(app)),
+        "cycle inputs_current: true right after the run");
+
+  // Ambient is a cycle input: a change is not current, restoring it is current again while the
+  // revision rule (cycleResult ok and !cycleStale) still says false.
+  const double t0 = app.ambient.T;
+  app.setAmbient(t0 + 5.0, std::nullopt);
+  check(!cryostudio::fingerprintInputsCurrent(published, cryostudio::currentCycleFingerprint(app)),
+        "cycle inputs_current: a changed ambient is not current");
+  app.setAmbient(t0, std::nullopt);
+  check(cryostudio::fingerprintInputsCurrent(published, cryostudio::currentCycleFingerprint(app)),
+        "cycle inputs_current: restoring ambient is current again");
+  check(app.cycleStale, "cycle inputs_current: the revision rule still reads stale");
+}
+
+void loopExportsKeepTheRevisionRule() {
+  // A loop or loop-station result carries a plateLoop-kind fingerprint (the station is aliased
+  // into plate.result); it can never equal a plate current-state hash, which is why those exports
+  // keep plateLoopResultCurrent() instead of the fingerprint compare.
+  cryo::app::PlateLoopRunRequest loop;
+  cryo::PlateLoopBranchSpec branch;
+  branch.id = "b0";
+  cryo::PlateLoopStationSpec station;
+  station.id = "s0";
+  station.input.mesh = cryo::plate::generateSamplePlate();
+  branch.stations.push_back(station);
+  loop.spec.branches.push_back(branch);
+  cryo::app::PlateRunRequest plate;
+  plate.input = station.input;
+  check(cryostudio::submissionFingerprint(loop) != cryostudio::submissionFingerprint(plate),
+        "loop exports: a station's loop fingerprint differs from the plate hash of its input");
+}
+
 }  // namespace
 
 int main() {
@@ -424,5 +695,10 @@ int main() {
   sentinelsAllAppear();
   fixedStamps();
   realStampsAreKnown();
+  channelsStampOnRealResults();  // E18 2D.4, spec 2D test 5
+  fingerprintInputsCurrentTruthTable();  // E18 2E.2: plate and cycle inputs_current
+  plateInputsCurrentByFingerprint();
+  cycleInputsCurrentByFingerprint();
+  loopExportsKeepTheRevisionRule();
   return failures == 0 ? 0 : 1;
 }

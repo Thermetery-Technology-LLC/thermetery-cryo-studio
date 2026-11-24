@@ -75,6 +75,11 @@ int main() {
             meshUnitFactor(MeshUnit::Mm) == 0.001 && meshUnitFactor(MeshUnit::Inch) == 0.0254 &&
             meshUnitFactor(MeshUnit::M) == 1.0,
         "mesh-unit labels and factors are pinned");
+  // 1D test 6: the facts the user guides state about the STL units combo and the load face.
+  check(meshUnitFactor(MeshUnit::Inch) == 0.0254 && meshUnitFactor(MeshUnit::Mm) == 0.001 &&
+            std::string(meshUnitLabel(MeshUnit::Mm)) == "mm (typical CAD export)" &&
+            std::string(loadFaceLabel(LoadFace::NegY)) == "-y",
+        "1D test 6: inch factor 0.0254, mm factor 0.001 labelled \"mm (typical CAD export)\", load face NegY labelled \"-y\"");
   check(std::string(wettedHelp(cryo::WettedMode::FloodedPool)) ==
             "Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.",
         "wetted help is pinned");

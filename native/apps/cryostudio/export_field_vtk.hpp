@@ -13,12 +13,14 @@
 // host. The mesh descriptor of the CSV stamp (dx_mm, screen units, D-E17-4) is a different thing
 // and is not used here.
 //
-// The file carries no exported_utc and no inputs_current: the writer reads ONE stamp field,
-// inputHash, and releaseLine() for the title, so two exports of one result from one build are
-// byte-identical whatever the export time.
+// The file carries no exported_utc. The writer reads TWO stamp fields, inputHash and
+// inputsCurrent, and releaseLine() for the title (fieldVtkTitle), so two exports of one result
+// from one build are byte-identical whatever the export time. A result whose inputs changed since
+// the run ends its title with " inputs_current=false" (D-E17-8, [F] ruling 33); a current result's
+// title is unchanged, so every headless export (always current) is byte-for-byte what 1C.4 wrote.
 //
-// A writer does not look at result.ok or the stamp's inputsCurrent: the caller gates on ok
-// (D-E17-8), like the CSV builders. The only refusal is "there is no field to write" (nullopt).
+// A writer does not look at result.ok: the caller gates on ok (D-E17-8), like the CSV builders.
+// The only refusal is "there is no field to write" (nullopt).
 //
 // Legacy CELLS ids are int32, so 9N must fit in an int32 for an adaptive result. The default
 // adaptive budget (AdaptiveDiscretizationPolicy::maxCells, 600000) is far below that; there is no
@@ -40,6 +42,13 @@ namespace cryostudio {
 
 /// Headless file name of the field, beside the plate tables.
 inline constexpr const char* kFieldVtkFileName = "temperature_field.vtk";
+
+/// Line 2 of the file, at most 255 bytes: <releaseLine> <input hash> units=m,C, then
+/// " inputs_current=false" when !stamp.inputsCurrent. When it would pass 255 bytes only the
+/// release line is shortened (from its end), so the hash and the tokens are always whole; a hash
+/// so long that an empty release line cannot make room keeps the plain cut at 255 bytes. Pure: the
+/// writer passes releaseLine(), a test passes its own.
+std::string fieldVtkTitle(const std::string& releaseLine, const ExportStamp& stamp);
 
 /// The entry point: adaptiveFieldVtk when result.adaptive is set, uniformFieldVtk otherwise.
 std::optional<std::string> temperatureFieldVtk(const cryo::PlateSimResult& result,

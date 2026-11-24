@@ -575,6 +575,16 @@ struct PlateRunRequest {
   std::optional<CoolantFluidSpec> coolantFluid{};
 };
 
+/// E18 2E.2 (spec 2E "Validity"): what AppState::plateRunInputs() returns — every field of a
+/// PlateRunRequest except the token, decided by the same rules beginRunPlate applies (beginRunPlate
+/// builds its request from this value). 1C's submissionFingerprint field overload takes these four.
+struct PlateRunInputs {
+  PlateSimInput input;
+  std::optional<SystemSpec> coupledCycleSpec;
+  std::optional<double> commandedChargeKg;
+  std::optional<CoolantFluidSpec> coolantFluid{};
+};
+
 /// E13/P2 (D-E13-17): the loop-of-plates run request. A SEPARATE path from PlateRunRequest (which
 /// stays textually untouched — the absent ⇒ byte-identical proof) under the SAME
 /// EngineJobKind::Plate admission and `activePlateInputRevision_` gate.
@@ -676,6 +686,11 @@ class AppState {
   /// nullopt when compilation fails or another job owns the worker. On success attaches
   /// ambient and returns the spec plus its generation-owned claim.
   std::optional<CycleRunRequest> beginRunCycle();
+  /// E18 2E.2 (spec 2E "Validity"): what beginRunCycle would compile, without the token:
+  /// compileGraph(nodes, edges), with ambient attached to the spec when the graph compiles.
+  /// CONST: no engine claim, and compileErrors is not written (beginRunCycle copies `errors`
+  /// into it). beginRunCycle builds its request from this value.
+  CompileOutput cycleRunInputs() const;
   /// runCycle success: only the owning token with a current captured input revision publishes
   /// result/domes/navigation; an obsolete owner releases without publishing.
   void finishRunCycle(const EngineJobToken& token, std::shared_ptr<const SystemResult> result,
@@ -852,8 +867,13 @@ class AppState {
   std::string emptyPlateImportReason() const;
   /// Pure plate-input derivation used by beginRunPlate and direct truth-table tests.
   std::optional<PlateSimInput> plateInput() const;
+  /// E18 2E.2 (spec 2E "Validity"): what beginRunPlate would submit, without the token:
+  /// plateInput(), the authored coolant (single-phase channels runs only) and the coupled
+  /// routing (coupledCycleSpec compiled with ambient, commandedChargeKg) of a From-cycle flooded
+  /// pool. nullopt exactly when plateInput() is. CONST: no engine claim, no state change.
+  std::optional<PlateRunInputs> plateRunInputs() const;
   /// runPlate phase 1: nullopt when no mesh or another job owns the worker. Sets running +
-  /// indeterminate progress and returns the assembled input plus its generation-owned claim.
+  /// indeterminate progress and returns plateRunInputs() plus its generation-owned claim.
   /// E18 2A.4: also nullopt, with the refusal published as the failed plate.result, when a
   /// generated plate fails the void invariant (coldPlateGeneratorStatus().voidRefusal).
   std::optional<PlateRunRequest> beginRunPlate();
@@ -912,6 +932,10 @@ class AppState {
   /// Why a loop run cannot start (nullopt ⇒ it can). The Loop card shows it as an ADVISORY; the
   /// run itself refuses. Strings are pinned by app_state_test.
   std::optional<std::string> loopRunBlocker() const;
+  /// E18 2F.1: the secondary-loop issues of `plate.loop` (cryo::app::secondaryLoopIssues), with
+  /// the context built from `cycleResult` and the cached graph compile. Empty without a loop block
+  /// or without a sink. loopRunBlocker's secondary branch returns the first issue's text.
+  std::vector<LoopIssue> secondaryLoopIssues() const;
   /// runPlateLoop phase 1: nullopt when loopRunBlocker() fires, the inlet does not resolve, or
   /// the coordinator refuses. Claims the SAME EngineJobKind::Plate slot as beginRunPlate.
   /// E18 2A.4: refuses a generated plate that fails the void invariant as beginRunPlate does.

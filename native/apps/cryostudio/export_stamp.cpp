@@ -79,6 +79,8 @@ std::string plateRuleStamp(const std::optional<cryo::ResultProvenance>& provenan
   if (p.tecEngineVersion.has_value()) stamp += ";tec=" + *p.tecEngineVersion;
   if (p.ihsEngineVersion.has_value()) stamp += ";ihs=" + *p.ihsEngineVersion;
   if (p.coupledEngineVersion.has_value()) stamp += ";coupled=" + *p.coupledEngineVersion;
+  // E18 spec 2D: the Adaptive single-phase channel closure, after ;coupled= and before ;adaptive=.
+  if (p.channelsEngineVersion.has_value()) stamp += ";channels=" + *p.channelsEngineVersion;
   if (adaptive != nullptr) stamp += ";adaptive=" + adaptive->algorithmVersion;
   return stamp;
 }
@@ -120,6 +122,12 @@ std::vector<std::string> knownEngineVersions() {
       cryo::PLATE_LOOP_ENGINE_VERSION,
       std::string(cryo::cycle::CYCLE_ENGINE_VERSION),
   };
+}
+
+bool fingerprintInputsCurrent(const std::optional<std::string>& resultFingerprint,
+                              const std::optional<std::string>& currentFingerprint) {
+  return resultFingerprint.has_value() && currentFingerprint.has_value() &&
+         !resultFingerprint->empty() && *resultFingerprint == *currentFingerprint;
 }
 
 std::string meshDescriptor(const cryo::PlateSimResult& result) {

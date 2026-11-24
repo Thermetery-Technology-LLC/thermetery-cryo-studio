@@ -14,6 +14,7 @@
 #include "plate_e2e_cli.hpp"
 #include "save_roundtrip_cli.hpp"
 #include "slhx_check_cli.hpp"
+#include "sweep_cli.hpp"
 #include "transient_cli.hpp"
 #include "workshop_command.hpp"
 #include "workshop_renderer.hpp"
@@ -44,6 +45,8 @@ std::optional<int> runHeadlessCommand(const Options& opts) {
       return runPlateE2eCommand(opts);
     case HeadlessCommand::Transient:
       return runTransientCommand(opts);
+    case HeadlessCommand::Sweep:
+      return runSweepCommand(opts);
     case HeadlessCommand::TransientGoldens:
       return runTransientGoldensCommand(opts);
     case HeadlessCommand::SlhxValidation:
