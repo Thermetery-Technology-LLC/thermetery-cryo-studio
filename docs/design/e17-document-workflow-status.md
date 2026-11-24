@@ -39,8 +39,8 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1C.6 | γ · PNG capture (own PR) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1D.1 | δ · Issue forms | [S] | NOT STARTED | — |
 | 1D.2 | δ · Help menu, opener, About release line | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 1D.3 | δ · Guides and README (after 1A, 1B and step 2 merge) | [S] | NOT STARTED | — |
-| 1D.4 | δ · Importer and Waterblock pins | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 1D.3 | δ · Guides and README (after 1A, 1B and step 2 merge) | [S] | NOT STARTED | Carried from 1D.4: see the 1D.4 evidence entry. |
+| 1D.4 | δ · Importer and Waterblock pins | [S] | IN REVIEW | Tests 5, 6 and 7 added to `plate_import_test`, `plate_panel_model_test` and `e16_defaults_test`; tests only, no production source. Waterblock exit rise measured 2.3923367888969 K on Linux aarch64 (mixed exit T 302.392336788897 K = 29.24 °C, duty 199.99999999869 W, totalPower 200 W); band 2.3923 K plus or minus 0.02 K, a per-environment pin awaiting the Windows confirming run (E18 ruling 8). Native gate PASSED (260 of 260), wincross PASSED; the three negative controls fail as intended. No draft guide sentence disagrees with a pin; two arithmetic items carried to 1D.3. |
 | 1D.5 | δ · Packaging and release notes | [S] | NOT STARTED | — |
 | 1D.6 | δ · New-user run-through | [S] | NOT STARTED | — |
 | P1 | Platform · Curved-section crossing orientation (fixes `plate::adaptive_channels`) | [O] | MERGED (PR #86) | Crossed edges oriented by axial coordinate, and a point-error term added to the convexity tolerance. `plate::adaptive_channels` passes with 3 new swept-duct cases and an L-section refusal case; native gate 243 of 243 with no exception; wincross PASSED. Windows battery still to run (see the P1 entry below). |
@@ -918,3 +918,45 @@ Not verified here:
 - Any click of File > Export, here or on Windows: no test drives the menu, so the submenu's drawing, the hover tooltips, the dialogs and the writes from the menu are compile-checked and argued from shared code only. On Linux the save dialog needs `zenity`, which was not exercised.
 - The `_WIN32` branches at runtime (IFileDialog, the UTF-8 path open, `gmtime_s` and `localtime_s`), and the Windows battery and MSVC.
 - ParaView reading a file whose title carries `inputs_current=false`.
+
+### 1D.4 — Importer and Waterblock pins (Linux aarch64, 2026-11-24)
+
+Branch `agent/e17/1d.4-importer-waterblock-pins`, from integration tip `49784c8`. Code commit `2d5dc36` (the three test files and the brief); this entry is the docs-only evidence commit after it. No production source, CMake file, fixture, golden or output changed.
+
+What changed.
+
+- `native/apps/cryostudio/tests/plate_import_test.cpp`: test 5 as a new function `solidHeaderAndBodies()` called last in `run()`, after the migration cases (existing cases untouched). It writes a binary STL (80-byte header starting `solid`, little-endian fields byte by byte through `std::bit_cast`, binary mode) under `std::filesystem::current_path()`, removed after each case. Case 1: boxes 60 x 20 x 8 mm and 24..36 x 5..15 x 9..10 mm (1 mm gap), 24 triangles, 1284 bytes; import returns true, two bodies named "Body 1" and "Body 2", load face NegY, merged extents 0.060 x 0.010 x 0.020 m within relative 1e-6. Case 2: the small box from (60, 20, 8) to (72, 30, 9) mm shares one corner; one body, named "Body 1".
+- `plate_panel_model_test.cpp`: one new check, "1D test 6", directly after the existing mesh-unit check: `meshUnitFactor(Inch) == 0.0254`, `meshUnitFactor(Mm) == 0.001`, `meshUnitLabel(Mm) == "mm (typical CAD export)"`, `loadFaceLabel(NegY) == "-y"`.
+- `e16_defaults_test.cpp`: test 7 inside the `result.channels&&result.adaptive` block, after its print, guarded by `id=="waterblock"&&argc<=2`: mixedExitTemperature present, duty within 0.4 W of 200 W, totalPower exactly 200, rise inside the band; each failure prints a line to stderr and clears `valid`. The Waterblock output line now also prints ` duty=... mixedExitT=... exitRiseK=... totalPower=...` at 15 significant digits through a separate ostringstream.
+
+Measurement (first band 2.39 plus or minus 0.06 K, the spec's 2.33 to 2.45 K, then tightened). Tree `49784c8` plus the test edit, 2026-11-24, `cryostudio::e16_defaults -V`:
+
+`waterblock minCellSize=0.0005 ok=1 ... channelConverged=1 outerIterations=24 transferRel=3.43334e-13 energyRel=4.80327e-12 duty=199.99999999869 mixedExitT=302.392336788897 exitRiseK=2.3923367888969 totalPower=200 cells=23670 levels=3 resolution=2 ... qualified=1`
+
+- Duty 199.99999999869 W, mixed exit T 302.392336788897 K = 29.242336788897 °C (29.2 to one decimal), rise 2.3923367888969 K, totalPower 200 W. The hand check `\Delta T = \frac{200}{0.020 \times 4180.6} = 2.3920` K agrees to 0.0003 K. Inside the spec's first band, so no stop rule.
+- The first Waterblock run was discarded unread (the output tail cut off the line); the run recorded above is the second. Two further runs (after tightening, and on the committed tree) printed the same duty, mixed exit T, rise, outerIterations, transferRel and energyRel to every printed digit.
+- Band as committed: `kWaterblockExitRiseK = 2.3923` and `kWaterblockExitBandK = 0.02`, in a comment giving the full-precision value, platform, engine `e7-sp-native-1.0.0` (named in the comment only), tree and date.
+
+Commands and results.
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(plate_import|plate_panel_model)' --output-on-failure`: `100% tests passed, 0 tests failed out of 2`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::e16_defaults' -V` after tightening: `Test #245: cryostudio::e16_defaults ......... Passed 62.63 sec`.
+- On commit `2d5dc36`: `gates.sh .../lane7 native`: `native build OK`, `100% tests passed, 0 tests failed out of 260`, `native ctest gate PASSED` (log `native-ctest-20261124-073047.log`); no retry needed, `region_editor_model` passed. `wincross.sh .../lane7`: `wincross compile check PASSED` (log `wincross-20261124-073255.log`); it compiled `tests/plate_import_test.cpp.obj`, `tests/plate_panel_model_test.cpp.obj` and `tests/e16_defaults_test.cpp.obj` and linked all three `.exe`. Nothing executed. A final `-V` run of `e16_defaults` on the committed tree printed the same line as above (Passed 56.40 sec); the gate log itself does not carry the line because ctest runs without `-V` there. `gates:web` not run: nothing under `src/`, `validation/`, `scripts/` or the package files changed.
+
+Negative controls, each a temporary edit restored from a copy and never committed.
+
+- Band centre moved to 2.4423 (0.05 K): `waterblock: exit rise 2.39234 K is outside 2.4423 +/- 0.02 K`, the waterblock line ends `qualified=0`, `cryostudio::e16_defaults ***Failed`.
+- Expected label `"-y"` changed to `"+y"`: `FAIL: 1D test 6: inch factor 0.0254, mm factor 0.001 labelled "mm (typical CAD export)", load face NegY labelled "-y"`.
+- Case 2's small box moved to start at (61, 20, 8) mm so no corner is shared: `FAIL: 1D test 5 case 2: parts that touch at one exact corner merge into one body - bodies=2` and `FAIL: 1D test 5 case 2: the merged body is named "Body 1"`.
+
+Per-environment pin first minted here (E18 [F] ruling 8). The band centre 2.3923 K is a Linux aarch64 value (GCC 13.3, `dev-linux-gcc`). For the owner's Windows machine to confirm: from `native/`, after `cmake --preset dev-w64devkit-full` and `ninja -C build\dev-w64devkit-full`, run `ctest --test-dir build\dev-w64devkit-full -R "cryostudio::e16_defaults" -V` and read `exitRiseK` on the waterblock line, along with `duty`, `mixedExitT` and `totalPower`. If it is within 0.02 K of 2.3923 the test passes there and nothing changes. If it differs by more than 0.02 K the test fails on Windows, and what happens to the band (a per-platform centre, one band wide enough for both, or other) is the owner's decision; the band was not widened in advance and has no platform branch. CoolProp water properties and `std::pow`/`std::cbrt` in the single-phase closures are not correctly rounded by every C library (E18 ruling 30), which is why a difference is possible, though the energy balance should keep it small.
+
+Carried to 1D.3. No draft sentence disagrees with a pinned value:
+
+- `getting-started.md` "**Mixed exit T** should therefore read about 29.2 °C": measured 29.2423 °C, agrees. "**Total power** should read 200 W": 200 exactly. "**Plate duty** should match **Total power** within a few tenths of a watt": 199.99999999869 W, agrees (the test allows 0.4 W).
+- `solidworks-export.md` "A new import uses **-y**", "**mm (typical CAD export)**", the inch factor, "named "Body 1", "Body 2" and so on": all pinned and agree. "Parts that touch at an exact shared corner or edge merge into one body": only the corner is tested and it agrees; the edge case is not pinned.
+- Two arithmetic items, not measured, that change no pin: (a) spec 1D's Formulas check value reads "Mixed exit T 302.04 K = 29.19 °C", but `300 + 2.392` is 302.392 K, which is 29.24 °C; the spec's band and the draft's "about 29.2 °C" are consistent with 302.392 K, so the spec sentence is a slip. (b) The draft's "about 28.1 °C" at 40 g/s: `26.85 + 1.196 = 28.046` °C, which a one-decimal display shows as 28.0, inside test 9's 28.0 to 28.2 °C band; 1D.3 may say "about 28.0 °C". This step did not run 40 g/s. Spec 1D was not edited. The drafts were not edited.
+
+Deviations from the spec and the brief: none in behaviour. The spec's "inside id=='waterblock'" has no waterblock branch at HEAD, so the checks sit in the channel block under an `id=="waterblock"&&argc<=2` guard, as the brief directs.
+
+Not verified here: the Windows run of the three tests (and MSVC `/W4 /WX`; wincross compiled only); the Windows value of the exit rise (above); the GUI display of Mixed exit T (1D.6); that real SolidWorks binary STL headers start with `solid` and that touching parts share exact vertices (the spec's own "Not verified", the tests pin only the importer's behaviour on files written to that shape).
