@@ -928,6 +928,9 @@ void carryPortsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& 
   // the assembly minimum while no plate geometry remains, as carrySideLoadsWithDatum's does, so a
   // round trip through an empty plate leaves the ports where they were. No generator check here:
   // spec 2A adds that guard inside this function in its own pull request.
+  // E18 2A (the generator guard): a generated plate's ports are derived from its parameters, so
+  // no carry moves them while the block is set.
+  if (st.plate.generator.has_value()) return;
   PlateChannelsUI& ch = st.plate.channels;
   if (!ch.inlet.has_value() && !ch.outlet.has_value()) return;
   const std::optional<std::array<double, 3>> assembly = assemblyMin(st);
@@ -942,6 +945,47 @@ void carryPortsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& 
                                     (*after)[2] - (*before)[2]};
   shiftPort(ch.inlet, shift);
   shiftPort(ch.outlet, shift);
+}
+
+FootprintCarryReport carryFootprintByCentre(AppState& st, const std::array<double, 2>& oldSize,
+                                            const std::array<double, 2>& newSize) {
+  // E18 / spec 2A (D-E18-1): items are plate-local from the bbox minimum, and a generated plate's
+  // minimum is the origin before and after, so its centre moves from oldSize/2 to newSize/2. Each
+  // top- or bottom-face item moves by that much in x and y and keeps its offset from the centre.
+  // Side-face loads are authored along the face and up from the plate bottom; no single rule
+  // places them on a resized face, so they stay where they are and are reported.
+  const double dx = (newSize[0] - oldSize[0]) / 2.0;
+  const double dy = (newSize[1] - oldSize[1]) / 2.0;
+  // A load flush with an edge must not read as overhanging through rounding: 1 nm is far below
+  // the float32 rounding of the plate mesh and far below any cell.
+  constexpr double kOverhangTolerance = 1e-9;
+  FootprintCarryReport report;
+  std::vector<cryo::HeatSourceRect>& sources = st.plate.load.sources;
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    cryo::HeatSourceRect& r = sources[i];
+    const std::string name = r.label ? *r.label : "load " + std::to_string(i + 1);
+    const bool topOrBottom =
+        !r.face || *r.face == cryo::LoadFaceDir::NegZ || *r.face == cryo::LoadFaceDir::PosZ;
+    if (!topOrBottom) {
+      report.unmoved.push_back(name);
+      continue;
+    }
+    r.x += dx;
+    r.y += dy;
+    if (r.x < -kOverhangTolerance || r.y < -kOverhangTolerance ||
+        r.x + r.w > newSize[0] + kOverhangTolerance || r.y + r.d > newSize[1] + kOverhangTolerance)
+      report.overhanging.push_back(name);
+  }
+  if (st.plate.ihsBlock.has_value()) {
+    st.plate.ihsBlock->x += dx;
+    st.plate.ihsBlock->y += dy;
+  }
+  for (cryo::SourceBodySpec& body : st.plate.sourceBodies) {
+    if (body.component.has_value()) continue;  // a component body is placed by its mesh
+    body.x += dx;
+    body.y += dy;
+  }
+  return report;
 }
 
 namespace {

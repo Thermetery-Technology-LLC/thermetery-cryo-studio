@@ -701,6 +701,26 @@ class AppState {
   /// associations become durable review records and block solving until explicitly resolved.
   /// Raw SI geometry is embedded on save; reopening needs no external source file.
   void importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name);
+  /// E18 / spec 2A (step 2A.3): "New cold plate". A user mutator (it marks through
+  /// markUserEdit, so inside a transaction it is one undo step). Seeds the plate once from
+  /// defaultColdPlateSpec(pattern) through setPlateMesh: wettedMode InternalChannels, Manual
+  /// single-phase water at 300 K, 0.02 kg/s and 2e5 Pa, the derived inlet and outlet bands, a
+  /// centred 20 x 20 mm 200 W "die" when the plate has no load, and the creation method of
+  /// nativePlateTemplateCreationMethod ("cold-plate-parallel": Adaptive, minCellSize 0.5 mm;
+  /// "cold-plate-serpentine": Uniform at 0.5 mm with a notice, D-E18-5). Loads are not carried.
+  void createColdPlate(cryo::plate::ColdPlatePattern pattern);
+  /// E18 / spec 2A (step 2A.3): one committed generator edit. A user mutator (marks through
+  /// markUserEdit). An invalid spec never replaces the plate: the validation error is returned
+  /// and nothing changes. Otherwise the plate is regenerated through setPlateMesh (one
+  /// plateInputRevision bump, no second one), the block and the derived port bands are assigned,
+  /// and top- and bottom-face loads, the IHS block and analytic source bodies keep their offset
+  /// from the plate centre (carryFootprintByCentre, D-E18-1); generatorNotice names loads that
+  /// now overhang the plate and side-face loads that were not moved. wettedMode and the channel
+  /// settings other than the ports are never touched. Under Uniform with InternalChannels the
+  /// generalised void invariant (channelCount components for Parallel, 1 for Serpentine) runs,
+  /// and a failure sets the failed-result refusal.
+  std::optional<cryo::plate::ColdPlateSpecError> applyColdPlateGenerator(
+      const cryo::plate::ColdPlateSpec& spec);
   /// Explicitly acknowledge a source-body remap (empty id acknowledges revised visibility).
   void resolveGeometryBinding(const std::string& bodyId);
   /// Preserve pending geometry review through an authored source-body rename or duplicate.
