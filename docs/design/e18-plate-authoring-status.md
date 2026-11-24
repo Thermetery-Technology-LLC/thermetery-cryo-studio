@@ -47,7 +47,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.5 | β · Battery, timing, docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
 | 2D.1 | γ · Duct module | [O] | IN REVIEW | 2026-11-24 (Linux, `ad16eb4`): `singlePhase/duct.{hpp,cpp}` with no caller; every spec 2D check value recomputed by hand and reproduced; `plate::duct` passes tests 1 and 2 (Shah-London table within 0.5 %, circle apparent friction within 3 % of Shah 1978, Leveque 1.302 and 1.490, rectangular thermal entry within 10 % of an independent H1 Graetz solve, transition continuous and nondecreasing, circle, square and parallel-plate limits, straight fixture `\alpha = 0.8`, serpentine and branched shapes); 9 mutations each fail it; native battery 256/256 with no golden or pin touched; wincross PASSED. `singlePhaseDuctNu` takes `Dh` as well (spec deviation). Review fixes `9eab9ee` (2026-11-24): `+\infty` at `x_b \leq 0` on every Re branch, ASCII tooltip minus, true fixed-`x^*` transition dip recorded for [F] (ruling 9); native 256/256 and wincross PASSED on `9eab9ee`. See the evidence log. |
-| 2D.2 | γ · Momentum rewrite | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2D.2 | γ · Momentum rewrite | [O] | IN REVIEW | 2026-11-24 (Linux, `a4ce1ab`): the single-phase march charges apparent friction from the duct shape, plenum port losses (`K_{in} = 0.5`, `K_{out} = 1.0` at `G_c = \dot{m}/A_c`) and mid-flux acceleration, with `dpFriction`, `dpPorts`, `dpAccel` and a trailing `const DuctShape* duct` (null is `ductShapeFromBins(bins, 0)`, which both orchestrators use until 2D.4); a hand-computed march and the test 3 identities pass in `plate::singlephase_unit` (7 mutations each fail it); native battery 253/256, the 3 failures exactly the single-phase pins 2D.5 and 2D.6 re-record (ruling 26: `plate::singlephase_golden_test` dP 29.1 to 62.6 Pa, `cryostudio::solver_thread` totalDP 29.11 to 62.57 Pa, the curve suction -58351.5 to -69428.3 Pa); wincross PASSED. See the evidence log. |
 | 2D.3 | γ · h field and transition | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.4 | γ · Result plumbing | [O] | NOT STARTED | — |
 | 2D.5 | γ · Self-golden | [O] | NOT STARTED | — |
@@ -1833,3 +1833,198 @@ No result, golden, fixture or engine version changed. Gates on `9eab9ee`:
 `native ctest gate PASSED` (log `native-ctest-20261124-023130.log`, `plate::duct ... Passed`);
 `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5`:
 `wincross compile check PASSED` (log `wincross-20261124-023232.log`).
+
+### 2D.2 — 2026-11-24
+
+Branch `agent/e18/2d.2-momentum-rewrite` on this Linux aarch64 machine, based on
+`agent/e18/2d.1-duct-module` at `c767a00` (E18 ruling 26: 2D.2 to 2D.6 are one chain on this lane
+and merge together). No pull request: the orchestrator opens it after review. Code commit
+`a4ce1ab`; the last commit on the branch is this docs-only evidence commit.
+
+**What the march does with no shape passed (the split for steps 2 to 4).** Spec 2D, "Duct shape":
+"`SinglePhaseMarchInput` and `SinglePhaseFieldPack` gain a trailing `const DuctShape* duct`; null
+means `ductShapeFromBins(bins, 0)`." So the spec determines it. In this step neither orchestrator
+passes a shape (couple.cpp and adaptive_channels.cpp are step 4's rows and are untouched), and
+both runs use `ductShapeFromBins(bins, 0)`:
+
+- Adaptive: this is already the spec's final shape (Adaptive passes extraLength 0), so step 4's
+  pointer changes no Adaptive number.
+- Uniform: `A_c = V / L` until step 4 passes `ductShapeFromBins(bins, dx)`, `A_c = V / (L + dx)`.
+  Step 4 then lowers `A_c` by `\frac{L}{L + dx}`, which raises the port loss by
+  `\left(\frac{L + dx}{L}\right)^2` and moves `\gamma`, `\alpha` and `fRe_D` slightly (on the
+  sample-plate channels, `L = 54` mm and `dx = 1` mm, the port loss rises `3.7\,\%`). Per-bin A,
+  `D_h`, G and Re are not affected by either.
+- `SinglePhaseFieldPack` and the h field are step 3's rows; h does not change in this step (every
+  `hMean` pin still passes, see below).
+
+**Change-table rows that belong to this step** (written before any edit):
+`native/libs/plate/include/cryo/plate/channels/singlePhase/march.hpp` (input gains
+`const DuctShape* duct`; result gains `dpFriction`, `dpPorts`, `dpAccel`; header text),
+`native/libs/plate/src/channels/singlePhase/march.cpp` (friction, ports, mid-flux acceleration;
+the `lineLoss` include goes; header text) and `native/libs/plate/tests/singlephase_unit_test.cpp`
+(momentum identities and parts tests, spec acceptance test 3). Nothing else is edited. No pinned
+test, golden, fixture or expected file is edited and no engine version moves (step 4 bumps it).
+No contract header is touched (march.hpp carries no [F] banner), so no E18-F1 row.
+
+**Interface.** `SinglePhaseMarchInput` gains the trailing `const DuctShape* duct{nullptr}` (the
+aggregate initialiser at `adaptive_channels.cpp:523` stays valid; GCC 13 and mingw-w64 raise no
+`-Wmissing-field-initializers` for a member with a default initialiser). `SinglePhaseMarchResult`
+gains `double dpFriction`, `dpPorts`, `dpAccel` (Pa). `march.cpp` now includes `duct.hpp` in
+place of `cryo/cycle/lineLoss.hpp` and `cryo/types.hpp`.
+
+**The march, as built** (spec 2D "Momentum" and "Formulas"). For bin `j` with
+`x_a = j\,\Delta s`, `x_b = (j + 1)\,\Delta s`, `G_j = \dot{m} / A_j`,
+`Re_j = \frac{G_j D_{h,j}}{\mu_j}` and the bin-start state `\rho_j, \mu_j = f(h_j)`:
+
+- friction `\Delta p_{f,j} = \left(F(x_b) - F(x_a)\right) \frac{G_j^2}{2 \rho_j D_{h,j}}`, with
+  `F(x) = \sqrt{13.76^2 w^2 \frac{x D_h}{Re} + (f_{fd}\,x)^2}` and
+  `f_{fd} = f_{Churchill}\left(Re \frac{64}{fRe_D}, \frac{1.5 \times 10^{-6}}{D_h}\right)` from the
+  2D.1 module (`ductApparentFrictionProduct`);
+- ports `\Delta p_{in} = K_{in} \frac{G_c^2}{2 \rho_{in}}`, charged in bin 0's step, and
+  `\Delta p_{out} = K_{out} \frac{G_c^2}{2 \rho_{out}}` after the last bin, `G_c = \dot{m} / A_c`,
+  `K_{in} = 0.5`, `K_{out} = 1.0` (fixed K, spec 2D open question 3);
+- acceleration `\Delta p_{acc,j} = \frac{1}{2}(G_j + G_{j+1})\left(\frac{G_{j+1}}{\rho_{j+1}} - \frac{G_j}{\rho_j}\right)`,
+  `G_{j+1} = \dot{m} / A_{\min(j+1, n-1)}` and `\rho_{j+1} = \rho(h_j + Q_j / \dot{m})` as before;
+- `P_{j+1} = P_j - \Delta p_{in}[j = 0] - \Delta p_{f,j} - \Delta p_{acc,j}`, floored at
+  `p_{floor}` after every bin and again after `P_{exit} = P_n - \Delta p_{out}`;
+  `\Delta p = \max(0, p_{in} - P_{exit})` as before. The parts are accumulated as charged, so
+  `\Delta p_f + \Delta p_{ports} + \Delta p_{acc} = \Delta p` whenever nothing was floored.
+
+**Hand recomputation before any code** (`march_hand.py` in the session scratchpad, Python, no repo
+code). Duct: 2 x 2 mm square, `A = 4 \times 10^{-6}` m², `D_h = 2 \times 10^{-3}` m, 10 bins of
+5 mm (`L = 50` mm), `\dot{m} = 2 \times 10^{-3}` kg/s, inlet 300 K and `2 \times 10^5` Pa; fluid
+the singlephase_unit fixture table, `h = 4180\,(T - 290)`, `\rho = 1000 - 0.5\,(T - 290)`,
+`\mu = 10^{-3}` Pa s.
+
+- Shape: `A_c = \frac{V}{L} = 4 \times 10^{-6}` m², `\gamma = \frac{A_c}{D_{h,c}^2} = 1`,
+  `\alpha = 1`, `fRe_D = 56.9184`.
+- `G = G_c = 500` kg/(m² s), `Re = \frac{G D_h}{\mu} = 1000`, `w = 1`,
+  `f_{fd} = 0.0569184000000772` (`= fRe_D / Re` to `10^{-12}`),
+  `F(L) = 5.19932886499998 \times 10^{-3}` m.
+- Adiabatic, `\rho = 995`: `\Delta p_f = F(L) \frac{G^2}{2 \rho D_h} = 326.591009108039` Pa;
+  `\Delta p_{in} = 0.5 \frac{G_c^2}{2\rho} = 62.8140703517588`,
+  `\Delta p_{out} = 1.0 \frac{G_c^2}{2\rho} = 125.628140703518`,
+  `\Delta p_{ports} = 188.442211055276` Pa; `\Delta p_{acc} = 0`;
+  `\Delta p = 515.033220163314` Pa, equal to the closed form
+  `F(L) \frac{G^2}{2 \rho D_h} + 1.5 \frac{G^2}{2 \rho} = 515.033220163315`.
+- Heated, 10 W per bin (100 W): `T_{out} = 311.961722488038` K, `\rho_{out} = 989.019138755981`;
+  `\Delta p_f = 327.241525752982`, `\Delta p_{ports} = 189.201917767158`,
+  `\Delta p_{acc} = 1.51941342376233` (closed form `G^2 \left(\frac{1}{\rho_{out}} - \frac{1}{\rho_{in}}\right) = 1.5194134237623`),
+  `\Delta p = 517.962856943923` Pa. For direction, the old model on the same duct (round pipe of
+  diameter `D_h`, `G^2/\rho` acceleration): friction 256.622 Pa, acceleration 1.519 Pa, no ports.
+- Bin count, 10, 20 and 40 bins over the same 50 mm: adiabatic `\Delta p` 515.033220163314,
+  515.033220163343, 515.033220163314; heated `\Delta p_{acc}` 1.51941342376233 at all three;
+  heated `\Delta p` 517.962856943923, 518.005932714412, 518.028305259271 (friction at the local
+  `\rho_j`, not bin-count independent, as the formula says).
+
+`plate::singlephase_unit` asserts these numbers against the built march to `10^{-9}` relative
+(`testMarchHandCase`).
+
+**March identities (acceptance test 3, `testMarchIdentities`)**, all on synthetic bins with the
+fixture table, `\rho` varying with T:
+
+- parts sum to `\Delta p` to `10^{-9}` in every unfloored case below;
+- adiabatic constant area: `\Delta p = F(L) \frac{G^2}{2\rho D_h} + 1.5 \frac{G^2}{2\rho}` to
+  `10^{-9}`, friction telescopes to `F(L)`, `\Delta p_{acc} = 0` exactly;
+- heated constant area: `\Delta p_{acc} = G^2 \left(\frac{1}{\rho_{out}} - \frac{1}{\rho_{in}}\right)`
+  to `10^{-9}`; friction, ports and acceleration all positive; ports use `\rho_{in}` and
+  `\rho_{out}`;
+- constant density (the fixture table with `\rho = 995`), heated: `|\Delta p_{acc}| \leq 10^{-12} \frac{G^2}{\rho}`;
+- adiabatic area step (half the bins at `A_2` = 2 and 8 mm²): `\Delta p_{acc} = \frac{G_2^2 - G_1^2}{2\rho}`
+  (Bernoulli) to `10^{-12}`, positive in the contraction and negative in the expansion; ports
+  referenced to `G_c = \dot{m} / A_c` with `A_c = V / L`, not a bin area;
+- ports: `\Delta p_{ports}` equals `ductPortLossDP(G_c, \rho_{in}, \rho_{out})` bit for bit and
+  `K_{in} \frac{G_c^2}{2\rho_{in}} + K_{out} \frac{G_c^2}{2\rho_{out}}` to `10^{-12}`, so a zero
+  coefficient leaves no port loss, and `\Delta p - \Delta p_{ports} = \Delta p_f + \Delta p_{acc}`
+  (the `K = 0` march);
+- long duct, 200 bins over 2 m at Re 100 (`x^+ = \frac{L}{D_h Re} = 10`): the outlet bin's
+  friction equals `f_{fd} \Delta s \frac{G^2}{2 \rho D_h}` to `10^{-5}`, the total lies above and
+  within 1 % of `f_{fd} L \frac{G^2}{2 \rho D_h}`, and `f_{fd} Re = fRe_D` to `10^{-9}`;
+- bin-count independence (10, 20, 40 bins): the adiabatic constant-area `\Delta p` and the heated
+  port loss to `10^{-12}`, the heated acceleration to `10^{-9}`;
+- the duct pointer: `nullptr` and `&ductShapeFromBins(bins, 0)` give bit-identical results; a
+  passed `ductShapeFromBins(bins, \Delta s)` scales the port loss by
+  `\left(\frac{L + \Delta s}{L}\right)^2` to `10^{-12}`; reruns are bit-identical (the existing
+  determinism check now also compares the three parts);
+- floor: with `p_{floor} = p_{in} - 400` Pa, the outlet port takes the exit below the floor, so the
+  exit is floored, `\Delta p = 400` Pa and the parts as charged exceed it.
+
+Negative controls, one at a time on the march and restored after (number of failing checks):
+the old `G^2/\rho` acceleration (2, the area-step checks: at constant area the two forms agree),
+entrance K 1.0 (11), `G_c` from bin 0's area (3), `F(x_b)` in place of the increment (10), the
+outlet port at the inlet density (3), no floor after the outlet port (1), the null shape built
+with extraLength `\Delta s` (21).
+
+**Tests that now fail (hand-off to steps 5 and 6).** Every failure is a native single-phase pin
+that spec 2D's change table re-records in step 5 or 6. Values from the gate run and from
+temporary prints added and removed again (the tree was restored and rebuilt; `git status` clean):
+
+1. `plate::singlephase_golden_test` (step 5 re-gates it on the native self-golden): the web-oracle
+   per-channel dP gate (`10^{-2}` relative) on `plate-sp-waterblock`. Pinned (web): ch0 to ch4
+   29.116020, 29.106392, 29.103133, 29.108276, 29.119069 Pa. Now: 62.574505, 62.568081,
+   62.565891, 62.569367, 62.576591 Pa. Tmax, TbaseAvg, Rjc, the mixed exit T, mdot and the
+   warning codes still pass. Reason it rose, ch0: ports add 28.00 Pa
+   (`1.5 \frac{G_c^2}{2\rho}`, `G_c = \frac{0.004}{2.074 \times 10^{-5}} = 192.9` kg/(m² s));
+   friction is 30.65 Pa (developing flow on a 54 mm channel at Re 348, `\alpha = 0.642`,
+   `fRe_D = 59.2`), against about 21.3 Pa before; acceleration is 3.92 Pa, half the old `G^2/\rho`
+   difference (about 7.8 Pa, from the end bins' areas).
+2. `cryostudio::solver_thread` (step 5 re-pins it from the self-golden), the "sp golden pin" block
+   (`solver_thread_test.cpp:469` and `:472-479`, `5 \times 10^{-4}` relative). Pinned: totalDP
+   29.11057797533087 Pa; per-channel dP 29.11601997044636, 29.10639218246797, 29.10313291210332,
+   29.10827618034091, 29.1190685396723 Pa. Now: totalDP 62.570886966880209 Pa; per-channel dP
+   62.574504740769044, 62.568081001023529, 62.56589136418188, 62.569366920448374,
+   62.576590932963882 Pa. Same reason as 1. The Tmax, TbaseAvg, Rjc, mixed exit T, mdot and hMean
+   pins in the same block still pass (hMean 628.5425784998703 and the rest unchanged to the
+   printed digits: h is step 3's).
+3. `cryostudio::plate_e2e_loop_secondary_curve` (step 6 re-records it), the suction pressure of
+   the 12 mm / 22.5 L/min post-solve floor arm (`plate_e2e_loop_secondary_curve.cmake:136`).
+   Pinned: -58351.5 Pa. Now: -69428.3 Pa ("the loop drops (269428 Pa) exceed the pump discharge
+   pressure 200000 Pa"). Reason: the plate in the loop runs the single-phase march, whose ΔP
+   rose by the port losses and the developing-flow friction, so the suction pressure falls
+   further. The test stops at its first failure, so the later arms were run by a copy of the
+   script in the scratchpad with only this number changed: every arm passed, ending
+   `PASS (byte-replay threads 1 vs 4 = MATCH, rerun = MATCH) run-plate-loop ok=1 stations=1 dPCommon 30200.7 Pa totalDuty 200.0 W split it=0 spread 0.000e+00 solves=40`.
+   So `dPCommon` has moved too (the E15 status pins 5369.2 Pa on another fixture; step 6
+   re-dumps those).
+
+Still passing unedited, of the pins the change table names: both EXPECT_ITER pins
+(`cryostudio::plate_e2e_loop_secondary_ua`, `EXPECT_ITER=3`, and
+`cryostudio::plate_e2e_loop_secondary_cycle`, `EXPECT_ITER=6`), `cryostudio::plate_e2e_coolant_ceiling`,
+`cryostudio::plate_e2e_loop_secondary_setpoint` and `coupled::plate_loop_split`. Step 6 still
+re-checks them after step 3 changes h. No two-phase, supercritical, bath, E0, transient or
+Adaptive test failed.
+
+**Commands and output relied on.**
+
+- `python3 -I march_hand.py` (scratchpad): the numbers above.
+- `ninja -C native/build/dev-linux-gcc -j 8` (no warnings), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'plate::singlephase_unit' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 1`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native` on `a4ce1ab`:
+  `native build OK`, `99% tests passed, 3 tests failed out of 256`,
+  `Total Test time (real) =  54.14 sec`; serial rerun `0% tests passed, 3 tests failed out of 3`;
+  `NATIVE CTEST FAILED. Unexpected failures: cryostudio::plate_e2e_loop_secondary_curve cryostudio::solver_thread plate::singlephase_golden_test`
+  (logs `native-ctest-20261124-024131.log` and `native-ctest-rerun-20261124-024131.log`). The
+  three are exactly the expected set above (ruling 26), so the gate passes for this step.
+  `plate::singlephase_unit ... Passed`, `props::custom_table ... Passed`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5` on `a4ce1ab`:
+  `wincross compile check PASSED` (log `wincross-20261124-024405.log`).
+
+**Choices and deviations** (also in the report):
+
+- The inlet port loss is charged inside bin 0's step, so `P[0]` stays the inlet (plenum)
+  pressure as before and the existing per-step floor covers it. The spec says "port losses at
+  bin 0 and after the last bin" and names only the outlet port as a new floor point, which this
+  reading satisfies.
+- When the pressure floor acts, the three parts are reported as charged and their sum exceeds the
+  floored `\Delta p`. The spec does not say how a floored channel's split is shown; steps 4 and 7,
+  whose split rows must sum to the channel ΔP, need to decide it (scale, omit, or show as charged
+  with the existing `marchPressureFloor` warning).
+- "No port loss with a zero coefficient": K is fixed (open question 3) and the input takes no K,
+  so the test proves that the port part is exactly the two K terms (and that removing it leaves
+  friction plus acceleration), rather than running the march with K = 0.
+- `G_c = \dot{m} / A_c` is infinite if a channel's `L + extraLength` is zero; geodesic channels
+  always have `L > 0`, so it is not guarded.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: the test on the owner's Windows build.
