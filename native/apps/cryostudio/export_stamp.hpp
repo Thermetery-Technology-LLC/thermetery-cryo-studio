@@ -54,9 +54,12 @@ std::vector<std::pair<std::string, std::string>> stampLines(const ExportStamp& s
 /// Cycle results carry no version: the exporting build's CYCLE_ENGINE_VERSION.
 std::string engineStamp(const cryo::SystemResult& result);
 /// No provenance (E0): NATIVE_ENGINE_VERSION. Otherwise provenance.engineVersion, then
-/// ";tec=", ";ihs=", ";coupled=" for each optional version present, then ";adaptive=" with the
-/// adaptive field's algorithmVersion. Every optional ResultProvenance version is named here; a
-/// new one fails export_stamp_test's member-count pin until it is.
+/// ";tec=", ";ihs=", ";coupled=", ";channels=" for each optional version present, then
+/// ";adaptive=" with the adaptive field's algorithmVersion. Every optional ResultProvenance version
+/// is named here; a new one fails export_stamp_test's member-count pin until it is.
+/// channelsEngineVersion (E18 spec 2D) is present only when Adaptive single-phase channels ran, so
+/// such a stamp reads <algorithmVersion>;channels=<E7_SP_ENGINE_VERSION>;adaptive=<algorithmVersion>
+/// and every other stamp is unchanged.
 std::string engineStamp(const cryo::PlateSimResult& result);
 /// A transient march ([F] ruling 19): the plate rule applied to the transient's own provenance,
 /// so the export names the transient engine that ran (E9_ENGINE_VERSION, or

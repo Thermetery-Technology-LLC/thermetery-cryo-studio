@@ -176,6 +176,8 @@ void to_json(json& j, const ResultProvenance& v) {
            {"audits", v.audits}};
   writeOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ — absent ⇒ key absent
   writeOpt(j, "ihsEngineVersion", v.ihsEngineVersion);  // E8α — absent ⇒ key absent
+  // E18 2D — absent ⇒ key absent (Adaptive single-phase channels only).
+  writeOpt(j, "channelsEngineVersion", v.channelsEngineVersion);
 }
 void from_json(const json& j, ResultProvenance& v) {
   v.backend = parseBackend(j.at("backend").get<std::string>());
@@ -184,6 +186,7 @@ void from_json(const json& j, ResultProvenance& v) {
   v.engineVersion = j.value("engineVersion", std::string{});
   readOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ
   readOpt(j, "ihsEngineVersion", v.ihsEngineVersion);  // E8α
+  readOpt(j, "channelsEngineVersion", v.channelsEngineVersion);  // E18 2D
   v.audits = j.value("audits", std::vector<SolveAudit>{});
 }
 
@@ -720,6 +723,17 @@ void from_json(const json& j, VoxelGridInfo& v) {
   v.origin = j.value("origin", std::array<double, 3>{});
 }
 
+// E18 2D: the single-phase dP split. Found by ADL from writeOpt/readOpt below (ChannelResult
+// is its only container, so the pair stays local to this file).
+void to_json(json& j, const ChannelDpParts& v) {
+  j = json{{"friction", v.friction}, {"ports", v.ports}, {"acceleration", v.acceleration}};
+}
+void from_json(const json& j, ChannelDpParts& v) {
+  v.friction = j.value("friction", 0.0);
+  v.ports = j.value("ports", 0.0);
+  v.acceleration = j.value("acceleration", 0.0);
+}
+
 void to_json(json& j, const ChannelResult& v) {
   j = json{{"id", v.id},
            {"cellCount", v.cellCount},
@@ -742,6 +756,7 @@ void to_json(json& j, const ChannelResult& v) {
   writeNullableD(j, "exitQuality", v.exitQuality);
   writeNullableD(j, "dryoutS", v.dryoutS);
   if (v.phase.has_value()) j["phase"] = toString(*v.phase);
+  writeOpt(j, "dPParts", v.dPParts);  // E18 2D — absent ⇒ key absent (single-phase, unfloored)
 }
 void from_json(const json& j, ChannelResult& v) {
   v.id = j.value("id", 0);
@@ -767,6 +782,7 @@ void from_json(const json& j, ChannelResult& v) {
   auto pit = j.find("phase");
   if (pit != j.end() && !pit->is_null()) v.phase = parseChannelPhase(pit->get<std::string>());
   else v.phase.reset();
+  readOpt(j, "dPParts", v.dPParts);  // E18 2D
 }
 
 void to_json(json& j, const PlateChannelsResult& v) {
