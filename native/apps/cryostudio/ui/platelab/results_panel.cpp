@@ -102,7 +102,7 @@ void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
                             ImGuiTableFlags_SizingStretchProp)) {
     ImGui::TableSetupColumn("id", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("ṁ (g/s)", ImGuiTableColumnFlags_WidthFixed);
-    ImGui::TableSetupColumn("ΔP (kPa)", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("ΔP", ImGuiTableColumnFlags_WidthFixed);  // unit in each cell (2D.7)
     ImGui::TableSetupColumn("exit", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("dryout", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("h̄", ImGuiTableColumnFlags_WidthFixed);
@@ -116,7 +116,7 @@ void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(channel.mdotGs.c_str());
       ImGui::TableNextColumn();
-      ImGui::TextUnformatted(channel.deltaPKpa.c_str());
+      ImGui::TextUnformatted(channel.deltaP.c_str());
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(channel.exit.c_str());
       ImGui::TableNextColumn();
@@ -137,8 +137,8 @@ void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
     chipBadge(channels.accuracy.text.c_str(), panel::kMuted);
   else
     panel::hintText(channels.accuracy.text);
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("%s", channels.accuracy.tooltip.value_or("").c_str());
+  if (ImGui::IsItemHovered() && channels.accuracy.tooltip.has_value()) {
+    panel::wrappedTooltip(*channels.accuracy.tooltip);  // 2D.7: the duct-model text is long
   }
 
   ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));

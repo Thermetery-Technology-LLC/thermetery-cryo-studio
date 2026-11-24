@@ -138,6 +138,10 @@ void from_json(const nlohmann::json& j, ChannelFlowSpec& v);
 // ---- plate / channels: results -------------------------------------------------------------
 void to_json(nlohmann::json& j, const VoxelGridInfo& v);
 void from_json(const nlohmann::json& j, VoxelGridInfo& v);
+// E18 2D: the single-phase dP split ({friction, ports, acceleration}, Pa), written and read through
+// ChannelResult's writeOpt/readOpt (absent ⇒ no key).
+void to_json(nlohmann::json& j, const ChannelDpParts& v);
+void from_json(const nlohmann::json& j, ChannelDpParts& v);
 void to_json(nlohmann::json& j, const ChannelResult& v);
 void from_json(const nlohmann::json& j, ChannelResult& v);
 void to_json(nlohmann::json& j, const PlateChannelsResult& v);

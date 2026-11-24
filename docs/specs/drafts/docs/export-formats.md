@@ -41,9 +41,9 @@ exported_utc is the wall clock in the GUI and the `--export-time` value headless
 engine_version is `engineStamp(result)` from export_stamp, the same string spec 2E stores:
 
 - Cycle tables: `CYCLE_ENGINE_VERSION` from `native/libs/cycle/include/cryo/cycle/constants.hpp`. SystemResult carries no version, so this is the exporting build's constant. `TS_CYCLE_ENGINE_VERSION` in `cryo/types.hpp` is a different string and is not used.
-- Plate tables: `provenance.engineVersion`, then `;tec=<v>`, `;ihs=<v>`, `;coupled=<v>` for each optional version present, then `;adaptive=<algorithmVersion>` for adaptive results. With no provenance block (E0 results) it is `NATIVE_ENGINE_VERSION`, the default of `ResultProvenance::engineVersion`. A loop run prefixes `plate-loop=<PlateLoopResult.engineVersion>;`.
+- Plate tables: `provenance.engineVersion`, then `;tec=<v>`, `;ihs=<v>`, `;coupled=<v>`, `;channels=<v>` for each optional version present, then `;adaptive=<algorithmVersion>` for adaptive results. `;channels=` is `provenance.channelsEngineVersion`, present on Adaptive single-phase results only (spec 2D, `e7-sp-native-1.0.0`); a Uniform single-phase result carries that version as `provenance.engineVersion`. With no provenance block (E0 results) it is `NATIVE_ENGINE_VERSION`, the default of `ResultProvenance::engineVersion`. A loop run prefixes `plate-loop=<PlateLoopResult.engineVersion>;`.
 - Transient: the seed plate rule above.
-- Every optional version field of `ResultProvenance` is listed. A new field is added here and in `engineStamp` in the same PR. Spec 2D adds `channelsEngineVersion` this way, as `;channels=<v>` after `;coupled=<v>`.
+- Every optional version field of `ResultProvenance` is listed. A new field is added here and in `engineStamp` in the same PR. Spec 2D added `channelsEngineVersion` this way, as `;channels=<v>` after `;coupled=<v>` and before `;adaptive=`. The addition is additive: no format bump.
 - `knownEngineVersions()` in export_stamp lists every version constant the build defines. Each `;`-separated component of an engine_version, without its `key=` prefix, is one of them. Spec 2E uses the list for its engine-updated check.
 
 mesh (numbers are `%.6g`):
@@ -92,11 +92,11 @@ Header: `scope,quantity,value,unit,note`
 
 - `plate`: T_max C; T_max_x, T_max_y, T_max_z mm; T_base_avg C; R_jc K/W; dT_to_coolant K (Rjc times totalPower, as on screen); total_power W; wetted_area cm2; energy_balance % (relError times 100); Q_in W; Q_out W; iterations; residual.
 - `channels` (if present): converged; total_dP kPa; duty W; mixed_exit_T C (single-phase or supercritical) or mixed_exit_superheat K (two-phase); outer_iterations.
-- `channel<id>`: mdot g/s; dP kPa; exit_quality (two-phase, if present); exit_superheat K (two-phase); exit_T C, the last Tf value (single-phase or supercritical); dryout; dryout_margin K; h_mean W/m2K; charge g; length mm.
+- `channel<id>`: mdot g/s; dP kPa; exit_quality (two-phase, if present); exit_superheat K (two-phase); exit_T C, the last Tf value (single-phase or supercritical); dryout; dryout_margin K; h_mean W/m2K; charge g; length mm; then, only for a channel whose result carries `dPParts`, dP_friction kPa, dP_ports kPa and dP_accel kPa (spec 2D).
 - `solve_for` (if present): allowable_power W; achieved_junction_T C; converged; solves.
 - `warning`: quantity is the code, value is the severity, note is the message.
 
-Which rows appear follows the Plate results panel model, so screen and file agree. New panel rows are added here as additive rows. Spec 2D's pressure-drop split adds `channel<id>` rows `dP_friction`, `dP_ports` and `dP_accel`, each in kPa, directly after that channel's `length` row.
+Which rows appear follows the Plate results panel model, so screen and file agree. New panel rows are added here as additive rows. Spec 2D's pressure-drop split adds `channel<id>` rows `dP_friction`, `dP_ports` and `dP_accel`, each in kPa, directly after that channel's `length` row (added in E18 2D.7). They are written from `ChannelResult::dPParts` through the panel model's `channelDpSplit`, which the panel's "ΔP split" row also reads, and are never computed by the exporter. A channel has them only when the engine stored `dPParts`: a single-phase channel the pressure floor did not act on and whose drop was not clamped at zero. Two-phase and supercritical channels, and a floored single-phase channel, have none. Where they are present the three values sum to that channel's `dP`. The rows are additive, so the format stays `cryostudio-export-1`.
 
 ## plate_channel_march
 

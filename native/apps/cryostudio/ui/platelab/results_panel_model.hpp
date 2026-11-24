@@ -5,6 +5,7 @@
 // ============================================================================================
 #pragma once
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
@@ -30,7 +31,9 @@ struct PlateResultRow {
 struct PlateChannelTableRow {
   std::string id;
   std::string mdotGs;
-  std::string deltaPKpa;
+  /// E18 2D.7: the channel's ΔP with its unit, "63.5 Pa" below 1 kPa and "12.3 kPa" from there
+  /// (was the bare kPa number, which read "0.1" for a waterblock channel).
+  std::string deltaP;
   std::string exit;
   std::string dryout;
   PlateResultTone dryoutTone{PlateResultTone::Default};
@@ -182,6 +185,23 @@ bool isSensiblePhase(const std::optional<cryo::ChannelPhase>& phase);
 /// isSensiblePhase(effectiveChannelPhase(channel, channels)).
 bool isSensibleChannel(const cryo::ChannelResult& channel,
                        const cryo::PlateChannelsResult& channels);
+
+/// E18 2D.7: one part of a channel's pressure-drop split. `quantity` is the plate_summary export
+/// quantity (dP_friction, dP_ports, dP_accel), `label` the panel's word for it, `pascals` the value
+/// the engine stored in ChannelResult::dPParts, unconverted.
+struct ChannelDpSplitPart {
+  const char* quantity;
+  const char* label;
+  double pascals;
+};
+
+/// E18 2D.7: the pressure-drop split of one channel, in screen and file order (friction, ports,
+/// acceleration), shared by the Plate results panel's 'ΔP split' row and the plate_summary export
+/// so screen and file agree. Read from ChannelResult::dPParts and never computed here: nullopt when
+/// the channel carries none, which is every two-phase and supercritical channel and a single-phase
+/// channel the pressure floor acted on or whose drop was clamped at zero ([F] rulings 30(c), 37).
+/// Where it is present the three parts sum to the channel's dP.
+std::optional<std::array<ChannelDpSplitPart, 3>> channelDpSplit(const cryo::ChannelResult& channel);
 
 struct PlateApplyStatusPresentation {
   std::string text;

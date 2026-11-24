@@ -1452,3 +1452,68 @@ falls from 11.35 to 11.48 percent of their span (0.971 to 0.976 s of 8.50 to 8.5
 one measurement being the floor for a run that cheap; at 1 mm the check falls from 7.1 to 8.9
 percent to 0.48 to 0.82 percent. A refused Adaptive run on `cpu-evap.stl` no longer measures. The
 Windows timing is not measured.
+
+## Amendment 2026-11-24 — E18 2D: the native single-phase duct model supersedes D-E7-8 natively
+
+E18, milestone γ, spec 2D
+([2D-corrected-coolant-pressure-drop-and-laminar-heat-transfer.md](specs/2D-corrected-coolant-pressure-drop-and-laminar-heat-transfer.md)),
+steps 2D.1 to 2D.7. Decisions cited: D-E18-6 (approve the duct-shape and entrance model on the
+desktop with a dated plan amendment, the H1 wall condition and a fixed port loss coefficient, while
+the web keeps `Nu = 4.36`; this is that amendment), D-E18-2 (users learn of the changed numbers from
+the release notes and 2E's "engine updated" status; no one-time notice), D-E18-5 (serpentine
+pressure drop is labelled a lower bound; turn losses wait for 2D-B), D-E18-8 (the web keeps its
+model and gains one tooltip sentence) and D-E18-10 (spec 2D's open questions at their
+recommendations; question 1 is answered by this amendment). The [F] rulings that settled what the
+spec left open are 26, 30, 34 and 37 of the E18 kickoff. The model is written up in
+[sp-duct-model.md](design/sp-duct-model.md); the evidence is in
+[e18-plate-authoring-status.md](design/e18-plate-authoring-status.md).
+
+**What is superseded, and where.** D-E7-8 ([PLAN-E7-kickoff.md](PLAN-E7-kickoff.md)) pinned the
+single-phase closure to the shipped `singlePhaseNu`, the fully developed laminar `Nu = 4.36`, and
+the hydraulics to the round-pipe `singlePhaseDP`. In the native engine only, the single-phase
+channel march now charges apparent friction from the channel's duct shape (Shah and London
+`fRe_D`, Jones' laminar-equivalent Re, the Muzychka and Yovanovich developing-flow term), plenum
+port losses (`K_{in} = 0.5`, `K_{out} = 1.0` at `G_c = \dot{m}/A_c`) and a mid-flux acceleration,
+and the h field takes the bin-mean laminar value of the duct shape and the thermal entrance,
+`Nu_{lam} = \left(Nu_{H1}^5 + Nu_{Lev}^5\right)^{1/5}`, inside the existing transition blend. H1 is the
+point value; `Nu_T / Nu_{H1} = 0.83` on a square is the stated lower bound. Both Uniform and
+Adaptive runs use it. `singlePhaseNu` and `singlePhaseDP` keep serving the two-phase, supercritical
+and refrigerant-line callers unchanged. D-E7-8's other clauses (single-phase as a discriminant on
+`ChannelFlowSpec`, the sensible march, `T = T(h_{local})`, the reuse of the labelling, binning,
+flow split and outer loop) stand. The web engine keeps D-E7-8 in full.
+
+**Versions.** The native single-phase engine moves alone to a new series, `e7-sp-native-1.0.0`
+(`E7_SP_ENGINE_VERSION` in `types.hpp`, with `E7_SP_ENGINE_VERSION_NATIVE` its alias); the web
+stays at `e7-sp-0.3.0`, 2B.1's value, and the mirror between the two is broken on purpose. Uniform
+single-phase results stamp it as `provenance.engineVersion`; Adaptive results keep their
+`algorithmVersion` there and stamp it in the new optional `provenance.channelsEngineVersion`,
+present only when single-phase channels ran. Export stamps name it as `;channels=<v>`. No
+design-file key is added or removed, and no design-file version moves.
+
+**Results.** `ChannelResult::dPParts` (`friction`, `ports`, `acceleration`, Pa) is present only on a
+single-phase channel the pressure floor did not act on and whose drop was not clamped at zero, so
+its parts always sum to the channel's `dP` ([F] rulings 30(c) and 37). Absent fields write no key,
+so two-phase, supercritical, bath, E0 and transient dumps are byte-identical. On the single-phase
+Waterblock golden the native self-golden against the web oracle: mean h 628.5 to 2277.6 W/m²K, peak
+temperature 367.20 to 325.16 K, Rjc 0.324 to 0.110 K/W, channel pressure drop 29.1 to 63.5 Pa. The
+native self-golden `validation/golden/expected/native-sp/plate-sp-waterblock.json` replaces the web
+parity gate for those fields; the web tie-back keeps the mixed exit temperature, the flow split and
+the warning codes. The E15 loop-fixture SHAs and walkthrough values were re-recorded in
+[e15-coolant-loop-status.md](design/e15-coolant-loop-status.md).
+
+**Presentation.** The native Plate Lab chip reads "single-phase h: developing laminar, duct
+shape", with the model's uncertainty, the lower-bound sentence for serpentine and manifold plates
+and the engine version in its tooltip; a "ΔP split" row shows the highest-ΔP channel's parts where
+that channel carries them; the channel table prints ΔP with its unit. `plate_summary` gains
+`dP_friction`, `dP_ports` and `dP_accel` (kPa) per channel with `dPParts`, additive under 1C's rule.
+The string-parity manifest no longer lists the single-phase chip or the channel table's
+"ΔP (kPa)" header, which are now native-only text.
+
+**Per-environment pins.** The native self-golden, the curve suction, the two residual pins and the
+E15 loop SHAs were minted on Linux aarch64 (GCC 13.3). They stay per-environment pins until the
+owner's Windows build reproduces them; a mismatch there on the self-golden is an owner decision
+between a per-platform golden and the `CRYO_GOLDEN_BYTE_REFERENCE` tolerance tier, never a silent
+re-mint ([F] rulings 8, 30 and 34).
+
+Recorded, open for the owner: 2D question 2's bend-K source for mm laminar channels, which 2D-B
+needs; 2D question 5, calibration multipliers, which waits for bench data (V7).

@@ -5,7 +5,8 @@
 // ChannelResult::dPParts and ResultProvenance::channelsEngineVersion, on real solves with synthetic
 // CoolProp-free property tables. dPParts: present on every single-phase channel the pressure floor
 // did not act on, its three parts summing to that channel's dP; absent on a floored channel (which
-// keeps CHANNEL_MARCH_PRESSURE_FLOOR) and on every two-phase and supercritical channel.
+// keeps CHANNEL_MARCH_PRESSURE_FLOOR; Uniform and, since E18 2D.7, Adaptive) and on every two-phase
+// and supercritical channel.
 // channelsEngineVersion: present only on Adaptive single-phase results; Uniform single-phase stamps
 // the version as engineVersion. Absent ⇒ no key, so the dump of every other path keeps its keys.
 // ============================================================================================
@@ -343,6 +344,34 @@ void dpPartsPresenceRule() {
     check(back.channelsEngineVersion == asp.provenance->channelsEngineVersion,
           "adaptive sp: channelsEngineVersion round-trips through readOpt");
   }
+
+  // (3b) Adaptive single-phase, floored (E18 2D.7, [F] ruling 37(f)): adaptive_channels.cpp keeps
+  //      its own copy of the ruling 30(c) condition, so it gets its own case. The unfloored run
+  //      above drops about 1522 Pa (ports 1178 Pa); a 1000 Pa inlet puts the 500 Pa floor (half the
+  //      inlet) inside the channel: the result stays ok, the channel stops at the floor, keeps
+  //      CHANNEL_MARCH_PRESSURE_FLOOR and carries no split. channelsEngineVersion is still stamped:
+  //      the floor removes the split, not the single-phase closure.
+  check(asp.channels && asp.channels->channels.size() == 1 &&
+            asp.channels->channels[0].dP > 1000.0,
+        "adaptive sp: the unfloored drop exceeds the floored case's 1000 Pa inlet");
+  cryo::PlateSimInput flooredAdaptiveInput = adaptiveChannelInput(cryo::ChannelPhase::SinglePhase);
+  flooredAdaptiveInput.channels->inletPressure = 1000;
+  const cryo::PlateSimResult aspFloored =
+      cryo::plate::simulatePlate(flooredAdaptiveInput, std::nullopt, nullptr, {}, liquid);
+  check(aspFloored.ok && aspFloored.adaptive != nullptr, "adaptive sp floored: ok");
+  check(hasWarning(aspFloored, "CHANNEL_MARCH_PRESSURE_FLOOR"),
+        "adaptive sp floored: CHANNEL_MARCH_PRESSURE_FLOOR is raised");
+  checkSplitAbsent(aspFloored, "adaptive sp floored");
+  if (aspFloored.channels) {
+    for (const cryo::ChannelResult& c : aspFloored.channels->channels) {
+      std::printf("adaptive sp floored ch%d: dP %.9g Pa, no dPParts\n", c.id, c.dP);
+      check(c.phase.has_value() && *c.phase == cryo::ChannelPhase::SinglePhase && c.dP == 500.0,
+            "adaptive sp floored: a single-phase channel stopped at the floor, half the inlet");
+    }
+  }
+  check(aspFloored.provenance.has_value() &&
+            aspFloored.provenance->channelsEngineVersion == std::string(cryo::E7_SP_ENGINE_VERSION),
+        "adaptive sp floored: channelsEngineVersion is still stamped");
 
   // (4) Adaptive two-phase and supercritical: no split, no channelsEngineVersion, and the channel
   //     dump keys are exactly the pre-2D set (absent ⇒ byte-identical).
