@@ -256,11 +256,11 @@ void rowsAndBaseline() {
         "baseline: no ΔP when the baseline has no dP (2E.1's same-key rule)");
   check(rb && cell(rb->all, "totalPower") && cell(rb->all, "totalPower")->sign == RunDeltaSign::Zero,
         "baseline: the tooltip list carries every shared metric's delta");
-  check(v.baselineNote == "\xCE\x94 is against the pinned run Run 1.",
+  check(v.baselineNote == "\xCE\x94 is against the pinned run: Run 1.",
         "baseline: the note names the pinned run as its row does (\"Run 1\", not its id)");
   h.baselineId = "b";
   check(runHistoryView(h, RunKind::Plate, allCurrent(), "", {}).baselineNote ==
-            "\xCE\x94 is against the pinned run 250 W.",
+            "\xCE\x94 is against the pinned run: 250 W.",
         "baseline: a labelled pinned run is named by its label");
   h.baselineId = "a";
 
@@ -334,7 +334,7 @@ void sweepGroups() {
   // shows it, never by its internal id.
   h.baselineId = "s2";
   v = runHistoryView(h, RunKind::Plate, allCurrent(), "", {});
-  check(v.baselineNote == "\xCE\x94 is against the pinned run " +
+  check(v.baselineNote == "\xCE\x94 is against the pinned run: " +
                               runSweepValueText("heatLoad", 300.0) + " of sweep 2.",
         "sweep: a pinned point's note names its value and group, not its id");
 }

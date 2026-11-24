@@ -267,7 +267,7 @@ RunHistoryView runHistoryView(const cryo::app::RunHistory& history, RunKind kind
   }
 
   if (sameKindBaseline != nullptr)
-    view.baselineNote = "\xCE\x94 is against the pinned run " +
+    view.baselineNote = "\xCE\x94 is against the pinned run: " +
                         (baselineLabel.empty() ? sameKindBaseline->id : baselineLabel) + ".";
 
   view.title = "Run history (" + std::to_string(count) + ")";
