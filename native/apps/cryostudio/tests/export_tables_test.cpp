@@ -10,19 +10,28 @@
 // pinned on one result holding a two-phase channel of 3 bins and a supercritical channel of 5
 // bins: 8 data rows, quality on the 3 two-phase rows only (the sensible-phase rule is per channel,
 // [F] ruling 18, shared with the Plate results panel through ui::isSensibleChannel).
+//
+// E17 1C.5 adds the File > Export view-model block (ui/export_menu_model): order and labels, the
+// enable rules and tooltips (nothing published, failed runs, ok results, stale results, the
+// transient facts), the stamps of a cycle, a plain plate result and a loop station against the
+// 1C.3 sources computed directly, the owner test that tells a loop station from a plain result,
+// and the default file names. The checks run on a default-constructed AppState.
 // ============================================================================================
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/plate_loop.hpp"
 #include "cryo/types.hpp"
 #include "export_stamp.hpp"
 #include "export_tables.hpp"
+#include "ui/export_menu_model.hpp"
 #include "ui/platelab/results_panel_model.hpp"
 
 namespace {
@@ -142,6 +151,377 @@ cryo::SystemResult twoLoopResult() {
   r.loops = {low, high};
   r.warnings = {{"HIGH_DISCHARGE_TEMP", cryo::WarningSeverity::Warning, "hot, very hot"}};
   return r;
+}
+
+// ---- E17 1C.5: the File > Export view-model ----------------------------------------------------
+
+using cryostudio::ui::ExportMenuEntry;
+using cryostudio::ui::ExportMenuItem;
+using cryostudio::ui::ExportTransientFacts;
+
+/// An ok plate result whose stamp fields (engine version, mesh) tell results apart.
+cryo::PlateSimResult stampedPlate(const char* engineVersion, int nx) {
+  cryo::PlateSimResult r;
+  r.ok = true;
+  r.grid.nx = nx;
+  r.grid.ny = 2;
+  r.grid.nz = 1;
+  r.grid.dx = 0.001;
+  r.solid.assign(static_cast<std::size_t>(nx) * 2, 1);
+  cryo::ResultProvenance p;
+  p.engineVersion = engineVersion;
+  r.provenance = p;
+  return r;
+}
+
+/// Two branches of two stations: flat indices 0,1 are b1/b1s1,b1/b1s2 and 2,3 are b2/b2s1,b2/b2s2.
+/// Every station has its own grid width, so a wrong station shows in the mesh descriptor.
+std::shared_ptr<const cryo::PlateLoopResult> twoBranchLoop(bool ok) {
+  auto loop = std::make_shared<cryo::PlateLoopResult>();
+  loop->ok = ok;
+  loop->engineVersion = "loop-engine-test";
+  int nx = 3;
+  for (int b = 1; b <= 2; ++b) {
+    cryo::PlateLoopBranchResult branch;
+    branch.id = "b" + std::to_string(b);
+    for (int st = 1; st <= 2; ++st) {
+      cryo::PlateLoopStationResult station;
+      station.id = branch.id + "s" + std::to_string(st);
+      station.plate = stampedPlate("station-engine-test", nx++);
+      branch.stations.push_back(std::move(station));
+    }
+    loop->branches.push_back(std::move(branch));
+  }
+  return loop;
+}
+
+const ExportMenuEntry* entryFor(const std::vector<ExportMenuEntry>& entries, ExportMenuItem item) {
+  for (const ExportMenuEntry& e : entries)
+    if (e.item == item) return &e;
+  return nullptr;
+}
+
+bool enabledOf(const std::vector<ExportMenuEntry>& entries, ExportMenuItem item) {
+  const ExportMenuEntry* e = entryFor(entries, item);
+  return e != nullptr && e->enabled;
+}
+
+std::string tooltipOf(const std::vector<ExportMenuEntry>& entries, ExportMenuItem item) {
+  const ExportMenuEntry* e = entryFor(entries, item);
+  return e != nullptr ? e->tooltip : std::string("<missing entry>");
+}
+
+constexpr ExportMenuItem kCycleItems[] = {ExportMenuItem::CycleStatePoints, ExportMenuItem::CycleSummary};
+constexpr ExportMenuItem kPlateItems[] = {ExportMenuItem::PlateSummary, ExportMenuItem::PlateChannelMarch,
+                                          ExportMenuItem::PlateSources, ExportMenuItem::TemperatureField};
+
+void checkItems(const std::vector<ExportMenuEntry>& entries, const ExportMenuItem* items,
+                std::size_t count, bool enabled, const std::string& what) {
+  for (std::size_t i = 0; i < count; ++i) {
+    const ExportMenuEntry* e = entryFor(entries, items[i]);
+    check(e != nullptr && e->enabled == enabled && (enabled ? e->tooltip.empty() : !e->tooltip.empty()),
+          what + ": " + (e ? e->label : std::string("<missing>")) +
+              (enabled ? " is enabled with no tooltip" : " is disabled with a tooltip"));
+  }
+}
+
+void viewModelChecks() {
+  using cryostudio::ui::exportDefaultFileName;
+  using cryostudio::ui::exportMenuEntries;
+  using cryostudio::ui::exportStampFor;
+  const ExportTransientFacts noTransient{};
+  const std::string utc = "2026-11-24T10:20:30Z";
+
+  // ---- order and labels ----
+  {
+    cryo::app::AppState app;
+    const std::vector<ExportMenuEntry> e = exportMenuEntries(app, noTransient);
+    const char* labels[] = {"Cycle state points (CSV)",
+                            "Cycle summary (CSV)",
+                            "Plate summary (CSV)",
+                            "Coolant channel march (CSV)",
+                            "Per-source results (CSV)",
+                            "Temperature field for ParaView (VTK)",
+                            "Transient march (CSV)"};
+    const ExportMenuItem order[] = {ExportMenuItem::CycleStatePoints, ExportMenuItem::CycleSummary,
+                                    ExportMenuItem::PlateSummary,     ExportMenuItem::PlateChannelMarch,
+                                    ExportMenuItem::PlateSources,     ExportMenuItem::TemperatureField,
+                                    ExportMenuItem::TransientMarch};
+    check(e.size() == 7, "menu: seven entries");
+    for (std::size_t i = 0; i < e.size() && i < 7; ++i) {
+      check(e[i].item == order[i], "menu: item order at " + std::to_string(i));
+      check(e[i].label == labels[i], "menu: label at " + std::to_string(i) + ": " + e[i].label);
+    }
+    // A separator after the two cycle items and one before the transient item, none elsewhere.
+    for (std::size_t i = 0; i < e.size(); ++i)
+      check(e[i].separatorBefore == (i == 2 || i == 6), "menu: separator flag at " + std::to_string(i));
+  }
+
+  // ---- nothing published ----
+  {
+    cryo::app::AppState app;
+    const std::vector<ExportMenuEntry> e = exportMenuEntries(app, noTransient);
+    for (const ExportMenuEntry& entry : e)
+      check(!entry.enabled && !entry.tooltip.empty(), "nothing: disabled with a reason: " + entry.label);
+    check(tooltipOf(e, ExportMenuItem::CycleSummary) == "No cycle result yet. Run the cycle first.",
+          "nothing: cycle tooltip: " + tooltipOf(e, ExportMenuItem::CycleSummary));
+    check(tooltipOf(e, ExportMenuItem::PlateSummary) ==
+              "No plate result yet. Run the plate simulation first.",
+          "nothing: plate tooltip: " + tooltipOf(e, ExportMenuItem::PlateSummary));
+    check(tooltipOf(e, ExportMenuItem::TransientMarch) ==
+              "No transient march yet. Run a transient march first.",
+          "nothing: transient tooltip: " + tooltipOf(e, ExportMenuItem::TransientMarch));
+  }
+
+  // ---- an ok cycle result only, then a failed one, then a stale one ----
+  {
+    cryo::app::AppState app;
+    auto cycle = std::make_shared<cryo::SystemResult>(twoLoopResult());
+    app.cycleResult = cycle;
+    std::vector<ExportMenuEntry> e = exportMenuEntries(app, noTransient);
+    checkItems(e, kCycleItems, 2, true, "cycle ok");
+    checkItems(e, kPlateItems, 4, false, "cycle ok, plate");
+    check(!enabledOf(e, ExportMenuItem::TransientMarch), "cycle ok: transient stays disabled");
+
+    cryo::SystemResult failed = twoLoopResult();
+    failed.ok = false;
+    app.cycleResult = std::make_shared<cryo::SystemResult>(failed);
+    e = exportMenuEntries(app, noTransient);
+    checkItems(e, kCycleItems, 2, false, "cycle failed");
+    check(tooltipOf(e, ExportMenuItem::CycleStatePoints) ==
+              "The last cycle run failed, so there is no result to export. Fix the reported problem and "
+              "run the cycle again.",
+          "cycle failed: tooltip: " + tooltipOf(e, ExportMenuItem::CycleStatePoints));
+
+    // Stale (D-E17-8): still enabled, and the stamp says inputs_current false.
+    app.cycleResult = cycle;
+    app.cycleStale = false;
+    const cryostudio::ExportStamp current =
+        exportStampFor(app, ExportMenuItem::CycleSummary, std::string("fnv1a64:0123456789abcdef"), utc);
+    check(current.inputsCurrent, "cycle: a current result stamps inputs_current true");
+    app.cycleStale = true;
+    e = exportMenuEntries(app, noTransient);
+    checkItems(e, kCycleItems, 2, true, "cycle stale");
+    check(!exportStampFor(app, ExportMenuItem::CycleStatePoints, std::nullopt, utc).inputsCurrent,
+          "cycle: a stale result stamps inputs_current false");
+  }
+
+  // ---- the cycle stamp, field by field ----
+  {
+    cryo::app::AppState app;
+    auto cycle = std::make_shared<cryo::SystemResult>(twoLoopResult());
+    app.cycleResult = cycle;
+    const cryostudio::ExportStamp id = cryostudio::buildIdentityStamp();
+    for (ExportMenuItem item : kCycleItems) {
+      const cryostudio::ExportStamp st =
+          exportStampFor(app, item, std::string("fnv1a64:00000000000000aa"), utc);
+      check(st.appVersion == id.appVersion && st.commit == id.commit, "cycle stamp: identity from the build");
+      check(st.engineVersion == cryostudio::engineStamp(*cycle), "cycle stamp: engine version");
+      check(st.inputHash == "fnv1a64:00000000000000aa", "cycle stamp: the hash argument");
+      check(st.inputsCurrent == (cycle->ok && !app.cycleStale), "cycle stamp: inputs_current");
+      check(st.mesh == cryostudio::kStampMeshNone, "cycle stamp: mesh is none");
+      check(!st.station.has_value(), "cycle stamp: no station");
+      check(st.exportedUtc == utc, "cycle stamp: exported_utc is the argument");
+    }
+    check(exportStampFor(app, ExportMenuItem::CycleSummary, std::nullopt, utc).inputHash ==
+              cryostudio::kStampUnavailable,
+          "cycle stamp: a missing ledger entry writes unavailable");
+  }
+
+  // ---- a plain plate result: ok, failed, stale, stamp ----
+  {
+    cryo::app::AppState app;
+    const std::string hash = "fnv1a64:1111111111111111";
+    auto plate = std::make_shared<cryo::PlateSimResult>(stampedPlate("plate-engine-test", 5));
+    app.plate.result = plate;
+    app.plate.resultInputRevision = app.plateInputRevision;
+    std::vector<ExportMenuEntry> e = exportMenuEntries(app, noTransient);
+    checkItems(e, kPlateItems, 4, true, "plate ok");
+    checkItems(e, kCycleItems, 2, false, "plate ok, cycle");
+    for (ExportMenuItem item : kPlateItems) {
+      const cryostudio::ExportStamp st = exportStampFor(app, item, hash, utc);
+      check(st.engineVersion == cryostudio::engineStamp(*plate), "plate stamp: engine version");
+      check(st.inputHash == hash, "plate stamp: the hash argument");
+      check(st.inputsCurrent == app.plateResultCurrent() && st.inputsCurrent, "plate stamp: current");
+      check(st.mesh == cryostudio::meshDescriptor(*plate), "plate stamp: mesh descriptor");
+      check(!st.station.has_value(), "plate stamp: a plain result has no station");
+    }
+    check(exportStampFor(app, ExportMenuItem::PlateSummary, std::nullopt, utc).inputHash ==
+              cryostudio::kStampUnavailable,
+          "plate stamp: a missing ledger entry writes unavailable");
+
+    // Stale: the items stay enabled; the stamp says false.
+    app.markPlateInputChanged();
+    e = exportMenuEntries(app, noTransient);
+    checkItems(e, kPlateItems, 4, true, "plate stale");
+    for (ExportMenuItem item : kPlateItems)
+      check(!exportStampFor(app, item, hash, utc).inputsCurrent &&
+                exportStampFor(app, item, hash, utc).inputsCurrent == app.plateResultCurrent(),
+            "plate stale: inputs_current false");
+
+    // Failed run: disabled with the failed-run reason.
+    cryo::PlateSimResult failed = *plate;
+    failed.ok = false;
+    app.plate.result = std::make_shared<cryo::PlateSimResult>(failed);
+    e = exportMenuEntries(app, noTransient);
+    checkItems(e, kPlateItems, 4, false, "plate failed");
+    check(tooltipOf(e, ExportMenuItem::TemperatureField) ==
+              "The last plate run failed, so there is no result to export. Fix the reported problem and "
+              "run the plate simulation again.",
+          "plate failed: tooltip: " + tooltipOf(e, ExportMenuItem::TemperatureField));
+  }
+
+  // ---- a loop station: stamp from the second branch, stale, a failed loop ----
+  {
+    cryo::app::AppState app;
+    const std::string hash = "fnv1a64:2222222222222222";
+    auto loop = twoBranchLoop(true);
+    app.plate.loopResult = loop;
+    app.plate.loopResultInputRevision = app.plateInputRevision;
+    app.selectLoopStation(2);  // flat index 2 is the first station of the SECOND branch
+    check(app.plate.result && app.plate.loopStationSelected == 2, "loop: station 2 selected");
+    std::vector<ExportMenuEntry> e = exportMenuEntries(app, noTransient);
+    checkItems(e, kPlateItems, 4, true, "loop ok");
+    for (const int flat : {2, 3, 0}) {
+      app.selectLoopStation(flat);
+      const char* names[] = {"b1/b1s1", "b1/b1s2", "b2/b2s1", "b2/b2s2"};
+      for (ExportMenuItem item : kPlateItems) {
+        const cryostudio::ExportStamp st = exportStampFor(app, item, hash, utc);
+        check(st.station == std::optional<std::string>(names[flat]),
+              "loop stamp: station name for flat index " + std::to_string(flat) + ": " +
+                  st.station.value_or("<none>"));
+        check(st.engineVersion == cryostudio::engineStamp(*app.plate.loopResult, *app.plate.result) &&
+                  st.engineVersion == "plate-loop=loop-engine-test;station-engine-test",
+              "loop stamp: engine version: " + st.engineVersion);
+        check(st.inputsCurrent == app.plateLoopResultCurrent() && st.inputsCurrent,
+              "loop stamp: inputs_current is plateLoopResultCurrent()");
+        check(st.mesh == cryostudio::meshDescriptor(loop->branches[static_cast<std::size_t>(flat / 2)]
+                                                        .stations[static_cast<std::size_t>(flat % 2)]
+                                                        .plate),
+              "loop stamp: the mesh of the selected station");
+        check(st.inputHash == hash, "loop stamp: the hash argument");
+      }
+    }
+    app.selectLoopStation(3);
+    // Stale: the loop's revision rule.
+    app.markPlateInputChanged();
+    e = exportMenuEntries(app, noTransient);
+    checkItems(e, kPlateItems, 4, true, "loop stale");
+    check(!exportStampFor(app, ExportMenuItem::PlateSummary, hash, utc).inputsCurrent &&
+              !app.plateLoopResultCurrent(),
+          "loop stale: inputs_current false");
+
+    // A station index the loop result does not hold: disabled, and no station in the stamp.
+    app.plate.loopStationSelected = 9;
+    e = exportMenuEntries(app, noTransient);
+    checkItems(e, kPlateItems, 4, false, "loop station missing");
+    check(tooltipOf(e, ExportMenuItem::PlateSources) ==
+              "The selected loop station is not in the loop result. Select another station or run the "
+              "loop again.",
+          "loop station missing: tooltip: " + tooltipOf(e, ExportMenuItem::PlateSources));
+
+    // A failed loop run: plate.result is empty and loopResult is an error-shaped result.
+    cryo::app::AppState failedApp;
+    auto failedLoop = std::make_shared<cryo::PlateLoopResult>();
+    failedLoop->ok = false;
+    failedLoop->error = "no";
+    failedApp.plate.loopResult = failedLoop;
+    e = exportMenuEntries(failedApp, noTransient);
+    checkItems(e, kPlateItems, 4, false, "loop failed");
+    check(tooltipOf(e, ExportMenuItem::PlateSummary) ==
+              "The last plate loop run failed, so there is no result to export. Fix the reported problem "
+              "and run the loop again.",
+          "loop failed: tooltip: " + tooltipOf(e, ExportMenuItem::PlateSummary));
+    // A loop whose ok flag is false but whose station is aliased: also refused (as the CLI does).
+    auto badLoop = std::const_pointer_cast<const cryo::PlateLoopResult>(twoBranchLoop(false));
+    cryo::app::AppState badApp;
+    badApp.plate.loopResult = badLoop;
+    badApp.selectLoopStation(0);
+    e = exportMenuEntries(badApp, noTransient);
+    checkItems(e, kPlateItems, 4, false, "loop not ok, station aliased");
+  }
+
+  // ---- owner equivalence: "loopResult is set" is not "plate.result is a loop station" ----
+  {
+    cryo::app::AppState app;
+    const std::string hash = "fnv1a64:3333333333333333";
+    app.plate.loopResult = twoBranchLoop(true);
+    app.plate.loopResultInputRevision = app.plateInputRevision;
+    auto plain = std::make_shared<cryo::PlateSimResult>(stampedPlate("plate-engine-test", 7));
+    app.plate.result = plain;  // a separate result: setPlateMesh and the imports leave loopResult set
+    app.plate.resultInputRevision = app.plateInputRevision;
+    check(app.plate.result.get() != nullptr && app.plate.loopResult != nullptr,
+          "owner: both results are set");
+    const cryostudio::ExportStamp st = exportStampFor(app, ExportMenuItem::PlateSummary, hash, utc);
+    check(!st.station.has_value(), "owner: a separate plate.result is stamped without a station");
+    check(st.engineVersion == cryostudio::engineStamp(*plain),
+          "owner: a separate plate.result uses the plain engine stamp: " + st.engineVersion);
+    check(st.inputsCurrent == app.plateResultCurrent(), "owner: inputs_current is plateResultCurrent()");
+    check(st.mesh == cryostudio::meshDescriptor(*plain), "owner: the plain result's mesh");
+    // And a failed loop result beside a good separate plain result does not disable the items.
+    cryo::app::AppState app2;
+    auto failedLoop = std::make_shared<cryo::PlateLoopResult>();
+    failedLoop->ok = false;
+    app2.plate.loopResult = failedLoop;
+    app2.plate.result = plain;
+    app2.plate.resultInputRevision = app2.plateInputRevision;
+    checkItems(exportMenuEntries(app2, noTransient), kPlateItems, 4, true,
+               "owner: a stale failed loop beside a plain ok result");
+  }
+
+  // ---- the transient item ----
+  {
+    cryo::app::AppState app;
+    ExportTransientFacts t;
+    std::vector<ExportMenuEntry> e = exportMenuEntries(app, t);
+    check(!enabledOf(e, ExportMenuItem::TransientMarch) &&
+              tooltipOf(e, ExportMenuItem::TransientMarch) ==
+                  "No transient march yet. Run a transient march first.",
+          "transient: no result");
+    t.haveResult = true;
+    t.resultOk = false;
+    t.hasSamples = true;
+    e = exportMenuEntries(app, t);
+    check(!enabledOf(e, ExportMenuItem::TransientMarch) &&
+              tooltipOf(e, ExportMenuItem::TransientMarch) ==
+                  "The last transient march failed, so there is no result to export. Fix the reported "
+                  "problem and run the march again.",
+          "transient: failed march");
+    t.resultOk = true;
+    t.hasSamples = false;
+    e = exportMenuEntries(app, t);
+    check(!enabledOf(e, ExportMenuItem::TransientMarch) &&
+              tooltipOf(e, ExportMenuItem::TransientMarch) ==
+                  "The transient march has no samples to export. Run the march again.",
+          "transient: ok with an empty time axis");
+    t.hasSamples = true;
+    e = exportMenuEntries(app, t);
+    check(enabledOf(e, ExportMenuItem::TransientMarch) &&
+              tooltipOf(e, ExportMenuItem::TransientMarch).empty(),
+          "transient: ok with samples is enabled with no tooltip");
+    checkItems(e, kCycleItems, 2, false, "transient only, cycle");
+    checkItems(e, kPlateItems, 4, false, "transient only, plate");
+  }
+
+  // ---- default file names ----
+  {
+    const std::string d = "2026-11-24";
+    check(exportDefaultFileName(ExportMenuItem::CycleStatePoints, d) == "cycle-state-points-2026-11-24.csv",
+          "name: cycle state points");
+    check(exportDefaultFileName(ExportMenuItem::CycleSummary, d) == "cycle-summary-2026-11-24.csv",
+          "name: cycle summary");
+    check(exportDefaultFileName(ExportMenuItem::PlateSummary, d) == "plate-summary-2026-11-24.csv",
+          "name: plate summary");
+    check(exportDefaultFileName(ExportMenuItem::PlateChannelMarch, d) ==
+              "plate-channel-march-2026-11-24.csv",
+          "name: coolant channel march");
+    check(exportDefaultFileName(ExportMenuItem::PlateSources, d) == "plate-sources-2026-11-24.csv",
+          "name: per-source results");
+    check(exportDefaultFileName(ExportMenuItem::TemperatureField, d) == "temperature-field-2026-11-24.vtk",
+          "name: temperature field");
+    check(exportDefaultFileName(ExportMenuItem::TransientMarch, d) == "transient-march-2026-11-24.csv",
+          "name: transient march");
+  }
 }
 
 }  // namespace
@@ -499,6 +879,8 @@ int main() {
     none.channels.reset();
     check(body(cryostudio::plateChannelMarchCsv(none, stamp)).size() == 1, "march: no channels, header only");
   }
+
+  viewModelChecks();
 
   if (failures != 0) {
     std::fprintf(stderr, "export_tables_test: %d failure(s)\n", failures);
