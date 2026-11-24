@@ -70,7 +70,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.5 | ε · SweepRunner (2E-b) | [O] | MERGED (PR #122) | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
 | 2E.6 | ε · Sweep window | [O] | MERGED (PR #145) | 2026-11-24 (Linux, code `466fcb5`, `1118224`): Simulate > Sweep… after "Transient load…"; `ui/sweep_panel.{hpp,cpp}` (drawing only) over the pure `ui/sweep_panel_model.{hpp,cpp}` (form units and validity, applicability through sweep_runner's refusals, Run's void-check text, status and ruling-36 Cancel wording, table, plot, screen-unit CSV with 1C's stamp); ruling 38 (a) to (g) as their own commit; new ctests `cryostudio::sweep_panel_model` and `cryostudio::sweep_cli`; review round 1 fix `8384d56` (CSV backend per point); native gate 269/269 and wincross pass. Nothing on screen was exercised (test 10 is the owner's). |
 | 2E.7 | ε · Headless sweep and docs | [O] | MERGED (PR #129) | 2026-11-24 (Linux, `42c4701`): `--sweep FIELD,FROM,TO,N`, `--sweep-node`, `--dump-sweep-csv` (`sweep_cli.{hpp,cpp}`, strict parsing in `cli_options`, `HeadlessCommand::Sweep` before PlateE2e and Cycle) drive the window's `WindowAsyncController` sweep against a live `SolverThread` and write one SI `run_records` CSV through `runRecordsCsv`. Tests 8 and 9 pass in `cryostudio::sweep_plate_e0` and `cryostudio::sweep_cycle_demo1` (`sweep_e2e.cmake`): CSV byte-identical across two runs and 1 / 4 threads, every row equal at `%.17g` and by input hash to a plain run of the hand-edited design, failure, refusal and option arms, no sidecar; 6 negative controls fail them. Native battery 262/262 and wincross PASSED on `42c4701`. See the evidence log. |
-| 2E.8 | ε · Fingerprint covers every run input ([F] ruling 44) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.8 | ε · Fingerprint covers every run input ([F] ruling 44) | [O] | IN REVIEW | 2026-11-24 (Linux, code `4546a69`): `submissionFingerprint` writes `solveFor` (plate) and `stationSolveFor` (loop) into the envelope only when set, so states without solve-for keep their hashes (three plate fixtures, demo1's cycle and a one-station loop pinned to pre-2E.8 values; the reviewer's probe reads the same forward hash `60638bf0e4ce8d83` and now three different ones); enabling solve-for, its source and its limit each move `currentPlateFingerprint`, off returns the first value, a forward history row reads stale while solve-for is on, and a solve-for export reads `inputs_current=false` after its limit, source or on/off changes; field table of `PlateSimInput`, `SystemSpec` and the envelope in the evidence (no further gap); `cancelPlateEdit` advances the revision explicitly; one ambient attach, `compileGraphForRun`; N3 open for the owner. Native gate 273/273, wincross PASSED. `app_state.cpp` changed: the web gate is for the [F] session on the merged tree. |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | MERGED (PR #130) | 2026-11-24 (Linux, `e350ca1`): pure `secondaryLoopIssues(ui, SecondaryLoopContext)` in `plate_loop_config` returns section-tagged issues (Chiller, Pump, Lines) in the gate's order with every existing string byte for byte, plus the parser's line invariants; `AppState::secondaryLoopIssues()` builds the fromCycle context and `loopRunBlocker` returns the first issue; `kCoolantFreezeMarginK` in `coolant_table.hpp`, read by `secondary_loop.cpp`, message unchanged. Test 1 passes in `app::app_state` (16 rows on a meshed uniform-h plate, each invariant row dropped by save and reload, every other row's `lines` kept) and `app::secondary_loop_config` (pure rows per section); a negative control fails both. Test 10 regex 20/20; the six loop fixtures and the curve heat arm re-dump to the SHAs 2D.6 recorded, 1 = 4 threads. Native battery 260/260; wincross PASSED. `app_state.hpp` row in E18-F1. Review fix (`c50a046`): non-finite pump and sink numbers are Pump and Chiller issues after the gate's checks, with pure and save-and-reload rows; SHAs re-dumped equal; native 260/260, wincross PASSED on `c50a046`. See the evidence log. |
 | 2F.2 | ζ · Panel model | [O] | MERGED (PR #137) | 2026-11-24 (Linux, `359a6ac`, review fixes `c273c4a`): `loop_panel_model` gains the pure `enableChillerLoop`/`disableChillerLoop` transitions (caller-owned sink stash), `loopCoolantOptions()` with an explicit spec on every row, `loopCoolantLabel` (legacy inlet name), the four section views, the Apply button view, every string, and setters that are user mutators (one mark, one write, one revision; a value the reload would drop is refused). Tests 2, 5, 6 and the setters' one-undo-step rule pass in `cryostudio::loop_panel_model`; test 3 toggle cases in `app::app_state`. Native 263/263; wincross PASSED. No [F] header changed. See the evidence log. |
 | 2F.3 | ζ · Authoring renderer | [O] | MERGED (PR #140) | 2026-11-24 (Linux, `bcf0589`): `loop_panel.cpp` draws the chiller toggle and the Fluid, Pump, Lines and Chiller sections (one function each), hides the refrigerant inlet fields, relabels the pressure and prints the notes, all from `presentLoopChillerCard`; new model pieces `resolveLoopFieldBlur`, `loopPumpKindAt`/`loopSinkKindAt`, `recordLoopCommit`/`visibleLoopCardMessage`; `PlateLabUiState` gains `chillerSinkStash` and `loopCardMessage`; ctest case `rendererSupport` (blur-commit = one undo step, unchanged/refused = none); native 266/266 and wincross pass; nothing seen on screen (test 12 is the owner's) |
@@ -7561,3 +7561,147 @@ the owner's, on Windows. The headless values are Linux aarch64 values (E18 [F] r
 - Web gate not run: the merge changed no file under `src/`, `validation/` or `scripts/`, no package file, and none of the native files the web tests read (E17 ruling 43).
 
 No file conflicted. The phase-2 adversarial review under E18-F1 ran on the tree before this merge (`11496fa`); ruling 44 holds its findings and the three steps that answer them (2D.8, 2E.8, 2A.7).
+
+### 2E.8 — 2026-11-24
+
+Branch `agent/e18/2e.8-fingerprint-run-inputs` from `agent/e17-e18-integration` at `1c6f11a`.
+Code commit `4546a69`; this entry is the docs-only commit after it. Linux aarch64, GCC 13.3,
+preset `dev-linux-gcc`. No [F]-owned header changed (`compile.hpp` is tier [O] by its banner).
+
+**F1, the solve-for designation (blocking).** `submissionFingerprint` (field and request
+overloads) adds `envelope["solveFor"] = {label, maxJunctionTemp}` when `input.solveFor` is set;
+the loop overload adds `envelope["stationSolveFor"]`, one `{station, solveFor}` per station whose
+input carries one, in branch then station order. Absent keys leave the sorted dump unchanged, so a
+state without solve-for hashes to its pre-2E.8 bytes. Why the envelope and not
+`canonicalPlateInputJson`: that dump has other readers whose output would change. `--check-input-vs-lower`
+(`plate_e2e_cli.cpp`) compares the app input with the lowered design input, and a design file
+never carries solve-for, so the dump would report a mismatch whenever solve-for is on;
+`--dump-plate-json` writes the dump of the solved input (with solve-for under `--plate-coupled`);
+the design-lower tests, `plate_cli_json_test`, `export_stamp_test`, `sweep_runner_test`,
+`window_async_controller_test` and `e16_benchmark` compare or print it. The envelope changes the
+hash only. The loop is included because the loop solve reads a station's solve-for too (it refuses
+the station with `LOOP_STATION_UNSUPPORTED`); loop exports keep the revision rule, so this only
+makes the loop's `input_hash` name the input. `docs/specs/drafts/docs/export-formats.md` lists
+the two keys and says `inputs_current` covers the solve-for designation.
+
+Tests (`cryostudio::run_fingerprint`, new blocks):
+- `pinnedFingerprintsWithoutSolveFor`: E0 `fnv1a64:dd6c7aaf95a8d61b`, E1
+  `fnv1a64:c5a347c6a8e349ab`, flooded `fnv1a64:cb88fc52347d5595`, demo1 cycle
+  `fnv1a64:a612d24e0a612af5`, a one-station E0 loop `fnv1a64:5158a79f0bd0559c`, each read from
+  the test built on the unchanged tree before the change. Linux-minted: listed for a confirming
+  run on Windows.
+- `solveForEntersThePlateHash` (E0 with a second labelled source): enabling solve-for, moving the
+  source to the other die and changing the limit from 358.15 K to 368.15 K each change the hash
+  and give three different values; the limit back gives the 85 C hash; enabled with no source
+  hashes as forward (Run does a forward solve); off returns the first value, through the cache
+  too. A forward run admitted and published through `WindowAsyncController`, recorded with
+  `recordFromPlate`, reads `stale: inputs changed` while solve-for is on (with and without the
+  cache) and `current` after it is turned off. A solve-for run is admitted with `solveFor` in its
+  input and its ledger fingerprint equals the current hash. A station's solve-for and its limit
+  change the loop hash.
+- Run on the unchanged tree first, the new blocks failed exactly where F1 says: `run_fingerprint:
+  128 checks, 7 failures` (pins of the cycle and loop still placeholders, and the five solve-for
+  checks).
+
+Test (`cryostudio::export_tables`, `fingerprintRuleChecks`): sample plate, two labelled dies,
+solve-for on at 85 C, a solve-for `plate.result`: every plate item stamps `inputs_current` true;
+after the limit goes to 95 C every plate item stamps false; after the source changes and after
+solve-for is turned off, false; back at 85 C on the first die, true. With the envelope change
+stashed the block gives 6 failures; with it, `export_tables_test: ok`.
+
+Probe of the review, rebuilt against this branch's objects (scratch, not committed):
+```
+forward             : fnv1a64:60638bf0e4ce8d83 solveFor=0
+solve-for Tj=85 C   : fnv1a64:7eb97db74af83bbf solveFor=1
+solve-for Tj=95 C   : fnv1a64:0bf96f0e3884ac52
+inputs_current(solve-for@85 result, state forward) = 0
+inputs_current(solve-for@85 result, state Tj=95)   = 0
+```
+The forward hash is the reviewer's value from before the change.
+
+**The walk, field by field.** Plate envelope: raw mesh bytes, then the sorted dump of `kind`,
+`input` (`canonicalPlateInputJson(…, Omit)`), `coolantFluid`, `coupledCycleSpec`,
+`commandedChargeKg`, `solveFor`. Cycle envelope: `kind`, `spec` (`to_json(SystemSpec)`).
+
+| `PlateSimInput` field | Covered by |
+|---|---|
+| `mesh` (`TriangleMesh::positions`, its only field) | raw float32 bytes |
+| `sourceBodyComponents` (positions only) | raw bytes of each non-null slot; the dump writes one `{positions: []}` or `null` per slot, so the null pattern is hashed |
+| `voxelSize`, `hCoolant`, `Tcoolant`, `wettedMode` | `input` |
+| `discretization` (`version`, `mode`, `adaptive` with its five limits) | `input`, `to_json(DiscretizationSpec)` |
+| `material` (`name`, `k`, `density`, `cp`) | `input`, `to_json(PlateMaterial)` |
+| `floodLevel`, `floodVaporH`, `hAmbient`, `Tambient`, `maxIterations`, `tolerance` | `input` (`null` when absent) |
+| `flooded` (`refrigerant`, `pressure`, `chargeInverse` 3 fields, `jet`: `jets`, `nozzleDiameter`, `nozzleVelocity`, `volumetricFlow`, `fromCycle`, `circulationRatio`, `pitch`, `standoff`, `target` 4 fields, `chfMultiplier`) | `input`, hand-written block |
+| `load.sources[]` (`x`, `y`, `w`, `d`, `power`, `label`, `contactResistance`, `tec` 7 fields, `tim1R`, `tim2R`, `face`) | `input`, `to_json(HeatSourceRect)`, `to_json(TecStageSpec)` |
+| `channels` (`refrigerant`, `mdotTotal`, `inletPressure`, `inletEnthalpy`, `inletQuality`, `inlet`, `outlet` box or sphere, `correlation`, `maxOuterIterations`, `phase`, `inletTemperature`) | `input`, `to_json(ChannelFlowSpec)`, `to_json(PortRegion)` |
+| `bath` (`family`, `fluid`, `loop`, `pressure`, `bathTemp`, `poured` 2 fields, `seal`) | `input`, hand-written block |
+| `ihsBlock` (5 fields) | `input` |
+| `sourceBodies[]` (`id`, `x`, `y`, `w`, `d`, `h`, `power`, `material`, `regions[]` 8 fields each, `component`) | `input` |
+| `interfaces[]` (`a`, `b`, `resistance`, `timThicknessMm`, `timK`) | `input` |
+| `maxTotalCells`, `maxSolidCells` | `input`, when set |
+| `solveFor` (`label`, `maxJunctionTemp`) | envelope `solveFor`, when set (new in 2E.8; it was the gap) |
+| `warmStart` | not an input: runtime only, never set by `plateInput()` |
+
+| Other plate run inputs | Covered by |
+|---|---|
+| `coolantFluid` (`kind`, `name`, 11 optional numbers, `label`) | envelope, `coolantFluidSpecToOjson` writes every field |
+| `coupledCycleSpec` | envelope, `to_json(SystemSpec)` (table below) |
+| `commandedChargeKg` | envelope |
+| presentation provenance (`loadSources`, `channelsCorrelation`, `channelCycleContext`, `bathFluid`, `poolFromCycle`, jet flags) | not an input: `beginRunPlate` keeps it for the result card; the solve does not read it |
+| backend, threads, Adaptive execution | not inputs (runtime, CLAUDE.md) |
+
+| `SystemSpec` field | Covered by `to_json` |
+|---|---|
+| `kind`, `loops`, `cascadeHX` (`UA`), `ambient` (`T`, `relHumidity`) | yes |
+| `LoopSpec`: `id`, `refrigerant`, `compressor`, `condenser`, `evaporator`, `expansion`, `cascadeSubcooling`, `lines`, `volumes`, `refrigerantCharge`, `evapDP` | yes |
+| `CompressorParams`: `displacement`, `speed`, `etaVolumetric`, `etaVolSlope`, `etaIsentropic`, `heatLossFraction` | yes |
+| `CondenserParams`: `UA`, `mediumInletT`, `mediumFlowCapacity` (`"Infinity"` for an infinite capacity), `subcooling` | yes |
+| `EvaporatorSpec`: thermal (`UA`, `mediumInletT`, `mediumFlowCapacity`) or imposed load (`Q`, `flooded`), with a `mode` tag | yes |
+| `ExpansionSpec`: TXV (`superheat`) or cap tube (`diameter`, `length`, `lengthHX`), with a `kind` tag | yes |
+| `LoopLines` (4 optional `LineSpec`: `length`, `innerDiameter`, `bendCount`, `totalBendAngle`, `heatGain`, `segments[]` of 5 fields), `ComponentVolumes` (2) | yes |
+
+No further gap. Recorded, not examined: a non-finite double dumps as `null`, so two non-finite
+values of one field would hash equal; the loop spec's own fields (`inlet`, `secondary`, `split`,
+`e0Reference`) were outside this walk, as the loop keeps the revision rule.
+
+**N1, `cancelPlateEdit`.** It now calls `markPlateInputChanged()` before it records the plate
+revision in the history. Recorded: the review's premise was incomplete. `cancelPlateEdit`
+already called `applyLoadSources`, which advances `plateInputRevision`, so the new test
+`cancelPlateEditRefreshesTheCache` (begin, double `hCoolant`, mark, read the cache, cancel: the
+revision moved and the cache returns the restored hash) passed before the change too. The
+explicit call keeps the property when `applyLoadSources` changes.
+
+**N2, one ambient attach.** `compileGraphForRun(nodes, edges, ambient)` in `cryo/app/compile.hpp`
+is `compileGraph` plus the ambient attach. `AppState::cycleRunInputs` is that call over the
+state; `transientCycleSpec`, `beginRunPlateLoop`'s fromCycle sink (which used the cached
+`compiledGraphForLoop()` before; it now compiles once per Run) and `--plate-coupled` in
+`plate_e2e_cli.cpp` take their spec from `cycleRunInputs`; `patchCycleSpec` calls
+`compileGraphForRun` with the sweep base's ambient. What remains twice is the two-field copy of
+`AppState::ambient` into `AmbientConditions`, in `cycleRunInputs` and `cycleSweepBase`; a new
+attachment would change `compileGraphForRun`'s signature and so both callers. No result or
+fingerprint moved: the demo1 cycle and E0 loop pins hold, the new `oneAmbientAttach` block checks
+that the transient's cycle spec hashes as `cycleRunInputs`', and every existing test and golden
+passes.
+
+**N3, stays open for the owner.** After an undo back to a cycle result's exact inputs the
+Results banner says stale while the export and the history row say current. The banner is not
+changed here.
+
+**Files.** `submission_fingerprint.{hpp,cpp}`, `sweep_runner.{hpp,cpp}`, `plate_e2e_cli.cpp`,
+`tests/run_fingerprint_test.cpp`, `tests/export_tables_test.cpp`, `libs/app/src/app_state.cpp`,
+`libs/app/include/cryo/app/compile.hpp`, `libs/app/src/compile.cpp`,
+`docs/specs/drafts/docs/export-formats.md`. `app_state.cpp` is read by a web test, so the web gate
+runs on the merged tree in the [F] session; it was not run here.
+
+**Gates, on `4546a69`.**
+```
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native
+native build OK
+100% tests passed, 0 tests failed out of 273
+native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-144532.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6
+wincross compile check PASSED
+```
+
+Not verified: anything on Windows (the five pinned hashes are Linux-minted); the solve-for
+controls and the history panel in a window; the web gate.
