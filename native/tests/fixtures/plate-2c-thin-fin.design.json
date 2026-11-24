@@ -1,0 +1,47 @@
+{
+  "version": 5,
+  "app": "cryo-studio",
+  "nodes": [],
+  "edges": [],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {},
+    "routes": {}
+  },
+  "plate": {
+    "material": {
+      "name": "Copper",
+      "k": 390
+    },
+    "hCoolant": 5000,
+    "TcoolantMode": "manual",
+    "TcoolantManual": 253.15,
+    "wettedMode": "allExceptBase",
+    "voxelSize": 0.001,
+    "load": {
+      "sources": [
+        {
+          "x": 0.005,
+          "y": 0.005,
+          "w": 0.01,
+          "d": 0.01,
+          "power": 50,
+          "label": "die"
+        }
+      ]
+    },
+    "meshName": "plate-2c-thin-fin.stl",
+    "meshImport": {
+      "loadFace": "-z",
+      "center": false,
+      "hiddenBodies": []
+    },
+    "channels": {
+      "enabled": false,
+      "source": "manual"
+    }
+  }
+}

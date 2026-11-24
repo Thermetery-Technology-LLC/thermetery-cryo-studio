@@ -1098,6 +1098,20 @@ if(CRYO_BUILD_TESTS)
     LABELS "app"
     ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+  # E18 spec 2C acceptance test 9: the thin-fin design and STL through --import-stl and --run-plate,
+  # twice. The 0.4 mm fin at 1 mm voxels raises THIN_FEATURE_LOST (a Warning, so exit 0) naming the
+  # 0.2 mm recommendation, and the two canonical dumps are byte-identical (plate_e2e_thin.cmake).
+  # COOLPROP-free: the fixture solves E0 with wettedMode allExceptBase.
+  add_test(NAME "cryostudio::plate_e2e_thin"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-2c-thin-fin.design.json"
+                   "-DSTL=${CMAKE_SOURCE_DIR}/tests/fixtures/plate-2c-thin-fin.stl"
+                   "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_thin_1.json"
+                   "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_thin_2.json"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_thin.cmake")
+  set_tests_properties("cryostudio::plate_e2e_thin" PROPERTIES LABELS "app")
+
   add_test(NAME "cryostudio::component_authoring_input"
     COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-authoring.design.json"
       --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
