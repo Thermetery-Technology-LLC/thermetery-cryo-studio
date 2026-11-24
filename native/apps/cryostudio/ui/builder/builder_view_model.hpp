@@ -101,4 +101,13 @@ struct BuilderUiState {
 /// Inspector drafts. The graph and selected node live in AppState and therefore survive.
 void builderViewUnmounted(BuilderUiState& state);
 
+/// E17 1B.5: the Builder after an undo or redo restored the document. Unlike
+/// builderViewUnmounted this is not a remount: the pan and zoom (canvas.view), needFitView and
+/// canvasSizeScreen are kept, so a restore never moves the user's viewport. It clears the
+/// canvas gesture (drag kind, drag node and grab offset, wire, pointer, dragMoved), drops the
+/// Inspector drafts, and clears selectedEdgeId only when no edge in app.edges has that id. It
+/// reads the AppState and never writes it: a dangling node selection is cleared by
+/// restoreFromHistory.
+void builderEditRestored(BuilderUiState& state, const cryo::app::AppState& app);
+
 }  // namespace cryostudio::ui

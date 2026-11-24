@@ -105,4 +105,25 @@ void builderViewUnmounted(BuilderUiState& state) {
   inspectorUnmounted(state.inspector);
 }
 
+void builderEditRestored(BuilderUiState& state, const cryo::app::AppState& app) {
+  cryo::app::CanvasState& canvas = state.canvas;
+  canvas.drag = cryo::app::DragKind::None;
+  canvas.dragNodeId.clear();
+  canvas.dragGrabOffset = cryo::app::Vec2{};
+  canvas.wire.reset();
+  canvas.lastPointerScreen = cryo::app::Vec2{};
+  canvas.dragMoved = false;
+  if (canvas.selectedEdgeId) {
+    bool exists = false;
+    for (const cryo::app::PartEdge& edge : app.edges) {
+      if (edge.id == *canvas.selectedEdgeId) {
+        exists = true;
+        break;
+      }
+    }
+    if (!exists) canvas.selectedEdgeId.reset();
+  }
+  inspectorUnmounted(state.inspector);
+}
+
 }  // namespace cryostudio::ui

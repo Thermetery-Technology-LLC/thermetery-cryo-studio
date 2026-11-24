@@ -8,6 +8,7 @@
 
 #include "cryo/app/builder_layout.hpp"
 #include "cryo/app/condenser_thermal.hpp"
+#include "cryo/app/demos.hpp"
 #include "ui/builder/builder_palette_layout.hpp"
 #include "ui/builder/builder_view_model.hpp"
 
@@ -383,11 +384,79 @@ void evaporatorLoopReadbackRows() {
   }
 }
 
+// E17 1B.5 (spec 1B acceptance test 9): an undo or redo restore is not a remount. The viewport
+// survives, the gesture and the drafts go, and only a dangling edge selection is cleared.
+void builderEditRestoredKeepsView() {
+  using namespace cryo::app;
+  using namespace cryostudio::ui;
+
+  const DemoDesign* demo = findDemo("r290-chiller-1kw");
+  check(demo != nullptr, "the r290-chiller-1kw demo exists");
+  if (demo == nullptr) return;
+  AppState app;
+  app.setGraph(demo->nodes, demo->edges);
+  app.setSelectedNode(demo->nodes.front().id);
+  const std::uint64_t cycleRevision = app.cycleInputRevision;
+  const std::uint64_t plateRevision = app.plateInputRevision;
+  const bool cycleStale = app.cycleStale;
+  const std::optional<std::string> selectedNode = app.selectedNodeId;
+
+  auto makeState = [&](const std::string& edgeId) {
+    BuilderUiState state;
+    state.canvas.view = ViewTransform{120.0, -45.0, 1.7};
+    state.canvas.needFitView = false;
+    state.canvas.selectedEdgeId = edgeId;
+    state.canvas.drag = DragKind::Node;
+    state.canvas.dragNodeId = demo->nodes.front().id;
+    state.canvas.dragGrabOffset = {3.0, 4.0};
+    state.canvas.wire = WireDraft{demo->nodes.front().id, "out", true, {90.0, 80.0}};
+    state.canvas.lastPointerScreen = {55.0, 65.0};
+    state.canvas.dragMoved = true;
+    state.canvasSizeScreen = {800.0, 600.0};
+    setInspectorDraftScope(state.inspector, demo->nodes.front().id);
+    inspectorFieldDraft(state.inspector, 31).editing = true;
+    return state;
+  };
+
+  {
+    BuilderUiState state = makeState("edge-not-in-the-graph");
+    builderEditRestored(state, app);
+    check(approx(state.canvas.view.x, 120.0) && approx(state.canvas.view.y, -45.0) &&
+              approx(state.canvas.view.zoom, 1.7) && !state.canvas.needFitView,
+          "builderEditRestored keeps pan and zoom and requests no refit");
+    check(approx(state.canvasSizeScreen.x, 800.0) && approx(state.canvasSizeScreen.y, 600.0),
+          "builderEditRestored keeps the canvas size");
+    check(state.canvas.drag == DragKind::None && state.canvas.dragNodeId.empty() &&
+              approx(state.canvas.dragGrabOffset.x, 0.0) &&
+              approx(state.canvas.dragGrabOffset.y, 0.0) && !state.canvas.wire.has_value() &&
+              approx(state.canvas.lastPointerScreen.x, 0.0) &&
+              approx(state.canvas.lastPointerScreen.y, 0.0) && !state.canvas.dragMoved,
+          "builderEditRestored clears the drag, the wire, the pointer and dragMoved");
+    check(state.inspector.fields.empty() && !state.inspector.scope.has_value(),
+          "builderEditRestored drops the Inspector drafts and scope");
+    check(!state.canvas.selectedEdgeId.has_value(),
+          "builderEditRestored clears an edge selection that names no edge");
+    check(app.cycleInputRevision == cycleRevision && app.plateInputRevision == plateRevision &&
+              app.cycleStale == cycleStale && app.selectedNodeId == selectedNode,
+          "builderEditRestored does not touch the AppState");
+  }
+  {
+    BuilderUiState state = makeState("demo1-e-comp-cond");
+    builderEditRestored(state, app);
+    check(state.canvas.selectedEdgeId == std::optional<std::string>("demo1-e-comp-cond"),
+          "builderEditRestored keeps the selection of an edge that still exists");
+    check(approx(state.canvas.view.zoom, 1.7) && !state.canvas.needFitView &&
+              state.canvas.drag == DragKind::None,
+          "builderEditRestored with a surviving edge still keeps the view and clears the drag");
+  }
+}
+
 int main() {
   inspectorLifetime();
   deferredInspectorOrdering();
   paletteLayoutContract();
   builderLifetime();
   evaporatorLoopReadbackRows();  // E15/M3
+  builderEditRestoredKeepsView();  // E17 1B.5
   return failures == 0 ? 0 : 1;
 }

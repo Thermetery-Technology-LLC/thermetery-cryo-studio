@@ -11,6 +11,11 @@
 //   until ImGui::GetTime() passes loadErrorUntil (the web auto-dismisses after 6 s). Display
 //   timing only — never feeds solver state (determinism policy is untouched).
 //
+//   ChromeState.undoNotice/undoNoticeUntil <-> TopBar's transient undo notice (E17 1B.5): "Undid
+//   <step> in <view>" shown beside the loadError banner when an undo or redo acted on a step made
+//   in another view, until ImGui::GetTime() passes undoNoticeUntil (4 s). Same rule: display
+//   timing only, never read by AppState, the history or the solver.
+//
 // The bars READ cryo::app::AppState (view / derived cycleRunning() / cycleStale / compileErrors /
 // cycleResult / fluids) and WRITE only through it (setView) or through ChromeActions — all
 // solve/save/load side effects stay in the shell, exactly like the web components dispatch
@@ -29,6 +34,8 @@ namespace cryostudio::ui {
 struct ChromeState {
   std::string loadError;       ///< TopBar banner text; empty = no banner
   double loadErrorUntil{0.0};  ///< ImGui::GetTime() deadline for the 6 s auto-dismiss
+  std::string undoNotice;       ///< TopBar undo notice text; empty = none (E17 1B.5)
+  double undoNoticeUntil{0.0};  ///< ImGui::GetTime() deadline for the 4 s auto-dismiss
 };
 
 /// Shell-provided actions the top bar invokes (web: store actions / file input handlers).
