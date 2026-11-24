@@ -272,6 +272,15 @@ void flushWorkshopWrites(ShellState& st) {
   if (st.workshopUi.writeback) st.workshopUi.writeback->flushAll();
 }
 
+// E17 1B.5: every commit the shell makes goes through here, except the restore lambda's own. A
+// marked step is flushed first, so the gesture's debounced line writes join the same step and
+// each pushed entry's edge lines match its routes. An unmarked commit does not flush: its writes
+// arrive later and are absorbed into the present state.
+bool commitDocumentEditFlushed(ShellState& st) {
+  if (st.app.hasPendingUserEdit()) flushWorkshopWrites(st);
+  return st.app.commitDocumentEdit();
+}
+
 // E9/α F-3: transient lifecycle across design loads (defined beside the transient seam below;
 // forward-declared here because the load actions are wired before it).
 void resetTransientForDesignLoad(ShellState& st);
@@ -600,6 +609,7 @@ void registerShellDocumentHooks(ShellState& st) {
       [&st](const cryostudio::DocumentEvent&) { flushWorkshopWrites(st); });
   st.session.afterDocumentReplaced.push_back([&st](const cryostudio::DocumentEvent& event) {
     st.chrome.loadError.clear();
+    st.chrome.undoNotice.clear();  // E17 1B.5: a notice about the old design does not outlive it
     // F-3 (review MAJOR): the store is load-authoritative but the SHELL retains transient
     // run/scrub/draft state — clear it and invalidate in-flight completions so design A's march
     // can never present, scrub, or persist inside design B's session.
@@ -1680,9 +1690,11 @@ void drawPlateLabView(ShellState& st) {
                  action.kind==cryo::app::PlateCorrectiveActionKind::IncreaseCellBudget ||
                  action.kind==cryo::app::PlateCorrectiveActionKind::ReviewPhysicalModel) st.platelab.focusResolutionControls=true;
               if(action.kind==cryo::app::PlateCorrectiveActionKind::SelectUniform) {
-                st.app.beginPlateEdit();
+                // E17 1B.5: a document commit (a plate change pushes on its own, "Plate edit"),
+                // then the rest of the frame is recorded as every other frame is.
                 if(cryostudio::ui::applyPlateDiscretizationMode(st.app.plate,cryo::DiscretizationMode::Uniform)) st.app.markPlateInputChanged();
-                (void)st.app.commitPlateEdit();
+                (void)commitDocumentEditFlushed(st);
+                st.app.beginDocumentEdit();
               }
             }
           }
@@ -1914,26 +1926,57 @@ void buildUi(ShellState& st) {
       requestDocumentAction(st, cryostudio::PendingAction::Open);
     }
   }
-  // One document edit per completed widget gesture or drag. The app snapshots authored inputs,
-  // sharing immutable CAD storage; render, selection and solver state never enter history.
-  st.app.beginPlateEdit();
-  auto restorePlateHistory = [&](bool redo) {
-    if (!(redo ? st.app.redoPlateEdit() : st.app.undoPlateEdit())) return;
+  // One document edit per completed widget gesture or drag. The app snapshots the authored
+  // inputs of every view (graph, ambient, Workshop routes, plate), sharing immutable CAD storage;
+  // render, selection and solver state never enter history. E17 1B.5: the frame opens the
+  // document transaction here and commits it at the end of buildUi.
+  st.app.beginDocumentEdit();
+  // One restore for the Edit menu and the shortcuts, undo and redo. Order matters: the flush
+  // publishes a pending Workshop line into the present state before the restore (undo within
+  // 300 ms of a tube edit), then the commit closes the frame's transaction, and only then does
+  // canUndo/canRedo tell the truth (an open transaction holding a revision bump with no change in
+  // value makes canUndo true with nothing to undo, ruling 32). Nothing to act on: change nothing.
+  auto restoreDocumentHistory = [&](bool redo) {
+    flushWorkshopWrites(st);
+    (void)st.app.commitDocumentEdit();
+    if (!(redo ? st.app.canRedo() : st.app.canUndo())) {
+      st.app.beginDocumentEdit();
+      return;
+    }
+    const cryo::app::RestoreReport report = redo ? st.app.redoEdit() : st.app.undoEdit();
     ImGui::ClearActiveID();
-    cryostudio::ui::plateLabViewUnmounted(st.platelab);
-    st.plateViewport.directEdit = {};
-    st.plateViewport.editor = {};
-    st.plateViewportCache.lastRenderKey.reset();
-    resetTransientForDesignLoad(st);
-    st.app.beginPlateEdit();
+    // Disposes the (already flushed) writeback and resets the gesture machine and drafts; the
+    // Workshop camera stays, and drawWorkshopView recreates the writeback on its next frame.
+    cryostudio::ui::workshopViewUnmounted(st.workshopUi);
+    cryostudio::ui::builderEditRestored(st.builder, st.app);  // keeps pan and zoom
+    if (report.plateChanged) {
+      cryostudio::ui::plateLabViewUnmounted(st.platelab);
+      st.plateViewport.directEdit = {};
+      st.plateViewport.editor = {};
+      st.plateViewportCache.lastRenderKey.reset();
+      resetTransientForDesignLoad(st);
+    }
+    // Undo never switches view. When the step was made in another view, say so (display timing
+    // only: ImGui::GetTime() never reaches AppState or the history).
+    if (report.view != st.app.view) {
+      st.chrome.undoNotice = std::string(redo ? "Redid " : "Undid ") + report.label + " in " +
+                             cryostudio::ui::viewDescriptor(report.view).tabLabel;
+      st.chrome.undoNoticeUntil = ImGui::GetTime() + 4.0;
+    } else {
+      // The latest restore acted in this view: a notice left by an earlier restore (still inside
+      // its 4 s) would describe the wrong step, so it goes ([F] read of 1B.5, review note 1).
+      st.chrome.undoNotice.clear();
+    }
+    st.app.beginDocumentEdit();
   };
-  const bool plateHistoryKeys = st.app.view == cryo::app::AppView::Platelab &&
-      !st.session.busy() && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() &&
-      !ImGui::IsMouseDown(ImGuiMouseButton_Left);
-  if (plateHistoryKeys && ImGui::GetIO().KeyCtrl) {
+  // Today's guard in every view: idle session, no focused text field (it keeps its own Ctrl+Z),
+  // no active item and no left button held (Ctrl+Z mid-drag is ignored).
+  const bool documentHistoryKeys = !st.session.busy() && !ImGui::GetIO().WantTextInput &&
+      !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  if (documentHistoryKeys && ImGui::GetIO().KeyCtrl) {
     if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-      restorePlateHistory(ImGui::GetIO().KeyShift);
-    } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) restorePlateHistory(true);
+      restoreDocumentHistory(ImGui::GetIO().KeyShift);
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) restoreDocumentHistory(true);
   }
   // ChromeActions built first so the File menu and the TopBar dispatch the SAME handlers.
   const cryostudio::ui::ChromeActions actions = makeChromeActions(st);
@@ -1983,11 +2026,22 @@ void buildUi(ShellState& st) {
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
-      const bool available = st.app.view == cryo::app::AppView::Platelab;
-      if (ImGui::MenuItem("Undo plate edit", "Ctrl+Z", false,
-                           available && st.app.canUndoPlateEdit())) restorePlateHistory(false);
-      if (ImGui::MenuItem("Redo plate edit", "Ctrl+Y", false,
-                           available && st.app.canRedoPlateEdit())) restorePlateHistory(true);
+      // E17 1B.5: the labelled Undo and Redo, in every view. A menu item acts on mouse release,
+      // so in the frame where it can act (no button held, no text field) close the open
+      // transaction first: canUndo() is only exact when none is open (ruling 32). No "no active
+      // item" term here: a PressedOnRelease menu item is the active item in its release frame.
+      if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::GetIO().WantTextInput) {
+        (void)commitDocumentEditFlushed(st);
+        st.app.beginDocumentEdit();
+      }
+      const bool idle = !st.session.busy();
+      const bool canUndo = idle && st.app.canUndo();
+      const bool canRedo = idle && st.app.canRedo();
+      // The fixed "###" ids keep a click alive when the label changes between press and release.
+      const std::string undoItem = (canUndo ? "Undo " + st.app.undoLabel() : std::string("Undo")) + "###editUndo";
+      const std::string redoItem = (canRedo ? "Redo " + st.app.redoLabel() : std::string("Redo")) + "###editRedo";
+      if (ImGui::MenuItem(undoItem.c_str(), "Ctrl+Z", false, canUndo)) restoreDocumentHistory(false);
+      if (ImGui::MenuItem(redoItem.c_str(), "Ctrl+Y", false, canRedo)) restoreDocumentHistory(true);
       ImGui::EndMenu();
     }
     // [QW-1] v0.7.1: the transient window gets its own menu home — it is a simulation mode,
@@ -2129,7 +2183,7 @@ void buildUi(ShellState& st) {
     ImGui::End();
   }
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
-    (void)st.app.commitPlateEdit();
+    (void)commitDocumentEditFlushed(st);
   const bool settled = !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
   if (completeSaveRequest != ShellState::SaveRequest::None && settled) {
     st.saveRequest = ShellState::SaveRequest::None;

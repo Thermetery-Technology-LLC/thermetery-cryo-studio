@@ -5,12 +5,14 @@
 // Spec acceptance tests covered here: 3 (rewire onto an occupied port is reversible, route part
 // included since 1B.3's workshop slice), 4 (coalescing and derived writes add no steps, the
 // writeback tick through the real debounced writeback), 5 (settled line after quick successive
-// drags, 1B.3) and 8 (bounds and serial, without the demo-replace part, which belongs to 1B.5). Plus the Recording
+// drags, 1B.3) and 8 (bounds and serial, with the demo replace added by 1B.5). Plus the Recording
 // promises the acceptance tests do not spell out, restore staleness and the plate wrappers.
 // Step 1B.2 (the doc companion) adds 1 (delete, save, undo restores the file bytes, with an
 // unknown-key node) and 2 (undo to the save point reads clean), and the companion's own rules.
 // Step 1B.4 (restore order and staleness) adds 6 (solves after a layout undo and after a physics
 // undo), the plate-first order and the unmarked Plate Lab load mirror.
+// Step 1B.5 (shell integration) adds the demo-replace part of 8 and the ruling-32 property the
+// shell's undo item and restore lambda rely on.
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -25,6 +27,7 @@
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/project_file_io.hpp"
@@ -405,7 +408,7 @@ void testSettledLineAfterQuickDrags() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Acceptance test 8: bounds, boundaries and serial (the demo-replace part is 1B.5's).
+// Acceptance test 8: bounds, boundaries and serial (the demo replace is the last block).
 // ---------------------------------------------------------------------------------------------
 void testBoundsAndSerial() {
   AppState s;
@@ -465,6 +468,43 @@ void testBoundsAndSerial() {
   s.newDesign(PlateCreationPolicy::LegacyUniform);
   check(!s.commitDocumentEdit(), "test 8: the replace closed the open transaction");
   check(!s.canUndo() && !s.canRedo(), "test 8: newDesign leaves canUndo and canRedo false");
+
+  // The demo replace. The shell's path is openWindowDemo (apps/cryostudio/window_startup.cpp),
+  // which this libs/app test cannot link; it makes exactly these three libs/app calls, and so
+  // does the lambda below. The demo's setGraph is not an edit: it pushes nothing.
+  const DemoDesign* demo = findDemo("r290-chiller-1kw");
+  check(demo != nullptr, "test 8: the r290-chiller-1kw demo exists");
+  auto openDemo = [&](AppState& a) {
+    a.newDesign(PlateCreationPolicy::NativeQualifiedDefaults);
+    a.setGraph(demo->nodes, demo->edges);
+    a.markDocumentSaved();
+  };
+  if (demo != nullptr) {
+    for (const bool inOpenTransaction : {false, true}) {
+      loadFixture(s);
+      s.beginDocumentEdit();
+      s.moveNode("demo1-comp", Vec2{401.0, 20.0});
+      check(s.commitDocumentEdit(), "test 8 demo: the first edit commits");
+      s.beginDocumentEdit();
+      s.moveNode("demo1-comp", Vec2{402.0, 20.0});
+      check(s.commitDocumentEdit(), "test 8 demo: the second edit commits");
+      s.undoEdit();
+      check(s.canUndo() && s.canRedo() && !s.undoLabel().empty() && !s.redoLabel().empty(),
+            "test 8 demo: both directions exist before the demo replace");
+      const uint64_t beforeDemo = s.documentEditSerial();
+      if (inOpenTransaction) s.beginDocumentEdit();
+      openDemo(s);
+      check(!s.commitDocumentEdit(),
+            "test 8 demo: the commit after the demo replace pushes nothing");
+      check(!s.canUndo() && !s.canRedo() && s.undoLabel().empty() && s.redoLabel().empty(),
+            "test 8 demo: the demo replace clears the history and both labels");
+      check(s.documentEditSerial() != beforeDemo, "test 8 demo: the demo replace starts a new serial");
+      check(!s.documentDirty(), "test 8 demo: the opened demo reads clean");
+      s.beginDocumentEdit();
+      check(!s.commitDocumentEdit() && !s.canUndo(),
+            "test 8 demo: a begin and commit frame after the demo pushes nothing");
+    }
+  }
 
   // setGraph alone neither marks nor clears.
   loadFixture(s);
@@ -1150,6 +1190,37 @@ void testPlateLoadMirrorKeepsPlateLabel() {
         "mirror: a direct cold plate edit is still labelled Edit cold plate");
 }
 
+// E17 1B.5, ruling 32: canUndo() is true while the open transaction holds only a revision bump
+// with no change in value, and undoLabel() then names the pending "Plate edit". The shell's
+// restore lambda and its Edit menu commit and begin first, so this pins the fact they rest on.
+void testCanUndoOpenTransactionProperty() {
+  AppState s;
+  loadFixture(s);
+  check(!s.canUndo() && s.undoLabel().empty(), "ruling 32: a loaded design has no step");
+  s.beginDocumentEdit();
+  s.markPlateInputChanged();  // a revision bump, no value change
+  check(s.canUndo() && s.undoLabel() == "Plate edit",
+        "ruling 32: with no step yet, the open transaction reads as a pending Plate edit");
+  check(!s.commitDocumentEdit(), "ruling 32: the bump alone pushes nothing");
+  s.beginDocumentEdit();
+  check(!s.canUndo() && s.undoLabel().empty(),
+        "ruling 32: after commit and begin, canUndo is false and the label is empty");
+
+  s.beginDocumentEdit();
+  s.moveNode("demo1-comp", Vec2{77.0, 21.0});
+  check(s.commitDocumentEdit() && s.undoLabel() == "Move compressor",
+        "ruling 32: a real step exists");
+  const std::string real = s.undoLabel();
+  s.beginDocumentEdit();
+  s.markPlateInputChanged();
+  check(s.canUndo() && s.undoLabel() == "Plate edit",
+        "ruling 32: the open bump names the pending Plate edit, not the real step");
+  check(!s.commitDocumentEdit(), "ruling 32: the second bump pushes nothing");
+  s.beginDocumentEdit();
+  check(s.canUndo() && s.undoLabel() == real,
+        "ruling 32: after commit and begin the label names the real step again");
+}
+
 void run() {
   testHeadlessRecordsNothing();
   testRewireOccupiedPort();
@@ -1168,6 +1239,7 @@ void run() {
   testDocCompanionRules();
   testSolvesAfterLayoutAndPhysicsUndo();
   testPlateLoadMirrorKeepsPlateLabel();
+  testCanUndoOpenTransactionProperty();  // E17 1B.5
 }
 
 }  // namespace
