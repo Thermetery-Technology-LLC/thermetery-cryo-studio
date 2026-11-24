@@ -185,11 +185,15 @@ std::size_t estimateWorkshopBytes(const OrderedRecord<PartTransform>& transforms
                                   const OrderedRecord<TubeRoute>& routes);
 
 /// Settle the Workshop routes (1B.3): re-derive every routed edge's line from its stored route
-/// and write it through AppState::setEdgeLine, as workshop_cli.cpp's settleWorkshop does but
+/// and write it through AppState::setEdgeLine. Unlike workshop_cli.cpp's settleWorkshop it runs
 /// WITHOUT syncToGraph (which is mount-only and would prune the routes of an edge a Builder
-/// delete removed). A local writeback bound to setEdgeLine, syncRoutesToEngine at nowMs 0 with
-/// setRoute and setCollisions bound to app.workshop, then flushAll. Returns at once when
-/// app.workshop.routes is empty, so a design whose Workshop was never opened is untouched.
+/// delete removed) and it NEVER re-routes: syncRoutesToEngine is called with
+/// regenerateAutoRoutes=false ([F] ruling 35, a restore reproduces the routes its entry holds),
+/// so the stored waypoints of an auto-routed tube are used as they are and setRoute (bound,
+/// as the args require it) is never called. A local writeback bound to setEdgeLine,
+/// syncRoutesToEngine at nowMs 0 with setCollisions bound to app.workshop, then flushAll.
+/// Returns at once when app.workshop.routes is empty, so a design whose Workshop was never
+/// opened is untouched.
 /// Never marks. setEdgeLine is not quiet: a line it rewrites sets cycleStale and advances
 /// cycleInputRevision and plateInputRevision; on a settled state it writes nothing.
 void settleWorkshopRoutes(AppState& app);

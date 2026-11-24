@@ -2295,7 +2295,7 @@ RestoreReport AppState::restoreFromHistory(bool redo) {
   h.currentPlateRevision = plateInputRevision;
   h.currentDocGeneration = docGeneration_;  // doc_ now holds the target's companion
   // The present state follows what the settle and the plate restore wrote (a line the settle
-  // rewrote, applyLoadSources' cold plate Q, a regenerated auto-route). By value, not by
+  // rewrote, applyLoadSources' cold plate Q; the settle never re-routes). By value, not by
   // revision: the settle advanced cycleInputRevision and the code above just adopted it, so a
   // revision check would call the slices current. Serial, label and view stay the target's.
   if (plateChanged || !workshop.routes.empty()) {
