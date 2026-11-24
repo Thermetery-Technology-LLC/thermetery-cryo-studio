@@ -72,6 +72,16 @@
     "notes": "UI font for cryostudio (DejaVuSans.ttf only) — replaces ImGui's Latin-1-only ProggyClean so the chrome/results glyphs (snowflake, carets, ellipsis, dashes, rho, degree) render. Bitstream Vera license + DejaVu additions public domain; license text ships in the packaged THIRD-PARTY-NOTICES.txt (generate-third-party-notices.mjs) — the Credits screen lists name/version/SPDX only. Embedded into the binary at configure time (hex read, same pattern as the credits manifest). Provenance + SHA256 in dejavu-fonts/UPSTREAM.md."
   },
   {
+    "name": "stb_image_write",
+    "version": "1.16",
+    "commit": "a570af1f275acc0efac14ead09bcd6fbc961c98c",
+    "spdx": "MIT OR Unlicense",
+    "licenseFile": "stb/LICENSE",
+    "scope": "shipped",
+    "sourceUrl": "https://github.com/nothings/stb",
+    "notes": "Single header stb/stb_image_write.h, unmodified (E17 1C.6, File > Export PNG items). One TU (apps/cryostudio/png_write.cpp) defines STB_IMAGE_WRITE_IMPLEMENTATION with STB_IMAGE_WRITE_STATIC and STBI_WRITE_NO_STDIO; the directory is a SYSTEM include so vendored warnings stay out of -Werror. Dual licence MIT or public domain (Unlicense). Source URL, commit and SHA256 in stb/UPSTREAM.md."
+  },
+  {
     "name": "CoolProp",
     "version": "6.6.0",
     "commit": "v6.6.0",
