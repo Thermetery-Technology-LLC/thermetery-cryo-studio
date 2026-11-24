@@ -75,6 +75,20 @@ std::string engineStamp(const cryo::PlateLoopResult& loop, const cryo::PlateSimR
 /// component of an engineStamp(), with any "key=" prefix stripped, is one of these.
 std::vector<std::string> knownEngineVersions();
 
+/// inputs_current of a plate or cycle export (E18 2E.2, D-E17-8): true exactly when the result's
+/// admission fingerprint and the current-state fingerprint are both present and equal. The
+/// caller passes WindowAsyncController::publishedFingerprint(owner) for the exported result
+/// (plate.result, a retained plate.lastCompletedResult, or cycleResult) and
+/// currentPlateFingerprint / currentCycleFingerprint (run_fingerprint) computed at export time.
+/// An undo back to the run's inputs therefore reads true again, and a retained
+/// lastCompletedResult compares the same way. Loop and loop-station exports keep the revision
+/// rule (plateLoopResultCurrent()) and transient exports the QW-3 stale expression: there is no
+/// loop or transient current-state hash.
+/// It does not read result.ok: the caller stamps only ok results (spec 1C disables the export of
+/// an ok=false result), as the revision rules it replaces required ok.
+bool fingerprintInputsCurrent(const std::optional<std::string>& resultFingerprint,
+                              const std::optional<std::string>& currentFingerprint);
+
 /// The mesh stamp of a plate result (numbers are %.6g):
 ///   uniform nx=<nx> ny=<ny> nz=<nz> dx_mm=<v> solid_cells=<count of solid == 1>
 ///   adaptive leaves=<cells> min_cell_mm=<v> max_cell_mm=<v> resolution=<state>

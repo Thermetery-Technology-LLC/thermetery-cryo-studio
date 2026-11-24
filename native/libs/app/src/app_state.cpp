@@ -1425,17 +1425,27 @@ void AppState::setAmbient(std::optional<double> T, std::optional<double> relHumi
 // spec. A valid spec still returns nullopt when availability is not ready or another job owns
 // the serial worker. Success returns the spec with its generation claim.
 std::optional<CycleRunRequest> AppState::beginRunCycle() {
-  CompileOutput out = compileGraph(nodes, edges);
+  CompileOutput out = cycleRunInputs();
   compileErrors = out.errors;
   if (!out.spec.has_value()) return std::nullopt;
 
   SystemSpec spec = std::move(*out.spec);
-  spec.ambient = AmbientConditions{ambient.T, ambient.relHumidity};
   const auto started = startEngineJob(engineCoordinator, EngineJobKind::Cycle);
   if (!started.has_value()) return std::nullopt;
   engineCoordinator = started->coordinator;
   activeCycleInputRevision_ = cycleInputRevision;
   return CycleRunRequest{std::move(spec), started->token};
+}
+
+// E18 2E.2 (spec 2E "Validity"): beginRunCycle's compile without the claim or the compileErrors
+// write. The ambient attach lives here only, so the request and the current-state fingerprint
+// cannot disagree about it.
+CompileOutput AppState::cycleRunInputs() const {
+  CompileOutput out = compileGraph(nodes, edges);
+  if (out.spec.has_value()) {
+    out.spec->ambient = AmbientConditions{ambient.T, ambient.relHumidity};
+  }
+  return out;
 }
 
 // finishRunCycle (cycleSlice.ts success completion): only the owning token with the captured
@@ -2653,9 +2663,42 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   return in;
 }
 
-std::optional<PlateRunRequest> AppState::beginRunPlate() {
+// E18 2E.2 (spec 2E "Validity"): every request field beginRunPlate decides, without the claim.
+// beginRunPlate builds its request from this value, so the coolant and coupled routing rules
+// below exist once, and the current-state fingerprint hashes exactly what a Run would submit.
+std::optional<PlateRunInputs> AppState::plateRunInputs() const {
   std::optional<PlateSimInput> input = plateInput();
   if (!input.has_value()) return std::nullopt;
+  PlateRunInputs run{std::move(*input), std::nullopt, std::nullopt, std::nullopt};
+  // E15/M0 (D-E15-4): hand the authored coolant to the prep ONLY on a single-phase channels run
+  // (the typed value persists across a phase switch but never reaches a two-phase or sc prep).
+  if (run.input.channels.has_value() &&
+      run.input.channels->phase.value_or(ChannelPhase::TwoPhase) == ChannelPhase::SinglePhase) {
+    run.coolantFluid = plate.channels.fluid;
+  }
+  // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is
+  // bound by the attached cycle, so the submit seam re-solves the CYCLE. AUTOMATIC (no toggle) when
+  // wettedMode floodedPool ∧ channels.source fromCycle ∧ the pool spec resolved (fromCycle needs a
+  // solved loops[0]). v0.6 DROPS the `solveFor` requirement so a plain FORWARD run also routes here
+  // (the coupled-forward mode: refuse if the loop cannot absorb the load, else the floated-pool solve
+  // + merged envelope warnings — D-V6-3). Compile the graph exactly as beginRunCycle does
+  // (cycleRunInputs: compileGraph + ambient attach); a graph that no longer compiles leaves
+  // coupledCycleSpec absent ⇒ plate path.
+  if (plate.wettedMode == WettedMode::FloodedPool &&
+      plate.channels.source == ChannelsSource::FromCycle && run.input.flooded.has_value()) {
+    CompileOutput compiled = cycleRunInputs();
+    if (compiled.spec.has_value()) {
+      run.coupledCycleSpec = std::move(*compiled.spec);
+      run.commandedChargeKg = commandedChargeKgForColdLoop();
+    }
+  }
+  return run;
+}
+
+std::optional<PlateRunRequest> AppState::beginRunPlate() {
+  std::optional<PlateRunInputs> run = plateRunInputs();
+  if (!run.has_value()) return std::nullopt;
+  PlateSimInput& input = run->input;
   const auto started = startEngineJob(engineCoordinator, EngineJobKind::Plate);
   if (!started.has_value()) return std::nullopt;
   engineCoordinator = started->coordinator;
@@ -2666,59 +2709,38 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
   activePlateBackendToken_ = PlateBackendJobToken{started->token.generation, std::to_string(plateInputRevision)};
   (void)plateBackendJob.begin(*activePlateBackendToken_);
   PlateResultPresentationProvenance provenance;
-  provenance.loadSources = input->load.sources;
-  if (input->channels.has_value()) {
-    provenance.channelsCorrelation = input->channels->correlation.value_or(
+  provenance.loadSources = input.load.sources;
+  if (input.channels.has_value()) {
+    provenance.channelsCorrelation = input.channels->correlation.value_or(
         BoilingCorrelation::GungorWinterton);
     if (plate.channels.source == ChannelsSource::FromCycle) {
       provenance.channelCycleContext =
           selectPlateChannelCycleContext(nodes, edges, cycleResult.get());
     }
   }
-  if (input->bath.has_value()) provenance.bathFluid = input->bath->fluid;  // E7ε bath title
+  if (input.bath.has_value()) provenance.bathFluid = input.bath->fluid;  // E7ε bath title
   // D-V4-8 (0.4.2 review MAJOR-1): the POOL state came From cycle — a floodedPool run whose pool
   // spec resolved (effectiveFloodedSpec's FromCycle branch requires a solved loop, so
-  // input->flooded present ⇔ the loop resolved). NOT keyed on channelCycleContext (channels-only,
+  // input.flooded present ⇔ the loop resolved). NOT keyed on channelCycleContext (channels-only,
   // mutually exclusive with a pool run) and NEVER true for a bath (its pool state comes from the
   // bath UI keys; channels.source defaults to FromCycle). Mirror of plateSlice.ts runPlate.
   provenance.poolFromCycle = plate.wettedMode == WettedMode::FloodedPool &&
-                             input->flooded.has_value() &&
+                             input.flooded.has_value() &&
                              plate.channels.source == ChannelsSource::FromCycle;
   // E12β: did THIS run's pool spec carry a jet array? Captured from the submitted input (not from
   // the live store, which the user may edit while the solve runs) — the result's stash reports
   // whether credit was GRANTED, never whether one was ASKED for, and the readout needs both.
   provenance.jetRequested =
-      input->flooded.has_value() && input->flooded->jet.has_value();
+      input.flooded.has_value() && input.flooded->jet.has_value();
   // ... and did it author the ESCAPE HATCH? Same capture rule, same reason: the readout has to
   // attribute a clamped ceiling to the right author (review A2), and the stash cannot say.
-  provenance.jetOverride = provenance.jetRequested ? input->flooded->jet->chfMultiplier
+  provenance.jetOverride = provenance.jetRequested ? input.flooded->jet->chfMultiplier
                                                    : std::nullopt;
   activePlatePresentationProvenance_ = std::move(provenance);
-  PlateRunRequest req{std::move(*input), started->token, std::nullopt, std::nullopt};
-  // E15/M0 (D-E15-4): hand the authored coolant to the prep ONLY on a single-phase channels run
-  // (the typed value persists across a phase switch but never reaches a two-phase or sc prep).
-  if (req.input.channels.has_value() &&
-      req.input.channels->phase.value_or(ChannelPhase::TwoPhase) == ChannelPhase::SinglePhase) {
-    req.coolantFluid = plate.channels.fluid;
-  }
-  // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is
-  // bound by the attached cycle, so the submit seam re-solves the CYCLE. AUTOMATIC (no toggle) when
-  // wettedMode floodedPool ∧ channels.source fromCycle ∧ the pool spec resolved (fromCycle needs a
-  // solved loops[0]). v0.6 DROPS the `solveFor` requirement so a plain FORWARD run also routes here
-  // (the coupled-forward mode: refuse if the loop cannot absorb the load, else the floated-pool solve
-  // + merged envelope warnings — D-V6-3). Compile the graph exactly as beginRunCycle does (compileGraph
-  // + ambient attach); a graph that no longer compiles leaves coupledCycleSpec absent ⇒ plate path.
-  if (plate.wettedMode == WettedMode::FloodedPool &&
-      plate.channels.source == ChannelsSource::FromCycle && req.input.flooded.has_value()) {
-    CompileOutput compiled = compileGraph(nodes, edges);
-    if (compiled.spec.has_value()) {
-      SystemSpec spec = std::move(*compiled.spec);
-      spec.ambient = AmbientConditions{ambient.T, ambient.relHumidity};
-      req.coupledCycleSpec = std::move(spec);
-      req.commandedChargeKg = commandedChargeKgForColdLoop();
-    }
-  }
-  return req;
+  // The request is plateRunInputs() plus the claim: the coolant and coupled fields come from it
+  // unchanged (E18 2E.2).
+  return PlateRunRequest{std::move(input), started->token, std::move(run->coupledCycleSpec),
+                         run->commandedChargeKg, std::move(run->coolantFluid)};
 }
 
 std::optional<PlateRunRequest> AppState::beginPreparePlate() {

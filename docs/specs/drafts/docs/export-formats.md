@@ -54,10 +54,10 @@ mesh (numbers are `%.6g`):
 
 inputs_current:
 
-- Cycle: the result is ok and `AppState::cycleStale` is false.
-- Plate: `plateResultCurrent()`; loop: `plateLoopResultCurrent()`; a retained `lastCompletedResult`: false.
-- Transient: the QW-3 stale expression is false.
-- This is a revision rule, not an input compare. An undo then redo back to identical inputs still writes false. When spec 2E lands, cycle and plate inputs_current become `submissionFingerprint` equality between the result's run and the current inputs, computed at export time. A retained `lastCompletedResult` is then compared the same way. Loop, loop-station and transient exports keep the revision rule.
+- Cycle and plate (spec 2E, step 2E.2): fingerprint equality. `fingerprintInputsCurrent` in export_stamp is true exactly when the result's admission fingerprint (`WindowAsyncController::publishedFingerprint(owner)`, the `input_hash` of the run that published it) and the current-state fingerprint are both present and equal. The current-state fingerprint is `currentPlateFingerprint(app)` or `currentCycleFingerprint(app)` from run_fingerprint: 1C's `submissionFingerprint` over `AppState::plateRunInputs()` or over the spec of `AppState::cycleRunInputs()`, which is what a Run would submit now. It is computed at export time, not taken from a cache. An undo back to the run's inputs therefore writes true again, and an export agrees with the run-history row of the same run. A retained `lastCompletedResult` is compared the same way. A state with no plate input, or a graph that does not compile, has no current fingerprint and writes false. The rule does not read the result's ok flag: only an ok result is exported (an ok=false result's export is disabled), as the revision rules it replaces required ok.
+- Headless `--export-dir` exports the result the command has just solved from the inputs it holds, so it writes true for that result. The CLIs read `plateResultCurrent()` and the async cycle result, which give the same value there.
+- Loop and loop-station: the revision rule, `plateLoopResultCurrent()`. run_fingerprint has no loop hash, and a station aliased into `plate.result` carries its loop run's fingerprint, never a plate one. An undo then redo back to identical inputs still writes false.
+- Transient: the QW-3 stale expression is false. This is a revision rule too, with the same undo and redo caveat; no canonical transient input exists.
 
 input_hash: FNV-1a 64-bit (offset basis 14695981039346656037, prime 1099511628211). `submissionFingerprint()` computes it when `WindowAsyncController` admits the run, user or startup-staged, before the request is moved into the submission. Headless runs call it on the request from `beginRunPlate`, `beginRunPlateLoop` or `beginRunCycle`. It runs over this byte stream:
 
