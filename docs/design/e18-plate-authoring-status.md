@@ -59,7 +59,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2A.3 | δ · Create, apply and carry | [O] | MERGED (PR #121) | 2026-11-24 (Linux, `516b712`): `createColdPlate` (default spec, single-phase water, derived bands, a centred 200 W die only when the plate has no load, creation ids `cold-plate-parallel` Adaptive 0.5 mm and `cold-plate-serpentine` Uniform 0.5 mm with a notice) and `applyColdPlateGenerator` (invalid spec returns its error and changes nothing; one `setPlateMesh` bump; bands re-derived; `carryFootprintByCentre` in `loadmap` moves top/bottom loads, the IHS block and analytic bodies by half the footprint change and names overhanging and side-face loads); one `markUserEdit` each; generator guard in `carryPortsWithDatum`; clear in `setPlateMesh` and `importPlateMesh`; the void invariant generalised to N components; `app::cold_plate_state` (test 4) passes and five negative controls fail it; native battery 257/257; wincross PASSED. Review fix (`76973d4`): `copyPlateAuthoring` drops `generatorNotice`, so undo, redo and cancel leave no stale notice (new check in test 4); battery 257/257 and wincross PASSED again. Follow-ups for [F] or 2A.4/2A.6 are listed in the evidence log. See the evidence log. |
 | 2A.4 | δ · Native UI | [O] | MERGED (PR #136) | 2026-11-24 (Linux, `f1f7afe`): "New cold plate" (Parallel or Serpentine); the "Cold plate parameters" card from the pure `coldPlateCardPresentation` (ten mm fields and the count, limits from the generator's constants, readouts with the pitch hidden for one channel, the generator's own error under its field with the refused draft kept, the two-cell hint, D-E18-5's serpentine notice, read-only with the reason for an unreadable block); `detachColdPlateGenerator` and `regenerateColdPlate` (one marked undo step each); `generatorActive` passed at `controls_panel.cpp` and `makePlateViewportGeometry`; ruling 35's items: the sample-sentinel design has the sample as its plate in `loadDesign` and `stageSamplePlate` keeps its block on all three staging paths, the void invariant is derived from the current state (`coldPlateGeneratorStatus`) and Run refuses a failing generated plate, the header comment corrected. Test 7 (`cryostudio::plate_panel_model`) passes; Detach, Regenerate and the invariant in `app::cold_plate_state`; the sentinel case in `app::geometry_document` and a save after `--plate-demo` staging in `cryostudio::window_staging`; negative controls fail them; native battery 260/260; wincross PASSED. Review round 1 (E18 ruling 39, `b7968b4`): the integration branch merged (`43fea08`; `beginRunPlate` builds from `plateRunInputs()` and refuses before the claim); `coldPlateEditOutcome` skips an unchanged card edit (no empty undo step, result kept); the sentinel notice and the read-only reason say what is true; the `channelsAuthorable` comment corrected; the sweep refuses a generated plate that fails the void invariant with Run's text (`cryostudio::sweep_runner`); native battery 263/263; wincross PASSED. Test 10 (manual) not run here. E18-F1 row added. See the evidence log. |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
-| 2A.6 | δ · End-to-end gate and docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2A.6 | δ · End-to-end gate and docs | [O] | IN REVIEW | 2026-11-24 (Linux aarch64, `babbeb6` code, `90bf4a5` docs): test 8 built: the serpentine fixture `validation/designs/plate-generated-serpentine.design.json` (what New cold plate > Serpentine writes, geometry removed), `plate_e2e_generator.cmake` and `cryostudio::plate_e2e_generator_mesh` (cpu;app;plate) and `cryostudio::plate_e2e_generator` (app;plate;coolprop) pass; SHA-256 pins of the saved design and the dump in `native/tests/fixtures/plate-generated-serpentine.sha256`, a per-environment pin (a Windows mismatch is an owner decision, never a re-mint); negative controls (changed cover, tampered pins, a writer that drops the block, a 90 mm plate) fail them; CAD note, PLAN-v2 amendment and kickoff owner items written; guide labels listed for 1D.3 (ruling 42); test 10 (manual) written, not run; native battery 268/268; wincross PASSED; web gate PASSED (135 files, 2070 tests, 48 goldens match). See the evidence log. |
 | 2E.1 | ε · RunRecord module | [O] | MERGED (PR #116) | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
 | 2E.2 | ε · Fingerprints | [O] | MERGED (PR #131) | 2026-11-24 (Linux, code `4c148fc`): const `AppState::plateRunInputs()` and `cycleRunInputs()` (new `PlateRunInputs`), with `beginRunPlate` and `beginRunCycle` built from them; `run_fingerprint` (current plate and cycle hashes over 1C's `submissionFingerprint`, a revision-pair cache, `engineUpdated`, `currentRunStatus`); `fingerprintInputsCurrent` in export_stamp; the sweep snapshot reads `plateRunInputs()` and its coolant-rule copy is gone. Test 3 passes in `app::app_state`, test 4 in the new `cryostudio::run_fingerprint` (89 checks; the three fixtures' current hashes equal the ledger's), the inputs_current cases in `cryostudio::export_stamp`; `cryostudio::sweep_runner` passes unedited; three negative controls fail the three tests. Native battery 261/261 on `4c148fc`; wincross PASSED. E18-F1 row added. The window export handlers (1C.5) do not exist yet, so nothing in the app calls the new rule. Review round 1 (`886d4cc`): test 3 compares every nested run-input member; the ok-only caller of `fingerprintInputsCurrent` is stated; battery 261/261 and wincross PASSED on `886d4cc`. See the evidence log. |
 | 2E.2b | ε · Exports read the fingerprint rule ([F] ruling 38) | [O] | MERGED (PR #133) | 2026-11-24 (Linux, code `376204f`): `exportStampFor` stamps cycle and plain plate exports by `fingerprintInputsCurrent` against `currentCycleFingerprint` / `currentPlateFingerprint` (undo back to the run's inputs reads true again; no ledger entry reads false); loop station keeps `plateLoopResultCurrent()`; E17 ruling 39 loop tooltip; `cryostudio::export_tables` pins it; native gate 263/263, wincross PASSED. |
@@ -6538,3 +6538,145 @@ the web channel-table header "ΔP (kPa)" is no longer pinned against the native 
 Conflicts outside the append-only documents: the 1C.6 merge, in three files, and the header comment of `export_tables_test.cpp` in the 2D.7 merge; both sides are kept in each (E17 ruling 41 gives the detail and the join of 1C.6 with 2E.2b). The union merge left no repeated section or row in this file.
 
 The web gate had not been run for several earlier merges that changed `native/libs/app/src/app_state.cpp`, a file one web test reads (E17 ruling 43 lists the native files web tests read and corrects the rule). This run covers those changes as they stand.
+
+### 2A.6 — 2026-11-24
+
+Branch `agent/e18/2a.6-e2e-gate-docs` on this Linux aarch64 machine, from `agent/e17-e18-integration`
+at `5b183a5` (2A.1 to 2A.4 merged). Code commit `babbeb6`, docs commit `90bf4a5`; this entry is the
+docs-only evidence commit after them, and the last commit on the branch. No pull request: the
+orchestrator opens it after review. Built under E18 [F] ruling 42, without the guide labels.
+
+**Change-table rows this step takes** (build step 6 of spec 2A): the fixture
+`validation/designs/plate-generated-serpentine.design.json` (added), `plate_e2e_generator.cmake`
+(added), `native/apps/cryostudio/CMakeLists.txt` (the two registrations),
+`docs/design/native-cad-document.md`, `docs/PLAN-v2.md`, and under ruling 4 the E18 kickoff and this
+table in place of a kickoff and status table of 2A's own. One file the change table does not list:
+`native/tests/fixtures/plate-generated-serpentine.sha256`, the expected pins the task asks for. Not
+taken: `docs/user/getting-started.md` (ruling 42, step 1D.3) and the `src/` rows (2A.5, on hold).
+No [F]-owned header changed; no E18-F1 row.
+
+**Fixture.** Minted with a scratch program (not committed) linked against this tree's `cryo_app`:
+a fresh `AppState`, its loads cleared, `createColdPlate(Serpentine)`, `serializeDesign()`, then
+`plate.geometry` erased (`ordered_json`, `dump(2)`). So the fixture is exactly what New cold plate >
+Serpentine writes on a design with no load: the default 80 x 60 x 10 mm, 8-pass serpentine block,
+Uniform 0.5 mm, single-phase water (Manual, 300 K, 0.02 kg/s, 2e5 Pa), the centred 20 x 20 mm 200 W
+die, and the derived port bands in `channels.inlet`/`outlet`; 2083 bytes, no geometry. The full
+serialization with geometry (71694 bytes) is byte-identical to the CLI's `--save-plate-project`
+output from the fixture (`cmp`), so opening the fixture regenerates the same plate the app built.
+
+**Test 8.** `plate_e2e_generator.cmake`, CMake commands only, `-DSOLVE=ON|OFF`:
+
+- `cryostudio::plate_e2e_generator` (SOLVE=ON, labels `app;plate;coolprop`, inside
+  `if(CRYO_BUILD_COOLPROP)`): the spec's run 1 (`--open fixture --save-plate-project
+  OUT1.design.json --check-plate-mesh 80x60x10,0.001 --run-plate --check-input-vs-lower
+  --dump-plate-json OUT1`) and run 2 (`--open OUT1.design.json --run-plate --check-input-vs-lower
+  --dump-plate-json OUT2`); both exit 0; run 1's stdout must say `check-plate-mesh OK`;
+  OUT1.design.json has `plate.generator.kind == "coldPlate"` and an object `plate.geometry`;
+  `compare_files(OUT1, OUT2)` equal; no `CHANNEL_PORT_LEAK` in the dump; `result.ok` true; then the
+  two SHA-256 pins. Observed: `check-plate-mesh OK (80.0 x 60.0 x 10.0 mm ...)`,
+  `check-input-vs-lower = MATCH`, `run-plate ok=1 Tmax 317.50 K Rjc 0.0719 K/W 152 iters` on both
+  runs; the dump (9057703 bytes) has no warning at all; about 3.9 s.
+- `cryostudio::plate_e2e_generator_mesh` (SOLVE=OFF, labels `cpu;app;plate`, unguarded): open the
+  fixture and save; the block and geometry checks; the bbox of the saved positions, read in CMake,
+  is 0 to 80 x 60 x 10 mm within 1 µm; reopen the save and save again, byte-identical; the
+  saved-design pin. About 0.07 s.
+- Deviation, recorded: the spec's mesh test runs `--save-plate-project` with `--check-plate-mesh`
+  and "stops after the save and check". In `plate_e2e_cli.cpp` a save with no run flag returns
+  before `--check-plate-mesh` is evaluated (shown: `--check-plate-mesh 1x1x1,0.001` after a save
+  exits 0), and the check without a save goes on to solve, which needs CoolProp. So the mesh test
+  passes the flag as the spec words it but checks the extents itself from the saved positions;
+  the solve test, where the CLI does evaluate the flag, requires its `OK` line. The CLI is not
+  changed here (not this step's file); a later step that owns `plate_e2e_cli.cpp` may make the
+  check run before the early return.
+
+**What the byte comparison pins.** `native/tests/fixtures/plate-generated-serpentine.sha256`:
+`design a945346eee5d517eb3608a25638d5fa5b3a1a611d910c23410983899a12e3532` (the saved design, 71694
+bytes) and `dump 6243e7f8f8bbab67c4e90d8970d5035341e5875118b04e4527894f85603c5f5d` (the canonical
+dump). Minted here on Linux aarch64 (GCC 13.3, glibc, `dev-linux-gcc`), by the first run, not edited.
+They are a per-environment pin, not bytes every supported machine is known to reproduce ([F] rulings
+8, 30 and 34, as for 2D.5's self-golden): the saved design is float32 generator arithmetic printed by
+nlohmann's formatter (no libm, so Windows is expected to match, but it was not run there, and 2A.1's
+mesh hash pins carry the same status); the dump is a single-phase water solve whose property table
+CoolProp seeds and whose duct correlations call `std::cbrt` and `std::pow`, so a ULP difference
+moves its bytes. `OUT1 == OUT2` and the reopen-save equality hold on every machine. The script's
+header and its failure message say that a mismatch on another machine, the owner's Windows build
+above all, is an owner decision (a per-platform pin or a tolerance tier) and must not be settled by
+re-minting or editing the pins there; the kickoff's owner list now names these pins.
+
+**Negative controls** (each run through the driver with `cmake -P` and a modified input in the
+scratchpad, or through ctest; none committed):
+
+- Changed generator parameter (`coverThickness` 0.003 to 0.0035 in a fixture copy): both modes
+  fail, `the saved design bytes changed: SHA-256 e6347e51…a4398, pinned a945346e…` (exit 1).
+- Tampered expected file (first hex digit of the design pin changed): both modes fail on the design
+  pin; with the dump pin changed instead, SOLVE=ON fails with `the dump bytes changed` (exit 1).
+- A save that drops the generator block (`app_state.cpp`'s writer guard made `if (false && …)`,
+  rebuilt, `ctest -R plate_e2e_generator`): both tests fail, `… has no plate.generator block of kind
+  coldPlate`. Reverted (file restored byte-for-byte, `git status` clean of it), rebuilt, both pass.
+- Wrong extents (`lengthX` 0.09 in a fixture copy, mesh mode): fails before the pin,
+  `the plate's bbox maximum on axis 0 is 0.090000003576278687 m, outside [0.079999, 0.080001]`.
+- Not run as a control: a fixture that leaks (ruling 27's bands leave no leaking default), and an
+  OUT1 != OUT2 run (no input makes the solver non-deterministic).
+
+**Absent block means byte-identical.** No engine, writer or app source changed in this step, so no
+committed design without a generator block can change its saved bytes or its solve; the full native
+battery, which byte-gates them, passes.
+
+**Docs.** `native-cad-document.md` gains "Cold plate parameters (`plate.generator`)" (format,
+open and lowering precedence, unreadable blocks, edits, ports, web) and its evidence paragraph.
+`PLAN-v2.md` gains the dated amendment "E18 2A: the parametric cold-plate generator", appended,
+recording 2A inside E18 (ruling 4). The E18 kickoff's "Outstanding for the owner" gains the Windows
+check of the 2A.6 pins and the ruling 35 replacement decision; the 2A.6 checkbox is not ticked.
+
+**Ruling 35's carried item** (a readable Parallel block replaced by New cold plate keeps the old
+block's unknown keys and its hand-written `firstPass`). 2A.4 left it as built (its evidence, item 4).
+Still open; behaviour not changed here. Recorded as known behaviour in the CAD note and as an owner
+item in the kickoff.
+
+**Labels for 1D.3** (ruling 42), the on-screen strings of 2A.4, as in the source:
+
+- Geometry card: button "New cold plate"; its popup "Parallel" and "Serpentine"
+  (`geometry_panel.cpp`).
+- Card title "Cold plate parameters"; pattern line "Parallel bores" or "Serpentine"; fields
+  "Length", "Width", "Height", "Channel count", "Channel width", "Channel depth", "Fin thickness",
+  "Cover thickness", "End wall", "Port diameter"; choices "Inlet end" ("x min end", "x max end")
+  and, for a serpentine of more than one pass, "First pass" ("y min side", "y max side"); readouts
+  "Pitch" (hidden for one channel), "Floor", "Side wall", "Channel length", "Thinnest feature";
+  buttons "Detach" and "Regenerate" (`plate_panel_model.{hpp,cpp}`).
+- Undo step names: "New cold plate", "Edit cold plate", "Detach cold plate", "Regenerate cold
+  plate" (`app_state.cpp`).
+- The port lock tooltip "Detach the generator to edit ports" is 2B's (`port_placement_model.hpp`);
+  2B.6's line already carries the port labels.
+
+**Test 10, manual build and iterate** (spec 2A; the owner's; NOT RUN here). In the native app
+(`cryostudio.exe` on Windows, `cryostudio` here), Plate lab:
+
+1. Geometry > "New cold plate" > "Parallel". Expect 8 bores and two port bands in the viewport.
+2. Run; note Tmax.
+3. "Cover thickness" to 5 mm, Tab out, Run. Expect the view rebuilt and Tmax changed.
+4. "Channel count" to 10, Run. Expect the view rebuilt and Tmax changed.
+5. Ctrl+Z twice. Expect 8 bores and a 3 mm cover.
+6. File > Save, close the app, reopen the file. Expect the same card values.
+7. "Fin thickness" to 0. Expect an error under the field naming 0.5 mm, and the plate unchanged.
+8. "New cold plate" > "Serpentine", Run. Expect the Uniform notice and a run that finishes without
+   `CHANNEL_PORT_LEAK`.
+
+Not run: the app window was not opened in this agent session; the headless half of step 8
+(the serpentine solves at Uniform 0.5 mm with no leak) is what test 8 covers.
+
+**Gates.** On the committed tree (`babbeb6`; the later commits are docs only):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 268`,
+  `Total Test time (real) =  55.83 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-122617.log`: `cryostudio::plate_e2e_generator ... Passed 3.93 sec`,
+  `cryostudio::plate_e2e_generator_mesh ... Passed 0.07 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` →
+  `wincross compile check PASSED` (log `wincross-20261124-122718.log`).
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 web`, run because
+  `validation/` changed, on `90bf4a5` → `Test Files  135 passed (135)`, `Tests  2070 passed (2070)`, `All 48 goldens match.`,
+  `web gates PASSED` (log `gates-web-20261124-122810.log`).
+
+Not verified: the pins on Windows; the mesh test in a build without CoolProp (registered unguarded
+and needs no CoolProp by construction, but no such build was run); test 10; the cross-compiled
+build's tests (compile only).
