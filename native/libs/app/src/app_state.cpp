@@ -3238,6 +3238,27 @@ const CompileOutput& AppState::compiledGraphForLoop() const {
   return *loopCompile_;
 }
 
+// E18 2F.1: the context the pure secondaryLoopIssues needs. The graph is compiled only for a
+// fromCycle sink with a solved cycle (the shipped gate additionally skipped the compile after an
+// inlet-source or phase refusal; the compile is cached), so a setpoint or UA loop never pays for
+// a compile.
+std::vector<LoopIssue> AppState::secondaryLoopIssues() const {
+  if (!plate.loop.has_value()) return {};
+  const PlateLoopUI& ui = *plate.loop;
+  SecondaryLoopContext ctx;
+  ctx.cycleSolved = cycleResult && cycleResult->ok && !cycleResult->loops.empty();
+  if (ctx.cycleSolved && ui.sink.has_value() && ui.sink->kind == SinkKind::FromCycle) {
+    const CompileOutput& compiled = compiledGraphForLoop();
+    ctx.graphCompiles = compiled.spec.has_value();
+    if (ctx.graphCompiles) {
+      const std::vector<LoopSpec>& loops = compiled.spec->loops;
+      ctx.thermalEvaporator = !loops.empty() && loops[0].evaporator.has_value() &&
+                              std::holds_alternative<EvaporatorThermal>(*loops[0].evaporator);
+    }
+  }
+  return cryo::app::secondaryLoopIssues(ui, ctx);
+}
+
 // loopRunBlocker: the advisory the Loop card shows and the reason the run refuses. Checked in
 // authoring order (does the block exist ⇒ is it on ⇒ is there geometry ⇒ is the station shape
 // supported ⇒ does the inlet resolve ⇒ do the channels resolve), so the FIRST thing the user has
@@ -3252,104 +3273,12 @@ std::optional<std::string> AppState::loopRunBlocker() const {
         "supported (P2b)");
   }
   // E15/M1 (D-E15-7/8/11/18): the secondary-loop admissions, in authoring order (sink ⇒ inlet
-  // source ⇒ phase ⇒ sink kind ⇒ pump), so the first thing named is the first thing to fix.
+  // source ⇒ phase ⇒ sink kind ⇒ pump ⇒ lines), so the first thing named is the first thing to
+  // fix. E18 2F.1: they live in the pure secondaryLoopIssues (plate_loop_config.cpp), which the
+  // Loop card lists by section; the gate is its first issue, so the two cannot drift.
   if (loopHasSecondary(*plate.loop)) {
-    const PlateLoopUI& ui = *plate.loop;
-    if (ui.source == LoopInletSource::FromCycle) {
-      return std::string(
-          "secondary loop needs a manual inlet — the chiller sink feeds the plate, not the "
-          "cycle's cold leg (pick manual, or remove the sink)");
-    }
-    if (ui.phaseManual != LoopPhase::SinglePhase) {
-      return std::string(
-          "secondary loop is single-phase only (SECONDARY_LOOP_SINGLE_PHASE_ONLY) — pick "
-          "singlePhase, or remove the sink");
-    }
-    switch (ui.sink->kind) {
-      case SinkKind::Setpoint:
-        if (!ui.sink->supplyT.has_value()) {
-          return std::string("setpoint sink needs a supply temperature (supplyT)");
-        }
-        break;
-      case SinkKind::EvaporatorUA:
-        // E15/M2 (D-E15-7(b)): the engine anchors the table at Tsat and refuses a sink that
-        // cannot hold the loop (LOOP_SINK_INCAPABLE); the card only asks for the two numbers.
-        if (!ui.sink->UA.has_value() || !ui.sink->Tsat.has_value()) {
-          return std::string("evaporator-UA sink needs a conductance (UA, W/K) and a saturation "
-                             "temperature (Tsat, K)");
-        }
-        if (!(std::isfinite(*ui.sink->UA) && *ui.sink->UA > 0)) {
-          return std::string("evaporator-UA sink UA must be positive (W/K)");
-        }
-        if (!(std::isfinite(*ui.sink->Tsat) && *ui.sink->Tsat > 0)) {
-          return std::string("evaporator-UA sink Tsat must be positive (K)");
-        }
-        break;
-      case SinkKind::FromCycle: {
-        // E15/M3 (D-E15-10): the Builder's thermal Evaporator is the sink. The cycle must have
-        // solved once (the Te placeholder anchor + the readback rows), the graph must compile,
-        // and the cold loop's absorber must be a thermal Evaporator — a DX cold plate compiles
-        // to an imposed load and is refused (SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR).
-        if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) {
-          return std::string(
-              "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick "
-              "the setpoint or evaporator-UA sink)");
-        }
-        const CompileOutput& compiled = compiledGraphForLoop();
-        if (!compiled.spec.has_value()) {
-          return std::string(
-              "from-cycle sink: the Builder graph does not compile — fix the graph first");
-        }
-        const std::vector<LoopSpec>& loops = compiled.spec->loops;
-        const bool thermal = !loops.empty() && loops[0].evaporator.has_value() &&
-                             std::holds_alternative<EvaporatorThermal>(*loops[0].evaporator);
-        if (!thermal) {
-          return std::string(
-              "from-cycle sink needs a thermal Evaporator part as the cold loop's heat absorber "
-              "(SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR) — the absorber is a DX cold plate; "
-              "swap it for an Evaporator, or pick the setpoint or evaporator-UA sink");
-        }
-        break;
-      }
-    }
-    if (ui.pump.has_value()) {
-      // E15/M4 (D-E15-8): the curve pump runs; its mdot / volumeFlow is the bisection seed
-      // (optional — absent, the authored inlet ṁ seeds it). Pump heat needs the curve.
-      const bool curve = ui.pump->kind == PumpKind::Curve;
-      if (curve && !(ui.pump->a0.has_value() && std::isfinite(*ui.pump->a0) && *ui.pump->a0 > 0)) {
-        return std::string("pump curve needs a positive shutoff head a0");
-      }
-      if (curve && !(ui.pump->a1.value_or(0.0) <= 0 && ui.pump->a2.value_or(0.0) <= 0 &&
-                     std::isfinite(ui.pump->a1.value_or(0.0)) &&
-                     std::isfinite(ui.pump->a2.value_or(0.0)))) {
-        return std::string("pump curve must be non-increasing (a1 <= 0, a2 <= 0)");
-      }
-      if (!curve && ui.pump->heatToFluid.value_or(false)) {
-        return std::string("pump heat to the fluid needs the pump curve — clear heatToFluid");
-      }
-      if (!curve && !ui.pump->mdot.has_value() && !ui.pump->volumeFlow.has_value()) {
-        return std::string("fixed-flow pump needs mdot or volumeFlow");
-      }
-      if (ui.pump->mdot.has_value() && ui.pump->volumeFlow.has_value()) {
-        return std::string("a pump takes mdot or volumeFlow, not both");
-      }
-      if ((ui.pump->mdot.has_value() && !(*ui.pump->mdot > 0)) ||
-          (ui.pump->volumeFlow.has_value() && !(*ui.pump->volumeFlow > 0))) {
-        return std::string("pump flow must be positive");
-      }
-      if (ui.pump->efficiency.has_value() &&
-          !(*ui.pump->efficiency > 0 && *ui.pump->efficiency <= 1)) {
-        return std::string("pump efficiency must lie in (0, 1]");
-      }
-    }
-    if (ui.lines.has_value()) {
-      const auto bad = [](const std::optional<SecondaryLineSpec>& l) {
-        return l.has_value() && l->uaAmbient.has_value() && *l->uaAmbient < 0;
-      };
-      if (bad(ui.lines->supply) || bad(ui.lines->ret)) {
-        return std::string("line ambient UA must be non-negative");
-      }
-    }
+    const std::vector<LoopIssue> issues = secondaryLoopIssues();
+    if (!issues.empty()) return issues.front().text;
   }
   if (plate.loop->source == LoopInletSource::FromCycle && !effectiveLoopInlet().has_value()) {
     return std::string(

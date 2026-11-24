@@ -75,6 +75,11 @@ inline constexpr int kCoolantMinValidPoints = 4;
 /// Warning codes the builder and the prep emit (registered in warnings_registry.cpp).
 inline constexpr const char* COOLANT_TABLE_CEILING = "COOLANT_TABLE_CEILING";
 inline constexpr const char* COOLANT_FREEZE_MARGIN = "COOLANT_FREEZE_MARGIN";
+/// D-E15-3: the COOLANT_FREEZE_MARGIN advisory band, K — the secondary loop warns when its freeze
+/// margin falls below it. E15/M5 (NO BUMP): moved here from secondary_loop.cpp (E18 2F.1) so the
+/// Loop card's pre-run advisory and the engine read one value; the value and the warning text
+/// ("advisory band 5 K") are unchanged, so PLATE_LOOP_ENGINE_VERSION is not bumped.
+inline constexpr double kCoolantFreezeMarginK = 5.0;
 inline constexpr const char* COOLANT_BELOW_FREEZE = "COOLANT_BELOW_FREEZE";
 inline constexpr const char* COOLANT_FLUID_UNKNOWN = "COOLANT_FLUID_UNKNOWN";
 inline constexpr const char* COOLANT_FRACTION_OUT_OF_RANGE = "COOLANT_FRACTION_OUT_OF_RANGE";

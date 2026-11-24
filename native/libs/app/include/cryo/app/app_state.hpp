@@ -873,6 +873,10 @@ class AppState {
   /// Why a loop run cannot start (nullopt ⇒ it can). The Loop card shows it as an ADVISORY; the
   /// run itself refuses. Strings are pinned by app_state_test.
   std::optional<std::string> loopRunBlocker() const;
+  /// E18 2F.1: the secondary-loop issues of `plate.loop` (cryo::app::secondaryLoopIssues), with
+  /// the context built from `cycleResult` and the cached graph compile. Empty without a loop block
+  /// or without a sink. loopRunBlocker's secondary branch returns the first issue's text.
+  std::vector<LoopIssue> secondaryLoopIssues() const;
   /// runPlateLoop phase 1: nullopt when loopRunBlocker() fires, the inlet does not resolve, or
   /// the coordinator refuses. Claims the SAME EngineJobKind::Plate slot as beginRunPlate.
   std::optional<PlateLoopRunRequest> beginRunPlateLoop();
