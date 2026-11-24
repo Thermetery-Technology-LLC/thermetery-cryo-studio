@@ -290,6 +290,26 @@ void carryByCentre() {
   wider.widthY = 0.07;
   u.applyColdPlateGenerator(wider);
   check(!u.plate.generatorNotice, "carry: nothing to report leaves no notice");
+
+  // Undo and redo never leave a stale notice: an overhanging edit, undone, shows none; redone,
+  // none either (the history keeps no notice). Review fix, E18 2A.3.
+  AppState v;
+  v.createColdPlate(ColdPlatePattern::Parallel);
+  v.plate.load.sources = {HeatSourceRect{0.0, 0.02, 0.01, 0.01, 10, std::string("edge")}};
+  v.markPlateInputChanged();
+  ColdPlateSpec narrower = spec;
+  narrower.lengthX = 0.06;
+  v.beginPlateEdit();
+  check(!v.applyColdPlateGenerator(narrower).has_value(), "notice: the narrowing edit validates");
+  check(v.commitPlateEdit(), "notice: the narrowing edit is one step");
+  check(v.plate.generatorNotice && v.plate.generatorNotice->find("\"edge\" now overhangs") != std::string::npos,
+        "notice: the narrowing edit names the overhanging load", v.plate.generatorNotice.value_or(""));
+  check(v.undoPlateEdit() && v.plate.generator && v.plate.generator->spec &&
+            v.plate.generator->spec->lengthX == 0.08,
+        "notice: the edit undoes to the 80 mm plate");
+  check(!v.plate.generatorNotice, "notice: undo leaves no overhang notice on the restored plate",
+        v.plate.generatorNotice.value_or(""));
+  check(v.redoPlateEdit() && !v.plate.generatorNotice, "notice: redo brings back no stale notice");
 }
 
 // ---- The guard in carryPortsWithDatum (2B's datum-carry case) -------------------------------

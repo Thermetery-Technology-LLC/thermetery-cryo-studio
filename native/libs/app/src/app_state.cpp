@@ -899,6 +899,11 @@ void copyPlateAuthoring(PlateLabState& target, const PlateLabState& source) {
   CRYO_COPY_PLATE_FIELD(rawImport); CRYO_COPY_PLATE_FIELD(geometryComponentNames);
   CRYO_COPY_PLATE_FIELD(geometryUnresolvedBindings); CRYO_COPY_PLATE_FIELD(geometryImportNotice);
 #undef CRYO_COPY_PLATE_FIELD
+  // generatorNotice describes the edit or load that wrote it (a carry's overhang list, a load's
+  // Regenerate notice). Copying authored fields lands on another state (undo, redo, cancel, a
+  // fresh design), for which that text is stale, so it is dropped here, once for every caller
+  // (E18 2A.3 review). The history keeps no notice, so redo does not bring one back.
+  target.generatorNotice.reset();
 }
 
 PlateLabState capturePlateAuthoring(const PlateLabState& source) {

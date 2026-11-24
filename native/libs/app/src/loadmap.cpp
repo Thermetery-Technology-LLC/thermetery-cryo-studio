@@ -926,8 +926,7 @@ void carryPortsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& 
   // hiding a component can move the minimum on any axis (a die hanging below, a bracket beside),
   // so each port is shifted by the change and keeps its world position. The datum falls back to
   // the assembly minimum while no plate geometry remains, as carrySideLoadsWithDatum's does, so a
-  // round trip through an empty plate leaves the ports where they were. No generator check here:
-  // spec 2A adds that guard inside this function in its own pull request.
+  // round trip through an empty plate leaves the ports where they were.
   // E18 2A (the generator guard): a generated plate's ports are derived from its parameters, so
   // no carry moves them while the block is set.
   if (st.plate.generator.has_value()) return;
@@ -981,7 +980,9 @@ FootprintCarryReport carryFootprintByCentre(AppState& st, const std::array<doubl
     st.plate.ihsBlock->y += dy;
   }
   for (cryo::SourceBodySpec& body : st.plate.sourceBodies) {
-    if (body.component.has_value()) continue;  // a component body is placed by its mesh
+    // A component body is placed by its mesh. On the apply path none is left: setPlateMesh
+    // untags every component body first, so those bodies are carried here as analytic boxes.
+    if (body.component.has_value()) continue;
     body.x += dx;
     body.y += dy;
   }
