@@ -22,10 +22,10 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1A.1 | α · Document key and newDesign in AppState | [S] | MERGED (PR #90) | `app::document_revision` passes (tests 1, 2 and 3 plus 22 mutation rows, each `documentDirty() == (serializeDesign() != baseline bytes)`); native battery 243 of 244 pass, `plate::adaptive_channels` the one baseline exception; wincross passes. `gates:web` not run (no web file changed). |
 | 1A.2 | α · Prompt, title, New, Save As, Exit, demo, lifecycle hooks | [O] | MERGED (PR #91) | `cryostudio::document_session` (tests 6 and 7 without the recent-list and autosave parts), `cryostudio::window_startup` (4), `cryostudio::window_staging` (5), `cryostudio::cli_options` and the two close cases of `gpu::window_lifecycle` (9) pass; native gate 247 of 247; wincross PASSED (re-run after the review fixes in `4b1912c`). Recovery case of 9, recent list and autosave are 1A.3 and 1A.4. |
 | 1A.3 | α · Recent files and state dir | [S] | MERGED (PR #103) | PR #103 plus the verification-fix commits on `agent/e17/1a.3-recent-files`. Linux (dev-linux-gcc, this machine): native gate PASSED, 249 of 249; `wincross.sh` PASSED; `cryostudio::document_session`, `cryostudio::cli_options` and `gpu::window_lifecycle` pass, with new cases for a directory and a FIFO at `recent.json`, a partly valid list, an unparseable file, a relative `XDG_STATE_HOME` or `HOME`, an ASCII case twin and a stale entry. Negative control: the directory case fails and the FIFO case hangs (killed by `alarm`) against the old `load()`. Windows evidence is the other session's (w64devkit GCC 16.1, RTX 5080 driver 621.01): standalone parser and session tests, and `gpu::window_lifecycle` passing after `066f1ea`. The `_WIN32` branches compile under wincross only. Accepted deviations: `main.cpp` builds the Windows argument list with `CommandLineToArgvW` (ruling 29), and the README Open Recent and `--state-dir` text moved forward from 1A.6. `gates:web` not run (no web file changed). |
-| 1A.4 | α · Autosave and recovery | [O] | NOT STARTED | — |
-| 1A.5 | α · Web minimum | [S] | NOT STARTED | — |
+| 1A.4 | α · Autosave and recovery | [O] | RESERVED (Windows session, 2026-11-24) | — |
+| 1A.5 | α · Web minimum | [S] | ON HOLD ([F] ruling 31) | — |
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
-| 1B.1 | β · History core with graph, ambient and plate slices | [O] | NOT STARTED | — |
+| 1B.1 | β · History core with graph, ambient and plate slices | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1B.2 | β · Document subtree preservation | [O] | NOT STARTED | — |
 | 1B.3 | β · Workshop slice and settled lines | [S] | NOT STARTED | — |
 | 1B.4 | β · Restore order and staleness | [O] | NOT STARTED | — |
@@ -33,8 +33,8 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1B.6 | β · Docs and [F] review | [S] | NOT STARTED | — |
 | 1C.1 | γ · Stamp plumbing | [O] | MERGED (PR #88) | `cryostudio::export_stamp` (tests 1, 2) and `cryostudio::window_async_controller` (test 3) pass; native gate PASSED (only `plate::adaptive_channels` fails); wincross PASSED; plate dump ctests and `cryostudio::workshop_e2e` pass unedited; `release.ps1` edit not executed (Windows only). |
 | 1C.2 | γ · CSV builders | [S] | MERGED (PR #95) | `app::csv_format` (test 4), `cryostudio::export_tables` (test 5), `cryostudio::transient_results_model` (test 6), `cryostudio::results_panel_model` and `cryostudio::export_stamp` pass; native gate PASSED (`100% tests passed, 0 tests failed out of 249`, no baseline exception); wincross PASSED. Rulings 18 to 20 applied. Excel list-separator check (D-E17-5) and the `_WIN32` `gmtime_s` branch at runtime not verified here. |
-| 1C.3 | γ · Headless twin | [S] | NOT STARTED | — |
-| 1C.4 | γ · VTK writer | [S] | NOT STARTED | — |
+| 1C.3 | γ · Headless twin | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 1C.4 | γ · VTK writer | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1C.5 | γ · File > Export menu | [S] | NOT STARTED | — |
 | 1C.6 | γ · PNG capture (own PR) | [O] | NOT STARTED | — |
 | 1D.1 | δ · Issue forms | [S] | NOT STARTED | — |
@@ -47,7 +47,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | P2 | Platform · `long double` and epsilon audit | [O] | MERGED (PR #98) | No `long double` left in numerical code: Adaptive geometry and curved sections run in a portable double-double; the shared-vertex and shared-edge excuses, T-junction collinearity and refinement are decided exactly ([F] ruling 21); `algorithmVersion` is `adaptive-hmm-0.1.1`. Wide probe (2,394 rotated and translated preparations): no valid solid refused as self-intersecting, against 26 with the old binary128 code. Cost measured: Adaptive geometry preparation 3.2 to 7.2 times the plain-`double` bound, whole E16 runs 1.0 to 2.1 times, E16 budgets keep their margin. Native gate 245 of 245, wincross PASSED. Audit: [e17-long-double-audit.md](e17-long-double-audit.md). |
 | P3 | Platform · Linux build and gate documentation | [S] | MERGED (PR #99) | `native/README.md` gains "Build on Linux" (prerequisites checked against this machine, commands, differences from Windows); `CLAUDE.md` and `AGENTS.md` gain the Linux commands (bodies diff-identical); `-O2` corrected to CMake's default Release `-O3 -DNDEBUG` in four places, wording only. The section was followed from a clean build directory: configure, 785 of 785 build steps, `plate::system` and `canary::fp_contract` pass; native gate 247 of 247; wincross PASSED. Review fixes (commit `cb1e00b`): the golden tolerance note is split into web and native, x86-64 is marked unverified, three wording points. `gates:web` not run (no file under `src/`, `validation/`, `scripts/` or the package files changed). |
 | P4 | Platform · mingw-w64 cross-compile check in the repo | [S] | MERGED (PR #92) | `cmake --preset check-mingw-cross` and `cmake --build --preset check-mingw-cross -j 8` build the whole tree (779 of 779 steps, rc 0) with no source change; `dev-linux-gcc` still configures; native gate 246 of 246; wincross PASSED. Compile-only: nothing executed, GCC 13 not 16.1, no MSVC. |
-| P5 | Platform · Filtered predicates for the Adaptive geometry ([F] ruling 24) | [O] | NOT STARTED | — |
+| P5 | Platform · Filtered predicates for the Adaptive geometry ([F] ruling 24) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 
 1D.6's run-through is the owner's and the named tester's. An agent fixes the guide from the tester's report, and no agent marks the run-through done.
 
