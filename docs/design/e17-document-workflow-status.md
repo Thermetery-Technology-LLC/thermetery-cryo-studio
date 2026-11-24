@@ -40,7 +40,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1D.1 | δ · Issue forms | [S] | NOT STARTED | — |
 | 1D.2 | δ · Help menu, opener, About release line | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1D.3 | δ · Guides and README (after 1A, 1B and step 2 merge) | [S] | NOT STARTED | — |
-| 1D.4 | δ · Importer and Waterblock pins | [S] | NOT STARTED | — |
+| 1D.4 | δ · Importer and Waterblock pins | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1D.5 | δ · Packaging and release notes | [S] | NOT STARTED | — |
 | 1D.6 | δ · New-user run-through | [S] | NOT STARTED | — |
 | P1 | Platform · Curved-section crossing orientation (fixes `plate::adaptive_channels`) | [O] | MERGED (PR #86) | Crossed edges oriented by axial coordinate, and a point-error term added to the convexity tolerance. `plate::adaptive_channels` passes with 3 new swept-duct cases and an L-section refusal case; native gate 243 of 243 with no exception; wincross PASSED. Windows battery still to run (see the P1 entry below). |
