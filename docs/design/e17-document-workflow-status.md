@@ -755,7 +755,7 @@ Not verified here.
 
 ### 1B.5 — Shell integration (2026-11-24, branch `agent/e17/1b.5-shell-integration`, IN REVIEW)
 
-Linux session, aarch64, GCC 13.3, `dev-linux-gcc`. Code commit `75c1316`; this entry is the docs-only commit after it.
+Linux session, aarch64, GCC 13.3, `dev-linux-gcc`. Code commit `75c1316`; this entry is the docs-only commit after it. Review round 1: `75c1316` had also committed `native/imgui.ini` (ImGui's saved layout from the window smoke run, started from `native/`); a further commit restores it from `agent/e17/1b.4-restore-order`, so the step's diff no longer touches it. The scope list below is correct again. The native gate (255 of 255, log `native-ctest-20261124-062329.log`) and wincross were re-run on the tree after that commit, both passed.
 
 Scope taken: `window_app.cpp` (the document transaction, the commit helper, the shortcuts, the Edit menu, the restore lambda, the notice, the Select Uniform pair, the notice's clear in the shell's replace hook), `ui/builder/builder_view_model.hpp` and `.cpp` (`builderEditRestored`), `ui/chrome_state.hpp` (two fields and a banner line), `ui/top_bar.cpp` (expire, measure, draw), `builder_view_model_test.cpp` (test 9), `edit_history_test.cpp` (the demo replace of test 8, the ruling-32 case and the two comments that deferred the demo replace), the E17-F1 row, this status row and the brief. Not taken: the README, PLAN-v2, CLAUDE.md and AGENTS.md (1B.6), File > Export (1C.5), Help (1D.2). No libs/app source or header changed.
 
