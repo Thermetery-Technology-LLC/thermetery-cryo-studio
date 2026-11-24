@@ -9,6 +9,42 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **Single-phase coolant channels now get pressure drop from the real duct shape, with developing
+  flow and port losses, and laminar h from the duct shape and entrance length (E18 2D, native app
+  only; single-phase engine `e7-sp-native-1.0.0`). Numbers change for every single-phase
+  (waterblock) result.** Friction now uses each channel's flow area and duct shape instead of a
+  round pipe of the same hydraulic diameter, adds the developing-flow term near the inlet, and
+  charges a sharp-entrance and an exit loss at the ports (a plenum assumed at each). Laminar h
+  depends on the duct shape and is highest at the inlet, falling toward the fully developed value
+  for that shape, in Uniform and Adaptive runs alike. This supersedes, in the desktop app, the
+  fully developed `Nu = 4.36` the single-phase model used since E7 (D-E7-8; D-E18-6). What you
+  see: on the single-phase Waterblock golden (the five-bore sample plate, water at 300 K and
+  0.02 kg/s, 200 W) mean h rises from 628.5 to 2277.6 W/m²K, the peak temperature falls from
+  367.2 K to 325.2 K, Rjc from 0.324 to 0.110 K/W, and each channel's pressure drop rises from
+  29.1 Pa to 63.5 Pa (friction 30.5 Pa, ports 29.0 Pa, acceleration 3.9 Pa); the mixed exit
+  temperature is unchanged. In the E15 coolant-loop walkthroughs the plate's drop rises from about
+  21 to 22 kPa to 36 to 39 kPa and the pump ΔP from 67.5 to 72.8 kPa to 82.1 to 89.9 kPa; the
+  peak temperatures fall by 1.7 to 9.6 K. Plate Lab's accuracy chip now reads "single-phase h:
+  developing laminar, duct shape", and its tooltip gives the uncertainty (h +5 %/-20 %, friction
+  ±15 %, port losses ±50 %, transition Re 2300 to 4000 ±25 %), says that turn and header losses
+  are not included, so ΔP is a lower bound for serpentine and manifold plates, and names the
+  engine version. A new "ΔP split" row under Total ΔP shows friction, ports and acceleration for
+  the channel with the highest ΔP; a channel the pressure floor acted on keeps its
+  `CHANNEL_MARCH_PRESSURE_FLOOR` warning and shows no split. The channel table prints ΔP with its
+  unit, in Pa below 1 kPa (it used to read 0.1 kPa for a waterblock channel). File > Export's
+  `plate_summary` gains `dP_friction`, `dP_ports` and `dP_accel` rows in kPa after each such
+  channel's `length` row (additive; the format stays `cryostudio-export-1`), and the
+  `engine_version` stamp of an Adaptive single-phase result gains `;channels=e7-sp-native-1.0.0`.
+  `--dump-plate-json` results gain `dPParts` on those channels and, on Adaptive single-phase runs,
+  `provenance.channelsEngineVersion`; every other path writes the same keys as before. Two-phase,
+  supercritical, bath, E0 and transient results are unchanged. Per D-E18-2 there is no notice
+  when an older design is opened; the version string (and 2E's run history, when it lands) says
+  which model made a number. The web app keeps the old model and its chip (`e7-sp-0.3.0`), so the
+  same file gives different single-phase h and pressure drop in the two apps; its tooltip now says
+  so. The model, its sources and its limits are in `docs/design/sp-duct-model.md`. The native
+  single-phase self-golden and the re-recorded E15 loop SHAs were minted on Linux aarch64 and are
+  confirmed on the Windows build before this reaches main.
+
 - **Plate Lab now warns when a fin, wall or coolant gap is too thin for the grid (E18 2C, native
   app only; no engine-version bump, no number changes).** Every Uniform run and every Adaptive
   preparation measures wall and gap thickness on the imported plate mesh itself. A feature that

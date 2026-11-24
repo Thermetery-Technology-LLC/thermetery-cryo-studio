@@ -371,6 +371,15 @@ around the (linear-in-loads) plate solve.
   inside `runCoupledChannels`) drives the reuse — [F] decides the exact seam at β.0; the constraint
   is that already-mirrored two-phase files are not edited without a same-commit native twin.
 
+  **Annotation, 2026-11-24 (E18 2D, D-E18-6): superseded in the native engine only.** The native
+  single-phase march no longer uses the fully developed `Nu = 4.36` or the round-pipe
+  `singlePhaseDP`: it takes friction from the duct shape with developing flow and plenum port
+  losses, and laminar h from the duct shape and the thermal entrance, under engine
+  `e7-sp-native-1.0.0` (see the 2026-11-24 PLAN-v2 amendment "E18 2D" and
+  [design/sp-duct-model.md](design/sp-duct-model.md)). The rest of this decision stands natively.
+  The web engine keeps this decision in full (`e7-sp-0.3.0`), so one design gives different
+  single-phase h and pressure drop in the two apps. The text above is left as decided.
+
 - **D-E7-9 Single-phase liquid props = a dedicated subcooled liquid-property table keyed on
   TEMPERATURE, built worker-side; the `SatTable` liquid side is explicitly REJECTED.** The
   `SatTable` samples saturated-liquid props at `Tsat(P)` (`satTable.ts`, verified fact #4). A cold
