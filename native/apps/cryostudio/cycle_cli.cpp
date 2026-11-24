@@ -44,6 +44,7 @@ namespace {
 // ---- E17 1C.3: --export-dir / --export-time ------------------------------------------------
 // The headless twin of File > Export for a cycle run; every file comes from a 1C.2 builder.
 
+#ifdef CRYO_HAVE_COOLPROP
 /// The wall clock in UTC as YYYY-MM-DDTHH:MM:SSZ, used only when --export-time is absent (the
 /// same code as window_app.cpp's exportCsv lambda). The _WIN32 branch is compile-checked only.
 std::string utcNowText() {
@@ -59,7 +60,6 @@ std::string utcNowText() {
   return utcText;
 }
 
-#ifdef CRYO_HAVE_COOLPROP
 /// Writes `content` unchanged to <dir>/<tableId>.csv (binary: the builders emit LF and the BOM).
 bool writeExportFile(const std::string& dir, const char* tableId, const std::string& content) {
   const std::string path = dir + '/' + tableId + ".csv";

@@ -231,7 +231,8 @@ int runPlateE2eCommand(const Options& opts) {
       return 1;
     }
     const cryo::app::EngineJobToken loopToken = loopRun->token;
-    // E17 1C.3: the input hash is the request's, taken before anything else uses it (never prep.spec).
+    // E17 1C.3: the input hash is the request's, taken before anything else uses it (never
+    // prep.spec).
     const std::string loopFingerprint =
         opts.exportDir.empty() ? std::string() : submissionFingerprint(*loopRun);
 #ifdef CRYO_HAVE_COOLPROP
@@ -307,14 +308,15 @@ int runPlateE2eCommand(const Options& opts) {
     // degraded gate and --apply-loop-to-evaporator (finishRunCycle bumps plateInputRevision, so
     // plateLoopResultCurrent() reads false after it). The station is the one finishRunPlateLoop
     // aliased into app.plate.result (the hottest), numbered branch-major.
-    if (!opts.exportDir.empty() && shared->ok && app.plate.result && app.plate.result->ok) {
+    if (!opts.exportDir.empty() && shared->ok && app.plate.loopResult && app.plate.result &&
+        app.plate.result->ok) {
       ExportStamp stamp = exportStampBase(opts);
       stamp.engineVersion = engineStamp(*app.plate.loopResult, *app.plate.result);
       stamp.inputHash = loopFingerprint;
       stamp.inputsCurrent = app.plateLoopResultCurrent();
       stamp.mesh = meshDescriptor(*app.plate.result);
       int flat = 0;
-      for (const cryo::PlateLoopBranchResult& branch : shared->branches) {
+      for (const cryo::PlateLoopBranchResult& branch : app.plate.loopResult->branches) {
         for (const cryo::PlateLoopStationResult& station : branch.stations) {
           if (flat++ == app.plate.loopStationSelected) stamp.station = branch.id + "/" + station.id;
         }

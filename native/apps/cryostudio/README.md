@@ -112,6 +112,8 @@ Vulkan/ImGui window, renders the requested number of frames, and then exits clea
 | `--run-cycle` | Solve a cycle from `--open` or `--load-demo`; `--dump-results-json <path>` writes results. |
 | `--run-plate` | Solve the plate in an `--open` design; `--dump-plate-json <path>` writes results. |
 | `--run-plate-loop` | Solve the plate loop in an `--open` design; `--dump-plate-loop-json <path>` writes results. |
+| `--export-dir <dir>` | With `--run-cycle`, `--run-plate` or `--run-plate-loop`: after an ok run, write the result tables as stamped CSV files (`cycle_state_points.csv` and `cycle_summary.csv`, or `plate_summary.csv`, `plate_channel_march.csv` and `plate_sources.csv`) into the existing directory `<dir>`, replacing files of the same name. A loop run writes the plate tables of its hottest station. Same builders and screen units as the window's export. |
+| `--export-time <YYYY-MM-DDTHH:MM:SSZ>` | With `--export-dir`: the UTC time written as `exported_utc`, so two runs give identical files. Exactly this 20-character form; without it the wall clock is used. |
 | `--run-transient` | Run the transient in an `--open` design; `--dump-transient-json <path>` writes results. |
 | `--plate-backend cpu\|gpu` | Request a GPU backend for supported headless plate commands; unavailable GPU returns 125 (skip). |
 
