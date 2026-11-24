@@ -61,7 +61,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2A.4 | δ · Native UI | [O] | MERGED (PR #136) | 2026-11-24 (Linux, `f1f7afe`): "New cold plate" (Parallel or Serpentine); the "Cold plate parameters" card from the pure `coldPlateCardPresentation` (ten mm fields and the count, limits from the generator's constants, readouts with the pitch hidden for one channel, the generator's own error under its field with the refused draft kept, the two-cell hint, D-E18-5's serpentine notice, read-only with the reason for an unreadable block); `detachColdPlateGenerator` and `regenerateColdPlate` (one marked undo step each); `generatorActive` passed at `controls_panel.cpp` and `makePlateViewportGeometry`; ruling 35's items: the sample-sentinel design has the sample as its plate in `loadDesign` and `stageSamplePlate` keeps its block on all three staging paths, the void invariant is derived from the current state (`coldPlateGeneratorStatus`) and Run refuses a failing generated plate, the header comment corrected. Test 7 (`cryostudio::plate_panel_model`) passes; Detach, Regenerate and the invariant in `app::cold_plate_state`; the sentinel case in `app::geometry_document` and a save after `--plate-demo` staging in `cryostudio::window_staging`; negative controls fail them; native battery 260/260; wincross PASSED. Review round 1 (E18 ruling 39, `b7968b4`): the integration branch merged (`43fea08`; `beginRunPlate` builds from `plateRunInputs()` and refuses before the claim); `coldPlateEditOutcome` skips an unchanged card edit (no empty undo step, result kept); the sentinel notice and the read-only reason say what is true; the `channelsAuthorable` comment corrected; the sweep refuses a generated plate that fails the void invariant with Run's text (`cryostudio::sweep_runner`); native battery 263/263; wincross PASSED. Test 10 (manual) not run here. E18-F1 row added. See the evidence log. |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | MERGED (PR #146) | 2026-11-24 (Linux aarch64, `babbeb6` code, `90bf4a5` docs): test 8 built: the serpentine fixture `validation/designs/plate-generated-serpentine.design.json` (what New cold plate > Serpentine writes, geometry removed), `plate_e2e_generator.cmake` and `cryostudio::plate_e2e_generator_mesh` (cpu;app;plate) and `cryostudio::plate_e2e_generator` (app;plate;coolprop) pass; SHA-256 pins of the saved design and the dump in `native/tests/fixtures/plate-generated-serpentine.sha256`, a per-environment pin (a Windows mismatch is an owner decision, never a re-mint); negative controls (changed cover, tampered pins, a writer that drops the block, a 90 mm plate) fail them; CAD note, PLAN-v2 amendment and kickoff owner items written; guide labels listed for 1D.3 (ruling 42); test 10 (manual) written, not run; native battery 268/268; wincross PASSED; web gate PASSED (135 files, 2070 tests, 48 goldens match). See the evidence log. |
-| 2A.7 | δ · Generator and datum corrections ([F] ruling 44) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2A.7 | δ · Generator and datum corrections ([F] ruling 44) | [O] | IN REVIEW | 2026-11-24 (Linux, code `d4beb5c`): apply and Regenerate share `generatorCarryFootprint` (mesh-measured; the reviewer's die stays at -10 mm, not -20) and `generatedPlateName` (a sample-named design reopens on its generated plate after an apply and a geometry-free save); the window's transient Run refuses through `transientSubmitInput` with the steady Run's text; `loadDesign` and `lowerDesign` derive a generated plate's ports when the plate is the one its block builds (moved outlet replaced, notice raised, unedited save byte-identical, 2A.6 pins unchanged); `carryPlateItemsWithDatum` carries ports, bath seal, loads on every face, IHS block, analytic bodies and jet target by one shift (hide of the reviewer's fitting keeps every world x to 1e-12 m, show restores every value exactly); a pick on a lower face sizes the box over the channel under it (stepped lid and lid between ears feed with no critical warning); `channelPortLayers` is the one layer rule of `simulatePlate` and `checkPorts`. Every new check fails on the tree before the change; native 273/273, wincross passed; no [F]-owned header changed; web gate for the [F] session. |
 | 2E.1 | ε · RunRecord module | [O] | MERGED (PR #116) | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
 | 2E.2 | ε · Fingerprints | [O] | MERGED (PR #131) | 2026-11-24 (Linux, code `4c148fc`): const `AppState::plateRunInputs()` and `cycleRunInputs()` (new `PlateRunInputs`), with `beginRunPlate` and `beginRunCycle` built from them; `run_fingerprint` (current plate and cycle hashes over 1C's `submissionFingerprint`, a revision-pair cache, `engineUpdated`, `currentRunStatus`); `fingerprintInputsCurrent` in export_stamp; the sweep snapshot reads `plateRunInputs()` and its coolant-rule copy is gone. Test 3 passes in `app::app_state`, test 4 in the new `cryostudio::run_fingerprint` (89 checks; the three fixtures' current hashes equal the ledger's), the inputs_current cases in `cryostudio::export_stamp`; `cryostudio::sweep_runner` passes unedited; three negative controls fail the three tests. Native battery 261/261 on `4c148fc`; wincross PASSED. E18-F1 row added. The window export handlers (1C.5) do not exist yet, so nothing in the app calls the new rule. Review round 1 (`886d4cc`): test 3 compares every nested run-input member; the ok-only caller of `fingerprintInputsCurrent` is stated; battery 261/261 and wincross PASSED on `886d4cc`. See the evidence log. |
 | 2E.2b | ε · Exports read the fingerprint rule ([F] ruling 38) | [O] | MERGED (PR #133) | 2026-11-24 (Linux, code `376204f`): `exportStampFor` stamps cycle and plain plate exports by `fingerprintInputsCurrent` against `currentCycleFingerprint` / `currentPlateFingerprint` (undo back to the run's inputs reads true again; no ledger entry reads false); loop station keeps `plateLoopResultCurrent()`; E17 ruling 39 loop tooltip; `cryostudio::export_tables` pins it; native gate 263/263, wincross PASSED. |
@@ -7705,3 +7705,159 @@ wincross compile check PASSED
 
 Not verified: anything on Windows (the five pinned hashes are Linux-minted); the solve-for
 controls and the history panel in a window; the web gate.
+
+### 2A.7 — 2026-11-24
+
+Branch `agent/e18/2a.7-generator-datum-corrections` from `agent/e18/2e.8-fingerprint-run-inputs`
+at `b633dfa` (2E.8 built on this lane just before; its changes are kept). Code commit `d4beb5c`;
+this entry is the docs-only commit after it. Linux aarch64, GCC 13.3, preset `dev-linux-gcc`. No
+[F]-owned header changed: `app_state.hpp` and `plate_geometry.hpp` are untouched, so the E18-F1
+table gains no row. Every new check below was run against the tree before the change (the five
+changed sources stashed, the three test binaries rebuilt): each fails there, and the
+`transientSubmitInput` and `channelPortLayers` checks do not compile there.
+
+**F1-apply-carry-from-params.** `generatorCarryFootprint` in `app_state.cpp` is the one footprint
+rule of `applyColdPlateGenerator` and `regenerateColdPlate`. When the plate in place is the one its
+readable block builds (positions byte-equal to `generateColdPlate(block)`), it returns the block's
+`lengthX`, `widthY` exactly, so an edit of a matching plate moves loads by exactly half the change
+(the 1e-15 checks of acceptance test 4 still hold). Otherwise it reads both float meshes as
+Regenerate did: `spec + (meshExtent - generatedExtent)`. New block `applyMeasuresFromTheMesh` in
+`app::cold_plate_state`: the reviewer's S1 (embedded 80 x 60 mm plate, block lengthX 100 mm, die
+10 mm left of centre) after `apply(channelCount 6)` keeps the -10 mm offset to 1e-15 m (before:
+"-0.0099999991059303295" then -20 mm, the FAIL line read on the old tree), and apply and Regenerate
+put the die in the same place; S1b (the sample a design names) keeps the die's offset from the
+sample's centre (before: moved 10 mm).
+
+**F1-apply-keeps-sentinel-name.** `generatedPlateName` is the one name rule: a name is kept only
+when a generator block is set, the plate is not an import and the name is not `kSampleMeshName`;
+otherwise "Cold plate". New block `applyNamesThePlate`: after an apply on a sample-named design
+the name is "Cold plate" (old tree: "Sample cold plate (procedural)"); the saved file with
+`plate.geometry` erased reopens on `generateColdPlate(spec)` positions in `loadDesign` and in
+`lowerDesign` (old tree: the sample); a user name on a generated plate is kept; an import's file
+name ("imported.stl") is not.
+
+**F1-gui-transient-bypasses-void.** `transientSubmitInput(const AppState&)` in
+`ui/transient/transient_view_model.{hpp,cpp}` returns either the refusal
+(`coldPlateGeneratorStatus().voidRefusal`, the text `beginRunPlate`, the sweep and
+`--run-transient` use) or `plateInput()`. `controller.submit` in `window_app.cpp` calls it first and
+on a refusal sets `transientRun.error` (shown as "March refused: ...") and returns before the draft
+is committed or anything is submitted; the previous march's display is left as it is. New block in
+`cryostudio::transient_view_model`, the reviewer's rig (generated Parallel, InternalChannels,
+channels disabled, Uniform 2.5 mm): `plateInput()` is set while `transientSubmitInput` refuses,
+and the refusal equals the failed `plate.result->error` that `beginRunPlate` publishes, word for
+word; at 0.5 mm the input is submitted; without a block the result is `plateInput()`. The window
+path itself was not exercised: no window was opened.
+
+**F1-gen-ports-stored.** `loadDesign` sets `derivedPorts` from the generated plate when a readable
+block generates and the plate opened is the one it builds (regenerated because no geometry is
+embedded, or embedded direct geometry byte-equal to it). After the channel adoption it compares
+the stored inlet and outlet with the derived bands (`samePortRegion`); on any difference, a missing
+port included, it keeps the derived bands and sets `generatorNotice` to "The inlet and outlet
+stored in the design are not the ones its cold plate parameters derive. The derived ports are
+used; a save writes them." `lowerDesign` applies the same rule (in its generator branch, and for
+embedded direct geometry equal to the generated mesh) by replacing `ui.inlet` and `ui.outlet`
+before the channel lowering, so the app and the CLI solve the same ports. An embedded plate that
+differs from its block, and the sample a design names, keep their stored ports (Regenerate derives
+them). New block `portsDerivedOnOpen`: the unedited save reopens with no notice and
+`serializeDesign()` returns the same bytes; the reviewer's moved outlet (x 73-75.1 mm, y 6-12 mm),
+embedded and with `geometry` erased, opens on the derived bands with the notice, the status still
+matches its parameters, `plateInput()` and `lowerDesign` carry the derived outlet; a mismatched
+embedded plate keeps the stored outlet in both. The 2A.6 pins hold:
+`cryostudio::plate_e2e_generator` and `cryostudio::plate_e2e_generator_mesh` pass with
+`native/tests/fixtures/plate-generated-serpentine.sha256` unchanged, and `app::geometry_document`
+(the save round trip) passes.
+
+**frame-and-ports F1-2B-01.** `carryPlateItemsWithDatum` in `loadmap.{hpp,cpp}` is the one carry
+the store calls on a tag, a release (`storeSourceBodies`) and a hide (`AppState::setMeshImport`),
+before the store changes; it returns at once under `plate.generator`. With `s` the change of the
+plate bbox minimum (the assembly minimum while no plate geometry remains, as before), every
+plate-local item moves by `-s`: both ports and the bath seal on all three axes; a top or bottom
+load in x and y; a +/-x load along y and in z; a +/-y load along x and in z; the IHS block, each
+analytic source body and the jet target in x and y. Component bodies follow their mesh. An axis
+whose shift is zero is not touched, so its bits stay. An item that lies off the new plate keeps its
+world position: it is not clamped, moved or deleted; the engine reports it as any load off the
+plate (`LOAD_OUTSIDE_PLATE`, `SOURCE_BODY_OUTSIDE_PLATE`), and the reverse change carries it back.
+The callers advance `plateInputRevision` once for the edit, as for the ports. `carryPortsWithDatum`
+and `carrySideLoadsWithDatum` stay as public functions (tests call them) and the store no longer
+calls them. The trigger table in `loadmap.hpp` gains three rows for the datum trigger. This changes
+what D-E14-7 kept for x and y; [F] ruling 44 records the reason and puts it to the owner. New test
+`datumCarriesEveryPlateItem` in `app::app_state`, the reviewer's case (40 x 20 x 10 mm plate, a
+fitting at x -15..-1 mm) with one item of each kind: the hide moves the minimum +15 mm in x and
+advances the revision once; every carried x keeps its world value to 1e-12 m; the die stays 15 mm
+into the plate body and 13 mm from the inlet (old tree: "0.030000", the die moved); every y, z,
+size and power keeps its bits; the load on the fitting is at plate-local x -13 mm, off the plate,
+with its world position; showing the fitting returns every item to its first values exactly
+(`==`) and the datum to the first one. Exactness: `fl(fl(x - s) + s) = x` holds whenever
+`|x - s| <= |x|`, which covers every item the hide moves toward the plate origin; for an item
+pushed further from the origin (the off-plate load here) the round trip can in general differ by
+one unit in the last place. The test's off-plate value round-trips exactly; other values were not
+searched.
+
+**frame-and-ports F1-2B-02.** `portBoxFromFacePick` still probes from the bbox plane and still reads
+only the in-plane coordinates of the pick, so its contract is unchanged. New: when the ray meets
+air first (`c0 > 0`), `airWalledIn` casts four lateral rays from the middle of that air; it is an
+open bore only if all four meet the mesh. Air that escapes sideways is outside the plate: the pick
+is on a lower face, the probe starts at `c0` (the picked face), the void search begins at the next
+non-solid interval, and the box spans that void from its roof to the usual depth. It does not span
+the solid between the face and the void, because the outer cells of that solid border the
+exterior air above a lower face and a port region there reads as `CHANNEL_PORT_LEAK` rule (b): a
+first build that ran the box from the picked face (z 5-10 mm) fed the channel but reported the
+leak on both ports. A box at the bbox plane is unchanged. Not covered, stated in the code: a bore
+that opens in a face below the bbox plane (the probe takes its floor for the picked face); the port
+check still flags such a box. New block in `app::plate_geometry` with the reviewer's stepped plate
+and a variant with a second block at x 30-40 mm (a lid between ears): picks at x 18 and 28 mm give
+boxes z 5-7 mm (old tree: z 11.5-13 mm), crossings 3, 6, 10, 13 mm with void 6-10 mm, and both
+ports feed the channel with no critical warning at 0.5 mm; a pick over solid lid refuses "No
+cavity". The existing open-bore case (a blind pocket) still anchors at the mouth. The comment block
+in `plate_geometry.hpp` describing the probe does not mention the lower-face rule; it is an
+[F]-owned header and was left for the [F] session.
+
+**frame-and-ports F1-2B-03.** A plain extraction. `channelPortLayers(bodiesActive, addedLayers,
+plateGridNz)` in `cryo/plate/simulate.hpp` returns `{0, absent}` without placed bodies and
+`{addedLayers, addedLayers + plateGridNz}` with them; `simulatePlate` takes the two values from it
+for the two-phase, single-phase and supercritical couples (inside the existing `bodiesActive`
+guard that also feeds `cellK` and the interfaces), and `checkPorts` passes its result to
+`resolveChannelPorts`. What stays in `port_placement_model.cpp` is the input to the rule, not a
+rule: whether the preview placed a body (the preview's placements, as the prep's `anyPlaced`) and
+the plate-only grid's nz, which the preview does not keep, from `voxelGridEstimate` (the function
+`voxelize` itself derives nz with). To remove even those, the placement preview would have to
+carry the prep's `bodiesActive` and plate-only nz, which means changing `placement_preview`. No
+result moved: the whole battery, the plate goldens included, passes. New checks in
+`cryostudio::port_placement_model`: the rule's two cases, and `checkPorts` equals
+`resolveChannelPorts` with `channelPortLayers` for the body preview and the IHS preview.
+
+**F1-serpentine-invariant-weak.** Recorded, not fixed, as ruling 44 says. Not attempted: no run was
+made to show passes merged at a coarse cell.
+
+**Files.** `libs/app/src/app_state.cpp`, `libs/app/src/loadmap.cpp`,
+`libs/app/include/cryo/app/loadmap.hpp`, `libs/app/src/plate_geometry.cpp`,
+`libs/plate/src/design_lower.cpp`, `libs/plate/src/simulate.cpp`,
+`libs/plate/include/cryo/plate/simulate.hpp`, `apps/cryostudio/window_app.cpp`,
+`apps/cryostudio/ui/transient/transient_view_model.{hpp,cpp}`,
+`apps/cryostudio/ui/platelab/port_placement_model.cpp`, the tests `app_state_test.cpp`,
+`cold_plate_state_test.cpp`, `plate_geometry_test.cpp`, `transient_view_model_test.cpp`,
+`port_placement_model_test.cpp`, and `docs/RELEASE-NOTES.md` (the hide carry, the port notice and
+the other user-visible changes). No engine version moved and no golden or pin changed; nothing
+under `libs/plate/src/channels` was touched. Native files that web-side code or tests name:
+`app_state.cpp` (and `app_state_test.cpp`, `design_lower.cpp`, `simulate.cpp`, named in comments
+and in `scripts/export-web-core.mjs`); the web gate was not run here and is for the [F] session on
+the merged tree.
+
+For the [F] session: the `regenerateColdPlate` comment in `app_state.hpp` says its footprint is
+measured from the replaced mesh "except" for apply; apply now uses the same rule, so that sentence
+no longer marks a difference. It was left unchanged because the header is [F]-owned.
+
+**Gates, on `d4beb5c`.**
+```
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native
+native build OK
+100% tests passed, 0 tests failed out of 273
+native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-151327.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6
+wincross compile check PASSED
+```
+
+Not verified: the window (the transient Run refusal, the Geometry card notice, a hide in the
+viewport and a lower-face click were not seen on screen); anything on Windows; the web gate; the
+reviewers' own probes (their binaries link the libraries as they were and were not rebuilt; the
+new tests reproduce each probe's case).
