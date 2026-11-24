@@ -55,7 +55,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2D.7 | γ · UI, release notes, docs, review | [O] | NOT STARTED | — |
 | 2A.1 | δ · Generator core | [O] | IN REVIEW | 2026-11-24 (Linux, `f7e0fdf`, then `6b883e9` for E18 [F] ruling 27, then `3a8dc61` for the re-review, then `accb9a8` for the round-2 review): `cold_plate_generator.{hpp,cpp}` with `ColdPlateSpec`, the float breakpoint-grid emitter, role-derived bands bounded to the mouth section and padded by `kPortBandPad` (1 µm), named validation errors printed in fixed notation, each breaking value and its limit at a shared figure count so the value reads on the failing side and the printed limit passes, a length within 1 pm of zero as 0, and the JSON block; `plate::cold_plate_generator` passes tests 1 (unedited: Adaptive parallel N = 1 to 3 and three larger plates qualify with one channel per bore, the 3-pass serpentine refuses `UnsupportedTopology`), 2 (Uniform 8 and 1 components, all fed, no leak or unmatched, also on eight plates off the cell lattice that the old bands failed in seven of; mouths in their bands after 100 x 70 mm) and 3 (geometry, byte-equal regeneration, mesh hash pins unmoved, 14 named errors, 11 message-format, 6 derived-limit, 2 zero-floor and 3 channel-width cases, JSON); negative controls fail it; native battery 256/256; wincross PASSED. Three per-environment hash pins for Windows. See the evidence log. |
 | 2A.2 | δ · File block and lowering | [O] | IN REVIEW | 2026-11-24 (Linux, `4456e0c`): `plate.generator` (`ColdPlateGeneratorBlock`: a version-1 spec or the verbatim text) written after `meshImport` and before `geometry`, patched in place with unknown keys kept, reset and adopted by `loadDesign`, copied by `copyPlateAuthoring`; a block with no embedded geometry regenerates the plate in `loadDesign` and `lowerDesign`, embedded geometry wins with a Regenerate notice, an unreadable block is kept verbatim and lowering refuses it without geometry; tests 5 (`app::document_revision`: two family rows plus the commit, undo, block-only and Parallel-firstPass cases) and 6 (`app::geometry_document`: key order, byte-equal app and lowering meshes, version-99 subtree byte-equal, both patterns) pass, and negative controls fail them; absent block: 29 committed designs save byte-identical and 27 solve to byte-identical dumps against the 2A.1 binary; native battery 256/256; wincross PASSED. Review fixes (`ed1d9ce`): a replaced unreadable or serpentine block is written whole, the app follows lowering's sample-sentinel precedence, lowering names the version from its JSON text; native battery 256/256 and wincross PASSED again. See the evidence log. |
-| 2A.3 | δ · Create, apply and carry | [O] | NOT STARTED | — |
+| 2A.3 | δ · Create, apply and carry | [O] | IN REVIEW | 2026-11-24 (Linux, `516b712`): `createColdPlate` (default spec, single-phase water, derived bands, a centred 200 W die only when the plate has no load, creation ids `cold-plate-parallel` Adaptive 0.5 mm and `cold-plate-serpentine` Uniform 0.5 mm with a notice) and `applyColdPlateGenerator` (invalid spec returns its error and changes nothing; one `setPlateMesh` bump; bands re-derived; `carryFootprintByCentre` in `loadmap` moves top/bottom loads, the IHS block and analytic bodies by half the footprint change and names overhanging and side-face loads); one `markUserEdit` each; generator guard in `carryPortsWithDatum`; clear in `setPlateMesh` and `importPlateMesh`; the void invariant generalised to N components; `app::cold_plate_state` (test 4) passes and five negative controls fail it; native battery 257/257; wincross PASSED. See the evidence log. |
 | 2A.4 | δ · Native UI | [O] | NOT STARTED | — |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
@@ -2329,5 +2329,169 @@ Commands and output for the fixes:
   `native-ctest-20261124-062534.log`).
 - `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` on `ed1d9ce`:
   `wincross compile check PASSED` (log `wincross-20261124-062638.log`).
+
+The last commit on the branch is this docs-only evidence commit.
+
+### 2A.3 — 2026-11-24
+
+Branch `agent/e18/2a.3-create-apply-carry` on this Linux aarch64 machine, from
+`agent/e18/2a.2-file-block-lowering` at `ba0c6be`. No pull request yet: the orchestrator opens it
+after review. 1B.1's `markUserEdit` and 2B.2's `carryPortsWithDatum` were already on that base.
+
+**Change-table rows that belong to this step** (build step 3 of spec 2A, written down before any
+edit): `app_state.hpp` (the create and apply mutators; [F]-owned, row added to E18-F1),
+`app_state.cpp` (create, apply and carry; clear in `setPlateMesh` and `importPlateMesh`;
+creation-method ids; generalised invariant; `markUserEdit` in the mutators), `loadmap.{hpp,cpp}`
+(`carryFootprintByCentre` and the generator guard in `carryPortsWithDatum`),
+`native/libs/app/CMakeLists.txt` (the test foreach entry) and the new `cold_plate_state_test.cpp`.
+Left to 2A.4: the button, the card, Detach and Regenerate (with `detachColdPlateGenerator` and
+`regenerateColdPlate`); to 2A.6: the fixture, the e2e script and the docs. Nothing under `src/`.
+
+**Built** (code commit `516b712`).
+
+- `AppState::createColdPlate(ColdPlatePattern)`: marks "New cold plate", then seeds once from
+  `defaultColdPlateSpec`: wettedMode InternalChannels; channels enabled, Manual, SinglePhase,
+  `fluid` cleared, 300 K, 0.02 kg/s, 2e5 Pa (the waterblock preset's keys); a 20 x 20 mm 200 W
+  "die" centred on the plate when `plate.load.sources` is empty; the mesh through `setPlateMesh`
+  named "Cold plate"; the block and the derived bands; then the creation method from
+  `nativePlateTemplateCreationMethod(input, "cold-plate-parallel" | "cold-plate-serpentine")`. A
+  Uniform result sets `voxelSize` to `kMinGeneratedWall` (0.5 mm). No carry: loads keep their
+  coordinates.
+- `nativePlateTemplateCreationMethod`: `cold-plate-parallel` takes the waterblock's Adaptive branch
+  (`minCellSize` 0.5 mm); `cold-plate-serpentine` joins the `sco2-block` Uniform branch with its own
+  notice: "This new serpentine cold plate uses Uniform/manual at 0.5 mm: Adaptive coupling does not
+  qualify a multi-pass channel, so the solve is coarser and slower than a parallel-bore plate's. Its
+  pressure drop leaves out the turn losses and is a lower bound." (D-E18-5). A capability issue
+  still wins over both, as before.
+- `AppState::applyColdPlateGenerator(spec)` returns `std::optional<ColdPlateSpecError>`. An
+  invalid spec returns its named error before anything is marked or changed. Otherwise it marks
+  "Edit cold plate", records the old footprint (the old block's `lengthX`, `widthY`; the mesh bbox
+  extent when no readable block is set), calls `setPlateMesh` (which clears the block and bumps the
+  revision once), assigns the block and the bands with no second bump, runs
+  `carryFootprintByCentre`, and sets `generatorNotice` from its report (or clears it). wettedMode and
+  the channel settings other than the ports are never written. The name is kept while a block is
+  set, else "Cold plate".
+- `carryFootprintByCentre(AppState&, oldSize, newSize)` in `loadmap` returns a
+  `FootprintCarryReport {overhanging, unmoved}`: each load with no face, `-z` or `+z` moves by
+  `\Delta x = \frac{L' - L}{2}`, `\Delta y = \frac{W' - W}{2}` and is listed when it then
+  overhangs the plate (1 nm tolerance, so a flush load is not listed; a load fully off is kept);
+  each side-face load is not moved and is listed; the IHS block and every source body with no
+  component tag move by the same amount. An unlabelled load is named "load N". The carry trigger
+  table row in `loadmap.hpp` is filled in.
+- The generator guard: `carryPortsWithDatum` returns at once while `plate.generator` is set.
+- Clear-on-replace: `setPlateMesh` and `importPlateMesh` reset `generator` and `generatorNotice`,
+  so a preset load, "Use sample plate", an STL import and the CLI sample staging drop the block.
+- Generalised invariant: `presetVoidClassificationHolds` is now a wrapper over
+  `voidClassificationHolds(mesh, voxelSize, sealA, sealB, expectedComponents, sealed)` (presets
+  pass 1, unchanged), and the failed result is built by `voidClassificationRefusal(error)` (the
+  preset's message unchanged byte for byte). A generated plate under Uniform with InternalChannels
+  must classify `channelCount` components (Parallel) or 1 (Serpentine) with its bands as seals,
+  else `plate.result` is the refusal "The cold plate does not classify exactly 8 enclosed channels
+  at the current voxel size; the wetted set would be wrong. Reduce the voxel size before solving."
+
+**Decisions the spec left open, made here and open to review:**
+
+1. Return types. The spec names the mutators but gives no signatures. `applyColdPlateGenerator`
+   returns the validation error so 2A.4 can show it under the field; `createColdPlate` returns
+   nothing (the default specs always generate).
+2. The "die when no load exists" rule is read literally: a fresh `AppState` already carries the
+   default 30 x 30 mm 400 W "die", so `createColdPlate` on a new design keeps that die and adds
+   none. The spec's "What the user gets" line ("a 200 W die") therefore holds only after the loads
+   were cleared. If the owner wants the 200 W die always, that is a one-line change here.
+3. The invariant runs only with wettedMode InternalChannels. Under another mode the sealed cavity
+   is not the wetted set (the reasoning that exempts the pool presets), and the spec's edge case
+   says edits then rebuild only the mesh and ports, so nothing is refused.
+4. `createColdPlate` sets `voxelSize` 0.5 mm only when the method is Uniform; a parallel plate on
+   Adaptive keeps the design's voxel size. It does not clear the IHS block, source bodies, jet,
+   loop or transient blocks the way a preset load does (the spec says nothing of them, and loads
+   are kept).
+5. The notice wording ("Loads keep their offset from the plate centre; "edge" now overhangs the
+   plate. Side-face loads were not moved: "side".") is this step's; the spec gives none.
+
+**Deviations from the spec:**
+
+- `detachColdPlateGenerator` and `regenerateColdPlate`, listed with the four mutators in the
+  `app_state.hpp` row, are not added: the brief for this step assigns Detach and Regenerate to
+  2A.4. The E18-F1 row says so.
+- The generated band is 2A.1's ruling-27 band (the mouth section of the cavity padded by
+  `kPortBandPad`), not the spec's full-span band; test 4 checks it by value.
+- The spec places the invariant in apply; `createColdPlate` runs it too (after the creation method
+  is known), because a new serpentine is Uniform from the start.
+- Observation, not changed: `window_staging.cpp` (`--plate-demo`) and `plate_e2e_cli.cpp`
+  (`--plate-use-sample`) stage the sample through `setPlateMesh` after `loadDesign`, so a
+  hand-edited design that names the sample sentinel and carries a block (2A.2's sentinel case)
+  now loses the block when the shell stages the sample. That follows the spec's clear-on-replace
+  rule; the 2A.2 sentinel notice's "Regenerate rebuilds the plate" then has no block to rebuild
+  from in that path. Those files are not this step's.
+
+**Tests.** `app::cold_plate_state` (new; spec 2A acceptance test 4):
+
+- Edit: `createColdPlate(Parallel)`, wettedMode set to AllExceptBase, then `beginPlateEdit`,
+  `applyColdPlateGenerator` with lengthX 100 mm, `commitPlateEdit`: the die's centre-to-plate-centre
+  offset is unchanged to `10^{-15}` m and its size and power too; `channels.inlet` and `.outlet`
+  equal `generateColdPlate(spec).inlet/outlet` and, by value, the ruling-27 bands (inlet x 5 to
+  7 mm, y 7 to 53 mm, z 3 to 7 mm; outlet x 93 to 95 mm; each bound padded by 1 µm); the revision
+  rose by exactly 1 and the commit added none; the transaction carried a mark; exactly one undo
+  step, labelled "Edit cold plate"; wettedMode still AllExceptBase; the other channel settings
+  unchanged; no refusal. `undoPlateEdit`: lengthX 80 mm, the old mesh pointer, the old inlet band,
+  the die back, wettedMode still AllExceptBase. An invalid spec (fin 0) returns `WallTooThin` on
+  `FinThickness`, marks nothing, pushes no step and changes no mesh, revision or block. A carry
+  alone in a transaction does not mark.
+- Carry: shrinking x 80 to 60 mm and growing y 60 to 70 mm moves an edge load to x = -10 mm (listed
+  as overhanging), a `+z` load the same way, the IHS block and an analytic body by (-10, +5) mm;
+  the `+x` side load is unmoved and listed; the die is not named. A load pushed fully off is kept
+  and named "load 1"; a load flush with every edge is not listed; a component body is not moved;
+  an apply with nothing to report clears a stale notice.
+- Guard: 2B's datum case (plate, die below, bracket beside, a box inlet and a sphere outlet), the
+  die tagged in `nextBodies`: with `plate.generator` set by hand `carryPortsWithDatum` leaves both
+  ports unchanged; in a fresh state without it the same call moves both.
+- Creation and invariant: with no load, create adds the centred 20 x 20 mm 200 W die, one revision
+  bump, Adaptive with `minCellSize` 0.5 mm and no notice, Manual single-phase water; a serpentine
+  is Uniform at 0.5 mm with the notice and no refusal, and five passes still classify one channel;
+  a Parallel plate forced to Uniform classifies 8 channels at 0.5 mm, and at 2.5 mm (the 2 mm fins
+  lost) the refusal names "8 enclosed channels" and the block is kept.
+- Clear-on-replace, undo and the legacy load: `setPlateMesh`, `importPlateMesh` and a preset load
+  each clear the block (and the notice); undo past `createColdPlate` (step labelled "New cold
+  plate") restores the sample mesh pointer with no generator and redo brings the plate back;
+  `loadDesign` of `validation/designs/plate-e0-sample-200w.design.json` over a generated plate
+  leaves no generator and `serializeDesign()` contains no `"generator"`.
+
+Negative controls, each a scratch edit built and run against the test and reverted by copying the
+committed file back (`cmp` clean) before the gates:
+
+- No guard in `carryPortsWithDatum`: `FAIL: guard: with plate.generator set, carryPortsWithDatum
+  leaves both ports unchanged`.
+- No load shift in `carryFootprintByCentre`: five failures, among them `FAIL: apply: the die centre
+  to plate centre offset is unchanged — -0.010000000000000002,0 -> -0.020000000000000004,0`.
+- `markUserEdit` in apply replaced by a second `++plateInputRevision`: `FAIL: apply: the user
+  mutator marks the open transaction`, `FAIL: apply: the plate input revision rose by exactly 1 —
+  2`, `FAIL: apply: exactly one undo step was recorded, labelled Edit cold plate — 1 Plate edit`.
+- No clear in `setPlateMesh` and `importPlateMesh`: the three replace checks fail.
+- The invariant expecting 1 component for Parallel: `FAIL: invariant: Parallel under Uniform at 0.5
+  mm classifies channelCount (8) channels` and the 2.5 mm refusal names "one enclosed channel".
+
+**Commands and the output relied on.**
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`
+  (new test file) and `ninja -C native/build/dev-linux-gcc -j 8`: no warning under
+  `-Wall -Wextra -Werror`.
+- `native/build/dev-linux-gcc/libs/app/app_cold_plate_state_test` →
+  `app::cold_plate_state: all checks passed`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::|design_preset|cryostudio::.*preset' -j 8` →
+  `100% tests passed, 0 tests failed out of 51`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native` on `516b712`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 257`,
+  `Total Test time (real) =  55.55 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-064154.log`, with `app::cold_plate_state ... Passed 0.05 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` on `516b712`:
+  `wincross compile check PASSED` (log `wincross-20261124-064256.log`).
+
+Absent block: a design without `plate.generator` never reaches the new code (the mutators are
+called by nothing yet, the clear resets an already empty optional, the guard reads an empty
+optional, and the preset invariant's wrapper and refusal text are unchanged), and the native
+battery's byte-gated goldens and e2e dumps pass unedited. Not run: the web gate (nothing under
+`src/`, `validation/`, `scripts/` or the package files changed). Not verified here: the battery on
+the owner's Windows build; the GUI path (2A.4 adds the button and card). E18-F1 row added for the
+two `app_state.hpp` declarations.
 
 The last commit on the branch is this docs-only evidence commit.
