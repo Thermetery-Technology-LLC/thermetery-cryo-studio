@@ -64,7 +64,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.2 | ε · Fingerprints | [O] | NOT STARTED | — |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | NOT STARTED | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
-| 2E.5 | ε · SweepRunner (2E-b) | [O] | NOT STARTED | — |
+| 2E.5 | ε · SweepRunner (2E-b) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
 | 2E.7 | ε · Headless sweep and docs | [O] | NOT STARTED | — |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | NOT STARTED | — |
