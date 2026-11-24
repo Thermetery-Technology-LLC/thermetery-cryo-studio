@@ -423,8 +423,9 @@ std::string coolantSelectorHint(const std::optional<cryo::CoolantFluidSpec>& flu
       return "Native 8-knot isopropanol table (184–" "300 K, correlation30); the deeply "
              "subcooled viscosity tail is a VFT extrapolation.";
     case cryo::CoolantFluidKind::Custom:
-      return "Custom constants + slopes about T0 (editor arrives with the loop panel; edit the "
-             "design file for now).";
+      return "Custom constants + slopes about T0. The custom-fluid editor is on the Loop card "
+             "(Fluid, Custom\xE2\x80\xA6) and edits the loop's coolant; edit this channels fluid in the "
+             "design file.";
   }
   return "";
 }

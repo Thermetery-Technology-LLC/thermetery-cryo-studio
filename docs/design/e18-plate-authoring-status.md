@@ -71,7 +71,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | MERGED (PR #130) | 2026-11-24 (Linux, `e350ca1`): pure `secondaryLoopIssues(ui, SecondaryLoopContext)` in `plate_loop_config` returns section-tagged issues (Chiller, Pump, Lines) in the gate's order with every existing string byte for byte, plus the parser's line invariants; `AppState::secondaryLoopIssues()` builds the fromCycle context and `loopRunBlocker` returns the first issue; `kCoolantFreezeMarginK` in `coolant_table.hpp`, read by `secondary_loop.cpp`, message unchanged. Test 1 passes in `app::app_state` (16 rows on a meshed uniform-h plate, each invariant row dropped by save and reload, every other row's `lines` kept) and `app::secondary_loop_config` (pure rows per section); a negative control fails both. Test 10 regex 20/20; the six loop fixtures and the curve heat arm re-dump to the SHAs 2D.6 recorded, 1 = 4 threads. Native battery 260/260; wincross PASSED. `app_state.hpp` row in E18-F1. Review fix (`c50a046`): non-finite pump and sink numbers are Pump and Chiller issues after the gate's checks, with pure and save-and-reload rows; SHAs re-dumped equal; native 260/260, wincross PASSED on `c50a046`. See the evidence log. |
 | 2F.2 | ζ · Panel model | [O] | MERGED (PR #137) | 2026-11-24 (Linux, `359a6ac`, review fixes `c273c4a`): `loop_panel_model` gains the pure `enableChillerLoop`/`disableChillerLoop` transitions (caller-owned sink stash), `loopCoolantOptions()` with an explicit spec on every row, `loopCoolantLabel` (legacy inlet name), the four section views, the Apply button view, every string, and setters that are user mutators (one mark, one write, one revision; a value the reload would drop is refused). Tests 2, 5, 6 and the setters' one-undo-step rule pass in `cryostudio::loop_panel_model`; test 3 toggle cases in `app::app_state`. Native 263/263; wincross PASSED. No [F] header changed. See the evidence log. |
 | 2F.3 | ζ · Authoring renderer | [O] | IN REVIEW | 2026-11-24 (Linux, `bcf0589`): `loop_panel.cpp` draws the chiller toggle and the Fluid, Pump, Lines and Chiller sections (one function each), hides the refrigerant inlet fields, relabels the pressure and prints the notes, all from `presentLoopChillerCard`; new model pieces `resolveLoopFieldBlur`, `loopPumpKindAt`/`loopSinkKindAt`, `recordLoopCommit`/`visibleLoopCardMessage`; `PlateLabUiState` gains `chillerSinkStash` and `loopCardMessage`; ctest case `rendererSupport` (blur-commit = one undo step, unchanged/refused = none); native 266/266 and wincross pass; nothing seen on screen (test 12 is the owner's) |
-| 2F.4 | ζ · Custom-fluid editor | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2F.4 | ζ · Custom-fluid editor | [O] | IN REVIEW | 2026-11-24 (Linux, `d4b8bf6`): new pure `coolant_fluid_editor_model` (draft kept until T0/rho0/cp0/k0/mu0 are set, verdict by `buildCustomCoolantTable` over [anchor, anchor + 10 K] plus `customCoolantCeiling` and a reload round-trip, `commitCustomFluid` refuses any failing draft: ruling 38); the Fluid section's "Custom…" row opens the editor in `loop_panel.cpp`; `PlateLabUiState::customFluidDraft` (default closed, pinned); channels Custom hint points to the Loop card. Test 7 passes in the new `cryostudio::coolant_fluid_editor_model` (CoolProp-free; negative control fails it); native 267/267, wincross PASSED; test 10 regex 21/21; no engine file, no [F] header; nothing seen on screen. See the evidence log. |
 | 2F.5 | ζ · Property preview | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2F.6 | ζ · Results, plot and Apply | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2F.7 | ζ · Web note (separate PR) | [S] | ON HOLD (E17 [F] ruling 31) | — |
@@ -6608,3 +6608,104 @@ Not verified: nothing was drawn or seen in a window (no display session here; te
 owner's walkthrough on Windows): the layout, the field widths, the combo behaviour, the hidden
 fields and every string on screen. The existing topology, pressure and inlet fields still write
 `plate.loop` directly (their undo comes from the plate-authoring rule, unchanged by this step).
+
+### 2F.4 — 2026-11-24
+
+Spec 2F, build step 4 ("Custom-fluid editor"). Branch `agent/e18/2f.4-custom-fluid-editor`, code
+commit `d4b8bf6`.
+
+What the step adds:
+
+- `native/apps/cryostudio/ui/platelab/coolant_fluid_editor_model.{hpp,cpp}` (new, ImGui-free):
+  `CustomFluidDraft` (every member present IFF typed or loaded, SI), `customFluidDraftFrom`
+  (a custom fluid's members verbatim, explicit zeros kept; any other fluid gives the empty
+  draft), `setCustomFluidValue` (SI) / `setCustomFluidShown` (°C for T0 and freezeT, mPa·s for
+  mu0), `setCustomFluidLabel` (blank clears; cut to the parser's 79-byte limit),
+  `customFluidMissing`, `customFluidSpec` (nullopt until T0, rho0, cp0, k0 and mu0 are all set;
+  name "custom"), `customFluidAnchorK` / `customFluidAnchorName` (setpoint supplyT, evaporatorUA
+  Tsat, otherwise the authored inlet temperature; a fromCycle sink is named as anchoring at the
+  solved Te), `customFluidVerdict` (`buildCustomCoolantTable` over [anchor, anchor + 10 K],
+  `kCustomFluidCheckSpanK`, the prep's minimum span; a refusal is "<CODE>: <message>"; a clip is
+  a note; the ceiling line from `customCoolantCeiling`; a reload round-trip through
+  `coolantFluidSpecToOjson` / `parseCoolantFluidSpec`), `presentCustomFluidEditor` (title, model
+  line, name box, ten fields as `LoopNumberField`s, span line, verdict, Use / Cancel) and
+  `commitCustomFluid` (user mutator "Edit coolant": a draft whose verdict fails is refused with
+  the verdict's message and nothing is written, marked or advanced; the stored fluid again is
+  nothing; otherwise one mark, one write, one revision; the editor closes on success).
+- `loop_panel.cpp`: the "Custom…" row is live and opens the editor on the current fluid;
+  `drawCustomFluidEditor` draws the view (field blur through `resolveLoopFieldBlur` into the
+  draft only; Use disabled while the verdict fails; a commit goes through `recordCommit`).
+- `plate_lab_view_model.hpp`: `PlateLabUiState::customFluidDraft` (nullopt = editor closed).
+  The reset in `afterDocumentReplaced` is 2F.5's.
+- `plate_panel_model.cpp`: the channels Custom hint now reads "Custom constants + slopes about
+  T0. The custom-fluid editor is on the Loop card (Fluid, Custom…) and edits the loop's coolant;
+  edit this channels fluid in the design file." No web test or manifest pins it (`grep` for the
+  old and new text under `src/` finds nothing).
+- `CMakeLists.txt`: the editor model in the WP-A0 foreach list; the new target
+  `cryostudio_coolant_fluid_editor_model_test` (cryo_app, cryo_coolant, `libs/core/src`, the
+  fixture path as `CRYO_COOLANT_CUSTOM_CONST_FIXTURE`).
+
+No CoolProp call and no solver-thread call on the UI thread (the builders are cryo_coolant's
+CoolProp-free ones); the property preview is 2F.5.
+
+E18 [F] ruling 38. A file whose `plate.loop.fluid` object `parseCoolantFluidSpec` drops loads
+with the loop fluid absent, so the user sees the Fluid combo read "<inlet fluid> (legacy: taken
+from the inlet name)" with the hint "No fluid object: the loop takes the HEOS liquid named by the
+inlet fluid…", and no Fluid issue. Opening "Custom…" shows an empty draft with "Enter T0, ρ0,
+cp0, k0 and μ0: the fluid is kept as a draft…" and Use disabled. `commitRules` in the new ctest
+shows that draft refused (nothing written, no undo step, no revision, draft kept), a complete
+draft refused at a 315 K setpoint with COOLANT_TABLE_INVALID the same way, and the valid draft
+at 300 K committed as exactly one undo step ("Edit coolant") that undo removes.
+
+Tests (`cryostudio::coolant_fluid_editor_model`, new, CoolProp-free):
+
+- `specEqualsFixture` (test 7, first case): the fixture's values entered field by field (mu0
+  through the mPa·s route) give `spec == parseCoolantFluidSpec(fixture.fluid)`, name "custom",
+  slopes absent; verdict at 300 K passes; no ceiling (no negative slope).
+- `negativeSlopeCeiling` (test 7, second case): rhoSlope −50: ceiling exactly 320 K, printed
+  "320.00 K"; at 300 K no message; at 315 K the message contains COOLANT_TABLE_INVALID.
+- `draftRules`, `anchorAndView`, `commitRules` (above).
+- `cryostudio::plate_lab_view_model`: `customFluidDraft` defaults to nullopt; unmount drops it.
+
+Negative control: `kCustomFluidCheckSpanK` set to 1 K made five checks fail (among them "anchor
+315 K: the text contains COOLANT_TABLE_INVALID"); restored before the commit.
+
+Commands, on the committed tree `d4b8bf6`:
+
+```
+ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(coolant_fluid_editor_model|plate_lab_view_model|loop_panel_model|plate_panel_model|bath_string_parity)' --output-on-failure
+  100% tests passed, 0 tests failed out of 5
+ctest --test-dir native/build/dev-linux-gcc -R "<acceptance test 10 regex>"
+  100% tests passed, 0 tests failed out of 21
+npx vitest run src/ui/platelab/platePanelModel.test.ts src/ui/platelab/bathStringParity.test.ts
+  Test Files  2 passed (2)
+  Tests  205 passed (205)
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native
+  native build OK
+  100% tests passed, 0 tests failed out of 267
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-123821.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4
+  wincross compile check PASSED
+```
+
+The two vitest files were run because they read `plate_panel_model.cpp`; the full web gate was
+not run: nothing under `src/`, `validation/`, `scripts/` or the package files changed. No
+[F]-owned header changed, so no E18-F1 row. No engine file changed (test 10; no `native/libs`
+diff).
+
+Recorded deviations:
+
+- The commit is `commitCustomFluid` in the editor model, not a new `loop_panel_model` setter:
+  `selectLoopCoolant` keys "unchanged" on kind and name, so it cannot replace one custom fluid
+  with another, and `loop_panel_model.{hpp,cpp}` are not in this step's file list. It follows the
+  same user-mutator contract (one `markUserEdit("Edit coolant")`, one write, one revision) and
+  the same reload round-trip rule; the 2F review may move it into `commitLoop`.
+- The editor commits on an explicit "Use this fluid" button (Cancel drops the draft), not on
+  each field blur, so a half-edited draft never reaches the document.
+- Test 7's "Ceiling 320 K" is checked on the rhoSlope −50 case; the constant fixture has no
+  negative slope, so its ceiling is +∞ ("No ceiling").
+- The anchor of a fromCycle sink is the authored inlet temperature in the editor (the solved Te
+  is not in the pure model); the span line says so.
+
+Not verified: nothing was drawn or seen in a window (no display session here; test 12 is the
+owner's): the editor layout, the label box, the field units and every string on screen.

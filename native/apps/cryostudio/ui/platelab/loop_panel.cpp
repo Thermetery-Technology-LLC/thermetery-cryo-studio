@@ -6,6 +6,7 @@
 // ============================================================================================
 #include "loop_panel.hpp"
 
+#include "coolant_fluid_editor_model.hpp"  // E18 2F.4: the custom-fluid editor
 #include "loop_panel_model.hpp"
 #include "number_field_model.hpp"   // formatNumberFieldValue (the shown text of a loop field)
 #include "plate_panel_model.hpp"    // plateRowCellWidth / plateRowWrapBefore / sourceBodyModeNote
@@ -16,6 +17,7 @@
 
 #include <imgui.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -251,6 +253,45 @@ void drawLoopChillerToggle(cryo::app::AppState& st, PlateLabUiState& ui,
 
 /// Fluid: the loop's own coolant list (every row an explicit spec), the custom row (2F.4 opens
 /// the editor from it), the INCOMP mass fraction, the source hint, the notes and the issues.
+/// E18 2F.4: the custom-fluid editor (coolant_fluid_editor_model draws nothing itself): the name,
+/// the ten value fields, the span and ceiling lines, the verdict, and Use / Cancel. A field edit
+/// changes only the draft; "Use this fluid" is commitCustomFluid (refused while the verdict
+/// stands, one undo step otherwise). No CoolProp and no solver-thread call (the preview is 2F.5).
+void drawCustomFluidEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
+  const CustomFluidEditorView view = presentCustomFluidEditor(*ui.customFluidDraft, *st.plate.loop);
+  ImGui::PushID("loop-custom-fluid");
+  panel::beginCardGroup();
+  panel::mutedText(view.title);
+  panel::hintText(view.intro);
+  panel::mutedText(view.labelLabel);
+  {
+    std::array<char, kCustomFluidLabelMaxBytes + 1> buf{};
+    std::snprintf(buf.data(), buf.size(), "%s", view.labelText.c_str());
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::InputText("##cf_label", buf.data(), buf.size()))
+      setCustomFluidLabel(*ui.customFluidDraft, buf.data());
+  }
+  panel::hintText(view.labelHint);
+  for (const CustomFluidFieldView& f : view.fields) {
+    const LoopFieldBlur blur = loopNumberField(ui, f.id.c_str(), f.number);
+    if (blur.kind == LoopFieldBlurKind::Commit || blur.kind == LoopFieldBlurKind::Clear)
+      setCustomFluidShown(*ui.customFluidDraft, f.field, blur.value);
+  }
+  panel::hintText(view.spanText);
+  if (!view.verdict.ceilingText.empty()) panel::hintText(view.verdict.ceilingText);
+  for (const std::string& note : view.verdict.notes) panel::hintText(note);
+  if (view.verdict.message.has_value()) panel::warnText(*view.verdict.message);
+  ImGui::BeginDisabled(!view.verdict.canCommit);
+  const bool use = ImGui::SmallButton(view.commitButton.c_str());
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  const bool cancel = ImGui::SmallButton(view.cancelButton.c_str());
+  panel::endCardGroup();
+  ImGui::PopID();
+  if (use) recordCommit(st, ui, commitCustomFluid(st, ui.customFluidDraft));
+  else if (cancel) ui.customFluidDraft.reset();
+}
+
 void drawLoopFluidSection(cryo::app::AppState& st, PlateLabUiState& ui,
                           const LoopFluidSectionView& view) {
   loopSectionHeading(view.title);
@@ -263,12 +304,14 @@ void drawLoopFluidSection(cryo::app::AppState& st, PlateLabUiState& ui,
       if (ImGui::Selectable(options[i].label.c_str(), isSelected) && !isSelected)
         recordCommit(st, ui, selectLoopCoolant(st, options[i]));
     }
-    // The custom-fluid editor is step 2F.4; until it lands the row is listed but inert.
-    ImGui::BeginDisabled();
-    ImGui::Selectable(view.customRow.c_str(), false);
-    ImGui::EndDisabled();
+    // E18 2F.4: "Custom…" opens the custom-fluid editor on the current fluid (a custom fluid's
+    // values, else an empty draft). Nothing is written until the editor commits.
+    if (ImGui::Selectable(view.customRow.c_str(), false))
+      openCustomFluidEditor(st, ui.customFluidDraft);
     ImGui::EndCombo();
   }
+  if (ui.customFluidDraft.has_value() && st.plate.loop.has_value())
+    drawCustomFluidEditor(st, ui);
   if (view.showMassFraction) {
     loopNumberRow(st, ui, "loop_mass_fraction", view.massFraction,
                   [&](std::optional<double> v) {

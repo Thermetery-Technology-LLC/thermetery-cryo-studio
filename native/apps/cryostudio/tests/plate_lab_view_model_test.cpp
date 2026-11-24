@@ -184,6 +184,14 @@ int main() {
             cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::LoadMapBodies) == 0 &&
             cryostudio::ui::plateDraftGeneration(first, PlateDraftDomain::Loop) == 0,
         "Plate Lab unmount drops the loop apply status and the E13/P2 draft generations");
+  // E18 2F.4: the custom-fluid editor draft defaults to closed (nullopt), and an unmount drops an
+  // open draft. (Its reset on a document replace is 2F.5's afterDocumentReplaced work.)
+  check(!cryostudio::ui::PlateLabUiState{}.customFluidDraft.has_value(),
+        "the custom-fluid editor draft defaults to closed");
+  first.customFluidDraft = cryostudio::ui::CustomFluidDraft{};
+  first.customFluidDraft->T0 = 300.0;
+  cryostudio::ui::plateLabViewUnmounted(first);
+  check(!first.customFluidDraft.has_value(), "Plate Lab unmount drops an open custom-fluid draft");
   check(second.stlUnit == MeshUnit::Mm && second.adapter.numberFields.empty(),
         "unmounting one Plate Lab instance leaves another instance untouched");
 
