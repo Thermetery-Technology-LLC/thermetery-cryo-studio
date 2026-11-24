@@ -18,6 +18,8 @@
 
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/loadmap.hpp"
+#include "cryo/plate_loop.hpp"                // E18 2F.3: cryo::SinkSpec (the chiller sink stash)
+#include "ui/platelab/loop_panel_model.hpp"   // E18 2F.3: LoopCardMessage
 #include "ui/platelab/plate_panel_model.hpp"
 #include "ui/platelab/port_placement_model.hpp"  // E18 2B.5: PortCheckCache
 #include "ui/platelab/results_panel_model.hpp"
@@ -132,6 +134,14 @@ struct PlateLabUiState {
   /// Auto-propose, Clear, undo/redo, a viewport pick, a design or preset load). nullopt when
   /// nothing was refused.
   std::optional<PortFieldRejection> portFieldRejection;
+  /// E18 2F.3 (spec 2F, "Data model and validation"): the sink the chiller-loop toggle moved off
+  /// plate.loop when it was turned off; turning it back on restores it. Non-persisted UI state:
+  /// never in plate.loop, an undo snapshot or serializeDesign(). 2F.5 resets it on every
+  /// document replace (afterDocumentReplaced).
+  std::optional<cryo::SinkSpec> chillerSinkStash;
+  /// E18 2F.3: the Loop card's last refusal or disable notice (loop_panel_model's
+  /// recordLoopCommit / visibleLoopCardMessage), shown only while its plateInputRevision stands.
+  std::optional<LoopCardMessage> loopCardMessage;
   PlateLabAdapterState adapter;
 };
 

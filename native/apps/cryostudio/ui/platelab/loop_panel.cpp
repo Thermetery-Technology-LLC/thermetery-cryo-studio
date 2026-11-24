@@ -7,6 +7,7 @@
 #include "loop_panel.hpp"
 
 #include "loop_panel_model.hpp"
+#include "number_field_model.hpp"   // formatNumberFieldValue (the shown text of a loop field)
 #include "plate_panel_model.hpp"    // plateRowCellWidth / plateRowWrapBefore / sourceBodyModeNote
 #include "plate_panel_widgets.hpp"  // plateNumberField + the shared card/text idioms
 #include "results_panel_model.hpp"  // PlateResultRow / presentPlateApplyStatus
@@ -16,6 +17,8 @@
 #include <imgui.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
@@ -145,6 +148,269 @@ void writePowerScale(cryo::app::AppState& st, PlateLoopUI& loop, int branch1, in
   st.markPlateInputChanged();
 }
 
+// --------------------------------------------------------------------------------------------
+// E18 2F.3 — the chiller-loop authoring sections (spec 2F, "User interface"). Every label,
+// unit, note, issue and visibility decision comes from presentLoopChillerCard; every write goes
+// through a loop_panel_model setter (a user mutator: markUserEdit, one plate.loop write, one
+// revision bump), so one committed field is one undo step inside the shell's frame transaction,
+// and an unchanged or refused value is none. Each section has its own function: 2F.4 adds the
+// custom-fluid editor to drawLoopFluidSection, 2F.5 the property preview to it, and 2F.6 the
+// results, ΔP bar, curve plot and Apply buttons to drawLoopResultsPanel.
+// --------------------------------------------------------------------------------------------
+
+/// Keep a setter's refusal or notice for the card (shown while its revision stands).
+void recordCommit(cryo::app::AppState& st, PlateLabUiState& ui, const LoopCommit& commit) {
+  recordLoopCommit(ui.loopCardMessage, commit, st.plateInputRevision);
+}
+
+/// One loop number field: muted label, text box, unit. The draft lives in the Loop draft domain
+/// (plateFieldDraft, as plateNumberField keeps it); the box shows "" for an absent key. Returns
+/// the blur verdict on the frame the box loses focus (resolveLoopFieldBlur decides it).
+LoopFieldBlur loopNumberField(PlateLabUiState& ui, const char* id, const LoopNumberField& field) {
+  panel::mutedText(field.label);
+  ImGui::PushID(id);
+  const ImGuiID gid = ImGui::GetID("##v");
+  PlateFieldDraft& fb = plateFieldDraft(ui, static_cast<std::uint32_t>(gid));
+  const std::string shown =
+      field.value.has_value() ? formatNumberFieldValue(*field.value, field.digits) : std::string();
+  if (!fb.editing) std::snprintf(fb.buf.data(), fb.buf.size(), "%s", shown.c_str());
+
+  const bool haveUnit = !field.unit.empty();
+  const float us = cryostudio::ui::uiScale();
+  const float unitW = haveUnit ? ImGui::CalcTextSize(field.unit.c_str()).x : 0.0f;
+  const float gap = haveUnit ? 6.0f * us : 0.0f;
+  float inputW = ImGui::GetContentRegionAvail().x - unitW - gap;
+  if (inputW < 24.0f * us) inputW = 24.0f * us;
+  ImGui::SetNextItemWidth(inputW);
+  ImGui::InputText("##v", fb.buf.data(), fb.buf.size(), ImGuiInputTextFlags_CharsScientific);
+  if (ImGui::IsItemActivated()) fb.editing = true;
+  LoopFieldBlur out;
+  if (ImGui::IsItemDeactivated()) {
+    fb.editing = false;
+    out = resolveLoopFieldBlur(fb.buf.data(), shown, field);
+  }
+  if (haveUnit) {
+    ImGui::SameLine(0.0f, gap);
+    ImGui::PushStyleColor(ImGuiCol_Text, panel::kMuted);
+    ImGui::TextUnformatted(field.unit.c_str());
+    ImGui::PopStyleColor();
+  }
+  ImGui::PopID();
+  return out;
+}
+
+/// A loop number field whose committed or cleared value goes to `set` (a model setter).
+template <class Setter>
+void loopNumberRow(cryo::app::AppState& st, PlateLabUiState& ui, const char* id,
+                   const LoopNumberField& field, Setter&& set) {
+  const LoopFieldBlur blur = loopNumberField(ui, id, field);
+  if (blur.kind == LoopFieldBlurKind::Commit || blur.kind == LoopFieldBlurKind::Clear)
+    recordCommit(st, ui, set(blur.value));
+}
+
+/// A combo over `choices`; returns the picked index on the frame a different row is picked.
+std::optional<int> loopChoiceCombo(const char* id, const std::vector<std::string>& choices,
+                                   int selected) {
+  std::optional<int> picked;
+  if (choices.empty()) return picked;
+  const int shown = selected >= 0 && selected < static_cast<int>(choices.size()) ? selected : 0;
+  ImGui::PushID(id);
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  if (ImGui::BeginCombo("##combo", choices[static_cast<std::size_t>(shown)].c_str())) {
+    for (std::size_t i = 0; i < choices.size(); ++i) {
+      const bool isSelected = static_cast<int>(i) == selected;
+      if (ImGui::Selectable(choices[i].c_str(), isSelected) && !isSelected)
+        picked = static_cast<int>(i);
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::PopID();
+  return picked;
+}
+
+void loopIssueList(const std::vector<std::string>& issues) {
+  for (const std::string& issue : issues) panel::warnText(issue);
+}
+
+void loopSectionHeading(const std::string& title) {
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+  ImGui::Separator();
+  panel::mutedText(title);
+}
+
+/// The "Chiller loop" checkbox (setChillerLoop: enable restores the stash, disable fills it) and,
+/// with the chiller off, the note on kept-but-ignored fluid, pump and lines.
+void drawLoopChillerToggle(cryo::app::AppState& st, PlateLabUiState& ui,
+                           const LoopChillerCardView& view) {
+  bool on = view.chillerOn;
+  if (panel::checkboxLine("loop-chiller", view.toggleLabel, on, view.toggleTooltip.c_str())) {
+    recordCommit(st, ui, setChillerLoop(st, ui.chillerSinkStash, on));
+  }
+  if (view.ignoredNote.has_value()) panel::hintText(*view.ignoredNote);
+}
+
+/// Fluid: the loop's own coolant list (every row an explicit spec), the custom row (2F.4 opens
+/// the editor from it), the INCOMP mass fraction, the source hint, the notes and the issues.
+void drawLoopFluidSection(cryo::app::AppState& st, PlateLabUiState& ui,
+                          const LoopFluidSectionView& view) {
+  loopSectionHeading(view.title);
+  ImGui::PushID("loop-sec-fluid");
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  if (ImGui::BeginCombo("##loop_coolant", view.comboLabel.c_str())) {
+    const std::vector<LoopCoolantOption> options = loopCoolantOptions();
+    for (std::size_t i = 0; i < options.size(); ++i) {
+      const bool isSelected = static_cast<int>(i) == view.selected;
+      if (ImGui::Selectable(options[i].label.c_str(), isSelected) && !isSelected)
+        recordCommit(st, ui, selectLoopCoolant(st, options[i]));
+    }
+    // The custom-fluid editor is step 2F.4; until it lands the row is listed but inert.
+    ImGui::BeginDisabled();
+    ImGui::Selectable(view.customRow.c_str(), false);
+    ImGui::EndDisabled();
+    ImGui::EndCombo();
+  }
+  if (view.showMassFraction) {
+    loopNumberRow(st, ui, "loop_mass_fraction", view.massFraction,
+                  [&](std::optional<double> v) {
+                    return v.has_value() ? setLoopCoolantMassFraction(st, *v) : LoopCommit{};
+                  });
+  }
+  panel::hintText(view.hint);
+  for (const std::string& note : view.notes) panel::hintText(note);
+  loopIssueList(view.issues);
+  ImGui::PopID();
+}
+
+/// Pump: "Add pump" when none is authored, else the kind, the flow (L/min or g/s), the curve
+/// coefficients and efficiency, heat to the fluid, the notes and the issues.
+void drawLoopPumpSection(cryo::app::AppState& st, PlateLabUiState& ui,
+                         const LoopPumpSectionView& view) {
+  loopSectionHeading(view.title);
+  ImGui::PushID("loop-sec-pump");
+  if (!view.present) {
+    if (view.absentNote.has_value()) panel::hintText(*view.absentNote);
+    if (ImGui::SmallButton(view.addButton.c_str())) recordCommit(st, ui, addLoopPump(st));
+    loopIssueList(view.issues);
+    ImGui::PopID();
+    return;
+  }
+  if (const std::optional<int> kind = loopChoiceCombo("loop_pump_kind", view.kindChoices,
+                                                       view.kindSelected)) {
+    recordCommit(st, ui, setLoopPumpKind(st, loopPumpKindAt(*kind)));
+  }
+  loopNumberRow(st, ui, "loop_pump_vflow", view.volumeFlow, [&](std::optional<double> v) {
+    return setLoopPumpNumber(st, LoopPumpField::VolumeFlow, v);
+  });
+  loopNumberRow(st, ui, "loop_pump_mdot", view.mdot, [&](std::optional<double> v) {
+    return setLoopPumpNumber(st, LoopPumpField::Mdot, v);
+  });
+  panel::hintText(view.flowNote);
+  if (view.showCurve) {
+    loopNumberRow(st, ui, "loop_pump_a0", view.a0, [&](std::optional<double> v) {
+      return setLoopPumpNumber(st, LoopPumpField::A0, v);
+    });
+    loopNumberRow(st, ui, "loop_pump_a1", view.a1, [&](std::optional<double> v) {
+      return setLoopPumpNumber(st, LoopPumpField::A1, v);
+    });
+    loopNumberRow(st, ui, "loop_pump_a2", view.a2, [&](std::optional<double> v) {
+      return setLoopPumpNumber(st, LoopPumpField::A2, v);
+    });
+    loopNumberRow(st, ui, "loop_pump_eff", view.efficiency, [&](std::optional<double> v) {
+      return setLoopPumpNumber(st, LoopPumpField::Efficiency, v);
+    });
+    panel::hintText(view.curveNote);
+  }
+  if (view.showHeatToFluid) {
+    bool heat = view.heatToFluid;
+    if (panel::checkboxLine("loop-pump-heat", view.heatToFluidLabel, heat))
+      recordCommit(st, ui, setLoopPumpHeatToFluid(st, heat));
+  }
+  loopIssueList(view.issues);
+  ImGui::PopID();
+}
+
+/// One line of the Lines section: add it, or its numbers and a remove button.
+void drawLoopLine(cryo::app::AppState& st, PlateLabUiState& ui, const LoopLineView& view,
+                  LoopLineEnd end) {
+  ImGui::PushID(end == LoopLineEnd::Supply ? "loop-line-supply" : "loop-line-return");
+  panel::mutedText(view.title);
+  if (!view.present) {
+    if (ImGui::SmallButton(view.addButton.c_str())) recordCommit(st, ui, addLoopLine(st, end));
+    ImGui::PopID();
+    return;
+  }
+  const auto row = [&](const char* id, const LoopNumberField& field, LoopLineField which) {
+    loopNumberRow(st, ui, id, field, [&](std::optional<double> v) {
+      return setLoopLineNumber(st, end, which, v);
+    });
+  };
+  row("length", view.length, LoopLineField::Length);
+  row("bore", view.innerDiameter, LoopLineField::InnerDiameter);
+  row("bends", view.bends, LoopLineField::Bends);
+  row("heat_gain", view.heatGain, LoopLineField::HeatGain);
+  row("ambient_t", view.ambientT, LoopLineField::AmbientT);
+  row("ambient_ua", view.ambientUA, LoopLineField::AmbientUA);
+  if (ImGui::SmallButton(view.removeButton.c_str())) recordCommit(st, ui, removeLoopLine(st, end));
+  ImGui::PopID();
+}
+
+/// Lines: the supply and return lines, the hint and the issues.
+void drawLoopLinesSection(cryo::app::AppState& st, PlateLabUiState& ui,
+                          const LoopLinesSectionView& view) {
+  loopSectionHeading(view.title);
+  ImGui::PushID("loop-sec-lines");
+  drawLoopLine(st, ui, view.supply, LoopLineEnd::Supply);
+  drawLoopLine(st, ui, view.ret, LoopLineEnd::Return);
+  panel::hintText(view.hint);
+  loopIssueList(view.issues);
+  ImGui::PopID();
+}
+
+/// Chiller: the sink kind, its numbers (setpoint supply T, or evaporator UA and Tsat), the
+/// fromCycle note and the issues.
+void drawLoopChillerSection(cryo::app::AppState& st, PlateLabUiState& ui,
+                            const LoopChillerSectionView& view) {
+  loopSectionHeading(view.title);
+  ImGui::PushID("loop-sec-chiller");
+  if (const std::optional<int> kind = loopChoiceCombo("loop_sink_kind", view.kindChoices,
+                                                       view.kindSelected)) {
+    recordCommit(st, ui, setLoopSinkKind(st, loopSinkKindAt(*kind)));
+  }
+  if (view.showSupplyT) {
+    loopNumberRow(st, ui, "loop_sink_supply", view.supplyT, [&](std::optional<double> v) {
+      return setLoopSinkNumber(st, LoopSinkField::SupplyT, v);
+    });
+  }
+  if (view.showUA) {
+    loopNumberRow(st, ui, "loop_sink_ua", view.UA, [&](std::optional<double> v) {
+      return setLoopSinkNumber(st, LoopSinkField::UA, v);
+    });
+    loopNumberRow(st, ui, "loop_sink_tsat", view.Tsat, [&](std::optional<double> v) {
+      return setLoopSinkNumber(st, LoopSinkField::Tsat, v);
+    });
+  }
+  if (view.fromCycleNote.has_value()) panel::hintText(*view.fromCycleNote);
+  loopIssueList(view.issues);
+  ImGui::PopID();
+}
+
+/// The four sections, in the spec's order, and the card message (a refusal or the disable
+/// notice) while its revision stands.
+void drawLoopChillerSections(cryo::app::AppState& st, PlateLabUiState& ui,
+                             const LoopChillerCardView& view) {
+  if (view.chillerOn) {
+    drawLoopFluidSection(st, ui, view.fluid);
+    drawLoopPumpSection(st, ui, view.pump);
+    drawLoopLinesSection(st, ui, view.lines);
+    drawLoopChillerSection(st, ui, view.chiller);
+    ImGui::Separator();
+  }
+  if (const std::optional<LoopCardMessage> message =
+          visibleLoopCardMessage(ui.loopCardMessage, st.plateInputRevision)) {
+    panel::styledWrapped(message->text, message->refusal ? panel::kWarn : panel::kText);
+  }
+}
+
 }  // namespace
 
 void drawLoopPanel(cryo::app::AppState& st, PlateLabUiState& ui, const PlateLabActions& actions) {
@@ -214,92 +480,114 @@ void drawLoopPanel(cryo::app::AppState& st, PlateLabUiState& ui, const PlateLabA
   }
   panel::mutedText(loopTopologyLabel(loop.branches, loop.stationsPerBranch));
 
+  // ---- E18 2F.3: the chiller-loop toggle. The view is taken once, before any section writes;
+  // a write this frame shows from the next frame on (the immediate-mode norm).
+  const LoopChillerCardView chillerView = presentLoopChillerCard(st);
+  drawLoopChillerToggle(st, ui, chillerView);
+
   // ---- inlet ----
-  panel::mutedText("Inlet");
-  ImGui::PushID("loop-inlet");
-  if (ImGui::RadioButton("from cycle result", loop.source == LoopInletSource::FromCycle) &&
-      loop.source != LoopInletSource::FromCycle) {
-    loop.source = LoopInletSource::FromCycle;
-    st.markPlateInputChanged();
-  }
-  if (ImGui::RadioButton("manual", loop.source == LoopInletSource::Manual) &&
-      loop.source != LoopInletSource::Manual) {
-    loop.source = LoopInletSource::Manual;
-    st.markPlateInputChanged();
-  }
-  ImGui::PopID();
-
-  if (const std::optional<std::string> readout = loopInletReadout(st, loop.source)) {
-    // The model returns the advisory in the same slot as the readout; the "No solved cycle …"
-    // opening is its discriminator (loop_panel_model.cpp).
-    const bool advisory = readout->rfind("No solved cycle", 0) == 0;
-    panel::styledWrapped(*readout, advisory ? panel::kWarn : panel::kText);
-  }
-
-  if (loop.source == LoopInletSource::Manual) {
-    panel::mutedText("Fluid");
-    ImGui::PushID("loop-fluid");
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    if (ImGui::BeginCombo("##loop_fluid", loop.fluidManual.c_str())) {
-      for (const cryo::FluidInfo& fluid : st.fluids) {
-        const bool selected = fluid.name == loop.fluidManual;
-        if (ImGui::Selectable(fluid.name.c_str(), selected) && !selected) {
-          loop.fluidManual = fluid.name;
-          st.markPlateInputChanged();
-        }
-      }
-      ImGui::EndCombo();
-    }
-    ImGui::PopID();
-
-    panel::mutedText("Phase");
-    ImGui::PushID("loop-phase");
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    const bool twoPhaseNow = loop.phaseManual == cryo::LoopPhase::TwoPhase;
-    if (ImGui::BeginCombo("##loop_phase",
-                          twoPhaseNow ? "two-phase" : "single-phase (liquid)")) {
-      if (ImGui::Selectable("two-phase", twoPhaseNow) && !twoPhaseNow) {
-        loop.phaseManual = cryo::LoopPhase::TwoPhase;
-        st.markPlateInputChanged();
-      }
-      if (ImGui::Selectable("single-phase (liquid)", !twoPhaseNow) && twoPhaseNow) {
-        loop.phaseManual = cryo::LoopPhase::SinglePhase;
-        st.markPlateInputChanged();
-      }
-      ImGui::EndCombo();
-    }
-    ImGui::PopID();
-
-    panel::mutedText("Loop mass flow");
-    if (const auto v = plateNumberField(ui, "Loop mass flow", cryo::app::toGs(loop.mdotManual), 2,
-                                        0.01, std::nullopt, "g/s")) {
-      loop.mdotManual = *v / 1e3;
-      st.markPlateInputChanged();
-    }
-    panel::mutedText("Loop inlet pressure");
-    if (const auto v = plateNumberField(ui, "Loop inlet pressure",
+  // With the chiller loop on, the source radio, refrigerant, phase, mass flow and inlet
+  // temperature/quality are hidden (the loop does not use them; D-E15-11) and the pressure is
+  // drawn alone under the model's label ("Pump discharge pressure") with the datum note.
+  if (chillerView.hideInletFields) {
+    panel::mutedText(chillerView.pressureLabel);
+    if (const auto v = plateNumberField(ui, chillerView.pressureLabel.c_str(),
                                         cryo::app::toBar(loop.pressureManual), 3, 0.05,
                                         std::nullopt, "bar")) {
       loop.pressureManual = cryo::app::fromBar(*v);
       st.markPlateInputChanged();
     }
-    if (loop.phaseManual == cryo::LoopPhase::TwoPhase) {
-      panel::mutedText("Loop inlet quality");
-      if (const auto v = plateNumberField(ui, "Loop inlet quality", loop.qualityManual, 2, 0.0,
-                                          1.0, nullptr)) {
-        loop.qualityManual = *v;
+    if (chillerView.datumNote.has_value()) panel::hintText(*chillerView.datumNote);
+  } else {
+    panel::mutedText("Inlet");
+    ImGui::PushID("loop-inlet");
+    if (ImGui::RadioButton("from cycle result", loop.source == LoopInletSource::FromCycle) &&
+        loop.source != LoopInletSource::FromCycle) {
+      loop.source = LoopInletSource::FromCycle;
+      st.markPlateInputChanged();
+    }
+    if (ImGui::RadioButton("manual", loop.source == LoopInletSource::Manual) &&
+        loop.source != LoopInletSource::Manual) {
+      loop.source = LoopInletSource::Manual;
+      st.markPlateInputChanged();
+    }
+    ImGui::PopID();
+
+    if (const std::optional<std::string> readout = loopInletReadout(st, loop.source)) {
+      // The model returns the advisory in the same slot as the readout; the "No solved cycle …"
+      // opening is its discriminator (loop_panel_model.cpp).
+      const bool advisory = readout->rfind("No solved cycle", 0) == 0;
+      panel::styledWrapped(*readout, advisory ? panel::kWarn : panel::kText);
+    }
+
+    if (loop.source == LoopInletSource::Manual) {
+      panel::mutedText("Fluid");
+      ImGui::PushID("loop-fluid");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      if (ImGui::BeginCombo("##loop_fluid", loop.fluidManual.c_str())) {
+        for (const cryo::FluidInfo& fluid : st.fluids) {
+          const bool selected = fluid.name == loop.fluidManual;
+          if (ImGui::Selectable(fluid.name.c_str(), selected) && !selected) {
+            loop.fluidManual = fluid.name;
+            st.markPlateInputChanged();
+          }
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::PopID();
+
+      panel::mutedText("Phase");
+      ImGui::PushID("loop-phase");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      const bool twoPhaseNow = loop.phaseManual == cryo::LoopPhase::TwoPhase;
+      if (ImGui::BeginCombo("##loop_phase",
+                            twoPhaseNow ? "two-phase" : "single-phase (liquid)")) {
+        if (ImGui::Selectable("two-phase", twoPhaseNow) && !twoPhaseNow) {
+          loop.phaseManual = cryo::LoopPhase::TwoPhase;
+          st.markPlateInputChanged();
+        }
+        if (ImGui::Selectable("single-phase (liquid)", !twoPhaseNow) && twoPhaseNow) {
+          loop.phaseManual = cryo::LoopPhase::SinglePhase;
+          st.markPlateInputChanged();
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::PopID();
+
+      panel::mutedText("Loop mass flow");
+      if (const auto v = plateNumberField(ui, "Loop mass flow", cryo::app::toGs(loop.mdotManual), 2,
+                                          0.01, std::nullopt, "g/s")) {
+        loop.mdotManual = *v / 1e3;
         st.markPlateInputChanged();
       }
-    } else {
-      panel::mutedText("Loop inlet temperature");
-      if (const auto v = plateNumberField(ui, "Loop inlet temperature",
-                                          cryo::app::toC(loop.temperatureManual), 1, -200.0,
-                                          400.0, "\xC2\xB0" "C")) {
-        loop.temperatureManual = cryo::app::fromC(*v);
+      panel::mutedText(chillerView.pressureLabel);
+      if (const auto v = plateNumberField(ui, chillerView.pressureLabel.c_str(),
+                                          cryo::app::toBar(loop.pressureManual), 3, 0.05,
+                                          std::nullopt, "bar")) {
+        loop.pressureManual = cryo::app::fromBar(*v);
         st.markPlateInputChanged();
+      }
+      if (loop.phaseManual == cryo::LoopPhase::TwoPhase) {
+        panel::mutedText("Loop inlet quality");
+        if (const auto v = plateNumberField(ui, "Loop inlet quality", loop.qualityManual, 2, 0.0,
+                                            1.0, nullptr)) {
+          loop.qualityManual = *v;
+          st.markPlateInputChanged();
+        }
+      } else {
+        panel::mutedText("Loop inlet temperature");
+        if (const auto v = plateNumberField(ui, "Loop inlet temperature",
+                                            cryo::app::toC(loop.temperatureManual), 1, -200.0,
+                                            400.0, "\xC2\xB0" "C")) {
+          loop.temperatureManual = cryo::app::fromC(*v);
+          st.markPlateInputChanged();
+        }
       }
     }
-  }
+  }  // chiller loop off: the refrigerant inlet fields
+
+  // ---- E18 2F.3: Fluid, Pump, Lines and Chiller (chiller loop on) + the card message ----
+  drawLoopChillerSections(st, ui, chillerView);
 
   // ---- E0 station coolant reference ----
   {

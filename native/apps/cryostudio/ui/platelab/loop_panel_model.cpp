@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string_view>
 #include <utility>
 
@@ -688,6 +689,7 @@ LoopChillerCardView presentLoopChillerCard(const AppState& st) {
                            f.showMassFraction ? scaled(loop.fluid->massFraction, kPercent)
                                               : std::nullopt,
                            1);
+    f.massFraction.clearable = false;  // the fraction setter takes no "clear"
     f.hint = fluidHint(loop.fluid);
     if (!loop.fluid.has_value() || loop.fluid->kind == cryo::CoolantFluidKind::CoolProp) {
       f.notes.push_back(
@@ -801,6 +803,53 @@ LoopApplyButtonsView presentLoopApplyButtons(const std::optional<PlateLoopUI>& l
   view.showDxApply = !secondary;
   view.showEvaporatorApply = secondary && loop->sink->kind != cryo::SinkKind::Setpoint;
   return view;
+}
+
+LoopFieldBlur resolveLoopFieldBlur(std::string_view raw, std::string_view shown,
+                                   const LoopNumberField& field) {
+  if (raw == shown) return {};
+  std::size_t first = 0;
+  while (first < raw.size() && (raw[first] == ' ' || raw[first] == '\t')) ++first;
+  if (first == raw.size()) {
+    if (!field.value.has_value()) return {};
+    if (!field.clearable) return {LoopFieldBlurKind::Invalid, std::nullopt};
+    return {LoopFieldBlurKind::Clear, std::nullopt};
+  }
+  const std::string text(raw.substr(first));
+  const char* begin = text.c_str();
+  char* end = nullptr;
+  const double parsed = std::strtod(begin, &end);
+  if (end == begin) return {LoopFieldBlurKind::Invalid, std::nullopt};
+  return {LoopFieldBlurKind::Commit, parsed};
+}
+
+cryo::PumpKind loopPumpKindAt(int index) {
+  return index == 1 ? cryo::PumpKind::Curve : cryo::PumpKind::FixedFlow;
+}
+
+cryo::SinkKind loopSinkKindAt(int index) {
+  switch (index) {
+    case 1: return cryo::SinkKind::EvaporatorUA;
+    case 2: return cryo::SinkKind::FromCycle;
+    default: return cryo::SinkKind::Setpoint;
+  }
+}
+
+void recordLoopCommit(std::optional<LoopCardMessage>& slot, const LoopCommit& commit,
+                      std::uint64_t revisionAfter) {
+  if (commit.refusal.has_value()) {
+    slot = LoopCardMessage{*commit.refusal, true, revisionAfter};
+  } else if (commit.notice.has_value()) {
+    slot = LoopCardMessage{*commit.notice, false, revisionAfter};
+  } else if (commit.changed) {
+    slot.reset();
+  }
+}
+
+std::optional<LoopCardMessage> visibleLoopCardMessage(const std::optional<LoopCardMessage>& slot,
+                                                      std::uint64_t revisionNow) {
+  if (slot.has_value() && slot->revision == revisionNow) return slot;
+  return std::nullopt;
 }
 
 }  // namespace cryostudio::ui
