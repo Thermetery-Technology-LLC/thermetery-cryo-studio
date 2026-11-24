@@ -7673,7 +7673,7 @@ loss and the serpentine's 1 % section (17.34 mm²).
 | --- | --- | --- | --- |
 | `validation/golden/expected/native-sp/plate-sp-waterblock.json` (`plate::singlephase_golden_test`) | SHA-256 `4eb8771e…`, 698,991 bytes, `e7-sp-native-1.0.0` | SHA-256 `97846eaa2a2f89ae496b2527360c52d87dc9163df590d39b3c1389b39904071b`, 699,277 bytes, `e7-sp-native-1.1.0` | Deleted and regenerated with `--gen` in two processes, byte-identical; `--gen` then refuses to overwrite. Tmax 325.1648 to 324.7666 K, TbaseAvg 322.0266 to 321.5318 K, Rjc 0.11013 to 0.10766 K/W, totalDP 63.457 to 64.279 Pa, ch0 friction / ports / acceleration 30.505 / 29.041 / 3.918 to 34.153 / 30.107 / 0.026 Pa, hMean 2277.56 to 2405.73; mixed exit T 302.392335 K both (`2.9 \times 10^{-6}` K apart), outer iterations 4. |
 | `cryostudio::solver_thread`, sp golden pin | the values above | copied from the new golden | Its comment says to re-copy on regeneration. |
-| `cryostudio::plate_cli_json`, "the port part uses the orchestrator's A_c" | Uniform `A_c = V/(L + dx)` | Uniform `A_c` = 20 mm², the sample bore's true section | The rule changed by ruling 44; Adaptive keeps `V/L`. Version literals 1.0.0 to 1.1.0 there, in `export_stamp_test` and `results_panel_model_test`. |
+| `cryostudio::plate_cli_json`, `"the port part uses the orchestrator's A_c"` | Uniform `A_c = V/(L + dx)` | Uniform `A_c` = 20 mm², the sample bore's true section | The rule changed by ruling 44; Adaptive keeps `V/L`. Version literals 1.0.0 to 1.1.0 there, in `export_stamp_test` and `results_panel_model_test`. |
 | `plate_e2e_loop_secondary_curve`, 22.5 L/min floor arm | −69907.4 Pa | −69803.7 Pa | Lines unchanged; the plate drop falls by about 0.1 kPa. |
 | `native/tests/fixtures/plate-generated-serpentine.sha256`, dump | `6243e7f8…` | `f13dd0cc52afa83bb408749f200ba157487b20f7ebcf123a2ce7b1fe52e1b9a9` | The single-phase numbers; the design pin `a945346e…` did not move. |
 | E15 loop dumps and walkthrough values | 2D re-record | `docs/design/e15-coolant-loop-status.md`, "E18 2D.8 re-record" and the M5 walkthrough rows | Re-dumped at 1 and 4 threads, `cmp`-identical; setpoint `1a208394…`, UA `04b95a6b…`, cycle `5e928c46…`, curve `09a70feb…`, curve heat arm `f6accdc7…`; series-e0 and 2x1 unchanged. Plate ΔP 35.6 / 39.4 / 38.4 to 34.1 / 39.2 / 38.1 kPa, pump ΔP 82.1 / 89.9 / 88.1 to 80.5 / 89.7 / 87.7 kPa; the M5 step 3 pump row and step 6 `mediumInletT`, Te and COP moved in the last digits, and are marked so. |
@@ -7687,7 +7687,7 @@ Adaptive case, which this step leaves numerically unchanged.
 `cryostudio --open <case>.design.json [--import-stl <stl> | --plate-use-sample] --run-plate --cpu-threads 8 --dump-plate-json <out>`).
 "Before" is a build of `1c6f11a`, "after" of the code commit; `\alpha` and `A_c` were read from a
 temporary print in `couple.cpp`, removed again (the committed binary's dumps are `cmp`-identical
-to the printing build's for manifold_lo, separate, serp_adiab and the five-layer 200 W sample
+to the printing build's for `manifold_lo`, `separate`, `serp_adiab` and the five-layer 200 W sample
 plate). "Downstream h" is the range over the five bins before the last.
 
 Manifold (one connected cavity) against the four separate bores, Uniform 1 mm, water at 300 K:

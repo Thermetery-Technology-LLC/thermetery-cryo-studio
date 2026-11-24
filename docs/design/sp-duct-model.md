@@ -67,7 +67,8 @@ with `ductShapeFromSection(bins, extraLength, section)`:
   channel carries `SP_PARALLEL_LEGS` (Info): the legs are taken as `N` equal ducts with an equal
   flow split, and header losses are not modelled. Adaptive has `N = 1`: its CAD section check
   refuses a channel with more than one section contour anywhere along it, so a manifold is refused
-  there (`E16_ADAPTIVE_UNAVAILABLE`), never run at a flat-duct shape.
+  there (`E16_ADAPTIVE_UNAVAILABLE`), never run at a flat-duct shape. The resolution check
+  (`CHANNEL_RESOLUTION_LOW`) judges one leg: it divides the binned area by `N`.
 - Diameter: `D_{h,c} = \mathrm{median}_j(D_{h,j})`, one leg's diameter (the binned `D_h` is a
   ratio of two counts, so it does not carry the number of legs or layers).
 - Shape factor, one leg's: `\gamma = \frac{A_c / N}{D_{h,c}^2}`. A rectangle of aspect ratio `\alpha \leq 1` has
@@ -218,9 +219,9 @@ its Re floor; `x_b \leq 0` gives `+\infty` on every Re branch (the entrance sing
 - What is no longer followed on Uniform (2D.8): a channel whose section truly changes along its
   length runs at its median section, and the friction of a header narrower than its legs is
   under-predicted; header, turn, contraction and expansion losses are not modelled (follow-up 2D-B).
-- Doubtful, recorded by 2D.8: the walls inside a port box sit at `s = 0`, so all of them take bin
-  0's entrance h. With the channel flux, a deeper inlet box raises the mean h and lowers the peak
-  temperature: on the sample plate at 200 W the peak falls 1.40 K from a one-layer to a five-layer
+- Port regions (2D.8, accepted by [F]): the walls inside a port box sit at `s = 0`, so all of
+  them take bin 0's entrance h; this is what a port region means in this model. With the channel
+  flux, a deeper inlet box raises the mean h and lowers the peak temperature: on the sample plate at 200 W the peak falls 1.40 K from a one-layer to a five-layer
   inlet box (1.08 K before 2D.8). The section, the shape, the port loss and the per-bin friction and
   h at equal distance from the port edge no longer move with the depth.
 - Above Re 4000 the developing-flow friction term is off, and the laminar entrance value still
