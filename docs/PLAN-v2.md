@@ -1517,3 +1517,57 @@ re-mint ([F] rulings 8, 30 and 34).
 
 Recorded, open for the owner: 2D question 2's bend-K source for mm laminar channels, which 2D-B
 needs; 2D question 5, calibration multipliers, which waits for bench data (V7).
+
+## Amendment 2026-11-24 — E18 2A: the parametric cold-plate generator
+
+E18, milestone δ, spec 2A ([2A-parametric-cold-plate-generator.md](specs/2A-parametric-cold-plate-generator.md)),
+steps 2A.1 to 2A.4 and 2A.6; 2A.5, the web half, is on hold with the web app (E17 ruling 31).
+Spec 2A's change table asks for a kickoff and a status table of its own and an amendment "opening
+the epic". Under the rule of one kickoff and one status table per epic, and E18 [F] ruling 4, 2A
+has neither: its decisions and rows are in [PLAN-E18-kickoff.md](PLAN-E18-kickoff.md), its evidence
+in [e18-plate-authoring-status.md](design/e18-plate-authoring-status.md), and this amendment records
+2A inside E18, which the amendment of 2026-11-17 opened. Decisions cited: D-E18-1 (loads anchor to
+the plate centre on a resize, with a notice for any load that overhangs), D-E18-5 (serpentines solve
+on the Uniform grid and their pressure drop is labelled a lower bound; turn losses wait for 2D-B),
+D-E18-8 (the web preserves the block and refuses to solve it) and D-E18-10 (spec 2A's open questions
+at their recommendations; question 5 assigns 2A to E18, milestone δ). The [F] rulings that settled
+what the spec left open are 27, 35, 39, 40 and 42 of the E18 kickoff.
+
+**What the desktop app gains.** The Geometry card's "New cold plate" builds a parallel-bore or
+serpentine liquid cold plate with ports, single-phase water and, on a plate with no load, a
+centred 200 W die, and its "Cold plate parameters" card rebuilds the 3-D plate whenever a dimension
+is committed; one committed field is one undo step. Parallel plates take Adaptive at a 0.5 mm minimum cell; serpentines take Uniform at
+0.5 mm, because Adaptive coupling does not qualify a multi-pass channel. Detach keeps the mesh and
+drops the parameters; Regenerate rebuilds the plate from them after a hand edit.
+
+**Geometry.** `generateColdPlate` emits the cavity as the union of channel (and, for a serpentine,
+turn) rectangles on a breakpoint grid, as inward float32 quads with no T-junctions, in a plate that
+spans the origin to `(L, W, H)`. Ports are derived from the parameters, never stored as authored
+coordinates: each is a band from the mouth 2 mm into the channel, spanning the channels it feeds in
+y and the channel depth in z, each bound moved outward by 1 µm (ruling 27, which amends the spec's
+full-width bands). A wall under `kMinGeneratedWall` (0.5 mm) is refused; a wall under two cells of
+the active cell size gives a hint and not an error.
+
+**Design file.** A new optional `plate.generator` block, version 1, present only while a generator
+is active, between `meshImport` and `geometry`; the design file stays at v5. Without the block a
+design saves and solves byte-identically, so no golden is regenerated and no engine version moves.
+The mesh is still embedded; a block with no geometry is regenerated on open and in lowering, and a
+block that cannot be read is kept verbatim and read-only. The format is written up in
+[native-cad-document.md](design/native-cad-document.md), "Cold plate parameters".
+
+**Gate.** `cryostudio::plate_e2e_generator_mesh` (no CoolProp) and `cryostudio::plate_e2e_generator`
+open the serpentine fixture `validation/designs/plate-generated-serpentine.design.json`, which embeds
+no geometry, save it, reopen it and solve both to byte-identical dumps with no `CHANNEL_PORT_LEAK`.
+Their SHA-256 pins of the saved design and of the dump were minted on Linux aarch64 (GCC 13.3). They
+are per-environment pins until the owner's Windows build reproduces them; a mismatch there is an
+owner decision between a per-platform pin and a tolerance tier, never a re-mint on Windows ([F]
+rulings 8, 30 and 34). The pinned dump is a single-phase water solve whose property table CoolProp
+seeds, which is where a Windows difference is most likely.
+
+Recorded, open for the owner: spec 2A question 2 (whether `portDiameter` later drives a real bore);
+what New cold plate does with the loads and blocks of the design it replaces (ruling 35(e) and (f));
+and ruling 35's carried item, which 2A.4 and 2A.6 leave as built: New cold plate over a readable
+version-1 block keeps the old block's unknown keys (any pattern) and, Parallel over Parallel only, a
+hand-written `firstPass`, because the file cannot tell a replacement from an edit. The new on-screen labels go into
+`docs/user/getting-started.md` with step 1D.3, which creates that guide (ruling 42). Spec 2A's
+test 10, the manual build-and-iterate script, is the owner's and has not been run.

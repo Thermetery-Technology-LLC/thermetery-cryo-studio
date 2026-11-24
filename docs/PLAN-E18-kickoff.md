@@ -642,7 +642,10 @@ rig time and the run itself.
   (recounted 2026-11-24 by comparing `588dd47^` with `588dd47`). All 48 need re-minting on
   win32/node24 before anything merges to main: `node scripts/generate-goldens.mjs --write --force`.
 - Confirm on the Windows build the native byte-gated outputs first minted here: 2D.5's native
-  self-golden and the E15 loop-fixture SHAs re-recorded in 2D.6.
+  self-golden, the E15 loop-fixture SHAs re-recorded in 2D.6, and 2A.6's two SHA-256 pins in
+  `native/tests/fixtures/plate-generated-serpentine.sha256` (`ctest -R "plate_e2e_generator"`).
+  A mismatch on the 2A.6 pins is your decision between a per-platform pin and a tolerance tier; do
+  not re-mint them on Windows.
 - Fill in the web gate baseline row in the status table.
 - Answer the spec questions that D-E18-10 leaves open for the owner: 2A question 2, 2B questions 1
   and 5, the one-time notice in 2B question 2, 2C question 3, the bend-K source in 2D question 2,
@@ -671,6 +674,10 @@ rig time and the run itself.
 - From ruling 35: decide what New cold plate does with the loads and blocks of the design it replaces (items (e) and (f)).
   As built, a fresh design keeps its default 400 W die at the corner of the new plate, and the IHS block,
   source bodies, interfaces, jet, loop, transient and material of the previous plate stay.
+- From ruling 35, carried to 2A.4 or 2A.6 and left as built by both: decide whether New cold plate
+  over a design that holds a readable version-1 block should write a fresh block. Today it keeps the
+  old block's unknown keys (any pattern) and, Parallel over Parallel only, a hand-written `firstPass`,
+  because the writer cannot tell a replacement from an edit; the CAD note records it as known behaviour.
 - Schedule 2D-B, turn and header losses, when phase 3 is planned (D-E18-5).
 - Run the manual GUI scripts (2B test 12, 2C test 10, 2D test 11, 2A test 10, 2E test 10, 2F test
   12) wherever this machine cannot open the app window.

@@ -33,6 +33,64 @@ Encoding, writing, flush, close or replacement errors preserve the previous proj
 The app and CLI share this writer, including UTF-8 dialog paths and Unicode filenames. A legacy
 project saved before its missing STL is imported keeps its source filename hint.
 
+## Cold plate parameters (`plate.generator`)
+
+Added 2026-11-24 (E18, spec 2A, steps 2A.1 to 2A.4; recorded by 2A.6). A plate built by "New cold
+plate" carries its parameters in an optional, native-owned `plate.generator` block beside
+`plate.geometry`. The design file stays at v5; the block carries its own version.
+
+```json
+"generator": {
+  "kind": "coldPlate", "version": 1, "pattern": "serpentine",
+  "lengthX": 0.08, "widthY": 0.06, "heightZ": 0.01,
+  "channelCount": 8, "channelWidth": 0.004, "channelDepth": 0.004,
+  "finThickness": 0.002, "coverThickness": 0.003, "endWall": 0.005, "portDiameter": 0.004,
+  "inletEnd": "xMin", "firstPass": "yMin"
+}
+```
+
+Lengths are metres. `pattern` is `parallel` or `serpentine`, `inletEnd` is `xMin` or `xMax`, and
+`firstPass` (`yMin` or `yMax`) is written only for a serpentine. The block is present only while a
+generator is active and sits after `meshImport` and before `geometry`; a plate without it saves
+byte-identically to every design before it, so no golden or engine version moved for 2A.
+
+- **Geometry stays embedded.** A save writes the generated mesh into `plate.geometry` as for any
+  direct mesh (`imported: false`, `sourceName` "Cold plate"), and `channels.inlet` and
+  `channels.outlet` as the derived port bands. The block does not replace the mesh; it records
+  how to rebuild it.
+- **Open.** A block with no embedded geometry is regenerated from its parameters, in `loadDesign`
+  and in `lowerDesign` alike, so the headless CLI solves such a file
+  (`cryostudio::plate_e2e_generator`). Embedded geometry wins over the parameters; when the two
+  differ the plate solves as embedded and a notice offers Regenerate. Lowering's sample branch
+  comes before its generator branch: a design whose `meshName` is the sample's sentinel and which
+  embeds no geometry solves the sample, keeps the block and writes it back (E18 rulings 35(d) and
+  39(a)). In lowering, the block wins over a `--mesh` override (ruling 35(a)).
+- **Unreadable blocks.** A block of another version, or whose parameters fail validation, or a
+  `generator` value that is not an object, is kept verbatim, written back unchanged and shown
+  read-only (ruling 35(b)). Without embedded geometry such a design has no plate: lowering refuses
+  it with a named error.
+- **Edits.** The writer patches a readable version-1 block as an object, so unknown keys inside it
+  survive an edit; a block that cannot be read is replaced whole (ruling 35(c)). Each committed
+  card field rebuilds the mesh and the port bands, moves top and bottom loads, the IHS block and
+  analytic bodies by half the change in length and width (D-E18-1), and is one undo step. Detach
+  drops the block and keeps the mesh, loads and ports; importing an STL, using the sample or
+  loading a preset also drops it.
+- **Ports.** While the block is set, ports are derived from the parameters and the port tools are
+  locked ("Detach the generator to edit ports"); after Detach they return, starting from the
+  derived bands.
+- **Web.** Spec 2A's web preservation (step 2A.5) is on hold (E17 ruling 31). Until it lands the web
+  app does not read `plate.generator` (or `plate.geometry`), so a web save drops both. This was
+  read from `src/store/designFile.ts`, not run.
+
+Known behaviour, open for the owner (E18 ruling 35, carried to 2A.4 or 2A.6; 2A.4 left it as it
+is and 2A.6 changes no behaviour). New cold plate over a design that already holds a readable
+version-1 block keeps that block's unknown keys, whatever the old and new patterns, because the
+writer cannot tell a replacement from an edit of the same block: the file shows one block either
+way. A hand-written `firstPass` is also kept, but only when a Parallel block replaces a Parallel
+block; whenever either block is a serpentine, `firstPass` is rewritten or dropped. A version-99 or
+unreadable block that is replaced is written whole. Unknown keys mean nothing to this build, and a
+Parallel block's `firstPass` is ignored when read.
+
 ## Revision matching and review
 
 Triangle order, vertex order within a triangle, component order, and filenames do not establish
@@ -113,3 +171,13 @@ rejection, allocation limits, standalone lowering and its unchecked-override gua
 undo/redo, geometry revision undo, cancel, no-op transactions, redo-branch clearing, and history
 reset on document open. `app::app_state` keeps the existing application transition coverage and
 now asserts geometry confidence instead of filename confidence for native reimport.
+
+For `plate.generator`: `plate::cold_plate_generator` (spec 2A tests 1 to 3: Adaptive qualification,
+Uniform classification and ports, geometry, determinism, validation and JSON);
+`app::geometry_document` (test 6: key order, regenerated app and lowering meshes byte-equal to the
+saved one, a version-99 subtree byte-equal after save, replaced blocks); `app::document_revision`
+(test 5); `app::cold_plate_state` (test 4); `cryostudio::plate_panel_model` (test 7); and
+`cryostudio::plate_e2e_generator_mesh` and `cryostudio::plate_e2e_generator` (test 8: the
+serpentine fixture `validation/designs/plate-generated-serpentine.design.json`, which embeds no
+geometry, opened, saved, reopened and solved, with SHA-256 pins minted on Linux aarch64 that are a
+per-environment pin until the Windows build reproduces them).
