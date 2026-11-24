@@ -5346,3 +5346,14 @@ Not verified here: acceptance test 11 (manual GUI, steps above); how the chip to
 row look in a running window; every per-environment pin of 2D.5 and 2D.6 on Windows (unchanged by
 this step: no native result moved, the self-golden and the E15 SHAs are as 2D.6 left them, and
 `plate::singlephase_golden_test` still passes on its byte match).
+
+Review fixes, 2026-11-24 (2D.7, first review, docs only; no code, test, golden or fixture changed, so
+the gate logs of `f4d428f` still stand for the code): `sp-duct-model.md` Sources and "Not verified"
+now say that no citation detail (authors, titles, journals, volumes, pages, article numbers, years)
+was checked against the publications, and that the Lévêque coefficient, the 3/2 mean and `n \approx 5`
+are given in the spec as coming from the 2002 paper and were not checked here; the claim "checked
+through the 2002 paper and Shah's 1978 correlation" is removed. The release note now says the Windows
+confirmation of the Linux aarch64 pins has not been done yet. The part "ports" is written `29 Pa` in
+the release note and in `sp-duct-model.md`, as the panel shows it. Open for the orchestrator at merge:
+the web channel-table header "ΔP (kPa)" is no longer pinned against the native one; and whether
+`docs/design/e7-noncycle-status.md` gets its 2D row in a later records commit or is ruled dropped.

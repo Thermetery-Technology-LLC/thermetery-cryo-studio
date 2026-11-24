@@ -21,7 +21,7 @@ copy has a single place to read from.
   see: on the single-phase Waterblock golden (the five-bore sample plate, water at 300 K and
   0.02 kg/s, 200 W) mean h rises from 628.5 to 2277.6 W/m²K, the peak temperature falls from
   367.2 K to 325.2 K, Rjc from 0.324 to 0.110 K/W, and each channel's pressure drop rises from
-  29.1 Pa to 63.5 Pa (friction 30.5 Pa, ports 29.0 Pa, acceleration 3.9 Pa); the mixed exit
+  29.1 Pa to 63.5 Pa (friction 30.5 Pa, ports 29 Pa, acceleration 3.9 Pa); the mixed exit
   temperature is unchanged. In the E15 coolant-loop walkthroughs the plate's drop rises from about
   21 to 22 kPa to 36 to 39 kPa and the pump ΔP from 67.5 to 72.8 kPa to 82.1 to 89.9 kPa; the
   peak temperatures fall by 1.7 to 9.6 K. Plate Lab's accuracy chip now reads "single-phase h:
@@ -42,8 +42,8 @@ copy has a single place to read from.
   which model made a number. The web app keeps the old model and its chip (`e7-sp-0.3.0`), so the
   same file gives different single-phase h and pressure drop in the two apps; its tooltip now says
   so. The model, its sources and its limits are in `docs/design/sp-duct-model.md`. The native
-  single-phase self-golden and the re-recorded E15 loop SHAs were minted on Linux aarch64 and are
-  confirmed on the Windows build before this reaches main.
+  single-phase self-golden and the re-recorded E15 loop SHAs were minted on Linux aarch64; they must be
+  confirmed on the Windows build before this reaches main, and that has not been done yet.
 
 - **Plate Lab now warns when a fin, wall or coolant gap is too thin for the grid (E18 2C, native
   app only; no engine-version bump, no number changes).** Every Uniform run and every Adaptive

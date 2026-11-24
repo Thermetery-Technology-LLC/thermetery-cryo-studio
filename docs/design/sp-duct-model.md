@@ -199,7 +199,7 @@ its Re floor; `x_b \leq 0` gives `+\infty` on every Re branch (the entrance sing
 On the single-phase Waterblock golden (`plate-sp-waterblock`: the five-bore sample plate, water at
 300 K and 0.02 kg/s, 200 W) the native self-golden against the web oracle: mean h 628.5 to 2277.6 W/m²K, peak
 temperature 367.20 to 325.16 K, Rjc 0.324 to 0.110 K/W, channel pressure drop 29.1 to 63.5 Pa
-(friction 30.5, ports 29.0, acceleration 3.9 Pa). The mixed exit temperature agrees to
+(friction 30.5, ports 29, acceleration 3.9 Pa). The mixed exit temperature agrees to
 `2 \times 10^{-6}` K, because energy closure does not depend on the closure model.
 
 ## Sources
@@ -209,8 +209,8 @@ temperature 367.20 to 325.16 K, Rjc 0.324 to 0.110 K/W, channel pressure drop 29
   ducts: a scaling and modeling approach", J. Fluids Eng. 131:111105, 2009.
 - Y. S. Muzychka and M. M. Yovanovich, "Laminar forced convection heat transfer in the combined
   entry region of non-circular ducts", J. Heat Transfer 126:54-61, 2004; and their 2002 Compact
-  Heat Exchangers paper (Part II), from which the Lévêque coefficient, the 3/2 mean and `n \approx 5`
-  were read.
+  Heat Exchangers paper (Part II), given in the spec as the source of the Lévêque coefficient, the
+  3/2 mean and `n \approx 5` (not checked here).
 - O. C. Jones, "An improvement in the calculation of turbulent friction in rectangular ducts",
   J. Fluids Eng. 98:173-181, 1976.
 - S. W. Churchill, "Friction-factor equation spans all fluid-flow regimes", Chem. Eng. 84, 1977.
@@ -220,11 +220,11 @@ temperature 367.20 to 325.16 K, Rjc 0.324 to 0.110 K/W, channel pressure drop 29
 
 ## Not verified
 
-- The citations above were written from memory and match the spec's; the titles were not checked
-  against the publications.
+- The citations above were written from memory and match the spec's. None of their details
+  (authors, titles, journals, volumes, pages, article numbers, years) was checked against the
+  publications.
 - The Shah and London rectangular thermal-entry table itself; the Muzychka and Yovanovich 2004 and
-  2009 journal papers as primary sources (checked through the 2002 paper and Shah's 1978
-  correlation); Crane TP-410 and Jones 1976 as primary sources.
+  2009 journal papers as primary sources; Crane TP-410 and Jones 1976 as primary sources.
 - Whether the Windows build reproduces the native self-golden's bytes (`std::cbrt` and `std::pow`
   are not correctly rounded by every C library); the pin is per-environment until it does.
 - Any bench or ANSYS comparison: that is gate 2 (V4, V5 and V7).
