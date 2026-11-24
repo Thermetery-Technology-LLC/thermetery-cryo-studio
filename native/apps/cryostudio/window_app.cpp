@@ -713,9 +713,10 @@ void registerShellDocumentHooks(ShellState& st) {
     // can never present, scrub, or persist inside design B's session.
     resetTransientForDesignLoad(st);
     // E18 2F.5: design A's Loop card state (sink stash, card message, custom-fluid draft,
-    // property preview; 2F.6: the Evaporator Apply status) never reaches design B, and a waiting preview request is dropped from the
-    // worker; a preview already running answers with an old ticket, which the card drops. Named
-    // apart from the unmount below so it holds even if the Plate Lab stays mounted across a replace.
+    // property preview; 2F.6: the Evaporator Apply status and an undrained Apply request) never
+    // reaches design B, and a waiting preview request is dropped from the worker; a preview
+    // already running answers with an old ticket, which the card drops. Named apart from the
+    // unmount below so it holds even if the Plate Lab stays mounted across a replace.
     cryostudio::ui::resetLoopUiOnDocumentReplace(st.platelab);
     st.solver.discardCoolantPreview();
     cryostudio::ui::plateLabViewUnmounted(st.platelab);

@@ -8,7 +8,6 @@
 
 #include "coolant_fluid_editor_model.hpp"  // E18 2F.4: the custom-fluid editor
 #include "loop_panel_model.hpp"
-#include "number_field_model.hpp"   // formatNumberFieldValue (the shown text of a loop field)
 #include "plate_panel_model.hpp"    // plateRowCellWidth / plateRowWrapBefore / sourceBodyModeNote
 #include "plate_panel_widgets.hpp"  // plateNumberField + the shared card/text idioms
 #include "results_panel_model.hpp"  // PlateResultRow / presentPlateApplyStatus
@@ -173,8 +172,7 @@ LoopFieldBlur loopNumberField(PlateLabUiState& ui, const char* id, const LoopNum
   ImGui::PushID(id);
   const ImGuiID gid = ImGui::GetID("##v");
   PlateFieldDraft& fb = plateFieldDraft(ui, static_cast<std::uint32_t>(gid));
-  const std::string shown =
-      field.value.has_value() ? formatNumberFieldValue(*field.value, field.digits) : std::string();
+  const std::string shown = loopFieldShownText(field);
   if (!fb.editing) std::snprintf(fb.buf.data(), fb.buf.size(), "%s", shown.c_str());
 
   const bool haveUnit = !field.unit.empty();

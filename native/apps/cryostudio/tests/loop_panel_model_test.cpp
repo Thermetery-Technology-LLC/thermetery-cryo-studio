@@ -676,6 +676,21 @@ void rendererSupport() {
   check(sci.kind == K::Commit && sci.value == std::optional<double>(1000.0),
         "blur: a value over an absent key commits");
   check(!fixed.clearable && present.clearable, "blur: fields are clearable by default");
+  // 2F.8 (ruling 43): a non-finite number is not committed, as the plate field reverts it.
+  for (const char* raw : {"1e999", "-1e999", "inf", "nan", "  INFINITY"}) {
+    const LoopFieldBlur nf = resolveLoopFieldBlur(raw, "1", present);
+    check(nf.kind == K::Invalid && !nf.value.has_value(),
+          std::string("blur: a non-finite number is invalid: ") + raw);
+  }
+  // 2F.8: the shown text is the model's (the renderer draws loopFieldShownText).
+  check(loopFieldShownText(present) == "1" && loopFieldShownText(absent).empty() &&
+            loopFieldShownText(LoopNumberField{"Mass fraction", "%", 27.98, 1}) == "28" &&
+            loopFieldShownText(LoopNumberField{"Diameter", "mm", 19.05, 2}) == "19.05",
+        "shown: the plate field's display rule, empty for an absent key",
+        loopFieldShownText(present));
+  check(resolveLoopFieldBlur(loopFieldShownText(present), loopFieldShownText(present), present)
+                .kind == K::Unchanged,
+        "blur: the shown text handed back is unchanged");
 
   check(loopPumpKindAt(0) == cryo::PumpKind::FixedFlow && loopPumpKindAt(1) == cryo::PumpKind::Curve &&
             loopPumpKindAt(7) == cryo::PumpKind::FixedFlow,
@@ -699,11 +714,13 @@ void rendererSupport() {
     st.commitDocumentEdit();
     return out;
   };
-  // loopNumberRow: blur, then the setter only on Commit or Clear.
+  // loopNumberRow: blur, then the setter only on Commit or Clear. The shown text is the one the
+  // renderer draws (loopFieldShownText), so the Unchanged verdict is tested with it (2F.8).
+  K lastBlur = K::Unchanged;
   const auto blurLine = [&](const std::string& raw, LoopLineField which,
                             const LoopNumberField& view) {
-    const std::string shown = view.value.has_value() ? std::to_string(*view.value) : std::string();
-    const LoopFieldBlur blur = resolveLoopFieldBlur(raw, shown, view);
+    const LoopFieldBlur blur = resolveLoopFieldBlur(raw, loopFieldShownText(view), view);
+    lastBlur = blur.kind;
     return frame([&] {
       if (blur.kind != K::Commit && blur.kind != K::Clear) return LoopCommit{};
       return setLoopLineNumber(st, LoopLineEnd::Supply, which, blur.value);
@@ -721,8 +738,13 @@ void rendererSupport() {
         "field: a length committed on blur is exactly one undo step");
   check(st.undoLabel() == "Edit loop lines", "field: the step's label", st.undoLabel());
   c = blurLine("6", LoopLineField::Length, supplyView().length);
-  check(!c.changed && depth() == d0 + 1 && st.plateInputRevision == r0 + 1,
-        "field: the same value again is no step");
+  check(lastBlur == K::Unchanged && !c.changed && depth() == d0 + 1 &&
+            st.plateInputRevision == r0 + 1,
+        "field: the shown text \"6\" handed back is Unchanged and no step");
+  c = blurLine("6.0", LoopLineField::Length, supplyView().length);
+  check(lastBlur == K::Commit && !c.changed && depth() == d0 + 1 &&
+            st.plateInputRevision == r0 + 1,
+        "field: the same value in another spelling commits and is no step");
   c = blurLine("0", LoopLineField::InnerDiameter, supplyView().innerDiameter);
   check(!c.changed && c.refusal.has_value() && depth() == d0 + 1 &&
             st.plateInputRevision == r0 + 1 &&
@@ -966,6 +988,33 @@ void resultsAndButtons() {
     const auto noCurve = presentLoopSecondaryResults(r, fixed, true);
     check(noCurve.has_value() && !noCurve->curvePlot.has_value() && noCurve->curvePlotNote.has_value(),
           "test 9: no authored curve ⇒ no plot, a note");
+  }
+
+  // The Reynolds tone reads the engine's laminar flags, never a threshold of its own (2F.8, ruling
+  // 43): each case below is one where a Re < 2300 rule and the flag disagree.
+  {
+    using cryostudio::ui::PlateResultTone;
+    cryo::PlateLoopResult r = secondaryResult(cryo::SinkKind::Setpoint, false);
+    r.secondary->reynolds.supply = 1850.0;  // below 2300, but the engine says turbulent
+    r.secondary->reynolds.ret = 4100.0;
+    r.secondary->laminar.supply = false;
+    r.secondary->laminar.ret = false;
+    const auto turb = presentLoopSecondaryResults(r, std::nullopt, true);
+    const auto* re1 = turb ? findRow(turb->rows, "Reynolds") : nullptr;
+    check(re1 != nullptr && re1->tone == PlateResultTone::Default &&
+              re1->tooltip.has_value() &&
+              re1->tooltip->find("laminar") == std::string::npos,
+          "2F.8: Re 1850 with both laminar flags false is not warned");
+    r.secondary->reynolds.supply = 5400.0;
+    r.secondary->reynolds.ret = 4100.0;  // above 2300, but the engine says laminar
+    r.secondary->laminar.ret = true;
+    const auto lam = presentLoopSecondaryResults(r, std::nullopt, true);
+    const auto* re2 = lam ? findRow(lam->rows, "Reynolds") : nullptr;
+    check(re2 != nullptr && re2->tone == PlateResultTone::Warning &&
+              re2->tooltip.has_value() &&
+              re2->tooltip->find("LINE_LAMINAR") != std::string::npos &&
+              re2->tooltip->find("2300") == std::string::npos,
+          "2F.8: Re 4100 with laminar.ret true is warned, and the hint names no threshold");
   }
 
   // Edge rows: no freeze point; a freeze margin inside the band; no residual.

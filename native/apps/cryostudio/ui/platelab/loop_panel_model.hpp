@@ -144,6 +144,9 @@ std::string loopCoolantCustomRow();
 /// fluid" without one), the fluid's display name when no row matches, and with fluid ABSENT the
 /// inlet name the run actually uses: "<fluidManual> (legacy: taken from the inlet name)".
 std::string loopCoolantLabel(const cryo::app::PlateLoopUI& ui);
+/// The undo label of every coolant setter, the custom-fluid editor's commit included (2F.8: one
+/// definition for both models).
+inline constexpr const char* kEditCoolantLabel = "Edit coolant";
 /// User mutator: pick a library row. A fluid of the same kind and name is kept as it is (its
 /// mass fraction included), so re-picking the current row changes nothing. Label "Edit coolant".
 LoopCommit selectLoopCoolant(cryo::app::AppState& st, const LoopCoolantOption& option);
@@ -327,15 +330,24 @@ LoopApplyButtonsView presentLoopApplyButtons(const std::optional<cryo::app::Plat
 // E18 2F.3 — what the authoring renderer (loop_panel.cpp) needs beyond the views above
 // ============================================================================================
 
-/// One blur of a section number field. The renderer shows `shown` in the text box while the
-/// field is not being edited ("" for an absent key, else the value at the field's digits) and
-/// hands the edited text back here when the box loses focus.
+/// The text a section number field shows while it is not being edited: "" for an absent key,
+/// else formatNumberFieldValue(value, digits), the plate NumberField's display rule. The
+/// renderer draws this text and passes it to resolveLoopFieldBlur as `shown` (2F.8).
+std::string loopFieldShownText(const LoopNumberField& field);
+
+/// One blur of a section number field. The renderer shows `shown` (loopFieldShownText) in the
+/// text box while the field is not being edited and hands the edited text back here when the box
+/// loses focus.
 ///  - Unchanged: the text equals `shown`, or the box was emptied over an absent key. No setter.
-///  - Invalid: no number could be read, or the box was emptied over a field that is not
-///    clearable. No setter; the box reverts to `shown`.
+///  - Invalid: no number could be read, the number read is not finite (1e999, "inf", "nan"), or
+///    the box was emptied over a field that is not clearable. No setter; the box reverts to
+///    `shown`.
 ///  - Clear: emptied over an authored, clearable key. The setter gets nullopt.
-///  - Commit: a number (strtod prefix, after leading spaces: the JS parseFloat rule the plate
-///    NumberField uses). The setter gets it; a value it refuses comes back as LoopCommit::refusal.
+///  - Commit: std::strtod of the text after leading spaces and tabs, with any trailing text
+///    ignored ("3.5x" commits 3.5). The setter gets it; a value it refuses comes back as
+///    LoopCommit::refusal. This is not the plate field's own parser (parseFloatPrefix in
+///    number_field_model.cpp): strtod also reads a hexadecimal number such as "0x10", which the
+///    plate field reads as 0.
 enum class LoopFieldBlurKind : std::uint8_t { Unchanged, Invalid, Clear, Commit };
 struct LoopFieldBlur {
   LoopFieldBlurKind kind{LoopFieldBlurKind::Unchanged};
@@ -518,7 +530,7 @@ struct LoopPumpCurvePlot {
   double systemDp{0};           ///< Pa: the system's pumpDP at that ṁ
   std::string title;            ///< "Pump curve"
   std::string xLabel;           ///< "ṁ (g/s)"
-  std::string yLabel;           ///< "ΔP (kPa)"
+  std::string yLabel;           ///< "ΔP" (no unit: yMaxLabel carries it, Pa or kPa)
   std::string xMaxLabel;        ///< the value at the right edge, in g/s
   std::string yMaxLabel;        ///< the value at the top edge, as fmtLoopDeltaP
   std::string operatingLabel;   ///< "operating point: <g/s> · <ΔP>"
