@@ -618,7 +618,12 @@ rig time and the run itself.
   the Windows machine before anything merges to main, and cut the release at phase-2 close.
 - Re-mint on win32/node24 every web golden expected file regenerated here, starting with 2B.1's.
 - 2B.1 regenerated all 48 web expected files under `validation/golden/expected/wasm-cpu/` on
-  linux/node22 (engine version strings only; no number moved). All 48 need re-minting on
+  linux/node22. The fix itself moved no number: against a Linux regeneration of the tree before
+  the fix, only the engine version strings differ. Against the win32/node24 files on main the
+  new files do differ: 6,046 numeric values in 31 of the 48 files (the platform drift that the
+  tolerance gate accepts), and one discrete output, `TmaxLocation[0]` of
+  `coupled-singlestage-r290-jet-fromcycle-chf`, which is 0.0315 here and 0.0285 in the win32 file
+  (recounted 2026-11-24 by comparing `588dd47^` with `588dd47`). All 48 need re-minting on
   win32/node24 before anything merges to main: `node scripts/generate-goldens.mjs --write --force`.
 - Confirm on the Windows build the native byte-gated outputs first minted here: 2D.5's native
   self-golden and the E15 loop-fixture SHAs re-recorded in 2D.6.
