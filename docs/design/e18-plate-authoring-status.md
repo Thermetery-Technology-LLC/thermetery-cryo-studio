@@ -37,7 +37,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2B.2b | α · Follow-up E18-FU2: legacy-bindings migration restores the saved import settings | [O] | MERGED (PR #101) | 2026-11-23, to [F] ruling 20 as amended: the migration in `plate_import.cpp` assigns the saved `meshImport` as `loadDesign` does, and skips the `-y` default, so saved ports and side-face loads come back bit for bit and the notice is the migration notice alone; `cryostudio::plate_import` (5 legacy designs, plate section equal to the embedded-geometry `loadDesign`) fails 12 checks on the PR #101 importer and passes; CLI save keeps ports and loads exactly; native battery 249/249; wincross PASSED. The 2026-11-21 notice-only entry is superseded in part. See the evidence log. |
 | 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
 | 2B.4 | α · Viewport tools and overlay | [O] | MERGED (PR #105) | 2026-11-24 (`c7d9e77`): `PlacementTool::Inlet` and `::Outlet` with their hints; `port_placement_model` (`PortEnd`, `portClickRefusal`, `portCommit`, `applyPortPlacement`, `portWireframeEdges`); radios, hidden W field, release dispatch and 12-edge wireframe in the viewport; `placePort` wired in `window_app.cpp` beside `placeLoad`, `channelsAuthorable` from a `generatorActive` fixed at false. Test 7 refusal cases pass in `cryostudio::port_placement_model` (source body, IHS slab through a real CAD pick, overlap with the other port), plus one pick in one shell transaction = one undo step labelled "Place outlet" whose undo restores the ports, and a refused pick marks nothing; negative control fails 9 checks; native battery 251/251; wincross PASSED. GUI checks not run here. See the evidence log. |
-| 2B.5 | α · Checks and Channels card | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2B.5 | α · Checks and Channels card | [O] | IN REVIEW | 2026-11-24 (`782298e`): Uniform `checkPorts` (`resolveChannelPorts` on the placement preview, body layers only when a body is placed) with its `PortCheckCache` in `PlateLabUiState` and the shell refresh; Prepare / check Adaptive appends the `prepareAdaptiveChannels` verdict (Critical, the code `solveAdaptiveChannels` uses) and fails the report; typed port NumberFields through `withPortField` (one committed field = one undo step, max not above min refused unmarked); dormant generator lock (`generatorActive` default false, `canEditPorts`, Detach tooltip); ruling 24 early return and Orbit hint. Test 7 Uniform cases in `cryostudio::port_placement_model`, test 8 in `cryostudio::solver_thread`, tests 9 and 10 in `cryostudio::plate_panel_model` pass; negative controls fail 17 checks; native battery 255/255; wincross PASSED. GUI checks not run here. See the evidence log. |
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
 | 2C.1 | β · Measurement module | [O] | MERGED (PR #87) | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
 | 2C.2 | β · Uniform integration and codes | [O] | MERGED (PR #94) | Tests 3 (`plate::thin_features` via `simprep::preparePlate`), 6 (filter cases in `cpu::golden_support_test`; `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass with no expected-file edit) and 8 (`cpu::warnings_registry_test`) pass; tie-rule test added and shown to catch an order-dependent rule; native gate 245 of 245; wincross compile check passed. Review fixes (`c2320df`): the cap clause no longer prints the saturation sentinel and the Adaptive line is an offer; native gate 245 of 245 and wincross re-run. See the evidence log. |
@@ -1569,3 +1569,179 @@ embed (a notice only: the headless run is not blocked and nothing is pending rev
 half of the GUI script (step 5).
 
 The last commit on the branch is this docs-only evidence commit.
+
+### 2B.5 — 2026-11-24
+
+Branch `agent/e18/2b.5-checks-channels-card`, from `agent/e17-e18-integration` at `c2ed9e0` (2B.1 to
+2B.4 and 1B.1 merged). Code commit `782298e`; this entry is the docs-only commit after it, and the
+last commit on the branch. No pull request: the orchestrator opens it after review. Linux session,
+aarch64, GCC 13.3, `dev-linux-gcc`.
+
+Change-table rows this step takes, written down before any edit:
+
+- `port_placement_model.hpp` and `.cpp`: the PortCheck cache, `checkPorts` and the status text, in
+  the section 2B.4 left marked at the end of the header; and, from [F] ruling 24, the early return
+  in `applyPortPlacement`.
+- `tests/port_placement_model_test.cpp`: the Uniform check cases of acceptance test 7.
+- `plate_lab_view_model.hpp`: `PlateLabUiState` holds the PortCheck cache.
+- `solver_thread.cpp` and `tests/solver_thread_test.cpp`: the Adaptive verdict, acceptance test 8.
+- `plate_panel_model.hpp` and `.cpp`, `controls_panel.cpp`, `tests/plate_panel_model_test.cpp`:
+  `withPortField`, the typed NumberFields and status line (test 9); the generator lock in
+  `channelsCardPresentation` (test 10).
+- `window_app.cpp`: the port-check refresh only.
+- `region_editor_model.cpp` and the Orbit hint's pinned copy in `tests/region_editor_model_test.cpp`
+  ([F] ruling 24); nothing else in that test changed.
+
+Not taken: release notes, PLAN-v2, `CLAUDE.md`, `AGENTS.md` and `src/` (2B.6; web half on hold under
+E17 ruling 31); the shell's edit transaction and Edit menu in `window_app.cpp` (1B.5);
+`apps/cryostudio/CMakeLists.txt` needed no change (both test targets already link what they use).
+
+What was built.
+
+- `checkPorts(preview, plateMesh, inlet, outlet)` runs `cryo::plate::resolveChannelPorts` on the
+  placement preview grid with `meshMin = meshBounds(plateMesh).min`, the couples' frame. As
+  `simulate.cpp` does under `prep.bodiesActive`, it passes `addedLayers` and `plateTopLayer` only
+  when a body is Placed in the preview; `plateTopLayer` is `addedLayers` plus the plate-only grid's
+  `nz`, taken from `voxelGridEstimate` because the preview keeps only the augmented grid. An IHS
+  preview runs at zero layers with no top bound, as the solve does.
+- Status text (`portCheckStatus`): the Critical warnings' engine text, byte for byte, joined by a
+  space; otherwise "1 channel fed" / "N channels fed" (or "No channel is fed by both port
+  regions."), followed by the other warnings' text. `placementPreviewNote` rides with it when the
+  preview was coarsened.
+- `PortCheckCache` (in `PlateLabUiState::portCheck`) is keyed on the preview grid (owner and
+  address), inlet, outlet, wetted mode, channels enabled and method, never on `plateInputRevision`.
+  `refreshPortCheck` re-runs only on a key change; `uniformPortCheckWanted` limits it to Uniform,
+  channels on, InternalChannels, both ports set. The shell calls it next to the region-cell refresh,
+  building the preview through the viewport's own `PlacementPreviewCache` (same inputs, so no second
+  voxelization). It writes no `AppState`, marks nothing and never claims the Engine Coordinator.
+  The card shows the cached verdict only when `currentPortCheck` says it describes the ports shown.
+- Adaptive: `preparePlateReport` runs `prepareAdaptiveChannels(prepared, cancelled)` after a
+  successful `prepareAdaptivePlate` when `input.channels` is set (the solve's own condition). A
+  refusal appends one Critical `PlatePreparationDiagnostic` with the engine's text and the code
+  `solveAdaptiveChannels` gives that status (`E16_ADAPTIVE_UNAVAILABLE`, `E16_PREPARATION_INVALID`,
+  `E16_RESOURCE_LIMIT`), and the report is Failed. A cancel gives Cancelled. The mesh statistics and
+  the geometry preview stay in the failed report. `adaptivePortStatus` gives the card's Adaptive
+  line from the current report.
+- `withPortField(st, intent, end, field, valueMm)`: writes `valueMm / 1000.0` into a copy of the
+  port (from `intent.ports` when an earlier field set it this frame), refuses max not above min, a
+  radius not above zero, a non-finite value or a field of the other shape (rejected, nothing written,
+  nothing marked), and otherwise marks `"Edit inlet port"` / `"Edit outlet port"` and sets
+  `intent.ports`, which the panel's existing epilogue publishes in the frame's transaction.
+- Channels card: each readout becomes NumberFields (box min and max x, y, z; an old file's sphere
+  centre x, y, z and radius, in mm); a refused value shows its reason under the fields; the status
+  line under the buttons. `channelsCardPresentation(..., generatorActive = false)` echoes the flag
+  and sets `canEditPorts`; when true, Auto-propose, Clear and every typed field are disabled and show
+  `kPortGeneratorLockTooltip`. The call in `drawChannelsCard` keeps the default, and
+  `makePlateViewportGeometry` keeps 2B.4's `generatorActive = false`, so the lock is dormant.
+- Ruling 24: `applyPortPlacement` returns before marking when the picked box equals the stored
+  PortBox; the Orbit hint now reads "Drag to rotate. Choose Place region, Place load, Place inlet or
+  Place outlet to author on a face."
+
+Commands and the lines relied on.
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: no warnings under `-Wall -Wextra -Werror` (no new
+  source or test file, so CMake did not re-run).
+- `ctest --test-dir native/build/dev-linux-gcc -R 'port_placement_model|region_editor_model|plate_panel_model|plate_lab_view_model|solver_thread$|determinism_guard|plate_viewport_model|results_panel_model' --output-on-failure`
+  → `100% tests passed, 0 tests failed out of 10`.
+- Acceptance test 7, Uniform cases (`cryostudio::port_placement_model`), on the Waterblock preset at
+  its 1 mm voxel: preset ports → `fedChannels == 1`, no warning, status `"1 channel fed"`; inlet
+  moved to y 0-2 mm → status byte-equal to `"The inlet port region matched no channel cell (and could
+  not be snapped to one)."` (the label.cpp CHANNEL_PORT_UNMATCHED text) and the warnings equal
+  `resolveChannelPorts`' own; an IHS slab preview (20 × 10 mm, 2 mm) → fed count, warnings and status
+  equal `resolveChannelPorts(..., 0, nullopt)`. Also: a die hung under the plate → equals the call
+  with `addedLayers` and `addedLayers + nz`, still "1 channel fed" (zero layers there reads LEAK on
+  both flush-bottom ports); a coarsened preview carries its note; the cache re-runs only on a port,
+  grid or applicability change (a watts edit does not), and runs nothing for Adaptive, channels off,
+  a bath, a missing port or no preview; the Adaptive status lines; re-picking the stored box marks
+  nothing, keeps `plateInputRevision` and pushes no step.
+- Acceptance test 8 (`cryostudio::solver_thread`), CoolProp-free: the Waterblock preset under
+  `PlateCreationPolicy::NativeQualifiedDefaults` (Adaptive, `minCellSize` 0.5 mm) → Completed, with
+  the same diagnostics as the input without channels and none Critical or `E16_*`; inlet moved to
+  y 0-2 mm → Failed, exactly one Critical diagnostic, last, message `"An internal cavity is not fed by
+  both physical ports; no uniform-h substitution is permitted."` (adaptive_channels.cpp, now line
+  313; the spec's :275 is the same text before the file moved), code and text equal to
+  `solveAdaptiveChannels`' refusal on the same preparation (`E16_ADAPTIVE_UNAVAILABLE`); mesh and
+  geometry preview kept; a cancelled Prepare carries no verdict. This also settles the spec's
+  not-verified point: the 0.5 mm leaves put centres in the preset port boxes.
+- Acceptance test 9 (`cryostudio::plate_panel_model`): inlet x max = 7 mm stores `7.0/1000.0`
+  exactly in `intent.ports` and, after the panel's publish, in the store; inside one
+  `beginPlateEdit` / `commitPlateEdit` it marks, pushes exactly one step labelled "Edit inlet port",
+  and an idle frame adds none; x max = 2 mm on a box with x min 3 mm is rejected with "The inlet x
+  max must be above its x min.", leaves `intent.ports` empty, the region, `plateInputRevision` and
+  the history unchanged, and marks nothing; undo restores the port; two fields in one frame are one
+  step; sphere centre and radius fields; a zero radius, a box field on a sphere, min = max and NaN are
+  refused.
+- Acceptance test 10 (`cryostudio::plate_panel_model`): InternalChannels, mesh, both ports, the
+  default argument → the eleven existing fields equal the pre-2B.5 rules for that card and
+  `canEditPorts` is true; `generatorActive = true` → `canAutoPropose`, `canClearPorts` and
+  `canEditPorts` false and nothing else changes; the tooltip text is pinned.
+- Negative controls (scratch copies, restored, nothing committed): with the body layers dropped, the
+  early return disabled, the `markUserEdit` call removed from `withPortField`, the max-above-min check
+  disabled, the lock ignored and the Adaptive verdict skipped, the three tests printed 6, 8 and 3
+  failures (exit 1), among them `FAIL: the preset ports still feed the channel with a die hung below:
+  The inlet port region touches a void that stays connected to the exterior ...`, `FAIL: re-picking
+  the stored box marks nothing`, `FAIL: 2B.5: one committed typed field is exactly one undo step,
+  "Edit inlet port"`, `FAIL: 2B.5 test 10: an active generator disables Auto-propose, Clear and the
+  typed fields` and `FAIL: 2B.5: the moved inlet fails the Prepare report`. Restored: the three pass.
+- Cost of the Uniform check (a scratch harness, not committed; `resolveChannelPorts` on the
+  Waterblock voxelized finer): 0.10 ms at 9,600 cells, 0.77 ms at 76,800, 2.29 ms at 229,448 and
+  12.70 ms at 614,400 cells (542,720 solid, near the 600,000 solid cap). It runs only when the key
+  changes, never per frame. A grid at the 2.5 M total-cell cap was not measured; by the linear trend
+  it would be near the spec's 50 ms mark, which is when the spec moves it to a preparation mailbox.
+
+**Gates of record** (on the committed code, `782298e`):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 255`, `Total Test time (real) =
+  59.79 sec`, `native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-021454.log)`. The log
+  shows `cryostudio::port_placement_model`, `region_editor_model`, `plate_panel_model`,
+  `plate_lab_view_model`, `determinism_guard`, `solver_thread` and the `window_*` tests Passed.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` →
+  `wincross compile check PASSED` (log `wincross-20261124-021608.log`).
+
+Not run: `npm run gates:web` (no change under `src/`, `validation/`, `scripts/` or the package
+files); GPU gates (no shader or `libs/conduction/src/vk` change); `release.ps1`, `run-gpu-gates.ps1`
+and the `native-msvc` check (owner's Windows machine). No [F]-owned contract header changed, so no
+E18-F1 row: `port_placement_model.hpp`, `plate_panel_model.hpp` and `plate_lab_view_model.hpp` carry
+no [F] banner, and `app_state.hpp`, `types.hpp` and `plate_panels.hpp` are unchanged.
+
+Not verified here (GUI, for the Windows session). In `cryostudio`, Plate Lab:
+
+1. Load the Waterblock design preset (Uniform/manual via the legacy preset path, or select
+   Uniform/manual). The Channels card shows, under "Port regions", "inlet" and "outlet" each with a
+   "min x y z mm" and a "max x y z mm" row of three fields (inlet 1.5 0 0 / 4 20 8), and under the buttons the green line "1 channel fed".
+2. Type 2 in the inlet "max x" field (x min is 1.5) and press Enter: the field returns to 4,
+   "The inlet x max must be above its x min." shows in amber, and Edit > Undo has nothing new.
+3. Type 7 in the inlet "max x" field and press Enter: the field keeps 7, the wireframe grows,
+   the amber line goes, and the status re-checks ("1 channel fed"). Ctrl+Z once: back to 4;
+   Ctrl+Y: 7 again.
+4. Set the inlet "max y" to 2 (min y is already 0) and press Enter: the status turns amber and reads "The
+   inlet port region matched no channel cell (and could not be snapped to one)." Run is still
+   enabled; a run falls back with CHANNEL_PORT_UNMATCHED.
+5. Select Adaptive and press Prepare / check Adaptive: the report is refused with
+   `E16_ADAPTIVE_UNAVAILABLE: An internal cavity is not fed by both physical ports; no uniform-h
+   substitution is permitted.` and the Channels status line shows the same text. Auto-propose, then
+   Prepare / check Adaptive again: "Prepare / check Adaptive: both ports feed the channels."
+6. Load a design with sphere ports (an old file): the card shows "centre x y z mm" and "radius"
+   fields; a radius of 0 is refused with "The inlet radius must be above zero."
+7. With no tool armed, the 3-D view's hint reads "Drag to rotate. Choose Place region, Place load,
+   Place inlet or Place outlet to author on a face."
+8. Not reachable until 2A passes `generatorActive`: Auto-propose, Clear and every port field
+   disabled with the tooltip "Detach the generator to edit ports".
+
+Decisions within the spec, recorded.
+
+- The Adaptive verdict keeps the prepared mesh statistics and geometry preview in the failed report,
+  because the geometry did prepare; `adaptivePortStatus` uses that to tell a port refusal (mesh
+  present, verdict last) from a refusal before the port check. No `entityId` was added to the
+  diagnostic.
+- The code is mapped from `AdaptiveChannelStatus` in `solver_thread.cpp` by the same table
+  `solveAdaptiveChannels` uses (adaptive_channels.cpp is not in this step's files); the test pins the
+  two equal on the moved inlet.
+- The card shows the cached Uniform verdict only when it describes the ports shown
+  (`currentPortCheck`); on the frame a field commits, the line is absent until the shell's refresh
+  the same frame, so the card never shows a stale verdict for new ports.
+- Typed fields round to three decimals of a millimetre (shortest spelling, as every NumberField); `withPortField` adds a sphere-shape guard and a
+  non-finite guard beside the spec's max-above-min rule.
+- `PlateLabUiState::portFieldRejection` (beside the cache) holds the refused field's reason until
+  the next accepted port edit, Auto-propose or Clear.
