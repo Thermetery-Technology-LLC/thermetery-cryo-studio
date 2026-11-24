@@ -15,7 +15,7 @@ Contract for spec 1C, native app only. Two writers that follow this page must pr
 - Unit strings: `C`, `K`, `bar`, `kPa`, `g/s`, `W`, `cm2`, `mm`, `K/W`, `W/m2K`, `g`, `%`, and empty for dimensionless values.
 - Stamp lines start with `#` and have the form `# key: value`. Readers that need a plain table skip them (pandas: `comment='#'`). Excel opens the file by double-click only when the Windows list separator is a comma; otherwise use Data > From Text/CSV with comma and `.`.
 - Versioning: adding a column or a long-format row is additive and keeps `cryostudio-export-1`. Removing or renaming one bumps the format id.
-- Default file name: the table id with `_` replaced by `-`, then `-YYYY-MM-DD.csv`. Headless `--export-dir <dir>` (the directory must exist; files are overwritten) writes `<table id>.csv` and `temperature_field.vtk`.
+- Default file name: the table id with `_` replaced by `-`, then `-YYYY-MM-DD.csv`. Headless `--export-dir <dir>` (the directory must exist; files are overwritten) writes `<table id>.csv` and `temperature_field.vtk`. The window's File > Export uses the same rule for the VTK: `temperature-field-YYYY-MM-DD.vtk`.
 
 ## Stamp block
 
@@ -124,7 +124,7 @@ The stamp block, then `t_s` and the columns from `transientCsvColumns`. Every te
 ParaView opens it with File > Open. Coordinates are in metres, as the result stores them, and temperature is in degrees C. Binary payloads are big-endian, and an LF follows each binary block.
 
 - Line 1: `# vtk DataFile Version 3.0`
-- Line 2: `<releaseLine()> <input_hash> units=m,C`, truncated to 255 bytes
+- Line 2: `<releaseLine()> <input_hash> units=m,C`, then ` inputs_current=false` when the result's inputs changed since the run (D-E17-8; a current result's line is unchanged). At most 255 bytes: when the title would be longer, only the release line is shortened, from its end, so the hash, the units token and the `inputs_current=false` token are always whole.
 - Line 3: `BINARY`
 
 Uniform result (cells in the solver's x-fastest order `i + n_x\,(j + n_y\,k)`, which is also VTK's order):

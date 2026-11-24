@@ -18,6 +18,7 @@
 
 #include "cli_options.hpp"
 #include "credits.hpp"
+#include "export_field_vtk.hpp"  // E17 1C.5: File > Export > Temperature field (temperatureFieldVtk)
 #include "export_stamp.hpp"  // E17 1C.2: the transient CSV stamp
 #include "export_tables.hpp"  // E17 1C.2: kTableTransientMarch
 #include "document_session.hpp"  // E17 1A.2: deferred document actions, save prompt, lifecycle hooks
@@ -25,6 +26,7 @@
 #include "field_texture.hpp"
 #include "solver_thread.hpp"
 #include "transient_cli.hpp"  // E9/α: shared app→engine transient lowering (CLI + shell, one def)
+#include "ui/export_menu_model.hpp"  // E17 1C.5: File > Export items, enable rules, stamps
 #include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
 #include "ui/ui_scale.hpp"      // session UI scale (Windows display-scale mirror)
 #include "ui/results_view.hpp"  // N5.3: drawResultsView (Results window content)
@@ -67,6 +69,7 @@
 #include <cstdint>  // int64_t (E9/α transient config lowering)
 #include <cstdio>
 #include <cstdlib>  // std::getenv (APPDATA lookup, _WIN32 boundary)
+#include <filesystem>  // E17 1C.5: export paths are built from UTF-8 (std::u8string)
 #include <limits>   // std::numeric_limits (E9/α peak-source attribution)
 #include <ctime>  // std::time/std::strftime — date-stamped default Save filename (UI boundary only)
 #include <fstream>
@@ -1112,6 +1115,211 @@ std::shared_ptr<const cryo::PlateSimResult> adaptScrubbedField(
   return adapted;
 }
 
+// ---- E17 1C.5: File > Export ---------------------------------------------------------------
+// The submenu's items, enable rules, tooltips, default names and the cycle and plate stamps come
+// from ui/export_menu_model (pure, ctest-pinned); the bytes come from export_tables' builders,
+// temperatureFieldVtk and the transient handler's transientMarchCsv, the same ones the headless
+// --export-dir path calls. Nothing here formats, quotes or converts a value. A handler re-checks
+// its item's enable rule, builds the bytes first, then opens the save dialog (Cancel writes
+// nothing) and writes them unchanged. No handler re-solves, submits a run or touches AppState:
+// an export makes no undo step and no dirty flag.
+
+/// The local date as YYYY-MM-DD, for the default file names. The _WIN32 branch is compile-checked
+/// only; localtime_s takes the tm pointer first.
+std::string localDateText() {
+  std::time_t now = std::time(nullptr);
+  std::tm tmv{};
+#ifdef _WIN32
+  localtime_s(&tmv, &now);
+#else
+  if (const std::tm* p = std::localtime(&now)) tmv = *p;
+#endif
+  char stamp[16] = {0};
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d", &tmv);
+  return stamp;
+}
+
+/// The UTC wall clock as YYYY-MM-DDTHH:MM:SSZ, the stamp's exported_utc.
+std::string utcNowText() {
+  const std::time_t utcNow = std::time(nullptr);
+  std::tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &utcNow);
+#else
+  gmtime_r(&utcNow, &utc);
+#endif
+  char utcText[24] = {0};
+  std::strftime(utcText, sizeof(utcText), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return utcText;
+}
+
+/// Writes `bytes` unchanged to `path`, a UTF-8 path from the save dialog. The path is built from
+/// std::u8string so a name outside the ANSI code page opens on Windows (a narrow std::ofstream
+/// path would be read in the ANSI code page); binary mode because the CSV is LF-only and the VTK
+/// payload holds every byte value. `what` prefixes the error ("CSV export", "VTK export").
+void writeExportBytes(ShellState& st, const std::string& path, const std::string& bytes,
+                      const char* what) {
+  std::ofstream out(std::filesystem::path(std::u8string(path.begin(), path.end())),
+                    std::ios::binary);
+  if (!out) {
+    showFileError(st, std::string(what) + ": cannot create " + path);
+    return;
+  }
+  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  out.close();
+  if (!out) {
+    showFileError(st, std::string(what) + ": cannot write " + path);
+    return;
+  }
+  st.chrome.loadError.clear();
+}
+
+/// The save dialog with the item's default name and filter, then the write. Cancel (nullopt,
+/// also when zenity is missing on POSIX) writes nothing and shows no error.
+void saveExportFile(ShellState& st, cryostudio::ui::ExportMenuItem item, const std::string& bytes) {
+  const bool vtk = item == cryostudio::ui::ExportMenuItem::TemperatureField;
+  const std::string defaultName = cryostudio::ui::exportDefaultFileName(item, localDateText());
+  std::optional<std::string> path = cryostudio::saveFileDialog(
+      st.hwnd, defaultName,
+      {vtk ? cryostudio::FileFilter{"VTK (legacy binary)", "*.vtk"}
+           : cryostudio::FileFilter{"CSV (comma-separated)", "*.csv"},
+       {"All files (*.*)", "*.*"}},
+      vtk ? "vtk" : "csv");
+  if (!path.has_value()) return;  // user cancelled
+  writeExportBytes(st, *path, bytes, vtk ? "VTK export" : "CSV export");
+}
+
+cryostudio::ui::ExportTransientFacts exportTransientFacts(const ShellState& st) {
+  cryostudio::ui::ExportTransientFacts facts;
+  facts.haveResult = st.transientRun.result != nullptr;
+  facts.resultOk = st.transientRun.result && st.transientRun.result->ok;
+  facts.hasSamples = !st.transientRun.timeS.empty();
+  return facts;
+}
+
+bool exportItemEnabled(const ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  for (const cryostudio::ui::ExportMenuEntry& e :
+       cryostudio::ui::exportMenuEntries(st.app, exportTransientFacts(st)))
+    if (e.item == item) return e.enabled;
+  return false;
+}
+
+/// The stamp of a cycle or plate item. input_hash is the run ledger's admission fingerprint of
+/// the exported owner (cycleResult, or plate.result, which owner equivalence resolves to the loop
+/// run's entry for a loop station); a missing entry leaves "unavailable".
+cryostudio::ExportStamp exportStampOf(const ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  const bool cycle = item == Item::CycleStatePoints || item == Item::CycleSummary;
+  const std::shared_ptr<const void> owner =
+      cycle ? std::shared_ptr<const void>(st.app.cycleResult)
+            : std::shared_ptr<const void>(st.app.plate.result);
+  std::optional<std::string> fingerprint;
+  if (owner) fingerprint = st.asyncController.publishedFingerprint(owner);
+  return cryostudio::ui::exportStampFor(st.app, item, fingerprint, utcNowText());
+}
+
+/// Cycle state points and Cycle summary. Mirrors cycle_cli.cpp's --export-dir block.
+void exportCycleTable(ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  if (!exportItemEnabled(st, item) || !st.app.cycleResult) return;
+  const cryostudio::ExportStamp stamp = exportStampOf(st, item);
+  const cryo::SystemResult& result = *st.app.cycleResult;
+  saveExportFile(st, item,
+                 item == Item::CycleStatePoints ? cryostudio::cycleStatePointsCsv(result, stamp)
+                                                : cryostudio::cycleSummaryCsv(result, stamp));
+}
+
+/// Plate summary, Coolant channel march and Per-source results. Mirrors plate_e2e_cli.cpp's
+/// exportPlateTables, including the presentation provenance argument of the sources table.
+void exportPlateTable(ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  if (!exportItemEnabled(st, item) || !st.app.plate.result) return;
+  const cryostudio::ExportStamp stamp = exportStampOf(st, item);
+  const cryo::PlateSimResult& result = *st.app.plate.result;
+  std::string csv;
+  if (item == Item::PlateSummary) {
+    csv = cryostudio::plateSummaryCsv(result, stamp);
+  } else if (item == Item::PlateChannelMarch) {
+    csv = cryostudio::plateChannelMarchCsv(result, stamp);
+  } else {
+    const cryo::app::PlateResultPresentationProvenance* provenance =
+        st.app.plate.resultPresentationProvenance ? &*st.app.plate.resultPresentationProvenance
+                                                  : nullptr;
+    csv = cryostudio::plateSourcesCsv(result, provenance, stamp);
+  }
+  saveExportFile(st, item, csv);
+}
+
+/// Temperature field for ParaView (VTK). Mirrors exportPlateTables' temperatureFieldVtk call; no
+/// field to write is an error and no dialog.
+void exportFieldVtk(ShellState& st) {
+  const cryostudio::ui::ExportMenuItem item = cryostudio::ui::ExportMenuItem::TemperatureField;
+  if (!exportItemEnabled(st, item) || !st.app.plate.result) return;
+  const std::optional<std::string> vtk =
+      cryostudio::temperatureFieldVtk(*st.app.plate.result, exportStampOf(st, item));
+  if (!vtk.has_value()) {
+    showFileError(st, "VTK export: the result has no temperature field");
+    return;
+  }
+  saveExportFile(st, item, *vtk);
+}
+
+/// Transient march (CSV): the same handler as the transient window's "Export CSV..." button.
+void exportTransientCsv(ShellState& st) {
+  ShellState::TransientRunState& run = st.transientRun;
+  if (!run.result || !run.result->ok || run.timeS.empty()) return;  // UI gates this too
+  const cryo::plate::TransientResult& r = *run.result;
+  std::vector<cryostudio::ui::TransientCsvSeriesK> seriesK;
+  seriesK.reserve(run.series.size());
+  for (const cryostudio::ui::TjChartSeries& s : run.series)
+    seriesK.push_back({s.label, &s.valuesK});
+  const std::vector<cryostudio::ui::TransientCsvColumn> cols =
+      cryostudio::ui::transientCsvColumns(seriesK, &r);
+
+  // The stamp (E17 1C.2): identity from the build, engine_version from the transient's own
+  // provenance, input_hash and mesh "unavailable" (no canonical transient input yet), and
+  // inputs_current = NOT the [QW-3] stale expression of takeTransientLiveData, read from the
+  // same ShellState fields (a run the shell has a summary for, not running, with a snapshot).
+  cryostudio::ExportStamp exportStamp = cryostudio::buildIdentityStamp();
+  exportStamp.engineVersion = cryostudio::engineStamp(r);
+  bool stale = false;
+  if (!run.running && run.haveSubmittedSnapshot && (run.haveSummary || run.error.has_value())) {
+    const cryo::app::PlateTransientConfig current = cryostudio::ui::transientConfigFromDraft(
+        cryostudio::ui::normalizeSpecDraft(st.transient.spec));
+    stale = st.app.plateInputRevision != run.submittedPlateInputRevision ||
+            !cryostudio::ui::transientConfigsEquivalent(current, run.submittedConfig) ||
+            !cryostudio::ui::transientProfileStoresEquivalent(st.app.plate.transientProfiles,
+                                                              run.submittedProfiles);
+  }
+  exportStamp.inputsCurrent = !stale;
+  exportStamp.exportedUtc = utcNowText();
+  const std::string csv = cryostudio::ui::transientMarchCsv(
+      run.timeS, cols, cryostudio::stampLines(exportStamp, cryostudio::kTableTransientMarch));
+  saveExportFile(st, cryostudio::ui::ExportMenuItem::TransientMarch, csv);
+}
+
+/// A click on a File > Export item.
+void runExportItem(ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  switch (item) {
+    case Item::CycleStatePoints:
+    case Item::CycleSummary:
+      exportCycleTable(st, item);
+      break;
+    case Item::PlateSummary:
+    case Item::PlateChannelMarch:
+    case Item::PlateSources:
+      exportPlateTable(st, item);
+      break;
+    case Item::TemperatureField:
+      exportFieldVtk(st);
+      break;
+    case Item::TransientMarch:
+      exportTransientCsv(st);
+      break;
+  }
+}
+
 // E9/α transient controller seam (native-only) — WIRED at integration to Lane C's REAL
 // SolverThread mailboxes (submitTransient / requestTransientCancel / submitScrub) and Lane B's
 // authoritative generators + CSV compile.
@@ -1256,76 +1464,9 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
   // series (T_max + per-source T_j + Pool T_sat, in degrees C), the pool per-step state when
   // the march ran dynamic (SI), and the γ film fraction when enabled (its EXPERIMENTAL marker
   // rides the column header). %.17g round-trip precision and the E17 stamp block, built by the
-  // pure transientCsvColumns + transientMarchCsv (ctest-pinned).
-  controller.exportCsv = [&st]() {
-    ShellState::TransientRunState& run = st.transientRun;
-    if (!run.result || !run.result->ok || run.timeS.empty()) return;  // UI gates this too
-    const cryo::plate::TransientResult& r = *run.result;
-    std::vector<cryostudio::ui::TransientCsvSeriesK> seriesK;
-    seriesK.reserve(run.series.size());
-    for (const cryostudio::ui::TjChartSeries& s : run.series)
-      seriesK.push_back({s.label, &s.valuesK});
-    const std::vector<cryostudio::ui::TransientCsvColumn> cols =
-        cryostudio::ui::transientCsvColumns(seriesK, &r);
-
-    // The stamp (E17 1C.2): identity from the build, engine_version from the transient's own
-    // provenance, input_hash and mesh "unavailable" (no canonical transient input yet), and
-    // inputs_current = NOT the [QW-3] stale expression of takeTransientLiveData, read from the
-    // same ShellState fields (a run the shell has a summary for, not running, with a snapshot).
-    cryostudio::ExportStamp exportStamp = cryostudio::buildIdentityStamp();
-    exportStamp.engineVersion = cryostudio::engineStamp(r);
-    bool stale = false;
-    if (!run.running && run.haveSubmittedSnapshot && (run.haveSummary || run.error.has_value())) {
-      const cryo::app::PlateTransientConfig current = cryostudio::ui::transientConfigFromDraft(
-          cryostudio::ui::normalizeSpecDraft(st.transient.spec));
-      stale = st.app.plateInputRevision != run.submittedPlateInputRevision ||
-              !cryostudio::ui::transientConfigsEquivalent(current, run.submittedConfig) ||
-              !cryostudio::ui::transientProfileStoresEquivalent(st.app.plate.transientProfiles,
-                                                                run.submittedProfiles);
-    }
-    exportStamp.inputsCurrent = !stale;
-    {
-      const std::time_t utcNow = std::time(nullptr);
-      std::tm utc{};
-#ifdef _WIN32
-      gmtime_s(&utc, &utcNow);
-#else
-      gmtime_r(&utcNow, &utc);
-#endif
-      char utcText[24] = {0};
-      std::strftime(utcText, sizeof(utcText), "%Y-%m-%dT%H:%M:%SZ", &utc);
-      exportStamp.exportedUtc = utcText;
-    }
-    const std::string csv = cryostudio::ui::transientMarchCsv(
-        run.timeS, cols, cryostudio::stampLines(exportStamp, cryostudio::kTableTransientMarch));
-
-    std::time_t now = std::time(nullptr);
-    std::tm tmv{};
-#ifdef _WIN32
-    localtime_s(&tmv, &now);
-#else
-    if (const std::tm* p = std::localtime(&now)) tmv = *p;
-#endif
-    char stamp[16] = {0};
-    std::strftime(stamp, sizeof(stamp), "%Y-%m-%d", &tmv);
-    const std::string defaultName = std::string("transient-march-") + stamp + ".csv";
-    std::optional<std::string> path = cryostudio::saveFileDialog(
-        st.hwnd, defaultName,
-        {{"CSV (comma-separated)", "*.csv"}, {"All files (*.*)", "*.*"}}, "csv");
-    if (!path.has_value()) return;  // user cancelled
-    std::ofstream out(*path, std::ios::binary);
-    if (!out) {
-      showFileError(st, "CSV export: cannot create " + *path);
-      return;
-    }
-    out.write(csv.data(), static_cast<std::streamsize>(csv.size()));
-    out.close();
-    if (!out) {
-      showFileError(st, "CSV export: cannot write " + *path);
-      return;
-    }
-    st.chrome.loadError.clear();
-  };
+  // pure transientCsvColumns + transientMarchCsv (ctest-pinned). The handler is
+  // exportTransientCsv, which File > Export > Transient march (CSV) calls as well (E17 1C.5).
+  controller.exportCsv = [&st]() { exportTransientCsv(st); };
   return controller;
 }
 
@@ -2018,8 +2159,22 @@ void buildUi(ShellState& st) {
       if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, idle) && actions.onSaveDesignAs)
         actions.onSaveDesignAs();
       ImGui::Separator();
-      // Export slot: spec 1C (1C.5) fills this submenu, after Save As and before Exit.
-      if (ImGui::BeginMenu("Export", false)) ImGui::EndMenu();
+      // E17 1C.5: File > Export. The model decides the items, labels, enable rules and tooltips;
+      // a click runs its handler inline, as Save As does. Entries are computed only while the
+      // submenu is open. A disabled item's reason shows on hover (the flag lets a disabled item
+      // be hovered).
+      if (ImGui::BeginMenu("Export", idle)) {
+        for (const cryostudio::ui::ExportMenuEntry& entry :
+             cryostudio::ui::exportMenuEntries(st.app, exportTransientFacts(st))) {
+          if (entry.separatorBefore) ImGui::Separator();
+          if (ImGui::MenuItem(entry.label.c_str(), nullptr, false, entry.enabled))
+            runExportItem(st, entry.item);
+          if (!entry.enabled && !entry.tooltip.empty() &&
+              ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", entry.tooltip.c_str());
+        }
+        ImGui::EndMenu();
+      }
       ImGui::Separator();
       if (ImGui::MenuItem("Exit", nullptr, false, idle))
         requestDocumentAction(st, cryostudio::PendingAction::Close);

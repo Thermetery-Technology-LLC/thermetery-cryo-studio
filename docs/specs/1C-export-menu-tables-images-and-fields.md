@@ -12,7 +12,7 @@ Basis for the estimate: Six PRs over about 40 files; five are pure builders or C
 - CSV files use the screen units: °C, bar, kPa, g/s, kJ/kg, mm. They open by double-click in Excel when the Windows list separator is a comma; otherwise through Data > From Text/CSV.
 - The temperature field opens in ParaView coloured by T_C. Uniform results come with a solid mask; adaptive results come as the exact leaf cells.
 - The PNG shows legends, axes and labels as on screen, plus a footer naming the result it shows, the commit and the input hash.
-- Every file starts with a stamp. A result whose inputs were edited after the run says inputs_current: false.
+- Every CSV file starts with a stamp, and a result whose inputs were edited after the run says inputs_current: false. The VTK file has one title line instead: the release line, the input hash and the units, plus inputs_current=false for such a result ([F] ruling 33).
 - Headless --export-dir writes the same files through the same builders, so ctest pins the bytes.
 
 ## How it works today

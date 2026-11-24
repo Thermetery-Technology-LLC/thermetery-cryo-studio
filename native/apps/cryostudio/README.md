@@ -56,6 +56,20 @@ ignored). A selected entry whose file is gone is reported and dropped without th
 `--state-dir <dir>` to use a different folder. Window smoke tests using `--frames` access the list
 only when given `--state-dir`.
 
+**File ▸ Export** writes a result to a file, after Save As. Its items are *Cycle state points (CSV)*,
+*Cycle summary (CSV)*, *Plate summary (CSV)*, *Coolant channel march (CSV)*, *Per-source results
+(CSV)*, *Temperature field for ParaView (VTK)* and *Transient march (CSV)*. An item is enabled only
+when the result it exports exists and is ok; a greyed-out item shows its reason when hovered, and
+no item re-solves. A save dialog opens with a default name (the table name with dashes and the local
+date, for example `plate-summary-2026-11-24.csv`, `temperature-field-2026-11-24.vtk`); Cancel
+writes nothing. Every CSV file starts with the stamp block (app version, commit, engine version,
+`input_hash`, mesh, `exported_utc`) and says `inputs_current: false` when the inputs were edited
+after the run; such a result is still exported, never refused. The VTK file carries no stamp block:
+its title holds the release line, the `input_hash` and `units=m,C`, plus `inputs_current=false`
+for a result whose inputs changed. The files come from the same builders and writer as
+`--export-dir`, so a file exported from the menu equals the one the command line writes for the
+same result, apart from `exported_utc`.
+
 Window startup accepts at most one source: `--open <design.json>`, `--load-demo <id>`,
 `--demo-run <id>`, or `--plate-demo <design.json>`. `--demo-run` and `--plate-demo` also submit
 the corresponding solve after engine boot. `--mesh` is the transform-aware STL import modifier

@@ -60,6 +60,7 @@ add_executable(cryostudio
   save_roundtrip_cli.cpp
   win32_dialog.cpp
   ui/top_bar.cpp
+  ui/export_menu_model.cpp
   ui/status_bar.cpp
   ui/results_view.cpp
   ui/ph_diagram.cpp
@@ -754,12 +755,16 @@ if(CRYO_BUILD_TESTS)
   # (the panel's sensible-phase helper and bath title live in results_panel_model.cpp and
   # plate_panel_model.cpp; cryo_plate/cryo_coolant for their headers and symbols) plus the stamp
   # the builders write: export_stamp.cpp calls build_info(), whose two definitions are the source
-  # property above, so build_info.cpp is compiled here too.
+  # property above, so build_info.cpp is compiled here too. E17 1C.5 adds the File > Export
+  # view-model (ui/export_menu_model.cpp: items, enable rules, tooltips, default names and the
+  # cycle and plate stamps) and its checks, a block at the end of the test; the model reads an
+  # AppState (cryo_app) and the stamp sources above, and nothing from ImGui or the window.
   add_executable(cryostudio_export_tables_test
     tests/export_tables_test.cpp
     export_tables.cpp
     export_stamp.cpp
     build_info.cpp
+    ui/export_menu_model.cpp
     ui/platelab/results_panel_model.cpp
     ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_export_tables_test PRIVATE
@@ -771,7 +776,8 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::export_tables" PROPERTIES LABELS "cpu;app")
 
   # E17 1C.4 (test 7): the legacy-VTK field writer. Pure (result + stamp in, bytes out), so no
-  # solver and no CoolProp: it reads one stamp field and releaseLine(), hence export_stamp.cpp and
+  # solver and no CoolProp: it reads two stamp fields (inputHash, and since 1C.5 inputsCurrent, which
+  # adds a token to the title of a stale result) and releaseLine(), hence export_stamp.cpp and
   # build_info.cpp (the identity definitions) as in the export_stamp target. cryo_app brings
   # cryo/app/units.hpp (toC); cryo_plate the types and version headers.
   add_executable(cryostudio_export_field_vtk_test
