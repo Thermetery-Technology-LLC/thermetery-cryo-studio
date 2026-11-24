@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "export_stamp.hpp"
 #include "submission_fingerprint.hpp"
 
 namespace cryostudio {
@@ -80,6 +81,14 @@ std::optional<WindowPlateSubmission> WindowAsyncController::beginPlateRun(
   std::optional<cryo::app::PlateRunRequest> run = app.beginRunPlate();
   if (!run.has_value()) return std::nullopt;
   admitUserRun(run->token, RunLedgerKind::Plate, submissionFingerprint(*run));
+  // E18 2E.3: solve-for and coupled runs are not recorded (spec 2E "Out of scope"). A token whose
+  // ledger entry is gone (settled or superseded) can no longer be recorded, so it is pruned here.
+  std::erase_if(unrecordedPlateTokens_, [&](const cryo::app::EngineJobToken& t) {
+    return !runLedgerEntry(t).has_value();
+  });
+  if (run->input.solveFor.has_value() || run->coupledCycleSpec.has_value()) {
+    unrecordedPlateTokens_.push_back(run->token);
+  }
   // v0.5 (D-V5-2): carry the coupled routing decision through to the shell submit seam.
   return WindowPlateSubmission{std::move(run->input), run->token,
                                std::move(run->coupledCycleSpec), run->commandedChargeKg,
@@ -115,7 +124,8 @@ WindowAsyncEffects WindowAsyncController::advance(
         // E18 2E.5: a sweep point is released without failRunPlate.
         loseSweepPoint(app, *active, "plate solve completion missing ownership token", effects);
       } else {
-        app.failRunPlate(*active, "plate solve completion missing ownership token");
+        failPlateRecorded(app, *active, "plate solve completion missing ownership token",
+                          effects);
         settle(*active, nullptr);
       }
     }
@@ -160,10 +170,14 @@ WindowAsyncEffects WindowAsyncController::advance(
     } else if (done.result) {
       effects.plateResultAccepted =
           app.finishRunPlate(done.token, std::move(done.result));
+      // E18 2E.3: plate acceptance is finishRunPlate's bool.
+      if (effects.plateResultAccepted && app.plate.result) {
+        recordPlate(done.token, *app.plate.result, effects);
+      }
       settle(done.token, effects.plateResultAccepted ? std::shared_ptr<const void>(app.plate.result)
                                                      : nullptr);
     } else {
-      app.failRunPlate(done.token, "plate solve produced no result");
+      failPlateRecorded(app, done.token, "plate solve produced no result", effects);
       settle(done.token, nullptr);
     }
   }
@@ -222,7 +236,8 @@ WindowAsyncEffects WindowAsyncController::advance(
         loseSweepPoint(app, *active, "cycle solve completion missing ownership token", effects);
       } else {
         (void)cycleCompletion_.consume(*active);
-        app.failRunCycle(*active, "cycle solve completion missing ownership token");
+        failCycleRecorded(app, *active, "cycle solve completion missing ownership token",
+                          effects);
         settle(*active, nullptr);
       }
     }
@@ -249,15 +264,21 @@ WindowAsyncEffects WindowAsyncController::advance(
       const std::shared_ptr<const cryo::SystemResult> before = app.cycleResult;
       app.finishRunCycle(done.token, std::move(done.result), std::move(done.domes), stay);
       const bool published = app.cycleResult && app.cycleResult != before;
+      if (published) recordCycle(done.token, *app.cycleResult, effects);  // E18 2E.3
       settle(done.token, published ? std::shared_ptr<const void>(app.cycleResult) : nullptr);
     } else {
       (void)cycleCompletion_.consume(done.token);
-      app.failRunCycle(done.token, "cycle solve produced no result");
+      failCycleRecorded(app, done.token, "cycle solve produced no result", effects);
       settle(done.token, nullptr);
     }
   }
 
+  // E18 2E.3: the settled sweep points' records (their ledger entries are already released; each
+  // point kept its admission fingerprint).
+  recordSettledSweepPoints(effects);
+
   for (auto& [token, owner] : settled) {
+    std::erase(unrecordedPlateTokens_, token);
     if (owner) {
       bindPending(token, std::move(owner));
     } else {
@@ -368,7 +389,9 @@ WindowSweepBegin WindowAsyncController::beginSweep(cryo::app::AppState& app,
     return out;
   }
   sweep_ = std::move(runner);
+  sweepId_ = "sweep-" + std::to_string(++sweepsStarted_);
   admitNextSweepPoint(app, out.effects);
+  recordSettledSweepPoints(out.effects);  // points that settled without a run
   if (sweep_->state() == SweepState::Stopped) out.refusal = sweep_->stopReason();
   return out;
 }
@@ -504,6 +527,66 @@ void WindowAsyncController::retireSweepToken(const cryo::app::EngineJobToken& to
   retiredSweepTokens_.push_back(token);
   if (retiredSweepTokens_.size() > kRetiredSweepTokenCapacity) {
     retiredSweepTokens_.erase(retiredSweepTokens_.begin());
+  }
+}
+
+// --------------------------------------------------------------------------------------------
+// E18 2E.3 recording (spec 2E "Recording and UI")
+// --------------------------------------------------------------------------------------------
+
+void WindowAsyncController::recordPlate(const cryo::app::EngineJobToken& token,
+                                        const cryo::PlateSimResult& result,
+                                        WindowAsyncEffects& effects) const {
+  // The record is built from the token's ledger entry. A run with no Plate entry (a loop run, or
+  // the collision admitUserRun refuses to record) has no fingerprint to validate a row by.
+  const std::optional<RunLedgerEntry> entry = runLedgerEntry(token);
+  if (!entry.has_value() || entry->sweep || entry->kind != RunLedgerKind::Plate) return;
+  // A solve-for or coupled run: out of scope for the history (spec 2E), so no record.
+  if (std::find(unrecordedPlateTokens_.begin(), unrecordedPlateTokens_.end(), token) !=
+      unrecordedPlateTokens_.end()) {
+    return;
+  }
+  cryo::app::RunRecordMeta meta;
+  meta.inputFp = entry->fingerprint;
+  meta.engineStamp = engineStamp(result);
+  effects.recordedRuns.push_back(cryo::app::recordFromPlate(result, meta));
+}
+
+void WindowAsyncController::recordCycle(const cryo::app::EngineJobToken& token,
+                                        const cryo::SystemResult& result,
+                                        WindowAsyncEffects& effects) const {
+  const std::optional<RunLedgerEntry> entry = runLedgerEntry(token);
+  if (!entry.has_value() || entry->sweep || entry->kind != RunLedgerKind::Cycle) return;
+  cryo::app::RunRecordMeta meta;
+  meta.inputFp = entry->fingerprint;
+  meta.engineStamp = engineStamp(result);
+  effects.recordedRuns.push_back(cryo::app::recordFromCycle(result, meta));
+}
+
+void WindowAsyncController::failPlateRecorded(cryo::app::AppState& app,
+                                              const cryo::app::EngineJobToken& token,
+                                              const std::string& message,
+                                              WindowAsyncEffects& effects) {
+  const std::shared_ptr<const cryo::PlateSimResult> before = app.plate.result;
+  app.failRunPlate(token, message);
+  // failRunPlate reports nothing; a changed plate.result is the publication of the failure.
+  if (app.plate.result && app.plate.result != before) recordPlate(token, *app.plate.result, effects);
+}
+
+void WindowAsyncController::failCycleRecorded(cryo::app::AppState& app,
+                                              const cryo::app::EngineJobToken& token,
+                                              const std::string& message,
+                                              WindowAsyncEffects& effects) {
+  const std::shared_ptr<const cryo::SystemResult> before = app.cycleResult;
+  app.failRunCycle(token, message);
+  if (app.cycleResult && app.cycleResult != before) recordCycle(token, *app.cycleResult, effects);
+}
+
+void WindowAsyncController::recordSettledSweepPoints(WindowAsyncEffects& effects) const {
+  if (!sweep_.has_value()) return;
+  for (std::size_t i = 0; i < effects.sweepPointsSettled.size(); ++i) {
+    effects.recordedRuns.push_back(
+        sweepPointRecord(*sweep_, effects.sweepPointsSettled[i], {}, sweepId_));
   }
 }
 

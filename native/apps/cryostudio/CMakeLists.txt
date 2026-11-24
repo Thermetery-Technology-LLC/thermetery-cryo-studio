@@ -47,6 +47,7 @@ add_executable(cryostudio
   export_field_vtk.cpp
   submission_fingerprint.cpp
   run_fingerprint.cpp
+  run_history_session.cpp
   transient_cli.cpp
   transient_pool_context.cpp
   slhx_check_cli.cpp
@@ -708,6 +709,28 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_document_session_test)
   add_test(NAME "cryostudio::document_session" COMMAND cryostudio_document_session_test)
   set_tests_properties("cryostudio::document_session" PROPERTIES LABELS "cpu;app")
+
+  # E18 2E.3: the run history session and its 1A hook handlers (spec 2E test 7). The controller
+  # and what it compiles are here for the sweep that beforeDocumentReplace cancels.
+  add_executable(cryostudio_run_history_session_test
+    tests/run_history_session_test.cpp
+    run_history_session.cpp
+    document_session.cpp
+    window_async_controller.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_run_history_session_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_run_history_session_test PRIVATE cryo_app cryo_plate
+    nlohmann_json)
+  cryo_target_warnings(cryostudio_run_history_session_test)
+  cryo_fp_strict(cryostudio_run_history_session_test)
+  add_test(NAME "cryostudio::run_history_session" COMMAND cryostudio_run_history_session_test)
+  set_tests_properties("cryostudio::run_history_session" PROPERTIES LABELS "cpu;app")
 
   add_executable(cryostudio_window_staging_test
     tests/window_staging_test.cpp

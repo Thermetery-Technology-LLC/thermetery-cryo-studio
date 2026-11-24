@@ -118,6 +118,15 @@ struct WindowAsyncEffects {
   /// order. A sweep point's submission rides plateSubmission / cycleSubmission above, so the
   /// shell submits it through the existing seams.
   std::vector<std::size_t> sweepPointsSettled;
+  /// E18 2E.3 (spec 2E "Recording and UI"): one run-history record per run this call settled,
+  /// built from the run's ledger entry {kind, fingerprint}: inputFp is the entry's fingerprint and
+  /// engineStamp is 1C's engineStamp(result). Emitted for an accepted plate run (finishRunPlate's
+  /// bool), a published plate failure, cycle result or cycle failure (a change of the result
+  /// pointer), and every settled sweep point (sweepPointRecord, sweepId "sweep-<n>"). Not for an
+  /// obsolete or cancelled completion, a loop-of-plates run (D-E18-7), a solve-for or coupled
+  /// plate run (spec 2E "Out of scope"), or a run with no ledger entry of its kind. id, label, createdUtc and backend are left empty: the shell's
+  /// RunHistorySession::append fills them, then persists.
+  std::vector<cryo::app::RunRecord> recordedRuns;
 };
 
 /// E18 2E.5: what beginSweep returns. `refusal` is empty when the first point was admitted (or
@@ -245,6 +254,19 @@ class WindowAsyncController {
   void loseSweepPoint(cryo::app::AppState& app, const cryo::app::EngineJobToken& token,
                       const std::string& message, WindowAsyncEffects& effects);
   void retireSweepToken(const cryo::app::EngineJobToken& token);
+  // E18 2E.3 recording.
+  void recordPlate(const cryo::app::EngineJobToken& token, const cryo::PlateSimResult& result,
+                   WindowAsyncEffects& effects) const;
+  void recordCycle(const cryo::app::EngineJobToken& token, const cryo::SystemResult& result,
+                   WindowAsyncEffects& effects) const;
+  /// failRunPlate on `token`, and a record when it published (plate.result changed).
+  void failPlateRecorded(cryo::app::AppState& app, const cryo::app::EngineJobToken& token,
+                         const std::string& message, WindowAsyncEffects& effects);
+  /// failRunCycle on `token`, and a record when it published (cycleResult changed).
+  void failCycleRecorded(cryo::app::AppState& app, const cryo::app::EngineJobToken& token,
+                         const std::string& message, WindowAsyncEffects& effects);
+  /// One record per index in effects.sweepPointsSettled.
+  void recordSettledSweepPoints(WindowAsyncEffects& effects) const;
   /// Consumes `token` from the retired list; true when it was there.
   bool takeRetiredSweepToken(const cryo::app::EngineJobToken& token);
 
@@ -255,6 +277,15 @@ class WindowAsyncController {
   /// Tokens whose completion the running advance() call consumes (cleared when it returns).
   std::vector<cryo::app::EngineJobToken> consuming_;
   std::optional<SweepRunner> sweep_;
+  /// E18 2E.3: the sweepId of the current or last sweep's records ("sweep-<n>", n counting the
+  /// sweeps this controller started from 1). The history session makes it unique per session.
+  std::string sweepId_;
+  std::size_t sweepsStarted_{0};
+  /// E18 2E.3: plate tokens admitted as a solve-for run (input.solveFor) or a coupled run
+  /// (coupledCycleSpec present). Spec 2E puts recording them out of scope, so they emit no
+  /// record. Pruned at each beginPlateRun to tokens that still have a ledger entry, and a token
+  /// leaves when its completion settles.
+  std::vector<cryo::app::EngineJobToken> unrecordedPlateTokens_;
   /// Sweep tokens released before their completion arrived (cancel); their completion is
   /// discarded. Bounded: the oldest go first.
   static constexpr std::size_t kRetiredSweepTokenCapacity = 16;
