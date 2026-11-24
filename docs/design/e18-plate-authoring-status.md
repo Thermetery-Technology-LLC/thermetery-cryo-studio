@@ -44,7 +44,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.3 | β · Adaptive integration | [O] | MERGED (PR #97) | 2026-11-17: tests 4 (`plate::adaptive_plate`: straddling fin one THIN_FEATURE_LOST with a Warning diagnostic at x = 2 mm, in-leaf fin refuses E16_GEOMETRY_UNRESOLVED with its prefix kept and `0.4 mm` appended, 0.25 mm one UNRESOLVED) and 5 (`plate::adaptive_rebind`: rebound publish carries LOST once; `cryostudio::solver_thread`: Prepare report Completed with a Warning LOST diagnostic, worldLocation and RefineRegion, found by code; 8 mm box none) pass; negative controls fail them; no stored native golden or fixture changed; native gate 247 of 247; wincross PASSED. See the evidence log. |
 | 2C.3b | β · Adaptive two-cell rule counts cell widths along the probe ([F] ruling 21, amended) | [O] | MERGED (PR #102) | 2026-11-23 (Linux, `a03cc9c`): Adaptive unresolved when `S + \epsilon / h_{min} < 2`, `S = \sum_i \ell_i / h_i`; test 4(c) restored (one UNRESOLVED, `S = 1.6`); Uniform/Adaptive parity for 1.1-cell straddles and one- and two-cell aligned walls moved by whole leaves and off a non-zero origin; e16 pins the four pool presets silent (`S = 1.999999`, `t = 5.999997` mm) and 14900k warning once (`S = 1`); e16 output identical to the PR #102 head apart from thin warnings and time; native gate 249 of 249; wincross PASSED. Review fixes `266dd34`: the mixed-probe test again guards the second-pass LOST path (mutation-checked), the 14900k pin checks its text, aligned-wall Uniform parity at both origins; native gate 249 of 249, wincross PASSED. The 2026-11-21 leaf-count evidence is superseded. See the evidence log. |
 | 2C.4 | β · Headless fixture and e2e | [O] | MERGED (PR #108) | 2026-11-24 (Linux, `c5c9d4e`): `cryostudio::plate_e2e_thin` passes (both runs exit 0; one THIN_FEATURE_LOST at Warning naming the 0.4 mm wall at (10, 13.33, 5) mm, 1 mm voxels and 0.2 mm; no other thin code; 20 x 20 x 9 grid; the two dumps byte-identical); the STL is one watertight 36-triangle shell (every directed edge paired, `V - E + F = 2`, signed volume 1248 mm³); negative controls (0.2 mm voxel, design without the saved `-z` load face) fail it; native battery 250/250; wincross PASSED. See the evidence log. |
-| 2C.5 | β · Battery, timing, docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2C.5 | β · Battery, timing, docs | [O] | IN REVIEW | 2026-11-24 (Linux aarch64, `f8212a9`): native battery 255/255 with no test or expected file edited (test 6: `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass); no test asserts an exact warning list the thin codes break, and without the `compareWarningSets` filter exactly four fail; `cpu-evap.stl` at 1 mm: 62 groups, 3 real features and 59 sub-0.02 mm rim slivers, and both warnings name a sliver; cost crosses spec 2C's 5 percent line in repeated preparations (11.1 to 11.2 percent of the coupled searches, 6.8 to 8.2 percent of a 1 mm solve-for, 81 to 83 percent at 3 mm; Adaptive 0.08 percent), mitigation not built, for [F]; driver reads warnings with `string(JSON)` (ruling 25); PLAN-v2 amendment and release note; wincross PASSED. See the evidence log. |
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
 | 2D.1 | γ · Duct module | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.2 | γ · Momentum rewrite | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
@@ -1567,5 +1567,155 @@ step 1 on this design should show, by reading `AppState::importPlateMesh` (`lega
 review because the original geometry was not embedded." because the design names a mesh it does not
 embed (a notice only: the headless run is not blocked and nothing is pending review); the Adaptive
 half of the GUI script (step 5).
+
+The last commit on the branch is this docs-only evidence commit.
+
+### 2C.5 — 2026-11-24
+
+Branch `agent/e18/2c.5-battery-timing-docs` on this Linux aarch64 machine, based on
+`agent/e17-e18-integration` at `c2ed9e0`. Code and documents commit `f8212a9`. No pull request yet:
+the orchestrator opens it after review. Every timing below is from Linux aarch64 on a machine that
+other lanes were building and testing on at the same time (1-minute load average 10 to 31). Each is
+given as the minimum and the range of at least five runs.
+
+**Change-table rows that belong to this step:** `docs/PLAN-v2.md` and `docs/RELEASE-NOTES.md`; the
+tests that assert exact warning lists (none needed an edit, see below); and, carried by [F] rulings
+18, 22 and 25, `native/tests/fixtures/README.md`, `native/apps/cryostudio/plate_e2e_thin.cmake` and
+the doc comment in `native/tests/support/golden.hpp`. No engine code changed. The web app is not
+changed by spec 2C, and nothing under `src/`, `validation/`, `scripts/` or the package files
+changed, so the web gate was not run.
+
+**Battery.** `ninja -C native/build/dev-linux-gcc -j 8` then
+`ctest --test-dir native/build/dev-linux-gcc -j 8 --output-on-failure` on the integration tip before
+any edit: `100% tests passed, 0 tests failed out of 255`. No test asserts an exact warning list that
+the thin codes break. To find which tests see them, a temporary trace in `preparePlate` and
+`publishAdaptivePlate` (not committed; removed with `git checkout` before the code commit) ran over
+the whole battery. Uniform results carry THIN_FEATURE_* in `coupled_coupled_test` (LOST and
+UNRESOLVED at 3 mm, the `cpu-evap.stl` rig), `coupled_golden_test`, `coupled_parallel_test` and
+`plate_flooded_coolprop_test` (UNRESOLVED at 3 mm), `plate_solvefor_test`, `plate_transient_test`,
+`plate_tec_golden_test`, `cryostudio_design_presets_test` and `cryostudio_solver_thread_test`
+(UNRESOLVED at 2 mm, the sample plate's floor), `plate_component_body_test` and `plate_jet_seam_test`
+(UNRESOLVED at 1 mm), `cryostudio` (the `cpu-evap.stl` import and the thin fin) and this spec's own
+tests. Published Adaptive results carry them in `coupled_adaptive_station_test`,
+`coupled_adaptive_test`, `cryostudio_e16_defaults_test`, `plate_adaptive_channels_test`,
+`plate_adaptive_plate_test`, `plate_adaptive_pool_test` and `plate_adaptive_rebind_test`. All pass
+unedited: they assert by code, compare a run with a rerun, or compare with web goldens through the
+`compareWarningSets` filter. Negative control (temporary edit to `golden.cpp`, restored from a copy,
+`git diff` empty afterwards): with the filter line disabled the battery gives
+`98% tests passed, 5 tests failed out of 255`, namely `cpu::golden_support_test`,
+`plate::flooded_coolprop`, `plate::tec_golden_test`, `coupled::coupled_golden` and
+`plate::determinism_guard` (the last from the trace's `<chrono>` include, not the filter): the same
+four filter dependants as 2C.2's control. Acceptance test 6: `plate::system`,
+`plate::tec_golden_test`, `coupled::coupled_golden` and `app::voxel_advisor` pass with no expected
+file edited.
+
+**False alarms on `cpu-evap.stl`** (D-E18-4). The trace's group dump on
+`cryostudio --open validation/designs/cpu-evap-import.design.json --import-stl validation/meshes/cpu-evap.stl --accept-legacy-bindings --run-plate`
+(1 mm, body 0 hidden, 3,862 triangles, `\epsilon = 3.77 \times 10^{-8}` m) gives 62 groups:
+
+| Group | Thickness | Where (solved frame) | Verdict at 1 mm | Reading |
+| --- | --- | --- | --- | --- |
+| 58 gaps | 0.0184 to 0.0190 mm | around the 55 mm rim, z 0 to 7 mm, 2 or 4 triangles each | LOST | sliver, artifact |
+| 1 wall | 0.0136 mm | the same rim, 214 triangles | UNRESOLVED | sliver, artifact |
+| 1 gap | 1.19 mm | x -0.6 to 0.6, y 18 to 27.5, z 1.4 to 2.6 mm, 152 probes | LOST | real passage, filled solid |
+| 1 wall | 1.41 mm | z 0 to 1.5 mm, 31 triangles | UNRESOLVED | real floor |
+| 1 wall | 1.48 mm | z 69 to 79 mm, 136 triangles | UNRESOLVED | real wall |
+
+The two warnings the run publishes each name a sliver as the thinnest feature
+(`a 0.0184 mm gap at (-0.6133, 27.48, 5.372) mm`, recommendation 0.0092 mm, and
+`a 0.0136 mm wall at (-21.05, -17.66, 6) mm`, recommendation 0.0068 mm, both with the
+cell-cap sentence) and count the three real features among "58 other" and "2 other". So 59 of 62
+groups, and the leading feature of 2 of 2 messages, are sub-0.02 mm slivers; whether they are export
+artifacts or mating faces of the assembly is for the owner to confirm against the CAD model. At 2 mm
+and at 3 mm (plate-only scratch run, below) the same 59 slivers appear with 1 Unresolved 2.33 mm gap
+and Unresolved walls of 3 mm (49 at 2 mm, 48 at 3 mm) and 3.73 to 3.75 mm (4), real features under
+two cells at those sizes, beside the 1.41 and 1.48 mm walls. Adaptive
+refuses this mesh with `E16_GEOMETRY_INVALID` ("Surface triangles intersect beyond their permitted
+shared edge/vertex.") at a 0.5 to 4 mm policy, so there is no Adaptive count; the shipped presets'
+Adaptive counts are 2C.3b's (pools silent, `thermetery-2hp-404a-14900k` one UNRESOLVED).
+
+**Cost.** Instrumented build (the trace above plus a `CRYO_THIN_OFF` switch that skips the Uniform
+check), A/B runs alternating on and off with the order flipped each round, 7 rounds each unless
+noted (harness `abtime.py` in the session scratchpad). "Check" is the in-process time of measure,
+classify and message.
+
+| Workload | Check per run | Run with check | Run without | Check share (in-process) | A/B, minima |
+| --- | --- | --- | --- | --- | --- |
+| `cpu-evap.stl` 1 mm Uniform, `--plate-backend cpu`, whole process | 15.4 ms (to 28.1) | 0.311 s (to 0.445) | 0.287 s (to 0.370) | 4.54 to 8.75 % | 7.59 % |
+| the same, `--plate-backend gpu` | 15.2 ms (to 15.3) | 0.375 s (to 0.446) | 0.368 s (to 0.406) | 3.43 to 4.07 % | 1.94 % |
+| `cpu-evap.stl` Adaptive (refused) | 15.3 ms (to 27.9) | 0.102 s (to 0.130) | not separable | 14.96 to 21.85 % | – |
+| `coupled_coupled_test` (215 preparations, 65 on `cpu-evap.stl` at 3 mm) | 0.976 s (to 0.992) | 15.27 s (to 15.69) | 14.24 s (to 14.65) | 6.32 to 6.41 % | 6.78 % |
+| its 64 consecutive `cpu-evap.stl` preparations (5 runs, trace timestamps) | 0.952 s (to 0.959) | 8.49 s span (to 8.66) | – | 11.1 to 11.2 % | – |
+| plate-only solve-for on the rig, 3 mm (19 solves) | 0.290 s (to 0.423) | 0.350 s (to 0.511) | 0.051 s (to 0.106) | 81.15 to 83.11 % | 85.39 % |
+| the same at 1 mm | 0.308 s (to 0.518) | 4.28 s (to 6.33) | 3.97 s (to 6.85) | 6.85 to 8.18 % | 7.22 % |
+| `cryostudio_e16_defaults_test` (Adaptive presets, 5 runs) | 41.5 ms (to 60.5) | 53.28 s (to 74.37) | – | 0.076 to 0.081 % | – |
+
+The refused Adaptive run has no valid A/B because the switch did not cover the Adaptive
+measurement; its in-process figure stands. The solve-for rows come from a scratch program outside the
+repo (`sf_evap.cpp`: the coupled test's mesh derivation, the GPU die and two HBM sources,
+`allExceptBase`, manual coolant, `solveFor` on the GPU die at 85 °C) because a design file does not
+save `solveFor`. One measurement of `cpu-evap.stl` is 666,954 triangle tests and 4,802 probes. Two
+items carried to this timing: `thinRefusalSuffix` costs at most 37 µs per refusal (14 refusals across
+`-L 'plate|app'`, 140 probes at most), so its `O(G \cdot P \log P)` search does not matter at these
+sizes; and `plate_adaptive_plate_test` takes 2.88 to 2.95 s on the clean build ([F] ruling 22 noted
+about 1.3 s added by 2C.3b's preparations).
+
+**Spec 2C's risk threshold is crossed.** The risks table says: above 5 percent of run time, pass a
+cached measurement through a trailing `preparePlate` parameter, as for Adaptive. Every repeated
+preparation measures the same mesh again, so the coupled searches on `cpu-evap.stl` spend 11.1 to
+11.2 percent in the check and a 3 mm plate-only solve-for about 82 percent. The cache needs edits to
+`preparePlate` and to its callers in the solve-for and coupled orchestrators (`simulate.cpp`,
+`coupled.cpp`), which are outside 2C's change table and outside this step, whose task forbids engine
+changes. It is not built; this step stops on it and reports it to [F]. The single-run figures
+(3.4 to 8.8 percent) are within noise of the line on this loaded machine.
+
+**[F] rulings carried to 2C.5.**
+
+- Ruling 25, the driver's warning regex: fixed. `plate_e2e_thin.cmake` reads `result.warnings` with
+  `string(JSON ... LENGTH/GET)` and checks code, severity and message per entry. Controls with a
+  fake executable that copies a crafted dump (scratch `fake-*.sh`): a valid dump whose first warning
+  is `see note [1] first` failed the old driver (`expected exactly one THIN_FEATURE_LOST, got 0`) and
+  passes the new one; a dump with a bracket after the LOST entry and a critical warning after that
+  passed the old driver (`-- plate_e2e_thin: PASS`) and fails the new one
+  (`a critical warning would raise the red banner: FAKE_CRIT`). 2C.4's two real controls still fail
+  as before: the 0.2 mm design with `expected exactly one THIN_FEATURE_LOST, got 0`, the design
+  without `meshName` and `meshImport` on the location pattern.
+- Ruling 25, the fixtures README: the thin-fin section now says that opening the design in the
+  window and importing the STL shows "Legacy design restored. Component assignments require review
+  because the original geometry was not embedded.", that nothing is pending review, and that the
+  headless driver does not assert it (read from `AppState::importPlateMesh`, not run in the window).
+- Ruling 22: the Adaptive Lost text naming `h_{min}`, and the pool walls at `S = 1.999999` depending
+  on the tolerance term exactly as Uniform's tie at `t = 2h` does, are recorded in the PLAN-v2
+  amendment; the `plate_adaptive_plate_test` time is above. The merge note is the orchestrator's;
+  this entry is appended whole at the end of the file.
+- Ruling 18: the `golden.hpp` comment is done (comment only; an E18-F1 row records it in case the
+  banner's "[F]-AUTHORED SPEC" counts as [F]-owned). Not done, because each is engine code and this
+  step changes none: the redundant saturated cap clause, the cap clause checking only the total cap,
+  `mmText`'s `%g` exponent form and its Adaptive copies `thinMm` and `thinLocation`, the Adaptive
+  measurement taken before the early refusals and the first cancel check (on `cpu-evap.stl` a refused
+  Adaptive run spends 15 to 22 percent of its time on it), and the refusal suffix added when the
+  refusal names a source body or the IHS slab. They stay open for [F].
+
+**Documents.** `docs/PLAN-v2.md`: "Amendment 2026-11-24 — E18 2C: the thin-feature warning", appended
+at the end, citing D-E18-4, D-E18-2 and D-E18-10, with the codes, the rule `t + \epsilon < 2h`, the
+Adaptive sum `S + \epsilon / h_{min} < 2` and Lost text, "Recorded, accepted:" for the
+`compareWarningSets` filter, and the count and cost above. `docs/RELEASE-NOTES.md`: one entry at the
+top of "Unreleased", newest first as the file asks. No web change.
+
+**Gates on `f8212a9`.**
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native`: `native build OK`,
+  `100% tests passed, 0 tests failed out of 255`, `Total Test time (real) =  55.92 sec`,
+  `native ctest gate PASSED` (log `native-ctest-20261124-022705.log`; it shows `plate::system`,
+  `coupled::coupled_golden`, `plate::tec_golden_test`, `app::voxel_advisor`,
+  `cpu::golden_support_test`, `plate::thin_features`, `plate::adaptive_plate`,
+  `cryostudio::plate_e2e_import` and `cryostudio::plate_e2e_thin` `Passed`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4`:
+  `wincross compile check PASSED` (log `wincross-20261124-022809.log`).
+- Web gate: not run (no change under `src/`, `validation/`, `scripts/` or the package files).
+
+Not verified here: the Windows timing (the owner's machine; x87 and MinGW may differ); the
+Windows battery for this head; whether the 59 slivers are export artifacts or assembly mating faces
+(needs the CAD model); acceptance test 10, the GUI script, including the Legacy notice in the window.
 
 The last commit on the branch is this docs-only evidence commit.
