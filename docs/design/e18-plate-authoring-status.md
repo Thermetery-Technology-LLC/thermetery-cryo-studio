@@ -54,7 +54,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2D.6 | γ · Re-pins and qualification | [O] | NOT STARTED | — |
 | 2D.7 | γ · UI, release notes, docs, review | [O] | NOT STARTED | — |
 | 2A.1 | δ · Generator core | [O] | IN REVIEW | 2026-11-24 (Linux, `f7e0fdf`, then `6b883e9` for E18 [F] ruling 27, then `3a8dc61` for the re-review, then `accb9a8` for the round-2 review): `cold_plate_generator.{hpp,cpp}` with `ColdPlateSpec`, the float breakpoint-grid emitter, role-derived bands bounded to the mouth section and padded by `kPortBandPad` (1 µm), named validation errors printed in fixed notation, each breaking value and its limit at a shared figure count so the value reads on the failing side and the printed limit passes, a length within 1 pm of zero as 0, and the JSON block; `plate::cold_plate_generator` passes tests 1 (unedited: Adaptive parallel N = 1 to 3 and three larger plates qualify with one channel per bore, the 3-pass serpentine refuses `UnsupportedTopology`), 2 (Uniform 8 and 1 components, all fed, no leak or unmatched, also on eight plates off the cell lattice that the old bands failed in seven of; mouths in their bands after 100 x 70 mm) and 3 (geometry, byte-equal regeneration, mesh hash pins unmoved, 14 named errors, 11 message-format, 6 derived-limit, 2 zero-floor and 3 channel-width cases, JSON); negative controls fail it; native battery 256/256; wincross PASSED. Three per-environment hash pins for Windows. See the evidence log. |
-| 2A.2 | δ · File block and lowering | [O] | NOT STARTED | — |
+| 2A.2 | δ · File block and lowering | [O] | IN REVIEW | 2026-11-24 (Linux, `4456e0c`): `plate.generator` (`ColdPlateGeneratorBlock`: a version-1 spec or the verbatim text) written after `meshImport` and before `geometry`, patched in place with unknown keys kept, reset and adopted by `loadDesign`, copied by `copyPlateAuthoring`; a block with no embedded geometry regenerates the plate in `loadDesign` and `lowerDesign`, embedded geometry wins with a Regenerate notice, an unreadable block is kept verbatim and lowering refuses it without geometry; tests 5 (`app::document_revision`: two family rows plus the commit, undo, block-only and Parallel-firstPass cases) and 6 (`app::geometry_document`: key order, byte-equal app and lowering meshes, version-99 subtree byte-equal, both patterns) pass, and negative controls fail them; absent block: 29 committed designs save byte-identical and 27 solve to byte-identical dumps against the 2A.1 binary; native battery 256/256; wincross PASSED. See the evidence log. |
 | 2A.3 | δ · Create, apply and carry | [O] | NOT STARTED | — |
 | 2A.4 | δ · Native UI | [O] | NOT STARTED | — |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
@@ -2119,3 +2119,151 @@ here before any code edit):
 Every other row is 2A.3 (`loadmap.{hpp,cpp}`, `cold_plate_state_test.cpp`), 2A.4 (the platelab UI
 files, `window_app.cpp`, `plate_panel_model_test.cpp`), 2A.5 (the `src/` files, on hold) or 2A.6
 (the fixture, `plate_e2e_generator.cmake`, `apps/cryostudio/CMakeLists.txt`, the docs).
+
+**Built** (code commit `4456e0c`).
+
+- `app_state.hpp` ([F]-owned; row added to the kickoff's E18-F1 table): `ColdPlateGeneratorBlock`
+  {`std::optional<cryo::plate::ColdPlateSpec> spec`, `std::string verbatim`}, and
+  `PlateLabState::generator` (after `meshImport`) and `PlateLabState::generatorNotice` (runtime
+  only). `verbatim` is set only when `spec` is not.
+- Writer (`plateSectionToOjson`): `generator` after `meshImport` and before `geometry`, present IFF
+  set, from `writeColdPlateSpec(spec)` or from the verbatim text. Absent ⇒ no key.
+- Patch (`plate_document_patch.cpp`): `patch.object(desired, "generator", patchGenerator)` between
+  `meshImport` and `geometry`. A version-1 desired block owns the keys `writeColdPlateSpec` emits,
+  in its order, so an unknown key in the document's block survives an edit in place; `firstPass`
+  is owned only by a serpentine block. Any other desired block replaces the document's whole, and
+  only when it differs.
+- `copyPlateAuthoring` copies `generator`; `generatorNotice` is not copied (spec: UI state). The
+  plate slice, `plateDocumentKey` and `plateAuthoringKey` therefore carry the written block, so
+  dirty, key and undo compare written blocks, not `ColdPlateSpec` values (E18 [F] ruling 27's
+  carried note).
+- `loadDesign`: resets `generator` and `generatorNotice` beside `jet` and `loop`, then adopts the
+  block through `parseColdPlateSpec`. With embedded geometry the embedded plate is used; a notice is
+  set when the block is unreadable, when its spec does not generate, or when the generated
+  positions differ from the embedded ones (or the embedded geometry is an import): "The embedded
+  plate differs from its cold plate parameters. The embedded plate is used; Regenerate rebuilds it
+  from the parameters." Without embedded geometry the plate is regenerated (direct geometry:
+  `rawImport` null, the file's `meshName`, a saved component tag becomes the
+  `direct-mesh-component` review the embedded direct path already uses). When it cannot be
+  regenerated the plate has no mesh and the notice says why. `newDesign` clears the notice.
+- `lowerDesign`: after the sample-sentinel branch, a design with a `generator` block and no
+  embedded geometry regenerates the mesh; a block this build cannot read ("Design plate.generator
+  is version 99, which this build cannot read (it reads version 1), and the design embeds no plate
+  geometry to solve instead.") or a spec that fails validation ("Design plate.generator cannot be
+  generated: <validation message> The design embeds no plate geometry to solve instead.") refuses.
+  Like the sample sentinel, the block wins over a `--mesh` override.
+
+**Decisions the spec left open, made here and open to review:**
+
+1. The regeneration rule. Spec 2A says "With no geometry it regenerates. Embedded geometry wins",
+   and for lowering "Regenerate when geometry is absent and a supported block exists; refuse on an
+   unsupported one". Read here as: the block is consulted only when `plate.geometry` is absent; a
+   present but malformed `geometry` is the existing refusal, not a fallback. A version-1 block whose
+   spec fails validation is treated like an unsupported one (lowering refuses; the app has no
+   plate), because the spec's "an invalid spec never replaces the plate" leaves nothing else to
+   solve.
+2. A generator design with no embedded geometry never keeps the session's previous mesh, even when
+   the block cannot be regenerated. Today a legacy design without geometry keeps the session mesh
+   and shows a re-import hint; for a generator design that would solve another plate, which is the
+   failure spec 2A's web section is written to prevent. Designs without the block are unchanged.
+3. Notice texts. The spec names a "Regenerate notice" without wording; the texts above are this
+   step's. An unreadable block with embedded geometry reuses `parseColdPlateSpec`'s own error.
+4. `firstPass` in a Parallel block (hand-authored, or left by a pattern change) is kept on save:
+   the writer never emits it for Parallel and the parser ignores it there, so dropping it would
+   change the bytes of an unedited save. It is not in the key either way.
+
+**Deviations from the spec:**
+
+- `native/libs/app/CMakeLists.txt` links `cryo_plate_headers` PUBLIC on `cryo_app` (and on
+  `cryo_app_headers`). The file's comment said `cryo_app`'s public headers expose no `cryo_plate`
+  type; spec 2A's data model puts a `ColdPlateSpec` in `app_state.hpp`, so the plate include path
+  must reach every consumer of `app_state.hpp`. Headers only: the `cryo_plate` library link stays
+  PRIVATE. The comment is updated. The file is in spec 2A's change table (its test foreach row is
+  2A.3's).
+- The patch uses `patch.object(desired, "generator", patchGenerator)` where the change table says
+  `patch.member(desired, "generator")`. `member` replaces the block whole, which drops unknown keys
+  inside a version-1 block on any edit; the brief asks that unknown keys be kept. The position and
+  the erase-on-absence are the same. Negative control below.
+- Acceptance test 5 calls `applyColdPlateGenerator`, which is 2A.3's. The row here applies the
+  change the way the spec's control flow says `applyColdPlateGenerator` will (`setPlateMesh` with
+  the regenerated mesh, then the block, inside one plate transaction); 2A.3 can switch the row to
+  the mutator. Test 6's fixture is seeded the same way, standing in for `createColdPlate`. The
+  spec's "plateAuthoringKey changes" is checked through `documentKey()` (its plate part is
+  `plateDocumentKey`, which `plateAuthoringKey` extends with two runtime fields and is file-local)
+  and through `commitPlateEdit` returning true, which happens only when `samePlateAuthoring` is
+  false.
+- `generatorNotice` is added in this step (the spec's header row lists it with the 2A.3 mutators),
+  because `loadDesign`'s mismatch notice is this step's.
+
+**Tests.**
+
+- Acceptance test 5, `app::document_revision`: two rows in 1A's mutation-family table
+  ("plate.generator block", "plate.generator block kept verbatim"), each holding
+  `documentDirty() == (serializeDesign() != baseline bytes)` with the bytes changed; and
+  `testGeneratorRow`: from a clean saved default parallel plate, one changed field (cover 3 → 4 mm)
+  commits one step, changes the document key, reads dirty with changed bytes; undo restores the
+  block and both the key and the bytes are clean. A change to the block alone (`portDiameter`, same
+  mesh) is a step and dirty, and undoes to clean. `firstPass = YMax` on the Parallel plate is no
+  step and leaves the document clean (ruling 27's carried note).
+- Acceptance test 6, `app::geometry_document`, for both default patterns: plate keys in the order
+  `meshName`, `meshImport`, `generator`, `geometry`, `channels`; the saved block equals
+  `writeColdPlateSpec(spec)`; reopen restores the spec with no notice, the mesh byte-equal
+  (`memcmp`) and save, reopen, save byte-stable; with `plate.geometry` erased, the app (replacing a
+  different session mesh) and `lowerDesign` both give the saved positions byte for byte, and the
+  resave embeds the plate again; version 99 with an unknown nested key opens with no spec, the text
+  verbatim and a notice, keeps the embedded mesh, and its subtree is byte-equal after a save, after
+  a save with another edit and through save and reopen; version 99 without geometry has no plate,
+  is still written verbatim, and lowering refuses naming "version 99"; an unknown key in a
+  version-1 block survives an edit in place at its position; a mismatched cover keeps the embedded
+  mesh with the Regenerate notice; `finThickness` 0 without geometry has no plate and lowering
+  refuses "cannot be generated"; a design without the block clears it and saves without it. Plus a
+  Parallel block carrying `firstPass` keeps it, byte-stable.
+- Negative controls, each built and run against the two tests and restored before the commit
+  (sources compared with `cmp` afterwards): `generator` out of `copyPlateAuthoring` (8 failures in
+  `document_revision`, including "undo restores the block through copyPlateAuthoring"); the patch
+  line removed (key order, block content, reopen and regeneration failures); `patch.member` in
+  place of `patchGenerator` ("the unknown key survives an edit in place" for both patterns and
+  "parallel firstPass: an unedited save keeps it"); `firstPass` always owned (the Parallel
+  firstPass case); `loadDesign` without regeneration (8 failures); `lowerDesign` without the
+  branch (6 failures, the regeneration one printing the old "Design references imported mesh"
+  refusal).
+
+**Absent block ⇒ byte-identical, on the committed fixtures.** The `cryostudio` binary built from
+`66c6071` (2A.1's tip, kept in the scratchpad) against the one built from `4456e0c`, over every
+tracked `*.json` file (235). No tracked design has a `plate.generator` key (Python check: 0).
+- `cryostudio --save-roundtrip <file> <out>` (document-preserving save and fresh-build save): 29
+  files load as designs; for all 29 both outputs are byte-identical between the two binaries
+  (`cmp`) and the exit codes match.
+- `cryostudio --open <file> --plate-use-sample --run-plate --dump-plate-json <out>` on the same 29:
+  27 solve on both binaries with byte-identical canonical dumps; 2
+  (`plate-e14-component-authoring`, `plate-e14-component-no-plate`) refuse on both with "Geometry
+  revision needs review" and the same exit code. Without `--plate-use-sample` all 29 stop before
+  the solve on both binaries (no mesh: the fixtures name STLs), which is why the sample was used.
+- The native battery's byte-gated goldens and e2e dumps pass unedited (below).
+
+**Commands and the output relied on.**
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`
+  (CMake file changed) and `ninja -C native/build/dev-linux-gcc -j 8`: no warning under
+  `-Wall -Wextra -Werror`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::(geometry_document|document_revision)' --output-on-failure`:
+  `app::geometry_document ... Passed`, `app::document_revision ... Passed`,
+  `100% tests passed, 0 tests failed out of 2`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native` on `4456e0c`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  56.86 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-061514.log`, with `app::geometry_document ... Passed 0.07 sec`,
+  `app::document_revision ... Passed 0.01 sec`, `plate::cold_plate_generator ... Passed 0.90 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` on `4456e0c`:
+  `wincross compile check PASSED` (log `wincross-20261124-061618.log`).
+
+Left for 2A.3, as spec 2A splits it: `setPlateMesh` and `importPlateMesh` do not clear `generator`
+yet, so until 2A.3 a "Use sample plate" or an STL import after opening a generator design keeps the
+block, and the next open shows the mismatch notice. The four mutators, the carry and the
+generalised void invariant are 2A.3's; the card and its read-only state are 2A.4's. Not run: the
+web gate (nothing under `src/`, `validation/`, `scripts/` or the package files changed). Not
+verified here: the battery on the owner's Windows build. The mismatch check compares float
+positions read back from the file with freshly generated ones, which is exact here; the Windows run
+confirms it there.
+
+The last commit on the branch is this docs-only evidence commit.
