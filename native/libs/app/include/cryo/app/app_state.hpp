@@ -58,6 +58,7 @@
 #include "cryo/app/plate_loop_config.hpp"  // E13/P2: persisted plate.loop block + lowering helpers
 #include "cryo/app/plate_transient_config.hpp"  // E9/α: persisted transient config (app-level mirror)
 #include "cryo/app/workshop_state.hpp"  // N8: WorkshopState member + section types
+#include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.2: ColdPlateSpec (the plate.generator block)
 #include "cryo/props.hpp"  // SaturationDome, FluidInfo (types only — no CoolProp linkage)
 #include "cryo/types.hpp"
 
@@ -356,6 +357,17 @@ struct PlateResultPresentationProvenance {
   std::optional<double> jetOverride;
 };
 
+/// E18 / spec 2A (step 2A.2): the persisted `plate.generator` block, the parametric cold plate the
+/// plate mesh was generated from. `spec` is set when the block reads as version 1
+/// (cryo::plate::parseColdPlateSpec); otherwise `verbatim` holds the block's text, which the
+/// writer emits unchanged and which nothing edits (the card is read-only). Compare blocks for
+/// dirty, key and undo purposes through their written JSON (plateSectionToOjson), never through
+/// ColdPlateSpec values: a Parallel spec does not keep firstPass through write and parse.
+struct ColdPlateGeneratorBlock {
+  std::optional<cryo::plate::ColdPlateSpec> spec;
+  std::string verbatim;
+};
+
 struct PlateLabState {
   /// Derived solve geometry; native projects embed the raw import or direct mesh on save.
   std::shared_ptr<const TriangleMesh> mesh;
@@ -434,6 +446,17 @@ struct PlateLabState {
   std::vector<PlateResultPresentationProvenance> loopStationProvenance;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
+  /// E18 / spec 2A: the PERSISTED `plate.generator` block, written after `meshImport` and before
+  /// `geometry`, present IFF set (absent ⇒ no key ⇒ byte-identical). Load-authoritative (a design
+  /// without the block CLEARS it). On open a supported block with no embedded geometry
+  /// regenerates the mesh; embedded geometry wins over the parameters. Part of the plate
+  /// authoring registry (copyPlateAuthoring + plateSectionToOjson), so the document key and undo
+  /// see it.
+  std::optional<ColdPlateGeneratorBlock> generator;
+  /// E18 / spec 2A: runtime notice about the generator block (an embedded plate that differs
+  /// from its parameters, an unsupported version, parameters that cannot be generated). UI
+  /// state: never serialized and not copied by copyPlateAuthoring.
+  std::optional<std::string> generatorNotice;
   /// Import pipeline: the post-unit-scale raw mesh is embedded in native projects. This is the
   /// PRE-transform import the derivation re-runs from when meshImport changes, and the
   /// derived per-body split (ALL bodies, final translation applied — hidden ones included so

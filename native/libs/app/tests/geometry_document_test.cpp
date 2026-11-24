@@ -1,8 +1,12 @@
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <memory>
+#include <string>
+#include <vector>
 #include <nlohmann/json.hpp>
 #include "cryo/app/app_state.hpp"
+#include "cryo/plate/cold_plate_generator.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "design_file.hpp"
 #include "golden.hpp"
@@ -29,7 +33,174 @@ TriangleMesh reorder(TriangleMesh mesh) {
   std::rotate(mesh.positions.begin(), mesh.positions.begin() + 9, mesh.positions.end());
   return mesh;
 }
+// ---- E18 2A.2 (spec 2A acceptance test 6): the plate.generator block ----------------------------
+
+using ojson = nlohmann::ordered_json;
+
+bool sameBytes(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+long keyIndex(const ojson& object, const char* key) {
+  long index = 0;
+  for (auto it = object.begin(); it != object.end(); ++it, ++index)
+    if (it.key() == key) return index;
+  return -1;
+}
+
+std::vector<float> lowered(const std::string& text, std::string* error = nullptr) {
+  DesignFile file;
+  if (!file.open(text).ok) return {};
+  const auto lower = cryo::plate::lowerDesign(file);
+  if (error) *error = lower.error;
+  return lower.ok ? lower.input.mesh.positions : std::vector<float>{};
+}
+
+// A generated plate as spec 2A's createColdPlate (step 2A.3) leaves it: the generated mesh
+// through setPlateMesh, then the block and the derived port bands.
+void seedGenerated(AppState& s, const cryo::plate::ColdPlateSpec& spec) {
+  const auto generated = cryo::plate::generateColdPlate(spec);
+  check(generated.ok(), "generator: the seeded spec generates");
+  s.setPlateMesh(std::shared_ptr<const TriangleMesh>(new TriangleMesh(generated.mesh)), "Cold plate");
+  s.plate.generator = ColdPlateGeneratorBlock{spec, {}};
+  s.plate.channels.inlet = PortRegion{generated.inlet};
+  s.plate.channels.outlet = PortRegion{generated.outlet};
+}
+
+void generatorCases(cryo::plate::ColdPlatePattern pattern, const std::string& name) {
+  const auto spec = cryo::plate::defaultColdPlateSpec(pattern);
+  AppState source;
+  seedGenerated(source, spec);
+  const std::vector<float> savedPositions = source.plate.mesh->positions;
+  const std::string saved = source.serializeDesign();
+  const ojson savedDocument = ojson::parse(saved);
+  const ojson& plateSection = savedDocument["plate"];
+  const long meshName = keyIndex(plateSection, "meshName"), meshImport = keyIndex(plateSection, "meshImport"),
+             generator = keyIndex(plateSection, "generator"), geometry = keyIndex(plateSection, "geometry"),
+             channels = keyIndex(plateSection, "channels");
+  check(meshName >= 0 && meshName < meshImport && meshImport < generator && generator < geometry && geometry < channels,
+        name + ": plate keys in the order meshName, meshImport, generator, geometry, channels");
+  check(plateSection["generator"] == ojson(cryo::plate::writeColdPlateSpec(spec)),
+        name + ": the saved block is writeColdPlateSpec(spec)");
+
+  // Save and reopen: the parameters come back, the embedded plate is used and matches them.
+  AppState reopened;
+  check(reopened.loadDesign(saved).ok && reopened.plate.generator && reopened.plate.generator->spec == spec &&
+        reopened.plate.generator->verbatim.empty() && !reopened.plate.generatorNotice,
+        name + ": reopening restores the parameters with no notice");
+  check(reopened.plate.mesh && sameBytes(reopened.plate.mesh->positions, savedPositions),
+        name + ": the reopened mesh is byte-equal to the saved one");
+  check(reopened.serializeDesign() == saved && !reopened.documentDirty(), name + ": save, reopen, save is byte stable");
+  check(sameBytes(lowered(saved), savedPositions), name + ": lowering the saved design gives the saved mesh");
+
+  // Erase plate.geometry (a web save drops it): the app and lowering both regenerate it.
+  ojson bare = savedDocument;
+  bare["plate"].erase("geometry");
+  const std::string bareText = bare.dump();
+  AppState regenerated;
+  regenerated.setPlateMesh(std::shared_ptr<const TriangleMesh>(new TriangleMesh(tetra(0))), "session.stl");
+  check(regenerated.loadDesign(bareText).ok, name + ": a block without geometry opens");
+  check(regenerated.plate.mesh && !regenerated.plate.rawImport && sameBytes(regenerated.plate.mesh->positions, savedPositions),
+        name + ": the app regenerates the saved mesh byte for byte, replacing the session's own mesh");
+  check(regenerated.plate.meshName == std::optional<std::string>("Cold plate") && !regenerated.plate.expectedMeshName &&
+        !regenerated.plate.generatorNotice && regenerated.plate.meshTriangles == source.plate.meshTriangles &&
+        regenerated.plate.meshBounds == source.plate.meshBounds,
+        name + ": the regenerated plate keeps its name and raises no notice");
+  std::string error;
+  check(sameBytes(lowered(bareText, &error), savedPositions), name + ": lowerDesign regenerates the saved mesh byte for byte " + error);
+  const ojson resaved = ojson::parse(regenerated.serializeDesign());
+  check(resaved["plate"].contains("geometry") && resaved["plate"]["generator"] == plateSection["generator"],
+        name + ": saving the regenerated design embeds the plate again beside its block");
+
+  // A block another build wrote (version 99, with a key this build does not know) is kept
+  // verbatim and never rewritten; the embedded plate is used.
+  ojson future = savedDocument;
+  future["plate"]["generator"]["version"] = 99;
+  future["plate"]["generator"]["futureKey"] = {{"nested", ojson::array({1, 2.5, "x"})}};
+  const std::string futureBlock = future["plate"]["generator"].dump();
+  AppState newer;
+  check(newer.loadDesign(future.dump()).ok && newer.plate.generator && !newer.plate.generator->spec &&
+        newer.plate.generator->verbatim == futureBlock && newer.plate.generatorNotice.has_value(),
+        name + ": version 99 opens with no spec, its text verbatim and a notice");
+  check(newer.plate.mesh && sameBytes(newer.plate.mesh->positions, savedPositions), name + ": version 99 keeps the embedded mesh");
+  const std::string newerSaved = newer.serializeDesign();
+  check(ojson::parse(newerSaved)["plate"]["generator"].dump() == futureBlock, name + ": the version-99 subtree is byte-equal after save");
+  newer.plate.hCoolant = 4321;
+  check(ojson::parse(newer.serializeDesign())["plate"]["generator"].dump() == futureBlock,
+        name + ": the version-99 subtree is byte-equal after a save with another edit");
+  AppState newerReopened;
+  check(newerReopened.loadDesign(newerSaved).ok && newerReopened.serializeDesign() == newerSaved,
+        name + ": a version-99 design is byte stable through save and reopen");
+  ojson futureBare = future;
+  futureBare["plate"].erase("geometry");
+  AppState newerBare;
+  newerBare.setPlateMesh(std::shared_ptr<const TriangleMesh>(new TriangleMesh(tetra(0))), "session.stl");
+  check(newerBare.loadDesign(futureBare.dump()).ok && !newerBare.plate.mesh && newerBare.plate.generatorNotice &&
+        newerBare.plate.generator && newerBare.plate.generator->verbatim == futureBlock,
+        name + ": version 99 without geometry opens with no plate (never the session's mesh) and a notice");
+  check(ojson::parse(newerBare.serializeDesign())["plate"]["generator"].dump() == futureBlock,
+        name + ": version 99 without geometry is still written back verbatim");
+  check(lowered(futureBare.dump(), &error).empty() && error.find("version 99") != std::string::npos,
+        name + ": lowering refuses version 99 without geometry, naming the version");
+
+  // A version-1 block keeps a key it does not model through an edit to a modeled field.
+  ojson extended = savedDocument;
+  extended["plate"]["generator"]["futureKey"] = "kept";
+  AppState extendedState;
+  check(extendedState.loadDesign(extended.dump()).ok && extendedState.plate.generator->spec == spec,
+        name + ": a version-1 block with an unknown key reads");
+  extendedState.plate.generator->spec->portDiameter = 6e-3;
+  const ojson extendedSaved = ojson::parse(extendedState.serializeDesign());
+  check(extendedSaved["plate"]["generator"]["futureKey"] == "kept" && extendedSaved["plate"]["generator"]["portDiameter"] == 6e-3 &&
+        keyIndex(extendedSaved["plate"]["generator"], "futureKey") == keyIndex(extended["plate"]["generator"], "futureKey"),
+        name + ": the unknown key survives an edit in place");
+
+  // Embedded geometry wins over parameters that no longer match it, with a Regenerate notice.
+  ojson mismatch = savedDocument;
+  mismatch["plate"]["generator"]["coverThickness"] = 4e-3;
+  AppState mismatched;
+  check(mismatched.loadDesign(mismatch.dump()).ok && sameBytes(mismatched.plate.mesh->positions, savedPositions) &&
+        mismatched.plate.generator->spec->coverThickness == 4e-3 && mismatched.plate.generatorNotice &&
+        mismatched.plate.generatorNotice->find("Regenerate") != std::string::npos,
+        name + ": a mismatched embedded plate is used and the notice offers Regenerate");
+
+  // Parameters that cannot be generated, with no geometry: no plate, a notice, a lowering refusal.
+  ojson invalid = bare;
+  invalid["plate"]["generator"]["finThickness"] = 0;
+  AppState invalidState;
+  invalidState.setPlateMesh(std::shared_ptr<const TriangleMesh>(new TriangleMesh(tetra(0))), "session.stl");
+  check(invalidState.loadDesign(invalid.dump()).ok && !invalidState.plate.mesh && invalidState.plate.generator->spec &&
+        invalidState.plate.generatorNotice, name + ": invalid parameters without geometry open with no plate and a notice");
+  check(lowered(invalid.dump(), &error).empty() && error.find("cannot be generated") != std::string::npos,
+        name + ": lowering refuses invalid parameters without geometry");
+
+  // A design without the block clears the session's generator (load-authoritative).
+  ojson legacy = savedDocument;
+  legacy["plate"].erase("generator");
+  check(reopened.loadDesign(legacy.dump()).ok && !reopened.plate.generator && !reopened.plate.generatorNotice &&
+        reopened.serializeDesign().find("\"generator\"") == std::string::npos,
+        name + ": a design without the block clears it and saves without it");
+}
+
+void generatorParallelFirstPass() {
+  // A Parallel block that carries firstPass (hand-authored) keeps it: the writer never emits it
+  // for Parallel and the parser ignores it there, so an unedited save must not drop it.
+  AppState source;
+  seedGenerated(source, cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Parallel));
+  ojson document = ojson::parse(source.serializeDesign());
+  document["plate"]["generator"]["firstPass"] = "yMax";
+  AppState state;
+  check(state.loadDesign(document.dump()).ok && !state.plate.generatorNotice, "parallel firstPass: opens with no notice");
+  const std::string once = state.serializeDesign();
+  check(ojson::parse(once)["plate"]["generator"]["firstPass"] == "yMax", "parallel firstPass: an unedited save keeps it");
+  AppState again;
+  check(again.loadDesign(once).ok && again.serializeDesign() == once, "parallel firstPass: byte stable through reopen");
+}
+
 void run() {
+  generatorCases(cryo::plate::ColdPlatePattern::Parallel, "generator parallel");
+  generatorCases(cryo::plate::ColdPlatePattern::Serpentine, "generator serpentine");
+  generatorParallelFirstPass();
   const auto a = tetra(0), b = tetra(3), c = tetra(6);
   const auto assembly = join(join(a,b),c);
   AppState state;

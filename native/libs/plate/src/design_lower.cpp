@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
+#include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.2: plate.generator regeneration
 #include "cryo/plate/sample.hpp"  // generateSamplePlate
 #include "cryo/plate/stl.hpp"
 #include "json_adapters.hpp"
@@ -300,6 +302,36 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
     // Embedded geometry above is authoritative, including native procedural meshes.
   } else if (meshName == kSampleMeshName && !hasEmbedded) {
     input.mesh = generateSamplePlate();
+  } else if (!hasEmbedded && plateDocument.is_object() && plateDocument.contains("generator")) {
+    // E18 / spec 2A (2A.2): a parametric cold plate saved without its mesh (a web save drops
+    // plate.geometry) is regenerated from its parameters, exactly as AppState::loadDesign does.
+    // Like the sample sentinel it wins over a mesh override: the parameters are the design's
+    // geometry. A block this build cannot read as version 1, or parameters that cannot be
+    // generated, refuse with a named error rather than solving some other plate.
+    const ColdPlateSpecParse parsed = parseColdPlateSpec(plateDocument["generator"]);
+    if (!parsed.spec.has_value()) {
+      const auto& block = plateDocument["generator"];
+      const bool otherVersion = block.is_object() && block.contains("version") &&
+          block["version"].is_number_integer() && block["version"].get<long long>() != kColdPlateSpecVersion;
+      out.error = otherVersion
+          ? "Design plate.generator is version " + std::to_string(block["version"].get<long long>()) +
+                ", which this build cannot read (it reads version " +
+                std::to_string(kColdPlateSpecVersion) +
+                "), and the design embeds no plate geometry to solve instead."
+          : std::string("Design plate.generator cannot be read as version 1 cold plate parameters, "
+                        "and the design embeds no plate geometry to solve instead.");
+      return out;
+    }
+    GeneratedColdPlate generated = generateColdPlate(*parsed.spec);
+    if (!generated.ok()) {
+      out.error = "Design plate.generator cannot be generated: " + generated.error->message +
+                  " The design embeds no plate geometry to solve instead.";
+      return out;
+    }
+    if (std::any_of(plate.sourceBodies.begin(), plate.sourceBodies.end(), [](const auto& body) { return body.component.has_value(); })) {
+      out.error = "Generated plate geometry cannot resolve imported source-body component indices."; return out;
+    }
+    input.mesh = std::move(generated.mesh);
   } else if (meshOverride.has_value()) {
     input.mesh = std::move(*meshOverride);
   } else if (meshName.empty()) {

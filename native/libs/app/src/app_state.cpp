@@ -203,6 +203,17 @@ ojson meshImportToOjson(const MeshImportSettings& m) {
   return j;
 }
 
+// E18 / spec 2A (2A.2): the `plate.generator` block. A readable version-1 block is written from
+// its spec (cryo::plate::writeColdPlateSpec, the one writer lowering and loadDesign share); any
+// other block is written back from its verbatim text, unchanged. nullopt only for a block that
+// carries neither (no loader produces one), which then writes no key.
+std::optional<ojson> generatorBlockToOjson(const ColdPlateGeneratorBlock& block) {
+  if (block.spec.has_value()) return ojson(cryo::plate::writeColdPlateSpec(*block.spec));
+  ojson parsed = ojson::parse(block.verbatim, nullptr, /*allow_exceptions=*/false);
+  if (parsed.is_discarded()) return std::nullopt;
+  return parsed;
+}
+
 // Whole plate section -> ordered_json in serializeDesign's key order (material, hCoolant,
 // TcoolantMode, TcoolantManual, wettedMode, floodLevel, [floodVaporH,] voxelSize, load,
 // meshName, meshImport, channels — floodLevel/meshImport are v5, E4/P1; floodVaporH is the
@@ -784,6 +795,11 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   const auto& persistedMeshName = !p.mesh && !p.rawImport && p.expectedMeshName ? p.expectedMeshName : p.meshName;
   j["meshName"] = persistedMeshName.has_value() ? ojson(*persistedMeshName) : ojson(nullptr);
   j["meshImport"] = meshImportToOjson(p.meshImport);
+  // E18 / spec 2A: the generator block sits after meshImport and before geometry, present IFF
+  // set (absent ⇒ no key ⇒ byte-identical to every design before it).
+  if (p.generator.has_value()) {
+    if (std::optional<ojson> block = generatorBlockToOjson(*p.generator)) j["generator"] = std::move(*block);
+  }
   if ((p.rawImport && !p.rawImport->positions.empty()) || (p.mesh && !p.mesh->positions.empty()))
     j["geometry"] = projectGeometryToJson(p);
   j["channels"] = channelsToOjson(p.channels);
@@ -879,6 +895,7 @@ void copyPlateAuthoring(PlateLabState& target, const PlateLabState& source) {
   CRYO_COPY_PLATE_FIELD(maxTotalCells); CRYO_COPY_PLATE_FIELD(maxSolidCells);
   CRYO_COPY_PLATE_FIELD(transient); CRYO_COPY_PLATE_FIELD(transientProfiles);
   CRYO_COPY_PLATE_FIELD(loop); CRYO_COPY_PLATE_FIELD(meshImport);
+  CRYO_COPY_PLATE_FIELD(generator);  // E18 2A.2 (generatorNotice is UI state: not copied)
   CRYO_COPY_PLATE_FIELD(rawImport); CRYO_COPY_PLATE_FIELD(geometryComponentNames);
   CRYO_COPY_PLATE_FIELD(geometryUnresolvedBindings); CRYO_COPY_PLATE_FIELD(geometryImportNotice);
 #undef CRYO_COPY_PLATE_FIELD
@@ -3407,6 +3424,21 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     if (!parseProjectGeometry(df->document()["plate"]["geometry"], parsed, error)) return {false, error};
     embedded = std::move(parsed);
   }
+  // E18 / spec 2A (2A.2): the plate.generator block, read with the parser lowering shares. A
+  // block that cannot be read as version 1 yields no spec and is kept verbatim. A readable block
+  // is generated here even when geometry is embedded: the mesh is the regenerated plate when the
+  // design embeds none, and the mismatch check's reference when it does. Nothing here can fail
+  // the load (an invalid spec never replaces a plate and never refuses the file).
+  std::optional<cryo::plate::ColdPlateSpecParse> generatorParse;
+  std::optional<cryo::plate::GeneratedColdPlate> generated;
+  if (df->document().contains("plate") && df->document()["plate"].is_object() &&
+      df->document()["plate"].contains("generator")) {
+    generatorParse = cryo::plate::parseColdPlateSpec(df->document()["plate"]["generator"]);
+    if (generatorParse->spec.has_value()) generated = cryo::plate::generateColdPlate(*generatorParse->spec);
+  }
+  // A generator design without embedded geometry takes its plate from its parameters (or has no
+  // plate when they cannot be generated); the session's previous mesh is never kept for it.
+  const bool plateFromGenerator = generatorParse.has_value() && !embedded;
 
   // Ambient (v2.1+): finite plausible values or keep the current setting.
   double newT = ambient.T;
@@ -3473,9 +3505,13 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plate.transientProfiles.clear();
   plate.jet = std::nullopt;
   plate.loop = std::nullopt;
+  // E18 / spec 2A: the generator block is load-authoritative too (absent CLEARS it), and its
+  // notice belongs to the document it was raised for.
+  plate.generator = std::nullopt;
+  plate.generatorNotice = std::nullopt;
   plate.geometryUnresolvedBindings.clear();
   plate.geometryImportNotice.clear();
-  if (!embedded && plate.mesh) {
+  if (!embedded && !plateFromGenerator && plate.mesh) {
     // A legacy document has no geometry evidence, even when its filename matches.
     for (auto& body : plate.sourceBodies) if (body.component) {
       plate.geometryUnresolvedBindings.push_back({body.id, "legacy-unverified", "Legacy component mapping needs confirmation against the current geometry."});
@@ -3502,6 +3538,51 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
       for (auto& body : plate.sourceBodies) if (body.component) {
         plate.geometryUnresolvedBindings.push_back({body.id, "direct-mesh-component", "Saved direct geometry has no imported component mapping. Review this source body."});
         body.component.reset();
+      }
+    }
+  }
+  if (generatorParse.has_value()) {
+    ColdPlateGeneratorBlock block;
+    block.spec = generatorParse->spec;
+    if (!block.spec.has_value()) block.verbatim = generatorParse->verbatim;
+    plate.generator = std::move(block);
+    const bool canGenerate = generated.has_value() && generated->ok();
+    if (embedded) {
+      // Embedded geometry wins. A plate that differs from its parameters solves as embedded and
+      // the notice offers Regenerate (spec 2A, "Control flow").
+      if (!generatorParse->spec.has_value()) {
+        plate.generatorNotice = generatorParse->error;
+      } else if (!canGenerate) {
+        plate.generatorNotice = generated->error->message + " The embedded plate is used.";
+      } else if (embedded->imported || embedded->mesh->positions != generated->mesh.positions) {
+        plate.generatorNotice = "The embedded plate differs from its cold plate parameters. The "
+                                "embedded plate is used; Regenerate rebuilds it from the parameters.";
+      }
+    } else {
+      // No embedded geometry: regenerate, as lowerDesign does. A generated plate is direct
+      // geometry, so a saved component tag has nothing to bind to (the embedded direct rule).
+      plate.rawImport.reset();
+      plate.bodies.clear();
+      plate.geometryComponentNames.clear();
+      plate.meshName = pv.meshName;
+      if (canGenerate) {
+        plate.mesh = std::make_shared<const TriangleMesh>(std::move(generated->mesh));
+        plate.meshTriangles = static_cast<int>(plate.mesh->positions.size() / 9);
+        plate.meshBounds = meshBoundsOf(*plate.mesh);
+        for (auto& body : plate.sourceBodies) if (body.component) {
+          plate.geometryUnresolvedBindings.push_back({body.id, "direct-mesh-component", "Saved direct geometry has no imported component mapping. Review this source body."});
+          body.component.reset();
+        }
+      } else {
+        plate.mesh.reset();
+        plate.meshTriangles = 0;
+        plate.meshBounds = std::nullopt;
+        plate.generatorNotice = !generatorParse->spec.has_value()
+            ? "These cold plate parameters cannot be read by this build and the design embeds no "
+              "plate geometry, so there is no plate to solve. The parameters are kept unchanged; "
+              "import an STL or open the design in a build that reads them."
+            : generated->error->message + " The design embeds no plate geometry, so there is no "
+              "plate to solve until the parameters are corrected.";
       }
     }
   }
@@ -3724,6 +3805,7 @@ void AppState::newDesign(PlateCreationPolicy creationPolicy) {
   // copyPlateAuthoring leaves derived plate state alone: drop the old document's split bodies.
   copyPlateAuthoring(plate, fresh.plate);
   plate.bodies.clear();
+  plate.generatorNotice = std::nullopt;  // UI state outside copyPlateAuthoring (E18 2A.2)
   doc_ = std::move(fresh.doc_);
   resetForDocumentReplace();
   nodeCounter_ = 1;  // loadDesign only ever raises it; a new design starts over

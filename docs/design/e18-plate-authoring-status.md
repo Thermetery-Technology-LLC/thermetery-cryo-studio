@@ -2089,3 +2089,33 @@ battery on the owner's Windows build. Still left as recorded: an absurd length p
 integer (a 1e300 m height as 304 digits).
 
 The last commit on the branch is this docs-only evidence commit.
+
+### 2A.2 — 2026-11-24
+
+Branch `agent/e18/2a.2-file-block-lowering` on this Linux aarch64 machine, from
+`agent/e18/2a.1-generator-core` at `66c6071`. No pull request yet: the orchestrator opens it after
+review.
+
+**Change-table rows that belong to this step** (spec 2A lists changes by file, not by step; written
+here before any code edit):
+
+- `native/libs/plate/src/design_lower.cpp` (modify): regenerate when geometry is absent and a
+  supported block exists; refuse on an unsupported one.
+- `native/libs/app/include/cryo/app/app_state.hpp` (modify, [F]-owned): `ColdPlateGeneratorBlock`,
+  `PlateLabState::generator` and `generatorNotice`. The four mutators (`createColdPlate`,
+  `applyColdPlateGenerator`, `detachColdPlateGenerator`, `regenerateColdPlate`) are 2A.3's.
+- `native/libs/app/src/app_state.cpp` (modify): `loadDesign` reset and adoption, `copyPlateAuthoring`
+  and the writer (`plateSectionToOjson`). Create, apply and carry, the clear in `setPlateMesh` and
+  `importPlateMesh`, the creation-method ids, the generalised invariant and `markUserEdit` are 2A.3's.
+- `native/libs/app/src/plate_document_patch.cpp` (modify): the `generator` member between
+  `meshImport` and `geometry`.
+- `native/libs/app/tests/document_revision_test.cpp` (modify): the generator row in the
+  mutation-family test (acceptance test 5).
+- `native/libs/app/tests/geometry_document_test.cpp` (modify): key order, regeneration parity with
+  `lowerDesign`, unsupported-version round trip (acceptance test 6).
+- `native/libs/app/CMakeLists.txt` (modify): see "Deviations" below; the `cold_plate_state` test
+  foreach entry stays 2A.3's.
+
+Every other row is 2A.3 (`loadmap.{hpp,cpp}`, `cold_plate_state_test.cpp`), 2A.4 (the platelab UI
+files, `window_app.cpp`, `plate_panel_model_test.cpp`), 2A.5 (the `src/` files, on hold) or 2A.6
+(the fixture, `plate_e2e_generator.cmake`, `apps/cryostudio/CMakeLists.txt`, the docs).

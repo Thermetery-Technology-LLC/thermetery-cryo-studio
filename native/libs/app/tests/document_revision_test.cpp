@@ -8,6 +8,8 @@
 //      document survives, the engine side is kept).
 // Plus the graphKey contract spec 1B reuses (positions out of the physics identity) and a few
 // guards on the key's own corner cases (geometry address reuse, non-finite values).
+// E18 2A.2 (spec 2A acceptance test 5): the plate.generator rows: a block in the family table, and
+// one changed generator field from a clean saved design, committed and undone.
 // ============================================================================================
 #include <array>
 #include <cmath>
@@ -23,6 +25,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/plate/cold_plate_generator.hpp"
 #include "graph_io.hpp"
 #include "golden.hpp"
 
@@ -209,6 +212,16 @@ void testMutationFamilies() {
          sp.breakpoints = {{0.0, 0.0}, {5.0, 2000.0}};
          s.plate.transientProfiles = {sp};
        }},
+      {"plate.generator block", true, true,
+       [](AppState& s) {
+         s.plate.generator = ColdPlateGeneratorBlock{
+             cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Serpentine), {}};
+       }},
+      {"plate.generator block kept verbatim", true, true,
+       [](AppState& s) {
+         s.plate.generator = ColdPlateGeneratorBlock{
+             std::nullopt, R"({"kind":"coldPlate","version":99,"future":[1,2]})"};
+       }},
       {"plate.loop edit", true, true,
        [](AppState& s) {
          PlateLoopUI loop;
@@ -248,6 +261,61 @@ void testMutationFamilies() {
     check(s.documentDirty() == bytesDiffer,
           std::string(f.name) + ": documentDirty() equals (serializeDesign() != baseline bytes)");
   }
+}
+
+// Spec 2A acceptance test 5. From a clean saved generated plate, one changed generator field
+// (a new cover thickness), committed as one plate transaction, then undone. The change is
+// applied the way spec 2A's applyColdPlateGenerator (step 2A.3) applies it: setPlateMesh with
+// the regenerated mesh, then the block. Plus the two corner cases the registry rule decides:
+// a change to the block alone (a metadata field, same mesh) is still a document change, and a
+// ColdPlateSpec value the block does not write (firstPass on a Parallel plate, E18 [F] ruling
+// 27) is none.
+void testGeneratorRow() {
+  using cryo::plate::ColdPlateSpec;
+  const ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Parallel);
+  const cryo::plate::GeneratedColdPlate generated = cryo::plate::generateColdPlate(spec);
+  check(generated.ok(), "generator row: the default parallel plate generates");
+  AppState s(PlateCreationPolicy::NativeQualifiedDefaults);
+  makeBaseline(s, false);
+  s.setPlateMesh(shared(generated.mesh), "Cold plate");
+  s.plate.generator = ColdPlateGeneratorBlock{spec, {}};
+  s.markDocumentSaved();
+  const std::string savedBytes = s.serializeDesign();
+  const std::string savedKey = s.documentKey();
+  check(!s.documentDirty(), "generator row: clean at the saved baseline");
+  check(savedBytes.find("\"generator\"") != std::string::npos, "generator row: the saved design carries the block");
+
+  ColdPlateSpec next = spec;
+  next.coverThickness = 4e-3;
+  const cryo::plate::GeneratedColdPlate regenerated = cryo::plate::generateColdPlate(next);
+  check(regenerated.ok(), "generator row: the 4 mm cover generates");
+  s.beginPlateEdit();
+  s.setPlateMesh(shared(regenerated.mesh), "Cold plate");
+  s.plate.generator = ColdPlateGeneratorBlock{next, {}};
+  check(s.commitPlateEdit(), "generator row: the changed field commits one step");
+  check(s.documentKey() != savedKey, "generator row: the document key (plateAuthoringKey's saved part) changes");
+  const bool bytesDiffer = s.serializeDesign() != savedBytes;
+  check(bytesDiffer && s.documentDirty(), "generator row: dirty, and documentDirty() equals (serializeDesign() != saved bytes)");
+  check(s.undoPlateEdit(), "generator row: undo applies");
+  check(s.plate.generator.has_value() && s.plate.generator->spec == spec,
+        "generator row: undo restores the block through copyPlateAuthoring");
+  check(!s.documentDirty() && s.documentKey() == savedKey && s.serializeDesign() == savedBytes,
+        "generator row: after undo both the key and the bytes are back to clean");
+
+  s.beginPlateEdit();
+  s.plate.generator->spec->portDiameter = 6e-3;  // metadata: the mesh does not change
+  s.markPlateInputChanged();  // authored plate edits advance the revision (the store contract)
+  check(s.commitPlateEdit(), "generator row: a change to the block alone is a step (it is in plateAuthoringKey)");
+  check(s.documentDirty() && s.serializeDesign() != savedBytes, "generator row: the block-only change reads dirty and changes the bytes");
+  check(s.undoPlateEdit() && !s.documentDirty() && s.serializeDesign() == savedBytes,
+        "generator row: the block-only change undoes to clean");
+
+  s.beginPlateEdit();
+  s.plate.generator->spec->firstPass = cryo::plate::ColdPlateFirstPass::YMax;
+  s.markPlateInputChanged();  // so the commit compares values and does not stop at the revision
+  check(!s.commitPlateEdit(), "generator row: firstPass on a Parallel plate is not written, so it is no step");
+  check(!s.documentDirty() && s.serializeDesign() == savedBytes,
+        "generator row: firstPass on a Parallel plate leaves the document clean (written blocks compare)");
 }
 
 // A state with a plate run in flight, nodeCounter_ already grown by an addPart made BEFORE the
@@ -395,6 +463,7 @@ void testNonFiniteKeys() {
 void run() {
   testDirtyIsValueBased();
   testMutationFamilies();
+  testGeneratorRow();
   testNewDesignDropsInFlightWork();
   testGeometryAddressReuse();
   testNonFiniteKeys();
