@@ -72,7 +72,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2F.2 | ζ · Panel model | [O] | MERGED (PR #137) | 2026-11-24 (Linux, `359a6ac`, review fixes `c273c4a`): `loop_panel_model` gains the pure `enableChillerLoop`/`disableChillerLoop` transitions (caller-owned sink stash), `loopCoolantOptions()` with an explicit spec on every row, `loopCoolantLabel` (legacy inlet name), the four section views, the Apply button view, every string, and setters that are user mutators (one mark, one write, one revision; a value the reload would drop is refused). Tests 2, 5, 6 and the setters' one-undo-step rule pass in `cryostudio::loop_panel_model`; test 3 toggle cases in `app::app_state`. Native 263/263; wincross PASSED. No [F] header changed. See the evidence log. |
 | 2F.3 | ζ · Authoring renderer | [O] | IN REVIEW | 2026-11-24 (Linux, `bcf0589`): `loop_panel.cpp` draws the chiller toggle and the Fluid, Pump, Lines and Chiller sections (one function each), hides the refrigerant inlet fields, relabels the pressure and prints the notes, all from `presentLoopChillerCard`; new model pieces `resolveLoopFieldBlur`, `loopPumpKindAt`/`loopSinkKindAt`, `recordLoopCommit`/`visibleLoopCardMessage`; `PlateLabUiState` gains `chillerSinkStash` and `loopCardMessage`; ctest case `rendererSupport` (blur-commit = one undo step, unchanged/refused = none); native 266/266 and wincross pass; nothing seen on screen (test 12 is the owner's) |
 | 2F.4 | ζ · Custom-fluid editor | [O] | IN REVIEW | 2026-11-24 (Linux, `d4b8bf6`): new pure `coolant_fluid_editor_model` (draft kept until T0/rho0/cp0/k0/mu0 are set, verdict by `buildCustomCoolantTable` over [anchor, anchor + 10 K] plus `customCoolantCeiling` and a reload round-trip, `commitCustomFluid` refuses any failing draft: ruling 38); the Fluid section's "Custom…" row opens the editor in `loop_panel.cpp`; `PlateLabUiState::customFluidDraft` (default closed, pinned); channels Custom hint points to the Loop card. Test 7 passes in the new `cryostudio::coolant_fluid_editor_model` (CoolProp-free; negative control fails it); native 267/267, wincross PASSED; test 10 regex 21/21; no engine file, no [F] header; nothing seen on screen. See the evidence log. |
-| 2F.5 | ζ · Property preview | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2F.5 | ζ · Property preview | [O] | IN REVIEW | 2026-11-24 (Linux, `4d1a34d`): `previewCoolant` beside `preparePlateLoopRun` (the prep's builder, floor and span: knot 0, freezeT, ceiling, COOLANT_* rows); a coalescing ticketed preview mailbox (`submitCoolantPreview`/`takeCoolantPreview`/`discardCoolantPreview`; error preview without CoolProp; never sets `busy()`, no claim); CoolProp-free UI-thread route for library and custom fluids; `PlateLabUiState::coolantPreview`, per-frame poll in `window_app.cpp`, Fluid-section display; `resetLoopUiOnDocumentReplace` in the `afterDocumentReplaced` hook. Test 8 passes in the new `cryostudio::coolant_preview` (bit-equal to the prep's knot 0, 255 K and 0.9 refusals, replay hash equal), test 4 in `cryostudio::plate_lab_view_model`; negative controls fail both. Native 268/268, wincross PASSED, test 10 regex 22/22; no engine file, no [F] header; nothing seen on screen. See the evidence log. |
 | 2F.6 | ζ · Results, plot and Apply | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2F.7 | ζ · Web note (separate PR) | [S] | ON HOLD (E17 [F] ruling 31) | — |
 | 2F.8 | ζ · Docs, review, walkthrough | [O] | NOT STARTED | — |
@@ -6709,3 +6709,155 @@ Recorded deviations:
 
 Not verified: nothing was drawn or seen in a window (no display session here; test 12 is the
 owner's): the editor layout, the label box, the field units and every string on screen.
+
+### 2F.5 — 2026-11-24
+
+Spec 2F, build step 5 ("Property preview"). Branch `agent/e18/2f.5-property-preview` from
+`agent/e18/2f.4-custom-fluid-editor` (`6e83936`), code commit `4d1a34d`. Linux aarch64, GCC 13.3,
+preset `dev-linux-gcc`.
+
+What the step adds:
+
+- `solver_thread.{hpp,cpp}`: `previewCoolant(props, spec, P, anchor)` (CoolProp builds, beside
+  `preparePlateLoopRun`): `buildCoolantTable(props, spec, P, anchor, anchor + kSpMinSpanK)`, the
+  prep's own builder, floor and minimum span; it returns knot 0 (T, ρ, cp, μ, k), `freezeT`, the
+  dome-less ceiling and the builder's COOLANT_* rows, adds no refusal of its own and never throws.
+  `previewCoolantWithoutProps` (every build) does the same for library and custom fluids with the
+  CoolProp-free builders, so the UI thread previews them; it returns nullopt for CoolProp and
+  INCOMP. `kCoolantPreviewSpanK` is `static_assert`ed equal to `kSpMinSpanK`. The mailbox:
+  `submitCoolantPreview(spec, P, anchor)` returns a ticket (monotone per SolverThread, never
+  reused) and replaces a waiting request; `takeCoolantPreview()` returns `{ticket, preview}`;
+  `discardCoolantPreview()` drops a waiting request and an untaken completion. Without CoolProp,
+  or when the backend failed to start, the worker publishes an error preview (`unavailable`).
+- `loop_panel_model.{hpp,cpp}`: the data types (`CoolantPreviewRequest`, `CoolantPreview`,
+  `CoolantPreviewKnot`, `CoolantPreviewState`; plain cryo types, so the worker, `PlateLabUiState`
+  and the presenter share one definition), `coolantPreviewRequest(st)` (the prep's fluid rule; the
+  pressure datum; the anchor rule of `effectiveLoopInlet`: setpoint, evaporator Tsat, or the solved
+  cycle Te for fromCycle) and `presentLoopCoolantPreview(current, state)` (every string: the
+  title, the anchor line, the fromCycle "not the run anchor" note, the pending note, which reads
+  "The property preview updates after the current run." while a run holds the worker, the
+  property rows, the freeze advisory at or below freezeT (critical, COOLANT_BELOW_FREEZE) and
+  inside `kCoolantFreezeMarginK`, and the builder rows).
+- `plate_lab_view_model.{hpp,cpp}`: `PlateLabUiState::coolantPreview`; `stepCoolantPreview`,
+  `coolantPreviewSubmitted`, `acceptCoolantPreview`, `acceptLocalCoolantPreview`; and
+  `resetLoopUiOnDocumentReplace` (one statement per loop field: `chillerSinkStash`,
+  `loopCardMessage`, `customFluidDraft`, `coolantPreview`; 2F.6 adds `evaporatorApplyStatus` as one
+  more line and one more row of the test's field table).
+- `window_app.cpp`: `pollCoolantPreview` once per frame after the run completions (take, accept,
+  step, then submit to the worker or compute here; only while the Plate Lab is the view), and in
+  the `afterDocumentReplaced` hook `resetLoopUiOnDocumentReplace` plus
+  `solver.discardCoolantPreview()` before the existing unmount.
+- `loop_panel.cpp`: `drawLoopCoolantPreview` under the Fluid section's issues; it draws the view
+  and calls neither CoolProp nor the solver thread.
+- `CMakeLists.txt`: the new target `cryostudio_coolant_preview_test` inside
+  `if(CRYO_BUILD_COOLPROP)`, modelled on `e16_defaults` (plus `loop_panel_model.cpp`,
+  `plate_lab_view_model.cpp`, `cryo_coolant` and `libs/core/src`); `cryo_coolant` added to
+  `cryostudio_solver_thread_test`'s link line for the CoolProp-free route.
+
+How each threading rule holds, and the test that shows it:
+
+- The solver thread owns the property calls. CoolProp and INCOMP previews run only in
+  `SolverThread::run()` on the worker's `props()`; the UI thread calls only
+  `previewCoolantWithoutProps`, which refuses those kinds (`coolant_preview`: "CoolProp and INCOMP
+  fluids are never previewed off the worker"; `plate_lab_view_model`: the route of each kind). The
+  UI thread polls `takeCoolantPreview` (a mutex-guarded slot, like the other takes) and never waits
+  for the worker.
+- Coalescing. A newer submit overwrites the waiting request. `coolant_preview` holds the worker with
+  a plate-auto solve, submits three previews, checks the run still holds the worker, and passes
+  when the second ticket is never computed and the last completion is the third.
+- Stale answers are dropped. Each request has a ticket and the card compares the ticket and the
+  preview's inputs (fluid, pressure, anchor) with the request it waits for
+  (`acceptCoolantPreview`). `plate_lab_view_model` (`coolantPreviewIdentity`): an answer after the
+  draft changed is dropped, an answer with other inputs is dropped, a ticket answers once; test 4:
+  after the reset an old completion is dropped, also once design B submits the same request.
+- Not a run. No token, no engine claim, no progress publication, and `busy()` is never set by a
+  preview (the batch-start `busy_` store now runs only when a run job was captured; batches without
+  a preview are unchanged). `coolant_preview`: "a preview never sets busy()", and the window's poll
+  sequence over an AppState with a chiller loop leaves `documentKey()`, `serializeDesign()`,
+  `documentDirty()`, both input revisions, `canUndo()`, `engineCoordinator.active`,
+  `plate.running` and `plate.result` unchanged. Run records and the run ledger are written only by
+  the window's run completions (`RunHistorySession`), which the preview path never reaches.
+- Shutdown and preference changes. The job holds only values (a spec copy, two doubles, the
+  ticket) and the worker's own `props()`; it never calls `conductionBackend()`. The destructor's
+  `stop_` returns before a waiting preview is captured, and a running one finishes in
+  milliseconds. `coolant_preview`: a preview submitted around `setBackendPreference(Gpu)` and
+  `setCpuThreadCount(2)` equals the direct preview; a SolverThread destroyed with previews
+  waiting returns; `discardCoolantPreview` drops an untaken completion.
+
+Acceptance test 8 (`cryostudio::coolant_preview`), on one PropsAPI: the 1x1 setpoint loop of INCOMP
+MEG 30 % at 2e5 Pa and 263.15 K prepares, and the preview's ρ, cp, μ, k and freezeT equal
+`tables.liquid` knot 0 and `freezeT` with `==` (ρ = 1047.4946054968705, cp = 3627.0719522017876,
+μ = 0.0065077147138406953, k = 0.43615934787031002, freezeT = 258.57422213921586). At 255 K the prep
+refuses with `warnings.front()` COOLANT_BELOW_FREEZE, and the preview's freezeT is above the
+setpoint and its view gives the critical advisory naming COOLANT_BELOW_FREEZE. At fraction 0.9 the
+prep refuses with COOLANT_FRACTION_OUT_OF_RANGE and the preview shows that row and no numbers.
+Replay: prep, preview MPG 40 %, prep again: `liquidTableKnotHash` equal (the value the loop result
+reports as `tableHash`). Also: the UI-thread route equals the worker route and the prep's knot 0
+for a custom fluid at 290 K and library IPA at 250 K.
+
+Acceptance test 4 (`cryostudio::plate_lab_view_model`, `documentReplaceResetsLoopUiState`): a
+field table (name, fill, at-default) for the four loop fields; each is at its default in
+`PlateLabUiState{}`, each is set after filling, each is back at its default after
+`resetLoopUiOnDocumentReplace` (which leaves a non-loop field alone), and the preview completion
+from before the replace is dropped. The presenter cases are in `cryostudio::loop_panel_model`
+(`coolantPreviewView`): request rules per sink kind, the pending note and the after-the-run note,
+the six rows, the advisory at 2.98 K above freezing (the walkthrough's MCA 28 % at −36 °C case,
+synthetic numbers), the critical case, no freeze point, and the error preview.
+
+Negative control (sources restored before the commit): `acceptCoolantPreview` without its ticket
+check, `resetLoopUiOnDocumentReplace` without the draft line and the preview floor at
+`anchor + 0.01` made both tests fail, 7 checks, among them "2F.5 test 4: the document-replace reset
+left customFluidDraft set", "2F.5 test 4: the old ticket still answers nothing after design B
+submits" and "test 8: preview rho, cp, mu, k and freezeT == tables.liquid knot 0 and freezeT".
+
+Commands, on the committed tree `4d1a34d`:
+
+```
+ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(plate_lab_view_model|coolant_preview|loop_panel_model|solver_thread|coolant_fluid_editor_model)$' -j 4
+  100% tests passed, 0 tests failed out of 5
+ctest --test-dir native/build/dev-linux-gcc -R "<acceptance test 10 regex>" -j 4
+  1/22 Test #251: cryostudio::coolant_preview .....................   Passed    1.05 sec
+  100% tests passed, 0 tests failed out of 22
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native
+  native build OK
+  100% tests passed, 0 tests failed out of 268
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-130555.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4
+  wincross compile check PASSED
+```
+
+The web gate was not run: nothing under `src/`, `validation/`, `scripts/` or the package files
+changed, and none of the native files the web tests read. No engine file changed (`git diff
+6e83936 4d1a34d -- native/libs` is empty), so no loop SHA can move. No [F]-owned header changed:
+E18-F1 does not list `solver_thread.hpp`, and neither it nor `loop_panel_model.hpp` or
+`plate_lab_view_model.hpp` carries an [F] banner, so no E18-F1 row.
+
+Recorded deviations:
+
+- The preview types, `coolantPreviewRequest` and the presenter are in `loop_panel_model`, and the
+  identity rules and the reset in `plate_lab_view_model`; the spec's change table names those
+  files for 2F but not these declarations. The task's rule (every string and decision in a pure
+  model a ctest reaches) puts them there. `solver_thread.hpp` includes `loop_panel_model.hpp` for
+  the `CoolantPreview` type (plain data, no ImGui), because `PlateLabUiState`, which already
+  includes that header, holds the same type.
+- `SolverThread::discardCoolantPreview()` is added beside the two named mailbox methods: the
+  document-replace hook uses it to drop a waiting request ("drops a pending preview").
+- The hook already resets the whole `PlateLabUiState` through `plateLabViewUnmounted` (1A wired the
+  unmount into `afterDocumentReplaced`). The named `resetLoopUiOnDocumentReplace` runs first, so
+  the rule holds if the Plate Lab stays mounted across a replace in future.
+- 2F.3 added `loopCardMessage` as a fifth loop field; the reset covers it.
+- A request is made only while the Plate Lab is the view; leaving it clears the request, and the
+  first frame back submits again.
+- The preview's span is `[anchor, anchor + 10 K]`, not the run's wider span; knot 0 does not
+  depend on the span top (the grid starts at the floor), which test 8 checks bit for bit.
+
+Not verified:
+
+- Nothing was drawn or seen in a window (no display session here; test 12 is the owner's): the
+  preview block's layout and every string on screen.
+- The CoolProp-off build. A `-fsyntax-only` compile of `solver_thread.cpp` without
+  `CRYO_HAVE_COOLPROP` reports one error, at the loop job's `loopDiscretizationRefusal` call, which
+  is defined only in CoolProp builds; it predates this step (untouched lines). The new preview code
+  compiles in that configuration, and no preset here builds without CoolProp, so the error preview
+  path has not run.
+- Preview latency on the worker under a real GUI session, and the `_WIN32` branches at run time.
