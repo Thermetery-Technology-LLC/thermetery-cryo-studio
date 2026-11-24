@@ -33,7 +33,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1B.6 | β · Docs and [F] review | [S] | NOT STARTED | — |
 | 1C.1 | γ · Stamp plumbing | [O] | MERGED (PR #88) | `cryostudio::export_stamp` (tests 1, 2) and `cryostudio::window_async_controller` (test 3) pass; native gate PASSED (only `plate::adaptive_channels` fails); wincross PASSED; plate dump ctests and `cryostudio::workshop_e2e` pass unedited; `release.ps1` edit not executed (Windows only). |
 | 1C.2 | γ · CSV builders | [S] | MERGED (PR #95) | `app::csv_format` (test 4), `cryostudio::export_tables` (test 5), `cryostudio::transient_results_model` (test 6), `cryostudio::results_panel_model` and `cryostudio::export_stamp` pass; native gate PASSED (`100% tests passed, 0 tests failed out of 249`, no baseline exception); wincross PASSED. Rulings 18 to 20 applied. Excel list-separator check (D-E17-5) and the `_WIN32` `gmtime_s` branch at runtime not verified here. |
-| 1C.3 | γ · Headless twin | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 1C.3 | γ · Headless twin | [S] | IN REVIEW | `cryostudio::cli_options` (test 9), `cryostudio::export_e2e_plate` (test 10, without the `temperature_field.vtk` line check, [F] ruling 3) and `cryostudio::export_e2e_cycle` (test 11) pass; native gate PASSED (`100% tests passed, 0 tests failed out of 251`); wincross PASSED; no existing test edited. `_WIN32` `gmtime_s` branch at runtime and the Windows ctest run of the driver not verified here. |
 | 1C.4 | γ · VTK writer | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1C.5 | γ · File > Export menu | [S] | NOT STARTED | — |
 | 1C.6 | γ · PNG capture (own PR) | [O] | NOT STARTED | — |
@@ -436,3 +436,42 @@ and #103, and the GPU test that failed on Windows; the E18 pair is in the E18 st
 - After the fixes, on the integration tree with all four merged: `100% tests passed, 0 tests failed
   out of 249` (log `native-ctest-20261123-111630.log`) and `wincross compile check PASSED`. The web
   gate was not re-run: no fix touched `src/`, `validation/`, `scripts/` or the package files.
+
+### 1C.3 — Headless twin (2026-11-24, branch `agent/e17/1c.3-headless-twin`, IN REVIEW)
+
+Built in worktree `/home/jiachengliu/cryo-wt/lane3`, preset `dev-linux-gcc`. The branch carried a draft from the run interrupted on 2026-11-17 (brief, cli_options, export code in both CLIs, `export_e2e.cmake`). Every line was read against the brief and the spec. The `cli_options` merge with 1A.3 keeps both sides (`--state-dir` and its Windows wide-argv overload are untouched; the export branches follow `--simulate-close-at`). Code commit `75c9420`; this entry is the docs-only evidence commit on top of it.
+
+What the step built:
+
+- `cli_options.{hpp,cpp}`: `std::string exportDir`, `std::string exportTime` (empty when absent). Strict: a missing or empty operand is a parseError (`--export-dir: expected a directory path`; `--export-time: expected YYYY-MM-DDTHH:MM:SSZ (UTC)`). `--export-time` is exactly 20 characters, `YYYY-MM-DDTHH:MM:SSZ`, digits in the digit places, literal `-`, `T`, `:`, `Z`, month 01-12, day 01-31, hour 00-23, minute and second 00-59, no calendar check; anything else is `--export-time: expected YYYY-MM-DDTHH:MM:SSZ (UTC), got '<value>'`. After the loop: `--export-dir and --export-time require --run-plate, --run-plate-loop or --run-cycle`, and `--export-time requires --export-dir`. Flag order does not matter.
+- `plate_e2e_cli.cpp`: anonymous-namespace helpers `utcNowText()` (`gmtime_s` on `_WIN32`, `gmtime_r` elsewhere, used only without `--export-time`), `exportStampBase`, `writeExportFile` (binary, `<dir>/<table id>.csv`, one `plate-e2e: wrote <path>` line per file), `exportPlateTables` (the three plate tables; the one place 1C.4 adds `temperature_field.vtk`), `checkExportDir` (return 1 before any solve if the directory does not exist). Plain path: `submissionFingerprint(*plateRun)` right after `beginRunPlate`; export after the `--dump-plate-json` block and before the degraded gate, when `app.plate.result` is ok. Loop path: `submissionFingerprint(*loopRun)` right after `beginRunPlateLoop`; export after the `--dump-plate-loop-json` block, before the loop degraded gate and `--apply-loop-to-evaporator`, when the loop result and the station alias are ok.
+- `cycle_cli.cpp`: same helpers (inside the CoolProp branch); `submissionFingerprint(*cycleRun)` right after `beginRunCycle`; export from the async result after the `async==sync` and `async.ok` gates and the `--dump-results-json` write, before `--check-golden`.
+- `export_e2e.cmake` (new) and the two `add_test` registrations (labels `app;coolprop`, separate output roots under the build tree), README rows for the two flags.
+
+Stamp sources as built (1C.5 mirrors these). All start from `buildIdentityStamp()`; `exported_utc` is `--export-time` or the UTC wall clock.
+
+| Table | engine_version | input_hash | inputs_current | mesh | station |
+| --- | --- | --- | --- | --- | --- |
+| plate_summary, plate_channel_march, plate_sources (plain run) | `engineStamp(*app.plate.result)` | `submissionFingerprint(*plateRun)` | `app.plateResultCurrent()` | `meshDescriptor(*app.plate.result)` | none |
+| the same three (loop run, hottest station) | `engineStamp(*app.plate.loopResult, *app.plate.result)` | `submissionFingerprint(*loopRun)` | `app.plateLoopResultCurrent()` | `meshDescriptor(*app.plate.result)` | `<branch id>/<station id>` at `app.plate.loopStationSelected`, branch-major walk of `app.plate.loopResult->branches` |
+| cycle_state_points, cycle_summary | `engineStamp(async)` | `submissionFingerprint(*cycleRun)` | `async.ok && !app.cycleStale` | `kStampMeshNone` | none |
+
+`plateSourcesCsv` takes `app.plate.resultPresentationProvenance` as a pointer (null when absent). The CLI never calls `finishRunCycle`, so `app.cycleResult` stays null.
+
+Commands and the output relied on (all on the committed code tree `75c9420`):
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`, then `ninja -C native/build/dev-linux-gcc -j 8`: builds.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(cli_options|export_e2e_plate|export_e2e_cycle|plate_e2e_ui|cycle_demo2|plate_e2e_loop_parallel)' --output-on-failure`: `100% tests passed, 0 tests failed out of 6`. With `-V`: `export_e2e plate: PASS (input_hash fnv1a64:c5a347c6a8e349ab)` and `export_e2e cycle: PASS (10 state points, 2 loops)`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native`: `native build OK`, `100% tests passed, 0 tests failed out of 251`, `native ctest gate PASSED` (log `.gate-logs/native-ctest-20261124-002230.log`). No ccache `region_editor_model` failure occurred.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3`: `wincross compile check PASSED`. The objects `cycle_cli.cpp.obj` and `plate_e2e_cli.cpp.obj` in `native/build/wincross` are newer than the commit and each imports `_gmtime64_s`, so the `_WIN32` `gmtime_s` branch of `utcNowText()` in both files was compiled. Nothing was executed.
+- `gates:web`: not run; nothing under `src/`, `validation/`, `scripts/` or the package files changed.
+- Manual loop run: `cryostudio --open native/tests/fixtures/plate-e13-loop-2x1.design.json --plate-use-sample --run-plate-loop --export-dir <dir> --export-time 2026-01-01T00:00:00Z`: exit 0, `run-plate-loop ok=1 stations=2`, three files written. Stamp lines of `plate_summary.csv`: `# engine_version: plate-loop=plate-loop-0.1.0;e1-0.3.0`, `# input_hash: fnv1a64:8352c4fbcc29702e`, `# inputs_current: true`, `# mesh: uniform nx=60 ny=60 nz=8 dx_mm=1 solid_cells=23200`, `# station: b2/b2s1`, `# exported_utc: 2026-01-01T00:00:00Z`.
+- Manual checks: `--export-dir` naming a missing directory exits 1 with `plate-e2e: --export-dir '<dir>' is not an existing directory` before any solve. A `--run-cycle` run of `demo2-cascade.json` without `--export-time` wrote `exported_utc` from the wall clock (the POSIX side of the `_WIN32` branch; test 11 runs it too).
+
+Differences from the draft and brief:
+
+- Test 10 passes `--plate-use-sample` on all three runs, as the brief says (the fixtures carry no mesh).
+- `--plate-coupled` injects `--plate-solve-for` into its own copy of the input, so that override is not in `input_hash` (the spec fingerprints the request). Left as specified.
+- Draft fixes: the cycle row count in `export_e2e.cmake` used a regex whose character class `[^\\n]` also excluded the letter `n`, and iterated whole lines as a CMake list; it now replaces `;`, `[` and `]` and splits on newlines. The loop export is guarded on `app.plate.loopResult` before it is dereferenced. `utcNowText()` in `cycle_cli.cpp` moved inside the CoolProp branch with its only caller.
+
+Not yet executable: the `temperature_field.vtk` line check of test 10 (step 1C.4, [F] ruling 3). Not verified here: the `_WIN32` `gmtime_s` branch at runtime and the Windows ctest run of `export_e2e.cmake`.
