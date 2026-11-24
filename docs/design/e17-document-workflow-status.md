@@ -26,7 +26,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1A.5 | α · Web minimum | [S] | ON HOLD ([F] ruling 31) | — |
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
 | 1B.1 | β · History core with graph, ambient and plate slices | [O] | MERGED (PR #104) | New `app::edit_history` passes (tests 3 and 4, test 8 without the demo replace, the Recording rules, restore staleness, plate wrappers); `app::geometry_document`, `app::app_state`, `cryostudio::plate_panel_model` and `cryostudio::plate_import` pass with no test edited (part of 10); native gate 250 of 250; wincross passes. Route check of test 3 deferred to 1B.3. `gates:web` not run (no web file changed). |
-| 1B.2 | β · Document subtree preservation | [O] | IN REVIEW (Linux session, 2026-11-24) | `app::edit_history` passes tests 1 (delete, save, undo gives S0 byte for byte with `demo1-cond` 2nd and `vendorNote` kept; redo gives S1) and 2 (dirty after the delete, clean after undo with the saved bytes, dirty after redo, through `saveDesignFileAtomic` then `markDocumentSaved`); the 1B.1 cases pass unedited; native gate 255 of 255; wincross passes. The settle before S0 waits for 1B.3's helper. `gates:web` not run (no web file changed). |
+| 1B.2 | β · Document subtree preservation | [O] | MERGED (PR #110) | `app::edit_history` passes tests 1 (delete, save, undo gives S0 byte for byte with `demo1-cond` 2nd and `vendorNote` kept; redo gives S1) and 2 (dirty after the delete, clean after undo with the saved bytes, dirty after redo, through `saveDesignFileAtomic` then `markDocumentSaved`); the 1B.1 cases pass unedited; native gate 255 of 255; wincross passes. The settle before S0 waits for 1B.3's helper. `gates:web` not run (no web file changed). |
 | 1B.3 | β · Workshop slice and settled lines | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1B.4 | β · Restore order and staleness | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1B.5 | β · Shell integration | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
@@ -640,3 +640,13 @@ Not verified here.
 - A workshop key absent from the target's companion but present now is erased and, on redo, appended at the end of the document. That is its original place whenever `serializeDesign` created it (it writes the workshop section last). A file with a top-level key after a workshop section that a restore removed would see that key move; no fixture has one.
 - The window: not driven in a GUI. Until 1B.5 the shell's undo is Plate Lab's, as ruling 32 records.
 - The Windows battery and MSVC; the `_WIN32` side is not involved, and wincross compiled the tree.
+
+### Wave 7 merge on Linux aarch64 (2026-11-24)
+
+1B.2 merged into `agent/e17-e18-integration` with 2B.5 and 2D.1 of E18. On the combined tree:
+
+- `gates.sh native`: `100% tests passed, 0 tests failed out of 256` (log `native-ctest-20261124-032526.log`).
+- `wincross.sh`: `wincross compile check PASSED`.
+- The web gate was not run: no file under `src/`, `validation/`, `scripts/` or the package files changed.
+
+1B.3 stopped on its brief's stop rule and resumes under [F] ruling 35; 1B.4 and 1B.5 follow it.
