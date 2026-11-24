@@ -44,7 +44,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.3 | β · Adaptive integration | [O] | MERGED (PR #97) | 2026-11-17: tests 4 (`plate::adaptive_plate`: straddling fin one THIN_FEATURE_LOST with a Warning diagnostic at x = 2 mm, in-leaf fin refuses E16_GEOMETRY_UNRESOLVED with its prefix kept and `0.4 mm` appended, 0.25 mm one UNRESOLVED) and 5 (`plate::adaptive_rebind`: rebound publish carries LOST once; `cryostudio::solver_thread`: Prepare report Completed with a Warning LOST diagnostic, worldLocation and RefineRegion, found by code; 8 mm box none) pass; negative controls fail them; no stored native golden or fixture changed; native gate 247 of 247; wincross PASSED. See the evidence log. |
 | 2C.3b | β · Adaptive two-cell rule counts cell widths along the probe ([F] ruling 21, amended) | [O] | MERGED (PR #102) | 2026-11-23 (Linux, `a03cc9c`): Adaptive unresolved when `S + \epsilon / h_{min} < 2`, `S = \sum_i \ell_i / h_i`; test 4(c) restored (one UNRESOLVED, `S = 1.6`); Uniform/Adaptive parity for 1.1-cell straddles and one- and two-cell aligned walls moved by whole leaves and off a non-zero origin; e16 pins the four pool presets silent (`S = 1.999999`, `t = 5.999997` mm) and 14900k warning once (`S = 1`); e16 output identical to the PR #102 head apart from thin warnings and time; native gate 249 of 249; wincross PASSED. Review fixes `266dd34`: the mixed-probe test again guards the second-pass LOST path (mutation-checked), the 14900k pin checks its text, aligned-wall Uniform parity at both origins; native gate 249 of 249, wincross PASSED. The 2026-11-21 leaf-count evidence is superseded. See the evidence log. |
 | 2C.4 | β · Headless fixture and e2e | [O] | MERGED (PR #108) | 2026-11-24 (Linux, `c5c9d4e`): `cryostudio::plate_e2e_thin` passes (both runs exit 0; one THIN_FEATURE_LOST at Warning naming the 0.4 mm wall at (10, 13.33, 5) mm, 1 mm voxels and 0.2 mm; no other thin code; 20 x 20 x 9 grid; the two dumps byte-identical); the STL is one watertight 36-triangle shell (every directed edge paired, `V - E + F = 2`, signed volume 1248 mm³); negative controls (0.2 mm voxel, design without the saved `-z` load face) fail it; native battery 250/250; wincross PASSED. See the evidence log. |
-| 2C.5 | β · Battery, timing, docs | [O] | IN REVIEW | 2026-11-24 (Linux aarch64, `f8212a9`): native battery 255/255 with no test or expected file edited (test 6: `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass); no test asserts an exact warning list the thin codes break, and without the `compareWarningSets` filter exactly four fail; `cpu-evap.stl` at 1 mm: 62 groups, 3 real features and 59 sub-0.02 mm rim slivers, and both warnings name a sliver; cost crosses spec 2C's 5 percent line in repeated preparations (11.1 to 11.2 percent of the coupled searches, 6.8 to 8.2 percent of a 1 mm solve-for, 81 to 83 percent at 3 mm; Adaptive 0.08 percent), mitigation not built, for [F]; driver reads warnings with `string(JSON)` (ruling 25); PLAN-v2 amendment and release note; wincross PASSED. See the evidence log. |
+| 2C.5 | β · Battery, timing, docs | [O] | IN REVIEW | 2026-11-24 (Linux aarch64, `f8212a9`; review fixes `847ebe1`, gates re-run 255/255): native battery 255/255 with no test or expected file edited (test 6: `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass); no test asserts an exact warning list the thin codes break, and without the `compareWarningSets` filter exactly four fail; `cpu-evap.stl` at 1 mm: 62 groups, 3 real features and 59 sub-0.02 mm rim slivers, and both warnings name a sliver; cost crosses spec 2C's 5 percent line in repeated preparations (11.1 to 11.2 percent of the coupled searches, 6.8 to 8.2 percent of a 1 mm solve-for, 81 to 83 percent at 3 mm; Adaptive 0.08 percent), mitigation not built, follow-up step 2C.5b ([F] ruling 28); both warnings also offer Adaptive, which refuses the mesh; driver reads warnings with `string(JSON)` (ruling 25); PLAN-v2 amendment and release note; wincross PASSED. See the evidence log. |
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
 | 2D.1 | γ · Duct module | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.2 | γ · Momentum rewrite | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
@@ -1719,5 +1719,42 @@ top of "Unreleased", newest first as the file asks. No web change.
 Not verified here: the Windows timing (the owner's machine; x87 and MinGW may differ); the
 Windows battery for this head; whether the 59 slivers are export artifacts or assembly mating faces
 (needs the CAD model); acceptance test 10, the GUI script, including the Legacy notice in the window.
+
+The last commit on the branch is this docs-only evidence commit.
+
+**Review fixes, 2026-11-24** (commit `847ebe1`, on the approved review of `0de7457`). The three
+should-fix findings and four notes:
+
+- PLAN-v2 amendment: "14.5 to 28 ms" was wrong; the per-run minima in the cost table above are
+  15.2 ms (GPU), 15.3 ms (Adaptive) and 15.4 ms (CPU), so the sentence now reads 15.2 to 28 ms.
+  The false-alarm paragraph adds that both `cpu-evap.stl` messages also offer Adaptive meshing at
+  the recommended minimum cell size, which this mesh cannot take (re-run on this head: both
+  messages end "Adaptive meshing with a minimum cell size of 0.0092 mm (0.0068 mm) refines only
+  near the feature."; Adaptive refuses the mesh with `E16_GEOMETRY_INVALID`). The offer follows
+  the spec's composition-only rule, so it is a false-alarm burden for the owner, not a 2C.2 defect.
+  The cache sentence now names follow-up step 2C.5b ([F] ruling 28) instead of "listed for [F]".
+- Release note: the repeated cost is stated on the shipped 3,862-triangle `cpu-evap.stl` and
+  attributed to coarse grids (a 3 mm plate-only solve-for about 7 times slower, 0.35 s against
+  0.05 s; a 1 mm one about 7 percent; coupled searches about 11 percent of their time; a single
+  1 mm run 3 to 9 percent), with 2C.5b named; "where the design supports it, offers Adaptive"
+  now says the offer does not check the mesh, and the `cpu-evap.stl` sentence says Adaptive
+  refuses it.
+- This entry's single-run sentence now gives the CPU figures (4.5 to 8.8 percent, A/B minima 7.6)
+  and says the 5 percent line concerns repeated preparations; `THIN_FEATURE_*` is in a code span
+  here and in the E18-F1 row.
+- `plate_e2e_thin.cmake`: `if(criticalCodes)` became `if(NOT criticalCodes STREQUAL "")`. Control
+  (fake executable copying the real dump plus a critical warning whose code is `NO`): the old
+  driver printed `plate_e2e_thin: PASS`, the new one fails with
+  `a critical warning would raise the red banner: NO`.
+
+Gates on `847ebe1`: `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native`
+gives `native build OK`, `100% tests passed, 0 tests failed out of 255`,
+`Total Test time (real) =  57.74 sec`, `native ctest gate PASSED` (log
+`native-ctest-20261124-033009.log`; `plate::system`, `plate::tec_golden_test`,
+`coupled::coupled_golden`, `app::voxel_advisor` and `cryostudio::plate_e2e_thin` `Passed`).
+`/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4` gives
+`wincross compile check PASSED` (log `wincross-20261124-033111.log`; no compiled file changed, so
+ninja had no work). Web gate not run: nothing under `src/`, `validation/`, `scripts/` or the
+package files changed.
 
 The last commit on the branch is this docs-only evidence commit.
