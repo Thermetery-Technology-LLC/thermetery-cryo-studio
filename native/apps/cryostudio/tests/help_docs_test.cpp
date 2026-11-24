@@ -44,10 +44,12 @@ void writeFile(const fs::path& p, const std::string& bytes) {
   f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
+#ifndef _WIN32
 std::string readFile(const fs::path& p) {
   std::ifstream f(p, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
 }
+#endif
 
 void tableCases(const fs::path& repo) {
   const auto& links = helpLinks();
