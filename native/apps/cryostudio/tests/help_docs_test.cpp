@@ -26,7 +26,9 @@
 #include "win32_dialog.hpp"
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -62,6 +64,9 @@ void tableCases(const fs::path& repo) {
         "1D test 1: the labels and their order are the spec's");
   const std::string repoUrl = kRepoUrl;
   check(repoUrl == "https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio", "1D test 1: kRepoUrl");
+  // argv[1] must name the repository root: docs/ itself has to exist, or the test fails.
+  check(fs::is_directory(repo / "docs") && fs::is_directory(repo / "native"),
+        "1D test 1: argv[1] names the repository root (docs/ and native/ exist)", repo.string());
   const bool haveGuides = fs::is_directory(repo / "docs" / "user");
   const bool haveForms = fs::is_directory(repo / ".github" / "ISSUE_TEMPLATE");
   if (!haveGuides) std::cout << "note: docs/user does not exist yet (step 1D.3); guide files not checked\n";
@@ -184,6 +189,12 @@ void planCases() {
       "ftp://example.com/x",
       "http://",
       "https://",
+      "https:///etc/passwd",
+      "https://?x",
+      "https://#x",
+      "http:///x",
+      "http://?x",
+      "http://#x",
       "https:/example.com",
       "https://example.com/a b",
       "https://example.com/\"x",
@@ -260,6 +271,25 @@ void spawnCases(const fs::path& work) {
         "1D test 1: refused targets return false");
   check(!fs::exists(out), "1D test 1: and the opener was not started for any of them");
   // Failure reporting.
+  // The opener inherits no descriptor but 0, 1 and 2, even one that is not close-on-exec.
+  {
+    const int leak = ::open("/dev/null", O_RDONLY);  // deliberately without O_CLOEXEC
+    const int high = leak >= 0 ? fcntl(leak, F_DUPFD, 200) : -1;  // a number the shell will not pick itself
+    if (leak >= 0) ::close(leak);
+    check(high >= 200, "1D test 1: a non-close-on-exec descriptor was opened for the inheritance case");
+    makeScript("ls /proc/$$/fd > '" + out.string() + ".fds'\n");
+    check(openExternalWith(script.string(), "https://example.com/", exe.string()), "1D test 1: the descriptor-listing opener ran");
+    std::string fds = readFile(out.string() + ".fds");
+    for (int i = 0; i < 50 && fds.empty(); ++i) {  // the script may still be writing
+      usleep(20000);
+      fds = readFile(out.string() + ".fds");
+    }
+    check(!fds.empty(), "1D test 1: the opener listed its descriptors", fds);
+    check(fds.find(std::to_string(high) + "\n") == std::string::npos,
+          "1D test 1: the opener did not inherit a non-close-on-exec descriptor", fds);
+    if (high >= 0) ::close(high);
+    fs::remove(out.string() + ".fds");
+  }
   makeScript("exit 3\n");
   check(!openExternalWith(script.string(), "https://example.com/", exe.string()), "1D test 1: an opener that exits non-zero is reported as failure");
   check(!openExternalWith((work / "no-such-opener").string(), "https://example.com/", exe.string()),

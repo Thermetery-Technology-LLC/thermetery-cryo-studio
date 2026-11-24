@@ -87,7 +87,10 @@ std::optional<OpenPlan> planOpenExternal(const std::string& target, const std::s
   const bool http = iequalsPrefix(target, "http://");
   const bool https = iequalsPrefix(target, "https://");
   if (http || https) {
-    if (target.size() <= (https ? 8u : 7u)) return std::nullopt;  // no host
+    const std::size_t hostAt = https ? 8u : 7u;
+    if (target.size() <= hostAt) return std::nullopt;  // nothing after the scheme
+    const char first = target[hostAt];
+    if (first == '/' || first == '?' || first == '#') return std::nullopt;  // no host
     for (unsigned char c : target) {
       if (!isUrlByte(c)) return std::nullopt;
     }
@@ -397,7 +400,10 @@ bool openExternalWith(const std::string& program, const std::string& target,
   // argv = {program, target}: the target is exactly one argument and no shell parses it.
   std::vector<char*> argv = {const_cast<char*>(program.c_str()), const_cast<char*>(plan->target.c_str()),
                              nullptr};
-  const int devNull = ::open("/dev/null", O_RDWR);
+  const int devNull = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+  // Looked up before the fork so the child makes only async-signal-safe calls.
+  const long maxFdQuery = sysconf(_SC_OPEN_MAX);
+  const int maxFd = maxFdQuery > 0 && maxFdQuery < 1048576 ? static_cast<int>(maxFdQuery) : 4096;
   const pid_t pid = fork();
   if (pid < 0) {
     if (devNull >= 0) ::close(devNull);
@@ -408,7 +414,14 @@ bool openExternalWith(const std::string& program, const std::string& target,
       dup2(devNull, STDIN_FILENO);
       dup2(devNull, STDOUT_FILENO);
       dup2(devNull, STDERR_FILENO);
-      if (devNull > STDERR_FILENO) ::close(devNull);
+    }
+    // The opener must not inherit any parent descriptor (a session lock held by flock would outlive
+    // the app): close everything from 3 up, close_range first, a loop where it is unavailable.
+#ifdef __linux__
+    if (close_range(3, ~0U, 0) != 0)
+#endif
+    {
+      for (int fd = 3; fd < maxFd; ++fd) ::close(fd);
     }
     execvp(argv[0], argv.data());
     _exit(127);  // opener not installed
