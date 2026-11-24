@@ -1437,3 +1437,18 @@ a trailing `preparePlate` parameter as Adaptive already does, needs engine edits
 table (the solve-for and coupled orchestrators) and is not built in 2C.5; it is follow-up step
 2C.5b ([F] ruling 28 of the E18 kickoff), which re-times the three repeated cases. The Windows
 timing is not measured.
+
+Added 2026-11-24 (2C.5b, [F] ruling 28): the cache is built. `ThinFeatureMeasurementCache`
+(`thin_features.hpp`), keyed on the exact bytes of `mesh.positions` and the triangle-test budget,
+reaches `preparePlate` through a trailing parameter; the solve-for controller and the
+cycle-coupled search each share one, and an Adaptive run measures only at the first pass that
+classifies or writes a refusal suffix. Warnings are byte-identical with and without it. Re-timed
+by 2C.5's method (seven alternating rounds with the cache on and forced off, minimum to maximum,
+Linux aarch64, other lanes running, 1-minute load 15.7 to 26.7): the 64 consecutive `cpu-evap.stl`
+preparations of `coupled::coupled` measure 16 times (once per search) instead of 64, and the check
+falls from 11.35 to 11.48 percent of their span (0.971 to 0.976 s of 8.50 to 8.58 s) to 3.23 to
+3.27 percent (0.252 to 0.256 s of 7.76 to 7.86 s); the plate-only solve-for at 3 mm falls from
+0.352 to 0.377 s, 83.4 to 84.9 percent of it the check, to 0.068 to 0.090 s, 26.5 to 35.4 percent,
+one measurement being the floor for a run that cheap; at 1 mm the check falls from 7.1 to 8.9
+percent to 0.48 to 0.82 percent. A refused Adaptive run on `cpu-evap.stl` no longer measures. The
+Windows timing is not measured.
