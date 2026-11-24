@@ -6,13 +6,19 @@
 //   * LiquidInterp — atT / hAtT / TfromH round-trip / atH (the T↔h inversion).
 //   * marchSinglePhaseChannel — energy invariant ṁ·(h_out−h_in)=ΣQ; T resolved from enthalpy;
 //     determinism.
+//   * E18 2D.2 momentum (spec 2D acceptance test 3, march identities) — a hand-computed march on a
+//     2 x 2 mm square duct; friction + ports + acceleration sum to dP; signs; the zero-coefficient,
+//     constant-density and long-duct limits; bin-count independence where the formulas give it.
 //   * spBoilingOnset / spHighExitDt — byte-pinned messages (exposed-factory pattern).
 // ============================================================================================
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
 #include "cryo/plate/channels/geodesic.hpp"
+#include "cryo/plate/channels/singlePhase/duct.hpp"  // DuctShape, F(x), port K (E18 2D.2)
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/channels/singlePhase/march.hpp"
 #include "cryo/plate/channels/singlePhase/warnings.hpp"
@@ -101,8 +107,253 @@ void testMarch() {
 
   // Determinism.
   const cp::SinglePhaseMarchResult r2 = cp::marchSinglePhaseChannel(mi);
-  bool same = r.P == r2.P && r.h == r2.h && r.T == r2.T && r.dP == r2.dP;
+  bool same = r.P == r2.P && r.h == r2.h && r.T == r2.T && r.dP == r2.dP &&
+              r.dpFriction == r2.dpFriction && r.dpPorts == r2.dpPorts && r.dpAccel == r2.dpAccel;
   ct::check(same, "march: byte-deterministic repeat");
+}
+
+// ---- E18 2D.2: momentum identities (spec 2D acceptance test 3) -----------------------------
+
+// The fixture table with a constant density (995 kg/m³), for the constant-density limit.
+cryo::LiquidPropTable constantRhoTable() {
+  cryo::LiquidPropTable t = fixtureTable();
+  for (double& r : t.rho) r = 995.0;
+  return t;
+}
+
+bool relNear(double a, double b, double tol) {
+  const double scale = std::max(std::abs(a), std::abs(b));
+  return std::abs(a - b) <= tol * (scale > 0 ? scale : 1.0);
+}
+
+std::string num(double v) {
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%.17g", v);
+  return buf;
+}
+
+struct SquareCase {
+  int nBins{10};
+  double L{0.05};
+  double A{4e-6};
+  double Dh{2e-3};
+  double mdot{2e-3};
+  double Qtotal{0};
+  double inletP{2e5};
+  double pFloor{1e3};
+};
+
+cp::SinglePhaseMarchResult runCase(cp::LiquidInterp& interp, const cp::ChannelBins& bins, const SquareCase& c,
+                                   const cp::DuctShape* duct = nullptr) {
+  cp::SinglePhaseMarchInput mi;
+  mi.mdot = c.mdot;
+  mi.bins = &bins;
+  mi.inletP = c.inletP;
+  mi.inletH = interp.hAtT(300);
+  mi.Q.assign(static_cast<std::size_t>(bins.nBins), c.Qtotal / bins.nBins);
+  mi.interp = &interp;
+  mi.pFloor = c.pFloor;
+  mi.duct = duct;
+  return cp::marchSinglePhaseChannel(mi);
+}
+
+void checkPartsSum(const cp::SinglePhaseMarchResult& r, const std::string& what) {
+  ct::check(!r.pressureFloored, what + ": not floored");
+  const double sum = r.dpFriction + r.dpPorts + r.dpAccel;
+  ct::check(relNear(sum, r.dP, 1e-9), what + ": dpFriction + dpPorts + dpAccel = dP to 1e-9",
+            "sum=" + num(sum) + " dP=" + num(r.dP));
+}
+
+// One full march recomputed by hand outside the repo (status-table evidence entry, 2D.2): a 2 x 2 mm
+// square duct (gamma = 1, alpha = 1, fRe_D = 56.9184), 10 bins over 50 mm, ṁ = 2 g/s
+// (G = G_c = 500 kg/(m²·s), Re = 1000), inlet 300 K and 2 bar, the fixture table.
+void testMarchHandCase() {
+  cp::LiquidInterp interp(fixtureTable());
+  const SquareCase c;
+  const cp::ChannelBins bins = uniformBins(c.nBins, c.L / c.nBins, c.A, c.Dh);
+  {
+    const cp::SinglePhaseMarchResult r = runCase(interp, bins, c);
+    ct::check(relNear(r.dpFriction, 326.591009108039, 1e-9), "hand adiabatic: dpFriction", num(r.dpFriction));
+    ct::check(relNear(r.dpPorts, 188.442211055276, 1e-9), "hand adiabatic: dpPorts", num(r.dpPorts));
+    ct::check(r.dpAccel == 0.0, "hand adiabatic: dpAccel exactly 0", num(r.dpAccel));
+    ct::check(relNear(r.dP, 515.033220163314, 1e-9), "hand adiabatic: dP", num(r.dP));
+    checkPartsSum(r, "hand adiabatic");
+  }
+  {
+    SquareCase hc = c;
+    hc.Qtotal = 100.0;
+    const cp::SinglePhaseMarchResult r = runCase(interp, bins, hc);
+    ct::check(relNear(r.dpFriction, 327.241525752982, 1e-9), "hand heated: dpFriction", num(r.dpFriction));
+    ct::check(relNear(r.dpPorts, 189.201917767158, 1e-9), "hand heated: dpPorts", num(r.dpPorts));
+    ct::check(relNear(r.dpAccel, 1.51941342376233, 1e-9), "hand heated: dpAccel", num(r.dpAccel));
+    ct::check(relNear(r.dP, 517.962856943923, 1e-9), "hand heated: dP", num(r.dP));
+    ct::check(relNear(r.exit.T, 311.961722488038, 1e-12), "hand heated: exit T", num(r.exit.T));
+    checkPartsSum(r, "hand heated");
+  }
+}
+
+void testMarchIdentities() {
+  cp::LiquidInterp interp(fixtureTable());
+  const SquareCase c;
+  const double G = c.mdot / c.A;
+  const cp::ChannelBins bins = uniformBins(c.nBins, c.L / c.nBins, c.A, c.Dh);
+  const cp::DuctShape shape = cp::ductShapeFromBins(bins, 0.0);
+  const double Re = G * c.Dh / 1e-3;
+
+  // Adiabatic, constant area: dP = F(L)·G²/(2ρDh) + 1.5·G²/(2ρ); no acceleration.
+  {
+    const cp::SinglePhaseMarchResult r = runCase(interp, bins, c);
+    const double rho = interp.atH(interp.hAtT(300)).rho;
+    const double FL = cp::ductApparentFrictionProduct(c.L, Re, c.Dh, shape);
+    const double want = FL * G * G / (2 * rho * c.Dh) + 1.5 * G * G / (2 * rho);
+    ct::check(relNear(r.dP, want, 1e-9), "identity: adiabatic constant area dP = F(L) term + 1.5 G^2/(2 rho)",
+              "dP=" + num(r.dP) + " want=" + num(want));
+    ct::check(relNear(r.dpFriction, FL * G * G / (2 * rho * c.Dh), 1e-9),
+              "identity: adiabatic friction telescopes to F(L)");
+    ct::check(r.dpAccel == 0.0, "identity: adiabatic constant area has no acceleration");
+    checkPartsSum(r, "identity adiabatic");
+    // Ports: exactly the two K terms at G_c = ṁ/A_c, so a zero coefficient leaves no port loss.
+    const double Gc = c.mdot / shape.areaC;
+    ct::check(r.dpPorts == cp::ductPortLossDP(Gc, rho, rho), "ports: = ductPortLossDP(G_c, rho_in, rho_out)");
+    const double kIn = cp::kPortKEntrance * Gc * Gc / (2 * rho);
+    const double kOut = cp::kPortKExit * Gc * Gc / (2 * rho);
+    ct::check(std::abs(r.dpPorts - kIn - kOut) <= 1e-12 * r.dpPorts,
+              "ports: no term beyond K_in q_in + K_out q_out (zero K => zero port loss)");
+    ct::check(relNear(r.dpPorts, 1.5 * G * G / (2 * rho), 1e-12), "ports: constant rho gives 1.5 G_c^2/(2 rho)");
+    // Taking the port part out leaves friction + acceleration exactly: the march with K = 0.
+    ct::check(relNear(r.dP - r.dpPorts, r.dpFriction + r.dpAccel, 1e-9),
+              "ports: dP without the port part is friction + acceleration (K = 0 limit)");
+  }
+
+  // Heated, constant area: dpAccel = G²(1/ρ_out − 1/ρ_in).
+  {
+    SquareCase hc = c;
+    hc.Qtotal = 100.0;
+    const cp::SinglePhaseMarchResult r = runCase(interp, bins, hc);
+    const double rhoIn = interp.atH(interp.hAtT(300)).rho;
+    const double rhoOut = interp.atH(r.exit.h).rho;
+    const double want = G * G * (1 / rhoOut - 1 / rhoIn);
+    ct::check(relNear(r.dpAccel, want, 1e-9), "identity: heated constant area dpAccel = G^2 (1/rho_out - 1/rho_in)",
+              "dpAccel=" + num(r.dpAccel) + " want=" + num(want));
+    ct::check(r.dpFriction > 0 && r.dpPorts > 0 && r.dpAccel > 0,
+              "signs: heated liquid — friction, ports and acceleration all positive");
+    ct::check(relNear(r.dpPorts, cp::ductPortLossDP(c.mdot / shape.areaC, rhoIn, rhoOut), 1e-15),
+              "ports: inlet K at rho_in, outlet K at rho_out");
+    checkPartsSum(r, "identity heated");
+  }
+
+  // Constant density, heated, constant area: no acceleration.
+  {
+    cp::LiquidInterp flat(constantRhoTable());
+    SquareCase hc = c;
+    hc.Qtotal = 100.0;
+    const cp::SinglePhaseMarchResult r = runCase(flat, bins, hc);
+    ct::check(std::abs(r.dpAccel) <= 1e-12 * (G * G / 995.0), "limit: constant density gives no acceleration",
+              num(r.dpAccel));
+    checkPartsSum(r, "constant density");
+  }
+
+  // Adiabatic area step (A1 for the first half, A2 for the second): Bernoulli,
+  // dpAccel = (G_2² − G_1²)/(2ρ) — half of the old G²/ρ difference. Contraction (+) and expansion (−).
+  for (const double A2 : {2e-6, 8e-6}) {
+    cp::ChannelBins step = uniformBins(c.nBins, c.L / c.nBins, c.A, c.Dh);
+    for (int j = c.nBins / 2; j < c.nBins; ++j) step.A[static_cast<std::size_t>(j)] = A2;
+    step.volume = 0;
+    for (int j = 0; j < c.nBins; ++j) step.volume += step.A[static_cast<std::size_t>(j)] * step.ds;
+    const cp::SinglePhaseMarchResult r = runCase(interp, step, c);
+    const double rho = interp.atH(interp.hAtT(300)).rho;
+    const double G1 = c.mdot / c.A, G2 = c.mdot / A2;
+    const double want = (G2 * G2 - G1 * G1) / (2 * rho);
+    ct::check(relNear(r.dpAccel, want, 1e-12), "identity: adiabatic area step dpAccel is Bernoulli",
+              "A2=" + num(A2) + " dpAccel=" + num(r.dpAccel) + " want=" + num(want));
+    ct::check(A2 < c.A ? r.dpAccel > 0 : r.dpAccel < 0, "signs: contraction accelerates (+), expansion recovers (-)");
+    // Ports reference the channel's A_c = volume / L, not a bin area.
+    const cp::DuctShape s2 = cp::ductShapeFromBins(step, 0.0);
+    const double Gc = c.mdot / s2.areaC;
+    ct::check(relNear(r.dpPorts, 1.5 * Gc * Gc / (2 * rho), 1e-12), "ports: referenced to G_c = mdot/A_c");
+    checkPartsSum(r, "area step");
+  }
+
+  // Long duct (x+ = L/(Dh Re) = 10 at Re 100): the friction gradient at the outlet is fully developed,
+  // f_fd·ds·G²/(2ρDh) per bin, and the total tends to f_fd·L·G²/(2ρDh).
+  {
+    SquareCase lc = c;
+    lc.nBins = 200;
+    lc.mdot = 2e-4;  // G = 50, Re = 100
+    lc.L = 2.0;
+    const cp::ChannelBins lb = uniformBins(lc.nBins, lc.L / lc.nBins, lc.A, lc.Dh);
+    const cp::SinglePhaseMarchResult r = runCase(interp, lb, lc);
+    const double Gl = lc.mdot / lc.A;
+    const double rho = interp.atH(interp.hAtT(300)).rho;
+    const double fFd = cp::ductFullyDevelopedFriction(Gl * lc.Dh / 1e-3, lc.Dh, shape);
+    const double perBin = fFd * lb.ds * Gl * Gl / (2 * rho * lc.Dh);
+    const std::size_t m = static_cast<std::size_t>(lc.nBins);
+    const double lastBin = r.P[m - 2] - r.P[m - 1];  // adiabatic, constant area: friction only
+    ct::check(relNear(lastBin, perBin, 1e-5), "limit: long duct outlet friction is fully developed",
+              "lastBin=" + num(lastBin) + " fd=" + num(perBin));
+    const double fdTotal = fFd * lc.L * Gl * Gl / (2 * rho * lc.Dh);
+    ct::check(r.dpFriction > fdTotal && relNear(r.dpFriction, fdTotal, 1e-2),
+              "limit: long duct total friction above and within 1 % of fully developed");
+    ct::check(relNear(fFd * (Gl * lc.Dh / 1e-3), shape.fReD, 1e-9), "limit: laminar f_fd = fRe_D/Re");
+    checkPartsSum(r, "long duct");
+  }
+
+  // Bin-count independence where the formulas give it: the adiabatic constant-area dP (friction
+  // telescopes, ports and acceleration are channel quantities), and the heated constant-area
+  // acceleration and ports (they depend on the inlet and outlet states only).
+  {
+    double dPAd[3], accH[3], portH[3];
+    const int ns[3] = {10, 20, 40};
+    for (int k = 0; k < 3; ++k) {
+      const cp::ChannelBins b = uniformBins(ns[k], c.L / ns[k], c.A, c.Dh);
+      dPAd[k] = runCase(interp, b, c).dP;
+      SquareCase hc = c;
+      hc.Qtotal = 100.0;
+      const cp::SinglePhaseMarchResult rh = runCase(interp, b, hc);
+      accH[k] = rh.dpAccel;
+      portH[k] = rh.dpPorts;
+    }
+    for (int k = 1; k < 3; ++k) {
+      ct::check(relNear(dPAd[k], dPAd[0], 1e-12), "bins: adiabatic constant-area dP independent of the bin count",
+                num(dPAd[0]) + " vs " + num(dPAd[k]));
+      ct::check(relNear(accH[k], accH[0], 1e-9), "bins: heated acceleration independent of the bin count",
+                num(accH[0]) + " vs " + num(accH[k]));
+      ct::check(relNear(portH[k], portH[0], 1e-12), "bins: heated port loss independent of the bin count");
+    }
+  }
+
+  // The duct pointer: null ⇒ ductShapeFromBins(bins, 0), bit for bit; a passed shape is used.
+  {
+    SquareCase hc = c;
+    hc.Qtotal = 100.0;
+    const cp::SinglePhaseMarchResult rNull = runCase(interp, bins, hc);
+    const cp::SinglePhaseMarchResult rOwn = runCase(interp, bins, hc, &shape);
+    ct::check(rNull.P == rOwn.P && rNull.dP == rOwn.dP && rNull.dpFriction == rOwn.dpFriction &&
+                  rNull.dpPorts == rOwn.dpPorts && rNull.dpAccel == rOwn.dpAccel,
+              "duct: null pointer = ductShapeFromBins(bins, 0), bit-identical");
+    const cp::DuctShape longer = cp::ductShapeFromBins(bins, bins.ds);  // A_c over L + dx
+    const cp::SinglePhaseMarchResult rLong = runCase(interp, bins, hc, &longer);
+    // A_c = volume/(L + ds) is smaller by L/(L + ds), so the port loss rises by ((L + ds)/L)².
+    const double ratio = (bins.L + bins.ds) / bins.L;
+    ct::check(relNear(rLong.dpPorts, rNull.dpPorts * ratio * ratio, 1e-12),
+              "duct: a passed shape sets G_c = mdot/A_c of that shape",
+              num(rLong.dpPorts) + " vs " + num(rNull.dpPorts * ratio * ratio));
+    const cp::SinglePhaseMarchResult rLong2 = runCase(interp, bins, hc, &longer);
+    ct::check(rLong.P == rLong2.P && rLong.dP == rLong2.dP && rLong.dpFriction == rLong2.dpFriction &&
+                  rLong.dpPorts == rLong2.dpPorts && rLong.dpAccel == rLong2.dpAccel,
+              "duct: rerun bit-identical");
+  }
+
+  // The pressure floor also applies after the outlet port.
+  {
+    SquareCase fc = c;
+    fc.inletP = 2e5;
+    fc.pFloor = 2e5 - 400;  // friction + inlet port (~389 Pa) clear it; the outlet port does not
+    const cp::SinglePhaseMarchResult r = runCase(interp, bins, fc);
+    ct::check(r.pressureFloored && r.exit.P == fc.pFloor && r.dP == 400.0,
+              "floor: applied after the outlet port", "exitP=" + num(r.exit.P) + " dP=" + num(r.dP));
+    ct::check(r.dpFriction + r.dpPorts + r.dpAccel > r.dP, "floor: parts are as charged, above the floored dP");
+  }
 }
 
 // Sample-plate single-phase input (mirror of the web couple.test / smoke.e2e setup): CoolProp-free
@@ -323,6 +574,8 @@ int main() {
   testLiquidInterp();
   testLiquidInterpClamp();
   testMarch();
+  testMarchHandCase();    // E18 2D.2, spec 2D test 3 (hand-computed march)
+  testMarchIdentities();  // E18 2D.2, spec 2D test 3 (march identities)
   testCoupleHotBlock();
   testRjcInletReference();
   testSpPropsRangeEmission();
