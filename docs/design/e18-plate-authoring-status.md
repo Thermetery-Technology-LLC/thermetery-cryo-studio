@@ -54,7 +54,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2D.5 | γ · Self-golden | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.6 | γ · Re-pins and qualification | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.7 | γ · UI, release notes, docs, review | [O] | NOT STARTED | — |
-| 2A.1 | δ · Generator core | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2A.1 | δ · Generator core | [O] | IN REVIEW | 2026-11-24 (Linux, `f7e0fdf`, then `6b883e9` for E18 [F] ruling 27, then `3a8dc61` for the re-review, then `accb9a8` for the round-2 review): `cold_plate_generator.{hpp,cpp}` with `ColdPlateSpec`, the float breakpoint-grid emitter, role-derived bands bounded to the mouth section and padded by `kPortBandPad` (1 µm), named validation errors printed in fixed notation, each breaking value and its limit at a shared figure count so the value reads on the failing side and the printed limit passes, a length within 1 pm of zero as 0, and the JSON block; `plate::cold_plate_generator` passes tests 1 (unedited: Adaptive parallel N = 1 to 3 and three larger plates qualify with one channel per bore, the 3-pass serpentine refuses `UnsupportedTopology`), 2 (Uniform 8 and 1 components, all fed, no leak or unmatched, also on eight plates off the cell lattice that the old bands failed in seven of; mouths in their bands after 100 x 70 mm) and 3 (geometry, byte-equal regeneration, mesh hash pins unmoved, 14 named errors, 11 message-format, 6 derived-limit, 2 zero-floor and 3 channel-width cases, JSON); negative controls fail it; native battery 256/256; wincross PASSED. Three per-environment hash pins for Windows. See the evidence log. |
 | 2A.2 | δ · File block and lowering | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2A.3 | δ · Create, apply and carry | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2A.4 | δ · Native UI | [O] | NOT STARTED | — |
@@ -2698,3 +2698,523 @@ changed). Not verified here: the test on the owner's Windows build, where paths 
 - The web gate was not run: no file under `src/`, `validation/`, `scripts/` or the package files changed.
 
 Not merged: 2D.4 is approved and held on its lane with 2D.2 and 2D.3 ([F] ruling 26). The account's usage limit ended the wave early: 2A.1's last fix was committed and not yet reviewed, 2E.5 had not started, and 2A.2 and 2A.3 wait for 2A.1. They continue in the next wave.
+
+### 2A.1 — 2026-11-24
+
+Branch `agent/e18/2a.1-generator-core` on this Linux aarch64 machine, based on
+`agent/e17-e18-integration` at `c2ed9e0`. No pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step** (spec 2A lists changes by file, not by step; written
+here before any edit): `native/libs/plate/include/cryo/plate/cold_plate_generator.hpp` (add),
+`native/libs/plate/src/cold_plate_generator.cpp` (add), `native/libs/plate/CMakeLists.txt` (modify:
+the source in `cryo_plate` and `cold_plate_generator` in the test foreach) and
+`native/libs/plate/tests/cold_plate_generator_test.cpp` (add). Every other row is steps 2 to 6:
+`design_lower.cpp`, `app_state.{hpp,cpp}`, `plate_document_patch.cpp` and `geometry_document_test.cpp`
+(2A.2); `loadmap.{hpp,cpp}`, `libs/app/CMakeLists.txt`, `cold_plate_state_test.cpp` and
+`document_revision_test.cpp` (2A.2 and 2A.3); the platelab UI files, `window_app.cpp` and
+`plate_panel_model_test.cpp` (2A.4); the `src/` files and their tests (2A.5, on hold); the fixture,
+`plate_e2e_generator.cmake`, `apps/cryostudio/CMakeLists.txt` and the docs (2A.6). No [F]-owned
+contract header is in this step's rows.
+
+**Built** (code commit `f7e0fdf`). `cold_plate_generator.hpp` and `.cpp` in `cryo_plate`, and
+`plate::cold_plate_generator` (labels `cpu;plate`) through the module test foreach. Nothing calls the
+module yet, so no result, golden, fixture or dump changed. The spec gives names but not signatures.
+The ones chosen here, for 2A.2 to 2A.4, 2B and 2C to call:
+
+- `ColdPlateSpec` {`version`, `pattern`, `lengthX`, `widthY`, `heightZ`, `channelCount` (int),
+  `channelWidth`, `channelDepth`, `finThickness`, `coverThickness`, `endWall`, `portDiameter`,
+  `inletEnd`, `firstPass`}, metres, defaulted `operator==`. The enums are `ColdPlatePattern`
+  {`Parallel`, `Serpentine`}, `ColdPlateInletEnd` {`XMin`, `XMax`} and `ColdPlateFirstPass`
+  {`YMin`, `YMax`}.
+- `GeneratedColdPlate generateColdPlate(const ColdPlateSpec&)` returns {`mesh`, `inlet`, `outlet`
+  (`PortBox`, plate-local), `minFeature`, `std::optional<ColdPlateSpecError> error`, `ok()`}. On an
+  error the mesh is empty.
+- `std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec&)`.
+  `ColdPlateSpecError` is {`ColdPlateSpecErrorKind kind`, `ColdPlateField field` (the field the
+  error shows under), `std::string message`}.
+- `ColdPlateSpec defaultColdPlateSpec(ColdPlatePattern)`.
+- `ColdPlateDerived deriveColdPlate(const ColdPlateSpec&)` returns {`pitch`, `floor`, `sideWall`,
+  `channelLength`, `minFeature`}, the readouts 2A.4's card needs, with the generator's own arithmetic.
+- `ColdPlateSpecParse parseColdPlateSpec(const nlohmann::ordered_json&)` returns
+  {`std::optional<ColdPlateSpec> spec`, `std::string verbatim`, `std::string error`}, and
+  `nlohmann::ordered_json writeColdPlateSpec(const ColdPlateSpec&)`.
+- Constants: `kMinGeneratedWall` = 0.5 mm; `kMaxGeneratedExtent` = 1 m; `kMinGeneratedChannelLength`
+  = 6 mm; `kColdPlateSpecVersion` = 1.
+
+**Decisions the spec left open, made here and open to review:**
+
+1. Default plate: 80 x 60 x 10 mm, 8 channels 4 x 4 mm, 2 mm fins, 3 mm cover, so a 6 mm pitch, 3 mm
+   floor and 7 mm side walls, as spec tests 7 and 10 imply. The end wall is 5 mm, from the
+   reference-case sheet's proposal. The port diameter is 4 mm: no document gives one, and it is
+   metadata that shapes no geometry, which is what the spec's "Out of scope" and D-E18-10's open
+   2A question 2 leave it as. The inlet is at xMin and the first pass at yMin. The serpentine
+   default has the same dimensions and 8 passes, so its outlet is at the inlet end.
+2. A serpentine turn rectangle sits inside the channel run, at `[L - e - w, L - e]` or
+   `[e, e + w]`, so the end wall keeps its full thickness at a turn. Turn `p` joins passes `p` and
+   `p + 1` at the far end for even `p` and at the inlet end for odd `p`.
+3. Validation adds rules the spec's list implies but does not name. The channel width and depth
+   have the same 0.5 mm floor as the walls (a gap under one Adaptive minimum cell). The fin is
+   checked only when `N > 1`: a one-channel plate has no fin. Outer dimensions are capped at 1 m,
+   so float narrowing cannot overflow and the mesh stays bounded. For a serpentine with `N > 1`,
+   the channel length must be at least `w + 2\,\mathrm{mm} + 0.5\,\mathrm{mm}`, so a turn stays
+   0.5 mm clear of the 2 mm port band at the other end of its pass (`TurnTooClose`). A too-narrow
+   side wall is reported as too many channels, with the largest count that fits,
+   `\lfloor (W - 1\,\mathrm{mm} + f) / (w + f) \rfloor`. The count is checked against the side-wall
+   expression itself, so the count reported always generates. When not even one channel fits, the
+   error is `PlateTooNarrow`, under the width field. Limits are inclusive to within 1 pm of
+   arithmetic slack.
+4. Ports. A one-pass serpentine is a straight channel (the spec's first edge case), so its bands
+   span the full y, as Parallel's do. There is no fin to take half of. A serpentine band also
+   spanned the full z of the plate. The spec gives a serpentine band only its y extent (the end
+   pass plus or minus fin/2), so the full z was this step's choice and not the spec's rule, which the
+   first header comment and this entry wrongly called it. Superseded by E18 [F] ruling 27: see
+   "Ruling 27 and the review's notes" below.
+5. JSON. Only a serpentine writes `firstPass`, so a Parallel spec always reads back with `YMin`.
+   So `parse(write(spec)) == spec` holds for every serpentine, and for every Parallel spec whose
+   `firstPass` is the default. The parser checks structure only:
+   `kind`, an integer `version`, number types, an integer `channelCount`, and the enum strings. It
+   ignores unknown keys. A block it cannot read as version 1 (another version, or a missing or
+   mistyped key) gives no spec, keeps `block.dump()` verbatim, and gives an error naming the
+   version or the key.
+
+**Geometry.** Each rectangle coordinate is narrowed to float first. The sorted, de-duplicated float
+breakpoints form the plan grid, which is why the test's volume reference can be built from
+float-narrowed breakpoints alone. The outer box is `makeBoxMesh`'s six quads. The cavity follows: a
+floor and a roof per inside cell, then one wall quad per grid edge between an inside and an outside
+cell, all in `sample.cpp`'s `quad()` triangle order. Emission order is fixed (box, floors, roofs,
+x-walls, y-walls, ascending grid order). There is no clock and no `long double`.
+
+**Commands and the output relied on.**
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`
+  (new source and test) and `ninja -C native/build/dev-linux-gcc -j 8`: built with no warning under
+  `-Wall -Wextra -Werror`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::cold_plate_generator|plate::determinism'`:
+  `plate::cold_plate_generator ...... Passed`, `plate::determinism_guard ... Passed`,
+  `100% tests passed, 0 tests failed out of 2`. The binary prints
+  `plate::cold_plate_generator: all checks passed`, and these lines:
+  - Test 1. `Adaptive qualification pinned to AdaptivePlateField::algorithmVersion = adaptive-hmm-0.1.1`.
+    The test reads the version by name, as `cryo::AdaptivePlateField{}.algorithmVersion`, and
+    checks that each preparation carries it; no literal is pinned. The 30 x 20 x 6 mm plate (4 x 2 mm
+    channels, 2 mm fins, floor and cover 2 mm, 5 mm end walls, a 10 x 10 mm 50 W die, single-phase
+    water, Adaptive at the template policy with `minCellSize` 0.5 mm): `parallel N=1: status ok=1
+    channels=1` (367 leaves), `N=2: ok=1 channels=2` (914), `N=3: ok=1 channels=3` (572). The
+    3-pass serpentine prepares (596 leaves), and `prepareAdaptiveChannels` refuses it with
+    `UnsupportedTopology`, "Curved channel forks or contains multiple section contours.". For the
+    spec's risk row ("the qualification test sweeps N and sizes"), the test also qualifies three
+    larger parallel plates with one channel per bore: the default plate (8 channels, 14,624
+    leaves), the default resized to 100 x 70 mm (15,206 leaves), and 10 channels from xMax (17,480
+    leaves). This answers the spec's "Not verified" item: the Adaptive cells at a generated mouth do
+    fall inside the band.
+  - Test 2. Uniform `voxelize(0.5 mm)`, then `classifyVoidsSealed`, `labelComponents` and
+    `resolvePorts`. `default parallel: grid 160x120x20, 8 components, 8 fed, 0 warnings`. `default
+    serpentine: 1 components, 1 fed, 0 warnings`. The same holds after the resize to 100 x 70 mm
+    (grid 200x140x20), for a 7-pass serpentine from xMax and yMax, and for the six 30 x 20 x 6 mm
+    plates. After the resize, every mouth centre lies inside its own band and inside no other, and
+    every other pass end of a serpentine lies outside both bands.
+  - Test 3. The default parallel plate has 108 triangles and 9 shells. The default serpentine has
+    264 triangles and 2 shells. Every plate generated, 13 of them (both defaults, the odd
+    serpentine, parallel and serpentine at dimensions off the 0.5 mm lattice, the six 30 x 20 x 6 mm
+    plates, a serpentine whose turn spans overlap in x, and the minimum-wall plate), passes these
+    checks:
+    - each directed edge is used once, and its reverse once (watertight, consistently wound, no
+      T-junction);
+    - no triangle is degenerate;
+    - `V - E + F = 2` per shell;
+    - the outer shell's signed volume is positive and each cavity's is negative;
+    - the bbox minimum is exactly (0,0,0) and the maximum is (L, W, H) in float;
+    - the signed volume is at most `2.1 \times 10^{-15}` relative from the float-breakpoint reference
+      (the gate is `10^{-9}`);
+    - regenerating gives byte-equal positions and equal ports.
+
+    Fourteen invalid specs each return their named kind, their field, an empty mesh and a message
+    that says what to change. Examples: "Fin thickness is 0 mm; the generator needs at least
+    0.5 mm of solid between channels. Increase the fin thickness to 0.5 mm or more."; "11 channels
+    need 65 mm of width with 0.5 mm side walls, but the plate is 60 mm wide. At most 10 fit:
+    reduce the channel count to 10, or widen the plate, or narrow the channels or fins." Walls of
+    exactly 0.5 mm and a channel of exactly 6 mm generate. Ten channels fit 60 mm. A 0.75 mm fin is
+    valid and is the `minFeature`, which is 2C's soft hint and not an error.
+
+    JSON: the keys come in the design-file order, and a parallel block has no `firstPass`.
+    `parse(write(spec)) == spec`, both directly and through the dumped text, for five specs.
+    Version 99 (with an extra array key) gives no spec, `verbatim == block.dump()` and "These cold
+    plate parameters are version 99, written by a newer Cryo Studio; this build reads version 1.
+    They are kept unchanged and are read-only; the embedded mesh is used." A missing key, an
+    unknown `firstPass`, a fractional `channelCount` and a non-object block each give no spec.
+- Negative controls, on scratch edits of the generator that were reverted before the commit:
+  - One y-wall winding flipped: 84 checks fail, among them "every directed edge used once and its
+    reverse once", the shell count, the shell-sign check, the volume (0.093 relative) and the
+    Adaptive preparation.
+  - The xMax port band moved off the mouth: Test 2 fails with "every component fed" and "no
+    CHANNEL_PORT_UNMATCHED".
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native` on `f7e0fdf`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  67.81 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-021545.log`; it shows `plate::cold_plate_generator ... Passed 1.55 sec`
+  and `plate::determinism_guard ... Passed`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` on `f7e0fdf`:
+  `wincross compile check PASSED` (log `wincross-20261124-021700.log`). It built
+  `cold_plate_generator.cpp.obj` and `cold_plate_generator_test.exe`.
+
+**Thin features (spec 2C as amended by E18 rulings 21 and 22).** No Uniform 0.5 mm grid in the test
+warns: `classifyThinFeatures` gives 0 groups for both defaults, both resized defaults, the 7-pass
+serpentine and the six 30 x 20 x 6 mm plates. Every wall and gap there is at least 2 mm, which is
+four cells. On Adaptive, at the template policy (`minCellSize` 0.5 mm, `maxCellSize` 4 mm), the
+following plates warn and the following stay quiet. The test prints these lines and does not assert
+them:
+
+- The four 30 x 20 x 6 mm plates of test 1 each carry one `THIN_FEATURE_UNRESOLVED`, for the 2 mm
+  cover at z = 5 mm. It lies in 2 mm leaves, so `S = 1`.
+- The default parallel plate is quiet.
+- The default resized to 100 x 70 mm warns: "a 2 mm wall at (65, 35, 4.333) mm ... at a cell size
+  of 2 mm", plus 6 others.
+- Ten channels from xMax (1 mm side walls) warn: "a 1 mm wall ... at a cell size of 1 mm".
+
+So at the template policy the two-cell rule flags generated walls of 2 mm and less whenever they
+fall in leaves of their own size. Whether the default stays quiet depends on how its walls line up
+with the dyadic leaves. This does not affect 2A.4's card hint, which compares `minFeature` with the
+minimum cell, but the warning will show on Adaptive runs of resized plates.
+
+**Per-environment pins (E18 [F] ruling 8), first pinned here on Linux aarch64, for the Windows
+session to confirm.** These are the FNV-1a 64 hashes of the float bit patterns:
+
+- default parallel mesh: `0x9185c86dbbd8a497`
+- default serpentine mesh: `0x9a7c695c91249a5b`
+- `writeColdPlateSpec(default serpentine).dump()`: `0x6c80a094b4855557`
+
+The mesh arithmetic is IEEE double with FP contraction off, narrowed to float once, so the pins are
+expected to hold on Windows. No other value in the test is a platform pin.
+
+**Finding for [F], ruled on (E18 [F] ruling 27) and fixed in `6b883e9`: the port bands leaked on
+Uniform off the cell lattice.** A Parallel band spanned the full y and z of the plate, as the spec
+said, and a serpentine band the full z, which was this step's choice (the spec gives a serpentine
+band only its y extent). Both reached 0.5 mm into the end wall. The leak condition: W or H not a
+whole multiple of the cell size. Uniform `voxelize` then adds a last row or layer whose centre lies
+outside the plate. (The 0.5 mm reach into the end wall could meet the same layer past the far end
+when L is not a whole multiple and the end wall is thin; ruling 27 adds that case to test 2.) Those cells are `VOID_OUTSIDE` and were
+6-adjacent to band cells, so `resolvePorts`' leak scan reported `CHANNEL_PORT_LEAK` (Critical) on a
+sealed plate with every component fed: the default 80 x 60 x 10 mm plate of both patterns at
+0.7 mm cells, widthY 59.7 mm (Parallel) and heightZ 10.2 mm (both patterns) at 0.5 mm cells. The fix,
+per the ruling: a band covers the mouth section and nothing more (x from the mouth 2 mm into the
+channel, y over the channels it feeds, z over the channel depth), each bound padded outward by
+`kPortBandPad` = 1 µm. A band cell is then beside an outside cell only when a wall is thinner than
+one cell and the grid misses it, which is a true leak in the voxel model. The measurements and the
+negative control are in the entry below.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: the per-environment pins on the owner's Windows build. The `_WIN32`
+side is compile-checked only, and there is no `_WIN32` code in this step. No E18-F1 row: no [F]-owned
+contract header changed.
+
+The last commit on the branch at that point was the docs-only evidence commit `afb55e0`.
+
+### 2A.1 — ruling 27 and the review's notes (2026-11-24)
+
+Same branch, on top of `afb55e0`. The review found the emitter, the tests and the records sound and
+escalated the port-band leak; E18 [F] ruling 27 (on the integration branch, not merged into this
+branch) decided it. Code commit `6b883e9`; files changed: `cold_plate_generator.hpp`,
+`cold_plate_generator.cpp` and `cold_plate_generator_test.cpp`, all in this step's change-table
+rows, plus this status file. `native/libs/plate/CMakeLists.txt` is unchanged this round.
+
+**The bands (ruling 27).** `generateColdPlate` now gives each band the mouth section of the cavity:
+x from the mouth 2 mm into the channel (`[e, e + 2\,\mathrm{mm}]` at xMin, `[L - e - 2\,\mathrm{mm},
+L - e]` at xMax), no longer 0.5 mm into the end wall; y over the channels it feeds, from the first
+channel's `y_0` to the last channel's `y_1` for Parallel and for a one-pass serpentine, the end pass's
+`[y_0, y_1]` for a serpentine with more passes (no more plus or minus fin/2); z over
+`[floor, floor + d]`, no longer the full height. Each bound is moved outward by the new header
+constant `kPortBandPad = 1e-6` m. The old 0.5 mm `kBandIntoWall` constant is gone. The turn
+clearance rule (`TurnTooClose`) is unchanged: the band reaches 2 mm plus 1 µm, so the clearance is
+0.5 mm less 1 µm. The mesh is not touched, so the two mesh hash pins did not move:
+`default parallel: 108 triangles, 9 shells, ... mesh fnv1a 9185c86dbbd8a497` and
+`default serpentine: 264 triangles, 2 shells, ... mesh fnv1a 9a7c695c91249a5b`, byte for byte the
+values pinned in `f7e0fdf`; the JSON pin `0x6c80a094b4855557` holds too.
+
+**Acceptance test 1, unedited, passes with the new bands.** The same lines as before:
+`Adaptive parallel N=1: status ok=1 channels=1`, `N=2: status ok=1 channels=2`,
+`N=3: status ok=1 channels=3` (367, 914 and 572 leaves), the default plate (14,624 leaves), the
+100 x 70 mm plate (15,206) and ten channels from xMax (17,480) each `ok()` with one channel per bore,
+and `Adaptive serpentine 3 passes: refused "Curved channel forks or contains multiple section
+contours."`. Adaptive refuses no plate it accepted before.
+
+**Acceptance test 2, new cases.** `checkBand` pins the band to the mouth section padded by
+`kPortBandPad` (within `10^{-15}` m) for the default parallel inlet and outlet (y 7 to 53 mm, z 3 to
+7 mm), the default serpentine's two end passes (y 7 to 11 and 49 to 53 mm, both at xMin) and a
+one-pass serpentine. `portCase` runs `voxelize`, `classifyVoidsSealed`, `labelComponents` and
+`resolvePorts`, asserts the component count, every component fed, no `CHANNEL_PORT_LEAK` and no
+`CHANNEL_PORT_UNMATCHED`, and also asserts that the grid's last cell centre on some axis lies outside
+the plate, so each case really has an outside layer. Output:
+
+| Case | Grid | Result |
+| --- | --- | --- |
+| default parallel at 0.7 mm | 115x86x15 | 8 components, 8 fed, warnings: none |
+| parallel widthY 59.7 mm, 0.5 mm | 160x120x20 | 8 components, 8 fed, warnings: none |
+| parallel heightZ 10.2 mm, 0.5 mm | 160x120x21 | 8 components, 8 fed, warnings: none |
+| parallel endWall 0.5 mm, lengthX 80.2 mm, 0.5 mm | 161x120x20 | 8 components, 8 fed, warnings: none |
+| default serpentine at 0.7 mm | 115x86x15 | 1 components, 1 fed, warnings: none |
+| serpentine widthY 59.7 mm, 0.5 mm | 160x120x20 | 1 components, 1 fed, warnings: none |
+| serpentine heightZ 10.2 mm, 0.5 mm | 160x120x21 | 1 components, 1 fed, warnings: none |
+| serpentine endWall 0.5 mm, lengthX 80.2 mm, 0.5 mm | 161x120x20 | 1 components, 1 fed, warnings: none |
+
+The serpentine end-wall case takes its inlet at xMax. With the default 8 passes both of its ports
+then sit at the far end, past which the 80.2 mm length leaves an outside layer (cell centre
+80.25 mm). From the default xMin both ports would sit at the xMin end, where the grid has no
+outside layer, and the case would test nothing.
+
+**Negative control: the old bands.** On a scratch edit of the generator (the `f7e0fdf` band code
+restored, everything else as committed), reverted by copying the committed file back (`cmp` clean)
+before any commit: 13 checks fail. The six `checkBand` checks fail, and seven of the eight new cases
+report `CHANNEL_PORT_LEAK`, every one still with every component fed: `default parallel at 0.7 mm`,
+`parallel widthY 59.7 mm`, `parallel heightZ 10.2 mm` (two leaks each), `parallel endWall 0.5 mm,
+lengthX 80.2 mm` (one leak, the outlet), `default serpentine at 0.7 mm`, `serpentine heightZ
+10.2 mm` and `serpentine endWall 0.5 mm, lengthX 80.2 mm` (two leaks each). `serpentine widthY
+59.7 mm` passes with the old bands too, as the 2A.1 probe table found: its old band spanned only the
+end pass plus or minus fin/2 in y and never reached the outside row. Test 1 passed with the old bands
+as well.
+
+**The review's notes.**
+
+- (a) Message lengths. `mm()` printed `%.4g`, so 0.49999999 mm read "0.5" and 5e6 m read "5e+09".
+  Lengths are now built with `std::to_chars` (so the C locale and the C runtime's printf play no
+  part) in fixed notation, four significant figures, at most 15 decimals, trailing zeros dropped and
+  "-0" read as "0", never with an exponent. A value that breaks a limit goes through
+  `mmBelow`/`mmAbove`, which in `6b883e9` added significant figures (up to 17) until the value's
+  text read strictly on the failing side of the four-figure text `mm(limit)`. That holds for the
+  fixed limits (0.5, 6 and 1000 mm are exact at four figures) but not for a derived limit whose
+  four-figure text rounds toward the value: the re-review found it, and `3a8dc61` prints the value
+  and the limit at a shared figure count (see "Re-review: derived limits" below). The wall, channel-section, floor, side-wall (the width
+  against the width needed), plate-width, channel-length and turn-clearance values print below, and
+  `TooLarge` prints above. Test 3 now prints, among others: "Cover thickness is 0.49999999 mm; the
+  generator needs at least 0.5 mm"; "End wall is 0.4999999 mm"; "Width is 4.99999 mm, too narrow
+  for one 4 mm channel"; "8 channels need 47 mm of width ... but the plate is 46.999999 mm wide";
+  "Length is 1000.0001 mm; the generator builds plates up to 1000 mm"; "Length is 5000000000 mm";
+  a 1e300 m height as a 304-digit integer; "Channel width is 0.000002 mm" for 2 nm; "Channel depth
+  is 0 mm" for 1e-300 m; "Port diameter is 0 mm" for -1e-300 m and "-2 mm" for -2 mm. Every
+  length in the fourteen earlier error messages is checked to be in plain fixed notation, and those
+  messages are unchanged byte for byte: each of the fourteen lines the binary prints is identical in
+  the run of the `%.4g` negative control below and in the committed run. Negative control, on a scratch edit restoring `%.4g` and
+  making `mmBelow`/`mmAbove` plain `mm()`, reverted the same way: 15 checks fail, every new
+  formatting case except the -2 mm control (for example "prints 0.4999999 (got 0.5)", "prints
+  5000000000 (got 5e+09)", "prints 0.000002 (got 2e-06)").
+- (b) `ColdPlateDerived::pitch` now says it has no meaning for one channel (no fin, and the fin is
+  not validated then), so 2A.4's readout should hide it at `channelCount` 1.
+- (c) `writeColdPlateSpec`'s comment says a Parallel spec does not keep `firstPass` through write
+  and parse, so a Parallel spec with YMax reads back unequal, and 2A.2's dirty and key comparisons
+  should compare written blocks.
+- (d) The leak condition and the fix are stated in the corrected finding above: W or H not a whole
+  multiple of the cell size, fixed by bounding each band to the mouth section plus 1 µm.
+
+The header's port comment is rewritten to the ruling and says that the full-z serpentine band of
+the first form was this step's choice, not the spec's rule; decision 4 and the finding in the entry
+above are corrected to match, and the finding's probe table is replaced by the ruling's outcome.
+
+**Commands and the output relied on.**
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: no warning under `-Wall -Wextra -Werror` (no new file,
+  so CMake did not re-run).
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::cold_plate_generator|plate::determinism'
+  --output-on-failure`: `plate::cold_plate_generator ...... Passed`, `plate::determinism_guard ...
+  Passed`, `100% tests passed, 0 tests failed out of 2`; the binary prints
+  `plate::cold_plate_generator: all checks passed`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native` on `6b883e9`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  54.92 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-033044.log`, with `plate::cold_plate_generator ... Passed 0.92 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` on `6b883e9`:
+  `wincross compile check PASSED` (log `wincross-20261124-033146.log`; it built
+  `cold_plate_generator.cpp.obj` and linked `plate_cold_plate_generator_test.exe`, so the
+  `std::to_chars` and `std::from_chars` overloads for `double` resolve on mingw-w64 GCC 13).
+
+**Per-environment pins (E18 [F] ruling 8), for the Windows session to confirm.** Unchanged from the
+entry above: default parallel mesh `0x9185c86dbbd8a497`, default serpentine mesh
+`0x9a7c695c91249a5b`, `writeColdPlateSpec(default serpentine).dump()` `0x6c80a094b4855557`. The
+message texts are now built from `std::to_chars`, which is exact on every conforming library, so the
+new message pins (for example "0.49999999", the 304-digit height) are expected to hold on Windows
+as well; they too are for the Windows run of the battery to confirm.
+
+Rules kept: fixed evaluation order, no clock, no randomness, no `long double`; names and signatures
+unchanged apart from the new constant `kPortBandPad`; no result, golden, fixture or dump changed
+(nothing calls the module yet). Not run: the web gate (nothing under `src/`, `validation/`,
+`scripts/` or the package files changed). Not verified here: the pins and the battery on the
+owner's Windows build. No E18-F1 row: `cold_plate_generator.hpp` is not an [F]-owned contract
+header. Spec 2A's three amended sentences are not edited: the spec is outside this step's files,
+and ruling 27 records the amendment.
+
+The last commit on the branch at that point was the docs-only evidence commit `1ea23a4`.
+
+### 2A.1 — re-review: derived limits (2026-11-24)
+
+Same branch, on top of `1ea23a4`. The re-review found ruling 27 applied correctly (the bands, the
+unchanged mesh, test 1 unedited, the eight port cases, and a sweep of 288 plates through Uniform
+with no leak, no unmatched port and every component fed) and blocked on note (a). Code commit
+`3a8dc61`; files changed: `cold_plate_generator.hpp` (comment only), `cold_plate_generator.cpp` and
+`cold_plate_generator_test.cpp`, plus this status file.
+
+**The defect.** `mmBelow`/`mmAbove` compared the value's text only with `mm(limit)`, the limit at
+four significant figures. For a derived limit that four-figure text can round toward the value, and
+then no number of the value's figures reads on the failing side; the loop ran out at 17 figures and
+printed binary noise. Reproduced on `6b883e9`: "8 channels need 15.62 mm ... but the plate is
+15.6226 mm wide" (channel width 1.2345 mm, fin 0.6781 mm, width 15.6226 mm); "Width is 5.0002 mm
+... Widen the plate to at least 5 mm" (one 4.0004 mm channel); "8 channels need 47 mm ... but the
+plate is 47.000030000000002 mm wide" (fin 2.000006 mm, width 47.00003 mm). The same held for the
+suggestions of the floor and short-channel rules, which printed the entered height or length with
+`mm()` ("height 7.5 mm ... Increase the height to at least 7.5 mm" for 7.4999 mm), and for the
+turn-clearance suggestion ("at least 16.5 mm" for an entered 16.5002 mm). The 6b883e9 report's
+deviation 5 called the rounded-down suggestion a cosmetic rounding; it is the same defect, fixed
+here.
+
+**The fix.** `mmPast(value, limit, above)` now returns both texts, printed at one shared count of
+significant figures: the fewest, from four up, at which the value's text reads strictly on the
+failing side of the limit's text, and the limit's text is not past the limit on the failing side by
+more than `kLengthTolerance` (1 pm), so the limit as printed passes the rule when entered. The
+limit in the message and in the "at least" suggestion come from that text. The floor rule pairs the
+height with `d + c + 0.5\,\mathrm{mm}`, the short-channel rule pairs the length with
+`2e + 6\,\mathrm{mm}`, and the turn rule pairs the entered length with `2e + w + 2.5\,\mathrm{mm}`.
+At 17 figures (or the 15-decimal cap) each text reads back within `5 \times 10^{-16}` mm of its
+double, and a rule fails only by more than 1 pm, so the loop ends there at the latest. The
+guarantee is therefore: the value and the limit are printed at a shared figure count chosen so that
+they read in the right order and the printed limit is a passing entry. The header comment now says
+this. Descriptive lengths that are not compared with a limit (the channel width in "too narrow for
+one 4 mm channel", the depth, cover and end wall in the floor and length messages) still print at
+four figures.
+
+**Test 3, new cases.** The binary prints each message. Every case checks the value's text, the
+limit's text, their order, plain fixed notation, and no run of more than 10 figures in the message.
+
+| Case | Kind | Value | Limit |
+| --- | --- | --- | --- |
+| 8 channels of 1.2345 mm in 15.6226 mm | `TooManyChannels` | 15.6226 | 15.6227 |
+| one 4.0004 mm channel in 5.0002 mm | `PlateTooNarrow` | 5.0002 | 5.0004 |
+| 2.000006 mm fins in 47.00003 mm | `TooManyChannels` | 47.00003 | 47.000042 |
+| height 7.4999 mm | `WallTooThin` (floor) | 7.4999 | 7.5 |
+| length 15.9999 mm | `ChannelTooShort` | 15.9999 | 16 |
+| serpentine 4.0004 mm turns in 16.5002 mm | `TurnTooClose` | 16.5002 (entered) | 16.5004 |
+
+The fourteen earlier error messages and the eleven message-format lines are unchanged byte for
+byte: the binary's output on `3a8dc61` differs from its output on `1ea23a4` only by the six new
+lines (`diff` of the two runs).
+
+**Negative controls**, on scratch copies of the generator, reverted by copying the committed file
+back (`cmp` clean) before any commit:
+
+- The whole `6b883e9` generator with the new test: 14 checks fail, in all six new cases, for example
+  "limit prints 15.6227 (got 15.62)", "value reads below the limit (5.0002 < 5)", "value prints
+  47.00003 (got 47.000030000000002)", "no run of more than 10 figures", "value prints 7.4999 (got
+  7.5)", "value prints 15.9999 (got 16)", "limit prints 16.5004 (got 16.5)".
+- Only `mmPast` restored to the old value-against-`mm(limit)` loop, the new call sites kept: 10
+  checks fail, in the review's three cases and the turn case.
+
+**Scratch sweep** (scratchpad, linked to `libcryo_plate.a`, not committed): 4000 deterministic
+parallel plates with four-decimal channel widths, fins from 0.5 to 2.2 mm and a width 0.1 to 5 µm
+short of the need. Each gives `TooManyChannels` or `PlateTooNarrow` with the value reading strictly
+below the limit, and entering the printed limit as the width clears the rule in all 4000.
+
+**Commands and the output relied on.**
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: no warning under `-Wall -Wextra -Werror` (no new
+  file, so CMake did not re-run). `ctest ... -R 'plate::cold_plate_generator|plate::determinism'`:
+  2 of 2 passed; the binary prints `plate::cold_plate_generator: all checks passed`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native` on `3a8dc61`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  58.79 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-034301.log`, with `plate::cold_plate_generator ... Passed 0.92 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` on `3a8dc61`:
+  `wincross compile check PASSED` (log `wincross-20261124-034407.log`).
+
+**Per-environment pins (E18 [F] ruling 8), for the Windows session to confirm.** Unchanged: the mesh
+is not touched, so the default parallel mesh `0x9185c86dbbd8a497`, the default serpentine mesh
+`0x9a7c695c91249a5b` and `writeColdPlateSpec(default serpentine).dump()` `0x6c80a094b4855557` hold.
+The message texts, the six new ones included, are built from `std::to_chars` and `std::from_chars`,
+which are exact on every conforming library; the Windows run of the battery confirms them.
+
+Rules kept: fixed evaluation order, no clock, no randomness, no `long double`; names and signatures
+unchanged (`mmPast`, `mmBelow` and `mmAbove` are file-local); nothing outside the step's
+change-table files and this status file changed; no result, golden, fixture or dump changed.
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: the pins and the battery on the owner's Windows build. No E18-F1 row:
+`cold_plate_generator.hpp` is not an [F]-owned contract header. Left as recorded, from the
+review's optional notes: an absurd length still prints as a long integer (a 1e300 m height as 304
+digits), and the turn-clearance comment is unchanged.
+
+The last commit on the branch is this docs-only evidence commit.
+
+### 2A.1 — round-2 review: a zero floor and the channel width in a sum (2026-11-24)
+
+Code commit `accb9a8` (generator, its header comment and test 3); this entry is the docs-only
+commit after it. The round-2 review approved `affcdbe` with one should_fix and one optional note;
+both are taken.
+
+**The defect (should_fix).** When the height equals the channel depth plus the cover, the floor
+`H - d - c` is zero in decimal but binary rounding noise in double, a few `10^{-16}` mm either side
+of zero, and `mmPast` printed that noise: height 9, depth 6, cover 3 mm gave "The floor under the
+channels is 0.000000000000001 mm", and 10, 6.9, 3.1 mm gave "-0.000000000000001 mm". The defect
+dates from `f7e0fdf`.
+
+**The fix.** `mmPast` snaps a value or limit whose magnitude is below `kLengthTolerance` (1 pm,
+`10^{-9}` mm) to 0 before formatting. The rules already treat lengths that close as equal, so the
+ordering is unaffected: the floor reads 0 against the limit 0.5. Both cases now read "The floor
+under the channels is 0 mm", and the suggestion is unchanged (at least 9.5 and 10.5 mm).
+
+**The note (optional, taken).** Deviation 4 of the previous entry left descriptive lengths at four
+figures, so the `PlateTooNarrow` message read "too narrow for one 4 mm channel with 0.5 mm side
+walls. Widen the plate to at least 5.0004 mm", where `4 + 2 \times 0.5 = 5`. `MmPast` now also
+records the figure count the pair settled on, and a new file-local `mmUpTo(metres, maxSig)` prints
+the channel width at the fewest figures, from four up to that count, that read back within 1 pm.
+It is used for the channel width in `PlateTooNarrow` and in `TurnTooClose`. The message now reads
+"one 4.0004 mm channel ... at least 5.0004 mm" and "each 4.0004 mm turn ... at least 16.5004 mm".
+A width that is exact at four figures still prints as before ("one 4 mm channel"). The depth,
+cover and end wall in the floor and length messages are not in a sum the message prints, so they
+still print at four figures.
+
+**Test 3, new cases** (appended; no existing case edited):
+
+| Case | Checks |
+| --- | --- |
+| floor 9 - 6 - 3 mm | `WallTooThin` under `HeightZ`; "The floor under the channels is 0 mm"; no run of more than 10 figures |
+| floor 10 - 6.9 - 3.1 mm | the same |
+| one 4.0004 mm channel in 5.0002 mm | "too narrow for one 4.0004 mm channel"; no long run |
+| serpentine 4.0004 mm turns in 16.5002 mm | "each 4.0004 mm turn"; no long run |
+| one 4 mm channel in 4 mm | "too narrow for one 4 mm channel" (unchanged where four figures are exact) |
+
+**Byte comparison.** The test binary built from `affcdbe` and the one built from `accb9a8` print
+the same output except for the two new zero-floor lines and the channel width in the two
+`4.0004 mm` lines, which are the intended changes (`diff` of the two runs). The fourteen named-error
+messages and the eleven message-format lines are byte-identical.
+
+**Negative control.** The new test built against the `affcdbe` generator, swapped in from
+`git show` and restored before the commit: `plate::cold_plate_generator: 6 check(s) failed`. The
+failures are the two "floor prints 0" checks (got `0.000000000000001` and `-0.000000000000001`),
+their two "no run of more than 10 figures" checks, and the two channel-width checks (got "one 4 mm
+channel" and "each 4 mm turn").
+
+**Fuzz probe.** The reviewer's scratch probe (about 284k near-limit specs over `TooManyChannels`,
+`PlateTooNarrow`, the floor rule, `ChannelTooShort` and `TurnTooClose`, both patterns), relinked
+against `accb9a8` (scratchpad, not committed): `checked 284124, fails 0`, longest digit run 9, and
+no message with a run of more than 10 figures (128 on `affcdbe`, all floor-at-zero).
+
+**Commands and the output relied on.**
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: no warning under `-Wall -Wextra -Werror` (no new file,
+  so CMake did not re-run). `ctest ... -R 'cold_plate_generator'`: 1 of 1 passed.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native` on `accb9a8`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  57.13 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-035357.log`, with `plate::cold_plate_generator ... Passed 0.91 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` on `accb9a8`:
+  `wincross compile check PASSED` (log `wincross-20261124-035459.log`).
+
+**Per-environment pins (E18 [F] ruling 8), for the Windows session to confirm.** Unchanged: the
+port bands and the mesh are not touched this round, so the default parallel mesh
+`0x9185c86dbbd8a497`, the default serpentine mesh `0x9a7c695c91249a5b` and
+`writeColdPlateSpec(default serpentine).dump()` `0x6c80a094b4855557` hold. The new message texts
+come from `std::to_chars` and `std::from_chars`, exact on every conforming library; the Windows run
+of the battery confirms them.
+
+Rules kept: fixed evaluation order, no clock, no randomness, no `long double`; public names and
+signatures unchanged (`MmPast`, `mmPast` and `mmUpTo` are file-local; the header gains two comment
+sentences only); nothing outside the step's change-table files and this status file changed; no
+result, golden, fixture or dump changed. Not run: the web gate (nothing under `src/`,
+`validation/`, `scripts/` or the package files changed). Not verified here: the pins and the
+battery on the owner's Windows build. Still left as recorded: an absurd length prints as a long
+integer (a 1e300 m height as 304 digits).
+
+The last commit on the branch is this docs-only evidence commit.

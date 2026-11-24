@@ -33,6 +33,8 @@ add_library(cryo_plate STATIC
   src/voxelize.cpp
   src/adaptive_geometry.cpp
   src/adaptive_channels.cpp
+  # E18/2A parametric cold-plate generator (ColdPlateSpec -> closed mesh + derived port bands)
+  src/cold_plate_generator.cpp
   # E18/2C thin-feature measurement (paired ray probes on the plate mesh, grid-independent)
   src/thin_features.cpp
   src/channels/geodesic.cpp
@@ -161,7 +163,8 @@ if(CRYO_BUILD_TESTS)
       source_body component_body discretization adaptive_plate
       heat_region load_face   # E14 (EXISTS-guarded: lanes drop files without editing this list)
       duct                    # E18/2D
-      thin_features)          # E18/2C
+      thin_features           # E18/2C
+      cold_plate_generator)   # E18/2A
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()
