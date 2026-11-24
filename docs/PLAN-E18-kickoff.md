@@ -638,14 +638,14 @@ rig time and the run itself.
 - Confirm or amend rulings 20 and 21 as amended on 2026-11-23, and decide follow-up E18-FU3 (ruling 22).
 - Decide whether the web app is retired (ruling 23, and E17 ruling 31). Until then 2A.5, 2F.7 and the web half of 2B.6 are on hold.
 - Confirm or amend rulings 24 and 25.
-- Confirm or amend rulings 26 to 34.
+- Confirm or amend rulings 26 to 34. Ruling 27 changes spec 2A's port bands, ruling 28 adds step 2C.5b, and ruling 30 decides four questions of spec 2D provisionally, among them how the transition check value is read.
 - From ruling 34: decide whether a curve search that ends on a pressure-floor boundary should lead with one
   refusal code. Today a 1 Pa change of the discharge pressure can change the leading code and the message
   the user reads, and the `PUMP_CURVE_NO_INTERSECTION` message says "manifold inlet" when the floor that
   acted is a station's channel march. A change belongs to the loop engine (E15 code), not to 2D.
 - If the Windows build does not reproduce the bytes of 2D.5's native self-golden
   (`ctest -R "plate::singlephase_golden_test"`, which passes on `byte-match (698991 bytes)`), choose between
-  a per-platform golden and the `CRYO_GOLDEN_BYTE_REFERENCE` tolerance tier. Do not re-mint it on Windows. Ruling 27 changes spec 2A's port bands, ruling 28 adds step 2C.5b, and ruling 30 decides four questions of spec 2D provisionally, among them how the transition check value is read.
+  a per-platform golden and the `CRYO_GOLDEN_BYTE_REFERENCE` tolerance tier. Do not re-mint it on Windows.
 - On the Windows machine, run the ten manual checks in the 2B.5 evidence entry.
 - Schedule 2D-B, turn and header losses, when phase 3 is planned (D-E18-5).
 - Run the manual GUI scripts (2B test 12, 2C test 10, 2D test 11, 2A test 10, 2E test 10, 2F test
