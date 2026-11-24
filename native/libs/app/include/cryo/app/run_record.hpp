@@ -141,6 +141,13 @@ inline constexpr const char* kRunRecordsPerRow = "per-row";
 /// massFlow_g_per_s; temperature differences stay K). SI: the headless dump (Tmax_K, dP_Pa).
 enum class RunCsvUnits { Screen, SI };
 
+/// The screen unit of one SI metric (D-E17-4 and 1C's export rules), shared by runRecordsCsv in
+/// Screen mode and the history panel (E18 2E.4): "C" for an absolute temperature ("K" whose base
+/// key, without a "loop<i>_" prefix, does not start with "dT"), "K" for a temperature difference,
+/// "kPa" for a pressure drop ("Pa" whose base key starts with "dP"), "bar" for another pressure,
+/// "g/s" for "kg/s", otherwise the SI unit unchanged ("W", "K/W", "").
+std::string runMetricScreenUnit(const std::string& key, const std::string& siUnit);
+
 /// The whole file: 1C's stamp block (BOM first), the header row, one row per record.
 ///
 /// Stamp: `stampLines` in its order, with table = run_records, engine_version, input_hash and

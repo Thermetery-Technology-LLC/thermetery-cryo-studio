@@ -194,6 +194,18 @@ std::string baseKey(const std::string& key) {
   return key;
 }
 
+}  // namespace
+
+std::string runMetricScreenUnit(const std::string& key, const std::string& siUnit) {
+  const std::string base = baseKey(key);
+  if (siUnit == "K") return base.rfind("dT", 0) == 0 ? "K" : "C";
+  if (siUnit == "Pa") return base.rfind("dP", 0) == 0 ? "kPa" : "bar";
+  if (siUnit == "kg/s") return "g/s";
+  return siUnit;
+}
+
+namespace {
+
 std::string suffixOf(std::string unit) {
   std::string out;
   for (char c : unit) {
@@ -208,25 +220,13 @@ struct UnitView {
   bool celsius{false};
 };
 
-/// The presentation of one SI quantity in `units` mode. Screen units follow D-E17-4 and 1C's
-/// export rules: absolute temperatures in C, temperature differences in K, pressures in bar,
-/// pressure drops in kPa, mass flow in g/s, power in W.
+/// The presentation of one SI quantity in `units` mode (runMetricScreenUnit in Screen mode).
 UnitView viewFor(const std::string& key, const std::string& siUnit, RunCsvUnits units) {
   UnitView v;
   v.unit = siUnit;
   if (units == RunCsvUnits::SI) return v;
-  const std::string base = baseKey(key);
-  if (siUnit == "K") {
-    const bool difference = base.rfind("dT", 0) == 0;
-    if (!difference) {
-      v.unit = "C";
-      v.celsius = true;
-    }
-  } else if (siUnit == "Pa") {
-    v.unit = base.rfind("dP", 0) == 0 ? "kPa" : "bar";
-  } else if (siUnit == "kg/s") {
-    v.unit = "g/s";
-  }
+  v.unit = runMetricScreenUnit(key, siUnit);
+  v.celsius = siUnit == "K" && v.unit == "C";
   return v;
 }
 
