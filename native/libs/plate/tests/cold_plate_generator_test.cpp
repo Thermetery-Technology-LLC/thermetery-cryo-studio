@@ -689,6 +689,56 @@ void acceptance3() {
     check(longestDigitRun(e->message) <= 10, c.name + ": no run of more than 10 figures");
     std::printf("  %s -> %s\n", c.name.c_str(), e->message.c_str());
   }
+  // A derived length that is zero in decimal prints as 0, not as the binary noise of the
+  // subtraction (the 2A.1 round-2 review: height 9 mm less depth 6 mm and cover 3 mm printed the
+  // floor as 0.000000000000001 mm, and 10 - 6.9 - 3.1 mm as -0.000000000000001 mm).
+  struct ZeroFloor {
+    std::string name;
+    double height, depth, cover;  // mm
+  };
+  const std::vector<ZeroFloor> zeroFloor{{"floor 9 - 6 - 3 mm", 9, 6, 3}, {"floor 10 - 6.9 - 3.1 mm", 10, 6.9, 3.1}};
+  for (const ZeroFloor& c : zeroFloor) {
+    ColdPlateSpec s = par;
+    s.heightZ = c.height * kMm;
+    s.channelDepth = c.depth * kMm;
+    s.coverThickness = c.cover * kMm;
+    const auto e = validateColdPlateSpec(s);
+    check(e.has_value(), c.name + ": invalid");
+    if (!e) continue;
+    check(e->kind == ColdPlateSpecErrorKind::WallTooThin && e->field == ColdPlateField::HeightZ,
+          c.name + ": the floor rule, under the height");
+    check(e->message.find("The floor under the channels is 0 mm") != std::string::npos,
+          c.name + ": floor prints 0 (got \"" + e->message + "\")");
+    check(longestDigitRun(e->message) <= 10, c.name + ": no run of more than 10 figures");
+    std::printf("  %s -> %s\n", c.name.c_str(), e->message.c_str());
+  }
+  // The channel width in a message whose limit it enters prints at the limit's precision, so the
+  // arithmetic adds up (the round-2 review: "one 4 mm channel ... at least 5.0004 mm").
+  struct WidthInSum {
+    std::string name;
+    std::function<void(ColdPlateSpec&)> edit;
+    std::string mustSay;
+  };
+  const std::vector<WidthInSum> widthInSum{
+      {"one 4.0004 mm channel in 5.0002 mm",
+       [](ColdPlateSpec& s) { s.channelCount = 1; s.channelWidth = 4.0004 * kMm; s.widthY = 5.0002 * kMm; },
+       "too narrow for one 4.0004 mm channel"},
+      {"serpentine 4.0004 mm turns in 16.5002 mm",
+       [](ColdPlateSpec& s) { s.pattern = ColdPlatePattern::Serpentine; s.channelWidth = 4.0004 * kMm; s.lengthX = 16.5002 * kMm; },
+       "each 4.0004 mm turn"},
+      {"one 4 mm channel in 4 mm", [](ColdPlateSpec& s) { s.widthY = 4 * kMm; s.channelCount = 1; },
+       "too narrow for one 4 mm channel"},
+  };
+  for (const WidthInSum& c : widthInSum) {
+    ColdPlateSpec s = par;
+    c.edit(s);
+    const auto e = validateColdPlateSpec(s);
+    check(e.has_value(), c.name + ": invalid");
+    if (!e) continue;
+    check(e->message.find(c.mustSay) != std::string::npos,
+          c.name + ": says \"" + c.mustSay + "\" (got \"" + e->message + "\")");
+    check(longestDigitRun(e->message) <= 10, c.name + ": no run of more than 10 figures");
+  }
   // Every invalid case above, too, prints its lengths in plain fixed notation.
   for (const Invalid& c : invalid) {
     ColdPlateSpec s = par;

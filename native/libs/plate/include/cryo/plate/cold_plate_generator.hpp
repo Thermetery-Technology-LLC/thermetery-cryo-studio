@@ -62,7 +62,9 @@
 // mm in fixed notation, never with an exponent. A value that breaks a limit and that limit (or the
 // field value a derived rule suggests, such as "Widen the plate to at least ...") are printed at
 // one shared count of significant figures, four or more: the fewest at which the value reads
-// strictly on the failing side of the limit and the limit as printed still passes the rule.
+// strictly on the failing side of the limit and the limit as printed still passes the rule. A
+// length within one picometre of zero (a floor of height less depth less cover) prints as 0, and a
+// channel width that enters a derived limit prints at that limit's figure count.
 //
 // Determinism: double arithmetic only (no long double, D-E17-12), fixed loops and orders, no
 // clocks, no threads. The same spec gives the same bytes on every platform.

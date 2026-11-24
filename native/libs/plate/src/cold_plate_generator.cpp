@@ -91,6 +91,7 @@ std::string mm(double metres) { return fixedText(metres * 1e3 + 0.0, 4); }
 /// A value that breaks a limit and the limit itself, as mm texts at one shared figure count.
 struct MmPast {
   std::string value, limit;
+  int sig = 4;  // the shared count of significant figures the two texts settled on
 };
 
 /// `value` breaks `limit` (both m) from below (`above` false) or from above (`above` true). Both
@@ -102,12 +103,17 @@ struct MmPast {
 /// toward the value, and then no count of the value's figures alone reads on the failing side.
 /// At 17 figures (or kMaxMmDecimals decimals) each text reads back within 5e-16 mm of its double,
 /// and a rule fails only by more than kLengthTolerance, so the loop ends there at the latest.
+/// A length within kLengthTolerance of zero prints as "0": a derived quantity that is zero in
+/// decimal (height 9 mm less depth 6 mm and cover 3 mm) is binary rounding noise of a few 1e-16
+/// mm in double, and the rules already treat lengths that close as equal.
 MmPast mmPast(double value, double limit, bool above) {
-  const double v = value * 1e3 + 0.0;
-  const double l = limit * 1e3 + 0.0;
   const double slack = kLengthTolerance * 1e3;
+  const auto snap = [slack](double x) { return std::fabs(x) < slack ? 0.0 : x + 0.0; };
+  const double v = snap(value * 1e3);
+  const double l = snap(limit * 1e3);
   MmPast out;
   for (int sig = 4; sig <= 17; ++sig) {
+    out.sig = sig;
     out.value = fixedText(v, sig);
     out.limit = fixedText(l, sig);
     const double rv = readBack(out.value);
@@ -120,6 +126,20 @@ MmPast mmPast(double value, double limit, bool above) {
 }
 MmPast mmBelow(double value, double limit) { return mmPast(value, limit, false); }
 MmPast mmAbove(double value, double limit) { return mmPast(value, limit, true); }
+
+/// A length that enters a derived limit (the channel width in "one 4.0004 mm channel ... at least
+/// 5.0004 mm"), in mm at the fewest significant figures, from four up to `maxSig` (the count the
+/// limit printed at), that read back within kLengthTolerance of it. The message's arithmetic then
+/// adds up at the limit's precision without printing a field's binary noise.
+std::string mmUpTo(double metres, int maxSig) {
+  const double v = metres * 1e3 + 0.0;
+  const double slack = kLengthTolerance * 1e3;
+  for (int sig = 4; sig < maxSig; ++sig) {
+    const std::string t = fixedText(v, sig);
+    if (std::fabs(readBack(t) - v) <= slack) return t;
+  }
+  return fixedText(v, std::max(maxSig, 4));
+}
 
 const char* fieldLabel(ColdPlateField f) {
   switch (f) {
@@ -447,7 +467,7 @@ std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec& s) 
       const MmPast widthText = mmBelow(s.widthY, s.channelWidth + 2.0 * kMinGeneratedWall);
       return makeError(K::PlateTooNarrow, F::WidthY,
                        "Width is " + widthText.value + " mm, too narrow for one " +
-                           mm(s.channelWidth) + " mm channel with " + minWall +
+                           mmUpTo(s.channelWidth, widthText.sig) + " mm channel with " + minWall +
                            " mm side walls. Widen the plate to at least " + widthText.limit +
                            " mm, or narrow the channels.");
     }
@@ -483,7 +503,7 @@ std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec& s) 
       const MmPast lengthText = mmBelow(s.lengthX, 2.0 * s.endWall + needed);
       return makeError(K::TurnTooClose, F::LengthX,
                        "The serpentine channels are " + runText.value + " mm long and each " +
-                           mm(s.channelWidth) + " mm turn would reach into a " +
+                           mmUpTo(s.channelWidth, lengthText.sig) + " mm turn would reach into a " +
                            mm(kBandIntoChannel) + " mm port band. Increase the length to at least " +
                            lengthText.limit + " mm, or narrow the channels.");
     }
