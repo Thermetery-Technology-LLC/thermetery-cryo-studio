@@ -46,7 +46,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.4 | β · Headless fixture and e2e | [O] | MERGED (PR #108) | 2026-11-24 (Linux, `c5c9d4e`): `cryostudio::plate_e2e_thin` passes (both runs exit 0; one THIN_FEATURE_LOST at Warning naming the 0.4 mm wall at (10, 13.33, 5) mm, 1 mm voxels and 0.2 mm; no other thin code; 20 x 20 x 9 grid; the two dumps byte-identical); the STL is one watertight 36-triangle shell (every directed edge paired, `V - E + F = 2`, signed volume 1248 mm³); negative controls (0.2 mm voxel, design without the saved `-z` load face) fail it; native battery 250/250; wincross PASSED. See the evidence log. |
 | 2C.5 | β · Battery, timing, docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
-| 2D.1 | γ · Duct module | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2D.1 | γ · Duct module | [O] | IN REVIEW | 2026-11-24 (Linux, `ad16eb4`): `singlePhase/duct.{hpp,cpp}` with no caller; every spec 2D check value recomputed by hand and reproduced; `plate::duct` passes tests 1 and 2 (Shah-London table within 0.5 %, circle apparent friction within 3 % of Shah 1978, Leveque 1.302 and 1.490, rectangular thermal entry within 10 % of an independent H1 Graetz solve, transition continuous and nondecreasing, circle, square and parallel-plate limits, straight fixture `\alpha = 0.8`, serpentine and branched shapes); 9 mutations each fail it; native battery 256/256 with no golden or pin touched; wincross PASSED. `singlePhaseDuctNu` takes `Dh` as well (spec deviation). See the evidence log. |
 | 2D.2 | γ · Momentum rewrite | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.3 | γ · h field and transition | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.4 | γ · Result plumbing | [O] | NOT STARTED | — |
@@ -1569,3 +1569,210 @@ embed (a notice only: the headless run is not blocked and nothing is pending rev
 half of the GUI script (step 5).
 
 The last commit on the branch is this docs-only evidence commit.
+
+### 2D.1 — 2026-11-24
+
+Branch `agent/e18/2d.1-duct-module` on this Linux aarch64 machine, based on
+`agent/e17-e18-integration` at `c2ed9e0`. No pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step** (written before any edit): the two adds
+`native/libs/plate/include/cryo/plate/channels/singlePhase/duct.hpp` (DuctShape, ductShapeFromBins,
+correlation declarations, uncertainty and tooltip constants) and
+`native/libs/plate/src/channels/singlePhase/duct.cpp` (shape, `fRe_D`, `Nu_{H1}`, `Nu_T`, `F(x)`,
+`singlePhaseDuctNu` with transition); the add `native/libs/plate/tests/duct_test.cpp` (formula check
+values and fixture shapes); and the `native/libs/plate/CMakeLists.txt` row (add `duct.cpp`; add `duct`
+to the test foreach list), whose two lines are the only edits to that file. Not this step: `march`,
+`hField`, `couple`, `adaptive_channels`, `adaptive_plate`, `types.hpp`, `json_adapters`, the export,
+UI and string-manifest rows, the self-golden and every documentation row (steps 2 to 7). Nothing calls
+the module, so no result, golden, fixture or dump changes and no engine version moves. No contract
+header is touched, so no E18-F1 row.
+
+Code commit `ad16eb4`. The last commit on the branch is this docs-only evidence commit.
+
+**Interface added** (the spec names `DuctShape`, `ductShapeFromBins` and `singlePhaseDuctNu`; the rest
+are chosen here and kept small), all in `cryo::plate`:
+
+- `struct DuctShape { double areaC, gamma, alpha, fReD, nuH1, nuT; }` (the spec's six fields, in
+  its order).
+- `DuctShape ductShapeFromBins(const ChannelBins& bins, double extraLength)` and
+  `DuctShape ductShapeFromGamma(double areaC, double gamma)`.
+- `double ductRectFReD(double alpha)`, `ductRectNuH1(double alpha)`, `ductRectNuT(double alpha)`.
+- `double ductFullyDevelopedFriction(double Re, double Dh, const DuctShape&)` (`f_{fd}`),
+  `double ductApparentFrictionProduct(double x, double Re, double Dh, const DuctShape&)` (`F(x)`,
+  m), `double ductPortLossDP(double Gc, double rhoIn, double rhoOut)` (Pa).
+- `double ductLevequeNu(double Re, double Pr, const DuctShape&, double Dh, double xA, double xB)`,
+  `double ductLaminarNu(...)` (same arguments, `Nu_{lam}`) and
+  `double singlePhaseDuctNu(double Re, double Pr, const DuctShape& shape, double Dh, double xA, double xB)`.
+- Constants: `kDuctFReDCircle` 64, `kDuctNuH1Circle` 4.364, `kDuctNuTCircle` 3.657,
+  `kDuctReLaminar` 2300, `kDuctReTurbulent` 4000, `kDuctRoughness` 1.5e-6 m, `kDuctDevelopingC`
+  13.76, `kDuctLevequeH` 1.302, `kDuctNuBlendN` 5, `kPortKEntrance` 0.5, `kPortKExit` 1.0; the
+  uncertainty fractions `kDuctHUncertaintyUp` 0.05, `kDuctHUncertaintyDown` 0.20,
+  `kDuctFrictionUncertainty` 0.15, `kDuctPortUncertainty` 0.50, `kDuctTransitionUncertainty` 0.25;
+  and the tooltip text `kDuctModelTooltip`.
+
+**Formulas, sources, ranges and the check values reproduced before any code was written.** Each
+value was recomputed with a short script outside the repo (`checks.py` in the session
+scratchpad, Python, no repo code); `plate::duct` then asserts the same values against the module.
+
+1. Shape factor and equivalent aspect ratio. `\gamma = A_c / D_{h,c}^2`, `A_c = V / (L + L_{extra})`,
+   `D_{h,c} = \mathrm{median}(D_{h,j})`; for `\gamma \geq 1`,
+   `\alpha = 2\gamma - 1 - 2\sqrt{\gamma^2 - \gamma} = \frac{1}{2\gamma - 1 + 2\sqrt{\gamma^2 - \gamma}}`;
+   for `\gamma < 1`, `t = \min(1, \frac{1 - \gamma}{1 - \pi/4})` and
+   `v = (1 - t)\,v_{square} + t\,v_{circle}`. Source: the rectangle identity
+   `\frac{A}{D_h^2} = \frac{(1 + \alpha)^2}{4\alpha}` and the circle's `\frac{A}{D_h^2} = \frac{\pi}{4}`.
+   Range: `\gamma \geq \pi/4`; branched channels take `\alpha = 1`. Check value: the 5 x 4 mm
+   section, `A_c = 20` mm², `D_{h,c} = 4.444` mm, gives `\gamma = 1.0125` and `\alpha = 0.8`
+   (script `0.799999999999998`); circle `\gamma = 0.7854`. Round trip `\alpha \to \gamma \to \alpha`
+   exact to `10^{-12}` for `\alpha` from 1 to `10^{-8}` in the reciprocal form.
+2. Fully developed laminar friction. `fRe_D = 96(1 - 1.3553\alpha + 1.9467\alpha^2 - 1.7012\alpha^3 + 0.9564\alpha^4 - 0.2537\alpha^5)`,
+   circle 64. Source: Shah and London (1978). Range: `0 \leq \alpha \leq 1`, laminar. Check values:
+   `\alpha = 1`: 56.918 (spec 56.9); 0.5: 62.229 (62.2); 0: 96 (96); 0.1: 84.704 (84.7). Against
+   the Shah-London tabulated exact values (Darcy, `4 \times` Fanning 14.22708, 15.54806, 18.23278,
+   20.58464): `+0.018\,\%`, `+0.060\,\%`, `+0.007\,\%`, `+0.025\,\%` at
+   `\alpha = 1, 0.5, 0.25, 0.125`, exact at 0. Monotone decreasing over `[0, 1]`.
+3. Laminar-equivalent Reynolds number. `Re^* = Re \frac{64}{fRe_D}`,
+   `f_{fd} = f_{Churchill}(Re^*, \frac{1.5 \times 10^{-6}}{D_h})`. Source: Jones (1976), J. Fluids
+   Eng. 98:173-181; Churchill (1977). Range: all Re; equals `fRe_D / Re` when laminar. Check
+   values: `Re^*/Re` = 1.12442 for `\alpha = 1` (spec 1.125, which is Jones' closed form
+   `\frac{2}{3} + \frac{11}{24}\alpha(2 - \alpha)` = 1.125 exactly; the two agree to `5 \times 10^{-4}`),
+   0.66667 for `\alpha = 0`, 1.0 for the circle. In the module `f_{fd} Re / fRe_D = 1` to
+   `10^{-9}` for Re 10 to 1000 on four shapes.
+4. Apparent friction product. `F(x) = x f_{app} = \sqrt{13.76^2 w^2 \frac{x D_h}{Re} + (f_{fd}\,x)^2}`,
+   `\Delta p_f = (F(x_b) - F(x_a)) \frac{G^2}{2 \rho D_h}`, `w = 1` for `Re \leq 2300`, 0 for
+   `Re \geq 4000`, linear between. Source: Muzychka and Yovanovich (2009), J. Fluids Eng.
+   131:111105, Fanning `3.44 / \sqrt{x^+}` with `n = 2` (Darcy `13.76 = 4 \times 3.44`; written in
+   `f` rather than `fRe` the short-duct asymptote `f_{app} = 3.44\sqrt{\nu / (V x)}` does not
+   depend on the length scale, so the `D_h` form equals the `\sqrt{A}` form). Range: `x \geq 0`,
+   current bin Re and `D_h`. Check values, circle, Fanning `f_{app} Re` at
+   `x^+ = \frac{x}{D_h Re}`: 0.01: `\sqrt{34.4^2 + 16^2} = 37.939` (spec 37.9) against Shah's
+   (1978) correlation `\frac{3.44}{\sqrt{x^+}} + \frac{1.25/(4x^+) + 16 - 3.44/\sqrt{x^+}}{1 + 0.00021 (x^+)^{-2}}`
+   = 38.545 (spec 38.55), `-1.57\,\%`; 0.05: 22.196 (22.2) against 21.718 (21.7), `+2.20\,\%`.
+   Limits: `F(0) = 0`, `F` finite as `x \to 0`; `\frac{dF}{dx} \to f_{fd}` far downstream
+   (within `10^{-3}` at `x^+ = 1`, `10^{-5}` at `x^+ = 10`); `F = f_{fd} x` for `Re \geq 4000`;
+   continuous in Re at 2300 and 4000. The implied incremental pressure-drop number
+   `K(\infty) = \frac{13.76^2}{2\,fRe_D}` is 1.48 for the circle (Shah 1978 gives 1.25), 1.66 for
+   the square and 0.99 for parallel plates (not a spec check value; recorded).
+5. Port losses. `\Delta p_{ports} = 0.5 \frac{G_c^2}{2\rho_{in}} + 1.0 \frac{G_c^2}{2\rho_{out}}`,
+   `G_c = \dot{m} / A_c`. Source: Crane Co. (2009), Technical Paper 410 (sharp entrance 0.5, exit
+   1.0). Range: a plenum at each port. Check value: constant `\rho` gives
+   `1.5 \frac{G_c^2}{2\rho}` (to `10^{-15}`). The module carries the two K values and
+   `ductPortLossDP`; step 2's march decides where it charges them.
+6. Acceleration. `\Delta p_{acc} = \frac{1}{2}(G_a + G_b)\left(\frac{G_b}{\rho_b} - \frac{G_a}{\rho_a}\right)`.
+   Source: the discretised `dp = -G\,dv`. Range: single-phase liquid. Check values, by hand
+   (`G_a = 900`, `G_b = 1100`, `\rho_a = 998`, `\rho_b = 990`): constant area gives
+   `G^2(\frac{1}{\rho_b} - \frac{1}{\rho_a})` = 6.5586 both ways; constant `\rho` gives
+   `\frac{G_b^2 - G_a^2}{2\rho}` = 200.4008 both ways. This identity belongs to `march.cpp` (step 2)
+   and is not in the duct module.
+7. Fully developed laminar Nu. `Nu_{H1} = 8.235(1 - 2.0421\alpha + 3.0853\alpha^2 - 2.4765\alpha^3 + 1.0578\alpha^4 - 0.1861\alpha^5)`,
+   `Nu_T = 7.541(1 - 2.610\alpha + 4.970\alpha^2 - 5.119\alpha^3 + 2.702\alpha^4 - 0.548\alpha^5)`,
+   circle 4.364 and 3.657. Source: Shah and London (1978). Range: `0 \leq \alpha \leq 1`. Check
+   values: `\alpha = 1`: 3.6102 / 2.9787 (spec 3.61 / 2.98); 0.5: 4.1258 / 3.3887 (4.13 / 3.39); 0:
+   8.235 / 7.541. Against the tabulated exact values (`Nu_{H1}` 3.60795, 4.12330, 5.33106, 6.49033,
+   8.23529; `Nu_T` 2.97653, 3.39158, 4.43875, 5.59773, 7.54060) every point is within `0.09\,\%`.
+   `Nu_T / Nu_{H1}` = 0.825 on the square (the spec's 0.83 lower bound). `Nu_{H1}` is monotone over
+   `[0, 1]`; the `Nu_T` fit has a shallow minimum at `\alpha = 0.937` and rises `0.32\,\%` to
+   `\alpha = 1`, a property of the source's fit inside its stated accuracy (`Nu_T` never drives h).
+8. Thermal entrance, bin mean.
+   `Nu_{Lev} = 1.302 \left(\frac{fRe_D}{64}\right)^{1/3} (D_h Re\,Pr)^{1/3}\,\frac{1.5\,(x_b^{2/3} - x_a^{2/3})}{x_b - x_a}`,
+   `Nu_{lam} = (Nu_{H1}^5 + Nu_{Lev}^5)^{1/5}`. Source: the Leveque asymptote for uniform wall flux
+   scaled by wall shear, `Nu_x = \Gamma(2/3) \left(\frac{fRe}{18 x^*}\right)^{1/3} = 0.5167 \left(\frac{fRe}{x^*}\right)^{1/3}`
+   (Fanning `fRe`; Muzychka and Yovanovich, "Laminar flow friction and heat transfer in
+   non-circular ducts and channels, Part II", Compact Heat Exchangers, 2002, Eq. 39, read here
+   from `mhtlab.uwaterloo.ca/pdf_papers/mhtl02-12.pdf`); with the circle's Fanning 16,
+   `0.5167 \times 16^{1/3} = 1.30200`. The mean is `\frac{3}{2}` of the local value (their Eq. 40),
+   and the same paper blends the Graetz asymptotes with "`n \approx 5`" (their Eq. 50, citing the
+   AIAA 98-2586 model that became Muzychka and Yovanovich 2004, J. Heat Transfer 126:54-61; the
+   journal paper itself was not reachable here). Note that M&Y modify `C_2` for a better fit; the
+   spec keeps the pure Leveque constant, which is what its check values use. Range: laminar,
+   liquids. Check values: local coefficient 1.302 (circle) and
+   `1.302 \times 1.5^{1/3} = 1.4904` (parallel plates, spec 1.490); mean from `x_a = 0`:
+   `1.5 \times 1.302 = 1.953` (circle); circle local at `x^* = 0.01`: `Nu_{Lev} = 6.0433`,
+   `Nu_{lam} = 6.2640` (spec 6.26) against Shah-London's
+   `4.364 + 8.68 (10^3 x^*)^{-0.506} e^{-41 x^*}` = 6.1606 (spec 6.16), `+1.7\,\%`. Fully developed
+   limit: `Nu_{lam} \to Nu_{H1}` (within `10^{-4}` at `x^* = 10`, `10^{-9}` at `x^* = 10^5`).
+9. Transition and turbulent blend. `N_L = Nu_{lam}(2300, x)`; for `2300 < Re \leq 4000`,
+   `Nu = (1 - t) N_L + t \max(N_L, Nu_{Gn}(4000, Pr))`, `t = \frac{Re - 2300}{1700}`; for
+   `Re > 4000`, `Nu = \max(Nu_{Gn}(Re, Pr), N_L)`. Source: the existing scheme in
+   `correlations.cpp` and Gnielinski (1976). Range: `Re > 2300`. Check values: continuous to
+   `10^{-9}` at 2300 and 4000, and nondecreasing in Re over 2000 to 5000 at `x^* = 10^{-3}`, both
+   reproduced for a channel's fixed bin whose `x^* = 10^{-3}` at Re 2300 (Pr 0.7, 2, 5, 50; circle,
+   square, `\alpha = 0.25`, plates). Holding `x^*` itself fixed as Re varies, the curve is also
+   nondecreasing for Pr 2, 5 and 50, but dips by up to `1.4 \times 10^{-4}` (relative) just above
+   2300 for `Pr \leq 1.5`, where `Nu_{Gn}(4000, Pr)` sits close to `N_L` and `N_L` falls as
+   `x^*_{2300} = x^* Re / 2300` grows. Pr below 1.5 is outside the liquid range the spec states,
+   so this is recorded, not a stop.
+
+**Rectangular thermal-entry values (acceptance test 1).** The spec asks for Shah-London
+rectangular values for `\alpha` 1, 0.5 and 0.25 and records that they were not transcribed. The
+table (Wibulswas 1966) could not be reached from this machine: the DTIC report AD0736260, the
+Wibulswas thesis on core.ac.uk and the Purdue and Memorial University copies all returned a
+challenge page or 403. Values recalled from memory were not used: they disagreed with the solve
+below by more than 10 %, so they are unreliable. The references in the test are instead the
+local `Nu_{x,H1}` of the H1 Graetz problem from an independent finite-volume solver written for
+this step (C++, in the session scratchpad, not in the repo): fully developed velocity from
+`-\nabla^2 u = 1`, then `U \frac{\partial\theta}{\partial x^*} = \nabla^2\theta` on the
+cross-section in `D_h` units, uniform cell-centred grid, Dirichlet wall at the unknown
+peripherally uniform `\theta_w(x^*)`, the total wall flux fixed at the perimeter (mean flux 1),
+backward Euler in `x^*` with 300 steps per doubling, `Nu_x = \frac{1}{\theta_w - 4x^*}`. It
+reproduces the tabulated fully developed values (`fRe_D` 56.895, 62.175, 72.914 and `Nu_{H1}`
+3.6087, 4.1242, 5.3318 for `\alpha` 1, 0.5, 0.25, against 56.908, 62.192, 72.931 and 3.6080,
+4.1233, 5.3311), and in parallel-plate mode `fRe_D` 95.997, `Nu` 8.2354 and
+`Nu_x(x^* = 0.0025)` = 11.858 against Shah-London's 11.858. Grid change from 48 to 96 cells
+across the short side moves the entry values by at most `0.2\,\%`. Model against the solve
+(`1/x^*` = 10, 20, 40, 60, 100, 200): `\alpha = 1`: `+3.5`, `+4.9`, `+5.6`, `+6.3`, `+7.2`, `+8.2\,\%`;
+`\alpha = 0.5`: `+1.9`, `+2.8`, `+3.3`, `+3.8`, `+4.7`, `+5.9\,\%`; `\alpha = 0.25`: `+0.7`, `+1.2`,
+`+1.3`, `+1.1`, `+1.0`, `+1.7\,\%`. All within the 10 % gate; the model reads high near the inlet of
+square ducts, where the corners thicken the thermal layer. A model up to 8.2 % above the solve
+puts the true h at 0.92 of the model or more, inside the spec's stated `+5\,\%/-20\,\%` band.
+
+**Shape from fixtures (acceptance test 2)**, `channelGeodesic` on the module fixture inputs, then
+`ductShapeFromBins(bins, dx)`: straight 5 x 4 mm channel `A_c = 20` mm² (to `10^{-12}`),
+`\alpha = 0.8` within `10^{-9}` (script `0.8000000000000046`); serpentine `\gamma = 1.02305`,
+`\alpha = 0.739`, `fRe_D = 58.01` (`+1.96\,\%` of 56.9, gate 3 %), `Nu_{H1} = 3.713`
+(`+2.84\,\%` of 3.61, gate 4 %); branched: the square's values, measured `A_c` kept. Rerun bit-identical.
+
+**Choices made where the spec is silent or inconsistent** (also in the report):
+
+- `singlePhaseDuctNu` takes `Dh` between `shape` and the bin edges. The spec writes
+  `singlePhaseDuctNu(Re, Pr, shape, x_a, x_b)`, but its formula needs `D_h` (`(D_h Re\,Pr)^{1/3}`)
+  and `DuctShape` carries no diameter; the bin's `D_h` is the one its Re is built on.
+- `\alpha` is evaluated as `\frac{1}{2\gamma - 1 + 2\sqrt{\gamma^2 - \gamma}}`, the same root without
+  cancellation at large `\gamma`; `\gamma = +\infty` gives plates (`\alpha = 0`), NaN or
+  `\gamma \leq 0` the circle; `\alpha` is 1 wherever `\gamma < 1` (no rectangle exists there).
+  Branched shapes keep the measured `A_c` and `\gamma`.
+- The interpolation and the transition blend are written as `(1 - t) v_{sq} + t\,v_{circle}` and
+  `N_L + t(\max(N_L, Nu_{Gn}) - N_L)`: algebraically the spec's forms, exact at the ends and
+  monotone in `t` under rounding.
+- `ductLevequeNu` returns the local value when `x_b \leq x_a`, `+\infty` at `x_b \leq 0` (the
+  entrance singularity), and 0 when Re, Pr or `D_h` is not positive; `F(x)` is 0 for `x \leq 0`
+  or `Re \leq 0`.
+- The uncertainty reads "true h up to 5 % above, up to 20 % below the model". The tooltip
+  constant does not name the engine version; step 7 adds it from the version constant step 4
+  defines.
+
+**Commands and output relied on.**
+
+- `python3 -I checks.py` (scratchpad): the values above.
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`
+  (new source and test), `ninja -C native/build/dev-linux-gcc -j 8` (no warnings), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'plate::duct' --output-on-failure`:
+  `Test #118: plate::duct ... Passed`, `100% tests passed, 0 tests failed out of 1`.
+- Negative controls, one at a time on the uncommitted module and restored after: Leveque
+  constant 1.25 (10 checks fail), developing coefficient 12 (4), blend exponent 3 (23), one
+  `fRe_D` coefficient (6), no Jones `Re^*` (13), no wall-shear scaling (5), no laminar floor above
+  Re 4000 (20), branched not square (1), median replaced by the minimum (3).
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native` on `ad16eb4`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  58.61 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-021725.log`; it shows `plate::duct ... Passed 0.03 sec`, and
+  `plate::singlephase_unit`, `plate::singlephase_golden_test` and `plate::determinism_guard`
+  passing unedited).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5` on `ad16eb4`:
+  `wincross compile check PASSED` (log `wincross-20261124-021833.log`).
+
+No existing test, golden, fixture or dump changed, and no engine version moved: the module has no
+caller. Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package
+files changed). Not verified here: the Shah-London rectangular table itself (see above), the
+Muzychka and Yovanovich 2004 and 2009 journal papers (the 2009 friction model is checked through
+Shah's 1978 correlation and the 2004 blend through the 2002 paper), Crane TP-410, Jones 1976, and
+the test on the owner's Windows build.
