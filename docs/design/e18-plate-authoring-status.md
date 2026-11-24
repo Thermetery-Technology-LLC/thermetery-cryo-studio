@@ -4156,6 +4156,14 @@ Adaptive test failed.
 Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
 changed). Not verified here: the test on the owner's Windows build.
 
+Correction, 2026-11-24 (2D.8, E18 [F] ruling 44, phase-2 review note N3): item 1 above gives the
+Waterblock channel's Reynolds number as 348. The march's is about 990:
+`Re = \frac{G_c D_h}{\mu} = \frac{192.9 \times 4.37 \times 10^{-3}}{8.5 \times 10^{-4}} \approx 990`, with
+`G_c = 192.9` kg/(m² s) as item 1 states, the dumped `D_h` 4.37 mm and `\mu` about
+`8.5 \times 10^{-4}` Pa s for water at 300 K; with Re 990, `\alpha = 0.64` and `fRe_D = 59.2` the
+friction formula gives about 32 Pa, consistent with the 30.65 Pa reported, where Re 348 would give
+about 64 Pa. (The review placed this sentence in the 2D.6 entry; it is in this one.)
+
 ### 2D.3 — 2026-11-24
 
 Branch `agent/e18/2d.3-h-field` on this Linux aarch64 machine, based on

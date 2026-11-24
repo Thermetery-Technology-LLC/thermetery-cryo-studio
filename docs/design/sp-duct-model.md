@@ -1,8 +1,9 @@
-# Single-phase duct model (native engine `e7-sp-native-1.0.0`)
+# Single-phase duct model (native engine `e7-sp-native-1.1.0`)
 
 Spec: [2D · Corrected coolant pressure drop and laminar heat transfer](../specs/2D-corrected-coolant-pressure-drop-and-laminar-heat-transfer.md).
 Decision: D-E18-6 in the [E18 kickoff](../PLAN-E18-kickoff.md), recorded in the dated
-amendment of 2026-11-24 in [PLAN-v2.md](../PLAN-v2.md). Evidence: steps 2D.1 to 2D.7 in
+amendment of 2026-11-24 in [PLAN-v2.md](../PLAN-v2.md), and the corrections of [F] ruling 44 in
+that kickoff (step 2D.8, engine `e7-sp-native-1.1.0`). Evidence: steps 2D.1 to 2D.8 in
 [e18-plate-authoring-status.md](e18-plate-authoring-status.md).
 
 This note records the model the native single-phase channel march uses since E18 2D: what it
@@ -15,40 +16,61 @@ gives different single-phase h and pressure drop in the two apps, by policy (D-E
 
 - Native engine, Uniform and Adaptive. Single-phase liquid channels only: the two-phase,
   supercritical and refrigerant-line paths keep `singlePhaseNu` and `singlePhaseDP` unchanged.
-- One duct shape per channel. Per-bin area, `D_h`, mass flux and Re stay as the geodesic or
-  Adaptive binning gives them.
+- One duct shape per channel, taken from one leg (2D.8). Per-bin area and `D_h` stay as the
+  geodesic or Adaptive binning gives them. On Uniform every bin runs at the channel flux
+  `G_c = \dot{m}/A_c` (2D.8); Adaptive keeps the per-bin flux of its CAD sections.
 - Not modelled (follow-up 2D-B): turn, header, contraction and expansion losses. The pressure drop
   of a serpentine or manifold plate is therefore a lower bound (D-E18-5). Also out of scope: equal
   flow split inside one connected cavity, user loss coefficients, wall roughness input and
   calibration multipliers (2D question 5 stays with the owner), a Sieder-Tate viscosity correction,
   a simultaneously developing Pr term and a turbulent entrance.
-- No design-file key, no new warning code. The result gains two optional fields:
-  `ChannelResult::dPParts` and `ResultProvenance::channelsEngineVersion`.
+- No design-file key. One new warning code, native only: `SP_PARALLEL_LEGS` (Info, 2D.8). The
+  result gains two optional fields: `ChannelResult::dPParts` and
+  `ResultProvenance::channelsEngineVersion`.
 
 ## Code
 
 | Piece | File |
 | --- | --- |
-| Duct shape, friction, port loss, Nusselt correlations, uncertainty constants, tooltip text | `native/libs/plate/include/cryo/plate/channels/singlePhase/duct.hpp`, `src/channels/singlePhase/duct.cpp` |
-| Momentum march (friction, ports, acceleration, the pressure floor) | `src/channels/singlePhase/march.cpp` |
-| h field (bin-mean laminar entrance value, transition) | `src/channels/singlePhase/hField.cpp` |
-| Uniform orchestrator (shape with `extraLength = dx`, `dPParts`) | `src/channels/singlePhase/couple.cpp` |
-| Adaptive orchestrator (shape with `extraLength = 0`, `dPParts`, `channelsEngineVersion`) | `src/adaptive_channels.cpp` |
+| Duct shape, section between the ports and leg count (`ductSectionFromVoxels`, `ductShapeFromSection`), friction, port loss, Nusselt correlations, uncertainty constants, tooltip text | `native/libs/plate/include/cryo/plate/channels/singlePhase/duct.hpp`, `src/channels/singlePhase/duct.cpp` |
+| Momentum march (friction, ports, acceleration, the pressure floor; `channelFlux`) | `src/channels/singlePhase/march.cpp` |
+| h field (bin-mean laminar entrance value, transition; `channelG`) | `src/channels/singlePhase/hField.cpp` |
+| Uniform orchestrator (section between the ports, legs, `SP_PARALLEL_LEGS`, channel flux, `dPParts`) | `src/channels/singlePhase/couple.cpp` |
+| Adaptive orchestrator (`A_c = V/L`, one leg, per-bin flux, `dPParts`, `channelsEngineVersion`) | `src/adaptive_channels.cpp` |
+| `SP_PARALLEL_LEGS` factory and registration | `src/channels/singlePhase/warnings.cpp`, `native/libs/core/src/warnings_registry.cpp` |
 | Result fields and version | `native/libs/core/include/cryo/types.hpp` (`ChannelDpParts`, `E7_SP_ENGINE_VERSION`) |
 | Panel chip, tooltip, split row, channel-table units | `native/apps/cryostudio/ui/platelab/results_panel_model.cpp` |
 | `plate_summary` split rows | `native/apps/cryostudio/export_tables.cpp` |
 
 ## Duct shape
 
-Each orchestrator builds one `DuctShape {areaC, gamma, alpha, fReD, nuH1, nuT}` per channel with
-`ductShapeFromBins(bins, extraLength)`:
+Each orchestrator builds one `DuctShape {areaC, gamma, alpha, fReD, nuH1, nuT, legs}` per channel
+with `ductShapeFromSection(bins, extraLength, section)`:
 
-- Area: `A_c = \frac{V}{L + L_{extra}}`, from the channel volume `V` and geodesic length `L`.
-  Uniform passes `L_{extra} = \Delta x`, because the geodesic length runs centre to centre over
-  `L/\Delta x + 1` cell layers; Adaptive passes 0.
-- Diameter: `D_{h,c} = \mathrm{median}_j(D_{h,j})`, which does not depend on the ratio of the bin
-  length to the cell size.
-- Shape factor: `\gamma = \frac{A_c}{D_{h,c}^2}`. A rectangle of aspect ratio `\alpha \leq 1` has
+- Section between the ports (Uniform, 2D.8). Every inlet-port cell is a geodesic seed at
+  `s = 0`, so a port box `k` layers deep puts `k` layers into bin 0 and shortens `L`; spec 2D's
+  `A_c = \frac{V}{L + \Delta x}` then grew with the depth of the port box. Now a station is the
+  channel's cells that are not in a port region and share one value of
+  `\mathrm{round}(s/\Delta x)`; its area is its cell count times `\Delta x^2`, and
+  `A_c = \mathrm{median}_{stations}(A_{station})`. On an axis-aligned straight run every column
+  of cells puts exactly one cell into each station, so a station's area is the exact cross-section
+  whatever the offset of `s`, including the oblique fronts a turn leaves. The per-bin areas are not
+  used: where `\Delta s \neq \Delta x` the bins hold alternately two and three layers. A channel
+  with fewer than three stations keeps `A_c = \frac{V}{L + \Delta x}`.
+- Section on Adaptive: `A_c = \frac{V}{L}`. `L` is the CAD length between the two port mouths,
+  which the ports must cover in full, and no port cell is a seed, so the depth of a port box cannot
+  move it; `V/L` is the mean CAD section.
+- Legs (2D.8). `N` is the lower median, over the same stations, of the number of connected parts
+  of a station with 26-neighbour connectivity (a one-voxel shell of the chamfer distance is
+  connected through edges and corners; two bores with a fin of one voxel or more between them are
+  not). A headered manifold of four bores reads `N = 4`, a wide slot `N = 1`. When `N > 1` the
+  channel carries `SP_PARALLEL_LEGS` (Info): the legs are taken as `N` equal ducts with an equal
+  flow split, and header losses are not modelled. Adaptive has `N = 1`: its CAD section check
+  refuses a channel with more than one section contour anywhere along it, so a manifold is refused
+  there (`E16_ADAPTIVE_UNAVAILABLE`), never run at a flat-duct shape.
+- Diameter: `D_{h,c} = \mathrm{median}_j(D_{h,j})`, one leg's diameter (the binned `D_h` is a
+  ratio of two counts, so it does not carry the number of legs or layers).
+- Shape factor, one leg's: `\gamma = \frac{A_c / N}{D_{h,c}^2}`. A rectangle of aspect ratio `\alpha \leq 1` has
   `\frac{A}{D_h^2} = \frac{(1+\alpha)^2}{4\alpha}`, so for `\gamma \geq 1`,
   `\alpha = 2\gamma - 1 - 2\sqrt{\gamma^2 - \gamma} = \frac{1}{2\gamma - 1 + 2\sqrt{\gamma^2 - \gamma}}`
   (the second form is evaluated, free of cancellation). A circle has `\gamma = \pi/4`. For
@@ -57,13 +79,20 @@ Each orchestrator builds one `DuctShape {areaC, gamma, alpha, fReD, nuH1, nuT}` 
   Below `\pi/4` the circle values hold.
 - A branched channel (the geodesic's volume heuristic or an unreachable outlet) takes the square's
   values with its measured `A_c`, because leg counting fragments on the branched fixture; its Info
-  warning stays.
-- Empty or doubled bins never enter the shape or a loss coefficient.
+  warning stays, and it raises no `SP_PARALLEL_LEGS`.
+- Empty or doubled bins never enter the shape, a loss coefficient or (on Uniform) a flux.
 
-Check values (all reproduced in `plate::duct`): the straight 5 x 4 mm fixture gives `A_c = 20`
-mm², `D_{h,c} = 4.444` mm, `\gamma = 1.0125` and `\alpha = 0.8` to `10^{-9}`; the serpentine 1 mm
-square fixture gives `fRe_D = 58.01` (within 3 % of 56.9) and `Nu_{H1} = 3.713` (within 4 % of
-3.61).
+Check values (all reproduced in `plate::duct` and `plate::singlephase_unit`): the straight 5 x 4 mm
+fixture gives `A_c = 20` mm², `D_{h,c} = 4.444` mm, `\gamma = 1.0125` and `\alpha = 0.8` to
+`10^{-9}`; the serpentine 1 mm square fixture gives the square's `fRe_D = 56.918` and
+`Nu_{H1} = 3.610` through the section (58.01 and 3.713 through spec 2D's `V/(L + \Delta x)`). A
+4 x 4 mm bore gives `A_c = 16` mm² and `\alpha = 1` with port regions 1, 2, 3 and 5 layers deep;
+the reviewers' headered manifold of four such bores gives `A_c = 64` mm², `N = 4` and
+`\alpha = 1`; slots of 20 x 2 and 20 x 1 mm give `N = 1` and `\alpha` 0.1 and 0.05. The generated
+serpentine (4 x 4 mm at 0.5 mm) reads `A_c = 16.000` mm² but `\alpha = 0.837`: the median binned
+`D_h` is 3.984 mm, 0.4 % low, because after a turn the chamfer front is oblique and a bin holds
+unequal layer counts in different columns, and `\alpha` has an infinite slope at `\gamma = 1`. Its
+`fRe_D` (57.31) and `Nu_{H1}` (3.646) are within 0.7 % and 1.0 % of the square's.
 
 ## Fully developed laminar values
 
@@ -88,7 +117,8 @@ The march (`marchSinglePhaseChannel`) charges three parts and reports each:
 `SinglePhaseMarchResult::dpFriction`, `dpPorts` and `dpAccel`.
 
 1. Apparent friction between the bin edges `x_a = j\,\Delta s` and `x_b = (j + 1)\,\Delta s`, with
-   the current bin's Re, `D_h`, G and local density. Laminar-equivalent Reynolds number (Jones
+   the current bin's Re, `D_h`, G and local density. On Uniform G is the channel flux `G_c` in
+   every bin (2D.8, `SinglePhaseMarchInput::channelFlux`); on Adaptive it is `\dot{m}/A_j`. Laminar-equivalent Reynolds number (Jones
    1976): `Re^{*} = Re\,\frac{64}{fRe_D}`, `f_{fd} = f_{Churchill}\left(Re^{*}, \frac{1.5 \times 10^{-6}\ \mathrm{m}}{D_h}\right)`,
    which equals `fRe_D / Re` in laminar flow. Apparent friction product (Muzychka and Yovanovich
    2009, Fanning 3.44 written in Darcy form, `n = 2`):
@@ -106,7 +136,13 @@ The march (`marchSinglePhaseChannel`) charges three parts and reports each:
 3. Mid-flux acceleration from bin start `j` to bin start `j + 1`:
    `\Delta p_{acc} = \frac{1}{2}(G_a + G_b)\left(\frac{G_b}{\rho_b} - \frac{G_a}{\rho_a}\right)`, the
    discretised `dp = -G\,dv`. At constant area it is `G^2\left(\frac{1}{\rho_b} - \frac{1}{\rho_a}\right)`;
-   at constant density it is the Bernoulli change `\frac{G_b^2 - G_a^2}{2\rho}`.
+   at constant density it is the Bernoulli change `\frac{G_b^2 - G_a^2}{2\rho}`. On Uniform, at the
+   channel flux, the bins sum to `G_c^2\left(\frac{1}{\rho_{out}} - \frac{1}{\rho_{in}}\right)`, which
+   is 0 on an adiabatic channel. Before 2D.8 the per-bin flux made it telescope to
+   `\frac{G_{last}^2 - G_0^2}{2\rho}` at constant density, so the end bins' binned areas were reported
+   as acceleration (3.9 Pa of 63.9 on the Waterblock, about 500 Pa of 4963 on the generated
+   serpentine), and the empty and doubled bins put pressure steps of up to 60 Pa into a straight
+   bore.
 
 Check values: circle, Fanning `f_{app} Re` at `x^{+} = \frac{x}{D_h Re}`: 37.94 at 0.01 against
 Shah's 38.55 (`-1.6\,\%`), 22.20 at 0.05 against 21.72 (`+2.2\,\%`); `F(0) = 0`;
@@ -127,7 +163,9 @@ own copy of that condition; `cryostudio::plate_cli_json` tests a floored channel
 ## Heat transfer
 
 `liquidH` evaluates `singlePhaseDuctNu(Re, Pr, shape, D_h, x_a, x_b)` over each bin's edges and
-returns `h = Nu\,k/D_h`. `D_h` is the bin's, so Nu, Re and h share one length; `DuctShape` has no
+returns `h = Nu\,k/D_h`, with `Re = G\,D_h/\mu` at the channel flux `G_c` on Uniform (2D.8,
+`SinglePhaseFieldPack::channelG`) and the march's per-bin G on Adaptive. `D_h` is the bin's, so Nu,
+Re and h share one length; `DuctShape` has no
 diameter of its own ([F] ruling 30(a): the spec's five-argument form is a sixth argument short).
 
 - Bin-mean Lévêque term, scaled by wall shear (Shah and London 1978; Muzychka and Yovanovich):
@@ -173,8 +211,18 @@ its Re floor; `x_b \leq 0` gives `+\infty` on every Re branch (the entrance sing
 
 - A voxelised round channel reads `\gamma \approx 1.27` (`\alpha \approx 0.37`), so its h is about
   10 % high; Adaptive's CAD areas give the circle's values.
-- Dead pockets inflate `A_c` and flatten `\alpha`.
-- When `L > 200\,\Delta x` the bin length exceeds the cell size; the volume-based `A_c` is unaffected.
+- A reachable dead pocket adds cells to a few stations; the median section ignores it unless the
+  pockets reach half the stations. Unreachable cells (`s = +\infty`) belong to no station.
+- When `L > 200\,\Delta x` the bin length exceeds the cell size; the station-based `A_c` and the
+  channel flux are unaffected.
+- What is no longer followed on Uniform (2D.8): a channel whose section truly changes along its
+  length runs at its median section, and the friction of a header narrower than its legs is
+  under-predicted; header, turn, contraction and expansion losses are not modelled (follow-up 2D-B).
+- Doubtful, recorded by 2D.8: the walls inside a port box sit at `s = 0`, so all of them take bin
+  0's entrance h. With the channel flux, a deeper inlet box raises the mean h and lowers the peak
+  temperature: on the sample plate at 200 W the peak falls 1.40 K from a one-layer to a five-layer
+  inlet box (1.08 K before 2D.8). The section, the shape, the port loss and the per-bin friction and
+  h at equal distance from the port edge no longer move with the depth.
 - Above Re 4000 the developing-flow friction term is off, and the laminar entrance value still
   floors h near the inlet.
 - Port losses can reach the pressure floor; the channel then raises the existing floor warning and
@@ -192,14 +240,21 @@ its Re floor; `x_b \leq 0` gives `+\infty` on every Re branch (the entrance sing
 - File > Export's `plate_summary` adds `dP_friction`, `dP_ports` and `dP_accel` (kPa) after each
   channel's `length` row, for the channels that carry `dPParts` (additive, format
   `cryostudio-export-1`). The `engine_version` stamp of an Adaptive single-phase result carries
-  `;channels=e7-sp-native-1.0.0`.
+  `;channels=e7-sp-native-1.1.0`.
+- `SP_PARALLEL_LEGS` (Info) on a connected channel of `N > 1` parallel legs: "Single-phase channel
+  0: its section between the ports holds 4 parallel legs. They are treated as 4 equal ducts with an
+  equal flow split, and the header losses are not modelled." A ΔP that rounds to zero prints
+  "0 Pa", and the Total ΔP row uses the channel rule (Pa below 1 kPa).
 - The web app keeps its chip; its tooltip says that the desktop app gives different single-phase
   h and pressure drop.
 
 On the single-phase Waterblock golden (`plate-sp-waterblock`: the five-bore sample plate, water at
-300 K and 0.02 kg/s, 200 W) the native self-golden against the web oracle: mean h 628.5 to 2277.6 W/m²K, peak
-temperature 367.20 to 325.16 K, Rjc 0.324 to 0.110 K/W, channel pressure drop 29.1 to 63.5 Pa
-(friction 30.5, ports 29, acceleration 3.9 Pa). The mixed exit temperature agrees to
+300 K and 0.02 kg/s, 200 W) the native self-golden at `e7-sp-native-1.1.0` against the web oracle:
+mean h 628.5 to 2405.7 W/m²K, peak temperature 367.20 to 324.77 K, Rjc 0.324 to 0.108 K/W, channel
+pressure drop 29.1 to 64.3 Pa (friction 34.2, ports 30.1, acceleration 0.03 Pa). These are the
+figures of record. At `e7-sp-native-1.0.0` they were 2277.6 W/m²K, 325.16 K, 0.110 K/W and 63.5 Pa
+(friction 30.5, ports 29.0, acceleration 3.9 Pa), with `A_c` 20.36 mm² and `\alpha = 0.70` from the
+two-layer inlet box where the bore is 20 mm² and `\alpha = 0.8`. The mixed exit temperature agrees to
 `2 \times 10^{-6}` K, because energy closure does not depend on the closure model.
 
 ## Sources

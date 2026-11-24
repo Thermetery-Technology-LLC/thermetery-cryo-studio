@@ -9,6 +9,31 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **Single-phase channels on the voxel grid: the duct section no longer depends on how deep the
+  port boxes reach, a headered manifold gets its legs' duct shape, and the "acceleration" part of
+  ΔP is physical (E18 2D.8, native app only; single-phase engine `e7-sp-native-1.1.0`). Numbers
+  change for every Uniform single-phase result; Adaptive numbers do not, only the version in their
+  stamp.** The channel's flow area
+  is now the median cross-section between the inlet and outlet port regions, so a port box two or
+  five layers deep gives the same section, duct shape and port loss as a one-layer box (the
+  five-bore sample plate now reads its true 5 x 4 mm bore, aspect ratio 0.8, where it read 0.70).
+  A connected cavity of several parallel legs, such as four bores joined by headers, takes one
+  leg's duct shape and raises a new Info warning, `SP_PARALLEL_LEGS`, that names the number of
+  legs, says they are treated as equal ducts with an equal flow split and that header losses are
+  not modelled; before, four square bores got the values of a flat duct, with h up to about twice
+  too high and no warning. Every bin of a Uniform channel now runs at the channel's mass flux, so
+  an unheated straight bore shows an acceleration of 0 Pa (the Waterblock showed 3.9 Pa, the
+  generated serpentine about 500 Pa) and its pressure falls steadily along the channel. What you
+  see on the Waterblock golden: mean h 2277.6 to 2405.7 W/m²K, peak temperature 325.16 to
+  324.77 K, Rjc 0.110 to 0.108 K/W, channel ΔP 63.5 to 64.3 Pa (friction 34.2 Pa, ports 30.1 Pa,
+  acceleration 0.03 Pa). The reviewers' manifold at 0.02 kg/s and 200 W now peaks at 330.16 K,
+  where four separate bores peak at 330.17 K (327.86 K before, against 330.50 K). In the E15
+  coolant-loop walkthroughs the plate's drop moves from 35.6, 39.4 and 38.4 kPa to 34.1, 39.2 and
+  38.1 kPa and the pump ΔP from 82.1, 89.9 and 88.1 kPa to 80.5, 89.7 and 87.7 kPa. A ΔP that
+  rounds to zero prints "0 Pa" (it printed "-0 Pa"), and the Total ΔP row reads Pa below 1 kPa like
+  the split row and the channel table. An Adaptive run of a multi-leg cavity is still refused, as
+  before. Two-phase, supercritical, bath, E0 and transient results are unchanged.
+
 - **Single-phase coolant channels now get pressure drop from the real duct shape, with developing
   flow and port losses, and laminar h from the duct shape and entrance length (E18 2D, native app
   only; single-phase engine `e7-sp-native-1.0.0`). Numbers change for every single-phase
