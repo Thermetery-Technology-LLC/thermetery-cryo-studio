@@ -457,6 +457,9 @@ void parseBody(const json& doc, RunHistory& history) {
     if (!ids.insert(r.id).second) throw ShapeError("duplicate record id \"" + r.id + "\"");
     history.records.push_back(std::move(r));
   }
+  // E18 2E.3 ([F] ruling 32): a baseline that names no record is dropped on read.
+  if (history.baselineId.has_value() && ids.count(*history.baselineId) == 0)
+    history.baselineId.reset();
 }
 
 }  // namespace
@@ -542,6 +545,12 @@ RunHistoryLoad readRunHistoryFile(const std::string& path) {
     if (ec) {
       load.state = RunHistoryFileState::Unreadable;
       load.error = "Run history cannot be read: " + ec.message();
+      return load;
+    }
+    if (size == 0) {
+      // E18 2E.3 ([F] ruling 32): a 0-byte file is no history, not an unreadable file. It is
+      // read as an empty version-1 history, so the next write replaces it.
+      load.state = RunHistoryFileState::Ok;
       return load;
     }
     if (size > kRunHistoryMaxFileBytes) {

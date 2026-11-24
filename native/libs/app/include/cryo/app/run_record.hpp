@@ -174,7 +174,8 @@ std::string runHistoryToJson(const RunHistory& history);
 
 enum class RunHistoryFileState {
   Missing,     ///< No file at the path: empty history, writable.
-  Ok,          ///< Version 1, read in full: writable.
+  Ok,          ///< Version 1, read in full (a baseline that names no record is dropped), or a
+               ///< 0-byte file, which is no history (E18 2E.3, [F] ruling 32): writable.
   Newer,       ///< A version above 1: read-only; each record that parses as version 1 is shown,
                ///< the rest are skipped (a baseline whose record is skipped is dropped).
   TooLarge,    ///< Over kRunHistoryMaxFileBytes: not read, read-only.

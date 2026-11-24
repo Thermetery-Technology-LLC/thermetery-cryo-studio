@@ -12,6 +12,7 @@
 #include "cryo/app/demos.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
+#include "export_stamp.hpp"
 #include "json_adapters.hpp"  // cryo_core src: to_json(SystemSpec)
 #include "plate_cli_json.hpp"
 #include "submission_fingerprint.hpp"
@@ -1286,6 +1287,266 @@ void sweepCycleRouting() {
   }
 }
 
+// ---- E18 2E.3 recording (spec 2E acceptance test 6, recording cases) -------------------------
+
+/// Every record of `effects` with the ledger fingerprint `fp` (taken at admission).
+bool allRecordsHaveFp(const cryostudio::WindowAsyncEffects& effects, const std::string& fp) {
+  for (const cryo::app::RunRecord& r : effects.recordedRuns) {
+    if (r.inputFp != fp || fp.empty()) return false;
+  }
+  return true;
+}
+
+void recordingCases() {
+  AppState app;
+  ready(app);
+  sampleMesh(app);
+  loadDemoGraph(app);
+  WindowAsyncController controller;
+  publishUserPlate(app, controller);
+  const PublishedState before = PublishedState::of(app);
+
+  // Three sweep points with completions: one record each, inputFp = the point's ledger entry.
+  cryostudio::WindowSweepBegin begun = controller.beginSweep(app, heatLoadPlan(3));
+  check(begun.refusal.empty() && begun.effects.plateSubmission.has_value(),
+        "record: the sweep starts");
+  check(begun.effects.recordedRuns.empty(), "record: starting a sweep records nothing");
+  std::optional<cryostudio::WindowPlateSubmission> submission = begun.effects.plateSubmission;
+  std::vector<std::shared_ptr<cryo::PlateSimResult>> sweepResults;
+  for (std::size_t k = 0; k < 3 && submission.has_value(); ++k) {
+    const EngineJobToken token = submission->token;
+    const auto entry = controller.runLedgerEntry(token);
+    check(entry.has_value() && entry->sweep, "record: the point has a sweep ledger entry");
+    const std::string fp = entry.has_value() ? entry->fingerprint : std::string();
+    sweepResults.push_back(okPlateAt(300 + 10.0 * k));
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{sweepResults.back(), token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(effects.recordedRuns.size() == 1, "record: a sweep point emits exactly one record");
+    check(allRecordsHaveFp(effects, fp), "record: a sweep point's inputFp is its ledger entry's");
+    if (effects.recordedRuns.size() == 1) {
+      const cryo::app::RunRecord& r = effects.recordedRuns.front();
+      check(r.ok && r.kind == cryo::app::RunKind::Plate, "record: the point's record is an ok plate row");
+      check(r.sweepId == std::optional<std::string>("sweep-1") &&
+                r.sweepField == std::optional<std::string>("heatLoad") &&
+                r.sweepValue == std::optional<double>(200.0 + 200.0 * k),
+            "record: the point's record names its sweep, field and value");
+      check(!r.metrics.empty() && r.metrics.front().key == "Tmax" &&
+                r.metrics.front().value == 300 + 10.0 * k,
+            "record: the point's record carries its Tmax");
+      check(r.id.empty() && r.createdUtc.empty(), "record: id and time are the shell's to fill");
+    }
+    check(PublishedState::of(app) == before, "record: the sweep changes no published state");
+    if (k + 1 < 3) {
+      check(app.engineCoordinator.active.has_value(),
+            "record: the coordinator is claimed after every advance() until the last point");
+    }
+    submission = effects.plateSubmission;
+  }
+  check(controller.sweep().has_value() &&
+            controller.sweep()->state() == cryostudio::SweepState::Finished,
+        "record: the sweep finished");
+  for (const auto& r : sweepResults) {
+    check(!controller.publishedFingerprint(r).has_value(), "record: no sweep entry is bound");
+  }
+
+  // A token-missing event during a point: the lost point is an error row with its fingerprint.
+  begun = controller.beginSweep(app, heatLoadPlan(2));
+  check(begun.effects.plateSubmission.has_value(), "record: a second sweep starts");
+  if (begun.effects.plateSubmission.has_value()) {
+    const EngineJobToken token = begun.effects.plateSubmission->token;
+    const auto entry = controller.runLedgerEntry(token);
+    const std::string fp = entry.has_value() ? entry->fingerprint : std::string();
+    WindowAsyncEvents missing;
+    missing.plateCompletionTokenMissing = true;
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(missing));
+    check(effects.recordedRuns.size() == 1 && allRecordsHaveFp(effects, fp),
+          "record: the lost point emits one error record with its ledger fingerprint");
+    check(effects.recordedRuns.size() == 1 && !effects.recordedRuns.front().ok &&
+              effects.recordedRuns.front().error.has_value() &&
+              effects.recordedRuns.front().sweepId == std::optional<std::string>("sweep-2"),
+          "record: the lost point's row is an error row of the second sweep");
+    check(PublishedState::of(app) == before, "record: the lost point publishes nothing");
+    check(!controller.runLedgerEntry(token).has_value(), "record: the lost point's entry is released");
+  }
+
+  // A normal plate run: one record from its ledger entry.
+  auto normal = controller.beginPlateRun(app);
+  check(normal.has_value(), "record: a normal plate run is admitted");
+  if (normal.has_value()) {
+    const auto entry = controller.runLedgerEntry(normal->token);
+    const std::string fp = entry.has_value() ? entry->fingerprint : std::string();
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{okPlateAt(345), normal->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(effects.plateResultAccepted, "record: the normal run is accepted");
+    check(effects.recordedRuns.size() == 1 && allRecordsHaveFp(effects, fp),
+          "record: the normal run emits exactly one record with its ledger fingerprint");
+    check(effects.recordedRuns.size() == 1 && effects.recordedRuns.front().ok &&
+              !effects.recordedRuns.front().sweepId.has_value() &&
+              effects.recordedRuns.front().engineStamp == cryostudio::engineStamp(*app.plate.result),
+          "record: the normal row is ok, not a sweep row, and stamped with engineStamp(result)");
+  }
+
+  // A current failRunPlate (no result): the published failure is one error record.
+  auto failing = controller.beginPlateRun(app);
+  check(failing.has_value(), "record: a failing plate run is admitted");
+  if (failing.has_value()) {
+    const auto entry = controller.runLedgerEntry(failing->token);
+    const std::string fp = entry.has_value() ? entry->fingerprint : std::string();
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{nullptr, failing->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(app.plate.result && !app.plate.result->ok, "record: the failure is published");
+    check(effects.recordedRuns.size() == 1 && allRecordsHaveFp(effects, fp) &&
+              !effects.recordedRuns.front().ok,
+          "record: the current failure emits exactly one error record");
+  }
+
+  // A token-missing plate event on a user run is a current failure too.
+  auto lost = controller.beginPlateRun(app);
+  if (lost.has_value()) {
+    const auto entry = controller.runLedgerEntry(lost->token);
+    const std::string fp = entry.has_value() ? entry->fingerprint : std::string();
+    WindowAsyncEvents missing;
+    missing.plateCompletionTokenMissing = true;
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(missing));
+    check(effects.recordedRuns.size() == 1 && allRecordsHaveFp(effects, fp),
+          "record: a token-missing user plate run emits one error record");
+  }
+
+  // An obsolete completion (the input changed mid-solve): no record.
+  auto obsolete = controller.beginPlateRun(app);
+  check(obsolete.has_value(), "record: an obsolete run is admitted");
+  if (obsolete.has_value()) {
+    app.markPlateInputChanged();
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{okPlateAt(350), obsolete->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(!effects.plateResultAccepted && effects.recordedRuns.empty(),
+          "record: the obsolete completion emits none");
+  }
+
+  // An obsolete failure: failRunPlate after a mid-solve edit publishes nothing, so no record.
+  auto obsoleteFail = controller.beginPlateRun(app);
+  if (obsoleteFail.has_value()) {
+    app.markPlateInputChanged();
+    const auto shown = app.plate.result;
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{nullptr, obsoleteFail->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(app.plate.result == shown && shown != nullptr,
+          "record: an obsolete failure leaves the shown result in place");
+    check(effects.recordedRuns.empty(), "record: an obsolete failure emits none");
+  }
+
+  // A cancelled run: no record, for its late result or a late failure.
+  auto cancelled = controller.beginPlateRun(app);
+  if (cancelled.has_value()) {
+    check(app.cancelRunPlate(cancelled->token), "record: the run is cancelled");
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{okPlateAt(351), cancelled->token};
+    check(controller.advance(app, std::move(done)).recordedRuns.empty(),
+          "record: a cancelled run's late completion emits none");
+  }
+
+  // A cycle run, and a cycle failure: one record each, from the ledger entry.
+  auto cycle = controller.beginCycleRun(app, /*stay=*/true, []() {});
+  check(cycle.has_value(), "record: a cycle run is admitted");
+  if (cycle.has_value()) {
+    const auto entry = controller.runLedgerEntry(cycle->token);
+    const std::string fp = entry.has_value() ? entry->fingerprint : std::string();
+    WindowAsyncEvents done;
+    done.cycle = WindowCycleCompletion{okCycleAt(1200), {}, cycle->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(effects.recordedRuns.size() == 1 && allRecordsHaveFp(effects, fp),
+          "record: the cycle run emits exactly one record with its ledger fingerprint");
+    check(effects.recordedRuns.size() == 1 &&
+              effects.recordedRuns.front().kind == cryo::app::RunKind::Cycle &&
+              !effects.recordedRuns.front().metrics.empty() &&
+              effects.recordedRuns.front().metrics.front().value == 1200,
+          "record: the cycle record carries netCapacity");
+  }
+  auto cycleFail = controller.beginCycleRun(app, /*stay=*/true, []() {});
+  if (cycleFail.has_value()) {
+    const auto entry = controller.runLedgerEntry(cycleFail->token);
+    const std::string fp = entry.has_value() ? entry->fingerprint : std::string();
+    WindowAsyncEvents done;
+    done.cycle = WindowCycleCompletion{nullptr, {}, cycleFail->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(effects.recordedRuns.size() == 1 && allRecordsHaveFp(effects, fp) &&
+              !effects.recordedRuns.front().ok,
+          "record: a published cycle failure emits one error record");
+  }
+  // An obsolete cycle completion: no record.
+  auto cycleObsolete = controller.beginCycleRun(app, /*stay=*/true, []() {});
+  if (cycleObsolete.has_value()) {
+    ++app.cycleInputRevision;  // a graph edit mid-solve
+    WindowAsyncEvents done;
+    done.cycle = WindowCycleCompletion{okCycleAt(1300), {}, cycleObsolete->token};
+    check(controller.advance(app, std::move(done)).recordedRuns.empty(),
+          "record: an obsolete cycle completion emits none");
+  }
+
+  // An obsolete cycle failure: no record.
+  auto cycleObsoleteFail = controller.beginCycleRun(app, /*stay=*/true, []() {});
+  if (cycleObsoleteFail.has_value()) {
+    ++app.cycleInputRevision;
+    WindowAsyncEvents done;
+    done.cycle = WindowCycleCompletion{nullptr, {}, cycleObsoleteFail->token};
+    check(controller.advance(app, std::move(done)).recordedRuns.empty() && app.cycleResult,
+          "record: an obsolete cycle failure emits none");
+  }
+
+  // A staged DemoPlate run: one record, and its result has a published fingerprint.
+  controller.stageStartupRun(cryostudio::WindowStartupRun::DemoPlate);
+  cryostudio::WindowAsyncEffects stagedFx = controller.advance(app, {});
+  check(stagedFx.plateSubmission.has_value() && stagedFx.recordedRuns.empty(),
+        "record: the staged run is admitted and records nothing yet");
+  if (stagedFx.plateSubmission.has_value()) {
+    const auto entry = controller.runLedgerEntry(stagedFx.plateSubmission->token);
+    const std::string fp = entry.has_value() ? entry->fingerprint : std::string();
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{okPlateAt(333), stagedFx.plateSubmission->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(effects.recordedRuns.size() == 1 && allRecordsHaveFp(effects, fp),
+          "record: the staged run emits exactly one record with its ledger fingerprint");
+    check(controller.publishedFingerprint(app.plate.result) == std::optional<std::string>(fp),
+          "record: the staged result has a published fingerprint equal to its record's");
+  }
+
+  // After all of it: no sweep token is left in the ledger.
+  check(noSweepEntries(controller), "record: runLedgerEntry finds no sweep token after the sweeps");
+}
+
+void recordingCycleSweepPoint() {
+  AppState app;
+  ready(app);
+  loadDemoGraph(app);
+  WindowAsyncController controller;
+  cryostudio::SweepPlan plan;
+  plan.field = cryostudio::SweepField::CondenserInletT;
+  plan.from = 288.15;
+  plan.to = 308.15;
+  plan.points = 2;
+  plan.nodeId = condenserId(app);
+  cryostudio::WindowSweepBegin begun = controller.beginSweep(app, plan, []() {});
+  check(begun.effects.cycleSubmission.has_value(), "record: a cycle sweep starts");
+  if (!begun.effects.cycleSubmission.has_value()) return;
+  const EngineJobToken token = begun.effects.cycleSubmission->token;
+  const auto entry = controller.runLedgerEntry(token);
+  const std::string fp = entry.has_value() ? entry->fingerprint : std::string();
+  WindowAsyncEvents done;
+  done.cycle = WindowCycleCompletion{okCycleAt(900), {}, token};
+  cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+  check(effects.recordedRuns.size() == 1 && allRecordsHaveFp(effects, fp) &&
+            effects.recordedRuns.front().kind == cryo::app::RunKind::Cycle &&
+            effects.recordedRuns.front().sweepField ==
+                std::optional<std::string>("condenserInletT"),
+        "record: a cycle sweep point emits one cycle record with its ledger fingerprint");
+  check(!app.cycleResult, "record: the cycle point publishes nothing");
+}
+
 }  // namespace
 
 int main() {
@@ -1309,5 +1570,7 @@ int main() {
   sweepCancel();
   sweepRefusedAdmission();
   sweepCycleRouting();
+  recordingCases();
+  recordingCycleSweepPoint();
   return failures == 0 ? 0 : 1;
 }

@@ -70,6 +70,23 @@ for a result whose inputs changed. The files come from the same builders and wri
 `--export-dir`, so a file exported from the menu equals the one the command line writes for the
 same result, apart from `exported_utc`.
 
+**Run history** keeps one record per accepted Plate Lab run, cycle run and sweep point: the key
+results in SI units, the input fingerprint and the engine stamp, or the error of a failed run. A
+cancelled run, a result made obsolete by an edit during the solve, and loop-of-plates runs add no
+record. The history of a saved design lives in `<design file>.cryoruns` next to it (JSON, format
+`cryo-runs`, version 1), and the design file's bytes never change: a run does not mark the design
+modified. The history is written after every run and every design save. Save As writes it beside
+the new file and leaves the old one in place; Open, Open Recent and `--open` read the sidecar of
+the opened file; New, a demo and an Untitled recovery start an empty history, and an Untitled
+design keeps its history in memory until its first save, which merges it into any sidecar already
+at that path. Every write reads the file first and merges by record id, so records written by
+another instance are kept. At most 500 records are kept, the oldest going first and the pinned
+baseline never. A `.cryoruns` file that cannot be read, is larger than 64 MiB or was written by a
+newer version is never overwritten: the runs of that session stay in memory and a status line says
+to move or delete the file. A 0-byte file counts as no history. Replacing the design cancels a
+running sweep first. The headless commands never read or write a `.cryoruns` file, and autosave
+(when it is built, step 1A.4) never touches one.
+
 Window startup accepts at most one source: `--open <design.json>`, `--load-demo <id>`,
 `--demo-run <id>`, or `--plate-demo <design.json>`. `--demo-run` and `--plate-demo` also submit
 the corresponding solve after engine boot. `--mesh` is the transform-aware STL import modifier

@@ -23,6 +23,7 @@
 #include "export_tables.hpp"  // E17 1C.2: kTableTransientMarch
 #include "document_session.hpp"  // E17 1A.2: deferred document actions, save prompt, lifecycle hooks
 #include "gpu_window.hpp"
+#include "run_history_session.hpp"  // E18 2E.3: run history and its .cryoruns sidecar
 #include "field_texture.hpp"
 #include "solver_thread.hpp"
 #include "transient_cli.hpp"  // E9/α: shared app→engine transient lowering (CLI + shell, one def)
@@ -75,6 +76,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <random>   // E18 2E.3: the run-history id nonce
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -165,6 +167,10 @@ struct ShellState {
   // Declared after AppState so its destructor stops/joins the worker before AppState is destroyed.
   cryostudio::SolverThread solver;  // N3.3 raw plate + N5.1 cycle + N7 auto-plate
   cryostudio::WindowAsyncController asyncController;
+  // E18 2E.3: the run history of the active design, persisted to '<design>.cryoruns'. It follows
+  // the document through 1A's lifecycle hooks (registerRunHistoryHooks) and is adopted directly
+  // after startup staging. A run never marks the design modified (D-E18-7).
+  cryostudio::RunHistorySession runHistory;
   cryostudio::ui::ChromeState chrome;  // transient load-error banner
 
   // N6 Builder view --------------------------------------------------------------------------
@@ -982,7 +988,19 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
   return geometry;
 }
 
+std::string utcNowText();
+
 void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effects) {
+  // E18 2E.3: the runs this frame settled join the history and are persisted. The backend is
+  // metadata only: the plate engine preference the run was submitted under.
+  if (!effects.recordedRuns.empty()) {
+    for (cryo::app::RunRecord& record : effects.recordedRuns) {
+      if (record.kind == cryo::app::RunKind::Plate && record.backend.empty()) {
+        record.backend = st.plateGpuEngine ? "gpu" : "cpu";
+      }
+    }
+    st.runHistory.append(std::move(effects.recordedRuns), utcNowText());
+  }
   if (effects.plateResultAccepted && st.app.plate.result) {
     cryostudio::ui::plateViewportResultArrived(st.plateViewport, *st.app.plate.result, st.app.plateInputRevision);
     st.plateViewportCache.lastRenderKey.reset();
@@ -2437,6 +2455,17 @@ int runWindowSession(const Options& opts) {
   app.recentFiles.load(cryostudio::resolveStateDirectory(opts.stateDir, opts.frameLimited));
   // E17 1A.2: the shell's lifecycle hooks go first in each list; later specs append theirs.
   registerShellDocumentHooks(app);
+  // E18 2E.3: run history follows every replace and save; a replace cancels a running sweep
+  // first, so none of its points lands in the next design's history.
+  {
+    std::random_device entropy;
+    app.runHistory.setIdPrefix(cryostudio::runRecordIdPrefix(utcNowText(), entropy()));
+  }
+  cryostudio::registerRunHistoryHooks(app.session, app.runHistory, [&app]() {
+    const std::optional<cryo::app::EngineJobToken> token =
+        app.asyncController.cancelSweep(app.app);
+    if (token.has_value()) (void)app.solver.requestPlateCancel(*token);
+  });
   // The interactive shell honors --plate-backend gpu (and the Plate Lab's session toggle):
   // the conduction Vulkan context now owns PER-CONTEXT dispatch (vk/context.hpp) — it loads
   // its entry points privately from the OS loader and never reads or writes the process-global
@@ -2504,6 +2533,8 @@ int runWindowSession(const Options& opts) {
   app.document.activeDocumentPath=staged.activeDocumentPath;
   recordRecentFile(app, staged.activeDocumentPath);
   app.asyncController.stageStartupRun(staged.startupRun);
+  // E18 2E.3: startup staging is not a hook path, so the --open design's sidecar is adopted here.
+  app.runHistory.adopt(staged.activeDocumentPath);
   for (const std::string& notice : staged.notices) std::printf("%s\n", notice.c_str());
   // E17 1A.2: startup staging is not a hook path. The modified state at launch is whatever the
   // source left (clean for none, --open, --load-demo and --demo-run; modified for --open --mesh,
