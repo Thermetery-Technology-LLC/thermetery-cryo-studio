@@ -66,7 +66,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
 | 2E.5 | ε · SweepRunner (2E-b) | [O] | MERGED (PR #122) | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
-| 2E.7 | ε · Headless sweep and docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.7 | ε · Headless sweep and docs | [O] | IN REVIEW | 2026-11-24 (Linux, `42c4701`): `--sweep FIELD,FROM,TO,N`, `--sweep-node`, `--dump-sweep-csv` (`sweep_cli.{hpp,cpp}`, strict parsing in `cli_options`, `HeadlessCommand::Sweep` before PlateE2e and Cycle) drive the window's `WindowAsyncController` sweep against a live `SolverThread` and write one SI `run_records` CSV through `runRecordsCsv`. Tests 8 and 9 pass in `cryostudio::sweep_plate_e0` and `cryostudio::sweep_cycle_demo1` (`sweep_e2e.cmake`): CSV byte-identical across two runs and 1 / 4 threads, every row equal at `%.17g` and by input hash to a plain run of the hand-edited design, failure, refusal and option arms, no sidecar; 6 negative controls fail them. Native battery 262/262 and wincross PASSED on `42c4701`. See the evidence log. |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2F.2 | ζ · Panel model | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2F.3 | ζ · Authoring renderer | [O] | NOT STARTED | — |
@@ -5197,3 +5197,169 @@ Two points for the design file that V3 will run:
 - The plate is symmetric in z (floor and cover both 3 mm), so the sheet's "bottom face" and the app's load face give the same problem.
 
 Not checked: the STL, which V1 does not have yet. The generator can produce it; 2A.6 builds the headless path that writes and solves a generated plate. Not checked either: the Reynolds numbers and estimates in the sheet's run matrix against a solve, which is V3's work.
+
+### 2E.7 — 2026-11-24
+
+Branch `agent/e18/2e.7-headless-sweep` on this Linux aarch64 machine, created from
+`agent/e17-e18-integration` at `b8a6c6a` (2E.1 and 2E.5 merged; 2E.2 to 2E.4 and 2E.6 not built).
+No pull request: the orchestrator opens it after review. Code commit `42c4701`; the commit after it
+is docs-only (this entry and the ledger row).
+
+**Change-table rows that belong to this step** (spec 2E lists changes by file; step 7 owns these,
+in part where a row is shared):
+
+- `native/apps/cryostudio/cli_options.{hpp,cpp}` (modify): `SweepOption`, `Options::sweep`,
+  `sweepNode`, `dumpSweepCsv`; parse `--sweep`, `--sweep-node`, `--dump-sweep-csv`.
+- `native/apps/cryostudio/headless_dispatch.{hpp,cpp}` (modify): `HeadlessCommand::Sweep`, selected
+  before PlateE2e and Cycle.
+- `native/apps/cryostudio/headless_runner.cpp` (modify): dispatch to `runSweepCommand`.
+- `native/apps/cryostudio/sweep_cli.{hpp,cpp}` (add): the headless entry point; SI CSV only.
+- `native/apps/cryostudio/sweep_e2e.cmake` (add): the ctest driver, with the no-sidecar check.
+- `native/apps/cryostudio/CMakeLists.txt` (modify): `sweep_cli.cpp` in the app and the two e2e
+  registrations. The other test binaries in that row are 2E.2's and 2E.3's.
+- `native/apps/cryostudio/tests/cli_options_test.cpp`, `tests/headless_dispatch_test.cpp`
+  (modify): the new flags and the sweep precedence, as new blocks; no existing check edited.
+- `native/apps/cryostudio/README.md` (modify): the three flags, `--export-time` on a sweep, and a
+  "One-input sweep (headless)" section. The `.cryoruns` sidecar itself is documented with 2E.3,
+  which builds it; this section says only that a headless sweep never reads or writes one.
+
+Not this step and not changed: `window_app.cpp`, `main.cpp`, the Sweep window and its menu item
+(2E.6), run history and its UI (2E.3, 2E.4), fingerprints and `app_state.hpp` (2E.2), `CLAUDE.md`
+and `AGENTS.md`. No [F]-owned header changed, so no E18-F1 row. `docs/export-formats.md` is in
+spec 2E's change table for the `run_records` section, but the file does not exist on the
+integration branch (only `docs/specs/drafts/docs/export-formats.md`); it was not created here, and
+the README links the draft.
+
+**How the command runs.** `runSweepCommand` validates the options, opens the design with the
+plate-e2e prologue (`loadHeadlessAppSource`, then `--plate-use-sample` or `--import-stl`), calls
+`engineReady({})` and the window's `WindowAsyncController::beginSweep`, and then runs the window's
+frame loop without a window: it drains the `SolverThread` plate-auto and cycle mailboxes into
+`WindowAsyncEvents` (token-missing flags included, as `takeWindowAsyncEvents` does), calls
+`advance()`, and submits the next point's `effects.plateSubmission` / `cycleSubmission` to the
+same mailboxes `applyWindowAsyncEffects` uses. Each point is therefore claimed, fingerprinted,
+admitted through `admitWithFingerprint`, solved on the worker, routed before any AppState call and
+released exactly as in the window. Records come from `sweepPointRecord`; the CSV from
+`runRecordsCsv(records, {}, stampLines(buildIdentityStamp() + exported_utc), RunCsvUnits::SI,
+sweepFieldUnit(field))`, so every byte goes through 1C's `csv_format` (D-E17-4 SI headless,
+D-E17-5 comma).
+
+**Choices where the spec is silent** (recorded for the reviewer):
+
+- No clock value and no machine path in the CSV: `exported_utc` is `unavailable` and `created_utc`
+  is empty, unless `--export-time` is given, which is then written to both. `--export-time` is
+  therefore accepted on a sweep line without `--export-dir` (the export-formats draft: "the
+  `--export-time` value headless"). Row ids are `headless-<k>` (k from 1), `sweep_id` is
+  `headless`, labels are `point k of N`, `backend` is the requested engine (`cpu` or `gpu`; empty
+  for a cycle), never the device name.
+- The `status` column is empty headless: a status compares a row with the live document, which a
+  dump does not have. Each row carries its own `engine_version` and `input_hash`.
+- `--sweep` requires `--open` and `--dump-sweep-csv`; `--sweep-node` and `--dump-sweep-csv` require
+  `--sweep`; any flag that selects or extends another run (`--run-plate`, `--run-cycle`,
+  `--export-dir`, `--load-demo`, ...) beside `--sweep` is a parse error naming that flag. The
+  operand's shape (four parts, finite reals via `from_chars`, a non-negative integer N) is checked
+  in `parseArgs`; the field name, N's range, the domain and `--sweep-node` against the field's
+  target are checked by the command against sweep_runner's own rules, also before any file is
+  read. All of these exit 2, as `parseError` does.
+- Exit codes follow `--run-plate`: the CSV is written first, then 1 when any point failed, solved
+  not ok or (plate) carries a Critical warning; the severity is read off the result in the poll
+  adapter, before the controller keeps only the record. A sweep the design cannot run (for example
+  `inletT` with no channels) is refused before any solve with exit 1 and no file. 125 when
+  `--plate-backend gpu` finds no device (that backend is injected into the worker, as
+  `--plate-async` does; CPU uses the window's preference path).
+- Rows are the settled points (Done or Failed); a stopped sweep (refused admission or a lost
+  token, neither of which can happen headless) keeps its settled rows and exits 1.
+- Selection order: Sweep sits immediately before PlateE2e, after the dedicated gates and the
+  transient march, as PlateE2e does; `parseArgs` refuses every such combination anyway.
+
+**The two ctests** (`sweep_e2e.cmake`, CMake commands only):
+
+- `cryostudio::sweep_plate_e0` (`cpu;app`): `--open plate-e0-sample-200w.design.json
+  --plate-use-sample --sweep heatLoad,100,300,5 --dump-sweep-csv ...` at `CRYO_HOST_THREADS=1
+  --cpu-threads 1`, at 4 and 4, and again at 1: exit 0, five `ok=1` point lines, each CSV removed
+  before its run and required after it, the three files byte-identical. The CSV starts with the
+  BOM and the stamp block (`table: run_records`, three `per-row` lines, `mesh: unavailable`,
+  `exported_utc: unavailable`), has SI headers (`sweep_value_W`, `Tmax_K`, `TbaseAvg_K`,
+  `Rjc_K_per_W`, `dT_coolant_K`, `totalPower_W`), no date-time text and none of the fixture, output
+  or exe paths. Rows 100, 150, 200, 250, 300 W; Tmax rises strictly. For every row, the design with
+  its one source's power set by hand to the row's own `sweep_value_W` text (the 200 W row: the
+  fixture unedited) is solved with `--run-plate --dump-plate-json --export-dir`: Tmax, TbaseAvg,
+  Rjc and totalPower in the CSV equal the dump's (each text normalized through CMake's JSON reader
+  and writer at 17 significant digits, so equal text means the same double, and a one-ulp
+  difference shows), and the row's `input_hash` equals the plain run's `plate_summary.csv` stamp.
+  Arms: `--export-time` writes the time into `exported_utc` and every `created_utc` and changes
+  nothing else; `hCoolant,5000,0,2` writes the file with row 2 `ok=false`, an error and blank
+  metric cells, and exits 1; `inletT` on E0 is refused (exit 1, no file, "sweep: refused: ");
+  `--run-plate` beside `--sweep`, N = 1, an unknown field, `--sweep-node` on a plate field and a
+  missing `--dump-sweep-csv` exit 2, name the option, run no point and write no file; no
+  `*.cryoruns` beside the fixture, the hand-edited copies or the outputs.
+- `cryostudio::sweep_cycle_demo1` (`app;coolprop`, inside the CoolProp guard):
+  `--open demo1-r290-chiller.json --sweep condenserInletT,288.15,308.15,5 --sweep-node demo1-cond`,
+  the same three runs and byte comparison (the cycle solve has no thread-count dependence, and the
+  files are byte-identical at 1 and 4 threads). Rows 288.15 to 308.15 K (each the double of its
+  decimal literal); `netCapacity_W` differs between every pair of neighbours (spec test 9), and
+  `systemCOP` falls strictly. For every row the design with `demo1-cond`'s `mediumInletT` set by
+  hand (the 298.15 K row, the middle one: the fixture unedited, checked) is solved with
+  `--run-cycle --dump-results-json --export-dir`: `netCapacity`, `systemCOP` and loop 0's `Wcomp`,
+  `Pe`, `Pc`, `Te`, `Tc`, `dischargeT` and `massFlow` equal at 17 significant digits, and
+  `input_hash` equals `cycle_summary.csv`'s. Arms: `condenserInletT,298.15,398.15,3` writes the
+  file with row 3 `ok=false` (398.15 K is above R290's critical temperature; the solver reports
+  NO_CONVERGENCE) and exits 1; `coldPlateQ` on the condenser is refused (exit 1, no file); a cycle
+  field without `--sweep-node` and `--run-cycle` beside `--sweep` exit 2 naming the option; no
+  sidecar.
+
+**Commands and output relied on.**
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`,
+  `ninja -C native/build/dev-linux-gcc -j 8` (no warning or error), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(cli_options|headless_dispatch|headless_dispatch_e2e|sweep_plate_e0|sweep_cycle_demo1|sweep_runner|window_async_controller)$' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 7` (`sweep_plate_e0 ... Passed 1.68 sec`,
+  `sweep_cycle_demo1 ... Passed 0.84 sec`).
+- The plate sweep's CSV on this machine, row 3 (200 W): `Tmax_K` 261.86350730895975,
+  `TbaseAvg_K` 260.04348661964991, `Rjc_K_per_W` 0.05021743309824956, input hash
+  `fnv1a64:dd6c7aaf95a8d61b`; the plain `--run-plate --dump-plate-json` gives `"Tmax":
+  261.86350730895975`. The cycle's middle row: `netCapacity_W` 1000.0000000243607, `systemCOP`
+  2.6892125579383692, matching the plain `--run-cycle` dump; `netCapacity_W` moves by about
+  `1.3 \times 10^{-9}` W per 5 K step, because demo1's 1000 W cold-plate load fixes the
+  evaporator duty (spec 2E's "Not verified" asked whether it moves by more than solver noise: it
+  does not; systemCOP is the response, 3.29 to 2.24).
+- Negative controls, each a scratch edit rebuilt and run, then restored (`cmp` equal to the
+  committed file, tests pass again): the heat-load factor times `1 + 2^{-52}` in `patchPlateInput`
+  (`FAIL ... row 0 (100 W) TbaseAvg_K: sweep CSV 255.02174330973867 != plain`); ambient not
+  attached in `patchCycleSpec` (`row 0 input_hash fnv1a64:baff15baff81c374 != the plain run's`:
+  ambient is advisory in the solver, so only the hash catches it); no CSV when a point failed
+  (both tests fail on the failure arm); a fixed date-time in `exported_utc` (both fail: "carries a
+  clock value"); Sweep selected after Workshop instead of before PlateE2e
+  (`cryostudio_headless_dispatch_test`: 3 FAILs); `--plate-coupled` dropped from the conflict list
+  (`FAIL: --plate-coupled beside --sweep: got ''`).
+- Manual check, not a ctest (the spec's two tests are E0 and the cycle): an E1 channel sweep
+  through the worker's CoolProp prep, `--open plate-e1-sample-r134a.design.json --plate-use-sample
+  --sweep channelMdot,0.004,0.006,3`, exit 0 in 3.7 s; its 0.005 kg/s row equals a plain
+  `--run-plate` of the design with `mdotManual` 0.005 in Tmax, TbaseAvg, Rjc, totalPower and
+  `channels.totalDP`, and in input hash (`fnv1a64:060722f6af8aca49`).
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` on `42c4701`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 262`,
+  `Total Test time (real) =  61.72 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-072000.log`; `cryostudio::sweep_plate_e0 ... Passed 2.68 sec`,
+  `cryostudio::sweep_cycle_demo1 ... Passed 0.83 sec`, `cryostudio::cli_options ... Passed`,
+  `cryostudio::headless_dispatch ... Passed`). No existing test, golden, fixture or dump changed.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` on `42c4701`:
+  `wincross compile check PASSED` (log `wincross-20261124-072109.log`; it compiles
+  `sweep_cli.cpp` into `cryostudio.exe` and the extended option and dispatch tests). Nothing was
+  executed on Windows.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed).
+
+**Per-environment pins (E18 [F] ruling 8), for the Windows session.** Every numeric comparison is
+between a sweep row and a plain run made in the same test, so none is an absolute pin. Three
+outcomes were first seen here and are confirmed by
+`ctest --test-dir native\build\dev-w64devkit-full -R "cryostudio::sweep_(plate_e0|cycle_demo1)" --output-on-failure`:
+the CSV is byte-identical between 1 and 4 threads (plate and cycle); demo1's `netCapacity_W`
+differs between neighbouring rows although the steps are about `10^{-9}` W; the 398.15 K
+condenser point solves not ok.
+
+**Not verified here:** a sweep with `--plate-backend gpu` (no `gpu`-labelled sweep test; the
+injection copies `--plate-async`); an Adaptive plate or an `--import-stl` sweep through the CLI;
+the `_WIN32` side of the parser with the new flags (compile-checked only); the tests on the owner's
+Windows build; cancel against a live worker (the CLI never cancels; 2E.6 wires Cancel); the E1
+channel sweep beyond the one manual comparison above.

@@ -310,6 +310,130 @@ int main() {
   }
 
   {
+    // E18 2E.7: --sweep FIELD,FROM,TO,N, --sweep-node and --dump-sweep-csv, strict, and refused
+    // beside any flag that selects or extends another run. Every refusal names the flag.
+    auto has = [](const cryostudio::Options& o, const char* what) {
+      return o.parseError.find(what) != std::string::npos;
+    };
+    const cryostudio::Options none = parse({"cryostudio", "--open", "d.json"});
+    check(!none.sweep.has_value() && none.sweepNode.empty() && none.dumpSweepCsv.empty() &&
+              none.parseError.empty(),
+          "sweep flags are absent by default");
+
+    const cryostudio::Options plate = parse({"cryostudio", "--open", "d.json", "--sweep",
+                                             "heatLoad,100,300,5", "--dump-sweep-csv", "out.csv"});
+    check(plate.parseError.empty() && plate.sweep.has_value() && plate.sweep->field == "heatLoad" &&
+              plate.sweep->from == 100.0 && plate.sweep->to == 300.0 &&
+              plate.sweep->points == 5 && plate.dumpSweepCsv == "out.csv" &&
+              plate.sweepNode.empty(),
+          "--sweep heatLoad,100,300,5 --dump-sweep-csv parses");
+    check(!plate.runPlateHeadless && !plate.runCycle && plate.dumpPlateJson.empty(),
+          "--sweep sets no other family's flag");
+
+    const cryostudio::Options cyc = parse(
+        {"cryostudio", "--sweep", "condenserInletT,288.15,308.15,5", "--sweep-node", "demo1-cond",
+         "--dump-sweep-csv", "c.csv", "--open", "demo1.json", "--cpu-threads", "4"});
+    check(cyc.parseError.empty() && cyc.sweep.has_value() &&
+              cyc.sweep->field == "condenserInletT" && cyc.sweep->from == 288.15 &&
+              cyc.sweep->to == 308.15 && cyc.sweep->points == 5 &&
+              cyc.sweepNode == "demo1-cond" && cyc.openPath == "demo1.json" &&
+              cyc.cpuThreads == 4,
+          "a cycle sweep with --sweep-node parses (flag order does not matter)");
+
+    const cryostudio::Options reals = parse({"cryostudio", "--open", "d.json", "--sweep",
+                                             "coolantT,-1.5e2,2.5E+2,50", "--dump-sweep-csv", "o"});
+    check(reals.parseError.empty() && reals.sweep->from == -150.0 && reals.sweep->to == 250.0 &&
+              reals.sweep->points == 50,
+          "--sweep reads signed and exponent reals (the domain is the sweep command's)");
+    const cryostudio::Options unknownField = parse(
+        {"cryostudio", "--open", "d.json", "--sweep", "bogus,1,2,3", "--dump-sweep-csv", "o"});
+    check(unknownField.parseError.empty() && unknownField.sweep->field == "bogus",
+          "--sweep leaves the field name to the sweep command (shape only here)");
+
+    const cryostudio::Options modifiers = parse(
+        {"cryostudio", "--open", "d.json", "--plate-use-sample", "--import-stl", "cad.stl",
+         "--accept-legacy-bindings", "--plate-backend", "cpu", "--sweep", "heatLoad,1,2,2",
+         "--dump-sweep-csv", "o.csv", "--export-time", "2026-01-01T00:00:00Z"});
+    check(modifiers.parseError.empty() && modifiers.plateUseSample &&
+              modifiers.importStl == "cad.stl" && modifiers.exportTime == "2026-01-01T00:00:00Z",
+          "a sweep takes the plate-source modifiers and --export-time without --export-dir");
+
+    for (const char* bad : {"heatLoad,100,300", "heatLoad,100,300,5,6", ",100,300,5",
+                            "heatLoad,,300,5", "heatLoad,100,,5", "heatLoad,100,300,",
+                            "heatLoad,x,300,5", "heatLoad,100,300,2.5", "heatLoad,100,300,-5",
+                            "heatLoad,100,300,+5", "heatLoad,nan,300,5", "heatLoad,100,inf,5",
+                            "heatLoad,1e999,300,5", "heatLoad, 100,300,5", "heatLoad,100,300,5 ",
+                            "heatLoad;100;300;5"}) {
+      const cryostudio::Options o = parse(
+          {"cryostudio", "--open", "d.json", "--sweep", bad, "--dump-sweep-csv", "o.csv"});
+      check(has(o, "--sweep: expected FIELD,FROM,TO,N") && !o.sweep.has_value(),
+            "--sweep rejects a malformed operand, naming the flag");
+    }
+    check(has(parse({"cryostudio", "--sweep"}), "--sweep: expected"), "--sweep needs an operand");
+    check(has(parse({"cryostudio", "--sweep", "--open", "d.json"}), "--sweep: expected"),
+          "--sweep rejects an operand that starts with --");
+    check(has(parse({"cryostudio", "--sweep", ""}), "--sweep: expected"),
+          "--sweep rejects an empty operand");
+    check(has(parse({"cryostudio", "--sweep", "heatLoad,1,2,2", "--sweep-node"}),
+              "--sweep-node: expected"),
+          "--sweep-node needs an operand");
+    check(has(parse({"cryostudio", "--sweep", "heatLoad,1,2,2", "--dump-sweep-csv", "--open",
+                     "d.json"}),
+              "--dump-sweep-csv: expected"),
+          "--dump-sweep-csv rejects an operand that starts with --");
+
+    check(has(parse({"cryostudio", "--open", "d.json", "--sweep", "heatLoad,1,2,2"}),
+              "--sweep requires --dump-sweep-csv"),
+          "--sweep without --dump-sweep-csv is rejected");
+    check(has(parse({"cryostudio", "--sweep", "heatLoad,1,2,2", "--dump-sweep-csv", "o.csv"}),
+              "--sweep requires --open"),
+          "--sweep without --open is rejected");
+    check(has(parse({"cryostudio", "--open", "d.json", "--sweep-node", "n"}),
+              "--sweep-node requires --sweep"),
+          "--sweep-node without --sweep is rejected");
+    check(has(parse({"cryostudio", "--open", "d.json", "--dump-sweep-csv", "o.csv"}),
+              "--dump-sweep-csv requires --sweep"),
+          "--dump-sweep-csv without --sweep is rejected");
+
+    const std::vector<std::vector<std::string>> conflicts = {
+        {"--run-plate"}, {"--run-cycle"}, {"--run-plate-loop"}, {"--run-transient"},
+        {"--dump-plate-json", "p.json"}, {"--dump-plate-loop-json", "l.json"},
+        {"--dump-transient-json", "t.json"}, {"--dump-results-json", "r.json"},
+        {"--plate-async"}, {"--plate-coupled"}, {"--plate-solve-for", "die:85"},
+        {"--apply-loop-to-evaporator"}, {"--check-input-vs-lower"},
+        {"--check-plate-mesh", "1x1x1,0.1"}, {"--save-plate-project", "e.json"},
+        {"--check-golden", "g.json"}, {"--check-spec", "s.json"}, {"--load-demo", "demo"},
+        {"--export-dir", "out"}, {"--solve-async"}, {"--save-roundtrip", "a", "b"},
+        {"--dump-field", "f.bmp"}, {"--dump-3d", "s.bmp"}, {"--dump-graph-layout", "l.json"},
+        {"--check-transient-goldens"}, {"--check-slhx-validation"},
+        {"--check-coolant-table", "f.json", "t.json"}, {"--auto-route"},
+        {"--check-route-spec", "r.json"}, {"--ws-smoke"}, {"--surface-smoke"},
+        {"--plate-preview-benchmark"}, {"--credits"}};
+    for (const std::vector<std::string>& extra : conflicts) {
+      std::vector<std::string> args = {"cryostudio", "--open", "d.json", "--sweep",
+                                       "heatLoad,1,2,2", "--dump-sweep-csv", "o.csv"};
+      args.insert(args.end(), extra.begin(), extra.end());
+      std::vector<char*> argv;
+      for (std::string& a : args) argv.push_back(a.data());
+      const cryostudio::Options o =
+          cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
+      const std::string want = "--sweep cannot be combined with " + extra.front();
+      if (o.parseError.find(want) == std::string::npos) {
+        std::fprintf(stderr, "FAIL: %s beside --sweep: got '%s'\n", extra.front().c_str(),
+                     o.parseError.c_str());
+        ++failures;
+      }
+    }
+    for (const char* ws : {"--dump-workshop", "--ws-image", "--ws-e2e-dump"}) {
+      const cryostudio::Options o =
+          parse({"cryostudio", "--open", "d.json", "--sweep", "heatLoad,1,2,2",
+                 "--dump-sweep-csv", "o.csv", ws, "x"});
+      check(has(o, "--sweep cannot be combined with --dump-workshop, --ws-image or --ws-e2e-dump"),
+            "--sweep refuses a headless Workshop flag");
+    }
+  }
+
+  {
     const auto surface = parse({"cryostudio", "--surface-smoke"});
     const auto benchmark = parse({"cryostudio", "--plate-preview-benchmark"});
     check(surface.surfaceSmoke && !surface.previewBenchmark, "surface smoke flag parses independently");

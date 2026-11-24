@@ -107,6 +107,7 @@ add_executable(cryostudio
   workshop_cli.cpp
   workshop_command.cpp
   sweep_runner.cpp
+  sweep_cli.cpp
   window_async_controller.cpp
   window_frame_renderer.cpp
   window_startup.cpp
@@ -1144,6 +1145,21 @@ if(CRYO_BUILD_TESTS)
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_thin.cmake")
   set_tests_properties("cryostudio::plate_e2e_thin" PROPERTIES LABELS "app")
 
+  # E18 spec 2E test 8: the headless one-input sweep on the E0 sample, heat load 100 to 300 W in
+  # 5 points, through the window's sweep controller against a live SolverThread. The driver
+  # (sweep_e2e.cmake) byte-compares the SI CSV across two runs and 1 / 4 threads, solves every
+  # row's hand-edited design with a plain --run-plate and requires the same numbers and input
+  # hash, checks the failure and refusal arms, and that no .cryoruns sidecar was written.
+  # COOLPROP-free: E0.
+  add_test(NAME "cryostudio::sweep_plate_e0"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DMODE=plate"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
+                   "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/sweep_e2e_plate"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/sweep_e2e.cmake")
+  set_tests_properties("cryostudio::sweep_plate_e0" PROPERTIES LABELS "cpu;app")
+
   add_test(NAME "cryostudio::component_authoring_input"
     COMMAND cryostudio --open "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-authoring.design.json"
       --import-stl "${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e14-component-assembly.stl"
@@ -1219,6 +1235,20 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cryostudio::cycle_demo2" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # E18 spec 2E test 9: the headless cycle sweep, demo1's condenser inlet 288.15 to 308.15 K in
+    # 5 points; every row is checked against a plain --run-cycle of the hand-edited design
+    # (sweep_e2e.cmake, MODE=cycle).
+    add_test(NAME "cryostudio::sweep_cycle_demo1"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DMODE=cycle"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/demo1-r290-chiller.json"
+                     "-DNODE=demo1-cond"
+                     "-DOUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/sweep_e2e_cycle"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/sweep_e2e.cmake")
+    set_tests_properties("cryostudio::sweep_cycle_demo1" PROPERTIES
+      LABELS "app;coolprop")
 
     # N8 workshop_route_cycle gate of record: demo1 auto-routed by the NATIVE workshop
     # (syncToGraph + routeSync + writeback), spec-gated against the WEB-generated golden case

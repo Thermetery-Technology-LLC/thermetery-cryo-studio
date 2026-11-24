@@ -127,7 +127,10 @@ Vulkan/ImGui window, renders the requested number of frames, and then exits clea
 | `--run-plate` | Solve the plate in an `--open` design; `--dump-plate-json <path>` writes results. |
 | `--run-plate-loop` | Solve the plate loop in an `--open` design; `--dump-plate-loop-json <path>` writes results. |
 | `--export-dir <dir>` | With `--run-cycle`, `--run-plate` or `--run-plate-loop`: after an ok run, write the result tables as stamped CSV files (`cycle_state_points.csv` and `cycle_summary.csv`, or `plate_summary.csv`, `plate_channel_march.csv` and `plate_sources.csv`) into the existing directory `<dir>`, replacing files of the same name. A plate or loop run also writes `temperature_field.vtk`, the 3-D temperature field as legacy binary VTK for ParaView, in metres and degrees C (its title ends with the run's `input_hash` and `units=m,C`). A loop run writes the plate tables and field of its hottest station. The CSV files use the same builders and screen units as the window's export. |
-| `--export-time <YYYY-MM-DDTHH:MM:SSZ>` | With `--export-dir`: the UTC time written as `exported_utc`, so two runs give identical files. Exactly this 20-character form; without it the wall clock is used. |
+| `--export-time <YYYY-MM-DDTHH:MM:SSZ>` | With `--export-dir`: the UTC time written as `exported_utc`, so two runs give identical files. Exactly this 20-character form; without it the wall clock is used. With `--sweep` (no `--export-dir` needed) it is written as the sweep CSV's `exported_utc` and every row's `created_utc`; without it a sweep writes `unavailable` and empty cells, never the clock. |
+| `--sweep <FIELD,FROM,TO,N>` | Run a one-input sweep of the `--open` design: N points (2 to 50) from FROM to TO, in SI units, written by `--dump-sweep-csv`. See [One-input sweep](#one-input-sweep-headless) below. |
+| `--sweep-node <node id>` | With a cycle `--sweep` field: the Builder node whose input is swept. |
+| `--dump-sweep-csv <out.csv>` | With `--sweep` (required): the CSV the sweep writes, one row per point. |
 | `--run-transient` | Run the transient in an `--open` design; `--dump-transient-json <path>` writes results. |
 | `--plate-backend cpu\|gpu` | Request a GPU backend for supported headless plate commands; unavailable GPU returns 125 (skip). |
 
@@ -135,6 +138,57 @@ Example — render the R134a E1 design from the repository root (requires the fu
 
 ```powershell
 .\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open .\validation\designs\plate-e1-sample-r134a.design.json --dump-3d e1.bmp
+```
+
+### One-input sweep (headless)
+
+`--sweep FIELD,FROM,TO,N` solves the `--open` design N times, changing one input. Point k takes
+the value `x_k = FROM + (TO - FROM) \cdot k / (N - 1)` for k from 0, and the last point is TO
+exactly. Each point runs exactly as if that value had been typed into the design and Run pressed,
+through the window's sweep controller (`WindowAsyncController`) and solver worker. The design
+file, its results and its run history are never changed, and a headless sweep never reads or
+writes a `.cryoruns` file.
+
+| FIELD | Swept input (SI) | Needs |
+|---|---|---|
+| `heatLoad` | total heat load, W: every load rectangle and source body (with its heat regions) is scaled by the same factor | a plate with a load above 0 W |
+| `channelMdot` | channel mass flow, kg/s | channels: single-phase, supercritical, or two-phase with a Manual source |
+| `inletT` | channel inlet temperature, K | single-phase or supercritical channels |
+| `coolantT` | coolant temperature, K | no channels, flooded pool or bath |
+| `hCoolant` | coolant heat-transfer coefficient, W/m2K | no channels, flooded pool or bath |
+| `condenserInletT` | a condenser's medium inlet temperature, K | `--sweep-node` naming a condenser |
+| `evaporatorInletT` | an evaporator's medium inlet temperature, K | `--sweep-node` naming an evaporator |
+| `compressorSpeed` | a compressor's speed, rev/s | `--sweep-node` naming a compressor |
+| `coldPlateQ` | a cold plate's heat load, W | `--sweep-node` naming a cold plate that is not linked to Plate Lab |
+
+Solve-for runs, a From-cycle flooded pool (coupled with the cycle), loops of plates and transient
+runs cannot be swept. Plate sweeps accept `--plate-use-sample`, `--import-stl` (with
+`--accept-legacy-bindings`), `--plate-backend` and `--cpu-threads`, as `--run-plate` does.
+
+The CSV follows [the export format](../../../docs/specs/drafts/docs/export-formats.md): UTF-8 with a
+byte-order mark, comma-separated, the `# key: value` stamp block (`table: run_records`;
+`engine_version`, `input_hash` and `inputs_current` read `per-row`; `mesh: unavailable`), then
+one row per point: `id`, `kind`, `label`, `created_utc`, `status` (empty headless), the row's own
+`engine_version` and `input_hash`, `backend`, `ok`, `error`, `sweep_id`, `sweep_field`,
+`sweep_value_<unit>`, one column per result (for a plate `Tmax_K`, `TbaseAvg_K`, `Rjc_K_per_W`,
+`dT_coolant_K`, `totalPower_W`, then `Tj:<source>_K`, `dP_Pa` and `Tout_K` when the run has
+them; for a cycle `netCapacity_W`, `systemCOP` and per loop `loop<i>_Wcomp_W`, `_Pe_Pa`, `_Pc_Pa`,
+`_Te_K`, `_Tc_K`, `_dischargeT_K` and `_massFlow_kg_per_s`), and `warnings`. Units are SI, as
+for every headless dump (GUI exports use screen units). Numbers are
+`%.17g`, so a row's values equal a plain `--run-plate` or `--run-cycle` of the same design with
+that value edited by hand. A point that fails is an error row: `ok` is `false`, `error` holds the
+reason and the result cells are empty.
+
+Exit codes: 0 when every point solved ok; 1 when the design cannot be opened, the design cannot
+be swept on that field (nothing is written), or any point failed or (plate) carries a critical
+warning (the CSV is written first); 2 for an invalid option, before anything is solved (the
+message names the option); 125 when `--plate-backend gpu` finds no GPU.
+
+Example — the E0 sample from 100 W to 300 W, and demo1's condenser inlet from 15 °C to 35 °C:
+
+```powershell
+.\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open .\validation\designs\plate-e0-sample-200w.design.json --plate-use-sample --sweep heatLoad,100,300,5 --dump-sweep-csv e0-sweep.csv
+.\native\build\dev-w64devkit-full\apps\cryostudio\cryostudio.exe --open .\validation\designs\demo1-r290-chiller.json --sweep condenserInletT,288.15,308.15,5 --sweep-node demo1-cond --dump-sweep-csv demo1-sweep.csv
 ```
 
 ## Status
