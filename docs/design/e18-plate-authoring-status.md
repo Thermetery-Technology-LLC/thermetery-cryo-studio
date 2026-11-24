@@ -46,7 +46,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.4 | β · Headless fixture and e2e | [O] | MERGED (PR #108) | 2026-11-24 (Linux, `c5c9d4e`): `cryostudio::plate_e2e_thin` passes (both runs exit 0; one THIN_FEATURE_LOST at Warning naming the 0.4 mm wall at (10, 13.33, 5) mm, 1 mm voxels and 0.2 mm; no other thin code; 20 x 20 x 9 grid; the two dumps byte-identical); the STL is one watertight 36-triangle shell (every directed edge paired, `V - E + F = 2`, signed volume 1248 mm³); negative controls (0.2 mm voxel, design without the saved `-z` load face) fail it; native battery 250/250; wincross PASSED. See the evidence log. |
 | 2C.5 | β · Battery, timing, docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
-| 2D.1 | γ · Duct module | [O] | IN REVIEW | 2026-11-24 (Linux, `ad16eb4`): `singlePhase/duct.{hpp,cpp}` with no caller; every spec 2D check value recomputed by hand and reproduced; `plate::duct` passes tests 1 and 2 (Shah-London table within 0.5 %, circle apparent friction within 3 % of Shah 1978, Leveque 1.302 and 1.490, rectangular thermal entry within 10 % of an independent H1 Graetz solve, transition continuous and nondecreasing, circle, square and parallel-plate limits, straight fixture `\alpha = 0.8`, serpentine and branched shapes); 9 mutations each fail it; native battery 256/256 with no golden or pin touched; wincross PASSED. `singlePhaseDuctNu` takes `Dh` as well (spec deviation). See the evidence log. |
+| 2D.1 | γ · Duct module | [O] | IN REVIEW | 2026-11-24 (Linux, `ad16eb4`): `singlePhase/duct.{hpp,cpp}` with no caller; every spec 2D check value recomputed by hand and reproduced; `plate::duct` passes tests 1 and 2 (Shah-London table within 0.5 %, circle apparent friction within 3 % of Shah 1978, Leveque 1.302 and 1.490, rectangular thermal entry within 10 % of an independent H1 Graetz solve, transition continuous and nondecreasing, circle, square and parallel-plate limits, straight fixture `\alpha = 0.8`, serpentine and branched shapes); 9 mutations each fail it; native battery 256/256 with no golden or pin touched; wincross PASSED. `singlePhaseDuctNu` takes `Dh` as well (spec deviation). Review fixes `9eab9ee` (2026-11-24): `+\infty` at `x_b \leq 0` on every Re branch, ASCII tooltip minus, true fixed-`x^*` transition dip recorded for [F] (ruling 9); native 256/256 and wincross PASSED on `9eab9ee`. See the evidence log. |
 | 2D.2 | γ · Momentum rewrite | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.3 | γ · h field and transition | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.4 | γ · Result plumbing | [O] | NOT STARTED | — |
@@ -1587,7 +1587,7 @@ UI and string-manifest rows, the self-golden and every documentation row (steps 
 the module, so no result, golden, fixture or dump changes and no engine version moves. No contract
 header is touched, so no E18-F1 row.
 
-Code commit `ad16eb4`. The last commit on the branch is this docs-only evidence commit.
+Code commit `ad16eb4`, review fixes `9eab9ee`. The last commit on the branch is a docs-only evidence commit.
 
 **Interface added** (the spec names `DuctShape`, `ductShapeFromBins` and `singlePhaseDuctNu`; the rest
 are chosen here and kept small), all in `cryo::plate`:
@@ -1696,11 +1696,31 @@ scratchpad, Python, no repo code); `plate::duct` then asserts the same values ag
    `correlations.cpp` and Gnielinski (1976). Range: `Re > 2300`. Check values: continuous to
    `10^{-9}` at 2300 and 4000, and nondecreasing in Re over 2000 to 5000 at `x^* = 10^{-3}`, both
    reproduced for a channel's fixed bin whose `x^* = 10^{-3}` at Re 2300 (Pr 0.7, 2, 5, 50; circle,
-   square, `\alpha = 0.25`, plates). Holding `x^*` itself fixed as Re varies, the curve is also
-   nondecreasing for Pr 2, 5 and 50, but dips by up to `1.4 \times 10^{-4}` (relative) just above
-   2300 for `Pr \leq 1.5`, where `Nu_{Gn}(4000, Pr)` sits close to `N_L` and `N_L` falls as
-   `x^*_{2300} = x^* Re / 2300` grows. Pr below 1.5 is outside the liquid range the spec states,
-   so this is recorded, not a stop.
+   square, `\alpha = 0.25`, plates). Holding `x^*` itself fixed as Re varies is a different reading,
+   and there the check value does not hold for every Pr. The local value at fixed `x^*` is
+   `\max(Nu_{Gn}(Re), N_L(x^*_{2300}))` above 4000 with `x^*_{2300} = \frac{x^* Re}{2300}`, so
+   `N_L` falls as Re grows while `Nu_{Gn}` has not yet overtaken it. Measured with a probe linked
+   to the built library (Re 2000 to 5000 in steps of 0.1), the total drop from the running
+   maximum, `\max_{Re} \frac{\max_{Re' \leq Re} Nu(Re') - Nu(Re)}{\max_{Re' \leq Re} Nu(Re')}`, is:
+   - at `x^* = 10^{-3}`: Pr 0.7: circle `3.6\,\%`, square `2.2\,\%`, `\alpha = 0.25` `5.4\,\%`,
+     plates `11.0\,\%`; Pr 1.0: `0.20\,\%`, `0.002\,\%`, `0.79\,\%`, `3.4\,\%`; Pr 1.5: plates
+     `0.057\,\%`, the other shapes rounding only (`10^{-15}`); Pr 2, 3, 5, 7 and 50: rounding only.
+   - at `x^* = 10^{-4}`: Pr 0.7 to 1.5: `21` to `23\,\%` on every shape; Pr 2: `19` to `22\,\%`;
+     Pr 3: `13` to `19\,\%`; Pr 5: `3.3` to `13\,\%`; Pr 7: `0.4` to `5.6\,\%`; Pr 50: rounding only.
+     Liquids are therefore affected too.
+   - in the fixed bin (the same probe, bin `[0.9x, 1.1x]` with `x^* = 10^{-3}` or `10^{-4}` at
+     Re 2300): no drop at all, for every Pr and shape above. The bin reading is monotone by
+     construction: for fixed `x_a, x_b`, `N_L` does not depend on Re, the blend is nondecreasing
+     in `t` and `\max(Nu_{Gn}(Re), N_L)` is nondecreasing in Re.
+
+   So the spec's check value "nondecreasing in Re over 2000-5000 at `x^* = 10^{-3}`" holds at a
+   fixed `x^*` only for `Pr \geq 1.5` (plates from Pr 2), and holds for any Pr at a fixed bin. The
+   bin is what the h field and the flow split evaluate (step 3 passes each bin's own `x_a, x_b`),
+   so the test asserts the fixed-bin reading for Pr 0.7, 2, 5 and 50 and the fixed-`x^*` reading
+   only for `Pr \geq 2`. **For [F] under ruling 9:** confirm that the fixed-bin reading is the one
+   the spec's "monotone blend" and this check value mean. The fixed-`x^*` dip is the spec's own
+   blend (`N_L` taken at Re 2300 per the formulas section), not an artefact of the code, and
+   removing it would change the formula.
 
 **Rectangular thermal-entry values (acceptance test 1).** The spec asks for Shah-London
 rectangular values for `\alpha` 1, 0.5 and 0.25 and records that they were not transcribed. The
@@ -1735,20 +1755,32 @@ puts the true h at 0.92 of the model or more, inside the spec's stated `+5\,\%/-
 
 - `singlePhaseDuctNu` takes `Dh` between `shape` and the bin edges. The spec writes
   `singlePhaseDuctNu(Re, Pr, shape, x_a, x_b)`, but its formula needs `D_h` (`(D_h Re\,Pr)^{1/3}`)
-  and `DuctShape` carries no diameter; the bin's `D_h` is the one its Re is built on.
+  and `DuctShape` carries no diameter field. The alternative was to recover the channel diameter
+  from the shape as `D_{h,c} = \sqrt{A_c / \gamma}`. It was rejected for two reasons: it is
+  undefined when `\gamma` is NaN (the circle fallback), and it would mix the channel `D_{h,c}`
+  with the bin Re inside `(D_h Re\,Pr)^{1/3}`, while `liquidH` divides Nu by the bin `D_h`.
+  Passing the bin `D_h` keeps Nu, Re and h on one length, the same "current bin Re, `D_h`"
+  convention the spec gives for `F(x)`. Only step 3 (same lane) calls it, and spec 2E does not.
+  For [F] to ratify the six-argument signature when 2D.7 writes `sp-duct-model.md`.
 - `\alpha` is evaluated as `\frac{1}{2\gamma - 1 + 2\sqrt{\gamma^2 - \gamma}}`, the same root without
   cancellation at large `\gamma`; `\gamma = +\infty` gives plates (`\alpha = 0`), NaN or
   `\gamma \leq 0` the circle; `\alpha` is 1 wherever `\gamma < 1` (no rectangle exists there).
   Branched shapes keep the measured `A_c` and `\gamma`.
 - The interpolation and the transition blend are written as `(1 - t) v_{sq} + t\,v_{circle}` and
   `N_L + t(\max(N_L, Nu_{Gn}) - N_L)`: algebraically the spec's forms, exact at the ends and
-  monotone in `t` under rounding.
+  monotone in `t` under rounding. The one input where the rewrite differs is `N_L = +\infty`
+  (`x_b \leq 0`), where it would give `\infty - \infty` = NaN; `singlePhaseDuctNu` returns a
+  non-finite `N_L` before the blend, so the singularity is `+\infty` on every Re branch, as the
+  spec's form gives (review fix, `plate::duct` asserts it at Re 2000, 3000, 4000 and 5000).
 - `ductLevequeNu` returns the local value when `x_b \leq x_a`, `+\infty` at `x_b \leq 0` (the
   entrance singularity), and 0 when Re, Pr or `D_h` is not positive; `F(x)` is 0 for `x \leq 0`
   or `Re \leq 0`.
 - The uncertainty reads "true h up to 5 % above, up to 20 % below the model". The tooltip
   constant does not name the engine version; step 7 adds it from the version constant step 4
-  defines.
+  defines. Its minus is an ASCII hyphen (`+5 %/-20 %`): the app font
+  (`native/apps/cryostudio/ui/ui_font.cpp`) does not load U+2212, and every other non-ASCII
+  character in the string (é, ê, ±, the en dash, Δ) is in its glyph set (review fix; the test
+  asserts the string has no U+2212).
 
 **Commands and output relied on.**
 
@@ -1776,3 +1808,28 @@ files changed). Not verified here: the Shah-London rectangular table itself (see
 Muzychka and Yovanovich 2004 and 2009 journal papers (the 2009 friction model is checked through
 Shah's 1978 correlation and the 2004 blend through the 2002 paper), Crane TP-410, Jones 1976, and
 the test on the owner's Windows build.
+
+**Review fixes, 2026-11-24 (`9eab9ee`).** The reviewer approved with three should_fix items and
+three notes.
+
+- should_fix 1: in `2300 < Re \leq 4000`, `x_b \leq 0` gave NaN (`\infty - \infty` in the
+  rewritten blend). `singlePhaseDuctNu` now returns a non-finite `N_L` before the blend.
+  `plate::duct` asserts `+\infty` at Re 2000, 3000, 4000 and 5000 for Pr 0.7, 2, 5 and 50 on four
+  shapes. Negative control: with the guard removed, exactly those 32 checks fail (Re 3000 and
+  4000).
+- should_fix 2: the tooltip's U+2212 is now an ASCII hyphen; the test asserts its absence.
+- should_fix 3: item 9 above now gives the total drop at fixed `x^*` (it previously gave the
+  largest drop per unit Re step, `1.4 \times 10^{-4}`), measured with a probe linked to the built
+  library, and flags the fixed-bin reading for [F] under ruling 9. The test comment says the same.
+- Note on the `D_h` argument: the `\sqrt{A_c / \gamma}` alternative and why it was rejected are
+  in the choices list above, for [F] to ratify in 2D.7.
+- Notes on the Graetz references and on `K(\infty) = 1.48`: no change. The Shah-London
+  (Wibulswas) table stays outstanding for whoever can transcribe it. Non-positive `D_h` is not
+  guarded in `F(x)`; callers pass a geodesic `D_h > 0`.
+
+No result, golden, fixture or engine version changed. Gates on `9eab9ee`:
+`/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native`: `native build OK`,
+`100% tests passed, 0 tests failed out of 256`, `Total Test time (real) =  57.91 sec`,
+`native ctest gate PASSED` (log `native-ctest-20261124-023130.log`, `plate::duct ... Passed`);
+`/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5`:
+`wincross compile check PASSED` (log `wincross-20261124-023232.log`).
