@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -19,9 +21,12 @@
 
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "export_stamp.hpp"
+#include "export_tables.hpp"
 #include "headless_app_source.hpp"
 #include "json_adapters.hpp"
 #include "solver_thread.hpp"
+#include "submission_fingerprint.hpp"
 #include "workshop_cli.hpp"
 
 #ifdef CRYO_HAVE_COOLPROP
@@ -35,6 +40,44 @@
 
 namespace cryostudio {
 namespace {
+
+// ---- E17 1C.3: --export-dir / --export-time ------------------------------------------------
+// The headless twin of File > Export for a cycle run; every file comes from a 1C.2 builder.
+
+/// The wall clock in UTC as YYYY-MM-DDTHH:MM:SSZ, used only when --export-time is absent (the
+/// same code as window_app.cpp's exportCsv lambda). The _WIN32 branch is compile-checked only.
+std::string utcNowText() {
+  const std::time_t utcNow = std::time(nullptr);
+  std::tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &utcNow);
+#else
+  gmtime_r(&utcNow, &utc);
+#endif
+  char utcText[24] = {0};
+  std::strftime(utcText, sizeof(utcText), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return utcText;
+}
+
+#ifdef CRYO_HAVE_COOLPROP
+/// Writes `content` unchanged to <dir>/<tableId>.csv (binary: the builders emit LF and the BOM).
+bool writeExportFile(const std::string& dir, const char* tableId, const std::string& content) {
+  const std::string path = dir + '/' + tableId + ".csv";
+  std::ofstream output(path, std::ios::binary);
+  if (!output) {
+    std::fprintf(stderr, "run-cycle: cannot open export file '%s'\n", path.c_str());
+    return false;
+  }
+  output << content;
+  output.flush();
+  if (!output) {
+    std::fprintf(stderr, "run-cycle: export write failed for '%s'\n", path.c_str());
+    return false;
+  }
+  std::printf("run-cycle: wrote %s\n", path.c_str());
+  return true;
+}
+#endif
 
 // Plain nlohmann::json intentionally sorts object keys, matching cryoparity/cycle goldens.
 #ifdef CRYO_HAVE_COOLPROP
@@ -184,6 +227,14 @@ bool gateCycleGolden(const nlohmann::json& gotResult, const nlohmann::json& expe
 }  // namespace
 
 int runCycleCommand(const Options& opts) {
+  if (!opts.exportDir.empty()) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(std::filesystem::path(opts.exportDir), ec)) {
+      std::fprintf(stderr, "run-cycle: --export-dir '%s' is not an existing directory\n",
+                   opts.exportDir.c_str());
+      return 1;
+    }
+  }
   cryo::app::AppState app;
   std::string loadError;
   if (!loadHeadlessAppSource(app, opts.loadDemo, opts.openPath, loadError)) {
@@ -200,6 +251,9 @@ int runCycleCommand(const Options& opts) {
   }
   app.engineReady({});
   std::optional<cryo::app::CycleRunRequest> cycleRun = app.beginRunCycle();
+  // E17 1C.3: the input hash is the request's, taken right after admission.
+  const std::string cycleFingerprint =
+      (cycleRun && !opts.exportDir.empty()) ? submissionFingerprint(*cycleRun) : std::string();
   std::optional<cryo::SystemSpec> spec =
       cycleRun ? std::optional<cryo::SystemSpec>(cycleRun->spec) : std::nullopt;
   if (!spec.has_value()) {
@@ -294,6 +348,23 @@ int runCycleCommand(const Options& opts) {
       return 1;
     }
     std::printf("run-cycle: wrote %s\n", opts.dumpResultsJson.c_str());
+  }
+
+  // E17 1C.3: export the ok async result after the gates and the dump, before --check-golden.
+  // The CLI never calls finishRunCycle, so app.cycleResult stays null: the result is current
+  // exactly as the GUI's "cycleResult ok and !cycleStale" reads right after a run.
+  if (!opts.exportDir.empty()) {
+    ExportStamp stamp = buildIdentityStamp();
+    stamp.exportedUtc = opts.exportTime.empty() ? utcNowText() : opts.exportTime;
+    stamp.engineVersion = engineStamp(async);
+    stamp.inputHash = cycleFingerprint;
+    stamp.inputsCurrent = async.ok && !app.cycleStale;
+    stamp.mesh = kStampMeshNone;
+    if (!writeExportFile(opts.exportDir, kTableCycleStatePoints,
+                         cycleStatePointsCsv(async, stamp)) ||
+        !writeExportFile(opts.exportDir, kTableCycleSummary, cycleSummaryCsv(async, stamp))) {
+      return 1;
+    }
   }
 
   if (!opts.checkGolden.empty()) {

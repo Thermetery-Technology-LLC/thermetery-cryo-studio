@@ -78,14 +78,25 @@ struct Options {
   /// frames have been presented, so the save-prompt interception runs without a human. N is an
   /// integer >= 0; the flag requires --frames (parseError otherwise).
   std::optional<int> simulateCloseAt;
+  /// --export-dir <dir> (E17 1C.3): after an ok --run-plate, --run-plate-loop or --run-cycle,
+  /// write the result tables (CSV, through the 1C.2 builders) into this existing directory.
+  /// Empty when the flag is absent. The directory is checked by the run command, not here.
+  std::string exportDir;
+  /// --export-time <YYYY-MM-DDTHH:MM:SSZ> (E17 1C.3): the exact 20-character UTC instant written
+  /// verbatim as exported_utc, so two runs give the same bytes. Empty when absent (the run
+  /// command then reads the wall clock). Requires --export-dir.
+  std::string exportTime;
 };
 
 /// Parse the native shell's flags. Unknown flags and flags missing their operands remain ignored
 /// for backward compatibility, except --cpu-threads, whose operand is required and must be an
 /// integer in [0, 256] (parseError on failure), and --simulate-close-at, whose operand is
 /// required, must be an integer >= 0 and needs --frames somewhere on the line (parseError on
-/// failure). --state-dir requires a path. An invalid --plate-backend exits 2, matching the
-/// historical command-line behavior.
+/// failure). --state-dir requires a path. --export-dir and --export-time (E17 1C.3) are strict
+/// too: each needs a non-empty operand, --export-time must be exactly YYYY-MM-DDTHH:MM:SSZ (no
+/// calendar check), and both need one of --run-plate, --run-plate-loop or --run-cycle on the
+/// line, --export-time also --export-dir (parseError otherwise). An invalid --plate-backend
+/// exits 2, matching the historical command-line behavior.
 Options parseArgs(int argc, char** argv);
 #ifdef _WIN32
 /// Read only --state-dir's operand from the wide argv supplied by the process entry point.

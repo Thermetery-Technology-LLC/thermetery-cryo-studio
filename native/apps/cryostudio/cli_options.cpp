@@ -51,6 +51,23 @@ std::optional<std::string> encodeWindowsArgument(const wchar_t* arg, UINT codePa
   return result;
 }
 #endif
+
+// Exactly YYYY-MM-DDTHH:MM:SSZ (E17 1C.3): digits in the digit places, month 01-12, day 01-31,
+// hour 00-23, minute and second 00-59. No calendar check (Feb 31 passes); the text is written
+// verbatim as exported_utc.
+bool isExportTime(const char* s) {
+  if (std::strlen(s) != 20) return false;
+  auto digit = [&](int i) { return s[i] >= '0' && s[i] <= '9'; };
+  auto two = [&](int i) { return (s[i] - '0') * 10 + (s[i + 1] - '0'); };
+  static constexpr const char* kShape = "dddd-dd-ddTdd:dd:ddZ";
+  for (int i = 0; i < 20; ++i) {
+    if (kShape[i] == 'd' ? !digit(i) : s[i] != kShape[i]) return false;
+  }
+  const int month = two(5);
+  const int day = two(8);
+  return month >= 1 && month <= 12 && day >= 1 && day <= 31 && two(11) <= 23 && two(14) <= 59 &&
+         two(17) <= 59;
+}
 }  // namespace
 
 #ifdef _WIN32
@@ -280,10 +297,39 @@ Options parseArgs(int argc, char** argv) {
         return o;
       }
       o.simulateCloseAt = value;
+    } else if (std::strcmp(argv[i], "--export-dir") == 0) {
+      // E17 1C.3: strict like --simulate-close-at. The directory itself is checked by the run.
+      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+        o.parseError = "--export-dir: expected a directory path";
+        return o;
+      }
+      o.exportDir = argv[++i];
+    } else if (std::strcmp(argv[i], "--export-time") == 0) {
+      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+        o.parseError = "--export-time: expected YYYY-MM-DDTHH:MM:SSZ (UTC)";
+        return o;
+      }
+      const char* value = argv[++i];
+      if (!isExportTime(value)) {
+        o.parseError = "--export-time: expected YYYY-MM-DDTHH:MM:SSZ (UTC), got '" +
+                       std::string(value) + "'";
+        return o;
+      }
+      o.exportTime = value;
     }
   }
   if (o.simulateCloseAt.has_value() && !o.frameLimited) {
     o.parseError = "--simulate-close-at requires --frames";
+    return o;
+  }
+  if ((!o.exportDir.empty() || !o.exportTime.empty()) &&
+      !(o.runPlateHeadless || o.runPlateLoop || o.runCycle)) {
+    o.parseError =
+        "--export-dir and --export-time require --run-plate, --run-plate-loop or --run-cycle";
+    return o;
+  }
+  if (!o.exportTime.empty() && o.exportDir.empty()) {
+    o.parseError = "--export-time requires --export-dir";
   }
   return o;
 }
