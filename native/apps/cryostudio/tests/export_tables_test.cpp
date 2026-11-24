@@ -10,6 +10,11 @@
 // pinned on one result holding a two-phase channel of 3 bins and a supercritical channel of 5
 // bins: 8 data rows, quality on the 3 two-phase rows only (the sensible-phase rule is per channel,
 // [F] ruling 18, shared with the Plate results panel through ui::isSensibleChannel).
+//
+// E18 2D.7 (spec 2D acceptance test 6): plate_summary's dP_friction, dP_ports and dP_accel rows,
+// in kPa, directly after the length row of each channel that carries dPParts, read through
+// ui::channelDpSplit; none on a two-phase, supercritical or floored channel; every other row
+// unchanged and the format line still cryostudio-export-1.
 // ============================================================================================
 #include <cmath>
 #include <cstdio>
@@ -467,6 +472,100 @@ int main() {
     check(!hasRow(sRows, "channels,mixed_exit_superheat,"), "channels: no superheat row when sensible");
     check(findRow(sRows, "channel0,exit_T,") == "channel0,exit_T,2,C,",
           "channels: the result's phase reaches a channel with none");
+
+    // ---- E18 2D.7, spec 2D acceptance test 6: the dP split rows of plate_summary -------------
+    // The two-phase and supercritical result above carries no dPParts, so no split row.
+    for (const std::string& r : rows)
+      check(r.find(",dP_friction,") == std::string::npos && r.find(",dP_ports,") == std::string::npos &&
+                r.find(",dP_accel,") == std::string::npos,
+            "2D split: a two-phase / supercritical summary has no split row: " + r);
+    {
+      // A single-phase result: channels 0 and 7 carry their split (the self-golden's channel 0 and
+      // 4 values, Pa); channel 3 was floored, so it carries none ([F] rulings 30(c), 37).
+      cryo::PlateChannelsResult spc;
+      spc.phase = cryo::ChannelPhase::SinglePhase;
+      spc.converged = true;
+      spc.totalDP = 63.45687802216643;
+      spc.duty = 200.0;
+      spc.mixedExitTemperature = 302.39233509649534;
+      spc.outerIterations = 4;
+      cryo::ChannelResult a;
+      a.id = 0;
+      a.length = 0.054;
+      a.mdot = 0.0039994147973697325;
+      a.dP = 63.463736448204145;
+      a.phase = cryo::ChannelPhase::SinglePhase;
+      a.hMean = 2277.558000694113;
+      a.Tf = {300.0, 302.4};
+      a.dPParts = cryo::ChannelDpParts{30.50462684442503, 29.04082300102113, 3.9182866028439145};
+      cryo::ChannelResult floored = a;
+      floored.id = 3;
+      floored.dP = 100000.0;
+      floored.dPParts.reset();
+      cryo::ChannelResult b = a;
+      b.id = 7;
+      b.dP = 63.467735007579904;
+      b.dPParts = cryo::ChannelDpParts{30.51508196873442, 29.03551656293947, 3.9171364757711333};
+      spc.channels = {a, floored, b};
+      cryo::PlateSimResult spr = plate;
+      spr.channels = spc;
+      const std::string spCsv = cryostudio::plateSummaryCsv(spr, stamp);
+      check(startsWithEnvelope(spCsv, "plate_summary"),
+            "2D split: the format line stays cryostudio-export-1");
+      const std::vector<std::string> sp = body(spCsv);
+      const auto indexOf = [&sp](const std::string& prefix) -> std::size_t {
+        for (std::size_t i = 0; i < sp.size(); ++i)
+          if (sp[i].rfind(prefix, 0) == 0) return i;
+        return sp.size();
+      };
+      const auto cell = [](const std::string& row, int index) {
+        std::istringstream in(row);
+        std::string c;
+        for (int i = 0; i <= index && std::getline(in, c, ','); ++i) {
+        }
+        return c;
+      };
+      for (const cryo::ChannelResult* c : {&a, &b}) {
+        const std::string scope = "channel" + std::to_string(c->id);
+        const std::size_t len = indexOf(scope + ",length,");
+        check(len + 3 < sp.size(), "2D split: " + scope + " has its length row and three after it");
+        if (len + 3 >= sp.size()) continue;
+        const char* quantities[3] = {"dP_friction", "dP_ports", "dP_accel"};
+        const double parts[3] = {c->dPParts->friction, c->dPParts->ports, c->dPParts->acceleration};
+        double sumKpa = 0.0;
+        for (int k = 0; k < 3; ++k) {
+          const std::string& r = sp[len + 1 + static_cast<std::size_t>(k)];
+          const std::string prefix = scope + "," + quantities[k] + ",";
+          check(r.rfind(prefix, 0) == 0 && r.size() > 5 && r.substr(r.size() - 5) == ",kPa,",
+                "2D split: " + prefix + " directly after length, in kPa: " + r);
+          const double v = std::strtod(cell(r, 2).c_str(), nullptr);
+          check(v == parts[k] / 1e3, "2D split: " + prefix + " is the stored part in kPa: " + r);
+          sumKpa += v;
+        }
+        const double dpKpa = std::strtod(cell(findRow(sp, scope + ",dP,"), 2).c_str(), nullptr);
+        check(std::abs(sumKpa - dpKpa) <= 1e-4,
+              "2D split: " + scope + " parts sum to its dP row within 0.1 Pa");
+      }
+      // The floored channel: no split, its length row followed by the next channel's first row.
+      check(!hasRow(sp, "channel3,dP_friction,") && !hasRow(sp, "channel3,dP_ports,") &&
+                !hasRow(sp, "channel3,dP_accel,"),
+            "2D split: a channel without dPParts has no split rows");
+      check(indexOf("channel3,length,") + 1 == indexOf("channel7,mdot,"),
+            "2D split: the floored channel's length row is followed by the next channel");
+      // Earlier rows unchanged: dropping the split rows gives the summary of the same result with
+      // no dPParts anywhere, byte for byte.
+      cryo::PlateSimResult noSplit = spr;
+      for (cryo::ChannelResult& c : noSplit.channels->channels) c.dPParts.reset();
+      std::string withoutRows;
+      for (const std::string& l : lines(spCsv))
+        if (l.find(",dP_friction,") == std::string::npos && l.find(",dP_ports,") == std::string::npos &&
+            l.find(",dP_accel,") == std::string::npos)
+          withoutRows += l + "\n";
+      check(withoutRows == cryostudio::plateSummaryCsv(noSplit, stamp),
+            "2D split: the rows are additive; every other row is unchanged");
+      check(body(spCsv).size() == body(cryostudio::plateSummaryCsv(noSplit, stamp)).size() + 6,
+            "2D split: exactly 3 rows for each of the 2 channels that carry dPParts");
+    }
 
     // plate_channel_march
     const std::string march = cryostudio::plateChannelMarchCsv(plate, stamp);

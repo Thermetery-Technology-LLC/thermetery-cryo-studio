@@ -41,7 +41,9 @@ std::string cycleSummaryCsv(const cryo::SystemResult& result, const ExportStamp&
 
 /// Long format: plate, channels, channel<id>, solve_for, warning rows (those present). The
 /// channel rows follow the panel: exit_T for a sensible channel, exit_quality and exit_superheat
-/// for a two-phase one (ui::isSensibleChannel).
+/// for a two-phase one (ui::isSensibleChannel). E18 2D.7: a channel that carries dPParts gets
+/// dP_friction, dP_ports and dP_accel in kPa directly after its length row (ui::channelDpSplit);
+/// additive rows, so the format stays cryostudio-export-1.
 std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStamp& stamp,
                             bool bom = true);
 

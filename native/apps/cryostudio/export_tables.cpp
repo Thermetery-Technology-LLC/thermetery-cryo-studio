@@ -163,6 +163,11 @@ std::string plateSummaryCsv(const cryo::PlateSimResult& result, const ExportStam
       summaryRow(out, scope, "h_mean", num(c.hMean), "W/m2K");
       summaryRow(out, scope, "charge", num(c.charge * 1e3), "g");
       summaryRow(out, scope, "length", num(ca::toMm(c.length)), "mm");
+      // E18 2D.7: the pressure-drop split, directly after length, only where the channel carries
+      // dPParts (the panel's helper, so screen and file agree; never computed here).
+      if (const auto split = ui::channelDpSplit(c))
+        for (const ui::ChannelDpSplitPart& part : *split)
+          summaryRow(out, scope, part.quantity, num(ca::toKPa(part.pascals)), "kPa");
     }
   }
 

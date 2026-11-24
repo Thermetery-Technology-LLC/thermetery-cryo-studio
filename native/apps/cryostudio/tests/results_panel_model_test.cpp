@@ -11,6 +11,7 @@
 #include <variant>
 #include <vector>
 
+#include "cryo/plate/channels/singlePhase/duct.hpp"  // kDuctModelTooltip (E18 2D.7)
 #include "ui/platelab/results_panel_model.hpp"
 #include "ui/platelab/plate_warning_codes.hpp"  // UI warning-code constants (ui NOTE 7)
 #include "warnings_registry.hpp"                 // isRegisteredCode (core/src, public include path)
@@ -748,7 +749,7 @@ int main() {
                 "exit SH vs TXV setpoint: 7 K vs 5 K (2 K off)",
         "TXV line uses captured matching-loop setpoint");
   check(channels.table.size() == 1 && channels.table[0].mdotGs == "1.25" &&
-            channels.table[0].deltaPKpa == "12.3" && channels.table[0].exit == "x 0" &&
+            channels.table[0].deltaP == "12.3 kPa" && channels.table[0].exit == "x 0" &&
             channels.table[0].dryout == "dryout" && channels.table[0].dryoutChip &&
             channels.table[0].dryoutTone == PlateResultTone::Warning &&
             channels.table[0].dryoutTooltip == "dryout margin -1.3 K" &&
@@ -1181,12 +1182,144 @@ int main() {
     }
     check(hasMixedT && !hasMixedSH && !spReady.channels->txvLine.has_value() &&
               spReady.channels->accuracy.text ==
-                  "single-phase h: fully-developed laminar (conservative)" &&
+                  "single-phase h: developing laminar, duct shape" &&
               spReady.channels->table[0].exit == "302.4 K" &&
               spReady.channels->table[0].dryout == kEmDash,
           "single-phase channels: mixed exit T, temperature exit column, sp accuracy (E7β)");
   }
   result.channels.reset();
+
+  // ---- E18 2D.7: the duct-model chip, the ΔP split row and the channel ΔP units (spec 2D test 9)
+  {
+    const auto findRow = [](const std::vector<cryostudio::ui::PlateResultRow>& rows,
+                            const std::string& label) -> const cryostudio::ui::PlateResultRow* {
+      for (const auto& r : rows)
+        if (r.label == label) return &r;
+      return nullptr;
+    };
+    const std::string splitLabel = kDelta + "P split";
+    // Two single-phase channels with their split (the self-golden's channel 0 values, Pa); the
+    // second has the higher dP, so it is the one the row shows.
+    cryo::PlateChannelsResult sp2 = spChannels;
+    cryo::ChannelResult low = sp2.channels[0];
+    low.id = 0;
+    low.dP = 63.45164469850715;
+    low.dPParts = cryo::ChannelDpParts{30.47235293808435, 29.057097207324457, 3.922194553211432};
+    cryo::ChannelResult high = low;
+    high.id = 4;
+    high.dP = 63.467735007579904;
+    high.dPParts = cryo::ChannelDpParts{30.51508196873442, 29.03551656293947, 3.9171364757711333};
+    sp2.channels = {low, high};
+    sp2.totalDP = 63.45687802216643;
+    result.channels = sp2;
+    const auto spView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& sp = *std::get<PlateResultsReadyView>(spView).channels;
+    const std::string duct(cryo::plate::kDuctModelTooltip);
+    check(sp.accuracy.text == "single-phase h: developing laminar, duct shape" && sp.accuracy.chip,
+          "2D.7: single-phase chip names the developing laminar, duct-shape model");
+    check(sp.accuracy.tooltip.has_value() &&
+              *sp.accuracy.tooltip == duct + " Single-phase engine e7-sp-native-1.0.0.",
+          "2D.7: the tooltip is duct.hpp's text plus the engine version (compiled, no provenance)");
+    check(sp.accuracy.tooltip &&
+              sp.accuracy.tooltip->find("+5 %/-20 %") != std::string::npos &&
+              sp.accuracy.tooltip->find("Turn and header losses are not included") !=
+                  std::string::npos &&
+              sp.accuracy.tooltip->find("lower bound for serpentine") != std::string::npos,
+          "2D.7: the tooltip gives the uncertainty and the lower-bound sentence");
+    const auto* split = findRow(sp.rows, splitLabel);
+    check(split != nullptr && split->value == "friction 30.5 Pa " + kMiddleDot + " ports 29 Pa " +
+                                                  kMiddleDot + " acceleration 3.9 Pa",
+          ("2D.7: the split row shows the highest-dP channel's three parts in Pa: " +
+           std::string(split ? split->value : "<none>"))
+              .c_str());
+    check(split != nullptr && split->tooltip.has_value() &&
+              split->tooltip->rfind("Channel 4, the channel with the highest " + kDelta +
+                                        "P (63.5 Pa)",
+                                    0) == 0,
+          "2D.7: the split row's tooltip names channel 4 and its dP");
+    // The row follows Total ΔP directly.
+    for (std::size_t i = 0; i + 1 < sp.rows.size(); ++i)
+      if (sp.rows[i].label == "Total " + kDelta + "P")
+        check(sp.rows[i + 1].label == splitLabel, "2D.7: the split row follows Total dP");
+    // The shared helper (the export reads the same): parts in order, summing to the channel dP.
+    const auto parts = cryostudio::ui::channelDpSplit(high);
+    check(parts.has_value() && std::string((*parts)[0].quantity) == "dP_friction" &&
+              std::string((*parts)[1].quantity) == "dP_ports" &&
+              std::string((*parts)[2].quantity) == "dP_accel" &&
+              std::abs((*parts)[0].pascals + (*parts)[1].pascals + (*parts)[2].pascals - high.dP) <=
+                  0.1,
+          "2D.7: channelDpSplit returns friction, ports, acceleration summing to dP within 0.1 Pa");
+    check(sp.table.size() == 2 && sp.table[0].deltaP == "63.5 Pa" && sp.table[1].deltaP == "63.5 Pa",
+          "2D.7: the channel table shows a waterblock dP in Pa");
+
+    // The version is the result's own stamp: Adaptive channelsEngineVersion, Uniform engineVersion.
+    result.provenance = cryo::ResultProvenance{};
+    result.provenance->engineVersion = "e7-sp-uniform-sentinel";
+    const auto uniformStamp = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    check(std::get<PlateResultsReadyView>(uniformStamp).channels->accuracy.tooltip ==
+              duct + " Single-phase engine e7-sp-uniform-sentinel.",
+          "2D.7: a Uniform result's tooltip names its provenance engineVersion");
+    result.provenance->channelsEngineVersion = "e7-sp-adaptive-sentinel";
+    const auto adaptiveStamp = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    check(std::get<PlateResultsReadyView>(adaptiveStamp).channels->accuracy.tooltip ==
+              duct + " Single-phase engine e7-sp-adaptive-sentinel.",
+          "2D.7: a result's channelsEngineVersion wins");
+    result.provenance.reset();
+
+    // A floored highest-dP channel ([F] rulings 30(c), 37): no dPParts, so no split row, and no
+    // other channel stands in; its warning stays on the list.
+    cryo::PlateChannelsResult floored = sp2;
+    floored.channels[1].dPParts.reset();
+    floored.channels[1].dP = 100000.0;
+    result.channels = floored;
+    const std::string floorCode = "CHANNEL_MARCH_PRESSURE_FLOOR";
+    check(cryo::isRegisteredCode(floorCode), "2D.7: the floor code is registered");
+    result.warnings = {{floorCode, cryo::WarningSeverity::Warning, "floored"}};
+    const auto flooredView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& flooredReady = std::get<PlateResultsReadyView>(flooredView);
+    check(findRow(flooredReady.channels->rows, splitLabel) == nullptr,
+          "2D.7: a floored highest-dP channel shows no split row");
+    check(flooredReady.warnings.size() == 1 &&
+              flooredReady.warnings[0].code == floorCode,
+          "2D.7: the floored channel keeps its warning");
+    check(flooredReady.channels->table[1].deltaP == "100 kPa" &&
+              flooredReady.channels->accuracy.text == "single-phase h: developing laminar, duct shape",
+          "2D.7: the floored run keeps the chip and shows its dP in kPa");
+    check(!cryostudio::ui::channelDpSplit(floored.channels[1]).has_value(),
+          "2D.7: channelDpSplit is empty without dPParts");
+    result.warnings.clear();
+
+    // The Pa / kPa boundary: below 999.95 Pa in Pa, from there in kPa (never "1,000 Pa").
+    cryo::PlateChannelsResult edge = sp2;
+    edge.channels[0].dP = 999.94;
+    edge.channels[1].dP = 999.96;
+    edge.channels[1].dPParts.reset();
+    result.channels = edge;
+    const auto edgeView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& edgeTable = std::get<PlateResultsReadyView>(edgeView).channels->table;
+    check(edgeTable[0].deltaP == "999.9 Pa" && edgeTable[1].deltaP == "1 kPa",
+          ("2D.7: the Pa / kPa switch: " + edgeTable[0].deltaP + ", " + edgeTable[1].deltaP).c_str());
+    result.channels.reset();
+
+    // Two-phase and supercritical: no split row and their own chips.
+    result.channels = channelsResult();
+    const auto twoView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& two = *std::get<PlateResultsReadyView>(twoView).channels;
+    check(findRow(two.rows, splitLabel) == nullptr &&
+              two.accuracy.text != "single-phase h: developing laminar, duct shape",
+          "2D.7: a two-phase result has no split row and not the duct chip");
+    cryo::PlateChannelsResult scOnly = channelsResult();
+    scOnly.phase = cryo::ChannelPhase::Supercritical;
+    scOnly.channels[0].phase = cryo::ChannelPhase::Supercritical;
+    scOnly.channels[0].exitQuality.reset();
+    result.channels = scOnly;
+    const auto scView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& scv = *std::get<PlateResultsReadyView>(scView).channels;
+    check(findRow(scv.rows, splitLabel) == nullptr &&
+              scv.accuracy.text == "supercritical h: Jackson correlation (EXPERIMENTAL)",
+          "2D.7: a supercritical result has no split row and keeps its chip");
+    result.channels.reset();
+  }
 
   // ---- E7ζ supercritical channel presentation (integration Part 3; mirror of the web case) ----
   cryo::PlateChannelsResult scChannels = channelsResult();
