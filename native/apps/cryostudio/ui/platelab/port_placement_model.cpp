@@ -6,6 +6,10 @@
 #include <variant>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/plate/channels/label.hpp"  // resolveChannelPorts (2B.5 Uniform check)
+#include "cryo/plate/stl.hpp"             // meshBounds: the couples' meshMin
+#include "cryo/plate/voxelize.hpp"        // voxelGridEstimate, BodyPlacement
+#include "ui/platelab/placement_preview.hpp"
 
 namespace cryostudio::ui {
 namespace {
@@ -123,8 +127,15 @@ PortCommit portCommit(const RegionEditorState& editor, const CadRayHit& start,
 }
 
 void applyPortPlacement(cryo::app::AppState& st, PortEnd end, const cryo::PortBox& box) {
+  auto& port = end == PortEnd::Inlet ? st.plate.channels.inlet : st.plate.channels.outlet;
+  // [F] ruling 24: re-picking the stored box changes nothing, so it marks and advances nothing.
+  if (port) {
+    if (const auto* stored = std::get_if<cryo::PortBox>(&*port);
+        stored && stored->min == box.min && stored->max == box.max)
+      return;
+  }
   st.markUserEdit(portEditLabel(end));
-  (end == PortEnd::Inlet ? st.plate.channels.inlet : st.plate.channels.outlet) = box;
+  port = box;
   st.markPlateInputChanged();
 }
 
@@ -149,6 +160,163 @@ std::array<PortEdge, 12> portWireframeEdges(const cryo::PortRegion& port, const 
     }
   }
   return edges;
+}
+
+// ---- E18 2B.5: the port check ---------------------------------------------------------------
+
+PortCheck checkPorts(const PlacementPreview& preview, const cryo::TriangleMesh& plateMesh,
+                     const cryo::PortRegion& inlet, const cryo::PortRegion& outlet) {
+  PortCheck out;
+  out.ran = true;
+  out.previewNote = placementPreviewNote(&preview);
+  const auto& grid = preview.grid;
+  const auto bounds = cryo::plate::meshBounds(plateMesh);
+  // simulate.cpp feeds the couples the body trio only under prep.bodiesActive (at least one body
+  // placed); an IHS slab or a preview whose bodies all failed to place runs at zero layers.
+  const bool bodiesActive =
+      std::any_of(preview.placements.begin(), preview.placements.end(), [](const auto& p) {
+        return p.status == cryo::plate::BodyPlacement::Placed;
+      });
+  std::int64_t addedLayers = 0;
+  std::optional<std::int64_t> plateTopLayer;
+  if (bodiesActive) {
+    addedLayers = preview.addedLayers;
+    // simulate.cpp: addedLayers + prep.vox.grid.nz, the plate-only grid's layer count. The
+    // preview keeps only the augmented grid, so take that count from the shape voxelize builds.
+    const auto plateOnly = cryo::plate::voxelGridEstimate(
+        {bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1],
+         bounds.max[2] - bounds.min[2]},
+        grid.dx);
+    plateTopLayer = addedLayers + plateOnly.nz;
+  }
+  const auto resolved = cryo::plate::resolveChannelPorts(grid, inlet, outlet, bounds.min,
+                                                         addedLayers, plateTopLayer);
+  out.fedChannels = resolved.ports.fedChannelIds.size();
+  out.warnings = resolved.ports.warnings;
+  const bool critical = std::any_of(out.warnings.begin(), out.warnings.end(), [](const auto& w) {
+    return w.severity == cryo::WarningSeverity::Critical;
+  });
+  out.feeds = out.fedChannels > 0 && !critical;
+  out.status = portCheckStatus(out.fedChannels, out.warnings);
+  return out;
+}
+
+std::string portCheckStatus(std::size_t fedChannels, const std::vector<cryo::SimWarning>& warnings) {
+  const auto join = [&](bool criticalOnly) {
+    std::string text;
+    for (const auto& w : warnings) {
+      if ((w.severity == cryo::WarningSeverity::Critical) != criticalOnly) continue;
+      if (!text.empty()) text += ' ';
+      text += w.message;
+    }
+    return text;
+  };
+  if (std::string critical = join(true); !critical.empty()) return critical;
+  std::string status = fedChannels == 0 ? std::string("No channel is fed by both port regions.")
+                       : fedChannels == 1
+                           ? std::string("1 channel fed")
+                           : std::to_string(fedChannels) + " channels fed";
+  if (std::string rest = join(false); !rest.empty()) {
+    if (status.back() != '.') status += '.';
+    status += ' ' + rest;
+  }
+  return status;
+}
+
+bool uniformPortCheckWanted(bool channelsEnabled, cryo::WettedMode wettedMode,
+                            cryo::DiscretizationMode method,
+                            const std::optional<cryo::PortRegion>& inlet,
+                            const std::optional<cryo::PortRegion>& outlet) {
+  return portToolsOffered(channelsEnabled, wettedMode) &&
+         method == cryo::DiscretizationMode::Uniform && inlet.has_value() && outlet.has_value();
+}
+
+namespace {
+bool samePortValue(const std::optional<cryo::PortRegion>& a,
+                   const std::optional<cryo::PortRegion>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a) return true;
+  if (a->index() != b->index()) return false;
+  if (const auto* x = std::get_if<cryo::PortBox>(&*a)) {
+    const auto& y = std::get<cryo::PortBox>(*b);
+    return x->min == y.min && x->max == y.max;
+  }
+  const auto& x = std::get<cryo::PortSphere>(*a);
+  const auto& y = std::get<cryo::PortSphere>(*b);
+  return x.center == y.center && x.radius == y.radius;
+}
+bool sameNonGridKey(const PortCheckKey& key, const std::optional<cryo::PortRegion>& inlet,
+                    const std::optional<cryo::PortRegion>& outlet, cryo::WettedMode wettedMode,
+                    bool enabled, cryo::DiscretizationMode method) {
+  return samePortValue(key.inlet, inlet) && samePortValue(key.outlet, outlet) &&
+         key.wettedMode == wettedMode && key.enabled == enabled && key.method == method;
+}
+}  // namespace
+
+const PortCheck& refreshPortCheck(PortCheckCache& cache,
+    const std::shared_ptr<const PlacementPreview>& preview, const cryo::TriangleMesh* plateMesh,
+    const std::optional<cryo::PortRegion>& inlet, const std::optional<cryo::PortRegion>& outlet,
+    cryo::WettedMode wettedMode, bool channelsEnabled, cryo::DiscretizationMode method) {
+  const bool wanted = uniformPortCheckWanted(channelsEnabled, wettedMode, method, inlet, outlet) &&
+                      plateMesh != nullptr && preview != nullptr;
+  const PlacementPreview* gridPtr = wanted ? preview.get() : nullptr;
+  if (cache.key && sameNonGridKey(*cache.key, inlet, outlet, wettedMode, channelsEnabled, method) &&
+      cache.key->gridPtr == gridPtr &&
+      (gridPtr == nullptr || cache.key->grid.lock() == preview))
+    return cache.check;
+  PortCheckKey key;
+  if (wanted) key.grid = preview;
+  key.gridPtr = gridPtr;
+  key.inlet = inlet;
+  key.outlet = outlet;
+  key.wettedMode = wettedMode;
+  key.enabled = channelsEnabled;
+  key.method = method;
+  cache.key = std::move(key);
+  cache.check = {};
+  if (!wanted) return cache.check;
+  if (!preview->ok) {
+    cache.check.status = "Port check unavailable: " + preview->error;
+    cache.check.previewNote = placementPreviewNote(preview.get());
+    return cache.check;
+  }
+  cache.check = checkPorts(*preview, *plateMesh, *inlet, *outlet);
+  ++cache.runs;
+  return cache.check;
+}
+
+const PortCheck* currentPortCheck(const PortCheckCache& cache,
+    const std::optional<cryo::PortRegion>& inlet, const std::optional<cryo::PortRegion>& outlet,
+    cryo::WettedMode wettedMode, bool channelsEnabled, cryo::DiscretizationMode method) {
+  if (!cache.key || cache.key->gridPtr == nullptr ||
+      !sameNonGridKey(*cache.key, inlet, outlet, wettedMode, channelsEnabled, method))
+    return nullptr;
+  return &cache.check;
+}
+
+std::string adaptivePortStatus(const std::optional<cryo::app::PlatePreparationReport>& report,
+                               bool current, bool portsChecked) {
+  using cryo::app::PlateSolveCompletion;
+  // No channel flow: Prepare skips the port check, so no report is a port verdict (2B.5 review).
+  if (!portsChecked) return "Prepare / check Adaptive checks the ports once the channel flow is set.";
+  if (!report || !current) return "Prepare / check Adaptive checks the ports.";
+  switch (report->completion) {
+    case PlateSolveCompletion::Completed:
+      return "Prepare / check Adaptive: both ports feed the channels.";
+    case PlateSolveCompletion::Cancelled:
+      return "Prepare / check Adaptive was cancelled before the port check.";
+    case PlateSolveCompletion::Failed:
+      if (report->mesh) {
+        // The geometry prepared; preparePlateReport appends the port verdict last.
+        for (auto it = report->diagnostics.rbegin(); it != report->diagnostics.rend(); ++it)
+          if (it->severity == cryo::WarningSeverity::Critical) return it->message;
+      }
+      return "Prepare / check Adaptive refused before the port check; review its diagnostics.";
+    case PlateSolveCompletion::NotStarted:
+    case PlateSolveCompletion::InProgress:
+      break;
+  }
+  return "Prepare / check Adaptive checks the ports.";
 }
 
 }  // namespace cryostudio::ui

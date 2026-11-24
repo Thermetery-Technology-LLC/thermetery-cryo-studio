@@ -11,7 +11,10 @@
 #include <thread>
 #include <vector>
 
+#include "cryo/app/app_state.hpp"  // E18 2B.5: the Adaptive Waterblock preset (CoolProp-free)
 #include "cryo/app/engine_coordinator.hpp"
+#include "cryo/plate/adaptive_channels.hpp"  // E18 2B.5: solveAdaptiveChannels' refusal code
+#include "cryo/plate/adaptive_plate.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/thin_features.hpp"  // kThinFeatureLostCode (spec 2C acceptance test 5)
 #include "solver_thread.hpp"
@@ -79,6 +82,78 @@ bool anyThinDiagnostic(const cryo::app::PlatePreparationReport& report) {
   for (const auto& d : report.diagnostics)
     if (d.code.rfind("THIN_FEATURE_", 0) == 0) return true;
   return false;
+}
+
+// E18 2B.5, spec 2B acceptance test 8 (Adaptive prepare verdict): Prepare / check Adaptive on the
+// Adaptive Waterblock preset completes with its preset ports and no channel diagnostic; with the
+// inlet moved to y 0-2 mm it fails with one Critical diagnostic carrying the engine's refusal text
+// and the code the Adaptive run refuses with. Geometry only: no property table is needed.
+void checkAdaptivePortVerdict() {
+  const char* const kNotFed =
+      "An internal cavity is not fed by both physical ports; no uniform-h substitution is "
+      "permitted.";
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock", cryo::app::PlateCreationPolicy::NativeQualifiedDefaults);
+  const auto input = st.plateInput();
+  check(input && input->discretization &&
+            input->discretization->mode == cryo::DiscretizationMode::Adaptive &&
+            input->channels.has_value(),
+        "2B.5: the Adaptive Waterblock preset assembles an Adaptive input with channels");
+  if (!input || !input->discretization || !input->channels) return;
+
+  auto noChannels = *input;
+  noChannels.channels.reset();
+  const auto geometryOnly = cryostudio::preparePlateReport(noChannels, "ports-none");
+  const auto preset = cryostudio::preparePlateReport(*input, "ports-preset");
+  check(preset.completion == cryo::app::PlateSolveCompletion::Completed && preset.mesh &&
+            preset.geometryPreview,
+        "2B.5: Prepare completes on the preset ports");
+  bool presetChannelDiagnostic = preset.diagnostics.size() != geometryOnly.diagnostics.size();
+  for (const auto& d : preset.diagnostics)
+    presetChannelDiagnostic = presetChannelDiagnostic || d.severity == cryo::WarningSeverity::Critical ||
+                              d.code.rfind("E16_", 0) == 0;
+  check(!presetChannelDiagnostic,
+        "2B.5: the preset ports add no channel diagnostic (the same diagnostics as without channels)");
+
+  auto moved = *input;
+  moved.channels->inlet = cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.002, 0.008}};
+  const auto refused = cryostudio::preparePlateReport(moved, "ports-moved");
+  std::vector<const cryo::app::PlatePreparationDiagnostic*> critical;
+  for (const auto& d : refused.diagnostics)
+    if (d.severity == cryo::WarningSeverity::Critical) critical.push_back(&d);
+  check(refused.completion == cryo::app::PlateSolveCompletion::Failed,
+        "2B.5: the moved inlet fails the Prepare report");
+  check(critical.size() == 1 && critical[0]->message == kNotFed &&
+            critical[0]->physicalRevision == "ports-moved",
+        "2B.5: one Critical diagnostic carries the engine's not-fed-by-both-ports text");
+  check(!refused.diagnostics.empty() && critical.size() == 1 &&
+            &refused.diagnostics.back() == critical[0] &&
+            refused.diagnostics.size() == geometryOnly.diagnostics.size() + 1,
+        "2B.5: the verdict is appended after the preparation diagnostics");
+  check(refused.mesh && refused.geometryPreview,
+        "2B.5: the prepared geometry stays in the failed report");
+
+  // The code is the one the Adaptive run refuses with: solveAdaptiveChannels on the same input
+  // refuses at its own prepareAdaptiveChannels step, before any property table is read.
+  const auto prepared =
+      cryo::plate::prepareAdaptivePlate(moved, *moved.discretization->adaptive);
+  check(prepared.ok(), "2B.5: the moved-inlet geometry prepares");
+  if (prepared.ok() && critical.size() == 1) {
+    const auto run = cryo::plate::solveAdaptiveChannels(prepared, std::nullopt);
+    check(!run.ok && run.warnings.size() == 1 && run.warnings[0].code == critical[0]->code &&
+              run.warnings[0].message == critical[0]->message &&
+              run.warnings[0].severity == cryo::WarningSeverity::Critical,
+          "2B.5: the verdict's code and text equal the Adaptive run's refusal");
+    check(critical[0]->code == "E16_ADAPTIVE_UNAVAILABLE",
+          "2B.5: an unfed cavity is UnsupportedTopology, E16_ADAPTIVE_UNAVAILABLE");
+  }
+
+  // A cancelled Prepare is Cancelled, not a verdict.
+  const auto cancelled = cryostudio::preparePlateReport(moved, "ports-cancel", [] { return true; });
+  check(cancelled.completion != cryo::app::PlateSolveCompletion::Completed &&
+            std::none_of(cancelled.diagnostics.begin(), cancelled.diagnostics.end(),
+                         [&](const auto& d) { return d.message == kNotFed; }),
+        "2B.5: a cancelled Prepare carries no port verdict");
 }
 
 #ifdef CRYO_HAVE_COOLPROP
@@ -1598,6 +1673,7 @@ int main() {
   }
 
   checkTransientMailbox();  // E9/α — the transient run + scrub mailbox transport (COOLPROP-free)
+  checkAdaptivePortVerdict();  // E18 2B.5 — Prepare's Adaptive port verdict (COOLPROP-free)
 
 #ifdef CRYO_HAVE_COOLPROP
   checkDiscretizationBeforeProperties();

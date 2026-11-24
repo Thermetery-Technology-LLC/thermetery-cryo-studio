@@ -1740,6 +1740,28 @@ void drawPlateLabView(ShellState& st) {
                                             makePlateViewportDeps(st));
     st.platelab.previewRegionCells = cryostudio::ui::regionCellsForAdvisory(
         st.plateViewportCache.placement, st.app.plateInputRevision);
+    // E18 2B.5: the Uniform port check on the same engine-built preview, re-run only when the
+    // preview grid, the ports, the wetted mode, channels enabled or the method change. A derived
+    // reader: it writes no AppState, marks nothing and never claims the Engine Coordinator.
+    {
+      const auto& plate = st.app.plate;
+      const cryo::DiscretizationMode method =
+          plate.discretization ? plate.discretization->mode : cryo::DiscretizationMode::Uniform;
+      std::shared_ptr<const cryostudio::ui::PlacementPreview> portPreview;
+      if (plate.mesh && cryostudio::ui::uniformPortCheckWanted(plate.channels.enabled,
+              plate.wettedMode, method, plate.channels.inlet, plate.channels.outlet)) {
+        const auto* built = cryostudio::ui::ensurePlacementPreview(st.plateViewportCache.placement,
+            cryostudio::ui::makePlacementPreviewInputs(plate.mesh, plate.mesh.get(),
+                plate.voxelSize, plate.sourceBodies, &plate.bodies,
+                &plate.meshImport.hiddenBodies, plate.maxTotalCells, plate.maxSolidCells,
+                plate.ihsBlock));
+        if (built && built == st.plateViewportCache.placement.grid.get())
+          portPreview = st.plateViewportCache.placement.grid;
+      }
+      (void)cryostudio::ui::refreshPortCheck(st.platelab.portCheck, portPreview, plate.mesh.get(),
+          plate.channels.inlet, plate.channels.outlet, plate.wettedMode, plate.channels.enabled,
+          method);
+    }
 
     ImGui::SameLine(0.0f, kGap);
     // Same fix as "platelab-center" above, for the SAME reason applied to the heat-load-map

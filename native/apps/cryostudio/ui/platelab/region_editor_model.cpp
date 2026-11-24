@@ -499,7 +499,8 @@ const char* placementToolHint(PlacementTool tool) {
   if (tool == PlacementTool::Outlet)
     return "Click a plate face over a channel to place the outlet; drag to size its footprint. The "
            "box reaches into the cavity below. Right-drag rotates. Escape cancels.";
-  return "Drag to rotate. Choose Place region or Place load to author on a face.";
+  return "Drag to rotate. Choose Place region, Place load, Place inlet or Place outlet to author "
+         "on a face.";
 }
 
 Vec3 sourceBodyRegionDatum(const cryo::SourceBodySpec& body, Vec3 datum,

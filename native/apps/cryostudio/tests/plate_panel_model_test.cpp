@@ -1,9 +1,11 @@
 #include "ui/platelab/plate_panel_model.hpp"
 
+#include <array>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <string>
+#include <variant>
 
 #include "cryo/app/app_state.hpp"  // E12ε F7 — the warning-only footprint's save→reload round trip
 #include "cryo/coolant_table.hpp"  // E15: coolantLibrary() — the bath-parity default-label pin
@@ -1283,6 +1285,175 @@ int main() {
     check(sourceBodyComponentNote(tagPlate, 0).has_value(),
           "a cleared import leaves the tagged body unresolved");
   }
+  // ---- E18 2B.5, spec 2B acceptance test 9: the typed port-field reducer -----------------------
+  {
+    using cryostudio::ui::PortEnd;
+    const auto boxOf = [](const std::optional<cryo::PortRegion>& r) {
+      return std::get<cryo::PortBox>(*r);
+    };
+    // The panel's epilogue: reduce the intent against the post-blur state and publish it.
+    const auto publish = [](cryo::app::AppState& s, const PlateControlIntent& in) {
+      const auto t = reducePlateControlIntent(plateControlSnapshot(s.plate), in);
+      if (t.changed) applyPlateControlSnapshot(s.plate, t.next);
+      if (t.changed) s.markPlateInputChanged();
+      return t.changed;
+    };
+    cryo::app::AppState st;
+    st.plate.channels.enabled = true;
+    st.plate.channels.inlet = cryo::PortBox{{0.003, 0, 0}, {0.005, 0.02, 0.008}};
+    st.plate.channels.outlet = cryo::PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
+    st.beginPlateEdit();
+    (void)st.commitPlateEdit();
+    const auto depth0 = st.editHistoryStats().undoDepth;
+    const auto inlet0 = st.plate.channels.inlet;
+
+    // inlet x max = 7 mm: stores 7.0 / 1000.0 exactly, one mark, one undo step.
+    st.beginPlateEdit();
+    PlateControlIntent intent;
+    const auto first = withPortField(st, intent, PortEnd::Inlet, PortField::MaxX, 7.0);
+    check(first.applied && !first.rejected && intent.ports && intent.ports->inlet &&
+              boxOf(intent.ports->inlet).max[0] == 7.0 / 1000.0,
+          "2B.5 test 9: x max = 7 mm goes into intent.ports as 7.0/1000.0 exactly");
+    check(intent.ports && samePortRegion(intent.ports->outlet, st.plate.channels.outlet),
+          "2B.5 test 9: the other port rides through unchanged");
+    check(st.hasPendingUserEdit(), "2B.5: withPortField marks the open transaction");
+    check(publish(st, intent) && boxOf(st.plate.channels.inlet).max[0] == 7.0 / 1000.0 &&
+              boxOf(st.plate.channels.inlet).min[0] == 0.003,
+          "2B.5 test 9: the published inlet stores 7.0/1000.0 exactly");
+    check(st.commitPlateEdit() && st.editHistoryStats().undoDepth == depth0 + 1 &&
+              st.undoLabel() == "Edit inlet port",
+          "2B.5: one committed typed field is exactly one undo step, \"Edit inlet port\"");
+    st.beginPlateEdit();
+    check(!st.commitPlateEdit() && st.editHistoryStats().undoDepth == depth0 + 1,
+          "2B.5: an idle frame after the field adds no step");
+
+    // x max = 2 mm on a box with x min 3 mm: refused, nothing changes, nothing is marked.
+    const auto stored = st.plate.channels.inlet;
+    const auto revision = st.plateInputRevision;
+    st.beginPlateEdit();
+    PlateControlIntent refusedIntent;
+    const auto second = withPortField(st, refusedIntent, PortEnd::Inlet, PortField::MaxX, 2.0);
+    check(second.rejected && !second.applied &&
+              second.message == "The inlet x max must be above its x min.",
+          "2B.5 test 9: x max = 2 mm under x min 3 mm flags the field: " + second.message);
+    check(!refusedIntent.ports && !st.hasPendingUserEdit() && !publish(st, refusedIntent) &&
+              st.plateInputRevision == revision && samePortRegion(st.plate.channels.inlet, stored),
+          "2B.5 test 9: the refused value leaves the region unchanged and marks nothing");
+    check(!st.commitPlateEdit() && st.editHistoryStats().undoDepth == depth0 + 1,
+          "2B.5: a refused field pushes no undo step");
+    PlateControlIntent equalIntent;
+    check(!withPortField(st, equalIntent, PortEnd::Inlet, PortField::MaxX, 7.0).applied &&
+              !equalIntent.ports,
+          "2B.5: a field committed at its stored value is a no-op");
+    check(withPortField(st, equalIntent, PortEnd::Inlet, PortField::MinX, 7.0).rejected &&
+              withPortField(st, equalIntent, PortEnd::Inlet, PortField::MaxX,
+                            std::numeric_limits<double>::quiet_NaN()).rejected &&
+              !equalIntent.ports,
+          "2B.5: min = max and a non-finite value are refused");
+
+    // 2B.5 review: the card keeps the refusal while the ports are those it was refused against,
+    // and drops it once they change by any route, not only an accepted field.
+    std::optional<cryostudio::ui::PortFieldRejection> shown =
+        cryostudio::ui::portFieldRejection(st, second);
+    cryostudio::ui::dropStalePortFieldRejection(shown, st);
+    check(shown && shown->message == "The inlet x max must be above its x min.",
+          "2B.5: the refusal stays while nothing has changed");
+
+    // Undo restores the region before the typed edit.
+    check(st.undoPlateEdit() && samePortRegion(st.plate.channels.inlet, inlet0),
+          "2B.5: undo restores the port before the typed edit");
+    cryostudio::ui::dropStalePortFieldRejection(shown, st);
+    check(!shown, "2B.5: Ctrl+Z drops the refusal the restored port no longer matches");
+    {
+      // A port written without the revision moving (any route that changes the stored port).
+      shown = cryostudio::ui::portFieldRejection(st, second);
+      const auto keepInlet = st.plate.channels.inlet;
+      st.plate.channels.inlet = cryo::PortBox{{0.001, 0, 0}, {0.002, 0.02, 0.008}};
+      cryostudio::ui::dropStalePortFieldRejection(shown, st);
+      check(!shown, "2B.5: a changed stored port drops the refusal");
+      st.plate.channels.inlet = keepInlet;
+      // A design or preset load advances the plate revision.
+      shown = cryostudio::ui::portFieldRejection(st, second);
+      st.markPlateInputChanged();
+      cryostudio::ui::dropStalePortFieldRejection(shown, st);
+      check(!shown, "2B.5: a plate revision change drops the refusal");
+    }
+
+    // Two fields committed in one frame are one step; the second edits the first's result.
+    st.beginPlateEdit();
+    PlateControlIntent both;
+    check(withPortField(st, both, PortEnd::Outlet, PortField::MinY, 5.0).applied &&
+              withPortField(st, both, PortEnd::Outlet, PortField::MaxY, 15.0).applied &&
+              boxOf(both.ports->outlet).min[1] == 5.0 / 1000.0 &&
+              boxOf(both.ports->outlet).max[1] == 15.0 / 1000.0,
+          "2B.5: a second field in the same frame edits intent.ports");
+    (void)publish(st, both);
+    const auto depthBoth = st.editHistoryStats().undoDepth;
+    check(st.commitPlateEdit() && st.editHistoryStats().undoDepth == depthBoth + 1 &&
+              st.undoLabel() == "Edit outlet port",
+          "2B.5: one frame's typed fields are one step");
+
+    // Sphere ports (old files): centre and radius fields; box fields refuse.
+    st.plate.channels.inlet = cryo::PortSphere{{0.003, 0.01, 0.004}, 0.001};
+    PlateControlIntent sphereIntent;
+    const auto radius = withPortField(st, sphereIntent, PortEnd::Inlet, PortField::Radius, 1.5);
+    check(radius.applied && std::get<cryo::PortSphere>(*sphereIntent.ports->inlet).radius ==
+                                1.5 / 1000.0,
+          "2B.5: a sphere radius field");
+    PlateControlIntent sphereRefused;
+    check(withPortField(st, sphereRefused, PortEnd::Inlet, PortField::Radius, 0.0).rejected &&
+              withPortField(st, sphereRefused, PortEnd::Inlet, PortField::MaxX, 9.0).rejected &&
+              !sphereRefused.ports,
+          "2B.5: a zero radius and a box field on a sphere port are refused");
+    check(withPortField(st, sphereRefused, PortEnd::Inlet, PortField::CentreZ, 5.0).applied &&
+              std::get<cryo::PortSphere>(*sphereRefused.ports->inlet).center[2] == 5.0 / 1000.0,
+          "2B.5: a sphere centre field");
+    st.plate.channels.outlet.reset();
+    PlateControlIntent none;
+    const auto missing = withPortField(st, none, PortEnd::Outlet, PortField::MaxX, 9.0);
+    check(!missing.applied && !missing.rejected && !none.ports,
+          "2B.5: an end without a port is untouched");
+  }
+
+  // ---- E18 2B.5, spec 2B acceptance test 10: the generator lock ---------------------------------
+  {
+    cryo::app::PlateChannelsUI channels;
+    channels.enabled = true;
+    channels.inlet = cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}};
+    channels.outlet = cryo::PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
+    const auto fields = [](const ChannelsCardPresentation& p) {
+      return std::array<bool, 11>{p.isFlooded, p.isBath, p.isSinglePhase, p.isSupercritical,
+                                  p.showMissingMeshHint, p.showSourceMissingHint,
+                                  p.showChannelMarchFields, p.showTwoPhaseSourceFields,
+                                  p.canAutoPropose, p.canClearPorts,
+                                  p.showPortsIncompleteWarning};
+    };
+    const auto byDefault =
+        channelsCardPresentation(cryo::WettedMode::InternalChannels, channels, true, false);
+    // Today's output for this card (the pre-2B.5 rules): two-phase from cycle with no cycle.
+    check(fields(byDefault) == std::array<bool, 11>{false, false, false, false, false, true, true,
+                                                    false, true, true, false},
+          "2B.5 test 10: the default argument keeps every existing field");
+    check(byDefault.canEditPorts && !byDefault.generatorActive,
+          "2B.5 test 10: by default canEditPorts is true");
+    const auto unlocked = channelsCardPresentation(cryo::WettedMode::InternalChannels, channels,
+                                                   true, false, false);
+    check(fields(unlocked) == fields(byDefault) && unlocked.canEditPorts,
+          "2B.5: an explicit false equals the default");
+    const auto locked = channelsCardPresentation(cryo::WettedMode::InternalChannels, channels,
+                                                 true, false, true);
+    check(locked.generatorActive && !locked.canAutoPropose && !locked.canClearPorts &&
+              !locked.canEditPorts,
+          "2B.5 test 10: an active generator disables Auto-propose, Clear and the typed fields");
+    auto expected = fields(byDefault);
+    expected[8] = expected[9] = false;
+    check(fields(locked) == expected,
+          "2B.5: the lock changes only the port writers");
+    check(std::string(cryostudio::ui::kPortGeneratorLockTooltip) ==
+              "Detach the generator to edit ports",
+          "2B.5: the lock tooltip text");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;
