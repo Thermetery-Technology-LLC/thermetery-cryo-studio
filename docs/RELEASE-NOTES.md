@@ -9,6 +9,39 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **Plate Lab now warns when a fin, wall or coolant gap is too thin for the grid (E18 2C, native
+  app only; no engine-version bump, no number changes).** Every Uniform run and every Adaptive
+  preparation measures wall and gap thickness on the imported plate mesh itself. A feature that
+  vanished from the grid (a fin that holds no voxel centre, or a gap filled solid) gives an amber
+  `THIN_FEATURE_LOST` line in the results warnings; one that survives with fewer than 2 cells
+  across gives `THIN_FEATURE_UNRESOLVED`. Each line names the thinnest such feature: wall or gap,
+  its thickness and location in mm, the voxel or cell size, the size that resolves it, and how
+  many others there are. When that size would exceed the total cell cap, the line says so and,
+  where the design's composition supports it, offers Adaptive meshing; the offer does not check
+  the mesh, so Adaptive may still refuse it. Both are Warnings: no red banner above Tmax, and
+  `--run-plate` still exits 0, so scripts that want to fail on them read the codes from
+  `result.warnings` in `--dump-plate-json` output. A plate thinner than one voxel still refuses
+  with `NO_SOLID_VOXELS`, and the refusal now also lists `THIN_FEATURE_LOST`. On Adaptive, Prepare
+  / check Adaptive lists the features as Warning diagnostics whose 'Review global minimum cell
+  size' button moves the viewport marker onto the feature, and an `E16_GEOMETRY_UNRESOLVED`
+  refusal now ends with the measured thickness and a minimum cell size. Adaptive counts thickness
+  in cell widths along the feature, so a wall that crosses a fine and a coarse cell is judged by
+  both. A very large mesh may skip the check (`THIN_FEATURE_CHECK_SKIPPED`, Info). Temperatures,
+  Rjc and every other number are unchanged; only warnings are added, so per D-E18-2 there is no
+  engine-version bump. Expect the warning on coarse grids of the sample-plate templates (the 2 mm
+  floor at 2 mm voxels) and on imported assemblies: on the shipped `cpu-evap.stl` at 1 mm both
+  lines name sub-0.02 mm slivers on the rim as the thinnest feature, and the real 1.2 mm gap and
+  1.4 to 1.5 mm walls are counted among the others. Both lines also offer Adaptive meshing, which
+  refuses this mesh (`E16_GEOMETRY_INVALID`, intersecting surface triangles). Every preparation
+  measures the mesh again, so repeated preparations pay for it each time, and the cost is worst on
+  coarse grids, where each solve is cheap. On the shipped `cpu-evap.stl` (3,862 triangles; Linux
+  aarch64) a plate-only solve-for at 3 mm voxels runs about 7 times slower (0.35 s against
+  0.05 s) and one at 1 mm about 7 percent slower, cycle-coupled searches spend about 11 percent
+  of their time on the check, and a single 1 mm run 3 to 9 percent. Caching the measurement is
+  follow-up step 2C.5b.
+  The measured cost is in the 2026-11-24 PLAN-v2 amendment. The web app has no thin check and is
+  unchanged.
+
 - **Coolant ports now land where they are drawn on a centred, rotated or offset import, in
   Uniform/manual and headless solves (E18 2B.1, BOTH builds — web and native; engine versions
   `e1-0.3.0`, `e7-sp-0.3.0`, `e7-sc-0.2.0`).** Inlet and outlet regions are stored relative to

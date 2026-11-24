@@ -505,6 +505,7 @@ changes `graph_types.hpp`.
 | --- | --- | --- | --- |
 | 2B.1 | `native/libs/core/include/cryo/types.hpp` | Values only, no declaration added or renamed: `TS_E1_ENGINE_VERSION` `"e1-0.2.0"` → `"e1-0.3.0"`; `E7_SP_ENGINE_VERSION` `"e7-sp-0.2.0"` → `"e7-sp-0.3.0"`; `E7_SC_ENGINE_VERSION` `"e7-sc-0.1.0"` → `"e7-sc-0.2.0"`. `E7_SP_ENGINE_VERSION` is now also the single definition behind `cryo::plate::E7_SP_ENGINE_VERSION_NATIVE` (an alias in `singlePhase/couple.hpp`, not an [F] header). | [F] 2026-11-17: accepted. Three version constants change value only; `E7_SP_ENGINE_VERSION_NATIVE` becomes an alias of the one definition. |
 | 2B.3 | `native/libs/app/include/cryo/app/plate_geometry.hpp` (marked an [F]-owned contract in its own banner) | Added, native-only: `portBoxFromFacePick`, `PortPickResult`, `PortPickRefusal`, `portPickRefusalText` and `kPortProbeMergeM`. Nothing existing changed. | [F] 2026-11-17: accepted. |
+| 2C.5 | `native/tests/support/golden.hpp` (its banner says "[F]-AUTHORED SPEC"; listed in case that counts as [F]-owned under ruling 16) | Comment only, carried by ruling 18: the `compareWarningSets` doc comment now states the `THIN_FEATURE_*` filter that `golden.cpp` applies since 2C.2. No declaration added or changed. | |
 
 - [ ] [F] E18-F1 — the phase's single [F] work item. The top-tier model reviews each header diff
   above as its row is added, before that step merges, and runs the phase-2 adversarial review after

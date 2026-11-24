@@ -1346,3 +1346,94 @@ every golden case with ports uses a mesh whose minimum is (0, 0, 0). The files n
 linux/node22 and must be re-minted on win32/node24 (`node scripts/generate-goldens.mjs --write
 --force`) before anything merges to main. The native module fixtures keep their engine labels;
 the native couple test ignores them.
+
+## Amendment 2026-11-24 — E18 2C: the thin-feature warning
+
+E18, milestone β, spec 2C ([2C-thin-feature-warning.md](specs/2C-thin-feature-warning.md)), steps
+2C.1 to 2C.5 with 2C.3b. Decisions cited: D-E18-4 (Warning severity and two cells across, coolant
+gaps included; revisit after the false-alarm count on `cpu-evap.stl`, recorded below), D-E18-2
+(users learn of changed numbers from the release notes and the run-history status; 2C changes no
+number, so it carries no version bump), and D-E18-10 (spec 2C's open questions at their
+recommendations; question 5 assigns this amendment to E18 under D-E18-4). The evidence is in
+[e18-plate-authoring-status.md](design/e18-plate-authoring-status.md).
+
+**Codes.** Three native warning codes, registered in `warnings_registry.cpp` beside
+IHS_THIN_GRID and emitted at most once each per result: THIN_FEATURE_LOST {Warning},
+THIN_FEATURE_UNRESOLVED {Warning} and THIN_FEATURE_CHECK_SKIPPED {Info}. Warning keeps the
+headless `--run-plate` exit code at 0 and the red banner above Tmax quiet (2C question 1). Each
+message names the thinnest feature of its code (wall or gap, thickness, location in mm, the cell
+size, the cell size that resolves it, and how many others there are). The web engine has no thin
+check and is unchanged; the web app gains no code, string or golden.
+
+**Measurement.** `measureThinFeatures` casts, from every plate-mesh triangle centroid, one ray along
+the inward normal (a wall probe) and one along the outward normal (a gap probe), keeps the nearest
+opposing hit (normals at least 150 degrees apart, beyond a floor of 64 float epsilons of the bounding
+box span), and is independent of any grid. The tolerance is `\epsilon = 4\,\varepsilon_{f32}\max_i |x_i|`
+over the mesh coordinates. A budget of 20,000,000 ray-triangle tests stops the pass with
+THIN_FEATURE_CHECK_SKIPPED and no partial result.
+
+**Rule, Uniform.** A probe of thickness `t` in a voxel grid of size `h` is under-resolved when
+`t + \epsilon < 2h`, where 2 is `kMinCellsAcross`. Under-resolved probes are grouped by union-find
+over their source, hit and edge-adjacent triangles; a group under `h^2` of area is dropped. A group
+is Lost when over half its probe midpoints lie in a voxel of the wrong occupancy (void for a wall,
+solid for a gap), and Unresolved otherwise. The recommended size is
+`\mathrm{floor_{2sf}}\left(\frac{t + \epsilon}{2}\right)`, the one rule shared with the E14 voxel
+advisor and 2A's wall hint. `preparePlate` applies it between the voxelization check and the
+NO_SOLID_VOXELS guard, so a plate thinner than one voxel refuses with both codes.
+
+**Rule, Adaptive** ([F] ruling 21). On a graded octree a probe crosses leaves of different sizes, so
+thickness is counted in cell widths along the probe: `S = \sum_i \ell_i / h_i`, with `\ell_i` the
+probe length inside leaf `i` and `h_i` that leaf's size. A surviving feature is Unresolved when
+`S + \epsilon / h_{min} < 2`, where `h_{min}` is the smallest leaf the probe crosses over a length
+greater than `\epsilon`. On leaves of one size this is the Uniform rule `t + \epsilon < 2h` exactly.
+Adaptive Lost keeps the Uniform test, the majority of probe midpoints in leaves of the wrong
+occupancy, and since 2C.3b its text names `h_{min}` in the spec's wording ("at a cell size of"),
+the same as the Unresolved text ([F] ruling 22). The measurement is taken once per Adaptive
+simulate and classified against each published pass; diagnostics carry the feature's location and
+the RefineRegion action, and an E16_GEOMETRY_UNRESOLVED refusal keeps its text and appends the
+nearest thin feature's thickness and a minimum cell size. The walls of the four pool presets come to
+`S = 1.999999` and are silent only through the tolerance term, exactly as a Uniform wall of
+`t = 2h` is silent; a change to `\epsilon` moves both together.
+
+**Versions.** No engine-version bump and no design-file change. Temperatures and every numeric result
+field are byte-identical; only warnings are added on meshes that trigger the check.
+`AdaptivePlateField::algorithmVersion` is unchanged. No stored native fixture changed: the native
+byte gates compare a run with a rerun.
+
+Recorded, accepted: `compareWarningSets` (`native/tests/support/golden.cpp`), the comparison of the
+retired cross-engine warning-parity gate, drops an actual entry whose code starts with
+`THIN_FEATURE_` when the expected side has no entry with that code, and filters nothing else. Web
+goldens never carry the native-only check. Without the filter, `cpu::golden_support_test`,
+`plate::flooded_coolprop`, `plate::tec_golden_test` and `coupled::coupled_golden` fail; with it the
+whole native battery passes with no expected file edited. 2D's web tie-back reuses this comparison
+and adds no filter.
+
+**Measured for D-E18-4** (2C.5, Linux aarch64, 2026-11-24; each figure the minimum and range of at
+least five runs on a shared machine). On `cpu-evap.stl` as `cpu-evap-import.design.json` imports it
+(body 0 hidden, 3,862 triangles), the 1 mm voxel run finds 62 thin groups: 59 Lost gaps and 3
+Unresolved walls. Three are features of the part, under two cells at 1 mm: a 1.19 mm gap that the
+grid fills, a 1.41 mm floor and a 1.48 mm wall. The other 59 are slivers around the 55 mm rim, at
+heights 0 to 7 mm in the solved frame (58 gaps of 0.0184 to 0.0190 mm and one wall of 0.0136 mm), about one fiftieth of
+a voxel. They read as artifacts of the CAD export or of the assembly's mating faces, not as features
+any voxel size here could resolve; the owner can confirm against the CAD model. Both warnings that the
+run shows name a sliver as their thinnest feature, with a recommendation of 0.0092 or 0.0068 mm and
+the sentence that this exceeds the cell cap, and count the real features among the others. Adaptive
+refuses this mesh (E16_GEOMETRY_INVALID, intersecting surface triangles), so it has no Adaptive count.
+Both messages also offer Adaptive meshing at that minimum cell size, which this mesh cannot take:
+Adaptive refuses it with E16_GEOMETRY_INVALID. The offer follows the spec's rule, which judges the
+design's composition and not the mesh, so on the one real shipped plate the default run warns twice
+and recommends an action that fails. The owner decides whether this changes the severity, the
+threshold or the Adaptive offer.
+
+The cost crosses the 5 percent line that spec 2C's risks table sets for repeated preparations.
+One measurement of `cpu-evap.stl` takes 15.2 to 28 ms (the minima of the per-run figures to the
+largest single run). It is 4.5 to 8.8 percent of a single 1 mm
+Uniform run on the CPU backend and 3.4 to 4.1 percent on the GPU backend, but every preparation
+measures again: 11.1 to 11.2 percent of the cycle-coupled searches on `cpu-evap.stl` in
+`coupled::coupled` (3 mm voxels), 6.8 to 8.2 percent of a plate-only solve-for at 1 mm, and 81 to 83
+percent of the same solve-for at 3 mm. On Adaptive the check is 0.076 to 0.081 percent of
+`cryostudio::e16_defaults`. The spec's mitigation, a measurement cached across preparations through
+a trailing `preparePlate` parameter as Adaptive already does, needs engine edits beyond 2C's change
+table (the solve-for and coupled orchestrators) and is not built in 2C.5; it is follow-up step
+2C.5b ([F] ruling 28 of the E18 kickoff), which re-times the three repeated cases. The Windows
+timing is not measured.
