@@ -69,10 +69,11 @@ The earlier execution epics E1–E5 and E7–E10 are closed:
   warnings. Licensed RP-948 access has since unblocked a held-out UA′ recalibration, but no
   replacement constant has yet qualified.
 
-Later work includes E12 jet-impingement CHF, E13 native source bodies and plate loops, and
-E14 3-D load placement. E14's M4/M6 completion remains subject to final acceptance. E6
-(RP-948-qualified capillary characterization), E11 (game layer), and E15 (secondary coolant
-loop) are proposals; see their kickoff and status records for their boundaries and evidence.
+Later work includes E12 jet-impingement CHF, E13 native source bodies and plate loops,
+E14 3-D load placement, and E15 secondary coolant loop (adopted; its loop panel, M5, is built
+on the E17/E18 integration branch and not yet on `main`). E14's M4/M6 completion remains subject to final acceptance. E6
+(RP-948-qualified capillary characterization) and E11 (game layer) are proposals; see their
+kickoff and status records for their boundaries and evidence.
 
 Three release batches also landed on their own ledgers: **0.4.x** (correctness + 3D-view
 polish, pool-boiling burnout feasibility), **0.5.x** (coupled solve-for-power honoring loop

@@ -1,7 +1,9 @@
 # Cryo Studio — E15 Kickoff: Secondary Coolant Loop (pumped single-phase loop between a chiller and the cold plate)
 
-Status: PROPOSED 2026-10-30 (draft; adoption gate: the owner's answers to the questions at the end
-plus merge of the M0 PR, the first of six stacked increments). Native-first under the 2026-08-04
+Status: ADOPTED (recorded 2026-11-24, PLAN-v2 amendment "E15 adopted; M5 built by E18 2F"). Proposed
+2026-10-30; the adoption gate, the owner's answers to the questions at the end plus merge of the M0
+PR, is met: M0 to M4 are on `main`. M5 is built on the E17/E18 integration branch as E18 spec 2F; its
+web note (2F.7) is on hold and its walkthrough has not been run. Native-first under the 2026-08-04
 policy of record (`CLAUDE.md` § "Open core / closed native"): every new block is preserved raw by the
 web (the `sourceBodies`/`interfaces`/`loop` D-E13-19 pattern) and never executed there; `src/` is
 textually untouched by every milestone. Planned on `plan/e15-coolant-loop`, branched from the E14
