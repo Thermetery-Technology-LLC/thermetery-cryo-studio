@@ -53,7 +53,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2D.5 | γ · Self-golden | [O] | NOT STARTED | — |
 | 2D.6 | γ · Re-pins and qualification | [O] | NOT STARTED | — |
 | 2D.7 | γ · UI, release notes, docs, review | [O] | NOT STARTED | — |
-| 2A.1 | δ · Generator core | [O] | IN REVIEW | 2026-11-24 (Linux, `f7e0fdf`, then `6b883e9` for E18 [F] ruling 27, then `3a8dc61` for the re-review): `cold_plate_generator.{hpp,cpp}` with `ColdPlateSpec`, the float breakpoint-grid emitter, role-derived bands bounded to the mouth section and padded by `kPortBandPad` (1 µm), named validation errors printed in fixed notation, each breaking value and its limit at a shared figure count so the value reads on the failing side and the printed limit passes, and the JSON block; `plate::cold_plate_generator` passes tests 1 (unedited: Adaptive parallel N = 1 to 3 and three larger plates qualify with one channel per bore, the 3-pass serpentine refuses `UnsupportedTopology`), 2 (Uniform 8 and 1 components, all fed, no leak or unmatched, also on eight plates off the cell lattice that the old bands failed in seven of; mouths in their bands after 100 x 70 mm) and 3 (geometry, byte-equal regeneration, mesh hash pins unmoved, 14 named errors, 11 message-format and 6 derived-limit cases, JSON); negative controls fail it; native battery 256/256; wincross PASSED. Three per-environment hash pins for Windows. See the evidence log. |
+| 2A.1 | δ · Generator core | [O] | IN REVIEW | 2026-11-24 (Linux, `f7e0fdf`, then `6b883e9` for E18 [F] ruling 27, then `3a8dc61` for the re-review, then `accb9a8` for the round-2 review): `cold_plate_generator.{hpp,cpp}` with `ColdPlateSpec`, the float breakpoint-grid emitter, role-derived bands bounded to the mouth section and padded by `kPortBandPad` (1 µm), named validation errors printed in fixed notation, each breaking value and its limit at a shared figure count so the value reads on the failing side and the printed limit passes, a length within 1 pm of zero as 0, and the JSON block; `plate::cold_plate_generator` passes tests 1 (unedited: Adaptive parallel N = 1 to 3 and three larger plates qualify with one channel per bore, the 3-pass serpentine refuses `UnsupportedTopology`), 2 (Uniform 8 and 1 components, all fed, no leak or unmatched, also on eight plates off the cell lattice that the old bands failed in seven of; mouths in their bands after 100 x 70 mm) and 3 (geometry, byte-equal regeneration, mesh hash pins unmoved, 14 named errors, 11 message-format, 6 derived-limit, 2 zero-floor and 3 channel-width cases, JSON); negative controls fail it; native battery 256/256; wincross PASSED. Three per-environment hash pins for Windows. See the evidence log. |
 | 2A.2 | δ · File block and lowering | [O] | NOT STARTED | — |
 | 2A.3 | δ · Create, apply and carry | [O] | NOT STARTED | — |
 | 2A.4 | δ · Native UI | [O] | NOT STARTED | — |
@@ -2005,5 +2005,87 @@ changed). Not verified here: the pins and the battery on the owner's Windows bui
 `cold_plate_generator.hpp` is not an [F]-owned contract header. Left as recorded, from the
 review's optional notes: an absurd length still prints as a long integer (a 1e300 m height as 304
 digits), and the turn-clearance comment is unchanged.
+
+The last commit on the branch is this docs-only evidence commit.
+
+### 2A.1 — round-2 review: a zero floor and the channel width in a sum (2026-11-24)
+
+Code commit `accb9a8` (generator, its header comment and test 3); this entry is the docs-only
+commit after it. The round-2 review approved `affcdbe` with one should_fix and one optional note;
+both are taken.
+
+**The defect (should_fix).** When the height equals the channel depth plus the cover, the floor
+`H - d - c` is zero in decimal but binary rounding noise in double, a few `10^{-16}` mm either side
+of zero, and `mmPast` printed that noise: height 9, depth 6, cover 3 mm gave "The floor under the
+channels is 0.000000000000001 mm", and 10, 6.9, 3.1 mm gave "-0.000000000000001 mm". The defect
+dates from `f7e0fdf`.
+
+**The fix.** `mmPast` snaps a value or limit whose magnitude is below `kLengthTolerance` (1 pm,
+`10^{-9}` mm) to 0 before formatting. The rules already treat lengths that close as equal, so the
+ordering is unaffected: the floor reads 0 against the limit 0.5. Both cases now read "The floor
+under the channels is 0 mm", and the suggestion is unchanged (at least 9.5 and 10.5 mm).
+
+**The note (optional, taken).** Deviation 4 of the previous entry left descriptive lengths at four
+figures, so the `PlateTooNarrow` message read "too narrow for one 4 mm channel with 0.5 mm side
+walls. Widen the plate to at least 5.0004 mm", where `4 + 2 \times 0.5 = 5`. `MmPast` now also
+records the figure count the pair settled on, and a new file-local `mmUpTo(metres, maxSig)` prints
+the channel width at the fewest figures, from four up to that count, that read back within 1 pm.
+It is used for the channel width in `PlateTooNarrow` and in `TurnTooClose`. The message now reads
+"one 4.0004 mm channel ... at least 5.0004 mm" and "each 4.0004 mm turn ... at least 16.5004 mm".
+A width that is exact at four figures still prints as before ("one 4 mm channel"). The depth,
+cover and end wall in the floor and length messages are not in a sum the message prints, so they
+still print at four figures.
+
+**Test 3, new cases** (appended; no existing case edited):
+
+| Case | Checks |
+| --- | --- |
+| floor 9 - 6 - 3 mm | `WallTooThin` under `HeightZ`; "The floor under the channels is 0 mm"; no run of more than 10 figures |
+| floor 10 - 6.9 - 3.1 mm | the same |
+| one 4.0004 mm channel in 5.0002 mm | "too narrow for one 4.0004 mm channel"; no long run |
+| serpentine 4.0004 mm turns in 16.5002 mm | "each 4.0004 mm turn"; no long run |
+| one 4 mm channel in 4 mm | "too narrow for one 4 mm channel" (unchanged where four figures are exact) |
+
+**Byte comparison.** The test binary built from `affcdbe` and the one built from `accb9a8` print
+the same output except for the two new zero-floor lines and the channel width in the two
+`4.0004 mm` lines, which are the intended changes (`diff` of the two runs). The fourteen named-error
+messages and the eleven message-format lines are byte-identical.
+
+**Negative control.** The new test built against the `affcdbe` generator, swapped in from
+`git show` and restored before the commit: `plate::cold_plate_generator: 6 check(s) failed`. The
+failures are the two "floor prints 0" checks (got `0.000000000000001` and `-0.000000000000001`),
+their two "no run of more than 10 figures" checks, and the two channel-width checks (got "one 4 mm
+channel" and "each 4 mm turn").
+
+**Fuzz probe.** The reviewer's scratch probe (about 284k near-limit specs over `TooManyChannels`,
+`PlateTooNarrow`, the floor rule, `ChannelTooShort` and `TurnTooClose`, both patterns), relinked
+against `accb9a8` (scratchpad, not committed): `checked 284124, fails 0`, longest digit run 9, and
+no message with a run of more than 10 figures (128 on `affcdbe`, all floor-at-zero).
+
+**Commands and the output relied on.**
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: no warning under `-Wall -Wextra -Werror` (no new file,
+  so CMake did not re-run). `ctest ... -R 'cold_plate_generator'`: 1 of 1 passed.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native` on `accb9a8`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  57.13 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-035357.log`, with `plate::cold_plate_generator ... Passed 0.91 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` on `accb9a8`:
+  `wincross compile check PASSED` (log `wincross-20261124-035459.log`).
+
+**Per-environment pins (E18 [F] ruling 8), for the Windows session to confirm.** Unchanged: the
+port bands and the mesh are not touched this round, so the default parallel mesh
+`0x9185c86dbbd8a497`, the default serpentine mesh `0x9a7c695c91249a5b` and
+`writeColdPlateSpec(default serpentine).dump()` `0x6c80a094b4855557` hold. The new message texts
+come from `std::to_chars` and `std::from_chars`, exact on every conforming library; the Windows run
+of the battery confirms them.
+
+Rules kept: fixed evaluation order, no clock, no randomness, no `long double`; public names and
+signatures unchanged (`MmPast`, `mmPast` and `mmUpTo` are file-local; the header gains two comment
+sentences only); nothing outside the step's change-table files and this status file changed; no
+result, golden, fixture or dump changed. Not run: the web gate (nothing under `src/`,
+`validation/`, `scripts/` or the package files changed). Not verified here: the pins and the
+battery on the owner's Windows build. Still left as recorded: an absurd length prints as a long
+integer (a 1e300 m height as 304 digits).
 
 The last commit on the branch is this docs-only evidence commit.
