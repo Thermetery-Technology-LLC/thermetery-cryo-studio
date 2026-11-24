@@ -124,6 +124,7 @@ add_executable(cryostudio
 # E13/P2 (WP-A0): lane files, EXISTS-guarded so each lane drops files without editing this list
 # (the libs/app skeleton idiom). loop_panel_model is ImGui-free (its own ctest below).
 foreach(_p2 ui/platelab/loop_panel_model.cpp ui/platelab/loop_panel.cpp
+            ui/platelab/coolant_fluid_editor_model.cpp
             ui/platelab/pick3d_model.cpp ui/platelab/region_editor_model.cpp)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_p2}")
     target_sources(cryostudio PRIVATE "${_p2}")
@@ -520,6 +521,25 @@ if(CRYO_BUILD_TESTS)
     cryo_fp_strict(cryostudio_loop_panel_model_test)
     add_test(NAME "cryostudio::loop_panel_model" COMMAND cryostudio_loop_panel_model_test)
     set_tests_properties("cryostudio::loop_panel_model" PROPERTIES LABELS "cpu;app")
+  endif()
+
+  # E18 2F.4 (spec 2F, acceptance test 7): the custom-fluid editor's pure model (draft, verdict,
+  # ceiling, commit). CoolProp-free: cryo_coolant's buildCustomCoolantTable/customCoolantCeiling
+  # and cryo_core's private coolant_fluid_json.hpp (header-only). EXISTS-guarded (WP-A0 slot).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/coolant_fluid_editor_model_test.cpp")
+    add_executable(cryostudio_coolant_fluid_editor_model_test
+      tests/coolant_fluid_editor_model_test.cpp
+      ui/platelab/coolant_fluid_editor_model.cpp)
+    target_include_directories(cryostudio_coolant_fluid_editor_model_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/core/src")
+    target_link_libraries(cryostudio_coolant_fluid_editor_model_test PRIVATE cryo_app cryo_coolant)
+    target_compile_definitions(cryostudio_coolant_fluid_editor_model_test PRIVATE
+      "CRYO_COOLANT_CUSTOM_CONST_FIXTURE=\"${CMAKE_SOURCE_DIR}/tests/fixtures/coolant-custom-const.fluid.json\"")
+    cryo_target_warnings(cryostudio_coolant_fluid_editor_model_test)
+    cryo_fp_strict(cryostudio_coolant_fluid_editor_model_test)
+    add_test(NAME "cryostudio::coolant_fluid_editor_model"
+             COMMAND cryostudio_coolant_fluid_editor_model_test)
+    set_tests_properties("cryostudio::coolant_fluid_editor_model" PROPERTIES LABELS "cpu;app")
   endif()
 
   add_executable(cryostudio_results_panel_model_test

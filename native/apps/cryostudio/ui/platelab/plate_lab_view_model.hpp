@@ -19,6 +19,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/loadmap.hpp"
 #include "cryo/plate_loop.hpp"                // E18 2F.3: cryo::SinkSpec (the chiller sink stash)
+#include "ui/platelab/coolant_fluid_editor_model.hpp"  // E18 2F.4: CustomFluidDraft
 #include "ui/platelab/loop_panel_model.hpp"   // E18 2F.3: LoopCardMessage
 #include "ui/platelab/plate_panel_model.hpp"
 #include "ui/platelab/port_placement_model.hpp"  // E18 2B.5: PortCheckCache
@@ -142,6 +143,11 @@ struct PlateLabUiState {
   /// E18 2F.3: the Loop card's last refusal or disable notice (loop_panel_model's
   /// recordLoopCommit / visibleLoopCardMessage), shown only while its plateInputRevision stands.
   std::optional<LoopCardMessage> loopCardMessage;
+  /// E18 2F.4 (spec 2F, "Custom editor and property preview"): the Loop card's custom-fluid
+  /// editor draft. Present IFF the editor is open; default nullopt (closed). Non-persisted UI
+  /// state: plate.loop.fluid is written only by commitCustomFluid, once the draft is complete
+  /// and its verdict passes. 2F.5 resets it on every document replace (afterDocumentReplaced).
+  std::optional<CustomFluidDraft> customFluidDraft;
   PlateLabAdapterState adapter;
 };
 
