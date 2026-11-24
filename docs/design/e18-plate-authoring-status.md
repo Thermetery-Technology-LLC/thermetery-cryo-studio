@@ -69,7 +69,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
 | 2E.7 | ε · Headless sweep and docs | [O] | MERGED (PR #129) | 2026-11-24 (Linux, `42c4701`): `--sweep FIELD,FROM,TO,N`, `--sweep-node`, `--dump-sweep-csv` (`sweep_cli.{hpp,cpp}`, strict parsing in `cli_options`, `HeadlessCommand::Sweep` before PlateE2e and Cycle) drive the window's `WindowAsyncController` sweep against a live `SolverThread` and write one SI `run_records` CSV through `runRecordsCsv`. Tests 8 and 9 pass in `cryostudio::sweep_plate_e0` and `cryostudio::sweep_cycle_demo1` (`sweep_e2e.cmake`): CSV byte-identical across two runs and 1 / 4 threads, every row equal at `%.17g` and by input hash to a plain run of the hand-edited design, failure, refusal and option arms, no sidecar; 6 negative controls fail them. Native battery 262/262 and wincross PASSED on `42c4701`. See the evidence log. |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | MERGED (PR #130) | 2026-11-24 (Linux, `e350ca1`): pure `secondaryLoopIssues(ui, SecondaryLoopContext)` in `plate_loop_config` returns section-tagged issues (Chiller, Pump, Lines) in the gate's order with every existing string byte for byte, plus the parser's line invariants; `AppState::secondaryLoopIssues()` builds the fromCycle context and `loopRunBlocker` returns the first issue; `kCoolantFreezeMarginK` in `coolant_table.hpp`, read by `secondary_loop.cpp`, message unchanged. Test 1 passes in `app::app_state` (16 rows on a meshed uniform-h plate, each invariant row dropped by save and reload, every other row's `lines` kept) and `app::secondary_loop_config` (pure rows per section); a negative control fails both. Test 10 regex 20/20; the six loop fixtures and the curve heat arm re-dump to the SHAs 2D.6 recorded, 1 = 4 threads. Native battery 260/260; wincross PASSED. `app_state.hpp` row in E18-F1. Review fix (`c50a046`): non-finite pump and sink numbers are Pump and Chiller issues after the gate's checks, with pure and save-and-reload rows; SHAs re-dumped equal; native 260/260, wincross PASSED on `c50a046`. See the evidence log. |
-| 2F.2 | ζ · Panel model | [O] | IN REVIEW | 2026-11-24 (Linux, `359a6ac`): `loop_panel_model` gains the pure `enableChillerLoop`/`disableChillerLoop` transitions (caller-owned sink stash), `loopCoolantOptions()` with an explicit spec on every row, `loopCoolantLabel` (legacy inlet name), the four section views, the Apply button view, every string, and setters that are user mutators (one mark, one write, one revision; a value the reload would drop is refused). Tests 2, 5, 6 and the setters' one-undo-step rule pass in `cryostudio::loop_panel_model`; test 3 toggle cases in `app::app_state`. Native 263/263; wincross PASSED. No [F] header changed. See the evidence log. |
+| 2F.2 | ζ · Panel model | [O] | IN REVIEW | 2026-11-24 (Linux, `359a6ac`, review fixes `c273c4a`): `loop_panel_model` gains the pure `enableChillerLoop`/`disableChillerLoop` transitions (caller-owned sink stash), `loopCoolantOptions()` with an explicit spec on every row, `loopCoolantLabel` (legacy inlet name), the four section views, the Apply button view, every string, and setters that are user mutators (one mark, one write, one revision; a value the reload would drop is refused). Tests 2, 5, 6 and the setters' one-undo-step rule pass in `cryostudio::loop_panel_model`; test 3 toggle cases in `app::app_state`. Native 263/263; wincross PASSED. No [F] header changed. See the evidence log. |
 | 2F.3 | ζ · Authoring renderer | [O] | NOT STARTED | — |
 | 2F.4 | ζ · Custom-fluid editor | [O] | NOT STARTED | — |
 | 2F.5 | ζ · Property preview | [O] | NOT STARTED | — |
@@ -5811,7 +5811,14 @@ Review fixes (should_fix and notes of the first review). The Pump view gains `sh
 (`curve || heatToFluid set`), so a fixed-flow pump that kept heatToFluid (switched from a curve,
 or loaded) still shows the control while its Run-blocking Pump issue stands; the other kind's
 numbers stay kept. `setLoopCoolantMassFraction` now does nothing for a pure INCOMP fluid (no
-fraction). New test `heatToFluidStaysReachable` covers both. Gates re-run on the fix commit; see
-the status row.
+fraction). New test `heatToFluidStaysReachable` covers both. Gates re-run on the fix commit `c273c4a`:
+
+```
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native
+  100% tests passed, 0 tests failed out of 263
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-112203.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4
+  wincross compile check PASSED
+```
 
 Not verified: nothing is drawn (the renderer is 2F.3), so no string has been seen in a window.
