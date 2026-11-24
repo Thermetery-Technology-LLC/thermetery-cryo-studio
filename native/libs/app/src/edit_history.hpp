@@ -9,9 +9,16 @@
 //   ambient  the bench-room air state
 //   plate    the authored plate fields, copied ONLY through copyPlateAuthoring (app_state.cpp,
 //            via capturePlateAuthoring): the single plate registry, imported geometry shared
+//   doc      (1B.2) the doc companion: copies of the backing document's "nodes", "edges" and
+//            "workshop" subtrees. It is the byte backing of the graph and workshop sections,
+//            not a new section: it never makes a step and never enters documentKey(). It is
+//            copied only when AppState's docGeneration_ moved (serializeDesign, loadDesign), so
+//            idle frames copy nothing, and restore writes it back, so a node an undo re-adds
+//            returns at its old index with the keys the app does not model.
 //
 // Steps 1B.2 (the doc companion) and 1B.3 (workshop) each add one member to DocumentSnapshot
-// and one compare/restore arm in AppState; the history bookkeeping here does not change.
+// and one compare/restore arm in AppState; the history bookkeeping here does not change beyond
+// counting each new slice's fixed byte estimate in the non-geometry budget.
 //
 // Selection, cameras, collisions, results, revisions and nodeCounter_ never enter a snapshot.
 // No clock and no randomness: every bound is a count or a byte estimate fixed at capture.
@@ -28,6 +35,8 @@
 #include <optional>
 #include <string>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "cryo/app/app_state.hpp"
 
@@ -57,10 +66,21 @@ struct PlateSlice {
   std::size_t bytes{0};  ///< byte estimate WITHOUT geometry (geometry has its own budget)
 };
 
+/// Doc companion (1B.2): the backing document's top-level "nodes", "edges" and "workshop"
+/// subtrees as they stood at the last docGeneration_ the state saw. nullopt = key absent (a
+/// restore then erases the key, so a file that never had a workshop section gets none back).
+struct DocSlice {
+  std::optional<nlohmann::ordered_json> nodes;
+  std::optional<nlohmann::ordered_json> edges;
+  std::optional<nlohmann::ordered_json> workshop;
+  std::size_t bytes{0};  ///< byte estimate, fixed at capture
+};
+
 struct DocumentSnapshot {
   std::shared_ptr<const GraphSlice> graph;
   std::shared_ptr<const AmbientSlice> ambient;
   std::shared_ptr<const PlateSlice> plate;
+  std::shared_ptr<const DocSlice> doc;  ///< 1B.2: the byte backing of graph (and workshop)
 };
 
 /// One state of the document in the history. `label` and `view` describe the edit that
@@ -83,6 +103,9 @@ struct DocumentHistory {
   /// The input revisions `current` was captured or refreshed at (the cheap idle-frame check).
   uint64_t currentCycleRevision{0};
   uint64_t currentPlateRevision{0};
+  /// AppState::docGeneration_ as of `current`'s doc companion (1B.2): equal means the backing
+  /// document has not been patched or replaced since, so nothing is copied or compared.
+  uint64_t currentDocGeneration{0};
 
   /// The open transaction: the state at begin, its revisions, and the first mark.
   bool pending{false};
@@ -130,5 +153,15 @@ bool sameGraphShape(const GraphSlice& slice, const std::vector<PartNode>& nodes,
 bool sameAmbientValue(const AmbientSlice& slice, double T, double relHumidity);
 /// Non-geometry byte estimate of an authored plate slice.
 std::size_t estimatePlateBytes(const PlateLabState& authoring);
+
+/// Copy the doc companion out of a backing document (1B.2), with its byte estimate.
+std::shared_ptr<const DocSlice> captureDocSlice(const nlohmann::ordered_json& document);
+/// True when the document's three subtrees equal the slice token for token: same keys in the
+/// same order, same JSON types (an integer never equals a double) and bitwise-equal doubles, so
+/// a reused slice writes back the exact bytes it was taken from.
+bool sameDocSlice(const DocSlice& slice, const nlohmann::ordered_json& document);
+/// Write the slice back into the backing document: each present subtree replaces the key's
+/// value (an existing key keeps its position), each absent one erases the key.
+void writeBackDocSlice(const DocSlice& slice, nlohmann::ordered_json& document);
 
 }  // namespace cryo::app

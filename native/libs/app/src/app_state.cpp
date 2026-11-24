@@ -985,15 +985,32 @@ bool plateUnchangedCheap(const PlateSlice& slice, const AppState& st, uint64_t p
   return st.plateInputRevision == plateRevision && samePlateMetadata(slice.authoring, st.plate);
 }
 
+// The doc companion (E17 1B.2) for the state that becomes `current`: nothing is read while the
+// backing document has not moved since the present companion was taken (every idle frame);
+// once it has, the subtrees are compared token for token and copied only when they differ, so
+// a save that changed nothing in them keeps the pointer.
+void refreshDocSlice(DocumentHistory& h, std::shared_ptr<const DocSlice>& slot,
+                     const ojson& document, uint64_t docGeneration) {
+  if (slot && h.currentDocGeneration == docGeneration) return;
+  if (!slot || !sameDocSlice(*slot, document)) {
+    ++h.stats.captures;
+    slot = captureDocSlice(document);
+  }
+  h.currentDocGeneration = docGeneration;
+}
+
 // Bring the present state up to date in place: a slice whose cheap check fails is compared by
-// value (graph, ambient) or recaptured (plate, the rememberCurrentPlate rule). Keeps the label,
-// the view and the serial: a refresh never makes a step.
-void refreshCurrent(DocumentHistory& h, const AppState& st) {
+// value (graph, ambient) or recaptured (plate, the rememberCurrentPlate rule); the doc companion
+// follows the backing document's generation. Keeps the label, the view and the serial: a
+// refresh never makes a step.
+void refreshCurrent(DocumentHistory& h, const AppState& st, const ojson& document,
+                    uint64_t docGeneration) {
   if (!h.current) {
     HistoryEntry e;
     e.snapshot.graph = captureGraph(h, st.nodes, st.edges, buildGraphKey(h, st.nodes, st.edges));
     e.snapshot.ambient = captureAmbientSlice(h, st.ambient);
     e.snapshot.plate = capturePlateSlice(h, st.plate);
+    refreshDocSlice(h, e.snapshot.doc, document, docGeneration);
     e.view = st.view;
     e.serial = h.serial;
     h.current = std::move(e);
@@ -1007,6 +1024,7 @@ void refreshCurrent(DocumentHistory& h, const AppState& st) {
       s.ambient = captureAmbientSlice(h, st.ambient);
     if (!plateUnchangedCheap(*s.plate, st, h.currentPlateRevision))
       s.plate = capturePlateSlice(h, st.plate);
+    refreshDocSlice(h, s.doc, document, docGeneration);
   }
   h.currentCycleRevision = st.cycleInputRevision;
   h.currentPlateRevision = st.plateInputRevision;
@@ -2058,7 +2076,7 @@ bool pendingMayPush(const DocumentHistory& h, const AppState& st) {
 void AppState::beginDocumentEdit() {
   DocumentHistory& h = *history_;
   if (h.pending) return;
-  refreshCurrent(h, *this);
+  refreshCurrent(h, *this, doc_->document(), docGeneration_);
   h.pending = true;
   h.before = *h.current;  // shared slices: no copy of document data
   h.pendingCycleRevision = h.currentCycleRevision;
@@ -2104,6 +2122,10 @@ bool AppState::commitDocumentEdit() {
   }
   h.currentCycleRevision = cycleInputRevision;
   h.currentPlateRevision = plateInputRevision;
+
+  // The doc companion never decides a step: it follows the backing document (a save inside
+  // the transaction moved it), and `before` keeps the companion the transaction began with.
+  refreshDocSlice(h, after.doc, doc_->document(), docGeneration_);
 
   // A step needs a mark and a value change, or an authored plate change (the Plate Lab rule,
   // whose panels do not mark). Anything else is a derived or unmarked write: absorb it into
@@ -2167,7 +2189,9 @@ RestoreReport AppState::restoreFromHistory(bool redo) {
   std::vector<HistoryEntry>& source = redo ? h.redo : h.undo;
   std::vector<HistoryEntry>& sink = redo ? h.undo : h.redo;
   if (source.empty()) return report;
-  refreshCurrent(h, *this);  // derived writes since the last commit join the state we leave
+  // Derived writes since the last commit join the state we leave, and so does a save since
+  // then: the companion we leave holds the bytes that save wrote.
+  refreshCurrent(h, *this, doc_->document(), docGeneration_);
 
   HistoryEntry leaving = std::move(*h.current);
   leaving.serial = h.serial;
@@ -2205,6 +2229,14 @@ RestoreReport AppState::restoreFromHistory(bool redo) {
     ambient.T = to.ambient->T;
     ambient.relHumidity = to.ambient->relHumidity;
   }
+  // Doc companion (1B.2): put the target's backing subtrees back, so the next serializeDesign
+  // patches the document the target state was saved from. A node this undo re-adds keeps its
+  // old index and its unknown keys; the restored workshop subtree passes patchWorkshop's
+  // sanitize-compare guard untouched when the workshop state matches it.
+  if (to.doc && from.doc != to.doc) {
+    writeBackDocSlice(*to.doc, doc_->mutableDocument());
+    ++docGeneration_;
+  }
   // Staleness, once, as a direct edit of the same slice does today. 1B.1 is conservative: any
   // graph change by value, positions included, counts as physics (1B.4 replaces this with the
   // physics key against the layout key, so a layout-only undo leaves results alone).
@@ -2232,6 +2264,7 @@ RestoreReport AppState::restoreFromHistory(bool redo) {
   h.current = std::move(target);
   h.currentCycleRevision = cycleInputRevision;
   h.currentPlateRevision = plateInputRevision;
+  h.currentDocGeneration = docGeneration_;  // doc_ now holds the target's companion
   if (plateChanged) {
     // applyLoadSources rewrote the linked cold plate's Q: keep the present state exact.
     std::string key = buildGraphKey(h, nodes, edges);
@@ -3339,6 +3372,7 @@ AppState::ApplyResult AppState::applySecondaryLoopToEvaporator() {
 // byte-preserved; an unedited store reproduces the opened file's save() text byte-for-byte
 // (the round-trip gate).
 std::string AppState::serializeDesign() const {
+  ++docGeneration_;  // E17 1B.2: doc_ is patched below; the history recopies its subtrees lazily
   graph_io::patchGraph(*doc_, nodes, edges);
   graph_io::patchAmbient(*doc_, ambient.T, ambient.relHumidity);
 
@@ -3645,6 +3679,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
 
   // Adopt the opened document as the backing document.
   doc_ = std::move(df);
+  ++docGeneration_;  // E17 1B.2 (the history was cleared above; this keeps the rule exact)
   markDocumentSaved();  // the baseline is taken after the adoption rules above (spec 1A)
   return {true, {}};
 }
@@ -3725,6 +3760,7 @@ void AppState::newDesign(PlateCreationPolicy creationPolicy) {
   copyPlateAuthoring(plate, fresh.plate);
   plate.bodies.clear();
   doc_ = std::move(fresh.doc_);
+  ++docGeneration_;  // E17 1B.2
   resetForDocumentReplace();
   nodeCounter_ = 1;  // loadDesign only ever raises it; a new design starts over
   markDocumentSaved();

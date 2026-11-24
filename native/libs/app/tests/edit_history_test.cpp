@@ -6,8 +6,11 @@
 // check needs 1B.3's workshop slice), 4 (coalescing and derived writes add no steps) and 8
 // (bounds and serial, without the demo-replace part, which belongs to 1B.5). Plus the Recording
 // promises the acceptance tests do not spell out, restore staleness and the plate wrappers.
+// Step 1B.2 (the doc companion) adds 1 (delete, save, undo restores the file bytes, with an
+// unknown-key node) and 2 (undo to the save point reads clean), and the companion's own rules.
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -18,7 +21,9 @@
 
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/project_file_io.hpp"
 #include "cryo/app/workshop_state.hpp"
+#include "edit_history.hpp"
 #include "golden.hpp"
 #include "graph_io.hpp"
 
@@ -467,6 +472,224 @@ void testPlateWrappersAndApply() {
         "apply: a refused apply pushes nothing");
 }
 
+// ---------------------------------------------------------------------------------------------
+// Step 1B.2: the doc companion. Fixture with an unknown key on the 2nd node (spec test 1).
+// ---------------------------------------------------------------------------------------------
+using ojson = nlohmann::ordered_json;
+
+std::string fixtureWithVendorNote() {
+  ojson doc = ojson::parse(fixtureText());
+  bool tagged = false;
+  for (ojson& n : doc["nodes"]) {
+    if (n.value("id", std::string{}) == "demo1-cond") {
+      n["vendorNote"] = "keep";
+      tagged = true;
+    }
+  }
+  if (!tagged) fail("fixture has demo1-cond", kFixture);
+  return doc.dump(2);
+}
+
+void loadVendorFixture(AppState& s) {
+  const auto r = s.loadDesign(fixtureWithVendorNote());
+  if (!r.ok) fail("vendor fixture loads", r.error);
+}
+
+std::string readFileBytes(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in.good()) fail("saved file readable", path.string());
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+// demo1-cond is node `index` of the serialized design and still carries vendorNote "keep".
+bool condAtWithNote(const std::string& bytes, std::size_t index) {
+  const ojson doc = ojson::parse(bytes);
+  const ojson& ns = doc["nodes"];
+  return ns.is_array() && ns.size() > index && ns[index].value("id", std::string{}) == "demo1-cond" &&
+         ns[index].value("vendorNote", std::string{}) == "keep";
+}
+
+// The settle helper the spec runs before S0 is 1B.3's (with the workshop slice and the settle on
+// restore). Without it the fixture is taken as loaded: deleteNode leaves the Workshop state alone,
+// so the workshop subtree is the companion's to restore and nothing here regenerates routes.
+// ---------------------------------------------------------------------------------------------
+// Acceptance test 1: delete, save, undo restores the file bytes.
+// ---------------------------------------------------------------------------------------------
+void testDeleteSaveUndoBytes() {
+  AppState s;
+  loadVendorFixture(s);
+  const std::string s0 = s.serializeDesign();
+  check(condAtWithNote(s0, 1), "test 1: S0 has demo1-cond 2nd with vendorNote");
+
+  s.beginDocumentEdit();
+  s.deleteNode("demo1-cond");
+  check(s.commitDocumentEdit(), "test 1: the delete commits a step");
+  const std::string s1 = s.serializeDesign();  // the save between the edit and the undo
+  check(s1 != s0 && s1.find("vendorNote") == std::string::npos,
+        "test 1: S1 has no demo1-cond and no vendorNote (patchGraph erased the node)");
+
+  const RestoreReport u = s.undoEdit();
+  check(u.label == "Delete condenser", "test 1: undo acts on the delete");
+  const std::string afterUndo = s.serializeDesign();
+  check(afterUndo == s0, "test 1: after undo serializeDesign() equals S0 byte for byte");
+  check(condAtWithNote(afterUndo, 1),
+        "test 1: demo1-cond is the 2nd node again and vendorNote is present");
+
+  s.redoEdit();
+  check(s.serializeDesign() == s1, "test 1: after redo serializeDesign() equals S1 byte for byte");
+  s.undoEdit();
+  check(s.serializeDesign() == s0, "test 1: a second undo after the redo equals S0 again");
+
+  // Without a save in between, the backing document never lost the node: still S0.
+  AppState plain;
+  loadVendorFixture(plain);
+  const std::string p0 = plain.serializeDesign();
+  plain.beginDocumentEdit();
+  plain.deleteNode("demo1-cond");
+  check(plain.commitDocumentEdit(), "test 1: delete without a save commits");
+  plain.undoEdit();
+  check(plain.serializeDesign() == p0, "test 1: undo with no save in between equals S0");
+
+  // Two steps with a save after each: undo both reaches S0 through the first step's companion.
+  AppState two;
+  loadVendorFixture(two);
+  const std::string t0 = two.serializeDesign();
+  two.beginDocumentEdit();
+  two.deleteNode("demo1-cond");
+  check(two.commitDocumentEdit(), "test 1: first step (delete) commits");
+  const std::string t1 = two.serializeDesign();
+  two.beginDocumentEdit();
+  two.moveNode("demo1-txv", Vec2{-40.0, 12.5});
+  check(two.commitDocumentEdit(), "test 1: second step (move) commits");
+  const std::string t2 = two.serializeDesign();
+  two.undoEdit();
+  check(two.serializeDesign() == t1, "test 1: undo of the move equals the first save");
+  two.undoEdit();
+  check(two.serializeDesign() == t0, "test 1: undo of both equals S0");
+  two.redoEdit();
+  two.redoEdit();
+  check(two.serializeDesign() == t2, "test 1: redo of both equals the second save");
+
+  // A save inside the step's own transaction: `before` keeps the companion it began with.
+  AppState inner;
+  loadVendorFixture(inner);
+  const std::string i0 = inner.serializeDesign();
+  inner.beginDocumentEdit();
+  inner.deleteNode("demo1-cond");
+  const std::string i1 = inner.serializeDesign();
+  check(inner.commitDocumentEdit(), "test 1: delete and save in one transaction commit");
+  inner.undoEdit();
+  check(inner.serializeDesign() == i0, "test 1: undo of a delete saved in its own frame equals S0");
+  inner.redoEdit();
+  check(inner.serializeDesign() == i1, "test 1: redo equals the in-frame save");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Acceptance test 2: undo to the save point reads clean. The save goes through 1A's save path
+// as the shell's saveWindowDesign runs it (saveDesignFileAtomic, then markDocumentSaved);
+// afterDocumentSaved is the shell's hook list and 1B registers nothing there.
+// ---------------------------------------------------------------------------------------------
+bool saveThrough1A(AppState& s, const std::filesystem::path& path) {
+  std::string error;
+  if (!saveDesignFileAtomic(s, path.string(), error)) {
+    fail("test 2: save path writes the design", error);
+    return false;
+  }
+  s.markDocumentSaved();
+  return true;
+}
+
+void testUndoToSavePointClean() {
+  // ctest runs each test in its own build directory, so the file stays inside this worktree.
+  const std::filesystem::path path =
+      std::filesystem::current_path() / "edit_history_save_point.design.json";
+  AppState s;
+  loadVendorFixture(s);
+  saveThrough1A(s, path);
+  const std::string saved = readFileBytes(path);
+  check(!s.documentDirty(), "test 2: the design reads clean after the save");
+
+  s.beginDocumentEdit();
+  s.deleteNode("demo1-cond");
+  check(s.commitDocumentEdit(), "test 2: the delete commits");
+  check(s.documentDirty(), "test 2: dirty after the delete");
+  s.undoEdit();
+  check(!s.documentDirty(), "test 2: clean after undo to the save point");
+  check(s.serializeDesign() == saved, "test 2: serializeDesign() equals the saved bytes after undo");
+  s.redoEdit();
+  check(s.documentDirty(), "test 2: dirty again after redo");
+
+  // Save the deleted state, undo, save (the manual script's step 8): the history follows the
+  // saved bytes both ways and never moves the save point itself.
+  saveThrough1A(s, path);
+  const std::string savedDeleted = readFileBytes(path);
+  check(!s.documentDirty(), "test 2: clean after saving the deleted state");
+  s.undoEdit();
+  check(s.documentDirty(), "test 2: undo past the new save point reads dirty");
+  check(s.serializeDesign() == saved, "test 2: ... and serializes to the first save's bytes");
+  s.redoEdit();
+  check(!s.documentDirty() && s.serializeDesign() == savedDeleted,
+        "test 2: redo back to the second save point reads clean with its bytes");
+
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The doc companion's own rules: copied only when the backing document moved, token-exact, and
+// counted in the non-geometry budget.
+// ---------------------------------------------------------------------------------------------
+void testDocCompanionRules() {
+  AppState s;
+  loadVendorFixture(s);
+  s.beginDocumentEdit();
+  check(!s.commitDocumentEdit(), "doc: the first frame pushes nothing");
+
+  // A save that changed nothing in the subtrees is compared, not copied; idle frames after it
+  // read nothing.
+  const EditHistoryStats c0 = s.editHistoryStats();
+  (void)s.serializeDesign();
+  (void)s.serializeDesign();
+  for (int frame = 0; frame < 50; ++frame) {
+    s.beginDocumentEdit();
+    check(!s.commitDocumentEdit(), "doc: a frame after a save pushes nothing");
+  }
+  const EditHistoryStats c1 = s.editHistoryStats();
+  check(c1.captures == c0.captures && c1.keyBuilds == c0.keyBuilds,
+        "doc: a save that changed no subtree copies nothing (the companion keeps its pointer)");
+
+  // A save never makes a step, and the companion never feeds dirty.
+  check(!s.canUndo() && !s.documentDirty(), "doc: saves alone make no step and read clean");
+
+  // The companion's bytes count in the 16 MiB budget for the non-geometry slices.
+  s.beginDocumentEdit();
+  s.deleteNode("demo1-cond");
+  check(s.commitDocumentEdit(), "doc: delete commits");
+  const ojson loaded = ojson::parse(fixtureWithVendorNote());
+  const std::size_t compact =
+      loaded["nodes"].dump().size() + loaded["edges"].dump().size() + loaded["workshop"].dump().size();
+  check(s.editHistoryStats().otherBytes > compact,
+        "doc: the undo state's companion estimate counts in otherBytes");
+
+  // Helpers: token-exact compare, write-back keeps a key's place, absent keys are erased.
+  const ojson a = ojson::parse(R"({"version":5,"nodes":[{"id":"n","x":1}],"edges":[],"tail":true})");
+  const ojson b = ojson::parse(R"({"version":5,"nodes":[{"id":"n","x":1.0}],"edges":[],"tail":true})");
+  const auto slice = captureDocSlice(a);
+  check(sameDocSlice(*slice, a) && !sameDocSlice(*slice, b),
+        "doc: the compare is token-exact (1 differs from 1.0, unlike nlohmann's ==)");
+  check(!slice->workshop.has_value(), "doc: an absent workshop key is recorded as absent");
+  ojson target = ojson::parse(
+      R"({"version":5,"nodes":[],"edges":[{"id":"e"}],"tail":true,"workshop":{"routes":{}}})");
+  writeBackDocSlice(*slice, target);
+  check(target.dump() == R"({"version":5,"nodes":[{"id":"n","x":1}],"edges":[],"tail":true})",
+        "doc: write-back restores the subtrees in place and erases the absent workshop key");
+  const ojson neg0 = ojson::parse(R"({"nodes":[-0.0],"edges":[]})");
+  const ojson pos0 = ojson::parse(R"({"nodes":[0.0],"edges":[]})");
+  check(!sameDocSlice(*captureDocSlice(neg0), pos0), "doc: -0.0 and 0.0 differ, as their dumps do");
+}
+
 void run() {
   testHeadlessRecordsNothing();
   testRewireOccupiedPort();
@@ -477,6 +700,9 @@ void run() {
   testRestoreStaleness();
   testDirtyIsValueBased();
   testPlateWrappersAndApply();
+  testDeleteSaveUndoBytes();
+  testUndoToSavePointClean();
+  testDocCompanionRules();
 }
 
 }  // namespace

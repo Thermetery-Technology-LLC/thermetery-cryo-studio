@@ -27,6 +27,67 @@ void forEachState(const DocumentHistory& h, Visit&& visit) {
   for (const HistoryEntry& e : h.redo) visit(e.snapshot);
 }
 
+using ojson = nlohmann::ordered_json;
+
+// The doc companion's subtrees, by top-level key.
+constexpr const char* kDocKeys[] = {"nodes", "edges", "workshop"};
+
+const std::optional<ojson>& docPart(const DocSlice& s, std::size_t i) {
+  return i == 0 ? s.nodes : (i == 1 ? s.edges : s.workshop);
+}
+std::optional<ojson>& docPart(DocSlice& s, std::size_t i) {
+  return i == 0 ? s.nodes : (i == 1 ? s.edges : s.workshop);
+}
+
+// Byte estimate of one JSON value: the value cells, string payloads and object keys.
+std::size_t jsonBytes(const ojson& v) {
+  std::size_t bytes = sizeof(ojson);
+  if (v.is_string()) {
+    bytes += sizeof(std::string) + v.get_ref<const std::string&>().size();
+  } else if (v.is_object()) {
+    for (auto it = v.begin(); it != v.end(); ++it) bytes += stringBytes(it.key()) + jsonBytes(it.value());
+  } else if (v.is_array()) {
+    for (const ojson& e : v) bytes += jsonBytes(e);
+  } else if (v.is_binary()) {
+    bytes += v.get_binary().size();
+  }
+  return bytes;
+}
+
+// Token-exact equality: nlohmann's operator== is numeric-aware (1 == 1.0), which would let a
+// reused slice write back a different token than the document holds.
+bool sameJsonExact(const ojson& a, const ojson& b) {
+  if (a.type() != b.type()) return false;
+  switch (a.type()) {
+    case ojson::value_t::object: {
+      if (a.size() != b.size()) return false;
+      auto ia = a.begin();
+      auto ib = b.begin();
+      for (; ia != a.end(); ++ia, ++ib) {
+        if (ia.key() != ib.key() || !sameJsonExact(ia.value(), ib.value())) return false;
+      }
+      return true;
+    }
+    case ojson::value_t::array: {
+      if (a.size() != b.size()) return false;
+      for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!sameJsonExact(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    case ojson::value_t::number_float: {
+      const double x = a.get<double>();
+      const double y = b.get<double>();
+      return std::memcmp(&x, &y, sizeof(double)) == 0;
+    }
+    case ojson::value_t::null:
+    case ojson::value_t::discarded:
+      return true;
+    default:  // string, boolean, integer, unsigned, binary: same type, so == is exact
+      return a == b;
+  }
+}
+
 }  // namespace
 
 std::shared_ptr<const GraphSlice> captureGraphSlice(const std::vector<PartNode>& nodes,
@@ -89,10 +150,45 @@ std::size_t estimatePlateBytes(const PlateLabState& p) {
   return bytes;
 }
 
+std::shared_ptr<const DocSlice> captureDocSlice(const ojson& document) {
+  auto slice = std::make_shared<DocSlice>();
+  std::size_t bytes = sizeof(DocSlice);
+  for (std::size_t i = 0; i < 3; ++i) {
+    auto it = document.find(kDocKeys[i]);
+    if (it == document.end()) continue;
+    docPart(*slice, i) = *it;
+    bytes += jsonBytes(*it);
+  }
+  slice->bytes = bytes;
+  return slice;
+}
+
+bool sameDocSlice(const DocSlice& slice, const ojson& document) {
+  for (std::size_t i = 0; i < 3; ++i) {
+    const std::optional<ojson>& part = docPart(slice, i);
+    auto it = document.find(kDocKeys[i]);
+    if ((it == document.end()) != !part.has_value()) return false;
+    if (part && !sameJsonExact(*part, *it)) return false;
+  }
+  return true;
+}
+
+void writeBackDocSlice(const DocSlice& slice, ojson& document) {
+  for (std::size_t i = 0; i < 3; ++i) {
+    const std::optional<ojson>& part = docPart(slice, i);
+    if (part) {
+      document[kDocKeys[i]] = *part;  // an existing key keeps its place in the ordered object
+    } else {
+      document.erase(kDocKeys[i]);
+    }
+  }
+}
+
 void DocumentHistory::clear() {
   current.reset();
   currentCycleRevision = 0;
   currentPlateRevision = 0;
+  currentDocGeneration = 0;
   pending = false;
   before = HistoryEntry{};
   markLabel.reset();
@@ -130,6 +226,7 @@ std::size_t DocumentHistory::otherBytes() const {
     if (s.graph && seen.insert(s.graph.get()).second) bytes += s.graph->bytes;
     if (s.ambient && seen.insert(s.ambient.get()).second) bytes += AmbientSlice::bytes;
     if (s.plate && seen.insert(s.plate.get()).second) bytes += s.plate->bytes;
+    if (s.doc && seen.insert(s.doc.get()).second) bytes += s.doc->bytes;  // 1B.2
   });
   return bytes;
 }
