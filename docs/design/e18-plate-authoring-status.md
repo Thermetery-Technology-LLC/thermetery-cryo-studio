@@ -45,12 +45,12 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.3b | β · Adaptive two-cell rule counts cell widths along the probe ([F] ruling 21, amended) | [O] | MERGED (PR #102) | 2026-11-23 (Linux, `a03cc9c`): Adaptive unresolved when `S + \epsilon / h_{min} < 2`, `S = \sum_i \ell_i / h_i`; test 4(c) restored (one UNRESOLVED, `S = 1.6`); Uniform/Adaptive parity for 1.1-cell straddles and one- and two-cell aligned walls moved by whole leaves and off a non-zero origin; e16 pins the four pool presets silent (`S = 1.999999`, `t = 5.999997` mm) and 14900k warning once (`S = 1`); e16 output identical to the PR #102 head apart from thin warnings and time; native gate 249 of 249; wincross PASSED. Review fixes `266dd34`: the mixed-probe test again guards the second-pass LOST path (mutation-checked), the 14900k pin checks its text, aligned-wall Uniform parity at both origins; native gate 249 of 249, wincross PASSED. The 2026-11-21 leaf-count evidence is superseded. See the evidence log. |
 | 2C.4 | β · Headless fixture and e2e | [O] | MERGED (PR #108) | 2026-11-24 (Linux, `c5c9d4e`): `cryostudio::plate_e2e_thin` passes (both runs exit 0; one THIN_FEATURE_LOST at Warning naming the 0.4 mm wall at (10, 13.33, 5) mm, 1 mm voxels and 0.2 mm; no other thin code; 20 x 20 x 9 grid; the two dumps byte-identical); the STL is one watertight 36-triangle shell (every directed edge paired, `V - E + F = 2`, signed volume 1248 mm³); negative controls (0.2 mm voxel, design without the saved `-z` load face) fail it; native battery 250/250; wincross PASSED. See the evidence log. |
 | 2C.5 | β · Battery, timing, docs | [O] | MERGED (PR #114) | 2026-11-24 (Linux aarch64, `f8212a9`; review fixes `847ebe1`, gates re-run 255/255): native battery 255/255 with no test or expected file edited (test 6: `plate::system`, `plate::tec_golden_test`, `coupled::coupled_golden`, `app::voxel_advisor` pass); no test asserts an exact warning list the thin codes break, and without the `compareWarningSets` filter exactly four fail; `cpu-evap.stl` at 1 mm: 62 groups, 3 real features and 59 sub-0.02 mm rim slivers, and both warnings name a sliver; cost crosses spec 2C's 5 percent line in repeated preparations (11.1 to 11.2 percent of the coupled searches, 6.8 to 8.2 percent of a 1 mm solve-for, 81 to 83 percent at 3 mm; Adaptive 0.08 percent), mitigation not built, follow-up step 2C.5b ([F] ruling 28); both warnings also offer Adaptive, which refuses the mesh; driver reads warnings with `string(JSON)` (ruling 25); PLAN-v2 amendment and release note; wincross PASSED. See the evidence log. |
-| 2C.6 | β · Hand-off check with 2D | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2C.6 | β · Hand-off check with 2D | [O] | IN REVIEW | 2026-11-24 (Linux, on `d967c6e`, all of 2C in the tree): the `plate-sp-waterblock` golden input, run before the golden existed, gives `ok=1`, a 60 x 60 x 8 grid and no warning at all, so no `THIN_FEATURE_*` entry belongs in the first golden (`"warnings":[]`). Why: the thinnest feature is a 2 mm wall (floor, cover, end walls; probe `t = 2.00000009` mm, `\epsilon = 2.86 \times 10^{-8}` m), and at `h = 1` mm the rule `t + \epsilon < 2h` keeps no probe (0 groups); controls at 1.5 and 2.1 mm voxels raise `THIN_FEATURE_UNRESOLVED` on that wall, so the check runs on this path. See the evidence log. |
 | 2D.1 | γ · Duct module | [O] | MERGED (PR #112) | 2026-11-24 (Linux, `ad16eb4`): `singlePhase/duct.{hpp,cpp}` with no caller; every spec 2D check value recomputed by hand and reproduced; `plate::duct` passes tests 1 and 2 (Shah-London table within 0.5 %, circle apparent friction within 3 % of Shah 1978, Leveque 1.302 and 1.490, rectangular thermal entry within 10 % of an independent H1 Graetz solve, transition continuous and nondecreasing, circle, square and parallel-plate limits, straight fixture `\alpha = 0.8`, serpentine and branched shapes); 9 mutations each fail it; native battery 256/256 with no golden or pin touched; wincross PASSED. `singlePhaseDuctNu` takes `Dh` as well (spec deviation). Review fixes `9eab9ee` (2026-11-24): `+\infty` at `x_b \leq 0` on every Re branch, ASCII tooltip minus, true fixed-`x^*` transition dip recorded for [F] (ruling 9); native 256/256 and wincross PASSED on `9eab9ee`. See the evidence log. |
 | 2D.2 | γ · Momentum rewrite | [O] | IN REVIEW | 2026-11-24 (Linux, `a4ce1ab`): the single-phase march charges apparent friction from the duct shape, plenum port losses (`K_{in} = 0.5`, `K_{out} = 1.0` at `G_c = \dot{m}/A_c`) and mid-flux acceleration, with `dpFriction`, `dpPorts`, `dpAccel` and a trailing `const DuctShape* duct` (null is `ductShapeFromBins(bins, 0)`, which both orchestrators use until 2D.4); a hand-computed march and the test 3 identities pass in `plate::singlephase_unit` (7 mutations each fail it); native battery 253/256, the 3 failures exactly the single-phase pins 2D.5 and 2D.6 re-record (ruling 26: `plate::singlephase_golden_test` dP 29.1 to 62.6 Pa, `cryostudio::solver_thread` totalDP 29.11 to 62.57 Pa, the curve suction -58351.5 to -69428.3 Pa); wincross PASSED. See the evidence log. |
 | 2D.3 | γ · h field and transition | [O] | IN REVIEW | 2026-11-24 (Linux, `13c3d9d`): `liquidH` calls `singlePhaseDuctNu` over each bin's edges `[j\,\Delta s, (j+1)\,\Delta s]`, and `SinglePhaseFieldPack` gains a trailing `const DuctShape* duct` (null is `ductShapeFromBins(bins, 0)`, as in the march); a hand-computed h profile (Re 1000, 3000, 6000), the fully developed limit, entrance decay, continuity at 2300 and 4000 and bin-count cases pass in `plate::singlephase_unit` (6 mutations each fail it); native battery 249/256, the 7 failures all native single-phase numbers moved by h (ruling 26): the 3 of 2D.2 (now also Tmax, Rjc and hMean), `cryostudio::plate_e2e_coolant_ceiling`, and 3 outside the spec's re-pin rows, for [F]: `plate::source_body`, `props::custom_table` and `cryostudio::plate_e2e_loop_secondary_setpoint`; the curve test's clamp arm now leads with the floor-boundary `PUMP_CURVE_NO_INTERSECTION`; wincross PASSED. See the evidence log. |
 | 2D.4 | γ · Result plumbing | [O] | IN REVIEW | 2026-11-24 (Linux, `256897b`): Uniform passes `ductShapeFromBins(bins, dx)` and Adaptive `ductShapeFromBins(bins, 0)` to the march and the h field; `ChannelResult::dPParts` present only on an unfloored single-phase channel (ruling 30(c)), parts summing to dP; `ResultProvenance::channelsEngineVersion` on Adaptive single-phase results; `E7_SP_ENGINE_VERSION` = `e7-sp-native-1.0.0` (native only); `engineStamp` writes `;channels=` after `;coupled=` and before `;adaptive=`, member-count pin 8 to 9. `cryostudio::export_stamp` (spec test 5) and `cryostudio::plate_cli_json` (presence rules, real solves) pass, and each of 10 mutations fails one or both. Non-single-phase results byte-identical: 868 audited non-single-phase solves across the battery hash-identical before and after, 8 CLI dumps and 12 export files identical. Native battery 249/256, the 7 failures the same tests as 2D.3 (ruling 26, 30(d)), each with its pinned, 2D.3 and current value in the log; on the waterblock the port loss rose 3.74 %, `Nu_{H1}` fell 2.11 % and the Lévêque coefficient 0.48 %, as predicted; wincross PASSED. See the evidence log. |
-| 2D.5 | γ · Self-golden | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2D.5 | γ · Self-golden | [O] | IN REVIEW | 2026-11-24 (Linux aarch64, `4565656`): `plate::singlephase_golden_test` byte-gates `validation/golden/expected/native-sp/plate-sp-waterblock.json` (whole canonical result, 698991 bytes, `e7-sp-native-1.0.0` in its provenance; missing file fails, `--gen` writes missing only and refuses to overwrite) and keeps the web tie-back on mixed exit T (`1.7 \times 10^{-6}` K off), mdot and warning codes; generated by `--gen` in two processes, byte-identical (SHA-256 `4eb8771e…`); deleted, one-byte and refusal controls behave; `cryostudio::solver_thread` re-pinned from it (dP 29.12 to 63.46 Pa, hMean 628.5 to 2277.6, Tmax 367.20 to 325.16 K, Rjc 0.324 to 0.110 K/W); native battery 252/257, the 5 failures exactly the 2D.6 pins (ruling 26, 30(d)); wincross PASSED. Per-environment pin until the Windows build reproduces it ([F] rulings 8, 30). See the evidence log. |
 | 2D.6 | γ · Re-pins and qualification | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2C.5b | β · Thin-measurement cache and carried engine notes ([F] ruling 28) | [O] | MERGED (PR #115) | 2026-11-24 (Linux aarch64, `2bb506f`): `ThinFeatureMeasurementCache` through a trailing `preparePlate` parameter; a 19-probe solve-for and a cycle-coupled search each measure once; warnings byte-identical with and without the cache; check share of the coupled searches on `cpu-evap.stl` 11.4 % to 3.2 %; four of ruling 18's engine items fixed, one kept with its reason. Native 256 of 256 and wincross on the step branch. |
 | 2D.7 | γ · UI, release notes, docs, review | [O] | NOT STARTED | — |
@@ -3341,3 +3341,217 @@ changed). Not verified here: the test on the owner's Windows build, where paths 
 - The web gate was not run: no file under `src/`, `validation/`, `scripts/` or the package files changed.
 
 Not merged: 2D.4 is approved and held on its lane with 2D.2 and 2D.3 ([F] ruling 26). The account's usage limit ended the wave early: 2A.1's last fix was committed and not yet reviewed, 2E.5 had not started, and 2A.2 and 2A.3 wait for 2A.1. They continue in the next wave.
+
+### 2C.6 — 2026-11-24
+
+Branch `agent/e18/2d.5-self-golden` on this Linux aarch64 machine (spec 2C step 6 is run on 2D's
+lane, just before 2D.5 first commits its golden). The tree is the merge `d967c6e`, which holds all
+of spec 2C: 2C.1 to 2C.5 and 2C.5b ([F] rulings 28 and 33). No pull request: the orchestrator
+opens it with 2D.5 after review. This step changes no file of its own; its evidence is this entry
+and its status row, committed with 2D.5's evidence.
+
+**The run, before the golden existed.** The golden's input is `plate-sp-waterblock` (sample plate,
+1 mm Uniform voxels, Water at 0.02 kg/s, 200 W). It was run twice before
+`validation/golden/expected/native-sp/plate-sp-waterblock.json` existed:
+
+- A scratch probe (session scratchpad `c6/probe.cpp`, linked against this build's libraries, never
+  committed) builds the input and the liquid table exactly as `singlephase_golden_test` does and
+  calls `simulatePlate`: `solve voxel 0.001 m: ok=1 grid 60x60x8, 0 warning(s)`.
+- The 2D.5 test, built and run with the golden absent: its only failure is the missing file
+  (`FAIL: plate-sp-waterblock — missing committed native self-golden …`), its tie-back passes, and
+  it prints `0 warning(s)`.
+
+So the run produces no `THIN_FEATURE_*` entry, and no warning at all. The first golden carries
+`"warnings":[]`, and the web tie-back's `compareWarningSets` has nothing to filter (the web
+expected file's `warningCodes` is `[]` too).
+
+**Why none, from the plate and the two-cell rule.** The same probe measured the mesh
+(`measureThinFeatures(generateSamplePlate())`): `skipped=0 triangles=80 tests=5370
+tolerance=2.86102e-08 m probes=140 (wall 80, gap 60)`. The wall probes are 2 mm (48 probes: the
+floor `z` 0 to 2 mm, the cover `z` 6 to 8 mm and the two end walls `x` 0 to 2 mm and 58 to 60 mm),
+3 mm and 4 mm (the outer side walls), 7 mm (the fins between the 5 mm channels at 12 mm pitch) and
+60 mm; the gap probes are 4 mm (channel height), 5 mm (channel width) and 56 mm (channel length).
+The thinnest probe is a wall of `t = 2.00000009` mm (the float32 corners of the mesh put every 2 mm
+wall at or just above 2 mm). Uniform flags a probe when `t + \epsilon < k\,h` with `k = 2`
+(`kMinCellsAcross`) and `h = 1` mm, and `2.00000009 + 0.0000286 \geq 2`, so no probe is kept: the
+margin is `2h - (t + \epsilon) = -2.87 \times 10^{-8}` m, and `classifyThinFeatures` against the
+solve's 60 x 60 x 8 grid returns 0 groups. The 2 mm walls sit exactly at the two-cell tie, so the
+result depends on the voxel size, not on chance: the same input at 1.5 mm and at 2.1 mm voxels
+(controls) raises `THIN_FEATURE_UNRESOLVED` naming `a 2 mm wall at (1, 7.333, 3.333) mm` and
+recommending 1 mm, which shows the check runs on this input path. At the golden's 1 mm the wall is
+two cells across and resolved.
+
+Not run: the web gate (no file under `src/`, `validation/` apart from the native golden of 2D.5,
+`scripts/` or the package files changed). Not verified here: the same run on the Windows build;
+the measurement is double arithmetic over float32 corners, so a different result there is not
+expected.
+
+### 2D.5 — 2026-11-24
+
+Branch `agent/e18/2d.5-self-golden` on this Linux aarch64 machine, which begins with the merge
+`d967c6e` of the integration branch into the 2D chain (2C.5 and 2C.5b in the tree, [F] ruling
+28). No pull request: 2D.2 to 2D.6 merge together ([F] ruling 26) and the orchestrator opens it.
+Code commit `4565656`; the last commit on the branch is this docs-only evidence commit.
+
+**Change-table rows that belong to this step** (written before any edit):
+`native/libs/plate/tests/singlephase_golden_test.cpp` (byte-gate the native self-golden, fail when
+missing, `--gen` writes missing only; keep the web tie-back on mixed exit T, mdot and the warning
+codes through the 2C-filtered `compareWarningSets`), `validation/golden/expected/native-sp/plate-sp-waterblock.json`
+(add, additive) and `native/apps/cryostudio/tests/solver_thread_test.cpp` (re-pin from the new
+self-golden). Not this step: the curve cmake, both EXPECT_ITER pins, the ceiling fixture,
+`plate::source_body`, `props::custom_table` and `plate_e2e_loop_secondary_setpoint` (2D.6, [F]
+ruling 30(d)); every UI, export and documentation row (2D.7). No source file under `native/libs`,
+`native/apps` or `src/`, and no web expected file, changed. No [F]-owned header changed.
+
+**How the golden is stored, generated and gated.** It follows the native self-golden convention of
+`cryostudio::transient_golden` (`transient_cli.cpp`, `expected/native-transient/`):
+
+- Content: the whole Uniform result as canonical JSON, one compact line plus a trailing LF
+  (`nlohmann::json` default object, so keys are sorted at every depth; NaN void voxels as `null`;
+  optionals present only when set). The keys are the web expected file's `result` keys exactly
+  (`Rjc`, `T`, `TbaseAvg`, `Tmax`, `TmaxLocation`, `channels`, `energyBalance`, `grid`,
+  `iterations`, `ok`, `provenance`, `residual`, `solid`, `totalPower`, `warnings`, `wettedArea`),
+  written through the `cryo_core` adapters for warnings (message text included), channels (with
+  `dPParts`) and provenance (with `engineVersion`). The serializer is test-local, because the lane
+  rule keeps whole-result adapters out of `cryo_core` and a `libs/plate` test cannot link the app's
+  `canonicalPlateResultJson`. The test fails if the result carries any member this form does not
+  cover (Adaptive field, flooded, contact sources, bodies, placements, bath, TEC, solve-for,
+  forward loop), so the byte gate cannot be blind to one.
+- Gate: a byte compare against `validation/golden/expected/native-sp/<caseId>.json`, with no
+  tolerance tier on any machine. A missing file fails and names the generate command;
+  `plate_singlephase_golden_test --gen` writes a missing file only and, when the file exists, says
+  it refuses to overwrite it and byte-checks it. The provenance must stamp
+  `E7_SP_ENGINE_VERSION_NATIVE`, and the stamp is inside the bytes, so a version bump without
+  regeneration fails too.
+- Web tie-back kept (spec 2D, change table): mixed exit T within the case's `dTmaxK` (0.001 K) of
+  the web oracle, per-channel mdot within `mdotRelTol` (`5 \times 10^{-4}`), the warning-code
+  multiset through `compareWarningSets`, and the structural single-phase checks (ok, channel count,
+  phase, `exitQuality` null, superheat 0). Dropped: Tmax, TbaseAvg, Rjc and per-channel dP against
+  the web, which spec 2D moves on purpose and the self-golden now gates.
+- Origin: minted on Linux aarch64 (GCC 13.3, glibc) by the test's own `--gen`. It was not edited
+  by hand. `std::cbrt` and `std::pow`, which the duct correlations use, are not correctly rounded by
+  every C library, so the bytes are a per-environment pin until the Windows build reproduces them
+  ([F] rulings 8 and 30). The test's header comment says the same.
+
+**Generation in two separate processes.** From `native/build/dev-linux-gcc`:
+
+- `CRYO_VALIDATION_DIR=/home/jiachengliu/cryo-wt/lane5/validation libs/plate/plate_singlephase_golden_test --gen`:
+  `native-sp: plate-sp-waterblock: WROTE missing expected (698991 bytes) …/validation/golden/expected/native-sp/plate-sp-waterblock.json`,
+  `byte-match (698991 bytes)`, exit 0.
+- The same binary in a second process against a scratch copy of `validation/`
+  (`CRYO_VALIDATION_DIR=<scratchpad>/gen2/validation … --gen`): `WROTE missing expected (698991 bytes)`,
+  exit 0.
+- `cmp` of the two files: identical; `sha256sum`: both
+  `4eb8771efd969d7372f69b4867046e461afe45032acb6d268c18f269d541587a`. LF endings, no CR, trailing
+  newline.
+
+**Acceptance test 4 and its negative controls.**
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::singlephase_golden_test' -V`:
+  `native-sp: plate-sp-waterblock: byte-match (698991 bytes)`,
+  `engine e7-sp-native-1.0.0, Tmax 325.16483697722964 K, … 0 warning(s)`,
+  `Test #126: plate::singlephase_golden_test ...   Passed`.
+- Mixed exit T: native 302.39233509649534 K, web 302.3923367900877 K, difference
+  `1.69 \times 10^{-6}` K, inside 0.001 K. Per-channel mdot: largest relative difference from the
+  web `2.32 \times 10^{-4}`.
+- The committed file deleted and the gate run: `FAIL: plate-sp-waterblock — missing committed
+  native self-golden …/native-sp/plate-sp-waterblock.json (generate it with`
+  `plate_singlephase_golden_test --gen` `and commit it)`, `0% tests passed, 1 tests failed out of 1`;
+  restored with `git checkout`, `100% tests passed`.
+- `--gen` with the file present (scratch copy, mtime set to 2020-01-01 first): `--gen refuses to
+  overwrite the existing … byte-checking it`, `byte-match`, exit 0; SHA-256 and mtime unchanged.
+- One byte changed in the scratch copy, the stamp `e7-sp-native-1.0.0` to `1.0.1`: `canonical dump
+  differs from the committed native self-golden at byte 641271`, exit 1. One digit of the first `T`
+  value changed: fails at byte 33, exit 1. The file deleted from the scratch copy: the missing-file
+  failure, exit 1.
+
+**Headline numbers of the golden against the values the old web-tied pins held** (the web oracle
+`expected/wasm-cpu/plate-sp-waterblock.json`, engine `e7-sp-0.3.0`, which the old test and the old
+`solver_thread` pins gated):
+
+| Quantity | Old pin (web, `e7-sp-0.3.0`) | Self-golden (`e7-sp-native-1.0.0`) | Change |
+| --- | --- | --- | --- |
+| Per-channel dP, Pa | 29.103 to 29.119 (ch0 29.116020) | 63.447 to 63.468 (ch0 63.463736) | x 2.180 |
+| friction part, Pa | not split (ruling 30: about 21.3 Pa of the old drop) | 30.461 to 30.515 (ch0 30.504627) | |
+| ports part, Pa | none (no port loss in the old model) | 29.036 to 29.063 (ch0 29.040823) | |
+| acceleration part, Pa | not split | 3.917 to 3.924 (ch0 3.918287) | |
+| Total dP (`totalDP`), Pa | 29.110578 | 63.456878 | x 2.180 |
+| Mean h (per channel `hMean`), W/m²K | 628.53 to 628.59 (mean 628.56) | 2277.38 to 2278.31 (mean 2277.87) | x 3.624 |
+| Peak temperature Tmax, K | 367.200559 | 325.164837 | -42.036 K |
+| Heated-base mean TbaseAvg, K | 364.803498 | 322.026562 | -42.777 K |
+| Junction-to-coolant `R_{jc} = \frac{\bar{T}_{base} - T_{in}}{Q}`, K/W | 0.324017 | 0.110133 | x 0.340 (-66.0 %) |
+| Mixed exit T, K | 302.392337 | 302.392335 | `-1.7 \times 10^{-6}` K |
+
+In every channel the three parts sum to dP within `1.4 \times 10^{-10}` Pa. The CG solve took 53
+iterations (web 170) and the outer CHT loop 4 (web 2), both converged; energy balance relative
+error `8.54 \times 10^{-7}`. These agree with the 2D.4 entry's "now" values for
+`plate::singlephase_golden_test` and `cryostudio::solver_thread` to every printed digit: nothing in
+the engine moved between 2D.4 and this step (2C.5 and 2C.5b change no result byte, ruling 33).
+
+**`cryostudio::solver_thread` re-pin.** The "sp golden pin" block (spec :419-437, now
+`solver_thread_test.cpp` :495-560) takes its literals from the golden: Tmax 325.16483697722964,
+TbaseAvg 322.02656150720105, Rjc 0.11013280753600525, mixed exit T 302.39233509649534, totalDP
+63.45687802216643, per-channel dP 63.463736448204145, 63.45164469850715, 63.44737693094066,
+63.453893945523305, 63.467735007579904, and hMean 2277.558000694113, 2278.1109922225914,
+2278.306268166935, 2278.0087187699446, 2277.377191506226. The tolerances (0.001 K, `5 \times
+10^{-4}` relative) and the per-channel mdot pin (0.004 kg/s, which still holds) are unchanged; the
+comment names the golden, keeps the old web values for the reader and says to re-copy the literals
+when the golden is regenerated. With the old literals the test failed (2D.4 entry, item 2); now
+`cryostudio::solver_thread ... Passed`.
+
+**Gates on `4565656`.**
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native`:
+  `native build OK`, `98% tests passed, 5 tests failed out of 257`,
+  `Total Test time (real) =  57.81 sec`; serial rerun `0% tests passed, 5 tests failed out of 5`;
+  `NATIVE CTEST FAILED. Unexpected failures: cryostudio::plate_e2e_coolant_ceiling cryostudio::plate_e2e_loop_secondary_curve cryostudio::plate_e2e_loop_secondary_setpoint plate::source_body props::custom_table`
+  (logs `native-ctest-20261124-061436.log`, `native-ctest-rerun-20261124-061436.log`). Passed among
+  others: `plate::singlephase_golden_test`, `cryostudio::solver_thread`, both EXPECT_ITER pins
+  (`cryostudio::plate_e2e_loop_secondary_ua`, `cryostudio::plate_e2e_loop_secondary_cycle`),
+  `plate::thin_features`, `cryostudio::plate_e2e_thin`, `cryostudio::plate_cli_json`,
+  `cryostudio::export_stamp`, `plate::singlephase_unit`, `plate::duct`. The five failures are
+  exactly the step-6 pins of ruling 26 and ruling 30(d), each with the value it pinned and the
+  value it sees now (unchanged from 2D.4):
+  1. `cryostudio::plate_e2e_loop_secondary_curve`: pinned suction -58351.5 Pa on the 22.5 L/min
+     arm; the dump now reads `the absolute pressure at the pump suction is -69907.4 Pa … the loop
+     drops (269907 Pa)`.
+  2. `cryostudio::plate_e2e_coolant_ceiling`: pinned a `COOLANT_TABLE_CEILING` warning; the 600 W
+     twin now raises none (Tmax 398.230268450528 K, Rjc 0.19138876762967535 K/W, 54 iterations,
+     `warnings []`).
+  3. `plate::source_body`: pinned coupled energy balance below `5 \times 10^{-7}`; now
+     `relError=6.56427686039e-07`.
+  4. `props::custom_table`: pinned Picard residual `10^{-7}` K; now `|T - T(duty)| 1.235e-06 K`
+     (T_exit 309.99999790587316 K, duty 199.99998281902305 W).
+  5. `cryostudio::plate_e2e_loop_secondary_setpoint`: pinned one `COOLANT_TABLE_CEILING` on the
+     IPA station; now `got 0`.
+
+  `plate::singlephase_golden_test` and `cryostudio::solver_thread`, which failed before this step,
+  pass. So the gate passes for this step.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5`:
+  `wincross compile check PASSED` (log `wincross-20261124-061608.log`).
+
+**Choices and deviations** (also in the report):
+
+- The golden holds the result alone, with no `caseId`, `platform` or engine wrapper, as the
+  native-transient goldens do; the engine version is inside it, in `provenance`. A wrapper with a
+  platform field would break the byte gate across machines.
+- `nlohmann::json::dump` writes doubles with its own round-trip digits, which are sometimes one
+  digit longer than the shortest form (`40151.522859604724` where JavaScript writes
+  `40151.52285960472`); the value is the same double. This is the native canonical form of every
+  native golden and dump, and the gate compares bytes the same serializer writes.
+- The structural tie-back checks (ok, channel count, phase, `exitQuality` null, superheat 0) are
+  kept beside the three the change table names; they are not numbers 2D moves.
+- `validation/README.md` and the `native/README.md` golden note are not in the change table and
+  were not edited; neither lists `expected/native-transient/` either. The golden's origin is
+  recorded in the test header and here.
+
+Not run: the web gate (no file under `src/`, `scripts/` or the package files changed; the one
+`validation/` change is the additive native golden, which no web gate reads). Not verified here:
+that the Windows build reproduces the golden's bytes. On the owner's Windows machine (w64devkit,
+PowerShell, PATH set as in `CLAUDE.md`):
+`cd native; cmake --preset dev-w64devkit-full; ninja -C build\dev-w64devkit-full; ctest --test-dir build\dev-w64devkit-full -R "plate::singlephase_golden_test" --output-on-failure`.
+It passes when the log shows `native-sp: plate-sp-waterblock: byte-match (698991 bytes)`. If it
+reports a byte difference, the file is re-minted there and not loosened: delete
+`validation/golden/expected/native-sp/plate-sp-waterblock.json`, run
+`build\dev-w64devkit-full\libs\plate\plate_singlephase_golden_test.exe --gen`, commit the file,
+and check `cryostudio::solver_thread`, whose literals come from it.
