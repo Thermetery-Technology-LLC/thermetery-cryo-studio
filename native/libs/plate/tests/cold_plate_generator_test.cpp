@@ -20,7 +20,8 @@
 // reference built from float-narrowed breakpoints, byte-equal regeneration, named errors with an
 // empty mesh, parse(write(spec)) == spec, and version 99 kept verbatim.
 // Messages print a length that breaks a limit on the failing side of the limit, never with an
-// exponent.
+// exponent; a derived limit and the value print at a shared figure count, and the limit as printed
+// passes the rule.
 //
 // Thin features (spec 2C, rulings 21 and 22): the Uniform 0.5 mm grids of both default plates and
 // of the 30 x 20 x 6 mm plates are classified here and must be silent (every wall and gap is at
@@ -634,6 +635,59 @@ void acceptance3() {
     check(t == c.expected, c.name + ": prints " + c.expected + " (got " + t + ")");
     check(plain(t), c.name + ": no exponent");
     std::printf("  %s -> %s\n", c.name.c_str(), t.size() > 40 ? (t.substr(0, 12) + "... (" + std::to_string(t.size()) + " digits)").c_str() : e->message.c_str());
+  }
+  // A derived limit (the width N channels need, w + 1 mm, a suggested length or height) prints at
+  // the value's figure count, so the value still reads on the failing side when four figures of
+  // the limit would round toward it (the 2A.1 re-review: "8 channels need 15.62 mm ... but the
+  // plate is 15.6226 mm wide"), and the limit as printed passes the rule. `valueBefore` empty: the
+  // field is not printed, and `value` is the one entered.
+  struct Paired {
+    std::string name;
+    std::function<void(ColdPlateSpec&)> edit;
+    ColdPlateSpecErrorKind kind;
+    std::string valueBefore, value, limitBefore, limit;
+  };
+  const std::vector<Paired> paired{
+      {"8 channels of 1.2345 mm in 15.6226 mm",
+       [](ColdPlateSpec& s) { s.channelWidth = 1.2345 * kMm; s.finThickness = 0.6781 * kMm; s.widthY = 15.6226 * kMm; },
+       ColdPlateSpecErrorKind::TooManyChannels, "but the plate is ", "15.6226", "channels need ", "15.6227"},
+      {"one 4.0004 mm channel in 5.0002 mm",
+       [](ColdPlateSpec& s) { s.channelCount = 1; s.channelWidth = 4.0004 * kMm; s.widthY = 5.0002 * kMm; },
+       ColdPlateSpecErrorKind::PlateTooNarrow, "Width is ", "5.0002", "Widen the plate to at least ", "5.0004"},
+      {"2.000006 mm fins in 47.00003 mm",
+       [](ColdPlateSpec& s) { s.finThickness = 2.000006 * kMm; s.widthY = 47.00003 * kMm; },
+       ColdPlateSpecErrorKind::TooManyChannels, "but the plate is ", "47.00003", "channels need ", "47.000042"},
+      {"height 7.4999 mm", [](ColdPlateSpec& s) { s.heightZ = 7.4999 * kMm; }, ColdPlateSpecErrorKind::WallTooThin,
+       "(height ", "7.4999", "Increase the height to at least ", "7.5"},
+      {"length 15.9999 mm", [](ColdPlateSpec& s) { s.lengthX = 15.9999 * kMm; },
+       ColdPlateSpecErrorKind::ChannelTooShort, "(length ", "15.9999", "length to at least ", "16"},
+      {"serpentine 4.0004 mm turns in 16.5002 mm",
+       [](ColdPlateSpec& s) { s.pattern = ColdPlatePattern::Serpentine; s.channelWidth = 4.0004 * kMm; s.lengthX = 16.5002 * kMm; },
+       ColdPlateSpecErrorKind::TurnTooClose, "", "16.5002", "length to at least ", "16.5004"},
+  };
+  const auto longestDigitRun = [](const std::string& t) {
+    std::size_t best = 0, run = 0;
+    for (const char ch : t) {
+      run = (ch >= '0' && ch <= '9') ? run + 1 : 0;
+      best = std::max(best, run);
+    }
+    return best;
+  };
+  for (const Paired& c : paired) {
+    ColdPlateSpec s = par;
+    c.edit(s);
+    const auto e = validateColdPlateSpec(s);
+    check(e.has_value(), c.name + ": invalid");
+    if (!e) continue;
+    check(e->kind == c.kind, c.name + ": named error kind");
+    const std::string v = c.valueBefore.empty() ? c.value : lengthText(e->message, c.valueBefore);
+    const std::string l = lengthText(e->message, c.limitBefore);
+    check(v == c.value, c.name + ": value prints " + c.value + " (got " + v + ")");
+    check(l == c.limit, c.name + ": limit prints " + c.limit + " (got " + l + ")");
+    check(plain(v) && plain(l), c.name + ": no exponent");
+    check(std::stod(v) < std::stod(l), c.name + ": value reads below the limit (" + v + " < " + l + ")");
+    check(longestDigitRun(e->message) <= 10, c.name + ": no run of more than 10 figures");
+    std::printf("  %s -> %s\n", c.name.c_str(), e->message.c_str());
   }
   // Every invalid case above, too, prints its lengths in plain fixed notation.
   for (const Invalid& c : invalid) {

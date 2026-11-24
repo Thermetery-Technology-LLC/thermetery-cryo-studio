@@ -59,8 +59,10 @@
 // in that key order, firstPass for a serpentine only. parseColdPlateSpec reads it; a block it
 // cannot read as version 1 (another version, a missing or mistyped key) yields no spec and keeps
 // the block's text verbatim so the app can write it back unchanged. Lengths in error messages are
-// mm in fixed notation, never with an exponent; a value that breaks a limit is printed with as many
-// significant figures as it takes to read on the failing side of the limit as printed.
+// mm in fixed notation, never with an exponent. A value that breaks a limit and that limit (or the
+// field value a derived rule suggests, such as "Widen the plate to at least ...") are printed at
+// one shared count of significant figures, four or more: the fewest at which the value reads
+// strictly on the failing side of the limit and the limit as printed still passes the rule.
 //
 // Determinism: double arithmetic only (no long double, D-E17-12), fixed loops and orders, no
 // clocks, no threads. The same spec gives the same bytes on every platform.

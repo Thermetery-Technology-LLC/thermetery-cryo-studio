@@ -88,21 +88,38 @@ double readBack(const std::string& t) {
 /// Lengths in user messages: mm, four significant figures, fixed notation.
 std::string mm(double metres) { return fixedText(metres * 1e3 + 0.0, 4); }
 
-/// `metres` as mm text that reads strictly below (`above` false) or above (`above` true) the text
-/// mm(limit): four significant figures, or more when four would round onto or past the limit, so
-/// a value that breaks a limit never reads as the limit.
-std::string mmPast(double metres, double limit, bool above) {
-  const double lim = readBack(mm(limit));
-  std::string t;
+/// A value that breaks a limit and the limit itself, as mm texts at one shared figure count.
+struct MmPast {
+  std::string value, limit;
+};
+
+/// `value` breaks `limit` (both m) from below (`above` false) or from above (`above` true). Both
+/// print at one shared count of significant figures: the fewest, from four up, at which (1) the
+/// value's text reads strictly on the failing side of the limit's text, and (2) the limit's text
+/// is not past the limit on the failing side by more than kLengthTolerance, so the limit as printed
+/// passes the rule when entered. Formatting the two together matters for a derived limit (the
+/// width N channels need, w + 1 mm, a suggested length or height): its four-figure text can round
+/// toward the value, and then no count of the value's figures alone reads on the failing side.
+/// At 17 figures (or kMaxMmDecimals decimals) each text reads back within 5e-16 mm of its double,
+/// and a rule fails only by more than kLengthTolerance, so the loop ends there at the latest.
+MmPast mmPast(double value, double limit, bool above) {
+  const double v = value * 1e3 + 0.0;
+  const double l = limit * 1e3 + 0.0;
+  const double slack = kLengthTolerance * 1e3;
+  MmPast out;
   for (int sig = 4; sig <= 17; ++sig) {
-    t = fixedText(metres * 1e3 + 0.0, sig);
-    const double r = readBack(t);
-    if (above ? r > lim : r < lim) break;
+    out.value = fixedText(v, sig);
+    out.limit = fixedText(l, sig);
+    const double rv = readBack(out.value);
+    const double rl = readBack(out.limit);
+    const bool ordered = above ? rv > rl : rv < rl;
+    const bool limitHolds = above ? rl <= l + slack : rl >= l - slack;
+    if (ordered && limitHolds) break;
   }
-  return t;
+  return out;
 }
-std::string mmBelow(double metres, double limit) { return mmPast(metres, limit, false); }
-std::string mmAbove(double metres, double limit) { return mmPast(metres, limit, true); }
+MmPast mmBelow(double value, double limit) { return mmPast(value, limit, false); }
+MmPast mmAbove(double value, double limit) { return mmPast(value, limit, true); }
 
 const char* fieldLabel(ColdPlateField f) {
   switch (f) {
@@ -375,7 +392,7 @@ std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec& s) 
     const auto& [field, value] = lengths[i];
     if (value > kMaxGeneratedExtent)
       return makeError(K::TooLarge, field,
-                       std::string(fieldLabel(field)) + " is " + mmAbove(value, kMaxGeneratedExtent) +
+                       std::string(fieldLabel(field)) + " is " + mmAbove(value, kMaxGeneratedExtent).value +
                            " mm; the generator builds plates up to " + mm(kMaxGeneratedExtent) +
                            " mm. Enter " + mm(kMaxGeneratedExtent) + " mm or less.");
   }
@@ -385,82 +402,91 @@ std::optional<ColdPlateSpecError> validateColdPlateSpec(const ColdPlateSpec& s) 
                          "; a cold plate needs at least 1 channel.");
   if (belowFloor(s.channelWidth, kMinGeneratedWall))
     return makeError(K::ChannelTooSmall, F::ChannelWidth,
-                     "Channel width is " + mmBelow(s.channelWidth, kMinGeneratedWall) + " mm; the generator needs at least " +
+                     "Channel width is " + mmBelow(s.channelWidth, kMinGeneratedWall).value + " mm; the generator needs at least " +
                          minWall + " mm. Widen the channels to " + minWall + " mm or more.");
   if (belowFloor(s.channelDepth, kMinGeneratedWall))
     return makeError(K::ChannelTooSmall, F::ChannelDepth,
-                     "Channel depth is " + mmBelow(s.channelDepth, kMinGeneratedWall) + " mm; the generator needs at least " +
+                     "Channel depth is " + mmBelow(s.channelDepth, kMinGeneratedWall).value + " mm; the generator needs at least " +
                          minWall + " mm. Deepen the channels to " + minWall + " mm or more.");
   if (s.channelCount > 1 && belowFloor(s.finThickness, kMinGeneratedWall))
     return makeError(K::WallTooThin, F::FinThickness,
-                     "Fin thickness is " + mmBelow(s.finThickness, kMinGeneratedWall) +
+                     "Fin thickness is " + mmBelow(s.finThickness, kMinGeneratedWall).value +
                          " mm; the generator needs at least " + minWall +
                          " mm of solid between channels. Increase the fin thickness to " + minWall +
                          " mm or more.");
   if (belowFloor(s.coverThickness, kMinGeneratedWall))
     return makeError(K::WallTooThin, F::CoverThickness,
-                     "Cover thickness is " + mmBelow(s.coverThickness, kMinGeneratedWall) +
+                     "Cover thickness is " + mmBelow(s.coverThickness, kMinGeneratedWall).value +
                          " mm; the generator needs at least " + minWall +
                          " mm over the channels. Increase the cover thickness to " + minWall +
                          " mm or more.");
   if (belowFloor(s.endWall, kMinGeneratedWall))
     return makeError(K::WallTooThin, F::EndWall,
-                     "End wall is " + mmBelow(s.endWall, kMinGeneratedWall) + " mm; the generator needs at least " + minWall +
+                     "End wall is " + mmBelow(s.endWall, kMinGeneratedWall).value + " mm; the generator needs at least " + minWall +
                          " mm at each end of the channels. Increase the end wall to " + minWall +
                          " mm or more.");
   const ColdPlateDerived d = deriveColdPlate(s);
-  if (belowFloor(d.floor, kMinGeneratedWall))
+  // A rule on a derived quantity also suggests a field value. The field's own value and the
+  // suggestion are formatted together, like the quantity and its limit, so the suggestion never
+  // reads at or below what the user entered.
+  if (belowFloor(d.floor, kMinGeneratedWall)) {
+    const MmPast floorText = mmBelow(d.floor, kMinGeneratedWall);
+    const MmPast heightText =
+        mmBelow(s.heightZ, s.channelDepth + s.coverThickness + kMinGeneratedWall);
     return makeError(K::WallTooThin, F::HeightZ,
-                     "The floor under the channels is " + mmBelow(d.floor, kMinGeneratedWall) + " mm (height " +
-                         mm(s.heightZ) + " mm less channel depth " + mm(s.channelDepth) +
+                     "The floor under the channels is " + floorText.value + " mm (height " +
+                         heightText.value + " mm less channel depth " + mm(s.channelDepth) +
                          " mm and cover " + mm(s.coverThickness) +
                          " mm); the generator needs at least " + minWall +
-                         " mm. Increase the height to at least " +
-                         mm(s.channelDepth + s.coverThickness + kMinGeneratedWall) +
+                         " mm. Increase the height to at least " + heightText.limit +
                          " mm, or reduce the channel depth or the cover.");
+  }
   if (belowFloor(d.sideWall, kMinGeneratedWall)) {
     const int fit = maxChannelsThatFit(s, s.channelCount - 1);
-    if (fit == 0)
+    if (fit == 0) {
+      const MmPast widthText = mmBelow(s.widthY, s.channelWidth + 2.0 * kMinGeneratedWall);
       return makeError(K::PlateTooNarrow, F::WidthY,
-                       "Width is " + mmBelow(s.widthY, s.channelWidth + 2.0 * kMinGeneratedWall) +
-                           " mm, too narrow for one " +
+                       "Width is " + widthText.value + " mm, too narrow for one " +
                            mm(s.channelWidth) + " mm channel with " + minWall +
-                           " mm side walls. Widen the plate to at least " +
-                           mm(s.channelWidth + 2.0 * kMinGeneratedWall) +
+                           " mm side walls. Widen the plate to at least " + widthText.limit +
                            " mm, or narrow the channels.");
+    }
     const double needed = static_cast<double>(s.channelCount) * s.channelWidth +
                           static_cast<double>(s.channelCount - 1) * s.finThickness +
                           2.0 * kMinGeneratedWall;
+    const MmPast widthText = mmBelow(s.widthY, needed);
     return makeError(K::TooManyChannels, F::ChannelCount,
-                     std::to_string(s.channelCount) + " channels need " + mm(needed) +
+                     std::to_string(s.channelCount) + " channels need " + widthText.limit +
                          " mm of width with " + minWall + " mm side walls, but the plate is " +
-                         mmBelow(s.widthY, needed) + " mm wide. At most " + std::to_string(fit) +
+                         widthText.value + " mm wide. At most " + std::to_string(fit) +
                          " fit: reduce the channel count to " + std::to_string(fit) +
                          ", or widen the plate, or narrow the channels or fins.");
   }
-  if (belowFloor(d.channelLength, kMinGeneratedChannelLength))
+  if (belowFloor(d.channelLength, kMinGeneratedChannelLength)) {
+    const MmPast runText = mmBelow(d.channelLength, kMinGeneratedChannelLength);
+    const MmPast lengthText = mmBelow(s.lengthX, 2.0 * s.endWall + kMinGeneratedChannelLength);
     return makeError(K::ChannelTooShort, F::LengthX,
-                     "The channels are " + mmBelow(d.channelLength, kMinGeneratedChannelLength) +
-                         " mm long (length " +
-                         mm(s.lengthX) + " mm less two " + mm(s.endWall) +
-                         " mm end walls); the generator needs at least " +
-                         mm(kMinGeneratedChannelLength) +
+                     "The channels are " + runText.value + " mm long (length " + lengthText.value +
+                         " mm less two " + mm(s.endWall) +
+                         " mm end walls); the generator needs at least " + runText.limit +
                          " mm so the inlet and outlet port bands do not overlap. Increase the "
                          "length to at least " +
-                         mm(2.0 * s.endWall + kMinGeneratedChannelLength) +
-                         " mm, or reduce the end walls.");
+                         lengthText.limit + " mm, or reduce the end walls.");
+  }
   if (s.pattern == ColdPlatePattern::Serpentine && s.channelCount > 1) {
     // A turn reaches w into the channel run from one end; the port band at the other end of the
     // same pass reaches kBandIntoChannel (plus kPortBandPad). Keep kMinGeneratedWall of fin, less
     // that 1 micrometre pad, between the two.
     const double needed = s.channelWidth + kBandIntoChannel + kMinGeneratedWall;
-    if (belowFloor(d.channelLength, needed))
+    if (belowFloor(d.channelLength, needed)) {
+      const MmPast runText = mmBelow(d.channelLength, needed);
+      const MmPast lengthText = mmBelow(s.lengthX, 2.0 * s.endWall + needed);
       return makeError(K::TurnTooClose, F::LengthX,
-                       "The serpentine channels are " + mmBelow(d.channelLength, needed) +
-                           " mm long and each " +
+                       "The serpentine channels are " + runText.value + " mm long and each " +
                            mm(s.channelWidth) + " mm turn would reach into a " +
                            mm(kBandIntoChannel) + " mm port band. Increase the length to at least " +
-                           mm(2.0 * s.endWall + needed) + " mm, or narrow the channels.");
+                           lengthText.limit + " mm, or narrow the channels.");
+    }
   }
   if (!(s.portDiameter > 0))
     return makeError(K::BadPortDiameter, F::PortDiameter,
