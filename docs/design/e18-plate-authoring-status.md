@@ -57,7 +57,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2A.1 | δ · Generator core | [O] | MERGED (PR #119) | 2026-11-24 (Linux, `f7e0fdf`, then `6b883e9` for E18 [F] ruling 27, then `3a8dc61` for the re-review, then `accb9a8` for the round-2 review): `cold_plate_generator.{hpp,cpp}` with `ColdPlateSpec`, the float breakpoint-grid emitter, role-derived bands bounded to the mouth section and padded by `kPortBandPad` (1 µm), named validation errors printed in fixed notation, each breaking value and its limit at a shared figure count so the value reads on the failing side and the printed limit passes, a length within 1 pm of zero as 0, and the JSON block; `plate::cold_plate_generator` passes tests 1 (unedited: Adaptive parallel N = 1 to 3 and three larger plates qualify with one channel per bore, the 3-pass serpentine refuses `UnsupportedTopology`), 2 (Uniform 8 and 1 components, all fed, no leak or unmatched, also on eight plates off the cell lattice that the old bands failed in seven of; mouths in their bands after 100 x 70 mm) and 3 (geometry, byte-equal regeneration, mesh hash pins unmoved, 14 named errors, 11 message-format, 6 derived-limit, 2 zero-floor and 3 channel-width cases, JSON); negative controls fail it; native battery 256/256; wincross PASSED. Three per-environment hash pins for Windows. See the evidence log. |
 | 2A.2 | δ · File block and lowering | [O] | MERGED (PR #120) | 2026-11-24 (Linux, `4456e0c`): `plate.generator` (`ColdPlateGeneratorBlock`: a version-1 spec or the verbatim text) written after `meshImport` and before `geometry`, patched in place with unknown keys kept, reset and adopted by `loadDesign`, copied by `copyPlateAuthoring`; a block with no embedded geometry regenerates the plate in `loadDesign` and `lowerDesign`, embedded geometry wins with a Regenerate notice, an unreadable block is kept verbatim and lowering refuses it without geometry; tests 5 (`app::document_revision`: two family rows plus the commit, undo, block-only and Parallel-firstPass cases) and 6 (`app::geometry_document`: key order, byte-equal app and lowering meshes, version-99 subtree byte-equal, both patterns) pass, and negative controls fail them; absent block: 29 committed designs save byte-identical and 27 solve to byte-identical dumps against the 2A.1 binary; native battery 256/256; wincross PASSED. Review fixes (`ed1d9ce`): a replaced unreadable or serpentine block is written whole, the app follows lowering's sample-sentinel precedence, lowering names the version from its JSON text; native battery 256/256 and wincross PASSED again. See the evidence log. |
 | 2A.3 | δ · Create, apply and carry | [O] | MERGED (PR #121) | 2026-11-24 (Linux, `516b712`): `createColdPlate` (default spec, single-phase water, derived bands, a centred 200 W die only when the plate has no load, creation ids `cold-plate-parallel` Adaptive 0.5 mm and `cold-plate-serpentine` Uniform 0.5 mm with a notice) and `applyColdPlateGenerator` (invalid spec returns its error and changes nothing; one `setPlateMesh` bump; bands re-derived; `carryFootprintByCentre` in `loadmap` moves top/bottom loads, the IHS block and analytic bodies by half the footprint change and names overhanging and side-face loads); one `markUserEdit` each; generator guard in `carryPortsWithDatum`; clear in `setPlateMesh` and `importPlateMesh`; the void invariant generalised to N components; `app::cold_plate_state` (test 4) passes and five negative controls fail it; native battery 257/257; wincross PASSED. Review fix (`76973d4`): `copyPlateAuthoring` drops `generatorNotice`, so undo, redo and cancel leave no stale notice (new check in test 4); battery 257/257 and wincross PASSED again. Follow-ups for [F] or 2A.4/2A.6 are listed in the evidence log. See the evidence log. |
-| 2A.4 | δ · Native UI | [O] | IN REVIEW | 2026-11-24 (Linux, `f1f7afe`): "New cold plate" (Parallel or Serpentine); the "Cold plate parameters" card from the pure `coldPlateCardPresentation` (ten mm fields and the count, limits from the generator's constants, readouts with the pitch hidden for one channel, the generator's own error under its field with the refused draft kept, the two-cell hint, D-E18-5's serpentine notice, read-only with the reason for an unreadable block); `detachColdPlateGenerator` and `regenerateColdPlate` (one marked undo step each); `generatorActive` passed at `controls_panel.cpp` and `makePlateViewportGeometry`; ruling 35's items: the sample-sentinel design has the sample as its plate in `loadDesign` and `stageSamplePlate` keeps its block on all three staging paths, the void invariant is derived from the current state (`coldPlateGeneratorStatus`) and Run refuses a failing generated plate, the header comment corrected. Test 7 (`cryostudio::plate_panel_model`) passes; Detach, Regenerate and the invariant in `app::cold_plate_state`; the sentinel case in `app::geometry_document` and a save after `--plate-demo` staging in `cryostudio::window_staging`; negative controls fail them; native battery 260/260; wincross PASSED. Test 10 (manual) not run here. E18-F1 row added. See the evidence log. |
+| 2A.4 | δ · Native UI | [O] | IN REVIEW | 2026-11-24 (Linux, `f1f7afe`): "New cold plate" (Parallel or Serpentine); the "Cold plate parameters" card from the pure `coldPlateCardPresentation` (ten mm fields and the count, limits from the generator's constants, readouts with the pitch hidden for one channel, the generator's own error under its field with the refused draft kept, the two-cell hint, D-E18-5's serpentine notice, read-only with the reason for an unreadable block); `detachColdPlateGenerator` and `regenerateColdPlate` (one marked undo step each); `generatorActive` passed at `controls_panel.cpp` and `makePlateViewportGeometry`; ruling 35's items: the sample-sentinel design has the sample as its plate in `loadDesign` and `stageSamplePlate` keeps its block on all three staging paths, the void invariant is derived from the current state (`coldPlateGeneratorStatus`) and Run refuses a failing generated plate, the header comment corrected. Test 7 (`cryostudio::plate_panel_model`) passes; Detach, Regenerate and the invariant in `app::cold_plate_state`; the sentinel case in `app::geometry_document` and a save after `--plate-demo` staging in `cryostudio::window_staging`; negative controls fail them; native battery 260/260; wincross PASSED. Review round 1 (E18 ruling 39, `b7968b4`): the integration branch merged (`43fea08`; `beginRunPlate` builds from `plateRunInputs()` and refuses before the claim); `coldPlateEditOutcome` skips an unchanged card edit (no empty undo step, result kept); the sentinel notice and the read-only reason say what is true; the `channelsAuthorable` comment corrected; the sweep refuses a generated plate that fails the void invariant with Run's text (`cryostudio::sweep_runner`); native battery 263/263; wincross PASSED. Test 10 (manual) not run here. E18-F1 row added. See the evidence log. |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
 | 2E.1 | ε · RunRecord module | [O] | MERGED (PR #116) | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
@@ -5923,7 +5923,8 @@ scratch folder so no `imgui.ini` lands in the repository), Plate Lab:
 5. Ctrl+Z twice: 8 bores and a 3 mm cover again; the card follows.
 6. Save, close, reopen: the same values.
 7. Set Fin thickness to 0, Tab: the error naming 0.5 mm shows under the field, the field keeps 0,
-   the plate is unchanged; Ctrl+Z has no new step. Set it back to 2: the error goes.
+   the plate is unchanged; Ctrl+Z has no new step. Set it back to 2: the error goes, and the result
+   of step 4's run is still shown (no "Edit cold plate" step is added: Ctrl+Z goes back to 8 bores).
 8. New cold plate > Serpentine: the card shows the Uniform/lower-bound notice and a First pass
    choice; Run finishes without CHANNEL_PORT_LEAK.
 9. Not in the spec's script: Detach: the card goes, the port tools return with the bands; Ctrl+Z
@@ -5935,6 +5936,70 @@ scratch folder so no `imgui.ini` lands in the repository), Plate Lab:
     goes.
 
 Also not verified: the window build on Windows and the battery on the owner's Windows build; the
-`transient_cli.cpp` staging path (same call as the e2e path, not executed);
-`plate_viewport_model.hpp`'s comment on `channelsAuthorable` still says the value is fixed at false
-until 2A passes it (that file is not this step's).
+`transient_cli.cpp` staging path (same call as the e2e path, not executed).
+
+#### 2A.4 review round 1 — E18 ruling 39 (2026-11-24)
+
+The first review escalated `stageSamplePlate`, `ColdPlateGeneratorStatus` with
+`coldPlateGeneratorStatus() const`, and the refusal in `beginRunPlate` and `beginRunPlateLoop`;
+ruling 39 accepts all three and set five items. Commits: merge `43fea08`, code `b7968b4`, then this
+docs-only evidence commit.
+
+- (iv) Merge of `agent/e17-e18-integration` (`13b9df1`) as `43fea08`. Conflicts: the
+  `beginRunPlate` doc comment in `app_state.hpp` (now both 2E.2's "returns `plateRunInputs()` plus
+  its generation-owned claim" and this step's refusal sentence), the E18-F1 table in the kickoff
+  and the evidence sections of this file (both sides kept; no repeated heading or step row).
+  `app_state.cpp` merged without a conflict: `beginRunPlate` builds its request from
+  `plateRunInputs()`, `refuseGeneratedVoidsAtRun` runs after `startEngineJob` computes the claim
+  and before `engineCoordinator` takes it, and `plateRunInputs()` is const and never refuses.
+  `beginRunPlateLoop` keeps the same order.
+- (i) `coldPlateEditOutcome(block, attempted)` in `plate_panel_model`: Unchanged when every choice
+  and count is equal and every length is within one picometre of the stored one (a value typed back
+  from its mm display can differ from the stored double in the last bit); Apply otherwise and for
+  an absent or unreadable block. `drawColdPlateCard` calls no mutator for Unchanged and drops the
+  refused draft. `cryostudio::plate_panel_model`: the stored fin typed back over the refused draft,
+  the stored spec itself and a last-bit change of a length are Unchanged; a changed length, count
+  and choice are Apply; no readable block is Apply.
+- (ii) `loadDesign`'s sample-sentinel notice: a readable block whose parameters generate keeps
+  "Regenerate rebuilds the plate from the parameters"; an unreadable block says the sample is used
+  and the parameters are kept and written back on save; parameters that cannot generate say the
+  sample is used and give the generator's error. Neither of the last two names Regenerate.
+  `ColdPlateCardInput::plateIsSample` (a mesh, no import, `meshName` the sentinel): the read-only
+  reason then ends "the procedural sample plate the design names is used" instead of the parser's
+  "the embedded mesh is used". Tested in `app::geometry_document` (three notices) and
+  `cryostudio::plate_panel_model` (the reason).
+- (iii) `plate_viewport_model.hpp`: the `channelsAuthorable` comment says
+  `makePlateViewportGeometry` sets it to `!generatorActive`, `plate.generator.has_value()`.
+- (v) `plateSweepRefusal` returns `coldPlateGeneratorStatus().voidRefusal` for a generated plate
+  that fails the invariant, so `SweepRunner::create` refuses with Run's text and no point is
+  submitted (see the deviation below). `cryostudio::sweep_runner`, `generatedVoidRefusal`: a
+  Parallel plate at 0.5 mm cells is not refused for voids; at 2.5 mm cells every plate field is
+  refused with exactly the status text, `create` returns no runner with that refusal and leaves
+  `plate.result` and the revision alone, `beginRunPlate` refuses the same state with the same text,
+  and after Detach the refusal is gone. Negative control: with the check disabled the case fails
+  6 of 407 checks; restored.
+- Deviation (v): the ruling asks for the runner's existing way of recording a refused point. No
+  plate sweep field moves the geometry, the cell size or the ports, so the snapshot taken at start
+  is the state of every point and the check gives one answer for all of them. Marking every point
+  Failed at `create` would not reach the headless `--sweep` exit code (`sweep_cli.cpp` counts a
+  point as failed only through `sweepPointsSettled`, which the controller fills while admitting,
+  so the command would exit 0 with every point failed), and changing `sweep_cli.cpp` or
+  `window_async_controller.cpp` is outside the step. The refusal therefore uses the runner's plate
+  refusal path (`plateSweepRefusal`, as for solve-for and a coupled pool): the sweep is refused with
+  the same text, nothing is submitted, and the CLI prints `sweep: refused: <text>` and exits 1.
+  `sweep_runner.hpp`'s overview comment lists the new refusal (comment only).
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane3 native` on `b7968b4`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 263`, `native ctest gate PASSED`
+  (log `native-ctest-20261124-111537.log`, with `cryostudio::sweep_runner ... Passed`,
+  `app::cold_plate_state ... Passed`, `app::geometry_document ... Passed`,
+  `cryostudio::plate_panel_model ... Passed`, `cryostudio::window_staging ... Passed`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane3` on `b7968b4`:
+  `wincross compile check PASSED` (log `wincross-20261124-111642.log`, ending
+  `[657/657] Linking CXX executable apps/cryostudio/cryostudio_design_lower_jet_test.exe`).
+- Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+  changed). Not verified: the window (test 10 above; step 7 now also checks that typing the value
+  back adds no step and keeps the result).
+- E18-F1: the row lists every `app_state.hpp` declaration the step adds (checked against
+  `git diff agent/e17-e18-integration -- native/libs/app/include/cryo/app/app_state.hpp`):
+  `detachColdPlateGenerator`, `regenerateColdPlate`, `stageSamplePlate`,
+  `ColdPlateGeneratorStatus` and `coldPlateGeneratorStatus`; the rest are doc comments.
