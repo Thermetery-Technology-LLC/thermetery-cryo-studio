@@ -21,6 +21,8 @@
 
 namespace cryo::plate {
 
+class ThinFeatureMeasurementCache;  // cryo/plate/thin_features.hpp (step 2C.5b)
+
 /// Method/schema refusal before geometry or property work; absent/explicit Uniform returns nullopt.
 std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::PlateSimInput& input);
 
@@ -30,6 +32,12 @@ std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::Plate
 /// built the CO2 table (mirror of runPlateSim's 5th arg; a null scTable on a supercritical input
 /// falls through to the bare E0 result — the prep already emitted the honest cause). Absent ⇒
 /// the E1/E0 paths.
+///
+/// `thinFeatureCache` (step 2C.5b): a caller that solves one mesh many times (the cycle-coupled
+/// search) passes one cache to every call, so the thin-feature measurement is taken once. Null
+/// keeps the behaviour before the cache for a forward solve; a solve-for always shares one
+/// measurement across its probes, through this cache when given, else through its own. Results,
+/// warnings included, are the same bytes with or without it.
 cryo::PlateSimResult simulatePlate(
     const cryo::PlateSimInput& input,
     const std::optional<cryo::SatTable>& table,
@@ -37,6 +45,7 @@ cryo::PlateSimResult simulatePlate(
     const std::function<void(std::optional<double>, const std::string&)>& onProgress = {},
     const std::optional<cryo::LiquidPropTable>& liquidTable = std::nullopt,
     const std::optional<cryo::SupercriticalPropTable>& scTable = std::nullopt,
-    const std::function<bool()>& cancelled = {});
+    const std::function<bool()>& cancelled = {},
+    ThinFeatureMeasurementCache* thinFeatureCache = nullptr);
 
 }  // namespace cryo::plate

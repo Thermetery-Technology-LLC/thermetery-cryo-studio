@@ -339,13 +339,10 @@ struct PartitionLeaves {
   }
 };
 
-/// Metres as millimetres for message text, as the Uniform text prints them (thin_features.cpp).
-std::string thinMm(double metres,int sigFigs) {
-  char buf[48];std::snprintf(buf,sizeof buf,"%.*g",sigFigs,metres*1e3+0.0);return buf;
-}
-std::string thinLocation(const Point& p) {
-  return "("+thinMm(p[0],4)+", "+thinMm(p[1],4)+", "+thinMm(p[2],4)+") mm";
-}
+/// Metres as millimetres for message text: the one formatter the Uniform text uses too
+/// (thin_features.hpp; no exponent form, 2C.5b).
+std::string thinMm(double metres,int sigFigs) {return thinFeatureMmText(metres,sigFigs);}
+std::string thinLocation(const Point& p) {return thinFeatureLocationText(p);}
 const char* thinKind(ThinFeatureKind k) {return k==ThinFeatureKind::Wall?"wall":"gap";}
 std::string thinResolves(const ThinFeatureGroup& g) {
   return thinMm(g.recommendedCellSize,3)+" mm or finer resolves it ("+std::to_string(kMinCellsAcross)+" cells across).";
@@ -493,15 +490,29 @@ std::optional<std::string> adaptivePlateCapabilityIssue(const PlateSimInput& inp
   return std::nullopt;
 }
 
+/// How a preparation gets the plate mesh's thin-feature measurement (spec 2C, step 2C.5b).
+struct ThinFeatureSource {
+  /// The measurement, filled on first use and then shared: the caller's holder, so a simulate's
+  /// later passes reuse what an earlier pass measured.
+  std::shared_ptr<const ThinFeatureMeasurement>& held;
+  /// Where a missing measurement comes from: this cache when given, else measureThinFeatures.
+  ThinFeatureMeasurementCache* cache{nullptr};
+  /// False when the caller discards an E16_GEOMETRY_UNRESOLVED refusal unread (a simulate pass
+  /// that will retry finer): the suffix is then not built, and nothing is measured for it.
+  bool refusalSuffix{true};
+};
+
 static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& input,
     const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
-    const std::vector<ad::RefinementRegion>& solutionRegions,std::shared_ptr<const ThinFeatureMeasurement> thin) {
+    const std::vector<ad::RefinementRegion>& solutionRegions,const ThinFeatureSource& thin) {
   AdaptivePlatePreparation p;p.input=input;
-  // Spec 2C: measured on first use only (a successful preparation or a geometry refusal), and
-  // never when the caller passed its once-per-simulate measurement.
+  // Spec 2C: measured on first use only, where its result is written: the classification of a
+  // successful preparation, or the suffix of a geometry refusal about the plate that the caller
+  // keeps. Every earlier refusal, and a cancel, returns before anything is measured (2C.5b).
   const auto thinFeatures=[&]()->const ThinFeatureMeasurement& {
-    if(!thin)thin=std::make_shared<const ThinFeatureMeasurement>(measureThinFeatures(input.mesh));
-    return *thin;
+    if(!thin.held)thin.held=thin.cache?thin.cache->measure(input.mesh):
+        std::make_shared<const ThinFeatureMeasurement>(measureThinFeatures(input.mesh));
+    return *thin.held;
   };
   const auto fail=[&](const std::string& code,const std::string& message,const std::string& entity="") {
     p.refusal=refusal(code,message);
@@ -608,7 +619,13 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
   if(!g.ok()) {
     std::string message="Adaptive geometry preparation refused.";
     if(!g.diagnostics.empty())message+=" "+g.diagnostics.front().solidId+": "+g.diagnostics.front().message;
-    if(g.status==GeometryStatus::Unresolved)
+    // The suffix names a feature of the plate mesh, so it is added only when the refusal is about
+    // the plate's own geometry: its diagnostic names the plate, or names no solid while the plate
+    // is the only solid. A refusal that names a source body or the IHS slab, or that cannot be
+    // attributed among several solids, keeps its text unchanged (2C.5b, [F] ruling 18).
+    const bool aboutPlate=g.diagnostics.empty()?solids.size()==1:
+        g.diagnostics.front().solidId=="plate" || (g.diagnostics.front().solidId.empty() && solids.size()==1);
+    if(g.status==GeometryStatus::Unresolved && aboutPlate && thin.refusalSuffix)
       message+=thinRefusalSuffix(thinFeatures(),policy.minCellSize,
           g.diagnostics.empty()?std::nullopt:g.diagnostics.front().region);
     fail(g.status==GeometryStatus::BudgetExceeded || g.status==GeometryStatus::AllocationFailed?"E16_RESOURCE_LIMIT":
@@ -867,15 +884,21 @@ static AdaptivePlatePreparation prepareAdaptivePlateImpl(const PlateSimInput& in
   return p;
 }
 
-AdaptivePlatePreparation prepareAdaptivePlate(const PlateSimInput& input,
+static AdaptivePlatePreparation prepareAdaptivePlateGuarded(const PlateSimInput& input,
     const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
-    const std::vector<ad::RefinementRegion>& solutionRegions,std::shared_ptr<const ThinFeatureMeasurement> thinFeatures) {
-  try {return prepareAdaptivePlateImpl(input,policy,cancel,solutionRegions,std::move(thinFeatures));}
+    const std::vector<ad::RefinementRegion>& solutionRegions,const ThinFeatureSource& thin) {
+  try {return prepareAdaptivePlateImpl(input,policy,cancel,solutionRegions,thin);}
   catch(const std::bad_alloc&) {
     AdaptivePlatePreparation p;p.refusal=refusal("E16_RESOURCE_LIMIT","Adaptive physical preparation allocation failed; no partial model was published.");return p;
   } catch(const std::length_error&) {
     AdaptivePlatePreparation p;p.refusal=refusal("E16_RESOURCE_LIMIT","Adaptive physical preparation exceeded an allocation limit; no partial model was published.");return p;
   }
+}
+
+AdaptivePlatePreparation prepareAdaptivePlate(const PlateSimInput& input,
+    const AdaptiveDiscretizationPolicy& policy,const std::function<bool()>& cancel,
+    const std::vector<ad::RefinementRegion>& solutionRegions,std::shared_ptr<const ThinFeatureMeasurement> thinFeatures) {
+  return prepareAdaptivePlateGuarded(input,policy,cancel,solutionRegions,ThinFeatureSource{thinFeatures,nullptr,true});
 }
 
 PlateSimResult publishAdaptivePlate(const AdaptivePlatePreparation& p,const ad::DiffusionResult& sol) {
@@ -1028,7 +1051,8 @@ static PlateSimResult retainAdaptiveFailure(std::optional<PlateSimResult>& last,
 static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const std::optional<SatTable>& table,
     const std::function<void(std::optional<double>,const std::string&)>& progress,
     const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
-    const std::function<bool()>& cancel,std::optional<PlateSimResult>& last,conduction::ConductionBackend* backend) {
+    const std::function<bool()>& cancel,std::optional<PlateSimResult>& last,conduction::ConductionBackend* backend,
+    ThinFeatureMeasurementCache* thinFeatureCache) {
   if(!input.discretization || validateDiscretization(*input.discretization) ||
       input.discretization->mode!=DiscretizationMode::Adaptive)
     return refusal("E16_DISCRETIZATION_INVALID","Adaptive execution requires a valid explicit policy.");
@@ -1045,8 +1069,10 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
       bathSealTarget(input,policy,meshBounds(input.mesh)).has_value()?1:0;
   const size_t requestCapacity=8192-std::min<size_t>(8192,sourceRequests+sealRequests);
   const auto retainFailure=[&](const PlateSimResult& failure) {return retainAdaptiveFailure(last,failure);};
-  // Spec 2C: the plate mesh is fixed for the whole run; measure it once and classify each pass.
-  const auto thinFeatures=std::make_shared<const ThinFeatureMeasurement>(measureThinFeatures(input.mesh));
+  // Spec 2C: the plate mesh is fixed for the whole run, so it is measured at most once. Not here:
+  // the first pass that classifies a preparation or writes a refusal suffix measures, and every
+  // later pass reuses it, so a run refused early or cancelled pays nothing (2C.5b).
+  std::shared_ptr<const ThinFeatureMeasurement> thinFeatures;
   for(uint32_t pass=0;pass<=policy.maxRefinementPasses;++pass) {
     if(cancel && cancel()) {
       if(last)return retainFailure(refusal("E16_CANCELLED","Adaptive refinement cancelled; the last completed level is retained."));
@@ -1058,9 +1084,12 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     for(const auto& [bounds,target]:refinementTargets)
       solutionRegions.push_back({"solution:"+std::to_string(solutionRegions.size()),{bounds.first,bounds.second},std::max(current.minCellSize,target)});
     if(progress)progress(5.0+85.0*pass/(policy.maxRefinementPasses+1),"adaptive geometry and physical assignments");
-    auto prep=prepareAdaptivePlate(input,current,cancel,solutionRegions,thinFeatures);
+    // A geometry refusal at a level that can still refine is retried finer and never read.
+    const bool retryFiner=current.minCellSize>policy.minCellSize && pass<policy.maxRefinementPasses;
+    auto prep=prepareAdaptivePlateGuarded(input,current,cancel,solutionRegions,
+        ThinFeatureSource{thinFeatures,thinFeatureCache,!retryFiner});
     if(!prep.ok()) {
-      if(prep.refusal && prep.refusal->warnings.front().code=="E16_GEOMETRY_UNRESOLVED" && current.minCellSize>policy.minCellSize && pass<policy.maxRefinementPasses)continue;
+      if(prep.refusal && prep.refusal->warnings.front().code=="E16_GEOMETRY_UNRESOLVED" && retryFiner)continue;
       if(last)return retainFailure(*prep.refusal);
       return *prep.refusal;
     }
@@ -1165,9 +1194,10 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
 PlateSimResult simulateAdaptivePlate(const PlateSimInput& input,const std::optional<SatTable>& table,
     const std::function<void(std::optional<double>,const std::string&)>& progress,
     const std::optional<LiquidPropTable>& liquidTable,const std::optional<SupercriticalPropTable>& scTable,
-    const std::function<bool()>& cancel,conduction::ConductionBackend* backend) {
+    const std::function<bool()>& cancel,conduction::ConductionBackend* backend,
+    ThinFeatureMeasurementCache* thinFeatureCache) {
   std::optional<PlateSimResult> last;
-  try {return simulateAdaptivePlateImpl(input,table,progress,liquidTable,scTable,cancel,last,backend);}
+  try {return simulateAdaptivePlateImpl(input,table,progress,liquidTable,scTable,cancel,last,backend,thinFeatureCache);}
   catch(const std::bad_alloc&) {
     auto failure=refusal("E16_RESOURCE_LIMIT","Adaptive solve allocation failed; any last complete level is retained.");
     if(last)return retainAdaptiveFailure(last,failure);
