@@ -1,6 +1,7 @@
 // ============================================================================================
 // plate_lab_view_model_test.cpp - Plate Lab component-lifetime and instance-ownership contract.
 // ============================================================================================
+#include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <set>
@@ -17,6 +18,187 @@ void check(bool condition, const char* message) {
   if (condition) return;
   std::fprintf(stderr, "FAIL: %s\n", message);
   ++failures;
+}
+
+// ---- E18 2F.5 -------------------------------------------------------------------------------
+using cryostudio::ui::CoolantPreview;
+using cryostudio::ui::CoolantPreviewRequest;
+using cryostudio::ui::CoolantPreviewStep;
+
+CoolantPreviewRequest incompRequest(const char* name, double fraction, double anchorK) {
+  CoolantPreviewRequest r;
+  r.fluid.kind = cryo::CoolantFluidKind::Incomp;
+  r.fluid.name = name;
+  r.fluid.massFraction = fraction;
+  r.pressure = 2e5;
+  r.anchorK = anchorK;
+  return r;
+}
+
+CoolantPreview previewFor(const CoolantPreviewRequest& r, double rho) {
+  CoolantPreview p;
+  p.fluid = r.fluid;
+  p.pressure = r.pressure;
+  p.anchorK = r.anchorK;
+  p.knot = cryostudio::ui::CoolantPreviewKnot{r.anchorK, rho, 3600.0, 4e-3, 0.45};
+  p.freezeT = 258.0;
+  return p;
+}
+
+// Acceptance test 4 (spec 2F): a document replace resets the loop UI state. One row per
+// non-persisted Loop card field: how the test fills it and what its default is. A new field
+// (2F.6: evaporatorApplyStatus) adds one row here and one line in resetLoopUiOnDocumentReplace.
+struct LoopUiField {
+  const char* name;
+  void (*fill)(cryostudio::ui::PlateLabUiState&);
+  bool (*atDefault)(const cryostudio::ui::PlateLabUiState&);
+};
+
+const LoopUiField kLoopUiFields[] = {
+    {"chillerSinkStash",
+     [](cryostudio::ui::PlateLabUiState& s) {
+       s.chillerSinkStash = cryo::SinkSpec{cryo::SinkKind::Setpoint, 250.0, {}, {}};
+     },
+     [](const cryostudio::ui::PlateLabUiState& s) { return !s.chillerSinkStash.has_value(); }},
+    {"loopCardMessage",
+     [](cryostudio::ui::PlateLabUiState& s) {
+       s.loopCardMessage = cryostudio::ui::LoopCardMessage{"refused", true, 9};
+     },
+     [](const cryostudio::ui::PlateLabUiState& s) { return !s.loopCardMessage.has_value(); }},
+    {"customFluidDraft",
+     [](cryostudio::ui::PlateLabUiState& s) {
+       s.customFluidDraft = cryostudio::ui::CustomFluidDraft{};
+       s.customFluidDraft->T0 = 300.0;
+     },
+     [](const cryostudio::ui::PlateLabUiState& s) { return !s.customFluidDraft.has_value(); }},
+    {"coolantPreview",
+     [](cryostudio::ui::PlateLabUiState& s) {
+       const CoolantPreviewRequest a = incompRequest("MEG", 0.3, 263.15);
+       (void)cryostudio::ui::stepCoolantPreview(s.coolantPreview, a);
+       cryostudio::ui::coolantPreviewSubmitted(s.coolantPreview, 41);
+       s.coolantPreview.shown = previewFor(a, 1050.0);
+       s.coolantPreview.workerBusy = true;
+     },
+     [](const cryostudio::ui::PlateLabUiState& s) {
+       return !s.coolantPreview.wanted.has_value() && !s.coolantPreview.pendingTicket.has_value() &&
+              !s.coolantPreview.shown.has_value() && !s.coolantPreview.workerBusy;
+     }},
+};
+
+void documentReplaceResetsLoopUiState() {
+  using cryostudio::ui::PlateLabUiState;
+  const PlateLabUiState fresh;
+  for (const LoopUiField& f : kLoopUiFields) {
+    if (!f.atDefault(fresh)) {
+      std::fprintf(stderr, "FAIL: 2F.5 test 4: %s is not at its default in PlateLabUiState{}\n",
+                   f.name);
+      ++failures;
+    }
+  }
+  PlateLabUiState s;
+  for (const LoopUiField& f : kLoopUiFields) f.fill(s);
+  s.stlUnit = cryostudio::ui::MeshUnit::Inch;  // not a Loop card field: the reset leaves it
+  for (const LoopUiField& f : kLoopUiFields) {
+    if (f.atDefault(s)) {
+      std::fprintf(stderr, "FAIL: 2F.5 test 4: filling %s left it at its default\n", f.name);
+      ++failures;
+    }
+  }
+  const std::uint64_t staleTicket = *s.coolantPreview.pendingTicket;
+  const CoolantPreviewRequest staleRequest = *s.coolantPreview.wanted;
+
+  cryostudio::ui::resetLoopUiOnDocumentReplace(s);  // what 1A's afterDocumentReplaced hook runs
+  for (const LoopUiField& f : kLoopUiFields) {
+    if (!f.atDefault(s)) {
+      std::fprintf(stderr, "FAIL: 2F.5 test 4: the document-replace reset left %s set\n", f.name);
+      ++failures;
+    }
+  }
+  check(s.stlUnit == cryostudio::ui::MeshUnit::Inch,
+        "2F.5 test 4: the loop reset touches only the Loop card fields");
+
+  // A preview completion from before the replace is dropped, and stays dropped after design B
+  // asks for the very same request (its new ticket differs).
+  check(!cryostudio::ui::acceptCoolantPreview(s.coolantPreview, staleTicket,
+                                              previewFor(staleRequest, 1050.0)) &&
+            !s.coolantPreview.shown.has_value(),
+        "2F.5 test 4: a preview completion from before the replace is dropped");
+  check(cryostudio::ui::stepCoolantPreview(s.coolantPreview, staleRequest) ==
+            CoolantPreviewStep::SubmitToWorker,
+        "2F.5 test 4: design B's identical request is submitted afresh");
+  cryostudio::ui::coolantPreviewSubmitted(s.coolantPreview, staleTicket + 1);
+  check(!cryostudio::ui::acceptCoolantPreview(s.coolantPreview, staleTicket,
+                                              previewFor(staleRequest, 1050.0)),
+        "2F.5 test 4: the old ticket still answers nothing after design B submits");
+  check(cryostudio::ui::acceptCoolantPreview(s.coolantPreview, staleTicket + 1,
+                                             previewFor(staleRequest, 1051.0)) &&
+            s.coolantPreview.shown.has_value() && s.coolantPreview.shown->knot->rho == 1051.0 &&
+            !s.coolantPreview.pendingTicket.has_value(),
+        "2F.5 test 4: design B's own completion is shown");
+
+  // The full Plate Lab unmount (which the hook also runs) clears the preview state too.
+  cryostudio::ui::plateLabViewUnmounted(s);
+  for (const LoopUiField& f : kLoopUiFields) {
+    if (!f.atDefault(s)) {
+      std::fprintf(stderr, "FAIL: 2F.5: the Plate Lab unmount left %s set\n", f.name);
+      ++failures;
+    }
+  }
+}
+
+// The preview identity rules: a newer request supersedes a pending one, a late answer to the old
+// request is dropped, an answer must match its request's inputs, an unchanged request submits
+// nothing, and library/custom fluids are computed on the UI thread.
+void coolantPreviewIdentity() {
+  cryostudio::ui::CoolantPreviewState st;
+  const CoolantPreviewRequest a = incompRequest("MEG", 0.3, 263.15);
+  CoolantPreviewRequest b = a;
+  b.anchorK = 265.15;  // the user edited the setpoint
+  check(cryostudio::ui::stepCoolantPreview(st, std::nullopt) == CoolantPreviewStep::None,
+        "2F.5: no request, nothing to preview");
+  check(cryostudio::ui::stepCoolantPreview(st, a) == CoolantPreviewStep::SubmitToWorker,
+        "2F.5: an INCOMP request goes to the worker");
+  cryostudio::ui::coolantPreviewSubmitted(st, 1);
+  check(cryostudio::ui::stepCoolantPreview(st, a) == CoolantPreviewStep::None,
+        "2F.5: an unchanged request submits nothing");
+  check(cryostudio::ui::stepCoolantPreview(st, b) == CoolantPreviewStep::SubmitToWorker &&
+            !st.pendingTicket.has_value() && !st.shown.has_value(),
+        "2F.5: a changed draft drops the pending ticket and the shown preview");
+  cryostudio::ui::coolantPreviewSubmitted(st, 2);
+  check(!cryostudio::ui::acceptCoolantPreview(st, 1, previewFor(a, 1050.0)) && !st.shown,
+        "2F.5: a preview that arrives after its draft changed is dropped");
+  check(!cryostudio::ui::acceptCoolantPreview(st, 2, previewFor(a, 1050.0)) && !st.shown,
+        "2F.5: a completion whose inputs are not the wanted request's is dropped");
+  check(cryostudio::ui::acceptCoolantPreview(st, 2, previewFor(b, 1049.0)) && st.shown &&
+            st.shown->anchorK == 265.15,
+        "2F.5: the current request's completion is shown");
+  check(!cryostudio::ui::acceptCoolantPreview(st, 2, previewFor(b, 1.0)) &&
+            st.shown->knot->rho == 1049.0,
+        "2F.5: a ticket is answered once");
+  check(cryostudio::ui::stepCoolantPreview(st, std::nullopt) == CoolantPreviewStep::None &&
+            !st.wanted && !st.shown,
+        "2F.5: the chiller loop turned off clears the preview");
+
+  CoolantPreviewRequest custom;
+  custom.fluid.kind = cryo::CoolantFluidKind::Custom;
+  custom.fluid.name = "custom";
+  custom.pressure = 2e5;
+  custom.anchorK = 300.0;
+  check(cryostudio::ui::stepCoolantPreview(st, custom) == CoolantPreviewStep::ComputeHere,
+        "2F.5: a custom fluid is previewed on the UI thread");
+  check(!cryostudio::ui::acceptLocalCoolantPreview(st, previewFor(a, 1.0)) && !st.shown,
+        "2F.5: a local preview of another request is not shown");
+  check(cryostudio::ui::acceptLocalCoolantPreview(st, previewFor(custom, 990.0)) && st.shown,
+        "2F.5: the local preview of the current request is shown");
+  CoolantPreviewRequest library = custom;
+  library.fluid.kind = cryo::CoolantFluidKind::Library;
+  library.fluid.name = "IPA";
+  check(cryostudio::ui::stepCoolantPreview(st, library) == CoolantPreviewStep::ComputeHere,
+        "2F.5: a library fluid is previewed on the UI thread");
+  CoolantPreviewRequest heos = custom;
+  heos.fluid = cryo::CoolantFluidSpec{};
+  check(cryostudio::ui::stepCoolantPreview(st, heos) == CoolantPreviewStep::SubmitToWorker,
+        "2F.5: a CoolProp HEOS liquid goes to the worker");
 }
 
 }  // namespace
@@ -192,6 +374,10 @@ int main() {
   first.customFluidDraft->T0 = 300.0;
   cryostudio::ui::plateLabViewUnmounted(first);
   check(!first.customFluidDraft.has_value(), "Plate Lab unmount drops an open custom-fluid draft");
+
+  documentReplaceResetsLoopUiState();
+  coolantPreviewIdentity();
+
   check(second.stlUnit == MeshUnit::Mm && second.adapter.numberFields.empty(),
         "unmounting one Plate Lab instance leaves another instance untouched");
 

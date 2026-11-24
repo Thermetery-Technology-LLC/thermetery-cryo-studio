@@ -539,6 +539,42 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
   return events;
 }
 
+// E18 2F.5 (spec 2F, "Custom editor and property preview"): the Loop card's property preview,
+// polled once per frame beside the loop mailbox. The UI thread never calls CoolProp and never
+// waits: CoolProp and INCOMP previews go to the worker's coalescing preview mailbox (a newer
+// request replaces a waiting one) and come back here by ticket; library and custom fluids are
+// built here, CoolProp-free. A completion is shown only for the request the card still waits
+// for (acceptCoolantPreview: its ticket AND its fluid, pressure and anchor), so an answer that
+// arrives after its draft changed or after a document replace is dropped. Nothing here touches
+// the engine coordinator, the run history, the document history or a revision: a preview is not
+// a run and not an edit. Outside the Plate Lab no request is made.
+void pollCoolantPreview(ShellState& st) {
+  cryostudio::ui::CoolantPreviewState& preview = st.platelab.coolantPreview;
+  if (std::optional<cryostudio::SolverThread::CoolantPreviewDone> done =
+          st.solver.takeCoolantPreview()) {
+    (void)cryostudio::ui::acceptCoolantPreview(preview, done->ticket, std::move(done->preview));
+  }
+  preview.workerBusy = st.solver.busy();
+  const std::optional<cryostudio::ui::CoolantPreviewRequest> request =
+      st.app.view == cryo::app::AppView::Platelab ? cryostudio::ui::coolantPreviewRequest(st.app)
+                                                  : std::nullopt;
+  switch (cryostudio::ui::stepCoolantPreview(preview, request)) {
+    case cryostudio::ui::CoolantPreviewStep::SubmitToWorker:
+      cryostudio::ui::coolantPreviewSubmitted(
+          preview, st.solver.submitCoolantPreview(request->fluid, request->pressure,
+                                                  request->anchorK));
+      break;
+    case cryostudio::ui::CoolantPreviewStep::ComputeHere:
+      if (std::optional<cryostudio::ui::CoolantPreview> local = cryostudio::previewCoolantWithoutProps(
+              request->fluid, request->pressure, request->anchorK)) {
+        (void)cryostudio::ui::acceptLocalCoolantPreview(preview, std::move(*local));
+      }
+      break;
+    case cryostudio::ui::CoolantPreviewStep::None:
+      break;
+  }
+}
+
 // ---- E17 1A.2: document state, deferred actions and lifecycle hooks -------------------------
 
 // The transient spec draft reaches plate.transient only on Run (or Save). It is pending while it
@@ -661,6 +697,12 @@ void registerShellDocumentHooks(ShellState& st) {
     // run/scrub/draft state — clear it and invalidate in-flight completions so design A's march
     // can never present, scrub, or persist inside design B's session.
     resetTransientForDesignLoad(st);
+    // E18 2F.5: design A's Loop card state (sink stash, card message, custom-fluid draft,
+    // property preview) never reaches design B, and a waiting preview request is dropped from the
+    // worker; a preview already running answers with an old ticket, which the card drops. Named
+    // apart from the unmount below so it holds even if the Plate Lab stays mounted across a replace.
+    cryostudio::ui::resetLoopUiOnDocumentReplace(st.platelab);
+    st.solver.discardCoolantPreview();
     cryostudio::ui::plateLabViewUnmounted(st.platelab);
     st.plateViewport.directEdit = {};
     st.plateViewport.editor = {};
@@ -2875,6 +2917,7 @@ int runWindowSession(const Options& opts) {
     cryostudio::WindowAsyncEffects asyncEffects = app.asyncController.advance(
         app.app, std::move(asyncEvents), [&app]() { flushWorkshopWrites(app); });
     applyWindowAsyncEffects(app, std::move(asyncEffects));
+    pollCoolantPreview(app);  // E18 2F.5: display only, after the run completions
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();

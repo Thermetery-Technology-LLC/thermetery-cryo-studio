@@ -292,6 +292,31 @@ void drawCustomFluidEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   else if (cancel) ui.customFluidDraft.reset();
 }
 
+/// E18 2F.5: the property preview under the Fluid section (presentLoopCoolantPreview decides
+/// every string, the advisory and whether numbers are shown). The shell's per-frame poll
+/// (window_app.cpp pollCoolantPreview) fills ui.coolantPreview; nothing here calls CoolProp or
+/// the solver thread, and nothing here writes the document.
+void drawLoopCoolantPreview(const cryo::app::AppState& st, const PlateLabUiState& ui) {
+  const LoopCoolantPreviewView view =
+      presentLoopCoolantPreview(coolantPreviewRequest(st), ui.coolantPreview);
+  if (!view.show) return;
+  ImGui::PushID("loop-coolant-preview");
+  panel::mutedText(view.title);
+  panel::hintText(view.anchorLine);
+  if (view.anchorNote.has_value()) panel::hintText(*view.anchorNote);
+  if (view.pendingNote.has_value()) panel::hintText(*view.pendingNote);
+  for (const LoopCoolantPreviewRow& row : view.rows) {
+    panel::mutedText(row.label);
+    ImGui::SameLine();
+    ImGui::TextUnformatted(row.value.c_str());
+  }
+  if (view.advisory.has_value()) {
+    panel::styledWrapped(*view.advisory, view.advisoryCritical ? panel::kDanger : panel::kWarn);
+  }
+  for (const std::string& message : view.messages) panel::warnText(message);
+  ImGui::PopID();
+}
+
 void drawLoopFluidSection(cryo::app::AppState& st, PlateLabUiState& ui,
                           const LoopFluidSectionView& view) {
   loopSectionHeading(view.title);
@@ -321,6 +346,7 @@ void drawLoopFluidSection(cryo::app::AppState& st, PlateLabUiState& ui,
   panel::hintText(view.hint);
   for (const std::string& note : view.notes) panel::hintText(note);
   loopIssueList(view.issues);
+  drawLoopCoolantPreview(st, ui);
   ImGui::PopID();
 }
 

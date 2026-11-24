@@ -148,6 +148,11 @@ struct PlateLabUiState {
   /// state: plate.loop.fluid is written only by commitCustomFluid, once the draft is complete
   /// and its verdict passes. 2F.5 resets it on every document replace (afterDocumentReplaced).
   std::optional<CustomFluidDraft> customFluidDraft;
+  /// E18 2F.5 (spec 2F, "Custom editor and property preview"): the Fluid section's property
+  /// preview: the request it waits for or shows, the worker ticket that answers it and the
+  /// preview itself (loop_panel_model's CoolantPreviewState). Display only; never persisted,
+  /// never part of an undo step. Reset on every document replace (resetLoopUiOnDocumentReplace).
+  CoolantPreviewState coolantPreview;
   PlateLabAdapterState adapter;
 };
 
@@ -199,6 +204,32 @@ bool takePlateLoopRunRequest(PlateLabFrameCommands& commands);
 /// Mirror PlateLabView unmount: discard every component-local panel/editor/draft value. Store
 /// state and viewport state are deliberately not arguments and remain untouched.
 void plateLabViewUnmounted(PlateLabUiState& state);
+
+/// E18 2F.5 (spec 2F, "Data model and validation", Lifecycle): what 1A's afterDocumentReplaced
+/// hook resets so nothing of design A's Loop card survives into design B: the chiller sink
+/// stash, the card message, the custom-fluid draft and the property preview (its pending ticket
+/// goes with it, so a preview completion from before the replace is dropped by
+/// acceptCoolantPreview). One statement per field, each back to its PlateLabUiState{} default;
+/// a new loop UI field adds its own line here and in the plate_lab_view_model test's pin.
+void resetLoopUiOnDocumentReplace(PlateLabUiState& state);
+
+/// E18 2F.5: one per-frame step of the property preview, given the card's current request
+/// (coolantPreviewRequest). An unchanged request does nothing. A changed one becomes `wanted`,
+/// drops the shown preview and any pending ticket (a late answer to the old request is then
+/// dropped), and returns where the new preview is computed: on the worker (CoolProp and INCOMP)
+/// or here on the UI thread (library and custom, CoolProp-free). No request ⇒ None.
+enum class CoolantPreviewStep : std::uint8_t { None, SubmitToWorker, ComputeHere };
+CoolantPreviewStep stepCoolantPreview(CoolantPreviewState& state,
+                                      const std::optional<CoolantPreviewRequest>& current);
+/// The worker took the request: remember its ticket (SolverThread::submitCoolantPreview).
+void coolantPreviewSubmitted(CoolantPreviewState& state, std::uint64_t ticket);
+/// A worker completion (SolverThread::takeCoolantPreview). Shown IFF its ticket is the pending
+/// one AND it was computed for exactly `wanted` (fluid, pressure, anchor); otherwise dropped.
+/// Returns whether it was shown.
+bool acceptCoolantPreview(CoolantPreviewState& state, std::uint64_t ticket, CoolantPreview preview);
+/// A preview computed on the UI thread (library and custom fluids): shown IFF it was computed
+/// for exactly `wanted` and no worker ticket is pending. Returns whether it was shown.
+bool acceptLocalCoolantPreview(CoolantPreviewState& state, CoolantPreview preview);
 
 /// ChannelsResults owns applyStatus on the web. When that conditional child disappears its local
 /// status disappears too; retaining the child across one channel result to another retains it.

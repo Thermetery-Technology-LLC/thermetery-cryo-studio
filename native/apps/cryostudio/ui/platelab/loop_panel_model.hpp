@@ -365,4 +365,112 @@ void recordLoopCommit(std::optional<LoopCardMessage>& slot, const LoopCommit& co
 std::optional<LoopCardMessage> visibleLoopCardMessage(const std::optional<LoopCardMessage>& slot,
                                                       std::uint64_t revisionNow);
 
+// ============================================================================================
+// E18 2F.5 — the coolant property preview (spec 2F, "Custom editor and property preview")
+//
+// Before a run the Fluid section shows density, cp, viscosity, conductivity and the freeze
+// point at the chiller anchor temperature, read off knot 0 of the table the run's prep builds
+// (previewCoolant in solver_thread.hpp; the prep anchors that knot at the same temperature).
+// CoolProp and INCOMP fluids are previewed on the solver thread, which owns PropsAPI (the
+// coalescing submitCoolantPreview / takeCoolantPreview mailbox); library and custom fluids on
+// the UI thread, because their builders are CoolProp-free. A preview is display only: no engine
+// claim, no run record or ledger entry, no user edit, so it never dirties the document and
+// never adds an undo step. The data types live here (plain cryo types, no CoolProp linkage) so
+// PlateLabUiState, the worker mailbox and the presenter share one definition.
+// ============================================================================================
+
+/// The temperature the preview is read at: the setpoint of a setpoint sink, the evaporator
+/// saturation temperature of an evaporator-UA sink, the solved cycle's Te for a fromCycle sink
+/// (which is NOT the run's anchor: the run anchors at its own estimate of the coupled Te minus a
+/// margin, so the card says so).
+enum class CoolantPreviewAnchor : std::uint8_t { Setpoint, EvaporatorTsat, SolvedCycleTe };
+
+/// One preview request: the loop fluid as the prep reads it (the loop's `fluid` object, else the
+/// HEOS liquid named by the inlet fluid), the loop pressure datum and the anchor temperature.
+/// Requests compare by value; the card shows a result only for the request it waits for.
+struct CoolantPreviewRequest {
+  cryo::CoolantFluidSpec fluid;
+  double pressure{0};  ///< Pa (the authored pressure, read as the pump discharge datum).
+  double anchorK{0};   ///< K
+  CoolantPreviewAnchor anchor{CoolantPreviewAnchor::Setpoint};
+  bool operator==(const CoolantPreviewRequest&) const = default;
+};
+
+/// True for the kinds whose table needs PropsAPI (CoolProp HEOS and INCOMP): those go to the
+/// worker. Library and custom tables are built on the UI thread.
+inline bool coolantPreviewOnWorker(const cryo::CoolantFluidSpec& fluid) {
+  return fluid.kind == cryo::CoolantFluidKind::CoolProp ||
+         fluid.kind == cryo::CoolantFluidKind::Incomp;
+}
+
+/// Knot 0 of the liquid table (SI): the state the prep anchors the run at.
+struct CoolantPreviewKnot {
+  double T{0};    ///< K
+  double rho{0};  ///< kg/m³
+  double cp{0};   ///< J/(kg·K)
+  double mu{0};   ///< Pa·s
+  double k{0};    ///< W/(m·K)
+  bool operator==(const CoolantPreviewKnot&) const = default;
+};
+
+/// What previewCoolant returns: the inputs it was computed for (the identity the card compares
+/// when it takes a result), knot 0, the freeze point, the validity ceiling of a dome-less table,
+/// and the builder's own COOLANT_* rows. `knot` is absent when no table could be built (the rows
+/// say why); `unavailable` is set when no preview could be attempted (CoolProp is not built in,
+/// or its backend failed to start).
+struct CoolantPreview {
+  cryo::CoolantFluidSpec fluid;
+  double pressure{0};
+  double anchorK{0};
+  std::string fluidName;                  ///< the table's fluid name (coolantFluidName otherwise)
+  std::optional<CoolantPreviewKnot> knot;
+  std::optional<double> freezeT;          ///< K; absent for HEOS liquids (no freeze guard)
+  std::optional<double> ceilingT;         ///< K; the dome-less table's validity ceiling
+  std::vector<cryo::SimWarning> rows;     ///< COOLANT_* rows, in the builder's order
+  std::optional<std::string> unavailable;
+};
+
+/// The card's preview state (PlateLabUiState::coolantPreview; non-persisted, never in an undo
+/// snapshot). `wanted` is the request the card shows or waits for; `pendingTicket` the worker
+/// ticket that will answer it (submitCoolantPreview mints tickets, never reused); `shown` the
+/// preview of exactly `wanted`, never of another request. A document replace resets it, so a
+/// completion from before the replace matches no ticket and is dropped.
+struct CoolantPreviewState {
+  std::optional<CoolantPreviewRequest> wanted;
+  std::optional<std::uint64_t> pendingTicket;
+  std::optional<CoolantPreview> shown;
+  bool workerBusy{false};  ///< the shell's per-frame SolverThread::busy() (a run holds the worker)
+};
+
+/// The current request of st.plate.loop: nullopt without a chiller loop (no loop block or no
+/// sink), for a fromCycle sink without a solved cycle, or when the pressure or the anchor is not
+/// a finite positive number (the section issues already say why).
+std::optional<CoolantPreviewRequest> coolantPreviewRequest(const cryo::app::AppState& st);
+
+struct LoopCoolantPreviewRow {
+  std::string label;
+  std::string value;
+};
+
+/// The preview block under the Fluid section. `show` IFF a request exists. While the result for
+/// the current request has not arrived, `pendingNote` is set and no numbers are shown (never
+/// stale ones). `advisory` is the freeze verdict: critical at or below the freezing point (Run
+/// refuses it with COOLANT_BELOW_FREEZE), a warning inside the kCoolantFreezeMarginK band.
+struct LoopCoolantPreviewView {
+  bool show{false};
+  std::string title;                       ///< "Properties at the chiller setpoint"
+  std::string anchorLine;                  ///< "−15.0 °C, 2.00 bar"
+  std::optional<std::string> anchorNote;   ///< the fromCycle "not the run anchor" note
+  std::optional<std::string> pendingNote;
+  std::vector<LoopCoolantPreviewRow> rows;
+  std::optional<std::string> advisory;
+  bool advisoryCritical{false};
+  std::vector<std::string> messages;       ///< "<CODE>: <message>" per builder row, or unavailable
+};
+
+/// Pure presentation: `current` is coolantPreviewRequest(st) at draw time, so an edit made this
+/// frame shows the pending note until its own preview arrives.
+LoopCoolantPreviewView presentLoopCoolantPreview(const std::optional<CoolantPreviewRequest>& current,
+                                                 const CoolantPreviewState& state);
+
 }  // namespace cryostudio::ui

@@ -124,6 +124,50 @@ bool takePlateLoopRunRequest(PlateLabFrameCommands& commands) {
 
 void plateLabViewUnmounted(PlateLabUiState& state) { state = PlateLabUiState{}; }
 
+void resetLoopUiOnDocumentReplace(PlateLabUiState& state) {
+  state.chillerSinkStash.reset();
+  state.loopCardMessage.reset();
+  state.customFluidDraft.reset();
+  state.coolantPreview = CoolantPreviewState{};
+}
+
+namespace {
+bool previewIsFor(const CoolantPreview& preview, const CoolantPreviewRequest& request) {
+  return preview.fluid == request.fluid && preview.pressure == request.pressure &&
+         preview.anchorK == request.anchorK;
+}
+}  // namespace
+
+CoolantPreviewStep stepCoolantPreview(CoolantPreviewState& state,
+                                      const std::optional<CoolantPreviewRequest>& current) {
+  if (state.wanted == current) return CoolantPreviewStep::None;
+  state.wanted = current;
+  state.shown.reset();
+  state.pendingTicket.reset();
+  if (!current.has_value()) return CoolantPreviewStep::None;
+  return coolantPreviewOnWorker(current->fluid) ? CoolantPreviewStep::SubmitToWorker
+                                                : CoolantPreviewStep::ComputeHere;
+}
+
+void coolantPreviewSubmitted(CoolantPreviewState& state, std::uint64_t ticket) {
+  state.pendingTicket = ticket;
+}
+
+bool acceptCoolantPreview(CoolantPreviewState& state, std::uint64_t ticket, CoolantPreview preview) {
+  if (!state.pendingTicket.has_value() || *state.pendingTicket != ticket) return false;
+  if (!state.wanted.has_value() || !previewIsFor(preview, *state.wanted)) return false;
+  state.pendingTicket.reset();
+  state.shown = std::move(preview);
+  return true;
+}
+
+bool acceptLocalCoolantPreview(CoolantPreviewState& state, CoolantPreview preview) {
+  if (state.pendingTicket.has_value()) return false;
+  if (!state.wanted.has_value() || !previewIsFor(preview, *state.wanted)) return false;
+  state.shown = std::move(preview);
+  return true;
+}
+
 void setPlateChannelsResultsMounted(PlateLabUiState& state, bool mounted) {
   if (!mounted) state.applyStatus.reset();
 }
