@@ -177,6 +177,10 @@ against 244.10 K).
 | Warnings | none | none | none |
 | Dump SHA-256 | `bb192849…d415a8` | `6b895503…564988` | `5b66a929…b0f4ca` |
 
+The numbers in this table and the three dump SHAs were moved by E18 2D (the corrected single-phase
+plate model, `e7-sp-native-1.0.0`); the re-recorded values are in
+[E18 2D re-record](#e18-2d-re-record--loop-fixture-dumps-2026-11-24) below.
+
 The cycle e2e's apply + re-solve reads seam 6.8e-8 and ledger 0 (both OK). `Tmax` is the body
 peak; the ceiling test is on the channel-wall peak, which stays under 313.15 K on every demo.
 
@@ -250,6 +254,89 @@ calls it exactly 40 times. Model, as built:
 
 Pump heat warms the brine 0.03 K and lowers its viscosity, which moves the operating point
 4.6e-5 kg/s up the curve.
+
+## E18 2D re-record — loop-fixture dumps (2026-11-24)
+
+E18 step 2D.6 (spec 2D, "Re-pins and qualification"). The plate inside every E15 loop runs the
+single-phase march, which E18 2D replaced: friction from the duct shape and the developing-flow
+term, plenum port losses (`K_{in} = 0.5`, `K_{out} = 1.0`) and mid-flux acceleration in the
+pressure drop, and a duct-shape, thermal-entrance `Nu` in place of `Nu = 4.36`. The loop lines keep
+`singlePhaseDP` and `singlePhaseNu`, so the line drops, the supply pressure, the supply and return
+temperatures, the Reynolds numbers, the freeze margins, the inventories and the cycle readout do
+not move; the plate's drop (`dPCommon`), the pump head, the return and suction pressures and the
+plate's peak temperature do. Minted on Linux aarch64 (GCC 13.3, `dev-linux-gcc`), not on the
+Windows build that minted the values above, so every SHA here is a per-environment value for
+confirmation on the owner's Windows machine (E18 [F] ruling 8). Earlier rows stay as recorded.
+
+Command, for each fixture `native/tests/fixtures/<name>.design.json`, from the repository root, at
+`N = 1` and `N = 4`:
+`CRYO_HOST_THREADS=N native/build/dev-linux-gcc/apps/cryostudio/cryostudio --open <fixture> --plate-use-sample --run-plate-loop --cpu-threads N --dump-plate-loop-json <out>`.
+Every 1-thread dump is byte-identical to its 4-thread dump (`cmp`).
+
+| Fixture | SHA-256 (1 thread == 4 threads) | Bytes | Verdict line |
+|---|---|---|---|
+| `plate-e15-loop-secondary-setpoint` | `3185170b88e45e28e3a730dfd461915ba71e5f3dcdad1a833ec2967ec26ab0d3` | 834,744 | `ok=1 stations=1 dPCommon 35630.9 Pa totalDuty 200.0 W split it=0 … solves=1` |
+| `plate-e15-loop-secondary-ua` | `c9c3bd121277a8d11a4735a845aea4c23ce8297bb56925b1bb75c9aa45ed367c` | 837,328 | `ok=1 stations=1 dPCommon 39424.8 Pa totalDuty 200.0 W split it=0 … solves=3` |
+| `plate-e15-loop-secondary-cycle` | `2b2eb63e5e0063425080a246f9eaf26df3da4d6b2b68e239351f8043bed2f88e` | 835,928 | `ok=1 stations=1 dPCommon 38444.0 Pa totalDuty 200.0 W split it=0 … solves=6` |
+| `plate-e15-loop-secondary-curve` | `16b43eaa6366dde743730e89d08ae253629cf809398a475374b81f765a6522c7` | 835,018 | `ok=1 stations=1 dPCommon 30738.1 Pa totalDuty 200.0 W split it=0 … solves=40` |
+| curve, `heatToFluid: true` (the e2e heat arm) | `9444392d8aacbec95db2af23c9038773e3273b701a3caacb780bb9daf58a8203` | 835,180 | `ok=1 stations=1 dPCommon 30730.6 Pa totalDuty 200.0 W split it=0 … solves=40` |
+| `plate-e13-loop-series-e0` | `55ba4737c2eb9b73418d18b9f91344cbd842a10d5019e8d54ced2d729fa789e0` | 1,189,341 | unchanged: the E0 stations run no channel march |
+| `plate-e13-loop-2x1` | `0b0cf7f852dcad7815228a778e3470a1ff3885425f7768cd4ab286279a6904dc` | 1,435,328 | two-phase R134a, not moved by 2D (E18 2D.4 found its dump identical before and after); this is the aarch64 value of the dump recorded above as `43c38881…` on x86-64, the same platform split as its plate-only dump in the E14 record |
+
+The heat-arm design is the curve fixture with `"heatToFluid": true` after `"efficiency": 0.6`, the
+rewrite `plate_e2e_loop_secondary_curve.cmake` makes.
+
+**Walkthrough values** (the retarget table above; before is that table, after is these dumps):
+
+| Quantity | Setpoint −15 °C | UA 1.2 kW/K at −22 °C | R404A fromCycle |
+|---|---|---|---|
+| Supply / return T | 258.150 / 258.265 K (unchanged) | 251.266 / 251.381 K (unchanged) | 252.866 / 252.981 K (unchanged) |
+| Peak T (`Tmax`) | 284.05 → 282.40 K | 286.67 → 277.07 K | 284.52 → 278.25 K |
+| Plate ΔP (`dPCommon`) | 21.1 → 35.6 kPa | 22.3 → 39.4 kPa | 22.1 → 38.4 kPa |
+| Plate ΔP parts, channel 0 (friction / ports / acceleration) | 9.45 / 23.08 / 3.10 kPa | 13.19 / 23.13 / 3.11 kPa | 12.13 / 23.20 / 3.12 kPa |
+| Closure iterations | 1 | 3 | 6 |
+| Pump ΔP / hydraulic power | 67.5 kPa / 33.7 W → 82.1 kPa / 41.0 W | 72.8 kPa / 36.4 W → 89.9 kPa / 45.0 W | 71.7 kPa / 35.9 W → 88.1 kPa / 44.1 W |
+| Line ΔP supply / return | 23.2 / 23.2 kPa (unchanged) | 25.3 / 25.2 kPa (unchanged) | 24.8 / 24.8 kPa (unchanged) |
+| Supply / return pressure | 176.8 / 132.5 → 176.8 / 117.9 kPa | 174.7 / 127.2 → 174.7 / 110.1 kPa | 175.2 / 128.3 → 175.2 / 111.9 kPa |
+| Reynolds (supply) | 5411 | 4140 | 4427 |
+| Freeze margin | 23.98 K | 17.09 K | 18.69 K |
+| Inventory | 4.348 kg | 4.357 kg | 4.355 kg |
+| Cycle | — | — | Te 251.897 K, COP 2.537 (unchanged) |
+| Warnings | none | none | none |
+
+The "before" plate ΔP is the old pump ΔP less the two line drops. The ports part dominates at
+30 L/min: `\Delta P_{ports} = (K_{in} + K_{out})\,\frac{G_c^2}{2\rho}` with `G_c = \dot{m}/A_c`.
+
+Pump-curve demo (the M4 table above; `\rho_0` 1275.85 kg/m³):
+
+| Quantity | `heatToFluid` absent | `heatToFluid: true` |
+|---|---|---|
+| Operating flow | 0.6168395 → 0.5850010 kg/s (27.51 L/min) | 0.6168853 → 0.5850668 kg/s |
+| Head (`pumpCurveDP`) / system `pumpDP` | 63657.93 → 70832.59 / 70832.59 Pa | 63647.35 → 70818.16 / 70818.16 Pa |
+| Hydraulic / shaft power | 30.777 / 51.295 → 32.478 / 54.130 W | 30.774 / 51.290 → 32.475 / 54.125 W (`pumpHeatW` 54.1253 W) |
+| Supply temperature (manifold inlet) | 258.1500 K | 258.1804 → 258.1838 K |
+| Return temperature | 258.2686 → 258.2750 K | 258.2990 → 258.3089 K |
+| Sink duty | 200.0005 → 199.9991 W | 251.2908 → 254.1245 W (`= 200 + pumpHeatW`) |
+| Supply / suction pressure | 178.05 / 136.34 → 179.94 / 129.17 kPa | 178.05 / 136.35 → 179.94 / 129.18 kPa |
+| Line ΔP supply / return, Re (supply) | 21.95 / 21.92 → 20.06 / 20.03 kPa, 5232 → 4962 | 21.95 / 21.92 → 20.06 / 20.03 kPa, 5238 → 4968 |
+| Warnings | none | none |
+
+The steeper plate drop moves the operating point 0.032 kg/s down the curve, so the lines carry
+less flow and drop less. The 40th probe sits `7.2 \times 10^{-7}` Pa off the crossing
+(`1.0 \times 10^{-11}` of the head), as before.
+
+Flow split: every station in these dumps carries no `CHANNEL_SPLIT_NOT_CONVERGED` (the warning the
+plate's `FlowSplit` audit raises when it is not converged), and the loop-level `splitConverged` is
+`true` in all seven dumps.
+
+Ceiling arms (acceptance (vii) and the setpoint driver's IPA arm, both still asserting their
+warning): the 600 W MEG-30 % twin no longer reaches 373.15 K under 2D (die 398.23 K, no warning),
+so `plate-e15-m0-meg30-ceiling.design.json` is now 1200 W at 0.04 kg/s: `run-plate ok=1 Tmax
+500.33 K Rjc 0.1647 K/W 54 iters`, one `COOLANT_TABLE_CEILING` ("peak wall temperature 426.39 K").
+Power alone cannot do it at 0.02 kg/s: the box-body table span is the 10 K minimum, and at 800 W
+the bulk reaches its top and `SP_PROPS_RANGE` fires. The IPA arm raises each body from 100 W to
+300 W: peak wall 340.81 K against IPA's 300 K ceiling, one `COOLANT_TABLE_CEILING`, no `SP_*` row.
+The 200 W MEG-30 % fixture reads `Tmax 308.30 K Rjc 0.1919 K/W 45 iters`, no warning.
 
 ## M5 (ζ) — loop panel
 

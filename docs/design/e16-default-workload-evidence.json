@@ -398,5 +398,139 @@
     "os": "Windows 11 IoT Enterprise LTSC, build 26100",
     "toolchain": "GCC 16.1.0, CMake Release, ffp-contract=off, CoolProp enabled",
     "basis": "Same local host inventory recorded in docs/design/e16-baseline-workloads.md; no machine/user identifiers retained."
+  },
+  "e18Step2D6WaterblockRerun": {
+    "recordedOn": "2026-11-24",
+    "step": "E18 2D.6 (spec 2D, re-pins and qualification)",
+    "reason": "Rerun of the balanced waterblock after the corrected single-phase model (e7-sp-native-1.0.0): duct-shape friction and Nu, thermal entrance, port losses. A higher entrance h could add outer iterations past the 45 s envelope.",
+    "command": "cryostudio_e16_defaults_test waterblock, five fresh processes in sequence, each under /usr/bin/time -v, CRYO_VALIDATION_DIR set to the worktree's validation/",
+    "binary": {
+      "path": "native/build/dev-linux-gcc/apps/cryostudio/cryostudio_e16_defaults_test",
+      "sha256": "7f147143bef13242de3598bf4b79af0db51bd55222cc2f9dd06d36dde8d8457f",
+      "buildParentCommit": "0221797",
+      "note": "Built from the 2D.5 tip 0221797 (the engine and this test are unchanged by 2D.6, whose commit b9e99bc touches tests, fixtures and cmake scripts only); the binary hash still matched after the 2D.6 gate rebuild."
+    },
+    "measurement": {
+      "duration": "steady_clock in the test: worker submission through completed-result polling, as above.",
+      "memory": "GNU time maximum resident set size (KiB, converted to bytes here); the test reads PeakWorkingSetSize only on _WIN32. Whole process.",
+      "isolation": "Not isolated: other build and test lanes ran on the host (load average 10.8 to 22.2 over the five runs). Timings are not comparable with the Windows repeats above."
+    },
+    "rows": [
+      {
+        "case": "waterblock-1",
+        "seconds": 29.8449,
+        "maxResidentSetBytes": 207966208,
+        "channelConverged": 1,
+        "outerIterations": 24,
+        "transferRel": 3.43334e-13,
+        "energyRel": 4.80327e-12,
+        "cells": 23670,
+        "levels": 3,
+        "qualified": 1,
+        "resourcePass": true,
+        "budgetId": "balancedWaterblockV1",
+        "spatialTargetMet": false,
+        "resolutionReason": "Temperature change exceeds requested target",
+        "warnings": [
+          "E16_RESOLUTION_UNMET"
+        ],
+        "processCases": 1
+      },
+      {
+        "case": "waterblock-2",
+        "seconds": 28.3777,
+        "maxResidentSetBytes": 208531456,
+        "channelConverged": 1,
+        "outerIterations": 24,
+        "transferRel": 3.43334e-13,
+        "energyRel": 4.80327e-12,
+        "cells": 23670,
+        "levels": 3,
+        "qualified": 1,
+        "resourcePass": true,
+        "budgetId": "balancedWaterblockV1",
+        "spatialTargetMet": false,
+        "resolutionReason": "Temperature change exceeds requested target",
+        "warnings": [
+          "E16_RESOLUTION_UNMET"
+        ],
+        "processCases": 1
+      },
+      {
+        "case": "waterblock-3",
+        "seconds": 29.4032,
+        "maxResidentSetBytes": 208416768,
+        "channelConverged": 1,
+        "outerIterations": 24,
+        "transferRel": 3.43334e-13,
+        "energyRel": 4.80327e-12,
+        "cells": 23670,
+        "levels": 3,
+        "qualified": 1,
+        "resourcePass": true,
+        "budgetId": "balancedWaterblockV1",
+        "spatialTargetMet": false,
+        "resolutionReason": "Temperature change exceeds requested target",
+        "warnings": [
+          "E16_RESOLUTION_UNMET"
+        ],
+        "processCases": 1
+      },
+      {
+        "case": "waterblock-4",
+        "seconds": 27.9838,
+        "maxResidentSetBytes": 208293888,
+        "channelConverged": 1,
+        "outerIterations": 24,
+        "transferRel": 3.43334e-13,
+        "energyRel": 4.80327e-12,
+        "cells": 23670,
+        "levels": 3,
+        "qualified": 1,
+        "resourcePass": true,
+        "budgetId": "balancedWaterblockV1",
+        "spatialTargetMet": false,
+        "resolutionReason": "Temperature change exceeds requested target",
+        "warnings": [
+          "E16_RESOLUTION_UNMET"
+        ],
+        "processCases": 1
+      },
+      {
+        "case": "waterblock-5",
+        "seconds": 28.7959,
+        "maxResidentSetBytes": 208433152,
+        "channelConverged": 1,
+        "outerIterations": 24,
+        "transferRel": 3.43334e-13,
+        "energyRel": 4.80327e-12,
+        "cells": 23670,
+        "levels": 3,
+        "qualified": 1,
+        "resourcePass": true,
+        "budgetId": "balancedWaterblockV1",
+        "spatialTargetMet": false,
+        "resolutionReason": "Temperature change exceeds requested target",
+        "warnings": [
+          "E16_RESOLUTION_UNMET"
+        ],
+        "processCases": 1
+      }
+    ],
+    "summary": {
+      "count": 5,
+      "minSeconds": 27.9838,
+      "medianSeconds": 28.7959,
+      "maxSeconds": 29.8449,
+      "spreadSeconds": 1.8611,
+      "maxResidentSetBytes": 208531456,
+      "withinBalancedWaterblockV1": true
+    },
+    "environment": {
+      "cpu": "aarch64, 20 logical processors",
+      "os": "Linux 6.17 (aarch64)",
+      "toolchain": "GCC 13.3, CMake preset dev-linux-gcc (Release, ffp-contract=off, CoolProp enabled)"
+    },
+    "windowsRepeat": "Outstanding for the owner's Windows machine (E18 [F] ruling 8)."
   }
 }
