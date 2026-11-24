@@ -4,12 +4,22 @@
 // hand-built (the results_panel_model_test convention — the REAL lane is gated in
 // libs/coupled/tests/plate_loop_test.cpp).
 // ============================================================================================
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
+#include "cryo/app/app_state.hpp"
+#include "cryo/app/plate_loop_config.hpp"
+#include "cryo/coolant_table.hpp"
 #include "ui/platelab/loop_panel_model.hpp"
 #include "ui/platelab/plate_warning_codes.hpp"  // kLoopLedineggRisk / kLoopSplitNotConverged
 #include "warnings_registry.hpp"                 // isRegisteredCode (core/src, public include path)
@@ -106,6 +116,358 @@ bool sameRow(const cryostudio::ui::LoopStationRow& r, const std::string& id,
                            : cryostudio::ui::PlateResultTone::Default);
 }
 
+
+// ============================================================================================
+// E18 2F.2 (spec 2F, "Panel model"): acceptance tests 2, 5 and 6, plus the one-undo-step rule of
+// each panel setter through 1B's document history.
+// ============================================================================================
+
+void check(bool condition, const std::string& message) { check(condition, message.c_str()); }
+void check(bool condition, const std::string& message, const std::string& detail) {
+  if (!condition) std::fprintf(stderr, "  detail: %s\n", detail.c_str());
+  check(condition, message.c_str());
+}
+
+cryo::app::PlateLoopUI enabledLoop() {
+  cryo::app::PlateLoopUI ui;
+  ui.enabled = true;
+  return ui;
+}
+
+bool samePump(const cryo::PumpSpec& a, const cryo::PumpSpec& b) {
+  return a.kind == b.kind && a.mdot == b.mdot && a.volumeFlow == b.volumeFlow && a.a0 == b.a0 &&
+         a.a1 == b.a1 && a.a2 == b.a2 && a.efficiency == b.efficiency &&
+         a.heatToFluid == b.heatToFluid;
+}
+
+/// Spec 2F test 2: the chiller toggle rules (pure transitions).
+void chillerToggleRules() {
+  using cryostudio::ui::disableChillerLoop;
+  using cryostudio::ui::enableChillerLoop;
+  // From a default PlateLoopUI.
+  {
+    cryo::app::PlateLoopUI ui;
+    ui.source = cryo::app::LoopInletSource::FromCycle;
+    ui.phaseManual = cryo::LoopPhase::TwoPhase;
+    std::optional<cryo::SinkSpec> stash;
+    enableChillerLoop(ui, stash);
+    check(ui.sink.has_value() && ui.sink->kind == cryo::SinkKind::Setpoint &&
+              ui.sink->supplyT == std::optional<double>(ui.temperatureManual),
+          "test 2: the first enable creates a setpoint sink at temperatureManual");
+    check(ui.fluid.has_value() && ui.fluid->kind == cryo::CoolantFluidKind::CoolProp &&
+              ui.fluid->name == "Water" && !ui.fluid->massFraction.has_value(),
+          "test 2: the first enable sets fluid {coolprop, Water}");
+    check(ui.pump.has_value() && ui.pump->kind == cryo::PumpKind::FixedFlow &&
+              ui.pump->mdot == std::optional<double>(0.02) && !ui.pump->volumeFlow.has_value(),
+          "test 2: the first enable sets pump {fixedFlow, mdot 0.02}");
+    check(ui.source == cryo::app::LoopInletSource::Manual &&
+              ui.phaseManual == cryo::LoopPhase::SinglePhase,
+          "test 2: the first enable sets Manual and SinglePhase");
+    check(cryo::app::loopHasSecondary(ui), "test 2: enabled ⇔ a sink is present");
+    ui.sink->supplyT = 250.0;
+    disableChillerLoop(ui, stash);
+    check(!ui.sink.has_value() && stash.has_value() && stash->supplyT == std::optional<double>(250.0),
+          "test 2: disable moves the sink into the stash");
+    check(ui.fluid.has_value() && ui.pump.has_value() &&
+              ui.source == cryo::app::LoopInletSource::Manual &&
+              ui.phaseManual == cryo::LoopPhase::SinglePhase,
+          "test 2: disable keeps fluid and pump and does not restore source or phase");
+    enableChillerLoop(ui, stash);
+    check(ui.sink.has_value() && ui.sink->supplyT == std::optional<double>(250.0) &&
+              !stash.has_value(),
+          "test 2: off/on restores supplyT == 250 K and empties the stash");
+    // Already on / already off: nothing moves.
+    const cryo::app::PlateLoopUI before = ui;
+    std::optional<cryo::SinkSpec> other = cryo::SinkSpec{cryo::SinkKind::Setpoint, 200.0, {}, {}};
+    enableChillerLoop(ui, other);
+    check(ui.sink->supplyT == before.sink->supplyT && other.has_value(),
+          "test 2: enabling an enabled loop changes nothing and keeps the stash");
+  }
+  // From a loop with an authored fluid and pump.
+  {
+    cryo::app::PlateLoopUI ui;
+    cryo::CoolantFluidSpec mca;
+    mca.kind = cryo::CoolantFluidKind::Incomp;
+    mca.name = "MCA";
+    mca.massFraction = 0.28;
+    ui.fluid = mca;
+    cryo::PumpSpec pump;
+    pump.kind = cryo::PumpKind::Curve;
+    pump.a0 = 135000.0;
+    pump.a2 = -187500.0;
+    pump.efficiency = 0.5;
+    ui.pump = pump;
+    const cryo::app::PlateLoopUI original = ui;
+    std::optional<cryo::SinkSpec> stash;
+    enableChillerLoop(ui, stash);
+    check(*ui.fluid == *original.fluid && samePump(*ui.pump, *original.pump),
+          "test 2: an authored fluid and pump are == their originals after enable");
+    ui.sink->supplyT = 250.0;
+    disableChillerLoop(ui, stash);
+    enableChillerLoop(ui, stash);
+    check(ui.sink->supplyT == std::optional<double>(250.0) && *ui.fluid == *original.fluid &&
+              samePump(*ui.pump, *original.pump),
+          "test 2: after off/on supplyT == 250 K and fluid and pump are unchanged");
+  }
+}
+
+/// Spec 2F test 5: every fluid row is explicit; the absent-fluid label names the inlet fluid.
+void everyFluidRowIsExplicit() {
+  using cryostudio::ui::loopCoolantLabel;
+  using cryostudio::ui::loopCoolantOptions;
+  using cryostudio::ui::selectLoopCoolant;
+  const auto options = loopCoolantOptions();
+  check(options.size() == cryo::coolantLibrary().size() && !options.empty(),
+        "test 5: one option per coolant-library row");
+  bool sawWater = false;
+  for (const auto& option : options) {
+    cryo::app::AppState st;
+    st.plate.loop = enabledLoop();
+    st.plate.loop->fluidManual = "R134a";
+    const auto commit = selectLoopCoolant(st, option);
+    check(commit.changed && !commit.refusal.has_value(),
+          "test 5: selecting '" + option.label + "' commits");
+    check(st.plate.loop->fluid.has_value(),
+          "test 5: ui.fluid.has_value() after selecting '" + option.label + "'");
+    if (st.plate.loop->fluid.has_value()) {
+      check(*st.plate.loop->fluid == option.spec, "test 5: the row's spec is written as is");
+      check(loopCoolantLabel(*st.plate.loop) == option.label,
+            "test 5: the combo label is the row's label for '" + option.label + "'");
+      if (option.spec.name == "Water") sawWater = true;
+    }
+    // Re-picking the current row changes nothing.
+    check(!selectLoopCoolant(st, option).changed, "test 5: re-picking the same row is no edit");
+  }
+  check(sawWater, "test 5: a Water row exists and carries an explicit spec");
+  cryo::app::PlateLoopUI legacy;
+  legacy.fluidManual = "R134a";
+  const std::string label = loopCoolantLabel(legacy);
+  check(label.find("R134a") != std::string::npos && label.find("legacy") != std::string::npos,
+        "test 5: the absent-fluid label contains 'R134a' and 'legacy'", label);
+  cryo::app::PlateLoopUI custom;
+  custom.fluid = cryo::CoolantFluidSpec{};
+  custom.fluid->kind = cryo::CoolantFluidKind::Custom;
+  custom.fluid->name = "custom";
+  check(loopCoolantLabel(custom) == "Custom: unnamed fluid",
+        "test 5: a custom fluid with no label reads 'Custom: unnamed fluid'");
+}
+
+std::string readFile(const char* path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+const cryostudio::ui::LoopCoolantOption* optionNamed(
+    const std::vector<cryostudio::ui::LoopCoolantOption>& options, cryo::CoolantFluidKind kind,
+    const std::string& name) {
+  for (const auto& o : options) {
+    if (o.spec.kind == kind && o.spec.name == name) return &o;
+  }
+  return nullptr;
+}
+
+/// Spec 2F test 6: authoring through the model setters reproduces the CLI fixture's plate.loop.
+void panelAuthoringReproducesFixture() {
+  using namespace cryostudio::ui;
+  const std::string text = readFile(CRYO_LOOP_SETPOINT_FIXTURE);
+  const nlohmann::json fixture = nlohmann::json::parse(text, nullptr, false);
+  check(!fixture.is_discarded() && fixture.contains("plate") && fixture["plate"].contains("loop"),
+        "test 6: the setpoint fixture parses and carries plate.loop");
+  if (fixture.is_discarded()) return;
+  nlohmann::json stripped = fixture;
+  for (const char* key : {"fluid", "lines", "pump", "sink"}) stripped["plate"]["loop"].erase(key);
+
+  cryo::app::AppState st;
+  check(st.loadDesign(stripped.dump()).ok && st.plate.loop.has_value(),
+        "test 6: the stripped fixture loads with a loop block");
+  if (!st.plate.loop.has_value()) return;
+  check(!cryo::app::loopHasSecondary(*st.plate.loop) && !st.plate.loop->fluid.has_value(),
+        "test 6: the stripped loop has no sink and no fluid");
+
+  std::optional<cryo::SinkSpec> stash;
+  check(setChillerLoop(st, stash, true).changed, "test 6: the chiller loop turns on");
+  const auto options = loopCoolantOptions();
+  const LoopCoolantOption* mca = optionNamed(options, cryo::CoolantFluidKind::Incomp, "MCA");
+  check(mca != nullptr, "test 6: an INCOMP MCA row exists");
+  if (mca == nullptr) return;
+  check(selectLoopCoolant(st, *mca).changed, "test 6: pick MCA");
+  check(setLoopCoolantMassFraction(st, 28.0).changed, "test 6: mass fraction 28 %");
+  check(setLoopPumpNumber(st, LoopPumpField::VolumeFlow, 30.0).changed, "test 6: 30 L/min");
+  for (const LoopLineEnd end : {LoopLineEnd::Supply, LoopLineEnd::Return}) {
+    check(addLoopLine(st, end).changed, "test 6: add a line");
+    check(setLoopLineNumber(st, end, LoopLineField::Length, 6.0).changed, "test 6: 6 m");
+    // 19 mm is the new-line default: typing it again is no edit.
+    check(!setLoopLineNumber(st, end, LoopLineField::InnerDiameter, 19.0).changed,
+          "test 6: 19 mm is already the default bore");
+  }
+
+  const nlohmann::json saved = nlohmann::json::parse(st.serializeDesign(), nullptr, false);
+  check(!saved.is_discarded() && saved.contains("plate") && saved["plate"].contains("loop"),
+        "test 6: serializeDesign() carries plate.loop");
+  if (saved.is_discarded()) return;
+  check(saved["plate"]["loop"] == fixture["plate"]["loop"],
+        "test 6: the authored plate.loop equals the fixture's, as values",
+        saved["plate"]["loop"].dump());
+  check(st.secondaryLoopIssues().empty(), "test 6: the authored loop raises no issue");
+}
+
+/// The setters as user mutators (E17 1B, [F] rulings 32 and 38): one call inside one shell
+/// transaction is one undo step; an unchanged or refused value marks nothing; the sink stash
+/// never enters the history or the saved file.
+void settersAreOneUndoStep() {
+  using namespace cryostudio::ui;
+  cryo::app::AppState st;
+  st.plate.loop = enabledLoop();
+  st.plate.loop->temperatureManual = 263.15;
+  const auto depth = [&] { return st.editHistoryStats().undoDepth; };
+  const auto gesture = [&](auto&& body) {
+    st.beginDocumentEdit();
+    auto out = body();
+    st.commitDocumentEdit();
+    return out;
+  };
+  std::optional<cryo::SinkSpec> stash;
+  const std::size_t d0 = depth();
+  const std::uint64_t r0 = st.plateInputRevision;
+  LoopCommit on = gesture([&] { return setChillerLoop(st, stash, true); });
+  check(on.changed && depth() == d0 + 1 && st.plateInputRevision == r0 + 1,
+        "history: enable is one step and one revision");
+  check(st.undoLabel() == kEnableChillerLoopLabel, "history: the enable step's label",
+        st.undoLabel());
+  LoopCommit edit = gesture([&] { return setLoopSinkNumber(st, LoopSinkField::SupplyT, -23.15); });
+  check(edit.changed && depth() == d0 + 2, "history: a sink edit is one step");
+  LoopCommit off = gesture([&] { return setChillerLoop(st, stash, false); });
+  check(off.changed && depth() == d0 + 3 && off.notice == chillerLoopDisabledNotice(),
+        "history: disable is one step and returns its notice");
+  check(chillerLoopDisabledNotice() == "Inlet left single-phase manual; Ctrl+Z restores it.",
+        "history: the disable notice, byte for byte");
+  check(stash.has_value() && !st.plate.loop->sink.has_value(),
+        "history: the sink is stashed off the loop");
+  const std::string savedOff = st.serializeDesign();
+  check(savedOff.find("\"sink\"") == std::string::npos,
+        "history: the stash never reaches serializeDesign()");
+  // Unchanged: no step, no revision.
+  const std::uint64_t r1 = st.plateInputRevision;
+  LoopCommit same = gesture([&] { return setChillerLoop(st, stash, false); });
+  check(!same.changed && depth() == d0 + 3 && st.plateInputRevision == r1,
+        "history: an unchanged toggle is no step");
+  // Refused: no step, no write.
+  LoopCommit added = gesture([&] { return addLoopLine(st, LoopLineEnd::Supply); });
+  check(added.changed && depth() == d0 + 4, "history: add a line");
+  LoopCommit bad = gesture([&] {
+    return setLoopLineNumber(st, LoopLineEnd::Supply, LoopLineField::InnerDiameter, 0.0);
+  });
+  check(!bad.changed && bad.refusal == std::optional<std::string>(
+                                           "supply line inner diameter must be positive (m)") &&
+            depth() == d0 + 4 && st.plate.loop->lines->supply->line.innerDiameter == 0.019,
+        "history: a bore the parser would drop is refused with its issue text",
+        bad.refusal.value_or("<none>"));
+  LoopCommit ua = gesture([&] {
+    return setLoopLineNumber(st, LoopLineEnd::Supply, LoopLineField::AmbientUA, 1.5);
+  });
+  check(!ua.changed && ua.refusal == std::optional<std::string>(
+                                         "supply line ambient UA needs an ambient temperature "
+                                         "(tAmbient, K)"),
+        "history: an ambient UA with no ambient T is refused", ua.refusal.value_or("<none>"));
+  // Undo walks back: the line, then the disable (the sink returns), then the edit, the enable.
+  st.undoEdit();
+  check(!st.plate.loop->lines.has_value(), "history: undo removes the added line");
+  st.undoEdit();
+  check(st.plate.loop->sink.has_value() &&
+            std::fabs(st.plate.loop->sink->supplyT.value_or(0.0) - 250.0) < 1e-9,
+        "history: undo of disable restores the sink");
+  st.undoEdit();
+  st.undoEdit();
+  check(!st.plate.loop->sink.has_value() && !st.plate.loop->fluid.has_value() &&
+            !st.plate.loop->pump.has_value(),
+        "history: undo of enable restores the loop with no sink, fluid or pump");
+  // No loop block: every setter is a no-op.
+  cryo::app::AppState none;
+  std::optional<cryo::SinkSpec> s2;
+  check(!setChillerLoop(none, s2, true).changed && !addLoopPump(none).changed,
+        "setters: no loop block ⇒ nothing");
+}
+
+/// A fluid the design-file parser would drop is never committed (E18 ruling 38's note).
+void droppedFluidIsRefused() {
+  using namespace cryostudio::ui;
+  cryo::app::AppState st;
+  st.plate.loop = enabledLoop();
+  cryo::CoolantFluidSpec mpg;
+  mpg.kind = cryo::CoolantFluidKind::Incomp;
+  mpg.name = "MPG";
+  mpg.massFraction = 0.3;
+  check(selectLoopCoolant(st, LoopCoolantOption{"MPG", mpg}).changed, "fluid: pick MPG");
+  const auto nan = std::numeric_limits<double>::quiet_NaN();
+  const LoopCommit r = setLoopCoolantMassFraction(st, nan);
+  check(!r.changed && r.refusal.has_value() && st.plate.loop->fluid->massFraction == 0.3,
+        "fluid: a NaN mass fraction is refused and the fraction kept");
+  cryo::CoolantFluidSpec partial;
+  partial.kind = cryo::CoolantFluidKind::Custom;
+  partial.name = "custom";
+  const LoopCommit c = selectLoopCoolant(st, LoopCoolantOption{"partial", partial});
+  check(!c.changed && c.refusal.has_value() && st.plate.loop->fluid->name == "MPG",
+        "fluid: a custom fluid without T0/rho0/cp0/k0/mu0 (the parser drops it) is refused",
+        c.refusal.value_or("<none>"));
+}
+
+/// Card and button views.
+void cardAndButtonViews() {
+  using namespace cryostudio::ui;
+  cryo::app::AppState st;
+  check(!presentLoopChillerCard(st).chillerOn, "card: no loop ⇒ chiller off");
+  st.plate.loop = enabledLoop();
+  cryo::PumpSpec pump;
+  pump.kind = cryo::PumpKind::FixedFlow;
+  pump.mdot = 0.3;
+  st.plate.loop->pump = pump;
+  LoopChillerCardView off = presentLoopChillerCard(st);
+  check(!off.chillerOn && !off.hideInletFields && off.ignoredNote.has_value() &&
+            off.pressureLabel == "Loop inlet pressure",
+        "card: a pump with no sink is listed as ignored and the inlet fields stay");
+  std::optional<cryo::SinkSpec> stash;
+  setChillerLoop(st, stash, true);
+  LoopChillerCardView on = presentLoopChillerCard(st);
+  check(on.chillerOn && on.hideInletFields && on.pressureLabel == "Pump discharge pressure" &&
+            on.datumNote.has_value() &&
+            on.datumNote->find("not used") != std::string::npos,
+        "card: chiller on hides the inlet fields, relabels the pressure, prints the datum note");
+  check(on.fluid.title == "Fluid" && on.pump.title == "Pump" && on.lines.title == "Lines" &&
+            on.chiller.title == "Chiller",
+        "card: the four section titles");
+  check(on.fluid.selected >= 0 && on.fluid.options.size() == loopCoolantOptions().size() &&
+            on.fluid.customRow == "Custom\xE2\x80\xA6",
+        "card: the Water row is selected and Custom… follows the rows");
+  check(on.pump.present && on.pump.mdot.value == std::optional<double>(300.0) &&
+            on.pump.mdot.unit == "g/s",
+        "card: the pump mass flow shows in g/s");
+  check(on.chiller.showSupplyT && on.chiller.supplyT.value.has_value(),
+        "card: a setpoint sink shows its supply temperature");
+  // A pump issue reaches the Pump section and only it.
+  setLoopPumpNumber(st, LoopPumpField::Efficiency, 1.2);
+  on = presentLoopChillerCard(st);
+  check(on.pump.issues.size() == 1 && on.pump.issues.front() == "pump efficiency must lie in (0, 1]" &&
+            on.fluid.issues.empty() && on.lines.issues.empty() && on.chiller.issues.empty(),
+        "card: the efficiency issue is listed under Pump only");
+
+  // Buttons.
+  LoopApplyButtonsView none = presentLoopApplyButtons(std::nullopt);
+  check(none.showDxApply && !none.showEvaporatorApply, "buttons: no loop ⇒ DX only");
+  cryo::app::PlateLoopUI ui;
+  check(presentLoopApplyButtons(ui).showDxApply && !presentLoopApplyButtons(ui).showEvaporatorApply,
+        "buttons: no sink ⇒ DX only");
+  ui.sink = cryo::SinkSpec{cryo::SinkKind::Setpoint, 258.15, {}, {}};
+  LoopApplyButtonsView sp = presentLoopApplyButtons(ui);
+  check(!sp.showDxApply && !sp.showEvaporatorApply, "buttons: setpoint ⇒ no Apply button");
+  for (const cryo::SinkKind kind : {cryo::SinkKind::EvaporatorUA, cryo::SinkKind::FromCycle}) {
+    ui.sink->kind = kind;
+    LoopApplyButtonsView v = presentLoopApplyButtons(ui);
+    check(!v.showDxApply && v.showEvaporatorApply &&
+              v.evaporatorApplyLabel ==
+                  "Apply return T and \xE1\xB9\x81\xC2\xB7" "cp to Evaporator part",
+          "buttons: UA / fromCycle ⇒ the Evaporator button only");
+  }
+}
 }  // namespace
 
 int main() {
@@ -335,6 +697,14 @@ int main() {
   check(cryo::isRegisteredCode(std::string(cryostudio::ui::kLoopLedineggRisk)) &&
             cryo::isRegisteredCode(std::string(cryostudio::ui::kLoopSplitNotConverged)),
         "LOOP_LEDINEGG_RISK / LOOP_SPLIT_NOT_CONVERGED are registered codes");
+
+  // ---- E18 2F.2.
+  chillerToggleRules();
+  everyFluidRowIsExplicit();
+  panelAuthoringReproducesFixture();
+  settersAreOneUndoStep();
+  droppedFluidIsRefused();
+  cardAndButtonViews();
 
   if (failures == 0) std::printf("loop_panel_model_test: all checks passed\n");
   return failures == 0 ? 0 : 1;

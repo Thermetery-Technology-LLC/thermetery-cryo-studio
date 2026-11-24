@@ -499,9 +499,14 @@ if(CRYO_BUILD_TESTS)
     add_executable(cryostudio_loop_panel_model_test
       tests/loop_panel_model_test.cpp
       ui/platelab/loop_panel_model.cpp)
+    # E18 2F.2: the chiller-loop panel adds cryo_coolant (coolantLibrary(), CoolProp-free) and
+    # cryo_core's private src headers (coolant_fluid_json / secondary_loop_json: the setters
+    # refuse a value the design-file parser would drop; test 6 reads the CLI fixture).
     target_include_directories(cryostudio_loop_panel_model_test PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(cryostudio_loop_panel_model_test PRIVATE cryo_app)
+      "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/core/src")
+    target_link_libraries(cryostudio_loop_panel_model_test PRIVATE cryo_app cryo_coolant)
+    target_compile_definitions(cryostudio_loop_panel_model_test PRIVATE
+      "CRYO_LOOP_SETPOINT_FIXTURE=\"${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json\"")
     cryo_target_warnings(cryostudio_loop_panel_model_test)
     cryo_fp_strict(cryostudio_loop_panel_model_test)
     add_test(NAME "cryostudio::loop_panel_model" COMMAND cryostudio_loop_panel_model_test)

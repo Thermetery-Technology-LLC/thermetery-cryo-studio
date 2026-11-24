@@ -10,7 +10,12 @@
 #include <string_view>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
+#include "coolant_fluid_json.hpp"    // cryo_core src: parseCoolantFluidSpec / coolantFluidSpecToOjson
 #include "cryo/app/units.hpp"
+#include "cryo/coolant_table.hpp"    // cryo_coolant: coolantLibrary() (CoolProp-free)
+#include "secondary_loop_json.hpp"   // cryo_core src: the lines / pump / sink parser and writer
 #include "ui/platelab/plate_warning_codes.hpp"  // kLoopLedineggRisk (ui NOTE 7)
 
 namespace cryostudio::ui {
@@ -192,6 +197,607 @@ LoopResultsView presentLoopResults(const cryo::PlateLoopResult& result, int sele
   }
   view.selected = N == 0 ? 0 : std::clamp(selected, 0, N - 1);
   view.warnings = result.warnings;
+  return view;
+}
+
+// ============================================================================================
+// E18 2F.2 — the chiller loop: transitions, coolant options, section setters and views.
+// ============================================================================================
+
+namespace {
+
+using cryo::app::AppState;
+using cryo::app::LoopIssue;
+using cryo::app::LoopSection;
+using cryo::app::PlateLoopUI;
+
+const std::string kDegC = "\xC2\xB0" "C";     // °C
+const std::string kSquared = "\xC2\xB2";      // ²
+const std::string kMdot = "\xE1\xB9\x81";     // ṁ
+const std::string kEllipsis = "\xE2\x80\xA6";  // …
+
+/// L/min ⇄ m³/s and g/s ⇄ kg/s. Division by the exact factor is correctly rounded, so a typed
+/// "30 L/min" stores the same double as the literal 0.0005 (the CLI fixture's value).
+constexpr double kLitresPerMinutePerM3s = 60000.0;
+constexpr double kGramsPerKg = 1e3;
+constexpr double kPaPerKPa = 1e3;
+constexpr double kPercent = 100.0;
+
+/// Shown when a value would be dropped on reload and no issue text names it (a fluid number).
+const char* const kDroppedOnReload =
+    "This value cannot be saved: the design file would drop it when the design is reopened.";
+
+/// The persisted bytes of each sub-object (the design-file writer), "" when absent. Two blocks
+/// with the same text write the same file, so this is the setters' "did anything change" test.
+std::string fluidText(const std::optional<cryo::CoolantFluidSpec>& f) {
+  return f.has_value() ? cryo::coolantFluidSpecToOjson(*f).dump() : std::string();
+}
+std::string linesText(const std::optional<cryo::SecondaryLinesSpec>& l) {
+  return l.has_value() ? cryo::secondaryLinesSpecToOjson(*l).dump() : std::string();
+}
+std::string pumpText(const std::optional<cryo::PumpSpec>& p) {
+  return p.has_value() ? cryo::pumpSpecToOjson(*p).dump() : std::string();
+}
+std::string sinkText(const std::optional<cryo::SinkSpec>& s) {
+  return s.has_value() ? cryo::sinkSpecToOjson(*s).dump() : std::string();
+}
+
+/// True IFF `spec` survives a save and a reload unchanged: the writer's text parses back (a
+/// non-finite number is written as null, which the parser refuses) and re-writes byte for byte.
+template <class Spec, class Write, class Parse>
+bool survivesReload(const Spec& spec, Write write, Parse parse) {
+  const std::string written = write(spec).dump();
+  const nlohmann::ordered_json reread = nlohmann::ordered_json::parse(written, nullptr, false);
+  if (reread.is_discarded()) return false;
+  const std::optional<Spec> back = parse(reread);
+  return back.has_value() && write(*back).dump() == written;
+}
+
+/// The first issue of `candidate` in `section` that `current` does not already have. Both lists
+/// are taken with a setpoint sink stood in when the block has none, so a line or pump value
+/// edited while the chiller loop is off is still named by its issue text.
+std::optional<std::string> newIssueText(const PlateLoopUI& current, const PlateLoopUI& candidate,
+                                        LoopSection section) {
+  const auto withSink = [](PlateLoopUI ui) {
+    if (!ui.sink.has_value()) ui.sink = cryo::SinkSpec{cryo::SinkKind::Setpoint, 300.0, {}, {}};
+    return ui;
+  };
+  const std::vector<LoopIssue> before = cryo::app::secondaryLoopIssues(withSink(current), {});
+  const std::vector<LoopIssue> after = cryo::app::secondaryLoopIssues(withSink(candidate), {});
+  for (const LoopIssue& issue : after) {
+    if (issue.section != section) continue;
+    if (std::find(before.begin(), before.end(), issue) == before.end()) return issue.text;
+  }
+  return std::nullopt;
+}
+
+/// Why `candidate` cannot be committed over `current`: a sub-object it changes would not survive
+/// a save and a reload. Only the changed sub-objects are checked, so a block loaded with a value
+/// the panel would refuse (none can be: the parser dropped it) never blocks an unrelated edit.
+std::optional<std::string> reloadRefusal(const PlateLoopUI& current, const PlateLoopUI& candidate) {
+  const auto refuse = [&](LoopSection section) {
+    return newIssueText(current, candidate, section).value_or(kDroppedOnReload);
+  };
+  if (candidate.fluid.has_value() && fluidText(candidate.fluid) != fluidText(current.fluid) &&
+      !survivesReload(*candidate.fluid, cryo::coolantFluidSpecToOjson,
+                      [](const nlohmann::ordered_json& j) { return cryo::parseCoolantFluidSpec(j); })) {
+    return refuse(LoopSection::Fluid);
+  }
+  if (candidate.lines.has_value() && linesText(candidate.lines) != linesText(current.lines) &&
+      !survivesReload(*candidate.lines, cryo::secondaryLinesSpecToOjson,
+                      [](const nlohmann::ordered_json& j) { return cryo::parseSecondaryLinesSpec(j); })) {
+    return refuse(LoopSection::Lines);
+  }
+  if (candidate.pump.has_value() && pumpText(candidate.pump) != pumpText(current.pump) &&
+      !survivesReload(*candidate.pump, cryo::pumpSpecToOjson,
+                      [](const nlohmann::ordered_json& j) { return cryo::parsePumpSpec(j); })) {
+    return refuse(LoopSection::Pump);
+  }
+  if (candidate.sink.has_value() && sinkText(candidate.sink) != sinkText(current.sink) &&
+      !survivesReload(*candidate.sink, cryo::sinkSpecToOjson,
+                      [](const nlohmann::ordered_json& j) { return cryo::parseSinkSpec(j); })) {
+    return refuse(LoopSection::Chiller);
+  }
+  return std::nullopt;
+}
+
+/// The one write path of every setter: unchanged ⇒ nothing; a value the reload would drop ⇒
+/// refused, nothing written or marked; otherwise mark (the open transaction's step label), write
+/// and advance plateInputRevision once.
+LoopCommit commitLoop(AppState& st, const PlateLoopUI& candidate, const char* label) {
+  LoopCommit out;
+  const PlateLoopUI& current = *st.plate.loop;
+  const bool same = current.source == candidate.source &&
+                    current.phaseManual == candidate.phaseManual &&
+                    fluidText(current.fluid) == fluidText(candidate.fluid) &&
+                    linesText(current.lines) == linesText(candidate.lines) &&
+                    pumpText(current.pump) == pumpText(candidate.pump) &&
+                    sinkText(current.sink) == sinkText(candidate.sink);
+  if (same) return out;
+  if (std::optional<std::string> why = reloadRefusal(current, candidate)) {
+    out.refusal = std::move(why);
+    return out;
+  }
+  st.markUserEdit(label);
+  *st.plate.loop = candidate;
+  st.markPlateInputChanged();
+  out.changed = true;
+  return out;
+}
+
+const char* const kEditCoolantLabel = "Edit coolant";
+const char* const kEditPumpLabel = "Edit pump";
+const char* const kEditLinesLabel = "Edit loop lines";
+const char* const kEditChillerLabel = "Edit chiller";
+
+bool sameRow(const cryo::CoolantFluidSpec& a, const cryo::CoolantFluidSpec& b) {
+  return a.kind == b.kind && a.name == b.name;
+}
+
+std::optional<double> scaled(const std::optional<double>& v, double factor) {
+  if (!v.has_value()) return std::nullopt;
+  return *v * factor;
+}
+
+std::optional<double> celsius(const std::optional<double>& kelvin) {
+  if (!kelvin.has_value()) return std::nullopt;
+  return cryo::app::toC(*kelvin);
+}
+
+LoopNumberField field(std::string label, std::string unit, std::optional<double> value,
+                      int digits) {
+  return LoopNumberField{std::move(label), std::move(unit), value, digits};
+}
+
+std::vector<std::string> issuesIn(const std::vector<LoopIssue>& issues, LoopSection section) {
+  std::vector<std::string> out;
+  for (const LoopIssue& issue : issues) {
+    if (issue.section == section) out.push_back(issue.text);
+  }
+  return out;
+}
+
+std::optional<cryo::SecondaryLineSpec>& lineAt(PlateLoopUI& ui, LoopLineEnd end) {
+  return end == LoopLineEnd::Supply ? ui.lines->supply : ui.lines->ret;
+}
+
+const char* lineName(LoopLineEnd end) { return end == LoopLineEnd::Supply ? "supply" : "return"; }
+
+std::string fluidHint(const std::optional<cryo::CoolantFluidSpec>& fluid) {
+  if (!fluid.has_value()) {
+    return "No fluid object: the loop takes the HEOS liquid named by the inlet fluid. Pick a row "
+           "to make the coolant explicit.";
+  }
+  switch (fluid->kind) {
+    case cryo::CoolantFluidKind::CoolProp:
+      return "CoolProp HEOS liquid, sampled by temperature at the loop pressure.";
+    case cryo::CoolantFluidKind::Incomp:
+      return fluid->massFraction.has_value()
+                 ? "CoolProp incompressible solution fit; the freeze point and the fitted "
+                   "mass-fraction range are read from CoolProp at run time."
+                 : "CoolProp incompressible fluid fit (a pure fluid: no mass fraction).";
+    case cryo::CoolantFluidKind::Library:
+      return "Native knot table from the coolant library.";
+    case cryo::CoolantFluidKind::Custom:
+      return "Custom constants and slopes about T0.";
+  }
+  return "";
+}
+
+LoopLineView presentLine(const std::optional<cryo::SecondaryLinesSpec>& lines, LoopLineEnd end) {
+  const bool supply = end == LoopLineEnd::Supply;
+  LoopLineView view;
+  view.title = supply ? "Supply line" : "Return line";
+  view.addButton = supply ? "Add supply line" : "Add return line";
+  view.removeButton = supply ? "Remove supply line" : "Remove return line";
+  std::optional<cryo::SecondaryLineSpec> line;
+  if (lines.has_value()) line = supply ? lines->supply : lines->ret;
+  view.present = line.has_value();
+  view.length = field("Length", "m", line ? std::optional<double>(line->line.length) : std::nullopt, 2);
+  view.innerDiameter = field("Inner diameter", "mm",
+      line ? std::optional<double>(cryo::app::toMm(line->line.innerDiameter)) : std::nullopt, 1);
+  view.bends = field("Bends", "", line ? std::optional<double>(line->line.bendCount) : std::nullopt, 0);
+  view.heatGain = field("Heat gain", "W", line ? line->line.heatGain : std::nullopt, 1);
+  view.ambientUA = field("Ambient UA", "W/K", line ? line->uaAmbient : std::nullopt, 2);
+  view.ambientT = field("Ambient temperature", kDegC, line ? celsius(line->tAmbient) : std::nullopt, 1);
+  return view;
+}
+
+}  // namespace
+
+std::string chillerLoopToggleTooltip() {
+  return "Close the loop through a chiller: a pump, supply and return lines and a sink (a "
+         "setpoint, an evaporator UA or the Builder cycle). The coolant is a single-phase "
+         "liquid, and the refrigerant inlet fields are not used.";
+}
+
+std::string chillerLoopDisabledNotice() {
+  return "Inlet left single-phase manual; Ctrl+Z restores it.";
+}
+
+void enableChillerLoop(PlateLoopUI& ui, std::optional<cryo::SinkSpec>& stash) {
+  if (ui.sink.has_value()) return;
+  if (stash.has_value()) {
+    ui.sink = std::move(stash);
+    stash.reset();
+  } else {
+    cryo::SinkSpec sink;
+    sink.kind = cryo::SinkKind::Setpoint;
+    sink.supplyT = ui.temperatureManual;
+    ui.sink = sink;
+  }
+  if (!ui.fluid.has_value()) {
+    cryo::CoolantFluidSpec water;
+    water.kind = cryo::CoolantFluidKind::CoolProp;
+    water.name = "Water";
+    ui.fluid = water;
+  }
+  if (!ui.pump.has_value()) {
+    cryo::PumpSpec pump;
+    pump.kind = cryo::PumpKind::FixedFlow;
+    pump.mdot = ui.mdotManual;
+    ui.pump = pump;
+  }
+  ui.source = cryo::app::LoopInletSource::Manual;
+  ui.phaseManual = cryo::LoopPhase::SinglePhase;
+}
+
+void disableChillerLoop(PlateLoopUI& ui, std::optional<cryo::SinkSpec>& stash) {
+  if (!ui.sink.has_value()) return;
+  stash = std::move(ui.sink);
+  ui.sink.reset();
+}
+
+LoopCommit setChillerLoop(AppState& st, std::optional<cryo::SinkSpec>& stash, bool on) {
+  if (!st.plate.loop.has_value() || cryo::app::loopHasSecondary(*st.plate.loop) == on) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  std::optional<cryo::SinkSpec> nextStash = stash;
+  if (on) {
+    enableChillerLoop(candidate, nextStash);
+  } else {
+    disableChillerLoop(candidate, nextStash);
+  }
+  LoopCommit out = commitLoop(st, candidate, on ? kEnableChillerLoopLabel : kDisableChillerLoopLabel);
+  if (!out.changed) return out;
+  stash = std::move(nextStash);
+  if (!on) out.notice = chillerLoopDisabledNotice();
+  return out;
+}
+
+std::vector<LoopCoolantOption> loopCoolantOptions() {
+  std::vector<LoopCoolantOption> out;
+  for (const cryo::CoolantLibraryEntry& e : cryo::coolantLibrary()) {
+    LoopCoolantOption o;
+    o.label = e.label;
+    o.spec.kind = e.kind;
+    o.spec.name = e.name;
+    if (e.solution) o.spec.massFraction = kLoopDefaultMassFraction;
+    out.push_back(std::move(o));
+  }
+  return out;
+}
+
+std::string loopCoolantCustomRow() { return "Custom" + kEllipsis; }
+
+std::string loopCoolantLabel(const PlateLoopUI& ui) {
+  if (!ui.fluid.has_value()) return ui.fluidManual + " (legacy: taken from the inlet name)";
+  const cryo::CoolantFluidSpec& fluid = *ui.fluid;
+  if (fluid.kind == cryo::CoolantFluidKind::Custom) {
+    return "Custom: " + fluid.label.value_or("unnamed fluid");
+  }
+  for (const cryo::CoolantLibraryEntry& e : cryo::coolantLibrary()) {
+    if (e.kind == fluid.kind && e.name == fluid.name) return e.label;
+  }
+  return cryo::coolantFluidName(fluid);
+}
+
+LoopCommit selectLoopCoolant(AppState& st, const LoopCoolantOption& option) {
+  if (!st.plate.loop.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  if (candidate.fluid.has_value() && sameRow(*candidate.fluid, option.spec)) return {};
+  candidate.fluid = option.spec;
+  return commitLoop(st, candidate, kEditCoolantLabel);
+}
+
+LoopCommit setLoopCoolantMassFraction(AppState& st, double percent) {
+  if (!st.plate.loop.has_value() || !st.plate.loop->fluid.has_value() ||
+      st.plate.loop->fluid->kind != cryo::CoolantFluidKind::Incomp) {
+    return {};
+  }
+  if (!(std::isfinite(percent) && percent > 0.0 && percent < kPercent)) {
+    LoopCommit out;
+    out.refusal = "mass fraction must lie between 0 and 100 %";
+    return out;
+  }
+  PlateLoopUI candidate = *st.plate.loop;
+  candidate.fluid->massFraction = percent / kPercent;
+  return commitLoop(st, candidate, kEditCoolantLabel);
+}
+
+LoopCommit addLoopPump(AppState& st) {
+  if (!st.plate.loop.has_value() || st.plate.loop->pump.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  cryo::PumpSpec pump;
+  pump.kind = cryo::PumpKind::FixedFlow;
+  pump.mdot = candidate.mdotManual;
+  candidate.pump = pump;
+  return commitLoop(st, candidate, "Add pump");
+}
+
+LoopCommit setLoopPumpKind(AppState& st, cryo::PumpKind kind) {
+  if (!st.plate.loop.has_value() || !st.plate.loop->pump.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  candidate.pump->kind = kind;
+  return commitLoop(st, candidate, kEditPumpLabel);
+}
+
+LoopCommit setLoopPumpNumber(AppState& st, LoopPumpField which, std::optional<double> value) {
+  if (!st.plate.loop.has_value() || !st.plate.loop->pump.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  cryo::PumpSpec& pump = *candidate.pump;
+  switch (which) {
+    case LoopPumpField::VolumeFlow:
+      pump.volumeFlow = value.has_value() ? std::optional<double>(*value / kLitresPerMinutePerM3s)
+                                          : std::nullopt;
+      if (value.has_value()) pump.mdot.reset();
+      break;
+    case LoopPumpField::Mdot:
+      pump.mdot = value.has_value() ? std::optional<double>(*value / kGramsPerKg) : std::nullopt;
+      if (value.has_value()) pump.volumeFlow.reset();
+      break;
+    case LoopPumpField::A0: pump.a0 = scaled(value, kPaPerKPa); break;
+    case LoopPumpField::A1: pump.a1 = value; break;
+    case LoopPumpField::A2: pump.a2 = value; break;
+    case LoopPumpField::Efficiency: pump.efficiency = value; break;
+  }
+  return commitLoop(st, candidate, kEditPumpLabel);
+}
+
+LoopCommit setLoopPumpHeatToFluid(AppState& st, bool on) {
+  if (!st.plate.loop.has_value() || !st.plate.loop->pump.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  candidate.pump->heatToFluid = on ? std::optional<bool>(true) : std::nullopt;
+  return commitLoop(st, candidate, kEditPumpLabel);
+}
+
+LoopCommit addLoopLine(AppState& st, LoopLineEnd end) {
+  if (!st.plate.loop.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  if (!candidate.lines.has_value()) candidate.lines = cryo::SecondaryLinesSpec{};
+  std::optional<cryo::SecondaryLineSpec>& line = lineAt(candidate, end);
+  if (line.has_value()) return {};
+  cryo::SecondaryLineSpec fresh;
+  fresh.line.length = kLoopDefaultLineLengthM;
+  fresh.line.innerDiameter = kLoopDefaultLineDiameterM;
+  line = fresh;
+  return commitLoop(st, candidate,
+                    end == LoopLineEnd::Supply ? "Add supply line" : "Add return line");
+}
+
+LoopCommit removeLoopLine(AppState& st, LoopLineEnd end) {
+  if (!st.plate.loop.has_value() || !st.plate.loop->lines.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  std::optional<cryo::SecondaryLineSpec>& line = lineAt(candidate, end);
+  if (!line.has_value()) return {};
+  line.reset();
+  if (!candidate.lines->supply.has_value() && !candidate.lines->ret.has_value()) {
+    candidate.lines.reset();
+  }
+  return commitLoop(st, candidate,
+                    end == LoopLineEnd::Supply ? "Remove supply line" : "Remove return line");
+}
+
+LoopCommit setLoopLineNumber(AppState& st, LoopLineEnd end, LoopLineField which,
+                             std::optional<double> value) {
+  if (!st.plate.loop.has_value() || !st.plate.loop->lines.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  std::optional<cryo::SecondaryLineSpec>& line = lineAt(candidate, end);
+  if (!line.has_value()) return {};
+  const std::string name = lineName(end);
+  switch (which) {
+    case LoopLineField::Length:
+      if (!value.has_value()) {
+        LoopCommit out;
+        out.refusal = name + " line length must be zero or more (m)";
+        return out;
+      }
+      line->line.length = *value;
+      break;
+    case LoopLineField::InnerDiameter:
+      if (!value.has_value()) {
+        LoopCommit out;
+        out.refusal = name + " line inner diameter must be positive (m)";
+        return out;
+      }
+      line->line.innerDiameter = cryo::app::fromMm(*value);
+      break;
+    case LoopLineField::Bends: line->line.bendCount = value.value_or(0.0); break;
+    case LoopLineField::HeatGain: line->line.heatGain = value; break;
+    case LoopLineField::AmbientUA: line->uaAmbient = value; break;
+    case LoopLineField::AmbientT:
+      line->tAmbient = value.has_value() ? std::optional<double>(cryo::app::fromC(*value))
+                                         : std::nullopt;
+      break;
+  }
+  return commitLoop(st, candidate, kEditLinesLabel);
+}
+
+LoopCommit setLoopSinkKind(AppState& st, cryo::SinkKind kind) {
+  if (!st.plate.loop.has_value() || !st.plate.loop->sink.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  candidate.sink->kind = kind;
+  return commitLoop(st, candidate, kEditChillerLabel);
+}
+
+LoopCommit setLoopSinkNumber(AppState& st, LoopSinkField which, std::optional<double> value) {
+  if (!st.plate.loop.has_value() || !st.plate.loop->sink.has_value()) return {};
+  PlateLoopUI candidate = *st.plate.loop;
+  cryo::SinkSpec& sink = *candidate.sink;
+  const auto kelvin = [](const std::optional<double>& c) {
+    return c.has_value() ? std::optional<double>(cryo::app::fromC(*c)) : std::nullopt;
+  };
+  switch (which) {
+    case LoopSinkField::SupplyT: sink.supplyT = kelvin(value); break;
+    case LoopSinkField::UA: sink.UA = value; break;
+    case LoopSinkField::Tsat: sink.Tsat = kelvin(value); break;
+  }
+  return commitLoop(st, candidate, kEditChillerLabel);
+}
+
+LoopChillerCardView presentLoopChillerCard(const AppState& st) {
+  LoopChillerCardView view;
+  view.toggleLabel = kChillerLoopToggleLabel;
+  view.toggleTooltip = chillerLoopToggleTooltip();
+  view.pressureLabel = "Loop inlet pressure";
+  if (!st.plate.loop.has_value()) return view;
+  const PlateLoopUI& loop = *st.plate.loop;
+  view.chillerOn = cryo::app::loopHasSecondary(loop);
+  if (!view.chillerOn) {
+    if (loop.fluid.has_value() || loop.lines.has_value() || loop.pump.has_value()) {
+      view.ignoredNote =
+          "Fluid, pump and lines are kept but ignored: without a chiller the loop runs on the "
+          "inlet values. Turn the chiller loop on to use them.";
+    }
+    return view;
+  }
+  view.hideInletFields = true;
+  view.pressureLabel = "Pump discharge pressure";
+  view.datumNote =
+      "Authored inlet values kept, not used: the chiller sets the supply temperature and the "
+      "pump sets the flow. The pressure is the loop's datum, read at the pump discharge.";
+  const std::vector<LoopIssue> issues = st.secondaryLoopIssues();
+
+  // ---- Fluid
+  {
+    LoopFluidSectionView& f = view.fluid;
+    f.title = "Fluid";
+    f.comboLabel = loopCoolantLabel(loop);
+    const std::vector<LoopCoolantOption> options = loopCoolantOptions();
+    for (std::size_t i = 0; i < options.size(); ++i) {
+      f.options.push_back(options[i].label);
+      if (f.selected < 0 && loop.fluid.has_value() && sameRow(*loop.fluid, options[i].spec)) {
+        f.selected = static_cast<int>(i);
+      }
+    }
+    f.customRow = loopCoolantCustomRow();
+    f.showMassFraction = loop.fluid.has_value() &&
+                         loop.fluid->kind == cryo::CoolantFluidKind::Incomp &&
+                         loop.fluid->massFraction.has_value();
+    f.massFraction = field("Mass fraction", "%",
+                           f.showMassFraction ? scaled(loop.fluid->massFraction, kPercent)
+                                              : std::nullopt,
+                           1);
+    f.hint = fluidHint(loop.fluid);
+    if (!loop.fluid.has_value() || loop.fluid->kind == cryo::CoolantFluidKind::CoolProp) {
+      f.notes.push_back(
+          "HEOS liquids have no freeze guard: no freeze point is known, so no freeze advisory "
+          "appears.");
+    }
+    if (!st.plate.channels.enabled) {
+      f.notes.push_back(
+          "E0 stations keep their authored hCoolant: the loop sets each station's coolant "
+          "temperature, not its heat-transfer coefficient.");
+    } else {
+      cryo::CoolantFluidSpec loopFluid;
+      if (loop.fluid.has_value()) {
+        loopFluid = *loop.fluid;
+      } else {
+        loopFluid.name = loop.fluidManual;
+      }
+      const cryo::CoolantFluidSpec channelsFluid =
+          st.plate.channels.fluid.value_or(cryo::CoolantFluidSpec{});
+      if (!(loopFluid == channelsFluid)) {
+        f.notes.push_back(
+            "The Channels card names another fluid: the loop fluid wins at every station.");
+      }
+    }
+    f.issues = issuesIn(issues, LoopSection::Fluid);
+  }
+
+  // ---- Pump
+  {
+    LoopPumpSectionView& p = view.pump;
+    p.title = "Pump";
+    p.present = loop.pump.has_value();
+    p.addButton = "Add pump";
+    p.kindChoices = {"Fixed flow", "Pump curve"};
+    if (!p.present) {
+      p.absentNote = "No pump object: fixed flow at the inlet mass flow (" +
+                     cryo::app::fmtMdot(loop.mdotManual) + ").";
+    }
+    const bool curve = p.present && loop.pump->kind == cryo::PumpKind::Curve;
+    p.kindSelected = curve ? 1 : 0;
+    p.volumeFlow = field("Flow", "L/min",
+                         p.present ? scaled(loop.pump->volumeFlow, kLitresPerMinutePerM3s)
+                                   : std::nullopt,
+                         2);
+    p.mdot = field("Mass flow", "g/s",
+                   p.present ? scaled(loop.pump->mdot, kGramsPerKg) : std::nullopt, 2);
+    p.flowNote =
+        curve ? "Optional: a flow seeds the search for the operating point; without one the "
+                "inlet mass flow seeds it."
+              : "Give the flow in L/min or in g/s, not both. L/min is converted once, at the "
+                "coolant's density at the anchor temperature.";
+    p.showCurve = curve;
+    p.a0 = field("Shutoff head a0", "kPa", p.present ? scaled(loop.pump->a0, 1.0 / kPaPerKPa)
+                                                     : std::nullopt, 2);
+    p.a1 = field("a1", "Pa/(kg/s)", p.present ? loop.pump->a1 : std::nullopt, 2);
+    p.a2 = field("a2", "Pa/(kg/s)" + kSquared, p.present ? loop.pump->a2 : std::nullopt, 2);
+    p.efficiency = field("Efficiency", "", p.present ? loop.pump->efficiency : std::nullopt, 2);
+    p.curveNote = "Pump head " + kDelta + "P = a0 + a1" + kMiddleDot + kMdot + " + a2" +
+                  kMiddleDot + kMdot + kSquared + ", with " + kMdot +
+                  " in kg/s (the stored form); a1 and a2 are 0 or negative.";
+    p.heatToFluidLabel = "Pump heat goes into the fluid";
+    p.heatToFluid = p.present && loop.pump->heatToFluid.value_or(false);
+    p.issues = issuesIn(issues, LoopSection::Pump);
+  }
+
+  // ---- Lines
+  {
+    LoopLinesSectionView& l = view.lines;
+    l.title = "Lines";
+    l.supply = presentLine(loop.lines, LoopLineEnd::Supply);
+    l.ret = presentLine(loop.lines, LoopLineEnd::Return);
+    l.hint = "Supply runs from the pump to the plates, return from the plates to the chiller. "
+             "Each line's " + kDelta + "P uses the coolant's properties at its mean temperature.";
+    l.issues = issuesIn(issues, LoopSection::Lines);
+  }
+
+  // ---- Chiller
+  {
+    LoopChillerSectionView& c = view.chiller;
+    const cryo::SinkSpec& sink = *loop.sink;
+    c.title = "Chiller";
+    c.kindChoices = {"Setpoint", "Evaporator UA", "From Builder cycle"};
+    c.kindSelected = sink.kind == cryo::SinkKind::Setpoint       ? 0
+                     : sink.kind == cryo::SinkKind::EvaporatorUA ? 1
+                                                                 : 2;
+    c.showSupplyT = sink.kind == cryo::SinkKind::Setpoint;
+    c.supplyT = field("Supply temperature", kDegC, celsius(sink.supplyT), 1);
+    c.showUA = sink.kind == cryo::SinkKind::EvaporatorUA;
+    c.UA = field("Evaporator UA", "W/K", sink.UA, 1);
+    c.Tsat = field("Saturation temperature", kDegC, celsius(sink.Tsat), 1);
+    if (sink.kind == cryo::SinkKind::FromCycle) {
+      c.fromCycleNote =
+          "The Builder's thermal Evaporator part is the chiller: the cycle is re-solved at each "
+          "closure step with the loop's return temperature and flow capacity.";
+    }
+    c.issues = issuesIn(issues, LoopSection::Chiller);
+  }
+  return view;
+}
+
+LoopApplyButtonsView presentLoopApplyButtons(const std::optional<PlateLoopUI>& loop) {
+  LoopApplyButtonsView view;
+  view.dxApplyLabel = "Apply loop duty + " + kDelta + "P to loop";
+  view.evaporatorApplyLabel = "Apply return T and " + kMdot + kMiddleDot + "cp to Evaporator part";
+  view.evaporatorApplyTooltip =
+      "Writes the loop's return temperature and " + kMdot + kMiddleDot +
+      "cp into the Builder's Evaporator part (medium inlet T and flow capacity); solve the cycle "
+      "again afterwards. The --apply-loop-to-evaporator flag does the same without the window.";
+  const bool secondary = loop.has_value() && cryo::app::loopHasSecondary(*loop);
+  view.showDxApply = !secondary;
+  view.showEvaporatorApply = secondary && loop->sink->kind != cryo::SinkKind::Setpoint;
   return view;
 }
 
