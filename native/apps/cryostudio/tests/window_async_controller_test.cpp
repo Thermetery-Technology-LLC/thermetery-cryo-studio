@@ -1547,6 +1547,133 @@ void recordingCycleSweepPoint() {
   check(!app.cycleResult, "record: the cycle point publishes nothing");
 }
 
+/// Spec 2E "Out of scope": loop-of-plates, solve-for and coupled runs are not recorded.
+void recordingExcludedRuns() {
+  // A solve-for plate run: accepted and published, but no record, for a result or a failure.
+  {
+    AppState app;
+    ready(app);
+    sampleMesh(app);
+    app.plate.solveFor.enabled = true;
+    app.plate.solveFor.label = "die";
+    app.markPlateInputChanged();
+    WindowAsyncController controller;
+    auto run = controller.beginPlateRun(app);
+    check(run.has_value() && run->input.solveFor.has_value(),
+          "record-excl: a solve-for plate run is admitted");
+    if (run.has_value()) {
+      WindowAsyncEvents done;
+      done.plate = WindowPlateCompletion{okPlateAt(340), run->token};
+      cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+      check(effects.plateResultAccepted, "record-excl: the solve-for result is accepted");
+      check(effects.recordedRuns.empty(), "record-excl: a solve-for run emits no record");
+    }
+    auto failing = controller.beginPlateRun(app);
+    if (failing.has_value()) {
+      WindowAsyncEvents done;
+      done.plate = WindowPlateCompletion{nullptr, failing->token};
+      cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+      check(app.plate.result && !app.plate.result->ok,
+            "record-excl: the solve-for failure is published");
+      check(effects.recordedRuns.empty(), "record-excl: a solve-for failure emits no record");
+    }
+    // The same document without solve-for records again.
+    app.plate.solveFor.enabled = false;
+    app.markPlateInputChanged();
+    auto plain = controller.beginPlateRun(app);
+    if (plain.has_value()) {
+      WindowAsyncEvents done;
+      done.plate = WindowPlateCompletion{okPlateAt(341), plain->token};
+      check(controller.advance(app, std::move(done)).recordedRuns.size() == 1,
+            "record-excl: a plain run after a solve-for run is recorded");
+    }
+  }
+  // A coupled run (From-cycle flooded pool with a compiling graph): no record.
+  {
+    AppState app;
+    ready(app);
+    sampleMesh(app);
+    loadDemoGraph(app);
+    app.plate.wettedMode = cryo::WettedMode::FloodedPool;
+    app.plate.channels.source = cryo::app::ChannelsSource::FromCycle;
+    auto solved = std::make_shared<cryo::SystemResult>();
+    solved->ok = true;
+    cryo::LoopResult loop;
+    loop.loopId = "loop";
+    loop.refrigerant = "R134a";
+    loop.Te = 263.15;
+    loop.Pe = 2.0e5;
+    loop.massFlow = 0.012;
+    solved->loops.push_back(loop);
+    app.cycleResult = solved;
+    app.markPlateInputChanged();
+    WindowAsyncController controller;
+    auto run = controller.beginPlateRun(app);
+    check(run.has_value() && run->coupledCycleSpec.has_value(),
+          "record-excl: a From-cycle flooded pool run is admitted as coupled");
+    if (run.has_value()) {
+      WindowAsyncEvents done;
+      done.plate = WindowPlateCompletion{okPlateAt(342), run->token};
+      cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+      check(effects.plateResultAccepted, "record-excl: the coupled result is accepted");
+      check(effects.recordedRuns.empty(), "record-excl: a coupled run emits no record");
+    }
+  }
+  // A loop-of-plates run: no record for its completion, or for a plate token-missing event on it.
+  const auto loopApp = [](AppState& app) {
+    ready(app);
+    sampleMesh(app);
+    cryo::app::PlateLoopUI ui;
+    ui.enabled = true;
+    ui.branches = 1;
+    ui.stationsPerBranch = 1;
+    ui.source = cryo::app::LoopInletSource::Manual;
+    ui.fluidManual = "R134a";
+    ui.phaseManual = cryo::LoopPhase::TwoPhase;
+    ui.mdotManual = 0.02;
+    ui.pressureManual = 3e5;
+    ui.qualityManual = 0.2;
+    ui.temperatureManual = 300.0;
+    app.plate.loop = ui;
+  };
+  {
+    AppState app;
+    loopApp(app);
+    WindowAsyncController controller;
+    auto sub = controller.beginPlateLoopRun(app);
+    check(sub.has_value(), "record-excl: a loop run is admitted");
+    if (sub.has_value()) {
+      auto result = std::make_shared<cryo::PlateLoopResult>();
+      result->ok = true;
+      cryo::PlateLoopBranchResult branch;
+      branch.id = "b1";
+      cryo::PlateLoopStationResult station;
+      station.id = "b1s1";
+      station.plate.ok = true;
+      station.plate.Tmax = 305.0;
+      branch.stations.push_back(station);
+      result->branches.push_back(branch);
+      WindowAsyncEvents events;
+      events.plateLoop = WindowPlateLoopCompletion{result, sub->token};
+      cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(events));
+      check(effects.plateLoopResultAccepted, "record-excl: the loop result is accepted");
+      check(effects.recordedRuns.empty(), "record-excl: a loop run emits no record");
+    }
+  }
+  {
+    AppState app;
+    loopApp(app);
+    WindowAsyncController controller;
+    auto sub = controller.beginPlateLoopRun(app);
+    if (sub.has_value()) {
+      WindowAsyncEvents events;
+      events.plateCompletionTokenMissing = true;
+      check(controller.advance(app, std::move(events)).recordedRuns.empty(),
+            "record-excl: a plate token-missing event on a loop token emits no record");
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1572,5 +1699,6 @@ int main() {
   sweepCycleRouting();
   recordingCases();
   recordingCycleSweepPoint();
+  recordingExcludedRuns();
   return failures == 0 ? 0 : 1;
 }

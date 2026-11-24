@@ -81,6 +81,14 @@ std::optional<WindowPlateSubmission> WindowAsyncController::beginPlateRun(
   std::optional<cryo::app::PlateRunRequest> run = app.beginRunPlate();
   if (!run.has_value()) return std::nullopt;
   admitUserRun(run->token, RunLedgerKind::Plate, submissionFingerprint(*run));
+  // E18 2E.3: solve-for and coupled runs are not recorded (spec 2E "Out of scope"). A token whose
+  // ledger entry is gone (settled or superseded) can no longer be recorded, so it is pruned here.
+  std::erase_if(unrecordedPlateTokens_, [&](const cryo::app::EngineJobToken& t) {
+    return !runLedgerEntry(t).has_value();
+  });
+  if (run->input.solveFor.has_value() || run->coupledCycleSpec.has_value()) {
+    unrecordedPlateTokens_.push_back(run->token);
+  }
   // v0.5 (D-V5-2): carry the coupled routing decision through to the shell submit seam.
   return WindowPlateSubmission{std::move(run->input), run->token,
                                std::move(run->coupledCycleSpec), run->commandedChargeKg,
@@ -270,6 +278,7 @@ WindowAsyncEffects WindowAsyncController::advance(
   recordSettledSweepPoints(effects);
 
   for (auto& [token, owner] : settled) {
+    std::erase(unrecordedPlateTokens_, token);
     if (owner) {
       bindPending(token, std::move(owner));
     } else {
@@ -532,6 +541,11 @@ void WindowAsyncController::recordPlate(const cryo::app::EngineJobToken& token,
   // the collision admitUserRun refuses to record) has no fingerprint to validate a row by.
   const std::optional<RunLedgerEntry> entry = runLedgerEntry(token);
   if (!entry.has_value() || entry->sweep || entry->kind != RunLedgerKind::Plate) return;
+  // A solve-for or coupled run: out of scope for the history (spec 2E), so no record.
+  if (std::find(unrecordedPlateTokens_.begin(), unrecordedPlateTokens_.end(), token) !=
+      unrecordedPlateTokens_.end()) {
+    return;
+  }
   cryo::app::RunRecordMeta meta;
   meta.inputFp = entry->fingerprint;
   meta.engineStamp = engineStamp(result);

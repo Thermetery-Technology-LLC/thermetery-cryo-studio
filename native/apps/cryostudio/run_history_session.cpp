@@ -140,7 +140,11 @@ bool RunHistorySession::persist() {
     fileState_ = disk.state;
     statusLine_ = runHistoryBlockedText(disk, *sidecar);
   } else {
-    statusLine_ = "Run history not saved: " + write.error;
+    // The writer's own messages already name the run history; an I/O error from the atomic
+    // file write does not, so only that one gets the prefix.
+    statusLine_ = write.error.rfind("Run history", 0) == 0
+                      ? write.error
+                      : "Run history not saved: " + write.error;
   }
   return false;
 }

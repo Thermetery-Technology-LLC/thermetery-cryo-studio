@@ -72,8 +72,8 @@ same result, apart from `exported_utc`.
 
 **Run history** keeps one record per accepted Plate Lab run, cycle run and sweep point: the key
 results in SI units, the input fingerprint and the engine stamp, or the error of a failed run. A
-cancelled run, a result made obsolete by an edit during the solve, and loop-of-plates runs add no
-record. The history of a saved design lives in `<design file>.cryoruns` next to it (JSON, format
+cancelled run, a result made obsolete by an edit during the solve, and loop-of-plates, solve-for
+and coupled (From-cycle flooded pool) runs add no record. The history of a saved design lives in `<design file>.cryoruns` next to it (JSON, format
 `cryo-runs`, version 1), and the design file's bytes never change: a run does not mark the design
 modified. The history is written after every run and every design save. Save As writes it beside
 the new file and leaves the old one in place; Open, Open Recent and `--open` read the sidecar of

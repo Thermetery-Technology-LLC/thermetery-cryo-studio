@@ -123,8 +123,8 @@ struct WindowAsyncEffects {
   /// engineStamp is 1C's engineStamp(result). Emitted for an accepted plate run (finishRunPlate's
   /// bool), a published plate failure, cycle result or cycle failure (a change of the result
   /// pointer), and every settled sweep point (sweepPointRecord, sweepId "sweep-<n>"). Not for an
-  /// obsolete or cancelled completion, a loop-of-plates run (D-E18-7), or a run with no ledger
-  /// entry of its kind. id, label, createdUtc and backend are left empty: the shell's
+  /// obsolete or cancelled completion, a loop-of-plates run (D-E18-7), a solve-for or coupled
+  /// plate run (spec 2E "Out of scope"), or a run with no ledger entry of its kind. id, label, createdUtc and backend are left empty: the shell's
   /// RunHistorySession::append fills them, then persists.
   std::vector<cryo::app::RunRecord> recordedRuns;
 };
@@ -281,6 +281,11 @@ class WindowAsyncController {
   /// sweeps this controller started from 1). The history session makes it unique per session.
   std::string sweepId_;
   std::size_t sweepsStarted_{0};
+  /// E18 2E.3: plate tokens admitted as a solve-for run (input.solveFor) or a coupled run
+  /// (coupledCycleSpec present). Spec 2E puts recording them out of scope, so they emit no
+  /// record. Pruned at each beginPlateRun to tokens that still have a ledger entry, and a token
+  /// leaves when its completion settles.
+  std::vector<cryo::app::EngineJobToken> unrecordedPlateTokens_;
   /// Sweep tokens released before their completion arrived (cancel); their completion is
   /// discarded. Bounded: the oldest go first.
   static constexpr std::size_t kRetiredSweepTokenCapacity = 16;
