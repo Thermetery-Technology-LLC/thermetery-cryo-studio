@@ -75,7 +75,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2F.6 | ζ · Results, plot and Apply | [O] | NOT STARTED | — |
 | 2F.7 | ζ · Web note (separate PR) | [S] | ON HOLD (E17 [F] ruling 31) | — |
 | 2F.8 | ζ · Docs, review, walkthrough | [O] | NOT STARTED | — |
-| V1 | Validation · Reference case: sheet, STL and test matrix | Owner | NOT STARTED | — |
+| V1 | Validation · Reference case: sheet, STL and test matrix | Owner | NOT STARTED | 2026-11-24: the agent check the step line asks for is done. Every dimension of the sheet equals the generator's default parallel plate, and the heater equals the die New cold plate adds. The step itself is the owner's and stays open. See the evidence log. |
 | V2 | Validation · ANSYS twin: 8 pressure-drop and 3 load points | Owner (ANSYS engineer) | NOT STARTED | — |
 | V3 | Validation · Predict bridge into the harness's predicted CSVs | [O] | NOT STARTED | — |
 | V4 | Validation · First comparison, today's model against the twin | [O], owner reads | NOT STARTED | — |
@@ -5167,3 +5167,33 @@ code the clamp arm leads with there); acceptance test 11 (manual GUI, 2D.7).
 The union merge of this file kept two copies of five evidence sections and of the 2C.5b row, because the chain's lane had merged the integration branch once before. Each second copy was compared with the first, was identical, and was removed (`7dc3d45`).
 
 Native single-phase results change with this merge: the engine version is `e7-sp-native-1.0.0`, and the web engine stays at `e7-sp-0.3.0`.
+
+### V1 — agent check of the sheet against the generator (2026-11-24)
+
+The V1 step line asks that, once 2A.1 exists, an agent checks every dimension of the reference-case sheet (`docs/specs/plan/reference-case-ansys-twin.md`) against the generator's default parallel plate. Done on the integration branch at `fb6844e`, by reading `defaultColdPlateSpec` and `generateColdPlate` in `native/libs/plate/src/cold_plate_generator.cpp`, `deriveColdPlate`'s formulas, the check "default derived: pitch 6, floor 3, side wall 7, length 70, min feature 2 mm" in `cold_plate_generator_test.cpp` (it passes in the battery), and `AppState::createColdPlate` in `native/libs/app/src/app_state.cpp`. No solve was run.
+
+| Sheet | Generator default | Same |
+| --- | --- | --- |
+| Length along x, 80 mm | `lengthX = 0.08` | yes |
+| Width along y, 60 mm | `widthY = 0.06` | yes |
+| Height along z, 10 mm | `heightZ = 0.01` | yes |
+| 8 straight channels along x, closed, no manifolds | `channelCount = 8`; Parallel emits 8 separate rectangles and no header | yes |
+| Channel width 4 mm, depth 4 mm | `channelWidth = 0.004`, `channelDepth = 0.004` | yes |
+| Fin 2 mm, pitch 6 mm | `finThickness = 0.002`; pitch is width plus fin, 6 mm | yes |
+| Cover 3 mm, floor 3 mm | `coverThickness = 0.003`; floor is height less depth less cover, 3 mm | yes |
+| Side wall 7 mm | derived: (60 less 8 x 4 less 7 x 2) / 2, 7 mm | yes |
+| End wall 5 mm, channel length 70 mm | `endWall = 0.005`; length is 80 less 2 x 5, 70 mm | yes |
+| Origin at a bottom corner; channels at x 5 to 75 mm, z 3 to 7 mm, channel k at y from 7 + 6(k - 1) mm | origin at the bounding-box minimum; cavity from `endWall` to `lengthX - endWall`, from the floor to floor plus depth, first channel at the side wall | yes |
+| Heater 20 x 20 mm, centred, x 30 to 50 mm and y 20 to 40 mm, 200 W (TW-R02) | New cold plate's die: 20 x 20 mm at ((80 - 20) / 2, (60 - 20) / 2) mm, 200 W | yes |
+| Water in at 300 K, 0.020 kg/s (TW-R02), 2 bar | New cold plate seeds 300 K, 0.02 kg/s, `2 \times 10^{5}` Pa, single-phase Water | yes |
+| Copper, 390 W/m K | default `PlateMaterial{"Copper", 390}` | yes |
+| Inlet at x = 5 mm, outlet at x = 75 mm | `inletEnd = XMin`; the outlet band is at the other end | yes |
+
+So the sheet's open item "End wall" can be closed: 5 mm is the generator's default, and the item "Heater position" matches what the app builds.
+
+Two points for the design file that V3 will run:
+
+- New cold plate adds the centred 200 W die only when the design has no load. A fresh design keeps its default 30 x 30 mm, 400 W die at (15, 15) mm ([F] ruling 35(e)). The reference design must set the heater explicitly.
+- The plate is symmetric in z (floor and cover both 3 mm), so the sheet's "bottom face" and the app's load face give the same problem.
+
+Not checked: the STL, which V1 does not have yet. The generator can produce it; 2A.6 builds the headless path that writes and solves a generated plate. Not checked either: the Reynolds numbers and estimates in the sheet's run matrix against a solve, which is V3's work.

@@ -653,6 +653,9 @@ rig time and the run itself.
   (`ctest -R "plate::singlephase_golden_test"`, which passes on `byte-match (698991 bytes)`), choose between
   a per-platform golden and the `CRYO_GOLDEN_BYTE_REFERENCE` tolerance tier. Do not re-mint it on Windows.
 - On the Windows machine, run the ten manual checks in the 2B.5 evidence entry.
+- V1: the dimension check its step line asks for is done (status file, "V1 — agent check of the sheet against the generator"). Every dimension of the
+  reference-case sheet equals the generator's default parallel plate, so the sheet's open items "End wall" and "Heater position" can be closed. The other
+  open items of the sheet, the STL and naming the ANSYS engineer are still yours.
 - From ruling 35: decide what New cold plate does with the loads and blocks of the design it replaces (items (e) and (f)).
   As built, a fresh design keeps its default 400 W die at the corner of the new plate, and the IHS block,
   source bodies, interfaces, jet, loop, transient and material of the previous plate stay.
