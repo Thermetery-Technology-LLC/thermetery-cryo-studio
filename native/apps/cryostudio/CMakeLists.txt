@@ -1306,6 +1306,10 @@ if(CRYO_BUILD_TESTS)
     # evaporator at -22 C through the store path, the closure's iteration count pinned `==`
     # (EXPECT_ITER, a realized value read on the gating box), thread byte-replay 1 vs 4, the
     # dump shape, and the UA → 0 refusal arm (plate_e2e_loop_secondary_ua.cmake).
+    # EXPECT_ITER=3 re-read by E18 2D.6 (2026-11-24, Linux aarch64) under the 2D single-phase model
+    # (e7-sp-native-1.0.0): still 3. The closure iterates the return enthalpy against the sink law,
+    # and the plate enters it only through its duty, which is the 200 W load either way; the plate's
+    # ΔP and h move the pressures and the wall, not the energy the loop carries.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_ua.cmake")
       add_test(NAME "cryostudio::plate_e2e_loop_secondary_ua"
                COMMAND "${CMAKE_COMMAND}"
@@ -1325,6 +1329,9 @@ if(CRYO_BUILD_TESTS)
     # iterate, the iteration count pinned `==` (EXPECT_ITER, a realized value read on the gating
     # box), thread byte-replay 1 vs 4, --apply-loop-to-evaporator + the energy-invariant seam
     # check, and the DX cold-plate refusal arm (plate_e2e_loop_secondary_cycle.cmake).
+    # EXPECT_ITER=6 re-read by E18 2D.6 (2026-11-24, Linux aarch64) under the 2D single-phase model
+    # (e7-sp-native-1.0.0): still 6, for the same reason as the UA pin: the cycle sink sees the
+    # plate only through its 200 W duty, so the coupled Picard and secant steps are unchanged.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_loop_secondary_cycle.cmake")
       add_test(NAME "cryostudio::plate_e2e_loop_secondary_cycle"
                COMMAND "${CMAKE_COMMAND}"
@@ -1371,8 +1378,12 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cryostudio::plate_e2e_coolant_meg30" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
-    # The 600 W twin of the same fixture: the wall crosses MEG's Tmax (373.15 K) and the prep-owned
+    # The 1200 W twin of the same fixture: the wall crosses MEG's Tmax (373.15 K) and the prep-owned
     # remap must raise exactly COOLANT_TABLE_CEILING (acceptance (vii), the positive half).
+    # E18 2D.6: the twin was 600 W at 0.02 kg/s; under the 2D model (e7-sp-native-1.0.0) that wall
+    # stays under 373.15 K (die 398.23 K, no ceiling), so power and flow both double: the peak wall
+    # is 426.39 K, and the bulk rise (8.24 K) stays inside the 10 K minimum table span, which
+    # box-only body power does not widen (a higher power alone at 0.02 kg/s raises SP_PROPS_RANGE).
     add_test(NAME "cryostudio::plate_e2e_coolant_ceiling"
              COMMAND "${CMAKE_COMMAND}"
                      "-DEXE=$<TARGET_FILE:cryostudio>"

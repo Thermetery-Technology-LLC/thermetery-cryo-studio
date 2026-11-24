@@ -421,7 +421,14 @@ M0Rig buildRig(const cryo::PlateSimInput& in) {
 // PLAN-E14-kickoff M0 (ii) asks for < 1e-8; that number was written for the E0 path. REALIZED
 // 1.17667870256e-07 on this rig; pinned at 5e-7 (4.3x the realized value, and five orders
 // tighter than the 1 % the outer loop actually promises). Reported as a deviation.
-constexpr double kChannelsEnergyRelErrorMax = 5e-7;
+// RE-PINNED by E18 2D.6 (2026-11-24, Linux aarch64; [F] ruling 30(d)): the 2D duct and entrance
+// model (e7-sp-native-1.0.0) raises this rig's channel h from about 630 W/m2K (Nu = 4.36) to
+// 1325.5 W/m2K. Qout is summed over the final solve's own Robin faces, so Qin - Qout is the flux
+// imbalance the final CG leaves (FINAL_TOL 1e-6 relative residual, realized 9.14e-7), and that
+// residual is relative to |b|, whose Robin terms h A Tf grow with h. REALIZED now 6.56427686039e-07
+// (m0) and 4.70938024648e-07 (m4); pinned at 3e-6 (4.6x the larger, and still 3300x tighter than
+// the 1e-2 ENERGY_IMBALANCE limit simulate_prep.hpp enforces). Was 5e-7.
+constexpr double kChannelsEnergyRelErrorMax = 3e-6;
 // (iii) negative control, REALIZED 160 and pinned EXACT: with baseLayers = 0 (the PRE-M0 call)
 // the die's four flanks — 4 sides x 20 columns x 2 layers — classify exteriorUnwetted and take
 // the ambient Robin. The die's own -z face at k == 0 is outside the grid and is excluded in both

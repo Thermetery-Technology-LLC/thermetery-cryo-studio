@@ -154,8 +154,16 @@ void marchIdentity() {
   // the accepted Picard iterate's march, so the two differ by the closure's convergence residual
   // (realized 4.5e-9 K on the first run, 2026-10-30 — the SP outer tolerance, not the table).
   // Recorded, accepted: gated at 1e-7 K, an order above the realized residual.
+  // RE-PINNED by E18 2D.6 (2026-11-24, Linux aarch64; [F] ruling 30(d)): under the 2D duct and
+  // entrance model (e7-sp-native-1.0.0) this rig's channel h is 1404.4 W/m2K (about 630 under
+  // Nu = 4.36). The march heat is built from the damped duty of ladder solves stopped at a 1e-5
+  // relative residual and `duty` from the final solve at 1e-6; each solve's flux imbalance is
+  // relative to |b|, whose Robin terms h A Tf grow with h. REALIZED 1.235e-6 K (duty
+  // 199.99998281902305 W against a march heat of 199.99995811746 W, 6 outer iterations); gated at
+  // 1e-5 K, an order above it, and still 1e4 times inside the 0.1 K that the outer loop's own 1 %
+  // duty criterion (Q_TOL_REL in singlePhase/couple.cpp) allows here (2 W / (mdot cp)). Was 1e-7 K.
   const double wantWall = 300.0 + duty / (mdot * 4000.0);
-  check(std::fabs(got - wantWall) <= 1e-7, "march: T_exit = T_in + duty/(mdot cp) to 1e-7 K (Picard residual)");
+  check(std::fabs(got - wantWall) <= 1e-5, "march: T_exit = T_in + duty/(mdot cp) to 1e-5 K (Picard residual)");
   std::printf("  [custom_table] duty %.17g W  h_mix %.17g J/kg  T_exit %.17g K  |T - T(h_mix)| %.3e K  |T - T(duty)| %.3e K\n",
               duty, hMix, got, std::fabs(got - wantCoolant), std::fabs(got - wantWall));
   check(!hasCode(r.warnings, "SP_BOILING_ONSET") && !hasCode(r.warnings, "SP_HIGH_EXIT_DT"),
