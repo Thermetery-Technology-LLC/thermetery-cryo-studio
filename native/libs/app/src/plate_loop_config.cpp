@@ -10,8 +10,10 @@
 #include "cryo/app/plate_loop_config.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <string>
+#include <utility>
 
 namespace cryo::app {
 
@@ -121,6 +123,142 @@ int hottestLoopStation(const cryo::PlateLoopResult& r) {
     }
   }
   return haveBest ? best : 0;
+}
+
+// E18 2F.1: the secondary-loop admissions, moved VERBATIM out of AppState::loopRunBlocker (each
+// string byte for byte; each check in the order the gate made it), then the parser invariants.
+// The gate returned at the first failing check; this lists every independent failing check in
+// the same order, so issues.front() is the gate's string whenever the gate fired.
+std::vector<LoopIssue> secondaryLoopIssues(const PlateLoopUI& ui, const SecondaryLoopContext& ctx) {
+  std::vector<LoopIssue> issues;
+  if (!loopHasSecondary(ui)) return issues;
+  const auto add = [&issues](LoopSection section, std::string text) {
+    issues.push_back(LoopIssue{section, std::move(text)});
+  };
+
+  // ---- Chiller: inlet source ⇒ phase ⇒ sink kind (D-E15-7/8/11/18).
+  if (ui.source == LoopInletSource::FromCycle) {
+    add(LoopSection::Chiller,
+        "secondary loop needs a manual inlet — the chiller sink feeds the plate, not the "
+        "cycle's cold leg (pick manual, or remove the sink)");
+  }
+  if (ui.phaseManual != cryo::LoopPhase::SinglePhase) {
+    add(LoopSection::Chiller,
+        "secondary loop is single-phase only (SECONDARY_LOOP_SINGLE_PHASE_ONLY) — pick "
+        "singlePhase, or remove the sink");
+  }
+  switch (ui.sink->kind) {
+    case cryo::SinkKind::Setpoint:
+      if (!ui.sink->supplyT.has_value()) {
+        add(LoopSection::Chiller, "setpoint sink needs a supply temperature (supplyT)");
+      }
+      break;
+    case cryo::SinkKind::EvaporatorUA:
+      // E15/M2 (D-E15-7(b)): the engine anchors the table at Tsat and refuses a sink that cannot
+      // hold the loop (LOOP_SINK_INCAPABLE); the card only asks for the two numbers.
+      if (!ui.sink->UA.has_value() || !ui.sink->Tsat.has_value()) {
+        add(LoopSection::Chiller,
+            "evaporator-UA sink needs a conductance (UA, W/K) and a saturation temperature "
+            "(Tsat, K)");
+        break;
+      }
+      if (!(std::isfinite(*ui.sink->UA) && *ui.sink->UA > 0)) {
+        add(LoopSection::Chiller, "evaporator-UA sink UA must be positive (W/K)");
+      }
+      if (!(std::isfinite(*ui.sink->Tsat) && *ui.sink->Tsat > 0)) {
+        add(LoopSection::Chiller, "evaporator-UA sink Tsat must be positive (K)");
+      }
+      break;
+    case cryo::SinkKind::FromCycle:
+      // E15/M3 (D-E15-10): the Builder's thermal Evaporator is the sink. A solved cycle, a graph
+      // that compiles, and a thermal Evaporator as the cold loop's absorber — each presupposes
+      // the one before, so only the first missing one is named.
+      if (!ctx.cycleSolved) {
+        add(LoopSection::Chiller,
+            "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick the "
+            "setpoint or evaporator-UA sink)");
+      } else if (!ctx.graphCompiles) {
+        add(LoopSection::Chiller,
+            "from-cycle sink: the Builder graph does not compile — fix the graph first");
+      } else if (!ctx.thermalEvaporator) {
+        add(LoopSection::Chiller,
+            "from-cycle sink needs a thermal Evaporator part as the cold loop's heat absorber "
+            "(SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR) — the absorber is a DX cold plate; swap "
+            "it for an Evaporator, or pick the setpoint or evaporator-UA sink");
+      }
+      break;
+  }
+
+  // ---- Pump (E15/M4, D-E15-8): the curve pump runs; its mdot / volumeFlow is the bisection
+  // seed (optional — absent, the authored inlet ṁ seeds it). Pump heat needs the curve.
+  if (ui.pump.has_value()) {
+    const cryo::PumpSpec& p = *ui.pump;
+    const bool curve = p.kind == cryo::PumpKind::Curve;
+    if (curve && !(p.a0.has_value() && std::isfinite(*p.a0) && *p.a0 > 0)) {
+      add(LoopSection::Pump, "pump curve needs a positive shutoff head a0");
+    }
+    if (curve && !(p.a1.value_or(0.0) <= 0 && p.a2.value_or(0.0) <= 0 &&
+                   std::isfinite(p.a1.value_or(0.0)) && std::isfinite(p.a2.value_or(0.0)))) {
+      add(LoopSection::Pump, "pump curve must be non-increasing (a1 <= 0, a2 <= 0)");
+    }
+    if (!curve && p.heatToFluid.value_or(false)) {
+      add(LoopSection::Pump, "pump heat to the fluid needs the pump curve — clear heatToFluid");
+    }
+    if (!curve && !p.mdot.has_value() && !p.volumeFlow.has_value()) {
+      add(LoopSection::Pump, "fixed-flow pump needs mdot or volumeFlow");
+    }
+    if (p.mdot.has_value() && p.volumeFlow.has_value()) {
+      add(LoopSection::Pump, "a pump takes mdot or volumeFlow, not both");
+    }
+    if ((p.mdot.has_value() && !(*p.mdot > 0)) ||
+        (p.volumeFlow.has_value() && !(*p.volumeFlow > 0))) {
+      add(LoopSection::Pump, "pump flow must be positive");
+    }
+    if (p.efficiency.has_value() && !(*p.efficiency > 0 && *p.efficiency <= 1)) {
+      add(LoopSection::Pump, "pump efficiency must lie in (0, 1]");
+    }
+  }
+
+  // ---- Lines: the shipped ambient-UA check, then the parser invariants (E18 2F.1). Every
+  // invariant mirrors one drop rule of parseSecondaryLineSpec (secondary_loop_json.hpp): the
+  // writer emits a non-finite number as null, which the parser refuses, so finiteness is part of
+  // each rule.
+  if (ui.lines.has_value()) {
+    const auto badUa = [](const std::optional<cryo::SecondaryLineSpec>& l) {
+      return l.has_value() && l->uaAmbient.has_value() && *l->uaAmbient < 0;
+    };
+    if (badUa(ui.lines->supply) || badUa(ui.lines->ret)) {
+      add(LoopSection::Lines, "line ambient UA must be non-negative");
+    }
+    const auto invariants = [&add](const std::optional<cryo::SecondaryLineSpec>& l,
+                                   const std::string& name) {
+      if (!l.has_value()) return;
+      const cryo::LineSpec& line = l->line;
+      if (!(std::isfinite(line.length) && line.length >= 0)) {
+        add(LoopSection::Lines, name + " line length must be zero or more (m)");
+      }
+      if (!(std::isfinite(line.innerDiameter) && line.innerDiameter > 0)) {
+        add(LoopSection::Lines, name + " line inner diameter must be positive (m)");
+      }
+      if (!(std::isfinite(line.bendCount) && line.bendCount >= 0)) {
+        add(LoopSection::Lines, name + " line bend count must be zero or more");
+      }
+      const auto finiteIfSet = [](const std::optional<double>& v) {
+        return !v.has_value() || std::isfinite(*v);
+      };
+      if (!(finiteIfSet(line.totalBendAngle) && finiteIfSet(line.heatGain) &&
+            finiteIfSet(l->uaAmbient) && finiteIfSet(l->tAmbient))) {
+        add(LoopSection::Lines, name + " line values must be finite numbers");
+      }
+      if (l->uaAmbient.has_value() && !l->tAmbient.has_value()) {
+        add(LoopSection::Lines,
+            name + " line ambient UA needs an ambient temperature (tAmbient, K)");
+      }
+    };
+    invariants(ui.lines->supply, "supply");
+    invariants(ui.lines->ret, "return");
+  }
+  return issues;
 }
 
 int loopStationCount(const cryo::PlateLoopResult& r) {

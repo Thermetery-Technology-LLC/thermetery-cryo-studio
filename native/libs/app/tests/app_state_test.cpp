@@ -4604,6 +4604,210 @@ void secondaryLoopFromCycleBlockerAndRequest() {
   }
 }
 
+// E18 2F.1 (spec 2F, acceptance test 1, "Issues equal the run gate"): every row runs on a meshed
+// uniform-h plate (channels off), and loopRunBlocker() is the first secondaryLoopIssues() entry,
+// whose section and text are pinned (the pre-existing strings byte for byte). Each parser-
+// invariant row is then saved and reloaded: the parser drops the whole `lines` object for it, and
+// every other row's `lines` survives unchanged, so the issue list flags exactly the values a save
+// would lose (the Loop card refuses to commit a flagged value; 2F.2).
+PlateLoopUI secondarySetpointLoopUi() {
+  PlateLoopUI ui = manualLoopUi(1, 1);
+  ui.phaseManual = LoopPhase::SinglePhase;
+  ui.fluidManual = "Water";
+  SinkSpec sink;
+  sink.kind = SinkKind::Setpoint;
+  sink.supplyT = 263.15;
+  ui.sink = sink;
+  PumpSpec pump;
+  pump.kind = PumpKind::FixedFlow;
+  pump.mdot = 0.3;
+  ui.pump = pump;
+  SecondaryLinesSpec lines;
+  lines.supply = SecondaryLineSpec{};
+  lines.supply->line.length = 6.0;
+  lines.supply->line.innerDiameter = 0.019;
+  lines.supply->line.bendCount = 4.0;
+  lines.ret = SecondaryLineSpec{};
+  lines.ret->line.length = 6.0;
+  lines.ret->line.innerDiameter = 0.019;
+  lines.ret->uaAmbient = 1.5;
+  lines.ret->tAmbient = 298.15;
+  ui.lines = lines;
+  return ui;
+}
+
+void secondaryLoopIssuesEqualRunGate() {
+  struct Row {
+    const char* name;
+    void (*edit)(AppState&);
+    LoopSection section;
+    const char* text;
+    bool invariant;  ///< a parser-invariant row: the reload drops `lines`
+  };
+  const Row rows[] = {
+      {"both mdot and volumeFlow",
+       [](AppState& s) { s.plate.loop->pump->volumeFlow = 3.3333333333333333e-4; },
+       LoopSection::Pump, "a pump takes mdot or volumeFlow, not both", false},
+      {"curve a0 <= 0",
+       [](AppState& s) {
+         s.plate.loop->pump->kind = PumpKind::Curve;
+         s.plate.loop->pump->a0 = 0.0;
+         s.plate.loop->pump->a2 = -187500.0;
+       },
+       LoopSection::Pump, "pump curve needs a positive shutoff head a0", false},
+      {"curve a1 > 0",
+       [](AppState& s) {
+         s.plate.loop->pump->kind = PumpKind::Curve;
+         s.plate.loop->pump->a0 = 135000.0;
+         s.plate.loop->pump->a1 = 1.0;
+       },
+       LoopSection::Pump, "pump curve must be non-increasing (a1 <= 0, a2 <= 0)", false},
+      {"heatToFluid on fixed flow",
+       [](AppState& s) { s.plate.loop->pump->heatToFluid = true; }, LoopSection::Pump,
+       "pump heat to the fluid needs the pump curve — clear heatToFluid", false},
+      {"efficiency 1.2", [](AppState& s) { s.plate.loop->pump->efficiency = 1.2; },
+       LoopSection::Pump, "pump efficiency must lie in (0, 1]", false},
+      {"UA sink without Tsat",
+       [](AppState& s) {
+         s.plate.loop->sink->kind = SinkKind::EvaporatorUA;
+         s.plate.loop->sink->UA = 1200.0;
+       },
+       LoopSection::Chiller,
+       "evaporator-UA sink needs a conductance (UA, W/K) and a saturation temperature (Tsat, K)",
+       false},
+      {"fromCycle sink without a cycle",
+       [](AppState& s) {
+         seedChillerGraph(s, true);
+         s.plate.loop->sink->kind = SinkKind::FromCycle;
+       },
+       LoopSection::Chiller,
+       "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick the "
+       "setpoint or evaporator-UA sink)",
+       false},
+      {"fromCycle sink on a graph that does not compile",
+       [](AppState& s) {
+         s.plate.loop->sink->kind = SinkKind::FromCycle;
+         s.cycleResult = solvedCycle(250.0);
+       },
+       LoopSection::Chiller,
+       "from-cycle sink: the Builder graph does not compile — fix the graph first", false},
+      {"fromCycle sink on a DX cold plate",
+       [](AppState& s) {
+         seedChillerGraph(s, false);
+         s.plate.loop->sink->kind = SinkKind::FromCycle;
+         s.cycleResult = solvedCycle(250.0);
+       },
+       LoopSection::Chiller,
+       "from-cycle sink needs a thermal Evaporator part as the cold loop's heat absorber "
+       "(SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR) — the absorber is a DX cold plate; swap it for "
+       "an Evaporator, or pick the setpoint or evaporator-UA sink",
+       false},
+      {"from-cycle inlet with a sink",
+       [](AppState& s) { s.plate.loop->source = LoopInletSource::FromCycle; },
+       LoopSection::Chiller,
+       "secondary loop needs a manual inlet — the chiller sink feeds the plate, not the cycle's "
+       "cold leg (pick manual, or remove the sink)",
+       false},
+      {"negative ambient UA", [](AppState& s) { s.plate.loop->lines->ret->uaAmbient = -1.0; },
+       LoopSection::Lines, "line ambient UA must be non-negative", false},
+      {"ID 0", [](AppState& s) { s.plate.loop->lines->supply->line.innerDiameter = 0.0; },
+       LoopSection::Lines, "supply line inner diameter must be positive (m)", true},
+      {"uaAmbient without tAmbient",
+       [](AppState& s) { s.plate.loop->lines->ret->tAmbient.reset(); }, LoopSection::Lines,
+       "return line ambient UA needs an ambient temperature (tAmbient, K)", true},
+      {"negative length", [](AppState& s) { s.plate.loop->lines->ret->line.length = -1.0; },
+       LoopSection::Lines, "return line length must be zero or more (m)", true},
+      {"negative bend count",
+       [](AppState& s) { s.plate.loop->lines->supply->line.bendCount = -1.0; },
+       LoopSection::Lines, "supply line bend count must be zero or more", true},
+      {"non-finite heat gain",
+       [](AppState& s) {
+         s.plate.loop->lines->supply->line.heatGain = std::numeric_limits<double>::infinity();
+       },
+       LoopSection::Lines, "supply line values must be finite numbers", true},
+  };
+
+  const auto meshedUniformH = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    s.plate.channels.enabled = false;  // uniform-h: the coolant is the plate's hCoolant
+    s.engineReady({});
+  };
+
+  // The base loop is clean: no issue, no blocker, and its lines survive a reload.
+  {
+    AppState s;
+    meshedUniformH(s);
+    s.plate.loop = secondarySetpointLoopUi();
+    check(s.secondaryLoopIssues().empty() && !s.loopRunBlocker().has_value(),
+          "2F.1 issues: the base setpoint loop has no issue and runs",
+          s.loopRunBlocker().value_or("<none>"));
+  }
+
+  for (const Row& row : rows) {
+    const std::string name = std::string("2F.1 issues [") + row.name + "]: ";
+    AppState s;
+    meshedUniformH(s);
+    s.plate.loop = secondarySetpointLoopUi();
+    row.edit(s);
+    const std::vector<LoopIssue> issues = s.secondaryLoopIssues();
+    check(!issues.empty(), name + "at least one issue");
+    if (issues.empty()) continue;
+    check(issues.front().section == row.section, name + "the first issue carries its section",
+          issues.front().text);
+    check(issues.front().text == row.text, name + "the first issue's text, byte for byte",
+          issues.front().text);
+    check(s.loopRunBlocker() == std::optional<std::string>(issues.front().text),
+          name + "loopRunBlocker() == issues.front().text", s.loopRunBlocker().value_or("<none>"));
+    check(!s.beginRunPlateLoop().has_value(), name + "the run refuses");
+
+    // Save, then reload: the parser keeps `lines` IFF the row raised no Lines invariant.
+    const bool lineInvariant =
+        std::any_of(issues.begin(), issues.end(), [](const LoopIssue& i) {
+          return i.section == LoopSection::Lines &&
+                 i.text != "line ambient UA must be non-negative";
+        });
+    check(lineInvariant == row.invariant,
+          name + (row.invariant ? "a parser-invariant issue is raised"
+                                : "no parser-invariant issue is raised"));
+    const std::string saved = s.serializeDesign();
+    AppState re;
+    check(re.loadDesign(saved).ok && re.plate.loop.has_value(), name + "the save reloads");
+    if (!re.plate.loop.has_value()) continue;
+    if (row.invariant) {
+      check(!re.plate.loop->lines.has_value(),
+            name + "the reload drops `lines` — the value the issue blocks would be lost");
+    } else {
+      const nlohmann::ordered_json before = nlohmann::ordered_json::parse(saved);
+      const nlohmann::ordered_json after = nlohmann::ordered_json::parse(re.serializeDesign());
+      check(re.plate.loop->lines.has_value() &&
+                after.at("plate").at("loop").at("lines") == before.at("plate").at("loop").at("lines"),
+            name + "`lines` survives the reload unchanged");
+    }
+  }
+
+  // The parser's boundary values are NOT issues: a zero-length line, zero bends and an ambient
+  // UA of 0 with its temperature reload as authored.
+  {
+    AppState s;
+    meshedUniformH(s);
+    s.plate.loop = secondarySetpointLoopUi();
+    s.plate.loop->lines->supply->line.length = 0.0;
+    s.plate.loop->lines->supply->line.bendCount = 0.0;
+    s.plate.loop->lines->ret->uaAmbient = 0.0;
+    check(s.secondaryLoopIssues().empty() && !s.loopRunBlocker().has_value(),
+          "2F.1 issues: the parser's boundary values raise no issue",
+          s.loopRunBlocker().value_or("<none>"));
+    AppState re;
+    check(re.loadDesign(s.serializeDesign()).ok && re.plate.loop.has_value() &&
+              re.plate.loop->lines.has_value() && re.plate.loop->lines->supply.has_value() &&
+              re.plate.loop->lines->supply->line.length == 0.0 &&
+              re.plate.loop->lines->ret->uaAmbient == std::optional<double>(0.0),
+          "2F.1 issues: the boundary values survive a reload");
+  }
+}
+
 void applySecondaryLoopToEvaporatorBranches() {
   const auto secondaryResult = [](bool withCapacity, bool converged) {
     auto res = std::make_shared<PlateLoopResult>();
@@ -5844,6 +6048,7 @@ void run() {
   plateLoopRunPhases();
   applyPlateLoopToLoopBranches();
   secondaryLoopFromCycleBlockerAndRequest();  // E15/M3
+  secondaryLoopIssuesEqualRunGate();          // E18 2F.1, spec 2F test 1
   applySecondaryLoopToEvaporatorBranches();   // E15/M3
   heatRegionRoundTrips();
   componentBodyRoundTrips();

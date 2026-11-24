@@ -53,6 +53,43 @@ struct PlateLoopUI {
 /// E15/M1: the loop runs as a SECONDARY coolant loop IFF a sink is authored (D-E15-11).
 inline bool loopHasSecondary(const PlateLoopUI& ui) { return ui.sink.has_value(); }
 
+// --------------------------------------------------------------------------------------------
+// E18 2F.1 (spec 2F, "Data model and validation"): the secondary-loop admission checks as ONE
+// pure function. AppState::loopRunBlocker's secondary branch returns the FIRST issue's text, and
+// the Loop card lists every issue under its section, so the panel and the run gate cannot drift.
+// --------------------------------------------------------------------------------------------
+
+/// The Loop card section an issue belongs to. The inlet-source and phase admissions are Chiller
+/// issues: enabling the chiller loop sets both (spec 2F, edge case "a loaded fromCycle inlet
+/// source with a sink: the Chiller section shows the existing blocker").
+enum class LoopSection : std::uint8_t { Fluid, Pump, Lines, Chiller };
+
+struct LoopIssue {
+  LoopSection section{LoopSection::Chiller};
+  std::string text;  ///< The run-gate string, byte for byte (loopRunBlocker returns the first).
+  bool operator==(const LoopIssue&) const = default;
+};
+
+/// What the fromCycle sink admission needs from outside the loop block. `graphCompiles` and
+/// `thermalEvaporator` are read only when `cycleSolved`; `thermalEvaporator` only when
+/// `graphCompiles` (each check presupposes the one before it).
+struct SecondaryLoopContext {
+  bool cycleSolved{false};        ///< a cycle result that is ok and has at least one loop
+  bool graphCompiles{false};      ///< compileGraph(nodes, edges) produced a spec
+  bool thermalEvaporator{false};  ///< loops[0]'s absorber is a thermal Evaporator part
+};
+
+/// The secondary-loop issues of `ui`, in the run gate's order: Chiller (inlet source, phase,
+/// sink), then Pump, then Lines, with today's loopRunBlocker strings byte for byte, followed by
+/// the line invariants the design-file parser enforces (`secondary_loop_json.hpp`): a finite
+/// length >= 0, a finite inner diameter > 0, a finite bend count >= 0, finite optional numbers, and
+/// `uaAmbient` only with `tAmbient`. A value that breaks one of those would be dropped on reload
+/// (the whole `lines` object goes), so it is an issue before it can be saved. EMPTY when `ui`
+/// carries no sink (no secondary loop: fluid, lines and pump are then ignored by the run).
+/// Independent checks are all listed; a check that presupposes another is skipped when that one
+/// fails, so the FIRST issue is always the string the early-return gate gave.
+std::vector<LoopIssue> secondaryLoopIssues(const PlateLoopUI& ui, const SecondaryLoopContext& ctx);
+
 inline constexpr int kLoopMaxBranches = 16;
 inline constexpr int kLoopMaxStationsPerBranch = 8;
 

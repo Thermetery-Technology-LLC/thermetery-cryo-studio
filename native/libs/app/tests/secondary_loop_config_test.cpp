@@ -7,6 +7,7 @@
 // PlateLoopSpec::secondary. Every numeric pin is `==` on values the test authored.
 // ============================================================================================
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -504,10 +505,169 @@ void inletAndBlocker() {
   }
 }
 
+// --------------------------------------------------------------------------------------------
+// E18 2F.1 (spec 2F test 1): the pure secondaryLoopIssues, row by row per section. The run-gate
+// equality on a meshed plate is pinned in app::app_state (secondaryLoopIssuesEqualRunGate).
+// --------------------------------------------------------------------------------------------
+void pureIssues() {
+  using cryo::app::LoopIssue;
+  using cryo::app::LoopSection;
+  using cryo::app::SecondaryLoopContext;
+  using cryo::app::secondaryLoopIssues;
+  const SecondaryLoopContext none{};
+  const auto texts = [](const std::vector<LoopIssue>& v) {
+    std::string out;
+    for (const LoopIssue& i : v) out += "[" + i.text + "]";
+    return out;
+  };
+  const auto only = [&](const PlateLoopUI& ui, const SecondaryLoopContext& ctx, LoopSection section,
+                        const std::string& text, const std::string& name) {
+    const std::vector<LoopIssue> got = secondaryLoopIssues(ui, ctx);
+    check(got == std::vector<LoopIssue>{LoopIssue{section, text}}, "pure issues: " + name,
+          texts(got));
+  };
+
+  // No sink ⇒ no secondary loop ⇒ no issue, even with broken fluid / lines / pump objects (the
+  // run ignores them; the card says so).
+  {
+    PlateLoopUI ui = fullSecondaryUi();
+    ui.sink.reset();
+    ui.pump->mdot = 0.3;  // both flows
+    ui.lines->supply->line.innerDiameter = 0.0;
+    check(secondaryLoopIssues(ui, none).empty(), "pure issues: no sink ⇒ empty");
+  }
+  check(secondaryLoopIssues(fullSecondaryUi(), none).empty(), "pure issues: the full loop is clean");
+
+  // Chiller rows.
+  {
+    PlateLoopUI ui = fullSecondaryUi();
+    ui.sink->supplyT.reset();
+    only(ui, none, LoopSection::Chiller, "setpoint sink needs a supply temperature (supplyT)",
+         "setpoint without supplyT");
+    ui = fullSecondaryUi();
+    ui.sink->kind = SinkKind::EvaporatorUA;
+    ui.sink->UA = 1200.0;
+    only(ui, none, LoopSection::Chiller,
+         "evaporator-UA sink needs a conductance (UA, W/K) and a saturation temperature (Tsat, K)",
+         "UA sink without Tsat");
+    // UA and Tsat are independent once both are present: both are listed, UA first.
+    ui.sink->UA = 0.0;
+    ui.sink->Tsat = 0.0;
+    const std::vector<LoopIssue> both = secondaryLoopIssues(ui, none);
+    check(both == std::vector<LoopIssue>{
+                      {LoopSection::Chiller, "evaporator-UA sink UA must be positive (W/K)"},
+                      {LoopSection::Chiller, "evaporator-UA sink Tsat must be positive (K)"}},
+          "pure issues: UA 0 and Tsat 0 are both listed, in the gate's order", texts(both));
+  }
+  // The fromCycle chain: only the first missing precondition is named.
+  {
+    PlateLoopUI ui = fullSecondaryUi();
+    ui.sink->kind = SinkKind::FromCycle;
+    only(ui, none, LoopSection::Chiller,
+         "from-cycle sink needs a solved cycle — solve the Builder cycle first (or pick the "
+         "setpoint or evaporator-UA sink)",
+         "fromCycle without a cycle (graph flags ignored)");
+    only(ui, SecondaryLoopContext{true, false, true}, LoopSection::Chiller,
+         "from-cycle sink: the Builder graph does not compile — fix the graph first",
+         "fromCycle on a graph that does not compile (thermal flag ignored)");
+    only(ui, SecondaryLoopContext{true, true, false}, LoopSection::Chiller,
+         "from-cycle sink needs a thermal Evaporator part as the cold loop's heat absorber "
+         "(SECONDARY_LOOP_NEEDS_THERMAL_EVAPORATOR) — the absorber is a DX cold plate; swap it for "
+         "an Evaporator, or pick the setpoint or evaporator-UA sink",
+         "fromCycle on a DX absorber");
+    check(secondaryLoopIssues(ui, SecondaryLoopContext{true, true, true}).empty(),
+          "pure issues: fromCycle on a thermal Evaporator is clean");
+  }
+  // Pump rows.
+  {
+    PlateLoopUI ui = fullSecondaryUi();
+    ui.pump->mdot = 0.3;
+    only(ui, none, LoopSection::Pump, "a pump takes mdot or volumeFlow, not both", "both flows");
+    ui = fullSecondaryUi();
+    ui.pump->kind = PumpKind::Curve;
+    ui.pump->a0 = -1.0;
+    only(ui, none, LoopSection::Pump, "pump curve needs a positive shutoff head a0", "a0 <= 0");
+    ui.pump->a0 = 135000.0;
+    ui.pump->a1 = 2.0;
+    only(ui, none, LoopSection::Pump, "pump curve must be non-increasing (a1 <= 0, a2 <= 0)",
+         "a1 > 0");
+    ui = fullSecondaryUi();
+    ui.pump->heatToFluid = true;
+    only(ui, none, LoopSection::Pump,
+         "pump heat to the fluid needs the pump curve — clear heatToFluid", "heatToFluid on fixed flow");
+    ui = fullSecondaryUi();
+    ui.pump->efficiency = 1.2;
+    only(ui, none, LoopSection::Pump, "pump efficiency must lie in (0, 1]", "efficiency 1.2");
+    ui = fullSecondaryUi();
+    ui.pump->volumeFlow.reset();
+    only(ui, none, LoopSection::Pump, "fixed-flow pump needs mdot or volumeFlow", "no flow");
+    ui = fullSecondaryUi();
+    ui.pump->volumeFlow = -1.0;
+    only(ui, none, LoopSection::Pump, "pump flow must be positive", "negative flow");
+  }
+  // Lines rows: the shipped UA check and the parser invariants.
+  {
+    PlateLoopUI ui = fullSecondaryUi();
+    ui.lines->ret->uaAmbient = -1.0;
+    only(ui, none, LoopSection::Lines, "line ambient UA must be non-negative", "negative UA");
+    ui = fullSecondaryUi();
+    ui.lines->supply->line.innerDiameter = 0.0;
+    only(ui, none, LoopSection::Lines, "supply line inner diameter must be positive (m)", "ID 0");
+    ui = fullSecondaryUi();
+    ui.lines->ret->tAmbient.reset();
+    only(ui, none, LoopSection::Lines,
+         "return line ambient UA needs an ambient temperature (tAmbient, K)",
+         "uaAmbient without tAmbient");
+    ui = fullSecondaryUi();
+    ui.lines->ret->line.length = -0.5;
+    only(ui, none, LoopSection::Lines, "return line length must be zero or more (m)",
+         "negative length");
+    ui = fullSecondaryUi();
+    ui.lines->supply->line.bendCount = -2.0;
+    only(ui, none, LoopSection::Lines, "supply line bend count must be zero or more",
+         "negative bends");
+    ui = fullSecondaryUi();
+    ui.lines->ret->tAmbient = std::numeric_limits<double>::quiet_NaN();
+    only(ui, none, LoopSection::Lines, "return line values must be finite numbers", "NaN tAmbient");
+  }
+  // Independent issues are all listed, in the gate's section order (Chiller, Pump, Lines), so
+  // the first is the string the early-return gate gave.
+  {
+    PlateLoopUI ui = fullSecondaryUi();
+    ui.source = LoopInletSource::FromCycle;
+    ui.phaseManual = LoopPhase::TwoPhase;
+    ui.pump->efficiency = 0.0;
+    ui.lines->supply->line.innerDiameter = 0.0;
+    ui.lines->ret->line.length = -1.0;
+    const std::vector<LoopIssue> got = secondaryLoopIssues(ui, none);
+    const std::vector<LoopSection> sections = [&] {
+      std::vector<LoopSection> out;
+      for (const LoopIssue& i : got) out.push_back(i.section);
+      return out;
+    }();
+    check(sections == std::vector<LoopSection>{LoopSection::Chiller, LoopSection::Chiller,
+                                               LoopSection::Pump, LoopSection::Lines,
+                                               LoopSection::Lines},
+          "pure issues: five independent issues, Chiller ⇒ Pump ⇒ Lines", texts(got));
+    check(!got.empty() &&
+              got.front().text ==
+                  "secondary loop needs a manual inlet — the chiller sink feeds the plate, not the "
+                  "cycle's cold leg (pick manual, or remove the sink)",
+          "pure issues: the first is the inlet-source admission", texts(got));
+    AppState s;
+    meshed(s);
+    s.plate.loop = ui;
+    check(s.secondaryLoopIssues() == got && s.loopRunBlocker() == std::optional<std::string>(got.front().text),
+          "pure issues: AppState builds the same list and the gate is its first entry",
+          s.loopRunBlocker().value_or("<none>"));
+  }
+}
+
 }  // namespace
 
 int main() {
   persistence();
   inletAndBlocker();
+  pureIssues();
   return exitCode();
 }
