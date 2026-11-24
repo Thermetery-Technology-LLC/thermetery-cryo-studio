@@ -85,6 +85,7 @@ add_executable(cryostudio
   ui/platelab/slice_heightfield.cpp
   ui/platelab/streamlines.cpp
   ui/platelab/cad_plan.cpp
+  ui/platelab/port_placement_model.cpp
   ui/transient/transient_view_model.cpp
   ui/transient/transient_results_model.cpp
   ui/transient/tj_chart_model.cpp
@@ -452,6 +453,21 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_region_editor_model_test)
   add_test(NAME "cryostudio::region_editor_model" COMMAND cryostudio_region_editor_model_test)
   set_tests_properties("cryostudio::region_editor_model" PROPERTIES LABELS "cpu;app")
+
+  # E18 2B: the port tools' model (refusals, commit, the store write through the document
+  # transaction, the wireframe). ImGui-free; the CAD plan and pick sources come along so the IHS
+  # and probe cases run through the real pick, and cryo_plate supplies generateWaterblockMesh.
+  add_executable(cryostudio_port_placement_model_test
+    tests/port_placement_model_test.cpp ui/platelab/port_placement_model.cpp
+    ui/platelab/region_editor_model.cpp ui/platelab/pick3d_model.cpp ui/platelab/cad_plan.cpp
+    render3d.cpp)
+  target_include_directories(cryostudio_port_placement_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
+  target_link_libraries(cryostudio_port_placement_model_test PRIVATE cryo_plate cryo_app)
+  cryo_target_warnings(cryostudio_port_placement_model_test)
+  cryo_fp_strict(cryostudio_port_placement_model_test)
+  add_test(NAME "cryostudio::port_placement_model" COMMAND cryostudio_port_placement_model_test)
+  set_tests_properties("cryostudio::port_placement_model" PROPERTIES LABELS "cpu;app")
 
   target_include_directories(cryostudio_number_field_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")

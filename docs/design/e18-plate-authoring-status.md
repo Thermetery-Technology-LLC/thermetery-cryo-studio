@@ -36,7 +36,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2B.2 | α · Ports follow the plate | [O] | MERGED (PR #96) | 2026-11-17: `carryPortsWithDatum` in `loadmap` (ports shift with the plate bbox minimum on all three axes) called beside `carrySideLoadsWithDatum` in `storeSourceBodies` and `AppState::setMeshImport`; the carry trigger table comment in `loadmap.hpp`; a load-face change on a live import clears both ports with `geometryImportNotice`, undo restores them. Acceptance test 6(b) and 6(c) pass in `app::app_state` (negative control fails them); native battery 247/247; wincross PASSED. Review fixes (`cd8aa18`): the port sentence is neutral and appended to an existing import notice; legacy-migration carry recorded as a follow-up. Round 2 (`b9499e5`): the sentence is not appended a second time. See the evidence log. |
 | 2B.2b | α · Follow-up E18-FU2: legacy-bindings migration restores the saved import settings | [O] | MERGED (PR #101) | 2026-11-23, to [F] ruling 20 as amended: the migration in `plate_import.cpp` assigns the saved `meshImport` as `loadDesign` does, and skips the `-y` default, so saved ports and side-face loads come back bit for bit and the notice is the migration notice alone; `cryostudio::plate_import` (5 legacy designs, plate section equal to the embedded-geometry `loadDesign`) fails 12 checks on the PR #101 importer and passes; CLI save keeps ports and loads exactly; native battery 249/249; wincross PASSED. The 2026-11-21 notice-only entry is superseded in part. See the evidence log. |
 | 2B.3 | α · Probe and box sizing | [O] | MERGED (PR #93) | 2026-11-17: `portBoxFromFacePick` and `PortPickResult` in `plate_geometry`; acceptance test 5 passes in `app::plate_geometry` (the five spec picks, plus open bore, footprint cap and clamp, odd parity, translated frame, and probed ports feeding channel 0 through `resolveChannelPorts`); negative control fails it; native battery 245/245; wincross PASSED. Review fix `be39c2e`: the probe ray is clamped into the bbox, so a double pick on the outer edge refuses "no cavity" instead of "through the plate"; gates re-run, 245/245 and wincross PASSED. See the evidence log. |
-| 2B.4 | α · Viewport tools and overlay | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2B.4 | α · Viewport tools and overlay | [O] | IN REVIEW (Linux session) | 2026-11-24 (`c7d9e77`): `PlacementTool::Inlet` and `::Outlet` with their hints; `port_placement_model` (`PortEnd`, `portClickRefusal`, `portCommit`, `applyPortPlacement`, `portWireframeEdges`); radios, hidden W field, release dispatch and 12-edge wireframe in the viewport; `placePort` wired in `window_app.cpp` beside `placeLoad`, `channelsAuthorable` from a `generatorActive` fixed at false. Test 7 refusal cases pass in `cryostudio::port_placement_model` (source body, IHS slab through a real CAD pick, overlap with the other port), plus one pick in one shell transaction = one undo step labelled "Place outlet" whose undo restores the ports, and a refused pick marks nothing; negative control fails 9 checks; native battery 251/251; wincross PASSED. GUI checks not run here. See the evidence log. |
 | 2B.5 | α · Checks and Channels card | [O] | NOT STARTED | — |
 | 2B.6 | α · Web warning, docs, manual pass | [S] | NOT STARTED | — |
 | 2C.1 | β · Measurement module | [O] | MERGED (PR #87) | `plate::thin_features` passes (tests 1 and 2 in full, plus the module half of test 3 against the Uniform voxelizer's grid); `app::voxel_advisor` passes unedited on the moved `cryo::plate::floorToTwoSigFigs`; native gate 243 of 244 with only `plate::adaptive_channels` failing; wincross compile check passed. See the evidence log. |
@@ -1336,3 +1336,139 @@ file under the same date. For the E18 pair:
 - Merge mechanics: both branches append to this file, and the automatic resolution interleaved their
   sections where the appended text shared lines. The tail of this file was rebuilt from each
   branch's whole sections before the merge commit was pushed.
+
+### 2B.4 — 2026-11-24
+
+Branch `agent/e18/2b.4-viewport-tools`, based on `agent/e17/1b.1-history-core` at `cf4de5b` (1B.1,
+which adds the document history and `AppState::markUserEdit`, on the integration branch's 2B.1 to
+2B.3). Code commit `c7d9e77`; this entry is the docs-only commit after it. No pull request yet: the
+orchestrator opens it after review. Linux session, aarch64, GCC 13.3, `dev-linux-gcc`.
+
+Change-table rows this step takes, written down before any edit:
+
+- `native/apps/cryostudio/ui/platelab/port_placement_model.hpp` and `.cpp` (add): `PortEnd`,
+  `portClickRefusal`, `portCommit`. Not the PortCheck cache, `checkPorts` or the status text (2B.5);
+  the header ends with a marked section where 2B.5 adds them.
+- `native/apps/cryostudio/tests/port_placement_model_test.cpp` (add): the refusal cases of
+  acceptance test 7. The Uniform check half is 2B.5's.
+- `native/apps/cryostudio/CMakeLists.txt`: the model in the app sources and the
+  `cryostudio::port_placement_model` test, LABELS `cpu;app`.
+- `region_editor_model.hpp` and `.cpp`: `PlacementTool::Inlet`, `::Outlet` and their
+  `placementToolHint` text.
+- `plate_viewport.hpp`: `PlateViewportDeps::placePort`.
+- `plate_viewport_model.hpp`: `PlateViewportGeometry::inlet`, `::outlet`, `::channelsAuthorable`.
+- `plate_viewport.cpp`: `authoringAvailable`, radios, hidden W field, release dispatch, wireframe.
+- `window_app.cpp`: the `placePort` lambda beside `placeLoad`, the geometry ports, and
+  `channelsAuthorable` from a `generatorActive` value fixed at false.
+
+Not taken: the port-check refresh in `window_app.cpp`, `plate_lab_view_model.hpp`,
+`controls_panel.cpp`, `plate_panel_model.*`, `solver_thread.cpp` and their tests (2B.5); the web
+files, release notes, PLAN-v2, `CLAUDE.md` and `AGENTS.md` (2B.6, web half on hold under E17 ruling
+31).
+
+What was built.
+
+- `portClickRefusal(end, hit, owner, ihsSurface, probe, otherPort)` is the only place a port
+  refusal is decided. In order: a miss or tilted face ("Choose an axis-aligned plate face."); a
+  SourceBody owner ("Ports go on the plate, not on a source body. Pick a plate face."); the IHS slab,
+  `hit.surface == ihsSurface` ("Ports go on the plate, not on the IHS slab. Pick a plate face."); then,
+  with a probe, the probe's own refusal with 2B.3's text (no cavity, through the plate, unreadable,
+  invalid pick); then a box with positive-volume overlap of the other port, box or sphere ("This
+  outlet would overlap the inlet. Pick a point away from it."). The -z face is allowed; exterior air
+  is not refused. The viewport calls it at press time without a probe, `portCommit` again at release.
+- `portCommit(editor, start, end, endOwner, releasedOverViewport, plateMesh, bounds, ihsSurface,
+  inlet, outlet, canPlacePort)` takes the gesture through `placementGesture` (a click uses the
+  shared 5 mm footprint, a drag on one face sizes it), checks both gesture ends, probes with
+  `cryo::app::portBoxFromFacePick` and returns `PortCommit {place, end, box, message, probe}`. A pick
+  replaces its own end, so only the opposite port counts for overlap. Without `placePort` it claims
+  nothing.
+- `applyPortPlacement(AppState&, end, box)` is the store write behind `placePort`: it calls
+  `markUserEdit("Place inlet" | "Place outlet")` first, stores the box and advances
+  `plateInputRevision`. The shell's `placePort` lambda calls only it, inside the per-frame
+  transaction `placeLoad` already runs in (`beginPlateEdit` at the top of `buildUi`, commit when no
+  mouse button or item is active). A refused click never reaches it, so it changes and marks nothing.
+- `portToolsOffered(channelsEnabled, wettedMode)` (channels on and InternalChannels). The shell sets
+  `placePort` and the geometry ports only when it holds; the viewport shows Place inlet and Place
+  outlet only with `placePort` set. `channelsAuthorable` false disables both radios with the tooltip
+  `kPortGeneratorLockTooltip` ("Detach the generator to edit ports"), and a port tool armed when the
+  tools go away or lock disarms to orbit.
+- `portWireframeEdges(port, boundsMin)`: 12 world-space edges, a sphere as its bounding cube; the
+  viewport draws them after the load quads, inlet blue and outlet orange.
+
+Commands and the lines relied on.
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`
+  (new source and test), then `ninja -C native/build/dev-linux-gcc -j 8`: no warnings under
+  `-Wall -Wextra -Werror`.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'port_placement_model|region_editor_model|plate_viewport_model|pick3d_model|determinism_guard|edit_history|plate_panel_model|app::app_state|app::plate_geometry' --output-on-failure`
+  → `100% tests passed, 0 tests failed out of 11`. `cryostudio::region_editor_model` passes
+  unedited, so the existing hint and refusal strings are unchanged.
+- Acceptance test 7, refusal cases, in `cryostudio::port_placement_model`: a SourceBody owner, the
+  IHS slab (a `buildCadPlan` with an IHS slab picked from below at (30, 10) mm, `hit.surface ==
+  *plan.ihsSurface`, also refused through `portCommit`) and a box overlapping the other port (a box
+  and a sphere port; separate and face-touching ports are accepted) each give a non-null refusal.
+  Also: a miss and a tilted face refuse; a +z pick at y = 1 mm refuses with 2B.3's "no cavity" text;
+  a through-plate probe passes its text through; an outlet picked over the preset inlet refuses
+  through `portCommit`. Accepted picks on the Waterblock through real CAD picks: +z inlet at (5, 10)
+  mm → box x 2.5-7.5, y 7.5-12.5, z 4-8 mm; -z outlet at (55, 10) mm → z 0-4 mm; a drag from (3, 9) to
+  (7, 11) mm → x 3-7, y 9-11, z 5-8 mm; all to `\pm 10^{-9}` m.
+- Undo: on the Waterblock preset, one accepted outlet pick inside one `beginPlateEdit` /
+  `commitPlateEdit` marks the transaction, advances `plateInputRevision` once, pushes exactly one
+  step (`undoDepth` +1) labelled "Place outlet"; an idle frame after it pushes nothing; undo restores
+  both previous ports and redo re-applies the box. A refused pick (y = 1 mm) leaves the ports,
+  `plateInputRevision`, the history depth and `documentEditSerial()` unchanged and marks nothing.
+  Outside a transaction the write lands and records nothing.
+- Negative control: with the SourceBody, IHS and overlap checks disabled and the `markUserEdit` call
+  removed, the test printed nine failures, among them `FAIL: a source-body owner refuses: <none>`,
+  `FAIL: hit.surface == plan.ihsSurface refuses: <none>`, `FAIL: a box overlapping the other port
+  refuses: <none>` and `FAIL: the step is labelled "Place outlet": Plate edit` (exit 1). Without the
+  mark the plate change still pushes a step, so the label is what proves the mark. The file was
+  restored from a copy and the test passed again; nothing of the mutation was committed.
+
+**Gates of record** (on the committed code, `c7d9e77`):
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane1 native` →
+  `native build OK`, `100% tests passed, 0 tests failed out of 251`, `native ctest gate PASSED (log:
+  .gate-logs/native-ctest-20261124-004952.log)`. The window tests in the battery pass:
+  `cryostudio::window_startup`, `window_async_controller`, `window_view_transition`,
+  `window_frame_renderer`, `window_run_policy`, `window_staging`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane1` →
+  `wincross compile check PASSED`.
+
+Not run: `npm run gates:web` (no change under `src/`, `validation/`, `scripts/` or the package
+files); GPU gates (no shader or `libs/conduction/src/vk` change); `release.ps1`, `run-gpu-gates.ps1`
+and the `native-msvc` check (owner's Windows machine). No [F]-owned contract header changed, so no
+E18-F1 row: `plate_viewport.hpp`, `plate_viewport_model.hpp` and `region_editor_model.hpp` carry no
+[F] banner, and `app_state.hpp` and `plate_geometry.hpp` are unchanged.
+
+Not verified here (GUI, for the Windows session). In `cryostudio`, Plate Lab:
+
+1. Load the Waterblock design preset. The 3-D view shows "Place inlet" and "Place outlet" after
+   "Place load"; both ports show as wireframes, inlet blue, outlet orange, at the two ends.
+2. Choose "Place inlet": the W field is gone, width mm and height mm remain, and the inlet hint is
+   shown. Click the top face near x 5, y 10 mm: the blue box moves there at once and the message
+   reads "Inlet placed. Prepare or run to check that it feeds a channel."
+3. Choose "Place outlet", click the top face near y 1 mm: "No cavity under this point. Pick a face
+   over a channel." and nothing moves. Click near x 5, y 10 mm: "This outlet would overlap the inlet.
+   Pick a point away from it." Click near x 55, y 10 mm: the orange box moves there.
+4. Ctrl+Z: the outlet returns to its previous place (one step); Ctrl+Z again: the inlet returns.
+   Ctrl+Y twice re-applies both.
+5. Orbit to the bottom, click the bottom face near x 55, y 10 mm with "Place outlet": accepted (the
+   -z face is allowed).
+6. Turn channels off, or switch the wetted mode to a bath or flooded pool: both port radios disappear
+   and an armed port tool drops back to "Select / orbit"; turning channels on brings them back.
+7. Drag on the top face with a port tool armed: the box footprint follows the drag; a drag that
+   leaves the face cancels with "Placement cancelled: keep the drag on the same face."
+8. The disabled state and the tooltip "Detach the generator to edit ports" cannot be reached in the
+   GUI until 2A passes `generatorActive`.
+
+Decisions within the spec, recorded.
+
+- The undo label of a pick is "Place inlet" or "Place outlet", the radio's own words.
+- A sphere port from an old file draws as its bounding cube, and a pick replaces it with a box; the
+  overlap test treats a sphere as a sphere.
+- The wireframe draws in the authoring views (the CAD preview and the full-solid 3-D views) while
+  the tools are offered, beside the load quads it follows; it is not drawn with a z-cutoff, where
+  the load quads are not drawn either.
+- A recessed plate face is probed from the bbox plane as the spec's Picking text says, so the air
+  above it reads as an open bore; the leak verdict is 2B.5's port check (left there by 2B.3's review).

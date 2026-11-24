@@ -493,6 +493,12 @@ const char* placementToolHint(PlacementTool tool) {
   if (tool == PlacementTool::Load)
     return "Drag an outer plate face to place a load. Loaded faces lose coolant contact; the solve "
            "reports the wetted-area delta. Right-drag rotates. Escape cancels.";
+  if (tool == PlacementTool::Inlet)
+    return "Click a plate face over a channel to place the inlet; drag to size its footprint. The "
+           "box reaches into the cavity below. Right-drag rotates. Escape cancels.";
+  if (tool == PlacementTool::Outlet)
+    return "Click a plate face over a channel to place the outlet; drag to size its footprint. The "
+           "box reaches into the cavity below. Right-drag rotates. Escape cancels.";
   return "Drag to rotate. Choose Place region or Place load to author on a face.";
 }
 
