@@ -174,7 +174,11 @@ cryo::SystemResult cycleTwoLoops() {
     if (i == 1) l.warnings.push_back(cryo::SimWarning{"HIGH_DISCHARGE_TEMP", cryo::WarningSeverity::Warning, "w"});
     s.loops.push_back(l);
   }
+  // The real shape (cycle report.cpp buildSystemResult): the system's own warnings, then every
+  // loop's warnings aggregated into SystemResult.warnings as well as kept on the loop.
   s.warnings.push_back(cryo::SimWarning{"SYS_W", cryo::WarningSeverity::Info, "i"});
+  s.warnings.push_back(
+      cryo::SimWarning{"HIGH_DISCHARGE_TEMP", cryo::WarningSeverity::Warning, "Loop 'high': w"});
   return s;
 }
 
@@ -262,6 +266,38 @@ void testExtraction() {
     check(metric(d, "Tj:die") && metric(d, "Tj:source 2"), "duplicate labels: second is by index");
   }
 
+  // A label that spells another source's fallback key never collides with it.
+  {
+    cryo::PlateSimResult clash = plateBase(300, 300, 0.1, 10);
+    cryo::ContactSourceResult named;
+    named.label = "source 2";
+    named.junctionTemp = 311;
+    cryo::ContactSourceResult bare;
+    bare.junctionTemp = 322;
+    cryo::ContactSourceResult named3;
+    named3.label = "source 2 #2";
+    named3.junctionTemp = 333;
+    cryo::ContactSourceResult bare4;
+    bare4.junctionTemp = 344;
+    clash.contactSources = std::vector<cryo::ContactSourceResult>{named, bare, named3, bare4};
+    const RunRecord c = recordFromPlate(clash, meta("p10", "2026-11-24T09:00:00Z"));
+    std::vector<std::string> tj;
+    for (const auto& m : c.metrics)
+      if (m.key.rfind("Tj:", 0) == 0) tj.push_back(m.key);
+    check(tj == std::vector<std::string>{"Tj:source 2", "Tj:source 2 #2", "Tj:source 3",
+                                         "Tj:source 4"},
+          "fallback key collides with a label: disambiguated", at(tj, 1) + "|" + at(tj, 2));
+    check(metric(c, "Tj:source 2") && metric(c, "Tj:source 2")->value == 311 &&
+              metric(c, "Tj:source 2 #2") && metric(c, "Tj:source 2 #2")->value == 322 &&
+              metric(c, "Tj:source 3") && metric(c, "Tj:source 3")->value == 333 &&
+              metric(c, "Tj:source 4") && metric(c, "Tj:source 4")->value == 344,
+          "each junction temperature kept under its own key");
+    RunRecord base = c;
+    base.id = "p10b";
+    for (auto& m : base.metrics) m.value -= 1.0;
+    check(runRecordDeltas(c, base).size() == c.metrics.size(), "every Tj key has a delta");
+  }
+
   // Cycle metrics.
   {
     std::vector<std::string> keys = {"netCapacity", "systemCOP"};
@@ -276,7 +312,7 @@ void testExtraction() {
     check(metric(cy, "loop0_massFlow") && metric(cy, "loop0_massFlow")->unit == "kg/s",
           "massFlow unit");
     check(cy.warningCodes == std::vector<std::string>{"SYS_W", "HIGH_DISCHARGE_TEMP"},
-          "cycle warning codes: system then loops");
+          "cycle warning codes: SystemResult.warnings once, loop codes not doubled");
   }
 
   // A failed solve: an error row with no metrics.
@@ -708,6 +744,30 @@ void testSidecar(const fs::path& dir) {
     check(l.state == RunHistoryFileState::Newer && !l.writable() && !l.error.empty(),
           "version 2 is flagged read-only");
     check(l.history.records.size() == 2, "version 2 records shown read-only");
+    // A record that no longer parses as version 1 is skipped, not the whole file.
+    {
+      const fs::path v2b = dir / "v2-partial.cryoruns";
+      RunHistory hb;
+      hb.records = {numbered(1), numbered(2), numbered(3)};
+      hb.baselineId = numbered(2).id;
+      std::string tb = runHistoryToJson(hb);
+      const std::size_t atV = tb.find("\"version\": 1");
+      check(atV != std::string::npos, "partial: version key present");
+      if (atV != std::string::npos) tb.replace(atV, 12, "\"version\": 2");
+      // numbered(2) is the only cycle record: give it a kind version 1 does not know.
+      const std::size_t atK = tb.find("\"kind\": \"cycle\"");
+      check(atK != std::string::npos && tb.find("\"kind\": \"cycle\"", atK + 1) == std::string::npos,
+            "partial: exactly one cycle record");
+      if (atK != std::string::npos) tb.replace(atK, 15, "\"kind\": \"transient\"");
+      writeFile(v2b, tb);
+      const RunHistoryLoad lb = readRunHistoryFile(v2b.string());
+      check(lb.state == RunHistoryFileState::Newer, "partial version 2 is Newer");
+      check(lb.history.records.size() == 2 && lb.history.records[0].id == numbered(1).id &&
+                lb.history.records[1].id == numbered(3).id,
+            "version 2: the unparsable record is skipped, the others shown",
+            std::to_string(lb.history.records.size()));
+      check(!lb.history.baselineId.has_value(), "version 2: a skipped baseline is dropped");
+    }
     RunHistory mem;
     mem.records = {numbered(3)};
     const RunHistoryWrite w = writeRunHistoryFile(v2.string(), mem);

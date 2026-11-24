@@ -67,6 +67,11 @@ RunRecord recordFromPlate(const cryo::PlateSimResult& result, const RunRecordMet
       if (sources[i].label.has_value() && !sources[i].label->empty())
         key = "Tj:" + *sources[i].label;
       if (key.empty() || used.count(key) != 0) key = "Tj:source " + std::to_string(i + 1);
+      // A label may spell another source's fallback ("source 2"): disambiguate until unique.
+      if (used.count(key) != 0) {
+        const std::string stem = key;
+        for (int n = 2; used.count(key) != 0; ++n) key = stem + " #" + std::to_string(n);
+      }
       used.insert(key);
       addMetric(r, key, sources[i].junctionTemp, "K");
     }
@@ -81,9 +86,9 @@ RunRecord recordFromPlate(const cryo::PlateSimResult& result, const RunRecordMet
 
 RunRecord recordFromCycle(const cryo::SystemResult& result, const RunRecordMeta& meta) {
   RunRecord r = recordShell(RunKind::Cycle, meta);
+  // buildSystemResult already appends every loop's warnings to SystemResult.warnings (after the
+  // system's own), so that list alone is complete; reading loops[].warnings too would double them.
   for (const auto& w : result.warnings) r.warningCodes.push_back(w.code);
-  for (const auto& loop : result.loops)
-    for (const auto& w : loop.warnings) r.warningCodes.push_back(w.code);
   r.ok = result.ok;
   if (!result.ok) {
     r.error = result.error.value_or("solve failed");
@@ -415,6 +420,27 @@ RunRecord parseRecord(const json& o, std::size_t index) {
   return r;
 }
 
+/// Newer files: keep every record that still parses as version 1 and skip the rest (the file
+/// is read-only, so nothing skipped is ever lost). A baseline whose record was skipped, or that
+/// is not a string, is dropped. Never throws.
+void parseBodyLenient(const json& doc, RunHistory& history) {
+  const auto it = doc.find("records");
+  if (it == doc.end() || !it->is_array()) return;
+  std::unordered_set<std::string> ids;
+  for (std::size_t i = 0; i < it->size(); ++i) {
+    try {
+      RunRecord r = parseRecord((*it)[i], i);
+      if (!ids.insert(r.id).second) continue;
+      history.records.push_back(std::move(r));
+    } catch (const std::exception&) {
+      // Skipped: not a version-1 record.
+    }
+  }
+  const auto b = doc.find("baselineId");
+  if (b != doc.end() && b->is_string() && ids.count(b->get<std::string>()) != 0)
+    history.baselineId = b->get<std::string>();
+}
+
 /// Parse the records array and baseline into `history`. Throws ShapeError or json errors.
 void parseBody(const json& doc, RunHistory& history) {
   if (doc.contains("baselineId")) {
@@ -470,12 +496,13 @@ RunHistoryLoad runHistoryFromJson(const std::string& bytes) {
   }
   const long long version = v->get<long long>();
   if (version > kRunHistoryVersion) {
-    // Newer: shown read-only where the records still parse as version 1; never written.
+    // Newer: shown read-only, record by record where each still parses as version 1; never
+    // written.
     load.state = RunHistoryFileState::Newer;
     load.error = "Run history was written by a newer version (" + std::to_string(version) +
                  "); it is read-only";
     try {
-      parseBody(doc, load.history);
+      parseBodyLenient(doc, load.history);
     } catch (const std::exception&) {
       load.history = RunHistory{};
     }

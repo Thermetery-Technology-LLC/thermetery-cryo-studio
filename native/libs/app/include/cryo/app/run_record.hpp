@@ -84,14 +84,17 @@ struct RunRecordMeta {
 
 /// Plate metrics, in this order: Tmax, TbaseAvg, Rjc, dT_coolant (Rjc * totalPower, as on
 /// screen), totalPower, then Tj:<label> for each contact source (Tj:source <n>, counting from 1,
-/// when it has no label; the value is junctionTemp), then dP (channels.totalDP) when channels are
+/// when it has no label or its label is taken; when that key is taken too, by a label that spells
+/// it, " #2", " #3", ... is appended until the key is unique; the value is junctionTemp), then dP (channels.totalDP) when channels are
 /// present, then Tout when channels.mixedExitTemperature has a value. A result that is not ok
 /// gives ok false, its error (or "solve failed") and no metrics. Warning codes are copied in order.
 RunRecord recordFromPlate(const cryo::PlateSimResult& result, const RunRecordMeta& meta);
 
 /// Cycle metrics: netCapacity, systemCOP, then for each loop i (SystemResult.loops order, from 0)
 /// loop<i>_Wcomp, loop<i>_Pe, loop<i>_Pc, loop<i>_Te, loop<i>_Tc, loop<i>_dischargeT and
-/// loop<i>_massFlow. Warning codes: the system's, then each loop's in order.
+/// loop<i>_massFlow. Warning codes: SystemResult.warnings in order only (buildSystemResult
+/// already appends each loop's warnings there after the system's own; loops[].warnings are not
+/// read again).
 RunRecord recordFromCycle(const cryo::SystemResult& result, const RunRecordMeta& meta);
 
 // ---- deltas ---------------------------------------------------------------------------------
@@ -172,7 +175,8 @@ std::string runHistoryToJson(const RunHistory& history);
 enum class RunHistoryFileState {
   Missing,     ///< No file at the path: empty history, writable.
   Ok,          ///< Version 1, read in full: writable.
-  Newer,       ///< A version above 1: records read where they parse, read-only.
+  Newer,       ///< A version above 1: read-only; each record that parses as version 1 is shown,
+               ///< the rest are skipped (a baseline whose record is skipped is dropped).
   TooLarge,    ///< Over kRunHistoryMaxFileBytes: not read, read-only.
   Unreadable,  ///< Not a cryo-runs file, malformed or truncated, or an I/O error: empty
                ///< history, never overwritten.
@@ -215,7 +219,9 @@ void capRunHistory(RunHistory& history);
 struct RunHistoryWrite {
   bool ok{false};
   std::string error;
-  RunHistory merged;  ///< What was written (or would have been); adopt it on success.
+  RunHistory merged;  ///< On success, what was written: adopt it. On refusal (file not writable),
+                      ///< the in-memory history unchanged; on a size or I/O failure, the merge
+                      ///< that was not written.
 };
 
 /// Read the file at `path`, refuse when it is not writable (Newer, TooLarge, Unreadable: the
