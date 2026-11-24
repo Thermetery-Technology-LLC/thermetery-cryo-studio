@@ -2,11 +2,13 @@
 #include "cryo/plate/adaptive_geometry.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/voxelize.hpp"
+#include "adaptive_filters.hpp"
 #include "double_double.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -403,6 +405,94 @@ int main() {
           "double-double zero signs follow IEEE double");
     check(!detail::isfinite(DoubleDouble::infinity()) && DoubleDouble(1e300)<DoubleDouble::infinity() &&
           std::min(DoubleDouble::infinity(),DoubleDouble(2))==DoubleDouble(2),"infinity sentinel compares as IEEE");
+  }
+  {
+    // E17 P5: the filtered predicates decide in double only where a derived
+    // bound proves the double-double code decides the same way, so forcing them
+    // off must change nothing. Each preparation runs both ways and every field
+    // is compared bit for bit, refusals and their diagnostics included. The set
+    // reaches every filtered site on both of its paths: tilted and translated
+    // CAD, a faceted cylinder, a pot whose nearest normals tie, a box whose cell
+    // centres lie on its faces (ambiguous casts) and a multi-body contact.
+    const auto translated=[](cryo::TriangleMesh mesh,double x,double y,double z) {
+      for(size_t i=0;i<mesh.positions.size();i+=3) {
+        mesh.positions[i]=static_cast<float>(mesh.positions[i]+x);mesh.positions[i+1]=static_cast<float>(mesh.positions[i+1]+y);
+        mesh.positions[i+2]=static_cast<float>(mesh.positions[i+2]+z);
+      }
+      return mesh;
+    };
+    const auto bits=[](double a,double b){return std::memcmp(&a,&b,sizeof a)==0;};
+    const auto sameBox=[&](const cryo::conduction::adaptive::Box& a,const cryo::conduction::adaptive::Box& b) {
+      for(size_t d=0;d<3;++d)if(!bits(a.min[d],b.min[d]) || !bits(a.max[d],b.max[d]))return false;
+      return true;
+    };
+    const auto identical=[&](const GeometryPreparation& a,const GeometryPreparation& b) {
+      if(a.status!=b.status || a.diagnostics.size()!=b.diagnostics.size())return false;
+      for(size_t i=0;i<a.diagnostics.size();++i) {
+        const auto& x=a.diagnostics[i];const auto& y=b.diagnostics[i];
+        if(x.code!=y.code || x.message!=y.message || x.triangles!=y.triangles || x.solidId!=y.solidId ||
+           x.region.has_value()!=y.region.has_value() || (x.region && !sameBox(*x.region,*y.region)))return false;
+      }
+      const auto& p=a.partition;const auto& q=b.partition;
+      if(!sameBox(p.domain,q.domain) || p.fingerprint!=q.fingerprint || p.completeDomain!=q.completeDomain ||
+         p.cells.size()!=q.cells.size() || p.faces.size()!=q.faces.size())return false;
+      for(size_t c=0;c<p.cells.size();++c)
+        if(!sameBox(p.cells[c].bounds,q.cells[c].bounds) || p.cells[c].level!=q.cells[c].level ||
+           p.cells[c].coordinate!=q.cells[c].coordinate || !bits(p.cells[c].volume,q.cells[c].volume))return false;
+      for(size_t f=0;f<p.faces.size();++f) {
+        const auto& x=p.faces[f];const auto& y=q.faces[f];
+        if(x.a!=y.a || x.b!=y.b || x.axis!=y.axis || x.direction!=y.direction || !bits(x.area,y.area) || !sameBox(x.bounds,y.bounds))return false;
+        for(size_t d=0;d<3;++d)if(!bits(x.center[d],y.center[d]))return false;
+      }
+      if(a.boundaryNormal.size()!=b.boundaryNormal.size())return false;
+      for(size_t f=0;f<a.boundaryNormal.size();++f) {
+        if(a.boundaryNormal[f].has_value()!=b.boundaryNormal[f].has_value())return false;
+        if(a.boundaryNormal[f])for(size_t d=0;d<3;++d)if(!bits((*a.boundaryNormal[f])[d],(*b.boundaryNormal[f])[d]))return false;
+      }
+      return sameBox(a.cadBounds,b.cadBounds) && a.solid==b.solid && a.owner==b.owner && a.ownerIds==b.ownerIds &&
+             a.solidCells==b.solidCells && a.surfaceCells==b.surfaceCells && a.surfaceComponents==b.surfaceComponents &&
+             a.solidComponents==b.solidComponents && a.enclosedVoidComponents==b.enclosedVoidComponents &&
+             a.triangleQueries==b.triangleQueries && a.normalizedTriangles==b.normalizedTriangles &&
+             a.ownerEulerCharacteristic==b.ownerEulerCharacteristic;
+    };
+    auto cylinderMesh=cylinder(24);
+    for(size_t p=0;p<cylinderMesh.positions.size();++p)cylinderMesh.positions[p]*=p%3==2?0.006f:0.004f;
+    auto cylinderPolicy=policy(0.0005);cylinderPolicy.maxCellSize=0.004;cylinderPolicy.maxCells=400000;
+    auto poolPolicy=policy(0.004);poolPolicy.maxCellSize=0.008;poolPolicy.maxCells=600000;
+    // Dyadic cells of 2^-10 m from the CAD minimum: the faces at 10.5 cells pass through cell centres.
+    auto onFacePolicy=policy(0x1p-10);onFacePolicy.maxCellSize=0x1p-7;onFacePolicy.maxCells=400000;
+    struct Case {const char* name;std::vector<GeometrySolid> solids;cryo::AdaptiveDiscretizationPolicy policy;};
+    const std::vector<Case> cases{
+      {"tilted box at 12.5 m",{{"plate",translated(rotated(makeBoxMesh({0,0,0},{0.008,0.008,0.008}),1e-5,-2e-5,3e-5),12.5,-6.25,3.125)}},rotatedPolicy},
+      {"tilted cylinder",{{"plate",rotated(cylinderMesh,0.2,0.1,0.7)}},cylinderPolicy},
+      {"cylinder at 100 m",{{"plate",translated(cylinderMesh,100,-50,25)}},cylinderPolicy},
+      {"tilted Waterblock",{{"plate",rotated(water,1e-3,2e-3,3e-3)}},rotatedPolicy},
+      {"SamplePlate at 1 m",{{"plate",translated(sample,1,-0.5,0.25)}},samplePolicy},
+      {"tilted pool",{{"plate",rotated(generateBathPotMesh(.06,.06,.016,.006,.006),1e-3,-1e-3,2e-3)}},poolPolicy},
+      {"cell centres on faces",{{"plate",makeBoxMesh({0,0,0},{10.5f*0x1p-10f,10.5f*0x1p-10f,10.5f*0x1p-10f})}},onFacePolicy},
+      {"three layers",layers,millimetrePolicy},
+    };
+    detail::resetPredicateFilterCounts();
+    for(const auto& c:cases) {
+      const auto on=prepareAdaptiveGeometry(c.solids,c.policy);
+      detail::setPredicateFiltersForTesting(false);
+      const auto off=prepareAdaptiveGeometry(c.solids,c.policy);
+      detail::setPredicateFiltersForTesting(true);
+      check(identical(on,off),"filtered predicates leave every preparation field bit-identical (filters on against forced off)");
+      if(!identical(on,off))std::cerr<<"filter identity: "<<c.name<<'\n';
+    }
+    const auto counts=detail::predicateFilterCounts();
+    for(size_t s=0;s<detail::filterSiteCount;++s)
+    {
+      check(counts.decided[s]>0 && counts.fellBack[s]>0,"every filtered site both decides in double and falls back to double-double");
+      if(!(counts.decided[s]>0 && counts.fellBack[s]>0))std::cerr<<"filter site "<<s<<": decided "<<counts.decided[s]<<", fell back "<<counts.fellBack[s]<<'\n';
+    }
+    detail::setPredicateFiltersForTesting(false);detail::resetPredicateFilterCounts();
+    (void)prepareAdaptiveGeometry(box,policy());
+    const auto silent=detail::predicateFilterCounts();
+    bool none=true;for(size_t s=0;s<detail::filterSiteCount;++s)none=none && silent.decided[s]==0 && silent.fellBack[s]==0;
+    check(none,"forced off, no filter runs");
+    detail::setPredicateFiltersForTesting(true);
   }
   auto invalid=box;invalid.positions.resize(invalid.positions.size()-9);
   failed(prepareAdaptiveGeometry(invalid,policy()),GeometryStatus::Invalid);
