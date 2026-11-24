@@ -1,6 +1,7 @@
 // ============================================================================================
 // window_async_controller_test.cpp — window/worker orchestration without a live worker or GPU.
 // ============================================================================================
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -11,7 +12,10 @@
 #include "cryo/app/demos.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
+#include "json_adapters.hpp"  // cryo_core src: to_json(SystemSpec)
+#include "plate_cli_json.hpp"
 #include "submission_fingerprint.hpp"
+#include "sweep_runner.hpp"
 #include "window_async_controller.hpp"
 
 namespace {
@@ -779,6 +783,492 @@ void noticeContract() {
         "the loop token-missing notice is stderr");
 }
 
+// ---- E18 2E.5 sweep routing (spec 2E acceptance test 6, sweep cases) -------------------------
+
+void check(bool condition, const std::string& message) {
+  check(condition, message.c_str());
+}
+
+/// Everything a sweep must never change: the published results, the revisions, the run flags,
+/// compile errors, the backend job model and the view.
+struct PublishedState {
+  std::shared_ptr<const cryo::PlateSimResult> plateResult;
+  std::shared_ptr<const cryo::PlateSimResult> lastCompleted;
+  std::shared_ptr<const cryo::SystemResult> cycleResult;
+  uint64_t plateInputRevision{0};
+  uint64_t cycleInputRevision{0};
+  bool plateRunning{false};
+  bool plateProgress{false};
+  bool cycleStale{false};
+  std::vector<std::string> compileErrors;
+  bool backendJobState{false};
+  std::shared_ptr<const cryo::app::PlateFieldIdentity> backendLastCompleted;
+  AppView view{AppView::Builder};
+
+  static PublishedState of(const AppState& app) {
+    PublishedState s;
+    s.plateResult = app.plate.result;
+    s.lastCompleted = app.plate.lastCompletedResult;
+    s.cycleResult = app.cycleResult;
+    s.plateInputRevision = app.plateInputRevision;
+    s.cycleInputRevision = app.cycleInputRevision;
+    s.plateRunning = app.plate.running;
+    s.plateProgress = app.plate.progress.has_value();
+    s.cycleStale = app.cycleStale;
+    s.compileErrors = app.compileErrors;
+    s.backendJobState = app.plateBackendJob.state().has_value();
+    s.backendLastCompleted = app.plateBackendJob.lastCompleted();
+    s.view = app.view;
+    return s;
+  }
+  bool operator==(const PublishedState&) const = default;
+};
+
+std::shared_ptr<cryo::PlateSimResult> okPlateAt(double tmax) {
+  auto r = okPlate();
+  r->Tmax = tmax;
+  r->TbaseAvg = tmax - 5;
+  r->Rjc = 0.05;
+  r->totalPower = 400;
+  return r;
+}
+
+std::shared_ptr<cryo::SystemResult> okCycleAt(double capacity) {
+  auto r = std::make_shared<cryo::SystemResult>();
+  r->ok = true;
+  r->netCapacity = capacity;
+  r->systemCOP = 2.5;
+  return r;
+}
+
+cryostudio::SweepPlan heatLoadPlan(int points) {
+  cryostudio::SweepPlan plan;
+  plan.field = cryostudio::SweepField::HeatLoad;
+  plan.from = 200;
+  plan.to = 600;
+  plan.points = points;
+  return plan;
+}
+
+std::string condenserId(const AppState& app) {
+  for (const cryo::app::PartNode& n : app.nodes) {
+    if (cryo::app::kindOf(n.data) == cryo::app::PartKind::Condenser) return n.id;
+  }
+  return {};
+}
+
+/// A plate state with a published user result, so "never changes" compares real pointers.
+void publishUserPlate(AppState& app, WindowAsyncController& controller) {
+  auto run = controller.beginPlateRun(app);
+  check(run.has_value(), "sweep: the user plate run is admitted");
+  if (!run.has_value()) return;
+  WindowAsyncEvents done;
+  done.plate = WindowPlateCompletion{okPlateAt(330), run->token};
+  check(controller.advance(app, std::move(done)).plateResultAccepted,
+        "sweep: the user plate result is published");
+}
+
+bool noSweepEntries(const WindowAsyncController& controller) {
+  if (!controller.sweep().has_value()) return true;
+  for (const cryostudio::SweepPoint& p : controller.sweep()->points()) {
+    if (p.token.has_value()) {
+      const auto e = controller.runLedgerEntry(*p.token);
+      if (e.has_value() && e->sweep) return false;
+    }
+  }
+  return true;
+}
+
+void sweepPlateRouting() {
+  AppState app;
+  ready(app);
+  sampleMesh(app);
+  loadDemoGraph(app);
+  WindowAsyncController controller;
+  publishUserPlate(app, controller);
+  const std::string userFp =
+      controller.publishedFingerprint(app.plate.result).value_or(std::string());
+  check(!userFp.empty(), "sweep: the user run's fingerprint is published");
+  const PublishedState before = PublishedState::of(app);
+
+  cryostudio::WindowSweepBegin begun = controller.beginSweep(app, heatLoadPlan(3));
+  check(begun.refusal.empty(), "sweep: three heat-load points start");
+  check(begun.effects.plateSubmission.has_value() && !begun.effects.cycleSubmission.has_value(),
+        "sweep: the first point is a plate submission");
+  if (!begun.effects.plateSubmission.has_value()) return;
+  check(PublishedState::of(app) == before, "sweep: starting changes no published state");
+
+  std::optional<cryostudio::WindowPlateSubmission> submission = begun.effects.plateSubmission;
+  std::vector<std::shared_ptr<cryo::PlateSimResult>> results;
+  for (std::size_t k = 0; k < 3; ++k) {
+    const EngineJobToken token = submission->token;
+    check(app.engineCoordinator.active == std::optional<EngineJobToken>(token),
+          "sweep: the point owns the coordinator");
+    check(!submission->coupledCycleSpec.has_value() && !submission->commandedChargeKg.has_value(),
+          "sweep: a point is never coupled");
+    const auto entry = controller.runLedgerEntry(token);
+    check(entry.has_value() && entry->sweep && entry->kind == cryostudio::RunLedgerKind::Plate,
+          "sweep: the point is admitted as a sweep-owned ledger entry");
+    const std::string direct = cryostudio::submissionFingerprint(
+        submission->input, std::nullopt, std::nullopt, submission->coolantFluid);
+    check(entry.has_value() && entry->fingerprint == direct,
+          "sweep: the entry is 1C's submissionFingerprint of the point's own inputs");
+    check(controller.sweep()->points()[k].fingerprint == direct,
+          "sweep: the point keeps the same fingerprint");
+    const std::optional<cryostudio::PlateSweepBase> base = cryostudio::plateSweepBase(app);
+    check(base.has_value() &&
+              cryostudio::canonicalPlateInputJson(submission->input).dump() ==
+                  cryostudio::canonicalPlateInputJson(cryostudio::patchPlateInput(
+                      *base, cryostudio::SweepField::HeatLoad, 200.0 + 200.0 * k)).dump(),
+          "sweep: the submitted input is the patched snapshot");
+    if (k == 1) {
+      check(direct == userFp, "sweep: the 400 W point (the base load) hashes as the user run");
+    }
+    check(controller.sweep()->progressText() == "point " + std::to_string(k + 1) + " of 3",
+          "sweep: progress reads point k of N");
+
+    results.push_back(okPlateAt(300 + 10.0 * k));
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{results.back(), token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(!effects.plateResultAccepted, "sweep: a point's completion is not a plate publication");
+    check(effects.sweepPointsSettled == std::vector<std::size_t>{k},
+          "sweep: the completion settles exactly its point");
+    check(PublishedState::of(app) == before,
+          "sweep: plate.result, lastCompletedResult, cycleResult, revisions, running unchanged");
+    check(!controller.runLedgerEntry(token).has_value(),
+          "sweep: the completed point's ledger entry is released");
+    check(!controller.publishedFingerprint(results.back()).has_value(),
+          "sweep: no sweep entry is bound to an owner");
+    check(effects.notices.empty(), "sweep: a point's completion raises no notice");
+    if (k + 1 < 3) {
+      check(app.engineCoordinator.active.has_value(),
+            "sweep: the coordinator is claimed after every advance() until the last point");
+      check(effects.plateSubmission.has_value() && !(effects.plateSubmission->token == token),
+            "sweep: the next point is admitted in the same advance()");
+      submission = effects.plateSubmission;
+      if (!submission.has_value()) return;
+    } else {
+      check(!app.engineCoordinator.active.has_value(), "sweep: the last point frees the coordinator");
+      check(!effects.plateSubmission.has_value(), "sweep: nothing follows the last point");
+    }
+  }
+  check(controller.sweep()->state() == cryostudio::SweepState::Finished,
+        "sweep: all points done reads Finished");
+  check(controller.sweep()->settledCount() == 3, "sweep: three points kept");
+  for (std::size_t k = 0; k < 3; ++k) {
+    check(controller.sweep()->points()[k].plateResult == results[k],
+          "sweep: each point holds its own result");
+  }
+  check(noSweepEntries(controller), "sweep: after the sweep no sweep token is in the ledger");
+
+  // A token-missing event during a point releases it without failRunPlate and stops the sweep.
+  begun = controller.beginSweep(app, heatLoadPlan(4));
+  check(begun.refusal.empty() && begun.effects.plateSubmission.has_value(),
+        "sweep: a second sweep starts");
+  {
+    WindowAsyncEvents lost;
+    lost.plateCompletionTokenMissing = true;
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(lost));
+    check(hasNotice(effects, WindowAsyncNotice::PlateCompletionTokenMissing),
+          "sweep: the token-missing notice is still raised");
+    check(PublishedState::of(app) == before,
+          "sweep: token-missing on a point calls no failRunPlate (no error result published)");
+    check(!app.engineCoordinator.active.has_value(), "sweep: the lost point's claim is released");
+    check(controller.sweep()->state() == cryostudio::SweepState::Stopped &&
+              controller.sweep()->points()[0].status == cryostudio::SweepPointStatus::Failed,
+          "sweep: the lost point is an error row and the sweep stops");
+    check(noSweepEntries(controller), "sweep: the lost point's ledger entry is released");
+    check(!effects.plateSubmission.has_value(), "sweep: no point follows a lost one");
+  }
+
+  // Non-sweep runs behave as before beside a stopped sweep: a normal run, a current failure, an
+  // obsolete completion, a cycle run and a staged DemoPlate run.
+  auto normal = controller.beginPlateRun(app);
+  check(normal.has_value(), "after sweep: a normal plate run is admitted");
+  if (normal.has_value()) {
+    const auto fp = controller.runLedgerEntry(normal->token);
+    auto r = okPlateAt(340);
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{r, normal->token};
+    check(controller.advance(app, std::move(done)).plateResultAccepted && app.plate.result == r,
+          "after sweep: the normal run publishes");
+    check(fp.has_value() && !fp->sweep &&
+              controller.publishedFingerprint(r) == std::optional<std::string>(fp->fingerprint),
+          "after sweep: the normal run binds its ledger entry");
+  }
+  auto failing = controller.beginPlateRun(app);
+  check(failing.has_value(), "after sweep: the failing run is admitted");
+  if (failing.has_value()) {
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{nullptr, failing->token};
+    controller.advance(app, std::move(done));
+    check(app.plate.result && !app.plate.result->ok, "after sweep: a current failure publishes");
+  }
+  auto obsolete = controller.beginPlateRun(app);
+  check(obsolete.has_value(), "after sweep: the obsolete run is admitted");
+  if (obsolete.has_value()) {
+    app.markPlateInputChanged();
+    const auto shown = app.plate.result;
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{okPlateAt(350), obsolete->token};
+    check(!controller.advance(app, std::move(done)).plateResultAccepted &&
+              app.plate.result == shown,
+          "after sweep: an obsolete completion publishes nothing");
+  }
+  auto cycle = controller.beginCycleRun(app, /*stay=*/true, []() {});
+  check(cycle.has_value(), "after sweep: a cycle run is admitted");
+  if (cycle.has_value()) {
+    auto r = okCycleAt(900);
+    WindowAsyncEvents done;
+    done.cycle = WindowCycleCompletion{r, {}, cycle->token};
+    controller.advance(app, std::move(done));
+    check(app.cycleResult == r, "after sweep: the cycle run publishes");
+  }
+  controller.stageStartupRun(cryostudio::WindowStartupRun::DemoPlate);
+  cryostudio::WindowAsyncEffects staged = controller.advance(app, {});
+  check(staged.plateSubmission.has_value() && hasNotice(staged, WindowAsyncNotice::PlateDemoStarted),
+        "after sweep: the staged DemoPlate run fires");
+  if (staged.plateSubmission.has_value()) {
+    auto r = okPlateAt(345);
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{r, staged.plateSubmission->token};
+    check(controller.advance(app, std::move(done)).plateResultAccepted && app.plate.result == r,
+          "after sweep: the staged run publishes");
+  }
+}
+
+/// Cancel at the start, in the middle and at the last point: completed points stay, the claim
+/// and the ledger entry go at once, and the late completion is discarded.
+void sweepCancel() {
+  struct Case {
+    int points;
+    std::size_t cancelAt;
+    const char* name;
+  };
+  for (const Case c : {Case{3, 0, "start"}, Case{4, 2, "middle"}, Case{3, 2, "last point"}}) {
+    const std::string at = std::string("cancel at the ") + c.name + ": ";
+    AppState app;
+    ready(app);
+    sampleMesh(app);
+    WindowAsyncController controller;
+    publishUserPlate(app, controller);
+    const PublishedState before = PublishedState::of(app);
+    cryostudio::WindowSweepBegin begun = controller.beginSweep(app, heatLoadPlan(c.points));
+    std::optional<cryostudio::WindowPlateSubmission> submission = begun.effects.plateSubmission;
+    for (std::size_t k = 0; k < c.cancelAt && submission.has_value(); ++k) {
+      WindowAsyncEvents done;
+      done.plate = WindowPlateCompletion{okPlateAt(300 + 1.0 * k), submission->token};
+      submission = controller.advance(app, std::move(done)).plateSubmission;
+    }
+    check(submission.has_value(), at + "a point is running");
+    if (!submission.has_value()) continue;
+    const std::optional<EngineJobToken> cancelled = controller.cancelSweep(app);
+    check(cancelled == std::optional<EngineJobToken>(submission->token),
+          at + "cancel returns the plate token for requestPlateCancel");
+    check(!app.engineCoordinator.active.has_value(), at + "the claim is released at once");
+    check(noSweepEntries(controller), at + "no sweep ledger entry is left");
+    check(controller.sweep()->state() == cryostudio::SweepState::Cancelled,
+          at + "the sweep reads Cancelled");
+    check(controller.sweep()->settledCount() == c.cancelAt, at + "completed points stay");
+    check(!controller.cancelSweep(app).has_value(), at + "a second cancel does nothing");
+
+    // A user run right after the cancel, then the cancelled point's late completion.
+    auto user = controller.beginPlateRun(app);
+    check(user.has_value(), at + "a user run is admitted after the cancel");
+    WindowAsyncEvents late;
+    late.plate = WindowPlateCompletion{okPlateAt(999), submission->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(late));
+    check(!effects.plateResultAccepted && effects.notices.empty() &&
+              effects.sweepPointsSettled.empty(),
+          at + "the late completion is discarded");
+    check(app.plate.result == before.plateResult, at + "the late completion publishes nothing");
+    check(user.has_value() && app.engineCoordinator.active == std::optional<EngineJobToken>(user->token),
+          at + "the user run still owns the coordinator");
+    check(controller.sweep()->settledCount() == c.cancelAt, at + "the late result is not kept");
+    if (user.has_value()) {
+      WindowAsyncEvents done;
+      auto r = okPlateAt(333);
+      done.plate = WindowPlateCompletion{r, user->token};
+      check(controller.advance(app, std::move(done)).plateResultAccepted && app.plate.result == r,
+            at + "the user run publishes normally");
+    }
+  }
+}
+
+/// A refused admission at the start and in the middle stops with "Engine busy; k of N points
+/// kept" and leaves no claim and no sweep ledger entry.
+void sweepRefusedAdmission() {
+  {
+    AppState app;
+    ready(app);
+    sampleMesh(app);
+    WindowAsyncController controller;
+    auto user = controller.beginPlateRun(app);
+    check(user.has_value(), "refused: a user run holds the coordinator");
+    cryostudio::WindowSweepBegin begun = controller.beginSweep(app, heatLoadPlan(3));
+    check(begun.refusal == "Engine busy; 0 of 3 points kept",
+          "refused at start: 'Engine busy; 0 of 3 points kept' (" + begun.refusal + ")");
+    check(!begun.effects.plateSubmission.has_value(), "refused at start: nothing is submitted");
+    check(user.has_value() &&
+              app.engineCoordinator.active == std::optional<EngineJobToken>(user->token),
+          "refused at start: the user run keeps the coordinator");
+    check(noSweepEntries(controller), "refused at start: no sweep ledger entry");
+    check(app.plate.running, "refused at start: the user run is still running");
+  }
+  {
+    // The next token is already pending in the ledger, so admitWithFingerprint refuses it.
+    AppState app;
+    ready(app);
+    sampleMesh(app);
+    WindowAsyncController controller;
+    cryostudio::WindowSweepBegin begun = controller.beginSweep(app, heatLoadPlan(3));
+    check(begun.refusal.empty() && begun.effects.plateSubmission.has_value(),
+          "refused mid-sweep: the sweep starts");
+    if (!begun.effects.plateSubmission.has_value()) return;
+    const EngineJobToken next{EngineJobKind::Plate, app.engineCoordinator.nextGeneration};
+    check(controller.admitWithFingerprint(next, cryostudio::RunLedgerKind::Plate,
+                                          "fnv1a64:00000000000000cc"),
+          "refused mid-sweep: the next token is taken");
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{okPlateAt(310), begun.effects.plateSubmission->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(!effects.plateSubmission.has_value(), "refused mid-sweep: nothing is submitted");
+    check(controller.sweep()->state() == cryostudio::SweepState::Stopped &&
+              controller.sweep()->stopReason() == "Engine busy; 1 of 3 points kept",
+          "refused mid-sweep: 'Engine busy; 1 of 3 points kept'");
+    check(!app.engineCoordinator.active.has_value(), "refused mid-sweep: the claim is released");
+    check(noSweepEntries(controller), "refused mid-sweep: no sweep ledger entry");
+    const auto held = controller.runLedgerEntry(next);
+    check(held.has_value() && held->fingerprint == "fnv1a64:00000000000000cc",
+          "refused mid-sweep: only the test's own entry is left");
+    check(controller.releaseLedgerEntry(next), "refused mid-sweep: release the test's entry");
+    check(app.engineCoordinator.nextGeneration > next.generation,
+          "refused mid-sweep: the refused token is burned, never reused");
+  }
+  {
+    // The engine fails between points.
+    AppState app;
+    ready(app);
+    sampleMesh(app);
+    WindowAsyncController controller;
+    cryostudio::WindowSweepBegin begun = controller.beginSweep(app, heatLoadPlan(3));
+    if (!begun.effects.plateSubmission.has_value()) return;
+    app.engineFailed("worker lost");
+    WindowAsyncEvents done;
+    done.plate = WindowPlateCompletion{okPlateAt(310), begun.effects.plateSubmission->token};
+    controller.advance(app, std::move(done));
+    check(controller.sweep()->stopReason() == "Engine busy; 1 of 3 points kept" &&
+              !app.engineCoordinator.active.has_value() && noSweepEntries(controller),
+          "engine failure mid-sweep: stopped, nothing claimed, no entry left");
+  }
+  {
+    AppState app;
+    ready(app);
+    sampleMesh(app);
+    WindowAsyncController controller;
+    cryostudio::WindowSweepBegin first = controller.beginSweep(app, heatLoadPlan(3));
+    cryostudio::WindowSweepBegin second = controller.beginSweep(app, heatLoadPlan(3));
+    check(first.refusal.empty() && second.refusal == "A sweep is already running." &&
+              !second.effects.plateSubmission.has_value(),
+          "a second sweep is refused while one runs");
+    cryostudio::SweepPlan bad = heatLoadPlan(1);
+    (void)controller.cancelSweep(app);
+    cryostudio::WindowSweepBegin invalid = controller.beginSweep(app, bad);
+    check(!invalid.refusal.empty() && !app.engineCoordinator.active.has_value(),
+          "an invalid plan is refused without a claim");
+  }
+}
+
+void sweepCycleRouting() {
+  AppState app;
+  ready(app);
+  loadDemoGraph(app);
+  app.setView(AppView::Builder);
+  WindowAsyncController controller;
+  auto user = controller.beginCycleRun(app, /*stay=*/true, []() {});
+  if (user.has_value()) {
+    WindowAsyncEvents done;
+    done.cycle = WindowCycleCompletion{okCycleAt(1000), {}, user->token};
+    controller.advance(app, std::move(done));
+  }
+  check(app.cycleResult != nullptr, "cycle sweep: a user cycle result is published");
+  const PublishedState before = PublishedState::of(app);
+
+  cryostudio::SweepPlan plan;
+  plan.field = cryostudio::SweepField::CondenserInletT;
+  plan.from = 288.15;
+  plan.to = 308.15;
+  plan.points = 3;
+  plan.nodeId = condenserId(app);
+  int flushes = 0;
+  cryostudio::WindowSweepBegin begun =
+      controller.beginSweep(app, plan, [&flushes]() { ++flushes; });
+  check(begun.refusal.empty() && begun.effects.cycleSubmission.has_value(),
+        "cycle sweep: the first point is a cycle submission");
+  check(flushes == 1, "cycle sweep: Workshop writes are flushed once");
+  std::optional<cryostudio::WindowCycleSubmission> submission = begun.effects.cycleSubmission;
+  for (std::size_t k = 0; k < 3 && submission.has_value(); ++k) {
+    const EngineJobToken token = submission->token;
+    const auto entry = controller.runLedgerEntry(token);
+    check(entry.has_value() && entry->sweep && entry->kind == cryostudio::RunLedgerKind::Cycle &&
+              entry->fingerprint ==
+                  cryostudio::submissionFingerprint(cryo::app::CycleRunRequest{submission->spec, {}}),
+          "cycle sweep: the entry hashes the point's SystemSpec (the token is not hashed)");
+    const auto patched = cryostudio::patchCycleSpec(cryostudio::cycleSweepBase(app), plan.field,
+                                                    plan.nodeId, 288.15 + 10.0 * k);
+    check(patched.has_value() && nlohmann::json(*patched).dump() ==
+                                     nlohmann::json(submission->spec).dump(),
+          "cycle sweep: the submitted spec is the patched graph with ambient");
+    WindowAsyncEvents done;
+    done.cycle = WindowCycleCompletion{okCycleAt(900 + 10.0 * k), {}, token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(done));
+    check(PublishedState::of(app) == before,
+          "cycle sweep: cycleResult, revisions, compileErrors and the view unchanged");
+    check(!hasNotice(effects, WindowAsyncNotice::CycleCompletionPolicyMissing),
+          "cycle sweep: no navigation policy is consulted");
+    check(!controller.runLedgerEntry(token).has_value(), "cycle sweep: the entry is released");
+    check(app.engineCoordinator.active.has_value() == (k + 1 < 3),
+          "cycle sweep: claimed until the last point");
+    submission = effects.cycleSubmission;
+  }
+  check(controller.sweep()->state() == cryostudio::SweepState::Finished &&
+            controller.sweep()->settledCount() == 3,
+        "cycle sweep: three points kept");
+  check(controller.sweep()->points()[1].cycleResult &&
+            controller.sweep()->points()[1].cycleResult->netCapacity == 910,
+        "cycle sweep: each point holds its own result");
+
+  // Token missing during a cycle point: released without failRunCycle.
+  begun = controller.beginSweep(app, plan, []() {});
+  check(begun.effects.cycleSubmission.has_value(), "cycle sweep: a second sweep starts");
+  {
+    WindowAsyncEvents lost;
+    lost.cycleCompletionTokenMissing = true;
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(lost));
+    check(hasNotice(effects, WindowAsyncNotice::CycleCompletionTokenMissing),
+          "cycle sweep: the token-missing notice is raised");
+    check(PublishedState::of(app) == before, "cycle sweep: no failRunCycle on a lost point");
+    check(!app.engineCoordinator.active.has_value() && noSweepEntries(controller) &&
+              controller.sweep()->state() == cryostudio::SweepState::Stopped,
+          "cycle sweep: the lost point is released and the sweep stops");
+  }
+
+  // Cancel: no requestPlateCancel token, the claim goes at once, the late completion is dropped.
+  begun = controller.beginSweep(app, plan, []() {});
+  check(begun.effects.cycleSubmission.has_value(), "cycle sweep: a third sweep starts");
+  if (begun.effects.cycleSubmission.has_value()) {
+    check(!controller.cancelSweep(app).has_value(), "cycle cancel returns no plate token");
+    check(!app.engineCoordinator.active.has_value() && noSweepEntries(controller),
+          "cycle cancel: claim and entry released");
+    WindowAsyncEvents late;
+    late.cycle = WindowCycleCompletion{okCycleAt(1), {}, begun.effects.cycleSubmission->token};
+    cryostudio::WindowAsyncEffects effects = controller.advance(app, std::move(late));
+    check(PublishedState::of(app) == before && effects.notices.empty(),
+          "cycle cancel: the late completion is discarded");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -798,5 +1288,9 @@ int main() {
   ledgerCycleAndLoopOwners();
   ledgerKeepsSixPublishedOwners();
   noticeContract();
+  sweepPlateRouting();
+  sweepCancel();
+  sweepRefusedAdmission();
+  sweepCycleRouting();
   return failures == 0 ? 0 : 1;
 }
