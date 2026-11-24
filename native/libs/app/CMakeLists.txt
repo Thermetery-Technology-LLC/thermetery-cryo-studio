@@ -13,7 +13,10 @@
 add_library(cryo_app_headers INTERFACE)
 target_include_directories(cryo_app_headers INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(cryo_app_headers INTERFACE cryo_core_headers cryo_props_headers)
+# E18 2A.2: app_state.hpp holds the persisted plate.generator block as a
+# cryo::plate::ColdPlateSpec (spec 2A's data model), so the plate headers are part of the app's
+# public interface (headers only; the library link stays PRIVATE below).
+target_link_libraries(cryo_app_headers INTERFACE cryo_core_headers cryo_props_headers cryo_plate_headers)
 
 # --------------------------------------------------------------------------------------------
 # cryo_app (N5.0) — STATIC. Sources land per module (EXISTS-guarded, plate-skeleton idiom) so
@@ -84,11 +87,12 @@ target_include_directories(cryo_app
 target_include_directories(cryo_app PRIVATE "${CMAKE_SOURCE_DIR}/libs/core/src")
 # cryo_plate (COOLPROP-free) supplies the N7 load-map presets (cryo::plate::loadPresets) that
 # the loadmap module's applyPreset consumes — the same engine/plate → UI dependency the web
-# LoadMapEditor.tsx has. PRIVATE: cryo_app's public headers do not expose any cryo_plate type
-# (applyPreset returns cryo/types.hpp rects), so the dependency stays a link/compile detail —
-# downstream consumers link cryo_plate.a (resolving loadPresets) without inheriting its headers.
+# LoadMapEditor.tsx has. The library link is PRIVATE, so downstream consumers link cryo_plate.a
+# (resolving loadPresets) as a link detail. One cryo_plate type is public since E18 2A.2:
+# app_state.hpp's ColdPlateGeneratorBlock holds a cryo::plate::ColdPlateSpec, so the plate
+# HEADERS (cryo_plate_headers, include path only) are PUBLIC.
 target_link_libraries(cryo_app
-  PUBLIC cryo_core cryo_props_headers
+  PUBLIC cryo_core cryo_props_headers cryo_plate_headers
   PRIVATE nlohmann_json cryo_plate)
 cryo_target_warnings(cryo_app)
 cryo_fp_strict(cryo_app)

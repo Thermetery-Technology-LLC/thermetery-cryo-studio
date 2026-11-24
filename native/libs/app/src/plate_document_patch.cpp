@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "cryo/plate/cold_plate_generator.hpp"  // E18 2A.2: parseColdPlateSpec (plate.generator)
+
 namespace cryo::app {
 
 namespace {
@@ -121,6 +123,36 @@ void patchMaterial(ojson& target, const ojson& desired) {
 void patchMeshImport(ojson& target, const ojson& desired) {
   static constexpr const char* kKeys[] = {"loadFace", "center", "hiddenBodies"};
   patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
+}
+
+// E18 / spec 2A (2A.2): the `plate.generator` block. A block the model writes from a version-1
+// spec owns the keys writeColdPlateSpec emits, in its order, so a foreign key a newer or
+// hand-authored block carries survives an edit to that same block. Keeping foreign keys is for an
+// edit, not for a replaced block: when the document's block cannot itself be read as version 1
+// (a version-99 or malformed block the model has since replaced), it is replaced whole, so none
+// of its keys is carried into an unrelated version-1 block. `firstPass` is owned whenever either
+// side is a serpentine: the writer omits it for Parallel and the parser ignores it there, so a
+// Parallel-to-Parallel save keeps a hand-authored firstPass, while a serpentine replaced by a
+// Parallel block loses the old pass (patch.member erases what the model omits). Any other desired
+// block (one the model keeps verbatim because it cannot be read as version 1) replaces the
+// document's block whole, and only when it differs; it is the document's own text, so an
+// unedited save leaves it byte for byte.
+void patchGenerator(ojson& target, const ojson& desired) {
+  const cryo::plate::ColdPlateSpecParse parsed = cryo::plate::parseColdPlateSpec(desired);
+  const cryo::plate::ColdPlateSpecParse current = cryo::plate::parseColdPlateSpec(target);
+  if (!parsed.spec.has_value() || !current.spec.has_value()) {
+    if (target != desired) target = desired;
+    return;
+  }
+  OrderedPatch patch(target);
+  static constexpr const char* kKeys[] = {
+      "kind", "version", "pattern", "lengthX", "widthY", "heightZ", "channelCount", "channelWidth",
+      "channelDepth", "finThickness", "coverThickness", "endWall", "portDiameter", "inletEnd"};
+  patch.members(desired, kKeys, std::size(kKeys));
+  if (parsed.spec->pattern == cryo::plate::ColdPlatePattern::Serpentine ||
+      current.spec->pattern == cryo::plate::ColdPlatePattern::Serpentine) {
+    patch.member(desired, "firstPass");
+  }
 }
 
 void patchGeometry(ojson& target, const ojson& desired) {
@@ -489,6 +521,9 @@ void patchPlateDocumentSection(ojson& target, const ojson& desired) {
   patch.member(desired, "maxSolidCells");
   patch.member(desired, "meshName");
   patch.object(desired, "meshImport", patchMeshImport);
+  // E18 / spec 2A: the generator block sits between meshImport and geometry, present IFF the
+  // model has one (member erase-on-absence: a plate replaced or detached drops the block).
+  patch.object(desired, "generator", patchGenerator);
   patch.object(desired, "geometry", patchGeometry);
   patch.object(desired, "channels", patchChannels);
 }
