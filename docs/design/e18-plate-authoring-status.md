@@ -70,7 +70,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.7 | ε · Headless sweep and docs | [O] | MERGED (PR #129) | 2026-11-24 (Linux, `42c4701`): `--sweep FIELD,FROM,TO,N`, `--sweep-node`, `--dump-sweep-csv` (`sweep_cli.{hpp,cpp}`, strict parsing in `cli_options`, `HeadlessCommand::Sweep` before PlateE2e and Cycle) drive the window's `WindowAsyncController` sweep against a live `SolverThread` and write one SI `run_records` CSV through `runRecordsCsv`. Tests 8 and 9 pass in `cryostudio::sweep_plate_e0` and `cryostudio::sweep_cycle_demo1` (`sweep_e2e.cmake`): CSV byte-identical across two runs and 1 / 4 threads, every row equal at `%.17g` and by input hash to a plain run of the hand-edited design, failure, refusal and option arms, no sidecar; 6 negative controls fail them. Native battery 262/262 and wincross PASSED on `42c4701`. See the evidence log. |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | MERGED (PR #130) | 2026-11-24 (Linux, `e350ca1`): pure `secondaryLoopIssues(ui, SecondaryLoopContext)` in `plate_loop_config` returns section-tagged issues (Chiller, Pump, Lines) in the gate's order with every existing string byte for byte, plus the parser's line invariants; `AppState::secondaryLoopIssues()` builds the fromCycle context and `loopRunBlocker` returns the first issue; `kCoolantFreezeMarginK` in `coolant_table.hpp`, read by `secondary_loop.cpp`, message unchanged. Test 1 passes in `app::app_state` (16 rows on a meshed uniform-h plate, each invariant row dropped by save and reload, every other row's `lines` kept) and `app::secondary_loop_config` (pure rows per section); a negative control fails both. Test 10 regex 20/20; the six loop fixtures and the curve heat arm re-dump to the SHAs 2D.6 recorded, 1 = 4 threads. Native battery 260/260; wincross PASSED. `app_state.hpp` row in E18-F1. Review fix (`c50a046`): non-finite pump and sink numbers are Pump and Chiller issues after the gate's checks, with pure and save-and-reload rows; SHAs re-dumped equal; native 260/260, wincross PASSED on `c50a046`. See the evidence log. |
 | 2F.2 | ζ · Panel model | [O] | MERGED (PR #137) | 2026-11-24 (Linux, `359a6ac`, review fixes `c273c4a`): `loop_panel_model` gains the pure `enableChillerLoop`/`disableChillerLoop` transitions (caller-owned sink stash), `loopCoolantOptions()` with an explicit spec on every row, `loopCoolantLabel` (legacy inlet name), the four section views, the Apply button view, every string, and setters that are user mutators (one mark, one write, one revision; a value the reload would drop is refused). Tests 2, 5, 6 and the setters' one-undo-step rule pass in `cryostudio::loop_panel_model`; test 3 toggle cases in `app::app_state`. Native 263/263; wincross PASSED. No [F] header changed. See the evidence log. |
-| 2F.3 | ζ · Authoring renderer | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2F.3 | ζ · Authoring renderer | [O] | IN REVIEW | 2026-11-24 (Linux, `bcf0589`): `loop_panel.cpp` draws the chiller toggle and the Fluid, Pump, Lines and Chiller sections (one function each), hides the refrigerant inlet fields, relabels the pressure and prints the notes, all from `presentLoopChillerCard`; new model pieces `resolveLoopFieldBlur`, `loopPumpKindAt`/`loopSinkKindAt`, `recordLoopCommit`/`visibleLoopCardMessage`; `PlateLabUiState` gains `chillerSinkStash` and `loopCardMessage`; ctest case `rendererSupport` (blur-commit = one undo step, unchanged/refused = none); native 266/266 and wincross pass; nothing seen on screen (test 12 is the owner's) |
 | 2F.4 | ζ · Custom-fluid editor | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2F.5 | ζ · Property preview | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2F.6 | ζ · Results, plot and Apply | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
@@ -6538,3 +6538,73 @@ the web channel-table header "ΔP (kPa)" is no longer pinned against the native 
 Conflicts outside the append-only documents: the 1C.6 merge, in three files, and the header comment of `export_tables_test.cpp` in the 2D.7 merge; both sides are kept in each (E17 ruling 41 gives the detail and the join of 1C.6 with 2E.2b). The union merge left no repeated section or row in this file.
 
 The web gate had not been run for several earlier merges that changed `native/libs/app/src/app_state.cpp`, a file one web test reads (E17 ruling 43 lists the native files web tests read and corrects the rule). This run covers those changes as they stand.
+
+### 2F.3 — 2026-11-24
+
+Spec 2F, build step 3 ("Authoring renderer"). Branch `agent/e18/2f.3-loop-renderer`, code commit
+`bcf0589`. The step names no acceptance test of its own; test 12 (the engineer walkthrough, the
+owner's) covers it.
+
+What the step adds:
+
+- `native/apps/cryostudio/ui/platelab/loop_panel.cpp`: `drawLoopChillerToggle` (the "Chiller loop"
+  checkbox through `setChillerLoop` with `PlateLabUiState::chillerSinkStash`, and the
+  kept-but-ignored note), `drawLoopFluidSection`, `drawLoopPumpSection`, `drawLoopLinesSection`
+  (with `drawLoopLine` per end), `drawLoopChillerSection` and `drawLoopChillerSections` (the four in
+  order, then the card message). With the chiller loop on, the source radio, refrigerant, phase, mass
+  flow and inlet temperature/quality are not drawn; the pressure is drawn alone under the model's
+  `pressureLabel` ("Pump discharge pressure") with the D-E15-11 `datumNote`. Every string, issue and
+  visibility flag is the view's; every write is a `loop_panel_model` setter (`markUserEdit`, one
+  `plate.loop` write, one revision bump). The "Custom…" row is listed but disabled until 2F.4.
+- `loop_panel_model` additions (things the renderer would otherwise decide):
+  `LoopNumberField::clearable` (false only for the mass fraction), `resolveLoopFieldBlur(raw, shown,
+  field)` (Unchanged / Invalid / Clear / Commit; strtod prefix, the parseFloat rule of the plate
+  NumberField), `loopPumpKindAt` / `loopSinkKindAt` (combo row to kind), and `LoopCardMessage` with
+  `recordLoopCommit` / `visibleLoopCardMessage` (a refusal or the disable notice is shown only while
+  the `plateInputRevision` it was recorded at stands).
+- `plate_lab_view_model.hpp`: `PlateLabUiState` gains `chillerSinkStash` and `loopCardMessage`
+  (non-persisted UI state). 2F.5 adds the reset of both to its `afterDocumentReplaced` work.
+
+Model case added to `cryostudio::loop_panel_model`: `rendererSupport`. It pins the blur verdicts
+(unchanged text, empty over absent, empty over authored, empty over a non-clearable field, no
+number, a number prefix after spaces, a value over an absent key), the kind rows, and then runs the
+renderer's field path (blur verdict, then the setter only on Commit or Clear, inside one
+`beginDocumentEdit`/`commitDocumentEdit` transaction) on a real document history: a supply-line
+length committed on blur is exactly one undo step (label "Edit loop lines") and one revision; the
+same value again, an invalid text, an empty optional key, a refused bore (0 mm) and an emptied
+length (refused) are each no step and no revision; setting then clearing the heat gain are one step
+each; the refusal text is visible until the next edit; the disable notice is visible until the undo
+of the disable.
+
+Commands, on the committed tree `bcf0589`:
+
+```
+ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::loop_panel_model' --output-on-failure
+  1/1 Test #219: cryostudio::loop_panel_model .....   Passed    0.01 sec
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native
+  native build OK
+  100% tests passed, 0 tests failed out of 266
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-122436.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4
+  wincross compile check PASSED
+```
+
+The web gate was not run: nothing under `src/`, `validation/`, `scripts/` or the package files
+changed. No [F]-owned header changed, so no E18-F1 row. No engine file changed (test 10).
+
+Recorded deviations:
+
+- The spec lists four new `PlateLabUiState` fields; this step adds `chillerSinkStash` (one of the
+  four) and one more, `loopCardMessage`, so a refusal or the disable notice outlives the frame it was
+  returned in. 2F.5's reset should cover it too.
+- Optional loop keys need a "clear", which `plateNumberField` (a `double`, no empty state) cannot
+  give; the card uses its own field helper over the same `plateFieldDraft` drafts, and the blur
+  decision lives in the model (`resolveLoopFieldBlur`), not in the renderer.
+- With the chiller loop on, the pressure field is drawn whatever the inlet source (a loaded
+  fromCycle source with a sink shows the existing blocker in the Chiller section, as the edge cases
+  say); the remaining inlet fields are not drawn.
+
+Not verified: nothing was drawn or seen in a window (no display session here; test 12 is the
+owner's walkthrough on Windows): the layout, the field widths, the combo behaviour, the hidden
+fields and every string on screen. The existing topology, pressure and inlet fields still write
+`plate.loop` directly (their undo comes from the plate-authoring rule, unchanged by this step).
