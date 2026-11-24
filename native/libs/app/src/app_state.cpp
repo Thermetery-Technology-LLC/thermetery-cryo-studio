@@ -3879,9 +3879,18 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
         plate.geometryUnresolvedBindings.push_back({body.id, "direct-mesh-component", "Saved direct geometry has no imported component mapping. Review this source body."});
         body.component.reset();
       }
-      plate.generatorNotice = "The design names the procedural sample plate and embeds no plate "
-                              "geometry, so the sample plate is used, not its cold plate "
-                              "parameters; Regenerate rebuilds the plate from the parameters.";
+      // Regenerate is promised only where it can act: a readable block whose parameters
+      // generate a plate (E18 ruling 39 (ii)).
+      const std::string sampleUsed = "The design names the procedural sample plate and embeds no "
+                                     "plate geometry, so the sample plate is used, not its cold "
+                                     "plate parameters";
+      if (!generatorParse->spec.has_value())
+        plate.generatorNotice = sampleUsed + ". The parameters cannot be read by this build; they "
+                                "are kept unchanged and written back on save.";
+      else if (!canGenerate)
+        plate.generatorNotice = sampleUsed + ". " + generated->error->message;
+      else
+        plate.generatorNotice = sampleUsed + "; Regenerate rebuilds the plate from the parameters.";
     } else {
       // No embedded geometry: regenerate, as lowerDesign does. A generated plate is direct
       // geometry, so a saved component tag has nothing to bind to (the embedded direct rule).

@@ -17,7 +17,8 @@
 //    snapshot's edges plus ambient: condenserInletT / evaporatorInletT (mediumInletT),
 //    compressorSpeed, coldPlateQ (refused while the cold plate is linked to Plate Lab). Ambient
 //    T is not a field: it is advisory only in the cycle solver.
-//  - Refused: solve-for runs and a From-cycle flooded pool (it runs coupled with the cycle). The
+//  - Refused: solve-for runs, a From-cycle flooded pool (it runs coupled with the cycle) and a
+//    generated cold plate that fails the void invariant (Run's refusal text, E18 2A.4). The
 //    sweep only ever runs the plain plate or cycle path, never a loop or a transient.
 //
 // The WindowAsyncController (window_async_controller.hpp) owns the live SweepRunner: it claims

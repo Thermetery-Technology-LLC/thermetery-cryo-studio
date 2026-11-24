@@ -649,6 +649,9 @@ struct ColdPlateCardInput {
   /// AppState::ColdPlateGeneratorStatus::matchesParameters.
   bool plateMatchesParameters{true};
   bool hasMesh{true};
+  /// The plate in use is the procedural sample the design names (meshName is kSampleMeshName and
+  /// nothing is imported): a read-only reason then says the sample is used, not an embedded mesh.
+  bool plateIsSample{false};
   std::optional<std::string> voidRefusal;
   std::optional<std::string> notice;
 };
@@ -684,5 +687,16 @@ std::optional<cryo::plate::ColdPlateSpec> coldPlateEditBase(
 void recordColdPlateEdit(ColdPlateCardDraft& draft,
                          const std::optional<cryo::app::ColdPlateGeneratorBlock>& block,
                          const cryo::plate::ColdPlateSpec& attempted, bool refused);
+/// What one committed card edit should do (E18 ruling 39 (i)). Unchanged when the attempt is the
+/// stored spec: every choice and count equal and every length within one picometre (the
+/// generator's own slack, so a value typed back from its mm display, which may differ from the
+/// stored double in the last bit, counts as the same). The card then calls no mutator: no
+/// "Edit cold plate" undo step is recorded and the result is kept; it only drops the refused
+/// draft, which the attempt has returned to the stored block. Apply otherwise, and for a block
+/// that is absent or cannot be read (the card is read-only then and offers no edit).
+enum class ColdPlateEditOutcome : std::uint8_t { Unchanged, Apply };
+ColdPlateEditOutcome coldPlateEditOutcome(
+    const std::optional<cryo::app::ColdPlateGeneratorBlock>& block,
+    const cryo::plate::ColdPlateSpec& attempted);
 
 }  // namespace cryostudio::ui

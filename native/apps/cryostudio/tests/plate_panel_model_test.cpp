@@ -1,6 +1,7 @@
 #include "ui/platelab/plate_panel_model.hpp"
 
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -1587,6 +1588,14 @@ int main() {
               noPlate.find("there is none to solve") != std::string::npos,
           "2A.4: without a plate the reason does not claim an embedded mesh — " + noPlate);
     input.hasMesh = true;
+    // E18 ruling 39 (ii): when the plate is the sample the design names, the reason says so.
+    input.plateIsSample = true;
+    const std::string samplePlate = coldPlateCardPresentation(input).readOnlyReason;
+    check(samplePlate.find("embedded mesh is used") == std::string::npos &&
+              samplePlate.find("version 99") != std::string::npos &&
+              samplePlate.find("sample plate the design names is used") != std::string::npos,
+          "2A.4: with the sample as the plate the reason says the sample is used — " + samplePlate);
+    input.plateIsSample = false;
 
     // Field edits in display units, and the refused draft's life.
     const auto wider = withColdPlateField(spec, ColdPlateField::WidthY, 70.0);
@@ -1629,6 +1638,42 @@ int main() {
     liveInput.cellSize = 0.5e-3;
     check(fieldOf(coldPlateCardPresentation(liveInput), ColdPlateField::FinThickness).error.has_value(),
           "2A.4: the card shows the error under the field it names");
+
+    // E18 ruling 39 (i): typing the stored value back after the refusal changes nothing, so the
+    // card calls no mutator (no empty "Edit cold plate" undo step, the result kept) and drops
+    // the draft; a real change still applies.
+    const cryo::plate::ColdPlateSpec storedSpec = *app.plate.generator->spec;
+    const auto typedBack = withColdPlateField(*coldPlateEditBase(live, app.plate.generator),
+                                              ColdPlateField::FinThickness,
+                                              storedSpec.finThickness * 1000.0);
+    check(coldPlateEditOutcome(app.plate.generator, typedBack) == ColdPlateEditOutcome::Unchanged,
+          "2A.4: the stored value typed back after a refusal is no change");
+    check(coldPlateEditOutcome(app.plate.generator, storedSpec) == ColdPlateEditOutcome::Unchanged,
+          "2A.4: the stored spec itself is no change");
+    auto lastBit = storedSpec;
+    lastBit.channelWidth = std::nextafter(lastBit.channelWidth, 1.0);
+    check(coldPlateEditOutcome(app.plate.generator, lastBit) == ColdPlateEditOutcome::Unchanged,
+          "2A.4: a length that differs from the stored one in the last bit is no change");
+    check(coldPlateEditOutcome(app.plate.generator, attempt) == ColdPlateEditOutcome::Apply &&
+              coldPlateEditOutcome(app.plate.generator,
+                                   withColdPlateField(storedSpec, ColdPlateField::WidthY,
+                                                      storedSpec.widthY * 1000.0 + 0.01)) ==
+                  ColdPlateEditOutcome::Apply &&
+              coldPlateEditOutcome(app.plate.generator,
+                                   withColdPlateField(storedSpec, ColdPlateField::ChannelCount,
+                                                      storedSpec.channelCount + 1.0)) ==
+                  ColdPlateEditOutcome::Apply &&
+              coldPlateEditOutcome(app.plate.generator,
+                                   withColdPlateChoice(storedSpec, ColdPlateField::InletEnd,
+                                                       storedSpec.inletEnd ==
+                                                               cryo::plate::ColdPlateInletEnd::XMin
+                                                           ? 1
+                                                           : 0)) == ColdPlateEditOutcome::Apply,
+          "2A.4: a changed length, count or choice is applied");
+    cryo::app::ColdPlateGeneratorBlock unreadable{std::nullopt, "{\"version\":2}"};
+    check(coldPlateEditOutcome(unreadable, storedSpec) == ColdPlateEditOutcome::Apply &&
+              coldPlateEditOutcome(std::nullopt, storedSpec) == ColdPlateEditOutcome::Apply,
+          "2A.4: without a readable block nothing is judged unchanged");
   }
 
   if (failures != 0) {

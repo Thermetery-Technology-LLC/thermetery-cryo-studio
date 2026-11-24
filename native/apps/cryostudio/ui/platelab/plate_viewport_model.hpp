@@ -303,8 +303,9 @@ struct PlateViewportGeometry {
   std::optional<cryo::PortRegion> inlet{};
   std::optional<cryo::PortRegion> outlet{};
   /// E18 2B (spec "Generator lock"): false while a 2A generator drives the plate, which disables
-  /// Place inlet / Place outlet with the Detach tooltip. makePlateViewportGeometry sets it from a
-  /// generatorActive value fixed at false until 2A passes plate.generator.has_value().
+  /// Place inlet / Place outlet with the Detach tooltip. makePlateViewportGeometry sets it to
+  /// !generatorActive, where generatorActive is plate.generator.has_value() (E18 2A.4); Detach
+  /// clears the block and so gives the port tools back.
   bool channelsAuthorable{true};
 };
 

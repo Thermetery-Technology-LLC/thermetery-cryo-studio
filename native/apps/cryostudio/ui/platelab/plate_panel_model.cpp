@@ -1131,18 +1131,21 @@ const char* kPortBandHint =
     "above them stays. Port diameter is recorded for the pressure-drop model and shapes no "
     "geometry.";
 
-// The parser's error for a block this build cannot read, said truthfully when the design embeds
-// no plate: the parser's sentence ends "the embedded mesh is used".
-std::string readOnlyReason(const std::string& verbatim, bool hasMesh) {
+// The parser's error for a block this build cannot read, said truthfully for the plate in use:
+// the parser's sentence ends "the embedded mesh is used", which is false when the plate is the
+// procedural sample the design names (E18 ruling 39 (ii)) and when there is no plate at all.
+std::string readOnlyReason(const std::string& verbatim, bool hasMesh, bool plateIsSample) {
   const nlohmann::ordered_json block = nlohmann::ordered_json::parse(verbatim, nullptr, false);
   std::string error = cryo::plate::parseColdPlateSpec(block).error;
   if (error.empty())
     error = "The cold plate parameters cannot be read. They are kept unchanged and are read-only.";
-  if (!hasMesh) {
+  if (!hasMesh || plateIsSample) {
     const std::string tail = "; the embedded mesh is used.";
     const std::size_t at = error.rfind(tail);
     if (at != std::string::npos && at + tail.size() == error.size())
-      error = error.substr(0, at) + ". The design embeds no plate, so there is none to solve.";
+      error = error.substr(0, at) +
+              (!hasMesh ? ". The design embeds no plate, so there is none to solve."
+                        : "; the procedural sample plate the design names is used.");
   }
   return error;
 }
@@ -1169,7 +1172,7 @@ ColdPlateCardPresentation coldPlateCardPresentation(const ColdPlateCardInput& in
   out.canDetach = true;
   if (!input.block.spec.has_value()) {
     out.readOnly = true;
-    out.readOnlyReason = readOnlyReason(input.block.verbatim, input.hasMesh);
+    out.readOnlyReason = readOnlyReason(input.block.verbatim, input.hasMesh, input.plateIsSample);
     return out;
   }
   const ColdPlateSpec& stored = *input.block.spec;
@@ -1319,6 +1322,28 @@ void recordColdPlateEdit(ColdPlateCardDraft& draft,
   } else {
     draft = ColdPlateCardDraft{};
   }
+}
+
+ColdPlateEditOutcome coldPlateEditOutcome(
+    const std::optional<cryo::app::ColdPlateGeneratorBlock>& block,
+    const ColdPlateSpec& attempted) {
+  if (!block || !block->spec) return ColdPlateEditOutcome::Apply;
+  const ColdPlateSpec& stored = *block->spec;
+  constexpr double kSameLength = 1e-12;  // one picometre, the generator's limit slack
+  const auto same = [&](double a, double b) {
+    return a == b || std::abs(a - b) <= kSameLength;
+  };
+  const bool unchanged =
+      attempted.version == stored.version && attempted.pattern == stored.pattern &&
+      attempted.channelCount == stored.channelCount && attempted.inletEnd == stored.inletEnd &&
+      attempted.firstPass == stored.firstPass && same(attempted.lengthX, stored.lengthX) &&
+      same(attempted.widthY, stored.widthY) && same(attempted.heightZ, stored.heightZ) &&
+      same(attempted.channelWidth, stored.channelWidth) &&
+      same(attempted.channelDepth, stored.channelDepth) &&
+      same(attempted.finThickness, stored.finThickness) &&
+      same(attempted.coverThickness, stored.coverThickness) &&
+      same(attempted.endWall, stored.endWall) && same(attempted.portDiameter, stored.portDiameter);
+  return unchanged ? ColdPlateEditOutcome::Unchanged : ColdPlateEditOutcome::Apply;
 }
 
 }  // namespace cryostudio::ui

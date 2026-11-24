@@ -199,6 +199,15 @@ std::optional<std::string> plateSweepRefusal(const AppState& app, SweepField fie
     return std::string(
         "A From-cycle flooded pool runs coupled with the cycle and cannot be swept.");
   }
+  // E18 ruling 39 (v): a generated plate that fails the void invariant is refused with Run's
+  // text (beginRunPlate refuses the same state). No plate field moves the geometry, the cell size
+  // or the ports, so every point of the sweep would be that plate: the check runs once, here,
+  // and no point is submitted. The status generates and voxelizes the plate; create() calls this
+  // once per sweep, never per frame.
+  if (app.plate.generator.has_value()) {
+    if (std::optional<std::string> voids = app.coldPlateGeneratorStatus().voidRefusal)
+      return voids;
+  }
   const bool hasChannels = in.channels.has_value();
   const cryo::ChannelPhase phase =
       hasChannels ? in.channels->phase.value_or(cryo::ChannelPhase::TwoPhase)

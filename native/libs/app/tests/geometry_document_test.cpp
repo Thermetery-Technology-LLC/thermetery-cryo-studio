@@ -294,6 +294,30 @@ void generatorSampleSentinel() {
   check(!generated.plate.generator && generated.plate.mesh &&
             sameBytes(generated.plate.mesh->positions, sample),
         "sample staging over a generated plate replaces it and drops the block");
+  // E18 ruling 39 (ii): the notice promises Regenerate only where Regenerate can act.
+  AppState readable;
+  check(readable.loadDesign(document.dump()).ok && readable.plate.generatorNotice &&
+            readable.plate.generatorNotice->find("Regenerate") != std::string::npos,
+        "sample sentinel: a readable block's notice offers Regenerate");
+  ojson unreadableDoc = document;
+  unreadableDoc["plate"]["generator"]["version"] = 2;
+  AppState unreadable;
+  check(unreadable.loadDesign(unreadableDoc.dump()).ok && unreadable.plate.generator &&
+            !unreadable.plate.generator->spec && unreadable.plate.mesh &&
+            sameBytes(unreadable.plate.mesh->positions, sample) &&
+            unreadable.plate.generatorNotice &&
+            unreadable.plate.generatorNotice->find("the sample plate is used") != std::string::npos &&
+            unreadable.plate.generatorNotice->find("Regenerate") == std::string::npos,
+        "sample sentinel: an unreadable block's notice says the sample is used and does not promise "
+        "Regenerate");
+  ojson invalidDoc = document;
+  invalidDoc["plate"]["generator"]["finThickness"] = 0.0;
+  AppState invalid;
+  check(invalid.loadDesign(invalidDoc.dump()).ok && invalid.plate.generator &&
+            invalid.plate.generator->spec && invalid.plate.generatorNotice &&
+            invalid.plate.generatorNotice->find("the sample plate is used") != std::string::npos &&
+            invalid.plate.generatorNotice->find("Regenerate") == std::string::npos,
+        "sample sentinel: parameters that cannot generate a plate do not promise Regenerate");
 }
 
 void run() {

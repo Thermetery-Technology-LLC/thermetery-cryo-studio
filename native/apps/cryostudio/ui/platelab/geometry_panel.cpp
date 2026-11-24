@@ -149,6 +149,8 @@ void drawColdPlateCard(cryo::app::AppState& st, PlateLabUiState& ui) {
                                   : st.plate.voxelSize;
   input.plateMatchesParameters = status.matchesParameters;
   input.hasMesh = st.plate.mesh != nullptr;
+  input.plateIsSample = input.hasMesh && !st.plate.rawImport &&
+                        st.plate.meshName == std::optional<std::string>(cryo::plate::kSampleMeshName);
   input.voidRefusal = status.voidRefusal;
   input.notice = st.plate.generatorNotice;
   const ColdPlateCardPresentation card = coldPlateCardPresentation(input);
@@ -224,8 +226,13 @@ void drawColdPlateCard(cryo::app::AppState& st, PlateLabUiState& ui) {
     }
   }
   // Mutations after the card closes: each is one user mutator, so the shell's transaction makes
-  // it one undo step. An invalid spec changes nothing; the card keeps it as the draft.
-  if (attempt) {
+  // it one undo step. An invalid spec changes nothing; the card keeps it as the draft. An attempt
+  // that is the stored spec (a value typed back after a refusal) calls no mutator: no empty undo
+  // step, the result kept; only the refused draft goes.
+  if (attempt && coldPlateEditOutcome(st.plate.generator, *attempt) ==
+                     ColdPlateEditOutcome::Unchanged) {
+    cs.draft = ColdPlateCardDraft{};
+  } else if (attempt) {
     const bool refused = st.applyColdPlateGenerator(*attempt).has_value();
     recordColdPlateEdit(cs.draft, st.plate.generator, *attempt, refused);
   } else if (regenerate) {
