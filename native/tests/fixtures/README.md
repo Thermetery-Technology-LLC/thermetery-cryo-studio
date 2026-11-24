@@ -42,3 +42,19 @@ with the fixed-flow pump replaced by a pump CURVE `\Delta P_{pump} = a_0 + a_2 \
 seed). The operating point is the fixed-40 bisection on `\ln \dot m`; the driver also runs the
 design with `heatToFluid: true`, the 12 mm pressure-floor trial on the setpoint fixture
 (`LOOP_PRESSURE_BELOW_FLOOR`, before the manifold at 30 L/min and post-solve at 22.5 L/min), a 10 Pa shutoff-head refusal (`PUMP_CURVE_NO_INTERSECTION`) and a zero-line 30 kPa arm whose station march clamps (`LOOP_PRESSURE_BELOW_FLOOR`).
+
+## Thin-feature fixtures (E18 spec 2C)
+
+`plate-2c-thin-fin.stl` and `plate-2c-thin-fin.design.json` are the input of
+`cryostudio::plate_e2e_thin` (`apps/cryostudio/plate_e2e_thin.cmake`, spec 2C acceptance test 9).
+The STL is an ASCII mesh in millimetres: a 20 x 20 x 3 mm base with a 0.4 mm fin at x 9.8 to
+10.2 mm, y 0 to 20 mm, z 3 to 9 mm. It is one closed, outward-wound shell of 36 triangles, the
+same extrusion as `finSoup()` in `libs/plate/tests/thin_features_test.cpp` (the (x, z) profile swept
+along y, end caps tiled by rectangles with no T-junction). How it was generated and checked
+watertight is in the 2C.4 entry of `docs/design/e18-plate-authoring-status.md`. The design is v5,
+Uniform at a 1 mm voxel, `wettedMode` `allExceptBase`, manual coolant temperature (no CoolProp), one
+50 W load rect on the base. It names the mesh and saves `meshImport.loadFace` `-z`, so
+`--import-stl` keeps the STL's own frame instead of the `-y` default of a fresh import. At 1 mm the
+fin falls between voxel centres and the run raises one `THIN_FEATURE_LOST` (Warning) that names a
+0.2 mm voxel; at 0.2 mm the run is silent. The test compares two runs with each other; no expected
+output is stored.
