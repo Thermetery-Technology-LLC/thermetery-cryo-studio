@@ -102,6 +102,7 @@ add_executable(cryostudio
   ui/transient/transient_view.cpp
   ui/ui_font.cpp
   ui/view_registry.cpp
+  ui/help_links.cpp
   ui/workshop/tube_inspector_model.cpp
   ui/workshop/workshop_panel_widgets.cpp
   ui/workshop/tube_inspector.cpp
@@ -788,6 +789,26 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_export_stamp_test)
   add_test(NAME "cryostudio::export_stamp" COMMAND cryostudio_export_stamp_test)
   set_tests_properties("cryostudio::export_stamp" PROPERTIES LABELS "cpu;app")
+
+  # E17 1D.2 (spec 1D test 1): the Help table, target resolution, the release name and the About
+  # release line, plus what openExternal may open (planOpenExternal, pure) and the Linux act run
+  # with a recording script instead of xdg-open. help_links.cpp and win32_dialog.cpp are the real
+  # sources; build_info.cpp carries the version definitions (1C.1) so releaseLine() compiles here.
+  # argv[1] is the repository root for the docs/user and .github/ISSUE_TEMPLATE checks.
+  add_executable(cryostudio_help_docs_test
+    tests/help_docs_test.cpp
+    ui/help_links.cpp
+    win32_dialog.cpp
+    build_info.cpp)
+  target_include_directories(cryostudio_help_docs_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_help_docs_test PRIVATE cryo_test_support nlohmann_json)
+  if(WIN32)
+    target_link_libraries(cryostudio_help_docs_test PRIVATE ole32 uuid shell32)
+  endif()
+  cryo_target_warnings(cryostudio_help_docs_test)
+  cryo_fp_strict(cryostudio_help_docs_test)
+  add_test(NAME "cryostudio::help_docs" COMMAND cryostudio_help_docs_test "${CMAKE_SOURCE_DIR}/..")
+  set_tests_properties("cryostudio::help_docs" PROPERTIES LABELS "cpu;app")
 
   # E18 2E.2 (spec 2E test 4): the current-state fingerprint equals the ledger fingerprint of the
   # beginPlateRun token on three fixtures, moves with the inputs it covers, and agrees with
