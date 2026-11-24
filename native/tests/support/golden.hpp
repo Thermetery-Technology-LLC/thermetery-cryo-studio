@@ -132,6 +132,10 @@ ArrayCompareReport compareF64Arrays(const std::vector<double>& expected,
 /// Order-normalized multiset comparison of (code, severity) pairs. `expected` comes from a
 /// fixture's warnings/warningCodes block; `actual` from a native solve. Returns a report
 /// whose describe() lists missing/extra pairs; message strings are NEVER compared.
+/// One filter (E18 spec 2C, a recorded deviation of the retired parity gate): an ACTUAL entry
+/// whose code starts with THIN_FEATURE_ is dropped when the expected side holds no entry with
+/// that code, because web-authored goldens never carry the native-only thin-feature check.
+/// Nothing else is filtered, and an expected thin code is compared like any other.
 struct WarningSetReport {
   bool pass{true};
   std::vector<std::string> missing;  ///< In expected, absent in actual ("CODE/severity").
