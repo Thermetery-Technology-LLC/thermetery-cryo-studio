@@ -23,7 +23,6 @@
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/project_file_io.hpp"
-#include "cryo/app/compile.hpp"  // compileGraph (v0.5 --plate-coupled: graph → SystemSpec)
 #include "cryo/conduction.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
@@ -590,14 +589,14 @@ int runPlateE2eCommand(const Options& opts) {
     }
     solvedInput = coupledInput;
 #ifdef CRYO_HAVE_COOLPROP
-    cryo::app::CompileOutput compiled = cryo::app::compileGraph(app.nodes, app.edges);
+    // E18 2E.8: cycleRunInputs is the Run's compile with the one ambient attach.
+    cryo::app::CompileOutput compiled = app.cycleRunInputs();
     if (!compiled.spec.has_value()) {
       std::fprintf(stderr, "plate-e2e: --plate-coupled: graph did not compile: %s\n",
                    compiled.errors.empty() ? "(no error)" : compiled.errors.front().c_str());
       return 1;
     }
     cryo::SystemSpec cycleSpec = std::move(*compiled.spec);
-    cycleSpec.ambient = cryo::AmbientConditions{app.ambient.T, app.ambient.relHumidity};
     // commandedChargeKg: the cold loop's compiled charge (loops[0].refrigerantCharge is already kg
     // — grams/1000 at compile). Absent ⇒ no per-candidate chargeInverse (mirror of the store path).
     std::optional<double> commandedCharge;

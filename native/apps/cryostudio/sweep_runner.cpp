@@ -330,14 +330,15 @@ std::optional<cryo::SystemSpec> patchCycleSpec(const CycleSweepBase& base, Sweep
     }
     break;
   }
-  cryo::app::CompileOutput compiled = cryo::app::compileGraph(nodes, base.edges);
+  // E18 2E.8: compileGraphForRun is the one definition of what a cycle Run attaches to the
+  // compiled graph (AppState::cycleRunInputs is the same call), so the point at the authored
+  // value hashes equal to currentCycleFingerprint.
+  cryo::app::CompileOutput compiled = cryo::app::compileGraphForRun(nodes, base.edges, base.ambient);
   if (!compiled.spec.has_value()) {
     if (error != nullptr) *error = firstCompileError(compiled);
     return std::nullopt;
   }
-  cryo::SystemSpec spec = std::move(*compiled.spec);
-  spec.ambient = base.ambient;  // beginRunCycle attaches ambient after compiling
-  return spec;
+  return std::move(*compiled.spec);
 }
 
 // ---- state machine ----------------------------------------------------------------------------

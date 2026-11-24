@@ -31,6 +31,15 @@ void hashMeshBuffers(Fnv1a64& h, const cryo::PlateSimInput& input) {
   }
 }
 
+// E18 2E.8 (review run-inputs F1): the solve-for designation is a run input (the solve, the
+// coupled solve and the loop's station check all read it) that canonicalPlateInputJson does not
+// write: that dump is also --dump-plate-json and the --check-input-vs-lower comparison, and a
+// design file never carries solveFor, so it stays out of the dump and enters the envelope here.
+// Present only when set, so a state without solve-for hashes to its pre-2E.8 bytes.
+nlohmann::json solveForJson(const cryo::SolveForSpec& solveFor) {
+  return nlohmann::json{{"label", solveFor.label}, {"maxJunctionTemp", solveFor.maxJunctionTemp}};
+}
+
 std::string finish(Fnv1a64& h, const nlohmann::json& envelope) {
   // The replace handler keeps a label with invalid UTF-8 from throwing at admission, after AppState
   // has claimed the engine job; for valid UTF-8 the bytes equal the default strict dump().
@@ -55,6 +64,7 @@ std::string submissionFingerprint(const cryo::PlateSimInput& input,
   }
   if (coupledCycleSpec.has_value()) envelope["coupledCycleSpec"] = nlohmann::json(*coupledCycleSpec);
   if (commandedChargeKg.has_value()) envelope["commandedChargeKg"] = *commandedChargeKg;
+  if (input.solveFor.has_value()) envelope["solveFor"] = solveForJson(*input.solveFor);
   return finish(h, envelope);
 }
 
@@ -65,13 +75,19 @@ std::string submissionFingerprint(const cryo::app::PlateRunRequest& request) {
 
 std::string submissionFingerprint(const cryo::app::PlateLoopRunRequest& request) {
   Fnv1a64 h;
+  nlohmann::json stationSolveFor = nlohmann::json::array();
   for (const cryo::PlateLoopBranchSpec& branch : request.spec.branches) {
     for (const cryo::PlateLoopStationSpec& station : branch.stations) {
       hashMeshBuffers(h, station.input);
+      if (station.input.solveFor.has_value()) {
+        stationSolveFor.push_back(
+            {{"station", station.id}, {"solveFor", solveForJson(*station.input.solveFor)}});
+      }
     }
   }
   nlohmann::json envelope;
   envelope["kind"] = "plateLoop";
+  if (!stationSolveFor.empty()) envelope["stationSolveFor"] = std::move(stationSolveFor);
   envelope["spec"] = canonicalPlateLoopSpecJson(request.spec, MeshEncoding::Omit);
   if (request.cycleSpec.has_value()) envelope["cycleSpec"] = nlohmann::json(*request.cycleSpec);
   return finish(h, envelope);

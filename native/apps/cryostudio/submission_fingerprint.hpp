@@ -10,7 +10,12 @@
 //   2. the compact sorted-key nlohmann::json dump of the envelope, each key only when present:
 //      kind ("cycle" | "plate" | "plateLoop"), input (canonicalPlateInputJson(…, Omit)) or spec
 //      (canonicalPlateLoopSpecJson(…, Omit) / to_json(SystemSpec)), coolantFluid,
-//      coupledCycleSpec, commandedChargeKg, cycleSpec.
+//      coupledCycleSpec, commandedChargeKg, cycleSpec, and (E18 2E.8) solveFor ({label,
+//      maxJunctionTemp} of a plate input) or stationSolveFor (one {station, solveFor} per loop
+//      station whose input carries one, in branch then station order). The solve-for keys are
+//      written only when set, so every submission without solve-for keeps its pre-2E.8 hash;
+//      canonicalPlateInputJson leaves solveFor out because the dump is also --dump-plate-json and
+//      the --check-input-vs-lower comparison, and a design file never carries it.
 // Runtime choices (backend, threads) are not inputs. The result reads "fnv1a64:<16 hex>", the
 // exact `input_hash` stamp value. Spec 2E calls the field overload over its plateRunInputs().
 // ============================================================================================
