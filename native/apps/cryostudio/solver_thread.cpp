@@ -2,6 +2,7 @@
 // solver_thread.cpp — see solver_thread.hpp.
 // ============================================================================================
 #include "solver_thread.hpp"
+#include "cryo/plate/adaptive_channels.hpp"  // E18 2B.5: prepareAdaptiveChannels (port verdict)
 #include "cryo/plate/adaptive_plate.hpp"
 #include "cryo/plate/adaptive_plate_transient.hpp"
 
@@ -35,6 +36,23 @@
 #endif
 
 namespace cryostudio {
+
+namespace {
+// E18 2B.5: the warning code solveAdaptiveChannels (adaptive_channels.cpp) gives a refusal of
+// each status, so Prepare's port verdict carries the code the Adaptive run would refuse with.
+const char* adaptiveChannelRefusalCode(cryo::plate::AdaptiveChannelStatus status) {
+  using cryo::plate::AdaptiveChannelStatus;
+  switch(status) {
+    case AdaptiveChannelStatus::Cancelled: return "E16_CANCELLED";
+    case AdaptiveChannelStatus::BudgetExceeded:
+    case AdaptiveChannelStatus::AllocationFailed: return "E16_RESOURCE_LIMIT";
+    case AdaptiveChannelStatus::Invalid: return "E16_PREPARATION_INVALID";
+    case AdaptiveChannelStatus::Complete:
+    case AdaptiveChannelStatus::UnsupportedTopology: break;
+  }
+  return "E16_ADAPTIVE_UNAVAILABLE";
+}
+}  // namespace
 
 // Geometry and assignment checks only: no property query or thermal solve.
 cryo::app::PlatePreparationReport preparePlateReport(const cryo::PlateSimInput& input,
@@ -83,6 +101,23 @@ cryo::app::PlatePreparationReport preparePlateReport(const cryo::PlateSimInput& 
   stats.minCellSize=prepared.geometryField->minCellSize; stats.maxCellSize=prepared.geometryField->maxCellSize;
   stats.estimatedDofs=prepared.estimatedDofs; report.mesh=stats;
   report.geometryPreview=prepared.geometryField;
+  // E18 2B.5 (spec 2B "Validation"): the port verdict. With channels set, the Adaptive solve runs
+  // solveAdaptiveChannels, whose first step is prepareAdaptiveChannels; Prepare runs that same
+  // step here, after the geometry prepared, so a bad port is reported before Run. A refusal is
+  // one Critical diagnostic with the engine's text and the code solveAdaptiveChannels gives the
+  // same refusal, appended after the preparation diagnostics, and fails the report. The mesh
+  // statistics and geometry preview stay: the geometry did prepare. Run is not blocked
+  // (D-E18-3): the Adaptive run refuses with the same E16 code.
+  if(input.channels) {
+    const auto channels=cryo::plate::prepareAdaptiveChannels(prepared,cancelled);
+    if(channels.status==cryo::plate::AdaptiveChannelStatus::Cancelled ||
+       (cancelled && cancelled())) { report.completion=PlateSolveCompletion::Cancelled; return report; }
+    if(!channels.ok()) {
+      PlatePreparationDiagnostic d; d.code=adaptiveChannelRefusalCode(channels.status);
+      d.message=channels.error; d.severity=cryo::WarningSeverity::Critical; d.physicalRevision=revision;
+      report.diagnostics.push_back(std::move(d)); return report;
+    }
+  }
   report.completion=PlateSolveCompletion::Completed; return report;
 }
 

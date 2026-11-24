@@ -523,7 +523,8 @@ void applyPlateControlSnapshot(cryo::app::PlateLabState& plate,
   plate.channels.outlet = snapshot.ports.outlet;
 }
 
-ChannelsCardPresentation channelsCardPresentation(
+namespace {
+ChannelsCardPresentation channelsCardPresentationUnlocked(
     cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
     bool hasMesh, bool hasCycle) {
   const bool isFlooded = wettedMode == cryo::WettedMode::FloodedPool;
@@ -551,6 +552,74 @@ ChannelsCardPresentation channelsCardPresentation(
       !marchBypassed && channels.enabled && hasMesh &&
           (!channels.inlet.has_value() || !channels.outlet.has_value()),
   };
+}
+}  // namespace
+
+ChannelsCardPresentation channelsCardPresentation(
+    cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
+    bool hasMesh, bool hasCycle, bool generatorActive) {
+  ChannelsCardPresentation out = channelsCardPresentationUnlocked(wettedMode, channels, hasMesh,
+                                                                  hasCycle);
+  // E18 2B generator lock: 2A's generator is then the only port writer.
+  out.generatorActive = generatorActive;
+  out.canEditPorts = !generatorActive;
+  if (generatorActive) {
+    out.canAutoPropose = false;
+    out.canClearPorts = false;
+  }
+  return out;
+}
+
+namespace {
+bool portBoxField(PortField field) { return field <= PortField::MaxZ; }
+}  // namespace
+
+PortFieldEdit withPortField(cryo::app::AppState& st, PlateControlIntent& intent, PortEnd end,
+                            PortField field, double valueMm) {
+  PortFieldEdit out;
+  PlatePortSelection ports = intent.ports ? *intent.ports
+                                          : PlatePortSelection{st.plate.channels.inlet,
+                                                               st.plate.channels.outlet};
+  std::optional<cryo::PortRegion>& port = end == PortEnd::Inlet ? ports.inlet : ports.outlet;
+  if (!port) return out;
+  // Spelled here, not through portEndName: the tests that link this file alone (results, region
+  // editor, plate panel) do not link port_placement_model.cpp.
+  const char* name = end == PortEnd::Inlet ? "inlet" : "outlet";
+  const auto reject = [&](std::string why) {
+    out.rejected = true;
+    out.message = std::move(why);
+    return out;
+  };
+  if (!std::isfinite(valueMm)) return reject(std::string("Enter a number for the ") + name + ".");
+  const double value = valueMm / 1000.0;
+  cryo::PortRegion next = *port;
+  if (auto* box = std::get_if<cryo::PortBox>(&next)) {
+    if (!portBoxField(field)) return reject(std::string("The ") + name + " is a box port.");
+    const int f = static_cast<int>(field);
+    const std::size_t axis = static_cast<std::size_t>(f % 3);
+    (f < 3 ? box->min : box->max)[axis] = value;
+    if (!(box->max[axis] > box->min[axis])) {
+      static constexpr const char* kAxis[3] = {"x", "y", "z"};
+      return reject(std::string("The ") + name + " " + kAxis[axis] + " max must be above its " +
+                    kAxis[axis] + " min.");
+    }
+  } else {
+    auto& sphere = std::get<cryo::PortSphere>(next);
+    if (portBoxField(field)) return reject(std::string("The ") + name + " is a sphere port.");
+    if (field == PortField::Radius) {
+      if (!(value > 0)) return reject(std::string("The ") + name + " radius must be above zero.");
+      sphere.radius = value;
+    } else {
+      sphere.center[static_cast<std::size_t>(static_cast<int>(field) -
+                                             static_cast<int>(PortField::CentreX))] = value;
+    }
+  }
+  if (samePortRegion(port, next)) return out;
+  st.markUserEdit(end == PortEnd::Inlet ? "Edit inlet port" : "Edit outlet port");
+  port = std::move(next);
+  intent.ports = std::move(ports);
+  out.applied = true;
+  return out;
 }
 
 double defaultPouredValue(bool massBasis) { return massBasis ? 0.006 : 1e-5; }

@@ -19,6 +19,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/loadmap.hpp"
 #include "ui/platelab/plate_panel_model.hpp"
+#include "ui/platelab/port_placement_model.hpp"  // E18 2B.5: PortCheckCache
 #include "ui/platelab/results_panel_model.hpp"
 
 namespace cryostudio::ui {
@@ -121,6 +122,14 @@ struct PlateLabUiState {
   /// tagged component (region_editor_model previewRegionCellCounts), for the CURRENT
   /// plateInputRevision only. nullopt keeps the region advisory bbox-only.
   std::optional<std::vector<std::vector<std::int64_t>>> previewRegionCells;
+  /// E18 2B.5: the Uniform port check, cached on the preview grid, the ports, the wetted mode,
+  /// channels enabled and the method (never plateInputRevision). The shell refreshes it each frame
+  /// (window_app.cpp); the Channels card reads it through currentPortCheck. UI state only: never
+  /// persisted, never part of an undo step.
+  PortCheckCache portCheck;
+  /// E18 2B.5: why the last typed port value was refused (withPortField), shown under the port
+  /// fields until the next accepted port edit. nullopt when nothing was refused.
+  std::optional<std::string> portFieldRejection;
   PlateLabAdapterState adapter;
 };
 

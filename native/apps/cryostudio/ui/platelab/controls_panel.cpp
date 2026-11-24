@@ -14,18 +14,22 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/plate_material.hpp"
 #include "cryo/app/units.hpp"
 #include "cryo/plate/voxelize.hpp"  // D-V4-2: MAX_TOTAL_CELLS / MAX_STRUCTURAL_CELLS (app links cryo_plate)
 #include "cryo/types.hpp"
+#include "port_placement_model.hpp"  // E18 2B.5: the port check, PortEnd, the lock tooltip
 
 namespace cryostudio::ui {
 
@@ -72,6 +76,91 @@ void drawManualRefrigerantField(const cryo::app::PlateChannelsUI& channels,
 bool chargeInverseArmed(const cryo::app::AppState& st) {
   const std::optional<cryo::FloodedPoolSpec> flooded = st.effectiveFloodedSpec();
   return flooded.has_value() && flooded->chargeInverse.has_value();
+}
+
+// E18 2B.5: one port's typed fields (plate-local mm): box min / max x, y, z, or an old file's
+// sphere centre x, y, z and radius. Each committed value goes through withPortField into
+// intent.ports, which marks the frame's document transaction; a refused value changes and marks
+// nothing and its reason shows under the fields. `locked` (the generator lock) disables every
+// field with the Detach tooltip.
+void drawPortFields(cryo::app::AppState& st, PlateLabUiState& ui, PlateControlIntent& intent,
+                    PortEnd end, const std::optional<cryo::PortRegion>& port, bool locked) {
+  const bool inlet = end == PortEnd::Inlet;
+  mutedText(inlet ? "inlet" : "outlet");
+  if (!port) {
+    ImGui::SameLine();
+    ImGui::TextWrapped("%s", portReadout(port).c_str());
+    return;
+  }
+  const char* title = locked ? kPortGeneratorLockTooltip : nullptr;
+  struct Field {
+    const char* id;
+    double metres;
+    PortField field;
+  };
+  const auto row = [&](const char* label, const std::array<Field, 3>& fields) {
+    mutedText(label);
+    ImGui::SameLine();
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float widthPx =
+        std::max(1.0f, (ImGui::GetContentRegionAvail().x - 2.0f * spacing) / 3.0f) /
+        cryostudio::ui::uiScale();
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+      if (i > 0) ImGui::SameLine();
+      if (auto v = plateNumberField(ui, fields[i].id, fields[i].metres * 1000.0, 3, std::nullopt,
+                                    std::nullopt, nullptr, locked, widthPx, title)) {
+        const PortFieldEdit edit = withPortField(st, intent, end, fields[i].field, *v);
+        if (edit.rejected) ui.portFieldRejection = edit.message;
+        else if (edit.applied) ui.portFieldRejection.reset();
+      }
+    }
+  };
+  if (const auto* box = std::get_if<cryo::PortBox>(&*port)) {
+    row("min x y z mm", {Field{inlet ? "Inlet min x" : "Outlet min x", box->min[0], PortField::MinX},
+                         Field{inlet ? "Inlet min y" : "Outlet min y", box->min[1], PortField::MinY},
+                         Field{inlet ? "Inlet min z" : "Outlet min z", box->min[2], PortField::MinZ}});
+    row("max x y z mm", {Field{inlet ? "Inlet max x" : "Outlet max x", box->max[0], PortField::MaxX},
+                         Field{inlet ? "Inlet max y" : "Outlet max y", box->max[1], PortField::MaxY},
+                         Field{inlet ? "Inlet max z" : "Outlet max z", box->max[2], PortField::MaxZ}});
+    return;
+  }
+  const auto& sphere = std::get<cryo::PortSphere>(*port);
+  row("centre x y z mm",
+      {Field{inlet ? "Inlet centre x" : "Outlet centre x", sphere.center[0], PortField::CentreX},
+       Field{inlet ? "Inlet centre y" : "Outlet centre y", sphere.center[1], PortField::CentreY},
+       Field{inlet ? "Inlet centre z" : "Outlet centre z", sphere.center[2], PortField::CentreZ}});
+  mutedText("radius");
+  ImGui::SameLine();
+  if (auto v = plateNumberField(ui, inlet ? "Inlet radius" : "Outlet radius",
+                                sphere.radius * 1000.0, 3, std::nullopt, std::nullopt, "mm",
+                                locked, -1.0f, title)) {
+    const PortFieldEdit edit = withPortField(st, intent, end, PortField::Radius, *v);
+    if (edit.rejected) ui.portFieldRejection = edit.message;
+    else if (edit.applied) ui.portFieldRejection.reset();
+  }
+}
+
+// E18 2B.5: the port verdict under the port fields. Uniform reads the shell's cached check
+// (refreshed each frame in window_app.cpp) when it describes the ports shown; Adaptive reads the
+// Prepare / check Adaptive report. Shown only where the check applies: channels on in
+// InternalChannels with both ports set. Run is never blocked by it (D-E18-3).
+void drawPortCheckStatus(const cryo::app::AppState& st, const PlateLabUiState& ui) {
+  const auto& channels = st.plate.channels;
+  if (!portToolsOffered(channels.enabled, st.plate.wettedMode) || !channels.inlet ||
+      !channels.outlet)
+    return;
+  const cryo::DiscretizationMode method =
+      st.plate.discretization ? st.plate.discretization->mode : cryo::DiscretizationMode::Uniform;
+  if (method == cryo::DiscretizationMode::Adaptive) {
+    const bool current = st.plate.preparationInputRevision == st.plateInputRevision;
+    hintText(adaptivePortStatus(st.plate.preparationReport, current));
+    return;
+  }
+  const PortCheck* check = currentPortCheck(ui.portCheck, channels.inlet, channels.outlet,
+                                            st.plate.wettedMode, channels.enabled, method);
+  if (!check) return;  // edited this frame: the shell's refresh follows before the next frame
+  if (!check->status.empty()) styledWrapped(check->status, check->feeds ? kOk : kWarn);
+  if (!check->previewNote.empty()) hintText(check->previewNote);
 }
 
 // ChannelsCard.tsx — drawn as the "Refrigerant channels" sibling card of drawPlateSimPanel.
@@ -320,14 +409,14 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
       ImGui::PopID();
     }
 
-    // ---- Port regions ----
+    // ---- Port regions (E18 2B.5: typed fields, the port check, the generator lock) ----
     mutedText("Port regions");
-    mutedText("inlet");
-    ImGui::SameLine();
-    ImGui::TextWrapped("%s", portReadout(channels.inlet).c_str());
-    mutedText("outlet");
-    ImGui::SameLine();
-    ImGui::TextWrapped("%s", portReadout(channels.outlet).c_str());
+    // Every port writer below is gated on the presentation; while a 2A generator drives the plate
+    // each disabled writer says why (kPortGeneratorLockTooltip).
+    const bool portsLocked = presentation.generatorActive;
+    drawPortFields(st, ui, intent, PortEnd::Inlet, channels.inlet, !presentation.canEditPorts);
+    drawPortFields(st, ui, intent, PortEnd::Outlet, channels.outlet, !presentation.canEditPorts);
+    if (ui.portFieldRejection) warnText(*ui.portFieldRejection);
 
     const float btnW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     if (!presentation.canAutoPropose) ImGui::BeginDisabled();
@@ -336,13 +425,14 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
         if (auto ports = cryo::app::proposePorts((*st.plate.meshBounds)[0],
                                                   (*st.plate.meshBounds)[1])) {
           intent.ports = PlatePortSelection{ports->inlet, ports->outlet};
+          ui.portFieldRejection.reset();
         }
       }
     }
     // AllowWhenDisabled: the web keeps the title tooltip while disabled (N5.2 precedent).
     if (!presentation.canAutoPropose &&
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      wrappedTooltip(noPlateTooltip(st));
+      wrappedTooltip(portsLocked ? std::string(kPortGeneratorLockTooltip) : noPlateTooltip(st));
     }
     if (!presentation.canAutoPropose) ImGui::EndDisabled();
     ImGui::SameLine();
@@ -350,6 +440,10 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     if (clearDisabled) ImGui::BeginDisabled();
     if (ImGui::Button("Clear", ImVec2(btnW, 0.0f))) {
       intent.ports = PlatePortSelection{};
+      ui.portFieldRejection.reset();
+    }
+    if (clearDisabled && portsLocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      wrappedTooltip(kPortGeneratorLockTooltip);
     }
     if (clearDisabled) ImGui::EndDisabled();
 
@@ -357,6 +451,7 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     if (presentation.showPortsIncompleteWarning) {
       warnText("Both ports must be set before the per-channel march runs.");
     }
+    drawPortCheckStatus(st, ui);
   }
 
   endCardGroup();

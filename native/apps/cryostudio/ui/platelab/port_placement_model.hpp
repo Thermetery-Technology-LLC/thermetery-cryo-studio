@@ -10,7 +10,9 @@
 //   - applyPortPlacement is the one user mutator behind PlateViewportDeps::placePort: it marks
 //     the open document transaction (AppState::markUserEdit, E17 1B), so one pick is one undo
 //     step, and a refused click never reaches it, so it changes and marks nothing;
-//   - portWireframeEdges gives the 12 world-space edges the viewport draws per port.
+//   - portWireframeEdges gives the 12 world-space edges the viewport draws per port;
+//   - (E18 2B.5) checkPorts, the PortCheck cache and the status text give the Channels card the
+//     engine's own port verdict (Uniform), and adaptivePortStatus reads Prepare's (Adaptive).
 //
 // Ports are plate-local SI metres (the frame cryo::plate::resolveChannelPorts moves to world
 // space). Exactly one inlet and one outlet (ChannelFlowSpec); a pick replaces that end's port,
@@ -25,11 +27,15 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "cryo/app/plate_backend_contract.hpp"  // PlatePreparationReport (2B.5 Adaptive status)
 #include "cryo/app/plate_geometry.hpp"  // PortPickResult
-#include "cryo/types.hpp"               // PortBox, PortRegion, TriangleMesh, WettedMode
+#include "cryo/discretization.hpp"      // DiscretizationMode (2B.5 check key)
+#include "cryo/types.hpp"               // PortBox, PortRegion, SimWarning, TriangleMesh, WettedMode
 #include "ui/platelab/pick3d_model.hpp"
 #include "ui/platelab/region_editor_model.hpp"
 
@@ -102,6 +108,9 @@ PortCommit portCommit(const RegionEditorState& editor, const CadRayHit& start,
 /// the open transaction with portEditLabel(end) first, stores the box in plate.channels.inlet or
 /// .outlet and advances plateInputRevision. Inside one shell transaction one call is one undo
 /// step; outside a transaction the mark is a no-op (headless paths record nothing).
+/// E18 2B.5 ([F] ruling 24): a box equal to the stored port (a PortBox with the same min and max)
+/// returns early: nothing is marked and plateInputRevision does not advance, so the preview and
+/// the result do not read as stale when nothing changed.
 void applyPortPlacement(cryo::app::AppState& st, PortEnd end, const cryo::PortBox& box);
 
 /// The 12 edges of a port's box in WORLD metres: the plate-local region offset by `boundsMin`
@@ -114,6 +123,97 @@ std::array<PortEdge, 12> portWireframeEdges(const cryo::PortRegion& port,
 // --------------------------------------------------------------------------------------------
 // E18 2B.5 adds the port check below this line: the PortCheck cache, checkPorts and the status
 // text. Nothing above depends on it.
+//
+// Uniform: checkPorts runs the engine's own cryo::plate::resolveChannelPorts on the placement
+// preview grid (the grid the viewport already builds, with the engine's IHS and source-body
+// augmentation), so the card reads the same verdict the solve will reach. It is cached on what it
+// reads (the preview grid, inlet, outlet, wetted mode, channels enabled, method), never on
+// plateInputRevision, so a watts or label edit does not re-run it. The check is a derived reader:
+// it writes no AppState, never marks and never claims the Engine Coordinator.
+// Adaptive: the verdict is the Prepare / check Adaptive report's (solver_thread.cpp
+// preparePlateReport runs prepareAdaptiveChannels after a successful prepare); adaptivePortStatus
+// reads it.
 // --------------------------------------------------------------------------------------------
+
+/// The Uniform port verdict: fed channels and the engine's port warnings, in engine order.
+struct PortCheck {
+  /// A check ran (Uniform, channels on in InternalChannels, both ports set, a usable preview).
+  bool ran{false};
+  /// At least one channel is fed by both ports and no port warning is Critical (the couple runs).
+  bool feeds{false};
+  std::size_t fedChannels{0};
+  /// resolveChannelPorts' warnings (CHANNEL_PORT_LEAK / _UNMATCHED / _SNAPPED, CHANNEL_UNFED).
+  std::vector<cryo::SimWarning> warnings;
+  /// The one-line verdict: "N channel(s) fed" or the engine's warning text (see portCheckStatus).
+  std::string status;
+  /// placementPreviewNote of the grid the check ran on, set only when that preview was coarsened
+  /// (or could not be built); the status line shows it after the verdict.
+  std::string previewNote;
+};
+
+/// The engine's port resolution on the preview grid. Ports are plate-local, so meshMin is the
+/// plate mesh's bbox minimum (cryo::plate::meshBounds, as the couples pass it). `addedLayers` and
+/// `plateTopLayer` are passed only when a source body is placed in the preview, mirroring
+/// simulate.cpp (`prep.bodiesActive`): an IHS slab augments the grid too, but the coupled solve
+/// runs it at zero layers with no top bound, and so does this check. `preview` must be ok.
+PortCheck checkPorts(const PlacementPreview& preview, const cryo::TriangleMesh& plateMesh,
+                     const cryo::PortRegion& inlet, const cryo::PortRegion& outlet);
+
+/// The status line for a check that ran: Critical warning messages (engine text, byte for byte,
+/// joined by one space) when any is Critical; otherwise "1 channel fed" / "N channels fed", or
+/// "No channel is fed by both port regions." when none is, followed by ". " and the remaining
+/// warning messages when there are any.
+std::string portCheckStatus(std::size_t fedChannels, const std::vector<cryo::SimWarning>& warnings);
+
+/// Whether the Uniform check applies: channels on, InternalChannels, Uniform method and both ports
+/// set. Otherwise the cache holds an empty PortCheck and the check does not run.
+bool uniformPortCheckWanted(bool channelsEnabled, cryo::WettedMode wettedMode,
+                            cryo::DiscretizationMode method,
+                            const std::optional<cryo::PortRegion>& inlet,
+                            const std::optional<cryo::PortRegion>& outlet);
+
+/// Everything checkPorts reads. The preview grid is compared by owner identity (a rebuilt preview
+/// is a new allocation) and raw address, like PlacementPreviewKey compares meshes; the ports by
+/// exact value.
+struct PortCheckKey {
+  std::weak_ptr<const PlacementPreview> grid;
+  const PlacementPreview* gridPtr{nullptr};
+  std::optional<cryo::PortRegion> inlet;
+  std::optional<cryo::PortRegion> outlet;
+  cryo::WettedMode wettedMode{cryo::WettedMode::InternalChannels};
+  bool enabled{false};
+  cryo::DiscretizationMode method{cryo::DiscretizationMode::Uniform};
+};
+
+/// The cached Uniform check, held by PlateLabUiState. `runs` counts checkPorts calls (cache
+/// diagnostics for the tests).
+struct PortCheckCache {
+  std::optional<PortCheckKey> key;
+  PortCheck check;
+  std::uint64_t runs{0};
+};
+
+/// Re-run checkPorts only when the key changed, and return the cached verdict. `preview` is the
+/// placement preview for the current plate (PlacementPreviewCache::grid after
+/// ensurePlacementPreview); `plateMesh` is the mesh it was built from. When the check does not
+/// apply (uniformPortCheckWanted false, no mesh or no preview) the cached check is empty
+/// (`ran` false); a preview that could not be built gives a status naming why.
+const PortCheck& refreshPortCheck(PortCheckCache& cache,
+    const std::shared_ptr<const PlacementPreview>& preview, const cryo::TriangleMesh* plateMesh,
+    const std::optional<cryo::PortRegion>& inlet, const std::optional<cryo::PortRegion>& outlet,
+    cryo::WettedMode wettedMode, bool channelsEnabled, cryo::DiscretizationMode method);
+
+/// The cached verdict when it describes these ports, wetted mode, enabled flag and method
+/// (the card draws before the shell's per-frame refresh, so a port edited this frame shows no
+/// stale verdict); nullptr otherwise or when no check ran.
+const PortCheck* currentPortCheck(const PortCheckCache& cache,
+    const std::optional<cryo::PortRegion>& inlet, const std::optional<cryo::PortRegion>& outlet,
+    cryo::WettedMode wettedMode, bool channelsEnabled, cryo::DiscretizationMode method);
+
+/// The Adaptive status line from the Prepare / check Adaptive report. `current` is false when the
+/// report describes earlier inputs. A report that failed after the geometry was prepared (it
+/// carries mesh statistics) failed on the port verdict, which preparePlateReport appends last.
+std::string adaptivePortStatus(const std::optional<cryo::app::PlatePreparationReport>& report,
+                               bool current);
 
 }  // namespace cryostudio::ui

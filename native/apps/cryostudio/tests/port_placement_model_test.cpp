@@ -4,11 +4,17 @@
 // sizes the box through the CAD probe, every other refusal the spec lists, the gesture rules,
 // one pick inside one shell transaction is exactly one undo step whose undo restores the previous
 // ports, a refused pick changes and marks nothing, and the 12-edge wireframe.
-// 2B.5 adds the Uniform check half of test 7 to this file.
+// E18 2B.5 adds the Uniform check half of test 7: checkPorts on the Waterblock preview reads
+// "1 channel fed" with the preset ports, the engine's CHANNEL_PORT_UNMATCHED text byte for byte
+// with the inlet moved to y 0-2 mm, and on an IHS slab preview equals resolveChannelPorts with zero
+// layers. Also: the body-augmented preview passes the body layers as the solve does, the cache
+// re-runs only when what it reads changes, the Adaptive status line, and [F] ruling 24's early
+// return when a pick reproduces the stored port.
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -16,10 +22,13 @@
 
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/plate_geometry.hpp"
+#include "cryo/plate/channels/label.hpp"
 #include "cryo/plate/sample.hpp"
+#include "cryo/plate/stl.hpp"
 #include "cryo/types.hpp"
 #include "ui/platelab/cad_plan.hpp"
 #include "ui/platelab/pick3d_model.hpp"
+#include "ui/platelab/placement_preview.hpp"
 #include "ui/platelab/port_placement_model.hpp"
 #include "ui/platelab/region_editor_model.hpp"
 
@@ -367,6 +376,260 @@ void testWireframe() {
             near(cube[11][0][2], 4 * mm, 1e-15) && near(cube[11][1][2], 6 * mm, 1e-15),
         "a sphere port draws as its bounding cube");
 }
+
+// ---- E18 2B.5: the Uniform port check ----------------------------------------------------------
+
+bool sameWarnings(const std::vector<cryo::SimWarning>& a, const std::vector<cryo::SimWarning>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (a[i].code != b[i].code || a[i].severity != b[i].severity || a[i].message != b[i].message)
+      return false;
+  return true;
+}
+
+std::shared_ptr<const PlacementPreview> previewOf(const cryo::app::AppState& st,
+    const std::vector<cryo::SourceBodySpec>& bodies = {},
+    const std::optional<cryo::IhsBlockSpec>& ihs = std::nullopt) {
+  return std::make_shared<const PlacementPreview>(buildPlacementPreview(*st.plate.mesh,
+      st.plate.voxelSize, bodies, nullptr, nullptr, st.plate.maxTotalCells,
+      st.plate.maxSolidCells, ihs));
+}
+
+// Acceptance test 7, Uniform check cases.
+void testUniformCheck() {
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  check(!st.plate.discretization, "the legacy Waterblock preset is Uniform/manual");
+  const auto& mesh = *st.plate.mesh;
+  const cryo::PortRegion inlet = *st.plate.channels.inlet;
+  const cryo::PortRegion outlet = *st.plate.channels.outlet;
+  const auto preview = previewOf(st);
+  check(preview->ok && preview->addedLayers == 0 && preview->placements.empty(),
+        "the Waterblock preview is the plain plate grid");
+
+  // Preset ports.
+  const PortCheck preset = checkPorts(*preview, mesh, inlet, outlet);
+  check(preset.ran && preset.feeds && preset.fedChannels == 1 && preset.warnings.empty(),
+        "preset ports feed the one channel with no port warning");
+  check(preset.status == "1 channel fed", "preset ports read \"1 channel fed\": " + preset.status);
+  check(preset.previewNote.empty(), "an uncoarsened preview adds no note");
+
+  // The inlet moved to y 0-2 mm: the label.cpp CHANNEL_PORT_UNMATCHED text, byte for byte.
+  const cryo::PortRegion moved = cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.002, 0.008}};
+  const PortCheck unmatched = checkPorts(*preview, mesh, moved, outlet);
+  check(unmatched.ran && !unmatched.feeds && unmatched.fedChannels == 0,
+        "the moved inlet feeds nothing");
+  check(unmatched.status ==
+            "The inlet port region matched no channel cell (and could not be snapped to one).",
+        "the moved inlet shows the engine's unmatched text byte-equal: " + unmatched.status);
+  check(std::any_of(unmatched.warnings.begin(), unmatched.warnings.end(), [](const auto& w) {
+          return w.code == "CHANNEL_PORT_UNMATCHED" &&
+                 w.severity == cryo::WarningSeverity::Critical;
+        }),
+        "the moved inlet carries the Critical CHANNEL_PORT_UNMATCHED warning");
+  const auto direct = cryo::plate::resolveChannelPorts(preview->grid, moved, outlet,
+                                                       cryo::plate::meshBounds(mesh).min);
+  check(sameWarnings(unmatched.warnings, direct.ports.warnings),
+        "the check's warnings are resolveChannelPorts' own, in engine order");
+
+  // IHS slab: the grid gains layers, but the check passes zero layers and no top bound, as the
+  // coupled solve does.
+  const cryo::IhsBlockSpec slab{0.02, 0.005, 0.02, 0.01, 2};
+  const auto ihsPreview = previewOf(st, {}, slab);
+  check(ihsPreview->ok && ihsPreview->addedLayers > 0 && ihsPreview->ihs,
+        "the IHS preview augments the grid");
+  const PortCheck ihs = checkPorts(*ihsPreview, mesh, inlet, outlet);
+  const auto ihsDirect = cryo::plate::resolveChannelPorts(ihsPreview->grid, inlet, outlet,
+      cryo::plate::meshBounds(mesh).min, 0, std::nullopt);
+  check(ihs.ran && ihs.fedChannels == ihsDirect.ports.fedChannelIds.size() &&
+            sameWarnings(ihs.warnings, ihsDirect.ports.warnings) &&
+            ihs.status == portCheckStatus(ihsDirect.ports.fedChannelIds.size(),
+                                          ihsDirect.ports.warnings),
+        "the IHS result equals resolveChannelPorts with zero layers: " + ihs.status);
+  const auto ihsWithLayers = cryo::plate::resolveChannelPorts(ihsPreview->grid, inlet, outlet,
+      cryo::plate::meshBounds(mesh).min, ihsPreview->addedLayers,
+      ihsPreview->addedLayers + preview->grid.nz);
+  check(!sameWarnings(ihsWithLayers.ports.warnings, ihsDirect.ports.warnings) ||
+            ihsWithLayers.ports.fedChannelIds != ihsDirect.ports.fedChannelIds ||
+            ihs.fedChannels == 1,
+        "(control) the IHS case is meaningful");
+
+  // A placed source body: the solve feeds the body trio (addedLayers, plateTopLayer). Without the
+  // layers the flush-bottom preset ports touch the room air the body grid adds below the plate.
+  cryo::SourceBodySpec die;
+  die.id = "die";
+  die.x = 0.024; die.y = 0.005; die.w = 0.012; die.d = 0.01; die.h = 0.002; die.power = 10;
+  const auto bodyPreview = previewOf(st, {die});
+  check(bodyPreview->ok && bodyPreview->addedLayers > 0 && bodyPreview->placements.size() == 1 &&
+            bodyPreview->placements[0].status == cryo::plate::BodyPlacement::Placed,
+        "the die is placed under the Waterblock");
+  const PortCheck body = checkPorts(*bodyPreview, mesh, inlet, outlet);
+  const auto bodyDirect = cryo::plate::resolveChannelPorts(bodyPreview->grid, inlet, outlet,
+      cryo::plate::meshBounds(mesh).min, bodyPreview->addedLayers,
+      bodyPreview->addedLayers + preview->grid.nz);
+  check(body.fedChannels == bodyDirect.ports.fedChannelIds.size() &&
+            sameWarnings(body.warnings, bodyDirect.ports.warnings),
+        "a body preview passes addedLayers and addedLayers + the plate-only nz, as simulate.cpp");
+  check(body.feeds && body.status == "1 channel fed",
+        "the preset ports still feed the channel with a die hung below: " + body.status);
+  const auto bodyNoLayers = cryo::plate::resolveChannelPorts(bodyPreview->grid, inlet, outlet,
+      cryo::plate::meshBounds(mesh).min, 0, std::nullopt);
+  check(!sameWarnings(bodyNoLayers.ports.warnings, body.warnings),
+        "(control) zero layers on the body grid would read a different verdict");
+
+  // Status text rules.
+  check(portCheckStatus(2, {}) == "2 channels fed", "plural count");
+  check(portCheckStatus(0, {}) == "No channel is fed by both port regions.", "none fed");
+  const std::vector<cryo::SimWarning> mixed{
+      {"CHANNEL_UNFED", cryo::WarningSeverity::Warning, "Unfed."},
+      {"CHANNEL_PORT_LEAK", cryo::WarningSeverity::Critical, "Leak one."},
+      {"CHANNEL_PORT_LEAK", cryo::WarningSeverity::Critical, "Leak two."}};
+  check(portCheckStatus(1, mixed) == "Leak one. Leak two.", "Critical texts win, joined");
+  check(portCheckStatus(1, {mixed[0]}) == "1 channel fed. Unfed.", "a warning follows the count");
+
+  // A coarsened preview: the note rides with the verdict.
+  cryo::app::AppState capped;
+  capped.loadPlateDesignPreset("waterblock");
+  capped.plate.maxSolidCells = 500;
+  const auto coarse = previewOf(capped);
+  if (coarse->ok && coarse->requestedVoxelSize) {
+    const PortCheck c = checkPorts(*coarse, mesh, inlet, outlet);
+    check(!c.previewNote.empty() && c.previewNote == placementPreviewNote(coarse.get()),
+          "a coarsened preview's note is carried: " + c.previewNote);
+  } else {
+    check(false, "the capped Waterblock preview is coarsened");
+  }
+}
+
+// The cache re-runs checkPorts only when what it reads changes.
+void testPortCheckCache() {
+  using cryo::DiscretizationMode;
+  using cryo::WettedMode;
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  const auto* mesh = st.plate.mesh.get();
+  const auto inlet = st.plate.channels.inlet;
+  const auto outlet = st.plate.channels.outlet;
+  const auto preview = previewOf(st);
+  PortCheckCache cache;
+  const auto refresh = [&](const std::shared_ptr<const PlacementPreview>& p,
+                           const std::optional<cryo::PortRegion>& in,
+                           const std::optional<cryo::PortRegion>& out, WettedMode mode,
+                           bool enabled, DiscretizationMode method) -> const PortCheck& {
+    return refreshPortCheck(cache, p, mesh, in, out, mode, enabled, method);
+  };
+  const auto uniform = DiscretizationMode::Uniform;
+  const auto internal = WettedMode::InternalChannels;
+  check(refresh(preview, inlet, outlet, internal, true, uniform).status == "1 channel fed" &&
+            cache.runs == 1,
+        "the first refresh runs the check");
+  check(currentPortCheck(cache, inlet, outlet, internal, true, uniform) == &cache.check,
+        "the cached verdict is current for these ports");
+  (void)refresh(preview, inlet, outlet, internal, true, uniform);
+  st.plate.load.sources[0].power = 350;  // a watts edit: not an input of the check
+  st.markPlateInputChanged();
+  (void)refresh(preview, inlet, outlet, internal, true, uniform);
+  check(cache.runs == 1, "unchanged inputs (a watts edit included) do not re-run the check");
+
+  const std::optional<cryo::PortRegion> moved = cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.002, 0.008}};
+  check(!currentPortCheck(cache, moved, outlet, internal, true, uniform),
+        "a port edited this frame has no current verdict until the refresh");
+  check(!refresh(preview, moved, outlet, internal, true, uniform).feeds && cache.runs == 2,
+        "a port change re-runs it");
+  const auto rebuilt = previewOf(st);
+  (void)refresh(rebuilt, moved, outlet, internal, true, uniform);
+  check(cache.runs == 3, "a rebuilt preview grid re-runs it");
+
+  check(!refresh(rebuilt, moved, outlet, internal, true, DiscretizationMode::Adaptive).ran &&
+            cache.runs == 3 &&
+            !currentPortCheck(cache, moved, outlet, internal, true, DiscretizationMode::Adaptive),
+        "Adaptive runs no Uniform check");
+  check(!refresh(rebuilt, moved, outlet, internal, false, uniform).ran && cache.runs == 3,
+        "channels off runs no check");
+  check(!refresh(rebuilt, moved, outlet, WettedMode::Bath, true, uniform).ran && cache.runs == 3,
+        "a bath runs no check");
+  check(!refresh(rebuilt, moved, std::nullopt, internal, true, uniform).ran && cache.runs == 3,
+        "a missing port runs no check");
+  check(!refresh(nullptr, moved, outlet, internal, true, uniform).ran && cache.runs == 3,
+        "no preview runs no check");
+  check(refresh(rebuilt, inlet, outlet, internal, true, uniform).feeds && cache.runs == 4,
+        "back to Uniform with both ports re-runs it");
+
+  PlacementPreview broken;
+  broken.ok = false;
+  broken.error = "Voxel grid too large";
+  const auto brokenPtr = std::make_shared<const PlacementPreview>(broken);
+  const PortCheck& unavailable = refresh(brokenPtr, inlet, outlet, internal, true, uniform);
+  check(!unavailable.ran && unavailable.status == "Port check unavailable: Voxel grid too large" &&
+            cache.runs == 4,
+        "a preview that failed names why and runs nothing: " + unavailable.status);
+}
+
+void testAdaptiveStatus() {
+  using cryo::app::PlateSolveCompletion;
+  check(adaptivePortStatus(std::nullopt, true) == "Prepare / check Adaptive checks the ports.",
+        "no report yet");
+  cryo::app::PlatePreparationReport report;
+  report.completion = PlateSolveCompletion::Completed;
+  check(adaptivePortStatus(report, false) == "Prepare / check Adaptive checks the ports.",
+        "a report for earlier inputs is not shown as the verdict");
+  check(adaptivePortStatus(report, true) ==
+            "Prepare / check Adaptive: both ports feed the channels.",
+        "a completed report");
+  report.completion = PlateSolveCompletion::Failed;
+  cryo::app::PlatePreparationDiagnostic thin;
+  thin.code = "THIN_FEATURE_LOST";
+  thin.severity = cryo::WarningSeverity::Warning;
+  thin.message = "thin";
+  cryo::app::PlatePreparationDiagnostic port;
+  port.code = "E16_ADAPTIVE_UNAVAILABLE";
+  port.severity = cryo::WarningSeverity::Critical;
+  port.message = "An internal cavity is not fed by both physical ports; no uniform-h "
+                 "substitution is permitted.";
+  report.diagnostics = {thin, port};
+  check(adaptivePortStatus(report, true) ==
+            "Prepare / check Adaptive refused before the port check; review its diagnostics.",
+        "a report that failed before the geometry prepared is not a port verdict");
+  report.mesh = cryo::app::PlateMeshStatistics{};
+  check(adaptivePortStatus(report, true) == port.message,
+        "a prepared geometry that failed shows the port verdict's text");
+  report.completion = PlateSolveCompletion::Cancelled;
+  check(adaptivePortStatus(report, true) ==
+            "Prepare / check Adaptive was cancelled before the port check.",
+        "a cancelled report");
+}
+
+// [F] ruling 24: a pick that reproduces the stored port marks and advances nothing.
+void testUnchangedPickIsNoEdit() {
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  st.beginPlateEdit();
+  (void)st.commitPlateEdit();
+  const auto stored = std::get<cryo::PortBox>(*st.plate.channels.outlet);
+  const auto revision0 = st.plateInputRevision;
+  const auto depth0 = st.editHistoryStats().undoDepth;
+  st.beginPlateEdit();
+  applyPortPlacement(st, PortEnd::Outlet, stored);
+  check(!st.hasPendingUserEdit(), "re-picking the stored box marks nothing");
+  check(st.plateInputRevision == revision0, "re-picking the stored box keeps plateInputRevision");
+  check(!st.commitPlateEdit() && st.editHistoryStats().undoDepth == depth0,
+        "re-picking the stored box pushes no undo step");
+  cryo::PortBox shifted = stored;
+  shifted.max[0] += 0.0005;
+  st.beginPlateEdit();
+  applyPortPlacement(st, PortEnd::Outlet, shifted);
+  check(st.hasPendingUserEdit() && st.plateInputRevision == revision0 + 1 && st.commitPlateEdit() &&
+            st.editHistoryStats().undoDepth == depth0 + 1,
+        "a different box still marks, advances and pushes one step");
+  // A sphere port replaced by a box is a change even when the box spans the sphere's cube.
+  st.plate.channels.inlet = cryo::PortSphere{{0.003, 0.01, 0.004}, 0.001};
+  const auto revision1 = st.plateInputRevision;
+  st.beginPlateEdit();
+  applyPortPlacement(st, PortEnd::Inlet, cryo::PortBox{{0.002, 0.009, 0.003}, {0.004, 0.011, 0.005}});
+  check(st.hasPendingUserEdit() && st.plateInputRevision == revision1 + 1,
+        "a box replacing a sphere port is an edit");
+  (void)st.commitPlateEdit();
+}
 }  // namespace
 
 int main() {
@@ -375,6 +638,10 @@ int main() {
   testCommit();
   testOnePickOneUndoStep();
   testWireframe();
+  testUniformCheck();
+  testPortCheckCache();
+  testAdaptiveStatus();
+  testUnchangedPickIsNoEdit();
   if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
   return failures ? 1 : 0;
 }

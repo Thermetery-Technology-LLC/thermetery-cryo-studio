@@ -15,6 +15,7 @@
 #include "cryo/app/loadmap.hpp"  // E13/P2: BodyInterfaceView (the TIM-half advisory's input)
 #include "cryo/app/plate_material.hpp"
 #include "cryo/app/voxel_advisor.hpp"  // E14 (D-E14-24): VoxelSizeRecommendation / VoxelCapToRaise
+#include "ui/platelab/port_placement_model.hpp"  // E18 2B.5: PortEnd (typed port fields)
 
 namespace cryostudio::ui {
 
@@ -231,11 +232,46 @@ struct ChannelsCardPresentation {
   bool canAutoPropose{false};
   bool canClearPorts{false};
   bool showPortsIncompleteWarning{false};
+  /// E18 2B (spec 2B "Generator lock"): the argument echoed. While a 2A generator drives the
+  /// plate it is the only port writer, so every port writer below is false.
+  bool generatorActive{false};
+  /// The typed port fields (and every other port writer) accept edits.
+  bool canEditPorts{true};
 };
 
+/// `generatorActive` (E18 2B): 2A passes plate.generator.has_value(); until then every call site
+/// keeps the default false, so the lock is in place and dormant. When true, canAutoPropose,
+/// canClearPorts and canEditPorts are false and every disabled port writer shows
+/// kPortGeneratorLockTooltip ("Detach the generator to edit ports").
 ChannelsCardPresentation channelsCardPresentation(
     cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
-    bool hasMesh, bool hasCycle);
+    bool hasMesh, bool hasCycle, bool generatorActive = false);
+
+/// E18 2B.5: one typed port field of the Channels card. Box ports edit min/max x, y, z; sphere
+/// ports (old files) edit centre x, y, z and radius. Values are plate-local, typed in mm.
+enum class PortField : std::uint8_t {
+  MinX, MinY, MinZ, MaxX, MaxY, MaxZ,
+  CentreX, CentreY, CentreZ, Radius,
+};
+
+struct PortFieldEdit {
+  /// intent.ports now carries the edited region (the panel's epilogue publishes it).
+  bool applied{false};
+  /// The value was refused (max not above min, a radius not above zero, a non-finite value, or a
+  /// field of the other port shape): nothing changed and nothing was marked. The card flags it.
+  bool rejected{false};
+  std::string message;
+};
+
+/// The typed-field reducer behind the Channels card's port NumberFields, a user mutator: a
+/// change marks the open document transaction (AppState::markUserEdit, "Edit inlet port" /
+/// "Edit outlet port") and writes the edited region into `intent.ports`, so the panel's one
+/// per-frame publish makes one committed field exactly one undo step. The region edited is
+/// `intent.ports` when an earlier field already set it this frame, else the stored port.
+/// `valueMm` is millimetres; the store gets `valueMm / 1000.0`. An end without a port, or a value
+/// equal to the stored one, is neither applied nor rejected.
+PortFieldEdit withPortField(cryo::app::AppState& st, PlateControlIntent& intent, PortEnd end,
+                            PortField field, double valueMm);
 
 // E15/M0 (D-E15-4): the channels-card coolant selector model — every string lives here (the
 // renderer owns widget order only). One option per cryo::coolantLibrary() row, Water first with
