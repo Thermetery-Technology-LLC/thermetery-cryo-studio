@@ -60,7 +60,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2A.4 | δ · Native UI | [O] | NOT STARTED | — |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
-| 2E.1 | ε · RunRecord module | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.1 | ε · RunRecord module | [O] | IN REVIEW | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
 | 2E.2 | ε · Fingerprints | [O] | NOT STARTED | — |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | NOT STARTED | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
@@ -2477,3 +2477,214 @@ parsed, not assumed, by the formatter, but it has not run there); the Windows ba
 acceptance test 10 (the GUI script).
 
 The last commit on the branch is this docs-only evidence commit.
+
+### 2E.1 — 2026-11-24
+
+Branch `agent/e18/2e.1-run-record` on this Linux aarch64 machine, based on
+`agent/e17-e18-integration` at `364d624`. No pull request yet: the orchestrator opens it after review.
+
+**Change-table rows that belong to this step** (written before any code was edited). Spec 2E lists
+its changes by file; of its table, step 1 owns exactly these four rows:
+
+- `native/libs/app/include/cryo/app/run_record.hpp` (add): RunRecord, RunMetric, RunHistory,
+  extractors, deltas, status, `runRecordsCsv` rows for 1C's `csv_format`, JSON and file read/write.
+- `native/libs/app/src/run_record.cpp` (add): the implementation, clock-free.
+- `native/libs/app/tests/run_record_test.cpp` (add): acceptance tests 1 and 2 (`app::run_record`).
+- `native/libs/app/CMakeLists.txt` (modify): `run_record` in the source list and the test list.
+
+Not this step: the `app_state.hpp` accessors and `run_fingerprint` (2E.2), recording, the session
+and the lifecycle hooks (2E.3), any UI (2E.4, 2E.6), the sweep (2E.5), the CLI and
+`docs/export-formats.md` (2E.7 and 2E.2). No [F]-owned header changes, so no E18-F1 row.
+
+Code commit `740249f`. The commit after it is docs-only (this entry and the ledger row). Review
+round 1 fixes are code commit `da496b9`, followed by a docs-only commit; see "Review round 1" at
+the end of this entry.
+
+**What 1C provides, and how this step uses it.** Read from the 1C.1 and 1C.2 entries in
+[e17-document-workflow-status.md](e17-document-workflow-status.md) and checked against the code:
+`csv_format` gives `csvField`, `csvNumber` (`%.17g`, empty for a non-finite value), `csvInt`,
+`csvBool`, `writeStampLines(lines, bom = true)` and `CsvStampLines` (E17 ruling 20). `export_stamp`
+(`stampLines`, `engineStamp`, `knownEngineVersions`) and the per-token ledger
+(`RunLedgerEntry {token, kind, fingerprint, sweep}`) are in `apps/cryostudio`, which `libs/app`
+cannot include, so the module takes the stamp pairs, the fingerprint, the engine stamp and the
+known-version list as arguments. Every CSV byte goes through `csv_format`; the module has no
+formatter of its own.
+
+**Names chosen** (the spec gives `RunRecord`, `RunMetric{key, value, unit}`, `RunHistory`,
+`recordFromPlate`, `recordFromCycle` and `runRecordsCsv`; the rest are this step's, kept small):
+
+- `RunKind {Plate, Cycle}`; `RunRecordMeta {id, label, createdUtc, inputFp, engineStamp, backend}`,
+  what the shell supplies; `RunRecord recordFromPlate(const cryo::PlateSimResult&, const RunRecordMeta&)`
+  and `RunRecord recordFromCycle(const cryo::SystemResult&, const RunRecordMeta&)`.
+- `std::optional<double> runMetricDelta(record, baseline, key)`,
+  `std::vector<RunMetricDelta> runRecordDeltas(record, baseline)`, `findRunRecord(history, id)`.
+- `RunStatus {Current, InputsChanged, EngineUpdated}`,
+  `runRecordStatus(record, currentInputFp, knownEngineVersions)`, `runStatusText(status)`.
+- `RunCsvUnits {Screen, SI}`,
+  `std::string runRecordsCsv(records, statuses, stampLines, units, sweepValueUnit = "")`,
+  `kRunRecordsTableId` (`run_records`), `kRunRecordsPerRow` (`per-row`).
+- Sidecar: `runHistorySidecarPath`, `runHistoryToJson`, `runHistoryFromJson`, `readRunHistoryFile`
+  returning `RunHistoryLoad {history, state, error, writable()}` with
+  `RunHistoryFileState {Missing, Ok, Newer, TooLarge, Unreadable}`, `mergeRunHistory(onDisk,
+  inMemory, RunHistoryEdits {removedIds, baselineCleared})`, `capRunHistory`, and
+  `writeRunHistoryFile(path, inMemory, edits)` returning `RunHistoryWrite {ok, error, merged}`.
+  Constants `kRunHistoryFormat` (`cryo-runs`), `kRunHistoryVersion` (1),
+  `kRunHistoryMaxRecords` (500), `kRunHistoryMaxFileBytes` (64 MiB).
+
+**What a record holds.** Plate: `Tmax`, `TbaseAvg`, `Rjc`, `dT_coolant` (`Rjc` times `totalPower`,
+as on screen), `totalPower`, `Tj:<label>` per contact source (`junctionTemp`; `Tj:source <n>`,
+counting from 1, when a source has no label or repeats one; if a label already spells that
+fallback, ` #2`, ` #3`, ... is appended until the key is unique, so no two sources share a key),
+`dP` (`channels.totalDP`) when
+channels are present, `Tout` only when `mixedExitTemperature` has a value. Cycle: `netCapacity`,
+`systemCOP`, then `loop<i>_Wcomp`, `_Pe`, `_Pc`, `_Te`, `_Tc`, `_dischargeT` and `_massFlow` for
+each loop in `SystemResult.loops` order from 0. Units are SI symbols (`K`, `Pa`, `W`, `K/W`,
+`kg/s`, empty). A result that is not ok gives an error row with no metrics. Warning codes are kept
+in order; a cycle's come from `SystemResult.warnings` only, which `buildSystemResult`
+(`libs/cycle/src/report.cpp`) already fills with the system's codes followed by every loop's, so
+`loops[].warnings` is not read a second time.
+
+**Engine versions and 2D's `channelsEngineVersion`.** Spec 2E stores 1C's `engineStamp(result)` as
+an opaque string, and a row reads "stale: engine updated" when any `;`-separated component of it,
+with its `key=` prefix stripped, is not in `knownEngineVersions()`. That is what
+`runRecordStatus` does, with the list passed in. When 2D.4 adds
+`ResultProvenance::channelsEngineVersion`, `engineStamp` gains `;channels=<v>` and
+`knownEngineVersions()` gains the constant, both in `export_stamp` (2D and 2E.2); this module
+needs no change, and its test already covers a `channels=` component the list does not hold.
+Records written before that carry no `channels=` component and stay current as long as every
+component they do carry is still known; 2D's planned bump of the desktop single-phase version
+(`e7-sp-native-1.0.0`) makes older single-phase rows read "stale: engine updated", as D-E18-2
+intends.
+
+**Choices where the spec is silent** (recorded for the reviewer):
+
+- Status precedence: "stale: engine updated" wins over "stale: inputs changed", because restoring
+  the inputs cannot make such a row current. An empty fingerprint on either side reads "inputs
+  changed".
+- Screen units follow D-E17-4 and the draft export rules by key: absolute temperatures in C,
+  keys starting `dT` stay K, keys starting `dP` in kPa and other pressures in bar, `kg/s` in g/s,
+  power in W; `/` in a header suffix is written `_per_` (`Rjc_K_per_W`, as 1C writes
+  `h_kJ_per_kg`). The CSV columns are `id, kind, label, created_utc, status, engine_version,
+  input_hash, backend, ok, error, sweep_id, sweep_field, sweep_value[_<unit>]`, one column per
+  metric key (the union over the records, in order of first appearance), then `warnings` (codes
+  joined by `;`). `runRecordsCsv` writes `table: run_records`, `per-row` for `engine_version`,
+  `input_hash` and `inputs_current`, and `mesh: unavailable` over whatever the caller's stamp
+  pairs hold. The sweep value's unit is a parameter, because a record stores the swept field's
+  name but not its unit and the field names belong to 2E.5.
+- An unreadable sidecar (not `cryo-runs`, no valid version, malformed or truncated, a duplicate id,
+  an unknown kind, a directory or an I/O error) gives an empty history and a status-line error, and
+  a write over it is refused with the file left byte for byte. Overwriting would destroy a history
+  that may be recoverable by hand; the in-memory history is kept for the session. A record that
+  fails to parse fails the whole file for the same reason: skipping it would drop it on the next
+  write.
+- A newer version is read-only and read record by record: each record that parses as version 1
+  is shown, the others are skipped, and a baseline whose record is skipped is dropped. Skipping is
+  safe there because the file is never written. A file over 64 MiB is not read at all. Neither is
+  ever written.
+- When a write is refused (Newer, TooLarge, Unreadable), `RunHistoryWrite.merged` is the
+  in-memory history unchanged and `ok` is false. The refusal lasts as long as the file is there, so
+  the rows recorded in that session are lost at exit unless the user moves or deletes the file.
+  Carried to 2E.3 and 2E.4: the status line for Unreadable and TooLarge must tell the user to move
+  or delete the `.cryoruns` file to resume saving history.
+- Unknown keys: the reader ignores unknown keys, as the spec says, but a merge rewrites on-disk
+  records through `RunRecord`, so an unknown key inside a version-1 record is not preserved on the
+  next write. Nothing writes such keys today; a later additive key in a record therefore needs a
+  version bump (which makes older builds treat the file as read-only) rather than riding in
+  version 1.
+- Merge: a write keeps every on-disk record unless the in-memory history deleted it since adoption
+  (`RunHistoryEdits::removedIds`), and an in-memory record replaces the on-disk one with its id.
+  Without the edit list a merge would bring back a deleted record or an unpinned baseline. The
+  baseline is the in-memory one, else the file's unless `baselineCleared`; a baseline that names no
+  record is dropped. The merged records are ordered by `createdUtc` (stable), so the bytes depend
+  only on the records.
+- The cap evicts by `createdUtc`, then position, and never the baseline. Sweep points count against
+  the 500 records: spec 2E's design text caps records with no exception. D-E18-10 leaves "should
+  sweep points count" open for the owner, so this is provisional and changes only
+  `capRunHistory`. Under E18 [F] ruling 9 the provisional ruling is [F]'s to record in the rulings
+  list of `docs/PLAN-E18-kickoff.md`; this step does not edit that file (the reviewer carried it to
+  the orchestrator for merge).
+- Canonical JSON: `nlohmann::json` (sorted keys), two-space indent, an LF at the end, an absent
+  optional is an absent key, non-finite numbers spelled `"NaN"`, `"Infinity"`, `"-Infinity"`, and
+  invalid UTF-8 replaced rather than thrown on (as `submissionFingerprint` does).
+
+**Commands and output relied on.**
+
+- `cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache`,
+  `ninja -C native/build/dev-linux-gcc -j 8` (no warning or error), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'app::run_record' --output-on-failure`:
+  `1/1 Test #154: app::run_record ... Passed`, `100% tests passed, 0 tests failed out of 1`.
+- Test 1 in `run_record_test.cpp`: no-channels has no `dP` or `Tout`, two-phase has `dP` and no
+  `Tout`, single-phase has both; `\Delta T_{max}` equals `B.T_{max} - A.T_{max}` bit for bit;
+  plate against cycle gives no delta, also when a cycle record carries a key named `Tmax`; a NaN
+  `Rjc` gives an empty cell; the file starts with the BOM and the stamp lines with
+  `table: run_records`, `per-row` three times and `mesh: unavailable`; GUI headers `Tmax_C`,
+  `dP_kPa`, `loop0_Pe_bar`, `loop0_massFlow_g_per_s`, `dT_coolant_K`; headless headers `Tmax_K`,
+  `dP_Pa`, `loop0_Pe_Pa` with `%.17g` values.
+- Test 2: 501 records with baseline = record 1 and NaN, `+\infty`, `-\infty` and `-0` metrics
+  write and read back as 500 records with record 1 present and record 2 evicted; every finite
+  value bit for bit, the non-finite ones in the same class; the same records written twice give
+  the same bytes; the cap at 499, 500 and 501 records; an extra unknown on-disk record survives
+  the merge; a version-2 file is read-only and its bytes are unchanged after a write attempt; a
+  truncated file gives an empty history and an error and is not overwritten; the read cap at
+  `64 \cdot 2^{20} - 1`, `64 \cdot 2^{20}` and `64 \cdot 2^{20} + 1` bytes (valid JSON padded
+  with trailing spaces): the first two read, the third is read-only, not loaded, and unchanged
+  after a write attempt.
+- Negative controls, each a scratch edit of `run_record.cpp` rebuilt and run, then restored (`cmp`
+  equal to the committed file): the cap may evict the baseline (5 FAILs, "record 1 (the baseline)
+  is present"); the merge drops on-disk records (6, "the extra on-disk record survives the
+  merge"); writes ignore the file state (6, "version 2 bytes unchanged after a write attempt");
+  NaN written as a number (15); the stamp's per-row values not written (91); deltas ignore the
+  kind (2, "same key, other kind: no delta"); metric cells through `std::to_string` instead of
+  `csvNumber` (10); inputs-changed checked before engine-updated (1).
+- Clock-free: `grep -nE 'chrono|time\(|rand|random|system_clock|gmtime|localtime'` over
+  `run_record.{hpp,cpp}` matches only the two comments that say the module has none.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` on `740249f`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  57.61 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-033436.log`; it shows `app::run_record ... Passed 1.09 sec`). No existing
+  test, golden, fixture or dump file changed; the only edit to an existing file is the two list
+  entries in `libs/app/CMakeLists.txt`.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` on `740249f`:
+  `wincross compile check PASSED` (log `wincross-20261124-033542.log`; it compiles `run_record.cpp`
+  and `run_record_test.cpp` and links `app_run_record_test.exe`). Nothing was executed on Windows.
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: the test on the owner's Windows build, where paths go through
+`std::u8string` as in `writeProjectFileAtomic`; the module's callers, which arrive in 2E.2 to 2E.7.
+
+**Review round 1 (2026-11-24), code commit `da496b9`.**
+
+- Blocking, fixed: `recordFromCycle` read `loops[].warnings` after `SystemResult.warnings`, but
+  `buildSystemResult` (`libs/cycle/src/report.cpp`, "Aggregate loop warnings so a system-level
+  consumer misses nothing") already copies every loop warning into the system list, so each loop
+  code appeared twice in the record, the sidecar and the CSV `warnings` column. It now reads
+  `SystemResult.warnings` only. The test fixture `cycleTwoLoops()` now has the real shape
+  (`HIGH_DISCHARGE_TEMP` on loop 1 and aggregated into `s.warnings` after `SYS_W`), and the test
+  asserts `warningCodes == {"SYS_W", "HIGH_DISCHARGE_TEMP"}` with no duplicate.
+- Should-fix, fixed: the fallback key `Tj:source <n>` is checked against the keys already used,
+  with ` #2`, ` #3`, ... appended until unique. New case: sources labelled `source 2`, unlabelled,
+  labelled `source 2 #2`, unlabelled give `Tj:source 2`, `Tj:source 2 #2`, `Tj:source 3`,
+  `Tj:source 4`, each holding its own junction temperature and each with a delta.
+- Notes: newer-version files are read record by record (new case: a version-2 file whose middle
+  record has kind `transient` shows the other two and drops the baseline that named it);
+  `RunHistoryWrite.merged` on refusal, the Unreadable / TooLarge status-line carry-forward and the
+  unknown-key behaviour are stated above and in the header; the sweep-point cap ruling is left to
+  [F]; the evidence-log merge conflict with the integration branch is the orchestrator's at merge
+  (rebuild from whole sections, E18 ruling 22).
+- `ninja -C native/build/dev-linux-gcc -j 8`, then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'app::run_record' --output-on-failure`:
+  `1/1 Test #154: app::run_record ... Passed`, `100% tests passed, 0 tests failed out of 1`.
+- Negative controls, one scratch build of `run_record.cpp` with all three fixes reverted, run,
+  then restored from a copy and rebuilt (passes again): `FAIL: fallback key collides with a label:
+  disambiguated`, `FAIL: each junction temperature kept under its own key`, `FAIL: cycle warning
+  codes: SystemResult.warnings once, loop codes not doubled`, `FAIL: warning codes joined by ';'
+  — expected "SYS_W;HIGH_DISCHARGE_TEMP" got "SYS_W;HIGH_DISCHARGE_TEMP;HIGH_DISCHARGE_TEMP"`,
+  `FAIL: version 2: the unparsable record is skipped, the others shown — 0`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` on `da496b9`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  60.19 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-034502.log`; `app::run_record ... Passed 1.00 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` on `da496b9`:
+  `wincross compile check PASSED` (log `wincross-20261124-034606.log`).
+- Still no existing test, golden, fixture or dump changed; the round touched only
+  `run_record.{hpp,cpp}`, `run_record_test.cpp` and this file.
