@@ -180,13 +180,19 @@ through the window's sweep controller (`WindowAsyncController`) and solver worke
 file, its results and its run history are never changed, and a headless sweep never reads or
 writes a `.cryoruns` file.
 
+In the window, Simulate > Sweep… runs the same sweep through the same controller: a form in
+screen units (W, g/s, °C, `\mathrm{W\,m^{-2}\,K^{-1}}`, rpm) with a node picker for cycle fields,
+the progress with Cancel, a table and a plot of the settled points, and Export CSV, which writes
+the same columns in screen units (`Tmax_C`, `sweep_value_W`) with each row's status against the
+open design (compressor speed stays in rev/s, `sweep_value_rev_per_s`). Its points join the run history like any other run.
+
 | FIELD | Swept input (SI) | Needs |
 |---|---|---|
 | `heatLoad` | total heat load, W: every load rectangle and source body (with its heat regions) is scaled by the same factor | a plate with a load above 0 W |
 | `channelMdot` | channel mass flow, kg/s | channels: single-phase, supercritical, or two-phase with a Manual source |
 | `inletT` | channel inlet temperature, K | single-phase or supercritical channels |
 | `coolantT` | coolant temperature, K | no channels, flooded pool or bath |
-| `hCoolant` | coolant heat-transfer coefficient, W/m2K | no channels, flooded pool or bath |
+| `hCoolant` | coolant heat-transfer coefficient, `\mathrm{W\,m^{-2}\,K^{-1}}` | no channels, flooded pool or bath |
 | `condenserInletT` | a condenser's medium inlet temperature, K | `--sweep-node` naming a condenser |
 | `evaporatorInletT` | an evaporator's medium inlet temperature, K | `--sweep-node` naming an evaporator |
 | `compressorSpeed` | a compressor's speed, rev/s | `--sweep-node` naming a compressor |
@@ -196,7 +202,9 @@ Solve-for runs, a From-cycle flooded pool (coupled with the cycle), loops of pla
 runs cannot be swept. Plate sweeps accept `--plate-use-sample`, `--import-stl` (with
 `--accept-legacy-bindings`), `--plate-backend` and `--cpu-threads`, as `--run-plate` does.
 
-The CSV follows [the export format](../../../docs/specs/drafts/docs/export-formats.md): UTF-8 with a
+The CSV follows the export format, whose only text so far is
+[the draft `docs/specs/drafts/docs/export-formats.md`](../../../docs/specs/drafts/docs/export-formats.md)
+(the final `docs/export-formats.md` does not exist yet): UTF-8 with a
 byte-order mark, comma-separated, the `# key: value` stamp block (`table: run_records`;
 `engine_version`, `input_hash` and `inputs_current` read `per-row`; `mesh: unavailable`), then
 one row per point: `id`, `kind`, `label`, `created_utc`, `status` (empty headless), the row's own

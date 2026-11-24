@@ -98,17 +98,6 @@ void submitSweepEffects(SolverThread& solver, WindowAsyncEffects& effects) {
   }
 }
 
-/// True when a plate completion would fail the plain --run-plate gate (not ok, or a Critical
-/// warning). The RunRecord keeps warning codes without their severity, so this is read off the
-/// result before the controller takes it.
-bool plateDegraded(const cryo::PlateSimResult* result) {
-  if (result == nullptr || !result->ok) return true;
-  for (const cryo::SimWarning& w : result->warnings) {
-    if (w.severity == cryo::WarningSeverity::Critical) return true;
-  }
-  return false;
-}
-
 bool writeCsvFile(const std::string& path, const std::string& bytes) {
   std::ofstream output(path, std::ios::binary);  // binary: LF endings and the BOM, unchanged
   if (!output) {
@@ -168,6 +157,16 @@ int runSweepCommand(const Options& opts) {
     std::fprintf(stderr, "sweep: %s\n", loadError.c_str());
     return 1;
   }
+  // [F] ruling 38(d): a node id the design does not hold is an option error, named as one.
+  if (cycle) {
+    bool found = false;
+    for (const cryo::app::PartNode& n : app.nodes) found = found || n.id == opts.sweepNode;
+    if (!found) {
+      std::fprintf(stderr, "sweep: --sweep-node: the design has no node '%s'\n",
+                   opts.sweepNode.c_str());
+      return 2;
+    }
+  }
   if (opts.plateUseSample) {
     app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
                      std::string(cryo::plate::kSampleMeshName));
@@ -213,37 +212,55 @@ int runSweepCommand(const Options& opts) {
   std::printf("sweep: %s from %.17g to %.17g %s in %zu points%s%s\n", sweepFieldName(plan.field),
               plan.from, plan.to, unit.c_str(), total, cycle ? " on node " : "",
               cycle ? plan.nodeId.c_str() : "");
-  std::vector<bool> degraded(total, false);
+  // Per point: why the --run-plate gate fails it although its record is ok (ruling 38 (b), (c)).
+  std::vector<std::optional<std::string>> degraded(total);
+  // A sweep never adds or removes channels (channelMdot is above 0 at every point), so the
+  // snapshot says whether every point's result must carry them.
+  const bool channelsExpected = !cycle && controller.sweep()->plateBase().has_value() &&
+                                controller.sweep()->plateBase()->input.channels.has_value();
 
   // ---- the frame loop: one point at a time on the live worker --------------------------------
   const auto reportSettled = [&](const WindowAsyncEffects& effects) {
     for (std::size_t k : effects.sweepPointsSettled) {
       const SweepPoint& p = controller.sweep()->points()[k];
-      const bool ok = p.status == SweepPointStatus::Done && p.record.has_value() && p.record->ok;
-      if (!ok) degraded[k] = true;
+      const SweepPointVerdict v = sweepPointVerdict(p, degraded[k]);
       std::printf("sweep: point %zu of %zu %s=%.17g %s ok=%d%s%s\n", k + 1, total,
-                  sweepFieldName(plan.field), p.value, unit.c_str(), ok ? 1 : 0,
-                  ok ? "" : " error: ",
-                  ok ? ""
-                     : (p.record.has_value() && p.record->error.has_value() ? p.record->error->c_str()
-                                                                            : p.error.c_str()));
+                  sweepFieldName(plan.field), p.value, unit.c_str(), v.ok ? 1 : 0,
+                  v.ok ? "" : " error: ", v.error.c_str());
     }
   };
   reportSettled(begin.effects);  // points that settled without a run (a patched graph that does not compile)
   submitSweepEffects(solver, begin.effects);
+  // [F] ruling 38(a): the poll is bounded as the sibling CLIs bound theirs. A point whose
+  // completion never arrives stops the sweep (its claim is released by the cancel) instead of
+  // hanging until the ctest timeout.
+  SweepPollBound bound;
+  bool timedOut = false;
   while (controller.sweep()->active()) {
     bool any = false;
     WindowAsyncEvents events = takeSweepEvents(solver, any);
     if (!any) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      if (bound.idlePoll()) {
+        const std::string running = controller.sweep()->progressText();
+        std::fprintf(stderr,
+                     "sweep: the worker posted no completion for %s within %d polls %d ms "
+                     "apart; stopping\n",
+                     running.c_str(), kSweepPollLimit, kSweepPollIntervalMs);
+        if (const std::optional<cryo::app::EngineJobToken> token = controller.cancelSweep(app))
+          (void)solver.requestPlateCancel(*token);
+        timedOut = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(kSweepPollIntervalMs));
       continue;
     }
-    // The plain --run-plate gate also fails on a Critical warning; the record keeps no severity,
-    // so read it here, while the result is still in hand.
+    bound.progressed();
+    // The plain --run-plate gate also fails on a Critical warning or on channels missing from
+    // the result; the record keeps neither, so read them here, while the result is in hand.
     if (events.plate.has_value()) {
       if (const std::optional<std::size_t> k =
               controller.sweep()->runningIndex(events.plate->token)) {
-        if (plateDegraded(events.plate->result.get())) degraded[*k] = true;
+        degraded[*k] = sweepPlateDegradedReason(events.plate->result.get(), channelsExpected);
       }
     }
     WindowAsyncEffects effects = controller.advance(app, std::move(events));
@@ -252,8 +269,9 @@ int runSweepCommand(const Options& opts) {
   }
 
   const SweepRunner& sweep = *controller.sweep();
-  const bool stopped = sweep.state() == SweepState::Stopped;
-  if (stopped) std::fprintf(stderr, "sweep: %s\n", sweep.stopReason().c_str());
+  const bool stopped = sweep.state() == SweepState::Stopped || timedOut;
+  if (stopped && !sweep.stopReason().empty())
+    std::fprintf(stderr, "sweep: %s\n", sweep.stopReason().c_str());
 
   // ---- the SI CSV: one row per settled point, through runRecordsCsv and 1C's stamp ----------
   std::vector<cryo::app::RunRecord> records;
@@ -283,10 +301,7 @@ int runSweepCommand(const Options& opts) {
 
   std::size_t failedPoints = 0;
   for (std::size_t k = 0; k < total; ++k) {
-    const SweepPointStatus status = sweep.points()[k].status;
-    if (degraded[k] || (status != SweepPointStatus::Done && status != SweepPointStatus::Failed)) {
-      ++failedPoints;
-    }
+    if (!sweepPointVerdict(sweep.points()[k], degraded[k]).ok) ++failedPoints;
   }
   if (stopped || failedPoints != 0) {
     std::fprintf(stderr, "sweep: FAIL — %zu of %zu points did not solve ok%s\n", failedPoints,

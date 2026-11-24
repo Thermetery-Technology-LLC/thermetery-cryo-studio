@@ -68,6 +68,8 @@ add_executable(cryostudio
   ui/results_view.cpp
   ui/run_history_panel.cpp
   ui/run_history_panel_model.cpp
+  ui/sweep_panel.cpp
+  ui/sweep_panel_model.cpp
   ui/ph_diagram.cpp
   ui/builder/part_icons.cpp
   ui/builder/builder_view_model.cpp
@@ -708,6 +710,17 @@ if(CRYO_BUILD_TESTS)
     LABELS "cpu;app"
     ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+  # E18 [F] ruling 38 (a) to (c): the headless sweep's poll bound, the --run-plate gate's three
+  # conditions and the one verdict its per-point line and summary share (header-only pieces of
+  # sweep_cli.hpp; no worker runs).
+  add_executable(cryostudio_sweep_cli_test tests/sweep_cli_test.cpp)
+  target_include_directories(cryostudio_sweep_cli_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_sweep_cli_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_sweep_cli_test)
+  cryo_fp_strict(cryostudio_sweep_cli_test)
+  add_test(NAME "cryostudio::sweep_cli" COMMAND cryostudio_sweep_cli_test)
+  set_tests_properties("cryostudio::sweep_cli" PROPERTIES LABELS "cpu;app")
+
   add_executable(cryostudio_window_view_transition_test
     tests/window_view_transition_test.cpp
     ui/view_registry.cpp
@@ -797,6 +810,35 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::run_history_panel_model"
            COMMAND cryostudio_run_history_panel_model_test)
   set_tests_properties("cryostudio::run_history_panel_model" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+  # E18 2E.6: the Sweep window's model (form validity and units, applicability through
+  # sweep_runner's refusals, Run's void-check text through beginSweep, status and Cancel wording,
+  # table, plot and the screen-unit CSV with 1C's stamp). The controller is linked for beginSweep.
+  add_executable(cryostudio_sweep_panel_model_test
+    tests/sweep_panel_model_test.cpp
+    ui/sweep_panel_model.cpp
+    ui/run_history_panel_model.cpp
+    ui/transient/tj_chart_model.cpp
+    run_history_session.cpp
+    document_session.cpp
+    run_fingerprint.cpp
+    window_async_controller.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_sweep_panel_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_sweep_panel_model_test PRIVATE cryo_app cryo_plate
+                        cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_sweep_panel_model_test)
+  cryo_fp_strict(cryostudio_sweep_panel_model_test)
+  add_test(NAME "cryostudio::sweep_panel_model" COMMAND cryostudio_sweep_panel_model_test)
+  set_tests_properties("cryostudio::sweep_panel_model" PROPERTIES
     LABELS "cpu;app"
     ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 

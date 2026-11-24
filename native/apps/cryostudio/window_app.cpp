@@ -28,6 +28,7 @@
 #include "run_history_session.hpp"  // E18 2E.3: run history and its .cryoruns sidecar
 #include "run_fingerprint.hpp"      // E18 2E.4: the history rows' current-state hashes
 #include "ui/run_history_panel.hpp"  // E18 2E.4: drawRunHistory in Plate Lab and Results
+#include "ui/sweep_panel.hpp"        // E18 2E.6: the Sweep window (Simulate > Sweep…)
 #include "field_texture.hpp"
 #include "png_write.hpp"  // E17 1C.6: File > Export PNG crop and encode
 #include "solver_thread.hpp"
@@ -189,6 +190,13 @@ struct ShellState {
   cryostudio::RunFingerprintCache runFingerprints;
   cryostudio::ui::RunHistoryPanelState plateHistoryPanel;
   cryostudio::ui::RunHistoryPanelState cycleHistoryPanel;
+  // E18 2E.6: the Sweep window (Simulate > Sweep…). The sweep itself lives in asyncController;
+  // the shell keeps when each point settled (its CSV created_utc) and how many sweeps it began
+  // (the CSV's sweep_id).
+  cryostudio::ui::SweepWindowState sweepWindow;
+  std::vector<std::string> sweepPointUtc;
+  std::vector<std::string> sweepPointBackend;  // plate engine preference when point k settled
+  std::size_t sweepsBegun{0};
   cryostudio::ui::ChromeState chrome;  // transient load-error banner
 
   // N6 Builder view --------------------------------------------------------------------------
@@ -1109,6 +1117,14 @@ void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effe
     }
     st.runHistory.append(std::move(effects.recordedRuns), utcNowText());
   }
+  // E18 2E.6: when each sweep point settled, for the Sweep window's CSV.
+  for (std::size_t k : effects.sweepPointsSettled) {
+    if (k < st.sweepPointUtc.size()) st.sweepPointUtc[k] = utcNowText();
+    if (k < st.sweepPointBackend.size() && st.asyncController.sweep().has_value() &&
+        st.asyncController.sweep()->target() == cryostudio::SweepTarget::Plate) {
+      st.sweepPointBackend[k] = st.plateGpuEngine ? "gpu" : "cpu";
+    }
+  }
   if (effects.plateResultAccepted && st.app.plate.result) {
     cryostudio::ui::plateViewportResultArrived(st.plateViewport, *st.app.plate.result, st.app.plateInputRevision);
     st.plateViewportCache.lastRenderKey.reset();
@@ -1425,6 +1441,61 @@ void exportTransientCsv(ShellState& st) {
   const std::string csv = cryostudio::ui::transientMarchCsv(
       run.timeS, cols, cryostudio::stampLines(exportStamp, cryostudio::kTableTransientMarch));
   saveExportFile(st, cryostudio::ui::ExportMenuItem::TransientMarch, csv);
+}
+
+// ---- E18 2E.6: the Sweep window's actions -------------------------------------------------------
+
+/// Run: the controller's beginSweep (the window adds no second way to run points). A refusal
+/// (the runner's text, among them Run's void-check text for a generated plate) is shown under
+/// the form; a started sweep's first submission goes out through the usual seams.
+void runSweepFromWindow(ShellState& st, const cryostudio::SweepPlan& plan) {
+  cryostudio::WindowSweepBegin begin =
+      st.asyncController.beginSweep(st.app, plan, [&st]() { flushWorkshopWrites(st); });
+  const std::optional<cryostudio::SweepRunner>& sweep = st.asyncController.sweep();
+  // Started: no refusal, or the new sweep stopped at once (its stop reason is the refusal text,
+  // which the status line shows).
+  const bool started = begin.refusal.empty() ||
+                       (sweep.has_value() && sweep->state() == cryostudio::SweepState::Stopped &&
+                        sweep->stopReason() == begin.refusal);
+  st.sweepWindow.runRefusal = started ? std::string() : begin.refusal;
+  if (started && sweep.has_value()) {
+    ++st.sweepsBegun;
+    st.sweepPointUtc.assign(sweep->points().size(), std::string());
+    st.sweepPointBackend.assign(sweep->points().size(), std::string());
+  }
+  applyWindowAsyncEffects(st, std::move(begin.effects));
+}
+
+/// Cancel: release the running point at once (cancelSweep) and ask the worker to drop a plate
+/// point; a cycle point cannot stop, so the worker finishes it and its result is discarded.
+void cancelSweepFromWindow(ShellState& st) {
+  const std::optional<cryo::app::EngineJobToken> token = st.asyncController.cancelSweep(st.app);
+  if (token.has_value()) (void)st.solver.requestPlateCancel(*token);
+}
+
+/// Export CSV: the settled points in screen units (runRecordsCsv through 1C's csv_format), with
+/// 1C's stamp block (identity and exported_utc; runRecordsCsv writes table run_records, the
+/// per-row lines and mesh) and each row's status against the document now.
+void exportSweepCsvFromWindow(ShellState& st) {
+  const std::optional<cryostudio::SweepRunner>& sweep = st.asyncController.sweep();
+  if (!sweep.has_value() || sweep->active() || !cryostudio::ui::sweepCsvAvailable(*sweep)) return;
+  cryostudio::ExportStamp stamp = cryostudio::buildIdentityStamp();
+  stamp.exportedUtc = utcNowText();
+  cryostudio::ui::SweepCsvContext context;
+  context.sweepId = "sweep-" + std::to_string(st.sweepsBegun);
+  context.pointUtc = st.sweepPointUtc;
+  context.pointBackend = st.sweepPointBackend;
+  context.stampLines = cryostudio::stampLines(stamp, cryo::app::kRunRecordsTableId);
+  context.statusOf = [&st](const cryo::app::RunRecord& record) {
+    return cryostudio::currentRunStatus(record, st.app, st.runFingerprints);
+  };
+  const std::string csv = cryostudio::ui::sweepCsv(*sweep, context);
+  std::optional<std::string> path = cryostudio::saveFileDialog(
+      st.hwnd, cryostudio::ui::sweepCsvFileName(sweep->plan().field, localDateText()),
+      {cryostudio::FileFilter{"CSV (comma-separated)", "*.csv"}, {"All files (*.*)", "*.*"}},
+      "csv");
+  if (!path.has_value()) return;  // user cancelled
+  writeExportBytes(st, *path, csv, "Sweep CSV export");
 }
 
 /// A click on a File > Export item.
@@ -2523,6 +2594,8 @@ void buildUi(ShellState& st) {
     // "Transient march (E9α)" sat beside the UI-scale toggle under an internal epic tag).
     if (ImGui::BeginMenu("Simulate")) {
       ImGui::MenuItem("Transient load\xE2\x80\xA6", nullptr, &st.transient.open);
+      // E18 2E.6: the last of the fixed menu edits (1A.2, 1B.5, 1C.5, 1C.6, 1D.2, then 2E.6).
+      ImGui::MenuItem("Sweep\xE2\x80\xA6", nullptr, &st.sweepWindow.open);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
@@ -2636,6 +2709,16 @@ void buildUi(ShellState& st) {
                                         makeTransientViewportDeps(st), st.app.plate.material.k);
   }
   st.transientRun.windowWasOpen = transientFrame.windowWasOpenAfterFrame;
+
+  // E18 2E.6: the Sweep window (Simulate > Sweep…), view-independent like About / Credits.
+  if (st.sweepWindow.open) {
+    cryostudio::ui::SweepWindowActions sweepActions;
+    sweepActions.run = [&st](const cryostudio::SweepPlan& plan) { runSweepFromWindow(st, plan); };
+    sweepActions.cancel = [&st]() { cancelSweepFromWindow(st); };
+    sweepActions.exportCsv = [&st]() { exportSweepCsvFromWindow(st); };
+    cryostudio::ui::drawSweepWindow(st.app, st.asyncController.sweep(), st.sweepWindow,
+                                    sweepActions);
+  }
 
   // About / Credits — the embedded third-party manifest (opened from Help > About). License
   // information for bundled components. View-independent

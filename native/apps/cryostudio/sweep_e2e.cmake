@@ -394,6 +394,9 @@ if(MODE STREQUAL "plate")
   require_refused("--sweep-node on a plate field" 2 "--sweep-node" "${csv}"
                   ${SRC} ${PLAN} --sweep-node demo1-cond --dump-sweep-csv "${csv}")
   require_refused("no --dump-sweep-csv" 2 "--dump-sweep-csv" "${csv}" ${SRC} ${PLAN})
+  # [F] ruling 38(e): a flag the sweep would ignore is refused by name.
+  require_refused("--mesh beside --sweep" 2 "--sweep does not use --mesh" "${csv}"
+                  ${SRC} ${PLAN} --mesh "${FIXTURE}" --dump-sweep-csv "${csv}")
 
   require_no_sidecar()
   message(STATUS "sweep_e2e: plate sweep PASSED (5 rows, byte-identical at 1 and 4 threads, every row equal to its hand-edited run)")
@@ -441,7 +444,7 @@ elseif(MODE STREQUAL "cycle")
             "loop0_massFlow_kg_per_s=loops|0|massFlow")
 
   set(expected 288.15 293.15 298.15 303.15 308.15)
-  set(prevCap "")
+  set(prevPc "")
   set(prevCop "")
   set(baseRow -1)
   foreach(k RANGE 4)
@@ -450,7 +453,7 @@ elseif(MODE STREQUAL "cycle")
     csv_cell(C ${k} sweep_field field)
     csv_cell(C ${k} backend backend)
     csv_cell(C ${k} sweep_value_K value)
-    csv_cell(C ${k} netCapacity_W cap)
+    csv_cell(C ${k} loop0_Pc_Pa pc)
     csv_cell(C ${k} systemCOP cop)
     if(NOT kind STREQUAL "cycle" OR NOT ok STREQUAL "true" OR NOT field STREQUAL "condenserInletT" OR
        NOT backend STREQUAL "")
@@ -461,20 +464,20 @@ elseif(MODE STREQUAL "cycle")
     # row's own text in any case.
     list(GET expected ${k} want)
     require_same_number("row ${k} sweep_value_K" "${value}" "${want}")
-    # Spec 2E test 9: netCapacity_W differs between every pair of neighbouring rows. On demo1
-    # the cold-plate load pins it to 1000 W, so the difference is solver-level; systemCOP is the
-    # physical response and falls strictly as the condenser inlet warms.
-    if(NOT prevCap STREQUAL "")
-      num_norm("${cap}" a)
-      num_norm("${prevCap}" b)
-      if(a STREQUAL b)
-        message(FATAL_ERROR "sweep_e2e: netCapacity_W does not differ between rows ${k} and the one before (${cap})")
+    # Spec 2E test 9 asks that neighbouring rows differ. [F] ruling 38(f): not on netCapacity_W,
+    # which demo1's cold-plate load pins to 1000 W (its row-to-row difference, about 1.3e-9 W,
+    # is solver noise), but on a column the swept input moves: the condensing pressure rises
+    # strictly as the condenser inlet warms. systemCOP, the physical response, falls strictly.
+    # Both cells are compared as numbers (CMake's GREATER / LESS read them as reals).
+    if(NOT prevPc STREQUAL "")
+      if(NOT pc GREATER prevPc)
+        message(FATAL_ERROR "sweep_e2e: loop0_Pc_Pa does not rise at row ${k} (${prevPc} then ${pc})")
       endif()
       if(NOT cop LESS prevCop)
         message(FATAL_ERROR "sweep_e2e: systemCOP does not fall at row ${k} (${prevCop} then ${cop})")
       endif()
     endif()
-    set(prevCap "${cap}")
+    set(prevPc "${pc}")
     set(prevCop "${cop}")
 
     # The same design with the condenser's inlet T edited by hand, solved by a plain --run-cycle.
@@ -540,6 +543,9 @@ elseif(MODE STREQUAL "cycle")
   set(csv "${OUT_ROOT}/refused.csv")
   require_refused("coldPlateQ on a condenser" 1 "sweep: refused: " "${csv}"
                   ${SRC} --sweep coldPlateQ,500,1500,3 --sweep-node "${NODE}" --dump-sweep-csv "${csv}")
+  # [F] ruling 38(d): a node id the design does not hold is an option error that names the option.
+  require_refused("a --sweep-node the design does not hold" 2 "--sweep-node: the design has no node 'no-such-node'" "${csv}"
+                  ${SRC} --sweep condenserInletT,288.15,308.15,5 --sweep-node no-such-node --dump-sweep-csv "${csv}")
   require_refused("a cycle field without --sweep-node" 2 "--sweep-node" "${csv}"
                   ${SRC} --sweep condenserInletT,288.15,308.15,5 --dump-sweep-csv "${csv}")
   require_refused("--run-cycle beside --sweep" 2 "--run-cycle" "${csv}"
