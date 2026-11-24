@@ -256,8 +256,13 @@ void rowsAndBaseline() {
         "baseline: no ΔP when the baseline has no dP (2E.1's same-key rule)");
   check(rb && cell(rb->all, "totalPower") && cell(rb->all, "totalPower")->sign == RunDeltaSign::Zero,
         "baseline: the tooltip list carries every shared metric's delta");
-  check(contains(v.baselineNote, "Run") || contains(v.baselineNote, "a"),
-        "baseline: the note names the pinned run");
+  check(v.baselineNote == "\xCE\x94 is against the pinned run Run 1.",
+        "baseline: the note names the pinned run as its row does (\"Run 1\", not its id)");
+  h.baselineId = "b";
+  check(runHistoryView(h, RunKind::Plate, allCurrent(), "", {}).baselineNote ==
+            "\xCE\x94 is against the pinned run 250 W.",
+        "baseline: a labelled pinned run is named by its label");
+  h.baselineId = "a";
 
   // The cycle view against a plate baseline: no deltas, the note says so.
   RunHistoryView cv = runHistoryView(h, RunKind::Cycle, allCurrent(), "", {});
@@ -324,6 +329,26 @@ void sweepGroups() {
             v.rows[2].labelIsPlaceholder,
         "sweep: a point is labelled by its swept value");
   check(!v.rows[3].ok && !v.rows[3].actions.pin, "sweep: a failed point cannot be pinned");
+
+  // A pinned sweep point is named by its swept value and its group's number, as the table
+  // shows it, never by its internal id.
+  h.baselineId = "s2";
+  v = runHistoryView(h, RunKind::Plate, allCurrent(), "", {});
+  check(v.baselineNote == "\xCE\x94 is against the pinned run " +
+                              runSweepValueText("heatLoad", 300.0) + " of sweep 2.",
+        "sweep: a pinned point's note names its value and group, not its id");
+}
+
+void renamePrefill() {
+  check(runLabelEditPrefill("250 W", 512) == "250 W", "prefill: a short label is unchanged");
+  check(runLabelEditPrefill("abcdef", 4) == "abc", "prefill: a long ASCII label keeps capacity-1 bytes");
+  // "a" + "°" (C2 B0) + "b": capacity 3 leaves room for two bytes, which would split the °.
+  check(runLabelEditPrefill("a\xC2\xB0" "b", 3) == "a", "prefill: never cut inside a UTF-8 sequence");
+  check(runLabelEditPrefill("a\xC2\xB0" "b", 4) == "a\xC2\xB0", "prefill: a whole character is kept");
+  // "Δ" (CE 94) three times: capacity 6 allows 5 bytes, so two whole characters.
+  check(runLabelEditPrefill("\xCE\x94\xCE\x94\xCE\x94", 6) == "\xCE\x94\xCE\x94",
+        "prefill: a run of two-byte characters is cut on a boundary");
+  check(runLabelEditPrefill("abc", 0).empty(), "prefill: no capacity, no text");
 }
 
 // ---- the stale cause follows the fingerprint rule ([F] ruling 38) --------------------------
@@ -372,6 +397,79 @@ void staleCauseOnFixture() {
         "fixture: after undo the row reads current again");
   check(rowById(v, "old")->chip.text == "stale: engine updated",
         "fixture: undo cannot make an engine-updated row current");
+}
+
+// ---- the viewport's retained-result note (spec 2E: the stale cause, not revision numbers) --
+
+void retainedResultNoteOnFixture() {
+  auto app = loadFixture("plate-e0-sample-200w.design.json");
+  cryostudio::RunFingerprintCache cache;
+  const std::optional<std::string> solved = cache.plate(*app);
+  check(solved.has_value(), "viewport: the fixture has a plate fingerprint");
+  const std::vector<std::string> known = cryostudio::knownEngineVersions();
+  const std::string stamp = known.empty() ? std::string() : known.front();
+
+  // The facts the shell builds: the result's ledger fingerprint (the inputs it was solved
+  // with), the current plate fingerprint through the cache, and the engine stamp.
+  const auto factsNow = [&](std::optional<std::string> resultFp, const std::string& engine) {
+    RetainedResultFacts f;
+    f.resultFingerprint = std::move(resultFp);
+    f.currentFingerprint = cache.plate(*app);
+    f.engineStamp = engine;
+    return f;
+  };
+
+  RetainedResultFacts f = factsNow(solved, stamp);
+  check(retainedResultStatus(f) == RunStatus::Current && retainedResultNote(f).empty(),
+        "viewport: a result of the current inputs prints no note");
+  check(retainedResultStatusText(f) == "current", "viewport: the comparison status reads current");
+
+  app->beginDocumentEdit();
+  std::vector<cryo::HeatSourceRect> rects = app->plate.load.sources;
+  for (cryo::HeatSourceRect& r : rects) r.power *= 1.25;
+  cryo::app::applyLoadSources(*app, rects);
+  check(app->commitDocumentEdit(), "viewport: the load edit is one undo step");
+  f = factsNow(solved, stamp);
+  check(retainedResultStatus(f) == RunStatus::InputsChanged &&
+            retainedResultNote(f) ==
+                "Retained thermal result: stale: inputs changed. Run again to update.",
+        "viewport: after an edit the note says the inputs changed");
+  check(retainedResultNote(f).find("revision") == std::string::npos,
+        "viewport: the note prints no revision number");
+  check(retainedResultStatusText(f) == "stale: inputs changed",
+        "viewport: the comparison status reads stale: inputs changed");
+
+  app->undoEdit();
+  f = factsNow(solved, stamp);
+  check(retainedResultStatus(f) == RunStatus::Current && retainedResultNote(f).empty(),
+        "viewport: undo back to the solved inputs clears the note (the history row agrees)");
+  RunRecord row = plateRecord("r", 333.15, 0.25);
+  row.inputFp = solved.value_or("");
+  row.engineStamp = stamp;
+  check(cryostudio::currentRunStatus(row, *app, cache) == *retainedResultStatus(f),
+        "viewport: the note and the history row read the same status");
+
+  f = factsNow(solved, "e0-0.0.0-not-in-this-build");
+  check(retainedResultNote(f) ==
+            "Retained thermal result: stale: engine updated. Run again to update.",
+        "viewport: an unknown engine reads stale: engine updated");
+  f = factsNow(std::nullopt, "e0-0.0.0-not-in-this-build");
+  check(retainedResultStatus(f) == RunStatus::EngineUpdated,
+        "viewport: engine updated wins over a missing fingerprint");
+
+  f = factsNow(std::nullopt, stamp);
+  check(!retainedResultStatus(f).has_value() &&
+            retainedResultNote(f) == "Retained thermal result; input fingerprint unavailable." &&
+            retainedResultStatusText(f) == "input fingerprint unavailable",
+        "viewport: no ledger fingerprint reads 'input fingerprint unavailable'");
+  f = factsNow(std::string(), stamp);
+  check(!retainedResultStatus(f).has_value(), "viewport: an empty fingerprint is unavailable");
+
+  RetainedResultFacts noCurrent;
+  noCurrent.resultFingerprint = solved;
+  noCurrent.engineStamp = stamp;
+  check(retainedResultStatus(noCurrent) == RunStatus::InputsChanged,
+        "viewport: no current fingerprint reads stale: inputs changed, as a history row does");
 }
 
 // ---- actions: sidecar writes, never design edits ------------------------------------------
@@ -476,6 +574,8 @@ int main() {
   rowsAndBaseline();
   sweepGroups();
   staleCauseOnFixture();
+  retainedResultNoteOnFixture();
+  renamePrefill();
   actions();
   if (failures != 0) {
     std::fprintf(stderr, "%d of %d checks failed\n", failures, checks);

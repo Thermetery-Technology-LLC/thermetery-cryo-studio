@@ -18,6 +18,7 @@
 #include "ui/platelab/plate_viewport_model.hpp"
 #include "ui/platelab/cad_plan.hpp"
 #include "ui/platelab/port_placement_model.hpp"
+#include "ui/run_history_panel_model.hpp"  // RetainedResultFacts (E18 2E.4)
 #include "surface_scene.hpp"
 
 namespace cryo {
@@ -66,6 +67,12 @@ struct PlateViewportDeps {
   std::function<void(std::size_t,std::size_t)> removeRegion;
   std::function<void(std::size_t)> removeBody;
   std::function<void(std::size_t,cryo::SourceBodySpec)> updateBody;
+  /// E18 2E.4 (spec 2E "Recording and UI"): the validity facts of a retained plate result (its
+  /// ledger fingerprint, the current plate fingerprint, its engine stamp), from which the
+  /// viewport prints the stale cause (retainedResultNote) instead of revision numbers. Unset (the
+  /// transient window): no note and no comparison status.
+  std::function<RetainedResultFacts(const std::shared_ptr<const cryo::PlateSimResult>&)>
+      retainedResultFacts;
   bool adaptiveAuthoring{false};
   double voxelSize{0.001};
   std::optional<std::int64_t> maxTotalCells;

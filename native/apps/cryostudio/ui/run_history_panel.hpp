@@ -39,7 +39,9 @@ namespace cryostudio::ui {
 struct RunHistoryPanelState {
   std::set<std::string> expandedSweeps;
   std::optional<std::string> renamingId;
-  char renameBuffer[128]{};
+  /// Pre-filled through runLabelEditPrefill, so a label longer than the buffer is cut on a
+  /// UTF-8 boundary.
+  char renameBuffer[512]{};
   bool focusRename{false};
   std::optional<std::string> confirmDeleteId;  ///< A record id or a sweepId.
 };

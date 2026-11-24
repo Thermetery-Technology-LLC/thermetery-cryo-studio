@@ -6,6 +6,8 @@
 #include <map>
 #include <utility>
 
+#include "../export_stamp.hpp"      // fingerprintInputsCurrent
+#include "../run_fingerprint.hpp"   // engineUpdated
 #include "../run_history_session.hpp"
 #include "../sweep_runner.hpp"
 #include "cryo/app/units.hpp"
@@ -173,11 +175,10 @@ RunHistoryView runHistoryView(const cryo::app::RunHistory& history, RunKind kind
 
   const char* kindWord = kind == RunKind::Cycle ? "cycle" : "plate";
   const char* otherWord = kind == RunKind::Cycle ? "plate" : "cycle";
+  // The pinned run's note names it as its row does (set below, once the rows are numbered).
+  std::string baselineLabel;
   if (sameKindBaseline != nullptr) {
-    view.baselineNote = std::string("\xCE\x94 is against the pinned run ") +
-                        (sameKindBaseline->label.empty() ? sameKindBaseline->id
-                                                         : sameKindBaseline->label) +
-                        ".";
+    baselineLabel = sameKindBaseline->label;
   } else if (baseline != nullptr) {
     view.baselineNote = std::string("The pinned baseline is a ") + otherWord + " run; pin a " +
                         kindWord + " row to show \xCE\x94 here.";
@@ -205,6 +206,7 @@ RunHistoryView runHistoryView(const cryo::app::RunHistory& history, RunKind kind
         row.label = "Run " + row.index;
         row.labelIsPlaceholder = true;
       }
+      if (sameKindBaseline == &r) baselineLabel = row.label;
       view.rows.push_back(std::move(row));
       continue;
     }
@@ -232,6 +234,12 @@ RunHistoryView runHistoryView(const cryo::app::RunHistory& history, RunKind kind
       }
     }
     const std::string field = r.sweepField.value_or("sweep");
+    for (const RunRecord* m : members) {
+      if (m != sameKindBaseline || !m->label.empty()) continue;
+      baselineLabel = (m->sweepValue.has_value() ? runSweepValueText(field, *m->sweepValue)
+                                                 : std::string("point")) +
+                      " of sweep " + group.index;
+    }
     group.label = "Sweep " + field;
     if (lo.has_value() && hi.has_value())
       group.label += " " + runSweepValueText(field, *lo) + " \xE2\x80\x93 " +
@@ -258,12 +266,48 @@ RunHistoryView runHistoryView(const cryo::app::RunHistory& history, RunKind kind
     }
   }
 
+  if (sameKindBaseline != nullptr)
+    view.baselineNote = "\xCE\x94 is against the pinned run " +
+                        (baselineLabel.empty() ? sameKindBaseline->id : baselineLabel) + ".";
+
   view.title = "Run history (" + std::to_string(count) + ")";
   if (count == 0)
     view.emptyText = std::string("No ") + kindWord +
                      " runs recorded yet. Each run adds a row; rows are kept beside the saved "
                      "design in <design>.cryoruns.";
   return view;
+}
+
+std::string runLabelEditPrefill(const std::string& label, std::size_t capacity) {
+  if (capacity == 0) return {};
+  if (label.size() < capacity) return label;
+  std::size_t end = capacity - 1;
+  // Back off continuation bytes (10xxxxxx) so the cut falls before a lead byte.
+  while (end > 0 && (static_cast<unsigned char>(label[end]) & 0xC0u) == 0x80u) --end;
+  return label.substr(0, end);
+}
+
+std::optional<RunStatus> retainedResultStatus(const RetainedResultFacts& facts) {
+  if (engineUpdated(facts.engineStamp)) return RunStatus::EngineUpdated;
+  if (!facts.resultFingerprint.has_value() || facts.resultFingerprint->empty())
+    return std::nullopt;
+  return fingerprintInputsCurrent(facts.resultFingerprint, facts.currentFingerprint)
+             ? RunStatus::Current
+             : RunStatus::InputsChanged;
+}
+
+std::string retainedResultNote(const RetainedResultFacts& facts) {
+  const std::optional<RunStatus> status = retainedResultStatus(facts);
+  if (!status.has_value()) return "Retained thermal result; input fingerprint unavailable.";
+  if (*status == RunStatus::Current) return {};
+  return std::string("Retained thermal result: ") + cryo::app::runStatusText(*status) +
+         ". Run again to update.";
+}
+
+std::string retainedResultStatusText(const RetainedResultFacts& facts) {
+  const std::optional<RunStatus> status = retainedResultStatus(facts);
+  return status.has_value() ? std::string(cryo::app::runStatusText(*status))
+                            : std::string("input fingerprint unavailable");
 }
 
 namespace {

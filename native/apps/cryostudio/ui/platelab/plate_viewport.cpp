@@ -288,12 +288,19 @@ const char* comparisonValidity(cryo::app::PlateFieldValidity validity) {
   }
   return "unavailable";
 }
-void drawComparisonRunLabel(const char* label,const std::optional<PlateCompletedFieldCapture>& capture) {
+void drawComparisonRunLabel(const char* label,const std::optional<PlateCompletedFieldCapture>& capture,
+                            const PlateViewportDeps& deps) {
   ImGui::TextUnformatted(label);
   if(!capture){ImGui::TextDisabled("No completed run kept.");return;}
   const auto& id=capture->identity;
-  ImGui::Text("%s; input revision %s",id.method==cryo::app::PlateFieldMethod::Adaptive?"Adaptive":"Uniform",
-      capture->inputRevision?std::to_string(*capture->inputRevision).c_str():"unknown");
+  // E18 2E.4 (spec 2E): the kept field's status by the history rows' fingerprint rule, not its
+  // per-process input revision. A loop station or a transient frame has no current-state hash
+  // (run_fingerprint.hpp), so it prints the method only.
+  const bool hashed=deps.retainedResultFacts && !id.station && capture->result &&
+      !(capture->result->adaptive && capture->result->adaptive->transientFrame);
+  const std::string status=hashed?retainedResultStatusText(deps.retainedResultFacts(capture->result)):std::string();
+  if(status.empty())ImGui::TextUnformatted(id.method==cryo::app::PlateFieldMethod::Adaptive?"Adaptive":"Uniform");
+  else ImGui::Text("%s; %s",id.method==cryo::app::PlateFieldMethod::Adaptive?"Adaptive":"Uniform",status.c_str());
   if(id.station)ImGui::Text("Station: %s",id.station->c_str());
   if(id.frame)ImGui::Text("Frame: %llu",static_cast<unsigned long long>(*id.frame));
   const auto& result=*capture->result;
@@ -315,7 +322,8 @@ void drawComparisonRunLabel(const char* label,const std::optional<PlateCompleted
   }
 }
 void drawPlateRunComparison(const std::shared_ptr<const cryo::PlateSimResult>& displayed,
-    const PlateViewportGeometry& geometry,PlateViewportState& viewport,PlateViewportCache& cache) {
+    const PlateViewportGeometry& geometry,PlateViewportState& viewport,PlateViewportCache& cache,
+    const PlateViewportDeps& deps) {
   if(!ImGui::CollapsingHeader("Compare completed runs"))return;
   auto& state=viewport.comparison;
   bool available=false;
@@ -372,7 +380,7 @@ void drawPlateRunComparison(const std::shared_ptr<const cryo::PlateSimResult>& d
   if(!validScale)ImGui::TextWrapped("Shared color limits must be finite and ordered.");
   if(ImGui::BeginTable("physical-comparison",2,ImGuiTableFlags_SizingStretchSame)) {
     const auto panel=[&](const char* label,const auto& capture,const auto& sample,const auto& section) {
-      ImGui::TableNextColumn();drawComparisonRunLabel(label,capture);
+      ImGui::TableNextColumn();drawComparisonRunLabel(label,capture,deps);
       if(sample.temperature)ImGui::Text("Probe: %s",cryo::app::fmtT(*sample.temperature,5).c_str());
       else ImGui::Text("Probe: %s",comparisonValidity(sample.validity));
       if(!section || section->raster.status!=cryo::app::PlateRasterStatus::Complete)return;
@@ -754,7 +762,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
                        PlateViewportCache& cache, const PlateViewportDeps& deps, double materialK) {
   drawPreparedMeshGeometry(authoredGeometry.station && !state.adaptiveAuthoring?
       plateViewportThermalGeometry(authoredGeometry):authoredGeometry,state,cache);
-  drawPlateRunComparison(retainedResult,authoredGeometry,state,cache);
+  drawPlateRunComparison(retainedResult,authoredGeometry,state,cache,deps);
   const bool stationView=retainedResult && retainedResult->ok && authoredGeometry.station.has_value();
   if(stationView) {
     ImGui::Text("Station result: %s",authoredGeometry.station->c_str());
@@ -767,11 +775,13 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& retain
     if (ImGui::RadioButton("Thermal results", !state.adaptiveAuthoring)) state.adaptiveAuthoring = false;
     ImGui::SameLine();
     if (ImGui::RadioButton("CAD authoring", state.adaptiveAuthoring)) state.adaptiveAuthoring = true;
-    if (!state.publishedResultRevision) ImGui::TextDisabled("Retained thermal result; input revision unavailable.");
-    else if (*state.publishedResultRevision != authoredGeometry.inputRevision)
-      ImGui::TextWrapped("Retained thermal result from revision %llu; current design revision %llu. Run again to update.",
-          static_cast<unsigned long long>(*state.publishedResultRevision),
-          static_cast<unsigned long long>(authoredGeometry.inputRevision));
+    // E18 2E.4 (spec 2E): the stale cause by the history rows' rule (retainedResultNote over
+    // the ledger fingerprint, the current plate fingerprint and the engine stamp), not revision
+    // numbers: an undo back to the solved inputs clears it, as it makes the history row current.
+    if (deps.retainedResultFacts) {
+      const std::string note = retainedResultNote(deps.retainedResultFacts(retainedResult));
+      if (!note.empty()) ImGui::TextWrapped("%s", note.c_str());
+    }
     if (state.adaptiveAuthoring)
       ImGui::TextDisabled("Editing authored CAD assignments. The completed thermal result remains retained.");
   }

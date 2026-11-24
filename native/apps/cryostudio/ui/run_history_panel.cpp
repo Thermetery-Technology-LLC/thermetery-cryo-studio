@@ -252,7 +252,8 @@ void drawRunHistory(const cryo::app::AppState& app, cryo::app::RunKind kind,
           if (ImGui::SmallButton("Rename")) {
             state.renamingId = row.id;
             state.focusRename = true;
-            const std::string current = row.labelIsPlaceholder ? std::string() : row.label;
+            const std::string current = runLabelEditPrefill(
+                row.labelIsPlaceholder ? std::string() : row.label, sizeof(state.renameBuffer));
             std::snprintf(state.renameBuffer, sizeof(state.renameBuffer), "%s", current.c_str());
           }
           ImGui::SameLine();

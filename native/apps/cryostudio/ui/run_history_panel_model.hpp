@@ -129,6 +129,40 @@ struct RunHistoryAction {
   std::vector<std::string> members;  ///< RemoveGroup only: the group's record ids.
 };
 
+/// A label pre-filled into the fixed rename buffer of `capacity` bytes (its terminating NUL
+/// included): the longest prefix of `label` shorter than `capacity` that ends on a UTF-8
+/// character boundary, so a long label is never cut inside a multi-byte sequence.
+std::string runLabelEditPrefill(const std::string& label, std::size_t capacity);
+
+// ---- the Plate Lab viewport's retained-result note (spec 2E: the stale cause instead of
+// revision numbers) -------------------------------------------------------------------------
+
+/// The facts the viewport has about the retained plate result it draws: its admission
+/// fingerprint from the run ledger (WindowAsyncController::publishedFingerprint of the result's
+/// owner; nullopt when the ledger has none), the current-state plate fingerprint
+/// (RunFingerprintCache::plate) and 1C's engineStamp(result).
+struct RetainedResultFacts {
+  std::optional<std::string> resultFingerprint;
+  std::optional<std::string> currentFingerprint;
+  std::string engineStamp;
+};
+
+/// The retained result's status by the history rows' rule: "stale: engine updated" when 2E.2's
+/// engineUpdated(engineStamp) fires; else nullopt when the ledger holds no fingerprint for it;
+/// else Current exactly when fingerprintInputsCurrent(result, current) (E18 [F] ruling 38), and
+/// "stale: inputs changed" otherwise. An undo back to the solved inputs reads Current again.
+std::optional<cryo::app::RunStatus> retainedResultStatus(const RetainedResultFacts& facts);
+
+/// The viewport's note under the Thermal results / CAD authoring switch: "" when current;
+/// "Retained thermal result: stale: inputs changed. Run again to update.", the same with
+/// "stale: engine updated", or "Retained thermal result; input fingerprint unavailable." No
+/// revision number appears.
+std::string retainedResultNote(const RetainedResultFacts& facts);
+
+/// The short status a comparison column prints for a kept field: runStatusText of
+/// retainedResultStatus, or "input fingerprint unavailable".
+std::string retainedResultStatusText(const RetainedResultFacts& facts);
+
 /// Apply one action to the session (each persists to the sidecar when the design has a path).
 /// A renamed label is trimmed of surrounding blanks. Returns false when nothing changed (no
 /// such record).

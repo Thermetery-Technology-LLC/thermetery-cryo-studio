@@ -874,6 +874,16 @@ ImGuiID drawViewDockspace(cryo::app::AppView view) {
 cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
   cryostudio::ui::PlateViewportDeps deps;
   deps.surfaceUnavailableReason = st.plateSurfaceError;
+  // E18 2E.4: the retained result's stale cause follows the history rows' fingerprint rule.
+  deps.retainedResultFacts = [&st](const std::shared_ptr<const cryo::PlateSimResult>& result) {
+    cryostudio::ui::RetainedResultFacts facts;
+    if (!result) return facts;
+    facts.resultFingerprint =
+        st.asyncController.publishedFingerprint(std::shared_ptr<const void>(result));
+    facts.currentFingerprint = st.runFingerprints.plate(st.app);
+    facts.engineStamp = cryostudio::engineStamp(*result);
+    return facts;
+  };
   if (st.plateSurfaceRenderer) {
     deps.renderSurface = [&st](std::shared_ptr<const cryostudio::SurfaceScene> scene,
         const cryostudio::OrbitCamera& camera, int width, int height) {
