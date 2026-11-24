@@ -3437,8 +3437,14 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     if (generatorParse->spec.has_value()) generated = cryo::plate::generateColdPlate(*generatorParse->spec);
   }
   // A generator design without embedded geometry takes its plate from its parameters (or has no
-  // plate when they cannot be generated); the session's previous mesh is never kept for it.
-  const bool plateFromGenerator = generatorParse.has_value() && !embedded;
+  // plate when they cannot be generated); the session's previous mesh is never kept for it. The
+  // one exception is a design whose meshName is the procedural sample's sentinel: lowerDesign
+  // takes the sample branch before the generator branch (spec 2A places it there), so the app
+  // follows the same precedence and the sample is the plate both solve (only a hand-edited file
+  // can carry both; the block is still adopted and written back, with a notice).
+  const bool sampleSentinel = !embedded && df->plate().meshName.has_value() &&
+                              *df->plate().meshName == cryo::plate::kSampleMeshName;
+  const bool plateFromGenerator = generatorParse.has_value() && !embedded && !sampleSentinel;
 
   // Ambient (v2.1+): finite plausible values or keep the current setting.
   double newT = ambient.T;
@@ -3558,6 +3564,12 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
         plate.generatorNotice = "The embedded plate differs from its cold plate parameters. The "
                                 "embedded plate is used; Regenerate rebuilds it from the parameters.";
       }
+    } else if (sampleSentinel) {
+      // The sample sentinel wins, as in lowerDesign: the mesh follows the ordinary meshName hint
+      // (the shell stages the sample), and the parameters are kept for Regenerate.
+      plate.generatorNotice = "The design names the procedural sample plate and embeds no plate "
+                              "geometry, so the sample plate is used, not its cold plate "
+                              "parameters; Regenerate rebuilds the plate from the parameters.";
     } else {
       // No embedded geometry: regenerate, as lowerDesign does. A generated plate is direct
       // geometry, so a saved component tag has nothing to bind to (the embedded direct rule).

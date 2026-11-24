@@ -310,11 +310,15 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
     // generated, refuse with a named error rather than solving some other plate.
     const ColdPlateSpecParse parsed = parseColdPlateSpec(plateDocument["generator"]);
     if (!parsed.spec.has_value()) {
+      // The version is named from its JSON text, not converted: an unsigned value above
+      // LLONG_MAX would wrap through get<long long>() and name a negative version. (The parser's
+      // own error is not reused: it ends "the embedded mesh is used", which is false here.)
       const auto& block = plateDocument["generator"];
       const bool otherVersion = block.is_object() && block.contains("version") &&
-          block["version"].is_number_integer() && block["version"].get<long long>() != kColdPlateSpecVersion;
+          block["version"].is_number_integer() &&
+          block["version"].dump() != std::to_string(kColdPlateSpecVersion);
       out.error = otherVersion
-          ? "Design plate.generator is version " + std::to_string(block["version"].get<long long>()) +
+          ? "Design plate.generator is version " + block["version"].dump() +
                 ", which this build cannot read (it reads version " +
                 std::to_string(kColdPlateSpecVersion) +
                 "), and the design embeds no plate geometry to solve instead."

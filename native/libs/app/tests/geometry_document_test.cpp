@@ -8,6 +8,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/plate/cold_plate_generator.hpp"
 #include "cryo/plate/design_lower.hpp"
+#include "cryo/plate/sample.hpp"
 #include "design_file.hpp"
 #include "golden.hpp"
 
@@ -197,10 +198,75 @@ void generatorParallelFirstPass() {
   check(again.loadDesign(once).ok && again.serializeDesign() == once, "parallel firstPass: byte stable through reopen");
 }
 
+void generatorReplacedBlock() {
+  // Unknown keys survive an edit to the same block, never into a block that replaced it: a
+  // document block that cannot be read as version 1, or a serpentine one, replaced by a fresh
+  // Parallel block saves exactly writeColdPlateSpec(par).
+  const auto par = cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Parallel);
+  const ojson parBlock = ojson(cryo::plate::writeColdPlateSpec(par));
+  const auto replaced = [&](const std::string& text) {
+    AppState state;
+    check(state.loadDesign(text).ok && state.plate.generator, "replaced block: the design opens with its block");
+    seedGenerated(state, par);
+    return ojson::parse(state.serializeDesign())["plate"]["generator"];
+  };
+  AppState serp;
+  seedGenerated(serp, cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Serpentine));
+  ojson serpDocument = ojson::parse(serp.serializeDesign());
+  serpDocument["plate"]["generator"]["firstPass"] = "yMax";
+  check(replaced(serpDocument.dump()).dump() == parBlock.dump(),
+        "replaced block: a serpentine replaced by Parallel drops its firstPass");
+  ojson future = serpDocument;
+  future["plate"]["generator"]["version"] = 99;
+  future["plate"]["generator"]["futureKey"] = "v99-only";
+  check(replaced(future.dump()).dump() == parBlock.dump(),
+        "replaced block: a version-99 block replaced by Parallel carries none of its keys");
+  ojson notObject = serpDocument;
+  notObject["plate"]["generator"] = nullptr;
+  check(replaced(notObject.dump()).dump() == parBlock.dump(),
+        "replaced block: a null block replaced by Parallel is written whole");
+
+  // A Parallel-to-Parallel edit still keeps a hand-authored firstPass and an unknown key.
+  AppState parState;
+  seedGenerated(parState, par);
+  ojson parDocument = ojson::parse(parState.serializeDesign());
+  parDocument["plate"]["generator"]["firstPass"] = "yMax";
+  parDocument["plate"]["generator"]["futureKey"] = "kept";
+  AppState edited;
+  check(edited.loadDesign(parDocument.dump()).ok, "replaced block: the Parallel design opens");
+  edited.plate.generator->spec->channelWidth = par.channelWidth * 0.9;
+  const ojson editedBlock = ojson::parse(edited.serializeDesign())["plate"]["generator"];
+  check(editedBlock["firstPass"] == "yMax" && editedBlock["futureKey"] == "kept" &&
+        editedBlock["channelWidth"] == par.channelWidth * 0.9,
+        "replaced block: a Parallel edit keeps its firstPass and unknown key");
+}
+
+void generatorSampleSentinel() {
+  // A hand-edited design naming the sample sentinel with a block and no geometry: lowering takes
+  // the sample branch first (spec 2A), and the app follows the same precedence.
+  AppState source;
+  seedGenerated(source, cryo::plate::defaultColdPlateSpec(cryo::plate::ColdPlatePattern::Parallel));
+  ojson document = ojson::parse(source.serializeDesign());
+  document["plate"].erase("geometry");
+  document["plate"]["meshName"] = cryo::plate::kSampleMeshName;
+  AppState state;
+  check(state.loadDesign(document.dump()).ok && state.plate.generator && state.plate.generator->spec &&
+        !state.plate.mesh && state.plate.generatorNotice &&
+        state.plate.expectedMeshName == std::optional<std::string>(cryo::plate::kSampleMeshName),
+        "sample sentinel: the app does not regenerate; the sample is the expected mesh and a notice is raised");
+  check(ojson::parse(state.serializeDesign())["plate"]["generator"] == document["plate"]["generator"],
+        "sample sentinel: the block is written back");
+  std::string error;
+  check(sameBytes(lowered(document.dump(), &error), cryo::plate::generateSamplePlate().positions),
+        "sample sentinel: lowering solves the sample plate " + error);
+}
+
 void run() {
   generatorCases(cryo::plate::ColdPlatePattern::Parallel, "generator parallel");
   generatorCases(cryo::plate::ColdPlatePattern::Serpentine, "generator serpentine");
   generatorParallelFirstPass();
+  generatorReplacedBlock();
+  generatorSampleSentinel();
   const auto a = tetra(0), b = tetra(3), c = tetra(6);
   const auto assembly = join(join(a,b),c);
   AppState state;
