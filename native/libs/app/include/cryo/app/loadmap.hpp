@@ -385,9 +385,9 @@ double totalPlatePower(const std::vector<cryo::HeatSourceRect>& sources,
 /// plane, every side-face rect's z is shifted by the same amount so each load keeps its world
 /// position. ±z rects and every x/y are untouched; no-op without a live import. While no plate
 /// geometry remains the datum is the assembly floor (the lowest z over every component), so the
-/// loads stay put through an empty plate too. Shared by the component tag path
-/// (applySourceBodies, tagSourceBodyComponent) and AppState::setMeshImport, so hiding a
-/// component from the Geometry card moves no load either.
+/// loads stay put through an empty plate too. E18 2A.7: the store no longer calls it; the tag
+/// path and AppState::setMeshImport call carryPlateItemsWithDatum, which applies this z shift
+/// together with every other plate-local carry. Kept as the side-face z rule on its own.
 void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
                              const std::vector<int>& nextHidden);
 
@@ -424,17 +424,31 @@ FootprintCarryReport carryFootprintByCentre(AppState& st, const std::array<doubl
 //
 //   Trigger                               What happens                     Where
 //   ------------------------------------  -------------------------------  ----------------------------
-//   Datum shift: tagging, releasing or    Ports shift by the change of     carryPortsWithDatum and
-//   hiding a component (storeSourceBodies the plate bbox minimum on all    carrySideLoadsWithDatum,
-//   via applySourceBodies and             three axes; side-face loads      both called before the store
-//   tagSourceBodyComponent; the hidden    shift z with the plate's bottom  changes
-//   list in AppState::setMeshImport)      plane (D-E14-7)
+//   Datum shift: tagging, releasing or    Ports shift by the change of     carryPlateItemsWithDatum,
+//   hiding a component (storeSourceBodies the plate bbox minimum on all    called before the store
+//   via applySourceBodies and             three axes; side-face loads      changes (E18 2A.7; before
+//   tagSourceBodyComponent; the hidden    shift z with the plate's bottom  it, carryPortsWithDatum and
+//   list in AppState::setMeshImport)      plane (D-E14-7)                  carrySideLoadsWithDatum)
+//     (same trigger, E18 2A.7)            Top- and bottom-face loads shift carryPlateItemsWithDatum
+//                                         x and y by the same change;
+//                                         side-face loads shift along the
+//                                         face too (+/-x: y; +/-y: x)
+//     (same trigger, E18 2A.7)            The IHS block, analytic source   carryPlateItemsWithDatum
+//                                         bodies and the jet target shift
+//                                         x and y; the bath seal shifts
+//                                         like a port; component bodies
+//                                         follow their mesh
+//     (same trigger, E18 2A.7)            An item off the new plate keeps  carryPlateItemsWithDatum
+//                                         its world position: never
+//                                         clamped, moved or deleted; the
+//                                         reverse shift brings it back
 //   Generator resize (2A: one applied     Top- and bottom-face loads, the  carryFootprintByCentre,
 //   applyColdPlateGenerator edit)         IHS block and analytic bodies    called once per apply;
 //                                         keep their offset from the plate carryPortsWithDatum
-//                                         centre (D-E18-1); side-face      returns at once while
-//                                         loads stay and are listed; ports plate.generator is set
-//                                         are re-derived, never carried
+//                                         centre (D-E18-1); side-face      and carryPlateItems-
+//                                         loads stay and are listed; ports WithDatum return at once
+//                                         are re-derived, never carried    while plate.generator
+//                                                                          is set
 //   Load-face rotation                    Both ports cleared, with         AppState::setMeshImport
 //   (AppState::setMeshImport loadFace)    geometryImportNotice; Ctrl+Z
 //                                         restores them
@@ -453,9 +467,29 @@ FootprintCarryReport carryFootprintByCentre(AppState& st, const std::array<doubl
 /// a live import. A derived writer: it never marks an edit or bumps the input revision itself.
 /// E18 2A (generator guard): returns at once while plate.generator is set, because a generated
 /// plate's ports are derived from its parameters (applyColdPlateGenerator writes them) and a
-/// carry would move them off the channel mouths.
+/// carry would move them off the channel mouths. E18 2A.7: the store calls
+/// carryPlateItemsWithDatum, which carries the ports by this same rule with every other item.
 void carryPortsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
                          const std::vector<int>& nextHidden);
+
+/// E18 2A.7 (frame-and-ports F1-2B-01, [F] ruling 44): the one datum carry the store calls when
+/// a tag, a release or a hide changes which components are the plate (storeSourceBodies, for
+/// applySourceBodies and tagSourceBodyComponent, and AppState::setMeshImport). Call BEFORE the
+/// store changes, with the same arguments as carryPortsWithDatum. When the plate's bbox minimum
+/// moves by `s`, every plate-local item moves by -s, so it keeps its world position and its place
+/// relative to the plate body and to every other item: both ports and the bath seal (all three
+/// axes), every load (a top- or bottom-face load in x and y, a side-face load along the face and
+/// in z), the IHS block, each analytic source body and the jet target (x and y; they hang from
+/// the bottom plane, so z is the plate's own). A component body is placed by its mesh and is not
+/// moved. Sizes, power and every other field are unchanged. An item that lies off the new plate
+/// keeps its world position as well: it is never clamped, moved onto the plate or deleted, the
+/// engine reports it as it reports any load off the plate (LOAD_OUTSIDE_PLATE,
+/// SOURCE_BODY_OUTSIDE_PLATE), and the reverse change (showing the component again) carries it
+/// back. Returns at once while plate.generator is set, as carryPortsWithDatum does. No-op without
+/// a live import. A derived writer: it never marks an edit; the callers advance
+/// plateInputRevision once for the whole edit, as they do for the ports.
+void carryPlateItemsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
+                              const std::vector<int>& nextHidden);
 
 /// Store one bodies edit: normalize the ids, replace, invalidate ONCE, and mirror
 /// totalPlatePower into the FIRST linked coldplate exactly like applyLoadSources (which means a

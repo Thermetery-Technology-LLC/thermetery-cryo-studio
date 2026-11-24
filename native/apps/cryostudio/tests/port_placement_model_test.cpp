@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -24,6 +25,7 @@
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/plate/channels/label.hpp"
 #include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"  // channelPortLayers (E18 2A.7)
 #include "cryo/plate/stl.hpp"
 #include "cryo/types.hpp"
 #include "ui/platelab/cad_plan.hpp"
@@ -471,6 +473,28 @@ void testUniformCheck() {
         "a body preview passes addedLayers and addedLayers + the plate-only nz, as simulate.cpp");
   check(body.feeds && body.status == "1 channel fed",
         "the preset ports still feed the channel with a die hung below: " + body.status);
+  // E18 2A.7 (F1-2B-03): the check and simulatePlate take the layers from one engine rule.
+  {
+    const cryo::plate::ChannelPortLayers none = cryo::plate::channelPortLayers(false, 7, 20);
+    const cryo::plate::ChannelPortLayers placed = cryo::plate::channelPortLayers(true, 4, 16);
+    check(none.addedLayers == 0 && !none.plateTopLayer && placed.addedLayers == 4 &&
+              placed.plateTopLayer == std::optional<std::int64_t>(20),
+          "channelPortLayers: zero layers without placed bodies; addedLayers and addedLayers + nz "
+          "with them");
+    const cryo::plate::ChannelPortLayers bodyLayers =
+        cryo::plate::channelPortLayers(true, bodyPreview->addedLayers, preview->grid.nz);
+    const auto viaRule = cryo::plate::resolveChannelPorts(bodyPreview->grid, inlet, outlet,
+        cryo::plate::meshBounds(mesh).min, bodyLayers.addedLayers, bodyLayers.plateTopLayer);
+    const cryo::plate::ChannelPortLayers ihsLayers =
+        cryo::plate::channelPortLayers(false, ihsPreview->addedLayers, preview->grid.nz);
+    const auto ihsViaRule = cryo::plate::resolveChannelPorts(ihsPreview->grid, inlet, outlet,
+        cryo::plate::meshBounds(mesh).min, ihsLayers.addedLayers, ihsLayers.plateTopLayer);
+    check(body.fedChannels == viaRule.ports.fedChannelIds.size() &&
+              sameWarnings(body.warnings, viaRule.ports.warnings) &&
+              ihs.fedChannels == ihsViaRule.ports.fedChannelIds.size() &&
+              sameWarnings(ihs.warnings, ihsViaRule.ports.warnings),
+          "checkPorts reads the layers channelPortLayers gives, for a body and for an IHS slab");
+  }
   const auto bodyNoLayers = cryo::plate::resolveChannelPorts(bodyPreview->grid, inlet, outlet,
       cryo::plate::meshBounds(mesh).min, 0, std::nullopt);
   check(!sameWarnings(bodyNoLayers.ports.warnings, body.warnings),

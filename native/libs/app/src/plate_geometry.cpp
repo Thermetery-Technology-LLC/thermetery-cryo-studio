@@ -187,6 +187,29 @@ std::vector<double> probeCrossings(const cryo::TriangleMesh& mesh, int axis, int
   return depths;
 }
 
+// E18 2A.7 (frame-and-ports F1-2B-02): whether the air at `p` (world frame) is walled in on all
+// four sides in the face plane. Four axis-aligned rays leave `p` along +/-ua and +/-va; each must
+// cross the mesh somewhere ahead of `p`. Air inside an open bore meets the bore's walls in every
+// direction; the air above a face that lies below the bbox plane (a stepped lid, an end face
+// between mounting ears) is outside the plate and escapes on at least one side.
+bool airWalledIn(const cryo::TriangleMesh& mesh, int axis, int ua, int va,
+                 const std::array<double, 3>& p) {
+  const auto A = [](int i) { return static_cast<std::size_t>(i); };
+  for (const int lateral : {ua, va}) {
+    const int other = lateral == ua ? va : ua;  // the third axis beside `axis`
+    for (const double sign : {-1.0, 1.0}) {
+      // probeCrossings returns sign * (plane - c): with sign -1 the positive depths lie in +lateral
+      // from p, with +1 in -lateral.
+      const std::vector<double> depths =
+          probeCrossings(mesh, lateral, axis, other, p[A(axis)], p[A(other)], p[A(lateral)], sign);
+      const bool wall = std::any_of(depths.begin(), depths.end(),
+                                    [](double d) { return d >= kPortProbeMergeM; });
+      if (!wall) return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 PortPickResult portBoxFromFacePick(const cryo::TriangleMesh& mesh,
@@ -261,10 +284,36 @@ PortPickResult portBoxFromFacePick(const cryo::TriangleMesh& mesh,
   // A real pick comes from a CAD hit on a face, so its ray meets at least that face. The one way
   // such a pick could miss it, a point a few nm past the f32 mesh edge, is closed by the clamp
   // above.
+  //
+  // E18 2A.7 (frame-and-ports F1-2B-02): a face below the bbox plane. When the ray runs through
+  // air before it meets the mesh (c0 > 0) that air is an open bore only if it is walled in
+  // (airWalledIn, sampled halfway down to c0). Air that escapes sideways is outside the plate:
+  // the pick is on a lower face (a stepped lid, an end face between mounting ears), and the CAD
+  // hit on that face is the ray's first crossing, c0. The probe then starts there: [0, c0] is not
+  // a candidate void and the search begins at the next non-solid interval [a, b] under the face.
+  // The box then spans that void only, from its roof a to the usual depth, and not the solid
+  // between the face and the void: the outer cells of that solid border the exterior air above a
+  // lower face, and a port region there reads as a leak in the voxel model (CHANNEL_PORT_LEAK
+  // rule (b)), where a box at the bbox plane borders nothing. Before 2A.7 the air above the face
+  // was taken as an open bore and the box sat outside the plate. Not covered: a bore that opens
+  // in a face below the bbox plane (the probe reads its floor as the picked face); the port
+  // check still flags such a box, and the typed fields place it.
+  bool lowerFace = false;
+  std::size_t firstInterval = 0;
+  if (n >= 2 && out.crossings[0] >= kPortProbeMergeM) {
+    std::array<double, 3> mid{};
+    mid[A(ua)] = ru;
+    mid[A(va)] = rv;
+    mid[A(axis)] = plane - sign * (out.crossings[0] / 2);
+    if (!airWalledIn(mesh, axis, ua, va, mid)) {
+      lowerFace = true;
+      firstInterval = 1;
+    }
+  }
   double a = 0;
   double b = 0;
   bool found = false;
-  for (std::size_t k = 0; k <= n / 2; ++k) {
+  for (std::size_t k = firstInterval; k <= n / 2; ++k) {
     const double lo = k == 0 ? 0.0 : out.crossings[2 * k - 1];
     const double hi = k == n / 2 ? D : out.crossings[2 * k];
     if (!(hi - lo >= kPortProbeMergeM)) continue;
@@ -286,8 +335,10 @@ PortPickResult portBoxFromFacePick(const cryo::TriangleMesh& mesh,
   box.max[A(ua)] = uHi - bmin[A(ua)];
   box.min[A(va)] = vLo - bmin[A(va)];
   box.max[A(va)] = vHi - bmin[A(va)];
-  box.min[A(axis)] = positiveFace ? D - depth : 0.0;
-  box.max[A(axis)] = positiveFace ? D : depth;
+  // From the face plane (0), or on a lower face from the void's roof (a), to `depth`.
+  const double boxStart = lowerFace ? a : 0.0;
+  box.min[A(axis)] = positiveFace ? D - depth : boxStart;
+  box.max[A(axis)] = positiveFace ? D - boxStart : depth;
   out.box = box;
   return out;
 }

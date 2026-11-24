@@ -1718,7 +1718,15 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
   // through the drain below (seam 2e), never a silent nothing.
   controller.submit = [&st]() {
     if (st.transientRun.running) return;
-    std::optional<cryo::PlateSimInput> input = st.app.plateInput();
+    // E18 2A.7: a generated plate that fails the void invariant is refused here, with the steady
+    // Run's text, before the draft is committed or anything is submitted. The refusal shows as
+    // the march's refusal ("March refused: ..."); the previous march's display is left as it is.
+    cryostudio::ui::TransientSubmitInput submitInput = cryostudio::ui::transientSubmitInput(st.app);
+    if (submitInput.refusal.has_value()) {
+      st.transientRun.error = std::move(submitInput.refusal);
+      return;
+    }
+    std::optional<cryo::PlateSimInput> input = std::move(submitInput.input);
     if (!input.has_value()) return;  // run gate already blocks; defensive
     commitTransientDraft(st);  // normalize, persist to plate.transient, bump the input revision
     cryo::plate::TransientInput tin;

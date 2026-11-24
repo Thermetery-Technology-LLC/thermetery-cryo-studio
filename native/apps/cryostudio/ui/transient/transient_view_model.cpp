@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <utility>
 
 #include "cryo/app/units.hpp"  // [QW-4] spec-echo formatting (fmt/fmtT — presentation boundary)
+#include "cryo/app/app_state.hpp"  // E18 2A.7: transientSubmitInput
 
 namespace cryostudio::ui {
 
@@ -606,6 +608,18 @@ std::vector<double> transientBreakpointTimes(const TransientProfileStore& store,
     }
   }
   return std::vector<double>(nodes.begin(), nodes.end());
+}
+
+TransientSubmitInput transientSubmitInput(const cryo::app::AppState& app) {
+  TransientSubmitInput out;
+  if (app.plate.generator.has_value()) {
+    if (std::optional<std::string> refusal = app.coldPlateGeneratorStatus().voidRefusal) {
+      out.refusal = std::move(refusal);
+      return out;
+    }
+  }
+  out.input = app.plateInput();
+  return out;
 }
 
 }  // namespace cryostudio::ui

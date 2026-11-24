@@ -10,6 +10,8 @@
 #include <string>
 
 #include "cryo/app/plate_material.hpp"  // E9 (D-E9-6): the run gate's capability predicate
+#include "cryo/app/app_state.hpp"       // E18 2A.7: transientSubmitInput
+#include "cryo/plate/cold_plate_generator.hpp"
 
 namespace {
 int failures = 0;
@@ -643,6 +645,40 @@ int main() {
           "adopts NOTHING");
     check(!transientTokenCurrent(coordinatorish, 1),
           "tokenCurrent: a foreign (coordinator-space) token is never adopted");
+  }
+
+  // ---- E18 2A.7 (F1-gui-transient-bypasses-void): the window's transient Run refuses what the
+  // steady Run refuses, with the same text. The reviewer's rig: a generated Parallel plate,
+  // InternalChannels with channels disabled (the uniform-h solve the march accepts), Uniform.
+  {
+    cryo::app::AppState app;
+    app.engineReady({});
+    app.createColdPlate(cryo::plate::ColdPlatePattern::Parallel);
+    app.plate.wettedMode = cryo::WettedMode::InternalChannels;
+    app.plate.channels.enabled = false;
+    app.plate.discretization =
+        cryo::DiscretizationSpec{1, cryo::DiscretizationMode::Uniform, std::nullopt};
+    app.plate.voxelSize = 0.0025;  // too coarse for the 2 mm fins: the 8 bores merge
+    app.markPlateInputChanged();
+    const std::optional<std::string> status = app.coldPlateGeneratorStatus().voidRefusal;
+    check(status.has_value() && app.plateInput().has_value(),
+          "transient void: the coarse plate fails the invariant, and plateInput() does not refuse");
+    const TransientSubmitInput coarse = transientSubmitInput(app);
+    check(coarse.refusal.has_value() && !coarse.input.has_value(),
+          "transient void: the window's transient Run refuses the coarse generated plate");
+    check(!app.beginRunPlate() && app.plate.result && !app.plate.result->ok &&
+              app.plate.result->error == coarse.refusal && coarse.refusal == status,
+          "transient void: the refusal is the steady Run's text, word for word");
+    app.plate.voxelSize = 0.0005;
+    app.markPlateInputChanged();
+    const TransientSubmitInput fine = transientSubmitInput(app);
+    check(!fine.refusal.has_value() && fine.input.has_value() && fine.input->voxelSize == 0.0005,
+          "transient void: at 0.5 mm the invariant holds and the plate input is submitted");
+    cryo::app::AppState plain;  // no generator block: plateInput() exactly, nothing generated
+    const TransientSubmitInput none = transientSubmitInput(plain);
+    check(!none.refusal.has_value() &&
+              none.input.has_value() == plain.plateInput().has_value(),
+          "transient void: without a generator block the submit input is plateInput()");
   }
 
   if (failures != 0) {

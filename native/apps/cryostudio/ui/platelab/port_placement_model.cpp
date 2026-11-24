@@ -8,6 +8,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/plate/channels/label.hpp"  // resolveChannelPorts (2B.5 Uniform check)
 #include "cryo/plate/stl.hpp"             // meshBounds: the couples' meshMin
+#include "cryo/plate/simulate.hpp"        // channelPortLayers (E18 2A.7)
 #include "cryo/plate/voxelize.hpp"        // voxelGridEstimate, BodyPlacement
 #include "ui/platelab/placement_preview.hpp"
 
@@ -171,26 +172,23 @@ PortCheck checkPorts(const PlacementPreview& preview, const cryo::TriangleMesh& 
   out.previewNote = placementPreviewNote(&preview);
   const auto& grid = preview.grid;
   const auto bounds = cryo::plate::meshBounds(plateMesh);
-  // simulate.cpp feeds the couples the body trio only under prep.bodiesActive (at least one body
-  // placed); an IHS slab or a preview whose bodies all failed to place runs at zero layers.
+  // E18 2A.7 (F1-2B-03): the layers come from the engine's own rule (channelPortLayers, which
+  // simulatePlate calls for every channel couple). This file supplies only the preview's inputs
+  // to it: whether a body was placed (the preview's placements, as the prep's bodiesActive), and
+  // the plate-only grid's layer count, which the preview does not keep (it holds the augmented
+  // grid), taken from voxelGridEstimate, the function voxelize derives its nz with.
   const bool bodiesActive =
       std::any_of(preview.placements.begin(), preview.placements.end(), [](const auto& p) {
         return p.status == cryo::plate::BodyPlacement::Placed;
       });
-  std::int64_t addedLayers = 0;
-  std::optional<std::int64_t> plateTopLayer;
-  if (bodiesActive) {
-    addedLayers = preview.addedLayers;
-    // simulate.cpp: addedLayers + prep.vox.grid.nz, the plate-only grid's layer count. The
-    // preview keeps only the augmented grid, so take that count from the shape voxelize builds.
-    const auto plateOnly = cryo::plate::voxelGridEstimate(
-        {bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1],
-         bounds.max[2] - bounds.min[2]},
-        grid.dx);
-    plateTopLayer = addedLayers + plateOnly.nz;
-  }
+  const auto plateOnly = cryo::plate::voxelGridEstimate(
+      {bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1],
+       bounds.max[2] - bounds.min[2]},
+      grid.dx);
+  const cryo::plate::ChannelPortLayers layers =
+      cryo::plate::channelPortLayers(bodiesActive, preview.addedLayers, plateOnly.nz);
   const auto resolved = cryo::plate::resolveChannelPorts(grid, inlet, outlet, bounds.min,
-                                                         addedLayers, plateTopLayer);
+                                                         layers.addedLayers, layers.plateTopLayer);
   out.fedChannels = resolved.ports.fedChannelIds.size();
   out.warnings = resolved.ports.warnings;
   const bool critical = std::any_of(out.warnings.begin(), out.warnings.end(), [](const auto& w) {

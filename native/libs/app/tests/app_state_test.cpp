@@ -5845,6 +5845,142 @@ void portsFollowTheDatum() {
         "ports datum: on a centred import a hide keeps the port fixed to the plate (f32 re-centre)");
 }
 
+// E18 2A.7 (frame-and-ports F1-2B-01, [F] ruling 44): one hide moves no authored item relative to
+// the plate. The reviewer's case: a 40 x 20 x 10 mm plate at x 0..40 mm and a fitting beside it at
+// x -15..-1 mm. Hiding the fitting moves the plate's bbox minimum +15 mm in x; before 2A.7 the
+// ports followed and the loads, the IHS block and the analytic bodies did not, so the die moved
+// 15 mm on the plate (world x 15..25 -> 30..40 mm) next to the outlet.
+bool sameOptionalPort(const std::optional<PortRegion>& a, const std::optional<PortRegion>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a) return true;
+  if (a->index() != b->index()) return false;
+  if (const auto* x = std::get_if<PortBox>(&*a)) {
+    const PortBox& y = std::get<PortBox>(*b);
+    return x->min == y.min && x->max == y.max;
+  }
+  const PortSphere& x = std::get<PortSphere>(*a);
+  const PortSphere& y = std::get<PortSphere>(*b);
+  return x.center == y.center && x.radius == y.radius;
+}
+
+void datumCarriesEveryPlateItem() {
+  AppState s;
+  s.importPlateMesh(std::make_shared<TriangleMesh>(concatTwo(
+                        testBox(0, 0, 0, .04, .02, .01), testBox(-.015, .005, .002, -.001, .015, .008))),
+                    "plate-fitting.stl");
+  check(s.plate.bodies.size() == 2, "hide carry: two components imported");
+  if (s.plate.bodies.size() != 2) return;
+  const int fitting = cryo::plate::meshBounds(s.plate.bodies[0]).min[0] < -0.01 ? 0 : 1;
+  const auto rect = [](double x, double y, double w, double d, std::optional<LoadFaceDir> face,
+                       const std::string& label) {
+    HeatSourceRect r{x, y, w, d, 10, label};
+    r.face = face;
+    return r;
+  };
+  // Plate-local values while the fitting is shown (the minimum is the fitting's x, -15 mm).
+  s.plate.channels.enabled = true;
+  s.plate.channels.inlet = PortRegion{PortBox{{0.017, 0.008, 0.003}, {0.020, 0.012, 0.007}}};
+  s.plate.channels.outlet = PortRegion{PortSphere{{0.052, 0.01, 0.005}, 0.0015}};
+  s.plate.channels.bathSeal = PortRegion{PortBox{{0.02, 0.002, 0.0}, {0.04, 0.018, 0.01}}};
+  s.plate.load.sources = {
+      rect(0.030, 0.005, 0.010, 0.010, LoadFaceDir::PosZ, "die"),     // world x 15..25 mm
+      rect(0.020, 0.002, 0.005, 0.005, std::nullopt, "base"),         // the shipped -z default
+      rect(0.025, 0.002, 0.004, 0.003, LoadFaceDir::PosY, "side +y"),  // along x, up z
+      rect(0.004, 0.002, 0.004, 0.003, LoadFaceDir::PosX, "side +x"),  // along y, up z
+      rect(0.002, 0.007, 0.004, 0.004, LoadFaceDir::NegZ, "on fitting")};  // world x -13..-9 mm
+  s.plate.ihsBlock = cryo::IhsBlockSpec{0.020, 0.004, 0.010, 0.010, 1};
+  SourceBodySpec chip;
+  chip.id = "chip";
+  chip.x = 0.022; chip.y = 0.006; chip.w = 0.006; chip.d = 0.006; chip.h = 0.002; chip.power = 20;
+  s.plate.sourceBodies = {chip};
+  s.plate.jet = PlateJetUI{};
+  s.plate.jet->target = cryo::FloodedJetTarget{0.018, 0.004, 0.010, 0.010};
+  s.markPlateInputChanged();
+  const PlateLabState first = s.plate;
+  const std::array<double, 3> min0 = plateSolveMin(s);
+  check(min0[0] == static_cast<double>(-.015f) && min0[1] == 0.0 && min0[2] == 0.0,
+        "hide carry: shown, the plate minimum is the fitting's x");
+
+  // World x of every x-carried coordinate (rect, footprint or port min corner), for comparison.
+  const auto worldX = [](const PlateLabState& p, double minX) {
+    std::vector<double> xs;
+    for (const HeatSourceRect& r : p.load.sources)
+      if (r.face != LoadFaceDir::PosX) xs.push_back(minX + r.x);
+    xs.push_back(minX + p.ihsBlock->x);
+    xs.push_back(minX + p.sourceBodies[0].x);
+    xs.push_back(minX + p.jet->target.x);
+    xs.push_back(minX + portAnchor(p.channels.inlet)[0]);
+    xs.push_back(minX + portAnchor(p.channels.outlet)[0]);
+    xs.push_back(minX + portAnchor(p.channels.bathSeal)[0]);
+    return xs;
+  };
+  const std::vector<double> world0 = worldX(s.plate, min0[0]);
+
+  const uint64_t rev0 = s.plateInputRevision;
+  MeshImportSettings hide = s.plate.meshImport;
+  hide.hiddenBodies = {fitting};
+  s.setMeshImport(hide);
+  const std::array<double, 3> min1 = plateSolveMin(s);
+  check(min1[0] == 0.0 && min1[1] == 0.0 && min1[2] == 0.0,
+        "hide carry: hiding the fitting moves the plate minimum +15 mm in x");
+  check(s.plateInputRevision == rev0 + 1, "hide carry: the hide advances plateInputRevision once");
+  const std::vector<double> world1 = worldX(s.plate, min1[0]);
+  bool kept = world1.size() == world0.size();
+  for (std::size_t i = 0; kept && i < world0.size(); ++i)
+    kept = std::abs(world1[i] - world0[i]) <= 1e-12;
+  check(kept, "hide carry: every load, the IHS block, the analytic body, the jet target, both "
+              "ports and the bath seal keep their world x to 1e-12 m");
+  const HeatSourceRect* die = nullptr;
+  for (const HeatSourceRect& r : s.plate.load.sources)
+    if (r.label == std::optional<std::string>("die")) die = &r;
+  check(die && std::abs(die->x - (0.030 - static_cast<double>(.015f))) <= 1e-15 &&
+            std::abs(die->x - portAnchor(s.plate.channels.inlet)[0] - (0.030 - 0.017)) <= 1e-15,
+        "hide carry: the die stays 15 mm into the plate body and 13 mm from the inlet",
+        die ? std::to_string(die->x) : "none");
+  // Only x moved: every y and z (and every size and power) has its first bits.
+  bool yzKept = s.plate.load.sources.size() == first.load.sources.size();
+  for (std::size_t i = 0; yzKept && i < first.load.sources.size(); ++i) {
+    const HeatSourceRect& a = first.load.sources[i];
+    const HeatSourceRect& b = s.plate.load.sources[i];
+    const bool alongY = a.face == LoadFaceDir::PosX;  // a +x face's x runs along world y
+    yzKept = b.y == a.y && b.w == a.w && b.d == a.d && b.power == a.power &&
+             (alongY ? b.x == a.x : true);
+  }
+  check(yzKept && s.plate.ihsBlock->y == first.ihsBlock->y &&
+            s.plate.sourceBodies[0].y == chip.y && s.plate.sourceBodies[0].h == chip.h &&
+            s.plate.jet->target.y == first.jet->target.y &&
+            portAnchor(s.plate.channels.inlet)[1] == portAnchor(first.channels.inlet)[1] &&
+            portAnchor(s.plate.channels.inlet)[2] == portAnchor(first.channels.inlet)[2],
+        "hide carry: y, z, sizes and power are untouched (the shift is in x only)");
+  // An item that leaves the plate keeps its world position: the load on the fitting is now at
+  // plate-local x -13 mm (off the plate's -x edge), not clamped, moved or deleted.
+  const HeatSourceRect& onFitting = s.plate.load.sources[4];
+  check(onFitting.label == std::optional<std::string>("on fitting") && onFitting.x < 0 &&
+            std::abs(onFitting.x - (0.002 - static_cast<double>(.015f))) <= 1e-15 &&
+            s.plate.load.sources.size() == first.load.sources.size(),
+        "hide carry: a load on the hidden component keeps its world position, off the plate",
+        std::to_string(onFitting.x));
+
+  // Show the fitting again: every item returns to its first plate-local values exactly.
+  hide.hiddenBodies.clear();
+  s.setMeshImport(hide);
+  bool exact = true;
+  for (std::size_t i = 0; i < first.load.sources.size(); ++i) {
+    const HeatSourceRect& a = first.load.sources[i];
+    const HeatSourceRect& b = s.plate.load.sources[i];
+    exact = exact && a.x == b.x && a.y == b.y && a.w == b.w && a.d == b.d;
+  }
+  exact = exact && s.plate.ihsBlock->x == first.ihsBlock->x && s.plate.ihsBlock->y == first.ihsBlock->y &&
+          s.plate.sourceBodies[0].x == chip.x && s.plate.sourceBodies[0].y == chip.y &&
+          s.plate.jet->target.x == first.jet->target.x && s.plate.jet->target.y == first.jet->target.y &&
+          sameOptionalPort(s.plate.channels.inlet, first.channels.inlet) &&
+          sameOptionalPort(s.plate.channels.outlet, first.channels.outlet) &&
+          sameOptionalPort(s.plate.channels.bathSeal, first.channels.bathSeal);
+  check(exact, "hide carry: showing the fitting again returns every item to its first values "
+               "exactly");
+  check(plateSolveMin(s) == min0, "hide carry: and the datum is the first one");
+}
+
 // E18 2B.2 (spec 2B acceptance test 6(c)): a load-face change rotates the plate, so setMeshImport
 // clears both ports and sets geometryImportNotice; undo restores them.
 void loadFaceChangeClearsPorts() {
@@ -6584,6 +6720,7 @@ void run() {
   componentDatumCarriesSideLoads();
   centredImportPortsResolve();  // E18 2B.1, spec 2B test 6(a)
   portsFollowTheDatum();        // E18 2B.2, spec 2B test 6(b)
+  datumCarriesEveryPlateItem();  // E18 2A.7, F1-2B-01 (ruling 44)
   loadFaceChangeClearsPorts();  // E18 2B.2, spec 2B test 6(c)
   {
     AppState s;s.engineReady({});

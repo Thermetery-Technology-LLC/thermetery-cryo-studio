@@ -894,7 +894,77 @@ void shiftPort(std::optional<cryo::PortRegion>& port, const std::array<double, 3
       *port);
 }
 
+/// E18 2A.7: the change of the plate's bbox minimum that `nextBodies` / `nextHidden` make, the
+/// one shift every datum carry applies. The datum falls back to the assembly minimum while no
+/// plate geometry remains (an empty plate has no bbox), so a round trip through an empty plate
+/// carries every item back. nullopt without a live import, or when the minimum does not move.
+std::optional<std::array<double, 3>> datumShift(const AppState& st,
+                                                const std::vector<cryo::SourceBodySpec>& nextBodies,
+                                                const std::vector<int>& nextHidden) {
+  const std::optional<std::array<double, 3>> assembly = assemblyMin(st);
+  const std::optional<std::array<double, 3>> beforePlate =
+      plateBoundsMin(st, st.plate.sourceBodies, st.plate.meshImport.hiddenBodies);
+  const std::optional<std::array<double, 3>> afterPlate = plateBoundsMin(st, nextBodies, nextHidden);
+  const std::optional<std::array<double, 3>> before = beforePlate.has_value() ? beforePlate : assembly;
+  const std::optional<std::array<double, 3>> after = afterPlate.has_value() ? afterPlate : assembly;
+  if (!before.has_value() || !after.has_value() || *after == *before) return std::nullopt;
+  return std::array<double, 3>{(*after)[0] - (*before)[0], (*after)[1] - (*before)[1],
+                               (*after)[2] - (*before)[2]};
+}
+
+/// Move one plate-local footprint min corner by -shift on its two world axes (a zero shift
+/// leaves the coordinate untouched, so an axis that did not move keeps its bits).
+void shiftFootprint(double& x, double& y, double sx, double sy) {
+  if (sx != 0.0) x -= sx;
+  if (sy != 0.0) y -= sy;
+}
+
 }  // namespace
+
+void carryPlateItemsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
+                              const std::vector<int>& nextHidden) {
+  // E18 2A.7 (frame-and-ports F1-2B-01, [F] ruling 44): every plate-local item is measured from
+  // the plate's bbox minimum, so when a tag, a release or a hide moves that minimum, every item is
+  // shifted by the same change and keeps its world position: no item moves relative to the plate
+  // or to another item. Before 2A.7 only the ports (all three axes) and the side-face loads (z)
+  // followed, and a hide beside the plate moved the dies on it (D-E14-7 left x and y alone, for a
+  // reason that covers tagging and not hiding). An item that lies off the new plate after the
+  // shift (a load on the component just hidden) keeps its world position too: nothing is
+  // clamped, moved onto the plate or deleted, the solve treats it as any load off the plate
+  // (LOAD_OUTSIDE_PLATE, SOURCE_BODY_OUTSIDE_PLATE), and showing the component carries it back.
+  // A generated plate is skipped (its ports are derived from its parameters, and it has no live
+  // import to shift anyway).
+  if (st.plate.generator.has_value()) return;
+  const std::optional<std::array<double, 3>> shift = datumShift(st, nextBodies, nextHidden);
+  if (!shift.has_value()) return;
+  const double sx = (*shift)[0];
+  const double sy = (*shift)[1];
+  const double sz = (*shift)[2];
+  shiftPort(st.plate.channels.inlet, *shift);
+  shiftPort(st.plate.channels.outlet, *shift);
+  shiftPort(st.plate.channels.bathSeal, *shift);  // the bath seal is a plate-local region too
+  for (cryo::HeatSourceRect& r : st.plate.load.sources) {
+    // (x, w) and (y, d) are the face's in-plane axes in ascending world order (D-E14-7): a top or
+    // bottom face takes (x, y), a +/-x face (y, z) and a +/-y face (x, z).
+    const cryo::LoadFaceDir face = r.face.value_or(cryo::LoadFaceDir::NegZ);
+    if (face == cryo::LoadFaceDir::NegX || face == cryo::LoadFaceDir::PosX)
+      shiftFootprint(r.x, r.y, sy, sz);
+    else if (face == cryo::LoadFaceDir::NegY || face == cryo::LoadFaceDir::PosY)
+      shiftFootprint(r.x, r.y, sx, sz);
+    else
+      shiftFootprint(r.x, r.y, sx, sy);
+  }
+  // The IHS slab and analytic source bodies hang from the plate's bottom plane, so z needs no
+  // carry; their footprints are plate-local in x and y. A component body is placed by its mesh.
+  if (st.plate.ihsBlock.has_value()) shiftFootprint(st.plate.ihsBlock->x, st.plate.ihsBlock->y, sx, sy);
+  for (cryo::SourceBodySpec& body : st.plate.sourceBodies) {
+    if (body.component.has_value()) continue;
+    shiftFootprint(body.x, body.y, sx, sy);
+  }
+  // The jet-impingement target is a plate-local footprint on the plate too (E12, D-E12-1).
+  if (st.plate.jet.has_value())
+    shiftFootprint(st.plate.jet->target.x, st.plate.jet->target.y, sx, sy);
+}
 
 void carrySideLoadsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& nextBodies,
                              const std::vector<int>& nextHidden) {
@@ -1022,10 +1092,9 @@ void storeSourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next,
   next = normalizeBodyIds(std::move(next));  // never store an empty id (design_file.cpp:349-353)
   const bool resplit = componentTags(st.plate.sourceBodies) != componentTags(next) ||
                        hidden != st.plate.meshImport.hiddenBodies;
-  if (resplit) {
-    carrySideLoadsWithDatum(st, next, hidden);
-    carryPortsWithDatum(st, next, hidden);  // E18 2B: ports keep their world position too
-  }
+  // E18 2A.7: every plate-local item keeps its world position (ports, loads, IHS block, analytic
+  // bodies and the jet target), measured on the old tags and hidden list, before they change.
+  if (resplit) carryPlateItemsWithDatum(st, next, hidden);
   const double newTotal = totalPlatePower(st.plate.load.sources, next);
   st.plate.sourceBodies = std::move(next);
   st.plate.meshImport.hiddenBodies = std::move(hidden);

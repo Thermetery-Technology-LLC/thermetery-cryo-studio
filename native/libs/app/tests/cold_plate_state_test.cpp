@@ -15,6 +15,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include "cryo/plate/cold_plate_generator.hpp"
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"
+#include "design_file.hpp"  // DesignFile, for lowerDesign (E18 2A.7)
 #include "golden.hpp"
 
 #include <nlohmann/json.hpp>
@@ -663,6 +665,191 @@ void voidInvariantFollowsState() {
         "invariant: no block, no status");
 }
 
+// ---- 2A.7 (F1-apply-carry-from-params): apply measures the carry from the mesh in place -------
+// The die offset from the centre of the plate the user sees, measured on the float mesh.
+std::array<double, 2> offsetOnMesh(const AppState& s, const HeatSourceRect& r) {
+  const auto& b = *s.plate.meshBounds;
+  return {r.x + r.w / 2 - (b[1][0] - b[0][0]) / 2, r.y + r.d / 2 - (b[1][1] - b[0][1]) / 2};
+}
+
+void applyMeasuresFromTheMesh() {
+  const ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel);
+  AppState author;
+  author.createColdPlate(ColdPlatePattern::Parallel);
+  const nlohmann::ordered_json document = nlohmann::ordered_json::parse(author.serializeDesign());
+  ColdPlateSpec sixLong = spec;  // the user edits channelCount in the card; lengthX stays 100 mm
+  sixLong.lengthX = 0.1;
+  sixLong.channelCount = 6;
+  {
+    // Embedded 80 x 60 mm plate, parameters lengthX 100 mm: the plate does not match its block
+    // and the card stays editable. The design's 30 x 30 mm die is centred at (30, 30) mm, 10 mm
+    // left of the centre of the plate it was placed on.
+    nlohmann::ordered_json edited = document;
+    edited["plate"]["generator"]["lengthX"] = 0.1;
+    AppState s;
+    check(s.loadDesign(edited.dump()).ok && !s.coldPlateGeneratorStatus().matchesParameters,
+          "apply mismatched: the design opens on its embedded 80 mm plate");
+    const HeatSourceRect* die0 = findLoad(s, "die");
+    check(die0 != nullptr, "apply mismatched: the die is loaded");
+    if (!die0) return;
+    const std::array<double, 2> before = offsetOnMesh(s, *die0);
+    check(std::abs(before[0] + 0.01) < 1e-8 && std::abs(before[1]) < 1e-8,
+          "apply mismatched: the die sits 10 mm left of the plate centre", str(before[0]));
+    check(!s.applyColdPlateGenerator(sixLong), "apply mismatched: channelCount 6 applies");
+    const HeatSourceRect* die1 = findLoad(s, "die");
+    const std::array<double, 2> after = die1 ? offsetOnMesh(s, *die1) : std::array<double, 2>{1, 1};
+    check(die1 && std::abs(after[0] - before[0]) <= 1e-15 && std::abs(after[1] - before[1]) <= 1e-15,
+          "apply mismatched: the die keeps its offset from the centre of the plate the user saw "
+          "(before 2A.7 it moved to -20 mm)",
+          str(before[0]) + " -> " + str(after[0]));
+    // Regenerate on the same state agrees: one rule for both.
+    AppState r;
+    r.loadDesign(edited.dump());
+    check(!r.regenerateColdPlate(), "apply mismatched: Regenerate on the same state applies");
+    const HeatSourceRect* die2 = findLoad(r, "die");
+    check(die1 && die2 && std::abs(die2->x - die1->x) <= 1e-15 && die2->y == die1->y,
+          "apply mismatched: apply and Regenerate carry the die to the same place");
+  }
+  {
+    // The sample a design names (60 x 60 mm), parameters 80 x 60 mm: the die centred on the
+    // sample stays centred on the generated plate.
+    nlohmann::ordered_json edited = document;
+    edited["plate"].erase("geometry");
+    edited["plate"]["meshName"] = cryo::plate::kSampleMeshName;
+    AppState s;
+    check(s.loadDesign(edited.dump()).ok && s.plate.mesh &&
+              s.plate.mesh->positions == cryo::plate::generateSamplePlate().positions,
+          "apply sample: the sample is the plate");
+    const HeatSourceRect* die0 = findLoad(s, "die");
+    if (!die0) return;
+    const std::array<double, 2> before = offsetOnMesh(s, *die0);
+    ColdPlateSpec six = spec;
+    six.channelCount = 6;
+    check(!s.applyColdPlateGenerator(six), "apply sample: channelCount 6 applies");
+    const HeatSourceRect* die1 = findLoad(s, "die");
+    const std::array<double, 2> after = die1 ? offsetOnMesh(s, *die1) : std::array<double, 2>{1, 1};
+    check(die1 && std::abs(after[0] - before[0]) <= 1e-15 && std::abs(after[1] - before[1]) <= 1e-15,
+          "apply sample: the die keeps its offset from the sample's centre (before 2A.7 it moved "
+          "10 mm)",
+          str(before[0]) + " -> " + str(after[0]));
+  }
+}
+
+// ---- 2A.7 (F1-apply-keeps-sentinel-name): apply follows Regenerate's name rule ---------------
+void applyNamesThePlate() {
+  const ColdPlateSpec spec = cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel);
+  AppState author;
+  author.createColdPlate(ColdPlatePattern::Parallel);
+  nlohmann::ordered_json edited = nlohmann::ordered_json::parse(author.serializeDesign());
+  edited["plate"].erase("geometry");
+  edited["plate"]["meshName"] = cryo::plate::kSampleMeshName;
+  AppState s;
+  check(s.loadDesign(edited.dump()).ok && s.plate.meshName ==
+                                              std::optional<std::string>(cryo::plate::kSampleMeshName),
+        "apply name: the design names the sample");
+  ColdPlateSpec six = spec;
+  six.channelCount = 6;
+  check(!s.applyColdPlateGenerator(six), "apply name: channelCount 6 applies");
+  check(s.plate.meshName == std::optional<std::string>("Cold plate"),
+        "apply name: the generated plate is named Cold plate, not the sample",
+        s.plate.meshName ? *s.plate.meshName : "(none)");
+  // A save that drops the embedded geometry (the web save) reopens on the generated plate.
+  nlohmann::ordered_json saved = nlohmann::ordered_json::parse(s.serializeDesign());
+  saved["plate"].erase("geometry");
+  AppState reopened;
+  const auto generated = cryo::plate::generateColdPlate(six);
+  check(reopened.loadDesign(saved.dump()).ok && reopened.plate.mesh &&
+            reopened.plate.mesh->positions == generated.mesh.positions,
+        "apply name: a save without geometry reopens as the generated plate, not the sample");
+  DesignFile file;
+  const bool opened = file.open(saved.dump()).ok;
+  const auto lowered = opened ? cryo::plate::lowerDesign(file) : cryo::plate::DesignLowerResult{};
+  check(lowered.ok && lowered.input.mesh.positions == generated.mesh.positions,
+        "apply name: lowering the same file solves the generated plate", lowered.error);
+  // An imported file's name is not kept either.
+  AppState imported;
+  imported.createColdPlate(ColdPlatePattern::Parallel);
+  imported.plate.meshName = std::string("bracket.stl");  // what a user-named plate looks like
+  check(!imported.applyColdPlateGenerator(six) &&
+            imported.plate.meshName == std::optional<std::string>("bracket.stl"),
+        "apply name: a name the generated plate already carries is kept");
+  AppState stl;
+  stl.importPlateMesh(std::make_shared<const TriangleMesh>(testBox(0, 0, 0, .08, .06, .01)),
+                      "imported.stl");
+  stl.plate.generator = ColdPlateGeneratorBlock{spec, {}};
+  check(!stl.applyColdPlateGenerator(six) && stl.plate.meshName == std::optional<std::string>("Cold plate"),
+        "apply name: an import's file name does not name the generated plate",
+        stl.plate.meshName ? *stl.plate.meshName : "(none)");
+}
+
+// ---- 2A.7 (F1-gen-ports-stored): a generated plate's ports are derived on open ----------------
+void portsDerivedOnOpen() {
+  AppState author;
+  author.createColdPlate(ColdPlatePattern::Parallel);
+  const std::string unedited = author.serializeDesign();
+  const auto generated =
+      cryo::plate::generateColdPlate(cryo::plate::defaultColdPlateSpec(ColdPlatePattern::Parallel));
+  const PortBox moved{{0.073, 0.006, 0.003}, {0.0751, 0.012, 0.007}};
+  const auto lowerPorts = [](const std::string& text) -> std::optional<std::pair<PortRegion, PortRegion>> {
+    DesignFile file;
+    if (!file.open(text).ok) return std::nullopt;
+    const auto lowered = cryo::plate::lowerDesign(file);
+    if (!lowered.ok || !lowered.input.channels) return std::nullopt;
+    return std::make_pair(lowered.input.channels->inlet, lowered.input.channels->outlet);
+  };
+  {
+    // The unedited save opens on its own ports with no notice, and saves the same bytes.
+    AppState s;
+    check(s.loadDesign(unedited).ok && !s.plate.generatorNotice &&
+              sameBox(s.plate.channels.outlet, generated.outlet) && s.serializeDesign() == unedited,
+          "ports on open: an unedited design opens unchanged, no notice, the same bytes");
+  }
+  // A file whose outlet was moved by hand (the reviewer's case), with and without its geometry.
+  AppState editor;
+  check(editor.loadDesign(unedited).ok, "ports on open: the design loads for the edit");
+  editor.plate.channels.outlet = PortRegion{moved};
+  nlohmann::ordered_json withMoved = nlohmann::ordered_json::parse(editor.serializeDesign());
+  check(withMoved["plate"].contains("geometry"), "ports on open: the edited file embeds its plate");
+  nlohmann::ordered_json bare = withMoved;
+  bare["plate"].erase("geometry");
+  for (const auto* variant : {&withMoved, &bare}) {
+    const std::string label = variant == &bare ? "regenerated" : "embedded";
+    AppState s;
+    check(s.loadDesign(variant->dump()).ok, "ports on open (" + label + "): the design loads");
+    check(sameBox(s.plate.channels.inlet, generated.inlet) &&
+              sameBox(s.plate.channels.outlet, generated.outlet),
+          "ports on open (" + label + "): the derived bands are the ports, not the stored outlet");
+    check(s.plate.generatorNotice &&
+              s.plate.generatorNotice->find("derived ports are used") != std::string::npos,
+          "ports on open (" + label + "): a notice says the stored ports were replaced",
+          s.plate.generatorNotice ? *s.plate.generatorNotice : "(none)");
+    const auto status = s.coldPlateGeneratorStatus();
+    check(status.readable && status.matchesParameters,
+          "ports on open (" + label + "): the plate matches its parameters");
+    const auto lowered = lowerPorts(variant->dump());
+    check(lowered && std::holds_alternative<PortBox>(lowered->second) &&
+              sameBox(lowered->second, generated.outlet) && sameBox(lowered->first, generated.inlet),
+          "ports on open (" + label + "): lowering solves the same derived ports (app and CLI agree)");
+    const auto input = s.plateInput();
+    check(input && input->channels && sameBox(input->channels->outlet, generated.outlet),
+          "ports on open (" + label + "): the app's solve input carries the derived outlet");
+  }
+  {
+    // An embedded plate that differs from its parameters keeps its stored ports (Regenerate
+    // derives them), and its notice is the mismatch notice.
+    nlohmann::ordered_json mismatch = withMoved;
+    mismatch["plate"]["generator"]["lengthX"] = 0.1;
+    AppState s;
+    check(s.loadDesign(mismatch.dump()).ok && sameBox(s.plate.channels.outlet, moved) &&
+              s.plate.generatorNotice &&
+              s.plate.generatorNotice->find("differs from its cold plate parameters") != std::string::npos,
+          "ports on open: a mismatched embedded plate keeps its stored ports");
+    const auto lowered = lowerPorts(mismatch.dump());
+    check(lowered && sameBox(lowered->second, moved),
+          "ports on open: lowering the mismatched plate keeps the stored ports too");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -675,6 +862,9 @@ int main() {
     detachKeepsPlate();
     regenerateRebuilds();
     voidInvariantFollowsState();
+    applyMeasuresFromTheMesh();
+    applyNamesThePlate();
+    portsDerivedOnOpen();
   } catch (const std::exception& e) {
     fail("cold_plate_state_test threw", e.what());
   }
