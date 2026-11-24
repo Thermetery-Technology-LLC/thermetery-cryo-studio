@@ -1940,6 +1940,10 @@ void buildUi(ShellState& st) {
       st.chrome.undoNotice = std::string(redo ? "Redid " : "Undid ") + report.label + " in " +
                              cryostudio::ui::viewDescriptor(report.view).tabLabel;
       st.chrome.undoNoticeUntil = ImGui::GetTime() + 4.0;
+    } else {
+      // The latest restore acted in this view: a notice left by an earlier restore (still inside
+      // its 4 s) would describe the wrong step, so it goes ([F] read of 1B.5, review note 1).
+      st.chrome.undoNotice.clear();
     }
     st.app.beginDocumentEdit();
   };
