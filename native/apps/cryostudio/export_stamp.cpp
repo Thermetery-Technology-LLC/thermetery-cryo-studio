@@ -124,6 +124,12 @@ std::vector<std::string> knownEngineVersions() {
   };
 }
 
+bool fingerprintInputsCurrent(const std::optional<std::string>& resultFingerprint,
+                              const std::optional<std::string>& currentFingerprint) {
+  return resultFingerprint.has_value() && currentFingerprint.has_value() &&
+         !resultFingerprint->empty() && *resultFingerprint == *currentFingerprint;
+}
+
 std::string meshDescriptor(const cryo::PlateSimResult& result) {
   if (result.adaptive) {
     const cryo::AdaptivePlateField& f = *result.adaptive;

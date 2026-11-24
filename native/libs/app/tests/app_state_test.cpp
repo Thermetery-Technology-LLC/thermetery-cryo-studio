@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -51,6 +52,7 @@
 #include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS — pins the D-V4-2 reader saturation
 #include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
 #include "golden.hpp"
+#include "json_adapters.hpp"  // cryo_core src: to_json for the run-input field compare (E18 2E.2)
 
 namespace fs = std::filesystem;
 using namespace cryo;
@@ -3505,6 +3507,282 @@ void beginRunPlateCoupledRouting() {
   }
 }
 
+// ---- E18 2E.2, spec 2E acceptance test 3: const run inputs equal the request -----------------
+// plateRunInputs() and cycleRunInputs() are const accessors over exactly what beginRunPlate and
+// beginRunCycle submit (the requests are built from them). On a flooded From-cycle state with a
+// solved cycle, on a single-phase channels state with a non-default coolant, and on demo1, the
+// accessor's output matches the request field by field, and the accessor calls leave
+// plate.running, engineCoordinator.active, compileErrors and both revisions unchanged.
+
+std::string jsonDump(const nlohmann::json& j) { return j.dump(); }
+
+/// Every PlateSimInput field compared on its own: doubles bit for bit, structs through their
+/// cryo_core JSON adapters, the rest member by member.
+void expectSameRunInput(const PlateSimInput& a, const PlateSimInput& b, const std::string& what) {
+  const auto same = [&](bool equal, const char* field) {
+    check(equal, what + ": input." + field + " matches the request");
+  };
+  const auto optDouble = [](const std::optional<double>& x, const std::optional<double>& y) {
+    return x.has_value() == y.has_value() && (!x.has_value() || std::memcmp(&*x, &*y, sizeof(double)) == 0);
+  };
+  const auto bits = [](double x, double y) { return std::memcmp(&x, &y, sizeof(double)) == 0; };
+  same(a.discretization.has_value() == b.discretization.has_value() &&
+           (!a.discretization || jsonDump(*a.discretization) == jsonDump(*b.discretization)),
+       "discretization");
+  same(a.mesh.positions == b.mesh.positions, "mesh.positions");
+  same(bits(a.voxelSize, b.voxelSize), "voxelSize");
+  same(jsonDump(a.material) == jsonDump(b.material), "material");
+  same(bits(a.hCoolant, b.hCoolant), "hCoolant");
+  same(bits(a.Tcoolant, b.Tcoolant), "Tcoolant");
+  same(a.wettedMode == b.wettedMode, "wettedMode");
+  same(optDouble(a.floodLevel, b.floodLevel), "floodLevel");
+  same(optDouble(a.floodVaporH, b.floodVaporH), "floodVaporH");
+  same(a.flooded.has_value() == b.flooded.has_value(), "flooded presence");
+  if (a.flooded && b.flooded) {
+    same(a.flooded->refrigerant == b.flooded->refrigerant, "flooded.refrigerant");
+    same(bits(a.flooded->pressure, b.flooded->pressure), "flooded.pressure");
+    same(a.flooded->chargeInverse.has_value() == b.flooded->chargeInverse.has_value(),
+         "flooded.chargeInverse presence");
+    if (a.flooded->chargeInverse && b.flooded->chargeInverse) {
+      same(bits(a.flooded->chargeInverse->commandedKg, b.flooded->chargeInverse->commandedKg) &&
+               bits(a.flooded->chargeInverse->externalInventoryKg,
+                    b.flooded->chargeInverse->externalInventoryKg) &&
+               bits(a.flooded->chargeInverse->mdotTotal, b.flooded->chargeInverse->mdotTotal),
+           "flooded.chargeInverse");
+    }
+    same(a.flooded->jet.has_value() == b.flooded->jet.has_value(), "flooded.jet presence");
+  }
+  same(jsonDump(a.load) == jsonDump(b.load), "load");
+  same(optDouble(a.hAmbient, b.hAmbient), "hAmbient");
+  same(optDouble(a.Tambient, b.Tambient), "Tambient");
+  same(a.maxIterations == b.maxIterations, "maxIterations");
+  same(optDouble(a.tolerance, b.tolerance), "tolerance");
+  same(a.maxTotalCells == b.maxTotalCells, "maxTotalCells");
+  same(a.maxSolidCells == b.maxSolidCells, "maxSolidCells");
+  same(a.channels.has_value() == b.channels.has_value() &&
+           (!a.channels || jsonDump(*a.channels) == jsonDump(*b.channels)),
+       "channels");
+  same(a.bath.has_value() == b.bath.has_value() &&
+           (!a.bath || (a.bath->family == b.bath->family && a.bath->fluid == b.bath->fluid)),
+       "bath");
+  same(a.solveFor.has_value() == b.solveFor.has_value() &&
+           (!a.solveFor || (a.solveFor->label == b.solveFor->label &&
+                            bits(a.solveFor->maxJunctionTemp, b.solveFor->maxJunctionTemp))),
+       "solveFor");
+  same(a.ihsBlock.has_value() == b.ihsBlock.has_value() &&
+           (!a.ihsBlock || jsonDump(*a.ihsBlock) == jsonDump(*b.ihsBlock)),
+       "ihsBlock");
+  bool bodies = a.sourceBodies.size() == b.sourceBodies.size();
+  for (std::size_t i = 0; bodies && i < a.sourceBodies.size(); ++i) {
+    bodies = a.sourceBodies[i].id == b.sourceBodies[i].id &&
+             bits(a.sourceBodies[i].power, b.sourceBodies[i].power) &&
+             a.sourceBodies[i].regions.size() == b.sourceBodies[i].regions.size();
+  }
+  same(bodies, "sourceBodies");
+  bool interfaces = a.interfaces.size() == b.interfaces.size();
+  for (std::size_t i = 0; interfaces && i < a.interfaces.size(); ++i) {
+    interfaces = a.interfaces[i].a == b.interfaces[i].a && a.interfaces[i].b == b.interfaces[i].b &&
+                 bits(a.interfaces[i].resistance, b.interfaces[i].resistance);
+  }
+  same(interfaces, "interfaces");
+  same(a.warmStart.has_value() == b.warmStart.has_value(), "warmStart presence");
+  bool components = a.sourceBodyComponents.size() == b.sourceBodyComponents.size();
+  for (std::size_t i = 0; components && i < a.sourceBodyComponents.size(); ++i) {
+    components = a.sourceBodyComponents[i].has_value() == b.sourceBodyComponents[i].has_value() &&
+                 (!a.sourceBodyComponents[i] ||
+                  a.sourceBodyComponents[i]->positions == b.sourceBodyComponents[i]->positions);
+  }
+  same(components, "sourceBodyComponents");
+}
+
+std::string specDumpOrAbsent(const std::optional<SystemSpec>& spec) {
+  return spec.has_value() ? nlohmann::json(*spec).dump() : std::string("absent");
+}
+
+struct RunSideEffects {
+  bool running;
+  bool active;
+  std::vector<std::string> compileErrors;
+  uint64_t cycleRevision;
+  uint64_t plateRevision;
+};
+
+RunSideEffects sideEffectsOf(const AppState& s) {
+  return RunSideEffects{s.plate.running, s.engineCoordinator.active.has_value(), s.compileErrors,
+                        s.cycleInputRevision, s.plateInputRevision};
+}
+
+void expectNoSideEffects(const RunSideEffects& before, const AppState& s, const std::string& what) {
+  check(s.plate.running == before.running, what + ": plate.running unchanged");
+  check(s.engineCoordinator.active.has_value() == before.active,
+        what + ": engineCoordinator.active unchanged");
+  check(s.compileErrors == before.compileErrors, what + ": compileErrors unchanged");
+  check(s.cycleInputRevision == before.cycleRevision &&
+            s.plateInputRevision == before.plateRevision,
+        what + ": both revisions unchanged");
+}
+
+/// plateRunInputs() then beginRunPlate(): the accessor is side-effect free and every request
+/// field equals the accessor's.
+void expectPlateRunInputsEqualRequest(AppState& s, const std::string& what) {
+  const RunSideEffects before = sideEffectsOf(s);
+  const std::optional<PlateRunInputs> run = s.plateRunInputs();
+  const std::optional<PlateRunInputs> again = s.plateRunInputs();
+  expectNoSideEffects(before, s, what + " (plateRunInputs)");
+  check(before.active == false && before.running == false, what + ": nothing runs before");
+  check(run.has_value() && again.has_value(), what + ": plateRunInputs returns the run's inputs");
+  const std::optional<PlateRunRequest> req = s.beginRunPlate();
+  check(req.has_value(), what + ": beginRunPlate admits the run");
+  check(s.plate.running && s.engineCoordinator.active.has_value(),
+        what + ": beginRunPlate (not the accessor) claims and sets running");
+  if (!run.has_value() || !req.has_value()) return;
+  expectSameRunInput(run->input, req->input, what);
+  check(run->coolantFluid == req->coolantFluid, what + ": coolantFluid matches the request");
+  check(specDumpOrAbsent(run->coupledCycleSpec) == specDumpOrAbsent(req->coupledCycleSpec),
+        what + ": coupledCycleSpec matches the request (ambient included)");
+  check(run->commandedChargeKg == req->commandedChargeKg,
+        what + ": commandedChargeKg matches the request");
+  check(specDumpOrAbsent(again->coupledCycleSpec) == specDumpOrAbsent(run->coupledCycleSpec) &&
+            again->coolantFluid == run->coolantFluid,
+        what + ": a second accessor call returns the same fields");
+}
+
+void loadE2E2Fixture(AppState& s, const fs::path& designsDir, const std::string& name) {
+  std::ifstream in(designsDir / name, std::ios::binary);
+  std::stringstream text;
+  text << in.rdbuf();
+  const AppState::LoadResult loaded = s.loadDesign(text.str());
+  check(loaded.ok, "2E.2 fixture loads: " + name, loaded.error);
+  if (s.plate.expectedMeshName.has_value() &&
+      *s.plate.expectedMeshName == cryo::plate::kSampleMeshName) {
+    s.setPlateMesh(std::make_shared<TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  }
+  s.engineReady({});
+}
+
+void constRunInputsEqualTheRequest(const fs::path& designsDir) {
+  // (a) A flooded From-cycle pool with a solved cycle: the coupled routing attaches the compiled
+  // spec (ambient included) and the commanded charge.
+  {
+    const DemoDesign* demo = findDemo("r290-chiller-1kw");
+    check(demo != nullptr, "2E.2: r290-chiller-1kw demo present");
+    if (demo != nullptr) {
+      AppState s;
+      auto mesh = std::make_shared<TriangleMesh>(cryo::plate::generateSamplePlate());
+      s.setPlateMesh(mesh, std::string(cryo::plate::kSampleMeshName));
+      std::vector<PartNode> nodes = demo->nodes;
+      for (PartNode& n : nodes) {
+        if (n.id == "demo1-comp") std::get<CompressorData>(n.data).refrigerantCharge = 450.0;
+      }
+      s.setGraph(nodes, demo->edges);
+      s.plate.wettedMode = WettedMode::FloodedPool;
+      s.plate.channels.source = ChannelsSource::FromCycle;
+      s.plate.tcoolantMode = TcoolantMode::FromCycle;
+      auto res = std::make_shared<SystemResult>();
+      res->ok = true;
+      LoopResult loop;
+      loop.loopId = "demo1-comp";
+      loop.refrigerant = "R290";
+      loop.Pe = 2.8e5;
+      loop.Te = 263.15;
+      res->loops.push_back(loop);
+      s.cycleResult = res;
+      s.setAmbient(301.5, 0.4);
+      s.markPlateInputChanged();
+      s.engineReady({});
+      const std::optional<PlateRunInputs> run = s.plateRunInputs();
+      check(run && run->input.flooded.has_value() && run->coupledCycleSpec.has_value() &&
+                run->commandedChargeKg == std::optional<double>(0.45) &&
+                !run->coolantFluid.has_value(),
+            "2E.2 (a): the flooded From-cycle inputs carry the coupled spec and the charge");
+      check(run && run->coupledCycleSpec && run->coupledCycleSpec->ambient.has_value() &&
+                run->coupledCycleSpec->ambient->T == 301.5,
+            "2E.2 (a): the coupled spec carries the ambient");
+      expectPlateRunInputsEqualRequest(s, "2E.2 (a) flooded From-cycle");
+    }
+  }
+  // (b) Single-phase channels on a non-default coolant (E1 fixture switched to single phase).
+  {
+    AppState s;
+    loadE2E2Fixture(s, designsDir, "plate-e1-sample-r134a.design.json");
+    s.plate.channels.phase = ChannelPhase::SinglePhase;
+    s.plate.channels.inletTemperature = 300;
+    cryo::CoolantFluidSpec meg;
+    meg.kind = cryo::CoolantFluidKind::Incomp;
+    meg.name = "MEG";
+    meg.massFraction = 0.3;
+    s.plate.channels.fluid = meg;
+    s.markPlateInputChanged();
+    const std::optional<PlateRunInputs> run = s.plateRunInputs();
+    check(run && run->input.channels.has_value() &&
+              run->coolantFluid == std::optional<cryo::CoolantFluidSpec>(meg) &&
+              !run->coupledCycleSpec.has_value(),
+          "2E.2 (b): single-phase channels carry the authored coolant");
+    expectPlateRunInputsEqualRequest(s, "2E.2 (b) single-phase MEG");
+  }
+  // (b') The same coolant on a two-phase run never reaches the prep.
+  {
+    AppState s;
+    loadE2E2Fixture(s, designsDir, "plate-e1-sample-r134a.design.json");
+    cryo::CoolantFluidSpec meg;
+    meg.kind = cryo::CoolantFluidKind::Incomp;
+    meg.name = "MEG";
+    meg.massFraction = 0.3;
+    s.plate.channels.fluid = meg;
+    s.markPlateInputChanged();
+    const std::optional<PlateRunInputs> run = s.plateRunInputs();
+    check(run && !run->coolantFluid.has_value(),
+          "2E.2 (b'): a two-phase run carries no coolantFluid");
+    expectPlateRunInputsEqualRequest(s, "2E.2 (b') two-phase");
+  }
+  // No plate input: the accessor is nullopt exactly when plateInput() is.
+  {
+    AppState s;
+    s.engineReady({});
+    check(!s.plateRunInputs().has_value() && !s.plateInput().has_value(),
+          "2E.2: no mesh gives no run inputs");
+  }
+  // (c) demo1: cycleRunInputs() then beginRunCycle().
+  {
+    AppState s;
+    loadE2E2Fixture(s, designsDir, "demo1-r290-chiller.json");
+    s.setAmbient(296.0, 0.55);
+    s.compileErrors = {"sentinel"};
+    const RunSideEffects before = sideEffectsOf(s);
+    const CompileOutput out = s.cycleRunInputs();
+    expectNoSideEffects(before, s, "2E.2 (c) cycleRunInputs");
+    check(out.spec.has_value() && out.errors.empty(), "2E.2 (c): demo1 compiles");
+    check(out.spec && out.spec->ambient.has_value() && out.spec->ambient->T == 296.0 &&
+              out.spec->ambient->relHumidity == std::optional<double>(0.55),
+          "2E.2 (c): cycleRunInputs attaches the ambient");
+    const std::optional<CycleRunRequest> req = s.beginRunCycle();
+    check(req.has_value(), "2E.2 (c): beginRunCycle admits the run");
+    check(req && out.spec && nlohmann::json(req->spec).dump() == nlohmann::json(*out.spec).dump(),
+          "2E.2 (c): the cycle spec matches the request, ambient included");
+    check(s.compileErrors == out.errors, "2E.2 (c): beginRunCycle still writes compileErrors");
+  }
+  // (c') A graph that does not compile: the accessor reports the errors without writing them;
+  // beginRunCycle writes the same errors and admits nothing.
+  {
+    AppState s;
+    s.engineReady({});
+    const DemoDesign* demo = findDemo("r290-chiller-1kw");
+    if (demo != nullptr) {
+      std::vector<PartNode> nodes = demo->nodes;
+      nodes.pop_back();
+      s.setGraph(nodes, {});
+    }
+    s.compileErrors.clear();
+    const CompileOutput out = s.cycleRunInputs();
+    check(!out.spec.has_value() && !out.errors.empty() && s.compileErrors.empty(),
+          "2E.2 (c'): cycleRunInputs reports compile errors without writing compileErrors");
+    check(!s.beginRunCycle().has_value() && s.compileErrors == out.errors &&
+              !s.engineCoordinator.active.has_value(),
+          "2E.2 (c'): beginRunCycle writes the same errors and claims nothing");
+  }
+}
+
 // ---- N8/W1: workshop section coupling (loadDesign reify + serializeDesign patch guard) ------
 void workshopSectionCoupling(const fs::path& designsDir) {
   using ojson = nlohmann::ordered_json;
@@ -5823,6 +6101,7 @@ void run() {
   beginRunPlateFloodedAssembly();
   beginRunPlateChargeInverseAssembly();
   beginRunPlateCoupledRouting();
+  constRunInputsEqualTheRequest(designsDir);  // E18 2E.2, spec 2E test 3
   loadDesignFixtures(designsDir);
   ambientPlausibility();
   loadDesignRejects();

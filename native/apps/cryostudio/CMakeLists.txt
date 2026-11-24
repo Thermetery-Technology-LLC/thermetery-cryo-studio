@@ -46,6 +46,7 @@ add_executable(cryostudio
   export_tables.cpp
   export_field_vtk.cpp
   submission_fingerprint.cpp
+  run_fingerprint.cpp
   transient_cli.cpp
   transient_pool_context.cpp
   slhx_check_cli.cpp
@@ -740,6 +741,7 @@ if(CRYO_BUILD_TESTS)
     export_stamp.cpp
     build_info.cpp
     submission_fingerprint.cpp
+    run_fingerprint.cpp          # E18 2E.2: plate and cycle inputs_current by fingerprint
     plate_cli_json.cpp)
   target_include_directories(cryostudio_export_stamp_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -749,6 +751,31 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_export_stamp_test)
   add_test(NAME "cryostudio::export_stamp" COMMAND cryostudio_export_stamp_test)
   set_tests_properties("cryostudio::export_stamp" PROPERTIES LABELS "cpu;app")
+
+  # E18 2E.2 (spec 2E test 4): the current-state fingerprint equals the ledger fingerprint of the
+  # beginPlateRun token on three fixtures, moves with the inputs it covers, and agrees with
+  # inputs_current after undo and redo; the engine-updated check. The controller (and the sweep
+  # runner and export stamp it links) supplies the ledger; cryo_test_support the fixtures.
+  add_executable(cryostudio_run_fingerprint_test
+    tests/run_fingerprint_test.cpp
+    run_fingerprint.cpp
+    window_async_controller.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_run_fingerprint_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_run_fingerprint_test PRIVATE cryo_app cryo_plate
+                        cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_run_fingerprint_test)
+  cryo_fp_strict(cryostudio_run_fingerprint_test)
+  add_test(NAME "cryostudio::run_fingerprint" COMMAND cryostudio_run_fingerprint_test)
+  set_tests_properties("cryostudio::run_fingerprint" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   # E17 1C.2 (test 5): the five File > Export CSV builders. Copies the results_panel_model target
   # (the panel's sensible-phase helper and bath title live in results_panel_model.cpp and
