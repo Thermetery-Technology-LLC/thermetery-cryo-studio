@@ -365,7 +365,7 @@ void runPlateSweep() {
   ui::SweepCsvContext ctx;
   ctx.sweepId = "sweep-1";
   ctx.pointUtc = {"2026-11-24T09:00:01Z", "2026-11-24T09:00:02Z", "2026-11-24T09:00:03Z"};
-  ctx.backend = "cpu";
+  ctx.pointBackend = {"cpu", "gpu", "cpu"};
   ctx.stampLines = cryostudio::stampLines(stamp, cryo::app::kRunRecordsTableId);
   ctx.statusOf = [](const cryo::app::RunRecord& r) {
     return r.inputFp == "fnv1a64:0000000000000003" ? cryo::app::RunStatus::Current
@@ -376,6 +376,8 @@ void runPlateSweep() {
             records[0].label == "point 1 of 5" && records[0].createdUtc == "2026-11-24T09:00:01Z" &&
             records[3].createdUtc.empty() && records[1].error == std::optional<std::string>("boom"),
         "one record per settled point, with ids, labels and times");
+  check(records[0].backend == "cpu" && records[1].backend == "gpu" && records[3].backend.empty(),
+        "each record carries the backend of its own point (a missing entry is empty)");
   const std::string csv = ui::sweepCsv(*sweep, ctx);
   check(csv.rfind("\xEF\xBB\xBF# format: ", 0) == 0, "the CSV starts with the BOM and the stamp");
   for (const char* line : {"# table: run_records\n", "# engine_version: per-row\n",
@@ -405,6 +407,10 @@ void runPlateSweep() {
     check(row0[col("status")] == "stale: inputs changed" && row2[col("status")] == "current",
           "the status column is each row's status against the document");
     check(row3[col("Rjc_K_per_W")].empty(), "a NaN Rjc is a blank cell");
+    const std::vector<std::string> row1 = splitComma(lines[2]);
+    check(col("backend") >= 0 && row0[col("backend")] == "cpu" && row1[col("backend")] == "gpu" &&
+              row3[col("backend")].empty(),
+          "the CSV backend column is each point's own backend");
   }
 
   // A cancelled cycle sweep says that the dropped point may still be finishing.

@@ -195,6 +195,7 @@ struct ShellState {
   // (the CSV's sweep_id).
   cryostudio::ui::SweepWindowState sweepWindow;
   std::vector<std::string> sweepPointUtc;
+  std::vector<std::string> sweepPointBackend;  // plate engine preference when point k settled
   std::size_t sweepsBegun{0};
   cryostudio::ui::ChromeState chrome;  // transient load-error banner
 
@@ -1077,6 +1078,10 @@ void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effe
   // E18 2E.6: when each sweep point settled, for the Sweep window's CSV.
   for (std::size_t k : effects.sweepPointsSettled) {
     if (k < st.sweepPointUtc.size()) st.sweepPointUtc[k] = utcNowText();
+    if (k < st.sweepPointBackend.size() && st.asyncController.sweep().has_value() &&
+        st.asyncController.sweep()->target() == cryostudio::SweepTarget::Plate) {
+      st.sweepPointBackend[k] = st.plateGpuEngine ? "gpu" : "cpu";
+    }
   }
   if (effects.plateResultAccepted && st.app.plate.result) {
     cryostudio::ui::plateViewportResultArrived(st.plateViewport, *st.app.plate.result, st.app.plateInputRevision);
@@ -1414,6 +1419,7 @@ void runSweepFromWindow(ShellState& st, const cryostudio::SweepPlan& plan) {
   if (started && sweep.has_value()) {
     ++st.sweepsBegun;
     st.sweepPointUtc.assign(sweep->points().size(), std::string());
+    st.sweepPointBackend.assign(sweep->points().size(), std::string());
   }
   applyWindowAsyncEffects(st, std::move(begin.effects));
 }
@@ -1436,9 +1442,7 @@ void exportSweepCsvFromWindow(ShellState& st) {
   cryostudio::ui::SweepCsvContext context;
   context.sweepId = "sweep-" + std::to_string(st.sweepsBegun);
   context.pointUtc = st.sweepPointUtc;
-  context.backend = sweep->target() == cryostudio::SweepTarget::Plate
-                        ? std::string(st.plateGpuEngine ? "gpu" : "cpu")
-                        : std::string();
+  context.pointBackend = st.sweepPointBackend;
   context.stampLines = cryostudio::stampLines(stamp, cryo::app::kRunRecordsTableId);
   context.statusOf = [&st](const cryo::app::RunRecord& record) {
     return cryostudio::currentRunStatus(record, st.app, st.runFingerprints);

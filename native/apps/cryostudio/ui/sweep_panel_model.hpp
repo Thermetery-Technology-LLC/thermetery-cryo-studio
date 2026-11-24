@@ -117,7 +117,7 @@ struct SweepFormVerdict {
 SweepFormVerdict sweepFormVerdict(const SweepForm& form, bool sweepRunning, bool engineBusy,
                                   const std::optional<std::string>& refusal);
 
-/// "Cycle held fixed: the plate's coolant comes from the solved cycle as it is now." when a
+/// "Cycle held fixed: the plate's coolant comes from the cycle result as it is now." when a
 /// plate field is swept on a design whose plate run reads the cycle result (From-cycle coolant
 /// T, or From-cycle channels), else empty (spec 2E "Edge cases").
 std::string sweepCycleHeldFixedNote(const cryo::app::AppState& app, SweepField field);
@@ -196,7 +196,9 @@ struct SweepCsvContext {
   std::string sweepId;  ///< the sweep_id column, e.g. "sweep-2"
   /// createdUtc of point k (when its completion arrived); a missing entry is empty.
   std::vector<std::string> pointUtc;
-  std::string backend;  ///< metadata only ("cpu" / "gpu" for a plate sweep, "" for a cycle)
+  /// Backend of point k, as it was when that point settled (metadata only: "cpu" / "gpu" for a
+  /// plate sweep, "" for a cycle); a missing entry is empty.
+  std::vector<std::string> pointBackend;
   /// 1C's stampLines (buildIdentityStamp with exportedUtc); runRecordsCsv writes table
   /// run_records, the per-row lines and mesh over it.
   cryo::app::CsvStampLines stampLines;

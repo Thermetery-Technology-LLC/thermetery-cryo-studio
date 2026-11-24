@@ -449,7 +449,7 @@ std::vector<RunRecord> sweepCsvRecords(const SweepRunner& sweep, const SweepCsvC
     meta.id = context.sweepId + "-" + std::to_string(k + 1);
     meta.label = "point " + std::to_string(k + 1) + " of " + std::to_string(total);
     meta.createdUtc = k < context.pointUtc.size() ? context.pointUtc[k] : std::string();
-    meta.backend = context.backend;
+    meta.backend = k < context.pointBackend.size() ? context.pointBackend[k] : std::string();
     records.push_back(sweepPointRecord(sweep, k, meta, context.sweepId));
   }
   return records;

@@ -184,7 +184,7 @@ In the window, Simulate > Sweep… runs the same sweep through the same controll
 screen units (W, g/s, °C, `\mathrm{W\,m^{-2}\,K^{-1}}`, rpm) with a node picker for cycle fields,
 the progress with Cancel, a table and a plot of the settled points, and Export CSV, which writes
 the same columns in screen units (`Tmax_C`, `sweep_value_W`) with each row's status against the
-open design. Its points join the run history like any other run.
+open design (compressor speed stays in rev/s, `sweep_value_rev_per_s`). Its points join the run history like any other run.
 
 | FIELD | Swept input (SI) | Needs |
 |---|---|---|
