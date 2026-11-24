@@ -1,4 +1,4 @@
-// export_menu_model.cpp — see export_menu_model.hpp (E17 1C.5).
+// export_menu_model.cpp — see export_menu_model.hpp (E17 1C.5; the fingerprint rule E18 2E.2b).
 #include "export_menu_model.hpp"
 
 #include <algorithm>
@@ -7,6 +7,7 @@
 #include "cryo/plate_loop.hpp"
 #include "cryo/types.hpp"
 #include "export_tables.hpp"
+#include "run_fingerprint.hpp"
 
 namespace cryostudio::ui {
 namespace {
@@ -68,19 +69,19 @@ PlateExport plateExport(const cryo::app::AppState& app) {
     out.reason = app.plate.loopResult && !app.plate.loopResult->ok ? kTipLoopFailed : kTipNoPlate;
     return out;
   }
-  if (!app.plate.result->ok) {
-    out.reason = kTipPlateFailed;
-    return out;
-  }
+  // The loop-station test comes first (E17 ruling 39): a station whose own plate result has
+  // ok=false is a failed LOOP run for the user, so it gets the loop wording, not the plate one.
   if (app.plate.loopResult && sharesOwner(app.plate.result, app.plate.loopResult)) {
     out.loopStation = true;
-    if (!app.plate.loopResult->ok) {
-      out.reason = kTipLoopFailed;
-      return out;
-    }
     out.station = stationName(*app.plate.loopResult, app.plate.loopStationSelected);
-    if (!out.station) out.reason = kTipNoStation;
+    if (!app.plate.loopResult->ok || !app.plate.result->ok) {
+      out.reason = kTipLoopFailed;
+    } else if (!out.station) {
+      out.reason = kTipNoStation;
+    }
+    return out;
   }
+  if (!app.plate.result->ok) out.reason = kTipPlateFailed;
   return out;
 }
 
@@ -156,8 +157,11 @@ ExportStamp exportStampFor(const cryo::app::AppState& app, ExportMenuItem item,
     case ExportMenuItem::CycleSummary:
       if (app.cycleResult) {
         stamp.engineVersion = engineStamp(*app.cycleResult);
-        // The revision rule (D-E17-8): 2E.2 replaces this with fingerprint equality.
-        stamp.inputsCurrent = app.cycleResult->ok && !app.cycleStale;
+        // The fingerprint rule (D-E17-8, spec 2E "Validity"): the run's admission fingerprint
+        // equals what a cycle Run would be admitted with now. A result that is not ok is never
+        // current, as before.
+        stamp.inputsCurrent =
+            app.cycleResult->ok && fingerprintInputsCurrent(inputHash, currentCycleFingerprint(app));
         stamp.mesh = kStampMeshNone;
       }
       break;
@@ -170,11 +174,14 @@ ExportStamp exportStampFor(const cryo::app::AppState& app, ExportMenuItem item,
       stamp.mesh = meshDescriptor(*app.plate.result);
       if (source.loopStation) {
         stamp.engineVersion = engineStamp(*app.plate.loopResult, *app.plate.result);
-        stamp.inputsCurrent = app.plateLoopResultCurrent();
+        stamp.inputsCurrent = app.plate.result->ok && app.plateLoopResultCurrent();
         stamp.station = source.station;
       } else {
+        // The fingerprint rule, as for the cycle items. A loop station above keeps the loop's
+        // revision rule: there is no loop current-state hash.
         stamp.engineVersion = engineStamp(*app.plate.result);
-        stamp.inputsCurrent = app.plateResultCurrent();
+        stamp.inputsCurrent = app.plate.result->ok &&
+                              fingerprintInputsCurrent(inputHash, currentPlateFingerprint(app));
       }
       break;
     }

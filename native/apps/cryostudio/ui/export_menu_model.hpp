@@ -13,18 +13,25 @@
 // only with a docs update):
 //   - 1C.6 appends its PNG members to ExportMenuItem (after TransientMarch) and their rules to
 //     exportMenuEntries; no placeholder exists today.
-//   - 2E.2 switches inputs_current of the cycle and plate stamps from the revision rule to
-//     fingerprint equality in exportStampFor, the one place that decides it.
+//   - exportStampFor is the one place that decides inputs_current of a menu export. Since E18
+//     2E.2b the cycle items and the plain plate items read the fingerprint rule (D-E17-8, spec
+//     2E "Validity"): fingerprintInputsCurrent(inputHash, currentCycleFingerprint(app) or
+//     currentPlateFingerprint(app)), so an undo back to the run's inputs reads true again and a
+//     result published with no ledger entry (inputHash nullopt) reads false.
 //
-// Stamp sources (the 1C.3 sources, exactly; plate_e2e_cli.cpp and cycle_cli.cpp are the twins):
-//   cycle items : engineVersion engineStamp(*cycleResult), inputsCurrent cycleResult ok and not
-//                 cycleStale, mesh kStampMeshNone, no station.
-//   plate items, plain result : engineStamp(*plate.result), inputsCurrent plateResultCurrent(),
-//                 mesh meshDescriptor(*plate.result), no station.
+// Stamp sources (the 1C.3 sources, with 2E.2b's inputs_current; plate_e2e_cli.cpp and
+// cycle_cli.cpp are the twins and still apply the revision rule, having no run ledger):
+//   cycle items : engineVersion engineStamp(*cycleResult), inputsCurrent cycleResult ok and
+//                 fingerprintInputsCurrent(inputHash, currentCycleFingerprint(app)), mesh
+//                 kStampMeshNone, no station.
+//   plate items, plain result : engineStamp(*plate.result), inputsCurrent plate.result ok and
+//                 fingerprintInputsCurrent(inputHash, currentPlateFingerprint(app)), mesh
+//                 meshDescriptor(*plate.result), no station.
 //   plate items, loop station : engineStamp(*plate.loopResult, *plate.result), inputsCurrent
 //                 plateLoopResultCurrent(), mesh meshDescriptor(*plate.result), station
 //                 "<branch id>/<station id>" of the station at plate.loopStationSelected.
-//   inputHash is the caller's, kStampUnavailable when it has none.
+//   inputHash is the caller's, kStampUnavailable when it has none. The transient item's stamp
+//   stays in its handler (the QW-3 stale expression); there is no loop or transient hash.
 // ============================================================================================
 #pragma once
 
@@ -75,7 +82,9 @@ std::string exportDefaultFileName(ExportMenuItem item, const std::string& localD
 
 /// The stamp of a cycle or plate item: buildIdentityStamp() plus the sources in the header
 /// comment. `inputHash` is publishedFingerprint of the exported owner, nullopt when the ledger
-/// has no entry (then kStampUnavailable). For the transient item (whose stamp stays in its
+/// has no entry (then kStampUnavailable, and a cycle or plain plate item stamps inputs_current
+/// false). The current-state fingerprint is computed here, at export time. For the transient
+/// item (whose stamp stays in its
 /// handler), or when the result the item exports is absent, only the identity, the hash and
 /// exportedUtc are set.
 ExportStamp exportStampFor(const cryo::app::AppState& app, ExportMenuItem item,

@@ -16,21 +16,38 @@
 // transient facts), the stamps of a cycle, a plain plate result and a loop station against the
 // 1C.3 sources computed directly, the owner test that tells a loop station from a plain result,
 // and the default file names. The checks run on a default-constructed AppState.
+//
+// E18 2E.2b: the cycle items and the plain plate items stamp inputs_current by the fingerprint
+// rule (fingerprintInputsCurrent over the run's admission fingerprint and currentCycleFingerprint
+// or currentPlateFingerprint). The run's fingerprint is taken as the current-state fingerprint at
+// "run" time, which 2E.2's run_fingerprint test proves equals the ledger's. Pinned: current when
+// they match; false after an input edit; true again after an undo (cycle) or an edit back (plate)
+// to the run's inputs, while the revision rule would say false; false with no published
+// fingerprint; a loop station still follows plateLoopResultCurrent(); and a loop station whose
+// own plate result failed gets the loop tooltip (E17 ruling 39). The cycle state is demo 0 of
+// cryo/app/demos.hpp and the plate state the procedural sample plate with one heat source.
 // ============================================================================================
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/demos.hpp"
+#include "cryo/app/loadmap.hpp"
+#include "cryo/plate/design_lower.hpp"  // kSampleMeshName
+#include "cryo/plate/sample.hpp"
 #include "cryo/plate_loop.hpp"
 #include "cryo/types.hpp"
 #include "export_stamp.hpp"
 #include "export_tables.hpp"
+#include "run_fingerprint.hpp"
 #include "ui/export_menu_model.hpp"
 #include "ui/platelab/results_panel_model.hpp"
 
@@ -293,17 +310,12 @@ void viewModelChecks() {
               "run the cycle again.",
           "cycle failed: tooltip: " + tooltipOf(e, ExportMenuItem::CycleStatePoints));
 
-    // Stale (D-E17-8): still enabled, and the stamp says inputs_current false.
+    // Stale (D-E17-8): still enabled. The stamp's inputs_current is the fingerprint rule's,
+    // pinned in the 2E.2b block below.
     app.cycleResult = cycle;
-    app.cycleStale = false;
-    const cryostudio::ExportStamp current =
-        exportStampFor(app, ExportMenuItem::CycleSummary, std::string("fnv1a64:0123456789abcdef"), utc);
-    check(current.inputsCurrent, "cycle: a current result stamps inputs_current true");
     app.cycleStale = true;
     e = exportMenuEntries(app, noTransient);
     checkItems(e, kCycleItems, 2, true, "cycle stale");
-    check(!exportStampFor(app, ExportMenuItem::CycleStatePoints, std::nullopt, utc).inputsCurrent,
-          "cycle: a stale result stamps inputs_current false");
   }
 
   // ---- the cycle stamp, field by field ----
@@ -318,7 +330,9 @@ void viewModelChecks() {
       check(st.appVersion == id.appVersion && st.commit == id.commit, "cycle stamp: identity from the build");
       check(st.engineVersion == cryostudio::engineStamp(*cycle), "cycle stamp: engine version");
       check(st.inputHash == "fnv1a64:00000000000000aa", "cycle stamp: the hash argument");
-      check(st.inputsCurrent == (cycle->ok && !app.cycleStale), "cycle stamp: inputs_current");
+      // An empty graph does not compile: no current fingerprint, so never current (2E.2b).
+      check(!cryostudio::currentCycleFingerprint(app).has_value() && !st.inputsCurrent,
+            "cycle stamp: inputs_current false with no current fingerprint");
       check(st.mesh == cryostudio::kStampMeshNone, "cycle stamp: mesh is none");
       check(!st.station.has_value(), "cycle stamp: no station");
       check(st.exportedUtc == utc, "cycle stamp: exported_utc is the argument");
@@ -342,7 +356,10 @@ void viewModelChecks() {
       const cryostudio::ExportStamp st = exportStampFor(app, item, hash, utc);
       check(st.engineVersion == cryostudio::engineStamp(*plate), "plate stamp: engine version");
       check(st.inputHash == hash, "plate stamp: the hash argument");
-      check(st.inputsCurrent == app.plateResultCurrent() && st.inputsCurrent, "plate stamp: current");
+      // No mesh: no current plate fingerprint, so never current (2E.2b); the rule is pinned
+      // in the 2E.2b block below.
+      check(!cryostudio::currentPlateFingerprint(app).has_value() && !st.inputsCurrent,
+            "plate stamp: inputs_current false with no current fingerprint");
       check(st.mesh == cryostudio::meshDescriptor(*plate), "plate stamp: mesh descriptor");
       check(!st.station.has_value(), "plate stamp: a plain result has no station");
     }
@@ -350,14 +367,10 @@ void viewModelChecks() {
               cryostudio::kStampUnavailable,
           "plate stamp: a missing ledger entry writes unavailable");
 
-    // Stale: the items stay enabled; the stamp says false.
+    // Stale: the items stay enabled.
     app.markPlateInputChanged();
     e = exportMenuEntries(app, noTransient);
     checkItems(e, kPlateItems, 4, true, "plate stale");
-    for (ExportMenuItem item : kPlateItems)
-      check(!exportStampFor(app, item, hash, utc).inputsCurrent &&
-                exportStampFor(app, item, hash, utc).inputsCurrent == app.plateResultCurrent(),
-            "plate stale: inputs_current false");
 
     // Failed run: disabled with the failed-run reason.
     cryo::PlateSimResult failed = *plate;
@@ -456,7 +469,8 @@ void viewModelChecks() {
     check(!st.station.has_value(), "owner: a separate plate.result is stamped without a station");
     check(st.engineVersion == cryostudio::engineStamp(*plain),
           "owner: a separate plate.result uses the plain engine stamp: " + st.engineVersion);
-    check(st.inputsCurrent == app.plateResultCurrent(), "owner: inputs_current is plateResultCurrent()");
+    check(!st.inputsCurrent && app.plateLoopResultCurrent(),
+          "owner: a separate plate.result is stamped by the fingerprint rule, not the loop's rule");
     check(st.mesh == cryostudio::meshDescriptor(*plain), "owner: the plain result's mesh");
     // And a failed loop result beside a good separate plain result does not disable the items.
     cryo::app::AppState app2;
@@ -521,6 +535,225 @@ void viewModelChecks() {
           "name: temperature field");
     check(exportDefaultFileName(ExportMenuItem::TransientMarch, d) == "transient-march-2026-11-24.csv",
           "name: transient march");
+  }
+}
+
+// ---- E18 2E.2b: inputs_current by the fingerprint rule ------------------------------------------
+
+/// A graph that compiles (demo 0, the R290 chiller), so currentCycleFingerprint has a value.
+void stageCycleGraph(cryo::app::AppState& app) {
+  const cryo::app::DemoDesign& demo = cryo::app::demos().front();
+  app.setGraph(demo.nodes, demo.edges);
+}
+
+/// The procedural sample plate with one 100 W source, so currentPlateFingerprint has a value.
+void stageSamplePlate(cryo::app::AppState& app) {
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  cryo::HeatSourceRect die;
+  die.x = 0.01;
+  die.y = 0.01;
+  die.w = 0.02;
+  die.d = 0.02;
+  die.power = 100.0;
+  cryo::app::applyLoadSources(app, {die});
+}
+
+/// One user edit of the first condenser's medium inlet temperature, recorded as one undo step.
+bool editCondenser(cryo::app::AppState& app, double deltaK) {
+  for (const cryo::app::PartNode& node : app.nodes) {
+    if (const auto* cond = std::get_if<cryo::app::CondenserData>(&node.data)) {
+      cryo::app::CondenserData next = *cond;
+      next.mediumInletT += deltaK;
+      app.beginDocumentEdit();
+      app.updateNodeData(node.id, next);
+      return app.commitDocumentEdit();
+    }
+  }
+  return false;
+}
+
+void fingerprintRuleChecks() {
+  using cryostudio::ui::exportMenuEntries;
+  using cryostudio::ui::exportStampFor;
+  const ExportTransientFacts noTransient{};
+  const std::string utc = "2026-11-24T10:20:30Z";
+
+  // ---- cycle: match, edit, undo, redo, layout, no fingerprint, failed ----
+  {
+    cryo::app::AppState app;
+    stageCycleGraph(app);
+    const std::optional<std::string> runFp = cryostudio::currentCycleFingerprint(app);
+    check(runFp.has_value(), "2E.2b cycle: demo 0 compiles to a current fingerprint");
+    app.cycleResult = std::make_shared<cryo::SystemResult>(twoLoopResult());
+    app.cycleStale = false;
+    for (ExportMenuItem item : kCycleItems) {
+      const cryostudio::ExportStamp st = exportStampFor(app, item, runFp, utc);
+      check(st.inputsCurrent, "2E.2b cycle: matching fingerprints stamp inputs_current true");
+      check(st.inputHash == runFp.value_or(""), "2E.2b cycle: input_hash is the run's fingerprint");
+    }
+    // A made-up fingerprint is not the current one.
+    check(!exportStampFor(app, ExportMenuItem::CycleSummary, std::string("fnv1a64:0123456789abcdef"),
+                          utc)
+               .inputsCurrent,
+          "2E.2b cycle: another fingerprint stamps inputs_current false");
+
+    // A node move is layout: the cycle hash does not move, so still current.
+    const cryo::app::PartNode first = app.nodes.front();
+    app.moveNode(first.id, cryo::app::Vec2{first.position.x + 50.0, first.position.y});
+    check(exportStampFor(app, ExportMenuItem::CycleSummary, runFp, utc).inputsCurrent,
+          "2E.2b cycle: a node move leaves inputs_current true");
+
+    // An input edit: false.
+    check(editCondenser(app, 5.0), "2E.2b cycle: the condenser edit is one undo step");
+    check(cryostudio::currentCycleFingerprint(app) != runFp, "2E.2b cycle: the edit moves the hash");
+    std::vector<ExportMenuEntry> e = exportMenuEntries(app, noTransient);
+    checkItems(e, kCycleItems, 2, true, "2E.2b cycle edited");
+    for (ExportMenuItem item : kCycleItems)
+      check(!exportStampFor(app, item, runFp, utc).inputsCurrent,
+            "2E.2b cycle: after an input edit inputs_current is false");
+
+    // Undo back to the run's inputs: true again, although the revision rule says stale.
+    app.undoEdit();
+    check(cryostudio::currentCycleFingerprint(app) == runFp, "2E.2b cycle: undo restores the hash");
+    check(app.cycleResult != nullptr && app.cycleStale,
+          "2E.2b cycle: after undo the result is kept and the revision rule calls it stale");
+    for (ExportMenuItem item : kCycleItems)
+      check(exportStampFor(app, item, runFp, utc).inputsCurrent,
+            "2E.2b cycle: after undo back to the run's inputs inputs_current is true again");
+
+    // Redo: false again.
+    app.redoEdit();
+    check(!exportStampFor(app, ExportMenuItem::CycleStatePoints, runFp, utc).inputsCurrent,
+          "2E.2b cycle: after redo inputs_current is false");
+    app.undoEdit();
+
+    // No published fingerprint (no ledger entry): false, and input_hash unavailable.
+    const cryostudio::ExportStamp none =
+        exportStampFor(app, ExportMenuItem::CycleSummary, std::nullopt, utc);
+    check(!none.inputsCurrent && none.inputHash == cryostudio::kStampUnavailable,
+          "2E.2b cycle: no published fingerprint stamps inputs_current false and unavailable");
+
+    // A failed result with matching fingerprints is still not current.
+    cryo::SystemResult failed = twoLoopResult();
+    failed.ok = false;
+    app.cycleResult = std::make_shared<cryo::SystemResult>(failed);
+    check(!exportStampFor(app, ExportMenuItem::CycleSummary, runFp, utc).inputsCurrent,
+          "2E.2b cycle: a failed result is never current");
+  }
+
+  // ---- plain plate: match, revision-only change, edit, edit back, no fingerprint, failed ----
+  {
+    cryo::app::AppState app;
+    stageSamplePlate(app);
+    const std::optional<std::string> runFp = cryostudio::currentPlateFingerprint(app);
+    check(runFp.has_value(), "2E.2b plate: the sample plate has a current fingerprint");
+    auto plate = std::make_shared<cryo::PlateSimResult>(stampedPlate("plate-engine-test", 5));
+    app.plate.result = plate;
+    app.plate.resultInputRevision = app.plateInputRevision;
+    for (ExportMenuItem item : kPlateItems) {
+      const cryostudio::ExportStamp st = exportStampFor(app, item, runFp, utc);
+      check(st.inputsCurrent && !st.station.has_value(),
+            "2E.2b plate: matching fingerprints stamp inputs_current true");
+    }
+    check(!exportStampFor(app, ExportMenuItem::PlateSummary, std::string("fnv1a64:1111111111111111"),
+                          utc)
+               .inputsCurrent,
+          "2E.2b plate: another fingerprint stamps inputs_current false");
+
+    // The revision moves but the inputs do not: the fingerprint rule still says current.
+    app.markPlateInputChanged();
+    check(!app.plateResultCurrent() &&
+              exportStampFor(app, ExportMenuItem::PlateSummary, runFp, utc).inputsCurrent,
+          "2E.2b plate: a revision bump with unchanged inputs stays current");
+
+    // An input edit (the source power): false.
+    const std::vector<cryo::HeatSourceRect> original = app.plate.load.sources;
+    std::vector<cryo::HeatSourceRect> edited = original;
+    edited.front().power *= 1.25;
+    cryo::app::applyLoadSources(app, edited);
+    check(app.plate.result == plate, "2E.2b plate: the load edit keeps plate.result");
+    checkItems(exportMenuEntries(app, noTransient), kPlateItems, 4, true, "2E.2b plate edited");
+    for (ExportMenuItem item : kPlateItems)
+      check(!exportStampFor(app, item, runFp, utc).inputsCurrent,
+            "2E.2b plate: after an input edit inputs_current is false");
+
+    // Back to the run's inputs: true again, although the revision rule says stale.
+    cryo::app::applyLoadSources(app, original);
+    check(cryostudio::currentPlateFingerprint(app) == runFp && !app.plateResultCurrent(),
+          "2E.2b plate: the edit back restores the hash; the revision rule calls it stale");
+    for (ExportMenuItem item : kPlateItems)
+      check(exportStampFor(app, item, runFp, utc).inputsCurrent,
+            "2E.2b plate: back at the run's inputs inputs_current is true again");
+
+    // No published fingerprint: false.
+    const cryostudio::ExportStamp none =
+        exportStampFor(app, ExportMenuItem::TemperatureField, std::nullopt, utc);
+    check(!none.inputsCurrent && none.inputHash == cryostudio::kStampUnavailable,
+          "2E.2b plate: no published fingerprint stamps inputs_current false and unavailable");
+
+    // A failed result with matching fingerprints is still not current.
+    cryo::PlateSimResult failed = *plate;
+    failed.ok = false;
+    app.plate.result = std::make_shared<cryo::PlateSimResult>(failed);
+    check(!exportStampFor(app, ExportMenuItem::PlateSummary, runFp, utc).inputsCurrent,
+          "2E.2b plate: a failed result is never current");
+  }
+
+  // ---- a loop station keeps plateLoopResultCurrent() ----
+  {
+    cryo::app::AppState app;
+    stageSamplePlate(app);
+    const std::optional<std::string> plateFp = cryostudio::currentPlateFingerprint(app);
+    app.plate.loopResult = twoBranchLoop(true);
+    app.plate.loopResultInputRevision = app.plateInputRevision;
+    app.selectLoopStation(1);
+    check(app.plateLoopResultCurrent(), "2E.2b loop: the loop result is current by revision");
+    // Neither a missing fingerprint nor a foreign one changes the station's stamp.
+    for (const std::optional<std::string>& hash :
+         {std::optional<std::string>(), std::optional<std::string>("fnv1a64:2222222222222222")}) {
+      const cryostudio::ExportStamp st = exportStampFor(app, ExportMenuItem::PlateSummary, hash, utc);
+      check(st.inputsCurrent && st.station == std::optional<std::string>("b1/b1s2"),
+            "2E.2b loop: a current loop station stamps true whatever the fingerprint");
+    }
+    // A revision bump with unchanged inputs: the loop's revision rule says false, although the
+    // plate fingerprint did not move.
+    app.markPlateInputChanged();
+    check(cryostudio::currentPlateFingerprint(app) == plateFp && !app.plateLoopResultCurrent(),
+          "2E.2b loop: the bump leaves the plate hash and makes the loop stale");
+    check(!exportStampFor(app, ExportMenuItem::PlateSummary, plateFp, utc).inputsCurrent,
+          "2E.2b loop: a loop station follows plateLoopResultCurrent(), not the fingerprint");
+  }
+
+  // ---- E17 ruling 39: a loop station whose own plate result failed gets the loop tooltip ----
+  {
+    auto loop = twoBranchLoop(true);
+    auto mutableLoop = std::const_pointer_cast<cryo::PlateLoopResult>(loop);
+    mutableLoop->branches[0].stations[0].plate.ok = false;
+    cryo::app::AppState app;
+    app.plate.loopResult = loop;
+    app.plate.loopResultInputRevision = app.plateInputRevision;
+    app.selectLoopStation(0);
+    check(app.plate.result && !app.plate.result->ok && app.plate.loopResult->ok,
+          "ruling 39: station 0's own plate result failed inside an ok loop");
+    const std::vector<ExportMenuEntry> e = exportMenuEntries(app, noTransient);
+    checkItems(e, kPlateItems, 4, false, "ruling 39: failed station");
+    for (ExportMenuItem item : kPlateItems)
+      check(tooltipOf(e, item) ==
+                "The last plate loop run failed, so there is no result to export. Fix the reported "
+                "problem and run the loop again.",
+            "ruling 39: the loop wording, not the plate wording: " + tooltipOf(e, item));
+    const cryostudio::ExportStamp st =
+        exportStampFor(app, ExportMenuItem::PlateSummary, std::string("fnv1a64:2222222222222222"), utc);
+    check(st.station == std::optional<std::string>("b1/b1s1") &&
+              st.engineVersion == cryostudio::engineStamp(*app.plate.loopResult, *app.plate.result) &&
+              !st.inputsCurrent,
+          "ruling 39: the failed station is stamped as a loop station and not current: " +
+              st.station.value_or("<none>") + " " + st.engineVersion + " " +
+              (st.inputsCurrent ? "current" : "stale"));
+    // The selected station is ok again: enabled.
+    app.selectLoopStation(1);
+    checkItems(exportMenuEntries(app, noTransient), kPlateItems, 4, true, "ruling 39: ok station");
   }
 }
 
@@ -881,6 +1114,7 @@ int main() {
   }
 
   viewModelChecks();
+  fingerprintRuleChecks();
 
   if (failures != 0) {
     std::fprintf(stderr, "export_tables_test: %d failure(s)\n", failures);
