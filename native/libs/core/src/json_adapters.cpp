@@ -723,8 +723,8 @@ void from_json(const json& j, VoxelGridInfo& v) {
   v.origin = j.value("origin", std::array<double, 3>{});
 }
 
-// E18 2D: the single-phase dP split. Found by ADL from writeOpt/readOpt below (ChannelResult
-// is its only container, so the pair stays local to this file).
+// E18 2D: the single-phase dP split. Found by ADL from writeOpt/readOpt below; declared in
+// json_adapters.hpp with the other result adapters (E18 2D.7).
 void to_json(json& j, const ChannelDpParts& v) {
   j = json{{"friction", v.friction}, {"ports", v.ports}, {"acceleration", v.acceleration}};
 }

@@ -13,7 +13,9 @@
 // sorted, compact, NaN void voxels as null, optionals present-IFF-set, LF, trailing newline),
 // warnings with their message text and the provenance with its engineVersion stamp included. A
 // numeric change, a warning-text change or a version bump without regeneration therefore fails
-// here. There is NO tolerance tier: the byte gate holds on every machine.
+// here. There is NO tolerance tier: the byte gate is applied on every machine. Whether a machine
+// other than the one that minted the file reproduces the bytes is not known yet for Windows (see
+// the per-environment note below).
 //   * Missing expected file => FAIL, naming the generate command.
 //   * `plate_singlephase_golden_test --gen` writes a MISSING expected file only. It never
 //     overwrites: regeneration means deleting the stale file in the same commit that bumps
