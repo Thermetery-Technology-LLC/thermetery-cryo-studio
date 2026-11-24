@@ -118,8 +118,9 @@ struct RestoreReport {
   /// The authored plate changed by value (samePlateAuthoring): the plate result was reset and
   /// the shell resets Plate Lab drafts and the transient run.
   bool plateChanged{false};
-  /// The cycle's inputs may have changed: results were marked stale. Until 1B.4 this is true
-  /// whenever the graph or ambient slice changed by value, positions included (conservative).
+  /// The physics key (graph_io::graphKey without positions, plus ambient) differs before against
+  /// after the restore: results were marked stale and the input revisions advanced (as they are
+  /// on plateChanged too). False for a layout-only restore, which bumps nothing.
   bool physicsChanged{false};
   /// The label of the edit undone or redone, e.g. "Delete condenser".
   std::string label;
@@ -712,9 +713,10 @@ class AppState {
   // Recording rule: user mutators call markUserEdit themselves (moveNode, deleteNode,
   // deleteEdge, onConnect, addPart, updateNodeData, setAmbient, and first thing in the three
   // apply methods); derived writers never do (setEdgeLine, setGraph, routeSync, writeback,
-  // finishRun*). A commit pushes one step when a mark is set and a slice changed by value, or
-  // when the authored plate changed (samePlateAuthoring, the Plate Lab rule). Any other change
-  // refreshes the present state in place and pushes nothing.
+  // finishRun*, the Plate Lab load mirror into a linked cold plate). A commit pushes one step
+  // when a mark is set and a slice changed by value, or when the authored plate changed
+  // (samePlateAuthoring, the Plate Lab rule). Any other change refreshes the present state in
+  // place and pushes nothing.
   //
   // History never feeds dirty: documentDirty() is the only dirty signal, and the history never
   // calls markDocumentSaved or markDocumentUnsaved. Every document replace (loadDesign,
@@ -731,9 +733,11 @@ class AppState {
   void markUserEdit(const std::string& label);
   /// A transaction is open and carries a mark.
   bool hasPendingUserEdit() const;
-  /// Commit the open transaction, then restore the state before the last step. Results are
-  /// never revived: a restored graph or ambient marks the cycle stale and advances the input
-  /// revisions as a direct edit does; a restored plate resets the plate result.
+  /// Commit the open transaction, then restore the state before the last step: plate first,
+  /// then graph, ambient, workshop and doc slices, then the settle, then staleness once. Results
+  /// are never revived: on a physics or plate change (RestoreReport) both input revisions
+  /// advance and the cycle result, if any, is marked stale; a restored plate resets the plate
+  /// result. A layout-only restore bumps nothing, so a running solve still publishes.
   RestoreReport undoEdit();
   /// Commit the open transaction (a new step drops the redo branch), then re-apply the last
   /// undone step.

@@ -11,6 +11,7 @@
 
 #include "cryo/app/tubes/routeSync.hpp"
 #include "cryo/app/tubes/writeback.hpp"
+#include "graph_io.hpp"
 
 namespace cryo::app {
 
@@ -137,6 +138,15 @@ bool sameGraphShape(const GraphSlice& slice, const std::vector<PartNode>& nodes,
 bool sameAmbientValue(const AmbientSlice& slice, double T, double relHumidity) {
   return std::memcmp(&slice.T, &T, sizeof(double)) == 0 &&
          std::memcmp(&slice.relHumidity, &relHumidity, sizeof(double)) == 0;
+}
+
+PhysicsKey physicsKey(const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges,
+                      double ambientT, double ambientRelHumidity) {
+  PhysicsKey key;
+  key.graph = graph_io::graphKey(nodes, edges, /*includePositions=*/false);
+  std::memcpy(&key.ambientTBits, &ambientT, sizeof(double));
+  std::memcpy(&key.ambientRelHumidityBits, &ambientRelHumidity, sizeof(double));
+  return key;
 }
 
 std::size_t estimateWorkshopBytes(const OrderedRecord<PartTransform>& transforms,

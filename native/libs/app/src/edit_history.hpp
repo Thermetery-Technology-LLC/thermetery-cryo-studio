@@ -24,7 +24,8 @@
 // counting each new slice's fixed byte estimate in the non-geometry budget. 1B.3 also adds
 // settleWorkshopRoutes, which a restore runs so every restored state's edge lines match its
 // routes, and moves the label helpers partNoun and nodeNoun here so the Workshop gesture marks
-// (interaction.cpp) read like the Builder's.
+// (interaction.cpp) read like the Builder's. 1B.4 adds physicsKey, the layout-free identity a
+// restore compares before against after to decide whether results go stale.
 //
 // Selection, cameras, collisions, results, revisions and nodeCounter_ never enter a snapshot.
 // No clock and no randomness: every bound is a count or a byte estimate fixed at capture.
@@ -166,6 +167,21 @@ bool sameGraphShape(const GraphSlice& slice, const std::vector<PartNode>& nodes,
                     const std::vector<PartEdge>& edges);
 /// Bitwise value compare (a NaN equals itself; -0 and +0 differ, as their dumps do).
 bool sameAmbientValue(const AmbientSlice& slice, double T, double relHumidity);
+
+/// Physics identity of the cycle's inputs (1B.4, spec 1B "Restore, staleness and solves"):
+/// graph_io::graphKey(nodes, edges, includePositions=false), so node positions (layout) never
+/// count, plus the two ambient numbers bitwise. Everything else a node or edge carries (data,
+/// handles, lines) counts. A restore builds it before it writes anything and again after the
+/// settle; a difference is a physics change, which marks results stale and advances the input
+/// revisions. Equal keys mean a layout-only restore, which bumps nothing.
+struct PhysicsKey {
+  std::string graph;
+  uint64_t ambientTBits{0};
+  uint64_t ambientRelHumidityBits{0};
+  bool operator==(const PhysicsKey&) const = default;
+};
+PhysicsKey physicsKey(const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges,
+                      double ambientT, double ambientRelHumidity);
 /// Non-geometry byte estimate of an authored plate slice.
 std::size_t estimatePlateBytes(const PlateLabState& authoring);
 

@@ -946,6 +946,30 @@ void carryPortsWithDatum(AppState& st, const std::vector<cryo::SourceBodySpec>& 
 
 namespace {
 
+/// The plate total mirrored into the FIRST coldplate node (node order) with linkedToPlateLab ==
+/// true, as a partial patch {Q} that preserves linkedToPlateLab and evapDP. No linked node: no
+/// node write and no stale flag. The writes are exactly updateNodeData's (the node data,
+/// cycleStale = true even when Q is unchanged, and invalidateGraphInputs' two revision bumps)
+/// WITHOUT its markUserEdit: the mirror is a derived writer, and derived writers never mark
+/// (E17 1B.4, [F] ruling 32), so a Plate Lab load or body edit keeps its plate label instead of
+/// becoming "Edit cold plate". It stays in the same step: the open transaction captures the
+/// graph change with the plate change.
+void mirrorPlateTotalToLinkedColdPlate(AppState& st, double total) {
+  for (PartNode& n : st.nodes) {
+    if (kindOf(n.data) != PartKind::Coldplate) continue;
+    const ColdPlateData& cpd = std::get<ColdPlateData>(n.data);
+    if (!cpd.linkedToPlateLab) continue;
+    ColdPlateData patched = cpd;  // partial patch {Q}: preserve linkedToPlateLab + evapDP
+    patched.Q = total;
+    n.data = PartData{patched};
+    st.cycleStale = true;
+    // updateNodeData's invalidateGraphInputs (private to AppState): both input revisions.
+    ++st.cycleInputRevision;
+    st.markPlateInputChanged();
+    break;
+  }
+}
+
 /// applySourceBodies with the hidden-component list as a second input, which
 /// tagSourceBodyComponent changes when it binds or releases a component. Invalidates ONCE.
 void storeSourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next,
@@ -962,16 +986,8 @@ void storeSourceBodies(AppState& st, std::vector<cryo::SourceBodySpec> next,
   st.plate.meshImport.hiddenBodies = std::move(hidden);
   if (resplit) st.refreshSourceBodyGeometry();
   st.markPlateInputChanged();
-  // The applyLoadSources mirror loop verbatim — body power is plate power (loadmap.hpp).
-  for (PartNode& n : st.nodes) {
-    if (kindOf(n.data) != PartKind::Coldplate) continue;
-    const ColdPlateData& cpd = std::get<ColdPlateData>(n.data);
-    if (!cpd.linkedToPlateLab) continue;
-    ColdPlateData patched = cpd;  // partial patch {Q}: preserve linkedToPlateLab + evapDP
-    patched.Q = newTotal;
-    st.updateNodeData(n.id, PartData{patched});
-    break;
-  }
+  // The applyLoadSources mirror — body power is plate power (loadmap.hpp).
+  mirrorPlateTotalToLinkedColdPlate(st, newTotal);
 }
 
 }  // namespace
@@ -1100,17 +1116,10 @@ void applyLoadSources(AppState& st, std::vector<cryo::HeatSourceRect> next) {
   const double newTotal = totalPlatePower(next, st.plate.sourceBodies);
   st.plate.load.sources = std::move(next);
   st.markPlateInputChanged();
-  // FIRST coldplate node (node order) with linkedToPlateLab == true: mirror Q. updateNodeData
-  // marks the cycle stale even when Q is unchanged — preserved verbatim (loadmap.hpp STORE RULE).
-  for (PartNode& n : st.nodes) {
-    if (kindOf(n.data) != PartKind::Coldplate) continue;
-    const ColdPlateData& cpd = std::get<ColdPlateData>(n.data);
-    if (!cpd.linkedToPlateLab) continue;
-    ColdPlateData patched = cpd;  // partial patch {Q}: preserve linkedToPlateLab + evapDP
-    patched.Q = newTotal;
-    st.updateNodeData(n.id, PartData{patched});
-    break;
-  }
+  // FIRST coldplate node (node order) with linkedToPlateLab == true: mirror Q. The cycle is
+  // marked stale even when Q is unchanged — preserved verbatim (loadmap.hpp STORE RULE); the
+  // write is updateNodeData's without its mark (mirrorPlateTotalToLinkedColdPlate).
+  mirrorPlateTotalToLinkedColdPlate(st, newTotal);
 }
 
 }  // namespace cryo::app

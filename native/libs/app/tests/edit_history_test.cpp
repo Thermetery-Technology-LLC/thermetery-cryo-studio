@@ -9,6 +9,8 @@
 // promises the acceptance tests do not spell out, restore staleness and the plate wrappers.
 // Step 1B.2 (the doc companion) adds 1 (delete, save, undo restores the file bytes, with an
 // unknown-key node) and 2 (undo to the save point reads clean), and the companion's own rules.
+// Step 1B.4 (restore order and staleness) adds 6 (solves after a layout undo and after a physics
+// undo), the plate-first order and the unmarked Plate Lab load mirror.
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -24,6 +26,7 @@
 
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/loadmap.hpp"
 #include "cryo/app/project_file_io.hpp"
 #include "cryo/app/tubes/resolveRoute.hpp"
 #include "cryo/app/tubes/writeback.hpp"
@@ -560,7 +563,9 @@ void testRecordingRules() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Restore never revives results: staleness and revisions as a direct edit (1B.1 rule).
+// Restore never revives results. 1B.4's rule: a physics change (graphKey without positions, plus
+// ambient) or a plate change marks the cycle stale and advances both input revisions; a
+// layout-only restore bumps nothing.
 // ---------------------------------------------------------------------------------------------
 void testRestoreStaleness() {
   AppState s;
@@ -583,15 +588,17 @@ void testRestoreStaleness() {
         "stale: a restored graph marks the cycle stale and advances both input revisions");
   check(s.cycleResult != nullptr, "stale: the result is kept, never revived or dropped");
 
-  // A position-only move: conservative in 1B.1 (1B.4 makes a layout undo leave results alone).
+  // A position-only move: layout, not physics (1B.4: the physics key leaves positions out).
   s.beginDocumentEdit();
   s.moveNode("demo1-txv", Vec2{-3, -3});
   check(s.commitDocumentEdit(), "stale: a move commits");
   s.cycleStale = false;
   cycleRev = s.cycleInputRevision;
+  plateRev = s.plateInputRevision;
   r = s.undoEdit();
-  check(r.physicsChanged && s.cycleStale && s.cycleInputRevision > cycleRev,
-        "stale: 1B.1 treats any graph change as physics (conservative until 1B.4)");
+  check(!r.physicsChanged && !r.plateChanged && !s.cycleStale && s.cycleInputRevision == cycleRev &&
+            s.plateInputRevision == plateRev,
+        "stale: a layout-only undo is no physics change and bumps nothing (1B.4)");
 
   // Ambient: as setAmbient does.
   s.beginDocumentEdit();
@@ -603,8 +610,8 @@ void testRestoreStaleness() {
   plateRev = s.plateInputRevision;
   r = s.undoEdit();
   check(s.ambient.T != T0 && r.physicsChanged && !r.plateChanged, "stale: undo restores ambient");
-  check(s.cycleStale && s.cycleInputRevision == cycleRev + 1 && s.plateInputRevision == plateRev,
-        "stale: a restored ambient advances only the cycle revision and marks stale (result exists)");
+  check(s.cycleStale && s.cycleInputRevision == cycleRev + 1 && s.plateInputRevision > plateRev,
+        "stale: a restored ambient advances both input revisions once and marks stale (result exists)");
 
   // Plate: as today's Plate Lab undo does.
   s.beginDocumentEdit();
@@ -962,6 +969,187 @@ void testDocCompanionRules() {
   check(!sameDocSlice(*captureDocSlice(neg0), pos0), "doc: -0.0 and 0.0 differ, as their dumps do");
 }
 
+// ---------------------------------------------------------------------------------------------
+// Acceptance test 6: solves after a layout undo and after a physics undo (1B.4).
+// ---------------------------------------------------------------------------------------------
+std::shared_ptr<SystemResult> namedResult(int iterations) {
+  auto r = std::make_shared<SystemResult>();
+  r->ok = true;
+  r->iterations = iterations;  // tells R1, R2 and R3 apart beyond the pointer
+  return r;
+}
+
+void testSolvesAfterLayoutAndPhysicsUndo() {
+  AppState s;
+  loadFixture(s);
+  s.engineReady({});
+
+  // R1 published.
+  const auto run1 = s.beginRunCycle();
+  check(run1.has_value(), "test 6: run 1 is admitted on the fixture graph");
+  if (!run1) return;
+  const auto R1 = namedResult(1);
+  s.finishRunCycle(run1->token, R1, {}, true);
+  check(s.cycleResult == R1 && !s.cycleStale, "test 6: R1 published and current");
+  // A current plate result, to show neither undo touches it.
+  auto plateResult = std::make_shared<PlateSimResult>();
+  plateResult->ok = true;
+  s.plate.result = plateResult;
+  s.plate.resultInputRevision = s.plateInputRevision;
+
+  // Run 2 is in flight while a move is made, committed and undone.
+  const auto run2 = s.beginRunCycle();
+  check(run2.has_value(), "test 6: run 2 is admitted");
+  if (!run2) return;
+  const uint64_t cycleRev = s.cycleInputRevision;
+  const uint64_t plateRev = s.plateInputRevision;
+  s.beginDocumentEdit();
+  s.moveNode("demo1-txv", Vec2{-40, 75});
+  check(s.commitDocumentEdit() && s.undoLabel() == "Move TXV", "test 6: the move is one step");
+  const RestoreReport layout = s.undoEdit();
+  check(layout.label == "Move TXV" && !layout.physicsChanged && !layout.plateChanged,
+        "test 6: the move's undo reports a layout-only restore");
+  check(s.cycleInputRevision == cycleRev && s.plateInputRevision == plateRev && !s.cycleStale,
+        "test 6: the layout undo bumps no revision and leaves the cycle current");
+  check(s.plate.result == plateResult && s.plateResultCurrent(),
+        "test 6: the layout undo leaves the plate result in place and current");
+  const auto R2 = namedResult(2);
+  s.finishRunCycle(run2->token, R2, {}, true);
+  check(s.cycleResult == R2 && s.cycleResult->iterations == 2 && !s.cycleStale,
+        "test 6: after run 2, cycleResult is R2 (a layout undo leaves a running solve alone)");
+  check(s.plate.result == plateResult, "test 6: plate.result untouched after the layout undo");
+
+  // Run 3 is in flight while a data edit is made, committed and undone.
+  const auto run3 = s.beginRunCycle();
+  check(run3.has_value(), "test 6: run 3 is admitted");
+  if (!run3) return;
+  s.beginDocumentEdit();
+  CondenserData cd = std::get<CondenserData>(findNode(s, "demo1-cond")->data);
+  cd.UA += 25;
+  s.updateNodeData("demo1-cond", PartData{cd});
+  check(s.commitDocumentEdit() && s.undoLabel() == "Edit condenser", "test 6: the data edit is one step");
+  const uint64_t cycleRev3 = s.cycleInputRevision;
+  const uint64_t plateRev3 = s.plateInputRevision;
+  const RestoreReport physics = s.undoEdit();
+  check(physics.label == "Edit condenser" && physics.physicsChanged && !physics.plateChanged,
+        "test 6: the data edit's undo reports a physics change");
+  check(s.cycleStale && s.cycleInputRevision > cycleRev3 && s.plateInputRevision > plateRev3,
+        "test 6: the physics undo marks results stale and advances both input revisions");
+  const auto R3 = namedResult(3);
+  s.finishRunCycle(run3->token, R3, {}, true);
+  check(s.cycleResult == R2 && s.cycleStale,
+        "test 6: after run 3, cycleResult is R2 and cycleStale is true (R3 discarded)");
+  check(s.plate.result == plateResult, "test 6: plate.result untouched after the physics undo");
+
+  // The undo alone dooms a solve: the edit is committed BEFORE run 4 starts, so only the undo
+  // can move the revision run 4 captured.
+  s.beginDocumentEdit();
+  cd = std::get<CondenserData>(findNode(s, "demo1-cond")->data);
+  cd.UA += 25;
+  s.updateNodeData("demo1-cond", PartData{cd});
+  check(s.commitDocumentEdit(), "test 6: a second data edit commits");
+  const auto run4 = s.beginRunCycle();
+  check(run4.has_value(), "test 6: run 4 is admitted after the edit");
+  if (!run4) return;
+  check(s.undoEdit().physicsChanged, "test 6: undo during run 4 is a physics change");
+  s.finishRunCycle(run4->token, namedResult(4), {}, true);
+  check(s.cycleResult == R2 && s.cycleStale,
+        "test 6: a result started before a physics undo is discarded on publish");
+
+  // A layout redo leaves a running solve alone too.
+  s.beginDocumentEdit();
+  s.moveNode("demo1-cond", Vec2{12, 34});
+  check(s.commitDocumentEdit(), "test 6: a move commits");
+  s.undoEdit();
+  const auto run5 = s.beginRunCycle();
+  check(run5.has_value(), "test 6: run 5 is admitted");
+  if (!run5) return;
+  const RestoreReport redone = s.redoEdit();
+  check(redone.label == "Move condenser" && !redone.physicsChanged && !redone.plateChanged,
+        "test 6: the move's redo is layout-only");
+  const auto R5 = namedResult(5);
+  s.finishRunCycle(run5->token, R5, {}, true);
+  check(s.cycleResult == R5 && !s.cycleStale, "test 6: run 5 publishes across a layout redo");
+}
+
+// ---------------------------------------------------------------------------------------------
+// [F] ruling 32, carried to 1B.4: the Plate Lab load mirror into a linked cold plate is a
+// derived write. A load or body edit keeps its plate label and is still exactly one step. The
+// undo also shows the plate-first order: the graph slice restored after the plate wins over the
+// Q the mirror derives from the restored loads.
+// ---------------------------------------------------------------------------------------------
+double coldPlateQ(const AppState& s) { return std::get<ColdPlateData>(findNode(s, "demo1-plate")->data).Q; }
+
+void testPlateLoadMirrorKeepsPlateLabel() {
+  AppState s;
+  loadFixture(s);
+  // Link the fixture's cold plate (Q 1000 W, plate load 400 W), outside any transaction: no
+  // step. The link alone does not sync Q, so the pre-edit state has Q != the plate total.
+  ColdPlateData cp = std::get<ColdPlateData>(findNode(s, "demo1-plate")->data);
+  cp.linkedToPlateLab = true;
+  s.updateNodeData("demo1-plate", PartData{cp});
+  const double q0 = coldPlateQ(s);
+  check(s.plate.load.sources.size() == 1 && totalPlatePower(s.plate.load.sources, s.plate.sourceBodies) != q0,
+        "mirror: the linked fixture starts with Q apart from the plate total");
+  const std::string graph0 = graphOf(s);
+  s.cycleResult = namedResult(7);
+  s.cycleStale = false;
+
+  // A load edit through the store half, as the load-map editor commits it.
+  s.beginDocumentEdit();
+  std::vector<cryo::HeatSourceRect> sources = s.plate.load.sources;
+  const double power0 = sources[0].power;
+  sources[0].power = power0 + 155;
+  const uint64_t cycleRev = s.cycleInputRevision;
+  applyLoadSources(s, sources);
+  check(!s.hasPendingUserEdit(), "mirror: a load edit on a linked design leaves no mark");
+  check(coldPlateQ(s) == totalPlatePower(s.plate.load.sources, s.plate.sourceBodies) && s.cycleStale &&
+            s.cycleInputRevision > cycleRev,
+        "mirror: Q is mirrored, the cycle is stale and the cycle revision advanced, as before");
+  check(s.commitDocumentEdit() && s.editHistoryStats().undoDepth == 1 && s.undoLabel() == "Plate edit",
+        "mirror: the load edit is exactly one step with a plate label");
+  const double q1 = coldPlateQ(s);
+  const std::string graph1 = graphOf(s);
+
+  const RestoreReport r = s.undoEdit();
+  check(r.label == "Plate edit" && r.plateChanged && r.physicsChanged,
+        "mirror: the undo reports the plate label, a plate change and the Q change");
+  check(s.plate.load.sources[0].power == power0 && coldPlateQ(s) == q0 && graphOf(s) == graph0,
+        "mirror: plate first, then graph: undo restores the pre-edit Q, not the restored loads' mirror");
+  check(s.cycleResult != nullptr && s.cycleStale, "mirror: the kept cycle result is stale");
+  const RestoreReport rr = s.redoEdit();
+  check(rr.label == "Plate edit" && s.plate.load.sources[0].power == power0 + 155 && coldPlateQ(s) == q1 &&
+            graphOf(s) == graph1,
+        "mirror: redo returns the load and the mirrored Q");
+
+  // A body edit (storeSourceBodies) takes the same mirror.
+  s.beginDocumentEdit();
+  cryo::SourceBodySpec body;
+  body.id = "die-body";
+  body.x = 0.01;
+  body.y = 0.01;
+  body.w = 0.02;
+  body.d = 0.02;
+  body.h = 0.002;
+  body.power = 45;
+  applySourceBodies(s, {body});
+  check(!s.hasPendingUserEdit(), "mirror: a body edit on a linked design leaves no mark");
+  check(coldPlateQ(s) == totalPlatePower(s.plate.load.sources, s.plate.sourceBodies),
+        "mirror: the body power joins the mirrored Q");
+  check(s.commitDocumentEdit() && s.editHistoryStats().undoDepth == 2 && s.undoLabel() == "Plate edit",
+        "mirror: the body edit is exactly one more step with a plate label");
+  s.undoEdit();
+  check(s.plate.sourceBodies.empty() && coldPlateQ(s) == q1, "mirror: undo removes the body and its Q");
+
+  // A marked Builder edit to the same cold plate keeps its own label.
+  s.beginDocumentEdit();
+  cp = std::get<ColdPlateData>(findNode(s, "demo1-plate")->data);
+  cp.evapDP = 1500;
+  s.updateNodeData("demo1-plate", PartData{cp});
+  check(s.commitDocumentEdit() && s.undoLabel() == "Edit cold plate",
+        "mirror: a direct cold plate edit is still labelled Edit cold plate");
+}
+
 void run() {
   testHeadlessRecordsNothing();
   testRewireOccupiedPort();
@@ -978,6 +1166,8 @@ void run() {
   testRestoreKeepsAutoRoutes();
   testUndoToSavePointClean();
   testDocCompanionRules();
+  testSolvesAfterLayoutAndPhysicsUndo();
+  testPlateLoadMirrorKeepsPlateLabel();
 }
 
 }  // namespace
