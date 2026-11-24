@@ -171,13 +171,16 @@ VECTORS heat_flux_W_per_cm2 double
 - Window image: the work area below the main menu bar.
 - Plate viewport image: the Plate viewport child window only.
 
-Both are 8-bit RGB, encoded by stb_image_write. The capture frame draws a one-line footer at the bottom of the captured area:
+Both are 8-bit RGB, encoded by stb_image_write. The capture frame draws a footer (one line where it fits) at the bottom of the captured area:
 
 `<releaseLine()> | result: <cycle|plate|none> | <input_hash> | <mesh> | <exported_utc>`
+
+then ` | inputs_current: false` when the result's inputs changed since the run (D-E17-8; a current result's footer is unchanged). With `result: none` the hash and mesh are left out: `<releaseLine()> | result: none | <exported_utc>`. Every value comes from the export stamp, so no other clock value reaches the file. The footer covers the bottom strip of the captured area for that one frame; where one line does not fit, the font shrinks to at most 60 % of its size, then the line wraps at its ` | ` separators. Default file names: `window-image-YYYY-MM-DD.png` and `plate-viewport-image-YYYY-MM-DD.png` (local date). The PNG holds no time chunk.
 
 Which result stamps the image:
 
 - Plate viewport image: the result the viewport draws, `retainedPlateViewportResult(plate.result, plate.lastCompletedResult)`.
 - Window image: the active view's result. Builder and Results use the cycle result; Platelab uses the viewport rule above; any other view, or no result, writes `result: none` and omits hash and mesh.
+- A retained `lastCompletedResult` in the viewport is stamped from that result (its engine version and mesh, the ledger's hash for it) with `inputs_current: false`. A result whose `ok` is false counts as no result.
 
 Legends, axes and labels are whatever the screen shows.

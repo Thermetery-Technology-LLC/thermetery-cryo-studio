@@ -16,6 +16,7 @@
 // ============================================================================================
 #include "window_app.hpp"
 
+#include "build_info.hpp"  // E17 1C.6: releaseLine() opens the PNG footer
 #include "cli_options.hpp"
 #include "credits.hpp"
 #include "export_field_vtk.hpp"  // E17 1C.5: File > Export > Temperature field (temperatureFieldVtk)
@@ -24,6 +25,7 @@
 #include "document_session.hpp"  // E17 1A.2: deferred document actions, save prompt, lifecycle hooks
 #include "gpu_window.hpp"
 #include "field_texture.hpp"
+#include "png_write.hpp"  // E17 1C.6: File > Export PNG crop and encode
 #include "solver_thread.hpp"
 #include "transient_cli.hpp"  // E9/α: shared app→engine transient lowering (CLI + shell, one def)
 #include "ui/export_menu_model.hpp"  // E17 1C.5: File > Export items, enable rules, stamps
@@ -65,6 +67,7 @@
 #include <imgui_internal.h>  // DockBuilder API (per-view initial dock layouts; N5.2)
 
 #include <algorithm>
+#include <cfloat>   // FLT_MAX (E17 1C.6 footer measure)
 #include <cmath>    // std::fabs/std::isfinite (E9/α peak-source attribution)
 #include <cstdint>  // int64_t (E9/α transient config lowering)
 #include <cstdio>
@@ -267,6 +270,33 @@ struct ShellState {
   bool plateGpuEngine{false};
   /// CPU solver width for this session (0 = auto), including GPU fallback.
   int cpuThreads{0};
+
+  /// E17 1C.6: File > Export PNG. A click arms `requested`; the capture runs only then. One
+  /// settle frame lets the File menu close, so the next frame is the capture frame: buildUi
+  /// draws the footer over the captured area, the frame renderer copies the presented image,
+  /// and the main loop crops, encodes and saves it. Window facts are refreshed by the loop
+  /// before every buildUi.
+  struct PngCapture {
+    std::optional<cryostudio::ui::ExportMenuItem> requested;
+    int settleFrames{0};
+    bool captureFrame{false};  ///< this frame is the capture frame
+    // Window facts (GpuWindow), set by the main loop each frame.
+    bool swapchainTransferSrc{false};
+    bool captureSupported{false};
+    bool framebufferVisible{false};
+    // Recorded while building each frame: the main menu bar's bottom edge, and the plate
+    // viewport child's visible rectangle and the result it draws (the Plate Lab view only).
+    float menuBarBottom{0.0f};
+    bool viewportDrawnThisFrame{false};
+    bool viewportShown{false};  ///< drawn in the last completed frame (the menu reads this)
+    ImVec2 viewportMin{0.0f, 0.0f};
+    ImVec2 viewportMax{0.0f, 0.0f};
+    std::shared_ptr<const cryo::PlateSimResult> viewportResult;
+    // The capture frame's area in ImGui coordinates, and its stamp.
+    ImVec2 rectMin{0.0f, 0.0f};
+    ImVec2 rectMax{0.0f, 0.0f};
+    cryostudio::ExportStamp stamp;
+  } png;
 };
 
 // Workshop route edits are debounced before they update edge.line. Any action that consumes or
@@ -1177,16 +1207,19 @@ void writeExportBytes(ShellState& st, const std::string& path, const std::string
 /// The save dialog with the item's default name and filter, then the write. Cancel (nullopt,
 /// also when zenity is missing on POSIX) writes nothing and shows no error.
 void saveExportFile(ShellState& st, cryostudio::ui::ExportMenuItem item, const std::string& bytes) {
-  const bool vtk = item == cryostudio::ui::ExportMenuItem::TemperatureField;
+  using Item = cryostudio::ui::ExportMenuItem;
+  const bool vtk = item == Item::TemperatureField;
+  const bool png = item == Item::WindowImage || item == Item::PlateViewportImage;  // E17 1C.6
   const std::string defaultName = cryostudio::ui::exportDefaultFileName(item, localDateText());
   std::optional<std::string> path = cryostudio::saveFileDialog(
       st.hwnd, defaultName,
-      {vtk ? cryostudio::FileFilter{"VTK (legacy binary)", "*.vtk"}
-           : cryostudio::FileFilter{"CSV (comma-separated)", "*.csv"},
+      {vtk   ? cryostudio::FileFilter{"VTK (legacy binary)", "*.vtk"}
+       : png ? cryostudio::FileFilter{"PNG image", "*.png"}
+             : cryostudio::FileFilter{"CSV (comma-separated)", "*.csv"},
        {"All files (*.*)", "*.*"}},
-      vtk ? "vtk" : "csv");
+      vtk ? "vtk" : png ? "png" : "csv");
   if (!path.has_value()) return;  // user cancelled
-  writeExportBytes(st, *path, bytes, vtk ? "VTK export" : "CSV export");
+  writeExportBytes(st, *path, bytes, vtk ? "VTK export" : png ? "PNG export" : "CSV export");
 }
 
 cryostudio::ui::ExportTransientFacts exportTransientFacts(const ShellState& st) {
@@ -1317,7 +1350,167 @@ void runExportItem(ShellState& st, cryostudio::ui::ExportMenuItem item) {
     case Item::TransientMarch:
       exportTransientCsv(st);
       break;
+    case Item::WindowImage:
+    case Item::PlateViewportImage:
+      break;  // the image group arms a capture instead (requestPngCapture)
   }
+}
+
+// ---- E17 1C.6: File > Export PNG ------------------------------------------------------------
+
+cryostudio::ui::ExportImageFacts exportImageFacts(const ShellState& st) {
+  cryostudio::ui::ExportImageFacts facts;
+  facts.swapchainTransferSrc = st.png.swapchainTransferSrc;
+  facts.captureSupported = st.png.captureSupported;
+  facts.framebufferVisible = st.png.framebufferVisible;
+  facts.plateViewportShown = st.png.viewportShown;
+  facts.plateViewportResult = st.png.viewportResult;
+  return facts;
+}
+
+/// The reason a PNG item is disabled now, or nullopt when it is enabled.
+std::optional<std::string> imageItemRefusal(const ShellState& st,
+                                            const cryostudio::ui::ExportImageFacts& facts,
+                                            cryostudio::ui::ExportMenuItem item) {
+  for (const cryostudio::ui::ExportMenuEntry& e : cryostudio::ui::exportImageEntries(st.app, facts))
+    if (e.item == item) return e.enabled ? std::nullopt : std::optional<std::string>(e.tooltip);
+  return std::string("not a PNG item");
+}
+
+/// A click on a PNG item arms the capture; nothing is copied until the capture frame. The settle
+/// frame lets the File menu and its submenu close first, so they are never in the image.
+void requestPngCapture(ShellState& st, cryostudio::ui::ExportMenuItem item) {
+  if (imageItemRefusal(st, exportImageFacts(st), item)) return;
+  st.png.requested = item;
+  st.png.settleFrames = 1;
+}
+
+void cancelPngCapture(ShellState& st, const std::string& reason) {
+  st.png.requested.reset();
+  st.png.captureFrame = false;
+  showFileError(st, "PNG export: " + reason);
+}
+
+/// The footer at the bottom of [min, max), drawn on the foreground draw list (above every
+/// window) in the capture frame only. One line where it fits; the font shrinks, to at most 60 %
+/// of its size, to keep it on one line, and when even that is too wide the line wraps at its
+/// " | " separators, so no field is cut off in a narrow viewport.
+void drawCaptureFooter(const ImVec2& min, const ImVec2& max, const std::string& text) {
+  ImDrawList* draw = ImGui::GetForegroundDrawList();
+  ImFont* font = ImGui::GetFont();
+  const ImVec2 pad = ImGui::GetStyle().FramePadding;
+  const float base = ImGui::GetFontSize();
+  const float room = std::max(1.0f, (max.x - min.x) - 2.0f * pad.x);
+  const auto widthAt = [&](float size, const std::string& line) {
+    return font->CalcTextSizeA(size, FLT_MAX, 0.0f, line.c_str()).x;
+  };
+  const float full = widthAt(base, text);
+  const float size = full > room ? std::max(base * room / full, base * 0.6f) : base;
+  std::vector<std::string> lines;
+  if (widthAt(size, text) <= room) {
+    lines.push_back(text);
+  } else {
+    std::string line;
+    std::size_t from = 0;
+    while (from <= text.size()) {
+      const std::size_t sep = text.find(" | ", from);
+      const std::string field = text.substr(from, sep == std::string::npos ? std::string::npos : sep - from);
+      const std::string joined = line.empty() ? field : line + " | " + field;
+      if (!line.empty() && widthAt(size, joined) > room) {
+        lines.push_back(line);
+        line = field;
+      } else {
+        line = joined;
+      }
+      if (sep == std::string::npos) break;
+      from = sep + 3;
+    }
+    if (!line.empty()) lines.push_back(line);
+  }
+  const float height = static_cast<float>(lines.size()) * size + 2.0f * pad.y;
+  const ImVec2 top(min.x, std::max(min.y, max.y - height));
+  draw->AddRectFilled(top, max, IM_COL32(0, 0, 0, 235));
+  draw->PushClipRect(top, max, true);
+  for (std::size_t i = 0; i < lines.size(); ++i)
+    draw->AddText(font, size, ImVec2(top.x + pad.x, top.y + pad.y + static_cast<float>(i) * size),
+                  IM_COL32(255, 255, 255, 255), lines[i].c_str());
+  draw->PopClipRect();
+}
+
+/// The capture frame, at the end of buildUi (every window is laid out, so the areas are this
+/// frame's): settle the area and the stamp, then draw the footer. A request that can no longer be
+/// served (the viewport left the screen, the result went away) is dropped with the reason.
+void preparePngCaptureFrame(ShellState& st) {
+  using Item = cryostudio::ui::ExportMenuItem;
+  if (!st.png.captureFrame || !st.png.requested) return;
+  const Item item = *st.png.requested;
+  cryostudio::ui::ExportImageFacts facts = exportImageFacts(st);
+  facts.plateViewportShown = st.png.viewportDrawnThisFrame;  // this frame's, not the last
+  if (const std::optional<std::string> refusal = imageItemRefusal(st, facts, item)) {
+    cancelPngCapture(st, *refusal);
+    return;
+  }
+  if (item == Item::WindowImage) {
+    // The work area below the main menu bar: the menu itself is never captured.
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    st.png.rectMin = ImVec2(vp->Pos.x, std::max(vp->Pos.y, st.png.menuBarBottom));
+    st.png.rectMax = ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y);
+  } else {
+    st.png.rectMin = st.png.viewportMin;
+    st.png.rectMax = st.png.viewportMax;
+  }
+  if (st.png.rectMax.x <= st.png.rectMin.x || st.png.rectMax.y <= st.png.rectMin.y) {
+    cancelPngCapture(st, "the area to capture is empty");
+    return;
+  }
+  const cryostudio::ui::ExportImageSource source =
+      cryostudio::ui::exportImageSource(st.app, item, facts);
+  std::optional<std::string> fingerprint;
+  if (source.kind == cryostudio::ui::ExportImageResult::Cycle && source.cycle)
+    fingerprint = st.asyncController.publishedFingerprint(std::shared_ptr<const void>(source.cycle));
+  else if (source.kind == cryostudio::ui::ExportImageResult::Plate && source.plate)
+    fingerprint = st.asyncController.publishedFingerprint(std::shared_ptr<const void>(source.plate));
+  st.png.stamp = cryostudio::ui::exportImageStampFor(st.app, source, fingerprint, utcNowText());
+  drawCaptureFooter(st.png.rectMin, st.png.rectMax,
+                    cryostudio::ui::exportImageFooter(cryostudio::releaseLine(), st.png.stamp,
+                                                      source.kind));
+}
+
+/// After the capture frame is presented: crop the image to the frame's area (scaled by the
+/// framebuffer scale for HiDPI), encode it, then the save dialog and the write, as every export
+/// builds its bytes before the dialog. A frame that ended before its submit keeps the request
+/// armed, so the next frame captures instead.
+void finishPngCapture(ShellState& st, const cryostudio::FrameCapture& capture,
+                      const ImVec2& displayPos, const ImVec2& framebufferScale) {
+  if (!st.png.requested) return;
+  const cryostudio::ui::ExportMenuItem item = *st.png.requested;
+  if (!capture.captured) {
+    if (!capture.error.empty()) cancelPngCapture(st, capture.error);
+    return;  // no copy was submitted: the next frame is the capture frame again
+  }
+  st.png.requested.reset();
+  st.png.captureFrame = false;
+  const std::optional<cryostudio::CropRect> rect = cryostudio::cropRectFromUi(
+      st.png.rectMin.x - displayPos.x, st.png.rectMin.y - displayPos.y,
+      st.png.rectMax.x - displayPos.x, st.png.rectMax.y - displayPos.y, framebufferScale.x,
+      framebufferScale.y, capture.width, capture.height);
+  if (!rect) {
+    showFileError(st, "PNG export: the area to capture is outside the window");
+    return;
+  }
+  const std::optional<std::vector<std::uint8_t>> rgb = cryostudio::cropToRgb(
+      static_cast<VkFormat>(capture.format), capture.pixels.data(), capture.pixels.size(),
+      capture.width, capture.height, capture.rowBytes, *rect);
+  if (!rgb) {
+    showFileError(st, "PNG export: the captured image could not be cropped");
+    return;
+  }
+  const std::optional<std::string> png = cryostudio::encodePng(*rgb, rect->width, rect->height);
+  if (!png) {
+    showFileError(st, "PNG export: the image could not be encoded");
+    return;
+  }
+  saveExportFile(st, item, *png);
 }
 
 // E9/α transient controller seam (native-only) — WIRED at integration to Lane C's REAL
@@ -1880,6 +2073,12 @@ void drawPlateLabView(ShellState& st) {
       }
       const auto displayedResult=cryostudio::ui::retainedPlateViewportResult(
           st.app.plate.result,st.app.plate.lastCompletedResult);
+      // E17 1C.6: the Plate viewport image is this child's visible area (its clip rectangle),
+      // stamped from the result it draws.
+      st.png.viewportDrawnThisFrame = true;
+      st.png.viewportMin = ImGui::GetWindowDrawList()->GetClipRectMin();
+      st.png.viewportMax = ImGui::GetWindowDrawList()->GetClipRectMax();
+      st.png.viewportResult = displayedResult;
       cryostudio::ui::drawPlateViewport(displayedResult, makePlateViewportGeometry(st),
                                         st.plateViewport, st.plateViewportCache, viewportDeps,
                                         st.app.plate.material.k);
@@ -2045,6 +2244,13 @@ void drawBuilderWindow(ShellState& st) {
 void buildUi(ShellState& st) {
   // E17 1A.2: the throttled modified marker for the top bar and the title.
   refreshModifiedDisplay(st);
+  // E17 1C.6: a PNG export armed by an earlier click becomes the capture frame after its settle
+  // frame. No request: no capture frame, no footer, no copy.
+  st.png.captureFrame = false;
+  if (st.png.requested) {
+    if (st.png.settleFrames > 0) --st.png.settleFrames;
+    else st.png.captureFrame = true;
+  }
   // Defer one frame so losing focus commits active numeric/text drafts before serialization.
   // Replace and close requests (PendingAction) reuse the same deferral: whatever is queued at
   // the start of this frame resolves at its end, so a request made this frame waits one frame.
@@ -2173,6 +2379,16 @@ void buildUi(ShellState& st) {
               ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s", entry.tooltip.c_str());
         }
+        // E17 1C.6: the PNG group, last. A click arms the capture (requestPngCapture).
+        for (const cryostudio::ui::ExportMenuEntry& entry :
+             cryostudio::ui::exportImageEntries(st.app, exportImageFacts(st))) {
+          if (entry.separatorBefore) ImGui::Separator();
+          if (ImGui::MenuItem(entry.label.c_str(), nullptr, false, entry.enabled))
+            requestPngCapture(st, entry.item);
+          if (!entry.enabled && !entry.tooltip.empty() &&
+              ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", entry.tooltip.c_str());
+        }
         ImGui::EndMenu();
       }
       ImGui::Separator();
@@ -2221,8 +2437,14 @@ void buildUi(ShellState& st) {
       ImGui::MenuItem("About / Credits", nullptr, &st.showCredits);
       ImGui::EndMenu();
     }
+    // E17 1C.6: the Window image starts below this bar.
+    st.png.menuBarBottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
     ImGui::EndMainMenuBar();
   }
+  // E17 1C.6: the views below record the plate viewport afresh each frame (the menu above read
+  // the last frame's).
+  st.png.viewportDrawnThisFrame = false;
+  st.png.viewportResult.reset();
 
   // --- N5.2 chrome bands: top bar (brand/tabs/Demos/Save/Load/Run) then status bar (engine dot +
   //     KPIs). Drawn BEFORE the dockspace so their viewport side bars shrink the work area first. ---
@@ -2351,6 +2573,9 @@ void buildUi(ShellState& st) {
   // prompt), then draw the prompt while it is open.
   if (resolveQueuedRequest && settled) resolveDocumentRequest(st);
   drawSavePrompt(st);
+  // E17 1C.6: last, so every area is laid out and the footer is drawn above everything.
+  st.png.viewportShown = st.png.viewportDrawnThisFrame;
+  preparePngCaptureFrame(st);
 }
 
 }  // namespace
@@ -2580,6 +2805,10 @@ int runWindowSession(const Options& opts) {
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
+    // E17 1C.6: the window facts the PNG items read.
+    app.png.swapchainTransferSrc = gpu->swapchainTransferSrc();
+    app.png.captureSupported = gpu->canCapture();
+    app.png.framebufferVisible = fbW > 0 && fbH > 0;
     buildUi(app);
     // E17 1A.2: '<file>*', 'Untitled*' (and 1A.4's '<file> (recovered)*'), then ' - Cryo Studio'.
     // setTitle reaches GLFW only when the text changes.
@@ -2598,11 +2827,17 @@ int runWindowSession(const Options& opts) {
       continue;
     }
 
+    // E17 1C.6: only the capture frame of a user's PNG export passes a FrameCapture.
+    cryostudio::FrameCapture capture;
+    const bool capturing = app.png.captureFrame && app.png.requested.has_value();
     const cryostudio::FrameRenderResult frame =
-        cryostudio::renderAndPresentFrame(*gpu, drawData);
+        cryostudio::renderAndPresentFrame(*gpu, drawData, capturing ? &capture : nullptr);
     if (frame.outcome == cryostudio::FrameOutcome::Fatal) {
       std::fprintf(stderr, "fatal: %s\n", frame.error.c_str());
       return 1;
+    }
+    if (capturing) {
+      finishPngCapture(app, capture, drawData->DisplayPos, drawData->FramebufferScale);
     }
     if (cryostudio::countsAsPresented(frame.outcome)) ++rendered;
   }

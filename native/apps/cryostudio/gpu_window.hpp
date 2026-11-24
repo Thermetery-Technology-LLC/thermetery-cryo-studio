@@ -50,6 +50,7 @@ class GpuWindow {
 
   // ---- device facts (for diagnostics / the About panel later) ------------------------------
   const std::string& deviceName() const { return deviceName_; }
+  /// The swapchain's surface format (the capture crop reads its channel order from it).
   VkFormat swapchainFormat() const { return window_.SurfaceFormat.format; }
   VkColorSpaceKHR swapchainColorSpace() const { return window_.SurfaceFormat.colorSpace; }
   VkPresentModeKHR presentMode() const { return window_.PresentMode; }
@@ -68,6 +69,14 @@ class GpuWindow {
   // Build (or rebuild after a resize) the ImGui swapchain + per-frame command buffers/fences/
   // semaphores at the given framebuffer size. Safe to call every time a resize is detected.
   void createOrResizeSwapchain(int fbWidth, int fbHeight);
+
+  // E17 1C.6 (spec 1C "Image export"): the swapchain images can be copied out for File > Export
+  // PNG. True when a swapchain exists, the surface listed VK_IMAGE_USAGE_TRANSFER_SRC_BIT in its
+  // supportedUsageFlags when it was (re)built (so the images were created with that usage), and
+  // the surface format is one cropToRgb reads. False disables the PNG items with a reason.
+  bool canCapture() const;
+  // The usage half of canCapture(), for the disabled items' tooltip.
+  bool swapchainTransferSrc() const { return transferSrc_; }
 
   // True once the app should stop (window close requested).
   bool shouldClose() const;
@@ -106,6 +115,7 @@ class GpuWindow {
   VkDescriptorPool descriptorPool_{VK_NULL_HANDLE};
   uint32_t minImageCount_{2};
   bool swapchainRebuild_{false};
+  bool transferSrc_{false};  // the current swapchain was created with TRANSFER_SRC usage
 
   // The ImGui swapchain/frame helper (owns the VkSwapchainKHR, render pass, framebuffers,
   // per-image command pools/buffers/fences and the acquire/present semaphores).

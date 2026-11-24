@@ -45,6 +45,7 @@ add_executable(cryostudio
   export_stamp.cpp
   export_tables.cpp
   export_field_vtk.cpp
+  png_write.cpp
   submission_fingerprint.cpp
   transient_cli.cpp
   transient_pool_context.cpp
@@ -104,6 +105,7 @@ add_executable(cryostudio
   ui/workshop/tube_inspector.cpp
   ui/workshop/workshop_view.cpp
   workshop_renderer.cpp
+  vk_buffers.cpp
   workshop_cli.cpp
   workshop_command.cpp
   sweep_runner.cpp
@@ -195,6 +197,11 @@ if(CRYO_BUILD_TESTS AND CRYO_BUILD_COOLPROP)
   target_include_directories(cryostudio PRIVATE "${CMAKE_SOURCE_DIR}/tests/support")
   target_compile_definitions(cryostudio PRIVATE CRYO_HAVE_TEST_SUPPORT)
 endif()
+
+# E17 1C.6: the vendored stb_image_write (png_write.cpp is its one implementation unit). A SYSTEM
+# include directory keeps the vendored header's warnings out of the strict set below (the
+# cryo_props idiom for CoolProp's headers); png_write.cpp's own code stays under -Werror.
+target_include_directories(cryostudio SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/stb")
 
 cryo_target_warnings(cryostudio)   # -Wall -Wextra -Werror  (our code, strict)
 cryo_fp_strict(cryostudio)         # -ffp-contract=off / /fp:precise (determinism policy)
@@ -792,6 +799,22 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_export_field_vtk_test)
   add_test(NAME "cryostudio::export_field_vtk" COMMAND cryostudio_export_field_vtk_test)
   set_tests_properties("cryostudio::export_field_vtk" PROPERTIES LABELS "cpu;app")
+
+  # E17 1C.6 (test 8): the PNG crop and encode on synthetic swapchain buffers, every format
+  # cropToRgb reads, decoded by the test's own inflate and pinned by hash. Pure: no window, no
+  # device. volk brings the Vulkan format enum (headers only; no entry point is called);
+  # fnv1a64.hpp is header-only. stb comes in as a SYSTEM include, as in the app.
+  add_executable(cryostudio_png_write_test
+    tests/png_write_test.cpp
+    png_write.cpp)
+  target_include_directories(cryostudio_png_write_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_include_directories(cryostudio_png_write_test SYSTEM PRIVATE
+    "${CMAKE_SOURCE_DIR}/third_party/stb")
+  target_link_libraries(cryostudio_png_write_test PRIVATE volk)
+  cryo_target_warnings(cryostudio_png_write_test)
+  cryo_fp_strict(cryostudio_png_write_test)
+  add_test(NAME "cryostudio::png_write" COMMAND cryostudio_png_write_test)
+  set_tests_properties("cryostudio::png_write" PROPERTIES LABELS "cpu;app")
 
   # E7δ persist#1 / regress#2: the bath spec re-derives identically on the interactive app path
   # and the standalone design-lowering path (input-only --check-input-vs-lower parity; CoolProp-

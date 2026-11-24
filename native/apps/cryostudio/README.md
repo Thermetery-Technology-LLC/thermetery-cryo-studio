@@ -70,6 +70,19 @@ for a result whose inputs changed. The files come from the same builders and wri
 `--export-dir`, so a file exported from the menu equals the one the command line writes for the
 same result, apart from `exported_utc`.
 
+The last two items, *Window image (PNG)* and *Plate viewport image (PNG)*, save what the screen
+shows as an 8-bit RGB PNG: the window below the main menu bar, or the Plate Lab viewport (field,
+legend and controls). After the click the menu closes for one frame, then the next frame is copied
+out of the swapchain once and a one-line footer is drawn over the bottom of the captured area for
+that frame only: `<release line> | result: <cycle|plate|none> | <input_hash> | <mesh> |
+<exported_utc>`, plus `| inputs_current: false` for a stale result (it wraps at its separators in a
+narrow viewport). The window image stamps the cycle result in Builder and Results, the viewport's
+result in Plate Lab and `result: none` elsewhere; the viewport image needs an ok result in the
+viewport (a retained earlier result counts, stamped not current). Default names are
+`window-image-<date>.png` and `plate-viewport-image-<date>.png`. The items are disabled with the
+reason when the display driver cannot copy the swapchain (no `TRANSFER_SRC`), its pixel format is
+not one of the eight 8-bit RGB orders the crop reads, or the window is minimized.
+
 Window startup accepts at most one source: `--open <design.json>`, `--load-demo <id>`,
 `--demo-run <id>`, or `--plate-demo <design.json>`. `--demo-run` and `--plate-demo` also submit
 the corresponding solve after engine boot. `--mesh` is the transform-aware STL import modifier

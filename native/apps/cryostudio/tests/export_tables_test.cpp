@@ -524,6 +524,195 @@ void viewModelChecks() {
   }
 }
 
+// E17 1C.6: the two PNG items, their enable rules, the result each stamps, and the footer.
+void imageModelChecks() {
+  using cryostudio::ui::ExportImageFacts;
+  using cryostudio::ui::ExportImageResult;
+  using cryostudio::ui::exportDefaultFileName;
+  using cryostudio::ui::exportImageEntries;
+  using cryostudio::ui::exportImageFooter;
+  using cryostudio::ui::exportImageSource;
+  using cryostudio::ui::exportImageStampFor;
+  using cryostudio::ui::exportMenuEntries;
+  using cryostudio::ui::exportStampFor;
+  const std::string utc = "2026-11-24T10:20:30Z";
+  const std::string release = "Cryo Studio dev (0123456789ab)";
+  ExportImageFacts ready;
+  ready.swapchainTransferSrc = true;
+  ready.captureSupported = true;
+  ready.framebufferVisible = true;
+
+  // ---- labels, order, the separator; the first seven items are unchanged ----
+  {
+    cryo::app::AppState app;
+    const std::vector<ExportMenuEntry> e = exportImageEntries(app, ready);
+    check(e.size() == 2, "image: two entries");
+    if (e.size() == 2) {
+      check(e[0].item == ExportMenuItem::WindowImage && e[0].label == "Window image (PNG)" &&
+                e[0].separatorBefore,
+            "image: Window image (PNG) first, after a separator");
+      check(e[1].item == ExportMenuItem::PlateViewportImage &&
+                e[1].label == "Plate viewport image (PNG)" && !e[1].separatorBefore,
+            "image: Plate viewport image (PNG) second");
+    }
+    check(exportMenuEntries(app, ExportTransientFacts{}).size() == 7,
+          "image: the CSV, VTK and transient list still has its seven items");
+  }
+
+  // ---- enable rules and tooltips ----
+  {
+    cryo::app::AppState app;
+    // Nothing published: the window image is enabled (result: none); the viewport is not.
+    ExportImageFacts f = ready;
+    std::vector<ExportMenuEntry> e = exportImageEntries(app, f);
+    check(enabledOf(e, ExportMenuItem::WindowImage) && tooltipOf(e, ExportMenuItem::WindowImage).empty(),
+          "image: the window image needs no result");
+    check(!enabledOf(e, ExportMenuItem::PlateViewportImage) &&
+              tooltipOf(e, ExportMenuItem::PlateViewportImage) ==
+                  "Open Plate Lab so the plate viewport is on screen.",
+          "image: viewport not shown: " + tooltipOf(e, ExportMenuItem::PlateViewportImage));
+    f.plateViewportShown = true;
+    e = exportImageEntries(app, f);
+    check(!enabledOf(e, ExportMenuItem::PlateViewportImage) &&
+              tooltipOf(e, ExportMenuItem::PlateViewportImage) ==
+                  "The plate viewport shows no result yet. Run the plate simulation first.",
+          "image: viewport without a result: " + tooltipOf(e, ExportMenuItem::PlateViewportImage));
+    cryo::PlateSimResult failed = stampedPlate("plate-engine-test", 4);
+    failed.ok = false;
+    f.plateViewportResult = std::make_shared<cryo::PlateSimResult>(failed);
+    e = exportImageEntries(app, f);
+    check(!enabledOf(e, ExportMenuItem::PlateViewportImage) &&
+              tooltipOf(e, ExportMenuItem::PlateViewportImage).rfind("The last plate run failed", 0) == 0,
+          "image: a failed result in the viewport disables it");
+    f.plateViewportResult = std::make_shared<cryo::PlateSimResult>(stampedPlate("plate-engine-test", 4));
+    e = exportImageEntries(app, f);
+    check(enabledOf(e, ExportMenuItem::PlateViewportImage) &&
+              tooltipOf(e, ExportMenuItem::PlateViewportImage).empty(),
+          "image: an ok result in the shown viewport enables it");
+
+    // Window facts disable both, each with its reason, whatever the results.
+    ExportImageFacts g = f;
+    g.framebufferVisible = false;
+    e = exportImageEntries(app, g);
+    for (const ExportMenuEntry& entry : e)
+      check(!entry.enabled && entry.tooltip == "The window is minimized or has no pixels. Restore the window first.",
+            "image: minimized: " + entry.label + ": " + entry.tooltip);
+    g = f;
+    g.captureSupported = false;
+    e = exportImageEntries(app, g);
+    for (const ExportMenuEntry& entry : e)
+      check(!entry.enabled &&
+                entry.tooltip == "The window's pixel format cannot be exported as PNG. CSV and VTK export still work.",
+            "image: unsupported format: " + entry.label + ": " + entry.tooltip);
+    g.swapchainTransferSrc = false;
+    e = exportImageEntries(app, g);
+    for (const ExportMenuEntry& entry : e)
+      check(!entry.enabled && entry.tooltip.rfind("This display driver does not let the app copy the window "
+                                                  "image (no TRANSFER_SRC on the swapchain)", 0) == 0,
+            "image: no TRANSFER_SRC: " + entry.label + ": " + entry.tooltip);
+  }
+
+  // ---- which result an image stamps, and the stamps ----
+  {
+    cryo::app::AppState app;
+    const std::string hash = "fnv1a64:4444444444444444";
+    auto cycle = std::make_shared<cryo::SystemResult>(twoLoopResult());
+    app.cycleResult = cycle;
+    auto plate = std::make_shared<cryo::PlateSimResult>(stampedPlate("plate-engine-test", 5));
+    app.plate.result = plate;
+    app.plate.resultInputRevision = app.plateInputRevision;
+    ExportImageFacts f = ready;
+    f.plateViewportShown = true;
+    f.plateViewportResult = plate;
+
+    // Window image: Builder and Results show the cycle, Plate Lab the viewport, Workshop none.
+    for (const cryo::app::AppView view : {cryo::app::AppView::Builder, cryo::app::AppView::Results}) {
+      app.setView(view);
+      const auto source = exportImageSource(app, ExportMenuItem::WindowImage, f);
+      check(source.kind == ExportImageResult::Cycle && source.cycle == cycle,
+            std::string("image: window in ") + cryo::app::toString(view) + " shows the cycle");
+      const cryostudio::ExportStamp st = exportImageStampFor(app, source, hash, utc);
+      const cryostudio::ExportStamp csv = exportStampFor(app, ExportMenuItem::CycleSummary, hash, utc);
+      check(st.engineVersion == csv.engineVersion && st.inputHash == hash && st.mesh == csv.mesh &&
+                st.inputsCurrent == csv.inputsCurrent && st.exportedUtc == utc,
+            "image: the cycle image's stamp is the cycle CSV stamp");
+    }
+    app.setView(cryo::app::AppView::Platelab);
+    auto source = exportImageSource(app, ExportMenuItem::WindowImage, f);
+    check(source.kind == ExportImageResult::Plate && source.plate == plate,
+          "image: window in Plate Lab shows the viewport's result");
+    app.setView(cryo::app::AppView::Workshop);
+    source = exportImageSource(app, ExportMenuItem::WindowImage, f);
+    check(source.kind == ExportImageResult::None, "image: window in Workshop shows no result");
+    // A failed cycle is no result.
+    app.setView(cryo::app::AppView::Builder);
+    cryo::SystemResult badCycle = twoLoopResult();
+    badCycle.ok = false;
+    app.cycleResult = std::make_shared<cryo::SystemResult>(badCycle);
+    check(exportImageSource(app, ExportMenuItem::WindowImage, f).kind == ExportImageResult::None,
+          "image: a failed cycle result is result none");
+    app.cycleResult = cycle;
+
+    // Plate viewport image of plate.result: the plate CSV stamp, field for field.
+    source = exportImageSource(app, ExportMenuItem::PlateViewportImage, f);
+    check(source.kind == ExportImageResult::Plate && source.plate == plate, "image: viewport source");
+    cryostudio::ExportStamp st = exportImageStampFor(app, source, hash, utc);
+    const cryostudio::ExportStamp csv = exportStampFor(app, ExportMenuItem::PlateSummary, hash, utc);
+    check(st.engineVersion == csv.engineVersion && st.mesh == csv.mesh && st.inputHash == hash &&
+              st.inputsCurrent && st.inputsCurrent == csv.inputsCurrent && !st.station,
+          "image: the viewport image of plate.result has the plate CSV stamp");
+    check(exportImageFooter(release, st, source.kind) ==
+              release + " | result: plate | " + hash + " | " + cryostudio::meshDescriptor(*plate) + " | " + utc,
+          "image: plate footer: " + exportImageFooter(release, st, source.kind));
+    check(exportImageStampFor(app, source, std::nullopt, utc).inputHash == cryostudio::kStampUnavailable,
+          "image: a missing ledger entry writes unavailable");
+
+    // A retained lastCompletedResult (plate.result failed): stamped from it, never current.
+    auto retained = std::make_shared<cryo::PlateSimResult>(stampedPlate("retained-engine", 3));
+    cryo::PlateSimResult failedNow = *plate;
+    failedNow.ok = false;
+    app.plate.result = std::make_shared<cryo::PlateSimResult>(failedNow);
+    app.plate.lastCompletedResult = retained;
+    f.plateViewportResult = retained;
+    source = exportImageSource(app, ExportMenuItem::PlateViewportImage, f);
+    st = exportImageStampFor(app, source, hash, utc);
+    check(source.plate == retained && st.engineVersion == cryostudio::engineStamp(*retained) &&
+              st.mesh == cryostudio::meshDescriptor(*retained) && !st.inputsCurrent &&
+              st.inputHash == hash && !st.station,
+          "image: a retained result is stamped from itself with inputs_current false");
+    check(exportImageFooter(release, st, source.kind) ==
+              release + " | result: plate | " + hash + " | " + cryostudio::meshDescriptor(*retained) +
+                  " | " + utc + " | inputs_current: false",
+          "image: a stale footer ends with inputs_current: false: " + exportImageFooter(release, st, source.kind));
+
+    // Cycle footer and the none footer (no hash, no mesh).
+    app.plate.result = plate;
+    const cryostudio::ExportStamp cycleStamp = exportImageStampFor(
+        app, exportImageSource(app, ExportMenuItem::WindowImage, f), hash, utc);
+    check(exportImageFooter(release, cycleStamp, ExportImageResult::Cycle) ==
+              release + " | result: cycle | " + hash + " | none | " + utc,
+          "image: cycle footer: " + exportImageFooter(release, cycleStamp, ExportImageResult::Cycle));
+    const cryostudio::ExportStamp noneStamp =
+        exportImageStampFor(app, cryostudio::ui::ExportImageSource{}, hash, utc);
+    check(exportImageFooter(release, noneStamp, ExportImageResult::None) ==
+              release + " | result: none | " + utc,
+          "image: none footer: " + exportImageFooter(release, noneStamp, ExportImageResult::None));
+    check(noneStamp.appVersion == cryostudio::buildIdentityStamp().appVersion &&
+              noneStamp.commit == cryostudio::buildIdentityStamp().commit,
+          "image: the none stamp still carries the build identity");
+  }
+
+  // ---- default file names ----
+  {
+    const std::string d = "2026-11-24";
+    check(exportDefaultFileName(ExportMenuItem::WindowImage, d) == "window-image-2026-11-24.png",
+          "name: window image");
+    check(exportDefaultFileName(ExportMenuItem::PlateViewportImage, d) ==
+              "plate-viewport-image-2026-11-24.png",
+          "name: plate viewport image");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -881,6 +1070,7 @@ int main() {
   }
 
   viewModelChecks();
+  imageModelChecks();
 
   if (failures != 0) {
     std::fprintf(stderr, "export_tables_test: %d failure(s)\n", failures);

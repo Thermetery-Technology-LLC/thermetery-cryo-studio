@@ -32,6 +32,17 @@ constexpr const char* kTipTransientFailed =
     "problem and run the march again.";
 constexpr const char* kTipTransientEmpty =
     "The transient march has no samples to export. Run the march again.";
+// PNG items (E17 1C.6).
+constexpr const char* kTipNoTransferSrc =
+    "This display driver does not let the app copy the window image (no TRANSFER_SRC on the "
+    "swapchain), so PNG export is unavailable. CSV and VTK export still work.";
+constexpr const char* kTipCaptureFormat =
+    "The window's pixel format cannot be exported as PNG. CSV and VTK export still work.";
+constexpr const char* kTipNoFramebuffer =
+    "The window is minimized or has no pixels. Restore the window first.";
+constexpr const char* kTipNoViewport = "Open Plate Lab so the plate viewport is on screen.";
+constexpr const char* kTipNoViewportResult =
+    "The plate viewport shows no result yet. Run the plate simulation first.";
 
 /// Why the plate-side items (the three plate CSVs and the VTK) are or are not available, and the
 /// facts the stamp needs.
@@ -137,11 +148,16 @@ std::string exportDefaultFileName(ExportMenuItem item, const std::string& localD
     case ExportMenuItem::PlateSources: tableId = kTablePlateSources; break;
     case ExportMenuItem::TemperatureField: tableId = "temperature_field"; break;
     case ExportMenuItem::TransientMarch: tableId = kTableTransientMarch; break;
+    case ExportMenuItem::WindowImage: tableId = "window_image"; break;
+    case ExportMenuItem::PlateViewportImage: tableId = "plate_viewport_image"; break;
   }
   std::string name = tableId != nullptr ? tableId : "export";
   std::replace(name.begin(), name.end(), '_', '-');
   name += "-" + localDate;
-  name += item == ExportMenuItem::TemperatureField ? ".vtk" : ".csv";
+  if (item == ExportMenuItem::TemperatureField) name += ".vtk";
+  else if (item == ExportMenuItem::WindowImage || item == ExportMenuItem::PlateViewportImage)
+    name += ".png";
+  else name += ".csv";
   return name;
 }
 
@@ -179,9 +195,107 @@ ExportStamp exportStampFor(const cryo::app::AppState& app, ExportMenuItem item,
       break;
     }
     case ExportMenuItem::TransientMarch:
+    case ExportMenuItem::WindowImage:
+    case ExportMenuItem::PlateViewportImage:
       break;
   }
   return stamp;
+}
+
+std::vector<ExportMenuEntry> exportImageEntries(const cryo::app::AppState& app,
+                                                const ExportImageFacts& facts) {
+  (void)app;
+  const char* capture = nullptr;
+  if (!facts.swapchainTransferSrc) capture = kTipNoTransferSrc;
+  else if (!facts.captureSupported) capture = kTipCaptureFormat;
+  else if (!facts.framebufferVisible) capture = kTipNoFramebuffer;
+
+  const char* viewport = capture;
+  if (viewport == nullptr) {
+    if (!facts.plateViewportShown) viewport = kTipNoViewport;
+    else if (!facts.plateViewportResult) viewport = kTipNoViewportResult;
+    else if (!facts.plateViewportResult->ok) viewport = kTipPlateFailed;
+  }
+  std::vector<ExportMenuEntry> entries;
+  entries.push_back(entry(ExportMenuItem::WindowImage, "Window image (PNG)", capture, true));
+  entries.push_back(
+      entry(ExportMenuItem::PlateViewportImage, "Plate viewport image (PNG)", viewport, false));
+  return entries;
+}
+
+ExportImageSource exportImageSource(const cryo::app::AppState& app, ExportMenuItem item,
+                                    const ExportImageFacts& facts) {
+  ExportImageSource source;
+  const auto viewportPlate = [&]() {
+    if (facts.plateViewportResult && facts.plateViewportResult->ok) {
+      source.kind = ExportImageResult::Plate;
+      source.plate = facts.plateViewportResult;
+    }
+  };
+  if (item == ExportMenuItem::PlateViewportImage) {
+    viewportPlate();
+  } else if (item == ExportMenuItem::WindowImage) {
+    switch (app.view) {
+      case cryo::app::AppView::Builder:
+      case cryo::app::AppView::Results:
+        if (app.cycleResult && app.cycleResult->ok) {
+          source.kind = ExportImageResult::Cycle;
+          source.cycle = app.cycleResult;
+        }
+        break;
+      case cryo::app::AppView::Platelab:
+        viewportPlate();
+        break;
+      case cryo::app::AppView::Workshop:
+        break;
+    }
+  }
+  return source;
+}
+
+ExportStamp exportImageStampFor(const cryo::app::AppState& app, const ExportImageSource& source,
+                                const std::optional<std::string>& inputHash,
+                                const std::string& exportedUtc) {
+  switch (source.kind) {
+    case ExportImageResult::Cycle:
+      if (source.cycle && source.cycle == app.cycleResult)
+        return exportStampFor(app, ExportMenuItem::CycleSummary, inputHash, exportedUtc);
+      break;
+    case ExportImageResult::Plate:
+      if (!source.plate) break;
+      if (source.plate == app.plate.result)
+        return exportStampFor(app, ExportMenuItem::PlateSummary, inputHash, exportedUtc);
+      {
+        // A retained lastCompletedResult: stamped from that result, never current.
+        ExportStamp stamp = buildIdentityStamp();
+        stamp.exportedUtc = exportedUtc;
+        if (inputHash) stamp.inputHash = *inputHash;
+        stamp.engineVersion = engineStamp(*source.plate);
+        stamp.mesh = meshDescriptor(*source.plate);
+        stamp.inputsCurrent = false;
+        return stamp;
+      }
+    case ExportImageResult::None:
+      break;
+  }
+  ExportStamp stamp = buildIdentityStamp();
+  stamp.exportedUtc = exportedUtc;
+  return stamp;
+}
+
+std::string exportImageFooter(const std::string& releaseLine, const ExportStamp& stamp,
+                              ExportImageResult kind) {
+  std::string footer = releaseLine;
+  switch (kind) {
+    case ExportImageResult::None:
+      footer += " | result: none | " + stamp.exportedUtc;
+      return footer;
+    case ExportImageResult::Cycle: footer += " | result: cycle"; break;
+    case ExportImageResult::Plate: footer += " | result: plate"; break;
+  }
+  footer += " | " + stamp.inputHash + " | " + stamp.mesh + " | " + stamp.exportedUtc;
+  if (!stamp.inputsCurrent) footer += " | inputs_current: false";
+  return footer;
 }
 
 }  // namespace cryostudio::ui
