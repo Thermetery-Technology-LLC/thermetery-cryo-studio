@@ -23,5 +23,10 @@ cryo::SimWarning spPropsRangeClamp(const std::string& fluid);
 cryo::SimWarning spBoilingOnset(double peakWallT, double Tsat);
 /// The exit ΔT is a large fraction of the available subcooling (info).
 cryo::SimWarning spHighExitDt(double exitDtK, double subcoolingK);
+/// E18 2D.8 ([F] ruling 44): a connected channel, not flagged branched, whose stations between
+/// the ports hold `legs` (N > 1) parallel legs: the duct shape is one leg's, the legs are taken as
+/// N equal ducts with an equal flow split, and header losses are not modelled (info). Native only:
+/// no web twin.
+cryo::SimWarning spParallelLegs(int channelId, double legs);
 
 }  // namespace cryo::plate

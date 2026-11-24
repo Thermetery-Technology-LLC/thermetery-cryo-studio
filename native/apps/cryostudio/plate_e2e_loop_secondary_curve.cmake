@@ -127,12 +127,16 @@ if(NOT floorDump MATCHES "\"secondary\":")
   message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the 12 mm refusal dropped the secondary block")
 endif()
 # The post-solve half: 12 mm at 22.5 L/min keeps the manifold inlet positive (76.1 kPa) while the
-# return reaches -69.91 kPa — before M4 this returned ok=1 with only station-level channel-march
+# return reaches -69.80 kPa — before M4 this returned ok=1 with only station-level channel-march
 # rows. Now the loop refuses with LOOP_PRESSURE_BELOW_FLOOR (the realized suction pressure pinned).
 # E18 2D.6 (2026-11-24, Linux aarch64): re-pinned from -58351.5 Pa under the 2D single-phase model
 # (e7-sp-native-1.0.0). The lines keep their model (the supply drop and the 76.1 kPa manifold inlet
 # are unchanged); the plate's drop rises from about 10.8 kPa to 22.3 kPa with the duct-shape
 # friction, the developing-flow term and the port losses, so the suction falls by the same 11.6 kPa.
+# E18 2D.8 (2026-11-24, Linux aarch64): re-pinned from -69907.4 Pa under e7-sp-native-1.1.0 ([F]
+# ruling 44: A_c from the section between the ports, one leg's shape, every bin at the channel
+# flux). The lines are unchanged; the plate's drop falls by about 0.1 kPa, so the suction rises by
+# the same 103.7 Pa.
 string(REPLACE "\"volumeFlow\": 5e-4" "\"volumeFlow\": 3.75e-4" spSlow "${spNarrow}")
 if(spSlow STREQUAL spNarrow)
   message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the 22.5 L/min arm did not rewrite the flow")
@@ -143,8 +147,8 @@ file(READ "${OUT1}.12mm-22.json" floorDump2)
 if(rc7 EQUAL 0 OR NOT log7 MATCHES "run-plate-loop ok=0 stations=1")
   message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the 12 mm / 22.5 L/min trial did not refuse post-solve\n${log7}")
 endif()
-if(NOT floorDump2 MATCHES "\"code\":\"LOOP_PRESSURE_BELOW_FLOOR\",\"message\":\"secondary loop: the absolute pressure at the pump suction is -69907.4 Pa")
-  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the 22.5 L/min trial does not carry the post-solve floor row at -69907.4 Pa")
+if(NOT floorDump2 MATCHES "\"code\":\"LOOP_PRESSURE_BELOW_FLOOR\",\"message\":\"secondary loop: the absolute pressure at the pump suction is -69803.7 Pa")
+  message(FATAL_ERROR "plate_e2e_loop_secondary_curve: the 22.5 L/min trial does not carry the post-solve floor row at -69803.7 Pa")
 endif()
 
 # shutoff arm: a FLAT 10 Pa curve sits under the system curve at every probed flow down to the

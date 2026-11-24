@@ -2,7 +2,8 @@
 // march.cpp — single-channel SENSIBLE (single-phase) march
 // (E7β transliteration of src/engine/plate/channels/singlePhase/march.ts — marchSinglePhaseChannel;
 // the energy pass is unchanged, the momentum is native since E18 2D.2: apparent friction from the
-// duct shape, plenum port losses and mid-flux acceleration — see the banner of march.hpp).
+// duct shape, plenum port losses and mid-flux acceleration; the channel flux on the voxel grid
+// since E18 2D.8 — see the banner of march.hpp).
 // ============================================================================================
 #include "cryo/plate/channels/singlePhase/march.hpp"
 
@@ -51,7 +52,8 @@ SinglePhaseMarchResult marchSinglePhaseChannel(const SinglePhaseMarchInput& inp)
     P[js] = Pj;
     h[js] = hj;
     T[js] = st.T;
-    const double Gj = mdot / bins.A[js];
+    // The bin's flux: the channel flux on the voxel grid (E18 2D.8), else ṁ/A_j.
+    const double Gj = inp.channelFlux ? Gc : mdot / bins.A[js];
     G[js] = Gj;
 
     // Charge bookkeeping at the local state (bin volume = A_j·ds).
@@ -77,7 +79,7 @@ SinglePhaseMarchResult marchSinglePhaseChannel(const SinglePhaseMarchInput& inp)
 
     // Mid-flux acceleration from bin start j to bin start j+1 (A may vary; ρ tracks local T).
     const double aNext = bins.A[static_cast<std::size_t>(std::min(j + 1, n - 1))];
-    const double GNext = mdot / aNext;
+    const double GNext = inp.channelFlux ? Gc : mdot / aNext;
     const LiquidState stNext = interp->atH(hNext);
     const double dPacc = 0.5 * (Gj + GNext) * (GNext / stNext.rho - Gj / st.rho);
 

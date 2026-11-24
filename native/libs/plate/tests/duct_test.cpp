@@ -375,7 +375,7 @@ void testTransition() {
 }
 
 // --- Test 2: shape from the geodesic fixtures ----------------------------------------------
-ChannelBins binsOf(const std::string& id, double* dx) {
+ChannelBins binsOf(const std::string& id, double* dx, ChannelGeodesicInput* input = nullptr) {
   const nlohmann::json fx = loadModuleCase("geodesic", id);
   const nlohmann::json& in = fx.at("inputs");
   ChannelGeodesicInput inp;
@@ -389,6 +389,7 @@ ChannelBins binsOf(const std::string& id, double* dx) {
   inp.faceSolidCell = loadI32Array(in.at("faceSolidCell"));
   inp.faceVoidCell = loadI32Array(in.at("faceVoidCell"));
   *dx = inp.dx;
+  if (input) *input = inp;
   return cp::channelGeodesic(inp);
 }
 
@@ -422,6 +423,36 @@ void testFixtures() {
       "extraLength 0 divides by L");
 }
 
+// Test (f) of E18 2D.8 ([F] ruling 44): the spec 2D test 2 fixtures through the corrected shape,
+// the section between the ports (ductSectionFromVoxels) and the leg count, still pass.
+void testFixtureSections() {
+  double dx = 0;
+  ChannelGeodesicInput in;
+  const ChannelBins straight = binsOf("geodesic-straight-channel", &dx, &in);
+  const cp::DuctSection ss = cp::ductSectionFromVoxels(in, straight);
+  const DuctShape s = cp::ductShapeFromSection(straight, dx, ss);
+  check(ss.measured && s.legs == 1.0, "section straight: measured, one leg");
+  rel(s.areaC, 20e-6, 1e-12, "section straight: A_c = 20 mm^2");
+  near(s.alpha, 0.8, 1e-9, "section straight: alpha = 0.8");
+  check(sameBits(s, cp::ductShapeFromSection(straight, dx, cp::ductSectionFromVoxels(in, straight))),
+        "section straight: rerun bit-identical");
+  const ChannelBins serp = binsOf("geodesic-serpentine", &dx, &in);
+  const DuctShape sp = cp::ductShapeFromSection(serp, dx, cp::ductSectionFromVoxels(in, serp));
+  check(sp.legs == 1.0, "section serpentine: one leg");
+  rel(sp.fReD, 56.9, 0.03, "section serpentine: fRe_D within 3 % of 56.9");
+  rel(sp.nuH1, 3.61, 0.04, "section serpentine: Nu_H1 within 4 % of 3.61");
+  const ChannelBins br = binsOf("geodesic-branched", &dx, &in);
+  const DuctShape b = cp::ductShapeFromSection(br, dx, cp::ductSectionFromVoxels(in, br));
+  check(b.alpha == 1.0 && b.fReD == cp::ductRectFReD(1.0) && b.nuH1 == cp::ductRectNuH1(1.0) &&
+            b.nuT == cp::ductRectNuT(1.0),
+        "section branched: square values");
+  std::printf("[duct] 2D.8 sections: straight A_c %s alpha %s; serpentine A_c %s legs %s fReD %s "
+              "nuH1 %s; branched A_c %s legs %s\n",
+              num(s.areaC).c_str(), num(s.alpha).c_str(), num(sp.areaC).c_str(),
+              num(sp.legs).c_str(), num(sp.fReD).c_str(), num(sp.nuH1).c_str(),
+              num(b.areaC).c_str(), num(b.legs).c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -433,6 +464,7 @@ int main() {
     testEntrance();
     testTransition();
     testFixtures();
+    testFixtureSections();  // E18 2D.8, test (f)
     std::printf("[duct] formula check values, limits, transition and fixture shapes\n");
   } catch (const std::exception& ex) {
     fail("duct_test threw", ex.what());

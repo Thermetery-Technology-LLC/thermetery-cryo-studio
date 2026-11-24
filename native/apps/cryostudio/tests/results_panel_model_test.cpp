@@ -1218,7 +1218,7 @@ int main() {
     check(sp.accuracy.text == "single-phase h: developing laminar, duct shape" && sp.accuracy.chip,
           "2D.7: single-phase chip names the developing laminar, duct-shape model");
     check(sp.accuracy.tooltip.has_value() &&
-              *sp.accuracy.tooltip == duct + " Single-phase engine e7-sp-native-1.0.0.",
+              *sp.accuracy.tooltip == duct + " Single-phase engine e7-sp-native-1.1.0.",
           "2D.7: the tooltip is duct.hpp's text plus the engine version (compiled, no provenance)");
     check(sp.accuracy.tooltip &&
               sp.accuracy.tooltip->find("+5 %/-20 %") != std::string::npos &&
@@ -1241,6 +1241,24 @@ int main() {
     for (std::size_t i = 0; i + 1 < sp.rows.size(); ++i)
       if (sp.rows[i].label == "Total " + kDelta + "P")
         check(sp.rows[i + 1].label == splitLabel, "2D.7: the split row follows Total dP");
+    // E18 2D.8 (phase-2 review notes): Total ΔP follows the channel rule, Pa below 1 kPa, where it
+    // read "0.1 kPa" above a split row in Pa; and a part that rounds to zero has no sign.
+    const auto* total = findRow(sp.rows, "Total " + kDelta + "P");
+    check(total != nullptr && total->value == "63.5 Pa",
+          ("2D.8: Total dP reads Pa below 1 kPa: " + std::string(total ? total->value : "<none>")).c_str());
+    {
+      cryo::PlateChannelsResult tiny = sp2;
+      tiny.channels[1].dPParts->acceleration = -2.908964366268671e-05;  // the F1 Adaptive probe
+      result.channels = tiny;
+      const auto tinyView = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+      const auto* row = findRow(std::get<PlateResultsReadyView>(tinyView).channels->rows, splitLabel);
+      check(row != nullptr && row->value.find("acceleration 0 Pa") != std::string::npos &&
+                row->value.find("-0") == std::string::npos,
+            ("2D.8: a near-zero negative acceleration prints 0 Pa: " +
+             std::string(row ? row->value : "<none>"))
+                .c_str());
+      result.channels = sp2;
+    }
     // The shared helper (the export reads the same): parts in order, summing to the channel dP.
     const auto parts = cryostudio::ui::channelDpSplit(high);
     check(parts.has_value() && std::string((*parts)[0].quantity) == "dP_friction" &&

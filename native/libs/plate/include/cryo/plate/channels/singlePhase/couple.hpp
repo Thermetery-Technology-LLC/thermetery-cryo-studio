@@ -1,13 +1,14 @@
 // ============================================================================================
 // cryo/plate/channels/singlePhase/couple.hpp — single-phase (waterblock) orchestrator (N/E7β, [F]).
 //
-// 1:1 port of src/engine/plate/channels/singlePhase/couple.ts (e7-sp-0.2.0). Reuses the sealed-
-// port classification, geodesic binning, the conduction solve and the damped-Picard outer loop;
-// SWAPS the sensible-enthalpy march + single-phase liquid h-field for the two-phase closure. The
-// boiling closure is NEVER reached. The single-phase h is wall-independent, so the outer loop's
-// real fixed point is the duty (Q → split/march → Tf → Robin → conduction → extractDuty → Q); the
-// wall field is carried as the convergence gauge exactly as the two-phase loop does. LEDINEGG_RISK
-// is NOT emitted. SP_BOILING_ONSET when peak T_w > Tsat; SP_HIGH_EXIT_DT on a large exit ΔT.
+// 1:1 port of src/engine/plate/channels/singlePhase/couple.ts (version: E7_SP_ENGINE_VERSION_NATIVE
+// below). Reuses the sealed-port classification, geodesic binning, the conduction solve and the
+// damped-Picard outer loop; SWAPS the sensible-enthalpy march + single-phase liquid h-field for the
+// two-phase closure. The boiling closure is NEVER reached. The single-phase h is wall-independent,
+// so the outer loop's real fixed point is the duty (Q → split/march → Tf → Robin → conduction →
+// extractDuty → Q); the wall field is carried as the convergence gauge exactly as the two-phase
+// loop does. LEDINEGG_RISK is NOT emitted. SP_BOILING_ONSET when peak T_w > Tsat; SP_HIGH_EXIT_DT
+// on a large exit ΔT.
 //
 // The parallel-channel split is the specialized singlePhase/flowSplit (recorded deviation vs the
 // web generic — see that header). Conduction goes through the ConductionBackend, byte-identical

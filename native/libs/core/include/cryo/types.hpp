@@ -64,7 +64,9 @@ inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.3.0";
 /// src/engine/plate/channels/singlePhase/version.ts is BROKEN ON PURPOSE: the web engine stays at
 /// e7-sp-0.3.0 (the E18 2B.1 joint value) under the 2026-10-31 per-engine policy. This is the one
 /// definition: cryo::plate::E7_SP_ENGINE_VERSION_NATIVE (singlePhase/couple.hpp) is an alias of it.
-inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-native-1.0.0";
+/// E18 2D.8 ([F] ruling 44): e7-sp-native-1.1.0. Uniform takes A_c from the section between the
+/// ports, the duct shape from one of N parallel legs, and marches every bin at G_c = mdot/A_c.
+inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-native-1.1.0";
 /// E7γ TEC engine version (D-E7-15) — stamped onto ResultProvenance ONLY when the TEC path runs
 /// (present-IFF any rect carries `tec`): as `engineVersion` when the base stamps no provenance
 /// (E0/flooded), else as `tecEngineVersion` beside the base version (E1/bath). NEVER into the

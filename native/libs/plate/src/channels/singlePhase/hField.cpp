@@ -56,7 +56,9 @@ SinglePhaseHFieldResult evaluateSinglePhaseHField(const std::vector<SinglePhaseF
         const LiquidState st = interp->atT(march.T[j]);
         const double xA = static_cast<double>(j) * ds;
         const double xB = static_cast<double>(j + 1) * ds;
-        hByBin[j] = liquidH(march.G[j], bins.Dh[j], st.mu, st.k, st.cp, shape, xA, xB);
+        // The channel flux on the voxel grid (E18 2D.8), else the march's per-bin flux.
+        const double G = pack.channelG > 0 ? pack.channelG : march.G[j];
+        hByBin[j] = liquidH(G, bins.Dh[j], st.mu, st.k, st.cp, shape, xA, xB);
         haveH[j] = 1;
       }
       const double hf = hByBin[j];

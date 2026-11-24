@@ -3,7 +3,8 @@
 // (E7β port of src/engine/plate/channels/singlePhase/hField.ts; the Nu closure rewritten natively
 // in E18 spec 2D, step 2D.3, under D-E18-6 — the web h field keeps Nu = 4.36).
 //
-// h = Nu·k/Dh at the bin's local liquid state (Re = G·Dh/μ, Pr = cp·μ/k, the bin's own G and Dh),
+// h = Nu·k/Dh at the bin's local liquid state (Re = G·Dh/μ, Pr = cp·μ/k, the bin's own G and Dh;
+// G is the channel flux G_c on Uniform since E18 2D.8, SinglePhaseFieldPack::channelG),
 // with Nu = singlePhaseDuctNu(Re, Pr, shape, Dh, x_a, x_b) over the bin's edges x_a = j·ds and
 // x_b = (j+1)·ds (the same edges the march uses): the bin mean of the laminar duct-shape value
 // (fully developed Nu_H1 blended, n = 5, with the wall-shear-scaled Lévêque entrance term), the
@@ -36,6 +37,10 @@ struct SinglePhaseFieldPack {
   /// nullptr ⇒ the field uses ductShapeFromBins(*bins, 0). Trailing, so the existing aggregate
   /// initialisers stay valid.
   const DuctShape* duct{nullptr};
+  /// E18 2D.8 ([F] ruling 44): > 0 ⇒ every bin's Re uses this channel flux G_c = ṁ/A_c,
+  /// kg/(m²·s), the flux the march ran at under SinglePhaseMarchInput::channelFlux (the Uniform
+  /// couple sets both). 0 ⇒ the march's per-bin G (Adaptive). Trailing, default 0.
+  double channelG{0};
 };
 
 struct SinglePhaseHFieldOptions {

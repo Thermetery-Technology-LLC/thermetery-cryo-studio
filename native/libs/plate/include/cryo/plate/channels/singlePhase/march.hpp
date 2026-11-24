@@ -18,9 +18,12 @@
 //   accel     mid-flux, ½(G_a + G_b)(G_b/ρ_b − G_a/ρ_a) from bin start j to bin start j+1 (the
 //             last bin keeps its own area), which is Bernoulli at an area step and
 //             G²(1/ρ_b − 1/ρ_a) at constant area.
+// channelFlux (E18 2D.8, Uniform): G_j = G_c in every bin for all three parts, so the acceleration
+// sums to G_c²(1/ρ_out − 1/ρ_in) and is exactly 0 on an adiabatic channel.
 // The pressure floor is applied after every bin step and after the outlet port. dpFriction,
 // dpPorts and dpAccel are the parts as charged; they sum to dP whenever nothing was floored.
-// Per-bin A, Dh, G and Re are the binned values; only the shape (A_c, f·Re) is channel-wide.
+// Per-bin A, Dh, G and Re are the binned values (G and Re at G_c under channelFlux); only the shape
+// (A_c, f·Re) is channel-wide. The charge always reads the binned A (volume bookkeeping).
 // Turn, header, contraction and expansion losses are not charged (follow-up 2D-B, D-E18-5).
 // ============================================================================================
 #pragma once
@@ -45,6 +48,12 @@ struct SinglePhaseMarchInput {
   /// nullptr ⇒ the march uses ductShapeFromBins(*bins, 0). Trailing, so the existing aggregate
   /// initialisers stay valid.
   const DuctShape* duct{nullptr};
+  /// E18 2D.8 ([F] ruling 44): true ⇒ every bin is marched at the channel flux G_c = ṁ/A_c of
+  /// the shape (Re, friction, acceleration and the reported G), so the binned areas, which carry
+  /// layer-count artifacts on the voxel grid, never set a flux; the acceleration is then
+  /// G_c²(1/ρ_out − 1/ρ_in). The Uniform couple sets it. false ⇒ the per-bin flux ṁ/A_j (Adaptive,
+  /// whose bin areas are CAD sections, and synthetic bins). Trailing, default false.
+  bool channelFlux{false};
 };
 
 struct SinglePhaseMarchExit {
@@ -57,7 +66,7 @@ struct SinglePhaseMarchResult {
   std::vector<double> P;       ///< Bin-START pressures, Pa; length nBins.
   std::vector<double> h;       ///< Bin-START enthalpies, J/kg.
   std::vector<double> T;       ///< Bin fluid temperature (= T(h_j)), K.
-  std::vector<double> G;       ///< Per-bin mass flux ṁ/A_j, kg/(m²·s).
+  std::vector<double> G;       ///< Per-bin mass flux ṁ/A_j (G_c under channelFlux), kg/(m²·s).
   std::vector<double> dTdiag;  ///< DIAGNOSTIC per-bin Q_j/(ṁ·cp_j), K — never a state.
   SinglePhaseMarchExit exit;
   double dP{0};                ///< Total inlet→outlet pressure drop, Pa (≥ 0 even when floored).

@@ -15,7 +15,9 @@
 //   * spBoilingOnset / spHighExitDt — byte-pinned messages (exposed-factory pattern).
 // ============================================================================================
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -26,11 +28,13 @@
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/channels/singlePhase/march.hpp"
 #include "cryo/plate/channels/singlePhase/warnings.hpp"
-#include "cryo/plate/sample.hpp"     // generateSamplePlate (couple/dispatch coverage, CoolProp-free)
+#include "cryo/plate/cold_plate_generator.hpp"  // generateColdPlate (E18 2D.8 test e)
+#include "cryo/plate/sample.hpp"     // generateSamplePlate, makeBoxMesh (couple/dispatch coverage, CoolProp-free)
 #include "cryo/plate/simulate.hpp"   // simulatePlate (the full sp dispatch, synthetic fixture table)
 #include "cryo/plate/stl.hpp"        // translateMesh, meshBounds (E18 2B.1 translation case)
 #include "cryo/types.hpp"
 #include "golden.hpp"
+#include "warnings_registry.hpp"  // isRegisteredWarning (E18 2D.8 SP_PARALLEL_LEGS)
 
 namespace ct = cryo::testing;
 namespace cp = cryo::plate;
@@ -819,6 +823,372 @@ void testTranslationInvariance() {
             "dP0=" + std::to_string(r0.channels->totalDP) + " dP1=" + std::to_string(r1.channels->totalDP));
 }
 
+// ---- E18 2D.8 ([F] ruling 44): the section between the ports, the leg count, the channel flux --
+// Voxel channels built cell by cell at dx = 1 mm (the geodesic input the Uniform couple builds),
+// and plates whose cavities are those cells, meshed face by face, for the couple-level checks.
+
+struct VoxelPlate {
+  int nx{0}, ny{0}, nz{0};
+  double dx{1e-3};
+  std::vector<uint8_t> vac;  // 1 = void (coolant), 0 = solid
+  VoxelPlate(int x, int y, int z) : nx(x), ny(y), nz(z), vac(static_cast<std::size_t>(x * y * z), 0) {}
+  int lin(int i, int j, int k) const { return i + nx * (j + ny * k); }
+  bool isVoid(int i, int j, int k) const {
+    return i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz &&
+           vac[static_cast<std::size_t>(lin(i, j, k))] != 0;
+  }
+  // Half-open box of cells [i0, i1) x [j0, j1) x [k0, k1).
+  void carve(int i0, int i1, int j0, int j1, int k0, int k1) {
+    for (int k = k0; k < k1; ++k)
+      for (int j = j0; j < j1; ++j)
+        for (int i = i0; i < i1; ++i) vac[static_cast<std::size_t>(lin(i, j, k))] = 1;
+  }
+};
+
+// The geodesic input of the void cells with y in [j0, j1) (one channel), its inlet region the
+// cells with x in [xLo, xLo + inDepth) and its outlet region x in [xHi - outDepth, xHi). Faces:
+// every void cell's face to a solid neighbour, as the couple collects them.
+cp::ChannelGeodesicInput voxelChannel(const VoxelPlate& p, int j0, int j1, int xLo, int xHi,
+                                      int inDepth, int outDepth) {
+  cp::ChannelGeodesicInput gi;
+  gi.nx = p.nx;
+  gi.ny = p.ny;
+  gi.nz = p.nz;
+  gi.dx = p.dx;
+  const int nb[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+  for (int k = 0; k < p.nz; ++k)
+    for (int j = j0; j < j1; ++j)
+      for (int i = 0; i < p.nx; ++i) {
+        if (!p.isVoid(i, j, k)) continue;
+        const int c = p.lin(i, j, k);
+        gi.cells.push_back(c);
+        if (i >= xLo && i < xLo + inDepth) gi.inletCells.push_back(c);
+        if (i >= xHi - outDepth && i < xHi) gi.outletCells.push_back(c);
+        for (const auto& d : nb)
+          if (!p.isVoid(i + d[0], j + d[1], k + d[2])) {
+            gi.faceSolidCell.push_back(p.lin(i + d[0], j + d[1], k + d[2]));
+            gi.faceVoidCell.push_back(c);
+          }
+      }
+  std::sort(gi.cells.begin(), gi.cells.end());  // the couple's linear-scan order
+  return gi;
+}
+
+// The plate as a closed triangle mesh: the outer box (outward) and every cavity face (normal into
+// the cavity), the mkplate.py construction of the F1 reviewers' manifold and separate plates.
+cryo::TriangleMesh voxelPlateMesh(const VoxelPlate& p) {
+  cryo::TriangleMesh m = cp::makeBoxMesh({0, 0, 0}, {p.nx * p.dx, p.ny * p.dx, p.nz * p.dx});
+  auto put = [&](const std::array<std::array<int, 3>, 4>& q) {
+    // Quad (q0, q3, q2, q1) as two triangles, the order mkplate.py writes.
+    const int order[6] = {0, 3, 2, 0, 2, 1};
+    for (int o : order)
+      for (int d = 0; d < 3; ++d) m.positions.push_back(static_cast<float>(q[static_cast<std::size_t>(o)][static_cast<std::size_t>(d)] * p.dx));
+  };
+  for (int z = 0; z < p.nz; ++z)
+    for (int y = 0; y < p.ny; ++y)
+      for (int x = 0; x < p.nx; ++x) {
+        if (!p.isVoid(x, y, z)) continue;
+        if (!p.isVoid(x - 1, y, z)) put({{{x, y, z}, {x, y, z + 1}, {x, y + 1, z + 1}, {x, y + 1, z}}});
+        if (!p.isVoid(x + 1, y, z)) put({{{x + 1, y, z}, {x + 1, y + 1, z}, {x + 1, y + 1, z + 1}, {x + 1, y, z + 1}}});
+        if (!p.isVoid(x, y - 1, z)) put({{{x, y, z}, {x + 1, y, z}, {x + 1, y, z + 1}, {x, y, z + 1}}});
+        if (!p.isVoid(x, y + 1, z)) put({{{x, y + 1, z}, {x, y + 1, z + 1}, {x + 1, y + 1, z + 1}, {x + 1, y + 1, z}}});
+        if (!p.isVoid(x, y, z - 1)) put({{{x, y, z}, {x, y + 1, z}, {x + 1, y + 1, z}, {x + 1, y, z}}});
+        if (!p.isVoid(x, y, z + 1)) put({{{x, y, z + 1}, {x + 1, y, z + 1}, {x + 1, y + 1, z + 1}, {x, y + 1, z + 1}}});
+      }
+  return m;
+}
+
+// The F1 reviewers' plates (heat-transfer/scripts/mkplate.py): 60 x 40 x 8 mm, four 4 x 4 mm bores
+// at y 5, 13, 21, 29 mm (4 mm fins), z 2 to 6 mm; with headers they run x 6 to 54 mm between two
+// 4 mm headers (x 2 to 6 and 54 to 58 mm), without them each bore runs x 2 to 58 mm.
+VoxelPlate reviewersPlate(bool headers) {
+  VoxelPlate p(60, 40, 8);
+  for (int y0 : {5, 13, 21, 29}) p.carve(headers ? 6 : 2, headers ? 54 : 58, y0, y0 + 4, 2, 6);
+  if (headers) {
+    p.carve(2, 6, 5, 33, 2, 6);
+    p.carve(54, 58, 5, 33, 2, 6);
+  }
+  return p;
+}
+
+struct VoxelMarch {
+  cp::ChannelBins bins;
+  cp::DuctSection section;
+  cp::DuctShape shape;
+  cp::SinglePhaseMarchResult march;
+  std::vector<double> hBin;  // hBinMean of the field at the channel flux
+};
+
+// geodesic -> section -> shape (extraLength dx, as the couple) -> march at the channel flux ->
+// h field at the channel flux, at inlet 300 K and 2 bar.
+VoxelMarch runVoxel(const cp::ChannelGeodesicInput& gi, cp::LiquidInterp& interp, double mdot, double Qtotal) {
+  VoxelMarch v;
+  v.bins = cp::channelGeodesic(gi);
+  v.section = cp::ductSectionFromVoxels(gi, v.bins);
+  v.shape = cp::ductShapeFromSection(v.bins, gi.dx, v.section);
+  cp::SinglePhaseMarchInput mi;
+  mi.mdot = mdot;
+  mi.bins = &v.bins;
+  mi.inletP = 2e5;
+  mi.inletH = interp.hAtT(300);
+  mi.Q.assign(static_cast<std::size_t>(v.bins.nBins), Qtotal / static_cast<double>(v.bins.nBins));
+  mi.interp = &interp;
+  mi.pFloor = 1e3;
+  mi.duct = &v.shape;
+  mi.channelFlux = true;
+  v.march = cp::marchSinglePhaseChannel(mi);
+  std::vector<cp::SinglePhaseFieldPack> packs(1);
+  packs[0].bins = &v.bins;
+  packs[0].march = &v.march;
+  packs[0].faceSolidCell = &gi.faceSolidCell;
+  packs[0].binOfFace = &v.bins.binOfFace;
+  packs[0].duct = &v.shape;
+  packs[0].channelG = mdot / v.shape.areaC;
+  cp::SinglePhaseHFieldOptions opts;
+  opts.interp = &interp;
+  v.hBin = cp::evaluateSinglePhaseHField(packs, opts).channels.at(0).hBinMean;
+  return v;
+}
+
+// Tests (a) and (b): one straight 4 x 4 mm bore (x 2 to 58 mm) with inlet and outlet regions 1,
+// 2, 3 and 5 layers deep, adiabatic, at constant density. Before 2D.8 each extra port layer
+// shortened L while V stayed, so A_c = V/(L + dx) grew, and bin 0's extra layers lowered G_0.
+void testPortDepthInvariance() {
+  const double kTrue = 16e-6;  // the 4 x 4 mm section
+  const double mdot = 2e-3;    // G_c = 125 kg/(m^2 s), Re 500
+  cp::LiquidInterp interp(constantRhoTable());
+  VoxelPlate p(60, 8, 8);
+  p.carve(2, 58, 2, 6, 2, 6);
+  std::vector<VoxelMarch> runs;
+  for (int depth : {1, 2, 3, 5}) {
+    const std::string tag = "port depth " + std::to_string(depth) + ": ";
+    const cp::ChannelGeodesicInput gi = voxelChannel(p, 0, p.ny, 2, 58, depth, depth);
+    VoxelMarch v = runVoxel(gi, interp, mdot, 0.0);
+    ct::check(v.section.measured && v.section.legs == 1.0, tag + "a measured section of one leg");
+    ct::check(relNear(v.section.areaC, kTrue, 1e-9) && v.shape.areaC == v.section.areaC,
+              tag + "A_c is the true section to 1e-9", num(v.shape.areaC));
+    ct::check(relNear(v.shape.alpha, 1.0, 1e-9), tag + "alpha = 1 (a square)", num(v.shape.alpha));
+    const double Gc = mdot / v.shape.areaC;
+    const double dyn = Gc * Gc / (2 * 995.0);
+    bool flux = true, falls = true;
+    for (std::size_t j = 0; j < v.march.G.size(); ++j) flux = flux && v.march.G[j] == Gc;
+    for (std::size_t j = 0; j + 1 < v.march.P.size(); ++j) falls = falls && v.march.P[j + 1] < v.march.P[j];
+    falls = falls && v.march.exit.P < v.march.P.back();
+    ct::check(flux, tag + "every bin's flux is G_c");
+    ct::check(falls, tag + "the pressure falls monotonically along the bins");
+    ct::check(std::abs(v.march.dpAccel) <= 1e-9 * dyn, tag + "adiabatic acceleration 0 to 1e-9 of the dynamic head",
+              num(v.march.dpAccel));
+    const double portsTrue = 1.5 * (mdot / kTrue) * (mdot / kTrue) / (2 * 995.0);
+    ct::check(relNear(v.march.dpPorts, portsTrue, 1e-9), tag + "ports = 1.5 G_c^2/(2 rho) with the true section",
+              num(v.march.dpPorts) + " vs " + num(portsTrue));
+    checkPartsSum(v.march, tag + "parts");
+    runs.push_back(std::move(v));
+  }
+  // Every depth gives the same shape and port loss. Friction and h at equal distance from the port
+  // edge (bin j covers [j ds, (j+1) ds] from the inlet region's last layer; ds = L/nBins = dx up
+  // to rounding) agree to 1e-9: bins 2 to n-3 of the shortest channel hold the same section,
+  // perimeter and edges, so only the rounding of ds separates them. Bins 0, 1, n-2 and n-1 differ
+  // by construction: the bore's end caps lie in the port layers, enter the binned perimeter of the
+  // end bins and, by the 3-bin smoothing, of their neighbours.
+  const std::size_t nMin = runs.back().march.P.size();
+  for (std::size_t r = 1; r < runs.size(); ++r) {
+    const std::string tag = "port depth run " + std::to_string(r) + " vs depth 1: ";
+    ct::check(runs[r].shape.alpha == runs[0].shape.alpha && runs[r].shape.fReD == runs[0].shape.fReD &&
+                  runs[r].shape.nuH1 == runs[0].shape.nuH1,
+              tag + "the same shape, bit for bit");
+    ct::check(relNear(runs[r].march.dpPorts, runs[0].march.dpPorts, 1e-12), tag + "the same port loss");
+    bool fric = true, hSame = true;
+    for (std::size_t j = 2; j + 3 <= nMin; ++j) {
+      const double fa = runs[0].march.P[j] - runs[0].march.P[j + 1];
+      const double fb = runs[r].march.P[j] - runs[r].march.P[j + 1];
+      fric = fric && relNear(fa, fb, 1e-9);
+      hSame = hSame && relNear(runs[0].hBin[j], runs[r].hBin[j], 1e-9);
+    }
+    ct::check(fric, tag + "friction per bin agrees at equal distance from the port edge");
+    ct::check(hSame, tag + "h per bin agrees at equal distance from the port edge");
+  }
+  // Heated, the channel-flux acceleration is G_c^2 (1/rho_out - 1/rho_in) (the fixture's rho
+  // falls with T); the bin sum telescopes to it up to rounding.
+  {
+    cp::LiquidInterp heated(fixtureTable());
+    const cp::ChannelGeodesicInput gi = voxelChannel(p, 0, p.ny, 2, 58, 2, 2);
+    const VoxelMarch v = runVoxel(gi, heated, mdot, 50.0);
+    const double Gc = mdot / v.shape.areaC;
+    const double want = Gc * Gc * (1 / heated.atH(v.march.exit.h).rho - 1 / heated.atH(heated.hAtT(300)).rho);
+    ct::check(want > 0 && relNear(v.march.dpAccel, want, 1e-9),
+              "heated bore: acceleration = G_c^2 (1/rho_out - 1/rho_in)", num(v.march.dpAccel) + " vs " + num(want));
+  }
+}
+
+// Test (c), unit part: four square bores joined by headers are one channel of four legs with the
+// square's shape; the same bores apart are four channels of one leg each. Before 2D.8 the manifold
+// read A_c = V/(L + dx) = 71.1 mm^2 with one leg's Dh, alpha 0.064 (a flat duct).
+// Test (d): a wide slot is one leg and keeps its flat-duct values.
+void testLegCount() {
+  const double sqF = cp::ductRectFReD(1.0), sqNu = cp::ductRectNuH1(1.0);
+  {
+    const VoxelPlate p = reviewersPlate(true);
+    const cp::ChannelGeodesicInput gi = voxelChannel(p, 0, p.ny, 2, 58, 2, 2);
+    const cp::ChannelBins bins = cp::channelGeodesic(gi);
+    const cp::DuctSection sec = cp::ductSectionFromVoxels(gi, bins);
+    const cp::DuctShape s = cp::ductShapeFromSection(bins, gi.dx, sec);
+    ct::check(!bins.branched, "manifold: not flagged branched (the case 2D.8 answers)");
+    ct::check(sec.measured && sec.legs == 4.0 && s.legs == 4.0, "manifold: N = 4", num(sec.legs));
+    ct::check(relNear(s.areaC, 64e-6, 1e-9), "manifold: A_c = the four bores' 64 mm^2", num(s.areaC));
+    ct::check(relNear(s.alpha, 1.0, 1e-9) && relNear(s.fReD, sqF, 1e-9) && relNear(s.nuH1, sqNu, 1e-9),
+              "manifold: one leg's shape, the square's alpha, fRe_D and Nu_H1",
+              "alpha " + num(s.alpha) + " fReD " + num(s.fReD) + " nuH1 " + num(s.nuH1));
+  }
+  {
+    const VoxelPlate p = reviewersPlate(false);
+    for (int y0 : {5, 13, 21, 29}) {
+      const cp::ChannelGeodesicInput gi = voxelChannel(p, y0, y0 + 4, 2, 58, 2, 2);
+      const cp::ChannelBins bins = cp::channelGeodesic(gi);
+      const cp::DuctShape s = cp::ductShapeFromSection(bins, gi.dx, cp::ductSectionFromVoxels(gi, bins));
+      ct::check(s.legs == 1.0 && relNear(s.areaC, 16e-6, 1e-9) && relNear(s.alpha, 1.0, 1e-9),
+                "separate bore y0 " + std::to_string(y0) + ": one leg, 16 mm^2, the square");
+    }
+  }
+  // Slots 20 mm wide, 2 mm and 1 mm high: alpha 0.1 and 0.05, one leg, at port depths 2 and 5.
+  for (int h : {2, 1}) {
+    for (int depth : {2, 5}) {
+      VoxelPlate p(60, 24, 6);
+      p.carve(2, 58, 2, 22, 2, 2 + h);
+      const cp::ChannelGeodesicInput gi = voxelChannel(p, 0, p.ny, 2, 58, depth, depth);
+      const cp::ChannelBins bins = cp::channelGeodesic(gi);
+      const cp::DuctShape s = cp::ductShapeFromSection(bins, gi.dx, cp::ductSectionFromVoxels(gi, bins));
+      const double a = h / 20.0;
+      const std::string tag = "slot 20 x " + std::to_string(h) + " mm, port depth " + std::to_string(depth) + ": ";
+      ct::check(s.legs == 1.0, tag + "one leg", num(s.legs));
+      ct::check(relNear(s.areaC, 20e-6 * h, 1e-9), tag + "A_c is the true section", num(s.areaC));
+      ct::check(relNear(s.alpha, a, 1e-9) && relNear(s.fReD, cp::ductRectFReD(a), 1e-9) &&
+                    relNear(s.nuH1, cp::ductRectNuH1(a), 1e-9),
+                tag + "the flat duct's alpha, fRe_D and Nu_H1", "alpha " + num(s.alpha));
+    }
+  }
+  // A channel too short for three stations between its ports keeps spec 2D's V/(L + dx).
+  {
+    VoxelPlate p(10, 8, 8);
+    p.carve(2, 7, 2, 6, 2, 6);  // 5 layers: 2 inlet, 1 between, 2 outlet
+    const cp::ChannelGeodesicInput gi = voxelChannel(p, 0, p.ny, 2, 7, 2, 2);
+    const cp::ChannelBins bins = cp::channelGeodesic(gi);
+    const cp::DuctSection sec = cp::ductSectionFromVoxels(gi, bins);
+    const cp::DuctShape s = cp::ductShapeFromSection(bins, gi.dx, sec);
+    const cp::DuctShape old = cp::ductShapeFromBins(bins, gi.dx);
+    ct::check(!sec.measured && sec.stations < cp::kDuctMinStations, "short channel: no measured section",
+              std::to_string(sec.stations));
+    ct::check(s.areaC == old.areaC && s.alpha == old.alpha && s.legs == 1.0,
+              "short channel: spec 2D's V/(L + dx) and one leg");
+  }
+}
+
+cryo::PlateSimInput voxelPlateInput(const VoxelPlate& p, double mdot, double power) {
+  cryo::PlateSimInput input = buildSpInput(power, mdot, 300.0);
+  input.mesh = voxelPlateMesh(p);
+  input.voxelSize = p.dx;
+  input.channels->inlet = cryo::PortBox{{0.002, 0.0, 0.0}, {0.004, 0.04, 0.008}};
+  input.channels->outlet = cryo::PortBox{{0.056, 0.0, 0.0}, {0.058, 0.04, 0.008}};
+  input.load.sources.at(0) = cryo::HeatSourceRect{};
+  input.load.sources.at(0).x = 0.015;
+  input.load.sources.at(0).y = 0.005;
+  input.load.sources.at(0).w = 0.03;
+  input.load.sources.at(0).d = 0.03;
+  input.load.sources.at(0).power = power;
+  input.load.sources.at(0).label = "die";
+  return input;
+}
+
+int countCode(const cryo::PlateSimResult& r, const std::string& code) {
+  int n = 0;
+  for (const cryo::SimWarning& w : r.warnings) n += w.code == code ? 1 : 0;
+  return n;
+}
+
+// Test (c), couple part: the headered manifold runs as one channel with SP_PARALLEL_LEGS naming
+// N = 4 and the per-leg port loss of a separate bore; the separate bores carry no such warning.
+// Test (g), its part that can run: Adaptive refuses the manifold (its CAD section has four
+// contours), so no Adaptive result carries a multi-leg shape.
+void testCoupleManifold() {
+  const double power = 1e-6;  // adiabatic to 1e-9 K: equal densities, so the port losses compare
+  const cryo::PlateSimResult man =
+      cp::simulatePlate(voxelPlateInput(reviewersPlate(true), 0.002, power), std::nullopt, nullptr, {}, fixtureTable());
+  const cryo::PlateSimResult sep =
+      cp::simulatePlate(voxelPlateInput(reviewersPlate(false), 0.002, power), std::nullopt, nullptr, {}, fixtureTable());
+  ct::check(man.channels.has_value() && man.channels->channels.size() == 1, "manifold couple: one channel");
+  ct::check(sep.channels.has_value() && sep.channels->channels.size() == 4, "separate couple: four channels");
+  if (!man.channels || !sep.channels || man.channels->channels.size() != 1 || sep.channels->channels.size() != 4) return;
+  ct::check(countCode(man, "SP_PARALLEL_LEGS") == 1 && countCode(man, "CHANNEL_TOPOLOGY_BRANCHED") == 0,
+            "manifold couple: one SP_PARALLEL_LEGS, not branched");
+  for (const cryo::SimWarning& w : man.warnings)
+    if (w.code == "SP_PARALLEL_LEGS") {
+      ct::check(w.severity == cryo::WarningSeverity::Info, "SP_PARALLEL_LEGS: info");
+      ct::check(cryo::isRegisteredWarning(w.code, w.severity), "SP_PARALLEL_LEGS/info is registered");
+      ct::check(w.message == cp::spParallelLegs(0, 4).message &&
+                    w.message ==
+                        "Single-phase channel 0: its section between the ports holds 4 parallel legs. They "
+                        "are treated as 4 equal ducts with an equal flow split, and the header losses are "
+                        "not modelled.",
+                "SP_PARALLEL_LEGS: names N = 4, the equal split and the header losses", w.message);
+    }
+  ct::check(countCode(sep, "SP_PARALLEL_LEGS") == 0, "separate couple: no SP_PARALLEL_LEGS");
+  const cryo::ChannelResult& m = man.channels->channels[0];
+  const cryo::ChannelResult& s = sep.channels->channels[0];
+  ct::check(m.dPParts.has_value() && s.dPParts.has_value(), "manifold and bore carry their split");
+  if (m.dPParts && s.dPParts) {
+    // The same per-leg flux: 2 g/s over 64 mm^2 against the bore's share over 16 mm^2.
+    const double perLeg = (m.mdot / 64e-6) / (s.mdot / 16e-6);
+    ct::check(relNear(m.dPParts->ports / s.dPParts->ports, perLeg * perLeg, 1e-9),
+              "manifold couple: the port loss of one bore at the same per-leg flux",
+              num(m.dPParts->ports) + " vs " + num(s.dPParts->ports));
+  }
+  cryo::PlateSimInput ad = voxelPlateInput(reviewersPlate(true), 0.002, 20.0);
+  cryo::DiscretizationSpec spec;
+  spec.mode = cryo::DiscretizationMode::Adaptive;
+  spec.adaptive = cryo::AdaptiveDiscretizationPolicy{};
+  ad.discretization = spec;
+  const cryo::PlateSimResult adr = cp::simulatePlate(ad, std::nullopt, nullptr, {}, fixtureTable());
+  bool refused = false;
+  for (const cryo::SimWarning& w : adr.warnings)
+    refused = refused || (w.code == "E16_ADAPTIVE_UNAVAILABLE" &&
+                          w.message == "Curved channel forks or contains multiple section contours.");
+  ct::check(!adr.channels.has_value() && refused, "adaptive manifold: refused for its multiple section contours");
+}
+
+// Test (e): the generated serpentine (validation/designs/plate-generated-serpentine.design.json is
+// the default serpentine spec at 0.5 mm), adiabatic: A_c within 1 % of 16 mm^2 (read back from the
+// port loss at the fixture's constant-temperature density) and an acceleration near 0. Before
+// 2D.8: A_c 17.34 mm^2 and an acceleration of 0.75 of a dynamic head.
+void testGeneratedSerpentine() {
+  const cp::GeneratedColdPlate g = cp::generateColdPlate(cp::defaultColdPlateSpec(cp::ColdPlatePattern::Serpentine));
+  ct::check(g.ok(), "generated serpentine: generated");
+  cryo::PlateSimInput input = buildSpInput(1e-6, 0.02, 300.0);
+  input.mesh = g.mesh;
+  input.voxelSize = 0.0005;
+  input.channels->inlet = g.inlet;
+  input.channels->outlet = g.outlet;
+  input.load.sources.at(0).x = 0.03;
+  input.load.sources.at(0).y = 0.02;
+  input.load.sources.at(0).w = 0.02;
+  input.load.sources.at(0).d = 0.02;
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt, nullptr, {}, fixtureTable());
+  ct::check(r.channels.has_value() && r.channels->channels.size() == 1, "generated serpentine: one channel");
+  if (!r.channels || r.channels->channels.size() != 1) return;
+  ct::check(countCode(r, "SP_PARALLEL_LEGS") == 0 && countCode(r, "CHANNEL_TOPOLOGY_BRANCHED") == 0,
+            "generated serpentine: one leg, not branched");
+  const cryo::ChannelResult& c = r.channels->channels[0];
+  ct::check(c.dPParts.has_value(), "generated serpentine: split present");
+  if (!c.dPParts) return;
+  const double rho = 1000.0 - 0.5 * (300.0 - 290.0);  // the fixture at the 300 K inlet
+  const double Gc = std::sqrt(c.dPParts->ports * 2 * rho / 1.5);
+  const double areaC = c.mdot / Gc;
+  ct::check(relNear(areaC, 16e-6, 0.01), "generated serpentine: A_c within 1 % of 16 mm^2", num(areaC));
+  ct::check(std::abs(c.dPParts->acceleration) <= 1e-6 * Gc * Gc / (2 * rho),
+            "generated serpentine: adiabatic acceleration near 0", num(c.dPParts->acceleration));
+  bool falls = true;
+  for (std::size_t j = 0; j + 1 < c.P.size(); ++j) falls = falls && c.P[j + 1] < c.P[j];
+  ct::check(falls, "generated serpentine: the pressure falls monotonically along the bins");
+}
+
 }  // namespace
 
 int main() {
@@ -837,5 +1207,9 @@ int main() {
   testCoupleClampEmission();
   testWarningsBytePinned();
   testTranslationInvariance();  // E18 2B.1, spec 2B test 2
+  testPortDepthInvariance();    // E18 2D.8, tests (a) and (b)
+  testLegCount();               // E18 2D.8, tests (c) unit part and (d)
+  testCoupleManifold();         // E18 2D.8, test (c) couple part and test (g) Adaptive refusal
+  testGeneratedSerpentine();    // E18 2D.8, test (e)
   return ct::exitCode();
 }
