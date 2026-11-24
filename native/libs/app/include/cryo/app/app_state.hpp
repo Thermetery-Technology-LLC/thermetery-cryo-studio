@@ -42,6 +42,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -74,11 +75,25 @@ enum class RotAxis : uint8_t;
 }  // namespace cryo::plate
 
 namespace cryo::app {
-struct PlateEditHistory;
+struct DocumentHistory;  // libs/app/src/edit_history.hpp (private; E17 1B.1)
 struct PlateEditHistoryStats {
   uint64_t captures{0};
   uint64_t jsonComparisons{0};
   uint64_t unchangedCommits{0};
+};
+
+/// E17 1B.1: diagnostics of the document undo history, for regression and cost checks. The
+/// counters only ever rise (a document replace keeps them); the depths and byte totals describe
+/// the history as it stands. No solver state participates.
+struct EditHistoryStats {
+  uint64_t captures{0};          ///< slice snapshots taken (graph, ambient or plate)
+  uint64_t keyBuilds{0};         ///< graph value keys built (graph_io::graphKey)
+  uint64_t jsonComparisons{0};   ///< plate authoring JSON comparisons (samePlateAuthoring)
+  uint64_t unchangedCommits{0};  ///< commits settled by the cheap check alone
+  std::size_t undoDepth{0};
+  std::size_t redoDepth{0};
+  std::size_t geometryBytes{0};  ///< distinct geometry over undo + redo (128 MiB budget)
+  std::size_t otherBytes{0};     ///< estimated non-geometry slices over undo + redo (16 MiB budget)
 };
 
 // --------------------------------------------------------------------------------------------
@@ -96,6 +111,21 @@ inline constexpr const char* toString(AppView v) {
   }
   return "builder";
 }
+
+/// E17 1B.1: what one undoEdit or redoEdit restored. All fields are default (false, "",
+/// Builder) when there was nothing to restore; the caller checks canUndo / canRedo first.
+struct RestoreReport {
+  /// The authored plate changed by value (samePlateAuthoring): the plate result was reset and
+  /// the shell resets Plate Lab drafts and the transient run.
+  bool plateChanged{false};
+  /// The cycle's inputs may have changed: results were marked stale. Until 1B.4 this is true
+  /// whenever the graph or ambient slice changed by value, positions included (conservative).
+  bool physicsChanged{false};
+  /// The label of the edit undone or redone, e.g. "Delete condenser".
+  std::string label;
+  /// The view that edit was made in (the shell notices when it differs from the current one).
+  AppView view{AppView::Builder};
+};
 
 enum class TcoolantMode : uint8_t { FromCycle, Manual };    ///< 'fromCycle' | 'manual'
 enum class ChannelsSource : uint8_t { FromCycle, Manual };  ///< 'fromCycle' | 'manual'
@@ -658,6 +688,10 @@ class AppState {
   /// physics writes must advance plateInputRevision (the existing store mutation contract).
   /// Unchanged frames reuse a snapshot; geometry names/review metadata are compared directly.
   /// History contains authored state and shared immutable geometry, never solver results.
+  /// E17 1B.1: these are wrappers over the document history below (begin/commit/undo/redo/can*
+  /// are beginDocumentEdit, commitDocumentEdit, undoEdit, redoEdit, canUndo and canRedo), so a
+  /// marked graph edit inside the same transaction is part of the same step. cancelPlateEdit
+  /// stays plate-only: it restores the plate fields the transaction began with and closes it.
   void beginPlateEdit();
   bool commitPlateEdit();
   void cancelPlateEdit();
@@ -667,6 +701,53 @@ class AppState {
   bool canRedoPlateEdit() const;
   /// Lightweight diagnostics for regression/performance checks; no solver state participates.
   PlateEditHistoryStats plateEditHistoryStats() const;
+
+  // --- document edit history (E17 1B.1, spec 1B "Undo and redo in every view") ---
+  // One linear history for the whole design (graph, ambient and plate slices; 1B.2 and 1B.3 add
+  // the doc companion and the workshop slice). The shell opens a transaction per frame and
+  // commits it when no gesture is in progress. Headless paths open none, so nothing records.
+  //
+  // Recording rule: user mutators call markUserEdit themselves (moveNode, deleteNode,
+  // deleteEdge, onConnect, addPart, updateNodeData, setAmbient, and first thing in the three
+  // apply methods); derived writers never do (setEdgeLine, setGraph, routeSync, writeback,
+  // finishRun*). A commit pushes one step when a mark is set and a slice changed by value, or
+  // when the authored plate changed (samePlateAuthoring, the Plate Lab rule). Any other change
+  // refreshes the present state in place and pushes nothing.
+  //
+  // History never feeds dirty: documentDirty() is the only dirty signal, and the history never
+  // calls markDocumentSaved or markDocumentUnsaved. Every document replace (loadDesign,
+  // newDesign) clears it; setGraph alone neither marks nor clears. Bounds: 64 undo steps,
+  // 128 MiB of distinct geometry and 16 MiB of other slices (byte estimates fixed at capture).
+
+  /// Open a transaction (no-op while one is open). Refreshes the present state in place first,
+  /// so changes made outside any transaction never become part of the next step.
+  void beginDocumentEdit();
+  /// Close the open transaction. Returns true iff it pushed an undo step (which drops redo).
+  bool commitDocumentEdit();
+  /// Name the open transaction's step: the first label and the current view win. Outside a
+  /// transaction it does nothing.
+  void markUserEdit(const std::string& label);
+  /// A transaction is open and carries a mark.
+  bool hasPendingUserEdit() const;
+  /// Commit the open transaction, then restore the state before the last step. Results are
+  /// never revived: a restored graph or ambient marks the cycle stale and advances the input
+  /// revisions as a direct edit does; a restored plate resets the plate result.
+  RestoreReport undoEdit();
+  /// Commit the open transaction (a new step drops the redo branch), then re-apply the last
+  /// undone step.
+  RestoreReport redoEdit();
+  /// An undo step exists, or the open transaction would push one.
+  bool canUndo() const;
+  bool canRedo() const;
+  /// Label of the step undoEdit / redoEdit would act on ("" when none).
+  std::string undoLabel() const;
+  std::string redoLabel() const;
+  /// History identity of the present state: a pushing commit creates one, undo and redo restore
+  /// the stored one, derived refreshes keep it, a document replace creates one. It is NOT a
+  /// dirty signal (documentDirty() is).
+  uint64_t documentEditSerial() const;
+  EditHistoryStats editHistoryStats() const;
+
   /// Web setMeshImport: sanitizeMeshImport field rules on the merged patch, then re-derive
   /// from rawImport when present (the re-derivation also resets result — the merged solve
   /// mesh changed); without rawImport stores the settings only (they apply at the next
@@ -822,7 +903,10 @@ class AppState {
 
  private:
   std::unique_ptr<DesignFile> doc_;  ///< backing document (document-preserving)
-  std::unique_ptr<PlateEditHistory> plateEditHistory_;
+  /// E17 1B.1: the document undo history (always allocated; empty until the first begin).
+  std::unique_ptr<DocumentHistory> history_;
+  /// Shared body of undoEdit and redoEdit.
+  RestoreReport restoreFromHistory(bool redo);
   int nodeCounter_{1};
   /// documentKey() at the last markDocumentSaved, taken at the end of construction; nullopt only
   /// after markDocumentUnsaved (no saved state: always dirty).

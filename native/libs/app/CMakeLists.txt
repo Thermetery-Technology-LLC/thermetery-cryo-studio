@@ -29,6 +29,7 @@ foreach(_s
     compile       # src/domain/graph/compile.ts port (error strings verbatim — test contract)
     graph_io      # DesignFile-document graph reification + patch-back (document-preserving)
     app_state     # application state transitions and persistence composition
+    edit_history  # E17 1B.1: DocumentHistory (one undo history for the whole design)
     geometry_document # native embedded geometry and revision-aware component identities
     project_file_io # encode-before-write, atomic native project file replacement
     plate_document_patch # ownership-aware persisted plate merge
@@ -101,6 +102,7 @@ if(CRYO_BUILD_TESTS)
 
   foreach(_t
       graph_types condenser_thermal units csv_format demos compile graph_io engine_coordinator app_state geometry_document document_revision project_file_io
+      edit_history                      # E17 1B.1: the document undo history
       result_presentation plate_channel_context ph_scale
       builder_layout builder_interaction plate_material plate_geometry plate_field_view plate_backend_contract loadmap
       voxel_advisor                     # E14 (D-E14-24)

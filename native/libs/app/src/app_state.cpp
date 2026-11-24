@@ -37,6 +37,7 @@
 #include "json_adapters.hpp"        // to_json for PlateMaterial / LoadMap / PortRegion
 #include "plate_document_patch.hpp"  // ownership-aware merge of the persisted plate section
 #include "geometry_document_json.hpp"
+#include "edit_history.hpp"        // E17 1B.1: DocumentHistory and its slices
 
 namespace cryo::app {
 
@@ -857,18 +858,10 @@ std::optional<std::string> firstCompressorRefrigerant(const std::vector<PartNode
 
 }  // namespace
 
-struct PlateEditHistory {
-  // These PlateLabState values are populated ONLY by copyPlateAuthoring below. Runtime
-  // result/progress/running/provenance and derived body meshes remain empty defaults.
-  std::shared_ptr<const PlateLabState> pending;
-  std::shared_ptr<const PlateLabState> current;
-  uint64_t pendingRevision{0};
-  uint64_t currentRevision{0};
-  std::vector<std::shared_ptr<const PlateLabState>> undo;
-  std::vector<std::shared_ptr<const PlateLabState>> redo;
-  PlateEditHistoryStats stats;
-};
-
+// E17 1B.1: the Plate Lab history (PlateEditHistory) became the document history in
+// edit_history.{hpp,cpp}. The plate slice is still populated ONLY by copyPlateAuthoring below
+// (through capturePlateAuthoring): runtime result/progress/running/provenance and derived body
+// meshes remain empty defaults.
 namespace {
 void copyPlateAuthoring(PlateLabState& target, const PlateLabState& source) {
 #define CRYO_COPY_PLATE_FIELD(field) target.field = source.field
@@ -950,36 +943,99 @@ bool samePlateMetadata(const PlateLabState& a, const PlateLabState& b) {
           });
 }
 
-std::shared_ptr<const PlateLabState> historySnapshot(PlateEditHistory& history,
+// --- E17 1B.1: capture, compare and labels for the document history ----------------------
+
+std::shared_ptr<const PlateSlice> capturePlateSlice(DocumentHistory& history,
                                                     const PlateLabState& source) {
   ++history.stats.captures;
-  return std::shared_ptr<const PlateLabState>(new PlateLabState(capturePlateAuthoring(source)));
+  auto slice = std::make_shared<PlateSlice>();
+  slice->authoring = capturePlateAuthoring(source);
+  slice->bytes = estimatePlateBytes(slice->authoring);
+  return slice;
 }
 
-void rememberCurrentPlate(PlateEditHistory& history, const PlateLabState& plate, uint64_t revision) {
-  if (!history.current || history.currentRevision != revision ||
-      !samePlateMetadata(*history.current, plate)) {
-    history.current = historySnapshot(history, plate);
-    history.currentRevision = revision;
+std::shared_ptr<const AmbientSlice> captureAmbientSlice(DocumentHistory& history,
+                                                        const AppState::Ambient& ambient) {
+  ++history.stats.captures;
+  return std::make_shared<AmbientSlice>(AmbientSlice{ambient.T, ambient.relHumidity});
+}
+
+std::string buildGraphKey(DocumentHistory& history, const std::vector<PartNode>& nodes,
+                          const std::vector<PartEdge>& edges) {
+  ++history.stats.keyBuilds;
+  return graph_io::graphKey(nodes, edges, /*includePositions=*/true);
+}
+
+std::shared_ptr<const GraphSlice> captureGraph(DocumentHistory& history,
+                                               const std::vector<PartNode>& nodes,
+                                               const std::vector<PartEdge>& edges,
+                                               std::string key) {
+  ++history.stats.captures;
+  return captureGraphSlice(nodes, edges, std::move(key));
+}
+
+// The idle-frame checks: input revisions, node ids and positions, edge ids, the two ambient
+// numbers and the plate metadata. No key is built and nothing is copied. Every graph data edit
+// advances cycleInputRevision (the header's staleness rule), so an equal revision with an equal
+// shape means an equal graph.
+bool graphUnchangedCheap(const GraphSlice& slice, const AppState& st, uint64_t cycleRevision) {
+  return st.cycleInputRevision == cycleRevision && sameGraphShape(slice, st.nodes, st.edges);
+}
+bool plateUnchangedCheap(const PlateSlice& slice, const AppState& st, uint64_t plateRevision) {
+  return st.plateInputRevision == plateRevision && samePlateMetadata(slice.authoring, st.plate);
+}
+
+// Bring the present state up to date in place: a slice whose cheap check fails is compared by
+// value (graph, ambient) or recaptured (plate, the rememberCurrentPlate rule). Keeps the label,
+// the view and the serial: a refresh never makes a step.
+void refreshCurrent(DocumentHistory& h, const AppState& st) {
+  if (!h.current) {
+    HistoryEntry e;
+    e.snapshot.graph = captureGraph(h, st.nodes, st.edges, buildGraphKey(h, st.nodes, st.edges));
+    e.snapshot.ambient = captureAmbientSlice(h, st.ambient);
+    e.snapshot.plate = capturePlateSlice(h, st.plate);
+    e.view = st.view;
+    e.serial = h.serial;
+    h.current = std::move(e);
+  } else {
+    DocumentSnapshot& s = h.current->snapshot;
+    if (!graphUnchangedCheap(*s.graph, st, h.currentCycleRevision)) {
+      std::string key = buildGraphKey(h, st.nodes, st.edges);
+      if (key != s.graph->key) s.graph = captureGraph(h, st.nodes, st.edges, std::move(key));
+    }
+    if (!sameAmbientValue(*s.ambient, st.ambient.T, st.ambient.relHumidity))
+      s.ambient = captureAmbientSlice(h, st.ambient);
+    if (!plateUnchangedCheap(*s.plate, st, h.currentPlateRevision))
+      s.plate = capturePlateSlice(h, st.plate);
   }
+  h.currentCycleRevision = st.cycleInputRevision;
+  h.currentPlateRevision = st.plateInputRevision;
 }
 
-void trimPlateHistory(PlateEditHistory& history) {
-  constexpr std::size_t kEntries = 64;
-  constexpr std::size_t kBytes = 128 * 1024 * 1024;
-  auto geometryBytes = [&]() {
-    std::set<const TriangleMesh*> meshes;
-    std::size_t bytes = 0;
-    auto count = [&](const auto& snapshots) { for (const auto& snapshot : snapshots) {
-      const auto& mesh = snapshot->rawImport ? snapshot->rawImport : snapshot->mesh;
-      if (mesh && meshes.insert(mesh.get()).second) bytes += mesh->positions.size() * sizeof(float);
-    }};
-    count(history.undo); count(history.redo);
-    return bytes;
-  };
-  while (history.undo.size() > kEntries || (history.undo.size() > 1 && geometryBytes() > kBytes))
-    history.undo.erase(history.undo.begin());
+// A transaction is open and has no mark yet: only then is a label worth building (the first
+// label wins, and outside a transaction markUserEdit is a no-op anyway).
+bool markWanted(const std::unique_ptr<DocumentHistory>& h) {
+  return h && h->pending && !h->markLabel;
 }
+
+// "Compressor" -> "compressor", "Cold plate" -> "cold plate"; acronyms keep their case
+// ("TXV", "Cascade HX" -> "cascade HX").
+std::string partNoun(PartKind kind) {
+  std::string s = partLabel(kind);
+  if (s.size() >= 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'a' && s[1] <= 'z')
+    s[0] = static_cast<char>(s[0] - 'A' + 'a');
+  return s;
+}
+
+std::string nodeNoun(const std::vector<PartNode>& nodes, const std::string& id) {
+  for (const PartNode& n : nodes) {
+    if (n.id == id) return partNoun(kindOf(n.data));
+  }
+  return "part";
+}
+
+// Label of a step whose plate changed with no mark (today's Plate Lab history has none).
+constexpr const char* kPlateEditLabel = "Plate edit";
 }  // namespace
 
 // loadFaceRotation (web engine/plate/stl.ts table consumed by plateMeshState.ts):
@@ -1088,7 +1144,8 @@ NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput&
   return result;
 }
 
-AppState::AppState(PlateCreationPolicy creationPolicy) {
+AppState::AppState(PlateCreationPolicy creationPolicy)
+    : history_(std::make_unique<DocumentHistory>()) {
   // Composite plate defaults (header comments defer these to app_state.cpp).
   plate.material = PlateMaterial{"Copper", 390};
   plate.wettedMode = WettedMode::InternalChannels;
@@ -1138,6 +1195,7 @@ AppState::~AppState() = default;
 
 // onNodesChange(position) analogue — never marks stale (graphActions.ts non-structural branch).
 void AppState::moveNode(const std::string& id, Vec2 position) {
+  if (markWanted(history_)) markUserEdit("Move " + nodeNoun(nodes, id));  // E17 1B.1
   for (PartNode& n : nodes) {
     if (n.id == id) {
       n.position = position;
@@ -1148,6 +1206,7 @@ void AppState::moveNode(const std::string& id, Vec2 position) {
 
 // onEdgesChange(remove) analogue — marks stale (graphActions.ts structural branch).
 void AppState::deleteEdge(const std::string& id) {
+  if (markWanted(history_)) markUserEdit("Delete wire");  // E17 1B.1
   // Detach from caller storage: `id` may alias the very edge this erase shifts/destroys (the
   // remove_if predicate keeps reading it while elements move), e.g. a caller passing edge.id.
   const std::string edgeId = id;
@@ -1161,6 +1220,10 @@ void AppState::deleteEdge(const std::string& id) {
 // onConnect (graphActions.ts connectGraph): id template + one-edge-per-(source,handle)-AND-per-
 // (target,handle) replacement filter, defaults 'out'/'in' in the comparison. Marks stale.
 void AppState::onConnect(const Connection& connection) {
+  if (markWanted(history_)) {  // E17 1B.1
+    markUserEdit("Connect " + nodeNoun(nodes, connection.source) + " to " +
+                 nodeNoun(nodes, connection.target));
+  }
   const std::string sh = connection.sourceHandle.value_or("out");
   const std::string th = connection.targetHandle.value_or("in");
 
@@ -1191,6 +1254,7 @@ void AppState::onConnect(const Connection& connection) {
 // addPart (graphActions.ts addGraphPart): id `{kind}-{counter++}` with defaultPartData, selects it,
 // marks stale. Returns the new id.
 std::string AppState::addPart(PartKind kind, Vec2 position) {
+  if (markWanted(history_)) markUserEdit("Add " + partNoun(kind));  // E17 1B.1
   std::string id = std::string(toString(kind)) + "-" + std::to_string(nodeCounter_++);
   PartNode node;
   node.id = id;
@@ -1232,6 +1296,7 @@ void AppState::setEdgeLine(const std::string& edgeId, const std::optional<LineSp
 // updateNodeData (graphActions.ts updateGraphNodeData): replace the node's data (kind unchanged by contract).
 // Marks stale.
 void AppState::updateNodeData(const std::string& id, const PartData& data) {
+  if (markWanted(history_)) markUserEdit("Edit " + nodeNoun(nodes, id));  // E17 1B.1
   for (PartNode& n : nodes) {
     if (n.id == id) {
       n.data = data;
@@ -1245,6 +1310,7 @@ void AppState::updateNodeData(const std::string& id, const PartData& data) {
 // deleteNode (graphActions.ts deleteGraphNode): remove the node + its edges; clear selection if it pointed
 // here. Marks stale.
 void AppState::deleteNode(const std::string& id) {
+  if (markWanted(history_)) markUserEdit("Delete " + nodeNoun(nodes, id));  // E17 1B.1
   // Detach from caller storage: `id` may alias the erased node's own id string (the Inspector's
   // Delete-part passes node->id) — the node erase would leave it dangling for the edge-cascade
   // filter and the selection compare below (UB; N6 gate fix).
@@ -1303,6 +1369,7 @@ void AppState::engineFailed(const std::string& message) {
 
 // setAmbient (cycleSlice.ts): patch T/relHumidity; stale IFF a cycleResult exists.
 void AppState::setAmbient(std::optional<double> T, std::optional<double> relHumidity) {
+  markUserEdit("Edit ambient");  // E17 1B.1
   if (T.has_value()) ambient.T = *T;
   if (relHumidity.has_value()) ambient.relHumidity = *relHumidity;
   cycleStale = (cycleResult != nullptr);
@@ -1971,91 +2038,251 @@ static void rederivePlateImport(PlateLabState& plate) {
   plate.loopStationSelected = 0;
 }
 
-void AppState::beginPlateEdit() {
-  if (!plateEditHistory_) plateEditHistory_ = std::make_unique<PlateEditHistory>();
-  auto& history = *plateEditHistory_;
-  if (history.pending) return;
-  rememberCurrentPlate(history, plate, plateInputRevision);
-  history.pending = history.current;
-  history.pendingRevision = plateInputRevision;
+// --------------------------------------------------------------------------------------------
+// Document edit history (E17 1B.1, spec 1B). Bookkeeping lives in edit_history.cpp; capture,
+// compare and restore live here because they read the plate registry and private state.
+// --------------------------------------------------------------------------------------------
+namespace {
+// The open transaction would push a step if committed now (cheap checks only: it may say yes
+// for a revision bump whose values turn out equal, as canUndoPlateEdit always did).
+bool pendingMayPush(const DocumentHistory& h, const AppState& st) {
+  if (!h.pending) return false;
+  const DocumentSnapshot& was = h.before.snapshot;
+  if (!plateUnchangedCheap(*was.plate, st, h.pendingPlateRevision)) return true;
+  return h.markLabel.has_value() &&
+         (!graphUnchangedCheap(*was.graph, st, h.pendingCycleRevision) ||
+          !sameAmbientValue(*was.ambient, st.ambient.T, st.ambient.relHumidity));
+}
+}  // namespace
+
+void AppState::beginDocumentEdit() {
+  DocumentHistory& h = *history_;
+  if (h.pending) return;
+  refreshCurrent(h, *this);
+  h.pending = true;
+  h.before = *h.current;  // shared slices: no copy of document data
+  h.pendingCycleRevision = h.currentCycleRevision;
+  h.pendingPlateRevision = h.currentPlateRevision;
+  h.markLabel.reset();
 }
 
-bool AppState::commitPlateEdit() {
-  if (!plateEditHistory_ || !plateEditHistory_->pending) return false;
-  auto& history = *plateEditHistory_;
-  auto before = std::move(history.pending);
-  if (history.pendingRevision == plateInputRevision && samePlateMetadata(*before, plate)) {
-    ++history.stats.unchangedCommits;
+bool AppState::commitDocumentEdit() {
+  DocumentHistory& h = *history_;
+  if (!h.pending) return false;
+  h.pending = false;
+  HistoryEntry before = std::move(h.before);
+  h.before = HistoryEntry{};
+  const std::optional<std::string> label = std::move(h.markLabel);
+  h.markLabel.reset();
+
+  const DocumentSnapshot& was = before.snapshot;
+  const bool graphCheap = graphUnchangedCheap(*was.graph, *this, h.pendingCycleRevision);
+  const bool ambientChanged = !sameAmbientValue(*was.ambient, ambient.T, ambient.relHumidity);
+  const bool plateCheap = plateUnchangedCheap(*was.plate, *this, h.pendingPlateRevision);
+  if (graphCheap && !ambientChanged && plateCheap) {
+    ++h.stats.unchangedCommits;
     return false;
   }
-  ++history.stats.jsonComparisons;
-  if (samePlateAuthoring(*before, plate)) {
-    history.current = std::move(before);
-    history.currentRevision = plateInputRevision;
+
+  DocumentSnapshot after = was;  // an unchanged slice keeps its pointer
+  bool graphChanged = false;
+  if (!graphCheap) {
+    std::string key = buildGraphKey(h, nodes, edges);
+    if (key != was.graph->key) {
+      graphChanged = true;
+      after.graph = captureGraph(h, nodes, edges, std::move(key));
+    }
+  }
+  if (ambientChanged) after.ambient = captureAmbientSlice(h, ambient);
+  bool plateChanged = false;
+  if (!plateCheap) {
+    ++h.stats.jsonComparisons;
+    if (!samePlateAuthoring(was.plate->authoring, plate)) {
+      plateChanged = true;
+      after.plate = capturePlateSlice(h, plate);
+    }
+  }
+  h.currentCycleRevision = cycleInputRevision;
+  h.currentPlateRevision = plateInputRevision;
+
+  // A step needs a mark and a value change, or an authored plate change (the Plate Lab rule,
+  // whose panels do not mark). Anything else is a derived or unmarked write: absorb it into
+  // the present state, keeping its label, view and serial.
+  if (!(plateChanged || (label && (graphChanged || ambientChanged)))) {
+    h.current->snapshot = std::move(after);
     return false;
   }
-  history.undo.push_back(std::move(before));
-  history.redo.clear();
-  rememberCurrentPlate(history, plate, plateInputRevision);
-  trimPlateHistory(history);
+  HistoryEntry next;
+  next.snapshot = std::move(after);
+  next.label = label ? *label : std::string(kPlateEditLabel);
+  next.view = label ? h.markView : view;
+  h.push(std::move(before), std::move(next));
   return true;
 }
 
-bool AppState::canUndoPlateEdit() const {
-  return plateEditHistory_ && (!plateEditHistory_->undo.empty() ||
-      (plateEditHistory_->pending && (plateEditHistory_->pendingRevision != plateInputRevision ||
-          !samePlateMetadata(*plateEditHistory_->pending, plate))));
-}
-bool AppState::canRedoPlateEdit() const { return plateEditHistory_ && !plateEditHistory_->redo.empty(); }
-PlateEditHistoryStats AppState::plateEditHistoryStats() const {
-  return plateEditHistory_ ? plateEditHistory_->stats : PlateEditHistoryStats{};
+void AppState::markUserEdit(const std::string& label) {
+  DocumentHistory& h = *history_;
+  if (!h.pending || h.markLabel) return;  // outside a transaction: no-op; first label wins
+  h.markLabel = label;
+  h.markView = view;
 }
 
-void AppState::cancelPlateEdit() {
-  if (!plateEditHistory_ || !plateEditHistory_->pending) return;
-  auto before = std::move(plateEditHistory_->pending);
-  copyPlateAuthoring(plate, *before);
-  if (!plate.rawImport) plate.bodies.clear();
-  rederivePlateImport(plate);
-  plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
-  applyLoadSources(*this, plate.load.sources);  // restores linked coldplate total power too
-  plateEditHistory_->current = std::move(before);
-  plateEditHistory_->currentRevision = plateInputRevision;
+bool AppState::hasPendingUserEdit() const {
+  return history_->pending && history_->markLabel.has_value();
+}
+
+bool AppState::canUndo() const {
+  return !history_->undo.empty() || pendingMayPush(*history_, *this);
+}
+bool AppState::canRedo() const { return !history_->redo.empty(); }
+
+std::string AppState::undoLabel() const {
+  const DocumentHistory& h = *history_;
+  if (pendingMayPush(h, *this)) return h.markLabel ? *h.markLabel : std::string(kPlateEditLabel);
+  if (!h.undo.empty() && h.current) return h.current->label;
+  return {};
+}
+std::string AppState::redoLabel() const {
+  return history_->redo.empty() ? std::string{} : history_->redo.back().label;
+}
+
+uint64_t AppState::documentEditSerial() const { return history_->serial; }
+
+EditHistoryStats AppState::editHistoryStats() const {
+  EditHistoryStats stats = history_->stats;
+  stats.undoDepth = history_->undo.size();
+  stats.redoDepth = history_->redo.size();
+  stats.geometryBytes = history_->geometryBytes();
+  stats.otherBytes = history_->otherBytes();
+  return stats;
+}
+
+RestoreReport AppState::undoEdit() { return restoreFromHistory(false); }
+RestoreReport AppState::redoEdit() { return restoreFromHistory(true); }
+
+RestoreReport AppState::restoreFromHistory(bool redo) {
+  RestoreReport report;
+  commitDocumentEdit();  // closes the transaction: nothing below can mark
+  DocumentHistory& h = *history_;
+  std::vector<HistoryEntry>& source = redo ? h.redo : h.undo;
+  std::vector<HistoryEntry>& sink = redo ? h.undo : h.redo;
+  if (source.empty()) return report;
+  refreshCurrent(h, *this);  // derived writes since the last commit join the state we leave
+
+  HistoryEntry leaving = std::move(*h.current);
+  leaving.serial = h.serial;
+  HistoryEntry target = std::move(source.back());
+  source.pop_back();
+  // Undo acts on the edit that produced the present state; redo on the one that produced the
+  // target.
+  const HistoryEntry& step = redo ? target : leaving;
+  report.label = step.label;
+  report.view = step.view;
+
+  const DocumentSnapshot& from = leaving.snapshot;
+  const DocumentSnapshot& to = target.snapshot;
+  const bool graphChanged = from.graph != to.graph && from.graph->key != to.graph->key;
+  const bool ambientChanged = from.ambient != to.ambient &&
+      !sameAmbientValue(*from.ambient, to.ambient->T, to.ambient->relHumidity);
+  bool plateChanged = false;
+  if (from.plate != to.plate) {
+    ++h.stats.jsonComparisons;
+    plateChanged = !samePlateAuthoring(from.plate->authoring, to.plate->authoring);
+  }
+
+  // Slice order in 1B.1: graph, ambient, then plate (1B.4 moves the plate first).
+  if (graphChanged) {
+    nodes = to.graph->nodes;
+    edges = to.graph->edges;
+    advanceNodeCounter();  // only ever raises: ids stay monotonic across undo and redo
+    if (selectedNodeId && std::none_of(nodes.begin(), nodes.end(), [&](const PartNode& n) {
+          return n.id == *selectedNodeId;
+        })) {
+      selectedNodeId = std::nullopt;  // deleteNode's rule for a selection that no longer exists
+    }
+  }
+  if (ambientChanged) {
+    ambient.T = to.ambient->T;
+    ambient.relHumidity = to.ambient->relHumidity;
+  }
+  // Staleness, once, as a direct edit of the same slice does today. 1B.1 is conservative: any
+  // graph change by value, positions included, counts as physics (1B.4 replaces this with the
+  // physics key against the layout key, so a layout-only undo leaves results alone).
+  if (graphChanged) {
+    cycleStale = true;  // deleteNode / onConnect / updateNodeData
+    invalidateGraphInputs();
+  } else if (ambientChanged) {
+    cycleStale = (cycleResult != nullptr);  // setAmbient
+    ++cycleInputRevision;
+  }
+  if (plateChanged) {
+    // Today's Plate Lab restore: authored fields, re-derived import, no revived result, and
+    // applyLoadSources for the linked cold plate's Q and the plate revision bump.
+    copyPlateAuthoring(plate, to.plate->authoring);
+    if (!plate.rawImport) plate.bodies.clear();
+    rederivePlateImport(plate);
+    plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
+    applyLoadSources(*this, plate.load.sources);
+  }
+  report.plateChanged = plateChanged;
+  report.physicsChanged = graphChanged || ambientChanged;
+
+  sink.push_back(std::move(leaving));
+  h.serial = target.serial;
+  h.current = std::move(target);
+  h.currentCycleRevision = cycleInputRevision;
+  h.currentPlateRevision = plateInputRevision;
+  if (plateChanged) {
+    // applyLoadSources rewrote the linked cold plate's Q: keep the present state exact.
+    std::string key = buildGraphKey(h, nodes, edges);
+    if (key != h.current->snapshot.graph->key)
+      h.current->snapshot.graph = captureGraph(h, nodes, edges, std::move(key));
+  }
+  if (redo) h.trim();
+  return report;
+}
+
+// Plate Lab's history API: wrappers over the document history.
+void AppState::beginPlateEdit() { beginDocumentEdit(); }
+bool AppState::commitPlateEdit() { return commitDocumentEdit(); }
+bool AppState::canUndoPlateEdit() const { return canUndo(); }
+bool AppState::canRedoPlateEdit() const { return canRedo(); }
+PlateEditHistoryStats AppState::plateEditHistoryStats() const {
+  const EditHistoryStats& s = history_->stats;
+  return PlateEditHistoryStats{s.captures, s.jsonComparisons, s.unchangedCommits};
 }
 
 bool AppState::undoPlateEdit() {
-  commitPlateEdit();
-  if (!plateEditHistory_ || plateEditHistory_->undo.empty()) return false;
-  rememberCurrentPlate(*plateEditHistory_, plate, plateInputRevision);
-  plateEditHistory_->redo.push_back(plateEditHistory_->current);
-  auto snapshot = std::move(plateEditHistory_->undo.back());
-  plateEditHistory_->undo.pop_back();
-  copyPlateAuthoring(plate, *snapshot);
-  if (!plate.rawImport) plate.bodies.clear();
-  rederivePlateImport(plate);
-  plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
-  applyLoadSources(*this, plate.load.sources);
-  plateEditHistory_->current = std::move(snapshot);
-  plateEditHistory_->currentRevision = plateInputRevision;
+  commitDocumentEdit();
+  if (history_->undo.empty()) return false;
+  (void)undoEdit();
   return true;
 }
 
 bool AppState::redoPlateEdit() {
-  commitPlateEdit();
-  if (!plateEditHistory_ || plateEditHistory_->redo.empty()) return false;
-  rememberCurrentPlate(*plateEditHistory_, plate, plateInputRevision);
-  plateEditHistory_->undo.push_back(plateEditHistory_->current);
-  auto snapshot = std::move(plateEditHistory_->redo.back());
-  plateEditHistory_->redo.pop_back();
-  copyPlateAuthoring(plate, *snapshot);
+  commitDocumentEdit();
+  if (history_->redo.empty()) return false;
+  (void)redoEdit();
+  return true;
+}
+
+// Plate-only, as before (only a test calls it): put back the plate fields the transaction began
+// with and close it without a step. Other slices keep their values; the next begin refreshes
+// the present state over them.
+void AppState::cancelPlateEdit() {
+  DocumentHistory& h = *history_;
+  if (!h.pending) return;
+  h.pending = false;
+  const std::shared_ptr<const PlateSlice> before = h.before.snapshot.plate;
+  h.before = HistoryEntry{};
+  h.markLabel.reset();
+  copyPlateAuthoring(plate, before->authoring);
   if (!plate.rawImport) plate.bodies.clear();
   rederivePlateImport(plate);
   plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
-  applyLoadSources(*this, plate.load.sources);
-  plateEditHistory_->current = std::move(snapshot);
-  plateEditHistory_->currentRevision = plateInputRevision;
-  trimPlateHistory(*plateEditHistory_);
-  return true;
+  applyLoadSources(*this, plate.load.sources);  // restores linked coldplate total power too
+  h.current->snapshot.plate = before;
+  h.currentPlateRevision = plateInputRevision;
 }
 
 // The full re-derive. With unchanged import settings it reproduces plate.bodies exactly (they are
@@ -2601,6 +2828,7 @@ std::optional<BathSpec> AppState::effectiveBathSpec() const {
 // mark stale. Channels path writes channel duty + ΔP; the v0.5 flooded-pool path (no channels)
 // writes totalPower + flooded:true + evapDP 0. Reason strings VERBATIM.
 AppState::ApplyResult AppState::applyPlateToLoop() {
+  markUserEdit("Apply plate to loop");  // E17 1B.1: first, so this label wins over updateNodeData's
   if (plate.result && plate.result->ok && !plateResultCurrent()) return {false, "Retained plate result is stale or has no publication revision — run again before applying."};
   if (!(plate.result && plate.result->channels.has_value())) {
     // v0.5 (D-V5-5 δ, Lane E): a flooded-pool run carries no per-channel block, yet a converged
@@ -3044,6 +3272,7 @@ void AppState::aliasSelectedLoopStation() {
 // node. A separate function from applyPlateToLoop (which stays textually untouched); the
 // cold-plate refusal strings are byte-verbatim from it.
 AppState::ApplyResult AppState::applyPlateLoopToLoop() {
+  markUserEdit("Apply plate loop to loop");  // E17 1B.1: first, so this label wins
   if (plate.loopResult && plate.loopResult->ok && !plateLoopResultCurrent()) return {false, "Retained plate result is stale or has no publication revision — run again before applying."};
   if (!(plate.loopResult && plate.loopResult->ok)) {
     return {false, "No loop-of-plates result to apply — run the loop first."};
@@ -3071,6 +3300,7 @@ AppState::ApplyResult AppState::applyPlateLoopToLoop() {
 // written (a refrigerant-side ΔP — the coolant ΔP belongs to the pump). A separate function from
 // the two DX apply paths above (textually untouched); the refusal strings follow their shape.
 AppState::ApplyResult AppState::applySecondaryLoopToEvaporator() {
+  markUserEdit("Apply secondary loop to evaporator");  // E17 1B.1: first, so this label wins
   if (plate.loopResult && plate.loopResult->ok && !plateLoopResultCurrent()) return {false, "Retained plate result is stale or has no publication revision — run again before applying."};
   if (!(plate.loopResult && plate.loopResult->ok && plate.loopResult->secondary.has_value())) {
     return {false, "No secondary-loop result to apply — run the loop with a sink first."};
@@ -3442,7 +3672,7 @@ void AppState::resetForDocumentReplace() {
   plateBackendJob = PlateBackendJobModel{}; activePlateBackendToken_.reset();
   plate.preparing=false;plate.preparationReport.reset();plate.preparationInputRevision.reset();
 
-  plateEditHistory_.reset();  // replacing the document is an authoritative history boundary
+  history_->clear();  // replacing the document is an authoritative history boundary (1B)
 }
 
 // --------------------------------------------------------------------------------------------
