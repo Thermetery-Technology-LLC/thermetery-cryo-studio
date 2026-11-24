@@ -206,6 +206,10 @@ Options parseArgs(int argc, char** argv, int wideArgc, const wchar_t* const* wid
 Options parseArgs(int argc, char** argv) {
 #endif
   Options o;
+  // E18 2E.7 / [F] ruling 38(e): the first window or legacy flag on the line that a sweep would
+  // ignore (it reads only --open, the plate-source modifiers and its own flags). A --sweep line
+  // carrying one is refused below, so nothing is dropped without a message.
+  const char* sweepIgnored = nullptr;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--cpu-threads") == 0) {
       if (i + 1 >= argc) {
@@ -225,6 +229,7 @@ Options parseArgs(int argc, char** argv) {
       }
       o.cpuThreads = value;
     } else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--frames";
       o.frameLimited = true;
       o.frames = std::atoi(argv[++i]);
       if (o.frames < 0) o.frames = 0;
@@ -265,6 +270,7 @@ Options parseArgs(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) {
       o.openPath = argv[++i];
     } else if (std::strcmp(argv[i], "--mesh") == 0 && i + 1 < argc) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--mesh";
       o.meshPath = argv[++i];
     } else if (std::strcmp(argv[i], "--solve-async") == 0) {
       o.solveAsync = true;
@@ -287,12 +293,15 @@ Options parseArgs(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--check-spec") == 0 && i + 1 < argc) {
       o.checkSpec = argv[++i];
     } else if (std::strcmp(argv[i], "--demo-run") == 0 && i + 1 < argc) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--demo-run";
       o.demoRun = argv[++i];
     } else if (std::strcmp(argv[i], "--dump-graph-layout") == 0 && i + 1 < argc) {
       o.dumpGraphLayout = argv[++i];
     } else if (std::strcmp(argv[i], "--check-layout") == 0 && i + 1 < argc) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--check-layout";
       o.checkLayout = argv[++i];
     } else if (std::strcmp(argv[i], "--select") == 0 && i + 1 < argc) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--select";
       o.selectNode = argv[++i];
     } else if (std::strcmp(argv[i], "--plate-use-sample") == 0) {
       o.plateUseSample = true;
@@ -328,12 +337,16 @@ Options parseArgs(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--dump-transient-json") == 0 && i + 1 < argc) {
       o.dumpTransientJson = argv[++i];
     } else if (std::strcmp(argv[i], "--transient-duration") == 0 && i + 1 < argc) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--transient-duration";
       o.transientDurationS = parseDoubleArg(argv[++i]);
     } else if (std::strcmp(argv[i], "--transient-dtmax") == 0 && i + 1 < argc) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--transient-dtmax";
       o.transientDtMaxS = parseDoubleArg(argv[++i]);
     } else if (std::strcmp(argv[i], "--transient-gamma") == 0) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--transient-gamma";
       o.transientGamma = true;  // E9/γ test-infra: enable the EXPERIMENTAL flag (default knobs)
     } else if (std::strcmp(argv[i], "--open-transient") == 0) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--open-transient";
       o.openTransient = true;
     } else if (std::strcmp(argv[i], "--check-transient-goldens") == 0) {
       o.checkTransientGoldens = true;
@@ -346,6 +359,7 @@ Options parseArgs(int argc, char** argv) {
       o.checkCoolantTableIn = argv[++i];
       o.checkCoolantTableOut = argv[++i];
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--plate-demo";
       o.plateDemo = argv[++i];
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {
       o.view3d = std::atoi(argv[++i]);
@@ -361,6 +375,7 @@ Options parseArgs(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--dump-workshop") == 0 && i + 1 < argc) {
       o.ws.dumpWorkshop = argv[++i];
     } else if (std::strcmp(argv[i], "--check-workshop") == 0 && i + 1 < argc) {
+      if (sweepIgnored == nullptr) sweepIgnored = "--check-workshop";
       o.ws.checkWorkshop = argv[++i];
     } else if (std::strcmp(argv[i], "--ws-image") == 0 && i + 1 < argc) {
       o.ws.wsImage = argv[++i];
@@ -461,6 +476,12 @@ Options parseArgs(int argc, char** argv) {
     if (const char* conflict = sweepConflict(o)) {
       o.parseError = std::string("--sweep cannot be combined with ") + conflict +
                      " (a sweep writes only its --dump-sweep-csv file)";
+      return o;
+    }
+    if (sweepIgnored != nullptr) {
+      o.parseError = std::string("--sweep does not use ") + sweepIgnored +
+                     " (a sweep reads only --open, the plate-source flags and its own flags); "
+                     "remove it";
       return o;
     }
     if (o.openPath.empty()) {

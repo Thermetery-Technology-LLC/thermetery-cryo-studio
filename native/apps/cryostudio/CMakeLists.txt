@@ -682,6 +682,17 @@ if(CRYO_BUILD_TESTS)
     LABELS "cpu;app"
     ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+  # E18 [F] ruling 38 (a) to (c): the headless sweep's poll bound, the --run-plate gate's three
+  # conditions and the one verdict its per-point line and summary share (header-only pieces of
+  # sweep_cli.hpp; no worker runs).
+  add_executable(cryostudio_sweep_cli_test tests/sweep_cli_test.cpp)
+  target_include_directories(cryostudio_sweep_cli_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_sweep_cli_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_sweep_cli_test)
+  cryo_fp_strict(cryostudio_sweep_cli_test)
+  add_test(NAME "cryostudio::sweep_cli" COMMAND cryostudio_sweep_cli_test)
+  set_tests_properties("cryostudio::sweep_cli" PROPERTIES LABELS "cpu;app")
+
   add_executable(cryostudio_window_view_transition_test
     tests/window_view_transition_test.cpp
     ui/view_registry.cpp

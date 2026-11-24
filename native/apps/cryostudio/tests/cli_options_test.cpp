@@ -431,6 +431,42 @@ int main() {
       check(has(o, "--sweep cannot be combined with --dump-workshop, --ws-image or --ws-e2e-dump"),
             "--sweep refuses a headless Workshop flag");
     }
+    // [F] ruling 38(e): the window and legacy flags a sweep would ignore are refused by name,
+    // whatever their operand (a 0 operand included), and wherever they sit on the line.
+    const std::vector<std::vector<std::string>> ignored = {
+        {"--mesh", "m.stl"},          {"--frames", "0"},         {"--select", "n1"},
+        {"--demo-run", "demo1"},      {"--plate-demo", "p.json"}, {"--check-layout", "l.json"},
+        {"--transient-duration", "0"}, {"--transient-dtmax", "0"}, {"--transient-gamma"},
+        {"--open-transient"},         {"--check-workshop", "w.json"}};
+    for (const std::vector<std::string>& extra : ignored) {
+      for (const bool first : {true, false}) {
+        std::vector<std::string> args = {"cryostudio"};
+        if (first) args.insert(args.end(), extra.begin(), extra.end());
+        for (const char* a : {"--open", "d.json", "--sweep", "heatLoad,1,2,2", "--dump-sweep-csv",
+                              "o.csv"})
+          args.emplace_back(a);
+        if (!first) args.insert(args.end(), extra.begin(), extra.end());
+        std::vector<char*> argv;
+        for (std::string& a : args) argv.push_back(a.data());
+        const cryostudio::Options o =
+            cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
+        const std::string want = "--sweep does not use " + extra.front();
+        if (o.parseError.find(want) == std::string::npos) {
+          std::fprintf(stderr, "FAIL: %s beside --sweep: got '%s'\n", extra.front().c_str(),
+                       o.parseError.c_str());
+          ++failures;
+        }
+      }
+      // Without --sweep the flag keeps its old meaning (no sweep message).
+      std::vector<std::string> args = {"cryostudio"};
+      args.insert(args.end(), extra.begin(), extra.end());
+      std::vector<char*> argv;
+      for (std::string& a : args) argv.push_back(a.data());
+      const cryostudio::Options o =
+          cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
+      check(o.parseError.find("--sweep") == std::string::npos,
+            "a window flag without --sweep raises no sweep message");
+    }
   }
 
   {
