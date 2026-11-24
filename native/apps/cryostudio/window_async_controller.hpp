@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
+#include "sweep_runner.hpp"
 #include "window_run_policy.hpp"
 #include "window_startup_run.hpp"
 
@@ -113,6 +114,17 @@ struct WindowAsyncEffects {
   bool plateResultAccepted{false};
   bool plateLoopResultAccepted{false};
   std::vector<WindowAsyncNotice> notices;
+  /// E18 2E.5: indices into sweep()->points() that settled (Done or Failed) during this call, in
+  /// order. A sweep point's submission rides plateSubmission / cycleSubmission above, so the
+  /// shell submits it through the existing seams.
+  std::vector<std::size_t> sweepPointsSettled;
+};
+
+/// E18 2E.5: what beginSweep returns. `refusal` is empty when the first point was admitted (or
+/// every point settled without a run); `effects` carries the first point's submission.
+struct WindowSweepBegin {
+  std::string refusal;
+  WindowAsyncEffects effects;
 };
 
 /// E17 1C.1 run ledger: which run a ledger entry belongs to.
@@ -180,6 +192,37 @@ class WindowAsyncController {
   /// Remove the pending entry for `token`. Returns whether one existed.
   bool releaseLedgerEntry(const cryo::app::EngineJobToken& token);
 
+  // ---- E18 2E.5 one-input sweep (spec 2E "Sweep control flow", "Failure handling") ----------
+  //
+  // A sweep owns its points' tokens. Each point claims the Engine Coordinator directly
+  // (startEngineJob on app.engineCoordinator, never beginRunPlate / beginRunCycle), is admitted
+  // to the run ledger through admitWithFingerprint with 1C's submissionFingerprint of the point's
+  // own inputs, and is submitted through effects.plateSubmission / cycleSubmission. advance()
+  // routes a sweep-owned completion BEFORE any AppState finish or fail call: it reads the ledger
+  // entry (runLedgerEntry), hands the result to the SweepRunner, removes the entry
+  // (releaseLedgerEntry), releases the claim (finishEngineJob) and admits the next point in the
+  // same call, so the coordinator stays claimed from the first point to the last. A point never
+  // sets plate.result, lastCompletedResult, cycleResult, a revision, plate.running, progress,
+  // compileErrors or plateBackendJob. A token-missing event while a sweep point owns the
+  // coordinator releases that point and stops the sweep without failRunPlate / failRunCycle /
+  // failRunPlateLoop. Every non-sweep run takes the paths above unchanged.
+
+  /// Start a sweep. A cycle sweep calls `beforeCompile` (the Workshop-write flush) once, before
+  /// the snapshot. Refused (no state change, no claim) when a sweep is running, the plan is
+  /// invalid or the input cannot be swept; stopped with "Engine busy; 0 of N points kept" when
+  /// the coordinator refuses the first point.
+  WindowSweepBegin beginSweep(cryo::app::AppState& app, const SweepPlan& plan,
+                              std::function<void()> beforeCompile = {});
+  /// Cancel the running sweep: the running point is released (claim and ledger entry) at once,
+  /// its late completion is discarded, and the settled points stay. Returns the plate point's
+  /// token for SolverThread::requestPlateCancel (a cycle point cannot stop mid-solve, so nullopt:
+  /// the worker finishes it and its result is dropped). No-op when no sweep is running.
+  std::optional<cryo::app::EngineJobToken> cancelSweep(cryo::app::AppState& app);
+  /// The current or last sweep (nullopt before the first).
+  const std::optional<SweepRunner>& sweep() const { return sweep_; }
+  /// `token` is a running sweep point's.
+  bool sweepOwnsToken(const cryo::app::EngineJobToken& token) const;
+
  private:
   struct PublishedLedgerEntry {
     std::weak_ptr<const void> owner;
@@ -192,12 +235,30 @@ class WindowAsyncController {
   void bindPending(const cryo::app::EngineJobToken& token, std::shared_ptr<const void> owner);
   void dropPending(const cryo::app::EngineJobToken& token);
 
+  // E18 2E.5 sweep internals.
+  void admitNextSweepPoint(cryo::app::AppState& app, WindowAsyncEffects& effects);
+  void settleSweepPlate(cryo::app::AppState& app, WindowPlateCompletion& done,
+                        WindowAsyncEffects& effects);
+  void settleSweepCycle(cryo::app::AppState& app, WindowCycleCompletion& done,
+                        WindowAsyncEffects& effects);
+  /// A token-missing event while `token` (a running sweep point) owns the coordinator.
+  void loseSweepPoint(cryo::app::AppState& app, const cryo::app::EngineJobToken& token,
+                      const std::string& message, WindowAsyncEffects& effects);
+  void retireSweepToken(const cryo::app::EngineJobToken& token);
+  /// Consumes `token` from the retired list; true when it was there.
+  bool takeRetiredSweepToken(const cryo::app::EngineJobToken& token);
+
   CycleCompletionPolicy cycleCompletion_;
   WindowStartupRun startupRun_{WindowStartupRun::None};
   std::vector<RunLedgerEntry> pending_;
   std::vector<PublishedLedgerEntry> published_;  ///< oldest first
   /// Tokens whose completion the running advance() call consumes (cleared when it returns).
   std::vector<cryo::app::EngineJobToken> consuming_;
+  std::optional<SweepRunner> sweep_;
+  /// Sweep tokens released before their completion arrived (cancel); their completion is
+  /// discarded. Bounded: the oldest go first.
+  static constexpr std::size_t kRetiredSweepTokenCapacity = 16;
+  std::vector<cryo::app::EngineJobToken> retiredSweepTokens_;
 };
 
 }  // namespace cryostudio

@@ -111,8 +111,13 @@ WindowAsyncEffects WindowAsyncController::advance(
     effects.notices.push_back(WindowAsyncNotice::PlateCompletionTokenMissing);
     const std::optional<cryo::app::EngineJobToken> active = app.engineCoordinator.active;
     if (active.has_value() && active->kind == cryo::app::EngineJobKind::Plate) {
-      app.failRunPlate(*active, "plate solve completion missing ownership token");
-      settle(*active, nullptr);
+      if (sweepOwnsToken(*active)) {
+        // E18 2E.5: a sweep point is released without failRunPlate.
+        loseSweepPoint(app, *active, "plate solve completion missing ownership token", effects);
+      } else {
+        app.failRunPlate(*active, "plate solve completion missing ownership token");
+        settle(*active, nullptr);
+      }
     }
   }
 
@@ -122,8 +127,12 @@ WindowAsyncEffects WindowAsyncController::advance(
     effects.notices.push_back(WindowAsyncNotice::PlateLoopCompletionTokenMissing);
     const std::optional<cryo::app::EngineJobToken> active = app.engineCoordinator.active;
     if (active.has_value() && active->kind == cryo::app::EngineJobKind::Plate) {
-      app.failRunPlateLoop(*active, "loop solve completion missing ownership token");
-      settle(*active, nullptr);
+      if (sweepOwnsToken(*active)) {
+        loseSweepPoint(app, *active, "loop solve completion missing ownership token", effects);
+      } else {
+        app.failRunPlateLoop(*active, "loop solve completion missing ownership token");
+        settle(*active, nullptr);
+      }
     }
   }
 
@@ -143,7 +152,12 @@ WindowAsyncEffects WindowAsyncController::advance(
 
   if (events.plate.has_value()) {
     WindowPlateCompletion& done = *events.plate;
-    if (done.result) {
+    if (sweepOwnsToken(done.token)) {
+      // E18 2E.5: routed before any AppState call; admits the next point.
+      settleSweepPlate(app, done, effects);
+    } else if (takeRetiredSweepToken(done.token)) {
+      // The late completion of a cancelled sweep point: discarded.
+    } else if (done.result) {
       effects.plateResultAccepted =
           app.finishRunPlate(done.token, std::move(done.result));
       settle(done.token, effects.plateResultAccepted ? std::shared_ptr<const void>(app.plate.result)
@@ -203,15 +217,25 @@ WindowAsyncEffects WindowAsyncController::advance(
     effects.notices.push_back(WindowAsyncNotice::CycleCompletionTokenMissing);
     const std::optional<cryo::app::EngineJobToken> active = app.engineCoordinator.active;
     if (active.has_value() && active->kind == cryo::app::EngineJobKind::Cycle) {
-      (void)cycleCompletion_.consume(*active);
-      app.failRunCycle(*active, "cycle solve completion missing ownership token");
-      settle(*active, nullptr);
+      if (sweepOwnsToken(*active)) {
+        // E18 2E.5: a sweep point is released without failRunCycle.
+        loseSweepPoint(app, *active, "cycle solve completion missing ownership token", effects);
+      } else {
+        (void)cycleCompletion_.consume(*active);
+        app.failRunCycle(*active, "cycle solve completion missing ownership token");
+        settle(*active, nullptr);
+      }
     }
   }
 
   if (events.cycle.has_value()) {
     WindowCycleCompletion& done = *events.cycle;
-    if (done.result) {
+    if (sweepOwnsToken(done.token)) {
+      // E18 2E.5: routed before the navigation policy and finishRunCycle.
+      settleSweepCycle(app, done, effects);
+    } else if (takeRetiredSweepToken(done.token)) {
+      // The late completion of a cancelled sweep point: discarded.
+    } else if (done.result) {
       const std::optional<bool> invocationStay = cycleCompletion_.consume(done.token);
       const bool ownsCompletion =
           cryo::app::ownsEngineJob(app.engineCoordinator, done.token);
@@ -321,6 +345,173 @@ bool WindowAsyncController::admitWithFingerprint(const cryo::app::EngineJobToken
 
 bool WindowAsyncController::releaseLedgerEntry(const cryo::app::EngineJobToken& token) {
   return std::erase_if(pending_, [&](const RunLedgerEntry& e) { return e.token == token; }) > 0;
+}
+
+// --------------------------------------------------------------------------------------------
+// E18 2E.5 one-input sweep
+// --------------------------------------------------------------------------------------------
+
+WindowSweepBegin WindowAsyncController::beginSweep(cryo::app::AppState& app,
+                                                   const SweepPlan& plan,
+                                                   std::function<void()> beforeCompile) {
+  WindowSweepBegin out;
+  if (sweep_.has_value() && sweep_->active()) {
+    out.refusal = "A sweep is already running.";
+    return out;
+  }
+  // Workshop writes are flushed once, before the cycle snapshot (beginCycleRun's pairing).
+  if (sweepFieldTarget(plan.field) == SweepTarget::Cycle && beforeCompile) beforeCompile();
+  std::string refusal;
+  std::optional<SweepRunner> runner = SweepRunner::create(app, plan, refusal);
+  if (!runner.has_value()) {
+    out.refusal = std::move(refusal);
+    return out;
+  }
+  sweep_ = std::move(runner);
+  admitNextSweepPoint(app, out.effects);
+  if (sweep_->state() == SweepState::Stopped) out.refusal = sweep_->stopReason();
+  return out;
+}
+
+std::optional<cryo::app::EngineJobToken> WindowAsyncController::cancelSweep(
+    cryo::app::AppState& app) {
+  if (!sweep_.has_value() || !sweep_->active()) return std::nullopt;
+  const std::optional<cryo::app::EngineJobToken> token = sweep_->runningToken();
+  sweep_->cancel();
+  if (!token.has_value()) return std::nullopt;
+  (void)releaseLedgerEntry(*token);
+  app.engineCoordinator = cryo::app::finishEngineJob(app.engineCoordinator, *token);
+  retireSweepToken(*token);
+  if (token->kind == cryo::app::EngineJobKind::Plate) return token;
+  return std::nullopt;
+}
+
+bool WindowAsyncController::sweepOwnsToken(const cryo::app::EngineJobToken& token) const {
+  return sweep_.has_value() && sweep_->active() && sweep_->runningIndex(token).has_value();
+}
+
+void WindowAsyncController::admitNextSweepPoint(cryo::app::AppState& app,
+                                                WindowAsyncEffects& effects) {
+  SweepRunner& sweep = *sweep_;
+  const bool cycle = sweep.target() == SweepTarget::Cycle;
+  while (const std::optional<std::size_t> next = sweep.nextPending()) {
+    const std::size_t k = *next;
+    std::optional<cryo::SystemSpec> spec;
+    if (cycle) {
+      // A patched graph that does not compile is an error row; no claim, go on to the next.
+      std::string error;
+      spec = sweep.cycleSpecFor(k, &error);
+      if (!spec.has_value()) {
+        sweep.markFailed(k, "The graph does not compile at this value: " + error);
+        effects.sweepPointsSettled.push_back(k);
+        continue;
+      }
+    }
+    const std::optional<cryo::app::StartedEngineJob> started = cryo::app::startEngineJob(
+        app.engineCoordinator,
+        cycle ? cryo::app::EngineJobKind::Cycle : cryo::app::EngineJobKind::Plate);
+    if (!started.has_value()) {
+      sweep.stop(sweepEngineBusyText(sweep.settledCount(), sweep.points().size()));
+      return;
+    }
+    app.engineCoordinator = started->coordinator;
+    const cryo::app::EngineJobToken token = started->token;
+    if (cycle) {
+      cryo::app::CycleRunRequest request{std::move(*spec), token};
+      std::string fingerprint = submissionFingerprint(request);  // the token is not hashed
+      if (!admitWithFingerprint(token, RunLedgerKind::Cycle, fingerprint)) {
+        app.engineCoordinator = cryo::app::finishEngineJob(app.engineCoordinator, token);
+        sweep.stop(sweepEngineBusyText(sweep.settledCount(), sweep.points().size()));
+        return;
+      }
+      sweep.markRunning(k, token, std::move(fingerprint));
+      // A sweep point needs no saturation domes (the P-h diagram reads the published result).
+      effects.cycleSubmission = WindowCycleSubmission{std::move(request.spec), {}, token};
+    } else {
+      const PlateSweepBase& base = *sweep.plateBase();
+      cryo::PlateSimInput input = sweep.plateInputFor(k);
+      std::string fingerprint =
+          submissionFingerprint(input, std::nullopt, std::nullopt, base.coolantFluid);
+      if (!admitWithFingerprint(token, RunLedgerKind::Plate, fingerprint)) {
+        app.engineCoordinator = cryo::app::finishEngineJob(app.engineCoordinator, token);
+        sweep.stop(sweepEngineBusyText(sweep.settledCount(), sweep.points().size()));
+        return;
+      }
+      sweep.markRunning(k, token, std::move(fingerprint));
+      effects.plateSubmission = WindowPlateSubmission{std::move(input), token, std::nullopt,
+                                                      std::nullopt, base.coolantFluid};
+    }
+    return;
+  }
+  sweep.finishIfDone();
+}
+
+void WindowAsyncController::settleSweepPlate(cryo::app::AppState& app,
+                                             WindowPlateCompletion& done,
+                                             WindowAsyncEffects& effects) {
+  SweepRunner& sweep = *sweep_;
+  const std::size_t k = *sweep.runningIndex(done.token);
+  const std::optional<RunLedgerEntry> entry = runLedgerEntry(done.token);
+  std::string fingerprint = entry.has_value() ? entry->fingerprint : sweep.points()[k].fingerprint;
+  if (done.result) {
+    sweep.completePlate(k, std::move(done.result), std::move(fingerprint));
+  } else {
+    sweep.markFailed(k, "plate solve produced no result");
+  }
+  (void)releaseLedgerEntry(done.token);
+  app.engineCoordinator = cryo::app::finishEngineJob(app.engineCoordinator, done.token);
+  effects.sweepPointsSettled.push_back(k);
+  admitNextSweepPoint(app, effects);
+}
+
+void WindowAsyncController::settleSweepCycle(cryo::app::AppState& app,
+                                             WindowCycleCompletion& done,
+                                             WindowAsyncEffects& effects) {
+  SweepRunner& sweep = *sweep_;
+  const std::size_t k = *sweep.runningIndex(done.token);
+  const std::optional<RunLedgerEntry> entry = runLedgerEntry(done.token);
+  std::string fingerprint = entry.has_value() ? entry->fingerprint : sweep.points()[k].fingerprint;
+  if (done.result) {
+    sweep.completeCycle(k, std::move(done.result), std::move(fingerprint));
+  } else {
+    sweep.markFailed(k, "cycle solve produced no result");
+  }
+  (void)releaseLedgerEntry(done.token);
+  app.engineCoordinator = cryo::app::finishEngineJob(app.engineCoordinator, done.token);
+  effects.sweepPointsSettled.push_back(k);
+  admitNextSweepPoint(app, effects);
+}
+
+void WindowAsyncController::loseSweepPoint(cryo::app::AppState& app,
+                                           const cryo::app::EngineJobToken& token,
+                                           const std::string& message,
+                                           WindowAsyncEffects& effects) {
+  SweepRunner& sweep = *sweep_;
+  const std::size_t k = *sweep.runningIndex(token);
+  sweep.markFailed(k, message);
+  (void)releaseLedgerEntry(token);
+  app.engineCoordinator = cryo::app::finishEngineJob(app.engineCoordinator, token);
+  // A late real completion of the lost point is discarded by the sweep router, as a cancelled
+  // point's is, rather than reaching AppState's finish / fail guards.
+  retireSweepToken(token);
+  effects.sweepPointsSettled.push_back(k);
+  // The worker lost track of this point; the sweep stops rather than run on past it.
+  sweep.stop("Stopped: " + message + "; " + std::to_string(sweep.settledCount()) + " of " +
+             std::to_string(sweep.points().size()) + " points kept");
+}
+
+void WindowAsyncController::retireSweepToken(const cryo::app::EngineJobToken& token) {
+  retiredSweepTokens_.push_back(token);
+  if (retiredSweepTokens_.size() > kRetiredSweepTokenCapacity) {
+    retiredSweepTokens_.erase(retiredSweepTokens_.begin());
+  }
+}
+
+bool WindowAsyncController::takeRetiredSweepToken(const cryo::app::EngineJobToken& token) {
+  auto it = std::find(retiredSweepTokens_.begin(), retiredSweepTokens_.end(), token);
+  if (it == retiredSweepTokens_.end()) return false;
+  retiredSweepTokens_.erase(it);
+  return true;
 }
 
 }  // namespace cryostudio

@@ -105,6 +105,7 @@ add_executable(cryostudio
   workshop_renderer.cpp
   workshop_cli.cpp
   workshop_command.cpp
+  sweep_runner.cpp
   window_async_controller.cpp
   window_frame_renderer.cpp
   window_startup.cpp
@@ -625,6 +626,9 @@ if(CRYO_BUILD_TESTS)
   add_executable(cryostudio_window_async_controller_test
     tests/window_async_controller_test.cpp
     window_async_controller.cpp
+    sweep_runner.cpp             # E18 2E.5: the controller owns the live sweep
+    export_stamp.cpp             # E18 2E.5: a sweep point keeps engineStamp(result), not the result
+    build_info.cpp               # the identity definitions export_stamp.cpp calls
     submission_fingerprint.cpp   # E17 1C.1: the run ledger fingerprints at admission
     plate_cli_json.cpp)
   target_include_directories(cryostudio_window_async_controller_test PRIVATE
@@ -636,6 +640,28 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::window_async_controller"
            COMMAND cryostudio_window_async_controller_test)
   set_tests_properties("cryostudio::window_async_controller" PROPERTIES LABELS "cpu;app")
+
+  # E18 2E.5 (spec 2E test 5): sweep patches equal the manual edit, applicability and spacing.
+  # plate_cli_json for canonicalPlateInputJson, libs/core/src for to_json(SystemSpec),
+  # export_stamp + build_info for the engineStamp a completed point keeps, and cryo_test_support
+  # for the validation/designs fixtures.
+  add_executable(cryostudio_sweep_runner_test
+    tests/sweep_runner_test.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_sweep_runner_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_sweep_runner_test PRIVATE cryo_app cryo_plate
+                        cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_sweep_runner_test)
+  cryo_fp_strict(cryostudio_sweep_runner_test)
+  add_test(NAME "cryostudio::sweep_runner" COMMAND cryostudio_sweep_runner_test)
+  set_tests_properties("cryostudio::sweep_runner" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   add_executable(cryostudio_window_view_transition_test
     tests/window_view_transition_test.cpp
