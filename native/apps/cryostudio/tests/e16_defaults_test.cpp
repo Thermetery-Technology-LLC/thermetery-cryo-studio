@@ -68,6 +68,13 @@ int main(int argc,char** argv) {
         valid=valid&&audited&&std::isfinite(result.energyBalance.relError)&&result.energyBalance.relError<=1e-3;
         std::cout<<" energyRel="<<result.energyBalance.relError;
       }
+      // E17 ruling 39 (a): the 1D test 7 checks below are nested in the channel guards, which skip
+      // them silently if the Waterblock template ever loses its channels. Each absence fails here.
+      if(id=="waterblock"&&argc<=2) {
+        if(!input->channels){std::cerr<<id<<": the template has no channels, so the 1D test 7 checks cannot run\n";valid=false;}
+        else if(!result.channels){std::cerr<<id<<": the result has no channels block, so the 1D test 7 checks cannot run\n";valid=false;}
+        else if(!result.adaptive){std::cerr<<id<<": the result has no Adaptive field, so the 1D test 7 checks cannot run\n";valid=false;}
+      }
       if(input->channels) {
         valid=valid&&result.channels&&result.channels->converged;
         if(result.channels&&result.adaptive) {

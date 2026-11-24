@@ -144,8 +144,10 @@ void putF32(std::string& out, float f) { putU32(out, std::bit_cast<std::uint32_t
 
 void putBox(std::string& out, const Box& b) {
   auto corner = [&](int i) { return std::array<float, 3>{(i & 1) ? b.hi[0] : b.lo[0], (i & 2) ? b.hi[1] : b.lo[1], (i & 4) ? b.hi[2] : b.lo[2]}; };
-  // Six faces as corner-index quads; two triangles each (12 per box). The normal is zero.
-  static const int quads[6][4] = {{0, 1, 3, 2}, {4, 6, 7, 5}, {0, 4, 5, 1}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3}};
+  // Six faces as corner-index quads (z-min, z-max, y-min, y-max, x-min, x-max), wound
+  // counter-clockwise seen from outside so every face normal points out of the box, as real
+  // exporters write it; two triangles each (12 per box). The stored normal is zero.
+  static const int quads[6][4] = {{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}};
   for (const auto& q : quads)
     for (const auto& tri : {std::array<int, 3>{q[0], q[1], q[2]}, std::array<int, 3>{q[0], q[2], q[3]}}) {
       for (int i = 0; i < 3; ++i) putF32(out, 0.0f);
