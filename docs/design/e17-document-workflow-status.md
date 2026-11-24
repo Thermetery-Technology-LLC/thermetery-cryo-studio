@@ -26,7 +26,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1A.5 | α · Web minimum | [S] | ON HOLD ([F] ruling 31) | — |
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
 | 1B.1 | β · History core with graph, ambient and plate slices | [O] | MERGED (PR #104) | New `app::edit_history` passes (tests 3 and 4, test 8 without the demo replace, the Recording rules, restore staleness, plate wrappers); `app::geometry_document`, `app::app_state`, `cryostudio::plate_panel_model` and `cryostudio::plate_import` pass with no test edited (part of 10); native gate 250 of 250; wincross passes. Route check of test 3 deferred to 1B.3. `gates:web` not run (no web file changed). |
-| 1B.2 | β · Document subtree preservation | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 1B.2 | β · Document subtree preservation | [O] | IN REVIEW (Linux session, 2026-11-24) | `app::edit_history` passes tests 1 (delete, save, undo gives S0 byte for byte with `demo1-cond` 2nd and `vendorNote` kept; redo gives S1) and 2 (dirty after the delete, clean after undo with the saved bytes, dirty after redo, through `saveDesignFileAtomic` then `markDocumentSaved`); the 1B.1 cases pass unedited; native gate 255 of 255; wincross passes. The settle before S0 waits for 1B.3's helper. `gates:web` not run (no web file changed). |
 | 1B.3 | β · Workshop slice and settled lines | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1B.4 | β · Restore order and staleness | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 1B.5 | β · Shell integration | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
@@ -599,3 +599,44 @@ After each append/append merge of a status file, every step's evidence section w
 
 Not verified here: every `_WIN32` path of these steps (compiled, not run), the window (radios, hint and wireframe of 2B.4; the interim undo behaviour of ruling 32), a VTK reader loading the exported field, and the P5 timing on Windows.
 
+### 1B.2 — Document subtree preservation (2026-11-24, branch `agent/e17/1b.2-doc-preservation`, IN REVIEW)
+
+Linux session, aarch64, GCC 13.3, `dev-linux-gcc`. Code commit `736e3f5`; this entry is the docs-only commit after it.
+
+Scope taken from spec 1B's change table, the part its section "Settled lines and document preservation" gives this step: `edit_history.hpp` and `edit_history.cpp` (the doc companion slice, its capture, token-exact compare, write-back and byte estimate, and its arm in the non-geometry budget); `app_state.cpp` (`docGeneration_` bumps, the companion's capture in refresh and commit, and its write-back on restore); `app_state.hpp` (`docGeneration_`, the history comment); `edit_history_test.cpp` (tests 1 and 2 and the companion's rules). No other file changed. Not taken: the workshop slice, the marks in `interaction.cpp` and `tube_inspector.cpp` and the settle helper and settle on restore (1B.3), the restore order and physics key (1B.4), the shell (1B.5).
+
+What was built.
+
+- `AppState::docGeneration_` (private, `mutable`) advances in `serializeDesign` (which patches `doc_`), in `loadDesign` and `newDesign` (which replace it) and when a restore writes a companion back. Nothing else writes `doc_`: a grep of `libs/app/src` for `doc_` finds only the constructor, `serializeDesign`, `loadDesign` and `newDesign`.
+- `DocumentSnapshot` gains `doc`, a `DocSlice` holding copies of the backing document's top-level `nodes`, `edges` and `workshop` subtrees (each `std::nullopt` when the key is absent) and a byte estimate fixed at capture. It is the byte backing of the graph and workshop sections, not a section: it never decides a step and never enters `documentKey()`.
+- Capture. `DocumentHistory::currentDocGeneration` records the generation `current`'s companion reflects. Refresh (at begin and before a restore) and commit read the document only when `docGeneration_` moved; they then compare the three subtrees token for token (same keys in the same order, same JSON type, bitwise-equal doubles; nlohmann's own `==` would call 1 and 1.0 equal) and copy only when they differ, so a save that changed nothing keeps the pointer. A transaction's `before` keeps the companion it began with; a save inside the transaction refreshes the `after` companion. Copies count in `captures`; compares are not counted, so the Plate Lab statistics are unchanged.
+- Restore. When the target's companion pointer differs from the one being left, its subtrees are written back into `doc_` (a present key keeps its place in the ordered object, an absent one is erased) and the generation advances. The next `serializeDesign` patches the document the target was saved from, so a node the undo re-adds is back at its old index with its unknown keys, and the restored workshop subtree passes `patchWorkshop`'s sanitize-compare guard untouched when the Workshop state matches it.
+- Budget: `DocumentHistory::otherBytes` counts each distinct companion's estimate (value cells, string payloads and object keys) in the 16 MiB for non-geometry slices. The bookkeeping (stacks, serial, trim) is otherwise unchanged.
+- What holds: no clock and no randomness; an unchanged companion reuses its pointer; idle frames read no document; the history never calls `markDocumentSaved` or `markDocumentUnsaved`; headless paths open no transaction and copy nothing, and `serializeDesign` output is unchanged (it only advances a counter).
+
+Commands and results.
+
+- `ninja -C native/build/dev-linux-gcc -j 8`: no warnings. No source or test file added, so CMake did not re-run.
+- `ctest --test-dir native/build/dev-linux-gcc -R 'app::edit_history' --output-on-failure`: `100% tests passed, 0 tests failed out of 1`. `ctest -L app -j 8`: `100% tests passed, 0 tests failed out of 139`. `ctest -R 'plate_panel_model|plate_import|document_session|save_roundtrip|workshop'`: `100% tests passed, 0 tests failed out of 15`.
+- Harness check: with the write-back disabled by a temporary edit (`if (false && …)`), `app::edit_history` printed `FAIL: test 1: after undo serializeDesign() equals S0 byte for byte`, `FAIL: test 1: demo1-cond is the 2nd node again and vendorNote is present`, `FAIL: test 2: ... and serializes to the first save's bytes` and three more test 1 lines; the file was restored from a copy, rebuilt and passed again. Never committed.
+- On commit `736e3f5`: `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane1 native`: `native build OK`, `100% tests passed, 0 tests failed out of 255`, `native ctest gate PASSED` (log `native-ctest-20261124-020956.log`). `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane1`: `wincross compile check PASSED`. `gates:web` not run: no file under `src/`, `validation/`, `scripts/` or the package files changed. No golden, fixture or dump changed.
+
+Acceptance tests in `app::edit_history`.
+
+- Test 1: passes. The fixture `native-workshop-edited-precision.design.json`, read through `CRYO_NATIVE_FIXTURES_DIR` (`cryo::testing::nativeFixturesRoot`), gets `"vendorNote":"keep"` on `demo1-cond`. S0 is `serializeDesign()`; one transaction deletes `demo1-cond` and commits; S1 is `serializeDesign()`. After undo `serializeDesign()` equals S0 byte for byte, with `demo1-cond` the 2nd node and `vendorNote` present; after redo it equals S1; a second undo equals S0 again. Also checked: undo with no save in between; two steps with a save after each, undone and redone; a delete saved inside its own transaction.
+- Test 2: passes. The save goes through 1A's save path as `saveWindowDesign` runs it: `saveDesignFileAtomic` to a file in the test's build directory, then `markDocumentSaved`. `documentDirty()` is true after the delete, false after undo with `serializeDesign()` equal to the saved file's bytes, and true after redo. Then the manual script's step 8: saving the deleted state, undo reads dirty and serializes to the first save's bytes, redo reads clean with the second save's bytes. The history itself never calls `markDocumentSaved`.
+- Companion rules: two saves that change no subtree and 50 frames after them raise neither `captures` nor `keyBuilds`; saves alone make no step and read clean; the undo state's companion counts in `otherBytes`; the compare is token-exact (1 differs from 1.0, -0.0 from 0.0); write-back keeps a key's place and erases an absent `workshop` key.
+- The 1B.1 cases (tests 3, 4 and 8, the Recording rules, restore staleness, dirty, the plate wrappers) pass with no edit. Test 10's tests (`app::geometry_document`, `app::app_state`, `cryostudio::plate_panel_model`, `cryostudio::plate_import`) pass unedited.
+
+Deviations from the spec, recorded.
+
+- Test 1's "Run the settle helper" before S0 is not done: the helper is 1B.3's, and this step has no settle on restore either, so S0 is taken from the fixture as loaded. `deleteNode` does not touch the Workshop state, so nothing regenerates routes between S0 and the undo. 1B.3 inserts the settle call into test 1 when it adds the helper.
+- Test 2 drives `saveDesignFileAtomic` and `markDocumentSaved`, the libs/app half of 1A's save path. `afterDocumentSaved` is the shell's hook list in `apps/cryostudio`, which a libs/app test cannot reach; 1B registers nothing there.
+- `docGeneration_` also advances in `newDesign` and on a restore's write-back, beyond the spec's "serializeDesign and loadDesign": both change `doc_`. `DocumentHistory` gains `currentDocGeneration`, the companion's counterpart of `currentCycleRevision`.
+- The E17-F1 table gets a new 1B.2 row rather than an edit to the 1B.1 row, because rows are append-only and the 1B.1 row was read by [F] under ruling 32.
+
+Not verified here.
+
+- A workshop key absent from the target's companion but present now is erased and, on redo, appended at the end of the document. That is its original place whenever `serializeDesign` created it (it writes the workshop section last). A file with a top-level key after a workshop section that a restore removed would see that key move; no fixture has one.
+- The window: not driven in a GUI. Until 1B.5 the shell's undo is Plate Lab's, as ruling 32 records.
+- The Windows battery and MSVC; the `_WIN32` side is not involved, and wincross compiled the tree.
