@@ -79,6 +79,8 @@ std::string plateRuleStamp(const std::optional<cryo::ResultProvenance>& provenan
   if (p.tecEngineVersion.has_value()) stamp += ";tec=" + *p.tecEngineVersion;
   if (p.ihsEngineVersion.has_value()) stamp += ";ihs=" + *p.ihsEngineVersion;
   if (p.coupledEngineVersion.has_value()) stamp += ";coupled=" + *p.coupledEngineVersion;
+  // E18 spec 2D: the Adaptive single-phase channel closure, after ;coupled= and before ;adaptive=.
+  if (p.channelsEngineVersion.has_value()) stamp += ";channels=" + *p.channelsEngineVersion;
   if (adaptive != nullptr) stamp += ";adaptive=" + adaptive->algorithmVersion;
   return stamp;
 }

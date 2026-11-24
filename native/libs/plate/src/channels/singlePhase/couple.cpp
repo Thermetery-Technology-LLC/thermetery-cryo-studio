@@ -14,6 +14,7 @@
 #include "cryo/plate/channels/geodesic.hpp"
 #include "cryo/plate/channels/label.hpp"
 #include "cryo/plate/stl.hpp"  // meshBounds — the plate-local port frame (E18 2B.1)
+#include "cryo/plate/channels/singlePhase/duct.hpp"  // DuctShape, ductShapeFromBins (E18 2D.4)
 #include "cryo/plate/channels/singlePhase/flowSplit.hpp"
 #include "cryo/plate/channels/singlePhase/hField.hpp"
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"
@@ -57,6 +58,10 @@ struct ChannelGeom {
   std::vector<int32_t> faceVoidCell;
   std::vector<double> binFaceCount;
   int64_t faceOffset{0};
+  /// E18 2D.4 (spec 2D "Duct shape"): the channel's duct shape, built once from its bins with
+  /// extraLength dx (the geodesic L runs centre to centre over L/dx + 1 layers). The march and the
+  /// h field borrow it.
+  DuctShape duct;
 };
 
 struct Evaluation {
@@ -200,6 +205,7 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     gi.faceSolidCell = g.faceSolidCell;
     gi.faceVoidCell = g.faceVoidCell;
     g.bins = channelGeodesic(gi);
+    g.duct = ductShapeFromBins(g.bins, dx);
     g.binFaceCount.assign(static_cast<std::size_t>(g.bins.nBins), 0.0);
     for (std::size_t f = 0; f < g.bins.binOfFace.size(); ++f) {
       const int16_t j = g.bins.binOfFace[f];
@@ -259,6 +265,7 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
           mi.Q = Q[static_cast<std::size_t>(i)];
           mi.interp = &interp;
           mi.pFloor = pFloor;
+          mi.duct = &geoms[static_cast<std::size_t>(i)].duct;
           return marchSinglePhaseChannel(mi);
         },
         opts);
@@ -345,6 +352,7 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
       pk.march = &ev.split.results[static_cast<std::size_t>(i)];
       pk.faceSolidCell = &g.faceSolidCell;
       pk.binOfFace = &g.bins.binOfFace;
+      pk.duct = &g.duct;
     }
     SinglePhaseHFieldOptions opts;
     opts.interp = &interp;
@@ -553,6 +561,11 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     cr.Tf = m.T;
     cr.qpp = std::move(qpp);
     cr.phase = cryo::ChannelPhase::SinglePhase;
+    // E18 2D.4 ([F] ruling 30(c)): the dP split, post-assigned only where the floor did not act
+    // and the drop was not clamped at zero, so the three parts sum to cr.dP. A floored channel keeps
+    // the CHANNEL_MARCH_PRESSURE_FLOOR warning above and carries no split.
+    if (!m.pressureFloored && spec.inletPressure - m.exit.P >= 0)
+      cr.dPParts = cryo::ChannelDpParts{m.dpFriction, m.dpPorts, m.dpAccel};
     channelResults.push_back(std::move(cr));
   }
 

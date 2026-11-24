@@ -56,10 +56,15 @@ inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.3.0";
 /// Mirror of src/engine/plate/bath/version.ts (E7_BATH_ENGINE_VERSION).
 inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.3.0";
 /// E7β single-phase (waterblock) engine version (D-E7-15) — stamped onto
-/// ResultProvenance.engineVersion ONLY when the single-phase path runs (present-IFF-single-phase);
-/// NEVER into the frozen golden `engine` block. Mirror of
-/// src/engine/plate/channels/singlePhase/version.ts (E7_SP_ENGINE_VERSION).
-inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-0.3.0";
+/// ResultProvenance.engineVersion ONLY when the Uniform single-phase path runs
+/// (present-IFF-single-phase), and onto ResultProvenance.channelsEngineVersion when Adaptive
+/// single-phase channels run; NEVER into the frozen golden `engine` block.
+/// E18 spec 2D (D-E18-6): NATIVE ONLY since e7-sp-native-1.0.0 (duct-shape friction, port losses,
+/// mid-flux acceleration, developing laminar h). The mirror of
+/// src/engine/plate/channels/singlePhase/version.ts is BROKEN ON PURPOSE: the web engine stays at
+/// e7-sp-0.3.0 (the E18 2B.1 joint value) under the 2026-10-31 per-engine policy. This is the one
+/// definition: cryo::plate::E7_SP_ENGINE_VERSION_NATIVE (singlePhase/couple.hpp) is an alias of it.
+inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-native-1.0.0";
 /// E7γ TEC engine version (D-E7-15) — stamped onto ResultProvenance ONLY when the TEC path runs
 /// (present-IFF any rect carries `tec`): as `engineVersion` when the base stamps no provenance
 /// (E0/flooded), else as `tecEngineVersion` beside the base version (E1/bath). NEVER into the
@@ -498,6 +503,13 @@ struct ResultProvenance {
   /// the block with engineVersion = COUPLED_ENGINE_VERSION and leaves this absent (the standalone
   /// shape). Absent ⇒ key absent (writeOpt) — byte-identical. Mirror of src/engine/types.ts.
   std::optional<std::string> coupledEngineVersion;
+  /// E18 spec 2D (D-E18-6): channel-closure engine version, present IFF Adaptive single-phase
+  /// channels produced the result, stamped E7_SP_ENGINE_VERSION beside the Adaptive
+  /// algorithmVersion in engineVersion (the tecEngineVersion precedent: the closure moves without
+  /// bumping algorithmVersion). Uniform single-phase stamps E7_SP_ENGINE_VERSION as engineVersion
+  /// and leaves this absent; every two-phase, supercritical, bath, E0 and transient result leaves it
+  /// absent. Absent ⇒ key absent (writeOpt) — byte-identical. Native only (no web mirror).
+  std::optional<std::string> channelsEngineVersion;
   std::vector<SolveAudit> audits;
 };
 
@@ -1400,6 +1412,15 @@ struct VoxelGridInfo {
 
 // ---- E1 channel results (declared before PlateSimResult which carries them) ----
 
+/// E18 spec 2D (D-E18-6): a single-phase channel's pressure drop by part, Pa, as the native march
+/// charges them (singlePhase/march.hpp). friction ≥ 0 (apparent, developing + fully developed),
+/// ports ≥ 0 (plenum entrance and exit), acceleration signed (mid-flux). Native only.
+struct ChannelDpParts {
+  double friction{0};      ///< Pa.
+  double ports{0};         ///< Pa.
+  double acceleration{0};  ///< Pa.
+};
+
 struct ChannelResult {
   int id{0};  ///< 0-based, deterministic (first-encounter order in the linear voxel scan).
   int cellCount{0};
@@ -1427,6 +1448,13 @@ struct ChannelResult {
   /// E7β (D-E7-10). Present (SinglePhase) ⇒ this channel ran the sensible march. Absent ⇒
   /// two-phase (byte-identical). Post-assigned (the presence rule).
   std::optional<ChannelPhase> phase;
+  /// E18 spec 2D (D-E18-6; [F] ruling 30(c)): the split of `dP`. Present IFF this channel ran the
+  /// native single-phase march, the pressure floor did not act on it and its drop was not clamped
+  /// at zero, so wherever it is present friction + ports + acceleration = dP (to rounding). A
+  /// floored channel carries the existing CHANNEL_MARCH_PRESSURE_FLOOR warning and no split.
+  /// Absent on every two-phase and supercritical channel (byte-identical). Post-assigned (the
+  /// presence rule). Native only (no web mirror).
+  std::optional<ChannelDpParts> dPParts;
 };
 
 struct PlateChannelsResult {

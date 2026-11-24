@@ -1,15 +1,29 @@
 // ============================================================================================
 // plate_cli_json_test.cpp — independent app dump shape and optional-presence contract.
+//
+// E18 2D.4 (spec 2D "Results and user interface", [F] ruling 30(c)): the presence rules of
+// ChannelResult::dPParts and ResultProvenance::channelsEngineVersion, on real solves with synthetic
+// CoolProp-free property tables. dPParts: present on every single-phase channel the pressure floor
+// did not act on, its three parts summing to that channel's dP; absent on a floored channel (which
+// keeps CHANNEL_MARCH_PRESSURE_FLOOR) and on every two-phase and supercritical channel.
+// channelsEngineVersion: present only on Adaptive single-phase results; Uniform single-phase stamps
+// the version as engineVersion. Absent ⇒ no key, so the dump of every other path keeps its keys.
 // ============================================================================================
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <limits>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "cryo/adaptive_field.hpp"
+#include "cryo/plate/sample.hpp"  // generateSamplePlate, makeBoxMesh (E18 2D.4 presence cases)
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate_loop.hpp"
+#include "json_adapters.hpp"      // to_json/from_json for ResultProvenance and ChannelResult
 #include "plate_cli_json.hpp"
 
 namespace {
@@ -22,9 +36,368 @@ void check(bool condition, const char* message) {
   ++failures;
 }
 
+// ---- E18 2D.4 fixtures (CoolProp-free) -------------------------------------------------------
+
+// Constant-cp water (the singlephase_unit fixture): h = 4180 (T - 290), rho = 1000 - 0.5 (T - 290).
+cryo::LiquidPropTable liquidTable() {
+  cryo::LiquidPropTable t;
+  t.fluid = "Water";
+  t.pressure = 1e5;
+  t.Tsat = 372.76;
+  for (int i = 0; i < 8; ++i) {
+    const double T = 290.0 + 70.0 * i / 7.0;
+    t.T.push_back(T);
+    t.h.push_back(4180.0 * (T - 290.0));
+    t.rho.push_back(1000.0 - 0.5 * (T - 290.0));
+    t.mu.push_back(1e-3);
+    t.k.push_back(0.6);
+    t.cp.push_back(4180.0);
+  }
+  return t;
+}
+
+// The adaptive_channels_test saturation and supercritical tables.
+cryo::SatTable saturationTable() {
+  cryo::SatTable t;
+  t.fluid = "R134a";
+  t.Pcrit = 4e6;
+  t.Tcrit = 374;
+  t.molarMass = 0.102;
+  for (double P : {200000., 300000., 400000., 500000.}) {
+    t.P.push_back(P);
+    t.Tbubble.push_back(260);
+    t.Tdew.push_back(260);
+    t.hF.push_back(200000);
+    t.hG.push_back(400000);
+    t.rhoF.push_back(1200);
+    t.rhoG.push_back(15);
+    t.muF.push_back(0.0002);
+    t.muG.push_back(0.00001);
+    t.kF.push_back(0.1);
+    t.kG.push_back(0.02);
+    t.cpF.push_back(2000);
+    t.cpG.push_back(1000);
+    t.sigma.push_back(0.01);
+  }
+  return t;
+}
+
+cryo::SupercriticalPropTable supercriticalTable() {
+  cryo::SupercriticalPropTable t;
+  t.fluid = "CO2";
+  t.pressure = 8e6;
+  t.Pcrit = 7.38e6;
+  t.Tpc = 310;
+  t.cpMax = 1000;
+  t.ipc = 320000;
+  for (double T : {290., 300., 310., 330., 380.}) {
+    t.T.push_back(T);
+    t.h.push_back(300000 + 1000 * (T - 290));
+    t.rho.push_back(700);
+    t.mu.push_back(0.00004);
+    t.k.push_back(0.08);
+    t.cp.push_back(1000);
+  }
+  return t;
+}
+
+// Uniform single-phase on the 5-bore sample plate (the singlephase_unit buildSpInput).
+cryo::PlateSimInput uniformSinglePhaseInput(double inletPressure) {
+  cryo::PlateSimInput input;
+  input.mesh = cryo::plate::generateSamplePlate();
+  input.voxelSize = 0.001;
+  input.material.k = 390;
+  input.material.name = "copper";
+  input.hCoolant = 5000;
+  input.Tcoolant = 300;
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::ChannelFlowSpec spec;
+  spec.refrigerant = "Water";
+  spec.mdotTotal = 0.005;
+  spec.inletPressure = inletPressure;
+  spec.inletEnthalpy = 4180.0 * (300.0 - 290.0);
+  spec.phase = cryo::ChannelPhase::SinglePhase;
+  spec.inletTemperature = 300.0;
+  spec.inlet = cryo::PortBox{{0.0015, 0.0, 0.0}, {0.004, 0.06, 0.008}};
+  spec.outlet = cryo::PortBox{{0.056, 0.0, 0.0}, {0.0585, 0.06, 0.008}};
+  input.channels = spec;
+  cryo::HeatSourceRect r;
+  r.x = 0.01;
+  r.y = 0.01;
+  r.w = 0.04;
+  r.d = 0.04;
+  r.power = 200.0;
+  r.label = "die";
+  input.load.sources.push_back(r);
+  return input;
+}
+
+// Adaptive: the adaptive_channels_test box, one straight 6 x 2 x 2 mm cavity (inward winding).
+cryo::PlateSimInput adaptiveChannelInput(cryo::ChannelPhase phase) {
+  cryo::PlateSimInput in;
+  in.mesh = cryo::plate::makeBoxMesh({0, 0, 0}, {0.008, 0.008, 0.008});
+  const cryo::TriangleMesh box = cryo::plate::makeBoxMesh({0.001, 0.003, 0.003}, {0.007, 0.005, 0.005});
+  for (std::size_t t = 0; t < box.positions.size(); t += 9)
+    for (std::size_t v = 0; v < 3; ++v)
+      for (std::size_t d = 0; d < 3; ++d) in.mesh.positions.push_back(box.positions[t + (2 - v) * 3 + d]);
+  in.material = {"Copper", 390};
+  in.hCoolant = 1000;
+  in.Tcoolant = 300;
+  in.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::HeatSourceRect source;
+  source.x = 0;
+  source.y = 0;
+  source.w = 0.008;
+  source.d = 0.008;
+  source.power = 0.2;
+  in.load.sources = {source};
+  cryo::ChannelFlowSpec channel;
+  channel.mdotTotal = 0.005;
+  channel.inlet = cryo::PortBox{{0.0005, 0.0025, 0.0025}, {0.002, 0.0055, 0.0055}};
+  channel.outlet = cryo::PortBox{{0.006, 0.0025, 0.0025}, {0.0075, 0.0055, 0.0055}};
+  channel.maxOuterIterations = 30;
+  if (phase == cryo::ChannelPhase::SinglePhase) {
+    channel.refrigerant = "Water";
+    channel.inletPressure = 300000;
+    channel.inletTemperature = 300;
+    channel.phase = phase;
+  } else if (phase == cryo::ChannelPhase::TwoPhase) {
+    channel.refrigerant = "R134a";
+    channel.inletPressure = 300000;
+    channel.inletQuality = 0.1;
+  } else {
+    channel.refrigerant = "CO2";
+    channel.inletPressure = 8e6;
+    channel.inletTemperature = 300;
+    channel.phase = phase;
+  }
+  in.channels = channel;
+  cryo::AdaptiveDiscretizationPolicy policy;
+  policy.minCellSize = 0.001;
+  policy.maxCellSize = 0.002;
+  policy.maxCells = 50000;
+  cryo::DiscretizationSpec spec;
+  spec.mode = cryo::DiscretizationMode::Adaptive;
+  spec.adaptive = policy;
+  in.discretization = spec;
+  return in;
+}
+
+bool hasWarning(const cryo::PlateSimResult& r, const std::string& code) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == code) return true;
+  return false;
+}
+
+std::vector<std::string> keysOf(const nlohmann::json& j) {
+  std::vector<std::string> keys;
+  for (auto it = j.begin(); it != j.end(); ++it) keys.push_back(it.key());
+  return keys;
+}
+
+// The ChannelResult and ResultProvenance dump keys before spec 2D (sorted, nlohmann::json order);
+// `phase` is present on single-phase and supercritical channels only.
+const std::vector<std::string> kChannelKeysTwoPhase{
+    "P",     "Tf",       "avgHydraulicDiameter", "cellCount",     "charge", "dP",
+    "dryout", "dryoutMarginK", "dryoutS",          "exitQuality",   "exitSuperheat", "h",
+    "hMean", "id",       "length",               "mdot",          "qpp",    "s",
+    "volume", "x"};
+const std::vector<std::string> kProvenanceKeys{"audits", "backend", "deterministic",
+                                                "engineVersion", "precision"};
+
+std::vector<std::string> withKey(std::vector<std::string> keys, const std::string& key) {
+  keys.push_back(key);
+  std::set<std::string> sorted(keys.begin(), keys.end());
+  return {sorted.begin(), sorted.end()};
+}
+
+// Every channel of a single-phase result: dPParts present, parts sum to dP, the dump carries it
+// as {acceleration, friction, ports} with the same values, and it round-trips through from_json.
+void checkSplitPresent(const cryo::PlateSimResult& r, const char* label) {
+  const std::string what(label);
+  check(r.channels.has_value() && !r.channels->channels.empty(),
+        (what + ": single-phase channels result present").c_str());
+  if (!r.channels) return;
+  const nlohmann::json dump = cryostudio::canonicalPlateResultJson(r);
+  for (std::size_t i = 0; i < r.channels->channels.size(); ++i) {
+    const cryo::ChannelResult& c = r.channels->channels[i];
+    check(c.dPParts.has_value(), (what + ": an unfloored single-phase channel carries dPParts").c_str());
+    if (!c.dPParts) continue;
+    const double sum = c.dPParts->friction + c.dPParts->ports + c.dPParts->acceleration;
+    std::printf("%s ch%d: dP %.9g Pa = friction %.9g + ports %.9g + acceleration %.9g\n", label,
+                c.id, c.dP, c.dPParts->friction, c.dPParts->ports, c.dPParts->acceleration);
+    check(c.dP > 0 && std::abs(sum - c.dP) <= 1e-9 * c.dP,
+          (what + ": friction + ports + acceleration = dP to 1e-9").c_str());
+    check(c.dPParts->friction > 0 && c.dPParts->ports > 0,
+          (what + ": friction and port parts are positive").c_str());
+    const nlohmann::json& e = dump.at("channels").at("channels").at(i);
+    check(keysOf(e) == withKey(withKey(kChannelKeysTwoPhase, "phase"), "dPParts"),
+          (what + ": the channel dump gains exactly the dPParts key").c_str());
+    if (!e.contains("dPParts")) continue;
+    check(keysOf(e.at("dPParts")) == std::vector<std::string>{"acceleration", "friction", "ports"} &&
+              e.at("dPParts").at("friction") == c.dPParts->friction &&
+              e.at("dPParts").at("ports") == c.dPParts->ports &&
+              e.at("dPParts").at("acceleration") == c.dPParts->acceleration,
+          (what + ": dPParts dumps {acceleration, friction, ports} verbatim").c_str());
+    const cryo::ChannelResult back = e.get<cryo::ChannelResult>();
+    check(back.dPParts.has_value() && back.dPParts->friction == c.dPParts->friction &&
+              back.dPParts->ports == c.dPParts->ports &&
+              back.dPParts->acceleration == c.dPParts->acceleration,
+          (what + ": dPParts round-trips through readOpt").c_str());
+  }
+}
+
+// The orchestrator's duct shape reaches the march: the port part is referenced to
+// G_c = mdot / A_c with A_c = volume / (length + extraLength) (Uniform dx, Adaptive 0), so it lies
+// between the constant-density bounds at the inlet density and at the lowest density the heated
+// fixture fluid can reach (rho falls with T). On the plates here the two extraLength choices
+// differ by more than that band (Uniform (55/54)^2, 3.7 %), so the check tells them apart.
+void checkPortsUseShape(const cryo::PlateSimResult& r, double extraLength, double rhoIn,
+                        double rhoMin, const char* label) {
+  if (!r.channels) return;
+  for (const cryo::ChannelResult& c : r.channels->channels) {
+    if (!c.dPParts) continue;
+    const double areaC = c.volume / (c.length + extraLength);
+    const double Gc2 = (c.mdot / areaC) * (c.mdot / areaC);
+    const double lo = 0.5 * Gc2 / (2 * rhoIn) + 1.0 * Gc2 / (2 * rhoIn);
+    const double hi = 0.5 * Gc2 / (2 * rhoIn) + 1.0 * Gc2 / (2 * rhoMin);
+    std::printf("%s ch%d: ports %.9g Pa within [%.9g, %.9g] (extraLength %g m)\n", label, c.id,
+                c.dPParts->ports, lo, hi, extraLength);
+    check(c.dPParts->ports >= lo * (1 - 1e-12) && c.dPParts->ports <= hi * (1 + 1e-12),
+          (std::string(label) + ": the port part uses the orchestrator's A_c").c_str());
+  }
+}
+
+// A result whose channels must carry no split: no dPParts member and no dump key.
+void checkSplitAbsent(const cryo::PlateSimResult& r, const char* label) {
+  const std::string what(label);
+  check(r.channels.has_value() && !r.channels->channels.empty(), (what + ": channels result present").c_str());
+  if (!r.channels) return;
+  const nlohmann::json dump = cryostudio::canonicalPlateResultJson(r);
+  for (std::size_t i = 0; i < r.channels->channels.size(); ++i) {
+    check(!r.channels->channels[i].dPParts.has_value(), (what + ": no dPParts").c_str());
+    check(!dump.at("channels").at("channels").at(i).contains("dPParts"),
+          (what + ": the channel dump has no dPParts key").c_str());
+  }
+}
+
+void provenanceAbsent(const cryo::PlateSimResult& r, const char* label) {
+  const std::string what(label);
+  check(!r.provenance || !r.provenance->channelsEngineVersion.has_value(),
+        (what + ": no channelsEngineVersion").c_str());
+  if (r.provenance) {
+    const nlohmann::json p = *r.provenance;
+    check(!p.contains("channelsEngineVersion"), (what + ": the provenance JSON has no key").c_str());
+  }
+}
+
+void dpPartsPresenceRule() {
+  const cryo::LiquidPropTable liquid = liquidTable();
+
+  // (1) Uniform single-phase, unfloored: every channel carries its split; the engine version is
+  //     the native one in engineVersion and channelsEngineVersion is absent.
+  const cryo::PlateSimResult sp =
+      cryo::plate::simulatePlate(uniformSinglePhaseInput(200000), std::nullopt, nullptr, {}, liquid);
+  check(sp.ok && !hasWarning(sp, "CHANNEL_MARCH_PRESSURE_FLOOR"), "uniform sp: ok and unfloored");
+  checkSplitPresent(sp, "uniform sp");
+  // Uniform passes extraLength dx (the 1 mm voxel); the inlet is 300 K (rho 995) and the fixture
+  // fluid cannot pass 360 K (rho 965).
+  checkPortsUseShape(sp, 0.001, 995.0, 965.0, "uniform sp");
+  check(sp.provenance.has_value() &&
+            sp.provenance->engineVersion == std::string(cryo::E7_SP_ENGINE_VERSION) &&
+            sp.provenance->engineVersion == "e7-sp-native-1.0.0",
+        "uniform sp: provenance.engineVersion is e7-sp-native-1.0.0");
+  provenanceAbsent(sp, "uniform sp");
+
+  // (2) Uniform single-phase, floored ([F] ruling 30(c)): the channels drop about 7.6 Pa, so a
+  //     10 Pa inlet puts the 5 Pa floor (half the inlet) inside every channel: each is floored,
+  //     keeps the floor warning and carries no split.
+  const cryo::PlateSimResult floored =
+      cryo::plate::simulatePlate(uniformSinglePhaseInput(10), std::nullopt, nullptr, {}, liquid);
+  check(hasWarning(floored, "CHANNEL_MARCH_PRESSURE_FLOOR"),
+        "uniform sp floored: CHANNEL_MARCH_PRESSURE_FLOOR is raised");
+  checkSplitAbsent(floored, "uniform sp floored");
+  if (floored.channels) {
+    for (const cryo::ChannelResult& c : floored.channels->channels)
+      check(c.phase.has_value() && *c.phase == cryo::ChannelPhase::SinglePhase && c.dP > 0,
+            "uniform sp floored: the channel is still a single-phase result with a dP");
+  }
+
+  // (3) Adaptive single-phase: split present, channelsEngineVersion stamped beside the Adaptive
+  //     algorithmVersion; the provenance JSON carries the key and reads it back.
+  const cryo::PlateSimResult asp = cryo::plate::simulatePlate(
+      adaptiveChannelInput(cryo::ChannelPhase::SinglePhase), std::nullopt, nullptr, {}, liquid);
+  check(asp.ok && asp.adaptive != nullptr, "adaptive sp: ok");
+  checkSplitPresent(asp, "adaptive sp");
+  checkPortsUseShape(asp, 0.0, 995.0, 965.0, "adaptive sp");  // Adaptive passes extraLength 0
+  check(asp.provenance.has_value() && asp.adaptive &&
+            asp.provenance->engineVersion == asp.adaptive->algorithmVersion &&
+            asp.provenance->channelsEngineVersion == std::string(cryo::E7_SP_ENGINE_VERSION),
+        "adaptive sp: engineVersion is the algorithmVersion, channelsEngineVersion e7-sp-native-1.0.0");
+  if (asp.provenance) {
+    const nlohmann::json p = *asp.provenance;
+    check(keysOf(p) == withKey(kProvenanceKeys, "channelsEngineVersion") &&
+              p.at("channelsEngineVersion") == "e7-sp-native-1.0.0",
+          "adaptive sp: the provenance JSON gains exactly channelsEngineVersion");
+    const cryo::ResultProvenance back = p.get<cryo::ResultProvenance>();
+    check(back.channelsEngineVersion == asp.provenance->channelsEngineVersion,
+          "adaptive sp: channelsEngineVersion round-trips through readOpt");
+  }
+
+  // (4) Adaptive two-phase and supercritical: no split, no channelsEngineVersion, and the channel
+  //     dump keys are exactly the pre-2D set (absent ⇒ byte-identical).
+  const cryo::PlateSimResult tp = cryo::plate::simulatePlate(
+      adaptiveChannelInput(cryo::ChannelPhase::TwoPhase), saturationTable(), nullptr, {});
+  check(tp.ok, "adaptive two-phase: ok");
+  checkSplitAbsent(tp, "adaptive two-phase");
+  provenanceAbsent(tp, "adaptive two-phase");
+  if (tp.channels) {
+    const nlohmann::json dump = cryostudio::canonicalPlateResultJson(tp);
+    for (const nlohmann::json& e : dump.at("channels").at("channels"))
+      check(keysOf(e) == kChannelKeysTwoPhase, "adaptive two-phase: channel dump keys are the pre-2D set");
+  }
+  if (tp.provenance) {
+    check(keysOf(nlohmann::json(*tp.provenance)) == kProvenanceKeys,
+          "adaptive two-phase: provenance JSON keys are the pre-2D set");
+  }
+  const cryo::PlateSimResult sc = cryo::plate::simulatePlate(
+      adaptiveChannelInput(cryo::ChannelPhase::Supercritical), std::nullopt, nullptr, {},
+      std::nullopt, supercriticalTable());
+  check(sc.ok, "adaptive supercritical: ok");
+  checkSplitAbsent(sc, "adaptive supercritical");
+  provenanceAbsent(sc, "adaptive supercritical");
+  if (sc.channels) {
+    const nlohmann::json dump = cryostudio::canonicalPlateResultJson(sc);
+    for (const nlohmann::json& e : dump.at("channels").at("channels"))
+      check(keysOf(e) == withKey(kChannelKeysTwoPhase, "phase"),
+            "adaptive supercritical: channel dump keys are the pre-2D set");
+  }
+
+  // (5) No channels at all (E0, Uniform and Adaptive): neither field anywhere.
+  cryo::PlateSimInput e0 = uniformSinglePhaseInput(200000);
+  e0.channels.reset();
+  const cryo::PlateSimResult e0r = cryo::plate::simulatePlate(e0, std::nullopt);
+  check(e0r.ok && !e0r.channels.has_value(), "E0: ok with no channels result");
+  provenanceAbsent(e0r, "E0");
+  check(cryostudio::canonicalPlateResultJson(e0r).at("channels").is_null(), "E0: channels dump null");
+  cryo::PlateSimInput ae0 = adaptiveChannelInput(cryo::ChannelPhase::SinglePhase);
+  ae0.channels.reset();
+  const cryo::PlateSimResult ae0r = cryo::plate::simulatePlate(ae0, std::nullopt);
+  check(ae0r.ok && ae0r.provenance.has_value() && !ae0r.channels.has_value(),
+        "adaptive E0: ok with provenance and no channels");
+  provenanceAbsent(ae0r, "adaptive E0");
+
+  // (6) Synthetic: a default (two-phase) channel and a default provenance dump the pre-2D keys.
+  check(keysOf(nlohmann::json(cryo::ChannelResult{})) == kChannelKeysTwoPhase,
+        "a channel without dPParts dumps the pre-2D key set");
+  check(keysOf(nlohmann::json(cryo::ResultProvenance{})) == kProvenanceKeys,
+        "a provenance without channelsEngineVersion dumps the pre-2D key set");
+}
+
 }  // namespace
 
 int main() {
+  dpPartsPresenceRule();  // E18 2D.4
   {  // E16: the comparison seam cannot hide a method/policy mismatch.
     cryo::PlateSimInput input;
     const auto legacy = cryostudio::canonicalPlateInputJson(input);
