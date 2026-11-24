@@ -181,6 +181,6 @@ Which result stamps the image:
 
 - Plate viewport image: the result the viewport draws, `retainedPlateViewportResult(plate.result, plate.lastCompletedResult)`.
 - Window image: the active view's result. Builder and Results use the cycle result; Platelab uses the viewport rule above; any other view, or no result, writes `result: none` and omits hash and mesh.
-- A retained `lastCompletedResult` in the viewport is stamped from that result (its engine version and mesh, the ledger's hash for it) with `inputs_current: false`. A result whose `ok` is false counts as no result.
+- A retained `lastCompletedResult` in the viewport is stamped from that result (its engine version and mesh, the ledger's hash for it). Until step 2E.2b its `inputs_current` is `false`; from 2E.2b it is compared by fingerprint like any plate result. A result whose `ok` is false counts as no result.
 
 Legends, axes and labels are whatever the screen shows.

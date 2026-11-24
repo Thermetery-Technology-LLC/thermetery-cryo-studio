@@ -921,7 +921,7 @@ Not verified here:
 
 ### 1C.6 — PNG capture (2026-11-24, branch `agent/e17/1c.6-png-capture`, IN REVIEW)
 
-Built in worktree `/home/jiachengliu/cryo-wt/lane1`, preset `dev-linux-gcc`, on `agent/e17/1c.5-export-menu` at `7b7c9fb` (1C.5 is in review, so this branch carries it). Code commit `88070c2`; this entry is the docs-only evidence commit on top of it. Step 1C.6 is [O]; no brief was written for it (ruling 15 covers Sonnet-tier steps).
+Built in worktree `/home/jiachengliu/cryo-wt/lane1`, preset `dev-linux-gcc`, on `agent/e17/1c.5-export-menu` at `7b7c9fb` (1C.5 was in review then and has since merged as PR #128). Code commit `88070c2`; this entry is the docs-only evidence commit on top of it. Step 1C.6 is [O]; no brief was written for it (ruling 15 covers Sonnet-tier steps).
 
 What the step built:
 
@@ -974,6 +974,8 @@ Deviations recorded, accepted:
 - `swapchainFormat()` already existed and serves as the spec's surface format accessor; `swapchainTransferSrc()` was added for the tooltip.
 - No [F]-owned header changed (`gpu_window.hpp`, `window_frame_renderer.hpp`, `export_menu_model.hpp`, `png_write.hpp` and `vk_buffers.hpp` carry no [F] banner), so no E17-F1 row was added.
 
+Carried to 2E.2b: `exportImageStampFor` (`ui/export_menu_model.cpp`) stamps a retained `lastCompletedResult` with `inputsCurrent` false; switch it to `fingerprintInputsCurrent(publishedFingerprint(retained), currentPlateFingerprint(app))` together with `exportStampFor`, and add the retained-result case to the `export_tables` `inputs_current` tests.
+
 Not verified here:
 
 - Acceptance test 12, the engineer walkthrough, was not executed: it is a manual window script for `cryostudio.exe` from a `dev-w64devkit-full` build and waits for the Windows session (ruling 27) or a person here. Steps as 1C.5 recorded them, with step 5 now live: 1) Start `cryostudio.exe --plate-demo validation/designs/plate-e1-sample-r134a.design.json`; it stages the sample plate and runs it. 2) File > Export > Plate summary (CSV); open it in Excel; T_max matches the screen to 0.1 C. 3) File > Export > Coolant channel march (CSV); chart T_fluid_C against s_mm. 4) File > Export > Temperature field for ParaView (VTK); in ParaView apply Threshold solid >= 1 and colour by T_C; the maximum matches the screen within 0.01 C. 5) In Plate Lab, File > Export > Plate viewport image (PNG); save it; open the PNG: it shows the field and the legend, the Export menu is not in it, and its footer reads `Cryo Studio <version> (<commit>) | result: plate | fnv1a64:<hash> | uniform ... | <time>` with the hash equal to the CSV's `input_hash` from step 2. Also File > Export > Window image (PNG): the image starts below the main menu bar and carries the same footer. 6) Change hCoolant without running; export Plate summary again: `inputs_current: false` with the same `input_hash`; export the field again: its title ends with `inputs_current=false`; export the viewport image again: its footer ends with `| inputs_current: false`. 7) Run the cycle; File > Export > Cycle state points (CSV); a state point row matches the screen table; switch to Results and export Window image (PNG): `result: cycle` with the cycle CSV's hash. Also: hover each greyed item before any run and read its reason; cancel one dialog and see nothing written; repeat step 5 at 125 % and 150 % Windows scaling and check the crop edges.
@@ -981,3 +983,4 @@ Not verified here:
 - Any click of File > Export, here or on Windows: no test drives the menu. The capture path itself ran here only through the temporary hook above, which called the same `requestPngCapture` the menu calls and replaced only the dialog and the write.
 - The `_WIN32` branches at runtime (the dialog's PNG filter and the UTF-8 path open), MSVC (`/external:I` handling of the SYSTEM include), and stb byte stability under MSVC (spec "Not verified"; the pin should hold, see above).
 - The cost of the capture fence wait on a real GPU, and HiDPI crops where `DisplayFramebufferScale` is not 1 (on Windows GLFW reports 1; the scaling is unit-tested only).
+- Review note: in step 5 of the walkthrough, check at 100 %, 125 % and 150 % scaling that the footer does not hide the legend's colour bar or its end labels.

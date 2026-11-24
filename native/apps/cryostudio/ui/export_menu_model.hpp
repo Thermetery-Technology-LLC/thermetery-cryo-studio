@@ -15,8 +15,9 @@
 //     exportImageEntries, beside exportMenuEntries, because they read window facts AppState does
 //     not hold (the capture capability, the framebuffer, the viewport the shell drew); the shell
 //     draws both lists in one submenu, the image group last.
-//   - 2E.2 switches inputs_current of the cycle and plate stamps from the revision rule to
-//     fingerprint equality in exportStampFor, the one place that decides it.
+//   - 2E.2b switches inputs_current of the cycle and plate stamps from the revision rule to
+//     fingerprint equality in exportStampFor and in exportImageStampFor's retained-result branch,
+//     the two places that decide it.
 //
 // Stamp sources (the 1C.3 sources, exactly; plate_e2e_cli.cpp and cycle_cli.cpp are the twins):
 //   cycle items : engineVersion engineStamp(*cycleResult), inputsCurrent cycleResult ok and not
