@@ -10,11 +10,13 @@
 // fixed camera would see some nubs shadowed by the part body — exactly like the web, where
 // the user orbits to reach a nub).
 //
-// The RouteWriteback is a recording fake: writeback.cpp (createRouteWriteback) is lane R2's
-// concurrent deliverable and must not be linked; the machine only speaks through the
-// abstract interface.
+// The RouteWriteback is a recording fake: the machine only speaks through the abstract
+// interface. (Historical note: writeback.cpp was a concurrent lane's deliverable when this file
+// was written; every app test now links cryo_app, which contains it. The fake stays for test 7
+// of spec 1B, the gesture cases at the end of main, which run inside document transactions.)
 // ============================================================================================
 #include <cmath>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -24,7 +26,9 @@
 #include "cryo/app/workshop/camera.hpp"
 #include "cryo/app/workshop/interaction.hpp"
 #include "cryo/app/workshop_state.hpp"
+#include "edit_history.hpp"  // settleWorkshopRoutes (E17 1B.3, test 7)
 #include "golden.hpp"
+#include "graph_io.hpp"
 
 using namespace cryo::app;
 using namespace cryo::app::workshop;
@@ -383,5 +387,227 @@ int main() {
           "wheel keeps the cursor's surface or target-plane anchor at the same screen pixel");
     check(app.selectedNodeId == selection,"wheel navigation preserves entity selection");
   }
+  // ---- O: E17 spec 1B acceptance test 7 (step 1B.3): every Workshop gesture is one undoable ---
+  // step under its label. A fresh AppState, built as the fixture above is, then settled: the
+  // FakeWriteback writes no lines, so without the settle the first undo's settle would rewrite
+  // the never-written lines and "the graph equals its pre-gesture value" would fail. The slice
+  // only sees AppState::workshop, hence ctx.workshop = &g.workshop. The A to N cases above run
+  // with no transaction, so their marks are no-ops and they stay unedited.
+  {
+    AppState g;
+    const std::string gc = g.addPart(PartKind::Compressor, {0, 0});
+    const std::string gd = g.addPart(PartKind::Condenser, {200, 0});
+    Connection w;
+    w.source = gc;
+    w.target = gd;
+    w.sourceHandle = "out";
+    w.targetHandle = "in";
+    g.onConnect(w);
+    g.setSelectedNode(std::nullopt);
+    syncToGraph(g.workshop, g.nodes, g.edges);
+    settleWorkshopRoutes(g);
+    check(g.edges.size() == 1, "test 7 fixture: one edge");
+    const std::string ge = g.edges[0].id;
+    check(!g.canUndo(), "test 7 fixture: no history before the first transaction");
+
+    WorkshopCamera gcam = *cameraPreset("top");
+    FakeWriteback gwb;
+    InteractionContext gctx;
+    gctx.app = &g;
+    gctx.workshop = &g.workshop;
+    gctx.camera = &gcam;
+    gctx.writeback = &gwb;
+    gctx.aspect = 1.5;
+    gctx.nowMs = 50;
+    InteractionState gs;
+
+    struct Before {
+      OrderedRecord<TubeRoute> routes;
+      OrderedRecord<PartTransform> transforms;
+      std::string graph;
+    };
+    auto snap = [&]() {
+      return Before{g.workshop.routes, g.workshop.transforms,
+                    cryo::app::graph_io::graphKey(g.nodes, g.edges, true)};
+    };
+    // One gesture in one transaction, then its undo (and a redo, so the next gesture builds on
+    // the post-gesture state). `effect` asserts the gesture took effect before the history is
+    // read, so a pointer that misses its target fails loudly instead of passing an empty history.
+    auto oneGesture = [&](const std::string& name, const std::string& label, bool labelIsPrefix,
+                          const std::function<void()>& gesture,
+                          const std::function<bool()>& effect) {
+      const Before before = snap();
+      const std::size_t depth0 = g.editHistoryStats().undoDepth;
+      g.beginDocumentEdit();
+      gesture();
+      const bool took = effect();
+      check(took, "test 7 " + name + ": the gesture took effect");
+      const OrderedRecord<TubeRoute> afterRoutes = g.workshop.routes;
+      const OrderedRecord<PartTransform> afterTransforms = g.workshop.transforms;
+      const bool pushed = g.commitDocumentEdit();
+      check(pushed, "test 7 " + name + ": the commit returns true");
+      check(g.editHistoryStats().undoDepth == depth0 + 1,
+            "test 7 " + name + ": exactly one entry was added");
+      const std::string top = g.undoLabel();
+      check(labelIsPrefix ? top.rfind(label, 0) == 0 : top == label,
+            "test 7 " + name + ": undoLabel is '" + label + "' (got '" + top + "')");
+      if (!pushed) return;
+      const RestoreReport r = g.undoEdit();
+      check(r.label == top, "test 7 " + name + ": the restore report carries the label");
+      check(g.workshop.routes == before.routes, "test 7 " + name + ": undo restores the routes");
+      check(g.workshop.transforms == before.transforms,
+            "test 7 " + name + ": undo restores the transforms");
+      check(cryo::app::graph_io::graphKey(g.nodes, g.edges, true) == before.graph,
+            "test 7 " + name + ": undo restores the graph (positions and lines included)");
+      g.redoEdit();
+      // Routes and transforms come back as the gesture left them. (Lines are not compared: the
+      // FakeWriteback never wrote the gesture's line, and the settle on redo derives it.)
+      check(g.workshop.routes == afterRoutes && g.workshop.transforms == afterTransforms,
+            "test 7 " + name + ": redo returns the post-gesture routes and transforms");
+    };
+    auto tubeSelected = [&](const std::string& id) {
+      select(g.workshop, WorkshopSelection{WorkshopSelection::Kind::Tube, id, std::nullopt});
+    };
+    const Vec3 tubeHit = ndcOf(gcam, gctx.aspect, Vec3(-1.08, 0.15, 0));
+
+    oneGesture("insert waypoint", "Insert waypoint", false,
+               [&] {
+                 tubeSelected(ge);
+                 handlePointer(gs, gctx, pev(PointerEvent::Type::DoubleClick, tubeHit.x, tubeHit.y));
+               },
+               [&] {
+                 const TubeRoute* r = g.workshop.routes.find(ge);
+                 return r != nullptr && r->waypoints.size() == 1;
+               });
+
+    {
+      // The waypoint now exists in the redone state; aim at it as it is.
+      const TubeRoute* r = g.workshop.routes.find(ge);
+      check(r != nullptr && r->waypoints.size() == 1, "test 7: the redo kept the inserted waypoint");
+      if (r != nullptr && r->waypoints.size() == 1) {
+        const std::array<double, 3> wp = r->waypoints[0];
+        oneGesture("move tube route", "Move tube route", false,
+                   [&] {
+                     tubeSelected(ge);
+                     const Vec3 down = ndcOf(gcam, gctx.aspect, Vec3(wp[0], wp[1], wp[2]));
+                     handlePointer(gs, gctx, pev(PointerEvent::Type::Down, down.x, down.y));
+                     check(gs.mode == InteractionState::Mode::DragWaypoint,
+                           "test 7 move tube route: the press armed DragWaypoint");
+                     const Vec3 to = ndcOf(gcam, gctx.aspect, Vec3(wp[0] + 0.1, wp[1], wp[2] + 0.1));
+                     handlePointer(gs, gctx, pev(PointerEvent::Type::Move, to.x, to.y));
+                     handlePointer(gs, gctx, pev(PointerEvent::Type::Up, to.x, to.y));
+                   },
+                   [&] {
+                     const TubeRoute* now = g.workshop.routes.find(ge);
+                     return now != nullptr && now->waypoints.size() == 1 &&
+                            now->waypoints[0] != wp;
+                   });
+      }
+    }
+
+    oneGesture("delete waypoint", "Delete waypoint", false,
+               [&] {
+                 select(g.workshop,
+                        WorkshopSelection{WorkshopSelection::Kind::Waypoint, ge, 0});
+                 KeyEvent del;
+                 del.key = KeyEvent::Key::Delete;
+                 handleKey(gs, gctx, del);
+               },
+               [&] {
+                 const TubeRoute* r = g.workshop.routes.find(ge);
+                 return r != nullptr && r->waypoints.empty();
+               });
+
+    {
+      // Part drag release. Down on the compressor body arms DragPart; a real move writes once.
+      const PartTransform t0 = *g.workshop.transforms.find(gc);
+      const Vec3 partNdc = ndcOf(gcam, gctx.aspect, Vec3(-1.17, 0.1, 0.02));
+      oneGesture("part drag", "Move compressor", false,
+                 [&] {
+                   handlePointer(gs, gctx, pev(PointerEvent::Type::Down, partNdc.x, partNdc.y));
+                   check(gs.mode == InteractionState::Mode::DragPart,
+                         "test 7 part drag: the press armed DragPart");
+                   const Vec3 to = ndcOf(gcam, gctx.aspect, Vec3(-0.3, 0, 0.3));
+                   handlePointer(gs, gctx, pev(PointerEvent::Type::Move, to.x, to.y));
+                   handlePointer(gs, gctx, pev(PointerEvent::Type::Up, to.x, to.y));
+                 },
+                 [&] {
+                   const PartTransform* t = g.workshop.transforms.find(gc);
+                   return t != nullptr && !(*t == t0);
+                 });
+      check(g.undoLabel() == "Move compressor", "test 7 part drag: the label reads like a Builder move");
+    }
+
+    // A press and release on a part with no movement, in a transaction, pushes nothing.
+    {
+      const PartTransform& pt = *g.workshop.transforms.find(gc);  // moved by the drag above
+      const Vec3 partNdc =
+          ndcOf(gcam, gctx.aspect, Vec3(pt.position[0] + 0.03, 0.1, pt.position[2] + 0.02));
+      const std::size_t depth0 = g.editHistoryStats().undoDepth;
+      const uint64_t serial0 = g.documentEditSerial();
+      g.beginDocumentEdit();
+      handlePointer(gs, gctx, pev(PointerEvent::Type::Down, partNdc.x, partNdc.y));
+      const bool armed = gs.mode == InteractionState::Mode::DragPart;
+      handlePointer(gs, gctx, pev(PointerEvent::Type::Up, partNdc.x, partNdc.y));
+      check(armed, "test 7 no-move press: the press armed DragPart");
+      check(!g.hasPendingUserEdit(), "test 7 no-move press: no mark");
+      check(!g.commitDocumentEdit() && g.editHistoryStats().undoDepth == depth0 &&
+                g.documentEditSerial() == serial0,
+            "test 7 no-move press: a press and release with no movement pushes nothing");
+    }
+
+    {
+      // Gauge change: what drawTubeInspector does (tube_inspector.cpp is an ImGui adapter in
+      // apps/cryostudio, which a libs/app test cannot link): open the transaction, mark, setRoute
+      // with the new gaugeId, schedule, commit.
+      const TubeRoute* r0 = g.workshop.routes.find(ge);
+      const std::string oldGauge = r0 != nullptr ? r0->gaugeId : std::string{};
+      const std::string newGauge = oldGauge == "1/2" ? "3/8" : "1/2";
+      oneGesture("gauge change", "Change tube gauge", false,
+                 [&] {
+                   g.markUserEdit("Change tube gauge");
+                   TubeRoute next = *g.workshop.routes.find(ge);
+                   next.gaugeId = newGauge;
+                   setRoute(g.workshop, ge, next);
+                   gwb.schedule(ge, tubes::RouteGeometry{}, *tubes::gaugeById(newGauge), gctx.nowMs);
+                 },
+                 [&] {
+                   const TubeRoute* now = g.workshop.routes.find(ge);
+                   return now != nullptr && now->gaugeId == newGauge;
+                 });
+    }
+
+    {
+      // Port-click connect: d1.out then c1.in, AppState::onConnect marks "Connect ...".
+      const std::size_t edges0 = g.edges.size();
+      oneGesture("port-click connect", "Connect ", true,
+                 [&] {
+                   // The compressor was moved by the part drag: shift its nub aim with it.
+                   const PartTransform& ct = *g.workshop.transforms.find(gc);
+                   const double dx = ct.position[0] + 1.2;
+                   const double dz = ct.position[2];
+                   gcam = WorkshopCamera{Vec3(2, 1, 0.001), Vec3(-0.46, -0.07, 0)};
+                   clickAt(gs, gctx, 0, 0);
+                   gcam = WorkshopCamera{Vec3(-3 + dx, 1, 0.001 + dz), Vec3(-1.29 + dx, 0.06, dz)};
+                   clickAt(gs, gctx, 0, 0);
+                   gcam = *cameraPreset("top");
+                 },
+                 [&] { return g.edges.size() == edges0 + 1; });
+    }
+
+    oneGesture("delete tube", "Delete tube", false,
+               [&] {
+                 tubeSelected(ge);
+                 KeyEvent del;
+                 del.key = KeyEvent::Key::Delete;
+                 handleKey(gs, gctx, del);
+               },
+               [&] {
+                 for (const PartEdge& e : g.edges)
+                   if (e.id == ge) return false;
+                 return true;
+               });
+  }
+
   return exitCode();
 }

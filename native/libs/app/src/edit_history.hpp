@@ -16,9 +16,15 @@
 //            idle frames copy nothing, and restore writes it back, so a node an undo re-adds
 //            returns at its old index with the keys the app does not model.
 //
-// Steps 1B.2 (the doc companion) and 1B.3 (workshop) each add one member to DocumentSnapshot
+//   workshop (1B.3) the part transforms and tube routes (AppState::workshop.transforms and
+//            .routes by value, in record order); selection and collisions stay out
+//
+// Steps 1B.2 (the doc companion) and 1B.3 (workshop) each added one member to DocumentSnapshot
 // and one compare/restore arm in AppState; the history bookkeeping here does not change beyond
-// counting each new slice's fixed byte estimate in the non-geometry budget.
+// counting each new slice's fixed byte estimate in the non-geometry budget. 1B.3 also adds
+// settleWorkshopRoutes, which a restore runs so every restored state's edge lines match its
+// routes, and moves the label helpers partNoun and nodeNoun here so the Workshop gesture marks
+// (interaction.cpp) read like the Builder's.
 //
 // Selection, cameras, collisions, results, revisions and nodeCounter_ never enter a snapshot.
 // No clock and no randomness: every bound is a count or a byte estimate fixed at capture.
@@ -76,9 +82,18 @@ struct DocSlice {
   std::size_t bytes{0};  ///< byte estimate, fixed at capture
 };
 
+/// Workshop slice (1B.3): the part transforms and tube routes, copied by value. No AppState
+/// revision covers them, so a slice is compared by value (sameWorkshopValue) on every commit.
+struct WorkshopSlice {
+  OrderedRecord<PartTransform> transforms;
+  OrderedRecord<TubeRoute> routes;
+  std::size_t bytes{0};  ///< byte estimate, fixed at capture
+};
+
 struct DocumentSnapshot {
   std::shared_ptr<const GraphSlice> graph;
   std::shared_ptr<const AmbientSlice> ambient;
+  std::shared_ptr<const WorkshopSlice> workshop;  ///< 1B.3
   std::shared_ptr<const PlateSlice> plate;
   std::shared_ptr<const DocSlice> doc;  ///< 1B.2: the byte backing of graph (and workshop)
 };
@@ -153,6 +168,41 @@ bool sameGraphShape(const GraphSlice& slice, const std::vector<PartNode>& nodes,
 bool sameAmbientValue(const AmbientSlice& slice, double T, double relHumidity);
 /// Non-geometry byte estimate of an authored plate slice.
 std::size_t estimatePlateBytes(const PlateLabState& authoring);
+
+/// Copy the workshop slice (1B.3) with its byte estimate (estimateWorkshopBytes).
+std::shared_ptr<const WorkshopSlice> captureWorkshopSlice(
+    const OrderedRecord<PartTransform>& transforms, const OrderedRecord<TubeRoute>& routes);
+/// Value compare of the slice against the live records: same ids in the same order (order is
+/// byte-relevant in a design file), same gauge ids and autoRouted flags, and every double
+/// bitwise equal (-0 and +0 differ, a NaN equals itself), as the document key sees them. Not
+/// PartTransform's or TubeRoute's operator==, which has the opposite answer on both. Builds no
+/// key and copies nothing.
+bool sameWorkshopValue(const WorkshopSlice& slice, const OrderedRecord<PartTransform>& transforms,
+                       const OrderedRecord<TubeRoute>& routes);
+/// Byte estimate of the two records: each struct, each id's length, each route's waypoints and
+/// gauge id.
+std::size_t estimateWorkshopBytes(const OrderedRecord<PartTransform>& transforms,
+                                  const OrderedRecord<TubeRoute>& routes);
+
+/// Settle the Workshop routes (1B.3): re-derive every routed edge's line from its stored route
+/// and write it through AppState::setEdgeLine. Unlike workshop_cli.cpp's settleWorkshop it runs
+/// WITHOUT syncToGraph (which is mount-only and would prune the routes of an edge a Builder
+/// delete removed) and it NEVER re-routes: syncRoutesToEngine is called with
+/// regenerateAutoRoutes=false ([F] ruling 35, a restore reproduces the routes its entry holds),
+/// so the stored waypoints of an auto-routed tube are used as they are and setRoute (bound,
+/// as the args require it) is never called. A local writeback bound to setEdgeLine,
+/// syncRoutesToEngine at nowMs 0 with setCollisions bound to app.workshop, then flushAll.
+/// Returns at once when app.workshop.routes is empty, so a design whose Workshop was never
+/// opened is untouched.
+/// Never marks. setEdgeLine is not quiet: a line it rewrites sets cycleStale and advances
+/// cycleInputRevision and plateInputRevision; on a settled state it writes nothing.
+void settleWorkshopRoutes(AppState& app);
+
+/// Label nouns shared by the Builder and Workshop marks: "Compressor" -> "compressor", "Cold
+/// plate" -> "cold plate"; acronyms keep their case ("TXV", "Cascade HX" -> "cascade HX").
+/// nodeNoun finds the node by id and falls back to "part".
+std::string partNoun(PartKind kind);
+std::string nodeNoun(const std::vector<PartNode>& nodes, const std::string& id);
 
 /// Copy the doc companion out of a backing document (1B.2), with its byte estimate.
 std::shared_ptr<const DocSlice> captureDocSlice(const nlohmann::ordered_json& document);

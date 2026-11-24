@@ -47,6 +47,7 @@
 #include "cryo/app/tubes/writeback.hpp"
 #include "cryo/app/workshop/camera.hpp"
 #include "cryo/app/workshop/gizmo_transform.hpp"
+#include "edit_history.hpp"  // nodeNoun: the Builder's part labels (E17 1B.3)
 
 namespace cryo::app::workshop {
 
@@ -179,6 +180,7 @@ void insertWaypointAt(const InteractionContext& ctx, const std::string& edgeId,
   for (const auto& w : route->waypoints) wps.emplace_back(w[0], w[1], w[2]);
   const Insertion ins = insertionIndexForHit(hitPoint.clone(), startTip, endTip, wps);
   // insertWaypoint (TubesLayer:446-457): splice, freeze, select the new waypoint, writeback.
+  ctx.app->markUserEdit("Insert waypoint");  // E17 1B.3: before the store write
   TubeRoute next = *route;
   next.waypoints.insert(next.waypoints.begin() + ins.index,
                         {ins.point.x, ins.point.y, ins.point.z});
@@ -197,6 +199,7 @@ void commitWaypoints(const InteractionContext& ctx, const std::string& edgeId,
   if (route == nullptr) return;
   // A manual edit freezes the route (autoRouted false) so a part move no longer regenerates
   // it, then pushes the new geometry to the engine.
+  ctx.app->markUserEdit("Move tube route");  // E17 1B.3: before the store write
   TubeRoute next = *route;
   next.waypoints = waypoints;
   next.autoRouted = false;
@@ -369,6 +372,8 @@ void handlePointer(InteractionState& s, const InteractionContext& ctx, const Poi
           const std::string& id = *ctx.app->selectedNodeId;
           if (const PartTransform* t = ctx.workshop->transforms.find(id); t != nullptr) {
             if (s.transientMatrix.elements != matrixFromTransform(*t).elements) {
+              // E17 1B.3: a real move only; a press with no movement writes nothing.
+              ctx.app->markUserEdit("Move " + nodeNoun(ctx.app->nodes, id));
               setTransform(*ctx.workshop, id,
                            transformFromMatrix(s.transientMatrix, s.dragBenchY,
                                                s.dragPrevRotationY));
@@ -469,6 +474,8 @@ void handleKey(InteractionState& s, const InteractionContext& ctx, const KeyEven
   const std::optional<WorkshopSelection> sel = ctx.workshop->selected;
   if (sel.has_value() && sel->kind == WorkshopSelection::Kind::Tube) {
     // TubesLayer:468-471 — deleting a tube = deleting its edge.
+    // E17 1B.3: the tube label must come first; deleteEdge would mark "Delete wire".
+    ctx.app->markUserEdit("Delete tube");
     tubes::deleteTubeEdge(*ctx.app, *ctx.workshop, sel->id, ctx.writeback);
     return;
   }
@@ -478,6 +485,7 @@ void handleKey(InteractionState& s, const InteractionContext& ctx, const KeyEven
     // TUBE, schedule writeback.
     const TubeRoute* route = ctx.workshop->routes.find(sel->id);
     if (route == nullptr) return;
+    ctx.app->markUserEdit("Delete waypoint");  // E17 1B.3: before the store write
     TubeRoute next = *route;
     next.waypoints.clear();
     for (std::size_t i = 0; i < route->waypoints.size(); i++) {

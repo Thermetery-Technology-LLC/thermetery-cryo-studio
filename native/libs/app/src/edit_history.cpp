@@ -4,9 +4,13 @@
 #include "edit_history.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <set>
 #include <utility>
+
+#include "cryo/app/tubes/routeSync.hpp"
+#include "cryo/app/tubes/writeback.hpp"
 
 namespace cryo::app {
 
@@ -88,6 +92,12 @@ bool sameJsonExact(const ojson& a, const ojson& b) {
   }
 }
 
+bool sameBits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+
+bool sameVec3Bits(const std::array<double, 3>& a, const std::array<double, 3>& b) {
+  return sameBits(a[0], b[0]) && sameBits(a[1], b[1]) && sameBits(a[2], b[2]);
+}
+
 }  // namespace
 
 std::shared_ptr<const GraphSlice> captureGraphSlice(const std::vector<PartNode>& nodes,
@@ -127,6 +137,98 @@ bool sameGraphShape(const GraphSlice& slice, const std::vector<PartNode>& nodes,
 bool sameAmbientValue(const AmbientSlice& slice, double T, double relHumidity) {
   return std::memcmp(&slice.T, &T, sizeof(double)) == 0 &&
          std::memcmp(&slice.relHumidity, &relHumidity, sizeof(double)) == 0;
+}
+
+std::size_t estimateWorkshopBytes(const OrderedRecord<PartTransform>& transforms,
+                                  const OrderedRecord<TubeRoute>& routes) {
+  std::size_t bytes = sizeof(WorkshopSlice);
+  for (const auto& e : transforms) bytes += sizeof(OrderedRecord<PartTransform>::Entry) + e.first.size();
+  for (const auto& e : routes) {
+    bytes += sizeof(OrderedRecord<TubeRoute>::Entry) + e.first.size() + e.second.gaugeId.size() +
+             e.second.waypoints.size() * sizeof(e.second.waypoints[0]);
+  }
+  return bytes;
+}
+
+std::shared_ptr<const WorkshopSlice> captureWorkshopSlice(
+    const OrderedRecord<PartTransform>& transforms, const OrderedRecord<TubeRoute>& routes) {
+  auto slice = std::make_shared<WorkshopSlice>();
+  slice->transforms = transforms;
+  slice->routes = routes;
+  slice->bytes = estimateWorkshopBytes(transforms, routes);
+  return slice;
+}
+
+bool sameWorkshopValue(const WorkshopSlice& slice, const OrderedRecord<PartTransform>& transforms,
+                       const OrderedRecord<TubeRoute>& routes) {
+  if (slice.transforms.size() != transforms.size() || slice.routes.size() != routes.size())
+    return false;
+  auto ta = slice.transforms.begin();
+  auto tb = transforms.begin();
+  for (; ta != slice.transforms.end(); ++ta, ++tb) {
+    if (ta->first != tb->first) return false;
+    if (!sameVec3Bits(ta->second.position, tb->second.position) ||
+        !sameBits(ta->second.rotationY, tb->second.rotationY)) {
+      return false;
+    }
+  }
+  auto ra = slice.routes.begin();
+  auto rb = routes.begin();
+  for (; ra != slice.routes.end(); ++ra, ++rb) {
+    if (ra->first != rb->first) return false;
+    const TubeRoute& a = ra->second;
+    const TubeRoute& b = rb->second;
+    if (a.gaugeId != b.gaugeId || a.autoRouted != b.autoRouted ||
+        a.waypoints.size() != b.waypoints.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < a.waypoints.size(); ++i) {
+      if (!sameVec3Bits(a.waypoints[i], b.waypoints[i])) return false;
+    }
+  }
+  return true;
+}
+
+void settleWorkshopRoutes(AppState& app) {
+  if (app.workshop.routes.empty()) return;
+  std::unique_ptr<tubes::RouteWriteback> wb = tubes::createRouteWriteback(
+      [&app](const std::string& id, const std::optional<LineSpec>& line) {
+        app.setEdgeLine(id, line);
+      });
+  tubes::RouteSyncArgs args;
+  args.edges = &app.edges;
+  args.routes = &app.workshop.routes;
+  args.nodes = &app.nodes;
+  args.transforms = &app.workshop.transforms;
+  args.setRoute = [&app](const std::string& id, const TubeRoute& r) {
+    cryo::app::setRoute(app.workshop, id, r);
+  };
+  args.writeback = wb.get();
+  args.nowMs = 0;
+  // [F] ruling 35: a restore reproduces the routes its entry holds. The settle derives lines
+  // from them and never re-routes, so a redone delete is not re-routed by its own settle.
+  args.regenerateAutoRoutes = false;
+  args.setCollisions = [&app](std::vector<TubeCollision> next) {
+    cryo::app::setCollisions(app.workshop, std::move(next));
+  };
+  tubes::syncRoutesToEngine(args);
+  wb->flushAll();
+}
+
+// "Compressor" -> "compressor", "Cold plate" -> "cold plate"; acronyms keep their case
+// ("TXV", "Cascade HX" -> "cascade HX").
+std::string partNoun(PartKind kind) {
+  std::string s = partLabel(kind);
+  if (s.size() >= 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'a' && s[1] <= 'z')
+    s[0] = static_cast<char>(s[0] - 'A' + 'a');
+  return s;
+}
+
+std::string nodeNoun(const std::vector<PartNode>& nodes, const std::string& id) {
+  for (const PartNode& n : nodes) {
+    if (n.id == id) return partNoun(kindOf(n.data));
+  }
+  return "part";
 }
 
 std::size_t estimatePlateBytes(const PlateLabState& p) {
@@ -225,6 +327,7 @@ std::size_t DocumentHistory::otherBytes() const {
   forEachState(*this, [&](const DocumentSnapshot& s) {
     if (s.graph && seen.insert(s.graph.get()).second) bytes += s.graph->bytes;
     if (s.ambient && seen.insert(s.ambient.get()).second) bytes += AmbientSlice::bytes;
+    if (s.workshop && seen.insert(s.workshop.get()).second) bytes += s.workshop->bytes;  // 1B.3
     if (s.plate && seen.insert(s.plate.get()).second) bytes += s.plate->bytes;
     if (s.doc && seen.insert(s.doc.get()).second) bytes += s.doc->bytes;  // 1B.2
   });
