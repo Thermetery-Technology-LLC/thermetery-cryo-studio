@@ -26,6 +26,8 @@
 #include "document_session.hpp"  // E17 1A.2: deferred document actions, save prompt, lifecycle hooks
 #include "gpu_window.hpp"
 #include "run_history_session.hpp"  // E18 2E.3: run history and its .cryoruns sidecar
+#include "run_fingerprint.hpp"      // E18 2E.4: the history rows' current-state hashes
+#include "ui/run_history_panel.hpp"  // E18 2E.4: drawRunHistory in Plate Lab and Results
 #include "field_texture.hpp"
 #include "png_write.hpp"  // E17 1C.6: File > Export PNG crop and encode
 #include "solver_thread.hpp"
@@ -182,6 +184,11 @@ struct ShellState {
   // the document through 1A's lifecycle hooks (registerRunHistoryHooks) and is adopted directly
   // after startup staging. A run never marks the design modified (D-E18-7).
   cryostudio::RunHistorySession runHistory;
+  // E18 2E.4: what the two history sections draw from. The cache keeps the current-state plate
+  // and cycle hashes by revision pair, so an open section hashes only after an edit.
+  cryostudio::RunFingerprintCache runFingerprints;
+  cryostudio::ui::RunHistoryPanelState plateHistoryPanel;
+  cryostudio::ui::RunHistoryPanelState cycleHistoryPanel;
   cryostudio::ui::ChromeState chrome;  // transient load-error banner
 
   // N6 Builder view --------------------------------------------------------------------------
@@ -909,6 +916,16 @@ ImGuiID drawViewDockspace(cryo::app::AppView view) {
 cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
   cryostudio::ui::PlateViewportDeps deps;
   deps.surfaceUnavailableReason = st.plateSurfaceError;
+  // E18 2E.4: the retained result's stale cause follows the history rows' fingerprint rule.
+  deps.retainedResultFacts = [&st](const std::shared_ptr<const cryo::PlateSimResult>& result) {
+    cryostudio::ui::RetainedResultFacts facts;
+    if (!result) return facts;
+    facts.resultFingerprint =
+        st.asyncController.publishedFingerprint(std::shared_ptr<const void>(result));
+    facts.currentFingerprint = st.runFingerprints.plate(st.app);
+    facts.engineStamp = cryostudio::engineStamp(*result);
+    return facts;
+  };
   if (st.plateSurfaceRenderer) {
     deps.renderSurface = [&st](std::shared_ptr<const cryostudio::SurfaceScene> scene,
         const cryostudio::OrbitCamera& camera, int width, int height) {
@@ -2783,6 +2800,12 @@ int runWindowSession(const Options& opts) {
         app.asyncController.cancelSweep(app.app);
     if (token.has_value()) (void)app.solver.requestPlateCancel(*token);
   });
+  // E18 2E.4: Plate Lab's results card and the Results view draw the history through this
+  // binding, for the window's life (their signatures do not carry the shell state).
+  cryostudio::ui::RunHistoryPanelContext runHistoryPanel{app.runHistory, app.runFingerprints,
+                                                         app.plateHistoryPanel,
+                                                         app.cycleHistoryPanel};
+  const cryostudio::ui::RunHistoryPanelBinding runHistoryPanelBinding(runHistoryPanel);
   // The interactive shell honors --plate-backend gpu (and the Plate Lab's session toggle):
   // the conduction Vulkan context now owns PER-CONTEXT dispatch (vk/context.hpp) — it loads
   // its entry points privately from the OS loader and never reads or writes the process-global

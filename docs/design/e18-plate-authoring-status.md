@@ -64,7 +64,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.2 | ε · Fingerprints | [O] | MERGED (PR #131) | 2026-11-24 (Linux, code `4c148fc`): const `AppState::plateRunInputs()` and `cycleRunInputs()` (new `PlateRunInputs`), with `beginRunPlate` and `beginRunCycle` built from them; `run_fingerprint` (current plate and cycle hashes over 1C's `submissionFingerprint`, a revision-pair cache, `engineUpdated`, `currentRunStatus`); `fingerprintInputsCurrent` in export_stamp; the sweep snapshot reads `plateRunInputs()` and its coolant-rule copy is gone. Test 3 passes in `app::app_state`, test 4 in the new `cryostudio::run_fingerprint` (89 checks; the three fixtures' current hashes equal the ledger's), the inputs_current cases in `cryostudio::export_stamp`; `cryostudio::sweep_runner` passes unedited; three negative controls fail the three tests. Native battery 261/261 on `4c148fc`; wincross PASSED. E18-F1 row added. The window export handlers (1C.5) do not exist yet, so nothing in the app calls the new rule. Review round 1 (`886d4cc`): test 3 compares every nested run-input member; the ok-only caller of `fingerprintInputsCurrent` is stated; battery 261/261 and wincross PASSED on `886d4cc`. See the evidence log. |
 | 2E.2b | ε · Exports read the fingerprint rule ([F] ruling 38) | [O] | MERGED (PR #133) | 2026-11-24 (Linux, code `376204f`): `exportStampFor` stamps cycle and plain plate exports by `fingerprintInputsCurrent` against `currentCycleFingerprint` / `currentPlateFingerprint` (undo back to the run's inputs reads true again; no ledger entry reads false); loop station keeps `plateLoopResultCurrent()`; E17 ruling 39 loop tooltip; `cryostudio::export_tables` pins it; native gate 263/263, wincross PASSED. |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | MERGED (PR #134) | 2026-11-24 (Linux, `707ef1b`, review fixes `958648b`): `effects.recordedRuns` built from the ledger entry (accepted plate by `finishRunPlate`'s bool; plate and cycle failures and cycle results by pointer change; settled sweep points; solve-for, coupled and loop runs excluded per spec 2E's Out of scope), new `run_history_session.{hpp,cpp}` registered on 1A's three hooks and adopted after startup staging, and [F] ruling 32's reading rules in `readRunHistoryFile` (0-byte file is no history; orphan version-1 baseline dropped). Test 6 recording cases pass in `cryostudio::window_async_controller`, test 7 passes in `cryostudio::run_history_session` apart from its autosave case (1A.4 not built; not executed); 13 negative controls fail them. Native battery 264/264 and wincross PASSED on `707ef1b` and again on `958648b`. See the evidence log. |
-| 2E.4 | ε · History UI (2E-a) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2E.4 | ε · History UI (2E-a) | [O] | IN REVIEW | 2026-11-24 (Linux, code `54e5eda`, `684e40a`): `drawRunHistory` (`ui/run_history_panel.{hpp,cpp}`, drawing only) in Plate Lab below the warning list in every results state and in the Results view; pure `ui/run_history_panel_model.{hpp,cpp}` (rows, status chip, stale cause through 2E.2's `currentRunStatus`, screen-unit metrics and signed deltas, same-kind baseline, sweep group rows, enabled actions, `applyRunHistoryAction`); 2E.1's screen-unit rule made public as `runMetricScreenUnit` (CSV unchanged). New `cryostudio::run_history_panel_model` (111 checks; 5 negative controls fail it). Every action is a sidecar write, not a document edit. Review round 1 (`9b4aaf0`): the Plate viewport prints the stale cause by the same fingerprint rule instead of revision numbers (`retainedResultNote`, `PlateViewportDeps::retainedResultFacts`). Native battery 267/267 and wincross PASSED on `382c658` (round 2 reworded the baseline note only). On-screen drawing not verified (test 10 is the owner's). See the evidence log. |
 | 2E.5 | ε · SweepRunner (2E-b) | [O] | MERGED (PR #122) | 2026-11-24 (Linux, `f4e721f`, review round 1 fixes `f66b9f4`): `sweep_runner.{hpp,cpp}` (plan, spacing with the last point exactly `to`, nine fields, applicability, plate and cycle patches over a snapshot, per-point state machine) and the sweep in `WindowAsyncController`: direct claim, `admitWithFingerprint`, ledger read and release, routing before any AppState call, cancel, refused admission and token-missing intercepts. Test 5 passes in `cryostudio::sweep_runner` (391 checks after review round 1, patches byte-equal to the manual edit); the sweep cases of test 6 pass in `cryostudio::window_async_controller`, the existing cases unedited; 12 negative controls fail them. Native battery 257/257 on `f4e721f` and on `f66b9f4`; wincross PASSED on both. A sweep point keeps its RunRecord, not its full result. The plate snapshot copies beginRunPlate's coolantFluid rule until `plateRunInputs()` exists; whichever of 2E.2 and 2E.5 lands second removes the copy. See the evidence log. |
 | 2E.6 | ε · Sweep window | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2E.7 | ε · Headless sweep and docs | [O] | MERGED (PR #129) | 2026-11-24 (Linux, `42c4701`): `--sweep FIELD,FROM,TO,N`, `--sweep-node`, `--dump-sweep-csv` (`sweep_cli.{hpp,cpp}`, strict parsing in `cli_options`, `HeadlessCommand::Sweep` before PlateE2e and Cycle) drive the window's `WindowAsyncController` sweep against a live `SolverThread` and write one SI `run_records` CSV through `runRecordsCsv`. Tests 8 and 9 pass in `cryostudio::sweep_plate_e0` and `cryostudio::sweep_cycle_demo1` (`sweep_e2e.cmake`): CSV byte-identical across two runs and 1 / 4 threads, every row equal at `%.17g` and by input hash to a plain run of the hand-edited design, failure, refusal and option arms, no sidecar; 6 negative controls fail them. Native battery 262/262 and wincross PASSED on `42c4701`. See the evidence log. |
@@ -7001,3 +7001,181 @@ Not verified:
 - The Evaporator Apply from a real GUI press (the shell path through `takeEvaporatorApplyRequest`
   is compiled, not driven); the walkthrough values of test 12 step 6.
 - The `_WIN32` branches at run time (wincross compiles them).
+
+### 2E.4 — 2026-11-24
+
+Branch `agent/e18/2e.4-history-ui` on this Linux aarch64 machine, from `agent/e17-e18-integration`
+at `5b183a5` (2E.1, 2E.2, 2E.2b, 2E.3 merged). Code commit `54e5eda`, then `684e40a`, which
+restores `native/imgui.ini` (the first commit carried a copy rewritten by a local window run).
+Review round 1 fixes: code commit `9b4aaf0`; round 2 wording fix: code commit `382c658` (see
+"Review round 1" and "Review round 2"). This entry's update is the last, docs-only commit. No pull request: the orchestrator opens it after review.
+
+**Files.** Spec 2E's rows for build step 4: `native/apps/cryostudio/ui/run_history_panel.{hpp,cpp}`
+(add), `ui/platelab/results_panel.cpp` and `ui/results_view.cpp` (embed), `window_app.cpp`
+(wiring). Added as the task asked: `ui/run_history_panel_model.{hpp,cpp}` and
+`tests/run_history_panel_model_test.cpp` (new ctest `cryostudio::run_history_panel_model`, labels
+`cpu;app`), with their `CMakeLists.txt` lines. `ui/platelab/plate_viewport.cpp` (spec 2E's row:
+the stale cause instead of revision numbers) and one member in `ui/platelab/plate_viewport.hpp`
+(`PlateViewportDeps::retainedResultFacts`; not [F]-owned, not in E18-F1). Outside the step's rows:
+`libs/app` `run_record.{hpp,cpp}` (2E.1's files, see "Differences"). No [F]-owned header changed
+(`results_view.hpp` and `plate_panels.hpp` keep their signatures), so no E18-F1 row. No engine
+byte moved; no golden changed.
+
+**What is built.**
+
+- `drawRunHistory(app, kind, context)` draws a collapsing "Run history (N)" section (open by
+  default): the session's status line, the baseline note, then a table with #, status chip (stale
+  cause as tooltip), label (◆ marks the baseline; inline rename), time, headline metrics (plate:
+  T max, R jc, ΔP when present; cycle: net capacity, COP; every metric and its delta in the
+  tooltip), Δ baseline and actions. A sweep is one group row (field, range, point count, failed
+  and current counts) with +/- to list its points. Delete asks Yes/No in the row. A click becomes
+  a `RunHistoryAction` applied after the table.
+- Embedding: `drawPlateResultsPanel` now draws its old body (`drawPlateResultsBody`, unchanged
+  apart from its early returns no longer closing the card) and then `drawRunHistory(state,
+  Plate)` inside the card, so the rows show with no result, a failed result or a ready one (spec
+  test 10 step 5: rows return while the results panel is empty). `drawResultsView` draws its
+  three states as before, then `drawRunHistory(app, Cycle)`.
+- Wiring: the two panels' signatures carry no shell state (`results_view.hpp` is [F]-owned), so
+  `ShellState` gains `runFingerprints` (`RunFingerprintCache`) and two `RunHistoryPanelState`s,
+  and `runWindowSession` builds one `RunHistoryPanelContext` and a `RunHistoryPanelBinding` for
+  the window's life; `drawRunHistory(app, kind)` draws the bound context and nothing when none is
+  bound (no headless path binds one).
+- Model (`run_history_panel_model`): statuses are the caller's function; the panel passes 2E.2's
+  `currentRunStatus(record, app, cache)`, so a row is current exactly when its admission
+  fingerprint equals the current-state fingerprint ([F] ruling 38, `fingerprintInputsCurrent`'s
+  rule) and "stale: engine updated" is 2E.2's `engineUpdated`; the chip text is 2E.1's
+  `runStatusText`. Deltas are 2E.1's `runMetricDelta` against a baseline of the same kind only
+  (another kind's baseline gives no delta and a note saying so). Units: the SI metric goes
+  through 2E.1's `runMetricScreenUnit` and `cryo/app/units.hpp`'s formatters; a temperature delta
+  is K, a pressure drop kPa, a pressure bar, a mass flow g/s. RunRecord and the session stay SI.
+  Actions enabled: Pin for an ok record that is not the baseline, Unpin for the baseline, Rename
+  and Delete for any record, Delete (all points) for a sweep group.
+- The status cache is computed only while a section is open and only on a revision change. The
+  current cycle hash reads the graph as it is: Workshop route writes still in their debounce are
+  not flushed for it (flushing every frame would defeat the debounce), so for that short window a
+  cycle row reads against the previous graph. Recorded, as the 2E.2 review allowed ("or accept the
+  gap").
+
+**Persistence and undo of each action** (spec 2E "Data model": RunHistory is derived state, joins
+no undo snapshot, never calls `markUserEdit`; "Storage": writes after each pin, rename or delete;
+D-E18-7: a run does not mark the design modified). None is a document edit:
+
+- Set the baseline (Pin) and clear it (Unpin): `RunHistorySession::pin` / `unpin`, written to
+  `<design>.cryoruns` at once when the design has a path (in memory for an Untitled design, merged
+  into the sidecar on its first save). The design bytes, its modified mark and its undo stack do
+  not change; Edit > Undo does not reach it.
+- Rename: the same (`rename`, label trimmed).
+- Delete a record, or every point of a sweep group: `remove` per id, written at once and passed as
+  an edit to the adopted sidecar so a merge does not bring it back. Not undoable; the row asks
+  Yes/No first and its tooltip says Undo does not bring it back.
+- The Plate viewport (`plate_viewport.cpp`, spec 2E "Recording and UI"): the note under the
+  Thermal results / CAD authoring switch was "Retained thermal result from revision N; current
+  design revision M"; it is now `retainedResultNote` (model): nothing when current, "Retained
+  thermal result: stale: inputs changed. Run again to update.", the same with "stale: engine
+  updated", or "Retained thermal result; input fingerprint unavailable." when the ledger holds no
+  fingerprint for the result. The rule is the history rows': the displayed result's
+  `WindowAsyncController::publishedFingerprint` against `RunFingerprintCache::plate` through
+  `fingerprintInputsCurrent`, and `engineUpdated(engineStamp(result))` first. So an undo back to
+  the solved inputs clears the note, as it makes the history row and the export stamp current. The
+  "Compare completed runs" columns printed "input revision N" for each kept field; they now print
+  `retainedResultStatusText` of that field (for example "Uniform; current"), and the method only
+  for a loop station or a transient frame, which have no current-state hash. The shell supplies the
+  facts through `PlateViewportDeps::retainedResultFacts`; the transient window leaves it unset and
+  prints neither. Neither is a document edit; `publishedResultRevision` is still kept in the
+  viewport state (plate_viewport_model) but no longer printed.
+- Clear the history: spec 2E has no such user action (its row actions are Pin, Rename and Delete);
+  history is cleared only by New, demo or an Untitled Recover through `adopt(nullopt)` (2E.3), which
+  writes nothing. Not built here: a one-write clear needs a `RunHistorySession::clear`, 2E.3's file.
+
+**[F] ruling 32, checked against 2E.3.** (1) The move-or-delete text existed as
+`RunHistorySession::statusLine()` (`runHistoryBlockedText`); this step draws it at the top of both
+sections, in amber. (2) 0-byte file is no history: built by 2E.3 in `readRunHistoryFile`; checked
+again here (no status line, not blocked). (3) Orphan version-1 baseline dropped: built by 2E.3;
+nothing left. The test checks the status line for a version-2 file and a truncated file.
+
+**Commands and output relied on.**
+
+```
+cmake --preset dev-linux-gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+ninja -C native/build/dev-linux-gcc -j 8                      (no warning)
+ctest --test-dir native/build/dev-linux-gcc -R 'run_history_panel_model|run_record|run_history_session|export_tables'
+  cryostudio::run_history_panel_model: run_history_panel_model: 111 checks passed   (88 before round 1)
+  app::run_record, cryostudio::run_history_session, cryostudio::export_tables: Passed (unedited)
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane6 native     (on 382c658)
+  native build OK
+  100% tests passed, 0 tests failed out of 267
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-124800.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane6        (on 382c658)
+  wincross compile check PASSED
+```
+
+`cryostudio::run_history_panel_model` checks: chip text and tone for the three statuses; stale
+cause text; metric text in screen units (°C, K, kPa, bar, g/s, K/W, bare COP, NaN as a dash);
+delta sign and text (temperature delta in K, kPa, bar, zero unsigned); time and sweep-value text;
+plate rows filtered by kind, numbered, placeholder labels, failed row (error, no metrics, no Pin);
+same-kind baseline (ΔTmax equals B − A, positive; R jc negative; no ΔP when the baseline lacks dP;
+Unpin on the baseline row); a plate baseline gives a cycle row no delta; the empty text; sweep
+collapse and expansion; on `plate-e0-sample-200w` through `currentRunStatus` and a
+`RunFingerprintCache`: current, an unknown engine string reads "stale: engine updated", a load edit
+reads "stale: inputs changed", undo reads current again, engine updated survives undo; the actions
+against a sidecar in a temporary directory (pin, unpin, rename, delete, group delete reach the
+file; the design file's bytes are unchanged); the ruling-32 status lines. Added in round 1: the
+viewport note on the same fixture (no note when current; "stale: inputs changed" after the load
+edit, with no "revision" in the text; no note again after undo, and the same status as
+`currentRunStatus` of a row with that fingerprint; "stale: engine updated" for an unknown engine,
+also without a fingerprint; "input fingerprint unavailable" for none or an empty one; "stale:
+inputs changed" when there is no current fingerprint); the comparison status text; the baseline
+note naming the pinned run as its row ("Run 1", the label "250 W", "300 W of sweep 2" for a sweep
+point, never the id); the rename pre-fill cut on a UTF-8 boundary.
+
+**Negative controls** (each built, the test failed, the file restored): a temperature delta
+formatted as °C (3 checks fail); the status function ignored (3); group delete removing one point
+(1); a failed run pinnable (2); a baseline of another kind used for deltas (1).
+
+**Window smoke** (DISPLAY :1): `cryostudio --plate-demo <copy of plate-e0-sample-200w> --frames
+300` prints `plate-demo: Run fired`, `rendered 300 frames`, `shutdown clean`, exit 0; `--open
+<copy> --frames 60` with a hand-written 3-record sidecar beside it exits 0 and leaves the sidecar's
+SHA-256 unchanged (`becaa3f3…`). A screenshot showed Plate Lab's Results card, but the history
+section was below the visible part of the small window.
+
+**Differences from the spec and the task text.**
+
+1. `run_record.{hpp,cpp}` (2E.1's files): the screen-unit rule of `runRecordsCsv` was private;
+   it is now the public `runMetricScreenUnit(key, siUnit)` and the CSV calls it, so the panel uses
+   the rule rather than copying it. CSV bytes unchanged (`app::run_record`, `export_tables` pass
+   unedited).
+2. The embedding panels reach the history through `RunHistoryPanelBinding` rather than a new
+   parameter, so `results_view.hpp` ([F]) and `plate_panels.hpp` keep their signatures.
+3. No Clear-history action (above).
+4. `plate_viewport.cpp:772` "prints the stale cause instead of revision numbers" (spec "Recording
+   and UI"): built in round 1 (above). Round 0 skipped it on a wrong premise (the line was still
+   there). Reaching the shell's ledger and cache needed one new member in `plate_viewport.hpp`
+   (`PlateViewportDeps::retainedResultFacts`), a file not in spec 2E's table; it is not [F]-owned.
+   The comparison columns' "input revision N" is replaced too, by the kept field's status.
+5. Ruling 38's carried items (a) to (g) for 2E.7's CLI name 2E.6 or "2E.4 if it comes first; the
+   task will name the items". This task names none and 2E.6 is in progress, so none is done here.
+6. The 2E.3 review note asking for `readRunHistoryFile` cases in `run_record_test.cpp`: not done
+   (2E.1's test file); this step's test re-checks the 0-byte and blocked cases through the session.
+
+**Review round 1** (`9b4aaf0`). Blocking: the viewport stale cause (above). Should-fix: deviation
+4 rewritten. Accepted by the reviewer pending the orchestrator: deviation 1 (`runMetricScreenUnit`).
+Notes done: the always-true baseline-note check is now exact; the baseline note names the pinned
+run by its row's label; the rename buffer is 512 bytes and its pre-fill (`runLabelEditPrefill`) is
+cut on a UTF-8 boundary. Note carried, not done (2E.3's file): `RemoveGroup` persists once per
+point; the next step that edits `run_history_session` adds `removeMany(ids)` with one persist.
+
+**Review round 2** (`382c658`). Verdict approve. Both should-fix items are scope acceptances for the
+orchestrator, no code change: `plate_viewport.hpp` gains `PlateViewportDeps::retainedResultFacts`
+(and includes `ui/run_history_panel_model.hpp`), and `runMetricScreenUnit` is public in 2E.1's
+`run_record.{hpp,cpp}`. Note done: the baseline note reads "Δ is against the pinned run: <label>."
+(no doubled "run"); the two exact checks in `run_history_panel_model_test.cpp` follow. Note not
+done (optional): moving `RetainedResultFacts` into its own header so the viewport does not depend
+on the whole panel model. Gates re-run on `382c658`: native 267/267, wincross passed.
+
+**Not verified here.** The viewport note and comparison status on screen, and the shell lambda that
+feeds them from the live ledger (the model is tested with fingerprints from the fixture, not from a
+run in the window). Everything on screen: the section's layout, chips, the inline rename, the
+delete confirmation, group expansion and the status line were not seen or clicked (no GUI
+interaction here); the engineer walkthrough (spec test 10) is the owner's. The Windows side
+(cross-compiled only). The frame cost of a section open over a large embedded mesh (the hash is
+cached by revision pair).

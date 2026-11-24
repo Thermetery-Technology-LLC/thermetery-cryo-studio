@@ -23,6 +23,7 @@
 #include "cryo/cycle/resultAnalysis.hpp"
 #include "cryo/types.hpp"
 #include "ph_diagram.hpp"
+#include "run_history_panel.hpp"
 #include "ui_scale.hpp"
 
 namespace cryostudio::ui {
@@ -593,13 +594,14 @@ void drawFullResults(cryo::app::AppState& app, const cryo::SystemResult& result)
 void drawResultsView(cryo::app::AppState& app) {
   if (!app.cycleResult) {
     drawEmptyState(app);
-    return;
-  }
-  if (!app.cycleResult->ok) {
+  } else if (!app.cycleResult->ok) {
     drawErrorState(app, *app.cycleResult);
-    return;
+  } else {
+    drawFullResults(app, *app.cycleResult);
   }
-  drawFullResults(app, *app.cycleResult);
+  // E18 2E.4: the cycle run history below the results, in every state. It changes only the
+  // run history sidecar, never AppState.
+  drawRunHistory(app, cryo::app::RunKind::Cycle);
 }
 
 }  // namespace cryostudio::ui

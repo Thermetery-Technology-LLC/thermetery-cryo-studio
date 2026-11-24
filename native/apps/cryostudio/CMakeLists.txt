@@ -66,6 +66,8 @@ add_executable(cryostudio
   ui/export_menu_model.cpp
   ui/status_bar.cpp
   ui/results_view.cpp
+  ui/run_history_panel.cpp
+  ui/run_history_panel_model.cpp
   ui/ph_diagram.cpp
   ui/builder/part_icons.cpp
   ui/builder/builder_view_model.cpp
@@ -770,6 +772,33 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_run_history_session_test)
   add_test(NAME "cryostudio::run_history_session" COMMAND cryostudio_run_history_session_test)
   set_tests_properties("cryostudio::run_history_session" PROPERTIES LABELS "cpu;app")
+
+  # E18 2E.4: the run-history panel model (rows, chips, deltas and units, stale cause, actions).
+  # Statuses come from run_fingerprint over real fixtures, so it links what that test links.
+  add_executable(cryostudio_run_history_panel_model_test
+    tests/run_history_panel_model_test.cpp
+    ui/run_history_panel_model.cpp
+    run_history_session.cpp
+    document_session.cpp
+    run_fingerprint.cpp
+    window_async_controller.cpp
+    sweep_runner.cpp
+    export_stamp.cpp
+    build_info.cpp
+    submission_fingerprint.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_run_history_panel_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_run_history_panel_model_test PRIVATE cryo_app cryo_plate
+                        cryo_test_support nlohmann_json)
+  cryo_target_warnings(cryostudio_run_history_panel_model_test)
+  cryo_fp_strict(cryostudio_run_history_panel_model_test)
+  add_test(NAME "cryostudio::run_history_panel_model"
+           COMMAND cryostudio_run_history_panel_model_test)
+  set_tests_properties("cryostudio::run_history_panel_model" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   add_executable(cryostudio_window_staging_test
     tests/window_staging_test.cpp
