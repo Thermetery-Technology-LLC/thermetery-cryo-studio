@@ -45,21 +45,22 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.3b | β · Adaptive two-cell rule counts cell widths along the probe ([F] ruling 21, amended) | [O] | MERGED (PR #102) | 2026-11-23 (Linux, `a03cc9c`): Adaptive unresolved when `S + \epsilon / h_{min} < 2`, `S = \sum_i \ell_i / h_i`; test 4(c) restored (one UNRESOLVED, `S = 1.6`); Uniform/Adaptive parity for 1.1-cell straddles and one- and two-cell aligned walls moved by whole leaves and off a non-zero origin; e16 pins the four pool presets silent (`S = 1.999999`, `t = 5.999997` mm) and 14900k warning once (`S = 1`); e16 output identical to the PR #102 head apart from thin warnings and time; native gate 249 of 249; wincross PASSED. Review fixes `266dd34`: the mixed-probe test again guards the second-pass LOST path (mutation-checked), the 14900k pin checks its text, aligned-wall Uniform parity at both origins; native gate 249 of 249, wincross PASSED. The 2026-11-21 leaf-count evidence is superseded. See the evidence log. |
 | 2C.4 | β · Headless fixture and e2e | [O] | MERGED (PR #108) | 2026-11-24 (Linux, `c5c9d4e`): `cryostudio::plate_e2e_thin` passes (both runs exit 0; one THIN_FEATURE_LOST at Warning naming the 0.4 mm wall at (10, 13.33, 5) mm, 1 mm voxels and 0.2 mm; no other thin code; 20 x 20 x 9 grid; the two dumps byte-identical); the STL is one watertight 36-triangle shell (every directed edge paired, `V - E + F = 2`, signed volume 1248 mm³); negative controls (0.2 mm voxel, design without the saved `-z` load face) fail it; native battery 250/250; wincross PASSED. See the evidence log. |
 | 2C.5 | β · Battery, timing, docs | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2C.5b | β · Thin-measurement cache and carried engine notes ([F] ruling 28) | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
 | 2D.1 | γ · Duct module | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.2 | γ · Momentum rewrite | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.3 | γ · h field and transition | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2D.4 | γ · Result plumbing | [O] | NOT STARTED | — |
+| 2D.4 | γ · Result plumbing | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2D.5 | γ · Self-golden | [O] | NOT STARTED | — |
 | 2D.6 | γ · Re-pins and qualification | [O] | NOT STARTED | — |
 | 2D.7 | γ · UI, release notes, docs, review | [O] | NOT STARTED | — |
 | 2A.1 | δ · Generator core | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
-| 2A.2 | δ · File block and lowering | [O] | NOT STARTED | — |
-| 2A.3 | δ · Create, apply and carry | [O] | NOT STARTED | — |
+| 2A.2 | δ · File block and lowering | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2A.3 | δ · Create, apply and carry | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2A.4 | δ · Native UI | [O] | NOT STARTED | — |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
-| 2E.1 | ε · RunRecord module | [O] | NOT STARTED | — |
+| 2E.1 | ε · RunRecord module | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
 | 2E.2 | ε · Fingerprints | [O] | NOT STARTED | — |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | NOT STARTED | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
