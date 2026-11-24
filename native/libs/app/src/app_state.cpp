@@ -2219,10 +2219,28 @@ RestoreReport AppState::restoreFromHistory(bool redo) {
     ++h.stats.jsonComparisons;
     plateChanged = !samePlateAuthoring(from.plate->authoring, to.plate->authoring);
   }
+  // The physics identity before anything is written (1B.4): graphKey without positions, plus
+  // ambient. Compared once with the same key after the settle, below.
+  ++h.stats.keyBuilds;
+  const PhysicsKey physicsBefore = physicsKey(nodes, edges, ambient.T, ambient.relHumidity);
 
-  // Slice order in 1B.3: graph, ambient, workshop, doc companion, settle, staleness, then plate
-  // (1B.4 moves the plate first).
-  if (graphChanged) {
+  // Restore order (spec 1B, "Restore, staleness and solves"): plate first, then graph, ambient,
+  // workshop and the doc companion, then the settle, then staleness once.
+  //
+  // Plate first, with today's Plate Lab sequence: authored fields, re-derived import, no revived
+  // result, and applyLoadSources. Its cold plate mirror writes the live graph (Q, a stale flag,
+  // revision bumps), so it runs before the graph restore, whose slice then wins: the restored
+  // graph is the target's exactly, whatever Q the mirror derived from the restored loads.
+  if (plateChanged) {
+    copyPlateAuthoring(plate, to.plate->authoring);
+    if (!plate.rawImport) plate.bodies.clear();
+    rederivePlateImport(plate);
+    plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
+    applyLoadSources(*this, plate.load.sources);
+  }
+  // The graph: when its slice differs, and after any plate restore (the mirror may have written
+  // the live cold plate even when the two graph slices are equal).
+  if (graphChanged || plateChanged) {
     nodes = to.graph->nodes;
     edges = to.graph->edges;
     advanceNodeCounter();  // only ever raises: ids stay monotonic across undo and redo
@@ -2266,27 +2284,24 @@ RestoreReport AppState::restoreFromHistory(bool redo) {
   // closed, so nothing it writes can join a step; its writes land in the present state through
   // the refresh below. A line it rewrites advances both input revisions (setEdgeLine).
   settleWorkshopRoutes(*this);
-  // Staleness, once, as a direct edit of the same slice does today. 1B.1 is conservative: any
-  // graph change by value, positions included, counts as physics (1B.4 replaces this with the
-  // physics key against the layout key, so a layout-only undo leaves results alone).
-  if (graphChanged) {
-    cycleStale = true;  // deleteNode / onConnect / updateNodeData
+  // Staleness, once (1B.4). physicsChanged compares the physics key before the restore with the
+  // key after the settle, so a line the settle derived or a Q the plate mirror wrote counts, and
+  // a restore that moved only positions (Builder layout, Workshop transforms and waypoints whose
+  // lines are unchanged) does not. On a physics or plate change the revisions advance
+  // explicitly, so a solve captured before the restore cannot publish, and the cycle result is
+  // kept but marked stale (setAmbient's rule: stale only when a result exists). A layout-only
+  // restore bumps nothing: a running solve still publishes. Results are never revived: the plate
+  // restore above reset the plate result, and a kept cycle result is never made current here.
+  ++h.stats.keyBuilds;
+  const bool physicsChanged =
+      !(physicsKey(nodes, edges, ambient.T, ambient.relHumidity) == physicsBefore);
+  if (plateChanged || physicsChanged) {
+    markPlateInputChanged();
     invalidateGraphInputs();
-  } else if (ambientChanged) {
-    cycleStale = (cycleResult != nullptr);  // setAmbient
-    ++cycleInputRevision;
-  }
-  if (plateChanged) {
-    // Today's Plate Lab restore: authored fields, re-derived import, no revived result, and
-    // applyLoadSources for the linked cold plate's Q and the plate revision bump.
-    copyPlateAuthoring(plate, to.plate->authoring);
-    if (!plate.rawImport) plate.bodies.clear();
-    rederivePlateImport(plate);
-    plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
-    applyLoadSources(*this, plate.load.sources);
+    cycleStale = (cycleResult != nullptr);
   }
   report.plateChanged = plateChanged;
-  report.physicsChanged = graphChanged || ambientChanged;
+  report.physicsChanged = physicsChanged;
 
   sink.push_back(std::move(leaving));
   h.serial = target.serial;
@@ -2294,11 +2309,11 @@ RestoreReport AppState::restoreFromHistory(bool redo) {
   h.currentCycleRevision = cycleInputRevision;
   h.currentPlateRevision = plateInputRevision;
   h.currentDocGeneration = docGeneration_;  // doc_ now holds the target's companion
-  // The present state follows what the settle and the plate restore wrote (a line the settle
-  // rewrote, applyLoadSources' cold plate Q; the settle never re-routes). By value, not by
-  // revision: the settle advanced cycleInputRevision and the code above just adopted it, so a
+  // The present state follows what the settle wrote (a line it rewrote; it never re-routes).
+  // The plate mirror's writes need no refresh: the graph restore ran after them. By value, not
+  // by revision: the settle advanced cycleInputRevision and the code above just adopted it, so a
   // revision check would call the slices current. Serial, label and view stay the target's.
-  if (plateChanged || !workshop.routes.empty()) {
+  if (!workshop.routes.empty()) {
     std::string key = buildGraphKey(h, nodes, edges);
     if (key != h.current->snapshot.graph->key)
       h.current->snapshot.graph = captureGraph(h, nodes, edges, std::move(key));
