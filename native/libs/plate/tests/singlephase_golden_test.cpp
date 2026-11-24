@@ -20,8 +20,11 @@
 //     E7_SP_ENGINE_VERSION (types.hpp), then running --gen.
 // Per-environment pin (E18 [F] rulings 8 and 30): the golden was first minted on Linux aarch64
 // (GCC 13.3, glibc). std::cbrt and std::pow, which the duct correlations use, are not correctly
-// rounded by every C library, so the bytes are a per-environment promise until the Windows
-// (w64devkit) build reproduces them; a mismatch there is re-minted there, never loosened here.
+// rounded by every C library, and neither are the exp/log/pow inside CoolProp Water that seed the
+// LiquidPropTable built below (the D-E9beta-libm precedent in transient_cli.cpp: CoolProp-seeded
+// goldens differ by ULPs between machines). So the bytes are a per-environment promise until the
+// Windows (w64devkit) build reproduces them; a mismatch there is an owner decision (per-platform
+// golden or a tolerance tier), never a silent re-mint and never loosened here.
 //
 // WEB TIE-BACK (what 2D keeps of the old parity gate): the mixed exit temperature within the
 // case's dTmaxK and per-channel mdot within mdotRelTol of the web oracle (energy closure and the
@@ -176,7 +179,8 @@ void checkNoUncoveredMembers(const std::string& caseId, const cryo::PlateSimResu
   ct::check(!r.adaptive, caseId + ": no adaptive field (Uniform case)");
   ct::check(!r.flooded.has_value() && !r.contactSources.has_value() && !r.sourceBodies.has_value() &&
                 !r.loadPlacements.has_value() && !r.bath.has_value() && !r.tecStages.has_value() &&
-                !r.solveForResult.has_value() && !r.forwardLoop.has_value(),
+                !r.solveForResult.has_value() && !r.forwardLoop.has_value() &&
+                !r.solveForFloodedChf.has_value(),
             caseId + ": no result member outside the self-golden's canonical form");
 }
 
