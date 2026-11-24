@@ -48,7 +48,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2C.6 | β · Hand-off check with 2D | [O] | NOT STARTED | — |
 | 2D.1 | γ · Duct module | [O] | IN REVIEW | 2026-11-24 (Linux, `ad16eb4`): `singlePhase/duct.{hpp,cpp}` with no caller; every spec 2D check value recomputed by hand and reproduced; `plate::duct` passes tests 1 and 2 (Shah-London table within 0.5 %, circle apparent friction within 3 % of Shah 1978, Leveque 1.302 and 1.490, rectangular thermal entry within 10 % of an independent H1 Graetz solve, transition continuous and nondecreasing, circle, square and parallel-plate limits, straight fixture `\alpha = 0.8`, serpentine and branched shapes); 9 mutations each fail it; native battery 256/256 with no golden or pin touched; wincross PASSED. `singlePhaseDuctNu` takes `Dh` as well (spec deviation). Review fixes `9eab9ee` (2026-11-24): `+\infty` at `x_b \leq 0` on every Re branch, ASCII tooltip minus, true fixed-`x^*` transition dip recorded for [F] (ruling 9); native 256/256 and wincross PASSED on `9eab9ee`. See the evidence log. |
 | 2D.2 | γ · Momentum rewrite | [O] | IN REVIEW | 2026-11-24 (Linux, `a4ce1ab`): the single-phase march charges apparent friction from the duct shape, plenum port losses (`K_{in} = 0.5`, `K_{out} = 1.0` at `G_c = \dot{m}/A_c`) and mid-flux acceleration, with `dpFriction`, `dpPorts`, `dpAccel` and a trailing `const DuctShape* duct` (null is `ductShapeFromBins(bins, 0)`, which both orchestrators use until 2D.4); a hand-computed march and the test 3 identities pass in `plate::singlephase_unit` (7 mutations each fail it); native battery 253/256, the 3 failures exactly the single-phase pins 2D.5 and 2D.6 re-record (ruling 26: `plate::singlephase_golden_test` dP 29.1 to 62.6 Pa, `cryostudio::solver_thread` totalDP 29.11 to 62.57 Pa, the curve suction -58351.5 to -69428.3 Pa); wincross PASSED. See the evidence log. |
-| 2D.3 | γ · h field and transition | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2D.3 | γ · h field and transition | [O] | IN REVIEW | 2026-11-24 (Linux, `13c3d9d`): `liquidH` calls `singlePhaseDuctNu` over each bin's edges `[j\,\Delta s, (j+1)\,\Delta s]`, and `SinglePhaseFieldPack` gains a trailing `const DuctShape* duct` (null is `ductShapeFromBins(bins, 0)`, as in the march); a hand-computed h profile (Re 1000, 3000, 6000), the fully developed limit, entrance decay, continuity at 2300 and 4000 and bin-count cases pass in `plate::singlephase_unit` (6 mutations each fail it); native battery 249/256, the 7 failures all native single-phase numbers moved by h (ruling 26): the 3 of 2D.2 (now also Tmax, Rjc and hMean), `cryostudio::plate_e2e_coolant_ceiling`, and 3 outside the spec's re-pin rows, for [F]: `plate::source_body`, `props::custom_table` and `cryostudio::plate_e2e_loop_secondary_setpoint`; the curve test's clamp arm now leads with the floor-boundary `PUMP_CURVE_NO_INTERSECTION`; wincross PASSED. See the evidence log. |
 | 2D.4 | γ · Result plumbing | [O] | NOT STARTED | — |
 | 2D.5 | γ · Self-golden | [O] | NOT STARTED | — |
 | 2D.6 | γ · Re-pins and qualification | [O] | NOT STARTED | — |
@@ -2028,3 +2028,227 @@ Adaptive test failed.
 
 Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
 changed). Not verified here: the test on the owner's Windows build.
+
+### 2D.3 — 2026-11-24
+
+Branch `agent/e18/2d.3-h-field` on this Linux aarch64 machine, based on
+`agent/e18/2d.2-momentum-rewrite` at `f15721a` (E18 ruling 26: 2D.2 to 2D.6 are one chain on this
+lane and merge together). No pull request: the orchestrator opens it after review. Code commit
+`13c3d9d`; the last commit on the branch is this docs-only evidence commit.
+
+**What `liquidH` does with no shape passed (the split for steps 3 and 4).** Spec 2D, "Duct shape":
+"`SinglePhaseMarchInput` and `SinglePhaseFieldPack` gain a trailing `const DuctShape* duct`; null
+means `ductShapeFromBins(bins, 0)`." So the spec determines it, and the h field reads the same shape
+as the march. In this step neither orchestrator passes a shape (couple.cpp and adaptive_channels.cpp
+are step 4's rows and are untouched):
+
+- Adaptive: `ductShapeFromBins(bins, 0)` is already the spec's final shape, so step 4's pointer moves
+  no Adaptive h.
+- Uniform: `A_c = V / L` until step 4 passes `ductShapeFromBins(bins, dx)`, `A_c = V / (L + dx)`.
+  That lowers `\gamma` by `\frac{L}{L + dx}` and so moves `\alpha`, `Nu_{H1}` and the Lévêque
+  coefficient `(fRe_D / 64)^{1/3}`. On the waterblock channels (`L = 54` mm, `dx = 1` mm,
+  `\alpha = 0.642`): `\gamma` 1.0499 to 1.0308, `\alpha` 0.642 to 0.705, `Nu_{H1}` `-2.1\,\%`, the
+  Lévêque coefficient `-0.48\,\%`. Per-bin A, `D_h`, G and Re are not affected.
+
+**Change-table rows that belong to this step** (written before any edit):
+`native/libs/plate/include/cryo/plate/channels/singlePhase/hField.hpp` (pack gains the duct pointer;
+D-E7-8 header note superseded) and `native/libs/plate/src/channels/singlePhase/hField.cpp`
+(`liquidH` calls `singlePhaseDuctNu` with the bin edges). The task adds the h-field unit cases; they
+go in `native/libs/plate/tests/singlephase_unit_test.cpp` (`plate::singlephase_unit`, a row of this
+spec), as new functions only: no existing check is edited. No pinned test, golden, fixture or
+expected file is edited and no engine version moves (step 4 bumps it). hField.hpp carries no [F]
+banner and no contract header is touched, so no E18-F1 row.
+
+**Interface.** `SinglePhaseFieldPack` gains the trailing `const DuctShape* duct{nullptr}`; the
+aggregate initialiser at `adaptive_channels.cpp:525` (`{&bins, &result, &faceCell, &faceBin}`)
+stays valid. `hField.cpp` includes `duct.hpp` in place of `correlations.hpp`; `singlePhaseNu` stays
+for the two-phase, supercritical and line callers. The per-bin memo now holds the bin's h rather
+than its liquid state: every face of a bin had the same inputs before as well, the property lookup
+still happens once per bin at the first face of that bin, in face order, so the interpolator's clamp
+flags are set in the same order.
+
+**The field, as built** (spec 2D "Heat transfer" and "Formulas", D-E18-6, open question 4 at H1).
+For bin `j` with edges `x_a = j\,\Delta s`, `x_b = (j + 1)\,\Delta s` (the march's edges), the bin's
+`G_j` and `D_{h,j}`, and the liquid state at the bin temperature `T_j`:
+
+- `Re_j = \frac{G_j D_{h,j}}{\mu_j}`, `Pr_j = \frac{c_{p,j} \mu_j}{k_j}`,
+  `h_j = \frac{Nu_j\,k_j}{D_{h,j}}`, `Nu_j = \mathrm{singlePhaseDuctNu}(Re_j, Pr_j, \mathrm{shape}, D_{h,j}, x_a, x_b)`;
+- laminar, `Re \leq 2300`: `Nu = Nu_{lam} = \left(Nu_{H1}^5 + Nu_{Lev}^5\right)^{1/5}`,
+  `Nu_{Lev} = 1.302 \left(\frac{fRe_D}{64}\right)^{1/3} (D_h\,Re\,Pr)^{1/3}\,\frac{1.5\,(x_b^{2/3} - x_a^{2/3})}{x_b - x_a}`;
+- transition, `2300 < Re \leq 4000`: `N_L = Nu_{lam}(2300)`, `t = \frac{Re - 2300}{1700}`,
+  `Nu = (1 - t) N_L + t \max(N_L, Nu_{Gn}(4000, Pr))`;
+- turbulent, `Re > 4000`: `Nu = \max(Nu_{Gn}(Re, Pr), N_L)`, with
+  `Nu_{Gn} = \frac{(f/8)(Re - 1000) Pr}{1 + 12.7 \sqrt{f/8}\,(Pr^{2/3} - 1)}`, `f = (0.79 \ln Re - 1.64)^{-2}`.
+
+Every face of bin `j` carries `h_j`; faces with bin `-1` take the last bin, as before.
+`Nu_{H1}` is the point value (open question 4): the stated lower bound is `Nu_T / Nu_{H1}` = 0.825 on
+the square, carried by `kDuctHUncertaintyDown` in duct.hpp.
+
+**Hand recomputation before any code** (`hprofile.py` in the session scratchpad, Python, no repo
+code). Channel: the 2D.2 hand duct, 2 x 2 mm square, `A = 4 \times 10^{-6}` m²,
+`D_h = 2 \times 10^{-3}` m, 10 bins of 5 mm; the singlephase_unit fixture table, `\mu = 10^{-3}`
+Pa s, `k = 0.6` W/(m K), `c_p = 4180` J/(kg K), so `Pr = 6.96667` and h does not depend on T.
+
+- Shape: `\gamma = \frac{A}{D_h^2} = 1`, `\alpha = 1`, `fRe_D = 56.9184`, `Nu_{H1} = 3.610224`;
+  fully developed `h = \frac{Nu_{H1} k}{D_h} = 1083.0672` W/(m² K) (D-E7-8 gave
+  `\frac{4.36 \times 0.6}{0.002} = 1308` in every laminar bin).
+- `\dot{m} = 2` g/s, `G = 500`, `Re = 1000`: `C = 1.302 \left(\frac{56.9184}{64}\right)^{1/3} (D_h Re Pr)^{1/3} = 3.01292` m^-1/3;
+  per bin `Nu_{Lev}`, `Nu`, `h`:
+
+  | bin | `x_a`–`x_b` (mm) | `Nu_{Lev}` | `Nu` | h, W/(m² K) |
+  | --- | --- | --- | --- | --- |
+  | 0 | 0–5 | 26.42945 | 26.42970 | 7928.91093569906 |
+  | 1 | 5–10 | 15.52469 | 15.52680 | 4658.03962962907 |
+  | 2 | 10–15 | 13.02134 | 13.02560 | 3907.67978780550 |
+  | 3 | 15–20 | 11.62257 | 11.62928 | 3488.78528628762 |
+  | 4 | 20–25 | 10.68214 | 10.69154 | 3207.46329546948 |
+  | 5 | 25–30 | 9.98794 | 10.00024 | 3000.07084393204 |
+  | 6 | 30–35 | 9.44532 | 9.46068 | 2838.20336363100 |
+  | 7 | 35–40 | 9.00436 | 9.02295 | 2706.88363610014 |
+  | 8 | 40–45 | 8.63579 | 8.65773 | 2597.31952789829 |
+  | 9 | 45–50 | 8.32105 | 8.34648 | 2503.94432059621 |
+
+- `\dot{m} = 6` g/s, `Re = 3000` (transition, `t = 0.41176`), `Nu_{Gn}(4000) = 31.65509`: bin 0
+  `N_L = 34.88712` is above it, so `Nu = N_L`, h = 10466.136265943567; bins 1 to 9 blend, h =
+  7526.81358321253, 6943.80229210483, 6618.11337621579, 6399.20429976731, 6237.66458590319,
+  6111.44351732467, 6008.91520886127, 5923.25558818258, 5850.14452323359.
+- `\dot{m} = 12` g/s, `Re = 6000`: `Nu_{Gn}(6000) = 48.60221` is above every bin's `N_L` (34.887
+  at most), h = 14580.664354551493 in every bin.
+- Long duct, 200 bins of 10 mm, `Re = 10`: inlet bin `x^* = \frac{x}{D_h Re Pr} = 0.0718`,
+  `Nu_{Lev} = 4.51937`, `Nu = 4.78124` (1.324 `Nu_{H1}`), h = 1434.372825067552; outlet bin
+  `x^* = 14.35`, `Nu = 3.610267`, h = 1083.0800736487574 (`Nu_{H1}` to `1.2 \times 10^{-5}`).
+
+`plate::singlephase_unit` asserts all of these against the built field to `10^{-9}` relative,
+through the real march (adiabatic and heated, which agree because h does not depend on T here).
+
+**h-field unit cases** (`plate::singlephase_unit`, the four the task names):
+
+- fully developed limit (`testHFieldLimitAndEntrance`): with three shapes passed through the
+  pointer (the bins' square, a 4:1 rectangle, the circle) the outlet h of the long duct equals
+  `\frac{Nu_{H1} k}{D_h}` of that shape to `10^{-4}`, and to `10^{-12}` with the Lévêque term made
+  negligible (`Re = 10^{-9}`); every bin's h equals `singlePhaseDuctNu(Re, Pr, shape, D_h, j\,\Delta s, (j+1)\,\Delta s)\,k / D_h`
+  bit for bit; null and `&ductShapeFromBins(bins, 0)` are bit-identical; a passed circle gives a
+  higher h than the square; reruns are bit-identical;
+- entrance (`testHFieldLimitAndEntrance`): h is above the fully developed value in every bin and
+  falls strictly along the channel, for all three shapes;
+- transition (`testHFieldTransition`): h at `Re (1 \pm 10^{-10})` equals h at `Re` to `10^{-9}` in
+  every bin at 2300 and at 4000; h is nondecreasing in Re from 2000 to 5000 (steps of 10) in every
+  fixed bin (the bin reading 2D.1 recorded for [F] under ruling 9: the field evaluates each bin's own
+  edges); at Re 3000 the inlet bin keeps `N_L` where it is above `Nu_{Gn}(4000)`;
+- bin count (`testHFieldBinCount`): `Nu_{Lev}` is a bin-edge average of `x^{-1/3}`, so it
+  telescopes. Backing it out of h, `Nu_{Lev} = (Nu^5 - Nu_{H1}^5)^{1/5}`, the mean over each coarse
+  bin's sub-bins equals the coarse bin's value to `10^{-10}` for 20, 40 and 80 bins against 10; each
+  coarse bin's h lies strictly inside its sub-bins' range (the only bin-count effect is the
+  nonlinear `n = 5` blend inside each bin); in the fully developed tail the outlet h of 100 and 200
+  bins agrees to `10^{-4}`.
+
+Negative controls, one at a time on `hField.cpp` and restored after (failing checks): `x_a` at the
+bin centre (49), the local value at the bin centre (48), `x_b` one bin late (49), the duct pointer
+ignored (9), laminar `Nu_{lam}` at every Re, no transition (41), Nu = 4.36 below Re 2300 (41); a
+no-op edit as control (0).
+
+**Tests that now fail.** Values from the gate run and from temporary prints added to the tests and
+removed again; the "before" values are the 2D.2 tip (`f15721a`), rebuilt for the purpose and then
+restored (`git status` clean). Each is a native single-phase number that moved because h rose: on
+these laminar channels the entrance term lifts the bin-mean Nu well above 4.36 (high-Pr coolants
+most, since `Nu_{Lev} \propto (Re\,Pr)^{1/3}`), so walls and dies run cooler.
+
+The three 2D.2 already listed (re-pinned in steps 5 and 6), with the new values:
+
+1. `plate::singlephase_golden_test` (web oracle, `plate-sp-waterblock`; step 5). Pinned (web): Tmax
+   367.200559 K, TbaseAvg 364.803498 K, Rjc 0.324017 K/W, ch0 to ch4 dP 29.116020, 29.106392,
+   29.103133, 29.108276, 29.119069 Pa. Now: Tmax 325.077097 K, TbaseAvg 321.941707 K, Rjc 0.109709
+   K/W, dP 62.500996, 62.488726, 62.484396, 62.491003, 62.505044 Pa (2D.2: 62.574505 to 62.576591).
+   Tmax, TbaseAvg and Rjc are new failures in this test: h rose, so they fell. The mixed exit T
+   (302.392335 against 302.392337 K), mdot and the warning codes still pass.
+2. `cryostudio::solver_thread` "sp golden pin" (step 5). Pinned: Tmax 367.2005589477206, TbaseAvg
+   364.8034981538483, Rjc 0.32401749076924147, totalDP 29.11057797533087, per-channel dP
+   29.116020 to 29.119069, per-channel hMean 628.5425784998703, 628.5762157325089,
+   628.5876036480203, 628.5696421344641, 628.5319518145499. Now: Tmax 325.07709709070843,
+   TbaseAvg 321.94170749672219, Rjc 0.10970853748361094, totalDP 62.49403378056649, per-channel dP
+   62.500996387389023, 62.488725994044216, 62.48439622859587, 62.49100319025456,
+   62.505043873679824, hMean 2288.7054701018524, 2289.2693789811283, 2289.4684867826418,
+   2289.1652754763882, 2288.5214278094695 (3.64 times; 2D.2 left hMean unchanged). The mixed exit T
+   (302.39233503404546) and per-channel mdot (0.0039990 to 0.0040008, 2D.2 exactly 0.004) still pass.
+   dP fell slightly from 2D.2 because the cooler, more entrance-loaded heat input shifts the bin
+   temperatures and so `\rho` and `\mu`; the channels now differ in h, so the split moves by up to
+   `2 \times 10^{-4}`.
+3. `cryostudio::plate_e2e_loop_secondary_curve` (step 6). The 22.5 L/min floor arm: pinned
+   -58351.5 Pa, now -69426.4 Pa (2D.2: -69428.3). Run past it by a scratchpad copy of the script,
+   every later arm passes except the last, the clamp arm (30 kPa curve, zero-length lines): it still
+   refuses with `ok=0`, but its first code is now `PUMP_CURVE_NO_INTERSECTION` ("the search ended at
+   0.350472 kg/s ... the flows above it drop the manifold inlet below the pressure floor"), where
+   the script pins `LOOP_PRESSURE_BELOW_FLOOR` (march floor) and 2D.2 still passed it. Reason: the
+   40-probe bisection converges onto the march-floor boundary; whether its last probe lands just
+   above the boundary (floored, the floor row leads) or just below it (the floor-boundary form of
+   `PUMP_CURVE_NO_INTERSECTION` leads) depends on the boundary's exact flow, which the plate model
+   sets. Both are the same refusal. Spec test 8 asks the refusal arms to refuse "with the same first
+   code", so step 6, which owns "recheck refusal arms", decides it.
+
+New in this step:
+
+4. `cryostudio::plate_e2e_coolant_ceiling` (step 6 re-records the fixture: "raise power only if the
+   600 W case no longer crosses 373.15 K"). The 600 W MEG-30 % twin no longer raises
+   `COOLANT_TABLE_CEILING`: before, the peak wetted wall was 541.24 K (die Tmax 578.27 K, Rjc 0.4977
+   K/W, 180 iterations); now die Tmax is 397.90 K (Rjc 0.1908 K/W, 54 iterations) and no
+   `SP_BOILING_ONSET` fires, so the wetted wall stays below 373.15 K. Run past it by a scratchpad
+   copy: thread byte-replay, the async match and every later check pass.
+
+Three more that the spec's change table does not list, each failing only on a native single-phase
+number that moved with h. They belong with the step 6 re-pins, but no step of spec 2D owns their
+files, so **for [F]**:
+
+5. `plate::source_body` (`native/libs/plate/tests/source_body_test.cpp:464`), the realized coupled
+   energy-balance pin `kChannelsEnergyRelErrorMax = 5e-7` on the single-phase M0 rig. Before:
+   relError `1.17667870256 \times 10^{-7}` (Qout 100.000011767 W, die Tmax 335.48 K). Now:
+   `6.55314290015 \times 10^{-7}` (Qout 99.9999344686 W, Tmax 323.98 K). Reason: Qout is
+   `\sum h A (T_w - T_f)` from the final field, so a given wall residual of the converged outer loop
+   (and the float32 rounding of the result field the pin's comment names) is multiplied by h, which
+   rose. It stays five orders inside the 1 % the outer loop promises. Every other check passes.
+6. `props::custom_table` (`native/libs/props/tests/custom_table_test.cpp:158`), the realized Picard
+   residual pin "`T_{exit} = T_{in} + \frac{duty}{\dot{m} c_p}` to `10^{-7}` K". Before:
+   `4.49967 \times 10^{-9}` K. Now: `1.24614 \times 10^{-6}` K (got 309.99999790635428, wantWall
+   309.9999991524914). Same reason: duty is extracted from the final conduction field and scales
+   with h at a given outer-loop wall residual (tolerance 0.05 K). The coolant-side identity (`10^{-9}`
+   K) and every other check pass.
+7. `cryostudio::plate_e2e_loop_secondary_setpoint` (`native/apps/cryostudio/plate_e2e_loop_secondary.cmake:115`),
+   the IPA remap arm: "the 200 W wall above IPA's 300 K ceiling" no longer holds, so the station
+   carries no `COOLANT_TABLE_CEILING` (pinned exactly one). Die Tmax of that arm: before 378.73 K,
+   now 298.07 K. Everything before it passes (thread byte-replay, `closureIterations` 1, the freeze
+   refusal); the main dump's `dPCommon` is 34832.2 Pa (2D.2: 34833.2). Like item 4, the arm needs a
+   higher power or a lower-ceiling fluid.
+
+Still passing unedited: both EXPECT_ITER pins (`cryostudio::plate_e2e_loop_secondary_ua`
+`EXPECT_ITER=3`, `cryostudio::plate_e2e_loop_secondary_cycle` `EXPECT_ITER=6`),
+`coupled::plate_loop_split`, `cryostudio::e16_defaults` (the Adaptive Waterblock), `plate::system`,
+`plate::adaptive_channels`, `plate::hField` and every two-phase, supercritical, bath, E0 and
+transient test. `ctest -L plate`: 2 failures, `plate::singlephase_golden_test` and
+`plate::source_body` (items 1 and 5).
+
+**Commands and output relied on.**
+
+- `python3 -I hprofile.py` (scratchpad): the numbers above.
+- `ninja -C native/build/dev-linux-gcc -j 8` (no warnings), then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'plate::singlephase_unit' --output-on-failure`:
+  `100% tests passed, 0 tests failed out of 1`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane5 native` on `13c3d9d`:
+  `native build OK`, `97% tests passed, 7 tests failed out of 256`,
+  `Total Test time (real) =  57.00 sec`; serial rerun `0% tests passed, 7 tests failed out of 7`;
+  `NATIVE CTEST FAILED. Unexpected failures: cryostudio::plate_e2e_coolant_ceiling cryostudio::plate_e2e_loop_secondary_curve cryostudio::plate_e2e_loop_secondary_setpoint cryostudio::solver_thread plate::singlephase_golden_test plate::source_body props::custom_table`
+  (logs `native-ctest-20261124-025817.log`, `native-ctest-rerun-20261124-025817.log`);
+  `plate::singlephase_unit ... Passed`, `plate::duct ... Passed`. The seven are items 1 to 7 above.
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane5` on `13c3d9d`:
+  `wincross compile check PASSED` (log `wincross-20261124-025935.log`).
+
+**Choices and deviations** (also in the report):
+
+- The h-field cases are in `singlephase_unit_test.cpp` (new functions only), not a new test file,
+  so the CMake test list is not touched.
+- `singlePhaseDuctNu` takes `D_h` (the 2D.1 signature, pending [F] in 2D.7); the field passes the
+  bin's `D_h`, the same length as Re and `h = Nu\,k / D_h`.
+- The memo holds the bin's h (bit-identical to evaluating each face).
+
+Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
+changed). Not verified here: the test on the owner's Windows build; the peak wetted wall of the
+ceiling twin after the change (no result field carries it; inferred from the absent
+`SP_BOILING_ONSET`).
