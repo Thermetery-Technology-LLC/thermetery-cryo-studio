@@ -69,7 +69,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2E.6 | ε · Sweep window | [O] | NOT STARTED | — |
 | 2E.7 | ε · Headless sweep and docs | [O] | MERGED (PR #129) | 2026-11-24 (Linux, `42c4701`): `--sweep FIELD,FROM,TO,N`, `--sweep-node`, `--dump-sweep-csv` (`sweep_cli.{hpp,cpp}`, strict parsing in `cli_options`, `HeadlessCommand::Sweep` before PlateE2e and Cycle) drive the window's `WindowAsyncController` sweep against a live `SolverThread` and write one SI `run_records` CSV through `runRecordsCsv`. Tests 8 and 9 pass in `cryostudio::sweep_plate_e0` and `cryostudio::sweep_cycle_demo1` (`sweep_e2e.cmake`): CSV byte-identical across two runs and 1 / 4 threads, every row equal at `%.17g` and by input hash to a plain run of the hand-edited design, failure, refusal and option arms, no sidecar; 6 negative controls fail them. Native battery 262/262 and wincross PASSED on `42c4701`. See the evidence log. |
 | 2F.1 | ζ · Issue extraction and shared constant | [O] | MERGED (PR #130) | 2026-11-24 (Linux, `e350ca1`): pure `secondaryLoopIssues(ui, SecondaryLoopContext)` in `plate_loop_config` returns section-tagged issues (Chiller, Pump, Lines) in the gate's order with every existing string byte for byte, plus the parser's line invariants; `AppState::secondaryLoopIssues()` builds the fromCycle context and `loopRunBlocker` returns the first issue; `kCoolantFreezeMarginK` in `coolant_table.hpp`, read by `secondary_loop.cpp`, message unchanged. Test 1 passes in `app::app_state` (16 rows on a meshed uniform-h plate, each invariant row dropped by save and reload, every other row's `lines` kept) and `app::secondary_loop_config` (pure rows per section); a negative control fails both. Test 10 regex 20/20; the six loop fixtures and the curve heat arm re-dump to the SHAs 2D.6 recorded, 1 = 4 threads. Native battery 260/260; wincross PASSED. `app_state.hpp` row in E18-F1. Review fix (`c50a046`): non-finite pump and sink numbers are Pump and Chiller issues after the gate's checks, with pure and save-and-reload rows; SHAs re-dumped equal; native 260/260, wincross PASSED on `c50a046`. See the evidence log. |
-| 2F.2 | ζ · Panel model | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2F.2 | ζ · Panel model | [O] | IN REVIEW | 2026-11-24 (Linux, `359a6ac`, review fixes `c273c4a`): `loop_panel_model` gains the pure `enableChillerLoop`/`disableChillerLoop` transitions (caller-owned sink stash), `loopCoolantOptions()` with an explicit spec on every row, `loopCoolantLabel` (legacy inlet name), the four section views, the Apply button view, every string, and setters that are user mutators (one mark, one write, one revision; a value the reload would drop is refused). Tests 2, 5, 6 and the setters' one-undo-step rule pass in `cryostudio::loop_panel_model`; test 3 toggle cases in `app::app_state`. Native 263/263; wincross PASSED. No [F] header changed. See the evidence log. |
 | 2F.3 | ζ · Authoring renderer | [O] | NOT STARTED | — |
 | 2F.4 | ζ · Custom-fluid editor | [O] | NOT STARTED | — |
 | 2F.5 | ζ · Property preview | [O] | NOT STARTED | — |
@@ -6239,3 +6239,100 @@ docs-only evidence commit.
   `git diff agent/e17-e18-integration -- native/libs/app/include/cryo/app/app_state.hpp`):
   `detachColdPlateGenerator`, `regenerateColdPlate`, `stageSamplePlate`,
   `ColdPlateGeneratorStatus` and `coldPlateGeneratorStatus`; the rest are doc comments.
+
+### 2F.2 — 2026-11-24
+
+Spec 2F, build step 2 ("Panel model"). Branch `agent/e18/2f.2-loop-panel-model`, code commit
+`359a6ac`. An earlier agent on this step left uncommitted work in `loop_panel_model.{hpp,cpp}`;
+it was read against the spec, kept as it stood (it compiled warning-free and matched the spec's
+data model), and finished with the tests and the test target's link line.
+
+What the step adds (`native/apps/cryostudio/ui/platelab/loop_panel_model.{hpp,cpp}`):
+
+- Pure transitions `enableChillerLoop(ui, stash)` and `disableChillerLoop(ui, stash)` as the
+  spec's data model words them. The stash is the caller's (`std::optional<cryo::SinkSpec>`);
+  2F.3 keeps it in `PlateLabUiState` (`chillerSinkStash`); 2F.5 resets it in
+  `afterDocumentReplaced`. Undo of an enable that consumed the stash does not refill the stash
+  (the stash is outside the history, as the spec requires); redo restores the sink.
+- `loopCoolantOptions()` (one row per `cryo::coolantLibrary()` row, each with an explicit spec;
+  INCOMP solutions at 30 %), `loopCoolantCustomRow()`, `loopCoolantLabel(ui)`.
+- Setters taking `AppState&` (`setChillerLoop`, `selectLoopCoolant`,
+  `setLoopCoolantMassFraction`, `addLoopPump`, `setLoopPumpKind`, `setLoopPumpNumber`,
+  `setLoopPumpHeatToFluid`, `addLoopLine`, `removeLoopLine`, `setLoopLineNumber`,
+  `setLoopSinkKind`, `setLoopSinkNumber`). Each is a user mutator per E17 rulings 32 and 38:
+  `markUserEdit(label)`, one `plate.loop` write, one `markPlateInputChanged()`. Unchanged ⇒
+  nothing; a sub-object that would not survive the design-file writer and parser ⇒ refused with
+  the matching `secondaryLoopIssues` text, nothing written or marked.
+- `presentLoopChillerCard(st)` (toggle, hidden inlet fields, "Pump discharge pressure", the
+  D-E15-11 datum note, the ignored-objects note, and Fluid/Pump/Lines/Chiller views whose issues
+  are `st.secondaryLoopIssues()` split by section) and `presentLoopApplyButtons(loop)`.
+
+E18 ruling 38's note: a `plate.loop.fluid` object that `parseCoolantFluidSpec` drops cannot be
+committed through the panel. Every setter round-trips each changed sub-object through
+`coolantFluidSpecToOjson` and `parseCoolantFluidSpec` (and the lines, pump and sink
+equivalents) before it writes; `droppedFluidIsRefused` in `loop_panel_model_test` shows a custom
+fluid without T0/rho0/cp0/k0/mu0 and a NaN mass fraction refused with the fluid unchanged.
+
+Tests:
+
+- `cryostudio::loop_panel_model`: `chillerToggleRules` (test 2: first enable gives a setpoint at
+  `temperatureManual`, `{coolprop, Water}`, `{fixedFlow, mdot 0.02}`, Manual, SinglePhase;
+  off/on restores 250 K; an authored MCA fluid and curve pump stay equal), `everyFluidRowIsExplicit`
+  (test 5), `panelAuthoringReproducesFixture` (test 6: the setpoint fixture with
+  `fluid`/`lines`/`pump`/`sink` removed, authored through the setters, `serializeDesign()`
+  parsed; its `plate.loop` equals the fixture's as JSON values), `settersAreOneUndoStep`,
+  `droppedFluidIsRefused`, `cardAndButtonViews`.
+- `app::app_state`: `chillerLoopToggleIsOneUndoStep` (test 3, toggle cases).
+
+Commands, on the committed tree `359a6ac`:
+
+```
+ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::loop_panel_model' --output-on-failure
+  1/1 Test #219: cryostudio::loop_panel_model .....   Passed    0.00 sec
+ctest --test-dir native/build/dev-linux-gcc -R 'app::app_state$' --output-on-failure
+  1/1 Test #151: app::app_state ...................   Passed    0.32 sec
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native
+  native build OK
+  100% tests passed, 0 tests failed out of 263
+  Total Test time (real) =  76.93 sec
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-111300.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4
+  wincross compile check PASSED
+```
+
+The web gate was not run: nothing under `src/`, `validation/`, `scripts/` or the package files
+changed. No [F]-owned header changed, so no E18-F1 row.
+
+Recorded deviations:
+
+- Test 3's toggle cases live in `app::app_state` as the spec says, but a `libs/app` test cannot
+  link the shell's `loop_panel_model`, so each gesture there repeats what `setChillerLoop` does
+  (mark, transition, one revision bump) inside one transaction. The real setters run through the
+  same document history in `cryostudio::loop_panel_model` (`settersAreOneUndoStep`). The history
+  test needed the chiller edit between the toggles to be a marked step of its own: an edit made
+  outside a transaction without a revision bump is not captured (the store contract), so it is
+  not a valid test step.
+- Test 3's "on the cycle fixture" is the seeded chiller graph (`seedChillerGraph`) that the
+  2F.1 and M3 tests use, not a file load; the Apply case is step 2F.6.
+- The mass-fraction setter refuses only values outside (0, 100) %; CoolProp's fitted range is
+  checked by the run and by 2F.5's preview, which own PropsAPI.
+- Test 3's toggle cases perform the three actions (enable, edit, disable) and then undo three
+  times (one step each), instead of undoing after each action.
+- `cryostudio_loop_panel_model_test` also gets `CRYO_LOOP_SETPOINT_FIXTURE` (the fixture path)
+  as a compile definition for test 6.
+
+Review fixes (should_fix and notes of the first review). The Pump view gains `showHeatToFluid`
+(`curve || heatToFluid set`), so a fixed-flow pump that kept heatToFluid (switched from a curve,
+or loaded) still shows the control while its Run-blocking Pump issue stands; the other kind's
+numbers stay kept. `setLoopCoolantMassFraction` now does nothing for a pure INCOMP fluid (no
+fraction). New test `heatToFluidStaysReachable` covers both. Gates re-run on the fix commit `c273c4a`:
+
+```
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native
+  100% tests passed, 0 tests failed out of 263
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-112203.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4
+  wincross compile check PASSED
+```
+
+Not verified: nothing is drawn (the renderer is 2F.3), so no string has been seen in a window.

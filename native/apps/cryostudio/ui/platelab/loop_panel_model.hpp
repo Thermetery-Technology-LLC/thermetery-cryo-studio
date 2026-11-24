@@ -1,11 +1,29 @@
 // ============================================================================================
 // loop_panel_model.hpp - pure, display-ready Loop-of-plates card + results presentation
 // (E13/P2, D-E13-17). Renderers own layout only; this model owns every string, threshold,
-// note and row. ImGui-free; links cryo_app only (the plain cryo/plate_loop.hpp types — never the
-// CoolProp-gated cryo_coupled entry point). No web twin — D-E13-11.
+// note and row. ImGui-free. No web twin — D-E13-11.
+//
+// Link contract: cryo_app (the plain cryo/plate_loop.hpp types — never the CoolProp-gated
+// cryo_coupled entry point), plus, since E18 2F.2, cryo_coolant (the CoolProp-free
+// cryo::coolantLibrary() registry behind loopCoolantOptions) and cryo_core's PRIVATE src
+// headers coolant_fluid_json.hpp / secondary_loop_json.hpp (header-only, nlohmann through
+// cryo_core), which the section setters use to refuse a value the design-file parser would drop.
+// A consumer adds "${CMAKE_SOURCE_DIR}/libs/core/src" to its include path (the cryostudio target
+// already does).
+//
+// E18 2F.2 (spec 2F, "Panel model"): the chiller-loop toggle, the loop's own coolant options and
+// label, the Fluid / Pump / Lines / Chiller section views, the Apply button view and their
+// strings. Transitions are pure functions of (PlateLoopUI, sink stash); every AppState-taking
+// setter below is a USER MUTATOR: it marks the open document transaction through
+// AppState::markUserEdit (E17 1B, [F] rulings 32 and 38), writes plate.loop and advances
+// plateInputRevision once, so inside one shell transaction one call is one undo step. A setter
+// that changes nothing, or refuses, marks nothing and advances nothing. The sink stash is
+// non-persisted UI state: the caller owns it (2F.3 keeps it in PlateLabUiState), and it never
+// enters plate.loop, the history snapshots or serializeDesign().
 // ============================================================================================
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -64,5 +82,239 @@ struct LoopResultsView {
 /// (temperature) exit forms; `selected` is the branch-major station index to clamp.
 LoopResultsView presentLoopResults(const cryo::PlateLoopResult& result, int selected,
                                    cryo::LoopPhase phase);
+
+// ============================================================================================
+// E18 2F.2 — the chiller loop (a secondary coolant loop: the sink closes it, D-E15-11)
+// ============================================================================================
+
+/// The Loop card checkbox that turns the chiller loop on and off, and its tooltip.
+inline constexpr const char* kChillerLoopToggleLabel = "Chiller loop";
+std::string chillerLoopToggleTooltip();
+/// The notice disableChillerLoop's user mutator returns (spec 2F, "Data model and validation").
+std::string chillerLoopDisabledNotice();
+/// Undo-step labels of the two toggles.
+inline constexpr const char* kEnableChillerLoopLabel = "Enable chiller loop";
+inline constexpr const char* kDisableChillerLoopLabel = "Disable chiller loop";
+
+/// Pure transition: the chiller loop ON. Restores `stash` into ui.sink and clears the stash, or,
+/// with no stash, creates {setpoint, supplyT = temperatureManual}. Sets fluid {coolprop, Water}
+/// only when fluid is absent and pump {fixedFlow, mdot = mdotManual} only when pump is absent, so
+/// an authored fluid and pump are kept as they are and the derived inlet ṁ does not move. Sets
+/// source Manual and phase SinglePhase. Already on (a sink present): nothing changes and the stash
+/// is left alone.
+void enableChillerLoop(cryo::app::PlateLoopUI& ui, std::optional<cryo::SinkSpec>& stash);
+/// Pure transition: the chiller loop OFF. Moves ui.sink into `stash` (replacing what it held) and
+/// keeps fluid, lines and pump. Source and phase are NOT restored (the inlet stays single-phase
+/// manual). Already off: nothing changes.
+void disableChillerLoop(cryo::app::PlateLoopUI& ui, std::optional<cryo::SinkSpec>& stash);
+
+/// What one panel setter did. `changed` IFF plate.loop was written (one mark, one revision bump).
+/// `refusal` is set IFF the value was refused: nothing was written or marked, and the text says
+/// why (for a value the design-file parser would drop, the matching secondaryLoopIssues text).
+/// `notice` carries a one-line message for the card (disabling the chiller loop).
+struct LoopCommit {
+  bool changed{false};
+  std::optional<std::string> refusal;
+  std::optional<std::string> notice;
+};
+
+/// User mutator: the chiller-loop toggle. `on` runs enableChillerLoop, `!on` disableChillerLoop
+/// (whose notice is returned). No loop block, or the toggle already in that state: nothing.
+LoopCommit setChillerLoop(cryo::app::AppState& st, std::optional<cryo::SinkSpec>& stash, bool on);
+
+// ---- Fluid ---------------------------------------------------------------------------------
+
+/// One row of the loop's own coolant list: one per cryo::coolantLibrary() row, in its order, and
+/// EVERY row carries an explicit spec, Water included ({coolprop, "Water"}): the loop never
+/// relies on the absent-fluid fallback, which takes the inlet name (fluidManual), not Water. An
+/// INCOMP solution row carries kLoopDefaultMassFraction.
+struct LoopCoolantOption {
+  std::string label;
+  cryo::CoolantFluidSpec spec;
+};
+inline constexpr double kLoopDefaultMassFraction = 0.3;
+std::vector<LoopCoolantOption> loopCoolantOptions();
+/// The combo row after the library rows. It is not a loopCoolantOptions() row: it opens the
+/// custom-fluid editor (2F.4), which writes the fluid only once it is complete.
+std::string loopCoolantCustomRow();
+/// The combo preview: the matching library row's label, "Custom: <label>" ("Custom: unnamed
+/// fluid" without one), the fluid's display name when no row matches, and with fluid ABSENT the
+/// inlet name the run actually uses: "<fluidManual> (legacy: taken from the inlet name)".
+std::string loopCoolantLabel(const cryo::app::PlateLoopUI& ui);
+/// User mutator: pick a library row. A fluid of the same kind and name is kept as it is (its
+/// mass fraction included), so re-picking the current row changes nothing. Label "Edit coolant".
+LoopCommit selectLoopCoolant(cryo::app::AppState& st, const LoopCoolantOption& option);
+/// User mutator: an INCOMP solution's mass fraction, in percent. Refused unless finite and in
+/// (0, 100); CoolProp's fitted range is checked by the run and the preview, not here. A pure
+/// INCOMP fluid (no mass fraction) or a non-INCOMP fluid: nothing.
+LoopCommit setLoopCoolantMassFraction(cryo::app::AppState& st, double percent);
+
+// ---- Pump ----------------------------------------------------------------------------------
+
+/// The pump numbers, in the units the Pump section shows them in. VolumeFlow is L/min (stored
+/// m³/s), Mdot g/s (stored kg/s), A0 kPa (stored Pa); A1 and A2 keep the stored mass-flow form
+/// (Pa per kg/s and Pa per (kg/s)²); Efficiency is the stored fraction (0, 1].
+enum class LoopPumpField : std::uint8_t { VolumeFlow, Mdot, A0, A1, A2, Efficiency };
+/// User mutator ("Add pump"): pump {fixedFlow, mdot = mdotManual} when no pump is authored.
+LoopCommit addLoopPump(cryo::app::AppState& st);
+/// User mutator: fixed flow or curve. The other kind's numbers are kept (switching back restores
+/// them; the run reads only what its kind needs). Label "Edit pump".
+LoopCommit setLoopPumpKind(cryo::app::AppState& st, cryo::PumpKind kind);
+/// User mutator: one pump number in display units; nullopt clears the key. Writing VolumeFlow
+/// clears mdot and writing Mdot clears volumeFlow (a pump takes one of them). Refused when the
+/// value is not finite (the parser drops the whole pump). Gate problems (a0 <= 0, a1 > 0, an
+/// efficiency outside (0, 1], no flow) are written and listed as Pump issues: Run is blocked and
+/// the values are kept. No pump: nothing. Label "Edit pump".
+LoopCommit setLoopPumpNumber(cryo::app::AppState& st, LoopPumpField field,
+                             std::optional<double> value);
+/// User mutator: pump heat to the fluid (curve pumps). false clears the key (absent ⇒ false).
+LoopCommit setLoopPumpHeatToFluid(cryo::app::AppState& st, bool on);
+
+// ---- Lines ---------------------------------------------------------------------------------
+
+enum class LoopLineEnd : std::uint8_t { Supply, Return };
+/// The line numbers, in display units: Length m, InnerDiameter mm, Bends count, HeatGain W,
+/// AmbientUA W/K, AmbientT °C.
+enum class LoopLineField : std::uint8_t { Length, InnerDiameter, Bends, HeatGain, AmbientUA, AmbientT };
+inline constexpr double kLoopDefaultLineLengthM = 1.0;     ///< a new line: 1 m ...
+inline constexpr double kLoopDefaultLineDiameterM = 0.019; ///< ... of 19 mm (3/4 in) bore
+/// User mutator ("Add supply line" / "Add return line"): a line of the defaults above.
+LoopCommit addLoopLine(cryo::app::AppState& st, LoopLineEnd end);
+/// User mutator: remove one line; removing the last one clears `lines`.
+LoopCommit removeLoopLine(cryo::app::AppState& st, LoopLineEnd end);
+/// User mutator: one line number in display units; nullopt clears an optional key (HeatGain,
+/// AmbientUA, AmbientT; Bends clears to 0). Refused whenever the parser would drop the line on
+/// reload: a length below 0, an inner diameter of 0 or less, a negative bend count, a value that
+/// is not finite, clearing length or diameter, an ambient UA with no ambient temperature, or
+/// clearing the temperature under an ambient UA. The refusal is the matching issue text. No such
+/// line: nothing. Label "Edit loop lines".
+LoopCommit setLoopLineNumber(cryo::app::AppState& st, LoopLineEnd end, LoopLineField field,
+                             std::optional<double> value);
+
+// ---- Chiller -------------------------------------------------------------------------------
+
+/// The sink numbers, in display units: SupplyT °C, UA W/K, Tsat °C.
+enum class LoopSinkField : std::uint8_t { SupplyT, UA, Tsat };
+/// User mutator: setpoint, evaporator UA or from the Builder cycle. The other kinds' numbers are
+/// kept. No sink: nothing. Label "Edit chiller".
+LoopCommit setLoopSinkKind(cryo::app::AppState& st, cryo::SinkKind kind);
+/// User mutator: one sink number in display units; nullopt clears it. Refused when not finite.
+LoopCommit setLoopSinkNumber(cryo::app::AppState& st, LoopSinkField field,
+                             std::optional<double> value);
+
+// ---- Section views -------------------------------------------------------------------------
+
+/// One numeric field: its label, its unit suffix ("" for none), the value in that unit (absent ⇒
+/// the key is not authored) and the digits it shows.
+struct LoopNumberField {
+  std::string label;
+  std::string unit;
+  std::optional<double> value;
+  int digits{2};
+};
+
+struct LoopFluidSectionView {
+  std::string title;                       ///< "Fluid"
+  std::string comboLabel;                  ///< loopCoolantLabel
+  std::vector<std::string> options;        ///< loopCoolantOptions() labels, in order
+  int selected{-1};                        ///< index of the matching row, −1 when none
+  std::string customRow;                   ///< loopCoolantCustomRow()
+  bool showMassFraction{false};            ///< an INCOMP solution (a pure INCOMP fluid has none)
+  LoopNumberField massFraction;            ///< %
+  std::string hint;                        ///< what kind of property source this is
+  std::vector<std::string> notes;          ///< freeze guard, E0 hCoolant, channels fluid
+  std::vector<std::string> issues;         ///< the Fluid issues, run-gate text
+};
+
+struct LoopPumpSectionView {
+  std::string title;                       ///< "Pump"
+  bool present{false};                     ///< a pump object is authored
+  std::string addButton;                   ///< "Add pump" (shown when !present)
+  std::optional<std::string> absentNote;   ///< with no pump: fixed flow at the inlet ṁ
+  std::vector<std::string> kindChoices;    ///< {"Fixed flow", "Pump curve"}
+  int kindSelected{0};
+  LoopNumberField volumeFlow;              ///< L/min
+  LoopNumberField mdot;                    ///< g/s
+  std::string flowNote;                    ///< what the flow means for this kind
+  bool showCurve{false};                   ///< a0, a1, a2, efficiency
+  bool showHeatToFluid{false};             ///< curve pump, or any pump whose heatToFluid is set
+                                           ///< (a fixed-flow pump with it set is a Run-blocking Pump
+                                           ///< issue: the control stays so the user can clear it)
+  LoopNumberField a0;                      ///< kPa
+  LoopNumberField a1;                      ///< Pa/(kg/s)
+  LoopNumberField a2;                      ///< Pa/(kg/s)²
+  LoopNumberField efficiency;              ///< fraction
+  std::string curveNote;                   ///< the stored mass-flow form
+  std::string heatToFluidLabel;
+  bool heatToFluid{false};
+  std::vector<std::string> issues;
+};
+
+struct LoopLineView {
+  std::string title;                       ///< "Supply line" / "Return line"
+  bool present{false};
+  std::string addButton;                   ///< "Add supply line" / "Add return line"
+  std::string removeButton;                ///< "Remove supply line" / "Remove return line"
+  LoopNumberField length;                  ///< m
+  LoopNumberField innerDiameter;           ///< mm
+  LoopNumberField bends;                   ///< count
+  LoopNumberField heatGain;                ///< W
+  LoopNumberField ambientUA;               ///< W/K
+  LoopNumberField ambientT;                ///< °C
+};
+
+struct LoopLinesSectionView {
+  std::string title;                       ///< "Lines"
+  LoopLineView supply;
+  LoopLineView ret;
+  std::string hint;
+  std::vector<std::string> issues;
+};
+
+struct LoopChillerSectionView {
+  std::string title;                       ///< "Chiller"
+  std::vector<std::string> kindChoices;    ///< {"Setpoint", "Evaporator UA", "From Builder cycle"}
+  int kindSelected{0};
+  bool showSupplyT{false};
+  LoopNumberField supplyT;                 ///< °C
+  bool showUA{false};                      ///< UA and Tsat
+  LoopNumberField UA;                      ///< W/K
+  LoopNumberField Tsat;                    ///< °C
+  std::optional<std::string> fromCycleNote;
+  std::vector<std::string> issues;
+};
+
+/// The chiller-loop part of the Loop card. `chillerOn` IFF a sink is authored; the four sections
+/// are filled only then. With the chiller loop on, the card hides the source radio, refrigerant,
+/// phase, mass flow and inlet temperature/quality (`hideInletFields`) and relabels the pressure.
+struct LoopChillerCardView {
+  std::string toggleLabel;                 ///< kChillerLoopToggleLabel
+  std::string toggleTooltip;
+  bool chillerOn{false};
+  bool hideInletFields{false};
+  std::string pressureLabel;               ///< "Pump discharge pressure" / "Loop inlet pressure"
+  std::optional<std::string> datumNote;    ///< D-E15-11: authored inlet values kept, not used
+  std::optional<std::string> ignoredNote;  ///< fluid, lines or pump with no sink
+  LoopFluidSectionView fluid;
+  LoopPumpSectionView pump;
+  LoopLinesSectionView lines;
+  LoopChillerSectionView chiller;
+};
+
+/// Pure presentation of st.plate.loop (no loop block ⇒ a default view, chillerOn false). The
+/// section issues are st.secondaryLoopIssues() split by LoopIssue::section, in order.
+LoopChillerCardView presentLoopChillerCard(const cryo::app::AppState& st);
+
+/// The Apply buttons under the loop results. With a sink the DX button (duty and ΔP into the DX
+/// cold-plate part) is hidden; the Evaporator button shows only for evaporator-UA and fromCycle
+/// sinks, the two that carry a capacity rate. No loop block or no sink: the DX button only.
+struct LoopApplyButtonsView {
+  bool showDxApply{false};
+  std::string dxApplyLabel;
+  bool showEvaporatorApply{false};
+  std::string evaporatorApplyLabel;
+  std::string evaporatorApplyTooltip;
+};
+LoopApplyButtonsView presentLoopApplyButtons(const std::optional<cryo::app::PlateLoopUI>& loop);
 
 }  // namespace cryostudio::ui

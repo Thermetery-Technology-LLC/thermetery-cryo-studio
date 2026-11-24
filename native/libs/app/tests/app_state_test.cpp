@@ -5175,6 +5175,86 @@ void secondaryLoopIssuesEqualRunGate() {
   }
 }
 
+// E18 2F.2 (spec 2F test 3, toggle cases): the chiller-loop toggle is a user mutator through 1B's
+// document history. A libs/app test cannot link the shell's loop_panel_model, so each gesture
+// repeats what cryostudio::ui::setChillerLoop does (markUserEdit, the transition, one revision
+// bump) inside one shell transaction; cryostudio::loop_panel_model drives the real setter
+// through the same history. The sink stash is the caller's, outside AppState: it never reaches a
+// history snapshot (the undo of the disable restores the sink from history, after the stash has
+// been emptied) or serializeDesign().
+void chillerLoopToggleIsOneUndoStep() {
+  AppState s;
+  seedChillerGraph(s, true);
+  s.plate.loop = manualLoopUi(1, 1);
+  s.plate.loop->temperatureManual = 258.15;
+  std::optional<SinkSpec> stash;
+  const auto gesture = [&](const char* label, auto&& body) {
+    s.beginDocumentEdit();
+    s.markUserEdit(label);
+    body();
+    s.markPlateInputChanged();
+    return s.commitDocumentEdit();
+  };
+  const std::size_t d0 = s.editHistoryStats().undoDepth;
+  const std::string savedOffBefore = s.serializeDesign();
+
+  check(gesture("Enable chiller loop",
+                [&] {
+                  SinkSpec sink;
+                  sink.kind = SinkKind::Setpoint;
+                  sink.supplyT = s.plate.loop->temperatureManual;
+                  s.plate.loop->sink = sink;
+                  CoolantFluidSpec water;
+                  water.kind = CoolantFluidKind::CoolProp;
+                  water.name = "Water";
+                  s.plate.loop->fluid = water;
+                  PumpSpec pump;
+                  pump.kind = PumpKind::FixedFlow;
+                  pump.mdot = s.plate.loop->mdotManual;
+                  s.plate.loop->pump = pump;
+                  s.plate.loop->source = LoopInletSource::Manual;
+                  s.plate.loop->phaseManual = LoopPhase::SinglePhase;
+                }) &&
+            s.editHistoryStats().undoDepth == d0 + 1 && s.undoLabel() == "Enable chiller loop",
+        "2F.2 test 3: enable adds exactly one history entry", s.undoLabel());
+  check(gesture("Edit chiller", [&] { s.plate.loop->sink->supplyT = 250.0; }) &&
+            s.editHistoryStats().undoDepth == d0 + 2,
+        "2F.2 test 3: a chiller edit is one history entry");
+  check(gesture("Disable chiller loop",
+                [&] {
+                  stash = s.plate.loop->sink;
+                  s.plate.loop->sink.reset();
+                }) &&
+            s.editHistoryStats().undoDepth == d0 + 3 && s.undoLabel() == "Disable chiller loop",
+        "2F.2 test 3: disable adds exactly one history entry", s.undoLabel());
+  const std::string savedOff = s.serializeDesign();
+  check(savedOff.find("\"sink\"") == std::string::npos && stash.has_value(),
+        "2F.2 test 3: the stash never appears in serializeDesign()");
+
+  // Undo of disable: the sink comes back from history, not from the stash.
+  stash.reset();
+  s.undoEdit();
+  check(s.plate.loop->sink.has_value() && s.plate.loop->sink->supplyT == std::optional<double>(250.0) &&
+            s.plate.loop->fluid.has_value() && s.plate.loop->pump.has_value(),
+        "2F.2 test 3: undo of disable restores the sink from history");
+  check(s.editHistoryStats().undoDepth == d0 + 2 && s.undoLabel() == "Edit chiller",
+        "2F.2 test 3: one undo walks back one step", s.undoLabel());
+  // Undo of the edit and of enable: no sink, no fluid, no pump; the file is the one before.
+  s.undoEdit();
+  check(s.undoLabel() == "Enable chiller loop", "2F.2 test 3: the enable step is next",
+        s.undoLabel());
+  s.undoEdit();
+  check(!s.plate.loop->sink.has_value() && !s.plate.loop->fluid.has_value() &&
+            !s.plate.loop->pump.has_value(),
+        "2F.2 test 3: undo of enable restores the loop as it was");
+  check(s.serializeDesign() == savedOffBefore,
+        "2F.2 test 3: after both undos the saved bytes equal those before the enable");
+  // Redo walks forward again, one step each.
+  s.redoEdit();
+  check(s.plate.loop->sink.has_value() && s.editHistoryStats().undoDepth == d0 + 1,
+        "2F.2 test 3: redo of enable is one step");
+}
+
 void applySecondaryLoopToEvaporatorBranches() {
   const auto secondaryResult = [](bool withCapacity, bool converged) {
     auto res = std::make_shared<PlateLoopResult>();
@@ -6417,6 +6497,7 @@ void run() {
   applyPlateLoopToLoopBranches();
   secondaryLoopFromCycleBlockerAndRequest();  // E15/M3
   secondaryLoopIssuesEqualRunGate();          // E18 2F.1, spec 2F test 1
+  chillerLoopToggleIsOneUndoStep();           // E18 2F.2, spec 2F test 3 (toggle cases)
   applySecondaryLoopToEvaporatorBranches();   // E15/M3
   heatRegionRoundTrips();
   componentBodyRoundTrips();
