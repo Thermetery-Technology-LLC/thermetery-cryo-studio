@@ -145,7 +145,8 @@ std::string loopCoolantLabel(const cryo::app::PlateLoopUI& ui);
 /// mass fraction included), so re-picking the current row changes nothing. Label "Edit coolant".
 LoopCommit selectLoopCoolant(cryo::app::AppState& st, const LoopCoolantOption& option);
 /// User mutator: an INCOMP solution's mass fraction, in percent. Refused unless finite and in
-/// (0, 100); CoolProp's fitted range is checked by the run and the preview, not here.
+/// (0, 100); CoolProp's fitted range is checked by the run and the preview, not here. A pure
+/// INCOMP fluid (no mass fraction) or a non-INCOMP fluid: nothing.
 LoopCommit setLoopCoolantMassFraction(cryo::app::AppState& st, double percent);
 
 // ---- Pump ----------------------------------------------------------------------------------
@@ -235,7 +236,10 @@ struct LoopPumpSectionView {
   LoopNumberField volumeFlow;              ///< L/min
   LoopNumberField mdot;                    ///< g/s
   std::string flowNote;                    ///< what the flow means for this kind
-  bool showCurve{false};                   ///< a0, a1, a2, efficiency, heat to fluid
+  bool showCurve{false};                   ///< a0, a1, a2, efficiency
+  bool showHeatToFluid{false};             ///< curve pump, or any pump whose heatToFluid is set
+                                           ///< (a fixed-flow pump with it set is a Run-blocking Pump
+                                           ///< issue: the control stays so the user can clear it)
   LoopNumberField a0;                      ///< kPa
   LoopNumberField a1;                      ///< Pa/(kg/s)
   LoopNumberField a2;                      ///< Pa/(kg/s)²

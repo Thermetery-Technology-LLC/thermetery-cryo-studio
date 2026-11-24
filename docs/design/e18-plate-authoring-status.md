@@ -5737,7 +5737,9 @@ What the step adds (`native/apps/cryostudio/ui/platelab/loop_panel_model.{hpp,cp
 
 - Pure transitions `enableChillerLoop(ui, stash)` and `disableChillerLoop(ui, stash)` as the
   spec's data model words them. The stash is the caller's (`std::optional<cryo::SinkSpec>`);
-  2F.5 moves it into `PlateLabUiState` (`chillerSinkStash`).
+  2F.3 keeps it in `PlateLabUiState` (`chillerSinkStash`); 2F.5 resets it in
+  `afterDocumentReplaced`. Undo of an enable that consumed the stash does not refill the stash
+  (the stash is outside the history, as the spec requires); redo restores the sink.
 - `loopCoolantOptions()` (one row per `cryo::coolantLibrary()` row, each with an explicit spec;
   INCOMP solutions at 30 %), `loopCoolantCustomRow()`, `loopCoolantLabel(ui)`.
 - Setters taking `AppState&` (`setChillerLoop`, `selectLoopCoolant`,
@@ -5800,7 +5802,16 @@ Recorded deviations:
   2F.1 and M3 tests use, not a file load; the Apply case is step 2F.6.
 - The mass-fraction setter refuses only values outside (0, 100) %; CoolProp's fitted range is
   checked by the run and by 2F.5's preview, which own PropsAPI.
+- Test 3's toggle cases perform the three actions (enable, edit, disable) and then undo three
+  times (one step each), instead of undoing after each action.
 - `cryostudio_loop_panel_model_test` also gets `CRYO_LOOP_SETPOINT_FIXTURE` (the fixture path)
   as a compile definition for test 6.
+
+Review fixes (should_fix and notes of the first review). The Pump view gains `showHeatToFluid`
+(`curve || heatToFluid set`), so a fixed-flow pump that kept heatToFluid (switched from a curve,
+or loaded) still shows the control while its Run-blocking Pump issue stands; the other kind's
+numbers stay kept. `setLoopCoolantMassFraction` now does nothing for a pure INCOMP fluid (no
+fraction). New test `heatToFluidStaysReachable` covers both. Gates re-run on the fix commit; see
+the status row.
 
 Not verified: nothing is drawn (the renderer is 2F.3), so no string has been seen in a window.

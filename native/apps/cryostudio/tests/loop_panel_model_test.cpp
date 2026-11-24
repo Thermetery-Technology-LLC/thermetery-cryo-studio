@@ -468,6 +468,48 @@ void cardAndButtonViews() {
           "buttons: UA / fromCycle ⇒ the Evaporator button only");
   }
 }
+
+// Review finding: a pump switched from curve to fixed flow keeps heatToFluid, which is a
+// Run-blocking Pump issue; the heat-to-fluid control must stay visible so it can be cleared.
+void heatToFluidStaysReachable() {
+  using namespace cryostudio::ui;
+  cryo::app::AppState st;
+  st.plate.loop = enabledLoop();
+  std::optional<cryo::SinkSpec> stash;
+  setChillerLoop(st, stash, true);
+  addLoopPump(st);
+  setLoopPumpKind(st, cryo::PumpKind::Curve);
+  setLoopPumpNumber(st, LoopPumpField::A0, 100.0);
+  setLoopPumpNumber(st, LoopPumpField::A1, -1.0);
+  setLoopPumpNumber(st, LoopPumpField::A2, -1.0);
+  setLoopPumpNumber(st, LoopPumpField::Efficiency, 0.5);
+  setLoopPumpHeatToFluid(st, true);
+  LoopChillerCardView curve = presentLoopChillerCard(st);
+  check(curve.pump.showCurve && curve.pump.showHeatToFluid && curve.pump.heatToFluid &&
+            curve.pump.issues.empty(),
+        "heat to fluid: a curve pump shows the control, no issue");
+  setLoopPumpKind(st, cryo::PumpKind::FixedFlow);
+  LoopChillerCardView fixed = presentLoopChillerCard(st);
+  check(!fixed.pump.showCurve && fixed.pump.showHeatToFluid && fixed.pump.heatToFluid &&
+            !fixed.pump.issues.empty(),
+        "heat to fluid: a fixed-flow pump with it set lists the Pump issue and keeps the control");
+  setLoopPumpHeatToFluid(st, false);
+  fixed = presentLoopChillerCard(st);
+  check(!fixed.pump.showHeatToFluid && !fixed.pump.heatToFluid && fixed.pump.issues.empty(),
+        "heat to fluid: cleared, the issue is gone and the control hides");
+
+  // A pure INCOMP fluid has no fraction to set: the setter does nothing.
+  cryo::CoolantFluidSpec pure;
+  pure.kind = cryo::CoolantFluidKind::Incomp;
+  pure.name = "DowQ";
+  st.plate.loop->fluid = pure;
+  const std::uint64_t rev = st.plateInputRevision;
+  LoopCommit c = setLoopCoolantMassFraction(st, 30.0);
+  check(!c.changed && !c.refusal.has_value() && !st.plate.loop->fluid->massFraction.has_value() &&
+            st.plateInputRevision == rev,
+        "mass fraction: a pure INCOMP fluid is left alone");
+}
+
 }  // namespace
 
 int main() {
@@ -705,6 +747,7 @@ int main() {
   settersAreOneUndoStep();
   droppedFluidIsRefused();
   cardAndButtonViews();
+  heatToFluidStaysReachable();
 
   if (failures == 0) std::printf("loop_panel_model_test: all checks passed\n");
   return failures == 0 ? 0 : 1;

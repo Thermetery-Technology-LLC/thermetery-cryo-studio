@@ -501,7 +501,8 @@ LoopCommit selectLoopCoolant(AppState& st, const LoopCoolantOption& option) {
 
 LoopCommit setLoopCoolantMassFraction(AppState& st, double percent) {
   if (!st.plate.loop.has_value() || !st.plate.loop->fluid.has_value() ||
-      st.plate.loop->fluid->kind != cryo::CoolantFluidKind::Incomp) {
+      st.plate.loop->fluid->kind != cryo::CoolantFluidKind::Incomp ||
+      !st.plate.loop->fluid->massFraction.has_value()) {
     return {};
   }
   if (!(std::isfinite(percent) && percent > 0.0 && percent < kPercent)) {
@@ -739,6 +740,7 @@ LoopChillerCardView presentLoopChillerCard(const AppState& st) {
               : "Give the flow in L/min or in g/s, not both. L/min is converted once, at the "
                 "coolant's density at the anchor temperature.";
     p.showCurve = curve;
+    p.showHeatToFluid = curve || (p.present && loop.pump->heatToFluid.value_or(false));
     p.a0 = field("Shutoff head a0", "kPa", p.present ? scaled(loop.pump->a0, 1.0 / kPaPerKPa)
                                                      : std::nullopt, 2);
     p.a1 = field("a1", "Pa/(kg/s)", p.present ? loop.pump->a1 : std::nullopt, 2);
