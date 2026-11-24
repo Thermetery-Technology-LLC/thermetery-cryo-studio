@@ -9,6 +9,9 @@
 //   * E18 2D.2 momentum (spec 2D acceptance test 3, march identities) — a hand-computed march on a
 //     2 x 2 mm square duct; friction + ports + acceleration sum to dP; signs; the zero-coefficient,
 //     constant-density and long-duct limits; bin-count independence where the formulas give it.
+//   * E18 2D.3 h field — a hand-computed h profile (laminar, transition, turbulent); the fully
+//     developed limit is the duct module's Nu_H1 for the passed shape; the entrance raises h and
+//     decays to it; continuity at Re 2300 and 4000; bin-count independence beyond the bin-edge mean.
 //   * spBoilingOnset / spHighExitDt — byte-pinned messages (exposed-factory pattern).
 // ============================================================================================
 #include <algorithm>
@@ -19,6 +22,7 @@
 
 #include "cryo/plate/channels/geodesic.hpp"
 #include "cryo/plate/channels/singlePhase/duct.hpp"  // DuctShape, F(x), port K (E18 2D.2)
+#include "cryo/plate/channels/singlePhase/hField.hpp"  // evaluateSinglePhaseHField (E18 2D.3)
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/channels/singlePhase/march.hpp"
 #include "cryo/plate/channels/singlePhase/warnings.hpp"
@@ -356,6 +360,253 @@ void testMarchIdentities() {
   }
 }
 
+// ---- E18 2D.3: the h field (duct shape, thermal entrance, transition) ----------------------
+// The fixture table has constant mu, k and cp, so Pr = 4180·1e-3/0.6 = 6.9667 and h depends on the
+// bin's G, Dh and edges only, never on T: every expectation below is analytic.
+
+constexpr double kFixK = 0.6;
+constexpr double kFixMu = 1e-3;
+constexpr double kFixPr = 4180.0 * 1e-3 / 0.6;
+
+// One channel's h field: faces 3 per bin, plus one face with bin −1 (mapped to the last bin).
+struct HFieldRun {
+  std::vector<double> hBin;  // the h of each bin's faces (all faces of a bin agree)
+  cp::SinglePhaseHFieldChannelOut out;
+};
+
+HFieldRun runHField(cp::LiquidInterp& interp, const cp::ChannelBins& bins, const cp::SinglePhaseMarchResult& march,
+                    const cp::DuctShape* duct = nullptr) {
+  std::vector<int32_t> faceSolidCell;
+  std::vector<int16_t> binOfFace;
+  for (int64_t j = 0; j < bins.nBins; ++j)
+    for (int r = 0; r < 3; ++r) {
+      faceSolidCell.push_back(static_cast<int32_t>(faceSolidCell.size()));
+      binOfFace.push_back(static_cast<int16_t>(j));
+    }
+  faceSolidCell.push_back(static_cast<int32_t>(faceSolidCell.size()));
+  binOfFace.push_back(-1);
+  std::vector<cp::SinglePhaseFieldPack> packs;
+  packs.push_back({&bins, &march, &faceSolidCell, &binOfFace, duct});
+  cp::SinglePhaseHFieldOptions opts;
+  opts.interp = &interp;
+  cp::SinglePhaseHFieldResult res = cp::evaluateSinglePhaseHField(packs, opts);
+  HFieldRun run;
+  run.out = std::move(res.channels.at(0));
+  bool consistent = run.out.h.size() == faceSolidCell.size() &&
+                    run.out.hBinMean.size() == static_cast<std::size_t>(bins.nBins);
+  for (int64_t j = 0; j < bins.nBins; ++j) {
+    const std::size_t f0 = static_cast<std::size_t>(3 * j);
+    const double h = f0 < run.out.h.size() ? run.out.h[f0] : 0.0;
+    if (consistent)  // hBinMean is the face sum over the count, so equal to h only to rounding
+      consistent = run.out.h[f0 + 1] == h && run.out.h[f0 + 2] == h &&
+                   relNear(run.out.hBinMean[static_cast<std::size_t>(j)], h, 1e-15) &&
+                   run.out.Tf[f0] == march.T[static_cast<std::size_t>(j)];
+    run.hBin.push_back(h);
+  }
+  ct::check(consistent, "hField: every face of a bin carries the bin's h, hBinMean and Tf");
+  ct::check(!run.out.h.empty() && run.out.h.back() == run.hBin.back(), "hField: bin -1 maps to the last bin");
+  return run;
+}
+
+// A march result with the bins' G set directly (Re = G·Dh/mu), T at 300 K, for the Re sweeps.
+cp::SinglePhaseMarchResult marchAtG(const cp::ChannelBins& bins, double G) {
+  cp::SinglePhaseMarchResult m;
+  const std::size_t n = static_cast<std::size_t>(bins.nBins);
+  m.G.assign(n, G);
+  m.T.assign(n, 300.0);
+  m.P.assign(n, 2e5);
+  m.h.assign(n, 41800.0);
+  m.dTdiag.assign(n, 0.0);
+  return m;
+}
+
+// Hand recomputation outside the repo (status-table evidence entry, 2D.3): the 2D.2 duct, 2 x 2 mm
+// square (gamma = 1, alpha = 1, fRe_D = 56.9184, Nu_H1 = 3.610224), 10 bins of 5 mm,
+// Dh = 2 mm, k = 0.6, Pr = 6.9667. Re 1000 (laminar), 3000 (transition) and 6000 (turbulent).
+void testHFieldHandProfile() {
+  cp::LiquidInterp interp(fixtureTable());
+  const SquareCase c;
+  const cp::ChannelBins bins = uniformBins(c.nBins, c.L / c.nBins, c.A, c.Dh);
+  struct Row {
+    double mdot;
+    std::vector<double> h;
+  };
+  const std::vector<Row> rows = {
+      {2e-3,  // G = 500, Re = 1000: the Leveque entrance term blended with Nu_H1
+       {7928.91093569906, 4658.039629629067, 3907.6797878055017, 3488.785286287618, 3207.4632954694816,
+        3000.070843932041, 2838.203363630998, 2706.88363610014, 2597.319527898291, 2503.944320596212}},
+      {6e-3,  // G = 1500, Re = 3000: bin 0 keeps N_L (above Gnielinski(4000) = 31.655), the rest blend
+       {10466.136265943567, 7526.813583212528, 6943.802292104829, 6618.113376215787, 6399.204299767309,
+        6237.664585903187, 6111.443517324674, 6008.915208861268, 5923.25558818258, 5850.144523233593}},
+      {1.2e-2,  // G = 3000, Re = 6000: Gnielinski(6000) = 48.602 above every bin's N_L
+       std::vector<double>(10, 14580.664354551493)},
+  };
+  for (const Row& row : rows) {
+    for (double Q : {0.0, 100.0}) {  // h does not depend on T on this table: adiabatic and heated agree
+      SquareCase hc = c;
+      hc.mdot = row.mdot;
+      hc.Qtotal = Q;
+      const cp::SinglePhaseMarchResult m = runCase(interp, bins, hc);
+      const HFieldRun run = runHField(interp, bins, m);
+      for (std::size_t j = 0; j < row.h.size(); ++j)
+        ct::check(relNear(run.hBin[j], row.h[j], 1e-9),
+                  "hField hand: mdot " + num(row.mdot) + " Q " + num(Q) + " bin " + std::to_string(j),
+                  num(run.hBin[j]) + " vs " + num(row.h[j]));
+    }
+  }
+  // Against D-E7-8: the old field gave 4.36·k/Dh = 1308 W/(m²K) in every laminar bin; the square's
+  // fully developed value is lower (Nu_H1 = 3.61, 1083.07), the entrance raises it well above.
+  {
+    const cp::DuctShape sq = cp::ductShapeFromBins(bins, 0.0);
+    ct::check(relNear(sq.nuH1 * kFixK / c.Dh, 1083.0672, 1e-9), "hField hand: square fully developed h");
+  }
+}
+
+// The fully developed limit, the entrance decay and the duct pointer.
+void testHFieldLimitAndEntrance() {
+  cp::LiquidInterp interp(fixtureTable());
+  // A long 2 x 2 mm duct at Re 10: 200 bins over 2 m, x* = L/(Dh·Re·Pr) = 14.4 at the outlet.
+  const double A = 4e-6, Dh = 2e-3;
+  const cp::ChannelBins bins = uniformBins(200, 0.01, A, Dh);
+  const double Re = 10.0;
+  const cp::SinglePhaseMarchResult m = marchAtG(bins, Re * kFixMu / Dh);
+  const cp::DuctShape own = cp::ductShapeFromBins(bins, 0.0);
+  // Three shapes through the pointer: the bins' own square, a 4:1 rectangle and the circle.
+  const std::vector<std::pair<std::string, cp::DuctShape>> shapes = {
+      {"square (own)", own},
+      {"rectangle alpha 0.25", cp::ductShapeFromGamma(A, (1.25 * 1.25) / (4 * 0.25))},
+      {"circle", cp::ductShapeFromGamma(A, 3.141592653589793 / 4)},
+  };
+  for (const auto& [name, shape] : shapes) {
+    const HFieldRun run = runHField(interp, bins, m, &shape);
+    const double hFd = shape.nuH1 * kFixK / Dh;
+    bool above = true, decreasing = true;
+    for (std::size_t j = 0; j < run.hBin.size(); ++j) {
+      above = above && run.hBin[j] > hFd;
+      if (j > 0) decreasing = decreasing && run.hBin[j] < run.hBin[j - 1];
+    }
+    ct::check(above, "hField limit " + name + ": the entrance raises h above Nu_H1·k/Dh in every bin");
+    ct::check(decreasing, "hField limit " + name + ": h falls monotonically along the channel");
+    ct::check(relNear(run.hBin.back(), hFd, 1e-4), "hField limit " + name + ": outlet h = Nu_H1·k/Dh to 1e-4",
+              num(run.hBin.back()) + " vs " + num(hFd));
+    if (name == "square (own)") {
+      // By hand: inlet bin [0, 10 mm], x* = 0.0718, Nu_Lev = 4.51937, Nu = 4.78124 (1.324 Nu_H1),
+      // h = 1434.372825067552; outlet bin [1.99, 2 m], x* = 14.35, Nu = 3.610267, h = 1083.0800736487574.
+      ct::check(relNear(run.hBin.front(), 1434.372825067552, 1e-9), "hField limit square: inlet bin h by hand",
+                num(run.hBin.front()));
+      ct::check(relNear(run.hBin.back(), 1083.0800736487574, 1e-9), "hField limit square: outlet bin h by hand",
+                num(run.hBin.back()));
+    }
+    // The field evaluates the duct module over the bin's edges [j·ds, (j+1)·ds] with the bin's Re, Dh.
+    bool exact = true;
+    for (std::size_t j = 0; j < run.hBin.size(); ++j) {
+      const double xA = static_cast<double>(j) * bins.ds, xB = static_cast<double>(j + 1) * bins.ds;
+      exact = exact && run.hBin[j] == cp::singlePhaseDuctNu(Re, kFixPr, shape, Dh, xA, xB) * kFixK / Dh;
+    }
+    ct::check(exact, "hField limit " + name + ": h = singlePhaseDuctNu(Re, Pr, shape, Dh, j·ds, (j+1)·ds)·k/Dh");
+  }
+  // The limit itself, with the Leveque term negligible (Re = 1e-9): Nu_H1 of the passed shape to 1e-12.
+  {
+    const cp::SinglePhaseMarchResult m0 = marchAtG(bins, 1e-9 * kFixMu / Dh);
+    for (const auto& [name, shape] : shapes) {
+      const HFieldRun run = runHField(interp, bins, m0, &shape);
+      ct::check(relNear(run.hBin.back(), shape.nuH1 * kFixK / Dh, 1e-12),
+                "hField limit " + name + ": the fully developed value is the duct module's Nu_H1");
+    }
+  }
+  // The null pointer is ductShapeFromBins(bins, 0), bit for bit; reruns are bit-identical.
+  {
+    const HFieldRun rNull = runHField(interp, bins, m);
+    const HFieldRun rOwn = runHField(interp, bins, m, &own);
+    const HFieldRun rAgain = runHField(interp, bins, m);
+    ct::check(rNull.out.h == rOwn.out.h && rNull.out.hBinMean == rOwn.out.hBinMean,
+              "hField duct: null pointer = ductShapeFromBins(bins, 0), bit-identical");
+    ct::check(rNull.out.h == rAgain.out.h && rNull.out.Tf == rAgain.out.Tf, "hField duct: rerun bit-identical");
+    const HFieldRun rCircle = runHField(interp, bins, m, &shapes[2].second);
+    ct::check(rCircle.hBin.back() > rNull.hBin.back(), "hField duct: a passed shape is used (circle above square)");
+  }
+}
+
+// Continuity across the transition band and the fixed-bin monotonicity in Re.
+void testHFieldTransition() {
+  cp::LiquidInterp interp(fixtureTable());
+  const SquareCase c;
+  const cp::ChannelBins bins = uniformBins(c.nBins, c.L / c.nBins, c.A, c.Dh);
+  auto hAtRe = [&](double Re) { return runHField(interp, bins, marchAtG(bins, Re * kFixMu / c.Dh)).hBin; };
+  for (double ReEdge : {2300.0, 4000.0}) {
+    const double eps = 1e-10;
+    const std::vector<double> lo = hAtRe(ReEdge * (1 - eps));
+    const std::vector<double> at = hAtRe(ReEdge);
+    const std::vector<double> hi = hAtRe(ReEdge * (1 + eps));
+    bool cont = true;
+    for (std::size_t j = 0; j < at.size(); ++j)
+      cont = cont && relNear(lo[j], at[j], 1e-9) && relNear(hi[j], at[j], 1e-9);
+    ct::check(cont, "hField transition: h continuous to 1e-9 at Re " + num(ReEdge) + " in every bin");
+  }
+  // Nondecreasing in Re over 2000-5000 in each fixed bin (the bin reading recorded in 2D.1).
+  std::vector<double> prev = hAtRe(2000.0);
+  bool mono = true;
+  for (double Re = 2010.0; Re <= 5000.0; Re += 10.0) {
+    const std::vector<double> cur = hAtRe(Re);
+    for (std::size_t j = 0; j < cur.size(); ++j) mono = mono && cur[j] >= prev[j];
+    prev = cur;
+  }
+  ct::check(mono, "hField transition: h nondecreasing in Re over 2000-5000 in every bin");
+  // Inside the band the entrance bin keeps the laminar entrance value where it is above Gnielinski.
+  const std::vector<double> mid = hAtRe(3000.0);
+  const double nL0 = cp::ductLaminarNu(2300.0, kFixPr, cp::ductShapeFromBins(bins, 0.0), c.Dh, 0.0, bins.ds);
+  ct::check(relNear(mid[0], nL0 * kFixK / c.Dh, 1e-12), "hField transition: inlet bin keeps N_L above Gnielinski(4000)");
+}
+
+// Bin-count independence: the Leveque part of a bin-mean Nu is a bin-edge average of x^(-1/3), so
+// over a fixed span it telescopes, (x_b^(2/3) − x_a^(2/3)) summed; only the n = 5 blend with Nu_H1
+// is nonlinear. Backing the Leveque part out of h (Nu_Lev = (Nu^5 − Nu_H1^5)^(1/5)) and averaging
+// it over each coarse bin's span gives the coarse bin's value whatever the refinement.
+void testHFieldBinCount() {
+  cp::LiquidInterp interp(fixtureTable());
+  const SquareCase c;
+  const double Re = 1000.0;
+  const cp::DuctShape shape = cp::ductShapeFromBins(uniformBins(10, c.L / 10, c.A, c.Dh), 0.0);
+  auto levOf = [&](int n) {
+    const cp::ChannelBins bins = uniformBins(n, c.L / n, c.A, c.Dh);
+    const HFieldRun run = runHField(interp, bins, marchAtG(bins, Re * kFixMu / c.Dh));
+    std::vector<double> lev;
+    for (double h : run.hBin) {
+      const double nu = h * c.Dh / kFixK;
+      lev.push_back(std::pow(std::pow(nu, 5) - std::pow(shape.nuH1, 5), 0.2));
+    }
+    return std::make_pair(run.hBin, lev);
+  };
+  const auto [h10, lev10] = levOf(10);
+  for (int refine : {2, 4, 8}) {
+    const auto [hN, levN] = levOf(10 * refine);
+    bool tele = true, bracket = true;
+    for (std::size_t j = 0; j < lev10.size(); ++j) {
+      double sum = 0.0, hMin = hN[j * refine], hMax = hN[j * refine];
+      for (int r = 0; r < refine; ++r) {
+        sum += levN[j * static_cast<std::size_t>(refine) + static_cast<std::size_t>(r)];
+        hMin = std::min(hMin, hN[j * refine + r]);
+        hMax = std::max(hMax, hN[j * refine + r]);
+      }
+      tele = tele && relNear(sum / refine, lev10[j], 1e-10);
+      bracket = bracket && h10[j] > hMin && h10[j] < hMax;
+    }
+    ct::check(tele, "hField bins: the Leveque part averages to the coarse bin's value, refinement " +
+                        std::to_string(refine));
+    ct::check(bracket, "hField bins: each coarse bin's h lies inside its sub-bins' h, refinement " +
+                           std::to_string(refine));
+  }
+  // Fully developed tail (the long duct at Re 10): the outlet h agrees between 100 and 200 bins to 1e-4.
+  {
+    const cp::ChannelBins b100 = uniformBins(100, 0.02, c.A, c.Dh), b200 = uniformBins(200, 0.01, c.A, c.Dh);
+    const double G = 10.0 * kFixMu / c.Dh;
+    const double h100 = runHField(interp, b100, marchAtG(b100, G)).hBin.back();
+    const double h200 = runHField(interp, b200, marchAtG(b200, G)).hBin.back();
+    ct::check(relNear(h100, h200, 1e-4), "hField bins: fully developed outlet h independent of bin count",
+              num(h100) + " vs " + num(h200));
+  }
+}
+
 // Sample-plate single-phase input (mirror of the web couple.test / smoke.e2e setup): CoolProp-free
 // because the LiquidPropTable is the synthetic fixture and simulatePlate/couple never link CoolProp.
 // inletTemperature = 300 K; inletEnthalpy = the fixture's h(300 K) = 4180·10 = 41800 J/kg.
@@ -576,6 +827,10 @@ int main() {
   testMarch();
   testMarchHandCase();    // E18 2D.2, spec 2D test 3 (hand-computed march)
   testMarchIdentities();  // E18 2D.2, spec 2D test 3 (march identities)
+  testHFieldHandProfile();       // E18 2D.3, hand-computed h profile
+  testHFieldLimitAndEntrance();  // E18 2D.3, fully developed limit, entrance decay, duct pointer
+  testHFieldTransition();        // E18 2D.3, continuity across 2300 and 4000, fixed-bin monotone
+  testHFieldBinCount();          // E18 2D.3, bin-count independence beyond the bin-edge average
   testCoupleHotBlock();
   testRjcInletReference();
   testSpPropsRangeEmission();

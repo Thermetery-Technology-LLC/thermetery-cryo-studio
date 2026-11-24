@@ -1,19 +1,22 @@
 // ============================================================================================
 // hField.cpp — single-phase per-face h/Tf field
-// (1:1 transliteration of src/engine/plate/channels/singlePhase/hField.ts).
+// (E7β transliteration of src/engine/plate/channels/singlePhase/hField.ts; Nu from the native
+// duct-shape and entrance model since E18 2D.3, D-E18-6 — see the banner of hField.hpp).
 // ============================================================================================
 #include "cryo/plate/channels/singlePhase/hField.hpp"
 
-#include "cryo/plate/channels/correlations.hpp"  // singlePhaseNu
+#include "cryo/plate/channels/singlePhase/duct.hpp"  // singlePhaseDuctNu, ductShapeFromBins
 
 namespace cryo::plate {
 
 namespace {
-/// Single-phase h on the local liquid state (full-flow Re; ρ is not in the Nu correlation).
-double liquidH(double G, double Dh, double mu, double k, double cp) {
+/// Single-phase h on the local liquid state over the bin [x_a, x_b] (full-flow Re; ρ is not in
+/// the Nu correlation): the bin-mean duct-shape Nu with the thermal entrance and the transition.
+double liquidH(double G, double Dh, double mu, double k, double cp, const DuctShape& shape,
+               double xA, double xB) {
   const double Re = (G * Dh) / mu;
   const double Pr = (cp * mu) / k;
-  return (singlePhaseNu(Re, Pr) * k) / Dh;
+  return (singlePhaseDuctNu(Re, Pr, shape, Dh, xA, xB) * k) / Dh;
 }
 }  // namespace
 
@@ -29,6 +32,12 @@ SinglePhaseHFieldResult evaluateSinglePhaseHField(const std::vector<SinglePhaseF
     const std::vector<int32_t>& faceSolidCell = *pack.faceSolidCell;
     const std::vector<int16_t>& binOfFace = *pack.binOfFace;
     const std::size_t nf = faceSolidCell.size();
+    const double ds = bins.ds;
+
+    // The channel's duct shape: the orchestrator's, else the one the bins give with no extra
+    // length (the march's rule, so both read the same shape).
+    const DuctShape ownShape = pack.duct ? DuctShape{} : ductShapeFromBins(bins, 0.0);
+    const DuctShape& shape = pack.duct ? *pack.duct : ownShape;
 
     SinglePhaseHFieldChannelOut out;
     out.h.assign(nf, 0.0);
@@ -36,21 +45,21 @@ SinglePhaseHFieldResult evaluateSinglePhaseHField(const std::vector<SinglePhaseF
     std::vector<double> hBinSum(static_cast<std::size_t>(bins.nBins), 0.0);
     std::vector<double> hBinCount(static_cast<std::size_t>(bins.nBins), 0.0);
 
-    // Per-bin memo of the local liquid state (props at the bin's local fluid T).
-    std::vector<char> haveSt(static_cast<std::size_t>(bins.nBins), 0);
-    std::vector<LiquidState> stByBin(static_cast<std::size_t>(bins.nBins));
+    // Per-bin memo of the bin's h (props at the bin's local fluid T, Nu over the bin's edges).
+    std::vector<char> haveH(static_cast<std::size_t>(bins.nBins), 0);
+    std::vector<double> hByBin(static_cast<std::size_t>(bins.nBins), 0.0);
 
     for (std::size_t f = 0; f < nf; ++f) {
       const int16_t j0 = binOfFace[f];
       const std::size_t j = static_cast<std::size_t>(j0 < 0 ? bins.nBins - 1 : j0);
-      const double G = march.G[j];
-      const double Dh = bins.Dh[j];
-      if (!haveSt[j]) {
-        stByBin[j] = interp->atT(march.T[j]);
-        haveSt[j] = 1;
+      if (!haveH[j]) {
+        const LiquidState st = interp->atT(march.T[j]);
+        const double xA = static_cast<double>(j) * ds;
+        const double xB = static_cast<double>(j + 1) * ds;
+        hByBin[j] = liquidH(march.G[j], bins.Dh[j], st.mu, st.k, st.cp, shape, xA, xB);
+        haveH[j] = 1;
       }
-      const LiquidState& st = stByBin[j];
-      const double hf = liquidH(G, Dh, st.mu, st.k, st.cp);
+      const double hf = hByBin[j];
       out.h[f] = hf;
       out.Tf[f] = march.T[j];
       hBinSum[j] += hf;
