@@ -622,6 +622,19 @@ PortFieldEdit withPortField(cryo::app::AppState& st, PlateControlIntent& intent,
   return out;
 }
 
+PortFieldRejection portFieldRejection(const cryo::app::AppState& st, const PortFieldEdit& edit) {
+  return PortFieldRejection{edit.message, st.plateInputRevision, st.plate.channels.inlet,
+                            st.plate.channels.outlet};
+}
+
+void dropStalePortFieldRejection(std::optional<PortFieldRejection>& rejection,
+                                 const cryo::app::AppState& st) {
+  if (rejection && (rejection->plateInputRevision != st.plateInputRevision ||
+                    !samePortRegion(rejection->inlet, st.plate.channels.inlet) ||
+                    !samePortRegion(rejection->outlet, st.plate.channels.outlet)))
+    rejection.reset();
+}
+
 double defaultPouredValue(bool massBasis) { return massBasis ? 0.006 : 1e-5; }
 
 // E7γ default TEC seed: TEC1-12706 datasheet maxima @ Th_ref = 300 K, single module, 3 A drive —

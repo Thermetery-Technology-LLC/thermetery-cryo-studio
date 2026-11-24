@@ -450,8 +450,7 @@ void testUniformCheck() {
       cryo::plate::meshBounds(mesh).min, ihsPreview->addedLayers,
       ihsPreview->addedLayers + preview->grid.nz);
   check(!sameWarnings(ihsWithLayers.ports.warnings, ihsDirect.ports.warnings) ||
-            ihsWithLayers.ports.fedChannelIds != ihsDirect.ports.fedChannelIds ||
-            ihs.fedChannels == 1,
+            ihsWithLayers.ports.fedChannelIds != ihsDirect.ports.fedChannelIds,
         "(control) the IHS case is meaningful");
 
   // A placed source body: the solve feeds the body trio (addedLayers, plateTopLayer). Without the
@@ -567,13 +566,13 @@ void testPortCheckCache() {
 
 void testAdaptiveStatus() {
   using cryo::app::PlateSolveCompletion;
-  check(adaptivePortStatus(std::nullopt, true) == "Prepare / check Adaptive checks the ports.",
+  check(adaptivePortStatus(std::nullopt, true, true) == "Prepare / check Adaptive checks the ports.",
         "no report yet");
   cryo::app::PlatePreparationReport report;
   report.completion = PlateSolveCompletion::Completed;
-  check(adaptivePortStatus(report, false) == "Prepare / check Adaptive checks the ports.",
+  check(adaptivePortStatus(report, false, true) == "Prepare / check Adaptive checks the ports.",
         "a report for earlier inputs is not shown as the verdict");
-  check(adaptivePortStatus(report, true) ==
+  check(adaptivePortStatus(report, true, true) ==
             "Prepare / check Adaptive: both ports feed the channels.",
         "a completed report");
   report.completion = PlateSolveCompletion::Failed;
@@ -587,16 +586,52 @@ void testAdaptiveStatus() {
   port.message = "An internal cavity is not fed by both physical ports; no uniform-h "
                  "substitution is permitted.";
   report.diagnostics = {thin, port};
-  check(adaptivePortStatus(report, true) ==
+  check(adaptivePortStatus(report, true, true) ==
             "Prepare / check Adaptive refused before the port check; review its diagnostics.",
         "a report that failed before the geometry prepared is not a port verdict");
   report.mesh = cryo::app::PlateMeshStatistics{};
-  check(adaptivePortStatus(report, true) == port.message,
+  check(adaptivePortStatus(report, true, true) == port.message,
         "a prepared geometry that failed shows the port verdict's text");
   report.completion = PlateSolveCompletion::Cancelled;
-  check(adaptivePortStatus(report, true) ==
+  check(adaptivePortStatus(report, true, true) ==
             "Prepare / check Adaptive was cancelled before the port check.",
         "a cancelled report");
+}
+
+
+// 2B.5 review: preparePlateReport checks the ports only when the prepared input carries channels.
+// Without them (here two-phase from a cycle that was never solved) a Completed report is no port
+// verdict, so the line must not read as a pass, whatever the report says.
+void testAdaptiveStatusWithoutChannelFlow() {
+  using cryo::app::PlateSolveCompletion;
+  const std::string neutral =
+      "Prepare / check Adaptive checks the ports once the channel flow is set.";
+  const std::string pass = "Prepare / check Adaptive: both ports feed the channels.";
+  cryo::app::PlatePreparationReport report;
+  report.completion = PlateSolveCompletion::Completed;
+  report.mesh = cryo::app::PlateMeshStatistics{};
+  check(adaptivePortStatus(report, true, false) == neutral,
+        "a completed report without a channel flow is not a pass");
+  check(adaptivePortStatus(std::nullopt, true, false) == neutral, "no report, no channel flow");
+  check(adaptivePortStatus(report, false, false) == neutral, "an earlier report, no channel flow");
+  report.completion = PlateSolveCompletion::Failed;
+  check(adaptivePortStatus(report, true, false) == neutral,
+        "a failed report without a channel flow is no port verdict either");
+
+  // The state the review reproduced: the Waterblock, two-phase from a cycle with no cycle solved.
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  st.plate.channels.phase = cryo::ChannelPhase::TwoPhase;
+  st.plate.channels.source = cryo::app::ChannelsSource::FromCycle;
+  st.cycleResult.reset();
+  check(st.plate.channels.enabled && st.plate.channels.inlet && st.plate.channels.outlet,
+        "(control) the preset has channels on with both ports");
+  const auto input = st.plateInput();
+  check(input.has_value() && !input->channels.has_value() && !st.effectiveChannelSpec(),
+        "(control) the prepared input carries no channels, so Prepare checks no port");
+  report.completion = PlateSolveCompletion::Completed;
+  check(adaptivePortStatus(report, true, st.effectiveChannelSpec().has_value()) != pass,
+        "the card's status for that state is not the pass text");
 }
 
 // [F] ruling 24: a pick that reproduces the stored port marks and advances nothing.
@@ -641,6 +676,7 @@ int main() {
   testUniformCheck();
   testPortCheckCache();
   testAdaptiveStatus();
+  testAdaptiveStatusWithoutChannelFlow();
   testUnchangedPickIsNoEdit();
   if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
   return failures ? 1 : 0;

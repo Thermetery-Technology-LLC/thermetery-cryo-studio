@@ -1351,9 +1351,33 @@ int main() {
               !equalIntent.ports,
           "2B.5: min = max and a non-finite value are refused");
 
+    // 2B.5 review: the card keeps the refusal while the ports are those it was refused against,
+    // and drops it once they change by any route, not only an accepted field.
+    std::optional<cryostudio::ui::PortFieldRejection> shown =
+        cryostudio::ui::portFieldRejection(st, second);
+    cryostudio::ui::dropStalePortFieldRejection(shown, st);
+    check(shown && shown->message == "The inlet x max must be above its x min.",
+          "2B.5: the refusal stays while nothing has changed");
+
     // Undo restores the region before the typed edit.
     check(st.undoPlateEdit() && samePortRegion(st.plate.channels.inlet, inlet0),
           "2B.5: undo restores the port before the typed edit");
+    cryostudio::ui::dropStalePortFieldRejection(shown, st);
+    check(!shown, "2B.5: Ctrl+Z drops the refusal the restored port no longer matches");
+    {
+      // A port written without the revision moving (any route that changes the stored port).
+      shown = cryostudio::ui::portFieldRejection(st, second);
+      const auto keepInlet = st.plate.channels.inlet;
+      st.plate.channels.inlet = cryo::PortBox{{0.001, 0, 0}, {0.002, 0.02, 0.008}};
+      cryostudio::ui::dropStalePortFieldRejection(shown, st);
+      check(!shown, "2B.5: a changed stored port drops the refusal");
+      st.plate.channels.inlet = keepInlet;
+      // A design or preset load advances the plate revision.
+      shown = cryostudio::ui::portFieldRejection(st, second);
+      st.markPlateInputChanged();
+      cryostudio::ui::dropStalePortFieldRejection(shown, st);
+      check(!shown, "2B.5: a plate revision change drops the refusal");
+    }
 
     // Two fields committed in one frame are one step; the second edits the first's result.
     st.beginPlateEdit();

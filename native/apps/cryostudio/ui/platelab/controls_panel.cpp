@@ -110,7 +110,7 @@ void drawPortFields(cryo::app::AppState& st, PlateLabUiState& ui, PlateControlIn
       if (auto v = plateNumberField(ui, fields[i].id, fields[i].metres * 1000.0, 3, std::nullopt,
                                     std::nullopt, nullptr, locked, widthPx, title)) {
         const PortFieldEdit edit = withPortField(st, intent, end, fields[i].field, *v);
-        if (edit.rejected) ui.portFieldRejection = edit.message;
+        if (edit.rejected) ui.portFieldRejection = portFieldRejection(st, edit);
         else if (edit.applied) ui.portFieldRejection.reset();
       }
     }
@@ -135,7 +135,7 @@ void drawPortFields(cryo::app::AppState& st, PlateLabUiState& ui, PlateControlIn
                                 sphere.radius * 1000.0, 3, std::nullopt, std::nullopt, "mm",
                                 locked, -1.0f, title)) {
     const PortFieldEdit edit = withPortField(st, intent, end, PortField::Radius, *v);
-    if (edit.rejected) ui.portFieldRejection = edit.message;
+    if (edit.rejected) ui.portFieldRejection = portFieldRejection(st, edit);
     else if (edit.applied) ui.portFieldRejection.reset();
   }
 }
@@ -153,7 +153,11 @@ void drawPortCheckStatus(const cryo::app::AppState& st, const PlateLabUiState& u
       st.plate.discretization ? st.plate.discretization->mode : cryo::DiscretizationMode::Uniform;
   if (method == cryo::DiscretizationMode::Adaptive) {
     const bool current = st.plate.preparationInputRevision == st.plateInputRevision;
-    hintText(adaptivePortStatus(st.plate.preparationReport, current));
+    // Prepare checks the ports only when the prepared input carries channels. plateInput() sets
+    // them from effectiveChannelSpec, and every input it reads (a solved cycle included) advances
+    // plateInputRevision, so at the current revision this is what the report was prepared with.
+    const bool portsChecked = st.effectiveChannelSpec().has_value();
+    hintText(adaptivePortStatus(st.plate.preparationReport, current, portsChecked));
     return;
   }
   const PortCheck* check = currentPortCheck(ui.portCheck, channels.inlet, channels.outlet,
@@ -414,9 +418,10 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     // Every port writer below is gated on the presentation; while a 2A generator drives the plate
     // each disabled writer says why (kPortGeneratorLockTooltip).
     const bool portsLocked = presentation.generatorActive;
+    dropStalePortFieldRejection(ui.portFieldRejection, st);
     drawPortFields(st, ui, intent, PortEnd::Inlet, channels.inlet, !presentation.canEditPorts);
     drawPortFields(st, ui, intent, PortEnd::Outlet, channels.outlet, !presentation.canEditPorts);
-    if (ui.portFieldRejection) warnText(*ui.portFieldRejection);
+    if (ui.portFieldRejection) warnText(ui.portFieldRejection->message);
 
     const float btnW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     if (!presentation.canAutoPropose) ImGui::BeginDisabled();

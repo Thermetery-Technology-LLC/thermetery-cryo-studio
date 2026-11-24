@@ -128,8 +128,10 @@ struct PlateLabUiState {
   /// persisted, never part of an undo step.
   PortCheckCache portCheck;
   /// E18 2B.5: why the last typed port value was refused (withPortField), shown under the port
-  /// fields until the next accepted port edit. nullopt when nothing was refused.
-  std::optional<std::string> portFieldRejection;
+  /// fields until the ports change by any route (dropStalePortFieldRejection: an accepted field,
+  /// Auto-propose, Clear, undo/redo, a viewport pick, a design or preset load). nullopt when
+  /// nothing was refused.
+  std::optional<PortFieldRejection> portFieldRejection;
   PlateLabAdapterState adapter;
 };
 

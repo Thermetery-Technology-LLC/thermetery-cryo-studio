@@ -273,6 +273,25 @@ struct PortFieldEdit {
 PortFieldEdit withPortField(cryo::app::AppState& st, PlateControlIntent& intent, PortEnd end,
                             PortField field, double valueMm);
 
+/// E18 2B.5: a refused typed port value as the Channels card keeps it (PlateLabUiState). It names
+/// the plate revision and the stored ports it was refused against, so the card drops it once the
+/// ports change by any route: Ctrl+Z / Ctrl+Y, a viewport pick, a design or preset load, as well
+/// as an accepted field, Auto-propose or Clear.
+struct PortFieldRejection {
+  std::string message;
+  std::uint64_t plateInputRevision{0};
+  std::optional<cryo::PortRegion> inlet;
+  std::optional<cryo::PortRegion> outlet;
+};
+
+/// The rejection for `edit` against the current store (call it when edit.rejected).
+PortFieldRejection portFieldRejection(const cryo::app::AppState& st, const PortFieldEdit& edit);
+
+/// Clears `rejection` when it no longer describes the store: the plate revision moved or either
+/// stored port differs from the one it was refused against. Writes no AppState.
+void dropStalePortFieldRejection(std::optional<PortFieldRejection>& rejection,
+                                 const cryo::app::AppState& st);
+
 // E15/M0 (D-E15-4): the channels-card coolant selector model — every string lives here (the
 // renderer owns widget order only). One option per cryo::coolantLibrary() row, Water first with
 // `spec` ABSENT (selecting it clears `fluid` ⇒ the shipped path, present-IFF by construction);

@@ -211,9 +211,13 @@ const PortCheck* currentPortCheck(const PortCheckCache& cache,
     cryo::WettedMode wettedMode, bool channelsEnabled, cryo::DiscretizationMode method);
 
 /// The Adaptive status line from the Prepare / check Adaptive report. `current` is false when the
-/// report describes earlier inputs. A report that failed after the geometry was prepared (it
-/// carries mesh statistics) failed on the port verdict, which preparePlateReport appends last.
+/// report describes earlier inputs. `portsChecked` says whether the prepared input carried
+/// channels: preparePlateReport checks the ports only then, so without them (two-phase from a
+/// cycle not yet solved, a manual flow or pressure of zero; AppState::effectiveChannelSpec
+/// absent) a Completed report is no port verdict and the line stays neutral, never the pass text.
+/// A report that failed after the geometry was prepared (it carries mesh statistics) failed on
+/// the port verdict, which preparePlateReport appends last.
 std::string adaptivePortStatus(const std::optional<cryo::app::PlatePreparationReport>& report,
-                               bool current);
+                               bool current, bool portsChecked);
 
 }  // namespace cryostudio::ui

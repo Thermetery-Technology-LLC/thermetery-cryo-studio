@@ -295,8 +295,10 @@ const PortCheck* currentPortCheck(const PortCheckCache& cache,
 }
 
 std::string adaptivePortStatus(const std::optional<cryo::app::PlatePreparationReport>& report,
-                               bool current) {
+                               bool current, bool portsChecked) {
   using cryo::app::PlateSolveCompletion;
+  // No channel flow: Prepare skips the port check, so no report is a port verdict (2B.5 review).
+  if (!portsChecked) return "Prepare / check Adaptive checks the ports once the channel flow is set.";
   if (!report || !current) return "Prepare / check Adaptive checks the ports.";
   switch (report->completion) {
     case PlateSolveCompletion::Completed:
