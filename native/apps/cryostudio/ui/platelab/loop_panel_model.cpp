@@ -26,6 +26,7 @@ namespace {
 using cryo::app::fmt;
 using cryo::app::fmtDeltaP;
 using cryo::app::fmtH;
+using cryo::app::fmtK;
 using cryo::app::fmtMdot;
 using cryo::app::fmtP;
 using cryo::app::fmtQ;
@@ -981,6 +982,225 @@ LoopCoolantPreviewView presentLoopCoolantPreview(const std::optional<CoolantPrev
   }
   for (const cryo::SimWarning& w : p.rows) view.messages.push_back(w.code + ": " + w.message);
   return view;
+}
+
+// ============================================================================================
+// E18 2F.6 — the chiller loop's results, the ΔP bar, the pump-curve plot and the Apply status.
+// ============================================================================================
+
+namespace {
+
+constexpr double kLitresPerM3 = 1e3;
+/// Re below this is laminar in a line (secondary_lines' LINE_LAMINAR rule, Re in (0, 2300)).
+constexpr double kLineLaminarReynolds = 2300.0;
+/// Headroom above the largest plotted ΔP and past the operating flow on the curve plot.
+constexpr double kCurvePlotHeadroom = 1.1;
+/// Without a runout (a flat curve) the plot spans twice the operating flow.
+constexpr double kCurvePlotSpanWithoutRunout = 2.0;
+/// A runout at or below the operating flow (not a valid run) still shows the point.
+constexpr double kCurvePlotMinSpan = 1.25;
+
+std::string watts1(double w) { return fmt(w, 1) + " W"; }
+
+std::string reynoldsText(double re) { return re > 0 ? fmt(re, 0) : kEmDash; }
+
+bool isLaminar(double re) { return re > 0 && re < kLineLaminarReynolds; }
+
+}  // namespace
+
+std::string fmtLoopDeltaP(double pascals) {
+  if (std::isfinite(pascals) && std::abs(pascals) < 999.95) return fmt(pascals, 1) + " Pa";
+  return fmtDeltaP(pascals);
+}
+
+std::optional<LoopSecondaryResultsView> presentLoopSecondaryResults(
+    const cryo::PlateLoopResult& result, const std::optional<cryo::PumpSpec>& pump,
+    bool resultCurrent) {
+  if (!result.secondary.has_value()) return std::nullopt;
+  const cryo::SecondaryLoopResult& s = *result.secondary;
+  LoopSecondaryResultsView view;
+  view.title = "Chiller loop";
+
+  view.rows.push_back(row("Supply T", fmtT(s.supply.temperature, 2), PlateResultTone::Default,
+                          "Into the plate manifold, after the pump and the supply line."));
+  view.rows.push_back(row("Return T", fmtT(s.ret.temperature, 2), PlateResultTone::Default,
+                          "Into the chiller, after the return line."));
+  view.rows.push_back(row("Chiller outlet T", fmtT(s.chillerOut.temperature, 2),
+                          PlateResultTone::Default, "Out of the chiller: the pump suction."));
+  view.rows.push_back(row("Coolant " + kMdot, fmtMdot(s.mdot, 1)));
+  view.rows.push_back(row("Chiller duty", watts1(s.sinkDuty), PlateResultTone::Default,
+                          "Heat the chiller removes: the plate duty plus the line heat gains (plus "
+                          "the pump heat when the pump heats the fluid)."));
+  view.rows.push_back(row("Pump " + kDelta + "P", fmtLoopDeltaP(s.pumpDP), PlateResultTone::Default,
+                          "The rise the pump supplies: supply line + plates + return line."));
+  view.rows.push_back(row("Pump power", watts1(s.pumpShaftW), PlateResultTone::Default,
+                          "Shaft power (hydraulic " + watts1(s.pumpHydraulicW) +
+                              " over the pump efficiency)."));
+  view.rows.push_back(row("Line heat gain",
+                          "supply " + watts1(s.lineHeatGain.supply) + kSeparator + "return " +
+                              watts1(s.lineHeatGain.ret),
+                          PlateResultTone::Default,
+                          "Heat into the coolant from the ambient and the authored gain; negative is "
+                          "a loss to the ambient."));
+  const bool laminar = isLaminar(s.reynolds.supply) || isLaminar(s.reynolds.ret);
+  view.rows.push_back(row("Reynolds",
+                          "supply " + reynoldsText(s.reynolds.supply) + kSeparator + "return " +
+                              reynoldsText(s.reynolds.ret),
+                          laminar ? PlateResultTone::Warning : PlateResultTone::Default,
+                          laminar ? std::string("A line runs laminar (Re below 2300, "
+                                                "LINE_LAMINAR): its heat transfer and pressure "
+                                                "drop follow the laminar laws.")
+                                  : std::string("At each line's mean temperature; " + kEmDash +
+                                                " means no line.")));
+  view.rows.push_back(row("Inventory", fmt(s.inventory.totalMass, 2) + " kg",
+                          PlateResultTone::Default,
+                          "Coolant in the lines " + fmt(s.inventory.lineVolume * kLitresPerM3, 2) +
+                              " L" + kSeparator + "in the plates " +
+                              fmt(s.inventory.plateVolume * kLitresPerM3, 2) +
+                              " L (0 for uniform-h stations)."));
+  if (s.freezeMarginK.has_value()) {
+    const double margin = *s.freezeMarginK;
+    view.rows.push_back(row(
+        "Freeze margin", fmtK(margin, 2),
+        margin <= 0                             ? PlateResultTone::Critical
+        : margin < cryo::kCoolantFreezeMarginK ? PlateResultTone::Warning
+                                                : PlateResultTone::Default,
+        "Coldest loop temperature above the freezing point" +
+            (s.freezeT.has_value() ? " " + fmtT(*s.freezeT, 2) : std::string()) +
+            "; the run warns inside " + fmt(cryo::kCoolantFreezeMarginK, 0) + " K."));
+  } else {
+    view.rows.push_back(row("Freeze margin", "not known (no freeze guard)",
+                            PlateResultTone::Default,
+                            "HEOS liquids have no freeze guard: the table knows no freezing "
+                            "point, so no margin is checked."));
+  }
+  view.rows.push_back(row("Closure", s.closureConverged ? "converged" : "not converged",
+                          s.closureConverged ? PlateResultTone::Ok : PlateResultTone::Warning,
+                          std::to_string(s.closureIterations) +
+                              (s.closureIterations == 1 ? " loop evaluation" : " loop evaluations"),
+                          true));
+  if (s.cycle.has_value()) {
+    view.rows.push_back(row("Cycle Te", fmtT(s.cycle->Te, 2), PlateResultTone::Default,
+                            "The evaporating temperature the chiller outlet cannot undercut."));
+    view.rows.push_back(row("Cycle Qevap", watts1(s.cycle->Qevap)));
+    view.rows.push_back(row("Cycle COP", cryo::app::fmtCOP(s.cycle->COP), PlateResultTone::Default,
+                            std::to_string(s.cycle->cycleSolves) +
+                                (s.cycle->cycleSolves == 1 ? " cycle solve" : " cycle solves")));
+  }
+  if (s.sinkCapacityRate.has_value())
+    view.rows.push_back(row("Medium " + kMdot + kMiddleDot + "cp", cryo::app::fmtUA(*s.sinkCapacityRate, 1),
+                            PlateResultTone::Default,
+                            "The capacity rate the Evaporator Apply writes into the Builder part."));
+  if (s.sinkEffectiveness.has_value())
+    view.rows.push_back(row("Effectiveness", fmt(*s.sinkEffectiveness, 3)));
+  if (s.closureResidualK.has_value())
+    view.rows.push_back(row("Closure residual", fmtK(*s.closureResidualK, 4)));
+  if (s.pumpHeatW.has_value())
+    view.rows.push_back(row("Pump heat to fluid", watts1(*s.pumpHeatW)));
+
+  // The stacked ΔP bar: supply line, plates (dPCommon), return line.
+  {
+    const double parts[3] = {s.lineDrops.supply, result.dPCommon, s.lineDrops.ret};
+    const char* labels[3] = {"supply line", "plates", "return line"};
+    bool valid = true;
+    for (double p : parts) valid = valid && std::isfinite(p) && p >= 0;
+    const double sum = parts[0] + parts[1] + parts[2];
+    if (valid && sum > 0 && std::isfinite(sum)) {
+      LoopDpBarView bar;
+      bar.title = "Pump " + kDelta + "P " + fmtLoopDeltaP(sum);
+      bar.tooltip = "Where the pump's rise goes: the supply line, the plate manifold and the "
+                    "return line.";
+      for (int i = 0; i < 3; ++i) {
+        LoopDpSegment seg;
+        seg.label = labels[i];
+        seg.pascals = parts[i];
+        seg.share = parts[i] / sum;
+        seg.value = fmtLoopDeltaP(parts[i]) + " (" + fmt(seg.share * kPercent, 0) + " %)";
+        bar.segments.push_back(std::move(seg));
+      }
+      view.dpBar = std::move(bar);
+    }
+  }
+
+  // The curve pump: rows present only with pumpCurveDP; the plot also needs the coefficients.
+  if (s.pumpCurveDP.has_value()) {
+    view.curveRows.push_back(row("Operating point", fmtMdot(s.mdot, 1) + kSeparator +
+                                                        fmtLoopDeltaP(*s.pumpCurveDP),
+                                 PlateResultTone::Default,
+                                 "Where the pump curve meets the system: the pump's " + kDelta +
+                                     "P at the reported flow."));
+    view.curveRows.push_back(row(
+        "Curve " + std::string("\xE2\x88\x92") + " system",
+        s.pumpCurveResidual.has_value() ? fmtLoopDeltaP(*s.pumpCurveResidual) : kEmDash,
+        PlateResultTone::Default,
+        s.pumpCurveResidual.has_value()
+            ? std::string("The pump curve minus the system curve at the reported flow.")
+            : std::string("No residual: the reported probe was refused before the plates.")));
+    view.curveRows.push_back(row("Bisection probes",
+                                 std::to_string(s.pumpCurveIterations.value_or(0))));
+
+    const bool curvePump = pump.has_value() && pump->kind == cryo::PumpKind::Curve &&
+                           pump->a0.has_value() && std::isfinite(*pump->a0) && *pump->a0 > 0;
+    if (!resultCurrent) {
+      view.curvePlotNote = "Run the loop again to plot the pump curve: the inputs changed since "
+                           "this result.";
+    } else if (!curvePump) {
+      view.curvePlotNote = "No pump curve to plot: the authored pump has no curve coefficients.";
+    } else if (!(std::isfinite(s.mdot) && s.mdot > 0 && std::isfinite(*s.pumpCurveDP))) {
+      view.curvePlotNote = "No pump curve to plot: the run reported no operating flow.";
+    } else {
+      const double a0 = *pump->a0;
+      const double a1 = pump->a1.value_or(0.0);
+      const double a2 = pump->a2.value_or(0.0);
+      // The runout (ΔP_pump = 0), the engine's cancellation-free root.
+      std::optional<double> runout;
+      if (a2 < 0 || a1 < 0) {
+        const double r = 2.0 * a0 / (-a1 + std::sqrt(a1 * a1 - 4.0 * a2 * a0));
+        if (std::isfinite(r) && r > 0) runout = r;
+      }
+      double xMax = runout.value_or(kCurvePlotSpanWithoutRunout * s.mdot);
+      xMax = std::max(xMax, kCurvePlotMinSpan * s.mdot);
+      LoopPumpCurvePlot plot;
+      plot.mdotKgS.reserve(kLoopPumpCurveSamples);
+      plot.dpPa.reserve(kLoopPumpCurveSamples);
+      double yTop = std::max({a0, *s.pumpCurveDP, s.pumpDP});
+      for (int i = 0; i < kLoopPumpCurveSamples; ++i) {
+        const double m = xMax * static_cast<double>(i) / (kLoopPumpCurveSamples - 1);
+        const double dp = std::max(0.0, a0 + a1 * m + a2 * m * m);
+        plot.mdotKgS.push_back(m);
+        plot.dpPa.push_back(dp);
+        yTop = std::max(yTop, dp);
+      }
+      plot.xMax = xMax;
+      plot.yMax = kCurvePlotHeadroom * yTop;
+      plot.operatingMdot = s.mdot;
+      plot.operatingDp = *s.pumpCurveDP;
+      plot.systemDp = s.pumpDP;
+      plot.title = "Pump curve";
+      plot.xLabel = kMdot + " (g/s)";
+      plot.yLabel = kDelta + "P";
+      plot.xMaxLabel = fmt(cryo::app::toGs(plot.xMax), 1) + " g/s";
+      plot.yMaxLabel = fmtLoopDeltaP(plot.yMax);
+      plot.operatingLabel = "operating point: " + fmtMdot(s.mdot, 1) + kSeparator +
+                            fmtLoopDeltaP(*s.pumpCurveDP);
+      plot.caption = "Line: the authored pump curve. Dot: the operating point the run found. "
+                     "Cross: the system's " + kDelta + "P at that flow.";
+      view.curvePlot = std::move(plot);
+    }
+  }
+  return view;
+}
+
+std::optional<PlateApplyStatusPresentation> presentEvaporatorApplyStatus(
+    const std::optional<AppState::ApplyResult>& status) {
+  if (!status.has_value()) return std::nullopt;
+  if (status->ok) {
+    return PlateApplyStatusPresentation{
+        "Applied return T and " + kMdot + kMiddleDot + "cp to the Evaporator part " + kEmDash +
+            " solve the cycle again to see the effect.",
+        PlateResultTone::Ok};
+  }
+  return presentPlateApplyStatus(status);
 }
 
 }  // namespace cryostudio::ui

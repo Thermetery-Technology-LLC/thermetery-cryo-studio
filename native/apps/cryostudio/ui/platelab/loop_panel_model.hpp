@@ -9,7 +9,9 @@
 // headers coolant_fluid_json.hpp / secondary_loop_json.hpp (header-only, nlohmann through
 // cryo_core), which the section setters use to refuse a value the design-file parser would drop.
 // A consumer adds "${CMAKE_SOURCE_DIR}/libs/core/src" to its include path (the cryostudio target
-// already does).
+// already does). Since E18 2F.6 a consumer also links ui/platelab/results_panel_model.cpp (and the
+// plate_panel_model.cpp it needs, with cryo_plate and libs/plate/src): an Evaporator Apply refusal
+// is presented through presentPlateApplyStatus.
 //
 // E18 2F.2 (spec 2F, "Panel model"): the chiller-loop toggle, the loop's own coolant options and
 // label, the Fluid / Pump / Lines / Chiller section views, the Apply button view and their
@@ -472,5 +474,88 @@ struct LoopCoolantPreviewView {
 /// frame shows the pending note until its own preview arrives.
 LoopCoolantPreviewView presentLoopCoolantPreview(const std::optional<CoolantPreviewRequest>& current,
                                                  const CoolantPreviewState& state);
+
+// ============================================================================================
+// E18 2F.6 — the chiller loop's results: secondary rows, the pressure-drop bar, the pump-curve
+// plot and the Evaporator Apply status (spec 2F, "User interface"; D-E15-13). Inputs stay SI;
+// every unit conversion happens here, at the presentation boundary.
+// ============================================================================================
+
+/// A loop pressure drop with its unit, the plate results' rule (E18 2D.7, [F] ruling 40): Pa
+/// below 1 kPa ("63.5 Pa"), else kPa at one decimal ("67.5 kPa"). The threshold sits at
+/// 999.95 Pa so a value that rounds to 1000.0 Pa is written "1 kPa".
+std::string fmtLoopDeltaP(double pascals);
+
+/// One segment of the stacked pressure-drop bar, in bar order: supply line, plates (the
+/// manifold's dPCommon), return line. `share` is pascals / (sum of the three); the shares sum
+/// to 1 up to round-off.
+struct LoopDpSegment {
+  std::string label;   ///< "supply line" / "plates" / "return line"
+  double pascals{0};
+  double share{0};
+  std::string value;   ///< fmtLoopDeltaP(pascals) + " (" + percent + ")"
+};
+
+/// The stacked ΔP bar under the secondary rows. Present IFF the three parts are finite, none is
+/// negative and their sum is positive.
+struct LoopDpBarView {
+  std::string title;    ///< "Pump ΔP " + fmtLoopDeltaP(sum)
+  std::string tooltip;  ///< what the bar shows (and that the pump supplies the sum)
+  std::vector<LoopDpSegment> segments;
+};
+
+/// The curve pump's plot: ΔP_pump(ṁ) = a0 + a1·ṁ + a2·ṁ² sampled on [0, xMax] (the stored
+/// mass-flow form, SI), the operating point the run reported and the system ΔP there. The
+/// renderer maps the samples into its rectangle with xMax / yMax and prints the labels; it
+/// computes nothing.
+struct LoopPumpCurvePlot {
+  std::vector<double> mdotKgS;  ///< sample abscissae, ascending, first 0, last xMax
+  std::vector<double> dpPa;     ///< the curve at each sample (clipped at 0 past runout)
+  double xMax{0};               ///< kg/s
+  double yMax{0};               ///< Pa (a0 or the largest plotted value, with headroom)
+  double operatingMdot{0};      ///< kg/s: the run's ṁ
+  double operatingDp{0};        ///< Pa: pumpCurveDP at that ṁ
+  double systemDp{0};           ///< Pa: the system's pumpDP at that ṁ
+  std::string title;            ///< "Pump curve"
+  std::string xLabel;           ///< "ṁ (g/s)"
+  std::string yLabel;           ///< "ΔP (kPa)"
+  std::string xMaxLabel;        ///< the value at the right edge, in g/s
+  std::string yMaxLabel;        ///< the value at the top edge, as fmtLoopDeltaP
+  std::string operatingLabel;   ///< "operating point: <g/s> · <ΔP>"
+  std::string caption;          ///< what the curve, dot and cross are
+};
+
+/// The secondary block under the loop rows. Present IFF result.secondary is.
+struct LoopSecondaryResultsView {
+  std::string title;                          ///< "Chiller loop"
+  /// The D-E15-13 rows: supply / return / chiller-outlet T, coolant ṁ, chiller duty, pump ΔP,
+  /// pump power, line heat gain, Reynolds (Warning tone when a line is laminar), inventory, freeze
+  /// margin, closure; then the sink's own rows (evaporator UA: ṁ·cp, effectiveness, residual;
+  /// fromCycle: Te, Qevap, COP, cycle solves) and the pump heat when present.
+  std::vector<PlateResultRow> rows;
+  std::optional<LoopDpBarView> dpBar;
+  /// Present only with pumpCurveDP: operating point, curve minus system, bisection probes.
+  std::vector<PlateResultRow> curveRows;
+  /// Present with pumpCurveDP when `pump` is a curve pump with a0 and the result is current.
+  std::optional<LoopPumpCurvePlot> curvePlot;
+  /// Set with pumpCurveDP when no plot is drawn: why (stale result, or no curve coefficients).
+  std::optional<std::string> curvePlotNote;
+};
+
+/// Number of samples on the plotted pump curve.
+inline constexpr int kLoopPumpCurveSamples = 49;
+
+/// Pure presentation of result.secondary. `pump` is the authored pump (st.plate.loop->pump): the
+/// result does not carry the curve coefficients. `resultCurrent` is plateLoopResultCurrent(): a
+/// stale result plots no curve, because the authored curve may no longer be the one that ran.
+std::optional<LoopSecondaryResultsView> presentLoopSecondaryResults(
+    const cryo::PlateLoopResult& result, const std::optional<cryo::PumpSpec>& pump,
+    bool resultCurrent);
+
+/// The Evaporator Apply status line under the button: success in its own words (the DX text
+/// names the cold-plate node), a refusal through presentPlateApplyStatus (spec 2F, "Failure
+/// handling and web"). nullopt until the button was pressed.
+std::optional<PlateApplyStatusPresentation> presentEvaporatorApplyStatus(
+    const std::optional<cryo::app::AppState::ApplyResult>& status);
 
 }  // namespace cryostudio::ui
