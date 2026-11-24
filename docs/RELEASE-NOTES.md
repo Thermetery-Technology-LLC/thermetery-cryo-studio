@@ -41,6 +41,13 @@ copy has a single place to read from.
   follow-up step 2C.5b.
   The measured cost is in the 2026-11-24 PLAN-v2 amendment. The web app has no thin check and is
   unchanged.
+  Since 2C.5b the measurement is taken once per solve-for and per cycle-coupled search, so the
+  repeated cost above is gone apart from that one measurement (the 3 mm solve-for runs in 0.07 s
+  against 0.35 s; cycle-coupled searches on it spend about 3 percent of their time, not 11); the
+  warnings and every number are the same bytes. Three wording fixes ride along: a recommended size
+  past the solver's limit no longer also names the cell cap, a size or location never prints in
+  exponent form (`1e-05`), and an Adaptive refusal about a source body no longer ends with a plate
+  thin feature.
 
 - **Coolant ports now land where they are drawn on a centred, rotated or offset import, in
   Uniform/manual and headless solves (E18 2B.1, BOTH builds — web and native; engine versions

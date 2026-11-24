@@ -492,6 +492,85 @@ void thinFeatureAdaptive() {
   }
 }
 
+// ---- Step 2C.5b ([F] ruling 18, items d and e) -------------------------------------------------
+// (d) A simulate measures the plate mesh only where a result uses it: at the first pass that
+// classifies a preparation or writes a refusal suffix. A run refused before geometry, or cancelled
+// before its first pass, measures nothing; a run measures at most once; a caller's cache serves
+// the measurement to a repeated run (an Adaptive solve-for's probes). (e) A geometry refusal
+// naming a source body gets no plate thin-feature suffix.
+void thinFeatureMeasureOrder() {
+  namespace dt=cryo::plate::detail;
+  const auto measured=[]{return dt::thinFeatureMeasurementCount();};
+  using cryo::plate::kThinFeatureLostCode;
+  {  // Refused before geometry: Adaptive TEC operation is not qualified.
+    auto input=adaptiveFinInput(1.8,2.2,.001);
+    input.load.sources.front().tec=cryo::TecStageSpec{};
+    const auto c0=measured();
+    const auto r=cryo::plate::simulateAdaptivePlate(input,std::nullopt);
+    check(!r.ok && !r.warnings.empty() && r.warnings.front().code=="E16_ADAPTIVE_UNAVAILABLE",
+          "2C.5b (d): a TEC design refuses before geometry");
+    check(measured()==c0,"2C.5b (d): a run refused before geometry measures nothing");
+  }
+  {  // Cancelled before the first pass.
+    const auto input=adaptiveFinInput(1.8,2.2,.001);
+    const auto c0=measured();
+    const auto r=cryo::plate::simulateAdaptivePlate(input,std::nullopt,{},std::nullopt,std::nullopt,[]{return true;});
+    check(!r.ok && !r.warnings.empty() && r.warnings.front().code=="E16_CANCELLED","2C.5b (d): an at-once cancel refuses");
+    check(measured()==c0,"2C.5b (d): a run cancelled before its first pass measures nothing");
+  }
+  {  // A completed run measures once and still carries its warning; a caller's cache serves a rerun.
+    const auto input=adaptiveFinInput(1.8,2.2,.001);
+    auto c0=measured();
+    const auto first=cryo::plate::simulateAdaptivePlate(input,std::nullopt);
+    check(first.ok && countCode(first.warnings,kThinFeatureLostCode)==1 && measured()-c0==1,
+          "2C.5b (d): a completed run measures once and publishes THIN_FEATURE_LOST");
+    cryo::plate::ThinFeatureMeasurementCache cache;
+    c0=measured();
+    const auto a=cryo::plate::simulateAdaptivePlate(input,std::nullopt,{},std::nullopt,std::nullopt,{},nullptr,&cache);
+    const auto b=cryo::plate::simulateAdaptivePlate(input,std::nullopt,{},std::nullopt,std::nullopt,{},nullptr,&cache);
+    check(measured()-c0==1 && cache.measurements()==1 && cache.reuses()==1,"2C.5b (d): a caller's cache serves the second run");
+    bool same=a.warnings.size()==first.warnings.size() && b.warnings.size()==first.warnings.size();
+    for(size_t i=0;same && i<first.warnings.size();++i)
+      same=a.warnings[i].code==first.warnings[i].code && a.warnings[i].message==first.warnings[i].message &&
+           b.warnings[i].code==first.warnings[i].code && b.warnings[i].message==first.warnings[i].message;
+    check(same,"2C.5b (d): the warnings are the same with and without the cache");
+  }
+  {  // An Adaptive solve-for: every probe is a full run on one mesh, and the solve-for measures once.
+    auto input=adaptiveFinInput(1.8,2.2,.001);
+    input.solveFor=cryo::SolveForSpec{"die",330.0};
+    const auto c0=measured();
+    const auto r=cryo::plate::simulatePlate(input,std::nullopt);
+    const int solves=r.solveForResult?r.solveForResult->solves:-1;
+    std::cout<<"2C.5b Adaptive solve-for: solves="<<solves<<" measurements="<<measured()-c0<<'\n';
+    check(r.ok && solves>=3 && measured()-c0==1 && countCode(r.warnings,kThinFeatureLostCode)==1,
+          "2C.5b (d): an Adaptive solve-for with several probes measures once");
+  }
+  {  // The final in-leaf refusal still writes its suffix, measured once.
+    const auto input=adaptiveFinInput(1.3,1.7,.001);
+    const auto c0=measured();
+    const auto r=cryo::plate::simulateAdaptivePlate(input,std::nullopt);
+    check(!r.ok && r.warnings.front().code=="E16_GEOMETRY_UNRESOLVED" &&
+          r.warnings.front().message.find(" Nearest thin feature: a 0.4 mm wall")!=std::string::npos && measured()-c0==1,
+          "2C.5b (d): the published refusal keeps its suffix and measures once");
+  }
+  {  // (e) A refusal that names a source body: unchanged text, no plate suffix, nothing measured.
+    auto input=adaptiveFinInput(1.3,1.7,.001);
+    input.load.sources.clear();
+    cryo::SourceBodySpec body;body.id="chip";body.power=1;body.component=0;
+    input.sourceBodies.push_back(body);
+    input.sourceBodyComponents.push_back(cryo::plate::makeBoxMesh({.001,.001,.001},{.003,.003,.002}));
+    const auto c0=measured();
+    const auto prep=cryo::plate::prepareAdaptivePlate(input,*input.discretization->adaptive);
+    check(!prep.ok() && prep.refusal && prep.refusal->warnings.front().code=="E16_GEOMETRY_UNRESOLVED",
+          "2C.5b (e): an overlapping source body refuses E16_GEOMETRY_UNRESOLVED");
+    const std::string& message=prep.refusal->warnings.front().message;
+    std::cout<<"2C.5b (e) "<<message<<'\n';
+    check(message.rfind("Adaptive geometry preparation refused. chip: ",0)==0,"2C.5b (e): the refusal names the source body");
+    check(message.find("Nearest thin feature")==std::string::npos,"2C.5b (e): no plate thin-feature suffix on a body refusal");
+    check(measured()==c0,"2C.5b (e): nothing is measured for a refusal that writes no suffix");
+  }
+}
+
 // [F] ruling 21 (amended 2026-11-23): on Adaptive a surviving feature is unresolved when the cell
 // widths its probe spans, S = sum(length in leaf / leaf size), plus tol / h_min, come to fewer than
 // kMinCellsAcross. Synthetic probes exercise the leaf walk; h_min ignores crossings under tol.
@@ -729,6 +808,7 @@ void adaptiveUniformThinParity() {
 int main() {
   namespace ad=cryo::conduction::adaptive;
   thinFeatureAdaptive();
+  thinFeatureMeasureOrder();
   adaptiveProbeCellWidths();
   adaptiveUniformThinParity();
   resolutionEvidence();

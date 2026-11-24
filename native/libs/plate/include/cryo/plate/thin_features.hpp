@@ -39,6 +39,14 @@
 // floorToTwoSigFigs((t + tolerance) / kMinCellsAcross). The E14 voxel advisor and 2A's wall hint
 // call the same two names.
 //
+// REPEATED PREPARATIONS (step 2C.5b, spec 2C's risks table). A solve-for runs preparePlate once
+// per probe and a cycle-coupled search once per candidate, all on one mesh. A
+// ThinFeatureMeasurementCache holds the one measurement they share; preparePlate takes it as a
+// trailing parameter (absent: measure in place, as before), and the solve-for orchestration in
+// simulate.cpp and the coupled search's RunCache each own one. Only the measurement is cached:
+// classification and text run per preparation against that preparation's grid and input, so the
+// warnings are the same bytes with or without the cache.
+//
 // Determinism: double arithmetic only (no long double, D-E17-12), fixed traversal and tie rules,
 // no threads, no clocks, no randomness. Same mesh => byte-identical measurement.
 // ============================================================================================
@@ -48,6 +56,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -151,6 +160,56 @@ ThinFeatureMeasurement measureThinFeatures(
     const cryo::TriangleMesh& mesh,
     std::size_t maxTriangleTests = kThinFeatureTriangleTestBudget);
 
+/// One measurement shared by the repeated preparations of one solve-for or one cycle-coupled
+/// search (step 2C.5b). It holds a single entry. The key is everything measureThinFeatures reads:
+/// the exact bits of mesh.positions (count and every float, compared bytewise, so -0 and +0 or
+/// two NaN payloads are different keys) and the triangle-test budget. A lookup whose key differs
+/// measures afresh and replaces the entry, so a different mesh can never be served a stale
+/// measurement. Nothing about the grid is in the key because the measurement does not read the
+/// grid: callers classify per preparation (classifyThinFeatures), so a different cell size reuses
+/// the measurement and still gets its own groups and text. Not thread-safe: one owner, one thread
+/// (the solve-for controller, or the coupled search's RunCache).
+class ThinFeatureMeasurementCache {
+ public:
+  /// The measurement of `mesh` under `maxTriangleTests`, never null: the held one when the key
+  /// matches, else a fresh measureThinFeatures that becomes the held one.
+  std::shared_ptr<const ThinFeatureMeasurement> measure(
+      const cryo::TriangleMesh& mesh,
+      std::size_t maxTriangleTests = kThinFeatureTriangleTestBudget);
+  /// Lookups that measured (misses) and lookups served from the entry (hits).
+  std::size_t measurements() const { return measurements_; }
+  std::size_t reuses() const { return reuses_; }
+
+ private:
+  std::vector<float> positions_;
+  std::size_t budget_{0};
+  std::shared_ptr<const ThinFeatureMeasurement> held_;
+  std::size_t measurements_{0};
+  std::size_t reuses_{0};
+};
+
+/// Metres as millimetres for message text, rounded to `sigFigs` significant figures (at least 1),
+/// as "%.*g" rounds them but never in exponent form for a finite value: where %g would print an
+/// exponent (below 1e-4 mm or at 10^sigFigs mm and above) the same rounded digits are written in
+/// fixed notation, trailing zeros dropped. Every other value prints exactly as %g prints it. -0
+/// prints as 0. The one formatter of the Uniform and Adaptive thin-feature texts.
+std::string thinFeatureMmText(double metres, int sigFigs);
+
+/// "(x, y, z) mm", each coordinate thinFeatureMmText with four significant figures.
+std::string thinFeatureLocationText(const std::array<double, 3>& metres);
+
+namespace detail {
+/// Test and timing aid (step 2C.5b), not reachable from any design field, flag or UI: how many
+/// times this process has run measureThinFeatures. Process-wide and relaxed; read a difference
+/// around single-threaded work.
+std::uint64_t thinFeatureMeasurementCount();
+/// Test-only: false makes every ThinFeatureMeasurementCache lookup measure afresh and hold
+/// nothing, the behaviour before the cache, so a test can require identical results with the
+/// cache on and off. Process-wide; on by default.
+void setThinFeatureCacheForTesting(bool enabled);
+bool thinFeatureCacheEnabled();
+}  // namespace detail
+
 /// Classify a measurement against any grid (Uniform voxels or an Adaptive partition). Groups are
 /// ordered thinnest first; ties go to the group holding the smaller triangle index. A skipped
 /// measurement yields no groups.
@@ -172,8 +231,12 @@ std::vector<ThinFeatureGroup> classifyThinFeatureProbes(const ThinFeatureMeasure
 /// skipped, else at most one THIN_FEATURE_LOST and one THIN_FEATURE_UNRESOLVED (Warning), each
 /// describing the thinnest group of its kind of outcome and counting the others. When the
 /// recommended voxel size would build a grid over the total cell cap (input.maxTotalCells, else
-/// MAX_TOTAL_CELLS; voxelGridEstimate over the mesh bounding box), the text says so and offers
-/// Adaptive only when adaptivePlateCapabilityIssue(input) is null. Empty when nothing is thin.
+/// MAX_TOTAL_CELLS; voxelGridEstimate over the mesh bounding box), the text says so, naming the
+/// cell count and the cap, or, past MAX_STRUCTURAL_CELLS, only that the solver cannot build that
+/// grid; it then offers Adaptive only when adaptivePlateCapabilityIssue(input) is null. Only the
+/// total cap is checked: the solid-cell cap and IHS or body augmentation would need a voxelization
+/// at the recommended size, and voxelize refuses an over-cap grid with its own message (2C.5b,
+/// [F] ruling 18). Empty when nothing is thin.
 std::vector<cryo::SimWarning> uniformThinFeatureWarnings(
     const cryo::PlateSimInput& input, const ThinFeatureMeasurement& measurement,
     const std::vector<ThinFeatureGroup>& groups);

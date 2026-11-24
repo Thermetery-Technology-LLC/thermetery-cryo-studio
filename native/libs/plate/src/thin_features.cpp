@@ -9,10 +9,13 @@
 #include "cryo/plate/thin_features.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <string>
@@ -339,8 +342,44 @@ double floorToTwoSigFigs(double v) {
   return q > v ? v : q;
 }
 
+namespace {
+/// Step 2C.5b test and timing aids (thin_features.hpp, namespace detail). Neither feeds a result.
+std::atomic<std::uint64_t> gMeasurementCount{0};
+std::atomic<bool> gCacheEnabled{true};
+}  // namespace
+
+namespace detail {
+std::uint64_t thinFeatureMeasurementCount() { return gMeasurementCount.load(std::memory_order_relaxed); }
+void setThinFeatureCacheForTesting(bool enabled) { gCacheEnabled.store(enabled, std::memory_order_relaxed); }
+bool thinFeatureCacheEnabled() { return gCacheEnabled.load(std::memory_order_relaxed); }
+}  // namespace detail
+
+std::shared_ptr<const ThinFeatureMeasurement> ThinFeatureMeasurementCache::measure(
+    const cryo::TriangleMesh& mesh, std::size_t maxTriangleTests) {
+  const std::vector<float>& p = mesh.positions;
+  // The key compares bytes, not values: the measurement is a function of these exact bits.
+  const bool same = held_ && budget_ == maxTriangleTests && positions_.size() == p.size() &&
+                    (p.empty() || std::memcmp(positions_.data(), p.data(), p.size() * sizeof(float)) == 0);
+  if (same && detail::thinFeatureCacheEnabled()) {
+    ++reuses_;
+    return held_;
+  }
+  ++measurements_;
+  auto fresh = std::make_shared<const ThinFeatureMeasurement>(measureThinFeatures(mesh, maxTriangleTests));
+  if (detail::thinFeatureCacheEnabled()) {
+    positions_ = p;
+    budget_ = maxTriangleTests;
+    held_ = fresh;
+  } else {
+    positions_.clear();
+    held_.reset();
+  }
+  return fresh;
+}
+
 ThinFeatureMeasurement measureThinFeatures(const cryo::TriangleMesh& mesh,
                                            std::size_t maxTriangleTests) {
+  gMeasurementCount.fetch_add(1, std::memory_order_relaxed);
   ThinFeatureMeasurement m;
   const std::size_t n = mesh.positions.size() / 9;
   m.triangleCount = n;
@@ -540,20 +579,55 @@ std::vector<ThinFeatureGroup> classifyThinFeatures(const ThinFeatureMeasurement&
 }
 
 
-// ---- Warning text (2C.2) ----------------------------------------------------------------------
+// ---- Warning text (2C.2; one formatter, 2C.5b) -----------------------------------------------
+// snprintf in the "C" locale the engine runs in. %g picks fixed notation exactly when the
+// decimal exponent X of the value rounded to P significant figures satisfies -4 <= X < P, and
+// then prints those P digits with trailing zeros removed. Outside that range it would print an
+// exponent; there the same rounded digits ("%.*e" rounds to the same P figures) are placed in
+// fixed notation instead, so a coordinate residue of 1e-17 mm reads 0.00000000000000001 and a
+// 12345.6 mm coordinate reads 12350, never 1e-17 or 1.235e+04.
+std::string thinFeatureMmText(double metres, int sigFigs) {
+  const int p = std::max(1, sigFigs);
+  const double mm = metres * 1e3 + 0.0;  // + 0.0 folds -0 onto 0
+  char buf[48];
+  std::snprintf(buf, sizeof buf, "%.*g", p, mm);
+  if (!std::isfinite(mm) || std::strpbrk(buf, "eE") == nullptr) return buf;
+  // "-d.ddde+XX": the sign, P digits and X, as %g rounded them.
+  char sci[64];
+  std::snprintf(sci, sizeof sci, "%.*e", p - 1, mm);
+  const char* c = sci;
+  std::string out;
+  if (*c == '-') {
+    out = "-";
+    ++c;
+  }
+  std::string digits;
+  for (; *c != '\0' && *c != 'e' && *c != 'E'; ++c)
+    if (*c >= '0' && *c <= '9') digits.push_back(*c);
+  const long x = (*c == '\0') ? 0 : std::strtol(c + 1, nullptr, 10);
+  while (digits.size() > 1 && digits.back() == '0') digits.pop_back();
+  if (x >= 0) {
+    const std::size_t intDigits = static_cast<std::size_t>(x) + 1;
+    if (digits.size() <= intDigits) {
+      out += digits + std::string(intDigits - digits.size(), '0');
+    } else {
+      out += digits.substr(0, intDigits) + "." + digits.substr(intDigits);
+    }
+  } else {
+    out += "0." + std::string(static_cast<std::size_t>(-x - 1), '0') + digits;
+  }
+  return out;
+}
+
+std::string thinFeatureLocationText(const std::array<double, 3>& p) {
+  return "(" + thinFeatureMmText(p[0], 4) + ", " + thinFeatureMmText(p[1], 4) + ", " +
+         thinFeatureMmText(p[2], 4) + ") mm";
+}
+
 namespace {
 
-/// Metres as millimetres for message text: three significant figures for a size, four for a
-/// coordinate. snprintf in the "C" locale the engine runs in; -0 prints as 0.
-std::string mmText(double metres, int sigFigs) {
-  char buf[48];
-  std::snprintf(buf, sizeof buf, "%.*g", sigFigs, metres * 1e3 + 0.0);
-  return buf;
-}
-
-std::string locationText(const std::array<double, 3>& p) {
-  return "(" + mmText(p[0], 4) + ", " + mmText(p[1], 4) + ", " + mmText(p[2], 4) + ") mm";
-}
+std::string mmText(double metres, int sigFigs) { return thinFeatureMmText(metres, sigFigs); }
+std::string locationText(const std::array<double, 3>& p) { return thinFeatureLocationText(p); }
 
 const char* kindWord(ThinFeatureKind k) { return k == ThinFeatureKind::Wall ? "wall" : "gap"; }
 
@@ -601,10 +675,13 @@ cryo::SimWarning uniformWarning(const cryo::PlateSimInput& input,
   if (g.recommendedCellSize > 0 && est.total > cap) {
     // voxelGridEstimate saturates at MAX_STRUCTURAL_CELLS + 1: that value is a sentinel, not a
     // count, so the text never prints it.
-    const std::string need = est.total > MAX_STRUCTURAL_CELLS
-                                 ? "more grid cells than the solver supports"
-                                 : std::to_string(est.total) + " grid cells";
-    msg += " That voxel size needs " + need + ", over the total cell cap of " + std::to_string(cap) + ".";
+    // Past the structural limit is past every cap, so that sentence names no cap (2C.5b, [F]
+    // ruling 18: the cap there was redundant).
+    if (est.total > MAX_STRUCTURAL_CELLS)
+      msg += " That voxel size needs more grid cells than the solver supports.";
+    else
+      msg += " That voxel size needs " + std::to_string(est.total) +
+             " grid cells, over the total cell cap of " + std::to_string(cap) + ".";
     // An offer, not a guarantee: Adaptive has its own refinement passes and cell limits.
     if (!adaptivePlateCapabilityIssue(input))
       msg += " Adaptive meshing with a minimum cell size of " + rec + " mm refines only near the feature.";

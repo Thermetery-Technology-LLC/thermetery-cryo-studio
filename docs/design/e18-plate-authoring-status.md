@@ -2325,3 +2325,155 @@ ninja had no work). Web gate not run: nothing under `src/`, `validation/`, `scri
 package files changed.
 
 The last commit on the branch is this docs-only evidence commit.
+
+### 2C.5b — 2026-11-24
+
+**Summary.** 2026-11-24 (Linux aarch64, code `2bb506f`): the thin-feature measurement is cached across the repeated preparations of one solve-for and one cycle-coupled search (one measurement each, warnings byte-identical with the cache on and off on `cpu-evap.stl` and the 2C.4 thin fin), the five [F] ruling 18 items are fixed or kept with a test, the coupled `cpu-evap.stl` span falls from 11.35–11.48 to 3.23–3.27 percent check and the 3 mm solve-for from 0.352–0.377 s to 0.068–0.090 s; native battery 255/255, wincross PASSED.
+
+Branch `agent/e18/2c.5b-thin-measurement-cache`, based on `agent/e18/2c.5-battery-timing-docs` at
+`b218aa1`. Code commit `2bb506f`. No pull request: the orchestrator opens it after review. The
+status row and the kickoff line for 2C.5b are on the integration branch already ([F] ruling 28), so
+this entry adds neither.
+
+**Files.** `thin_features.{hpp,cpp}`, `simulate_prep.hpp` (`preparePlate`), `simulate.{hpp,cpp}`,
+`adaptive_plate.{hpp,cpp}`, `libs/coupled/src/coupled.cpp`, and the tests `thin_features_test.cpp`,
+`adaptive_plate_test.cpp` and `libs/coupled/tests/coupled_test.cpp`. No [F]-owned header changed
+(`types.hpp` is untouched; none of the headers above carries an [F] banner), so there is no E18-F1
+row. No golden, fixture, expected file or existing assertion changed; the new checks are additions.
+
+**Part 1, the cache.** `ThinFeatureMeasurementCache` in `thin_features.hpp` holds one measurement as
+a `shared_ptr<const ThinFeatureMeasurement>`, the shape in which Adaptive already passes a measurement
+to `prepareAdaptivePlate`. `preparePlate` takes it as a trailing `ThinFeatureMeasurementCache*`
+(null: `measureThinFeatures` in place, the code before the cache). `simulatePlate` and
+`simulateAdaptivePlate` gain the same trailing defaulted parameter. The solve-for controller in
+`simulatePlate` passes one cache, the caller's or its own, to every probe, the verification replay
+and the fallback forward solves; `RunCache` in `coupled.cpp` owns one and passes it to every Uniform
+candidate of the run. Only the measurement is cached: classification and text run per preparation
+against that preparation's grid and input.
+
+The key. `measureThinFeatures(mesh, maxTriangleTests)` reads `mesh.positions` (the triangles, the
+tolerance from the largest coordinate, and the edge adjacency welded on exact float coordinates)
+and the budget, and nothing else: no other input field and no grid. `TriangleMesh` has no other
+field. So the key is the exact bytes of `mesh.positions` (element count and every float's bit
+pattern, compared with `memcmp` against a copy taken at the miss) plus `maxTriangleTests`. A
+different mesh, a one-ulp change, `-0` against `+0`, an in-place edit of the caller's mesh after the
+lookup, or another budget is a miss that measures afresh and replaces the single entry. A different
+cell size is not in the key because the measurement does not read it; it reuses the measurement and
+is classified against its own grid. Test-only aids in `namespace detail` (not reachable from a design
+field, flag or UI, after P5's switch): `thinFeatureMeasurementCount()` and
+`setThinFeatureCacheForTesting(bool)`, which makes every lookup measure and hold nothing. They sit in
+the public header because `coupled_coupled_test` has no plate `src/` include path. No clock, no
+`hardware_concurrency`, no `long double`; the two process-wide atomics feed no result.
+
+**Part 2, [F] ruling 18.**
+
+- (a) The saturated cap clause: fixed. Past `MAX_STRUCTURAL_CELLS` the sentence is now
+  "That voxel size needs more grid cells than the solver supports." with no cap after it; the
+  counted case keeps ", over the total cell cap of N". Text only, on no goldened or pinned path
+  (the `cpu-evap.stl` dumps of `cryostudio::plate_e2e_import` are compared run against rerun);
+  which warnings a design gets is unchanged. `testUniformWarningText` adds two checks.
+- (b) The cap clause checks the total cap only: kept, documented on `uniformThinFeatureWarnings`.
+  The total cap is decided exactly from the bounding box (`voxelGridEstimate`); the solid-cell cap,
+  IHS and body augmentation would need a voxelization at the recommended size, which costs more than
+  the measurement this step removes, or a volume estimate that can be wrong either way, and
+  `voxelize` refuses that grid with its own message. `testCapClauseTotalOnly`: the fin at 1 mm with
+  `maxSolidCells = 2000` warns LOST naming 0.2 mm with no cap clause and no Adaptive offer, and
+  `voxelize` at 0.2 mm refuses with TOO_MANY_SOLID_CELLS. No warning set changes.
+- (c) One formatter: `thinFeatureMmText` and `thinFeatureLocationText` exported from
+  `thin_features.hpp`, used by the Uniform text and by `thinMm` and `thinLocation` in
+  `adaptive_plate.cpp`. Where `%g` prints fixed notation the bytes are `%g`'s, so no existing
+  message changes; where it would print an exponent the same rounded digits are written in fixed
+  notation (`1.2e-06` mm becomes `0.0000012`, `1.235e+04` becomes `12350`). `testMmText`: 15 fixed
+  cases and a sweep over 61 decades, both signs, 3 and 4 figures: never an exponent, byte-equal to
+  `%g` in its fixed range, the same value where rewritten.
+- (d) The Adaptive measurement order: fixed. `simulateAdaptivePlateImpl` no longer measures before
+  the pass loop. A holder is filled at the first pass that classifies a successful preparation or
+  writes a refusal suffix, and later passes reuse it; a pass whose `E16_GEOMETRY_UNRESOLVED`
+  refusal will be retried finer (and so never read) builds no suffix. `thinFeatureMeasureOrder` in
+  `plate::adaptive_plate`: a TEC design refused before geometry measures 0 times, an at-once cancel
+  0, a completed run 1 (with its LOST), the final in-leaf refusal 1 (with its suffix), an Adaptive
+  solve-for of 17 probes 1, and a caller's cache serves a second run.
+- (e) The refusal suffix: fixed. It is added only when the refusal is about the plate's own
+  geometry: the front diagnostic names `plate`, or names no solid while the plate is the only solid.
+  A refusal naming a source body or the IHS slab, or one that cannot be attributed among several
+  solids, keeps its text. Test: the in-leaf fin with an overlapping component body refuses
+  `Adaptive geometry preparation refused. chip: Body AABBs have overlapping interiors; ...` with no
+  "Nearest thin feature" and no measurement; test 4(b) keeps its plate suffix.
+
+**Commands and the lines relied on** (`ninja -C native/build/dev-linux-gcc -j 8`; no new file, so
+CMake was not re-run):
+
+- `ctest --test-dir native/build/dev-linux-gcc -R 'plate::thin_features' --output-on-failure` and the
+  binary's output: `2C.5b solve-for thin fin @1 mm: solves=19 measurements default=1 cache=1 off=19 thin=1`,
+  `2C.5b solve-for cpu-evap @3 mm: solves=19 measurements default=1 cache=1 off=19 thin=2`, the
+  `cpu-evap.stl` messages at 1, 2 and 3 mm and the thin-fin messages at 1 and 0.3 mm (identical with
+  and without the cache), `plate::thin_features: all checks passed`. Each solve-for result's
+  warnings, field bits, Tmax, Rjc, solves, allowable power and achieved junction temperature are
+  equal with the default, a caller's cache and the cache forced off.
+- `plate_adaptive_plate_test`: `2C.5b Adaptive solve-for: solves=17 measurements=1` and the (e) message above.
+- `coupled_coupled_test` (case (b2), the loop-generous rig on `cpu-evap.stl` at 3 mm):
+  `coupled 2C.5b: measurements with the cache 1, without 8, solves 8`; warnings (both thin codes),
+  field bits, allowable power and solves equal.
+- `ctest ... -L 'plate|coupled' -j 8` before the commit: `100% tests passed, 0 tests failed out of 67`.
+- Negative controls (temporary edits, restored from copies, `git status` clean afterwards): a key that
+  ignores the positions fails `a different mesh measures afresh, never the stale entry` and six other
+  key checks; `%g` restored fails every `2C.5b mm text` rewrite case; the old saturated sentence fails
+  `saturate: no redundant cap clause`; a solve-for without its own cache fails
+  `one measurement by default` for both meshes and the Adaptive solve-for (`measurements=17`); the
+  suffix on every refusal fails `no plate thin-feature suffix on a body refusal`; the eager Adaptive
+  measurement fails `a run refused before geometry measures nothing`; `RunCache` passing no cache
+  prints `measurements with the cache 8, without 8` and fails `one search measures the plate mesh once`.
+
+**Timings** (2C.5's method: seven rounds, the cache on and forced off alternating with the order
+flipped each round, minimum to maximum; Linux aarch64 with other lanes building and testing,
+1-minute load 15.7 to 26.7). A temporary build (not committed; the three files restored with
+`git checkout` before the gates) added a per-`preparePlate` trace line (check time = lookup or
+measurement plus classification and text, and a timestamp) and an environment switch for the
+cache; harness `abcache.py`, `sf_evap.cpp` and `ad_evap.cpp` in the session scratchpad. "Before"
+is the cache forced off, which measures at every preparation as the code before this step did.
+`coupled_coupled_test` was timed as of 2C.5 (its file at `b218aa1`), so the workload is the one
+2C.5 timed.
+
+| Workload | Before (cache off) | After (cache on) |
+| --- | --- | --- |
+| `coupled::coupled`, its 64 consecutive `cpu-evap.stl` preparations (3 mm) | 64 measurements; check 0.971 to 0.976 s of an 8.50 to 8.58 s span: 11.35 to 11.48 % | 16 measurements, one per search; check 0.252 to 0.256 s of 7.76 to 7.86 s: 3.23 to 3.27 % |
+| the whole `coupled_coupled_test` | 215 measurements; 15.30 to 15.38 s, check 6.46 to 6.50 % | 54 measurements; 14.55 to 14.69 s, check 1.84 to 1.86 % |
+| plate-only solve-for on the rig, 3 mm (19 solves) | 0.352 to 0.377 s; check 0.298 to 0.314 s, 83.4 to 84.9 % | 0.068 to 0.090 s; check 0.018 to 0.031 s, 26.5 to 35.4 % |
+| the same at 1 mm (19 solves) | 3.23 to 5.53 s; check 0.288 to 0.394 s, 7.13 to 8.92 % | 3.26 to 3.91 s; check 0.018 to 0.031 s, 0.48 to 0.82 % |
+
+2C.5's figures for the same rows were 11.1 to 11.2 %, 6.32 to 6.41 %, 81.15 to 83.11 % and 6.85 to
+8.18 %. The 1 mm wall times overlap: the saving (about 0.28 s) is inside the run-to-run noise at this
+load. After the cache the 3 mm solve-for still spends 26 to 35 percent on its one measurement, which
+is the floor for a run of 0.07 s; it is no longer repeated. A refused Adaptive run on `cpu-evap.stl`
+(`E16_GEOMETRY_INVALID`, policy 0.5 to 4 mm) measured once before this step (15.3 to 27.9 ms, 15 to
+22 percent of the run in 2C.5) and now measures 0 times (7 runs, `measurements=0`, 0.075 to 0.104 s
+in process).
+
+**Gates on `2bb506f`.**
+
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native`: `native build OK`,
+  `100% tests passed, 0 tests failed out of 255`, `Total Test time (real) =  56.02 sec`,
+  `native ctest gate PASSED` (log `native-ctest-20261124-035844.log`; it shows `plate::thin_features`,
+  `plate::adaptive_plate`, `plate::adaptive_rebind`, `plate::solvefor`, `plate::system`,
+  `plate::tec_golden_test`, `coupled::coupled`, `coupled::coupled_golden`, `app::voxel_advisor`,
+  `cryostudio::solver_thread`, `cryostudio::e16_defaults`, `cryostudio::plate_e2e_import`,
+  `cryostudio::plate_e2e_thin` and `plate::determinism_guard` `Passed`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4`:
+  `wincross compile check PASSED` (log `wincross-20261124-035952.log`).
+- Web gate: not run (nothing under `src/`, `validation/`, `scripts/` or the package files changed).
+
+**Documents.** `docs/PLAN-v2.md`: a dated paragraph appended to the 2C amendment with the before and
+after timings. `docs/RELEASE-NOTES.md`: one paragraph under the 2C entry (speed, and the three wording
+fixes of (a), (c) and (e)).
+
+**Not done here, and why.** The E15 station evaluators (`plate_loop.cpp`, `secondary_loop.cpp`) also
+call `simulatePlate` repeatedly on one mesh; they are outside the callers this step names and can
+pass a cache through the same parameter later. The cache stores a copy of the positions (36 bytes
+per triangle, about 7 MB at the 200,000-triangle Adaptive budget) for the life of one solve-for or
+search.
+
+Not verified here: the Windows timing (the owner's machine; MinGW `printf` exponent digits are
+parsed, not assumed, by the formatter, but it has not run there); the Windows battery for this head;
+acceptance test 10 (the GUI script).
+
+The last commit on the branch is this docs-only evidence commit.

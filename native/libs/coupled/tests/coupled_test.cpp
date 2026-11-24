@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -28,6 +30,7 @@
 #include "cryo/plate/simulate.hpp"          // simulatePlate (the α steady field anchor)
 #include "cryo/plate/solve_for.hpp"         // kSolveForChfResolutionRel (E12 inheritance band)
 #include "cryo/plate/stl.hpp"  // parseSTL / scaleMesh / rotateMesh90 / splitComponents
+#include "cryo/plate/thin_features.hpp"  // 2C.5b: the measurement count and the cache test switch
 #include "cryo/plate/transient.hpp"         // runTransient + PoolDynamics (the β march)
 #include "cryo/props.hpp"      // makeCoolPropBackend
 #include "golden.hpp"          // cryo::testing::{validationRoot, check, exitCode}
@@ -480,6 +483,47 @@ int main() {
     };
     ct::check(cap(r).has_value() && cap(r) == cap(r2) && cap(r) == cap(r3),
               "coupled loop-generous: loop.capacity byte-repeatable across divergent-state solves");
+  }
+
+  // (b2) Step 2C.5b (spec 2C's risks table): one cycle-coupled search measures the plate mesh's thin
+  // features once, through the run's cache, where it measured once per plate solve before. With the
+  // cache forced off (the test switch) every plate solve measures again, and the result, warnings
+  // and field included, is the same bytes. The rig is case (b)'s: cpu-evap.stl at 3 mm, which
+  // carries THIN_FEATURE_LOST and THIN_FEATURE_UNRESOLVED.
+  {
+    namespace dt = cryo::plate::detail;
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 245, rigSources());
+    args.cycleSpec = singleGenerousSpec();
+    std::uint64_t c0 = dt::thinFeatureMeasurementCount();
+    const cryo::PlateSimResult on = cryo::coupled::runCoupledPlate(args, *props);
+    const std::uint64_t measuredOn = dt::thinFeatureMeasurementCount() - c0;
+    dt::setThinFeatureCacheForTesting(false);
+    c0 = dt::thinFeatureMeasurementCount();
+    const cryo::PlateSimResult off = cryo::coupled::runCoupledPlate(args, *props);
+    const std::uint64_t measuredOff = dt::thinFeatureMeasurementCount() - c0;
+    dt::setThinFeatureCacheForTesting(true);
+    std::printf("coupled 2C.5b: measurements with the cache %llu, without %llu, solves %d\n",
+                static_cast<unsigned long long>(measuredOn), static_cast<unsigned long long>(measuredOff),
+                on.solveForResult.has_value() ? on.solveForResult->solves : -1);
+    ct::check(measuredOn == 1, "coupled 2C.5b: one search measures the plate mesh once",
+              std::to_string(measuredOn));
+    ct::check(measuredOff > 1, "coupled 2C.5b: without the cache every plate solve measures",
+              std::to_string(measuredOff));
+    ct::check(hasWarning(on, "THIN_FEATURE_LOST") && hasWarning(on, "THIN_FEATURE_UNRESOLVED"),
+              "coupled 2C.5b: the rig result carries both thin codes");
+    bool sameWarnings = on.warnings.size() == off.warnings.size();
+    for (std::size_t i = 0; sameWarnings && i < on.warnings.size(); ++i)
+      sameWarnings = on.warnings[i].code == off.warnings[i].code &&
+                     on.warnings[i].severity == off.warnings[i].severity &&
+                     on.warnings[i].message == off.warnings[i].message;
+    ct::check(sameWarnings, "coupled 2C.5b: warnings byte-identical with and without the cache");
+    const bool sameField = on.T.size() == off.T.size() &&
+                           (on.T.empty() || std::memcmp(on.T.data(), off.T.data(), on.T.size() * sizeof(on.T[0])) == 0);
+    ct::check(sameField && on.solveForResult.has_value() && off.solveForResult.has_value() &&
+                  on.solveForResult->allowablePower == off.solveForResult->allowablePower &&
+                  on.solveForResult->solves == off.solveForResult->solves,
+              "coupled 2C.5b: field, allowable power and solves unchanged by the cache");
   }
 
   // (c) Infeasible-at-zero: the other sources alone exceed the loop capacity → 0 W, 'loop'.
