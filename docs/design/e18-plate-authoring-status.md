@@ -60,7 +60,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2A.4 | δ · Native UI | [O] | NOT STARTED | — |
 | 2A.5 | δ · Web preservation | [O] | ON HOLD (E17 [F] ruling 31) | — |
 | 2A.6 | δ · End-to-end gate and docs | [O] | NOT STARTED | — |
-| 2E.1 | ε · RunRecord module | [O] | IN REVIEW | 2026-11-24 (Linux, `740249f`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it; native battery 256/256; wincross PASSED. See the evidence log. |
+| 2E.1 | ε · RunRecord module | [O] | IN REVIEW | 2026-11-24 (Linux, `740249f`, review round 1 fixes `da496b9`): `run_record.{hpp,cpp}` in libs/app, clock-free: extractors, same-kind deltas, status, `run_records` CSV through `csv_format` with per-row stamp lines in screen and SI units, `.cryoruns` sidecar with merge by id, 500-record cap that keeps the baseline, 64 MiB read cap, read-only newer and unreadable files never overwritten. Tests 1 and 2 pass in `app::run_record` (caps at, one under and one over); eight negative controls fail it, three more after review round 1 (cycle warnings no longer doubled, unique `Tj:` keys, newer files read record by record); native battery 256/256 on `da496b9`; wincross PASSED. See the evidence log. |
 | 2E.2 | ε · Fingerprints | [O] | NOT STARTED | — |
 | 2E.3 | ε · Recording and persistence (2E-a) | [O] | NOT STARTED | — |
 | 2E.4 | ε · History UI (2E-a) | [O] | NOT STARTED | — |
@@ -1589,7 +1589,9 @@ Not this step: the `app_state.hpp` accessors and `run_fingerprint` (2E.2), recor
 and the lifecycle hooks (2E.3), any UI (2E.4, 2E.6), the sweep (2E.5), the CLI and
 `docs/export-formats.md` (2E.7 and 2E.2). No [F]-owned header changes, so no E18-F1 row.
 
-Code commit `740249f`. The commit after it is docs-only (this entry and the ledger row).
+Code commit `740249f`. The commit after it is docs-only (this entry and the ledger row). Review
+round 1 fixes are code commit `da496b9`, followed by a docs-only commit; see "Review round 1" at
+the end of this entry.
 
 **What 1C provides, and how this step uses it.** Read from the 1C.1 and 1C.2 entries in
 [e17-document-workflow-status.md](e17-document-workflow-status.md) and checked against the code:
@@ -1624,12 +1626,16 @@ formatter of its own.
 
 **What a record holds.** Plate: `Tmax`, `TbaseAvg`, `Rjc`, `dT_coolant` (`Rjc` times `totalPower`,
 as on screen), `totalPower`, `Tj:<label>` per contact source (`junctionTemp`; `Tj:source <n>`,
-counting from 1, when a source has no label or repeats one), `dP` (`channels.totalDP`) when
+counting from 1, when a source has no label or repeats one; if a label already spells that
+fallback, ` #2`, ` #3`, ... is appended until the key is unique, so no two sources share a key),
+`dP` (`channels.totalDP`) when
 channels are present, `Tout` only when `mixedExitTemperature` has a value. Cycle: `netCapacity`,
 `systemCOP`, then `loop<i>_Wcomp`, `_Pe`, `_Pc`, `_Te`, `_Tc`, `_dischargeT` and `_massFlow` for
 each loop in `SystemResult.loops` order from 0. Units are SI symbols (`K`, `Pa`, `W`, `K/W`,
 `kg/s`, empty). A result that is not ok gives an error row with no metrics. Warning codes are kept
-in order (a cycle's system codes, then each loop's).
+in order; a cycle's come from `SystemResult.warnings` only, which `buildSystemResult`
+(`libs/cycle/src/report.cpp`) already fills with the system's codes followed by every loop's, so
+`loops[].warnings` is not read a second time.
 
 **Engine versions and 2D's `channelsEngineVersion`.** Spec 2E stores 1C's `engineStamp(result)` as
 an opaque string, and a row reads "stale: engine updated" when any `;`-separated component of it,
@@ -1664,8 +1670,20 @@ intends.
   that may be recoverable by hand; the in-memory history is kept for the session. A record that
   fails to parse fails the whole file for the same reason: skipping it would drop it on the next
   write.
-- A newer version is read-only; its records are shown where they still parse as version 1. A file
-  over 64 MiB is not read at all. Neither is ever written.
+- A newer version is read-only and read record by record: each record that parses as version 1
+  is shown, the others are skipped, and a baseline whose record is skipped is dropped. Skipping is
+  safe there because the file is never written. A file over 64 MiB is not read at all. Neither is
+  ever written.
+- When a write is refused (Newer, TooLarge, Unreadable), `RunHistoryWrite.merged` is the
+  in-memory history unchanged and `ok` is false. The refusal lasts as long as the file is there, so
+  the rows recorded in that session are lost at exit unless the user moves or deletes the file.
+  Carried to 2E.3 and 2E.4: the status line for Unreadable and TooLarge must tell the user to move
+  or delete the `.cryoruns` file to resume saving history.
+- Unknown keys: the reader ignores unknown keys, as the spec says, but a merge rewrites on-disk
+  records through `RunRecord`, so an unknown key inside a version-1 record is not preserved on the
+  next write. Nothing writes such keys today; a later additive key in a record therefore needs a
+  version bump (which makes older builds treat the file as read-only) rather than riding in
+  version 1.
 - Merge: a write keeps every on-disk record unless the in-memory history deleted it since adoption
   (`RunHistoryEdits::removedIds`), and an in-memory record replaces the on-disk one with its id.
   Without the edit list a merge would bring back a deleted record or an unpinned baseline. The
@@ -1675,7 +1693,9 @@ intends.
 - The cap evicts by `createdUtc`, then position, and never the baseline. Sweep points count against
   the 500 records: spec 2E's design text caps records with no exception. D-E18-10 leaves "should
   sweep points count" open for the owner, so this is provisional and changes only
-  `capRunHistory`.
+  `capRunHistory`. Under E18 [F] ruling 9 the provisional ruling is [F]'s to record in the rulings
+  list of `docs/PLAN-E18-kickoff.md`; this step does not edit that file (the reviewer carried it to
+  the orchestrator for merge).
 - Canonical JSON: `nlohmann::json` (sorted keys), two-space indent, an LF at the end, an absent
   optional is an absent key, non-finite numbers spelled `"NaN"`, `"Infinity"`, `"-Infinity"`, and
   invalid UTF-8 replaced rather than thrown on (as `submissionFingerprint` does).
@@ -1724,3 +1744,40 @@ intends.
 Not run: the web gate (nothing under `src/`, `validation/`, `scripts/` or the package files
 changed). Not verified here: the test on the owner's Windows build, where paths go through
 `std::u8string` as in `writeProjectFileAtomic`; the module's callers, which arrive in 2E.2 to 2E.7.
+
+**Review round 1 (2026-11-24), code commit `da496b9`.**
+
+- Blocking, fixed: `recordFromCycle` read `loops[].warnings` after `SystemResult.warnings`, but
+  `buildSystemResult` (`libs/cycle/src/report.cpp`, "Aggregate loop warnings so a system-level
+  consumer misses nothing") already copies every loop warning into the system list, so each loop
+  code appeared twice in the record, the sidecar and the CSV `warnings` column. It now reads
+  `SystemResult.warnings` only. The test fixture `cycleTwoLoops()` now has the real shape
+  (`HIGH_DISCHARGE_TEMP` on loop 1 and aggregated into `s.warnings` after `SYS_W`), and the test
+  asserts `warningCodes == {"SYS_W", "HIGH_DISCHARGE_TEMP"}` with no duplicate.
+- Should-fix, fixed: the fallback key `Tj:source <n>` is checked against the keys already used,
+  with ` #2`, ` #3`, ... appended until unique. New case: sources labelled `source 2`, unlabelled,
+  labelled `source 2 #2`, unlabelled give `Tj:source 2`, `Tj:source 2 #2`, `Tj:source 3`,
+  `Tj:source 4`, each holding its own junction temperature and each with a delta.
+- Notes: newer-version files are read record by record (new case: a version-2 file whose middle
+  record has kind `transient` shows the other two and drops the baseline that named it);
+  `RunHistoryWrite.merged` on refusal, the Unreadable / TooLarge status-line carry-forward and the
+  unknown-key behaviour are stated above and in the header; the sweep-point cap ruling is left to
+  [F]; the evidence-log merge conflict with the integration branch is the orchestrator's at merge
+  (rebuild from whole sections, E18 ruling 22).
+- `ninja -C native/build/dev-linux-gcc -j 8`, then
+  `ctest --test-dir native/build/dev-linux-gcc -R 'app::run_record' --output-on-failure`:
+  `1/1 Test #154: app::run_record ... Passed`, `100% tests passed, 0 tests failed out of 1`.
+- Negative controls, one scratch build of `run_record.cpp` with all three fixes reverted, run,
+  then restored from a copy and rebuilt (passes again): `FAIL: fallback key collides with a label:
+  disambiguated`, `FAIL: each junction temperature kept under its own key`, `FAIL: cycle warning
+  codes: SystemResult.warnings once, loop codes not doubled`, `FAIL: warning codes joined by ';'
+  — expected "SYS_W;HIGH_DISCHARGE_TEMP" got "SYS_W;HIGH_DISCHARGE_TEMP;HIGH_DISCHARGE_TEMP"`,
+  `FAIL: version 2: the unparsable record is skipped, the others shown — 0`.
+- `/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane2 native` on `da496b9`:
+  `native build OK`, `100% tests passed, 0 tests failed out of 256`,
+  `Total Test time (real) =  60.19 sec`, `native ctest gate PASSED` (log
+  `native-ctest-20261124-034502.log`; `app::run_record ... Passed 1.00 sec`).
+- `/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane2` on `da496b9`:
+  `wincross compile check PASSED` (log `wincross-20261124-034606.log`).
+- Still no existing test, golden, fixture or dump changed; the round touched only
+  `run_record.{hpp,cpp}`, `run_record_test.cpp` and this file.
