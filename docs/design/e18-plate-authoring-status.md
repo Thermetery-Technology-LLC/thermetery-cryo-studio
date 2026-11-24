@@ -73,7 +73,7 @@ Main at `195252e`, recorded before any E17 or E18 change.
 | 2F.3 | ζ · Authoring renderer | [O] | IN REVIEW | 2026-11-24 (Linux, `bcf0589`): `loop_panel.cpp` draws the chiller toggle and the Fluid, Pump, Lines and Chiller sections (one function each), hides the refrigerant inlet fields, relabels the pressure and prints the notes, all from `presentLoopChillerCard`; new model pieces `resolveLoopFieldBlur`, `loopPumpKindAt`/`loopSinkKindAt`, `recordLoopCommit`/`visibleLoopCardMessage`; `PlateLabUiState` gains `chillerSinkStash` and `loopCardMessage`; ctest case `rendererSupport` (blur-commit = one undo step, unchanged/refused = none); native 266/266 and wincross pass; nothing seen on screen (test 12 is the owner's) |
 | 2F.4 | ζ · Custom-fluid editor | [O] | IN REVIEW | 2026-11-24 (Linux, `d4b8bf6`): new pure `coolant_fluid_editor_model` (draft kept until T0/rho0/cp0/k0/mu0 are set, verdict by `buildCustomCoolantTable` over [anchor, anchor + 10 K] plus `customCoolantCeiling` and a reload round-trip, `commitCustomFluid` refuses any failing draft: ruling 38); the Fluid section's "Custom…" row opens the editor in `loop_panel.cpp`; `PlateLabUiState::customFluidDraft` (default closed, pinned); channels Custom hint points to the Loop card. Test 7 passes in the new `cryostudio::coolant_fluid_editor_model` (CoolProp-free; negative control fails it); native 267/267, wincross PASSED; test 10 regex 21/21; no engine file, no [F] header; nothing seen on screen. See the evidence log. |
 | 2F.5 | ζ · Property preview | [O] | IN REVIEW | 2026-11-24 (Linux, `4d1a34d`): `previewCoolant` beside `preparePlateLoopRun` (the prep's builder, floor and span: knot 0, freezeT, ceiling, COOLANT_* rows); a coalescing ticketed preview mailbox (`submitCoolantPreview`/`takeCoolantPreview`/`discardCoolantPreview`; error preview without CoolProp; never sets `busy()`, no claim); CoolProp-free UI-thread route for library and custom fluids; `PlateLabUiState::coolantPreview`, per-frame poll in `window_app.cpp`, Fluid-section display; `resetLoopUiOnDocumentReplace` in the `afterDocumentReplaced` hook. Test 8 passes in the new `cryostudio::coolant_preview` (bit-equal to the prep's knot 0, 255 K and 0.9 refusals, replay hash equal), test 4 in `cryostudio::plate_lab_view_model`; negative controls fail both. Review fix `8c9d0b1` (fromCycle advisory no longer claims Run refuses). Native 268/268, wincross PASSED, test 10 regex 22/22; no engine file, no [F] header; nothing seen on screen. See the evidence log. |
-| 2F.6 | ζ · Results, plot and Apply | [O] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 2F.6 | ζ · Results, plot and Apply | [O] | IN REVIEW | 2026-11-24 (Linux, `2ba1e43`): `presentLoopSecondaryResults` (D-E15-13 rows, stacked supply line / plates / return line ΔP bar, curve rows IFF `pumpCurveDP`, sampled pump-curve plot), `fmtLoopDeltaP` (2D.7 Pa/kPa rule), `presentEvaporatorApplyStatus`; renderer draws them and switches the buttons; Evaporator Apply taken in `window_app.cpp` with `evaporatorApplyStatus` (reset on replace); Builder note names the button and keeps the flag. Tests 9 (`cryostudio::loop_panel_model`), 3 Apply case (`app::app_state`), builder-note pins; native 268/268, wincross PASSED. |
 | 2F.7 | ζ · Web note (separate PR) | [S] | ON HOLD (E17 [F] ruling 31) | — |
 | 2F.8 | ζ · Docs, review, walkthrough | [O] | NOT STARTED | — |
 | V1 | Validation · Reference case: sheet, STL and test matrix | Owner | NOT STARTED | 2026-11-24: the agent check the step line asks for is done. Every dimension of the sheet equals the generator's default parallel plate, and the heater equals the die New cold plate adds. The step itself is the owner's and stays open. See the evidence log. |
@@ -6873,3 +6873,131 @@ Not verified:
   compiles in that configuration, and no preset here builds without CoolProp, so the error preview
   path has not run.
 - Preview latency on the worker under a real GUI session, and the `_WIN32` branches at run time.
+
+### 2F.6 — 2026-11-24
+
+Spec 2F, build step 6 ("Results, plot and Apply"). Branch `agent/e18/2f.6-results-plot-apply`
+from `agent/e18/2f.5-property-preview` at `9fa1ade`. Code commit `2ba1e43`. Linux aarch64, GCC
+13.3, preset `dev-linux-gcc`. The last commit on the branch is this docs-only evidence commit.
+
+What the step adds:
+
+- `loop_panel_model.{hpp,cpp}`: `presentLoopSecondaryResults(result, pump, resultCurrent)`,
+  present IFF `result.secondary`. Rows: supply, return and chiller-outlet T, coolant ṁ, chiller
+  duty, pump ΔP, pump power (shaft; hydraulic in the tooltip), line heat gain, Reynolds per line
+  (Warning tone when a line is laminar, Re in (0, 2300)), inventory (kg; line and plate litres in
+  the tooltip), freeze margin (Critical at or below 0, Warning inside `kCoolantFreezeMarginK`;
+  "not known (no freeze guard)" without a freeze point), closure chip; then the capacity rate,
+  effectiveness and residual when present, the cycle Te/Qevap/COP for a fromCycle result, and the
+  pump heat. The ΔP bar: supply line, plates (`dPCommon`), return line, each with its share of
+  their sum; absent when a part is negative or non-finite or the sum is not positive. Curve rows
+  (operating point, curve − system, bisection probes) only with `pumpCurveDP`. The plot samples
+  `a0 + a1·ṁ + a2·ṁ²` (the stored mass-flow form, SI) at 49 points on [0, runout] (the engine's
+  cancellation-free root; 2·ṁ without a runout, never less than 1.25·ṁ), clipped at 0, with the
+  operating point and the system ΔP at that flow. A stale result, or an authored pump without
+  curve coefficients, keeps the curve rows and plots nothing, with a note. Inputs stay SI; units
+  convert in the model.
+- Units and wording follow the plate results after 2D.7 ([F] ruling 40): `fmtLoopDeltaP` prints
+  Pa below 1 kPa and `fmtDeltaP`'s kPa from there, with the same 999.95 Pa threshold as the plate
+  formatter (which is file-local in `results_panel_model.cpp`, so the rule is repeated here, as
+  2D.7's "local formatter" was accepted); labels write "ΔP" with the unit in the value.
+- `presentEvaporatorApplyStatus`: its own success text ("Applied return T and ṁ·cp to the
+  Evaporator part — solve the cycle again to see the effect."); a refusal is
+  `presentPlateApplyStatus`, as the spec says.
+- `loop_panel.cpp`: draws the secondary rows, the bar (ImDrawList, widths by share, a legend row
+  per segment) and the plot (polyline, dot at the operating point, cross at the system ΔP),
+  and switches the buttons by `presentLoopApplyButtons(st.plate.loop)` (2F.2): the DX button only
+  without a sink; none for a setpoint sink; only the Evaporator button for UA and fromCycle sinks.
+- Evaporator Apply: the button calls `requestEvaporatorApply(ui)`; `window_app.cpp` takes the
+  request with `takeEvaporatorApplyRequest` after every Plate Lab column has drawn (the run-request
+  order) and stores `st.app.applySecondaryLoopToEvaporator()` in
+  `PlateLabUiState::evaporatorApplyStatus`. It runs inside the frame's document transaction and
+  1B marks the method, so one press is one undo step; 2F adds no history code.
+- `resetLoopUiOnDocumentReplace` resets `evaporatorApplyStatus` and `evaporatorApplyRequested`.
+- `builder_view_model.cpp`: the Evaporator readback note now reads "… The Loop card's 'Apply
+  return T and ṁ·cp to Evaporator part' button writes Return T and Medium ṁ·cp into this part (the
+  --apply-loop-to-evaporator flag does the same without the window)." The flag stays.
+- `CMakeLists.txt`: `cryostudio_loop_panel_model_test` and `cryostudio_coolant_preview_test` (both
+  compile `loop_panel_model.cpp`) also compile `results_panel_model.cpp` and
+  `plate_panel_model.cpp`, link `cryo_plate` and include `libs/plate/src` (the
+  `results_panel_model_test` link line), because the status presenter calls
+  `presentPlateApplyStatus`. The link-contract comment in `loop_panel_model.hpp` says so.
+
+Tests:
+
+- `cryostudio::loop_panel_model`, `resultsAndButtons` (test 9): synthetic results for setpoint,
+  evaporator-UA and fromCycle sinks, each with and without `pumpCurveDP`. Per case: the three
+  shares sum to 1 within 1e-12; bar order and values are supply line, `dPCommon`, return line;
+  "41.2 kPa (61 %)", "Pump ΔP 67.5 kPa", "33.7 W", "-15 °C", "-14.88 °C", "supply 1,850 · return
+  4,100" (Warning), "23.98 K"; capacity rows only for UA and fromCycle, cycle rows only for
+  fromCycle; curve rows and plot IFF `pumpCurveDP`; the plot starts at the shutoff head, ends at
+  the runout within 1e-12, falls monotonically and never goes below 0; setpoint ⇒ no Apply button,
+  UA and fromCycle ⇒ only the Evaporator button. Also: a plain result has no block; stale or
+  curve-less ⇒ rows kept, no plot, a note; no freeze point; a margin inside the band warns; a zero
+  ΔP draws no bar; `fmtLoopDeltaP` at 63.54, 999.94, 999.96 and 67532 Pa; the Apply status texts.
+- `app::app_state`, `evaporatorApplyIsOneUndoStep` (test 3, Apply case): seeded chiller graph,
+  UA sink; a refused press adds no history entry; the run (a synthetic converged UA result,
+  published outside any transaction) adds none; the Apply inside one transaction adds exactly one
+  entry labelled "Apply secondary loop to evaporator" and writes T_ret and ṁ·cp; undo restores
+  the Evaporator's `mediumInletT`, `mediumFlowCapacity` and UA; redo re-applies and saves the
+  same bytes. Negative control (source restored afterwards): with the `markUserEdit` line of
+  `applySecondaryLoopToEvaporator` commented out, the test fails "2F.6 test 3: the Evaporator
+  Apply adds exactly one history entry — Edit evaporator".
+- `cryostudio::plate_lab_view_model`: two rows added to the test-4 pin (`evaporatorApplyStatus`,
+  `evaporatorApplyRequested`), and `evaporatorApplyRequestIsTakenOnce`.
+- `cryostudio::builder_view_model`: the two pinned notes (fromCycle converged, UA refused) updated
+  to the new sentence; the setpoint case (no apply sentence) is unchanged and passes.
+
+Commands, on the committed tree `2ba1e43`:
+
+```
+ctest --test-dir native/build/dev-linux-gcc -R 'cryostudio::(loop_panel_model|plate_lab_view_model|builder_view_model|coolant_preview)$'
+  (before the commit) 100% tests passed
+ctest --test-dir native/build/dev-linux-gcc -R 'app::app_state$' --output-on-failure
+  1/1 Test #151: app::app_state ...................   Passed    0.23 sec
+/home/jiachengliu/cryo-baseline/gates.sh /home/jiachengliu/cryo-wt/lane4 native
+  native build OK
+  100% tests passed, 0 tests failed out of 268
+  Total Test time (real) =  57.49 sec
+  native ctest gate PASSED (log: .gate-logs/native-ctest-20261124-132801.log)
+/home/jiachengliu/cryo-baseline/wincross.sh /home/jiachengliu/cryo-wt/lane4
+  wincross compile check PASSED
+```
+
+The web gate was not run: nothing under `src/`, `validation/`, `scripts/` or the package files
+changed. No [F]-owned header changed, so no E18-F1 row. No engine file changed (test 10): the
+diff touches `apps/cryostudio` UI, models, tests and CMake, and `libs/app/tests` only.
+
+Spec step 8 says to update any `docs/user` guide that quotes the changed Inspector note.
+`docs/user` does not exist yet (E17 step 1D.3 creates it), so nothing was updated; 1D.3 should
+quote the new note above.
+
+Recorded deviations:
+
+- The spec puts the Evaporator Apply wiring in `window_app.cpp`, but `drawLoopResultsPanel(st, ui)`
+  is declared in the [F]-owned `loop_panel.hpp` and receives neither `PlateLabFrameCommands` nor
+  `PlateLabActions`. Rather than change that header, the press is a frame request kept in
+  `PlateLabUiState` (`evaporatorApplyRequested`, with `requestEvaporatorApply` /
+  `takeEvaporatorApplyRequest` beside the run-request functions), drained by the shell. This is
+  a sixth new `PlateLabUiState` field beyond the spec's four plus `evaporatorApplyStatus`; it is
+  never persisted and the document-replace reset clears it.
+- The DX Apply button keeps calling `applyPlateLoopToLoop()` from the renderer as before; only its
+  visibility moved to `presentLoopApplyButtons`, and its label now comes from that view (the same
+  bytes).
+- Test 3's "run" is a synthetic converged evaporator-UA result on the seeded chiller graph (the
+  pattern of `applySecondaryLoopToEvaporatorBranches` and 2F.2's toggle cases), not a solve of the
+  cycle fixture; the toggle cases are 2F.2's.
+- The two test targets that compile `loop_panel_model.cpp` link the results presenter (above).
+- The pump-curve plot uses the authored pump's coefficients, because `PlateLoopResult` does not
+  carry them; it is drawn only while `plateLoopResultCurrent()` holds, so the curve drawn is the
+  one that ran.
+- The station table's "ΔP (kPa)" column (E13) is unchanged; the new loop rows and bar use the
+  2D.7 rule.
+
+Not verified:
+
+- Nothing was drawn or seen in a window (no display session here; test 12 is the owner's): the
+  rows, the bar, the plot, the button switch and the status text on screen, and narrow widths.
+- The Evaporator Apply from a real GUI press (the shell path through `takeEvaporatorApplyRequest`
+  is compiled, not driven); the walkthrough values of test 12 step 6.
+- The `_WIN32` branches at run time (wincross compiles them).

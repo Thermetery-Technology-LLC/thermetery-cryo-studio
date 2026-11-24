@@ -129,6 +129,16 @@ void resetLoopUiOnDocumentReplace(PlateLabUiState& state) {
   state.loopCardMessage.reset();
   state.customFluidDraft.reset();
   state.coolantPreview = CoolantPreviewState{};
+  state.evaporatorApplyStatus.reset();
+  state.evaporatorApplyRequested = false;
+}
+
+void requestEvaporatorApply(PlateLabUiState& state) { state.evaporatorApplyRequested = true; }
+
+bool takeEvaporatorApplyRequest(PlateLabUiState& state) {
+  const bool requested = state.evaporatorApplyRequested;
+  state.evaporatorApplyRequested = false;
+  return requested;
 }
 
 namespace {

@@ -40,8 +40,9 @@ std::optional<EvaporatorLoopReadback> evaporatorLoopReadback(const cryo::PlateLo
              (s.closureIterations == 1 ? " closure evaluation, " : " closure evaluations, ") +
              (s.closureConverged ? "converged" : "NOT converged") +
              (loopResult->ok ? "" : " — the loop run refused") +
-             (bound ? ". --apply-loop-to-evaporator writes Return T and Medium ṁ·cp into this "
-                      "part (the panel control lands with the loop panel, M5)."
+             (bound ? ". The Loop card's 'Apply return T and ṁ·cp to Evaporator part' button "
+                      "writes Return T and Medium ṁ·cp into this part (the "
+                      "--apply-loop-to-evaporator flag does the same without the window)."
                     : ".");
   return out;
 }

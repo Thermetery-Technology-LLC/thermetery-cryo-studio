@@ -351,8 +351,9 @@ void evaporatorLoopReadbackRows() {
       check(rb->rows[6].label == "Coupled Qevap" && rb->rows[6].value == "200 W", "readback: coupled Qevap");
       check(rb->rows[7].label == "Coupled COP" && rb->rows[7].value == "2.54", "readback: coupled COP");
       check(rb->note == "From secondary loop (from-cycle sink): 6 closure evaluations, converged. "
-                        "--apply-loop-to-evaporator writes Return T and Medium ṁ·cp into this "
-                        "part (the panel control lands with the loop panel, M5).",
+                        "The Loop card's 'Apply return T and ṁ·cp to Evaporator part' button "
+                        "writes Return T and Medium ṁ·cp into this part (the "
+                        "--apply-loop-to-evaporator flag does the same without the window).",
             "readback fromCycle: note");
     }
   }
@@ -367,9 +368,10 @@ void evaporatorLoopReadbackRows() {
           "readback UA: five rows with the fluid name");
     check(rb.has_value() &&
               rb->note == "From secondary loop (evaporator-UA sink): 1 closure evaluation, NOT "
-                          "converged — the loop run refused. --apply-loop-to-evaporator writes "
-                          "Return T and Medium ṁ·cp into this part (the panel control lands with "
-                          "the loop panel, M5).",
+                          "converged — the loop run refused. The Loop card's 'Apply return T and "
+                          "ṁ·cp to Evaporator part' button writes Return T and Medium ṁ·cp into "
+                          "this part (the --apply-loop-to-evaporator flag does the same without "
+                          "the window).",
           "readback UA refused: note");
     // The AUTHORED sink kind wins over the result shape: a fromCycle pass that failed before its
     // cycle block was set carries a capacity rate and no cycle, which the shape alone would name

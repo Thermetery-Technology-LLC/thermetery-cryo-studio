@@ -744,6 +744,107 @@ void drawLoopPanel(cryo::app::AppState& st, PlateLabUiState& ui, const PlateLabA
   panel::endCardGroup();
 }
 
+namespace {
+
+// --------------------------------------------------------------------------------------------
+// E18 2F.6: the chiller loop's results. Every string, share, sample and bound comes from
+// presentLoopSecondaryResults; these functions map them into pixels only.
+// --------------------------------------------------------------------------------------------
+
+/// The stacked pressure-drop bar: one rectangle per segment, widths by share, then a legend row
+/// per segment in the same colour.
+void drawLoopDpBar(const LoopDpBarView& bar) {
+  const float us = cryostudio::ui::uiScale();
+  panel::mutedText(bar.title);
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", bar.tooltip.c_str());
+  static constexpr std::array<ImVec4, 3> kSegmentColors = {panel::kAccent, panel::kHot, panel::kOk};
+  const float width = ImGui::GetContentRegionAvail().x;
+  const float height = 12.0f * us;
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  float x = origin.x;
+  for (std::size_t i = 0; i < bar.segments.size(); ++i) {
+    const float w = static_cast<float>(bar.segments[i].share) * width;
+    const float x1 = i + 1 == bar.segments.size() ? origin.x + width : x + w;
+    if (x1 > x) {
+      dl->AddRectFilled(ImVec2(x, origin.y), ImVec2(x1, origin.y + height),
+                        ImGui::ColorConvertFloat4ToU32(kSegmentColors[i % kSegmentColors.size()]));
+    }
+    x = x1;
+  }
+  dl->AddRect(origin, ImVec2(origin.x + width, origin.y + height), panel::kBorder);
+  ImGui::Dummy(ImVec2(width, height));
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", bar.tooltip.c_str());
+  if (ImGui::BeginTable("##res-loop-dp", 2, ImGuiTableFlags_SizingStretchProp)) {
+    for (std::size_t i = 0; i < bar.segments.size(); ++i) {
+      panel::resRow(bar.segments[i].label, bar.segments[i].value,
+                    kSegmentColors[i % kSegmentColors.size()]);
+    }
+    ImGui::EndTable();
+  }
+}
+
+/// The pump-curve plot: the sampled curve as a polyline, the operating point as a dot and the
+/// system ΔP at that flow as a cross, inside a framed rectangle labelled at its edges.
+void drawLoopPumpCurve(const LoopPumpCurvePlot& plot) {
+  const float us = cryostudio::ui::uiScale();
+  panel::mutedText(plot.title);
+  const float width = ImGui::GetContentRegionAvail().x;
+  const float height = 120.0f * us;
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  const ImVec2 p1(p0.x + width, p0.y + height);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRect(p0, p1, panel::kBorder);
+  if (plot.xMax > 0 && plot.yMax > 0 && plot.mdotKgS.size() == plot.dpPa.size()) {
+    const auto map = [&](double m, double dp) {
+      return ImVec2(p0.x + static_cast<float>(m / plot.xMax) * width,
+                    p1.y - static_cast<float>(dp / plot.yMax) * height);
+    };
+    std::vector<ImVec2> points;
+    points.reserve(plot.mdotKgS.size());
+    for (std::size_t i = 0; i < plot.mdotKgS.size(); ++i)
+      points.push_back(map(plot.mdotKgS[i], plot.dpPa[i]));
+    dl->PushClipRect(p0, p1, true);
+    if (points.size() >= 2) {
+      dl->AddPolyline(points.data(), static_cast<int>(points.size()),
+                      ImGui::ColorConvertFloat4ToU32(panel::kAccent), ImDrawFlags_None, 2.0f * us);
+    }
+    const ImVec2 sys = map(plot.operatingMdot, plot.systemDp);
+    const float c = 4.0f * us;
+    const ImU32 muted = ImGui::ColorConvertFloat4ToU32(panel::kMuted);
+    dl->AddLine(ImVec2(sys.x - c, sys.y - c), ImVec2(sys.x + c, sys.y + c), muted, 1.5f * us);
+    dl->AddLine(ImVec2(sys.x - c, sys.y + c), ImVec2(sys.x + c, sys.y - c), muted, 1.5f * us);
+    dl->AddCircleFilled(map(plot.operatingMdot, plot.operatingDp), 4.0f * us,
+                        ImGui::ColorConvertFloat4ToU32(panel::kHot));
+    dl->PopClipRect();
+  }
+  ImGui::Dummy(ImVec2(width, height));
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", plot.caption.c_str());
+  panel::mutedText(plot.yLabel + " top " + plot.yMaxLabel + "   " + plot.xLabel + " right " +
+                   plot.xMaxLabel);
+  panel::hintText(plot.operatingLabel);
+}
+
+void drawLoopSecondaryResults(const LoopSecondaryResultsView& view) {
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+  panel::mutedText(view.title);
+  if (!view.rows.empty() &&
+      ImGui::BeginTable("##res-loop-secondary", 2, ImGuiTableFlags_SizingStretchProp)) {
+    drawResultRows(view.rows);
+    ImGui::EndTable();
+  }
+  if (view.dpBar.has_value()) drawLoopDpBar(*view.dpBar);
+  if (!view.curveRows.empty() &&
+      ImGui::BeginTable("##res-loop-curve", 2, ImGuiTableFlags_SizingStretchProp)) {
+    drawResultRows(view.curveRows);
+    ImGui::EndTable();
+  }
+  if (view.curvePlot.has_value()) drawLoopPumpCurve(*view.curvePlot);
+  if (view.curvePlotNote.has_value()) panel::hintText(*view.curvePlotNote);
+}
+
+}  // namespace
+
 void drawLoopResultsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
   if (!st.plate.loopResult) return;
 
@@ -816,13 +917,38 @@ void drawLoopResultsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
         "whole loop.");
   }
 
-  ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));
-  if (ImGui::Button("Apply loop duty + \xCE\x94P to loop",
-                    ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
-    ui.loopApplyStatus = st.applyPlateLoopToLoop();
+  // E18 2F.6: the chiller loop's own results (D-E15-13), the ΔP bar and the pump-curve plot.
+  const std::optional<cryo::PumpSpec> pump =
+      st.plate.loop.has_value() ? st.plate.loop->pump : std::nullopt;
+  if (const auto secondary = presentLoopSecondaryResults(*st.plate.loopResult, pump,
+                                                         st.plateLoopResultCurrent());
+      secondary.has_value()) {
+    drawLoopSecondaryResults(*secondary);
   }
-  if (const auto status = presentPlateApplyStatus(ui.loopApplyStatus); status.has_value())
-    panel::styledWrapped(status->text, resultToneColor(status->tone));
+
+  // E18 2F.6: the button switch (presentLoopApplyButtons). With a sink the DX button is hidden;
+  // the Evaporator button shows for evaporator-UA and fromCycle sinks, and its press is applied
+  // by the shell (window_app.cpp takes the request after every column has drawn).
+  const LoopApplyButtonsView buttons = presentLoopApplyButtons(st.plate.loop);
+  ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));
+  if (buttons.showDxApply) {
+    if (ImGui::Button(buttons.dxApplyLabel.c_str(),
+                      ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
+      ui.loopApplyStatus = st.applyPlateLoopToLoop();
+    }
+    if (const auto status = presentPlateApplyStatus(ui.loopApplyStatus); status.has_value())
+      panel::styledWrapped(status->text, resultToneColor(status->tone));
+  }
+  if (buttons.showEvaporatorApply) {
+    if (ImGui::Button(buttons.evaporatorApplyLabel.c_str(),
+                      ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
+      requestEvaporatorApply(ui);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", buttons.evaporatorApplyTooltip.c_str());
+    if (const auto status = presentEvaporatorApplyStatus(ui.evaporatorApplyStatus);
+        status.has_value())
+      panel::styledWrapped(status->text, resultToneColor(status->tone));
+  }
 
   if (!view.warnings.empty()) warnList(view.warnings);
 }

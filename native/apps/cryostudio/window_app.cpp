@@ -698,7 +698,7 @@ void registerShellDocumentHooks(ShellState& st) {
     // can never present, scrub, or persist inside design B's session.
     resetTransientForDesignLoad(st);
     // E18 2F.5: design A's Loop card state (sink stash, card message, custom-fluid draft,
-    // property preview) never reaches design B, and a waiting preview request is dropped from the
+    // property preview; 2F.6: the Evaporator Apply status) never reaches design B, and a waiting preview request is dropped from the
     // worker; a preview already running answers with an old ticket, which the card drops. Named
     // apart from the unmount below so it holds even if the Plate Lab stays mounted across a replace.
     cryostudio::ui::resetLoopUiOnDocumentReplace(st.platelab);
@@ -2229,6 +2229,13 @@ void drawPlateLabView(ShellState& st) {
       st.solver.submitPlatePreparation(std::move(request->input),request->token,std::to_string(st.app.plateInputRevision));
     if (cryostudio::ui::takePlateRunRequest(commands)) (void)startPlateRun(st);
     if (cryostudio::ui::takePlateLoopRunRequest(commands)) (void)startPlateLoopRun(st);
+    // E18 2F.6 (spec 2F, "Failure handling and web"): the Loop results' Evaporator Apply, taken
+    // after every column has submitted its fields (the run-request order), so a field committed
+    // this frame makes the result stale first and the apply refuses it. It runs inside the
+    // frame's document transaction; applySecondaryLoopToEvaporator marks itself (E17 1B), so one
+    // press is one undo step. A refusal comes back as the status text.
+    if (cryostudio::ui::takeEvaporatorApplyRequest(st.platelab))
+      st.platelab.evaporatorApplyStatus = st.app.applySecondaryLoopToEvaporator();
   }
   ImGui::End();
 }

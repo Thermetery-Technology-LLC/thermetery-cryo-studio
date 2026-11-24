@@ -506,15 +506,21 @@ if(CRYO_BUILD_TESTS)
   # E13/P2 (D-E13-17, WP-D): the Loop card's pure model (topology label, inlet readout, cost
   # note, results presentation) — ImGui-free, links cryo_app only. EXISTS-guarded (WP-A0 slot).
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/loop_panel_model_test.cpp")
+    # E18 2F.6: presentEvaporatorApplyStatus reuses presentPlateApplyStatus for a refusal, so the
+    # results presenter (and the plate_panel_model it single-sources its bath title from, with
+    # cryo_plate and libs/plate/src, the results_panel_model_test link line) is linked here too.
     add_executable(cryostudio_loop_panel_model_test
       tests/loop_panel_model_test.cpp
-      ui/platelab/loop_panel_model.cpp)
+      ui/platelab/loop_panel_model.cpp
+      ui/platelab/results_panel_model.cpp
+      ui/platelab/plate_panel_model.cpp)
     # E18 2F.2: the chiller-loop panel adds cryo_coolant (coolantLibrary(), CoolProp-free) and
     # cryo_core's private src headers (coolant_fluid_json / secondary_loop_json: the setters
     # refuse a value the design-file parser would drop; test 6 reads the CLI fixture).
     target_include_directories(cryostudio_loop_panel_model_test PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/core/src")
-    target_link_libraries(cryostudio_loop_panel_model_test PRIVATE cryo_app cryo_coolant)
+      "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/core/src"
+      "${CMAKE_SOURCE_DIR}/libs/plate/src")
+    target_link_libraries(cryostudio_loop_panel_model_test PRIVATE cryo_plate cryo_app cryo_coolant)
     target_compile_definitions(cryostudio_loop_panel_model_test PRIVATE
       "CRYO_LOOP_SETPOINT_FIXTURE=\"${CMAKE_SOURCE_DIR}/tests/fixtures/plate-e15-loop-secondary-setpoint.design.json\"")
     cryo_target_warnings(cryostudio_loop_panel_model_test)
@@ -999,9 +1005,12 @@ if(CRYO_BUILD_TESTS)
     # the window's poll sequence over an AppState (a preview is not a run and not an edit).
     # loop_panel_model / plate_lab_view_model supply the request, the identity rules and the
     # presenter (loop_panel_model needs cryo_coolant and cryo_core's private src headers).
+    # E18 2F.6: loop_panel_model's presentEvaporatorApplyStatus reuses presentPlateApplyStatus,
+    # so the results presenter (with the plate_panel_model it reads its bath title from) links too.
     add_executable(cryostudio_coolant_preview_test tests/coolant_preview_test.cpp solver_thread.cpp
       crash_handler.cpp transient_pool_context.cpp ui/platelab/loop_panel_model.cpp
-      ui/platelab/plate_lab_view_model.cpp)
+      ui/platelab/plate_lab_view_model.cpp ui/platelab/results_panel_model.cpp
+      ui/platelab/plate_panel_model.cpp)
     target_include_directories(cryostudio_coolant_preview_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
       "${CMAKE_SOURCE_DIR}/libs/plate/src" "${CMAKE_SOURCE_DIR}/libs/core/src")
     target_link_libraries(cryostudio_coolant_preview_test PRIVATE cryo_plate cryo_app cryo_props

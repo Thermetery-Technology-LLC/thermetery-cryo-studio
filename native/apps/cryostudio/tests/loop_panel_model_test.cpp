@@ -771,6 +771,242 @@ void rendererSupport() {
   check(!slot.has_value(), "message: a plain change clears the slot");
 }
 
+// Acceptance test 9 (spec 2F, "Results and buttons"): synthetic PlateLoopResult values for each
+// sink kind, with and without pumpCurveDP. The ΔP shares sum to 1 within 1e-12; the curve rows
+// are present only with pumpCurveDP; setpoint ⇒ no Apply button; UA and fromCycle ⇒ only the
+// Evaporator button. Units: the plate results' rule (Pa below 1 kPa, E18 2D.7).
+const cryostudio::ui::PlateResultRow* findRow(const std::vector<cryostudio::ui::PlateResultRow>& rows,
+                                              const std::string& label) {
+  for (const auto& r : rows)
+    if (r.label == label) return &r;
+  return nullptr;
+}
+
+cryo::PlateLoopResult secondaryResult(cryo::SinkKind kind, bool curve) {
+  cryo::PlateLoopResult r;
+  r.ok = true;
+  r.totalDuty = 200.0;
+  r.dPCommon = 41234.5;
+  cryo::SecondaryLoopResult s;
+  s.supply.temperature = 258.15;
+  s.ret.temperature = 258.265;
+  s.chillerOut.temperature = 258.15;
+  s.mdot = 0.53;
+  s.sinkDuty = 201.25;
+  s.lineDrops.supply = 13123.4;
+  s.lineDrops.ret = 13145.6;
+  s.lineHeatGain.supply = 0.5;
+  s.lineHeatGain.ret = 0.75;
+  s.reynolds.supply = 1850.0;  // laminar
+  s.reynolds.ret = 4100.0;
+  s.laminar.supply = true;
+  s.pumpDP = s.lineDrops.supply + r.dPCommon + s.lineDrops.ret;
+  s.pumpHydraulicW = 33.7;
+  s.pumpShaftW = 33.7;
+  s.inventory.lineVolume = 0.0034;
+  s.inventory.plateVolume = 0.0001;
+  s.inventory.totalMass = 3.75;
+  s.freezeT = 234.17;
+  s.freezeMarginK = 23.98;
+  s.closureIterations = kind == cryo::SinkKind::Setpoint ? 1 : 6;
+  s.closureConverged = true;
+  if (kind != cryo::SinkKind::Setpoint) {
+    s.sinkCapacityRate = 618.4;
+    s.sinkEffectiveness = 0.271;
+    s.closureResidualK = 9.0e-8;
+  }
+  if (kind == cryo::SinkKind::FromCycle) {
+    cryo::SecondaryCycleSink c;
+    c.Te = 251.897;
+    c.Qevap = 201.25;
+    c.COP = 2.537;
+    c.cycleSolves = 6;
+    s.cycle = c;
+  }
+  if (curve) {
+    s.pumpCurveDP = s.pumpDP + 12.5;
+    s.pumpCurveResidual = 12.5;
+    s.pumpCurveIterations = 40;
+  }
+  r.secondary = s;
+  return r;
+}
+
+void resultsAndButtons() {
+  using namespace cryostudio::ui;
+  const std::string kMdot = "\xE1\xB9\x81";
+
+  // Pressure drops follow the plate rule.
+  check(fmtLoopDeltaP(63.54) == "63.5 Pa" && fmtLoopDeltaP(67532.0) == "67.5 kPa" &&
+            fmtLoopDeltaP(999.96) == "1 kPa" && fmtLoopDeltaP(999.94) == "999.9 Pa",
+        "test 9: loop ΔP is Pa below 1 kPa and kPa from there (the 2D.7 rule)");
+
+  // A plain loop result has no secondary block.
+  {
+    cryo::PlateLoopResult plain;
+    plain.ok = true;
+    check(!presentLoopSecondaryResults(plain, std::nullopt, true).has_value(),
+          "test 9: no secondary block ⇒ no chiller-loop results");
+  }
+
+  cryo::PumpSpec curvePump;
+  curvePump.kind = cryo::PumpKind::Curve;
+  curvePump.a0 = 90000.0;
+  curvePump.a1 = -10000.0;
+  curvePump.a2 = -50000.0;
+
+  for (const cryo::SinkKind kind :
+       {cryo::SinkKind::Setpoint, cryo::SinkKind::EvaporatorUA, cryo::SinkKind::FromCycle}) {
+    const std::string tag = std::string("test 9 [") + cryo::toString(kind) + "]: ";
+    for (const bool curve : {false, true}) {
+      const std::string ctag = tag + (curve ? "curve pump: " : "fixed flow: ");
+      const cryo::PlateLoopResult r = secondaryResult(kind, curve);
+      const auto v = presentLoopSecondaryResults(r, curve ? std::optional<cryo::PumpSpec>(curvePump)
+                                                           : std::nullopt,
+                                                  true);
+      check(v.has_value() && v->title == "Chiller loop", ctag + "the block is present");
+      if (!v.has_value()) continue;
+
+      // The ΔP bar: supply line, plates, return line; shares sum to 1.
+      check(v->dpBar.has_value() && v->dpBar->segments.size() == 3, ctag + "the ΔP bar has three parts");
+      if (v->dpBar.has_value() && v->dpBar->segments.size() == 3) {
+        const auto& seg = v->dpBar->segments;
+        const double sum = seg[0].share + seg[1].share + seg[2].share;
+        check(std::abs(sum - 1.0) <= 1e-12, ctag + "the ΔP shares sum to 1 within 1e-12");
+        check(seg[0].label == "supply line" && seg[1].label == "plates" &&
+                  seg[2].label == "return line" && seg[0].pascals == r.secondary->lineDrops.supply &&
+                  seg[1].pascals == r.dPCommon && seg[2].pascals == r.secondary->lineDrops.ret,
+              ctag + "bar order and values: supply line, dPCommon, return line");
+        check(seg[1].value == "41.2 kPa (61 %)", ctag + "a segment reads value and share",
+              seg[1].value);
+        check(v->dpBar->title == "Pump " + kDelta + "P 67.5 kPa", ctag + "the bar title is the sum",
+              v->dpBar->title);
+      }
+
+      // The D-E15-13 rows.
+      const auto* supply = findRow(v->rows, "Supply T");
+      const auto* ret = findRow(v->rows, "Return T");
+      const auto* pumpDp = findRow(v->rows, "Pump " + kDelta + "P");
+      const auto* power = findRow(v->rows, "Pump power");
+      const auto* re = findRow(v->rows, "Reynolds");
+      const auto* margin = findRow(v->rows, "Freeze margin");
+      check(supply != nullptr && supply->value == "-15 " + kDegree + "C" && ret != nullptr &&
+                ret->value == "-14.88 " + kDegree + "C" &&
+                findRow(v->rows, "Chiller outlet T") != nullptr &&
+                findRow(v->rows, "Chiller duty") != nullptr &&
+                findRow(v->rows, "Inventory") != nullptr &&
+                findRow(v->rows, "Line heat gain") != nullptr &&
+                findRow(v->rows, "Coolant " + kMdot) != nullptr &&
+                findRow(v->rows, "Closure") != nullptr,
+            ctag + "supply, return, chiller outlet, ṁ, duty, line gain, inventory and closure rows",
+            ret ? ret->value : "");
+      check(pumpDp != nullptr && pumpDp->value == "67.5 kPa" && power != nullptr &&
+                power->value == "33.7 W",
+            ctag + "pump ΔP and power");
+      check(re != nullptr && re->value == "supply 1,850" + kSep + "return 4,100" &&
+                re->tone == PlateResultTone::Warning,
+            ctag + "Reynolds per line, warned when a line is laminar", re ? re->value : "");
+      check(margin != nullptr && margin->value == "23.98 K" && margin->tone == PlateResultTone::Default,
+            ctag + "freeze margin");
+      const bool ua = kind != cryo::SinkKind::Setpoint;
+      check((findRow(v->rows, "Medium " + kMdot + kMiddleDot + "cp") != nullptr) == ua &&
+                (findRow(v->rows, "Effectiveness") != nullptr) == ua,
+            ctag + "the capacity-rate rows only for a UA or fromCycle sink");
+      check((findRow(v->rows, "Cycle COP") != nullptr) == (kind == cryo::SinkKind::FromCycle) &&
+                (findRow(v->rows, "Cycle Te") != nullptr) == (kind == cryo::SinkKind::FromCycle),
+            ctag + "the cycle rows only for a fromCycle sink");
+
+      // Curve rows and plot only with pumpCurveDP.
+      check(v->curveRows.empty() != curve, ctag + "curve rows present IFF pumpCurveDP");
+      check(v->curvePlot.has_value() == curve && !v->curvePlotNote.has_value(),
+            ctag + "the plot is present IFF pumpCurveDP (curve coefficients authored)");
+      if (curve && v->curvePlot.has_value()) {
+        const auto* op = findRow(v->curveRows, "Operating point");
+        check(op != nullptr && op->value == "530 g/s" + kSep + "67.5 kPa",
+              ctag + "operating point row", op ? op->value : "");
+        const auto& plot = *v->curvePlot;
+        check(plot.mdotKgS.size() == static_cast<std::size_t>(kLoopPumpCurveSamples) &&
+                  plot.dpPa.size() == plot.mdotKgS.size() && plot.mdotKgS.front() == 0.0 &&
+                  plot.mdotKgS.back() == plot.xMax && plot.dpPa.front() == 90000.0,
+              ctag + "the curve is sampled from 0 to xMax, starting at the shutoff head");
+        // Runout of 90000 − 10000 m − 50000 m²: m = 1.2433…; the curve reaches 0 there.
+        const double runout = 2.0 * 90000.0 / (10000.0 + std::sqrt(1e8 + 4.0 * 50000.0 * 90000.0));
+        check(std::abs(plot.xMax - runout) < 1e-12 && std::abs(plot.dpPa.back()) < 1e-6,
+              ctag + "the plot spans to the runout");
+        bool monotone = true;
+        for (std::size_t i = 1; i < plot.dpPa.size(); ++i)
+          monotone = monotone && plot.dpPa[i] <= plot.dpPa[i - 1] && plot.dpPa[i] >= 0;
+        check(monotone, ctag + "the sampled curve falls and never goes below 0");
+        check(plot.operatingMdot == 0.53 && plot.operatingDp == *r.secondary->pumpCurveDP &&
+                  plot.systemDp == r.secondary->pumpDP && plot.yMax >= 90000.0 &&
+                  plot.operatingMdot <= plot.xMax,
+              ctag + "the operating point and the system ΔP sit inside the plot");
+      }
+
+      // The button switch, from the authored loop with this sink kind.
+      cryo::app::PlateLoopUI ui;
+      ui.sink = cryo::SinkSpec{kind, 258.15, 600.0, 250.0};
+      const LoopApplyButtonsView b = presentLoopApplyButtons(ui);
+      if (kind == cryo::SinkKind::Setpoint)
+        check(!b.showDxApply && !b.showEvaporatorApply, ctag + "setpoint ⇒ no Apply button");
+      else
+        check(!b.showDxApply && b.showEvaporatorApply, ctag + "only the Evaporator button");
+    }
+  }
+
+  // The curve plot is withheld (with a note) when the result is stale or the pump has no curve.
+  {
+    const cryo::PlateLoopResult r = secondaryResult(cryo::SinkKind::Setpoint, true);
+    const auto stale = presentLoopSecondaryResults(r, curvePump, false);
+    check(stale.has_value() && !stale->curveRows.empty() && !stale->curvePlot.has_value() &&
+              stale->curvePlotNote.has_value(),
+          "test 9: a stale result keeps the curve rows and plots no curve");
+    cryo::PumpSpec fixed;
+    fixed.mdot = 0.53;
+    const auto noCurve = presentLoopSecondaryResults(r, fixed, true);
+    check(noCurve.has_value() && !noCurve->curvePlot.has_value() && noCurve->curvePlotNote.has_value(),
+          "test 9: no authored curve ⇒ no plot, a note");
+  }
+
+  // Edge rows: no freeze point; a freeze margin inside the band; no residual.
+  {
+    cryo::PlateLoopResult r = secondaryResult(cryo::SinkKind::Setpoint, true);
+    r.secondary->freezeT.reset();
+    r.secondary->freezeMarginK.reset();
+    r.secondary->pumpCurveResidual.reset();
+    const auto v = presentLoopSecondaryResults(r, curvePump, true);
+    const auto* margin = v ? findRow(v->rows, "Freeze margin") : nullptr;
+    check(margin != nullptr && margin->value == "not known (no freeze guard)",
+          "test 9: a HEOS liquid has no freeze margin row value");
+    const auto* res = v ? findRow(v->curveRows, "Curve \xE2\x88\x92 system") : nullptr;
+    check(res != nullptr && res->value == kEmDash, "test 9: no residual ⇒ an em dash");
+    r.secondary->freezeT = 254.0;
+    r.secondary->freezeMarginK = 4.15;
+    const auto w = presentLoopSecondaryResults(r, curvePump, true);
+    const auto* m2 = w ? findRow(w->rows, "Freeze margin") : nullptr;
+    check(m2 != nullptr && m2->tone == PlateResultTone::Warning,
+          "test 9: a margin inside kCoolantFreezeMarginK is a warning");
+    // A degenerate bar (all zero) is not drawn.
+    r.dPCommon = 0;
+    r.secondary->lineDrops = {};
+    const auto z = presentLoopSecondaryResults(r, curvePump, true);
+    check(z.has_value() && !z->dpBar.has_value(), "test 9: a zero ΔP draws no bar");
+  }
+
+  // The Evaporator Apply status: its own success text, refusals as presentPlateApplyStatus.
+  check(!presentEvaporatorApplyStatus(std::nullopt).has_value(), "apply status: none until pressed");
+  const auto ok = presentEvaporatorApplyStatus(cryo::app::AppState::ApplyResult{true, {}});
+  check(ok.has_value() && ok->tone == PlateResultTone::Ok &&
+            ok->text == "Applied return T and " + kMdot + kMiddleDot + "cp to the Evaporator part " +
+                            kEmDash + " solve the cycle again to see the effect.",
+        "apply status: success names the Evaporator part");
+  const cryo::app::AppState::ApplyResult refused{false, "Multiple evaporator parts in the graph"};
+  const auto no = presentEvaporatorApplyStatus(refused);
+  check(no.has_value() && no->text == presentPlateApplyStatus(refused)->text &&
+            no->tone == PlateResultTone::Critical,
+        "apply status: a refusal reuses presentPlateApplyStatus");
+}
+
 }  // namespace
 
 int main() {
@@ -1013,6 +1249,9 @@ int main() {
 
   // ---- E18 2F.5.
   coolantPreviewView();
+
+  // ---- E18 2F.6.
+  resultsAndButtons();
 
   if (failures == 0) std::printf("loop_panel_model_test: all checks passed\n");
   return failures == 0 ? 0 : 1;

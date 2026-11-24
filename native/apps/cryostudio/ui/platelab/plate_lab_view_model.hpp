@@ -153,6 +153,16 @@ struct PlateLabUiState {
   /// preview itself (loop_panel_model's CoolantPreviewState). Display only; never persisted,
   /// never part of an undo step. Reset on every document replace (resetLoopUiOnDocumentReplace).
   CoolantPreviewState coolantPreview;
+  /// E18 2F.6 (spec 2F, "Failure handling and web"): the Loop results' "Apply return T and ṁ·cp
+  /// to Evaporator part" inline status (presentEvaporatorApplyStatus). nullopt until pressed.
+  /// Reset on every document replace (resetLoopUiOnDocumentReplace): a status about design A's
+  /// Evaporator never shows under design B.
+  std::optional<cryo::app::AppState::ApplyResult> evaporatorApplyStatus;
+  /// E18 2F.6: the Evaporator Apply press of this frame. The renderer only requests it
+  /// (requestEvaporatorApply); the shell drains it (takeEvaporatorApplyRequest) after every
+  /// column has submitted its fields, calls applySecondaryLoopToEvaporator inside the frame's
+  /// document transaction and stores the status above. Never persisted.
+  bool evaporatorApplyRequested{false};
   PlateLabAdapterState adapter;
 };
 
@@ -207,11 +217,18 @@ void plateLabViewUnmounted(PlateLabUiState& state);
 
 /// E18 2F.5 (spec 2F, "Data model and validation", Lifecycle): what 1A's afterDocumentReplaced
 /// hook resets so nothing of design A's Loop card survives into design B: the chiller sink
-/// stash, the card message, the custom-fluid draft and the property preview (its pending ticket
+/// stash, the card message, the custom-fluid draft, the Evaporator Apply status and request
+/// (E18 2F.6) and the property preview (its pending ticket
 /// goes with it, so a preview completion from before the replace is dropped by
 /// acceptCoolantPreview). One statement per field, each back to its PlateLabUiState{} default;
 /// a new loop UI field adds its own line here and in the plate_lab_view_model test's pin.
 void resetLoopUiOnDocumentReplace(PlateLabUiState& state);
+
+/// E18 2F.6: the Evaporator Apply button. The Loop results renderer requests it; window_app.cpp
+/// takes the request once per frame, after every Plate Lab column has drawn (the run-request
+/// order), and applies.
+void requestEvaporatorApply(PlateLabUiState& state);
+bool takeEvaporatorApplyRequest(PlateLabUiState& state);
 
 /// E18 2F.5: one per-frame step of the property preview, given the card's current request
 /// (coolantPreviewRequest). An unchanged request does nothing. A changed one becomes `wanted`,

@@ -5255,6 +5255,85 @@ void chillerLoopToggleIsOneUndoStep() {
         "2F.2 test 3: redo of enable is one step");
 }
 
+// E18 2F.6, spec 2F acceptance test 3 (the Apply case): the Evaporator Apply of the Loop card is
+// one undo step, because E17 1B marks applySecondaryLoopToEvaporator ([F] rulings 32, 36, 38).
+// The shell applies inside its frame transaction; this test opens and commits that transaction
+// around the call, as window_app.cpp's frame does. The "run" publishes a synthetic converged
+// evaporator-UA result outside any transaction (a publication is not a user edit).
+void evaporatorApplyIsOneUndoStep() {
+  AppState s;
+  seedChillerGraph(s, true);
+  s.plate.loop = manualLoopUi(1, 1);
+  s.plate.loop->temperatureManual = 258.15;
+  SinkSpec sink;
+  sink.kind = SinkKind::EvaporatorUA;
+  sink.UA = 600.0;
+  sink.Tsat = 250.0;
+  s.plate.loop->sink = sink;
+  const auto inTransaction = [&](auto&& body) {
+    s.beginDocumentEdit();
+    body();
+    return s.commitDocumentEdit();
+  };
+  const EvaporatorData before = std::get<EvaporatorData>(s.nodes[3].data);
+  const std::size_t d0 = s.editHistoryStats().undoDepth;
+
+  // A press with no secondary result is refused and adds no history entry.
+  AppState::ApplyResult refused{true, {}};
+  (void)inTransaction([&] { refused = s.applySecondaryLoopToEvaporator(); });
+  check(!refused.ok && s.editHistoryStats().undoDepth == d0,
+        "2F.6 test 3: a refused Evaporator Apply adds no history entry", refused.reason);
+
+  // The run.
+  auto res = std::make_shared<PlateLoopResult>();
+  res->ok = true;
+  res->totalDuty = 200.0;
+  SecondaryLoopResult sec;
+  sec.ret.temperature = 253.09057214463661;
+  sec.supply.temperature = 252.7675004327522;
+  sec.mdot = 0.27641361500517464;
+  sec.closureIterations = 6;
+  sec.closureConverged = true;
+  sec.sinkCapacityRate = 618.39631361439217;
+  sec.sinkEffectiveness = 0.2708817330211654;
+  res->secondary = sec;
+  s.plate.loopResult = res;
+  s.plate.resultInputRevision = s.plateInputRevision;
+  s.plate.loopResultInputRevision = s.plateInputRevision;
+  check(s.editHistoryStats().undoDepth == d0, "2F.6 test 3: the run publication is no history entry");
+
+  AppState::ApplyResult applied;
+  check(inTransaction([&] { applied = s.applySecondaryLoopToEvaporator(); }) && applied.ok,
+        "2F.6 test 3: the Evaporator Apply succeeds", applied.reason);
+  check(s.editHistoryStats().undoDepth == d0 + 1 &&
+            s.undoLabel() == "Apply secondary loop to evaporator",
+        "2F.6 test 3: the Evaporator Apply adds exactly one history entry", s.undoLabel());
+  {
+    const EvaporatorData& after = std::get<EvaporatorData>(s.nodes[3].data);
+    check(after.mediumInletT == sec.ret.temperature &&
+              after.mediumFlowCapacity == *sec.sinkCapacityRate,
+          "2F.6 test 3: the apply wrote the return T and ṁ·cp");
+  }
+  const std::string savedApplied = s.serializeDesign();
+
+  s.undoEdit();
+  {
+    const EvaporatorData& undone = std::get<EvaporatorData>(s.nodes[3].data);
+    check(undone.mediumInletT == before.mediumInletT &&
+              undone.mediumFlowCapacity == before.mediumFlowCapacity && undone.UA == before.UA,
+          "2F.6 test 3: undo of Apply restores the Evaporator's mediumInletT and mediumFlowCapacity");
+  }
+  check(s.editHistoryStats().undoDepth == d0, "2F.6 test 3: one undo walks back the whole Apply");
+  s.redoEdit();
+  {
+    const EvaporatorData& redone = std::get<EvaporatorData>(s.nodes[3].data);
+    check(redone.mediumInletT == sec.ret.temperature &&
+              redone.mediumFlowCapacity == *sec.sinkCapacityRate &&
+              s.serializeDesign() == savedApplied,
+          "2F.6 test 3: redo re-applies the same values");
+  }
+}
+
 void applySecondaryLoopToEvaporatorBranches() {
   const auto secondaryResult = [](bool withCapacity, bool converged) {
     auto res = std::make_shared<PlateLoopResult>();
@@ -6499,6 +6578,7 @@ void run() {
   secondaryLoopIssuesEqualRunGate();          // E18 2F.1, spec 2F test 1
   chillerLoopToggleIsOneUndoStep();           // E18 2F.2, spec 2F test 3 (toggle cases)
   applySecondaryLoopToEvaporatorBranches();   // E15/M3
+  evaporatorApplyIsOneUndoStep();             // E18 2F.6, spec 2F test 3 (Apply case)
   heatRegionRoundTrips();
   componentBodyRoundTrips();
   componentDatumCarriesSideLoads();

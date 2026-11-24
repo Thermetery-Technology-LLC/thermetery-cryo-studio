@@ -83,7 +83,25 @@ const LoopUiField kLoopUiFields[] = {
        return !s.coolantPreview.wanted.has_value() && !s.coolantPreview.pendingTicket.has_value() &&
               !s.coolantPreview.shown.has_value() && !s.coolantPreview.workerBusy;
      }},
+    // E18 2F.6: the Evaporator Apply status and its frame request.
+    {"evaporatorApplyStatus",
+     [](cryostudio::ui::PlateLabUiState& s) {
+       s.evaporatorApplyStatus = cryo::app::AppState::ApplyResult{true, {}};
+     },
+     [](const cryostudio::ui::PlateLabUiState& s) { return !s.evaporatorApplyStatus.has_value(); }},
+    {"evaporatorApplyRequested",
+     [](cryostudio::ui::PlateLabUiState& s) { cryostudio::ui::requestEvaporatorApply(s); },
+     [](const cryostudio::ui::PlateLabUiState& s) { return !s.evaporatorApplyRequested; }},
 };
+
+// E18 2F.6: the Evaporator Apply request is taken once: the shell applies once per press.
+void evaporatorApplyRequestIsTakenOnce() {
+  cryostudio::ui::PlateLabUiState s;
+  check(!cryostudio::ui::takeEvaporatorApplyRequest(s), "2F.6: no press, no apply");
+  cryostudio::ui::requestEvaporatorApply(s);
+  check(cryostudio::ui::takeEvaporatorApplyRequest(s), "2F.6: a press is taken");
+  check(!cryostudio::ui::takeEvaporatorApplyRequest(s), "2F.6: a press is taken only once");
+}
 
 void documentReplaceResetsLoopUiState() {
   using cryostudio::ui::PlateLabUiState;
@@ -376,6 +394,7 @@ int main() {
   check(!first.customFluidDraft.has_value(), "Plate Lab unmount drops an open custom-fluid draft");
 
   documentReplaceResetsLoopUiState();
+  evaporatorApplyRequestIsTakenOnce();
   coolantPreviewIdentity();
 
   check(second.stlUnit == MeshUnit::Mm && second.adapter.numberFields.empty(),
