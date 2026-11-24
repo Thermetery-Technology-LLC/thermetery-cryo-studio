@@ -2,13 +2,16 @@
 // graph, ambient and plate slices). Tests open and commit transactions themselves, as the shell
 // does once per frame.
 //
-// Spec acceptance tests covered here: 3 (rewire onto an occupied port is reversible; the route
-// check needs 1B.3's workshop slice), 4 (coalescing and derived writes add no steps) and 8
-// (bounds and serial, without the demo-replace part, which belongs to 1B.5). Plus the Recording
+// Spec acceptance tests covered here: 3 (rewire onto an occupied port is reversible, route part
+// included since 1B.3's workshop slice), 4 (coalescing and derived writes add no steps, the
+// writeback tick through the real debounced writeback), 5 (settled line after quick successive
+// drags, 1B.3) and 8 (bounds and serial, without the demo-replace part, which belongs to 1B.5). Plus the Recording
 // promises the acceptance tests do not spell out, restore staleness and the plate wrappers.
 // Step 1B.2 (the doc companion) adds 1 (delete, save, undo restores the file bytes, with an
 // unknown-key node) and 2 (undo to the save point reads clean), and the companion's own rules.
+#include <array>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +25,10 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/project_file_io.hpp"
+#include "cryo/app/tubes/resolveRoute.hpp"
+#include "cryo/app/tubes/writeback.hpp"
+#include "cryo/app/workshop/camera.hpp"
+#include "cryo/app/workshop/interaction.hpp"
 #include "cryo/app/workshop_state.hpp"
 #include "edit_history.hpp"
 #include "golden.hpp"
@@ -49,7 +56,7 @@ std::string fixtureText() {
 void loadFixture(AppState& s) {
   const auto r = s.loadDesign(fixtureText());
   if (!r.ok) fail("fixture loads", r.error);
-  settleWorkshopRoutes(s);  // E17 1B.3 (WIP, see the stop report): the spec's settled start
+  settleWorkshopRoutes(s);  // the spec's settled start (S0 = serializeDesign() after the settle)
 }
 
 const PartNode* findNode(const AppState& s, const std::string& id) {
@@ -63,6 +70,47 @@ bool hasEdge(const AppState& s, const std::string& id) {
   return false;
 }
 std::string graphOf(const AppState& s) { return graph_io::graphKey(s.nodes, s.edges, true); }
+std::string workshopOf(const AppState& s) {
+  return graph_io::workshopSectionToOjson(WorkshopFileSection{s.workshop.transforms, s.workshop.routes})
+      .dump();
+}
+const PartEdge* findEdge(const AppState& s, const std::string& id) {
+  for (const PartEdge& e : s.edges)
+    if (e.id == id) return &e;
+  return nullptr;
+}
+
+// The line a writeback would write for `route` on edge `edgeId` right now.
+std::optional<LineSpec> derivedLineOf(const AppState& s, const std::string& edgeId,
+                                      const TubeRoute& route) {
+  const PartEdge* edge = findEdge(s, edgeId);
+  if (edge == nullptr) return std::nullopt;
+  const auto resolved = tubes::resolveRoute(*edge, route, s.nodes, s.workshop.transforms);
+  if (!resolved) return std::nullopt;
+  return tubes::deriveLineSpec(resolved->geometry, resolved->gauge);
+}
+
+// True when every routed edge's line equals deriveLineSpec of its resolved route.
+bool allLinesSettled(const AppState& s) {
+  for (const PartEdge& e : s.edges) {
+    const TubeRoute* r = s.workshop.routes.find(e.id);
+    if (r == nullptr) continue;
+    const auto want = derivedLineOf(s, e.id, *r);
+    if (want && !tubes::lineSpecEquals(e.line, want)) return false;
+  }
+  return true;
+}
+
+// A manual route whose first waypoint moved 2 cm in y: a change the settle keeps, because the
+// edge's line can be derived from it (an arbitrary line would be rewritten by the next settle).
+constexpr const char* kManualEdge = "demo1-e-comp-cond";
+TubeRoute movedManualRoute(const AppState& s) {
+  const TubeRoute* base = s.workshop.routes.find(kManualEdge);
+  if (base == nullptr || base->waypoints.empty()) fail("fixture has the manual route", kManualEdge);
+  TubeRoute moved = base ? *base : TubeRoute{};
+  if (!moved.waypoints.empty()) moved.waypoints[0][1] += 0.02;
+  return moved;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Headless paths open no transaction: nothing records, nothing is captured.
@@ -96,6 +144,7 @@ void testRewireOccupiedPort() {
   AppState s;
   loadFixture(s);
   const std::string before = graphOf(s);
+  const std::string workshopBefore = workshopOf(s);
   const std::string newEdge = "edemo1-plate:out-demo1-cond:in";
 
   s.beginDocumentEdit();
@@ -122,8 +171,18 @@ void testRewireOccupiedPort() {
         "test 3: the restore report names the edit, its view and a physics change");
   check(!s.canUndo() && s.canRedo() && s.redoLabel() == "Connect cold plate to condenser",
         "test 3: the rewire is on the redo stack");
-  // Deferred to 1B.3: route demo1-e-comp-cond with 3 waypoints, gauge 1/2, autoRouted false
-  // after undo needs the workshop slice (syncToGraph pruned the route).
+  // The route part (1B.3): the workshop slice brings back what the absorbed syncToGraph frame
+  // pruned, and drops the route that frame seeded for the new edge.
+  const TubeRoute* route = s.workshop.routes.find("demo1-e-comp-cond");
+  check(route != nullptr && route->waypoints.size() == 3 && route->gaugeId == "1/2" &&
+            !route->autoRouted,
+        "test 3: route demo1-e-comp-cond is back with 3 waypoints, gauge 1/2, autoRouted false");
+  check(s.workshop.routes.find(newEdge) == nullptr && !hasEdge(s, newEdge),
+        "test 3: the new edge is absent from the edges and from the routes");
+  check(s.workshop.routes.find("demo1-e-plate-comp") != nullptr,
+        "test 3: the other replaced edge's route is back too");
+  check(workshopOf(s) == workshopBefore, "test 3: the workshop section equals the pre-rewire one");
+  check(allLinesSettled(s), "test 3: every routed edge's line is settled after the undo");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -159,14 +218,39 @@ void testCoalescingAndDerivedWrites() {
   s.beginDocumentEdit();
   syncToGraph(s.workshop, s.nodes, s.edges);
   check(!s.commitDocumentEdit(), "test 4: a syncToGraph frame pushes nothing");
-  LineSpec line;
-  line.length = 1.25;
-  line.innerDiameter = 0.0079;
-  line.bendCount = 2;
+  // A writeback tick, through the real debounced writeback (E17 1B.3). The line it writes must
+  // derive from the edge's stored route, or the settle on redo would overwrite it, so the
+  // scheduling frame first moves a waypoint of the manual route (an unmarked setRoute, as a
+  // routeSync pass would) and schedules the line derived from that route.
+  std::unique_ptr<tubes::RouteWriteback> wb = tubes::createRouteWriteback(
+      [&s](const std::string& id, const std::optional<LineSpec>& l) { s.setEdgeLine(id, l); });
+  const TubeRoute movedRoute = movedManualRoute(s);
+  const std::optional<LineSpec> lineBefore = findEdge(s, kManualEdge)->line;
+  const std::optional<LineSpec> lineAfter = derivedLineOf(s, kManualEdge, movedRoute);
+  check(lineAfter && !tubes::lineSpecEquals(lineBefore, lineAfter),
+        "test 4: the moved waypoint changes the derived line, so the tick has something to write");
   s.beginDocumentEdit();
-  s.setEdgeLine("demo1-e-txv-plate", line);  // what a writeback tick does
-  check(!s.hasPendingUserEdit(), "test 4: setEdgeLine never marks");
+  setRoute(s.workshop, kManualEdge, movedRoute);
+  {
+    const auto resolved =
+        tubes::resolveRoute(*findEdge(s, kManualEdge), movedRoute, s.nodes, s.workshop.transforms);
+    check(resolved.has_value(), "test 4: the moved route resolves");
+    if (resolved) wb->schedule(kManualEdge, resolved->geometry, resolved->gauge, 1000);
+  }
+  check(!s.hasPendingUserEdit() && !s.commitDocumentEdit(),
+        "test 4: the scheduling frame (route change, no mark) pushes nothing");
+  s.beginDocumentEdit();
+  wb->tick(1000 + tubes::kWritebackDebounceMs - 1);
+  check(tubes::lineSpecEquals(findEdge(s, kManualEdge)->line, lineBefore),
+        "test 4: a tick before the 300 ms deadline writes nothing");
+  check(!s.commitDocumentEdit(), "test 4: the early tick frame pushes nothing");
+  s.beginDocumentEdit();
+  wb->tick(1000 + tubes::kWritebackDebounceMs);
+  check(!s.hasPendingUserEdit(), "test 4: a writeback tick never marks");
+  check(tubes::lineSpecEquals(findEdge(s, kManualEdge)->line, lineAfter),
+        "test 4: the tick at the deadline writes the derived line");
   check(!s.commitDocumentEdit(), "test 4: a writeback tick pushes nothing");
+  wb->dispose();
   s.beginDocumentEdit();
   const auto run = s.beginRunCycle();
   check(!s.commitDocumentEdit(), "test 4: a cycle admission frame pushes nothing");
@@ -186,11 +270,135 @@ void testCoalescingAndDerivedWrites() {
   const Vec2 back = findNode(s, "demo1-cond")->position;
   check(back.x == start.x && back.y == start.y, "test 4: undo restores the start position");
   s.redoEdit();
-  bool lineBack = false;
-  for (const PartEdge& e : s.edges)
-    if (e.id == "demo1-e-txv-plate" && e.line && e.line->length == 1.25) lineBack = true;
-  check(lineBack, "test 4: redo returns the present state with the absorbed writeback line");
+  const TubeRoute* redoneRoute = s.workshop.routes.find(kManualEdge);
+  check(redoneRoute != nullptr && redoneRoute->waypoints == movedRoute.waypoints,
+        "test 4: redo returns the absorbed route change");
+  check(tubes::lineSpecEquals(findEdge(s, kManualEdge)->line, lineAfter),
+        "test 4: redo returns the absorbed writeback line (it derives from the route, so the "
+        "settle keeps it)");
   check(s.documentEditSerial() == serial, "test 4: redo restores the move's serial");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Acceptance test 5: settled line after quick successive drags (1B.3). Real writeback, the real
+// interaction machine, the "top" camera.
+// ---------------------------------------------------------------------------------------------
+cryo::app::Vec3 ndcOf(const workshop::WorkshopCamera& cam, double aspect, const std::array<double, 3>& w) {
+  return cryo::app::applyMatrix4(
+      cryo::app::applyMatrix4(cryo::app::Vec3(w[0], w[1], w[2]), workshop::viewMatrix(cam)),
+      workshop::projectionMatrix(cam, aspect));
+}
+
+struct DragRig {
+  AppState& s;
+  workshop::WorkshopCamera cam;
+  std::unique_ptr<tubes::RouteWriteback> wb;
+  workshop::InteractionState is;
+  workshop::InteractionContext ctx;
+
+  explicit DragRig(AppState& state)
+      : s(state), cam(*workshop::cameraPreset("top")),
+        wb(tubes::createRouteWriteback(
+            [&state](const std::string& id, const std::optional<LineSpec>& l) {
+              state.setEdgeLine(id, l);
+            })) {
+    s.view = AppView::Workshop;
+    ctx.app = &s;
+    ctx.workshop = &s.workshop;
+    ctx.camera = &cam;
+    ctx.writeback = wb.get();
+    ctx.aspect = 1.5;
+  }
+  // Select the tube, press on its waypoint 0 and release 6 cm away. Returns true if the press
+  // armed a waypoint drag (so an aim that missed fails loudly in the caller).
+  bool dragWaypoint0(const std::string& edgeId, double nowMs) {
+    ctx.nowMs = nowMs;
+    select(s.workshop, WorkshopSelection{WorkshopSelection::Kind::Tube, edgeId, std::nullopt});
+    const TubeRoute* r = s.workshop.routes.find(edgeId);
+    if (r == nullptr || r->waypoints.empty()) return false;
+    const std::array<double, 3> w = r->waypoints[0];
+    const cryo::app::Vec3 down = ndcOf(cam, ctx.aspect, w);
+    workshop::PointerEvent ev;
+    ev.type = workshop::PointerEvent::Type::Down;
+    ev.ndcX = down.x;
+    ev.ndcY = down.y;
+    handlePointer(is, ctx, ev);
+    const bool armed = is.mode == workshop::InteractionState::Mode::DragWaypoint;
+    const cryo::app::Vec3 to = ndcOf(cam, ctx.aspect, {w[0] + 0.06, w[1], w[2] + 0.06});
+    ev.type = workshop::PointerEvent::Type::Move;
+    ev.ndcX = to.x;
+    ev.ndcY = to.y;
+    handlePointer(is, ctx, ev);
+    ev.type = workshop::PointerEvent::Type::Up;
+    handlePointer(is, ctx, ev);
+    return armed;
+  }
+  void destroyWriteback() {  // as workshopViewUnmounted does
+    wb->flushAll();
+    wb->dispose();
+    wb.reset();
+  }
+};
+
+void testSettledLineAfterQuickDrags() {
+  const std::string manual = kManualEdge;       // waypoints 3, gauge 1/2
+  const std::string autoEdge = "demo1-e-txv-plate";
+  AppState s;
+  loadFixture(s);
+  const std::vector<std::array<double, 3>> manual0 = s.workshop.routes.find(manual)->waypoints;
+  const std::vector<std::array<double, 3>> auto0 = s.workshop.routes.find(autoEdge)->waypoints;
+  const bool autoWas = s.workshop.routes.find(autoEdge)->autoRouted;
+  check(autoWas, "test 5: the second tube starts auto-routed");
+
+  DragRig rig(s);
+  // Frame 1 at nowMs 0: drag the manual tube's waypoint 0, flush, commit.
+  s.beginDocumentEdit();
+  check(rig.dragWaypoint0(manual, 0), "test 5: frame 1 press armed a waypoint drag");
+  rig.wb->flushAll();
+  check(s.commitDocumentEdit() && s.undoLabel() == "Move tube route",
+        "test 5: frame 1 commits one 'Move tube route' step");
+  const std::vector<std::array<double, 3>> manual1 = s.workshop.routes.find(manual)->waypoints;
+  check(manual1 != manual0, "test 5: frame 1 moved the manual tube's waypoint");
+  // Frame 2 at nowMs 100 (inside A's 300 ms window had it not been flushed): the auto tube.
+  s.beginDocumentEdit();
+  check(rig.dragWaypoint0(autoEdge, 100), "test 5: frame 2 press armed a waypoint drag");
+  rig.wb->flushAll();
+  check(s.commitDocumentEdit() && s.editHistoryStats().undoDepth == 2,
+        "test 5: frame 2 commits a second step");
+  const TubeRoute* autoDragged = s.workshop.routes.find(autoEdge);
+  check(autoDragged && !autoDragged->autoRouted && autoDragged->waypoints != auto0,
+        "test 5: the drag froze and moved the auto tube");
+  rig.destroyWriteback();
+  check(allLinesSettled(s), "test 5: both drags flushed, so every line is already settled");
+
+  s.undoEdit();
+  check(allLinesSettled(s), "test 5: after undo every routed line equals deriveLineSpec of its route");
+  const TubeRoute* a = s.workshop.routes.find(manual);
+  const TubeRoute* b = s.workshop.routes.find(autoEdge);
+  check(a && a->waypoints == manual1 && !a->autoRouted,
+        "test 5: the state is frame 1's: the manual tube's waypoint stays moved");
+  check(b && b->autoRouted && b->waypoints == auto0,
+        "test 5: ... and the auto tube is auto-routed again with its old waypoints");
+
+  // The case only the settle can pass: a drag committed WITHOUT the flush, the writeback
+  // disposed without flushing, then undo and redo. The entry's line was never written.
+  AppState u;
+  loadFixture(u);
+  DragRig rigU(u);
+  u.beginDocumentEdit();
+  check(rigU.dragWaypoint0(manual, 0), "test 5 (unflushed): the press armed a waypoint drag");
+  check(u.commitDocumentEdit(), "test 5 (unflushed): the drag commits without a flush");
+  rigU.wb->dispose();  // pending write dropped, as an unmount racing the debounce would
+  rigU.wb.reset();
+  check(!allLinesSettled(u), "test 5 (unflushed): the dragged edge's line is stale before any restore");
+  u.undoEdit();
+  check(allLinesSettled(u), "test 5 (unflushed): after undo every line is settled");
+  u.redoEdit();
+  const TubeRoute* ru = u.workshop.routes.find(manual);
+  check(ru && ru->waypoints == manual1,
+        "test 5 (unflushed): the redo brings the dragged waypoint back");
+  check(allLinesSettled(u),
+        "test 5 (unflushed): after redo the dragged edge's line equals the line derived from its route");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -310,11 +518,13 @@ void testRecordingRules() {
   s.moveNode("demo1-comp", Vec2{5, 5});
   check(s.commitDocumentEdit(), "rules: a marked move pushes");
   const uint64_t serial1 = s.documentEditSerial();
-  LineSpec line;
-  line.length = 3.5;
-  line.innerDiameter = 0.006;
+  // The folded change is one the settle keeps: a waypoint move and the line derived from it
+  // (the old check folded an arbitrary 3.5 m line, which the settle on redo rewrites).
+  const TubeRoute foldMoved = movedManualRoute(s);
+  const std::optional<LineSpec> foldLine = derivedLineOf(s, kManualEdge, foldMoved);
   s.beginDocumentEdit();
-  s.setEdgeLine("demo1-e-comp-cond", line);
+  setRoute(s.workshop, kManualEdge, foldMoved);
+  s.setEdgeLine(kManualEdge, foldLine);
   check(!s.hasPendingUserEdit() && !s.commitDocumentEdit(),
         "rules: an unmarked value change pushes nothing");
   check(s.editHistoryStats().undoDepth == 1 && s.documentEditSerial() == serial1 &&
@@ -322,10 +532,10 @@ void testRecordingRules() {
         "rules: the top entry keeps its label and serial");
   s.undoEdit();
   s.redoEdit();
-  bool refreshed = false;
-  for (const PartEdge& e : s.edges)
-    if (e.id == "demo1-e-comp-cond" && e.line && e.line->length == 3.5) refreshed = true;
-  check(refreshed, "rules: the unmarked change was folded into the top entry");
+  const TubeRoute* foldedRoute = s.workshop.routes.find(kManualEdge);
+  check(foldedRoute != nullptr && foldedRoute->waypoints == foldMoved.waypoints &&
+            tubes::lineSpecEquals(findEdge(s, kManualEdge)->line, foldLine),
+        "rules: the unmarked change was folded into the top entry");
 
   // The first label wins inside one transaction.
   s.beginDocumentEdit();
@@ -494,7 +704,7 @@ std::string fixtureWithVendorNote() {
 void loadVendorFixture(AppState& s) {
   const auto r = s.loadDesign(fixtureWithVendorNote());
   if (!r.ok) fail("vendor fixture loads", r.error);
-  settleWorkshopRoutes(s);  // E17 1B.3 (WIP, see the stop report): the spec's settled start
+  settleWorkshopRoutes(s);  // the spec's settled start
 }
 
 std::string readFileBytes(const std::filesystem::path& path) {
@@ -513,9 +723,9 @@ bool condAtWithNote(const std::string& bytes, std::size_t index) {
          ns[index].value("vendorNote", std::string{}) == "keep";
 }
 
-// The settle helper the spec runs before S0 is 1B.3's (with the workshop slice and the settle on
-// restore). Without it the fixture is taken as loaded: deleteNode leaves the Workshop state alone,
-// so the workshop subtree is the companion's to restore and nothing here regenerates routes.
+// Both fixture loaders run the settle helper right after the load (the spec's "run the settle
+// helper, S0 = serializeDesign()"), outside any transaction. A restore runs the same settle, which
+// derives lines from the routes its entry holds and never re-routes ([F] ruling 35).
 // ---------------------------------------------------------------------------------------------
 // Acceptance test 1: delete, save, undo restores the file bytes.
 // ---------------------------------------------------------------------------------------------
@@ -586,6 +796,66 @@ void testDeleteSaveUndoBytes() {
   check(inner.serializeDesign() == i0, "test 1: undo of a delete saved in its own frame equals S0");
   inner.redoEdit();
   check(inner.serializeDesign() == i1, "test 1: redo equals the in-frame save");
+}
+
+// ---------------------------------------------------------------------------------------------
+// 1B.3 (the spec lists it as not verified): is the loaded fixture already a settle fixpoint?
+// ---------------------------------------------------------------------------------------------
+void testFixtureSettleFixpoint() {
+  for (const bool vendor : {false, true}) {
+    AppState s;
+    const auto r = s.loadDesign(vendor ? fixtureWithVendorNote() : fixtureText());
+    if (!r.ok) fail("fixpoint fixture loads", r.error);
+    const std::string g0 = graphOf(s);
+    const std::string w0 = workshopOf(s);
+    const bool lines0 = allLinesSettled(s);
+    settleWorkshopRoutes(s);
+    const bool fixpoint = graphOf(s) == g0 && workshopOf(s) == w0;
+    // Recorded in the evidence: the answer for this fixture as loaded.
+    std::fprintf(stderr, "fixpoint: %s fixture %s a settle fixpoint (lines settled as loaded: %s)\n",
+                 vendor ? "vendor" : "plain", fixpoint ? "IS" : "is NOT", lines0 ? "yes" : "no");
+    check(allLinesSettled(s), "fixpoint: after one settle every routed line is settled");
+    const std::string g1 = graphOf(s);
+    const std::string w1 = workshopOf(s);
+    settleWorkshopRoutes(s);
+    check(graphOf(s) == g1 && workshopOf(s) == w1, "fixpoint: a second settle changes nothing");
+  }
+  // A design whose Workshop was never opened has no routes: the settle returns at once.
+  AppState empty;
+  empty.addPart(PartKind::Compressor, Vec2{0, 0});
+  const uint64_t cycleRev = empty.cycleInputRevision;
+  settleWorkshopRoutes(empty);
+  check(empty.cycleInputRevision == cycleRev && empty.workshop.routes.empty(),
+        "settle: no routes, nothing touched");
+}
+
+// ---------------------------------------------------------------------------------------------
+// [F] ruling 35: a restore reproduces the routes its entry holds; the settle never re-routes.
+// ---------------------------------------------------------------------------------------------
+void testRestoreKeepsAutoRoutes() {
+  AppState s;
+  loadFixture(s);
+  const std::string autoA = "demo1-e-txv-plate";
+  const std::string autoB = "demo1-e-plate-comp";
+  const TubeRoute* a0 = s.workshop.routes.find(autoA);
+  const TubeRoute* b0 = s.workshop.routes.find(autoB);
+  check(a0 && b0 && a0->autoRouted && b0->autoRouted, "ruling 35: the two tubes are auto-routed");
+  if (!a0 || !b0) return;
+  const std::vector<std::array<double, 3>> wa = a0->waypoints;
+  const std::vector<std::array<double, 3>> wb = b0->waypoints;
+
+  s.beginDocumentEdit();
+  s.deleteNode("demo1-cond");
+  check(s.commitDocumentEdit(), "ruling 35: the delete commits");
+  const std::string bytes = s.serializeDesign();
+  s.undoEdit();
+  s.redoEdit();
+  const TubeRoute* a1 = s.workshop.routes.find(autoA);
+  const TubeRoute* b1 = s.workshop.routes.find(autoB);
+  check(a1 && b1 && a1->autoRouted && b1->autoRouted && a1->waypoints == wa && b1->waypoints == wb,
+        "ruling 35: the two remaining auto-routed tubes keep the waypoints they had");
+  check(s.serializeDesign() == bytes,
+        "ruling 35: after undo and redo serializeDesign() equals the bytes taken before the undo");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -696,13 +966,16 @@ void run() {
   testHeadlessRecordsNothing();
   testRewireOccupiedPort();
   testCoalescingAndDerivedWrites();
+  testSettledLineAfterQuickDrags();
   testBoundsAndSerial();
   testOtherBytesBudget();
   testRecordingRules();
   testRestoreStaleness();
   testDirtyIsValueBased();
   testPlateWrappersAndApply();
+  testFixtureSettleFixpoint();
   testDeleteSaveUndoBytes();
+  testRestoreKeepsAutoRoutes();
   testUndoToSavePointClean();
   testDocCompanionRules();
 }

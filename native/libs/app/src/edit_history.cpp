@@ -205,6 +205,9 @@ void settleWorkshopRoutes(AppState& app) {
   };
   args.writeback = wb.get();
   args.nowMs = 0;
+  // [F] ruling 35: a restore reproduces the routes its entry holds. The settle derives lines
+  // from them and never re-routes, so a redone delete is not re-routed by its own settle.
+  args.regenerateAutoRoutes = false;
   args.setCollisions = [&app](std::vector<TubeCollision> next) {
     cryo::app::setCollisions(app.workshop, std::move(next));
   };
