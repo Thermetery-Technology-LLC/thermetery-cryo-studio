@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "cli_options.hpp"
+#include "export_write.hpp"
 #include "plate_import.hpp"
 
 #include "cryo/app/app_state.hpp"
@@ -55,7 +56,7 @@ StartupSource selectSource(const Options& opts, int& count) {
 
 bool loadDesign(cryo::app::AppState& app, const std::string& path, std::string& error) {
   WindowDocumentSession session;
-  return openWindowDesign(app,session,path,error);
+  return openStartupDesign(app, session, path, error);
 }
 
 // E17 1A.2: a staged demo is the same clean Untitled document replace as the menu's demo
@@ -66,6 +67,28 @@ bool stageDemo(cryo::app::AppState& app, const std::string& id, std::string& err
 }
 
 }  // namespace
+
+bool openStartupDesign(cryo::app::AppState& app, WindowDocumentSession& session,
+                       const std::string& argPath, std::string& error) {
+  // E17 1A.7 ([F] ruling 53): openWindowDesign reads UTF-8, a command-line path is in the native
+  // encoding (the ANSI code page on Windows), so it is decoded once here, and the errors keep
+  // naming the path as given.
+  const std::optional<std::string> utf8Path = nativeArgToUtf8(argPath);
+  if (!utf8Path.has_value()) {
+    error = "cannot open design file: " + argPath;
+    return false;
+  }
+  if (openWindowDesign(app, session, *utf8Path, error)) return true;
+  if (*utf8Path != argPath) {
+    for (const char* prefix : {"cannot open design file: ", "cannot read design file: "}) {
+      if (error == prefix + *utf8Path) {
+        error = prefix + argPath;
+        break;
+      }
+    }
+  }
+  return false;
+}
 
 WindowStagingResult stageWindowStartup(cryo::app::AppState& app, const Options& opts) {
   int sourceCount = 0;
@@ -133,7 +156,7 @@ WindowStagingResult stageWindowStartup(cryo::app::AppState& app, const Options& 
       break;
     case StartupSource::Open: {
       WindowDocumentSession session;
-      if (!openWindowDesign(app,session, opts.openPath, error)) {
+      if (!openStartupDesign(app, session, opts.openPath, error)) {
         return failure("open: " + error);
       }
       // E17 1A.2: no rebase after the mesh import. loadDesign took the saved baseline; the

@@ -26,7 +26,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1A.5 | α · Web minimum | [S] | STRUCK (web frozen, [F] ruling 45) | Not built. |
 | 1A.6a | α · The "document state" rule block ([F] ruling 45) | [S] | MERGED (PR #151) | Docs only. One "Document state" list in `CLAUDE.md` and `AGENTS.md` under Architecture; the ruling 26 goldens item fixed in both; `diff <(tail -n +2 CLAUDE.md) <(tail -n +2 AGENTS.md)` prints nothing. Names checked against HEAD by grep. No gate run (docs only). |
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
-| 1A.7 | α · Window startup decodes its path arguments once ([F] ruling 53) | [S] | IN PROGRESS (Linux session, claimed 2026-11-24) | — |
+| 1A.7 | α · Window startup decodes its path arguments once ([F] ruling 53) | [S] | IN REVIEW | `openStartupDesign` (window_staging) decodes `--open` and `--plate-demo` with `nativeArgToUtf8`; the audit of every path flag found three more mismatches (STL size and mesh name in `importStlIntoApp`, `--save-plate-project`, `--check-golden`), fixed the same way. Native 275/275 and wincross pass; nothing run on Windows. |
 | 1B.1 | β · History core with graph, ambient and plate slices | [O] | MERGED (PR #104) | New `app::edit_history` passes (tests 3 and 4, test 8 without the demo replace, the Recording rules, restore staleness, plate wrappers); `app::geometry_document`, `app::app_state`, `cryostudio::plate_panel_model` and `cryostudio::plate_import` pass with no test edited (part of 10); native gate 250 of 250; wincross passes. Route check of test 3 deferred to 1B.3. `gates:web` not run (no web file changed). |
 | 1B.2 | β · Document subtree preservation | [O] | MERGED (PR #110) | `app::edit_history` passes tests 1 (delete, save, undo gives S0 byte for byte with `demo1-cond` 2nd and `vendorNote` kept; redo gives S1) and 2 (dirty after the delete, clean after undo with the saved bytes, dirty after redo, through `saveDesignFileAtomic` then `markDocumentSaved`); the 1B.1 cases pass unedited; native gate 255 of 255; wincross passes. The settle before S0 waits for 1B.3's helper. `gates:web` not run (no web file changed). |
 | 1B.3 | β · Workshop slice and settled lines | [S] | MERGED (PR #113) | `app::edit_history` passes test 5 (two drags, undo, every line settled; the unflushed case passes only with the settle), the route part of test 3, test 4's tick through the real debounced writeback, the ruling-35 case and the fixture fixpoint check; `app::interaction` passes test 7 (insert waypoint, move tube route, delete waypoint, part drag, gauge change, connect, delete tube, no-move press); `app::routeSync` has the new flag case; negative controls fail as expected; native gate 255 of 255; wincross passes. Builds [F] ruling 35 (`RouteSyncArgs::regenerateAutoRoutes`). `gates:web` not run (no web file changed). |
@@ -1769,6 +1769,50 @@ Built in worktree `/home/jiachengliu/cryo-wt/lane2`, preset `dev-linux-gcc`, fro
 - Commands: `ninja -C native/build/dev-linux-gcc -j 8`; `ctest -R 'export|sweep|plate_e2e|cycle'` gave `100% tests passed, 0 tests failed out of 39`. Gates on the committed tree: `gates.sh ... native` gave `100% tests passed, 0 tests failed out of 275` and `native ctest gate PASSED`; `wincross.sh` gave `wincross compile check PASSED`. Web gate not run: nothing under src/, validation/, scripts/ or the package files changed.
 - docs/export-formats.md: the rule sentence now names `--dump-sweep-csv` among the atomic writers.
 - Not verified: the `_WIN32` branch only compiles here; decoding a real double-byte `--export-dir` needs a Windows machine.
+
+### 1A.7 — Window startup decodes its path arguments once (2026-11-24, branch `agent/e17/1a.7-open-path-decoding`, IN REVIEW)
+
+Built in worktree `/home/jiachengliu/cryo-wt/lane2`, preset `dev-linux-gcc`, from `agent/e17-e18-integration`. Code commit `fd29e286`; the commit after it changes only docs.
+
+- Added `cryostudio::openStartupDesign(app, session, argPath, error)` (declared in `window_staging.hpp`, defined in `window_staging.cpp`): `nativeArgToUtf8(argPath)`, then `openWindowDesign` with the UTF-8 result. A path that does not decode fails with `cannot open design file: <argPath>`; when the open fails with the "cannot open/read design file: <utf8>" text, the path in it is put back to `<argPath>` as given. `StartupSource::Open` and `loadDesign` (its only callers: `--plate-demo`) both use it. The `open: staged '...'` notice and the `plate-demo: cannot open <path>` marker are unchanged. `openWindowDesign` is unchanged; its declaration in `window_startup.hpp` already says "UTF-8 paths", so no comment was added there.
+- Mismatches the audit found and this step fixed: (1) `importStlIntoApp` (plate_import.cpp) called `std::filesystem::file_size(stlPath)` and `std::filesystem::path(stlPath).filename().string()` on the narrow argument; it now decodes once and uses a `std::u8string` path for both, so the mesh name stored in the design is the UTF-8 file name. This serves `--mesh` and `--import-stl` at window startup and in the headless commands. (2) `--save-plate-project` passed the narrow argument to `saveDesignFileAtomic`, which reads UTF-8 (plate_e2e_cli.cpp); it now decodes first. (3) `--check-golden` passed the narrow argument to `cryo::testing::loadJsonFile(std::filesystem::path)` (cycle_cli.cpp); it now decodes first and builds the path from a `std::u8string`. CMake: `export_write.cpp` added to `cryostudio_window_staging_test` and `cryostudio_plate_import_test`.
+- Audit of every flag whose operand is a file or directory path. "Narrow" is a CRT or std::ifstream/ofstream/fopen call on the token; it reads the ANSI code page on Windows and agrees with the token.
+
+| Flag | Consumer | How it reads the bytes | Verdict |
+|---|---|---|---|
+| `--open` (window) | `stageWindowStartup`, `openStartupDesign` (window_staging.cpp) then `openWindowDesign` (window_startup.cpp) | UTF-8 (`std::u8string` path) | Was a mismatch; fixed, decoded by `nativeArgToUtf8` |
+| `--plate-demo` (window) | `loadDesign` (window_staging.cpp), same path | UTF-8 | Was a mismatch; fixed the same way |
+| `--mesh` (window) | `importStlIntoApp` (plate_import.cpp) | `std::ifstream` narrow; `file_size` and `filename` were `std::filesystem::path(narrow)` | Was a mismatch (size, mesh name); fixed |
+| `--open`, `--mesh` (legacy `--dump-field` / `--dump-3d`) | `inputFromDesign` (legacy_plate_cli.cpp, lines 153 and 198) | `std::ifstream` narrow | Agrees; unchanged |
+| `--import-stl` (window, `--run-plate`, `--sweep`, transient) | `importStlIntoApp` via window_staging.cpp, plate_e2e_cli.cpp, sweep_cli.cpp, transient_cli.cpp | as `--mesh` | Fixed once in `importStlIntoApp` |
+| `--open` (`--run-cycle`, builder layout, `--sweep`) | `loadHeadlessAppSource` (headless_app_source.cpp) | `std::ifstream` narrow | Agrees; unchanged |
+| `--open` (`--run-plate` family, `--plate-use-sample` etc.) | plate_e2e_cli.cpp, the design read | `std::ifstream` narrow | Agrees; unchanged |
+| `--open` (`--run-transient`, `--open-transient` headless) | transient_cli.cpp, the design read | `std::ifstream` narrow | Agrees; unchanged |
+| `--dump-field`, `--dump-3d` | `writeBmp` (legacy_plate_cli.cpp) | `std::fopen` narrow | Agrees; unchanged |
+| `--save-roundtrip` in and out | `runSaveRoundTrip` (save_roundtrip_cli.cpp) | `std::ifstream` and `std::ofstream` narrow | Agrees; unchanged |
+| `--dump-results-json` | `runCycleCommand` (cycle_cli.cpp) | `std::ofstream` narrow | Agrees; unchanged |
+| `--check-golden` | `runCycleCommand`, `cryo::testing::loadJsonFile(std::filesystem::path)` | `std::filesystem::path(narrow)` | Was a mismatch; fixed (decode, `std::u8string` path) |
+| `--check-spec` | `runCycleCommand` (cycle_cli.cpp) | `std::ifstream` narrow | Agrees; unchanged |
+| `--dump-graph-layout`, `--check-layout` | `runBuilderLayoutDump` (builder_layout_cli.cpp) | `std::ofstream` and `std::ifstream` narrow | Agrees; unchanged |
+| `--dump-plate-json` | plate_e2e_cli.cpp | `std::ofstream` narrow | Agrees; unchanged |
+| `--dump-plate-loop-json` | plate_e2e_cli.cpp | `std::ofstream` narrow | Agrees; unchanged |
+| `--save-plate-project` | plate_e2e_cli.cpp, `saveDesignFileAtomic` then `writeProjectFileAtomic` | UTF-8 (`std::u8string` path) | Was a mismatch; fixed, decodes first |
+| `--dump-transient-json` | transient_cli.cpp | `std::ofstream` narrow | Agrees; unchanged |
+| `--check-coolant-table` in and out | coolant_table_cli.cpp | `std::ifstream` and `std::ofstream` narrow | Agrees; unchanged |
+| `--dump-workshop`, `--ws-e2e-dump` | `writeBinaryFile` (workshop_cli.cpp) | `std::ofstream` narrow | Agrees; unchanged |
+| `--check-workshop` | workshop_cli.cpp | `std::ifstream` narrow | Agrees; unchanged |
+| `--ws-image` | `writeBmpLocal` (workshop_cli.cpp) | `std::ofstream` narrow | Agrees; unchanged |
+| `--check-route-spec` | `workshop::checkRouteSpec` (workshop_cli.cpp) | `std::ifstream` narrow | Agrees; unchanged |
+| `--export-dir` | `exportDirectoryExists`, `writeExportFile` (export_write.cpp, cycle_cli.cpp, plate_e2e_cli.cpp) | decoded once with `nativeArgToUtf8` (1C.8), then UTF-8 | Confirmed: agrees |
+| `--dump-sweep-csv` | `writeCsvFile` (sweep_cli.cpp), `writeExportFileAtomic` | decoded once with `nativeArgToUtf8` (1C.8), then UTF-8 | Confirmed: agrees |
+| `--state-dir` | `parseArgs` (wide command line, `CP_UTF8`), `resolveStateDirectory` (document_session.cpp, `pathFromUtf8`) | UTF-8 from the wide command line | Confirmed: agrees; the one flag that takes a character outside the code page |
+
+- No mismatch lies in `window_app.cpp`, `libs/app` or any file this step may not touch: `window_app.cpp` reads only `opts.stateDir` (UTF-8) and calls `stageWindowStartup`; `libs/app`'s writers are UTF-8 by contract and are now fed decoded paths. Nothing is recorded for another step.
+- Stated limit, not fixed: a character outside the active code page is lost when the token is converted to CP_ACP in `parseWindowsCommandLine`, before any consumer sees it. That stays unsupported for every flag but `--state-dir`.
+- Tests added to `cryostudio::window_staging` (window_staging_test.cpp): on POSIX, `--open` with a UTF-8 file name `café-设计` (the argument passes through unchanged), the notice naming the path as given, `openStartupDesign` directly, and `--open --mesh` with a non-ASCII STL name giving that mesh name; a missing path failing with `open: cannot open design file: <path as given>` and the same from `openStartupDesign`; under `#ifdef _WIN32`, a case that picks U+00E9, U+4E2D or U+044F with `WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, ...)`, creates the file through the wide API and opens it by its ANSI bytes (prints a SKIP line when none maps), and an undecodable or missing ANSI path failing by name.
+- Commands: `cmake --preset dev-linux-gcc ...`; `ninja -C native/build/dev-linux-gcc -j 8`; `ctest -R 'cryostudio::(window_staging|window_startup|cli_options|export_write|plate_import)'` gave `100% tests passed, 0 tests failed out of 5`. Gates on the committed tree: `gates.sh ... native` gave `100% tests passed, 0 tests failed out of 275` and `native ctest gate PASSED`; `wincross.sh` gave `wincross compile check PASSED`. Web gate not run: nothing under src/, validation/, scripts/ or the package files changed.
+- docs/RELEASE-NOTES.md: one line under Unreleased.
+- Not verified: every `_WIN32` branch only compiles here (`nativeArgToUtf8`, the Windows test cases); opening a real non-ASCII path needs the Windows machine. The Windows test builds its ANSI path from `fs::temp_directory_path().string()`, which assumes the temp directory itself is ASCII or in the code page.
 
 ### Wave 25 merged (2026-11-24, Linux aarch64)
 
