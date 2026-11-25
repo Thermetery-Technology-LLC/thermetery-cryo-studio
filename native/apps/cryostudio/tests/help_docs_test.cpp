@@ -145,6 +145,24 @@ void releaseNameCases(const fs::path& work) {
         "1D test 1: not an object, no name, a non-string name and an empty name give nullopt");
 }
 
+// 1D.7 (H7): a name with a control character or over 200 bytes is refused, not shown.
+void releaseNameLimitCases(const fs::path& work) {
+  const auto nameOf = [&](const std::string& dirName, const std::string& jsonValue) {
+    const fs::path dir = work / dirName;
+    writeFile(dir / "RELEASE.json", "{\"name\":\"" + jsonValue + "\"}");
+    return releaseName(dir.string());
+  };
+  check(!nameOf("ctl-newline", "a\\nb"), "1D.7 H7: a name with a newline is refused");
+  check(!nameOf("ctl-nul", "a\\u0000c"), "1D.7 H7: a name with an embedded NUL is refused");
+  check(!nameOf("ctl-tab", "a\\tb") && !nameOf("ctl-del", "a\\u007fb"), "1D.7 H7: a tab or a DEL is refused");
+  const auto atLimit = nameOf("len-200", std::string(200, 'x'));
+  check(atLimit && atLimit->size() == 200, "1D.7 H7: a name of exactly 200 bytes is kept");
+  check(!nameOf("len-201", std::string(201, 'x')), "1D.7 H7: a name of 201 bytes is refused");
+  check(!nameOf("len-big", std::string(900000, 'x')), "1D.7 H7: a name of 900 kB is refused");
+  const auto utf8 = nameOf("ctl-utf8", "caf\xC3\xA9 \xE2\x80\x94 x");
+  check(utf8 && *utf8 == "caf\xC3\xA9 \xE2\x80\x94 x", "1D.7 H7: UTF-8 text is not mistaken for a control character");
+}
+
 void releaseLineCases() {
   const std::string identity = releaseLine();
   check(startsWith(identity, "Cryo Studio "), "1D test 1: build_info::releaseLine() starts 'Cryo Studio '", identity);
@@ -946,6 +964,7 @@ int main(int argc, char** argv) {
   guideLengthAndLinkCases(repo);
   resolveCases();
   releaseNameCases(work);
+  releaseNameLimitCases(work);
   releaseLineCases();
   planCases();
 
