@@ -4021,6 +4021,9 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // (always populated to defaults when the file omitted/malformed them). Web only writes
   // platePatch.channels when 'channels' in plateIn; when absent, the store keeps its current
   // channels. Mirror that: only adopt when the file's plate section actually carried channels.
+  // The ports the file itself states (none without a channels key), for the notice below.
+  std::optional<PortRegion> fileInlet;
+  std::optional<PortRegion> fileOutlet;
   if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object() &&
       df->document()["plate"].contains("channels")) {
     const DesignFile::ChannelsUIView& cv = df->channelsUI();
@@ -4033,6 +4036,8 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.inletQualityManual = cv.inletQualityManual;
     ui.inlet = cv.inlet;
     ui.outlet = cv.outlet;
+    fileInlet = cv.inlet;
+    fileOutlet = cv.outlet;
     ui.correlation = cv.correlation;
     ui.phase = cv.phase;                    // E7β single-phase waterblock keys
     ui.inletTemperature = cv.inletTemperature;
@@ -4049,17 +4054,21 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   }
   // E18 2A.7 (F1-gen-ports-stored): a generated plate's ports are the derived bands. A file whose
   // stored ports are the derived ones (every native save writes them) opens unchanged, so its
-  // save stays byte-identical; a file that states other ports, or none, opens on the derived
-  // bands, and the notice says so. Only the plate its parameters build: an embedded plate that
-  // differs from them, or the sample a design names, keeps its stored ports (Regenerate derives
-  // them). Applied after the channel adoption above, which may also keep the session's channels
-  // when the file has no channels key.
+  // save stays byte-identical; a file that states other ports opens on the derived bands, and the
+  // notice says so. A file that states no port (no channels key, or no inlet or outlet in it)
+  // follows spec 2A to the letter: nothing was overridden, so the ports are derived silently
+  // ([F] amendment C1). The notice compares what the FILE states, not the session channels the
+  // adoption above keeps when the file has no channels key. Only the plate its parameters build:
+  // an embedded plate that differs from them, or the sample a design names, keeps its stored
+  // ports (Regenerate derives them).
   if (derivedPorts.has_value()) {
     const std::optional<PortRegion> inlet = PortRegion{derivedPorts->first};
     const std::optional<PortRegion> outlet = PortRegion{derivedPorts->second};
-    if (!samePortRegion(plate.channels.inlet, inlet) || !samePortRegion(plate.channels.outlet, outlet)) {
-      plate.channels.inlet = inlet;
-      plate.channels.outlet = outlet;
+    const bool overridden = (fileInlet.has_value() && !samePortRegion(fileInlet, inlet)) ||
+                            (fileOutlet.has_value() && !samePortRegion(fileOutlet, outlet));
+    plate.channels.inlet = inlet;
+    plate.channels.outlet = outlet;
+    if (overridden) {
       plate.generatorNotice =
           "The inlet and outlet stored in the design are not the ones its cold plate parameters "
           "derive. The derived ports are used; a save writes them.";

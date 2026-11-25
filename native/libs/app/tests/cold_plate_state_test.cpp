@@ -848,6 +848,36 @@ void portsDerivedOnOpen() {
     check(lowered && sameBox(lowered->second, moved),
           "ports on open: lowering the mismatched plate keeps the stored ports too");
   }
+  {
+    // [F] amendment C1: a file that stores no ports follows spec 2A to the letter (ports are
+    // derived, never stored), so nothing was overridden: the ports are derived with no notice.
+    // Both forms: a channels section without inlet and outlet, and no channels key at all (the
+    // session's own channels are then not the file's, and a moved session outlet raises nothing).
+    nlohmann::ordered_json noPorts = nlohmann::ordered_json::parse(unedited);
+    noPorts["plate"]["channels"].erase("inlet");
+    noPorts["plate"]["channels"].erase("outlet");
+    nlohmann::ordered_json noChannels = nlohmann::ordered_json::parse(unedited);
+    noChannels["plate"].erase("channels");
+    for (const auto* variant : {&noPorts, &noChannels}) {
+      const std::string label = variant == &noPorts ? "no inlet or outlet key" : "no channels key";
+      AppState s;
+      s.createColdPlate(ColdPlatePattern::Parallel);
+      s.plate.channels.outlet = PortRegion{moved};  // a session outlet the file does not state
+      check(s.loadDesign(variant->dump()).ok, "ports on open (" + label + "): the design loads");
+      check(sameBox(s.plate.channels.inlet, generated.inlet) &&
+                sameBox(s.plate.channels.outlet, generated.outlet),
+            "ports on open (" + label + "): the ports are the derived bands");
+      check(!s.plate.generatorNotice, "ports on open (" + label + "): no notice is raised",
+            s.plate.generatorNotice ? *s.plate.generatorNotice : "(none)");
+      // Lowering a file with no channels key solves no channels at all (the app keeps the
+      // session's channel settings there), so only the first form is compared with lowering.
+      if (variant != &noPorts) continue;
+      const auto lowered = lowerPorts(variant->dump());
+      check(lowered && sameBox(lowered->first, generated.inlet) &&
+                sameBox(lowered->second, generated.outlet),
+            "ports on open (" + label + "): lowering derives the same ports");
+    }
+  }
 }
 
 }  // namespace
