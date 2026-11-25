@@ -13,6 +13,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -377,7 +378,12 @@ int runCycleCommand(const Options& opts) {
 #ifdef CRYO_HAVE_TEST_SUPPORT
     nlohmann::json expectedDocument;
     try {
-      expectedDocument = cryo::testing::loadJsonFile(opts.checkGolden);
+      // E17 1A.7: loadJsonFile takes a std::filesystem::path; the narrow argument is decoded
+      // once and given as UTF-8 (mingw reads path(narrow) in the C locale, not the ANSI page).
+      const std::optional<std::string> goldenUtf8 = cryostudio::nativeArgToUtf8(opts.checkGolden);
+      if (!goldenUtf8.has_value()) throw std::runtime_error("cannot open " + opts.checkGolden);
+      expectedDocument = cryo::testing::loadJsonFile(
+          std::filesystem::path(std::u8string(goldenUtf8->begin(), goldenUtf8->end())));
     } catch (const std::exception& error) {
       std::fprintf(stderr, "run-cycle: cannot load --check-golden fixture: %s\n", error.what());
       return 1;

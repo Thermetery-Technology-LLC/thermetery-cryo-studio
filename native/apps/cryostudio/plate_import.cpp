@@ -2,6 +2,7 @@
 // plate_import.cpp — one transform-aware CAD import path for the native app shell.
 // ============================================================================================
 #include "plate_import.hpp"
+#include "export_write.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,8 +30,18 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
     error = "cannot open stl: " + stlPath;
     return false;
   }
+  // E17 1A.7: the ifstream above reads the narrow argument (the ANSI code page on Windows, as the
+  // token is). std::filesystem::path(narrow) does not agree with it under mingw (C locale, byte
+  // by byte), so the size and the mesh name take the path decoded once to UTF-8, which is also
+  // the encoding the design stores the mesh name in.
+  const std::optional<std::string> utf8Path = nativeArgToUtf8(stlPath);
+  if (!utf8Path.has_value()) {
+    error = "cannot open stl: " + stlPath;
+    return false;
+  }
+  const std::filesystem::path stlFsPath{std::u8string(utf8Path->begin(), utf8Path->end())};
   std::error_code sizeError;
-  const auto bytesOnDisk = std::filesystem::file_size(stlPath, sizeError);
+  const auto bytesOnDisk = std::filesystem::file_size(stlFsPath, sizeError);
   if (sizeError || bytesOnDisk > cryo::app::kMaxGeometryFileBytes) {
     error = "STL cannot be read or exceeds the 512 MiB safety limit.";
     return false;
@@ -42,7 +54,8 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
     return false;
   }
   mesh = cryo::plate::scaleMesh(mesh, 1e-3);
-  const std::string fileName = std::filesystem::path(stlPath).filename().string();
+  const std::u8string fileName8 = stlFsPath.filename().u8string();
+  const std::string fileName(fileName8.begin(), fileName8.end());
   // E14/Q1 (D-E14-19), the FOURTH import door. The owner's answer to kickoff question 1 was
   // "anything that loads a STL/STEP loads by -y by default"; the plan's enumeration named only
   // the native GUI panel, the web store and the legacy CLI, so this one — backing --import-stl

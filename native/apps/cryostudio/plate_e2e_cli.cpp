@@ -175,7 +175,14 @@ int runPlateE2eCommand(const Options& opts) {
       return 1;
     }
     std::string saveError;
-    if (!cryo::app::saveDesignFileAtomic(app, opts.savePlateProject, saveError)) {
+    // E17 1A.7: saveDesignFileAtomic reads UTF-8, the argument is in the native encoding.
+    const std::optional<std::string> utf8Project = cryostudio::nativeArgToUtf8(opts.savePlateProject);
+    if (!utf8Project.has_value()) {
+      std::fprintf(stderr, "plate-e2e: cannot save embedded project: cannot open '%s'\n",
+                   opts.savePlateProject.c_str());
+      return 1;
+    }
+    if (!cryo::app::saveDesignFileAtomic(app, *utf8Project, saveError)) {
       std::fprintf(stderr, "plate-e2e: cannot save embedded project: %s\n", saveError.c_str());
       return 1;
     }

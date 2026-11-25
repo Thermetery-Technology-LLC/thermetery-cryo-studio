@@ -429,7 +429,7 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::viewport_edit_model" COMMAND cryostudio_viewport_edit_model_test)
   set_tests_properties("cryostudio::viewport_edit_model" PROPERTIES LABELS "cpu;app")
 
-  add_executable(cryostudio_plate_import_test tests/plate_import_test.cpp plate_import.cpp)
+  add_executable(cryostudio_plate_import_test tests/plate_import_test.cpp plate_import.cpp export_write.cpp)
   target_include_directories(cryostudio_plate_import_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(cryostudio_plate_import_test PRIVATE cryo_app cryo_plate cryo_test_support nlohmann_json)
   cryo_target_warnings(cryostudio_plate_import_test)
@@ -850,6 +850,7 @@ if(CRYO_BUILD_TESTS)
     tests/window_staging_test.cpp
     window_staging.cpp
     window_startup.cpp
+    export_write.cpp
     plate_import.cpp)
   target_include_directories(cryostudio_window_staging_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
