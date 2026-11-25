@@ -143,12 +143,13 @@ if(CRYO_BUILD_TESTS)
     target_link_libraries(app_loadmap_test PRIVATE cryo_plate)
   endif()
 
-  # E9/α (D-E9-6): the plate-material test gates the compiled presets against the SHARED
-  # provenance manifest via CRYO_PLATE_MATERIALS_MANIFEST (the CRYO_CONTACT_MANIFEST env
-  # convention; reaches src/ exactly like the contact-materials gate).
+  # E9/α (D-E9-6): the plate-material test gates the compiled presets against the native-owned
+  # provenance manifest native/tests/fixtures/plateMaterials.json via
+  # CRYO_PLATE_MATERIALS_MANIFEST (the CRYO_CONTACT_MANIFEST env convention). E17 W2 copied it
+  # from the frozen web file on 2026-11-24; the web keeps its own copy and nothing here reads src/.
   if(TARGET app_plate_material_test)
     set_tests_properties("app::plate_material" PROPERTIES
-      ENVIRONMENT "${_app_test_env};CRYO_PLATE_MATERIALS_MANIFEST=${CMAKE_SOURCE_DIR}/../src/domain/plate/plateMaterials.parity.json")
+      ENVIRONMENT "${_app_test_env};CRYO_PLATE_MATERIALS_MANIFEST=${CRYO_NATIVE_FIXTURES_DIR}/plateMaterials.json")
   endif()
 
   # D-V4-2 (v0.4 review lens-2 MINOR-1): the app_state test pins the design-file reader's

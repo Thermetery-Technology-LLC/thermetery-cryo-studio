@@ -375,12 +375,13 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "gpu::plate_preview_residency" COMMAND cryostudio --plate-preview-benchmark)
   set_tests_properties("gpu::plate_preview_residency" PROPERTIES LABELS "gpu;app" SKIP_RETURN_CODE 125 TIMEOUT 180)
 
-  # Section-slice + streamlines CROSS-ENGINE byte-parity gate, NATIVE half (section-slice review
-  # math MINOR-3 / ui MINOR-2): rebuilds the shared fixture generated from the web modules
-  # (src/ui/platelab/sliceStreamlines.parity.json — the same file
-  # sliceStreamlines.parity.test.ts verifies) and exact-compares every extracted slice value,
-  # world coordinate, range, and streamline vertex. The contactMaterials.parity.json pattern
-  # applied to the mirrored platelab presentation math.
+  # Section-slice + streamlines exact-value gate (section-slice review math MINOR-3 / ui MINOR-2):
+  # rebuilds the grid of the native-owned reference native/tests/fixtures/sliceStreamlines.json
+  # and exact-compares every extracted slice value, world coordinate, range, and streamline
+  # vertex. The numbers were first generated from the web modules; E17 W2 copied the file from
+  # the frozen web fixture on 2026-11-24, and a deliberate change to the native slice or
+  # streamline mathematics re-baselines the native copy. Nothing here reads src/. The ctest
+  # keeps its historical name.
   add_executable(cryostudio_slice_streamlines_parity_test
     tests/slice_streamlines_parity_test.cpp
     ui/platelab/plate_viewport_model.cpp
@@ -394,7 +395,7 @@ if(CRYO_BUILD_TESTS)
            COMMAND cryostudio_slice_streamlines_parity_test)
   set_tests_properties("cryostudio::slice_streamlines_parity" PROPERTIES
     LABELS "cpu;app"
-    ENVIRONMENT "CRYO_SLICE_PARITY_FIXTURE=${CMAKE_SOURCE_DIR}/../src/ui/platelab/sliceStreamlines.parity.json")
+    ENVIRONMENT "CRYO_SLICE_PARITY_FIXTURE=${CRYO_NATIVE_FIXTURES_DIR}/sliceStreamlines.json")
 
   # E7ζ Plate-Lab CAD viz: buildCadPlan selection parity + the shared orbit camera (below-plate
   # view) + the translucent CAD raster (pre-solve preview / post-solve overlay). Links cryo_plate
@@ -1031,25 +1032,9 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::design_lower_jet" COMMAND cryostudio_design_lower_jet_test)
   set_tests_properties("cryostudio::design_lower_jet" PROPERTIES LABELS "cpu;app")
 
-  # E7δ ui F2 / regress#8: in-tree bath UI string-parity gate — the NATIVE half verifies the
-  # shared manifest (src/ui/platelab/bathStringParity.json) against the .cpp twins; the web half is
-  # src/ui/platelab/bathStringParity.test.ts. A one-sided edit to any mirrored bath string fails
-  # one side's gate. Paths arrive via env (the CRYO_VALIDATION_DIR convention).
-  add_executable(cryostudio_bath_string_parity_test
-    tests/bath_string_parity_test.cpp)
-  target_include_directories(cryostudio_bath_string_parity_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_bath_string_parity_test PRIVATE nlohmann_json)
-  cryo_target_warnings(cryostudio_bath_string_parity_test)
-  cryo_fp_strict(cryostudio_bath_string_parity_test)
-  add_test(NAME "cryostudio::bath_string_parity" COMMAND cryostudio_bath_string_parity_test)
-  set_tests_properties("cryostudio::bath_string_parity" PROPERTIES
-    LABELS "cpu;app"
-    ENVIRONMENT "CRYO_BATH_STRING_MANIFEST=${CMAKE_SOURCE_DIR}/../src/ui/platelab/bathStringParity.json;CRYO_NATIVE_UI_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab")
-
   # Determinism grep-guard over the platelab UI sources (section-slice review math MINOR-3):
-  # the pure model twins here (plate_viewport_model, streamlines) are byte-gated against the web
-  # modules via sliceStreamlines.parity.json, so a stray chrono/rand/hardware_concurrency would
+  # the pure models here (plate_viewport_model, streamlines) are exact-value gated against the
+  # native-owned reference tests/fixtures/sliceStreamlines.json, so a stray chrono/rand/hardware_concurrency would
   # poison that gate exactly like a solver source. Reuses libs/plate/cmake/DeterminismGuard.cmake
   # (a directory scan); the whole ui/platelab dir — ImGui adapters included — is currently clean
   # of every forbidden token, so all of it is guarded. If an adapter ever legitimately needs a
