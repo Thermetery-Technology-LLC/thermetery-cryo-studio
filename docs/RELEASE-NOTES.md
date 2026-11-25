@@ -36,7 +36,8 @@ copy has a single place to read from.
   in the list with its warning. Its first run does not meet the Resolution check: refinement stops
   on the request budget one level above the minimum cell, so its temperatures are indicative. A
   measurement on 2026-11-25 showed that a larger budget alone does not clear the warning; what to
-  do with this template is an open decision. The Waterblock template also sets **Solid cell cap** to 1,200,000, twice the
+  do with this template is an open decision. The Waterblock template also sets **Solid cell cap**
+  to 1,200,000, twice the
   default of 600,000, which is a latency guard and not a correctness limit: at 0.25 mm the
   Waterblock has 542,720 solid voxels, so with the default cap its grid line warned that it might
   exceed the cap, and a block with about 10% more solid voxels was refused. Its first run is
