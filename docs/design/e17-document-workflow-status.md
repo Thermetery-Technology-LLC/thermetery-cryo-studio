@@ -1185,6 +1185,6 @@ Recorded, accepted (differences from the task text, none changing the design):
 - `clearGraph` clears the graph side too, like `setGraph`: it also replaces the whole graph.
 - The workshop HUD's Run button is disabled with the same title as the top bar's; the alert text for Save and Run is a strip under the top bar, visible in every view.
 - If the comparison itself throws (seen only under a test that mocks `planDesignAdoption`), the guard fails closed with one graph-side entry saying the file could not be compared.
-- Not built: a plate run that routes through the coupled cycle solve (a From-cycle flooded pool) is not refused for graph-side content such as `lengthHX`; the task scopes plate refusals to the plate side.
+- Not refused separately: a plate run that routes through the coupled cycle solve (a From-cycle flooded pool). It cannot be reached for such a design: the route needs a solved cycle (`cycleResult.ok`), a load clears `cycleResult`, and Run is refused while the graph side carries dropped content such as `lengthHX`.
 
 Not verified here (no browser): how the notice wraps and reads at different widths (it is set to wrap to two lines in the 52 px bar and not to hide), its colour, the refusal strip's place and look, the tooltip text on hover, and the plate refusal and "not used" line in the Plate Lab layout. These were checked only as rendered markup.

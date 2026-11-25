@@ -96,8 +96,10 @@ export default function TopBar() {
     let json: string;
     try {
       json = useAppStore.getState().serializeDesign();
-    } catch {
-      return;
+    } catch (error) {
+      // Swallow only the freeze refusal; any other failure must still reach the console.
+      if (selectSaveFreezeBlock(useAppStore.getState().freezeGuard) !== null) return;
+      throw error;
     }
     saveDesignFile(json);
   };
