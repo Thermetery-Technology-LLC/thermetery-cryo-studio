@@ -224,6 +224,13 @@ void plateLabViewUnmounted(PlateLabUiState& state);
 /// a new loop UI field adds its own line here and in the plate_lab_view_model test's pin.
 void resetLoopUiOnDocumentReplace(PlateLabUiState& state);
 
+/// E17 1B.8 (U3, [F] ruling 49): what the shell runs after every undo and redo. The three lines
+/// that say a value was applied to the graph (applyStatus, loopApplyStatus,
+/// evaporatorApplyStatus) go back to their defaults: an Apply changes only the graph, so a
+/// restore that does not change the plate (and so does not unmount Plate Lab) would otherwise
+/// leave "Applied ..." on screen after the Apply was undone. Nothing else is touched.
+void clearApplyStatusesAfterRestore(PlateLabUiState& state);
+
 /// E18 2F.6: the Evaporator Apply button. The Loop results renderer requests it; window_app.cpp
 /// takes the request once per frame, after every Plate Lab column has drawn (the run-request
 /// order), and applies.

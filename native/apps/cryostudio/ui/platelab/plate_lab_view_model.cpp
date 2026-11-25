@@ -133,6 +133,12 @@ void resetLoopUiOnDocumentReplace(PlateLabUiState& state) {
   state.evaporatorApplyRequested = false;
 }
 
+void clearApplyStatusesAfterRestore(PlateLabUiState& state) {
+  state.applyStatus.reset();
+  state.loopApplyStatus.reset();
+  state.evaporatorApplyStatus.reset();
+}
+
 void requestEvaporatorApply(PlateLabUiState& state) { state.evaporatorApplyRequested = true; }
 
 bool takeEvaporatorApplyRequest(PlateLabUiState& state) {

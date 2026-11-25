@@ -47,4 +47,13 @@ bool openWindowDemo(cryo::app::AppState& app,WindowDocumentSession& session,
   app.markDocumentSaved();
   session.activeDocumentPath.reset();error.clear();return true;
 }
+void commitTransientDraftStep(cryo::app::AppState& app, const TransientDraftStep& step) {
+  if (app.hasPendingUserEdit() && step.flushBeforeMarkedCommit) step.flushBeforeMarkedCommit();
+  (void)app.commitDocumentEdit();  // nothing open (Ctrl+S): does nothing
+  app.beginDocumentEdit();
+  app.markUserEdit(kTransientDraftStepLabel);
+  if (step.writeDraft) step.writeDraft();
+  (void)app.commitDocumentEdit();
+  if (step.transactionOpen) app.beginDocumentEdit();
+}
 } // namespace cryostudio

@@ -162,6 +162,10 @@ struct ShellState {
   // PendingAction, so an active numeric/text draft commits before serialization.
   enum class SaveRequest { None, Save, SaveAs };
   SaveRequest saveRequest{SaveRequest::None};
+  // E17 1B.8: the frame's document transaction is open, from buildUi's beginDocumentEdit to its
+  // frame-end commit (the pairs in between close and reopen it). A save or a Run that commits the
+  // transient draft reads it, so the draft's step leaves the transaction as it found it.
+  bool documentEditOpen = false;
 
   // E17 1A.2 document session (spec 1A "Shell control flow") ---------------------------------
   // Replace and close requests queue here and resolve on a later frame through the save prompt.
@@ -606,12 +610,23 @@ bool transientDraftPending(const ShellState& st) {
 }
 
 // Persist the draft exactly as Run does (normalize, write plate.transient, advance the plate
-// input revision), then take it as the new seed. Run and Save both call this.
+// input revision), then take it as the new seed. Run and Save both call this, only through
+// commitTransientDraftAsStep.
 void commitTransientDraft(ShellState& st) {
   st.transient.spec = cryostudio::ui::normalizeSpecDraft(st.transient.spec);
   st.app.plate.transient = cryostudio::ui::transientConfigFromDraft(st.transient.spec);
   st.app.markPlateInputChanged();
   captureTransientDraftSeed(st);
+}
+
+// E17 1B.8 ([F] ruling 49): the draft's commit is its own "Edit transient settings" undo step on
+// every path, a Run and every save, whether or not the frame's transaction is still open.
+void commitTransientDraftAsStep(ShellState& st) {
+  cryostudio::TransientDraftStep step;
+  step.transactionOpen = st.documentEditOpen;
+  step.flushBeforeMarkedCommit = [&st]() { flushWorkshopWrites(st); };
+  step.writeDraft = [&st]() { commitTransientDraft(st); };
+  cryostudio::commitTransientDraftStep(st.app, step);
 }
 
 // The exact modified state the prompt and every save use: the value-based document key, or a
@@ -654,11 +669,12 @@ cryostudio::DocumentPorts makeDocumentPorts(ShellState& st) {
                                         : dateStampedSaveName();
     return cryostudio::saveDesignDialog(st.hwnd, defaultName);
   };
-  // Publish pending Workshop route writes and commit a pending transient draft (as Run does),
-  // then write through the document-preserving atomic writer, which marks the document saved.
+  // Publish pending Workshop route writes and commit a pending transient draft (as Run does, its
+  // own undo step, E17 1B.8), then write through the document-preserving atomic writer, which
+  // marks the document saved: the save point is the state with the draft committed.
   ports.writeDesign = [&st](const std::string& path, std::string& error) {
     flushWorkshopWrites(st);
-    if (transientDraftPending(st)) commitTransientDraft(st);
+    if (transientDraftPending(st)) commitTransientDraftAsStep(st);
     if (!cryostudio::saveWindowDesign(st.app, st.document, path, error)) return false;
     st.chrome.loadError.clear();
     return true;
@@ -1728,7 +1744,8 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     }
     std::optional<cryo::PlateSimInput> input = std::move(submitInput.input);
     if (!input.has_value()) return;  // run gate already blocks; defensive
-    commitTransientDraft(st);  // normalize, persist to plate.transient, bump the input revision
+    // Normalize, persist to plate.transient, bump the input revision: its own undo step (1B.8).
+    commitTransientDraftAsStep(st);
     cryo::plate::TransientInput tin;
     tin.plate = std::move(*input);
     // E9 (D-E9-6) catalog resolution, TRANSIENT SEAM ONLY (the twin of transient_cli's line):
@@ -2461,6 +2478,7 @@ void buildUi(ShellState& st) {
   // render, selection and solver state never enter history. E17 1B.5: the frame opens the
   // document transaction here and commits it at the end of buildUi.
   st.app.beginDocumentEdit();
+  st.documentEditOpen = true;
   // One restore for the Edit menu and the shortcuts, undo and redo. Order matters: the flush
   // publishes a pending Workshop line into the present state before the restore (undo within
   // 300 ms of a tube edit), then the commit closes the frame's transaction, and only then does
@@ -2486,6 +2504,9 @@ void buildUi(ShellState& st) {
       st.plateViewportCache.lastRenderKey.reset();
       resetTransientForDesignLoad(st);
     }
+    // E17 1B.8 (U3): an Apply into the graph changes no plate, so the reset above can miss it;
+    // its "Applied ..." lines go after every restore, and nothing else of Plate Lab does.
+    cryostudio::ui::clearApplyStatusesAfterRestore(st.platelab);
     // Undo never switches view. When the step was made in another view, say so (display timing
     // only: ImGui::GetTime() never reaches AppState or the history).
     if (report.view != st.app.view) {
@@ -2778,8 +2799,10 @@ void buildUi(ShellState& st) {
     ImGui::End();
     if (!open) st.helpFallback.clear();
   }
-  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive()) {
     (void)commitDocumentEditFlushed(st);
+    st.documentEditOpen = false;
+  }
   const bool settled = !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
   if (completeSaveRequest != ShellState::SaveRequest::None && settled) {
     st.saveRequest = ShellState::SaveRequest::None;
