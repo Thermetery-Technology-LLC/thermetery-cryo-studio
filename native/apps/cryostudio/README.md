@@ -171,7 +171,8 @@ act on the item reads plain **Undo** or **Redo** and is disabled. The names come
 `Regenerate cold plate`, `Edit coolant`, `Add pump`, `Edit pump`, `Add supply line`,
 `Remove supply line`, `Add return line`, `Remove return line`, `Edit loop lines`,
 `Enable chiller loop`, `Disable chiller loop`, `Edit chiller`, `Apply plate to loop`,
-`Apply plate loop to loop` and `Apply secondary loop to evaporator`, with the part name in
+`Apply plate loop to loop`, `Apply secondary loop to evaporator` and `Edit transient settings`
+(the transient window's settings written into the design, see below), with the part name in
 lower case ("condenser", "cold plate"). A Plate Lab change that has no name of its own is called
 `Plate edit`.
 
@@ -204,7 +205,9 @@ Results are never brought back by undo. If the undo changes anything the solvers
 wires, ambient or the plate), the cycle result is marked stale, any plate result is dropped when
 the plate changed, and a solve that started before the undo is discarded when it finishes. An
 undo that changes only layout (positions, tube routes, tube lines) leaves the results fresh and
-lets a running solve publish.
+lets a running solve publish. Every undo and redo also clears Plate Lab's "Applied ..." lines
+(after **Apply plate to loop** and the two other Apply buttons), since the values they report may
+no longer be in the cycle.
 
 ### Limits
 
@@ -221,8 +224,13 @@ least one step is always kept. Making a new edit after an undo discards the redo
 - Unfinished drafts in a field, and the Plate Lab transient run state, which reset when an undo
   changes the plate.
 - Execution settings that the design file does not store, such as the CPU solver thread count.
-- Saving, exporting and opening files. A save is not a step, and an export changes nothing in the
-  design.
+- Saving, exporting and opening files. A save is not a step, with one exception: settings typed
+  into the transient window and not yet run are written into the design when you save, and that
+  write is one step, `Edit transient settings`, as it is when **Run transient march** writes
+  them. It is the same step from `Ctrl+S`, **File > Save**, the top-bar Save, Save As and the
+  save prompt, and it never merges with another edit. The design reads unmodified after the
+  save; undoing that step makes it read modified, like any step undone past the save. An export
+  changes nothing in the design.
 - Anything done from the headless command line: the history records only in the window.
 
 ### Opening or creating a design clears the history

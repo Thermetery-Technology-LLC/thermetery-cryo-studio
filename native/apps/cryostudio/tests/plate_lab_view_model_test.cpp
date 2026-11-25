@@ -167,6 +167,44 @@ void documentReplaceResetsLoopUiState() {
 // The preview identity rules: a newer request supersedes a pending one, a late answer to the old
 // request is dropped, an answer must match its request's inputs, an unchanged request submits
 // nothing, and library/custom fluids are computed on the UI thread.
+// E17 1B.8 (U3): after an undo or a redo the three "Applied ..." lines go, and only they: a
+// restore that did not change the plate keeps every other Plate Lab UI value, the Loop card's
+// included.
+void restoreClearsOnlyApplyStatuses() {
+  using cryostudio::ui::PlateLabUiState;
+  PlateLabUiState s;
+  s.applyStatus = cryo::app::AppState::ApplyResult{true, ""};
+  s.loopApplyStatus = cryo::app::AppState::ApplyResult{true, ""};
+  s.evaporatorApplyStatus = cryo::app::AppState::ApplyResult{false, "no evaporator"};
+  for (const LoopUiField& f : kLoopUiFields) {
+    if (std::string(f.name) != "evaporatorApplyStatus") f.fill(s);
+  }
+  s.stlUnit = cryostudio::ui::MeshUnit::Inch;
+  s.geoError = "bad face";
+  s.loadmap.presetId = "gpu";
+  s.loadmap.presetPower = 700.0;
+
+  cryostudio::ui::clearApplyStatusesAfterRestore(s);
+  check(!s.applyStatus.has_value(), "1B.8 U3: a restore clears applyStatus");
+  check(!s.loopApplyStatus.has_value(), "1B.8 U3: a restore clears loopApplyStatus");
+  check(!s.evaporatorApplyStatus.has_value(), "1B.8 U3: a restore clears evaporatorApplyStatus");
+  for (const LoopUiField& f : kLoopUiFields) {
+    if (std::string(f.name) == "evaporatorApplyStatus") continue;
+    if (f.atDefault(s)) {
+      std::fprintf(stderr, "FAIL: 1B.8 U3: a restore reset %s\n", f.name);
+      ++failures;
+    }
+  }
+  check(s.stlUnit == cryostudio::ui::MeshUnit::Inch && s.geoError == "bad face" &&
+            s.loadmap.presetId == "gpu" && s.loadmap.presetPower == 700.0,
+        "1B.8 U3: a restore keeps the rest of the Plate Lab UI state");
+  const PlateLabUiState fresh;
+  PlateLabUiState cleared = fresh;
+  cryostudio::ui::clearApplyStatusesAfterRestore(cleared);
+  check(!cleared.applyStatus && !cleared.loopApplyStatus && !cleared.evaporatorApplyStatus,
+        "1B.8 U3: clearing a state with no status is harmless");
+}
+
 void coolantPreviewIdentity() {
   cryostudio::ui::CoolantPreviewState st;
   const CoolantPreviewRequest a = incompRequest("MEG", 0.3, 263.15);
@@ -394,6 +432,7 @@ int main() {
   check(!first.customFluidDraft.has_value(), "Plate Lab unmount drops an open custom-fluid draft");
 
   documentReplaceResetsLoopUiState();
+  restoreClearsOnlyApplyStatuses();
   evaporatorApplyRequestIsTakenOnce();
   coolantPreviewIdentity();
 
