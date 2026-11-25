@@ -26,6 +26,8 @@
 // fingerprint; a loop station still follows plateLoopResultCurrent(); and a loop station whose
 // own plate result failed gets the loop tooltip (E17 ruling 39). The cycle state is demo 0 of
 // cryo/app/demos.hpp and the plate state the procedural sample plate with one heat source.
+// E18 2E.8: a solve-for result exports inputs_current=false after its junction-temperature
+// limit, its designated source or its on/off state changes, and true again back at its inputs.
 //
 // E18 2D.7 (spec 2D acceptance test 6): plate_summary's dP_friction, dP_ports and dP_accel rows,
 // in kPa, directly after the length row of each channel that carries dPParts, read through
@@ -703,6 +705,51 @@ void fingerprintRuleChecks() {
     app.plate.result = std::make_shared<cryo::PlateSimResult>(failed);
     check(!exportStampFor(app, ExportMenuItem::PlateSummary, runFp, utc).inputsCurrent,
           "2E.2b plate: a failed result is never current");
+  }
+
+  // ---- E18 2E.8: a solve-for result after its limit, its source or its on/off state changes ----
+  {
+    cryo::app::AppState app;
+    stageSamplePlate(app);
+    std::vector<cryo::HeatSourceRect> dies = app.plate.load.sources;
+    dies.front().label = "die";
+    cryo::HeatSourceRect other = dies.front();
+    other.x += 0.03;
+    other.label = "die2";
+    dies.push_back(other);
+    cryo::app::applyLoadSources(app, dies);
+    const auto setSolveFor = [&app](bool enabled, const char* label, double maxJunctionTemp) {
+      app.plate.solveFor = cryo::app::SolveForUiState{enabled, label, maxJunctionTemp};
+      app.markPlateInputChanged();  // what the controls panel does after each solve-for edit
+    };
+    setSolveFor(true, "die", 358.15);  // Tj max 85 C
+    const std::optional<std::string> runFp = cryostudio::currentPlateFingerprint(app);
+    check(runFp.has_value(), "2E.8 solve-for: the state has a current fingerprint");
+    cryo::PlateSimResult solved = stampedPlate("plate-engine-test", 5);
+    cryo::SolveForResult sf;
+    sf.converged = true;
+    sf.allowablePower = 250.0;
+    sf.achievedJunctionTemp = 358.15;
+    solved.solveForResult = sf;
+    app.plate.result = std::make_shared<cryo::PlateSimResult>(solved);
+    app.plate.resultInputRevision = app.plateInputRevision;
+    for (ExportMenuItem item : kPlateItems)
+      check(exportStampFor(app, item, runFp, utc).inputsCurrent,
+            "2E.8 solve-for: at the run's inputs inputs_current is true");
+
+    setSolveFor(true, "die", 368.15);  // Tj max 95 C
+    for (ExportMenuItem item : kPlateItems)
+      check(!exportStampFor(app, item, runFp, utc).inputsCurrent,
+            "2E.8 solve-for: after the limit changes inputs_current is false");
+    setSolveFor(true, "die2", 358.15);
+    check(!exportStampFor(app, ExportMenuItem::PlateSummary, runFp, utc).inputsCurrent,
+          "2E.8 solve-for: after the designated source changes inputs_current is false");
+    setSolveFor(false, "die", 358.15);
+    check(!exportStampFor(app, ExportMenuItem::PlateSummary, runFp, utc).inputsCurrent,
+          "2E.8 solve-for: with solve-for turned off inputs_current is false");
+    setSolveFor(true, "die", 358.15);
+    check(exportStampFor(app, ExportMenuItem::PlateSummary, runFp, utc).inputsCurrent,
+          "2E.8 solve-for: back at the run's limit and source inputs_current is true again");
   }
 
   // ---- a loop station keeps plateLoopResultCurrent() ----

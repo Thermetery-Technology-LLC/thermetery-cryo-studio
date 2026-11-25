@@ -10,6 +10,13 @@
 // (fingerprintInputsCurrent over publishedFingerprint and the current hash) equals the row's
 // "current" status. A record whose stamp holds a version string this build does not define reads
 // "stale: engine updated". Also the revision-pair cache and the engine-updated check.
+//
+// E18 2E.8: the fingerprints of the three plate fixtures, of demo1's cycle and of a one-station
+// loop, none with solve-for, are pinned to their values from before 2E.8. Enabling solve-for,
+// changing its source and changing its limit each change currentPlateFingerprint, turning it off
+// returns the first value, and a recorded forward run reads 'stale: inputs changed' while
+// solve-for is on. cancelPlateEdit advances the plate revision, so the cache returns the
+// restored state's hash; and the transient's cycle spec is cycleRunInputs' spec.
 // ============================================================================================
 #include <cstdio>
 #include <fstream>
@@ -32,6 +39,7 @@
 #include "export_stamp.hpp"
 #include "golden.hpp"  // cryo::testing::validationRoot
 #include "run_fingerprint.hpp"
+#include "submission_fingerprint.hpp"
 #include "window_async_controller.hpp"
 
 namespace {
@@ -333,9 +341,212 @@ void cacheFollowsTheRevisionPair() {
         "cache: a cycle row's status reads the same through the cache");
 }
 
+// ---- E18 2E.8: every run input is in the fingerprint ---------------------------------------
+
+// The fingerprints of states without solve-for, taken on this tree BEFORE 2E.8 changed the
+// envelope (recorded .cryoruns histories hold these values, so they must not move). The plate
+// fixtures are the ones plateFixturesMatchTheLedger admits; the cycle is demo1.
+constexpr const char* kPinnedE0 = "fnv1a64:dd6c7aaf95a8d61b";
+constexpr const char* kPinnedE1 = "fnv1a64:c5a347c6a8e349ab";
+constexpr const char* kPinnedFlooded = "fnv1a64:cb88fc52347d5595";
+constexpr const char* kPinnedDemo1Cycle = "fnv1a64:a612d24e0a612af5";
+constexpr const char* kPinnedE0Loop = "fnv1a64:5158a79f0bd0559c";
+
+/// A one-branch, one-station loop request over `input` (the field values are arbitrary; only
+/// the hash is read).
+cryo::app::PlateLoopRunRequest oneStationLoop(const cryo::PlateSimInput& input) {
+  cryo::app::PlateLoopRunRequest request;
+  request.spec.inlet.fluid = "R134a";
+  request.spec.inlet.mdotTotal = 0.01;
+  request.spec.inlet.pressure = 3.0e5;
+  request.spec.inlet.enthalpy = 2.4e5;
+  cryo::PlateLoopBranchSpec branch;
+  branch.id = "b1";
+  branch.stations.push_back(cryo::PlateLoopStationSpec{"b1s1", input});
+  request.spec.branches.push_back(std::move(branch));
+  return request;
+}
+
+void pinnedFingerprintsWithoutSolveFor() {
+  const std::pair<const char*, const char*> plates[] = {
+      {"plate-e0-sample-200w.design.json", kPinnedE0},
+      {"plate-e1-sample-r134a.design.json", kPinnedE1},
+      {"plate-flooded.design.json", kPinnedFlooded}};
+  for (const auto& [name, pinned] : plates) {
+    auto app = loadFixture(name);
+    const std::optional<std::string> now = cryostudio::currentPlateFingerprint(*app);
+    std::printf("pin %s: %s\n", name, fp(now).c_str());
+    check(!app->plateRunInputs()->input.solveFor.has_value() &&
+              now == std::optional<std::string>(pinned),
+          std::string(name) + ": the fingerprint without solve-for is the pre-2E.8 value");
+  }
+  auto demo = loadFixture("demo1-r290-chiller.json");
+  const std::optional<std::string> cycle = cryostudio::currentCycleFingerprint(*demo);
+  std::printf("pin demo1 cycle: %s\n", fp(cycle).c_str());
+  check(cycle == std::optional<std::string>(kPinnedDemo1Cycle),
+        "demo1: the cycle fingerprint is the pre-2E.8 value (one ambient attach, no change)");
+
+  auto e0 = loadFixture("plate-e0-sample-200w.design.json");
+  const std::string loop = cryostudio::submissionFingerprint(oneStationLoop(*e0->plateInput()));
+  std::printf("pin E0 loop: %s\n", loop.c_str());
+  check(loop == kPinnedE0Loop, "E0 loop: a loop without solve-for keeps its pre-2E.8 fingerprint");
+}
+
+void setSolveFor(AppState& app, bool enabled, const std::string& label, double maxJunctionTemp) {
+  app.plate.solveFor = cryo::app::SolveForUiState{enabled, label, maxJunctionTemp};
+  app.markPlateInputChanged();  // what the controls panel does after each solve-for edit
+}
+
+void solveForEntersThePlateHash() {
+  auto app = loadFixture("plate-e0-sample-200w.design.json");
+  // Two labelled sources, so the designated source can move from one to the other.
+  std::vector<cryo::HeatSourceRect> rects = app->plate.load.sources;
+  check(rects.size() == 1, "solve-for: the E0 fixture has one heat source");
+  if (rects.empty()) return;
+  cryo::HeatSourceRect second = rects.front();
+  second.x += second.w * 1.5;
+  second.label = "die2";
+  rects.push_back(second);
+  cryo::app::applyLoadSources(*app, rects);
+  const std::string first = rects.front().label.value_or(std::string());
+  check(!first.empty(), "solve-for: the first source has a label");
+
+  cryostudio::RunFingerprintCache cache;
+  const std::optional<std::string> forward = cryostudio::currentPlateFingerprint(*app);
+  check(forward.has_value() && cache.plate(*app) == forward, "solve-for: a forward hash exists");
+
+  // A recorded forward run of this state, as the history holds it.
+  WindowAsyncController controller;
+  const auto submission = controller.beginPlateRun(*app);
+  check(submission.has_value(), "solve-for: the forward run is admitted");
+  if (!submission.has_value()) return;
+  const auto entry = controller.runLedgerEntry(submission->token);
+  check(entry.has_value() && std::optional<std::string>(entry->fingerprint) == forward,
+        "solve-for: the forward run's ledger fingerprint is the forward hash");
+  if (!entry.has_value()) return;
+  auto solved = okPlate(330.0);
+  WindowAsyncEvents done;
+  done.plate = WindowPlateCompletion{solved, submission->token};
+  check(controller.advance(*app, std::move(done)).plateResultAccepted, "solve-for: the run publishes");
+  cryo::app::RunRecordMeta meta;
+  meta.id = "forward";
+  meta.inputFp = entry->fingerprint;
+  meta.engineStamp = cryostudio::engineStamp(*solved);
+  const cryo::app::RunRecord row = cryo::app::recordFromPlate(*solved, meta);
+  check(cryostudio::currentRunStatus(row, *app, cache) == RunStatus::Current,
+        "solve-for: the forward row reads current with solve-for off");
+
+  setSolveFor(*app, true, first, 358.15);
+  const std::optional<std::string> on85 = cryostudio::currentPlateFingerprint(*app);
+  check(on85.has_value() && on85 != forward, "solve-for: enabling solve-for changes the hash");
+  check(cache.plate(*app) == on85, "solve-for: the cache follows the solve-for edit");
+  check(cryostudio::currentRunStatus(row, *app) == RunStatus::InputsChanged &&
+            cryostudio::currentRunStatus(row, *app, cache) == RunStatus::InputsChanged,
+        "solve-for: a recorded forward run reads 'stale: inputs changed' while solve-for is on");
+
+  setSolveFor(*app, true, "die2", 358.15);
+  const std::optional<std::string> otherSource = cryostudio::currentPlateFingerprint(*app);
+  check(otherSource.has_value() && otherSource != on85 && otherSource != forward,
+        "solve-for: changing the designated source changes the hash");
+
+  setSolveFor(*app, true, first, 368.15);
+  const std::optional<std::string> on95 = cryostudio::currentPlateFingerprint(*app);
+  check(on95.has_value() && on95 != on85 && on95 != forward && on95 != otherSource,
+        "solve-for: changing the junction-temperature limit changes the hash");
+
+  setSolveFor(*app, true, first, 358.15);
+  check(cryostudio::currentPlateFingerprint(*app) == on85,
+        "solve-for: the limit back at 85 C gives the 85 C hash again");
+
+  // A solve-for run is admitted with the hash of the state that asks for it.
+  WindowAsyncController sfController;
+  const auto sfSubmission = sfController.beginPlateRun(*app);
+  check(sfSubmission.has_value() && sfSubmission->input.solveFor.has_value(),
+        "solve-for: the solve-for run is admitted with solveFor in its input");
+  if (sfSubmission.has_value()) {
+    const auto sfEntry = sfController.runLedgerEntry(sfSubmission->token);
+    check(sfEntry.has_value() && std::optional<std::string>(sfEntry->fingerprint) == on85,
+          "solve-for: the solve-for run's ledger fingerprint equals the current hash");
+  }
+
+  // Enabled with no designated source: Run does a forward solve, and the hash is the forward one.
+  setSolveFor(*app, true, std::string(), 358.15);
+  check(cryostudio::currentPlateFingerprint(*app) == forward,
+        "solve-for: enabled with no source hashes as the forward state");
+
+  setSolveFor(*app, false, first, 358.15);
+  check(cryostudio::currentPlateFingerprint(*app) == forward && cache.plate(*app) == forward,
+        "solve-for: turning solve-for off again returns the first value");
+  check(cryostudio::currentRunStatus(row, *app, cache) == RunStatus::Current,
+        "solve-for: with solve-for off the forward row reads current again");
+
+  // The loop hash sees a station's solve-for too (the loop refuses such a station).
+  cryo::PlateSimInput stationInput = *app->plateInput();
+  const std::string loopForward = cryostudio::submissionFingerprint(oneStationLoop(stationInput));
+  stationInput.solveFor = cryo::SolveForSpec{first, 358.15};
+  const std::string loop85 = cryostudio::submissionFingerprint(oneStationLoop(stationInput));
+  stationInput.solveFor->maxJunctionTemp = 368.15;
+  const std::string loop95 = cryostudio::submissionFingerprint(oneStationLoop(stationInput));
+  check(loop85 != loopForward && loop95 != loop85 && loop95 != loopForward,
+        "solve-for: a station's solve-for and its limit change the loop hash");
+}
+
+// ---- E18 2E.8 (review note N1): cancelPlateEdit advances the plate revision ------------------
+
+void cancelPlateEditRefreshesTheCache() {
+  auto app = loadFixture("plate-e0-sample-200w.design.json");
+  cryostudio::RunFingerprintCache cache;
+  const std::optional<std::string> original = cache.plate(*app);
+  check(original.has_value(), "cancel: a plate hash exists");
+  const uint64_t before = app->plateInputRevision;
+  app->beginPlateEdit();
+  app->plate.hCoolant *= 2.0;
+  app->markPlateInputChanged();
+  const std::optional<std::string> edited = cache.plate(*app);
+  check(edited.has_value() && edited != original,
+        "cancel: the cache holds the edited state's hash");
+  const uint64_t editedRevision = app->plateInputRevision;
+  app->cancelPlateEdit();
+  check(app->plateInputRevision > editedRevision && app->plateInputRevision > before,
+        "cancel: cancelPlateEdit advances plateInputRevision");
+  check(cache.plate(*app) == original && cryostudio::currentPlateFingerprint(*app) == original,
+        "cancel: the cache returns the fingerprint of the restored inputs");
+}
+
+// ---- E18 2E.8 (review note N2): one ambient attach -----------------------------------------
+
+void oneAmbientAttach() {
+  auto app = loadFixture("plate-flooded.design.json");
+  const cryo::app::DemoDesign* demo = cryo::app::findDemo("r290-chiller-1kw");
+  check(demo != nullptr, "ambient: the r290-chiller-1kw demo exists");
+  if (demo == nullptr) return;
+  app->setGraph(demo->nodes, demo->edges);
+  app->setAmbient(app->ambient.T + 4.0, 0.3);
+  const cryo::app::CompileOutput run = app->cycleRunInputs();
+  const std::optional<cryo::SystemSpec> transient = app->transientCycleSpec();
+  check(run.spec.has_value() && run.spec->ambient.has_value() &&
+            run.spec->ambient->T == app->ambient.T &&
+            run.spec->ambient->relHumidity == std::optional<double>(0.3),
+        "ambient: cycleRunInputs attaches the ambient");
+  if (!run.spec.has_value() || !transient.has_value()) {
+    check(false, "ambient: the flooded fixture has a transient cycle spec");
+    return;
+  }
+  const auto hashOf = [](const cryo::SystemSpec& spec) {
+    return cryostudio::submissionFingerprint(
+        cryo::app::CycleRunRequest{spec, cryo::app::EngineJobToken{}});
+  };
+  check(hashOf(*transient) == hashOf(*run.spec),
+        "ambient: the transient's cycle spec is cycleRunInputs' spec");
+}
+
 }  // namespace
 
 int main() {
+  pinnedFingerprintsWithoutSolveFor();
+  solveForEntersThePlateHash();
+  cancelPlateEditRefreshesTheCache();
+  oneAmbientAttach();
   plateFixturesMatchTheLedger();
   cycleFixtureMatchesTheLedger();
   cycleTeMovesThePlateHash();

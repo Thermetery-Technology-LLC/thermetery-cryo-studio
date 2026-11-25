@@ -125,8 +125,9 @@ CycleSweepBase cycleSweepBase(const cryo::app::AppState& app);
 std::optional<std::string> cycleSweepRefusal(const cryo::app::AppState& app, SweepField field,
                                              const std::string& nodeId);
 
-/// compileGraph(nodes with `nodeId` edited, edges) with ambient attached. nullopt, with the
-/// first compile error in `*error`, when the patched graph does not compile.
+/// compileGraphForRun(nodes with `nodeId` edited, edges, ambient): the Run's compile and attach,
+/// as AppState::cycleRunInputs does it (E18 2E.8). nullopt, with the first compile error in
+/// `*error`, when the patched graph does not compile.
 std::optional<cryo::SystemSpec> patchCycleSpec(const CycleSweepBase& base, SweepField field,
                                                const std::string& nodeId, double value,
                                                std::string* error = nullptr);

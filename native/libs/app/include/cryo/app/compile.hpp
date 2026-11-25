@@ -11,7 +11,8 @@
 // compile.ts — they are the test contract. Map/Set iteration is INSERTION order in the TS, so
 // insertion-ordered structures are used wherever iteration order affects output.
 //
-// ambient is NOT attached by the compiler (the store attaches it at run time — app_state.hpp).
+// ambient is NOT attached by the compiler (the store attaches it at run time — app_state.hpp,
+// through compileGraphForRun below).
 // ============================================================================================
 #pragma once
 
@@ -49,5 +50,16 @@ CompileOutput compileGraph(const std::vector<PartNode>& nodes, const std::vector
 
 CompileGraphTraceResult compileGraphWithTrace(const std::vector<PartNode>& nodes,
                                               const std::vector<PartEdge>& edges);
+
+/// E18 2E.8 (review note N2): the one definition of what a cycle Run submits for a graph:
+/// compileGraph's output with the run-time ambient attached (the compiler leaves it out, see the
+/// banner). AppState::cycleRunInputs is this over the state's graph and ambient, and the coupled
+/// plate run, the plate loop's fromCycle sink, the transient's cycle spec and --plate-coupled
+/// take their spec from cycleRunInputs; the cycle sweep calls it for each patched point. What a
+/// Run attaches therefore changes in one place, and a sweep point at the authored value keeps
+/// the hash of currentCycleFingerprint.
+CompileOutput compileGraphForRun(const std::vector<PartNode>& nodes,
+                                 const std::vector<PartEdge>& edges,
+                                 const AmbientConditions& ambient);
 
 }  // namespace cryo::app

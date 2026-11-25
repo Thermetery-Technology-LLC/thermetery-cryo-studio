@@ -1438,14 +1438,10 @@ std::optional<CycleRunRequest> AppState::beginRunCycle() {
 }
 
 // E18 2E.2 (spec 2E "Validity"): beginRunCycle's compile without the claim or the compileErrors
-// write. The ambient attach lives here only, so the request and the current-state fingerprint
-// cannot disagree about it.
+// write. The ambient attach is compileGraphForRun's (E18 2E.8: its one definition, shared with
+// the cycle sweep), so the request and the current-state fingerprint cannot disagree about it.
 CompileOutput AppState::cycleRunInputs() const {
-  CompileOutput out = compileGraph(nodes, edges);
-  if (out.spec.has_value()) {
-    out.spec->ambient = AmbientConditions{ambient.T, ambient.relHumidity};
-  }
-  return out;
+  return compileGraphForRun(nodes, edges, AmbientConditions{ambient.T, ambient.relHumidity});
 }
 
 // finishRunCycle (cycleSlice.ts success completion): only the owning token with the captured
@@ -2650,6 +2646,10 @@ void AppState::cancelPlateEdit() {
   rederivePlateImport(plate);
   plate.result.reset(); plate.resultPresentationProvenance.reset(); resetLoopResult();
   applyLoadSources(*this, plate.load.sources);  // restores linked coldplate total power too
+  // E18 2E.8 (review note N1): the plate inputs changed back, so the revision advances, which
+  // RunFingerprintCache relies on. applyLoadSources above advances it too; this one does not
+  // depend on that.
+  markPlateInputChanged();
   h.current->snapshot.plate = before;
   h.currentPlateRevision = plateInputRevision;
 }
@@ -2867,11 +2867,9 @@ bool AppState::finishPreparePlate(const EngineJobToken& token, PlatePreparationR
 std::optional<SystemSpec> AppState::transientCycleSpec() const {
   if (plate.wettedMode != WettedMode::FloodedPool) return std::nullopt;
   if (!effectiveFloodedSpec().has_value()) return std::nullopt;
-  CompileOutput compiled = compileGraph(nodes, edges);
+  CompileOutput compiled = cycleRunInputs();  // E18 2E.8: the one ambient attach
   if (!compiled.spec.has_value()) return std::nullopt;
-  SystemSpec spec = std::move(*compiled.spec);
-  spec.ambient = AmbientConditions{ambient.T, ambient.relHumidity};
-  return spec;
+  return std::move(*compiled.spec);
 }
 
 // v0.5 (D-V5-1): the commanded charge (kg) of the cold loop's compressor — the scalar
@@ -3438,13 +3436,11 @@ std::optional<PlateLoopRunRequest> AppState::beginRunPlateLoop() {
   }
   // E15/M3 (D-E15-10): a fromCycle sink carries the compiled graph (ambient attached, exactly
   // beginRunCycle's spec) — loopRunBlocker already proved it compiles to a thermal evaporator.
+  // E18 2E.8: taken from cycleRunInputs, the one ambient attach, not from the cached compile.
   std::optional<SystemSpec> cycleSpec;
   if (spec.secondary.has_value() && spec.secondary->sink.kind == SinkKind::FromCycle) {
-    const CompileOutput& compiled = compiledGraphForLoop();
-    if (compiled.spec.has_value()) {
-      cycleSpec = *compiled.spec;
-      cycleSpec->ambient = AmbientConditions{ambient.T, ambient.relHumidity};
-    }
+    CompileOutput compiled = cycleRunInputs();
+    if (compiled.spec.has_value()) cycleSpec = std::move(*compiled.spec);
   }
 
   // Per-station presentation provenance: the station's OWN scaled rects, so the junction/contact
