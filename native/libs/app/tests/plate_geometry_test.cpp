@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -89,6 +90,48 @@ cryo::TriangleMesh slabWithHole(double X, double Y, double Z, double hx0, double
   return cryo::TriangleMesh{std::move(t)};
 }
 
+// E18 2A.7 (frame-and-ports F1-2B-02): the reviewer's stepped plate. A 40 x 20 x 10 mm plate
+// with a 10 x 20 x 3 mm raised block on top at x 0-10 (bbox max z 13), and a closed channel
+// cavity x 15-35, y 5-15, z 3-7 mm under the 10 mm lid. Millimetres in, metres out. The
+// `endEars` variant adds the same raised block at x 30-40 too, so the lid between the two blocks
+// is a face between ears, walled in along x but open along y.
+cryo::TriangleMesh steppedPlate(bool endEars) {
+  constexpr double k = 1e-3;
+  std::vector<float> t;
+  const auto q = [&](P3 a, P3 b, P3 c, P3 d) {
+    for (P3* v : {&a, &b, &c, &d})
+      for (double& x : *v) x *= k;
+    quadInto(t, a, b, c, d);
+  };
+  const double xr = endEars ? 30 : 40;  // where the lid ends on +x
+  q({0, 0, 0}, {0, 20, 0}, {40, 20, 0}, {40, 0, 0});        // bottom
+  q({10, 0, 10}, {xr, 0, 10}, {xr, 20, 10}, {10, 20, 10});  // lid top z = 10
+  q({10, 0, 10}, {10, 20, 10}, {10, 20, 13}, {10, 0, 13});  // step riser x = 10
+  q({0, 0, 13}, {10, 0, 13}, {10, 20, 13}, {0, 20, 13});    // block top z = 13
+  q({0, 0, 0}, {0, 0, 13}, {0, 20, 13}, {0, 20, 0});        // -x
+  q({0, 0, 0}, {40, 0, 0}, {40, 0, 10}, {0, 0, 10});        // -y lower
+  q({0, 0, 10}, {10, 0, 10}, {10, 0, 13}, {0, 0, 13});      // -y upper, first block
+  q({0, 20, 0}, {0, 20, 10}, {40, 20, 10}, {40, 20, 0});    // +y lower
+  q({0, 20, 10}, {0, 20, 13}, {10, 20, 13}, {10, 20, 10});  // +y upper, first block
+  if (endEars) {
+    q({30, 0, 10}, {30, 0, 13}, {30, 20, 13}, {30, 20, 10});  // second riser x = 30
+    q({30, 0, 13}, {40, 0, 13}, {40, 20, 13}, {30, 20, 13});  // second block top
+    q({40, 0, 0}, {40, 20, 0}, {40, 20, 13}, {40, 0, 13});    // +x, full height
+    q({30, 0, 10}, {40, 0, 10}, {40, 0, 13}, {30, 0, 13});    // -y upper, second block
+    q({30, 20, 10}, {30, 20, 13}, {40, 20, 13}, {40, 20, 10});  // +y upper, second block
+  } else {
+    q({40, 0, 0}, {40, 20, 0}, {40, 20, 10}, {40, 0, 10});  // +x
+  }
+  // The closed channel, its faces turned inward.
+  q({15, 5, 3}, {35, 5, 3}, {35, 15, 3}, {15, 15, 3});
+  q({15, 5, 7}, {15, 15, 7}, {35, 15, 7}, {35, 5, 7});
+  q({15, 5, 3}, {15, 5, 7}, {35, 5, 7}, {35, 5, 3});
+  q({15, 15, 3}, {35, 15, 3}, {35, 15, 7}, {15, 15, 7});
+  q({15, 5, 3}, {15, 15, 3}, {15, 15, 7}, {15, 5, 7});
+  q({35, 5, 3}, {35, 5, 7}, {35, 15, 7}, {35, 15, 3});
+  return cryo::TriangleMesh{std::move(t)};
+}
+
 bool boxNear(const PortBox& b, const P3& mn, const P3& mx, double tol) {
   for (std::size_t i = 0; i < 3; ++i)
     if (!(std::abs(b.min[i] - mn[i]) <= tol) || !(std::abs(b.max[i] - mx[i]) <= tol)) return false;
@@ -102,6 +145,143 @@ std::string boxText(const std::optional<PortBox>& b) {
   s += ") max(";
   for (double v : b->max) s += std::to_string(v * 1e3) + " ";
   return s + ") mm";
+}
+
+// E18 2A.7 ([F] amendment B): one axis-aligned rectangle on the plane `axis` = c, spanning
+// [u0, u1] x [v0, v1] on the two other axes in ascending order, its normal along +axis when
+// `normal` > 0 and along -axis otherwise. Millimetres in, metres out.
+void faceMm(std::vector<float>& t, int axis, double c, double u0, double u1, double v0, double v1,
+            int normal) {
+  const std::size_t ax = static_cast<std::size_t>(axis);
+  const std::size_t ua = axis == 0 ? 1 : 0;
+  const std::size_t va = axis == 2 ? 1 : 2;
+  const auto at = [&](double u, double v) {
+    P3 p{};
+    p[ax] = c * 1e-3;
+    p[ua] = u * 1e-3;
+    p[va] = v * 1e-3;
+    return p;
+  };
+  P3 a = at(u0, v0), b = at(u1, v0), cc = at(u1, v1), d = at(u0, v1);
+  const P3 e1{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+  const P3 e2{cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]};
+  const P3 n{e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+  if ((n[ax] > 0) != (normal > 0)) std::swap(b, d);  // flip the winding to the asked normal
+  quadInto(t, a, b, cc, d);
+}
+
+// A closed box cavity [lo, hi] (mm), its faces turned into the cavity.
+void cavityMm(std::vector<float>& t, const P3& lo, const P3& hi) {
+  for (int axis = 0; axis < 3; ++axis) {
+    const std::size_t ax = static_cast<std::size_t>(axis);
+    const std::size_t ua = axis == 0 ? 1 : 0;
+    const std::size_t va = axis == 2 ? 1 : 2;
+    faceMm(t, axis, lo[ax], lo[ua], hi[ua], lo[va], hi[va], +1);
+    faceMm(t, axis, hi[ax], lo[ua], hi[ua], lo[va], hi[va], -1);
+  }
+}
+
+// The reviewer's rimmed plate (amendment B4): a 40 x 20 x 10 mm base, a rim 2 mm wide around it
+// at z 10-13 mm, so the lid at z 10 is a recess walled in on all four sides, and (with `channel`)
+// a closed channel x 15-35, y 5-15, z 3-7 mm under it.
+cryo::TriangleMesh rimmedPlate(bool channel) {
+  std::vector<float> t;
+  faceMm(t, 2, 0, 0, 40, 0, 20, -1);   // bottom
+  faceMm(t, 0, 0, 0, 20, 0, 13, -1);   // -x
+  faceMm(t, 0, 40, 0, 20, 0, 13, +1);  // +x
+  faceMm(t, 1, 0, 0, 40, 0, 13, -1);   // -y
+  faceMm(t, 1, 20, 0, 40, 0, 13, +1);  // +y
+  faceMm(t, 2, 13, 0, 40, 0, 2, +1);   // rim top, four strips
+  faceMm(t, 2, 13, 0, 40, 18, 20, +1);
+  faceMm(t, 2, 13, 0, 2, 2, 18, +1);
+  faceMm(t, 2, 13, 38, 40, 2, 18, +1);
+  faceMm(t, 0, 2, 2, 18, 10, 13, +1);  // rim inner walls, facing the recess
+  faceMm(t, 0, 38, 2, 18, 10, 13, -1);
+  faceMm(t, 1, 2, 2, 38, 10, 13, +1);
+  faceMm(t, 1, 18, 2, 38, 10, 13, -1);
+  faceMm(t, 2, 10, 2, 38, 2, 18, +1);  // the recessed lid
+  if (channel) cavityMm(t, {15, 5, 3}, {35, 15, 7});
+  return cryo::TriangleMesh{std::move(t)};
+}
+
+// A flat 40 x 20 x 10 mm plate with the closed channel x 15-35, y 5-15, z 3-7 mm and an open bore
+// x 16-21, y 7.5-12.5 mm from the top face (the bbox plane) down into the channel's roof.
+cryo::TriangleMesh boredPlate() {
+  std::vector<float> t;
+  faceMm(t, 2, 0, 0, 40, 0, 20, -1);
+  faceMm(t, 0, 0, 0, 20, 0, 10, -1);
+  faceMm(t, 0, 40, 0, 20, 0, 10, +1);
+  faceMm(t, 1, 0, 0, 40, 0, 10, -1);
+  faceMm(t, 1, 20, 0, 40, 0, 10, +1);
+  faceMm(t, 2, 10, 0, 16, 0, 20, +1);  // top, around the bore mouth
+  faceMm(t, 2, 10, 21, 40, 0, 20, +1);
+  faceMm(t, 2, 10, 16, 21, 0, 7.5, +1);
+  faceMm(t, 2, 10, 16, 21, 12.5, 20, +1);
+  faceMm(t, 0, 16, 7.5, 12.5, 7, 10, +1);  // bore walls
+  faceMm(t, 0, 21, 7.5, 12.5, 7, 10, -1);
+  faceMm(t, 1, 7.5, 16, 21, 7, 10, +1);
+  faceMm(t, 1, 12.5, 16, 21, 7, 10, -1);
+  faceMm(t, 2, 3, 15, 35, 5, 15, +1);      // channel floor
+  faceMm(t, 2, 7, 15, 16, 5, 15, -1);      // channel roof, around the bore
+  faceMm(t, 2, 7, 21, 35, 5, 15, -1);
+  faceMm(t, 2, 7, 16, 21, 5, 7.5, -1);
+  faceMm(t, 2, 7, 16, 21, 12.5, 15, -1);
+  faceMm(t, 0, 15, 5, 15, 3, 7, +1);       // channel walls
+  faceMm(t, 0, 35, 5, 15, 3, 7, -1);
+  faceMm(t, 1, 5, 15, 35, 3, 7, +1);
+  faceMm(t, 1, 15, 15, 35, 3, 7, -1);
+  return cryo::TriangleMesh{std::move(t)};
+}
+
+// A plate on two rails: base x 0-40, y 0-20, z 2-12 mm on rails at y 0-3 and 17-20 mm, z 0-2 mm,
+// with a closed channel x 5-35, y 6-14, z 5-9 mm. Its -z face between the rails lies 2 mm above
+// the bbox plane, and the air under it escapes along x.
+cryo::TriangleMesh railedPlate() {
+  std::vector<float> t;
+  for (const int side : {0, 1}) {
+    const double x = side == 0 ? 0 : 40;
+    const int n = side == 0 ? -1 : +1;
+    faceMm(t, 0, x, 0, 20, 2, 12, n);
+    faceMm(t, 0, x, 0, 3, 0, 2, n);
+    faceMm(t, 0, x, 17, 20, 0, 2, n);
+  }
+  faceMm(t, 2, 12, 0, 40, 0, 20, +1);   // top
+  faceMm(t, 2, 0, 0, 40, 0, 3, -1);     // rail bottoms
+  faceMm(t, 2, 0, 0, 40, 17, 20, -1);
+  faceMm(t, 2, 2, 0, 40, 3, 17, -1);    // the base's bottom face between the rails
+  faceMm(t, 1, 0, 0, 40, 0, 12, -1);    // -y
+  faceMm(t, 1, 20, 0, 40, 0, 12, +1);   // +y
+  faceMm(t, 1, 3, 0, 40, 0, 2, +1);     // rail inner walls
+  faceMm(t, 1, 17, 0, 40, 0, 2, -1);
+  cavityMm(t, {5, 6, 5}, {35, 14, 9});
+  return cryo::TriangleMesh{std::move(t)};
+}
+
+// A plate with mounting ears: base x 4-44, y 0-20, z 0-10 mm, ears x 0-4 and 44-48 mm at y 0-3
+// and 17-20 mm (full height), and a closed channel x 9-39, y 6-14, z 3-7 mm. Each end face (x 4
+// and x 44) lies between two ears, 4 mm inside the bbox plane, and the air there escapes along z.
+cryo::TriangleMesh earedPlate() {
+  std::vector<float> t;
+  const std::array<std::array<double, 4>, 5> rects{{
+      {4, 44, 0, 20}, {0, 4, 0, 3}, {0, 4, 17, 20}, {44, 48, 0, 3}, {44, 48, 17, 20}}};
+  for (const auto& r : rects) {
+    faceMm(t, 2, 10, r[0], r[1], r[2], r[3], +1);
+    faceMm(t, 2, 0, r[0], r[1], r[2], r[3], -1);
+  }
+  faceMm(t, 1, 0, 0, 48, 0, 10, -1);
+  faceMm(t, 1, 20, 0, 48, 0, 10, +1);
+  for (const double y0 : {0.0, 17.0}) {
+    faceMm(t, 0, 0, y0, y0 + 3, 0, 10, -1);   // ear outer ends
+    faceMm(t, 0, 48, y0, y0 + 3, 0, 10, +1);
+  }
+  faceMm(t, 0, 4, 3, 17, 0, 10, -1);    // the end faces between the ears
+  faceMm(t, 0, 44, 3, 17, 0, 10, +1);
+  for (const double x0 : {0.0, 44.0}) {
+    faceMm(t, 1, 3, x0, x0 + 4, 0, 10, +1);   // ear inner walls
+    faceMm(t, 1, 17, x0, x0 + 4, 0, 10, -1);
+  }
+  cavityMm(t, {9, 6, 3}, {39, 14, 7});
+  return cryo::TriangleMesh{std::move(t)};
 }
 
 }  // namespace
@@ -628,6 +808,173 @@ int main() {
       check(r.ports.fedChannelIds == std::vector<int32_t>{0} && !critical,
             frame == 0 ? "probe feeds: probed ports feed channel 0 (origin frame)"
                        : "probe feeds: probed ports feed channel 0 (translated frame)");
+    }
+  }
+
+  // ============================================================================
+  // E18 2A.7 (frame-and-ports F1-2B-02): a pick on a face below the bbox plane. Before 2A.7 the
+  // probe read the 3 mm of air above the lid as an open bore and put the box at plate-local
+  // z 11.5-13 mm, outside the plate; the check then reported a leak and asked to widen the box.
+  // The probe now starts on the picked face (crossing 3 mm below the bbox plane), finds the
+  // channel under the lid (6-10 mm below the plane) and sizes the box over that void, from its
+  // roof to depth 6 + min(2, 2.5) = 8 mm: plate-local z 5-7 mm. Both ports feed the channel with
+  // no critical warning. (A box that also spanned the lid, z 5-10 mm, borders the exterior air
+  // above the lid in the voxel grid and reports CHANNEL_PORT_LEAK.)
+  // ============================================================================
+  {
+    using cryo::LoadFaceDir;
+    constexpr double mm = 1e-3;
+    constexpr double tol = 1e-9;
+    for (const bool ears : {false, true}) {
+      const cryo::TriangleMesh m = steppedPlate(ears);
+      const Bounds b = boundsOf(m);
+      const std::string label = ears ? "lid between ears" : "stepped lid";
+      check(std::abs(b[1][2] - 13 * mm) < 1e-8, label + ": the bbox top is the raised block");
+      const PortPickResult in =
+          portBoxFromFacePick(m, b, LoadFaceDir::PosZ, {18 * mm, 10 * mm, 10 * mm}, 5 * mm, 5 * mm);
+      const PortPickResult out =
+          portBoxFromFacePick(m, b, LoadFaceDir::PosZ, {28 * mm, 10 * mm, 10 * mm}, 5 * mm, 5 * mm);
+      check(in.box && boxNear(*in.box, {15.5 * mm, 7.5 * mm, 5 * mm}, {20.5 * mm, 12.5 * mm, 7 * mm}, tol),
+            label + ": the inlet box sits in the channel under the picked lid, z 5-7 mm", boxText(in.box));
+      check(out.box && boxNear(*out.box, {25.5 * mm, 7.5 * mm, 5 * mm}, {30.5 * mm, 12.5 * mm, 7 * mm}, tol),
+            label + ": the outlet box sits in the channel under the picked lid, z 5-7 mm", boxText(out.box));
+      check(in.crossings.size() == 4 && std::abs(in.crossings[0] - 3 * mm) < 1e-8 &&
+                std::abs(in.voidStart - 6 * mm) < 1e-8 && std::abs(in.voidEnd - 10 * mm) < 1e-8,
+            label + ": the void is the channel under the lid, not the air above it");
+      if (!in.box || !out.box) continue;
+      const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(m, 0.0005);
+      check(vox.ok, label + ": the plate voxelizes");
+      if (!vox.ok) continue;
+      const cryo::plate::ResolveChannelPortsResult r = cryo::plate::resolveChannelPorts(
+          vox.grid, *in.box, *out.box, cryo::plate::meshBounds(m).min);
+      bool critical = false;
+      for (const cryo::SimWarning& wn : r.ports.warnings)
+        if (wn.severity == cryo::WarningSeverity::Critical) critical = true;
+      check(r.ports.fedChannelIds.size() == 1 && !critical,
+            label + ": the picked ports feed the channel with no critical warning");
+    }
+    // A lower face with solid all the way down is refused as before (no cavity), not boxed in air.
+    const cryo::TriangleMesh m = steppedPlate(false);
+    const PortPickResult solid = portBoxFromFacePick(m, boundsOf(m), LoadFaceDir::PosZ,
+                                                     {38 * mm, 2 * mm, 10 * mm}, 2 * mm, 2 * mm);
+    check(!solid.box && solid.refusal == PortPickRefusal::NoCavity,
+          "stepped lid: a pick over solid lid is refused, no cavity", solid.reason);
+  }
+
+  // ============================================================================
+  // E18 2A.7 ([F] amendment B): walled-in air above the first crossing. A recessed lid inside a
+  // rim and an open bore both give a first crossing below the bbox plane with walls around it.
+  // With a void under that crossing the click is refused (RecessOverCavity); with none the bore
+  // reading stays. A lower face whose air is not walled in starts the probe on the face, on any
+  // face direction.
+  // ============================================================================
+  {
+    using cryo::LoadFaceDir;
+    constexpr double mm = 1e-3;
+    constexpr double tol = 1e-9;
+    const auto feedsWithoutCritical = [](const cryo::TriangleMesh& m, const PortBox& in,
+                                         const PortBox& out, std::string& detail) {
+      const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(m, 0.0005);
+      if (!vox.ok) {
+        detail = "does not voxelize";
+        return false;
+      }
+      const cryo::plate::ResolveChannelPortsResult r =
+          cryo::plate::resolveChannelPorts(vox.grid, in, out, cryo::plate::meshBounds(m).min);
+      bool critical = false;
+      for (const cryo::SimWarning& wn : r.ports.warnings) {
+        if (wn.severity == cryo::WarningSeverity::Critical) critical = true;
+        detail += wn.code + " ";
+      }
+      detail += "fed=" + std::to_string(r.ports.fedChannelIds.size());
+      return r.ports.fedChannelIds.size() == 1 && !critical;
+    };
+    {
+      // B4: the reviewer's rig refuses with the new value and text (before: a box at z 11.5-13 mm,
+      // in the air above the recessed lid, with no refusal).
+      const cryo::TriangleMesh m = rimmedPlate(true);
+      const Bounds b = boundsOf(m);
+      const PortPickResult r =
+          portBoxFromFacePick(m, b, LoadFaceDir::PosZ, {18 * mm, 10 * mm, 10 * mm}, 5 * mm, 5 * mm);
+      check(!r.box && r.refusal == PortPickRefusal::RecessOverCavity &&
+                r.reason == portPickRefusalText(PortPickRefusal::RecessOverCavity) &&
+                r.reason.find("Type the port box in the min x y z and max x y z fields") != std::string::npos,
+            "recess over a channel: the pick is refused, a bore and a recessed lid cannot be told apart",
+            boxText(r.box) + " " + r.reason);
+      check(r.crossings.size() == 4 && std::abs(r.crossings[0] - 3 * mm) < 1e-8,
+            "recess over a channel: the probe saw the lid 3 mm down and the channel under it");
+    }
+    {
+      // B4: the same rig without the channel (a blind recess) keeps the bore reading: the box runs
+      // from the bbox plane down the walled air, z 11.5-13 mm. The port check flags it: no channel
+      // is behind it, so resolveChannelPorts feeds none and raises a critical warning.
+      const cryo::TriangleMesh m = rimmedPlate(false);
+      const Bounds b = boundsOf(m);
+      const PortPickResult in =
+          portBoxFromFacePick(m, b, LoadFaceDir::PosZ, {18 * mm, 10 * mm, 10 * mm}, 5 * mm, 5 * mm);
+      const PortPickResult out =
+          portBoxFromFacePick(m, b, LoadFaceDir::PosZ, {28 * mm, 10 * mm, 10 * mm}, 5 * mm, 5 * mm);
+      check(in.box && in.refusal == PortPickRefusal::None &&
+                boxNear(*in.box, {15.5 * mm, 7.5 * mm, 11.5 * mm}, {20.5 * mm, 12.5 * mm, 13 * mm}, tol),
+            "blind recess: the bore reading stays, the box at the bbox plane, z 11.5-13 mm", boxText(in.box));
+      if (in.box && out.box) {
+        const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(m, 0.0005);
+        check(vox.ok, "blind recess: the plate voxelizes");
+        if (vox.ok) {
+          const cryo::plate::ResolveChannelPortsResult r =
+              cryo::plate::resolveChannelPorts(vox.grid, *in.box, *out.box, cryo::plate::meshBounds(m).min);
+          bool critical = false;
+          std::string codes;
+          for (const cryo::SimWarning& wn : r.ports.warnings) {
+            if (wn.severity == cryo::WarningSeverity::Critical) critical = true;
+            codes += wn.code + " ";
+          }
+          check(r.ports.fedChannelIds.empty() && critical,
+                "blind recess: the port check flags the box (no channel fed, a critical warning)", codes);
+        }
+      }
+    }
+    {
+      // B4: an open bore from the bbox plane down to the channel floor, with solid under it,
+      // still places the box at the bbox plane (no void under the first crossing).
+      const cryo::TriangleMesh m = boredPlate();
+      const PortPickResult r = portBoxFromFacePick(m, boundsOf(m), LoadFaceDir::PosZ,
+                                                   {18.5 * mm, 10 * mm, 10 * mm}, 5 * mm, 5 * mm);
+      check(r.box && r.refusal == PortPickRefusal::None && r.crossings.size() == 2 &&
+                boxNear(*r.box, {16 * mm, 7.5 * mm, 7.5 * mm}, {21 * mm, 12.5 * mm, 10 * mm}, tol),
+            "open bore: the box sits at the bbox plane, z 7.5-10 mm, down the bore", boxText(r.box));
+    }
+    {
+      // B4: the lower-face rule on a -z pick (the bottom face between two rails).
+      const cryo::TriangleMesh m = railedPlate();
+      const Bounds b = boundsOf(m);
+      const PortPickResult in =
+          portBoxFromFacePick(m, b, LoadFaceDir::NegZ, {18 * mm, 10 * mm, 2 * mm}, 5 * mm, 5 * mm);
+      const PortPickResult out =
+          portBoxFromFacePick(m, b, LoadFaceDir::NegZ, {28 * mm, 10 * mm, 2 * mm}, 5 * mm, 5 * mm);
+      check(in.box && boxNear(*in.box, {15.5 * mm, 7.5 * mm, 5 * mm}, {20.5 * mm, 12.5 * mm, 7 * mm}, tol),
+            "-z between rails: the inlet box lies in the channel, z 5-7 mm", boxText(in.box));
+      check(out.box && boxNear(*out.box, {25.5 * mm, 7.5 * mm, 5 * mm}, {30.5 * mm, 12.5 * mm, 7 * mm}, tol),
+            "-z between rails: the outlet box lies in the channel, z 5-7 mm", boxText(out.box));
+      std::string detail;
+      check(in.box && out.box && feedsWithoutCritical(m, *in.box, *out.box, detail),
+            "-z between rails: resolveChannelPorts feeds the channel with no critical warning", detail);
+    }
+    {
+      // B4: the lower-face rule on side faces: each end face between two mounting ears (+x and -x).
+      const cryo::TriangleMesh m = earedPlate();
+      const Bounds b = boundsOf(m);
+      const PortPickResult in =
+          portBoxFromFacePick(m, b, LoadFaceDir::NegX, {4 * mm, 10 * mm, 5 * mm}, 3 * mm, 3 * mm);
+      const PortPickResult out =
+          portBoxFromFacePick(m, b, LoadFaceDir::PosX, {44 * mm, 10 * mm, 5 * mm}, 3 * mm, 3 * mm);
+      check(in.box && boxNear(*in.box, {9 * mm, 8.5 * mm, 3.5 * mm}, {10.5 * mm, 11.5 * mm, 6.5 * mm}, tol),
+            "-x end face between ears: the inlet box lies in the channel, x 9-10.5 mm", boxText(in.box));
+      check(out.box && boxNear(*out.box, {37.5 * mm, 8.5 * mm, 3.5 * mm}, {39 * mm, 11.5 * mm, 6.5 * mm}, tol),
+            "+x end face between ears: the outlet box lies in the channel, x 37.5-39 mm", boxText(out.box));
+      std::string detail;
+      check(in.box && out.box && feedsWithoutCritical(m, *in.box, *out.box, detail),
+            "end faces between ears: resolveChannelPorts feeds the channel with no critical warning", detail);
     }
   }
 

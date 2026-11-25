@@ -47,6 +47,49 @@ copy has a single place to read from.
   made the peak rise by 0.24 to 0.43 K per layer, a larger dependence on the box. The figures above
   include this change.
 
+- **Hiding a component no longer moves the dies on the plate, and a few generated-plate and
+  port-pick corrections (E18 2A.7, native app only; no engine version moves and no result
+  changes for a design that does none of the below).** Hiding or showing a component in the
+  Geometry card, or tagging or releasing one as a source body, can move the corner of the
+  plate's bounding box that every placed item is measured from. Since 2B the inlet and outlet
+  followed that move, but the top- and bottom-face loads, the IHS block, analytic source bodies
+  and the jet target did not, so hiding a fitting beside the plate moved a die across the plate
+  with no message. Now every placed item keeps its position in the world: loads on every face,
+  the IHS block, analytic source bodies, the jet target, both ports and the bath seal. A load
+  that sat on the component you hid stays where it was, off the plate (the run reports it as
+  `LOAD_OUTSIDE_PLATE`), and comes back when you show the component again. A hide followed by a
+  show (or a show followed by a hide) returns every placed value you did not edit in between to
+  exactly what it was, to the last digit, so the run history still reads the earlier run as
+  current and a save writes the same bytes; a value you edited while the component was hidden
+  keeps its new position in the world. The same holds through Undo and Redo: a placed value that
+  is back, with the component hidden or shown as it was, at a value it held there before (an undo
+  of a show or of an edit, a redo) comes back to exactly its earlier digits on the next hide or
+  show. A hide or show made after adding or removing a placed item starts this over: the values
+  then present come back by the plain move, which can differ in the last digit, and undoing the
+  add or the remove after that hide or show does not bring the earlier digits back. This changes what
+  D-E14-7 kept for x and y on a hide; [F] ruling 44 records why and puts it to the owner. On a
+  generated cold plate: the inlet and outlet are always the bands its parameters derive. A design
+  file that states other ports opens on the derived ones, in the app and in `--run-plate` alike,
+  and the Cold plate parameters card says "The inlet and outlet stored in the design are not the
+  ones its cold plate parameters derive. The derived ports are used; a save writes them." A file
+  that states no ports opens on the derived ones with no message. A design saved by this app
+  opens unchanged and saves the same bytes. An
+  edit in the Cold plate parameters card of a plate that differs from its parameters (an
+  embedded plate, or the sample a design names) now keeps each load's offset from the centre of
+  the plate you placed it on, as Regenerate does; before, the load could move by half the
+  difference without a notice. The same edit now names the plate "Cold plate" instead of keeping
+  the sample's name or an imported file's name, so a save without embedded geometry no longer
+  reopens as the sample. The Transient panel's Run now refuses a generated plate whose channels
+  merge at the current voxel size, with the same text as the steady Run ("The cold plate does not
+  classify exactly ... Reduce the voxel size before solving."), shown as "March refused: ...".
+  Click-to-place on a face below the top of the plate (a stepped lid, an end face between
+  mounting ears) now finds the channel under the face you clicked and puts the port box in it;
+  before, the box landed in the air above that face and the check asked you to widen it. A
+  click on a lid sunk inside a rim, with a channel under it, is refused: "The clicked face lies in
+  a recess with a cavity under it, so a click cannot tell an open bore from a recessed lid. Type
+  the port box in the min x y z and max x y z fields." Before, the box landed in the air above
+  the lid with no message.
+
 - **Single-phase coolant channels now get pressure drop from the real duct shape, with developing
   flow and port losses, and laminar h from the duct shape and entrance length (E18 2D, native app
   only; single-phase engine `e7-sp-native-1.0.0`). Numbers change for every single-phase

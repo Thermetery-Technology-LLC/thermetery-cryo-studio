@@ -25,7 +25,7 @@
 #include "secondary_loop_json.hpp"  // E15/M1: plate.loop.{lines, pump, sink} parse / write
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
-#include "cryo/app/loadmap.hpp"     // totalPlatePower, carrySideLoadsWithDatum
+#include "cryo/app/loadmap.hpp"     // totalPlatePower, carryPlateItemsWithDatum
 #include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
 #include "cryo/plate/design_lower.hpp"    // kSampleMeshName (the E12β pool presets' sentinel mesh)
 #include "cryo/plate/adaptive_plate.hpp"
@@ -1929,6 +1929,7 @@ void AppState::loadPlateDesignPreset(const std::string& id,PlateCreationPolicy c
 // v5SchemaRoundTrips stays green.
 void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
                             std::optional<std::string> name) {
+  plateDatumCarry = PlateDatumCarryMemo{};  // E18 2A.7: the plate is replaced as a whole
   plate.mesh = mesh;
   plate.meshName = name;
   plate.meshTriangles = mesh ? static_cast<int>(mesh->positions.size() / 9) : 0;
@@ -1987,6 +1988,7 @@ static void separateSourceComponents(PlateLabState& plate) {
 void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name) {
   std::string meshError;
   if (mesh && !validProjectMesh(*mesh, meshError)) throw std::invalid_argument(meshError);
+  plateDatumCarry = PlateDatumCarryMemo{};  // E18 2A.7: a new import replaces the plate
   const bool hadGeometry = plate.rawImport != nullptr;
   const bool legacyNamed = !hadGeometry && plate.expectedMeshName == std::optional(name);
   const auto previous = hadGeometry ? cryo::plate::splitComponents(*plate.rawImport) : std::vector<TriangleMesh>{};
@@ -2084,6 +2086,45 @@ std::optional<std::string> footprintCarryNotice(const FootprintCarryReport& repo
 }
 
 }  // namespace
+
+// E18 2A.7 (F1-apply-carry-from-params): the footprint a generator carry measures from, shared by
+// applyColdPlateGenerator and regenerateColdPlate, so both measure the plate the user sees: loads
+// keep their offset from the centre of the plate they were placed on (D-E18-1). `spec` is the new
+// spec and `generatedMesh` the mesh it builds.
+//   * The plate in place is the one its readable block builds (positions byte-equal): its
+//     footprint is exactly the block's lengthX x widthY, so the carry takes those doubles and an
+//     edit of a matching plate moves loads by exactly half the change (no float noise).
+//   * Otherwise (an embedded plate that differs from its block, the sample a design names, an
+//     import, no readable block): read from the meshes. Both footprints come from float meshes
+//     (the replaced one and the generated one), so the shift is their difference: a plate whose
+//     extent equals the new one moves nothing, and the carry takes it as an old footprint against
+//     the spec's.
+//   * No mesh in place, or nothing generated: nothing to carry from (nullopt).
+static std::optional<std::array<double, 2>> generatorCarryFootprint(
+    const PlateLabState& plate, const cryo::plate::ColdPlateSpec& spec,
+    const TriangleMesh& generatedMesh) {
+  if (!plate.mesh || !plate.meshBounds || generatedMesh.positions.empty()) return std::nullopt;
+  if (plate.generator && plate.generator->spec && !plate.rawImport) {
+    const cryo::plate::ColdPlateSpec& old = *plate.generator->spec;
+    const cryo::plate::GeneratedColdPlate built = cryo::plate::generateColdPlate(old);
+    if (built.ok() && built.mesh.positions == plate.mesh->positions)
+      return std::array<double, 2>{old.lengthX, old.widthY};
+  }
+  const auto& b = *plate.meshBounds;
+  const auto g = meshBoundsOf(generatedMesh);
+  return std::array<double, 2>{spec.lengthX + ((b[1][0] - b[0][0]) - (g[1][0] - g[0][0])),
+                               spec.widthY + ((b[1][1] - b[0][1]) - (g[1][1] - g[0][1]))};
+}
+
+// E18 2A.7 (F1-apply-keeps-sentinel-name): the name a generated plate takes on apply and on
+// Regenerate. A name the user's generated plate already carries is kept; an import's file name,
+// the sample's sentinel (which would make a save without embedded geometry reopen as the sample,
+// ruling 35 (d)) and the name of a plate that was not generated are not, and "Cold plate" is used.
+static std::string generatedPlateName(const PlateLabState& plate) {
+  const bool keep = plate.generator && plate.meshName && !plate.rawImport &&
+                    *plate.meshName != cryo::plate::kSampleMeshName;
+  return keep ? *plate.meshName : std::string(kColdPlateMeshName);
+}
 
 // The part of create and apply after validation: replace the mesh (setPlateMesh clears the block
 // and bumps the input revision once), then assign the block and the derived ports with no second
@@ -2201,16 +2242,11 @@ std::optional<cryo::plate::ColdPlateSpecError> AppState::applyColdPlateGenerator
   cryo::plate::GeneratedColdPlate generated = cryo::plate::generateColdPlate(spec);
   if (!generated.ok()) return generated.error;  // an invalid spec never replaces the plate
   markUserEdit("Edit cold plate");
-  // The old footprint the carry measures from: the old parameters while a readable block is set,
-  // else the replaced mesh's bounding box (loads are plate-local either way).
-  std::optional<std::array<double, 2>> oldFootprint;
-  if (plate.generator && plate.generator->spec) {
-    oldFootprint = std::array<double, 2>{plate.generator->spec->lengthX, plate.generator->spec->widthY};
-  } else if (plate.meshBounds) {
-    const auto& b = *plate.meshBounds;
-    oldFootprint = std::array<double, 2>{b[1][0] - b[0][0], b[1][1] - b[0][1]};
-  }
-  std::string name = plate.generator && plate.meshName ? *plate.meshName : kColdPlateMeshName;
+  // E18 2A.7 (F1-apply-carry-from-params, F1-apply-keeps-sentinel-name): the carry and the name
+  // follow Regenerate's rules, through the same two helpers.
+  const std::optional<std::array<double, 2>> oldFootprint =
+      generatorCarryFootprint(plate, spec, generated.mesh);
+  std::string name = generatedPlateName(plate);
   installGeneratedColdPlate(*this, spec, std::move(generated), std::move(name), oldFootprint);
   checkGeneratedVoids(*this, spec);
   return std::nullopt;
@@ -2247,23 +2283,10 @@ std::optional<cryo::plate::ColdPlateSpecError> AppState::regenerateColdPlate() {
   if (!generated.ok()) return generated.error;  // never replaces the plate
   markUserEdit("Regenerate cold plate");
   // The plate being replaced is not the one the parameters build, so the carry measures from the
-  // mesh actually there: loads keep their offset from the centre of the plate they were placed
-  // on. Both footprints are read from float meshes (the replaced one and the generated one), so
-  // the shift is their difference and a plate that differs from its parameters only inside its
-  // footprint moves nothing; the carry takes it as an old footprint against the spec's. With no
-  // mesh there is nothing to carry from.
-  std::optional<std::array<double, 2>> oldFootprint;
-  if (plate.meshBounds && !generated.mesh.positions.empty()) {
-    const auto& b = *plate.meshBounds;
-    const auto g = meshBoundsOf(generated.mesh);
-    oldFootprint = std::array<double, 2>{
-        spec.lengthX + ((b[1][0] - b[0][0]) - (g[1][0] - g[0][0])),
-        spec.widthY + ((b[1][1] - b[0][1]) - (g[1][1] - g[0][1]))};
-  }
-  // An import's file name or the sample's sentinel no longer names the plate.
-  const bool keepName = plate.meshName && !plate.rawImport &&
-                        *plate.meshName != cryo::plate::kSampleMeshName;
-  std::string name = keepName ? *plate.meshName : std::string(kColdPlateMeshName);
+  // mesh actually there (generatorCarryFootprint, shared with apply).
+  const std::optional<std::array<double, 2>> oldFootprint =
+      generatorCarryFootprint(plate, spec, generated.mesh);
+  std::string name = generatedPlateName(plate);
   installGeneratedColdPlate(*this, spec, std::move(generated), std::move(name), oldFootprint);
   checkGeneratedVoids(*this, spec);
   return std::nullopt;
@@ -2680,10 +2703,10 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   // loads too — each keeps its world position. Measured before the store changes.
   // E18 2B (carry trigger table, loadmap.hpp): the same hide/show moves the plate's bbox minimum,
   // which the plate-local ports are measured from, so the ports are carried beside the loads.
-  if (sanitized.hiddenBodies != plate.meshImport.hiddenBodies) {
-    carrySideLoadsWithDatum(*this, plate.sourceBodies, sanitized.hiddenBodies);
-    carryPortsWithDatum(*this, plate.sourceBodies, sanitized.hiddenBodies);
-  }
+  // E18 2A.7 ([F] ruling 44): one carry for every plate-local item, so one hide moves no load,
+  // IHS block, analytic body or jet target relative to the plate or to the ports.
+  if (sanitized.hiddenBodies != plate.meshImport.hiddenBodies)
+    carryPlateItemsWithDatum(*this, plate.sourceBodies, sanitized.hiddenBodies);
   // E18 2B: a load-face change rotates a live import, so plate-local ports no longer name the
   // same place. They are cleared (not rotated; spec 2B "Out of scope") with a notice, and Ctrl+Z
   // restores them with the old load face. A centre toggle is a rigid shift and moves nothing.
@@ -3843,12 +3866,22 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
       }
     }
   }
+  // E18 2A.7 (F1-gen-ports-stored): the port bands the plate's parameters derive, set when the
+  // plate this design opens on is the one its readable block builds (regenerated here, or
+  // embedded and byte-equal to it). Spec 2A: a generated plate's ports are derived from the roles,
+  // never stored as coordinates, so those are the ports, whatever the file says (applied after
+  // the channels are adopted below). cryo::plate::lowerDesign applies the same rule.
+  std::optional<std::pair<cryo::PortBox, cryo::PortBox>> derivedPorts;
   if (generatorParse.has_value()) {
     ColdPlateGeneratorBlock block;
     block.spec = generatorParse->spec;
     if (!block.spec.has_value()) block.verbatim = generatorParse->verbatim;
     plate.generator = std::move(block);
     const bool canGenerate = generated.has_value() && generated->ok();
+    if (canGenerate && (embedded ? !embedded->imported &&
+                                       embedded->mesh->positions == generated->mesh.positions
+                                 : plateFromGenerator))
+      derivedPorts = std::make_pair(generated->inlet, generated->outlet);
     if (embedded) {
       // Embedded geometry wins. A plate that differs from its parameters solves as embedded and
       // the notice offers Regenerate (spec 2A, "Control flow").
@@ -3990,6 +4023,9 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // (always populated to defaults when the file omitted/malformed them). Web only writes
   // platePatch.channels when 'channels' in plateIn; when absent, the store keeps its current
   // channels. Mirror that: only adopt when the file's plate section actually carried channels.
+  // The ports the file itself states (none without a channels key), for the notice below.
+  std::optional<PortRegion> fileInlet;
+  std::optional<PortRegion> fileOutlet;
   if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object() &&
       df->document()["plate"].contains("channels")) {
     const DesignFile::ChannelsUIView& cv = df->channelsUI();
@@ -4002,6 +4038,8 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.inletQualityManual = cv.inletQualityManual;
     ui.inlet = cv.inlet;
     ui.outlet = cv.outlet;
+    fileInlet = cv.inlet;
+    fileOutlet = cv.outlet;
     ui.correlation = cv.correlation;
     ui.phase = cv.phase;                    // E7β single-phase waterblock keys
     ui.inletTemperature = cv.inletTemperature;
@@ -4015,6 +4053,28 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.bathSeal = cv.bathSeal;
     ui.fluid = cv.fluid;                   // E15/M0 coolant fluid (absent ⇒ Water)
     plate.channels = std::move(ui);
+  }
+  // E18 2A.7 (F1-gen-ports-stored): a generated plate's ports are the derived bands. A file whose
+  // stored ports are the derived ones (every native save writes them) opens unchanged, so its
+  // save stays byte-identical; a file that states other ports opens on the derived bands, and the
+  // notice says so. A file that states no port (no channels key, or no inlet or outlet in it)
+  // follows spec 2A to the letter: nothing was overridden, so the ports are derived silently
+  // ([F] amendment C1). The notice compares what the FILE states, not the session channels the
+  // adoption above keeps when the file has no channels key. Only the plate its parameters build:
+  // an embedded plate that differs from them, or the sample a design names, keeps its stored
+  // ports (Regenerate derives them).
+  if (derivedPorts.has_value()) {
+    const std::optional<PortRegion> inlet = PortRegion{derivedPorts->first};
+    const std::optional<PortRegion> outlet = PortRegion{derivedPorts->second};
+    const bool overridden = (fileInlet.has_value() && !samePortRegion(fileInlet, inlet)) ||
+                            (fileOutlet.has_value() && !samePortRegion(fileOutlet, outlet));
+    plate.channels.inlet = inlet;
+    plate.channels.outlet = outlet;
+    if (overridden) {
+      plate.generatorNotice =
+          "The inlet and outlet stored in the design are not the ones its cold plate parameters "
+          "derive. The derived ports are used; a save writes them.";
+    }
   }
 
   // meshName hint: surface the file's meshName when it differs from the current session mesh.
@@ -4063,6 +4123,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
 // resetForDocumentReplace (E17 1A.1): the reset lines of loadDesign's tail, factored out so
 // newDesign runs the same ones. Resets only; the callers adopt the new document first.
 void AppState::resetForDocumentReplace() {
+  plateDatumCarry = PlateDatumCarryMemo{};  // E18 2A.7: a design opened or a new design
   cycleResult.reset();
   cycleStale = false;
   compileErrors.clear();

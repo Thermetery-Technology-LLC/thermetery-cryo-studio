@@ -16,8 +16,8 @@
 //
 // Ports are plate-local SI metres (the frame cryo::plate::resolveChannelPorts moves to world
 // space). Exactly one inlet and one outlet (ChannelFlowSpec); a pick replaces that end's port,
-// a sphere from an old file included. Derived writers (carryPortsWithDatum, the load-face clear)
-// live in libs/app and never mark.
+// a sphere from an old file included. Derived writers (carryPlateItemsWithDatum, the load-face
+// clear) live in libs/app and never mark.
 //
 // The file sits under apps/cryostudio/ui/platelab, which cryostudio::determinism_guard scans:
 // no clock, no randomness, fixed order everywhere.

@@ -81,6 +81,9 @@ cryo::PlateSimResult simulatePlateForward(
   const VoxelGrid& grid = prep.grid();
   const bool ihsActive = prep.ihsActive;
   const int64_t addedLayers = prep.addedLayers;
+  // E18 2A.7: the couples' port-resolve layers, from the rule the native port check shares.
+  const ChannelPortLayers portLayers =
+      channelPortLayers(prep.bodiesActive, addedLayers, prep.vox.grid.nz);
   const bool isBath = prep.isBath;
   const std::vector<uint8_t>& cls = prep.cls;
   const cc::BoundaryFaces& faces = prep.faces;
@@ -302,14 +305,14 @@ cryo::PlateSimResult simulatePlateForward(
         // addedLayers would MOVE a shipped population. Bodies refuse alongside an IHS slab
         // (simulate_prep.hpp), so under `bodiesActive` addedLayers is purely the body augment.
         if (prep.bodiesActive) {
-          spargs.addedLayers = addedLayers;
+          spargs.addedLayers = portLayers.addedLayers;  // E18 2A.7: channelPortLayers
           spargs.cellK = prep.cellK;
           spargs.interfaces = prep.interfaceFaces;
           // E14/M4: the original plate's upper bound, passed whenever bodies are placed. A
           // component grid can carry room-air rows above the plate even when that component
           // later dropped (SOURCE_BODY_OVERLAP); every other body grid ends at the plate top,
           // where the bound equals nz and the port seal and leak scan are the shipped ones.
-          spargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
+          spargs.plateTopLayer = portLayers.plateTopLayer;
         }
         if (onProgress) spargs.onProgress = onProgress;
         const SinglePhaseCoupleOutcome outcome = runSinglePhaseChannels(spargs);
@@ -373,10 +376,10 @@ cryo::PlateSimResult simulatePlateForward(
         scargs.backend = be;
         scargs.loadFaceMask = prep.loadFaceMask.empty() ? nullptr : &prep.loadFaceMask;
         if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
-          scargs.addedLayers = addedLayers;
+          scargs.addedLayers = portLayers.addedLayers;  // E18 2A.7: channelPortLayers
           scargs.cellK = prep.cellK;
           scargs.interfaces = prep.interfaceFaces;
-          scargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
+          scargs.plateTopLayer = portLayers.plateTopLayer;
         }
         if (onProgress) scargs.onProgress = onProgress;
         const SupercriticalCoupleOutcome outcome = runSupercriticalChannels(scargs);
@@ -424,10 +427,10 @@ cryo::PlateSimResult simulatePlateForward(
       cargs.backend = be;
       cargs.loadFaceMask = prep.loadFaceMask.empty() ? nullptr : &prep.loadFaceMask;
       if (prep.bodiesActive) {  // E14/M0 (D-E13-21) — see the single-phase branch above.
-        cargs.addedLayers = addedLayers;
+        cargs.addedLayers = portLayers.addedLayers;  // E18 2A.7: channelPortLayers
         cargs.cellK = prep.cellK;
         cargs.interfaces = prep.interfaceFaces;
-        cargs.plateTopLayer = addedLayers + prep.vox.grid.nz;
+        cargs.plateTopLayer = portLayers.plateTopLayer;
       }
       if (onProgress) cargs.onProgress = onProgress;
       const CoupleOutcome outcome = runCoupledChannels(cargs);
@@ -591,6 +594,15 @@ cryo::PlateSimResult simulatePlateForward(
 // refactor — byte-identical forward + solve-for results (the plate goldens + plate::system gate it).
 
 }  // namespace
+
+ChannelPortLayers channelPortLayers(bool bodiesActive, std::int64_t addedLayers,
+                                    std::int64_t plateGridNz) {
+  ChannelPortLayers out;
+  if (!bodiesActive) return out;
+  out.addedLayers = addedLayers;
+  out.plateTopLayer = addedLayers + plateGridNz;
+  return out;
+}
 
 std::optional<cryo::PlateSimResult> plateDiscretizationRefusal(const cryo::PlateSimInput& input) {
   return simprep::discretizationRefusal(input);

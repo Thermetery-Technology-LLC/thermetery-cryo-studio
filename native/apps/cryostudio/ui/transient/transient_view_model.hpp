@@ -27,6 +27,11 @@
 #include "cryo/app/engine_coordinator.hpp"       // EngineJobToken (F-3 run-generation stamps)
 #include "cryo/app/plate_transient_config.hpp"   // PlateSourcePowerProfile (the persisted store)
 #include "ui/platelab/plate_viewport_model.hpp"  // PlateViewportState (ImGui-free)
+#include "cryo/types.hpp"                        // PlateSimInput (transientSubmitInput)
+
+namespace cryo::app {
+class AppState;
+}
 
 namespace cryostudio::ui {
 
@@ -236,6 +241,20 @@ TransientRunGate transientRunGate(const TransientSpecDraft& draft, bool hasMesh,
                                   bool materialTransientCapable, bool running,
                                   const std::optional<std::string>& expectedMeshName = std::nullopt,
                                   const std::string& emptyImportReason = std::string());
+
+/// E18 2A.7 (F1-gui-transient-bypasses-void): what the window's transient Run submits. The steady
+/// Run (AppState::beginRunPlate), the sweep and --run-transient refuse a generated plate that
+/// fails the generalised void invariant (E18 [F] rulings 39 and 40); the window's transient Run
+/// refuses it here, with the same text (AppState::coldPlateGeneratorStatus().voidRefusal), before
+/// anything is committed or submitted. Exactly one of the two is set when the plate can be
+/// lowered: `refusal` for such a plate, else `input` = AppState::plateInput(). Both empty when
+/// there is no plate input (no mesh; the run gate already blocks that). Generates and voxelizes
+/// the plate when a generator block is set, so it is called once per Run, never per frame.
+struct TransientSubmitInput {
+  std::optional<cryo::PlateSimInput> input;
+  std::optional<std::string> refusal;
+};
+TransientSubmitInput transientSubmitInput(const cryo::app::AppState& app);
 
 // --------------------------------------------------------------------------------------------
 // Scrubber — step→keyframe resolution + coalescing re-march request (D-E9-12). Keyframe steps
