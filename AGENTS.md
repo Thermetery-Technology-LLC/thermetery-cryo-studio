@@ -259,6 +259,16 @@ additive-only within an epic. Bench/measured-data comparisons run through
     design reads modified; that is the key doing its job, not the writer's.
   - The run history sidecar (`<design path>.cryoruns`, `cryo/app/run_record.hpp`) is outside
     the design file and outside the document key. Writing it never makes the design modified.
+  - Channel ports are plate-local. `ChannelFlowSpec` inlet and outlet are metres from the plate
+    mesh's bounding-box minimum, in every writer (typed fields, click-to-place, the carry on hide
+    and show). Every solve resolves them through `resolveChannelPorts` (`libs/plate`,
+    `channels/label.hpp`) with `meshBounds(input.mesh).min`, never `grid.origin`, which body and
+    IHS layers move; a new couple path or a new port writer does not test a port against world
+    coordinates or the raw grid origin.
+  - A stamped engine version string has one definition. The native single-phase stamp
+    `E7_SP_ENGINE_VERSION_NATIVE` (`libs/plate/.../singlePhase/couple.hpp`) is an alias of
+    `cryo::E7_SP_ENGINE_VERSION` in `cryo/types.hpp` (today `e7-sp-native-1.1.0`) and has no
+    literal of its own; a bump is made once, in `types.hpp`, and reaches the stamp.
 - **Native app** (`apps/cryostudio/`): one `SolverThread` worker services coalescing plate /
   plate-auto / cycle mailboxes; UI polls per frame, never blocks. Headless CLI flags
   (`--run-plate`, `--plate-async`, `--dump-plate-json`, `--check-*`) are the ctest surface —
