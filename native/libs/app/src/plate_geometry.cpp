@@ -135,6 +135,10 @@ const char* portPickRefusalText(PortPickRefusal refusal) {
     case PortPickRefusal::ThroughPlate:
       return "The cavity under this point runs through the plate. Pick a closed channel.";
     case PortPickRefusal::Unreadable: return "Geometry unreadable here. Pick a nearby point.";
+    case PortPickRefusal::RecessOverCavity:
+      return "The clicked face lies in a recess with a cavity under it, so a click cannot tell an "
+             "open bore from a recessed lid. Type the port box in the min x y z and max x y z "
+             "fields.";
   }
   return "";
 }
@@ -295,9 +299,20 @@ PortPickResult portBoxFromFacePick(const cryo::TriangleMesh& mesh,
   // between the face and the void: the outer cells of that solid border the exterior air above a
   // lower face, and a port region there reads as a leak in the voxel model (CHANNEL_PORT_LEAK
   // rule (b)), where a box at the bbox plane borders nothing. Before 2A.7 the air above the face
-  // was taken as an open bore and the box sat outside the plate. Not covered: a bore that opens
-  // in a face below the bbox plane (the probe reads its floor as the picked face); the port
-  // check still flags such a box, and the typed fields place it.
+  // was taken as an open bore and the box sat outside the plate.
+  //
+  // E18 2A.7 ([F] amendment B): air that IS walled in is an open bore or a recess (a lid sunk
+  // inside a rim), and a click cannot tell the two apart: both give a first crossing below the
+  // bbox plane with walls around it. When a void also lies under that first crossing inside the
+  // plate (an interior non-solid interval [c(2k-1), c(2k)], 0 < k < n/2, of at least
+  // kPortProbeMergeM; the last interval is open to the opposite face and does not count), both
+  // readings are possible (a recess over a closed channel; a bore into the upper of two stacked
+  // cavities) and a wrong guess puts the port in the wrong place, so the pick is refused
+  // (RecessOverCavity) and the typed fields place the box. With no void under the first crossing
+  // the bore reading stays: the box runs from the bbox plane down the air. Not covered: a blind
+  // recess (walled air over solid) is read as a bore too, so its box sits in the air of the
+  // recess; resolveChannelPorts then finds no channel behind it and the port check flags it with
+  // a critical warning (tested in plate_geometry_test), and the typed fields place it.
   bool lowerFace = false;
   std::size_t firstInterval = 0;
   if (n >= 2 && out.crossings[0] >= kPortProbeMergeM) {
@@ -308,6 +323,11 @@ PortPickResult portBoxFromFacePick(const cryo::TriangleMesh& mesh,
     if (!airWalledIn(mesh, axis, ua, va, mid)) {
       lowerFace = true;
       firstInterval = 1;
+    } else {
+      for (std::size_t k = 1; k < n / 2; ++k) {
+        if (out.crossings[2 * k] - out.crossings[2 * k - 1] >= kPortProbeMergeM)
+          return refusePortPick(std::move(out), PortPickRefusal::RecessOverCavity);
+      }
     }
   }
   double a = 0;

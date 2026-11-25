@@ -114,6 +114,17 @@ std::optional<ProposedPorts> proposePorts(const std::array<double, 3>& boundsMin
 // gives c0 = 0, so the void is [c1, c2]; an open bore gives c0 > 0, so the void is [0, c0] and a
 // click straight down a bore still anchors the box at the mouth.
 //
+// E18 2A.7: a face below the bbox plane. When c0 > 0 the air [0, c0] is sampled halfway down:
+//   * not walled in on all four in-plane sides: the click is on a lower face (a stepped lid, an
+//     end face between mounting ears), whose CAD hit is c0. The probe starts there: the void is
+//     the next non-solid interval under that face, and the box runs from that void's roof (not
+//     from the face plane) to the depth below;
+//   * walled in, and a void under c0 inside the plate (an interior non-solid interval of at least
+//     kPortProbeMergeM, not the last one, which is open to the opposite face): an open bore and a
+//     recessed lid cannot be told apart, and the pick is refused (RecessOverCavity);
+//   * walled in, with no void under c0: an open bore, as above. A blind recess reads the same
+//     way, and the port check flags the box it gives.
+//
 // Box: in-plane it spans the w × h footprint centred on `point`, clamped to the bbox; along the
 // normal it runs from the face plane to depth a + min((b − a)/2, min(w, h)/2). So the box reaches
 // halfway into the cavity, never deeper than half the footprint's short side past its roof.
@@ -127,7 +138,9 @@ std::optional<ProposedPorts> proposePorts(const std::array<double, 3>& boundsMin
 //   Unreadable    — an odd crossing count, so inside and outside cannot be told apart
 //                   (an open mesh, or a ray grazing a silhouette edge);
 //   InvalidPick   — non-finite or non-positive inputs, degenerate bounds, or a point outside
-//                   the bbox in the face plane.
+//                   the bbox in the face plane;
+//   RecessOverCavity — walled-in air above the first crossing with a void under it (E18 2A.7):
+//                   a bore and a recessed lid cannot be told apart; the typed fields place it.
 // No clock, no randomness, fixed triangle order: a rerun is bit-stable.
 // Native-only: no src/ui/platelab/geometry.ts counterpart (web click-to-place is out of scope,
 // D-E18-8), so this block sits outside the ported subset the banner above describes.
@@ -136,7 +149,14 @@ std::optional<ProposedPorts> proposePorts(const std::array<double, 3>& boundsMin
 /// Probe crossings closer than this along the ray merge into one (metres).
 inline constexpr double kPortProbeMergeM = 1e-7;
 
-enum class PortPickRefusal : std::uint8_t { None, InvalidPick, NoCavity, ThroughPlate, Unreadable };
+enum class PortPickRefusal : std::uint8_t {
+  None,
+  InvalidPick,
+  NoCavity,
+  ThroughPlate,
+  Unreadable,
+  RecessOverCavity,  // E18 2A.7 ([F] amendment B)
+};
 
 /// The one-line reason shown for a refusal; empty for None.
 const char* portPickRefusalText(PortPickRefusal refusal);
