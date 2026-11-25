@@ -1760,16 +1760,19 @@ void posixLockDetails(const std::filesystem::path& root) {
     const std::string crashed = crashedSession(state, "{\"version\":5}\n", std::nullopt);
     AutosaveSession session;
     check(session.start(state, 0.0, error) && session.scan() == 1, "cloexec: start and scan: " + error);
+    // Found by device and inode: a lock linked into place from its starting name is still
+    // reported by /proc under the name it was opened with.
     const auto flagsOf = [](const fs::path& file) {
       std::vector<int> flags;
-      const fs::path target = fs::weakly_canonical(file);
+      struct stat want {};
+      if (::stat(file.c_str(), &want) != 0) return flags;
       std::error_code iterationError;
       for (fs::directory_iterator it("/proc/self/fd", iterationError), end;
            !iterationError && it != end; it.increment(iterationError)) {
-        std::error_code linkError;
-        const fs::path link = fs::read_symlink(it->path(), linkError);
-        if (linkError || link != target) continue;
-        flags.push_back(::fcntl(std::stoi(utf8(it->path().filename())), F_GETFD));
+        const int fd = std::stoi(utf8(it->path().filename()));
+        struct stat got {};
+        if (::fstat(fd, &got) != 0 || got.st_dev != want.st_dev || got.st_ino != want.st_ino) continue;
+        flags.push_back(::fcntl(fd, F_GETFD));
       }
       return flags;
     };
@@ -1872,6 +1875,43 @@ void posixLockDetails(const std::filesystem::path& root) {
           "start race: the started session holds its lock under the session name, and no "
           "starting-* file remains");
     starter.finish();
+  }
+
+  // B1: the name is put into place without replacing one that exists. A session of the same id
+  // already holds session-<id>.lock (planted from the hook, between the starting file's open and
+  // its flock): the start is Busy and the held file keeps its inode and its lock.
+  {
+    const fs::path state = root / "name-taken";
+    const fs::path dir = state / "autosave";
+    fs::create_directories(dir);
+    AutosaveSession starter;
+    int holder = -1;
+    fs::path taken;
+    ino_t inodeBefore = 0;
+    starter.setLockHookForTest([&](const fs::path& startingPath) {
+      if (holder >= 0) return;
+      std::string name = utf8(startingPath.filename());
+      name.replace(0, std::string("starting-").size(), "session-");
+      taken = dir / name;
+      writeFileBytes(taken, "");
+      holder = ::open(taken.c_str(), O_RDWR | O_CLOEXEC);
+      struct stat st {};
+      if (holder >= 0 && ::flock(holder, LOCK_EX | LOCK_NB) == 0 && ::fstat(holder, &st) == 0)
+        inodeBefore = st.st_ino;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const bool started = starter.start(state, 0.0, error);
+    struct stat after {};
+    const bool statted = !taken.empty() && ::stat(taken.c_str(), &after) == 0;
+    check(holder >= 0 && inodeBefore != 0, "name taken: a session of the same id holds its lock");
+    check(!started && !starter.enabled() && error.find("held by another process") != std::string::npos,
+          "name taken: the start fails with Busy: " + error);
+    check(statted && after.st_ino == inodeBefore,
+          "name taken: the held session's lock file was not replaced (same inode)");
+    check(fileNames(dir) == std::vector<std::string>{utf8(taken.filename())},
+          "name taken: no starting-* file remains");
+    if (holder >= 0) ::close(holder);
+    if (starter.enabled()) starter.finish();
   }
 
   // B1: leftovers of the starting name after a crash between the create and the rename.

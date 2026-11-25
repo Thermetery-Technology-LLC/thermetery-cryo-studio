@@ -691,9 +691,21 @@ class SessionLock {
     }
     const Outcome locked = lockOpened(fd, starting, error, hook);
     if (locked != Outcome::Acquired) return locked;  // the file stays: the name may not be ours
+    // Put the name into place without replacing one that exists: rename(2) would silently replace
+    // a live session's lock of the same id. link keeps the inode, so the flock stays held.
+    if (::link(starting.c_str(), path.c_str()) == 0) {
+      ::unlink(starting.c_str());
+      return Outcome::Acquired;
+    }
+    const int linkCode = errno;
+    if (linkCode == EEXIST) {
+      releaseAndRemove(starting);  // held and checked: the starting name is ours
+      return Outcome::Busy;
+    }
+    // A filesystem without hard links: rename, accepting that it replaces an existing name.
     if (::rename(starting.c_str(), path.c_str()) != 0) {
       const int code = errno;
-      releaseAndRemove(starting);  // held and checked: the name is ours
+      releaseAndRemove(starting);
       error = std::error_code(code, std::generic_category()).message();
       return Outcome::Failed;
     }
