@@ -756,17 +756,26 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::window_startup" COMMAND cryostudio_window_startup_test)
   set_tests_properties("cryostudio::window_startup" PROPERTIES LABELS "cpu;app")
 
-  # E17 1A.2–3: ImGui-free document policy and recent files (spec 1A tests 6 and 7).
+  # E17 1A.2–4: ImGui-free document policy, recent files, autosave and recovery (spec 1A tests 6,
+  # 7 and 8). E17 1A.4: window_startup, plate_import and export_write are linked so test 8
+  # recovers a real design with its imported mesh (validation/designs/cpu-evap-import.design.json
+  # with validation/meshes/cpu-evap.stl) and logs the serializeDesignCopy timing on it; cryo_plate
+  # brings the STL import and, through cryo_conduction, the thread library the writer needs.
   add_executable(cryostudio_document_session_test
     tests/document_session_test.cpp
-    document_session.cpp)
+    document_session.cpp
+    window_startup.cpp
+    plate_import.cpp
+    export_write.cpp)
   target_include_directories(cryostudio_document_session_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_document_session_test PRIVATE cryo_app nlohmann_json)
+  target_link_libraries(cryostudio_document_session_test PRIVATE cryo_app cryo_plate nlohmann_json)
   cryo_target_warnings(cryostudio_document_session_test)
   cryo_fp_strict(cryostudio_document_session_test)
   add_test(NAME "cryostudio::document_session" COMMAND cryostudio_document_session_test)
-  set_tests_properties("cryostudio::document_session" PROPERTIES LABELS "cpu;app")
+  set_tests_properties("cryostudio::document_session" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   # E18 2E.3: the run history session and its 1A hook handlers (spec 2E test 7). The controller
   # and what it compiles are here for the sweep that beforeDocumentReplace cancels.

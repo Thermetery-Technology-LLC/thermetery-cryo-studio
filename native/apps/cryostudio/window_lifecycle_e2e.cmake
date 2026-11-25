@@ -151,6 +151,56 @@ if(NOT _recent_count EQUAL 1 OR NOT "${_recent_path}" STREQUAL "${_recent_expect
   message(FATAL_ERROR "Staged Open did not record its path in the state override: ${_recent_json}")
 endif()
 file(REMOVE_RECURSE "${_recent_root}")
+
+# E17 1A.4 (spec 1A acceptance test 9, recovery case). An orphan triple (autosave, meta, lock) of
+# a dead session is planted in a --state-dir with non-ASCII characters, beside an unpaired autosave
+# with a .cryo-tmp-* leftover. Run 1 (modified: --open --mesh) must report one candidate, keep the
+# recovery modal behind the save prompt the simulated close opens, and render all 8 frames. The
+# planted triple must be byte-for-byte untouched (the scan held its lock and released it at exit),
+# the unpaired files deleted, and no file of run 1's own session left (a clean exit deletes its
+# lock; nothing was autosaved within 8 frames). Run 2 (clean, no --state-dir) exits at once.
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef _autosave_id)
+set(_autosave_root "${CMAKE_CURRENT_BINARY_DIR}/window-autosave-${_autosave_id}")
+set(_autosave_state "${_autosave_root}/état 自動保存")
+set(_autosave_dir "${_autosave_state}/autosave")
+if(EXISTS "${_autosave_root}")
+  message(FATAL_ERROR "Autosave state fixture path already exists: ${_autosave_root}")
+endif()
+file(MAKE_DIRECTORY "${_autosave_dir}")
+set(_orphan "session-4242-1700000000000")
+file(COPY_FILE "${OPEN_DESIGN}" "${_autosave_dir}/${_orphan}.autosave.cryostudio.json")
+file(WRITE "${_autosave_dir}/${_orphan}.meta.json"
+     "{\n  \"originalPath\": \"${OPEN_DESIGN}\",\n  \"savedAt\": \"2026-11-25T00:00:00Z\"\n}\n")
+file(WRITE "${_autosave_dir}/${_orphan}.lock" "")
+file(WRITE "${_autosave_dir}/session-5151-1.autosave.cryostudio.json" "{}")
+file(WRITE "${_autosave_dir}/session-5151-1.autosave.cryostudio.json.cryo-tmp-5151-1" "{}")
+set(_orphan_files
+    "${_orphan}.autosave.cryostudio.json" "${_orphan}.lock" "${_orphan}.meta.json")
+foreach(_file IN LISTS _orphan_files)
+  file(SHA256 "${_autosave_dir}/${_file}" "_hash_${_file}")
+endforeach()
+run_window_close_case(recovery_scan
+                      "recovery: 1 candidate;close: unsaved prompt;rendered 8 frames;shutdown clean"
+                      "close: clean exit;autosave:"
+                      --open "${OPEN_DESIGN}" --mesh "${OPEN_MESH}" --frames 8 --simulate-close-at 2
+                      --state-dir "${_autosave_state}")
+file(GLOB _autosave_left RELATIVE "${_autosave_dir}" "${_autosave_dir}/*")
+list(SORT _autosave_left)
+if(NOT "${_autosave_left}" STREQUAL "${_orphan_files}")
+  message(FATAL_ERROR "recovery_scan: the autosave folder should hold exactly the planted orphan "
+                      "triple, found: ${_autosave_left}")
+endif()
+foreach(_file IN LISTS _orphan_files)
+  file(SHA256 "${_autosave_dir}/${_file}" _hash_after)
+  if(NOT "${_hash_after}" STREQUAL "${_hash_${_file}}")
+    message(FATAL_ERROR "recovery_scan: the planted ${_file} was changed")
+  endif()
+endforeach()
+run_window_close_case(recovery_clean
+                      "close: clean exit;shutdown clean"
+                      "close: unsaved prompt;rendered 8 frames;recovery:"
+                      --open "${OPEN_DESIGN}" --frames 8 --simulate-close-at 2)
+file(REMOVE_RECURSE "${_autosave_root}")
 # No case, frame-limited without --state-dir, may have created a state folder at any default.
 foreach(_ambient "${_env_root}/appdata/CryoStudio" "${_env_root}/xdg/CryoStudio"
                  "${_env_root}/home/.local/state/CryoStudio" "${_env_root}/home/CryoStudio")
