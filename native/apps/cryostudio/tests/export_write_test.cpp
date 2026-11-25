@@ -173,7 +173,8 @@ int main() {
   // ---- exportDirectoryExists (E17 1C.8): the --export-dir check of --run-plate, --run-plate-loop
   // and --run-cycle -----------------------------------------------------------------------------
   {
-    check(cryostudio::exportDirectoryExists(utf8(dir)), "export dir: an existing directory is found");
+    check(cryostudio::exportDirectoryExists(utf8(dir)),
+          "export dir: an existing directory is found");
     check(!cryostudio::exportDirectoryExists(utf8(root / "no-such-dir")),
           "export dir: a missing directory is refused");
     check(!cryostudio::exportDirectoryExists(utf8(target)),

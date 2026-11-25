@@ -108,7 +108,7 @@ bool writeCsvFile(const std::string& path, const std::string& bytes) {
   }
   std::string error;
   if (!cryostudio::writeExportFileAtomic(*utf8Path, bytes, error)) {
-    std::fprintf(stderr, "sweep: write failed for '%s': %s\n", path.c_str(), error.c_str());
+    std::fprintf(stderr, "sweep: export write failed for '%s': %s\n", path.c_str(), error.c_str());
     return false;
   }
   return true;

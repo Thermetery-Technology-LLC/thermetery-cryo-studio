@@ -2,8 +2,9 @@
 // export_write.hpp — the one write path of every export file (E17 1C.7, review finding X2).
 //
 // File > Export (writeExportBytes in window_app.cpp: CSV, VTK and PNG), the sweep CSV
-// (--dump-sweep-csv) and the headless --export-dir writers of --run-plate and --run-cycle all write through
-// writeExportFileAtomic. It is the 1A atomic save (cryo::app::writeProjectFileAtomic): the bytes
+// (--dump-sweep-csv) and the headless --export-dir writers of --run-plate and --run-cycle all
+// write through writeExportFileAtomic. It is the 1A atomic save
+// (cryo::app::writeProjectFileAtomic): the bytes
 // go to a temporary file in the destination's directory, are flushed, and the temporary file is
 // renamed over the final name. Binary: the CSV is LF-only with a BOM and the VTK and PNG payloads
 // hold every byte value.
