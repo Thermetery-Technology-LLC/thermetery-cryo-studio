@@ -9,6 +9,14 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **`--open` at window startup accepts a path with non-ASCII characters (E17 1A.7, native app
+  only).** On Windows, `cryostudio --open` (and `--plate-demo`) with a design path that has a
+  character of the system code page outside ASCII now opens it; before, window startup failed
+  with "cannot open design file". The same decoding now serves the STL name of `--mesh` and
+  `--import-stl`, `--save-plate-project` and `--check-golden`. A character outside the system
+  code page still does not work, for any flag but `--state-dir`. Not verified on a Windows
+  machine yet.
+
 - **The four bath templates meet the Resolution check on their first run (E17 1D.8, native app
   only; the Adaptive algorithm version moves to `adaptive-hmm-0.1.2`).** A new design from the
   LN2 pot, dry-ice pot, Novec immersion or water vacuum bath template now ends its first run with
