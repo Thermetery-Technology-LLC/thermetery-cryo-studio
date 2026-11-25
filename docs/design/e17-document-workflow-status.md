@@ -1408,7 +1408,7 @@ run on it; the worktree file was never touched, `git status` clean):
 |---|---|
 | the voxel field's max `std::nullopt` replaced by `1000.0` (the min edit did not match; one limit is enough) | `FAIL: voxel field: min and max are both std::nullopt (voxel resolution unbounded)` |
 | error message reworded | `FAIL: voxel field: keeps the error message 'Voxel size must be greater than 0 mm.'` (exit 1) |
-| `fromCycleAvail.enabled ?` replaced by `true ?` | `FAIL: from-cycle drive: the ImGui entry is disabled by the policy's own `enabled`` |
+| `fromCycleAvail.enabled ?` replaced by `true ?` | ``FAIL: from-cycle drive: the ImGui entry is disabled by the policy's own `enabled` `` |
 | `IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)` to `IsItemHovered()` | `FAIL: from-cycle drive: the tooltip stays on the disabled entry (...)` |
 | hint condition reduced to `byCycle` | `FAIL: from-cycle drive: the in-panel hint is drawn when the entry is disabled or selected` |
 | `st.cycleStale` replaced by `false` | `FAIL: from-cycle drive: the advisory is handed the residual conjunct's stand-in (st.cycleStale)` |
