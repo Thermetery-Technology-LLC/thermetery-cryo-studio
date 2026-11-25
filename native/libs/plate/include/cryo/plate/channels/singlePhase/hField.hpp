@@ -11,6 +11,10 @@
 // 2300–4000 transition blend and the Gnielinski branch floored by the laminar entrance value (see
 // duct.hpp). Nu_H1 is the point value (spec 2D open question 4: H1, lower bound Nu_T/Nu_H1). No
 // regimes, no boiling closure, no wall dependence: the outer conjugate loop is unchanged.
+// E18 2D.8 amendment: on Uniform a wall face whose void cell is an inlet-port cell takes the
+// developed h = Nu_dev·k/Dh_c (singlePhaseDuctNuDeveloped; SinglePhaseFieldPack::inletPortFace),
+// not bin 0's entrance mean, so a deeper inlet box no longer puts more wall at the highest h.
+// hBinMean (bin 0) and the couple's hMean are face means and include those faces.
 //
 // D-E7-8 (the frozen fully developed laminar Nu = 4.36 below Re = 2300, singlePhaseNu) is
 // SUPERSEDED NATIVELY by D-E18-6 for this field; singlePhaseNu itself stays for the two-phase,
@@ -41,6 +45,13 @@ struct SinglePhaseFieldPack {
   /// kg/(m²·s), the flux the march ran at under SinglePhaseMarchInput::channelFlux (the Uniform
   /// couple sets both). 0 ⇒ the march's per-bin G (Adaptive). Trailing, default 0.
   double channelG{0};
+  /// E18 2D.8 amendment: per-face flag, 1 ⇒ the face's void cell is an inlet-port cell. Such a
+  /// face takes the developed h = Nu_dev·k/Dh_c (singlePhaseDuctNuDeveloped, Re = G_c·Dh_c/μ,
+  /// Dh_c = ductChannelDh(bins), G_c = channelG, else the march's G of the face's bin), with the
+  /// properties and Tf of its own bin (bin 0: every inlet-port cell is a geodesic seed at s = 0).
+  /// Its heat still goes to that bin. The Uniform couple sets it from the inlet port cells and
+  /// faceVoidCell; nullptr ⇒ the field of before (Adaptive, unit packs). Trailing, default null.
+  const std::vector<uint8_t>* inletPortFace{nullptr};
 };
 
 struct SinglePhaseHFieldOptions {

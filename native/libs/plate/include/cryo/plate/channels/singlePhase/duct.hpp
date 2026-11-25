@@ -45,6 +45,9 @@
 //   Nu_lam    = (Nu_H1^5 + Nu_Lev^5)^(1/5)   (n = 5, Muzychka and Yovanovich 2004)
 //   Re <= 2300: Nu_lam(Re); 2300 < Re <= 4000: (1 - t) N_L + t max(N_L, Gnielinski(4000, Pr)),
 //   t = (Re - 2300)/1700, N_L = Nu_lam(2300); Re > 4000: max(Gnielinski(Re, Pr), N_L).
+//   Nu_dev    = the same branches with N_L = Nu_H1 (Nu_lam far downstream; E18 2D.8 amendment,
+//               singlePhaseDuctNuDeveloped): the h of the walls of the inlet port region on
+//               Uniform, h = Nu_dev k / Dh_c at Re = G_c Dh_c / mu and bin 0's properties.
 // Nu_H1 is the fully developed point value: metal walls equalise the wall temperature around
 // the perimeter. h stays wall-independent. Turn, header, contraction and expansion losses are not
 // modelled (D-E18-5, follow-up 2D-B), so the pressure drop is a lower bound for serpentine and
@@ -122,6 +125,10 @@ double ductRectNuT(double alpha);
 /// the parallel-plate limit (alpha = 0); a NaN or non-positive gamma gives the circle's values.
 DuctShape ductShapeFromGamma(double areaC, double gamma);
 
+/// Dh_c, the channel's hydraulic diameter: the median of bins.Dh (mean of the two middle values
+/// for an even count; 0 for no bins). The shape's gamma is taken over it.
+double ductChannelDh(const ChannelBins& bins);
+
 /// The channel's shape from its binned geometry (see the banner). extraLength: dx on Uniform,
 /// 0 on Adaptive. branched ⇒ the square's alpha and values.
 DuctShape ductShapeFromBins(const ChannelBins& bins, double extraLength);
@@ -169,5 +176,11 @@ double ductLaminarNu(double Re, double Pr, const DuctShape& shape, double Dh, do
 /// Gnielinski turbulent branch floored by the laminar entrance value (see the banner).
 double singlePhaseDuctNu(double Re, double Pr, const DuctShape& shape, double Dh, double xA,
                          double xB);
+
+/// E18 2D.8 amendment: Nu_dev, the value singlePhaseDuctNu tends to far downstream at the same Re
+/// and Pr (the Leveque term vanishes): Nu_H1 in laminar flow; in the transition and in turbulent
+/// flow the same blend and the same maximum, with the laminar term at Nu_H1. The Uniform h field
+/// gives it to the walls of the inlet port region (SinglePhaseFieldPack::inletPortFace).
+double singlePhaseDuctNuDeveloped(double Re, double Pr, const DuctShape& shape);
 
 }  // namespace cryo::plate

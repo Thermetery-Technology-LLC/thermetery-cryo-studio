@@ -64,6 +64,9 @@ struct ChannelGeom {
   /// (ductSectionFromVoxels; fewer than three stations keep volume / (L + dx)). The march and the
   /// h field borrow it and run every bin at its channel flux G_c = ṁ/A_c.
   DuctShape duct;
+  /// E18 2D.8 amendment: per wetted face, 1 ⇒ its void cell is an inlet-port cell (a wall of the
+  /// inlet port region), which the h field gives the developed h (SinglePhaseFieldPack).
+  std::vector<uint8_t> inletPortFace;
 };
 
 struct Evaluation {
@@ -208,6 +211,15 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     gi.faceVoidCell = g.faceVoidCell;
     g.bins = channelGeodesic(gi);
     g.duct = ductShapeFromSection(g.bins, dx, ductSectionFromVoxels(gi, g.bins));
+    {
+      // E18 2D.8 amendment: flag the walls of the inlet port region by their void cell.
+      std::vector<int32_t> inletSorted(gi.inletCells.begin(), gi.inletCells.end());
+      std::sort(inletSorted.begin(), inletSorted.end());
+      g.inletPortFace.assign(g.faceVoidCell.size(), 0);
+      for (std::size_t f = 0; f < g.faceVoidCell.size(); ++f)
+        g.inletPortFace[f] =
+            std::binary_search(inletSorted.begin(), inletSorted.end(), g.faceVoidCell[f]) ? 1 : 0;
+    }
     g.binFaceCount.assign(static_cast<std::size_t>(g.bins.nBins), 0.0);
     for (std::size_t f = 0; f < g.bins.binOfFace.size(); ++f) {
       const int16_t j = g.bins.binOfFace[f];
@@ -365,6 +377,8 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
       pk.duct = &g.duct;
       // E18 2D.8: the channel flux the march ran at (the split returns the ṁ its results used).
       pk.channelG = ev.split.mdot[static_cast<std::size_t>(i)] / g.duct.areaC;
+      // E18 2D.8 amendment: the inlet port region's walls take the developed h.
+      pk.inletPortFace = &g.inletPortFace;
     }
     SinglePhaseHFieldOptions opts;
     opts.interp = &interp;

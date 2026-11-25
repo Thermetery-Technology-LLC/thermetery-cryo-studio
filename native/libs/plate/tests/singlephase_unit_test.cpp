@@ -19,7 +19,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "cryo/plate/channels/geodesic.hpp"
@@ -1189,6 +1191,186 @@ void testGeneratedSerpentine() {
   ct::check(falls, "generated serpentine: the pressure falls monotonically along the bins");
 }
 
+// ---- E18 2D.8 amendment ([F], 2026-11-24): the walls of the inlet port region -----------------
+// Every inlet-port cell is a geodesic seed at s = 0, so its walls lie in bin 0. Before the
+// amendment they took bin 0's entrance-mean h, the highest in the channel, and a deeper inlet box
+// lowered the peak. They now take h = Nu_dev k / Dh_c (SinglePhaseFieldPack::inletPortFace).
+
+// The couple's flag: 1 where the face's void cell is an inlet-port cell.
+std::vector<uint8_t> inletPortFlag(const cp::ChannelGeodesicInput& gi) {
+  std::vector<int32_t> in(gi.inletCells.begin(), gi.inletCells.end());
+  std::sort(in.begin(), in.end());
+  std::vector<uint8_t> flag(gi.faceVoidCell.size(), 0);
+  for (std::size_t f = 0; f < flag.size(); ++f)
+    flag[f] = std::binary_search(in.begin(), in.end(), gi.faceVoidCell[f]) ? 1 : 0;
+  return flag;
+}
+
+cp::SinglePhaseHFieldChannelOut voxelField(const cp::ChannelGeodesicInput& gi, const VoxelMarch& v,
+                                           cp::LiquidInterp& interp, double mdot,
+                                           const std::vector<uint8_t>* flag) {
+  std::vector<cp::SinglePhaseFieldPack> packs(1);
+  packs[0].bins = &v.bins;
+  packs[0].march = &v.march;
+  packs[0].faceSolidCell = &gi.faceSolidCell;
+  packs[0].binOfFace = &v.bins.binOfFace;
+  packs[0].duct = &v.shape;
+  packs[0].channelG = mdot / v.shape.areaC;
+  packs[0].inletPortFace = flag;
+  cp::SinglePhaseHFieldOptions opts;
+  opts.interp = &interp;
+  return cp::evaluateSinglePhaseHField(packs, opts).channels.at(0);
+}
+
+// Test (i): the 4 x 4 mm bore of test (a), heated (50 W, fixture table), inlet box 1, 2, 3 and 5
+// layers deep, outlet box 2 layers. Every inlet-port face has the developed h to 1e-12, its Tf is
+// bin 0's; every other face at a given distance from the port edge has the same h at every depth
+// to 1e-9 (test (a)'s tolerance: the bins 2 to n - 3 of the shortest channel hold the same
+// section, perimeter and edges up to the rounding of ds; the fixture's mu, k and cp do not
+// depend on T, so the heating moves no h).
+// Test (iv), unit part: a pack without the flag (and one with an all-zero flag) gives the field
+// of e0c9745 bit for bit, recomputed here by its formula: h = Nu(G_c, bin Dh, bin edges) k / Dh.
+void testInletPortWalls() {
+  const double mdot = 2e-3;
+  cp::LiquidInterp interp(fixtureTable());
+  VoxelPlate p(60, 8, 8);
+  p.carve(2, 58, 2, 6, 2, 6);
+  struct Key {
+    int dist, j, k, dir;
+    bool operator<(const Key& o) const {
+      return std::tie(dist, j, k, dir) < std::tie(o.dist, o.j, o.k, o.dir);
+    }
+  };
+  std::vector<std::map<Key, double>> outside;
+  std::vector<std::size_t> portFaces;
+  for (int depth : {1, 2, 3, 5}) {
+    const std::string tag = "inlet box " + std::to_string(depth) + " layers: ";
+    const cp::ChannelGeodesicInput gi = voxelChannel(p, 0, p.ny, 2, 58, depth, 2);
+    const VoxelMarch v = runVoxel(gi, interp, mdot, 50.0);
+    const std::vector<uint8_t> flag = inletPortFlag(gi);
+    const cp::SinglePhaseHFieldChannelOut f = voxelField(gi, v, interp, mdot, &flag);
+
+    // The developed value, from the definition: Dh_c the median of bins.Dh, Re = G_c Dh_c / mu,
+    // bin 0's properties.
+    std::vector<double> dh(v.bins.Dh);
+    std::sort(dh.begin(), dh.end());
+    const double dhC = dh.size() % 2 ? dh[dh.size() / 2] : 0.5 * (dh[dh.size() / 2 - 1] + dh[dh.size() / 2]);
+    const cp::LiquidState st = interp.atT(v.march.T[0]);
+    const double Gc = mdot / v.shape.areaC;
+    const double hDev =
+        cp::singlePhaseDuctNuDeveloped(Gc * dhC / st.mu, st.cp * st.mu / st.k, v.shape) * st.k / dhC;
+    std::size_t nPort = 0;
+    bool devOk = true, tfOk = true, bin0 = true;
+    std::map<Key, double> out;
+    const int nb = static_cast<int>(v.bins.nBins);
+    for (std::size_t q = 0; q < flag.size(); ++q) {
+      const int bin = v.bins.binOfFace[q];
+      if (flag[q]) {
+        ++nPort;
+        devOk = devOk && relNear(f.h[q], hDev, 1e-12);
+        tfOk = tfOk && f.Tf[q] == v.march.T[0];
+        bin0 = bin0 && bin == 0;
+        continue;
+      }
+      const int c = gi.faceVoidCell[q];
+      const int ci = c % p.nx, cj = (c / p.nx) % p.ny, ck = c / (p.nx * p.ny);
+      if (bin >= 2 && bin <= nb - 3) out[Key{ci - (2 + depth), cj, ck, gi.faceSolidCell[q] - c}] = f.h[q];
+    }
+    // The inlet box holds depth layers of 16 cells: 4 x 4 per layer side walls ... count them.
+    const std::size_t want = static_cast<std::size_t>(16 * depth + 16);  // 16 side faces per layer + the end cap
+    ct::check(nPort == want, tag + "the flagged faces are the inlet box's walls", std::to_string(nPort));
+    ct::check(bin0, tag + "every inlet-port face lies in bin 0");
+    ct::check(devOk, tag + "every inlet-port face has the developed h to 1e-12", num(hDev));
+    ct::check(tfOk, tag + "their Tf is bin 0's");
+    ct::check(hDev < f.hBinMean[2], tag + "the developed h lies below the entrance bins'",
+              num(hDev) + " vs " + num(f.hBinMean[2]));
+    outside.push_back(std::move(out));
+    portFaces.push_back(nPort);
+
+    // Test (iv): no flag, and an all-zero flag, give the field of before, bit for bit.
+    const cp::SinglePhaseHFieldChannelOut f0 = voxelField(gi, v, interp, mdot, nullptr);
+    const std::vector<uint8_t> zeros(flag.size(), 0);
+    const cp::SinglePhaseHFieldChannelOut fz = voxelField(gi, v, interp, mdot, &zeros);
+    bool formula = true;
+    for (std::size_t q = 0; q < f0.h.size(); ++q) {
+      const std::size_t j = static_cast<std::size_t>(v.bins.binOfFace[q]);
+      const cp::LiquidState sj = interp.atT(v.march.T[j]);
+      const double Dh = v.bins.Dh[j];
+      const double Nu = cp::singlePhaseDuctNu(Gc * Dh / sj.mu, sj.cp * sj.mu / sj.k, v.shape, Dh,
+                                              static_cast<double>(j) * v.bins.ds,
+                                              static_cast<double>(j + 1) * v.bins.ds);
+      formula = formula && f0.h[q] == Nu * sj.k / Dh && f0.Tf[q] == v.march.T[j];
+    }
+    ct::check(formula, tag + "a pack without the flag gives the field of before, bit for bit");
+    ct::check(fz.h == f0.h && fz.Tf == f0.Tf && fz.hBinMean == f0.hBinMean,
+              tag + "an all-zero flag gives the unflagged field, bit for bit");
+    bool sameOutside = true;
+    for (std::size_t q = 0; q < flag.size(); ++q)
+      sameOutside = sameOutside && (flag[q] || f.h[q] == f0.h[q]);
+    ct::check(sameOutside, tag + "the flag moves only the inlet-port faces");
+  }
+  for (std::size_t r = 1; r < outside.size(); ++r) {
+    std::size_t compared = 0;
+    bool same = true;
+    for (const auto& [key, h] : outside[r]) {
+      const auto it = outside[0].find(key);
+      if (it == outside[0].end()) continue;
+      ++compared;
+      same = same && relNear(h, it->second, 1e-9);
+    }
+    ct::check(compared > 100 && same,
+              "inlet box run " + std::to_string(r) + " vs 1 layer: the same h at equal distance from the port edge",
+              std::to_string(compared) + " faces compared");
+  }
+}
+
+// A heated plate around the bore of test (i) (60 x 8 x 8 mm, copper), its inlet box `depth`
+// layers deep from x = 2 mm, outlet box x 56 to 58 mm, 20 W over x 4 to 54 mm on the bottom face.
+cryo::PlateSimInput boreInput(int depth, double mdot, double power) {
+  VoxelPlate p(60, 8, 8);
+  p.carve(2, 58, 2, 6, 2, 6);
+  cryo::PlateSimInput input = buildSpInput(power, mdot, 300.0);
+  input.mesh = voxelPlateMesh(p);
+  input.voxelSize = p.dx;
+  input.channels->inlet = cryo::PortBox{{0.002, 0.0, 0.0}, {0.002 + 0.001 * depth, 0.008, 0.008}};
+  input.channels->outlet = cryo::PortBox{{0.056, 0.0, 0.0}, {0.058, 0.008, 0.008}};
+  input.load.sources.at(0) = cryo::HeatSourceRect{};
+  input.load.sources.at(0).x = 0.004;
+  input.load.sources.at(0).y = 0.0;
+  input.load.sources.at(0).w = 0.05;
+  input.load.sources.at(0).d = 0.008;
+  input.load.sources.at(0).power = power;
+  input.load.sources.at(0).label = "die";
+  return input;
+}
+
+// Test (ii): through simulatePlate, the peak temperature of the heated bore does not fall as the
+// inlet box deepens (1, 2, 3, 5 layers), asserted per layer added with a tolerance of 1e-3 K.
+// Measured on Linux aarch64 (Tmax 315.66 K at one layer): on e0c9745 it fell by 0.284, 0.268 and
+// 0.250 K per layer; with the amendment's rule it still falls, by 0.0285, 0.0289 and 0.0261 K per
+// layer, so this check FAILS as built. The cause is the entrance origin: test (i) shows h is the
+// same at equal distance from the port edge, so every wall downstream sits one layer closer to
+// the Leveque origin per layer added. Stopped and reported for an [F] decision.
+void testInletPortPeak() {
+  std::vector<double> tmax;
+  std::string line = "[singlephase] bore Tmax by inlet layers:";
+  for (int depth : {1, 2, 3, 5}) {
+    const cryo::PlateSimResult r =
+        cp::simulatePlate(boreInput(depth, 0.002, 20.0), std::nullopt, nullptr, {}, fixtureTable());
+    ct::check(r.channels.has_value() && r.channels->channels.size() == 1, "heated bore: one channel");
+    tmax.push_back(r.Tmax);
+    line += " " + std::to_string(depth) + ": " + num(r.Tmax);
+  }
+  std::printf("%s\n", line.c_str());
+  const int layers[4] = {1, 2, 3, 5};
+  for (std::size_t i = 1; i < tmax.size(); ++i) {
+    const double perLayer = (tmax[i] - tmax[i - 1]) / (layers[i] - layers[i - 1]);
+    ct::check(perLayer >= -1e-3, "heated bore: the peak does not fall as the inlet box deepens",
+              std::to_string(layers[i - 1]) + " -> " + std::to_string(layers[i]) + " layers: " + num(perLayer) +
+                  " K per layer");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1211,5 +1393,7 @@ int main() {
   testLegCount();               // E18 2D.8, tests (c) unit part and (d)
   testCoupleManifold();         // E18 2D.8, test (c) couple part and test (g) Adaptive refusal
   testGeneratedSerpentine();    // E18 2D.8, test (e)
+  testInletPortWalls();         // E18 2D.8 amendment, tests (i) and (iv) unit part
+  testInletPortPeak();          // E18 2D.8 amendment, test (ii)
   return ct::exitCode();
 }

@@ -117,6 +117,8 @@ int32_t findRoot(std::vector<int32_t>& parent, int32_t a) {
 
 }  // namespace
 
+double ductChannelDh(const ChannelBins& bins) { return medianDh(bins); }
+
 DuctShape ductShapeFromBins(const ChannelBins& bins, double extraLength) {
   const double length = bins.L + extraLength;
   const double areaC = length > 0 ? bins.volume / length : 0.0;
@@ -272,10 +274,15 @@ double ductLaminarNu(double Re, double Pr, const DuctShape& shape, double Dh, do
                   1 / kDuctNuBlendN);
 }
 
-double singlePhaseDuctNu(double Re, double Pr, const DuctShape& shape, double Dh, double xA,
-                         double xB) {
-  if (Re <= kDuctReLaminar) return ductLaminarNu(Re, Pr, shape, Dh, xA, xB);
-  const double nL = ductLaminarNu(kDuctReLaminar, Pr, shape, Dh, xA, xB);
+namespace {
+
+/// The Re branches of the single-phase Nu over a laminar term: laminar(Re') is the laminar Nu at
+/// Re'. singlePhaseDuctNu and singlePhaseDuctNuDeveloped both go through it, so the transition
+/// blend and the turbulent maximum cannot drift apart between them.
+template <class Laminar>
+double blendDuctNu(double Re, double Pr, const Laminar& laminar) {
+  if (Re <= kDuctReLaminar) return laminar(Re);
+  const double nL = laminar(kDuctReLaminar);
   // The entrance singularity (x_b <= 0) gives +inf on every Re branch; the rewritten blend below
   // would turn it into inf - inf = NaN, so it returns here.
   if (!std::isfinite(nL)) return nL;
@@ -286,6 +293,17 @@ double singlePhaseDuctNu(double Re, double Pr, const DuctShape& shape, double Dh
     return nL + t * (std::max(nL, gnielinskiNu(kDuctReTurbulent, Pr)) - nL);
   }
   return std::max(gnielinskiNu(Re, Pr), nL);
+}
+
+}  // namespace
+
+double singlePhaseDuctNu(double Re, double Pr, const DuctShape& shape, double Dh, double xA,
+                         double xB) {
+  return blendDuctNu(Re, Pr, [&](double re) { return ductLaminarNu(re, Pr, shape, Dh, xA, xB); });
+}
+
+double singlePhaseDuctNuDeveloped(double Re, double Pr, const DuctShape& shape) {
+  return blendDuctNu(Re, Pr, [&](double) { return shape.nuH1; });
 }
 
 }  // namespace cryo::plate
