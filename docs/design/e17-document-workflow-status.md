@@ -27,7 +27,7 @@ Build machine: Linux aarch64, GCC 13.3, CMake 3.28, Ninja 1.11, Node 22.22, nati
 | 1A.6a | α · The "document state" rule block ([F] ruling 45) | [S] | MERGED (PR #151) | Docs only. One "Document state" list in `CLAUDE.md` and `AGENTS.md` under Architecture; the ruling 26 goldens item fixed in both; `diff <(tail -n +2 CLAUDE.md) <(tail -n +2 AGENTS.md)` prints nothing. Names checked against HEAD by grep. No gate run (docs only). |
 | 1A.6 | α · Docs, ledger and manual pass | [S] | NOT STARTED | — |
 | 1A.7 | α · Window startup decodes its path arguments once ([F] ruling 53) | [S] | MERGED (PR #166) | `openStartupDesign` (window_staging) decodes `--open` and `--plate-demo` with `nativeArgToUtf8`; the audit of every path flag found three more mismatches (STL size and mesh name in `importStlIntoApp`, `--save-plate-project`, `--check-golden`), fixed the same way. Native 275/275 and wincross pass; nothing run on Windows. |
-| 1A.8 | α · Autosave coverage and hardening ([F] ruling 59) | [O] | IN PROGRESS (Linux session, claimed 2026-11-25) | — |
+| 1A.8 | α · Autosave coverage and hardening ([F] ruling 59) | [O] | IN REVIEW | Branch `agent/e17/1a.8-autosave-hardening`, code `fd9c293f`. The shell's tick inputs and Recover moved to `tickWindowAutosave` and `recoverWindowAutosave` and are tested with a real `AppState`; the delete order, `O_CLOEXEC` and the inode check have cases; B1 (starting-name lock), B2 (stale autosave deleted at a clean check), B3 and B4 repaired. 29 mutations each fail a case. Race program `startFailures=0 lostOwnFiles=0` (13 before); 200 of 200 stress runs and 20 of 20 TSan runs clean. Native 275 of 275, wincross passed. `_WIN32` branches compiled only. |
 | 1B.1 | β · History core with graph, ambient and plate slices | [O] | MERGED (PR #104) | New `app::edit_history` passes (tests 3 and 4, test 8 without the demo replace, the Recording rules, restore staleness, plate wrappers); `app::geometry_document`, `app::app_state`, `cryostudio::plate_panel_model` and `cryostudio::plate_import` pass with no test edited (part of 10); native gate 250 of 250; wincross passes. Route check of test 3 deferred to 1B.3. `gates:web` not run (no web file changed). |
 | 1B.2 | β · Document subtree preservation | [O] | MERGED (PR #110) | `app::edit_history` passes tests 1 (delete, save, undo gives S0 byte for byte with `demo1-cond` 2nd and `vendorNote` kept; redo gives S1) and 2 (dirty after the delete, clean after undo with the saved bytes, dirty after redo, through `saveDesignFileAtomic` then `markDocumentSaved`); the 1B.1 cases pass unedited; native gate 255 of 255; wincross passes. The settle before S0 waits for 1B.3's helper. `gates:web` not run (no web file changed). |
 | 1B.3 | β · Workshop slice and settled lines | [S] | MERGED (PR #113) | `app::edit_history` passes test 5 (two drags, undo, every line settled; the unflushed case passes only with the settle), the route part of test 3, test 4's tick through the real debounced writeback, the ruling-35 case and the fixture fixpoint check; `app::interaction` passes test 7 (insert waypoint, move tube route, delete waypoint, part drag, gauge change, connect, delete tube, no-move press); `app::routeSync` has the new flag case; negative controls fail as expected; native gate 255 of 255; wincross passes. Builds [F] ruling 35 (`RouteSyncArgs::regenerateAutoRoutes`). `gates:web` not run (no web file changed). |
@@ -2331,3 +2331,119 @@ Ruling 59, part (j). Code commit `b363fd4e`; a docs-only evidence commit follows
 - Web gate: not run; nothing under `src/`, `validation/`, `scripts/` or the package files changed.
 
 Not verified: all three tests on Windows (the first, the second's GCC 16.1 compile, the third's 60 s and 180 s limits on the i9-10900K); the effect of `make_preferred` on case 3 (a no-op on Linux); the other port assignments listed above under GCC 16.1.
+
+### 1A.8 — Autosave coverage and hardening (2026-11-25, Linux aarch64, branch `agent/e17/1a.8-autosave-hardening`, IN REVIEW)
+
+[F] ruling 59, parts (a), (b), (d) and (k). Built from `agent/e17/p6-windows-test-repairs`. Code commit `fd9c293f`; the commit after it changes only docs. Files changed: `native/apps/cryostudio/document_session.hpp` and `.cpp`, `window_app.cpp` (only `autosaveTick` and `recoverAutosave`), `win32_dialog.cpp` (one line), `tests/document_session_test.cpp`, and the records. No `CMakeLists.txt` change, no new file, no contract header (no E17-F1 row), and no change to the autosave files' names or format: a session written before this step is still offered.
+
+**What moved (A1).** Two functions without ImGui, declared at the end of `document_session.hpp` and defined at the end of `document_session.cpp`:
+
+- `AutosaveTickResult tickWindowAutosave(AutosaveSession&, const AppState&, const WindowDocumentSession&, const std::optional<std::string>& recoveredFrom, double now, bool itemActive, bool documentEditOpen)`. It builds the tick's inputs as `autosaveTick` did (`itemActive || documentEditOpen`, `documentDirty`, `documentKey`, `serializeDesignCopy`, the active path or else the recovered-from path), calls `tick` and returns its result. The `AppState` is const, and no `DocumentSession` is passed in.
+- `bool recoverWindowAutosave(AutosaveSession&, AppState&, WindowDocumentSession&, std::optional<std::string>& recoveredFrom, const std::string& sessionId, std::string& error, std::string& adoptError)`. It is the body of `recoverAutosave` with the same three error texts. A failed adopt still returns true and puts its reason in `adoptError`.
+- `window_app.cpp` keeps what reads ImGui or prints. `autosaveTick` prints the reports, then passes `ImGui::GetTime()`, `ImGui::IsAnyItemActive()` and `st.documentEditOpen` to the first function, and does nothing after the call. `recoverAutosave` calls the second function and prints the two log lines with the same text (`recovery: <adopt error>` on stderr, `recovery: recovered session <id>` on stdout).
+- Why `document_session.cpp` and not `window_startup.cpp`: `window_startup.cpp` is also compiled into `cryostudio_window_startup_test` and `cryostudio_window_staging_test`, and they do not compile `document_session.cpp`. A call from `window_startup.cpp` into `AutosaveSession` would not link there without a `CMakeLists.txt` change that this step does not own. Every target that compiles `document_session.cpp` already links `cryo_app`. The header's banner now says that these two bindings are the one part of the file that takes an `AppState`.
+
+**New cases in `cryostudio::document_session`.**
+
+- `autosaveTickBinding` (A2) runs `tickWindowAutosave` with a real `AppState`. The design has an unknown key, `vendorNote`, inside `plate.transient` (the probe of 1B.7's K1 cases), and the edit removes that block. The case holds:
+  - each hold-back boolean alone gives `Busy` and writes no file, and with both false the autosave fires;
+  - after the autosave, the recording hooks on a `DocumentSession` logged nothing, `documentDirty()` and `documentKey()` are what they were, and no `.cryoruns` file exists under the test folder;
+  - the meta's original path is the active path;
+  - putting the block back by value reads clean, so the saved state is still the opened one;
+  - after that edit back, `serializeDesignCopy()` equals the opened bytes with `vendorNote`. Had the autosave called `serializeDesign`, the backing document would have been patched with the block removed and the key lost. This is observable through the public `AppState` API, so nothing in `native/libs/app` changed;
+  - B2 on the real path: the next due tick gives `Clean`, deletes the autosave and the meta, and keeps the lock;
+  - the meta holds the active path when there is an active path and a recovered one, the recovered path when there is no active path, and null when there is neither.
+- `autosaveRecoverBinding` (A2): four crashed sessions: a good one with a non-ASCII original path, another good one, one whose autosave is removed after the scan, and one whose autosave is not a design. A live session R holds an autosave of its own.
+  - Three failures: an unknown id gives `Recover: the autosave is no longer available`, the unreadable one gives text that starts `Recover: cannot read the autosave `, and the one that does not load gives text that starts `Recover: the autosave cannot be opened: `. After each, the design bytes, the dirty bit, the active path, the recovered-from path, R's own autosave, the four held candidates and the candidate's meta and lock are unchanged.
+  - Recover: `documentDirty()` is true, the candidate's design was loaded, the active path is empty, the recovered-from path is the meta's `originalPath`, R's autosave file holds the candidate's bytes (R's previous autosave is gone), R's meta holds the original path, and no file of the candidate remains.
+  - The other candidates are released and still on disk: a new session's scan is offered them and does not offer R, whose files stay.
+  - A due tick on the recovered design gives `Unchanged` and leaves the adopted autosave in place (B2 does not delete it).
+  - After R is destroyed (a second crash), a new session is offered R with the original path and the recovered bytes.
+- `autosaveDeleteOrder` (A3). The new test-only hook is `AutosaveSession::setDeleteHookForTest(std::function<void(int step)>)`, with steps `kDeletedAutosave`, `kDeletedMeta` and `kDeletedLock`. It runs on the calling thread after each delete of this session's own files and is empty in the app, as the writer hook is. From inside the hook the case checks:
+  - after the autosave is deleted, the meta and the lock exist;
+  - after the meta is deleted, the lock exists, and a second `AutosaveSession` on the same folder scans 0 candidates and the lock is still there afterwards;
+  - at step 3, nothing of the session is left.
+  - `discardOwnAutosave` gives steps `{1, 2}` and `finish` gives `{1, 2, 3}`.
+- `autosaveStaleAfterUndo` (B2):
+  - a due check with the design back at its saved state deletes the autosave and the meta, and keeps the lock;
+  - a redo to exactly the deleted state is written again, because the last key was forgotten;
+  - with a write held in flight by the writer hook, which waits on a flag the test sets, a due clean check returns `Busy`, and `writeInFlight()` is still true when it returns, so it did not wait;
+  - the held write then lands, and the next due check deletes it.
+- `posixLockDetails` (A4 and B1; `#ifndef _WIN32`, the O_CLOEXEC part also `#ifdef __linux__`). The new test-only hook is `AutosaveSession::setLockHookForTest(std::function<void(const path&)>)`. It runs in every POSIX lock acquire of the session, between the open and the flock, and is never called on Windows.
+  - O_CLOEXEC: `/proc/self/fd` gives exactly one descriptor that links to this session's lock, and its `fcntl(F_GETFD)` has `FD_CLOEXEC`. The same holds for a held candidate's lock.
+  - The inode check on the start path: the hook unlinks the starting lock file and creates a new file at that name. `start()` fails with "held by another process" and the session is not enabled; a later start works.
+  - The inode check on the scan path: the hook unlinks the lock of a dead paired session and of a dead unpaired one, creates a new file at each name and holds its `flock` from another descriptor (another instance). The scan takes 0 sessions, and every file of both sessions is still there. Once that holder is closed, the next scan is offered the paired session.
+  - B1, the start race: the hook of a starting session runs a full scan from a second session between the create and the flock. That scan is offered 0 sessions, the start succeeds, and only `session-<id>.lock` is left in the folder.
+  - B1, leftovers: four `starting-*.lock` files are planted: an old free one, a young free one, an old one whose flock is held, and an old free one with the id of a real crashed session. The scan is offered exactly the real session, deletes the two old free files, and leaves the young one and the held one. After the holder lets go, the next scan deletes the held one.
+
+**Repairs.**
+
+- B1 (safety-1). On POSIX, `start()` calls `SessionLock::acquireNew`: `open("starting-<id>.lock", O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NONBLOCK)`, then `flock` and the inode check (shared with `acquire` in `lockOpened`), then `rename` to `session-<id>.lock`. A failed rename removes the starting file it holds. The Windows branch still takes the session name in one `CreateFileW` call.
+  - The scan never reads `starting-*` as a session file. Before this step, `parseSessionFileName` already returned nothing for such a name, so a 1A.4 build leaves it alone.
+  - What happens to a leftover after a crash between the create and the rename: the scan deletes a `starting-<id>.lock` only when its modification time is at least `kStartingLeftoverSeconds` (60 s) old and its flock can be taken. Without the age condition, a scan in the window between another instance's create and its flock would remove its fresh starting file, and that start would fail. The mutation below shows it.
+- B2 (safety-3). In `tick`, a due check that finds the design not modified, while this session's files may exist (`ownFilesMayExist`, set when a write is queued or a candidate adopted), calls `removeOwnFiles`: the autosave, then the meta, then `lastKey.reset()`. `discardOwnAutosave` is the drain followed by the same function. The check sits after the `Busy` return, and only the UI thread queues, so nothing is queued or in flight when it runs, and it never waits.
+- B3 (safety-4). `scan()` and the listing in `discardCandidate` convert each entry's name through `entryName`, which has its own `try`. An entry whose name throws is skipped alone. On POSIX the conversion never throws, so the behaviour here is the same; the scan cases pass unchanged. Compiled, not executed, on Windows.
+- B4 (spec-3). `saveFileDialog` in `win32_dialog.cpp` uses `toWide(defaultName)`, and the comment says the name is UTF-8. Compiled by the cross build, not executed.
+
+**B5, a correction to the 1A.4 record.** The 1A.4 entry says `serializeDesignCopy` was timed 11 times. The test times it 5 times: a loop `for (int i = 0; i < 5; ++i)` in `autosaveRecovery`, which prints the median `ms[2]`. The 1A.4 entry is not edited.
+
+**Mutation log.** Each mutation is a one-line change, or a minimal change where one line cannot express it. Each is applied by `/home/jiachengliu/cryo-baseline/w29/scratch/mut/run.py` on top of `fd9c293f`. The script rebuilds `cryostudio_document_session_test`, runs it, and restores the file with `git checkout --`. The script's last `git status --porcelain` printed nothing. The logs are `run1.log` and `run2.log` beside it. Every mutation in the table exits 1. One more mutation from the first round is not in the table: changing the starting prefix to `session-x` still gave a name that `parseSessionFileName` rejects, so the behaviour stayed and the test passed (exit 0). It was replaced by the "blocks the session of its id" row. Three rows in `run1.log` did not build, because `-Werror` rejected the parameter the mutation left unused. `run2.log` reruns them with a `(void)` cast.
+
+| Mutation | Case that fails | FAIL line (one of them) |
+|---|---|---|
+| m2, autosave and meta deletes swapped | delete order | `FAIL: delete order: after the autosave is deleted, the meta and the lock still exist` |
+| m2, lock deleted before the files in `finish` | delete order | `FAIL: delete order: the lock goes last` |
+| m4, `serializeDesign` in `tickWindowAutosave` | tick binding | `FAIL: binding: the autosave serialized with serializeDesignCopy, not serializeDesign (the backing document still holds the unknown key)` |
+| m5, `markDocumentSaved` after a queued autosave (through `const_cast`) | tick binding | `FAIL: binding: an autosave leaves documentDirty() and the document key as they were` |
+| m8, `inputs.itemActive = false` | tick binding | `FAIL: binding: an active ImGui item alone holds a due autosave back` |
+| `documentEditOpen` dropped from the hold-back | tick binding | `FAIL: binding: an open document edit alone holds a due autosave back` |
+| `itemActive` dropped from the hold-back | tick binding | `FAIL: binding: an active ImGui item alone holds a due autosave back` |
+| meta path: always the active path | tick binding | `FAIL: binding: with no active path, the meta holds the recovered-from path` |
+| meta path: the recovered path first | tick binding | `FAIL: binding: with an active path and a recovered one, the meta holds the active path` |
+| the tick binding writes `<path>.cryoruns` | tick binding | `FAIL: binding: an autosave writes no .cryoruns file` |
+| m9, Recover without `markDocumentUnsaved` | recover binding | `FAIL: recover binding: the recovered design reads modified` |
+| Recover keeps the active path | recover binding | `FAIL: recover binding: the active path is empty` |
+| Recover does not set the recovered-from path | recover binding | `FAIL: recover binding: the recovered-from path is the meta's originalPath (Save As default)` |
+| Recover without `adoptCandidate` | recover binding | `FAIL: recover binding: R's autosave is now the candidate's, and R's previous autosave is gone` |
+| Recover without `releaseAllCandidates` | recover binding | `FAIL: recover binding: the other candidates were released (another session is offered them)` |
+| a failed load marks the design and clears the path first | recover binding | `FAIL: recover binding: an autosave that does not load fails with today's text and changes nothing: ...` |
+| another error text for an unreadable autosave | recover binding | `FAIL: recover binding: an unreadable autosave fails with today's text and changes nothing: Recover failed: ...` |
+| the delete hook not called after the meta | delete order | `FAIL: delete order: discardOwnAutosave deletes the autosave, then the meta, and keeps the lock` |
+| `O_CLOEXEC` removed from the starting open (own lock) | POSIX lock | `FAIL: cloexec: the descriptor holding this session's lock has FD_CLOEXEC` |
+| `O_CLOEXEC` removed from `acquire` (a candidate's lock) | POSIX lock | `FAIL: cloexec: the descriptor holding a candidate's lock has FD_CLOEXEC` |
+| inode check replaced by "the name is a regular file" (the reviewer's M2) | POSIX lock | `FAIL: inode, start: a lock file replaced before the flock is not reported as taken; the session does not run on the unlinked file`, `FAIL: inode, scan: a lock replaced before the flock and held elsewhere is not taken`, `FAIL: inode, scan: nothing of another session is deleted` |
+| B1 removed: `start()` locks `session-<id>.lock` directly | start race | `FAIL: start race: a scan between a session's create and its flock leaves the fresh lock alone and the start succeeds: the session lock .../session-<id>.lock is held by another process` |
+| B1 age condition removed | start race, leftovers | `FAIL: leftovers: a young starting-* file is left alone (a start in progress)` |
+| B1 leftovers never deleted | leftovers | `FAIL: leftovers: an old starting-* file whose flock is free is deleted` |
+| B1 a starting leftover blocks the session of its id | leftovers | `FAIL: leftovers: a starting-* file is never offered and does not hide the real session of the same id` |
+| B2 removed: no delete at a clean due check | stale, tick binding | `FAIL: stale: a due check back at the saved state deletes the autosave and its meta; the lock stays` |
+| B2 (a): the last key kept after that delete | stale | `FAIL: stale: the same state as the deleted autosave is written again (the last key is forgotten)` |
+| B2 (b): the delete runs before the `Busy` check | stale | `FAIL: stale: the next due check after the write deletes it` |
+| B2 (b): the delete drains (waits) before the `Busy` check | stale | `FAIL: stale: a due check during a write in flight neither deletes nor waits for the write` |
+
+m5 had two halves in the reviewer's script: a lifecycle hook fired, and `markDocumentSaved`. In the moved function only the second can be written. `tickWindowAutosave` receives no `DocumentSession` and so has no hook list to fire, and the shell's `autosaveTick` does nothing after the call. The tick binding still registers recording hooks on a `DocumentSession` and checks the log, as the task asks.
+
+**The race program (B1).** The reviewer's `demo/race_start_scan.cpp` was copied to `/home/jiachengliu/cryo-baseline/w29/scratch/race/` and built against this branch's objects (`document_session.cpp.o`, `window_startup.cpp.o`, `plate_import.cpp.o` and `export_write.cpp.o` of the test target, and the build's libraries). It was run for 30 s:
+
+- after: `B: scans=394460 candidates=0` and `A: starts=3034 startFailures=0 lostOwnFiles=0 lastError=`
+- before, the reviewer's 1A.4 binary on this machine the same afternoon: `B: scans=449511 candidates=0` and `A: starts=3112 startFailures=13 lostOwnFiles=0 lastError=the session lock .../session-3022184-1795640724117.lock is held by another process`
+
+**Stability.**
+
+- `cryostudio_document_session_test`, 200 runs at 16 in parallel (`stress.sh`, with the validation folder of this worktree): `200 0`, so 200 of 200 exit 0, in 52 s.
+- ThreadSanitizer: the reviewer's recipe. `document_session.cpp`, the test, `window_startup.cpp`, `plate_import.cpp`, `export_write.cpp` and `libs/app/src/project_file_io.cpp` were compiled with `-fsanitize=thread -O1 -g` and linked with the build's libraries, which are not instrumented. On this kernel the binary stops with `FATAL: ThreadSanitizer: unexpected memory mapping` unless it runs under `setarch $(uname -m) -R`. With that: 20 runs at 10 in parallel, `20 0`, and no `WARNING: ThreadSanitizer` in any log.
+
+**Gates on `fd9c293f`.**
+
+- `gates.sh <worktree> native`: `native build OK`, `100% tests passed, 0 tests failed out of 275`, `native ctest gate PASSED`. The build log has no warning. `cryostudio::document_session` passed in 3.84 s.
+- `wincross.sh <worktree>`: `wincross compile check PASSED`.
+- Web gate: not run. Nothing under `src/`, `validation/`, `scripts/` or the package files changed (ruling 47).
+
+**Not verified.**
+
+- Every `_WIN32` branch, which is only compiled here: the lock by `CreateFileW` (unchanged), B3's skipped entry, and B4's dialog default.
+- B3 on POSIX cannot throw, so the per-entry `try` is not executed by any case.
+- The recovery prompt, the recovered title and the Save As default in a real window, on either platform.
+- The start race on Windows, which by reading cannot happen there (one `CreateFileW` creates and locks).
+- The 60 s age of a starting leftover against a clock that steps. A file time in the future reads as young and is kept until it is 60 s old.
+- The test cases of `posixLockDetails` on a POSIX system other than Linux. The O_CLOEXEC case reads `/proc` and is Linux only.

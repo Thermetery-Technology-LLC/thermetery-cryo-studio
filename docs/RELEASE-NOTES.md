@@ -9,6 +9,15 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **Autosave hardening (E17 1A.8, native app only).** If an undo takes a design back to its saved
+  state, its autosave is deleted at the next autosave check, within a minute, so a crash after that
+  no longer offers the undone edits. The next edit is autosaved again. On Windows, the Save As
+  dialog of a recovered design now shows the original file name correctly when it has non-ASCII
+  characters; before, those characters were garbled. Two instances started at the same moment on
+  Linux no longer make one of them turn autosave off, and on Windows an oddly named file in the
+  autosave folder no longer hides the sessions offered for recovery. The two Windows changes are
+  compiled but not yet run on Windows.
+
 - **A Help menu, two user guides, a Release line in About and two issue forms; the release package
   carries the guides (E17 1D.2, 1D.3, 1D.1 and 1D.5, native app only).** The window has a **Help**
   menu with **Getting started guide**, **Exporting from SolidWorks** and two feedback forms,
