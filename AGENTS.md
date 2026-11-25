@@ -105,7 +105,10 @@ deleted; `src/`, its tests, its goldens and `npm run gates:web` stay. Do not add
 web/native parity work, or new tests of native behaviour or of repository documents under `src/`;
 new checks go into the native ctest battery. A change under `src/` is limited to the web freeze
 track of `docs/PLAN-E17-kickoff.md` and to repairs the owner asks for, and it still runs
-`gates:web`. The 48 web expected files were last minted on linux/node22 (E18 2B.1);
+`gates:web`. Since E17 W2 no test under `src/` reads a file under `native/` and no native test
+reads a file under `src/`: a change confined to `native/` does not run `gates:web`, and a change
+under `validation/`, which both trees read, runs both batteries.
+The 48 web expected files were last minted on linux/node22 (E18 2B.1);
 `goldens:check` byte-gates a file in the environment that minted it and tolerance-gates it
 elsewhere. See the 2026-11-24 amendment in `docs/PLAN-v2.md`.
 
