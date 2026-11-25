@@ -2053,3 +2053,69 @@ A verification run under `docs/design/e17-e18-windows-handoff.md`; no code, test
 - Not executed (by instruction, or waits for a person or the owner): P3 20-run procedure, P4, P6, P22 to P24, release.ps1, S8, S11, H1 to H8, M ids, C8 to C10 and C14 by hand.
 
 Not verified: the failure of `gpu::window_lifecycle` and `gpu::plate_couple_parity` on an idle machine; anything at a window.
+
+### Windows P3, P22 and P24 runs (2026-11-25, i9-10900K / TITAN RTX)
+
+A verification run under `docs/design/e17-e18-windows-handoff.md` (P3, P22, P24); no code, test, pin or golden changed. Debug prints used for P3 step 2 existed only in scratch worktrees and were discarded with `git checkout -- .`; nothing of them was committed or pushed. Machine: Intel Core i9-10900K (20 logical processors), 32 GB, Windows 10 Enterprise 10.0.19044, NVIDIA TITAN RTX driver 621.24; w64devkit GCC 16.1.0. This CPU is not the i9-13900K of the Linux and E16 records, so the times are not comparable with them. Every timed or GPU run started with no `ninja`, `cc1plus`, `ctest` or `cryostudio*` process running, and the runs went one at a time.
+
+Commits and builds:
+
+- Integration tip `9a7aaa21051aa011e5ead49f39e8d33575467121`, preset `dev-w64devkit-full`, the build of the earlier battery entry (`native\build\dev-w64devkit-full`, reused read-only) for the P3 and P22 runs; a second scratch checkout of the same commit, preset `dev-w64devkit`, only for the P3 prints.
+- Main `195252ed0112a1ef16621591ae51c4fb975f2342`, preset `dev-w64devkit` (GPU on, CoolProp off); `ctest -N -R couple_parity` lists `gpu::plate_couple_parity` there (Test #109), so the lighter preset registers it.
+- `f8a3f010ca96c9280c1c803f24635d6f6c7c2240` (platform step P5) and its parent `750efbb8acea8bcff0ca858aead33dc76f3e78a5`, each in its own detached worktree, preset `dev-w64devkit`, `ninja -k 0 cryostudio_e16_benchmark` (143 of 143 steps, no failures).
+
+**P3 - `gpu::plate_couple_parity`**
+
+- Commands: 20 times `ctest --test-dir <build> -R "gpu::plate_couple_parity" --output-on-failure` per commit, exit code counted. Tip: `pass=0 fail=20`. Main `195252e`: `pass=0 fail=20`. All 40 runs print the same line: `FAIL: 0.5mm: GPU self-rerun byte-identical`. The three parity cases pass with the same numbers on both commits: `|dT|inf` 2.185e-04, 2.540e-04 and 7.225e-04 K against 1e-3 (headroom 4.576x, 3.937x, 1.384x), outer iterations gpu = cpu (12, 11, 12), `perf 0.5mm (230k cells): GPU 3.90 s, CPU 4.0 s`. Device line: `gpu - NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]`. So the failure predates E17 on this machine: main fails 20 of 20 too.
+- Prints (scratch only, in `GpuBackend::solve`, `native/libs/conduction/src/vk/cg_gpu.cpp`): one stderr line per solve with `fallbackReason()`, `ConductionSolution::iterations` and an FNV-1a 64 hash of the final temperature vector `T`. Three `ctest -V` runs on the tip commit and three on main, same prints. Results, identical on both commits and in all six runs:
+  - `fallback=''` on every one of the 76 logged solves per run: no silent per-solve CPU fallback happened.
+  - 50 solves of the 28,800-cell cases: each GPU solve and its self-rerun give equal hashes and equal iteration counts (deterministic).
+  - 26 solves of the 230,400-cell 0.5 mm case, two coupled runs of 13 outer solves each: the iteration counts are equal pairwise (`30/30/20/20/20/20/20/20/20/20/20/20/10` in both runs) but all 13 hash pairs differ, starting from the first solve (`3eb3473163d496fa` against `8696670374e06361`). Both sequences are themselves identical across all six runs and both commits. The self-rerun therefore differs deterministically, not randomly: the second `runCoupledChannels` on the same arguments starts the first solve from different state (a reused device arena or warm start; inference), and it does so from the first CG solve, before any outer-loop feedback.
+  - This does not support the missing-transfer-barrier candidate as a race (a race would vary between runs); it also rules out the silent CPU fallback candidate. Left to the owner; the gate and its tolerance were not touched.
+- Environment variables, one run each, tip build and main build, all four `exit=8`:
+  - `CRYO_GPU_PRECOND=cheb` (device line `[precond=cheb k=3 a=30]`): `0.5mm |dT|inf=5.514e-04 K headroom=1.814x`, still `FAIL: 0.5mm: GPU self-rerun byte-identical`, same on tip and main.
+  - `CRYO_GPU_CHUNK=uniform` (`[chunk=uniform]`): `0.5mm |dT|inf=7.840e-04 K headroom=1.276x`, still the same FAIL, same on tip and main.
+
+**P22 - E16 Waterblock qualification, explicit Adaptive case**
+
+Commit `9a7aaa21051aa011e5ead49f39e8d33575467121`, build `native\build\dev-w64devkit-full\apps\cryostudio`. Command: three fresh processes of `cryostudio_e16_defaults_test.exe waterblock-explicit-adaptive`, nothing else running.
+
+| Run | seconds | peakWorkingSetBytes | qualified | channelConverged | outerIterations |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 42.6066 | 186,318,848 | 1 | 1 | 24 |
+| 2 | 42.7989 | 186,089,472 | 1 | 1 | 24 |
+| 3 | 42.6016 | 186,134,528 | 1 | 1 | 24 |
+
+Each run printed `ok=1 ... cells=23670 levels=3 resolution=2 ... warning=E16_RESOLUTION_UNMET`, `Tmax=364.12404819088715 TbaseAvg=358.36436190927083`, identical in all three. Envelope (at most 45 s and 512 MiB): met, with 2.2 s of margin on time.
+
+**P24 - Adaptive geometry preparation before and after platform step P5**
+
+Command, per commit: `powershell -File scripts\native\qualify-e16.ps1 -BuildDir <worktree>\native\build\dev-w64devkit -OutDir <scratch folder outside the repository>`, default 3 repeats, run from each commit's own checkout (`sourceCommit` in `summary.json` matched `750efbb8...` and `f8a3f010...`). Both runs ended with `E16 named workload budget failed; inspect summary.json` and exit 1 because of `sample-e0` alone (below); `summary.json` was written for both and its `pass` is false for both. Replay identity (input, result, binary hashes) held across repeats for every case and method on both.
+
+`milliseconds.prepareGeometryAndAssignments` for method `adaptive` (the three repeats differ by less than 1 ms; value shown is repeat 1):
+
+| Workload | Before `750efbb8` | After `f8a3f010` | Ratio | Linux before to after (handoff P24 row) |
+| --- | --- | --- | --- | --- |
+| `sample-e0` | 360.4 ms | 95.4 ms | 3.8x | 191.3 to 52.8 ms |
+| `contact-assembly` | 18.6 ms | 9.4 ms | 2.0x | 9.3 to 4.8 ms |
+| `curved-cavity` | 46.5 ms | 20.2 ms | 2.3x | 24.3 to 10.8 ms |
+
+The speedup ratios match Linux (3.6x, 1.9x, 2.25x); the absolute times are about 1.8x higher on this CPU and compiler. The handoff table's plain-`double` figures were not measured here.
+
+Script budget verdicts (`workloadBudgets`, method `auto-default`, median `totalSolvePath` against 5000 ms, peak against 536,870,912 bytes):
+
+| Workload | Before median ms / peak bytes / pass | After median ms / peak bytes / pass |
+| --- | --- | --- |
+| `sample-e0` | 7568.689 / 389,107,712 / false | 5233.259 / 388,964,352 / false |
+| `contact-assembly` | 178.01 / 52,203,520 / true | 118.51 / 52,125,696 / true |
+| `curved-cavity` | 523.546 / 57,720,832 / true | 276.281 / 57,843,712 / true |
+
+`resolutionTargetMet` was true for all six rows. `sample-e0` fails the 5000 ms budget on this machine at both commits (5233 ms after P5, 233 ms over); memory is within budget everywhere. The budgets are recorded on the other host; whether a 10900K should be held to them is the owner's call.
+
+**Result by id**
+
+- P3: failed, as on main - `gpu::plate_couple_parity` 0 of 20 on the tip and 0 of 20 on main `195252e`; no fallback in any solve; the 0.5 mm self-rerun hashes differ deterministically from the first solve while iteration counts match; `CRYO_GPU_PRECOND=cheb` and `CRYO_GPU_CHUNK=uniform` both still fail the same check on both commits.
+- P22: passed - 42.6066, 42.7989 and 42.6016 s, peak at most 186,318,848 bytes, `qualified=1`, `channelConverged=1`, 24 outer iterations in all three runs (envelope 45 s and 512 MiB; i9-10900K, not the i9-13900K of the records).
+- P24: measured - preparation 360.4 to 95.4 ms (`sample-e0`), 18.6 to 9.4 ms (`contact-assembly`), 46.5 to 20.2 ms (`curved-cavity`); the script's budget verdict is failed on `sample-e0` at both commits (7568.7 ms before, 5233.3 ms after, against 5000 ms).
+
+Not executed here: P23, P26 and P27 (no repository command, or a GUI is needed).
