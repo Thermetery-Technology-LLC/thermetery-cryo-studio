@@ -1243,6 +1243,20 @@ void testInletPortWalls() {
   };
   std::vector<std::map<Key, double>> outside;
   std::vector<std::size_t> portFaces;
+  // The mechanism of test (ii)'s residual ([F] amendment 2): per added inlet layer the channel's
+  // wall conductance changes by about (h_dev - h(L)) P dx, the last interior slice (x = 55 mm,
+  // next to the outlet box) leaving the entrance profile and one slice joining the port region.
+  // Measured (Linux aarch64; h depends on geometry only, the fixture's properties are constant):
+  // the sum of face h falls by 13684, 12536 and 11827 W/m2K per layer against 12168, 12295 and
+  // 11695 predicted (12 %, 2 % and 1 %; the first step also moves the end-cap bins 0, 1 and their
+  // smoothing, which test (a) excludes), about 0.8 % of the sum (1.624e6 at one layer), with
+  // h_dev = 541.5 against about 1300 at x = 55 mm. The total conductance falls, but the peak of
+  // test (ii) falls too: it sits at x = 43.5 to 44.5 mm, and there the side-wall h rises by about
+  // 0.8 % per layer (1298.3, 1308.6, 1319.1, 1341.3 at 1, 2, 3, 5 layers), because the entrance
+  // profile starts one layer further downstream. The shift of the profile toward the hot spot
+  // outweighs the small loss of total conductance.
+  std::vector<double> sumH, hDevs;
+  std::vector<std::map<int, double>> sliceH;  // side-wall h summed per interior x slice
   for (int depth : {1, 2, 3, 5}) {
     const std::string tag = "inlet box " + std::to_string(depth) + " layers: ";
     const cp::ChannelGeodesicInput gi = voxelChannel(p, 0, p.ny, 2, 58, depth, 2);
@@ -1262,6 +1276,7 @@ void testInletPortWalls() {
     std::size_t nPort = 0;
     bool devOk = true, tfOk = true, bin0 = true;
     std::map<Key, double> out;
+    std::map<int, double> slices;
     const int nb = static_cast<int>(v.bins.nBins);
     for (std::size_t q = 0; q < flag.size(); ++q) {
       const int bin = v.bins.binOfFace[q];
@@ -1275,6 +1290,7 @@ void testInletPortWalls() {
       const int c = gi.faceVoidCell[q];
       const int ci = c % p.nx, cj = (c / p.nx) % p.ny, ck = c / (p.nx * p.ny);
       if (bin >= 2 && bin <= nb - 3) out[Key{ci - (2 + depth), cj, ck, gi.faceSolidCell[q] - c}] = f.h[q];
+      if (ci <= 55 && std::abs(gi.faceSolidCell[q] - c) != 1) slices[ci] += f.h[q];
     }
     // The inlet box holds depth layers of 16 cells: 4 x 4 per layer side walls ... count them.
     const std::size_t want = static_cast<std::size_t>(16 * depth + 16);  // 16 side faces per layer + the end cap
@@ -1285,6 +1301,11 @@ void testInletPortWalls() {
     ct::check(hDev < f.hBinMean[2], tag + "the developed h lies below the entrance bins'",
               num(hDev) + " vs " + num(f.hBinMean[2]));
     outside.push_back(std::move(out));
+    double sh = 0.0;
+    for (const double hq : f.h) sh += hq;
+    sumH.push_back(sh);
+    hDevs.push_back(hDev);
+    sliceH.push_back(std::move(slices));
     portFaces.push_back(nPort);
 
     // Test (iv): no flag, and an all-zero flag, give the field of before, bit for bit.
@@ -1308,6 +1329,32 @@ void testInletPortWalls() {
     for (std::size_t q = 0; q < flag.size(); ++q)
       sameOutside = sameOutside && (flag[q] || f.h[q] == f0.h[q]);
     ct::check(sameOutside, tag + "the flag moves only the inlet-port faces");
+  }
+  {
+    const int depths[4] = {1, 2, 3, 5};
+    std::string line = "[singlephase] bore sum of face h per added inlet layer (measured / predicted):";
+    for (std::size_t r = 1; r < sumH.size(); ++r) {
+      const int added = depths[r] - depths[r - 1];
+      double predicted = 0.0;  // the removed slices x = 55, 54, ... at the shallower depth
+      for (int x = 55; x > 55 - added; --x) predicted += 16.0 * hDevs[r - 1] - sliceH[r - 1].at(x);
+      line += " " + std::to_string(depths[r - 1]) + "->" + std::to_string(depths[r]) + ": " +
+              num((sumH[r] - sumH[r - 1]) / added) + " / " + num(predicted / added);
+    }
+    for (std::size_t r = 1; r < sumH.size(); ++r) {
+      const int added = depths[r] - depths[r - 1];
+      double predicted = 0.0;
+      for (int x = 55; x > 55 - added; --x) predicted += 16.0 * hDevs[r - 1] - sliceH[r - 1].at(x);
+      ct::check(predicted < 0.0 && relNear(sumH[r] - sumH[r - 1], predicted, 0.15),
+                "the sum of face h changes by (h_dev - h(L)) P dx per added inlet layer, to 15 %",
+                num(sumH[r] - sumH[r - 1]) + " vs " + num(predicted));
+      ct::check(sliceH[r].at(44) > sliceH[r - 1].at(44),
+                "the side-wall h at x = 44 mm (the heated bore's peak) rises as the port edge moves downstream");
+    }
+    line += "; sum of face h";
+    for (std::size_t r = 0; r < sumH.size(); ++r) line += " " + num(sumH[r]);
+    line += "; h_dev " + num(hDevs[0]) + "; side-wall h at x = 44 mm";
+    for (std::size_t r = 0; r < sliceH.size(); ++r) line += " " + num(sliceH[r].at(44) / 16.0);
+    std::printf("%s\n", line.c_str());
   }
   for (std::size_t r = 1; r < outside.size(); ++r) {
     std::size_t compared = 0;
@@ -1344,30 +1391,34 @@ cryo::PlateSimInput boreInput(int depth, double mdot, double power) {
   return input;
 }
 
-// Test (ii): through simulatePlate, the peak temperature of the heated bore does not fall as the
-// inlet box deepens (1, 2, 3, 5 layers), asserted per layer added with a tolerance of 1e-3 K.
-// Measured on Linux aarch64 (Tmax 315.66 K at one layer): on e0c9745 it fell by 0.284, 0.268 and
-// 0.250 K per layer; with the amendment's rule it still falls, by 0.0285, 0.0289 and 0.0261 K per
-// layer, so this check FAILS as built. The cause is the entrance origin: test (i) shows h is the
-// same at equal distance from the port edge, so every wall downstream sits one layer closer to
-// the Leveque origin per layer added. Stopped and reported for an [F] decision.
+// Test (ii), restated by [F] amendment 2 as a bound: through simulatePlate, the peak temperature of
+// the heated bore moves by less than 0.004 of its rise above the inlet per inlet layer added (1, 2,
+// 3, 5 layers). Measured on Linux aarch64 (Tmax 315.663 K at one layer, a rise of 15.66 K, bound
+// about 0.063 K per layer): with the developed h on the port-region walls the peak still FALLS, by
+// 0.0285, 0.0289 and 0.0261 K per layer (at most 0.0018 of the rise; the bound is about twice
+// that). On e0c9745 (bin 0's entrance h on those walls) it fell by 0.284, 0.268 and 0.250 K per
+// layer, four times the bound, so this check fails there. The residual's mechanism is measured in
+// testInletPortWalls: the entrance origin stays at the port edge, so the profile moves one layer
+// toward the peak per layer added and the h under the peak rises about 0.8 % per layer.
 void testInletPortPeak() {
+  const double Tin = boreInput(1, 0.002, 20.0).Tcoolant;
   std::vector<double> tmax;
-  std::string line = "[singlephase] bore Tmax by inlet layers:";
+  std::string line = "[singlephase] bore Tmax by inlet layers (at x):";
   for (int depth : {1, 2, 3, 5}) {
     const cryo::PlateSimResult r =
         cp::simulatePlate(boreInput(depth, 0.002, 20.0), std::nullopt, nullptr, {}, fixtureTable());
     ct::check(r.channels.has_value() && r.channels->channels.size() == 1, "heated bore: one channel");
     tmax.push_back(r.Tmax);
-    line += " " + std::to_string(depth) + ": " + num(r.Tmax);
+    line += " " + std::to_string(depth) + ": " + num(r.Tmax) + " (" + num(r.TmaxLocation[0]) + ")";
   }
   std::printf("%s\n", line.c_str());
   const int layers[4] = {1, 2, 3, 5};
   for (std::size_t i = 1; i < tmax.size(); ++i) {
     const double perLayer = (tmax[i] - tmax[i - 1]) / (layers[i] - layers[i - 1]);
-    ct::check(perLayer >= -1e-3, "heated bore: the peak does not fall as the inlet box deepens",
+    const double bound = 4e-3 * (tmax[i - 1] - Tin);
+    ct::check(std::abs(perLayer) < bound, "heated bore: the peak moves by less than 0.004 of its rise per inlet layer",
               std::to_string(layers[i - 1]) + " -> " + std::to_string(layers[i]) + " layers: " + num(perLayer) +
-                  " K per layer");
+                  " K per layer, bound " + num(bound) + " K");
   }
 }
 

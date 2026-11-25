@@ -500,7 +500,10 @@ void checkSinglePhaseAppPath() {
   // native self-golden validation/golden/expected/native-sp/plate-sp-waterblock.json (E18 2D.5,
   // re-minted by E18 2D.8 at engine e7-sp-native-1.1.0, which moved Tmax 325.1648 to 324.7666 K,
   // Rjc 0.11013 to 0.10766 K/W, dP 63.46 to 64.29 Pa and hMean 2277.6 to 2405.7: the section
-  // between the ports, one leg's shape and the channel flux, [F] ruling 44;
+  // between the ports, one leg's shape and the channel flux, [F] ruling 44; re-minted again by the
+  // 2D.8 amendment inside the same engine version, which moved Tmax 324.7666 to 326.4179 K, Rjc
+  // 0.10766 to 0.11817 K/W, dP 64.29 to 64.34 Pa and hMean 2405.7 to 1982.2: the walls of the
+  // inlet port region take the developed h, [F] amendments of 2026-11-24;
   // plate::singlephase_golden_test byte-gates it). Since spec 2D the
   // native single-phase model departs from the web oracle (expected/wasm-cpu/), which pinned
   // Tmax 367.2005589477206 K, Rjc 0.32401749076924147 K/W, dP 29.11 Pa and hMean 628.5 here.
@@ -542,19 +545,19 @@ void checkSinglePhaseAppPath() {
         return std::abs(a - e) <= tol * std::max(1.0, std::abs(e));
       };
       // Case gates: dTmaxK 0.001, rjcRelTol 0.0005, mdotRelTol 0.0005.
-      check(std::abs(gr.Tmax - 324.76655501583633) <= 0.001, "sp golden pin: Tmax");
-      check(std::abs(gr.TbaseAvg - 321.5318254636231) <= 0.001, "sp golden pin: TbaseAvg");
-      check(relOk(gr.Rjc, 0.10765912731811539, 0.0005), "sp golden pin: Rjc");
+      check(std::abs(gr.Tmax - 326.4179045398034) <= 0.001, "sp golden pin: Tmax");
+      check(std::abs(gr.TbaseAvg - 323.6345355282324) <= 0.001, "sp golden pin: TbaseAvg");
+      check(relOk(gr.Rjc, 0.11817267764116196, 0.0005), "sp golden pin: Rjc");
       check(gr.channels->mixedExitTemperature.has_value() &&
-                std::abs(*gr.channels->mixedExitTemperature - 302.3923322169261) <= 0.001,
+                std::abs(*gr.channels->mixedExitTemperature - 302.39233629901804) <= 0.001,
             "sp golden pin: mixedExitTemperature");
-      check(relOk(gr.channels->totalDP, 64.27854288699865, 0.0005), "sp golden pin: totalDP");
+      check(relOk(gr.channels->totalDP, 64.32334652746684, 0.0005), "sp golden pin: totalDP");
       check(gr.channels->channels.size() == 5, "sp golden pin: 5 channels");
       if (gr.channels->channels.size() == 5) {
-        const double expDP[5] = {64.28538370324532, 64.27327331996639, 64.26894238236127,
-                                 64.27556770507363, 64.28954423012328};
-        const double expH[5] = {2405.731933095833, 2406.3097079904937, 2406.5162982323577,
-                                2406.201056932301, 2405.536178391709};
+        const double expDP[5] = {64.34054729764466, 64.31057201290969, 64.30030434389482,
+                                 64.31581787619507, 64.3494937857322};
+        const double expH[5] = {1982.2163344459693, 1982.4952105147818, 1982.5908561974109,
+                                1982.4467090467815, 1982.1341799220068};
         for (int i = 0; i < 5; ++i) {
           const cryo::ChannelResult& ch = gr.channels->channels[static_cast<std::size_t>(i)];
           check(relOk(ch.mdot, 0.004, 0.0005), "sp golden pin: per-channel mdot");
