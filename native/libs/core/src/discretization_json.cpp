@@ -47,6 +47,7 @@ void to_json(nlohmann::json& j, const DiscretizationSpec& v) {
     j["adaptive"] = {{"minCellSize", p.minCellSize}, {"maxCellSize", p.maxCellSize},
                      {"maxCells", p.maxCells}, {"maxRefinementPasses", p.maxRefinementPasses},
                      {"temperatureTolerance", p.temperatureTolerance}};
+    if (p.markingFraction) j["adaptive"]["markingFraction"] = *p.markingFraction;
   }
 }
 
@@ -68,6 +69,10 @@ void from_json(const nlohmann::json& j, DiscretizationSpec& v) {
     policy.maxCells = positiveInteger(raw, "maxCells");
     policy.maxRefinementPasses = positiveInteger(raw, "maxRefinementPasses");
     policy.temperatureTolerance = positiveScalar(raw, "temperatureTolerance");
+    if (raw.contains("markingFraction")) {
+      require(raw.at("markingFraction").is_number(), "Adaptive markingFraction must be a number.");
+      policy.markingFraction = raw.at("markingFraction").get<double>();
+    }
     result.adaptive = policy;
   }
   if (const auto error = validateDiscretization(result)) throw std::runtime_error(*error);

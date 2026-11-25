@@ -253,6 +253,16 @@ void testMutationFamilies() {
          s.plate.voxelSize *= 2;
          s.markPlateInputChanged();  // controls_panel's inputChanged
        }},
+      {"adaptive markingFraction", true, true,
+       [](AppState& s) {
+         // E17 1D.8: the Plate Lab "Marking fraction" field's write, as the tolerance field's.
+         const bool authored = s.plate.discretization && s.plate.discretization->adaptive &&
+                               !s.plate.discretization->adaptive->markingFraction;
+         check(authored, "adaptive markingFraction: the baseline authors an adaptive policy without the key");
+         if (!authored) return;
+         s.plate.discretization->adaptive->markingFraction = 0.5;
+         s.markPlateInputChanged();  // controls_panel's inputChanged
+       }},
       {"solveFor toggle", true, false,
        [](AppState& s) {
          s.plate.solveFor.enabled = true;

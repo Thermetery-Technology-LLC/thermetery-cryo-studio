@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <sstream>
 #include <iomanip>
+#include <cstdint>
+#include <optional>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -39,10 +41,18 @@ int main(int argc,char** argv) {
     // Qualification trial only: production creation/load/runtime policies are unchanged.
     if(argc>2&&input)input->discretization=cryo::DiscretizationSpec{1,cryo::DiscretizationMode::Adaptive,cryo::AdaptiveDiscretizationPolicy{}};
     if(argc>2&&input)input->discretization->adaptive->minCellSize=trialMinimum;
-    const double minimum=argc>2?trialMinimum:(id=="waterblock"?.0005:.00025);
+    // E17 1D.8 ([F] ruling 51): the four bath templates author a 0.125 mm minimum cell, 5 passes
+    // and a marking fraction of 0.5; the Waterblock 0.5 mm and the 404a 0.25 mm, 4 passes and no
+    // fraction, as before. A trial override carries the default policy and no fraction.
+    const bool bath=id=="ln2-pot" || id=="dry-ice-pot" || id=="novec-immersion" || id=="water-vacuum-bath";
+    const bool authored=argc<=2;
+    const double minimum=!authored?trialMinimum:bath?.000125:(id=="waterblock"?.0005:.00025);
+    const int64_t passes=authored&&bath?5:4;
+    const std::optional<double> fraction=authored&&bath?std::optional<double>(.5):std::nullopt;
     if(!input || !input->discretization || input->discretization->mode!=cryo::DiscretizationMode::Adaptive ||
         !input->discretization->adaptive || input->discretization->adaptive->minCellSize!=minimum ||
-        input->discretization->adaptive->maxRefinementPasses!=4) {
+        input->discretization->adaptive->maxRefinementPasses!=passes ||
+        input->discretization->adaptive->markingFraction!=fraction) {
       std::cerr<<id<<": missing actual authored default policy\n";++failures;continue;
     }
     const auto start=std::chrono::steady_clock::now();
@@ -110,9 +120,38 @@ int main(int argc,char** argv) {
       if(result.error)std::cout<<" error="<<*result.error;
       size_t unresolved=0;
       std::string unresolvedText;
+      bool resolutionUnmetWarning=false;
       for(const auto& warning:result.warnings) {
         std::cout<<" warning="<<warning.code<<" message=["<<warning.message<<"]";
         if(warning.code=="THIN_FEATURE_UNRESOLVED"){++unresolved;unresolvedText=warning.message;}
+        if(warning.code=="E16_RESOLUTION_UNMET")resolutionUnmetWarning=true;
+      }
+      // E17 1D.8: the observables and the per-level sequence, at full precision, so a run is
+      // evidence on its own (the step's measurement table is built from these lines).
+      std::ostringstream observed;observed<<std::setprecision(17)<<"\n  Tmax="<<result.Tmax<<" TbaseAvg="<<result.TbaseAvg;
+      if(result.contactSources)for(size_t k=0;k<result.contactSources->size();++k)
+        observed<<" source"<<k<<".mean="<<(*result.contactSources)[k].junctionTemp<<
+            " source"<<k<<".peak="<<(*result.contactSources)[k].junctionTempPeak;
+      if(result.adaptive) {
+        observed<<" minCellSize="<<result.adaptive->minCellSize;
+        for(const auto& level:result.adaptive->levels) {
+          observed<<"\n  level pass="<<level.pass<<" cells="<<level.cells<<" maxIndicator="<<level.maxIndicator<<
+              " marked="<<level.markedCells;
+          for(const auto& [key,value]:level.temperatures)observed<<" "<<key<<"="<<value;
+          observed<<" wettedArea="<<level.wettedArea;
+        }
+      }
+      std::cout<<observed.str();
+      // E17 1D.8 ([F] ruling 51; owner decision of 2026-11-24): the first run of each bath template
+      // meets the Resolution check and carries no resolution warning.
+      if(authored&&bath) {
+        const bool met=result.adaptive&&result.adaptive->resolution==cryo::AdaptiveResolutionState::TargetMet;
+        if(!met || resolutionUnmetWarning) {
+          std::cerr<<id<<": the first run does not meet the Resolution check (resolution="<<
+              (result.adaptive?static_cast<int>(result.adaptive->resolution):-1)<<", E16_RESOLUTION_UNMET="<<
+              resolutionUnmetWarning<<");"<<observed.str()<<"\n";
+          valid=false;
+        }
       }
       // E18 2C.3b ([F] ruling 21, amended): Adaptive counts cell widths along the probe. The pool
       // presets' 6 mm walls cross a 2 mm leaf for 2 mm and a 4 mm leaf for 4 mm (S = 2.0) and are

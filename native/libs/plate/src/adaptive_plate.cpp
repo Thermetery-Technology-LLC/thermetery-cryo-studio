@@ -1156,8 +1156,11 @@ static PlateSimResult simulateAdaptivePlateImpl(const PlateSimInput& input,const
     std::stable_sort(marks.begin(),marks.end(),[&](size_t a,size_t b){return indicator[a]>indicator[b];});
     level.maxIndicator=indicator.empty()?0:indicator[marks.front()];
     bool requestBudgetExhausted=false;
+    // E17 1D.8: marking may sit below the assessed target (markingFraction,
+    // absent means 1); the levels are still assessed against the tolerance.
+    const double markingThreshold=policy.markingFraction.value_or(1.0)*policy.temperatureTolerance;
     for(size_t c:marks) {
-      if(indicator[c]<=policy.temperatureTolerance)break;
+      if(indicator[c]<=markingThreshold)break;
       const auto& box=solvedMesh.cells[c].bounds;double width=0;
       for(size_t d=0;d<3;++d)width=std::max(width,box.max[d]-box.min[d]);
       const double target=std::max(policy.minCellSize,width*.5);
