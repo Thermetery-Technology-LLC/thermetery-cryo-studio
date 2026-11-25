@@ -835,8 +835,8 @@ class AppState {
   // the doc companion: the backing document's nodes, edges and workshop subtrees, and since
   // 1B.7 its plate subtree without the geometry value, copied only when docGeneration_ moved
   // and written back on restore, so an undo returns the saved bytes; 1B.3 adds the workshop
-  // slice). The shell opens a transaction per frame and commits it when
-  // no gesture is in progress. Headless paths open none, so nothing records.
+  // slice). The shell opens a transaction per frame and commits it when no gesture is in
+  // progress. Headless paths open none, so nothing records.
   //
   // Recording rule: user mutators call markUserEdit themselves (moveNode, deleteNode,
   // deleteEdge, onConnect, addPart, updateNodeData, setAmbient, and first thing in the three

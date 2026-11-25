@@ -200,9 +200,10 @@ app does not model: delete a part, save, undo and save again, and the second fil
 file byte for byte. The same holds in Plate Lab: a heat source you delete or a cold plate you
 detach comes back with every key the file gave it, and an undone STL import writes the old
 geometry again. A save that fails leaves the design as it was: the undo history and the next
-save behave as if it had not been tried. If you undo back to the state of your last save, the design reads as
-unmodified again; if you redo, it reads modified. Saving does not clear the history. Builder keeps
-its pan and zoom through a restore, and a Workshop restore resets the gesture in progress.
+save behave as if it had not been tried. If you undo back to the state of your last save, the
+design reads as unmodified again; if you redo, it reads modified. Saving does not clear the
+history. Builder keeps its pan and zoom through a restore, and a Workshop restore resets the
+gesture in progress.
 
 Tubes: an undo or redo puts back the tube routes the step held, waypoints included. It does not
 re-route tubes. After a restore each tube's line matches its stored route. A tube that routes
@@ -216,8 +217,9 @@ wires, ambient or the plate), the cycle result is marked stale, any plate result
 the plate changed, and a solve that started before the undo is discarded when it finishes. An
 undo that changes only layout (positions, tube routes, tube lines) leaves the results fresh and
 lets a running solve publish. Every undo and redo also clears Plate Lab's "Applied ..." lines
-(after **Apply plate to loop** and the two other Apply buttons), since the values they report may
-no longer be in the cycle.
+(the lines under **Apply duty + ΔP to loop**, **Apply loop duty + ΔP to loop** and
+**Apply return T and ṁ·cp to Evaporator part**), since the values they report may no longer be
+in the cycle.
 
 ### Limits
 

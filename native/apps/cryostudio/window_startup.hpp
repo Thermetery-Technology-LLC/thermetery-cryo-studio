@@ -25,8 +25,9 @@ bool openWindowDemo(cryo::app::AppState&, WindowDocumentSession&, const std::str
 inline constexpr const char* kTransientDraftStepLabel = "Edit transient settings";
 struct TransientDraftStep {
   // The caller's document transaction is open (the frame's: File > Save, the top-bar Save, a Run,
-  // a prompt save before the frame-end commit). False after the frame-end commit (the queued
-  // Ctrl+S save). The transaction is open again on return exactly when this is true.
+  // a prompt save on a frame whose frame-end commit was skipped because an item was active).
+  // False after the frame-end commit (the queued Ctrl+S save). The transaction is open again on
+  // return exactly when this is true.
   bool transactionOpen = false;
   // The flush the shell's frame-end commit makes before a marked commit (commitDocumentEditFlushed:
   // publish debounced Workshop route writes). Run only when the open transaction carries a mark.
