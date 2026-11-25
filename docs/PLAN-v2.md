@@ -1722,3 +1722,48 @@ decision, and recorded that a restore whose settle rewrites a line back to its e
 could advance the revisions with equal physics keys (no test reaches it). Not verified by any
 run: the manual undo walk-through (spec test 11), and any use of the Edit menu, the shortcuts or
 the notice in a window.
+
+## Amendment 2026-11-24 — E18 2B: click-to-place ports
+
+E18, milestone α, spec 2B ([2B-click-to-place-ports.md](specs/2B-click-to-place-ports.md)), steps
+2B.2 to 2B.6 with 2B.2b; the frame decision and the three engine bumps of 2B.1 are in the
+amendment of 2026-11-17 above and are not restated. Decisions cited: D-E18-2 (users learn of
+changed numbers from the release notes and the run-history status), D-E18-3 (Run is not blocked
+when a port check fails; the verdict is shown) and D-E18-10. The web half of 2B.6, the frame
+warning flag and its test, is struck with the web app ([F] ruling 46). The evidence is in
+[e18-plate-authoring-status.md](design/e18-plate-authoring-status.md).
+
+**Built, native only.** `carryPortsWithDatum` moves plate-local ports with the plate's
+bounding-box minimum (2B.2). `portBoxFromFacePick` probes inward from a clicked face and sizes the
+box (2B.3). The viewport gains Place inlet and Place outlet and a 12-edge wireframe, with
+`portCommit` deciding every refusal and `placePort` marked as one undo step (2B.4). Uniform
+`checkPorts` runs `resolveChannelPorts` on the placement preview; Prepare / check Adaptive appends
+the `prepareAdaptiveChannels` verdict as a Critical diagnostic; typed port fields go through
+`withPortField`; the generator lock is built dormant and 2A.4 switches it on (2B.5). Neither check
+blocks Run (D-E18-3). The release note, the two rules in the "Document state" block of `CLAUDE.md`
+and `AGENTS.md` (ports are plate-local and resolved through `resolveChannelPorts`; the native
+single-phase stamp aliases `types.hpp`) and the manual script are 2B.6.
+
+**What the rulings changed in the spec.** Ruling 19 (provisional, for the owner): a load-face
+change clears both ports with a notice and Undo restores them; rotating the ports with the face is
+not built. Ruling 20 (amended 2026-11-23): the legacy-bindings migration assigns the saved
+`meshImport` as `loadDesign` does and skips the `-y` default, so saved ports and side-face loads
+return bit for bit; the first form of the ruling, which only kept the port-clear sentence, is
+withdrawn. Ruling 24: re-picking the stored box changes nothing and advances no revision, and the
+Orbit hint, which had not named the port tools, now does. Ruling 27 (2A.1) fixes a generated
+plate's port bands to the mouth section of the cavity, the ports the generator lock leaves
+uneditable. Ruling 45 (2A.7) changed
+two things 2B built: every placed item, ports included, keeps its world position when a component
+is hidden or shown (the carry of 2B.2 had moved ports alone), and a pick on a face below the top of
+the plate finds the channel under it, with a pick on a lid sunk in a recess over a cavity refused
+as `RecessOverCavity`. Where the spec and these rulings differ, the rulings and the code win.
+
+**Open, not built.** The bath seal is still tested in world coordinates (E18-FU1, ruling 13). The
+notice for a Uniform design whose mesh minimum is non-zero and that has ports is open for the
+owner (spec 2B question 2); until decided no step builds it. Click-to-place on the web is not
+wanted while the web app is frozen (D-E18-8 is superseded, ruling 46).
+
+**Not verified by any run.** Test 12, the manual GUI script (written in the status file's
+evidence log for 2B.6, marked NOT RUN), and every use of the two tools, the fields and the status
+lines in a window: no run on this build machine has opened the window. The `_WIN32` side of 2B is
+compile-checked only.
