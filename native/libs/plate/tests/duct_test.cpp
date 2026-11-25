@@ -375,7 +375,7 @@ void testTransition() {
 }
 
 // --- Test 2: shape from the geodesic fixtures ----------------------------------------------
-ChannelBins binsOf(const std::string& id, double* dx) {
+ChannelBins binsOf(const std::string& id, double* dx, ChannelGeodesicInput* input = nullptr) {
   const nlohmann::json fx = loadModuleCase("geodesic", id);
   const nlohmann::json& in = fx.at("inputs");
   ChannelGeodesicInput inp;
@@ -389,6 +389,7 @@ ChannelBins binsOf(const std::string& id, double* dx) {
   inp.faceSolidCell = loadI32Array(in.at("faceSolidCell"));
   inp.faceVoidCell = loadI32Array(in.at("faceVoidCell"));
   *dx = inp.dx;
+  if (input) *input = inp;
   return cp::channelGeodesic(inp);
 }
 
@@ -422,6 +423,79 @@ void testFixtures() {
       "extraLength 0 divides by L");
 }
 
+// Test (f) of E18 2D.8 ([F] ruling 44): the spec 2D test 2 fixtures through the corrected shape,
+// the section between the ports (ductSectionFromVoxels) and the leg count, still pass.
+void testFixtureSections() {
+  double dx = 0;
+  ChannelGeodesicInput in;
+  const ChannelBins straight = binsOf("geodesic-straight-channel", &dx, &in);
+  const cp::DuctSection ss = cp::ductSectionFromVoxels(in, straight);
+  const DuctShape s = cp::ductShapeFromSection(straight, dx, ss);
+  check(ss.measured && s.legs == 1.0, "section straight: measured, one leg");
+  rel(s.areaC, 20e-6, 1e-12, "section straight: A_c = 20 mm^2");
+  near(s.alpha, 0.8, 1e-9, "section straight: alpha = 0.8");
+  check(sameBits(s, cp::ductShapeFromSection(straight, dx, cp::ductSectionFromVoxels(in, straight))),
+        "section straight: rerun bit-identical");
+  const ChannelBins serp = binsOf("geodesic-serpentine", &dx, &in);
+  const DuctShape sp = cp::ductShapeFromSection(serp, dx, cp::ductSectionFromVoxels(in, serp));
+  check(sp.legs == 1.0, "section serpentine: one leg");
+  rel(sp.fReD, 56.9, 0.03, "section serpentine: fRe_D within 3 % of 56.9");
+  rel(sp.nuH1, 3.61, 0.04, "section serpentine: Nu_H1 within 4 % of 3.61");
+  const ChannelBins br = binsOf("geodesic-branched", &dx, &in);
+  const DuctShape b = cp::ductShapeFromSection(br, dx, cp::ductSectionFromVoxels(in, br));
+  check(b.alpha == 1.0 && b.fReD == cp::ductRectFReD(1.0) && b.nuH1 == cp::ductRectNuH1(1.0) &&
+            b.nuT == cp::ductRectNuT(1.0),
+        "section branched: square values");
+  std::printf("[duct] 2D.8 sections: straight A_c %s alpha %s; serpentine A_c %s legs %s fReD %s "
+              "nuH1 %s; branched A_c %s legs %s\n",
+              num(s.areaC).c_str(), num(s.alpha).c_str(), num(sp.areaC).c_str(),
+              num(sp.legs).c_str(), num(sp.fReD).c_str(), num(sp.nuH1).c_str(),
+              num(b.areaC).c_str(), num(b.legs).c_str());
+}
+
+// --- E18 2D.8 amendment, test (iii): singlePhaseDuctNu tends to Nu_dev far downstream ---------
+// Nu_dev (singlePhaseDuctNuDeveloped) is the inlet port region's wall value on Uniform. Far down
+// the channel the Leveque term vanishes, so the bin mean over [x, 1.001 x] must approach it in
+// laminar flow (Nu_H1), in the transition (the blend with N_L = Nu_H1) and in turbulent flow
+// (max(Gnielinski, Nu_H1)). The gap closes as x^(-5/3) in laminar flow; at x = 1e6 m and
+// Dh = 4 mm it is below 1e-12 relative, so the check is 1e-9.
+void testDevelopedNu() {
+  const double Dh = 4e-3;
+  for (const DuctShape& s : {rect(1.0), rect(0.25), circle()}) {
+    for (double Pr : {0.7, 7.0}) {
+      const std::string tag = " fRe " + num(s.fReD) + " Pr " + num(Pr);
+      // Laminar, transition, turbulent.
+      for (double Re : {800.0, 3000.0, 20000.0}) {
+        const double dev = cp::singlePhaseDuctNuDeveloped(Re, Pr, s);
+        const std::string t = " Re " + num(Re) + tag;
+        double prevGap = std::numeric_limits<double>::infinity();
+        bool closes = true;
+        for (double x : {1.0, 1e2, 1e4, 1e6}) {
+          const double gap = std::fabs(cp::singlePhaseDuctNu(Re, Pr, s, Dh, x, 1.001 * x) - dev);
+          closes = closes && gap <= prevGap;
+          prevGap = gap;
+        }
+        check(closes, "singlePhaseDuctNu approaches Nu_dev monotonically downstream" + t);
+        rel(cp::singlePhaseDuctNu(Re, Pr, s, Dh, 1e6, 1.001e6), dev, 1e-9,
+            "singlePhaseDuctNu at x = 1e6 m equals Nu_dev" + t);
+      }
+      // The branches by name: laminar Nu_H1; transition the blend with N_L = Nu_H1; turbulent
+      // max(Gnielinski, Nu_H1).
+      check(cp::singlePhaseDuctNuDeveloped(800, Pr, s) == s.nuH1, "Nu_dev laminar is Nu_H1" + tag);
+      const double t = (3000.0 - 2300.0) / (4000.0 - 2300.0);
+      rel(cp::singlePhaseDuctNuDeveloped(3000, Pr, s),
+          s.nuH1 + t * (std::max(s.nuH1, cp::gnielinskiNu(4000, Pr)) - s.nuH1), 1e-15,
+          "Nu_dev transition is the blend at N_L = Nu_H1" + tag);
+      check(cp::singlePhaseDuctNuDeveloped(20000, Pr, s) ==
+                std::max(cp::gnielinskiNu(20000, Pr), s.nuH1),
+            "Nu_dev turbulent is max(Gnielinski, Nu_H1)" + tag);
+      check(cp::singlePhaseDuctNuDeveloped(800, Pr, s) <
+                cp::singlePhaseDuctNu(800, Pr, s, Dh, 0, 1e-3),
+            "Nu_dev lies below the entrance bin's Nu" + tag);
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -433,6 +507,8 @@ int main() {
     testEntrance();
     testTransition();
     testFixtures();
+    testFixtureSections();  // E18 2D.8, test (f)
+    testDevelopedNu();      // E18 2D.8 amendment, test (iii)
     std::printf("[duct] formula check values, limits, transition and fixture shapes\n");
   } catch (const std::exception& ex) {
     fail("duct_test threw", ex.what());

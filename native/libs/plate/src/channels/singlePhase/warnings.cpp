@@ -16,6 +16,7 @@ namespace {
 const char* SP_PROPS_RANGE = "SP_PROPS_RANGE";
 const char* SP_BOILING_ONSET = "SP_BOILING_ONSET";
 const char* SP_HIGH_EXIT_DT = "SP_HIGH_EXIT_DT";
+const char* SP_PARALLEL_LEGS = "SP_PARALLEL_LEGS";  // E18 2D.8, native only
 
 // JS Number.prototype.toFixed (byte-copied from bath.cpp — half-away-from-zero tie handling).
 std::string toFixed(double v, int digits) {
@@ -81,6 +82,15 @@ cryo::SimWarning spHighExitDt(double exitDtK, double subcoolingK) {
                   " K is a large fraction of the available subcooling (" + toFixed(subcoolingK, 2) +
                   " K to Tsat) — property variation across the channel is significant and the exit "
                   "is approaching the boiling regime.");
+}
+
+cryo::SimWarning spParallelLegs(int channelId, double legs) {
+  char n[32];
+  std::snprintf(n, sizeof(n), "%.0f", legs);
+  return make(SP_PARALLEL_LEGS, cryo::WarningSeverity::Info,
+              "Single-phase channel " + std::to_string(channelId) + ": its section between the ports "
+                  "holds " + n + " parallel legs. They are treated as " + n + " equal ducts with an "
+                  "equal flow split, and the header losses are not modelled.");
 }
 
 }  // namespace cryo::plate

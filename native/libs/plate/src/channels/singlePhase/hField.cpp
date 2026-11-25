@@ -1,11 +1,12 @@
 // ============================================================================================
 // hField.cpp — single-phase per-face h/Tf field
 // (E7β transliteration of src/engine/plate/channels/singlePhase/hField.ts; Nu from the native
-// duct-shape and entrance model since E18 2D.3, D-E18-6 — see the banner of hField.hpp).
+// duct-shape and entrance model since E18 2D.3, D-E18-6; the inlet port region's walls at the
+// developed value since the E18 2D.8 amendment — see the banner of hField.hpp).
 // ============================================================================================
 #include "cryo/plate/channels/singlePhase/hField.hpp"
 
-#include "cryo/plate/channels/singlePhase/duct.hpp"  // singlePhaseDuctNu, ductShapeFromBins
+#include "cryo/plate/channels/singlePhase/duct.hpp"  // singlePhaseDuctNu(Developed), ductChannelDh
 
 namespace cryo::plate {
 
@@ -48,6 +49,12 @@ SinglePhaseHFieldResult evaluateSinglePhaseHField(const std::vector<SinglePhaseF
     // Per-bin memo of the bin's h (props at the bin's local fluid T, Nu over the bin's edges).
     std::vector<char> haveH(static_cast<std::size_t>(bins.nBins), 0);
     std::vector<double> hByBin(static_cast<std::size_t>(bins.nBins), 0.0);
+    // E18 2D.8 amendment: the developed h of the inlet port region's walls, per bin (in practice
+    // bin 0 only: every inlet-port cell is a geodesic seed at s = 0), memoised the same way.
+    const std::vector<uint8_t>* inletPortFace = pack.inletPortFace;
+    std::vector<char> haveDev(inletPortFace ? static_cast<std::size_t>(bins.nBins) : 0, 0);
+    std::vector<double> hDevByBin(inletPortFace ? static_cast<std::size_t>(bins.nBins) : 0, 0.0);
+    const double dhC = inletPortFace ? ductChannelDh(bins) : 0.0;
 
     for (std::size_t f = 0; f < nf; ++f) {
       const int16_t j0 = binOfFace[f];
@@ -56,10 +63,25 @@ SinglePhaseHFieldResult evaluateSinglePhaseHField(const std::vector<SinglePhaseF
         const LiquidState st = interp->atT(march.T[j]);
         const double xA = static_cast<double>(j) * ds;
         const double xB = static_cast<double>(j + 1) * ds;
-        hByBin[j] = liquidH(march.G[j], bins.Dh[j], st.mu, st.k, st.cp, shape, xA, xB);
+        // The channel flux on the voxel grid (E18 2D.8), else the march's per-bin flux.
+        const double G = pack.channelG > 0 ? pack.channelG : march.G[j];
+        hByBin[j] = liquidH(G, bins.Dh[j], st.mu, st.k, st.cp, shape, xA, xB);
         haveH[j] = 1;
       }
-      const double hf = hByBin[j];
+      double hf = hByBin[j];
+      if (inletPortFace != nullptr && (*inletPortFace)[f] != 0) {
+        // A wall of the inlet port region: h = Nu_dev k / Dh_c at Re = G_c Dh_c / mu, with the
+        // properties of the bin whose Tf it reads (its heat still goes to that bin).
+        if (!haveDev[j]) {
+          const LiquidState st = interp->atT(march.T[j]);
+          const double Gc = pack.channelG > 0 ? pack.channelG : march.G[j];
+          const double Re = (Gc * dhC) / st.mu;
+          const double Pr = (st.cp * st.mu) / st.k;
+          hDevByBin[j] = (singlePhaseDuctNuDeveloped(Re, Pr, shape) * st.k) / dhC;
+          haveDev[j] = 1;
+        }
+        hf = hDevByBin[j];
+      }
       out.h[f] = hf;
       out.Tf[f] = march.T[j];
       hBinSum[j] += hf;

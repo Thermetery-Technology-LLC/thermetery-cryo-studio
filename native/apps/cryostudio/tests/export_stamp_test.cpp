@@ -6,7 +6,7 @@
 //      optional version, the no-provenance and SystemResult stamps, knownEngineVersions().
 // E18 2D.4, spec 2D acceptance test 5 (engine stamp covers channelsEngineVersion): the pin reads 9
 // and names channelsEngineVersion, its sentinel appears after ;coupled= and before ;adaptive=, a
-// real Adaptive single-phase result stamps ;channels=e7-sp-native-1.0.0, a real Adaptive two-phase
+// real Adaptive single-phase result stamps ;channels=e7-sp-native-1.1.0, a real Adaptive two-phase
 // result and a Uniform single-phase result stamp no ;channels= part, and the native version is in
 // knownEngineVersions().
 // E18 2E.2 (spec 2E "Validity"): plate and cycle inputs_current move from the revision rule to
@@ -523,22 +523,22 @@ cryo::SatTable saturationTable() {
 }
 
 void channelsStampOnRealResults() {
-  const std::string native = "e7-sp-native-1.0.0";
+  const std::string native = "e7-sp-native-1.1.0";
   check(std::string(cryo::E7_SP_ENGINE_VERSION) == native &&
             std::string(cryo::plate::E7_SP_ENGINE_VERSION_NATIVE) == native,
-        "the native single-phase version is e7-sp-native-1.0.0, one definition");
+        "the native single-phase version is e7-sp-native-1.1.0, one definition");
   check(contains(cryostudio::knownEngineVersions(), native),
-        "e7-sp-native-1.0.0 is in knownEngineVersions()");
+        "e7-sp-native-1.1.0 is in knownEngineVersions()");
   const std::string algorithm = cryo::AdaptivePlateField{}.algorithmVersion;
 
-  // Adaptive single-phase: <algorithmVersion>;channels=e7-sp-native-1.0.0;adaptive=<algorithmVersion>.
+  // Adaptive single-phase: <algorithmVersion>;channels=e7-sp-native-1.1.0;adaptive=<algorithmVersion>.
   cryo::PlateSimResult sp =
       cryo::plate::simulatePlate(adaptiveChannelInput(true), std::nullopt, nullptr, {}, liquidTable());
   check(sp.ok && sp.adaptive != nullptr, "adaptive single-phase solve completes");
   const std::string spStamp = cryostudio::engineStamp(sp);
   std::printf("adaptive single-phase engine stamp: %s\n", spStamp.c_str());
   check(spStamp == algorithm + ";channels=" + native + ";adaptive=" + algorithm,
-        "an Adaptive single-phase stamp names ;channels=e7-sp-native-1.0.0 before ;adaptive=");
+        "an Adaptive single-phase stamp names ;channels=e7-sp-native-1.1.0 before ;adaptive=");
   for (const std::string& part : stampComponents(spStamp))
     check(contains(cryostudio::knownEngineVersions(), part),
           "every component of the Adaptive single-phase stamp is a known engine version");
@@ -567,7 +567,7 @@ void channelsStampOnRealResults() {
   cryo::PlateSimResult uniform;
   uniform.provenance = cryo::ResultProvenance{};
   uniform.provenance->engineVersion = cryo::plate::E7_SP_ENGINE_VERSION_NATIVE;
-  check(cryostudio::engineStamp(uniform) == native, "a Uniform single-phase stamp is e7-sp-native-1.0.0");
+  check(cryostudio::engineStamp(uniform) == native, "a Uniform single-phase stamp is e7-sp-native-1.1.0");
 }
 
 // ---- E18 2E.2: inputs_current by fingerprint equality ----------------------------------------

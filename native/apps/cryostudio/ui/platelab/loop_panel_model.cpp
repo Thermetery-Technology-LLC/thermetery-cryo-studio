@@ -1010,7 +1010,12 @@ std::string reynoldsText(double re) { return re > 0 ? fmt(re, 0) : kEmDash; }
 }  // namespace
 
 std::string fmtLoopDeltaP(double pascals) {
-  if (std::isfinite(pascals) && std::abs(pascals) < 999.95) return fmt(pascals, 1) + " Pa";
+  if (std::isfinite(pascals) && std::abs(pascals) < 999.95) {
+    // E18 2D.8 (phase-2 review notes): a value that rounds to zero prints without a sign.
+    std::string s = fmt(pascals, 1);
+    if (!s.empty() && s[0] == '-' && s.find_first_of("123456789") == std::string::npos) s.erase(0, 1);
+    return s + " Pa";
+  }
   return fmtDeltaP(pascals);
 }
 

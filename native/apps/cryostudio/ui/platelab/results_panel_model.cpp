@@ -65,8 +65,14 @@ PlateResultRow row(std::string label, std::string value,
 /// E18 2D.7: a channel pressure drop with its unit. Pa below 1 kPa, where the kPa figure of a
 /// waterblock channel (tens of Pa) rounds to "0.1"; fmtDeltaP's kPa from there. The threshold sits
 /// at 999.95 Pa so a value that rounds to 1000.0 Pa is written "1 kPa", never "1,000 Pa".
+/// E18 2D.8 (phase-2 review notes): a value that rounds to zero prints without a sign ("0 Pa",
+/// never "-0 Pa", which fmt gives for a tiny negative acceleration).
 std::string fmtChannelDeltaP(double Pa) {
-  if (std::isfinite(Pa) && std::abs(Pa) < 999.95) return fmt(Pa, 1) + " Pa";
+  if (std::isfinite(Pa) && std::abs(Pa) < 999.95) {
+    std::string s = fmt(Pa, 1);
+    if (!s.empty() && s[0] == '-' && s.find_first_of("123456789") == std::string::npos) s.erase(0, 1);
+    return s + " Pa";
+  }
   return fmtDeltaP(Pa);
 }
 
@@ -121,7 +127,8 @@ PlateChannelsView presentChannels(
   view.rows.push_back(row("Convergence", channels.converged ? "converged" : "not converged",
                           channels.converged ? PlateResultTone::Ok : PlateResultTone::Warning,
                           std::nullopt, true));
-  view.rows.push_back(row("Total " + kDelta + "P", fmtDeltaP(channels.totalDP)));
+  // E18 2D.8: the channel rule (Pa below 1 kPa), like the split row under it and the table.
+  view.rows.push_back(row("Total " + kDelta + "P", fmtChannelDeltaP(channels.totalDP)));
   // E18 2D.7 (spec 2D "Results and user interface"): the pressure-drop split of the channel with
   // the highest ΔP (the first one on a tie), read from its dPParts. A channel without dPParts shows
   // no split, and no other channel stands in for it: a floored channel keeps its

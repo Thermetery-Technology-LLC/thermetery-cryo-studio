@@ -1,8 +1,9 @@
 // ============================================================================================
 // couple.cpp (singlePhase) — single-phase waterblock orchestrator (E7β, [F]).
-// 1:1 transliteration of src/engine/plate/channels/singlePhase/couple.ts (e7-sp-0.2.0). See the
-// header for the scheme. The geometry scaffolding mirrors couple.cpp (the two-phase couple.cpp is
-// byte-frozen, so it is re-expressed here rather than shared — byte-freeze safety over DRY).
+// 1:1 transliteration of src/engine/plate/channels/singlePhase/couple.ts (version:
+// E7_SP_ENGINE_VERSION_NATIVE, couple.hpp). See the header for the scheme. The geometry scaffolding
+// mirrors couple.cpp (the two-phase couple.cpp is byte-frozen, so it is re-expressed here rather
+// than shared — byte-freeze safety over DRY).
 // ============================================================================================
 #include "cryo/plate/channels/singlePhase/couple.hpp"
 
@@ -58,10 +59,14 @@ struct ChannelGeom {
   std::vector<int32_t> faceVoidCell;
   std::vector<double> binFaceCount;
   int64_t faceOffset{0};
-  /// E18 2D.4 (spec 2D "Duct shape"): the channel's duct shape, built once from its bins with
-  /// extraLength dx (the geodesic L runs centre to centre over L/dx + 1 layers). The march and the
-  /// h field borrow it.
+  /// E18 2D.4 (spec 2D "Duct shape"), corrected in E18 2D.8 ([F] ruling 44): the channel's duct
+  /// shape, built once from the section between its ports and its leg count
+  /// (ductSectionFromVoxels; fewer than three stations keep volume / (L + dx)). The march and the
+  /// h field borrow it and run every bin at its channel flux G_c = ṁ/A_c.
   DuctShape duct;
+  /// E18 2D.8 amendment: per wetted face, 1 ⇒ its void cell is an inlet-port cell (a wall of the
+  /// inlet port region), which the h field gives the developed h (SinglePhaseFieldPack).
+  std::vector<uint8_t> inletPortFace;
 };
 
 struct Evaluation {
@@ -205,7 +210,16 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     gi.faceSolidCell = g.faceSolidCell;
     gi.faceVoidCell = g.faceVoidCell;
     g.bins = channelGeodesic(gi);
-    g.duct = ductShapeFromBins(g.bins, dx);
+    g.duct = ductShapeFromSection(g.bins, dx, ductSectionFromVoxels(gi, g.bins));
+    {
+      // E18 2D.8 amendment: flag the walls of the inlet port region by their void cell.
+      std::vector<int32_t> inletSorted(gi.inletCells.begin(), gi.inletCells.end());
+      std::sort(inletSorted.begin(), inletSorted.end());
+      g.inletPortFace.assign(g.faceVoidCell.size(), 0);
+      for (std::size_t f = 0; f < g.faceVoidCell.size(); ++f)
+        g.inletPortFace[f] =
+            std::binary_search(inletSorted.begin(), inletSorted.end(), g.faceVoidCell[f]) ? 1 : 0;
+    }
     g.binFaceCount.assign(static_cast<std::size_t>(g.bins.nBins), 0.0);
     for (std::size_t f = 0; f < g.bins.binOfFace.size(); ++f) {
       const int16_t j = g.bins.binOfFace[f];
@@ -213,7 +227,13 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     }
     g.faceOffset = faceOffset;
     faceOffset += static_cast<int64_t>(g.faceSolidCell.size());
-    if (g.bins.branched) warnings.push_back(topologyBranched(i));
+    if (g.bins.branched) {
+      warnings.push_back(topologyBranched(i));
+    } else if (g.duct.legs > 1) {
+      // E18 2D.8: a connected cavity of N > 1 parallel legs runs one leg's shape at an equal
+      // split; say so. A branched channel keeps its own warning and the square's values (spec 2D).
+      warnings.push_back(spParallelLegs(i, g.duct.legs));
+    }
     geoms.push_back(std::move(g));
   }
   const int64_t nFacesTotal = faceOffset;
@@ -221,7 +241,8 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   double minAVox = INF;
   for (const auto& g : geoms)
     for (int64_t j = 0; j < g.bins.nBins; ++j)
-      minAVox = std::min(minAVox, g.bins.A[static_cast<std::size_t>(j)] / (dx * dx));
+      // Per leg (E18 2D.8): a bin of N parallel legs holds N sections.
+      minAVox = std::min(minAVox, g.bins.A[static_cast<std::size_t>(j)] / g.duct.legs / (dx * dx));
   if (minAVox < 3) warnings.push_back(resolutionLow(minAVox));
 
   // --- properties + duty state ---------------------------------------------------------------
@@ -266,6 +287,7 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
           mi.interp = &interp;
           mi.pFloor = pFloor;
           mi.duct = &geoms[static_cast<std::size_t>(i)].duct;
+          mi.channelFlux = true;  // E18 2D.8: the binned areas never set a flux on the voxel grid
           return marchSinglePhaseChannel(mi);
         },
         opts);
@@ -353,6 +375,10 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
       pk.faceSolidCell = &g.faceSolidCell;
       pk.binOfFace = &g.bins.binOfFace;
       pk.duct = &g.duct;
+      // E18 2D.8: the channel flux the march ran at (the split returns the ṁ its results used).
+      pk.channelG = ev.split.mdot[static_cast<std::size_t>(i)] / g.duct.areaC;
+      // E18 2D.8 amendment: the inlet port region's walls take the developed h.
+      pk.inletPortFace = &g.inletPortFace;
     }
     SinglePhaseHFieldOptions opts;
     opts.interp = &interp;

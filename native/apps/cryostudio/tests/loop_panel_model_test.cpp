@@ -862,6 +862,9 @@ void resultsAndButtons() {
   check(fmtLoopDeltaP(63.54) == "63.5 Pa" && fmtLoopDeltaP(67532.0) == "67.5 kPa" &&
             fmtLoopDeltaP(999.96) == "1 kPa" && fmtLoopDeltaP(999.94) == "999.9 Pa",
         "test 9: loop ΔP is Pa below 1 kPa and kPa from there (the 2D.7 rule)");
+  check(fmtLoopDeltaP(-2.9e-5) == "0 Pa" && fmtLoopDeltaP(-0.04) == "0 Pa" &&
+            fmtLoopDeltaP(0.04) == "0 Pa" && fmtLoopDeltaP(-0.06) == "-0.1 Pa",
+        "E18 2D.8: a loop ΔP that rounds to zero prints without a sign");
 
   // A plain loop result has no secondary block.
   {

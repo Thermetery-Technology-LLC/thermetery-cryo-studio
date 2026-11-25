@@ -249,16 +249,19 @@ void checkSplitPresent(const cryo::PlateSimResult& r, const char* label) {
 }
 
 // The orchestrator's duct shape reaches the march: the port part is referenced to
-// G_c = mdot / A_c with A_c = volume / (length + extraLength) (Uniform dx, Adaptive 0), so it lies
-// between the constant-density bounds at the inlet density and at the lowest density the heated
-// fixture fluid can reach (rho falls with T). On the plates here the two extraLength choices
-// differ by more than that band (Uniform (55/54)^2, 3.7 %), so the check tells them apart.
+// G_c = mdot / A_c, so it lies between the constant-density bounds at the inlet density and at the
+// lowest density the heated fixture fluid can reach (rho falls with T). Adaptive (sectionArea 0):
+// A_c = volume / (length + extraLength), extraLength 0. Uniform since E18 2D.8 ([F] ruling 44):
+// A_c is the section between the ports, passed as sectionArea (the sample plate's 5 x 4 mm bore,
+// 20 mm^2), where spec 2D's volume / (length + dx) read 20.36 mm^2 with the two-layer inlet box
+// here. The candidates differ by more than the band ((55/54)^2, 3.7 %), so the check tells them
+// apart.
 void checkPortsUseShape(const cryo::PlateSimResult& r, double extraLength, double rhoIn,
-                        double rhoMin, const char* label) {
+                        double rhoMin, const char* label, double sectionArea = 0) {
   if (!r.channels) return;
   for (const cryo::ChannelResult& c : r.channels->channels) {
     if (!c.dPParts) continue;
-    const double areaC = c.volume / (c.length + extraLength);
+    const double areaC = sectionArea > 0 ? sectionArea : c.volume / (c.length + extraLength);
     const double Gc2 = (c.mdot / areaC) * (c.mdot / areaC);
     const double lo = 0.5 * Gc2 / (2 * rhoIn) + 1.0 * Gc2 / (2 * rhoIn);
     const double hi = 0.5 * Gc2 / (2 * rhoIn) + 1.0 * Gc2 / (2 * rhoMin);
@@ -303,11 +306,11 @@ void dpPartsPresenceRule() {
   checkSplitPresent(sp, "uniform sp");
   // Uniform passes extraLength dx (the 1 mm voxel); the inlet is 300 K (rho 995) and the fixture
   // fluid cannot pass 360 K (rho 965).
-  checkPortsUseShape(sp, 0.001, 995.0, 965.0, "uniform sp");
+  checkPortsUseShape(sp, 0.001, 995.0, 965.0, "uniform sp", 20e-6);  // E18 2D.8: the true section
   check(sp.provenance.has_value() &&
             sp.provenance->engineVersion == std::string(cryo::E7_SP_ENGINE_VERSION) &&
-            sp.provenance->engineVersion == "e7-sp-native-1.0.0",
-        "uniform sp: provenance.engineVersion is e7-sp-native-1.0.0");
+            sp.provenance->engineVersion == "e7-sp-native-1.1.0",
+        "uniform sp: provenance.engineVersion is e7-sp-native-1.1.0");
   provenanceAbsent(sp, "uniform sp");
 
   // (2) Uniform single-phase, floored ([F] ruling 30(c)): the channels drop about 7.6 Pa, so a
@@ -334,11 +337,11 @@ void dpPartsPresenceRule() {
   check(asp.provenance.has_value() && asp.adaptive &&
             asp.provenance->engineVersion == asp.adaptive->algorithmVersion &&
             asp.provenance->channelsEngineVersion == std::string(cryo::E7_SP_ENGINE_VERSION),
-        "adaptive sp: engineVersion is the algorithmVersion, channelsEngineVersion e7-sp-native-1.0.0");
+        "adaptive sp: engineVersion is the algorithmVersion, channelsEngineVersion e7-sp-native-1.1.0");
   if (asp.provenance) {
     const nlohmann::json p = *asp.provenance;
     check(keysOf(p) == withKey(kProvenanceKeys, "channelsEngineVersion") &&
-              p.at("channelsEngineVersion") == "e7-sp-native-1.0.0",
+              p.at("channelsEngineVersion") == "e7-sp-native-1.1.0",
           "adaptive sp: the provenance JSON gains exactly channelsEngineVersion");
     const cryo::ResultProvenance back = p.get<cryo::ResultProvenance>();
     check(back.channelsEngineVersion == asp.provenance->channelsEngineVersion,

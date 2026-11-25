@@ -7,7 +7,7 @@
 #include "cryo/plate/channels/label.hpp"
 #include "cryo/plate/channels/march.hpp"
 #include "cryo/plate/channels/singlePhase/couple.hpp"  // E7_SP_ENGINE_VERSION_NATIVE (E18 2D.4)
-#include "cryo/plate/channels/singlePhase/duct.hpp"    // DuctShape, ductShapeFromBins (E18 2D.4)
+#include "cryo/plate/channels/singlePhase/duct.hpp"    // DuctShape, ductShapeFromSection (E18 2D.4, 2D.8)
 #include "cryo/plate/channels/singlePhase/flowSplit.hpp"
 #include "cryo/plate/channels/singlePhase/hField.hpp"
 #include "cryo/plate/channels/singlePhase/warnings.hpp"
@@ -517,8 +517,18 @@ PlateSimResult solveChannels(const AdaptivePlatePreparation& prep,const std::opt
   }
   // E18 2D.4 (spec 2D "Duct shape"): one duct shape per channel, extraLength 0 (the cut-cell L
   // already spans the channel), borrowed by the single-phase march and h field.
+  // E18 2D.8 ([F] ruling 44, point iv): the section and the leg count, by the rule that fits the
+  // cut-cell data. Section: A_c = V/L. L is the CAD length between the two port mouths, which the
+  // ports must cover in full (prepare), and no port cell is a geodesic seed, so the depth of a port
+  // box cannot move A_c; V/L is the mean CAD section. Legs: N = 1. curvedCenterline refuses a
+  // channel with more than one section contour anywhere along it ("forks or contains multiple
+  // section contours", checked between every pair of CAD vertex planes), so every channel that
+  // reaches this line is one leg; a headered manifold is refused, never run at a flat-duct shape.
+  // The per-bin flux stays: the bin areas are CAD sections (the march's channelFlux stays false).
   std::vector<DuctShape> ducts;
-  if(phase==ChannelPhase::SinglePhase)for(const auto& g:geometry.channels)ducts.push_back(ductShapeFromBins(g.bins,0.0));
+  if(phase==ChannelPhase::SinglePhase)for(const auto& g:geometry.channels){
+    DuctSection section;section.areaC=g.bins.volume/g.bins.L;section.legs=1;section.stations=g.bins.nBins;section.measured=true;
+    ducts.push_back(ductShapeFromSection(g.bins,0.0,section));}
   std::vector<double> lastMdot;
   const auto closureAt=[&]()->Closure {
     checkpoint(cancel);Closure out;SplitOptions options;if(!lastMdot.empty())options.initialMdot=lastMdot;

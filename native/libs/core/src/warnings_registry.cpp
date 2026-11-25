@@ -248,6 +248,9 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SP_PROPS_RANGE", {kCrit}, "plate/channels/singlePhase/warnings.ts"},    // LiquidPropTable build fail → uniform-h fallback
       {"SP_BOILING_ONSET", {kWarn}, "plate/channels/singlePhase/warnings.ts"},  // local T_w > Tsat(P): coolant boiling
       {"SP_HIGH_EXIT_DT", {kInfo}, "plate/channels/singlePhase/warnings.ts"},   // exit ΔT a large fraction of subcooling
+      // E18 2D.8 ([F] ruling 44, D-E18-6): native-only. A connected channel whose section between
+      // the ports holds N > 1 parallel legs; shape per leg, equal split, header losses not modelled.
+      {"SP_PARALLEL_LEGS", {kInfo}, "native singlePhase/warnings.cpp"},         // N > 1 legs, not branched
 
       // ---- E7γ TEC (Peltier) stage: plate/tec/warnings.ts ----
       // Code SET frozen at γ.0 (D-E7-14), extended by one post-γ-review (D-E7-14 rev.):

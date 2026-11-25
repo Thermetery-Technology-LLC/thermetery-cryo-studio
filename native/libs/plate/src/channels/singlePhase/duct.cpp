@@ -5,9 +5,11 @@
 // ============================================================================================
 #include "cryo/plate/channels/singlePhase/duct.hpp"
 
-#include <algorithm>  // std::sort, std::min, std::max
-#include <cmath>      // std::sqrt, std::cbrt, std::pow, std::isfinite
+#include <algorithm>  // std::sort, std::min, std::max, std::lower_bound, std::binary_search
+#include <cmath>      // std::sqrt, std::cbrt, std::pow, std::isfinite, std::floor
+#include <cstdint>
 #include <limits>
+#include <utility>    // std::pair
 #include <vector>
 
 #include "cryo/cycle/lineLoss.hpp"               // churchillF
@@ -81,26 +83,155 @@ DuctShape ductShapeFromGamma(double areaC, double gamma) {
   return s;
 }
 
-DuctShape ductShapeFromBins(const ChannelBins& bins, double extraLength) {
-  const double length = bins.L + extraLength;
-  const double areaC = length > 0 ? bins.volume / length : 0.0;
+namespace {
 
-  // Dh_c: the median of the per-bin Dh (mean of the two middle values for an even count).
+/// Dh_c: the median of the per-bin Dh (mean of the two middle values for an even count).
+double medianDh(const ChannelBins& bins) {
   std::vector<double> dh(bins.Dh);
   std::sort(dh.begin(), dh.end());
-  double dhC = 0.0;
   const std::size_t n = dh.size();
-  if (n > 0) dhC = (n % 2 == 1) ? dh[n / 2] : 0.5 * (dh[n / 2 - 1] + dh[n / 2]);
+  if (n == 0) return 0.0;
+  return (n % 2 == 1) ? dh[n / 2] : 0.5 * (dh[n / 2 - 1] + dh[n / 2]);
+}
 
-  const double gamma =
-      dhC > 0 ? areaC / (dhC * dhC) : std::numeric_limits<double>::quiet_NaN();
+/// The shape for a measured A_c and gamma; branched ⇒ the square's values with the measured A_c
+/// and gamma (leg counting fragments on branched cavities, spec 2D).
+DuctShape shapeOf(const ChannelBins& bins, double areaC, double gamma) {
   if (bins.branched) {
-    // Leg counting fragments on branched cavities: the square's values, measured A_c and gamma.
     DuctShape s = ductShapeFromGamma(areaC, 1.0);
     s.gamma = gamma;
     return s;
   }
   return ductShapeFromGamma(areaC, gamma);
+}
+
+/// Disjoint-set root with path halving.
+int32_t findRoot(std::vector<int32_t>& parent, int32_t a) {
+  while (parent[static_cast<std::size_t>(a)] != a) {
+    parent[static_cast<std::size_t>(a)] =
+        parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(a)])];
+    a = parent[static_cast<std::size_t>(a)];
+  }
+  return a;
+}
+
+}  // namespace
+
+double ductChannelDh(const ChannelBins& bins) { return medianDh(bins); }
+
+DuctShape ductShapeFromBins(const ChannelBins& bins, double extraLength) {
+  const double length = bins.L + extraLength;
+  const double areaC = length > 0 ? bins.volume / length : 0.0;
+  const double dhC = medianDh(bins);
+  const double gamma =
+      dhC > 0 ? areaC / (dhC * dhC) : std::numeric_limits<double>::quiet_NaN();
+  return shapeOf(bins, areaC, gamma);
+}
+
+DuctSection ductSectionFromVoxels(const ChannelGeodesicInput& input, const ChannelBins& bins) {
+  const int64_t nx = input.nx;
+  const int64_t ny = input.ny;
+  const int64_t nz = input.nz;
+  const double dx = input.dx;
+  DuctSection out;
+  if (!(dx > 0) || nx <= 0 || ny <= 0 || nz <= 0 || bins.sOfCell.size() != input.cells.size())
+    return out;
+
+  // The port regions: every inlet and outlet cell (the geodesic seeds and the outlet mouth).
+  std::vector<int32_t> ports(input.inletCells);
+  ports.insert(ports.end(), input.outletCells.begin(), input.outletCells.end());
+  std::sort(ports.begin(), ports.end());
+
+  // (station, linear index) of every non-port cell with a finite geodesic distance. A station is
+  // one value of round(s/dx): cells within one voxel of each other along the geodesic. On an
+  // axis-aligned straight run each column of cells puts exactly one cell into each station.
+  std::vector<std::pair<int64_t, int32_t>> keyed;
+  keyed.reserve(input.cells.size());
+  for (std::size_t p = 0; p < input.cells.size(); ++p) {
+    const double s = bins.sOfCell[p];
+    if (!std::isfinite(s)) continue;
+    const int32_t lin = input.cells[p];
+    if (std::binary_search(ports.begin(), ports.end(), lin)) continue;
+    keyed.emplace_back(static_cast<int64_t>(std::floor(s / dx + 0.5)), lin);
+  }
+  std::sort(keyed.begin(), keyed.end());
+
+  std::vector<double> areas;
+  std::vector<int64_t> parts;
+  std::vector<int32_t> members;
+  std::vector<int32_t> parent;
+  const int64_t nxny = nx * ny;
+  std::size_t a = 0;
+  while (a < keyed.size()) {
+    std::size_t b = a;
+    while (b < keyed.size() && keyed[b].first == keyed[a].first) ++b;
+    // members: this station's linear indices, ascending (the sort's second key).
+    members.clear();
+    for (std::size_t q = a; q < b; ++q) members.push_back(keyed[q].second);
+    const int32_t m = static_cast<int32_t>(members.size());
+    parent.resize(static_cast<std::size_t>(m));
+    for (int32_t q = 0; q < m; ++q) parent[static_cast<std::size_t>(q)] = q;
+    // Connected parts, 26-neighbour connectivity: a one-voxel shell of a chamfer distance is
+    // connected through edges and corners; legs with a fin of one voxel or more between them
+    // are not.
+    int64_t count = m;
+    for (int32_t q = 0; q < m; ++q) {
+      const int64_t lin = members[static_cast<std::size_t>(q)];
+      const int64_t i = lin % nx;
+      const int64_t j = (lin / nx) % ny;
+      const int64_t k = lin / nxny;
+      for (int64_t dk = -1; dk <= 1; ++dk) {
+        for (int64_t dj = -1; dj <= 1; ++dj) {
+          for (int64_t di = -1; di <= 1; ++di) {
+            if (di == 0 && dj == 0 && dk == 0) continue;
+            const int64_t ni = i + di, nj = j + dj, nk = k + dk;
+            if (ni < 0 || ni >= nx || nj < 0 || nj >= ny || nk < 0 || nk >= nz) continue;
+            const int64_t nLin = ni + nx * nj + nxny * nk;
+            if (nLin <= lin) continue;  // each pair once
+            const auto it = std::lower_bound(members.begin(), members.end(),
+                                             static_cast<int32_t>(nLin));
+            if (it == members.end() || *it != nLin) continue;
+            const int32_t ra = findRoot(parent, q);
+            const int32_t rb = findRoot(parent, static_cast<int32_t>(it - members.begin()));
+            if (ra != rb) {
+              parent[static_cast<std::size_t>(std::max(ra, rb))] = std::min(ra, rb);
+              --count;
+            }
+          }
+        }
+      }
+    }
+    areas.push_back(static_cast<double>(m) * dx * dx);
+    parts.push_back(count);
+    a = b;
+  }
+
+  out.stations = static_cast<int64_t>(areas.size());
+  if (out.stations < kDuctMinStations) return out;  // too short: the caller keeps V/(L + extra)
+  std::sort(areas.begin(), areas.end());
+  std::sort(parts.begin(), parts.end());
+  const std::size_t n = areas.size();
+  out.areaC = (n % 2 == 1) ? areas[n / 2] : 0.5 * (areas[n / 2 - 1] + areas[n / 2]);
+  // The lower median, so N stays a count of legs.
+  out.legs = static_cast<double>(parts[(n - 1) / 2]);
+  out.measured = true;
+  return out;
+}
+
+DuctShape ductShapeFromSection(const ChannelBins& bins, double extraLength,
+                               const DuctSection& section) {
+  // Fewer than three stations between the ports: no section to take a median of, so the
+  // channel keeps spec 2D's volume / (L + extraLength) and one leg.
+  if (!section.measured) return ductShapeFromBins(bins, extraLength);
+  const double areaC = section.areaC;
+  const double legs = section.legs > 0 ? section.legs : 1.0;
+  const double dhC = medianDh(bins);
+  // One leg's shape: A_c / N is one leg's section, and the binned Dh is one leg's already.
+  const double gamma =
+      dhC > 0 ? (areaC / legs) / (dhC * dhC) : std::numeric_limits<double>::quiet_NaN();
+  DuctShape s = shapeOf(bins, areaC, gamma);
+  s.legs = legs;
+  return s;
 }
 
 double ductFullyDevelopedFriction(double Re, double Dh, const DuctShape& shape) {
@@ -143,10 +274,15 @@ double ductLaminarNu(double Re, double Pr, const DuctShape& shape, double Dh, do
                   1 / kDuctNuBlendN);
 }
 
-double singlePhaseDuctNu(double Re, double Pr, const DuctShape& shape, double Dh, double xA,
-                         double xB) {
-  if (Re <= kDuctReLaminar) return ductLaminarNu(Re, Pr, shape, Dh, xA, xB);
-  const double nL = ductLaminarNu(kDuctReLaminar, Pr, shape, Dh, xA, xB);
+namespace {
+
+/// The Re branches of the single-phase Nu over a laminar term: laminar(Re') is the laminar Nu at
+/// Re'. singlePhaseDuctNu and singlePhaseDuctNuDeveloped both go through it, so the transition
+/// blend and the turbulent maximum cannot drift apart between them.
+template <class Laminar>
+double blendDuctNu(double Re, double Pr, const Laminar& laminar) {
+  if (Re <= kDuctReLaminar) return laminar(Re);
+  const double nL = laminar(kDuctReLaminar);
   // The entrance singularity (x_b <= 0) gives +inf on every Re branch; the rewritten blend below
   // would turn it into inf - inf = NaN, so it returns here.
   if (!std::isfinite(nL)) return nL;
@@ -157,6 +293,17 @@ double singlePhaseDuctNu(double Re, double Pr, const DuctShape& shape, double Dh
     return nL + t * (std::max(nL, gnielinskiNu(kDuctReTurbulent, Pr)) - nL);
   }
   return std::max(gnielinskiNu(Re, Pr), nL);
+}
+
+}  // namespace
+
+double singlePhaseDuctNu(double Re, double Pr, const DuctShape& shape, double Dh, double xA,
+                         double xB) {
+  return blendDuctNu(Re, Pr, [&](double re) { return ductLaminarNu(re, Pr, shape, Dh, xA, xB); });
+}
+
+double singlePhaseDuctNuDeveloped(double Re, double Pr, const DuctShape& shape) {
+  return blendDuctNu(Re, Pr, [&](double) { return shape.nuH1; });
 }
 
 }  // namespace cryo::plate

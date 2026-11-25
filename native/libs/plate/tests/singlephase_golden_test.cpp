@@ -4,7 +4,9 @@
 // plate::singlephase_golden_test of the plate-sp-waterblock case.
 //
 // SELF-GOLDEN. Since 2D the native single-phase model (duct-shape friction, plenum ports, mid-flux
-// acceleration, developing laminar h; engine e7-sp-native-1.0.0) deliberately differs from the
+// acceleration, developing laminar h; since E18 2D.8 the section between the ports, one leg's
+// shape and the channel flux on the voxel grid, and the developed h on the inlet port region's
+// walls; engine E7_SP_ENGINE_VERSION) deliberately differs from the
 // web oracle, so Tmax, TbaseAvg, Rjc, per-channel dP and h are no longer gated against
 // validation/golden/expected/wasm-cpu/. They are gated BYTE-FOR-BYTE against the committed
 // native canonical dump

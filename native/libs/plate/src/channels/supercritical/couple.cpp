@@ -1,9 +1,10 @@
 // ============================================================================================
 // couple.cpp (supercritical) — sCO2 orchestrator (E7ζ, [F], EXPERIMENTAL).
-// 1:1 transliteration of src/engine/plate/channels/supercritical/couple.ts (e7-sc-0.1.0). The
-// singlePhase couple.cpp twin with the WALL-DEPENDENT Jackson h-field (lagged per-face wall
-// temperatures threaded each outer evaluation) + the five SC honesty warnings. The geometry
-// scaffolding mirrors the (byte-frozen) singlePhase/couple.cpp re-expression.
+// 1:1 transliteration of src/engine/plate/channels/supercritical/couple.ts (version:
+// cryo::E7_SC_ENGINE_VERSION). The singlePhase couple.cpp twin with the WALL-DEPENDENT Jackson
+// h-field (lagged per-face wall temperatures threaded each outer evaluation) + the five SC honesty
+// warnings. The geometry scaffolding mirrors the (byte-frozen) singlePhase/couple.cpp
+// re-expression.
 // ============================================================================================
 #include "cryo/plate/channels/supercritical/couple.hpp"
 
