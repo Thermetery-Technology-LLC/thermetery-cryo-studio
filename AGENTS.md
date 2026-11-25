@@ -27,8 +27,10 @@ npm run gates:web             # web CORRECTNESS battery in gate order (typecheck
 
 A fresh clone has no `node_modules` (dependencies are preinstalled on the Windows box, and `npm
 install` stays forbidden everywhere). On a fresh clone, including the Linux build machine, run
-`npm ci`: it installs exactly what `package-lock.json` pins and does not change it. On Linux,
-`goldens:check` is a tolerance gate for the fixtures minted on win32/node24.
+`npm ci`: it installs exactly what `package-lock.json` pins and does not change it.
+`goldens:check` reads each expected file's minting environment (`platform`, `nodeMajor`) back
+from the file. It compares bytes in the environment that minted the file and applies the case's
+`toleranceGates` anywhere else; the 48 expected files were minted on linux/node22.
 
 `npm test` alone does not typecheck (vitest transpiles without checking), which is how a type error
 confined to a test file sat red on `main` — `pretest` now runs `tsc -b` for exactly that reason. Run
@@ -62,9 +64,9 @@ ctest --test-dir build/dev-linux-gcc -R 'plate::system'   # single test; labels:
 
 `cmake --preset check-mingw-cross` then `cmake --build --preset check-mingw-cross -j 8`, from
 `native/`, compile-check the `_WIN32` branches from Linux (compile only, nothing runs; see
-`native/README.md`). Web `goldens:check` falls back to each case's tolerance gate off
-win32/node24. Natively, the floodedPool transient goldens use their tolerance tier on every
-machine unless `-DCRYO_GOLDEN_BYTE_REFERENCE=ON`, and the other native goldens stay byte-gated.
+`native/README.md`). Natively, the floodedPool transient goldens use their tolerance tier on
+every machine unless `-DCRYO_GOLDEN_BYTE_REFERENCE=ON`, and the other native goldens stay
+byte-gated.
 `gpu` tests need a Vulkan device with `shaderFloat64`.
 
 **Running the apps.** Web: `npm run dev` (Vite, port 5173; launch config `cryobench-dev` in
@@ -188,8 +190,9 @@ Determinism rules that gate merges (per-engine):
 ## Validation / goldens
 
 `validation/golden/cases/*.json` are hand-authored inputs (each embeds `toleranceGates`);
-`expected/wasm-cpu/*.json` are machine-generated on win32/node24 (byte-gated there,
-tolerance-gated off-platform); `modules/` are per-module port fixtures. Adding a system case:
+`expected/wasm-cpu/*.json` are machine-generated and record their minting environment
+(`platform`, `nodeMajor`; linux/node22 today), byte-gated there and tolerance-gated elsewhere;
+`modules/` are per-module port fixtures. Adding a system case:
 author the case JSON, `npm run goldens:gen` (writes only missing expected files), and bump the
 count guard in `src/engine/validation/goldens.test.ts`. Extending
 `native/libs/plate/tests/system_test.cpp` (its `buildInput` parses fields explicitly) or the
@@ -221,6 +224,30 @@ additive-only within an epic. Bench/measured-data comparisons run through
   store changes). Native counterpart: `libs/core/src/design_file.cpp` (reads via ADL adapters) +
   the hand-rolled writer `loadMapToOjson` in `libs/app/src/app_state.cpp` (must learn new
   optional keys explicitly).
+- **Document state** (native, `libs/app`; read this before you add a persisted field). The rules
+  below are a list: later steps add their sentences to it, not a second block.
+  - The document key. `AppState::documentKey()` is one canonical JSON string of what
+    `serializeDesign` writes, in four named sections: graph (`graph_io::graphKey`, positions in),
+    ambient, workshop (`graph_io::workshopSectionToOjson`) and plate (`plateDocumentKey`). The
+    design is modified when its key differs from the key at the last save or load:
+    `documentDirty()` compares the two, `markDocumentSaved()` takes the key (`loadDesign` and
+    `newDesign` call it, and the shell calls it after a successful save) and
+    `markDocumentUnsaved()` forgets it. Modified is a comparison of values, never a flag a
+    mutator sets, so a value edited back to its saved state reads clean. Solver runs, view and
+    selection changes are not in the key.
+  - A new persisted field is added where it is saved, compared and undone from one place. A plate
+    field joins `copyPlateAuthoring` and `plateSectionToOjson` in `app_state.cpp`: the plate
+    section of the key and the plate undo slice are built from them. Persisted state outside the
+    plate joins a named section of `documentKey`, with its writer in `serializeDesign`. A field
+    in neither place is not saved, not compared and not undone. The same change adds a row to the
+    mutation-family test in `libs/app/tests/document_revision_test.cpp`, which holds
+    `documentDirty()` equal to `serializeDesign() != the bytes at the last save`.
+  - A writer of derived state never marks a user edit. Something computed from the design, such
+    as a solver result, a preview, a cache or a route settle, does not call a user-edit marker
+    and does not touch the saved state. If it changes a saved value, the key changes and the
+    design reads modified; that is the key doing its job, not the writer's.
+  - The run history sidecar (`<design path>.cryoruns`, `cryo/app/run_record.hpp`) is outside
+    the design file and outside the document key. Writing it never makes the design modified.
 - **Native app** (`apps/cryostudio/`): one `SolverThread` worker services coalescing plate /
   plate-auto / cycle mailboxes; UI polls per frame, never blocks. Headless CLI flags
   (`--run-plate`, `--plate-async`, `--dump-plate-json`, `--check-*`) are the ctest surface —
