@@ -9,6 +9,22 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **The four bath templates meet the Resolution check on their first run (E17 1D.8, native app
+  only; the Adaptive algorithm version moves to `adaptive-hmm-0.1.2`).** A new design from the
+  LN2 pot, dry-ice pot, Novec immersion or water vacuum bath template now ends its first run with
+  the Resolution check met and no "requested inter-level temperature target was not established"
+  warning. These templates now ask for a 0.125 mm minimum cell and 5 refinement passes, and mark
+  cells for refinement above half the 0.2 K temperature tolerance, so the first run takes a few
+  seconds longer (about 2 to 9 s here, against 1 to 2 s) and refines more: the plate peak of the
+  LN2 pot and the water vacuum bath rises by 0.16 K, the dry-ice pot's by 0.08 K. The check also
+  no longer calls a reversal between levels an oscillation when one of its steps is under 1% of
+  the tolerance. Plate Lab's Adaptive controls have a new field, **Marking fraction**, after
+  Temperature tolerance: cells are marked for refinement above this fraction of the tolerance; it
+  shows 1 for an existing design, which saves and runs exactly as before. The Waterblock, the
+  R404A pool, the cold plates and every other template are unchanged, and the Waterblock still
+  ends with its Resolution warning. A run recorded with the earlier version string
+  `adaptive-hmm-0.1.1` reads "stale: engine updated" in the run history.
+
 - **Export corrections (E17 1C.7, native app only; no number in any export changes).** A text
   cell in an exported CSV that starts with `=`, `+`, `-`, `@`, a tab or a carriage return, such
   as a heat-source label, a body id, a warning text or a run label, is now written with a leading
