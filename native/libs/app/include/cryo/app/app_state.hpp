@@ -612,26 +612,28 @@ struct NativePlateCreationMethod {
 // general engine capability; UI consumes this decision rather than duplicating its constants.
 NativePlateCreationMethod nativePlateTemplateCreationMethod(const PlateSimInput&,const std::string& presetId);
 
-/// E18 2A.7 ([F] amendment A): one coordinate the datum carry moves, anchored. `axis` is the
-/// coordinate's world axis (0 x, 1 y, 2 z), `base` the coordinate's value when it was anchored,
-/// `anchor` the plate datum (bbox minimum) on that axis at that time, and `last` the value the
-/// last carry wrote.
-struct PlateDatumCarryEntry {
+/// E18 2A.7 ([F] amendment 2, rule A2'): one anchor of a coordinate the datum carry moves.
+/// `axis` is the coordinate's world axis (0 x, 1 y, 2 z), `base` the coordinate's value when the
+/// anchor was made and `anchor` the plate datum (bbox minimum) on that axis at that time. The
+/// anchor GIVES, at a datum `d`, `base` when `d` equals `anchor` on its axis bit for bit, else
+/// `base - (d - anchor)`.
+struct PlateDatumCarryAnchor {
   int axis{0};
   double base{0.0};
   double anchor{0.0};
-  double last{0.0};
 };
-/// E18 2A.7 ([F] amendment A): the session memo of carryPlateItemsWithDatum (loadmap.hpp), which
-/// makes a hide followed by a show (or a show followed by a hide) return every coordinate not
-/// edited in between to its exact bits. One entry per carried coordinate, in the carry's order,
-/// and `endDatum`, the datum the last carry ended at (meaningful only while `entries` is not
-/// empty). Session state only: never saved, exported, snapshotted for undo, or part of any
-/// fingerprint or document key. Cleared where the plate is replaced as a whole (setPlateMesh,
-/// importPlateMesh, a document replace).
+/// E18 2A.7 ([F] amendment 2, rule A2'): the anchors of one carried coordinate, oldest first.
+struct PlateDatumCarryEntry {
+  std::vector<PlateDatumCarryAnchor> anchors;
+};
+/// E18 2A.7 ([F] amendments A and 2): the session memo of carryPlateItemsWithDatum (loadmap.hpp),
+/// which makes a coordinate return to its exact bits whenever it holds, at the current datum, a
+/// value the memo has seen there. One entry per carried coordinate, in the carry's order.
+/// Session state only: never saved, exported, snapshotted for undo, or part of any fingerprint or
+/// document key. Cleared where the plate is replaced as a whole (setPlateMesh, importPlateMesh, a
+/// document replace).
 struct PlateDatumCarryMemo {
   std::vector<PlateDatumCarryEntry> entries;
-  std::array<double, 3> endDatum{};
 };
 
 
@@ -726,11 +728,11 @@ class AppState {
   /// Monotonic ownership version for every input captured by beginRunPlate().
   uint64_t plateInputRevision{0};
   PlateBackendJobModel plateBackendJob;
-  /// E18 2A.7 ([F] amendment A): the anchored bases of the datum carry (PlateDatumCarryMemo).
+  /// E18 2A.7 ([F] amendments A and 2): the anchors of the datum carry (PlateDatumCarryMemo).
   /// Written only by carryPlateItemsWithDatum; cleared by setPlateMesh, importPlateMesh and
-  /// resetForDocumentReplace. Not in the undo history: an undo restores the plate's values and
-  /// leaves this memo as it was, so its end datum or its `last` values no longer match and the
-  /// next carry anchors again.
+  /// resetForDocumentReplace. Not in the undo history: an undo or a redo restores the plate's
+  /// values and leaves this memo as it was, and the next carry finds the anchor that gives the
+  /// restored value at the current datum, so the coordinate returns to its exact bits.
   PlateDatumCarryMemo plateDatumCarry;
   bool plateResultCurrent() const;
   bool plateLoopResultCurrent() const;

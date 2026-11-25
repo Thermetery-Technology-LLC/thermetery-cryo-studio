@@ -6176,7 +6176,8 @@ void datumCarryIsExact() {
           "carry exact (edit): the edited load keeps its world position");
   }
   // (5) Undo: the hide is one undo step; undo returns the state before it, and a following hide
-  // and show is still exact (the memo is not in the history, so it anchors again).
+  // and show is still exact (the memo is not in the history; the restored values are ones the
+  // memo has seen at that datum, so the next carry finds their anchors).
   {
     AppState s;
     const auto [fitting, unused] = carryRig(s, false);
@@ -6202,6 +6203,105 @@ void datumCarryIsExact() {
           "carry exact (undo): undo then redo returns to the hidden state");
     setHidden(s, {});
     check(carryBits(s.plate) == first, "carry exact (undo): a show after the redo is exact");
+  }
+  // [F] amendment 2 (rule A2'): an undo or a redo restores the plate's values through the history
+  // and leaves the memo as it was. Each sequence below is driven through the real undo path, one
+  // undo step per hide, show and edit. (5b) failed at d8d81c7 (rule A2): the show after the undo
+  // found the memo's end datum at the shown datum, anchored again at the carried value and gave
+  // 0.0069999999999999993 for 0.007. Its fingerprint half is in run_fingerprint_test.cpp.
+  const auto step = [](AppState& s, const auto& edit) {
+    s.beginPlateEdit();
+    edit();
+    return s.commitPlateEdit();
+  };
+  // (5b) Hide, show, undo the show, show: the first bits.
+  for (const double v : {0.007, 0.0015}) {
+    const std::string tag = "carry exact (5b: hide, show, undo, show, x = " + std::to_string(v) + "): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, v);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    check(step(s, [&] { setHidden(s, {fitting}); }) && step(s, [&] { setHidden(s, {}); }) &&
+              carryBits(s.plate) == first,
+          tag + "the hide and the show are undo steps, the show exact");
+    check(s.undoPlateEdit() && s.plate.meshImport.hiddenBodies == std::vector<int>{fitting} &&
+              carryBits(s.plate) != first,
+          tag + "undo of the show returns the hidden state");
+    check(step(s, [&] { setHidden(s, {}); }) && carryBits(s.plate) == first,
+          tag + "the show after the undo returns every coordinate to its first bits");
+    check(bitsOf(s.plate.load.sources[0].x) == bitsOf(v), tag + "the top load's x is v bit for bit");
+  }
+  // (5c) Hide, edit one coordinate of one load, show, undo, undo, show: the first bits. The edit's
+  // undo returns the coordinate to the carried value its first anchor gives at the hidden datum;
+  // under rule A2 the show anchored it again there and it came back one last digit off.
+  {
+    const std::string tag = "carry exact (5c: hide, edit, show, undo, undo, show): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    check(step(s, [&] { setHidden(s, {fitting}); }), tag + "the hide is an undo step");
+    const std::vector<std::uint64_t> hidden = carryBits(s.plate);
+    check(step(s, [&] {
+            s.plate.load.sources[0].x = 0.021;  // the panel's edit of the top load's x
+            s.markPlateInputChanged();
+          }),
+          tag + "the edit is an undo step");
+    check(step(s, [&] { setHidden(s, {}); }) && carryBits(s.plate) != first,
+          tag + "the show carries the edited x from its edited value");
+    check(s.undoPlateEdit() && s.undoPlateEdit() && carryBits(s.plate) == hidden &&
+              s.plate.meshImport.hiddenBodies == std::vector<int>{fitting},
+          tag + "two undos return the hidden state before the edit");
+    check(step(s, [&] { setHidden(s, {}); }) && carryBits(s.plate) == first,
+          tag + "the show returns every coordinate to its first bits");
+  }
+  // (5d) Hide, show, undo, redo: the first bits (the redo restores the show's values), and a
+  // further hide and show stays exact.
+  for (const double v : {0.007, 0.0015}) {
+    const std::string tag = "carry exact (5d: hide, show, undo, redo, x = " + std::to_string(v) + "): ";
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, v);
+    const std::vector<std::uint64_t> first = carryBits(s.plate);
+    check(step(s, [&] { setHidden(s, {fitting}); }) && step(s, [&] { setHidden(s, {}); }),
+          tag + "the hide and the show are undo steps");
+    check(s.undoPlateEdit() && s.redoPlateEdit() && s.plate.meshImport.hiddenBodies.empty() &&
+              carryBits(s.plate) == first,
+          tag + "undo then redo returns every coordinate to its first bits");
+    setHidden(s, {fitting});
+    setHidden(s, {});
+    check(carryBits(s.plate) == first, tag + "a hide and a show after the redo are exact");
+  }
+  // Rule A2': the lists grow only on a carry that finds no match. A hide and a show of values
+  // already seen add no anchor; an edit followed by a carry adds one, to the edited coordinate only.
+  {
+    AppState s;
+    const auto [fitting, unused] = carryRig(s, false);
+    if (fitting < 0) return;
+    placeCarryItems(s, 0.007);
+    const auto anchorCounts = [&] {
+      std::vector<std::size_t> n;
+      for (const PlateDatumCarryEntry& e : s.plateDatumCarry.entries) n.push_back(e.anchors.size());
+      return n;
+    };
+    setHidden(s, {fitting});
+    const std::vector<std::size_t> once = anchorCounts();
+    check(!once.empty() && std::all_of(once.begin(), once.end(), [](std::size_t n) { return n == 1; }),
+          "carry anchors: the first carry makes one anchor per coordinate");
+    for (int i = 0; i < 5; ++i) {
+      setHidden(s, {});
+      setHidden(s, {fitting});
+    }
+    check(anchorCounts() == once, "carry anchors: hides and shows of seen values add none");
+    s.plate.load.sources[0].x = 0.021;
+    s.markPlateInputChanged();
+    setHidden(s, {});
+    std::size_t grown = 0;
+    for (std::size_t n : anchorCounts()) grown += n - 1;
+    check(grown == 1, "carry anchors: an edit followed by a carry adds one anchor, to that coordinate");
   }
   // The memo is cleared where the plate is replaced as a whole.
   {

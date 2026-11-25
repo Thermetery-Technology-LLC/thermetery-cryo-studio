@@ -977,32 +977,44 @@ void carryPlateItemsWithDatum(AppState& st, const std::vector<cryo::SourceBodySp
   // A generated plate is skipped (its ports are derived from its parameters, and it has no live
   // import to shift anyway).
   //
-  // The anchored base ([F] amendment A). A plain carry x' = fl(x - s) is not undone by
-  // fl(x' + s), so a hide and a show would change last digits, and with them the run
-  // fingerprint and the saved bytes. Each coordinate is therefore computed from an anchored base
-  // held in st.plateDatumCarry (session state: never saved, exported or fingerprinted), not from
-  // its current value. A memo entry is valid when the memo has one entry per coordinate carried
-  // now, the memo's end datum equals `before` bit for bit on all three axes, and the coordinate
-  // still holds, bit for bit, the value the last carry wrote (and lies on the same world axis).
-  // An entry that is not valid is anchored again: base = the current value, anchor = `before` on
-  // its axis. The new value is exactly `base` when `after` equals `anchor` on that axis, else
-  // base - (after - anchor). What follows:
+  // The anchors ([F] amendment A, rule A2' of [F] amendment 2). A plain carry x' = fl(x - s) is
+  // not undone by fl(x' + s), so a hide and a show would change last digits, and with them the
+  // run fingerprint and the saved bytes. Each coordinate is therefore computed from an anchor held
+  // in st.plateDatumCarry (session state: never saved, exported or fingerprinted), not from its
+  // current value. An anchor {axis, base, anchor} GIVES, at a datum d, exactly `base` when d
+  // equals `anchor` on its axis bit for bit, else base - (d - anchor). The memo holds a list of
+  // anchors per carried coordinate, matched by position. On a carry from `before` to `after`: when
+  // the number of carried coordinates differs from the number the memo holds, the memo is emptied
+  // first; then each coordinate's anchors are searched from the newest to the oldest for one on
+  // the coordinate's axis that gives, bit for bit, the coordinate's current value at `before`.
+  // When none does, a new anchor {axis, base = the current value, anchor = before on that axis} is
+  // appended and used. The new value is what the anchor used gives at `after`. What follows:
   //   * The first carry of a coordinate gives x - (after - before), the value a plain carry gives.
-  //   * A datum that returns to an earlier value returns every coordinate not edited in between
-  //     to its earlier bits, in either order (hide then show, show then hide) and through any
-  //     number of other hides and shows in between: the value depends on the current datum only,
-  //     not on the path.
-  //   * An edited coordinate no longer equals `last`, so it is anchored again at its edited
-  //     value and keeps its world position from there; the other coordinates keep their anchors.
-  //   * Adding or removing an item changes the number of coordinates and anchors every one again.
-  //   * An undo restores the plate's values but not the memo (the memo is not in the history), so
-  //     the memo's end datum or its `last` values no longer match and the next carry anchors
-  //     again: the state after the undo is the one before the hide, and a later hide and show is
-  //     exact from there. A redo restores the values the memo wrote, so a show after it is exact.
+  //   * A coordinate returns to its earlier bits whenever it holds, at the current datum, a value
+  //     the memo has seen there, however it got back to it: a datum that returns to an earlier
+  //     value (in either order, hide then show or show then hide, and through any number of other
+  //     hides and shows in between), an undo or a redo (both restore the plate's values from the
+  //     history and leave the memo as it was), a cancelled edit, or the same number typed again.
+  //     For a coordinate not edited in between, the value depends on the current datum only, not
+  //     on the path.
+  //   * An edited coordinate matches no anchor, so a new anchor is made at its edited value and it
+  //     keeps its world position from there; its older anchors stay, so undoing the edit later
+  //     finds them again. The other coordinates keep their anchors.
+  //   * Adding or removing an item changes the number of coordinates and empties the memo.
+  //   * The lists are not capped. An anchor is added only by a carry that finds no match, that is
+  //     after a coordinate took, between two carries, a value no anchor gives (an edit, an item
+  //     put in another's place); a hide, a show, an undo or a redo of values already seen adds
+  //     none. So a list grows by at most one per such edit, each anchor is 24 bytes, the search is
+  //     linear in a short list, and every clearing site below empties it. A cap would only give up
+  //     exactness for the oldest values.
   //   * The memo is cleared where the plate is replaced as a whole (setPlateMesh, importPlateMesh,
-  //     a design opened or a new design). A design saved while a component is hidden has no memo
-  //     when it is opened again, so a show anchors at the opened values: by design, since the
-  //     file's values are the authored ones.
+  //     a design opened or a new design).
+  //   * Not covered: a design saved while a component is hidden has no memo when it is opened
+  //     again, so a show anchors at the opened values: by design, since the file's values are the
+  //     authored ones ([F] amendment A4). And entries are matched by position: when one item is
+  //     removed and another added between two carries with the count unchanged, the new item can
+  //     take the old item's anchors only if it holds a value one of them gives; either way it
+  //     keeps its world position.
   if (st.plate.generator.has_value()) return;
   const std::optional<DatumChange> change = datumChange(st, nextBodies, nextHidden);
   if (!change.has_value()) return;
@@ -1010,30 +1022,30 @@ void carryPlateItemsWithDatum(AppState& st, const std::vector<cryo::SourceBodySp
   const std::array<double, 3>& after = change->after;
   const std::vector<CarriedCoordinate> coordinates = carriedCoordinates(st);
   PlateDatumCarryMemo& memo = st.plateDatumCarry;
-  const bool memoValid = !memo.entries.empty() && memo.entries.size() == coordinates.size() &&
-                         sameBits(memo.endDatum[0], before[0]) &&
-                         sameBits(memo.endDatum[1], before[1]) &&
-                         sameBits(memo.endDatum[2], before[2]);
-  std::vector<PlateDatumCarryEntry> entries(coordinates.size());
+  if (memo.entries.size() != coordinates.size()) {
+    memo.entries.clear();
+    memo.entries.resize(coordinates.size());
+  }
+  const auto gives = [](const PlateDatumCarryAnchor& a, double datum) {
+    return sameBits(datum, a.anchor) ? a.base : a.base - (datum - a.anchor);
+  };
   for (std::size_t i = 0; i < coordinates.size(); ++i) {
     const CarriedCoordinate& c = coordinates[i];
     const std::size_t axis = static_cast<std::size_t>(c.axis);
-    PlateDatumCarryEntry entry;
-    if (memoValid && memo.entries[i].axis == c.axis && sameBits(memo.entries[i].last, *c.value)) {
-      entry = memo.entries[i];
-    } else {
-      entry.axis = c.axis;
-      entry.base = *c.value;
-      entry.anchor = before[axis];
+    std::vector<PlateDatumCarryAnchor>& anchors = memo.entries[i].anchors;
+    const PlateDatumCarryAnchor* used = nullptr;
+    for (auto it = anchors.rbegin(); it != anchors.rend(); ++it) {
+      if (it->axis == c.axis && sameBits(gives(*it, before[axis]), *c.value)) {
+        used = &*it;
+        break;
+      }
     }
-    const double next =
-        sameBits(after[axis], entry.anchor) ? entry.base : entry.base - (after[axis] - entry.anchor);
-    *c.value = next;
-    entry.last = next;
-    entries[i] = entry;
+    if (used == nullptr) {
+      anchors.push_back({c.axis, *c.value, before[axis]});
+      used = &anchors.back();
+    }
+    *c.value = gives(*used, after[axis]);
   }
-  memo.entries = std::move(entries);
-  memo.endDatum = after;
 }
 
 FootprintCarryReport carryFootprintByCentre(AppState& st, const std::array<double, 2>& oldSize,

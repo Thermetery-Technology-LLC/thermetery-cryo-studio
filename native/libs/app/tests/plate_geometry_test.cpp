@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <limits>
 #include <optional>
 #include <string>
@@ -930,8 +929,6 @@ int main() {
             if (wn.severity == cryo::WarningSeverity::Critical) critical = true;
             codes += wn.code + " ";
           }
-          std::printf("blind recess: port check says fed=%zu warnings: %s\n", r.ports.fedChannelIds.size(),
-                      codes.c_str());
           check(r.ports.fedChannelIds.empty() && critical,
                 "blind recess: the port check flags the box (no channel fed, a critical warning)", codes);
         }

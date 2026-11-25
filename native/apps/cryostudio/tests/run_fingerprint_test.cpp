@@ -544,8 +544,8 @@ void oneAmbientAttach() {
 
 // E18 2A.7 ([F] amendment A6 (6)): a hide and a show of a component beside the plate leave the
 // plate fingerprint the run history compares exactly as it was. Every plate-local item is carried
-// by the change of the plate's bbox minimum, and each coordinate is computed from an anchored base,
-// so the show returns every coordinate to its first bits (a plain fl(fl(x - s) + s) would not:
+// by the change of the plate's bbox minimum, and each coordinate is computed from an anchor
+// ([F] amendment 2, rule A2'), so the show returns every coordinate to its first bits (a plain fl(fl(x - s) + s) would not:
 // 0.007 comes back as 0.0069999999999999993 on this rig, and the fingerprint would change).
 void hideShowKeepsThePlateFingerprint() {
   for (const double v : {0.007, 0.0015}) {
@@ -568,16 +568,25 @@ void hideShowKeepsThePlateFingerprint() {
     ch.inlet = cryo::PortRegion{cryo::PortBox{{v, v, 0.003}, {v + 0.003, v + 0.004, 0.007}}};
     ch.outlet = cryo::PortRegion{cryo::PortSphere{{v, v, 0.005}, 0.0015}};
     ch.bathSeal = cryo::PortRegion{cryo::PortBox{{v, v, 0.0}, {0.04, 0.018, 0.01}}};
-    cryo::HeatSourceRect top{v, v, 0.010, 0.010, 10, std::string("top")};
-    top.face = cryo::LoadFaceDir::PosZ;
-    cryo::HeatSourceRect side{v, 0.002, 0.004, 0.003, 10, std::string("side +y")};
-    side.face = cryo::LoadFaceDir::PosY;
-    app.plate.load.sources = {top, side};
+    const auto rect = [](double x, double y, double w, double d, cryo::LoadFaceDir face,
+                         const std::string& label) {
+      cryo::HeatSourceRect r{x, y, w, d, 10, label};
+      r.face = face;
+      return r;
+    };
+    // The same items as placeCarryItems in app_state_test.cpp ([F] amendment 2): a top, a bottom
+    // and two side loads (+y runs along world x, +x along world y).
+    app.plate.load.sources = {rect(v, v, 0.010, 0.010, cryo::LoadFaceDir::PosZ, "top"),
+                              rect(v, v, 0.005, 0.005, cryo::LoadFaceDir::NegZ, "bottom"),
+                              rect(v, 0.002, 0.004, 0.003, cryo::LoadFaceDir::PosY, "side +y"),
+                              rect(v, 0.002, 0.004, 0.003, cryo::LoadFaceDir::PosX, "side +x")};
     app.plate.ihsBlock = cryo::IhsBlockSpec{v, v, 0.010, 0.010, 1};
     cryo::SourceBodySpec chip;
     chip.id = "chip";
     chip.x = v; chip.y = v; chip.w = 0.006; chip.d = 0.006; chip.h = 0.002; chip.power = 20;
     app.plate.sourceBodies = {chip};
+    app.plate.jet = cryo::app::PlateJetUI{};
+    app.plate.jet->target = cryo::FloodedJetTarget{v, v, 0.010, 0.010};
     app.markPlateInputChanged();
     const std::optional<std::string> before = cryostudio::currentPlateFingerprint(app);
     check(before.has_value(), tag + "the plate has a fingerprint");
@@ -591,6 +600,22 @@ void hideShowKeepsThePlateFingerprint() {
     const std::optional<std::string> after = cryostudio::currentPlateFingerprint(app);
     check(after.has_value() && after == before,
           tag + "after the show the fingerprint equals the one before the hide");
+    // [F] amendment 2, test (5b): hide, show, undo the show, show, each through the real undo
+    // path. At d8d81c7 (rule A2) the second show anchored again at the carried values and the
+    // fingerprint differed from the one before the hide.
+    const auto step = [&app](std::vector<int> hiddenBodies) {
+      cryo::app::MeshImportSettings settings = app.plate.meshImport;
+      settings.hiddenBodies = std::move(hiddenBodies);
+      app.beginPlateEdit();
+      app.setMeshImport(settings);
+      return app.commitPlateEdit();
+    };
+    check(step({fitting}) && step({}) && cryostudio::currentPlateFingerprint(app) == before,
+          tag + "(5b) a hide and a show as undo steps keep the fingerprint");
+    check(app.undoPlateEdit() && cryostudio::currentPlateFingerprint(app) == hidden,
+          tag + "(5b) undo of the show returns the hidden plate");
+    check(step({}) && cryostudio::currentPlateFingerprint(app) == before,
+          tag + "(5b) the show after the undo gives the fingerprint before the hide");
   }
 }
 

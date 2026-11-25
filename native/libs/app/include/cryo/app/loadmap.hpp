@@ -431,11 +431,12 @@ FootprintCarryReport carryFootprintByCentre(AppState& st, const std::array<doubl
 //                                         clamped, moved or deleted; the
 //                                         reverse shift brings it back
 //     (same trigger, E18 2A.7,            Each coordinate is computed from carryPlateItemsWithDatum
-//     [F] amendment A)                    an anchored base: a datum that   (AppState::plateDatum-
-//                                         returns to an earlier value      Carry; cleared by
-//                                         returns every coordinate not     setPlateMesh,
-//                                         edited in between to its exact   importPlateMesh and a
-//                                         bits, in either order            document replace)
+//     [F] amendments A and 2)             a list of anchors: a coordinate  (AppState::plateDatum-
+//                                         that holds, at the current       Carry; cleared by
+//                                         datum, a value the memo has      setPlateMesh,
+//                                         seen there returns to its exact  importPlateMesh and a
+//                                         bits, in either order and after  document replace)
+//                                         an undo or a redo
 //   Generator resize (2A: one applied     Top- and bottom-face loads, the  carryFootprintByCentre,
 //   applyColdPlateGenerator edit)         IHS block and analytic bodies    called once per apply;
 //                                         keep their offset from the plate carryPlateItems-
@@ -469,12 +470,14 @@ FootprintCarryReport carryFootprintByCentre(AppState& st, const std::array<doubl
 /// keeps its world position as well: it is never clamped, moved onto the plate or deleted, the
 /// engine reports it as it reports any load off the plate (LOAD_OUTSIDE_PLATE,
 /// SOURCE_BODY_OUTSIDE_PLATE), and the reverse change (showing the component again) carries it
-/// back. Each coordinate is computed from an anchored base held in AppState::plateDatumCarry
-/// ([F] amendment A), not from its current value, so a datum that returns to an earlier value
-/// returns every coordinate not edited in between to its earlier bits exactly, in either order and
-/// through any number of other hides and shows; the first carry of a coordinate gives the plain
-/// x - (after - before). The rule, and what an edit, an undo and a reopen do to it, is stated at
-/// the definition (loadmap.cpp). Returns at once while plate.generator is set (a generated plate's
+/// back. Each coordinate is computed from one of a list of anchors held in
+/// AppState::plateDatumCarry ([F] amendments A and 2, rule A2'), not from its current value: a
+/// coordinate that holds, at the current datum, a value the memo has seen there (however it got
+/// back to it: a datum that returned, an undo, a redo, a cancelled edit or the same number typed
+/// again) returns to its earlier bits exactly, in either order and through any number of other
+/// hides and shows; the first carry of a coordinate gives the plain x - (after - before). The
+/// rule, and what an edit, an undo and a reopen do to it, is stated at the definition
+/// (loadmap.cpp). Returns at once while plate.generator is set (a generated plate's
 /// ports are derived from its parameters, and a carry would move them off the channel mouths).
 /// No-op without a live import. A derived writer: it never marks an edit; the callers advance
 /// plateInputRevision once for the whole edit.
