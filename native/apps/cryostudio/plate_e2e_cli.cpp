@@ -125,8 +125,7 @@ bool exportPlateTables(const std::string& dir, const cryo::PlateSimResult& resul
 
 bool checkExportDir(const Options& opts) {
   if (opts.exportDir.empty()) return true;
-  std::error_code ec;
-  if (std::filesystem::is_directory(std::filesystem::path(opts.exportDir), ec)) return true;
+  if (cryostudio::exportDirectoryExists(opts.exportDir)) return true;
   std::fprintf(stderr, "plate-e2e: --export-dir '%s' is not an existing directory\n",
                opts.exportDir.c_str());
   return false;

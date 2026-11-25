@@ -12,7 +12,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
-#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,6 +26,7 @@
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"
 #include "export_stamp.hpp"
+#include "export_write.hpp"
 #include "headless_app_source.hpp"
 #include "plate_import.hpp"
 #include "solver_thread.hpp"
@@ -99,15 +99,16 @@ void submitSweepEffects(SolverThread& solver, WindowAsyncEffects& effects) {
 }
 
 bool writeCsvFile(const std::string& path, const std::string& bytes) {
-  std::ofstream output(path, std::ios::binary);  // binary: LF endings and the BOM, unchanged
-  if (!output) {
+  // E17 1C.8: the path is decoded once (nativeArgToUtf8) and written atomically, so a failed
+  // write leaves the earlier file; the bytes (LF endings and the BOM) are unchanged.
+  const std::optional<std::string> utf8Path = cryostudio::nativeArgToUtf8(path);
+  if (!utf8Path.has_value()) {
     std::fprintf(stderr, "sweep: cannot open --dump-sweep-csv '%s'\n", path.c_str());
     return false;
   }
-  output << bytes;
-  output.flush();
-  if (!output) {
-    std::fprintf(stderr, "sweep: write failed for '%s'\n", path.c_str());
+  std::string error;
+  if (!cryostudio::writeExportFileAtomic(*utf8Path, bytes, error)) {
+    std::fprintf(stderr, "sweep: export write failed for '%s': %s\n", path.c_str(), error.c_str());
     return false;
   }
   return true;

@@ -6,7 +6,7 @@ This page was drafted with spec 1C under `docs/specs/drafts/docs/` and committed
 
 ## Rules for every file
 
-- Every export file, CSV, VTK or PNG, from File > Export, the sweep window's Export CSV or headless `--export-dir`, is written through `writeExportFileAtomic` (`native/apps/cryostudio/export_write.hpp`): the bytes go to a temporary file in the destination's directory (`<name>.cryo-tmp-<pid>-<n>`), are flushed, and the temporary file is renamed over the final name. This is the write of the 1A atomic save (`writeProjectFileAtomic`). Files are written in binary: the bytes on disk are the bytes this page specifies.
+- Every export file, CSV, VTK or PNG, from File > Export, the sweep window's Export CSV, headless `--export-dir` or headless `--dump-sweep-csv`, is written through `writeExportFileAtomic` (`native/apps/cryostudio/export_write.hpp`): the bytes go to a temporary file in the destination's directory (`<name>.cryo-tmp-<pid>-<n>`), are flushed, and the temporary file is renamed over the final name. This is the write of the 1A atomic save (`writeProjectFileAtomic`). Files are written in binary: the bytes on disk are the bytes this page specifies.
 - A failed write leaves the destination as it was: an earlier file keeps its bytes, no partial file sits under the final name, and the temporary file is removed. The window reports the failure through its file-error message; the command line prints `<tool>: export write failed for '<path>': <reason>` and exits non-zero.
 - On Linux an export file the app creates or replaces gets mode 0600 (owner read and write), as a saved design does; the mode of a file it replaces is not kept.
 
