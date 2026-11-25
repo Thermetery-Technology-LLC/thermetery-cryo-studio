@@ -46,12 +46,10 @@ void writeFile(const fs::path& p, const std::string& bytes) {
   f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
-#ifndef _WIN32
 std::string readFile(const fs::path& p) {
   std::ifstream f(p, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
 }
-#endif
 
 void tableCases(const fs::path& repo) {
   const auto& links = helpLinks();
@@ -70,7 +68,8 @@ void tableCases(const fs::path& repo) {
   const bool haveGuides = fs::is_directory(repo / "docs" / "user");
   const bool haveForms = fs::is_directory(repo / ".github" / "ISSUE_TEMPLATE");
   if (!haveGuides) std::cout << "note: docs/user does not exist yet (step 1D.3); guide files not checked\n";
-  if (!haveForms) std::cout << "note: .github/ISSUE_TEMPLATE does not exist yet (step 1D.1); form files not checked\n";
+  // The forms exist since step 1D.1, so their directory is required.
+  check(haveForms, "1D test 1: .github/ISSUE_TEMPLATE exists", (repo / ".github" / "ISSUE_TEMPLATE").string());
   for (const HelpLink& l : links) {
     const std::string label = std::string("1D test 1: '") + l.label + "' ";
     check(startsWith(l.url, repoUrl + "/"), label + "has a URL under kRepoUrl", l.url);
@@ -88,7 +87,7 @@ void tableCases(const fs::path& repo) {
         const std::string tmpl = url.substr(pos + 9);
         check(tmpl.size() > 4 && tmpl.substr(tmpl.size() - 4) == ".yml" && tmpl.find('&') == std::string::npos,
               label + "the template is one .yml file name", tmpl);
-        if (haveForms) check(fs::exists(repo / ".github" / "ISSUE_TEMPLATE" / tmpl), label + "its template exists", tmpl);
+        check(fs::exists(repo / ".github" / "ISSUE_TEMPLATE" / tmpl), label + "its template exists", tmpl);
       }
     }
   }
@@ -300,6 +299,169 @@ void spawnCases(const fs::path& work) {
 }
 #endif
 
+
+// ---- 1D test 4: issue form structure (line-based parse, no YAML dependency) ----------------------------------
+
+std::vector<std::string> splitLines(const std::string& text) {
+  std::vector<std::string> out;
+  std::string cur;
+  for (char c : text) {
+    if (c == '\n') {
+      out.push_back(cur);
+      cur.clear();
+    } else if (c != '\r') {
+      cur += c;
+    }
+  }
+  if (!cur.empty()) out.push_back(cur);
+  return out;
+}
+
+std::string trimmed(const std::string& s) {
+  size_t a = 0, b = s.size();
+  while (a < b && (s[a] == ' ' || s[a] == '\t')) ++a;
+  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t')) --b;
+  return s.substr(a, b - a);
+}
+
+/// The value after "key:" on a line that is exactly `<indent spaces>key: value`; nullopt for any other line.
+std::optional<std::string> keyValue(const std::string& line, size_t indent, const std::string& key) {
+  const std::string head = std::string(indent, ' ') + key + ":";
+  if (!startsWith(line, head)) return std::nullopt;
+  if (line.size() > head.size() && line[head.size()] != ' ') return std::nullopt;
+  return trimmed(line.substr(head.size()));
+}
+
+/// True when a top-level key `key:` (column 0) is present; its value, possibly empty, goes to *value.
+bool topLevelValue(const std::vector<std::string>& lines, const std::string& key, std::string* value = nullptr) {
+  for (const auto& l : lines) {
+    const auto v = keyValue(l, 0, key);
+    if (v) {
+      if (value) *value = *v;
+      return true;
+    }
+  }
+  return false;
+}
+
+/// One body element, from its "  - type:" line up to the next one (or the end of the body).
+struct FormField {
+  std::string type, id, description;
+  bool required{false};
+};
+
+std::vector<FormField> parseFields(const std::vector<std::string>& lines) {
+  std::vector<FormField> fields;
+  bool inBody = false;
+  const std::string typeHead = "  - type:";
+  for (const auto& l : lines) {
+    if (!inBody) {
+      inBody = l == "body:";
+      continue;
+    }
+    if (!l.empty() && l[0] != ' ') break;  // the next top-level key ends the body
+    if (startsWith(l, typeHead)) {
+      FormField f;
+      f.type = trimmed(l.substr(typeHead.size()));
+      fields.push_back(f);
+      continue;
+    }
+    if (fields.empty()) continue;
+    FormField& f = fields.back();
+    if (const auto v = keyValue(l, 4, "id")) f.id = *v;
+    else if (const auto d = keyValue(l, 6, "description")) f.description = *d;
+    else if (const auto r = keyValue(l, 6, "required")) f.required = *r == "true";
+  }
+  return fields;
+}
+
+const FormField* findField(const std::vector<FormField>& fields, const std::string& id) {
+  for (const auto& f : fields)
+    if (f.id == id) return &f;
+  return nullptr;
+}
+
+void issueFormCases(const fs::path& repo) {
+  const fs::path dir = repo / ".github" / "ISSUE_TEMPLATE";
+  if (!fs::is_directory(dir)) {
+    check(false, "1D test 4: .github/ISSUE_TEMPLATE exists", dir.string());
+    return;
+  }
+  // The string the About window shows is "Release: <identity>"; the forms tell people to look for that prefix.
+  const std::string releasePrefix = trimmed(aboutReleaseLine("", std::nullopt));
+  check(releasePrefix == "Release:", "1D test 4: the About window's line starts 'Release:'", releasePrefix);
+
+  std::vector<std::string> forms;
+  for (const auto& e : fs::directory_iterator(dir)) {
+    if (e.path().extension() != ".yml" || e.path().filename() == "config.yml") continue;
+    // A form is a file with a top-level 'body:' line.
+    bool hasBody = false;
+    for (const auto& l : splitLines(readFile(e.path()))) hasBody = hasBody || l == "body:";
+    if (hasBody) forms.push_back(e.path().filename().string());
+  }
+  for (const char* want : {"usability-report.yml", "went-back-to-solidworks-ansys.yml"}) {
+    bool found = false;
+    for (const auto& f : forms) found = found || f == want;
+    check(found, std::string("1D test 4: ") + want + " is a form (has 'body:')", want);
+  }
+
+  for (const std::string& name : forms) {
+    const std::string tag = "1D test 4: " + name + " ";
+    const auto lines = splitLines(readFile(dir / name));
+    std::string v;
+    check(topLevelValue(lines, "name", &v) && !v.empty(), tag + "has a name");
+    check(topLevelValue(lines, "description", &v) && !v.empty(), tag + "has a description");
+    check(topLevelValue(lines, "labels", &v) && !v.empty(), tag + "has labels");
+    const auto fields = parseFields(lines);
+    check(!fields.empty(), tag + "has a body with fields");
+
+    std::set<std::string> ids;
+    bool unique = true;
+    for (const auto& f : fields) {
+      if (f.type == "markdown") continue;  // markdown elements carry no id
+      if (f.id.empty() || !ids.insert(f.id).second) {
+        unique = false;
+        std::cout << "  " << name << ": missing or duplicate id '" << f.id << "' (type " << f.type << ")\n";
+      }
+    }
+    check(unique, tag + "every input has a unique id");
+
+    for (const char* id : {"app", "version"}) {
+      const FormField* f = findField(fields, id);
+      check(f != nullptr, tag + "has the '" + id + "' field");
+      if (f) check(f->required, tag + "field '" + id + "' is required: true");
+    }
+    if (const FormField* f = findField(fields, "version")) {
+      check(f->description.find(releasePrefix) != std::string::npos && f->description.find("Help > About") != std::string::npos,
+            tag + "the version description names the About window's Release line", f->description);
+    }
+    // D-E17-10: customer geometry is forbidden in attachments, and the form says so.
+    std::string whole;
+    for (const auto& l : lines) whole += l + "\n";
+    check(whole.find("customer-confidential geometry") != std::string::npos,
+          tag + "tells people not to attach customer-confidential geometry (D-E17-10)");
+  }
+
+  // config.yml is checked on its own.
+  const fs::path cfg = dir / "config.yml";
+  check(fs::exists(cfg), "1D test 4: config.yml exists", cfg.string());
+  if (fs::exists(cfg)) {
+    const auto lines = splitLines(readFile(cfg));
+    std::string v;
+    check(topLevelValue(lines, "blank_issues_enabled", &v) && (v == "true" || v == "false"),
+          "1D test 4: config.yml has blank_issues_enabled", v);
+    bool anyUrl = false, allUnder = true;
+    for (const auto& l : lines) {
+      if (const auto u = keyValue(l, 4, "url")) {
+        anyUrl = true;
+        allUnder = allUnder && startsWith(*u, std::string(kRepoUrl) + "/");
+      }
+    }
+    check(anyUrl, "1D test 4: config.yml has a contact link URL");
+    check(allUnder, "1D test 4: every contact link URL in config.yml starts with kRepoUrl");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -310,6 +472,7 @@ int main(int argc, char** argv) {
   fs::create_directories(work);
 
   tableCases(repo);
+  issueFormCases(repo);
   resolveCases();
   releaseNameCases(work);
   releaseLineCases();
