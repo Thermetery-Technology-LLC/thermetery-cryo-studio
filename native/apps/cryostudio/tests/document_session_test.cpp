@@ -641,7 +641,8 @@ void damagedRecentFiles(const std::filesystem::path& root) {
     recent.load(state);
     check(recent.paths() == std::vector<std::string>{utf8(first), utf8(second)},
           "one invalid UTF-8 entry, a number, null and a relative path drop only themselves");
-    std::ofstream(state / "recent.json", std::ios::binary) << "[" << nlohmann::json(utf8(first)).dump() << ",\"\xc0\xaf\"]";
+    std::ofstream(state / "recent.json", std::ios::binary)
+        << "[" << nlohmann::json(utf8(first)).dump() << ",\"\xc0\xaf\"]";
     recent.load(state);
     check(recent.paths() == std::vector<std::string>{utf8(first)}, "an overlong UTF-8 entry is dropped");
     // A genuine U+FFFD in a valid UTF-8 file is a real path character and survives a round trip.
