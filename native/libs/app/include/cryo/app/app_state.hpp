@@ -754,8 +754,8 @@ class AppState {
   /// defaultColdPlateSpec(pattern) through setPlateMesh: wettedMode InternalChannels, Manual
   /// single-phase water at 300 K, 0.02 kg/s and 2e5 Pa, the derived inlet and outlet bands, a
   /// centred 20 x 20 mm 200 W "die" when the plate has no load, and the creation method of
-  /// nativePlateTemplateCreationMethod ("cold-plate-parallel": Adaptive, minCellSize 0.5 mm;
-  /// "cold-plate-serpentine": Uniform at 0.5 mm with a notice, D-E18-5). Loads are not carried.
+  /// nativePlateTemplateCreationMethod (both patterns Uniform at 0.5 mm with a notice:
+  /// "cold-plate-serpentine" by D-E18-5, "cold-plate-parallel" by E17 1D.9). Loads are not carried.
   void createColdPlate(cryo::plate::ColdPlatePattern pattern);
   /// E18 / spec 2A (step 2A.3): one committed generator edit. A user mutator (marks through
   /// markUserEdit). An invalid spec never replaces the plate: the validation error is returned

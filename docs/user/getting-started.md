@@ -24,7 +24,7 @@ Click the **Plate Lab** tab. In the **Geometry** card, left column, open **Load 
 
 ### Check what the template set
 
-- **Plate sim** card: **Material** shows **Copper — k = 390 W/(m·K)**. **Discretization** shows **Adaptive**, with **Minimum cell size** 0.5 mm.
+- **Plate sim** card: **Material** shows **Copper — k = 390 W/(m·K)**. **Discretization** shows **Uniform/manual**, **Voxel size** 0.25 mm.
 - **Refrigerant channels** card (the title says refrigerant, but this template uses water): **enable** is ticked, **Coolant phase** is **Single-phase (waterblock)** and **Coolant fluid** is **Water (R718)**.
 - **Inlet temperature** about 26.9 °C (300 K), **Mass flow ṁ** 20 g/s, **Inlet pressure** 2 bar.
 - **Port regions** lists an inlet and an outlet box.
@@ -40,7 +40,7 @@ The **Results** card is in the right column, under the **Loads** card.
 
 - **T max** is the hottest solid temperature. **Total power** should read 200 W.
 - Under the **Refrigerant channels** sub-heading: **Plate duty** is the heat the water removes, **Convergence** should read **converged**, "Total ΔP" is the channel pressure drop and **Mixed exit T** is the outlet water temperature.
-- **Resolution check** reads **budget exhausted** for this template, not **target met**. Treat the temperature field as an estimate.
+- No **Resolution check** row: Uniform has none. The **Discretization** note puts the peak about 0.2 K below a finer run.
 
 Hand check: all 200 W leave in the water. Its temperature rise is the power divided by the mass flow times the specific heat of water: 200 W ÷ (0.020 kg/s × 4180 J/(kg·K)), which is about 2.4 K.
 

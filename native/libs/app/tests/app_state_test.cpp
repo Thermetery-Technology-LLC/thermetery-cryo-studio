@@ -6951,29 +6951,54 @@ void run() {
     check(fresh.loadDesign(legacyBytes).ok && !fresh.plate.discretization &&
         fresh.serializeDesign()==legacyBytes && !fresh.plate.creationMethodNotice,
         "legacy open clears authored creation default and preserves absent serialization bytes");
-    for(const auto* id:{"ln2-pot","dry-ice-pot","waterblock","novec-immersion",
+    for(const auto* id:{"ln2-pot","dry-ice-pot","novec-immersion",
                         "water-vacuum-bath","thermetery-2hp-404a-14900k"}) {
       AppState preset;preset.plate.voxelSize=.003;
       preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
       // E17 1D.8 ([F] ruling 51): the four bath templates author a 0.125 mm minimum cell, 5 passes
-      // and markingFraction 0.5; the Waterblock (0.5 mm) and the 404a (0.25 mm) are as before, with
-      // 4 passes and no markingFraction.
+      // and markingFraction 0.5; the 404a (0.25 mm) is as before, with 4 passes and no
+      // markingFraction. The Waterblock is Uniform since E17 1D.9 (checked below).
       const std::string preset_id(id);
       const bool bath=preset_id=="ln2-pot" || preset_id=="dry-ice-pot" || preset_id=="novec-immersion" ||
           preset_id=="water-vacuum-bath";
       check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Adaptive &&
             preset.plate.discretization->adaptive && preset.plate.discretization->adaptive->minCellSize==
-              (bath?.000125:preset_id=="waterblock"?.0005:.00025) &&
+              (bath?.000125:.00025) &&
             preset.plate.discretization->adaptive->maxRefinementPasses==(bath?5:4) &&
             preset.plate.discretization->adaptive->markingFraction==(bath?std::optional<double>(.5):std::nullopt) &&
             preset.plate.voxelSize==.003 && !preset.plate.result && !preset.plate.creationMethodNotice,
             "qualified new preset authors Adaptive without using retained Uniform voxel classification",id);
-      nlohmann::json policy={{"minCellSize",bath?.000125:preset_id=="waterblock"?.0005:.00025},{"maxCellSize",.004},
+      nlohmann::json policy={{"minCellSize",bath?.000125:.00025},{"maxCellSize",.004},
           {"maxCells",600000},{"maxRefinementPasses",bath?5:4},{"temperatureTolerance",.2}};
       if(bath)policy["markingFraction"]=.5;
       check(nlohmann::json::parse(preset.serializeDesign())["plate"]["discretization"]==
                 nlohmann::json({{"version",1},{"mode","adaptive"},{"adaptive",policy}}),
             "the template's authored discretization JSON is exact (markingFraction only on the four bath templates)",id);
+    }
+    {
+      // E17 1D.9 ([F] ruling 52; owner decision of 2026-11-24): the Waterblock template is created
+      // Uniform at 0.25 mm with no adaptive policy, whatever voxel size the state held before, and
+      // its notice states the measured accuracy and that a Uniform run has no Resolution check.
+      AppState preset;preset.plate.voxelSize=.003;
+      preset.loadPlateDesignPreset("waterblock",PlateCreationPolicy::NativeQualifiedDefaults);
+      const std::string notice=preset.plate.creationMethodNotice.value_or("");
+      check(preset.plate.discretization && preset.plate.discretization->mode==DiscretizationMode::Uniform &&
+            !preset.plate.discretization->adaptive && preset.plate.voxelSize==.00025 && !preset.plate.result,
+            "the Waterblock template is created Uniform at 0.25 mm and its one cavity classifies",
+            std::to_string(preset.plate.voxelSize));
+      check(notice.find("Uniform/manual at 0.25 mm")!=std::string::npos &&
+            notice.find("about 0.2 K below a run at half the voxel size (0.125 mm)")!=std::string::npos &&
+            notice.find("not the limit either")!=std::string::npos &&
+            notice.find("A Uniform run has no Resolution check")!=std::string::npos &&
+            notice.find("Adaptive did not reach its 0.2 K target on this plate within the default budgets")!=
+              std::string::npos,
+            "the Waterblock notice states the voxel size, the measured accuracy, the absent check and Adaptive's miss",
+            notice);
+      const auto plateJson=nlohmann::json::parse(preset.serializeDesign())["plate"];
+      check(plateJson["discretization"]==nlohmann::json({{"version",1},{"mode","uniform"}}) &&
+            plateJson["voxelSize"]==.00025,
+            "the Waterblock template's authored discretization JSON is exact (Uniform, no adaptive policy)",
+            plateJson["discretization"].dump());
     }
     for(const auto* id:{"tec-cold-plate","thermetery-2hp-404a-14900k-jet","sco2-block"}) {
       AppState preset;preset.loadPlateDesignPreset(id,PlateCreationPolicy::NativeQualifiedDefaults);
@@ -6986,10 +7011,14 @@ void run() {
       check(preset.serializeDesign()==before && preset.plate.creationMethodNotice==notice,
             "unknown native preset is a complete no-op including mode and scope notice");
     }
+    // E17 1D.9: the Waterblock template is Uniform; a Waterblock design that carries its own
+    // Adaptive policy (the former template policy, minimum cell 0.5 mm) keeps it on reopen.
     AppState balanced;balanced.loadPlateDesignPreset("waterblock",PlateCreationPolicy::NativeQualifiedDefaults);
+    AdaptiveDiscretizationPolicy formerTemplatePolicy;formerTemplatePolicy.minCellSize=.0005;
+    balanced.plate.discretization=DiscretizationSpec{1,DiscretizationMode::Adaptive,formerTemplatePolicy};
     const auto balancedFile=balanced.serializeDesign();AppState balancedOpen;
     check(balancedOpen.loadDesign(balancedFile).ok&&balancedOpen.plate.discretization->adaptive->minCellSize==.0005,
-          "new waterblock Balanced policy is authored and survives reopen");
+          "a waterblock design's explicit Balanced policy survives reopen");
     balanced.plate.discretization->adaptive->minCellSize=.00025;
     const auto detailedFile=balanced.serializeDesign();
     check(balanced.loadDesign(detailedFile).ok&&balanced.plate.discretization->adaptive->minCellSize==.00025,

@@ -369,10 +369,25 @@ void creationAndInvariant() {
     const uint64_t rev0 = s.plateInputRevision;
     s.createColdPlate(ColdPlatePattern::Parallel);
     check(s.plateInputRevision == rev0 + 1, "create: one revision bump");
-    check(s.plate.discretization && s.plate.discretization->mode == DiscretizationMode::Adaptive &&
-              s.plate.discretization->adaptive && s.plate.discretization->adaptive->minCellSize == 0.0005 &&
-              !s.plate.creationMethodNotice,
-          "create parallel: cold-plate-parallel gives Adaptive with minCellSize 0.5 mm");
+    // E17 1D.9 ([F] ruling 52; owner decision of 2026-11-24): the parallel plate is created
+    // Uniform at 0.5 mm with no adaptive policy, as its serpentine sibling is, and its notice
+    // states the measured accuracy and that a Uniform run has no Resolution check.
+    const std::string notice = s.plate.creationMethodNotice.value_or("");
+    check(s.plate.discretization && s.plate.discretization->mode == DiscretizationMode::Uniform &&
+              !s.plate.discretization->adaptive && s.plate.voxelSize == 0.0005,
+          "create parallel: cold-plate-parallel gives Uniform at 0.5 mm with no adaptive policy");
+    check(notice.find("parallel cold plate uses Uniform/manual at 0.5 mm") != std::string::npos &&
+              notice.find("about 0.15 K below a run at half the voxel size (0.25 mm)") != std::string::npos &&
+              notice.find("not the limit either") != std::string::npos &&
+              notice.find("A Uniform run has no Resolution check") != std::string::npos &&
+              notice.find("Adaptive did not reach its 0.2 K target on this plate within the default budgets") !=
+                  std::string::npos,
+          "create parallel: the notice states the voxel size, the measured accuracy, the absent check and "
+          "Adaptive's miss", notice);
+    check(nlohmann::json::parse(s.serializeDesign())["plate"]["discretization"] ==
+              nlohmann::json({{"version", 1}, {"mode", "uniform"}}),
+          "create parallel: the authored discretization JSON is exact (Uniform, no adaptive policy)");
+    check(!s.plate.result, "create parallel: the void invariant holds and nothing is refused");
     check(s.plate.wettedMode == WettedMode::InternalChannels && s.plate.channels.enabled &&
               s.plate.channels.source == ChannelsSource::Manual &&
               s.plate.channels.phase == ChannelPhase::SinglePhase && !s.plate.channels.fluid &&
