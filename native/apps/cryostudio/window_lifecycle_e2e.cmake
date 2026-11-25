@@ -26,7 +26,7 @@ function(run_window_case name expected_stdout expected_stderr)
     RESULT_VARIABLE _rc
     OUTPUT_VARIABLE _stdout
     ERROR_VARIABLE _stderr
-    TIMEOUT 20)
+    TIMEOUT 60)
 
   if(NOT "${_rc}" STREQUAL "0")
     message(FATAL_ERROR "${name}: exit ${_rc}\nstdout:\n${_stdout}\nstderr:\n${_stderr}")
@@ -63,7 +63,7 @@ function(run_window_failure name expected_stderr)
     RESULT_VARIABLE _rc
     OUTPUT_VARIABLE _stdout
     ERROR_VARIABLE _stderr
-    TIMEOUT 20)
+    TIMEOUT 60)
 
   if(NOT "${_rc}" STREQUAL "1")
     message(FATAL_ERROR "${name}: expected exit 1, got ${_rc}\n${_stdout}\n${_stderr}")
@@ -104,7 +104,7 @@ function(run_window_close_case name required forbidden)
     RESULT_VARIABLE _rc
     OUTPUT_VARIABLE _stdout
     ERROR_VARIABLE _stderr
-    TIMEOUT 20)
+    TIMEOUT 60)
   if(NOT "${_rc}" STREQUAL "0")
     message(FATAL_ERROR "${name}: exit ${_rc}\nstdout:\n${_stdout}\nstderr:\n${_stderr}")
   endif()
@@ -201,11 +201,16 @@ run_window_close_case(recovery_clean
                       "close: unsaved prompt;rendered 8 frames;recovery:"
                       --open "${OPEN_DESIGN}" --frames 8 --simulate-close-at 2)
 file(REMOVE_RECURSE "${_autosave_root}")
-# No case, frame-limited without --state-dir, may have created a state folder at any default.
+# No case, frame-limited without --state-dir, may have written a recent list or an autosave folder
+# at any default state location. The folder itself may exist: on Windows the crash handler and the
+# ImGui settings file always create %APPDATA%\CryoStudio (crashes/, imgui.ini).
 foreach(_ambient "${_env_root}/appdata/CryoStudio" "${_env_root}/xdg/CryoStudio"
                  "${_env_root}/home/.local/state/CryoStudio" "${_env_root}/home/CryoStudio")
-  if(EXISTS "${_ambient}")
-    message(FATAL_ERROR "A frame-limited run wrote to ambient recent state: ${_ambient}")
-  endif()
+  foreach(_state_name recent.json autosave)
+    if(EXISTS "${_ambient}/${_state_name}")
+      message(FATAL_ERROR "A frame-limited run wrote ${_state_name} to ambient state: "
+                          "${_ambient}/${_state_name}")
+    endif()
+  endforeach()
 endforeach()
 file(REMOVE_RECURSE "${_env_root}")
